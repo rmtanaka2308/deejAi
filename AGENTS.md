@@ -16,7 +16,7 @@ Quem escreve o código não o revisa. No máximo duas tarefas em paralelo, sempr
 
 ## Regras que não se quebram
 
-1. **Thread de áudio:** nunca alocar ou liberar memória, travar mutex, fazer E/S, registrar log ou chamar o sistema (RNF-02). A comunicação com ela usa só estruturas sem lock.
+1. **Thread de áudio:** nunca alocar ou liberar memória, travar mutex, fazer E/S, registrar log ou chamar o sistema (RNF-02). A comunicação com ela usa só estruturas sem lock. Ela nunca lê o modelo do projeto: recebe cópias imutáveis, e a memória antiga é liberada em outra thread.
 2. **Barramento de comandos:** toda mudança no projeto passa por ele. Interface, IA e modo sala nunca mexem no modelo direto.
 3. **Edição é desfazível:** todo comando de edição valida os parâmetros, entra no desfazer e tem teste de aplicar, desfazer e refazer.
 4. **Unidades:** posição na linha do tempo em batidas; posição dentro do arquivo em amostras; volume em dB; pan de -1 a 1.
@@ -31,7 +31,7 @@ Quem escreve o código não o revisa. No máximo duas tarefas em paralelo, sempr
 2. Um branch por tarefa, saído da `main`: `feat/…`, `fix/…`, `docs/…` ou `chore/…`.
 3. Mudança pequena, só o que a tarefa pede. Problema encontrado fora do escopo vira issue nova.
 4. Um pull request por tarefa, dizendo o que mudou, como foi testado e o que **não** foi verificado.
-5. Entra na `main` com CI verde, revisão de outro agente e comentários resolvidos. Mudança em uma área que Ricardo decide espera a aprovação dele.
+5. Entra na `main` com CI verde, revisão de outro agente e comentários resolvidos. Mudança em uma área que Ricardo decide espera a aprovação dele. Enquanto a CI não existir (antes da fase 0 criá-la), a revisão e os testes locais descritos no pull request valem no lugar dela.
 
 Nunca desligue, pule ou afrouxe um teste para a CI passar. Nunca diga que testou algo que não executou.
 

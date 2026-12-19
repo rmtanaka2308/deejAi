@@ -92,7 +92,7 @@ O áudio nunca pode falhar por causa da IA, da rede ou da interface: a thread de
 | RNF-02 | Thread de áudio sem alocação de memória, locks ou chamadas de sistema | regra obrigatória, verificada em revisão e, onde o compilador permitir, por RealtimeSanitizer na CI de Linux |
 | RNF-03 | Projeto de 32 faixas com 4 efeitos cada tocando sem falhas | PC com 8 núcleos e 16 GB de RAM |
 | RNF-04 | Sistemas operacionais | Windows primeiro (PC desktop do Ricardo); Linux e macOS depois |
-| RNF-05 | Uma ação da IA via MCP é aplicada e confirmada | menos de 100 ms por ferramenta, sem contar o tempo do modelo |
+| RNF-05 | Uma ação da IA via MCP é aplicada e confirmada | menos de 100 ms por ferramenta, sem contar o tempo do modelo. Em operações longas (importar, exportar, analisar, separar stems), o prazo vale para confirmar o início; progresso e conclusão são avisados depois |
 | RNF-06 | A IA nunca edita o arquivo de projeto direto no disco | só pelas ferramentas MCP, que validam e passam pelo desfazer |
 | RNF-07 | Salvamento seguro | escrita em arquivo temporário e troca atômica; autosave a cada 2 minutos |
 | RNF-08 | Análise de faixas fora da thread de áudio, com cache | faixa de 4 min analisada em menos de 30 s (sem stems) |
@@ -107,7 +107,7 @@ O app é um processo C++ com JUCE que guarda o projeto e toca o áudio, mais um 
 
 *Diagram: A IA, a interface e a sala só mudam o projeto pelo barramento de comandos (arquitetura · app do estúdio, ponte de agentes e serviços externos)*
 
-A IA nunca toca no arquivo do projeto: ela chama ferramentas no Servidor MCP, que viram comandos. O motor de áudio só lê o modelo e roda isolado na thread de tempo real.
+A IA nunca toca no arquivo do projeto: ela chama ferramentas no Servidor MCP, que viram comandos. O motor de áudio roda isolado na thread de tempo real e nunca lê o modelo direto: a cada mudança, ele recebe por uma estrutura sem lock uma cópia imutável do que precisa tocar. As cópias antigas são liberadas fora da thread de áudio.
 
 ## Componentes
 
@@ -117,10 +117,10 @@ O app tem um dono único do estado: o Modelo do projeto. Interface, IA e modo sa
 | --- | --- | --- | --- |
 | Motor de áudio | C++ | Grafo de áudio, mixagem, efeitos, transporte, thread em tempo real | JUCE (AudioProcessorGraph, AudioDeviceManager) |
 | Modelo do projeto | C++ | Estado do projeto (faixas, clipes, mixer, automação), salvar e carregar | JUCE ValueTree (sugestão) |
-| Barramento de comandos | C++ | Recebe comandos tipados, valida, aplica no modelo, registra no desfazer | JUCE UndoManager (sugestão) |
+| Barramento de comandos | C++ | Recebe comandos tipados, valida, aplica no modelo, registra no desfazer | JUCE UndoManager (sugestão), configurado para não descartar passos: por padrão ele apaga os mais antigos, o que violaria o RF-07 |
 | Interface | C++ ou React | Linha do tempo, mixer, navegador de arquivos, painel de chat | React dentro do WebView do JUCE 8 (decidido em 19/12/2026) |
 | Servidor MCP | C++ | Expõe o barramento de comandos como ferramentas MCP para o agente | Servidor HTTP local em 127.0.0.1 com token (sugestão) |
-| Ponte de agentes | TypeScript (Node) | Inicia e conversa com Claude Code ou Codex, repassa eventos ao chat | Claude Agent SDK para o Claude Code; codex app-server (JSON-RPC por stdio) para o Codex. Mesmo modelo do T3 Code |
+| Ponte de agentes | TypeScript (Node) | Inicia e conversa com Claude Code ou Codex, repassa eventos ao chat | Binário oficial `claude` em stream-json para o Claude Code (sugestão; ver decisão 6); codex app-server (JSON-RPC por stdio) para o Codex. Mesmo modelo do T3 Code |
 | Importador de mídia | C++ | Abre qualquer áudio ou vídeo e converte para PCM interno | FFmpeg (libavformat, libavcodec, libswresample) |
 | Analisador | C++ | BPM, batidas, downbeats, tom, blocos, seções | Essentia (sugestão; licença AGPL, ok para uso pessoal) |
 | Separador de stems | Python ou ONNX | Voz, bateria, baixo, outros | Demucs (sugestão), rodando como processo separado |
@@ -328,7 +328,7 @@ O Spotify mudou muito em 2024 a 2026 e hoje limita apps pessoais a 5 pessoas al�
 **FFmpeg**
 
 - Usado por biblioteca (libavformat, libavcodec, libswresample), não chamando o executável, para abrir qualquer áudio ou vídeo e converter para PCM float 32 bits na taxa do projeto.
-- Compilar sem os componentes marcados como não livres (`--enable-nonfree`), que não podem ser redistribuídos. Componentes GPL são aceitos, porque o projeto é AGPLv3.
+- Compilar sem os componentes marcados como não livres (`--enable-nonfree`), que não podem ser redistribuídos. Componentes GPL são aceitos só se a licença for compatível com a AGPLv3: GPLv3 ou “GPLv2 ou posterior”, nunca “somente GPLv2”. Conferir cada componente habilitado.
 
 **Spotify Web API (só metadados, nunca áudio)**
 
@@ -382,7 +382,7 @@ Três decisões vieram da conversa (1 a 3); as outras surgiram ao escrever este 
 | 3 | Rede do modo sala | Rede local com página web e QR code; servidor na nuvem; ponto a ponto | Rede local: o PC do anfitrião serve a página da sala, convidados entram pelo celular lendo um QR code. O login do Spotify pelo celular exige HTTPS, ainda sem solução definida | Fase 5 |
 | 4 | Limite de 6 contas Spotify | Aceitar; permitir convidado sem Spotify escolhendo artistas à mão; somar Last.fm | Aceitar o limite e deixar convidado sem Spotify escolher 5 artistas à mão | Fase 5 |
 | 5 | Tecnologia da interface | JUCE nativo; React dentro do WebView do JUCE 8 | Decidido em 19/12/2026: React no WebView, porque agentes de código escrevem React melhor que UI em JUCE, e o motor continua em C++ | Fase 1 |
-| 6 | Como iniciar o Claude Code | Binário `claude` em stream-json; Claude Agent SDK | Binário direto, por ficar mais claro dentro dos termos da Anthropic para uso com assinatura | Fase 2 |
+| 6 | Como iniciar o Claude Code | Binário `claude` em stream-json; Claude Agent SDK | Binário direto, por ficar mais claro dentro dos termos da Anthropic para uso com assinatura. Com o repositório público isso pesa mais, porque outras pessoas usariam as próprias contas e o SDK pede chave de API | Fase 2 |
 | 7 | Duração de um tema | 1 faixa; N faixas; até alguém votar | Continua até haver tema na fila; troca no próximo ponto de troca | Fase 5 |
 | 8 | Outros sistemas | Só Windows; Windows e Linux; os três | Decidido: Windows primeiro, porque o desenvolvimento acontece no PC desktop do Ricardo (substitui a decisão anterior, de Linux primeiro) | Fase 4 |
 | 9 | Bibliotecas de análise e stretch | Essentia ou madmom/Beat This; Rubber Band ou Signalsmith Stretch | Testar as duas de cada com 10 faixas e ficar com a mais precisa | Fase 3A |
