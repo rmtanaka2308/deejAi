@@ -1,0 +1,598 @@
+#include "CommandBus.h"
+
+#include <catch2/catch_test_macros.hpp>
+#include <cmath>
+#include <cstdio>
+#include <limits>
+#include <random>
+#include <unordered_map>
+#include <unordered_set>
+#include <utility>
+#include <vector>
+
+namespace
+{
+using namespace deejai;
+
+bool hasCycle(const std::vector<Bus> &buses)
+{
+    auto findBus = [&](const Id &id) -> const Bus * {
+        for (const auto &b : buses)
+        {
+            if (b.id == id)
+                return &b;
+        }
+        return nullptr;
+    };
+
+    for (const auto &start : buses)
+    {
+        std::unordered_set<Id> visited;
+        Id current = start.mixer.output;
+        while (current != kMasterOutputId)
+        {
+            if (current == start.id || !visited.insert(current).second)
+                return true;
+            const auto *next = findBus(current);
+            if (next == nullptr)
+                return true;
+            current = next->mixer.output;
+        }
+    }
+    return false;
+}
+
+void assertModelInvariants(const ProjectSnapshot &snap)
+{
+    std::unordered_set<Id> ids;
+    auto checkUniqueUuid = [&](const Id &id) {
+        REQUIRE(isValidUuid(id));
+        REQUIRE(ids.insert(id).second);
+    };
+
+    checkUniqueUuid(snap.id);
+    REQUIRE(std::isfinite(snap.tempo.bpm));
+    REQUIRE(snap.tempo.bpm >= kMinBpm);
+    REQUIRE(snap.tempo.bpm <= kMaxBpm);
+    REQUIRE(snap.tempo.timeSignature.numerator >= kMinTimeSignatureNumerator);
+    REQUIRE(snap.tempo.timeSignature.numerator <= kMaxTimeSignatureNumerator);
+    REQUIRE(isValidTimeSignatureDenominator(snap.tempo.timeSignature.denominator));
+
+    std::unordered_map<Id, std::int64_t> mediaDurations;
+    for (const auto &m : snap.media)
+    {
+        checkUniqueUuid(m.id);
+        REQUIRE(m.durationSamples > 0);
+        mediaDurations.emplace(m.id, m.durationSamples);
+    }
+
+    std::unordered_set<Id> busIds;
+    for (const auto &b : snap.buses)
+    {
+        checkUniqueUuid(b.id);
+        busIds.insert(b.id);
+        REQUIRE(std::isfinite(b.mixer.volumeDb));
+        REQUIRE(b.mixer.volumeDb >= kMinVolumeDb);
+        REQUIRE(b.mixer.volumeDb <= kMaxVolumeDb);
+        REQUIRE(std::isfinite(b.mixer.pan));
+        REQUIRE(b.mixer.pan >= kMinPan);
+        REQUIRE(b.mixer.pan <= kMaxPan);
+        for (const auto &fx : b.effects)
+        {
+            checkUniqueUuid(fx.id);
+            const auto *spec = findEffectType(fx.type);
+            REQUIRE(spec != nullptr);
+            for (const auto &[k, v] : fx.params)
+            {
+                const auto *ps = findEffectParam(*spec, k);
+                REQUIRE(ps != nullptr);
+                REQUIRE(std::isfinite(v));
+                REQUIRE(v >= ps->minValue);
+                REQUIRE(v <= ps->maxValue);
+            }
+        }
+    }
+    REQUIRE_FALSE(hasCycle(snap.buses));
+    for (const auto &b : snap.buses)
+    {
+        REQUIRE((b.mixer.output == kMasterOutputId || busIds.contains(b.mixer.output)));
+    }
+
+    for (const auto &t : snap.tracks)
+    {
+        checkUniqueUuid(t.id);
+        REQUIRE(std::isfinite(t.mixer.volumeDb));
+        REQUIRE(t.mixer.volumeDb >= kMinVolumeDb);
+        REQUIRE(t.mixer.volumeDb <= kMaxVolumeDb);
+        REQUIRE(std::isfinite(t.mixer.pan));
+        REQUIRE(t.mixer.pan >= kMinPan);
+        REQUIRE(t.mixer.pan <= kMaxPan);
+        REQUIRE((t.mixer.output == kMasterOutputId || busIds.contains(t.mixer.output)));
+
+        for (const auto &fx : t.effects)
+        {
+            checkUniqueUuid(fx.id);
+            const auto *spec = findEffectType(fx.type);
+            REQUIRE(spec != nullptr);
+            for (const auto &[k, v] : fx.params)
+            {
+                const auto *ps = findEffectParam(*spec, k);
+                REQUIRE(ps != nullptr);
+                REQUIRE(std::isfinite(v));
+                REQUIRE(v >= ps->minValue);
+                REQUIRE(v <= ps->maxValue);
+            }
+        }
+        for (const auto &c : t.clips)
+        {
+            checkUniqueUuid(c.id);
+            REQUIRE(mediaDurations.contains(c.mediaId));
+            const auto dur = mediaDurations.at(c.mediaId);
+            REQUIRE(std::isfinite(c.startBeat));
+            REQUIRE(c.startBeat >= 0.0);
+            REQUIRE(c.sourceOffsetSamples >= 0);
+            REQUIRE(c.lengthSamples > 0);
+            REQUIRE(c.sourceOffsetSamples <= dur);
+            REQUIRE(c.lengthSamples <= dur - c.sourceOffsetSamples);
+            REQUIRE(std::isfinite(c.fadeInBeats));
+            REQUIRE(c.fadeInBeats >= 0.0);
+            REQUIRE(std::isfinite(c.fadeOutBeats));
+            REQUIRE(c.fadeOutBeats >= 0.0);
+        }
+    }
+
+    REQUIRE(std::isfinite(snap.master.volumeDb));
+    REQUIRE(snap.master.volumeDb >= kMinVolumeDb);
+    REQUIRE(snap.master.volumeDb <= kMaxVolumeDb);
+    for (const auto &fx : snap.master.effects)
+    {
+        checkUniqueUuid(fx.id);
+        const auto *spec = findEffectType(fx.type);
+        REQUIRE(spec != nullptr);
+        for (const auto &[k, v] : fx.params)
+        {
+            const auto *ps = findEffectParam(*spec, k);
+            REQUIRE(ps != nullptr);
+            REQUIRE(std::isfinite(v));
+            REQUIRE(v >= ps->minValue);
+            REQUIRE(v <= ps->maxValue);
+        }
+    }
+}
+
+Id deterministicUuid(std::uint64_t seed, std::uint64_t &counter)
+{
+    char buf[37];
+    std::snprintf(buf, sizeof(buf), "%08x-1111-4111-8111-%012llu", static_cast<unsigned>(seed & 0xffffffffu),
+                  static_cast<unsigned long long>(counter++));
+    return std::string(buf);
+}
+
+std::vector<Id> collectAllClipIds(const ProjectSnapshot &snap)
+{
+    std::vector<Id> ids;
+    for (const auto &t : snap.tracks)
+        for (const auto &c : t.clips)
+            ids.push_back(c.id);
+    return ids;
+}
+
+std::vector<std::pair<Id, Id>> collectAllEffects(const ProjectSnapshot &snap)
+{
+    std::vector<std::pair<Id, Id>> out;
+    for (const auto &t : snap.tracks)
+        for (const auto &fx : t.effects)
+            out.emplace_back(t.id, fx.id);
+    for (const auto &b : snap.buses)
+        for (const auto &fx : b.effects)
+            out.emplace_back(b.id, fx.id);
+    for (const auto &fx : snap.master.effects)
+        out.emplace_back(std::string(kMasterOutputId), fx.id);
+    return out;
+}
+
+Command randomCommand(std::mt19937_64 &rng, std::uint64_t seed, std::uint64_t &idCounter, const ProjectSnapshot &snap)
+{
+    std::uniform_int_distribution<int> opDist(0, 29);
+    const int op = opDist(rng);
+    const auto nextId = [&]() { return deterministicUuid(seed, idCounter); };
+
+    const auto perturbNear = [&](double base, double minVal, double maxVal) {
+        double candidate = base;
+        switch (rng() % 5)
+        {
+        case 0:
+            candidate = base + 1e-16;
+            break;
+        case 1:
+            candidate = std::nextafter(base, maxVal);
+            break;
+        case 2:
+            candidate = std::nextafter(base, minVal);
+            break;
+        case 3:
+            candidate = base + 1e-10;
+            break;
+        default:
+            candidate = base + 1e-9;
+            break;
+        }
+        if (candidate < minVal)
+            return minVal;
+        if (candidate > maxVal)
+            return maxVal;
+        return candidate;
+    };
+
+    const auto pickTrack = [&]() -> Id {
+        if (snap.tracks.empty())
+            return nextId();
+        std::uniform_int_distribution<std::size_t> d(0, snap.tracks.size() - 1);
+        return snap.tracks[d(rng)].id;
+    };
+    const auto pickBus = [&]() -> Id {
+        if (snap.buses.empty())
+            return nextId();
+        std::uniform_int_distribution<std::size_t> d(0, snap.buses.size() - 1);
+        return snap.buses[d(rng)].id;
+    };
+    const auto pickMedia = [&]() -> Id {
+        if (snap.media.empty())
+            return nextId();
+        std::uniform_int_distribution<std::size_t> d(0, snap.media.size() - 1);
+        return snap.media[d(rng)].id;
+    };
+    const auto pickEffectOwner = [&]() -> Id {
+        std::vector<Id> owners{std::string(kMasterOutputId)};
+        for (const auto &t : snap.tracks)
+            owners.push_back(t.id);
+        for (const auto &b : snap.buses)
+            owners.push_back(b.id);
+        std::uniform_int_distribution<std::size_t> d(0, owners.size() - 1);
+        return owners[d(rng)];
+    };
+    const auto pickChannel = [&]() -> Id {
+        std::vector<Id> ch;
+        for (const auto &t : snap.tracks)
+            ch.push_back(t.id);
+        for (const auto &b : snap.buses)
+            ch.push_back(b.id);
+        if (ch.empty())
+            return nextId();
+        std::uniform_int_distribution<std::size_t> d(0, ch.size() - 1);
+        return ch[d(rng)];
+    };
+    const auto clips = collectAllClipIds(snap);
+    const auto pickClip = [&]() -> Id {
+        if (clips.empty())
+            return nextId();
+        std::uniform_int_distribution<std::size_t> d(0, clips.size() - 1);
+        return clips[d(rng)];
+    };
+    const auto effects = collectAllEffects(snap);
+
+    switch (op)
+    {
+    case 0:
+        return AddTrackCommand{nextId(), "T" + std::to_string(rng() % 1000)};
+    case 1:
+        return RemoveTrackCommand{pickTrack()};
+    case 2:
+        return RenameTrackCommand{pickTrack(), "R" + std::to_string(rng() % 1000)};
+    case 3:
+        return ReorderTrackCommand{pickTrack(), snap.tracks.empty() ? 0 : (rng() % snap.tracks.size())};
+    case 4:
+        return ImportMediaCommand{nextId(), "media/x.wav", "sha256:x",
+                                  96000 + static_cast<std::int64_t>(rng() % 480000)};
+    case 5: {
+        const auto mediaId = pickMedia();
+        std::int64_t dur = 96000;
+        for (const auto &m : snap.media)
+            if (m.id == mediaId)
+                dur = m.durationSamples;
+        const auto offset = static_cast<std::int64_t>(rng() % static_cast<std::uint64_t>(dur / 2 + 1));
+        const auto maxLen = dur - offset;
+        const auto len = 1 + static_cast<std::int64_t>(rng() % static_cast<std::uint64_t>(maxLen));
+        const double startBeat = static_cast<double>(rng() % 64) * 0.5;
+        return CreateClipCommand{nextId(), pickTrack(), mediaId, startBeat, offset, len, 0.0, 0.0};
+    }
+    case 6:
+        return MoveClipCommand{pickClip(), pickTrack(), static_cast<double>(rng() % 64) * 0.25};
+    case 7: {
+        const auto clipId = pickClip();
+        double splitBeat = static_cast<double>(rng() % 64) * 0.5;
+        for (const auto &t : snap.tracks)
+        {
+            for (const auto &c : t.clips)
+            {
+                if (c.id == clipId)
+                {
+                    if (auto beats = samplesToBeats(c.lengthSamples, snap.sampleRate, snap.tempo.bpm))
+                        splitBeat = c.startBeat + (*beats) * 0.5;
+                }
+            }
+        }
+        return SplitClipCommand{clipId, nextId(), splitBeat};
+    }
+    case 8: {
+        const auto clipId = pickClip();
+        std::int64_t offset = 0;
+        std::int64_t len = 48000;
+        for (const auto &t : snap.tracks)
+        {
+            for (const auto &c : t.clips)
+            {
+                if (c.id == clipId)
+                {
+                    for (const auto &m : snap.media)
+                    {
+                        if (m.id == c.mediaId)
+                        {
+                            offset = static_cast<std::int64_t>(rng() %
+                                                               static_cast<std::uint64_t>(m.durationSamples / 2 + 1));
+                            len = 1 + static_cast<std::int64_t>(rng() %
+                                                                static_cast<std::uint64_t>(m.durationSamples - offset));
+                        }
+                    }
+                }
+            }
+        }
+        return TrimClipCommand{clipId, static_cast<double>(rng() % 32), offset, len};
+    }
+    case 9:
+        return DuplicateClipCommand{pickClip(), nextId(), static_cast<double>(rng() % 32),
+                                    (rng() % 2 == 0) ? std::optional<Id>(pickTrack()) : std::nullopt};
+    case 10:
+        return DeleteClipCommand{pickClip()};
+    case 11:
+        return SetClipFadesCommand{pickClip(), static_cast<double>(rng() % 4) * 0.25,
+                                   static_cast<double>(rng() % 4) * 0.25};
+    case 12:
+        return SetVolumeCommand{pickEffectOwner(), -60.0 + static_cast<double>(rng() % 73)};
+    case 13:
+        return SetPanCommand{pickChannel(), -1.0 + static_cast<double>(rng() % 21) * 0.1};
+    case 14:
+        return SetMuteCommand{pickChannel(), (rng() % 2) == 0};
+    case 15:
+        return SetSoloCommand{pickChannel(), (rng() % 2) == 0};
+    case 16:
+        return AddBusCommand{nextId(), "B" + std::to_string(rng() % 1000)};
+    case 17:
+        return RemoveBusCommand{pickBus()};
+    case 18:
+        return RouteTrackCommand{pickTrack(), (rng() % 3 == 0) ? std::string(kMasterOutputId) : pickBus()};
+    case 19:
+        return RouteBusCommand{pickBus(), (rng() % 3 == 0) ? std::string(kMasterOutputId) : pickBus()};
+    case 20: {
+        const auto &types = effectTypes();
+        const auto &spec = types[rng() % types.size()];
+        return AddEffectCommand{nextId(), pickEffectOwner(), std::string(spec.type), {}};
+    }
+    case 21:
+        if (effects.empty())
+            return RemoveEffectCommand{std::string(kMasterOutputId), nextId()};
+        else
+        {
+            const auto &[owner, fxId] = effects[rng() % effects.size()];
+            return RemoveEffectCommand{owner, fxId};
+        }
+    case 22:
+        if (effects.empty())
+            return ReorderEffectCommand{std::string(kMasterOutputId), nextId(), 0};
+        else
+        {
+            const auto &[owner, fxId] = effects[rng() % effects.size()];
+            return ReorderEffectCommand{owner, fxId, rng() % 4};
+        }
+    case 23:
+        if (effects.empty())
+            return SetEffectParamsCommand{std::string(kMasterOutputId), nextId(), {{"ceilingDb", -1.0}}};
+        else
+        {
+            const auto &[owner, fxId] = effects[rng() % effects.size()];
+            std::string fxType = "limiter";
+            auto findIn = [&](const std::vector<Effect> &list) {
+                for (const auto &fx : list)
+                    if (fx.id == fxId)
+                        fxType = fx.type;
+            };
+            for (const auto &t : snap.tracks)
+                findIn(t.effects);
+            for (const auto &b : snap.buses)
+                findIn(b.effects);
+            findIn(snap.master.effects);
+            const auto *spec = findEffectType(fxType);
+            const auto &p = spec->params[rng() % spec->params.size()];
+            const double val = p.minValue + (p.maxValue - p.minValue) * (static_cast<double>(rng() % 101) / 100.0);
+            return SetEffectParamsCommand{owner, fxId, {{std::string(p.name), val}}};
+        }
+    case 24:
+        return SetProjectTempoCommand{60.0 + static_cast<double>(rng() % 140)};
+    case 25: {
+        static constexpr int kDenoms[] = {1, 2, 4, 8, 16, 32};
+        return SetTimeSignatureCommand{1 + static_cast<int>(rng() % 12), kDenoms[rng() % 6]};
+    }
+    case 26:
+        // Intentionally invalid volume (NaN / Inf / out-of-range)
+        switch (rng() % 3)
+        {
+        case 0:
+            return SetVolumeCommand{std::string(kMasterOutputId), std::numeric_limits<double>::quiet_NaN()};
+        case 1:
+            return SetVolumeCommand{std::string(kMasterOutputId), std::numeric_limits<double>::infinity()};
+        default:
+            return SetVolumeCommand{std::string(kMasterOutputId), 500.0};
+        }
+    case 27:
+        // Near-equal double perturbations (sub-epsilon, nextafter, and 1e-9 grid steps).
+        switch (rng() % 4)
+        {
+        case 0:
+            return SetVolumeCommand{std::string(kMasterOutputId),
+                                    perturbNear(snap.master.volumeDb, kMinVolumeDb, kMaxVolumeDb)};
+        case 1:
+            return SetProjectTempoCommand{perturbNear(snap.tempo.bpm, kMinBpm, kMaxBpm)};
+        case 2:
+            if (!snap.tracks.empty())
+            {
+                const auto &t = snap.tracks[rng() % snap.tracks.size()];
+                return SetPanCommand{t.id, perturbNear(t.mixer.pan, kMinPan, kMaxPan)};
+            }
+            return SetVolumeCommand{std::string(kMasterOutputId),
+                                    perturbNear(snap.master.volumeDb, kMinVolumeDb, kMaxVolumeDb)};
+        default:
+            if (!snap.tracks.empty() && !snap.tracks[0].clips.empty())
+            {
+                const auto &c = snap.tracks[0].clips[rng() % snap.tracks[0].clips.size()];
+                return MoveClipCommand{c.id, snap.tracks[0].id, perturbNear(c.startBeat, 0.0, 1000.0)};
+            }
+            return SetProjectTempoCommand{perturbNear(snap.tempo.bpm, kMinBpm, kMaxBpm)};
+        }
+    case 28:
+        // Intentionally invalid pan on master / missing track
+        if (rng() % 2 == 0)
+            return SetPanCommand{std::string(kMasterOutputId), 0.5};
+        return RemoveTrackCommand{nextId()};
+    default:
+        // Near-zero volume perturbation around 0.0 or 0.1.
+        return SetVolumeCommand{std::string(kMasterOutputId), (rng() % 2 == 0) ? 1e-16 : std::nextafter(0.1, 1.0)};
+    }
+}
+} // namespace
+
+TEST_CASE("Randomized command sequences round-trip through undo and redo", "[command_bus]")
+{
+    constexpr std::uint64_t kSeeds[] = {42ULL, 1337ULL, 20261219ULL, 99999ULL, 314159ULL};
+
+    for (const auto seed : kSeeds)
+    {
+        INFO("seed=" << seed);
+        std::mt19937_64 rng(seed);
+        std::uint64_t idCounter = 1;
+        CommandBus bus;
+
+        // history[cursor] == current snapshot; history[0] == initial snapshot.
+        std::vector<ProjectSnapshot> history{bus.snapshot()};
+        std::size_t cursor = 0;
+
+        auto recordRevision = [&](std::uint64_t revBefore, std::uint64_t revAfter, const ProjectSnapshot &after) {
+            if (revAfter != revBefore)
+            {
+                history.resize(cursor + 1);
+                history.push_back(after);
+                ++cursor;
+            }
+        };
+
+        // One long sequence goes far past JUCE's default undo limit.
+        const int steps = seed == *std::begin(kSeeds) ? 1500 : 150;
+        for (int step = 0; step < steps; ++step)
+        {
+            INFO("step=" << step << " cursor=" << cursor << " historySize=" << history.size());
+            const auto before = bus.snapshot();
+            const int mode = static_cast<int>(rng() % 20);
+
+            if (mode == 0 && cursor > 0)
+            {
+                // Undo then execute a new command (discarding redo branch).
+                REQUIRE(bus.undo().ok);
+                --cursor;
+                REQUIRE(bus.snapshot() == history[cursor]);
+
+                const auto revBefore = bus.revision();
+                const auto cmd = AddTrackCommand{deterministicUuid(seed, idCounter), "BranchTrack"};
+                const auto res = bus.execute(cmd);
+                REQUIRE(res.ok);
+                REQUIRE_FALSE(bus.canRedo());
+                recordRevision(revBefore, res.revision, bus.snapshot());
+            }
+            else if (mode == 1)
+            {
+                // Atomic group (either valid or containing a failing tail command).
+                const auto revBefore = bus.revision();
+                const bool hadRedo = bus.canRedo();
+                std::vector<Command> group;
+                const int n = 1 + static_cast<int>(rng() % 3);
+                for (int j = 0; j < n; ++j)
+                    group.push_back(randomCommand(rng, seed, idCounter, before));
+                if (rng() % 3 == 0)
+                    group.push_back(SetProjectTempoCommand{999.0}); // force rollback
+
+                const auto res = bus.executeGroup("RandomGroup", group);
+                const auto after = bus.snapshot();
+                if (!res.ok)
+                {
+                    REQUIRE(after == before);
+                    REQUIRE(bus.revision() == revBefore);
+                    REQUIRE(bus.canRedo() == hadRedo);
+                }
+                else
+                {
+                    recordRevision(revBefore, res.revision, after);
+                }
+            }
+            else if (mode == 2)
+            {
+                // Interactive drag transaction coalesced into one undo step.
+                const auto revBefore = bus.revision();
+                {
+                    ScopedTransaction drag(bus, "RandomDrag");
+                    REQUIRE(drag);
+                    const int n = 2 + static_cast<int>(rng() % 4);
+                    for (int j = 0; j < n; ++j)
+                    {
+                        const auto cmd =
+                            SetVolumeCommand{std::string(kMasterOutputId), -40.0 + static_cast<double>(rng() % 50)};
+                        (void)bus.execute(cmd);
+                    }
+                }
+                recordRevision(revBefore, bus.revision(), bus.snapshot());
+            }
+            else
+            {
+                const auto revBefore = bus.revision();
+                const bool hadRedo = bus.canRedo();
+                const auto cmd = randomCommand(rng, seed, idCounter, before);
+                const auto res = bus.execute(cmd);
+                const auto after = bus.snapshot();
+                if (!res.ok)
+                {
+                    REQUIRE(after == before);
+                    REQUIRE(bus.revision() == revBefore);
+                    REQUIRE(bus.canRedo() == hadRedo);
+                }
+                else
+                {
+                    recordRevision(revBefore, res.revision, after);
+                }
+            }
+
+            assertModelInvariants(bus.snapshot());
+            REQUIRE(bus.snapshot() == history[cursor]);
+        }
+
+        // Undo all the way to the initial state, verifying every intermediate snapshot.
+        while (cursor > 0)
+        {
+            INFO("undoing to cursor=" << (cursor - 1));
+            REQUIRE(bus.canUndo());
+            REQUIRE(bus.undo().ok);
+            --cursor;
+            REQUIRE(bus.snapshot() == history[cursor]);
+        }
+        REQUIRE_FALSE(bus.canUndo());
+        REQUIRE(bus.snapshot() == history.front());
+
+        // Redo all the way to the final state, verifying every intermediate snapshot.
+        while (cursor + 1 < history.size())
+        {
+            INFO("redoing to cursor=" << (cursor + 1));
+            REQUIRE(bus.canRedo());
+            REQUIRE(bus.redo().ok);
+            ++cursor;
+            REQUIRE(bus.snapshot() == history[cursor]);
+        }
+        REQUIRE_FALSE(bus.canRedo());
+        REQUIRE(bus.snapshot() == history.back());
+    }
+}
