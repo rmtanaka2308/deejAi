@@ -282,6 +282,7 @@ for(let i=0;i<16;i++){
       rangeStart=Math.min(position,i)
       rangeEnd=Math.max(position,i)
       $('#hint').textContent='Compassos '+(rangeStart+1)+' a '+(rangeEnd+1)+' selecionados.'
+      citeSelection(false)
     }else{
       rangeStart=rangeEnd=null
       seek(i)
@@ -348,13 +349,19 @@ function buildTrack(name,i){
       style="left:calc(${start*6.25}% + 4px);width:calc(${len*6.25}% - 8px)">${wave(type,len)}</button>`).join('')}</div>`
   tracks.append(row)
   row.querySelector('.name').onclick=()=>{selected=i;render()}
-  row.querySelectorAll('.clip').forEach((b,j)=>b.onclick=()=>{
-    selected=i
-    const [start,length]=parts[type][j]
-    rangeStart=start
-    rangeEnd=Math.ceil(start+length)-1
-    state.rows[i].clip=j
-    render()
+  row.querySelectorAll('.clip').forEach((b,j)=>{
+    b.onclick=e=>{
+      selected=i
+      const [start,length]=parts[type][j]
+      rangeStart=start
+      rangeEnd=Math.ceil(start+length)-1
+      state.rows[i].clip=j
+      render()
+      citeSelection(e.ctrlKey)
+    }
+    b.onkeydown=e=>{
+      if(e.ctrlKey&&e.key==='Enter'){e.preventDefault();b.onclick(e)}
+    }
   })
   for(const key of ['mute','solo']){
     const b=row.querySelector('.'+key)
@@ -387,6 +394,28 @@ function markRegions(highlight){
       lanes[i].append(mark)
     }
   }
+}
+// With the chat open, selecting is citing. A new selection replaces the last automatic
+// excerpt, so editing while chatting does not pile up references; Ctrl keeps it.
+function citeSelection(keep){
+  if(active!=='ai'||scene.selectedIndex<2||state.chat==='pending')return
+  const spot={first:selected,last:selected,start:rangeStart+1,end:rangeEnd+1}
+  let ref=refs.find(r=>!r.lost&&Object.keys(spot).every(k=>r[k]===spot[k]))
+  if(!ref){
+    const last=refs.find(r=>r.auto)
+    if(last&&!keep)ref=Object.assign(last,spot)
+    else{
+      if(last)last.auto=false
+      ref={id:nextId++,auto:true,...spot}
+      refs.push(ref)
+    }
+    if(playing===ref.id)playing=null
+  }
+  state.chat=''
+  markRegions(ref.id)
+  drawPanel()
+  $('#hint').textContent='Trecho #'+ref.id+' no pedido. Ctrl+clique cita mais um.'
+  $('#references').scrollTop=$('#references').scrollHeight
 }
 $('#cite').onclick=()=>{
   function field(id,label,items,index){
@@ -525,7 +554,7 @@ function chat(row){
     <div class="buttons"><button id="request" class="primary">Enviar exemplo</button>
       <small>Proposta fixa</small></div>`
   const box=$('#references')
-  if(!refs.length)box.innerHTML='<strong>Inclua um trecho da música</strong><p class="soft">Escolha um clipe e use “Citar trecho…” acima da régua.</p>'
+  if(!refs.length)box.innerHTML='<strong>Inclua um trecho da música</strong><p class="soft">Clique em um clipe para citar. Para várias faixas, use “Citar trecho…”.</p>'
   refs.forEach((ref,i)=>{
     const line=document.createElement('div')
     line.className='row'

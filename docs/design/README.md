@@ -4,4 +4,8 @@ Ricardo escolheu em 19/12/2026 a proposta C, "etapas": uma barra guia a pessoa p
 
 **Motivo da escolha:** um painel da IA na lateral tomaria espaço útil de mexer na música. Por isso, nenhum painel fixo ocupa as laterais da linha do tempo, e o que fica no rodapé pode ser recolhido.
 
-[tela-principal.html](tela-principal.html) é o protótipo escolhido, sem áudio e sem IA. Serve de referência visual, não de código para copiar. Tokens e especificação dos componentes saem da tarefa F0-5.
+- [Protótipo da tela principal](tela-principal.html): sem áudio e sem IA. Serve de referência visual, não de código para copiar.
+- [Tokens visuais](tokens.css)
+- [Componentes, interações e contraste AA](componentes.md)
+
+Ricardo aprovou o visual em 19/12/2026.
