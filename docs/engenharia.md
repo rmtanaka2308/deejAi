@@ -27,11 +27,14 @@ Um estúdio de música desktop, completo como o FL Studio, em que o iniciante ed
 
 ## Decisões já tomadas
 
-Estas decisões foram fechadas por Ricardo em dezembro de 2026 e valem como requisito. O que vier marcado como **sugestão** no resto do documento ainda pode mudar.
+Este arquivo, no repositório, é a versão oficial do documento; toda mudança entra por pull request. Estas decisões foram fechadas por Ricardo em dezembro de 2026 e valem como requisito. O que vier marcado como **sugestão** no resto do documento ainda pode mudar.
 
 | Área | Decisão |
 | --- | --- |
-| Plataforma | App desktop. Motor de áudio em C++ com JUCE. |
+| Plataforma | App desktop. Motor de áudio em C++ com JUCE. Windows primeiro; Linux e macOS depois. |
+| Experiência | Simples, para iniciantes. Tema escuro com o clima do Steam (azul-marinho e cinza-azulado), com identidade própria. Controles avançados ficam escondidos até serem pedidos. |
+| Repositório | Público, com licença AGPLv3. |
+| Processo | Claude planeja, orquestra, revisa e integra com testes e revisão aprovados. Codex escreve o C++, Antigravity escreve React e TypeScript, Codex 6.3 cuida do design. Ricardo decide produto, visual, arquitetura, dependências e fim de fase. |
 | Estúdio | Completo, tipo FL Studio: multitrack, mixer, efeitos, automação. Edição manual e pela IA no mesmo projeto. |
 | Conta da IA | Sem chave de API. O app roda o Claude Code ou o Codex já instalados e logados na assinatura do usuário, como faz o T3 Code. |
 | Como a IA edita | O estúdio expõe suas funções (cortar, mover, efeitos, volume e o resto) como ferramentas via MCP. |
@@ -62,17 +65,17 @@ Cada requisito tem um código (RF-xx) para que agentes de código e tarefas poss
 | RF-10 | Toda ação de RF-01 a RF-08 disponível como ferramenta MCP, com os mesmos parâmetros e validações. | 2 |
 | RF-11 | Escolher o agente (Claude Code ou Codex), ver se está instalado e logado, e mostrar como logar quando não estiver. | 2 |
 | RF-12 | Modo de aprovação: a IA propõe as mudanças, o usuário aceita ou rejeita; ou aplica direto. As mudanças da IA ficam agrupadas em um passo de desfazer por pedido. | 2 |
-| RF-13 | Automação de parâmetros (volume, pan, qualquer parâmetro de efeito) com curvas editáveis na linha do tempo. | 3 |
-| RF-14 | Piano roll e instrumentos MIDI simples (sampler e sintetizador básico). | 3 |
+| RF-13 | Automação de parâmetros (volume, pan, qualquer parâmetro de efeito) com curvas editáveis na linha do tempo. | 3A |
+| RF-14 | Piano roll e instrumentos MIDI simples (sampler e sintetizador básico). | 3C |
 | RF-15 | Suporte a plugins VST3 (e AU no macOS) de terceiros. | 4 |
-| RF-16 | Analisar cada faixa importada: BPM, grade de batidas, downbeats, tom, blocos de 8, 16 e 32 batidas, e seções (intro, verso, refrão). Guardar em cache. | 3 |
-| RF-17 | Ajustar o tempo de um clipe ao BPM do projeto sem mudar o tom (time-stretch), e mudar o tom sem mudar o tempo (pitch-shift). | 3 |
-| RF-18 | Indicar se dois trechos combinam em tom pela roda de Camelot e sugerir transposição. | 3 |
-| RF-19 | Emendar trechos: arrastar um trecho até o outro e o app alinha batidas e blocos; ou pedir em texto (“emenda o refrão da A no verso da B”). | 3 |
-| RF-20 | Tipos de transição: corte seco, crossfade, troca de graves (EQ), filtro, e troca por stems quando houver separação. | 3 |
-| RF-21 | Separar uma faixa em stems (voz, bateria, baixo, outros). | 3 |
+| RF-16 | Analisar cada faixa importada: BPM, grade de batidas, downbeats, tom, blocos de 8, 16 e 32 batidas, e seções (intro, verso, refrão). Guardar em cache. | 3A |
+| RF-17 | Ajustar o tempo de um clipe ao BPM do projeto sem mudar o tom (time-stretch), e mudar o tom sem mudar o tempo (pitch-shift). | 3A |
+| RF-18 | Indicar se dois trechos combinam em tom pela roda de Camelot e sugerir transposição. | 3A |
+| RF-19 | Emendar trechos: arrastar um trecho até o outro e o app alinha batidas e blocos; ou pedir em texto (“emenda o refrão da A no verso da B”). | 3B |
+| RF-20 | Tipos de transição: corte seco, crossfade, troca de graves (EQ), filtro, e troca por stems quando houver separação. | 3B |
+| RF-21 | Separar uma faixa em stems (voz, bateria, baixo, outros). | 3B |
 | RF-22 | Conectar o Spotify, importar playlists e casar cada faixa com arquivos da biblioteca local. | 4 |
-| RF-23 | Biblioteca local: escanear pastas, ler tags, guardar análise, buscar por artista, título, gênero, BPM e tom. | 3 |
+| RF-23 | Biblioteca local: escanear pastas, ler tags, guardar análise, buscar por artista, título, gênero, BPM e tom. | 3B |
 | RF-24 | Modo sala: criar sala, convidar pessoas, cada uma conecta o Spotify. | 5 |
 | RF-25 | Modo sala: calcular o gosto em comum (artistas, gêneros) e sugerir temas. | 5 |
 | RF-26 | Modo sala: votar em temas; mais votos vence; empate segue a ordem de chegada (FIFO). | 5 |
@@ -85,18 +88,18 @@ O áudio nunca pode falhar por causa da IA, da rede ou da interface: a thread de
 
 | Código | Requisito | Meta |
 | --- | --- | --- |
-| RNF-01 | Latência de saída com buffer de 256 amostras a 48 kHz | cerca de 5 ms, sem estalos em PC médio |
-| RNF-02 | Thread de áudio sem alocação de memória, locks ou chamadas de sistema | regra obrigatória, verificada em revisão |
+| RNF-01 | Latência de saída com buffer de 256 amostras a 48 kHz | cerca de 5 ms, sem estalos em PC médio. No Windows, medir com WASAPI exclusivo ou ASIO; o modo compartilhado pode ficar acima da meta |
+| RNF-02 | Thread de áudio sem alocação de memória, locks ou chamadas de sistema | regra obrigatória, verificada em revisão e, onde o compilador permitir, por RealtimeSanitizer na CI de Linux |
 | RNF-03 | Projeto de 32 faixas com 4 efeitos cada tocando sem falhas | PC com 8 núcleos e 16 GB de RAM |
-| RNF-04 | Sistemas operacionais | Linux primeiro (laptop do Ricardo); Windows e macOS depois |
-| RNF-05 | Uma ação da IA via MCP é aplicada e confirmada | menos de 100 ms por ferramenta, sem contar o tempo do modelo |
+| RNF-04 | Sistemas operacionais | Windows primeiro (PC desktop do Ricardo); Linux e macOS depois |
+| RNF-05 | Uma ação da IA via MCP é aplicada e confirmada | menos de 100 ms por ferramenta, sem contar o tempo do modelo. Em operações longas (importar, exportar, analisar, separar stems), o prazo vale para confirmar o início; progresso e conclusão são avisados depois |
 | RNF-06 | A IA nunca edita o arquivo de projeto direto no disco | só pelas ferramentas MCP, que validam e passam pelo desfazer |
 | RNF-07 | Salvamento seguro | escrita em arquivo temporário e troca atômica; autosave a cada 2 minutos |
 | RNF-08 | Análise de faixas fora da thread de áudio, com cache | faixa de 4 min analisada em menos de 30 s (sem stems) |
 | RNF-09 | Credenciais | o app não guarda login do Claude Code ou do Codex; tokens do Spotify no cofre do sistema (Secret Service no Linux, Windows Credential Manager, Keychain) |
 | RNF-10 | Privacidade no modo sala | só gosto agregado sai do aparelho de cada convidado; nenhum áudio trafega pela rede além da saída de som de quem hospeda |
 | RNF-11 | Código preparado para agentes | módulos pequenos, testes automáticos por módulo, CI rodando build e testes a cada commit |
-| RNF-12 | Licenças | toda dependência com licença compatível com uso pessoal; registrar licença de cada uma num arquivo THIRD\_PARTY.md |
+| RNF-12 | Licenças | toda dependência com licença compatível com a AGPLv3 do projeto; registrar licença de cada uma num arquivo THIRD\_PARTY.md |
 
 ## Arquitetura geral
 
@@ -104,7 +107,7 @@ O app é um processo C++ com JUCE que guarda o projeto e toca o áudio, mais um 
 
 *Diagram: A IA, a interface e a sala só mudam o projeto pelo barramento de comandos (arquitetura · app do estúdio, ponte de agentes e serviços externos)*
 
-A IA nunca toca no arquivo do projeto: ela chama ferramentas no Servidor MCP, que viram comandos. O motor de áudio só lê o modelo e roda isolado na thread de tempo real.
+A IA nunca toca no arquivo do projeto: ela chama ferramentas no Servidor MCP, que viram comandos. O motor de áudio roda isolado na thread de tempo real e nunca lê o modelo direto: a cada mudança, ele recebe por uma estrutura sem lock uma cópia imutável do que precisa tocar. As cópias antigas são liberadas fora da thread de áudio.
 
 ## Componentes
 
@@ -114,10 +117,10 @@ O app tem um dono único do estado: o Modelo do projeto. Interface, IA e modo sa
 | --- | --- | --- | --- |
 | Motor de áudio | C++ | Grafo de áudio, mixagem, efeitos, transporte, thread em tempo real | JUCE (AudioProcessorGraph, AudioDeviceManager) |
 | Modelo do projeto | C++ | Estado do projeto (faixas, clipes, mixer, automação), salvar e carregar | JUCE ValueTree (sugestão) |
-| Barramento de comandos | C++ | Recebe comandos tipados, valida, aplica no modelo, registra no desfazer | JUCE UndoManager (sugestão) |
+| Barramento de comandos | C++ | Recebe comandos tipados, valida, aplica no modelo, registra no desfazer | JUCE UndoManager (sugestão), configurado para não descartar passos: por padrão ele apaga os mais antigos, o que violaria o RF-07 |
 | Interface | C++ ou React | Linha do tempo, mixer, navegador de arquivos, painel de chat | React dentro do WebView do JUCE 8 (decidido em 19/12/2026) |
 | Servidor MCP | C++ | Expõe o barramento de comandos como ferramentas MCP para o agente | Servidor HTTP local em 127.0.0.1 com token (sugestão) |
-| Ponte de agentes | TypeScript (Node) | Inicia e conversa com Claude Code ou Codex, repassa eventos ao chat | Claude Agent SDK para o Claude Code; codex app-server (JSON-RPC por stdio) para o Codex. Mesmo modelo do T3 Code |
+| Ponte de agentes | TypeScript (Node) | Inicia e conversa com Claude Code ou Codex, repassa eventos ao chat | Binário oficial `claude` em stream-json para o Claude Code (sugestão; ver decisão 6); codex app-server (JSON-RPC por stdio) para o Codex. Mesmo modelo do T3 Code |
 | Importador de mídia | C++ | Abre qualquer áudio ou vídeo e converte para PCM interno | FFmpeg (libavformat, libavcodec, libswresample) |
 | Analisador | C++ | BPM, batidas, downbeats, tom, blocos, seções | Essentia (sugestão; licença AGPL, ok para uso pessoal) |
 | Separador de stems | Python ou ONNX | Voz, bateria, baixo, outros | Demucs (sugestão), rodando como processo separado |
@@ -146,8 +149,11 @@ Regras do formato:
 - Todo objeto tem um `id` estável (UUID). Ferramentas MCP e desfazer usam esses ids, nunca índices.
 - Tempo em **batidas** (número com casas decimais) para posições na linha do tempo, e em **amostras** dentro do arquivo de origem. Assim mudar o BPM não quebra o arranjo.
 - Volume em dB, pan de -1 a 1, parâmetros de efeito no valor real (Hz, ms, dB).
+- Um clipe sem time-stretch guarda a duração em amostras (`lengthSamples`). Ao mudar o BPM, o início acompanha a batida e o áudio mantém velocidade e duração; podem surgir espaços ou sobreposições. `lengthBeats` só vale para clipes com `stretch` ligado (fase 3A).
 - Campo `formatVersion` com migração automática entre versões.
-- A análise (BPM, batidas, tom) fica no cache, não no projeto, e é refeita se o arquivo mudar.
+- A análise automática (BPM, batidas, tom) fica no cache, não no projeto, e é refeita se o arquivo mudar. As correções feitas à mão ficam no projeto, junto da mídia, passam pelo desfazer e têm prioridade sobre o cache.
+
+O exemplo abaixo mostra um projeto da fase 3A em diante e usa ids curtos só para facilitar a leitura; no arquivo real, todo id é um UUID.
 
 ```json
 {
@@ -202,7 +208,7 @@ No Codex, a ponte usa `initialize`, `thread/start` e `turn/start` para mandar o 
 
 **Ferramentas MCP do estúdio (primeira lista, sugestão)**
 
-Cada ferramenta é um comando do barramento: valida os parâmetros, aplica no modelo e entra no desfazer. Toda ferramenta que muda algo devolve o novo estado resumido do objeto.
+As ferramentas se dividem em três tipos. As de **edição** são comandos do barramento: validam os parâmetros, aplicam no modelo e entram no desfazer. As de **leitura** e de **sessão** (tocar, salvar, exportar) também validam os parâmetros, mas não entram no desfazer. Toda ferramenta que muda algo devolve o novo estado resumido do objeto.
 
 | Grupo | Ferramentas |
 | --- | --- |
@@ -211,9 +217,9 @@ Cada ferramenta é um comando do barramento: valida os parâmetros, aplica no mo
 | Mixer | `set_volume`, `set_pan`, `set_mute`, `set_solo`, `route_track`, `add_bus` |
 | Efeitos | `add_effect`, `remove_effect`, `set_effect_params`, `list_effect_types` |
 | Automação | `add_automation_points`, `clear_automation` |
-| Tempo e tom | `set_project_tempo`, `sync_clip_to_tempo`, `set_clip_pitch`, `check_key_compatibility` |
+| Tempo e tom | `set_project_tempo`, `set_time_signature`, `sync_clip_to_tempo`, `set_clip_pitch`, `check_key_compatibility` |
 | Emendas | `find_sections`, `splice`, `create_transition`, `separate_stems` |
-| Sessão | `play_region`, `stop`, `export`, `undo`, `redo` |
+| Sessão | `create_project`, `open_project`, `save_project`, `save_project_as`, `play`, `play_region`, `pause`, `stop`, `set_loop`, `set_metronome`, `set_snap`, `export`, `undo`, `redo` |
 
 A IA não ouve o áudio. Para ela mixar, `get_mix_report` devolve números: loudness (LUFS) por faixa e no master, picos, energia por banda de frequência e conflitos de grave entre faixas (sugestão).
 
@@ -235,7 +241,7 @@ Uma emenda boa precisa de três coisas: mesmo tempo, troca no começo de um bloc
 4. Agrupar compassos em blocos de 8, 16 e 32 batidas a partir do primeiro downbeat forte.
 5. Detectar o tom (ex.: Lá menor) e converter para a notação Camelot (ex.: 8A).
 6. Segmentar em seções (intro, verso, refrão, ponte, fim) por mudança de energia e repetição.
-7. Guardar tudo no cache com a confiança de cada valor; o usuário pode corrigir BPM, primeiro tempo e tom à mão.
+7. Guardar tudo no cache com a confiança de cada valor; o usuário pode corrigir BPM, primeiro tempo e tom à mão, e a correção fica no projeto.
 
 **Compatibilidade de tom (RF-18)**
 
@@ -322,7 +328,7 @@ O Spotify mudou muito em 2024 a 2026 e hoje limita apps pessoais a 5 pessoas al�
 **FFmpeg**
 
 - Usado por biblioteca (libavformat, libavcodec, libswresample), não chamando o executável, para abrir qualquer áudio ou vídeo e converter para PCM float 32 bits na taxa do projeto.
-- Compilar sem componentes GPL não livres, ou aceitar GPL, já que o projeto é pessoal (sugestão).
+- Compilar sem os componentes marcados como não livres (`--enable-nonfree`), que não podem ser redistribuídos. Componentes GPL são aceitos só se a licença for compatível com a AGPLv3: GPLv3 ou “GPLv2 ou posterior”, nunca “somente GPLv2”. Conferir cada componente habilitado.
 
 **Spotify Web API (só metadados, nunca áudio)**
 
@@ -340,6 +346,8 @@ O Spotify mudou muito em 2024 a 2026 e hoje limita apps pessoais a 5 pessoas al�
 
 Login: OAuth com PKCE, redirecionando para um endereço de loopback do próprio app; tokens guardados no cofre do sistema (RNF-09).
 
+No modo sala, o loopback não serve para o celular do convidado: fora dele o Spotify [exige HTTPS no endereço de retorno](https://developer.spotify.com/documentation/web-api/concepts/redirect_uri). A página servida pela rede local vai precisar de uma solução com HTTPS, a decidir antes da fase 5 (decisão 3).
+
 **MusicBrainz**
 
 - Web Service v2 em JSON: busca de artista por nome, gravação por ISRC, com `inc=genres+tags`.
@@ -350,13 +358,16 @@ Login: OAuth com PKCE, redirecionando para um endereço de loopback do próprio 
 
 ## Fases e MVP
 
-O MVP são as fases 1 e 2: um estúdio de áudio simples que funciona sozinho e que a IA já consegue editar. Cada fase só começa quando o critério de saída da anterior passa. A ordem é sugestão.
+O MVP são as fases 0 a 2: um estúdio de áudio simples que funciona sozinho e que a IA já consegue editar. Cada fase só começa quando o critério de saída da anterior passa. A ordem é sugestão.
 
-1. **Fase 1, estúdio base:** RF-01 a RF-08. Saída: importar 3 arquivos (MP3, FLAC e um vídeo MP4), arranjar, mixar com EQ e compressor, desfazer tudo, salvar, reabrir e exportar um WAV igual ao que tocou.
-2. **Fase 2, IA editando:** RF-09 a RF-12. Saída: pedir em texto “abaixa a faixa 2 em 3 dB, corta os 8 primeiros compassos e põe um reverb leve na voz” no Claude Code e no Codex, ver as mudanças no projeto e desfazer tudo com um passo.
-3. **Fase 3, emendas e biblioteca:** RF-13, RF-14, RF-16 a RF-21, RF-23. Saída: emendar o refrão de uma música no verso de outra com BPMs diferentes, no bloco certo, sem mudar o tom, por arrastar e por texto.
-4. **Fase 4, Spotify e plugins:** RF-15 e RF-22. Saída: importar uma playlist do Spotify e ver quais faixas existem na biblioteca local.
-5. **Fase 5, modo sala:** RF-24 a RF-28. Saída: 3 pessoas numa sala, votos mudando o tema, o DJ de IA trocando de faixa no fim de um bloco, e alguém assumindo como DJ e devolvendo.
+1. **Fase 0, fundação:** projeto compilando, CI e dois testes de risco. Saída: build e testes passando no Windows e no Linux; uma linha do tempo de 32 faixas fluida no WebView; um WAV tocando com a latência medida. Se a linha do tempo não ficar fluida, a decisão 5 volta para Ricardo.
+2. **Fase 1, estúdio base:** RF-01 a RF-08. Saída: importar 3 arquivos (MP3, FLAC e um vídeo MP4), arranjar, mixar com EQ e compressor, desfazer tudo, salvar, reabrir e exportar um WAV igual ao que tocou.
+3. **Fase 2, IA editando:** RF-09 a RF-12. Saída: pedir em texto “abaixa a faixa 2 em 3 dB, corta os 8 primeiros compassos e põe um reverb leve na voz” no Claude Code e no Codex, ver as mudanças no projeto e desfazer tudo com um passo.
+4. **Fase 3A, análise e tempo:** RF-13, RF-16 a RF-18. Saída: duas músicas com BPMs diferentes tocando no mesmo tempo, sem mudar o tom, com aviso de compatibilidade.
+5. **Fase 3B, emendas, stems e biblioteca:** RF-19 a RF-21, RF-23. Saída: emendar o refrão de uma música no verso de outra com BPMs diferentes, no bloco certo, sem mudar o tom, por arrastar e por texto.
+6. **Fase 3C, MIDI:** RF-14. Saída: escrever uma melodia no piano roll, tocá-la com o sampler e com o sintetizador, e exportar.
+7. **Fase 4, Spotify e plugins:** RF-15 e RF-22. Saída: importar uma playlist do Spotify e ver quais faixas existem na biblioteca local.
+8. **Fase 5, modo sala:** RF-24 a RF-28. Saída: 3 pessoas numa sala, votos mudando o tema, o DJ de IA trocando de faixa no fim de um bloco, e alguém assumindo como DJ e devolvendo.
 
 Dentro de cada fase, a sugestão é pedir aos agentes uma tarefa por requisito, com teste automático, e só juntar ao código principal com o build e os testes passando.
 
@@ -366,23 +377,23 @@ Três decisões vieram da conversa (1 a 3); as outras surgiram ao escrever este 
 
 | # | Decisão | Opções | Sugestão | Trava |
 | --- | --- | --- | --- | --- |
-| 1 | Download de músicas | Fora do app, ou dentro | Fora do app: o estúdio só abre arquivos que o usuário já tem. Sugerido na conversa e ainda não confirmado | Fase 3 |
-| 2 | Transição padrão | Corte seco ou suave | Suave (troca de graves) quando BPM e tom combinam; corte seco no início de bloco quando não combinam | Fase 3 |
-| 3 | Rede do modo sala | Rede local com página web e QR code; servidor na nuvem; ponto a ponto | Rede local: o PC do anfitrião serve a página da sala, convidados entram pelo celular lendo um QR code | Fase 5 |
+| 1 | Download de músicas | Fora do app, ou dentro | Fora do app: o estúdio só abre arquivos que o usuário já tem. Sugerido na conversa e ainda não confirmado | Fase 3B |
+| 2 | Transição padrão | Corte seco ou suave | Suave (troca de graves) quando BPM e tom combinam; corte seco no início de bloco quando não combinam | Fase 3B |
+| 3 | Rede do modo sala | Rede local com página web e QR code; servidor na nuvem; ponto a ponto | Rede local: o PC do anfitrião serve a página da sala, convidados entram pelo celular lendo um QR code. O login do Spotify pelo celular exige HTTPS, ainda sem solução definida | Fase 5 |
 | 4 | Limite de 6 contas Spotify | Aceitar; permitir convidado sem Spotify escolhendo artistas à mão; somar Last.fm | Aceitar o limite e deixar convidado sem Spotify escolher 5 artistas à mão | Fase 5 |
 | 5 | Tecnologia da interface | JUCE nativo; React dentro do WebView do JUCE 8 | Decidido em 19/12/2026: React no WebView, porque agentes de código escrevem React melhor que UI em JUCE, e o motor continua em C++ | Fase 1 |
-| 6 | Como iniciar o Claude Code | Binário `claude` em stream-json; Claude Agent SDK | Binário direto, por ficar mais claro dentro dos termos da Anthropic para uso com assinatura | Fase 2 |
+| 6 | Como iniciar o Claude Code | Binário `claude` em stream-json; Claude Agent SDK | Binário direto, por ficar mais claro dentro dos termos da Anthropic para uso com assinatura. Com o repositório público isso pesa mais, porque outras pessoas usariam as próprias contas e o SDK pede chave de API | Fase 2 |
 | 7 | Duração de um tema | 1 faixa; N faixas; até alguém votar | Continua até haver tema na fila; troca no próximo ponto de troca | Fase 5 |
-| 8 | Outros sistemas | Só Linux; Linux e Windows; os três | Decidido: Linux primeiro, porque é o sistema do laptop do Ricardo | Fase 4 |
-| 9 | Bibliotecas de análise e stretch | Essentia ou madmom/Beat This; Rubber Band ou Signalsmith Stretch | Testar as duas de cada com 10 faixas e ficar com a mais precisa | Fase 3 |
+| 8 | Outros sistemas | Só Windows; Windows e Linux; os três | Decidido: Windows primeiro, porque o desenvolvimento acontece no PC desktop do Ricardo (substitui a decisão anterior, de Linux primeiro) | Fase 4 |
+| 9 | Bibliotecas de análise e stretch | Essentia ou madmom/Beat This; Rubber Band ou Signalsmith Stretch | Testar as duas de cada com 10 faixas e ficar com a mais precisa | Fase 3A |
 
 ### Base do app: C++ com JUCE ou Rust com fastframe
 
-Decidido em 19/12/2026: a base fica em C++ com JUCE. Os dois rodam no Linux, mas o fastframe cobre a casca do app e não o motor de um estúdio. O fastframe é a base do Spotifast e do ZapFast, do mesmo criador.
+Decidido em 19/12/2026: a base fica em C++ com JUCE. Os dois rodam no Windows e no Linux, mas o fastframe cobre a casca do app e não o motor de um estúdio. O fastframe é a base do Spotifast e do ZapFast, do mesmo criador.
 
 | Critério | C++ com JUCE | Rust com fastframe |
 | --- | --- | --- |
-| Linux (prioridade) | Suportado | Suportado, junto com Windows e macOS |
+| Windows (prioridade) | Suportado | Suportado, junto com Linux e macOS |
 | Interface | Componentes JUCE ou React no WebView | egui desenhado na GPU, sem WebView; temas, painéis encaixáveis e ícones prontos |
 | Motor de áudio | Grafo de áudio, mixagem e efeitos no próprio JUCE | fastframe-audio só toca e grava; mixer, efeitos e grafo feitos à mão |
 | Plugins VST3 (RF-15) | Hospeda VST3 | rack 0.4.8: VST3 experimental no Linux, CLAP só planejado |
@@ -396,32 +407,24 @@ Fontes: [fastframe](https://fastframe.dev), [Spotifast](https://raw.githubuserco
 
 ## Guia para agentes de código
 
-Este documento é a fonte da verdade do projeto: cada tarefa pedida a um agente cita os códigos RF e RNF que ela cobre. Sugestão de regras para copiar no `AGENTS.md` e no `CLAUDE.md` do repositório:
-
-- Nunca alocar memória, travar mutex, fazer E/S ou registrar log na thread de áudio (RNF-02). Comunicação com ela só por filas sem lock.
-- Toda mudança no projeto passa pelo barramento de comandos. A interface, a IA e o modo sala nunca mexem no modelo direto.
-- Toda ferramenta MCP nova tem: esquema de parâmetros, validação, entrada no desfazer e teste.
-- Posições na linha do tempo em batidas; dentro do arquivo, em amostras. Ids sempre UUID.
-- Uma tarefa por vez, pequena, com teste automático; build e testes passando antes de juntar ao código principal.
-- Dependência nova só com licença anotada em `THIRD_PARTY.md` (RNF-12).
-- Nada de chave de API, token ou login do Claude, Codex ou Spotify no código ou no repositório.
+Este documento é a fonte da verdade do projeto: cada tarefa pedida a um agente cita os códigos RF e RNF que ela cobre. As regras de trabalho ficam em [AGENTS.md](../AGENTS.md), na raiz do repositório, e valem para todos os agentes.
 
 Estrutura de pastas sugerida:
 
 ```
-estudio/
-  engine/        motor de áudio, modelo, comandos (C++, JUCE)
-  mcp/           servidor MCP local (C++)
-  ui/            interface (React no WebView)
-  bridge/        ponte de agentes (TypeScript: Claude Code e Codex)
-  analysis/      análise, stretch, stems
-  library/       biblioteca local, Spotify, MusicBrainz
-  room/          modo sala
-  tests/
-  docs/          este documento exportado e decisões
+engine/        motor de áudio, modelo, comandos (C++, JUCE)
+app/           janela, WebView e ligação entre as partes (C++)
+mcp/           servidor MCP local (C++), fase 2
+ui/            interface (React no WebView)
+bridge/        ponte de agentes (TypeScript: Claude Code e Codex), fase 2
+analysis/      análise, stretch, stems, fase 3
+library/       biblioteca local, Spotify, MusicBrainz, fases 3 e 4
+room/          modo sala, fase 5
+tests/         testes que cruzam módulos
+docs/          este documento e o registro de decisões
 ```
 
-Primeira tarefa sugerida para o agente: criar o projeto JUCE com CMake, abrir a saída de áudio, tocar um arquivo WAV numa faixa e ter um teste que renderiza offline e compara o resultado.
+Cada pasta nasce quando a fase dela começa.
 
 **Fontes consultadas em 19/12/2026**
 

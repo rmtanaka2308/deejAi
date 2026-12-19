@@ -1,0 +1,56 @@
+# Regras para agentes
+
+Valem para qualquer agente (Claude, Codex, Antigravity) e para pessoas. O quê construir está em [docs/engenharia.md](docs/engenharia.md), que é a fonte da verdade. Se uma tarefa contradisser o documento, pare e avise; não escolha sozinho.
+
+## Papéis
+
+| Quem | Faz |
+| --- | --- |
+| Ricardo | Decide produto, visual, arquitetura, dependências e fim de fase |
+| Claude | Planeja, divide tarefas, revisa e integra |
+| Codex | C++: motor, modelo, comandos, MCP |
+| Antigravity | React e TypeScript: interface e ponte de agentes |
+| Codex 6.3 | Design: telas, tokens e especificação de componentes |
+
+Quem escreve o código não o revisa. No máximo duas tarefas em paralelo, sempre em áreas diferentes do código.
+
+## Regras que não se quebram
+
+1. **Thread de áudio:** nunca alocar ou liberar memória, travar mutex, fazer E/S, registrar log ou chamar o sistema (RNF-02). A comunicação com ela usa só estruturas sem lock. Ela nunca lê o modelo do projeto: recebe cópias imutáveis, e a memória antiga é liberada em outra thread.
+2. **Barramento de comandos:** toda mudança no projeto passa por ele. Interface, IA e modo sala nunca mexem no modelo direto.
+3. **Edição é desfazível:** todo comando de edição valida os parâmetros, entra no desfazer e tem teste de aplicar, desfazer e refazer.
+4. **Unidades:** posição na linha do tempo em batidas; posição dentro do arquivo em amostras; volume em dB; pan de -1 a 1.
+5. **Ids:** sempre UUID, nunca índice.
+6. **Dependências:** dependência nova precisa da aprovação de Ricardo, licença compatível com a AGPLv3, versão fixada e linha em [THIRD_PARTY.md](THIRD_PARTY.md).
+7. **Segredos:** nenhum token, login ou chave no código, nos testes, nos logs ou no repositório. O repositório é público.
+8. **Mídia de teste:** só áudio gerado por código ou com licença livre registrada. Nunca música comercial.
+
+## Fluxo de uma tarefa
+
+1. Cada tarefa é uma issue, com os códigos RF e RNF que cobre e os critérios de aceite.
+2. Um branch por tarefa, saído da `main`: `feat/…`, `fix/…`, `docs/…` ou `chore/…`.
+3. Mudança pequena, só o que a tarefa pede. Problema encontrado fora do escopo vira issue nova.
+4. Um pull request por tarefa, dizendo o que mudou, como foi testado e o que **não** foi verificado.
+5. Entra na `main` com CI verde, revisão de outro agente e comentários resolvidos. Mudança em uma área que Ricardo decide espera a aprovação dele. Enquanto a CI não existir (antes da fase 0 criá-la), a revisão e os testes locais descritos no pull request valem no lugar dela.
+
+Nunca desligue, pule ou afrouxe um teste para a CI passar. Nunca diga que testou algo que não executou.
+
+## Testes
+
+- Regra de negócio e comando: teste unitário.
+- Áudio: renderização offline comparada ao esperado, com a tolerância escrita no teste e explicada. Não compare bytes quando houver codec com perdas ou ponto flutuante entre plataformas.
+- Interface: teste de componente e, nos fluxos principais, de ponta a ponta.
+- Correção de defeito: primeiro um teste que falha, depois a correção.
+- O que só dá para conferir ouvindo ou olhando vai para uma lista no pull request, para Ricardo.
+
+## Estilo
+
+- Código, nomes e comentários em inglês. Documentação, issues, pull requests, commits e textos da interface em português do Brasil.
+- Comentário explica o porquê, não repete o código.
+- Commit no presente: "Adiciona…", "Corrige…".
+- Módulos pequenos, cada um com uma responsabilidade.
+- Na interface, escreva para quem nunca produziu música. Termo técnico vem com explicação curta.
+
+## Decisões de arquitetura
+
+Decisão técnica difícil de reverter ganha um registro em [docs/adr](docs/adr/README.md), no mesmo pull request. Só Ricardo muda o estado para "Aceita".

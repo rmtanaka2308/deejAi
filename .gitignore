@@ -1,0 +1,25 @@
+# Build
+/build/
+/out/
+CMakeUserPresets.json
+vcpkg_installed/
+
+# Node
+node_modules/
+dist/
+coverage/
+playwright-report/
+test-results/
+
+# Editores e sistema
+.vs/
+.vscode/
+.idea/
+Thumbs.db
+.DS_Store
+
+# Segredos e configuração local
+.env
+.env.*
+!.env.example
+.claude/settings.local.json
