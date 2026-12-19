@@ -15,6 +15,7 @@ Projeto pessoal, sem fins lucrativos, em fase de planejamento: ainda não há ap
 
 - [Documento de engenharia](docs/engenharia.md): requisitos, arquitetura, fases e decisões em aberto. É a versão oficial.
 - [Plano das fases 0 e 1](docs/plano-fases-0-e-1.md): escolhas técnicas e tarefas, aprovado.
+- [Comparativo com projetos similares](docs/comparativo.md)
 - [Regras para agentes](AGENTS.md): papéis, fluxo de trabalho e padrões de código.
 - [Decisões de arquitetura](docs/adr/README.md)
 - [Dependências de terceiros](THIRD_PARTY.md)
