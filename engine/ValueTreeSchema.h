@@ -92,6 +92,117 @@ inline juce::ValueTree createProjectTree(const ProjectInit &init)
     return root;
 }
 
+inline juce::ValueTree createEffectsTree(const std::vector<Effect> &effects)
+{
+    juce::ValueTree effectsTree(kEffects);
+    for (const auto &effect : effects)
+    {
+        juce::ValueTree fx(kEffect);
+        fx.setProperty(kId, toJuceString(effect.id), nullptr);
+        fx.setProperty(kType, toJuceString(effect.type), nullptr);
+
+        std::map<std::string, double> resolvedParams;
+        if (const auto *spec = findEffectType(effect.type); spec != nullptr)
+        {
+            for (const auto &param : spec->params)
+                resolvedParams.emplace(std::string(param.name), quantizeDouble(param.defaultValue));
+        }
+        for (const auto &[name, value] : effect.params)
+            resolvedParams[name] = quantizeDouble(value);
+
+        juce::ValueTree paramsTree(kParams);
+        for (const auto &[name, value] : resolvedParams)
+        {
+            juce::ValueTree paramTree(kParam);
+            paramTree.setProperty(kName, toJuceString(name), nullptr);
+            paramTree.setProperty(kValue, value, nullptr);
+            paramsTree.appendChild(paramTree, nullptr);
+        }
+        fx.appendChild(paramsTree, nullptr);
+        effectsTree.appendChild(fx, nullptr);
+    }
+    return effectsTree;
+}
+
+inline void writeMixerProperties(juce::ValueTree &tree, const Mixer &mixer)
+{
+    tree.setProperty(kVolumeDb, quantizeDouble(mixer.volumeDb), nullptr);
+    tree.setProperty(kPan, quantizeDouble(mixer.pan), nullptr);
+    tree.setProperty(kMute, mixer.mute, nullptr);
+    tree.setProperty(kSolo, mixer.solo, nullptr);
+    tree.setProperty(kOutput, toJuceString(mixer.output), nullptr);
+}
+
+inline juce::ValueTree createProjectTreeFromSnapshot(const ProjectSnapshot &snap)
+{
+    juce::ValueTree root(kProject);
+    root.setProperty(kFormatVersion, snap.formatVersion, nullptr);
+    root.setProperty(kId, toJuceString(snap.id), nullptr);
+    root.setProperty(kName, toJuceString(snap.name), nullptr);
+    root.setProperty(kSampleRate, snap.sampleRate, nullptr);
+    root.setProperty(kBpm, quantizeDouble(snap.tempo.bpm), nullptr);
+    root.setProperty(kTimeSigNumerator, snap.tempo.timeSignature.numerator, nullptr);
+    root.setProperty(kTimeSigDenominator, snap.tempo.timeSignature.denominator, nullptr);
+
+    juce::ValueTree mediaList(kMediaList);
+    for (const auto &item : snap.media)
+    {
+        juce::ValueTree media(kMedia);
+        media.setProperty(kId, toJuceString(item.id), nullptr);
+        media.setProperty(kPath, toJuceString(item.path), nullptr);
+        media.setProperty(kHash, toJuceString(item.hash), nullptr);
+        media.setProperty(kDurationSamples, static_cast<juce::int64>(item.durationSamples), nullptr);
+        mediaList.appendChild(media, nullptr);
+    }
+    root.appendChild(mediaList, nullptr);
+
+    juce::ValueTree tracks(kTracks);
+    for (const auto &track : snap.tracks)
+    {
+        juce::ValueTree trackTree(kTrack);
+        trackTree.setProperty(kId, toJuceString(track.id), nullptr);
+        trackTree.setProperty(kName, toJuceString(track.name), nullptr);
+        writeMixerProperties(trackTree, track.mixer);
+        trackTree.appendChild(createEffectsTree(track.effects), nullptr);
+
+        juce::ValueTree clips(kClips);
+        for (const auto &clip : track.clips)
+        {
+            juce::ValueTree clipTree(kClip);
+            clipTree.setProperty(kId, toJuceString(clip.id), nullptr);
+            clipTree.setProperty(kMediaId, toJuceString(clip.mediaId), nullptr);
+            clipTree.setProperty(kStartBeat, quantizeDouble(clip.startBeat), nullptr);
+            clipTree.setProperty(kLengthSamples, static_cast<juce::int64>(clip.lengthSamples), nullptr);
+            clipTree.setProperty(kSourceOffsetSamples, static_cast<juce::int64>(clip.sourceOffsetSamples), nullptr);
+            clipTree.setProperty(kFadeInBeats, quantizeDouble(clip.fadeInBeats), nullptr);
+            clipTree.setProperty(kFadeOutBeats, quantizeDouble(clip.fadeOutBeats), nullptr);
+            clips.appendChild(clipTree, nullptr);
+        }
+        trackTree.appendChild(clips, nullptr);
+        tracks.appendChild(trackTree, nullptr);
+    }
+    root.appendChild(tracks, nullptr);
+
+    juce::ValueTree buses(kBuses);
+    for (const auto &bus : snap.buses)
+    {
+        juce::ValueTree busTree(kBus);
+        busTree.setProperty(kId, toJuceString(bus.id), nullptr);
+        busTree.setProperty(kName, toJuceString(bus.name), nullptr);
+        writeMixerProperties(busTree, bus.mixer);
+        busTree.appendChild(createEffectsTree(bus.effects), nullptr);
+        buses.appendChild(busTree, nullptr);
+    }
+    root.appendChild(buses, nullptr);
+
+    juce::ValueTree master(kMaster);
+    master.setProperty(kVolumeDb, quantizeDouble(snap.master.volumeDb), nullptr);
+    master.appendChild(createEffectsTree(snap.master.effects), nullptr);
+    root.appendChild(master, nullptr);
+
+    return root;
+}
+
 inline Effect readEffect(const juce::ValueTree &effectTree)
 {
     Effect fx;

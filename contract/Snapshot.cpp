@@ -1,10 +1,74 @@
 #include "Snapshot.h"
 #include "Json.h"
+#include <cmath>
+#include <limits>
 #include <utility>
 namespace deejai::wire
 {
 namespace
 {
+constexpr double kMaxSafeJsonInt = 9007199254740991.0;
+
+int checkedInt(const Json &value, const std::string &path)
+{
+    const double n = value.number();
+    if (!std::isfinite(n) || value.fractional || n < static_cast<double>(std::numeric_limits<int>::min()) ||
+        n > static_cast<double>(std::numeric_limits<int>::max()))
+        throw Error{"OutOfRange", path, "Integer outside 32-bit signed range"};
+    return static_cast<int>(n);
+}
+
+std::int64_t checkedSafeInt64(const Json &value, const std::string &path)
+{
+    const double n = value.number();
+    if (!std::isfinite(n) || value.fractional || n < -kMaxSafeJsonInt || n > kMaxSafeJsonInt)
+        throw Error{"OutOfRange", path, "Integer outside safe JSON range"};
+    return static_cast<std::int64_t>(n);
+}
+
+Effect decodeEffect(const Json &v)
+{
+    Effect fx;
+    fx.id = v["id"].str();
+    fx.type = v["type"].str();
+    for (const auto &[name, val] : v["params"].object())
+        fx.params.emplace(name, val.number());
+    return fx;
+}
+
+std::vector<Effect> decodeEffects(const Json &v)
+{
+    std::vector<Effect> out;
+    out.reserve(v.array().size());
+    for (const auto &item : v.array())
+        out.push_back(decodeEffect(item));
+    return out;
+}
+
+Mixer decodeMixer(const Json &v)
+{
+    Mixer m;
+    m.volumeDb = v["volumeDb"].number();
+    m.pan = v["pan"].number();
+    m.mute = v["mute"].boolean();
+    m.solo = v["solo"].boolean();
+    m.output = v["output"].str();
+    return m;
+}
+
+Clip decodeClip(const Json &v, const std::string &path)
+{
+    Clip c;
+    c.id = v["id"].str();
+    c.mediaId = v["mediaId"].str();
+    c.startBeat = v["startBeat"].number();
+    c.lengthSamples = checkedSafeInt64(v["lengthSamples"], path + ".lengthSamples");
+    c.sourceOffsetSamples = checkedSafeInt64(v["sourceOffsetSamples"], path + ".sourceOffsetSamples");
+    c.fadeInBeats = v["fadeInBeats"].number();
+    c.fadeOutBeats = v["fadeOutBeats"].number();
+    return c;
+}
+
 Object item(const MediaItem &m)
 {
     return {{"id", m.id}, {"path", m.path}, {"hash", m.hash}, {"durationSamples", m.durationSamples}};
@@ -64,5 +128,70 @@ Json snapshot(const ProjectSnapshot &p)
                   {"tracks", items(p.tracks)},
                   {"buses", items(p.buses)},
                   {"master", Object{{"volumeDb", p.master.volumeDb}, {"effects", items(p.master.effects)}}}};
+}
+
+ProjectSnapshot decodeSnapshot(const Json &value)
+{
+    ProjectSnapshot p;
+    p.formatVersion = checkedInt(value["formatVersion"], "formatVersion");
+    p.id = value["id"].str();
+    p.name = value["name"].str();
+    p.sampleRate = checkedInt(value["sampleRate"], "sampleRate");
+
+    const auto &tempo = value["tempo"];
+    p.tempo.bpm = tempo["bpm"].number();
+    const auto &sig = tempo["timeSignature"].array();
+    p.tempo.timeSignature.numerator = checkedInt(sig[0], "tempo.timeSignature[0]");
+    p.tempo.timeSignature.denominator = checkedInt(sig[1], "tempo.timeSignature[1]");
+
+    const auto &mediaArr = value["media"].array();
+    p.media.reserve(mediaArr.size());
+    for (std::size_t i = 0; i < mediaArr.size(); ++i)
+    {
+        const auto &m = mediaArr[i];
+        MediaItem item;
+        item.id = m["id"].str();
+        item.path = m["path"].str();
+        item.hash = m["hash"].str();
+        item.durationSamples =
+            checkedSafeInt64(m["durationSamples"], "media[" + std::to_string(i) + "].durationSamples");
+        p.media.push_back(std::move(item));
+    }
+
+    const auto &tracksArr = value["tracks"].array();
+    p.tracks.reserve(tracksArr.size());
+    for (std::size_t i = 0; i < tracksArr.size(); ++i)
+    {
+        const auto &t = tracksArr[i];
+        Track track;
+        track.id = t["id"].str();
+        track.name = t["name"].str();
+        track.mixer = decodeMixer(t["mixer"]);
+        track.effects = decodeEffects(t["effects"]);
+        const auto &clipsArr = t["clips"].array();
+        track.clips.reserve(clipsArr.size());
+        for (std::size_t c = 0; c < clipsArr.size(); ++c)
+            track.clips.push_back(
+                decodeClip(clipsArr[c], "tracks[" + std::to_string(i) + "].clips[" + std::to_string(c) + "]"));
+        p.tracks.push_back(std::move(track));
+    }
+
+    const auto &busesArr = value["buses"].array();
+    p.buses.reserve(busesArr.size());
+    for (const auto &b : busesArr)
+    {
+        Bus bus;
+        bus.id = b["id"].str();
+        bus.name = b["name"].str();
+        bus.mixer = decodeMixer(b["mixer"]);
+        bus.effects = decodeEffects(b["effects"]);
+        p.buses.push_back(std::move(bus));
+    }
+
+    const auto &master = value["master"];
+    p.master.volumeDb = master["volumeDb"].number();
+    p.master.effects = decodeEffects(master["effects"]);
+
+    return p;
 }
 } // namespace deejai::wire

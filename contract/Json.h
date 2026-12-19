@@ -78,6 +78,7 @@ struct Json
 };
 Json parse(std::string_view text);
 std::string encode(const Json &value);
+std::string encodePretty(const Json &value, int indentSpaces = 2);
 const Json &definitions();
 void validate(const Json &value, const Json &schema, const std::string &path = "");
 } // namespace deejai::wire

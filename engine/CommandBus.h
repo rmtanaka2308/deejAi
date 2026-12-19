@@ -42,7 +42,14 @@ class CommandBus
     CommandBus();
 
     // Validates and creates a project with explicit initial metadata.
-    static CreateResult create(const ProjectInit &init);
+    static CreateResult create(const ProjectInit &init, std::uint64_t initialRevision = 0);
+
+    // Validates all model invariants on `snapshot` without mutating any bus.
+    static std::optional<CommandError> validateSnapshot(const ProjectSnapshot &snapshot);
+
+    // Validates all model invariants on `snapshot` and creates a bus directly
+    // from it with an empty undo/redo history and the given starting revision.
+    static CreateResult fromSnapshot(const ProjectSnapshot &snapshot, std::uint64_t initialRevision = 0);
 
     ~CommandBus();
 

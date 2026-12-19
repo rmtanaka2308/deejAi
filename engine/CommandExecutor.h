@@ -46,6 +46,11 @@ struct ExecutionOutcome
 
 std::optional<CommandError> validateProjectInit(const ProjectInit &init);
 
+// Validates all model invariants on a full ProjectSnapshot before hydrating a
+// CommandBus directly (without replaying commands). Fades may exceed clip length
+// because split/trim/tempo changes can leave valid clips in that state.
+std::optional<CommandError> validateProjectSnapshot(const ProjectSnapshot &snapshot);
+
 // Validates and applies a command to `root`.
 // If validation fails or the command is a no-op, `root`, `undoManager`, and
 // `beforeMutate` are never touched.

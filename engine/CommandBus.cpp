@@ -21,10 +21,10 @@ struct CommandBus::Impl
         bool active = true;
     };
 
-    explicit Impl(const ProjectInit &init)
+    explicit Impl(juce::ValueTree initialRoot, std::uint64_t initialRevision)
         // Configure JUCE UndoManager not to discard older transactions (RF-07).
-        : undoManager(std::numeric_limits<int>::max(), std::numeric_limits<int>::max()),
-          root(schema::createProjectTree(init))
+        : undoManager(std::numeric_limits<int>::max(), std::numeric_limits<int>::max()), root(std::move(initialRoot)),
+          revision(initialRevision)
     {
     }
 
@@ -93,7 +93,8 @@ struct CommandBus::Impl
 };
 
 CommandBus::CommandBus()
-    : CommandBus(std::make_unique<Impl>(ProjectInit{generateId(), "Untitled", 48000, 120.0, {4, 4}}))
+    : CommandBus(std::make_unique<Impl>(
+          schema::createProjectTree(ProjectInit{generateId(), "Untitled", 48000, 120.0, {4, 4}}), 0))
 {
 }
 
@@ -105,11 +106,27 @@ CommandBus::~CommandBus() = default;
 CommandBus::CommandBus(CommandBus &&) noexcept = default;
 CommandBus &CommandBus::operator=(CommandBus &&) noexcept = default;
 
-CommandBus::CreateResult CommandBus::create(const ProjectInit &init)
+CommandBus::CreateResult CommandBus::create(const ProjectInit &init, std::uint64_t initialRevision)
 {
     if (auto err = internal::validateProjectInit(init))
         return {nullptr, std::move(err)};
-    return {std::unique_ptr<CommandBus>(new CommandBus(std::make_unique<Impl>(init))), std::nullopt};
+    return {std::unique_ptr<CommandBus>(
+                new CommandBus(std::make_unique<Impl>(schema::createProjectTree(init), initialRevision))),
+            std::nullopt};
+}
+
+std::optional<CommandError> CommandBus::validateSnapshot(const ProjectSnapshot &snapshot)
+{
+    return internal::validateProjectSnapshot(snapshot);
+}
+
+CommandBus::CreateResult CommandBus::fromSnapshot(const ProjectSnapshot &snapshot, std::uint64_t initialRevision)
+{
+    if (auto err = validateSnapshot(snapshot))
+        return {nullptr, std::move(err)};
+    return {std::unique_ptr<CommandBus>(new CommandBus(
+                std::make_unique<Impl>(schema::createProjectTreeFromSnapshot(snapshot), initialRevision))),
+            std::nullopt};
 }
 
 CommandResult CommandBus::execute(const Command &command)
