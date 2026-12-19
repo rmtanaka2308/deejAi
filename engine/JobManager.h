@@ -1,0 +1,183 @@
+#pragma once
+
+#include "CommandBus.h"
+
+#include <cstddef>
+#include <cstdint>
+#include <functional>
+#include <memory>
+#include <optional>
+#include <string>
+#include <variant>
+#include <vector>
+
+namespace deejai
+{
+// Proves the whole path (contract, worker thread, events, page reload) without touching files.
+struct SelfTestJob
+{
+    int steps = 1;
+    int stepMs = 0;
+    bool fail = false;
+};
+
+struct SelfTestResult
+{
+    int steps = 0;
+    bool operator==(const SelfTestResult &) const = default;
+};
+
+// Every job kind the contract can start, with its typed result. Keep both in step with JobKind.
+using JobRequest = std::variant<SelfTestJob>;
+using JobResult = std::variant<SelfTestResult>;
+
+enum class JobKind
+{
+    SelfTest,
+};
+
+enum class JobState
+{
+    Queued,
+    Running,
+    Done,
+    Failed,
+    Cancelled,
+};
+
+struct JobError
+{
+    ErrorCode code = ErrorCode::InternalError;
+    std::string path;
+    std::string message;
+    bool operator==(const JobError &) const = default;
+};
+
+struct JobStatus
+{
+    Id id;
+    // Increases on every change of any job, so a late event can be told from a newer reading.
+    std::uint64_t revision = 0;
+    JobKind kind = JobKind::SelfTest;
+    JobState state = JobState::Queued;
+    // False once a cancellation was requested or could no longer have any effect.
+    bool cancellable = true;
+    std::optional<double> progress;
+    std::optional<JobResult> result;
+    std::optional<JobError> error;
+
+    bool finished() const noexcept
+    {
+        return state != JobState::Queued && state != JobState::Running;
+    }
+};
+
+// `commands` edit the open project, on the message thread, as a single undo step named `label`.
+struct JobSuccess
+{
+    JobResult result;
+    std::string label;
+    std::vector<Command> commands;
+};
+
+struct JobCancelled
+{
+};
+
+using JobOutcome = std::variant<JobSuccess, JobError, JobCancelled>;
+
+// Handed to the job body. Valid only during that call and only on its thread.
+class JobContext
+{
+  public:
+    bool cancelRequested() const noexcept;
+
+    // From 0 to 1. Never goes back, and steps below 1% are not announced.
+    void setProgress(double fraction);
+
+    // Call right before the first effect that cannot be removed. Returns false if a cancellation
+    // came first: clean up and return JobCancelled. Afterwards, cancelling has no effect.
+    bool enterFinalStage();
+
+  private:
+    friend class JobManager;
+    struct Access;
+    explicit JobContext(Access &access) : access_(access)
+    {
+    }
+    Access &access_;
+};
+
+struct JobDefinition
+{
+    JobKind kind = JobKind::SelfTest;
+    // Required to return commands. If the project is replaced, the job is asked to stop and fails
+    // with SessionChanged, whatever it returns.
+    bool editsProject = false;
+    // Runs once, on a worker thread. Capture an immutable snapshot, never the CommandBus, and poll
+    // cancelRequested(). What it returns is the real outcome: a success returned after a
+    // cancellation request is still a success. An exception becomes InternalError.
+    std::function<JobOutcome(JobContext &)> run;
+};
+
+// Runs long operations (ADR 0006) off the message thread and reports them back on it.
+//
+// Threading contract:
+//   Every public method runs on the message thread and never on the audio thread (RNF-02). Only
+//   job bodies run elsewhere. The destructor asks the bodies to stop and waits for them, without
+//   announcing anything.
+//
+// Callback contract:
+//   onChange may start, cancel and list jobs, but must not destroy the manager. Exceptions from it
+//   are discarded, so one listener cannot hold back the other jobs.
+class JobManager
+{
+  public:
+    using StartResult = std::variant<Id, JobError>;
+    using Preparation = std::variant<JobDefinition, JobError>;
+
+    struct Options
+    {
+        // Validates the parameters and takes the snapshot, before anything starts.
+        std::function<Preparation(const JobRequest &, const CommandBus &)> prepare;
+        std::function<void(const JobStatus &)> onChange;
+        // Must schedule a call to pump() on the message thread and return without running it.
+        // Called from any thread.
+        std::function<void()> wake;
+        std::size_t workers = 2;
+        std::size_t maxFinished = 50;
+    };
+
+    JobManager(CommandBus &bus, Options options);
+    ~JobManager();
+
+    JobManager(const JobManager &) = delete;
+    JobManager &operator=(const JobManager &) = delete;
+
+    StartResult start(const JobRequest &request);
+    StartResult start(JobDefinition definition);
+
+    // A request only. Returns false for an unknown id; a finished job stays as it is.
+    bool cancel(const Id &id);
+
+    // Active jobs and the most recently finished ones, in the order they were started.
+    std::vector<JobStatus> list() const;
+    std::uint64_t revision() const noexcept;
+
+    void pump();
+
+    // Call when an interactive transaction may have closed: results wait for it, so that an
+    // import does not end up inside someone's drag.
+    void transactionClosed();
+
+    // Call right after the open project is swapped. The old bus is no longer used.
+    void projectReplaced(CommandBus &bus);
+
+  private:
+    friend class JobContext;
+    struct Impl;
+    std::unique_ptr<Impl> impl_;
+};
+
+JobDefinition selfTestJob(const SelfTestJob &request);
+} // namespace deejai

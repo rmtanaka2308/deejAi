@@ -1,6 +1,6 @@
 # Contrato de comandos v1
 
-O arquivo `v1.schema.json` usa JSON Schema 2020-12. A raiz descreve um pedido. Em `$defs` ficam também `Response`, `ChangeEvent` e `ProjectSnapshot`. O CMake embute o esquema no motor.
+O arquivo `v1.schema.json` usa JSON Schema 2020-12. A raiz descreve um pedido. Em `$defs` ficam também `Response`, `ChangeEvent`, `Job` e `ProjectSnapshot`. O CMake embute o esquema no motor.
 
 Na thread de mensagens, `handleRequest` recebe o barramento da sessão e texto JSON em UTF-8. O WebView chama `projectRequest` e escuta `projectChanged`. Cada pedido admite até 1 MiB e profundidade 32, com a raiz no nível zero. Chaves repetidas, caracteres NUL e amostras fora do intervalo inteiro seguro do JavaScript são recusados.
 
@@ -19,6 +19,34 @@ Cada `subscribe(notify, onError)` escuta os eventos e lê seu próprio retrato i
 Uma troca de projeto, um salto de revisão, um evento inválido ou a volta do documento ao estado visível provocam nova leitura. Só há uma leitura em andamento por assinatura. Se chegarem eventos durante a leitura, o cliente confere se o retrato já os inclui. Para uma mesma revisão pendente, tenta mais uma vez se a resposta estiver atrasada. Se a leitura trouxer um projeto diferente do citado no evento, vale a leitura, porque o evento é de um projeto que já foi fechado. Falhas chegam a `onError` e o próximo evento pode retomar a atualização. A função devolvida por `subscribe` cancela os ouvintes e descarta respostas pendentes.
 
 O JUCE verifica a visibilidade do próprio componente, que pode mudar sem aviso do documento. Quando o componente está oculto, o app guarda o último evento e o envia ao reaparecer. Se vários eventos se acumularem, o salto de revisão aciona a releitura.
+
+## Trabalhos longos
+
+Uma operação longa, como importar ou exportar, é um trabalho ([ADR 0006](../docs/adr/0006-operacoes-longas-como-trabalhos.md)). O `JobManager`, em `engine/`, executa os trabalhos fora da thread de mensagens.
+
+```json
+{"op":"startJob","job":{"kind":"self_test","steps":10,"stepMs":20,"fail":false}}
+```
+
+- `startJob` valida os parâmetros e responde na hora com `jobId`, ou com um erro, sem ter começado nada.
+- `listJobs` devolve os trabalhos ativos e os 50 terminados por último, com `jobsRevision`.
+- `cancelJob` é só um pedido. Cancelar um trabalho que já terminou, ou que já não pode parar, responde `ok` e não muda nada.
+- O evento `jobChanged` leva sempre o trabalho inteiro. Todo trabalho termina uma única vez, em `done`, `failed` ou `cancelled`.
+
+`revision` cresce a cada mudança de qualquer trabalho. Ela não tem relação com a revisão do projeto. Ignore um evento com revisão menor ou igual à que você já tem desse trabalho. `cancellable` fica falso quando o cancelamento já foi pedido ou não teria mais efeito.
+
+Na interface, `subscribeJobs(notify, onError)` cuida disso: lê a lista ao começar e ao voltar a ficar visível, junta os eventos e entrega a lista inteira. Uma página que recarregou recupera assim os trabalhos ativos.
+
+O resultado que edita o projeto entra por `executeGroup`, como um passo de desfazer, e espera o arraste em andamento terminar. Quem trocar o projeto aberto precisa chamar `JobManager::projectReplaced`: os trabalhos que iam editar o projeto anterior falham com `SessionChanged`, e os que só leem continuam.
+
+O tipo `self_test` só existe para testar o caminho completo. No uso normal, o app o recusa com `JobUnavailable`.
+
+### Como acrescentar um tipo de trabalho
+
+1. No esquema, crie o pedido e o resultado com o mesmo `kind.const` e acrescente-os a `JobRequest`, `JobResult` e `JobKind`.
+2. Em `JobManager.h`, acrescente os tipos correspondentes, e em `CommandBridge.cpp`, as conversões. Os códigos de erro novos entram no mesmo `ErrorCode`.
+3. Em `prepare`, valide os parâmetros e copie o retrato do projeto. O corpo do trabalho nunca usa o `CommandBus`.
+4. No corpo, consulte `cancelRequested()` com frequência. Chame `enterFinalStage()` antes do primeiro efeito que não dá para remover e apague o que criou ao desistir.
 
 ## Como acrescentar um comando
 

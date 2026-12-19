@@ -3,7 +3,7 @@ set(frontend "${CMAKE_CURRENT_BINARY_DIR}")
 set(bundle "${frontend}/bundle")
 set(assets "${bundle}/index.html" "${bundle}/app.js" "${bundle}/app.css")
 foreach(source IN ITEMS package.json package-lock.json tsconfig.json vite.config.ts index.html
-                        contract.generated.ts commands.ts commands.test.ts commandTransport.ts
+                        contract.generated.ts commands.ts commands.test.ts jobs.test.ts commandTransport.ts
                         main.tsx Status.tsx bridge.ts bridge.test.ts Status.test.tsx app.css
                         timelineCoords.ts timelineCoords.test.ts timelineData.ts timelineData.test.ts
                         timelineRenderer.ts timelineBenchmark.ts timelineBenchmark.test.ts

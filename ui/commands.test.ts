@@ -21,7 +21,8 @@ function setup() {
   const listeners = new Set<(text: string) => void>()
   const stop = vi.fn()
   const send = vi.fn(async (_text: string) => snapshot(0))
-  const client = createClient({ send, listen(fn) {
+  const client = createClient({ send, listen(event, fn) {
+    expect(event).toBe('projectChanged')
     listeners.add(fn)
     return () => { listeners.delete(fn); stop() }
   } })

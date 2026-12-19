@@ -1,8 +1,10 @@
-import type { ChangeEvent, Command, ErrorCode, ProjectSnapshot, Request, Response } from './contract.generated'
+import type {
+  ChangeEvent, Command, ErrorCode, Job, JobRequest, JobState, ProjectSnapshot, Request, Response,
+} from './contract.generated'
 
 export type Transport = {
   send(text: string): Promise<string>
-  listen(receive: (text: string) => void): () => void
+  listen(event: 'projectChanged' | 'jobChanged', receive: (text: string) => void): () => void
 }
 
 export function newId() {
@@ -27,6 +29,9 @@ const messages = {
   GroupAlreadyActive: 'Termine a edição atual primeiro.',
   NoActiveGroup: 'Não há edição em andamento.',
   ReentrancyNotAllowed: 'Aguarde o fim da alteração atual.',
+  SessionChanged: 'O projeto foi trocado antes do fim. Tente de novo.',
+  JobUnavailable: 'Esta ação não está disponível agora.',
+  InternalError: 'Algo deu errado no deejAi. Tente de novo.',
   InvalidJson: 'Não foi possível ler o pedido.',
   InvalidUtf8: 'O texto contém caracteres inválidos.',
   TooLarge: 'O pedido é grande demais. Divida em partes.',
@@ -52,6 +57,23 @@ function parseEvent(text: string): ChangeEvent {
       !Array.isArray(event.affectedIds) || !event.affectedIds.every((id: unknown) => typeof id === 'string'))
     throw new Error('O motor enviou uma alteração inválida.')
   return event
+}
+
+const jobStates = {
+  queued: false, running: false, done: true, failed: true, cancelled: true,
+} satisfies Record<JobState, boolean>
+
+export function isFinished(job: Job) {
+  return jobStates[job.state]
+}
+
+function parseJob(text: string): Job {
+  const job = JSON.parse(text)
+  if (!job || typeof job.id !== 'string' || !job.id || !Number.isSafeInteger(job.revision) ||
+      typeof job.kind !== 'string' || !Object.hasOwn(jobStates, job.state) ||
+      typeof job.cancellable !== 'boolean' || !['undefined', 'number'].includes(typeof job.progress))
+    throw new Error('O motor enviou um andamento inválido.')
+  return job
 }
 
 export function createClient(transport: Transport) {
@@ -142,7 +164,7 @@ export function createClient(transport: Transport) {
       void refresh()
     }
 
-    const stop = transport.listen(text => {
+    const stop = transport.listen('projectChanged', text => {
       if (!active) return
       let change: ChangeEvent
       try { change = parseEvent(text) } catch (error) {
@@ -172,7 +194,88 @@ export function createClient(transport: Transport) {
     }
   }
 
+  // Delivers every active job and the ones finished a short time ago, in the order they started.
+  function subscribeJobs(notify: (jobs: Job[]) => void, onError: (error: unknown) => void) {
+    let active = true
+    let jobs: Job[] = []
+    let loaded = false
+    let reading = false
+    let readAgain = false
+
+    function report(error: unknown) {
+      if (!active) return
+      try { onError(error) } catch { /* Isolate listeners on the JUCE dispatcher. */ }
+    }
+
+    function deliver() {
+      try { notify([...jobs]) } catch (error) { report(error) }
+    }
+
+    function merge(job: Job) {
+      const index = jobs.findIndex(({ id }) => id === job.id)
+      if (index >= 0 && jobs[index].revision >= job.revision) return false
+      if (index >= 0) jobs[index] = job
+      else jobs.push(job)
+      return true
+    }
+
+    async function refresh() {
+      if (reading) {
+        readAgain = true
+        return
+      }
+      reading = true
+      do {
+        readAgain = false
+        try {
+          const result = await send({ op: 'listJobs' })
+          if (!active) return
+          if (!result.ok) throw result.error
+          const { jobs: listed, jobsRevision } = result
+          if (!listed || jobsRevision === undefined) throw new Error('O motor não enviou os trabalhos.')
+          // Keep what changed after the list was made. Anything older and missing was forgotten.
+          const newer = jobs.filter(job => job.revision > jobsRevision)
+          jobs = [...listed]
+          newer.forEach(merge)
+          loaded = true
+          deliver()
+        } catch (error) {
+          report(error)
+        }
+      } while (readAgain && active)
+      reading = false
+    }
+
+    const stop = transport.listen('jobChanged', text => {
+      if (!active) return
+      let job: Job
+      try { job = parseJob(text) } catch (error) {
+        report(error)
+        void refresh()
+        return
+      }
+      if (!merge(job)) return
+      if (loaded) deliver()
+      else if (!reading) void refresh()
+    })
+    const doc = globalThis.document
+    function visibilityChanged() {
+      if (doc.visibilityState === 'visible') void refresh()
+    }
+    doc?.addEventListener('visibilitychange', visibilityChanged)
+    void refresh()
+    return () => {
+      active = false
+      doc?.removeEventListener('visibilitychange', visibilityChanged)
+      stop()
+    }
+  }
+
   return {
+    startJob: (job: JobRequest) => send({ op: 'startJob', job }),
+    cancelJob: (jobId: string) => send({ op: 'cancelJob', jobId }),
+    listJobs: () => send({ op: 'listJobs' }),
+    subscribeJobs,
     execute: (command: Command) => send({ op: 'execute', command }),
     group: (label: string, commands: Command[]) => send({ op: 'executeGroup', label, commands }),
     beginTransaction, commitTransaction, withTransaction,
