@@ -1,8 +1,162 @@
 # Dependências de terceiros
 
-Toda dependência entra aqui no mesmo pull request que a adiciona (RNF-12). A licença precisa ser compatível com a AGPLv3 do projeto.
+O deejAi usa a opção AGPLv3 do JUCE e do pacote oficial da ponte. O CMake confere o SHA-256 de cada arquivo baixado. O SDK fornece cabeçalhos e o carregador estático do WebView2. O runtime Evergreen é fornecido pelo sistema do usuário.
 
-| Dependência | Versão | Licença | Uso | Origem |
-| --- | --- | --- | --- | --- |
+| Dependência | Versão | Licença | Origem |
+| --- | --- | --- | --- |
+| JUCE | 9.0.7, commit `ae9ad0d7bc5f7a96d11c69b23c1560132aadb99a` | AGPLv3 | [Licença do JUCE](https://github.com/juce-framework/JUCE/blob/9.0.7/LICENSE.md) |
+| Catch2 | 3.8.1 | BSL-1.0 | [Licença do Catch2](https://github.com/catchorg/Catch2/blob/v3.8.1/LICENSE.txt) |
+| SDK Microsoft.Web.WebView2 | 1.0.4402.50 | BSD-3-Clause | [Licença do pacote NuGet](https://www.nuget.org/packages/Microsoft.Web.WebView2/1.0.4402.50/License) |
+| @juce-framework/webview | 1.0.0 | AGPL-3.0-only (opção adotada) | [Pacote publicado](https://www.npmjs.com/package/@juce-framework/webview/v/1.0.0) |
+| @types/react | 19.2.2 | MIT | [Pacote publicado](https://www.npmjs.com/package/@types/react/v/19.2.2) |
+| @types/react-dom | 19.2.2 | MIT | [Pacote publicado](https://www.npmjs.com/package/@types/react-dom/v/19.2.2) |
+| @vitejs/plugin-react | 5.1.1 | MIT | [Pacote publicado](https://www.npmjs.com/package/@vitejs/plugin-react/v/5.1.1) |
+| react | 19.2.7 | MIT | [Pacote publicado](https://www.npmjs.com/package/react/v/19.2.7) |
+| react-dom | 19.2.7 | MIT | [Pacote publicado](https://www.npmjs.com/package/react-dom/v/19.2.7) |
+| typescript | 5.9.3 | Apache-2.0 | [Pacote publicado](https://www.npmjs.com/package/typescript/v/5.9.3) |
+| vite | 7.3.1 | MIT | [Pacote publicado](https://www.npmjs.com/package/vite/v/7.3.1) |
+| vitest | 4.1.0 | MIT | [Pacote publicado](https://www.npmjs.com/package/vitest/v/4.1.0) |
 
-Ainda não há dependências no código.
+## Dependências transitivas da interface
+
+O npm verifica a integridade dos pacotes pelo [arquivo de bloqueio](ui/package-lock.json). A relação inclui pacotes opcionais para outras plataformas. Cada pacote publicado contém seus avisos de licença.
+
+| Pacote | Versão | Licença declarada pelo pacote | Origem |
+| --- | --- | --- | --- |
+| @babel/code-frame | 7.29.20 | MIT | [Pacote publicado](https://www.npmjs.com/package/@babel/code-frame/v/7.29.20) |
+| @babel/compat-data | 7.29.17 | MIT | [Pacote publicado](https://www.npmjs.com/package/@babel/compat-data/v/7.29.17) |
+| @babel/core | 7.29.21 | MIT | [Pacote publicado](https://www.npmjs.com/package/@babel/core/v/7.29.21) |
+| @babel/generator | 7.29.21 | MIT | [Pacote publicado](https://www.npmjs.com/package/@babel/generator/v/7.29.21) |
+| @babel/helper-compilation-targets | 7.29.17 | MIT | [Pacote publicado](https://www.npmjs.com/package/@babel/helper-compilation-targets/v/7.29.17) |
+| @babel/helper-globals | 7.29.17 | MIT | [Pacote publicado](https://www.npmjs.com/package/@babel/helper-globals/v/7.29.17) |
+| @babel/helper-module-imports | 7.29.17 | MIT | [Pacote publicado](https://www.npmjs.com/package/@babel/helper-module-imports/v/7.29.17) |
+| @babel/helper-module-transforms | 7.29.20 | MIT | [Pacote publicado](https://www.npmjs.com/package/@babel/helper-module-transforms/v/7.29.20) |
+| @babel/helper-plugin-utils | 7.29.17 | MIT | [Pacote publicado](https://www.npmjs.com/package/@babel/helper-plugin-utils/v/7.29.17) |
+| @babel/helper-string-parser | 7.29.20 | MIT | [Pacote publicado](https://www.npmjs.com/package/@babel/helper-string-parser/v/7.29.20) |
+| @babel/helper-validator-identifier | 7.29.20 | MIT | [Pacote publicado](https://www.npmjs.com/package/@babel/helper-validator-identifier/v/7.29.20) |
+| @babel/helper-validator-option | 7.29.17 | MIT | [Pacote publicado](https://www.npmjs.com/package/@babel/helper-validator-option/v/7.29.17) |
+| @babel/helpers | 7.29.20 | MIT | [Pacote publicado](https://www.npmjs.com/package/@babel/helpers/v/7.29.20) |
+| @babel/parser | 7.29.21 | MIT | [Pacote publicado](https://www.npmjs.com/package/@babel/parser/v/7.29.21) |
+| @babel/plugin-transform-react-jsx-self | 7.29.7 | MIT | [Pacote publicado](https://www.npmjs.com/package/@babel/plugin-transform-react-jsx-self/v/7.29.7) |
+| @babel/plugin-transform-react-jsx-source | 7.29.7 | MIT | [Pacote publicado](https://www.npmjs.com/package/@babel/plugin-transform-react-jsx-source/v/7.29.7) |
+| @babel/template | 7.29.17 | MIT | [Pacote publicado](https://www.npmjs.com/package/@babel/template/v/7.29.17) |
+| @babel/traverse | 7.29.20 | MIT | [Pacote publicado](https://www.npmjs.com/package/@babel/traverse/v/7.29.20) |
+| @babel/types | 7.29.20 | MIT | [Pacote publicado](https://www.npmjs.com/package/@babel/types/v/7.29.20) |
+| @esbuild/aix-ppc64 | 0.27.7 | MIT | [Pacote publicado](https://www.npmjs.com/package/@esbuild/aix-ppc64/v/0.27.7) |
+| @esbuild/android-arm | 0.27.7 | MIT | [Pacote publicado](https://www.npmjs.com/package/@esbuild/android-arm/v/0.27.7) |
+| @esbuild/android-arm64 | 0.27.7 | MIT | [Pacote publicado](https://www.npmjs.com/package/@esbuild/android-arm64/v/0.27.7) |
+| @esbuild/android-x64 | 0.27.7 | MIT | [Pacote publicado](https://www.npmjs.com/package/@esbuild/android-x64/v/0.27.7) |
+| @esbuild/darwin-arm64 | 0.27.7 | MIT | [Pacote publicado](https://www.npmjs.com/package/@esbuild/darwin-arm64/v/0.27.7) |
+| @esbuild/darwin-x64 | 0.27.7 | MIT | [Pacote publicado](https://www.npmjs.com/package/@esbuild/darwin-x64/v/0.27.7) |
+| @esbuild/freebsd-arm64 | 0.27.7 | MIT | [Pacote publicado](https://www.npmjs.com/package/@esbuild/freebsd-arm64/v/0.27.7) |
+| @esbuild/freebsd-x64 | 0.27.7 | MIT | [Pacote publicado](https://www.npmjs.com/package/@esbuild/freebsd-x64/v/0.27.7) |
+| @esbuild/linux-arm | 0.27.7 | MIT | [Pacote publicado](https://www.npmjs.com/package/@esbuild/linux-arm/v/0.27.7) |
+| @esbuild/linux-arm64 | 0.27.7 | MIT | [Pacote publicado](https://www.npmjs.com/package/@esbuild/linux-arm64/v/0.27.7) |
+| @esbuild/linux-ia32 | 0.27.7 | MIT | [Pacote publicado](https://www.npmjs.com/package/@esbuild/linux-ia32/v/0.27.7) |
+| @esbuild/linux-loong64 | 0.27.7 | MIT | [Pacote publicado](https://www.npmjs.com/package/@esbuild/linux-loong64/v/0.27.7) |
+| @esbuild/linux-mips64el | 0.27.7 | MIT | [Pacote publicado](https://www.npmjs.com/package/@esbuild/linux-mips64el/v/0.27.7) |
+| @esbuild/linux-ppc64 | 0.27.7 | MIT | [Pacote publicado](https://www.npmjs.com/package/@esbuild/linux-ppc64/v/0.27.7) |
+| @esbuild/linux-riscv64 | 0.27.7 | MIT | [Pacote publicado](https://www.npmjs.com/package/@esbuild/linux-riscv64/v/0.27.7) |
+| @esbuild/linux-s390x | 0.27.7 | MIT | [Pacote publicado](https://www.npmjs.com/package/@esbuild/linux-s390x/v/0.27.7) |
+| @esbuild/linux-x64 | 0.27.7 | MIT | [Pacote publicado](https://www.npmjs.com/package/@esbuild/linux-x64/v/0.27.7) |
+| @esbuild/netbsd-arm64 | 0.27.7 | MIT | [Pacote publicado](https://www.npmjs.com/package/@esbuild/netbsd-arm64/v/0.27.7) |
+| @esbuild/netbsd-x64 | 0.27.7 | MIT | [Pacote publicado](https://www.npmjs.com/package/@esbuild/netbsd-x64/v/0.27.7) |
+| @esbuild/openbsd-arm64 | 0.27.7 | MIT | [Pacote publicado](https://www.npmjs.com/package/@esbuild/openbsd-arm64/v/0.27.7) |
+| @esbuild/openbsd-x64 | 0.27.7 | MIT | [Pacote publicado](https://www.npmjs.com/package/@esbuild/openbsd-x64/v/0.27.7) |
+| @esbuild/openharmony-arm64 | 0.27.7 | MIT | [Pacote publicado](https://www.npmjs.com/package/@esbuild/openharmony-arm64/v/0.27.7) |
+| @esbuild/sunos-x64 | 0.27.7 | MIT | [Pacote publicado](https://www.npmjs.com/package/@esbuild/sunos-x64/v/0.27.7) |
+| @esbuild/win32-arm64 | 0.27.7 | MIT | [Pacote publicado](https://www.npmjs.com/package/@esbuild/win32-arm64/v/0.27.7) |
+| @esbuild/win32-ia32 | 0.27.7 | MIT | [Pacote publicado](https://www.npmjs.com/package/@esbuild/win32-ia32/v/0.27.7) |
+| @esbuild/win32-x64 | 0.27.7 | MIT | [Pacote publicado](https://www.npmjs.com/package/@esbuild/win32-x64/v/0.27.7) |
+| @jridgewell/gen-mapping | 0.3.13 | MIT | [Pacote publicado](https://www.npmjs.com/package/@jridgewell/gen-mapping/v/0.3.13) |
+| @jridgewell/remapping | 2.3.5 | MIT | [Pacote publicado](https://www.npmjs.com/package/@jridgewell/remapping/v/2.3.5) |
+| @jridgewell/resolve-uri | 3.1.3 | MIT | [Pacote publicado](https://www.npmjs.com/package/@jridgewell/resolve-uri/v/3.1.3) |
+| @jridgewell/sourcemap-codec | 1.6.0 | MIT | [Pacote publicado](https://www.npmjs.com/package/@jridgewell/sourcemap-codec/v/1.6.0) |
+| @jridgewell/trace-mapping | 0.3.31 | MIT | [Pacote publicado](https://www.npmjs.com/package/@jridgewell/trace-mapping/v/0.3.31) |
+| @rolldown/pluginutils | 1.0.0-beta.47 | MIT | [Pacote publicado](https://www.npmjs.com/package/@rolldown/pluginutils/v/1.0.0-beta.47) |
+| @rollup/rollup-android-arm-eabi | 4.71.1 | MIT | [Pacote publicado](https://www.npmjs.com/package/@rollup/rollup-android-arm-eabi/v/4.71.1) |
+| @rollup/rollup-android-arm64 | 4.71.1 | MIT | [Pacote publicado](https://www.npmjs.com/package/@rollup/rollup-android-arm64/v/4.71.1) |
+| @rollup/rollup-android-x64 | 4.71.1 | MIT | [Pacote publicado](https://www.npmjs.com/package/@rollup/rollup-android-x64/v/4.71.1) |
+| @rollup/rollup-darwin-arm64 | 4.71.1 | MIT | [Pacote publicado](https://www.npmjs.com/package/@rollup/rollup-darwin-arm64/v/4.71.1) |
+| @rollup/rollup-darwin-x64 | 4.71.1 | MIT | [Pacote publicado](https://www.npmjs.com/package/@rollup/rollup-darwin-x64/v/4.71.1) |
+| @rollup/rollup-freebsd-arm64 | 4.71.1 | MIT | [Pacote publicado](https://www.npmjs.com/package/@rollup/rollup-freebsd-arm64/v/4.71.1) |
+| @rollup/rollup-freebsd-x64 | 4.71.1 | MIT | [Pacote publicado](https://www.npmjs.com/package/@rollup/rollup-freebsd-x64/v/4.71.1) |
+| @rollup/rollup-linux-arm-gnueabihf | 4.71.1 | MIT | [Pacote publicado](https://www.npmjs.com/package/@rollup/rollup-linux-arm-gnueabihf/v/4.71.1) |
+| @rollup/rollup-linux-arm-musleabihf | 4.71.1 | MIT | [Pacote publicado](https://www.npmjs.com/package/@rollup/rollup-linux-arm-musleabihf/v/4.71.1) |
+| @rollup/rollup-linux-arm64-gnu | 4.71.1 | MIT | [Pacote publicado](https://www.npmjs.com/package/@rollup/rollup-linux-arm64-gnu/v/4.71.1) |
+| @rollup/rollup-linux-arm64-musl | 4.71.1 | MIT | [Pacote publicado](https://www.npmjs.com/package/@rollup/rollup-linux-arm64-musl/v/4.71.1) |
+| @rollup/rollup-linux-loong64-gnu | 4.71.1 | MIT | [Pacote publicado](https://www.npmjs.com/package/@rollup/rollup-linux-loong64-gnu/v/4.71.1) |
+| @rollup/rollup-linux-loong64-musl | 4.71.1 | MIT | [Pacote publicado](https://www.npmjs.com/package/@rollup/rollup-linux-loong64-musl/v/4.71.1) |
+| @rollup/rollup-linux-ppc64-gnu | 4.71.1 | MIT | [Pacote publicado](https://www.npmjs.com/package/@rollup/rollup-linux-ppc64-gnu/v/4.71.1) |
+| @rollup/rollup-linux-ppc64-musl | 4.71.1 | MIT | [Pacote publicado](https://www.npmjs.com/package/@rollup/rollup-linux-ppc64-musl/v/4.71.1) |
+| @rollup/rollup-linux-riscv64-gnu | 4.71.1 | MIT | [Pacote publicado](https://www.npmjs.com/package/@rollup/rollup-linux-riscv64-gnu/v/4.71.1) |
+| @rollup/rollup-linux-riscv64-musl | 4.71.1 | MIT | [Pacote publicado](https://www.npmjs.com/package/@rollup/rollup-linux-riscv64-musl/v/4.71.1) |
+| @rollup/rollup-linux-s390x-gnu | 4.71.1 | MIT | [Pacote publicado](https://www.npmjs.com/package/@rollup/rollup-linux-s390x-gnu/v/4.71.1) |
+| @rollup/rollup-linux-x64-gnu | 4.71.1 | MIT | [Pacote publicado](https://www.npmjs.com/package/@rollup/rollup-linux-x64-gnu/v/4.71.1) |
+| @rollup/rollup-linux-x64-musl | 4.71.1 | MIT | [Pacote publicado](https://www.npmjs.com/package/@rollup/rollup-linux-x64-musl/v/4.71.1) |
+| @rollup/rollup-openbsd-x64 | 4.71.1 | MIT | [Pacote publicado](https://www.npmjs.com/package/@rollup/rollup-openbsd-x64/v/4.71.1) |
+| @rollup/rollup-openharmony-arm64 | 4.71.1 | MIT | [Pacote publicado](https://www.npmjs.com/package/@rollup/rollup-openharmony-arm64/v/4.71.1) |
+| @rollup/rollup-win32-arm64-msvc | 4.71.1 | MIT | [Pacote publicado](https://www.npmjs.com/package/@rollup/rollup-win32-arm64-msvc/v/4.71.1) |
+| @rollup/rollup-win32-ia32-msvc | 4.71.1 | MIT | [Pacote publicado](https://www.npmjs.com/package/@rollup/rollup-win32-ia32-msvc/v/4.71.1) |
+| @rollup/rollup-win32-x64-gnu | 4.71.1 | MIT | [Pacote publicado](https://www.npmjs.com/package/@rollup/rollup-win32-x64-gnu/v/4.71.1) |
+| @rollup/rollup-win32-x64-msvc | 4.71.1 | MIT | [Pacote publicado](https://www.npmjs.com/package/@rollup/rollup-win32-x64-msvc/v/4.71.1) |
+| @standard-schema/spec | 1.1.0 | MIT | [Pacote publicado](https://www.npmjs.com/package/@standard-schema/spec/v/1.1.0) |
+| @types/babel__core | 7.20.5 | MIT | [Pacote publicado](https://www.npmjs.com/package/@types/babel__core/v/7.20.5) |
+| @types/babel__generator | 7.27.1 | MIT | [Pacote publicado](https://www.npmjs.com/package/@types/babel__generator/v/7.27.1) |
+| @types/babel__template | 7.4.4 | MIT | [Pacote publicado](https://www.npmjs.com/package/@types/babel__template/v/7.4.4) |
+| @types/babel__traverse | 7.28.0 | MIT | [Pacote publicado](https://www.npmjs.com/package/@types/babel__traverse/v/7.28.0) |
+| @types/chai | 5.2.3 | MIT | [Pacote publicado](https://www.npmjs.com/package/@types/chai/v/5.2.3) |
+| @types/deep-eql | 4.0.2 | MIT | [Pacote publicado](https://www.npmjs.com/package/@types/deep-eql/v/4.0.2) |
+| @types/estree | 1.0.11 | MIT | [Pacote publicado](https://www.npmjs.com/package/@types/estree/v/1.0.11) |
+| @vitest/expect | 4.1.0 | MIT | [Pacote publicado](https://www.npmjs.com/package/@vitest/expect/v/4.1.0) |
+| @vitest/mocker | 4.1.0 | MIT | [Pacote publicado](https://www.npmjs.com/package/@vitest/mocker/v/4.1.0) |
+| @vitest/pretty-format | 4.1.0 | MIT | [Pacote publicado](https://www.npmjs.com/package/@vitest/pretty-format/v/4.1.0) |
+| @vitest/runner | 4.1.0 | MIT | [Pacote publicado](https://www.npmjs.com/package/@vitest/runner/v/4.1.0) |
+| @vitest/snapshot | 4.1.0 | MIT | [Pacote publicado](https://www.npmjs.com/package/@vitest/snapshot/v/4.1.0) |
+| @vitest/spy | 4.1.0 | MIT | [Pacote publicado](https://www.npmjs.com/package/@vitest/spy/v/4.1.0) |
+| @vitest/utils | 4.1.0 | MIT | [Pacote publicado](https://www.npmjs.com/package/@vitest/utils/v/4.1.0) |
+| assertion-error | 2.0.1 | MIT | [Pacote publicado](https://www.npmjs.com/package/assertion-error/v/2.0.1) |
+| baseline-browser-mapping | 2.11.45 | Apache-2.0 | [Pacote publicado](https://www.npmjs.com/package/baseline-browser-mapping/v/2.11.45) |
+| browserslist | 4.29.6 | MIT | [Pacote publicado](https://www.npmjs.com/package/browserslist/v/4.29.6) |
+| caniuse-lite | 1.0.30001835 | CC-BY-4.0 | [Pacote publicado](https://www.npmjs.com/package/caniuse-lite/v/1.0.30001835) |
+| chai | 6.3.0 | MIT | [Pacote publicado](https://www.npmjs.com/package/chai/v/6.3.0) |
+| convert-source-map | 2.0.0 | MIT | [Pacote publicado](https://www.npmjs.com/package/convert-source-map/v/2.0.0) |
+| csstype | 3.2.4 | MIT | [Pacote publicado](https://www.npmjs.com/package/csstype/v/3.2.4) |
+| debug | 4.4.3 | MIT | [Pacote publicado](https://www.npmjs.com/package/debug/v/4.4.3) |
+| electron-to-chromium | 1.5.513 | ISC | [Pacote publicado](https://www.npmjs.com/package/electron-to-chromium/v/1.5.513) |
+| es-module-lexer | 2.3.2 | MIT | [Pacote publicado](https://www.npmjs.com/package/es-module-lexer/v/2.3.2) |
+| esbuild | 0.27.7 | MIT | [Pacote publicado](https://www.npmjs.com/package/esbuild/v/0.27.7) |
+| escalade | 3.2.0 | MIT | [Pacote publicado](https://www.npmjs.com/package/escalade/v/3.2.0) |
+| estree-walker | 3.0.3 | MIT | [Pacote publicado](https://www.npmjs.com/package/estree-walker/v/3.0.3) |
+| expect-type | 1.4.0 | Apache-2.0 | [Pacote publicado](https://www.npmjs.com/package/expect-type/v/1.4.0) |
+| fdir | 6.5.0 | MIT | [Pacote publicado](https://www.npmjs.com/package/fdir/v/6.5.0) |
+| fsevents | 2.3.3 | MIT | [Pacote publicado](https://www.npmjs.com/package/fsevents/v/2.3.3) |
+| gensync | 1.0.0-beta.2 | MIT | [Pacote publicado](https://www.npmjs.com/package/gensync/v/1.0.0-beta.2) |
+| js-tokens | 4.0.0 | MIT | [Pacote publicado](https://www.npmjs.com/package/js-tokens/v/4.0.0) |
+| jsesc | 3.1.0 | MIT | [Pacote publicado](https://www.npmjs.com/package/jsesc/v/3.1.0) |
+| json5 | 2.2.3 | MIT | [Pacote publicado](https://www.npmjs.com/package/json5/v/2.2.3) |
+| lru-cache | 5.1.1 | ISC | [Pacote publicado](https://www.npmjs.com/package/lru-cache/v/5.1.1) |
+| magic-string | 0.30.21 | MIT | [Pacote publicado](https://www.npmjs.com/package/magic-string/v/0.30.21) |
+| ms | 2.1.3 | MIT | [Pacote publicado](https://www.npmjs.com/package/ms/v/2.1.3) |
+| nanoid | 3.3.20 | MIT | [Pacote publicado](https://www.npmjs.com/package/nanoid/v/3.3.20) |
+| node-releases | 2.0.70 | MIT | [Pacote publicado](https://www.npmjs.com/package/node-releases/v/2.0.70) |
+| obug | 2.2.1 | MIT | [Pacote publicado](https://www.npmjs.com/package/obug/v/2.2.1) |
+| pathe | 2.0.3 | MIT | [Pacote publicado](https://www.npmjs.com/package/pathe/v/2.0.3) |
+| picocolors | 1.1.1 | ISC | [Pacote publicado](https://www.npmjs.com/package/picocolors/v/1.1.1) |
+| picomatch | 4.0.7 | MIT | [Pacote publicado](https://www.npmjs.com/package/picomatch/v/4.0.7) |
+| postcss | 8.5.35 | MIT | [Pacote publicado](https://www.npmjs.com/package/postcss/v/8.5.35) |
+| react-refresh | 0.18.0 | MIT | [Pacote publicado](https://www.npmjs.com/package/react-refresh/v/0.18.0) |
+| rollup | 4.71.1 | MIT | [Pacote publicado](https://www.npmjs.com/package/rollup/v/4.71.1) |
+| scheduler | 0.27.0 | MIT | [Pacote publicado](https://www.npmjs.com/package/scheduler/v/0.27.0) |
+| semver | 6.3.2 | ISC | [Pacote publicado](https://www.npmjs.com/package/semver/v/6.3.2) |
+| siginfo | 2.0.0 | ISC | [Pacote publicado](https://www.npmjs.com/package/siginfo/v/2.0.0) |
+| source-map-js | 1.3.0 | BSD-3-Clause | [Pacote publicado](https://www.npmjs.com/package/source-map-js/v/1.3.0) |
+| stackback | 0.0.2 | MIT | [Pacote publicado](https://www.npmjs.com/package/stackback/v/0.0.2) |
+| std-env | 4.3.0 | MIT | [Pacote publicado](https://www.npmjs.com/package/std-env/v/4.3.0) |
+| tinybench | 2.9.0 | MIT | [Pacote publicado](https://www.npmjs.com/package/tinybench/v/2.9.0) |
+| tinyexec | 1.5.1 | MIT | [Pacote publicado](https://www.npmjs.com/package/tinyexec/v/1.5.1) |
+| tinyglobby | 0.2.17 | MIT | [Pacote publicado](https://www.npmjs.com/package/tinyglobby/v/0.2.17) |
+| tinyrainbow | 3.2.1 | MIT | [Pacote publicado](https://www.npmjs.com/package/tinyrainbow/v/3.2.1) |
+| update-browserslist-db | 1.4.0 | MIT | [Pacote publicado](https://www.npmjs.com/package/update-browserslist-db/v/1.4.0) |
+| why-is-node-running | 2.3.0 | MIT | [Pacote publicado](https://www.npmjs.com/package/why-is-node-running/v/2.3.0) |
+| yallist | 3.1.1 | ISC | [Pacote publicado](https://www.npmjs.com/package/yallist/v/3.1.1) |
