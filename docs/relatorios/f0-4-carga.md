@@ -19,28 +19,36 @@ As edições acontecem a cada 150 ms em clipes que estão a mais de 3 minutos do
 
 | Situação, blocos de 256 (prazo de 5,33 ms) | Mediana | Pior bloco | Blocos com corte |
 | --- | --- | --- | --- |
-| Só tocando | 0,26 ms | 0,43 ms | 0 de 771 |
-| Mover clipe, configuração padrão | 0,26 ms | **4,83 ms** | **50 de 751** |
-| Dividir e desfazer, configuração padrão | 0,26 ms | **4,69 ms** | **41 de 754** |
-| Mover clipe, com o contorno | 0,26 ms | 0,51 ms | 0 de 1.546 |
-| Dividir e desfazer, com o contorno | 0,26 ms | 0,48 ms | 0 de 1.549 |
-| Mudar volume | 0,26 ms | 0,67 ms | 0 |
-| Pôr e tirar um efeito | 0,26 ms | 0,57 ms | 0 |
+| Padrão: só tocando | 0,28 ms | 0,54 ms | 0 de 573 |
+| Padrão: mover clipe | 0,29 ms | **4,46 ms** | **40 de 580** |
+| Padrão: dividir e desfazer | 0,28 ms | **4,64 ms** | **45 de 579** |
+| Contorno: só tocando | 0,28/0,29 ms | 0,59 ms | 0 de 1.147 |
+| Contorno: mudar volume | 0,28/0,27 ms | 0,55 ms | 0 de 1.146 |
+| Contorno: mover clipe | 0,28/0,27 ms | 0,52 ms | 0 de 1.144 |
+| Contorno: dividir e desfazer | 0,28/0,26 ms | 0,46 ms | 0 de 1.146 |
+| Contorno: pôr e tirar um efeito | 0,28/0,26 ms | 0,53 ms | 0 de 1.147 |
 
-- Com blocos de 128 (prazo de 2,67 ms) e o contorno, o pior bloco levou 0,56 ms, sem cortes.
-- Nenhum bloco passou do prazo e não houve alocação na thread de áudio que chama o motor. As threads auxiliares do Tracktion não foram observadas.
-- Sem efeitos, a mediana cai de 0,26 para 0,11 ms. Isso confirma que os efeitos estavam processando.
-- A interface ficou parada no máximo 2,6 ms com o contorno.
+O contorno foi medido em duas rodadas: a tabela soma os blocos e mostra o pior caso das duas.
+
+- Com blocos de 128 (prazo de 2,67 ms) e o contorno, o pior bloco levou 0,58 ms, sem cortes.
+- Nenhum bloco passou do prazo, nenhum período foi perdido e não houve alocação na thread de áudio que chama o motor. As threads auxiliares do Tracktion não foram observadas.
+- **Esperas na thread de áudio:** cerca de 145 mil chamadas nas duas etapas com corte, porque ela fica tentando ler o arquivo fechado. Com o contorno apareceram 2 em três rodadas, sem efeito audível. As travas internas do Tracktion continuam lá, cerca de 10 por bloco.
+- Sem efeitos, a mediana cai de cerca de 0,27 para 0,11 ms. Isso confirma que os efeitos estavam processando.
+- A interface ficou parada no máximo 2,35 ms com o contorno, quase o mesmo que sem nenhuma edição.
 
 ### Causa do corte
 
 1. Toda mudança em um clipe liga um temporizador de 600 ms (`AudioClipBase::createNewProxyAsync`).
-2. Quando ele dispara, `AudioClipBase::timerCallback` chama `releaseFile` para o arquivo de reprodução. Sem time-stretch, esse é o arquivo original.
+2. Quando ele dispara, `AudioClipBase::timerCallback` chama `releaseFile` para o arquivo de reprodução e remonta o áudio. Sem time-stretch, esse é o arquivo original. Com time-stretch pré-renderizado, o mesmo pode acontecer entre clipes que dividem o resultado, o que não foi testado.
 3. O arquivo fecha para todos os clipes que o usam. A thread de áudio espera até 3 ms por ele e depois toca silêncio.
 
 Confirmamos com marcações temporárias no código do motor: cada corte veio logo depois de um `releaseFile`. Com um arquivo separado por clipe, os cortes somem. O trecho é igual em `develop` e em `feature/v3.6` nesta data. Não achamos esse defeito relatado no GitHub deles.
 
-O contorno tem um custo: clipes com time-stretch passam a ser esticados em tempo real, e isso **não foi medido**.
+O contorno tem custos, e por isso preferimos corrigir o motor:
+
+- Clipes com time-stretch ou warp passam a ser esticados em tempo real, e isso **não foi medido**.
+- A leitura troca de caminho (`WaveNodeRealTime`) e não espera nada: se o arquivo não estiver pronto, toca silêncio.
+- Ligar efeitos de clipe (`enableEffects`) desfaz o contorno. `EditRole::proxiesDisabled` é uma trava mais firme.
 
 ## Saúde do Tracktion
 
@@ -82,34 +90,45 @@ O motor do MAGDA tem cerca de 2 MB de código e 2,9 MB de testes. Ele cobre mais
 ## Se for Tracktion
 
 1. **O modelo é nosso.** O `projeto.json` e o barramento mandam, e o Tracktion é montado a partir deles. Nada do Tracktion aparece na interface, nas ferramentas da IA ou no arquivo salvo.
-2. **`setUsesProxy(false)` em todo clipe**, com teste automático para ninguém esquecer.
+2. **O defeito do corte é corrigido no código do motor**, com um teste que falha sem a correção.
 3. **A prova de carga fica no projeto** e é repetida a cada atualização do motor.
-4. **Time-stretch é testado antes da fase 3A**, porque é central para as emendas.
+4. **Time-stretch é testado antes de construir a reprodução de clipes** (tarefa F1-14), porque é central para as emendas.
 
 Reabrimos a decisão se acontecer qualquer um destes:
 
 - a prova de carga falhar sem contorno simples;
-- passarmos de 5 correções locais no código do Tracktion;
+- uma correção exigir mudar a base do motor, como a forma de remontar ou agendar o áudio;
 - o time-stretch em tempo real não aguentar as emendas da fase 3.
 
 Se for motor próprio, o [documento do MAGDA](https://github.com/Conceptual-Machines/magda-core/blob/main/docs/architecture/native-engine.md) é a melhor referência que achamos. A ideia central é nunca editar o que a thread de áudio lê: monta-se uma versão nova e troca-se inteira.
 
+## Objeção do revisor
+
+O Antigravity reproduziu as medidas, aprovou com ajustes e defendeu o motor próprio com estes argumentos:
+
+- O teste não cobre time-stretch, que é o maior risco para o deejAi.
+- As travas do Tracktion exigem uma exceção permanente na RNF-02.
+- Manter o nosso modelo e o do Tracktion iguais foi um dos motivos de o MAGDA sair.
+- Limitador, MP3, formato do projeto e barramento continuam por nossa conta, então a economia na fase 1 é menor do que parece.
+
+O primeiro ponto mudou o plano: o teste de time-stretch vem antes de construir sobre o motor. Os outros são custos que a decisão aceita.
+
 ## O que não foi verificado
 
-1. Time-stretch em tempo real, sozinho ou sob carga.
+1. Time-stretch e warp, sozinhos ou sob carga, e arquivos que não sejam WAV. O deejAi converte tudo para PCM ao importar.
 2. Carga com a placa de som real, por tempo longo ou em PCs mais fracos.
 3. Estalos ao editar o clipe que está tocando. A prova só edita clipes distantes.
 4. As alternativas foram avaliadas por documentação e código, sem instalar.
 
 ## Como repetir
 
-O teste só existe com a opção `DEEJAI_TEST_TRACKTION` ligada. Leva de 20 a 45 s:
+O teste só existe com a opção `DEEJAI_TEST_TRACKTION` ligada. Leva cerca de 30 s. Sai com 0 se não houver corte nem atraso, 1 se houver e 3 se a rodada não valer:
 
 ```powershell
 cmake -S . -B out/te -G Ninja -DCMAKE_BUILD_TYPE=Release -DDEEJAI_TEST_TRACKTION=ON
 cmake --build out/te --target load_probe
-.\out\te\probes\load_probe.exe 256 32 4 shared    # configuração padrão
-.\out\te\probes\load_probe.exe 256 32 4 noproxy   # com o contorno
+.\out\te\probes\load_probe.exe 256 32 3 shared    # configuração padrão
+.\out\te\probes\load_probe.exe 256 32 3 noproxy   # com o contorno
 ```
 
 Argumentos: tamanho do bloco, faixas, segundos por etapa e modo (`shared`, `separate`, `noproxy` ou `noeffects`). Dados: [f0-4-carga.json](dados/f0-4-carga.json).

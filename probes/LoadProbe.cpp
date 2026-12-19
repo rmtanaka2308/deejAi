@@ -2,6 +2,7 @@
 // Uses Tracktion's hosted device with a paced thread, so it never opens a sound card.
 #include "Observe.h"
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <chrono>
 #include <cmath>
@@ -80,12 +81,13 @@ struct PhaseStats
     int silentBlocks = 0;
     int lateStarts = 0;
     int jumpBlocks = 0;
+    int missedPeriods = 0;
     double maxCurvature = 0.0;
     Counts counts;
 
     PhaseStats()
     {
-        computeMs.reserve(20000);
+        computeMs.reserve(40000); // the longest run the arguments allow: 25 s of 32-sample blocks
     }
 };
 
@@ -126,7 +128,7 @@ struct PacedDevice
         juce::AudioBuffer<float> buffer(2, block);
         juce::MidiBuffer midi;
         auto next = Clock::now() + period;
-        double p1 = 0.0, p2 = 0.0;
+        std::array<std::array<double, 2>, 2> previous{};
         int history = 0;
         while (!stop)
         {
@@ -156,21 +158,24 @@ struct PacedDevice
             const auto end = Clock::now();
             if (stats)
             {
-                const float *out = buffer.getReadPointer(0);
                 float peak = 0.0f;
                 bool jumped = false;
                 for (int i = 0; i < block; ++i)
                 {
-                    const double x = out[i];
-                    if (++history > 2)
+                    ++history;
+                    for (int ch = 0; ch < 2; ++ch)
                     {
-                        const double curvature = std::abs(x - 2.0 * p1 + p2);
-                        stats->maxCurvature = std::max(stats->maxCurvature, curvature);
-                        jumped = jumped || curvature > jumpThreshold;
+                        const double x = buffer.getSample(ch, i);
+                        auto &last = previous[static_cast<std::size_t>(ch)];
+                        if (history > 2)
+                        {
+                            const double curvature = std::abs(x - 2.0 * last[0] + last[1]);
+                            stats->maxCurvature = std::max(stats->maxCurvature, curvature);
+                            jumped = jumped || curvature > jumpThreshold;
+                        }
+                        last = {x, last[0]};
+                        peak = std::max(peak, static_cast<float>(std::abs(x)));
                     }
-                    p2 = p1;
-                    p1 = x;
-                    peak = std::max(peak, std::abs(out[i]));
                 }
                 stats->silentBlocks += peak < 1e-6f;
                 stats->jumpBlocks += jumped;
@@ -182,10 +187,14 @@ struct PacedDevice
             {
                 history = 0;
             }
-            busy = false;
             next += period;
-            if (Clock::now() > next + period)
-                next = Clock::now() + period;
+            while (Clock::now() > next + period)
+            {
+                next += period;
+                if (stats)
+                    ++stats->missedPeriods;
+            }
+            busy = false;
         }
 #if JUCE_WINDOWS
         CloseHandle(timer);
@@ -224,7 +233,8 @@ int main(int argc, char **argv)
     const auto folder = juce::File::getSpecialLocation(juce::File::tempDirectory)
                             .getChildFile("deejai_load_" + juce::Uuid().toDashedString());
     folder.createDirectory();
-    bool ok = controls.allRequiredPassed();
+    bool ok = controls.allRequiredPassed(); // the run itself was valid
+    bool passed = true;                     // no dropout and no late block
     {
         te::Engine engine(std::make_unique<Storage>(folder), nullptr, std::make_unique<Behaviour>());
         auto &hosted = engine.getDeviceManager().getHostedAudioDeviceInterface();
@@ -367,23 +377,27 @@ int main(int argc, char **argv)
                 };
                 const auto over = std::count_if(sorted.begin(), sorted.end(), [&](double v) { return v > periodMs; });
                 ok = ok && playing && sorted.size() > 100;
+                passed =
+                    passed && over == 0 && stats.silentBlocks == 0 && stats.jumpBlocks == 0 && stats.missedPeriods == 0;
                 std::cout << (first ? "" : ",") << "\n{\"name\":\"" << phase.name << "\",\"edits\":" << edits
                           << ",\"blocks\":" << sorted.size() << ",\"median_ms\":" << at(0.5)
                           << ",\"p99_ms\":" << at(0.99) << ",\"max_ms\":" << at(1.0) << ",\"over_deadline\":" << over
                           << ",\"silent_blocks\":" << stats.silentBlocks << ",\"late_starts\":" << stats.lateStarts
-                          << ",\"jump_blocks\":" << stats.jumpBlocks << ",\"max_curvature\":" << stats.maxCurvature
-                          << ",\"worst_edit_ms\":" << worstEdit << ",\"worst_ui_stall_ms\":" << worstPump
-                          << ",\"audio_thread\":";
+                          << ",\"missed_periods\":" << stats.missedPeriods << ",\"jump_blocks\":" << stats.jumpBlocks
+                          << ",\"max_curvature\":" << stats.maxCurvature << ",\"worst_edit_ms\":" << worstEdit
+                          << ",\"worst_ui_stall_ms\":" << worstPump << ",\"audio_thread\":";
                 writeCountsJson(std::cout, stats.counts);
                 std::cout << "}";
                 first = false;
             }
         }
-        std::cout << "],\"ok\":" << (ok ? "true" : "false") << "}\n";
+        std::cout << "],\"ok\":" << (ok ? "true" : "false") << ",\"passed\":" << (ok && passed ? "true" : "false")
+                  << "}\n";
         added = nullptr;
         farClips.clear();
         edit.reset();
     }
     folder.deleteRecursively();
-    return ok ? 0 : 1;
+    // 1: dropouts or late blocks. 3: the run was not valid, so it says nothing about the engine.
+    return !ok ? 3 : passed ? 0 : 1;
 }
