@@ -49,6 +49,14 @@ describe('timeline benchmark evaluation', () => {
     expect(eval180.missedMonitorPct).toBe(100)
   })
 
+  it('never passes on monitors too slow to show the goal', () => {
+    const frames = Array.from({ length: 100 }, () => 33.3)
+    const draws = Array.from({ length: 100 }, () => 1.0)
+    const result = evaluateScenario(frames, draws, 30)
+    expect(result.passed).toBe(false)
+    expect(result.reason).toContain('Inconclusivo')
+  })
+
   it('defines deterministic viewport trajectories for every scenario including control', () => {
     for (const scenario of BENCHMARK_SCENARIOS) {
       const a = computeScenarioViewport(scenario.id, 0.35, 0, 1280, 720, 512, 32)

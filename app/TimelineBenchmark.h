@@ -40,7 +40,7 @@ class AudioLoadSimulator final
     AudioLoadSimulator();
     ~AudioLoadSimulator();
 
-    void startSimulation();
+    bool startSimulation();
     juce::var stopAndCollectStats();
 
   private:

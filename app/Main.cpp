@@ -95,7 +95,7 @@ class Application final : public juce::JUCEApplication, private juce::Timer
         else if (benchmark.enabled)
         {
             setApplicationReturnValue(1);
-            startTimer(120000);
+            startTimer(60000 + benchmark.runs * 30000);
         }
         auto options =
             Browser::Options{}
@@ -131,8 +131,7 @@ class Application final : public juce::JUCEApplication, private juce::Timer
                                             const bool enable = args.size() > 0 && static_cast<bool>(args[0]);
                                             if (enable)
                                             {
-                                                audioLoad.startSimulation();
-                                                complete(juce::var());
+                                                complete(audioLoad.startSimulation());
                                             }
                                             else
                                             {

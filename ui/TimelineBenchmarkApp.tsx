@@ -39,7 +39,8 @@ export interface BenchmarkConfig {
 
 interface NativeBenchmarkApi {
   getWindowState: () => Promise<WindowStateSnapshot>
-  setAudioLoadEnabled: (enabled: boolean) => Promise<AudioLoadStats | null>
+  startAudioLoad: () => Promise<boolean>
+  stopAudioLoad: () => Promise<AudioLoadStats | null>
   finishBenchmark: (payloadJson: string, passed: boolean) => Promise<boolean>
 }
 
@@ -49,7 +50,8 @@ function getNativeApi(): NativeBenchmarkApi {
   const finishFn = getNativeFunction('finishBenchmark')
   return {
     getWindowState: async () => (await getWindowStateFn()) as WindowStateSnapshot,
-    setAudioLoadEnabled: async (enabled: boolean) => (await setAudioLoadFn(enabled)) as AudioLoadStats | null,
+    startAudioLoad: async () => Boolean(await setAudioLoadFn(true)),
+    stopAudioLoad: async () => (await setAudioLoadFn(false)) as AudioLoadStats | null,
     finishBenchmark: async (payloadJson: string, passed: boolean) => Boolean(await finishFn(payloadJson, passed)),
   }
 }
@@ -163,8 +165,8 @@ export function TimelineBenchmarkApp({ config }: { config: BenchmarkConfig }) {
 
       for (const scenario of BENCHMARK_SCENARIOS) {
         if (signal.cancelled) return
-        if (scenario.usesAudioLoad) {
-          await api.setAudioLoadEnabled(true)
+        if (scenario.usesAudioLoad && !(await api.startAudioLoad())) {
+          throw new Error('A carga de áudio simulada não iniciou.')
         }
 
         const runs: RunResult[] = []
@@ -305,8 +307,9 @@ export function TimelineBenchmarkApp({ config }: { config: BenchmarkConfig }) {
 
         let audioLoadStats: AudioLoadStats | undefined
         if (scenario.usesAudioLoad) {
-          const stats = await api.setAudioLoadEnabled(false)
-          if (stats) audioLoadStats = stats
+          const stats = await api.stopAudioLoad()
+          if (!stats || stats.blocksProcessed === 0) throw new Error('A carga de áudio simulada não processou blocos.')
+          audioLoadStats = stats
         }
 
         scenarioResults.push({
@@ -364,7 +367,7 @@ export function TimelineBenchmarkApp({ config }: { config: BenchmarkConfig }) {
           originalGoal: 'Pelo menos 95% dos quadros abaixo de 16,7 ms durante zoom e rolagem.',
           passThresholdPct: 95,
           frameDeadlineFormula:
-            'Se intervalo do monitor >= 15 ms (ex.: 60 Hz), prazo = 1,5 × intervalo do monitor (25 ms) para evitar reprovação falsa por arredondamento de vsync. Caso contrário (ex.: 180 Hz), prazo = 16,6667 ms. Além disso, >= 95% dos custos de desenho na CPU devem ser < 16,7 ms.',
+            'Em monitor próximo de 60 Hz (intervalo de 15 a 17,5 ms), prazo = 1,5 × intervalo do monitor para evitar reprovação falsa por arredondamento de vsync. Em monitor mais rápido, prazo = 16,6667 ms. Em monitor mais lento, o resultado é inconclusivo e não passa. Além disso, >= 95% dos custos de desenho na CPU devem ser < 16,7 ms.',
           missedMonitorFrameDefinition: 'frameIntervalMs > 1,5 × (1000 / refreshRateHz)',
           missed60HzFrameDefinition: 'frameIntervalMs > 25,0 ms',
         },
@@ -372,7 +375,7 @@ export function TimelineBenchmarkApp({ config }: { config: BenchmarkConfig }) {
           mainScenariosPassed: mainPassed,
           controlScenarioRejected: controlRejected,
           allRunsValid: allValid,
-          overallPassed: mainPassed && controlRejected,
+          overallPassed: mainPassed && controlRejected && allValid,
         },
         scenarios: scenarioResults,
       }

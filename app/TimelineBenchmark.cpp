@@ -443,7 +443,7 @@ AudioLoadSimulator::~AudioLoadSimulator()
         worker->stopThread(2000);
 }
 
-void AudioLoadSimulator::startSimulation()
+bool AudioLoadSimulator::startSimulation()
 {
     active.store(false, std::memory_order_release);
     for (auto &worker : workers)
@@ -454,7 +454,12 @@ void AudioLoadSimulator::startSimulation()
     startTicks = juce::Time::getHighResolutionTicks();
     active.store(true, std::memory_order_release);
     for (auto &worker : workers)
-        worker->startThread(juce::Thread::Priority::high);
+        if (!worker->startThread(juce::Thread::Priority::high))
+        {
+            stopAndCollectStats();
+            return false;
+        }
+    return true;
 }
 
 juce::var AudioLoadSimulator::stopAndCollectStats()

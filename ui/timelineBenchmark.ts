@@ -236,11 +236,12 @@ function round2(value: number): number {
 
 /**
  * Single pass/fail criterion applied identically to every scenario, including heavy control.
- * On 60 Hz displays (refreshInterval >= 15 ms), normal vsync frames jitter around 16.67 ms,
+ * On displays near 60 Hz (refreshInterval from 15 to 17.5 ms), normal vsync frames jitter around 16.67 ms,
  * so the deadline allows 1.5x the monitor refresh interval (25 ms at 60 Hz) to avoid false
  * failures from rounding while still catching every dropped frame (~33.3 ms).
  * On faster monitors (> 66 Hz, e.g. 180 Hz), normal frames are far below 16.67 ms, so the
- * deadline stays at the exact 16.67 ms budget. CPU draw cost must always stay under 16.7 ms
+ * deadline stays at the exact 16.67 ms budget. Slower monitors cannot show the 16.7 ms goal,
+ * so they are inconclusive and never pass. CPU draw cost must always stay under 16.7 ms
  * for at least 95% of frames.
  */
 export function evaluateScenario(
@@ -250,7 +251,9 @@ export function evaluateScenario(
 ): ScenarioEvaluation {
   const safeRefreshHz = Number.isFinite(refreshRateHz) && refreshRateHz > 0 ? refreshRateHz : 60
   const refreshIntervalMs = 1000 / safeRefreshHz
-  const frameDeadlineMs = refreshIntervalMs >= 15 ? refreshIntervalMs * 1.5 : ORIGINAL_TARGET_MS
+  const monitorTooSlow = refreshIntervalMs > 17.5
+  const near60Hz = refreshIntervalMs >= 15 && !monitorTooSlow
+  const frameDeadlineMs = near60Hz ? refreshIntervalMs * 1.5 : ORIGINAL_TARGET_MS
   const totalFrames = frameIntervalsMs.length
   const totalDraws = drawCostsMs.length
 
@@ -299,9 +302,11 @@ export function evaluateScenario(
   const rawPctFrameUnder16_7 = (rawUnder16_7 / totalFrames) * 100
   const rawPctFrameAtOrUnder16_7 = (rawAtOrUnder16_7 / totalFrames) * 100
 
-  const passed = pctWithinDeadline >= PASS_THRESHOLD_PCT && pctDrawUnder16_7 >= PASS_THRESHOLD_PCT
+  const passed = !monitorTooSlow && pctWithinDeadline >= PASS_THRESHOLD_PCT && pctDrawUnder16_7 >= PASS_THRESHOLD_PCT
   let reason = 'Aprovado no limite de tempo e no custo de desenho.'
-  if (pctWithinDeadline < PASS_THRESHOLD_PCT && pctDrawUnder16_7 < PASS_THRESHOLD_PCT) {
+  if (monitorTooSlow) {
+    reason = `Inconclusivo: o monitor a ${round2(safeRefreshHz)} Hz não consegue mostrar quadros em 16,7 ms.`
+  } else if (pctWithinDeadline < PASS_THRESHOLD_PCT && pctDrawUnder16_7 < PASS_THRESHOLD_PCT) {
     reason = `Reprovado no intervalo (${round2(pctWithinDeadline)}% <= ${round2(frameDeadlineMs)} ms) e no desenho (${round2(pctDrawUnder16_7)}% < 16,7 ms).`
   } else if (pctWithinDeadline < PASS_THRESHOLD_PCT) {
     reason = `Reprovado no intervalo entre quadros (${round2(pctWithinDeadline)}% <= ${round2(frameDeadlineMs)} ms).`
