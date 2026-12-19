@@ -1,6 +1,6 @@
 # Tela principal · proposta C
 
-Referência para RF-01 a RF-08 (fase 1) e RF-09 a RF-12 (fase 2). Abra [o protótipo](tela-principal.html) localmente. O seletor de cenários pertence à demonstração. Trocar de cenário reinicia os exemplos. As ondas são desenhos. Arquivos, áudio, edição por arraste, medição e conversa real ficam para a implementação.
+Referência para RF-01 a RF-08 (fase 1) e RF-09 a RF-12 e RF-29 (fase 2). Abra [o protótipo](tela-principal.html) localmente. O seletor de cenários pertence à demonstração. Trocar de cenário reinicia os exemplos. As ondas são desenhos. Arquivos, áudio, edição por arraste, medição e conversa real ficam para a implementação.
 
 ## Espaço para a música
 
@@ -26,18 +26,33 @@ Tab e Shift+Tab percorrem controles na ordem visual. Nos botões, **ativar** sig
 | Mixer | Recolhido ou aberto. Canais por faixa, grupos de canais e “Saída geral”. | Ativar “Mixer”. Roda com Shift ou setas no painel para rolar. Tab alcança cada volume e posição entre esquerda e direita (−1 a 1). Mudo e Solo usam as mesmas ações do cabeçalho. “Mais controles…” no canal revela grupos e destino do som. |
 | Medidor | Pico, média de energia (RMS), silêncio e excesso. Manter valores em decibéis (dB) e “Som alto demais” junto ao alerta. | Leitura sem ação nem parada de Tab. Passar o mouse ou focar o volume associado explica “Pico é o nível mais alto”. Exemplo estático identificado. |
 | Efeitos | Recolhidos ou abertos para a faixa escolhida. Cada efeito ligado ou desligado. | Ativar “Efeitos”. “Equalizador (EQ)” ajusta o brilho em “Agudos”. “Reverb” simula espaço em “Ambiente”. Arrastar ou usar setas. “Mais controles…” no painel revela ordem e demais efeitos de RF-06. |
-| Assistente IA | Fase 2. Recolhido, conversa aberta, aguardando resposta, proposta ou resultado. “1 proposta” persiste na barra. | Ativar “Assistente IA”. Digitar e pressionar Enter ou clicar em “Enviar”. Apresentar faixa, antes e depois. Ativar “Aceitar” ou “Rejeitar”. Relatar o resultado e agrupar a edição em um desfazer. Em “Mais controles…”, escolher Claude Code ou Codex, orientar instalação e acesso, escolher aprovação ou aplicação direta. O exemplo usa pedido fixo com aprovação. |
+| Assistente IA | Fase 2. Recolhido, conversa aberta, aguardando resposta, proposta ou resultado. “1 proposta” persiste na barra. | Ativar “Assistente IA”. Digitar e pressionar Enter ou clicar em “Enviar”. Apresentar faixa, antes e depois. Ativar “Aceitar” ou “Rejeitar”. Relatar o resultado e agrupar a edição em um desfazer. Em “Mais controles…”, escolher Claude Code ou Codex, orientar instalação e acesso, escolher aprovação ou aplicação direta. O exemplo aceita texto livre e sempre mostra a mesma proposta ilustrativa. |
 | Botão | Repouso, ponteiro, foco, pressionado, indisponível. Alternância com ✓ e estado acessível. | Ativar “Aceitar”. Explicar indisponibilidade ao lado. Ícones acompanham rótulos. |
 | Controle deslizante | Valor atual, foco, ajuste e limites. Exibir unidade e faixa associada. | Clicar no trilho, arrastar ou usar setas. Home e End vão aos extremos. Anunciar “Volume da voz, menos seis decibéis”. Agrupar o arraste em uma edição. |
 | Aviso | Informação, sucesso, atenção ou erro com texto e símbolo. Anunciar sem roubar foco. | “Não foi possível abrir o arquivo.” Ativar “Tentar de novo” ou “Dispensar”. Manter erros até a pessoa agir. |
 | Diálogo | Fechado ou modal, com título e foco interno. | Ativar “Mais controles…”. Tab circula dentro dele. “Fechar” ou Esc retorna ao acionador. |
 | Dica | Oculta ou visível. Complementa o nome sem esconder instruções essenciais. | Mostrar ao apontar ou focar, por exemplo “Silenciar esta faixa”. Remover ao sair ou com Esc. Não recebe foco. |
 
+## Referências na conversa · RF-29
+
+Selecionar serve para editar e só **Citar trecho…** anexa a seleção ao pedido, para que ninguém envie música à IA por engano. Na fase 1, não exibir essa ação, marcas, contagem, campo nem busca.
+
+| Componente | Estados e vínculo | Mouse, teclado e texto |
+| --- | --- | --- |
+| Seleção de trecho | Sem seleção, intervalo em edição, intervalo citado. O início e o fim incluem os compassos indicados. Um quadro tracejado com o mesmo número do pedido cobre as faixas escolhidas. | Ativar um clipe ou clicar no primeiro compasso e usar Shift+clique no último. Pelo teclado, ativar o primeiro e estender com Shift+← ou →. Em “Citar trecho…”, conferir ou escolher compassos e faixas de início e fim com os seletores. Ativar “Adicionar ao pedido”. Esc cancela. |
+| Referência de trecho | “Trecho #1 · Voz até Bateria · compassos 3–6”. Em foco, contorno e marca correspondente à frente das outras. “Tocando” com ✓ e quadro contínuo. “Trecho apagado” indisponível com remoção ativa. | Apontar ou focar traz a marca à frente. Ativar para ouvir só esse intervalo e essas faixas. Ativar de novo para parar. Uma prévia por vez. O protótipo alterna apenas a indicação visual. Ativar “Remover” tira a referência do pedido e preserva a música. Se a origem foi apagada, explicar e pedir a remoção antes do envio. |
+| Citação no texto | Texto livre, consulta após @, citação inserida. Exemplo “Ajuste @[Faixa · Voz]”. Na implementação, vincular ao identificador do objeto mesmo se o nome mudar. | Digitar @ no ponto de inserção e parte do nome. Clicar em um resultado ou confirmar com Enter. O foco permanece no texto. Selecionar e apagar a citação como texto. |
+| Lista de citações | Vazia sem objetos (“Nenhum objeto para citar”), resultados por tipo e nome, busca sem resultado (“Nenhum resultado. Tente outro nome.”). Ocupa temporariamente o lugar dos anexos. | Incluir faixa, clipe, efeito, marcador e mídia. ↑ e ↓ percorrem resultados. Enter insere o escolhido. Esc fecha apenas a lista. Tab sai do campo. Sem lista, Enter envia e Shift+Enter quebra linha. |
+
+- **Barra recolhida.** Anexar mantém o painel atual e atualiza a contagem junto a “Assistente IA”. Reabrir recupera texto e trechos. Na conversa, a lista tem rolagem própria e o campo continua visível. Tab chega a cada prévia e remoção. Números não mudam ao remover um item.
+- **Envio.** Preservar a lista numerada e as citações no texto de “Seu pedido”. A proposta enumera em “Trechos usados” os números correspondentes. Enquanto aguarda decisão, manter as marcas e congelar os anexos enviados. Aceitar ou rejeitar libera o próximo pedido. No exemplo, todos os anexos são listados. No produto, mostrar somente os efetivamente usados pela IA.
+- **Demonstração.** Escolher “Fase 2 · Trecho apagado” para conferir a indisponibilidade. O seletor não apaga arquivos.
+
 ## Contraste WCAG AA
 
 Razões para 1, calculadas por script a partir dos valores hexadecimais dos tokens. Para cada canal sRGB dividido por 255, usar `c / 12,92` até 0,04045 e `((c + 0,055) / 1,055) ^ 2,4` acima. Luminância = 0,2126 R + 0,7152 G + 0,0722 B. Dividir a luminância maior acrescida de 0,05 pela menor acrescida de 0,05. Comparar antes de arredondar.
 
-Exigir **4,5** para texto nas três superfícies e em ação, **3** para borda funcional, foco e gráficos. A coluna divisória verifica apenas elementos gráficos que cruzam a grade. Linhas decorativas não delimitam controles. Traço indica combinação sem uso. O foco de 2 px fica separado de fundos claros por uma faixa escura. A alça do deslizante e o cursor também têm contorno escuro para atravessar trilho e ondas.
+Exigir **4,5** para texto nas três superfícies e em ação, **3** para borda funcional, foco e gráficos. O número escuro sobre a marca amarela usa o par inverso de foco e base (13,98). A coluna divisória verifica apenas elementos gráficos que cruzam a grade. Linhas decorativas não delimitam controles. Traço indica combinação sem uso. O foco de 2 px fica separado de fundos claros por uma faixa escura. A alça do deslizante e o cursor também têm contorno escuro para atravessar trilho e ondas.
 
 | Frente / fundo | surface-base | surface-panel | surface-raised | border-divider | action |
 | --- | ---: | ---: | ---: | ---: | ---: |

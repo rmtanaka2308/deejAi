@@ -148,6 +148,29 @@ dialog p,dialog label {display:block;margin:16px 0}
   #guide {height:40px}
   nav button {height:34px}
 }
+#panel .chat {display:grid;grid-template-columns:1fr 1.15fr auto;gap:16px;height:100%;align-items:center}
+.chat section {min-width:0;max-height:100%;overflow:auto;padding:6px;scroll-padding:6px;overflow-wrap:anywhere}
+.chat {grid-template-rows:minmax(0,1fr)}
+.chat section:focus-visible {outline-offset:-3px}
+.chat section button {font-size:13px;padding:0 8px}
+.chat section .row button:first-child {white-space:normal;min-height:34px;height:auto;padding:5px 8px}
+.chat section .row+.row {margin-top:6px}
+.chat textarea {
+  display:block;width:100%;height:65px;resize:none;padding:8px;margin-top:7px;
+  background:var(--surface-panel);color:var(--text-primary);font:inherit;
+  border:1px solid var(--border-control);border-radius:var(--radius-small)
+}
+textarea::placeholder {color:var(--text-secondary)}
+.chat .buttons {display:grid;gap:8px}
+[role=option] {padding:4px 8px;cursor:pointer;border-left:3px solid transparent}
+[role=option]:hover,[role=option][aria-selected=true] {background:var(--surface-raised);border-color:var(--action)}
+.region {position:absolute;inset-block:2px;border:2px dashed var(--focus);box-shadow:0 0 0 1px var(--surface-base),inset 0 0 0 1px var(--surface-base);pointer-events:none;z-index:1}
+.region b {position:absolute;top:0;left:0;background:var(--focus);color:var(--surface-base);padding:0 4px;font-size:13px}
+.region.playing {border-style:solid}
+.lost {color:var(--danger)}
+#detail .row {margin:12px 0}
+#detail .row label {flex:1;margin:0}
+#detail select {display:block;width:100%;margin-top:4px}
 </style>
 <body>
 <header>
@@ -159,6 +182,7 @@ dialog p,dialog label {display:block;margin:16px 0}
   <select id="scene" aria-label="Cenário do protótipo">
     <option>Projeto vazio</option><option>Fase 1 · 4 faixas</option>
     <option>Fase 2 · 4 faixas</option><option>Fase 2 · 32 faixas</option>
+    <option>Fase 2 · Trecho apagado</option>
   </select>
 </header>
 <nav aria-label="Etapas"></nav>
@@ -173,7 +197,7 @@ dialog p,dialog label {display:block;margin:16px 0}
 </div>
 <div class="row" id="guide">
   <h2>Linha do tempo</h2><small id="count"></small>
-  <span class="push soft" id="hint" role="status"></span><button id="action"></button>
+  <span class="push soft" id="hint" role="status"></span><button id="cite" title="Escolha um clipe ou use Shift e as setas na régua">Citar trecho…</button><button id="action"></button>
 </div>
 <main>
   <div id="empty">
@@ -189,7 +213,7 @@ dialog p,dialog label {display:block;margin:16px 0}
   <div class="dock">
     <button data-panel="mix"><i data-i="mix"></i>Mixer</button>
     <button data-panel="fx"><i data-i="fx"></i>Efeitos</button>
-    <button data-panel="ai"><i data-i="ai"></i>Assistente IA <span id="pending"></span></button>
+    <button data-panel="ai"><i data-i="ai"></i>Assistente IA <span id="pending" aria-live="polite"></span></button>
     <small class="push" id="help">Mudo silencia a faixa. Solo deixa tocar só as faixas marcadas.</small>
     <button id="collapse">Recolher ↓</button>
   </div>
@@ -253,7 +277,23 @@ for(let i=0;i<16;i++){
   const b=document.createElement('button')
   b.textContent=i+1
   b.ariaLabel='Ir ao compasso '+(i+1)
-  b.onclick=()=>seek(i)
+  b.onclick=e=>{
+    if(scene.selectedIndex>=2 && e.shiftKey){
+      rangeStart=Math.min(position,i)
+      rangeEnd=Math.max(position,i)
+      $('#hint').textContent='Compassos '+(rangeStart+1)+' a '+(rangeEnd+1)+' selecionados.'
+    }else{
+      rangeStart=rangeEnd=null
+      seek(i)
+    }
+  }
+  b.onkeydown=e=>{
+    if(scene.selectedIndex<2||!['ArrowLeft','ArrowRight'].includes(e.key))return
+    e.preventDefault()
+    const next=Math.max(0,Math.min(15,i+(e.key==='ArrowLeft'?-1:1)))
+    $('#ruler').children[next].focus()
+    $('#ruler').children[next].onclick(e)
+  }
   $('#ruler').append(b)
 }
 function save(){
@@ -264,6 +304,7 @@ function restore(from,to){
   if(!from.length) return modal('Histórico','<p>Não há mudanças nessa direção.</p>')
   to.push(state)
   state=from.pop()
+  markRegions()
   render()
 }
 $('#undo').onclick=()=>restore(past,future)
@@ -309,6 +350,9 @@ function buildTrack(name,i){
   row.querySelector('.name').onclick=()=>{selected=i;render()}
   row.querySelectorAll('.clip').forEach((b,j)=>b.onclick=()=>{
     selected=i
+    const [start,length]=parts[type][j]
+    rangeStart=start
+    rangeEnd=Math.ceil(start+length)-1
     state.rows[i].clip=j
     render()
   })
@@ -322,14 +366,235 @@ function buildTrack(name,i){
     }
   }
 }
+let refs, draft, nextId, playing, rangeStart, rangeEnd
+function describe(ref){
+  const names=channels[ref.first]+(ref.first===ref.last?'':' até '+channels[ref.last])
+  return 'Trecho #'+ref.id+' · '+names+' · compassos '+ref.start+'–'+ref.end
+}
+function markRegions(highlight){
+  all('.region').forEach(el=>el.remove())
+  const lanes=all('.lane')
+  const visible=state.chat==='pending'?state.sent.refs:refs
+  for(const ref of [...visible].sort((a,b)=>Number(a.id===highlight)-Number(b.id===highlight))){
+    if(ref.lost)continue
+    for(let i=ref.first;i<=ref.last;i++){
+      const mark=document.createElement('span')
+      mark.className='region'+(playing===ref.id?' playing':'')
+      mark.setAttribute('aria-hidden','true')
+      mark.style.left=(ref.start-1)*6.25+'%'
+      mark.style.width=(ref.end-ref.start+1)*6.25+'%'
+      if(i===ref.first)mark.innerHTML='<b>#'+ref.id+'</b>'
+      lanes[i].append(mark)
+    }
+  }
+}
+$('#cite').onclick=()=>{
+  function field(id,label,items,index){
+    return `<label>${label}<select id="${id}">${items.map((item,i)=>
+      '<option '+(i===index?'selected':'')+'>'+item+'</option>').join('')}</select></label>`
+  }
+  const bars=Array.from({length:16},(_,i)=>i+1)
+  modal('Citar trecho na conversa',`<p>Escolha os compassos e as faixas que fazem parte do trecho.</p>
+    <div class="row">${field('start','Do compasso',bars,rangeStart??position)}
+      ${field('end','Até o compasso',bars,rangeEnd??position)}</div>
+    <div class="row">${field('first','Da faixa',channels,selected)}
+      ${field('last','Até a faixa',channels,selected)}</div>
+    <button id="attach">Adicionar ao pedido</button><p role="alert" class="lost"></p>`)
+  $('#attach').onclick=()=>{
+    const start=$('#start').selectedIndex+1,end=$('#end').selectedIndex+1
+    const first=$('#first').selectedIndex,last=$('#last').selectedIndex
+    if(end<start||last<first){
+      $('#detail p[role=alert]').textContent='O fim precisa vir depois do início ou coincidir com ele.'
+      return
+    }
+    const ref={id:nextId++,first,last,start,end}
+    if(state.chat)state.chat=''
+    refs.push(ref)
+    $('dialog').close()
+    rangeStart=rangeEnd=null
+    markRegions(ref.id)
+    drawPanel()
+    $('#hint').textContent='Trecho #'+ref.id+' adicionado ao pedido.'
+    if($('#references'))$('#references').scrollTop=$('#references').scrollHeight
+  }
+}
+function mentions(input){
+  const list=$('#choices')
+  const options=[
+    ...channels.map(n=>'Faixa · '+n),
+    ...channels.flatMap((n,i)=>parts[i%4].map((_,j)=>'Clipe · '+n+' '+(j+1))),
+    'Efeito · Reverb da voz','Efeito · Equalizador da voz','Marcador · Entrada','Mídia · Voz.wav'
+  ]
+  let index, start, end, matches
+  function close(){
+    list.hidden=true
+    $('#references').hidden=false
+    input.removeAttribute('aria-activedescendant')
+  }
+  function choose(i){
+    input.setRangeText('@['+matches[i]+'] ',start,end,'end')
+    draft=input.value
+    input.focus()
+    close()
+  }
+  function point(i){
+    index=i
+    Array.from(list.children).forEach((el,j)=>el.ariaSelected=String(j===i))
+    input.setAttribute('aria-activedescendant','choice'+i)
+    list.children[i].scrollIntoView({block:'nearest'})
+  }
+  input.oninput=()=>{
+    draft=input.value
+    end=input.selectionStart
+    const match=draft.slice(0,end).match(/@([^@\[\]\n]*)$/)
+    if(!match)return close()
+    start=end-match[0].length
+    const fold=s=>s.normalize('NFD').replace(/[\u0300-\u036f]/g,'').toLowerCase()
+    matches=options.filter(s=>fold(s).includes(fold(match[1])))
+    list.hidden=false
+    $('#references').hidden=true
+    list.replaceChildren()
+    if(!matches.length){
+      input.removeAttribute('aria-activedescendant')
+      list.textContent=options.length?'Nenhum resultado. Tente outro nome.':'Nenhum objeto para citar.'
+      return
+    }
+    matches.forEach((name,i)=>{
+      const el=document.createElement('div')
+      el.id='choice'+i
+      el.role='option'
+      el.textContent=name
+      el.onmousedown=e=>e.preventDefault()
+      el.onclick=()=>choose(i)
+      list.append(el)
+    })
+    point(0)
+  }
+  input.onblur=close
+  input.onkeydown=e=>{
+    if(e.isComposing)return
+    if(!list.hidden){
+      if(['Escape','Enter','ArrowDown','ArrowUp'].includes(e.key)){
+        e.preventDefault()
+        e.stopPropagation()
+        if(e.key==='Escape')return close()
+        if(!matches.length)return
+        if(e.key==='Enter')return choose(index)
+        point((index+(e.key==='ArrowDown'?1:-1)+matches.length)%matches.length)
+      }else if(['ArrowLeft','ArrowRight','Home','End'].includes(e.key))close()
+    }else if(e.key==='Enter'&&!e.shiftKey){
+      e.preventDefault()
+      $('#request').click()
+    }
+  }
+  input.onclick=close
+}
+function chat(row){
+  row.className='chat'
+  const voice=state.rows[0]
+  if(state.chat==='pending'){
+    row.innerHTML=`<section tabindex="0"><strong>Seu pedido</strong><p></p><small></small></section>
+      <section tabindex="0"><strong>Proposta de exemplo</strong>
+      <p>Voz · Volume ${voice.vol} → −3 dB · Ambiente ${voice.rev}% → 15%</p>
+      <small></small><p>Desfaça tudo de uma vez.</p></section>
+      <div class="buttons"><button class="primary" id="accept">Aceitar</button><button id="reject">Rejeitar</button></div>`
+    row.querySelector('p').textContent=state.sent.text
+    const labels=state.sent.refs.map(describe)
+    row.querySelector('small').textContent=labels.join(' / ')
+    row.querySelectorAll('small')[1].textContent=labels.length?'Trechos usados · '+state.sent.refs.map(r=>'#'+r.id).join(', '):'Sem trechos anexados'
+    function finish(msg){
+      state.chat=msg
+      playing=null
+      markRegions()
+      render()
+      $('#message').focus()
+    }
+    $('#accept').onclick=()=>{
+      save()
+      Object.assign(voice,{vol:-3,rev:15})
+      finish('Volume e ambiente da voz ajustados.')
+    }
+    $('#reject').onclick=()=>finish('Proposta rejeitada. Nada mudou.')
+    return
+  }
+  row.innerHTML=`<section id="references" aria-label="Trechos citados"></section>
+    <section id="choices" role="listbox" aria-label="Citar objeto" hidden></section>
+    <section><label for="message">${state.chat||'Assistente IA · Digite @ para citar um objeto'}</label>
+      <textarea id="message" aria-controls="choices" aria-autocomplete="list"
+        placeholder="Deixe a voz mais presente e dê um pouco de espaço."></textarea></section>
+    <div class="buttons"><button id="request" class="primary">Enviar exemplo</button>
+      <small>Proposta fixa</small></div>`
+  const box=$('#references')
+  if(!refs.length)box.innerHTML='<strong>Inclua um trecho da música</strong><p class="soft">Escolha um clipe e use “Citar trecho…” acima da régua.</p>'
+  refs.forEach((ref,i)=>{
+    const line=document.createElement('div')
+    line.className='row'
+    const preview=document.createElement('button')
+    const remove=document.createElement('button')
+    preview.textContent=describe(ref)
+    preview.title='Ouvir só este trecho · protótipo sem áudio'
+    if(ref.lost){
+      preview.textContent='#'+ref.id+' · Voz · Trecho apagado'
+      preview.title='O trecho foi apagado'
+      preview.className='lost'
+      preview.disabled=true
+    }else{
+      preview.setAttribute('aria-pressed',playing===ref.id)
+      preview.prepend(document.createTextNode(playing===ref.id?'Tocando · ':'▶ '))
+      preview.onfocus=preview.onmouseenter=()=>markRegions(ref.id)
+      preview.onclick=()=>{
+        playing=playing===ref.id?null:ref.id
+        all('.track')[ref.first].scrollIntoView({block:'nearest'})
+        markRegions(ref.id)
+        drawPanel()
+        $('#references').children[i].firstChild.focus()
+      }
+    }
+    remove.textContent='Remover'
+    remove.ariaLabel='Remover trecho '+ref.id
+    remove.onclick=()=>{
+      $('#hint').textContent='Trecho #'+ref.id+' removido do pedido.'
+      if(playing===ref.id)playing=null
+      refs.splice(i,1)
+      markRegions()
+      drawPanel()
+      const next=$('#references').children[Math.min(i,refs.length-1)]
+      if(next)next.lastChild.focus()
+      else $('#message').focus()
+    }
+    line.append(preview,remove)
+    box.append(line)
+  })
+  $('#message').ariaLabel='Pedido para a IA. Digite @ para citar um objeto.'
+  $('#message').value=draft
+  mentions($('#message'))
+  $('#request').onclick=()=>{
+    if(refs.some(r=>r.lost)){
+      modal('Trecho indisponível','<p>Remova o trecho apagado antes de enviar.</p>')
+      return
+    }
+    playing=null
+    markRegions()
+    state.sent={text:draft.trim()||$('#message').placeholder,refs:structuredClone(refs)}
+    state.chat='pending'
+    refs=[]
+    draft=''
+    drawPanel()
+    $('#accept').focus()
+  }
+}
+
 function drawPanel(){
+  $('#cite').hidden=scene.selectedIndex<2||state.chat==='pending'
+  if(state.chat==='pending')$('#hint').textContent='Confira a proposta no Assistente IA.'
+  else if($('#hint').textContent.includes('proposta'))$('#hint').textContent=hints[step]
   panel.hidden=!active
   $('#collapse').hidden=!active
   all('[data-panel]').forEach(b=>{
     b.setAttribute('aria-expanded',b.dataset.panel===active)
     b.setAttribute('aria-controls','panel')
   })
-  $('#pending').textContent=state.chat==='pending'?'· 1 proposta':''
+  $('#pending').textContent=state.chat==='pending'?'· 1 proposta':refs.length?'· '+refs.length+' trecho'+(refs.length===1?'':'s'):''
   panel.replaceChildren()
   if(!active)return
   const row=document.createElement('div')
@@ -348,40 +613,12 @@ function drawPanel(){
       ${slider(i,'pan','Esq. / dir.',-1,1)}</article>`).join('')+
       '<article class="strip"><strong>Saída geral · exemplo</strong><div class="meter" style="--level:75%"></div><small>Pico −4 dB · Média −12 dB</small></article>'
   }
-  if(active==='ai'){
-    const voice=state.rows[0]
-    row.innerHTML='<div><h2>Assistente IA</h2><small>Exemplo com aprovação</small></div>'
-    if(state.chat==='pending'){
-      row.innerHTML+=`<article><strong>Deixe a voz mais presente e dê um pouco de espaço.</strong>
-        <span>Voz · Volume ${voice.vol} → −3 dB &nbsp; · &nbsp; Ambiente ${voice.rev}% → 15%</span>
-        <small>Você pode desfazer as duas mudanças de uma vez.</small></article>
-        <button class="primary" id="accept">Aceitar</button><button id="reject">Rejeitar</button>`
-      $('#accept').onclick=()=>{
-        save()
-        Object.assign(voice,{vol:-3,rev:15})
-        state.chat='Volume e ambiente da voz ajustados.'
-        render()
-        $('#request').focus()
-      }
-      $('#reject').onclick=()=>{
-        state.chat='Proposta rejeitada. Nada mudou.'
-        render()
-        $('#request').focus()
-      }
-    }else{
-      row.innerHTML+=`<article><strong>${state.chat||'Experimente um pedido'}</strong>
-        <span>Deixe a voz mais presente e dê um pouco de espaço.</span></article>
-        <button class="primary" id="request">Enviar exemplo</button>`
-      $('#request').onclick=()=>{
-        state.chat='pending'
-        drawPanel()
-        $('#accept').focus()
-      }
-    }
-  }
+  if(active==='ai')chat(row)
   sync()
 }
 function openPanel(key){
+  playing=null
+  markRegions()
   active=key
   drawPanel()
   panel.scrollLeft=0
@@ -437,6 +674,10 @@ function reset(){
   const mode=scene.selectedIndex
   all('[data-toggle]').forEach(b=>b.ariaPressed='false')
   channels=Array.from({length:mode===3?32:mode?4:0},(_,i)=>instruments[i]||'Faixa '+(i+1))
+  refs=mode===4?[{id:1,first:0,last:0,start:3,end:6,lost:true}]:[]
+  nextId=refs.length+1
+  playing=rangeStart=rangeEnd=null
+  draft=''
   selected=0
   snap=true
   past=[]
@@ -453,6 +694,7 @@ function reset(){
   channels.forEach(buildTrack)
   tracks.scrollTop=0
   stage(mode?1:0)
+  if(mode===4)openPanel("ai")
   seek(mode?6:0)
   render()
 }
