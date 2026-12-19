@@ -193,7 +193,8 @@ inline double percentileOf(std::vector<float> &values, double p)
     return static_cast<double>(values[idx]);
 }
 
-inline bool measureWasapiMode(juce::WASAPIDeviceMode mode, juce::AudioIODeviceCallback &player, int durationSeconds)
+inline bool measureWasapiMode(juce::WASAPIDeviceMode mode, juce::AudioIODeviceCallback &player, int durationSeconds,
+                              bool withInput, int requestedBlock)
 {
     std::unique_ptr<juce::AudioIODeviceType> type(juce::AudioIODeviceType::createAudioIODeviceType_WASAPI(mode));
     if (!type)
@@ -209,8 +210,8 @@ inline bool measureWasapiMode(juce::WASAPIDeviceMode mode, juce::AudioIODeviceCa
         std::cout << "{\"status\":\"no_output_device\"}";
         return false;
     }
-    const auto inputNames = type->getDeviceNames(true);
-    const int inputIndex = type->getDefaultDeviceIndex(true);
+    const auto inputNames = withInput ? type->getDeviceNames(true) : juce::StringArray{};
+    const int inputIndex = withInput ? type->getDefaultDeviceIndex(true) : -1;
     const bool hasInput = inputIndex >= 0 && inputIndex < inputNames.size();
 
     juce::BigInteger inputs, outputs;
@@ -225,7 +226,7 @@ inline bool measureWasapiMode(juce::WASAPIDeviceMode mode, juce::AudioIODeviceCa
             type->createDevice(outputNames[outputIndex], duplex ? inputNames[inputIndex] : juce::String{}));
         if (!d)
             return nullptr;
-        if (d->open(duplex ? inputs : juce::BigInteger{}, outputs, Fixture::rate, Fixture::block).isNotEmpty())
+        if (d->open(duplex ? inputs : juce::BigInteger{}, outputs, Fixture::rate, requestedBlock).isNotEmpty())
         {
             return nullptr;
         }
@@ -268,7 +269,7 @@ inline bool measureWasapiMode(juce::WASAPIDeviceMode mode, juce::AudioIODeviceCa
     const bool audible = capture.enginePeak > 0.001f;
     std::cout << "{\"status\":\"" << (audible ? "ok" : "engine_silent") << "\""
               << ",\"engine_peak\":" << capture.enginePeak << ",\"requested_rate_hz\":" << Fixture::rate
-              << ",\"requested_buffer_frames\":" << Fixture::block << ",\"accepted_rate_hz\":" << rate
+              << ",\"requested_buffer_frames\":" << requestedBlock << ",\"accepted_rate_hz\":" << rate
               << ",\"accepted_buffer_frames\":" << bufferFrames
               << ",\"duplex_opened\":" << (duplexOpened ? "true" : "false")
               << ",\"driver_output_latency_frames\":" << outLatFrames
@@ -285,6 +286,7 @@ inline bool measureWasapiMode(juce::WASAPIDeviceMode mode, juce::AudioIODeviceCa
         std::cout << "null,\"loopback_roundtrip_ms\":null";
 
     std::cout << ",\"loopback_correlation\":" << capture.lastScore << ",\"callbacks\":" << capture.callbacks
+              << ",\"callbacks_expected\":" << std::lround(1000.0 * durationSeconds / capture.expectedBlockMs)
               << ",\"expected_block_ms\":" << capture.expectedBlockMs
               << ",\"interval_p50_ms\":" << percentileOf(intervals, 0.50)
               << ",\"interval_p95_ms\":" << percentileOf(intervals, 0.95)
@@ -308,9 +310,9 @@ inline bool measureWasapiMode(juce::WASAPIDeviceMode mode, juce::AudioIODeviceCa
 }
 
 inline int runWasapi(const char *engineName, juce::AudioIODeviceCallback &player, const ControlReport &controls,
-                     int durationSeconds = 8)
+                     int durationSeconds, bool withInput)
 {
-    durationSeconds = std::clamp(durationSeconds, 2, 25);
+    durationSeconds = std::clamp(durationSeconds, 2, 15);
     std::cout << "{\"engine\":\"" << engineName << "\",\"duration_seconds_per_mode\":" << durationSeconds
               << ",\"signal_ceiling_dbfs\":" << (20.0 * std::log10(Fixture::ceiling))
               << ",\"captured_in_ram_only\":true"
@@ -318,11 +320,17 @@ inline int runWasapi(const char *engineName, juce::AudioIODeviceCallback &player
                  "AUDCLNT_BUFFERFLAGS_DATA_DISCONTINUITY and returns -1 for output-only\""
               << ",\"controls\":";
     controls.writeJson(std::cout);
-    std::cout << ",\"shared\":";
-    const bool sharedOk = measureWasapiMode(juce::WASAPIDeviceMode::shared, player, durationSeconds);
-    std::cout << ",\"exclusive\":";
-    const bool exclusiveOk = measureWasapiMode(juce::WASAPIDeviceMode::exclusive, player, durationSeconds);
+    std::cout << ",\"shared_256\":";
+    const bool sharedOk =
+        measureWasapiMode(juce::WASAPIDeviceMode::shared, player, durationSeconds, withInput, Fixture::block);
+    std::cout << ",\"exclusive_256\":";
+    const bool exclusiveOk =
+        measureWasapiMode(juce::WASAPIDeviceMode::exclusive, player, durationSeconds, withInput, Fixture::block);
+    // 10 ms, the usual Windows period, shows whether the driver keeps up when 256 frames do not work.
+    std::cout << ",\"exclusive_480\":";
+    const bool exclusive480Ok =
+        measureWasapiMode(juce::WASAPIDeviceMode::exclusive, player, durationSeconds, withInput, 480);
     std::cout << "}\n";
-    return !(sharedOk && exclusiveOk);
+    return !(sharedOk && exclusiveOk && exclusive480Ok);
 }
 #endif

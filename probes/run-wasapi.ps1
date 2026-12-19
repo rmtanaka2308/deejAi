@@ -1,12 +1,13 @@
 ﻿param(
     [string]$Output = 'docs\relatorios\dados\f0-4-wasapi.json',
-    [int]$SecondsPerMode = 8
+    [int]$SecondsPerMode = 5,
+    [switch]$WithInput
 )
 
 $ErrorActionPreference = 'Stop'
 
-if ($SecondsPerMode -lt 2 -or $SecondsPerMode -gt 25) {
-    throw "SecondsPerMode deve ficar entre 2 e 25 (limite total de 2 minutos)."
+if ($SecondsPerMode -lt 2 -or $SecondsPerMode -gt 15) {
+    throw "SecondsPerMode deve ficar entre 2 e 15 (limite total de 2 minutos)."
 }
 
 $repoRoot = Split-Path -Parent $PSScriptRoot
@@ -35,7 +36,7 @@ function Invoke-Probe {
 
     $psi = [System.Diagnostics.ProcessStartInfo]::new()
     $psi.FileName = $ExePath
-    $psi.Arguments = "--wasapi $Seconds"
+    $psi.Arguments = if ($WithInput) { "--wasapi $Seconds --with-input" } else { "--wasapi $Seconds" }
     $psi.UseShellExecute = $false
     $psi.RedirectStandardOutput = $true
     $psi.RedirectStandardError = $true
@@ -77,6 +78,7 @@ $combined = [ordered]@{
     signal_ceiling_dbfs     = -40.91515
     captured_in_ram_only    = $true
     device_names_recorded   = $false
+    input_opened            = [bool]$WithInput
     engines                 = [ordered]@{
         minimal   = [ordered]@{
             exit_code = $minimal.exitCode

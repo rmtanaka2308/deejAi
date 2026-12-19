@@ -186,6 +186,17 @@ struct TracktionSession
         engine.reset();
     }
 
+    // A new block size makes Tracktion rebuild its device list, which leaves the output disabled.
+    void enableOutput()
+    {
+        waitForBuffering();
+        if (auto *waveOut = engine->getDeviceManager().getDefaultWaveOutDevice())
+            engine->getDeviceManager().setDeviceEnabled(*waveOut, true);
+        edit->getTransport().ensureContextAllocated(true);
+        edit->restartPlayback();
+        waitForBuffering();
+    }
+
     void waitForBuffering()
     {
         // Pump the message loop so Tracktion finishes async graph/context and reader setup.
@@ -289,6 +300,7 @@ struct TracktionCallback final : juce::AudioIODeviceCallback
         const int block = device ? device->getCurrentBufferSizeSamples() : Fixture::block;
         buffer.setSize(2, std::max(block, Fixture::block), false, true, true);
         session.audioIf->prepareToPlay(rate, block);
+        session.enableOutput();
         auto &transport = session.edit->getTransport();
         transport.setLoopRange(
             te::TimeRange(te::TimePosition::fromSeconds(0.0),
@@ -339,11 +351,7 @@ int runOffline(const Fixture &fixture, const ControlReport &controls)
     // 1. Hosted real-time callback measurement (allocations, locks, waits)
     // Run BEFORE offline render so Renderer::ScopedRenderStatus doesn't tear down the context.
     auto &dm = session.engine->getDeviceManager();
-    if (auto *waveOut = dm.getDefaultWaveOutDevice())
-        dm.setDeviceEnabled(*waveOut, true);
-    session.edit->getTransport().ensureContextAllocated(true);
-    session.edit->restartPlayback();
-    session.waitForBuffering();
+    session.enableOutput();
     auto &transport = session.edit->getTransport();
     transport.setLoopRange(te::TimeRange(te::TimePosition::fromSeconds(0.0), te::TimeDuration::fromSeconds(1.0)));
     transport.looping = true;
@@ -504,11 +512,12 @@ int main(int argc, char **argv)
 #if JUCE_WINDOWS
     if (argc >= 2 && std::string_view(argv[1]) == "--wasapi")
     {
-        const int duration = (argc >= 3) ? std::atoi(argv[2]) : 8;
+        const int duration = (argc >= 3) ? std::atoi(argv[2]) : 5;
+        const bool withInput = argc >= 4 && std::string_view(argv[3]) == "--with-input";
         TracktionSession session(fixture);
         session.waitForBuffering();
         TracktionCallback callback(session);
-        return runWasapi("tracktion", callback, controls, duration > 0 ? duration : 8);
+        return runWasapi("tracktion", callback, controls, duration, withInput);
     }
 #endif
     return 2;
