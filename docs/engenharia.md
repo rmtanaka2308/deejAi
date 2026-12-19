@@ -93,7 +93,7 @@ O áudio nunca pode falhar por causa da IA, da rede ou da interface: a thread de
 | RNF-02 | Thread de áudio sem alocação de memória, locks ou chamadas de sistema | regra obrigatória, verificada em revisão e, onde o compilador permitir, por RealtimeSanitizer na CI de Linux. As travas internas do Tracktion são a única exceção ([ADR 0003](adr/0003-tracktion-engine.md)) |
 | RNF-03 | Projeto de 32 faixas com 4 efeitos cada tocando sem falhas | PC com 8 núcleos e 16 GB de RAM |
 | RNF-04 | Sistemas operacionais | Windows primeiro (PC desktop do Ricardo); Linux e macOS depois |
-| RNF-05 | Uma ação da IA via MCP é aplicada e confirmada | menos de 100 ms por ferramenta, sem contar o tempo do modelo. Em operações longas (importar, exportar, analisar, separar stems), o prazo vale para confirmar o início; progresso e conclusão são avisados depois |
+| RNF-05 | Uma ação da IA via MCP é aplicada e confirmada | menos de 100 ms por ferramenta, sem contar o tempo do modelo. Em operações longas (importar, exportar, analisar, separar stems), o prazo vale para confirmar o início; progresso e conclusão são avisados depois ([ADR 0006](adr/0006-operacoes-longas-como-trabalhos.md)). Nas edições, vale a confirmação no rascunho do pedido ([ADR 0005](adr/0005-pedido-da-ia-em-rascunho.md)) |
 | RNF-06 | A IA nunca edita o arquivo de projeto direto no disco | só pelas ferramentas MCP, que validam e passam pelo desfazer |
 | RNF-07 | Salvamento seguro | escrita em arquivo temporário e troca atômica; autosave a cada 2 minutos |
 | RNF-08 | Análise de faixas fora da thread de áudio, com cache | faixa de 4 min analisada em menos de 30 s (sem stems) |
@@ -237,7 +237,7 @@ A IA não ouve o áudio. Para ela mixar, `get_mix_report` devolve números: loud
 
 - O agente roda com as ferramentas nativas de arquivo e terminal desligadas, só com as do estúdio (sugestão).
 - O servidor MCP escuta só em 127.0.0.1, com um token gerado a cada sessão.
-- Cada pedido no chat vira um grupo no desfazer, com o nome do pedido, para desfazer tudo de uma vez.
+- Cada pedido no chat trabalha em um rascunho do projeto e entra no fim como um grupo no desfazer, com o nome do pedido, para desfazer tudo de uma vez ([ADR 0005](adr/0005-pedido-da-ia-em-rascunho.md)).
 
 ## Emendar trechos: análise e transições
 
