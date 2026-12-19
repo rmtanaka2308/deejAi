@@ -1,0 +1,1080 @@
+#include "CommandExecutor.h"
+
+#include "ValueTreeSchema.h"
+
+#include <algorithm>
+#include <cmath>
+#include <limits>
+#include <unordered_set>
+
+namespace deejai::internal
+{
+namespace
+{
+using namespace schema;
+
+using BeforeMutate = std::function<void()>;
+
+void notifyMutate(const BeforeMutate &beforeMutate)
+{
+    if (beforeMutate)
+        beforeMutate();
+}
+
+bool containsNullByte(std::string_view text)
+{
+    return text.find('\0') != std::string_view::npos;
+}
+
+bool isValidLabel(std::string_view text)
+{
+    if (text.empty() || containsNullByte(text))
+        return false;
+    return std::any_of(text.begin(), text.end(),
+                       [](unsigned char c) { return c != ' ' && c != '\t' && c != '\r' && c != '\n'; });
+}
+
+bool isFiniteInRange(double value, double minValue, double maxValue)
+{
+    return std::isfinite(value) && value >= minValue && value <= maxValue;
+}
+
+juce::ValueTree findChildById(const juce::ValueTree &parent, const Id &id, int *outIndex = nullptr)
+{
+    const auto juceId = toJuceString(id);
+    for (int i = 0; i < parent.getNumChildren(); ++i)
+    {
+        auto child = parent.getChild(i);
+        if (child[kId].toString() == juceId)
+        {
+            if (outIndex != nullptr)
+                *outIndex = i;
+            return child;
+        }
+    }
+    if (outIndex != nullptr)
+        *outIndex = -1;
+    return {};
+}
+
+bool idExistsInEffects(const juce::ValueTree &effectsTree, const juce::String &juceId)
+{
+    for (int i = 0; i < effectsTree.getNumChildren(); ++i)
+    {
+        if (effectsTree.getChild(i)[kId].toString() == juceId)
+            return true;
+    }
+    return false;
+}
+
+bool idExistsAnywhere(const juce::ValueTree &root, const Id &id)
+{
+    const auto juceId = toJuceString(id);
+    if (root[kId].toString() == juceId)
+        return true;
+
+    const auto mediaList = root.getChildWithName(kMediaList);
+    for (int i = 0; i < mediaList.getNumChildren(); ++i)
+    {
+        if (mediaList.getChild(i)[kId].toString() == juceId)
+            return true;
+    }
+
+    const auto tracks = root.getChildWithName(kTracks);
+    for (int i = 0; i < tracks.getNumChildren(); ++i)
+    {
+        const auto track = tracks.getChild(i);
+        if (track[kId].toString() == juceId)
+            return true;
+        if (idExistsInEffects(track.getChildWithName(kEffects), juceId))
+            return true;
+        const auto clips = track.getChildWithName(kClips);
+        for (int c = 0; c < clips.getNumChildren(); ++c)
+        {
+            if (clips.getChild(c)[kId].toString() == juceId)
+                return true;
+        }
+    }
+
+    const auto buses = root.getChildWithName(kBuses);
+    for (int i = 0; i < buses.getNumChildren(); ++i)
+    {
+        const auto bus = buses.getChild(i);
+        if (bus[kId].toString() == juceId)
+            return true;
+        if (idExistsInEffects(bus.getChildWithName(kEffects), juceId))
+            return true;
+    }
+
+    const auto master = root.getChildWithName(kMaster);
+    if (idExistsInEffects(master.getChildWithName(kEffects), juceId))
+        return true;
+
+    return false;
+}
+
+std::optional<CommandError> validateNewUuid(const juce::ValueTree &root, const Id &id, std::string_view label)
+{
+    if (!isValidUuid(id))
+        return CommandError{ErrorCode::InvalidId, std::string(label) + " must be a canonical lowercase UUID"};
+    if (idExistsAnywhere(root, id))
+        return CommandError{ErrorCode::DuplicateId, std::string(label) + " already exists in project"};
+    return std::nullopt;
+}
+
+struct ClipLocation
+{
+    juce::ValueTree track;
+    juce::ValueTree clips;
+    juce::ValueTree clip;
+    int index = -1;
+};
+
+ClipLocation findClip(const juce::ValueTree &root, const Id &clipId)
+{
+    const auto tracks = root.getChildWithName(kTracks);
+    for (int i = 0; i < tracks.getNumChildren(); ++i)
+    {
+        auto track = tracks.getChild(i);
+        auto clips = track.getChildWithName(kClips);
+        int idx = -1;
+        auto clip = findChildById(clips, clipId, &idx);
+        if (clip.isValid())
+            return {track, clips, clip, idx};
+    }
+    return {};
+}
+
+juce::ValueTree findEffectsOwner(const juce::ValueTree &root, const Id &targetId)
+{
+    if (targetId == kMasterOutputId)
+        return root.getChildWithName(kMaster);
+    if (auto track = findChildById(root.getChildWithName(kTracks), targetId); track.isValid())
+        return track;
+    if (auto bus = findChildById(root.getChildWithName(kBuses), targetId); bus.isValid())
+        return bus;
+    return {};
+}
+
+juce::ValueTree findMixerChannel(const juce::ValueTree &root, const Id &targetId)
+{
+    if (auto track = findChildById(root.getChildWithName(kTracks), targetId); track.isValid())
+        return track;
+    if (auto bus = findChildById(root.getChildWithName(kBuses), targetId); bus.isValid())
+        return bus;
+    return {};
+}
+
+bool validateClipSampleRange(std::int64_t sourceOffsetSamples, std::int64_t lengthSamples,
+                             std::int64_t mediaDurationSamples, ErrorCode &outCode, std::string &outMessage)
+{
+    if (sourceOffsetSamples < 0)
+    {
+        outCode = ErrorCode::OutOfRange;
+        outMessage = "sourceOffsetSamples must be non-negative";
+        return false;
+    }
+    if (lengthSamples <= 0)
+    {
+        outCode = ErrorCode::OutOfRange;
+        outMessage = "lengthSamples must be positive";
+        return false;
+    }
+    if (sourceOffsetSamples > mediaDurationSamples || lengthSamples > mediaDurationSamples - sourceOffsetSamples)
+    {
+        outCode = ErrorCode::OutOfRange;
+        outMessage = "Clip sample range exceeds media duration";
+        return false;
+    }
+    return true;
+}
+
+bool validateClipFades(double fadeInBeats, double fadeOutBeats, std::int64_t lengthSamples, int sampleRate, double bpm,
+                       ErrorCode &outCode, std::string &outMessage)
+{
+    if (!std::isfinite(fadeInBeats) || fadeInBeats < 0.0)
+    {
+        outCode = ErrorCode::InvalidValue;
+        outMessage = "fadeInBeats must be a finite non-negative number";
+        return false;
+    }
+    if (!std::isfinite(fadeOutBeats) || fadeOutBeats < 0.0)
+    {
+        outCode = ErrorCode::InvalidValue;
+        outMessage = "fadeOutBeats must be a finite non-negative number";
+        return false;
+    }
+    const auto durationBeats = samplesToBeats(lengthSamples, sampleRate, bpm);
+    if (!durationBeats.has_value())
+    {
+        outCode = ErrorCode::Overflow;
+        outMessage = "Clip duration overflows beat calculation";
+        return false;
+    }
+    if (fadeInBeats > *durationBeats || fadeOutBeats > *durationBeats - fadeInBeats)
+    {
+        outCode = ErrorCode::OutOfRange;
+        outMessage = "Combined fade durations exceed clip duration";
+        return false;
+    }
+    return true;
+}
+
+bool createsBusCycle(const juce::ValueTree &buses, const Id &sourceBusId, const Id &destinationId)
+{
+    if (destinationId == kMasterOutputId)
+        return false;
+    if (destinationId == sourceBusId)
+        return true;
+
+    std::unordered_set<std::string> visited;
+    Id current = destinationId;
+    while (current != kMasterOutputId)
+    {
+        if (current == sourceBusId)
+            return true;
+        if (!visited.insert(current).second)
+            return true;
+        const auto bus = findChildById(buses, current);
+        if (!bus.isValid())
+            return false;
+        current = toStdString(bus[kOutput]);
+    }
+    return false;
+}
+
+ExecutionOutcome execute(juce::ValueTree &root, juce::UndoManager *um, const AddTrackCommand &cmd,
+                         const BeforeMutate &beforeMutate)
+{
+    if (auto err = validateNewUuid(root, cmd.id, "Track id"))
+        return ExecutionOutcome::failure(err->code, std::move(err->message));
+    if (!isValidLabel(cmd.name))
+        return ExecutionOutcome::failure(ErrorCode::InvalidValue,
+                                         "Track name must be non-empty and contain no NUL bytes");
+
+    notifyMutate(beforeMutate);
+    juce::ValueTree track(kTrack);
+    track.setProperty(kId, toJuceString(cmd.id), nullptr);
+    track.setProperty(kName, toJuceString(cmd.name), nullptr);
+    track.setProperty(kVolumeDb, 0.0, nullptr);
+    track.setProperty(kPan, 0.0, nullptr);
+    track.setProperty(kMute, false, nullptr);
+    track.setProperty(kSolo, false, nullptr);
+    track.setProperty(kOutput, toJuceString(kMasterOutputId), nullptr);
+    track.appendChild(juce::ValueTree(kEffects), nullptr);
+    track.appendChild(juce::ValueTree(kClips), nullptr);
+
+    root.getChildWithName(kTracks).appendChild(track, um);
+    return ExecutionOutcome::mutated({cmd.id});
+}
+
+ExecutionOutcome execute(juce::ValueTree &root, juce::UndoManager *um, const RemoveTrackCommand &cmd,
+                         const BeforeMutate &beforeMutate)
+{
+    if (!isValidUuid(cmd.trackId))
+        return ExecutionOutcome::failure(ErrorCode::InvalidId, "trackId must be a canonical lowercase UUID");
+
+    auto tracks = root.getChildWithName(kTracks);
+    int idx = -1;
+    auto track = findChildById(tracks, cmd.trackId, &idx);
+    if (!track.isValid())
+        return ExecutionOutcome::failure(ErrorCode::NotFound, "Track not found");
+
+    notifyMutate(beforeMutate);
+    tracks.removeChild(idx, um);
+    return ExecutionOutcome::mutated({cmd.trackId});
+}
+
+ExecutionOutcome execute(juce::ValueTree &root, juce::UndoManager *um, const RenameTrackCommand &cmd,
+                         const BeforeMutate &beforeMutate)
+{
+    if (!isValidUuid(cmd.trackId))
+        return ExecutionOutcome::failure(ErrorCode::InvalidId, "trackId must be a canonical lowercase UUID");
+    if (!isValidLabel(cmd.name))
+        return ExecutionOutcome::failure(ErrorCode::InvalidValue,
+                                         "Track name must be non-empty and contain no NUL bytes");
+
+    auto track = findChildById(root.getChildWithName(kTracks), cmd.trackId);
+    if (!track.isValid())
+        return ExecutionOutcome::failure(ErrorCode::NotFound, "Track not found");
+
+    if (toStdString(track[kName]) == cmd.name)
+        return ExecutionOutcome::noOp();
+
+    notifyMutate(beforeMutate);
+    track.setProperty(kName, toJuceString(cmd.name), um);
+    return ExecutionOutcome::mutated({cmd.trackId});
+}
+
+ExecutionOutcome execute(juce::ValueTree &root, juce::UndoManager *um, const ReorderTrackCommand &cmd,
+                         const BeforeMutate &beforeMutate)
+{
+    if (!isValidUuid(cmd.trackId))
+        return ExecutionOutcome::failure(ErrorCode::InvalidId, "trackId must be a canonical lowercase UUID");
+
+    auto tracks = root.getChildWithName(kTracks);
+    int oldIndex = -1;
+    auto track = findChildById(tracks, cmd.trackId, &oldIndex);
+    if (!track.isValid())
+        return ExecutionOutcome::failure(ErrorCode::NotFound, "Track not found");
+
+    const auto count = static_cast<std::size_t>(tracks.getNumChildren());
+    if (cmd.newIndex >= count)
+        return ExecutionOutcome::failure(ErrorCode::OutOfRange, "Track newIndex is out of range");
+
+    const auto targetIndex = static_cast<int>(cmd.newIndex);
+    if (targetIndex == oldIndex)
+        return ExecutionOutcome::noOp();
+
+    notifyMutate(beforeMutate);
+    tracks.moveChild(oldIndex, targetIndex, um);
+    return ExecutionOutcome::mutated({toStdString(root[kId]), cmd.trackId});
+}
+
+ExecutionOutcome execute(juce::ValueTree &root, juce::UndoManager *um, const ImportMediaCommand &cmd,
+                         const BeforeMutate &beforeMutate)
+{
+    if (auto err = validateNewUuid(root, cmd.id, "Media id"))
+        return ExecutionOutcome::failure(err->code, std::move(err->message));
+    if (!isValidLabel(cmd.path))
+        return ExecutionOutcome::failure(ErrorCode::InvalidValue,
+                                         "Media path must be non-empty and contain no NUL bytes");
+    if (containsNullByte(cmd.hash))
+        return ExecutionOutcome::failure(ErrorCode::InvalidValue, "Media hash must not contain NUL bytes");
+    if (cmd.durationSamples <= 0)
+        return ExecutionOutcome::failure(ErrorCode::OutOfRange, "Media durationSamples must be positive");
+
+    notifyMutate(beforeMutate);
+    juce::ValueTree media(kMedia);
+    media.setProperty(kId, toJuceString(cmd.id), nullptr);
+    media.setProperty(kPath, toJuceString(cmd.path), nullptr);
+    media.setProperty(kHash, toJuceString(cmd.hash), nullptr);
+    media.setProperty(kDurationSamples, static_cast<juce::int64>(cmd.durationSamples), nullptr);
+
+    root.getChildWithName(kMediaList).appendChild(media, um);
+    return ExecutionOutcome::mutated({cmd.id});
+}
+
+ExecutionOutcome execute(juce::ValueTree &root, juce::UndoManager *um, const CreateClipCommand &cmd,
+                         const BeforeMutate &beforeMutate)
+{
+    if (auto err = validateNewUuid(root, cmd.id, "Clip id"))
+        return ExecutionOutcome::failure(err->code, std::move(err->message));
+    if (!isValidUuid(cmd.trackId))
+        return ExecutionOutcome::failure(ErrorCode::InvalidId, "trackId must be a canonical lowercase UUID");
+    if (!isValidUuid(cmd.mediaId))
+        return ExecutionOutcome::failure(ErrorCode::InvalidId, "mediaId must be a canonical lowercase UUID");
+    if (!std::isfinite(cmd.startBeat) || cmd.startBeat < 0.0)
+        return ExecutionOutcome::failure(ErrorCode::InvalidValue, "startBeat must be a finite non-negative number");
+
+    auto track = findChildById(root.getChildWithName(kTracks), cmd.trackId);
+    if (!track.isValid())
+        return ExecutionOutcome::failure(ErrorCode::NotFound, "Track not found");
+
+    const auto media = findChildById(root.getChildWithName(kMediaList), cmd.mediaId);
+    if (!media.isValid())
+        return ExecutionOutcome::failure(ErrorCode::NotFound, "Media not found");
+
+    const auto mediaDuration = static_cast<std::int64_t>(media[kDurationSamples]);
+    ErrorCode code = ErrorCode::InvalidValue;
+    std::string msg;
+    if (!validateClipSampleRange(cmd.sourceOffsetSamples, cmd.lengthSamples, mediaDuration, code, msg))
+        return ExecutionOutcome::failure(code, std::move(msg));
+
+    const auto sampleRate = static_cast<int>(root[kSampleRate]);
+    const auto bpm = static_cast<double>(root[kBpm]);
+    if (!validateClipFades(cmd.fadeInBeats, cmd.fadeOutBeats, cmd.lengthSamples, sampleRate, bpm, code, msg))
+        return ExecutionOutcome::failure(code, std::move(msg));
+
+    notifyMutate(beforeMutate);
+    juce::ValueTree clip(kClip);
+    clip.setProperty(kId, toJuceString(cmd.id), nullptr);
+    clip.setProperty(kMediaId, toJuceString(cmd.mediaId), nullptr);
+    clip.setProperty(kStartBeat, normalizeZero(cmd.startBeat), nullptr);
+    clip.setProperty(kLengthSamples, static_cast<juce::int64>(cmd.lengthSamples), nullptr);
+    clip.setProperty(kSourceOffsetSamples, static_cast<juce::int64>(cmd.sourceOffsetSamples), nullptr);
+    clip.setProperty(kFadeInBeats, normalizeZero(cmd.fadeInBeats), nullptr);
+    clip.setProperty(kFadeOutBeats, normalizeZero(cmd.fadeOutBeats), nullptr);
+
+    track.getChildWithName(kClips).appendChild(clip, um);
+    return ExecutionOutcome::mutated({cmd.trackId, cmd.id});
+}
+
+ExecutionOutcome execute(juce::ValueTree &root, juce::UndoManager *um, const MoveClipCommand &cmd,
+                         const BeforeMutate &beforeMutate)
+{
+    if (!isValidUuid(cmd.clipId))
+        return ExecutionOutcome::failure(ErrorCode::InvalidId, "clipId must be a canonical lowercase UUID");
+    if (!isValidUuid(cmd.targetTrackId))
+        return ExecutionOutcome::failure(ErrorCode::InvalidId, "targetTrackId must be a canonical lowercase UUID");
+    if (!std::isfinite(cmd.startBeat) || cmd.startBeat < 0.0)
+        return ExecutionOutcome::failure(ErrorCode::InvalidValue, "startBeat must be a finite non-negative number");
+
+    auto loc = findClip(root, cmd.clipId);
+    if (!loc.clip.isValid())
+        return ExecutionOutcome::failure(ErrorCode::NotFound, "Clip not found");
+
+    auto targetTrack = findChildById(root.getChildWithName(kTracks), cmd.targetTrackId);
+    if (!targetTrack.isValid())
+        return ExecutionOutcome::failure(ErrorCode::NotFound, "Target track not found");
+
+    const auto sourceTrackId = toStdString(loc.track[kId]);
+    const auto normalizedStart = normalizeZero(cmd.startBeat);
+    const auto currentStart = normalizeZero(static_cast<double>(loc.clip[kStartBeat]));
+
+    if (sourceTrackId == cmd.targetTrackId)
+    {
+        if (currentStart == normalizedStart)
+            return ExecutionOutcome::noOp();
+        notifyMutate(beforeMutate);
+        loc.clip.setProperty(kStartBeat, normalizedStart, um);
+        return ExecutionOutcome::mutated({sourceTrackId, cmd.clipId});
+    }
+
+    notifyMutate(beforeMutate);
+    auto movedClip = loc.clip;
+    loc.clips.removeChild(loc.index, um);
+    movedClip.setProperty(kStartBeat, normalizedStart, um);
+    targetTrack.getChildWithName(kClips).appendChild(movedClip, um);
+
+    return ExecutionOutcome::mutated({sourceTrackId, cmd.targetTrackId, cmd.clipId});
+}
+
+ExecutionOutcome execute(juce::ValueTree &root, juce::UndoManager *um, const SplitClipCommand &cmd,
+                         const BeforeMutate &beforeMutate)
+{
+    if (!isValidUuid(cmd.clipId))
+        return ExecutionOutcome::failure(ErrorCode::InvalidId, "clipId must be a canonical lowercase UUID");
+    if (auto err = validateNewUuid(root, cmd.rightClipId, "rightClipId"))
+        return ExecutionOutcome::failure(err->code, std::move(err->message));
+    if (!std::isfinite(cmd.splitBeat))
+        return ExecutionOutcome::failure(ErrorCode::InvalidValue, "splitBeat must be a finite number");
+
+    auto loc = findClip(root, cmd.clipId);
+    if (!loc.clip.isValid())
+        return ExecutionOutcome::failure(ErrorCode::NotFound, "Clip not found");
+
+    const auto clipStart = normalizeZero(static_cast<double>(loc.clip[kStartBeat]));
+    const auto lengthSamples = static_cast<std::int64_t>(loc.clip[kLengthSamples]);
+    const auto sourceOffset = static_cast<std::int64_t>(loc.clip[kSourceOffsetSamples]);
+    const auto fadeOutBeats = normalizeZero(static_cast<double>(loc.clip[kFadeOutBeats]));
+
+    if (cmd.splitBeat <= clipStart)
+        return ExecutionOutcome::failure(ErrorCode::OutOfRange, "splitBeat must be strictly inside the clip");
+
+    const auto sampleRate = static_cast<int>(root[kSampleRate]);
+    const auto bpm = static_cast<double>(root[kBpm]);
+    const long double deltaBeats = static_cast<long double>(cmd.splitBeat) - static_cast<long double>(clipStart);
+    const long double deltaSamplesLong =
+        deltaBeats * (60.0L / static_cast<long double>(bpm)) * static_cast<long double>(sampleRate);
+    if (!std::isfinite(deltaSamplesLong))
+        return ExecutionOutcome::failure(ErrorCode::Overflow, "Split position overflows sample calculation");
+
+    const long double rounded = std::round(deltaSamplesLong);
+    if (rounded < 1.0L || rounded >= static_cast<long double>(lengthSamples))
+        return ExecutionOutcome::failure(ErrorCode::OutOfRange, "splitBeat must be strictly inside the clip");
+
+    const auto splitOffset = static_cast<std::int64_t>(rounded);
+    if (sourceOffset > std::numeric_limits<std::int64_t>::max() - splitOffset)
+        return ExecutionOutcome::failure(ErrorCode::Overflow, "Right clip sourceOffset overflows");
+
+    const auto rightOffset = sourceOffset + splitOffset;
+    const auto rightLength = lengthSamples - splitOffset;
+
+    notifyMutate(beforeMutate);
+    // Update left clip in place.
+    loc.clip.setProperty(kLengthSamples, static_cast<juce::int64>(splitOffset), um);
+    loc.clip.setProperty(kFadeOutBeats, 0.0, um);
+
+    // Insert right clip immediately after left clip.
+    juce::ValueTree rightClip(kClip);
+    rightClip.setProperty(kId, toJuceString(cmd.rightClipId), nullptr);
+    rightClip.setProperty(kMediaId, loc.clip[kMediaId], nullptr);
+    rightClip.setProperty(kStartBeat, normalizeZero(cmd.splitBeat), nullptr);
+    rightClip.setProperty(kLengthSamples, static_cast<juce::int64>(rightLength), nullptr);
+    rightClip.setProperty(kSourceOffsetSamples, static_cast<juce::int64>(rightOffset), nullptr);
+    rightClip.setProperty(kFadeInBeats, 0.0, nullptr);
+    rightClip.setProperty(kFadeOutBeats, fadeOutBeats, nullptr);
+    loc.clips.addChild(rightClip, loc.index + 1, um);
+
+    return ExecutionOutcome::mutated({toStdString(loc.track[kId]), cmd.clipId, cmd.rightClipId});
+}
+
+ExecutionOutcome execute(juce::ValueTree &root, juce::UndoManager *um, const TrimClipCommand &cmd,
+                         const BeforeMutate &beforeMutate)
+{
+    if (!isValidUuid(cmd.clipId))
+        return ExecutionOutcome::failure(ErrorCode::InvalidId, "clipId must be a canonical lowercase UUID");
+    if (!std::isfinite(cmd.startBeat) || cmd.startBeat < 0.0)
+        return ExecutionOutcome::failure(ErrorCode::InvalidValue, "startBeat must be a finite non-negative number");
+
+    auto loc = findClip(root, cmd.clipId);
+    if (!loc.clip.isValid())
+        return ExecutionOutcome::failure(ErrorCode::NotFound, "Clip not found");
+
+    const auto mediaId = toStdString(loc.clip[kMediaId]);
+    const auto media = findChildById(root.getChildWithName(kMediaList), mediaId);
+    if (!media.isValid())
+        return ExecutionOutcome::failure(ErrorCode::NotFound, "Clip media not found");
+
+    const auto mediaDuration = static_cast<std::int64_t>(media[kDurationSamples]);
+    ErrorCode code = ErrorCode::InvalidValue;
+    std::string msg;
+    if (!validateClipSampleRange(cmd.sourceOffsetSamples, cmd.lengthSamples, mediaDuration, code, msg))
+        return ExecutionOutcome::failure(code, std::move(msg));
+
+    const auto normalizedStart = normalizeZero(cmd.startBeat);
+    const auto currentStart = normalizeZero(static_cast<double>(loc.clip[kStartBeat]));
+    const auto currentOffset = static_cast<std::int64_t>(loc.clip[kSourceOffsetSamples]);
+    const auto currentLength = static_cast<std::int64_t>(loc.clip[kLengthSamples]);
+
+    if (currentStart == normalizedStart && currentOffset == cmd.sourceOffsetSamples &&
+        currentLength == cmd.lengthSamples)
+        return ExecutionOutcome::noOp();
+
+    notifyMutate(beforeMutate);
+    loc.clip.setProperty(kStartBeat, normalizedStart, um);
+    loc.clip.setProperty(kSourceOffsetSamples, static_cast<juce::int64>(cmd.sourceOffsetSamples), um);
+    loc.clip.setProperty(kLengthSamples, static_cast<juce::int64>(cmd.lengthSamples), um);
+
+    return ExecutionOutcome::mutated({toStdString(loc.track[kId]), cmd.clipId});
+}
+
+ExecutionOutcome execute(juce::ValueTree &root, juce::UndoManager *um, const DuplicateClipCommand &cmd,
+                         const BeforeMutate &beforeMutate)
+{
+    if (!isValidUuid(cmd.clipId))
+        return ExecutionOutcome::failure(ErrorCode::InvalidId, "clipId must be a canonical lowercase UUID");
+    if (auto err = validateNewUuid(root, cmd.newClipId, "newClipId"))
+        return ExecutionOutcome::failure(err->code, std::move(err->message));
+    if (!std::isfinite(cmd.startBeat) || cmd.startBeat < 0.0)
+        return ExecutionOutcome::failure(ErrorCode::InvalidValue, "startBeat must be a finite non-negative number");
+
+    const auto loc = findClip(root, cmd.clipId);
+    if (!loc.clip.isValid())
+        return ExecutionOutcome::failure(ErrorCode::NotFound, "Clip not found");
+
+    juce::ValueTree targetTrack = loc.track;
+    if (cmd.targetTrackId.has_value())
+    {
+        if (!isValidUuid(*cmd.targetTrackId))
+            return ExecutionOutcome::failure(ErrorCode::InvalidId, "targetTrackId must be a canonical lowercase UUID");
+        targetTrack = findChildById(root.getChildWithName(kTracks), *cmd.targetTrackId);
+        if (!targetTrack.isValid())
+            return ExecutionOutcome::failure(ErrorCode::NotFound, "Target track not found");
+    }
+
+    notifyMutate(beforeMutate);
+    auto copy = loc.clip.createCopy();
+    copy.setProperty(kId, toJuceString(cmd.newClipId), nullptr);
+    copy.setProperty(kStartBeat, normalizeZero(cmd.startBeat), nullptr);
+    targetTrack.getChildWithName(kClips).appendChild(copy, um);
+
+    return ExecutionOutcome::mutated({toStdString(targetTrack[kId]), cmd.newClipId});
+}
+
+ExecutionOutcome execute(juce::ValueTree &root, juce::UndoManager *um, const DeleteClipCommand &cmd,
+                         const BeforeMutate &beforeMutate)
+{
+    if (!isValidUuid(cmd.clipId))
+        return ExecutionOutcome::failure(ErrorCode::InvalidId, "clipId must be a canonical lowercase UUID");
+
+    auto loc = findClip(root, cmd.clipId);
+    if (!loc.clip.isValid())
+        return ExecutionOutcome::failure(ErrorCode::NotFound, "Clip not found");
+
+    notifyMutate(beforeMutate);
+    const auto trackId = toStdString(loc.track[kId]);
+    loc.clips.removeChild(loc.index, um);
+    return ExecutionOutcome::mutated({trackId, cmd.clipId});
+}
+
+ExecutionOutcome execute(juce::ValueTree &root, juce::UndoManager *um, const SetClipFadesCommand &cmd,
+                         const BeforeMutate &beforeMutate)
+{
+    if (!isValidUuid(cmd.clipId))
+        return ExecutionOutcome::failure(ErrorCode::InvalidId, "clipId must be a canonical lowercase UUID");
+
+    auto loc = findClip(root, cmd.clipId);
+    if (!loc.clip.isValid())
+        return ExecutionOutcome::failure(ErrorCode::NotFound, "Clip not found");
+
+    const auto lengthSamples = static_cast<std::int64_t>(loc.clip[kLengthSamples]);
+    const auto sampleRate = static_cast<int>(root[kSampleRate]);
+    const auto bpm = static_cast<double>(root[kBpm]);
+    ErrorCode code = ErrorCode::InvalidValue;
+    std::string msg;
+    if (!validateClipFades(cmd.fadeInBeats, cmd.fadeOutBeats, lengthSamples, sampleRate, bpm, code, msg))
+        return ExecutionOutcome::failure(code, std::move(msg));
+
+    const auto normIn = normalizeZero(cmd.fadeInBeats);
+    const auto normOut = normalizeZero(cmd.fadeOutBeats);
+    const auto curIn = normalizeZero(static_cast<double>(loc.clip[kFadeInBeats]));
+    const auto curOut = normalizeZero(static_cast<double>(loc.clip[kFadeOutBeats]));
+    if (curIn == normIn && curOut == normOut)
+        return ExecutionOutcome::noOp();
+
+    notifyMutate(beforeMutate);
+    loc.clip.setProperty(kFadeInBeats, normIn, um);
+    loc.clip.setProperty(kFadeOutBeats, normOut, um);
+    return ExecutionOutcome::mutated({toStdString(loc.track[kId]), cmd.clipId});
+}
+
+ExecutionOutcome execute(juce::ValueTree &root, juce::UndoManager *um, const SetVolumeCommand &cmd,
+                         const BeforeMutate &beforeMutate)
+{
+    if (cmd.targetId != kMasterOutputId && !isValidUuid(cmd.targetId))
+        return ExecutionOutcome::failure(ErrorCode::InvalidId, "targetId must be a UUID or 'master'");
+    if (!isFiniteInRange(cmd.volumeDb, kMinVolumeDb, kMaxVolumeDb))
+        return ExecutionOutcome::failure(ErrorCode::OutOfRange, "volumeDb must be finite and within [-120, 12]");
+
+    auto target = findEffectsOwner(root, cmd.targetId);
+    if (!target.isValid())
+        return ExecutionOutcome::failure(ErrorCode::NotFound, "Volume target not found");
+
+    const auto normVol = normalizeZero(cmd.volumeDb);
+    if (normalizeZero(static_cast<double>(target[kVolumeDb])) == normVol)
+        return ExecutionOutcome::noOp();
+
+    notifyMutate(beforeMutate);
+    target.setProperty(kVolumeDb, normVol, um);
+    return ExecutionOutcome::mutated({cmd.targetId});
+}
+
+ExecutionOutcome execute(juce::ValueTree &root, juce::UndoManager *um, const SetPanCommand &cmd,
+                         const BeforeMutate &beforeMutate)
+{
+    if (cmd.targetId == kMasterOutputId)
+        return ExecutionOutcome::failure(ErrorCode::InvalidTarget, "Master channel does not support pan");
+    if (!isValidUuid(cmd.targetId))
+        return ExecutionOutcome::failure(ErrorCode::InvalidId, "targetId must be a canonical lowercase UUID");
+    if (!isFiniteInRange(cmd.pan, kMinPan, kMaxPan))
+        return ExecutionOutcome::failure(ErrorCode::OutOfRange, "pan must be finite and within [-1, 1]");
+
+    auto channel = findMixerChannel(root, cmd.targetId);
+    if (!channel.isValid())
+        return ExecutionOutcome::failure(ErrorCode::NotFound, "Track or bus not found");
+
+    const auto normPan = normalizeZero(cmd.pan);
+    if (normalizeZero(static_cast<double>(channel[kPan])) == normPan)
+        return ExecutionOutcome::noOp();
+
+    notifyMutate(beforeMutate);
+    channel.setProperty(kPan, normPan, um);
+    return ExecutionOutcome::mutated({cmd.targetId});
+}
+
+ExecutionOutcome execute(juce::ValueTree &root, juce::UndoManager *um, const SetMuteCommand &cmd,
+                         const BeforeMutate &beforeMutate)
+{
+    if (cmd.targetId == kMasterOutputId)
+        return ExecutionOutcome::failure(ErrorCode::InvalidTarget, "Master channel does not support mute");
+    if (!isValidUuid(cmd.targetId))
+        return ExecutionOutcome::failure(ErrorCode::InvalidId, "targetId must be a canonical lowercase UUID");
+
+    auto channel = findMixerChannel(root, cmd.targetId);
+    if (!channel.isValid())
+        return ExecutionOutcome::failure(ErrorCode::NotFound, "Track or bus not found");
+
+    if (static_cast<bool>(channel[kMute]) == cmd.mute)
+        return ExecutionOutcome::noOp();
+
+    notifyMutate(beforeMutate);
+    channel.setProperty(kMute, cmd.mute, um);
+    return ExecutionOutcome::mutated({cmd.targetId});
+}
+
+ExecutionOutcome execute(juce::ValueTree &root, juce::UndoManager *um, const SetSoloCommand &cmd,
+                         const BeforeMutate &beforeMutate)
+{
+    if (cmd.targetId == kMasterOutputId)
+        return ExecutionOutcome::failure(ErrorCode::InvalidTarget, "Master channel does not support solo");
+    if (!isValidUuid(cmd.targetId))
+        return ExecutionOutcome::failure(ErrorCode::InvalidId, "targetId must be a canonical lowercase UUID");
+
+    auto channel = findMixerChannel(root, cmd.targetId);
+    if (!channel.isValid())
+        return ExecutionOutcome::failure(ErrorCode::NotFound, "Track or bus not found");
+
+    if (static_cast<bool>(channel[kSolo]) == cmd.solo)
+        return ExecutionOutcome::noOp();
+
+    notifyMutate(beforeMutate);
+    channel.setProperty(kSolo, cmd.solo, um);
+    return ExecutionOutcome::mutated({cmd.targetId});
+}
+
+ExecutionOutcome execute(juce::ValueTree &root, juce::UndoManager *um, const AddBusCommand &cmd,
+                         const BeforeMutate &beforeMutate)
+{
+    if (auto err = validateNewUuid(root, cmd.id, "Bus id"))
+        return ExecutionOutcome::failure(err->code, std::move(err->message));
+    if (!isValidLabel(cmd.name))
+        return ExecutionOutcome::failure(ErrorCode::InvalidValue,
+                                         "Bus name must be non-empty and contain no NUL bytes");
+
+    notifyMutate(beforeMutate);
+    juce::ValueTree bus(kBus);
+    bus.setProperty(kId, toJuceString(cmd.id), nullptr);
+    bus.setProperty(kName, toJuceString(cmd.name), nullptr);
+    bus.setProperty(kVolumeDb, 0.0, nullptr);
+    bus.setProperty(kPan, 0.0, nullptr);
+    bus.setProperty(kMute, false, nullptr);
+    bus.setProperty(kSolo, false, nullptr);
+    bus.setProperty(kOutput, toJuceString(kMasterOutputId), nullptr);
+    bus.appendChild(juce::ValueTree(kEffects), nullptr);
+
+    root.getChildWithName(kBuses).appendChild(bus, um);
+    return ExecutionOutcome::mutated({cmd.id});
+}
+
+ExecutionOutcome execute(juce::ValueTree &root, juce::UndoManager *um, const RemoveBusCommand &cmd,
+                         const BeforeMutate &beforeMutate)
+{
+    if (!isValidUuid(cmd.busId))
+        return ExecutionOutcome::failure(ErrorCode::InvalidId, "busId must be a canonical lowercase UUID");
+
+    auto buses = root.getChildWithName(kBuses);
+    int idx = -1;
+    auto bus = findChildById(buses, cmd.busId, &idx);
+    if (!bus.isValid())
+        return ExecutionOutcome::failure(ErrorCode::NotFound, "Bus not found");
+
+    notifyMutate(beforeMutate);
+    const auto busIdJuce = toJuceString(cmd.busId);
+    const auto masterJuce = toJuceString(kMasterOutputId);
+    std::vector<Id> affected{cmd.busId};
+
+    // Re-route any tracks or buses feeding the removed bus back to master.
+    auto tracks = root.getChildWithName(kTracks);
+    for (int i = 0; i < tracks.getNumChildren(); ++i)
+    {
+        auto track = tracks.getChild(i);
+        if (track[kOutput].toString() == busIdJuce)
+        {
+            track.setProperty(kOutput, masterJuce, um);
+            appendUniqueId(affected, toStdString(track[kId]));
+        }
+    }
+    for (int i = 0; i < buses.getNumChildren(); ++i)
+    {
+        if (i == idx)
+            continue;
+        auto otherBus = buses.getChild(i);
+        if (otherBus[kOutput].toString() == busIdJuce)
+        {
+            otherBus.setProperty(kOutput, masterJuce, um);
+            appendUniqueId(affected, toStdString(otherBus[kId]));
+        }
+    }
+
+    buses.removeChild(idx, um);
+    return ExecutionOutcome::mutated(std::move(affected));
+}
+
+ExecutionOutcome execute(juce::ValueTree &root, juce::UndoManager *um, const RouteTrackCommand &cmd,
+                         const BeforeMutate &beforeMutate)
+{
+    if (!isValidUuid(cmd.trackId))
+        return ExecutionOutcome::failure(ErrorCode::InvalidId, "trackId must be a canonical lowercase UUID");
+    if (cmd.outputId != kMasterOutputId && !isValidUuid(cmd.outputId))
+        return ExecutionOutcome::failure(ErrorCode::InvalidId, "outputId must be a bus UUID or 'master'");
+
+    auto track = findChildById(root.getChildWithName(kTracks), cmd.trackId);
+    if (!track.isValid())
+        return ExecutionOutcome::failure(ErrorCode::NotFound, "Track not found");
+
+    if (cmd.outputId != kMasterOutputId && !findChildById(root.getChildWithName(kBuses), cmd.outputId).isValid())
+        return ExecutionOutcome::failure(ErrorCode::NotFound, "Output bus not found");
+
+    if (toStdString(track[kOutput]) == cmd.outputId)
+        return ExecutionOutcome::noOp();
+
+    notifyMutate(beforeMutate);
+    track.setProperty(kOutput, toJuceString(cmd.outputId), um);
+    return ExecutionOutcome::mutated({cmd.trackId});
+}
+
+ExecutionOutcome execute(juce::ValueTree &root, juce::UndoManager *um, const RouteBusCommand &cmd,
+                         const BeforeMutate &beforeMutate)
+{
+    if (!isValidUuid(cmd.busId))
+        return ExecutionOutcome::failure(ErrorCode::InvalidId, "busId must be a canonical lowercase UUID");
+    if (cmd.outputId != kMasterOutputId && !isValidUuid(cmd.outputId))
+        return ExecutionOutcome::failure(ErrorCode::InvalidId, "outputId must be a bus UUID or 'master'");
+
+    const auto buses = root.getChildWithName(kBuses);
+    auto bus = findChildById(buses, cmd.busId);
+    if (!bus.isValid())
+        return ExecutionOutcome::failure(ErrorCode::NotFound, "Bus not found");
+
+    if (cmd.outputId != kMasterOutputId && !findChildById(buses, cmd.outputId).isValid())
+        return ExecutionOutcome::failure(ErrorCode::NotFound, "Output bus not found");
+
+    if (createsBusCycle(buses, cmd.busId, cmd.outputId))
+        return ExecutionOutcome::failure(ErrorCode::CircularRoute, "Bus routing would create a cycle");
+
+    if (toStdString(bus[kOutput]) == cmd.outputId)
+        return ExecutionOutcome::noOp();
+
+    notifyMutate(beforeMutate);
+    bus.setProperty(kOutput, toJuceString(cmd.outputId), um);
+    return ExecutionOutcome::mutated({cmd.busId});
+}
+
+ExecutionOutcome execute(juce::ValueTree &root, juce::UndoManager *um, const AddEffectCommand &cmd,
+                         const BeforeMutate &beforeMutate)
+{
+    if (auto err = validateNewUuid(root, cmd.id, "Effect id"))
+        return ExecutionOutcome::failure(err->code, std::move(err->message));
+    if (cmd.targetId != kMasterOutputId && !isValidUuid(cmd.targetId))
+        return ExecutionOutcome::failure(ErrorCode::InvalidId, "targetId must be a UUID or 'master'");
+
+    const auto *spec = findEffectType(cmd.type);
+    if (spec == nullptr)
+        return ExecutionOutcome::failure(ErrorCode::InvalidValue, "Unknown effect type: " + cmd.type);
+
+    auto owner = findEffectsOwner(root, cmd.targetId);
+    if (!owner.isValid())
+        return ExecutionOutcome::failure(ErrorCode::NotFound, "Effect target not found");
+
+    // Start from defaults and validate overrides.
+    std::map<std::string, double> resolvedParams;
+    for (const auto &param : spec->params)
+        resolvedParams.emplace(std::string(param.name), normalizeZero(param.defaultValue));
+
+    for (const auto &[name, value] : cmd.params)
+    {
+        const auto *paramSpec = findEffectParam(*spec, name);
+        if (paramSpec == nullptr)
+            return ExecutionOutcome::failure(ErrorCode::InvalidValue,
+                                             "Unknown parameter '" + name + "' for effect '" + cmd.type + "'");
+        if (!isFiniteInRange(value, paramSpec->minValue, paramSpec->maxValue))
+            return ExecutionOutcome::failure(ErrorCode::OutOfRange, "Parameter '" + name + "' is out of range");
+        resolvedParams[name] = normalizeZero(value);
+    }
+
+    notifyMutate(beforeMutate);
+    juce::ValueTree fx(kEffect);
+    fx.setProperty(kId, toJuceString(cmd.id), nullptr);
+    fx.setProperty(kType, toJuceString(cmd.type), nullptr);
+    juce::ValueTree paramsTree(kParams);
+    for (const auto &[name, value] : resolvedParams)
+    {
+        juce::ValueTree p(kParam);
+        p.setProperty(kName, toJuceString(name), nullptr);
+        p.setProperty(kValue, value, nullptr);
+        paramsTree.appendChild(p, nullptr);
+    }
+    fx.appendChild(paramsTree, nullptr);
+
+    owner.getChildWithName(kEffects).appendChild(fx, um);
+    return ExecutionOutcome::mutated({cmd.targetId, cmd.id});
+}
+
+ExecutionOutcome execute(juce::ValueTree &root, juce::UndoManager *um, const RemoveEffectCommand &cmd,
+                         const BeforeMutate &beforeMutate)
+{
+    if (cmd.targetId != kMasterOutputId && !isValidUuid(cmd.targetId))
+        return ExecutionOutcome::failure(ErrorCode::InvalidId, "targetId must be a UUID or 'master'");
+    if (!isValidUuid(cmd.effectId))
+        return ExecutionOutcome::failure(ErrorCode::InvalidId, "effectId must be a canonical lowercase UUID");
+
+    auto owner = findEffectsOwner(root, cmd.targetId);
+    if (!owner.isValid())
+        return ExecutionOutcome::failure(ErrorCode::NotFound, "Effect target not found");
+
+    auto effects = owner.getChildWithName(kEffects);
+    int idx = -1;
+    if (!findChildById(effects, cmd.effectId, &idx).isValid())
+        return ExecutionOutcome::failure(ErrorCode::NotFound, "Effect not found on target");
+
+    notifyMutate(beforeMutate);
+    effects.removeChild(idx, um);
+    return ExecutionOutcome::mutated({cmd.targetId, cmd.effectId});
+}
+
+ExecutionOutcome execute(juce::ValueTree &root, juce::UndoManager *um, const ReorderEffectCommand &cmd,
+                         const BeforeMutate &beforeMutate)
+{
+    if (cmd.targetId != kMasterOutputId && !isValidUuid(cmd.targetId))
+        return ExecutionOutcome::failure(ErrorCode::InvalidId, "targetId must be a UUID or 'master'");
+    if (!isValidUuid(cmd.effectId))
+        return ExecutionOutcome::failure(ErrorCode::InvalidId, "effectId must be a canonical lowercase UUID");
+
+    auto owner = findEffectsOwner(root, cmd.targetId);
+    if (!owner.isValid())
+        return ExecutionOutcome::failure(ErrorCode::NotFound, "Effect target not found");
+
+    auto effects = owner.getChildWithName(kEffects);
+    int oldIndex = -1;
+    if (!findChildById(effects, cmd.effectId, &oldIndex).isValid())
+        return ExecutionOutcome::failure(ErrorCode::NotFound, "Effect not found on target");
+
+    const auto count = static_cast<std::size_t>(effects.getNumChildren());
+    if (cmd.newIndex >= count)
+        return ExecutionOutcome::failure(ErrorCode::OutOfRange, "Effect newIndex is out of range");
+
+    const auto targetIndex = static_cast<int>(cmd.newIndex);
+    if (targetIndex == oldIndex)
+        return ExecutionOutcome::noOp();
+
+    notifyMutate(beforeMutate);
+    effects.moveChild(oldIndex, targetIndex, um);
+    return ExecutionOutcome::mutated({cmd.targetId, cmd.effectId});
+}
+
+ExecutionOutcome execute(juce::ValueTree &root, juce::UndoManager *um, const SetEffectParamsCommand &cmd,
+                         const BeforeMutate &beforeMutate)
+{
+    if (cmd.targetId != kMasterOutputId && !isValidUuid(cmd.targetId))
+        return ExecutionOutcome::failure(ErrorCode::InvalidId, "targetId must be a UUID or 'master'");
+    if (!isValidUuid(cmd.effectId))
+        return ExecutionOutcome::failure(ErrorCode::InvalidId, "effectId must be a canonical lowercase UUID");
+    if (cmd.params.empty())
+        return ExecutionOutcome::failure(ErrorCode::InvalidValue, "params must contain at least one parameter");
+
+    auto owner = findEffectsOwner(root, cmd.targetId);
+    if (!owner.isValid())
+        return ExecutionOutcome::failure(ErrorCode::NotFound, "Effect target not found");
+
+    auto fx = findChildById(owner.getChildWithName(kEffects), cmd.effectId);
+    if (!fx.isValid())
+        return ExecutionOutcome::failure(ErrorCode::NotFound, "Effect not found on target");
+
+    const auto fxType = toStdString(fx[kType]);
+    const auto *spec = findEffectType(fxType);
+    if (spec == nullptr)
+        return ExecutionOutcome::failure(ErrorCode::InvalidValue, "Unknown effect type stored on effect: " + fxType);
+
+    for (const auto &[name, value] : cmd.params)
+    {
+        const auto *paramSpec = findEffectParam(*spec, name);
+        if (paramSpec == nullptr)
+            return ExecutionOutcome::failure(ErrorCode::InvalidValue,
+                                             "Unknown parameter '" + name + "' for effect '" + fxType + "'");
+        if (!isFiniteInRange(value, paramSpec->minValue, paramSpec->maxValue))
+            return ExecutionOutcome::failure(ErrorCode::OutOfRange, "Parameter '" + name + "' is out of range");
+    }
+
+    auto paramsTree = fx.getChildWithName(kParams);
+    bool willChange = false;
+    for (const auto &[name, value] : cmd.params)
+    {
+        const auto normValue = normalizeZero(value);
+        const auto nameJuce = toJuceString(name);
+        bool found = false;
+        for (int i = 0; i < paramsTree.getNumChildren(); ++i)
+        {
+            const auto paramTree = paramsTree.getChild(i);
+            if (paramTree[kName].toString() == nameJuce)
+            {
+                found = true;
+                if (normalizeZero(static_cast<double>(paramTree[kValue])) != normValue)
+                    willChange = true;
+                break;
+            }
+        }
+        if (!found)
+            willChange = true;
+    }
+
+    if (!willChange)
+        return ExecutionOutcome::noOp();
+
+    notifyMutate(beforeMutate);
+    for (const auto &[name, value] : cmd.params)
+    {
+        const auto normValue = normalizeZero(value);
+        const auto nameJuce = toJuceString(name);
+        juce::ValueTree paramTree;
+        for (int i = 0; i < paramsTree.getNumChildren(); ++i)
+        {
+            if (paramsTree.getChild(i)[kName].toString() == nameJuce)
+            {
+                paramTree = paramsTree.getChild(i);
+                break;
+            }
+        }
+        if (paramTree.isValid())
+        {
+            if (normalizeZero(static_cast<double>(paramTree[kValue])) != normValue)
+                paramTree.setProperty(kValue, normValue, um);
+        }
+        else
+        {
+            juce::ValueTree newParam(kParam);
+            newParam.setProperty(kName, nameJuce, nullptr);
+            newParam.setProperty(kValue, normValue, nullptr);
+            paramsTree.appendChild(newParam, um);
+        }
+    }
+
+    return ExecutionOutcome::mutated({cmd.targetId, cmd.effectId});
+}
+
+ExecutionOutcome execute(juce::ValueTree &root, juce::UndoManager *um, const SetProjectTempoCommand &cmd,
+                         const BeforeMutate &beforeMutate)
+{
+    if (!isFiniteInRange(cmd.bpm, kMinBpm, kMaxBpm))
+        return ExecutionOutcome::failure(ErrorCode::OutOfRange, "bpm must be finite and within [20, 300]");
+
+    const auto normBpm = normalizeZero(cmd.bpm);
+    if (normalizeZero(static_cast<double>(root[kBpm])) == normBpm)
+        return ExecutionOutcome::noOp();
+
+    notifyMutate(beforeMutate);
+    root.setProperty(kBpm, normBpm, um);
+    return ExecutionOutcome::mutated({toStdString(root[kId])});
+}
+
+ExecutionOutcome execute(juce::ValueTree &root, juce::UndoManager *um, const SetTimeSignatureCommand &cmd,
+                         const BeforeMutate &beforeMutate)
+{
+    if (cmd.numerator < kMinTimeSignatureNumerator || cmd.numerator > kMaxTimeSignatureNumerator)
+        return ExecutionOutcome::failure(ErrorCode::OutOfRange, "Time signature numerator must be within [1, 32]");
+    if (!isValidTimeSignatureDenominator(cmd.denominator))
+        return ExecutionOutcome::failure(ErrorCode::InvalidValue,
+                                         "Time signature denominator must be a power of 2 in [1, 32]");
+
+    if (static_cast<int>(root[kTimeSigNumerator]) == cmd.numerator &&
+        static_cast<int>(root[kTimeSigDenominator]) == cmd.denominator)
+        return ExecutionOutcome::noOp();
+
+    notifyMutate(beforeMutate);
+    root.setProperty(kTimeSigNumerator, cmd.numerator, um);
+    root.setProperty(kTimeSigDenominator, cmd.denominator, um);
+    return ExecutionOutcome::mutated({toStdString(root[kId])});
+}
+} // namespace
+
+std::optional<CommandError> validateProjectInit(const ProjectInit &init)
+{
+    if (!isValidUuid(init.id))
+        return CommandError{ErrorCode::InvalidId, "Project id must be a canonical lowercase UUID"};
+    if (!isValidLabel(init.name))
+        return CommandError{ErrorCode::InvalidValue, "Project name must be non-empty and contain no NUL bytes"};
+    if (init.sampleRate < kMinSampleRate || init.sampleRate > kMaxSampleRate)
+        return CommandError{ErrorCode::OutOfRange, "sampleRate must be within [8000, 384000]"};
+    if (!isFiniteInRange(init.bpm, kMinBpm, kMaxBpm))
+        return CommandError{ErrorCode::OutOfRange, "bpm must be finite and within [20, 300]"};
+    if (init.timeSignature.numerator < kMinTimeSignatureNumerator ||
+        init.timeSignature.numerator > kMaxTimeSignatureNumerator)
+        return CommandError{ErrorCode::OutOfRange, "Time signature numerator must be within [1, 32]"};
+    if (!isValidTimeSignatureDenominator(init.timeSignature.denominator))
+        return CommandError{ErrorCode::InvalidValue, "Time signature denominator must be a power of 2 in [1, 32]"};
+    return std::nullopt;
+}
+
+ExecutionOutcome applyCommand(juce::ValueTree &root, juce::UndoManager *undoManager, const Command &command,
+                              const std::function<void()> &beforeMutate)
+{
+    return std::visit([&](const auto &cmd) { return execute(root, undoManager, cmd, beforeMutate); }, command);
+}
+
+void appendUniqueId(std::vector<Id> &target, const Id &id)
+{
+    if (std::find(target.begin(), target.end(), id) == target.end())
+        target.push_back(id);
+}
+} // namespace deejai::internal

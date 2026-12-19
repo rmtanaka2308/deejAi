@@ -1,0 +1,324 @@
+#pragma once
+
+#include "ProjectModel.h"
+
+#include <cstddef>
+#include <cstdint>
+#include <functional>
+#include <map>
+#include <optional>
+#include <string>
+#include <string_view>
+#include <type_traits>
+#include <variant>
+#include <vector>
+
+namespace deejai
+{
+enum class ErrorCode
+{
+    InvalidId,
+    DuplicateId,
+    NotFound,
+    InvalidValue,
+    OutOfRange,
+    Overflow,
+    InvalidTarget,
+    CircularRoute,
+    EmptyGroup,
+    GroupAlreadyActive,
+    NoActiveGroup,
+    ReentrancyNotAllowed,
+};
+
+struct CommandError
+{
+    ErrorCode code = ErrorCode::InvalidValue;
+    std::string message;
+};
+
+struct CommandResult
+{
+    bool ok = false;
+    std::optional<CommandError> error;
+    std::uint64_t revision = 0;
+
+    static CommandResult success(std::uint64_t rev)
+    {
+        return {true, std::nullopt, rev};
+    }
+
+    static CommandResult failure(ErrorCode code, std::string message, std::uint64_t rev)
+    {
+        return {false, CommandError{code, std::move(message)}, rev};
+    }
+
+    explicit operator bool() const noexcept
+    {
+        return ok;
+    }
+};
+
+struct ChangeEvent
+{
+    std::uint64_t revision = 0;
+    std::vector<Id> affectedIds;
+};
+
+using ChangeCallback = std::function<void(const ChangeEvent &)>;
+using ObserverToken = std::uint64_t;
+
+// Track commands
+struct AddTrackCommand
+{
+    Id id;
+    std::string name;
+};
+
+struct RemoveTrackCommand
+{
+    Id trackId;
+};
+
+struct RenameTrackCommand
+{
+    Id trackId;
+    std::string name;
+};
+
+struct ReorderTrackCommand
+{
+    Id trackId;
+    std::size_t newIndex = 0;
+};
+
+// Media commands (Phase 1 registers already-known metadata; FFmpeg import is F1-4)
+struct ImportMediaCommand
+{
+    Id id;
+    std::string path;
+    std::string hash;
+    std::int64_t durationSamples = 0;
+};
+
+// Clip commands
+struct CreateClipCommand
+{
+    Id id;
+    Id trackId;
+    Id mediaId;
+    double startBeat = 0.0;
+    std::int64_t sourceOffsetSamples = 0;
+    std::int64_t lengthSamples = 0;
+    double fadeInBeats = 0.0;
+    double fadeOutBeats = 0.0;
+};
+
+struct MoveClipCommand
+{
+    Id clipId;
+    Id targetTrackId;
+    double startBeat = 0.0;
+};
+
+struct SplitClipCommand
+{
+    Id clipId;
+    Id rightClipId;
+    double splitBeat = 0.0;
+};
+
+struct TrimClipCommand
+{
+    Id clipId;
+    double startBeat = 0.0;
+    std::int64_t sourceOffsetSamples = 0;
+    std::int64_t lengthSamples = 0;
+};
+
+struct DuplicateClipCommand
+{
+    Id clipId;
+    Id newClipId;
+    double startBeat = 0.0;
+    std::optional<Id> targetTrackId = std::nullopt;
+};
+
+struct DeleteClipCommand
+{
+    Id clipId;
+};
+
+struct SetClipFadesCommand
+{
+    Id clipId;
+    double fadeInBeats = 0.0;
+    double fadeOutBeats = 0.0;
+};
+
+// Mixer commands
+struct SetVolumeCommand
+{
+    // Track UUID, bus UUID, or kMasterOutputId ("master").
+    Id targetId;
+    double volumeDb = 0.0;
+};
+
+struct SetPanCommand
+{
+    // Track UUID or bus UUID.
+    Id targetId;
+    double pan = 0.0;
+};
+
+struct SetMuteCommand
+{
+    // Track UUID or bus UUID.
+    Id targetId;
+    bool mute = false;
+};
+
+struct SetSoloCommand
+{
+    // Track UUID or bus UUID.
+    Id targetId;
+    bool solo = false;
+};
+
+// Bus and routing commands
+struct AddBusCommand
+{
+    Id id;
+    std::string name;
+};
+
+struct RemoveBusCommand
+{
+    Id busId;
+};
+
+struct RouteTrackCommand
+{
+    Id trackId;
+    // Bus UUID or kMasterOutputId ("master").
+    Id outputId;
+};
+
+struct RouteBusCommand
+{
+    Id busId;
+    // Another bus UUID or kMasterOutputId ("master").
+    Id outputId;
+};
+
+// Effect commands
+struct AddEffectCommand
+{
+    Id id;
+    // Track UUID, bus UUID, or kMasterOutputId ("master").
+    Id targetId;
+    std::string type;
+    std::map<std::string, double> params;
+};
+
+struct RemoveEffectCommand
+{
+    Id targetId;
+    Id effectId;
+};
+
+struct ReorderEffectCommand
+{
+    Id targetId;
+    Id effectId;
+    std::size_t newIndex = 0;
+};
+
+struct SetEffectParamsCommand
+{
+    Id targetId;
+    Id effectId;
+    std::map<std::string, double> params;
+};
+
+// Tempo commands
+struct SetProjectTempoCommand
+{
+    double bpm = 120.0;
+};
+
+struct SetTimeSignatureCommand
+{
+    int numerator = 4;
+    int denominator = 4;
+};
+
+using Command =
+    std::variant<AddTrackCommand, RemoveTrackCommand, RenameTrackCommand, ReorderTrackCommand, ImportMediaCommand,
+                 CreateClipCommand, MoveClipCommand, SplitClipCommand, TrimClipCommand, DuplicateClipCommand,
+                 DeleteClipCommand, SetClipFadesCommand, SetVolumeCommand, SetPanCommand, SetMuteCommand,
+                 SetSoloCommand, AddBusCommand, RemoveBusCommand, RouteTrackCommand, RouteBusCommand, AddEffectCommand,
+                 RemoveEffectCommand, ReorderEffectCommand, SetEffectParamsCommand, SetProjectTempoCommand,
+                 SetTimeSignatureCommand>;
+
+inline std::string_view commandName(const Command &command) noexcept
+{
+    return std::visit(
+        [](const auto &cmd) -> std::string_view {
+            using T = std::decay_t<decltype(cmd)>;
+            if constexpr (std::is_same_v<T, AddTrackCommand>)
+                return "add_track";
+            else if constexpr (std::is_same_v<T, RemoveTrackCommand>)
+                return "remove_track";
+            else if constexpr (std::is_same_v<T, RenameTrackCommand>)
+                return "rename_track";
+            else if constexpr (std::is_same_v<T, ReorderTrackCommand>)
+                return "reorder_track";
+            else if constexpr (std::is_same_v<T, ImportMediaCommand>)
+                return "import_media";
+            else if constexpr (std::is_same_v<T, CreateClipCommand>)
+                return "create_clip";
+            else if constexpr (std::is_same_v<T, MoveClipCommand>)
+                return "move_clip";
+            else if constexpr (std::is_same_v<T, SplitClipCommand>)
+                return "split_clip";
+            else if constexpr (std::is_same_v<T, TrimClipCommand>)
+                return "trim_clip";
+            else if constexpr (std::is_same_v<T, DuplicateClipCommand>)
+                return "duplicate_clip";
+            else if constexpr (std::is_same_v<T, DeleteClipCommand>)
+                return "delete_clip";
+            else if constexpr (std::is_same_v<T, SetClipFadesCommand>)
+                return "set_clip_fades";
+            else if constexpr (std::is_same_v<T, SetVolumeCommand>)
+                return "set_volume";
+            else if constexpr (std::is_same_v<T, SetPanCommand>)
+                return "set_pan";
+            else if constexpr (std::is_same_v<T, SetMuteCommand>)
+                return "set_mute";
+            else if constexpr (std::is_same_v<T, SetSoloCommand>)
+                return "set_solo";
+            else if constexpr (std::is_same_v<T, AddBusCommand>)
+                return "add_bus";
+            else if constexpr (std::is_same_v<T, RemoveBusCommand>)
+                return "remove_bus";
+            else if constexpr (std::is_same_v<T, RouteTrackCommand>)
+                return "route_track";
+            else if constexpr (std::is_same_v<T, RouteBusCommand>)
+                return "route_bus";
+            else if constexpr (std::is_same_v<T, AddEffectCommand>)
+                return "add_effect";
+            else if constexpr (std::is_same_v<T, RemoveEffectCommand>)
+                return "remove_effect";
+            else if constexpr (std::is_same_v<T, ReorderEffectCommand>)
+                return "reorder_effect";
+            else if constexpr (std::is_same_v<T, SetEffectParamsCommand>)
+                return "set_effect_params";
+            else if constexpr (std::is_same_v<T, SetProjectTempoCommand>)
+                return "set_project_tempo";
+            else if constexpr (std::is_same_v<T, SetTimeSignatureCommand>)
+                return "set_time_signature";
+        },
+        command);
+}
+} // namespace deejai

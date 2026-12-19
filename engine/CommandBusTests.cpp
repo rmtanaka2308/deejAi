@@ -1,0 +1,717 @@
+#include "CommandBus.h"
+
+#include <algorithm>
+#include <catch2/catch_approx.hpp>
+#include <catch2/catch_test_macros.hpp>
+#include <cmath>
+#include <cstdio>
+#include <limits>
+#include <string>
+#include <vector>
+
+namespace
+{
+using namespace deejai;
+
+constexpr double kNaN = std::numeric_limits<double>::quiet_NaN();
+constexpr double kInf = std::numeric_limits<double>::infinity();
+
+Id makeTestUuid(std::uint32_t n)
+{
+    char buf[37];
+    std::snprintf(buf, sizeof(buf), "00000000-0000-4000-8000-%012u", n);
+    return std::string(buf);
+}
+
+void requireUndoRedoRoundTrip(CommandBus &bus, const ProjectSnapshot &before, const ProjectSnapshot &after)
+{
+    REQUIRE(bus.snapshot() == after);
+    REQUIRE(bus.canUndo());
+    REQUIRE(bus.undo().ok);
+    REQUIRE(bus.snapshot() == before);
+    REQUIRE(bus.canRedo());
+    REQUIRE(bus.redo().ok);
+    REQUIRE(bus.snapshot() == after);
+}
+
+struct Fixture
+{
+    CommandBus bus;
+    Id mediaId;
+    Id trackA;
+    Id trackB;
+    Id clip1;
+
+    Fixture() : bus(), mediaId(generateId()), trackA(generateId()), trackB(generateId()), clip1(generateId())
+    {
+        REQUIRE(bus.execute(ImportMediaCommand{mediaId, "media/a.wav", "sha256:abc", 480000}).ok);
+        REQUIRE(bus.execute(AddTrackCommand{trackA, "Track A"}).ok);
+        REQUIRE(bus.execute(AddTrackCommand{trackB, "Track B"}).ok);
+        // 480000 samples @ 48000 Hz = 10 s = 20 beats @ 120 BPM.
+        REQUIRE(bus.execute(CreateClipCommand{clip1, trackA, mediaId, 4.0, 0, 192000, 0.5, 0.5}).ok);
+    }
+};
+} // namespace
+
+TEST_CASE("UUID helpers and project creation validation", "[command_bus]")
+{
+    const auto id = generateId();
+    REQUIRE(isValidUuid(id));
+    REQUIRE_FALSE(isValidUuid(""));
+    REQUIRE_FALSE(isValidUuid("not-a-uuid"));
+    REQUIRE_FALSE(isValidUuid("00000000-0000-4000-8000-00000000000G"));
+    REQUIRE_FALSE(isValidUuid("AAAAAAAA-AAAA-4AAA-8AAA-AAAAAAAAAAAA"));
+    REQUIRE_FALSE(isValidUuid("00000000_0000_4000_8000_000000000000"));
+    REQUIRE(id != generateId());
+
+    ProjectInit valid{generateId(), "Demo", 48000, 128.0, {3, 4}};
+    auto created = CommandBus::create(valid);
+    REQUIRE(created);
+    const auto snap = created.bus->snapshot();
+    REQUIRE(snap.formatVersion == kFormatVersion);
+    REQUIRE(snap.id == valid.id);
+    REQUIRE(snap.name == "Demo");
+    REQUIRE(snap.sampleRate == 48000);
+    REQUIRE(snap.tempo.bpm == 128.0);
+    REQUIRE(snap.tempo.timeSignature == TimeSignature{3, 4});
+    REQUIRE(snap.master.volumeDb == 0.0);
+    REQUIRE(created.bus->revision() == 0);
+    REQUIRE_FALSE(created.bus->canUndo());
+    REQUIRE_FALSE(created.bus->canRedo());
+
+    auto badId = valid;
+    badId.id = "bad";
+    REQUIRE_FALSE(CommandBus::create(badId));
+
+    auto badName = valid;
+    badName.name = "   ";
+    REQUIRE_FALSE(CommandBus::create(badName));
+
+    auto badRate = valid;
+    badRate.sampleRate = 0;
+    REQUIRE_FALSE(CommandBus::create(badRate));
+
+    auto badBpm = valid;
+    badBpm.bpm = kNaN;
+    REQUIRE_FALSE(CommandBus::create(badBpm));
+
+    auto badSig = valid;
+    badSig.timeSignature = {4, 3};
+    REQUIRE_FALSE(CommandBus::create(badSig));
+}
+
+TEST_CASE("Effect registry exposes all Phase 1 effect types", "[command_bus]")
+{
+    REQUIRE(findEffectType("eq3") != nullptr);
+    REQUIRE(findEffectType("compressor") != nullptr);
+    REQUIRE(findEffectType("reverb") != nullptr);
+    REQUIRE(findEffectType("delay") != nullptr);
+    REQUIRE(findEffectType("highpass") != nullptr);
+    REQUIRE(findEffectType("lowpass") != nullptr);
+    REQUIRE(findEffectType("limiter") != nullptr);
+    REQUIRE(findEffectType("unknown_fx") == nullptr);
+}
+
+TEST_CASE("Track commands: add, rename, reorder, remove and invalid cases", "[command_bus]")
+{
+    CommandBus bus;
+    const auto t1 = generateId();
+    const auto t2 = generateId();
+    const auto t3 = generateId();
+    const auto m1 = generateId();
+    const auto c1 = generateId();
+
+    const auto s0 = bus.snapshot();
+    REQUIRE(bus.execute(AddTrackCommand{t1, "Drums"}).ok);
+    const auto s1 = bus.snapshot();
+    REQUIRE(s1.tracks.size() == 1);
+    REQUIRE(s1.tracks[0].name == "Drums");
+    REQUIRE(s1.tracks[0].mixer.output == kMasterOutputId);
+    requireUndoRedoRoundTrip(bus, s0, s1);
+
+    // Invalid add_track cases do not alter state or redo stack.
+    REQUIRE(bus.undo().ok);
+    REQUIRE(bus.canRedo());
+    REQUIRE(bus.execute(AddTrackCommand{"bad-id", "X"}).error->code == ErrorCode::InvalidId);
+    REQUIRE(bus.execute(AddTrackCommand{s0.id, "X"}).error->code == ErrorCode::DuplicateId);
+    REQUIRE(bus.execute(AddTrackCommand{generateId(), "  "}).error->code == ErrorCode::InvalidValue);
+    REQUIRE(bus.execute(AddTrackCommand{generateId(), std::string("a\0b", 3)}).error->code == ErrorCode::InvalidValue);
+    REQUIRE(bus.snapshot() == s0);
+    REQUIRE(bus.canRedo());
+    REQUIRE(bus.redo().ok);
+
+    REQUIRE(bus.execute(AddTrackCommand{t1, "Dup"}).error->code == ErrorCode::DuplicateId);
+    REQUIRE(bus.execute(AddTrackCommand{t2, "Bass"}).ok);
+    REQUIRE(bus.execute(AddTrackCommand{t3, "Synth"}).ok);
+
+    // Rename
+    const auto beforeRename = bus.snapshot();
+    REQUIRE(bus.execute(RenameTrackCommand{t2, "Sub Bass"}).ok);
+    const auto afterRename = bus.snapshot();
+    REQUIRE(afterRename.tracks[1].name == "Sub Bass");
+    requireUndoRedoRoundTrip(bus, beforeRename, afterRename);
+
+    // Rename no-op
+    const auto revBeforeNoOp = bus.revision();
+    REQUIRE(bus.execute(RenameTrackCommand{t2, "Sub Bass"}).ok);
+    REQUIRE(bus.revision() == revBeforeNoOp);
+
+    // Rename invalid
+    REQUIRE(bus.execute(RenameTrackCommand{generateId(), "Nope"}).error->code == ErrorCode::NotFound);
+    REQUIRE(bus.execute(RenameTrackCommand{t2, ""}).error->code == ErrorCode::InvalidValue);
+
+    // Reorder forward and backward
+    const auto beforeReorder = bus.snapshot();
+    REQUIRE(bus.execute(ReorderTrackCommand{t1, 2}).ok);
+    const auto afterReorderFwd = bus.snapshot();
+    REQUIRE(afterReorderFwd.tracks[0].id == t2);
+    REQUIRE(afterReorderFwd.tracks[1].id == t3);
+    REQUIRE(afterReorderFwd.tracks[2].id == t1);
+    requireUndoRedoRoundTrip(bus, beforeReorder, afterReorderFwd);
+
+    REQUIRE(bus.execute(ReorderTrackCommand{t1, 0}).ok);
+    REQUIRE(bus.snapshot().tracks[0].id == t1);
+    REQUIRE(bus.execute(ReorderTrackCommand{t1, 3}).error->code == ErrorCode::OutOfRange);
+    REQUIRE(bus.execute(ReorderTrackCommand{generateId(), 0}).error->code == ErrorCode::NotFound);
+
+    // Reorder no-op
+    const auto revReorderNoOp = bus.revision();
+    REQUIRE(bus.execute(ReorderTrackCommand{t1, 0}).ok);
+    REQUIRE(bus.revision() == revReorderNoOp);
+
+    // Remove track containing a clip
+    REQUIRE(bus.execute(ImportMediaCommand{m1, "media/kick.wav", "", 96000}).ok);
+    REQUIRE(bus.execute(CreateClipCommand{c1, t1, m1, 0.0, 0, 48000, 0.0, 0.0}).ok);
+    const auto beforeRemove = bus.snapshot();
+    REQUIRE(bus.execute(RemoveTrackCommand{t1}).ok);
+    const auto afterRemove = bus.snapshot();
+    REQUIRE(afterRemove.tracks.size() == 2);
+    requireUndoRedoRoundTrip(bus, beforeRemove, afterRemove);
+    REQUIRE(bus.execute(RemoveTrackCommand{generateId()}).error->code == ErrorCode::NotFound);
+}
+
+TEST_CASE("Media registration validates id, path, hash and duration", "[command_bus]")
+{
+    CommandBus bus;
+    const auto m1 = generateId();
+    const auto before = bus.snapshot();
+    const std::int64_t bigDuration = 10'000'000'000LL;
+    REQUIRE(bus.execute(ImportMediaCommand{m1, "media/long.flac", "sha256:1234", bigDuration}).ok);
+    const auto after = bus.snapshot();
+    REQUIRE(after.media.size() == 1);
+    REQUIRE(after.media[0].durationSamples == bigDuration);
+    requireUndoRedoRoundTrip(bus, before, after);
+
+    REQUIRE(bus.execute(ImportMediaCommand{m1, "media/dup.flac", "", 100}).error->code == ErrorCode::DuplicateId);
+    REQUIRE(bus.execute(ImportMediaCommand{"bad", "media/x.flac", "", 100}).error->code == ErrorCode::InvalidId);
+    REQUIRE(bus.execute(ImportMediaCommand{generateId(), "", "", 100}).error->code == ErrorCode::InvalidValue);
+    REQUIRE(bus.execute(ImportMediaCommand{generateId(), "a.wav", std::string("x\0y", 3), 100}).error->code ==
+            ErrorCode::InvalidValue);
+    REQUIRE(bus.execute(ImportMediaCommand{generateId(), "a.wav", "", 0}).error->code == ErrorCode::OutOfRange);
+    REQUIRE(bus.execute(ImportMediaCommand{generateId(), "a.wav", "", -50}).error->code == ErrorCode::OutOfRange);
+}
+
+TEST_CASE("Clip commands: create, move, split, trim, duplicate, delete, fades", "[command_bus]")
+{
+    Fixture f;
+    const auto &busSnap = f.bus.snapshot();
+    REQUIRE(busSnap.tracks[0].clips.size() == 1);
+
+    // Create clip validation (overflow, bounds, NaN/Inf, missing ids)
+    REQUIRE(f.bus.execute(CreateClipCommand{generateId(), f.trackA, f.mediaId, -1.0, 0, 100, 0, 0}).error->code ==
+            ErrorCode::InvalidValue);
+    REQUIRE(f.bus.execute(CreateClipCommand{generateId(), f.trackA, f.mediaId, kNaN, 0, 100, 0, 0}).error->code ==
+            ErrorCode::InvalidValue);
+    REQUIRE(f.bus.execute(CreateClipCommand{generateId(), f.trackA, f.mediaId, kInf, 0, 100, 0, 0}).error->code ==
+            ErrorCode::InvalidValue);
+    REQUIRE(f.bus
+                .execute(CreateClipCommand{generateId(), f.trackA, f.mediaId, 0.0,
+                                           std::numeric_limits<std::int64_t>::max() - 5, 10, 0, 0})
+                .error->code == ErrorCode::OutOfRange);
+    REQUIRE(
+        f.bus.execute(CreateClipCommand{generateId(), f.trackA, f.mediaId, 0.0, 400000, 100000, 0, 0}).error->code ==
+        ErrorCode::OutOfRange);
+    REQUIRE(f.bus.execute(CreateClipCommand{f.clip1, f.trackA, f.mediaId, 0.0, 0, 100, 0, 0}).error->code ==
+            ErrorCode::DuplicateId);
+    REQUIRE(f.bus.execute(CreateClipCommand{generateId(), generateId(), f.mediaId, 0.0, 0, 100, 0, 0}).error->code ==
+            ErrorCode::NotFound);
+    REQUIRE(f.bus.execute(CreateClipCommand{generateId(), f.trackA, generateId(), 0.0, 0, 100, 0, 0}).error->code ==
+            ErrorCode::NotFound);
+    REQUIRE(f.bus.execute(CreateClipCommand{generateId(), f.trackA, f.mediaId, 0.0, 0, 48000, 2.0, 1.0}).error->code ==
+            ErrorCode::OutOfRange);
+
+    // Move clip within same track
+    const auto sBeforeMove = f.bus.snapshot();
+    REQUIRE(f.bus.execute(MoveClipCommand{f.clip1, f.trackA, 8.5}).ok);
+    const auto sAfterMoveSame = f.bus.snapshot();
+    REQUIRE(sAfterMoveSame.tracks[0].clips[0].startBeat == 8.5);
+    requireUndoRedoRoundTrip(f.bus, sBeforeMove, sAfterMoveSame);
+
+    // Move clip across tracks (with another clip already on both tracks to check ordering)
+    const auto clip2 = generateId();
+    const auto clip3 = generateId();
+    REQUIRE(f.bus.execute(CreateClipCommand{clip2, f.trackA, f.mediaId, 1.0, 0, 48000, 0, 0}).ok);
+    REQUIRE(f.bus.execute(CreateClipCommand{clip3, f.trackB, f.mediaId, 0.0, 0, 48000, 0, 0}).ok);
+    const auto sBeforeCross = f.bus.snapshot();
+    REQUIRE(f.bus.execute(MoveClipCommand{f.clip1, f.trackB, 12.0}).ok);
+    const auto sAfterCross = f.bus.snapshot();
+    REQUIRE(sAfterCross.tracks[0].clips.size() == 1);
+    REQUIRE(sAfterCross.tracks[1].clips.size() == 2);
+    REQUIRE(sAfterCross.tracks[1].clips[1].id == f.clip1);
+    REQUIRE(sAfterCross.tracks[1].clips[1].startBeat == 12.0);
+    requireUndoRedoRoundTrip(f.bus, sBeforeCross, sAfterCross);
+
+    REQUIRE(f.bus.execute(MoveClipCommand{f.clip1, f.trackB, -0.5}).error->code == ErrorCode::InvalidValue);
+    REQUIRE(f.bus.execute(MoveClipCommand{generateId(), f.trackB, 1.0}).error->code == ErrorCode::NotFound);
+    REQUIRE(f.bus.execute(MoveClipCommand{f.clip1, generateId(), 1.0}).error->code == ErrorCode::NotFound);
+
+    // Split clip at beat 14.0 (2 beats in @ 120 BPM = 1 s = 48000 samples)
+    // clip1 starts at 12.0, length 192000 (8 beats -> ends at 20.0), fadeIn=0.5, fadeOut=0.5
+    const auto rightId = generateId();
+    const auto sBeforeSplit = f.bus.snapshot();
+    REQUIRE(f.bus.execute(SplitClipCommand{f.clip1, rightId, 14.0}).ok);
+    const auto sAfterSplit = f.bus.snapshot();
+    REQUIRE(sAfterSplit.tracks[1].clips.size() == 3);
+    const auto &left = sAfterSplit.tracks[1].clips[1];
+    const auto &right = sAfterSplit.tracks[1].clips[2];
+    REQUIRE(left.id == f.clip1);
+    REQUIRE(left.startBeat == 12.0);
+    REQUIRE(left.sourceOffsetSamples == 0);
+    REQUIRE(left.lengthSamples == 48000);
+    REQUIRE(left.fadeInBeats == 0.5);
+    REQUIRE(left.fadeOutBeats == 0.0);
+    REQUIRE(right.id == rightId);
+    REQUIRE(right.startBeat == 14.0);
+    REQUIRE(right.sourceOffsetSamples == 48000);
+    REQUIRE(right.lengthSamples == 144000);
+    REQUIRE(right.fadeInBeats == 0.0);
+    REQUIRE(right.fadeOutBeats == 0.5);
+    requireUndoRedoRoundTrip(f.bus, sBeforeSplit, sAfterSplit);
+
+    // Invalid splits
+    REQUIRE(f.bus.execute(SplitClipCommand{f.clip1, generateId(), 12.0}).error->code == ErrorCode::OutOfRange);
+    REQUIRE(f.bus.execute(SplitClipCommand{f.clip1, generateId(), 11.0}).error->code == ErrorCode::OutOfRange);
+    REQUIRE(f.bus.execute(SplitClipCommand{f.clip1, generateId(), 14.0}).error->code == ErrorCode::OutOfRange);
+    REQUIRE(f.bus.execute(SplitClipCommand{f.clip1, generateId(), 99.0}).error->code == ErrorCode::OutOfRange);
+    REQUIRE(f.bus.execute(SplitClipCommand{f.clip1, generateId(), kNaN}).error->code == ErrorCode::InvalidValue);
+    REQUIRE(f.bus.execute(SplitClipCommand{f.clip1, generateId(), kInf}).error->code == ErrorCode::InvalidValue);
+    REQUIRE(f.bus.execute(SplitClipCommand{f.clip1, rightId, 13.0}).error->code == ErrorCode::DuplicateId);
+
+    // Trim clip
+    const auto sBeforeTrim = f.bus.snapshot();
+    REQUIRE(f.bus.execute(TrimClipCommand{rightId, 15.0, 96000, 96000}).ok);
+    const auto sAfterTrim = f.bus.snapshot();
+    REQUIRE(sAfterTrim.tracks[1].clips[2].startBeat == 15.0);
+    REQUIRE(sAfterTrim.tracks[1].clips[2].sourceOffsetSamples == 96000);
+    REQUIRE(sAfterTrim.tracks[1].clips[2].lengthSamples == 96000);
+    requireUndoRedoRoundTrip(f.bus, sBeforeTrim, sAfterTrim);
+
+    REQUIRE(f.bus.execute(TrimClipCommand{rightId, 15.0, 400000, 100000}).error->code == ErrorCode::OutOfRange);
+    REQUIRE(f.bus.execute(TrimClipCommand{rightId, 15.0, 0, 0}).error->code == ErrorCode::OutOfRange);
+    REQUIRE(f.bus.execute(TrimClipCommand{rightId, 15.0, -1, 100}).error->code == ErrorCode::OutOfRange);
+    REQUIRE(f.bus.execute(TrimClipCommand{rightId, kNaN, 0, 100}).error->code == ErrorCode::InvalidValue);
+
+    // Duplicate clip (same track and cross-track)
+    const auto dupId1 = generateId();
+    const auto sBeforeDup = f.bus.snapshot();
+    REQUIRE(f.bus.execute(DuplicateClipCommand{rightId, dupId1, 20.0}).ok);
+    const auto sAfterDup = f.bus.snapshot();
+    REQUIRE(sAfterDup.tracks[1].clips.size() == 4);
+    REQUIRE(sAfterDup.tracks[1].clips[3].id == dupId1);
+    REQUIRE(sAfterDup.tracks[1].clips[3].startBeat == 20.0);
+    REQUIRE(sAfterDup.tracks[1].clips[3].lengthSamples == 96000);
+    requireUndoRedoRoundTrip(f.bus, sBeforeDup, sAfterDup);
+
+    const auto dupId2 = generateId();
+    REQUIRE(f.bus.execute(DuplicateClipCommand{rightId, dupId2, 2.0, f.trackA}).ok);
+    REQUIRE(f.bus.snapshot().tracks[0].clips.size() == 2);
+    REQUIRE(f.bus.execute(DuplicateClipCommand{rightId, dupId2, 2.0}).error->code == ErrorCode::DuplicateId);
+    REQUIRE(f.bus.execute(DuplicateClipCommand{rightId, generateId(), -1.0}).error->code == ErrorCode::InvalidValue);
+
+    // Set clip fades (rightId has 96000 samples @ 48kHz, 120 BPM => 4.0 beats)
+    const auto sBeforeFades = f.bus.snapshot();
+    REQUIRE(f.bus.execute(SetClipFadesCommand{rightId, 1.5, 2.5}).ok);
+    const auto sAfterFades = f.bus.snapshot();
+    REQUIRE(sAfterFades.tracks[1].clips[2].fadeInBeats == 1.5);
+    REQUIRE(sAfterFades.tracks[1].clips[2].fadeOutBeats == 2.5);
+    requireUndoRedoRoundTrip(f.bus, sBeforeFades, sAfterFades);
+
+    REQUIRE(f.bus.execute(SetClipFadesCommand{rightId, 2.0, 2.1}).error->code == ErrorCode::OutOfRange);
+    REQUIRE(f.bus.execute(SetClipFadesCommand{rightId, -0.1, 0.0}).error->code == ErrorCode::InvalidValue);
+    REQUIRE(f.bus.execute(SetClipFadesCommand{rightId, kNaN, 0.0}).error->code == ErrorCode::InvalidValue);
+    REQUIRE(f.bus.execute(SetClipFadesCommand{rightId, 0.0, kInf}).error->code == ErrorCode::InvalidValue);
+
+    // Delete clip
+    const auto sBeforeDel = f.bus.snapshot();
+    REQUIRE(f.bus.execute(DeleteClipCommand{dupId1}).ok);
+    const auto sAfterDel = f.bus.snapshot();
+    REQUIRE(sAfterDel.tracks[1].clips.size() == 3);
+    requireUndoRedoRoundTrip(f.bus, sBeforeDel, sAfterDel);
+    REQUIRE(f.bus.execute(DeleteClipCommand{generateId()}).error->code == ErrorCode::NotFound);
+}
+
+TEST_CASE("Mixer, buses, routing and circular route detection", "[command_bus]")
+{
+    Fixture f;
+    const auto bus1 = generateId();
+    const auto bus2 = generateId();
+    const auto bus3 = generateId();
+
+    REQUIRE(f.bus.execute(AddBusCommand{bus1, "Drums Bus"}).ok);
+    REQUIRE(f.bus.execute(AddBusCommand{bus2, "Submix"}).ok);
+    REQUIRE(f.bus.execute(AddBusCommand{bus3, "Reverb Bus"}).ok);
+    REQUIRE(f.bus.execute(AddBusCommand{bus1, "Dup"}).error->code == ErrorCode::DuplicateId);
+    REQUIRE(f.bus.execute(AddBusCommand{generateId(), ""}).error->code == ErrorCode::InvalidValue);
+
+    // Volume on track, bus, master
+    const auto sVol0 = f.bus.snapshot();
+    REQUIRE(f.bus.execute(SetVolumeCommand{f.trackA, -6.5}).ok);
+    REQUIRE(f.bus.execute(SetVolumeCommand{bus1, -3.0}).ok);
+    REQUIRE(f.bus.execute(SetVolumeCommand{std::string(kMasterOutputId), -1.0}).ok);
+    REQUIRE(f.bus.snapshot().tracks[0].mixer.volumeDb == -6.5);
+    REQUIRE(f.bus.snapshot().buses[0].mixer.volumeDb == -3.0);
+    REQUIRE(f.bus.snapshot().master.volumeDb == -1.0);
+    REQUIRE(f.bus.execute(SetVolumeCommand{f.trackA, kMinVolumeDb}).ok);
+    REQUIRE(f.bus.execute(SetVolumeCommand{f.trackA, kMaxVolumeDb}).ok);
+    REQUIRE(f.bus.execute(SetVolumeCommand{f.trackA, -120.1}).error->code == ErrorCode::OutOfRange);
+    REQUIRE(f.bus.execute(SetVolumeCommand{f.trackA, 12.1}).error->code == ErrorCode::OutOfRange);
+    REQUIRE(f.bus.execute(SetVolumeCommand{f.trackA, kNaN}).error->code == ErrorCode::OutOfRange);
+    REQUIRE(f.bus.execute(SetVolumeCommand{f.trackA, kInf}).error->code == ErrorCode::OutOfRange);
+    REQUIRE(f.bus.execute(SetVolumeCommand{f.trackA, -kInf}).error->code == ErrorCode::OutOfRange);
+    REQUIRE(f.bus.execute(SetVolumeCommand{generateId(), 0.0}).error->code == ErrorCode::NotFound);
+    REQUIRE(f.bus.undo().ok);
+    REQUIRE(f.bus.undo().ok);
+    REQUIRE(f.bus.undo().ok);
+    REQUIRE(f.bus.undo().ok);
+    REQUIRE(f.bus.undo().ok);
+    REQUIRE(f.bus.snapshot() == sVol0);
+
+    // Pan, mute, solo
+    const auto sMix0 = f.bus.snapshot();
+    REQUIRE(f.bus.execute(SetPanCommand{f.trackA, -0.75}).ok);
+    REQUIRE(f.bus.execute(SetPanCommand{bus1, 1.0}).ok);
+    REQUIRE(f.bus.execute(SetMuteCommand{f.trackA, true}).ok);
+    REQUIRE(f.bus.execute(SetSoloCommand{bus1, true}).ok);
+    REQUIRE(f.bus.snapshot().tracks[0].mixer.pan == -0.75);
+    REQUIRE(f.bus.snapshot().tracks[0].mixer.mute);
+    REQUIRE(f.bus.snapshot().buses[0].mixer.pan == 1.0);
+    REQUIRE(f.bus.snapshot().buses[0].mixer.solo);
+
+    REQUIRE(f.bus.execute(SetPanCommand{std::string(kMasterOutputId), 0.0}).error->code == ErrorCode::InvalidTarget);
+    REQUIRE(f.bus.execute(SetMuteCommand{std::string(kMasterOutputId), true}).error->code == ErrorCode::InvalidTarget);
+    REQUIRE(f.bus.execute(SetSoloCommand{std::string(kMasterOutputId), true}).error->code == ErrorCode::InvalidTarget);
+    REQUIRE(f.bus.execute(SetPanCommand{f.trackA, 1.01}).error->code == ErrorCode::OutOfRange);
+    REQUIRE(f.bus.execute(SetPanCommand{f.trackA, -1.01}).error->code == ErrorCode::OutOfRange);
+    REQUIRE(f.bus.execute(SetPanCommand{f.trackA, kNaN}).error->code == ErrorCode::OutOfRange);
+    REQUIRE(f.bus.undo().ok);
+    REQUIRE(f.bus.undo().ok);
+    REQUIRE(f.bus.undo().ok);
+    REQUIRE(f.bus.undo().ok);
+    REQUIRE(f.bus.snapshot() == sMix0);
+
+    // Routing chain: trackA -> bus1 -> bus2 -> bus3 -> master
+    REQUIRE(f.bus.execute(RouteTrackCommand{f.trackA, bus1}).ok);
+    REQUIRE(f.bus.execute(RouteBusCommand{bus1, bus2}).ok);
+    REQUIRE(f.bus.execute(RouteBusCommand{bus2, bus3}).ok);
+
+    // Circular routes must be rejected
+    REQUIRE(f.bus.execute(RouteBusCommand{bus1, bus1}).error->code == ErrorCode::CircularRoute);
+    REQUIRE(f.bus.execute(RouteBusCommand{bus2, bus1}).error->code == ErrorCode::CircularRoute);
+    REQUIRE(f.bus.execute(RouteBusCommand{bus3, bus1}).error->code == ErrorCode::CircularRoute);
+    REQUIRE(f.bus.execute(RouteTrackCommand{f.trackA, generateId()}).error->code == ErrorCode::NotFound);
+    REQUIRE(f.bus.execute(RouteBusCommand{bus3, generateId()}).error->code == ErrorCode::NotFound);
+
+    // Remove bus1 re-routes trackA back to master and reports trackA as affected
+    std::vector<Id> lastAffected;
+    const auto token = f.bus.addObserver([&](const ChangeEvent &e) { lastAffected = e.affectedIds; });
+    const auto sBeforeRemoveBus = f.bus.snapshot();
+    REQUIRE(f.bus.execute(RemoveBusCommand{bus1}).ok);
+    const auto sAfterRemoveBus = f.bus.snapshot();
+    REQUIRE(sAfterRemoveBus.buses.size() == 2);
+    REQUIRE(sAfterRemoveBus.tracks[0].mixer.output == kMasterOutputId);
+    REQUIRE(std::find(lastAffected.begin(), lastAffected.end(), bus1) != lastAffected.end());
+    REQUIRE(std::find(lastAffected.begin(), lastAffected.end(), f.trackA) != lastAffected.end());
+    requireUndoRedoRoundTrip(f.bus, sBeforeRemoveBus, sAfterRemoveBus);
+    f.bus.removeObserver(token);
+}
+
+TEST_CASE("Effect commands on track, bus and master", "[command_bus]")
+{
+    Fixture f;
+    const auto busId = generateId();
+    REQUIRE(f.bus.execute(AddBusCommand{busId, "FX Bus"}).ok);
+
+    const auto fx1 = generateId();
+    const auto fx2 = generateId();
+    const auto limId = generateId();
+
+    const auto s0 = f.bus.snapshot();
+    REQUIRE(f.bus.execute(AddEffectCommand{fx1, f.trackA, "eq3", {{"lowGainDb", -6.0}}}).ok);
+    REQUIRE(f.bus.execute(AddEffectCommand{fx2, f.trackA, "compressor", {}}).ok);
+    REQUIRE(f.bus.execute(AddEffectCommand{limId, std::string(kMasterOutputId), "limiter", {{"ceilingDb", -1.5}}}).ok);
+
+    const auto s1 = f.bus.snapshot();
+    REQUIRE(s1.tracks[0].effects.size() == 2);
+    REQUIRE(s1.tracks[0].effects[0].params.at("lowGainDb") == -6.0);
+    REQUIRE(s1.tracks[0].effects[0].params.at("midGainDb") == 0.0);
+    REQUIRE(s1.master.effects.size() == 1);
+    REQUIRE(s1.master.effects[0].params.at("ceilingDb") == -1.5);
+
+    // Invalid add_effect
+    REQUIRE(f.bus.execute(AddEffectCommand{generateId(), f.trackA, "magic_fx", {}}).error->code ==
+            ErrorCode::InvalidValue);
+    REQUIRE(f.bus.execute(AddEffectCommand{generateId(), f.trackA, "eq3", {{"nope", 1.0}}}).error->code ==
+            ErrorCode::InvalidValue);
+    REQUIRE(f.bus.execute(AddEffectCommand{generateId(), f.trackA, "eq3", {{"lowGainDb", 99.0}}}).error->code ==
+            ErrorCode::OutOfRange);
+    REQUIRE(f.bus.execute(AddEffectCommand{generateId(), f.trackA, "eq3", {{"lowGainDb", kNaN}}}).error->code ==
+            ErrorCode::OutOfRange);
+    REQUIRE(f.bus.execute(AddEffectCommand{fx1, f.trackA, "reverb", {}}).error->code == ErrorCode::DuplicateId);
+
+    // Reorder effects
+    const auto sBeforeReorder = f.bus.snapshot();
+    REQUIRE(f.bus.execute(ReorderEffectCommand{f.trackA, fx2, 0}).ok);
+    const auto sAfterReorder = f.bus.snapshot();
+    REQUIRE(sAfterReorder.tracks[0].effects[0].id == fx2);
+    REQUIRE(sAfterReorder.tracks[0].effects[1].id == fx1);
+    requireUndoRedoRoundTrip(f.bus, sBeforeReorder, sAfterReorder);
+    REQUIRE(f.bus.execute(ReorderEffectCommand{f.trackA, fx2, 2}).error->code == ErrorCode::OutOfRange);
+
+    // Set effect params (and partial failure must not mutate anything)
+    const auto sBeforeParams = f.bus.snapshot();
+    REQUIRE(
+        f.bus.execute(SetEffectParamsCommand{f.trackA, fx1, {{"lowGainDb", 3.0}, {"highGainDb", 999.0}}}).error->code ==
+        ErrorCode::OutOfRange);
+    REQUIRE(f.bus.snapshot() == sBeforeParams);
+    REQUIRE(f.bus.execute(SetEffectParamsCommand{f.trackA, fx1, {}}).error->code == ErrorCode::InvalidValue);
+    REQUIRE(f.bus.execute(SetEffectParamsCommand{f.trackA, fx1, {{"lowGainDb", 3.0}, {"highGainDb", -2.5}}}).ok);
+    const auto sAfterParams = f.bus.snapshot();
+    REQUIRE(sAfterParams.tracks[0].effects[1].params.at("lowGainDb") == 3.0);
+    REQUIRE(sAfterParams.tracks[0].effects[1].params.at("highGainDb") == -2.5);
+    requireUndoRedoRoundTrip(f.bus, sBeforeParams, sAfterParams);
+
+    // Remove effect
+    const auto sBeforeRm = f.bus.snapshot();
+    REQUIRE(f.bus.execute(RemoveEffectCommand{f.trackA, fx1}).ok);
+    const auto sAfterRm = f.bus.snapshot();
+    REQUIRE(sAfterRm.tracks[0].effects.size() == 1);
+    requireUndoRedoRoundTrip(f.bus, sBeforeRm, sAfterRm);
+
+    // Undo all three additions back to s0
+    REQUIRE(f.bus.undo().ok); // remove
+    REQUIRE(f.bus.undo().ok); // params
+    REQUIRE(f.bus.undo().ok); // reorder
+    REQUIRE(f.bus.undo().ok); // limiter
+    REQUIRE(f.bus.undo().ok); // fx2
+    REQUIRE(f.bus.undo().ok); // fx1
+    REQUIRE(f.bus.snapshot() == s0);
+}
+
+TEST_CASE("Tempo and BPM change preserve clip startBeat and lengthSamples", "[command_bus]")
+{
+    Fixture f;
+    const auto sBefore = f.bus.snapshot();
+    const auto origStart = sBefore.tracks[0].clips[0].startBeat;
+    const auto origLen = sBefore.tracks[0].clips[0].lengthSamples;
+
+    REQUIRE(f.bus.execute(SetProjectTempoCommand{90.0}).ok);
+    const auto sAfter = f.bus.snapshot();
+    REQUIRE(sAfter.tempo.bpm == 90.0);
+    REQUIRE(sAfter.tracks[0].clips[0].startBeat == origStart);
+    REQUIRE(sAfter.tracks[0].clips[0].lengthSamples == origLen);
+
+    // Duration in beats changes with BPM even though lengthSamples is unchanged.
+    const auto beatsAt120 = samplesToBeats(origLen, 48000, 120.0);
+    const auto beatsAt90 = samplesToBeats(origLen, 48000, 90.0);
+    REQUIRE(beatsAt120.has_value());
+    REQUIRE(beatsAt90.has_value());
+    REQUIRE(*beatsAt120 == Catch::Approx(8.0));
+    REQUIRE(*beatsAt90 == Catch::Approx(6.0));
+    requireUndoRedoRoundTrip(f.bus, sBefore, sAfter);
+
+    REQUIRE(f.bus.execute(SetProjectTempoCommand{19.9}).error->code == ErrorCode::OutOfRange);
+    REQUIRE(f.bus.execute(SetProjectTempoCommand{300.1}).error->code == ErrorCode::OutOfRange);
+    REQUIRE(f.bus.execute(SetProjectTempoCommand{kNaN}).error->code == ErrorCode::OutOfRange);
+    REQUIRE(f.bus.execute(SetProjectTempoCommand{kInf}).error->code == ErrorCode::OutOfRange);
+
+    const auto sSig0 = f.bus.snapshot();
+    REQUIRE(f.bus.execute(SetTimeSignatureCommand{6, 8}).ok);
+    requireUndoRedoRoundTrip(f.bus, sSig0, f.bus.snapshot());
+    REQUIRE(f.bus.execute(SetTimeSignatureCommand{0, 4}).error->code == ErrorCode::OutOfRange);
+    REQUIRE(f.bus.execute(SetTimeSignatureCommand{33, 4}).error->code == ErrorCode::OutOfRange);
+    REQUIRE(f.bus.execute(SetTimeSignatureCommand{4, 3}).error->code == ErrorCode::InvalidValue);
+    REQUIRE(f.bus.execute(SetTimeSignatureCommand{4, 64}).error->code == ErrorCode::InvalidValue);
+}
+
+TEST_CASE("Atomic command groups roll back cleanly and preserve redo stack", "[command_bus]")
+{
+    Fixture f;
+    // Create a redo entry first.
+    REQUIRE(f.bus.execute(SetVolumeCommand{f.trackA, -2.0}).ok);
+    REQUIRE(f.bus.undo().ok);
+    REQUIRE(f.bus.canRedo());
+
+    const auto sBefore = f.bus.snapshot();
+    const auto revBefore = f.bus.revision();
+    int notifications = 0;
+    const auto token = f.bus.addObserver([&](const ChangeEvent &) { ++notifications; });
+
+    // Empty group rejected.
+    REQUIRE(f.bus.executeGroup("Empty", {}).error->code == ErrorCode::EmptyGroup);
+    REQUIRE(f.bus.canRedo());
+    REQUIRE(notifications == 0);
+
+    // Group where the 3rd command fails must touch nothing (including redo stack).
+    const auto newTrack = generateId();
+    const auto badGroup =
+        f.bus.executeGroup("Failing AI batch", {AddTrackCommand{newTrack, "Vocals"}, SetVolumeCommand{newTrack, -4.0},
+                                                SetVolumeCommand{f.trackA, 999.0}});
+    REQUIRE_FALSE(badGroup.ok);
+    REQUIRE(badGroup.error->code == ErrorCode::OutOfRange);
+    REQUIRE(f.bus.snapshot() == sBefore);
+    REQUIRE(f.bus.revision() == revBefore);
+    REQUIRE(f.bus.canRedo());
+    REQUIRE(notifications == 0);
+
+    // Valid group becomes one undo step and emits one notification.
+    const auto fxId = generateId();
+    const auto okGroup =
+        f.bus.executeGroup("Valid AI batch", {AddTrackCommand{newTrack, "Vocals"}, SetVolumeCommand{newTrack, -3.5},
+                                              AddEffectCommand{fxId, newTrack, "reverb", {{"wetMix", 0.3}}}});
+    REQUIRE(okGroup.ok);
+    REQUIRE_FALSE(f.bus.canRedo());
+    REQUIRE(notifications == 1);
+    REQUIRE(f.bus.revision() == revBefore + 1);
+    const auto sAfter = f.bus.snapshot();
+    REQUIRE(sAfter.tracks.size() == 3);
+    REQUIRE(sAfter.tracks[2].mixer.volumeDb == -3.5);
+    REQUIRE(sAfter.tracks[2].effects.size() == 1);
+
+    requireUndoRedoRoundTrip(f.bus, sBefore, sAfter);
+    f.bus.removeObserver(token);
+}
+
+TEST_CASE("Explicit drag transaction coalesces edits without timing dependency", "[command_bus]")
+{
+    Fixture f;
+    const auto sBefore = f.bus.snapshot();
+    int notifications = 0;
+    std::uint64_t lastRev = f.bus.revision();
+    const auto token = f.bus.addObserver([&](const ChangeEvent &e) {
+        REQUIRE(e.revision == lastRev + 1);
+        lastRev = e.revision;
+        ++notifications;
+    });
+
+    REQUIRE(f.bus.commitTransaction().error->code == ErrorCode::NoActiveGroup);
+
+    {
+        ScopedTransaction drag(f.bus, "Drag volume");
+        REQUIRE(drag);
+        REQUIRE(f.bus.hasActiveTransaction());
+        REQUIRE(f.bus.beginTransaction("Nested").error->code == ErrorCode::GroupAlreadyActive);
+        REQUIRE(f.bus.executeGroup("Nested", {SetVolumeCommand{f.trackA, -1.0}}).error->code ==
+                ErrorCode::GroupAlreadyActive);
+
+        for (int i = 1; i <= 10; ++i)
+        {
+            REQUIRE(f.bus.execute(SetVolumeCommand{f.trackA, -static_cast<double>(i)}).ok);
+        }
+        // Invalid command during drag does not abort or corrupt the drag.
+        REQUIRE_FALSE(f.bus.execute(SetVolumeCommand{f.trackA, kNaN}).ok);
+        REQUIRE(f.bus.snapshot().tracks[0].mixer.volumeDb == -10.0);
+    }
+
+    REQUIRE_FALSE(f.bus.hasActiveTransaction());
+    REQUIRE(notifications == 10);
+    const auto sAfterDrag = f.bus.snapshot();
+    REQUIRE(sAfterDrag.tracks[0].mixer.volumeDb == -10.0);
+
+    // One undo reverts all 10 drag updates.
+    requireUndoRedoRoundTrip(f.bus, sBefore, sAfterDrag);
+
+    // Next edit after commit starts a separate undo step immediately.
+    REQUIRE(f.bus.execute(SetVolumeCommand{f.trackA, -11.0}).ok);
+    REQUIRE(f.bus.undo().ok);
+    REQUIRE(f.bus.snapshot() == sAfterDrag);
+    REQUIRE(f.bus.undo().ok);
+    REQUIRE(f.bus.snapshot() == sBefore);
+
+    f.bus.removeObserver(token);
+}
+
+TEST_CASE("Observer re-entrancy is rejected and subscription changes are safe", "[command_bus]")
+{
+    Fixture f;
+    const auto s0 = f.bus.snapshot();
+    CommandResult nestedExec{};
+    CommandResult nestedGroup{};
+    CommandResult nestedUndo{};
+    CommandResult nestedRedo{};
+    CommandResult nestedBegin{};
+    CommandResult nestedCommit{};
+    bool secondaryCalled = false;
+    ObserverToken token1 = 0;
+    ObserverToken token2 = 0;
+
+    token1 = f.bus.addObserver([&](const ChangeEvent &) {
+        nestedExec = f.bus.execute(SetVolumeCommand{f.trackA, -9.0});
+        nestedGroup = f.bus.executeGroup("x", {SetVolumeCommand{f.trackA, -9.0}});
+        nestedUndo = f.bus.undo();
+        nestedRedo = f.bus.redo();
+        nestedBegin = f.bus.beginTransaction("t");
+        nestedCommit = f.bus.commitTransaction();
+        // Safe reads and subscription edits during notification.
+        REQUIRE(f.bus.snapshot().tracks[0].mixer.volumeDb == -3.0);
+        REQUIRE(f.bus.canUndo());
+        f.bus.removeObserver(token1);
+        token2 = f.bus.addObserver([&](const ChangeEvent &) { secondaryCalled = true; });
+    });
+
+    REQUIRE(f.bus.execute(SetVolumeCommand{f.trackA, -3.0}).ok);
+    REQUIRE(nestedExec.error->code == ErrorCode::ReentrancyNotAllowed);
+    REQUIRE(nestedGroup.error->code == ErrorCode::ReentrancyNotAllowed);
+    REQUIRE(nestedUndo.error->code == ErrorCode::ReentrancyNotAllowed);
+    REQUIRE(nestedRedo.error->code == ErrorCode::ReentrancyNotAllowed);
+    REQUIRE(nestedBegin.error->code == ErrorCode::ReentrancyNotAllowed);
+    REQUIRE(nestedCommit.error->code == ErrorCode::ReentrancyNotAllowed);
+    REQUIRE_FALSE(secondaryCalled); // Added during notification; fires on next mutation.
+    REQUIRE(f.bus.snapshot().tracks[0].mixer.volumeDb == -3.0);
+
+    REQUIRE(f.bus.undo().ok);
+    REQUIRE(secondaryCalled);
+    REQUIRE(f.bus.snapshot() == s0);
+    f.bus.removeObserver(token2);
+}
+
+TEST_CASE("Undo history is unlimited past JUCE default transaction and unit limits", "[command_bus]")
+{
+    CommandBus bus;
+    const auto trackId = makeTestUuid(1);
+    REQUIRE(bus.execute(AddTrackCommand{trackId, "Long Undo Track"}).ok);
+    const auto initial = bus.snapshot();
+
+    // JUCE UndoManager defaults to 30000 units and 30 minimum transactions.
+    // Each ValueTree SetPropertyAction reports sizeof(*this) units (dozens of bytes on 64-bit),
+    // so 1200 distinct rename transactions exceed both default limits by a wide margin.
+    constexpr int kSteps = 1200;
+    for (int i = 1; i <= kSteps; ++i)
+    {
+        REQUIRE(bus.execute(RenameTrackCommand{trackId, "Track " + std::to_string(i)}).ok);
+    }
+    const auto finalSnap = bus.snapshot();
+
+    for (int i = kSteps; i >= 1; --i)
+    {
+        REQUIRE(bus.canUndo());
+        REQUIRE(bus.undo().ok);
+    }
+    REQUIRE(bus.snapshot() == initial);
+
+    for (int i = 1; i <= kSteps; ++i)
+    {
+        REQUIRE(bus.canRedo());
+        REQUIRE(bus.redo().ok);
+    }
+    REQUIRE(bus.snapshot() == finalSnap);
+}

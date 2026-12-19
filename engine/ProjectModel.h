@@ -1,0 +1,172 @@
+#pragma once
+
+#include <cstdint>
+#include <map>
+#include <optional>
+#include <string>
+#include <string_view>
+#include <vector>
+
+namespace deejai
+{
+using Id = std::string;
+
+inline constexpr int kFormatVersion = 1;
+inline constexpr std::string_view kMasterOutputId = "master";
+
+inline constexpr int kMinSampleRate = 8000;
+inline constexpr int kMaxSampleRate = 384000;
+inline constexpr double kMinBpm = 20.0;
+inline constexpr double kMaxBpm = 300.0;
+inline constexpr int kMinTimeSignatureNumerator = 1;
+inline constexpr int kMaxTimeSignatureNumerator = 32;
+inline constexpr double kMinVolumeDb = -120.0;
+inline constexpr double kMaxVolumeDb = 12.0;
+inline constexpr double kMinPan = -1.0;
+inline constexpr double kMaxPan = 1.0;
+
+struct TimeSignature
+{
+    int numerator = 4;
+    int denominator = 4;
+
+    bool operator==(const TimeSignature &) const = default;
+};
+
+struct Tempo
+{
+    double bpm = 120.0;
+    TimeSignature timeSignature{};
+
+    bool operator==(const Tempo &) const = default;
+};
+
+struct MediaItem
+{
+    Id id;
+    std::string path;
+    std::string hash;
+    std::int64_t durationSamples = 0;
+
+    bool operator==(const MediaItem &) const = default;
+};
+
+struct Mixer
+{
+    double volumeDb = 0.0;
+    double pan = 0.0;
+    bool mute = false;
+    bool solo = false;
+    Id output = std::string(kMasterOutputId);
+
+    bool operator==(const Mixer &) const = default;
+};
+
+struct Effect
+{
+    Id id;
+    std::string type;
+    std::map<std::string, double> params;
+
+    bool operator==(const Effect &) const = default;
+};
+
+struct Clip
+{
+    Id id;
+    Id mediaId;
+    double startBeat = 0.0;
+    std::int64_t lengthSamples = 0;
+    std::int64_t sourceOffsetSamples = 0;
+    double fadeInBeats = 0.0;
+    double fadeOutBeats = 0.0;
+
+    bool operator==(const Clip &) const = default;
+};
+
+struct Track
+{
+    Id id;
+    std::string name;
+    Mixer mixer{};
+    std::vector<Effect> effects;
+    std::vector<Clip> clips;
+
+    bool operator==(const Track &) const = default;
+};
+
+struct Bus
+{
+    Id id;
+    std::string name;
+    Mixer mixer{};
+    std::vector<Effect> effects;
+
+    bool operator==(const Bus &) const = default;
+};
+
+struct Master
+{
+    double volumeDb = 0.0;
+    std::vector<Effect> effects;
+
+    bool operator==(const Master &) const = default;
+};
+
+struct ProjectSnapshot
+{
+    int formatVersion = kFormatVersion;
+    Id id;
+    std::string name = "Untitled";
+    int sampleRate = 48000;
+    Tempo tempo{};
+    std::vector<MediaItem> media;
+    std::vector<Track> tracks;
+    std::vector<Bus> buses;
+    Master master{};
+
+    bool operator==(const ProjectSnapshot &) const = default;
+};
+
+struct ProjectInit
+{
+    Id id;
+    std::string name = "Untitled";
+    int sampleRate = 48000;
+    double bpm = 120.0;
+    TimeSignature timeSignature{};
+};
+
+struct EffectParamSpec
+{
+    std::string_view name;
+    double minValue = 0.0;
+    double maxValue = 0.0;
+    double defaultValue = 0.0;
+};
+
+struct EffectTypeSpec
+{
+    std::string_view type;
+    std::vector<EffectParamSpec> params;
+};
+
+const std::vector<EffectTypeSpec> &effectTypes();
+const EffectTypeSpec *findEffectType(std::string_view type);
+const EffectParamSpec *findEffectParam(const EffectTypeSpec &spec, std::string_view paramName);
+
+// Returns a canonical lowercase hyphenated UUID (8-4-4-4-12).
+Id generateId();
+
+// Validates canonical lowercase hyphenated UUID format (8-4-4-4-12 hex).
+bool isValidUuid(std::string_view id);
+
+bool isValidTimeSignatureDenominator(int denominator);
+
+// Converts a sample count to beats at the given sample rate and BPM.
+// Returns std::nullopt if inputs are invalid or the result is non-finite.
+std::optional<double> samplesToBeats(std::int64_t samples, int sampleRate, double bpm);
+
+// Normalizes -0.0 to +0.0 without changing other values.
+double normalizeZero(double value);
+} // namespace deejai

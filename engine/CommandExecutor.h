@@ -1,0 +1,53 @@
+#pragma once
+
+#include "Commands.h"
+
+#include <functional>
+#include <juce_data_structures/juce_data_structures.h>
+#include <optional>
+#include <vector>
+
+namespace deejai::internal
+{
+struct ExecutionOutcome
+{
+    bool ok = false;
+    bool changed = false;
+    std::vector<Id> affectedIds;
+    std::optional<CommandError> error;
+
+    static ExecutionOutcome failure(ErrorCode code, std::string message)
+    {
+        ExecutionOutcome out;
+        out.error = CommandError{code, std::move(message)};
+        return out;
+    }
+
+    static ExecutionOutcome noOp()
+    {
+        ExecutionOutcome out;
+        out.ok = true;
+        out.changed = false;
+        return out;
+    }
+
+    static ExecutionOutcome mutated(std::vector<Id> ids)
+    {
+        ExecutionOutcome out;
+        out.ok = true;
+        out.changed = true;
+        out.affectedIds = std::move(ids);
+        return out;
+    }
+};
+
+std::optional<CommandError> validateProjectInit(const ProjectInit &init);
+
+// Validates and applies a command to `root`.
+// If validation fails or the command is a no-op, `root`, `undoManager`, and
+// `beforeMutate` are never touched.
+ExecutionOutcome applyCommand(juce::ValueTree &root, juce::UndoManager *undoManager, const Command &command,
+                              const std::function<void()> &beforeMutate = {});
+
+void appendUniqueId(std::vector<Id> &target, const Id &id);
+} // namespace deejai::internal
