@@ -1,13 +1,13 @@
 # Plano das fases 0 e 1
 
-- Estado: proposta, aguardando aprovação de Ricardo
+- Estado: aprovado por Ricardo em 2026-12-19
 - Data: 2026-12-19
 
-Nenhum código começa antes da aprovação. Depois dela, cada tarefa vira uma issue e as escolhas técnicas viram registros em [adr](adr/README.md).
+Cada tarefa vira uma issue e as escolhas técnicas viram registros em [adr](adr/README.md).
 
-## Escolhas técnicas propostas
+## Escolhas técnicas
 
-| Tema | Proposta | Por quê |
+| Tema | Escolha | Por quê |
 | --- | --- | --- |
 | Framework | JUCE 9.0.7, sob AGPLv3, no lugar do JUCE 8 | A linha 8 só recebe correções de segurança. A 9 tem pacote TypeScript oficial para o WebView e mais proteção contra arquivos de áudio malformados |
 | Linguagem e compilador | C++20, MSVC 2022 no Windows, Clang no Linux | Suportados pelo JUCE 9. O Clang no Linux permite usar o RealtimeSanitizer |
@@ -28,7 +28,7 @@ Nenhum código começa antes da aprovação. Depois dela, cada tarefa vira uma i
 | F0-2 | CI no Windows e no Linux | Build, testes e formatação rodam em todo pull request; falha bloqueia a entrada na `main` | Codex | F0-1 |
 | F0-3 | Teste de risco da linha do tempo | 32 faixas e 500 clipes com forma de onda, dentro do WebView, com zoom e rolagem: 95% dos quadros abaixo de 16,7 ms neste PC | Antigravity | F0-1 |
 | F0-4 | Teste de risco do áudio | Toca um WAV; mede latência e falhas com WASAPI compartilhado e exclusivo; a renderização offline do mesmo WAV bate com o original dentro da tolerância | Codex | F0-1 |
-| F0-5 | Tokens e componentes da proposta visual escolhida | Cores, tipografia, espaçamento e estados documentados, com contraste AA | Codex 6.3 | Escolha de Ricardo |
+| F0-5 | Tokens e componentes da [proposta C](design/README.md), escolhida por Ricardo | Cores, tipografia, espaçamento e estados documentados, com contraste AA | Codex 6.3 | – |
 
 Se F0-3 falhar, o trabalho para e a decisão de usar React volta para Ricardo.
 

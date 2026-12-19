@@ -31,7 +31,7 @@ Este arquivo, no repositório, é a versão oficial do documento; toda mudança 
 
 | Área | Decisão |
 | --- | --- |
-| Plataforma | App desktop. Motor de áudio em C++ com JUCE. Windows primeiro; Linux e macOS depois. |
+| Plataforma | App desktop. Motor de áudio em C++ com JUCE 9. Windows primeiro; Linux e macOS depois. |
 | Experiência | Simples, para iniciantes. Tema escuro com o clima do Steam (azul-marinho e cinza-azulado), com identidade própria. Controles avançados ficam escondidos até serem pedidos. |
 | Repositório | Público, com licença AGPLv3. |
 | Processo | Claude planeja, orquestra, revisa e integra com testes e revisão aprovados. Codex escreve o C++, Antigravity escreve React e TypeScript, Codex 6.3 cuida do design. Ricardo decide produto, visual, arquitetura, dependências e fim de fase. |
@@ -115,10 +115,10 @@ O app tem um dono único do estado: o Modelo do projeto. Interface, IA e modo sa
 
 | Componente | Linguagem | Responsabilidade | Bibliotecas |
 | --- | --- | --- | --- |
-| Motor de áudio | C++ | Grafo de áudio, mixagem, efeitos, transporte, thread em tempo real | JUCE (AudioProcessorGraph, AudioDeviceManager) |
+| Motor de áudio | C++ | Grafo de áudio, mixagem, efeitos, transporte, thread em tempo real | JUCE 9 (AudioProcessorGraph, AudioDeviceManager) |
 | Modelo do projeto | C++ | Estado do projeto (faixas, clipes, mixer, automação), salvar e carregar | JUCE ValueTree (sugestão) |
 | Barramento de comandos | C++ | Recebe comandos tipados, valida, aplica no modelo, registra no desfazer | JUCE UndoManager (sugestão), configurado para não descartar passos: por padrão ele apaga os mais antigos, o que violaria o RF-07 |
-| Interface | C++ ou React | Linha do tempo, mixer, navegador de arquivos, painel de chat | React dentro do WebView do JUCE 8 (decidido em 19/12/2026) |
+| Interface | C++ ou React | Linha do tempo, mixer, navegador de arquivos, painel de chat | React dentro do WebView do JUCE (decidido em 19/12/2026) |
 | Servidor MCP | C++ | Expõe o barramento de comandos como ferramentas MCP para o agente | Servidor HTTP local em 127.0.0.1 com token (sugestão) |
 | Ponte de agentes | TypeScript (Node) | Inicia e conversa com Claude Code ou Codex, repassa eventos ao chat | Binário oficial `claude` em stream-json para o Claude Code (sugestão; ver decisão 6); codex app-server (JSON-RPC por stdio) para o Codex. Mesmo modelo do T3 Code |
 | Importador de mídia | C++ | Abre qualquer áudio ou vídeo e converte para PCM interno | FFmpeg (libavformat, libavcodec, libswresample) |
