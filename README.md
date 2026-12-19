@@ -35,6 +35,24 @@ cmake --build --preset linux-debug
 ctest --preset linux-debug
 ```
 
+## Integração contínua e formatação
+
+A CI do GitHub Actions roda em todo pull request e em push na `main`. Ela verifica a formatação C++ (`clang-format-18` com [.clang-format](.clang-format)), os tipos TypeScript (`tsc --noEmit`), a compilação e os testes no Windows (`debug` e `release`, com `build.cmd`) e no Linux (`debug`, com Clang e `xvfb-run`). O job final `ci` só passa quando todos os outros passam.
+
+Para conferir e formatar o código C++ localmente:
+
+```powershell
+git ls-files '*.h' '*.cpp' | ForEach-Object { clang-format --dry-run --Werror --style=file $_ }
+git ls-files '*.h' '*.cpp' | ForEach-Object { clang-format -i --style=file $_ }
+```
+
+Para conferir os tipos TypeScript:
+
+```powershell
+npm --prefix ui ci --no-audit --no-fund
+npm --prefix ui exec tsc -- --noEmit
+```
+
 ## Documentação
 
 - [Documento de engenharia](docs/engenharia.md): requisitos, arquitetura, fases e decisões em aberto. É a versão oficial.
