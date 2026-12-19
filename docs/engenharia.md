@@ -81,6 +81,7 @@ Cada requisito tem um código (RF-xx) para que agentes de código e tarefas poss
 | RF-26 | Modo sala: votar em temas; mais votos vence; empate segue a ordem de chegada (FIFO). | 5 |
 | RF-27 | Modo sala: escolher a próxima música do tema vencedor na biblioteca de quem hospeda e fazer a transição no ponto certo. | 5 |
 | RF-28 | Modo sala: DJ de IA por padrão; qualquer pessoa pode assumir como DJ humano e devolver. | 5 |
+| RF-29 | Referências no chat: a pessoa seleciona um ou mais trechos da música e eles aparecem no chat, onde podem ser ouvidos com um clique e citados no pedido. Com `@`, ela cita outros objetos do projeto (faixa, clipe, efeito, marcador, mídia). | 2 |
 
 ## Requisitos não funcionais
 
@@ -223,6 +224,15 @@ As ferramentas se dividem em três tipos. As de **edição** são comandos do ba
 
 A IA não ouve o áudio. Para ela mixar, `get_mix_report` devolve números: loudness (LUFS) por faixa e no master, picos, energia por banda de frequência e conflitos de grave entre faixas (sugestão).
 
+**Referências no chat (RF-29)**
+
+- Um **trecho** é um intervalo em batidas em uma ou mais faixas. Selecionar na linha do tempo cria a referência no chat; um pedido pode ter várias.
+- Cada referência mostra nome, faixa e compassos, e pode ser removida. Clicar em um trecho toca só aquele intervalo, com as faixas selecionadas, sem mudar mudo, solo ou qualquer coisa do projeto.
+- `@` abre uma lista com busca dos objetos do projeto: faixas, clipes, efeitos, marcadores e mídias.
+- O agente recebe o tipo, o `id` e, nos trechos, o início e o fim em batidas. Nunca recebe só o nome, que pode se repetir.
+- A referência aponta para o projeto, não guarda uma cópia do áudio. Se o objeto mudar, ela acompanha; se for apagado, aparece como indisponível, e o app avisa antes de enviar o pedido.
+- As referências limitam o pedido: se a IA precisar mexer fora delas, isso aparece destacado na proposta (sugestão).
+
 **Segurança do agente**
 
 - O agente roda com as ferramentas nativas de arquivo e terminal desligadas, só com as do estúdio (sugestão).
@@ -362,7 +372,7 @@ O MVP são as fases 0 a 2: um estúdio de áudio simples que funciona sozinho e 
 
 1. **Fase 0, fundação:** projeto compilando, CI e dois testes de risco. Saída: build e testes passando no Windows e no Linux; uma linha do tempo de 32 faixas fluida no WebView; um WAV tocando com a latência medida. Se a linha do tempo não ficar fluida, a decisão 5 volta para Ricardo.
 2. **Fase 1, estúdio base:** RF-01 a RF-08. Saída: importar 3 arquivos (MP3, FLAC e um vídeo MP4), arranjar, mixar com EQ e compressor, desfazer tudo, salvar, reabrir e exportar um WAV igual ao que tocou.
-3. **Fase 2, IA editando:** RF-09 a RF-12. Saída: pedir em texto “abaixa a faixa 2 em 3 dB, corta os 8 primeiros compassos e põe um reverb leve na voz” no Claude Code e no Codex, ver as mudanças no projeto e desfazer tudo com um passo.
+3. **Fase 2, IA editando:** RF-09 a RF-12 e RF-29. Saída: selecionar dois trechos, ouvi-los pelo chat, citar uma faixa com `@` e pedir uma mudança que só afete o que foi citado; e pedir em texto “abaixa a faixa 2 em 3 dB, corta os 8 primeiros compassos e põe um reverb leve na voz” no Claude Code e no Codex, ver as mudanças no projeto e desfazer tudo com um passo.
 4. **Fase 3A, análise e tempo:** RF-13, RF-16 a RF-18. Saída: duas músicas com BPMs diferentes tocando no mesmo tempo, sem mudar o tom, com aviso de compatibilidade.
 5. **Fase 3B, emendas, stems e biblioteca:** RF-19 a RF-21, RF-23. Saída: emendar o refrão de uma música no verso de outra com BPMs diferentes, no bloco certo, sem mudar o tom, por arrastar e por texto.
 6. **Fase 3C, MIDI:** RF-14. Saída: escrever uma melodia no piano roll, tocá-la com o sampler e com o sintetizador, e exportar.
