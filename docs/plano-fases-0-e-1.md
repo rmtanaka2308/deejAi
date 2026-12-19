@@ -27,7 +27,7 @@ Cada tarefa vira uma issue e as escolhas técnicas viram registros em [adr](adr/
 | F0-1 | Projeto CMake com JUCE, janela e página React no WebView | Um comando compila e abre o app no Windows; React e C++ trocam uma mensagem nos dois sentidos | Codex | – |
 | F0-2 | CI no Windows e no Linux | Build, testes e formatação rodam em todo pull request; falha bloqueia a entrada na `main` | Codex | F0-1 |
 | F0-3 | Teste de risco da linha do tempo | 32 faixas e 500 clipes com forma de onda, dentro do WebView, com zoom e rolagem: 95% dos quadros abaixo de 16,7 ms neste PC | Antigravity | F0-1 |
-| F0-4 | Teste de risco do áudio | Toca um WAV; mede latência e falhas com WASAPI compartilhado e exclusivo; a renderização offline do mesmo WAV bate com o original dentro da tolerância | Codex | F0-1 |
+| F0-4 | Teste de risco do áudio | Toca um WAV; mede latência e falhas com WASAPI compartilhado e exclusivo; a renderização offline do mesmo WAV bate com o original dentro da tolerância; as mesmas medidas, mais as alocações na thread de áudio, feitas com o [Tracktion Engine](comparativo.md) | Codex | F0-1 |
 | F0-5 | Tokens e componentes da [proposta C](design/README.md), escolhida por Ricardo | Cores, tipografia, espaçamento e estados documentados, com contraste AA | Codex 6.3 | – |
 
 Se F0-3 falhar, o trabalho para e a decisão de usar React volta para Ricardo.
@@ -53,7 +53,7 @@ Se F0-3 falhar, o trabalho para e a decisão de usar React volta para Ricardo.
 ## Ordem
 
 1. F0-1, sozinha.
-2. F0-2 e F0-3, depois F0-4 e F0-5. **Ponto de decisão:** Ricardo vê os resultados e libera a fase 1.
+2. F0-2 e F0-3, depois F0-4 e F0-5. **Ponto de decisão:** Ricardo vê os resultados, escolhe entre motor próprio e Tracktion Engine, e libera a fase 1. As tarefas da fase 1 são revistas se a escolha for o Tracktion.
 3. F1-1, depois F1-2, F1-3 e F1-4.
 4. F1-5 a F1-9 no motor, com F1-10 a F1-12 na interface conforme as dependências liberarem.
 5. F1-13. **Ponto de decisão:** Ricardo usa o app e encerra a fase 1.
