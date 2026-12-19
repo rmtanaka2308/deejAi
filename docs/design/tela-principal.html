@@ -153,6 +153,11 @@ dialog p,dialog label {display:block;margin:16px 0}
 .chat {grid-template-rows:minmax(0,1fr)}
 .chat section:focus-visible {outline-offset:-3px}
 .chat section button {font-size:13px;padding:0 8px}
+.chat .chip {width:fit-content;max-width:100%;gap:0;background:var(--surface-raised);border-radius:var(--radius-small)}
+.chat .chip button {background:transparent}
+.chat .chip .remove {flex:none;width:32px;height:34px;padding:0;justify-content:center;color:var(--text-secondary)}
+.chat .chip .remove svg {width:11px;height:11px;stroke-width:1.5}
+.chat .chip .remove:hover {color:var(--text-primary)}
 .chat section .row button:first-child {white-space:normal;min-height:34px;height:auto;padding:5px 8px}
 .chat section .row+.row {margin-top:6px}
 .chat textarea {
@@ -557,7 +562,7 @@ function chat(row){
   if(!refs.length)box.innerHTML='<strong>Inclua um trecho da música</strong><p class="soft">Clique em um clipe para citar. Para várias faixas, use “Citar trecho…”.</p>'
   refs.forEach((ref,i)=>{
     const line=document.createElement('div')
-    line.className='row'
+    line.className='row chip'
     const preview=document.createElement('button')
     const remove=document.createElement('button')
     preview.textContent=describe(ref)
@@ -579,7 +584,9 @@ function chat(row){
         $('#references').children[i].firstChild.focus()
       }
     }
-    remove.textContent='Remover'
+    remove.className='remove'
+    remove.innerHTML='<svg viewBox="0 0 12 12" width="12" height="12" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><path d="M2 2l8 8M10 2l-8 8"/></svg>'
+    remove.title='Remover do pedido'
     remove.ariaLabel='Remover trecho '+ref.id
     remove.onclick=()=>{
       $('#hint').textContent='Trecho #'+ref.id+' removido do pedido.'
