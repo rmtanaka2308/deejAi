@@ -1,0 +1,47 @@
+:root {
+  color-scheme: dark;
+  --surface-base: #0c1522;
+  --surface-panel: #142336;
+  --surface-raised: #213650;
+  --text-primary: #f3f7ff;
+  --text-secondary: #b6c9df;
+  --border-control: #8aa5c0;
+  --border-divider: #324860;
+  --action: #87d6ff;
+  --text-on-action: #081a2a;
+  --danger: #ff9caa;
+  --warning: #ffd28b;
+  --success: #65e5be;
+  --focus: #fff09b;
+  --track-sky: #81cfff;
+  --track-mint: #64dfbe;
+  --track-lilac: #c5aaff;
+  --track-peach: #ffb77f;
+  --font-body: "Segoe UI", system-ui, sans-serif;
+  --font-number: Consolas, monospace;
+  --size-small: 13px;
+  --size-body: 14px;
+  --size-title: 18px;
+  --size-display: 24px;
+  --weight-strong: 600;
+  --space-xs: 4px;
+  --space-sm: 8px;
+  --space-md: 12px;
+  --space-lg: 16px;
+  --space-xl: 24px;
+  --radius-small: 5px;
+  --radius-medium: 9px;
+  --height-control: 34px;
+  --height-track: 84px;
+  --height-compact: 52px;
+  --height-timeline-min: 300px;
+  --height-dock-bar: 44px;
+  --height-dock-content: clamp(136px, 18vh, 196px);
+  --motion-fast: 140ms ease-out;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  :root {
+    --motion-fast: 0s;
+  }
+}

@@ -1,0 +1,56 @@
+# Tela principal · proposta C
+
+Referência para RF-01 a RF-08 (fase 1) e RF-09 a RF-12 (fase 2). Abra [o protótipo](tela-principal.html) localmente. O seletor de cenários pertence à demonstração. Trocar de cenário reinicia os exemplos. As ondas são desenhos. Arquivos, áudio, edição por arraste, medição e conversa real ficam para a implementação.
+
+## Espaço para a música
+
+- Projeto vazio abre em **Importar** com “Comece com um arquivo” e “Importar arquivo…”. Aceitar também arquivos soltos sobre a área central. Ao concluir, selecionar o primeiro clipe e ir para Arranjar. No exemplo, o botão carrega quatro faixas.
+- De 1280 × 720 em diante, reservar no mínimo **300 px** para régua e faixas. Cabeçalhos de 300 px fazem parte da linha do tempo. Nenhum painel lateral. A largura restante pertence à música. Janelas maiores ampliam as ondas. Até 800 px de altura, reduzir primeiro os espaços das barras e a altura mínima de faixa de 84 para 78 px.
+- Com 32 faixas, usar 52 px por linha. Retirar primeiro o volume do cabeçalho, disponível no mixer. Manter nome, Mudo, Solo e onda. Rolar as linhas na vertical com roda ou foco, com régua parada. Na implementação, deslocar régua e clipes juntos na horizontal, mantendo cabeçalhos visíveis. O mixer rola na horizontal independentemente. A página permanece parada.
+- Sem faixas, ocultar o rodapé. Na fase 1, com faixas, mostrar apenas Mixer e Efeitos na barra de 44 px. Remover a IA também da ordem de foco. Na fase 2, acrescentar Assistente IA. Um único painel ocupa de 136 a 196 px adicionais (18% da altura, dentro desses limites). Trocar de painel preserva ajustes, rascunho e proposta. Repetir a escolha, usar “Recolher” ou Esc devolve a altura e o foco ao botão. Conteúdo longo rola dentro do painel.
+- Usar [tokens.css](tokens.css). Segoe UI ou fonte do sistema em 14 px, apoio em 13, títulos em 18 e destaque em 24. Peso 600 para ações. Números da régua e relógio em Consolas ou monoespaçada. Espaços de 4, 8, 12, 16 e 24 px. Raios de 5 px nos controles e 9 nos painéis. Transição de borda em 140 ms, instantânea com redução de movimento.
+
+## Contrato dos componentes
+
+Tab e Shift+Tab percorrem controles na ordem visual. Nos botões, **ativar** significa clicar ou usar Enter ou Espaço. Foco visível, nome acessível e estado anunciado em toda entrada. Na versão em canvas, oferecer os mesmos alvos de teclado e nomes dos clipes. Edições passam pelo barramento de comandos e podem ser desfeitas.
+
+| Componente | Função e estados | Mouse, teclado e texto |
+| --- | --- | --- |
+| Barra do projeto | Identifica “Projeto novo”, salvo, alterado ou com falha. Histórico disponível ou vazio. | Ativar “Projeto” para criar, abrir, salvar ou salvar como. Ativar “Desfazer” ou “Refazer”, também Ctrl+Z e Ctrl+Y. Sinalizar “Alterações sem salvar”. |
+| Etapas | Atual sublinhada e anunciada como passo atual. Todas disponíveis em qualquer ordem. | Ativar “Importar” oferece arquivos. “Arranjar” recolhe o painel e oferece “Ver clipe”. “Mixar” abre o mixer. “Exportar” mostra a saída geral e oferece projeto ou trecho em WAV, FLAC ou MP3. Nunca iniciar exportação ao navegar. |
+| Transporte | Parado, tocando, pausado. Repetição e metrônomo independentes com marca de seleção. | Ativar “Tocar”, “Pausar”, “Parar”, “Repetir trecho” ou “Metrônomo”. Espaço fora dos controles alterna reprodução. “Mais controles…” explica e reúne batidas por minuto (BPM), compasso e encaixe na grade. |
+| Régua | Mostra compassos e região selecionada. | Clicar ou ativar “Ir ao compasso 7”. Arrastar para definir trecho ou usar Shift+setas na régua. |
+| Cabeçalho de faixa | Nome selecionado sublinhado. Alto-falante riscado e “Mudo” silenciam a faixa. Fones e “Solo” deixam tocar só as marcadas. Mudo prevalece. | Ativar nome para direcionar efeitos. Ativar cada botão alterna ✓ e estado pressionado. Manter a explicação na barra inferior. Volume segue a regra do controle deslizante. |
+| Clipe | Normal com onda e borda simples. Selecionado com borda dupla e ✓. Mudo com tracejado e “Sem som”. Arrastando mostra contorno de destino e compasso. Processando mostra “Preparando áudio…” e bloqueia edição até terminar. | Clicar ou ativar para selecionar. Arrastar corpo ou usar setas para mover. Arrastar borda para aparar. Menu de contexto ou Shift+F10 oferece “Aparar”, “Cortar”, “Dividir”, “Duplicar”, “Apagar” e “Entrada e saída suaves”. Esc cancela o arraste. |
+| Cursor | Linha e triângulo indicam posição parada ou em reprodução. Relógio mostra tempo e compasso. | Clicar na régua ou ativar um compasso reposiciona. “Parar” retorna ao início. Cursor decorativo fora da ordem de foco. |
+| Mixer | Recolhido ou aberto. Canais por faixa, grupos de canais e “Saída geral”. | Ativar “Mixer”. Roda com Shift ou setas no painel para rolar. Tab alcança cada volume e posição entre esquerda e direita (−1 a 1). Mudo e Solo usam as mesmas ações do cabeçalho. “Mais controles…” no canal revela grupos e destino do som. |
+| Medidor | Pico, média de energia (RMS), silêncio e excesso. Manter valores em decibéis (dB) e “Som alto demais” junto ao alerta. | Leitura sem ação nem parada de Tab. Passar o mouse ou focar o volume associado explica “Pico é o nível mais alto”. Exemplo estático identificado. |
+| Efeitos | Recolhidos ou abertos para a faixa escolhida. Cada efeito ligado ou desligado. | Ativar “Efeitos”. “Equalizador (EQ)” ajusta o brilho em “Agudos”. “Reverb” simula espaço em “Ambiente”. Arrastar ou usar setas. “Mais controles…” no painel revela ordem e demais efeitos de RF-06. |
+| Assistente IA | Fase 2. Recolhido, conversa aberta, aguardando resposta, proposta ou resultado. “1 proposta” persiste na barra. | Ativar “Assistente IA”. Digitar e pressionar Enter ou clicar em “Enviar”. Apresentar faixa, antes e depois. Ativar “Aceitar” ou “Rejeitar”. Relatar o resultado e agrupar a edição em um desfazer. Em “Mais controles…”, escolher Claude Code ou Codex, orientar instalação e acesso, escolher aprovação ou aplicação direta. O exemplo usa pedido fixo com aprovação. |
+| Botão | Repouso, ponteiro, foco, pressionado, indisponível. Alternância com ✓ e estado acessível. | Ativar “Aceitar”. Explicar indisponibilidade ao lado. Ícones acompanham rótulos. |
+| Controle deslizante | Valor atual, foco, ajuste e limites. Exibir unidade e faixa associada. | Clicar no trilho, arrastar ou usar setas. Home e End vão aos extremos. Anunciar “Volume da voz, menos seis decibéis”. Agrupar o arraste em uma edição. |
+| Aviso | Informação, sucesso, atenção ou erro com texto e símbolo. Anunciar sem roubar foco. | “Não foi possível abrir o arquivo.” Ativar “Tentar de novo” ou “Dispensar”. Manter erros até a pessoa agir. |
+| Diálogo | Fechado ou modal, com título e foco interno. | Ativar “Mais controles…”. Tab circula dentro dele. “Fechar” ou Esc retorna ao acionador. |
+| Dica | Oculta ou visível. Complementa o nome sem esconder instruções essenciais. | Mostrar ao apontar ou focar, por exemplo “Silenciar esta faixa”. Remover ao sair ou com Esc. Não recebe foco. |
+
+## Contraste WCAG AA
+
+Razões para 1, calculadas por script a partir dos valores hexadecimais dos tokens. Para cada canal sRGB dividido por 255, usar `c / 12,92` até 0,04045 e `((c + 0,055) / 1,055) ^ 2,4` acima. Luminância = 0,2126 R + 0,7152 G + 0,0722 B. Dividir a luminância maior acrescida de 0,05 pela menor acrescida de 0,05. Comparar antes de arredondar.
+
+Exigir **4,5** para texto nas três superfícies e em ação, **3** para borda funcional, foco e gráficos. A coluna divisória verifica apenas elementos gráficos que cruzam a grade. Linhas decorativas não delimitam controles. Traço indica combinação sem uso. O foco de 2 px fica separado de fundos claros por uma faixa escura. A alça do deslizante e o cursor também têm contorno escuro para atravessar trilho e ondas.
+
+| Frente / fundo | surface-base | surface-panel | surface-raised | border-divider | action |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| `--text-primary` | 14,90 | 12,10 | 8,91 | 6,72 | — |
+| `--text-secondary` | 10,18 | 8,27 | 6,09 | 4,59 | — |
+| `--border-control` | 7,18 | 5,83 | 4,30 | 3,24 | — |
+| `--action` | 10,56 | 8,58 | 6,32 | 4,76 | — |
+| `--text-on-action` | — | — | — | — | 10,09 |
+| `--danger` | 8,76 | 7,12 | 5,24 | 3,95 | — |
+| `--warning` | 11,77 | 9,56 | 7,04 | 5,31 | — |
+| `--success` | 10,75 | 8,73 | 6,43 | 4,85 | — |
+| `--focus` | 13,98 | 11,36 | 8,36 | 6,31 | — |
+| `--track-sky` | 10,01 | 8,13 | 5,99 | 4,52 | — |
+| `--track-mint` | 10,31 | 8,38 | 6,17 | 4,65 | — |
+| `--track-lilac` | 8,85 | 7,19 | 5,29 | 3,99 | — |
+| `--track-peach` | 10,03 | 8,15 | 6,00 | 4,52 | — |

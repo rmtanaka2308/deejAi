@@ -1,33 +1,211 @@
-<!doctype html><html lang="pt-BR"><meta charset="utf-8"><title>deejAi · Mashup de sábado</title>
-<style>
-:root{--bg:#0c1420;--panel:#162334;--raised:#203249;--edge:#34485f;--ink:#f3f7ff;--soft:#b3c5da;--blue:#71caff;--gap:12px;--head:224px}
-*{box-sizing:border-box}body{margin:0;height:100vh;display:flex;flex-direction:column;background:var(--bg);color:var(--ink);font:14px "Segoe UI",sans-serif}button,input{font:inherit;color:inherit}button,.row,header,nav,.bar,.brand,.line{display:flex;align-items:center;gap:9px}button{justify-content:center;cursor:pointer;background:var(--raised);border:1px solid transparent;border-radius:6px;padding:0 12px;height:35px;font-weight:600;white-space:nowrap}button:hover{border-color:var(--blue);filter:brightness(1.13)}:focus-visible{outline:3px solid #ffdf80;outline-offset:2px;z-index:5}svg{width:18px;height:18px;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round;flex:none}.primary,button[aria-pressed=true]{background:var(--blue);color:#081b2d}.plain{background:transparent;padding:0 7px}.push{margin-left:auto}header{padding:0 21px;height:62px;background:#121e2e;border-bottom:1px solid var(--edge)}.brand{font-size:22px;letter-spacing:-1px;font-weight:700;margin-right:12px}.brand svg{width:33px;height:33px;color:var(--blue);stroke-width:2.6}.brand span{color:var(--blue)}.sep{height:24px;width:1px;background:var(--edge);margin:0 9px}h1,h2,h3,p{margin:0}h1,h2{font-size:17px;font-weight:600}h3{font-size:15px}small,.soft{color:var(--soft);font-size:13px}nav{height:66px;padding:0 22px;background:var(--panel)}.time{font:600 20px Consolas,monospace;letter-spacing:1px;background:var(--bg);padding:8px 14px;border-radius:5px;color:var(--blue)}.play{width:42px;height:39px}.play svg{fill:currentColor}
-main{flex:1;min-height:0;display:grid;gap:var(--gap);padding:var(--gap);grid-template-columns:1fr clamp(324px,25vw,380px);grid-template-rows:1fr clamp(152px,22vh,212px);grid-template-areas:"tracks chat" "fx chat"}section,aside,article,dialog{background:var(--panel);border:1px solid var(--edge);border-radius:10px;min-width:0}.bar{height:50px;padding:0 16px;border-bottom:1px solid var(--edge)}.bar button{height:30px;font-size:13px}.bar svg,.accent{color:var(--blue)}section{grid-area:tracks;display:grid;grid-template-rows:50px 30px repeat(4,1fr);position:relative}.line{display:grid;grid-template-columns:var(--head) 1fr;gap:0;border-bottom:1px solid #304056;background:#101b2a}.line:last-of-type{border-radius:0 0 10px 10px}.ruler{height:100%;display:grid;grid-template-columns:repeat(16,1fr);font:13px Consolas;color:var(--soft);align-items:center}.ruler span{border-left:1px solid #70869e;padding-left:5px}.lane,.ruler{background-image:linear-gradient(to right,#34485f88 1px,transparent 1px);background-size:6.25% 100%}.lane{position:relative;height:100%}.clip{position:absolute;top:9%;height:82%;border-radius:5px;background:color-mix(in srgb,var(--tone) 22%,#0a1727);border:1px solid color-mix(in srgb,var(--tone) 65%,#142139);color:var(--tone);padding:0;overflow:hidden}.clip svg{width:100%;height:100%;stroke:none;fill:currentColor}.selected .clip{border:2px solid var(--tone)}.cursor{position:absolute;top:50px;bottom:0;left:calc(var(--head) + (100% - var(--head))*0.375);width:2px;background:#fff2cd;pointer-events:none;z-index:2}.cursor:before{content:"";position:absolute;left:-6px;border:7px solid transparent;border-top:11px solid #fff2cd}.channel{background:var(--panel);height:100%;padding:0 10px;display:flex;flex-direction:column;justify-content:center;gap:8px;border-left:4px solid var(--tone)}.selected .channel{background:#233b55}.channel button{height:26px;padding:0 6px;font-size:12px;background-color:#31455d}.channel .name{font-size:14px;padding:0;background:transparent;gap:6px}.name svg{color:var(--tone)}.channel button[aria-pressed=true]{background:var(--tone);text-decoration:underline}.channel .row{gap:5px}.channel small{font-size:12px}input[type=range]{width:100%;accent-color:var(--tone,var(--blue));min-width:0;cursor:pointer;height:16px;margin:0}.channel input:last-child{width:49px;flex:none}.muted .lane{opacity:.5}
-aside{grid-area:chat;display:flex;flex-direction:column}.conversation{padding:18px;display:flex;flex-direction:column;gap:18px;flex:1}.ask{align-self:end;width:91%;background:#264461;padding:13px 16px;border-radius:13px 13px 3px 13px;line-height:1.5}.reply{line-height:1.55}.proposal{border:1px solid #405874;background:#101d2c;border-radius:9px;padding:16px}.change{display:flex;justify-content:space-between;gap:8px;padding:13px 0;border-bottom:1px solid var(--edge);font-size:13px}.change b{color:var(--blue)}.actions{margin-top:15px}.actions button{flex:1}.compose{border:1px solid #526984;border-radius:8px;padding:9px;margin:0 16px 16px;background:var(--bg)}.compose input{background:transparent;border:0;flex:1;min-width:0;padding:5px}.compose input::placeholder{color:var(--soft)}
-article{grid-area:fx;display:flex;flex-direction:column}.effects{display:grid;grid-template-columns:1.3fr 1fr .72fr;flex:1;padding:13px 18px;gap:20px}.effects>div+div{border-left:1px solid var(--edge);padding-left:20px}.effects>div{display:flex;flex-direction:column;justify-content:space-evenly;gap:6px}.graph{width:100%;height:clamp(42px,7.5vh,88px);background:repeating-linear-gradient(90deg,#26384d 0 1px,transparent 1px 12.5%),repeating-linear-gradient(#26384d 0 1px,transparent 1px 33.33%),#0e1a29;border-radius:5px}.meter{height:10px;background:repeating-linear-gradient(90deg,transparent 0 5px,#142034 5px 7px),linear-gradient(to right,#58e3ca,var(--blue) var(--level),#304258 var(--level))}.stages,.intro{display:none}
-.b{--blue:#82d5ff;--head:224px}.b main{grid-template-columns:32% 1fr;grid-template-areas:"chat tracks" "chat fx"}.b .intro{display:block;font-size:clamp(21px,2vw,30px);letter-spacing:-.7px}.b .conversation{padding:24px;gap:22px;font-size:16px}.b .change{font-size:15px}.b aside{background:linear-gradient(150deg,#203c57,#142234 50%)}.b .compose{padding:16px}.b .ask{background:#315575}
-.c{--blue:#88d5ff;--head:245px}.c .stages{display:flex;justify-content:center;gap:10px;padding:12px;background:#101d2d}.stages button{background:transparent;color:var(--soft);min-width:165px}.stages button[aria-current]{background:#254562;color:white;box-shadow:inset 0 -3px var(--blue)}.c main{grid-template-columns:1fr;grid-template-rows:1fr clamp(146px,20vh,198px);grid-template-areas:"tracks" "chat"}.c article,.c .reply,.c .hint,.c .compose{display:none}.c aside{display:grid;grid-template-columns:29% 1fr;grid-template-rows:46px 1fr}.c aside .bar{border:0}.c .conversation{display:contents}.c .ask{grid-column:1;align-self:start;margin-left:14px}.c .proposal{grid-column:2;grid-row:1/3;display:grid;grid-template-columns:1fr 1fr auto;align-content:center;gap:10px 20px;margin:12px}.c .proposal h3{grid-column:1/3}.c .actions{grid-column:3;grid-row:1/3;margin:0}.c .change{border:0;flex-direction:column;padding:0}.c .proposal small{display:none}
-dialog{width:650px;color:var(--ink);padding:20px;box-shadow:0 18px 90px #0008}dialog::backdrop{background:#020914ac}dialog .effects{grid-template-columns:1fr 1fr}dialog .effects>div:last-child{display:none}.mix{display:grid;grid-template-columns:110px 1fr 1fr;gap:15px;padding:15px 0;align-items:center}.mix label{display:flex;gap:8px;align-items:center}#notice{position:fixed;bottom:15px;left:50%;transform:translateX(-50%);background:#e2f3ff;color:#0b1726;padding:12px 22px;border-radius:8px;z-index:9}#notice:empty{display:none}
-@media(max-height:800px){:root{--gap:8px}header{height:50px}nav{height:54px}.conversation,.b .conversation{gap:12px;padding:14px;font-size:14px}.change,.b .change{padding:9px 0;font-size:13px}.proposal{padding:12px}.effects{padding:8px 14px}.effects>div{gap:3px}.channel{gap:4px}.c .stages{padding:5px}.b .compose{padding:8px}.c .proposal{margin:8px}.c .ask{padding:9px 12px}}
+<!doctype html>
+<html lang="pt-BR">
+<meta charset="utf-8">
+<title>deejAi · Estúdio</title>
+<style id="tokens">:root {
+  color-scheme: dark;
+  --surface-base: #0c1522;
+  --surface-panel: #142336;
+  --surface-raised: #213650;
+  --text-primary: #f3f7ff;
+  --text-secondary: #b6c9df;
+  --border-control: #8aa5c0;
+  --border-divider: #324860;
+  --action: #87d6ff;
+  --text-on-action: #081a2a;
+  --danger: #ff9caa;
+  --warning: #ffd28b;
+  --success: #65e5be;
+  --focus: #fff09b;
+  --track-sky: #81cfff;
+  --track-mint: #64dfbe;
+  --track-lilac: #c5aaff;
+  --track-peach: #ffb77f;
+  --font-body: "Segoe UI", system-ui, sans-serif;
+  --font-number: Consolas, monospace;
+  --size-small: 13px;
+  --size-body: 14px;
+  --size-title: 18px;
+  --size-display: 24px;
+  --weight-strong: 600;
+  --space-xs: 4px;
+  --space-sm: 8px;
+  --space-md: 12px;
+  --space-lg: 16px;
+  --space-xl: 24px;
+  --radius-small: 5px;
+  --radius-medium: 9px;
+  --height-control: 34px;
+  --height-track: 84px;
+  --height-compact: 52px;
+  --height-timeline-min: 300px;
+  --height-dock-bar: 44px;
+  --height-dock-content: clamp(136px, 18vh, 196px);
+  --motion-fast: 140ms ease-out;
+}
 
-.compare{display:none}.b .compare{display:flex;width:100%;margin-top:10px;border:1px solid #6087a7}.b .proposal{background:#0d1a2a}.b .change{display:grid;grid-template-columns:1fr 1fr;align-items:center}.b .change b{text-align:right}.b .compare:disabled{opacity:1;cursor:default}.highlight{outline:2px dashed #ffdf80;outline-offset:3px;border-radius:5px}.channel button[aria-pressed=true]{box-shadow:inset 0 -3px #0b2135}.channel .name{white-space:nowrap}.channel .row{min-width:0}.c nav [data-fx]{min-width:222px}
-@media(max-height:800px){.b .conversation{gap:10px}.b .proposal{padding:10px}.b .compare{height:30px}}
-</style><body class="c">
-<header><div class="brand"><i data-i="logo"></i><div>deej<span>Ai</span></div></div><div class="sep"></div><h1>Mashup de sábado</h1><span class="sep"></span><button class="plain" id="undo" title="Desfazer"></button><button class="plain" id="redo" title="Refazer"></button><small class="push">Protótipo sem áudio</small><button data-demo><i data-i="in"></i>Importar</button><button class="primary" data-demo><i data-i="out"></i>Exportar</button></header>
-<div class="stages"></div>
-<nav><button class="primary play" title="Tocar" data-demo><i data-i="play"></i></button><button title="Parar" data-demo><i data-i="stop"></i></button><button title="Repetir trecho" data-toggle><i data-i="loop"></i>Loop</button><button data-toggle><i data-i="metro"></i>Metrônomo</button><span class="sep"></span><strong>124 BPM</strong><span class="sep"></span><strong>4/4</strong><span class="time push">00:11.613</span><small>Compasso 7</small><span class="sep"></span><button data-fx><i data-i="fx"></i>Efeitos</button><button data-mix><i data-i="mix"></i>Mixer</button></nav>
-<main><section><div class="bar"><h2 id="heading">Linha do tempo</h2><small>4 faixas</small><span class="push soft" id="guide">Selecione uma faixa para ajustar o som</span><button id="more">Mais controles</button></div><div class="line"><small style="padding-left:16px">Faixas</small><div class="ruler"></div></div><div class="cursor"></div></section>
-<article><div class="bar"><i data-i="fx"></i><h2 class="fxTitle"></h2><button class="push" data-fx>Ajustar efeitos</button></div><div id="rack" style="display:contents"></div></article>
-<aside><div class="bar"><i data-i="ai"></i><h2>Assistente IA</h2><small class="push">Com aprovação</small></div><div class="conversation"><h2 class="intro">O que vamos ajustar?</h2><p class="ask">Deixa a voz mais presente e com um pouco de espaço?</p><div class="reply"><h3 class="row accent"><i data-i="ai"></i>deejAi</h3>Vou subir o volume da voz e adicionar uma leve sensação de ambiente.</div><div class="proposal"><h3 id="status" aria-live="polite">2 mudanças na voz</h3><div class="change">Volume<b>−6 → −3 dB</b></div><div class="change">Reverb · ambiente<b>8% → 15%</b></div><button class="compare" id="locate">Mostrar onde ajustar à mão</button><div class="row actions"><button class="primary" id="accept">✓ Aceitar</button><button id="reject">Rejeitar</button></div></div><small class="hint">Você pode desfazer as duas mudanças de uma vez.</small></div><form class="row compose"><input aria-label="Pedido para a IA" placeholder="Peça um ajuste na música…"><button class="primary" title="Enviar pedido"><i data-i="send"></i></button></form></aside></main>
-<dialog><div class="bar"><h2 id="modalTitle"></h2><button class="push" onclick="this.closest('dialog').close()">Fechar ×</button></div><div id="detail"></div></dialog><div id="notice" role="status"></div>
+@media (prefers-reduced-motion: reduce) {
+  :root {
+    --motion-fast: 0s;
+  }
+}
+</style>
+<style>
+* {box-sizing:border-box}
+[hidden] {display:none!important}
+body {
+  margin:0; height:100vh; display:flex; flex-direction:column;
+  background:var(--surface-base); color:var(--text-primary);
+  font:var(--size-body)/1.4 var(--font-body); --head:300px;
+}
+header,nav,.row,button,.tools,.dock,.controls {display:flex; align-items:center; gap:var(--space-sm)}
+header,nav,.tools,.dock {padding:0 var(--space-xl); flex:none}
+header,.tools,.dock,dialog,.channel {background:var(--surface-panel)}
+header {height:58px; gap:var(--space-lg)}
+h1,h2,p {margin:0}
+h1,h2 {font-size:var(--size-title)}
+strong,h1,h2,button {font-weight:var(--weight-strong)}
+small,.soft,nav button {font-size:var(--size-small); color:var(--text-secondary)}
+.brand {font-size:var(--size-display); font-weight:700; letter-spacing:-1px; margin-right:12px}
+.brand svg {width:32px; height:32px; stroke-width:2.6}
+.brand span,.brand svg,.accent,.clock {color:var(--action)}
+.push {margin-left:auto}
+button,select,dialog {color:inherit; font:inherit}
+button,select {
+  background:var(--surface-raised); height:var(--height-control);
+  border:1px solid transparent; border-radius:var(--radius-small);
+  padding:0 var(--space-md); justify-content:center; cursor:pointer; white-space:nowrap;
+  transition:border-color var(--motion-fast); font-weight:600;
+}
+select,dialog {border:1px solid var(--border-control)}
+button:hover,select:hover {border-color:var(--action)}
+button:active {transform:translateY(1px)}
+:focus-visible {outline:2px solid var(--focus); outline-offset:2px; box-shadow:0 0 0 2px var(--surface-base); z-index:4}
+svg {width:18px;height:18px;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round}
+.primary,[aria-pressed=true] {background:var(--action);color:var(--text-on-action)}
+[aria-pressed=true]::after {content:"✓"}
+nav {height:56px; justify-content:center; gap:24px}
+nav button,.dock button,.name {background:transparent}
+nav button {min-width:166px; height:40px; font-size:15px}
+nav b {font:var(--size-small) var(--font-number); color:var(--action)}
+[aria-current=step],[aria-expanded=true],.selected .channel {background:var(--surface-raised)}
+[aria-current=step],[aria-expanded=true] {border-bottom:3px solid var(--action); color:var(--text-primary)}
+.tools {height:60px; border-block:1px solid var(--border-divider)}
+.clock {font:600 20px var(--font-number); background:var(--surface-base); padding:6px 14px; border-radius:5px}
+#guide {height:48px; padding:0 24px; gap:16px}
+main {flex:1;min-height:var(--height-timeline-min); display:flex;flex-direction:column;position:relative}
+.grid {display:grid;grid-template-columns:var(--head) 1fr}
+.scale {height:36px; align-items:center; background:var(--surface-panel); flex:none}
+.scale strong {padding-left:18px}
+#ruler {display:grid;grid-template-columns:repeat(16,1fr);margin-right:16px}
+#ruler button {font:13px var(--font-number);color:var(--text-secondary);background:transparent;border-radius:0;justify-content:start;border-left-color:var(--border-control);height:24px;padding:0 6px}
+#tracks {flex:1;overflow-y:auto;scrollbar-color:var(--border-control) var(--surface-base);display:flex;flex-direction:column;scroll-padding:6px}
+#tracks.many {scrollbar-width:auto;scrollbar-color:var(--border-control) var(--surface-base)}
+.track {flex:1 0 var(--height-track);border-bottom:1px solid var(--border-divider)}
+.channel {border-left:4px solid var(--tone);padding:0 10px;display:grid;align-content:center;gap:6px}
+.channel button {height:29px;font-size:13px;padding:0 6px;gap:4px}
+.name svg {color:var(--tone)}
+.selected .name {text-decoration:underline;text-underline-offset:4px}
+.controls {font-size:13px;color:var(--text-secondary);padding:0 6px}
+output {min-width:54px;text-align:right;font-variant-numeric:tabular-nums}
+input[type=checkbox] {appearance:none;width:16px;flex:none;height:16px;margin:0 6px 0 0;vertical-align:middle;background:var(--surface-base);border:1px solid var(--border-control)}
+input[type=checkbox]:checked {background:var(--action);color:var(--text-on-action)}
+input[type=checkbox]:checked:before {content:"✓";display:block;text-align:center;font-weight:bold}
+input {appearance:none;flex:1;min-width:0;width:100%;height:4px;background:var(--border-control);border-radius:4px;cursor:pointer;margin:9px 4px}
+input::-webkit-slider-thumb {appearance:none;background:var(--action);width:14px;height:14px;border-radius:50%;border:2px solid var(--surface-base)}
+#panel:focus-visible {outline-offset:-3px}
+input:focus-visible {outline-offset:6px}
+.lane {position:relative;background:linear-gradient(to right,var(--border-divider) 1px,transparent 1px) 0 0/6.25% 100%}
+.clip {position:absolute;top:10%;height:80%;border:1px solid;padding:0;background:var(--surface-panel);color:var(--tone)}
+.clip svg {width:100%;height:100%;stroke:none;fill:currentColor}
+.clip:focus-visible {outline-offset:1px}
+.clip[aria-pressed=true] {border:3px double;background:var(--surface-raised)}
+.clip::after {position:absolute;top:0;left:0;background:var(--surface-base);padding:0 4px}
+.muted .clip {border-style:dashed;color:var(--text-secondary)}
+.muted .clip::after {content:"Sem som"}
+.muted .clip[aria-pressed=true]::after {content:"✓ Sem som"}
+#cursor {position:absolute;top:0;bottom:0;width:2px;background:var(--focus); box-shadow:0 0 0 1px var(--surface-base);pointer-events:none}
+#cursor:before {content:"";position:absolute;left:-6px;border:7px solid transparent;border-top:11px solid var(--focus)}
+.many .track {flex:0 0 var(--height-compact)}
+.many .controls {display:none}
+#empty {margin:auto;text-align:center}
+#empty svg {height:52px;width:52px;color:var(--action)}
+#empty button,#empty p {margin:16px auto}
+#empty h2 {font-size:var(--size-display)}
+.dock {height:var(--height-dock-bar);border-top:1px solid var(--border-divider)}
+#panel {height:var(--height-dock-content);padding:8px 24px;overflow:auto;flex:none}
+#panel>.row {height:100%;gap:24px}
+#panel article {flex:1;display:grid;gap:10px;padding:16px;background:var(--surface-panel);border-radius:var(--radius-medium)}
+#panel .strip {min-width:218px;gap:5px;padding:10px}
+.meter {height:6px;background:linear-gradient(to right,var(--success) var(--level),var(--surface-base) var(--level))}
+#pending {color:var(--warning)}
+dialog {width:540px;border-radius:var(--radius-medium);padding:24px}
+dialog::backdrop {background:#050b14cc}
+dialog p,dialog label {display:block;margin:16px 0}
+@media(max-height:800px){
+  body {--height-track:78px}
+  header,nav,.tools {height:48px}
+  #guide {height:40px}
+  nav button {height:34px}
+}
+</style>
+<body>
+<header>
+  <div class="row brand"><i data-i="logo"></i><div>deej<span>Ai</span></div></div>
+  <h1>Projeto novo</h1>
+  <button id="project">Projeto</button>
+  <button id="undo">Desfazer</button><button id="redo">Refazer</button>
+  <small class="push">Protótipo sem áudio</small>
+  <select id="scene" aria-label="Cenário do protótipo">
+    <option>Projeto vazio</option><option>Fase 1 · 4 faixas</option>
+    <option>Fase 2 · 4 faixas</option><option>Fase 2 · 32 faixas</option>
+  </select>
+</header>
+<nav aria-label="Etapas"></nav>
+<div class="tools">
+  <button id="play" class="primary"><i data-i="play"></i>Tocar</button>
+  <button id="stop"><i data-i="stop"></i>Parar</button>
+  <button aria-pressed="false" data-toggle><i data-i="loop"></i>Repetir trecho</button>
+  <button aria-pressed="false" data-toggle><i data-i="metro"></i>Metrônomo</button>
+  <button id="advanced">Mais controles…</button>
+  <span class="push clock"></span><small id="measure"></small>
+  <strong>124 BPM · 4/4</strong>
+</div>
+<div class="row" id="guide">
+  <h2>Linha do tempo</h2><small id="count"></small>
+  <span class="push soft" id="hint" role="status"></span><button id="action"></button>
+</div>
+<main>
+  <div id="empty">
+    <i data-i="in"></i><h2>Comece com um arquivo</h2>
+    <p class="soft">Escolha um áudio ou vídeo. Do vídeo, usamos só o som.</p>
+    <button class="primary" id="import">Importar arquivo…</button>
+    <small>O protótipo abre quatro faixas de exemplo.</small>
+  </div>
+  <div class="grid scale"><strong>Faixas</strong><div id="ruler"></div></div>
+  <div id="tracks"></div><div id="cursor"></div>
+</main>
+<footer>
+  <div class="dock">
+    <button data-panel="mix"><i data-i="mix"></i>Mixer</button>
+    <button data-panel="fx"><i data-i="fx"></i>Efeitos</button>
+    <button data-panel="ai"><i data-i="ai"></i>Assistente IA <span id="pending"></span></button>
+    <small class="push" id="help">Mudo silencia a faixa. Solo deixa tocar só as faixas marcadas.</small>
+    <button id="collapse">Recolher ↓</button>
+  </div>
+  <div id="panel" tabindex="0" aria-label="Conteúdo do rodapé"></div>
+</footer>
+<dialog aria-labelledby="title"><h2 id="title"></h2><div id="detail"></div>
+  <form method="dialog"><button class="primary">Fechar</button></form>
+</dialog>
 <script>
 const $=s=>document.querySelector(s),all=s=>[...document.querySelectorAll(s)],paths={
 logo:'M2 10v4M6 6v12M10 2v20M14 8v8M18 5v14M22 10v4',play:'M6 4L20 12 6 20Z',stop:'M5 5H19V19H5Z',loop:'M3 11V7H20L16 3M21 13V17H4L8 21',metro:'M4 21L10 3H14L20 21ZM12 16L20 5M7 16H17',in:'M12 3V15M7 10L12 15 17 10M4 15V21H20V15',out:'M12 15V3M7 8L12 3 17 8M4 15V21H20V15',undo:'M9 5L3 11 9 17M4 11H14Q21 11 21 19',redo:'M15 5L21 11 15 17M20 11H10Q3 11 3 19',mix:'M5 3V21M12 3V21M19 3V21M2 8H8M9 16H15M16 10H22',fx:'M2 12H6L9 4 14 20 17 12H22',ai:'M10 3Q10 12 2 13Q10 14 10 22Q11 14 19 13Q11 12 10 3ZM19 2V8M16 5H22',send:'M12 20V4M5 11L12 4 19 11',Voz:'M9 5A3 3 0 0 1 15 5V12A3 3 0 0 1 9 12ZM5 11A7 7 0 0 0 19 11M12 18V22M9 22H15',Bateria:'M3 9Q12 5 21 9V18Q12 22 3 18ZM3 9Q12 13 21 9M5 2L10 7M20 2L14 7M6 11L11 19 17 11',Baixo:'M10 17V5L21 3V15M10 17A4 3 0 1 1 9 15M21 15A4 3 0 1 1 20 13',Sintetizador:'M2 5H22V19H2ZM7 5V19M12 5V19M17 5V19M6 5V13M11 5V13M16 5V13'}
 const icon=k=>'<svg aria-hidden="true" viewBox="0 0 24 24"><path d="'+paths[k]+'"/></svg>'
-all('[data-i]').forEach(el=>{el.outerHTML=icon(el.dataset.i)})
-for(let k of ['undo','redo'])$('#'+k).innerHTML=icon(k)
-all('button[title]').forEach(b=>b.setAttribute('aria-label',b.title))
-const names=['Voz','Bateria','Baixo','Sintetizador'],colors=['#78caff','#58e2c1','#c39aff','#ffb573'],parts=[[[2,5],[8,4],[12,3.5]],[[0,4],[4,4],[8,4],[12,4]],[[1,6],[8,8]],[[0,3],[4,3],[8,5],[14,2]]]
+
+Object.assign(paths,{mute:'M3 9H7L12 5V19L7 15H3ZM16 9L22 15M22 9L16 15',solo:'M3 16V11A9 9 0 0 1 21 11V16M3 12H8V20H5Q3 20 3 18ZM21 12H16V20H19Q21 20 21 18Z'})
+all('[data-i]').forEach(el=>el.outerHTML=icon(el.dataset.i))
+const parts=[[[2,5],[8,4],[12,3.5]],[[0,4],[4,4],[8,4],[12,4]],[[1,6],[8,8]],[[0,3],[4,3],[8,5],[14,2]]]
 let seed=239,rand=()=>((seed=seed*16807%2147483647)/2147483647)
 function wave(i,n){
 let d='',w=n*92
@@ -36,49 +214,255 @@ let t=x/92,p=t*4%1,a=[Math.pow(Math.abs(Math.sin(t*5.4)*Math.cos(t*2.8)),.62),Ma
 let h=1+45*a*(.31+rand()*.69)*Math.min(1,x/9,(w-x)/12)
 d+='M'+x.toFixed(1)+' '+(50-h).toFixed(1)+'v'+(h*(1.65+rand()*.55)).toFixed(1)+'h1.15V'+(50-h).toFixed(1)+'Z'}
 return '<svg preserveAspectRatio="none" viewBox="0 0 '+w+' 100"><path d="'+d+'"/></svg>'}
-let selected=0,state={vol:[-6,-8,-9,-12],pan:[0,0,-8,16],rev:[8,4,0,22],eq:[2,0,1,-1],mute:[false,false,false,false],solo:[false,false,false,false],decision:''},past=[],future=[]
-function save(){past.push(structuredClone(state));future=[]}
-function historyStep(from,to){if(!from.length)return toast('Nenhuma alteração disponível.');to.push(state);state=from.pop();render()}
-$('#undo').onclick=()=>historyStep(past,future);$('#redo').onclick=()=>historyStep(future,past)
-let timer
-function toast(s){$('#notice').textContent=s;clearTimeout(timer);timer=setTimeout(()=>$('#notice').textContent='',2600)}
-all('[data-demo]').forEach(b=>b.onclick=()=>toast('Demonstração visual sem áudio ou arquivos.'))
-$('form').onsubmit=e=>{e.preventDefault();toast('Neste protótipo, use o pedido de exemplo.')}
-all('[data-toggle]').forEach(b=>{b.setAttribute('aria-pressed',false);b.onclick=()=>{let on=b.getAttribute('aria-pressed')!='true';b.setAttribute('aria-pressed',on);b.lastChild.textContent=b.lastChild.textContent.replace(' ✓','')+(on?' ✓':'')}})
-$('.ruler').innerHTML=Array.from({length:16},(_,i)=>'<span>'+(i+1)+'</span>').join('')
-function range(k,i,label,min,max){return '<input type="range" aria-label="'+label+' · '+names[i]+'" data-key="'+k+'" data-id="'+i+'" min="'+min+'" max="'+max+'">'}
-names.forEach((name,i)=>{
-let el=document.createElement('div');el.className='line track';el.style.setProperty('--tone',colors[i])
-el.innerHTML='<div class="channel"><div class="row"><button class="name">'+icon(name)+name+'</button><button class="push mute" title="Silenciar '+name+'">M</button><button class="solo" title="Ouvir só '+name+'">S</button></div><div class="row"><small>Vol.</small>'+range('vol',i,'Volume',-36,6)+'<small>Pan</small>'+range('pan',i,'Posição esquerda ou direita',-100,100)+'</div></div><div class="lane">'+parts[i].map(([start,len])=>'<button class="clip" aria-label="'+name+', compasso '+(start+1)+'" style="left:'+start*6.25+'%;width:calc('+len*6.25+'% - 3px)">'+wave(i,len)+'</button>').join('')+'</div>'
-$('section').append(el)
-el.querySelectorAll('.name,.clip').forEach(b=>b.onclick=()=>{selected=i;render()})
-for(let key of ['mute','solo']){let b=el.querySelector('.'+key);b.setAttribute('aria-label',b.title);b.onclick=()=>{save();state[key][i]=!state[key][i];render()}}
-})
-function rack(i){return '<div class="effects"><div><h3>EQ · Equalizador</h3><svg class="graph" viewBox="0 0 300 65" preserveAspectRatio="none"><path d="M0 49 Q25 49 40 33 T95 32 T170 28 Q210 7 242 22 T300 31" stroke="var(--blue)" stroke-width="2.5"/><g fill="#71caff" stroke="#142034"><circle cx="40" cy="33" r="5"/><circle cx="95" cy="32" r="5"/><circle cx="210" cy="17" r="5"/></g></svg></div><div><h3>Reverb · Ambiente</h3><div class="row soft">Intensidade <b class="push accent revValue"></b></div>'+range('rev',i,'Intensidade do ambiente',0,100)+'</div><div><h3>Saída geral</h3><div class="meter" style="--level:77%"></div><div class="meter" style="--level:72%"></div><small>Pico ilustrativo · −4 dB</small></div></div>'}
-function sync(){all('.mix small:first-of-type').forEach((x,i)=>x.textContent=state.vol[i]+' dB');all('[data-key]').forEach(r=>{let k=r.dataset.key,v=state[k][r.dataset.id];r.value=v;r.title=v+(k==='pan'?(v<0?' esquerda':v>0?' direita':' centro'):k==='rev'?'%':' dB');r.setAttribute('aria-valuetext',r.title)});all('.revValue').forEach(v=>v.textContent=state.rev[selected]+'%');all('.eqValue').forEach(v=>v.textContent=state.eq[selected]+' dB')}
-document.addEventListener('input',e=>{let r=e.target,k=r.dataset.key;if(k){if(!r.dataset.editing)save();r.dataset.editing='1';state[k][r.dataset.id]=+r.value;sync()}})
-document.addEventListener('change',e=>delete e.target.dataset.editing)
-function locate(){
-selected=0;render()
-for(let el of [$('.track [data-key=vol]'),$('#rack [data-key=rev]')])el.classList.add('highlight')
-$('#locate').textContent='Volume e ambiente destacados ✓'
-}
-$('#locate').onclick=locate
-function render(){
-all('.highlight').forEach(el=>el.classList.remove('highlight'))
-$('#locate').textContent='Mostrar onde ajustar à mão'
-if(document.body.className==='c')$('nav [data-fx]').innerHTML=icon('fx')+names[selected]+' · EQ e reverb'
 
-all('.track').forEach((el,i)=>{el.classList.toggle('selected',i===selected);el.classList.toggle('muted',state.mute[i]);el.querySelector('.name').innerHTML=icon(names[i])+names[i]+(selected===i?' ✓':'');for(let k of ['mute','solo']){let b=el.querySelector('.'+k);b.setAttribute('aria-pressed',state[k][i]);b.textContent=(k==='mute'?'M':'S')+(state[k][i]?'✓':'')}})
-$('.fxTitle').textContent='Efeitos · '+names[selected];$('#rack').innerHTML=rack(selected);$('#status').textContent=state.decision||'2 mudanças na voz';$('.actions').style.visibility=state.decision?'hidden':'visible';sync()}
-$('#accept').onclick=()=>{save();state.vol[0]=-3;state.rev[0]=15;state.decision='✓ Mudanças aplicadas';selected=0;render()}
-$('#reject').onclick=()=>{save();state.decision='Proposta rejeitada';render()}
-function modal(title,html){$('#modalTitle').textContent=title;$('#detail').innerHTML=html;sync();$('dialog').showModal()}
-all('[data-fx]').forEach(b=>b.onclick=()=>modal('Efeitos · '+names[selected],rack(selected)+'<div class="row">EQ · Agudos '+range('eq',selected,'Agudos',-12,12)+'<b class="eqValue" style="white-space:nowrap"></b></div>'))
-$('[data-mix]').onclick=()=>modal('Mixer · Medidores ilustrativos',names.map((n,i)=>'<div class="mix"><b>'+n+'</b><label>Volume '+range('vol',i,'Volume',-36,6)+'</label><div class="meter" style="--level:'+(78-i*9)+'%"></div><small>'+state.vol[i]+' dB</small><label>Pan '+range('pan',i,'Pan',-100,100)+'</label><small>Esquerda / direita</small></div>').join(''))
-$('#more').onclick=()=>modal('Controles das faixas','<p style="line-height:2.2;padding:15px">M · Silencia a faixa. S · Deixa só essa faixa em destaque.<br>Pan · Move o som entre os lados esquerdo e direito.<br>Use o mixer para ajustar os volumes e comparar os níveis.<br>Em Efeitos, ajuste os agudos e a sensação de ambiente.</p><div class="row"><button onclick="document.querySelector(\'[data-mix]\').click()">Abrir mixer</button><button onclick="document.querySelector(\'[data-fx]\').click()">Ajustar efeitos</button></div>')
-let steps=['Importar','Arranjar','Mixar','Exportar'],tips=['Adicione os arquivos de áudio ao projeto','Organize os clipes pela régua de compassos','Equilibre os volumes e ajuste os efeitos','Confira os níveis antes de exportar']
-steps.forEach((s,i)=>{let b=document.createElement('button');b.textContent=(i+1)+'  '+s;b.onclick=()=>{all('.stages button').forEach(el=>el.removeAttribute('aria-current'));b.setAttribute('aria-current','step');$('#heading').textContent=s;$('#guide').textContent=tips[i]};$('.stages').append(b)})
-if(document.body.className==='c')all('.stages button')[2].click()
-render()
-</script></body></html>
+const instruments=['Voz','Bateria','Baixo','Teclas']
+paths.Teclas=paths.Sintetizador
+const tones=['sky','mint','lilac','peach']
+const tracks=$('#tracks'), scene=$('#scene'), panel=$('#panel')
+let snap=true
+let channels, selected, active, step, position, state, past, future
+function modal(title,html){
+  $('#title').textContent=title
+  $('#detail').innerHTML=html
+  $('dialog').showModal()
+}
+function demo(){
+  modal('Demonstração visual','<p>O protótipo não toca som nem lê ou grava arquivos.</p>')
+}
+$('#play').onclick=demo
+$('#stop').onclick=()=>seek(0)
+$('#project').onclick=()=>modal('Projeto','<p>Criar, abrir, salvar e salvar como ficam aqui no estúdio. Este exemplo não grava arquivos.</p>')
+$('#advanced').onclick=()=>modal('Mais controles',`
+  <p>124 batidas por minuto (BPM) definem a velocidade. Em 4/4, cada compasso reúne quatro batidas.</p>
+  <p>O metrônomo marca cada batida com um clique.</p>
+  <label><input type="checkbox" id="snap" ${snap?"checked":""}> Encaixar clipes nas batidas</label>
+  <p>Mudo silencia uma faixa. Solo permite ouvir apenas as marcadas. Mudo tem prioridade.</p>
+  <p>No mixer, ajuste a posição entre esquerda e direita. Em Efeitos, ajuste os agudos e o ambiente.</p>`)
+all('[data-toggle]').forEach(b=>b.onclick=()=>b.ariaPressed=String(b.ariaPressed!=='true'))
+function seek(i){
+  position=i
+  $('#measure').textContent='Compasso '+(i+1)
+  const seconds=i*240/124
+  $('.clock').textContent='00:'+seconds.toFixed(3).padStart(6,'0').replace('.',',')
+  const gutter=tracks.offsetWidth-tracks.clientWidth
+  $('#ruler').style.marginRight=gutter+'px'
+  $('#cursor').style.left=$('#ruler').children[i].offsetLeft+'px'
+}
+new ResizeObserver(()=>seek(position)).observe(tracks)
+for(let i=0;i<16;i++){
+  const b=document.createElement('button')
+  b.textContent=i+1
+  b.ariaLabel='Ir ao compasso '+(i+1)
+  b.onclick=()=>seek(i)
+  $('#ruler').append(b)
+}
+function save(){
+  past.push(structuredClone(state))
+  future=[]
+}
+function restore(from,to){
+  if(!from.length) return modal('Histórico','<p>Não há mudanças nessa direção.</p>')
+  to.push(state)
+  state=from.pop()
+  render()
+}
+$('#undo').onclick=()=>restore(past,future)
+$('#redo').onclick=()=>restore(future,past)
+function slider(i,key,label,min,max){
+  return `<label class="controls">${label}<input type="range" data-id="${i}" data-key="${key}"
+    aria-label="${label} · ${channels[i]}" min="${min}" max="${max}"><output></output></label>`
+}
+function sync(){
+  all('[data-key]').forEach(r=>{
+    const {key,id}=r.dataset, v=state.rows[id][key]
+    const value=key==='pan'?(v===0?'Centro':Math.round(Math.abs(v)*100)+(v<0?'% E':'% D')):v+(key==='rev'?'%':' dB')
+    r.step=key==='pan'?0.01:1
+    r.value=v
+    r.setAttribute('aria-valuetext',value.replace(' E',' à esquerda').replace(' D',' à direita'))
+    r.nextElementSibling.textContent=value
+  })
+}
+document.oninput=e=>{
+  const r=e.target,{key,id}=r.dataset
+  if(r.id==='snap')snap=r.checked
+  if(!key)return
+  if(!r.dataset.editing)save()
+  r.dataset.editing='1'
+  state.rows[id][key]=Number(r.value)
+  sync()
+  if(active==='ai' && state.chat==='pending')drawPanel()
+}
+document.addEventListener('change',e=>delete e.target.dataset.editing)
+function buildTrack(name,i){
+  const row=document.createElement('div'), type=i%4
+  row.className='grid track'
+  row.style.setProperty('--tone','var(--track-'+tones[type]+')')
+  row.innerHTML=`<div class="channel"><div class="row">
+    <button class="name">${icon(instruments[type])}${name}</button>
+    <button class="push mute" title="Silenciar esta faixa">${icon('mute')}Mudo</button>
+    <button class="solo" title="Ouvir só as faixas marcadas">${icon('solo')}Solo</button>
+    </div>${slider(i,'vol','Volume',-36,6)}</div>
+    <div class="lane">${parts[type].map(([start,len])=>
+    `<button class="clip" aria-label="${name}, compasso ${start+1}"
+      style="left:calc(${start*6.25}% + 4px);width:calc(${len*6.25}% - 8px)">${wave(type,len)}</button>`).join('')}</div>`
+  tracks.append(row)
+  row.querySelector('.name').onclick=()=>{selected=i;render()}
+  row.querySelectorAll('.clip').forEach((b,j)=>b.onclick=()=>{
+    selected=i
+    state.rows[i].clip=j
+    render()
+  })
+  for(const key of ['mute','solo']){
+    const b=row.querySelector('.'+key)
+    b.ariaLabel=(key==='mute'?'Mudo, silenciar ':'Solo, ouvir em destaque ')+name
+    b.onclick=()=>{
+      save()
+      state.rows[i][key]=!state.rows[i][key]
+      render()
+    }
+  }
+}
+function drawPanel(){
+  panel.hidden=!active
+  $('#collapse').hidden=!active
+  all('[data-panel]').forEach(b=>{
+    b.setAttribute('aria-expanded',b.dataset.panel===active)
+    b.setAttribute('aria-controls','panel')
+  })
+  $('#pending').textContent=state.chat==='pending'?'· 1 proposta':''
+  panel.replaceChildren()
+  if(!active)return
+  const row=document.createElement('div')
+  row.className='row'
+  panel.append(row)
+  if(active==='fx'){
+    row.innerHTML=`<h2>${channels[selected]}</h2>
+      <article><strong>Equalizador (EQ) · brilho da voz ou do instrumento</strong>
+      ${slider(selected,'eq','Agudos',-12,12)}</article>
+      <article><strong>Reverb · sensação de espaço</strong>
+      ${slider(selected,'rev','Ambiente',0,100)}</article>`
+  }
+  if(active==='mix'){
+    row.innerHTML=channels.map((name,i)=>`<article class="strip">
+      <strong>${name}</strong>${slider(i,'vol','Volume',-36,6)}
+      ${slider(i,'pan','Esq. / dir.',-1,1)}</article>`).join('')+
+      '<article class="strip"><strong>Saída geral · exemplo</strong><div class="meter" style="--level:75%"></div><small>Pico −4 dB · Média −12 dB</small></article>'
+  }
+  if(active==='ai'){
+    const voice=state.rows[0]
+    row.innerHTML='<div><h2>Assistente IA</h2><small>Exemplo com aprovação</small></div>'
+    if(state.chat==='pending'){
+      row.innerHTML+=`<article><strong>Deixe a voz mais presente e dê um pouco de espaço.</strong>
+        <span>Voz · Volume ${voice.vol} → −3 dB &nbsp; · &nbsp; Ambiente ${voice.rev}% → 15%</span>
+        <small>Você pode desfazer as duas mudanças de uma vez.</small></article>
+        <button class="primary" id="accept">Aceitar</button><button id="reject">Rejeitar</button>`
+      $('#accept').onclick=()=>{
+        save()
+        Object.assign(voice,{vol:-3,rev:15})
+        state.chat='Volume e ambiente da voz ajustados.'
+        render()
+        $('#request').focus()
+      }
+      $('#reject').onclick=()=>{
+        state.chat='Proposta rejeitada. Nada mudou.'
+        render()
+        $('#request').focus()
+      }
+    }else{
+      row.innerHTML+=`<article><strong>${state.chat||'Experimente um pedido'}</strong>
+        <span>Deixe a voz mais presente e dê um pouco de espaço.</span></article>
+        <button class="primary" id="request">Enviar exemplo</button>`
+      $('#request').onclick=()=>{
+        state.chat='pending'
+        drawPanel()
+        $('#accept').focus()
+      }
+    }
+  }
+  sync()
+}
+function openPanel(key){
+  active=key
+  drawPanel()
+  panel.scrollLeft=0
+}
+all('[data-panel]').forEach(b=>b.onclick=()=>openPanel(active===b.dataset.panel?'':b.dataset.panel))
+$('#collapse').onclick=()=>{
+  $('[data-panel="'+active+'"]').focus()
+  openPanel('')
+}
+document.onkeydown=e=>{
+  if(e.key==='Escape' && active && !$('dialog').open)$('#collapse').click()
+}
+function render(){
+  const solo=state.rows.some(r=>r.solo)
+  all('.track').forEach((el,i)=>{
+    const r=state.rows[i]
+    el.classList.toggle('selected',selected===i)
+    el.classList.toggle('muted',r.mute||solo&&!r.solo)
+    el.querySelector('.name').setAttribute('aria-current',String(selected===i))
+    for(const key of ['mute','solo'])el.querySelector('.'+key).ariaPressed=String(r[key])
+    el.querySelectorAll('.clip').forEach((b,j)=>b.ariaPressed=String(i===selected&&j===r.clip))
+  })
+  drawPanel()
+  sync()
+}
+const hints=['Adicione áudio ou vídeo.','Escolha um clipe e confira a posição na régua.',
+  'Equilibre o volume das faixas.','Confira a saída geral e escolha um formato.']
+function stage(i){
+  step=i
+  all('nav button').forEach((b,j)=>{
+    if(i===j)b.setAttribute('aria-current','step')
+    else b.removeAttribute('aria-current')
+  })
+  $('#hint').textContent=channels.length?hints[i]:'Importe um arquivo para começar.'
+  $('#action').hidden=!channels.length
+  $('#action').textContent=['Importar arquivo…','Ver clipe','Abrir mixer','Exportar…'][i]
+  openPanel(channels.length&&i>=2?'mix':'')
+  if(i===3)panel.scrollLeft=panel.scrollWidth
+}
+;['Importar','Arranjar','Mixar','Exportar'].forEach((name,i)=>{
+  const b=document.createElement('button')
+  b.innerHTML='<b>0'+(i+1)+'</b>'+name
+  b.onclick=()=>stage(i)
+  $('nav').append(b)
+})
+$('#action').onclick=()=>[
+  demo,
+  ()=>$('.clip[aria-pressed=true]').focus(),
+  ()=>{openPanel('mix');panel.querySelector('input').focus()},
+  ()=>modal('Exportar','<p>Projeto inteiro ou trecho selecionado · WAV, FLAC ou MP3.</p><p>O protótipo não gera arquivos.</p>')
+][step]()
+function reset(){
+  const mode=scene.selectedIndex
+  all('[data-toggle]').forEach(b=>b.ariaPressed='false')
+  channels=Array.from({length:mode===3?32:mode?4:0},(_,i)=>instruments[i]||'Faixa '+(i+1))
+  selected=0
+  snap=true
+  past=[]
+  future=[]
+  state={chat:'',rows:channels.map((_,i)=>({vol:-6-i%4,pan:0,rev:8,eq:0,mute:false,solo:false,clip:0}))}
+  $('h1').textContent=mode?'Mashup de sábado':'Projeto novo'
+  $('#count').textContent=channels.length+' faixas'
+  $('#empty').hidden=!!mode
+  for(const el of [tracks,$('.scale'),$('#cursor'),$('footer')])el.hidden=!mode
+  $('[data-panel=ai]').hidden=mode<2
+  tracks.classList.toggle('many',mode===3)
+  tracks.replaceChildren()
+  seed=239
+  channels.forEach(buildTrack)
+  tracks.scrollTop=0
+  stage(mode?1:0)
+  seek(mode?6:0)
+  render()
+}
+scene.onchange=reset
+$('#import').onclick=()=>{
+  scene.selectedIndex=1
+  reset()
+  $('nav [aria-current]').focus()
+}
+reset()
+</script>
+</body>
+</html>
