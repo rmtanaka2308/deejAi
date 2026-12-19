@@ -127,11 +127,10 @@ struct SplitClipCommand
     Id clipId;
     Id rightClipId;
     // Requested timeline split position in beats. The split snaps to the nearest
-    // whole sample and the right clip's startBeat is set to that effective
-    // sample-aligned position (within <= 0.5 sample of splitBeat), so successive
-    // splits do not accumulate sample rounding. What remains is the storage grid of
-    // startBeat: under 0.001 sample per split at 384 kHz and 20 BPM, for positions
-    // below 2^22 beats.
+    // whole sample (at most 0.5 sample away) and the right clip's startBeat is set
+    // to that position, so successive splits do not accumulate sample rounding.
+    // Storing startBeat on the 1e-9 grid then adds about 0.001 sample per split in
+    // the worst case (384 kHz, 20 BPM, positions below 2^22 beats).
     double splitBeat = 0.0;
 };
 
