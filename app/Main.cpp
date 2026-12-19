@@ -1,4 +1,5 @@
 #include "BinaryData.h"
+#include "TimelineBenchmark.h"
 #include "Version.h"
 #include <iostream>
 #include <juce_gui_extra/juce_gui_extra.h>
@@ -42,12 +43,21 @@ class AppBrowser final : public Browser
 class Window final : public juce::DocumentWindow
 {
   public:
-    explicit Window(Browser::Options options) : DocumentWindow("deejAi", juce::Colours::darkslategrey, allButtons)
+    explicit Window(Browser::Options options, const deejai::BenchmarkOptions &benchmarkOptions = {})
+        : DocumentWindow("deejAi", juce::Colours::darkslategrey, allButtons)
     {
         setUsingNativeTitleBar(true);
+        setResizable(true, false);
         setContentOwned(new AppBrowser(options), false);
-        centreWithSize(640, 400);
-        setVisible(true);
+        if (benchmarkOptions.enabled)
+        {
+            deejai::applyWindowModeAndFocus(this, benchmarkOptions);
+        }
+        else
+        {
+            centreWithSize(640, 400);
+            setVisible(true);
+        }
         browser().goToURL(Browser::getResourceProviderRoot());
     }
 
@@ -76,10 +86,16 @@ class Application final : public juce::JUCEApplication, private juce::Timer
     void initialise(const juce::String &arguments) override
     {
         selfTest = arguments.trim() == "--self-test";
+        benchmark = deejai::parseBenchmarkOptions(arguments);
         if (selfTest)
         {
             setApplicationReturnValue(1);
             startTimer(30000);
+        }
+        else if (benchmark.enabled)
+        {
+            setApplicationReturnValue(1);
+            startTimer(120000);
         }
         auto options =
             Browser::Options{}
@@ -99,16 +115,55 @@ class Application final : public juce::JUCEApplication, private juce::Timer
                         quit();
                     }
                 });
+        if (benchmark.enabled)
+        {
+            options =
+                options
+                    .withNativeFunction("getBenchmarkConfig",
+                                        [this](const auto &, auto complete) {
+                                            complete(deejai::buildBenchmarkConfigVar(benchmark, window.get()));
+                                        })
+                    .withNativeFunction(
+                        "getWindowState",
+                        [this](const auto &, auto complete) { complete(deejai::captureWindowState(window.get())); })
+                    .withNativeFunction("setAudioLoadEnabled",
+                                        [this](const juce::Array<juce::var> &args, auto complete) {
+                                            const bool enable = args.size() > 0 && static_cast<bool>(args[0]);
+                                            if (enable)
+                                            {
+                                                audioLoad.startSimulation();
+                                                complete(juce::var());
+                                            }
+                                            else
+                                            {
+                                                complete(audioLoad.stopAndCollectStats());
+                                            }
+                                        })
+                    .withNativeFunction("finishBenchmark", [this](const juce::Array<juce::var> &args, auto complete) {
+                        const auto json = args.size() > 0 ? args[0].toString() : juce::String{};
+                        const bool written =
+                            json.isNotEmpty() && deejai::writeBenchmarkOutput(benchmark.outputFile, json);
+                        if (!written)
+                            std::cerr << "Falha ao gravar relatorio JSON em: " << benchmark.outputFile.getFullPathName()
+                                      << std::endl;
+                        const bool passed = args.size() > 1 && static_cast<bool>(args[1]);
+                        setApplicationReturnValue(written && passed ? 0 : 1);
+                        complete(written);
+                        juce::MessageManager::callAsync([this] { quit(); });
+                    });
+        }
 #if JUCE_WINDOWS
-        // The profile is a disposable cache, so it must not roam. The self-test gets its own
+        // The profile is a disposable cache, so it must not roam. Automated modes get their own
         // folder to avoid sharing a profile with an app the user may have open.
-        if (selfTest)
-            selfTestData = juce::File::getSpecialLocation(juce::File::tempDirectory)
-                               .getNonexistentChildFile("deejAi-self-test", {}, false);
-        const auto data = selfTest ? selfTestData
-                                   : juce::File::getSpecialLocation(juce::File::windowsLocalAppData)
-                                         .getChildFile("deejAi")
-                                         .getChildFile("WebView2");
+        if (selfTest || benchmark.enabled)
+            tempProfileData =
+                juce::File::getSpecialLocation(juce::File::tempDirectory)
+                    .getNonexistentChildFile(benchmark.enabled ? "deejAi-benchmark" : "deejAi-self-test", {}, false);
+        const auto data = (selfTest || benchmark.enabled)
+                              ? tempProfileData
+                              : juce::File::getSpecialLocation(juce::File::windowsLocalAppData)
+                                    .getChildFile("deejAi")
+                                    .getChildFile("WebView2");
         options = options.withBackend(Browser::Options::Backend::webview2)
                       .withWinWebView2Options(Browser::Options::WinWebView2{}.withUserDataFolder(data));
         if (!Browser::areOptionsSupported(options))
@@ -117,17 +172,18 @@ class Application final : public juce::JUCEApplication, private juce::Timer
             return;
         }
 #endif
-        window = std::make_unique<Window>(options);
+        window = std::make_unique<Window>(options, benchmark);
     }
 
     void shutdown() override
     {
         stopTimer();
+        audioLoad.stopAndCollectStats();
         messageBox.close();
         window.reset();
         // WebView2 processes release the profile shortly after the window closes.
-        for (int attempt = 0; attempt < 20 && selfTestData.exists(); ++attempt)
-            if (!selfTestData.deleteRecursively())
+        for (int attempt = 0; attempt < 20 && tempProfileData.exists(); ++attempt)
+            if (!tempProfileData.deleteRecursively())
                 juce::Thread::sleep(100);
     }
 
@@ -140,7 +196,7 @@ class Application final : public juce::JUCEApplication, private juce::Timer
             juce::String::fromUTF8("O deejAi usa o Microsoft Edge WebView2 para mostrar a interface, e ele não foi "
                                    "encontrado neste computador.\n\nInstale o WebView2 Runtime e abra o deejAi de "
                                    "novo:\nhttps://developer.microsoft.com/microsoft-edge/webview2/");
-        if (selfTest)
+        if (selfTest || benchmark.enabled)
         {
             std::cerr << message << std::endl;
             quit();
@@ -158,10 +214,14 @@ class Application final : public juce::JUCEApplication, private juce::Timer
     }
     void timerCallback() override
     {
+        if (benchmark.enabled)
+            std::cerr << "Tempo esgotado no benchmark da linha do tempo." << std::endl;
         quit();
     }
     bool selfTest = false;
-    juce::File selfTestData;
+    deejai::BenchmarkOptions benchmark;
+    deejai::AudioLoadSimulator audioLoad;
+    juce::File tempProfileData;
     juce::ScopedMessageBox messageBox;
     std::unique_ptr<Window> window;
 };
