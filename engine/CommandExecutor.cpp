@@ -274,12 +274,12 @@ bool validateClipFades(double fadeInBeats, double fadeOutBeats, std::int64_t len
     }
     const double qIn = quantizeDouble(fadeInBeats);
     const double qOut = quantizeDouble(fadeOutBeats);
-    // Compare using symmetric addition with a half-grid tolerance (0.5e-9,
-    // coherent with the 1e-9 storage quantization grid) so order-dependent
-    // binary rounding (e.g., 0.8 + 0.2 vs 1.0) never rejects valid fades while
-    // exceeding duration by >= 1 grid step (1e-9) is still rejected. Check each
-    // fade individually first so qIn + qOut cannot overflow.
-    constexpr double kFadeTolerance = 0.5 * kDoubleQuantizationStep;
+    // Each stored fade may round up by half a grid step, so two fades that exactly
+    // fill the clip can end one full step past its duration. The extra half step
+    // absorbs binary rounding in the sum. Validating the quantized values keeps
+    // stored fades valid when they are sent back. Check each fade individually
+    // first so qIn + qOut cannot overflow.
+    constexpr double kFadeTolerance = 1.5 * kDoubleQuantizationStep;
     const double allowed = *durationBeats + kFadeTolerance;
     if (qIn > allowed || qOut > allowed || (qIn + qOut) > allowed)
     {

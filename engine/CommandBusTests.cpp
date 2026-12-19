@@ -1149,10 +1149,34 @@ TEST_CASE("Clip fade validation is order-independent at exact clip duration", "[
     REQUIRE(bus.snapshot().tracks[0].clips[0].fadeInBeats == 0.8);
     REQUIRE(bus.snapshot().tracks[0].clips[0].fadeOutBeats == 0.2);
 
-    // Exceeding duration by a full grid step (1e-9) must still be rejected.
-    REQUIRE(bus.execute(SetClipFadesCommand{clipId, 0.8, 0.2 + 1e-9}).error->code == ErrorCode::OutOfRange);
-    REQUIRE(bus.execute(SetClipFadesCommand{clipId, 0.2 + 1e-9, 0.8}).error->code == ErrorCode::OutOfRange);
-    REQUIRE(bus.execute(SetClipFadesCommand{clipId, 1.0 + 1e-9, 0.0}).error->code == ErrorCode::OutOfRange);
+    // Two grid steps past the duration is more than storage rounding can explain.
+    REQUIRE(bus.execute(SetClipFadesCommand{clipId, 0.8, 0.2 + 2e-9}).error->code == ErrorCode::OutOfRange);
+    REQUIRE(bus.execute(SetClipFadesCommand{clipId, 0.2 + 2e-9, 0.8}).error->code == ErrorCode::OutOfRange);
+    REQUIRE(bus.execute(SetClipFadesCommand{clipId, 1.0 + 2e-9, 0.0}).error->code == ErrorCode::OutOfRange);
+}
+
+TEST_CASE("Fades that exactly fill a clip are accepted and can be sent back", "[command_bus]")
+{
+    auto created = CommandBus::create({generateId(), "Fades", 48000, 123.0, {4, 4}});
+    REQUIRE(created);
+    auto &bus = *created.bus;
+    const auto trackId = generateId();
+    const auto mediaId = generateId();
+    const auto clipId = generateId();
+    REQUIRE(bus.execute(AddTrackCommand{trackId, "T"}).ok);
+    REQUIRE(bus.execute(ImportMediaCommand{mediaId, "a.wav", "", 24001}).ok);
+    REQUIRE(bus.execute(CreateClipCommand{clipId, trackId, mediaId, 0.0, 0, 24001, 0.0, 0.0}).ok);
+
+    // Both fades may round up to the storage grid, ending up to one step past the duration.
+    const double duration = 24001.0 / 48000.0 * 123.0 / 60.0;
+    for (int i = 0; i <= 1000; ++i)
+    {
+        const double fadeIn = duration * i / 1000.0;
+        INFO("i=" << i);
+        REQUIRE(bus.execute(SetClipFadesCommand{clipId, fadeIn, duration - fadeIn}).ok);
+        const auto stored = bus.snapshot().tracks[0].clips[0];
+        REQUIRE(bus.execute(SetClipFadesCommand{clipId, stored.fadeInBeats, stored.fadeOutBeats}).ok);
+    }
 }
 
 TEST_CASE("executeGroup and beginTransaction reject invalid UTF-8 and NUL labels", "[command_bus]")
