@@ -120,6 +120,20 @@ std::optional<CommandError> CommandBus::validateSnapshot(const ProjectSnapshot &
     return internal::validateProjectSnapshot(snapshot);
 }
 
+CommandBus::ValidateResult CommandBus::validateSnapshotForLoad(ProjectSnapshot snapshot)
+{
+    if (auto err = internal::validateProjectSnapshot(snapshot))
+        return {std::nullopt, std::move(err)};
+    return {ValidatedSnapshot(std::move(snapshot)), std::nullopt};
+}
+
+std::unique_ptr<CommandBus> CommandBus::fromValidatedSnapshot(ValidatedSnapshot validated,
+                                                              std::uint64_t initialRevision)
+{
+    return std::unique_ptr<CommandBus>(new CommandBus(
+        std::make_unique<Impl>(schema::createProjectTreeFromSnapshot(validated.snapshot_), initialRevision)));
+}
+
 CommandBus::CreateResult CommandBus::fromSnapshot(const ProjectSnapshot &snapshot, std::uint64_t initialRevision)
 {
     if (auto err = validateSnapshot(snapshot))
@@ -385,5 +399,10 @@ void CommandBus::removeObserver(ObserverToken token)
             return;
         }
     }
+}
+
+bool CommandBus::isNotifying() const noexcept
+{
+    return impl_ && impl_->notifying;
 }
 } // namespace deejai

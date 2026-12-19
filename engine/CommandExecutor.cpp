@@ -1221,10 +1221,11 @@ std::optional<CommandError> validateProjectSnapshot(const ProjectSnapshot &snaps
         mediaDurations.emplace(media.id, media.durationSamples);
     }
 
-    std::unordered_map<Id, Id> busOutputs;
-    busOutputs.reserve(snapshot.buses.size());
-    for (const auto &bus : snapshot.buses)
+    std::unordered_map<std::string_view, std::size_t> busIndices;
+    busIndices.reserve(snapshot.buses.size());
+    for (std::size_t i = 0; i < snapshot.buses.size(); ++i)
     {
+        const auto &bus = snapshot.buses[i];
         if (auto err = registerUniqueId(bus.id, "Bus id"))
             return err;
         if (!isValidLabel(bus.name))
@@ -1234,26 +1235,45 @@ std::optional<CommandError> validateProjectSnapshot(const ProjectSnapshot &snaps
             return err;
         if (auto err = validateEffects(bus.effects))
             return err;
-        busOutputs.emplace(bus.id, bus.mixer.output);
+        busIndices.emplace(bus.id, i);
     }
 
-    for (const auto &bus : snapshot.buses)
+    // Build direct adjacency indices and check that every bus output exists.
+    constexpr std::size_t kMasterIndex = std::numeric_limits<std::size_t>::max();
+    std::vector<std::size_t> nextBus(snapshot.buses.size(), kMasterIndex);
+    for (std::size_t i = 0; i < snapshot.buses.size(); ++i)
     {
-        if (bus.mixer.output != kMasterOutputId && !busOutputs.contains(bus.mixer.output))
+        const auto &out = snapshot.buses[i].mixer.output;
+        if (out == kMasterOutputId)
+            continue;
+        const auto it = busIndices.find(out);
+        if (it == busIndices.end())
             return CommandError{ErrorCode::NotFound, "Output bus not found"};
+        nextBus[i] = it->second;
     }
 
-    for (const auto &bus : snapshot.buses)
+    // Linear O(N) 3-color cycle detection (0 = unvisited, 1 = visiting, 2 = verified acyclic).
+    std::vector<std::uint8_t> color(snapshot.buses.size(), 0);
+    std::vector<std::size_t> trail;
+    trail.reserve(snapshot.buses.size());
+    for (std::size_t start = 0; start < snapshot.buses.size(); ++start)
     {
-        std::unordered_set<Id> visited;
-        visited.insert(bus.id);
-        Id current = bus.mixer.output;
-        while (current != kMasterOutputId)
+        if (color[start] == 2)
+            continue;
+        trail.clear();
+        std::size_t cur = start;
+        while (cur != kMasterIndex)
         {
-            if (!visited.insert(current).second)
+            if (color[cur] == 1)
                 return CommandError{ErrorCode::CircularRoute, "Bus routing contains a cycle"};
-            current = busOutputs.at(current);
+            if (color[cur] == 2)
+                break;
+            color[cur] = 1;
+            trail.push_back(cur);
+            cur = nextBus[cur];
         }
+        for (std::size_t node : trail)
+            color[node] = 2;
     }
 
     for (const auto &track : snapshot.tracks)
@@ -1265,7 +1285,7 @@ std::optional<CommandError> validateProjectSnapshot(const ProjectSnapshot &snaps
                                 "Track name must be non-empty valid UTF-8 and contain no NUL bytes"};
         if (auto err = validateMixerScalars(track.mixer))
             return err;
-        if (track.mixer.output != kMasterOutputId && !busOutputs.contains(track.mixer.output))
+        if (track.mixer.output != kMasterOutputId && !busIndices.contains(track.mixer.output))
             return CommandError{ErrorCode::NotFound, "Output bus not found"};
         if (auto err = validateEffects(track.effects))
             return err;
