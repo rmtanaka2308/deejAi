@@ -1,6 +1,6 @@
 # 0006. Operações longas como trabalhos com progresso
 
-- Estado: Proposta
+- Estado: Aceita
 - Data: 2026-12-19
 
 ## Contexto
