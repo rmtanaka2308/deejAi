@@ -4,7 +4,7 @@ Feito em 2026-12-19, sobre o commit `4490a02` da `main` (Tracktion Engine fixado
 
 ## Resposta curta
 
-**O time-stretch de dentro do Tracktion não serve. Esticar o áudio nós mesmos, antes de tocar, resolve a sincronia e os buracos** e mantém o Tracktion como motor: veja [a medição](#pré-renderização-feita-por-nós-medida-depois-por-claude) e o [ADR 0004](../adr/0004-time-stretch-pre-renderizado.md), que espera a decisão de Ricardo.
+**O time-stretch de dentro do Tracktion não serve. Esticar o áudio nós mesmos, antes de tocar, resolve a sincronia e os buracos** e mantém o Tracktion como motor: veja [a medição](#pré-renderização-feita-por-nós-medida-depois-por-claude) e o [ADR 0004](../adr/0004-time-stretch-pre-renderizado.md), aceito por Ricardo em 19/12/2026.
 
 Ficam dois pontos pendentes, os dois com saída conhecida e ainda não construída:
 - **Estalo quando a reprodução salta** (volta do loop da região ou pulo). Acontece também sem esticar nada, porque é do transporte do Tracktion. Está na issue #57.

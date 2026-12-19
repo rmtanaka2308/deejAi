@@ -1,6 +1,6 @@
 # 0004. Time-stretch preparado por nós, antes de tocar
 
-- Estado: Proposta
+- Estado: Aceita
 - Data: 2026-12-19
 
 ## Contexto
