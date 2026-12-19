@@ -1,6 +1,6 @@
 # Prova de carga do Tracktion e análise das alternativas
 
-Feito em 2026-12-19, depois do [teste da F0-4](f0-4-audio.md), para Ricardo decidir o motor de áudio. Este documento não adota nenhum motor.
+Feito em 2026-12-19, depois do [teste da F0-4](f0-4-audio.md), para Ricardo decidir o motor de áudio. Este documento não adota nenhum motor. A decisão veio depois, no [ADR 0003](../adr/0003-tracktion-engine.md).
 
 ## Resposta curta
 

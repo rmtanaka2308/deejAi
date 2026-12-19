@@ -90,7 +90,7 @@ O áudio nunca pode falhar por causa da IA, da rede ou da interface: a thread de
 | Código | Requisito | Meta |
 | --- | --- | --- |
 | RNF-01 | Latência de saída com buffer de 256 amostras a 48 kHz | cerca de 5 ms, sem estalos em PC médio. No Windows, medir com WASAPI exclusivo ou ASIO; o modo compartilhado pode ficar acima da meta |
-| RNF-02 | Thread de áudio sem alocação de memória, locks ou chamadas de sistema | regra obrigatória, verificada em revisão e, onde o compilador permitir, por RealtimeSanitizer na CI de Linux |
+| RNF-02 | Thread de áudio sem alocação de memória, locks ou chamadas de sistema | regra obrigatória, verificada em revisão e, onde o compilador permitir, por RealtimeSanitizer na CI de Linux. As travas internas do Tracktion são a única exceção ([ADR 0003](adr/0003-tracktion-engine.md)) |
 | RNF-03 | Projeto de 32 faixas com 4 efeitos cada tocando sem falhas | PC com 8 núcleos e 16 GB de RAM |
 | RNF-04 | Sistemas operacionais | Windows primeiro (PC desktop do Ricardo); Linux e macOS depois |
 | RNF-05 | Uma ação da IA via MCP é aplicada e confirmada | menos de 100 ms por ferramenta, sem contar o tempo do modelo. Em operações longas (importar, exportar, analisar, separar stems), o prazo vale para confirmar o início; progresso e conclusão são avisados depois |
@@ -108,7 +108,7 @@ O app é um processo C++ com JUCE que guarda o projeto e toca o áudio, mais um 
 
 *Diagram: A IA, a interface e a sala só mudam o projeto pelo barramento de comandos (arquitetura · app do estúdio, ponte de agentes e serviços externos)*
 
-A IA nunca toca no arquivo do projeto: ela chama ferramentas no Servidor MCP, que viram comandos. O motor de áudio roda isolado na thread de tempo real e nunca lê o modelo direto: a cada mudança, ele recebe por uma estrutura sem lock uma cópia imutável do que precisa tocar. As cópias antigas são liberadas fora da thread de áudio.
+A IA nunca toca no arquivo do projeto: ela chama ferramentas no Servidor MCP, que viram comandos. O motor de áudio roda isolado na thread de tempo real e nunca lê o modelo direto: a cada mudança, ele recebe por uma estrutura sem lock uma cópia imutável do que precisa tocar. As cópias antigas são liberadas fora da thread de áudio. Com o Tracktion, essa cópia é o projeto interno dele, montado a partir do nosso modelo em um sentido só ([ADR 0003](adr/0003-tracktion-engine.md)).
 
 ## Componentes
 
@@ -116,7 +116,7 @@ O app tem um dono único do estado: o Modelo do projeto. Interface, IA e modo sa
 
 | Componente | Linguagem | Responsabilidade | Bibliotecas |
 | --- | --- | --- | --- |
-| Motor de áudio | C++ | Grafo de áudio, mixagem, efeitos, transporte, thread em tempo real | JUCE 9 (AudioProcessorGraph, AudioDeviceManager) |
+| Motor de áudio | C++ | Grafo de áudio, mixagem, efeitos, transporte, thread em tempo real | Tracktion Engine com correções nossas, sobre o JUCE 9 ([ADR 0003](adr/0003-tracktion-engine.md)) |
 | Modelo do projeto | C++ | Estado do projeto (faixas, clipes, mixer, automação), salvar e carregar | JUCE ValueTree (sugestão) |
 | Barramento de comandos | C++ | Recebe comandos tipados, valida, aplica no modelo, registra no desfazer | JUCE UndoManager (sugestão), configurado para não descartar passos: por padrão ele apaga os mais antigos, o que violaria o RF-07 |
 | Interface | C++ ou React | Linha do tempo, mixer, navegador de arquivos, painel de chat | React dentro do WebView do JUCE (decidido em 19/12/2026) |
@@ -125,7 +125,7 @@ O app tem um dono único do estado: o Modelo do projeto. Interface, IA e modo sa
 | Importador de mídia | C++ | Abre qualquer áudio ou vídeo e converte para PCM interno | FFmpeg (libavformat, libavcodec, libswresample) |
 | Analisador | C++ | BPM, batidas, downbeats, tom, blocos, seções | Essentia (sugestão; licença AGPL, ok para uso pessoal) |
 | Separador de stems | Python ou ONNX | Voz, bateria, baixo, outros | Demucs (sugestão), rodando como processo separado |
-| Time-stretch e pitch | C++ | Mudar tempo sem mudar tom e vice-versa | Rubber Band Library (sugestão; GPL) |
+| Time-stretch e pitch | C++ | Mudar tempo sem mudar tom e vice-versa | A definir no teste F1-14: Signalsmith Stretch ou Rubber Band, pelo Tracktion (sugestão) |
 | Biblioteca local | C++ | Escaneia pastas, lê tags, guarda análise e gêneros | SQLite; TagLib para tags (sugestão) |
 | Integração Spotify | C++ ou TypeScript | Login OAuth com PKCE, top artistas e músicas, playlists | Spotify Web API |
 | Integração MusicBrainz | C++ ou TypeScript | Gêneros e tags por artista e gravação, casamento por ISRC | MusicBrainz Web Service v2 |
@@ -395,7 +395,8 @@ Três decisões vieram da conversa (1 a 3); as outras surgiram ao escrever este 
 | 6 | Como iniciar o Claude Code | Binário `claude` em stream-json; Claude Agent SDK | Binário direto, por ficar mais claro dentro dos termos da Anthropic para uso com assinatura. Com o repositório público isso pesa mais, porque outras pessoas usariam as próprias contas e o SDK pede chave de API | Fase 2 |
 | 7 | Duração de um tema | 1 faixa; N faixas; até alguém votar | Continua até haver tema na fila; troca no próximo ponto de troca | Fase 5 |
 | 8 | Outros sistemas | Só Windows; Windows e Linux; os três | Decidido: Windows primeiro, porque o desenvolvimento acontece no PC desktop do Ricardo (substitui a decisão anterior, de Linux primeiro) | Fase 4 |
-| 9 | Bibliotecas de análise e stretch | Essentia ou madmom/Beat This; Rubber Band ou Signalsmith Stretch | Testar as duas de cada com 10 faixas e ficar com a mais precisa | Fase 3A |
+| 9 | Bibliotecas de análise e stretch | Essentia ou madmom/Beat This; Rubber Band ou Signalsmith Stretch | Testar as duas de cada com 10 faixas e ficar com a mais precisa. O teste F1-14 adianta a parte do stretch | Fase 3A |
+| 10 | Motor de áudio | Próprio sobre o JUCE; Tracktion Engine | Decidido em 19/12/2026: Tracktion com correções nossas ([ADR 0003](adr/0003-tracktion-engine.md)) | Fase 1 |
 
 ### Base do app: C++ com JUCE ou Rust com fastframe
 
