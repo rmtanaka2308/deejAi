@@ -226,7 +226,7 @@ A IA não ouve o áudio. Para ela mixar, `get_mix_report` devolve números: loud
 
 **Referências no chat (RF-29)**
 
-- Um **trecho** é um intervalo em batidas em uma ou mais faixas. Selecionar na linha do tempo cria a referência no chat; um pedido pode ter várias.
+- Um **trecho** é um intervalo em batidas em uma ou mais faixas. Com o chat aberto, selecionar na linha do tempo já cria a referência; com ele recolhido, um botão cita a seleção. Um pedido pode ter várias.
 - Cada referência mostra nome, faixa e compassos, e pode ser removida. Clicar em um trecho toca só aquele intervalo, com as faixas selecionadas, sem mudar mudo, solo ou qualquer coisa do projeto.
 - `@` abre uma lista com busca dos objetos do projeto: faixas, clipes, efeitos, marcadores e mídias.
 - O agente recebe o tipo, o `id` e, nos trechos, o início e o fim em batidas. Nunca recebe só o nome, que pode se repetir.
