@@ -44,50 +44,134 @@ export function errorMessage(code: ErrorCode) {
 
 type Update = ChangeEvent & { project?: ProjectSnapshot }
 
+function parseEvent(text: string): ChangeEvent {
+  const event = JSON.parse(text)
+  if (!event || typeof event.projectId !== 'string' || !event.projectId ||
+      !Number.isSafeInteger(event.revision) || event.revision < 0 ||
+      typeof event.canUndo !== 'boolean' || typeof event.canRedo !== 'boolean' ||
+      !Array.isArray(event.affectedIds) || !event.affectedIds.every((id: unknown) => typeof id === 'string'))
+    throw new Error('O motor enviou uma alteração inválida.')
+  return event
+}
+
 export function createClient(transport: Transport) {
   async function send(request: Request): Promise<Response> {
     return JSON.parse(await transport.send(JSON.stringify(request)))
   }
-  let snapshotRevision = 0
-  async function read() {
-    const result = await send({ op: 'readProject' })
-    if (result.ok && result.project) snapshotRevision = Math.max(snapshotRevision, result.revision)
+  const read = () => send({ op: 'readProject' })
+  const beginTransaction = (label: string) => send({ op: 'beginTransaction', label })
+  const commitTransaction = () => send({ op: 'commitTransaction' })
+
+  async function withTransaction<T>(label: string, fn: () => T | Promise<T>): Promise<T> {
+    const opened = await beginTransaction(label)
+    if (!opened.ok) throw opened.error
+    let result: T
+    try {
+      result = await fn()
+    } catch (error) {
+      // Cleanup failure must not replace the original editing error.
+      await commitTransaction().catch(() => {})
+      throw error
+    }
+    const closed = await commitTransaction()
+    if (!closed.ok) throw closed.error
     return result
   }
 
   function subscribe(notify: (update: Update) => void, onError: (error: unknown) => void) {
-    let revision = 0
     let active = true
-    let pending = 0
+    let baseline: Pick<ChangeEvent, 'projectId' | 'revision'> | undefined
+    let target: ChangeEvent | undefined
+    let reading = false
+    let invalidated = false
+
+    function report(error: unknown) {
+      if (!active) return
+      try { onError(error) } catch { /* Isolate listeners on the JUCE dispatcher. */ }
+    }
+
+    function deliver(update: Update) {
+      baseline = { projectId: update.projectId, revision: update.revision }
+      try { notify(update) } catch (error) { report(error) }
+    }
 
     async function refresh() {
-      const result = await send({ op: 'readProject' })
-      if (!active || result.revision <= Math.max(revision, snapshotRevision) || result.revision < pending) return
-      if (!result.ok) throw result.error
-      if (!result.project) throw new Error('O motor não enviou o projeto.')
-      revision = result.revision
-      notify({ ...result, affectedIds: [] })
+      if (reading || !active) return
+      reading = true
+      let requested = target
+      try {
+        // One outstanding read. Retry once for an unchanged target, even if
+        // the motor keeps returning a stale snapshot.
+        let retried = false
+        while (active) {
+          requested = target
+          invalidated = false
+          const result = await read()
+          if (!active) return
+          if (!result.ok) throw result.error
+          if (!result.project?.id) throw new Error('O motor não enviou o projeto.')
+          const projectId = result.project.id
+          const behind = target && (target.projectId !== projectId || target.revision > result.revision)
+          if (invalidated || behind) {
+            if (retried && requested === target && !invalidated)
+              throw new Error('O motor ainda não enviou a versão atual do projeto.')
+            retried = true
+            continue
+          }
+          target = undefined
+          reading = false
+          if (projectId !== baseline?.projectId || result.revision > baseline.revision)
+            deliver({ ...result, projectId, affectedIds: [] })
+          return
+        }
+      } catch (error) {
+        const changedDuringRead = target !== requested || invalidated
+        if (!changedDuringRead) target = undefined
+        reading = false
+        report(error)
+        if (changedDuringRead && active) void refresh()
+      }
+    }
+
+    function invalidate() {
+      invalidated = true
+      void refresh()
     }
 
     const stop = transport.listen(text => {
-      const event: ChangeEvent = JSON.parse(text)
-      revision = Math.max(revision, snapshotRevision)
-      if (!active || event.revision <= Math.max(revision, pending)) return
-      if (event.revision !== revision + 1) {
-        pending = event.revision
-        void refresh().catch(error => { if (active) onError(error) })
+      if (!active) return
+      let change: ChangeEvent
+      try { change = parseEvent(text) } catch (error) {
+        report(error)
+        invalidate()
         return
       }
-      revision = event.revision
-      notify(event)
+      const latest = target ?? baseline
+      if (change.projectId === latest?.projectId && change.revision <= latest.revision) return
+      if (!reading && change.projectId === baseline?.projectId && change.revision === baseline.revision + 1) {
+        deliver(change)
+        return
+      }
+      target = change
+      void refresh()
     })
-    return () => { active = false; stop() }
+    const doc = globalThis.document
+    function visibilityChanged() {
+      if (doc.visibilityState === 'visible') invalidate()
+    }
+    doc?.addEventListener('visibilitychange', visibilityChanged)
+    void refresh()
+    return () => {
+      active = false
+      doc?.removeEventListener('visibilitychange', visibilityChanged)
+      stop()
+    }
   }
+
   return {
     execute: (command: Command) => send({ op: 'execute', command }),
     group: (label: string, commands: Command[]) => send({ op: 'executeGroup', label, commands }),
-    beginTransaction: (label: string) => send({ op: 'beginTransaction', label }),
-    commitTransaction: () => send({ op: 'commitTransaction' }),
+    beginTransaction, commitTransaction, withTransaction,
     undo: () => send({ op: 'undo' }),
     redo: () => send({ op: 'redo' }),
     read, subscribe,

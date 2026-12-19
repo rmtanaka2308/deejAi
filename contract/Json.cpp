@@ -124,7 +124,20 @@ struct Reader
         }
         double n = 0;
         auto result = std::from_chars(start, rest.data(), n);
-        if (result.ec != std::errc{} || result.ptr != rest.data() || !std::isfinite(n))
+        // from_chars reports both overflow and underflow as out_of_range.
+        // Only the latter has magnitude below one. Keep checking the decimal
+        // digits below, so an underflowed fraction still fails integer validation.
+        if (result.ec == std::errc::result_out_of_range && result.ptr == rest.data())
+        {
+            auto first = start + (*start == '-');
+            while (first != mantissaEnd && (*first == '0' || *first == '.'))
+                ++first;
+            const auto integerDigits = point - first + (first > point ? 1 : 0);
+            if (first != mantissaEnd && integerDigits + exponent > 0)
+                fail();
+            n = *start == '-' ? -0.0 : 0.0;
+        }
+        else if (result.ec != std::errc{} || result.ptr != rest.data() || !std::isfinite(n))
             fail();
         // Inspect decimal digits too: 9007199254740990.9 rounds to an integer as a double.
         Json value(n);

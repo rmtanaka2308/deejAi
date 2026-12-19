@@ -8,7 +8,17 @@ Na thread de mensagens, `handleRequest` recebe o barramento da sessão e texto J
 {"op":"execute","command":{"kind":"set_volume","targetId":"master","volumeDb":-3}}
 ```
 
-Use `executeGroup` para um grupo atômico e `beginTransaction` e `commitTransaction` para reunir os passos de um arraste. O barramento valida as regras de negócio e controla o histórico. A interface lê o retrato com `readProject` e relê quando detecta um salto nas revisões. O caminho de um erro aponta para o campo ou, quando o motor não o identifica, para o comando, o grupo ou a operação.
+O esquema é validado antes das regras de negócio do barramento. Um pedido com dois erros pode, portanto, devolver um código diferente do que o barramento daria sozinho. Por exemplo, um volume fora dos limites é recusado antes de o motor procurar o destino. O caminho aponta para o campo ou, quando o motor não o identifica, para o comando, o grupo ou a operação.
+
+Use `executeGroup` para um grupo atômico. Para reunir os passos de um arraste, use `withTransaction(label, fn)` ou o par `beginTransaction` e `commitTransaction`. Se a função falhar, o cliente tenta fechar a transação e propaga o erro original. Se a página recarregar durante o arraste, o motor confirma as alterações já aplicadas como um único passo de desfazer.
+
+## Assinaturas
+
+Cada `subscribe(notify, onError)` escuta os eventos e lê seu próprio retrato inicial. `read()` é independente. A assinatura entrega o retrato em `project` e, nas revisões consecutivas, informa os ids afetados. Ignora revisões repetidas ou atrasadas do mesmo projeto. Se `projectId` mudar, a revisão pode recomeçar em zero.
+
+Uma troca de projeto, um salto de revisão, um evento inválido ou a volta do documento ao estado visível provocam nova leitura. Só há uma leitura em andamento por assinatura. Se chegarem eventos durante a leitura, o cliente confere se o retrato já os inclui. Para uma mesma revisão pendente, tenta mais uma vez se a resposta estiver atrasada. Falhas chegam a `onError` e o próximo evento pode retomar a atualização. A função devolvida por `subscribe` cancela os ouvintes e descarta respostas pendentes.
+
+O JUCE verifica a visibilidade do próprio componente, que pode mudar sem aviso do documento. Quando o componente está oculto, o app guarda o último evento e o envia ao reaparecer. Se vários eventos se acumularem, o salto de revisão aciona a releitura.
 
 ## Como acrescentar um comando
 

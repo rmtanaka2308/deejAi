@@ -4,6 +4,7 @@
 #include "Version.h"
 #include <iostream>
 #include <juce_gui_extra/juce_gui_extra.h>
+#include <utility>
 
 namespace
 {
@@ -29,13 +30,49 @@ std::optional<Browser::Resource> resourceFor(const juce::String &path)
 class AppBrowser final : public Browser
 {
   public:
-    using Browser::Browser;
+    AppBrowser(const Browser::Options &options, deejai::CommandBus &session) : Browser(options), bus(session)
+    {
+    }
+
+    juce::String request(const std::string &text)
+    {
+        juce::ScopedValueSetter<bool> processing(inRequest, true);
+        return juce::String::fromUTF8(deejai::handleRequest(bus, text).c_str());
+    }
+
+    void publish(const juce::String &text)
+    {
+        synchronousChange |= inRequest;
+        if (isVisible())
+            emitEventIfBrowserIsVisible("projectChanged", text);
+        else
+            pendingChange = text;
+    }
+
+    bool synchronousChange = false;
 
   private:
+    void visibilityChanged() override
+    {
+        Browser::visibilityChanged();
+        // JUCE tests the component flag, independently of document.visibilityState.
+        // One event suffices: a revision gap triggers a full read.
+        if (isVisible() && pendingChange.isNotEmpty())
+            publish(std::exchange(pendingChange, juce::String{}));
+    }
+
     bool pageAboutToLoad(const juce::String &url) override
     {
-        return url == getResourceProviderRoot();
+        if (url != getResourceProviderRoot())
+            return false;
+        // The previous page can no longer finish its drag.
+        if (bus.hasActiveTransaction())
+            bus.commitTransaction();
+        return true;
     }
+    deejai::CommandBus &bus;
+    juce::String pendingChange;
+    bool inRequest = false;
     void newWindowAttemptingToLoad(const juce::String &) override
     {
     }
@@ -44,12 +81,13 @@ class AppBrowser final : public Browser
 class Window final : public juce::DocumentWindow
 {
   public:
-    explicit Window(Browser::Options options, const deejai::BenchmarkOptions &benchmarkOptions = {})
+    explicit Window(Browser::Options options, deejai::CommandBus &bus,
+                    const deejai::BenchmarkOptions &benchmarkOptions = {})
         : DocumentWindow("deejAi", juce::Colours::darkslategrey, allButtons)
     {
         setUsingNativeTitleBar(true);
         setResizable(true, false);
-        setContentOwned(new AppBrowser(options), false);
+        setContentOwned(new AppBrowser(options, bus), false);
         if (benchmarkOptions.enabled)
         {
             deejai::applyWindowModeAndFocus(this, benchmarkOptions);
@@ -62,7 +100,7 @@ class Window final : public juce::DocumentWindow
         browser().goToURL(Browser::getResourceProviderRoot());
     }
 
-    Browser &browser()
+    AppBrowser &browser()
     {
         return *static_cast<AppBrowser *>(getContentComponent());
     }
@@ -101,6 +139,7 @@ class Application final : public juce::JUCEApplication, private juce::Timer
         auto options =
             Browser::Options{}
                 .withNativeIntegrationEnabled()
+                .withKeepPageLoadedWhenBrowserIsHidden()
                 .withResourceProvider(resourceFor)
                 .withInitialisationData("selfTest", selfTest)
                 .withNativeFunction("projectRequest",
@@ -108,7 +147,10 @@ class Application final : public juce::JUCEApplication, private juce::Timer
                                         auto text = args.size() == 1 && args[0].isString()
                                                         ? args[0].toString().toStdString()
                                                         : std::string{};
-                                        complete(juce::String::fromUTF8(deejai::handleRequest(bus, text).c_str()));
+                                        if (window)
+                                            complete(window->browser().request(text));
+                                        else
+                                            complete(juce::var{});
                                     })
                 .withNativeFunction("getVersion",
                                     [this](const auto &, auto complete) {
@@ -117,13 +159,16 @@ class Application final : public juce::JUCEApplication, private juce::Timer
                                             window->browser().emitEventIfBrowserIsVisible("engineStatus", readyMessage);
                                     })
                 .withEventListener("interfaceReady", [this](const juce::var &payload) {
-                    if (selfTest && static_cast<bool>(payload["commandsOk"]) &&
+                    if (!selfTest || !window)
+                        return;
+                    if (!window->browser().synchronousChange && static_cast<bool>(payload["commandsOk"]) &&
                         payload["version"].toString() == getApplicationVersion() &&
                         payload["status"].toString() == readyMessage)
-                    {
                         setApplicationReturnValue(0);
-                        quit();
-                    }
+                    else
+                        std::cerr << "Command self-test failed at revision " << bus.revision()
+                                  << ", transaction active: " << bus.hasActiveTransaction() << std::endl;
+                    quit();
                 });
         if (benchmark.enabled)
         {
@@ -181,11 +226,20 @@ class Application final : public juce::JUCEApplication, private juce::Timer
             return;
         }
 #endif
-        window = std::make_unique<Window>(options, benchmark);
-        observer = bus.addObserver([this](const deejai::ChangeEvent &event) {
-            if (window)
-                window->browser().emitEventIfBrowserIsVisible(
-                    "projectChanged", juce::String::fromUTF8(deejai::encodeChange(bus, event).c_str()));
+        window = std::make_unique<Window>(options, bus, benchmark);
+        const juce::Component::SafePointer<AppBrowser> browser(&window->browser());
+        observer = bus.addObserver([this, browser, projectId = bus.snapshot().id](const deejai::ChangeEvent &event) {
+            const auto text = juce::String::fromUTF8(deejai::encodeChange(bus, event, projectId).c_str());
+            const bool testHidden = selfTest && event.revision == 1;
+            juce::MessageManager::callAsync([browser, text, testHidden] {
+                if (browser == nullptr)
+                    return;
+                if (testHidden)
+                    browser->setVisible(false);
+                browser->publish(text);
+                if (testHidden)
+                    browser->setVisible(true);
+            });
         });
     }
 

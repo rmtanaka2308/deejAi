@@ -599,6 +599,7 @@
     "ChangeEvent": {
       "type": "object",
       "properties": {
+        "projectId": { "type": "string" },
         "revision": { "$ref": "#/$defs/Index" },
         "canUndo": { "type": "boolean" },
         "canRedo": { "type": "boolean" },
@@ -607,7 +608,7 @@
           "items": { "type": "string" }
         }
       },
-      "required": ["revision", "canUndo", "canRedo", "affectedIds"],
+      "required": ["projectId", "revision", "canUndo", "canRedo", "affectedIds"],
       "additionalProperties": false
     },
     "Success": {

@@ -300,6 +300,7 @@ export type CommandError = {
 }
 
 export type ChangeEvent = {
+  projectId: string
   revision: Index
   canUndo: boolean
   canRedo: boolean

@@ -24,8 +24,11 @@ function App() {
     const { backend, initialisationData } = window.__JUCE__
     const data = initialisationData as typeof initialisationData & { selfTest?: boolean[] }
     if (data.selfTest?.[0]) {
-      void testCommands().then(commandsOk => backend.emitEvent('interfaceReady', { version, status, commandsOk }))
-        .catch(() => setError('Falha ao testar a edição do projeto.'))
+      const finish = (commandsOk: boolean) => backend.emitEvent('interfaceReady', { version, status, commandsOk })
+      void testCommands().then(result => {
+        if (result === 'reload') window.location.reload()
+        else finish(result)
+      }).catch(() => finish(false))
     } else backend.emitEvent('interfaceReady', { version, status })
   }, [version, status])
 

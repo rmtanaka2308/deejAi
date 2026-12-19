@@ -55,6 +55,7 @@ TEST_CASE("Every wire edit matches the typed edit, including undo and redo")
     auto a = generateId(), b = generateId(), media = generateId(), clip = generateId(), copy = generateId(),
          right = generateId();
     auto bus1 = generateId(), bus2 = generateId(), fx = generateId(), second = generateId();
+    auto sameTrackCopy = generateId();
     constexpr std::int64_t maxSamples = 9007199254740991LL;
     struct Step
     {
@@ -83,6 +84,8 @@ TEST_CASE("Every wire edit matches the typed edit, including undo and redo")
         {SetClipFadesCommand{clip, 0.1, 0.3}, {{"clipId", clip}, {"fadeInBeats", 0.1}, {"fadeOutBeats", 0.3}}},
         {DuplicateClipCommand{clip, copy, 9, a},
          {{"clipId", clip}, {"newClipId", copy}, {"startBeat", 9}, {"targetTrackId", a}}},
+        {DuplicateClipCommand{clip, sameTrackCopy, 12},
+         {{"clipId", clip}, {"newClipId", sameTrackCopy}, {"startBeat", 12}}},
         {SplitClipCommand{clip, right, 4.25}, {{"clipId", clip}, {"rightClipId", right}, {"splitBeat", 4.25}}},
         {DeleteClipCommand{right}, {{"clipId", right}}},
         {SetVolumeCommand{a, -4.75}, {{"targetId", a}, {"volumeDb", -4.75}}},
@@ -204,6 +207,22 @@ TEST_CASE("Malformed and imprecise requests never reach the bus")
     REQUIRE(bus.snapshot().media.front().durationSamples == 9007199254740991LL);
 }
 
+TEST_CASE("Underflow rounds to zero only for floating point fields")
+{
+    CommandBus bus;
+    SECTION("floating point")
+    {
+        success(bus, R"({"op":"execute","command":{"kind":"set_volume","targetId":"master","volumeDb":-1e-400}})");
+        REQUIRE(parse("1e-400").number() == 0);
+        REQUIRE(parse("5e-324").number() > 0);
+    }
+    SECTION("integer")
+    {
+        rejected(bus, R"({"op":"execute","command":{"kind":"set_time_signature","numerator":1e-400,"denominator":4}})",
+                 "WrongType", "command.numerator");
+    }
+}
+
 TEST_CASE("Groups are atomic and a drag creates one undo step")
 {
     CommandBus bus;
@@ -218,6 +237,8 @@ TEST_CASE("Groups are atomic and a drag creates one undo step")
     bus.addObserver([&](const ChangeEvent &e) { event = parse(encodeChange(bus, e)); });
     success(bus, group(Object{{"kind", "set_pan"}, {"targetId", id}, {"pan", 0.25}}));
     validate(event, definitions()["ChangeEvent"]);
+    REQUIRE(event.has("projectId"));
+    REQUIRE(event["projectId"].str() == bus.snapshot().id);
     REQUIRE(event["revision"].number() == 1);
     REQUIRE(event["affectedIds"].array().front().str() == id);
     REQUIRE(event["canUndo"].boolean());

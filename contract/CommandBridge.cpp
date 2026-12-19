@@ -190,9 +190,10 @@ std::string handleRequest(CommandBus &bus, std::string_view text)
         return encode(std::move(response));
     }
 }
-std::string encodeChange(const CommandBus &bus, const ChangeEvent &event)
+std::string encodeChange(const CommandBus &bus, const ChangeEvent &event, std::string_view projectId)
 {
     auto change = state(bus);
+    change.emplace("projectId", projectId.empty() ? bus.snapshot().id : std::string(projectId));
     change.emplace("affectedIds", wire::Array(event.affectedIds.begin(), event.affectedIds.end()));
     return wire::encode(std::move(change));
 }
