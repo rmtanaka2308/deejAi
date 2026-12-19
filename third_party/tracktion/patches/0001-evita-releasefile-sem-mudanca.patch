@@ -1,0 +1,31 @@
+Motivo: evitar o fechamento do arquivo em cache quando um clipe é movido ou dividido.
+
+Em AudioClipBase::timerCallback(), quando lastProxy == newProxy (! proxyChanged),
+o Tracktion chamava AudioFileManager::releaseFile (newProxy). Sem time-stretch,
+newProxy é o arquivo original (compartilhado entre clipes); com time-stretch,
+getCachedClipFileWithPrefix() inclui clip.itemID (então o proxy é por clipe, não
+compartilhado), mas o hash em getProxyHash() não depende da posição inicial, de
+modo que mover o clipe que toca ainda fechava seu próprio proxy. Proxies de
+formato comprimido (getFileForCachedFileRender()) também são compartilhados.
+Em todos esses casos, o leitor em cache era fechado, fazendo a thread de áudio
+esperar até 3 ms e tocar silêncio.
+
+Os caminhos que realmente recriam um arquivo no mesmo endereço já liberam o cache:
+AudioFileWriter (no construtor e em closeForWriting(), que também chama
+checkFileForChanges()), ProxyGeneratorJob::render(), CompGeneratorJob::render() e
+ClipEffects. Trocar releaseFile (newProxy) por checkFileForChanges (newProxy)
+preserva a atualização quando o arquivo realmente mudou no disco (incluindo
+recarregar AudioFileInfo e avisar os thumbnails) e não fecha leitores quando o
+arquivo continua intacto.
+
+--- a/modules/tracktion_engine/model/clips/tracktion_AudioClipBase.cpp
++++ b/modules/tracktion_engine/model/clips/tracktion_AudioClipBase.cpp
+@@ -2555,7 +2555,7 @@ void AudioClipBase::timerCallback()
+ 
+     // Proxy file exists — restart playback to use it
+     if (! proxyChanged)
+-        edit.engine.getAudioFileManager().releaseFile (newProxy);
++        edit.engine.getAudioFileManager().checkFileForChanges (newProxy);
+ 
+     Selectable::changed();
+     edit.restartPlayback();

@@ -78,7 +78,7 @@ jobs:
             out/${{ matrix.dir }}/_deps
             !out/${{ matrix.dir }}/_deps/*-build
             out/${{ matrix.dir }}/sdk
-          key: windows-${{ matrix.config }}-cmake-deps-${{ hashFiles('CMakeLists.txt', 'CMakePresets.json') }}
+          key: windows-${{ matrix.config }}-cmake-deps-${{ hashFiles('CMakeLists.txt', 'CMakePresets.json', 'third_party/tracktion/CMakeLists.txt') }}
 
       - name: Ensure WebView2 Runtime is installed
         shell: pwsh
@@ -169,7 +169,7 @@ jobs:
           path: |
             out/ld/_deps
             !out/ld/_deps/*-build
-          key: linux-debug-cmake-deps-${{ hashFiles('CMakeLists.txt', 'CMakePresets.json') }}
+          key: linux-debug-cmake-deps-${{ hashFiles('CMakeLists.txt', 'CMakePresets.json', 'third_party/tracktion/CMakeLists.txt') }}
 
       - name: Configure
         shell: bash
@@ -177,7 +177,7 @@ jobs:
 
       - name: Build
         shell: bash
-        run: cmake --build --preset linux-debug
+        run: cmake --build --preset linux-debug --parallel 4
 
       - name: Test
         shell: bash

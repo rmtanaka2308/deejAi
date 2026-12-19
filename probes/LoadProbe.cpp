@@ -6,12 +6,16 @@
 #include <atomic>
 #include <chrono>
 #include <cmath>
+#include <cstdint>
+#include <cstdlib>
 #include <functional>
 #include <iostream>
 #include <memory>
 #include <numbers>
+#include <stdexcept>
 #include <thread>
 #include <tracktion_engine/tracktion_engine.h>
+#include <utility>
 #include <vector>
 #if JUCE_WINDOWS
 #define NOMINMAX

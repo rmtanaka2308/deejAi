@@ -1,0 +1,34 @@
+# Tracktion Engine com correções do deejAi
+
+O deejAi usa o Tracktion Engine no commit `7fc40718905c2e98804584831725cb39810681e5` (SHA-256 `428ea858b248d2c696e245b691099eb860c7815836dab439d0c75249243df252`), compatível com o JUCE 9.0.7 fixado na raiz do projeto ([ADR 0003](../../docs/adr/0003-tracktion-engine.md)).
+
+O arquivo [CMakeLists.txt](CMakeLists.txt) baixa a fonte original em `out/<config>/_deps/tracktion-src` (sem alterá-la), cria uma cópia em `out/<config>/tracktion_patched` e aplica os arquivos `patches/NNNN-nome.patch` em ordem numérica com `git apply`. Finais de linha LF e CRLF são normalizados na cópia antes da aplicação. Se algum patch não encaixar, a configuração para com erro.
+
+Reconfigurar sem mudar patches reaproveita a cópia já corrigida. Acrescentar, alterar ou remover um patch invalida o carimbo (`tracktion_patched.stamp`) e refaz a árvore a partir do original.
+
+O alvo estático `deejai_tracktion` compila os módulos do Tracktion uma única vez para todos os executáveis que dependem dele.
+
+## Tabela de patches
+
+| Patch | Motivo | Teste que cobre | Relatado ao projeto original |
+| --- | --- | --- | --- |
+| [0001-evita-releasefile-sem-mudanca.patch](patches/0001-evita-releasefile-sem-mudanca.patch) | `AudioClipBase::timerCallback()` chamava `releaseFile (newProxy)` mesmo quando o arquivo não mudava, fechando o leitor em cache de outros clipes que usam o mesmo arquivo (ou do próprio proxy de time-stretch ao mover o clipe que toca; proxies de time-stretch incluem `clip.itemID`, enquanto proxies de formato comprimido são compartilhados) e causando corte de som. Troca por `checkFileForChanges (newProxy)` para só liberar e atualizar quando o arquivo realmente mudou. | `tracktion.patches` ([TracktionPatchTests.cpp](../../probes/TracktionPatchTests.cpp)) e prova de carga `load_probe` | Não relatado |
+
+## Limite conhecido do patch 0001
+
+O Tracktion só percebe que um arquivo foi trocado no disco pela data de modificação. Se outro programa trocar a mídia e mantiver a data, o áudio antigo continua tocando. Sem o patch, mover um clipe atualizava o arquivo por acaso. Quem troca ou detecta a troca de uma mídia no deejAi precisa chamar `AudioFileManager::releaseFile()`; o `hash` guardado no projeto serve para detectar.
+
+## Como acrescentar uma correção
+
+1. Escreva primeiro um teste em `probes/TracktionPatchTests.cpp` (ou na suíte pertinente) que falhe sem a correção.
+2. Gere o patch relativo à raiz do repositório do Tracktion (caminhos `a/modules/...` e `b/modules/...`), com o próximo número de quatro dígitos em `patches/NNNN-descricao-curta.patch`.
+3. Explique o motivo em português no topo do arquivo `.patch`, antes das linhas `--- a/...`.
+4. Atualize a tabela acima e recompile em Debug e Release (`.\build.cmd debug` e `.\build.cmd release`).
+5. Confirme que o teste falha sem o patch e passa com ele.
+
+## Como atualizar o commit
+
+1. Atualize `DEEJAI_TRACKTION_COMMIT` e `DEEJAI_TRACKTION_SHA256` em [CMakeLists.txt](CMakeLists.txt) e em [THIRD_PARTY.md](../../THIRD_PARTY.md).
+2. Reconfigure em Debug e Release e verifique se todos os patches ainda encaixam; remova ou adapte os que já tiverem sido corrigidos ou mudado de contexto.
+3. Rode `ctest` em Debug e Release e repita a prova de carga `load_probe` (veja [docs/relatorios/f0-4-carga.md](../../docs/relatorios/f0-4-carga.md)).
+4. Confira se alguma biblioteca embutida em `modules/` mudou de versão ou licença e atualize [THIRD_PARTY.md](../../THIRD_PARTY.md).
