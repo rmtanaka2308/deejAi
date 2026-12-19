@@ -1,7 +1,9 @@
 import { useEffect, useState } from 'react'
 import { createRoot } from 'react-dom/client'
+import { getNativeFunction } from '@juce-framework/webview'
 import { listenForStatus, requestVersion } from './bridge'
 import { Status } from './Status'
+import { BenchmarkConfig, TimelineBenchmarkApp } from './TimelineBenchmarkApp'
 import './app.css'
 
 function App() {
@@ -26,4 +28,22 @@ function App() {
   </>
 }
 
-createRoot(document.getElementById('root')!).render(<App />)
+const root = createRoot(document.getElementById('root')!)
+const functions = window.__JUCE__?.initialisationData.__juce__functions ?? []
+
+if (functions.includes('getBenchmarkConfig')) {
+  getNativeFunction('getBenchmarkConfig')()
+    .then(config => {
+      const parsed = config as BenchmarkConfig | null
+      if (parsed?.enabled) {
+        root.render(<TimelineBenchmarkApp config={parsed} />)
+      } else {
+        root.render(<App />)
+      }
+    })
+    .catch(() => {
+      root.render(<App />)
+    })
+} else {
+  root.render(<App />)
+}
