@@ -1,0 +1,28 @@
+# Contrato de comandos v1
+
+O arquivo `v1.schema.json` usa JSON Schema 2020-12. A raiz descreve um pedido. Em `$defs` ficam também `Response`, `ChangeEvent` e `ProjectSnapshot`. O CMake embute o esquema no motor.
+
+Na thread de mensagens, `handleRequest` recebe o barramento da sessão e texto JSON em UTF-8. O WebView chama `projectRequest` e escuta `projectChanged`. Cada pedido admite até 1 MiB e profundidade 32, com a raiz no nível zero. Chaves repetidas, caracteres NUL e amostras fora do intervalo inteiro seguro do JavaScript são recusados.
+
+```json
+{"op":"execute","command":{"kind":"set_volume","targetId":"master","volumeDb":-3}}
+```
+
+O esquema é validado antes das regras de negócio do barramento. Um pedido com dois erros pode, portanto, devolver um código diferente do que o barramento daria sozinho. Por exemplo, um volume fora dos limites é recusado antes de o motor procurar o destino. O caminho aponta para o campo ou, quando o motor não o identifica, para o comando, o grupo ou a operação.
+
+Use `executeGroup` para um grupo atômico. Para reunir os passos de um arraste, use `withTransaction(label, fn)` ou o par `beginTransaction` e `commitTransaction`. Se a função falhar, o cliente tenta fechar a transação e propaga o erro original. Se a página recarregar durante o arraste, o motor confirma as alterações já aplicadas como um único passo de desfazer.
+
+## Assinaturas
+
+Cada `subscribe(notify, onError)` escuta os eventos e lê seu próprio retrato inicial. `read()` é independente. A assinatura entrega o retrato em `project` e, nas revisões consecutivas, informa os ids afetados. Ignora revisões repetidas ou atrasadas do mesmo projeto. Se `projectId` mudar, a revisão pode recomeçar em zero. Com o mesmo `projectId`, a revisão nunca pode diminuir enquanto a página estiver aberta: quem reabrir o mesmo projeto precisa continuar a contagem ou recarregar a página, senão as edições seguintes são ignoradas.
+
+Uma troca de projeto, um salto de revisão, um evento inválido ou a volta do documento ao estado visível provocam nova leitura. Só há uma leitura em andamento por assinatura. Se chegarem eventos durante a leitura, o cliente confere se o retrato já os inclui. Para uma mesma revisão pendente, tenta mais uma vez se a resposta estiver atrasada. Se a leitura trouxer um projeto diferente do citado no evento, vale a leitura, porque o evento é de um projeto que já foi fechado. Falhas chegam a `onError` e o próximo evento pode retomar a atualização. A função devolvida por `subscribe` cancela os ouvintes e descarta respostas pendentes.
+
+O JUCE verifica a visibilidade do próprio componente, que pode mudar sem aviso do documento. Quando o componente está oculto, o app guarda o último evento e o envia ao reaparecer. Se vários eventos se acumularem, o salto de revisão aciona a releitura.
+
+## Como acrescentar um comando
+
+1. Acrescente o comando tipado ao motor e defina o objeto em `$defs`, com `kind.const` igual a `commandName()`. Liste os campos obrigatórios, feche o objeto com `additionalProperties: false` e inclua a referência em `Command.oneOf`.
+2. Faça a conversão em `CommandBridge.cpp` e acrescente um caso com valores distintos em `ContractTests.cpp`. Se usar uma palavra-chave nova, implemente-a em `Validation.cpp` e `generate.mjs` com testes.
+3. Na raiz, rode `node contract/generate.mjs` e versione `ui/contract.generated.ts`. Para conferir sem alterar arquivos, rode `node contract/generate.mjs --check`. A CI e o CTest fazem essa conferência.
+4. Se houver um código de erro novo, atualize o esquema, o mapeamento C++ e a mensagem em `ui/commands.ts`. Rode `build.cmd debug` e `build.cmd release`.
