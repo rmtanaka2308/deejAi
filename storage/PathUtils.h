@@ -74,6 +74,7 @@ struct FileIdentity
     std::uint64_t index = 0;
     std::uint64_t size = 0;
     std::int64_t modified = 0;
+    std::int64_t changed = 0; // Set by the file system; restoring the modified date does not restore it.
 
     bool operator==(const FileIdentity &) const = default;
 };

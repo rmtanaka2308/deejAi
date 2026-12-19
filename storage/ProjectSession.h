@@ -50,6 +50,7 @@ class ProjectSession
         // message thread (e.g., juce::MessageManager::callAsync in the app).
         // When omitted, completions are queued and executed by pumpCompletions()
         // or waitForPendingOperations().
+        // It must only schedule the function, never run it before returning.
         MessageDispatcher dispatcher;
         // Test hooks executed on the background I/O worker thread.
         std::function<void(const std::filesystem::path &targetPath)> beforeWriteHook;

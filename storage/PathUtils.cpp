@@ -551,13 +551,14 @@ namespace
 std::optional<FileIdentity> identityFromHandle(HANDLE handle)
 {
     BY_HANDLE_FILE_INFORMATION info{};
-    if (!::GetFileInformationByHandle(handle, &info))
+    FILE_BASIC_INFO basic{};
+    if (!::GetFileInformationByHandle(handle, &info) ||
+        !::GetFileInformationByHandleEx(handle, FileBasicInfo, &basic, sizeof(basic)))
         return std::nullopt;
     const auto join = [](DWORD high, DWORD low) { return (static_cast<std::uint64_t>(high) << 32) | low; };
-    return FileIdentity{
-        info.dwVolumeSerialNumber, join(info.nFileIndexHigh, info.nFileIndexLow),
-        join(info.nFileSizeHigh, info.nFileSizeLow),
-        static_cast<std::int64_t>(join(info.ftLastWriteTime.dwHighDateTime, info.ftLastWriteTime.dwLowDateTime))};
+    return FileIdentity{info.dwVolumeSerialNumber, join(info.nFileIndexHigh, info.nFileIndexLow),
+                        join(info.nFileSizeHigh, info.nFileSizeLow), basic.LastWriteTime.QuadPart,
+                        basic.ChangeTime.QuadPart};
 }
 
 HANDLE openEntryNoFollow(const std::filesystem::path &path, DWORD access)
@@ -585,12 +586,16 @@ std::optional<FileIdentity> fileIdentityLong(const std::filesystem::path &path)
         return std::nullopt;
 #if defined(__APPLE__)
     const auto &modified = st.st_mtimespec;
+    const auto &changed = st.st_ctimespec;
 #else
     const auto &modified = st.st_mtim;
+    const auto &changed = st.st_ctim;
 #endif
+    const auto toNanoseconds = [](const struct timespec &time) {
+        return static_cast<std::int64_t>(time.tv_sec) * 1'000'000'000 + time.tv_nsec;
+    };
     return FileIdentity{static_cast<std::uint64_t>(st.st_dev), static_cast<std::uint64_t>(st.st_ino),
-                        static_cast<std::uint64_t>(st.st_size),
-                        static_cast<std::int64_t>(modified.tv_sec) * 1'000'000'000 + modified.tv_nsec};
+                        static_cast<std::uint64_t>(st.st_size), toNanoseconds(modified), toNanoseconds(changed)};
 #endif
 }
 

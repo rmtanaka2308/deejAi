@@ -1036,8 +1036,20 @@ struct ProjectSession::Impl
                 if (--self->notificationDepth > 0)
                     return;
                 std::erase_if(self->observers, [](const ObserverEntry &entry) { return !entry.active; });
-                if (!self->isInNotification())
-                    drainDeferredSafely(self, alive);
+                // A destructor must not throw. Each failing callback was already taken off the
+                // queue, so the ones after it are still delivered.
+                for (bool failed = true; failed;)
+                {
+                    failed = false;
+                    try
+                    {
+                        drainDeferredSafely(self, alive);
+                    }
+                    catch (...)
+                    {
+                        failed = true;
+                    }
+                }
             }
         };
 
@@ -1101,10 +1113,27 @@ struct ProjectSession::Impl
             drainDeferredSafely(self, aliveFlag);
         };
 
-        if (dispatcher)
-            dispatcher(std::move(wrapped));
-        else
+        if (!dispatcher)
+        {
             queue->push(std::move(wrapped));
+            return;
+        }
+
+        // A dispatcher that throws may or may not have kept the function, so both copies
+        // share it and only the first one to run delivers.
+        auto pending = std::make_shared<std::function<void()>>(std::move(wrapped));
+        auto deliverOnce = [pending] {
+            if (auto run = std::exchange(*pending, nullptr))
+                run();
+        };
+        try
+        {
+            dispatcher(deliverOnce);
+        }
+        catch (...)
+        {
+            queue->push(deliverOnce);
+        }
     }
 
     OperationResult applyCreateCompletion(const std::filesystem::path &targetDir,

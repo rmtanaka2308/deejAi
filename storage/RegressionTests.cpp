@@ -1080,23 +1080,28 @@ TEST_CASE("An exception after a copied file removes that file too", "[regression
         if (++calls == 2)
             throw std::runtime_error("unexpected");
         std::error_code ec;
-        copyFileLong(from, to, ec);
+        CHECK(copyFileLong(from, to, ec));
         return OperationResult::success();
     };
     ProjectSession session(std::move(opts));
     REQUIRE(session.createProject(source, {generateId(), "Source", 48000, 120.0, {4, 4}}).ok);
-    writeFileBytes(source / "media" / "a.wav", "audio");
-    writeFileBytes(source / "media" / "b.wav", "audio");
     // A copy keeps the read-only attribute, which must not stop the rollback.
-    std::filesystem::permissions(source / "media" / "a.wav", std::filesystem::perms::owner_write,
-                                 std::filesystem::perm_options::remove);
+    for (const auto *name : {"a.wav", "b.wav"})
+    {
+        writeFileBytes(source / "media" / name, "audio");
+        std::filesystem::permissions(source / "media" / name, std::filesystem::perms::owner_write,
+                                     std::filesystem::perm_options::remove);
+    }
 
     REQUIRE_FALSE(session.saveProjectAs(temp.path / "copy").ok);
     CHECK(calls == 2);
     std::error_code ec;
     CHECK_FALSE(pathExistsLong(temp.path / "copy", ec));
-    std::filesystem::permissions(source / "media" / "a.wav", std::filesystem::perms::owner_write,
-                                 std::filesystem::perm_options::add);
+    for (const auto *name : {"a.wav", "b.wav"})
+    {
+        std::filesystem::permissions(source / "media" / name, std::filesystem::perms::owner_write,
+                                     std::filesystem::perm_options::add);
+    }
 }
 
 TEST_CASE("Completions deferred by a notification keep their order", "[regression][r4]")
@@ -1152,7 +1157,14 @@ TEST_CASE("A trailing separator does not change the project folder", "[regressio
 
 TEST_CASE("Rollback never deletes a file that replaced or changed the copied one", "[regression][r6]")
 {
-    const bool editInPlace = GENERATE(false, true);
+    enum class Change
+    {
+        Replace,
+        Edit,
+        EditKeepingSizeAndDate,
+    };
+    const auto change = GENERATE(Change::Replace, Change::Edit, Change::EditKeepingSizeAndDate);
+    const std::string theirs = change == Change::Edit ? "longer than ours" : "mine";
     RegTempDir temp;
     const auto source = temp.path / "source";
     const auto target = temp.path / "copy";
@@ -1161,9 +1173,14 @@ TEST_CASE("Rollback never deletes a file that replaced or changed the copied one
     opts.beforeWriteHook = [&](const std::filesystem::path &json) {
         if (json.parent_path() != target)
             return;
-        if (!editInPlace)
+        // Longer than the clock step that file systems use for their dates.
+        std::this_thread::sleep_for(std::chrono::milliseconds(50));
+        const auto date = std::filesystem::last_write_time(media);
+        if (change == Change::Replace)
             std::filesystem::rename(media, temp.path / "moved.wav");
-        writeFileBytes(media, "theirs");
+        writeFileBytes(media, theirs);
+        if (change != Change::Edit)
+            std::filesystem::last_write_time(media, date);
         writeFileBytes(json, "conflict");
     };
     ProjectSession session(std::move(opts));
@@ -1174,7 +1191,7 @@ TEST_CASE("Rollback never deletes a file that replaced or changed the copied one
     CHECK(readFileBytes(target / "projeto.json") == "conflict");
     std::error_code ec;
     REQUIRE(pathExistsLong(media, ec));
-    CHECK(readFileBytes(media) == "theirs");
+    CHECK(readFileBytes(media) == theirs);
 }
 
 TEST_CASE("Save As refuses a folder another program put in the destination", "[regression][r7]")
@@ -1283,4 +1300,57 @@ TEST_CASE("Closing a session releases callbacks that were never delivered", "[re
         session.saveProjectAsync([marker](OperationResult) {});
     }
     CHECK(marker.use_count() == 1);
+}
+
+TEST_CASE("A dispatcher that throws does not lose or repeat a completion", "[regression][r11]")
+{
+    const bool keepsFunction = GENERATE(false, true);
+    RegTempDir temp;
+    const auto dir = temp.path / "project";
+    std::mutex mutex;
+    std::vector<std::function<void()>> kept;
+    ProjectSession::Options opts;
+    opts.dispatcher = [&](std::function<void()> fn) {
+        if (keepsFunction)
+        {
+            std::lock_guard<std::mutex> lock(mutex);
+            kept.push_back(std::move(fn));
+        }
+        throw std::runtime_error("dispatcher failed");
+    };
+    ProjectSession session(std::move(opts));
+    REQUIRE(session.createProject(dir, {generateId(), "Throwing", 48000, 120.0, {4, 4}}).ok);
+
+    int delivered = 0;
+    session.openProjectAsync(dir, [&](OpenResult result) {
+        ++delivered;
+        CHECK(result.ok);
+    });
+    session.waitForPendingOperations();
+    for (auto &fn : kept)
+        fn();
+    CHECK(delivered == 1);
+    CHECK(session.saveProject().ok);
+}
+
+TEST_CASE("A deferred completion that throws does not stop the app or the next ones", "[regression][r12]")
+{
+    RegTempDir temp;
+    ProjectSession session;
+    std::vector<int> order;
+    bool entered = false;
+    session.addObserver([&](const SessionChangeEvent &) {
+        if (std::exchange(entered, true))
+            return;
+        session.saveProjectAsync([&](OperationResult) {
+            order.push_back(1);
+            throw std::runtime_error("callback failed");
+        });
+        session.saveProjectAsync([&](OperationResult) { order.push_back(2); });
+        session.waitForPendingOperations();
+        CHECK(order.empty());
+    });
+    REQUIRE(session.createProject(temp.path / "project", {generateId(), "Throwing", 48000, 120.0, {4, 4}}).ok);
+    CHECK(order == std::vector<int>{1, 2});
+    CHECK(session.saveProject().ok);
 }
