@@ -15,14 +15,18 @@ if(DEEJAI_TEST_TRACKTION)
     FetchContent_MakeAvailable(tracktion)
     add_executable(tracktion_probe TracktionProbe.cpp Observe.cpp)
     target_link_libraries(tracktion_probe PRIVATE tracktion::tracktion_engine)
-    target_compile_definitions(tracktion_probe PRIVATE
-        JUCE_USE_CURL=0
-        JUCE_WEB_BROWSER=0
-        JUCE_MODAL_LOOPS_PERMITTED=1
-        TRACKTION_ENABLE_TIMESTRETCH_SOUNDTOUCH=1)
-    if(MSVC)
-        target_compile_options(tracktion_probe PRIVATE /bigobj)
-    endif()
+    add_executable(load_probe LoadProbe.cpp Observe.cpp)
+    target_link_libraries(load_probe PRIVATE tracktion::tracktion_engine)
+    foreach(probe tracktion_probe load_probe)
+        target_compile_definitions(${probe} PRIVATE
+            JUCE_USE_CURL=0
+            JUCE_WEB_BROWSER=0
+            JUCE_MODAL_LOOPS_PERMITTED=1
+            TRACKTION_ENABLE_TIMESTRETCH_SOUNDTOUCH=1)
+        if(MSVC)
+            target_compile_options(${probe} PRIVATE /bigobj)
+        endif()
+    endforeach()
 endif()
 
 if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
