@@ -28,7 +28,7 @@ Levantamento no GitHub em 2026-12-19. Estrelas e datas são dessa data. As descr
 3. **As nossas regras técnicas batem com as dos projetos próximos:** Synkopa também usa AGPL-3.0, ferramentas MCP, um passo de desfazer por ação e thread de áudio sem alocação nem trava.
 4. **A IA precisa medir o resultado.** Synkopa e Stratawright devolvem pico, loudness ou análise do áudio ao agente. Isso reforça o `get_mix_report` como parte da fase 2, não como extra.
 
-## Proposta: avaliar o Tracktion Engine
+## Avaliar o Tracktion Engine
 
 [Tracktion Engine](https://github.com/Tracktion/tracktion_engine) é um motor de estúdio em C++20, em formato de módulo JUCE, usado no Waveform. Não tem interface gráfica, o que combina com a nossa em React.
 
@@ -42,6 +42,6 @@ Levantamento no GitHub em 2026-12-19. Estrelas e datas são dessa data. As descr
 | Thread de áudio sem alocação (RNF-02) | Controle total | Precisa ser medido |
 | Risco principal | Tempo e defeitos de áudio difíceis | Dependência grande, e correções externas não são aceitas pelo GitHub deles |
 
-**Recomendação:** ampliar a tarefa F0-4 para testar o Tracktion Engine com um projeto pequeno, medindo latência, alocações na thread de áudio e a adaptação ao nosso barramento de comandos. A escolha do motor fica para o ponto de decisão no fim da fase 0, antes de escrever a fase 1. O barramento continua sendo nosso nos dois casos.
+**Decisão:** a tarefa F0-4 testa o Tracktion Engine com um projeto pequeno e mede latência, alocações na thread de áudio e a adaptação ao nosso barramento de comandos. A escolha do motor fica para o ponto de decisão no fim da fase 0, antes de escrever a fase 1. O barramento continua sendo nosso nos dois casos.
 
-- Estado: proposta, aguardando decisão de Ricardo
+- Estado: teste aprovado por Ricardo em 2026-12-19. A adoção do motor ainda não está decidida

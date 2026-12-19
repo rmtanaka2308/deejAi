@@ -8,11 +8,11 @@ Valem para qualquer agente (Claude, Codex, Antigravity) e para pessoas. O quê c
 | --- | --- |
 | Ricardo | Decide produto, visual, arquitetura, dependências e fim de fase |
 | Claude | Planeja, divide tarefas, revisa e integra |
-| Codex | C++: motor, modelo, comandos, MCP |
-| Antigravity | React e TypeScript: interface e ponte de agentes |
+| Codex | C++ central: motor de áudio, modelo, comandos, MCP |
+| Antigravity | React e TypeScript (interface e ponte de agentes), CI, testes de carga e C++ fora da thread de áudio: salvar, importar e exportar |
 | Codex 6.3 | Design: telas, tokens e especificação de componentes |
 
-Quem escreve o código não o revisa. No máximo duas tarefas em paralelo, sempre em áreas diferentes do código.
+Quem escreve o código não o revisa: o Antigravity revisa o Codex, e o Codex revisa o Antigravity só em mudança de risco. Nas demais, Claude revisa. A carga é dividida para não esgotar a assinatura de ninguém. No máximo duas tarefas em paralelo, sempre em áreas diferentes do código.
 
 ## Regras que não se quebram
 
