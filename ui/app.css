@@ -1,2 +1,21 @@
 html { color-scheme: dark; font: 110% system-ui, sans-serif; background: #17212b; color: #e6edf3; }
 main { margin: 3rem; }
+
+body.benchmark-mode {
+  margin: 0;
+  overflow: hidden;
+  background: #0c1522;
+}
+
+body.benchmark-mode main {
+  margin: 0;
+  width: 100vw;
+  height: 100vh;
+  overflow: hidden;
+}
+
+.timeline-canvas {
+  display: block;
+  width: 100%;
+  height: 100%;
+}

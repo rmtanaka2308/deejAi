@@ -3,7 +3,10 @@ set(frontend "${CMAKE_CURRENT_BINARY_DIR}")
 set(bundle "${frontend}/bundle")
 set(assets "${bundle}/index.html" "${bundle}/app.js" "${bundle}/app.css")
 foreach(source IN ITEMS package.json package-lock.json tsconfig.json vite.config.ts index.html
-                        main.tsx Status.tsx bridge.ts bridge.test.ts Status.test.tsx app.css)
+                        main.tsx Status.tsx bridge.ts bridge.test.ts Status.test.tsx app.css
+                        timelineCoords.ts timelineCoords.test.ts timelineData.ts timelineData.test.ts
+                        timelineRenderer.ts timelineBenchmark.ts timelineBenchmark.test.ts
+                        TimelineBenchmarkApp.tsx)
     configure_file("${source}" "${frontend}/${source}" COPYONLY)
     list(APPEND inputs "${frontend}/${source}")
 endforeach()
