@@ -8,34 +8,13 @@
 
 namespace deejai
 {
-namespace
-{
-class ScopedFlag
-{
-  public:
-    explicit ScopedFlag(bool &flag) noexcept : flag_(flag)
-    {
-        flag_ = true;
-    }
-    ~ScopedFlag() noexcept
-    {
-        flag_ = false;
-    }
-
-    ScopedFlag(const ScopedFlag &) = delete;
-    ScopedFlag &operator=(const ScopedFlag &) = delete;
-
-  private:
-    bool &flag_;
-};
-} // namespace
-
 struct CommandBus::Impl
 {
     struct ObserverEntry
     {
         ObserverToken token = 0;
         ChangeCallback callback;
+        bool active = true;
     };
 
     explicit Impl(const ProjectInit &init)
@@ -69,14 +48,35 @@ struct CommandBus::Impl
 
     void notify(const std::vector<Id> &affectedIds)
     {
-        const ChangeEvent event{revision, affectedIds};
-        // Copy entries so observers may safely subscribe or unsubscribe during notification.
-        const auto snapshotObservers = observers;
-        ScopedFlag guard(notifying);
-        for (const auto &entry : snapshotObservers)
+        struct NotifyGuard
         {
-            if (entry.callback)
-                entry.callback(event);
+            Impl &self;
+            explicit NotifyGuard(Impl &impl) noexcept : self(impl)
+            {
+                self.notifying = true;
+            }
+            ~NotifyGuard()
+            {
+                self.notifying = false;
+                std::erase_if(self.observers, [](const ObserverEntry &entry) { return !entry.active; });
+            }
+        };
+
+        const ChangeEvent event{revision, affectedIds};
+        // Visit only observers registered before this notification starts, and keep
+        // removed entries alive as tombstones until the pass finishes so a callback
+        // removed by another observer is skipped immediately and self-removal never
+        // destroys the currently executing callback.
+        const std::size_t initialCount = observers.size();
+        NotifyGuard guard(*this);
+        for (std::size_t i = 0; i < initialCount; ++i)
+        {
+            if (!observers[i].active)
+                continue;
+            // Copy locally so addObserver() reallocations cannot dangle while running.
+            auto callback = observers[i].callback;
+            if (callback)
+                callback(event);
         }
     }
 };
@@ -310,7 +310,7 @@ std::uint64_t CommandBus::revision() const noexcept
 ObserverToken CommandBus::addObserver(ChangeCallback callback)
 {
     const auto token = impl_->nextObserverToken++;
-    impl_->observers.push_back({token, std::move(callback)});
+    impl_->observers.push_back({token, std::move(callback), true});
     return token;
 }
 
@@ -321,7 +321,10 @@ void CommandBus::removeObserver(ObserverToken token)
     {
         if (it->token == token)
         {
-            observers.erase(it);
+            if (impl_->notifying)
+                it->active = false;
+            else
+                observers.erase(it);
             return;
         }
     }

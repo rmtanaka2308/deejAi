@@ -26,9 +26,70 @@ bool containsNullByte(std::string_view text)
     return text.find('\0') != std::string_view::npos;
 }
 
+bool isValidUtf8(std::string_view text)
+{
+    std::size_t i = 0;
+    while (i < text.size())
+    {
+        const auto b0 = static_cast<unsigned char>(text[i]);
+        if (b0 <= 0x7F)
+        {
+            ++i;
+            continue;
+        }
+        if (b0 >= 0xC2 && b0 <= 0xDF)
+        {
+            if (i + 1 >= text.size())
+                return false;
+            const auto b1 = static_cast<unsigned char>(text[i + 1]);
+            if (b1 < 0x80 || b1 > 0xBF)
+                return false;
+            i += 2;
+            continue;
+        }
+        if (b0 >= 0xE0 && b0 <= 0xEF)
+        {
+            if (i + 2 >= text.size())
+                return false;
+            const auto b1 = static_cast<unsigned char>(text[i + 1]);
+            const auto b2 = static_cast<unsigned char>(text[i + 2]);
+            if (b2 < 0x80 || b2 > 0xBF)
+                return false;
+            if (b0 == 0xE0 && (b1 < 0xA0 || b1 > 0xBF)) // overlong 3-byte
+                return false;
+            if (b0 == 0xED && (b1 < 0x80 || b1 > 0x9F)) // UTF-16 surrogates U+D800..U+DFFF
+                return false;
+            if (b0 != 0xE0 && b0 != 0xED && (b1 < 0x80 || b1 > 0xBF))
+                return false;
+            i += 3;
+            continue;
+        }
+        if (b0 >= 0xF0 && b0 <= 0xF4)
+        {
+            if (i + 3 >= text.size())
+                return false;
+            const auto b1 = static_cast<unsigned char>(text[i + 1]);
+            const auto b2 = static_cast<unsigned char>(text[i + 2]);
+            const auto b3 = static_cast<unsigned char>(text[i + 3]);
+            if (b2 < 0x80 || b2 > 0xBF || b3 < 0x80 || b3 > 0xBF)
+                return false;
+            if (b0 == 0xF0 && (b1 < 0x90 || b1 > 0xBF)) // overlong 4-byte
+                return false;
+            if (b0 == 0xF4 && (b1 < 0x80 || b1 > 0x8F)) // above U+10FFFF
+                return false;
+            if (b0 != 0xF0 && b0 != 0xF4 && (b1 < 0x80 || b1 > 0xBF))
+                return false;
+            i += 4;
+            continue;
+        }
+        return false;
+    }
+    return true;
+}
+
 bool isValidLabel(std::string_view text)
 {
-    if (text.empty() || containsNullByte(text))
+    if (text.empty() || containsNullByte(text) || !isValidUtf8(text))
         return false;
     return std::any_of(text.begin(), text.end(),
                        [](unsigned char c) { return c != ' ' && c != '\t' && c != '\r' && c != '\n'; });
@@ -250,7 +311,7 @@ ExecutionOutcome execute(juce::ValueTree &root, juce::UndoManager *um, const Add
         return ExecutionOutcome::failure(err->code, std::move(err->message));
     if (!isValidLabel(cmd.name))
         return ExecutionOutcome::failure(ErrorCode::InvalidValue,
-                                         "Track name must be non-empty and contain no NUL bytes");
+                                         "Track name must be non-empty valid UTF-8 and contain no NUL bytes");
 
     notifyMutate(beforeMutate);
     juce::ValueTree track(kTrack);
@@ -292,7 +353,7 @@ ExecutionOutcome execute(juce::ValueTree &root, juce::UndoManager *um, const Ren
         return ExecutionOutcome::failure(ErrorCode::InvalidId, "trackId must be a canonical lowercase UUID");
     if (!isValidLabel(cmd.name))
         return ExecutionOutcome::failure(ErrorCode::InvalidValue,
-                                         "Track name must be non-empty and contain no NUL bytes");
+                                         "Track name must be non-empty valid UTF-8 and contain no NUL bytes");
 
     auto track = findChildById(root.getChildWithName(kTracks), cmd.trackId);
     if (!track.isValid())
@@ -338,9 +399,10 @@ ExecutionOutcome execute(juce::ValueTree &root, juce::UndoManager *um, const Imp
         return ExecutionOutcome::failure(err->code, std::move(err->message));
     if (!isValidLabel(cmd.path))
         return ExecutionOutcome::failure(ErrorCode::InvalidValue,
-                                         "Media path must be non-empty and contain no NUL bytes");
-    if (containsNullByte(cmd.hash))
-        return ExecutionOutcome::failure(ErrorCode::InvalidValue, "Media hash must not contain NUL bytes");
+                                         "Media path must be non-empty valid UTF-8 and contain no NUL bytes");
+    if (containsNullByte(cmd.hash) || !isValidUtf8(cmd.hash))
+        return ExecutionOutcome::failure(ErrorCode::InvalidValue,
+                                         "Media hash must be valid UTF-8 and contain no NUL bytes");
     if (cmd.durationSamples <= 0)
         return ExecutionOutcome::failure(ErrorCode::OutOfRange, "Media durationSamples must be positive");
 
@@ -711,7 +773,7 @@ ExecutionOutcome execute(juce::ValueTree &root, juce::UndoManager *um, const Add
         return ExecutionOutcome::failure(err->code, std::move(err->message));
     if (!isValidLabel(cmd.name))
         return ExecutionOutcome::failure(ErrorCode::InvalidValue,
-                                         "Bus name must be non-empty and contain no NUL bytes");
+                                         "Bus name must be non-empty valid UTF-8 and contain no NUL bytes");
 
     notifyMutate(beforeMutate);
     juce::ValueTree bus(kBus);
@@ -1053,7 +1115,8 @@ std::optional<CommandError> validateProjectInit(const ProjectInit &init)
     if (!isValidUuid(init.id))
         return CommandError{ErrorCode::InvalidId, "Project id must be a canonical lowercase UUID"};
     if (!isValidLabel(init.name))
-        return CommandError{ErrorCode::InvalidValue, "Project name must be non-empty and contain no NUL bytes"};
+        return CommandError{ErrorCode::InvalidValue,
+                            "Project name must be non-empty valid UTF-8 and contain no NUL bytes"};
     if (init.sampleRate < kMinSampleRate || init.sampleRate > kMaxSampleRate)
         return CommandError{ErrorCode::OutOfRange, "sampleRate must be within [8000, 384000]"};
     if (!isFiniteInRange(init.bpm, kMinBpm, kMaxBpm))

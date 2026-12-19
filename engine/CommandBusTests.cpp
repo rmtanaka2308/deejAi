@@ -6,6 +6,7 @@
 #include <cmath>
 #include <cstdio>
 #include <limits>
+#include <memory>
 #include <string>
 #include <vector>
 
@@ -682,6 +683,160 @@ TEST_CASE("Observer re-entrancy is rejected and subscription changes are safe", 
     REQUIRE(secondaryCalled);
     REQUIRE(f.bus.snapshot() == s0);
     f.bus.removeObserver(token2);
+}
+
+TEST_CASE("Removing an observer during notification prevents calling it in the same pass", "[command_bus]")
+{
+    Fixture f;
+    bool bCalled = false;
+    bool cCalled = false;
+    bool selfDestroyedWhileRunning = false;
+    bool selfStillRunning = false;
+    ObserverToken tokenA = 0;
+    ObserverToken tokenB = 0;
+    ObserverToken tokenC = 0;
+
+    struct SelfTracker
+    {
+        bool &stillRunning;
+        bool &destroyedWhileRunning;
+        ~SelfTracker()
+        {
+            if (stillRunning)
+                destroyedWhileRunning = true;
+        }
+    };
+    auto tracker = std::make_shared<SelfTracker>(SelfTracker{selfStillRunning, selfDestroyedWhileRunning});
+
+    tokenA = f.bus.addObserver([&, tracker](const ChangeEvent &) {
+        selfStillRunning = true;
+        f.bus.removeObserver(tokenB);
+        f.bus.removeObserver(tokenA);
+        tokenC = f.bus.addObserver([&](const ChangeEvent &) { cCalled = true; });
+        selfStillRunning = false;
+    });
+    tokenB = f.bus.addObserver([&](const ChangeEvent &) { bCalled = true; });
+    tracker.reset();
+
+    REQUIRE(f.bus.execute(SetVolumeCommand{f.trackA, -3.0}).ok);
+    REQUIRE_FALSE(bCalled);
+    REQUIRE_FALSE(cCalled);
+    REQUIRE_FALSE(selfDestroyedWhileRunning);
+
+    // On the next notification, only C runs.
+    REQUIRE(f.bus.execute(SetVolumeCommand{f.trackA, -4.0}).ok);
+    REQUIRE_FALSE(bCalled);
+    REQUIRE(cCalled);
+    f.bus.removeObserver(tokenC);
+}
+
+TEST_CASE("Free-text fields reject invalid UTF-8 and round-trip valid UTF-8", "[command_bus]")
+{
+    Fixture f;
+    // Create a redo step to confirm rejected UTF-8 commands never clear redo history.
+    REQUIRE(f.bus.execute(SetVolumeCommand{f.trackA, -2.0}).ok);
+    REQUIRE(f.bus.undo().ok);
+    REQUIRE(f.bus.canRedo());
+
+    const auto before = f.bus.snapshot();
+    const auto revBefore = f.bus.revision();
+
+    const std::vector<std::string> invalidStrings = {
+        std::string("ab\xFF\xFE"
+                    "c"),                // invalid bytes
+        std::string("\x80"),             // stray continuation byte
+        std::string("\xC3"),             // truncated 2-byte sequence
+        std::string("\xE2\x82"),         // truncated 3-byte sequence
+        std::string("\xF0\x9F\x98"),     // truncated 4-byte sequence
+        std::string("\xC0\xAF"),         // overlong 2-byte '/'
+        std::string("\xE0\x80\xAF"),     // overlong 3-byte '/'
+        std::string("\xF0\x80\x80\xAF"), // overlong 4-byte '/'
+        std::string("\xED\xA0\x80"),     // UTF-16 high surrogate U+D800
+        std::string("\xED\xBF\xBF"),     // UTF-16 low surrogate U+DFFF
+        std::string("\xF4\x90\x80\x80"), // above U+10FFFF (U+110000)
+        std::string("\xF5\x80\x80\x80"), // invalid leading byte > 0xF4
+    };
+
+    for (const auto &bad : invalidStrings)
+    {
+        INFO("invalid UTF-8 length=" << bad.size());
+        ProjectInit init{generateId(), bad, 48000, 120.0, {4, 4}};
+        auto badProject = CommandBus::create(init);
+        REQUIRE_FALSE(badProject);
+        REQUIRE(badProject.error->code == ErrorCode::InvalidValue);
+
+        REQUIRE(f.bus.execute(AddTrackCommand{generateId(), bad}).error->code == ErrorCode::InvalidValue);
+        REQUIRE(f.bus.execute(RenameTrackCommand{f.trackA, bad}).error->code == ErrorCode::InvalidValue);
+        REQUIRE(f.bus.execute(AddBusCommand{generateId(), bad}).error->code == ErrorCode::InvalidValue);
+        REQUIRE(f.bus.execute(ImportMediaCommand{generateId(), bad, "sha256:ok", 48000}).error->code ==
+                ErrorCode::InvalidValue);
+        REQUIRE(f.bus.execute(ImportMediaCommand{generateId(), "media/ok.wav", bad, 48000}).error->code ==
+                ErrorCode::InvalidValue);
+    }
+
+    REQUIRE(f.bus.snapshot() == before);
+    REQUIRE(f.bus.revision() == revBefore);
+    REQUIRE(f.bus.canRedo());
+
+    // Valid UTF-8 with accents and emoji round-trips cleanly.
+    const std::string accented = "Faixa \xC3\xA1\xC3\xA9\xC3\xAD\xC3\xB3\xC3\xBA \xC3\xA7 "
+                                 "\xF0\x9F\xA5\x81";                    // "Faixa áéíóú ç 🥁"
+    const std::string busName = "\xC3\x93rg\xC3\xA3o \xF0\x9F\x8E\xB5"; // "Órgão 🎵"
+    const std::string mediaPath = "media/bateria_\xC3\xA7\xC3\xA3o_\xF0\x9F\x94\x8A.flac";
+    const std::string mediaHash = "sha256:caf\xC3\xA9";
+
+    auto okProject = CommandBus::create({generateId(), accented, 48000, 120.0, {4, 4}});
+    REQUIRE(okProject);
+    REQUIRE(okProject.bus->snapshot().name == accented);
+
+    const auto busId = generateId();
+    const auto mediaId = generateId();
+    REQUIRE(f.bus.execute(RenameTrackCommand{f.trackA, accented}).ok);
+    REQUIRE(f.bus.execute(AddBusCommand{busId, busName}).ok);
+    REQUIRE(f.bus.execute(ImportMediaCommand{mediaId, mediaPath, mediaHash, 48000}).ok);
+
+    const auto after = f.bus.snapshot();
+    REQUIRE(after.tracks[0].name == accented);
+    REQUIRE(after.buses[0].name == busName);
+    REQUIRE(after.media.back().path == mediaPath);
+    REQUIRE(after.media.back().hash == mediaHash);
+}
+
+TEST_CASE("Stored fades are preserved when split, trim or BPM change shorten a clip", "[command_bus]")
+{
+    Fixture f;
+    // clip1: startBeat=4.0, lengthSamples=192000 (8 beats @ 120 BPM).
+    REQUIRE(f.bus.execute(SetClipFadesCommand{f.clip1, 3.0, 4.0}).ok);
+
+    // Split at beat 5.0 -> left clip is 1 beat long, keeps fadeInBeats=3.0.
+    const auto rightId = generateId();
+    const auto beforeSplit = f.bus.snapshot();
+    REQUIRE(f.bus.execute(SplitClipCommand{f.clip1, rightId, 5.0}).ok);
+    const auto afterSplit = f.bus.snapshot();
+    REQUIRE(afterSplit.tracks[0].clips[0].lengthSamples == 24000);
+    REQUIRE(afterSplit.tracks[0].clips[0].fadeInBeats == 3.0);
+    REQUIRE(afterSplit.tracks[0].clips[0].fadeOutBeats == 0.0);
+    REQUIRE(afterSplit.tracks[0].clips[1].fadeInBeats == 0.0);
+    REQUIRE(afterSplit.tracks[0].clips[1].fadeOutBeats == 4.0);
+    requireUndoRedoRoundTrip(f.bus, beforeSplit, afterSplit);
+
+    // Trim left clip to 0.5 beat (12000 samples @ 120 BPM) -> fadeInBeats=3.0 stays stored.
+    const auto beforeTrim = f.bus.snapshot();
+    REQUIRE(f.bus.execute(TrimClipCommand{f.clip1, 4.0, 0, 12000}).ok);
+    const auto afterTrim = f.bus.snapshot();
+    REQUIRE(afterTrim.tracks[0].clips[0].lengthSamples == 12000);
+    REQUIRE(afterTrim.tracks[0].clips[0].fadeInBeats == 3.0);
+    requireUndoRedoRoundTrip(f.bus, beforeTrim, afterTrim);
+
+    // Lower BPM to 60 -> right clip shortens in beats (7 -> 3.5), fadeOutBeats=4.0 stays stored.
+    const auto beforeBpm = f.bus.snapshot();
+    REQUIRE(f.bus.execute(SetProjectTempoCommand{60.0}).ok);
+    const auto afterBpm = f.bus.snapshot();
+    REQUIRE(afterBpm.tracks[0].clips[1].fadeOutBeats == 4.0);
+    const auto rightBeatsAt60 = samplesToBeats(afterBpm.tracks[0].clips[1].lengthSamples, 48000, 60.0);
+    REQUIRE(rightBeatsAt60.has_value());
+    REQUIRE(*rightBeatsAt60 < afterBpm.tracks[0].clips[1].fadeOutBeats);
+    requireUndoRedoRoundTrip(f.bus, beforeBpm, afterBpm);
 }
 
 TEST_CASE("Undo history is unlimited past JUCE default transaction and unit limits", "[command_bus]")

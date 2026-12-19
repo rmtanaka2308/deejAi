@@ -78,6 +78,8 @@ struct Clip
     double startBeat = 0.0;
     std::int64_t lengthSamples = 0;
     std::int64_t sourceOffsetSamples = 0;
+    // Stored fades may exceed clip duration after split_clip, trim_clip, or
+    // set_project_tempo; renderers and UI must clamp them to the clip length.
     double fadeInBeats = 0.0;
     double fadeOutBeats = 0.0;
 
