@@ -4,6 +4,7 @@ import { getNativeFunction } from '@juce-framework/webview'
 import { listenForStatus, requestVersion } from './bridge'
 import { Status } from './Status'
 import { BenchmarkConfig, TimelineBenchmarkApp } from './TimelineBenchmarkApp'
+import { testCommands } from './commandTransport'
 import './app.css'
 
 function App() {
@@ -19,7 +20,13 @@ function App() {
   }, [])
 
   useEffect(() => {
-    if (version && status) window.__JUCE__.backend.emitEvent('interfaceReady', { version, status })
+    if (!version || !status) return
+    const { backend, initialisationData } = window.__JUCE__
+    const data = initialisationData as typeof initialisationData & { selfTest?: boolean[] }
+    if (data.selfTest?.[0]) {
+      void testCommands().then(commandsOk => backend.emitEvent('interfaceReady', { version, status, commandsOk }))
+        .catch(() => setError('Falha ao testar a edição do projeto.'))
+    } else backend.emitEvent('interfaceReady', { version, status })
   }, [version, status])
 
   return <>

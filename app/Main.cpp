@@ -1,4 +1,5 @@
 #include "BinaryData.h"
+#include "CommandBridge.h"
 #include "TimelineBenchmark.h"
 #include "Version.h"
 #include <iostream>
@@ -101,6 +102,14 @@ class Application final : public juce::JUCEApplication, private juce::Timer
             Browser::Options{}
                 .withNativeIntegrationEnabled()
                 .withResourceProvider(resourceFor)
+                .withInitialisationData("selfTest", selfTest)
+                .withNativeFunction("projectRequest",
+                                    [this](const juce::Array<juce::var> &args, auto complete) {
+                                        auto text = args.size() == 1 && args[0].isString()
+                                                        ? args[0].toString().toStdString()
+                                                        : std::string{};
+                                        complete(juce::String::fromUTF8(deejai::handleRequest(bus, text).c_str()));
+                                    })
                 .withNativeFunction("getVersion",
                                     [this](const auto &, auto complete) {
                                         complete(getApplicationVersion());
@@ -108,7 +117,8 @@ class Application final : public juce::JUCEApplication, private juce::Timer
                                             window->browser().emitEventIfBrowserIsVisible("engineStatus", readyMessage);
                                     })
                 .withEventListener("interfaceReady", [this](const juce::var &payload) {
-                    if (selfTest && payload["version"].toString() == getApplicationVersion() &&
+                    if (selfTest && static_cast<bool>(payload["commandsOk"]) &&
+                        payload["version"].toString() == getApplicationVersion() &&
                         payload["status"].toString() == readyMessage)
                     {
                         setApplicationReturnValue(0);
@@ -172,6 +182,11 @@ class Application final : public juce::JUCEApplication, private juce::Timer
         }
 #endif
         window = std::make_unique<Window>(options, benchmark);
+        observer = bus.addObserver([this](const deejai::ChangeEvent &event) {
+            if (window)
+                window->browser().emitEventIfBrowserIsVisible(
+                    "projectChanged", juce::String::fromUTF8(deejai::encodeChange(bus, event).c_str()));
+        });
     }
 
     void shutdown() override
@@ -179,6 +194,7 @@ class Application final : public juce::JUCEApplication, private juce::Timer
         stopTimer();
         audioLoad.stopAndCollectStats();
         messageBox.close();
+        bus.removeObserver(observer);
         window.reset();
         // WebView2 processes release the profile shortly after the window closes.
         for (int attempt = 0; attempt < 20 && tempProfileData.exists(); ++attempt)
@@ -222,6 +238,8 @@ class Application final : public juce::JUCEApplication, private juce::Timer
     deejai::AudioLoadSimulator audioLoad;
     juce::File tempProfileData;
     juce::ScopedMessageBox messageBox;
+    deejai::CommandBus bus;
+    deejai::ObserverToken observer = 0;
     std::unique_ptr<Window> window;
 };
 } // namespace
