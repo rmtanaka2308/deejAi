@@ -18,6 +18,14 @@ O alvo estático `deejai_tracktion` compila os módulos do Tracktion uma única 
 
 O Tracktion só percebe que um arquivo foi trocado no disco pela data de modificação. Se outro programa trocar a mídia e mantiver a data, o áudio antigo continua tocando. Sem o patch, mover um clipe atualizava o arquivo por acaso. Quem troca ou detecta a troca de uma mídia no deejAi precisa chamar `AudioFileManager::releaseFile()`; o `hash` guardado no projeto serve para detectar.
 
+## Patches experimentais (`experimental/v3.6/`)
+
+A pasta `experimental/v3.6/` guarda commits de time-stretch, reamostragem e troca de grafo trazidos do ramo `feature/v3.6` do Tracktion exclusivamente para a avaliação de risco F1-14. Eles ficam **desligados por padrão** e não entram no build normal nem no `ctest`. Para compilar com eles:
+
+```powershell
+cmake --preset windows-release -DDEEJAI_TRACKTION_EXPERIMENTAL_V36_PATCHES=ON
+```
+
 ## Como acrescentar uma correção
 
 1. Escreva primeiro um teste em `probes/TracktionPatchTests.cpp` (ou na suíte pertinente) que falhe sem a correção.

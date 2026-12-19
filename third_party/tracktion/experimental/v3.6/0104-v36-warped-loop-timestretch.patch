@@ -1,0 +1,320 @@
+Commit de origem (Tracktion/tracktion_engine feature/v3.6): ff23fbe57b80d459b58e9701c96f26a15473c248
+Titulo original: Audio: Fixed warped beat-based clips dropping out where they loop (#465)
+
+Motivo: patch experimental da branch feature/v3.6 do Tracktion (PR #465).
+Aplica a mesma continuidade de loop abaixo do time-stretcher para clipes com warp map em WaveNodeRealTime.
+Nao ativado no build padrao; usado apenas na avaliacao F1-14 (-DDEEJAI_TRACKTION_EXPERIMENTAL_V36_PATCHES=ON).
+
+diff --git a/modules/tracktion_engine/playback/graph/tracktion_WaveNode.cpp b/modules/tracktion_engine/playback/graph/tracktion_WaveNode.cpp
+index fbdf758d8bc..db90c0ad0a8 100644
+--- a/modules/tracktion_engine/playback/graph/tracktion_WaveNode.cpp
++++ b/modules/tracktion_engine/playback/graph/tracktion_WaveNode.cpp
+@@ -162,88 +162,6 @@ class SingleInputAudioReader : public AudioReader
+     std::unique_ptr<AudioReader> source;
+ };
+ 
+-//==============================================================================
+-class LoopReader final  : public SingleInputAudioReader
+-{
+-public:
+-    LoopReader (std::unique_ptr<AudioReader> input, SampleRange loopRangeToUse)
+-        : SingleInputAudioReader (std::move (input)), loopRange (loopRangeToUse)
+-    {
+-    }
+-
+-    LoopReader (std::unique_ptr<AudioReader> input, TimeRange loopRangeToUse)
+-        : SingleInputAudioReader (std::move (input)), loopRange (toSamples (loopRangeToUse, source->getSampleRate()))
+-    {
+-    }
+-
+-    void setPosition (SampleCount t) override
+-    {
+-        const auto loopStart = loopRange.getStart();
+-        const auto loopLength = loopRange.getLength();
+-
+-        if (loopLength > 0)
+-        {
+-            if (t >= 0)
+-                t = loopStart + (t % loopLength);
+-            else
+-                t = loopStart + juce::negativeAwareModulo (t, loopLength);
+-        }
+-
+-        source->setPosition (t);
+-    }
+-
+-    void setPosition (TimePosition t) override
+-    {
+-        setPosition (toSamples (t, getSampleRate()));
+-    }
+-
+-    bool readSamples (choc::buffer::ChannelArrayView<float>& destBuffer) override
+-    {
+-        using choc::buffer::FrameCount;
+-
+-        const auto loopStart = loopRange.getStart();
+-        const auto loopLength = loopRange.getLength();
+-
+-        if (loopLength == 0)
+-            return source->readSamples (destBuffer);
+-
+-        const auto numFrames = static_cast<SampleCount> (destBuffer.getNumFrames());
+-
+-        auto readPos = source->getPosition();
+-
+-        if (readPos >= loopStart + loopLength)
+-            readPos -= loopLength;
+-
+-        int numSamplesToDo = (int) numFrames;
+-        SampleCount startOffsetInDestBuffer = 0;
+-        bool allOk = true;
+-
+-        while (numSamplesToDo > 0)
+-        {
+-            jassert (juce::isPositiveAndBelow (readPos - loopStart, loopLength));
+-
+-            const auto numToRead = std::min ((SampleCount) numSamplesToDo, loopStart + loopLength - readPos);
+-
+-            source->setPosition (readPos);
+-            auto destSubsection = destBuffer.getFrameRange ({ (FrameCount) startOffsetInDestBuffer, (FrameCount) (startOffsetInDestBuffer + numToRead) });
+-            allOk = source->readSamples (destSubsection) && allOk;
+-
+-            readPos += numToRead;
+-
+-            if (readPos >= loopStart + loopLength)
+-                readPos -= loopLength;
+-
+-            startOffsetInDestBuffer += numToRead;
+-            numSamplesToDo -= (int) numToRead;
+-        }
+-
+-        return allOk;
+-    }
+-
+-    const SampleRange loopRange;
+-};
+-
+-
+ //==============================================================================
+ class ResamplerReader : public SingleInputAudioReader
+ {
+@@ -1019,18 +937,36 @@ inline WarpedTime warpTime (const WarpMap& map, TimePosition time)
+ }
+ 
+ //==============================================================================
++/** Reads a source through a time-stretcher, following a warp map.
++
++    If the clip loops, loopRange is the loop in warped time and positions in it count from its
++    start, the same as a looped AudioFileCacheReader. The source must be looped by the source
++    times of the loop (getSourceLoopRange), below the time-stretcher, so it plays one continuous
++    stream through the loop points rather than being reset at each. This therefore reads the
++    source as if it wasn't looped.
++*/
+ class WarpReader final  : public SingleInputAudioReader
+ {
+ public:
+     WarpReader (std::unique_ptr<AudioReader> input,
+                 WarpMap warpMap,
++                SampleRange loopRangeToUse,
+                 TimeStretcher::Mode mode,
+                 TimeStretcher::ElastiqueProOptions options)
+         : SingleInputAudioReader (std::make_unique<TimeStretchReader> (std::move (input), mode, options)),
+-          reader (static_cast<TimeStretchReader*> (source.get())), map (std::move (warpMap))
++          reader (static_cast<TimeStretchReader*> (source.get())), map (std::move (warpMap)),
++          loopRange (loopRangeToUse), sourceLoopRange (getSourceLoopRange (map, loopRange, getSampleRate()))
+     {
+     }
+ 
++    /** Returns the source samples a loop in warped time plays, which the source must loop. */
++    static SampleRange getSourceLoopRange (const WarpMap& map, SampleRange loopRange, double sampleRate)
++    {
++        auto toSource = [&] (SampleCount warped) { return toSamples (warpTime (map, TimePosition::fromSamples (warped, sampleRate)).position, sampleRate); };
++
++        return { toSource (loopRange.getStart()), toSource (loopRange.getEnd()) };
++    }
++
+     SampleCount getPosition() override
+     {
+         return readPosition;
+@@ -1047,32 +983,47 @@ class WarpReader final  : public SingleInputAudioReader
+             return;
+ 
+         readPosition = t;
+-        setSourcePosition (t);
++        source->setPosition ((SampleCount) std::llround (getSourcePosition (t)));
+     }
+ 
+     bool readSamples (choc::buffer::ChannelArrayView<float>& destBuffer) override
+     {
+-        const auto unwarpedStartTime = TimePosition::fromSamples (readPosition, getSampleRate());
+-        const auto ratio = warpTime (map, unwarpedStartTime).stretchRatio;
+-
+-        reader->setSpeed (ratio);
+-        readPosition += (SampleCount) destBuffer.getNumFrames();
++        if (const auto numFrames = (SampleCount) destBuffer.getNumFrames(); numFrames > 0)
++        {
++            // Plays the source this block covers, so the time-stretcher follows the warp map
++            // however the block lines up with its markers and loop points, and doesn't drift from it
++            const auto sourceStart = getSourcePosition (readPosition);
++            readPosition += numFrames;
++            reader->setSpeed ((getSourcePosition (readPosition) - sourceStart) / (double) numFrames);
++        }
+ 
+         return reader->readSamples (destBuffer);
+     }
+ 
+ private:
+     TimeStretchReader* reader = nullptr;
+-    WarpMap map;
++    const WarpMap map;
++    const SampleRange loopRange, sourceLoopRange;
+     SampleCount readPosition = 0;
+ 
+-    void setSourcePosition (SampleCount pos)
++    /** Returns the source position, in samples, to read a warped position from.
++        A looped position carries on through the loops a source loop length at a time.
++    */
++    double getSourcePosition (SampleCount position)
++    {
++        if (loopRange.isEmpty())
++            return toSourceSamples (position);
++
++        const auto numLoops = (SampleCount) std::floor ((double) position / (double) loopRange.getLength());
++
++        return (double) (numLoops * sourceLoopRange.getLength() - sourceLoopRange.getStart())
++                + toSourceSamples (loopRange.getStart() + position - numLoops * loopRange.getLength());
++    }
++
++    double toSourceSamples (SampleCount warpedPosition)
+     {
+         const auto sampleRate = getSampleRate();
+-        const auto sourceTime = TimePosition::fromSamples (pos, sampleRate);
+-        const auto warpedTime = warpTime (map, sourceTime).position;
+-        const auto warpedSamplePos = toSamples (warpedTime, sampleRate);
+-        source->setPosition (warpedSamplePos);
++        return warpTime (map, TimePosition::fromSamples (warpedPosition, sampleRate)).position.inSeconds() * sampleRate;
+     }
+ };
+ 
+@@ -2220,12 +2171,12 @@ bool WaveNodeRealTime::buildAudioReaderGraph()
+ 
+     if (warpMap)
+     {
+-        // If we're using a warp map, the looping as to be applied above the warp so the loop times don't get warped
+-        // This can have performance hits though
+-        loopReader = std::make_unique<WarpReader> (std::move (audioFileCacheReader), std::move (*warpMap), timeStretcherMode, elastiqueProOptions);
+-
+-        if (! sourceLoopRange.isEmpty())
+-            loopReader = std::make_unique<LoopReader> (std::move (loopReader), sourceLoopRange);
++        // With a warp map, the loop is in warped time. The source is looped by its source times, below
++        // the WarpReader's time-stretcher, so that plays one continuous stream through the loop points too
++        const auto fileSampleRate = audioFileCacheReader->getSampleRate();
++        const auto warpedLoopRange = toSamples (sourceLoopRange, fileSampleRate);
++        audioFileCacheReader->reader->setLoopRange (WarpReader::getSourceLoopRange (*warpMap, warpedLoopRange, fileSampleRate));
++        loopReader = std::make_unique<WarpReader> (std::move (audioFileCacheReader), std::move (*warpMap), warpedLoopRange, timeStretcherMode, elastiqueProOptions);
+     }
+     else
+     {
+diff --git a/modules/tracktion_engine/playback/graph/tracktion_WaveNode.test.cpp b/modules/tracktion_engine/playback/graph/tracktion_WaveNode.test.cpp
+index 84f452b3c9f..2705f7380fd 100644
+--- a/modules/tracktion_engine/playback/graph/tracktion_WaveNode.test.cpp
++++ b/modules/tracktion_engine/playback/graph/tracktion_WaveNode.test.cpp
+@@ -976,12 +976,19 @@ TEST_SUITE ("tracktion_engine")
+                                                                                    return toneLevel * (float) (chan == 0 ? std::sin (phase) : std::cos (phase));
+                                                                                }));
+ 
+-        // An 8 beat clip looping the file every 1.5 beats
+-        auto createEdit = [&] (double bpm)
++        // An 8 beat clip looping the whole file. A warp map moves the middle of the file
++        // earlier, so the clip speeds up then slows down through each loop
++        auto createEdit = [&] (double bpm, bool warped)
+         {
+             auto edit = engine::test_utilities::createTestEdit (engine, 1, Edit::EditRole::forEditing);
+             edit->tempoSequence.getTempo (0)->setBpm (bpm);
+-            addLoopedBeatBasedClip (*edit, file.getFile(), fileNumBeats, { 0_bp, BeatPosition::fromBeats (fileNumBeats) }, 8_bp);
++            auto& clip = addLoopedBeatBasedClip (*edit, file.getFile(), fileNumBeats, { 0_bp, BeatPosition::fromBeats (fileNumBeats) }, 8_bp);
++
++            if (warped)
++            {
++                clip.setWarpTime (true);
++                clip.getWarpTimeManager().insertMarker ({ TimePosition::fromSeconds (0.375), TimePosition::fromSeconds (0.3) });
++            }
+ 
+             return edit;
+         };
+@@ -1027,29 +1034,34 @@ TEST_SUITE ("tracktion_engine")
+         };
+ 
+         // Playing uses a ReadAheadTimeStretchReader (the TestRunner enables it) and rendering a TimeStretchReader
+-        for (auto bpm : { 100.0, 150.0 })
++        for (auto warped : { false, true })
+         {
+-            CAPTURE (bpm);
++            CAPTURE (warped);
+ 
++            for (auto bpm : { 100.0, 150.0 })
+             {
+-                INFO ("Playing");
+-                test_utilities::EnginePlayer player (engine, getPlayerParams (2));
+-                auto edit = createEdit (bpm);
+-                const auto clipLength = edit->tempoSequence.toTime (8_bp) - 0_tp;
+-
+-                edit->getTransport().play (false);
+-                const auto output = player.process (toSamples (clipLength + TimeDuration::fromSeconds (0.1), sampleRate));
+-                checkToneIsContinuous (output, sampleRate, clipLength);
+-            }
++                CAPTURE (bpm);
+ 
+-            {
+-                INFO ("Rendering");
+-                auto edit = createEdit (bpm);
+-                const auto clipLength = edit->tempoSequence.toTime (8_bp) - 0_tp;
+-                const auto render = engine::test_utilities::renderToAudioBuffer (*edit);
++                {
++                    INFO ("Playing");
++                    test_utilities::EnginePlayer player (engine, getPlayerParams (2));
++                    auto edit = createEdit (bpm, warped);
++                    const auto clipLength = edit->tempoSequence.toTime (8_bp) - 0_tp;
++
++                    edit->getTransport().play (false);
++                    const auto output = player.process (toSamples (clipLength + TimeDuration::fromSeconds (0.1), sampleRate));
++                    checkToneIsContinuous (output, sampleRate, clipLength);
++                }
++
++                {
++                    INFO ("Rendering");
++                    auto edit = createEdit (bpm, warped);
++                    const auto clipLength = edit->tempoSequence.toTime (8_bp) - 0_tp;
++                    const auto render = engine::test_utilities::renderToAudioBuffer (*edit);
+ 
+-                REQUIRE (render.buffer.getNumChannels() == 2);
+-                checkToneIsContinuous (render.buffer, render.sampleRate, clipLength);
++                    REQUIRE (render.buffer.getNumChannels() == 2);
++                    checkToneIsContinuous (render.buffer, render.sampleRate, clipLength);
++                }
+             }
+         }
+     }
+@@ -1134,13 +1146,17 @@ TEST_SUITE ("tracktion_engine")
+             }
+ 
+             // With a warp map, the loop is in warped time. Warping the second tone's start from 0.5s
+-            // to 0.75s slows the first tone down to 1.5 beats and speeds the others up to 0.75 beats.
+-            // N.B. The WarpReader's time-stretcher is still reset where it loops, so the output
+-            // isn't seamless there, but the middle of each part should play its tone
++            // to 0.75s slows the first tone down to 1.5 beats and speeds the others up to 0.75 beats
++            const WarpMarker warpMarker (TimePosition::fromSeconds (0.5), TimePosition::fromSeconds (0.75));
++
+             {
+                 INFO ("With a warp map");
+-                checkLoop (bpm, { 0_bp, 3_bp }, WarpMarker (TimePosition::fromSeconds (0.5), TimePosition::fromSeconds (0.75)),
+-                           { { 0.0, 1.5, 0 }, { 1.5, 2.25, 1 }, { 2.25, 3.0, 2 } });
++                checkLoop (bpm, { 0_bp, 3_bp }, warpMarker, { { 0.0, 1.5, 0 }, { 1.5, 2.25, 1 }, { 2.25, 3.0, 2 } });
++            }
++
++            {
++                INFO ("With a warp map, looping from beat 1");
++                checkLoop (bpm, { 1_bp, 3_bp }, warpMarker, { { 0.0, 0.5, 0 }, { 0.5, 1.25, 1 }, { 1.25, 2.0, 2 } });
+             }
+         }
+     }
