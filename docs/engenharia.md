@@ -34,7 +34,7 @@ Este arquivo, no repositório, é a versão oficial do documento; toda mudança 
 | Plataforma | App desktop. Motor de áudio em C++ com JUCE 9. Windows primeiro; Linux e macOS depois. |
 | Experiência | Simples, para iniciantes. Tema escuro com o clima do Steam (azul-marinho e cinza-azulado), com identidade própria. Controles avançados ficam escondidos até serem pedidos. |
 | Repositório | Público, com licença AGPLv3. |
-| Processo | Claude planeja, orquestra, revisa e integra com testes e revisão aprovados. Codex escreve o C++, Antigravity escreve React e TypeScript, Codex 6.3 cuida do design. Ricardo decide produto, visual, arquitetura, dependências e fim de fase. |
+| Processo | Claude planeja, orquestra, revisa e integra com testes e revisão aprovados. Codex escreve o C++ central, Antigravity escreve React, TypeScript, CI e o C++ fora da thread de áudio, Codex 6.3 cuida do design. A carga é dividida entre Codex e Antigravity. Ricardo decide produto, visual, arquitetura, dependências e fim de fase. |
 | Estúdio | Completo, tipo FL Studio: multitrack, mixer, efeitos, automação. Edição manual e pela IA no mesmo projeto. |
 | Conta da IA | Sem chave de API. O app roda o Claude Code ou o Codex já instalados e logados na assinatura do usuário, como faz o T3 Code. |
 | Como a IA edita | O estúdio expõe suas funções (cortar, mover, efeitos, volume e o resto) como ferramentas via MCP. |

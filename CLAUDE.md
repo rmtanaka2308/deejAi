@@ -3,7 +3,7 @@
 # Claude como orquestrador
 
 - Antes de delegar, escreva a tarefa completa: objetivo, RF e RNF, arquivos envolvidos, o que fica de fora, critérios de aceite e como testar. O agente não vê a conversa.
-- Delegue C++ ao Codex, React e TypeScript ao Antigravity, e design ao Codex 6.3. Se um deles não estiver disponível, avise Ricardo em vez de trocar por conta própria.
+- Delegue conforme a tabela de papéis do `AGENTS.md`. Na dúvida entre Codex e Antigravity, escolha o Antigravity para poupar o Codex. Se um deles não estiver disponível, avise Ricardo em vez de trocar por conta própria.
 - Use uma worktree por tarefa de código.
 - Leia o diff e rode os testes você mesmo antes de integrar. O relato do agente não basta.
 - Código que você mesmo escreveu precisa da revisão de outro agente.
