@@ -449,8 +449,7 @@ int runOffline(const Fixture &fixture, const ControlReport &controls)
     const auto redoErr = compareRange(renderRedone, 0, renderMoved, 0, renderMoved.size());
 
     std::cout << std::setprecision(7);
-    std::cout << "{\"engine\":\"tracktion\""
-              << ",\"version\":\"" << te::Engine::getVersion() << "\""
+    std::cout << "{\"engine\":\"tracktion\"" << ",\"version\":\"" << te::Engine::getVersion() << "\""
               << ",\"frames\":" << Fixture::frames << ",\"rendered_frames\":" << rendered.size()
               << ",\"render_peak\":" << renderPeak << ",\"render_max_error\":" << renderErr.maxError
               << ",\"render_rms_error\":" << renderErr.rmsError
@@ -476,8 +475,7 @@ int runOffline(const Fixture &fixture, const ControlReport &controls)
               << ",\"moved_first_half_peak\":" << movedFirstHalfPeak
               << ",\"moved_second_half_max_error\":" << movedSecondHalfErr.maxError
               << ",\"undo_diff_max_error\":" << undoErr.maxError << ",\"redo_diff_max_error\":" << redoErr.maxError
-              << "}"
-              << ",\"controls\":";
+              << "}" << ",\"controls\":";
     controls.writeJson(std::cout);
     std::cout << "}\n";
 
