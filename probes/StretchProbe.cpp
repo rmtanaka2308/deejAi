@@ -3170,8 +3170,7 @@ int runPrerender(bool allowFail)
     std::cout << "],\"memory\":{\"max_song_offline_buffers_mb\":" << maxSongOfflineBuffersMb
               << ",\"max_song_loop_3x_buffers_mb\":" << maxSongLoop3xBuffersMb
               << ",\"process_peak_working_set_mb\":" << peakWorkingSetMb
-              << "},\"extra_scenarios\":{\"nonzero_offset\":{"
-              << "\"offset_beats\":8,\"play_beats\":16,\"timing\":";
+              << "},\"extra_scenarios\":{\"nonzero_offset\":{\"offset_beats\":8,\"play_beats\":16,\"timing\":";
     writeTimingJson(std::cout, offsetTiming);
     std::cout << ",\"continuity\":";
     writeContinuityJson(std::cout, offsetCont);
@@ -3226,8 +3225,7 @@ int runSelfTest(const ControlReport &controls)
               << ",\"measured_drift_var_ms\":" << val.measuredDriftVarMs
               << ",\"gap_detection_ok\":" << b(val.gapDetectionOk) << ",\"measured_gap_ms\":" << val.measuredGapMs
               << ",\"click_detection_ok\":" << b(val.clickDetectionOk) << ",\"measured_clicks\":" << val.measuredClicks
-              << "},\"negative_controls\":{"
-              << "\"a_missing_b_overlap_rejected\":" << b(val.negMissingBOverlapRejected)
+              << "},\"negative_controls\":{\"a_missing_b_overlap_rejected\":" << b(val.negMissingBOverlapRejected)
               << ",\"a_missed_b_beats\":" << val.negMissingBMissedBeats
               << ",\"a_missed_sim_pairs\":" << val.negMissingBMissedPairs
               << ",\"b_50ms_gap_b_overlap_rejected\":" << b(val.neg50msGapBOverlapRejected)
