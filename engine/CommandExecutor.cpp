@@ -272,7 +272,16 @@ bool validateClipFades(double fadeInBeats, double fadeOutBeats, std::int64_t len
         outMessage = "Clip duration overflows beat calculation";
         return false;
     }
-    if (fadeInBeats > *durationBeats || fadeOutBeats > *durationBeats - fadeInBeats)
+    const double qIn = quantizeDouble(fadeInBeats);
+    const double qOut = quantizeDouble(fadeOutBeats);
+    // Compare using symmetric addition with a half-grid tolerance (0.5e-9,
+    // coherent with the 1e-9 storage quantization grid) so order-dependent
+    // binary rounding (e.g., 0.8 + 0.2 vs 1.0) never rejects valid fades while
+    // exceeding duration by >= 1 grid step (1e-9) is still rejected. Check each
+    // fade individually first so qIn + qOut cannot overflow.
+    constexpr double kFadeTolerance = 0.5 * kDoubleQuantizationStep;
+    const double allowed = *durationBeats + kFadeTolerance;
+    if (qIn > allowed || qOut > allowed || (qIn + qOut) > allowed)
     {
         outCode = ErrorCode::OutOfRange;
         outMessage = "Combined fade durations exceed clip duration";
@@ -452,11 +461,11 @@ ExecutionOutcome execute(juce::ValueTree &root, juce::UndoManager *um, const Cre
     juce::ValueTree clip(kClip);
     clip.setProperty(kId, toJuceString(cmd.id), nullptr);
     clip.setProperty(kMediaId, toJuceString(cmd.mediaId), nullptr);
-    clip.setProperty(kStartBeat, normalizeZero(cmd.startBeat), nullptr);
+    clip.setProperty(kStartBeat, quantizeDouble(cmd.startBeat), nullptr);
     clip.setProperty(kLengthSamples, static_cast<juce::int64>(cmd.lengthSamples), nullptr);
     clip.setProperty(kSourceOffsetSamples, static_cast<juce::int64>(cmd.sourceOffsetSamples), nullptr);
-    clip.setProperty(kFadeInBeats, normalizeZero(cmd.fadeInBeats), nullptr);
-    clip.setProperty(kFadeOutBeats, normalizeZero(cmd.fadeOutBeats), nullptr);
+    clip.setProperty(kFadeInBeats, quantizeDouble(cmd.fadeInBeats), nullptr);
+    clip.setProperty(kFadeOutBeats, quantizeDouble(cmd.fadeOutBeats), nullptr);
 
     track.getChildWithName(kClips).appendChild(clip, um);
     return ExecutionOutcome::mutated({cmd.trackId, cmd.id});
@@ -481,8 +490,8 @@ ExecutionOutcome execute(juce::ValueTree &root, juce::UndoManager *um, const Mov
         return ExecutionOutcome::failure(ErrorCode::NotFound, "Target track not found");
 
     const auto sourceTrackId = toStdString(loc.track[kId]);
-    const auto normalizedStart = normalizeZero(cmd.startBeat);
-    const auto currentStart = normalizeZero(static_cast<double>(loc.clip[kStartBeat]));
+    const auto normalizedStart = quantizeDouble(cmd.startBeat);
+    const auto currentStart = quantizeDouble(static_cast<double>(loc.clip[kStartBeat]));
 
     if (sourceTrackId == cmd.targetTrackId)
     {
@@ -516,10 +525,10 @@ ExecutionOutcome execute(juce::ValueTree &root, juce::UndoManager *um, const Spl
     if (!loc.clip.isValid())
         return ExecutionOutcome::failure(ErrorCode::NotFound, "Clip not found");
 
-    const auto clipStart = normalizeZero(static_cast<double>(loc.clip[kStartBeat]));
+    const auto clipStart = quantizeDouble(static_cast<double>(loc.clip[kStartBeat]));
     const auto lengthSamples = toInt64(loc.clip[kLengthSamples]);
     const auto sourceOffset = toInt64(loc.clip[kSourceOffsetSamples]);
-    const auto fadeOutBeats = normalizeZero(static_cast<double>(loc.clip[kFadeOutBeats]));
+    const auto fadeOutBeats = quantizeDouble(static_cast<double>(loc.clip[kFadeOutBeats]));
 
     if (cmd.splitBeat <= clipStart)
         return ExecutionOutcome::failure(ErrorCode::OutOfRange, "splitBeat must be strictly inside the clip");
@@ -540,6 +549,13 @@ ExecutionOutcome execute(juce::ValueTree &root, juce::UndoManager *um, const Spl
     if (sourceOffset > std::numeric_limits<std::int64_t>::max() - splitOffset)
         return ExecutionOutcome::failure(ErrorCode::Overflow, "Right clip sourceOffset overflows");
 
+    const auto splitBeats = samplesToBeats(splitOffset, sampleRate, bpm);
+    if (!splitBeats.has_value())
+        return ExecutionOutcome::failure(ErrorCode::Overflow, "Split position overflows beat calculation");
+    const double rightStartBeat = quantizeDouble(clipStart + *splitBeats);
+    if (!std::isfinite(rightStartBeat))
+        return ExecutionOutcome::failure(ErrorCode::Overflow, "Split position overflows beat calculation");
+
     const auto rightOffset = sourceOffset + splitOffset;
     const auto rightLength = lengthSamples - splitOffset;
 
@@ -548,11 +564,12 @@ ExecutionOutcome execute(juce::ValueTree &root, juce::UndoManager *um, const Spl
     loc.clip.setProperty(kLengthSamples, static_cast<juce::int64>(splitOffset), um);
     loc.clip.setProperty(kFadeOutBeats, 0.0, um);
 
-    // Insert right clip immediately after left clip.
+    // Insert right clip immediately after left clip at the effective
+    // sample-aligned beat position so successive splits do not drift.
     juce::ValueTree rightClip(kClip);
     rightClip.setProperty(kId, toJuceString(cmd.rightClipId), nullptr);
     rightClip.setProperty(kMediaId, loc.clip[kMediaId], nullptr);
-    rightClip.setProperty(kStartBeat, normalizeZero(cmd.splitBeat), nullptr);
+    rightClip.setProperty(kStartBeat, rightStartBeat, nullptr);
     rightClip.setProperty(kLengthSamples, static_cast<juce::int64>(rightLength), nullptr);
     rightClip.setProperty(kSourceOffsetSamples, static_cast<juce::int64>(rightOffset), nullptr);
     rightClip.setProperty(kFadeInBeats, 0.0, nullptr);
@@ -585,8 +602,8 @@ ExecutionOutcome execute(juce::ValueTree &root, juce::UndoManager *um, const Tri
     if (!validateClipSampleRange(cmd.sourceOffsetSamples, cmd.lengthSamples, mediaDuration, code, msg))
         return ExecutionOutcome::failure(code, std::move(msg));
 
-    const auto normalizedStart = normalizeZero(cmd.startBeat);
-    const auto currentStart = normalizeZero(static_cast<double>(loc.clip[kStartBeat]));
+    const auto normalizedStart = quantizeDouble(cmd.startBeat);
+    const auto currentStart = quantizeDouble(static_cast<double>(loc.clip[kStartBeat]));
     const auto currentOffset = toInt64(loc.clip[kSourceOffsetSamples]);
     const auto currentLength = toInt64(loc.clip[kLengthSamples]);
 
@@ -629,7 +646,7 @@ ExecutionOutcome execute(juce::ValueTree &root, juce::UndoManager *um, const Dup
     notifyMutate(beforeMutate);
     auto copy = loc.clip.createCopy();
     copy.setProperty(kId, toJuceString(cmd.newClipId), nullptr);
-    copy.setProperty(kStartBeat, normalizeZero(cmd.startBeat), nullptr);
+    copy.setProperty(kStartBeat, quantizeDouble(cmd.startBeat), nullptr);
     targetTrack.getChildWithName(kClips).appendChild(copy, um);
 
     return ExecutionOutcome::mutated({toStdString(targetTrack[kId]), cmd.newClipId});
@@ -669,10 +686,10 @@ ExecutionOutcome execute(juce::ValueTree &root, juce::UndoManager *um, const Set
     if (!validateClipFades(cmd.fadeInBeats, cmd.fadeOutBeats, lengthSamples, sampleRate, bpm, code, msg))
         return ExecutionOutcome::failure(code, std::move(msg));
 
-    const auto normIn = normalizeZero(cmd.fadeInBeats);
-    const auto normOut = normalizeZero(cmd.fadeOutBeats);
-    const auto curIn = normalizeZero(static_cast<double>(loc.clip[kFadeInBeats]));
-    const auto curOut = normalizeZero(static_cast<double>(loc.clip[kFadeOutBeats]));
+    const auto normIn = quantizeDouble(cmd.fadeInBeats);
+    const auto normOut = quantizeDouble(cmd.fadeOutBeats);
+    const auto curIn = quantizeDouble(static_cast<double>(loc.clip[kFadeInBeats]));
+    const auto curOut = quantizeDouble(static_cast<double>(loc.clip[kFadeOutBeats]));
     if (curIn == normIn && curOut == normOut)
         return ExecutionOutcome::noOp();
 
@@ -694,8 +711,8 @@ ExecutionOutcome execute(juce::ValueTree &root, juce::UndoManager *um, const Set
     if (!target.isValid())
         return ExecutionOutcome::failure(ErrorCode::NotFound, "Volume target not found");
 
-    const auto normVol = normalizeZero(cmd.volumeDb);
-    if (normalizeZero(static_cast<double>(target[kVolumeDb])) == normVol)
+    const auto normVol = quantizeDouble(cmd.volumeDb);
+    if (quantizeDouble(static_cast<double>(target[kVolumeDb])) == normVol)
         return ExecutionOutcome::noOp();
 
     notifyMutate(beforeMutate);
@@ -717,8 +734,8 @@ ExecutionOutcome execute(juce::ValueTree &root, juce::UndoManager *um, const Set
     if (!channel.isValid())
         return ExecutionOutcome::failure(ErrorCode::NotFound, "Track or bus not found");
 
-    const auto normPan = normalizeZero(cmd.pan);
-    if (normalizeZero(static_cast<double>(channel[kPan])) == normPan)
+    const auto normPan = quantizeDouble(cmd.pan);
+    if (quantizeDouble(static_cast<double>(channel[kPan])) == normPan)
         return ExecutionOutcome::noOp();
 
     notifyMutate(beforeMutate);
@@ -903,7 +920,7 @@ ExecutionOutcome execute(juce::ValueTree &root, juce::UndoManager *um, const Add
     // Start from defaults and validate overrides.
     std::map<std::string, double> resolvedParams;
     for (const auto &param : spec->params)
-        resolvedParams.emplace(std::string(param.name), normalizeZero(param.defaultValue));
+        resolvedParams.emplace(std::string(param.name), quantizeDouble(param.defaultValue));
 
     for (const auto &[name, value] : cmd.params)
     {
@@ -913,7 +930,7 @@ ExecutionOutcome execute(juce::ValueTree &root, juce::UndoManager *um, const Add
                                              "Unknown parameter '" + name + "' for effect '" + cmd.type + "'");
         if (!isFiniteInRange(value, paramSpec->minValue, paramSpec->maxValue))
             return ExecutionOutcome::failure(ErrorCode::OutOfRange, "Parameter '" + name + "' is out of range");
-        resolvedParams[name] = normalizeZero(value);
+        resolvedParams[name] = quantizeDouble(value);
     }
 
     notifyMutate(beforeMutate);
@@ -1023,7 +1040,7 @@ ExecutionOutcome execute(juce::ValueTree &root, juce::UndoManager *um, const Set
     bool willChange = false;
     for (const auto &[name, value] : cmd.params)
     {
-        const auto normValue = normalizeZero(value);
+        const auto normValue = quantizeDouble(value);
         const auto nameJuce = toJuceString(name);
         bool found = false;
         for (int i = 0; i < paramsTree.getNumChildren(); ++i)
@@ -1032,7 +1049,7 @@ ExecutionOutcome execute(juce::ValueTree &root, juce::UndoManager *um, const Set
             if (paramTree[kName].toString() == nameJuce)
             {
                 found = true;
-                if (normalizeZero(static_cast<double>(paramTree[kValue])) != normValue)
+                if (quantizeDouble(static_cast<double>(paramTree[kValue])) != normValue)
                     willChange = true;
                 break;
             }
@@ -1047,7 +1064,7 @@ ExecutionOutcome execute(juce::ValueTree &root, juce::UndoManager *um, const Set
     notifyMutate(beforeMutate);
     for (const auto &[name, value] : cmd.params)
     {
-        const auto normValue = normalizeZero(value);
+        const auto normValue = quantizeDouble(value);
         const auto nameJuce = toJuceString(name);
         juce::ValueTree paramTree;
         for (int i = 0; i < paramsTree.getNumChildren(); ++i)
@@ -1060,7 +1077,7 @@ ExecutionOutcome execute(juce::ValueTree &root, juce::UndoManager *um, const Set
         }
         if (paramTree.isValid())
         {
-            if (normalizeZero(static_cast<double>(paramTree[kValue])) != normValue)
+            if (quantizeDouble(static_cast<double>(paramTree[kValue])) != normValue)
                 paramTree.setProperty(kValue, normValue, um);
         }
         else
@@ -1081,8 +1098,8 @@ ExecutionOutcome execute(juce::ValueTree &root, juce::UndoManager *um, const Set
     if (!isFiniteInRange(cmd.bpm, kMinBpm, kMaxBpm))
         return ExecutionOutcome::failure(ErrorCode::OutOfRange, "bpm must be finite and within [20, 300]");
 
-    const auto normBpm = normalizeZero(cmd.bpm);
-    if (normalizeZero(static_cast<double>(root[kBpm])) == normBpm)
+    const auto normBpm = quantizeDouble(cmd.bpm);
+    if (quantizeDouble(static_cast<double>(root[kBpm])) == normBpm)
         return ExecutionOutcome::noOp();
 
     notifyMutate(beforeMutate);
@@ -1109,6 +1126,11 @@ ExecutionOutcome execute(juce::ValueTree &root, juce::UndoManager *um, const Set
     return ExecutionOutcome::mutated({toStdString(root[kId])});
 }
 } // namespace
+
+bool isValidUtf8Text(std::string_view text)
+{
+    return !containsNullByte(text) && isValidUtf8(text);
+}
 
 std::optional<CommandError> validateProjectInit(const ProjectInit &init)
 {

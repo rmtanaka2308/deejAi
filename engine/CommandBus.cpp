@@ -13,7 +13,10 @@ struct CommandBus::Impl
     struct ObserverEntry
     {
         ObserverToken token = 0;
-        ChangeCallback callback;
+        // Stable heap-allocated callback so stateful (e.g., mutable lambda)
+        // observers execute in place and survive vector reallocations or
+        // self-removal during notification.
+        std::shared_ptr<ChangeCallback> callback;
         bool active = true;
     };
 
@@ -30,6 +33,7 @@ struct CommandBus::Impl
 
     bool transactionActive = false;
     bool transactionOpenedInUndoManager = false;
+    std::uint64_t transactionGeneration = 0;
     std::string transactionLabel;
 
     std::vector<std::vector<Id>> undoAffectedIds;
@@ -73,10 +77,12 @@ struct CommandBus::Impl
         {
             if (!observers[i].active)
                 continue;
-            // Copy locally so addObserver() reallocations cannot dangle while running.
+            // Hold a shared_ptr copy so addObserver() reallocations and
+            // self-removal cannot dangle or destroy the callable while running,
+            // while invoking the stored callback object preserves its state.
             auto callback = observers[i].callback;
-            if (callback)
-                callback(event);
+            if (callback && *callback)
+                (*callback)(event);
         }
     }
 };
@@ -153,6 +159,10 @@ CommandResult CommandBus::executeGroup(std::string_view label, const std::vector
                                       "Cannot execute an atomic group while an interactive "
                                       "transaction is active",
                                       impl_->revision);
+    if (!internal::isValidUtf8Text(label))
+        return CommandResult::failure(ErrorCode::InvalidValue,
+                                      "Command group label must be valid UTF-8 and contain no NUL bytes",
+                                      impl_->revision);
     if (commands.empty())
         return CommandResult::failure(ErrorCode::EmptyGroup, "Command group must contain at least one command",
                                       impl_->revision);
@@ -204,9 +214,13 @@ CommandResult CommandBus::beginTransaction(std::string_view label)
     if (impl_->transactionActive)
         return CommandResult::failure(ErrorCode::GroupAlreadyActive, "An interactive transaction is already active",
                                       impl_->revision);
+    if (!internal::isValidUtf8Text(label))
+        return CommandResult::failure(
+            ErrorCode::InvalidValue, "Transaction label must be valid UTF-8 and contain no NUL bytes", impl_->revision);
 
     impl_->transactionActive = true;
     impl_->transactionOpenedInUndoManager = false;
+    ++impl_->transactionGeneration;
     impl_->transactionLabel = std::string(label);
     return CommandResult::success(impl_->revision);
 }
@@ -227,6 +241,19 @@ CommandResult CommandBus::commitTransaction()
 bool CommandBus::hasActiveTransaction() const noexcept
 {
     return impl_->transactionActive;
+}
+
+std::uint64_t CommandBus::currentTransactionGeneration() const noexcept
+{
+    return impl_ ? impl_->transactionGeneration : 0;
+}
+
+void CommandBus::commitTransactionIfGeneration(std::uint64_t generation)
+{
+    if (!impl_ || impl_->notifying)
+        return;
+    if (impl_->transactionActive && impl_->transactionGeneration == generation)
+        (void)commitTransaction();
 }
 
 bool CommandBus::canUndo() const noexcept
@@ -310,7 +337,7 @@ std::uint64_t CommandBus::revision() const noexcept
 ObserverToken CommandBus::addObserver(ChangeCallback callback)
 {
     const auto token = impl_->nextObserverToken++;
-    impl_->observers.push_back({token, std::move(callback), true});
+    impl_->observers.push_back({token, std::make_shared<ChangeCallback>(std::move(callback)), true});
     return token;
 }
 

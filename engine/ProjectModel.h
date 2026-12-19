@@ -24,6 +24,10 @@ inline constexpr double kMinVolumeDb = -120.0;
 inline constexpr double kMaxVolumeDb = 12.0;
 inline constexpr double kMinPan = -1.0;
 inline constexpr double kMaxPan = 1.0;
+// Fixed quantization grid for all doubles stored in the model so distinct
+// stored values always differ by far more than JUCE juce::var's double
+// comparison epsilon (~2.22e-16).
+inline constexpr double kDoubleQuantizationStep = 1e-9;
 
 struct TimeSignature
 {
@@ -171,4 +175,11 @@ std::optional<double> samplesToBeats(std::int64_t samples, int sampleRate, doubl
 
 // Normalizes -0.0 to +0.0 without changing other values.
 double normalizeZero(double value);
+
+// Quantizes a finite double to the fixed 1e-9 model grid (and normalizes -0.0
+// to +0.0) so ValueTree/juce::var epsilon comparisons never silently drop writes
+// or desynchronize undo/redo. Values whose magnitude is large enough that the
+// IEEE-754 double spacing already approaches/exceeds the grid are kept as-is to
+// avoid overflow or precision loss.
+double quantizeDouble(double value);
 } // namespace deejai

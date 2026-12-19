@@ -56,8 +56,13 @@ class CommandBus
     CommandResult execute(const Command &command);
 
     // Validates and applies a sequence of commands atomically as a single undo
-    // step. If any command fails, neither the model nor the undo/redo stacks
-    // are modified. Rejected while an interactive transaction is active.
+    // step. If any command fails validation, neither the model nor the undo/redo
+    // stacks are modified. Rejected while an interactive transaction is active.
+    //
+    // Out-of-memory contract: atomicity covers command validation errors only,
+    // not memory allocation failures (std::bad_alloc) thrown while applying
+    // mutations. If std::bad_alloc escapes during application, the CommandBus
+    // state is undefined and the caller must not continue using the project.
     CommandResult executeGroup(std::string_view label, const std::vector<Command> &commands);
 
     // Explicitly coalesces subsequent execute() calls (e.g., dragging a fader
@@ -84,23 +89,30 @@ class CommandBus
     void removeObserver(ObserverToken token);
 
   private:
+    friend class ScopedTransaction;
     struct Impl;
     explicit CommandBus(std::unique_ptr<Impl> impl) noexcept;
+    std::uint64_t currentTransactionGeneration() const noexcept;
+    void commitTransactionIfGeneration(std::uint64_t generation);
     std::unique_ptr<Impl> impl_;
 };
 
 // RAII helper for interactive drag coalescing transactions.
+// Tracks the transaction generation it opened so its destructor never commits
+// a later transaction if the original one was already closed (e.g., by undo()).
 class ScopedTransaction
 {
   public:
-    ScopedTransaction(CommandBus &bus, std::string_view label) : bus_(bus), started_(bus.beginTransaction(label).ok)
+    ScopedTransaction(CommandBus &bus, std::string_view label)
+        : bus_(bus), started_(bus.beginTransaction(label).ok),
+          generation_(started_ ? bus.currentTransactionGeneration() : 0)
     {
     }
 
     ~ScopedTransaction()
     {
         if (started_)
-            (void)bus_.commitTransaction();
+            bus_.commitTransactionIfGeneration(generation_);
     }
 
     ScopedTransaction(const ScopedTransaction &) = delete;
@@ -114,5 +126,6 @@ class ScopedTransaction
   private:
     CommandBus &bus_;
     bool started_ = false;
+    std::uint64_t generation_ = 0;
 };
 } // namespace deejai

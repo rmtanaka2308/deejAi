@@ -8,6 +8,7 @@
 #include <limits>
 #include <memory>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace
@@ -869,4 +870,328 @@ TEST_CASE("Undo history is unlimited past JUCE default transaction and unit limi
         REQUIRE(bus.redo().ok);
     }
     REQUIRE(bus.snapshot() == finalSnap);
+}
+
+TEST_CASE("Double quantization keeps ValueTree undo/redo exact for near-equal values", "[command_bus]")
+{
+    SECTION("Group setting master volume to 1.0 then 1e-16 restores exact 0.0 on undo")
+    {
+        CommandBus bus;
+        const auto s0 = bus.snapshot();
+        REQUIRE(s0.master.volumeDb == 0.0);
+        const auto res = bus.executeGroup("Near-zero volume", {SetVolumeCommand{std::string(kMasterOutputId), 1.0},
+                                                               SetVolumeCommand{std::string(kMasterOutputId), 1e-16}});
+        REQUIRE(res.ok);
+        if (bus.canUndo())
+            REQUIRE(bus.undo().ok);
+        REQUIRE(bus.snapshot().master.volumeDb == 0.0);
+        REQUIRE(bus.snapshot() == s0);
+    }
+
+    SECTION("Add track, undo, then SetVolume(master, 1e-16) stays a no-op with aligned redo and affectedIds")
+    {
+        CommandBus bus;
+        const auto trackId = generateId();
+        REQUIRE(bus.execute(AddTrackCommand{trackId, "Track 1"}).ok);
+        const auto afterAdd = bus.snapshot();
+        REQUIRE(bus.undo().ok);
+        const auto revAfterUndo = bus.revision();
+        REQUIRE(bus.canRedo());
+
+        std::vector<Id> redoAffected;
+        const auto token = bus.addObserver([&](const ChangeEvent &e) { redoAffected = e.affectedIds; });
+
+        REQUIRE(bus.execute(SetVolumeCommand{std::string(kMasterOutputId), 1e-16}).ok);
+        REQUIRE(bus.revision() == revAfterUndo);
+        REQUIRE(bus.canRedo());
+        REQUIRE(bus.snapshot().master.volumeDb == 0.0);
+
+        REQUIRE(bus.redo().ok);
+        REQUIRE(bus.snapshot() == afterAdd);
+        REQUIRE(std::find(redoAffected.begin(), redoAffected.end(), trackId) != redoAffected.end());
+        bus.removeObserver(token);
+    }
+
+    SECTION("nextafter(0.1) around an existing value is treated as equal and never desyncs undo/redo")
+    {
+        CommandBus bus;
+        REQUIRE(bus.execute(SetVolumeCommand{std::string(kMasterOutputId), 0.1}).ok);
+        REQUIRE(bus.execute(SetVolumeCommand{std::string(kMasterOutputId), -2.0}).ok);
+        REQUIRE(bus.undo().ok);
+        REQUIRE(bus.canRedo());
+        const auto revBefore = bus.revision();
+
+        const double almostPointOneUp = std::nextafter(0.1, 1.0);
+        const double almostPointOneDown = std::nextafter(0.1, 0.0);
+        REQUIRE(bus.execute(SetVolumeCommand{std::string(kMasterOutputId), almostPointOneUp}).ok);
+        REQUIRE(bus.execute(SetVolumeCommand{std::string(kMasterOutputId), almostPointOneDown}).ok);
+        REQUIRE(bus.revision() == revBefore);
+        REQUIRE(bus.canRedo());
+
+        // Group ending at nextafter(0.1) restores exact 0.1 on undo.
+        const auto beforeGroup = bus.snapshot();
+        REQUIRE(bus.executeGroup("Near 0.1", {SetVolumeCommand{std::string(kMasterOutputId), 1.0},
+                                              SetVolumeCommand{std::string(kMasterOutputId), almostPointOneUp}})
+                    .ok);
+        REQUIRE(bus.snapshot().master.volumeDb == 0.1);
+        if (bus.canUndo())
+            REQUIRE(bus.undo().ok);
+        REQUIRE(bus.snapshot() == beforeGroup);
+    }
+
+    SECTION("Quantization applies to all model doubles, normalizes -0.0, and preserves huge values")
+    {
+        auto created = CommandBus::create({generateId(), "Quantized", 48000, 120.0 + 1e-16, {4, 4}});
+        REQUIRE(created);
+        auto &bus = *created.bus;
+        REQUIRE(bus.snapshot().tempo.bpm == 120.0);
+
+        const auto rev0 = bus.revision();
+        REQUIRE(bus.execute(SetProjectTempoCommand{120.0 - 1e-16}).ok);
+        REQUIRE(bus.revision() == rev0);
+
+        const auto trackId = generateId();
+        const auto mediaId = generateId();
+        const auto clipId = generateId();
+        const auto fxId = generateId();
+        REQUIRE(bus.execute(AddTrackCommand{trackId, "T"}).ok);
+        REQUIRE(bus.execute(ImportMediaCommand{mediaId, "a.wav", "", 480000}).ok);
+        REQUIRE(bus.execute(CreateClipCommand{clipId, trackId, mediaId, 1e-16, 0, 48000, 1e-16, -0.0}).ok);
+        const auto snapClip = bus.snapshot();
+        REQUIRE(snapClip.tracks[0].clips[0].startBeat == 0.0);
+        REQUIRE(!std::signbit(snapClip.tracks[0].clips[0].startBeat));
+        REQUIRE(snapClip.tracks[0].clips[0].fadeInBeats == 0.0);
+        REQUIRE(snapClip.tracks[0].clips[0].fadeOutBeats == 0.0);
+        REQUIRE(!std::signbit(snapClip.tracks[0].clips[0].fadeOutBeats));
+
+        const auto revAfterClip = bus.revision();
+        REQUIRE(bus.execute(SetPanCommand{trackId, -1e-16}).ok);
+        REQUIRE(bus.revision() == revAfterClip);
+        REQUIRE(!std::signbit(bus.snapshot().tracks[0].mixer.pan));
+
+        REQUIRE(bus.execute(AddEffectCommand{fxId, trackId, "reverb", {{"wetMix", 0.5 + 1e-16}}}).ok);
+        REQUIRE(bus.snapshot().tracks[0].effects[0].params.at("wetMix") == 0.5);
+        const auto revAfterFx = bus.revision();
+        REQUIRE(bus.execute(SetEffectParamsCommand{trackId, fxId, {{"wetMix", std::nextafter(0.5, 1.0)}}}).ok);
+        REQUIRE(bus.revision() == revAfterFx);
+
+        // Huge beat positions (where double step > 1e-9) must not overflow or lose precision.
+        const double hugeBeat = 1e12;
+        const auto beforeHuge = bus.snapshot();
+        REQUIRE(bus.execute(MoveClipCommand{clipId, trackId, hugeBeat}).ok);
+        REQUIRE(bus.snapshot().tracks[0].clips[0].startBeat == hugeBeat);
+        requireUndoRedoRoundTrip(bus, beforeHuge, bus.snapshot());
+        REQUIRE(quantizeDouble(1e300) == 1e300);
+
+        // Min/max bounds and 1e-9 grid steps remain valid and round-trip cleanly through undo/redo.
+        REQUIRE(quantizeDouble(kMinBpm) == kMinBpm);
+        REQUIRE(quantizeDouble(kMaxBpm) == kMaxBpm);
+        REQUIRE(quantizeDouble(kMinVolumeDb) == kMinVolumeDb);
+        REQUIRE(quantizeDouble(kMaxVolumeDb) == kMaxVolumeDb);
+        REQUIRE(quantizeDouble(kMinPan) == kMinPan);
+        REQUIRE(quantizeDouble(kMaxPan) == kMaxPan);
+        for (const auto &spec : effectTypes())
+        {
+            for (const auto &param : spec.params)
+            {
+                REQUIRE(quantizeDouble(param.minValue) == param.minValue);
+                REQUIRE(quantizeDouble(param.maxValue) == param.maxValue);
+                REQUIRE(quantizeDouble(param.defaultValue) == param.defaultValue);
+            }
+        }
+
+        const auto beforeTiny = bus.snapshot();
+        REQUIRE(bus.executeGroup("Tiny step", {SetVolumeCommand{std::string(kMasterOutputId), 1.0},
+                                               SetVolumeCommand{std::string(kMasterOutputId), 1e-9}})
+                    .ok);
+        REQUIRE(bus.snapshot().master.volumeDb == 1e-9);
+        requireUndoRedoRoundTrip(bus, beforeTiny, bus.snapshot());
+    }
+}
+
+TEST_CASE("Successive clip splits stay aligned with direct split samples", "[command_bus]")
+{
+    SECTION("Two splits at 0.25 and 0.5 match direct split at 0.5 at 48 kHz / 123 BPM")
+    {
+        auto makeBus = []() {
+            auto created = CommandBus::create({generateId(), "SplitDrift", 48000, 123.0, {4, 4}});
+            REQUIRE(created);
+            auto bus = std::move(created.bus);
+            const auto trackId = generateId();
+            const auto mediaId = generateId();
+            const auto clipId = generateId();
+            REQUIRE(bus->execute(AddTrackCommand{trackId, "T"}).ok);
+            REQUIRE(bus->execute(ImportMediaCommand{mediaId, "a.wav", "", 24000}).ok);
+            REQUIRE(bus->execute(CreateClipCommand{clipId, trackId, mediaId, 0.0, 0, 24000, 0.0, 0.0}).ok);
+            return std::make_pair(std::move(bus), clipId);
+        };
+
+        auto [directBus, directClip] = makeBus();
+        const auto directRight = generateId();
+        REQUIRE(directBus->execute(SplitClipCommand{directClip, directRight, 0.5}).ok);
+        const auto directOffset = directBus->snapshot().tracks[0].clips[1].sourceOffsetSamples;
+        REQUIRE(directOffset == 11707);
+
+        auto [chainedBus, chainedClip] = makeBus();
+        const auto right1 = generateId();
+        const auto right2 = generateId();
+        REQUIRE(chainedBus->execute(SplitClipCommand{chainedClip, right1, 0.25}).ok);
+        const auto right1Start = chainedBus->snapshot().tracks[0].clips[1].startBeat;
+        const double halfSampleBeats = 0.5 / 48000.0 * (123.0 / 60.0);
+        REQUIRE(std::abs(right1Start - 0.25) <= halfSampleBeats);
+        REQUIRE(chainedBus->execute(SplitClipCommand{right1, right2, 0.5}).ok);
+        const auto chainedOffset = chainedBus->snapshot().tracks[0].clips[2].sourceOffsetSamples;
+        REQUIRE(chainedOffset == directOffset);
+    }
+
+    SECTION("64 successive grid splits at 48 kHz / 123 BPM stay within 1 sample of direct split")
+    {
+        constexpr int kSplits = 64;
+        constexpr double kStep = 0.25;
+        constexpr std::int64_t kClipSamples = 4800000; // > 200 beats @ 123 BPM
+
+        auto created = CommandBus::create({generateId(), "GridSplits", 48000, 123.0, {4, 4}});
+        REQUIRE(created);
+        auto &bus = *created.bus;
+        const auto trackId = generateId();
+        const auto mediaId = generateId();
+        const auto baseClipId = generateId();
+        REQUIRE(bus.execute(AddTrackCommand{trackId, "T"}).ok);
+        REQUIRE(bus.execute(ImportMediaCommand{mediaId, "long.wav", "", kClipSamples}).ok);
+        REQUIRE(bus.execute(CreateClipCommand{baseClipId, trackId, mediaId, 0.0, 0, kClipSamples, 0.0, 0.0}).ok);
+
+        Id currentClip = baseClipId;
+        for (int k = 1; k <= kSplits; ++k)
+        {
+            const double splitBeat = static_cast<double>(k) * kStep;
+            const auto nextClip = generateId();
+            REQUIRE(bus.execute(SplitClipCommand{currentClip, nextClip, splitBeat}).ok);
+
+            const auto snap = bus.snapshot();
+            const auto &rightClip = snap.tracks[0].clips.back();
+            REQUIRE(rightClip.id == nextClip);
+
+            const long double exactSamples = static_cast<long double>(splitBeat) * (60.0L / 123.0L) * 48000.0L;
+            const auto directOffset = static_cast<std::int64_t>(std::round(exactSamples));
+            const auto drift = std::abs(rightClip.sourceOffsetSamples - directOffset);
+            INFO("split k=" << k << " chained=" << rightClip.sourceOffsetSamples << " direct=" << directOffset);
+            REQUIRE(drift <= 1);
+            currentClip = nextClip;
+        }
+    }
+}
+
+TEST_CASE("ScopedTransaction only commits the transaction generation it opened", "[command_bus]")
+{
+    CommandBus bus;
+    const auto s0 = bus.snapshot();
+
+    std::unique_ptr<ScopedTransaction> txA = std::make_unique<ScopedTransaction>(bus, "A");
+    REQUIRE(*txA);
+    REQUIRE(bus.hasActiveTransaction());
+    REQUIRE(bus.execute(SetProjectTempoCommand{130.0}).ok);
+
+    // undo() implicitly closes A.
+    REQUIRE(bus.undo().ok);
+    REQUIRE_FALSE(bus.hasActiveTransaction());
+    REQUIRE(bus.snapshot() == s0);
+
+    // Open transaction B, then destroy A: B must remain active.
+    ScopedTransaction txB(bus, "B");
+    REQUIRE(txB);
+    REQUIRE(bus.hasActiveTransaction());
+
+    txA.reset();
+    REQUIRE(bus.hasActiveTransaction());
+
+    // Subsequent edits inside B still coalesce into a single undo step.
+    REQUIRE(bus.execute(SetProjectTempoCommand{140.0}).ok);
+    REQUIRE(bus.execute(SetProjectTempoCommand{150.0}).ok);
+    REQUIRE(bus.snapshot().tempo.bpm == 150.0);
+
+    REQUIRE(bus.commitTransaction().ok);
+    REQUIRE_FALSE(bus.hasActiveTransaction());
+
+    REQUIRE(bus.undo().ok);
+    REQUIRE(bus.snapshot() == s0);
+}
+
+TEST_CASE("Stateful mutable lambda observers retain state across notifications", "[command_bus]")
+{
+    Fixture f;
+    std::vector<int> seenCounts;
+    const auto token = f.bus.addObserver([count = 0, &seenCounts](const ChangeEvent &) mutable {
+        ++count;
+        seenCounts.push_back(count);
+    });
+
+    REQUIRE(f.bus.execute(SetVolumeCommand{f.trackA, -1.0}).ok);
+    REQUIRE(f.bus.execute(SetVolumeCommand{f.trackA, -2.0}).ok);
+    REQUIRE(f.bus.execute(SetVolumeCommand{f.trackA, -3.0}).ok);
+
+    REQUIRE(seenCounts == std::vector<int>{1, 2, 3});
+    f.bus.removeObserver(token);
+}
+
+TEST_CASE("Clip fade validation is order-independent at exact clip duration", "[command_bus]")
+{
+    CommandBus bus;
+    const auto trackId = generateId();
+    const auto mediaId = generateId();
+    const auto clipId = generateId();
+    REQUIRE(bus.execute(AddTrackCommand{trackId, "T"}).ok);
+    // 24000 samples @ 48000 Hz, 120 BPM = 0.5 s = exactly 1.0 beat.
+    REQUIRE(bus.execute(ImportMediaCommand{mediaId, "one_beat.wav", "", 24000}).ok);
+    REQUIRE(bus.execute(CreateClipCommand{clipId, trackId, mediaId, 0.0, 0, 24000, 0.8, 0.2}).ok);
+
+    REQUIRE(bus.execute(SetClipFadesCommand{clipId, 0.2, 0.8}).ok);
+    REQUIRE(bus.execute(SetClipFadesCommand{clipId, 0.8, 0.2}).ok);
+    REQUIRE(bus.snapshot().tracks[0].clips[0].fadeInBeats == 0.8);
+    REQUIRE(bus.snapshot().tracks[0].clips[0].fadeOutBeats == 0.2);
+
+    // Exceeding duration by a full grid step (1e-9) must still be rejected.
+    REQUIRE(bus.execute(SetClipFadesCommand{clipId, 0.8, 0.2 + 1e-9}).error->code == ErrorCode::OutOfRange);
+    REQUIRE(bus.execute(SetClipFadesCommand{clipId, 0.2 + 1e-9, 0.8}).error->code == ErrorCode::OutOfRange);
+    REQUIRE(bus.execute(SetClipFadesCommand{clipId, 1.0 + 1e-9, 0.0}).error->code == ErrorCode::OutOfRange);
+}
+
+TEST_CASE("executeGroup and beginTransaction reject invalid UTF-8 and NUL labels", "[command_bus]")
+{
+    Fixture f;
+    REQUIRE(f.bus.execute(SetVolumeCommand{f.trackA, -2.0}).ok);
+    REQUIRE(f.bus.undo().ok);
+    REQUIRE(f.bus.canRedo());
+
+    const auto before = f.bus.snapshot();
+    const auto revBefore = f.bus.revision();
+
+    const std::vector<std::string> badLabels = {
+        std::string("a\0b", 3),
+        std::string("\xFF\xFE"),
+        std::string("\xC3"),
+        std::string("\xED\xA0\x80"),
+    };
+
+    for (const auto &bad : badLabels)
+    {
+        const auto gRes = f.bus.executeGroup(bad, {SetVolumeCommand{f.trackA, -5.0}});
+        REQUIRE_FALSE(gRes.ok);
+        REQUIRE(gRes.error->code == ErrorCode::InvalidValue);
+
+        const auto tRes = f.bus.beginTransaction(bad);
+        REQUIRE_FALSE(tRes.ok);
+        REQUIRE(tRes.error->code == ErrorCode::InvalidValue);
+        REQUIRE_FALSE(f.bus.hasActiveTransaction());
+    }
+
+    // State, revision, and redo stack must be completely untouched.
+    REQUIRE(f.bus.snapshot() == before);
+    REQUIRE(f.bus.revision() == revBefore);
+    REQUIRE(f.bus.canRedo());
+
+    // Empty label and valid UTF-8 label remain accepted.
+    REQUIRE(f.bus.beginTransaction("").ok);
+    REQUIRE(f.bus.commitTransaction().ok);
+    REQUIRE(f.bus.executeGroup("", {SetVolumeCommand{f.trackA, -4.0}}).ok);
+    REQUIRE(f.bus.executeGroup("Ajuste \xC3\xA1udio \xF0\x9F\x8E\x9B", {SetVolumeCommand{f.trackA, -5.0}}).ok);
 }

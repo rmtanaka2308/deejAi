@@ -126,6 +126,10 @@ struct SplitClipCommand
 {
     Id clipId;
     Id rightClipId;
+    // Requested timeline split position in beats. The split snaps to the nearest
+    // whole sample and the right clip's startBeat is set to that effective
+    // sample-aligned position (within <= 0.5 sample of splitBeat) so successive
+    // splits do not accumulate sample drift.
     double splitBeat = 0.0;
 };
 

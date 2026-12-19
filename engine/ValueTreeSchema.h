@@ -76,7 +76,7 @@ inline juce::ValueTree createProjectTree(const ProjectInit &init)
     root.setProperty(kId, toJuceString(init.id), nullptr);
     root.setProperty(kName, toJuceString(init.name), nullptr);
     root.setProperty(kSampleRate, init.sampleRate, nullptr);
-    root.setProperty(kBpm, normalizeZero(init.bpm), nullptr);
+    root.setProperty(kBpm, quantizeDouble(init.bpm), nullptr);
     root.setProperty(kTimeSigNumerator, init.timeSignature.numerator, nullptr);
     root.setProperty(kTimeSigDenominator, init.timeSignature.denominator, nullptr);
 
@@ -101,7 +101,7 @@ inline Effect readEffect(const juce::ValueTree &effectTree)
     for (int i = 0; i < paramsTree.getNumChildren(); ++i)
     {
         const auto paramTree = paramsTree.getChild(i);
-        fx.params.emplace(toStdString(paramTree[kName]), normalizeZero(static_cast<double>(paramTree[kValue])));
+        fx.params.emplace(toStdString(paramTree[kName]), quantizeDouble(static_cast<double>(paramTree[kValue])));
     }
     return fx;
 }
@@ -118,8 +118,8 @@ inline std::vector<Effect> readEffects(const juce::ValueTree &effectsTree)
 inline Mixer readMixer(const juce::ValueTree &tree)
 {
     Mixer mixer;
-    mixer.volumeDb = normalizeZero(static_cast<double>(tree[kVolumeDb]));
-    mixer.pan = normalizeZero(static_cast<double>(tree[kPan]));
+    mixer.volumeDb = quantizeDouble(static_cast<double>(tree[kVolumeDb]));
+    mixer.pan = quantizeDouble(static_cast<double>(tree[kPan]));
     mixer.mute = static_cast<bool>(tree[kMute]);
     mixer.solo = static_cast<bool>(tree[kSolo]);
     mixer.output = toStdString(tree[kOutput]);
@@ -131,11 +131,11 @@ inline Clip readClip(const juce::ValueTree &clipTree)
     Clip clip;
     clip.id = toStdString(clipTree[kId]);
     clip.mediaId = toStdString(clipTree[kMediaId]);
-    clip.startBeat = normalizeZero(static_cast<double>(clipTree[kStartBeat]));
+    clip.startBeat = quantizeDouble(static_cast<double>(clipTree[kStartBeat]));
     clip.lengthSamples = toInt64(clipTree[kLengthSamples]);
     clip.sourceOffsetSamples = toInt64(clipTree[kSourceOffsetSamples]);
-    clip.fadeInBeats = normalizeZero(static_cast<double>(clipTree[kFadeInBeats]));
-    clip.fadeOutBeats = normalizeZero(static_cast<double>(clipTree[kFadeOutBeats]));
+    clip.fadeInBeats = quantizeDouble(static_cast<double>(clipTree[kFadeInBeats]));
+    clip.fadeOutBeats = quantizeDouble(static_cast<double>(clipTree[kFadeOutBeats]));
     return clip;
 }
 
@@ -146,7 +146,7 @@ inline ProjectSnapshot readSnapshot(const juce::ValueTree &root)
     snap.id = toStdString(root[kId]);
     snap.name = toStdString(root[kName]);
     snap.sampleRate = static_cast<int>(root[kSampleRate]);
-    snap.tempo.bpm = normalizeZero(static_cast<double>(root[kBpm]));
+    snap.tempo.bpm = quantizeDouble(static_cast<double>(root[kBpm]));
     snap.tempo.timeSignature.numerator = static_cast<int>(root[kTimeSigNumerator]);
     snap.tempo.timeSignature.denominator = static_cast<int>(root[kTimeSigDenominator]);
 
@@ -194,7 +194,7 @@ inline ProjectSnapshot readSnapshot(const juce::ValueTree &root)
     }
 
     const auto master = root.getChildWithName(kMaster);
-    snap.master.volumeDb = normalizeZero(static_cast<double>(master[kVolumeDb]));
+    snap.master.volumeDb = quantizeDouble(static_cast<double>(master[kVolumeDb]));
     snap.master.effects = readEffects(master.getChildWithName(kEffects));
 
     return snap;

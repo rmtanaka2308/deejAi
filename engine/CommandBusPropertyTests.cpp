@@ -193,9 +193,36 @@ std::vector<std::pair<Id, Id>> collectAllEffects(const ProjectSnapshot &snap)
 
 Command randomCommand(std::mt19937_64 &rng, std::uint64_t seed, std::uint64_t &idCounter, const ProjectSnapshot &snap)
 {
-    std::uniform_int_distribution<int> opDist(0, 27);
+    std::uniform_int_distribution<int> opDist(0, 29);
     const int op = opDist(rng);
     const auto nextId = [&]() { return deterministicUuid(seed, idCounter); };
+
+    const auto perturbNear = [&](double base, double minVal, double maxVal) {
+        double candidate = base;
+        switch (rng() % 5)
+        {
+        case 0:
+            candidate = base + 1e-16;
+            break;
+        case 1:
+            candidate = std::nextafter(base, maxVal);
+            break;
+        case 2:
+            candidate = std::nextafter(base, minVal);
+            break;
+        case 3:
+            candidate = base + 1e-10;
+            break;
+        default:
+            candidate = base + 1e-9;
+            break;
+        }
+        if (candidate < minVal)
+            return minVal;
+        if (candidate > maxVal)
+            return maxVal;
+        return candidate;
+    };
 
     const auto pickTrack = [&]() -> Id {
         if (snap.tracks.empty())
@@ -396,11 +423,39 @@ Command randomCommand(std::mt19937_64 &rng, std::uint64_t seed, std::uint64_t &i
         default:
             return SetVolumeCommand{std::string(kMasterOutputId), 500.0};
         }
-    default:
+    case 27:
+        // Near-equal double perturbations (sub-epsilon, nextafter, and 1e-9 grid steps).
+        switch (rng() % 4)
+        {
+        case 0:
+            return SetVolumeCommand{std::string(kMasterOutputId),
+                                    perturbNear(snap.master.volumeDb, kMinVolumeDb, kMaxVolumeDb)};
+        case 1:
+            return SetProjectTempoCommand{perturbNear(snap.tempo.bpm, kMinBpm, kMaxBpm)};
+        case 2:
+            if (!snap.tracks.empty())
+            {
+                const auto &t = snap.tracks[rng() % snap.tracks.size()];
+                return SetPanCommand{t.id, perturbNear(t.mixer.pan, kMinPan, kMaxPan)};
+            }
+            return SetVolumeCommand{std::string(kMasterOutputId),
+                                    perturbNear(snap.master.volumeDb, kMinVolumeDb, kMaxVolumeDb)};
+        default:
+            if (!snap.tracks.empty() && !snap.tracks[0].clips.empty())
+            {
+                const auto &c = snap.tracks[0].clips[rng() % snap.tracks[0].clips.size()];
+                return MoveClipCommand{c.id, snap.tracks[0].id, perturbNear(c.startBeat, 0.0, 1000.0)};
+            }
+            return SetProjectTempoCommand{perturbNear(snap.tempo.bpm, kMinBpm, kMaxBpm)};
+        }
+    case 28:
         // Intentionally invalid pan on master / missing track
         if (rng() % 2 == 0)
             return SetPanCommand{std::string(kMasterOutputId), 0.5};
         return RemoveTrackCommand{nextId()};
+    default:
+        // Near-zero volume perturbation around 0.0 or 0.1.
+        return SetVolumeCommand{std::string(kMasterOutputId), (rng() % 2 == 0) ? 1e-16 : std::nextafter(0.1, 1.0)};
     }
 }
 } // namespace

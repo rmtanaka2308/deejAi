@@ -156,4 +156,27 @@ double normalizeZero(double value)
 {
     return value == 0.0 ? 0.0 : value;
 }
+
+double quantizeDouble(double value)
+{
+    if (!std::isfinite(value))
+        return value;
+
+    // JUCE's juce::var compares doubles with an absolute tolerance of
+    // std::numeric_limits<double>::epsilon() (~2.22e-16), causing
+    // ValueTree::setProperty to ignore sub-epsilon writes and desynchronize
+    // UndoManager/CommandBus. Quantizing to 1e-9 guarantees distinct stored
+    // values always differ by >> epsilon. For |value| >= 2^22 (~4.19e6), the
+    // IEEE-754 ULP is already >= 2^-30 (~9.31e-10 >> epsilon), and skipping the
+    // multiply avoids overflow/precision loss while keeping quantizeDouble
+    // strictly idempotent across all finite doubles.
+    // Use the exact integer 1e9 rather than 1.0 / 1e-9 (since 1e-9 is not exact
+    // in binary64) so integer and simple decimal values round-trip bit-exactly.
+    constexpr double kScale = 1e9;
+    constexpr double kMaxQuantizableMagnitude = 4194304.0; // 2^22
+    if (std::abs(value) >= kMaxQuantizableMagnitude)
+        return normalizeZero(value);
+
+    return normalizeZero(std::round(value * kScale) / kScale);
+}
 } // namespace deejai

@@ -5,10 +5,13 @@
 #include <functional>
 #include <juce_data_structures/juce_data_structures.h>
 #include <optional>
+#include <string_view>
 #include <vector>
 
 namespace deejai::internal
 {
+// Returns true if text is valid UTF-8 and contains no NUL bytes (empty is valid).
+bool isValidUtf8Text(std::string_view text);
 struct ExecutionOutcome
 {
     bool ok = false;
