@@ -9,6 +9,7 @@
 #include <cmath>
 #include <cstdint>
 #include <cstdlib>
+#include <cstring> // signalsmith-linear/fft.h uses std::memcpy without including it.
 #include <filesystem>
 #include <functional>
 #include <iomanip>
