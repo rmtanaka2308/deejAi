@@ -2,7 +2,10 @@
 
 #include "ProjectModel.h"
 
+#include <cstddef>
+#include <cstdint>
 #include <juce_data_structures/juce_data_structures.h>
+#include <utility>
 
 namespace deejai::schema
 {
@@ -57,6 +60,13 @@ inline juce::String toJuceString(std::string_view sv)
 inline std::string toStdString(const juce::var &value)
 {
     return value.toString().toStdString();
+}
+
+// On LP64 platforms (Linux/macOS), std::int64_t is `long` while juce::int64 is
+// `long long`, making direct static_cast<std::int64_t>(var) ambiguous.
+inline std::int64_t toInt64(const juce::var &value) noexcept
+{
+    return static_cast<std::int64_t>(static_cast<juce::int64>(value));
 }
 
 inline juce::ValueTree createProjectTree(const ProjectInit &init)
@@ -122,8 +132,8 @@ inline Clip readClip(const juce::ValueTree &clipTree)
     clip.id = toStdString(clipTree[kId]);
     clip.mediaId = toStdString(clipTree[kMediaId]);
     clip.startBeat = normalizeZero(static_cast<double>(clipTree[kStartBeat]));
-    clip.lengthSamples = static_cast<std::int64_t>(clipTree[kLengthSamples]);
-    clip.sourceOffsetSamples = static_cast<std::int64_t>(clipTree[kSourceOffsetSamples]);
+    clip.lengthSamples = toInt64(clipTree[kLengthSamples]);
+    clip.sourceOffsetSamples = toInt64(clipTree[kSourceOffsetSamples]);
     clip.fadeInBeats = normalizeZero(static_cast<double>(clipTree[kFadeInBeats]));
     clip.fadeOutBeats = normalizeZero(static_cast<double>(clipTree[kFadeOutBeats]));
     return clip;
@@ -149,7 +159,7 @@ inline ProjectSnapshot readSnapshot(const juce::ValueTree &root)
         item.id = toStdString(m[kId]);
         item.path = toStdString(m[kPath]);
         item.hash = toStdString(m[kHash]);
-        item.durationSamples = static_cast<std::int64_t>(m[kDurationSamples]);
+        item.durationSamples = toInt64(m[kDurationSamples]);
         snap.media.push_back(std::move(item));
     }
 

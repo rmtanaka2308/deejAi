@@ -6,7 +6,7 @@ add_library(engine
 target_include_directories(engine PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}")
 target_link_libraries(engine PRIVATE juce::juce_data_structures)
 target_compile_definitions(engine PRIVATE APP_MAJOR=${PROJECT_VERSION_MAJOR}
-    APP_MINOR=${PROJECT_VERSION_MINOR} APP_PATCH=${PROJECT_VERSION_PATCH})
+    APP_MINOR=${PROJECT_VERSION_MINOR} APP_PATCH=${PROJECT_VERSION_PATCH} JUCE_USE_CURL=0)
 if(BUILD_TESTING)
     add_executable(engine_tests
         VersionTests.cpp

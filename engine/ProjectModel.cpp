@@ -1,6 +1,7 @@
 #include "ProjectModel.h"
 
 #include <cmath>
+#include <cstddef>
 #include <juce_core/juce_core.h>
 
 namespace deejai

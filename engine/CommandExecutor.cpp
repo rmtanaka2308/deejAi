@@ -437,7 +437,7 @@ ExecutionOutcome execute(juce::ValueTree &root, juce::UndoManager *um, const Cre
     if (!media.isValid())
         return ExecutionOutcome::failure(ErrorCode::NotFound, "Media not found");
 
-    const auto mediaDuration = static_cast<std::int64_t>(media[kDurationSamples]);
+    const auto mediaDuration = toInt64(media[kDurationSamples]);
     ErrorCode code = ErrorCode::InvalidValue;
     std::string msg;
     if (!validateClipSampleRange(cmd.sourceOffsetSamples, cmd.lengthSamples, mediaDuration, code, msg))
@@ -517,8 +517,8 @@ ExecutionOutcome execute(juce::ValueTree &root, juce::UndoManager *um, const Spl
         return ExecutionOutcome::failure(ErrorCode::NotFound, "Clip not found");
 
     const auto clipStart = normalizeZero(static_cast<double>(loc.clip[kStartBeat]));
-    const auto lengthSamples = static_cast<std::int64_t>(loc.clip[kLengthSamples]);
-    const auto sourceOffset = static_cast<std::int64_t>(loc.clip[kSourceOffsetSamples]);
+    const auto lengthSamples = toInt64(loc.clip[kLengthSamples]);
+    const auto sourceOffset = toInt64(loc.clip[kSourceOffsetSamples]);
     const auto fadeOutBeats = normalizeZero(static_cast<double>(loc.clip[kFadeOutBeats]));
 
     if (cmd.splitBeat <= clipStart)
@@ -579,7 +579,7 @@ ExecutionOutcome execute(juce::ValueTree &root, juce::UndoManager *um, const Tri
     if (!media.isValid())
         return ExecutionOutcome::failure(ErrorCode::NotFound, "Clip media not found");
 
-    const auto mediaDuration = static_cast<std::int64_t>(media[kDurationSamples]);
+    const auto mediaDuration = toInt64(media[kDurationSamples]);
     ErrorCode code = ErrorCode::InvalidValue;
     std::string msg;
     if (!validateClipSampleRange(cmd.sourceOffsetSamples, cmd.lengthSamples, mediaDuration, code, msg))
@@ -587,8 +587,8 @@ ExecutionOutcome execute(juce::ValueTree &root, juce::UndoManager *um, const Tri
 
     const auto normalizedStart = normalizeZero(cmd.startBeat);
     const auto currentStart = normalizeZero(static_cast<double>(loc.clip[kStartBeat]));
-    const auto currentOffset = static_cast<std::int64_t>(loc.clip[kSourceOffsetSamples]);
-    const auto currentLength = static_cast<std::int64_t>(loc.clip[kLengthSamples]);
+    const auto currentOffset = toInt64(loc.clip[kSourceOffsetSamples]);
+    const auto currentLength = toInt64(loc.clip[kLengthSamples]);
 
     if (currentStart == normalizedStart && currentOffset == cmd.sourceOffsetSamples &&
         currentLength == cmd.lengthSamples)
@@ -661,7 +661,7 @@ ExecutionOutcome execute(juce::ValueTree &root, juce::UndoManager *um, const Set
     if (!loc.clip.isValid())
         return ExecutionOutcome::failure(ErrorCode::NotFound, "Clip not found");
 
-    const auto lengthSamples = static_cast<std::int64_t>(loc.clip[kLengthSamples]);
+    const auto lengthSamples = toInt64(loc.clip[kLengthSamples]);
     const auto sampleRate = static_cast<int>(root[kSampleRate]);
     const auto bpm = static_cast<double>(root[kBpm]);
     ErrorCode code = ErrorCode::InvalidValue;
