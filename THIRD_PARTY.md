@@ -17,6 +17,14 @@ O deejAi usa a opção AGPLv3 do JUCE e do pacote oficial da ponte. O CMake conf
 | vite | 7.3.1 | MIT | [Pacote publicado](https://www.npmjs.com/package/vite/v/7.3.1) |
 | vitest | 4.1.0 | MIT | [Pacote publicado](https://www.npmjs.com/package/vitest/v/4.1.0) |
 
+## Dependências de teste (fora do app)
+
+Usadas apenas em experimentos opcionais desligados por padrão. Não fazem parte da compilação normal nem do executável do deejAi.
+
+| Dependência | Versão | Licença | Origem |
+| --- | --- | --- | --- |
+| Tracktion Engine (`DEEJAI_TEST_TRACKTION=OFF` por padrão) | commit `7fc40718905c2e98804584831725cb39810681e5` (`VERSION.md`: `3.5.0`; `Engine::getVersion()`: `Tracktion Engine v3.1.0`), SHA-256 `428ea858b248d2c696e245b691099eb860c7815836dab439d0c75249243df252` | GPL-3.0-or-later (opção livre da licença dupla GPL3+/comercial) | [Licença do Tracktion Engine](https://github.com/Tracktion/tracktion_engine/blob/7fc40718905c2e98804584831725cb39810681e5/LICENSE.md) |
+
 ## Dependências transitivas da interface
 
 O npm verifica a integridade dos pacotes pelo [arquivo de bloqueio](ui/package-lock.json). A relação inclui pacotes opcionais para outras plataformas. Cada pacote publicado contém seus avisos de licença.
