@@ -44,7 +44,7 @@ jobs:
         shell: bash
         run: |
           npm --prefix ui ci --no-audit --no-fund
-          npm --prefix ui exec tsc -- --noEmit
+          npm --prefix ui exec tsc -- --noEmit -p ui
 
   windows:
     name: windows (${{ matrix.config }})

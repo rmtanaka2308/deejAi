@@ -50,7 +50,7 @@ Para conferir os tipos TypeScript:
 
 ```powershell
 npm --prefix ui ci --no-audit --no-fund
-npm --prefix ui exec tsc -- --noEmit
+npm --prefix ui exec tsc -- --noEmit -p ui
 ```
 
 ## Documentação
