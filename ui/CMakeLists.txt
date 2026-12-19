@@ -7,11 +7,17 @@ foreach(source IN ITEMS package.json package-lock.json tsconfig.json vite.config
     configure_file("${source}" "${frontend}/${source}" COPYONLY)
     list(APPEND inputs "${frontend}/${source}")
 endforeach()
-add_custom_command(OUTPUT ${assets}
+set(installed "${frontend}/npm-ci.stamp")
+add_custom_command(OUTPUT "${installed}"
     COMMAND "${NPM}" ci --no-audit --no-fund
+    COMMAND "${CMAKE_COMMAND}" -E touch "${installed}"
+    WORKING_DIRECTORY "${frontend}"
+    DEPENDS "${frontend}/package.json" "${frontend}/package-lock.json"
+    VERBATIM)
+add_custom_command(OUTPUT ${assets}
     COMMAND "${NPM}" run build -- --outDir "${bundle}" --emptyOutDir
     WORKING_DIRECTORY "${frontend}"
-    DEPENDS ${inputs}
+    DEPENDS ${inputs} "${installed}"
     VERBATIM)
 juce_add_binary_data(ui_assets SOURCES ${assets})
 if(BUILD_TESTING)

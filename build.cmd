@@ -32,5 +32,11 @@ set "preset=windows-%config%"
 cmake --preset %preset% || exit /b 1
 cmake --build --preset %preset% --parallel 4 || exit /b 1
 ctest --preset %preset% || exit /b 1
-if /i "%~2"=="abrir" start "" "out\w%config:~0,1%\app\deejai_app_artefacts\%config%\deejAi.exe"
+if /i not "%~2"=="abrir" exit /b 0
+set "app=out\w%config:~0,1%\app\deejai_app_artefacts\%config%\deejAi.exe"
+if not exist "%app%" (
+    echo Executavel nao encontrado: %app%
+    exit /b 1
+)
+start "" "%app%" || exit /b 1
 exit /b 0

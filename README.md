@@ -23,7 +23,7 @@ Na raiz do clone, execute no PowerShell:
 
 O script localiza o MSVC com vswhere, configura o Ninja, instala as dependências da interface com `npm ci`, compila a página React e a incorpora ao executável. O CTest roda o teste do motor, os testes Vitest e um autoteste que abre uma janela WebView2 real. O autoteste confirma a versão e o evento recebidos pela página, fecha a janela e devolve erro se a comunicação ultrapassar 30 segundos. Execute em uma sessão gráfica.
 
-Com `abrir`, o script abre outra janela para uso após os testes. Para apenas compilar e testar, use `.\build.cmd debug` ou `.\build.cmd release`. Para abrir depois, execute `out\wd\app\deejai_app_artefacts\Debug\deejAi.exe` ou `out\wr\app\deejai_app_artefacts\Release\deejAi.exe`. Os arquivos da página vêm do próprio aplicativo. O WebView2 mantém seu perfil em `%APPDATA%\deejAi\WebView2`.
+Com `abrir`, o script abre outra janela para uso após os testes. Para apenas compilar e testar, use `.\build.cmd debug` ou `.\build.cmd release`. Para abrir depois, execute `out\wd\app\deejai_app_artefacts\Debug\deejAi.exe` ou `out\wr\app\deejai_app_artefacts\Release\deejAi.exe`. Os arquivos da página vêm do próprio aplicativo. O WebView2 mantém seu perfil em `%LOCALAPPDATA%\deejAi\WebView2`, e o autoteste usa uma pasta temporária própria.
 
 ## Presets para Linux
 

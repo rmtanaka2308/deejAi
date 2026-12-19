@@ -5,5 +5,6 @@ target_compile_definitions(engine PRIVATE APP_MAJOR=${PROJECT_VERSION_MAJOR}
 if(BUILD_TESTING)
     add_executable(engine_tests VersionTests.cpp)
     target_link_libraries(engine_tests PRIVATE engine Catch2::Catch2WithMain)
+    target_compile_definitions(engine_tests PRIVATE EXPECTED_VERSION="${PROJECT_VERSION}")
     add_test(NAME engine.version COMMAND engine_tests)
 endif()

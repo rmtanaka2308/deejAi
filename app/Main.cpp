@@ -1,5 +1,6 @@
 #include "BinaryData.h"
 #include "Version.h"
+#include <iostream>
 #include <juce_gui_extra/juce_gui_extra.h>
 
 namespace
@@ -87,7 +88,8 @@ class Application final : public juce::JUCEApplication, private juce::Timer
                 .withNativeFunction("getVersion",
                                     [this](const auto &, auto complete) {
                                         complete(getApplicationVersion());
-                                        window->browser().emitEventIfBrowserIsVisible("engineStatus", readyMessage);
+                                        if (window != nullptr)
+                                            window->browser().emitEventIfBrowserIsVisible("engineStatus", readyMessage);
                                     })
                 .withEventListener("interfaceReady", [this](const juce::var &payload) {
                     if (selfTest && payload["version"].toString() == getApplicationVersion() &&
@@ -98,15 +100,20 @@ class Application final : public juce::JUCEApplication, private juce::Timer
                     }
                 });
 #if JUCE_WINDOWS
-        const auto data = juce::File::getSpecialLocation(juce::File::userApplicationDataDirectory)
-                              .getChildFile("deejAi")
-                              .getChildFile("WebView2");
+        // The profile is a disposable cache, so it must not roam. The self-test gets its own
+        // folder to avoid sharing a profile with an app the user may have open.
+        if (selfTest)
+            selfTestData = juce::File::getSpecialLocation(juce::File::tempDirectory)
+                               .getNonexistentChildFile("deejAi-self-test", {}, false);
+        const auto data = selfTest ? selfTestData
+                                   : juce::File::getSpecialLocation(juce::File::windowsLocalAppData)
+                                         .getChildFile("deejAi")
+                                         .getChildFile("WebView2");
         options = options.withBackend(Browser::Options::Backend::webview2)
                       .withWinWebView2Options(Browser::Options::WinWebView2{}.withUserDataFolder(data));
         if (!Browser::areOptionsSupported(options))
         {
-            setApplicationReturnValue(1);
-            quit();
+            reportMissingWebView();
             return;
         }
 #endif
@@ -116,15 +123,46 @@ class Application final : public juce::JUCEApplication, private juce::Timer
     void shutdown() override
     {
         stopTimer();
+        messageBox.close();
         window.reset();
+        // WebView2 processes release the profile shortly after the window closes.
+        for (int attempt = 0; attempt < 20 && selfTestData.exists(); ++attempt)
+            if (!selfTestData.deleteRecursively())
+                juce::Thread::sleep(100);
     }
 
   private:
+    void reportMissingWebView()
+    {
+        setApplicationReturnValue(1);
+        const juce::String title = juce::String::fromUTF8("Falta um componente do Windows");
+        const juce::String message =
+            juce::String::fromUTF8("O deejAi usa o Microsoft Edge WebView2 para mostrar a interface, e ele não foi "
+                                   "encontrado neste computador.\n\nInstale o WebView2 Runtime e abra o deejAi de "
+                                   "novo:\nhttps://developer.microsoft.com/microsoft-edge/webview2/");
+        if (selfTest)
+        {
+            std::cerr << message << std::endl;
+            quit();
+            return;
+        }
+        messageBox =
+            juce::NativeMessageBox::showScopedAsync(juce::MessageBoxOptions{}
+                                                        .withIconType(juce::MessageBoxIconType::WarningIcon)
+                                                        .withTitle(title)
+                                                        .withMessage(message)
+                                                        .withButton(juce::MessageBoxButtonOptions("OK", 0)
+                                                                        .withRole(juce::MessageBoxButtonRole::cancel)
+                                                                        .withPreferredAction()),
+                                                    [](int) { quit(); });
+    }
     void timerCallback() override
     {
         quit();
     }
     bool selfTest = false;
+    juce::File selfTestData;
+    juce::ScopedMessageBox messageBox;
     std::unique_ptr<Window> window;
 };
 } // namespace
