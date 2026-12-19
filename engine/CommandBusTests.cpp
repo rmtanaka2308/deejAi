@@ -7,6 +7,7 @@
 #include <cstdio>
 #include <limits>
 #include <memory>
+#include <stdexcept>
 #include <string>
 #include <utility>
 #include <vector>
@@ -1332,4 +1333,26 @@ TEST_CASE("CommandBus::fromSnapshot validates model invariants, keeps oversized 
         REQUIRE_FALSE(res);
         REQUIRE(res.error->code == ErrorCode::InvalidValue);
     }
+}
+
+TEST_CASE("Notification ended callback runs once the bus is usable again", "[commandbus][observer]")
+{
+    Fixture f;
+    int calls = 0;
+    bool sawNotifying = true;
+    f.bus.setNotificationEndedCallback([&] {
+        ++calls;
+        sawNotifying = f.bus.isNotifying();
+        throw std::runtime_error("ignored");
+    });
+    REQUIRE(f.bus.execute(SetProjectTempoCommand{90.0}).ok);
+    REQUIRE(f.bus.undo().ok);
+    CHECK(calls == 2);
+    CHECK_FALSE(sawNotifying);
+
+    // Also runs when an observer throws.
+    f.bus.addObserver([](const ChangeEvent &) { throw std::runtime_error("observer"); });
+    CHECK_THROWS(f.bus.execute(SetProjectTempoCommand{91.0}));
+    CHECK(calls == 3);
+    CHECK_FALSE(f.bus.isNotifying());
 }

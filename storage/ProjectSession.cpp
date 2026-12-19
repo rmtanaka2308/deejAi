@@ -183,7 +183,7 @@ struct CreationTracker
     struct Entry
     {
         std::filesystem::path path;
-        bool isDirectory = false;
+        std::optional<FileIdentity> file; // Empty for directories.
     };
 
     std::vector<Entry> entries;
@@ -191,12 +191,14 @@ struct CreationTracker
 
     void recordFile(std::filesystem::path path)
     {
-        entries.push_back({std::move(path), false});
+        // A file we cannot identify is left alone: a leftover is better than deleting someone else's.
+        if (auto identity = fileIdentityLong(path))
+            entries.push_back({std::move(path), identity});
     }
 
     void recordDirectory(std::filesystem::path path)
     {
-        entries.push_back({std::move(path), true});
+        entries.push_back({std::move(path), std::nullopt});
     }
 
     OperationResult createSingleDir(const std::filesystem::path &dir)
@@ -211,6 +213,20 @@ struct CreationTracker
         if (created)
             recordDirectory(dir);
         return OperationResult::success();
+    }
+
+    // For folders inside a target that started empty: one that already exists was put there by
+    // another program, and could even be a junction leading out of the project.
+    OperationResult createOwnDir(const std::filesystem::path &dir)
+    {
+        const auto before = entries.size();
+        auto created = createSingleDir(dir);
+        if (created && entries.size() == before)
+        {
+            return OperationResult::failure({StorageErrorCode::TargetNotEmpty, pathToUtf8(dir),
+                                             "Destination folder was created by another program"});
+        }
+        return created;
     }
 
     OperationResult createDirChain(const std::filesystem::path &targetDir)
@@ -248,7 +264,7 @@ struct CreationTracker
         for (auto it = entries.rbegin(); it != entries.rend(); ++it)
         {
             std::error_code ec;
-            if (it->isDirectory)
+            if (!it->file.has_value())
             {
                 // Non-recursive removal ONLY if empty: never deletes third-party files.
                 if (isDirectoryEmptyLong(it->path, ec) && !ec)
@@ -256,7 +272,7 @@ struct CreationTracker
             }
             else
             {
-                removeFileLong(it->path, ec);
+                removeFileIfSameLong(it->path, *it->file);
             }
         }
     }
@@ -379,9 +395,6 @@ OperationResult copySubtreeSafe(
             {StorageErrorCode::IoError, pathToUtf8(srcDir), "Expected a directory while copying project assets"});
     }
 
-    if (auto r = tracker.createDirChain(dstDir); !r)
-        return r;
-
     const auto longSrc = toNativeLongPath(srcDir);
     std::filesystem::directory_iterator it(longSrc, ec);
     if (ec)
@@ -424,6 +437,8 @@ OperationResult copySubtreeSafe(
 
         if (kind == EntryKind::Directory)
         {
+            if (auto own = tracker.createOwnDir(childDst); !own)
+                return own;
             if (auto sub = copySubtreeSafe(childSrc, childDst, sourceRoot, tracker, copyFileHook); !sub)
                 return sub;
         }
@@ -495,23 +510,23 @@ OperationResult createProjectOnDisk(const std::filesystem::path &targetDir, cons
         const auto cacheDir = targetDir / utf8ToPath(kCacheDirName);
         const auto analysisDir = cacheDir / utf8ToPath(kAnalysisCacheSubdir);
 
-        if (auto r = tracker.createSingleDir(mediaDir); !r)
+        if (auto r = tracker.createOwnDir(mediaDir); !r)
         {
             return r;
         }
-        if (auto r = tracker.createSingleDir(stemsDir); !r)
+        if (auto r = tracker.createOwnDir(stemsDir); !r)
         {
             return r;
         }
-        if (auto r = tracker.createSingleDir(backupsDir); !r)
+        if (auto r = tracker.createOwnDir(backupsDir); !r)
         {
             return r;
         }
-        if (auto r = tracker.createSingleDir(cacheDir); !r)
+        if (auto r = tracker.createOwnDir(cacheDir); !r)
         {
             return r;
         }
-        if (auto r = tracker.createSingleDir(analysisDir); !r)
+        if (auto r = tracker.createOwnDir(analysisDir); !r)
         {
             return r;
         }
@@ -760,11 +775,11 @@ SaveAsIoOutput saveProjectAsOnDisk(
         const auto dstMedia = targetDir / utf8ToPath(kMediaDirName);
         const auto dstStems = targetDir / utf8ToPath(kStemsDirName);
 
-        if (auto r = tracker.createSingleDir(dstMedia); !r)
+        if (auto r = tracker.createOwnDir(dstMedia); !r)
         {
             return {std::move(r), {}};
         }
-        if (auto r = tracker.createSingleDir(dstStems); !r)
+        if (auto r = tracker.createOwnDir(dstStems); !r)
         {
             return {std::move(r), {}};
         }
@@ -786,6 +801,9 @@ SaveAsIoOutput saveProjectAsOnDisk(
             }
         }
 
+        // Everything that can fail runs before publishing.
+        auto missing = scanMissingMedia(targetDir, snap);
+
         // Publish projeto.json LAST and without overwriting any concurrent file.
         const auto projectFile = targetDir / utf8ToPath(kProjectFileName);
         if (beforeWrite)
@@ -799,8 +817,6 @@ SaveAsIoOutput saveProjectAsOnDisk(
             return {std::move(written), {}};
         }
         tracker.commit();
-
-        auto missing = scanMissingMedia(targetDir, snap);
         return {OperationResult::success(), std::move(missing)};
     }
     catch (const std::exception &e)
@@ -946,7 +962,7 @@ struct ProjectSession::Impl
     std::optional<BackupInfo> newerBackup;
     std::optional<StorageError> lastAutosaveError;
 
-    bool notifying = false;
+    int notificationDepth = 0; // Observers may edit the project, which notifies again.
     ObserverToken nextObserverToken = 1;
     std::vector<ObserverEntry> observers;
     AutosaveCallback autosaveCallback;
@@ -954,7 +970,7 @@ struct ProjectSession::Impl
 
     bool isInNotification() const noexcept
     {
-        return notifying || (bus && bus->isNotifying());
+        return notificationDepth > 0 || (bus && bus->isNotifying());
     }
 
     bool hasUnsavedChanges() const noexcept
@@ -977,6 +993,12 @@ struct ProjectSession::Impl
             if (needsAutosave() && !dirtySince.has_value())
                 dirtySince = options.clock.steadyNow();
             notifyObservers(SessionChangeEvent{currentProjectId, event.revision, event.affectedIds, false});
+        });
+        // A nested message loop can consume a completion while the bus is still notifying.
+        // Only this moment is guaranteed to come after that, so ask for another pass here.
+        bus->setNotificationEndedCallback([this] {
+            if (!deferredCompletions.empty() && options.dispatcher)
+                options.dispatcher([this, aliveFlag = alive] { drainDeferredSafely(this, aliveFlag); });
         });
     }
 
@@ -1005,13 +1027,14 @@ struct ProjectSession::Impl
             NotifyGuard(Impl *impl, std::shared_ptr<std::atomic<bool>> flag) noexcept
                 : self(impl), alive(std::move(flag))
             {
-                self->notifying = true;
+                ++self->notificationDepth;
             }
             ~NotifyGuard()
             {
                 if (!alive->load(std::memory_order_acquire))
                     return;
-                self->notifying = false;
+                if (--self->notificationDepth > 0)
+                    return;
                 std::erase_if(self->observers, [](const ObserverEntry &entry) { return !entry.active; });
                 if (!self->isInNotification())
                     drainDeferredSafely(self, alive);
@@ -1068,16 +1091,14 @@ struct ProjectSession::Impl
                                     const std::shared_ptr<CompletionQueue> &queue, const MessageDispatcher &dispatcher,
                                     std::function<void()> fn)
     {
-        auto wrapped = [self, aliveFlag, queue, dispatcher, task = std::move(fn)]() mutable {
+        // Must not capture the queue: it owns this function.
+        auto wrapped = [self, aliveFlag, task = std::move(fn)]() mutable {
             if (!aliveFlag->load(std::memory_order_acquire))
                 return;
             // Always go through the deferred queue: a completion that arrived in the
             // middle of a notification must run before the ones that came after it.
             self->deferredCompletions.push_back(std::move(task));
-            if (!self->isInNotification())
-                drainDeferredSafely(self, aliveFlag);
-            else if (dispatcher)
-                dispatcher([self, aliveFlag]() { drainDeferredSafely(self, aliveFlag); });
+            drainDeferredSafely(self, aliveFlag);
         };
 
         if (dispatcher)
@@ -1878,7 +1899,7 @@ void ProjectSession::removeObserver(ObserverToken token)
     {
         if (it->token == token)
         {
-            if (impl_->notifying)
+            if (impl_->notificationDepth > 0)
                 it->active = false;
             else
                 observers.erase(it);

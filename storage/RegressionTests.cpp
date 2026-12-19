@@ -8,6 +8,7 @@
 
 #include <atomic>
 #include <catch2/catch_test_macros.hpp>
+#include <catch2/generators/catch_generators.hpp>
 #include <chrono>
 #include <deque>
 #include <filesystem>
@@ -1069,6 +1070,35 @@ TEST_CASE("An exception in the middle of Save As still rolls back what it create
     CHECK_FALSE(pathExistsLong(temp.path / "copy", ec));
 }
 
+TEST_CASE("An exception after a copied file removes that file too", "[regression][r3]")
+{
+    RegTempDir temp;
+    const auto source = temp.path / "source";
+    ProjectSession::Options opts;
+    int calls = 0;
+    opts.copyFileHook = [&](const std::filesystem::path &from, const std::filesystem::path &to) -> OperationResult {
+        if (++calls == 2)
+            throw std::runtime_error("unexpected");
+        std::error_code ec;
+        copyFileLong(from, to, ec);
+        return OperationResult::success();
+    };
+    ProjectSession session(std::move(opts));
+    REQUIRE(session.createProject(source, {generateId(), "Source", 48000, 120.0, {4, 4}}).ok);
+    writeFileBytes(source / "media" / "a.wav", "audio");
+    writeFileBytes(source / "media" / "b.wav", "audio");
+    // A copy keeps the read-only attribute, which must not stop the rollback.
+    std::filesystem::permissions(source / "media" / "a.wav", std::filesystem::perms::owner_write,
+                                 std::filesystem::perm_options::remove);
+
+    REQUIRE_FALSE(session.saveProjectAs(temp.path / "copy").ok);
+    CHECK(calls == 2);
+    std::error_code ec;
+    CHECK_FALSE(pathExistsLong(temp.path / "copy", ec));
+    std::filesystem::permissions(source / "media" / "a.wav", std::filesystem::perms::owner_write,
+                                 std::filesystem::perm_options::add);
+}
+
 TEST_CASE("Completions deferred by a notification keep their order", "[regression][r4]")
 {
     RegTempDir temp;
@@ -1118,4 +1148,139 @@ TEST_CASE("A trailing separator does not change the project folder", "[regressio
     ProjectSession session;
     REQUIRE(session.createProject(dir / "", {generateId(), "Slash", 48000, 120.0, {4, 4}}).ok);
     CHECK(session.projectDirectory() == dir);
+}
+
+TEST_CASE("Rollback never deletes a file that replaced or changed the copied one", "[regression][r6]")
+{
+    const bool editInPlace = GENERATE(false, true);
+    RegTempDir temp;
+    const auto source = temp.path / "source";
+    const auto target = temp.path / "copy";
+    const auto media = target / "media" / "x.wav";
+    ProjectSession::Options opts;
+    opts.beforeWriteHook = [&](const std::filesystem::path &json) {
+        if (json.parent_path() != target)
+            return;
+        if (!editInPlace)
+            std::filesystem::rename(media, temp.path / "moved.wav");
+        writeFileBytes(media, "theirs");
+        writeFileBytes(json, "conflict");
+    };
+    ProjectSession session(std::move(opts));
+    REQUIRE(session.createProject(source, {generateId(), "Source", 48000, 120.0, {4, 4}}).ok);
+    writeFileBytes(source / "media" / "x.wav", "ours");
+
+    REQUIRE_FALSE(session.saveProjectAs(target).ok);
+    CHECK(readFileBytes(target / "projeto.json") == "conflict");
+    std::error_code ec;
+    REQUIRE(pathExistsLong(media, ec));
+    CHECK(readFileBytes(media) == "theirs");
+}
+
+TEST_CASE("Save As refuses a folder another program put in the destination", "[regression][r7]")
+{
+    RegTempDir temp;
+    const auto source = temp.path / "source";
+    const auto target = temp.path / "copy";
+    ProjectSession::Options opts;
+    opts.copyFileHook = [&](const std::filesystem::path &from, const std::filesystem::path &to) {
+        std::error_code ec;
+        std::filesystem::create_directories(target / "stems" / "nested", ec);
+        copyFileLong(from, to, ec);
+        return OperationResult::success();
+    };
+    ProjectSession session(std::move(opts));
+    REQUIRE(session.createProject(source, {generateId(), "Source", 48000, 120.0, {4, 4}}).ok);
+    writeFileBytes(source / "media" / "a.wav", "audio");
+    std::filesystem::create_directories(source / "stems" / "nested");
+    writeFileBytes(source / "stems" / "nested" / "b.wav", "audio");
+
+    const auto saved = session.saveProjectAs(target);
+    REQUIRE_FALSE(saved.ok);
+    CHECK(saved.error->code == StorageErrorCode::TargetNotEmpty);
+    std::error_code ec;
+    CHECK(pathExistsLong(target / "stems" / "nested", ec));
+    CHECK_FALSE(pathExistsLong(target / "stems" / "nested" / "b.wav", ec));
+    CHECK_FALSE(pathExistsLong(target / "media" / "a.wav", ec));
+}
+
+TEST_CASE("A completion consumed by a nested message loop is still delivered", "[regression][r8]")
+{
+    RegTempDir temp;
+    std::mutex mutex;
+    std::deque<std::function<void()>> queue;
+    auto runAll = [&] {
+        for (;;)
+        {
+            std::function<void()> fn;
+            {
+                std::lock_guard<std::mutex> lock(mutex);
+                if (queue.empty())
+                    return;
+                fn = std::move(queue.front());
+                queue.pop_front();
+            }
+            fn();
+        }
+    };
+    ProjectSession::Options opts;
+    opts.dispatcher = [&](std::function<void()> fn) {
+        std::lock_guard<std::mutex> lock(mutex);
+        queue.push_back(std::move(fn));
+    };
+    ProjectSession session(std::move(opts));
+    const auto dir = temp.path / "project";
+    REQUIRE(session.createProject(dir, {generateId(), "Nested", 48000, 120.0, {4, 4}}).ok);
+
+    std::optional<OpenResult> opened;
+    session.openProjectAsync(dir, [&](OpenResult result) { opened = std::move(result); });
+    session.waitForPendingOperations();
+    const auto token = session.addObserver([&](const SessionChangeEvent &) { runAll(); });
+    REQUIRE(session.bus().execute(AddTrackCommand{generateId(), "Track"}).ok);
+    session.removeObserver(token);
+    CHECK_FALSE(opened.has_value());
+
+    runAll();
+    REQUIRE(opened.has_value());
+    CHECK_FALSE(opened->ok); // The edit came after the request, so it wins.
+    CHECK(session.bus().snapshot().tracks.size() == 1);
+    CHECK(session.saveProject().ok);
+}
+
+TEST_CASE("An observer that edits the project cannot replace it afterwards", "[regression][r9]")
+{
+    RegTempDir temp;
+    const auto dir = temp.path / "project";
+    ProjectSession session;
+    bool entered = false;
+    int laterCalls = 0;
+    ObserverToken removed = 0;
+    session.addObserver([&](const SessionChangeEvent &) {
+        if (std::exchange(entered, true))
+            return;
+        session.removeObserver(removed);
+        REQUIRE(session.bus().execute(AddTrackCommand{generateId(), "Track"}).ok);
+        const auto reopened = session.openProject(dir);
+        CHECK_FALSE(reopened.ok);
+        CHECK(reopened.error->code == StorageErrorCode::ReentrancyNotAllowed);
+    });
+    removed = session.addObserver([](const SessionChangeEvent &) { FAIL("This observer was removed"); });
+    session.addObserver([&](const SessionChangeEvent &) { ++laterCalls; });
+
+    REQUIRE(session.createProject(dir, {generateId(), "Nested", 48000, 120.0, {4, 4}}).ok);
+    CHECK(session.bus().snapshot().tracks.size() == 1);
+    CHECK(laterCalls == 2); // Once for the edit and once for the new project.
+    CHECK(session.openProject(dir).ok);
+}
+
+TEST_CASE("Closing a session releases callbacks that were never delivered", "[regression][r10]")
+{
+    RegTempDir temp;
+    const auto marker = std::make_shared<int>(1);
+    {
+        ProjectSession session;
+        REQUIRE(session.createProject(temp.path / "project", {generateId(), "Leak", 48000, 120.0, {4, 4}}).ok);
+        session.saveProjectAsync([marker](OperationResult) {});
+    }
+    CHECK(marker.use_count() == 1);
 }

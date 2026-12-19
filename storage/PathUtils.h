@@ -66,6 +66,23 @@ bool isDirectoryEmptyLong(const std::filesystem::path &dir, std::error_code &ec)
 bool createDirectorySingleLong(const std::filesystem::path &dir, std::error_code &ec);
 bool createDirectoriesLong(const std::filesystem::path &dir, std::error_code &ec);
 bool removeFileLong(const std::filesystem::path &path, std::error_code &ec);
+
+// Tells one file from another that later takes the same path, or from itself after someone edits it.
+struct FileIdentity
+{
+    std::uint64_t volume = 0;
+    std::uint64_t index = 0;
+    std::uint64_t size = 0;
+    std::int64_t modified = 0;
+
+    bool operator==(const FileIdentity &) const = default;
+};
+
+// Neither function follows symlinks. std::nullopt if the file cannot be inspected.
+std::optional<FileIdentity> fileIdentityLong(const std::filesystem::path &path);
+
+// Deletes the file at `path` only if it is still the one described by `expected`.
+bool removeFileIfSameLong(const std::filesystem::path &path, const FileIdentity &expected);
 std::uintmax_t removeAllLong(const std::filesystem::path &path, std::error_code &ec);
 std::optional<std::uint64_t> fileSizeLong(const std::filesystem::path &path, std::error_code &ec);
 std::optional<std::filesystem::file_time_type> lastWriteTimeLong(const std::filesystem::path &path,

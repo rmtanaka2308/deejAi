@@ -143,6 +143,11 @@ class CommandBus
     // must not destroy or replace the bus while this returns true.
     bool isNotifying() const noexcept;
 
+    // Called each time a notification ends, when isNotifying() is false again.
+    // It still runs inside the call that changed the project: it may only schedule
+    // work for later, never use, replace or destroy the bus.
+    void setNotificationEndedCallback(std::function<void()> callback);
+
   private:
     friend class ScopedTransaction;
     struct Impl;

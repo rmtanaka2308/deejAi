@@ -44,6 +44,7 @@ struct CommandBus::Impl
     bool notifying = false;
     ObserverToken nextObserverToken = 1;
     std::vector<ObserverEntry> observers;
+    std::function<void()> notificationEnded;
 
     void closeTransactionState()
     {
@@ -68,6 +69,16 @@ struct CommandBus::Impl
                 if (self.closeTransactionAfterNotify)
                     self.closeTransactionState();
                 std::erase_if(self.observers, [](const ObserverEntry &entry) { return !entry.active; });
+                if (!self.notificationEnded)
+                    return;
+                try
+                {
+                    self.notificationEnded();
+                }
+                catch (...)
+                {
+                    // A destructor must not throw, and the edit itself already succeeded.
+                }
             }
         };
 
@@ -404,5 +415,10 @@ void CommandBus::removeObserver(ObserverToken token)
 bool CommandBus::isNotifying() const noexcept
 {
     return impl_ && impl_->notifying;
+}
+
+void CommandBus::setNotificationEndedCallback(std::function<void()> callback)
+{
+    impl_->notificationEnded = std::move(callback);
 }
 } // namespace deejai

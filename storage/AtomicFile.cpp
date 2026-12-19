@@ -521,8 +521,7 @@ OperationResult atomicWriteFile(const std::filesystem::path &targetPath, std::st
     {
         // Atomic no-overwrite publish via link() + unlink().
         // Fallback when the filesystem does not support hard links (e.g. FAT32/exFAT):
-        // on Linux use renameat2(RENAME_NOREPLACE); if unsupported, perform an lstat
-        // existence check followed by rename() (best-effort on no-link filesystems).
+        // on Linux use renameat2(RENAME_NOREPLACE). Without either one, fail.
         for (int attempt = 0; attempt <= retries; ++attempt)
         {
             if (::link(longTemp.c_str(), longTarget.c_str()) == 0)
@@ -565,22 +564,8 @@ OperationResult atomicWriteFile(const std::filesystem::path &targetPath, std::st
                     continue;
                 }
 #endif
-                struct stat existSt
-                {
-                };
-                if (::lstat(longTarget.c_str(), &existSt) == 0)
-                {
-                    ::close(dirFd);
-                    cleanupTemp();
-                    return OperationResult::failure({StorageErrorCode::TargetNotEmpty, targetUtf8,
-                                                     "Target file already exists and cannot be overwritten"});
-                }
-                if (::rename(longTemp.c_str(), longTarget.c_str()) == 0)
-                {
-                    published = true;
-                    break;
-                }
-                lastErr = errno;
+                // Checking first and then calling rename() could overwrite a file created in between.
+                break;
             }
             if (!isTransientPosixBusyError(lastErr) || attempt == retries)
                 break;

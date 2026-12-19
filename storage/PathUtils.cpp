@@ -544,6 +544,84 @@ bool removeFileLong(const std::filesystem::path &path, std::error_code &ec)
     return std::filesystem::remove(toNativeLongPath(path), ec);
 }
 
+#if defined(_WIN32)
+namespace
+{
+std::optional<FileIdentity> identityFromHandle(HANDLE handle)
+{
+    BY_HANDLE_FILE_INFORMATION info{};
+    if (!::GetFileInformationByHandle(handle, &info))
+        return std::nullopt;
+    const auto join = [](DWORD high, DWORD low) { return (static_cast<std::uint64_t>(high) << 32) | low; };
+    return FileIdentity{
+        info.dwVolumeSerialNumber, join(info.nFileIndexHigh, info.nFileIndexLow),
+        join(info.nFileSizeHigh, info.nFileSizeLow),
+        static_cast<std::int64_t>(join(info.ftLastWriteTime.dwHighDateTime, info.ftLastWriteTime.dwLowDateTime))};
+}
+
+HANDLE openEntryNoFollow(const std::filesystem::path &path, DWORD access)
+{
+    return ::CreateFileW(toNativeLongPath(path).c_str(), access, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                         nullptr, OPEN_EXISTING, FILE_FLAG_OPEN_REPARSE_POINT, nullptr);
+}
+} // namespace
+#endif
+
+std::optional<FileIdentity> fileIdentityLong(const std::filesystem::path &path)
+{
+#if defined(_WIN32)
+    const HANDLE handle = openEntryNoFollow(path, FILE_READ_ATTRIBUTES);
+    if (handle == INVALID_HANDLE_VALUE)
+        return std::nullopt;
+    const auto identity = identityFromHandle(handle);
+    ::CloseHandle(handle);
+    return identity;
+#else
+    struct stat st
+    {
+    };
+    if (::lstat(path.c_str(), &st) != 0)
+        return std::nullopt;
+#if defined(__APPLE__)
+    const auto &modified = st.st_mtimespec;
+#else
+    const auto &modified = st.st_mtim;
+#endif
+    return FileIdentity{static_cast<std::uint64_t>(st.st_dev), static_cast<std::uint64_t>(st.st_ino),
+                        static_cast<std::uint64_t>(st.st_size),
+                        static_cast<std::int64_t>(modified.tv_sec) * 1'000'000'000 + modified.tv_nsec};
+#endif
+}
+
+bool removeFileIfSameLong(const std::filesystem::path &path, const FileIdentity &expected)
+{
+#if defined(_WIN32)
+    // Check and delete through one handle, so the path cannot change hands in between.
+    const HANDLE handle = openEntryNoFollow(path, DELETE | FILE_READ_ATTRIBUTES | FILE_WRITE_ATTRIBUTES);
+    if (handle == INVALID_HANDLE_VALUE)
+        return false;
+    bool removed = false;
+    if (identityFromHandle(handle) == expected)
+    {
+        // Read-only files refuse deletion, and a copy keeps the attribute of its source.
+        FILE_BASIC_INFO basic{};
+        if (::GetFileInformationByHandleEx(handle, FileBasicInfo, &basic, sizeof(basic)) &&
+            (basic.FileAttributes & FILE_ATTRIBUTE_READONLY) != 0)
+        {
+            basic.FileAttributes = FILE_ATTRIBUTE_NORMAL;
+            ::SetFileInformationByHandle(handle, FileBasicInfo, &basic, sizeof(basic));
+        }
+        FILE_DISPOSITION_INFO disposition{};
+        disposition.DeleteFile = TRUE;
+        removed = ::SetFileInformationByHandle(handle, FileDispositionInfo, &disposition, sizeof(disposition)) != 0;
+    }
+    ::CloseHandle(handle);
+    return removed;
+#else
+    return fileIdentityLong(path) == expected && ::unlink(path.c_str()) == 0;
+#endif
+}
+
 std::uintmax_t removeAllLong(const std::filesystem::path &path, std::error_code &ec)
 {
     return std::filesystem::remove_all(toNativeLongPath(path), ec);

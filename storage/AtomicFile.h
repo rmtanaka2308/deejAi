@@ -84,7 +84,7 @@ void cleanupAbandonedAutosaveTempFiles(const std::filesystem::path &backupsDir,
 //      - ReplaceExisting: MoveFileExW(REPLACE_EXISTING | WRITE_THROUGH) on Windows;
 //        rename() + parent dir fsync on POSIX (dir fd opened before rename).
 //      - FailIfExists: MoveFileExW(WRITE_THROUGH) without REPLACE_EXISTING on Windows;
-//        link() + unlink() (with documented fallback where FS rejects hard links)
+//        link() + unlink(), or renameat2(RENAME_NOREPLACE), or failure if the FS has neither,
 //        + parent dir fsync on POSIX.
 // On any failure before swap, the temporary file is removed and any existing
 // `targetPath` is left intact. If POSIX parent directory fsync fails *after*
