@@ -45,8 +45,9 @@ jobs:
           test -s "$RUNNER_TEMP/changed" || code=true
           while IFS= read -r -d '' file; do
             case "$file" in
-              docs/* | *.md) echo "doc:  $file" ;;
-              *) echo "code: $file"; code=true ;;
+              # %q keeps a newline in a file name from being read as a workflow command.
+              docs/* | *.md) printf 'doc:  %q\n' "$file" ;;
+              *) printf 'code: %q\n' "$file"; code=true ;;
             esac
           done < "$RUNNER_TEMP/changed"
           echo "code=$code" | tee -a "$GITHUB_OUTPUT"
@@ -241,15 +242,18 @@ jobs:
       - name: Check job results
         shell: bash
         env:
+          CHANGES_RESULT: ${{ needs.changes.result }}
           CODE: ${{ needs.changes.outputs.code }}
           FORMAT_RESULT: ${{ needs.format.result }}
           WINDOWS_RESULT: ${{ needs.windows.result }}
           LINUX_RESULT: ${{ needs.linux.result }}
         run: |
+          echo "changes: $CHANGES_RESULT"
           echo "code: $CODE"
           echo "format: $FORMAT_RESULT"
           echo "windows: $WINDOWS_RESULT"
           echo "linux: $LINUX_RESULT"
+          test "$CHANGES_RESULT" = "success"
           test "$FORMAT_RESULT" = "success"
           expected=success
           if [ "$CODE" = "false" ]; then expected=skipped; fi
