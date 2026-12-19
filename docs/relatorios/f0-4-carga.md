@@ -32,7 +32,7 @@ O contorno foi medido em duas rodadas: a tabela soma os blocos e mostra o pior c
 
 - Com blocos de 128 (prazo de 2,67 ms) e o contorno, o pior bloco levou 0,58 ms, sem cortes.
 - Nenhum bloco passou do prazo, nenhum período foi perdido e não houve alocação na thread de áudio que chama o motor. As threads auxiliares do Tracktion não foram observadas.
-- **Esperas na thread de áudio:** cerca de 145 mil chamadas nas duas etapas com corte, porque ela fica tentando ler o arquivo fechado. Com o contorno apareceram 2 em três rodadas, sem efeito audível. As travas internas do Tracktion continuam lá, cerca de 10 por bloco.
+- **Esperas na thread de áudio:** cerca de 145 mil chamadas nas duas etapas com corte, porque ela fica tentando ler o arquivo fechado. Com o contorno apareceram 2 em três rodadas, sem corte. As travas internas do Tracktion continuam lá, cerca de 10 por bloco.
 - Sem efeitos, a mediana cai de cerca de 0,27 para 0,11 ms. Isso confirma que os efeitos estavam processando.
 - A interface ficou parada no máximo 2,35 ms com o contorno, quase o mesmo que sem nenhuma edição.
 
