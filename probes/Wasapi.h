@@ -132,7 +132,8 @@ struct Loopback : juce::AudioIODeviceCallback
             {
                 if (!out || !out[ch])
                     continue;
-                enginePeak = std::max(enginePeak, std::abs(out[ch][i]));
+                if (std::isfinite(out[ch][i]))
+                    enginePeak = std::max(enginePeak, std::abs(out[ch][i]));
                 const float value =
                     (offset >= 0 && offset < markerLength) ? marker[static_cast<std::size_t>(offset)] : out[ch][i];
                 out[ch][i] = std::isfinite(value) ? std::clamp(value, -Fixture::ceiling, Fixture::ceiling) : 0.0f;

@@ -12,7 +12,7 @@ A prova offline do tocador mínimo passou em **Debug e Release** (`4/4` testes n
 
 Por outro lado, a medição ampliada da thread de áudio **encontrou travas reais e recorrentes dentro do Tracktion Engine** durante o estado estável (188 callbacks, 1 clipe, sem plugins): **738 chamadas a `CriticalSection` (~3,93/callback)**, **737 a `SRWLock` (~3,92/callback)** e **346 a `std::mutex` (~1,84/callback)**, além de **2 `operator new` e 1 `malloc` no aquecimento (4 primeiros callbacks)**. Com o medidor antigo (só `EnterCriticalSection`), `SRWLock`, `std::mutex` e `malloc` teriam passado despercebidos.
 
-**Importante:** o nosso lado medido aqui é **apenas um tocador mínimo de um WAV em memória** (~75 linhas em [AudioProbe.cpp](../../probes/AudioProbe.cpp)). Ele **não é** um motor equivalente ao Tracktion Engine (não tem mixer, efeitos, automação, time-stretch, MIDI nem plugins VST3). Com a placa de som real, os dois tocaram sem falhas perceptíveis nas medições: nenhum cálculo passou do prazo.
+**Importante:** o nosso lado medido aqui é **apenas um tocador mínimo de um WAV em memória** (~75 linhas em [AudioProbe.cpp](../../probes/AudioProbe.cpp)). Ele **não é** um motor equivalente ao Tracktion Engine (não tem mixer, efeitos, automação, time-stretch, MIDI nem plugins VST3). Com a placa de som real, os dois tocaram, e nenhum cálculo passou do prazo. O tocador mínimo teve um bloco atrasado mais de 2× e um intervalo acima de 1,5×. Ninguém conferiu estalos de ouvido.
 
 ## Comparativo lado a lado
 
@@ -49,7 +49,7 @@ Por outro lado, a medição ampliada da thread de áudio **encontrou travas reai
 
 ## De quem são as travas
 
-Em uma execução separada, cada trava do callback foi atribuída a quem a pediu. São cerca de 10 por callback (os totais variam pouco entre execuções):
+Em uma execução separada, cada trava do callback foi atribuída a quem a pediu. São cerca de 10 por callback (os totais variam pouco entre execuções). Foi uma medição manual, com código temporário, sem arquivo de saída no repositório:
 
 | Por callback | Origem |
 | ---: | --- |
@@ -135,8 +135,8 @@ Em [TracktionProbe.cpp](../../probes/TracktionProbe.cpp), um `MoveClipCommand` m
 **Recomendação: adotar o Tracktion, com uma prova de carga antes de construir sobre ele.**
 
 1. O nosso barramento de comandos e o `projeto.json` continuam sendo nossos. O Tracktion fica atrás deles, para poder ser trocado.
-2. A RNF-02 passa a valer sem exceção para o nosso código. As travas internas do Tracktion são aceitas enquanto a prova de carga passar.
-3. A primeira tarefa do motor na fase 1 é essa prova: 32 faixas com 4 efeitos cada, editando clipes enquanto toca, sem falhas. Se reprovar, voltamos ao motor próprio antes de escrever o resto.
+2. A RNF-02 passa a valer sem exceção para o nosso código. As travas internas do Tracktion são aceitas enquanto a prova de carga passar, e as alocações dele ficam restritas ao aquecimento, antes de o som começar.
+3. A primeira tarefa do motor na fase 1 é essa prova: 32 faixas com 4 efeitos cada, editando clipes enquanto toca, sem falhas. Ela antecipa parte da F1-13. Se reprovar, voltamos ao motor próprio antes de escrever o resto.
 
 O Antigravity, que fez a maior parte deste teste, recomendou o motor próprio por causa das travas e do acoplamento. Claude, na revisão, deu mais peso ao que já vem pronto e ao fato de as travas não terem causado atraso na medição. A decisão é de Ricardo.
 
@@ -144,10 +144,11 @@ O Antigravity, que fez a maior parte deste teste, recomendou o motor próprio po
 
 Feitas no PC de Ricardo, só tocando, 5 s por modo, com sinal abaixo de -40 dBFS. Os números estão na tabela comparativa.
 
-- **Os dois motores tocaram.** O Tracktion não teve nenhuma chamada atrasada, e o pior cálculo usou cerca de 2% do prazo de 5,33 ms. O tocador mínimo teve uma chamada atrasada no modo exclusivo de 256; um caso só não permite concluir nada.
+- **Os dois motores tocaram.** O Tracktion não teve nenhuma chamada atrasada, e o pior cálculo usou cerca de 2% do prazo de 5,33 ms. O tocador mínimo teve uma chamada atrasada no modo exclusivo de 256 e um intervalo de 18 ms em blocos de 10 ms no exclusivo de 480. O Tracktion foi medido minutos depois, então essa diferença não pode ser atribuída ao motor.
+- **Travas e alocações do Tracktion na placa real:** 2 `operator new` e 1 `malloc` no início do primeiro modo, e nenhuma alocação nos outros. As travas seguiram em cerca de 10 por bloco nos três modos. O tocador mínimo teve zero de tudo.
 - **A meta de 5 ms (RNF-01) não foi atingida** pelo valor que o driver informa: 10 ms no compartilhado e 10,7 ms no exclusivo com 256. O compartilhado ignorou o pedido de 256 e usou 480. Esse valor depende da placa e do JUCE, não do motor. ASIO não foi testado.
 - **A latência real não foi medida**, porque não havia cabo ligando a saída na entrada. Os valores são os informados pelo driver.
-- **Entrada e saída juntas no modo exclusivo falharam:** a placa só pediu metade dos blocos (801 de 1.500). Só tocando, o problema sumiu. Isso importa para a gravação, em uma fase futura.
+- **Entrada e saída juntas no modo exclusivo falharam:** a placa só pediu metade dos blocos (801 de 1.500). Foi outra execução, de 8 s, só com o tocador mínimo em 256 amostras ([dados](dados/f0-4-wasapi-com-entrada.json)). No compartilhado com entrada não houve atraso. Só tocando, o problema sumiu. Não foi testado com o Tracktion nem com 480. Isso importa para a gravação, em uma fase futura.
 - **Mudança de tamanho do bloco:** quando a placa usa um tamanho diferente do esperado, o Tracktion refaz a lista de saídas e a deixa desligada. É preciso religar (`enableOutput` em `TracktionProbe.cpp`), senão ele fica mudo sem erro.
 
 Para repetir: `.\probes\run-wasapi.ps1` (acrescente `-WithInput` se houver cabo da saída para a entrada). O modo exclusivo interrompe o som dos outros programas.

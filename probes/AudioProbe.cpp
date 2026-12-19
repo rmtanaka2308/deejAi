@@ -98,8 +98,9 @@ int main(int argc, char **argv)
 #if JUCE_WINDOWS
     if (argc >= 2 && std::string_view(argv[1]) == "--wasapi")
     {
-        const int duration = (argc >= 3) ? std::atoi(argv[2]) : 5;
-        const bool withInput = argc >= 4 && std::string_view(argv[3]) == "--with-input";
+        const int seconds = (argc >= 3) ? std::atoi(argv[2]) : 0;
+        const int duration = seconds > 0 ? seconds : 5;
+        const bool withInput = std::string_view(argv[argc - 1]) == "--with-input";
         juce::ScopedJuceInitialiser_GUI init;
         return runWasapi("minimal", player, controls, duration, withInput);
     }
