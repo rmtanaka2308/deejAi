@@ -4,7 +4,9 @@ Feito em 2026-12-19, sobre o commit `4490a02` da `main` (Tracktion Engine fixado
 
 ## Resposta curta
 
-**Não serve como está hoje** — nem com SoundTouch, nem com Signalsmith, nem no modo pré-renderizado (proxy), nem em tempo real, com ou sem os commits de time-stretch já presentes no ramo `feature/v3.6` do Tracktion. **Nenhuma das 8 combinações medidas passou nos critérios mínimos para emendas**, o que aciona a cláusula de reabertura do [ADR 0003](../adr/0003-tracktion-engine.md) e devolve a decisão do motor para Ricardo.
+**O time-stretch de dentro do Tracktion não serve. Esticar o áudio nós mesmos, antes de tocar, serve** e mantém o Tracktion como motor: veja [a medição](#pré-renderização-feita-por-nós-medida-depois-por-claude) e o [ADR 0004](../adr/0004-time-stretch-pre-renderizado.md), que espera a decisão de Ricardo.
+
+O que segue é o resultado do time-stretch de dentro do Tracktion. **Não serve como está hoje** — nem com SoundTouch, nem com Signalsmith, nem no modo pré-renderizado (proxy), nem em tempo real, com ou sem os commits de time-stretch já presentes no ramo `feature/v3.6` do Tracktion. **Nenhuma das 8 combinações medidas passou nos critérios mínimos para emendas**, o que aciona a cláusula de reabertura do [ADR 0003](../adr/0003-tracktion-engine.md) e devolve a decisão do motor para Ricardo.
 
 O motivo não é a qualidade matemática da biblioteca de esticamento (o Signalsmith sozinho mantém estabilidade interna abaixo de 1 ms e preserva o tom exato), e sim **defeitos de integração dentro do próprio Tracktion Engine**:
 
@@ -17,6 +19,55 @@ O motivo não é a qualidade matemática da biblioteca de esticamento (o Signals
 - **Opção A — Manter o Tracktion só com pré-renderização (proxy) e corrigir os bugs #473/#474 (ou pré-renderizar o time-stretch nós mesmos em segundo plano com o Signalsmith):** o gargalo de 32 faixas em tempo real some completamente (custo < 0,8 ms no pior bloco), e a precisão interna do Signalsmith já está abaixo de 1 ms por clipe. A condição é aceitar que mudar BPM ou esticamento leva ~0,2–0,7 s em segundo plano (não é instantâneo em tempo real para 32 faixas) e implementar nossa própria pré-renderização/correção de proxy.
 - **Opção B — Reabrir o ADR 0003 e partir para motor próprio sobre o JUCE** usando Signalsmith Stretch diretamente (já sob licença MIT). Evita consertar o agendamento de loops e cache do `WaveNodeRealTime`, que exigiria mexer na base do Tracktion.
 - **Opção C — Avaliar o Rubber Band** (não medido; ver seção dedicada abaixo): não entra sem aprovação de Ricardo por ser dependência nova e, dentro do Tracktion, continuaria preso à mesma arquitetura de `WaveNodeRealTime` e `StretchSegment` que causou os picos e buracos.
+
+## Pré-renderização feita por nós (medida depois, por Claude)
+
+O relatório acima apontava esta saída na opção A, sem medi-la. Ela foi medida com o mesmo arranjo, a mesma régua e os mesmos critérios (`--engine prerendered`): o Signalsmith roda fora do Tracktion, em segundo plano, e o Tracktion toca o arquivo pronto como áudio comum, sem esticar nada.
+
+Duas diferenças resolvem os defeitos do proxy do Tracktion:
+- `SignalsmithStretch::exact()` compensa o atraso interno da biblioteca, que o Tracktion não compensa.
+- Em loop, o trecho é esticado com as repetições vizinhas como contexto, e 10 ms de crossfade escondem a emenda. Não sobra silêncio no começo nem na volta.
+
+| Medida | Controle sem stretch | Proxy do Tracktion (Signalsmith) | **Feita por nós** | Critério |
+| --- | --- | --- | --- | --- |
+| Descompasso entre A e B | 0,00 ms | 14,43 ms | **0,19 ms** | — |
+| Pior erro de batida | 0,21 ms | 123,93 ms | **0,63 ms** | — |
+| Desalinhamento variável | 0,21 ms | 13,97 ms | **0,60 ms** | ≤ 5 ms |
+| Batidas perdidas | 0 / 116 | 0 / 116 | **0 / 116** | 0 |
+| Maior buraco | 0 ms | 110,35 ms | **0 ms** | ≤ 1 ms |
+| Estalos além do controle | — | 6 | **0** | 0 |
+| Tom | 400 / 640 Hz | 400 / 640 Hz | **400 / 640 Hz** | igual |
+
+O resultado é igual com blocos de 256 e 128. **Passa em todos os critérios de alinhamento e continuidade.**
+
+**Música inteira:** 480 batidas (4 minutos) levadas de 70, 90, 100, 128, 140 e 174 para 120 BPM. Nenhuma batida se perdeu, o pior erro foi 0,76 ms e cada música levou de 3,6 a 4,2 s para ficar pronta em um núcleo.
+
+### Custo na thread de áudio (3 rodadas × 3 etapas, sem compilação durante a rodada)
+
+| Cenário (bloco) | Mediana | Pior p99 | Pior bloco | Acima do prazo / perdidos | Com alocação | Esperas |
+| --- | --- | --- | --- | --- | --- | --- |
+| 2 clipes (256) | 0,03–0,03 ms | 0,08 ms | 0,17 ms | 0 / 0 | 0 de 9 etapas | 0–0 |
+| 2 clipes (128) | 0,02–0,04 ms | 0,08 ms | 0,24 ms | 0 / 0 | 0 de 9 etapas | 0–0 |
+| 32 faixas × 4 efeitos, 2 arquivos para todas (256) | 0,24–0,28 ms | 0,42 ms | 0,89 ms | 0 / 0 | 2 de 9 etapas | 3–251 |
+| 32 faixas × 4 efeitos, 2 arquivos para todas (128) | 0,16–0,18 ms | 0,31 ms | 0,63 ms | 0 / 0 | 1 de 9 etapas | 19–116 |
+| 32 faixas × 4 efeitos, um arquivo por faixa (256) | 0,26–0,30 ms | 0,53 ms | 0,72 ms | 0 / 0 | 0 de 9 etapas | 0–0 |
+| 32 faixas × 4 efeitos, um arquivo por faixa (128) | 0,17–0,19 ms | 0,34 ms | 0,86 ms | 0 / 0 | 0 de 9 etapas | 0–0 |
+
+- **Um arquivo por faixa passa em tudo.** É o caso parecido com a F0-4, em que cada faixa também tinha o seu arquivo.
+- **Muitas faixas no mesmo arquivo alocam de vez em quando.** A pilha de chamadas mostrou a causa: o `juce::ReadWriteLock` do cache de arquivos do Tracktion guarda os leitores em uma lista que cresce com `realloc`. Não tem relação com o time-stretch. Está na issue #40, para ser corrigida junto da F1-5. O relatório atribuiu as alocações do controle aos buffers do `WaveNodeRealTime`; esta trava também é usada naquele caminho, e a causa de lá não foi confirmada.
+- As rodadas em que uma compilação começou foram descartadas e repetidas.
+
+### Conferência das medições anteriores
+
+Claude repetiu o alinhamento do proxy com Signalsmith e obteve os mesmos valores. Repetiu também o Signalsmith em tempo real com 32 faixas: picos de 10,0 a 13,2 ms, acima do prazo nas 6 etapas.
+
+Dados: [alinhamento](dados/f1-14-alinhamento-prerenderizado.json), [tempo real](dados/f1-14-rt-prerenderizado.json) e [conferência](dados/f1-14-rt-conferencia-signalsmith.json).
+
+### O que esta saída não resolve
+- Mudar o BPM do projeto exige preparar de novo as músicas afetadas. Dá para preparar primeiro o trecho perto do cursor, mas isso não foi construído nem medido.
+- Mudar a velocidade ao vivo, com a mão, não é possível. Só interessaria ao DJ humano da fase 5.
+- Cada música de 4 minutos em 24 bits ocupa cerca de 69 MB de cache por BPM.
+- Qualidade com música de verdade: falta ouvir.
 
 ## Critérios definidos antes das medições
 
@@ -249,7 +300,11 @@ Os arquivos são gravados em `out/stretch_wavs/` (pasta ignorada pelo Git): `bas
 .\out\wr\probes\stretch_probe.exe --measure-alignment --engine soundtouch --mode proxy --block 256
 .\out\wr\probes\stretch_probe.exe --measure-alignment --engine soundtouch --mode realtime --block 256
 
+.\out\wr\probes\stretch_probe.exe --measure-alignment --engine prerendered --mode proxy --block 256
+.\out\wr\probes\stretch_probe.exe --measure-prerender
+
 # 3. Medição em tempo real (com a máquina livre, fora do ctest)
+.\out\wr\probes\stretch_probe.exe --measure-realtime --engine prerendered --mode proxy --block 256 --tracks 32 --separate-files --seconds 2.0
 .\out\wr\probes\stretch_probe.exe --measure-realtime --engine signalsmith --mode realtime --block 256 --tracks 32 --seconds 2.0
 .\out\wr\probes\stretch_probe.exe --measure-realtime --engine signalsmith --mode proxy --block 256 --tracks 32 --seconds 2.0
 

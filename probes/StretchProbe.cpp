@@ -22,6 +22,7 @@
 #include <string>
 #include <string_view>
 #include <thread>
+#include <tracktion_engine/3rd_party/signalsmith-stretch/signalsmith-stretch.h>
 #include <tracktion_engine/tracktion_engine.h>
 #include <utility>
 #include <vector>
@@ -247,6 +248,55 @@ juce::AudioBuffer<float> makeListeningBuffer(double bpm, int numBeats, double ro
         }
     }
     return buf;
+}
+
+// Our own offline stretch, outside Tracktion: exact() compensates the algorithm latency.
+juce::AudioBuffer<float> stretchOffline(const juce::AudioBuffer<float> &in, int outSamples)
+{
+    juce::AudioBuffer<float> out(in.getNumChannels(), outSamples);
+    signalsmith::stretch::SignalsmithStretch<float> stretch(static_cast<long>(kSeed));
+    stretch.presetDefault(in.getNumChannels(), static_cast<float>(kSampleRate));
+    if (!stretch.exact(in.getArrayOfReadPointers(), in.getNumSamples(), out.getArrayOfWritePointers(), outSamples))
+        throw std::runtime_error("source too short to stretch");
+    return out;
+}
+
+// Stretches a loop so that its end runs into its start. Neighbouring repeats give the stretcher
+// context on both sides. Its phases still differ between repeats, so a short crossfade hides the seam.
+juce::AudioBuffer<float> stretchLoop(const juce::AudioBuffer<float> &loop, int outSamples)
+{
+    const int channels = loop.getNumChannels(), inSamples = loop.getNumSamples();
+    juce::AudioBuffer<float> tiled(channels, 3 * inSamples);
+    for (int ch = 0; ch < channels; ++ch)
+        for (int i = 0; i < 3; ++i)
+            tiled.copyFrom(ch, i * inSamples, loop, ch, 0, inSamples);
+    const auto stretched = stretchOffline(tiled, 3 * outSamples);
+
+    juce::AudioBuffer<float> out(channels, outSamples);
+    constexpr int fade = kSampleRate / 100;
+    for (int ch = 0; ch < channels; ++ch)
+    {
+        out.copyFrom(ch, 0, stretched, ch, outSamples, outSamples);
+        for (int i = 0; i < fade; ++i)
+        {
+            const float mix = static_cast<float>(i + 1) / fade;
+            const float lead = stretched.getSample(ch, outSamples - fade + i);
+            const int at = outSamples - fade + i;
+            out.setSample(ch, at, (1.0f - mix) * out.getSample(ch, at) + mix * lead);
+        }
+    }
+    return out;
+}
+
+// The file handed to Tracktion. "prerendered" arrives already stretched and plays as plain audio.
+template <typename MakeBuffer>
+juce::AudioBuffer<float> makeSource(const std::string &engine, double bpm, MakeBuffer &&make)
+{
+    if (engine == "control")
+        return make(kProjectBpm);
+    if (engine == "prerendered")
+        return stretchLoop(make(bpm), static_cast<int>(beatsToSamples(kSourceBeats)));
+    return make(bpm);
 }
 
 // Quadrature demodulator envelope at targetFreqHz using a 24-sample (0.5 ms) boxcar.
@@ -733,7 +783,7 @@ PositiveControlResult runPositiveControl()
 
 te::TimeStretcher::Mode parseEngine(std::string_view name)
 {
-    if (name == "control")
+    if (name == "control" || name == "prerendered")
         return te::TimeStretcher::disabled;
     if (name == "soundtouch")
         return te::TimeStretcher::soundtouchBetter;
@@ -1097,16 +1147,18 @@ AlignmentAndGlitchReport runAlignmentAndGlitch(const std::string &engineName, co
 
     const auto mode = parseEngine(engineName);
     const bool useProxy = (modeName == "proxy");
-    const double bpmA = (mode == te::TimeStretcher::disabled) ? kProjectBpm : kClipABpm;
-    const double bpmB = (mode == te::TimeStretcher::disabled) ? kProjectBpm : kClipBBpm;
 
     // --- Part 1: Click-train timing measurement (hosted block-by-block) ---
     {
         EditRig rig(blockSize);
         const auto wavA = rig.folder.getChildFile("clickA.wav");
         const auto wavB = rig.folder.getChildFile("clickB.wav");
-        writeWav24Stereo(wavA, makeClickBuffer(bpmA, kSourceBeats, kFreqClickA, kSeed));
-        writeWav24Stereo(wavB, makeClickBuffer(bpmB, kSourceBeats, kFreqClickB, kSeed + 1));
+        writeWav24Stereo(wavA, makeSource(engineName, kClipABpm, [](double bpm) {
+                             return makeClickBuffer(bpm, kSourceBeats, kFreqClickA, kSeed);
+                         }));
+        writeWav24Stereo(wavB, makeSource(engineName, kClipBBpm, [](double bpm) {
+                             return makeClickBuffer(bpm, kSourceBeats, kFreqClickB, kSeed + 1);
+                         }));
 
         rig.edit->ensureNumberOfAudioTracks(2);
         auto tracks = te::getAudioTracks(*rig.edit);
@@ -1229,8 +1281,12 @@ AlignmentAndGlitchReport runAlignmentAndGlitch(const std::string &engineName, co
         EditRig rig(blockSize);
         const auto wavA = rig.folder.getChildFile("toneA.wav");
         const auto wavB = rig.folder.getChildFile("toneB.wav");
-        writeWav24Stereo(wavA, makeContinuousToneBuffer(bpmA, kSourceBeats, kFreqToneA, false));
-        writeWav24Stereo(wavB, makeContinuousToneBuffer(bpmB, kSourceBeats, kFreqToneB, true));
+        writeWav24Stereo(wavA, makeSource(engineName, kClipABpm, [](double bpm) {
+                             return makeContinuousToneBuffer(bpm, kSourceBeats, kFreqToneA, false);
+                         }));
+        writeWav24Stereo(wavB, makeSource(engineName, kClipBBpm, [](double bpm) {
+                             return makeContinuousToneBuffer(bpm, kSourceBeats, kFreqToneB, true);
+                         }));
 
         rig.edit->ensureNumberOfAudioTracks(2);
         auto tracks = te::getAudioTracks(*rig.edit);
@@ -1340,8 +1396,12 @@ AlignmentAndGlitchReport runAlignmentAndGlitch(const std::string &engineName, co
         EditRig rig(blockSize);
         const auto wavA = rig.folder.getChildFile("musicA.wav");
         const auto wavB = rig.folder.getChildFile("musicB.wav");
-        writeWav24Stereo(wavA, makeListeningBuffer(bpmA, kSourceBeats, 220.0, kSeed + 10));
-        writeWav24Stereo(wavB, makeListeningBuffer(bpmB, kSourceBeats, 277.18, kSeed + 20));
+        writeWav24Stereo(wavA, makeSource(engineName, kClipABpm, [](double bpm) {
+                             return makeListeningBuffer(bpm, kSourceBeats, 220.0, kSeed + 10);
+                         }));
+        writeWav24Stereo(wavB, makeSource(engineName, kClipBBpm, [](double bpm) {
+                             return makeListeningBuffer(bpm, kSourceBeats, 277.18, kSeed + 20);
+                         }));
 
         rig.edit->ensureNumberOfAudioTracks(2);
         auto tracks = te::getAudioTracks(*rig.edit);
@@ -1575,7 +1635,7 @@ struct PacedAudioDevice
 };
 
 int runRealtimeLoad(const std::string &engineName, const std::string &modeName, int blockSize, int trackCount,
-                    double secondsPerPhase, const ControlReport &controls)
+                    double secondsPerPhase, bool separateFiles, const ControlReport &controls)
 {
     const auto mode = parseEngine(engineName);
     const bool useProxy = (modeName == "proxy");
@@ -1584,10 +1644,12 @@ int runRealtimeLoad(const std::string &engineName, const std::string &modeName, 
     EditRig rig(blockSize);
     const auto wavA = rig.folder.getChildFile("rtToneA.wav");
     const auto wavB = rig.folder.getChildFile("rtToneB.wav");
-    const double bpmA = (mode == te::TimeStretcher::disabled) ? kProjectBpm : kClipABpm;
-    const double bpmB = (mode == te::TimeStretcher::disabled) ? kProjectBpm : kClipBBpm;
-    writeWav24Stereo(wavA, makeContinuousToneBuffer(bpmA, kSourceBeats, kFreqToneA, false));
-    writeWav24Stereo(wavB, makeContinuousToneBuffer(bpmB, kSourceBeats, kFreqToneB, true));
+    writeWav24Stereo(wavA, makeSource(engineName, kClipABpm, [](double bpm) {
+                         return makeContinuousToneBuffer(bpm, kSourceBeats, kFreqToneA, false);
+                     }));
+    writeWav24Stereo(wavB, makeSource(engineName, kClipBBpm, [](double bpm) {
+                         return makeContinuousToneBuffer(bpm, kSourceBeats, kFreqToneB, true);
+                     }));
 
     rig.edit->ensureNumberOfAudioTracks(trackCount);
     const auto tracks = te::getAudioTracks(*rig.edit);
@@ -1600,7 +1662,12 @@ int runRealtimeLoad(const std::string &engineName, const std::string &modeName, 
     {
         auto *track = tracks[i];
         const bool isA = (i % 2 == 0);
-        const auto &wav = isA ? wavA : wavB;
+        auto wav = isA ? wavA : wavB;
+        if (separateFiles)
+        {
+            wav = rig.folder.getChildFile("rtTone" + juce::String(i) + ".wav");
+            ok = (isA ? wavA : wavB).copyFileTo(wav) && ok;
+        }
 
         // Near clip plays continuously during the 32-beat region loop; for 2-track mode use the exact splice layout.
         const double nearStart = (trackCount == 2 && !isA) ? kClipBStartBeat : 0.0;
@@ -1686,6 +1753,7 @@ int runRealtimeLoad(const std::string &engineName, const std::string &modeName, 
     std::cout << "{\"engine\":\"" << engineName << "\",\"mode\":\"" << modeName
               << "\",\"v36_patches\":" << (DEEJAI_TRACKTION_V36_PATCHES ? "true" : "false")
               << ",\"block\":" << blockSize << ",\"period_ms\":" << periodMs << ",\"tracks\":" << trackCount
+              << ",\"separate_files\":" << (separateFiles ? "true" : "false")
               << ",\"effects_per_track\":" << effectsPerTrack << ",\"threads\":" << std::thread::hardware_concurrency()
               << ",\"phases\":[";
 
@@ -1751,6 +1819,41 @@ int runRealtimeLoad(const std::string &engineName, const std::string &modeName, 
     return !ok ? 3 : passed ? 0 : 1;
 }
 
+// A whole four-minute song stretched by us: beat accuracy from start to end, and how long it takes.
+int runPrerender()
+{
+    constexpr int beats = 480;
+    const double offset = calibrateOnsetOffsetMs(kFreqClickA);
+    bool passed = true;
+    std::cout << std::setprecision(6) << "{\"output_seconds\":" << beatsToSeconds(beats) << ",\"songs\":[";
+    bool first = true;
+    for (double bpm : {70.0, 90.0, 100.0, 128.0, 140.0, 174.0})
+    {
+        const auto song = makeClickBuffer(bpm, beats, kFreqClickA, kSeed);
+        const auto start = Clock::now();
+        const auto out = stretchOffline(song, static_cast<int>(beatsToSamples(beats)));
+        const double ms = msBetween(start, Clock::now());
+
+        const std::vector<float> mono(out.getReadPointer(0), out.getReadPointer(0) + out.getNumSamples());
+        const auto env = computeNarrowbandEnvelope(mono, kFreqClickA);
+        std::vector<BeatMeasurement> found;
+        for (int b = 0; b < beats; ++b)
+        {
+            double peak = 0.0;
+            const auto [ok, error] = detectBeatOnset(env, beatsToSamples(b), offset, 0.035, peak);
+            found.push_back({b, "song", 'A', ok, error, peak});
+        }
+        const auto timing = summarizeErrors(found);
+        passed = passed && timing.missedBeats == 0 && timing.worstAbsMs <= StretchCriteria::maxVariableMisalignmentMs;
+        std::cout << (first ? "" : ",") << "\n{\"bpm\":" << bpm << ",\"render_ms\":" << ms << ",\"timing\":";
+        writeTimingJson(std::cout, timing);
+        std::cout << "}";
+        first = false;
+    }
+    std::cout << "],\"passed\":" << (passed ? "true" : "false") << "}\n";
+    return passed ? 0 : 1;
+}
+
 int runSelfTest(const ControlReport &controls)
 {
     const auto pos = runPositiveControl();
@@ -1811,6 +1914,7 @@ int main(int argc, char **argv)
     int blockSize = 256;
     int tracks = 2;
     double seconds = 3.0;
+    bool separateFiles = false;
 
     for (int i = 2; i < argc; ++i)
     {
@@ -1830,6 +1934,8 @@ int main(int argc, char **argv)
             tracks = std::atoi(nextStr().c_str());
         else if (arg == "--seconds")
             seconds = std::atof(nextStr().c_str());
+        else if (arg == "--separate-files")
+            separateFiles = true;
         else if (arg == "--export-wavs" || arg == "--dir")
             exportDir = nextStr();
         else if (command == "--export-wavs" && exportDir.empty() && !arg.starts_with("--"))
@@ -1853,14 +1959,18 @@ int main(int argc, char **argv)
             return 0;
         }
 
+        if (command == "--measure-prerender")
+            return runPrerender();
+
         if (command == "--measure-realtime")
-            return runRealtimeLoad(engine, mode, blockSize, tracks, seconds, controls);
+            return runRealtimeLoad(engine, mode, blockSize, tracks, seconds, separateFiles, controls);
 
         if (command == "--export-wavs")
         {
             const std::string dir = exportDir.empty() ? (argc > 2 ? argv[2] : "out/stretch_wavs") : exportDir;
             for (const auto &[eng, md] :
-                 std::array<std::pair<std::string, std::string>, 5>{{{"control", "realtime"},
+                 std::array<std::pair<std::string, std::string>, 6>{{{"control", "realtime"},
+                                                                     {"prerendered", "proxy"},
                                                                      {"soundtouch", "proxy"},
                                                                      {"soundtouch", "realtime"},
                                                                      {"signalsmith", "proxy"},
@@ -1879,6 +1989,7 @@ int main(int argc, char **argv)
         return 3;
     }
 
-    std::cerr << "Usage: stretch_probe [--selftest | --measure-alignment | --measure-realtime | --export-wavs <dir>]\n";
+    std::cerr << "Usage: stretch_probe [--selftest | --measure-alignment | --measure-prerender | --measure-realtime | "
+                 "--export-wavs <dir>]\n";
     return 2;
 }
