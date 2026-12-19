@@ -9,12 +9,17 @@
 #include <atomic>
 #include <catch2/catch_test_macros.hpp>
 #include <chrono>
+#include <deque>
 #include <filesystem>
 #include <fstream>
+#include <functional>
 #include <future>
 #include <mutex>
+#include <optional>
+#include <stdexcept>
 #include <string>
 #include <thread>
+#include <utility>
 #include <vector>
 
 #if defined(_WIN32)
@@ -981,4 +986,136 @@ TEST_CASE("Defect 16: saveProjectAs fails when source project folder vanished", 
     REQUIRE(res.error->code == StorageErrorCode::IoError);
     REQUIRE_FALSE(pathExistsLong(dstDir, ec));
     REQUIRE(session.projectDirectory() == srcDir);
+}
+
+TEST_CASE("Publishing without a confirmed directory sync never leaves a half rolled back project", "[regression][r1]")
+{
+    RegTempDir temp;
+    const auto source = temp.path / "source";
+    {
+        ProjectSession s;
+        REQUIRE(s.createProject(source, {generateId(), "Source", 48000, 120.0, {4, 4}}).ok);
+    }
+    writeFileBytes(source / "media" / "a.wav", "audio");
+
+    bool failing = false;
+    ProjectSession::Options opts;
+    opts.atomicWriteOptions.faultHook = [&](AtomicWriteStage stage,
+                                            const std::filesystem::path &) -> std::optional<StorageError> {
+        if (failing && stage == AtomicWriteStage::DirSync)
+            return StorageError{StorageErrorCode::SwapCompletedWithoutDirSync, "test", "Injected failure"};
+        return std::nullopt;
+    };
+    ProjectSession session(std::move(opts));
+    REQUIRE(session.openProject(source).ok);
+
+    failing = true;
+    std::error_code ec;
+    REQUIRE_FALSE(session.saveProjectAs(temp.path / "copy").ok);
+    CHECK_FALSE(pathExistsLong(temp.path / "copy", ec));
+    REQUIRE_FALSE(session.createProject(temp.path / "fresh", {generateId(), "Fresh", 48000, 120.0, {4, 4}}).ok);
+    CHECK_FALSE(pathExistsLong(temp.path / "fresh", ec));
+    CHECK(session.projectDirectory() == source);
+}
+
+TEST_CASE("Save As never deletes a media file another program put in the destination", "[regression][r2]")
+{
+    RegTempDir temp;
+    const auto source = temp.path / "source";
+    const auto target = temp.path / "copy";
+    ProjectSession::Options opts;
+    bool first = true;
+    opts.copyFileHook = [&](const std::filesystem::path &from, const std::filesystem::path &to) {
+        // While the first file is copied, another program creates the second one.
+        if (std::exchange(first, false))
+            writeFileBytes(to.parent_path() / (to.filename() == "a.wav" ? "b.wav" : "a.wav"), "theirs");
+        std::error_code ec;
+        copyFileLong(from, to, ec);
+        return ec ? OperationResult::failure({StorageErrorCode::IoError, pathToUtf8(to), ec.message()})
+                  : OperationResult::success();
+    };
+    ProjectSession session(std::move(opts));
+    REQUIRE(session.createProject(source, {generateId(), "Source", 48000, 120.0, {4, 4}}).ok);
+    writeFileBytes(source / "media" / "a.wav", "ours");
+    writeFileBytes(source / "media" / "b.wav", "ours");
+
+    REQUIRE_FALSE(session.saveProjectAs(target).ok);
+    std::size_t survivors = 0;
+    for (const auto *name : {"a.wav", "b.wav"})
+    {
+        std::error_code ec;
+        if (!pathExistsLong(target / "media" / name, ec))
+            continue;
+        ++survivors;
+        CHECK(readFileBytes(target / "media" / name) == "theirs");
+    }
+    CHECK(survivors == 1);
+}
+
+TEST_CASE("An exception in the middle of Save As still rolls back what it created", "[regression][r3]")
+{
+    RegTempDir temp;
+    const auto source = temp.path / "source";
+    ProjectSession::Options opts;
+    opts.copyFileHook = [](const std::filesystem::path &, const std::filesystem::path &) -> OperationResult {
+        throw std::runtime_error("unexpected");
+    };
+    ProjectSession session(std::move(opts));
+    REQUIRE(session.createProject(source, {generateId(), "Source", 48000, 120.0, {4, 4}}).ok);
+    writeFileBytes(source / "media" / "a.wav", "audio");
+
+    REQUIRE_FALSE(session.saveProjectAs(temp.path / "copy").ok);
+    std::error_code ec;
+    CHECK_FALSE(pathExistsLong(temp.path / "copy", ec));
+}
+
+TEST_CASE("Completions deferred by a notification keep their order", "[regression][r4]")
+{
+    RegTempDir temp;
+    std::mutex mutex;
+    std::deque<std::function<void()>> queue;
+    auto runNext = [&] {
+        std::function<void()> fn;
+        {
+            std::lock_guard<std::mutex> lock(mutex);
+            if (queue.empty())
+                return false;
+            fn = std::move(queue.front());
+            queue.pop_front();
+        }
+        fn();
+        return true;
+    };
+
+    ProjectSession::Options opts;
+    opts.dispatcher = [&](std::function<void()> fn) {
+        std::lock_guard<std::mutex> lock(mutex);
+        queue.push_back(std::move(fn));
+    };
+    ProjectSession session(std::move(opts));
+    REQUIRE(session.createProject(temp.path / "project", {generateId(), "Order", 48000, 120.0, {4, 4}}).ok);
+
+    std::vector<int> order;
+    session.saveProjectAsync([&](OperationResult) { order.push_back(1); });
+    session.saveProjectAsync([&](OperationResult) { order.push_back(2); });
+    session.waitForPendingOperations();
+
+    // A nested message loop delivers the first completion in the middle of a notification.
+    const auto token = session.addObserver([&](const SessionChangeEvent &) { runNext(); });
+    REQUIRE(session.bus().execute(AddTrackCommand{generateId(), "Track"}).ok);
+    session.removeObserver(token);
+    CHECK(order.empty());
+    while (runNext())
+    {
+    }
+    CHECK(order == std::vector<int>{1, 2});
+}
+
+TEST_CASE("A trailing separator does not change the project folder", "[regression][r5]")
+{
+    RegTempDir temp;
+    const auto dir = temp.path / "project";
+    ProjectSession session;
+    REQUIRE(session.createProject(dir / "", {generateId(), "Slash", 48000, 120.0, {4, 4}}).ok);
+    CHECK(session.projectDirectory() == dir);
 }

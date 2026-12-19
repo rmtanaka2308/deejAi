@@ -154,8 +154,32 @@ class SerialIoWorker
 // Records every single file and directory actually created by one operation so
 // rollback can undo ONLY our own creations in reverse order without ever calling
 // recursive remove_all() (which could wipe third-party files created concurrently).
+// Rolls back on destruction unless committed, so early returns and exceptions are covered.
 struct CreationTracker
 {
+    CreationTracker() = default;
+    CreationTracker(const CreationTracker &) = delete;
+    CreationTracker &operator=(const CreationTracker &) = delete;
+
+    ~CreationTracker()
+    {
+        if (committed)
+            return;
+        try
+        {
+            rollback();
+        }
+        catch (...)
+        {
+            // Leaving a file behind is safer than terminating the app.
+        }
+    }
+
+    void commit() noexcept
+    {
+        committed = true;
+    }
+
     struct Entry
     {
         std::filesystem::path path;
@@ -163,6 +187,7 @@ struct CreationTracker
     };
 
     std::vector<Entry> entries;
+    bool committed = false;
 
     void recordFile(std::filesystem::path path)
     {
@@ -236,6 +261,14 @@ struct CreationTracker
         }
     }
 };
+
+// A failed publish normally leaves no file of ours, and an existing one belongs to another program.
+// The exception is a file that went live but whose directory entry could not be confirmed on disk.
+void recordPublishedFile(CreationTracker &tracker, const std::filesystem::path &file, const OperationResult &written)
+{
+    if (written.error.has_value() && written.error->code == StorageErrorCode::SwapCompletedWithoutDirSync)
+        tracker.recordFile(file);
+}
 
 OperationResult prepareEmptyTargetDir(const std::filesystem::path &targetDir, CreationTracker &tracker)
 {
@@ -396,29 +429,37 @@ OperationResult copySubtreeSafe(
         }
         else if (kind == EntryKind::RegularFile || kind == EntryKind::FileSymlink)
         {
+            // The destination started empty, so anything already here belongs to another program.
+            std::error_code dstEc;
+            if (classifyEntryNoFollow(childDst, dstEc) != EntryKind::NotFound)
+            {
+                return OperationResult::failure({StorageErrorCode::TargetNotEmpty, pathToUtf8(childDst),
+                                                 "Destination file was created by another program"});
+            }
+
+            OperationResult copied = OperationResult::success();
+            bool createdByOther = false;
             if (copyFileHook)
             {
-                auto hooked = copyFileHook(childSrc, childDst);
-                std::error_code existsEc;
-                if (pathExistsLong(childDst, existsEc) && !existsEc)
-                    tracker.recordFile(childDst);
-                if (!hooked)
-                    return hooked;
+                copied = copyFileHook(childSrc, childDst);
             }
             else
             {
                 std::error_code copyEc;
-                const bool copied = copyFileLong(childSrc, childDst, copyEc);
-                std::error_code existsEc;
-                if (pathExistsLong(childDst, existsEc) && !existsEc)
-                    tracker.recordFile(childDst);
-                if (!copied || copyEc)
+                if (!copyFileLong(childSrc, childDst, copyEc) || copyEc)
                 {
-                    return OperationResult::failure(
+                    createdByOther = copyEc == std::errc::file_exists;
+                    copied = OperationResult::failure(
                         {StorageErrorCode::IoError, pathToUtf8(childDst),
                          "Failed to copy project asset: " + (copyEc ? copyEc.message() : "unknown error")});
                 }
             }
+
+            std::error_code existsEc;
+            if (!createdByOther && pathExistsLong(childDst, existsEc) && !existsEc)
+                tracker.recordFile(childDst);
+            if (!copied)
+                return copied;
         }
     }
     if (ec)
@@ -445,7 +486,6 @@ OperationResult createProjectOnDisk(const std::filesystem::path &targetDir, cons
         CreationTracker tracker;
         if (auto prep = prepareEmptyTargetDir(targetDir, tracker); !prep)
         {
-            tracker.rollback();
             return prep;
         }
 
@@ -457,27 +497,22 @@ OperationResult createProjectOnDisk(const std::filesystem::path &targetDir, cons
 
         if (auto r = tracker.createSingleDir(mediaDir); !r)
         {
-            tracker.rollback();
             return r;
         }
         if (auto r = tracker.createSingleDir(stemsDir); !r)
         {
-            tracker.rollback();
             return r;
         }
         if (auto r = tracker.createSingleDir(backupsDir); !r)
         {
-            tracker.rollback();
             return r;
         }
         if (auto r = tracker.createSingleDir(cacheDir); !r)
         {
-            tracker.rollback();
             return r;
         }
         if (auto r = tracker.createSingleDir(analysisDir); !r)
         {
-            tracker.rollback();
             return r;
         }
 
@@ -489,12 +524,10 @@ OperationResult createProjectOnDisk(const std::filesystem::path &targetDir, cons
         auto written = atomicWriteFile(projectFile, serialized.jsonText, atomicOpts);
         if (!written)
         {
-            // Do not record projectFile if FailIfExists failed because another
-            // writer created it concurrently — rollback must never delete theirs.
-            tracker.rollback();
+            recordPublishedFile(tracker, projectFile, written);
             return written;
         }
-        tracker.recordFile(projectFile);
+        tracker.commit();
         return OperationResult::success();
     }
     catch (const std::exception &e)
@@ -721,7 +754,6 @@ SaveAsIoOutput saveProjectAsOnDisk(
         CreationTracker tracker;
         if (auto prep = prepareEmptyTargetDir(targetDir, tracker); !prep)
         {
-            tracker.rollback();
             return {std::move(prep), {}};
         }
 
@@ -730,12 +762,10 @@ SaveAsIoOutput saveProjectAsOnDisk(
 
         if (auto r = tracker.createSingleDir(dstMedia); !r)
         {
-            tracker.rollback();
             return {std::move(r), {}};
         }
         if (auto r = tracker.createSingleDir(dstStems); !r)
         {
-            tracker.rollback();
             return {std::move(r), {}};
         }
 
@@ -746,14 +776,12 @@ SaveAsIoOutput saveProjectAsOnDisk(
                     copySubtreeSafe(*sourceDir / utf8ToPath(kMediaDirName), dstMedia, *sourceDir, tracker, copyHook);
                 !r)
             {
-                tracker.rollback();
                 return {std::move(r), {}};
             }
             if (auto r =
                     copySubtreeSafe(*sourceDir / utf8ToPath(kStemsDirName), dstStems, *sourceDir, tracker, copyHook);
                 !r)
             {
-                tracker.rollback();
                 return {std::move(r), {}};
             }
         }
@@ -767,10 +795,10 @@ SaveAsIoOutput saveProjectAsOnDisk(
         auto written = atomicWriteFile(projectFile, serialized.jsonText, atomicOpts);
         if (!written)
         {
-            tracker.rollback();
+            recordPublishedFile(tracker, projectFile, written);
             return {std::move(written), {}};
         }
-        tracker.recordFile(projectFile);
+        tracker.commit();
 
         auto missing = scanMissingMedia(targetDir, snap);
         return {OperationResult::success(), std::move(missing)};
@@ -1043,18 +1071,13 @@ struct ProjectSession::Impl
         auto wrapped = [self, aliveFlag, queue, dispatcher, task = std::move(fn)]() mutable {
             if (!aliveFlag->load(std::memory_order_acquire))
                 return;
-            if (self->isInNotification())
-            {
-                // Defer rather than discard completions that arrive mid-notification.
-                self->deferredCompletions.push_back(std::move(task));
-                if (dispatcher)
-                {
-                    dispatcher([self, aliveFlag]() { drainDeferredSafely(self, aliveFlag); });
-                }
-                return;
-            }
-            if (task)
-                task();
+            // Always go through the deferred queue: a completion that arrived in the
+            // middle of a notification must run before the ones that came after it.
+            self->deferredCompletions.push_back(std::move(task));
+            if (!self->isInNotification())
+                drainDeferredSafely(self, aliveFlag);
+            else if (dispatcher)
+                dispatcher([self, aliveFlag]() { drainDeferredSafely(self, aliveFlag); });
         };
 
         if (dispatcher)

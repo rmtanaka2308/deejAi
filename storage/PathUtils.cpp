@@ -263,7 +263,8 @@ std::optional<std::filesystem::path> resolveAbsolutePath(const std::filesystem::
     if (ec)
         return std::nullopt;
     abs = abs.lexically_normal();
-    if (abs.has_filename() && abs.filename().empty())
+    // "folder/" has an empty last component; drop it, but keep roots such as "C:\\".
+    if (!abs.has_filename() && abs.has_relative_path())
         abs = abs.parent_path();
     return abs;
 }
