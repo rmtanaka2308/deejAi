@@ -86,6 +86,49 @@ it.each([0, 1, 2])('reloads when another project starts at revision %i', async r
   expect(notify.mock.lastCall?.[0]).toEqual(event(revision + 1, 'B'))
 })
 
+it('accepts the open project when the event names one already closed', async () => {
+  const { emit, send, revisions, notify, onError, subscribe } = setup()
+  subscribe()
+  await tick()
+  // B was replaced by C before the read, and the event for C never arrived.
+  send.mockResolvedValue(snapshot(0, 'C'))
+  emit(0, 'B')
+  await tick()
+  expect(notify.mock.lastCall?.[0].project?.id).toBe('C')
+  // A late event from the first project must not disturb the current one.
+  emit(1, 'A')
+  await tick()
+  expect(onError).not.toHaveBeenCalled()
+  expect(revisions()).toEqual([0, 0])
+  emit(1, 'C')
+  expect(notify.mock.lastCall?.[0]).toEqual(event(1, 'C'))
+})
+
+it('rereads when the project changes during a read', async () => {
+  const { emit, send, revisions, notify, onError, subscribe } = setup()
+  subscribe()
+  await tick()
+  const pending = deferred()
+  send.mockReturnValueOnce(pending.promise).mockResolvedValue(snapshot(0, 'C'))
+  emit(0, 'B')
+  emit(0, 'C')
+  pending.resolve(snapshot(0, 'B'))
+  await tick()
+  expect(notify.mock.lastCall?.[0].project?.id).toBe('C')
+  expect(revisions()).toEqual([0, 0])
+  expect(onError).not.toHaveBeenCalled()
+})
+
+it('grants a full retry to a target that arrives during a read', async () => {
+  const { emit, send, revisions, onError, subscribe } = setup()
+  send.mockResolvedValueOnce(snapshot(0)).mockResolvedValueOnce(snapshot(1)).mockResolvedValue(snapshot(2))
+  subscribe()
+  emit(2)
+  await tick()
+  expect(onError).not.toHaveBeenCalled()
+  expect(revisions()).toEqual([2])
+})
+
 it('isolates two subscriptions from concurrent explicit reads', async () => {
   const { client, subscribe, send, emit, revisions, onError } = setup()
   const other = vi.fn()

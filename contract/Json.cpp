@@ -105,7 +105,9 @@ struct Reader
         if (take('.'))
             digits();
         auto mantissaEnd = rest.data();
-        int exponent = 0;
+        std::ptrdiff_t exponent = 0;
+        // Saturate beyond the mantissa length, so a long mantissa cannot outweigh a huge exponent.
+        const auto exponentLimit = mantissaEnd - start + 1000;
         if (take('e') || take('E'))
         {
             bool negative = take('-');
@@ -115,7 +117,7 @@ struct Reader
                 fail();
             while (digit())
             {
-                if (exponent < 1000000)
+                if (exponent <= exponentLimit)
                     exponent = exponent * 10 + (peek() - '0');
                 rest.remove_prefix(1);
             }

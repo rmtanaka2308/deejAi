@@ -111,11 +111,15 @@ export function createClient(transport: Transport) {
           if (!result.ok) throw result.error
           if (!result.project?.id) throw new Error('O motor não enviou o projeto.')
           const projectId = result.project.id
-          const behind = target && (target.projectId !== projectId || target.revision > result.revision)
+          const unchanged = requested === target && !invalidated
+          // A read started after the event names the open project, so a different
+          // project means the event is the outdated one.
+          const behind = target &&
+            (target.projectId === projectId ? target.revision > result.revision : !unchanged)
           if (invalidated || behind) {
-            if (retried && requested === target && !invalidated)
+            if (retried && unchanged)
               throw new Error('O motor ainda não enviou a versão atual do projeto.')
-            retried = true
+            retried = unchanged
             continue
           }
           target = undefined

@@ -215,6 +215,11 @@ TEST_CASE("Underflow rounds to zero only for floating point fields")
         success(bus, R"({"op":"execute","command":{"kind":"set_volume","targetId":"master","volumeDb":-1e-400}})");
         REQUIRE(parse("1e-400").number() == 0);
         REQUIRE(parse("5e-324").number() > 0);
+        // A mantissa as long as the request limit allows must not outweigh the exponent.
+        const std::string zeros(1'000'000, '0');
+        REQUIRE(parse("1" + zeros + "e-10000000").number() == 0);
+        REQUIRE_THROWS(parse("0." + zeros + "1e10000000"));
+        REQUIRE_THROWS(parse("1e999"));
     }
     SECTION("integer")
     {
