@@ -141,13 +141,12 @@ if(_tracktion_needs_patch)
         endforeach()
     endif()
 
+    # Keep every file ever patched in this build tree: configuring twice without
+    # building in between must not forget that an unpatched file needs recompiling.
     set(_stamp_to_write "${_tracktion_stamp}")
-    if(_tracktion_new_files)
-        list(REMOVE_DUPLICATES _tracktion_new_files)
-        foreach(_rel IN LISTS _tracktion_new_files)
-            string(APPEND _stamp_to_write "patched_file=${_rel}\n")
-        endforeach()
-    endif()
+    foreach(_rel IN LISTS _all_touched)
+        string(APPEND _stamp_to_write "patched_file=${_rel}\n")
+    endforeach()
     file(WRITE "${_tracktion_stamp_file}" "${_stamp_to_write}")
 endif()
 

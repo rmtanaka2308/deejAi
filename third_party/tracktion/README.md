@@ -14,6 +14,10 @@ O alvo estático `deejai_tracktion` compila os módulos do Tracktion uma única 
 | --- | --- | --- | --- |
 | [0001-evita-releasefile-sem-mudanca.patch](patches/0001-evita-releasefile-sem-mudanca.patch) | `AudioClipBase::timerCallback()` chamava `releaseFile (newProxy)` mesmo quando o arquivo não mudava, fechando o leitor em cache de outros clipes que usam o mesmo arquivo (ou do próprio proxy de time-stretch ao mover o clipe que toca; proxies de time-stretch incluem `clip.itemID`, enquanto proxies de formato comprimido são compartilhados) e causando corte de som. Troca por `checkFileForChanges (newProxy)` para só liberar e atualizar quando o arquivo realmente mudou. | `tracktion.patches` ([TracktionPatchTests.cpp](../../probes/TracktionPatchTests.cpp)) e prova de carga `load_probe` | Não relatado |
 
+## Limite conhecido do patch 0001
+
+O Tracktion só percebe que um arquivo foi trocado no disco pela data de modificação. Se outro programa trocar a mídia e mantiver a data, o áudio antigo continua tocando. Sem o patch, mover um clipe atualizava o arquivo por acaso. Quem troca ou detecta a troca de uma mídia no deejAi precisa chamar `AudioFileManager::releaseFile()`; o `hash` guardado no projeto serve para detectar.
+
 ## Como acrescentar uma correção
 
 1. Escreva primeiro um teste em `probes/TracktionPatchTests.cpp` (ou na suíte pertinente) que falhe sem a correção.

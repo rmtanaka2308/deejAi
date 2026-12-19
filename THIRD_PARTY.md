@@ -32,6 +32,9 @@ Compiladas junto com o alvo `deejai_tracktion` a partir do código-fonte do Trac
 | rigtorp/MPMCQueue | `3rd_party/rigtorp` | não declarada | MIT (`MPMCQueue.h`) |
 | rpmalloc | `3rd_party/rpmalloc` | não declarada | Domínio público (`rpmalloc.h`) |
 | farbot | `tracktion_graph/3rd_party/farbot` | não declarada | MIT (`LICENSE`) |
+| moodycamel::ConcurrentQueue | `tracktion_graph/3rd_party/concurrentqueue.h` | não declarada | BSD-2-Clause ou BSL-1.0 (cabeçalho do arquivo) |
+| LightweightSemaphore | `tracktion_graph/3rd_party/lightweightsemaphore.h` | não declarada | zlib, na parte derivada de Jeff Preshing; adaptação de Cameron Desrochers, autor do ConcurrentQueue (cabeçalho do arquivo) |
+| zlib (modificada, dentro do CHOC) | `3rd_party/choc/choc/containers/choc_zlib.h` | não declarada | Zlib (texto no próprio arquivo) |
 | SoundTouch | `tracktion_engine/3rd_party/soundtouch` | 2.1pre | LGPL-2.1-or-later (`FIFOSampleBuffer.h`; `BPMDetect`/`PeakFinder`/`FIFOSampleBuffer` sempre compilados, restante com `TRACKTION_ENABLE_TIMESTRETCH_SOUNDTOUCH=1`) |
 
 Outras bibliotecas presentes na árvore do Tracktion não são compiladas com as flags atuais: `doctest` (MIT, só com `TRACKTION_UNIT_TESTS=1`), `signalsmith-stretch` e `signalsmith-linear` (MIT, só com `TRACKTION_ENABLE_TIMESTRETCH_SIGNALSMITH=1`) e `airwindows` (MIT conforme `tracktion_engine.h`, só com `TRACKTION_AIR_WINDOWS=1`).
