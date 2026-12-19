@@ -15,7 +15,7 @@ O barramento tem duas formas de juntar comandos, e nenhuma serve:
 1. Cada pedido abre um **rascunho**: uma cópia do projeto em memória, com a revisão de onde saiu. Há um rascunho por vez.
 2. As ferramentas de edição e de leitura da IA atuam no rascunho, com os mesmos comandos e validações do projeto. Desfazer e refazer pedidos pela IA também ficam só nele.
 3. A pessoa continua editando o projeto. O rascunho não bloqueia os arrastes nem entra no desfazer dela.
-4. No fim, os comandos do rascunho são aplicados ao projeto com `executeGroup`, como um passo só, com o nome do pedido. No modo de aprovação, isso espera o aceite. No modo direto, é automático.
+4. No fim, os comandos do rascunho são aplicados ao projeto com `executeGroup`, como um passo só, com o nome do pedido. No modo de aprovação, isso espera o aceite. No modo direto, é automático. Se houver um arraste em andamento, a aplicação espera ele terminar. Um pedido que não mudou nada não cria passo de desfazer.
 5. Há **conflito** quando um objeto mudou nos dois lados desde a revisão de origem, ou quando um comando deixa de ser válido. Nesse caso nada é aplicado: a interface mostra o que conflita e oferece refazer o pedido sobre o projeto atual ou descartar.
 6. Cancelar, recusar ou trocar de projeto descarta o rascunho, sem efeito no projeto.
 7. Salvar e exportar pedidos pela IA ficam para depois da aplicação, porque usam o projeto real.
