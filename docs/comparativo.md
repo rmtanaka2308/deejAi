@@ -8,6 +8,8 @@ Levantamento no GitHub em 2026-12-19. Estrelas e datas são dessa data. As descr
 | --- | --- | --- | --- | --- | --- |
 | [Synkopa](https://github.com/miskibin/synkopa) | Rust e TypeScript | AGPL-3.0 | 362 | Comando próprio e ferramentas MCP; cada ação é um passo do desfazer | Para quem já conhece o FL Studio. Chat interno e modo DJ são "não objetivos" declarados |
 | [Stratawright](https://github.com/Goldwaterfung/Stratawright) | C++20 e Qt 6 | MIT | 143 | Agentes externos (Claude Code, Codex, Cursor) por linha de comando | A conversa acontece fora do app, no terminal |
+| [MAGDA](https://github.com/Conceptual-Machines/magda-core) | C++23 e JUCE, motor próprio | GPL-3.0 | 286 | Chat dentro do app que gera e executa comandos | O mais próximo do deejAi. Mira quem já produz (racks, modulação, sessão) |
+| [Mosh](https://github.com/esanchezharris/Mosh) | C++, JUCE, Tracktion e React | AGPL-3.0 | 3 | Agente no app, pelo mesmo barramento de comandos da interface | Foco em gerar áudio com IA e em macOS |
 | [openDAW](https://github.com/andremichelle/openDAW) | TypeScript e Rust, no navegador | AGPL-3.0 | 2.575 | Declara que nunca vai gerar a música por você | Foco em educação e web, sem IA editando o projeto como centro |
 | [ableton-mcp](https://github.com/ahujasid/ableton-mcp) | Python | MIT | 3.601 | MCP que controla o Ableton Live | Depende de um estúdio pago; não é um app próprio |
 
@@ -23,7 +25,7 @@ Levantamento no GitHub em 2026-12-19. Estrelas e datas são dessa data. As descr
 
 ## O que isso muda para o deejAi
 
-1. **IA que controla um estúdio já existe.** Só isso não diferencia o projeto.
+1. **IA que controla um estúdio já existe**, até com chat dentro do app (MAGDA e Mosh). Só isso não diferencia o projeto.
 2. **O espaço do deejAi é a combinação:** conversa dentro do app, etapas que guiam o iniciante, emendas entre músicas e modo sala. Nenhum projeto acima declara reunir os quatro.
 3. **As nossas regras técnicas batem com as dos projetos próximos:** Synkopa também usa AGPL-3.0, ferramentas MCP, um passo de desfazer por ação e thread de áudio sem alocação nem trava.
 4. **A IA precisa medir o resultado.** Synkopa e Stratawright devolvem pico, loudness ou análise do áudio ao agente. Isso reforça o `get_mix_report` como parte da fase 2, não como extra.
@@ -44,4 +46,5 @@ Levantamento no GitHub em 2026-12-19. Estrelas e datas são dessa data. As descr
 
 **Decisão:** a tarefa F0-4 testa o Tracktion Engine com um projeto pequeno e mede latência, alocações na thread de áudio e a adaptação ao nosso barramento de comandos. A escolha do motor fica para o ponto de decisão no fim da fase 0, antes de escrever a fase 1. O barramento continua sendo nosso nos dois casos.
 
-- Estado: teste aprovado por Ricardo em 2026-12-19. A adoção do motor ainda não está decidida
+- Estado: Ricardo escolheu o Tracktion com correções nossas em 2026-12-19 ([ADR 0003](adr/0003-tracktion-engine.md))
+- Análise: [prova de carga e alternativas](relatorios/f0-4-carga.md)

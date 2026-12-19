@@ -1,0 +1,104 @@
+{
+"padrao_256": {
+  "block": 256,
+  "period_ms": 5.33333,
+  "tracks": 32,
+  "mode": "shared",
+  "effects_per_track": 4,
+  "threads": 16,
+  "ok": true,
+  "passed": false,
+  "phases": [
+    {"name": "baseline", "edits": 0, "blocks": 573, "median_ms": 0.2771, "p99_ms": 0.4451, "max_ms": 0.5393, "over_deadline": 0, "silent_blocks": 0, "late_starts": 0, "missed_periods": 0, "jump_blocks": 0, "max_curvature": 0.000252157, "worst_edit_ms": 0, "worst_ui_stall_ms": 2.3442, "audio_thread": {"allocations": 0, "aligned_allocations": 0, "malloc_calls": 0, "critical_sections": 5340, "srw_locks": 2926, "std_mutexes": 2414, "waits": 0}},
+    {"name": "volume", "edits": 20, "blocks": 573, "median_ms": 0.2861, "p99_ms": 0.4537, "max_ms": 0.7067, "over_deadline": 0, "silent_blocks": 0, "late_starts": 0, "missed_periods": 0, "jump_blocks": 0, "max_curvature": 0.000251651, "worst_edit_ms": 0.1059, "worst_ui_stall_ms": 1.8316, "audio_thread": {"allocations": 0, "aligned_allocations": 0, "malloc_calls": 0, "critical_sections": 5388, "srw_locks": 2942, "std_mutexes": 2446, "waits": 0}},
+    {"name": "move_far_clip", "edits": 20, "blocks": 580, "median_ms": 0.2886, "p99_ms": 4.1067, "max_ms": 4.4555, "over_deadline": 0, "silent_blocks": 0, "late_starts": 0, "missed_periods": 0, "jump_blocks": 40, "max_curvature": 0.0126619, "worst_edit_ms": 0.1269, "worst_ui_stall_ms": 5.1824, "audio_thread": {"allocations": 0, "aligned_allocations": 0, "malloc_calls": 0, "critical_sections": 5583, "srw_locks": 3021, "std_mutexes": 20060, "waits": 25393}},
+    {"name": "split_far_clip_undo", "edits": 20, "blocks": 579, "median_ms": 0.2846, "p99_ms": 4.2502, "max_ms": 4.6438, "over_deadline": 0, "silent_blocks": 0, "late_starts": 0, "missed_periods": 0, "jump_blocks": 45, "max_curvature": 0.0122975, "worst_edit_ms": 0.229, "worst_ui_stall_ms": 7.9217, "audio_thread": {"allocations": 0, "aligned_allocations": 0, "malloc_calls": 0, "critical_sections": 5553, "srw_locks": 3009, "std_mutexes": 343412, "waits": 119447}},
+    {"name": "add_remove_flat_eq", "edits": 20, "blocks": 574, "median_ms": 0.2785, "p99_ms": 0.4233, "max_ms": 0.5074, "over_deadline": 0, "silent_blocks": 0, "late_starts": 0, "missed_periods": 0, "jump_blocks": 0, "max_curvature": 0.000250697, "worst_edit_ms": 0.1527, "worst_ui_stall_ms": 1.8584, "audio_thread": {"allocations": 0, "aligned_allocations": 0, "malloc_calls": 0, "critical_sections": 5414, "srw_locks": 2932, "std_mutexes": 2420, "waits": 0}}
+  ]
+},
+"contorno_256_1": {
+  "block": 256,
+  "period_ms": 5.33333,
+  "tracks": 32,
+  "mode": "noproxy",
+  "effects_per_track": 4,
+  "threads": 16,
+  "ok": true,
+  "passed": true,
+  "phases": [
+    {"name": "baseline", "edits": 0, "blocks": 574, "median_ms": 0.28, "p99_ms": 0.4339, "max_ms": 0.5903, "over_deadline": 0, "silent_blocks": 0, "late_starts": 0, "missed_periods": 0, "jump_blocks": 0, "max_curvature": 0.000252157, "worst_edit_ms": 0, "worst_ui_stall_ms": 1.9761, "audio_thread": {"allocations": 0, "aligned_allocations": 0, "malloc_calls": 0, "critical_sections": 5457, "srw_locks": 2967, "std_mutexes": 2490, "waits": 0}},
+    {"name": "volume", "edits": 20, "blocks": 573, "median_ms": 0.2844, "p99_ms": 0.4104, "max_ms": 0.5461, "over_deadline": 0, "silent_blocks": 0, "late_starts": 0, "missed_periods": 0, "jump_blocks": 0, "max_curvature": 0.000251651, "worst_edit_ms": 0.0929, "worst_ui_stall_ms": 1.9051, "audio_thread": {"allocations": 0, "aligned_allocations": 0, "malloc_calls": 0, "critical_sections": 5499, "srw_locks": 2979, "std_mutexes": 2520, "waits": 0}},
+    {"name": "move_far_clip", "edits": 20, "blocks": 572, "median_ms": 0.2817, "p99_ms": 0.4357, "max_ms": 0.524, "over_deadline": 0, "silent_blocks": 0, "late_starts": 0, "missed_periods": 0, "jump_blocks": 0, "max_curvature": 0.000250578, "worst_edit_ms": 0.0575, "worst_ui_stall_ms": 2.0899, "audio_thread": {"allocations": 0, "aligned_allocations": 0, "malloc_calls": 0, "critical_sections": 5403, "srw_locks": 2945, "std_mutexes": 2458, "waits": 0}},
+    {"name": "split_far_clip_undo", "edits": 20, "blocks": 573, "median_ms": 0.2832, "p99_ms": 0.4, "max_ms": 0.4572, "over_deadline": 0, "silent_blocks": 0, "late_starts": 0, "missed_periods": 0, "jump_blocks": 0, "max_curvature": 0.000250578, "worst_edit_ms": 0.1618, "worst_ui_stall_ms": 1.8337, "audio_thread": {"allocations": 0, "aligned_allocations": 0, "malloc_calls": 0, "critical_sections": 5394, "srw_locks": 2944, "std_mutexes": 2450, "waits": 0}},
+    {"name": "add_remove_flat_eq", "edits": 20, "blocks": 575, "median_ms": 0.2825, "p99_ms": 0.4302, "max_ms": 0.5288, "over_deadline": 0, "silent_blocks": 0, "late_starts": 0, "missed_periods": 0, "jump_blocks": 0, "max_curvature": 0.000250697, "worst_edit_ms": 0.1392, "worst_ui_stall_ms": 1.8724, "audio_thread": {"allocations": 0, "aligned_allocations": 0, "malloc_calls": 0, "critical_sections": 5650, "srw_locks": 3018, "std_mutexes": 2586, "waits": 1}}
+  ]
+},
+"contorno_256_2": {
+  "block": 256,
+  "period_ms": 5.33333,
+  "tracks": 32,
+  "mode": "noproxy",
+  "effects_per_track": 4,
+  "threads": 16,
+  "ok": true,
+  "passed": true,
+  "phases": [
+    {"name": "baseline", "edits": 0, "blocks": 573, "median_ms": 0.2871, "p99_ms": 0.4241, "max_ms": 0.466, "over_deadline": 0, "silent_blocks": 0, "late_starts": 0, "missed_periods": 0, "jump_blocks": 0, "max_curvature": 0.000252157, "worst_edit_ms": 0, "worst_ui_stall_ms": 2.0094, "audio_thread": {"allocations": 0, "aligned_allocations": 0, "malloc_calls": 0, "critical_sections": 5499, "srw_locks": 2979, "std_mutexes": 2520, "waits": 0}},
+    {"name": "volume", "edits": 20, "blocks": 573, "median_ms": 0.2697, "p99_ms": 0.3656, "max_ms": 0.4998, "over_deadline": 0, "silent_blocks": 0, "late_starts": 0, "missed_periods": 0, "jump_blocks": 0, "max_curvature": 0.000251651, "worst_edit_ms": 0.1333, "worst_ui_stall_ms": 2.0288, "audio_thread": {"allocations": 0, "aligned_allocations": 0, "malloc_calls": 0, "critical_sections": 5487, "srw_locks": 2975, "std_mutexes": 2512, "waits": 0}},
+    {"name": "move_far_clip", "edits": 20, "blocks": 572, "median_ms": 0.2655, "p99_ms": 0.3896, "max_ms": 0.4426, "over_deadline": 0, "silent_blocks": 0, "late_starts": 0, "missed_periods": 0, "jump_blocks": 0, "max_curvature": 0.000250578, "worst_edit_ms": 0.206, "worst_ui_stall_ms": 2.352, "audio_thread": {"allocations": 0, "aligned_allocations": 0, "malloc_calls": 0, "critical_sections": 5433, "srw_locks": 2955, "std_mutexes": 2478, "waits": 0}},
+    {"name": "split_far_clip_undo", "edits": 20, "blocks": 573, "median_ms": 0.2624, "p99_ms": 0.3244, "max_ms": 0.4415, "over_deadline": 0, "silent_blocks": 0, "late_starts": 0, "missed_periods": 0, "jump_blocks": 0, "max_curvature": 0.000250578, "worst_edit_ms": 0.2022, "worst_ui_stall_ms": 1.9423, "audio_thread": {"allocations": 0, "aligned_allocations": 0, "malloc_calls": 0, "critical_sections": 5451, "srw_locks": 2963, "std_mutexes": 2488, "waits": 0}},
+    {"name": "add_remove_flat_eq", "edits": 20, "blocks": 572, "median_ms": 0.2641, "p99_ms": 0.4025, "max_ms": 0.5116, "over_deadline": 0, "silent_blocks": 0, "late_starts": 1, "missed_periods": 0, "jump_blocks": 0, "max_curvature": 0.000250697, "worst_edit_ms": 0.1301, "worst_ui_stall_ms": 1.8113, "audio_thread": {"allocations": 0, "aligned_allocations": 0, "malloc_calls": 0, "critical_sections": 5456, "srw_locks": 2944, "std_mutexes": 2456, "waits": 0}}
+  ]
+},
+"contorno_128": {
+  "block": 128,
+  "period_ms": 2.66667,
+  "tracks": 32,
+  "mode": "noproxy",
+  "effects_per_track": 4,
+  "threads": 16,
+  "ok": true,
+  "passed": true,
+  "phases": [
+    {"name": "baseline", "edits": 0, "blocks": 1154, "median_ms": 0.1731, "p99_ms": 0.2417, "max_ms": 0.5143, "over_deadline": 0, "silent_blocks": 0, "late_starts": 0, "missed_periods": 0, "jump_blocks": 0, "max_curvature": 0.000252157, "worst_edit_ms": 0, "worst_ui_stall_ms": 1.8571, "audio_thread": {"allocations": 0, "aligned_allocations": 0, "malloc_calls": 0, "critical_sections": 11229, "srw_locks": 6051, "std_mutexes": 5178, "waits": 0}},
+    {"name": "volume", "edits": 20, "blocks": 1157, "median_ms": 0.1758, "p99_ms": 0.3052, "max_ms": 0.5782, "over_deadline": 0, "silent_blocks": 0, "late_starts": 0, "missed_periods": 0, "jump_blocks": 0, "max_curvature": 0.000251651, "worst_edit_ms": 0.1423, "worst_ui_stall_ms": 2.0736, "audio_thread": {"allocations": 0, "aligned_allocations": 0, "malloc_calls": 0, "critical_sections": 11364, "srw_locks": 6102, "std_mutexes": 5262, "waits": 0}},
+    {"name": "move_far_clip", "edits": 20, "blocks": 1149, "median_ms": 0.1776, "p99_ms": 0.2576, "max_ms": 0.5166, "over_deadline": 0, "silent_blocks": 0, "late_starts": 0, "missed_periods": 0, "jump_blocks": 0, "max_curvature": 0.000250578, "worst_edit_ms": 0.1545, "worst_ui_stall_ms": 1.6224, "audio_thread": {"allocations": 0, "aligned_allocations": 0, "malloc_calls": 0, "critical_sections": 11172, "srw_locks": 6022, "std_mutexes": 5150, "waits": 1}},
+    {"name": "split_far_clip_undo", "edits": 20, "blocks": 1154, "median_ms": 0.1831, "p99_ms": 0.2549, "max_ms": 0.561, "over_deadline": 0, "silent_blocks": 0, "late_starts": 0, "missed_periods": 0, "jump_blocks": 0, "max_curvature": 0.000250578, "worst_edit_ms": 0.2318, "worst_ui_stall_ms": 1.7604, "audio_thread": {"allocations": 0, "aligned_allocations": 0, "malloc_calls": 0, "critical_sections": 11217, "srw_locks": 6047, "std_mutexes": 5170, "waits": 0}},
+    {"name": "add_remove_flat_eq", "edits": 20, "blocks": 1160, "median_ms": 0.1737, "p99_ms": 0.2858, "max_ms": 0.317, "over_deadline": 0, "silent_blocks": 0, "late_starts": 0, "missed_periods": 0, "jump_blocks": 0, "max_curvature": 0.000250697, "worst_edit_ms": 0.2305, "worst_ui_stall_ms": 1.9114, "audio_thread": {"allocations": 0, "aligned_allocations": 0, "malloc_calls": 0, "critical_sections": 11290, "srw_locks": 6044, "std_mutexes": 5128, "waits": 0}}
+  ]
+},
+"arquivos_separados_256": {
+  "block": 256,
+  "period_ms": 5.33333,
+  "tracks": 32,
+  "mode": "separate",
+  "effects_per_track": 4,
+  "threads": 16,
+  "ok": true,
+  "passed": true,
+  "phases": [
+    {"name": "baseline", "edits": 0, "blocks": 400, "median_ms": 0.2558, "p99_ms": 0.3528, "max_ms": 0.6263, "over_deadline": 0, "silent_blocks": 0, "late_starts": 0, "missed_periods": 0, "jump_blocks": 0, "max_curvature": 0.000252038, "worst_edit_ms": 0, "worst_ui_stall_ms": 2.1455, "audio_thread": {"allocations": 0, "aligned_allocations": 0, "malloc_calls": 0, "critical_sections": 3708, "srw_locks": 2036, "std_mutexes": 1672, "waits": 0}},
+    {"name": "volume", "edits": 14, "blocks": 402, "median_ms": 0.27, "p99_ms": 0.375, "max_ms": 0.5413, "over_deadline": 0, "silent_blocks": 0, "late_starts": 0, "missed_periods": 0, "jump_blocks": 0, "max_curvature": 0.000251651, "worst_edit_ms": 0.0964, "worst_ui_stall_ms": 1.9006, "audio_thread": {"allocations": 0, "aligned_allocations": 0, "malloc_calls": 0, "critical_sections": 3825, "srw_locks": 2079, "std_mutexes": 1746, "waits": 0}},
+    {"name": "move_far_clip", "edits": 14, "blocks": 401, "median_ms": 0.2693, "p99_ms": 0.4895, "max_ms": 0.6952, "over_deadline": 0, "silent_blocks": 0, "late_starts": 0, "missed_periods": 0, "jump_blocks": 0, "max_curvature": 0.000250936, "worst_edit_ms": 0.1502, "worst_ui_stall_ms": 2.3157, "audio_thread": {"allocations": 0, "aligned_allocations": 0, "malloc_calls": 0, "critical_sections": 3771, "srw_locks": 2059, "std_mutexes": 1712, "waits": 0}},
+    {"name": "split_far_clip_undo", "edits": 14, "blocks": 402, "median_ms": 0.2595, "p99_ms": 0.3624, "max_ms": 0.681, "over_deadline": 0, "silent_blocks": 0, "late_starts": 0, "missed_periods": 0, "jump_blocks": 0, "max_curvature": 0.000250936, "worst_edit_ms": 0.1389, "worst_ui_stall_ms": 2.2867, "audio_thread": {"allocations": 0, "aligned_allocations": 0, "malloc_calls": 0, "critical_sections": 3765, "srw_locks": 2059, "std_mutexes": 1706, "waits": 0}},
+    {"name": "add_remove_flat_eq", "edits": 14, "blocks": 399, "median_ms": 0.2569, "p99_ms": 0.3703, "max_ms": 0.4955, "over_deadline": 0, "silent_blocks": 0, "late_starts": 0, "missed_periods": 0, "jump_blocks": 0, "max_curvature": 0.000251025, "worst_edit_ms": 0.1295, "worst_ui_stall_ms": 1.7384, "audio_thread": {"allocations": 0, "aligned_allocations": 0, "malloc_calls": 0, "critical_sections": 3786, "srw_locks": 2042, "std_mutexes": 1690, "waits": 0}}
+  ]
+},
+"sem_efeitos_256": {
+  "block": 256,
+  "period_ms": 5.33333,
+  "tracks": 32,
+  "mode": "noeffects",
+  "effects_per_track": 0,
+  "threads": 16,
+  "ok": true,
+  "passed": true,
+  "phases": [
+    {"name": "baseline", "edits": 0, "blocks": 401, "median_ms": 0.1131, "p99_ms": 0.1769, "max_ms": 0.2767, "over_deadline": 0, "silent_blocks": 0, "late_starts": 0, "missed_periods": 0, "jump_blocks": 0, "max_curvature": 0.000248611, "worst_edit_ms": 0, "worst_ui_stall_ms": 1.5232, "audio_thread": {"allocations": 0, "aligned_allocations": 0, "malloc_calls": 0, "critical_sections": 2191, "srw_locks": 2191, "std_mutexes": 1976, "waits": 0}},
+    {"name": "volume", "edits": 14, "blocks": 400, "median_ms": 0.113, "p99_ms": 0.1483, "max_ms": 0.9533, "over_deadline": 0, "silent_blocks": 0, "late_starts": 0, "missed_periods": 0, "jump_blocks": 0, "max_curvature": 0.000248522, "worst_edit_ms": 0.1116, "worst_ui_stall_ms": 1.9816, "audio_thread": {"allocations": 0, "aligned_allocations": 0, "malloc_calls": 0, "critical_sections": 2191, "srw_locks": 2191, "std_mutexes": 1982, "waits": 0}},
+    {"name": "move_far_clip", "edits": 14, "blocks": 400, "median_ms": 0.116, "p99_ms": 0.1542, "max_ms": 0.266, "over_deadline": 0, "silent_blocks": 0, "late_starts": 0, "missed_periods": 0, "jump_blocks": 0, "max_curvature": 0.000248015, "worst_edit_ms": 0.0859, "worst_ui_stall_ms": 2.0935, "audio_thread": {"allocations": 0, "aligned_allocations": 0, "malloc_calls": 0, "critical_sections": 2226, "srw_locks": 2226, "std_mutexes": 2052, "waits": 0}},
+    {"name": "split_far_clip_undo", "edits": 14, "blocks": 402, "median_ms": 0.1159, "p99_ms": 0.1521, "max_ms": 0.1619, "over_deadline": 0, "silent_blocks": 0, "late_starts": 0, "missed_periods": 0, "jump_blocks": 0, "max_curvature": 0.000248015, "worst_edit_ms": 0.2976, "worst_ui_stall_ms": 2.0039, "audio_thread": {"allocations": 0, "aligned_allocations": 0, "malloc_calls": 0, "critical_sections": 2234, "srw_locks": 2234, "std_mutexes": 2056, "waits": 0}},
+    {"name": "add_remove_flat_eq", "edits": 14, "blocks": 399, "median_ms": 0.1178, "p99_ms": 0.1528, "max_ms": 0.2662, "over_deadline": 0, "silent_blocks": 0, "late_starts": 0, "missed_periods": 0, "jump_blocks": 0, "max_curvature": 0.000248015, "worst_edit_ms": 0.18, "worst_ui_stall_ms": 1.7047, "audio_thread": {"allocations": 0, "aligned_allocations": 0, "malloc_calls": 0, "critical_sections": 2269, "srw_locks": 2217, "std_mutexes": 2040, "waits": 0}}
+  ]
+}
+}

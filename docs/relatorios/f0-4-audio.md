@@ -140,6 +140,8 @@ Em [TracktionProbe.cpp](../../probes/TracktionProbe.cpp), um `MoveClipCommand` m
 
 O Antigravity, que fez a maior parte deste teste, recomendou o motor próprio por causa das travas e do acoplamento. Claude, na revisão, deu mais peso ao que já vem pronto e ao fato de as travas não terem causado atraso na medição. A decisão é de Ricardo.
 
+**Atualização:** a prova de carga já foi feita, com as alternativas. Veja [prova de carga e alternativas](f0-4-carga.md).
+
 ## Medições com a placa de som
 
 Feitas no PC de Ricardo, só tocando, 5 s por modo, com sinal abaixo de -40 dBFS. Os números estão na tabela comparativa.
