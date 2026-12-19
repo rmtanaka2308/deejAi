@@ -42,9 +42,27 @@ Por outro lado, a medição ampliada da thread de áudio **encontrou travas reai
 
 - **JUCE fixado no projeto (não alterado):** 9.0.7, commit `ae9ad0d7bc5f7a96d11c69b23c1560132aadb99a`.
 - **Tracktion Engine ponta de `develop` em 17/12/2026 (`b17c8d41ada31c191cf23cc1387f446bb3d2f5ad`):** **não compila** com o JUCE fixado. Esse commit (*"JUCE: Updated to develop tip and moved audio readers and writers to its new sample API (#548)"*) exige `juce::ChannelsSlice` e os novos métodos `AudioFormatReader::readSampleData` / `writeSampleData`, que não existem em `ae9ad0d7`. Os erros ocorreram em `tracktion_BufferedAudioReader.h` e `tracktion_MemoryMappedFileReader.h` (`out/te.log`).
-- **Tracktion Engine commit pai imediato (`7fc40718905c2e98804584831725cb39810681e5`, 17/12/2026 17:37 UTC):** **compila e executa** sem alterar o JUCE nem o código do Tracktion. Fixado em [probes/CMakeLists.txt](../../probes/CMakeLists.txt) (opção `DEEJAI_TEST_TRACKTION=OFF` por padrão) com SHA-256 `428ea858b248d2c696e245b691099eb860c781e5836dab439d0c75249243df252`.
+- **Tracktion Engine commit pai imediato (`7fc40718905c2e98804584831725cb39810681e5`, 17/12/2026 17:37 UTC):** **compila e executa** sem alterar o JUCE nem o código do Tracktion. Fixado em [probes/CMakeLists.txt](../../probes/CMakeLists.txt) (opção `DEEJAI_TEST_TRACKTION=OFF` por padrão) com SHA-256 `428ea858b248d2c696e245b691099eb860c7815836dab439d0c75249243df252`.
 - **Observação de versão:** `VERSION.md` nesse commit declara `3.5.0`, enquanto `Engine::getVersion()` em tempo de execução ainda retorna `"Tracktion Engine v3.1.0"`.
 - **Detalhe de API descoberto no teste:** em `TracktionProbe.cpp`, `setOutputToDefaultDevice(true)` roteava a faixa para o dispositivo **MIDI** padrão (fazendo o callback sair mudo). Usar `setOutputToDefaultDevice(false)` roteia para o dispositivo de áudio. O teste offline exige `callback_peak > 0.001f` para impedir que um callback mudo passe silenciosamente.
+
+## De quem são as travas
+
+Em uma execução separada, cada trava do callback foi atribuída a quem a pediu. São cerca de 10 por callback (os totais variam pouco entre execuções):
+
+| Por callback | Origem |
+| ---: | --- |
+| 2 | `DeviceManager` do Tracktion: `std::shared_mutex` da lista do que está tocando |
+| 2 | Cache de arquivos do Tracktion (`ReadWriteLock` do JUCE, que sinaliza com `std::mutex`) |
+| 1 | `EditPlaybackContext::fillNextNodeBlock`, do Tracktion |
+| 1 | `Edit::updateModifierTimers`, do Tracktion |
+| 1 | `LiveMidiInjectingNode`, do Tracktion |
+| 1 | Buffers temporários do Tracktion (`AudioScratchBuffer`) |
+| 1 | `AudioDeviceManager` do JUCE, que o nosso motor também teria se usasse essa classe |
+| 1 | Entrada MIDI do modo hospedado, usado neste teste |
+
+- Cerca de 8 das 10 são do Tracktion. O tocador mínimo recebe o callback direto, sem passar pelo `AudioDeviceManager`.
+- Elas podem fazer o áudio esperar: a trava do `DeviceManager` é pedida com exclusividade por outras threads. Este teste não mediu quanto isso acontece, porque nada é editado enquanto toca.
 
 ## Medidor de alocações, travas e esperas
 

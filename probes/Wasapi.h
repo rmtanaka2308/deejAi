@@ -41,6 +41,7 @@ struct Loopback : juce::AudioIODeviceCallback
     double maxIntervalMs = 0.0;
     double maxRenderMs = 0.0;
     double lastScore = 0.0;
+    float enginePeak = 0.0f;
     bool hasLastTimestamp = false;
     std::chrono::steady_clock::time_point lastTimestamp{};
     Counts counts{};
@@ -72,6 +73,7 @@ struct Loopback : juce::AudioIODeviceCallback
         minIntervalMs = 1e9;
         maxIntervalMs = 0.0;
         maxRenderMs = 0.0;
+        enginePeak = 0.0f;
         hasLastTimestamp = false;
         counts.reset();
         captured.fill(0.0f);
@@ -130,6 +132,7 @@ struct Loopback : juce::AudioIODeviceCallback
             {
                 if (!out || !out[ch])
                     continue;
+                enginePeak = std::max(enginePeak, std::abs(out[ch][i]));
                 const float value =
                     (offset >= 0 && offset < markerLength) ? marker[static_cast<std::size_t>(offset)] : out[ch][i];
                 out[ch][i] = std::isfinite(value) ? std::clamp(value, -Fixture::ceiling, Fixture::ceiling) : 0.0f;
@@ -167,6 +170,18 @@ struct Loopback : juce::AudioIODeviceCallback
         return best;
     }
 };
+
+// Keep dispatching messages while measuring, as the real app does.
+inline void waitDispatchingMessages(int seconds)
+{
+#if JUCE_MODAL_LOOPS_PERMITTED
+    const auto end = std::chrono::steady_clock::now() + std::chrono::seconds(seconds);
+    while (std::chrono::steady_clock::now() < end)
+        juce::MessageManager::getInstance()->runDispatchLoopUntil(10);
+#else
+    std::this_thread::sleep_for(std::chrono::seconds(seconds));
+#endif
+}
 
 inline double percentileOf(std::vector<float> &values, double p)
 {
@@ -230,7 +245,7 @@ inline bool measureWasapiMode(juce::WASAPIDeviceMode mode, juce::AudioIODeviceCa
     Loopback capture(player);
     const int xrunsBefore = device->getXRunCount();
     device->start(&capture);
-    std::this_thread::sleep_for(std::chrono::seconds(durationSeconds));
+    waitDispatchingMessages(durationSeconds);
     device->stop();
     const int xrunsAfter = device->getXRunCount();
     const double rate = device->getCurrentSampleRate();
@@ -250,9 +265,11 @@ inline bool measureWasapiMode(juce::WASAPIDeviceMode mode, juce::AudioIODeviceCa
                                capture.renderMs.begin() + static_cast<std::ptrdiff_t>(capture.recordedCount));
 
     std::cout << std::setprecision(6);
-    std::cout << "{\"status\":\"ok\""
-              << ",\"requested_rate_hz\":" << Fixture::rate << ",\"requested_buffer_frames\":" << Fixture::block
-              << ",\"accepted_rate_hz\":" << rate << ",\"accepted_buffer_frames\":" << bufferFrames
+    const bool audible = capture.enginePeak > 0.001f;
+    std::cout << "{\"status\":\"" << (audible ? "ok" : "engine_silent") << "\""
+              << ",\"engine_peak\":" << capture.enginePeak << ",\"requested_rate_hz\":" << Fixture::rate
+              << ",\"requested_buffer_frames\":" << Fixture::block << ",\"accepted_rate_hz\":" << rate
+              << ",\"accepted_buffer_frames\":" << bufferFrames
               << ",\"duplex_opened\":" << (duplexOpened ? "true" : "false")
               << ",\"driver_output_latency_frames\":" << outLatFrames
               << ",\"driver_output_latency_ms\":" << framesToMs(outLatFrames) << ",\"driver_input_latency_frames\":";
@@ -287,7 +304,7 @@ inline bool measureWasapiMode(juce::WASAPIDeviceMode mode, juce::AudioIODeviceCa
     std::cout << ",\"audio_thread\":";
     writeCountsJson(std::cout, capture.counts);
     std::cout << "}";
-    return capture.callbacks > 0;
+    return capture.callbacks > 0 && audible;
 }
 
 inline int runWasapi(const char *engineName, juce::AudioIODeviceCallback &player, const ControlReport &controls,
