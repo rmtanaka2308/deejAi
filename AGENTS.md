@@ -12,7 +12,7 @@ Valem para qualquer agente (Claude, Codex, Antigravity) e para pessoas. O quê c
 | Antigravity | React e TypeScript (interface e ponte de agentes), CI, testes de carga e C++ fora da thread de áudio: salvar, importar e exportar |
 | Codex 6.3 | Design: telas, tokens e especificação de componentes |
 
-Quem escreve o código não o revisa: o Antigravity revisa o Codex, e o Codex revisa o Antigravity só em mudança de risco. Nas demais, Claude revisa. A carga é dividida para não esgotar a assinatura de ninguém. No máximo duas tarefas em paralelo, sempre em áreas diferentes do código.
+Quem escreve o código não o revisa. Mudança comum tem um revisor: o Antigravity revisa o Codex, e Claude revisa o Antigravity. Mudança de alta prioridade tem dois: Claude e o agente, entre Codex e Antigravity, que não a escreveu. É de alta prioridade o que mexe na thread de áudio, nas correções do Tracktion, no modelo do projeto, em salvar e desfazer, ou em segurança e chaves. Se a cota do segundo revisor acabar, Claude revisa sozinho, integra, avisa Ricardo e marca o pull request com a etiqueta `segunda-revisao`. Quando o outro agente voltar, ele revisa o que está marcado, e a etiqueta só sai depois disso. A carga é dividida para não esgotar a assinatura de ninguém. No máximo duas tarefas em paralelo, sempre em áreas diferentes do código.
 
 ## Regras que não se quebram
 
