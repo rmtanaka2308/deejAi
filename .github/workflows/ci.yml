@@ -14,6 +14,43 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
+  # Only skips the build when every changed file is documentation. Anything uncertain builds.
+  changes:
+    name: changes
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      code: ${{ steps.detect.outputs.code }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 2
+
+      - name: Detect code changes
+        id: detect
+        shell: bash
+        env:
+          PUSH_BEFORE: ${{ github.event.before }}
+        run: |
+          # HEAD^1 is the base branch on a pull request's merge commit, and the previous main on a squash merge.
+          base=$(git rev-parse HEAD^1)
+          code=false
+          if [ -n "$PUSH_BEFORE" ] && [ "$PUSH_BEFORE" != "$base" ]; then
+            echo "Push with several commits: building everything."
+            code=true
+          fi
+          git diff --name-only --no-renames -z "$base" HEAD > "$RUNNER_TEMP/changed"
+          test -s "$RUNNER_TEMP/changed" || code=true
+          while IFS= read -r -d '' file; do
+            case "$file" in
+              docs/* | *.md) echo "doc:  $file" ;;
+              *) echo "code: $file"; code=true ;;
+            esac
+          done < "$RUNNER_TEMP/changed"
+          echo "code=$code" | tee -a "$GITHUB_OUTPUT"
+
   format:
     name: format
     runs-on: ubuntu-24.04
@@ -51,6 +88,8 @@ jobs:
 
   windows:
     name: windows (${{ matrix.config }})
+    needs: changes
+    if: ${{ !cancelled() && needs.changes.outputs.code != 'false' }}
     runs-on: windows-2025
     timeout-minutes: 30
     strategy:
@@ -127,6 +166,8 @@ jobs:
 
   linux:
     name: linux (debug)
+    needs: changes
+    if: ${{ !cancelled() && needs.changes.outputs.code != 'false' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
@@ -191,6 +232,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     needs:
+      - changes
       - format
       - windows
       - linux
@@ -199,13 +241,17 @@ jobs:
       - name: Check job results
         shell: bash
         env:
+          CODE: ${{ needs.changes.outputs.code }}
           FORMAT_RESULT: ${{ needs.format.result }}
           WINDOWS_RESULT: ${{ needs.windows.result }}
           LINUX_RESULT: ${{ needs.linux.result }}
         run: |
+          echo "code: $CODE"
           echo "format: $FORMAT_RESULT"
           echo "windows: $WINDOWS_RESULT"
           echo "linux: $LINUX_RESULT"
           test "$FORMAT_RESULT" = "success"
-          test "$WINDOWS_RESULT" = "success"
-          test "$LINUX_RESULT" = "success"
+          expected=success
+          if [ "$CODE" = "false" ]; then expected=skipped; fi
+          test "$WINDOWS_RESULT" = "$expected"
+          test "$LINUX_RESULT" = "$expected"
