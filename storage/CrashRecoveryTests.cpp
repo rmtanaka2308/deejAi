@@ -184,7 +184,11 @@ TEST_CASE("Force-killing a child writer mid-save never corrupts projeto.json", "
         const auto projectFile = projectDir / utf8ToPath(kProjectFileName);
         REQUIRE(isRegularFileLong(projectFile, ec));
 
-        ProjectSession session;
+        // In this crash test we just terminated the child writer, so set minTempCleanupAge=0
+        // to verify immediate cleanup of abandoned temp files from the dead writer.
+        ProjectSession::Options openOpts;
+        openOpts.minTempCleanupAge = std::chrono::seconds(0);
+        ProjectSession session(std::move(openOpts));
         auto opened = session.openProject(projectDir);
         INFO("Round " << round << " error: " << (opened.error ? opened.error->message : "none"));
         REQUIRE(opened.ok);

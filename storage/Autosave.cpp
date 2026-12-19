@@ -96,28 +96,27 @@ std::vector<BackupInfo> listAutosaveFiles(const std::filesystem::path &backupsDi
 {
     std::vector<BackupInfo> backups;
     std::error_code ec;
+    // Refuse to follow backups/ if it is a symlink or directory junction.
+    if (classifyEntryNoFollow(backupsDir, ec) != EntryKind::Directory || ec)
+        return backups;
+
     const auto longDir = toNativeLongPath(backupsDir);
-    if (!std::filesystem::is_directory(longDir, ec) || ec)
-        return backups;
-
     std::filesystem::directory_iterator it(longDir, ec);
-    if (ec)
-        return backups;
-
-    for (const auto &entry : it)
+    const std::filesystem::directory_iterator end;
+    for (; !ec && it != end; it.increment(ec))
     {
-        std::error_code statusEc;
-        const auto status = entry.symlink_status(statusEc);
-        if (statusEc || !std::filesystem::is_regular_file(status))
+        const auto entryPath = it->path();
+        std::error_code kindEc;
+        if (classifyEntryNoFollow(entryPath, kindEc) != EntryKind::RegularFile || kindEc)
             continue;
 
-        const auto fileName = pathToUtf8(entry.path().filename());
-        if (!isAutosaveFileName(fileName))
+        const auto maybeName = tryPathToUtf8(entryPath.filename());
+        if (!maybeName.has_value() || !isAutosaveFileName(*maybeName))
             continue;
 
         std::error_code timeEc;
-        const auto mtime = std::filesystem::last_write_time(entry.path(), timeEc);
-        backups.push_back(BackupInfo{backupsDir / utf8ToPath(fileName), fileName,
+        const auto mtime = std::filesystem::last_write_time(entryPath, timeEc);
+        backups.push_back(BackupInfo{backupsDir / utf8ToPath(*maybeName), *maybeName,
                                      timeEc ? std::filesystem::file_time_type{} : mtime});
     }
 
@@ -126,17 +125,26 @@ std::vector<BackupInfo> listAutosaveFiles(const std::filesystem::path &backupsDi
     return backups;
 }
 
-void pruneAutosaves(const std::filesystem::path &backupsDir, std::size_t maxKeep)
+void pruneAutosaves(const std::filesystem::path &backupsDir, std::size_t maxKeep, std::string_view protectedFileName)
 {
+    std::error_code ec;
+    if (classifyEntryNoFollow(backupsDir, ec) != EntryKind::Directory || ec)
+        return;
+
     auto backups = listAutosaveFiles(backupsDir);
     if (backups.size() <= maxKeep)
         return;
 
-    const std::size_t toDelete = backups.size() - maxKeep;
-    for (std::size_t i = 0; i < toDelete; ++i)
+    std::size_t remaining = backups.size();
+    for (const auto &backup : backups)
     {
-        std::error_code ec;
-        removeFileLong(backups[i].path, ec);
+        if (remaining <= maxKeep)
+            break;
+        if (!protectedFileName.empty() && backup.fileName == protectedFileName)
+            continue;
+        std::error_code rmEc;
+        if (removeFileLong(backup.path, rmEc) && !rmEc)
+            --remaining;
     }
 }
 
@@ -149,6 +157,9 @@ std::optional<BackupInfo> findNewerBackup(const std::filesystem::path &projectDi
         return std::nullopt;
 
     const auto backupsDir = projectDir / utf8ToPath(kBackupsDirName);
+    if (classifyEntryNoFollow(backupsDir, ec) != EntryKind::Directory || ec)
+        return std::nullopt;
+
     const auto backups = listAutosaveFiles(backupsDir);
     std::optional<BackupInfo> newest;
     for (const auto &backup : backups)

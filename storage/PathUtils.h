@@ -8,13 +8,41 @@
 
 namespace deejai::storage
 {
+enum class EntryKind
+{
+    NotFound,
+    RegularFile,
+    Directory,
+    FileSymlink,
+    DirectorySymlinkOrJunction,
+    Other,
+    Error,
+};
+
 std::filesystem::path utf8ToPath(std::string_view utf8);
-std::string pathToUtf8(const std::filesystem::path &path);
+
+// Non-throwing UTF-8 conversion. Returns std::nullopt if the native filename
+// contains invalid UTF-16 surrogates (Windows) or invalid UTF-8 bytes (POSIX).
+std::optional<std::string> tryPathToUtf8(const std::filesystem::path &path) noexcept;
+
+// Non-throwing UTF-8 conversion for diagnostics/paths; falls back to lossy
+// replacement on invalid native encodings instead of throwing.
+std::string pathToUtf8(const std::filesystem::path &path) noexcept;
+
+// Resolves `path` to a normalized absolute path immediately (immune to later
+// current working directory changes). Returns std::nullopt on empty or invalid path.
+std::optional<std::filesystem::path> resolveAbsolutePath(const std::filesystem::path &path, std::error_code &ec);
 
 // On Windows, prepends \\?\ (or \\?\UNC\) to a normalized absolute path so Win32
 // and MSVC std::filesystem calls support paths beyond MAX_PATH (260 chars) even
 // when LongPathsEnabled is not set in the registry. Identity on POSIX.
 std::filesystem::path toNativeLongPath(const std::filesystem::path &path);
+
+// Inspects `path` without following symlinks or NTFS directory junctions.
+// On Windows, checks reparse tags explicitly (IO_REPARSE_TAG_SYMLINK and
+// IO_REPARSE_TAG_MOUNT_POINT) so OneDrive / Cloud Files reparse points are
+// classified as normal files/directories and never falsely rejected.
+EntryKind classifyEntryNoFollow(const std::filesystem::path &path, std::error_code &ec);
 
 // Returns true if `storedPath` is an absolute path on the current platform.
 bool isStoredPathAbsolute(std::string_view storedPath);
@@ -35,6 +63,7 @@ bool isDirectoryLong(const std::filesystem::path &path, std::error_code &ec);
 bool isRegularFileLong(const std::filesystem::path &path, std::error_code &ec);
 bool isSymlinkLong(const std::filesystem::path &path, std::error_code &ec);
 bool isDirectoryEmptyLong(const std::filesystem::path &dir, std::error_code &ec);
+bool createDirectorySingleLong(const std::filesystem::path &dir, std::error_code &ec);
 bool createDirectoriesLong(const std::filesystem::path &dir, std::error_code &ec);
 bool removeFileLong(const std::filesystem::path &path, std::error_code &ec);
 std::uintmax_t removeAllLong(const std::filesystem::path &path, std::error_code &ec);

@@ -1,5 +1,6 @@
 #include "AtomicFile.h"
 
+#include "Autosave.h"
 #include "PathUtils.h"
 #include "ProjectModel.h"
 
@@ -31,6 +32,18 @@ namespace
 bool isLowerHex(char c)
 {
     return (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f');
+}
+
+bool isAllLowerHex32(std::string_view hex)
+{
+    if (hex.size() != 32)
+        return false;
+    for (char c : hex)
+    {
+        if (!isLowerHex(c))
+            return false;
+    }
+    return true;
 }
 
 std::filesystem::path makeTempPath(const std::filesystem::path &targetPath)
@@ -101,6 +114,47 @@ OperationResult runFaultHook(const AtomicWriteOptions &options, AtomicWriteStage
     }
     return OperationResult::success();
 }
+
+template <class Matcher>
+void cleanupMatchingTempFiles(const std::filesystem::path &dir, std::chrono::seconds minAge, Matcher &&matches)
+{
+    std::error_code ec;
+    const auto longDir = toNativeLongPath(dir);
+    if (!std::filesystem::is_directory(longDir, ec) || ec)
+        return;
+
+    const auto now = std::filesystem::file_time_type::clock::now();
+    std::filesystem::directory_iterator it(longDir, ec);
+    const std::filesystem::directory_iterator end;
+    for (; !ec && it != end; it.increment(ec))
+    {
+        const auto entryPath = it->path();
+        std::error_code kindEc;
+        if (classifyEntryNoFollow(entryPath, kindEc) != EntryKind::RegularFile || kindEc)
+            continue;
+
+        const auto maybeName = tryPathToUtf8(entryPath.filename());
+        if (!maybeName.has_value() || !matches(*maybeName))
+            continue;
+
+        if (minAge.count() > 0)
+        {
+            std::error_code timeEc;
+            const auto mtime = std::filesystem::last_write_time(entryPath, timeEc);
+            if (timeEc)
+                continue;
+            if (now > mtime && std::chrono::duration_cast<std::chrono::seconds>(now - mtime) < minAge)
+                continue;
+            if (mtime >= now)
+                continue;
+        }
+
+        // Best-effort cleanup: on Windows a file held open by an active writer
+        // fails deletion with ERROR_SHARING_VIOLATION and is safely skipped.
+        std::error_code removeEc;
+        std::filesystem::remove(entryPath, removeEc);
+    }
+}
 } // namespace
 
 bool isOwnedTempFileName(std::string_view fileName, std::string_view targetFileName)
@@ -116,40 +170,47 @@ bool isOwnedTempFileName(std::string_view fileName, std::string_view targetFileN
     if (!fileName.starts_with(prefix) || !fileName.ends_with(kSuffix))
         return false;
 
-    const auto hex = fileName.substr(prefix.size(), kHexLen);
-    for (char c : hex)
-    {
-        if (!isLowerHex(c))
-            return false;
-    }
-    return true;
+    return isAllLowerHex32(fileName.substr(prefix.size(), kHexLen));
 }
 
-void cleanupAbandonedTempFiles(const std::filesystem::path &dir, std::string_view targetFileName)
+bool isOwnedAutosaveTempFileName(std::string_view fileName)
+{
+    constexpr std::string_view kMarker = ".deejai-";
+    constexpr std::string_view kSuffix = ".tmp";
+    constexpr std::size_t kHexLen = 32;
+
+    if (fileName.size() <= 1 + kMarker.size() + kHexLen + kSuffix.size())
+        return false;
+    if (fileName.front() != '.' || !fileName.ends_with(kSuffix))
+        return false;
+
+    const std::size_t tailLen = kMarker.size() + kHexLen + kSuffix.size();
+    const std::size_t markerPos = fileName.size() - tailLen;
+    if (fileName.substr(markerPos, kMarker.size()) != kMarker)
+        return false;
+
+    const auto hex = fileName.substr(markerPos + kMarker.size(), kHexLen);
+    if (!isAllLowerHex32(hex))
+        return false;
+
+    const auto targetName = fileName.substr(1, markerPos - 1);
+    return isAutosaveFileName(targetName);
+}
+
+void cleanupAbandonedTempFiles(const std::filesystem::path &dir, std::string_view targetFileName,
+                               std::chrono::seconds minAge)
+{
+    cleanupMatchingTempFiles(
+        dir, minAge, [targetFileName](std::string_view name) { return isOwnedTempFileName(name, targetFileName); });
+}
+
+void cleanupAbandonedAutosaveTempFiles(const std::filesystem::path &backupsDir, std::chrono::seconds minAge)
 {
     std::error_code ec;
-    const auto longDir = toNativeLongPath(dir);
-    if (!std::filesystem::is_directory(longDir, ec) || ec)
+    if (classifyEntryNoFollow(backupsDir, ec) != EntryKind::Directory || ec)
         return;
-
-    std::filesystem::directory_iterator it(longDir, ec);
-    if (ec)
-        return;
-
-    for (const auto &entry : it)
-    {
-        std::error_code statusEc;
-        const auto status = entry.symlink_status(statusEc);
-        if (statusEc || !std::filesystem::is_regular_file(status))
-            continue;
-        const auto name = pathToUtf8(entry.path().filename());
-        if (!isOwnedTempFileName(name, targetFileName))
-            continue;
-        // Best-effort cleanup: on Windows a file held open by an active writer
-        // fails deletion with ERROR_SHARING_VIOLATION and is safely skipped.
-        std::error_code removeEc;
-        std::filesystem::remove(entry.path(), removeEc);
-    }
+    cleanupMatchingTempFiles(backupsDir, minAge,
+                             [](std::string_view name) { return isOwnedAutosaveTempFileName(name); });
 }
 
 OperationResult atomicWriteFile(const std::filesystem::path &targetPath, std::string_view content,
@@ -275,9 +336,9 @@ OperationResult atomicWriteFile(const std::filesystem::path &targetPath, std::st
             {StorageErrorCode::IoError, targetUtf8, "Temporary file size mismatch before atomic replace"});
     }
 
-    // Stage 5: Atomic swap on the same volume.
+    // Stage 5: Atomic publish on the same volume.
     //
-    // Why MoveFileExW(MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH) instead of
+    // Why MoveFileExW(MOVEFILE_WRITE_THROUGH [| MOVEFILE_REPLACE_EXISTING]) instead of
     // JUCE File::replaceFileIn() or Win32 ReplaceFileW():
     //   1. JUCE's File::replaceFileIn (juce_File.cpp:355, juce_Files_windows.cpp:371)
     //      branches on `!newFile.exists()` (TOCTOU race) and calls ReplaceFileW().
@@ -285,26 +346,41 @@ OperationResult atomicWriteFile(const std::filesystem::path &targetPath, std::st
     //      can fail with ERROR_UNABLE_TO_MOVE_REPLACEMENT (1176) or
     //      ERROR_UNABLE_TO_MOVE_REPLACEMENT_2 (1177) after the original target has
     //      already been moved away, leaving no projeto.json at the target path.
-    //   3. MoveFileExW with MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH in the
-    //      same directory/volume performs a single NTFS metadata rename/overwrite that
-    //      works whether the target exists or not, keeps the previous target intact on
-    //      any failure (such as AV/syncer sharing locks), and flushes the metadata
-    //      update before returning.
+    //   3. MoveFileExW in the same directory/volume performs a single NTFS metadata
+    //      rename: with MOVEFILE_REPLACE_EXISTING it atomically replaces an existing
+    //      target; without it (FailIfExists) it atomically fails with
+    //      ERROR_ALREADY_EXISTS if a concurrent writer created the target first.
+    //      MOVEFILE_WRITE_THROUGH flushes the metadata update before returning.
     if (auto hooked = runFaultHook(options, AtomicWriteStage::Swap, tempPath); !hooked)
     {
         cleanupTemp();
         return hooked;
     }
 
+    const DWORD moveFlags = options.replaceMode == ReplaceMode::ReplaceExisting
+                                ? (MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)
+                                : MOVEFILE_WRITE_THROUGH;
+
     const int retries = options.maxSwapRetries < 0 ? 0 : options.maxSwapRetries;
     int delayMs = options.initialRetryDelayMs < 1 ? 1 : options.initialRetryDelayMs;
     DWORD lastErr = ERROR_SUCCESS;
     for (int attempt = 0; attempt <= retries; ++attempt)
     {
-        if (::MoveFileExW(longTemp.c_str(), longTarget.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH))
+        if (::MoveFileExW(longTemp.c_str(), longTarget.c_str(), moveFlags))
+        {
+            if (auto hooked = runFaultHook(options, AtomicWriteStage::DirSync, tempPath); !hooked)
+                return hooked;
             return OperationResult::success();
+        }
 
         lastErr = ::GetLastError();
+        if (options.replaceMode == ReplaceMode::FailIfExists &&
+            (lastErr == ERROR_ALREADY_EXISTS || lastErr == ERROR_FILE_EXISTS))
+        {
+            cleanupTemp();
+            return OperationResult::failure(
+                {StorageErrorCode::TargetNotEmpty, targetUtf8, "Target file already exists and cannot be overwritten"});
+        }
         if (!isTransientWindowsLockError(lastErr) || attempt == retries)
             break;
 
@@ -392,7 +468,7 @@ OperationResult atomicWriteFile(const std::filesystem::path &targetPath, std::st
             {StorageErrorCode::IoError, targetUtf8, "Failed to close temporary file: " + formatErrno(err)});
     }
 
-    // Stage 4: Verify temp file size before rename.
+    // Stage 4: Verify temp file size before publishing.
     if (auto hooked = runFaultHook(options, AtomicWriteStage::Verify, tempPath); !hooked)
     {
         cleanupTemp();
@@ -416,11 +492,22 @@ OperationResult atomicWriteFile(const std::filesystem::path &targetPath, std::st
             {StorageErrorCode::IoError, targetUtf8, "Temporary file size mismatch before atomic replace"});
     }
 
-    // Stage 5: Atomic POSIX rename (never falling back to non-atomic copy like
-    // JUCE's File::moveInternal in juce_SharedCode_posix.h:437), followed by
-    // directory fsync for crash durability of the directory entry.
+    // Open the parent directory BEFORE swapping so failure to open it aborts
+    // cleanly while the previous target file is still untouched.
+    const int dirFd = ::open(parentDir.c_str(), O_RDONLY | O_DIRECTORY);
+    if (dirFd < 0)
+    {
+        const int err = errno;
+        cleanupTemp();
+        return OperationResult::failure(
+            {StorageErrorCode::IoError, targetUtf8, "Failed to open parent directory for sync: " + formatErrno(err)});
+    }
+
+    // Stage 5: Atomic POSIX publish (never falling back to non-atomic copy like
+    // JUCE's File::moveInternal in juce_SharedCode_posix.h:437).
     if (auto hooked = runFaultHook(options, AtomicWriteStage::Swap, tempPath); !hooked)
     {
+        ::close(dirFd);
         cleanupTemp();
         return hooked;
     }
@@ -428,23 +515,99 @@ OperationResult atomicWriteFile(const std::filesystem::path &targetPath, std::st
     const int retries = options.maxSwapRetries < 0 ? 0 : options.maxSwapRetries;
     int delayMs = options.initialRetryDelayMs < 1 ? 1 : options.initialRetryDelayMs;
     int lastErr = 0;
-    bool renamed = false;
-    for (int attempt = 0; attempt <= retries; ++attempt)
+    bool published = false;
+
+    if (options.replaceMode == ReplaceMode::FailIfExists)
     {
-        if (::rename(longTemp.c_str(), longTarget.c_str()) == 0)
+        // Atomic no-overwrite publish via link() + unlink().
+        // Fallback when the filesystem does not support hard links (e.g. FAT32/exFAT):
+        // on Linux use renameat2(RENAME_NOREPLACE); if unsupported, perform an lstat
+        // existence check followed by rename() (best-effort on no-link filesystems).
+        for (int attempt = 0; attempt <= retries; ++attempt)
         {
-            renamed = true;
-            break;
+            if (::link(longTemp.c_str(), longTarget.c_str()) == 0)
+            {
+                ::unlink(longTemp.c_str());
+                published = true;
+                break;
+            }
+            lastErr = errno;
+            if (lastErr == EEXIST)
+            {
+                ::close(dirFd);
+                cleanupTemp();
+                return OperationResult::failure({StorageErrorCode::TargetNotEmpty, targetUtf8,
+                                                 "Target file already exists and cannot be overwritten"});
+            }
+            if (lastErr == EPERM || lastErr == EOPNOTSUPP || lastErr == ENOTSUP)
+            {
+#if defined(__linux__)
+                if (::renameat2(AT_FDCWD, longTemp.c_str(), AT_FDCWD, longTarget.c_str(), RENAME_NOREPLACE) == 0)
+                {
+                    published = true;
+                    break;
+                }
+                const int rErr = errno;
+                if (rErr == EEXIST)
+                {
+                    ::close(dirFd);
+                    cleanupTemp();
+                    return OperationResult::failure({StorageErrorCode::TargetNotEmpty, targetUtf8,
+                                                     "Target file already exists and cannot be overwritten"});
+                }
+                if (rErr != ENOSYS && rErr != EINVAL && rErr != EOPNOTSUPP)
+                {
+                    lastErr = rErr;
+                    if (!isTransientPosixBusyError(lastErr) || attempt == retries)
+                        break;
+                    std::this_thread::sleep_for(std::chrono::milliseconds(delayMs));
+                    delayMs *= 2;
+                    continue;
+                }
+#endif
+                struct stat existSt
+                {
+                };
+                if (::lstat(longTarget.c_str(), &existSt) == 0)
+                {
+                    ::close(dirFd);
+                    cleanupTemp();
+                    return OperationResult::failure({StorageErrorCode::TargetNotEmpty, targetUtf8,
+                                                     "Target file already exists and cannot be overwritten"});
+                }
+                if (::rename(longTemp.c_str(), longTarget.c_str()) == 0)
+                {
+                    published = true;
+                    break;
+                }
+                lastErr = errno;
+            }
+            if (!isTransientPosixBusyError(lastErr) || attempt == retries)
+                break;
+            std::this_thread::sleep_for(std::chrono::milliseconds(delayMs));
+            delayMs *= 2;
         }
-        lastErr = errno;
-        if (!isTransientPosixBusyError(lastErr) || attempt == retries)
-            break;
-        std::this_thread::sleep_for(std::chrono::milliseconds(delayMs));
-        delayMs *= 2;
+    }
+    else
+    {
+        for (int attempt = 0; attempt <= retries; ++attempt)
+        {
+            if (::rename(longTemp.c_str(), longTarget.c_str()) == 0)
+            {
+                published = true;
+                break;
+            }
+            lastErr = errno;
+            if (!isTransientPosixBusyError(lastErr) || attempt == retries)
+                break;
+            std::this_thread::sleep_for(std::chrono::milliseconds(delayMs));
+            delayMs *= 2;
+        }
     }
 
-    if (!renamed)
+    if (!published)
     {
+        ::close(dirFd);
         cleanupTemp();
         const auto code =
             isTransientPosixBusyError(lastErr) ? StorageErrorCode::BusyOrLocked : StorageErrorCode::IoError;
@@ -452,25 +615,31 @@ OperationResult atomicWriteFile(const std::filesystem::path &targetPath, std::st
             {code, targetUtf8, "Failed to replace target file atomically: " + formatErrno(lastErr)});
     }
 
-    const int dirFd = ::open(parentDir.c_str(), O_RDONLY | O_DIRECTORY);
-    if (dirFd >= 0)
+    // Stage 6: fsync parent directory. The target file is ALREADY replaced at this
+    // point, so any failure here reports SwapCompletedWithoutDirSync rather than a
+    // generic rollback error.
+    if (auto hooked = runFaultHook(options, AtomicWriteStage::DirSync, tempPath); !hooked)
     {
-        while (::fsync(dirFd) != 0)
-        {
-            if (errno == EINTR)
-                continue;
-            // Some virtual filesystems do not support directory fsync (EINVAL).
-            if (errno != EINVAL)
-            {
-                const int err = errno;
-                ::close(dirFd);
-                return OperationResult::failure(
-                    {StorageErrorCode::IoError, targetUtf8, "Failed to fsync parent directory: " + formatErrno(err)});
-            }
-            break;
-        }
         ::close(dirFd);
+        return hooked;
     }
+
+    while (::fsync(dirFd) != 0)
+    {
+        if (errno == EINTR)
+            continue;
+        // Virtual filesystems that do not support directory fsync report EINVAL/EOPNOTSUPP.
+        if (errno != EINVAL && errno != EOPNOTSUPP && errno != EROFS)
+        {
+            const int err = errno;
+            ::close(dirFd);
+            return OperationResult::failure(
+                {StorageErrorCode::SwapCompletedWithoutDirSync, targetUtf8,
+                 "Target file replaced, but parent directory fsync failed: " + formatErrno(err)});
+        }
+        break;
+    }
+    ::close(dirFd);
 
     return OperationResult::success();
 #endif

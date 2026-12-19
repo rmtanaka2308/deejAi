@@ -11,6 +11,15 @@
 #define WIN32_LEAN_AND_MEAN
 #endif
 #include <windows.h>
+#ifndef IO_REPARSE_TAG_MOUNT_POINT
+#define IO_REPARSE_TAG_MOUNT_POINT (0xA0000003L)
+#endif
+#ifndef IO_REPARSE_TAG_SYMLINK
+#define IO_REPARSE_TAG_SYMLINK (0xA000000CL)
+#endif
+#else
+#include <cerrno>
+#include <sys/stat.h>
 #endif
 
 namespace deejai::storage
@@ -43,6 +52,78 @@ std::wstring stripExtendedPrefix(const std::wstring &w)
     if (w.rfind(L"\\\\?\\", 0) == 0)
         return w.substr(4);
     return w;
+}
+
+bool isWindowsDriveRoot(const std::wstring &w)
+{
+    if (w.size() == 3 && w[1] == L':' && w[2] == L'\\')
+        return true;
+    if (w.size() == 7 && w.rfind(L"\\\\?\\", 0) == 0 && w[5] == L':' && w[6] == L'\\')
+        return true;
+    return false;
+}
+#else
+bool isValidUtf8Bytes(std::string_view text) noexcept
+{
+    std::size_t i = 0;
+    while (i < text.size())
+    {
+        const auto b0 = static_cast<unsigned char>(text[i]);
+        if (b0 == 0)
+            return false;
+        if (b0 <= 0x7F)
+        {
+            ++i;
+            continue;
+        }
+        if (b0 >= 0xC2 && b0 <= 0xDF)
+        {
+            if (i + 1 >= text.size())
+                return false;
+            const auto b1 = static_cast<unsigned char>(text[i + 1]);
+            if (b1 < 0x80 || b1 > 0xBF)
+                return false;
+            i += 2;
+            continue;
+        }
+        if (b0 >= 0xE0 && b0 <= 0xEF)
+        {
+            if (i + 2 >= text.size())
+                return false;
+            const auto b1 = static_cast<unsigned char>(text[i + 1]);
+            const auto b2 = static_cast<unsigned char>(text[i + 2]);
+            if (b2 < 0x80 || b2 > 0xBF)
+                return false;
+            if (b0 == 0xE0 && (b1 < 0xA0 || b1 > 0xBF))
+                return false;
+            if (b0 == 0xED && (b1 < 0x80 || b1 > 0x9F))
+                return false;
+            if (b0 != 0xE0 && b0 != 0xED && (b1 < 0x80 || b1 > 0xBF))
+                return false;
+            i += 3;
+            continue;
+        }
+        if (b0 >= 0xF0 && b0 <= 0xF4)
+        {
+            if (i + 3 >= text.size())
+                return false;
+            const auto b1 = static_cast<unsigned char>(text[i + 1]);
+            const auto b2 = static_cast<unsigned char>(text[i + 2]);
+            const auto b3 = static_cast<unsigned char>(text[i + 3]);
+            if (b2 < 0x80 || b2 > 0xBF || b3 < 0x80 || b3 > 0xBF)
+                return false;
+            if (b0 == 0xF0 && (b1 < 0x90 || b1 > 0xBF))
+                return false;
+            if (b0 == 0xF4 && (b1 < 0x80 || b1 > 0x8F))
+                return false;
+            if (b0 != 0xF0 && b0 != 0xF4 && (b1 < 0x80 || b1 > 0xBF))
+                return false;
+            i += 4;
+            continue;
+        }
+        return false;
+    }
+    return true;
 }
 #endif
 
@@ -115,10 +196,76 @@ std::filesystem::path utf8ToPath(std::string_view utf8)
     return std::filesystem::path(std::u8string_view(begin, utf8.size()));
 }
 
-std::string pathToUtf8(const std::filesystem::path &path)
+std::optional<std::string> tryPathToUtf8(const std::filesystem::path &path) noexcept
 {
-    const auto u8 = path.u8string();
-    return std::string(reinterpret_cast<const char *>(u8.data()), u8.size());
+    try
+    {
+#if defined(_WIN32)
+        const std::wstring &w = path.native();
+        if (w.empty())
+            return std::string{};
+        const int needed = ::WideCharToMultiByte(CP_UTF8, WC_ERR_INVALID_CHARS, w.data(), static_cast<int>(w.size()),
+                                                 nullptr, 0, nullptr, nullptr);
+        if (needed <= 0)
+            return std::nullopt;
+        std::string out(static_cast<std::size_t>(needed), '\0');
+        const int written = ::WideCharToMultiByte(CP_UTF8, WC_ERR_INVALID_CHARS, w.data(), static_cast<int>(w.size()),
+                                                  out.data(), needed, nullptr, nullptr);
+        if (written != needed)
+            return std::nullopt;
+        return out;
+#else
+        const std::string &native = path.native();
+        if (!isValidUtf8Bytes(native))
+            return std::nullopt;
+        return native;
+#endif
+    }
+    catch (...)
+    {
+        return std::nullopt;
+    }
+}
+
+std::string pathToUtf8(const std::filesystem::path &path) noexcept
+{
+    if (auto exact = tryPathToUtf8(path))
+        return std::move(*exact);
+    try
+    {
+#if defined(_WIN32)
+        const std::wstring &w = path.native();
+        if (w.empty())
+            return {};
+        const int needed =
+            ::WideCharToMultiByte(CP_UTF8, 0, w.data(), static_cast<int>(w.size()), nullptr, 0, nullptr, nullptr);
+        if (needed <= 0)
+            return {};
+        std::string out(static_cast<std::size_t>(needed), '\0');
+        ::WideCharToMultiByte(CP_UTF8, 0, w.data(), static_cast<int>(w.size()), out.data(), needed, nullptr, nullptr);
+        return out;
+#else
+        return path.native();
+#endif
+    }
+    catch (...)
+    {
+        return {};
+    }
+}
+
+std::optional<std::filesystem::path> resolveAbsolutePath(const std::filesystem::path &path, std::error_code &ec)
+{
+    ec.clear();
+    if (path.empty())
+        return std::nullopt;
+    auto abs = std::filesystem::absolute(path, ec);
+    if (ec)
+        return std::nullopt;
+    abs = abs.lexically_normal();
+    if (abs.has_filename() && abs.filename().empty())
+        abs = abs.parent_path();
+    return abs;
 }
 
 std::filesystem::path toNativeLongPath(const std::filesystem::path &path)
@@ -152,6 +299,105 @@ std::filesystem::path toNativeLongPath(const std::filesystem::path &path)
     return abs;
 #else
     return path;
+#endif
+}
+
+EntryKind classifyEntryNoFollow(const std::filesystem::path &path, std::error_code &ec)
+{
+    ec.clear();
+    if (path.empty())
+        return EntryKind::NotFound;
+
+    const auto longPath = toNativeLongPath(path);
+
+#if defined(_WIN32)
+    WIN32_FILE_ATTRIBUTE_DATA attrs{};
+    if (!::GetFileAttributesExW(longPath.c_str(), GetFileExInfoStandard, &attrs))
+    {
+        const DWORD err = ::GetLastError();
+        if (err == ERROR_FILE_NOT_FOUND || err == ERROR_PATH_NOT_FOUND)
+            return EntryKind::NotFound;
+        ec = std::error_code(static_cast<int>(err), std::system_category());
+        return EntryKind::Error;
+    }
+
+    const bool isDir = (attrs.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0;
+    const bool isReparse = (attrs.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) != 0;
+    if (!isReparse)
+        return isDir ? EntryKind::Directory : EntryKind::RegularFile;
+
+    if (isWindowsDriveRoot(longPath.wstring()))
+        return EntryKind::Directory;
+
+    // Inspect the exact reparse tag via FindFirstFileW so we distinguish NTFS
+    // symlinks (IO_REPARSE_TAG_SYMLINK) and directory junctions
+    // (IO_REPARSE_TAG_MOUNT_POINT) from cloud placeholders such as OneDrive
+    // (IO_REPARSE_TAG_CLOUD*, IO_REPARSE_TAG_ONEDRIVE).
+    WIN32_FIND_DATAW findData{};
+    HANDLE findHandle = ::FindFirstFileW(longPath.c_str(), &findData);
+    if (findHandle != INVALID_HANDLE_VALUE)
+    {
+        ::FindClose(findHandle);
+        const DWORD tag = findData.dwReserved0;
+        const bool findIsDir = (findData.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0;
+        if (tag == IO_REPARSE_TAG_MOUNT_POINT)
+            return EntryKind::DirectorySymlinkOrJunction;
+        if (tag == IO_REPARSE_TAG_SYMLINK)
+            return findIsDir ? EntryKind::DirectorySymlinkOrJunction : EntryKind::FileSymlink;
+        return findIsDir ? EntryKind::Directory : EntryKind::RegularFile;
+    }
+
+    // Fallback to std::filesystem::symlink_status if FindFirstFileW cannot query parent.
+    std::error_code stEc;
+    const auto status = std::filesystem::symlink_status(longPath, stEc);
+    if (stEc)
+    {
+        ec = stEc;
+        return EntryKind::Error;
+    }
+    if (status.type() == std::filesystem::file_type::junction)
+        return EntryKind::DirectorySymlinkOrJunction;
+    if (status.type() == std::filesystem::file_type::symlink)
+        return isDir ? EntryKind::DirectorySymlinkOrJunction : EntryKind::FileSymlink;
+    if (status.type() == std::filesystem::file_type::directory)
+        return EntryKind::Directory;
+    if (status.type() == std::filesystem::file_type::regular)
+        return EntryKind::RegularFile;
+    return EntryKind::Other;
+#else
+    struct stat lst
+    {
+    };
+    if (::lstat(longPath.c_str(), &lst) != 0)
+    {
+        const int err = errno;
+        if (err == ENOENT || err == ENOTDIR)
+            return EntryKind::NotFound;
+        ec = std::error_code(err, std::generic_category());
+        return EntryKind::Error;
+    }
+
+    if (S_ISLNK(lst.st_mode))
+    {
+        struct stat targetSt
+        {
+        };
+        if (::stat(longPath.c_str(), &targetSt) != 0)
+        {
+            // Broken symlink or symlink loop (ELOOP): refuse as unsafe link.
+            return EntryKind::DirectorySymlinkOrJunction;
+        }
+        if (S_ISDIR(targetSt.st_mode))
+            return EntryKind::DirectorySymlinkOrJunction;
+        if (S_ISREG(targetSt.st_mode))
+            return EntryKind::FileSymlink;
+        return EntryKind::Other;
+    }
+    if (S_ISDIR(lst.st_mode))
+        return EntryKind::Directory;
+    if (S_ISREG(lst.st_mode))
+        return EntryKind::RegularFile;
+    return EntryKind::Other;
 #endif
 }
 
@@ -280,6 +526,11 @@ bool isDirectoryEmptyLong(const std::filesystem::path &dir, std::error_code &ec)
     if (ec)
         return false;
     return it == std::filesystem::directory_iterator{};
+}
+
+bool createDirectorySingleLong(const std::filesystem::path &dir, std::error_code &ec)
+{
+    return std::filesystem::create_directory(toNativeLongPath(dir), ec);
 }
 
 bool createDirectoriesLong(const std::filesystem::path &dir, std::error_code &ec)

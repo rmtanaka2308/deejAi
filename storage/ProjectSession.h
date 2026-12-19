@@ -17,14 +17,25 @@ namespace deejai
 // Owns the active CommandBus and its bound project directory, handling create,
 // open, save, save-as, backup recovery, and periodic autosave.
 //
-// Threading contract:
+// Concurrency and safety guarantees:
 //   - All public methods must be called on the single owner (message/UI) thread.
-//   - ProjectSnapshot copies happen on the message thread.
-//   - All disk reads, writes, directory copies, and backup pruning execute
+//   - ProjectSnapshot copies happen on the message thread; all disk I/O runs
 //     strictly off the message thread on a dedicated FIFO worker thread.
 //   - Nothing ever touches the real-time audio thread (RNF-02).
-//   - Destroying ProjectSession waits for any in-flight disk operation to finish
-//     and prevents stale dispatched callbacks from touching the destroyed object.
+//   - Operations that switch the session or project folder (create, open,
+//     openBackup, saveProjectAs) are mutually exclusive: while one is pending,
+//     any other operation (including save) fails immediately with
+//     StorageErrorCode::OperationPending, and pollAutosave() returns false
+//     without losing its deadline.
+//   - Editing the bus while an async create/open/openBackup is pending causes
+//     that completion to fail with StorageErrorCode::SessionChanged, preserving
+//     the edited project. Editing during saveProjectAs is allowed and keeps
+//     hasUnsavedChanges() == true.
+//   - Replacing the project while notifying observers is rejected with
+//     StorageErrorCode::ReentrancyNotAllowed; async completions arriving during
+//     a notification are deferred rather than discarded.
+//   - Destroying ProjectSession waits for any in-flight disk write to finish
+//     and is safe even when triggered from inside an async completion callback.
 class ProjectSession
 {
   public:
@@ -33,6 +44,7 @@ class ProjectSession
         SessionClock clock = SessionClock::system();
         std::chrono::milliseconds autosaveInterval = kDefaultAutosaveInterval;
         std::size_t maxAutosaveFiles = kMaxAutosaveFiles;
+        std::chrono::seconds minTempCleanupAge = kDefaultTempCleanupMinAge;
         storage::AtomicWriteOptions atomicWriteOptions{};
         // Optional dispatcher used to marshal async completions back to the
         // message thread (e.g., juce::MessageManager::callAsync in the app).
@@ -60,7 +72,7 @@ class ProjectSession
     CommandBus &bus() noexcept;
     const CommandBus &bus() const noexcept;
 
-    // Current bound project folder, or std::nullopt if the session only exists in memory.
+    // Current bound project folder (always absolute), or std::nullopt if in memory only.
     const std::optional<std::filesystem::path> &projectDirectory() const noexcept;
     const Id &projectId() const noexcept;
 

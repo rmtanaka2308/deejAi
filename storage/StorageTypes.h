@@ -31,11 +31,13 @@ inline constexpr std::int64_t kMaxSafeJsonInteger = 9007199254740991LL;
 
 inline constexpr std::size_t kMaxAutosaveFiles = 20;
 inline constexpr std::chrono::seconds kDefaultAutosaveInterval = std::chrono::minutes(2);
+inline constexpr std::chrono::seconds kDefaultTempCleanupMinAge = std::chrono::minutes(10);
 
 enum class StorageErrorCode
 {
     IoError,
     BusyOrLocked,
+    SwapCompletedWithoutDirSync,
     FileTooLarge,
     EmptyFile,
     InvalidJson,
@@ -51,6 +53,9 @@ enum class StorageErrorCode
     PathEscapesProject,
     NoProjectDirectory,
     InvalidPath,
+    OperationPending,
+    SessionChanged,
+    ReentrancyNotAllowed,
 };
 
 struct StorageError

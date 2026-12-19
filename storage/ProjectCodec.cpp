@@ -168,6 +168,12 @@ SerializeResult serializeProject(const ProjectSnapshot &snapshot)
         wire::validate(json, wire::definitions()["ProjectSnapshot"]);
         std::string encoded = wire::encodePretty(json, 2);
         encoded += '\n';
+        if (encoded.size() > kMaxProjectFileBytes)
+        {
+            return {false,
+                    {},
+                    StorageError{StorageErrorCode::FileTooLarge, "$", "Serialized project exceeds 64 MiB limit"}};
+        }
         return {true, std::move(encoded), std::nullopt};
     }
     catch (const wire::Error &e)

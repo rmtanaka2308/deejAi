@@ -1,6 +1,6 @@
 # Persistência e sessão de projeto (`storage/`)
 
-Este módulo implementa a criação, abertura, salvamento, salvamento como e autosave de projetos do deejAi (RF-01 e RNF-07), mantendo toda a E/S fora da thread de áudio (RNF-02) e da thread de mensagens.
+Este módulo implementa a criação, abertura, salvamento, salvamento como, recuperação de backup e autosave de projetos do deejAi (RF-01 e RNF-07), mantendo toda a E/S fora da thread de áudio (RNF-02) e da thread de mensagens.
 
 ## Estrutura da pasta do projeto
 
@@ -16,36 +16,55 @@ MeuProjeto/
 ## Formato do `projeto.json`
 
 - **Codificação e layout:** UTF-8 sem BOM, indentado com 2 espaços, quebras de linha LF (`\n`) e chaves ordenadas de forma determinística (`std::map`). Reaproveita integralmente o leitor, o codificador e a validação de esquema de `contract/` (`Json`, `Snapshot`, `Validation` e `v1.schema.json`).
-- **Limite de tamanho:** até **64 MiB** (`kMaxProjectFileBytes`), separado do limite de 1 MiB dos pedidos do contrato.
+- **Limite de tamanho (leitura e escrita):** até **64 MiB** (`kMaxProjectFileBytes`), separado do limite de 1 MiB dos pedidos do contrato. O limite é conferido tanto ao ler quanto no texto final serializado ao criar, salvar, salvar como ou fazer autosave (`FileTooLarge`), impedindo gravar um arquivo que depois não abriria.
 - **Precisão numérica:** inteiros fora do intervalo seguro de JSON (`[-(2^53 - 1), 2^53 - 1]`, ou `9007199254740991`) e números não finitos são recusados ao salvar com `UnrepresentableValue`, sem arredondamento silencioso.
 - **Versões e campos desconhecidos:**
   - `formatVersion` é conferido antes da validação do esquema v1.
   - Versão maior que a conhecida (`formatVersion > 1`) falha com `UnsupportedFormatVersion` e não altera nada na pasta.
   - Versões antigas passam por uma cadeia de migração (`v -> v + 1`), preparada para crescer quando surgirem versões novas.
   - Qualquer campo desconhecido é recusado com `UnknownField`, evitando perda silenciosa de dados ao salvar de volta.
-- **Reconstrução do motor:** `CommandBus::fromSnapshot` valida todas as regras do modelo (UUIDs únicos, referências de mídia e saída, ausência de ciclos entre barramentos, faixas de valores, parâmetros de efeito e trechos dentro da mídia) e remonta o `ValueTree` diretamente, com o desfazer vazio. Fades maiores que a duração do clipe (gerados por dividir, aparar ou mudar o BPM) são aceitos e preservados.
+- **Validação e reconstrução do motor:** a validação completa do modelo (incluindo detecção linear `O(N)` de ciclos entre barramentos, UUIDs únicos, referências, faixas, parâmetros de efeito e trechos dentro da mídia) roda uma única vez na thread de E/S via `CommandBus::validateSnapshotForLoad`; a thread de mensagens hidrata o `ValueTree` diretamente por `CommandBus::fromValidatedSnapshot`, com o desfazer vazio e preservando fades maiores que a duração do clipe.
 
 ## Escrita segura e garantias de troca atômica
 
-Cada gravação de `projeto.json` e de autosave segue cinco etapas (`AtomicFile.cpp`):
+Cada gravação de `projeto.json` e de autosave segue etapas explícitas (`AtomicFile.cpp`):
 
 1. Cria um arquivo temporário exclusivo na **mesma pasta** do destino, com o padrão `.{alvo}.deejai-{32 hex}.tmp`.
 2. Grava todos os bytes em laço, conferindo a contagem gravada.
 3. Força a descida para o disco (`FlushFileBuffers` no Windows; `fsync` no POSIX) e confere o fechamento do descritor.
-4. Confere o tamanho do temporário fechado em disco antes da troca.
-5. Faz a troca atômica no mesmo volume:
-   - **Windows:** usa `MoveFileExW(temp, destino, MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)` em vez de `juce::File::replaceFileIn` e `ReplaceFileW`. Segundo a documentação da Microsoft, `ReplaceFileW` executa vários passos internos e pode falhar com `ERROR_UNABLE_TO_MOVE_REPLACEMENT` (1176) ou `ERROR_UNABLE_TO_MOVE_REPLACEMENT_2` (1177) depois de já ter movido o arquivo original, podendo deixar a pasta sem `projeto.json`. Já `MoveFileExW` na mesma pasta executa uma renomeação atômica de metadados no NTFS e desce a alteração para o disco antes de retornar. Em erros transitórios de bloqueio por antivírus ou sincronizadores (`ERROR_SHARING_VIOLATION`, `ERROR_ACCESS_DENIED`, `ERROR_LOCK_VIOLATION`, `ERROR_USER_MAPPED_FILE`), tenta novamente com recuo curto exponencial e, se persistir, remove o temporário e preserva o arquivo anterior intacto.
-   - **Linux/POSIX:** usa `rename()` direto (sem o fallback de cópia não atômica presente em `juce::File::moveInternal`) seguido de `fsync()` no diretório pai para persistir a entrada do diretório.
+4. Confere o tamanho do temporário fechado em disco antes da publicação.
+5. Publica atomicamente no mesmo volume, com dois modos:
+   - **Substituição (`ReplaceExisting`, usado em `saveProject`):**
+     - **Windows:** `MoveFileExW(temp, destino, MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)` em vez de `juce::File::replaceFileIn` e `ReplaceFileW`. Segundo a documentação da Microsoft, `ReplaceFileW` executa vários passos internos e pode falhar com `ERROR_UNABLE_TO_MOVE_REPLACEMENT` (1176) ou `ERROR_UNABLE_TO_MOVE_REPLACEMENT_2` (1177) depois de já ter movido o arquivo original, podendo deixar a pasta sem `projeto.json`. Em erros transitórios de bloqueio por antivírus ou sincronizadores (`ERROR_SHARING_VIOLATION`, `ERROR_ACCESS_DENIED`, `ERROR_LOCK_VIOLATION`, `ERROR_USER_MAPPED_FILE`), tenta novamente com recuo curto exponencial e, se persistir, remove o temporário e mantém o original intacto.
+     - **Linux/POSIX:** abre o diretório pai (`O_RDONLY | O_DIRECTORY`) **antes** da troca (se falhar, aborta sem tocar no destino), executa `rename()` direto (sem o fallback não atômico de cópia de `juce::File::moveInternal`) e faz `fsync()` no diretório pai. Se o `fsync()` do diretório falhar *depois* de `rename()` já ter colocado o arquivo novo no lugar, devolve `SwapCompletedWithoutDirSync` para distinguir explicitamente de uma falha pré-troca.
+   - **Publicação sem sobrescrever (`FailIfExists`, usado em `createProject`, `saveProjectAs` e autosave):**
+     - **Windows:** `MoveFileExW(temp, destino, MOVEFILE_WRITE_THROUGH)` **sem** `MOVEFILE_REPLACE_EXISTING`, falhando atomicamente com `TargetNotEmpty` se um `projeto.json` surgiu durante a operação.
+     - **Linux/POSIX:** usa `link()` + `unlink()` (atômico, falha com `EEXIST` -> `TargetNotEmpty`). Em sistemas de arquivos sem suporte a hard link (`EPERM`/`EOPNOTSUPP`/`ENOTSUP`, como FAT32/exFAT), tenta `renameat2(..., RENAME_NOREPLACE)` no Linux; se também não houver suporte do sistema de arquivos, recorre a conferência via `lstat()` seguida de `rename()` (melhor esforço documentado para sistemas de arquivos sem suporte atômico a não-substituição).
 
-Temporários abandonados por quedas só são limpos se seguirem exatamente o padrão `.{alvo}.deejai-{32 hex}.tmp` e forem arquivos regulares.
+**Limpeza de temporários abandonados:** reconhece apenas arquivos regulares que sigam exatamente `.{alvo}.deejai-{32 hex}.tmp` ou `.autosave-AAAAMMDD-HHMMSS-mmm.json.deejai-{32 hex}.tmp`, e só remove arquivos mais antigos que a idade mínima (`kDefaultTempCleanupMinAge = 10 min`, configurável em testes) para nunca apagar o temporário ativo de outra sessão na etapa `Swap`.
 
-**Limites das garantias:** a persistência em queda de energia real depende também do sistema de arquivos e de o hardware/controlador de disco honrar o flush (caches voláteis que mentem sobre escrita em disco não podem ser compensados só em espaço de usuário).
+**Limites das garantias:** a persistência em queda de energia real depende também do sistema de arquivos e de o hardware/controlador de disco honrar o flush.
 
-## Sessão, "Salvar como", mídia ausente e autosave
+## Sessão, exclusividade, "Salvar como", links/junções e autosave
 
-- **`ProjectSession`:** dona do `CommandBus` e da pasta atual. Qualquer falha deixa a sessão e o projeto atual intactos. Ao criar, abrir ou recuperar um backup, a revisão continua a partir da contagem anterior (saltando `+2` para garantir releitura completa na interface mesmo quando o `projectId` se repete, conforme #22), e observadores continuam recebendo eventos com o `projectId` certo e `projectReplaced = true` na troca.
-- **Criar e Salvar como:** só aceitam pasta inexistente ou vazia; recusam destino dentro da origem e caminhos relativos que escapam da pasta (`..` ou links simbólicos apontando para fora). "Salvar como" copia apenas `media/` e `stems/`, ignora `backups/` e `cache/`, mantém caminhos absolutos como estão e grava `projeto.json` por último; em caso de falha no meio, remove apenas o que esta operação criou.
-- **Mídia ausente:** o projeto abre normalmente e informa a lista de mídias faltantes.
-- **Autosave:** a cada 2 minutos (`kDefaultAutosaveInterval`), apenas quando há alterações desde o último salvamento ou autosave, grava `backups/autosave-AAAAMMDD-HHMMSS-mmm.json` com a mesma escrita atômica, sem tocar em `projeto.json` nem limpar o estado de alterações não salvas. Mantém os 20 arquivos mais recentes que seguem exatamente esse padrão de nome. Ao abrir, informa se existe backup mais novo que `projeto.json` sem recuperá-lo sozinho; `openBackup` permite abri-lo como alteração não salva.
-- **Threads e encerramento:** o retrato (`ProjectSnapshot`) é copiado na thread de mensagens; gravações e cópias rodam em uma thread dedicada em fila FIFO, uma de cada vez. Editar durante uma gravação mantém `hasUnsavedChanges() == true`. Destruir a sessão aguarda a gravação em andamento terminar e descarta retornos atrasados com segurança.
-- **Caminhos:** usa UTF-8 nas bordas e prefixo estendido `\\?\` / `\\?\UNC\` no Windows para suportar acentos, espaços, emojis e caminhos acima de 260 caracteres.
+- **Uma função de E/S por operação:** as versões síncronas e assíncronas de criar, abrir, recuperar backup, salvar e salvar como compartilham a mesma implementação de disco.
+- **Operações exclusivas:** criar, abrir, recuperar backup e salvar como não podem sobrepor outras operações. Enquanto uma delas está pendente, qualquer outra chamada (inclusive salvar) falha imediatamente com `OperationPending` sem alterar nada, e `pollAutosave()` devolve `false` sem perder o prazo de 2 minutos.
+- **Edições concorrentes:**
+  - Editar enquanto uma criação, abertura ou recuperação de backup assíncrona está pendente faz o retorno falhar com `SessionChanged`, preservando o projeto editado (no caso de criar, a pasta já gravada no disco permanece intacta e a mensagem informa isso).
+  - Editar durante "Salvar como" é permitido e mantém `hasUnsavedChanges() == true`.
+  - Salvamentos em sequência continuam permitidos, e `savedRevision` / `lastAutosavedRevision` nunca diminuem dentro da mesma geração e pasta.
+- **Reentrância em observadores:** trocar de projeto durante uma notificação (da sessão ou direto do `CommandBus::isNotifying()`) é recusado com `ReentrancyNotAllowed`. Retornos assíncronos que chegam durante uma notificação são adiados e entregues assim que a notificação termina, nunca descartados.
+- **Revisão contínua (#22):** ao criar, abrir ou recuperar um backup, a revisão avança `+2` sobre a revisão atual da sessão (evitando redução ao reabrir o mesmo `projectId` e disparando releitura completa na interface), e observadores continuam recebendo eventos com o `projectId` correto e `projectReplaced = true` na troca.
+- **Caminhos absolutos e robustez de codificação:** toda entrada de caminho da API é convertida para caminho absoluto imediatamente antes de enfileirar, impedindo desvio se o diretório de trabalho mudar. Nomes nativos inválidos em UTF-16/UTF-8 são ignorados sem exceção na busca de arquivos nossos e copiados pelo caminho nativo; toda tarefa da thread de E/S captura exceções e conclui com `IoError` sem encerrar o processo.
+- **Links simbólicos, junções e OneDrive:**
+  - A pasta do projeto em si pode estar atrás de uma junção ou link.
+  - Dentro de `media/`, `stems/` e `backups/`, links simbólicos de pasta e junções NTFS (`IO_REPARSE_TAG_SYMLINK`, `IO_REPARSE_TAG_MOUNT_POINT`) são recusados com `PathEscapesProject` (evitando fuga para fora e recursão infinita em laços como `media/loop -> media`).
+  - Links de arquivo cujo alvo canônico permanece dentro da pasta do projeto continuam aceitos.
+  - Arquivos de nuvem como OneDrive (que também usam `FILE_ATTRIBUTE_REPARSE_POINT`, mas com tags `IO_REPARSE_TAG_CLOUD*` / `IO_REPARSE_TAG_ONEDRIVE`) são classificados pelo tipo real e **não** são recusados.
+- **Rollback seguro em criar e "Salvar como":** diretórios são criados um nível por vez; cada arquivo e pasta efetivamente criado é registrado e, em caso de erro, desfeito em ordem inversa (pastas só são removidas se vazias, nunca com `remove_all`), preservando qualquer arquivo de terceiros criado concorrentemente.
+- **Origem ausente vs. mídia ausente:** se a pasta de origem sumir ou ficar inacessível antes de "Salvar como", a operação falha com `IoError`; mídias que já faltavam dentro de uma origem acessível continuam permitidas e informadas em `missingMedia()`.
+- **Autosave e recuperação segura:**
+  - Grava em `backups/autosave-AAAAMMDD-HHMMSS-mmm.json` a cada 2 minutos somente se houve alteração desde o último salvamento ou autosave, sem tocar em `projeto.json` nem marcar o projeto como salvo.
+  - A retenção de 20 backups nunca apaga o autosave recém-gravado (mesmo se existirem backups com data futura após ajuste de relógio) e só marca a revisão como protegida após confirmar que o arquivo permanece em disco.
+  - `openBackup()` exige que o arquivo seja regular, esteja diretamente em `backups/` do projeto aberto, siga o padrão de nome de autosave e tenha o mesmo `projectId` do projeto aberto; carrega como alteração não salva sem alterar `projeto.json`.
+- **Encerramento seguro:** destruir `ProjectSession` (inclusive de dentro de um retorno assíncrono, com ou sem `dispatcher`) aguarda a gravação em andamento terminar, mantém a fila de retornos viva durante o dreno e nunca acessa objetos destruídos.
