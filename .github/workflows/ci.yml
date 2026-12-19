@@ -40,6 +40,9 @@ jobs:
           cache: npm
           cache-dependency-path: ui/package-lock.json
 
+      - name: Check generated command types
+        run: node contract/generate.mjs --check
+
       - name: Type-check TypeScript
         shell: bash
         run: |

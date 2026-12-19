@@ -1,0 +1,645 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://deejai.app/contract/v1",
+  "$ref": "#/$defs/Request",
+  "$defs": {
+    "Samples": {
+      "type": "integer",
+      "minimum": -9007199254740991,
+      "maximum": 9007199254740991
+    },
+    "Index": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 9007199254740991
+    },
+    "VolumeDb": {
+      "type": "number",
+      "minimum": -120,
+      "maximum": 12
+    },
+    "Pan": {
+      "type": "number",
+      "minimum": -1,
+      "maximum": 1
+    },
+    "Bpm": {
+      "type": "number",
+      "minimum": 20,
+      "maximum": 300
+    },
+    "Numerator": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 32
+    },
+    "Denominator": {
+      "type": "integer",
+      "enum": [
+        1,
+        2,
+        4,
+        8,
+        16,
+        32
+      ]
+    },
+    "Params": {
+      "type": "object",
+      "additionalProperties": { "type": "number" }
+    },
+    "AddTrackCommand": {
+      "type": "object",
+      "properties": {
+        "kind": { "const": "add_track" },
+        "id": { "type": "string" },
+        "name": { "type": "string" }
+      },
+      "required": ["kind", "id", "name"],
+      "additionalProperties": false
+    },
+    "RemoveTrackCommand": {
+      "type": "object",
+      "properties": {
+        "kind": { "const": "remove_track" },
+        "trackId": { "type": "string" }
+      },
+      "required": ["kind", "trackId"],
+      "additionalProperties": false
+    },
+    "RenameTrackCommand": {
+      "type": "object",
+      "properties": {
+        "kind": { "const": "rename_track" },
+        "trackId": { "type": "string" },
+        "name": { "type": "string" }
+      },
+      "required": ["kind", "trackId", "name"],
+      "additionalProperties": false
+    },
+    "ReorderTrackCommand": {
+      "type": "object",
+      "properties": {
+        "kind": { "const": "reorder_track" },
+        "trackId": { "type": "string" },
+        "newIndex": { "$ref": "#/$defs/Index" }
+      },
+      "required": ["kind", "trackId", "newIndex"],
+      "additionalProperties": false
+    },
+    "ImportMediaCommand": {
+      "type": "object",
+      "properties": {
+        "kind": { "const": "import_media" },
+        "id": { "type": "string" },
+        "path": { "type": "string" },
+        "hash": { "type": "string" },
+        "durationSamples": { "$ref": "#/$defs/Samples" }
+      },
+      "required": ["kind", "id", "path", "hash", "durationSamples"],
+      "additionalProperties": false
+    },
+    "CreateClipCommand": {
+      "type": "object",
+      "properties": {
+        "kind": { "const": "create_clip" },
+        "id": { "type": "string" },
+        "trackId": { "type": "string" },
+        "mediaId": { "type": "string" },
+        "startBeat": { "type": "number" },
+        "sourceOffsetSamples": { "$ref": "#/$defs/Samples" },
+        "lengthSamples": { "$ref": "#/$defs/Samples" },
+        "fadeInBeats": { "type": "number" },
+        "fadeOutBeats": { "type": "number" }
+      },
+      "required": ["kind", "id", "trackId", "mediaId", "startBeat", "sourceOffsetSamples", "lengthSamples", "fadeInBeats", "fadeOutBeats"],
+      "additionalProperties": false
+    },
+    "MoveClipCommand": {
+      "type": "object",
+      "properties": {
+        "kind": { "const": "move_clip" },
+        "clipId": { "type": "string" },
+        "targetTrackId": { "type": "string" },
+        "startBeat": { "type": "number" }
+      },
+      "required": ["kind", "clipId", "targetTrackId", "startBeat"],
+      "additionalProperties": false
+    },
+    "SplitClipCommand": {
+      "type": "object",
+      "properties": {
+        "kind": { "const": "split_clip" },
+        "clipId": { "type": "string" },
+        "rightClipId": { "type": "string" },
+        "splitBeat": { "type": "number" }
+      },
+      "required": ["kind", "clipId", "rightClipId", "splitBeat"],
+      "additionalProperties": false
+    },
+    "TrimClipCommand": {
+      "type": "object",
+      "properties": {
+        "kind": { "const": "trim_clip" },
+        "clipId": { "type": "string" },
+        "startBeat": { "type": "number" },
+        "sourceOffsetSamples": { "$ref": "#/$defs/Samples" },
+        "lengthSamples": { "$ref": "#/$defs/Samples" }
+      },
+      "required": ["kind", "clipId", "startBeat", "sourceOffsetSamples", "lengthSamples"],
+      "additionalProperties": false
+    },
+    "DuplicateClipCommand": {
+      "type": "object",
+      "properties": {
+        "kind": { "const": "duplicate_clip" },
+        "clipId": { "type": "string" },
+        "newClipId": { "type": "string" },
+        "startBeat": { "type": "number" },
+        "targetTrackId": { "type": "string" }
+      },
+      "required": ["kind", "clipId", "newClipId", "startBeat"],
+      "additionalProperties": false
+    },
+    "DeleteClipCommand": {
+      "type": "object",
+      "properties": {
+        "kind": { "const": "delete_clip" },
+        "clipId": { "type": "string" }
+      },
+      "required": ["kind", "clipId"],
+      "additionalProperties": false
+    },
+    "SetClipFadesCommand": {
+      "type": "object",
+      "properties": {
+        "kind": { "const": "set_clip_fades" },
+        "clipId": { "type": "string" },
+        "fadeInBeats": { "type": "number" },
+        "fadeOutBeats": { "type": "number" }
+      },
+      "required": ["kind", "clipId", "fadeInBeats", "fadeOutBeats"],
+      "additionalProperties": false
+    },
+    "SetVolumeCommand": {
+      "type": "object",
+      "properties": {
+        "kind": { "const": "set_volume" },
+        "targetId": { "type": "string" },
+        "volumeDb": { "$ref": "#/$defs/VolumeDb" }
+      },
+      "required": ["kind", "targetId", "volumeDb"],
+      "additionalProperties": false
+    },
+    "SetPanCommand": {
+      "type": "object",
+      "properties": {
+        "kind": { "const": "set_pan" },
+        "targetId": { "type": "string" },
+        "pan": { "$ref": "#/$defs/Pan" }
+      },
+      "required": ["kind", "targetId", "pan"],
+      "additionalProperties": false
+    },
+    "SetMuteCommand": {
+      "type": "object",
+      "properties": {
+        "kind": { "const": "set_mute" },
+        "targetId": { "type": "string" },
+        "mute": { "type": "boolean" }
+      },
+      "required": ["kind", "targetId", "mute"],
+      "additionalProperties": false
+    },
+    "SetSoloCommand": {
+      "type": "object",
+      "properties": {
+        "kind": { "const": "set_solo" },
+        "targetId": { "type": "string" },
+        "solo": { "type": "boolean" }
+      },
+      "required": ["kind", "targetId", "solo"],
+      "additionalProperties": false
+    },
+    "AddBusCommand": {
+      "type": "object",
+      "properties": {
+        "kind": { "const": "add_bus" },
+        "id": { "type": "string" },
+        "name": { "type": "string" }
+      },
+      "required": ["kind", "id", "name"],
+      "additionalProperties": false
+    },
+    "RemoveBusCommand": {
+      "type": "object",
+      "properties": {
+        "kind": { "const": "remove_bus" },
+        "busId": { "type": "string" }
+      },
+      "required": ["kind", "busId"],
+      "additionalProperties": false
+    },
+    "RouteTrackCommand": {
+      "type": "object",
+      "properties": {
+        "kind": { "const": "route_track" },
+        "trackId": { "type": "string" },
+        "outputId": { "type": "string" }
+      },
+      "required": ["kind", "trackId", "outputId"],
+      "additionalProperties": false
+    },
+    "RouteBusCommand": {
+      "type": "object",
+      "properties": {
+        "kind": { "const": "route_bus" },
+        "busId": { "type": "string" },
+        "outputId": { "type": "string" }
+      },
+      "required": ["kind", "busId", "outputId"],
+      "additionalProperties": false
+    },
+    "AddEffectCommand": {
+      "type": "object",
+      "properties": {
+        "kind": { "const": "add_effect" },
+        "id": { "type": "string" },
+        "targetId": { "type": "string" },
+        "type": { "type": "string" },
+        "params": { "$ref": "#/$defs/Params" }
+      },
+      "required": ["kind", "id", "targetId", "type", "params"],
+      "additionalProperties": false
+    },
+    "RemoveEffectCommand": {
+      "type": "object",
+      "properties": {
+        "kind": { "const": "remove_effect" },
+        "targetId": { "type": "string" },
+        "effectId": { "type": "string" }
+      },
+      "required": ["kind", "targetId", "effectId"],
+      "additionalProperties": false
+    },
+    "ReorderEffectCommand": {
+      "type": "object",
+      "properties": {
+        "kind": { "const": "reorder_effect" },
+        "targetId": { "type": "string" },
+        "effectId": { "type": "string" },
+        "newIndex": { "$ref": "#/$defs/Index" }
+      },
+      "required": ["kind", "targetId", "effectId", "newIndex"],
+      "additionalProperties": false
+    },
+    "SetEffectParamsCommand": {
+      "type": "object",
+      "properties": {
+        "kind": { "const": "set_effect_params" },
+        "targetId": { "type": "string" },
+        "effectId": { "type": "string" },
+        "params": { "$ref": "#/$defs/Params" }
+      },
+      "required": ["kind", "targetId", "effectId", "params"],
+      "additionalProperties": false
+    },
+    "SetProjectTempoCommand": {
+      "type": "object",
+      "properties": {
+        "kind": { "const": "set_project_tempo" },
+        "bpm": { "$ref": "#/$defs/Bpm" }
+      },
+      "required": ["kind", "bpm"],
+      "additionalProperties": false
+    },
+    "SetTimeSignatureCommand": {
+      "type": "object",
+      "properties": {
+        "kind": { "const": "set_time_signature" },
+        "numerator": { "$ref": "#/$defs/Numerator" },
+        "denominator": { "$ref": "#/$defs/Denominator" }
+      },
+      "required": ["kind", "numerator", "denominator"],
+      "additionalProperties": false
+    },
+    "Command": {
+      "oneOf": [
+        { "$ref": "#/$defs/AddTrackCommand" },
+        { "$ref": "#/$defs/RemoveTrackCommand" },
+        { "$ref": "#/$defs/RenameTrackCommand" },
+        { "$ref": "#/$defs/ReorderTrackCommand" },
+        { "$ref": "#/$defs/ImportMediaCommand" },
+        { "$ref": "#/$defs/CreateClipCommand" },
+        { "$ref": "#/$defs/MoveClipCommand" },
+        { "$ref": "#/$defs/SplitClipCommand" },
+        { "$ref": "#/$defs/TrimClipCommand" },
+        { "$ref": "#/$defs/DuplicateClipCommand" },
+        { "$ref": "#/$defs/DeleteClipCommand" },
+        { "$ref": "#/$defs/SetClipFadesCommand" },
+        { "$ref": "#/$defs/SetVolumeCommand" },
+        { "$ref": "#/$defs/SetPanCommand" },
+        { "$ref": "#/$defs/SetMuteCommand" },
+        { "$ref": "#/$defs/SetSoloCommand" },
+        { "$ref": "#/$defs/AddBusCommand" },
+        { "$ref": "#/$defs/RemoveBusCommand" },
+        { "$ref": "#/$defs/RouteTrackCommand" },
+        { "$ref": "#/$defs/RouteBusCommand" },
+        { "$ref": "#/$defs/AddEffectCommand" },
+        { "$ref": "#/$defs/RemoveEffectCommand" },
+        { "$ref": "#/$defs/ReorderEffectCommand" },
+        { "$ref": "#/$defs/SetEffectParamsCommand" },
+        { "$ref": "#/$defs/SetProjectTempoCommand" },
+        { "$ref": "#/$defs/SetTimeSignatureCommand" }
+      ]
+    },
+    "ExecuteRequest": {
+      "type": "object",
+      "properties": {
+        "op": { "const": "execute" },
+        "command": { "$ref": "#/$defs/Command" }
+      },
+      "required": ["op", "command"],
+      "additionalProperties": false
+    },
+    "ExecuteGroupRequest": {
+      "type": "object",
+      "properties": {
+        "op": { "const": "executeGroup" },
+        "label": { "type": "string" },
+        "commands": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/Command" }
+        }
+      },
+      "required": ["op", "label", "commands"],
+      "additionalProperties": false
+    },
+    "BeginTransactionRequest": {
+      "type": "object",
+      "properties": {
+        "op": { "const": "beginTransaction" },
+        "label": { "type": "string" }
+      },
+      "required": ["op", "label"],
+      "additionalProperties": false
+    },
+    "CommitTransactionRequest": {
+      "type": "object",
+      "properties": {
+        "op": { "const": "commitTransaction" }
+      },
+      "required": ["op"],
+      "additionalProperties": false
+    },
+    "UndoRequest": {
+      "type": "object",
+      "properties": {
+        "op": { "const": "undo" }
+      },
+      "required": ["op"],
+      "additionalProperties": false
+    },
+    "RedoRequest": {
+      "type": "object",
+      "properties": {
+        "op": { "const": "redo" }
+      },
+      "required": ["op"],
+      "additionalProperties": false
+    },
+    "ReadProjectRequest": {
+      "type": "object",
+      "properties": {
+        "op": { "const": "readProject" }
+      },
+      "required": ["op"],
+      "additionalProperties": false
+    },
+    "Request": {
+      "oneOf": [
+        { "$ref": "#/$defs/ExecuteRequest" },
+        { "$ref": "#/$defs/ExecuteGroupRequest" },
+        { "$ref": "#/$defs/BeginTransactionRequest" },
+        { "$ref": "#/$defs/CommitTransactionRequest" },
+        { "$ref": "#/$defs/UndoRequest" },
+        { "$ref": "#/$defs/RedoRequest" },
+        { "$ref": "#/$defs/ReadProjectRequest" }
+      ]
+    },
+    "Mixer": {
+      "type": "object",
+      "properties": {
+        "volumeDb": { "$ref": "#/$defs/VolumeDb" },
+        "pan": { "$ref": "#/$defs/Pan" },
+        "mute": { "type": "boolean" },
+        "solo": { "type": "boolean" },
+        "output": { "type": "string" }
+      },
+      "required": ["volumeDb", "pan", "mute", "solo", "output"],
+      "additionalProperties": false
+    },
+    "Effect": {
+      "type": "object",
+      "properties": {
+        "id": { "type": "string" },
+        "type": { "type": "string" },
+        "params": { "$ref": "#/$defs/Params" }
+      },
+      "required": ["id", "type", "params"],
+      "additionalProperties": false
+    },
+    "MediaItem": {
+      "type": "object",
+      "properties": {
+        "id": { "type": "string" },
+        "path": { "type": "string" },
+        "hash": { "type": "string" },
+        "durationSamples": { "$ref": "#/$defs/Samples" }
+      },
+      "required": ["id", "path", "hash", "durationSamples"],
+      "additionalProperties": false
+    },
+    "Clip": {
+      "type": "object",
+      "properties": {
+        "id": { "type": "string" },
+        "mediaId": { "type": "string" },
+        "startBeat": { "type": "number" },
+        "sourceOffsetSamples": { "$ref": "#/$defs/Samples" },
+        "lengthSamples": { "$ref": "#/$defs/Samples" },
+        "fadeInBeats": { "type": "number" },
+        "fadeOutBeats": { "type": "number" }
+      },
+      "required": ["id", "mediaId", "startBeat", "sourceOffsetSamples", "lengthSamples", "fadeInBeats", "fadeOutBeats"],
+      "additionalProperties": false
+    },
+    "Bus": {
+      "type": "object",
+      "properties": {
+        "id": { "type": "string" },
+        "name": { "type": "string" },
+        "mixer": { "$ref": "#/$defs/Mixer" },
+        "effects": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/Effect" }
+        }
+      },
+      "required": ["id", "name", "mixer", "effects"],
+      "additionalProperties": false
+    },
+    "Track": {
+      "type": "object",
+      "properties": {
+        "id": { "type": "string" },
+        "name": { "type": "string" },
+        "mixer": { "$ref": "#/$defs/Mixer" },
+        "effects": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/Effect" }
+        },
+        "clips": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/Clip" }
+        }
+      },
+      "required": ["id", "name", "mixer", "effects", "clips"],
+      "additionalProperties": false
+    },
+    "Master": {
+      "type": "object",
+      "properties": {
+        "volumeDb": { "$ref": "#/$defs/VolumeDb" },
+        "effects": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/Effect" }
+        }
+      },
+      "required": ["volumeDb", "effects"],
+      "additionalProperties": false
+    },
+    "Tempo": {
+      "type": "object",
+      "properties": {
+        "bpm": { "$ref": "#/$defs/Bpm" },
+        "timeSignature": {
+          "type": "array",
+          "prefixItems": [
+            { "$ref": "#/$defs/Numerator" },
+            { "$ref": "#/$defs/Denominator" }
+          ],
+          "minItems": 2,
+          "maxItems": 2
+        }
+      },
+      "required": ["bpm", "timeSignature"],
+      "additionalProperties": false
+    },
+    "ProjectSnapshot": {
+      "type": "object",
+      "properties": {
+        "formatVersion": { "$ref": "#/$defs/Index" },
+        "id": { "type": "string" },
+        "name": { "type": "string" },
+        "sampleRate": { "$ref": "#/$defs/Index" },
+        "tempo": { "$ref": "#/$defs/Tempo" },
+        "media": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/MediaItem" }
+        },
+        "tracks": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/Track" }
+        },
+        "buses": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/Bus" }
+        },
+        "master": { "$ref": "#/$defs/Master" }
+      },
+      "required": ["formatVersion", "id", "name", "sampleRate", "tempo", "media", "tracks", "buses", "master"],
+      "additionalProperties": false
+    },
+    "ErrorCode": {
+      "type": "string",
+      "enum": [
+        "InvalidId",
+        "DuplicateId",
+        "NotFound",
+        "InvalidValue",
+        "OutOfRange",
+        "Overflow",
+        "InvalidTarget",
+        "CircularRoute",
+        "EmptyGroup",
+        "GroupAlreadyActive",
+        "NoActiveGroup",
+        "ReentrancyNotAllowed",
+        "InvalidJson",
+        "InvalidUtf8",
+        "TooLarge",
+        "TooDeep",
+        "MissingField",
+        "UnknownField",
+        "WrongType",
+        "UnknownOperation",
+        "UnknownCommand"
+      ]
+    },
+    "CommandError": {
+      "type": "object",
+      "properties": {
+        "code": { "$ref": "#/$defs/ErrorCode" },
+        "path": { "type": "string" },
+        "message": { "type": "string" }
+      },
+      "required": ["code", "path", "message"],
+      "additionalProperties": false
+    },
+    "ChangeEvent": {
+      "type": "object",
+      "properties": {
+        "projectId": { "type": "string" },
+        "revision": { "$ref": "#/$defs/Index" },
+        "canUndo": { "type": "boolean" },
+        "canRedo": { "type": "boolean" },
+        "affectedIds": {
+          "type": "array",
+          "items": { "type": "string" }
+        }
+      },
+      "required": ["projectId", "revision", "canUndo", "canRedo", "affectedIds"],
+      "additionalProperties": false
+    },
+    "Success": {
+      "type": "object",
+      "properties": {
+        "ok": { "const": true },
+        "revision": { "$ref": "#/$defs/Index" },
+        "canUndo": { "type": "boolean" },
+        "canRedo": { "type": "boolean" },
+        "project": { "$ref": "#/$defs/ProjectSnapshot" }
+      },
+      "required": ["ok", "revision", "canUndo", "canRedo"],
+      "additionalProperties": false
+    },
+    "Failure": {
+      "type": "object",
+      "properties": {
+        "ok": { "const": false },
+        "revision": { "$ref": "#/$defs/Index" },
+        "canUndo": { "type": "boolean" },
+        "canRedo": { "type": "boolean" },
+        "error": { "$ref": "#/$defs/CommandError" }
+      },
+      "required": ["ok", "revision", "canUndo", "canRedo", "error"],
+      "additionalProperties": false
+    },
+    "Response": {
+      "oneOf": [
+        { "$ref": "#/$defs/Success" },
+        { "$ref": "#/$defs/Failure" }
+      ]
+    }
+  }
+}
