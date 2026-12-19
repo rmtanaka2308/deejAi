@@ -2,9 +2,9 @@
 
 - **Data:** 2026-12-19
 - **Tarefa / Issue:** F0-4 (#7) — Requisitos RNF-01, RNF-02 e RNF-12
-- **Estado:** **medições offline concluídas; medições com placa de som (WASAPI) pendentes**
+- **Estado:** concluído; falta a decisão de Ricardo
 - **Dados brutos:** [f0-4-offline-minimal.json](dados/f0-4-offline-minimal.json), [f0-4-offline-minimal-debug.json](dados/f0-4-offline-minimal-debug.json) e [f0-4-offline-tracktion.json](dados/f0-4-offline-tracktion.json)
-- **Dados pendentes (após execução com Ricardo):** `docs/relatorios/dados/f0-4-wasapi.json`
+- **Dados com placa de som:** [f0-4-wasapi.json](dados/f0-4-wasapi.json) e [f0-4-wasapi-com-entrada.json](dados/f0-4-wasapi-com-entrada.json)
 
 ## Resumo executivo
 
@@ -12,7 +12,7 @@ A prova offline do tocador mínimo passou em **Debug e Release** (`4/4` testes n
 
 Por outro lado, a medição ampliada da thread de áudio **encontrou travas reais e recorrentes dentro do Tracktion Engine** durante o estado estável (188 callbacks, 1 clipe, sem plugins): **738 chamadas a `CriticalSection` (~3,93/callback)**, **737 a `SRWLock` (~3,92/callback)** e **346 a `std::mutex` (~1,84/callback)**, além de **2 `operator new` e 1 `malloc` no aquecimento (4 primeiros callbacks)**. Com o medidor antigo (só `EnterCriticalSection`), `SRWLock`, `std::mutex` e `malloc` teriam passado despercebidos.
 
-**Importante:** o nosso lado medido aqui é **apenas um tocador mínimo de um WAV em memória** (~75 linhas em [AudioProbe.cpp](../../probes/AudioProbe.cpp)). Ele **não é** um motor equivalente ao Tracktion Engine (não tem mixer, efeitos, automação, time-stretch, MIDI nem plugins VST3). As medições com placa de som real (WASAPI compartilhado e exclusivo) **ainda não foram executadas** e estão prontas em um único comando para Claude rodar combinando com Ricardo.
+**Importante:** o nosso lado medido aqui é **apenas um tocador mínimo de um WAV em memória** (~75 linhas em [AudioProbe.cpp](../../probes/AudioProbe.cpp)). Ele **não é** um motor equivalente ao Tracktion Engine (não tem mixer, efeitos, automação, time-stretch, MIDI nem plugins VST3). Com a placa de som real, os dois tocaram sem falhas perceptíveis nas medições: nenhum cálculo passou do prazo.
 
 ## Comparativo lado a lado
 
@@ -35,8 +35,9 @@ Por outro lado, a medição ampliada da thread de áudio **encontrou travas reai
 | Esperas (`WaitFor*` / `Sleep*`) — estável (188 cb) | `0` | `0` |
 | Controles propositais do medidor | `11/11` (`true`) em Debug e Release | `11/11` (`true`) em Release |
 | Comando `move_clip` (exec / undo / redo) | Não aplicável (barramento real é da F1-1) | `true` / `true` / `true` (`0 → 2 → 0 → 2` batidas; diffs de áudio = `0`) |
-| WASAPI compartilhado (256 @ 48 kHz) | **Pendente** | **Pendente** |
-| WASAPI exclusivo (256 @ 48 kHz) | **Pendente** | **Pendente** |
+| WASAPI compartilhado, pedindo 256 a 48 kHz | 480 amostras; driver informa 10,0 ms; 500 de 500 chamadas; 0 atrasadas; pior cálculo 0,003 ms | 480 amostras; driver informa 10,0 ms; 501 de 500 chamadas; 0 atrasadas; pior cálculo 0,106 ms |
+| WASAPI exclusivo, 256 | 256 amostras; driver informa 10,7 ms; 937 de 938 chamadas; 1 atrasadas; pior cálculo 0,003 ms | 256 amostras; driver informa 10,7 ms; 938 de 938 chamadas; 0 atrasadas; pior cálculo 0,118 ms |
+| WASAPI exclusivo, 480 | 480 amostras; driver informa 20,0 ms; 500 de 500 chamadas; 0 atrasadas; pior cálculo 0,003 ms | 480 amostras; driver informa 20,0 ms; 500 de 500 chamadas; 0 atrasadas; pior cálculo 0,104 ms |
 
 ## Versões testadas e incompatibilidade encontrada
 
@@ -72,7 +73,7 @@ Implementado em [Observe.h](../../probes/Observe.h) e [Observe.cpp](../../probes
 - **Alocações:** sobrecargas de `operator new` e `operator new[]` (simples, alinhado e `nothrow`) com `delete` correspondente, mais `malloc`, `calloc` e `realloc` importados pelo executável.
 - **Travas e esperas (Windows):** `EnterCriticalSection`, `TryEnterCriticalSection`, `AcquireSRWLockExclusive`, `AcquireSRWLockShared`, `TryAcquireSRWLockExclusive`, `TryAcquireSRWLockShared`, `_Mtx_lock`, `_Mtx_trylock`, `WaitForSingleObject`, `WaitForSingleObjectEx`, `WaitForMultipleObjects`, `WaitForMultipleObjectsEx`, `Sleep`, `SleepEx`, `SleepConditionVariableCS` e `SleepConditionVariableSRW`.
 - **Controles propositais (todos `true` nos 3 binários testados):** `new`, `new_array`, `aligned_new`, `nothrow_new`, `malloc_direct`, `critical_section_enter`, `critical_section_try_enter`, `std_mutex_lock`, `std_mutex_try_lock`, `srw_or_rwlock` e `waits`.
-- **No Linux:** usa `-Wl,--wrap=...` para `pthread_mutex_lock/trylock`, `pthread_rwlock_rdlock/wrlock/tryrdlock/trywrlock`, `pthread_cond_wait/timedwait`, `sem_wait/trywait`, `malloc`, `calloc`, `realloc` e `posix_memalign`. Ainda não foi executado localmente (verificação fica para a CI Linux).
+- **No Linux:** usa `-Wl,--wrap=...` para `pthread_mutex_lock/trylock`, `pthread_rwlock_rdlock/wrlock/tryrdlock/trywrlock`, `pthread_cond_wait/timedwait`, `sem_wait/trywait`, `malloc`, `calloc`, `realloc` e `posix_memalign`. Passa na CI do Linux.
 
 ### O que o medidor NÃO enxerga
 
@@ -123,28 +124,37 @@ Em [TracktionProbe.cpp](../../probes/TracktionProbe.cpp), um `MoveClipCommand` m
 
 ## Riscos e recomendação
 
-**Principais riscos:**
-- **Adotar Tracktion:** viola o RNF-02 literalmente (travas em todo callback mesmo sem plugins); acopla o projeto a um commit não lançado que acompanha `develop` do JUCE (não tags estáveis); aumenta o executável em ~10× e exige camada de tradução permanente entre `projeto.json` e `Edit`.
-- **Motor próprio:** exige implementar transporte, mixer, efeitos, automação, time-stretch, MIDI e hospedagem VST3 (mais tempo de desenvolvimento e risco de bugs de DSP).
+**Riscos do Tracktion**
+- Tem travas na thread de áudio, o que a RNF-02 proíbe hoje. Na medição elas não causaram atraso, mas nada era editado enquanto tocava, e havia só um clipe.
+- Prende o projeto a uma dupla de versões JUCE + Tracktion, porque a ponta do Tracktion não compila com o JUCE 9.0.7.
+- Tem modelo e desfazer próprios, que precisam ser ligados ao nosso barramento e ao `projeto.json`.
 
-**Recomendação provisória (aguardando WASAPI real):**
-**Manter o motor próprio planejado para a fase 1**, com escopo enxuto e aderente ao `projeto.json` e ao RNF-02 (zero travas e zero alocações na thread de áudio), reavaliando bibliotecas pontuais só onde o esforço for alto (ex.: Rubber Band/Signalsmith para time-stretch na fase 3A). O Tracktion só compensa se Ricardo aceitar **relaxar explicitamente o RNF-02** (tolerando `CriticalSection`/`SRWLock`/`std::mutex` não contencionados no callback) e fixar uma dupla de commits JUCE + Tracktion para evitar quebras.
+**Riscos do motor próprio**
+- Transporte, mixer, efeitos, automação, time-stretch, MIDI e plugins teriam de ser escritos e depurados por nós. O teste mostrou só que tocar um arquivo é simples; não mostrou que o resto é viável.
 
-## Medições pendentes com a placa de som
+**Recomendação: adotar o Tracktion, com uma prova de carga antes de construir sobre ele.**
 
-Nenhum dispositivo de áudio real foi aberto neste trabalho. O comando único abaixo mede WASAPI compartilhado e exclusivo (256 amostras @ 48 kHz) para os dois motores, com sinal limitado a **-40,92 dBFS** (`0,009`), **8 s por modo** (~32 s de captura, teto total rígido de **120 s**), captação **somente em RAM**, **sem nome de dispositivo** no JSON e compatível com ausência de cabo loopback (`loopback_roundtrip_frames` e `loopback_roundtrip_ms` ficam `null`):
+1. O nosso barramento de comandos e o `projeto.json` continuam sendo nossos. O Tracktion fica atrás deles, para poder ser trocado.
+2. A RNF-02 passa a valer sem exceção para o nosso código. As travas internas do Tracktion são aceitas enquanto a prova de carga passar.
+3. A primeira tarefa do motor na fase 1 é essa prova: 32 faixas com 4 efeitos cada, editando clipes enquanto toca, sem falhas. Se reprovar, voltamos ao motor próprio antes de escrever o resto.
 
-```powershell
-.\probes\run-wasapi.ps1
-```
+O Antigravity, que fez a maior parte deste teste, recomendou o motor próprio por causa das travas e do acoplamento. Claude, na revisão, deu mais peso ao que já vem pronto e ao fato de as travas não terem causado atraso na medição. A decisão é de Ricardo.
 
-Saída padrão: `docs/relatorios/dados/f0-4-wasapi.json`. O script valida que os executáveis `out\wr\probes\audio_probe.exe` e `out\te\probes\tracktion_probe.exe` existem e aborta se detectar caminho pessoal no JSON.
+## Medições com a placa de som
 
-Após executar (combinado com Ricardo), preencher as duas linhas pendentes na tabela acima (latência informada pelo driver separada da medida por loopback, taxa/buffer efetivamente aceitos, intervalos/atrasos do callback, `driver_xruns_input` e contadores da thread de áudio em execução real) e abrir o pull request.
+Feitas no PC de Ricardo, só tocando, 5 s por modo, com sinal abaixo de -40 dBFS. Os números estão na tabela comparativa.
+
+- **Os dois motores tocaram.** O Tracktion não teve nenhuma chamada atrasada, e o pior cálculo usou cerca de 2% do prazo de 5,33 ms. O tocador mínimo teve uma chamada atrasada no modo exclusivo de 256; um caso só não permite concluir nada.
+- **A meta de 5 ms (RNF-01) não foi atingida** pelo valor que o driver informa: 10 ms no compartilhado e 10,7 ms no exclusivo com 256. O compartilhado ignorou o pedido de 256 e usou 480. Esse valor depende da placa e do JUCE, não do motor. ASIO não foi testado.
+- **A latência real não foi medida**, porque não havia cabo ligando a saída na entrada. Os valores são os informados pelo driver.
+- **Entrada e saída juntas no modo exclusivo falharam:** a placa só pediu metade dos blocos (801 de 1.500). Só tocando, o problema sumiu. Isso importa para a gravação, em uma fase futura.
+- **Mudança de tamanho do bloco:** quando a placa usa um tamanho diferente do esperado, o Tracktion refaz a lista de saídas e a deixa desligada. É preciso religar (`enableOutput` em `TracktionProbe.cpp`), senão ele fica mudo sem erro.
+
+Para repetir: `.\probes\run-wasapi.ps1` (acrescente `-WithInput` se houver cabo da saída para a entrada). O modo exclusivo interrompe o som dos outros programas.
 
 ## O que não foi verificado
 
-1. Execução real em WASAPI compartilhado e exclusivo (reservada para Claude + Ricardo).
-2. Build e testes no Linux com Clang e `-Wl,--wrap=...` (rodará na CI).
-3. Checagem de formatação com **`clang-format-18`** exato (localmente foi usado `clang-format` 23.1.7; o estilo em `.clang-format` é `Microsoft` / LF).
+1. Latência real, com cabo, e ASIO.
+2. Travas do Tracktion disputadas com edições durante a reprodução.
+3. O Tracktion no Linux. O tocador mínimo passa na CI do Linux.
 4. Desempenho sob carga de 32 faixas com 4 efeitos (escopo da F1-13 / RNF-03) e execução do `tracktion_probe` em Debug.
