@@ -160,3 +160,13 @@ O npm verifica a integridade dos pacotes pelo [arquivo de bloqueio](ui/package-l
 | update-browserslist-db | 1.4.0 | MIT | [Pacote publicado](https://www.npmjs.com/package/update-browserslist-db/v/1.4.0) |
 | why-is-node-running | 2.3.0 | MIT | [Pacote publicado](https://www.npmjs.com/package/why-is-node-running/v/2.3.0) |
 | yallist | 3.1.1 | ISC | [Pacote publicado](https://www.npmjs.com/package/yallist/v/3.1.1) |
+
+## Ferramentas de CI (GitHub Actions)
+
+As actions ficam fixadas por SHA de commit em [.github/workflows/ci.yml](.github/workflows/ci.yml).
+
+| Action | Versão | Licença | Origem |
+| --- | --- | --- | --- |
+| actions/checkout | v7.0.1 (`3d3c42e5aac5ba805825da76410c181273ba90b1`) | MIT | [Repositório oficial](https://github.com/actions/checkout/tree/3d3c42e5aac5ba805825da76410c181273ba90b1) |
+| actions/cache | v6.1.0 (`55cc8345863c7cc4c66a329aec7e433d2d1c52a9`) | MIT | [Repositório oficial](https://github.com/actions/cache/tree/55cc8345863c7cc4c66a329aec7e433d2d1c52a9) |
+| actions/setup-node | v7.2.0 (`8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce`) | MIT | [Repositório oficial](https://github.com/actions/setup-node/tree/8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce) |
