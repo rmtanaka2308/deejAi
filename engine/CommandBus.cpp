@@ -3,6 +3,7 @@
 #include "CommandExecutor.h"
 #include "ValueTreeSchema.h"
 
+#include <atomic>
 #include <limits>
 #include <utility>
 
@@ -33,6 +34,7 @@ struct CommandBus::Impl
 
     bool transactionActive = false;
     bool transactionOpenedInUndoManager = false;
+    bool closeTransactionAfterNotify = false;
     std::uint64_t transactionGeneration = 0;
     std::string transactionLabel;
 
@@ -48,6 +50,7 @@ struct CommandBus::Impl
         transactionActive = false;
         transactionOpenedInUndoManager = false;
         transactionLabel.clear();
+        closeTransactionAfterNotify = false;
     }
 
     void notify(const std::vector<Id> &affectedIds)
@@ -62,6 +65,8 @@ struct CommandBus::Impl
             ~NotifyGuard()
             {
                 self.notifying = false;
+                if (self.closeTransactionAfterNotify)
+                    self.closeTransactionState();
                 std::erase_if(self.observers, [](const ObserverEntry &entry) { return !entry.active; });
             }
         };
@@ -218,9 +223,13 @@ CommandResult CommandBus::beginTransaction(std::string_view label)
         return CommandResult::failure(
             ErrorCode::InvalidValue, "Transaction label must be valid UTF-8 and contain no NUL bytes", impl_->revision);
 
+    // Unique across buses: a ScopedTransaction may outlive the project its bus held
+    // when another project is moved into that bus.
+    static std::atomic<std::uint64_t> nextGeneration{1};
+
     impl_->transactionActive = true;
     impl_->transactionOpenedInUndoManager = false;
-    ++impl_->transactionGeneration;
+    impl_->transactionGeneration = nextGeneration.fetch_add(1, std::memory_order_relaxed);
     impl_->transactionLabel = std::string(label);
     return CommandResult::success(impl_->revision);
 }
@@ -250,10 +259,14 @@ std::uint64_t CommandBus::currentTransactionGeneration() const noexcept
 
 void CommandBus::commitTransactionIfGeneration(std::uint64_t generation)
 {
-    if (!impl_ || impl_->notifying)
+    if (!impl_ || !impl_->transactionActive || impl_->transactionGeneration != generation)
         return;
-    if (impl_->transactionActive && impl_->transactionGeneration == generation)
-        (void)commitTransaction();
+    // A destructor cannot retry later, so an observer that destroys the guard
+    // defers the close until the notification ends.
+    if (impl_->notifying)
+        impl_->closeTransactionAfterNotify = true;
+    else
+        impl_->closeTransactionState();
 }
 
 bool CommandBus::canUndo() const noexcept

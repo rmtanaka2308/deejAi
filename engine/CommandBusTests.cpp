@@ -882,8 +882,8 @@ TEST_CASE("Double quantization keeps ValueTree undo/redo exact for near-equal va
         const auto res = bus.executeGroup("Near-zero volume", {SetVolumeCommand{std::string(kMasterOutputId), 1.0},
                                                                SetVolumeCommand{std::string(kMasterOutputId), 1e-16}});
         REQUIRE(res.ok);
-        if (bus.canUndo())
-            REQUIRE(bus.undo().ok);
+        REQUIRE(bus.canUndo());
+        REQUIRE(bus.undo().ok);
         REQUIRE(bus.snapshot().master.volumeDb == 0.0);
         REQUIRE(bus.snapshot() == s0);
     }
@@ -934,20 +934,20 @@ TEST_CASE("Double quantization keeps ValueTree undo/redo exact for near-equal va
                                               SetVolumeCommand{std::string(kMasterOutputId), almostPointOneUp}})
                     .ok);
         REQUIRE(bus.snapshot().master.volumeDb == 0.1);
-        if (bus.canUndo())
-            REQUIRE(bus.undo().ok);
+        REQUIRE(bus.canUndo());
+        REQUIRE(bus.undo().ok);
         REQUIRE(bus.snapshot() == beforeGroup);
     }
 
     SECTION("Quantization applies to all model doubles, normalizes -0.0, and preserves huge values")
     {
-        auto created = CommandBus::create({generateId(), "Quantized", 48000, 120.0 + 1e-16, {4, 4}});
+        auto created = CommandBus::create({generateId(), "Quantized", 48000, std::nextafter(120.0, 121.0), {4, 4}});
         REQUIRE(created);
         auto &bus = *created.bus;
         REQUIRE(bus.snapshot().tempo.bpm == 120.0);
 
         const auto rev0 = bus.revision();
-        REQUIRE(bus.execute(SetProjectTempoCommand{120.0 - 1e-16}).ok);
+        REQUIRE(bus.execute(SetProjectTempoCommand{std::nextafter(120.0, 119.0)}).ok);
         REQUIRE(bus.revision() == rev0);
 
         const auto trackId = generateId();
@@ -969,7 +969,7 @@ TEST_CASE("Double quantization keeps ValueTree undo/redo exact for near-equal va
         REQUIRE(bus.revision() == revAfterClip);
         REQUIRE(!std::signbit(bus.snapshot().tracks[0].mixer.pan));
 
-        REQUIRE(bus.execute(AddEffectCommand{fxId, trackId, "reverb", {{"wetMix", 0.5 + 1e-16}}}).ok);
+        REQUIRE(bus.execute(AddEffectCommand{fxId, trackId, "reverb", {{"wetMix", std::nextafter(0.5, 1.0)}}}).ok);
         REQUIRE(bus.snapshot().tracks[0].effects[0].params.at("wetMix") == 0.5);
         const auto revAfterFx = bus.revision();
         REQUIRE(bus.execute(SetEffectParamsCommand{trackId, fxId, {{"wetMix", std::nextafter(0.5, 1.0)}}}).ok);
@@ -1116,6 +1116,35 @@ TEST_CASE("ScopedTransaction only commits the transaction generation it opened",
     REQUIRE(bus.snapshot() == s0);
 }
 
+TEST_CASE("ScopedTransaction destroyed by an observer still closes its transaction", "[command_bus]")
+{
+    CommandBus bus;
+    auto tx = std::make_unique<ScopedTransaction>(bus, "Drag");
+    REQUIRE(*tx);
+    const auto token = bus.addObserver([&](const ChangeEvent &) { tx.reset(); });
+    REQUIRE(bus.execute(SetProjectTempoCommand{130.0}).ok);
+    REQUIRE_FALSE(bus.hasActiveTransaction());
+    bus.removeObserver(token);
+
+    REQUIRE(bus.execute(SetProjectTempoCommand{140.0}).ok);
+    REQUIRE(bus.undo().ok);
+    REQUIRE(bus.snapshot().tempo.bpm == 130.0);
+    REQUIRE(bus.undo().ok);
+    REQUIRE(bus.snapshot().tempo.bpm == 120.0);
+}
+
+TEST_CASE("ScopedTransaction from a replaced project never closes the new project's transaction", "[command_bus]")
+{
+    CommandBus bus;
+    auto stale = std::make_unique<ScopedTransaction>(bus, "Old project");
+    REQUIRE(*stale);
+
+    bus = CommandBus{};
+    REQUIRE(bus.beginTransaction("New project").ok);
+    stale.reset();
+    REQUIRE(bus.hasActiveTransaction());
+}
+
 TEST_CASE("Stateful mutable lambda observers retain state across notifications", "[command_bus]")
 {
     Fixture f;
@@ -1176,6 +1205,25 @@ TEST_CASE("Fades that exactly fill a clip are accepted and can be sent back", "[
         REQUIRE(bus.execute(SetClipFadesCommand{clipId, fadeIn, duration - fadeIn}).ok);
         const auto stored = bus.snapshot().tracks[0].clips[0];
         REQUIRE(bus.execute(SetClipFadesCommand{clipId, stored.fadeInBeats, stored.fadeOutBeats}).ok);
+    }
+}
+
+TEST_CASE("Fade tolerance scales with very long clips", "[command_bus]")
+{
+    constexpr std::int64_t samples = 480000000001;
+    CommandBus bus;
+    const auto trackId = generateId();
+    const auto mediaId = generateId();
+    const auto clipId = generateId();
+    REQUIRE(bus.execute(AddTrackCommand{trackId, "T"}).ok);
+    REQUIRE(bus.execute(ImportMediaCommand{mediaId, "a.wav", "", samples}).ok);
+    REQUIRE(bus.execute(CreateClipCommand{clipId, trackId, mediaId, 0.0, 0, samples, 0.0, 0.0}).ok);
+    const double duration = *samplesToBeats(samples, 48000, 120.0);
+    for (int i = 0; i <= 1000; ++i)
+    {
+        const double fadeIn = duration * i / 1000.0;
+        INFO("i=" << i);
+        REQUIRE(bus.execute(SetClipFadesCommand{clipId, fadeIn, duration - fadeIn}).ok);
     }
 }
 

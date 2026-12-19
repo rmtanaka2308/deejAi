@@ -279,8 +279,10 @@ bool validateClipFades(double fadeInBeats, double fadeOutBeats, std::int64_t len
     // absorbs binary rounding in the sum. Validating the quantized values keeps
     // stored fades valid when they are sent back. Check each fade individually
     // first so qIn + qOut cannot overflow.
-    constexpr double kFadeTolerance = 1.5 * kDoubleQuantizationStep;
-    const double allowed = *durationBeats + kFadeTolerance;
+    // On huge clips the double spacing exceeds the grid, so scale with the duration.
+    const double tolerance =
+        std::max(1.5 * kDoubleQuantizationStep, 4.0 * std::numeric_limits<double>::epsilon() * *durationBeats);
+    const double allowed = *durationBeats + tolerance;
     if (qIn > allowed || qOut > allowed || (qIn + qOut) > allowed)
     {
         outCode = ErrorCode::OutOfRange;

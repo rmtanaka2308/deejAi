@@ -484,7 +484,9 @@ TEST_CASE("Randomized command sequences round-trip through undo and redo", "[com
             }
         };
 
-        for (int step = 0; step < 150; ++step)
+        // One long sequence goes far past JUCE's default undo limit.
+        const int steps = seed == *std::begin(kSeeds) ? 1500 : 150;
+        for (int step = 0; step < steps; ++step)
         {
             INFO("step=" << step << " cursor=" << cursor << " historySize=" << history.size());
             const auto before = bus.snapshot();
