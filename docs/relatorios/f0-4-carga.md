@@ -120,15 +120,29 @@ O primeiro ponto mudou o plano: o teste de time-stretch vem antes de construir s
 3. Estalos ao editar o clipe que está tocando. A prova só edita clipes distantes.
 4. As alternativas foram avaliadas por documentação e código, sem instalar.
 
+## Medida após o patch 0001 (F1-0)
+
+Com o patch [0001-evita-releasefile-sem-mudanca.patch](../../third_party/tracktion/patches/0001-evita-releasefile-sem-mudanca.patch) (sem `setUsesProxy(false)`), uma rodada de `load_probe 256 32 3 shared` em Release saiu com código `0` (`ok: true`, `passed: true`), com a máquina livre:
+
+| Etapa (blocos de 256, modo `shared`) | Mediana | Pior bloco | Blocos com corte | Esperas (`waits`) |
+| --- | --- | --- | --- | --- |
+| só tocando | 0,26 ms | 0,54 ms | 0 de 582 | 0 |
+| mudar volume | 0,25 ms | 0,54 ms | 0 de 587 | 0 |
+| mover clipe | 0,25 ms | 0,47 ms | 0 de 584 | 0 |
+| dividir e desfazer | 0,25 ms | 0,48 ms | 0 de 586 | 0 |
+| pôr e tirar um efeito | 0,28 ms | 0,62 ms | 0 de 583 | 0 |
+
+Nenhum bloco passou do prazo (`over_deadline: 0`), nenhum período foi perdido (`missed_periods: 0`), nenhum bloco ficou mudo (`silent_blocks: 0`), não houve esperas (`waits: 0`) nem alocações na thread de áudio observada, e o pior atraso da interface ficou entre 1,44 ms e 2,03 ms (`worst_ui_stall_ms`). As medidas antigas acima foram mantidas como referência.
+
 ## Como repetir
 
-O teste só existe com a opção `DEEJAI_TEST_TRACKTION` ligada. Leva cerca de 30 s. Sai com 0 se não houver corte nem atraso, 1 se houver e 3 se a rodada não valer:
+O `load_probe` faz parte do build normal (não entra no `ctest`, porque mede tempo real). Leva cerca de 30 s. Sai com 0 se não houver corte nem atraso, 1 se houver e 3 se a rodada não valer:
 
 ```powershell
-cmake -S . -B out/te -G Ninja -DCMAKE_BUILD_TYPE=Release -DDEEJAI_TEST_TRACKTION=ON
-cmake --build out/te --target load_probe
-.\out\te\probes\load_probe.exe 256 32 3 shared    # configuração padrão
-.\out\te\probes\load_probe.exe 256 32 3 noproxy   # com o contorno
+cmake --preset windows-release
+cmake --build --preset windows-release --target load_probe --parallel 4
+.\out\wr\probes\load_probe.exe 256 32 3 shared    # configuração padrão (com os patches de third_party/tracktion/)
+.\out\wr\probes\load_probe.exe 256 32 3 noproxy   # comparação sem proxy
 ```
 
 Argumentos: tamanho do bloco, faixas, segundos por etapa e modo (`shared`, `separate`, `noproxy` ou `noeffects`). Dados: [f0-4-carga.json](dados/f0-4-carga.json).

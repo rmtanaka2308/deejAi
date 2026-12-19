@@ -6,6 +6,7 @@ O deejAi usa a opção AGPLv3 do JUCE e do pacote oficial da ponte. O CMake conf
 | --- | --- | --- | --- |
 | JUCE | 9.0.7, commit `ae9ad0d7bc5f7a96d11c69b23c1560132aadb99a` | AGPLv3 | [Licença do JUCE](https://github.com/juce-framework/JUCE/blob/9.0.7/LICENSE.md) |
 | Catch2 | 3.8.1 | BSL-1.0 | [Licença do Catch2](https://github.com/catchorg/Catch2/blob/v3.8.1/LICENSE.txt) |
+| Tracktion Engine | commit `7fc40718905c2e98804584831725cb39810681e5` (`VERSION.md`: `3.5.0`; `Engine::getVersion()`: `Tracktion Engine v3.1.0`), SHA-256 `428ea858b248d2c696e245b691099eb860c7815836dab439d0c75249243df252` | GPL-3.0-or-later (opção livre da licença dupla GPL3+/comercial) | [Licença do Tracktion Engine](https://github.com/Tracktion/tracktion_engine/blob/7fc40718905c2e98804584831725cb39810681e5/LICENSE.md) |
 | SDK Microsoft.Web.WebView2 | 1.0.4402.50 | BSD-3-Clause | [Licença do pacote NuGet](https://www.nuget.org/packages/Microsoft.Web.WebView2/1.0.4402.50/License) |
 | @juce-framework/webview | 1.0.0 | AGPL-3.0-only (opção adotada) | [Pacote publicado](https://www.npmjs.com/package/@juce-framework/webview/v/1.0.0) |
 | @types/react | 19.2.2 | MIT | [Pacote publicado](https://www.npmjs.com/package/@types/react/v/19.2.2) |
@@ -17,13 +18,23 @@ O deejAi usa a opção AGPLv3 do JUCE e do pacote oficial da ponte. O CMake conf
 | vite | 7.3.1 | MIT | [Pacote publicado](https://www.npmjs.com/package/vite/v/7.3.1) |
 | vitest | 4.1.0 | MIT | [Pacote publicado](https://www.npmjs.com/package/vitest/v/4.1.0) |
 
-## Dependências de teste (fora do app)
+## Bibliotecas embutidas no Tracktion Engine
 
-Usadas apenas em experimentos opcionais desligados por padrão. Não fazem parte da compilação normal nem do executável do deejAi.
+Compiladas junto com o alvo `deejai_tracktion` a partir do código-fonte do Tracktion Engine no commit fixado acima. Licenças conferidas nos arquivos de licença e cabeçalhos do código.
 
-| Dependência | Versão | Licença | Origem |
+| Biblioteca | Caminho em `modules/` | Versão declarada | Licença |
 | --- | --- | --- | --- |
-| Tracktion Engine (`DEEJAI_TEST_TRACKTION=OFF` por padrão) | commit `7fc40718905c2e98804584831725cb39810681e5` (`VERSION.md`: `3.5.0`; `Engine::getVersion()`: `Tracktion Engine v3.1.0`), SHA-256 `428ea858b248d2c696e245b691099eb860c7815836dab439d0c75249243df252` | GPL-3.0-or-later (opção livre da licença dupla GPL3+/comercial) | [Licença do Tracktion Engine](https://github.com/Tracktion/tracktion_engine/blob/7fc40718905c2e98804584831725cb39810681e5/LICENSE.md) |
+| CHOC | `3rd_party/choc` | não declarada | ISC (`LICENSE.md`) |
+| crill | `3rd_party/crill` | não declarada | BSL-1.0 (`LICENSE.txt`) |
+| tl::expected | `3rd_party/expected` | 1.1.0 | CC0-1.0 (`expected.hpp`) |
+| libsamplerate | `3rd_party/libsamplerate` | não declarada | BSD-2-Clause (`common.h`, `samplerate.c`) |
+| magic_enum | `3rd_party/magic_enum` | 0.9.3 | MIT (`magic_enum.hpp`) |
+| rigtorp/MPMCQueue | `3rd_party/rigtorp` | não declarada | MIT (`MPMCQueue.h`) |
+| rpmalloc | `3rd_party/rpmalloc` | não declarada | Domínio público (`rpmalloc.h`) |
+| farbot | `tracktion_graph/3rd_party/farbot` | não declarada | MIT (`LICENSE`) |
+| SoundTouch | `tracktion_engine/3rd_party/soundtouch` | 2.1pre | LGPL-2.1-or-later (`FIFOSampleBuffer.h`; `BPMDetect`/`PeakFinder`/`FIFOSampleBuffer` sempre compilados, restante com `TRACKTION_ENABLE_TIMESTRETCH_SOUNDTOUCH=1`) |
+
+Outras bibliotecas presentes na árvore do Tracktion não são compiladas com as flags atuais: `doctest` (MIT, só com `TRACKTION_UNIT_TESTS=1`), `signalsmith-stretch` e `signalsmith-linear` (MIT, só com `TRACKTION_ENABLE_TIMESTRETCH_SIGNALSMITH=1`) e `airwindows` (MIT conforme `tracktion_engine.h`, só com `TRACKTION_AIR_WINDOWS=1`).
 
 ## Dependências transitivas da interface
 
