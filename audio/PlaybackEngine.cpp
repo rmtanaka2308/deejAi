@@ -9,6 +9,26 @@ namespace
 {
 struct Behaviour final : te::EngineBehaviour
 {
+    PlaybackTransport &transport;
+    explicit Behaviour(PlaybackTransport &t) : transport(t)
+    {
+    }
+    void transportBlockStarted(std::int64_t sample) noexcept override
+    {
+        transport.started(sample);
+    }
+    bool handlesTransportFades() const noexcept override
+    {
+        return true;
+    }
+    bool startsTransportFade() const noexcept override
+    {
+        return transport.starting();
+    }
+    void applyTransportFade(float *data, std::uint32_t frames, const float *history) const noexcept override
+    {
+        transport.fadeIn(data, static_cast<int>(frames), history);
+    }
     bool autoInitialiseDeviceManager() override
     {
         return false;
@@ -69,7 +89,7 @@ PlaybackEngine::Impl::Workspace::~Workspace()
 
 PlaybackEngine::Impl::Impl(ResolvePath fn, int size)
     : resolve(std::move(fn)), block(size),
-      engine(std::make_unique<Settings>(workspace.folder), nullptr, std::make_unique<Behaviour>()),
+      engine(std::make_unique<Settings>(workspace.folder), nullptr, std::make_unique<Behaviour>(transport)),
       hosted(engine.getDeviceManager().getHostedAudioDeviceInterface())
 {
     if (!resolve || block <= 0)
@@ -85,6 +105,7 @@ void PlaybackEngine::Impl::open(const ProjectSnapshot &snapshot)
 {
     if (edit)
         edit->getTransport().stop(false, false);
+    transport.request(0, State::stopped);
     media.reset();
     clips.clear();
     liveFiles.clear();
@@ -101,7 +122,8 @@ void PlaybackEngine::Impl::open(const ProjectSnapshot &snapshot)
     rate = snapshot.sampleRate;
     hosted.prepareToPlay(rate, block);
     edit = te::createEmptyEdit(engine, workspace.folder.getChildFile("session.tracktionedit"));
-    edit->playInStopEnabled = false;
+    // Keep the graph alive across pauses. Releasing it can retire nodes on audio workers.
+    edit->playInStopEnabled = true;
     // The hosted graph includes the default -3 dB master, unlike the offline graph.
     edit->getMasterVolumePlugin()->setVolumeDb(0.0f);
     for (auto *track : te::getAudioTracks(*edit))
@@ -353,12 +375,6 @@ void PlaybackEngine::apply(const ProjectSnapshot &snapshot, const std::vector<Id
     auto &transport = impl->edit->getTransport();
     const bool wasContextActive = activeFileAffected && transport.isPlayContextActive();
     const bool wasPlaying = wasContextActive && transport.isPlaying();
-    const auto resumePosition = [&] {
-        if (!wasContextActive)
-            return transport.getPosition();
-        auto *context = impl->edit->getCurrentPlaybackContext();
-        return context->getPendingPositionChange().value_or(context->getPosition());
-    }();
     if (wasContextActive)
         // Synchronously unregisters the context (DeviceManager::contextLock) and destroys
         // the node graph (LockFreeMultiThreadedNodePlayer::clearNode), so no audio thread
@@ -381,7 +397,9 @@ void PlaybackEngine::apply(const ProjectSnapshot &snapshot, const std::vector<Id
     impl->sync(snapshot);
     if (wasContextActive)
     {
-        transport.setPosition(resumePosition);
+        // After unregistering the old graph, a seek is either still requested
+        // or has been acknowledged by a completed callback (#84).
+        transport.setPosition(te::TimePosition::fromSamples(position().sample, impl->rate));
         transport.ensureContextAllocated(false);
         if (wasPlaying)
             transport.play(false);
@@ -399,6 +417,7 @@ void PlaybackEngine::prepare()
 {
     if (!impl->edit)
         throw std::logic_error("No project loaded");
+    impl->transport.prepare(impl->rate);
     auto &dm = impl->engine.getDeviceManager();
     dm.dispatchPendingUpdates();
     if (auto *out = dm.getDefaultWaveOutDevice())
@@ -412,25 +431,54 @@ void PlaybackEngine::play()
 {
     if (!impl->edit)
         throw std::logic_error("No project loaded");
-    impl->edit->getTransport().play(false);
+    const auto pos = position();
+    auto &transport = impl->edit->getTransport();
+    if (pos.state == State::playing && transport.isPlaying())
+        return;
+    transport.setPosition(te::TimePosition::fromSamples(pos.sample, impl->rate));
+    impl->transport.request(pos.sample, State::playing);
+    transport.play(false);
+}
+void PlaybackEngine::pause()
+{
+    if (position().state == State::playing)
+    {
+        impl->edit->getTransport().stop(false, false);
+        impl->transport.pause();
+    }
 }
 void PlaybackEngine::stop()
 {
     if (impl->edit)
         impl->edit->getTransport().stop(false, false);
+    impl->transport.request(0, State::stopped);
 }
 void PlaybackEngine::seek(std::int64_t sample)
 {
     if (!impl->edit)
         throw std::logic_error("No project loaded");
-    impl->edit->getTransport().setPosition(te::TimePosition::fromSeconds(double(sample) / impl->rate));
+    sample = std::clamp<std::int64_t>(sample, 0, te::toSamples(te::Edit::getMaximumEditEnd(), impl->rate));
+    impl->transport.request(sample, position().state);
+    const auto target = te::TimePosition::fromSamples(sample, impl->rate);
+    auto &transport = impl->edit->getTransport();
+    // The message-thread position may still equal the last seek target.
+    if (transport.getPosition() == target && impl->edit->getCurrentPlaybackContext())
+        impl->edit->getCurrentPlaybackContext()->postPosition(target);
+    else
+        transport.setPosition(target);
+}
+PlaybackEngine::Position PlaybackEngine::position() const noexcept
+{
+    return impl->transport.position();
 }
 void PlaybackEngine::process(float *left, float *right) noexcept
 {
     float *channels[]{left, right};
     juce::AudioBuffer<float> view(channels, 2, impl->block);
     view.clear();
+    impl->transport.begin();
     impl->hosted.processBlock(view, impl->midi);
+    impl->transport.finish(channels, impl->block);
 }
 
 PlaybackEngine::StereoBuffer PlaybackEngine::render(std::int64_t start, int frames)

@@ -4,10 +4,22 @@ O `PlaybackEngine` recebe retratos válidos do `CommandBus`. O `Edit` é descart
 
 ## Uso e threads
 
-- Na thread de mensagens, construa o motor com uma função que converte o caminho do projeto em caminho absoluto e com o tamanho do bloco. Chame `apply`, `prepare`, deixe o JUCE processar as mensagens de preparação e use `seek` (amostras), `play` e `stop`. O dispositivo é hospedado e não abre placa de som.
+- Na thread de mensagens, construa o motor com uma função que converte o caminho do projeto em caminho absoluto e com o tamanho do bloco. Chame `apply`, `prepare`, deixe o JUCE processar as mensagens de preparação e use `seek` (amostras), `play`, `pause` e `stop`. O dispositivo é hospedado e não abre placa de som.
 - Só `process` roda na thread de áudio. Entregue dois canais com um bloco cada. Aqueça o dispositivo antes de abrir a saída. Edições do mesmo projeto chegam por `apply` na thread de mensagens durante a reprodução. Interrompa os callbacks antes de trocar projeto ou taxa, preparar novamente ou destruir o motor.
 - `render(início, quantidade)` usa amostras, com o transporte parado. Devolve dois canais por meio de um WAV temporário de 32 bits. É um recurso síncrono para testes.
 - Se o Tracktion rejeitar uma mudança e `apply` lançar uma exceção, interrompa os callbacks. A próxima aplicação remonta o `Edit` e exige nova preparação.
+
+## Transporte
+
+`position()` pode ser lida em qualquer thread enquanto o motor existir. Uma única leitura atômica devolve o estado (`playing`, `paused` ou `stopped`) e a próxima amostra a tocar. Um salto já aparece nessa leitura antes de sair som. O bloco só confirma a nova posição se o pedido continuar válido. Na troca de mídia, `apply` usa esse mesmo cursor depois de retirar o contexto antigo. Assim o destino continua disponível mesmo que o Tracktion já tenha consumido o pedido e ainda não tenha atualizado a posição (#84).
+
+`pause()` mantém a próxima amostra. `play()` retoma dali. `stop()` volta a zero, inclusive depois de uma pausa. Saltar com a reprodução parada ou pausada só muda a posição. O intervalo vai de zero a 48 horas e, depois do último clipe, o transporte continua em silêncio. Esses controles não alteram o projeto nem o histórico.
+
+A transição linear dura cerca de 4 ms (192 amostras a 48 kHz). Na saída, o último valor de cada canal cai até zero. A entrada de cada voz usa a rampa complementar a partir da amostra pedida. A cauda não consome tempo da música e continua mesmo se o próximo bloco já estiver fora dos clipes. Outro salto reinicia a transição do último valor que saiu. O grafo permanece preparado entre pausas para evitar liberar nós nas threads de áudio.
+
+O [patch 0002](../third_party/tracktion/patches/0002-transporte-hospedado.patch) entrega a posição efetiva do bloco e permite substituir o fade de 40 amostras do `WaveNodeRealTime`. Na saída da mistura já seria tarde para recuperar o primeiro ataque. Só o nosso motor hospedado usa essa opção. O nó reserva espaço na preparação e lê duas amostras anteriores no mesmo acesso. O início do clipe e ataques após silêncio entram inteiros. Sobre um som contínuo, o motor estima um impulso isolado pela diferença entre a primeira amostra e a média das vizinhas. Preserva a diferença quando ela supera quatro vezes a variação local. Essa estimativa não identifica todo tipo de ataque musical.
+
+No teste com seno de 125 Hz, pico de 0,5 e salto entre fases opostas, o maior degrau natural é 0,00818. Com 40 amostras o salto chegou a 0,0250. Com 4 ms ficou em 0,00698, abaixo do limite de 0,01227 (1,5 vez o natural), e a rampa termina dentro de um bloco de 256 amostras a 48 kHz. O teste com blocos de 64 cobre a continuação da rampa.
 
 ## Mídia
 
@@ -25,4 +37,4 @@ A função `effectiveFades` em `core` calcula os fades lineares em amostras. Se 
 
 Clipes sobrepostos se somam, inclusive na mesma faixa. Faixas e master ficam em 0 dB. Mixer, roteamento e efeitos do modelo ainda não participam da reprodução. Esticamento, ajuste automático de andamento e tom, loop, crossfade automático e proxies ficam desligados.
 
-A medição cobre o callback hospedado e as threads trabalhadoras de áudio do Tracktion (`LockFreeMultiThreadedNodePlayer`) depois do aquecimento, com um arquivo por faixa e dois clipes que compartilham uma fonte, inclusive durante edições no clipe sob o cursor e mudanças de BPM (onde uma descontinuidade audível é inerente à mudança). O caso de muitas faixas lendo o mesmo arquivo está na #40. As travas internas do Tracktion seguem a exceção do ADR 0003. O teste não cobre saltos nem a volta do loop (#57).
+A medição cobre o callback hospedado e as threads trabalhadoras de áudio do Tracktion (`LockFreeMultiThreadedNodePlayer`) depois do aquecimento, com um arquivo por faixa e dois clipes que compartilham uma fonte, inclusive durante edições no clipe sob o cursor e mudanças de BPM (onde uma descontinuidade audível é inerente à mudança). O caso de muitas faixas lendo o mesmo arquivo está na #40. As travas internas do Tracktion seguem a exceção do ADR 0003. O teste inclui tocar, pausar, parar e saltar. A volta de um loop dentro do bloco não está coberta e fica para a fase 3A.
