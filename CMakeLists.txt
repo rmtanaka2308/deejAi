@@ -20,6 +20,7 @@ FetchContent_Declare(juce
     URL https://codeload.github.com/juce-framework/JUCE/zip/ae9ad0d7bc5f7a96d11c69b23c1560132aadb99a
     URL_HASH SHA256=1d4d25999df0afe26eceb2f7c2b66847efe64f88bbf95258acc306b8dca4f84a)
 FetchContent_MakeAvailable(juce)
+include(cmake/JuceModules.cmake)
 add_subdirectory(third_party/tracktion)
 include(CTest)
 if(BUILD_TESTING)
