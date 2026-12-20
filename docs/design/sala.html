@@ -1,0 +1,234 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>deejAi · Sala</title>
+<link rel="stylesheet" href="tokens.css">
+<style>
+* {box-sizing:border-box}
+body {margin:0;background:var(--surface-base);color:var(--text-primary);font:var(--size-body)/1.45 var(--font-body)}
+header,.row,nav,footer,label {display:flex;align-items:center;gap:var(--space-sm);flex-wrap:wrap}
+nav,header,footer,section {padding:var(--space-sm) var(--space-xl)}
+header,footer,.panel {background:var(--surface-panel)}
+header {min-height:58px;gap:var(--space-lg)}
+nav,small,.soft {font-size:var(--size-small);color:var(--text-secondary)}
+h1,h2,p {margin:0}
+h1,.brand {font-size:var(--size-display);letter-spacing:-.5px}
+h2 {font-size:var(--size-title)}
+.brand {font-weight:700;gap:4px}
+.brand svg {width:32px;color:var(--action)}
+button,select,input {font:inherit;color:inherit;background:var(--surface-raised);border:1px solid var(--border-control);border-radius:var(--radius-small);min-height:var(--height-control);padding:4px 12px}
+button {font-weight:var(--weight-strong)}
+button:enabled,select {cursor:pointer}
+button:hover,select:hover {border-color:var(--action)}
+:focus-visible {outline:2px solid var(--focus);outline-offset:2px}
+.primary {background:var(--action);color:var(--text-on-action);border-color:var(--action)}
+.grow {flex:1;min-width:min(190px,100%)}
+.push {margin-left:auto}
+.accent,time,.brand span {color:var(--action)}
+time,.number {font-family:var(--font-number)}
+.ok {color:var(--success)}
+.error {color:var(--danger)}
+.wait {color:var(--warning)}
+.panel,.ghost {border-radius:var(--radius-medium);padding:var(--space-md) var(--space-lg)}
+.ghost {border:1px dashed var(--border-control);color:var(--text-secondary)}
+.ghost button {color:var(--text-primary)}
+.stack {display:grid;gap:var(--space-sm)}
+.line {padding:8px 0;border-top:1px solid var(--border-divider)}
+.player {margin:16px 24px 4px;padding:16px 24px}
+.wave {width:100%;height:48px;display:block}
+.track {border-left:4px solid var(--track-mint);padding-left:12px}
+.track:last-child {border-color:var(--track-lilac)}
+.empty {padding:48px 16px;text-align:center;justify-items:center}
+footer {min-height:var(--height-dock-bar);margin-top:auto}
+#room {display:flex;flex-direction:column;min-height:calc(100vh - 50px)}
+.chat {padding:12px 24px}
+@media(max-width:760px) {
+  header,nav,section,footer,.chat {padding:8px 12px}
+  .player {margin:12px;padding:12px}
+  .push {margin-left:0}
+  select,input {max-width:100%}
+}
+input::placeholder {color:var(--text-secondary);opacity:1}
+</style>
+</head>
+<body>
+<nav aria-label="Demonstração">
+  <label>Protótipo · Cenário
+    <select id="scene">
+      <optgroup label="Fila">
+        <option value="play">Tocando · sugestão apagada</option>
+        <option value="empty">Vazia · chat fechado</option>
+        <option value="prepare">Preparando</option>
+        <option value="mix">Trocando de música</option>
+        <option value="error">Erro ao abrir arquivo</option>
+      </optgroup>
+      <optgroup label="Edição à mão">
+        <option value="accept">Sugestão aceita</option>
+        <option value="dismiss">Sugestão dispensada</option>
+        <option value="off">Sugestões desligadas</option>
+        <option value="edit">Mudar transição</option>
+        <option value="memory">O que a Sala aprendeu</option>
+        <option value="forget">Confirmar exclusão</option>
+        <option value="clear">Aprendizado apagado</option>
+      </optgroup>
+      <optgroup label="Assistente IA">
+        <option value="setup">Escolher agente e aprovação</option>
+        <option value="missing">Sem agente configurado</option>
+        <option value="cite">Primeiro pedido · citar com @</option>
+        <option value="think">Pensando</option>
+        <option value="approval">Esperando aprovação</option>
+        <option value="done">Mudança feita</option>
+        <option value="late">A troca já começou</option>
+        <option value="cancel">Pedido cancelado</option>
+      </optgroup>
+    </select>
+  </label>
+  <span>Sem áudio · use o seletor para ver cada estado</span>
+</nav>
+<div id="room"></div>
+<script>
+// Only the scenario selector changes the illustrated session.
+const scene = document.querySelector('#scene')
+const room = document.querySelector('#room')
+const suggestion = 'Mesma velocidade e tons que combinam.'
+const transition = 'Troca de graves · 16 segundos'
+const request = 'Alongue a troca @Maré → Lume e coloque @Pulso em segundo.'
+const tracks = [
+  ['Brisa', 'Lia Vale', '03:52'],
+  ['Lume', 'Caio Luz', '04:12'],
+  ['Pulso', 'Sol Prado', '03:28']
+]
+function waveform(mixing) {
+  const bars = Array.from({length:240}, (_, i) => {
+    const h = 4 + Math.abs(Math.sin(i * .14) * 18) + (i * 37 % 23)
+    const color = i < 144 ? 'track-sky' : mixing ? 'track-mint' : 'border-control'
+    return `<path stroke="var(--${color})" stroke-width="3" d="M${i*5} ${24-h/2}v${h}"/>`
+  })
+  return `<svg class="wave" aria-hidden="true" viewBox="0 0 1200 48" preserveAspectRatio="none">
+    ${bars.join('')}<path stroke="var(--surface-base)" stroke-width="8" d="M720 0v48"/>
+    <path stroke="var(--focus)" stroke-width="3" d="M720 0v48"/></svg>`
+}
+function player(state) {
+  if (state === 'empty') return ''
+  if (state === 'prepare') return `<section class="panel player stack">
+    <h2>Preparando 2 de 4 músicas…</h2>
+    <p>Estamos identificando o ritmo para fazer as trocas. Maré já pode tocar.</p>
+    <div><button class="primary">▶ Tocar</button></div></section>`
+  const mixing = ['mix','late'].includes(state)
+  return `<section class="panel player stack">
+    <div class="row">
+      <div class="grow">
+        <strong class="ok">${mixing ? 'Trocando · faltam 6 segundos' : 'Tocando agora'}</strong>
+        <h1>${mixing ? 'Maré → Lume' : 'Maré'}</h1>
+        <span class="soft">Nina Sul ${mixing ? '→ Caio Luz' : '· 120 batidas por minuto'}</span>
+      </div>
+      <div><small>${mixing ? 'Em andamento' : 'A seguir'}</small>
+        <h2>${mixing ? transition : ['accept','done','approval','think','cancel'].includes(state) ? 'Lume · Caio Luz' : 'Brisa · Lia Vale'}</h2>
+      </div>
+    </div>
+    ${waveform(mixing)}
+    <div class="row">
+      <button class="primary">Ⅱ Pausar</button><button>Próxima ›</button>
+      <time>${mixing ? '00:10 / 00:16' : '02:24 / 04:00'}</time>
+      <strong class="push">Avaliar ${mixing ? 'a troca' : 'a música'}</strong>
+      <button>👍 Gostei</button><button>👎 Não gostei</button>
+    </div></section>`
+}
+function extra(state) {
+  switch (state) {
+    case 'play': return `<div class="row ghost">
+      <div class="grow"><small>Sugestão para a próxima</small><h2>Lume · Caio Luz</h2>
+      ${suggestion} ${transition}. A parte grave de uma música dá lugar à da outra.</div>
+      <button>Aceitar · Tab</button><button>Dispensar · Esc</button></div>`
+    case 'accept': return '<div class="row ok">✓ Lume ficou em primeiro. Troca de graves por 16 segundos.<button>Desfazer</button></div>'
+    case 'dismiss': return '<p>Sugestão dispensada. Brisa continua em primeiro.</p>'
+    case 'off': return '<p>Sugestões desligadas. A fila continua em ordem automática.</p>'
+    case 'error': return '<div class="row error">⚠ Retiramos Farol.wav da fila porque o arquivo não abriu. Maré continua tocando.<button>Tentar de novo</button><button>Dispensar</button></div>'
+    case 'edit': return `<div class="panel stack"><h2>Transição · Maré → Brisa</h2>
+      <div class="row"><label>Tipo <select><option>Troca suave</option><option>Troca de graves</option><option>Corte seco</option></select></label>
+      <label>Duração em segundos <input type="number" value="8" min="1"></label>
+      <button class="primary">Aplicar</button><button>Cancelar</button></div>
+      <p>Na troca suave, uma música baixa enquanto a outra aumenta.</p>
+      <div class="ghost row"><span class="grow">Sugestão · ${transition}. Os ritmos combinam. Só os sons mais baixos mudam de uma vez.</span>
+      <button>Aceitar · Tab</button><button>Dispensar · Esc</button></div></div>`
+    case 'memory': return `<div class="panel stack"><h2>O que a Sala aprendeu</h2>
+      <p>Salvo neste computador, sem identificar quem votou. Votos insuficientes somem ao fechar a Sala.</p>
+      <div class="row line">Repetir Maré → Lume · ${transition}<button class="push">Apagar esta regra</button></div>
+      <div class="row line">Evitar Pulso → Brisa · corte seco, sem misturar as músicas<button class="push">Apagar esta regra</button></div>
+      <div><button>Apagar tudo…</button> <button>Fechar</button></div></div>`
+    case 'forget': return '<div class="panel stack"><h2>Apagar as duas regras?</h2><p>A Sala deixa de usá-las nas próximas escolhas. Suas músicas ficam no computador.</p><div><button>Cancelar</button> <button class="error">Apagar tudo</button></div></div>'
+    case 'clear': return '<div class="panel row"><strong class="ok">✓ Aprendizado apagado.</strong> Nenhuma regra salva.<button>Fechar</button></div>'
+    default: return ''
+  }
+}
+function queue(state) {
+  const add = '<button>+ Adicionar músicas…</button><button>Adicionar pasta…</button>'
+  if (state === 'empty') return `<section class="empty stack">
+    <h1>Comece com suas músicas</h1>
+    <p>Arraste arquivos ou uma pasta para cá. A Sala escolhe a ordem e mistura as músicas.</p>
+    <div class="row">${add}</div></section>`
+  const order = state === 'done' ? [1,2,0] : ['accept','approval','think','cancel'].includes(state) ? [1,0,2] :
+    ['mix','late'].includes(state) ? [0,2] : [0,1,2]
+  return `<section class="stack">
+    <div class="row"><h2>Fila · ${order.length}</h2><span class="soft">Ordem automática</span>
+    <button class="push">${state === 'off' ? 'Ativar' : 'Desligar'} sugestões</button>${add}</div>
+    ${extra(state)}
+    ${order.map((id,i) => {
+      const [name,artist,duration] = tracks[id]
+      const fixed = (['accept','approval','think','cancel'].includes(state) && i === 0) || (state === 'done' && i < 2)
+      const pending = state === 'prepare' && i > 0
+      return `<div class="row line track">
+        <span class="number">0${i+1}</span>
+        <div class="grow"><strong>${name}</strong> · ${artist}
+        ${fixed ? '<small> · Posição fixa</small>' : ''}</div>
+        <time>${duration}</time>
+        ${pending ? '<span class="wait">Preparando…</span>' :
+          `<button>Transição · ${i === 0 && fixed ? state === 'done' ? 'graves · 24 s' : 'graves · 16 s' : 'suave · 8 s'}</button>`}
+        <button aria-label="Mover ${name}">⠿ Mover</button>
+        <button aria-label="Remover ${name}">Remover</button></div>`
+    }).join('')}
+  </section>`
+}
+function chat(state) {
+  const content = {
+    setup: `<div class="row"><label>Agente <select><option>Codex</option><option>Claude Code</option></select></label>
+      <span class="ok">✓ Instalado e conectado</span>
+      <label>Mudanças <select><option>Aplicar direto</option><option>Aprovar antes</option></select></label></div>
+      <p>Ao aplicar direto, você pode desfazer as edições de cada pedido de uma vez. Pular uma música não tem volta.</p>`,
+    missing: `<h2>Escolha um agente para conversar</h2>
+      <p>A Sala funciona sem agente. Para usar o chat, conecte sua conta em um destes programas.</p>
+      <div class="row">Codex · instalado, sem conexão com a conta. Abra o Codex e escolha “Entrar”.<button>Verificar de novo</button></div>
+      <div class="row">Claude Code · não instalado.<button>Ver como instalar</button></div>`,
+    cite: `<p>Ao enviar, o Codex recebe nomes das músicas, análise, fila e transições. O áudio fica no computador.</p>
+      <div class="row"><button>@ Música · Maré</button><button>@ Transição · Maré → Brisa</button></div>
+      <div class="row"><input class="grow" aria-label="Pedido" value="Alongue a troca @"><button class="primary">Enviar</button></div>`,
+    think: `<p>Você · ${request}</p><div class="row wait">Pensando… Estou conferindo a fila enquanto a música toca.<button>Parar pedido</button></div>`,
+    approval: `<p>Você · ${request}</p><strong>Proposta para a próxima troca</strong>
+      <div class="row">Maré → Lume passa de 16 para 24 segundos. Pulso passa do terceiro para o segundo lugar.
+      <button class="primary">Aceitar</button><button>Recusar</button></div>`,
+    done: `<p>Você · ${request}</p><div class="row"><strong class="ok">✓ Mudança feita</strong>
+      A próxima troca dura 24 segundos em vez de 16. Pulso passou para segundo.<button>Desfazer pedido</button></div>
+      <div class="row"><input class="grow" aria-label="Novo pedido" placeholder="Use @ para citar uma música ou transição"><button>Enviar</button></div>`,
+    late: '<div class="row">A troca já começou. Quer alongar a próxima, de Lume para Brisa?<button>Aplicar na próxima</button><button>Recusar</button></div>',
+    cancel: '<p>Pedido cancelado. A fila e a duração da troca continuam iguais.</p>'
+  }[state]
+  return `<footer><button>✧ Assistente IA</button>
+    ${state === 'missing' ? 'Sem agente configurado' : 'Codex · ' + (state === 'approval' ? 'Aprovar antes · 1 proposta' : 'Aplicar direto')}
+    <button class="push">Configurar</button>${content ? '<button>Recolher</button>' : ''}</footer>
+    ${content ? `<section class="chat stack">${content}</section>` : ''}`
+}
+function render() {
+  const state = scene.value
+  room.innerHTML = `<header>
+    <div class="row brand"><svg viewBox="0 0 24 24" aria-hidden="true"><path stroke="currentColor" stroke-width="2.6" d="M2 10v4M6 6v12M10 2v20M14 8v8M18 5v14M22 10v4"/></svg><div>deej<span>Ai</span></div></div>
+    <h2>Sala</h2><button>Projeto</button><span class="soft">${state === 'empty' ? 'Projeto novo' : 'Fim de tarde'}</span>
+    <button class="push">Desfazer</button><button>Refazer</button><button>O que a Sala aprendeu</button>
+    </header><main>${player(state)}${queue(state)}</main>${chat(state)}`
+}
+scene.addEventListener('change', render)
+render()
+</script>
+</body>
+</html>
