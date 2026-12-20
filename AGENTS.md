@@ -30,10 +30,24 @@ Quem escreve o código não o revisa. Mudança comum tem um revisor: o Antigravi
 1. Cada tarefa é uma issue, com os códigos RF e RNF que cobre e os critérios de aceite.
 2. Um branch por tarefa, saído da `main`: `feat/…`, `fix/…`, `docs/…` ou `chore/…`.
 3. Mudança pequena, só o que a tarefa pede. Problema encontrado fora do escopo vira issue nova.
-4. Um pull request por tarefa, dizendo o que mudou, como foi testado e o que **não** foi verificado.
+4. Um pull request por tarefa, dizendo o que mudou, como foi testado e o que **não** foi verificado. O tamanho de referência é até 800 linhas alteradas, sem contar arquivo gerado. Tarefa que deve passar disso é dividida antes de começar, em partes que funcionam e são testadas sozinhas. Se não der para dividir, o pull request diz por quê.
 5. Entra na `main` com CI verde, revisão de outro agente e comentários resolvidos. Mudança em uma área que Ricardo decide espera a aprovação dele. Enquanto a CI não existir (antes da fase 0 criá-la), a revisão e os testes locais descritos no pull request valem no lugar dela.
 
 Nunca desligue, pule ou afrouxe um teste para a CI passar. Nunca diga que testou algo que não executou.
+
+### Revisão em até duas rodadas
+
+Uma rodada é a leitura dos revisores e a correção do autor. Na primeira, cada revisor lê tudo e manda todos os achados de uma vez. A segunda confere as correções e o que elas mudaram.
+
+Só problema sério impede a integração:
+
+- queda, travamento ou perda de dados;
+- som errado que dá para ouvir, em um uso plausível;
+- resultado errado apresentado como certo;
+- falha de segurança ou de privacidade;
+- quebra de uma das “Regras que não se quebram” ou de um critério de aceite da tarefa.
+
+O resto vira issue, com o caso que provoca o problema, e não segura o pull request. Se ainda houver problema sério depois da segunda rodada, o código não entra: Claude para as correções e muda a abordagem, divide a tarefa ou leva a escolha a Ricardo.
 
 ## Testes
 
