@@ -69,3 +69,55 @@ Exigir **4,5** para texto nas três superfícies e em ação, **3** para borda f
 | `--track-mint` | 10,31 | 8,38 | 6,17 | 4,65 | — |
 | `--track-lilac` | 8,85 | 7,19 | 5,29 | 3,99 | — |
 | `--track-peach` | 10,03 | 8,15 | 6,00 | 4,52 | — |
+
+## Sala simples com chat · fase 1
+
+Abra [Sala](sala.html) com [tokens.css](tokens.css) na mesma pasta. O seletor mostra 20 cenas independentes. Só ele navega entre cenas. A onda é ilustrativa e os botões representam as ações descritas abaixo. Sem arquivos, áudio, conta ou agente real.
+
+O cabeçalho mantém Projeto (abrir e salvar a mixagem), Desfazer e Refazer. Em seguida vêm reprodução, fila em largura total e Assistente IA recolhível no rodapé. Na implementação, a lista rola entre reprodução e chat. Em janela estreita, quebrar os controles em linhas sem cortar os nomes. Na 1A, retirar o rodapé e seus controles da ordem de foco. Aplicam-se os contratos gerais de teclado, foco, aviso e diálogo da proposta C.
+
+### Reprodução e fila · RF-30 a RF-32
+
+| Componente | Comportamento na implementação |
+| --- | --- |
+| Entrada | Soltar arquivos ou pasta, ou ativar Adicionar músicas ou Adicionar pasta. Mostrar quantas já estão prontas. Liberar Tocar assim que houver uma pronta. |
+| Transporte | Espaço fora dos controles alterna Tocar e Pausar. Próxima troca no próximo ponto musical adequado. Durante a troca, indicar os dois nomes e o tempo restante. Anunciar mudança de estado, sem ler cada segundo. |
+| Linha da fila | A transição em cada linha leva **àquela música**. Arrastar Mover ou ativá-lo e usar ↑ e ↓, Enter confirma, Esc cancela. Anunciar nome e nova posição. A música movida fica fixa, as demais seguem a ordem automática. Remover tira da fila e mantém o arquivo. Oferecer Desfazer. Preservar a reprodução e a troca em andamento. |
+| Preparo atrasado e falha | Usar outra pronta, depois tentar a próxima na velocidade original com corte seco. Sem opção, reduzir o volume no fim da atual e avisar que não há outra disponível. Arquivo que não abre sai da fila. Manter nome, motivo e ações Tentar de novo e Dispensar. |
+| Voto | Mostrar o alvo junto de Gostei e Não gostei. Do início da troca até 10 segundos depois, avaliar o par, tipo e duração. Fora dessa janela, avaliar a música. Na negativa durante a troca, oferecer corrigir o alvo para a música. A janela é proposta para avaliação. |
+
+### Escolha manual e memória · RF-33 e RF-39
+
+- **Sugestão apagada.** Ao escolher a próxima, mostrar uma única proposta tracejada antes da primeira linha. “A seguir” continua indicando a escolha vigente. A proposta local inclui motivo, tipo e duração. No contexto de edição, Tab aceita quando a sugestão está ativa, Esc dispensa e prosseguir na edição a ignora. Fora desse contexto, Tab navega normalmente. Aceitar e Dispensar também são botões.
+- **Aceita, dispensada ou desligada.** Aceitar fixa a música e aplica a troca em um passo de desfazer. Dispensar mantém a fila e impede repetição no mesmo lugar. Retirar proposta vencida imediatamente. Desligar sugestões mantém a ordem automática e a edição à mão, inclusive sem agente.
+- **Transição.** Abrir na própria fila. Troca suave reduz uma música enquanto aumenta a outra. Troca de graves passa os sons graves de uma para a outra. Corte seco muda de uma vez e dispensa duração. Exibir segundos, validar o intervalo permitido pelo motor e explicar qualquer limite antes de aplicar. Aplicar reúne os ajustes em uma edição. Cancelar restaura o estado anterior. Aceitar a sugestão do editor aplica tipo e duração juntos.
+- **Aprendizado.** Listar as regras confirmadas por votos suficientes, sem autoria, salvas no computador. Contagens incompletas somem ao fechar. Confirmar a remoção de uma regra pelo nome ou de todas pela quantidade, com foco inicial em Cancelar. Após a última, anunciar “Nenhuma regra salva”. Apagar regras preserva músicas e arquivos.
+
+### Assistente IA · RF-09, RF-11, RF-12 e RF-29
+
+| Estado | Comportamento na implementação |
+| --- | --- |
+| Recolhido | Preservar pedido e proposta e indicar pendências na barra. Reabrir pelo botão. Esc recolhe após fechar a busca. |
+| Configurar | Escolher Codex ou Claude Code e conferir instalação e acesso para o escolhido. Orientar instalação ou entrada no próprio agente, depois verificar de novo. Sem crédito ou conexão, explicar a causa e oferecer trocar de agente. A Sala continua disponível. |
+| Primeiro pedido | Avisar o que vai ao serviço antes de Enviar. @ busca músicas e transições da fila pelo nome. Usar as teclas da lista de citações acima e vincular por UUID. Na Sala não há seleção de trechos. |
+| Pensando | Mostrar o pedido e o andamento sem interromper o som. Parar pedido descarta mudanças pendentes e informa o que já aconteceu. |
+| Aprovar antes | Mostrar antes e depois, quando entra e ações Aceitar e Recusar. Recusar descarta o rascunho. Se a troca começou, oferecer a próxima e aguardar confirmação. |
+| Aplicar direto | Padrão proposto. Mostrar o que mudou e quando será ouvido. Desfazer pedido reverte todas as edições juntas em ambos os modos. Ações imediatas como Próxima só acontecem na aplicação e não voltam atrás. |
+
+### Contraste da Sala
+
+Razões para 1 recalculadas dos tokens atuais pela fórmula WCAG acima. A sugestão usa texto secundário sobre a base sem transparência. A borda tracejada usa a cor de controle. Divisórias são decorativas. O cursor amarelo tem separação escura da onda. O texto escuro sobre a ação azul chega a **10,99**.
+
+| Frente | Base | Painel | Elevada |
+| --- | ---: | ---: | ---: |
+| Texto principal | 17,07 | 14,78 | 11,45 |
+| Texto secundário | 10,83 | 9,38 | 7,26 |
+| Borda de controle | 7,18 | 6,21 | 4,81 |
+| Ação | 11,42 | 9,89 | 7,66 |
+| Erro | 9,24 | 8,00 | 6,20 |
+| Atenção | 12,95 | 11,22 | 8,69 |
+| Sucesso | 11,78 | 10,20 | 7,91 |
+| Foco | 15,87 | 13,74 | 10,65 |
+| Onda azul | 10,74 | 9,30 | 7,20 |
+| Verde menta | 11,20 | 9,70 | 7,52 |
+| Lilás | 9,22 | 7,99 | 6,19 |
