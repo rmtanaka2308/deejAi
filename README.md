@@ -6,14 +6,16 @@ O esqueleto da fase 0 abre uma janela nativa e mostra a versão e o estado do mo
 
 ## Base técnica
 
-- Motor de áudio em C++ com JUCE
+- Motor de áudio em C++ com JUCE e Tracktion Engine
 - Interface em React dentro do WebView do JUCE
 - Windows primeiro, depois Linux e macOS
 - IA pela assinatura que o usuário já tem (Claude Code ou Codex), com as ferramentas do estúdio via MCP
 
+O modelo e o barramento ficam em `core/`. O contrato de comandos fica em `contract/` e o armazenamento em `storage/`. Esses módulos e seus testes compilam e ligam sem o Tracktion. No app, só `audio/` usa o Tracktion diretamente. As provas em `probes/` também têm acesso a ele.
+
 ## Compilar, testar e abrir no Windows
 
-Use o Windows 11 x64 com Visual Studio 2022 Build Tools, a carga de trabalho **Desenvolvimento para desktop com C++** (MSVC v143 e Windows SDK) e o Microsoft Edge WebView2 Runtime Evergreen. O CMake baixa o SDK do WebView2, JUCE e Catch2. Tenha CMake 3.25 ou mais recente, Ninja e Node.js 22.12 ou mais recente com npm no PATH. A primeira compilação precisa de internet. Prefira um caminho curto para o clone.
+Use o Windows 11 x64 com Visual Studio 2022 Build Tools, a carga de trabalho **Desenvolvimento para desktop com C++** (MSVC v143 e Windows SDK) e o Microsoft Edge WebView2 Runtime Evergreen. O CMake baixa o SDK do WebView2, JUCE, Tracktion Engine e Catch2. Tenha Git, CMake 3.25 ou mais recente, Ninja e Node.js 22.12 ou mais recente com npm no PATH. A primeira compilação precisa de internet. Prefira um caminho curto para o clone.
 
 Na raiz do clone, execute no PowerShell:
 
@@ -21,7 +23,7 @@ Na raiz do clone, execute no PowerShell:
 .\build.cmd debug abrir
 ```
 
-O script localiza o MSVC com vswhere, configura o Ninja, instala as dependências da interface com `npm ci`, compila a página React e a incorpora ao executável. O CTest roda o teste do motor, os testes Vitest e um autoteste que abre uma janela WebView2 real. O autoteste confirma a versão e o evento recebidos pela página, fecha a janela e devolve erro se a comunicação ultrapassar 30 segundos. Execute em uma sessão gráfica.
+O script localiza o MSVC com vswhere, configura o Ninja, instala as dependências da interface com `npm ci`, compila a página React e a incorpora ao executável. O CTest roda os testes dos módulos, verifica o isolamento do Tracktion e executa os testes Vitest e um autoteste que abre uma janela WebView2 real. O autoteste confirma a versão e o evento recebidos pela página, fecha a janela e devolve erro se a comunicação ultrapassar 30 segundos. Execute em uma sessão gráfica.
 
 Com `abrir`, o script abre outra janela para uso após os testes. Para apenas compilar e testar, use `.\build.cmd debug` ou `.\build.cmd release`. Para abrir depois, execute `out\wd\app\deejai_app_artefacts\Debug\deejAi.exe` ou `out\wr\app\deejai_app_artefacts\Release\deejAi.exe`. Os arquivos da página vêm do próprio aplicativo. O WebView2 mantém seu perfil em `%LOCALAPPDATA%\deejAi\WebView2`, e o autoteste usa uma pasta temporária própria.
 

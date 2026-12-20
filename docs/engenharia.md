@@ -420,19 +420,31 @@ Fontes: [fastframe](https://fastframe.dev), [Spotifast](https://raw.githubuserco
 
 Este documento é a fonte da verdade do projeto: cada tarefa pedida a um agente cita os códigos RF e RNF que ela cobre. As regras de trabalho ficam em [AGENTS.md](../AGENTS.md), na raiz do repositório, e valem para todos os agentes.
 
-Estrutura de pastas sugerida:
+Estrutura atual do repositório
 
 ```
-engine/        motor de áudio, modelo, comandos (C++, JUCE)
+core/          modelo, comandos, barramento, trabalhos longos e versão do app
+contract/      esquema, validação e ponte entre JSON e o barramento
+storage/       criação, abertura, salvamento e recuperação de projetos
+audio/         integração com o Tracktion, por enquanto só a consulta de versão
 app/           janela, WebView e ligação entre as partes (C++)
-mcp/           servidor MCP local (C++), fase 2
 ui/            interface (React no WebView)
+probes/        provas de áudio, carga, time-stretch e correções do Tracktion
+third_party/   configuração do Tracktion e correções locais
+tests/         testes que cruzam módulos
+docs/          este documento e o registro de decisões
+```
+
+O contrato depende de `core`. O armazenamento usa `core` e `contract`. Só `audio` liga o Tracktion como dependência privada entre as bibliotecas do app. Os cabeçalhos públicos de `audio` não expõem tipos dele. As provas em `probes/` podem usá-lo diretamente ([ADR 0003](adr/0003-tracktion-engine.md)).
+
+Pastas sugeridas para as próximas fases
+
+```
+mcp/           servidor MCP local (C++), fase 2
 bridge/        ponte de agentes (TypeScript: Claude Code e Codex), fase 2
 analysis/      análise, stretch, stems, fase 3
 library/       biblioteca local, Spotify, MusicBrainz, fases 3 e 4
 room/          modo sala, fase 5
-tests/         testes que cruzam módulos
-docs/          este documento e o registro de decisões
 ```
 
 Cada pasta nasce quando a fase dela começa.
