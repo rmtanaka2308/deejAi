@@ -158,11 +158,11 @@ O app tem um dono único do estado: o Modelo do projeto. Interface, IA e modo sa
 | Servidor da sala | C++ ou TypeScript | Sessão, convidados, votos, fila de temas, escolha da próxima faixa | WebSocket (arquitetura de rede em aberto) |
 | DJ automático | C++ | Ordena a fila, escolhe ponto de troca e tipo de transição, e monta a mixagem com comandos do barramento | Usa Analisador e Time-stretch |
 | Decks ao vivo | C++ | Tocar duas músicas com controle na hora. Pode precisar de um tocador nosso, fora do Tracktion (a decidir no teste de risco da fase 2) | JUCE; Signalsmith Stretch (sugestão) |
-| Memória da sala | C++ | Contagem de votos e gosto salvo | SQLite, a mesma da biblioteca (sugestão) |
+| Memória da sala | C++ | O que os votos confirmaram e o gosto salvo. Contagem incompleta fica só na memória | SQLite, a mesma da biblioteca (sugestão) |
 
 ## Formato de dados do projeto
 
-Sugestão: um projeto é uma pasta com um arquivo `projeto.json` legível, as mídias copiadas ou referenciadas e um cache de análise. JSON legível ajuda a depurar e deixa a IA ler o estado, mas ela só escreve pelas ferramentas MCP (RNF-06).
+Sugestão: um projeto é uma pasta com um arquivo `projeto.json` legível, as mídias copiadas ou referenciadas e um cache de análise. JSON legível ajuda a depurar. A IA não abre esse arquivo: lê e muda o projeto só pelas ferramentas MCP (RNF-06).
 
 ```
 MeuProjeto/
@@ -242,7 +242,7 @@ As ferramentas se dividem em três tipos. As de **edição** são comandos do ba
 | Grupo | Ferramentas |
 | --- | --- |
 | Leitura | `get_project`, `list_tracks`, `get_track`, `get_clip`, `list_media`, `get_analysis`, `get_mix_report` |
-| Sala | `get_queue`, `add_to_queue`, `move_in_queue`, `remove_from_queue`, `set_transition`, `play_next` |
+| Sala | `get_queue`, `add_to_queue`, `move_in_queue`, `remove_from_queue`, `set_transition`, `play_next`. Votar, apagar o que foi aprendido e aceitar sugestões são só da pessoa (sugestão) |
 | Arranjo | `import_media`, `add_track`, `remove_track`, `create_clip`, `move_clip`, `split_clip`, `trim_clip`, `duplicate_clip`, `delete_clip`, `set_clip_fades` |
 | Mixer | `set_volume`, `set_pan`, `set_mute`, `set_solo`, `route_track`, `add_bus` |
 | Efeitos | `add_effect`, `remove_effect`, `set_effect_params`, `list_effect_types` |
@@ -373,11 +373,12 @@ Enquanto a pessoa mexe, o app sugere o próximo passo, como um autocompletar:
 
 **De onde vem (decisão de Ricardo, 20/12/2026).** O próprio app calcula, com a análise das músicas e os votos. Não usa o agente, a internet nem a assinatura, e por isso aparece na hora: menos de 100 ms (sugestão).
 
-**Regras (sugestão)**
+**Aceitar é uma edição comum:** passa pelo barramento e se desfaz com um passo. Nada muda no projeto antes do aceite.
 
-- A sugestão aparece apagada, no lugar onde a mudança entraria. `Tab` ou um clique aceita, `Esc` dispensa, e continuar mexendo a ignora. Nada muda no projeto antes do aceite.
+**Como aparece (sugestão)**
+
+- A sugestão aparece apagada, no lugar onde a mudança entraria. `Tab` ou um clique aceita, `Esc` dispensa, e continuar mexendo a ignora.
 - É uma por vez, e some se deixar de valer. Dispensada, não volta para o mesmo lugar.
-- Aceitar é uma edição comum: passa pelo barramento e se desfaz com um passo.
 - Dá para desligar.
 
 ## Chat com a IA nos três modos
