@@ -1,0 +1,23 @@
+add_library(storage
+    PathUtils.cpp
+    AtomicFile.cpp
+    ProjectCodec.cpp
+    Autosave.cpp
+    ProjectSession.cpp)
+target_include_directories(storage PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}")
+target_link_libraries(storage PUBLIC engine)
+
+if(BUILD_TESTING)
+    add_executable(storage_crash_writer
+        CrashWriterMain.cpp)
+    target_link_libraries(storage_crash_writer PRIVATE storage)
+
+    add_executable(storage_tests
+        StorageTests.cpp
+        CrashRecoveryTests.cpp
+        RegressionTests.cpp)
+    target_link_libraries(storage_tests PRIVATE storage Catch2::Catch2WithMain)
+    target_compile_definitions(storage_tests PRIVATE
+        STORAGE_CRASH_WRITER_PATH="$<TARGET_FILE:storage_crash_writer>")
+    add_test(NAME storage.persistence COMMAND storage_tests)
+endif()

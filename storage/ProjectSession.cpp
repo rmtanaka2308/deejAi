@@ -1,0 +1,1976 @@
+#include "ProjectSession.h"
+
+#include "Autosave.h"
+#include "PathUtils.h"
+#include "ProjectCodec.h"
+
+#include <algorithm>
+#include <atomic>
+#include <condition_variable>
+#include <deque>
+#include <exception>
+#include <fstream>
+#include <future>
+#include <istream>
+#include <memory>
+#include <mutex>
+#include <sstream>
+#include <thread>
+#include <utility>
+
+namespace deejai
+{
+namespace
+{
+using namespace storage;
+
+struct CompletionQueue
+{
+    std::mutex mutex;
+    std::deque<std::function<void()>> items;
+
+    void push(std::function<void()> fn)
+    {
+        std::lock_guard<std::mutex> lock(mutex);
+        items.push_back(std::move(fn));
+    }
+
+    // Callers hold a shared_ptr<CompletionQueue> on the stack so even if a
+    // callback destroys ProjectSession, draining remaining tombstoned tasks
+    // stays memory-safe. One at a time: a callback may throw or drain again, and
+    // the ones after it must still be in the queue.
+    void drain()
+    {
+        for (;;)
+        {
+            std::function<void()> fn;
+            {
+                std::lock_guard<std::mutex> lock(mutex);
+                if (items.empty())
+                    break;
+                fn = std::move(items.front());
+                items.pop_front();
+            }
+            if (fn)
+                fn();
+        }
+    }
+};
+
+class SerialIoWorker
+{
+  public:
+    SerialIoWorker() : thread_([this] { run(); })
+    {
+    }
+
+    ~SerialIoWorker()
+    {
+        stopAndJoin();
+    }
+
+    SerialIoWorker(const SerialIoWorker &) = delete;
+    SerialIoWorker &operator=(const SerialIoWorker &) = delete;
+
+    void enqueue(std::function<void()> task)
+    {
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            if (stopping_)
+                return;
+            tasks_.push_back(std::move(task));
+        }
+        cv_.notify_one();
+    }
+
+    void waitIdle()
+    {
+        std::unique_lock<std::mutex> lock(mutex_);
+        idleCv_.wait(lock, [this] { return tasks_.empty() && inFlight_ == 0; });
+    }
+
+    void stopAndJoin()
+    {
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            if (joined_)
+                return;
+            stopping_ = true;
+        }
+        cv_.notify_all();
+        if (thread_.joinable())
+            thread_.join();
+        std::lock_guard<std::mutex> lock(mutex_);
+        joined_ = true;
+    }
+
+  private:
+    void run()
+    {
+        for (;;)
+        {
+            std::function<void()> task;
+            {
+                std::unique_lock<std::mutex> lock(mutex_);
+                cv_.wait(lock, [this] { return !tasks_.empty() || stopping_; });
+                if (tasks_.empty())
+                {
+                    if (stopping_)
+                        return;
+                    continue;
+                }
+                task = std::move(tasks_.front());
+                tasks_.pop_front();
+                ++inFlight_;
+            }
+
+            try
+            {
+                if (task)
+                    task();
+            }
+            catch (...)
+            {
+                // Individual tasks already convert exceptions to StorageError;
+                // this final guard prevents std::terminate() on the worker thread.
+            }
+
+            {
+                std::lock_guard<std::mutex> lock(mutex_);
+                --inFlight_;
+                if (tasks_.empty() && inFlight_ == 0)
+                    idleCv_.notify_all();
+            }
+        }
+    }
+
+    std::mutex mutex_;
+    std::condition_variable cv_;
+    std::condition_variable idleCv_;
+    std::deque<std::function<void()>> tasks_;
+    bool stopping_ = false;
+    bool joined_ = false;
+    std::size_t inFlight_ = 0;
+    std::thread thread_;
+};
+
+// Records every single file and directory actually created by one operation so
+// rollback can undo ONLY our own creations in reverse order without ever calling
+// recursive remove_all() (which could wipe third-party files created concurrently).
+// Rolls back on destruction unless committed, so early returns and exceptions are covered.
+struct CreationTracker
+{
+    CreationTracker() = default;
+    CreationTracker(const CreationTracker &) = delete;
+    CreationTracker &operator=(const CreationTracker &) = delete;
+
+    ~CreationTracker()
+    {
+        if (committed)
+            return;
+        try
+        {
+            rollback();
+        }
+        catch (...)
+        {
+            // Leaving a file behind is safer than terminating the app.
+        }
+    }
+
+    void commit() noexcept
+    {
+        committed = true;
+    }
+
+    // What we wrote to the file, read again only if it has to be undone.
+    using OpenOriginal = std::function<std::unique_ptr<std::istream>()>;
+
+    struct Entry
+    {
+        std::filesystem::path path;
+        std::optional<FileIdentity> file; // Empty for directories.
+        OpenOriginal original;
+    };
+
+    std::vector<Entry> entries;
+    bool committed = false;
+
+    void recordFile(std::filesystem::path path, OpenOriginal original)
+    {
+        // A file we cannot identify is left alone: a leftover is better than deleting someone else's.
+        if (auto identity = fileIdentityLong(path))
+            entries.push_back({std::move(path), identity, std::move(original)});
+    }
+
+    void recordDirectory(std::filesystem::path path)
+    {
+        entries.push_back({std::move(path), std::nullopt, {}});
+    }
+
+    OperationResult createSingleDir(const std::filesystem::path &dir)
+    {
+        std::error_code ec;
+        const bool created = createDirectorySingleLong(dir, ec);
+        if (ec)
+        {
+            return OperationResult::failure(
+                {StorageErrorCode::IoError, pathToUtf8(dir), "Failed to create directory: " + ec.message()});
+        }
+        if (created)
+            recordDirectory(dir);
+        return OperationResult::success();
+    }
+
+    // For folders inside a target that started empty: one that already exists was put there by
+    // another program, and could even be a junction leading out of the project.
+    OperationResult createOwnDir(const std::filesystem::path &dir)
+    {
+        const auto before = entries.size();
+        auto created = createSingleDir(dir);
+        if (created && entries.size() == before)
+        {
+            return OperationResult::failure({StorageErrorCode::TargetNotEmpty, pathToUtf8(dir),
+                                             "Destination folder was created by another program"});
+        }
+        return created;
+    }
+
+    OperationResult createDirChain(const std::filesystem::path &targetDir)
+    {
+        std::vector<std::filesystem::path> missing;
+        auto cursor = targetDir;
+        while (!cursor.empty())
+        {
+            std::error_code ec;
+            const auto kind = classifyEntryNoFollow(cursor, ec);
+            if (kind == EntryKind::Error)
+            {
+                return OperationResult::failure(
+                    {StorageErrorCode::IoError, pathToUtf8(cursor), "Failed to inspect directory: " + ec.message()});
+            }
+            if (kind != EntryKind::NotFound)
+                break;
+            missing.push_back(cursor);
+            auto parent = cursor.parent_path();
+            if (parent == cursor)
+                break;
+            cursor = std::move(parent);
+        }
+
+        for (auto it = missing.rbegin(); it != missing.rend(); ++it)
+        {
+            if (auto r = createSingleDir(*it); !r)
+                return r;
+        }
+        return OperationResult::success();
+    }
+
+    void rollback() const
+    {
+        for (auto it = entries.rbegin(); it != entries.rend(); ++it)
+        {
+            std::error_code ec;
+            if (!it->file.has_value())
+            {
+                // Non-recursive removal ONLY if empty: never deletes third-party files.
+                if (isDirectoryEmptyLong(it->path, ec) && !ec)
+                    removeFileLong(it->path, ec);
+            }
+            else
+            {
+                if (const auto original = it->original(); original && *original)
+                    removeFileIfSameLong(it->path, *it->file, *original);
+            }
+        }
+    }
+};
+
+// A failed publish normally leaves no file of ours, and an existing one belongs to another program.
+// The exception is a file that went live but whose directory entry could not be confirmed on disk.
+void recordPublishedFile(CreationTracker &tracker, const std::filesystem::path &file, const std::string &content,
+                         const OperationResult &written)
+{
+    if (written.error.has_value() && written.error->code == StorageErrorCode::SwapCompletedWithoutDirSync)
+        tracker.recordFile(file, [content] { return std::make_unique<std::istringstream>(content); });
+}
+
+OperationResult prepareEmptyTargetDir(const std::filesystem::path &targetDir, CreationTracker &tracker)
+{
+    if (targetDir.empty())
+        return OperationResult::failure({StorageErrorCode::InvalidPath, {}, "Target project directory is empty"});
+
+    const auto targetUtf8 = pathToUtf8(targetDir);
+    std::error_code ec;
+    const bool exists = pathExistsLong(targetDir, ec);
+    if (ec)
+    {
+        return OperationResult::failure(
+            {StorageErrorCode::IoError, targetUtf8, "Failed to inspect target directory: " + ec.message()});
+    }
+
+    if (exists)
+    {
+        if (!isDirectoryLong(targetDir, ec) || ec)
+        {
+            return OperationResult::failure(
+                {StorageErrorCode::TargetNotEmpty, targetUtf8, "Target path exists and is not a directory"});
+        }
+        const bool empty = isDirectoryEmptyLong(targetDir, ec);
+        if (ec)
+        {
+            return OperationResult::failure(
+                {StorageErrorCode::IoError, targetUtf8, "Failed to read target directory: " + ec.message()});
+        }
+        if (!empty)
+        {
+            return OperationResult::failure(
+                {StorageErrorCode::TargetNotEmpty, targetUtf8, "Target project directory is not empty"});
+        }
+        return OperationResult::success();
+    }
+
+    return tracker.createDirChain(targetDir);
+}
+
+std::vector<MissingMedia> scanMissingMedia(const std::filesystem::path &projectDir, const ProjectSnapshot &snapshot)
+{
+    std::vector<MissingMedia> missing;
+    for (const auto &item : snapshot.media)
+    {
+        if (isStoredPathAbsolute(item.path))
+        {
+            const auto resolved = utf8ToPath(item.path);
+            std::error_code ec;
+            if (!isRegularFileLong(resolved, ec) || ec)
+                missing.push_back(MissingMedia{item.id, item.path, resolved});
+            continue;
+        }
+
+        if (isRelativePathEscapingRoot(item.path))
+        {
+            // Never probe outside the project directory for escaping relative paths.
+            missing.push_back(MissingMedia{item.id, item.path, {}});
+            continue;
+        }
+
+        const auto resolved = (projectDir / utf8ToPath(item.path)).lexically_normal();
+        std::error_code ec;
+        const bool exists = isRegularFileLong(resolved, ec) && !ec;
+        if (!exists || !isPathWithinDirectory(resolved, projectDir))
+            missing.push_back(MissingMedia{item.id, item.path, resolved});
+    }
+    return missing;
+}
+
+std::optional<StorageError> checkMediaPathsForSaveAs(const ProjectSnapshot &snapshot)
+{
+    for (std::size_t i = 0; i < snapshot.media.size(); ++i)
+    {
+        const auto &item = snapshot.media[i];
+        if (isStoredPathAbsolute(item.path))
+            continue;
+        if (isRelativePathEscapingRoot(item.path))
+        {
+            return StorageError{StorageErrorCode::PathEscapesProject, "media[" + std::to_string(i) + "].path",
+                                "Relative media path escapes project directory: " + item.path};
+        }
+    }
+    return std::nullopt;
+}
+
+OperationResult copySubtreeSafe(
+    const std::filesystem::path &srcDir, const std::filesystem::path &dstDir, const std::filesystem::path &sourceRoot,
+    CreationTracker &tracker,
+    const std::function<OperationResult(const std::filesystem::path &, const std::filesystem::path &)> &copyFileHook)
+{
+    std::error_code ec;
+    const auto rootKind = classifyEntryNoFollow(srcDir, ec);
+    if (rootKind == EntryKind::NotFound)
+        return OperationResult::success();
+    if (rootKind == EntryKind::Error)
+    {
+        return OperationResult::failure(
+            {StorageErrorCode::IoError, pathToUtf8(srcDir), "Failed to access source folder: " + ec.message()});
+    }
+    if (rootKind == EntryKind::DirectorySymlinkOrJunction || rootKind == EntryKind::FileSymlink)
+    {
+        return OperationResult::failure({StorageErrorCode::PathEscapesProject, pathToUtf8(srcDir),
+                                         "Directory symlink or junction is not allowed inside project assets"});
+    }
+    if (rootKind != EntryKind::Directory)
+    {
+        return OperationResult::failure(
+            {StorageErrorCode::IoError, pathToUtf8(srcDir), "Expected a directory while copying project assets"});
+    }
+
+    const auto longSrc = toNativeLongPath(srcDir);
+    std::filesystem::directory_iterator it(longSrc, ec);
+    if (ec)
+    {
+        return OperationResult::failure(
+            {StorageErrorCode::IoError, pathToUtf8(srcDir), "Failed to list source subfolder: " + ec.message()});
+    }
+
+    const std::filesystem::directory_iterator end;
+    for (; !ec && it != end; it.increment(ec))
+    {
+        // Copy using the native filename directly without UTF-8 conversion so
+        // arbitrary valid OS filenames never throw on conversion.
+        const auto nativeName = it->path().filename();
+        const auto childSrc = srcDir / nativeName;
+        const auto childDst = dstDir / nativeName;
+
+        std::error_code kindEc;
+        const auto kind = classifyEntryNoFollow(childSrc, kindEc);
+        if (kind == EntryKind::Error)
+        {
+            return OperationResult::failure(
+                {StorageErrorCode::IoError, pathToUtf8(childSrc), "Failed to inspect entry: " + kindEc.message()});
+        }
+        if (kind == EntryKind::DirectorySymlinkOrJunction)
+        {
+            return OperationResult::failure({StorageErrorCode::PathEscapesProject, pathToUtf8(childSrc),
+                                             "Directory symlink or junction is not allowed inside media/stems"});
+        }
+        if (kind == EntryKind::FileSymlink)
+        {
+            std::error_code targetEc;
+            const auto resolved = std::filesystem::canonical(toNativeLongPath(childSrc), targetEc);
+            if (targetEc || !isPathWithinDirectory(resolved, sourceRoot))
+            {
+                return OperationResult::failure({StorageErrorCode::PathEscapesProject, pathToUtf8(childSrc),
+                                                 "File symlink target escapes source project directory"});
+            }
+        }
+
+        if (kind == EntryKind::Directory)
+        {
+            if (auto own = tracker.createOwnDir(childDst); !own)
+                return own;
+            if (auto sub = copySubtreeSafe(childSrc, childDst, sourceRoot, tracker, copyFileHook); !sub)
+                return sub;
+        }
+        else if (kind == EntryKind::RegularFile || kind == EntryKind::FileSymlink)
+        {
+            // The destination started empty, so anything already here belongs to another program.
+            std::error_code dstEc;
+            if (classifyEntryNoFollow(childDst, dstEc) != EntryKind::NotFound)
+            {
+                return OperationResult::failure({StorageErrorCode::TargetNotEmpty, pathToUtf8(childDst),
+                                                 "Destination file was created by another program"});
+            }
+
+            OperationResult copied = OperationResult::success();
+            bool createdByOther = false;
+            if (copyFileHook)
+            {
+                copied = copyFileHook(childSrc, childDst);
+            }
+            else
+            {
+                std::error_code copyEc;
+                if (!copyFileLong(childSrc, childDst, copyEc) || copyEc)
+                {
+                    createdByOther = copyEc == std::errc::file_exists;
+                    copied = OperationResult::failure(
+                        {StorageErrorCode::IoError, pathToUtf8(childDst),
+                         "Failed to copy project asset: " + (copyEc ? copyEc.message() : "unknown error")});
+                }
+            }
+
+            std::error_code existsEc;
+            if (!createdByOther && pathExistsLong(childDst, existsEc) && !existsEc)
+                tracker.recordFile(childDst, [childSrc] {
+                    return std::make_unique<std::ifstream>(toNativeLongPath(childSrc), std::ios::binary);
+                });
+            if (!copied)
+                return copied;
+        }
+    }
+    if (ec)
+    {
+        return OperationResult::failure({StorageErrorCode::IoError, pathToUtf8(srcDir),
+                                         "Failed while iterating source subfolder: " + ec.message()});
+    }
+
+    return OperationResult::success();
+}
+
+// --- Shared single-source-of-truth disk I/O functions (used by both sync and async) ---
+
+OperationResult createProjectOnDisk(const std::filesystem::path &targetDir, const ProjectSnapshot &snap,
+                                    AtomicWriteOptions atomicOpts,
+                                    const std::function<void(const std::filesystem::path &)> &beforeWrite)
+{
+    try
+    {
+        auto serialized = serializeProject(snap);
+        if (!serialized)
+            return OperationResult::failure(std::move(*serialized.error));
+
+        CreationTracker tracker;
+        if (auto prep = prepareEmptyTargetDir(targetDir, tracker); !prep)
+        {
+            return prep;
+        }
+
+        const auto mediaDir = targetDir / utf8ToPath(kMediaDirName);
+        const auto stemsDir = targetDir / utf8ToPath(kStemsDirName);
+        const auto backupsDir = targetDir / utf8ToPath(kBackupsDirName);
+        const auto cacheDir = targetDir / utf8ToPath(kCacheDirName);
+        const auto analysisDir = cacheDir / utf8ToPath(kAnalysisCacheSubdir);
+
+        if (auto r = tracker.createOwnDir(mediaDir); !r)
+        {
+            return r;
+        }
+        if (auto r = tracker.createOwnDir(stemsDir); !r)
+        {
+            return r;
+        }
+        if (auto r = tracker.createOwnDir(backupsDir); !r)
+        {
+            return r;
+        }
+        if (auto r = tracker.createOwnDir(cacheDir); !r)
+        {
+            return r;
+        }
+        if (auto r = tracker.createOwnDir(analysisDir); !r)
+        {
+            return r;
+        }
+
+        const auto projectFile = targetDir / utf8ToPath(kProjectFileName);
+        if (beforeWrite)
+            beforeWrite(projectFile);
+
+        atomicOpts.replaceMode = ReplaceMode::FailIfExists;
+        auto written = atomicWriteFile(projectFile, serialized.jsonText, atomicOpts);
+        if (!written)
+        {
+            recordPublishedFile(tracker, projectFile, serialized.jsonText, written);
+            return written;
+        }
+        tracker.commit();
+        return OperationResult::success();
+    }
+    catch (const std::exception &e)
+    {
+        return OperationResult::failure(
+            {StorageErrorCode::IoError, pathToUtf8(targetDir), std::string("Unexpected I/O error: ") + e.what()});
+    }
+    catch (...)
+    {
+        return OperationResult::failure(
+            {StorageErrorCode::IoError, pathToUtf8(targetDir), "Unexpected unknown I/O error"});
+    }
+}
+
+struct LoadedProjectPayload
+{
+    bool ok = false;
+    std::optional<StorageError> error;
+    std::optional<CommandBus::ValidatedSnapshot> validated;
+    std::vector<MissingMedia> missingMedia;
+    std::optional<BackupInfo> newerBackup;
+};
+
+LoadedProjectPayload loadProjectFromDisk(const std::filesystem::path &projectDir,
+                                         const std::filesystem::path &jsonFilePath, bool scanBackups,
+                                         bool cleanAbandonedTemps, std::chrono::seconds minTempAge,
+                                         bool requireBackupConstraints, const Id &expectedProjectId)
+{
+    LoadedProjectPayload out;
+    try
+    {
+        if (projectDir.empty() || jsonFilePath.empty())
+        {
+            out.error = StorageError{StorageErrorCode::InvalidPath, {}, "Project path is empty"};
+            return out;
+        }
+
+        std::error_code dirEc;
+        if (!isDirectoryLong(projectDir, dirEc) || dirEc)
+        {
+            out.error =
+                StorageError{StorageErrorCode::InvalidPath, pathToUtf8(projectDir), "Project directory does not exist"};
+            return out;
+        }
+
+        if (requireBackupConstraints)
+        {
+            const auto backupsDir = projectDir / utf8ToPath(kBackupsDirName);
+            std::error_code bEc;
+            const auto backupsKind = classifyEntryNoFollow(backupsDir, bEc);
+            if (backupsKind == EntryKind::DirectorySymlinkOrJunction || backupsKind == EntryKind::FileSymlink)
+            {
+                out.error = StorageError{StorageErrorCode::PathEscapesProject, pathToUtf8(backupsDir),
+                                         "backups/ cannot be a symlink or junction"};
+                return out;
+            }
+            if (backupsKind != EntryKind::Directory)
+            {
+                out.error = StorageError{StorageErrorCode::InvalidPath, pathToUtf8(backupsDir),
+                                         "Project backups/ directory does not exist"};
+                return out;
+            }
+
+            std::error_code fEc;
+            const auto fileKind = classifyEntryNoFollow(jsonFilePath, fEc);
+            if (fileKind != EntryKind::RegularFile || fEc)
+            {
+                out.error = StorageError{StorageErrorCode::InvalidPath, pathToUtf8(jsonFilePath),
+                                         "Backup must be a regular file inside the open project's backups/ folder"};
+                return out;
+            }
+
+            const auto maybeName = tryPathToUtf8(jsonFilePath.filename());
+            if (!maybeName.has_value() || !isAutosaveFileName(*maybeName))
+            {
+                out.error = StorageError{StorageErrorCode::InvalidPath, pathToUtf8(jsonFilePath),
+                                         "Backup file name does not match autosave format"};
+                return out;
+            }
+
+            std::error_code eqEc;
+            const bool inBackups = std::filesystem::equivalent(toNativeLongPath(jsonFilePath.parent_path()),
+                                                               toNativeLongPath(backupsDir), eqEc) &&
+                                   !eqEc;
+            if (!inBackups)
+            {
+                out.error = StorageError{StorageErrorCode::PathEscapesProject, pathToUtf8(jsonFilePath),
+                                         "Backup file must reside directly inside the open project's backups/ folder"};
+                return out;
+            }
+        }
+
+        auto readRes = readFileBounded(jsonFilePath, kMaxProjectFileBytes);
+        if (!readRes)
+        {
+            out.error = std::move(readRes.error);
+            return out;
+        }
+
+        auto decoded = deserializeProject(readRes.content);
+        if (!decoded)
+        {
+            out.error = std::move(decoded.error);
+            return out;
+        }
+
+        if (requireBackupConstraints && decoded.snapshot.id != expectedProjectId)
+        {
+            out.error =
+                StorageError{StorageErrorCode::ModelValidationFailed, "id", "Backup belongs to a different project"};
+            return out;
+        }
+
+        // Validate model invariants ONCE on the worker thread; the message thread
+        // hydrates from the returned ValidatedSnapshot without repeating validation.
+        auto validated = CommandBus::validateSnapshotForLoad(std::move(decoded.snapshot));
+        if (!validated)
+        {
+            out.error = StorageError{StorageErrorCode::ModelValidationFailed, "$",
+                                     validated.error ? validated.error->message : "Project failed model validation"};
+            return out;
+        }
+
+        out.missingMedia = scanMissingMedia(projectDir, validated.validated->snapshot());
+        if (scanBackups)
+            out.newerBackup = findNewerBackup(projectDir);
+        if (cleanAbandonedTemps)
+        {
+            cleanupAbandonedTempFiles(projectDir, kProjectFileName, minTempAge);
+            cleanupAbandonedAutosaveTempFiles(projectDir / utf8ToPath(kBackupsDirName), minTempAge);
+        }
+
+        out.validated = std::move(validated.validated);
+        out.ok = true;
+        return out;
+    }
+    catch (const std::exception &e)
+    {
+        out.error = StorageError{StorageErrorCode::IoError, pathToUtf8(jsonFilePath),
+                                 std::string("Unexpected I/O error: ") + e.what()};
+        return out;
+    }
+    catch (...)
+    {
+        out.error = StorageError{StorageErrorCode::IoError, pathToUtf8(jsonFilePath), "Unexpected unknown I/O error"};
+        return out;
+    }
+}
+
+OperationResult saveProjectOnDisk(const std::filesystem::path &targetDir, const ProjectSnapshot &snap,
+                                  AtomicWriteOptions atomicOpts, std::chrono::seconds minTempAge,
+                                  const std::function<void(const std::filesystem::path &)> &beforeWrite)
+{
+    try
+    {
+        auto serialized = serializeProject(snap);
+        if (!serialized)
+            return OperationResult::failure(std::move(*serialized.error));
+
+        const auto projectFile = targetDir / utf8ToPath(kProjectFileName);
+        if (beforeWrite)
+            beforeWrite(projectFile);
+
+        atomicOpts.replaceMode = ReplaceMode::ReplaceExisting;
+        auto written = atomicWriteFile(projectFile, serialized.jsonText, atomicOpts);
+        if (written)
+            cleanupAbandonedTempFiles(targetDir, kProjectFileName, minTempAge);
+        return written;
+    }
+    catch (const std::exception &e)
+    {
+        return OperationResult::failure(
+            {StorageErrorCode::IoError, pathToUtf8(targetDir), std::string("Unexpected I/O error: ") + e.what()});
+    }
+    catch (...)
+    {
+        return OperationResult::failure(
+            {StorageErrorCode::IoError, pathToUtf8(targetDir), "Unexpected unknown I/O error"});
+    }
+}
+
+struct SaveAsIoOutput
+{
+    OperationResult result;
+    std::vector<MissingMedia> missingMedia;
+};
+
+SaveAsIoOutput saveProjectAsOnDisk(
+    const std::filesystem::path &targetDir, const std::optional<std::filesystem::path> &sourceDir,
+    const ProjectSnapshot &snap, AtomicWriteOptions atomicOpts,
+    const std::function<void(const std::filesystem::path &)> &beforeWrite,
+    const std::function<OperationResult(const std::filesystem::path &, const std::filesystem::path &)> &copyHook)
+{
+    try
+    {
+        if (sourceDir.has_value())
+        {
+            if (isPathInsideOrEqual(targetDir, *sourceDir))
+            {
+                return {OperationResult::failure({StorageErrorCode::DestinationInsideSource, pathToUtf8(targetDir),
+                                                  "Destination folder cannot be inside the current project"}),
+                        {}};
+            }
+
+            // Distinguish missing media inside a live source folder from a
+            // vanished or inaccessible source project directory.
+            std::error_code srcEc;
+            const bool srcExists = pathExistsLong(*sourceDir, srcEc);
+            if (srcEc || !srcExists || !isDirectoryLong(*sourceDir, srcEc) || srcEc)
+            {
+                return {OperationResult::failure({StorageErrorCode::IoError, pathToUtf8(*sourceDir),
+                                                  "Source project directory is missing or inaccessible"}),
+                        {}};
+            }
+        }
+
+        if (auto pathErr = checkMediaPathsForSaveAs(snap))
+            return {OperationResult::failure(std::move(*pathErr)), {}};
+
+        auto serialized = serializeProject(snap);
+        if (!serialized)
+            return {OperationResult::failure(std::move(*serialized.error)), {}};
+
+        CreationTracker tracker;
+        if (auto prep = prepareEmptyTargetDir(targetDir, tracker); !prep)
+        {
+            return {std::move(prep), {}};
+        }
+
+        const auto dstMedia = targetDir / utf8ToPath(kMediaDirName);
+        const auto dstStems = targetDir / utf8ToPath(kStemsDirName);
+
+        if (auto r = tracker.createOwnDir(dstMedia); !r)
+        {
+            return {std::move(r), {}};
+        }
+        if (auto r = tracker.createOwnDir(dstStems); !r)
+        {
+            return {std::move(r), {}};
+        }
+
+        // Copy media/ and stems/ only; intentionally skip backups/ and cache/.
+        if (sourceDir.has_value())
+        {
+            if (auto r =
+                    copySubtreeSafe(*sourceDir / utf8ToPath(kMediaDirName), dstMedia, *sourceDir, tracker, copyHook);
+                !r)
+            {
+                return {std::move(r), {}};
+            }
+            if (auto r =
+                    copySubtreeSafe(*sourceDir / utf8ToPath(kStemsDirName), dstStems, *sourceDir, tracker, copyHook);
+                !r)
+            {
+                return {std::move(r), {}};
+            }
+        }
+
+        // Everything that can fail runs before publishing.
+        auto missing = scanMissingMedia(targetDir, snap);
+
+        // Publish projeto.json LAST and without overwriting any concurrent file.
+        const auto projectFile = targetDir / utf8ToPath(kProjectFileName);
+        if (beforeWrite)
+            beforeWrite(projectFile);
+
+        atomicOpts.replaceMode = ReplaceMode::FailIfExists;
+        auto written = atomicWriteFile(projectFile, serialized.jsonText, atomicOpts);
+        if (!written)
+        {
+            recordPublishedFile(tracker, projectFile, serialized.jsonText, written);
+            return {std::move(written), {}};
+        }
+        tracker.commit();
+        return {OperationResult::success(), std::move(missing)};
+    }
+    catch (const std::exception &e)
+    {
+        return {OperationResult::failure({StorageErrorCode::IoError, pathToUtf8(targetDir),
+                                          std::string("Unexpected I/O error: ") + e.what()}),
+                {}};
+    }
+    catch (...)
+    {
+        return {OperationResult::failure(
+                    {StorageErrorCode::IoError, pathToUtf8(targetDir), "Unexpected unknown I/O error"}),
+                {}};
+    }
+}
+
+OperationResult writeAutosaveOnDisk(const std::filesystem::path &backupsDir, const std::filesystem::path &backupFile,
+                                    const std::string &fileName, const ProjectSnapshot &snap, std::size_t maxKeep,
+                                    AtomicWriteOptions atomicOpts, std::chrono::seconds minTempAge,
+                                    const std::function<void(const std::filesystem::path &)> &beforeWrite)
+{
+    try
+    {
+        auto serialized = serializeProject(snap);
+        if (!serialized)
+            return OperationResult::failure(std::move(*serialized.error));
+
+        std::error_code kindEc;
+        const auto kind = classifyEntryNoFollow(backupsDir, kindEc);
+        if (kind == EntryKind::DirectorySymlinkOrJunction || kind == EntryKind::FileSymlink)
+        {
+            return OperationResult::failure({StorageErrorCode::PathEscapesProject, pathToUtf8(backupsDir),
+                                             "backups/ cannot be a symlink or junction"});
+        }
+        if (kind == EntryKind::Error)
+        {
+            return OperationResult::failure(
+                {StorageErrorCode::IoError, pathToUtf8(backupsDir), "Failed to access backups/: " + kindEc.message()});
+        }
+        if (kind == EntryKind::NotFound)
+        {
+            std::error_code mkEc;
+            if (!createDirectorySingleLong(backupsDir, mkEc) && mkEc)
+            {
+                return OperationResult::failure({StorageErrorCode::IoError, pathToUtf8(backupsDir),
+                                                 "Failed to create backups directory: " + mkEc.message()});
+            }
+        }
+        else if (kind != EntryKind::Directory)
+        {
+            return OperationResult::failure(
+                {StorageErrorCode::IoError, pathToUtf8(backupsDir), "backups path exists and is not a directory"});
+        }
+
+        if (beforeWrite)
+            beforeWrite(backupFile);
+
+        atomicOpts.replaceMode = ReplaceMode::FailIfExists;
+        auto written = atomicWriteFile(backupFile, serialized.jsonText, atomicOpts);
+        if (!written)
+            return written;
+
+        // Protect the just-written backup from retention pruning even when
+        // future-dated backups exist after a clock adjustment.
+        pruneAutosaves(backupsDir, maxKeep, fileName);
+
+        // Confirm the newly written backup still exists on disk before reporting
+        // this revision as protected.
+        std::error_code verifyEc;
+        if (!isRegularFileLong(backupFile, verifyEc) || verifyEc)
+        {
+            return OperationResult::failure({StorageErrorCode::IoError, pathToUtf8(backupFile),
+                                             "Autosave file could not be verified after retention pruning"});
+        }
+
+        cleanupAbandonedAutosaveTempFiles(backupsDir, minTempAge);
+        return OperationResult::success();
+    }
+    catch (const std::exception &e)
+    {
+        return OperationResult::failure(
+            {StorageErrorCode::IoError, pathToUtf8(backupFile), std::string("Unexpected I/O error: ") + e.what()});
+    }
+    catch (...)
+    {
+        return OperationResult::failure(
+            {StorageErrorCode::IoError, pathToUtf8(backupFile), "Unexpected unknown I/O error"});
+    }
+}
+} // namespace
+
+struct ProjectSession::Impl
+{
+    struct ObserverEntry
+    {
+        ObserverToken token = 0;
+        std::shared_ptr<SessionChangeCallback> callback;
+        bool active = true;
+    };
+
+    explicit Impl(Options opts)
+        : options(std::move(opts)), alive(std::make_shared<std::atomic<bool>>(true)),
+          completions(std::make_shared<CompletionQueue>()), bus(std::make_unique<CommandBus>()),
+          currentProjectId(bus->snapshot().id)
+    {
+        if (!options.clock.steadyNow)
+            options.clock.steadyNow = [] { return std::chrono::steady_clock::now(); };
+        if (!options.clock.systemNow)
+            options.clock.systemNow = [] { return std::chrono::system_clock::now(); };
+        attachBusObserver();
+    }
+
+    ~Impl()
+    {
+        // Prevent any dispatched completions from touching this session.
+        alive->store(false, std::memory_order_release);
+        // Wait for any in-flight disk writes/copies to finish cleanly before
+        // destroying session state.
+        worker.stopAndJoin();
+        if (bus && busObserverToken != 0)
+            bus->removeObserver(busObserverToken);
+    }
+
+    Options options;
+    std::shared_ptr<std::atomic<bool>> alive;
+    std::shared_ptr<CompletionQueue> completions;
+    SerialIoWorker worker;
+
+    std::unique_ptr<CommandBus> bus;
+    ObserverToken busObserverToken = 0;
+    Id currentProjectId;
+    std::uint64_t projectGeneration = 1;
+
+    std::optional<std::filesystem::path> projectDir;
+    std::optional<std::uint64_t> savedRevision;
+    std::optional<std::uint64_t> lastAutosavedRevision;
+    std::optional<SteadyTimePoint> dirtySince;
+    std::optional<SystemTimePoint> lastAutosaveTimestamp;
+    bool exclusiveOpInFlight = false;
+    bool autosaveInFlight = false;
+
+    std::vector<MissingMedia> missingMedia;
+    std::optional<BackupInfo> newerBackup;
+    std::optional<StorageError> lastAutosaveError;
+
+    int notificationDepth = 0; // Observers may edit the project, which notifies again.
+    ObserverToken nextObserverToken = 1;
+    std::vector<ObserverEntry> observers;
+    AutosaveCallback autosaveCallback;
+    std::deque<std::function<void()>> deferredCompletions;
+
+    bool isInNotification() const noexcept
+    {
+        return notificationDepth > 0 || (bus && bus->isNotifying());
+    }
+
+    bool hasUnsavedChanges() const noexcept
+    {
+        if (!projectDir.has_value() || !savedRevision.has_value())
+            return true;
+        return bus->revision() != *savedRevision;
+    }
+
+    bool needsAutosave() const noexcept
+    {
+        if (!projectDir.has_value() || !hasUnsavedChanges())
+            return false;
+        return !lastAutosavedRevision.has_value() || *lastAutosavedRevision != bus->revision();
+    }
+
+    void attachBusObserver()
+    {
+        busObserverToken = bus->addObserver([this](const ChangeEvent &event) {
+            if (needsAutosave() && !dirtySince.has_value())
+                dirtySince = options.clock.steadyNow();
+            notifyObservers(SessionChangeEvent{currentProjectId, event.revision, event.affectedIds, false});
+        });
+        // A nested message loop can consume a completion while the bus is still notifying.
+        // Only this moment is guaranteed to come after that, so ask for another pass here.
+        bus->setNotificationEndedCallback([this] { scheduleDeferred(this, alive); });
+    }
+
+    // If the dispatcher fails, the completions stay queued for pumpCompletions().
+    static void scheduleDeferred(Impl *self, const std::shared_ptr<std::atomic<bool>> &aliveFlag) noexcept
+    {
+        if (self->deferredCompletions.empty() || !self->options.dispatcher)
+            return;
+        try
+        {
+            self->options.dispatcher([self, aliveFlag] { drainDeferredSafely(self, aliveFlag); });
+        }
+        catch (...)
+        {
+        }
+    }
+
+    static void drainDeferredSafely(Impl *self, const std::shared_ptr<std::atomic<bool>> &aliveFlag)
+    {
+        for (;;)
+        {
+            if (!aliveFlag->load(std::memory_order_acquire) || self->isInNotification())
+                return;
+            if (self->deferredCompletions.empty())
+                return;
+            auto task = std::move(self->deferredCompletions.front());
+            self->deferredCompletions.pop_front();
+            if (!task)
+                continue;
+            try
+            {
+                task();
+            }
+            catch (...)
+            {
+                if (aliveFlag->load(std::memory_order_acquire))
+                    scheduleDeferred(self, aliveFlag);
+                throw;
+            }
+        }
+    }
+
+    void notifyObservers(const SessionChangeEvent &event)
+    {
+        auto aliveFlag = alive;
+        struct NotifyGuard
+        {
+            Impl *self;
+            std::shared_ptr<std::atomic<bool>> alive;
+            NotifyGuard(Impl *impl, std::shared_ptr<std::atomic<bool>> flag) noexcept
+                : self(impl), alive(std::move(flag))
+            {
+                ++self->notificationDepth;
+            }
+            ~NotifyGuard()
+            {
+                if (!alive->load(std::memory_order_acquire))
+                    return;
+                if (--self->notificationDepth > 0)
+                    return;
+                std::erase_if(self->observers, [](const ObserverEntry &entry) { return !entry.active; });
+                // A destructor must not throw. Each failing callback was already taken off the
+                // queue, so the ones after it are still delivered.
+                for (bool failed = true; failed;)
+                {
+                    failed = false;
+                    try
+                    {
+                        drainDeferredSafely(self, alive);
+                    }
+                    catch (...)
+                    {
+                        failed = true;
+                    }
+                }
+            }
+        };
+
+        const std::size_t initialCount = observers.size();
+        NotifyGuard guard(this, aliveFlag);
+        for (std::size_t i = 0; i < initialCount; ++i)
+        {
+            if (!aliveFlag->load(std::memory_order_acquire))
+                return;
+            if (!observers[i].active)
+                continue;
+            auto cb = observers[i].callback;
+            if (cb && *cb)
+                (*cb)(event);
+        }
+    }
+
+    // Advances the revision by +2 on project replacement so the UI client sees a
+    // revision gap (not just rev+1) even when reopening the same projectId,
+    // guaranteeing a full ProjectSnapshot reload.
+    std::uint64_t nextReplacementRevision() const noexcept
+    {
+        return bus->revision() + 2;
+    }
+
+    void installNewBus(std::unique_ptr<CommandBus> newBus, std::filesystem::path newDir,
+                       std::optional<std::uint64_t> newSavedRevision, std::optional<std::uint64_t> newAutosavedRevision,
+                       std::vector<MissingMedia> newMissingMedia, std::optional<BackupInfo> newNewerBackup)
+    {
+        if (bus && busObserverToken != 0)
+            bus->removeObserver(busObserverToken);
+
+        bus = std::move(newBus);
+        currentProjectId = bus->snapshot().id;
+        ++projectGeneration;
+        projectDir = std::move(newDir);
+        savedRevision = newSavedRevision;
+        lastAutosavedRevision = newAutosavedRevision;
+        dirtySince.reset();
+        lastAutosaveError.reset();
+        missingMedia = std::move(newMissingMedia);
+        newerBackup = std::move(newNewerBackup);
+
+        attachBusObserver();
+        notifyObservers(SessionChangeEvent{currentProjectId, bus->revision(), {currentProjectId}, true});
+    }
+
+    // Static helper so worker-thread lambdas never capture ProjectSession* or
+    // touch unique_ptr<Impl> during destruction (critical on libc++).
+    static void postToMessageThread(Impl *self, const std::shared_ptr<std::atomic<bool>> &aliveFlag,
+                                    const std::shared_ptr<CompletionQueue> &queue, const MessageDispatcher &dispatcher,
+                                    std::function<void()> fn)
+    {
+        // Must not capture the queue: it owns this function.
+        auto wrapped = [self, aliveFlag, task = std::move(fn)]() mutable {
+            if (!aliveFlag->load(std::memory_order_acquire))
+                return;
+            // Always go through the deferred queue: a completion that arrived in the
+            // middle of a notification must run before the ones that came after it.
+            self->deferredCompletions.push_back(std::move(task));
+            drainDeferredSafely(self, aliveFlag);
+        };
+
+        if (!dispatcher)
+        {
+            queue->push(std::move(wrapped));
+            return;
+        }
+
+        // A dispatcher that throws may or may not have kept the function, so both copies
+        // share it and only the first one to run delivers.
+        auto pending = std::make_shared<std::function<void()>>(std::move(wrapped));
+        auto deliverOnce = [pending] {
+            if (auto run = std::exchange(*pending, nullptr))
+                run();
+        };
+        try
+        {
+            dispatcher(deliverOnce);
+        }
+        catch (...)
+        {
+            queue->push(deliverOnce);
+        }
+    }
+
+    OperationResult applyCreateCompletion(const std::filesystem::path &targetDir,
+                                          CommandBus::ValidatedSnapshot validated, std::uint64_t capturedGen,
+                                          std::uint64_t capturedRev, bool checkSessionChanged, OperationResult ioResult)
+    {
+        exclusiveOpInFlight = false;
+        if (!ioResult)
+            return ioResult;
+
+        if (checkSessionChanged && (projectGeneration != capturedGen || bus->revision() != capturedRev))
+        {
+            return OperationResult::failure({StorageErrorCode::SessionChanged, pathToUtf8(targetDir),
+                                             "Active project changed while creating new project; the new project "
+                                             "folder was written on disk, but the active session was not switched"});
+        }
+
+        auto newBus = CommandBus::fromValidatedSnapshot(std::move(validated), nextReplacementRevision());
+        const auto rev = newBus->revision();
+        installNewBus(std::move(newBus), targetDir, rev, rev, {}, std::nullopt);
+        return OperationResult::success();
+    }
+
+    OpenResult applyOpenCompletion(const std::filesystem::path &targetDir, LoadedProjectPayload payload,
+                                   std::uint64_t capturedGen, std::uint64_t capturedRev, bool checkSessionChanged,
+                                   bool markUnsaved)
+    {
+        exclusiveOpInFlight = false;
+        OpenResult res;
+        if (!payload.ok || !payload.validated.has_value())
+        {
+            res.error = std::move(payload.error);
+            return res;
+        }
+
+        if (checkSessionChanged && (projectGeneration != capturedGen || bus->revision() != capturedRev))
+        {
+            res.error = StorageError{StorageErrorCode::SessionChanged, pathToUtf8(targetDir),
+                                     "Active project changed while opening; open result was not applied"};
+            return res;
+        }
+
+        auto newBus = CommandBus::fromValidatedSnapshot(std::move(*payload.validated), nextReplacementRevision());
+        const auto rev = newBus->revision();
+        const std::optional<std::uint64_t> newSavedRev = markUnsaved ? std::nullopt : std::optional<std::uint64_t>(rev);
+        res.missingMedia = payload.missingMedia;
+        res.newerBackup = payload.newerBackup;
+
+        installNewBus(std::move(newBus), targetDir, newSavedRev, rev, std::move(payload.missingMedia),
+                      std::move(payload.newerBackup));
+        res.ok = true;
+        return res;
+    }
+
+    OperationResult applySaveCompletion(std::uint64_t capturedGen, std::uint64_t capturedRev,
+                                        const std::filesystem::path &targetDir, OperationResult ioResult)
+    {
+        if (ioResult && capturedGen == projectGeneration && projectDir.has_value() && *projectDir == targetDir)
+        {
+            if (!savedRevision.has_value() || capturedRev > *savedRevision)
+                savedRevision = capturedRev;
+            if (!lastAutosavedRevision.has_value() || capturedRev > *lastAutosavedRevision)
+                lastAutosavedRevision = capturedRev;
+            newerBackup.reset();
+            if (!hasUnsavedChanges())
+                dirtySince.reset();
+        }
+        return ioResult;
+    }
+
+    OperationResult applySaveAsCompletion(std::uint64_t capturedGen, std::uint64_t capturedRev,
+                                          const std::filesystem::path &targetDir, std::vector<MissingMedia> newMissing,
+                                          OperationResult ioResult)
+    {
+        exclusiveOpInFlight = false;
+        if (ioResult && capturedGen == projectGeneration)
+        {
+            const bool sameDir = projectDir.has_value() && *projectDir == targetDir;
+            projectDir = targetDir;
+            if (!sameDir || !savedRevision.has_value() || capturedRev > *savedRevision)
+                savedRevision = capturedRev;
+            if (!sameDir || !lastAutosavedRevision.has_value() || capturedRev > *lastAutosavedRevision)
+                lastAutosavedRevision = capturedRev;
+            missingMedia = std::move(newMissing);
+            newerBackup.reset();
+            if (!hasUnsavedChanges())
+                dirtySince.reset();
+        }
+        return ioResult;
+    }
+};
+
+ProjectSession::ProjectSession() : ProjectSession(Options{})
+{
+}
+
+ProjectSession::ProjectSession(Options options) : impl_(std::make_unique<Impl>(std::move(options)))
+{
+}
+
+ProjectSession::~ProjectSession() = default;
+
+CommandBus &ProjectSession::bus() noexcept
+{
+    return *impl_->bus;
+}
+
+const CommandBus &ProjectSession::bus() const noexcept
+{
+    return *impl_->bus;
+}
+
+const std::optional<std::filesystem::path> &ProjectSession::projectDirectory() const noexcept
+{
+    return impl_->projectDir;
+}
+
+const Id &ProjectSession::projectId() const noexcept
+{
+    return impl_->currentProjectId;
+}
+
+bool ProjectSession::hasUnsavedChanges() const noexcept
+{
+    return impl_->hasUnsavedChanges();
+}
+
+const std::vector<MissingMedia> &ProjectSession::missingMedia() const noexcept
+{
+    return impl_->missingMedia;
+}
+
+const std::optional<BackupInfo> &ProjectSession::newerBackup() const noexcept
+{
+    return impl_->newerBackup;
+}
+
+const std::optional<StorageError> &ProjectSession::lastAutosaveError() const noexcept
+{
+    return impl_->lastAutosaveError;
+}
+
+OperationResult ProjectSession::createProject(const std::filesystem::path &targetDir, const ProjectInit &init)
+{
+    if (impl_->isInNotification())
+        return OperationResult::failure(
+            {StorageErrorCode::ReentrancyNotAllowed, {}, "Cannot replace project while notifying observers"});
+    if (impl_->exclusiveOpInFlight)
+        return OperationResult::failure(
+            {StorageErrorCode::OperationPending, {}, "Another session or folder operation is already in progress"});
+
+    std::error_code absEc;
+    const auto absTarget = resolveAbsolutePath(targetDir, absEc);
+    if (!absTarget.has_value())
+        return OperationResult::failure(
+            {StorageErrorCode::InvalidPath, pathToUtf8(targetDir), "Invalid project directory path"});
+
+    auto created = CommandBus::create(init, 0);
+    if (!created)
+    {
+        return OperationResult::failure({StorageErrorCode::ModelValidationFailed, "$",
+                                         created.error ? created.error->message : "Invalid project metadata"});
+    }
+
+    auto validated = CommandBus::validateSnapshotForLoad(created.bus->snapshot());
+    if (!validated)
+    {
+        return OperationResult::failure({StorageErrorCode::ModelValidationFailed, "$",
+                                         validated.error ? validated.error->message : "Invalid project snapshot"});
+    }
+
+    const auto snap = validated.validated->snapshot();
+    const auto atomicOpts = impl_->options.atomicWriteOptions;
+    const auto beforeWrite = impl_->options.beforeWriteHook;
+    const auto capturedGen = impl_->projectGeneration;
+    const auto capturedRev = impl_->bus->revision();
+
+    impl_->exclusiveOpInFlight = true;
+    auto promise = std::make_shared<std::promise<OperationResult>>();
+    auto future = promise->get_future();
+
+    impl_->worker.enqueue([absTarget = *absTarget, snap, atomicOpts, beforeWrite, promise]() {
+        promise->set_value(createProjectOnDisk(absTarget, snap, atomicOpts, beforeWrite));
+    });
+
+    auto ioRes = future.get();
+    return impl_->applyCreateCompletion(*absTarget, std::move(*validated.validated), capturedGen, capturedRev, false,
+                                        std::move(ioRes));
+}
+
+void ProjectSession::createProjectAsync(const std::filesystem::path &targetDir, const ProjectInit &init,
+                                        OperationCallback callback)
+{
+    if (impl_->isInNotification())
+    {
+        if (callback)
+            callback(OperationResult::failure(
+                {StorageErrorCode::ReentrancyNotAllowed, {}, "Cannot replace project while notifying observers"}));
+        return;
+    }
+    if (impl_->exclusiveOpInFlight)
+    {
+        if (callback)
+            callback(OperationResult::failure({StorageErrorCode::OperationPending,
+                                               {},
+                                               "Another session or folder operation is already in progress"}));
+        return;
+    }
+
+    std::error_code absEc;
+    const auto absTarget = resolveAbsolutePath(targetDir, absEc);
+    if (!absTarget.has_value())
+    {
+        if (callback)
+            callback(OperationResult::failure(
+                {StorageErrorCode::InvalidPath, pathToUtf8(targetDir), "Invalid project directory path"}));
+        return;
+    }
+
+    auto created = CommandBus::create(init, 0);
+    if (!created)
+    {
+        if (callback)
+            callback(OperationResult::failure({StorageErrorCode::ModelValidationFailed, "$",
+                                               created.error ? created.error->message : "Invalid project metadata"}));
+        return;
+    }
+
+    auto validated = CommandBus::validateSnapshotForLoad(created.bus->snapshot());
+    if (!validated)
+    {
+        if (callback)
+            callback(
+                OperationResult::failure({StorageErrorCode::ModelValidationFailed, "$",
+                                          validated.error ? validated.error->message : "Invalid project snapshot"}));
+        return;
+    }
+
+    auto validatedPtr = std::make_shared<CommandBus::ValidatedSnapshot>(std::move(*validated.validated));
+    const auto snap = validatedPtr->snapshot();
+    const auto atomicOpts = impl_->options.atomicWriteOptions;
+    const auto beforeWrite = impl_->options.beforeWriteHook;
+    const auto capturedGen = impl_->projectGeneration;
+    const auto capturedRev = impl_->bus->revision();
+
+    Impl *self = impl_.get();
+    auto aliveFlag = impl_->alive;
+    auto queue = impl_->completions;
+    auto dispatcher = impl_->options.dispatcher;
+
+    impl_->exclusiveOpInFlight = true;
+    impl_->worker.enqueue([self, aliveFlag, queue, dispatcher, absTarget = *absTarget, snap, validatedPtr, atomicOpts,
+                           beforeWrite, capturedGen, capturedRev, cb = std::move(callback)]() mutable {
+        auto ioRes = createProjectOnDisk(absTarget, snap, atomicOpts, beforeWrite);
+        Impl::postToMessageThread(self, aliveFlag, queue, dispatcher,
+                                  [self, absTarget, validatedPtr, capturedGen, capturedRev, ioRes = std::move(ioRes),
+                                   cb = std::move(cb)]() mutable {
+                                      auto result =
+                                          self->applyCreateCompletion(absTarget, std::move(*validatedPtr), capturedGen,
+                                                                      capturedRev, true, std::move(ioRes));
+                                      if (cb)
+                                          cb(std::move(result));
+                                  });
+    });
+}
+
+OpenResult ProjectSession::openProject(const std::filesystem::path &projectDir)
+{
+    if (impl_->isInNotification())
+    {
+        OpenResult res;
+        res.error = StorageError{
+            StorageErrorCode::ReentrancyNotAllowed, {}, "Cannot replace project while notifying observers"};
+        return res;
+    }
+    if (impl_->exclusiveOpInFlight)
+    {
+        OpenResult res;
+        res.error = StorageError{
+            StorageErrorCode::OperationPending, {}, "Another session or folder operation is already in progress"};
+        return res;
+    }
+
+    std::error_code absEc;
+    const auto absDir = resolveAbsolutePath(projectDir, absEc);
+    if (!absDir.has_value())
+    {
+        OpenResult res;
+        res.error =
+            StorageError{StorageErrorCode::InvalidPath, pathToUtf8(projectDir), "Invalid project directory path"};
+        return res;
+    }
+
+    const auto capturedGen = impl_->projectGeneration;
+    const auto capturedRev = impl_->bus->revision();
+    const auto minTempAge = impl_->options.minTempCleanupAge;
+
+    impl_->exclusiveOpInFlight = true;
+    auto promise = std::make_shared<std::promise<LoadedProjectPayload>>();
+    auto future = promise->get_future();
+
+    impl_->worker.enqueue([absDir = *absDir, minTempAge, promise]() {
+        const auto jsonPath = absDir / utf8ToPath(kProjectFileName);
+        promise->set_value(loadProjectFromDisk(absDir, jsonPath, true, true, minTempAge, false, {}));
+    });
+
+    auto payload = future.get();
+    return impl_->applyOpenCompletion(*absDir, std::move(payload), capturedGen, capturedRev, false, false);
+}
+
+void ProjectSession::openProjectAsync(const std::filesystem::path &projectDir, OpenCallback callback)
+{
+    if (impl_->isInNotification())
+    {
+        if (callback)
+        {
+            OpenResult res;
+            res.error = StorageError{
+                StorageErrorCode::ReentrancyNotAllowed, {}, "Cannot replace project while notifying observers"};
+            callback(std::move(res));
+        }
+        return;
+    }
+    if (impl_->exclusiveOpInFlight)
+    {
+        if (callback)
+        {
+            OpenResult res;
+            res.error = StorageError{
+                StorageErrorCode::OperationPending, {}, "Another session or folder operation is already in progress"};
+            callback(std::move(res));
+        }
+        return;
+    }
+
+    std::error_code absEc;
+    const auto absDir = resolveAbsolutePath(projectDir, absEc);
+    if (!absDir.has_value())
+    {
+        if (callback)
+        {
+            OpenResult res;
+            res.error =
+                StorageError{StorageErrorCode::InvalidPath, pathToUtf8(projectDir), "Invalid project directory path"};
+            callback(std::move(res));
+        }
+        return;
+    }
+
+    const auto capturedGen = impl_->projectGeneration;
+    const auto capturedRev = impl_->bus->revision();
+    const auto minTempAge = impl_->options.minTempCleanupAge;
+
+    Impl *self = impl_.get();
+    auto aliveFlag = impl_->alive;
+    auto queue = impl_->completions;
+    auto dispatcher = impl_->options.dispatcher;
+
+    impl_->exclusiveOpInFlight = true;
+    impl_->worker.enqueue([self, aliveFlag, queue, dispatcher, absDir = *absDir, minTempAge, capturedGen, capturedRev,
+                           cb = std::move(callback)]() mutable {
+        const auto jsonPath = absDir / utf8ToPath(kProjectFileName);
+        auto payloadPtr = std::make_shared<LoadedProjectPayload>(
+            loadProjectFromDisk(absDir, jsonPath, true, true, minTempAge, false, {}));
+        Impl::postToMessageThread(self, aliveFlag, queue, dispatcher,
+                                  [self, absDir, payloadPtr, capturedGen, capturedRev, cb = std::move(cb)]() mutable {
+                                      auto result = self->applyOpenCompletion(absDir, std::move(*payloadPtr),
+                                                                              capturedGen, capturedRev, true, false);
+                                      if (cb)
+                                          cb(std::move(result));
+                                  });
+    });
+}
+
+OpenResult ProjectSession::openBackup(const std::filesystem::path &backupPath)
+{
+    if (impl_->isInNotification())
+    {
+        OpenResult res;
+        res.error = StorageError{
+            StorageErrorCode::ReentrancyNotAllowed, {}, "Cannot replace project while notifying observers"};
+        return res;
+    }
+    if (impl_->exclusiveOpInFlight)
+    {
+        OpenResult res;
+        res.error = StorageError{
+            StorageErrorCode::OperationPending, {}, "Another session or folder operation is already in progress"};
+        return res;
+    }
+    if (!impl_->projectDir.has_value())
+    {
+        OpenResult res;
+        res.error = StorageError{StorageErrorCode::NoProjectDirectory, pathToUtf8(backupPath),
+                                 "Cannot recover backup without an open project directory"};
+        return res;
+    }
+
+    std::error_code absEc;
+    const auto absBackup = resolveAbsolutePath(backupPath, absEc);
+    if (!absBackup.has_value())
+    {
+        OpenResult res;
+        res.error = StorageError{StorageErrorCode::InvalidPath, pathToUtf8(backupPath), "Invalid backup file path"};
+        return res;
+    }
+
+    const auto targetDir = *impl_->projectDir;
+    const auto expectedId = impl_->currentProjectId;
+    const auto capturedGen = impl_->projectGeneration;
+    const auto capturedRev = impl_->bus->revision();
+
+    impl_->exclusiveOpInFlight = true;
+    auto promise = std::make_shared<std::promise<LoadedProjectPayload>>();
+    auto future = promise->get_future();
+
+    impl_->worker.enqueue([targetDir, absBackup = *absBackup, expectedId, promise]() {
+        promise->set_value(
+            loadProjectFromDisk(targetDir, absBackup, false, false, kDefaultTempCleanupMinAge, true, expectedId));
+    });
+
+    auto payload = future.get();
+    return impl_->applyOpenCompletion(targetDir, std::move(payload), capturedGen, capturedRev, false, true);
+}
+
+void ProjectSession::openBackupAsync(const std::filesystem::path &backupPath, OpenCallback callback)
+{
+    if (impl_->isInNotification())
+    {
+        if (callback)
+        {
+            OpenResult res;
+            res.error = StorageError{
+                StorageErrorCode::ReentrancyNotAllowed, {}, "Cannot replace project while notifying observers"};
+            callback(std::move(res));
+        }
+        return;
+    }
+    if (impl_->exclusiveOpInFlight)
+    {
+        if (callback)
+        {
+            OpenResult res;
+            res.error = StorageError{
+                StorageErrorCode::OperationPending, {}, "Another session or folder operation is already in progress"};
+            callback(std::move(res));
+        }
+        return;
+    }
+    if (!impl_->projectDir.has_value())
+    {
+        if (callback)
+        {
+            OpenResult res;
+            res.error = StorageError{StorageErrorCode::NoProjectDirectory, pathToUtf8(backupPath),
+                                     "Cannot recover backup without an open project directory"};
+            callback(std::move(res));
+        }
+        return;
+    }
+
+    std::error_code absEc;
+    const auto absBackup = resolveAbsolutePath(backupPath, absEc);
+    if (!absBackup.has_value())
+    {
+        if (callback)
+        {
+            OpenResult res;
+            res.error = StorageError{StorageErrorCode::InvalidPath, pathToUtf8(backupPath), "Invalid backup file path"};
+            callback(std::move(res));
+        }
+        return;
+    }
+
+    const auto targetDir = *impl_->projectDir;
+    const auto expectedId = impl_->currentProjectId;
+    const auto capturedGen = impl_->projectGeneration;
+    const auto capturedRev = impl_->bus->revision();
+
+    Impl *self = impl_.get();
+    auto aliveFlag = impl_->alive;
+    auto queue = impl_->completions;
+    auto dispatcher = impl_->options.dispatcher;
+
+    impl_->exclusiveOpInFlight = true;
+    impl_->worker.enqueue([self, aliveFlag, queue, dispatcher, targetDir, absBackup = *absBackup, expectedId,
+                           capturedGen, capturedRev, cb = std::move(callback)]() mutable {
+        auto payloadPtr = std::make_shared<LoadedProjectPayload>(
+            loadProjectFromDisk(targetDir, absBackup, false, false, kDefaultTempCleanupMinAge, true, expectedId));
+        Impl::postToMessageThread(
+            self, aliveFlag, queue, dispatcher,
+            [self, targetDir, payloadPtr, capturedGen, capturedRev, cb = std::move(cb)]() mutable {
+                auto result =
+                    self->applyOpenCompletion(targetDir, std::move(*payloadPtr), capturedGen, capturedRev, true, true);
+                if (cb)
+                    cb(std::move(result));
+            });
+    });
+}
+
+OperationResult ProjectSession::saveProject()
+{
+    if (impl_->exclusiveOpInFlight)
+    {
+        return OperationResult::failure(
+            {StorageErrorCode::OperationPending, {}, "Another session or folder operation is already in progress"});
+    }
+    if (!impl_->projectDir.has_value())
+    {
+        return OperationResult::failure(
+            {StorageErrorCode::NoProjectDirectory, {}, "Project has no directory; use saveProjectAs"});
+    }
+
+    const auto snap = impl_->bus->snapshot();
+    const auto capturedRev = impl_->bus->revision();
+    const auto capturedGen = impl_->projectGeneration;
+    const auto targetDir = *impl_->projectDir;
+    const auto atomicOpts = impl_->options.atomicWriteOptions;
+    const auto minTempAge = impl_->options.minTempCleanupAge;
+    const auto beforeWrite = impl_->options.beforeWriteHook;
+
+    auto promise = std::make_shared<std::promise<OperationResult>>();
+    auto future = promise->get_future();
+
+    impl_->worker.enqueue([targetDir, snap, atomicOpts, minTempAge, beforeWrite, promise]() {
+        promise->set_value(saveProjectOnDisk(targetDir, snap, atomicOpts, minTempAge, beforeWrite));
+    });
+
+    auto ioRes = future.get();
+    return impl_->applySaveCompletion(capturedGen, capturedRev, targetDir, std::move(ioRes));
+}
+
+void ProjectSession::saveProjectAsync(OperationCallback callback)
+{
+    if (impl_->exclusiveOpInFlight)
+    {
+        if (callback)
+            callback(OperationResult::failure({StorageErrorCode::OperationPending,
+                                               {},
+                                               "Another session or folder operation is already in progress"}));
+        return;
+    }
+    if (!impl_->projectDir.has_value())
+    {
+        if (callback)
+            callback(OperationResult::failure(
+                {StorageErrorCode::NoProjectDirectory, {}, "Project has no directory; use saveProjectAs"}));
+        return;
+    }
+
+    const auto snap = impl_->bus->snapshot();
+    const auto capturedRev = impl_->bus->revision();
+    const auto capturedGen = impl_->projectGeneration;
+    const auto targetDir = *impl_->projectDir;
+    const auto atomicOpts = impl_->options.atomicWriteOptions;
+    const auto minTempAge = impl_->options.minTempCleanupAge;
+    const auto beforeWrite = impl_->options.beforeWriteHook;
+
+    Impl *self = impl_.get();
+    auto aliveFlag = impl_->alive;
+    auto queue = impl_->completions;
+    auto dispatcher = impl_->options.dispatcher;
+
+    impl_->worker.enqueue([self, aliveFlag, queue, dispatcher, targetDir, snap, capturedRev, capturedGen, atomicOpts,
+                           minTempAge, beforeWrite, cb = std::move(callback)]() mutable {
+        auto ioRes = saveProjectOnDisk(targetDir, snap, atomicOpts, minTempAge, beforeWrite);
+        Impl::postToMessageThread(
+            self, aliveFlag, queue, dispatcher,
+            [self, capturedGen, capturedRev, targetDir, ioRes = std::move(ioRes), cb = std::move(cb)]() mutable {
+                auto result = self->applySaveCompletion(capturedGen, capturedRev, targetDir, std::move(ioRes));
+                if (cb)
+                    cb(std::move(result));
+            });
+    });
+}
+
+OperationResult ProjectSession::saveProjectAs(const std::filesystem::path &targetDir)
+{
+    if (impl_->exclusiveOpInFlight)
+    {
+        return OperationResult::failure(
+            {StorageErrorCode::OperationPending, {}, "Another session or folder operation is already in progress"});
+    }
+
+    std::error_code absEc;
+    const auto absTarget = resolveAbsolutePath(targetDir, absEc);
+    if (!absTarget.has_value())
+    {
+        return OperationResult::failure(
+            {StorageErrorCode::InvalidPath, pathToUtf8(targetDir), "Invalid target directory path"});
+    }
+
+    const auto snap = impl_->bus->snapshot();
+    const auto capturedRev = impl_->bus->revision();
+    const auto capturedGen = impl_->projectGeneration;
+    const auto sourceDir = impl_->projectDir;
+    const auto atomicOpts = impl_->options.atomicWriteOptions;
+    const auto beforeWrite = impl_->options.beforeWriteHook;
+    const auto copyHook = impl_->options.copyFileHook;
+
+    impl_->exclusiveOpInFlight = true;
+    auto promise = std::make_shared<std::promise<SaveAsIoOutput>>();
+    auto future = promise->get_future();
+
+    impl_->worker.enqueue([absTarget = *absTarget, sourceDir, snap, atomicOpts, beforeWrite, copyHook, promise]() {
+        promise->set_value(saveProjectAsOnDisk(absTarget, sourceDir, snap, atomicOpts, beforeWrite, copyHook));
+    });
+
+    auto output = future.get();
+    return impl_->applySaveAsCompletion(capturedGen, capturedRev, *absTarget, std::move(output.missingMedia),
+                                        std::move(output.result));
+}
+
+void ProjectSession::saveProjectAsAsync(const std::filesystem::path &targetDir, OperationCallback callback)
+{
+    if (impl_->exclusiveOpInFlight)
+    {
+        if (callback)
+            callback(OperationResult::failure({StorageErrorCode::OperationPending,
+                                               {},
+                                               "Another session or folder operation is already in progress"}));
+        return;
+    }
+
+    std::error_code absEc;
+    const auto absTarget = resolveAbsolutePath(targetDir, absEc);
+    if (!absTarget.has_value())
+    {
+        if (callback)
+            callback(OperationResult::failure(
+                {StorageErrorCode::InvalidPath, pathToUtf8(targetDir), "Invalid target directory path"}));
+        return;
+    }
+
+    const auto snap = impl_->bus->snapshot();
+    const auto capturedRev = impl_->bus->revision();
+    const auto capturedGen = impl_->projectGeneration;
+    const auto sourceDir = impl_->projectDir;
+    const auto atomicOpts = impl_->options.atomicWriteOptions;
+    const auto beforeWrite = impl_->options.beforeWriteHook;
+    const auto copyHook = impl_->options.copyFileHook;
+
+    Impl *self = impl_.get();
+    auto aliveFlag = impl_->alive;
+    auto queue = impl_->completions;
+    auto dispatcher = impl_->options.dispatcher;
+
+    impl_->exclusiveOpInFlight = true;
+    impl_->worker.enqueue([self, aliveFlag, queue, dispatcher, absTarget = *absTarget, sourceDir, snap, capturedRev,
+                           capturedGen, atomicOpts, beforeWrite, copyHook, cb = std::move(callback)]() mutable {
+        auto output = saveProjectAsOnDisk(absTarget, sourceDir, snap, atomicOpts, beforeWrite, copyHook);
+        Impl::postToMessageThread(self, aliveFlag, queue, dispatcher,
+                                  [self, capturedGen, capturedRev, absTarget, missing = std::move(output.missingMedia),
+                                   ioRes = std::move(output.result), cb = std::move(cb)]() mutable {
+                                      auto result = self->applySaveAsCompletion(capturedGen, capturedRev, absTarget,
+                                                                                std::move(missing), std::move(ioRes));
+                                      if (cb)
+                                          cb(std::move(result));
+                                  });
+    });
+}
+
+bool ProjectSession::pollAutosave()
+{
+    // While a folder/session switch is in progress, defer without losing the deadline.
+    if (impl_->exclusiveOpInFlight || !impl_->projectDir.has_value() || impl_->autosaveInFlight)
+        return false;
+
+    if (!impl_->needsAutosave())
+    {
+        impl_->dirtySince.reset();
+        return false;
+    }
+
+    const auto nowSteady = impl_->options.clock.steadyNow();
+    if (!impl_->dirtySince.has_value())
+    {
+        impl_->dirtySince = nowSteady;
+        return false;
+    }
+
+    if (nowSteady - *impl_->dirtySince < impl_->options.autosaveInterval)
+        return false;
+
+    auto nowSystem = impl_->options.clock.systemNow();
+    if (impl_->lastAutosaveTimestamp.has_value() && nowSystem <= *impl_->lastAutosaveTimestamp)
+        nowSystem = *impl_->lastAutosaveTimestamp + std::chrono::milliseconds(1);
+    impl_->lastAutosaveTimestamp = nowSystem;
+
+    const auto fileName = formatAutosaveFileName(nowSystem);
+    const auto targetDir = *impl_->projectDir;
+    const auto backupsDir = targetDir / utf8ToPath(kBackupsDirName);
+    const auto backupFile = backupsDir / utf8ToPath(fileName);
+    const auto snap = impl_->bus->snapshot();
+    const auto capturedRev = impl_->bus->revision();
+    const auto capturedGen = impl_->projectGeneration;
+    const auto maxKeep = impl_->options.maxAutosaveFiles;
+    const auto atomicOpts = impl_->options.atomicWriteOptions;
+    const auto minTempAge = impl_->options.minTempCleanupAge;
+    const auto beforeWrite = impl_->options.beforeWriteHook;
+
+    Impl *self = impl_.get();
+    auto aliveFlag = impl_->alive;
+    auto queue = impl_->completions;
+    auto dispatcher = impl_->options.dispatcher;
+
+    impl_->autosaveInFlight = true;
+    // Advance reference time so a failure retries after the next interval rather
+    // than spinning tightly on every poll.
+    impl_->dirtySince = nowSteady;
+
+    impl_->worker.enqueue([self, aliveFlag, queue, dispatcher, targetDir, backupsDir, backupFile, fileName, snap,
+                           capturedRev, capturedGen, maxKeep, atomicOpts, minTempAge, beforeWrite]() {
+        auto ioRes =
+            writeAutosaveOnDisk(backupsDir, backupFile, fileName, snap, maxKeep, atomicOpts, minTempAge, beforeWrite);
+        Impl::postToMessageThread(
+            self, aliveFlag, queue, dispatcher,
+            [self, targetDir, capturedGen, capturedRev, backupFile, ioRes = std::move(ioRes)]() mutable {
+                self->autosaveInFlight = false;
+                AutosaveEvent event;
+                event.ok = ioRes.ok;
+                event.backupPath = ioRes.ok ? backupFile : std::filesystem::path{};
+                event.error = ioRes.error;
+                event.revision = capturedRev;
+
+                if (capturedGen == self->projectGeneration && self->projectDir.has_value() &&
+                    *self->projectDir == targetDir)
+                {
+                    if (ioRes.ok)
+                    {
+                        if (!self->lastAutosavedRevision.has_value() || capturedRev > *self->lastAutosavedRevision)
+                            self->lastAutosavedRevision = capturedRev;
+                        self->lastAutosaveError.reset();
+                        if (self->bus->revision() == capturedRev)
+                            self->dirtySince.reset();
+                        else
+                            self->dirtySince = self->options.clock.steadyNow();
+                    }
+                    else
+                    {
+                        self->lastAutosaveError = ioRes.error;
+                    }
+                }
+
+                // Copy callback locally before invoking so self-destruction
+                // inside the callback never dereferences destroyed state.
+                auto cb = self->autosaveCallback;
+                if (cb)
+                    cb(event);
+            });
+    });
+
+    return true;
+}
+
+void ProjectSession::pumpCompletions()
+{
+    auto aliveFlag = impl_->alive;
+    auto queue = impl_->completions;
+    Impl *self = impl_.get();
+
+    Impl::drainDeferredSafely(self, aliveFlag);
+    queue->drain();
+    if (aliveFlag->load(std::memory_order_acquire))
+        Impl::drainDeferredSafely(self, aliveFlag);
+}
+
+void ProjectSession::waitForPendingOperations()
+{
+    auto aliveFlag = impl_->alive;
+    auto queue = impl_->completions;
+    Impl *self = impl_.get();
+
+    self->worker.waitIdle();
+    Impl::drainDeferredSafely(self, aliveFlag);
+    queue->drain();
+    if (aliveFlag->load(std::memory_order_acquire))
+        Impl::drainDeferredSafely(self, aliveFlag);
+}
+
+ObserverToken ProjectSession::addObserver(SessionChangeCallback callback)
+{
+    const auto token = impl_->nextObserverToken++;
+    impl_->observers.push_back({token, std::make_shared<SessionChangeCallback>(std::move(callback)), true});
+    return token;
+}
+
+void ProjectSession::removeObserver(ObserverToken token)
+{
+    auto &observers = impl_->observers;
+    for (auto it = observers.begin(); it != observers.end(); ++it)
+    {
+        if (it->token == token)
+        {
+            if (impl_->notificationDepth > 0)
+                it->active = false;
+            else
+                observers.erase(it);
+            return;
+        }
+    }
+}
+
+void ProjectSession::setAutosaveCallback(AutosaveCallback callback)
+{
+    impl_->autosaveCallback = std::move(callback);
+}
+} // namespace deejai

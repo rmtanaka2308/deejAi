@@ -7,6 +7,7 @@
 #include <cstdio>
 #include <limits>
 #include <memory>
+#include <stdexcept>
 #include <string>
 #include <utility>
 #include <vector>
@@ -1266,4 +1267,92 @@ TEST_CASE("executeGroup and beginTransaction reject invalid UTF-8 and NUL labels
     REQUIRE(f.bus.commitTransaction().ok);
     REQUIRE(f.bus.executeGroup("", {SetVolumeCommand{f.trackA, -4.0}}).ok);
     REQUIRE(f.bus.executeGroup("Ajuste \xC3\xA1udio \xF0\x9F\x8E\x9B", {SetVolumeCommand{f.trackA, -5.0}}).ok);
+}
+
+TEST_CASE("CommandBus::fromSnapshot validates model invariants, keeps oversized fades, and starts undo empty",
+          "[command_bus]")
+{
+    Fixture f;
+    // Create a clip with fades exceeding its trimmed duration.
+    REQUIRE(f.bus.execute(SetClipFadesCommand{f.clip1, 3.0, 4.0}).ok);
+    REQUIRE(f.bus.execute(TrimClipCommand{f.clip1, 4.0, 0, 12000}).ok);
+    REQUIRE(f.bus.execute(SetProjectTempoCommand{60.0}).ok);
+
+    const auto snap = f.bus.snapshot();
+    auto hydrated = CommandBus::fromSnapshot(snap, 42);
+    REQUIRE(hydrated);
+    REQUIRE(hydrated.bus->revision() == 42);
+    REQUIRE_FALSE(hydrated.bus->canUndo());
+    REQUIRE_FALSE(hydrated.bus->canRedo());
+    REQUIRE(hydrated.bus->snapshot() == snap);
+
+    // Rejects duplicate IDs.
+    {
+        auto bad = snap;
+        bad.buses.push_back(Bus{f.trackA, "Dup", Mixer{}, {}});
+        auto res = CommandBus::fromSnapshot(bad, 10);
+        REQUIRE_FALSE(res);
+        REQUIRE(res.error->code == ErrorCode::DuplicateId);
+    }
+
+    // Rejects broken media reference.
+    {
+        auto bad = snap;
+        bad.tracks[0].clips[0].mediaId = generateId();
+        auto res = CommandBus::fromSnapshot(bad, 10);
+        REQUIRE_FALSE(res);
+        REQUIRE(res.error->code == ErrorCode::NotFound);
+    }
+
+    // Rejects bus routing cycle.
+    {
+        auto bad = snap;
+        const auto b1 = generateId();
+        const auto b2 = generateId();
+        bad.buses.push_back(Bus{b1, "B1", Mixer{0.0, 0.0, false, false, b2}, {}});
+        bad.buses.push_back(Bus{b2, "B2", Mixer{0.0, 0.0, false, false, b1}, {}});
+        auto res = CommandBus::fromSnapshot(bad, 10);
+        REQUIRE_FALSE(res);
+        REQUIRE(res.error->code == ErrorCode::CircularRoute);
+    }
+
+    // Rejects clip range exceeding media duration.
+    {
+        auto bad = snap;
+        bad.tracks[0].clips[0].lengthSamples = bad.media[0].durationSamples + 1;
+        auto res = CommandBus::fromSnapshot(bad, 10);
+        REQUIRE_FALSE(res);
+        REQUIRE(res.error->code == ErrorCode::OutOfRange);
+    }
+
+    // Rejects negative fades.
+    {
+        auto bad = snap;
+        bad.tracks[0].clips[0].fadeInBeats = -0.1;
+        auto res = CommandBus::fromSnapshot(bad, 10);
+        REQUIRE_FALSE(res);
+        REQUIRE(res.error->code == ErrorCode::InvalidValue);
+    }
+}
+
+TEST_CASE("Notification ended callback runs once the bus is usable again", "[commandbus][observer]")
+{
+    Fixture f;
+    int calls = 0;
+    bool sawNotifying = true;
+    f.bus.setNotificationEndedCallback([&] {
+        ++calls;
+        sawNotifying = f.bus.isNotifying();
+        throw std::runtime_error("ignored");
+    });
+    REQUIRE(f.bus.execute(SetProjectTempoCommand{90.0}).ok);
+    REQUIRE(f.bus.undo().ok);
+    CHECK(calls == 2);
+    CHECK_FALSE(sawNotifying);
+
+    // Also runs when an observer throws.
+    f.bus.addObserver([](const ChangeEvent &) { throw std::runtime_error("observer"); });
+    CHECK_THROWS(f.bus.execute(SetProjectTempoCommand{91.0}));
+    CHECK(calls == 3);
+    CHECK_FALSE(f.bus.isNotifying());
 }

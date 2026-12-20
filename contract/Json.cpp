@@ -243,6 +243,13 @@ void quote(std::string &out, const std::string &text)
     }
     out += '"';
 }
+void writeNumber(std::string &out, double number)
+{
+    char buf[64];
+    auto end = std::to_chars(buf, buf + 64, number).ptr;
+    out.append(buf, end);
+}
+
 void write(std::string &out, const Json &v)
 {
     if (v.is<Object>())
@@ -272,11 +279,63 @@ void write(std::string &out, const Json &v)
     else if (v.is<std::string>())
         quote(out, v.str());
     else if (v.is<double>())
+        writeNumber(out, v.number());
+    else if (v.is<bool>())
+        out += v.boolean() ? "true" : "false";
+    else
+        out += "null";
+}
+
+void writePretty(std::string &out, const Json &v, int indentSpaces, int depth)
+{
+    if (v.is<Object>())
     {
-        char buf[64];
-        auto end = std::to_chars(buf, buf + 64, v.number()).ptr;
-        out.append(buf, end);
+        const auto &obj = v.object();
+        if (obj.empty())
+        {
+            out += "{}";
+            return;
+        }
+        out += "{\n";
+        bool first = true;
+        for (const auto &[key, item] : obj)
+        {
+            if (!first)
+                out += ",\n";
+            first = false;
+            out.append(static_cast<std::size_t>((depth + 1) * indentSpaces), ' ');
+            quote(out, key);
+            out += ": ";
+            writePretty(out, item, indentSpaces, depth + 1);
+        }
+        out += '\n';
+        out.append(static_cast<std::size_t>(depth * indentSpaces), ' ');
+        out += '}';
     }
+    else if (v.is<Array>())
+    {
+        const auto &arr = v.array();
+        if (arr.empty())
+        {
+            out += "[]";
+            return;
+        }
+        out += "[\n";
+        for (std::size_t i = 0; i < arr.size(); ++i)
+        {
+            if (i > 0)
+                out += ",\n";
+            out.append(static_cast<std::size_t>((depth + 1) * indentSpaces), ' ');
+            writePretty(out, arr[i], indentSpaces, depth + 1);
+        }
+        out += '\n';
+        out.append(static_cast<std::size_t>(depth * indentSpaces), ' ');
+        out += ']';
+    }
+    else if (v.is<std::string>())
+        quote(out, v.str());
+    else if (v.is<double>())
+        writeNumber(out, v.number());
     else if (v.is<bool>())
         out += v.boolean() ? "true" : "false";
     else
@@ -298,6 +357,14 @@ std::string encode(const Json &value)
 {
     std::string out;
     write(out, value);
+    return out;
+}
+std::string encodePretty(const Json &value, int indentSpaces)
+{
+    if (indentSpaces <= 0)
+        return encode(value);
+    std::string out;
+    writePretty(out, value, indentSpaces, 0);
     return out;
 }
 } // namespace deejai::wire

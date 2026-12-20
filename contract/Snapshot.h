@@ -4,4 +4,6 @@
 namespace deejai::wire
 {
 Json snapshot(const ProjectSnapshot &project);
-}
+// Decodes a schema-validated ProjectSnapshot JSON object back into the engine model.
+ProjectSnapshot decodeSnapshot(const Json &value);
+} // namespace deejai::wire

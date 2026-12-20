@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <cmath>
 #include <limits>
+#include <unordered_map>
 #include <unordered_set>
 
 namespace deejai::internal
@@ -1150,6 +1151,172 @@ std::optional<CommandError> validateProjectInit(const ProjectInit &init)
         return CommandError{ErrorCode::OutOfRange, "Time signature numerator must be within [1, 32]"};
     if (!isValidTimeSignatureDenominator(init.timeSignature.denominator))
         return CommandError{ErrorCode::InvalidValue, "Time signature denominator must be a power of 2 in [1, 32]"};
+    return std::nullopt;
+}
+
+std::optional<CommandError> validateProjectSnapshot(const ProjectSnapshot &snapshot)
+{
+    if (snapshot.formatVersion != deejai::kFormatVersion)
+        return CommandError{ErrorCode::InvalidValue, "Unsupported snapshot formatVersion"};
+
+    ProjectInit init{snapshot.id, snapshot.name, snapshot.sampleRate, snapshot.tempo.bpm, snapshot.tempo.timeSignature};
+    if (auto err = validateProjectInit(init))
+        return err;
+
+    std::unordered_set<Id> seenIds;
+    auto registerUniqueId = [&](const Id &id, std::string_view label) -> std::optional<CommandError> {
+        if (!isValidUuid(id))
+            return CommandError{ErrorCode::InvalidId, std::string(label) + " must be a canonical lowercase UUID"};
+        if (!seenIds.insert(id).second)
+            return CommandError{ErrorCode::DuplicateId, std::string(label) + " already exists in project"};
+        return std::nullopt;
+    };
+
+    seenIds.insert(snapshot.id);
+
+    auto validateEffects = [&](const std::vector<Effect> &effects) -> std::optional<CommandError> {
+        for (const auto &fx : effects)
+        {
+            if (auto err = registerUniqueId(fx.id, "Effect id"))
+                return err;
+            const auto *spec = findEffectType(fx.type);
+            if (spec == nullptr)
+                return CommandError{ErrorCode::InvalidValue, "Unknown effect type: " + fx.type};
+            for (const auto &[name, value] : fx.params)
+            {
+                const auto *paramSpec = findEffectParam(*spec, name);
+                if (paramSpec == nullptr)
+                    return CommandError{ErrorCode::InvalidValue,
+                                        "Unknown parameter '" + name + "' for effect '" + fx.type + "'"};
+                if (!isFiniteInRange(value, paramSpec->minValue, paramSpec->maxValue))
+                    return CommandError{ErrorCode::OutOfRange, "Parameter '" + name + "' is out of range"};
+            }
+        }
+        return std::nullopt;
+    };
+
+    auto validateMixerScalars = [](const Mixer &mixer) -> std::optional<CommandError> {
+        if (!isFiniteInRange(mixer.volumeDb, kMinVolumeDb, kMaxVolumeDb))
+            return CommandError{ErrorCode::OutOfRange, "volumeDb must be finite and within [-120, 12]"};
+        if (!isFiniteInRange(mixer.pan, kMinPan, kMaxPan))
+            return CommandError{ErrorCode::OutOfRange, "pan must be finite and within [-1, 1]"};
+        if (mixer.output != kMasterOutputId && !isValidUuid(mixer.output))
+            return CommandError{ErrorCode::InvalidId, "output must be a bus UUID or 'master'"};
+        return std::nullopt;
+    };
+
+    std::unordered_map<Id, std::int64_t> mediaDurations;
+    mediaDurations.reserve(snapshot.media.size());
+    for (const auto &media : snapshot.media)
+    {
+        if (auto err = registerUniqueId(media.id, "Media id"))
+            return err;
+        if (!isValidLabel(media.path))
+            return CommandError{ErrorCode::InvalidValue,
+                                "Media path must be non-empty valid UTF-8 and contain no NUL bytes"};
+        if (containsNullByte(media.hash) || !isValidUtf8(media.hash))
+            return CommandError{ErrorCode::InvalidValue, "Media hash must be valid UTF-8 and contain no NUL bytes"};
+        if (media.durationSamples <= 0)
+            return CommandError{ErrorCode::OutOfRange, "Media durationSamples must be positive"};
+        mediaDurations.emplace(media.id, media.durationSamples);
+    }
+
+    std::unordered_map<std::string_view, std::size_t> busIndices;
+    busIndices.reserve(snapshot.buses.size());
+    for (std::size_t i = 0; i < snapshot.buses.size(); ++i)
+    {
+        const auto &bus = snapshot.buses[i];
+        if (auto err = registerUniqueId(bus.id, "Bus id"))
+            return err;
+        if (!isValidLabel(bus.name))
+            return CommandError{ErrorCode::InvalidValue,
+                                "Bus name must be non-empty valid UTF-8 and contain no NUL bytes"};
+        if (auto err = validateMixerScalars(bus.mixer))
+            return err;
+        if (auto err = validateEffects(bus.effects))
+            return err;
+        busIndices.emplace(bus.id, i);
+    }
+
+    // Build direct adjacency indices and check that every bus output exists.
+    constexpr std::size_t kMasterIndex = std::numeric_limits<std::size_t>::max();
+    std::vector<std::size_t> nextBus(snapshot.buses.size(), kMasterIndex);
+    for (std::size_t i = 0; i < snapshot.buses.size(); ++i)
+    {
+        const auto &out = snapshot.buses[i].mixer.output;
+        if (out == kMasterOutputId)
+            continue;
+        const auto it = busIndices.find(out);
+        if (it == busIndices.end())
+            return CommandError{ErrorCode::NotFound, "Output bus not found"};
+        nextBus[i] = it->second;
+    }
+
+    // Linear O(N) 3-color cycle detection (0 = unvisited, 1 = visiting, 2 = verified acyclic).
+    std::vector<std::uint8_t> color(snapshot.buses.size(), 0);
+    std::vector<std::size_t> trail;
+    trail.reserve(snapshot.buses.size());
+    for (std::size_t start = 0; start < snapshot.buses.size(); ++start)
+    {
+        if (color[start] == 2)
+            continue;
+        trail.clear();
+        std::size_t cur = start;
+        while (cur != kMasterIndex)
+        {
+            if (color[cur] == 1)
+                return CommandError{ErrorCode::CircularRoute, "Bus routing contains a cycle"};
+            if (color[cur] == 2)
+                break;
+            color[cur] = 1;
+            trail.push_back(cur);
+            cur = nextBus[cur];
+        }
+        for (std::size_t node : trail)
+            color[node] = 2;
+    }
+
+    for (const auto &track : snapshot.tracks)
+    {
+        if (auto err = registerUniqueId(track.id, "Track id"))
+            return err;
+        if (!isValidLabel(track.name))
+            return CommandError{ErrorCode::InvalidValue,
+                                "Track name must be non-empty valid UTF-8 and contain no NUL bytes"};
+        if (auto err = validateMixerScalars(track.mixer))
+            return err;
+        if (track.mixer.output != kMasterOutputId && !busIndices.contains(track.mixer.output))
+            return CommandError{ErrorCode::NotFound, "Output bus not found"};
+        if (auto err = validateEffects(track.effects))
+            return err;
+
+        for (const auto &clip : track.clips)
+        {
+            if (auto err = registerUniqueId(clip.id, "Clip id"))
+                return err;
+            if (!isValidUuid(clip.mediaId))
+                return CommandError{ErrorCode::InvalidId, "mediaId must be a canonical lowercase UUID"};
+            const auto mediaIt = mediaDurations.find(clip.mediaId);
+            if (mediaIt == mediaDurations.end())
+                return CommandError{ErrorCode::NotFound, "Media not found"};
+            if (!std::isfinite(clip.startBeat) || clip.startBeat < 0.0)
+                return CommandError{ErrorCode::InvalidValue, "startBeat must be a finite non-negative number"};
+            ErrorCode code = ErrorCode::InvalidValue;
+            std::string msg;
+            if (!validateClipSampleRange(clip.sourceOffsetSamples, clip.lengthSamples, mediaIt->second, code, msg))
+                return CommandError{code, std::move(msg)};
+            if (!std::isfinite(clip.fadeInBeats) || clip.fadeInBeats < 0.0)
+                return CommandError{ErrorCode::InvalidValue, "fadeInBeats must be a finite non-negative number"};
+            if (!std::isfinite(clip.fadeOutBeats) || clip.fadeOutBeats < 0.0)
+                return CommandError{ErrorCode::InvalidValue, "fadeOutBeats must be a finite non-negative number"};
+        }
+    }
+
+    if (!isFiniteInRange(snapshot.master.volumeDb, kMinVolumeDb, kMaxVolumeDb))
+        return CommandError{ErrorCode::OutOfRange, "Master volumeDb must be finite and within [-120, 12]"};
+    if (auto err = validateEffects(snapshot.master.effects))
+        return err;
+
     return std::nullopt;
 }
 

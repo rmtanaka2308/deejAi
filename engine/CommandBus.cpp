@@ -21,10 +21,10 @@ struct CommandBus::Impl
         bool active = true;
     };
 
-    explicit Impl(const ProjectInit &init)
+    explicit Impl(juce::ValueTree initialRoot, std::uint64_t initialRevision)
         // Configure JUCE UndoManager not to discard older transactions (RF-07).
-        : undoManager(std::numeric_limits<int>::max(), std::numeric_limits<int>::max()),
-          root(schema::createProjectTree(init))
+        : undoManager(std::numeric_limits<int>::max(), std::numeric_limits<int>::max()), root(std::move(initialRoot)),
+          revision(initialRevision)
     {
     }
 
@@ -44,6 +44,7 @@ struct CommandBus::Impl
     bool notifying = false;
     ObserverToken nextObserverToken = 1;
     std::vector<ObserverEntry> observers;
+    std::function<void()> notificationEnded;
 
     void closeTransactionState()
     {
@@ -68,6 +69,16 @@ struct CommandBus::Impl
                 if (self.closeTransactionAfterNotify)
                     self.closeTransactionState();
                 std::erase_if(self.observers, [](const ObserverEntry &entry) { return !entry.active; });
+                if (!self.notificationEnded)
+                    return;
+                try
+                {
+                    self.notificationEnded();
+                }
+                catch (...)
+                {
+                    // A destructor must not throw, and the edit itself already succeeded.
+                }
             }
         };
 
@@ -93,7 +104,8 @@ struct CommandBus::Impl
 };
 
 CommandBus::CommandBus()
-    : CommandBus(std::make_unique<Impl>(ProjectInit{generateId(), "Untitled", 48000, 120.0, {4, 4}}))
+    : CommandBus(std::make_unique<Impl>(
+          schema::createProjectTree(ProjectInit{generateId(), "Untitled", 48000, 120.0, {4, 4}}), 0))
 {
 }
 
@@ -105,11 +117,41 @@ CommandBus::~CommandBus() = default;
 CommandBus::CommandBus(CommandBus &&) noexcept = default;
 CommandBus &CommandBus::operator=(CommandBus &&) noexcept = default;
 
-CommandBus::CreateResult CommandBus::create(const ProjectInit &init)
+CommandBus::CreateResult CommandBus::create(const ProjectInit &init, std::uint64_t initialRevision)
 {
     if (auto err = internal::validateProjectInit(init))
         return {nullptr, std::move(err)};
-    return {std::unique_ptr<CommandBus>(new CommandBus(std::make_unique<Impl>(init))), std::nullopt};
+    return {std::unique_ptr<CommandBus>(
+                new CommandBus(std::make_unique<Impl>(schema::createProjectTree(init), initialRevision))),
+            std::nullopt};
+}
+
+std::optional<CommandError> CommandBus::validateSnapshot(const ProjectSnapshot &snapshot)
+{
+    return internal::validateProjectSnapshot(snapshot);
+}
+
+CommandBus::ValidateResult CommandBus::validateSnapshotForLoad(ProjectSnapshot snapshot)
+{
+    if (auto err = internal::validateProjectSnapshot(snapshot))
+        return {std::nullopt, std::move(err)};
+    return {ValidatedSnapshot(std::move(snapshot)), std::nullopt};
+}
+
+std::unique_ptr<CommandBus> CommandBus::fromValidatedSnapshot(ValidatedSnapshot validated,
+                                                              std::uint64_t initialRevision)
+{
+    return std::unique_ptr<CommandBus>(new CommandBus(
+        std::make_unique<Impl>(schema::createProjectTreeFromSnapshot(validated.snapshot_), initialRevision)));
+}
+
+CommandBus::CreateResult CommandBus::fromSnapshot(const ProjectSnapshot &snapshot, std::uint64_t initialRevision)
+{
+    if (auto err = validateSnapshot(snapshot))
+        return {nullptr, std::move(err)};
+    return {std::unique_ptr<CommandBus>(new CommandBus(
+                std::make_unique<Impl>(schema::createProjectTreeFromSnapshot(snapshot), initialRevision))),
+            std::nullopt};
 }
 
 CommandResult CommandBus::execute(const Command &command)
@@ -368,5 +410,15 @@ void CommandBus::removeObserver(ObserverToken token)
             return;
         }
     }
+}
+
+bool CommandBus::isNotifying() const noexcept
+{
+    return impl_ && impl_->notifying;
+}
+
+void CommandBus::setNotificationEndedCallback(std::function<void()> callback)
+{
+    impl_->notificationEnded = std::move(callback);
 }
 } // namespace deejai

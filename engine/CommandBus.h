@@ -38,11 +38,62 @@ class CommandBus
         }
     };
 
+    // Move-only witness proving that a ProjectSnapshot passed all model
+    // invariants and can be hydrated on the message thread without repeating
+    // validation.
+    class ValidatedSnapshot
+    {
+      public:
+        ValidatedSnapshot(ValidatedSnapshot &&) noexcept = default;
+        ValidatedSnapshot &operator=(ValidatedSnapshot &&) noexcept = default;
+        ValidatedSnapshot(const ValidatedSnapshot &) = delete;
+        ValidatedSnapshot &operator=(const ValidatedSnapshot &) = delete;
+
+        const ProjectSnapshot &snapshot() const noexcept
+        {
+            return snapshot_;
+        }
+
+      private:
+        friend class CommandBus;
+        explicit ValidatedSnapshot(ProjectSnapshot snapshot) noexcept : snapshot_(std::move(snapshot))
+        {
+        }
+        ProjectSnapshot snapshot_;
+    };
+
+    struct ValidateResult
+    {
+        std::optional<ValidatedSnapshot> validated;
+        std::optional<CommandError> error;
+
+        explicit operator bool() const noexcept
+        {
+            return validated.has_value();
+        }
+    };
+
     // Creates a valid empty project with a generated UUID.
     CommandBus();
 
     // Validates and creates a project with explicit initial metadata.
-    static CreateResult create(const ProjectInit &init);
+    static CreateResult create(const ProjectInit &init, std::uint64_t initialRevision = 0);
+
+    // Validates all model invariants on `snapshot` without mutating any bus.
+    static std::optional<CommandError> validateSnapshot(const ProjectSnapshot &snapshot);
+
+    // Validates `snapshot` once (safe to run off the message thread) and returns
+    // an unforgeable token for fromValidatedSnapshot().
+    static ValidateResult validateSnapshotForLoad(ProjectSnapshot snapshot);
+
+    // Hydrates a CommandBus from a pre-validated snapshot with empty undo/redo
+    // history and the given starting revision, without repeating validation.
+    static std::unique_ptr<CommandBus> fromValidatedSnapshot(ValidatedSnapshot validated,
+                                                             std::uint64_t initialRevision = 0);
+
+    // Validates all model invariants on `snapshot` and creates a bus directly
+    // from it with an empty undo/redo history and the given starting revision.
+    static CreateResult fromSnapshot(const ProjectSnapshot &snapshot, std::uint64_t initialRevision = 0);
 
     ~CommandBus();
 
@@ -87,6 +138,15 @@ class CommandBus
 
     ObserverToken addObserver(ChangeCallback callback);
     void removeObserver(ObserverToken token);
+
+    // True while synchronously notifying observers. Callers (such as ProjectSession)
+    // must not destroy or replace the bus while this returns true.
+    bool isNotifying() const noexcept;
+
+    // Called each time a notification ends, when isNotifying() is false again.
+    // It still runs inside the call that changed the project: it may only schedule
+    // work for later, never use, replace or destroy the bus.
+    void setNotificationEndedCallback(std::function<void()> callback);
 
   private:
     friend class ScopedTransaction;
