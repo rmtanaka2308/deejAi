@@ -530,3 +530,118 @@ TEST_CASE("Fixed-seed fuzzing with random bytes and random cuts never crashes, h
         }
     }
 }
+
+TEST_CASE("Container PTS jitter and slow clock drift do not insert spurious silence", "[robustness]")
+{
+    ScopedTempDir tmp("pts_jitter");
+
+    SECTION("Alternating 8 ms, alternating 15 ms, and pseudorandom 20 ms jitter over ~60 s stay aligned")
+    {
+        constexpr int kRate = 48000;
+        constexpr double kSeg1Sec = 29.952;
+        constexpr double kSeg2Sec = 29.952;
+        constexpr double kClickInSeg2Sec = 29.0;
+        constexpr std::int64_t kExpectedDuration = 2875392; // 59.904 s @ 48 kHz
+        constexpr std::int64_t kExpectedClick = 2829696;    // 58.952 s @ 48 kHz
+        // Tolerance: <= 20 ms (960 samples @ 48 kHz) as specified; also verify
+        // zero inserted silence runs (>= 5 ms = 240 samples) in the continuous sine.
+        constexpr std::int64_t kMaxDriftSamples = 960;
+
+        struct JitterCase
+        {
+            const char *name;
+            PtsPerturbationMode mode;
+            double paramMs;
+        };
+        const JitterCase cases[] = {
+            {"alt_8ms", PtsPerturbationMode::AlternatingDelayMs, 8.0},
+            {"alt_15ms", PtsPerturbationMode::AlternatingDelayMs, 15.0},
+            {"prng_20ms", PtsPerturbationMode::PseudoRandomJitterMs, 20.0},
+        };
+
+        for (const auto &tc : cases)
+        {
+            DYNAMIC_SECTION(tc.name)
+            {
+                const auto src = tmp.path() / (std::string(tc.name) + ".mkv");
+                const auto dst = tmp.path() / (std::string(tc.name) + ".wav");
+                generatePerturbedMkv(src, kRate, 1, kSeg1Sec, 0.0, kSeg2Sec, kClickInSeg2Sec, tc.mode, tc.paramMs,
+                                     0x20260419U);
+
+                const auto res = decodeToWav({src, dst, kRate, {}, {}});
+                REQUIRE(res.ok());
+                REQUIRE(res.info.has_value());
+                CHECK(res.info->warningCount == 0);
+                CHECK_FALSE(res.info->truncated);
+                CHECK(std::abs(res.info->durationSamples - kExpectedDuration) <= kMaxDriftSamples);
+
+                const auto wav = readWavWithJuce(dst);
+                REQUIRE(wav.ok);
+                CHECK(wav.numFrames == res.info->durationSamples);
+                const std::int64_t searchStart = kRate * 40;
+                const std::int64_t peak =
+                    findPeakFrame(wav.interleaved, 1, 0, searchStart, wav.numFrames - searchStart);
+                CHECK(std::abs(peak - kExpectedClick) <= kMaxDriftSamples);
+                CHECK_FALSE(hasSilentGap(wav.interleaved, 1, 0, wav.numFrames, 240));
+            }
+        }
+    }
+
+    SECTION("Legitimate 5 s pause combined with 8 ms alternating jitter keeps post-pause click within 20 ms")
+    {
+        constexpr int kRate = 48000;
+        constexpr std::int64_t kExpectedDuration = 336000; // 7.0 s @ 48 kHz
+        constexpr std::int64_t kExpectedClick = 312000;    // 6.5 s @ 48 kHz
+        constexpr std::int64_t kMaxErrorSamples = 960;     // 20 ms @ 48 kHz
+
+        const auto src = tmp.path() / "pause_5s_jitter_8ms.mkv";
+        const auto dst = tmp.path() / "pause_5s_jitter_8ms.wav";
+        generatePerturbedMkv(src, kRate, 1, 1.0, 5.0, 1.0, 0.50, PtsPerturbationMode::AlternatingDelayMs, 8.0);
+
+        const auto res = decodeToWav({src, dst, kRate, {}, {}});
+        REQUIRE(res.ok());
+        REQUIRE(res.info.has_value());
+        CHECK(res.info->warningCount == 0);
+        CHECK_FALSE(res.info->truncated);
+        CHECK(std::abs(res.info->durationSamples - kExpectedDuration) <= kMaxErrorSamples);
+
+        const auto wav = readWavWithJuce(dst);
+        REQUIRE(wav.ok);
+        const std::int64_t peak = findPeakFrame(wav.interleaved, 1, 0, 280000, wav.numFrames - 280000);
+        CHECK(std::abs(peak - kExpectedClick) <= kMaxErrorSamples);
+        // Pause region [1.2 s, 5.8 s) is silent, while both active audio segments stay continuous.
+        CHECK(measurePeakAmplitude(wav.interleaved, 1, 0, 57600, 220800) < 1e-5);
+        CHECK_FALSE(hasSilentGap(wav.interleaved, 1, 0, 44000, 240));
+        CHECK_FALSE(hasSilentGap(wav.interleaved, 1, 294000, 38000, 240));
+    }
+
+    SECTION("Slow +0.02% clock drift over 10 minutes inserts no silence")
+    {
+        // 8 kHz mono keeps 10 minutes (600 s = 4,800,000 samples) fast while
+        // accumulating +120 ms of total PTS drift (> 2x the 50 ms anchor cap).
+        constexpr int kRate = 8000;
+        constexpr double kDurationSec = 600.0;
+        constexpr double kClickSec = 595.0;
+        constexpr std::int64_t kExpectedDuration = 4800000;
+        constexpr std::int64_t kExpectedClick = 4760000;
+
+        const auto src = tmp.path() / "slow_drift_10min.mkv";
+        const auto dst = tmp.path() / "slow_drift_10min.wav";
+        generatePerturbedMkv(src, kRate, 1, kDurationSec, 0.0, 0.0, kClickSec, PtsPerturbationMode::LinearDriftFraction,
+                             0.0002);
+
+        const auto res = decodeToWav({src, dst, kRate, {}, {}});
+        REQUIRE(res.ok());
+        REQUIRE(res.info.has_value());
+        CHECK(res.info->warningCount == 0);
+        CHECK_FALSE(res.info->truncated);
+        CHECK(res.info->durationSamples == kExpectedDuration);
+
+        const auto wav = readWavWithJuce(dst);
+        REQUIRE(wav.ok);
+        const std::int64_t peak = findPeakFrame(wav.interleaved, 1, 0, 4700000, wav.numFrames - 4700000);
+        CHECK(std::abs(peak - kExpectedClick) <= 16);
+        // No >= 5 ms (40 samples @ 8 kHz) silent hole anywhere in the 10-minute sine wave.
+        CHECK_FALSE(hasSilentGap(wav.interleaved, 1, 0, wav.numFrames, 40));
+    }
+}

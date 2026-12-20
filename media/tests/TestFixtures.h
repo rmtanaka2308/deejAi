@@ -67,12 +67,25 @@ void generateCorruptSilenceFloodMkv(const std::filesystem::path &path, int sampl
 void generateMultiFramePacketMkv(const std::filesystem::path &path, int sampleRate, int channels,
                                  const std::vector<float> &interleaved);
 
+enum class PtsPerturbationMode
+{
+    None,
+    AlternatingDelayMs,
+    PseudoRandomJitterMs,
+    LinearDriftFraction,
+};
+
 // Generates a healthy sparse Matroska file with FLAC audio in [0, seg1Sec),
-// a clean timestamp pause of pauseSec (no corrupt packets), and audio in
+// a clean timestamp pause of pauseSec (no corrupt packets), and optional audio in
 // [seg1Sec + pauseSec, seg1Sec + pauseSec + seg2Sec) containing a sharp click
-// at clickOffsetInSeg2Sec into the second segment.
+// at clickOffsetInSeg2Sec into the second segment (or at clickOffsetInSeg2Sec
+// into seg1 when seg2Sec <= 0).
 void generatePausedMkv(const std::filesystem::path &path, int sampleRate, int channels, double seg1Sec, double pauseSec,
                        double seg2Sec, double clickOffsetInSeg2Sec);
+
+void generatePerturbedMkv(const std::filesystem::path &path, int sampleRate, int channels, double seg1Sec,
+                          double pauseSec, double seg2Sec, double clickOffsetInSeg2Sec, PtsPerturbationMode mode,
+                          double param, std::uint32_t seed = 0xDEED1234U);
 
 // Generates a Matroska file whose very first audio packet (at audioStartOffsetSec,
 // lasting corruptFirstDurationSec) is undecodable garbage, followed by valid FLAC
@@ -95,6 +108,8 @@ double measureRmsAmplitude(const std::vector<float> &interleaved, int channels, 
                            std::int64_t startFrame, std::int64_t frameCount);
 std::int64_t findPeakFrame(const std::vector<float> &interleaved, int channels, int channelIndex,
                            std::int64_t startFrame, std::int64_t frameCount);
+bool hasSilentGap(const std::vector<float> &interleaved, int channels, std::int64_t startFrame, std::int64_t frameCount,
+                  std::int64_t minSilentFrames, float threshold = 1e-4f);
 
 // Returns a unique temporary directory under system temp and removes it on destruction.
 class ScopedTempDir

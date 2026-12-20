@@ -25,6 +25,7 @@ extern "C"
 #include <fstream>
 #include <memory>
 #include <numbers>
+#include <random>
 #include <stdexcept>
 
 namespace deejai::media::test
@@ -763,6 +764,14 @@ void generateMultiFramePacketMkv(const std::filesystem::path &path, int sampleRa
 void generatePausedMkv(const std::filesystem::path &path, int sampleRate, int channels, double seg1Sec, double pauseSec,
                        double seg2Sec, double clickOffsetInSeg2Sec)
 {
+    generatePerturbedMkv(path, sampleRate, channels, seg1Sec, pauseSec, seg2Sec, clickOffsetInSeg2Sec,
+                         PtsPerturbationMode::None, 0.0);
+}
+
+void generatePerturbedMkv(const std::filesystem::path &path, int sampleRate, int channels, double seg1Sec,
+                          double pauseSec, double seg2Sec, double clickOffsetInSeg2Sec, PtsPerturbationMode mode,
+                          double param, std::uint32_t seed)
+{
     const std::string outUtf8 = detail::pathToUtf8(path);
 
     const AVCodec *codec = avcodec_find_encoder(AV_CODEC_ID_FLAC);
@@ -776,23 +785,27 @@ void generatePausedMkv(const std::filesystem::path &path, int sampleRate, int ch
     enc.ctx->sample_fmt = AV_SAMPLE_FMT_S16;
     enc.ctx->time_base = AVRational{1, sampleRate};
     enc.ctx->flags |= AV_CODEC_FLAG_GLOBAL_HEADER;
-    checkAv(avcodec_open2(enc.ctx, codec, nullptr), "avcodec_open2(paused flac)");
+    checkAv(avcodec_open2(enc.ctx, codec, nullptr), "avcodec_open2(perturbed flac)");
 
     OutFmtGuard fmt;
     checkAv(avformat_alloc_output_context2(&fmt.ctx, nullptr, "matroska", outUtf8.c_str()),
-            "avformat_alloc_output_context2(paused mkv)");
+            "avformat_alloc_output_context2(perturbed mkv)");
     AVStream *stream = avformat_new_stream(fmt.ctx, codec);
     checkAv(avcodec_parameters_from_context(stream->codecpar, enc.ctx), "avcodec_parameters_from_context");
     stream->time_base = AVRational{1, 1000};
 
-    checkAv(avio_open(&fmt.ctx->pb, outUtf8.c_str(), AVIO_FLAG_WRITE), "avio_open(paused mkv)");
-    checkAv(avformat_write_header(fmt.ctx, nullptr), "avformat_write_header(paused mkv)");
+    checkAv(avio_open(&fmt.ctx->pb, outUtf8.c_str(), AVIO_FLAG_WRITE), "avio_open(perturbed mkv)");
+    checkAv(avformat_write_header(fmt.ctx, nullptr), "avformat_write_header(perturbed mkv)");
 
     const int frameSize = enc.ctx->frame_size > 0 ? enc.ctx->frame_size : 4096;
     FrameGuard frame;
     frame.frame = av_frame_alloc();
     PacketGuard pkt;
     pkt.pkt = av_packet_alloc();
+
+    std::mt19937 rng(seed);
+    std::int64_t packetIndex = 0;
+    std::int64_t lastWrittenPtsMs = -1;
 
     auto writeSegment = [&](const std::vector<float> &samples, double startTimeSec) {
         // Re-open encoder per segment so FLAC frame sample numbering resets cleanly
@@ -804,7 +817,7 @@ void generatePausedMkv(const std::filesystem::path &path, int sampleRate, int ch
         segEnc.ctx->sample_fmt = AV_SAMPLE_FMT_S16;
         segEnc.ctx->time_base = AVRational{1, sampleRate};
         segEnc.ctx->flags |= AV_CODEC_FLAG_GLOBAL_HEADER;
-        checkAv(avcodec_open2(segEnc.ctx, codec, nullptr), "avcodec_open2(paused segment)");
+        checkAv(avcodec_open2(segEnc.ctx, codec, nullptr), "avcodec_open2(perturbed segment)");
 
         const std::int64_t totalFrames = static_cast<std::int64_t>(samples.size() / static_cast<std::size_t>(channels));
         const std::int64_t basePtsSamples = static_cast<std::int64_t>(std::llround(startTimeSec * sampleRate));
@@ -815,12 +828,43 @@ void generatePausedMkv(const std::filesystem::path &path, int sampleRate, int ch
                 const int r = avcodec_receive_packet(segEnc.ctx, pkt.pkt);
                 if (r == AVERROR(EAGAIN) || r == AVERROR_EOF)
                     break;
-                checkAv(r, "avcodec_receive_packet(paused)");
+                checkAv(r, "avcodec_receive_packet(perturbed)");
                 pkt.pkt->pts += basePtsSamples;
-                pkt.pkt->dts = pkt.pkt->pts;
-                av_packet_rescale_ts(pkt.pkt, segEnc.ctx->time_base, stream->time_base);
+                const double nominalSec = static_cast<double>(pkt.pkt->pts) / static_cast<double>(sampleRate);
+                std::int64_t ptsMs = av_rescale_q(pkt.pkt->pts, segEnc.ctx->time_base, stream->time_base);
+
+                switch (mode)
+                {
+                case PtsPerturbationMode::None:
+                    break;
+                case PtsPerturbationMode::AlternatingDelayMs:
+                    if ((packetIndex % 2) == 1)
+                        ptsMs += static_cast<std::int64_t>(std::llround(param));
+                    break;
+                case PtsPerturbationMode::PseudoRandomJitterMs: {
+                    const int maxJitter = static_cast<int>(std::llround(param));
+                    std::uniform_int_distribution<int> dist(-maxJitter, maxJitter);
+                    ptsMs += dist(rng);
+                    if (ptsMs < 0)
+                        ptsMs = 0;
+                    if (lastWrittenPtsMs >= 0 && ptsMs <= lastWrittenPtsMs)
+                        ptsMs = lastWrittenPtsMs + 1;
+                    break;
+                }
+                case PtsPerturbationMode::LinearDriftFraction:
+                    ptsMs = static_cast<std::int64_t>(std::llround(nominalSec * (1.0 + param) * 1000.0));
+                    if (lastWrittenPtsMs >= 0 && ptsMs <= lastWrittenPtsMs)
+                        ptsMs = lastWrittenPtsMs + 1;
+                    break;
+                }
+
+                pkt.pkt->pts = ptsMs;
+                pkt.pkt->dts = ptsMs;
+                pkt.pkt->duration = av_rescale_q(pkt.pkt->duration, segEnc.ctx->time_base, stream->time_base);
                 pkt.pkt->stream_index = stream->index;
-                checkAv(av_interleaved_write_frame(fmt.ctx, pkt.pkt), "av_interleaved_write_frame(paused)");
+                lastWrittenPtsMs = ptsMs;
+                ++packetIndex;
+                checkAv(av_interleaved_write_frame(fmt.ctx, pkt.pkt), "av_interleaved_write_frame(perturbed)");
                 av_packet_unref(pkt.pkt);
             }
         };
@@ -843,34 +887,48 @@ void generatePausedMkv(const std::filesystem::path &path, int sampleRate, int ch
                 dst[i] = static_cast<std::int16_t>(std::llround(c * 32767.0));
             }
             frame.frame->pts = offset;
-            checkAv(avcodec_send_frame(segEnc.ctx, frame.frame), "avcodec_send_frame(paused)");
+            checkAv(avcodec_send_frame(segEnc.ctx, frame.frame), "avcodec_send_frame(perturbed)");
             drainSeg();
             offset += n;
         }
-        checkAv(avcodec_send_frame(segEnc.ctx, nullptr), "avcodec_send_frame(paused flush)");
+        checkAv(avcodec_send_frame(segEnc.ctx, nullptr), "avcodec_send_frame(perturbed flush)");
         drainSeg();
     };
 
+    const auto injectClick = [&](std::vector<float> &buf, std::int64_t totalFrames, double clickOffsetSec) {
+        if (clickOffsetSec < 0.0)
+            return;
+        const auto clickFrame = static_cast<std::int64_t>(std::llround(clickOffsetSec * sampleRate));
+        for (int k = -3; k <= 3; ++k)
+        {
+            const std::int64_t idx = clickFrame + k;
+            if (idx < 0 || idx >= totalFrames)
+                continue;
+            const double w = 0.5 * (1.0 + std::cos(std::numbers::pi * static_cast<double>(k) / 4.0));
+            for (int c = 0; c < channels; ++c)
+            {
+                buf[static_cast<std::size_t>(idx) * static_cast<std::size_t>(channels) + static_cast<std::size_t>(c)] =
+                    static_cast<float>(0.95 * w);
+            }
+        }
+    };
+
     const auto seg1Frames = static_cast<std::int64_t>(std::llround(seg1Sec * sampleRate));
-    const auto seg2Frames = static_cast<std::int64_t>(std::llround(seg2Sec * sampleRate));
-    const auto seg1 = generateSine(sampleRate, channels, seg1Frames, 220.0, 0.2);
-
-    auto seg2 = generateSine(sampleRate, channels, seg2Frames, 220.0, 0.15);
-    const auto clickFrame = static_cast<std::int64_t>(std::llround(clickOffsetInSeg2Sec * sampleRate));
-    for (int k = -3; k <= 3; ++k)
+    auto seg1 = generateSine(sampleRate, channels, seg1Frames, 220.0, 0.2);
+    if (seg2Sec <= 0.0)
     {
-        const std::int64_t idx = clickFrame + k;
-        if (idx < 0 || idx >= seg2Frames)
-            continue;
-        const double w = 0.5 * (1.0 + std::cos(std::numbers::pi * static_cast<double>(k) / 4.0));
-        for (int c = 0; c < channels; ++c)
-            seg2[static_cast<std::size_t>(idx) * static_cast<std::size_t>(channels) + static_cast<std::size_t>(c)] =
-                static_cast<float>(0.95 * w);
+        injectClick(seg1, seg1Frames, clickOffsetInSeg2Sec);
+        writeSegment(seg1, 0.0);
     }
-
-    writeSegment(seg1, 0.0);
-    writeSegment(seg2, seg1Sec + pauseSec);
-    checkAv(av_write_trailer(fmt.ctx), "av_write_trailer(paused mkv)");
+    else
+    {
+        const auto seg2Frames = static_cast<std::int64_t>(std::llround(seg2Sec * sampleRate));
+        auto seg2 = generateSine(sampleRate, channels, seg2Frames, 220.0, 0.15);
+        injectClick(seg2, seg2Frames, clickOffsetInSeg2Sec);
+        writeSegment(seg1, 0.0);
+        writeSegment(seg2, seg1Sec + pauseSec);
+    }
+    checkAv(av_write_trailer(fmt.ctx), "av_write_trailer(perturbed mkv)");
 }
 
 void generateLeadingCorruptMkv(const std::filesystem::path &path, int sampleRate, int channels, bool includeVideo,
@@ -1158,6 +1216,37 @@ std::int64_t findPeakFrame(const std::vector<float> &interleaved, int channels, 
         }
     }
     return peakIdx;
+}
+
+bool hasSilentGap(const std::vector<float> &interleaved, int channels, std::int64_t startFrame, std::int64_t frameCount,
+                  std::int64_t minSilentFrames, float threshold)
+{
+    const std::int64_t totalFrames = static_cast<std::int64_t>(interleaved.size() / static_cast<std::size_t>(channels));
+    const std::int64_t endFrame = std::min(totalFrames, startFrame + frameCount);
+    std::int64_t run = 0;
+    for (std::int64_t f = std::max<std::int64_t>(0, startFrame); f < endFrame; ++f)
+    {
+        bool silent = true;
+        for (int c = 0; c < channels; ++c)
+        {
+            if (std::fabs(interleaved[static_cast<std::size_t>(f) * static_cast<std::size_t>(channels) +
+                                      static_cast<std::size_t>(c)]) >= threshold)
+            {
+                silent = false;
+                break;
+            }
+        }
+        if (silent)
+        {
+            if (++run >= minSilentFrames)
+                return true;
+        }
+        else
+        {
+            run = 0;
+        }
+    }
+    return false;
 }
 
 ScopedTempDir::ScopedTempDir(const std::string &prefix)

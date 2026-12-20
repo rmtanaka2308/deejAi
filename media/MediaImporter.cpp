@@ -76,6 +76,18 @@ constexpr double kMaxAbsoluteTimelineGapSilenceSec = 600.0;
 constexpr double kUnknownDurationTimelineGapSilenceSec = 60.0;
 constexpr std::uint64_t kMaxTimelineGapSilenceBytes = 256ULL * 1024ULL * 1024ULL;
 
+// Thresholds for detecting genuine timeline pauses in sparse-capable containers
+// (Matroska, MP4, Ogg, etc.) against an anchored timeline (anchorPts + decoded
+// source duration since anchor) instead of frame-to-frame deltas:
+// - 50 ms anchor deviation stays safely above +/-20 ms (40 ms peak-to-peak) PTS
+//   jitter seen in mobile/browser recordings, so oscillating PTS never inserts
+//   spurious silence.
+// - 10 ms single-frame forward step prevents slow clock drift (e.g. +0.02% over
+//   10 min = +120 ms cumulative, < 1 ms/frame) from opening holes in continuous
+//   audio while still catching real pauses and silently dropped frames.
+constexpr double kContainerTimelineGapAnchorThresholdSec = 0.050;
+constexpr double kContainerTimelineGapStepThresholdSec = 0.010;
+
 constexpr int kMaxResamplerChunkFrames = 65536;
 
 // Protocol whitelist name that matches no compiled FFmpeg protocol. Copied to
@@ -1294,16 +1306,30 @@ DecodeResult decodeToWavWithHooks(const DecodeOptions &options, const DecodeHook
         bool hitDamageSilenceLimit = false;
         std::int64_t leadingOffsetSamples = 0;
 
-        // Track end timestamp of the last good decoded frame so that when a
-        // subsequent good frame carries a valid PTS (e.g. FLAC exact sample
-        // index), we fill the exact missing duration rather than guessing.
+        // Track both the previous frame end (for contiguous elementary streams
+        // and single-step jump detection) and an anchored continuous timeline
+        // (anchorPts + exact source duration decoded since anchor) for container
+        // formats whose packet PTS can jitter or drift.
         std::optional<double> lastGoodFrameEndSec;
+        std::optional<double> anchorPtsSec;
+        double anchorDecodedBaseSec = 0.0;
+        std::int64_t anchorDecodedSamples = 0;
+        int anchorSampleRate = 0;
         std::optional<double> firstLostPacketPtsSec;
         bool pendingDamageDetected = false;
         std::int64_t pendingEstimatedLostTargetSamples = 0;
         double silenceRemainder = 0.0;
 
         std::optional<DecodeError> fatalError;
+
+        auto expectedAnchorEndSec = [&]() -> std::optional<double> {
+            if (!anchorPtsSec.has_value())
+                return std::nullopt;
+            double decodedSec = anchorDecodedBaseSec;
+            if (anchorSampleRate > 0 && anchorDecodedSamples > 0)
+                decodedSec += static_cast<double>(anchorDecodedSamples) / static_cast<double>(anchorSampleRate);
+            return *anchorPtsSec + decodedSec;
+        };
 
         auto emitBoundedDamageSilence = [&](std::int64_t samplesToWrite) -> bool {
             if (samplesToWrite <= 0 || !writer.isOpen())
@@ -1455,8 +1481,11 @@ DecodeResult decodeToWavWithHooks(const DecodeOptions &options, const DecodeHook
                     framePtsSec = sec;
             }
 
+            bool reanchorToCurrentFrame = false;
+
             if (goodFramesDecoded == 0)
             {
+                reanchorToCurrentFrame = true;
                 initialSourceRate = frameRate;
                 initialSourceChannels = frameChannels;
                 outputChannels = (frameChannels == 1) ? 1 : 2;
@@ -1667,18 +1696,28 @@ DecodeResult decodeToWavWithHooks(const DecodeOptions &options, const DecodeHook
             {
                 const bool isContiguousElementary =
                     formatCtx->iformat != nullptr && isContiguousElementaryAudioDemuxer(formatCtx->iformat->name);
-                const bool hasGap = lastGoodFrameEndSec.has_value() && framePtsSec.has_value();
-                const double gapSec = hasGap ? (*framePtsSec - *lastGoodFrameEndSec) : 0.0;
+                const bool hasStepGap = lastGoodFrameEndSec.has_value() && framePtsSec.has_value();
+                const double stepGapSec = hasStepGap ? (*framePtsSec - *lastGoodFrameEndSec) : 0.0;
+                const std::optional<double> anchorEndSec = expectedAnchorEndSec();
+                const bool hasAnchorGap = anchorEndSec.has_value() && framePtsSec.has_value();
+                const double anchorGapSec = hasAnchorGap ? (*framePtsSec - *anchorEndSec) : 0.0;
                 const double maxDamageSec =
                     static_cast<double>(maxDamageSilenceSamples) / static_cast<double>(options.targetSampleRate);
 
                 if (pendingDamageDetected)
                 {
-                    // Resolve missing silence for damaged regions. Prefer exact PTS
-                    // gap when the container/codec provides exact frame timestamps
-                    // (e.g. FLAC frame sample indices); otherwise fall back to the
-                    // accumulated bad-packet duration estimate.
+                    // Resolve missing silence for damaged regions.
+                    // - Contiguous elementary streams (raw FLAC, WAV, AIFF, MP3,
+                    //   AAC): use exact frame-to-frame PTS gap (sample-counted).
+                    // - Sparse-capable containers (Matroska, MP4, Ogg): use the
+                    //   anchored timeline gap so jitter on adjacent frames never
+                    //   amplifies the error, then re-anchor to the resumed frame.
+                    const bool useAnchor = !isContiguousElementary && hasAnchorGap;
+                    const bool hasGap = useAnchor ? hasAnchorGap : hasStepGap;
+                    const double gapSec = useAnchor ? anchorGapSec : stepGapSec;
+
                     std::int64_t silenceToEmit = 0;
+                    bool usedPtsGap = false;
                     if (hasGap && gapSec > 0.0005)
                     {
                         if (!std::isfinite(gapSec) || gapSec > maxDamageSec + 1.0)
@@ -1689,6 +1728,7 @@ DecodeResult decodeToWavWithHooks(const DecodeOptions &options, const DecodeHook
                         }
                         silenceToEmit = static_cast<std::int64_t>(
                             std::llround(gapSec * static_cast<double>(options.targetSampleRate)));
+                        usedPtsGap = silenceToEmit > 0;
                     }
                     if (silenceToEmit <= 0)
                         silenceToEmit = pendingEstimatedLostTargetSamples;
@@ -1696,38 +1736,49 @@ DecodeResult decodeToWavWithHooks(const DecodeOptions &options, const DecodeHook
                     pendingDamageDetected = false;
                     pendingEstimatedLostTargetSamples = 0;
 
-                    if (silenceToEmit > 0 && !emitBoundedDamageSilence(silenceToEmit))
-                        return false;
+                    if (silenceToEmit > 0)
+                    {
+                        if (!emitBoundedDamageSilence(silenceToEmit))
+                            return false;
+                        if (usedPtsGap)
+                            reanchorToCurrentFrame = true;
+                        else if (anchorPtsSec.has_value())
+                            anchorDecodedBaseSec +=
+                                static_cast<double>(silenceToEmit) / static_cast<double>(options.targetSampleRate);
+                    }
                 }
-                else if (hasGap && gapSec > 0.005)
+                else if (isContiguousElementary)
                 {
-                    if (isContiguousElementary)
+                    if (hasStepGap && stepGapSec > 0.005)
                     {
                         // Elementary audio streams (e.g. raw FLAC) have no sparse
                         // container timeline; a PTS jump > 5 ms without an explicit
                         // packet error means the parser silently skipped damaged
                         // frame(s) during resync.
                         ++corruptPackets;
-                        if (!std::isfinite(gapSec) || gapSec > maxDamageSec + 1.0)
+                        if (!std::isfinite(stepGapSec) || stepGapSec > maxDamageSec + 1.0)
                         {
                             truncated = true;
                             hitDamageSilenceLimit = true;
                             return false;
                         }
                         const auto silenceToEmit = static_cast<std::int64_t>(
-                            std::llround(gapSec * static_cast<double>(options.targetSampleRate)));
+                            std::llround(stepGapSec * static_cast<double>(options.targetSampleRate)));
                         if (silenceToEmit > 0 && !emitBoundedDamageSilence(silenceToEmit))
                             return false;
                     }
-                    else
-                    {
-                        // Legitimate timeline pause in a sparse-capable container
-                        // (e.g. Matroska, MP4, Ogg): fill exact silence without
-                        // consuming the damage budget or marking truncated, while
-                        // still enforcing a dedicated hostile-PTS safety ceiling.
-                        if (!emitTimelineGapSilence(gapSec))
-                            return false;
-                    }
+                }
+                else if (hasAnchorGap && hasStepGap && anchorGapSec > kContainerTimelineGapAnchorThresholdSec &&
+                         stepGapSec > kContainerTimelineGapStepThresholdSec)
+                {
+                    // Legitimate timeline pause (or silently dropped frames) in
+                    // a sparse-capable container: emit the anchored deviation
+                    // without consuming the damage budget or marking truncated,
+                    // then re-anchor so jitter never accumulates and slow clock
+                    // drift never opens holes.
+                    if (!emitTimelineGapSilence(anchorGapSec))
+                        return false;
+                    reanchorToCurrentFrame = true;
                 }
             }
 
@@ -1751,6 +1802,31 @@ DecodeResult decodeToWavWithHooks(const DecodeOptions &options, const DecodeHook
                 lastGoodFrameEndSec = *framePtsSec + frameDurationSec;
             else if (lastGoodFrameEndSec.has_value())
                 *lastGoodFrameEndSec += frameDurationSec;
+
+            if ((reanchorToCurrentFrame || !anchorPtsSec.has_value()) && framePtsSec.has_value())
+            {
+                anchorPtsSec = *framePtsSec;
+                anchorDecodedBaseSec = 0.0;
+                anchorSampleRate = frameRate;
+                anchorDecodedSamples = decoded->nb_samples;
+            }
+            else if (anchorPtsSec.has_value())
+            {
+                if (anchorSampleRate == frameRate)
+                {
+                    anchorDecodedSamples += decoded->nb_samples;
+                }
+                else
+                {
+                    if (anchorSampleRate > 0 && anchorDecodedSamples > 0)
+                    {
+                        anchorDecodedBaseSec +=
+                            static_cast<double>(anchorDecodedSamples) / static_cast<double>(anchorSampleRate);
+                    }
+                    anchorSampleRate = frameRate;
+                    anchorDecodedSamples = decoded->nb_samples;
+                }
+            }
 
             const double decodedSec =
                 static_cast<double>(writer.framesWritten() - leadingOffsetSamples) / options.targetSampleRate;
