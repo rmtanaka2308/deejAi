@@ -18,7 +18,7 @@ Cada tarefa vira uma issue e as escolhas técnicas viram registros em [adr](adr/
 | Testes da interface | Vitest e Playwright, com um motor simulado | Testa a interface sem abrir o app nativo |
 | Motor de áudio | Tracktion Engine em commit fixo, com correções nossas ([ADR 0003](adr/0003-tracktion-engine.md)) | Traz pronto o grosso da fase 1 e passou na prova de carga |
 | Estado e desfazer | ValueTree e UndoManager do JUCE, escondidos atrás do barramento de comandos | Evita escrever um desfazer próprio e permite trocar depois sem afetar o resto. O UndoManager será configurado para não descartar passos antigos |
-| Contrato entre motor e interface | Comandos descritos em JSON Schema, com tipos TypeScript gerados | O servidor MCP (fase 3B) reaproveita o mesmo contrato (RF-10) |
+| Contrato entre motor e interface | Comandos descritos em JSON Schema, com tipos TypeScript gerados | O servidor MCP (fase 1B) reaproveita o mesmo contrato (RF-10) |
 | Linha do tempo | Desenhada em canvas; React cuida do resto | Milhares de elementos HTML não ficariam fluidos |
 
 ## Fase 0: fundação
@@ -33,13 +33,15 @@ Cada tarefa vira uma issue e as escolhas técnicas viram registros em [adr](adr/
 
 Se F0-3 falhar, o trabalho para e a decisão de usar React volta para Ricardo.
 
-## Fase 1: Sala simples (MVP)
+## Fase 1: Sala simples com chat (MVP)
 
-**Entrega:** a pessoa coloca músicas, aperta tocar e o app mixa sozinho. As regras estão em [engenharia.md](engenharia.md), em “Sala simples (MVP)” e “Votos e memória”.
+**Entrega:** a pessoa coloca músicas, aperta tocar e o app mixa sozinho (1A). Depois, ela muda a mixagem pedindo em texto, com a música tocando (1B). As regras estão em [engenharia.md](engenharia.md), em “Sala simples (MVP)”, “Chat com a IA nos três modos” e “Votos e memória”.
 
 **Prontas:** F1-0 (Tracktion no build), F1-1 (modelo e barramento), F1-2 (contrato), F1-3 (projeto e salvamento) e F1-14 (teste do time-stretch).
 
 As tarefas que já tinham número o mantêm, com o escopo que a Sala precisa.
+
+### 1A: tocar sozinho
 
 | Tarefa | Entrega | Requisitos | Critério de aceite | Quem | Depende de |
 | --- | --- | --- | --- | --- | --- |
@@ -54,13 +56,22 @@ As tarefas que já tinham número o mantêm, com o escopo que a Sala precisa.
 | F1-18 | **Transição entre duas músicas** | RF-20, RF-37 | Duas músicas emendadas no começo de um bloco, com troca de graves, crossfade e corte seco, montadas só com comandos do barramento, primeiro em renderização offline e depois **enquanto toca**, com comandos que trocam a próxima música, desfazem e refazem no meio. Batidas alinhadas nos dois casos. Uma sequência com duas velocidades salva, reabre e toca igual, inclusive com o cache apagado, e se recupera de uma queda pelo autosave. ADR antes do código, com a forma de gravar a mixagem e a velocidade no projeto. **Ricardo ouve antes de seguir** | Codex | F1-6, F1-8, F1-16, F1-17 |
 | F1-19 | Fila e ordem automáticas | RF-30, RF-31, RNF-13 | Um teste para cada regra de ordem, com os votos entrando na F1-20; a música movida à mão fica no lugar; reordenar a fila enquanto toca não corta o som; o atraso do preparo é testado até o fim da música atual, com e sem outra pronta, e segue as três saídas do documento | Antigravity | F1-18 |
 | F1-20 | 👍 e 👎 de quem usa o app | RF-32, RF-33 | O voto vai para a música ou a transição certa; só vira regra quando se repete; a ordem automática passa a usar os votos; a pessoa pode ver e apagar | Antigravity | F1-19 |
-| F1-21 | Desenho da tela da Sala | RF-30 a RF-32 | Protótipo com fila vazia, preparando, tocando, trocando e com erro, no visual já escolhido e com contraste AA. Ricardo aprova | Codex 6.3 | – |
+| F1-21 | Desenho da tela da Sala, com o chat | RF-09, RF-12, RF-29 a RF-32 | Protótipo com fila vazia, preparando, tocando, trocando e com erro; chat fechado, pensando, mudança feita, esperando aprovação e sem agente; no visual já escolhido e com contraste AA. Ricardo aprova | Codex 6.3 | – |
 | F1-10 | Estrutura da interface e tela da Sala | RF-01, RF-30 a RF-33 | Arrastar músicas, tocar, pausar, “próxima”, reordenar, remover e votar, pelo mouse e pelo teclado, com erros compreensíveis. Salvar a mixagem e abrir uma salva | Antigravity | F1-2, F1-19, F1-20, F1-21 |
-| F1-13 | Teste de saída da fase | RNF-01, RNF-13 | 2 horas tocando sem falha de áudio nem silêncio entre músicas, com a exceção da RNF-13; o roteiro das 10 músicas passa de ponta a ponta | Antigravity | Todas |
+
+### 1B: chat com a IA
+
+| Tarefa | Entrega | Requisitos | Critério de aceite | Quem | Depende de |
+| --- | --- | --- | --- | --- | --- |
+| F1-22 | Servidor MCP com as ferramentas da Sala | RF-10, RNF-05, RNF-06 | Ler fila, músicas, análise e transições; mudar ordem, música e transição; parâmetro inválido volta com erro claro; só aceita conexão local com o token da sessão; resposta em menos de 100 ms | Codex | F1-19 |
+| F1-23 | Ponte com Claude Code e Codex | RF-11, RNF-09 | Os dois agentes iniciam, conversam, usam uma ferramenta de teste e param quando pedido; falta de instalação, de login e de crédito aparecem com explicação; nenhum login é guardado; queda da ponte não afeta o som | Antigravity | F1-2 |
+| F1-24 | Pedido da IA com a música tocando | RF-12 | ADR antes do código, completando o [ADR 0005](adr/0005-pedido-da-ia-em-rascunho.md) para o projeto que muda enquanto toca. Um pedido vira um passo de desfazer; não muda o que já tocou; a edição da pessoa no meio não se perde; recusar ou cancelar não deixa nada; o som não falha | Codex | F1-22 |
+| F1-25 | Chat na tela da Sala | RF-09, RF-12, RF-29 | Pedir, ver o andamento, aceitar, recusar, desfazer e parar; citar uma música ou transição; aviso do que é enviado à IA antes do primeiro pedido; o app funciona igual sem agente | Antigravity | F1-10, F1-21, F1-23, F1-24 |
+| F1-13 | Teste de saída da fase | RNF-01, RNF-13 | 2 horas tocando sem falha de áudio nem silêncio entre músicas, com a exceção da RNF-13; o roteiro das 10 músicas e o do chat, nos dois agentes, passam de ponta a ponta | Antigravity | Todas |
 
 **Foram para a fase 3A:** F1-9 (exportação), F1-11 (linha do tempo editável), F1-12 (mixer e efeitos na interface), o resto de F1-6 (loop, metrônomo, compasso), de F1-7 (pan, mudo, solo, barramentos, medidores) e de F1-8 (compressor, reverb). A prova de 32 faixas com 4 efeitos (RNF-03), que estava na F1-13, também vai, porque é do Estúdio. A correção à mão de BPM, primeiro tempo e tom fica para a fase 2. O que já existe no modelo e nos comandos continua lá.
 
-**Issues soltas:** a #57 entra com a F1-6. A #40 (muitas faixas no mesmo arquivo) vai para a fase 3A, porque a Sala toca no máximo duas músicas juntas. A #44, a #46 e a #52 acompanham as telas que precisam delas.
+**Issues soltas:** a #57 entra com a F1-6. A #40 (muitas faixas no mesmo arquivo) vai para a fase 3A, porque a Sala toca no máximo duas músicas juntas. A #45 (rascunho da IA) vira a F1-24. A #46 (descrever efeitos e comandos no contrato) vem antes da F1-22. A #44 e a #52 vêm antes da F1-10.
 
 **Músicas do teste de risco.** São do próprio Ricardo e ficam só no PC dele. O repositório recebe os números, sem arquivos, nomes de músicas nem trechos.
 
@@ -68,11 +79,12 @@ As tarefas que já tinham número o mantêm, com o escopo que a Sala precisa.
 
 1. Fase 0. *Feita em 2026-12-19: Tracktion com correções nossas.*
 2. F1-4 e F1-5, em andamento.
-3. F1-15. **Ponto de decisão:** Ricardo ouve os cliques sobre a batida e escolhe a biblioteca. F1-17, F1-6 e F1-21 podem andar junto, dentro do limite de duas tarefas de código.
+3. F1-15. **Ponto de decisão:** Ricardo ouve os cliques sobre a batida e escolhe a biblioteca. F1-17, F1-6, F1-21 e F1-23 podem andar junto, dentro do limite de duas tarefas de código.
 4. F1-16, F1-7 e F1-8.
 5. F1-18. **Ponto de decisão:** Ricardo ouve duas músicas dele emendadas.
-6. F1-19, F1-20 e F1-10.
-7. F1-13. **Ponto de decisão:** Ricardo usa a Sala com 10 músicas e encerra a fase 1.
+6. F1-19, F1-20 e F1-10. **Ponto de decisão:** Ricardo usa a Sala com 10 músicas. Fim da 1A.
+7. F1-22, F1-24 e F1-25, com a F1-23 já pronta.
+8. F1-13. **Ponto de decisão:** Ricardo muda a mixagem pelo chat, com a música tocando, e encerra a fase 1.
 
 No máximo duas tarefas em paralelo, nunca na mesma área do código.
 
@@ -80,5 +92,6 @@ No máximo duas tarefas em paralelo, nunca na mesma área do código.
 
 - O som: se a batida está certa, se as viradas soam naturais e se a velocidade ajustada não estraga a música.
 - Se a ordem das músicas faz sentido.
+- Se a IA entende os pedidos e se a mudança soa como ele pediu.
 - Se um iniciante entende a tela sem explicação.
 - A latência com o equipamento de áudio que ele usa.

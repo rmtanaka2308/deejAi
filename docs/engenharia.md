@@ -4,26 +4,26 @@ Dec 19, 2026 · @Ricardo Tanaka
 
 ## Visão geral
 
-Um app de DJ com IA para iniciantes. Você joga as suas músicas e ele mixa na batida; assume o comando quando quiser; e, com calma, corta, remonta e pede mudanças em texto. Os três jeitos de usar mexem no mesmo projeto.
+Um app de DJ com IA para iniciantes. Você joga as suas músicas e ele mixa na batida; assume o comando quando quiser; e, com calma, corta e remonta. Em qualquer modo, você pode pedir em texto e a IA aplica a mudança. Os três jeitos de usar mexem no mesmo projeto.
 
 | Modo | Quem comanda | O que a pessoa faz |
 | --- | --- | --- |
 | **Sala** | O app | Coloca músicas e ouve a mixagem automática. Com amigos conectados, o grupo vota |
 | **Ao vivo** | A pessoa, com ajuda do app | Mixa na hora em dois decks, com loops, pontos marcados e efeitos |
-| **Estúdio** | A pessoa, sem pressa, à mão ou por texto | Monta um set, corta, faz mashup e ajusta transições. É o “Cursor da música”: a IA edita o projeto aberto |
+| **Estúdio** | A pessoa, sem pressa | Monta um set, corta, faz mashup e ajusta transições |
 
-Os três usam a mesma biblioteca, a mesma análise de batida e as mesmas transições. A pessoa pode assumir no meio da Sala, devolver o comando e depois abrir no Estúdio o que tocou.
+**O chat com a IA está nos três.** É o “Cursor da música”: a pessoa pede, a IA muda a mixagem aberta e tudo pode ser desfeito. Os três usam a mesma biblioteca, a mesma análise de batida e as mesmas transições. A pessoa pode assumir no meio da Sala, devolver o comando e depois abrir no Estúdio o que tocou.
 
 - **Tipo:** projeto pessoal, sem fins lucrativos, desenvolvido por vibe coding (agentes de IA escrevem o código).
 - **Público:** quem nunca mixou. O app acerta a batida sozinho e explica o que faz.
-- **Diferencial:** passar de um modo para o outro na mesma mixagem, e uma Sala que aprende o que funciona com o grupo.
+- **Diferencial:** pedir em texto enquanto a música toca, passar de um modo para o outro na mesma mixagem, e uma Sala que aprende o que funciona com o grupo.
 
 **Objetivos**
 
 1. Mixar sozinho as músicas da pessoa, na batida e em uma boa ordem.
-2. Deixar um iniciante mixar ao vivo sem errar feio.
-3. Estúdio para montar, cortar e fazer mashup, usável sem IA.
-4. Toda ação de edição disponível como ferramenta para a IA, com desfazer igual ao da edição manual.
+2. Mudar a mixagem por texto em qualquer modo, com desfazer igual ao da edição manual.
+3. Deixar um iniciante mixar ao vivo sem errar feio.
+4. Estúdio para montar, cortar e fazer mashup. Tudo continua usável à mão, sem IA.
 5. IA usando a assinatura que o usuário já tem (Claude Code ou Codex), sem chave de API.
 6. Sala com amigos: votos, gosto em comum e memória do que funcionou.
 
@@ -43,6 +43,7 @@ Este arquivo, no repositório, é a versão oficial do documento; toda mudança 
 | Plataforma | App desktop. Motor de áudio em C++ com JUCE 9. Windows primeiro; Linux e macOS depois. |
 | Foco | Mais DJ do que editor de música, com três modos: Sala, Ao vivo e Estúdio (20/12/2026). |
 | Primeira entrega | A Sala simples é o MVP: a pessoa coloca músicas e o app mixa sozinho (20/12/2026). |
+| Chat com a IA | Essencial no projeto todo: está nos modos de DJ e no Estúdio, para aplicar as mudanças pedidas (20/12/2026). |
 | Ordem das músicas | Na Sala, o app decide. A pessoa pode arrastar para mudar (20/12/2026). |
 | Votos | 👍 e 👎 na Sala, para salvar o que funciona. Só vira aprendizado com votos suficientes, e não se guarda quem votou em quê. O gosto das pessoas também pode ser salvo (20/12/2026). |
 | Experiência | Simples, para iniciantes. Tema escuro com o clima do Steam (azul-marinho e cinza-azulado), com identidade própria. Controles avançados ficam escondidos até serem pedidos. |
@@ -74,19 +75,19 @@ Cada requisito tem um código (RF-xx) para que agentes de código e tarefas poss
 | RF-06 | Efeitos por canal em cadeia. Fase 1: EQ, e limitador no master. Fase 2: filtro passa-alta e passa-baixa, e delay. Fase 3A: compressor e reverb. | 1, 2 e 3A |
 | RF-07 | Desfazer e refazer ilimitados na sessão, iguais para ações manuais e da IA. | 1 |
 | RF-08 | Exportar o projeto ou uma região para WAV, FLAC e MP3. | 3A |
-| RF-09 | Painel de chat com a IA dentro do estúdio, mostrando o que ela vai fazer e o que fez. | 3B |
-| RF-10 | Toda ação de RF-01 a RF-08 disponível como ferramenta MCP, com os mesmos parâmetros e validações. | 3B |
-| RF-11 | Escolher o agente (Claude Code ou Codex), ver se está instalado e logado, e mostrar como logar quando não estiver. | 3B |
-| RF-12 | Modo de aprovação: a IA propõe as mudanças, o usuário aceita ou rejeita; ou aplica direto. As mudanças da IA ficam agrupadas em um passo de desfazer por pedido. | 3B |
+| RF-09 | Chat com a IA nos três modos, mostrando o que ela vai fazer e o que fez. Entra na Sala (1B), no Ao vivo (2) e no Estúdio (3A). | 1B, 2 e 3A |
+| RF-10 | Toda ação que a pessoa faz em um modo está disponível como ferramenta MCP, com os mesmos parâmetros e validações. Cada fase entrega as ferramentas do que ela cria. | 1B em diante |
+| RF-11 | Escolher o agente (Claude Code ou Codex), ver se está instalado e logado, e mostrar como logar quando não estiver. | 1B |
+| RF-12 | Modo de aprovação: a IA propõe as mudanças, o usuário aceita ou rejeita; ou aplica direto. As mudanças da IA ficam agrupadas em um passo de desfazer por pedido. | 1B |
 | RF-13 | Automação de parâmetros (volume, pan, qualquer parâmetro de efeito). Fase 1: volume e EQ no motor, usados pelas transições. Fase 3A: curvas editáveis na linha do tempo. | 1 e 3A |
 | RF-14 | Piano roll e instrumentos MIDI simples (sampler e sintetizador básico). | 5 |
 | RF-15 | Suporte a plugins VST3 (e AU no macOS) de terceiros. | 5 |
 | RF-16 | Analisar cada música importada e guardar em cache. Fase 1: BPM, grade de batidas, downbeats, tom, energia, e blocos de 8, 16 e 32 batidas. Fase 3A: seções com nome (intro, verso, refrão). | 1 e 3A |
 | RF-17 | Fase 1: ajustar o tempo de uma música sem mudar o tom (time-stretch). Fase 3A: mudar o tom sem mudar o tempo (pitch-shift). | 1 e 3A |
 | RF-18 | Indicar se dois trechos combinam em tom pela roda de Camelot (fase 1) e sugerir transposição (fase 3A). | 1 e 3A |
-| RF-19 | Emendar trechos: arrastar um trecho até o outro e o app alinha batidas e blocos (fase 3A); ou pedir em texto, “emenda o refrão da A no verso da B” (fase 3B). | 3A e 3B |
-| RF-20 | Tipos de transição. Fase 1: corte seco, crossfade e troca de graves (EQ). Fase 2: filtro. Fase 3C: troca por stems. | 1, 2 e 3C |
-| RF-21 | Separar uma faixa em stems (voz, bateria, baixo, outros). | 3C |
+| RF-19 | Emendar trechos: arrastar um trecho até o outro e o app alinha batidas e blocos; ou pedir em texto, “emenda o refrão da A no verso da B”. | 3A |
+| RF-20 | Tipos de transição. Fase 1: corte seco, crossfade e troca de graves (EQ). Fase 2: filtro. Fase 3B: troca por stems. | 1, 2 e 3B |
+| RF-21 | Separar uma faixa em stems (voz, bateria, baixo, outros). | 3B |
 | RF-22 | Conectar o Spotify, importar playlists e casar cada faixa com arquivos da biblioteca local. | 4 |
 | RF-23 | Biblioteca local. Fase 1: adicionar arquivos e pastas, ler título e artista, e guardar a análise. Fase 2: buscar por artista, título, gênero, BPM e tom. | 1 e 2 |
 | RF-24 | Modo sala: criar sala, convidar pessoas, cada uma conecta o Spotify. | 4 |
@@ -94,7 +95,7 @@ Cada requisito tem um código (RF-xx) para que agentes de código e tarefas poss
 | RF-26 | Modo sala: votar em temas; mais votos vence; empate segue a ordem de chegada (FIFO). | 4 |
 | RF-27 | Modo sala: escolher a próxima música do tema vencedor na biblioteca de quem hospeda e fazer a transição no ponto certo. | 4 |
 | RF-28 | Modo sala: o app é o DJ por padrão; qualquer pessoa da sala pode assumir pelo modo Ao vivo e devolver. | 4 |
-| RF-29 | Referências no chat: a pessoa seleciona um ou mais trechos da música e eles aparecem no chat, onde podem ser ouvidos com um clique e citados no pedido. Com `@`, ela cita outros objetos do projeto (faixa, clipe, efeito, marcador, mídia). | 3B |
+| RF-29 | Referências no chat: a pessoa seleciona um ou mais trechos da música e eles aparecem no chat, onde podem ser ouvidos com um clique e citados no pedido. Com `@`, ela cita outros objetos do projeto (faixa, clipe, efeito, marcador, mídia). Na fase 1B, dá para citar músicas e transições da fila; os trechos da linha do tempo são da 3A. | 1B e 3A |
 | RF-30 | Sala simples: adicionar músicas ou uma pasta e ouvir uma mixagem contínua e automática, com tocar, pausar, “próxima” e a fila à vista. | 1 |
 | RF-31 | Ordem automática da fila por velocidade, tom, energia e votos anteriores. A pessoa pode arrastar e remover; a música que ela moveu fica onde foi posta. | 1 |
 | RF-32 | 👍 e 👎 durante a reprodução, ligados à música ou à transição. Fase 1: só de quem usa o app. Fase 4: também dos convidados. | 1 e 4 |
@@ -239,6 +240,7 @@ As ferramentas se dividem em três tipos. As de **edição** são comandos do ba
 | Grupo | Ferramentas |
 | --- | --- |
 | Leitura | `get_project`, `list_tracks`, `get_track`, `get_clip`, `list_media`, `get_analysis`, `get_mix_report` |
+| Sala | `get_queue`, `add_to_queue`, `move_in_queue`, `remove_from_queue`, `set_transition`, `play_next` |
 | Arranjo | `import_media`, `add_track`, `remove_track`, `create_clip`, `move_clip`, `split_clip`, `trim_clip`, `duplicate_clip`, `delete_clip`, `set_clip_fades` |
 | Mixer | `set_volume`, `set_pan`, `set_mute`, `set_solo`, `route_track`, `add_bus` |
 | Efeitos | `add_effect`, `remove_effect`, `set_effect_params`, `list_effect_types` |
@@ -317,7 +319,7 @@ Pela roda de Camelot, combinam: o mesmo número e letra, um número acima ou aba
 
 ## Sala simples (MVP)
 
-A pessoa arrasta músicas ou uma pasta, aperta tocar e ouve uma mixagem contínua. Sem rede, sem contas e sem chat.
+A pessoa arrasta músicas ou uma pasta, aperta tocar e ouve uma mixagem contínua. Tocar não depende de rede, de conta nem da IA. O chat entra por cima disso, na segunda metade da fase 1.
 
 **Ordem da fila (RF-31).** O app escolhe a próxima música olhando, nesta ordem (pesos a ajustar ouvindo):
 
@@ -352,7 +354,30 @@ O silêncio só é aceito no terceiro caso.
 
 **Erros.** Arquivo que não abre sai da fila com um aviso, e a música continua.
 
-**Tela.** O que toca agora, o que vem a seguir, a fila, tocar, pausar, “próxima”, 👍 e 👎. Nada de faixas, clipes ou mixer à vista. O desenho precisa da aprovação de Ricardo.
+**Tela.** O que toca agora, o que vem a seguir, a fila, tocar, pausar, “próxima”, 👍, 👎 e o chat. Nada de faixas, clipes ou mixer à vista. O desenho precisa da aprovação de Ricardo.
+
+## Chat com a IA nos três modos
+
+A pessoa pede em texto e a IA aplica a mudança com os mesmos comandos dos botões (RF-09 a RF-12 e RF-29). A ligação com o Claude Code e o Codex está em “Integração com a IA”.
+
+| Modo | Exemplos de pedido |
+| --- | --- |
+| Sala | “Toca algo mais pesado”, “deixa essa virada mais longa”, “guarda as lentas para o fim” |
+| Ao vivo | “O que combina com essa?”, “prepara um loop no refrão do deck B”, “faz a troca por mim” |
+| Estúdio | “Emenda o refrão da A no verso da B”, “corta os 8 primeiros compassos” |
+
+**Com a música tocando**
+
+- O som nunca espera a IA. Uma resposta leva segundos, então a mudança entra no próximo ponto em que ela couber, e o chat diz quando.
+- O que já tocou não muda. Se a transição citada já começou, a IA avisa e oferece valer para a próxima.
+- A Sala muda o projeto enquanto a IA trabalha. O [ADR 0005](adr/0005-pedido-da-ia-em-rascunho.md) foi escrito para o projeto parado, e recusar todo conflito pode atrapalhar aqui. A tarefa F1-24 começa por um ADR sobre isso.
+- Na Sala e no Ao vivo, o padrão é aplicar direto, com desfazer à mão. No Estúdio, o padrão é propor antes (sugestão).
+
+**Sem IA.** Se o agente não está instalado, sem login, sem crédito ou fora do ar, o chat explica e o resto do app funciona igual.
+
+**O que a IA recebe.** Nomes das músicas, análise, fila e transições, que vão para o serviço do agente escolhido. Nunca o áudio, e nunca o perfil de convidados (sugestão). O app avisa isso antes do primeiro pedido.
+
+**Com convidados (fase 4).** Só o anfitrião e quem estiver como DJ usam o chat, porque ele gasta a assinatura do anfitrião (sugestão).
 
 ## Votos e memória
 
@@ -391,6 +416,7 @@ Dois decks para mixar na hora, pensados para quem nunca mixou (RF-34 a RF-38).
 
 - A música entra já sincronizada e na batida. Loops, pontos marcados e trocas esperam o tempo certo.
 - O app sugere a próxima música e mostra quando trocar.
+- O chat com a IA prepara trechos, escolhe músicas e faz a troca quando a pessoa pede.
 - Controles avançados ficam escondidos até serem pedidos.
 - O comando passa do app para a pessoa e volta, sem parar o som.
 - O que foi tocado vira um projeto.
@@ -483,25 +509,26 @@ No modo sala, o loopback não serve para o celular do convidado: fora dele o Spo
 
 ## Fases e MVP
 
-O MVP é a **Sala simples**, no fim da fase 1: a pessoa coloca músicas e o app mixa sozinho. Plano refeito em 20/12/2026, quando Ricardo decidiu que o app deve ser mais de DJ. Cada fase só começa quando o critério de saída da anterior passa.
+O MVP é a **Sala simples com chat**, no fim da fase 1: a pessoa coloca músicas, o app mixa sozinho e ela muda a mixagem por texto. Plano refeito em 20/12/2026, quando Ricardo decidiu que o app deve ser mais de DJ. Cada fase só começa quando o critério de saída da anterior passa.
 
 1. **Fase 0, fundação:** concluída em 19/12/2026.
-2. **Fase 1, Sala simples (MVP):** RF-01, RF-02, RF-07, RF-30, RF-31 e a parte da fase 1 dos outros requisitos. Saída: Ricardo coloca 10 músicas dele, ouve até o fim e nenhuma transição soa errada. As tarefas estão em [plano-fases-0-e-1.md](plano-fases-0-e-1.md).
-3. **Fase 2, Ao vivo:** RF-34 a RF-38, com filtro, delay e busca na biblioteca. Começa pelo teste de risco da velocidade na hora. Saída: alguém que nunca mixou assume no meio da Sala, faz três trocas na batida e devolve o comando, sem o som parar.
-4. **Fase 3A, Estúdio:** RF-08, RF-19 à mão e a parte da 3A dos outros requisitos. Saída: abrir uma mixagem da Sala, alongar uma transição, emendar o refrão de uma música no verso de outra, desfazer, salvar e exportar um WAV igual ao que tocou.
-5. **Fase 3B, IA por texto:** RF-09 a RF-12, RF-29 e o RF-19 por texto. Saída: pedir “deixa essa virada mais longa e troca a terceira música por algo mais pesado” no Claude Code e no Codex, citar uma faixa com `@`, ver as mudanças e desfazer tudo com um passo.
-6. **Fase 3C, stems:** RF-21 e a troca por stems. Saída: a voz de uma música sobre a batida de outra, no tempo e no tom.
-7. **Fase 4, Sala completa:** RF-22, RF-24 a RF-28, e RF-32 e RF-33 com convidados. Saída: 3 pessoas numa sala, votos mudando o tema, o app trocando de música no fim de um bloco, alguém assumindo e devolvendo, e a sala seguinte usando o que o grupo aprovou.
-8. **Fase 5, extras:** RF-14 e RF-15. Saída: escrever uma melodia no piano roll, tocá-la com um instrumento e com um plugin VST3, e exportar.
+2. **Fase 1, Sala simples com chat (MVP).** As tarefas estão em [plano-fases-0-e-1.md](plano-fases-0-e-1.md).
+   - **1A, tocar sozinho:** RF-01, RF-02, RF-07, RF-30, RF-31 e a parte da fase 1 dos outros requisitos. Saída: Ricardo coloca 10 músicas dele, ouve até o fim e nenhuma transição soa errada.
+   - **1B, chat:** RF-09 a RF-12 e RF-29, para a Sala. Saída: com a música tocando, pedir “deixa essa virada mais longa e troca a terceira música por algo mais pesado” no Claude Code e no Codex, ouvir a mudança sem o som parar e desfazer com um passo.
+3. **Fase 2, Ao vivo:** RF-34 a RF-38, com filtro, delay, busca na biblioteca e o chat neste modo. Começa pelo teste de risco da velocidade na hora. Saída: alguém que nunca mixou assume no meio da Sala, faz três trocas na batida, pede uma quarta à IA e devolve o comando, sem o som parar.
+4. **Fase 3A, Estúdio:** RF-08, RF-19, citar trechos no chat e a parte da 3A dos outros requisitos. Saída: abrir uma mixagem da Sala, alongar uma transição, emendar o refrão de uma música no verso de outra à mão e por texto, desfazer, salvar e exportar um WAV igual ao que tocou.
+5. **Fase 3B, stems:** RF-21 e a troca por stems. Saída: a voz de uma música sobre a batida de outra, no tempo e no tom.
+6. **Fase 4, Sala completa:** RF-22, RF-24 a RF-28, e RF-32 e RF-33 com convidados. Saída: 3 pessoas numa sala, votos mudando o tema, o app trocando de música no fim de um bloco, alguém assumindo e devolvendo, e a sala seguinte usando o que o grupo aprovou.
+7. **Fase 5, extras:** RF-14 e RF-15. Saída: escrever uma melodia no piano roll, tocá-la com um instrumento e com um plugin VST3, e exportar.
 
 **De onde veio cada fase.** ADRs, relatórios e issues escritos antes de 20/12/2026 citam os números antigos:
 
 | Fase antiga | Onde está agora |
 | --- | --- |
 | 1, estúdio base | 1 (projeto, importação, reprodução) e 3A (linha do tempo, mixer, exportação) |
-| 2, IA editando | 3B |
+| 2, IA editando | 1B, com as ferramentas de cada modo nas fases 2 e 3A |
 | 3A, análise e tempo | 1; seções, transposição e curvas editáveis na 3A |
-| 3B, emendas, stems e biblioteca | 1 (transições e músicas), 2 (busca), 3A (emendar à mão) e 3C (stems) |
+| 3B, emendas, stems e biblioteca | 1 (transições e músicas), 2 (busca), 3A (emendar) e 3B (stems) |
 | 3C, MIDI | 5 |
 | 4, Spotify e plugins | 4 (Spotify) e 5 (plugins) |
 | 5, modo sala | 4; o DJ humano usa o modo Ao vivo, da fase 2 |
@@ -519,7 +546,7 @@ Três decisões vieram da conversa (1 a 3); as outras surgiram ao escrever este 
 | 3 | Rede do modo sala | Rede local com página web e QR code; servidor na nuvem; ponto a ponto | Rede local: o PC do anfitrião serve a página da sala, convidados entram pelo celular lendo um QR code. O login do Spotify pelo celular exige HTTPS, ainda sem solução definida | Fase 4 |
 | 4 | Limite de 6 contas Spotify | Aceitar; permitir convidado sem Spotify escolhendo artistas à mão; somar Last.fm | Aceitar o limite e deixar convidado sem Spotify escolher 5 artistas à mão | Fase 4 |
 | 5 | Tecnologia da interface | JUCE nativo; React dentro do WebView do JUCE 8 | Decidido em 19/12/2026: React no WebView, porque agentes de código escrevem React melhor que UI em JUCE, e o motor continua em C++ | Fase 1 |
-| 6 | Como iniciar o Claude Code | Binário `claude` em stream-json; Claude Agent SDK | Binário direto, por ficar mais claro dentro dos termos da Anthropic para uso com assinatura. Com o repositório público isso pesa mais, porque outras pessoas usariam as próprias contas e o SDK pede chave de API | Fase 3B |
+| 6 | Como iniciar o Claude Code | Binário `claude` em stream-json; Claude Agent SDK | Binário direto, por ficar mais claro dentro dos termos da Anthropic para uso com assinatura. Com o repositório público isso pesa mais, porque outras pessoas usariam as próprias contas e o SDK pede chave de API | Fase 1B |
 | 7 | Duração de um tema | 1 faixa; N faixas; até alguém votar | Continua até haver tema na fila; troca no próximo ponto de troca | Fase 4 |
 | 8 | Outros sistemas | Só Windows; Windows e Linux; os três | Decidido: Windows primeiro, porque o desenvolvimento acontece no PC desktop do Ricardo (substitui a decisão anterior, de Linux primeiro) | Fase 5 |
 | 9 | Bibliotecas de análise e stretch | Essentia ou madmom/Beat This; Rubber Band ou Signalsmith Stretch | Análise: testar as duas com músicas de verdade e ficar com a mais precisa (tarefa F1-15). Stretch decidido em 19/12/2026: Signalsmith, preparado antes de tocar ([ADR 0004](adr/0004-time-stretch-pre-renderizado.md)) | Fase 1 |
@@ -571,12 +598,12 @@ Pastas sugeridas para as próximas fases
 
 ```
 media/         leitura de áudio e vídeo com FFmpeg, fase 1
-analysis/      análise e preparo de velocidade, fase 1; stems, fase 3C
+analysis/      análise e preparo de velocidade, fase 1; stems, fase 3B
 library/       músicas e votos guardados, fase 1; Spotify e MusicBrainz, fase 4
 mix/           ordem da fila e transições automáticas, fase 1
 live/          decks ao vivo, fase 2
-mcp/           servidor MCP local (C++), fase 3B
-bridge/        ponte de agentes (TypeScript: Claude Code e Codex), fase 3B
+mcp/           servidor MCP local (C++), fase 1B
+bridge/        ponte de agentes (TypeScript: Claude Code e Codex), fase 1B
 room/          sala com convidados, fase 4
 ```
 
