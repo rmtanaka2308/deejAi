@@ -39,7 +39,7 @@ Algumas regras também são checadas por máquina: a CI e as regras de bloqueio 
 
 1. Cada tarefa é uma issue, com os códigos RF e RNF que cobre e os critérios de aceite.
 2. Um branch por tarefa, saído da `main`: `feat/…`, `fix/…`, `docs/…` ou `chore/…`.
-3. **Testes de aceite primeiro.** Antes de escrever o código, o autor escreve poucos testes que dizem quando a tarefa está pronta, de preferência de ponta a ponta ou de renderização. Mostra quais falham hoje e por quê, e para. Claude aprova os testes antes do código, porque é mais barato corrigir um mal-entendido nesse ponto. Depois de aprovados, eles só mudam com explicação no pull request. Tarefa só de documentação ou de configuração não precisa desse passo.
+3. **Testes de aceite primeiro.** Antes de escrever o código, o autor escreve poucos testes que dizem quando a tarefa está pronta, de preferência de ponta a ponta ou de renderização. Mostra quais falham hoje e por quê, e para. Claude aprova os testes antes do código, porque é mais barato corrigir um mal-entendido nesse ponto. Depois de aprovados, eles só mudam com explicação no pull request. Vale para tarefa de código com comportamento novo; correção pequena, documentação e configuração podem pular.
 4. Mudança pequena, só o que a tarefa pede. Problema encontrado fora do escopo vira issue nova.
 5. Antes de abrir ou atualizar o pull request, rode `scripts/check.sh`. Diga no pull request o que ele pulou.
 6. Um pull request por tarefa, dizendo o que mudou, como foi testado e o que **não** foi verificado. O tamanho de referência é até 800 linhas alteradas, sem contar arquivo gerado. Tarefa que deve passar disso é dividida antes de começar, em partes que funcionam e são testadas sozinhas. Se não der para dividir, o pull request diz por quê.
