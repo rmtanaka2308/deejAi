@@ -78,7 +78,10 @@ declare module 'node:fs' {
   export function mkdirSync(path: string, options?: { recursive?: boolean }): string | undefined
   export function mkdtempSync(prefix: string): string
   export function readdirSync(path: string): string[]
-  export function rmSync(path: string, options?: { recursive?: boolean; force?: boolean }): void
+  export function rmSync(
+    path: string,
+    options?: { recursive?: boolean; force?: boolean; maxRetries?: number; retryDelay?: number },
+  ): void
 }
 
 declare module 'node:http' {
@@ -111,31 +114,6 @@ declare module 'node:http' {
   export function createServer(
     listener: (req: IncomingMessage, res: ServerResponse) => void,
   ): Server
-}
-
-declare module 'node:net' {
-  import type { EventEmitter } from 'node:events'
-  import type { Readable, Writable } from 'node:stream'
-
-  export interface Socket extends Readable, Writable {
-    readonly destroyed: boolean
-    end(chunk?: string | Uint8Array): this
-    destroy(): this
-  }
-
-  export interface AddressInfo {
-    address: string
-    port: number
-  }
-
-  export interface Server extends EventEmitter {
-    listen(port: number, hostname?: string, listeningListener?: () => void): this
-    close(callback?: (err?: Error) => void): this
-    address(): AddressInfo | string | null
-  }
-
-  export function createServer(listener?: (socket: Socket) => void): Server
-  export function createConnection(options: { host: string; port: number }, listener?: () => void): Socket
 }
 
 declare module 'node:os' {

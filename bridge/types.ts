@@ -8,6 +8,7 @@ export type McpServerTarget = {
 
 export type AgentErrorCode =
   | 'agent_not_installed'
+  | 'agent_not_released'
   | 'not_logged_in'
   | 'out_of_credit'
   | 'isolation_rejected'
@@ -51,6 +52,8 @@ export type AgentCommandOptions = {
   command?: string
   commandArgsPrefix?: string[]
   env?: Record<string, string | undefined>
+  // Codex stays locked until the manual PC isolation check passes.
+  allowUnverifiedCodex?: boolean
 }
 
 export type BridgeSessionOptions = AgentCommandOptions & {

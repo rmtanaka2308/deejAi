@@ -43,6 +43,10 @@ if [ ! -f ui/node_modules/.package-lock.json ] || [ ui/package.json -nt ui/node_
   npm --prefix ui ci --no-audit --no-fund
 fi
 npm --prefix ui exec tsc -- --noEmit -p ui
+npm --prefix ui exec tsc -- --noEmit -p bridge
+
+step "Ponte de agentes (aceite)"
+node --test bridge/tests/acceptance.test.ts
 
 if [ "$fast_only" = false ]; then
   step "Build e testes (debug)"

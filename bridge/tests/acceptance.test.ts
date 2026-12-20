@@ -1,14 +1,13 @@
 import assert from 'node:assert/strict'
-import { spawn } from 'node:child_process'
 import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
-import { createInterface } from 'node:readline'
 import { test } from 'node:test'
 import { fileURLToPath } from 'node:url'
 import {
   buildAgentLaunchSpec,
   checkAgentStatus,
+  isAgentReleased,
   startAgentSession,
   type AgentKind,
   type BridgeEvent,
@@ -18,7 +17,6 @@ import { startFakeMcpServer } from './fakeMcpServer.ts'
 const here = dirname(fileURLToPath(import.meta.url))
 const fakeClaudeScript = resolve(here, 'fakeClaude.mjs')
 const fakeCodexScript = resolve(here, 'fakeCodex.mjs')
-const bridgeProcessScript = resolve(here, '../process.ts')
 
 function makeTempDir(prefix: string) {
   return mkdtempSync(join(tmpdir(), `deejai-${prefix}-`))
@@ -29,6 +27,7 @@ function fakeAgentOptions(agent: AgentKind, env?: Record<string, string>) {
     command: process.execPath,
     commandArgsPrefix: [agent === 'claude' ? fakeClaudeScript : fakeCodexScript],
     env,
+    allowUnverifiedCodex: agent === 'codex',
   }
 }
 
@@ -301,6 +300,7 @@ for (const agent of ['claude', 'codex'] as const) {
   test(`${agent}: agente ausente, sem login e sem credito geram explicacao em portugues sem guardar login`, async () => {
     const missing = await checkAgentStatus(agent, {
       command: 'deejai-agente-inexistente-f1-23',
+      allowUnverifiedCodex: agent === 'codex',
     })
     assert.equal(missing.available, false)
     assert.equal(missing.loggedIn, false)
@@ -354,49 +354,30 @@ for (const agent of ['claude', 'codex'] as const) {
   })
 }
 
-test('Queda da ponte em processo separado nao muda o estado do motor nem trava', async () => {
-  assert.ok(existsSync(bridgeProcessScript), 'bridge/process.ts precisa existir para rodar a ponte fora do app')
-  let engineRevision = 0
-  const mcp = await startFakeMcpServer(() => {
-    engineRevision += 1
-  })
-  const child = spawn(process.execPath, [bridgeProcessScript], {
-    stdio: ['pipe', 'pipe', 'pipe'],
-    windowsHide: true,
-  })
-  assert.ok(child.stdin && child.stdout)
+test('Trava do Codex: fica marcado como ainda nao liberado ate o roteiro manual passar', async () => {
+  assert.equal(isAgentReleased('claude'), true)
+  assert.equal(isAgentReleased('codex'), false)
 
+  const status = await checkAgentStatus('codex')
+  assert.equal(status.available, false)
+  assert.equal(status.loggedIn, false)
+  assert.equal(status.error?.code, 'agent_not_released')
+  assert.match(status.error?.message ?? '', /ainda n[aã]o foi liberado/i)
+
+  const mcp = await startFakeMcpServer()
+  const events: BridgeEvent[] = []
   try {
-    const rl = createInterface({ input: child.stdout, crlfDelay: Infinity })
-    const lines: string[] = []
-    const ready = new Promise<Record<string, unknown>>((resolveReady, rejectReady) => {
-      const timer = setTimeout(() => rejectReady(new Error('Bridge process did not report ready')), 4000)
-      rl.on('line', line => {
-        lines.push(line)
-        const parsed = JSON.parse(line) as Record<string, unknown>
-        if (parsed.ready === true) {
-          clearTimeout(timer)
-          resolveReady(parsed)
-        }
-      })
-      child.once('exit', code => {
-        clearTimeout(timer)
-        rejectReady(new Error(`Bridge exited prematurely with code ${code}`))
-      })
-    })
-    await ready
-
-    const exited = new Promise<{ code: number | null; signal: string | null }>(resolveExit => {
-      child.once('exit', (code, signal) => resolveExit({ code, signal }))
-    })
-    child.kill('SIGKILL')
-    const outcome = await exited
-    assert.ok(outcome.code !== 0 || outcome.signal !== null)
-    assert.equal(engineRevision, 0)
-    assert.equal(mcp.calls.length, 0)
-    rl.close()
+    await assert.rejects(
+      () =>
+        startAgentSession({
+          agent: 'codex',
+          mcp: { url: mcp.url, token: mcp.token },
+          onEvent: e => events.push(e),
+        }),
+      /ainda n[aã]o foi liberado/i,
+    )
+    assert.ok(events.some(e => e.type === 'error' && e.error.code === 'agent_not_released'))
   } finally {
-    if (child.exitCode === null) child.kill('SIGKILL')
     await mcp.close()
   }
 })

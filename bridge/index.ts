@@ -1,3 +1,13 @@
+import {
+  buildClaudeLaunchSpec,
+  checkClaudeStatus,
+  startClaudeSession,
+} from './claudeAdapter.ts'
+import {
+  buildCodexLaunchSpec,
+  checkCodexStatus,
+  startCodexSession,
+} from './codexAdapter.ts'
 import type {
   AgentCommandOptions,
   AgentKind,
@@ -10,21 +20,29 @@ import type {
 
 export type * from './types.ts'
 
+// Codex stays locked until the manual PC isolation check passes and Ricardo approves it.
+export function isAgentReleased(agent: AgentKind): boolean {
+  return agent === 'claude'
+}
+
 export async function checkAgentStatus(
-  _agent: AgentKind,
-  _options?: AgentCommandOptions,
+  agent: AgentKind,
+  options?: AgentCommandOptions,
 ): Promise<AgentStatus> {
-  throw new Error('Not implemented yet (F1-23)')
+  if (agent === 'claude') return checkClaudeStatus(options)
+  return checkCodexStatus(options)
 }
 
 export function buildAgentLaunchSpec(
-  _agent: AgentKind,
-  _mcp: McpServerTarget,
-  _options?: AgentCommandOptions & { cwd?: string; mcpConfigPath?: string },
+  agent: AgentKind,
+  mcp: McpServerTarget,
+  options?: AgentCommandOptions & { cwd?: string; mcpConfigPath?: string },
 ): LaunchSpec {
-  throw new Error('Not implemented yet (F1-23)')
+  if (agent === 'claude') return buildClaudeLaunchSpec(mcp, options)
+  return buildCodexLaunchSpec(mcp, options)
 }
 
-export async function startAgentSession(_options: BridgeSessionOptions): Promise<AgentSession> {
-  throw new Error('Not implemented yet (F1-23)')
+export async function startAgentSession(options: BridgeSessionOptions): Promise<AgentSession> {
+  if (options.agent === 'claude') return startClaudeSession(options)
+  return startCodexSession(options)
 }
