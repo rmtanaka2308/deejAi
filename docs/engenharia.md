@@ -312,7 +312,7 @@ Pela roda de Camelot, combinam: o mesmo número e letra, um número acima ou aba
 - Metade e dobro contam como iguais: 70 e 140 BPM combinam.
 - Acima disso, a Sala faz um corte seco no começo de um bloco e segue na velocidade da próxima.
 
-**Bibliotecas sugeridas (não decididas)**
+**Bibliotecas** (análise e time-stretch decididos; separação em stems ainda é sugestão)
 
 - **Beat This!:** batidas e primeiro tempo, de onde sai o BPM. Modelo treinado, executado em C++ com o ONNX Runtime. Código e pesos MIT.
 - **libkeyfinder:** tom. C++, licença GPL-3.0-or-later, com FFTW. Escolhas e motivos no [ADR 0008](adr/0008-analise-beat-this-e-libkeyfinder.md).

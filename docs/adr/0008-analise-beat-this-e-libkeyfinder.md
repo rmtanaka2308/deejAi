@@ -18,7 +18,7 @@ A Sala precisa achar a batida, o primeiro tempo do compasso e o tom de cada mús
 - **Beat This! `small0`, de 8 MB:** mudou mais de 25% das batidas em uma música.
 
 ## Consequências
-- O instalador cresce cerca de 83 MB, quase tudo do modelo. O modelo não cabe no git; a F1-16 decide como ele chega ao build e à CI.
+- O instalador cresce cerca de 83 MB, quase tudo do modelo. Um arquivo de 83 MB pesa demais para ficar no git; a F1-16 decide como ele chega ao build e à CI.
 - O pico de memória medido foi de 1,6 GB e precisa cair antes de a análise rodar com a música tocando.
 - Os autores do Beat This! avisam que parte das músicas usadas no treino tem direitos autorais. O código e os pesos são MIT.
 - O Beat This! pode marcar metade do andamento e deixar o fim da música sem batidas. O app precisa tratar metade e dobro e completar a contagem nesses trechos.

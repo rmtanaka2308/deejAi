@@ -29,7 +29,7 @@
 | Biblioteca | O que cobre (RF-16) | Tempo p/ 4 min (CPU) | Pico de RAM | Licença (código / modelos) | Compatível AGPLv3? |
 | --- | --- | --- | --- | --- | --- |
 | **Beat This!** (`1.1.0`, `final0`) | Batidas, downbeats, BPM (derivado) | **`6,24 s`** med. (`5,39–5,44 s` CPU limpa; 8 threads) | `1.201 MB` (PyTorch) | **MIT / MIT** *(ressalva de datasets de treino)* | **Sim** |
-| **Essentia** (`essentia.js` `0.1.3` WASM) | BPM, batidas, **tom**, energia | **`9,53 s`** med. (`8,72–9,04 s` CPU limpa; `KeyExtractor` só: `0,48 s`) | `200–566 MB` | **AGPL-3.0** / sem modelo *(modelos ML do MTG são CC BY-NC-SA 4.0 — proibidos)* | **Sim** (só DSP) |
+| **Essentia** (`essentia.js` `0.1.3` WASM) | BPM, batidas, **tom**, energia | **`9,53 s`** med. (`8,72–9,04 s` CPU limpa; `KeyExtractor` só: `0,47 s`) | `200–566 MB` | **AGPL-3.0** / sem modelo *(modelos ML do MTG são CC BY-NC-SA 4.0 — proibidos)* | **Sim** (só DSP) |
 | **`libkeyfinder`** (`2.2.8` C++ + FFTW `3.3.10`) | **Tom** apenas | **`1,16 s`** med. (`1,14–1,19 s`; 1 thread C++ nativo) | `58,5–207,4 MB` | **GPL-3.0-or-later** + **GPL-2.0-or-later** (FFTW) / sem modelo | **Sim** |
 | **madmom** *(descartado)* | Batidas, downbeats | Não executado | — | BSD-2-Clause / **CC BY-NC-SA 4.0** (proíbe uso comercial) | **Não** |
 
@@ -87,20 +87,20 @@ Todas as bibliotecas de análise (`essentia.js`, `Beat This!` e `libkeyfinder`) 
 
 ## Passo 2: desempenho e uso de memória (RNF-08)
 
-A **RNF-08** exige que uma faixa de **4 minutos** seja analisada em **menos de 30 s** usando apenas CPU.
+A **RNF-08** exige que uma faixa de **4 minutos** seja analisada em **menos de 30 s**, sem separar stems. Aqui tudo rodou só na CPU.
 
 | Métrica | Essentia (`essentia.js` 0.1.3 WASM, 1 thread) | Beat This! (`final0`, PyTorch CPU, 8 threads) | `libkeyfinder` (`2.2.8` C++ nativo, 1 thread, só tom) | Meta (RNF-08) |
 | --- | --- | --- | --- | --- |
 | Carga inicial | `65,8 ms` (boot WASM; `58,6 MB`) | `244,6 ms` (checkpoint local `77,3 MB`) | ~instantânea (processo nativo `1,79 MB`) | — |
-| Tempo bruto por faixa (mín / med / máx) | `4,99 s` / `9,03 s` / `22,21 s` | `3,73 s` / `5,87 s` / `14,94 s` | `0,63 s` / `1,13 s` / `2,59 s` | — |
+| Tempo bruto por faixa (mín / med / máx) | `4,99 s` / `9,03 s` / `22,21 s` | `3,73 s` / `5,87 s` / `14,94 s` | `0,63 s` / `1,07 s` / `2,59 s` | — |
 | **Tempo normalizado p/ 4 min** (bateria completa) | **`8,73 s` / `9,53 s` / `11,26 s`** | **`5,33 s` / `6,24 s` / `8,50 s`** | **`1,14 s` / `1,16 s` / `1,19 s`** | **< 30,0 s** |
 | **Tempo normalizado p/ 4 min** (CPU limpa) | **`8,72–9,04 s`** (`M07`, `M08`, `M09`, `M16`) | **`5,39–5,44 s`** (`M09`, `M12`) | **`1,14–1,19 s`** (CPU prévia `0%–12%`) | **< 30,0 s** |
-| Quebra interna (mediana) | `RhythmExtractor2013`: `8,18 s` · `KeyExtractor`: **`0,48 s`** | Inferência neural: `5,61 s` · restante: `~0,26 s` | Leitura WAV + `progressiveChromagram`: `1,13 s` | — |
+| Quebra interna (mediana) | `RhythmExtractor2013`: `8,18 s` · `KeyExtractor`: **`0,48 s`** | Inferência neural: `5,61 s` · restante: `~0,26 s` | Leitura WAV + `progressiveChromagram`: `1,07 s` | — |
 | Pico de memória (`Working Set`) | `200–566 MB` (med. `316,5 MB`) | `513–1.057 MB` RSS; pico processo **`1.201 MB`** | `58,5–207,4 MB` (med. `92,5 MB`, com WAV em RAM) | — |
 
 **Repetições em CPU calma (quando outro agente concorreu na 1ª bateria):**
-- Essentia: `M07` `10,96 → 9,04 s`, `M08` `11,26 → 8,79 s`, `M09` `10,64 → 8,73 s`, `M16` `10,13 → 8,72 s` (100% determinístico).
-- Beat This!: `M09` `7,16 → 5,39 s`, `M12` `8,50 → 5,44 s` (100% determinístico).
+- Essentia: `M07` `10,96 → 9,04 s`, `M08` `11,26 → 8,79 s`, `M09` `10,64 → 8,73 s`, `M16` `10,13 → 8,72 s`. O BPM se repetiu; as posições das batidas não foram comparadas.
+- Beat This!: `M09` `7,16 → 5,39 s`, `M12` `8,50 → 5,44 s`. A quantidade de batidas e de tempos 1 se repetiu; as posições não foram comparadas.
 - Combinação **Beat This! + `libkeyfinder`** soma **`~6,6–7,4 s`** por 4 minutos em CPU — cerca de **4× abaixo do teto de 30 s da RNF-08**.
 
 ---
@@ -109,7 +109,7 @@ A **RNF-08** exige que uma faixa de **4 minutos** seja analisada em **menos de 3
 
 ### Achado técnico sobre quantização de 20 ms no Beat This!
 
-O `Postprocessor(type="minimal", fps=50)` do Beat This! devolve tempos de batida quantizados em múltiplos de **`20,0 ms`** (`1 / 50 s`). Derivar o BPM por `60 / mediana(diff(beats))` cria degraus artificiais de 1 a 3 BPM (ex.: `128,0 → 130,43 BPM` em `M04`, `139,0 → 136,36 BPM` em `M10`, `145,9 → 142,86 BPM` em `M16`). Usando a **média dos intervalos regulares** (dentro de ±12% da mediana), o viés cancela e o BPM recupera precisão de décimo de BPM. Na Essentia (`RhythmExtractor2013` a 44,1 kHz, hop 512), a grade interna é de `11,61 ms`.
+O `Postprocessor(type="minimal", fps=50)` do Beat This! devolve tempos de batida quantizados em múltiplos de **`20,0 ms`** (`1 / 50 s`). Derivar o BPM por `60 / mediana(diff(beats))` cria degraus artificiais de 1 a 3 BPM (ex.: `128,0 → 130,43 BPM` em `M04`, `139,0 → 136,36 BPM` em `M10`, `145,9 → 142,86 BPM` em `M16`). Usando a **média dos intervalos regulares** (dentro de ±12% da mediana), esses degraus diminuem. A exatidão do BPM não foi medida, porque falta uma referência independente. Na Essentia (`RhythmExtractor2013` a 44,1 kHz, hop 512), a grade interna é de `11,61 ms`.
 
 ### Resultado da 1ª audição cega (`D:\deejAi-analise\results\listening.json`)
 
@@ -155,7 +155,7 @@ Legenda das respostas: `S` = Sim, `Q` = Quase, `N` = Não, `?` = Não sei.
 
 1. **Contradição na `M17`:** Ricardo marcou "sim" para a batida nas duas opções, mas Essentia e Beat This! estão exatamente meia batida trocadas (`F1@70ms = 0,000` e `offbeat F1@70ms = 0,993`). Portanto **uma das duas respostas está errada** — a 1ª audição não comprova qual das duas acertou a cabeça da batida em `M17`.
 2. **Limites observados no Beat This! (que valem atenção na F1-16/F1-18):**
-   - Na **`M13`**, o trecho final de 12 s não teve nenhuma batida marcada pelo Beat This! (`15 / 16 / 0` cliques nos 3 trechos, contra `30 / 31 / 27` na Essentia). A página móvel avisou quando o trecho não tinha cliques; o comportamento reflete a ausência de pós-processamento DBN em trechos finais sem percussão clara.
+   - Na **`M13`**, o trecho final de 12 s não teve nenhuma batida marcada pelo Beat This! (`15 / 16 / 0` cliques nos 3 trechos, contra `30 / 31 / 27` na Essentia). A página móvel avisou quando o trecho não tinha cliques; a causa não foi investigada; uma hipótese é a falta do pós-processamento DBN em trechos sem percussão clara.
    - Na **`M07`**, o trecho final (encerramento/outro) soou estranho nos cliques do Beat This! (`25` cliques contra `30` na Essentia; `IBI CV = 16,5%`).
    - Na **`M18`**, o Beat This! marcou metade do andamento (`66,01` vs `132,11` BPM), o que Ricardo percebeu como cliques "meio lentos" (embora ainda no tempo; metade e dobro combinam nas regras de emenda do `engenharia.md`).
 3. **Falha pontual no celular em `M05`:** o trecho do meio da Essentia não reproduziu no celular durante a audição, gerando a resposta `?` (não sei) em batida.
@@ -274,7 +274,7 @@ Prova feita fora do repositório, em `D:\deejAi-analise\onnx\`: modelo exportado
 | --- | --- | --- |
 | Build no Windows (MSVC 2022) | **Medido:** compilou estaticamente do zero em **54 s** (CMake + Ninja), **sem nenhum patch** | Sem port mantido no `vcpkg` para MSVC moderno; exige Eigen, FFTW3/KissFFT, YAML-Cpp e ajustes POSIX→MSVC (ou usar `essentia.js` WASM de `~2,5 MB` via WebView/Node) |
 | Tamanho no binário | **Medido:** `keyfinder.lib` (`1,55 MB`) + `fftw3.lib` (`4,97 MB`); executável final **`1,79 MB`** | C++ nativo bem maior; `essentia.js` WASM pesa `~2,5 MB` |
-| Custo de execução (4 min) | **Medido:** **`1,16 s`** (C++ nativo, 1 thread) | **Medido:** **`0,48 s`** só `KeyExtractor` (WASM; exige áudio mono 44,1 kHz) |
+| Custo de execução (4 min) | **Medido:** **`1,16 s`** (C++ nativo, 1 thread) | **Medido:** **`0,47 s`** só `KeyExtractor` (WASM; exige áudio mono 44,1 kHz) |
 | Licença | **GPL-3.0-or-later** + **GPL-2.0-or-later** (FFTW) — compatíveis com AGPLv3 | **AGPL-3.0** (só DSP) — compatível com AGPLv3 |
 | Energia (RF-16) | Não cobre (calculável em C++ puro por RMS/LUFS sem dependência extra) | Cobre, mas também é trivial em C++ puro |
 
@@ -288,8 +288,9 @@ Prova feita fora do repositório, em `D:\deejAi-analise\onnx\`: modelo exportado
 2. **`libkeyfinder` e o Beat This! em C++ no Linux (Clang):** testados apenas no Windows.
 3. **Tom conferido por músico ou por partitura:** só houve a audição de uma pessoa.
 4. **Qual biblioteca acertou a batida na `M17`.**
-5. **Cálculo de energia e blocos de 8, 16 e 32 batidas:** fora do escopo da F1-15.
-6. **Faixas fora de compasso 4/4 (3/4, 6/8):** todas as 18 faixas da amostra foram estimadas em 4/4 pelo Beat This!.
+5. **Variedade de estilos:** os arquivos não trazem o gênero, e ninguém classificou a amostra.
+6. **Cálculo de energia e blocos de 8, 16 e 32 batidas:** fora do escopo da F1-15.
+7. **Faixas fora de compasso 4/4 (3/4, 6/8):** todas as 18 faixas da amostra foram estimadas em 4/4 pelo Beat This!.
 
 ---
 
