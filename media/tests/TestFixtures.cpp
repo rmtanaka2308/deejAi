@@ -267,7 +267,7 @@ void writePcmWavFile(const std::filesystem::path &path, int sampleRate, int chan
 }
 
 void encodeAudioWithFfmpeg(const std::filesystem::path &path, const std::string &formatTag, int sampleRate,
-                           int channels, const std::vector<float> &interleaved)
+                           int channels, const std::vector<float> &interleaved, bool withTags)
 {
     const std::string outUtf8 = detail::pathToUtf8(path);
 
@@ -329,7 +329,7 @@ void encodeAudioWithFfmpeg(const std::filesystem::path &path, const std::string 
     stream->time_base = enc.ctx->time_base;
 
     checkAv(avio_open(&fmt.ctx->pb, outUtf8.c_str(), AVIO_FLAG_WRITE), "avio_open");
-    if (formatTag == "flac")
+    if (withTags)
     {
         checkAv(av_dict_set(&fmt.ctx->metadata, "title", "Morning", 0), "set title");
         checkAv(av_dict_set(&fmt.ctx->metadata, "artist", "Test Artist", 0), "set artist");

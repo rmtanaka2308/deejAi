@@ -70,7 +70,7 @@ TEST_CASE("Import adds one project WAV and preserves tags in a single undo step"
     SECTION("FLAC with tags")
     {
         source = input.path() / "tone.flac";
-        encodeAudioWithFfmpeg(source, "flac", 44100, 1, std::vector<float>(44100, 0.125f));
+        encodeAudioWithFfmpeg(source, "flac", 44100, 1, std::vector<float>(44100, 0.125f), true);
     }
     SECTION("MP4 with video and audio")
     {
