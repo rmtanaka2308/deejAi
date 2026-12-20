@@ -375,6 +375,8 @@ void PlaybackEngine::apply(const ProjectSnapshot &snapshot, const std::vector<Id
     auto &transport = impl->edit->getTransport();
     const bool wasContextActive = activeFileAffected && transport.isPlayContextActive();
     const bool wasPlaying = wasContextActive && transport.isPlaying();
+    if (wasPlaying)
+        impl->transport.suspendForMediaChange();
     if (wasContextActive)
         // Synchronously unregisters the context (DeviceManager::contextLock) and destroys
         // the node graph (LockFreeMultiThreadedNodePlayer::clearNode), so no audio thread
@@ -402,7 +404,10 @@ void PlaybackEngine::apply(const ProjectSnapshot &snapshot, const std::vector<Id
         transport.setPosition(te::TimePosition::fromSamples(position().sample, impl->rate));
         transport.ensureContextAllocated(false);
         if (wasPlaying)
+        {
+            impl->transport.resume(position().sample);
             transport.play(false);
+        }
     }
     impl->rebuild = false;
 }
@@ -436,22 +441,23 @@ void PlaybackEngine::play()
     if (pos.state == State::playing && transport.isPlaying())
         return;
     transport.setPosition(te::TimePosition::fromSamples(pos.sample, impl->rate));
-    impl->transport.request(pos.sample, State::playing);
+    impl->transport.resume(pos.sample);
     transport.play(false);
 }
 void PlaybackEngine::pause()
 {
     if (position().state == State::playing)
     {
-        impl->edit->getTransport().stop(false, false);
+        // Publish before stopping the head so an in-flight block fades instead of committing silence.
         impl->transport.pause();
+        impl->edit->getTransport().stop(false, false);
     }
 }
 void PlaybackEngine::stop()
 {
+    impl->transport.request(0, State::stopped);
     if (impl->edit)
         impl->edit->getTransport().stop(false, false);
-    impl->transport.request(0, State::stopped);
 }
 void PlaybackEngine::seek(std::int64_t sample)
 {

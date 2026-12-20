@@ -292,6 +292,85 @@ TEST_CASE_METHOD(Fixture, "Transport transitions span small blocks and follow th
     CHECK(std::abs(previous - 0.5f) < 1e-5f);
 }
 
+TEST_CASE_METHOD(TransportFixture, "Transport fades a block silenced by the playhead", "[hosted][transport]")
+{
+    auto &host = PlaybackTestAccess::get(engine);
+    auto &transport = host.edit->getTransport();
+    const auto sample = engine.position().sample;
+    const float previous = left[block - 1];
+    REQUIRE(std::abs(previous) > 0.01f);
+    host.transport.begin();
+    host.transport.started(sample);
+
+    // These notifications run synchronously after stopping the playhead, before stop or
+    // freePlaybackContext returns. Model the silence from nodes seeing a stopped head.
+    struct FinishOnStop : te::TransportControl::Listener
+    {
+        std::function<void()> finish;
+        void stopVideo() override
+        {
+            finish();
+        }
+        void playbackContextChanged() override
+        {
+            finish();
+        }
+    } listener;
+    bool stopped = false;
+    listener.finish = [&] {
+        if (stopped)
+            return;
+        auto *ctx = host.edit->getCurrentPlaybackContext();
+        stopped = !ctx || !ctx->isPlaying();
+        std::fill_n(left, block, 0.0f);
+        std::fill_n(right, block, 0.0f);
+        float *channels[]{left, right};
+        host.transport.finish(channels, block);
+    };
+    transport.addListener(&listener);
+    SECTION("pause")
+    {
+        engine.pause();
+        CHECK(engine.position().sample == sample);
+    }
+    SECTION("stop")
+    {
+        engine.stop();
+        CHECK(engine.position().sample == 0);
+    }
+    SECTION("replace active media")
+    {
+        engine.apply(project, {media});
+        CHECK(engine.position().state == PlaybackEngine::State::playing);
+        CHECK(engine.position().sample == sample);
+    }
+    transport.removeListener(&listener);
+    REQUIRE(stopped);
+    // Linear 4 ms decay from the last audible sample, allowing float rounding.
+    for (int i = 0; i < block; ++i)
+        REQUIRE(std::abs(left[i] - previous * std::max(0.0f, 1.0f - float(i) / 192)) < 1e-5f);
+}
+
+TEST_CASE_METHOD(TransportFixture, "Resuming before the silenced block finishes preserves the tail",
+                 "[hosted][transport]")
+{
+    auto &clock = PlaybackTestAccess::get(engine).transport;
+    const auto sample = engine.position().sample;
+    const float previous = left[block - 1];
+    clock.begin();
+    clock.started(sample);
+    engine.pause();
+    engine.play();
+    std::fill_n(left, block, 0.0f);
+    std::fill_n(right, block, 0.0f);
+    float *channels[]{left, right};
+    clock.finish(channels, block);
+    CHECK(std::abs(left[0] - previous) < 1e-5f);
+    CHECK(engine.position().sample == sample);
+    process();
+    CHECK(engine.position().sample == sample + block);
+}
+
 TEST_CASE("Transport publishes only blocks heard before pause", "[hosted][transport]")
 {
     using State = PlaybackEngine::State;

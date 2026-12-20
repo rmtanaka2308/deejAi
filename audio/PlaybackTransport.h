@@ -10,9 +10,11 @@ class PlaybackTransport
 {
     using State = PlaybackEngine::State;
     using Position = PlaybackEngine::Position;
-    // A single CAS publishes a completed block without overwriting a newer command.
-    // Even 48 hours at 192 kHz leaves ample space for state and the pending bit.
-    static constexpr std::int64_t pending = 4;
+    // 39 sample bits cover 48 hours at 192 kHz. The low bits distinguish runs
+    // even when pause and resume at the same sample both happen inside one block.
+    static constexpr int sampleShift = 24;
+    static constexpr std::int64_t stateMask = 3, pending = 4, suspended = 8;
+    static constexpr std::int64_t runMask = (1 << sampleShift) - 16;
     static_assert(std::atomic<std::int64_t>::is_always_lock_free);
     std::atomic<std::int64_t> cursor{0};
 
@@ -31,19 +33,30 @@ class PlaybackTransport
     Position position() const noexcept
     {
         const auto value = cursor.load();
-        return {value >> 3, static_cast<State>(value & 3)};
+        return {value >> sampleShift, static_cast<State>(value & stateMask)};
     }
 
     void request(std::int64_t sample, State state) noexcept
     {
-        cursor.store((sample << 3) | pending | static_cast<int>(state));
+        cursor.store((sample << sampleShift) | (cursor.load() & runMask) | pending | static_cast<int>(state));
+    }
+
+    void resume(std::int64_t sample) noexcept
+    {
+        const auto run = (cursor.load() + 16) & runMask;
+        cursor.store((sample << sampleShift) | run | pending | static_cast<int>(State::playing));
+    }
+
+    void suspendForMediaChange() noexcept
+    {
+        cursor.fetch_or(suspended);
     }
 
     void pause() noexcept
     {
         auto current = cursor.load();
         // The device may complete one more block as the message thread stops it.
-        while (!cursor.compare_exchange_weak(current, (current & ~std::int64_t{3}) | static_cast<int>(State::paused)))
+        while (!cursor.compare_exchange_weak(current, (current & ~stateMask) | static_cast<int>(State::paused)))
         {
         }
     }
@@ -97,11 +110,19 @@ class PlaybackTransport
     {
         if (start >= 0)
         {
-            if ((before & 3) == static_cast<int>(State::playing) && (!(before & pending) || (before >> 3) == start))
-                cursor.compare_exchange_strong(before, ((start + frames) << 3) | static_cast<int>(State::playing));
-            // A pause that won the race owns the first sample of this block.
-            // Do not play it now and repeat it on resume.
-            if ((before & 3) != static_cast<int>(State::playing))
+            const auto playing = (before & runMask) | static_cast<int>(State::playing);
+            constexpr auto activeMask = runMask | suspended | stateMask;
+            auto current = before;
+            if ((before & activeMask) == playing)
+            {
+                if (!(before & pending) || (before >> sampleShift) == start)
+                    cursor.compare_exchange_strong(current, ((start + frames) << sampleShift) | playing);
+                else
+                    current = cursor.load();
+            }
+            // The head may have stopped after dispatch. Discard its silent block
+            // even if a new run has already started by the time the graph returns.
+            if ((current & activeMask) != playing)
                 start = -1;
         }
         if (start < 0 && expected >= 0)
