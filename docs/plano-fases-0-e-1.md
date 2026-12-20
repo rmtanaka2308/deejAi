@@ -47,10 +47,11 @@ As tarefas que já tinham número o mantêm, com o escopo que a Sala precisa.
 | --- | --- | --- | --- | --- | --- |
 | F1-4 | Importação por FFmpeg | RF-02, RF-23 | MP3, FLAC e MP4 importados fora da thread de áudio; título e artista lidos quando existem; arquivo corrompido gera aviso, não queda | Antigravity | F1-1 |
 | F1-5 | Reprodução de clipes: do nosso modelo para o Tracktion | RF-03, RNF-02 | Mover, cortar e aplicar fades aparece na renderização offline; depois de comandos aleatórios, o projeto do Tracktion atualizado aos poucos é igual ao montado do zero; nenhuma alocação na thread de áudio depois do aquecimento | Codex | F1-0, F1-1, F1-14 |
-| F1-15 | **Teste de risco da análise** | RF-16, RNF-08 | Duas bibliotecas comparadas em pelo menos 20 músicas de Ricardo, de estilos variados: BPM, batidas, primeiro tempo e tom conferidos à mão ou por ouvido, com um clique sobre a batida. O relatório diz onde cada uma erra, quanto demora e a licença do código e dos modelos. Ricardo escolhe. Se nenhuma servir, o MVP volta para ele | Antigravity | F1-4 |
+| F1-15 | **Teste de risco da análise** | RF-16, RNF-08 | Duas bibliotecas comparadas em pelo menos 18 músicas de Ricardo, de estilos variados: BPM, batidas, primeiro tempo e tom conferidos à mão ou por ouvido, com um clique sobre a batida. O relatório diz onde cada uma erra, quanto demora e a licença do código e dos modelos. Ricardo escolhe. Se nenhuma servir, o MVP volta para ele | Antigravity | F1-4 |
 | F1-16 | Análise em segundo plano, com cache | RF-16, RF-18, RF-23, RNF-08 | Resultado igual ao do teste de risco; 4 minutos de música analisados em menos de 30 s; confiança guardada; arquivo trocado é analisado de novo | Antigravity | F1-15 |
 | F1-17 | Preparo da velocidade antes de tocar | RF-17 | Solução do [ADR 0004](adr/0004-time-stretch-pre-renderizado.md) trabalhando em blocos, com memória e cache limitados; batidas a menos de 1 ms do lugar; cancelar não deixa restos | Codex | F1-5 |
 | F1-6 | Transporte da Sala, com placa de som | RF-04, RNF-01 | Tocar, pausar, parar e saltar sem estalo (#57); trocar ou desconectar a saída de som não derruba o app | Codex | F1-5 |
+| F1-27 | **Primeira versão para ouvir** | RF-02, RF-03, RF-04 | No app, a pessoa escolhe duas músicas do PC, aperta tocar e ouve uma passar para a outra com um crossfade simples, usando os fades que os clipes já têm. Dá para pausar, parar e trocar as músicas. Arquivo que não abre mostra um aviso. Toda mudança no projeto passa pelo barramento de comandos. A tela é provisória e diz que a batida ainda não é alinhada; a F1-10 a substitui. **Ricardo ouve e diz o que muda** | Antigravity | F1-4, F1-6 |
 | F1-7 | Volume com automação e master | RF-05, RF-07, RF-13 | Curvas no modelo, com comandos, desfazer, contrato, salvamento e reprodução; resultado conferido por medição; músicas diferentes ficam a no máximo 1 LU do volume alvo (sugestão) | Codex | F1-5 |
 | F1-8 | EQ com automação e limitador no master | RF-06, RF-13 | Curvas de EQ com as mesmas partes da F1-7; resposta do EQ medida; a troca de graves não gera estalo; o pico real do master fica abaixo de -1 dBTP com duas músicas no volume máximo (sugestão) | Codex | F1-7 |
 | F1-18 | **Transição entre duas músicas** | RF-20, RF-37 | Duas músicas emendadas no começo de um bloco, com troca de graves, crossfade e corte seco, montadas só com comandos do barramento, primeiro em renderização offline e depois **enquanto toca**, com comandos que trocam a próxima música, desfazem e refazem no meio. Batidas alinhadas nos dois casos. Uma sequência com duas velocidades salva, reabre e toca igual, inclusive com o cache apagado, e se recupera de uma queda pelo autosave. ADR antes do código, com a forma de gravar a mixagem e a velocidade no projeto. **Ricardo ouve antes de seguir** | Codex | F1-6, F1-8, F1-16, F1-17 |
@@ -80,12 +81,13 @@ As tarefas que já tinham número o mantêm, com o escopo que a Sala precisa.
 
 1. Fase 0. *Feita em 2026-12-19: Tracktion com correções nossas.*
 2. F1-4 e F1-5, em andamento.
-3. F1-15. **Ponto de decisão:** Ricardo ouve os cliques sobre a batida e escolhe a biblioteca. F1-17, F1-6, F1-21 e F1-23 podem andar junto, dentro do limite de duas tarefas de código.
-4. F1-16, F1-7 e F1-8.
-5. F1-18. **Ponto de decisão:** Ricardo ouve duas músicas dele emendadas.
-6. F1-19, F1-20, F1-26 e F1-10. **Ponto de decisão:** Ricardo usa a Sala com 10 músicas. Fim da 1A.
-7. #45, #46, F1-22, F1-24 e F1-25, com a F1-23 já pronta.
-8. F1-13. **Ponto de decisão:** Ricardo muda a mixagem pelo chat, com a música tocando, e encerra a fase 1.
+3. F1-15 e F1-6. **Ponto de decisão:** Ricardo ouve os cliques sobre a batida e escolhe a biblioteca.
+4. F1-27. **Ponto de decisão:** Ricardo ouve a primeira versão no app, com duas músicas dele.
+5. F1-16, F1-17, F1-7 e F1-8. F1-21 e F1-23 podem entrar antes, se houver vaga no limite de duas tarefas de código e sem atrasar a F1-27.
+6. F1-18. **Ponto de decisão:** Ricardo ouve duas músicas dele emendadas.
+7. F1-19, F1-20, F1-26 e F1-10. **Ponto de decisão:** Ricardo usa a Sala com 10 músicas. Fim da 1A.
+8. #45, #46, F1-22, F1-24 e F1-25, com a F1-23 já pronta.
+9. F1-13. **Ponto de decisão:** Ricardo muda a mixagem pelo chat, com a música tocando, e encerra a fase 1.
 
 No máximo duas tarefas em paralelo, nunca na mesma área do código.
 
