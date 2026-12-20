@@ -13,6 +13,7 @@ target_link_libraries(deejai_media PRIVATE ${FFMPEG_LIBRARIES})
 if(BUILD_TESTING)
     add_executable(media_tests
         tests/TestFixtures.cpp
+        tests/ImportJobTests.cpp
         tests/MediaImporterTests.cpp
         tests/MediaRobustnessTests.cpp)
 
@@ -22,6 +23,7 @@ if(BUILD_TESTING)
     target_link_directories(media_tests PRIVATE ${FFMPEG_LIBRARY_DIRS})
     target_link_libraries(media_tests PRIVATE
         deejai_media
+        contract
         ${FFMPEG_LIBRARIES}
         juce::juce_audio_formats
         deejai_juce_base
