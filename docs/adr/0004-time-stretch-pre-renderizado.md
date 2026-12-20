@@ -23,7 +23,7 @@ O deejAi emenda músicas com BPMs diferentes. O [ADR 0003](0003-tracktion-engine
   - **Queda de 1,25 ms na emenda de um trecho esticado em loop** quando as duas pontas do som não se encaixam, medida a 127,3 BPM com tom puro. É do nosso crossfade. Na fase 3A, a emenda deve ser escolhida no ponto em que as pontas mais se parecem. Ainda não foi construído.
 - Mudar o BPM não é instantâneo: cerca de 4 s por música de 4 minutos, em um núcleo. A interface precisa mostrar o preparo e dizer o que se ouve enquanto isso.
 - Cada música esticada ocupa cerca de 69 MB de cache por BPM, e o cache precisa de um limite.
-- A preparação precisa trabalhar em blocos. A sonda, com tudo em memória, chegou a 559 MB por música, e um loop do tamanho de uma música inteira pediria cerca de 804 MB (calculado).
+- A preparação precisa trabalhar em blocos. A sonda, com tudo em memória, chegou a 561 MB por música, e um loop do tamanho de uma música inteira pediria cerca de 804 MB (calculado).
 - Muitas faixas lendo o mesmo arquivo ainda alocam memória de vez em quando na thread de áudio, por uma trava do Tracktion. Está na issue #40.
 - Compilar o Signalsmith dentro do Tracktion muda o modo de esticar padrão dos clipes novos. O nosso código precisa criar todo clipe com o esticamento do Tracktion desligado.
 - Mudar a velocidade ao vivo, com a mão, fica de fora. Se o DJ humano da fase 5 precisar disso, será outra decisão.

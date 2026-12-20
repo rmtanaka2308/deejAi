@@ -10,14 +10,14 @@ Ficam dois pontos pendentes, os dois com saída conhecida e ainda não construí
 - **Estalo quando a reprodução salta** (volta do loop da região ou pulo). Acontece também sem esticar nada, porque é do transporte do Tracktion. Está na issue #57.
 - **Queda curta, de 1,25 ms, na emenda de um trecho esticado em loop** em alguns BPMs. É do nosso crossfade, para a fase 3A.
 
-As medições de alinhamento foram refeitas em 2026-12-19. A primeira régua misturava as duas músicas e aprovava até uma batida apagada. A atual mede uma música por canal e é testada com defeitos plantados.
+As medições de alinhamento foram refeitas em 2026-12-20. A primeira régua misturava as duas músicas e aprovava até uma batida apagada. A atual mede uma música por canal e é testada com defeitos plantados. A revisão do Codex ainda achou dois furos nela: 0,1 s perto do começo não era conferido, e uma captura quase toda muda era aprovada. Os dois foram fechados, tudo foi medido de novo e nenhum número de alinhamento, buraco ou estalo mudou.
 
 O que segue é o resultado do time-stretch de dentro do Tracktion. **Não serve como está hoje** — nem com SoundTouch, nem com Signalsmith, nem no modo pré-renderizado (proxy), nem em tempo real, com ou sem os commits de time-stretch já presentes no ramo `feature/v3.6` do Tracktion. **Nenhuma das 8 combinações medidas passou nos critérios mínimos para emendas**, o que aciona a cláusula de reabertura do [ADR 0003](../adr/0003-tracktion-engine.md) e devolve a decisão do motor para Ricardo.
 
 O motivo não é a qualidade matemática da biblioteca de esticamento (o Signalsmith sozinho mantém estabilidade interna abaixo de 1 ms e preserva o tom exato), e sim **defeitos de integração dentro do próprio Tracktion Engine**:
 
 1. **Em tempo real (`WaveNodeRealTime`):** falha em **alinhamento** (desalinhamento variável de 9,4 a 9,5 ms no SoundTouch e 29,4–30,0 ms no Signalsmith, com batidas perdidas na volta do loop e ao pular de posição), em **alocações/esperas na thread de áudio** (SoundTouch aloca memória em 100% das rodadas de 128 amostras; com 32 faixas ambos fazem `malloc` e centenas a milhares de `waits`) e em **prazo de áudio sob carga** (com 32 faixas esticadas pelo Signalsmith, cada volta do loop da região re-inicializa os 32 esticadores ao mesmo tempo dentro da thread de áudio, gerando picos de **10,6 a 14,7 ms** contra prazos de 5,33 ms e 2,67 ms — estourando o prazo em 100% das rodadas).
-2. **No modo pré-renderizado (proxy):** o custo na thread de áudio é excelente (mediana 0,18–0,36 ms, pior bloco 0,95 ms mesmo com 32 faixas e 4 efeitos), mas o Signalsmith no Tracktion sofre de dois bugs ainda abertos no projeto oficial ([#473](https://github.com/Tracktion/tracktion_engine/issues/473) e [#474](https://github.com/Tracktion/tracktion_engine/issues/474)): ele **não compensa o atraso interno do algoritmo** (Faixa A a 100→120 BPM atrasa **+109,5 ms** e Faixa B a 128→120 BPM atrasa **+123,9 ms**, deixando as duas faixas permanentemente **14,4 ms fora de sincronia** entre si) e **gera buracos de 91 a 110 ms de silêncio** no começo do clipe, na volta do loop interno e na volta do loop da região. Além disso, enquanto o proxy está sendo gerado (~60–240 ms para 2 clipes; ~610–664 ms para 64 batidas), ouve-se **silêncio total** seguido de um estalo quando o arquivo pronto entra.
+2. **No modo pré-renderizado (proxy):** o custo na thread de áudio é excelente (mediana 0,18–0,36 ms, pior bloco 0,95 ms mesmo com 32 faixas e 4 efeitos), mas o Signalsmith no Tracktion sofre de dois bugs ainda abertos no projeto oficial ([#473](https://github.com/Tracktion/tracktion_engine/issues/473) e [#474](https://github.com/Tracktion/tracktion_engine/issues/474)): ele **não compensa o atraso interno do algoritmo** (Faixa A a 100→120 BPM atrasa **+109,5 ms** e Faixa B a 128→120 BPM atrasa **+123,9 ms**, deixando as duas faixas permanentemente **14,4 ms fora de sincronia** entre si) e **gera buracos de 91 a 110 ms de silêncio** no começo do clipe, na volta do loop interno e na volta do loop da região. Além disso, enquanto o proxy está sendo gerado ouve-se **silêncio**: no Signalsmith, de 0,2 a 0,3 s para 2 clipes e de 0,6 a 0,75 s para 64 batidas. Quando o arquivo pronto entra, pode haver um estalo, conforme o ponto da onda em que ele entra.
 3. **As correções do ramo `feature/v3.6` não resolvem o suficiente:** os 5 commits relevantes trazidos da `feature/v3.6` (especialmente o PR [#463](https://github.com/Tracktion/tracktion_engine/pull/463)) **zeram os buracos e estalos do loop interno do clipe em tempo real** (buraco de 17,88 ms → 0 ms no SoundTouch e de 5,69 ms → 0 ms no Signalsmith), mas **não mexem no modo proxy** (que continua idêntico) e **não corrigem** o desalinhamento de 9,5–30,0 ms nem os picos de 11–15 ms na volta do loop de região com 32 faixas.
 
 ### Caminhos para a decisão de Ricardo
@@ -71,9 +71,9 @@ Sem esticar nada, o mesmo estalo aparece. Nos saltos, o `WaveNode` do Tracktion 
 
 **A queda a 127,3 BPM é do nosso crossfade.** O tom não muda, mas o loop muda de duração. O de 400 Hz passa a ter 3016,5 ciclos, e as duas pontas se encontram em fase oposta e se cancelam. Com 120 e 128 BPM o número de ciclos é inteiro e a queda some. É o pior caso, com um tom puro. Só afeta trecho esticado **em loop**, não uma música tocada inteira. Na fase 3A, escolher o ponto de emenda pela semelhança das pontas deve resolver. Não foi construído nem medido.
 
-**Música inteira:** 480 batidas (4 minutos) levadas de 70, 90, 100, 128, 140 e 174 para 120 BPM. Nenhuma batida se perdeu e o pior erro foi 0,76 ms. Cada música levou de 3,7 a 3,9 s em um núcleo, com leitura e gravação. Com uma compilação rodando ao mesmo tempo, levou de 4,1 a 6,6 s.
+**Música inteira:** 480 batidas (4 minutos) levadas de 70, 90, 100, 128, 140 e 174 para 120 BPM. Nenhuma batida se perdeu e o pior erro foi 0,76 ms. Cada música levou de 3,8 a 3,9 s em um núcleo, com leitura e gravação. Com uma compilação rodando ao mesmo tempo, levou de 4,1 a 6,6 s.
 
-**Memória:** o processo da sonda chegou a 559 MB preparando uma música por vez com tudo em memória. Um loop do tamanho de uma música inteira pediria cerca de 804 MB só de áudio (calculado), porque a sonda estica três cópias. A implementação real precisa trabalhar em blocos.
+**Memória:** o processo da sonda chegou a 561 MB preparando uma música por vez com tudo em memória. Um loop do tamanho de uma música inteira pediria cerca de 804 MB só de áudio (calculado), porque a sonda estica três cópias. A implementação real precisa trabalhar em blocos.
 
 ### Custo na thread de áudio (3 rodadas × 3 etapas, sem compilação durante a rodada)
 
@@ -104,14 +104,15 @@ Dados: [alinhamento](dados/f1-14-alinhamento-prerenderizado.json), [tempo real](
 
 ## Critérios definidos antes das medições
 
-Os limites foram escritos em código em [StretchProbe.cpp](../../probes/StretchProbe.cpp) (`StretchCriteria`) antes da primeira execução e não mudaram. O que mudou na revisão foi onde eles se aplicam: por faixa e por região, e não mais na mistura.
+Os limites foram escritos em código em [StretchProbe.cpp](../../probes/StretchProbe.cpp) (`StretchCriteria`) antes da primeira execução e não mudaram. O que mudou na revisão foi onde eles se aplicam, por faixa e por região, e não mais na mistura, e a exigência do nível do tom, que só torna a régua mais rigorosa.
 
 | Critério | Meta para "serve para emendas" | Por que importa (sem jargão) |
 | --- | --- | --- |
 | Desalinhamento variável | ≤ 5,0 ms (e 0 batidas perdidas) | Um atraso *fixo e igual* dá para compensar; um atraso que varia ou muda de uma música para outra faz as batidas soarem duplas (*flamming*). |
 | Batidas simultâneas (A e B ao mesmo tempo) | pior diferença ≤ 5,0 ms e nenhum par perdido | É o que se ouve na emenda: as duas músicas batendo juntas. |
-| Maior buraco (silêncio), em cada faixa | ≤ 1,0 ms | Qualquer falha maior que 1 ms em um som contínuo já soa como corte ou engasgo. |
+| Maior buraco (silêncio), em cada faixa | ≤ 1,0 ms | Qualquer falha maior que 1 ms em um som contínuo já soa como corte ou engasgo. Só conta onde o volume esperado é de pelo menos 25% (−12 dB): o fim de um fade já é quase silêncio. |
 | Estalos extras, em cada faixa e região | 0 além do controle sem stretch | O motor não pode acrescentar cliques que não existiriam sem esticamento. |
+| Nível do tom medido, em cada faixa | até 3 dB do esperado | Os buracos são comparados com o nível da própria captura. Se ela estiver quase toda muda, a comparação não vale e a medição reprova. Acrescentado na revisão de 20/12. |
 | Prazo na thread de áudio | 0 blocos acima do prazo e 0 períodos perdidos | Em 48 kHz, cada bloco de 256 amostras tem 5,33 ms para ficar pronto (2,67 ms com 128). Passar disso gera estalo ou corte na placa de som. |
 | Alocações na thread de áudio | 0 após aquecimento (`new` + `malloc`) | Pedir memória do sistema dentro da thread de áudio pode travá-la de forma imprevisível (RNF-02). |
 
@@ -143,6 +144,9 @@ O `stretch_probe --selftest` (no `ctest` como `stretch.control`) confere a próp
 | 50 ms de B apagados na emenda | reprovar | buraco de 50,1 ms, reprovado | Passou |
 | Um estalo a mais em uma região | reprovar | 1 estalo, reprovado | Passou |
 | Silêncio no começo e logo após um pulo | reprovar | 5,2 ms em cada, reprovado | Passou |
+| 5 ms de silêncio em quatro pontos entre 420 e 553 ms, onde uma região de medida passa para a outra | reprovar | 5,2 ms em cada, reprovado | Passou |
+| Últimos 24 s de 40 s mudos | reprovar | nível do tom zerado, reprovado | Passou |
+| Um estalo em uma região, com um controle que só estala nas outras | reprovar só por essa região | reprovado só por ela | Passou |
 | Controle no Tracktion (sem stretch, 116 batidas) | 0 ms, sem buracos, 400/640 Hz | mediana 0,000 ms, variável 0,21 ms, buraco de 0,50 ms, 400/640 Hz | Passou |
 
 Os buracos plantados saem até 0,2 ms maiores porque a régua usa uma janela de 0,5 ms.
@@ -195,14 +199,18 @@ Medido no modo `proxy` (48 kHz estéreo, sem cache prévio):
 
 | Esticador | 1 clipe (16 batidas, 1ª geração¹) | 1 clipe (64 batidas, 32 s) | 2 clipes simultâneos (20 batidas cada) | O que se ouve enquanto gera | Tempo até o 1º áudio | Curvatura na entrada do proxy |
 | --- | --- | --- | --- | --- | --- | --- |
-| SoundTouch (base) | 682 ms | 213 ms | 77 ms | **Silêncio** (13 de 13 blocos mudos) | 83 ms | 0,132 |
-| SoundTouch (v3.6) | 689 ms | 172 ms | 57 ms | **Silêncio** (9 de 9 blocos mudos) | 72 ms | 0,138 |
-| Signalsmith (base) | 840 ms | 744 ms | 265 ms | **Silêncio** (47 de 47 blocos mudos) | 265 ms | 0,090 |
-| Signalsmith (v3.6) | 813 ms | 670 ms | 216 ms | **Silêncio** (38 de 39 blocos mudos) | 207 ms | 0,009 |
+| SoundTouch (base) | 686 ms | 165 ms | 63 ms | **Silêncio** (10 de 10 blocos mudos) | 78 ms | 0,009 |
+| SoundTouch (v3.6) | 681 ms | 174 ms | 75 ms | **Silêncio** (12 de 12 blocos mudos) | 86 ms | 0,132 (estalo) |
+| Signalsmith (base) | 774 ms | 579 ms | 196 ms | **Silêncio** (36 de 36 blocos mudos) | 196 ms | 0,056 (estalo) |
+| Signalsmith (v3.6) | 818 ms | 748 ms | 227 ms | **Silêncio** (40 de 40 blocos mudos) | 233 ms | 0,020 |
+
+Acima de 0,025 a régua conta um estalo.
 
 ¹A primeira geração em um `Edit` novo inclui o temporizador de 600 ms de `AudioClipBase::createNewProxyAsync` quando o clipe muda de modo antes de disparar o job de renderização.
 
-**Resumo prático:** no modo proxy padrão do Tracktion, o usuário ouve **silêncio completo** até o arquivo pré-renderizado terminar (cerca de 0,2 s para um trecho de 10 s e ~0,65 s para um trecho de 32 s no Signalsmith) e depois ouve um **estalo** quando o Tracktion reinicia a reprodução (`restartPlayback`) para entrar com o proxy pronto.
+**Resumo prático:** no modo proxy padrão do Tracktion, o usuário ouve **silêncio** até o arquivo ficar pronto: cerca de 0,2 s para um trecho de 10 s e de 0,6 a 0,75 s para um de 32 s no Signalsmith. Em uma das rodadas anteriores, o Signalsmith (v3.6) começou a soar um pouco antes de os dois arquivos terminarem.
+
+**O estalo na entrada não é certo.** O Tracktion reinicia a reprodução (`restartPlayback`) para trocar de arquivo, e o resultado depende do ponto da onda em que a troca cai. Em três rodadas do Signalsmith (base) a curvatura foi 0,090, 0,001 e 0,056: estalou em duas. Só a última está nos dados. Os tempos de preparo também variam entre rodadas.
 
 ## Custo na thread de áudio (tempo real: 3 rodadas completas por configuração)
 
@@ -246,7 +254,7 @@ Dados brutos: [f1-14-rt-base-2faixas.json](dados/f1-14-rt-base-2faixas.json), [f
 | SoundTouch proxy — base (256) | 0,321–0,361 ms | 0,557 ms | 0,898 ms | 0 / 0 | 0 | 0 | 0–16 | **Sim** |
 | SoundTouch proxy — base (128) | 0,199–0,251 ms | 0,462 ms | 0,680 ms | 0 / 0 | 0 | 0 | 0–229 | **Sim** |
 | SoundTouch proxy — v3.6 (256) | 0,286–0,358 ms | 0,573 ms | 0,762 ms | 0 / 0 | 0 | 0 | 0–2 | **Sim** |
-| SoundTouch proxy — v3.6 (128) | 0,181–0,214 ms | 0,372 ms | 0,945 ms | 0 / 0 | 0 | 0 | 0–1 | **Sim** |
+| SoundTouch proxy — v3.6 (128) | 0,181–0,212 ms | 0,372 ms | 0,945 ms | 0 / 0 | 0 | 0 | 0–1 | **Sim** |
 | SoundTouch RT — base (256) | 0,325–0,439 ms | 1,493 ms | 1,712 ms | 0 / 0 | 0 | **1–11 `malloc`** | **386–647** | **Não** |
 | SoundTouch RT — base (128) | 0,202–0,223 ms | 1,153 ms | 1,340 ms | 0 / 0 | 0 | **2–9 `malloc`** | **381–1633** | **Não** |
 | SoundTouch RT — v3.6 (256) | 0,285–0,366 ms | 1,305 ms | 1,682 ms | 0 / 0 | 0 | **0–10 (`1 new` em R1)** | **398–1326** | **Não** |
@@ -271,10 +279,10 @@ Notas sobre os achados acima:
 | Cenário | Bloco | Base (R1 / R2 / R3) | Com patches v3.6 (R1 / R2 / R3) |
 | --- | --- | --- | --- |
 | 2 clipes — Controle | 256 / 128 | 0,32 / 0,30 / 0,18 · 0,50 / 1,05 / 0,20 | — |
-| 2 clipes — SoundTouch proxy | 256 / 128 | 0,13 / 0,15 / 0,11 · 0,22 / 0,18 / 0,22 | 0,25 / 0,25 / 0,20 · 0,49 / 0,21 / 0,32 |
+| 2 clipes — SoundTouch proxy | 256 / 128 | 0,13 / 0,15 / 0,10 · 0,22 / 0,18 / 0,22 | 0,25 / 0,24 / 0,20 · 0,49 / 0,21 / 0,32 |
 | 2 clipes — SoundTouch RT | 256 / 128 | 0,37 / 0,54 / 0,58 · 0,36 / 0,67 / 0,42 (alloc=5) | 0,54 / 0,53 / 0,49 · 0,43 / 0,57 / 0,42 (alloc=5) |
 | 2 clipes — Signalsmith proxy | 256 / 128 | 0,27 / 0,19 / 0,48 (sil=5) · 0,17 / 0,24 / 0,30 (sil=11) | 0,29 / 0,30 / 0,24 (sil=5) · 0,27 / 0,44 / 0,21 (sil=11) |
-| 2 clipes — Signalsmith RT | 256 / 128 | 0,45 / 0,56 / 0,85 · 0,58 / 0,61 / 0,43 | 0,52 / 0,43 / 0,47 · 0,64 / 0,50 / 0,81 |
+| 2 clipes — Signalsmith RT | 256 / 128 | 0,45 / 0,56 / 0,85 · 0,58 / 0,61 / 0,51 | 0,52 / 0,43 / 0,47 · 0,64 / 0,50 / 0,80 |
 | 32 faixas — Controle RT | 256 / 128 | 0,68 / 0,63 / 0,80 · 0,88 / 0,53 / 0,55 (malloc>0) | — |
 | 32 faixas — SoundTouch proxy | 256 / 128 | 0,77 / 0,90 / 0,71 · 0,66 / 0,68 / 0,54 | 0,76 / 0,55 / 0,68 · 0,95 / 0,50 / 0,50 |
 | 32 faixas — SoundTouch RT | 256 / 128 | 1,63 / 1,68 / 1,71 · 1,32 / 1,34 / 1,24 (malloc>0) | 1,68 / 1,44 / 1,38 · 1,32 / 1,84 / 1,30 (malloc>0) |
@@ -367,7 +375,7 @@ cmake --build out/wr_v36 --target stretch_probe --parallel 4
 1. **Placa de som real (WASAPI exclusivo / ASIO):** todas as medições em tempo real usaram `HostedAudioDeviceInterface` ritmado por thread de alta prioridade, sem abrir hardware de áudio.
 2. **Threads auxiliares do pool do Tracktion:** a instrumentação de `Observe.cpp` observa a thread que chama `processBlock`, não as threads trabalhadoras do `LockFreeMultiThreadedNodePlayer`. Por isso, em 32 faixas, alocações ocorridas dentro das threads trabalhadoras podem estar subestimadas (enquanto em 2 faixas a própria thread de áudio executa o `WaveNodeRealTime`, expondo as 5 alocações do SoundTouch).
 3. **Compilação e execução em Linux (Clang):** não há Linux local nesta máquina; a verificação com Clang fica para a CI.
-4. **Pitch-shift diferente de 0 semitons (transposição de tom), warp markers e mudança de BPM do projeto ao vivo:** medimos apenas time-stretch para sincronizar 100 BPM e 128 BPM em um projeto fixo a 120 BPM (0 semitons).
+4. **Pitch-shift diferente de 0 semitons (transposição de tom), warp markers e mudança de BPM do projeto ao vivo:** medimos apenas time-stretch com 0 semitons e BPM do projeto fixo durante cada medição. As opções do Tracktion foram medidas só a 120 BPM. A preparação feita por nós foi medida também a 127,3 e 128 BPM, e com músicas inteiras de 70 a 174 BPM levadas para 120.
 5. **Editar o clipe exatamente sob o cursor de reprodução:** os testes de mover e dividir editaram clipes esticados fora do ponto tocado enquanto outros clipes esticados tocavam.
 6. **Rubber Band:** não está na árvore e não foi compilado nem medido.
 7. **Músicas reais (comerciais ou gravações acústicas):** usamos apenas sinais sintéticos gerados por código (regra 8 do `AGENTS.md`).

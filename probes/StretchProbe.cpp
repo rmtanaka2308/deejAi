@@ -57,6 +57,7 @@ struct StretchCriteria
     static constexpr double maxChannelCrosstalk = 1e-3; // > 48 dB L/R isolation relative to 0.25 tone
     static constexpr double maxPitchErrorHz = 2.0;
     static constexpr double minFadeActiveGain = 0.25; // ignore only bottom -12 dB of fade-in/fade-out tails
+    static constexpr double maxReferenceLevelErrorDb = 3.0;
 };
 
 constexpr int kSampleRate = 48000;
@@ -87,6 +88,14 @@ constexpr int kTimeoutMs = 15000;
 constexpr double kClickCurvatureThreshold = 0.025; // ~10x analytic smooth ceiling (0.00244)
 constexpr double kGapRmsFraction = 0.10;           // -20 dB drop relative to active baseline
 constexpr int kRmsWindowSamples = 24;              // 0.5 ms at 48 kHz
+// Level of the 0.25 test tone at full clip gain. Gaps are judged relative to the level measured in the capture, so
+// a capture that is mostly silent would lower its own reference and hide the silence. Both are checked against these.
+constexpr double kHostedToneRms = 0.1276;                        // measured on the unstretched control
+constexpr double kSyntheticToneRms = 0.25 / std::numbers::sqrt2; // in-memory arrangement, no mixer gain
+// play_start must reach into overall_steady: a defect between the two would otherwise belong to no region, and one
+// across the border would be split into two shorter ones.
+constexpr double kSteadyStartSeconds = 0.500;
+constexpr double kPlayStartEndSeconds = 0.550;
 constexpr double kFarStartSeconds = 180.0;
 constexpr std::array<int, 3> kSeekTargets = {6, 15, 22};
 
@@ -1064,6 +1073,7 @@ struct AlignmentVerdict
     bool gapOk = false;
     bool clicksOk = false;
     bool pitchOk = false;
+    bool referenceOk = false;
     bool passed = false;
     std::vector<std::string> failureReasons;
 };
@@ -1075,6 +1085,9 @@ struct AlignmentAndGlitchReport
     int blockSize = 256;
     bool v36Patches = DEEJAI_TRACKTION_V36_PATCHES != 0;
     bool proxyReadyOk = true;
+    double projectBpm = kProjectBpm;
+    double sourceSampleRate = kSampleRate;
+    double expectedToneRms = kHostedToneRms;
     double maxCrosstalkAtoB = 0.0;
     double maxCrosstalkBtoA = 0.0;
 
@@ -1113,6 +1126,24 @@ void writeRegionClicksJson(std::ostream &out, const ControlClickBaseline::Region
     out << "{\"play_start\":" << c.playStart << ",\"clip_loop\":" << c.clipLoop << ",\"splice\":" << c.splice
         << ",\"loop_wrap\":" << c.loopWrap << ",\"seek\":" << c.seek << ",\"overall_steady\":" << c.overallSteady
         << "}";
+}
+
+void writeClickBaselineJson(std::ostream &out, const ControlClickBaseline &c)
+{
+    out << "{\"track_a\":";
+    writeRegionClicksJson(out, c.trackA);
+    out << ",\"track_b\":";
+    writeRegionClicksJson(out, c.trackB);
+    out << ",\"mix\":";
+    writeRegionClicksJson(out, c.mix);
+    out << "}";
+}
+
+// The analysers return empty (clean) statistics when the reference is silent, so this must fail on its own.
+bool referenceLevelOk(double measuredRms, double expectedRms)
+{
+    return measuredRms > 0.0 &&
+           std::abs(20.0 * std::log10(measuredRms / expectedRms)) <= StretchCriteria::maxReferenceLevelErrorDb;
 }
 
 // Single source of truth for alignment & continuity pass/fail criteria across all commands.
@@ -1204,8 +1235,19 @@ AlignmentVerdict evaluateAlignmentCriteria(const AlignmentAndGlitchReport &r, co
     if (!v.pitchOk)
         v.failureReasons.push_back("pitch_error_over_2hz");
 
+    v.referenceOk = true;
+    auto checkReference = [&](const ChannelContinuity &cc, const char *label) {
+        if (referenceLevelOk(cc.baselineRms, r.expectedToneRms))
+            return;
+        v.referenceOk = false;
+        v.failureReasons.push_back(std::string("reference_level_invalid_") + label);
+    };
+    checkReference(r.contA, "a");
+    checkReference(r.contB, "b");
+    checkReference(r.contMix, "mix");
+
     v.passed = v.proxyReadyOk && v.channelIsolationOk && v.beatCountOk && v.timingVariableOk && v.simultaneousSkewOk &&
-               v.gapOk && v.clicksOk && v.pitchOk;
+               v.gapOk && v.clicksOk && v.pitchOk && v.referenceOk;
     return v;
 }
 
@@ -1384,71 +1426,69 @@ void analyzeContinuousArrangement(const std::vector<float> &loopedL, const std::
 
     const std::int64_t halfWin = static_cast<std::int64_t>(std::llround(0.250 * sampleRate));
 
-    auto analyzeOneChannel =
-        [&](const std::vector<float> &sig, char trackChar,
-            const std::function<const std::vector<float> &(const SeekContinuousSample &)> &pickSeek,
-            ChannelContinuity &out) {
-            auto gainAtLooped = [&](std::int64_t idx) {
-                return expectedTrackGain(trackChar, static_cast<double>(idx) / samplesPerBeat, true);
-            };
-            const auto rms = computeMonoRms(sig, out.baselineRms, gainAtLooped, sampleRate);
-
-            out.playStart = analyzeSingleChannelContinuity(
-                sig, rms, out.baselineRms, 2, static_cast<std::int64_t>(0.400 * sampleRate), gainAtLooped, sampleRate);
-
-            for (int b : {16, 28, 48, 60})
-            {
-                const auto center = beatsToSamples(b, projectBpm, sampleRate);
-                mergeContinuity(out.clipLoop,
-                                analyzeSingleChannelContinuity(sig, rms, out.baselineRms, center - halfWin,
-                                                               center + halfWin, gainAtLooped, sampleRate));
-            }
-
-            for (int pass : {0, 1})
-            {
-                const auto s =
-                    beatsToSamples(pass * kRegionLoopBeats + kClipBStartBeat, projectBpm, sampleRate) - halfWin / 2;
-                const auto e =
-                    beatsToSamples(pass * kRegionLoopBeats + kClipLengthBeats, projectBpm, sampleRate) + halfWin / 2;
-                mergeContinuity(out.splice, analyzeSingleChannelContinuity(sig, rms, out.baselineRms, s, e,
-                                                                           gainAtLooped, sampleRate));
-            }
-
-            for (int b : {32, 64})
-            {
-                const auto center = beatsToSamples(b, projectBpm, sampleRate);
-                mergeContinuity(out.loopWrap,
-                                analyzeSingleChannelContinuity(sig, rms, out.baselineRms, center - halfWin,
-                                                               center + halfWin, gainAtLooped, sampleRate));
-            }
-
-            out.overallSteady =
-                analyzeSingleChannelContinuity(sig, rms, out.baselineRms, static_cast<std::int64_t>(sampleRate / 2.0),
-                                               loopedSamples, gainAtLooped, sampleRate);
-
-            for (const auto &sk : seeks)
-            {
-                const auto &sVec = pickSeek(sk);
-                auto gainAtSeek = [&](std::int64_t idx) {
-                    if (idx < sk.splitSample)
-                        return expectedTrackGain(trackChar, sk.preStartBeat + static_cast<double>(idx) / samplesPerBeat,
-                                                 true);
-                    return expectedTrackGain(trackChar,
-                                             static_cast<double>(sk.seekBeat) +
-                                                 static_cast<double>(idx - sk.splitSample) / samplesPerBeat,
-                                             true);
-                };
-                double dummyBase = 0.0;
-                const auto jRms = computeMonoRms(sVec, dummyBase, gainAtSeek, sampleRate);
-                // Exclude a small 4 ms band right across the intentional playhead jump from gap detection
-                // (seek continuity checks after-jump gaps and clicks across the jump).
-                mergeContinuity(out.seek, analyzeSingleChannelContinuity(
-                                              sVec, jRms, out.baselineRms, sk.splitSample / 2,
-                                              std::min<std::int64_t>(static_cast<std::int64_t>(sVec.size()),
-                                                                     sk.splitSample + 2 * halfWin),
-                                              gainAtSeek, sampleRate));
-            }
+    auto analyzeOneChannel = [&](const std::vector<float> &sig, char trackChar,
+                                 const std::function<const std::vector<float> &(const SeekContinuousSample &)>
+                                     &pickSeek,
+                                 ChannelContinuity &out) {
+        auto gainAtLooped = [&](std::int64_t idx) {
+            return expectedTrackGain(trackChar, static_cast<double>(idx) / samplesPerBeat, true);
         };
+        const auto rms = computeMonoRms(sig, out.baselineRms, gainAtLooped, sampleRate);
+
+        out.playStart = analyzeSingleChannelContinuity(sig, rms, out.baselineRms, 2,
+                                                       static_cast<std::int64_t>(kPlayStartEndSeconds * sampleRate),
+                                                       gainAtLooped, sampleRate);
+
+        for (int b : {16, 28, 48, 60})
+        {
+            const auto center = beatsToSamples(b, projectBpm, sampleRate);
+            mergeContinuity(out.clipLoop, analyzeSingleChannelContinuity(sig, rms, out.baselineRms, center - halfWin,
+                                                                         center + halfWin, gainAtLooped, sampleRate));
+        }
+
+        for (int pass : {0, 1})
+        {
+            const auto s =
+                beatsToSamples(pass * kRegionLoopBeats + kClipBStartBeat, projectBpm, sampleRate) - halfWin / 2;
+            const auto e =
+                beatsToSamples(pass * kRegionLoopBeats + kClipLengthBeats, projectBpm, sampleRate) + halfWin / 2;
+            mergeContinuity(out.splice,
+                            analyzeSingleChannelContinuity(sig, rms, out.baselineRms, s, e, gainAtLooped, sampleRate));
+        }
+
+        for (int b : {32, 64})
+        {
+            const auto center = beatsToSamples(b, projectBpm, sampleRate);
+            mergeContinuity(out.loopWrap, analyzeSingleChannelContinuity(sig, rms, out.baselineRms, center - halfWin,
+                                                                         center + halfWin, gainAtLooped, sampleRate));
+        }
+
+        out.overallSteady = analyzeSingleChannelContinuity(sig, rms, out.baselineRms,
+                                                           static_cast<std::int64_t>(kSteadyStartSeconds * sampleRate),
+                                                           loopedSamples, gainAtLooped, sampleRate);
+
+        for (const auto &sk : seeks)
+        {
+            const auto &sVec = pickSeek(sk);
+            auto gainAtSeek = [&](std::int64_t idx) {
+                if (idx < sk.splitSample)
+                    return expectedTrackGain(trackChar, sk.preStartBeat + static_cast<double>(idx) / samplesPerBeat,
+                                             true);
+                return expectedTrackGain(trackChar,
+                                         static_cast<double>(sk.seekBeat) +
+                                             static_cast<double>(idx - sk.splitSample) / samplesPerBeat,
+                                         true);
+            };
+            double dummyBase = 0.0;
+            const auto jRms = computeMonoRms(sVec, dummyBase, gainAtSeek, sampleRate);
+            // Gaps and clicks are checked across the jump too, against the level of the looped capture.
+            mergeContinuity(
+                out.seek, analyzeSingleChannelContinuity(sVec, jRms, out.baselineRms, sk.splitSample / 2,
+                                                         std::min<std::int64_t>(static_cast<std::int64_t>(sVec.size()),
+                                                                                sk.splitSample + 2 * halfWin),
+                                                         gainAtSeek, sampleRate));
+        }
+    };
 
     analyzeOneChannel(
         loopedL, 'A', [](const SeekContinuousSample &s) -> const std::vector<float> & { return s.left; }, rep.contA);
@@ -1462,9 +1502,9 @@ void analyzeContinuousArrangement(const std::vector<float> &loopedL, const std::
         };
         auto &out = rep.contMix;
         const auto rms = computeStereoActiveRms(loopedL, loopedR, out.baselineRms, gainAtLooped, sampleRate);
-        out.playStart =
-            analyzeStereoContinuity(loopedL, loopedR, rms, out.baselineRms, 2,
-                                    static_cast<std::int64_t>(0.400 * sampleRate), gainAtLooped, sampleRate);
+        out.playStart = analyzeStereoContinuity(loopedL, loopedR, rms, out.baselineRms, 2,
+                                                static_cast<std::int64_t>(kPlayStartEndSeconds * sampleRate),
+                                                gainAtLooped, sampleRate);
         for (int b : {16, 28, 48, 60})
         {
             const auto center = beatsToSamples(b, projectBpm, sampleRate);
@@ -1488,9 +1528,9 @@ void analyzeContinuousArrangement(const std::vector<float> &loopedL, const std::
                             analyzeStereoContinuity(loopedL, loopedR, rms, out.baselineRms, center - halfWin,
                                                     center + halfWin, gainAtLooped, sampleRate));
         }
-        out.overallSteady =
-            analyzeStereoContinuity(loopedL, loopedR, rms, out.baselineRms, static_cast<std::int64_t>(sampleRate / 2.0),
-                                    loopedSamples, gainAtLooped, sampleRate);
+        out.overallSteady = analyzeStereoContinuity(loopedL, loopedR, rms, out.baselineRms,
+                                                    static_cast<std::int64_t>(kSteadyStartSeconds * sampleRate),
+                                                    loopedSamples, gainAtLooped, sampleRate);
         for (const auto &sk : seeks)
         {
             auto gainAtSeek = [&](std::int64_t idx) {
@@ -1650,13 +1690,22 @@ struct RulerValidationResult
     bool negSeekGapRejected = false;
     double negSeekGapMeasuredMs = 0.0;
 
+    bool negRegionBorderGapsRejected = false;
+    double negRegionBorderGapMeasuredMs = 0.0;
+
+    bool negMostlySilentRejected = false;
+    double negMostlySilentReferenceRms = 0.0;
+
+    bool negClickOverNoisyControlRejected = false;
+
     bool stretchLoopGuardsOk = false;
 
     bool allPassed() const noexcept
     {
         return cleanTimingOk && delayDetectionOk && driftDetectionOk && gapDetectionOk && clickDetectionOk &&
                negMissingBOverlapRejected && neg50msGapBOverlapRejected && negClickInRegionRejected &&
-               negPlayStartGapRejected && negSeekGapRejected && stretchLoopGuardsOk;
+               negPlayStartGapRejected && negSeekGapRejected && negRegionBorderGapsRejected &&
+               negMostlySilentRejected && negClickOverNoisyControlRejected && stretchLoopGuardsOk;
     }
 };
 
@@ -1770,6 +1819,7 @@ RulerValidationResult runRulerValidation()
         AlignmentAndGlitchReport rep;
         rep.engineName = "synthetic";
         rep.modeName = "realtime";
+        rep.expectedToneRms = kSyntheticToneRms;
         analyzeClickArrangement(bufs.clickL, bufs.clickR, bufs.clickMono, bufs.seekClickL, bufs.seekClickR,
                                 bufs.seekClickMono, rep);
         analyzeContinuousArrangement(bufs.toneL, bufs.toneR, bufs.toneMono, bufs.seekTone, rep);
@@ -1863,6 +1913,56 @@ RulerValidationResult runRulerValidation()
         const auto rep = evaluateIdeal(b, &idealClicks);
         r.negSeekGapMeasuredMs = rep.contA.seek.maxGapMs;
         r.negSeekGapRejected = !rep.verdict.passed && !rep.verdict.gapOk && rep.contA.seek.maxGapMs >= 4.0;
+    }
+
+    // Negative test (e): 5 ms silence where play_start hands over to overall_steady, before and across the border.
+    {
+        r.negRegionBorderGapsRejected = true;
+        r.negRegionBorderGapMeasuredMs = std::numeric_limits<double>::infinity();
+        for (const double startSeconds : {0.420, 0.450, 0.4975, 0.5475})
+        {
+            auto b = ideal;
+            const std::int64_t start = static_cast<std::int64_t>(startSeconds * kSampleRate);
+            const std::int64_t len5ms = static_cast<std::int64_t>(0.005 * kSampleRate);
+            for (std::int64_t i = start; i < start + len5ms; ++i)
+            {
+                const auto ui = static_cast<std::size_t>(i);
+                b.toneL[ui] = 0.0f;
+                b.toneMono[ui] = 0.5f * b.toneR[ui];
+            }
+            const auto rep = evaluateIdeal(b, &idealClicks);
+            const double trackGap = std::max(rep.contA.playStart.maxGapMs, rep.contA.overallSteady.maxGapMs);
+            const double mixGap = std::max(rep.contMix.playStart.maxGapMs, rep.contMix.overallSteady.maxGapMs);
+            r.negRegionBorderGapMeasuredMs = std::min({r.negRegionBorderGapMeasuredMs, trackGap, mixGap});
+            r.negRegionBorderGapsRejected = r.negRegionBorderGapsRejected && !rep.verdict.passed && !rep.verdict.gapOk;
+        }
+        r.negRegionBorderGapsRejected = r.negRegionBorderGapsRejected && r.negRegionBorderGapMeasuredMs >= 4.0;
+    }
+
+    // Negative test (f): the last 24 of 40 s are silent, so the median level the gaps are compared with is zero.
+    {
+        auto b = ideal;
+        for (auto i = static_cast<std::size_t>(16 * kSampleRate); i < b.toneL.size(); ++i)
+            b.toneL[i] = b.toneR[i] = b.toneMono[i] = 0.0f;
+        const auto rep = evaluateIdeal(b, &idealClicks);
+        r.negMostlySilentReferenceRms = rep.contMix.baselineRms;
+        r.negMostlySilentRejected = !rep.verdict.passed && !rep.verdict.referenceOk;
+    }
+
+    // Negative test (g): the control clicks everywhere except on Track A's splice. Its clicks must not excuse one
+    // there, so that must be the only reason for the rejection.
+    {
+        auto b = ideal;
+        const auto at = static_cast<std::size_t>(beatsToSamples(14));
+        b.toneL[at] += 0.20f;
+        b.toneMono[at] = 0.5f * (b.toneL[at] + b.toneR[at]);
+        ControlClickBaseline noisy{{5, 5, 5, 5, 5, 5}, {5, 5, 5, 5, 5, 5}, {5, 5, 5, 5, 5, 5}};
+        const bool excusedWhenControlClicksThere = evaluateIdeal(b, &noisy).verdict.passed;
+        noisy.trackA.splice = 0;
+        const auto rep = evaluateIdeal(b, &noisy);
+        r.negClickOverNoisyControlRejected =
+            excusedWhenControlClicksThere && !rep.verdict.passed &&
+            rep.verdict.failureReasons == std::vector<std::string>{"extra_clicks_a_splice"};
     }
 
     // Verify stretchLoop refuses loop shorter than crossfade and guards against 3x int overflow.
@@ -2289,6 +2389,8 @@ AlignmentAndGlitchReport runAlignmentAndGlitch(const std::string &engineName, co
     rep.engineName = engineName;
     rep.modeName = modeName;
     rep.blockSize = blockSize;
+    rep.projectBpm = projectBpm;
+    rep.sourceSampleRate = sourceSampleRate;
 
     const auto mode = parseEngine(engineName);
     const bool useProxy = (modeName == "proxy");
@@ -2529,8 +2631,8 @@ void writeVerdictJson(std::ostream &out, const AlignmentVerdict &v)
     out << "{\"proxy_ready_ok\":" << b(v.proxyReadyOk) << ",\"channel_isolation_ok\":" << b(v.channelIsolationOk)
         << ",\"beat_count_ok\":" << b(v.beatCountOk) << ",\"timing_variable_ok\":" << b(v.timingVariableOk)
         << ",\"simultaneous_skew_ok\":" << b(v.simultaneousSkewOk) << ",\"gap_ok\":" << b(v.gapOk)
-        << ",\"clicks_ok\":" << b(v.clicksOk) << ",\"pitch_ok\":" << b(v.pitchOk) << ",\"passed\":" << b(v.passed)
-        << ",\"failure_reasons\":[";
+        << ",\"clicks_ok\":" << b(v.clicksOk) << ",\"pitch_ok\":" << b(v.pitchOk)
+        << ",\"reference_ok\":" << b(v.referenceOk) << ",\"passed\":" << b(v.passed) << ",\"failure_reasons\":[";
     for (std::size_t i = 0; i < v.failureReasons.size(); ++i)
         out << (i ? "," : "") << "\"" << v.failureReasons[i] << "\"";
     out << "]}";
@@ -2540,6 +2642,7 @@ void writeAlignmentJson(std::ostream &out, const AlignmentAndGlitchReport &r)
 {
     out << std::setprecision(6);
     out << "{\"engine\":\"" << r.engineName << "\",\"mode\":\"" << r.modeName << "\",\"block\":" << r.blockSize
+        << ",\"project_bpm\":" << r.projectBpm << ",\"source_sample_rate\":" << r.sourceSampleRate
         << ",\"v36_patches\":" << (r.v36Patches ? "true" : "false")
         << ",\"proxy_ready_ok\":" << (r.proxyReadyOk ? "true" : "false")
         << ",\"channel_isolation\":{\"max_crosstalk_a_to_b\":" << r.maxCrosstalkAtoB
@@ -2548,7 +2651,10 @@ void writeAlignmentJson(std::ostream &out, const AlignmentAndGlitchReport &r)
         << ",\"criteria\":{\"max_variable_ms\":" << StretchCriteria::maxVariableMisalignmentMs
         << ",\"max_gap_ms\":" << StretchCriteria::maxGapMs
         << ",\"max_extra_clicks\":" << StretchCriteria::maxExtraClicksOverControl
-        << ",\"min_fade_active_gain\":" << StretchCriteria::minFadeActiveGain << "},\"timing\":{\"all\":";
+        << ",\"min_fade_active_gain\":" << StretchCriteria::minFadeActiveGain
+        << ",\"expected_tone_rms\":" << r.expectedToneRms
+        << ",\"max_reference_level_error_db\":" << StretchCriteria::maxReferenceLevelErrorDb
+        << "},\"timing\":{\"all\":";
     writeTimingJson(out, r.allBeats);
     out << ",\"track_a\":";
     writeTimingJson(out, r.trackABeats);
@@ -2595,14 +2701,12 @@ void writeAlignmentJson(std::ostream &out, const AlignmentAndGlitchReport &r)
         << ",\"proxy_ready_ok\":" << (r.proxyReport.proxyReadyOk ? "true" : "false") << "}";
     if (r.hardCut.measured)
     {
-        out << ",\"hard_cut_reference\":{\"max_abs_diff\":" << r.hardCut.maxAbsDiff << ",\"track_a\":";
-        writeRegionClicksJson(out, r.hardCut.clicks.trackA);
-        out << ",\"track_b\":";
-        writeRegionClicksJson(out, r.hardCut.clicks.trackB);
-        out << ",\"mix\":";
-        writeRegionClicksJson(out, r.hardCut.clicks.mix);
+        out << ",\"hard_cut_reference\":{\"max_abs_diff\":" << r.hardCut.maxAbsDiff << ",\"clicks\":";
+        writeClickBaselineJson(out, r.hardCut.clicks);
         out << "}";
     }
+    out << ",\"control_clicks\":";
+    writeClickBaselineJson(out, r.controlClicks);
     out << ",\"verdict\":";
     writeVerdictJson(out, r.verdict);
     out << ",\"passed\":" << (r.verdict.passed ? "true" : "false") << "}\n";
@@ -2998,6 +3102,7 @@ int runPrerender(bool allowFail)
     // Extra scenario 1: Clip starting in the middle of a 32-beat file (offset = 8 beats, length = 16 beats).
     TimingSummary offsetTiming;
     ContinuityStats offsetCont;
+    double offsetReferenceRms = 0.0;
     bool offsetOk = false;
     {
         constexpr int totalBeats = 32;
@@ -3056,7 +3161,8 @@ int runPrerender(bool allowFail)
         const auto rms = computeMonoRms(capT.left, baseRms, alwaysOne);
         offsetCont =
             analyzeSingleChannelContinuity(capT.left, rms, baseRms, 2, beatsToSamples(playBeats) - 240, alwaysOne);
-        offsetOk = offsetTiming.missedBeats == 0 &&
+        offsetReferenceRms = baseRms;
+        offsetOk = offsetTiming.missedBeats == 0 && referenceLevelOk(baseRms, kHostedToneRms) &&
                    offsetTiming.maxVariableMs <= StretchCriteria::maxVariableMisalignmentMs &&
                    offsetTiming.worstAbsMs <= StretchCriteria::maxVariableMisalignmentMs &&
                    offsetCont.maxGapMs <= StretchCriteria::maxGapMs && offsetCont.clickCount == 0;
@@ -3174,7 +3280,8 @@ int runPrerender(bool allowFail)
     writeTimingJson(std::cout, offsetTiming);
     std::cout << ",\"continuity\":";
     writeContinuityJson(std::cout, offsetCont);
-    std::cout << ",\"passed\":" << (offsetOk ? "true" : "false") << "},\"source_44100hz\":";
+    std::cout << ",\"reference_rms\":" << offsetReferenceRms << ",\"passed\":" << (offsetOk ? "true" : "false")
+              << "},\"source_44100hz\":";
     writeAlignmentJson(std::cout, rep44k);
     // Strip trailing newline conceptually by emitting cleanly as JSON object property
     std::cout << ",\"fractional_bpm\":{\"project_bpm\":" << kFracBpm << ",\"exact_16beat_samples\":" << std::fixed
@@ -3236,6 +3343,11 @@ int runSelfTest(const ControlReport &controls)
               << ",\"d_play_start_gap_ms\":" << val.negPlayStartGapMeasuredMs
               << ",\"d_seek_gap_rejected\":" << b(val.negSeekGapRejected)
               << ",\"d_seek_gap_ms\":" << val.negSeekGapMeasuredMs
+              << ",\"e_region_border_gaps_rejected\":" << b(val.negRegionBorderGapsRejected)
+              << ",\"e_region_border_gap_ms\":" << val.negRegionBorderGapMeasuredMs
+              << ",\"f_mostly_silent_rejected\":" << b(val.negMostlySilentRejected)
+              << ",\"f_reference_rms\":" << val.negMostlySilentReferenceRms
+              << ",\"g_click_over_noisy_control_rejected\":" << b(val.negClickOverNoisyControlRejected)
               << ",\"stretch_loop_guards_ok\":" << b(val.stretchLoopGuardsOk)
               << ",\"all_passed\":" << b(val.allPassed()) << "},\"tracktion_control\":{\"timing\":";
     writeTimingJson(std::cout, ctrl.allBeats);
