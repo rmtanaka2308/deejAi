@@ -32,6 +32,7 @@
 #endif
 #include <windows.h>
 #else
+#include <sys/stat.h>
 #include <unistd.h>
 #endif
 
@@ -1354,3 +1355,104 @@ TEST_CASE("A deferred completion that throws does not stop the app or the next o
     CHECK(order == std::vector<int>{1, 2});
     CHECK(session.saveProject().ok);
 }
+
+TEST_CASE("A completion that throws or pumps again does not lose the next ones", "[regression][r13]")
+{
+    const bool throws = GENERATE(false, true);
+    const bool failingDispatcher = GENERATE(false, true);
+    RegTempDir temp;
+    ProjectSession::Options opts;
+    if (failingDispatcher)
+        opts.dispatcher = [](std::function<void()>) { throw std::runtime_error("dispatcher failed"); };
+    ProjectSession session(std::move(opts));
+    REQUIRE(session.createProject(temp.path / "project", {generateId(), "Queue", 48000, 120.0, {4, 4}}).ok);
+
+    std::vector<int> order;
+    // The worker must finish both before the first delivery, or the second one is never at risk.
+    session.saveProjectAsync([&](OperationResult) {
+        order.push_back(1);
+        if (throws)
+            throw std::runtime_error("callback failed");
+        session.waitForPendingOperations();
+        CHECK(order == std::vector<int>{1, 2});
+    });
+    session.saveProjectAsAsync(temp.path / "copy", [&](OperationResult result) {
+        order.push_back(2);
+        CHECK(result.ok);
+    });
+    if (throws)
+        CHECK_THROWS_AS(session.waitForPendingOperations(), std::runtime_error);
+    session.waitForPendingOperations();
+    CHECK(order == std::vector<int>{1, 2});
+    CHECK(session.saveProject().ok);
+}
+
+TEST_CASE("A deferred completion that throws asks the dispatcher for the next ones", "[regression][r14]")
+{
+    RegTempDir temp;
+    std::mutex mutex;
+    std::deque<std::function<void()>> messages;
+    ProjectSession::Options opts;
+    opts.dispatcher = [&](std::function<void()> fn) {
+        std::lock_guard<std::mutex> lock(mutex);
+        messages.push_back(std::move(fn));
+    };
+    int failures = 0;
+    const auto runMessages = [&] {
+        for (;;)
+        {
+            std::function<void()> fn;
+            {
+                std::lock_guard<std::mutex> lock(mutex);
+                if (messages.empty())
+                    return;
+                fn = std::move(messages.front());
+                messages.pop_front();
+            }
+            try
+            {
+                fn();
+            }
+            catch (const std::runtime_error &)
+            {
+                ++failures;
+            }
+        }
+    };
+    ProjectSession session(std::move(opts));
+    REQUIRE(session.createProject(temp.path / "project", {generateId(), "Nested", 48000, 120.0, {4, 4}}).ok);
+
+    std::vector<int> order;
+    session.saveProjectAsync([&](OperationResult) {
+        order.push_back(1);
+        throw std::runtime_error("callback failed");
+    });
+    session.saveProjectAsync([&](OperationResult) { order.push_back(2); });
+    bool entered = false;
+    // This observer runs while the bus is notifying, so both completions are put off.
+    const auto token = session.bus().addObserver([&](const ChangeEvent &) {
+        if (std::exchange(entered, true))
+            return;
+        session.waitForPendingOperations();
+        runMessages();
+        CHECK(order.empty());
+    });
+    REQUIRE(session.bus().execute(AddTrackCommand{generateId(), "Track"}).ok);
+    session.bus().removeObserver(token);
+    runMessages();
+    CHECK(failures == 1);
+    CHECK(order == std::vector<int>{1, 2});
+}
+
+#if !defined(_WIN32)
+TEST_CASE("A named pipe in place of the project file does not block the session", "[regression][r15]")
+{
+    RegTempDir temp;
+    const auto dir = temp.path / "project";
+    ProjectSession session;
+    REQUIRE(session.createProject(dir, {generateId(), "Pipe", 48000, 120.0, {4, 4}}).ok);
+    REQUIRE(std::filesystem::remove(dir / "projeto.json"));
+    REQUIRE(::mkfifo((dir / "projeto.json").c_str(), 0600) == 0);
+    CHECK_FALSE(session.openProject(dir).ok);
+}
+#endif

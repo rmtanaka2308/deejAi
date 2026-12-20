@@ -33,23 +33,22 @@ struct CompletionQueue
 
     // Callers hold a shared_ptr<CompletionQueue> on the stack so even if a
     // callback destroys ProjectSession, draining remaining tombstoned tasks
-    // stays memory-safe.
+    // stays memory-safe. One at a time: a callback may throw or drain again, and
+    // the ones after it must still be in the queue.
     void drain()
     {
         for (;;)
         {
-            std::deque<std::function<void()>> batch;
+            std::function<void()> fn;
             {
                 std::lock_guard<std::mutex> lock(mutex);
                 if (items.empty())
                     break;
-                batch.swap(items);
+                fn = std::move(items.front());
+                items.pop_front();
             }
-            for (auto &fn : batch)
-            {
-                if (fn)
-                    fn();
-            }
+            if (fn)
+                fn();
         }
     }
 };
@@ -996,10 +995,21 @@ struct ProjectSession::Impl
         });
         // A nested message loop can consume a completion while the bus is still notifying.
         // Only this moment is guaranteed to come after that, so ask for another pass here.
-        bus->setNotificationEndedCallback([this] {
-            if (!deferredCompletions.empty() && options.dispatcher)
-                options.dispatcher([this, aliveFlag = alive] { drainDeferredSafely(this, aliveFlag); });
-        });
+        bus->setNotificationEndedCallback([this] { scheduleDeferred(this, alive); });
+    }
+
+    // If the dispatcher fails, the completions stay queued for pumpCompletions().
+    static void scheduleDeferred(Impl *self, const std::shared_ptr<std::atomic<bool>> &aliveFlag) noexcept
+    {
+        if (self->deferredCompletions.empty() || !self->options.dispatcher)
+            return;
+        try
+        {
+            self->options.dispatcher([self, aliveFlag] { drainDeferredSafely(self, aliveFlag); });
+        }
+        catch (...)
+        {
+        }
     }
 
     static void drainDeferredSafely(Impl *self, const std::shared_ptr<std::atomic<bool>> &aliveFlag)
@@ -1012,8 +1022,18 @@ struct ProjectSession::Impl
                 return;
             auto task = std::move(self->deferredCompletions.front());
             self->deferredCompletions.pop_front();
-            if (task)
+            if (!task)
+                continue;
+            try
+            {
                 task();
+            }
+            catch (...)
+            {
+                if (aliveFlag->load(std::memory_order_acquire))
+                    scheduleDeferred(self, aliveFlag);
+                throw;
+            }
         }
     }
 

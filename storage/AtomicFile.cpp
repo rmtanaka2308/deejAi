@@ -701,7 +701,7 @@ ReadFileResult readFileBounded(const std::filesystem::path &path, std::uint64_t 
     ::CloseHandle(handle);
     return {true, std::move(content), std::nullopt};
 #else
-    const int fd = ::open(longPath.c_str(), O_RDONLY);
+    const int fd = ::open(longPath.c_str(), O_RDONLY | O_NONBLOCK); // Opening a named pipe would wait for a writer.
     if (fd < 0)
     {
         const int err = errno;

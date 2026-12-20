@@ -591,8 +591,10 @@ std::optional<FileIdentity> fileIdentityLong(const std::filesystem::path &path)
     const auto &modified = st.st_mtim;
     const auto &changed = st.st_ctim;
 #endif
+    // Only compared for equality, so a date out of range may wrap around.
     const auto toNanoseconds = [](const struct timespec &time) {
-        return static_cast<std::int64_t>(time.tv_sec) * 1'000'000'000 + time.tv_nsec;
+        return static_cast<std::int64_t>(static_cast<std::uint64_t>(time.tv_sec) * 1'000'000'000 +
+                                         static_cast<std::uint64_t>(time.tv_nsec));
     };
     return FileIdentity{static_cast<std::uint64_t>(st.st_dev), static_cast<std::uint64_t>(st.st_ino),
                         static_cast<std::uint64_t>(st.st_size), toNanoseconds(modified), toNanoseconds(changed)};
