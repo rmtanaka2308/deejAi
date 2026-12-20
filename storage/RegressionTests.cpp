@@ -1207,6 +1207,51 @@ TEST_CASE("Removing a file of ours compares its content, not only its identity",
     CHECK(readFileBytes(file) == "theirs");
 }
 
+TEST_CASE("A file that changes while its content is compared is not removed", "[regression][r17]")
+{
+    // Another program acts in the middle of the comparison, right when the original is read.
+    struct ChangingBuffer : std::stringbuf
+    {
+        std::filesystem::path file;
+        bool changed = false;
+
+        ChangingBuffer(const std::string &text, std::filesystem::path path)
+            : std::stringbuf(text), file(std::move(path))
+        {
+        }
+
+        std::streamsize xsgetn(char *buffer, std::streamsize count) override
+        {
+            // Longer than the clock step that file systems use for their dates.
+            std::this_thread::sleep_for(std::chrono::milliseconds(50));
+#if defined(_WIN32)
+            // Denying writes to the file does not cover its alternate streams.
+            const HANDLE notes =
+                ::CreateFileW((file.native() + L":notes").c_str(), GENERIC_WRITE,
+                              FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_ALWAYS, 0, nullptr);
+            DWORD written = 0;
+            changed = notes != INVALID_HANDLE_VALUE && ::WriteFile(notes, "mine", 4, &written, nullptr) != 0;
+            ::CloseHandle(notes);
+#else
+            std::filesystem::permissions(file, std::filesystem::perms::owner_all);
+            changed = true;
+#endif
+            return std::stringbuf::xsgetn(buffer, count);
+        }
+    };
+    RegTempDir temp;
+    const auto file = temp.path / "x.wav";
+    writeFileBytes(file, "ours");
+    const auto identity = fileIdentityLong(file);
+    REQUIRE(identity.has_value());
+    ChangingBuffer buffer("ours", file);
+    std::istream original(&buffer);
+    CHECK_FALSE(removeFileIfSameLong(file, *identity, original));
+    std::error_code ec;
+    CHECK(pathExistsLong(file, ec));
+    CHECK(buffer.changed);
+}
+
 TEST_CASE("Rollback never deletes a file that replaced or changed the copied one", "[regression][r6]")
 {
     enum class Change

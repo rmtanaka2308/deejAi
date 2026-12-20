@@ -645,7 +645,7 @@ std::optional<FileIdentity> fileIdentityLong(const std::filesystem::path &path)
 bool removeFileIfSameLong(const std::filesystem::path &path, const FileIdentity &expected, std::istream &original)
 {
 #if defined(_WIN32)
-    // Check and delete through one handle that lets nobody write, so nothing changes in between.
+    // Check and delete through one handle that lets nobody write to the main content.
     const HANDLE handle =
         openEntryNoFollow(path, GENERIC_READ | DELETE | FILE_WRITE_ATTRIBUTES, FILE_SHARE_READ | FILE_SHARE_DELETE);
     if (handle == INVALID_HANDLE_VALUE)
@@ -656,7 +656,8 @@ bool removeFileIfSameLong(const std::filesystem::path &path, const FileIdentity 
         DWORD count = 0;
         return ::ReadFile(handle, buffer, static_cast<DWORD>(size), &count, nullptr) ? std::int64_t{count} : -1;
     };
-    if (identityFromHandle(handle) == expected && startsLike(original, read))
+    // Once more after reading, because an alternate stream can still be written meanwhile.
+    if (identityFromHandle(handle) == expected && startsLike(original, read) && identityFromHandle(handle) == expected)
     {
         // Read-only files refuse deletion, and a copy keeps the attribute of its source.
         FILE_BASIC_INFO basic{};
