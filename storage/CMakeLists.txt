@@ -5,7 +5,7 @@ add_library(storage
     Autosave.cpp
     ProjectSession.cpp)
 target_include_directories(storage PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}")
-target_link_libraries(storage PUBLIC engine)
+target_link_libraries(storage PUBLIC core contract)
 
 if(BUILD_TESTING)
     add_executable(storage_crash_writer

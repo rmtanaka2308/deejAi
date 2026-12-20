@@ -22,7 +22,7 @@ O JUCE verifica a visibilidade do próprio componente, que pode mudar sem aviso 
 
 ## Trabalhos longos
 
-Uma operação longa, como importar ou exportar, é um trabalho ([ADR 0006](../docs/adr/0006-operacoes-longas-como-trabalhos.md)). O `JobManager`, em `engine/`, executa os trabalhos fora da thread de mensagens.
+Uma operação longa, como importar ou exportar, é um trabalho ([ADR 0006](../docs/adr/0006-operacoes-longas-como-trabalhos.md)). O `JobManager`, em `core/`, executa os trabalhos fora da thread de mensagens.
 
 ```json
 {"op":"startJob","job":{"kind":"self_test","steps":10,"stepMs":20,"fail":false}}
