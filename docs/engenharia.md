@@ -88,7 +88,7 @@ Cada requisito tem um código (RF-xx) para que agentes de código e tarefas poss
 | RF-20 | Tipos de transição. Fase 1: corte seco, crossfade e troca de graves (EQ). Fase 2: filtro. Fase 3C: troca por stems. | 1, 2 e 3C |
 | RF-21 | Separar uma faixa em stems (voz, bateria, baixo, outros). | 3C |
 | RF-22 | Conectar o Spotify, importar playlists e casar cada faixa com arquivos da biblioteca local. | 4 |
-| RF-23 | Biblioteca local. Fase 1: adicionar arquivos e pastas e guardar a análise. Fase 2: ler tags e buscar por artista, título, gênero, BPM e tom. | 1 e 2 |
+| RF-23 | Biblioteca local. Fase 1: adicionar arquivos e pastas, ler título e artista, e guardar a análise. Fase 2: buscar por artista, título, gênero, BPM e tom. | 1 e 2 |
 | RF-24 | Modo sala: criar sala, convidar pessoas, cada uma conecta o Spotify. | 4 |
 | RF-25 | Modo sala: calcular o gosto em comum (artistas, gêneros) e sugerir temas. | 4 |
 | RF-26 | Modo sala: votar em temas; mais votos vence; empate segue a ordem de chegada (FIFO). | 4 |
@@ -123,7 +123,7 @@ O áudio nunca pode falhar por causa da IA, da rede ou da interface: a thread de
 | RNF-10 | Privacidade no modo sala | só gosto agregado sai do aparelho de cada convidado; nenhum áudio trafega pela rede além da saída de som de quem hospeda. O que fica salvo está só no PC do anfitrião, nunca diz quem votou em quê, e o gosto de uma pessoa só é salvo se ela pedir (ver “Votos e memória”) |
 | RNF-11 | Código preparado para agentes | módulos pequenos, testes automáticos por módulo, CI rodando build e testes a cada commit |
 | RNF-12 | Licenças | toda dependência com licença compatível com a AGPLv3 do projeto; registrar licença de cada uma num arquivo THIRD\_PARTY.md |
-| RNF-13 | Sala tocando sem parar | 2 horas seguidas sem falha de áudio nem silêncio entre músicas. Se a próxima não ficar pronta a tempo, a atual continua ou a fila usa outra já pronta |
+| RNF-13 | Sala tocando sem parar | 2 horas seguidas sem falha de áudio nem silêncio entre músicas, mesmo quando o preparo atrasa (ver “Sala simples”) |
 
 ## Arquitetura geral
 
@@ -276,7 +276,7 @@ Vale para os três modos. Na Sala o app faz a emenda sozinho, no Ao vivo ele aju
 4. Agrupar compassos em blocos de 8, 16 e 32 batidas a partir do primeiro downbeat forte.
 5. Detectar o tom (ex.: Lá menor) e converter para a notação Camelot (ex.: 8A).
 6. Medir a energia ao longo da música. Na fase 3A, segmentar em seções (intro, verso, refrão, ponte, fim) por mudança de energia e repetição.
-7. Guardar tudo no cache com a confiança de cada valor; o usuário pode corrigir BPM, primeiro tempo e tom à mão, e a correção fica no projeto.
+7. Guardar tudo no cache com a confiança de cada valor; o usuário pode corrigir BPM, primeiro tempo e tom à mão, e a correção fica no projeto. A tela para corrigir é da fase 2.
 
 **Compatibilidade de tom (RF-18)**
 
@@ -325,7 +325,7 @@ A pessoa arrasta músicas ou uma pasta, aperta tocar e ouve uma mixagem contínu
 2. Tom que combina (Camelot).
 3. Energia: começa mais leve, sobe e evita quedas bruscas.
 4. Votos anteriores: favorece combinações com 👍 e evita as com 👎.
-5. O mesmo artista não toca duas vezes seguidas, se houver outra opção.
+5. O mesmo artista não toca duas vezes seguidas, se houver outra opção. No MVP, o nome vem das tags do arquivo na importação; sem tag, a regra não se aplica.
 
 A música que a pessoa arrasta fica onde ela pôs, e o app reorganiza só as outras. Reordenar não mexe no que já está tocando nem em uma transição que já começou.
 
@@ -340,7 +340,15 @@ A música que a pessoa arrasta fica onde ela pôs, e o app reorganiza só as out
 
 **“Próxima”** troca no próximo ponto bom, em poucos compassos, e não no meio de uma frase.
 
-**A mixagem é um projeto (RF-37).** A Sala monta faixas, clipes e automação com os mesmos comandos do Estúdio, sempre um pouco à frente do que toca. Assim, o que tocou pode ser salvo e aberto depois. Como isso convive com o desfazer da pessoa fica para o ADR da tarefa F1-18.
+**A mixagem é um projeto (RF-37).** A Sala monta faixas, clipes e automação com os mesmos comandos do Estúdio, sempre um pouco à frente do que toca. Assim, o que tocou pode ser salvo e aberto depois. O ADR da tarefa F1-18 define como isso convive com o desfazer e com o salvamento automático, e como separar o que já tocou do que só foi preparado.
+
+**Quando a próxima não está pronta (sugestão).** Em ordem, o app:
+
+1. usa outra música já preparada;
+2. toca a próxima sem preparo, na velocidade original, com corte seco;
+3. se nenhuma outra puder tocar, termina a atual com uma saída suave e avisa.
+
+O silêncio só é aceito no terceiro caso.
 
 **Erros.** Arquivo que não abre sai da fila com um aviso, e a música continua.
 
@@ -348,7 +356,9 @@ A música que a pessoa arrasta fica onde ela pôs, e o app reorganiza só as out
 
 ## Votos e memória
 
-**O que o voto avalia (RF-32)**
+**O que o voto avalia (RF-32, sugestão)**
+
+No MVP, só quem usa o app vota, para já ajustar as transições (sugestão).
 
 - Perto de uma troca (do começo dela até 10 segundos depois, sugestão): a transição, isto é, o par de músicas, o tipo e a duração.
 - No resto do tempo: a música e o estilo dela.
@@ -359,7 +369,7 @@ A música que a pessoa arrasta fica onde ela pôs, e o app reorganiza só as out
 
 - Com grupo: pelo menos metade das pessoas votou e 70% concordam.
 - Sozinho: o mesmo resultado se repetiu em dois momentos diferentes.
-- Antes disso, o app guarda só a contagem, sem usar, para que votos de dias diferentes somem (sugestão).
+- **Exceção a aprovar:** Ricardo pediu para só salvar com votos suficientes. Se a contagem for jogada fora a cada sessão, quem usa sozinho quase nunca chega ao mínimo. A sugestão é guardar a contagem incompleta, sem usar, até bastar. Se ele recusar, ela some ao fechar a Sala.
 
 **Como é usado.** Regras simples, como “evitar este par” ou “repetir esta virada”, sem treinar um modelo. Com muitos 👎 na Sala, o app antecipa a troca para o próximo ponto bom. Um 👎 sozinho não derruba a música.
 
@@ -367,11 +377,11 @@ A música que a pessoa arrasta fica onde ela pôs, e o app reorganiza só as out
 
 | O quê | Quando | Como |
 | --- | --- | --- |
-| Combinações e transições | Sempre | Totais de 👍 e 👎, sem nomes |
-| Gosto do grupo (fase 4) | Sempre | Resumo de estilos, sem nomes |
+| Combinações e transições | Com votos suficientes; antes disso, só a contagem, se a exceção acima for aprovada | Totais de 👍 e 👎, sem nomes |
+| Gosto do grupo (fase 4) | Com votos suficientes, sem perguntar (sugestão) | Resumo de estilos, sem nomes |
 | Gosto da pessoa (fase 4) | Só se ela tocar em “lembrar de mim” (sugestão) | Apelido e resumo de estilos e artistas. Nunca a lista de votos |
 
-Para contar um voto por pessoa, a sala sabe quem votou enquanto está aberta. Isso fica só na memória e some ao fechar. Quem tem perfil salvo pode apagá-lo, e o anfitrião pode apagar tudo.
+Para contar um voto por pessoa, a sala sabe quem votou enquanto está aberta (sugestão). Isso fica só na memória e some ao fechar. Quem tem perfil salvo pode apagá-lo, e o anfitrião pode apagar tudo.
 
 O gosto salvo vem dos votos no app, não dos dados do Spotify. Antes da fase 4, conferir nas regras do Spotify o que pode ser guardado (decisão 11).
 
@@ -514,9 +524,9 @@ Três decisões vieram da conversa (1 a 3); as outras surgiram ao escrever este 
 | 8 | Outros sistemas | Só Windows; Windows e Linux; os três | Decidido: Windows primeiro, porque o desenvolvimento acontece no PC desktop do Ricardo (substitui a decisão anterior, de Linux primeiro) | Fase 5 |
 | 9 | Bibliotecas de análise e stretch | Essentia ou madmom/Beat This; Rubber Band ou Signalsmith Stretch | Análise: testar as duas com músicas de verdade e ficar com a mais precisa (tarefa F1-15). Stretch decidido em 19/12/2026: Signalsmith, preparado antes de tocar ([ADR 0004](adr/0004-time-stretch-pre-renderizado.md)) | Fase 1 |
 | 10 | Motor de áudio | Próprio sobre o JUCE; Tracktion Engine | Decidido em 19/12/2026: Tracktion com correções nossas ([ADR 0003](adr/0003-tracktion-engine.md)), travado na versão atual ([ADR 0007](adr/0007-tracktion-travado.md)) | Fase 1 |
-| 11 | Guardar o gosto das pessoas | Só na sala aberta; salvar só do grupo; salvar também da pessoa | Salvar do grupo sempre e da pessoa só com “lembrar de mim”, a partir dos votos no app. Conferir antes as regras do Spotify | Fase 4 |
+| 11 | Guardar o gosto das pessoas | Só na sala aberta; salvar só do grupo; salvar também da pessoa | Salvar do grupo quando houver votos suficientes e da pessoa só com “lembrar de mim”, a partir dos votos no app. Conferir antes as regras do Spotify | Fase 4 |
 | 12 | Controladora física de DJ | Só mouse e teclado; aceitar controladoras MIDI | Só mouse e teclado primeiro | Fase 2 |
-| 13 | Velocidade ao longo da mixagem | Uma velocidade por grupo de músicas, com corte seco entre grupos; mudança gradual de BPM no projeto | A primeira no MVP. A forma de gravar isso no projeto precisa de um ADR na tarefa F1-18 | Fase 1 |
+| 13 | Velocidade ao longo da mixagem | Uma velocidade por grupo de músicas, com corte seco entre grupos; mudança gradual de BPM no projeto | A primeira no MVP. Hoje o projeto tem um BPM só, e mudá-lo desloca todos os clipes, inclusive os que já tocaram. A forma de gravar velocidades diferentes precisa de um ADR na tarefa F1-18 | Fase 1 |
 
 ### Base do app: C++ com JUCE ou Rust com fastframe
 
