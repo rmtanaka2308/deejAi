@@ -24,14 +24,14 @@ if(BUILD_TESTING)
         deejai_media
         ${FFMPEG_LIBRARIES}
         juce::juce_audio_formats
+        deejai_juce_base
         Catch2::Catch2WithMain)
     if(WIN32)
         target_link_libraries(media_tests PRIVATE psapi)
     endif()
     target_compile_definitions(media_tests PRIVATE
         DEEJAI_MEDIA_TESTDATA_DIR="${CMAKE_CURRENT_SOURCE_DIR}/testdata"
-        JUCE_STANDALONE_APPLICATION=0
-        JUCE_USE_CURL=0)
+        JUCE_STANDALONE_APPLICATION=0)
 
     add_test(NAME media.formats COMMAND media_tests "[formats]")
     add_test(NAME media.errors COMMAND media_tests "[errors]")
