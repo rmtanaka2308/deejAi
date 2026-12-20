@@ -45,7 +45,8 @@ Este arquivo, no repositório, é a versão oficial do documento; toda mudança 
 | Primeira entrega | A Sala simples é o MVP: a pessoa coloca músicas e o app mixa sozinho (20/12/2026). |
 | Chat com a IA | Essencial no projeto todo: está nos modos de DJ e no Estúdio, para aplicar as mudanças pedidas (20/12/2026). |
 | Ordem das músicas | Na Sala, o app decide. A pessoa pode arrastar para mudar (20/12/2026). |
-| Votos | 👍 e 👎 na Sala, para salvar o que funciona. Só vira aprendizado com votos suficientes, e não se guarda quem votou em quê. O gosto das pessoas também pode ser salvo (20/12/2026). |
+| Votos | 👍 e 👎 na Sala, para salvar o que funciona. Só vira aprendizado com votos suficientes, e não se guarda quem votou em quê. O gosto das pessoas também pode ser salvo. Voto que não chega ao mínimo é apagado ao fechar a Sala (20/12/2026). |
+| Mudar à mão | Tudo o que a IA muda, a pessoa também muda sem ela. Enquanto mexe, recebe sugestões no estilo de um autocompletar (20/12/2026). |
 | Experiência | Simples, para iniciantes. Tema escuro com o clima do Steam (azul-marinho e cinza-azulado), com identidade própria. Controles avançados ficam escondidos até serem pedidos. |
 | Repositório | Público, com licença AGPLv3. |
 | Processo | Claude planeja, orquestra, revisa e integra com testes e revisão aprovados. Codex escreve o C++ central, Antigravity escreve React, TypeScript, CI e o C++ fora da thread de áudio, Codex 6.3 cuida do design. A carga é dividida entre Codex e Antigravity. Ricardo decide produto, visual, arquitetura, dependências e fim de fase. |
@@ -105,6 +106,7 @@ Cada requisito tem um código (RF-xx) para que agentes de código e tarefas poss
 | RF-36 | Ao vivo: sugerir a próxima música e o momento da troca, e passar o comando entre o app e a pessoa sem parar o som. | 2 |
 | RF-37 | Guardar o que tocou como um projeto normal, que abre no Estúdio. Fase 1: o que a Sala tocou. Fase 2: também o Ao vivo. | 1 e 2 |
 | RF-38 | Ao vivo: disparar sons curtos em botões (efeitos, palmas, bateria). | 2 |
+| RF-39 | Mudar tudo à mão, sem IA, com sugestões no estilo de um autocompletar: aparecem apagadas no lugar da edição, e a pessoa aceita com uma tecla ou clique, ou ignora. Fase 1: próxima música e transição. Fase 2: loops, pontos e trocas. Fase 3A: cortes e emendas na linha do tempo. | 1, 2 e 3A |
 
 ## Requisitos não funcionais
 
@@ -354,7 +356,28 @@ O silêncio só é aceito no terceiro caso.
 
 **Erros.** Arquivo que não abre sai da fila com um aviso, e a música continua.
 
-**Tela.** O que toca agora, o que vem a seguir, a fila, tocar, pausar, “próxima”, 👍, 👎 e o chat. Nada de faixas, clipes ou mixer à vista. O desenho precisa da aprovação de Ricardo.
+**Tela.** O que toca agora, o que vem a seguir, a fila, tocar, pausar, “próxima”, 👍, 👎 e o chat. Clicar em uma transição abre o tipo e a duração dela, para mudar à mão. Nada de faixas, clipes ou mixer à vista. O desenho precisa da aprovação de Ricardo.
+
+## Mudar à mão, com sugestões
+
+Vale para os três modos (RF-39). O chat é um caminho a mais, nunca o único: toda mudança que a IA faz também pode ser feita à mão.
+
+Enquanto a pessoa mexe, o app sugere o próximo passo, como um autocompletar:
+
+| Modo | A pessoa faz | O app sugere |
+| --- | --- | --- |
+| Sala | Vai escolher a próxima música | A que mais combina, com o motivo em poucas palavras: “mesma velocidade, tom combina” |
+| Sala | Abre uma transição | O tipo e a duração que encaixam nas duas músicas |
+| Ao vivo | Marca o começo de um loop | O fim dele, no tamanho do bloco |
+| Estúdio | Corta um trecho | O ponto mais próximo no começo de um bloco |
+
+**Regras (sugestão)**
+
+- A sugestão aparece apagada, no lugar onde a mudança entraria. `Tab` ou um clique aceita, `Esc` dispensa, e continuar mexendo a ignora. Nada muda no projeto antes do aceite.
+- É uma por vez, e some se deixar de valer. Dispensada, não volta para o mesmo lugar.
+- Vem da análise das músicas e dos votos, calculada no próprio PC. Não usa o agente, a internet nem a assinatura, e por isso aparece na hora: menos de 100 ms.
+- Aceitar é uma edição comum: passa pelo barramento e se desfaz com um passo.
+- Dá para desligar.
 
 ## Chat com a IA nos três modos
 
@@ -394,8 +417,9 @@ No MVP, só quem usa o app vota, para já ajustar as transições (sugestão).
 **Quando vira aprendizado.** Só com votos suficientes (decisão de Ricardo). Os números são sugestão:
 
 - Com grupo: pelo menos metade das pessoas votou e 70% concordam.
-- Sozinho: o mesmo resultado se repetiu em dois momentos diferentes.
-- **Exceção a aprovar:** Ricardo pediu para só salvar com votos suficientes. Se a contagem for jogada fora a cada sessão, quem usa sozinho quase nunca chega ao mínimo. A sugestão é guardar a contagem incompleta, sem usar, até bastar. Se ele recusar, ela some ao fechar a Sala.
+- Sozinho: o mesmo resultado se repetiu em dois momentos diferentes da mesma sessão.
+- O que não chegou ao mínimo é apagado ao fechar a Sala (decisão de Ricardo, 20/12/2026). Até lá, a contagem fica só na memória do app, nunca no disco.
+- O que já virou aprendizado continua salvo. Uma sessão que chegar ao mínimo com o resultado contrário o substitui (sugestão).
 
 **Como é usado.** Regras simples, como “evitar este par” ou “repetir esta virada”, sem treinar um modelo. Com muitos 👎 na Sala, o app antecipa a troca para o próximo ponto bom. Um 👎 sozinho não derruba a música.
 
@@ -403,7 +427,7 @@ No MVP, só quem usa o app vota, para já ajustar as transições (sugestão).
 
 | O quê | Quando | Como |
 | --- | --- | --- |
-| Combinações e transições | Com votos suficientes; antes disso, só a contagem, se a exceção acima for aprovada | Totais de 👍 e 👎, sem nomes |
+| Combinações e transições | Só com votos suficientes na mesma sessão | Totais de 👍 e 👎, sem nomes |
 | Gosto do grupo (fase 4) | Com votos suficientes, sem perguntar (sugestão) | Resumo de estilos, sem nomes |
 | Gosto da pessoa (fase 4) | Só se ela tocar em “lembrar de mim” (sugestão) | Apelido e resumo de estilos e artistas. Nunca a lista de votos |
 
@@ -416,7 +440,7 @@ O gosto salvo vem dos votos no app, não dos dados do Spotify. Antes da fase 4, 
 Dois decks para mixar na hora, pensados para quem nunca mixou (RF-34 a RF-38).
 
 - A música entra já sincronizada e na batida. Loops, pontos marcados e trocas esperam o tempo certo.
-- O app sugere a próxima música e mostra quando trocar.
+- O app sugere a próxima música e mostra quando trocar, e a pessoa aceita ou ignora (RF-39).
 - O chat com a IA prepara trechos, escolhe músicas e faz a troca quando a pessoa pede.
 - Controles avançados ficam escondidos até serem pedidos.
 - O comando passa do app para a pessoa e volta, sem parar o som.
@@ -514,7 +538,7 @@ O MVP é a **Sala simples com chat**, no fim da fase 1: a pessoa coloca músicas
 
 1. **Fase 0, fundação:** concluída em 19/12/2026.
 2. **Fase 1, Sala simples com chat (MVP).** As tarefas estão em [plano-fases-0-e-1.md](plano-fases-0-e-1.md).
-   - **1A, tocar sozinho:** RF-01, RF-02, RF-07, RF-30, RF-31 e a parte da fase 1 dos outros requisitos. Saída: Ricardo coloca 10 músicas dele, ouve até o fim e nenhuma transição soa errada.
+   - **1A, tocar sozinho:** RF-01, RF-02, RF-07, RF-30, RF-31, RF-39 e a parte da fase 1 dos outros requisitos. Saída: Ricardo coloca 10 músicas dele, ouve até o fim e nenhuma transição soa errada.
    - **1B, chat:** RF-09 a RF-12 e RF-29, para a Sala. Saída: com a música tocando, pedir “deixa essa virada mais longa e troca a terceira música por algo mais pesado” no Claude Code e no Codex, ouvir a mudança sem o som parar e desfazer com um passo.
 3. **Fase 2, Ao vivo:** RF-34 a RF-38, com filtro, delay, busca na biblioteca e o chat neste modo. Começa pelo teste de risco da velocidade na hora. Saída: alguém que nunca mixou assume no meio da Sala, faz três trocas na batida, pede uma quarta à IA e devolve o comando, sem o som parar.
 4. **Fase 3A, Estúdio:** RF-08, RF-19, citar trechos no chat e a parte da 3A dos outros requisitos. Saída: abrir uma mixagem da Sala, alongar uma transição, emendar o refrão de uma música no verso de outra à mão e por texto, desfazer, salvar e exportar um WAV igual ao que tocou.
