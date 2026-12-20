@@ -71,7 +71,8 @@ Clip decodeClip(const Json &v, const std::string &path)
 
 Object item(const MediaItem &m)
 {
-    return {{"id", m.id}, {"path", m.path}, {"hash", m.hash}, {"durationSamples", m.durationSamples}};
+    return {{"id", m.id},       {"path", m.path},    {"hash", m.hash}, {"durationSamples", m.durationSamples},
+            {"title", m.title}, {"artist", m.artist}};
 }
 Object item(const Clip &c)
 {
@@ -155,6 +156,10 @@ ProjectSnapshot decodeSnapshot(const Json &value)
         item.hash = m["hash"].str();
         item.durationSamples =
             checkedSafeInt64(m["durationSamples"], "media[" + std::to_string(i) + "].durationSamples");
+        if (m.has("title"))
+            item.title = m["title"].str();
+        if (m.has("artist"))
+            item.artist = m["artist"].str();
         p.media.push_back(std::move(item));
     }
 

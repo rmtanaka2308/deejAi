@@ -28,12 +28,25 @@ struct SelfTestResult
 };
 
 // Every job kind the contract can start, with its typed result. Keep both in step with JobKind.
-using JobRequest = std::variant<SelfTestJob>;
-using JobResult = std::variant<SelfTestResult>;
+struct ImportJob
+{
+    std::string path;
+};
+
+struct ImportResult
+{
+    Id mediaId;
+    std::string warning;
+    bool operator==(const ImportResult &) const = default;
+};
+
+using JobRequest = std::variant<SelfTestJob, ImportJob>;
+using JobResult = std::variant<SelfTestResult, ImportResult>;
 
 enum class JobKind
 {
     SelfTest,
+    ImportMedia,
 };
 
 enum class JobState

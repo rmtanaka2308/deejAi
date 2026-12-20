@@ -32,6 +32,8 @@ enum class ErrorCode
     ReentrancyNotAllowed,
     SessionChanged,
     JobUnavailable,
+    MediaUnreadable,
+    MediaWriteFailed,
     InternalError,
 };
 
@@ -103,6 +105,8 @@ struct ImportMediaCommand
     std::string path;
     std::string hash;
     std::int64_t durationSamples = 0;
+    std::string title{};
+    std::string artist{};
 };
 
 // Clip commands

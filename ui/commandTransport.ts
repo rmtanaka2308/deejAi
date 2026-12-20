@@ -36,7 +36,7 @@ async function testJobsBeforeReload(client: Client) {
   const broken = await client.startJob({ kind: 'self_test', steps: 1, stepMs: 0, fail: true })
   if (!quick.ok || !broken.ok) return false
   const [first, second] = await waitForJobs(client, jobs => jobs.length === 2 && jobs.every(isFinished))
-  if (first.id !== quick.jobId || first.state !== 'done' || first.result?.steps !== 3 ||
+  if (first.id !== quick.jobId || first.state !== 'done' || first.result?.kind !== 'self_test' || first.result.steps !== 3 ||
       second.id !== broken.jobId || second.state !== 'failed' || second.error?.path !== 'job.fail') return false
   // Still running when the page comes back, which takes far less than its 50 seconds.
   const slow = await client.startJob({ kind: 'self_test', steps: 1000, stepMs: 50, fail: false })

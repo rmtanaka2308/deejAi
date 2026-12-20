@@ -56,6 +56,8 @@ struct DecodedMediaInfo
     int sourceSampleRate = 0;
     int sourceChannels = 0;
     std::string codecName;
+    std::string title;
+    std::string artist;
 
     // Lowercase 64-character hex SHA-256 of the raw source file bytes.
     std::string sourceSha256;

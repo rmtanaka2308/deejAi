@@ -30,6 +30,8 @@ const messages = {
   NoActiveGroup: 'Não há edição em andamento.',
   ReentrancyNotAllowed: 'Aguarde o fim da alteração atual.',
   SessionChanged: 'O projeto foi trocado antes do fim. Tente de novo.',
+  MediaUnreadable: 'Não foi possível ler o áudio. Confira se o arquivo está acessível e se toca até o fim.',
+  MediaWriteFailed: 'Não foi possível guardar o áudio. Confira o espaço livre e a permissão da pasta.',
   JobUnavailable: 'Esta ação não está disponível agora.',
   InternalError: 'Algo deu errado no deejAi. Tente de novo.',
   InvalidJson: 'Não foi possível ler o pedido.',

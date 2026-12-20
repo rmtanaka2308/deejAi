@@ -379,6 +379,11 @@ CommandResult CommandBus::redo()
     return CommandResult::success(impl_->revision);
 }
 
+int CommandBus::sampleRate() const
+{
+    return static_cast<int>(impl_->root[schema::kSampleRate]);
+}
+
 ProjectSnapshot CommandBus::snapshot() const
 {
     return schema::readSnapshot(impl_->root);

@@ -1,0 +1,79 @@
+#include "ImportJob.h"
+#include "MediaImporter.h"
+#include "PlatformFile.h"
+
+namespace deejai::media
+{
+namespace
+{
+JobError writeError()
+{
+    return {ErrorCode::MediaWriteFailed, "job.path",
+            "Não foi possível guardar o áudio. Confira o espaço livre e a permissão da pasta."};
+}
+
+JobOutcome runImport(JobContext &context, const std::filesystem::path &source, const std::filesystem::path &project,
+                     int rate)
+{
+    if (context.cancelRequested())
+        return JobCancelled{};
+    const auto id = generateId();
+    const auto relative = "media/" + id + ".wav";
+    const auto output = project / relative;
+    std::error_code ec;
+    std::filesystem::create_directories(output.parent_path(), ec);
+    if (ec)
+        return writeError();
+
+    DecodeOptions options;
+    options.sourcePath = source;
+    options.outputPath = output;
+    options.targetSampleRate = rate;
+    options.onProgress = [&](double fraction) { context.setProgress(fraction); };
+    options.isCancelled = [&] { return context.cancelRequested(); };
+    const auto decoded = decodeToWav(options);
+    if (decoded.cancelled())
+        return JobCancelled{};
+    if (!decoded.ok())
+    {
+        const auto code = decoded.error->code;
+        if (code == DecodeErrorCode::OutputAlreadyExists || code == DecodeErrorCode::WriteFailed)
+            return writeError();
+        return JobError{ErrorCode::MediaUnreadable, "job.path",
+                        "Não foi possível ler o áudio. Confira se o arquivo está acessível e se toca até o fim."};
+    }
+
+    // Only a successful decode gives this job ownership of the published WAV.
+    if (!context.enterFinalStage())
+    {
+        std::filesystem::remove(output, ec);
+        if (ec)
+            return writeError();
+        return JobCancelled{};
+    }
+    const auto &info = *decoded.info;
+    ImportMediaCommand command{id,         relative,   "sha256:" + info.sourceSha256, info.durationSamples,
+                               info.title, info.artist};
+    ImportResult result{id, {}};
+    if (info.warningCount > 0 || info.truncated)
+        result.warning = "O arquivo está danificado. Alguns trechos podem estar em silêncio ou faltar no final.";
+    return JobSuccess{std::move(result), "Importar áudio", {std::move(command)}};
+}
+} // namespace
+
+JobManager::Preparation prepareImportJob(const JobRequest &request, const CommandBus &bus,
+                                         const std::filesystem::path &projectDirectory)
+{
+    const auto *job = std::get_if<ImportJob>(&request);
+    if (!job || job->path.empty() || job->path.find('\0') != std::string::npos)
+        return JobError{ErrorCode::InvalidValue, "job.path", "Escolha um arquivo de áudio ou vídeo."};
+    const auto source = detail::utf8ToPath(job->path);
+    if (!source.is_absolute() || !projectDirectory.is_absolute())
+        return JobError{ErrorCode::InvalidValue, "job.path", "Escolha o caminho completo do arquivo."};
+
+    return JobDefinition{JobKind::ImportMedia, true,
+                         [source, projectDirectory, rate = bus.sampleRate()](JobContext &ctx) {
+                             return runImport(ctx, source, projectDirectory, rate);
+                         }};
+}
+} // namespace deejai::media

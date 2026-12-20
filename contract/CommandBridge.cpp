@@ -38,6 +38,10 @@ const char *codeName(ErrorCode code)
         return "ReentrancyNotAllowed";
     case ErrorCode::SessionChanged:
         return "SessionChanged";
+    case ErrorCode::MediaUnreadable:
+        return "MediaUnreadable";
+    case ErrorCode::MediaWriteFailed:
+        return "MediaWriteFailed";
     case ErrorCode::JobUnavailable:
         return "JobUnavailable";
     case ErrorCode::InternalError:
@@ -64,8 +68,12 @@ Command decode(const Json &c)
     if (kind == "reorder_track")
         return ReorderTrackCommand{c["trackId"].str(), static_cast<std::size_t>(c["newIndex"].number())};
     if (kind == "import_media")
-        return ImportMediaCommand{c["id"].str(), c["path"].str(), c["hash"].str(),
-                                  static_cast<std::int64_t>(c["durationSamples"].number())};
+        return ImportMediaCommand{c["id"].str(),
+                                  c["path"].str(),
+                                  c["hash"].str(),
+                                  static_cast<std::int64_t>(c["durationSamples"].number()),
+                                  c.has("title") ? c["title"].str() : "",
+                                  c.has("artist") ? c["artist"].str() : ""};
     if (kind == "create_clip")
         return CreateClipCommand{c["id"].str(),
                                  c["trackId"].str(),
@@ -151,6 +159,8 @@ CommandResult dispatch(CommandBus &bus, const Json &request)
 }
 JobRequest decodeJob(const Json &job)
 {
+    if (job["kind"].str() == "import_media")
+        return ImportJob{job["path"].str()};
     if (job["kind"].str() == "self_test")
         return SelfTestJob{static_cast<int>(job["steps"].number()), static_cast<int>(job["stepMs"].number()),
                            job["fail"].boolean()};
@@ -177,6 +187,8 @@ const char *kindName(JobKind kind)
 {
     switch (kind)
     {
+    case JobKind::ImportMedia:
+        return "import_media";
     case JobKind::SelfTest:
         return "self_test";
     }
@@ -184,8 +196,9 @@ const char *kindName(JobKind kind)
 }
 Json encodeResult(const JobResult &result)
 {
-    return std::visit([](const SelfTestResult &r) { return Object{{"kind", "self_test"}, {"steps", r.steps}}; },
-                      result);
+    if (const auto *r = std::get_if<ImportResult>(&result))
+        return Object{{"kind", "import_media"}, {"mediaId", r->mediaId}, {"warning", r->warning}};
+    return Object{{"kind", "self_test"}, {"steps", std::get<SelfTestResult>(result).steps}};
 }
 Json encodeError(const std::string &code, const std::string &path, const std::string &message)
 {

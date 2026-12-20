@@ -1,6 +1,7 @@
 find_package(FFMPEG REQUIRED)
 
 add_library(deejai_media STATIC
+    ImportJob.cpp
     PlatformFile.cpp
     WavWriter.cpp
     MediaImporter.cpp)
@@ -8,7 +9,7 @@ add_library(deejai_media STATIC
 target_include_directories(deejai_media PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}")
 target_include_directories(deejai_media PRIVATE ${FFMPEG_INCLUDE_DIRS})
 target_link_directories(deejai_media PRIVATE ${FFMPEG_LIBRARY_DIRS})
-target_link_libraries(deejai_media PRIVATE ${FFMPEG_LIBRARIES})
+target_link_libraries(deejai_media PUBLIC core PRIVATE ${FFMPEG_LIBRARIES})
 
 if(BUILD_TESTING)
     add_executable(media_tests
@@ -26,7 +27,7 @@ if(BUILD_TESTING)
         contract
         ${FFMPEG_LIBRARIES}
         juce::juce_audio_formats
-        deejai_juce_base
+        deejai_juce_events_headless
         Catch2::Catch2WithMain)
     if(WIN32)
         target_link_libraries(media_tests PRIVATE psapi)

@@ -8,6 +8,7 @@
 
 #include <chrono>
 #include <fstream>
+#include <future>
 #include <thread>
 
 namespace
@@ -21,6 +22,7 @@ struct ImportSession
 {
     ScopedTempDir project{"import-job"};
     CommandBus bus;
+    std::vector<JobStatus> events;
 
     JobStatus run(const fs::path &source)
     {
@@ -28,6 +30,7 @@ struct ImportSession
         options.prepare = [this](const JobRequest &request, const CommandBus &current) {
             return media::prepareImportJob(request, current, project.path());
         };
+        options.onChange = [this](const JobStatus &status) { events.push_back(status); };
         JobManager jobs(bus, std::move(options));
         const Object job{{"kind", "import_media"}, {"path", media::detail::pathToUtf8(source)}};
         const auto reply = parse(handleRequest(bus, encode(Object{{"op", "startJob"}, {"job", job}}), &jobs));
@@ -42,7 +45,13 @@ struct ImportSession
             const auto &status = statuses.front();
             REQUIRE(status.id == reply["jobId"].str());
             if (status.state != JobState::Queued && status.state != JobState::Running)
+            {
+                REQUIRE_FALSE(events.empty());
+                REQUIRE(events.back().state == status.state);
+                for (const auto &event : events)
+                    validate(parse(encodeJob(event)), definitions()["Job"]);
                 return status;
+            }
             REQUIRE(std::chrono::steady_clock::now() < deadline);
             std::this_thread::sleep_for(std::chrono::milliseconds(1));
         }
@@ -73,6 +82,7 @@ TEST_CASE("Import adds one project WAV and preserves tags in a single undo step"
     const auto after = session.bus.snapshot();
     REQUIRE(after.media.size() == 1);
     const auto &item = after.media.front();
+    REQUIRE(item.hash == "sha256:" + referenceSha256(source));
     const auto wav = session.project.path() / media::detail::utf8ToPath(item.path);
     REQUIRE(fs::equivalent(wav.parent_path(), session.project.path() / "media"));
     const auto audio = readWavWithJuce(wav);
@@ -89,6 +99,7 @@ TEST_CASE("Import adds one project WAV and preserves tags in a single undo step"
     }
     session.bus.undo();
     REQUIRE(session.bus.snapshot() == before);
+    REQUIRE(fs::exists(wav));
     session.bus.redo();
     REQUIRE(session.bus.snapshot() == after);
 }
@@ -107,5 +118,65 @@ TEST_CASE("Unreadable media reports a warning without editing the project", "[er
     REQUIRE(status.error->code != ErrorCode::InternalError);
     REQUIRE(session.bus.snapshot() == before);
     REQUIRE_FALSE(session.bus.canUndo());
+}
+
+TEST_CASE("A playable prefix is imported with a warning in the completion event", "[errors][import-job]")
+{
+    ScopedTempDir input{"truncated-source"};
+    const auto source = input.path() / "short.wav";
+    writePcmWavFile(source, 48000, 1, generateSine(48000, 1, 48000, 440.0, 0.5));
+    fs::resize_file(source, fs::file_size(source) / 2);
+    ImportSession session;
+    REQUIRE(session.run(source).state == JobState::Done);
+    const auto event = parse(encodeJob(session.events.back()));
+    REQUIRE(event["kind"].str() == "import_media");
+    REQUIRE(event["progress"].number() == 1);
+    REQUIRE_FALSE(event["result"]["warning"].str().empty());
+    const auto project = session.bus.snapshot();
+    REQUIRE(project.media.size() == 1);
+    REQUIRE(event["result"]["mediaId"].str() == project.media.front().id);
+    REQUIRE(decodeSnapshot(snapshot(project)) == project);
+}
+
+TEST_CASE("Cancelling an import before decoding leaves no file or undo step", "[errors][import-job]")
+{
+    ImportSession session;
+    const auto source = testDataDir() / "sine_440hz_44100_stereo.mp3";
+    auto prepared =
+        media::prepareImportJob(ImportJob{media::detail::pathToUtf8(source)}, session.bus, session.project.path());
+    auto job = std::get<JobDefinition>(std::move(prepared));
+    // Hold the worker until the message thread requests cancellation, independently of machine speed.
+    std::promise<void> started, release;
+    job.run = [run = std::move(job.run), &started, &release](JobContext &ctx) -> JobOutcome {
+        started.set_value();
+        if (release.get_future().wait_for(std::chrono::seconds(5)) != std::future_status::ready)
+            return JobError{};
+        return run(ctx);
+    };
+    JobManager jobs(session.bus, {});
+    const auto id = std::get<Id>(jobs.start(std::move(job)));
+    REQUIRE(started.get_future().wait_for(std::chrono::seconds(5)) == std::future_status::ready);
+    const auto request = encode(Object{{"op", "cancelJob"}, {"jobId", id}});
+    const auto reply = handleRequest(session.bus, request, &jobs);
+    release.set_value();
+    REQUIRE(parse(reply)["ok"].boolean());
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+    while (!jobs.list().front().finished())
+    {
+        jobs.pump();
+        REQUIRE(std::chrono::steady_clock::now() < deadline);
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+    REQUIRE(jobs.list().front().state == JobState::Cancelled);
+    REQUIRE_FALSE(session.bus.canUndo());
+    REQUIRE(fs::is_empty(session.project.path()));
+}
+
+TEST_CASE("A relative import path is refused before starting a job", "[errors][import-job]")
+{
+    ImportSession session;
+    const auto prepared = media::prepareImportJob(ImportJob{"relative.wav"}, session.bus, session.project.path());
+    REQUIRE(std::get<JobError>(prepared).code == ErrorCode::InvalidValue);
+    REQUIRE(fs::is_empty(session.project.path()));
 }
 } // namespace
