@@ -571,6 +571,81 @@ void generateLongFlacFile(const std::filesystem::path &path, int sampleRate, int
     checkAv(av_write_trailer(fmt.ctx), "av_write_trailer(long flac)");
 }
 
+void generateCorruptSilenceFloodMkv(const std::filesystem::path &path, int sampleRate, int channels,
+                                    int corruptPacketCount, double packetDurationSec)
+{
+    const std::string outUtf8 = detail::pathToUtf8(path);
+
+    OutFmtGuard fmt;
+    checkAv(avformat_alloc_output_context2(&fmt.ctx, nullptr, "matroska", outUtf8.c_str()),
+            "avformat_alloc_output_context2(mkv)");
+
+    const AVCodec *codec = avcodec_find_encoder(AV_CODEC_ID_FLAC);
+    if (codec == nullptr)
+        throw std::runtime_error("Native flac encoder not found");
+
+    AVStream *stream = avformat_new_stream(fmt.ctx, codec);
+    CodecCtxGuard enc;
+    enc.ctx = avcodec_alloc_context3(codec);
+    enc.ctx->sample_rate = sampleRate;
+    av_channel_layout_default(&enc.ctx->ch_layout, channels);
+    enc.ctx->sample_fmt = AV_SAMPLE_FMT_S16;
+    enc.ctx->time_base = AVRational{1, sampleRate};
+    if ((fmt.ctx->oformat->flags & AVFMT_GLOBALHEADER) != 0)
+        enc.ctx->flags |= AV_CODEC_FLAG_GLOBAL_HEADER;
+
+    checkAv(avcodec_open2(enc.ctx, codec, nullptr), "avcodec_open2(mkv flac)");
+    checkAv(avcodec_parameters_from_context(stream->codecpar, enc.ctx), "avcodec_parameters_from_context");
+    stream->time_base = AVRational{1, 1000};
+
+    checkAv(avio_open(&fmt.ctx->pb, outUtf8.c_str(), AVIO_FLAG_WRITE), "avio_open(mkv)");
+    checkAv(avformat_write_header(fmt.ctx, nullptr), "avformat_write_header(mkv)");
+
+    // Write 2 valid audio frames (~0.17 s) so decoding enters the steady state.
+    const int frameSize = enc.ctx->frame_size > 0 ? enc.ctx->frame_size : 4096;
+    FrameGuard frame;
+    frame.frame = av_frame_alloc();
+    PacketGuard pkt;
+    pkt.pkt = av_packet_alloc();
+
+    for (int f = 0; f < 2; ++f)
+    {
+        av_frame_unref(frame.frame);
+        frame.frame->nb_samples = frameSize;
+        frame.frame->format = AV_SAMPLE_FMT_S16;
+        frame.frame->sample_rate = sampleRate;
+        checkAv(av_channel_layout_copy(&frame.frame->ch_layout, &enc.ctx->ch_layout), "av_channel_layout_copy");
+        checkAv(av_frame_get_buffer(frame.frame, 0), "av_frame_get_buffer");
+        checkAv(av_frame_make_writable(frame.frame), "av_frame_make_writable");
+        auto *dst = reinterpret_cast<std::int16_t *>(frame.frame->data[0]);
+        for (int i = 0; i < frameSize * channels; ++i)
+            dst[i] = static_cast<std::int16_t>(8000.0 * std::sin(2.0 * std::numbers::pi * 440.0 * i / sampleRate));
+        frame.frame->pts = static_cast<std::int64_t>(f) * frameSize;
+        checkAv(avcodec_send_frame(enc.ctx, frame.frame), "avcodec_send_frame(mkv)");
+        drainEncodedPackets(enc.ctx, fmt.ctx, stream, pkt.pkt);
+    }
+    checkAv(avcodec_send_frame(enc.ctx, nullptr), "avcodec_send_frame(mkv flush)");
+    drainEncodedPackets(enc.ctx, fmt.ctx, stream, pkt.pkt);
+
+    // Append tiny invalid FLAC packets each claiming a large duration (e.g. 1.5 s).
+    const std::int64_t durMs = static_cast<std::int64_t>(std::llround(packetDurationSec * 1000.0));
+    std::int64_t ptsMs = 250;
+    for (int i = 0; i < corruptPacketCount; ++i)
+    {
+        av_packet_unref(pkt.pkt);
+        checkAv(av_new_packet(pkt.pkt, 32), "av_new_packet");
+        std::memset(pkt.pkt->data, 0xA5, 32);
+        pkt.pkt->stream_index = stream->index;
+        pkt.pkt->pts = ptsMs;
+        pkt.pkt->dts = ptsMs;
+        pkt.pkt->duration = durMs;
+        checkAv(av_interleaved_write_frame(fmt.ctx, pkt.pkt), "av_interleaved_write_frame(corrupt)");
+        ptsMs += durMs;
+    }
+
+    checkAv(av_write_trailer(fmt.ctx), "av_write_trailer(mkv)");
+}
+
 std::vector<float> generateSine(int sampleRate, int channels, std::int64_t frames, double freqHz, double amplitude)
 {
     std::vector<float> out(static_cast<std::size_t>(frames) * static_cast<std::size_t>(channels), 0.0f);

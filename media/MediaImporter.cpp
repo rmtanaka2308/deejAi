@@ -25,12 +25,15 @@ extern "C"
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
+#include <exception>
 #include <limits>
 #include <memory>
 #include <mutex>
 #include <new>
+#include <optional>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 namespace deejai::media
@@ -48,9 +51,24 @@ constexpr std::uint64_t kMinReadBudgetBytes = 64ULL * 1024ULL * 1024ULL;
 constexpr std::uint64_t kReadAmplificationFactor = 16ULL;
 constexpr std::uint64_t kMaxConsecutiveBadPackets = 1024;
 constexpr std::uint64_t kMaxTotalBadPackets = 100000;
-constexpr double kMaxVideoAudioOffsetSec = 3600.0;
-constexpr int kMaxBadPacketSilenceSec = 10;
+
+// Cap leading audio offset in videos to 60 s (~23 MiB stereo float32) so a tiny
+// crafted MP4 header cannot expand into gigabytes of leading silence on disk.
+constexpr double kMaxVideoAudioOffsetSec = 60.0;
+
+// Cap synthesized silence per corrupt packet and across the entire file so a
+// small malicious file with many damaged packets cannot fill the disk.
+constexpr int kMaxBadPacketSilenceSec = 2;
+constexpr double kMinKnownDamageSilenceCapSec = 2.0;
+constexpr double kMaxAbsoluteDamageSilenceCapSec = 60.0;
+constexpr double kUnknownDurationDamageSilenceCapSec = 10.0;
+constexpr double kKnownDurationDamageSilenceRatio = 0.25;
+
 constexpr int kMaxResamplerChunkFrames = 65536;
+
+// Protocol whitelist name that matches no compiled FFmpeg protocol. Copied to
+// child AVFormatContexts by ff_copy_whiteblacklists as defense-in-depth.
+constexpr const char *kDisallowAllProtocolsWhitelist = "none";
 
 void silentAvLog(void *, int, const char *, va_list) noexcept
 {
@@ -177,21 +195,40 @@ struct SafeSourceIo
     bool readLimitExceeded = false;
     bool ioError = false;
     std::string ioErrorMessage;
+    std::exception_ptr callbackException;
 
-    bool checkCancelled()
+    // Never lets a C++ exception escape through FFmpeg C stack frames.
+    bool checkCancelled() noexcept
     {
-        if (cancelled)
+        if (cancelled || callbackException != nullptr)
             return true;
-        if (isCancelled != nullptr && *isCancelled && (*isCancelled)())
+        if (isCancelled != nullptr && *isCancelled)
         {
-            cancelled = true;
-            return true;
+            try
+            {
+                if ((*isCancelled)())
+                {
+                    cancelled = true;
+                    return true;
+                }
+            }
+            catch (...)
+            {
+                callbackException = std::current_exception();
+                return true;
+            }
         }
         return false;
     }
+
+    void rethrowIfCallbackThrew() const
+    {
+        if (callbackException != nullptr)
+            std::rethrow_exception(callbackException);
+    }
 };
 
-int readPacketCallback(void *opaque, std::uint8_t *buf, int bufSize)
+int readPacketCallback(void *opaque, std::uint8_t *buf, int bufSize) noexcept
 {
     auto *io = static_cast<SafeSourceIo *>(opaque);
     if (io == nullptr || io->file == nullptr || bufSize <= 0)
@@ -210,22 +247,30 @@ int readPacketCallback(void *opaque, std::uint8_t *buf, int bufSize)
     const std::size_t toRead =
         static_cast<std::size_t>(std::min<std::uint64_t>(static_cast<std::uint64_t>(bufSize), remainingBudget));
 
-    std::size_t got = 0;
-    std::string err;
-    if (!io->file->read(buf, toRead, got, err))
+    try
     {
-        io->ioError = true;
-        io->ioErrorMessage = std::move(err);
-        return AVERROR(EIO);
-    }
-    if (got == 0)
-        return AVERROR_EOF;
+        std::size_t got = 0;
+        std::string err;
+        if (!io->file->read(buf, toRead, got, err))
+        {
+            io->ioError = true;
+            io->ioErrorMessage = std::move(err);
+            return AVERROR(EIO);
+        }
+        if (got == 0)
+            return AVERROR_EOF;
 
-    io->totalBytesRead += got;
-    return static_cast<int>(got);
+        io->totalBytesRead += got;
+        return static_cast<int>(got);
+    }
+    catch (...)
+    {
+        io->callbackException = std::current_exception();
+        return AVERROR_EXIT;
+    }
 }
 
-std::int64_t seekCallback(void *opaque, std::int64_t offset, int whence)
+std::int64_t seekCallback(void *opaque, std::int64_t offset, int whence) noexcept
 {
     auto *io = static_cast<SafeSourceIo *>(opaque);
     if (io == nullptr || io->file == nullptr)
@@ -244,16 +289,22 @@ std::int64_t seekCallback(void *opaque, std::int64_t offset, int whence)
     if (origin == SEEK_SET && offset < 0)
         return AVERROR(EINVAL);
 
-    std::int64_t newPos = -1;
-    std::string err;
-    if (!io->file->seek(offset, origin, newPos, err))
+    try
     {
-        return AVERROR(EIO);
+        std::int64_t newPos = -1;
+        std::string err;
+        if (!io->file->seek(offset, origin, newPos, err))
+            return AVERROR(EIO);
+        return newPos;
     }
-    return newPos;
+    catch (...)
+    {
+        io->callbackException = std::current_exception();
+        return AVERROR_EXIT;
+    }
 }
 
-int interruptCallback(void *opaque)
+int interruptCallback(void *opaque) noexcept
 {
     auto *io = static_cast<SafeSourceIo *>(opaque);
     if (io == nullptr)
@@ -263,7 +314,7 @@ int interruptCallback(void *opaque)
     return 0;
 }
 
-int rejectSubOpenCallback(AVFormatContext *s, AVIOContext **, const char *, int, AVDictionary **)
+int rejectSubOpenCallback(AVFormatContext *s, AVIOContext **, const char *, int, AVDictionary **) noexcept
 {
     if (s != nullptr && s->opaque != nullptr)
     {
@@ -273,7 +324,7 @@ int rejectSubOpenCallback(AVFormatContext *s, AVIOContext **, const char *, int,
     return AVERROR(EPERM);
 }
 
-int noopSubCloseCallback(AVFormatContext *, AVIOContext *)
+int noopSubCloseCallback(AVFormatContext *, AVIOContext *) noexcept
 {
     return 0;
 }
@@ -283,13 +334,14 @@ bool isBlockedDemuxerName(const char *formatNames)
     if (formatNames == nullptr)
         return true;
 
-    // Reject playlist, multi-file, network, device, image-sequence, and text/subtitle
-    // demuxers so untrusted files can never reference external paths or misparse text.
+    // Reject playlist, multi-file, sub-context, network, device, image-sequence,
+    // and text/subtitle demuxers BEFORE avformat_open_input runs read_header.
     static constexpr std::string_view kBlocked[] = {
-        "hls",  "applehttp",  "dash",      "concat",     "sdp",     "rtp",         "rtsp",  "image2", "image2pipe",
-        "tty",  "ffmetadata", "bintext",   "xbin",       "adf",     "idf",         "srt",   "webvtt", "ass",
-        "lrc",  "microdvd",   "subviewer", "subviewer1", "jacosub", "mpl2",        "mpsub", "pjs",    "realtext",
-        "sami", "stl",        "vplayer",   "vobsub",     "aqtitle", "tedcaptions", "scc",   "mcc",
+        "hls",        "applehttp", "dash",      "concat",     "imf",     "vobsub",      "sap",    "rdt",
+        "sdp",        "rtp",       "rtsp",      "dvdvideo",   "image2",  "image2pipe",  "mlv",    "tty",
+        "ffmetadata", "bintext",   "xbin",      "adf",        "idf",     "srt",         "webvtt", "ass",
+        "lrc",        "microdvd",  "subviewer", "subviewer1", "jacosub", "mpl2",        "mpsub",  "pjs",
+        "realtext",   "sami",      "stl",       "vplayer",    "aqtitle", "tedcaptions", "scc",    "mcc",
     };
 
     std::string_view all(formatNames);
@@ -460,13 +512,10 @@ bool hasKnownMediaContainerMagic(detail::SourceFile &file)
         return true;
     if (match(0, "FORM") && (match(8, "AIFF") || match(8, "AIFC")))
         return true;
-    // ISO BMFF (MP4 / M4A / MOV) box headers at offset 4.
     if (match(4, "ftyp") || match(4, "moov") || match(4, "mdat") || match(4, "wide") || match(4, "free"))
         return true;
-    // Matroska / WebM EBML header.
     if (header[0] == 0x1A && header[1] == 0x45 && header[2] == 0xDF && header[3] == 0xA3)
         return true;
-    // ASF / WMA header GUID prefix.
     if (got >= 8 && header[0] == 0x30 && header[1] == 0x26 && header[2] == 0xB2 && header[3] == 0x75 &&
         header[4] == 0x8E && header[5] == 0x66 && header[6] == 0xCF && header[7] == 0x11)
         return true;
@@ -500,11 +549,6 @@ class ProgressTracker
     {
     }
 
-    bool isKnown() const noexcept
-    {
-        return known_;
-    }
-
     void report(double value)
     {
         if (!known_ || callback_ == nullptr || !(*callback_))
@@ -523,7 +567,6 @@ class ProgressTracker
     {
         if (!known_ || totalDurationSec_ <= 0.0)
             return;
-        // Reserve the final 2% for source SHA-256 hashing and atomic finalization.
         const double frac = std::clamp(decodedSec / totalDurationSec_, 0.0, 1.0);
         report(frac * 0.98);
     }
@@ -546,62 +589,62 @@ struct ResamplerState
     int outRate = 0;
     std::vector<float> outBuffer;
 
-    bool drain(detail::WavWriter &writer, std::string &errorMessage)
+    std::optional<DecodeError> drain(detail::WavWriter &writer)
     {
         if (!swr)
-            return true;
+            return std::nullopt;
 
-        outBuffer.resize(static_cast<std::size_t>(kMaxResamplerChunkFrames) * static_cast<std::size_t>(outChannels));
+        const std::size_t requiredSamples =
+            static_cast<std::size_t>(kMaxResamplerChunkFrames) * static_cast<std::size_t>(outChannels);
+        if (outBuffer.size() < requiredSamples)
+            outBuffer.resize(requiredSamples);
+
         for (;;)
         {
             std::uint8_t *outPlanes[1] = {reinterpret_cast<std::uint8_t *>(outBuffer.data())};
             const int converted = swr_convert(swr.get(), outPlanes, kMaxResamplerChunkFrames, nullptr, 0);
             if (converted < 0)
             {
-                errorMessage = "Failed to flush audio resampler: " + avErrorToString(converted);
-                return false;
+                return DecodeError{DecodeErrorCode::InternalError,
+                                   "Failed to flush audio resampler: " + avErrorToString(converted)};
             }
             if (converted == 0)
                 break;
-            if (!writer.writeInterleavedFrames(outBuffer.data(), static_cast<std::size_t>(converted), errorMessage))
-                return false;
+
+            std::string writeErr;
+            if (!writer.writeInterleavedFrames(outBuffer.data(), static_cast<std::size_t>(converted), writeErr))
+                return DecodeError{DecodeErrorCode::WriteFailed, std::move(writeErr)};
         }
-        return true;
+        return std::nullopt;
     }
 
-    bool configure(const AVChannelLayout &srcLayout, AVSampleFormat srcFormat, int srcRate, int targetChannels,
-                   int targetRate, detail::WavWriter &writer, std::string &errorMessage)
+    std::optional<DecodeError> configure(const AVChannelLayout &srcLayout, AVSampleFormat srcFormat, int srcRate,
+                                         int targetChannels, int targetRate, detail::WavWriter &writer)
     {
         if (srcRate < kMinSampleRate || srcRate > kMaxSampleRate)
         {
-            errorMessage = "Unsupported source audio sample rate: " + std::to_string(srcRate);
-            return false;
+            return DecodeError{DecodeErrorCode::CorruptedData,
+                               "Unsupported source audio sample rate: " + std::to_string(srcRate)};
         }
         if (srcFormat == AV_SAMPLE_FMT_NONE)
-        {
-            errorMessage = "Unsupported source audio sample format";
-            return false;
-        }
+            return DecodeError{DecodeErrorCode::CorruptedData, "Unsupported source audio sample format"};
 
         AvChannelLayoutGuard normalized;
         if (!normalizeChannelLayout(srcLayout, normalized.layout))
-        {
-            errorMessage = "Unsupported source audio channel layout";
-            return false;
-        }
+            return DecodeError{DecodeErrorCode::CorruptedData, "Unsupported source audio channel layout"};
 
         if (swr && inFormat == srcFormat && inRate == srcRate && outChannels == targetChannels &&
             outRate == targetRate && channelLayoutsEqual(inLayout.layout, normalized.layout))
         {
-            return true;
+            return std::nullopt;
         }
 
         // Mid-stream format/rate/channel change: flush buffered samples from the
         // previous configuration before switching to the new resampler.
         if (swr && writer.isOpen())
         {
-            if (!drain(writer, errorMessage))
-                return false;
+            if (auto err = drain(writer))
+                return err;
         }
 
         swr.reset();
@@ -617,8 +660,8 @@ struct ResamplerState
                                       srcFormat, srcRate, 0, nullptr);
         if (ret < 0 || rawSwr == nullptr)
         {
-            errorMessage = "Failed to allocate audio resampler: " + avErrorToString(ret);
-            return false;
+            return DecodeError{DecodeErrorCode::InternalError,
+                               "Failed to allocate audio resampler: " + avErrorToString(ret)};
         }
         std::unique_ptr<SwrContext, SwrContextDeleter> nextSwr(rawSwr);
 
@@ -627,35 +670,33 @@ struct ResamplerState
         ret = av_opt_set_double(nextSwr.get(), "rematrix_maxval", 1.0, 0);
         if (ret < 0)
         {
-            errorMessage = "Failed to configure resampler downmix normalization: " + avErrorToString(ret);
-            return false;
+            return DecodeError{DecodeErrorCode::InternalError,
+                               "Failed to configure resampler downmix normalization: " + avErrorToString(ret)};
         }
 
         ret = swr_init(nextSwr.get());
         if (ret < 0)
         {
-            errorMessage = "Failed to initialize audio resampler: " + avErrorToString(ret);
-            return false;
+            return DecodeError{DecodeErrorCode::InternalError,
+                               "Failed to initialize audio resampler: " + avErrorToString(ret)};
         }
 
         av_channel_layout_uninit(&inLayout.layout);
         if (av_channel_layout_copy(&inLayout.layout, &normalized.layout) < 0)
-        {
-            errorMessage = "Failed to copy channel layout";
-            return false;
-        }
+            return DecodeError{DecodeErrorCode::InternalError, "Failed to copy channel layout"};
+
         inFormat = srcFormat;
         inRate = srcRate;
         outChannels = targetChannels;
         outRate = targetRate;
         swr = std::move(nextSwr);
-        return true;
+        return std::nullopt;
     }
 
-    bool convertFrame(const AVFrame *frame, detail::WavWriter &writer, std::string &errorMessage)
+    std::optional<DecodeError> convertFrame(const AVFrame *frame, detail::WavWriter &writer)
     {
         if (!swr || frame == nullptr || frame->nb_samples <= 0)
-            return true;
+            return std::nullopt;
 
         const int delaySamples =
             static_cast<int>(std::clamp<std::int64_t>(swr_get_delay(swr.get(), inRate), 0, inRate));
@@ -663,44 +704,54 @@ struct ResamplerState
             av_rescale_rnd(static_cast<std::int64_t>(frame->nb_samples) + delaySamples, outRate, inRate, AV_ROUND_UP);
         if (estimatedOut <= 0 || estimatedOut > 64LL * 1024LL * 1024LL)
         {
-            errorMessage = "Decoded audio frame produced an invalid resampled length";
-            return false;
+            return DecodeError{DecodeErrorCode::CorruptedData,
+                               "Decoded audio frame produced an invalid resampled length"};
         }
 
         const int firstChunkCap = static_cast<int>(std::min<std::int64_t>(estimatedOut + 64, kMaxResamplerChunkFrames));
-        outBuffer.resize(static_cast<std::size_t>(firstChunkCap) * static_cast<std::size_t>(outChannels));
+        const std::size_t firstSamples =
+            static_cast<std::size_t>(firstChunkCap) * static_cast<std::size_t>(outChannels);
+        if (outBuffer.size() < firstSamples)
+            outBuffer.resize(firstSamples);
 
         std::uint8_t *outPlanes[1] = {reinterpret_cast<std::uint8_t *>(outBuffer.data())};
         int converted = swr_convert(swr.get(), outPlanes, firstChunkCap,
                                     const_cast<const std::uint8_t **>(frame->extended_data), frame->nb_samples);
         if (converted < 0)
-        {
-            errorMessage = "Audio resampling failed: " + avErrorToString(converted);
-            return false;
-        }
+            return DecodeError{DecodeErrorCode::CorruptedData,
+                               "Audio resampling failed: " + avErrorToString(converted)};
+
         if (converted > 0)
         {
-            if (!writer.writeInterleavedFrames(outBuffer.data(), static_cast<std::size_t>(converted), errorMessage))
-                return false;
+            std::string writeErr;
+            if (!writer.writeInterleavedFrames(outBuffer.data(), static_cast<std::size_t>(converted), writeErr))
+                return DecodeError{DecodeErrorCode::WriteFailed, std::move(writeErr)};
         }
 
-        // If the input frame expanded to more than kMaxResamplerChunkFrames output
-        // samples (e.g. very large frame or extreme upsampling), drain the buffered
-        // excess immediately while keeping resampler state intact.
+        // Always ensure outBuffer holds at least kMaxResamplerChunkFrames before
+        // draining buffered excess samples with kMaxResamplerChunkFrames.
         while (swr_get_out_samples(swr.get(), 0) >= kMaxResamplerChunkFrames)
         {
-            converted = swr_convert(swr.get(), outPlanes, kMaxResamplerChunkFrames, nullptr, 0);
+            const std::size_t drainSamples =
+                static_cast<std::size_t>(kMaxResamplerChunkFrames) * static_cast<std::size_t>(outChannels);
+            if (outBuffer.size() < drainSamples)
+                outBuffer.resize(drainSamples);
+
+            std::uint8_t *drainPlanes[1] = {reinterpret_cast<std::uint8_t *>(outBuffer.data())};
+            converted = swr_convert(swr.get(), drainPlanes, kMaxResamplerChunkFrames, nullptr, 0);
             if (converted < 0)
             {
-                errorMessage = "Audio resampling continuation failed: " + avErrorToString(converted);
-                return false;
+                return DecodeError{DecodeErrorCode::CorruptedData,
+                                   "Audio resampling continuation failed: " + avErrorToString(converted)};
             }
             if (converted == 0)
                 break;
-            if (!writer.writeInterleavedFrames(outBuffer.data(), static_cast<std::size_t>(converted), errorMessage))
-                return false;
+
+            std::string writeErr;
+            if (!writer.writeInterleavedFrames(outBuffer.data(), static_cast<std::size_t>(converted), writeErr))
+                return DecodeError{DecodeErrorCode::WriteFailed, std::move(writeErr)};
         }
-        return true;
+        return std::nullopt;
     }
 };
 
@@ -774,12 +825,11 @@ std::optional<double> streamStartSeconds(const AVStream *stream, const AVFormatC
     return std::nullopt;
 }
 
-double resolveKnownDurationSeconds(const AVStream *audioStream, const AVFormatContext *fmtCtx)
+double resolveKnownDurationSeconds(const AVStream *stream, const AVFormatContext *fmtCtx)
 {
-    if (audioStream != nullptr && audioStream->duration != AV_NOPTS_VALUE && audioStream->duration > 0 &&
-        audioStream->time_base.den > 0)
+    if (stream != nullptr && stream->duration != AV_NOPTS_VALUE && stream->duration > 0 && stream->time_base.den > 0)
     {
-        const double sec = static_cast<double>(audioStream->duration) * av_q2d(audioStream->time_base);
+        const double sec = static_cast<double>(stream->duration) * av_q2d(stream->time_base);
         if (std::isfinite(sec) && sec > 0.0)
             return sec;
     }
@@ -790,6 +840,15 @@ double resolveKnownDurationSeconds(const AVStream *audioStream, const AVFormatCo
             return sec;
     }
     return 0.0;
+}
+
+std::int64_t computeMaxDamageSilenceSamples(double knownDurationSec, int targetSampleRate)
+{
+    const double capSec = knownDurationSec > 0.0
+                              ? std::clamp(knownDurationSec * kKnownDurationDamageSilenceRatio,
+                                           kMinKnownDamageSilenceCapSec, kMaxAbsoluteDamageSilenceCapSec)
+                              : kUnknownDurationDamageSilenceCapSec;
+    return static_cast<std::int64_t>(std::llround(capSec * static_cast<double>(targetSampleRate)));
 }
 
 std::string buildWarningSummary(std::uint64_t corruptPackets, bool truncated, std::int64_t silenceFilledSamples)
@@ -892,6 +951,10 @@ DecodeResult decodeToWavWithHooks(const DecodeOptions &options, const DecodeHook
                 return DecodeResult::failure(DecodeErrorCode::InternalError, "Failed to allocate AVIOContext");
             }
             avioGuard.ctx->seekable = AVIO_SEEKABLE_NORMAL;
+            // Disallow all URL protocols (copied into child contexts as defense-in-depth).
+            avioGuard.ctx->protocol_whitelist = av_strdup(kDisallowAllProtocolsWhitelist);
+            if (avioGuard.ctx->protocol_whitelist == nullptr)
+                return DecodeResult::failure(DecodeErrorCode::InternalError, "Failed to set AVIO protocol whitelist");
         }
 
         std::unique_ptr<AVFormatContext, AvFormatDeleter> formatCtx(avformat_alloc_context());
@@ -909,15 +972,49 @@ DecodeResult decodeToWavWithHooks(const DecodeOptions &options, const DecodeHook
         formatCtx->interrupt_callback.callback = &interruptCallback;
         formatCtx->interrupt_callback.opaque = &ioState;
 
+        if (av_opt_set(formatCtx.get(), "protocol_whitelist", kDisallowAllProtocolsWhitelist, 0) < 0)
+            return DecodeResult::failure(DecodeErrorCode::InternalError, "Failed to set format protocol whitelist");
+
+        // Layer 1 defense: probe our custom AVIOContext BEFORE avformat_open_input
+        // so playlist/multi-file demuxers (concat, hls, dash, imf, vobsub, etc.)
+        // are rejected before read_header can ever open a secondary file.
+        const AVInputFormat *probedFormat = nullptr;
+        int ret = av_probe_input_buffer2(avioGuard.ctx, &probedFormat, nullptr, formatCtx.get(), 0,
+                                         static_cast<unsigned int>(kMaxProbeSizeBytes));
+        ioState.rethrowIfCallbackThrew();
+        if (ret < 0 || probedFormat == nullptr)
+        {
+            if (ioState.cancelled || checkCancelled())
+                return DecodeResult::cancelledResult();
+            if (ioState.readLimitExceeded)
+                return DecodeResult::failure(DecodeErrorCode::CorruptedData, "Source file exceeded safe read limit");
+            if (ioState.ioError)
+                return DecodeResult::failure(DecodeErrorCode::FileNotFoundOrAccess, ioState.ioErrorMessage);
+            if (hasKnownMediaContainerMagic(sourceFile))
+            {
+                return DecodeResult::failure(DecodeErrorCode::CorruptedData,
+                                             "Corrupted media container: " + avErrorToString(ret));
+            }
+            return DecodeResult::failure(DecodeErrorCode::UnsupportedFormat,
+                                         "Unrecognized media format: " + avErrorToString(ret));
+        }
+
+        if (isBlockedDemuxerName(probedFormat->name))
+        {
+            return DecodeResult::failure(DecodeErrorCode::UnsupportedFormat,
+                                         "Playlists, text formats, and external media references are not supported");
+        }
+
         AvDictGuard openOpts;
         av_dict_set(&openOpts.dict, "enable_drefs", "0", 0);
         av_dict_set(&openOpts.dict, "safe", "1", 0);
 
-        // Pass nullptr as URL so FFmpeg probes content strictly through our
-        // custom AVIOContext and never trusts the file extension or opens paths.
+        // Pass nullptr as URL and the pre-approved probedFormat so FFmpeg never
+        // trusts the file extension, re-probes into a blocked demuxer, or opens paths.
         AVFormatContext *rawFmt = formatCtx.release();
-        int ret = avformat_open_input(&rawFmt, nullptr, nullptr, &openOpts.dict);
+        ret = avformat_open_input(&rawFmt, nullptr, probedFormat, &openOpts.dict);
         formatCtx.reset(rawFmt);
+        ioState.rethrowIfCallbackThrew();
         if (ret < 0)
         {
             if (ioState.cancelled || checkCancelled())
@@ -949,6 +1046,7 @@ DecodeResult decodeToWavWithHooks(const DecodeOptions &options, const DecodeHook
         }
 
         ret = avformat_find_stream_info(formatCtx.get(), nullptr);
+        ioState.rethrowIfCallbackThrew();
         if (ioState.cancelled || checkCancelled())
             return DecodeResult::cancelledResult();
         if (ioState.subOpenAttempted)
@@ -961,8 +1059,10 @@ DecodeResult decodeToWavWithHooks(const DecodeOptions &options, const DecodeHook
         if (ioState.ioError)
             return DecodeResult::failure(DecodeErrorCode::FileNotFoundOrAccess, ioState.ioErrorMessage);
         if (ret < 0)
+        {
             return DecodeResult::failure(DecodeErrorCode::CorruptedData,
                                          "Failed to inspect media streams: " + avErrorToString(ret));
+        }
 
         bool hasRealVideoStream = false;
         const AVStream *primaryVideoStream = nullptr;
@@ -1003,14 +1103,30 @@ DecodeResult decodeToWavWithHooks(const DecodeOptions &options, const DecodeHook
         if (audioStream == nullptr || audioStream->codecpar == nullptr)
             return DecodeResult::failure(DecodeErrorCode::CorruptedData, "Selected audio stream is invalid");
 
+        // Capture video timing metadata before discarding non-audio packets.
+        const std::optional<double> videoStartSec =
+            hasRealVideoStream ? streamStartSeconds(primaryVideoStream, formatCtx.get()) : std::nullopt;
+        const double videoDurationSec =
+            hasRealVideoStream ? resolveKnownDurationSeconds(primaryVideoStream, formatCtx.get()) : 0.0;
+
+        // Discard all non-selected streams (video, subtitles, extra audio) so
+        // demuxers skip reading heavy video payloads from large media files.
+        for (unsigned int i = 0; i < formatCtx->nb_streams; ++i)
+        {
+            if (static_cast<int>(i) != audioStreamIndex && formatCtx->streams[i] != nullptr)
+                formatCtx->streams[i]->discard = AVDISCARD_ALL;
+        }
+
         std::unique_ptr<AVCodecContext, AvCodecContextDeleter> codecCtx(avcodec_alloc_context3(decoder));
         if (!codecCtx)
             return DecodeResult::failure(DecodeErrorCode::InternalError, "Failed to allocate AVCodecContext");
 
         ret = avcodec_parameters_to_context(codecCtx.get(), audioStream->codecpar);
         if (ret < 0)
+        {
             return DecodeResult::failure(DecodeErrorCode::CorruptedData,
                                          "Failed to copy audio codec parameters: " + avErrorToString(ret));
+        }
 
         // Setting pkt_timebase allows libavcodec to keep frame PTS accurate when
         // trimming AV_PKT_DATA_SKIP_SAMPLES (encoder delay / padding).
@@ -1025,11 +1141,11 @@ DecodeResult decodeToWavWithHooks(const DecodeOptions &options, const DecodeHook
         }
 
         const double knownDurationSec = resolveKnownDurationSeconds(audioStream, formatCtx.get());
+        const std::int64_t maxDamageSilenceSamples =
+            computeMaxDamageSilenceSamples(knownDurationSec, options.targetSampleRate);
+
         ProgressTracker progress(options.onProgress ? &options.onProgress : nullptr, knownDurationSec);
         progress.report(0.0);
-
-        const std::optional<double> videoStartSec =
-            hasRealVideoStream ? streamStartSeconds(primaryVideoStream, formatCtx.get()) : std::nullopt;
 
         std::unique_ptr<AVPacket, AvPacketDeleter> packet(av_packet_alloc());
         std::unique_ptr<AVFrame, AvFrameDeleter> frame(av_frame_alloc());
@@ -1047,32 +1163,63 @@ DecodeResult decodeToWavWithHooks(const DecodeOptions &options, const DecodeHook
         std::uint64_t corruptPackets = 0;
         std::uint64_t consecutiveBadPackets = 0;
         std::int64_t silenceFilledSamples = 0;
-        double silenceRemainder = 0.0;
         bool truncated = false;
         bool lastPacketFailed = false;
+        bool hitDamageSilenceLimit = false;
         std::int64_t leadingOffsetSamples = 0;
-        std::string failureMessage;
-        DecodeErrorCode failureCode = DecodeErrorCode::InternalError;
 
-        auto failWith = [&](DecodeErrorCode code, std::string msg) -> bool {
-            failureCode = code;
-            failureMessage = std::move(msg);
-            return false;
+        // Track end timestamp of the last good decoded frame so that when a
+        // subsequent good frame carries a valid PTS (e.g. FLAC exact sample
+        // index), we fill the exact missing duration rather than guessing.
+        std::optional<double> lastGoodFrameEndSec;
+        bool pendingDamageDetected = false;
+        std::int64_t pendingEstimatedLostTargetSamples = 0;
+        double silenceRemainder = 0.0;
+
+        std::optional<DecodeError> fatalError;
+
+        auto emitBoundedDamageSilence = [&](std::int64_t samplesToWrite) -> bool {
+            if (samplesToWrite <= 0 || !writer.isOpen())
+                return true;
+
+            if (silenceFilledSamples >= maxDamageSilenceSamples ||
+                samplesToWrite > (maxDamageSilenceSamples - silenceFilledSamples))
+            {
+                truncated = true;
+                hitDamageSilenceLimit = true;
+                return false;
+            }
+
+            // Flush resampler delay before inserting silence so the gap lands
+            // cleanly between the previous and next audio segments.
+            if (auto err = resampler.drain(writer))
+            {
+                fatalError = std::move(*err);
+                return false;
+            }
+
+            std::string writeErr;
+            if (!writer.writeSilenceFrames(samplesToWrite, writeErr))
+            {
+                fatalError = DecodeError{DecodeErrorCode::WriteFailed, std::move(writeErr)};
+                return false;
+            }
+            silenceFilledSamples += samplesToWrite;
+            return true;
         };
 
-        auto emitSilenceForLostPacket = [&](const AVPacket *pkt) -> bool {
+        auto recordLostPacketEstimate = [&](const AVPacket *pkt) -> bool {
             if (!writer.isOpen() || goodFramesDecoded == 0)
                 return true;
 
+            pendingDamageDetected = true;
             const int rate = resampler.inRate > 0 ? resampler.inRate : initialSourceRate;
             if (rate <= 0)
                 return true;
 
             std::int64_t lostSourceSamples = 0;
             if (pkt != nullptr && pkt->duration > 0 && audioStream->time_base.den > 0)
-            {
                 lostSourceSamples = av_rescale_q(pkt->duration, audioStream->time_base, AVRational{1, rate});
-            }
             if (lostSourceSamples <= 0)
                 lostSourceSamples = lastGoodFrameSourceSamples > 0 ? lastGoodFrameSourceSamples : codecCtx->frame_size;
 
@@ -1088,13 +1235,14 @@ DecodeResult decodeToWavWithHooks(const DecodeOptions &options, const DecodeHook
             const auto targetSilence = static_cast<std::int64_t>(std::floor(exactTarget));
             silenceRemainder = exactTarget - static_cast<double>(targetSilence);
 
-            if (targetSilence > 0)
+            const std::int64_t remainingBudget = maxDamageSilenceSamples - silenceFilledSamples;
+            if (targetSilence > remainingBudget - pendingEstimatedLostTargetSamples)
             {
-                std::string writeErr;
-                if (!writer.writeSilenceFrames(targetSilence, writeErr))
-                    return failWith(DecodeErrorCode::WriteFailed, std::move(writeErr));
-                silenceFilledSamples += targetSilence;
+                truncated = true;
+                hitDamageSilenceLimit = true;
+                return false;
             }
+            pendingEstimatedLostTargetSamples += targetSilence;
             return true;
         };
 
@@ -1113,6 +1261,16 @@ DecodeResult decodeToWavWithHooks(const DecodeOptions &options, const DecodeHook
                 return true;
             }
 
+            std::optional<double> framePtsSec;
+            const std::int64_t rawPts =
+                decoded->best_effort_timestamp != AV_NOPTS_VALUE ? decoded->best_effort_timestamp : decoded->pts;
+            if (rawPts != AV_NOPTS_VALUE && audioStream->time_base.den > 0)
+            {
+                const double sec = static_cast<double>(rawPts) * av_q2d(audioStream->time_base);
+                if (std::isfinite(sec))
+                    framePtsSec = sec;
+            }
+
             if (goodFramesDecoded == 0)
             {
                 initialSourceRate = frameRate;
@@ -1123,31 +1281,29 @@ DecodeResult decodeToWavWithHooks(const DecodeOptions &options, const DecodeHook
                 if (!writer.open(options.outputPath, options.targetSampleRate, outputChannels, hooks.rf64ThresholdBytes,
                                  hooks.failWriteAfterBytes, openOutErr))
                 {
-                    return failWith(DecodeErrorCode::WriteFailed, std::move(openOutErr));
+                    fatalError = DecodeError{DecodeErrorCode::WriteFailed, std::move(openOutErr)};
+                    return false;
                 }
 
                 // Preserve audio start offset relative to video start when a video
                 // stream exists and audio begins after the video.
                 if (hasRealVideoStream && videoStartSec.has_value())
                 {
-                    std::optional<double> firstAudioSec;
-                    const std::int64_t pts = decoded->best_effort_timestamp != AV_NOPTS_VALUE
-                                                 ? decoded->best_effort_timestamp
-                                                 : decoded->pts;
-                    if (pts != AV_NOPTS_VALUE && audioStream->time_base.den > 0)
-                        firstAudioSec = static_cast<double>(pts) * av_q2d(audioStream->time_base);
-                    else
-                        firstAudioSec = streamStartSeconds(audioStream, formatCtx.get());
+                    const std::optional<double> firstAudioSec =
+                        framePtsSec.has_value() ? framePtsSec : streamStartSeconds(audioStream, formatCtx.get());
 
                     if (firstAudioSec.has_value())
                     {
                         const double offsetSec = *firstAudioSec - *videoStartSec;
-                        if (std::isfinite(offsetSec) && offsetSec > kMaxVideoAudioOffsetSec)
+                        const bool exceedsVideoDuration =
+                            videoDurationSec > 0.0 && offsetSec > (videoDurationSec + 1.0);
+                        if (!std::isfinite(offsetSec) || offsetSec > kMaxVideoAudioOffsetSec || exceedsVideoDuration)
                         {
-                            return failWith(DecodeErrorCode::CorruptedData,
-                                            "Audio start offset relative to video exceeds safety limit");
+                            fatalError = DecodeError{DecodeErrorCode::CorruptedData,
+                                                     "Audio start offset relative to video exceeds safety limit"};
+                            return false;
                         }
-                        if (std::isfinite(offsetSec) && offsetSec > 0.0)
+                        if (offsetSec > 0.0)
                         {
                             const auto leadSamples =
                                 static_cast<std::int64_t>(std::llround(offsetSec * options.targetSampleRate));
@@ -1155,35 +1311,71 @@ DecodeResult decodeToWavWithHooks(const DecodeOptions &options, const DecodeHook
                             {
                                 std::string writeErr;
                                 if (!writer.writeSilenceFrames(leadSamples, writeErr))
-                                    return failWith(DecodeErrorCode::WriteFailed, std::move(writeErr));
+                                {
+                                    fatalError = DecodeError{DecodeErrorCode::WriteFailed, std::move(writeErr)};
+                                    return false;
+                                }
                                 leadingOffsetSamples = leadSamples;
                             }
                         }
                     }
                 }
             }
-
-            std::string convErr;
-            if (!resampler.configure(decoded->ch_layout, frameFmt, frameRate, outputChannels, options.targetSampleRate,
-                                     writer, convErr))
+            else if (pendingDamageDetected || (lastGoodFrameEndSec.has_value() && framePtsSec.has_value()))
             {
-                // Resampler configure may fail because flushing the previous resampler hit a write error.
-                const auto code = writer.isOpen() && convErr.find("WAV") != std::string::npos
-                                      ? DecodeErrorCode::WriteFailed
-                                      : DecodeErrorCode::CorruptedData;
-                return failWith(code, std::move(convErr));
+                // Resolve missing silence for damaged regions. Prefer exact PTS
+                // gap when the container/codec provides exact frame timestamps
+                // (e.g. FLAC frame sample indices); otherwise fall back to the
+                // accumulated bad-packet duration estimate.
+                std::int64_t silenceToEmit = 0;
+                if (lastGoodFrameEndSec.has_value() && framePtsSec.has_value())
+                {
+                    const double gapSec = *framePtsSec - *lastGoodFrameEndSec;
+                    if (pendingDamageDetected && gapSec > 0.0005)
+                    {
+                        silenceToEmit = static_cast<std::int64_t>(
+                            std::llround(gapSec * static_cast<double>(options.targetSampleRate)));
+                    }
+                    else if (!pendingDamageDetected && gapSec > 0.005)
+                    {
+                        // Parser silently skipped damaged frame(s) during resync
+                        // without delivering an error packet.
+                        ++corruptPackets;
+                        silenceToEmit = static_cast<std::int64_t>(
+                            std::llround(gapSec * static_cast<double>(options.targetSampleRate)));
+                    }
+                }
+                if (pendingDamageDetected && silenceToEmit <= 0)
+                    silenceToEmit = pendingEstimatedLostTargetSamples;
+
+                pendingDamageDetected = false;
+                pendingEstimatedLostTargetSamples = 0;
+
+                if (silenceToEmit > 0)
+                {
+                    if (!emitBoundedDamageSilence(silenceToEmit))
+                        return false;
+                }
             }
 
-            if (!resampler.convertFrame(decoded, writer, convErr))
+            if (auto err = resampler.configure(decoded->ch_layout, frameFmt, frameRate, outputChannels,
+                                               options.targetSampleRate, writer))
             {
-                const auto code = convErr.find("WAV") != std::string::npos || convErr.find("disk") != std::string::npos
-                                      ? DecodeErrorCode::WriteFailed
-                                      : DecodeErrorCode::CorruptedData;
-                return failWith(code, std::move(convErr));
+                fatalError = std::move(*err);
+                return false;
+            }
+
+            if (auto err = resampler.convertFrame(decoded, writer))
+            {
+                fatalError = std::move(*err);
+                return false;
             }
 
             ++goodFramesDecoded;
             lastGoodFrameSourceSamples = decoded->nb_samples;
+            if (framePtsSec.has_value())
+                lastGoodFrameEndSec = *framePtsSec + (static_cast<double>(decoded->nb_samples) / frameRate);
+
             const double decodedSec =
                 static_cast<double>(writer.framesWritten() - leadingOffsetSamples) / options.targetSampleRate;
             progress.reportDecodedSeconds(decodedSec);
@@ -1198,6 +1390,7 @@ DecodeResult decodeToWavWithHooks(const DecodeOptions &options, const DecodeHook
                     return AVERROR_EXIT;
 
                 const int recvRet = avcodec_receive_frame(codecCtx.get(), frame.get());
+                ioState.rethrowIfCallbackThrew();
                 if (recvRet == AVERROR(EAGAIN) || recvRet == AVERROR_EOF)
                     return 0;
                 if (recvRet < 0)
@@ -1212,13 +1405,13 @@ DecodeResult decodeToWavWithHooks(const DecodeOptions &options, const DecodeHook
         };
 
         // Main demux + decode loop.
-        bool loopFailed = false;
         for (;;)
         {
             if (ioState.cancelled || checkCancelled())
                 return DecodeResult::cancelledResult();
 
             const int readRet = av_read_frame(formatCtx.get(), packet.get());
+            ioState.rethrowIfCallbackThrew();
             if (readRet == AVERROR_EOF)
                 break;
             if (readRet < 0)
@@ -1258,9 +1451,8 @@ DecodeResult decodeToWavWithHooks(const DecodeOptions &options, const DecodeHook
                 ++corruptPackets;
                 ++consecutiveBadPackets;
                 lastPacketFailed = true;
-                if (!emitSilenceForLostPacket(packet.get()))
+                if (!recordLostPacketEstimate(packet.get()))
                 {
-                    loopFailed = true;
                     av_packet_unref(packet.get());
                     break;
                 }
@@ -1288,7 +1480,6 @@ DecodeResult decodeToWavWithHooks(const DecodeOptions &options, const DecodeHook
             }
             if (recvStatus == AVERROR_EXTERNAL)
             {
-                loopFailed = true;
                 av_packet_unref(packet.get());
                 break;
             }
@@ -1297,9 +1488,8 @@ DecodeResult decodeToWavWithHooks(const DecodeOptions &options, const DecodeHook
                 ++corruptPackets;
                 ++consecutiveBadPackets;
                 lastPacketFailed = true;
-                if (!produced && !emitSilenceForLostPacket(packet.get()))
+                if (!produced && !recordLostPacketEstimate(packet.get()))
                 {
-                    loopFailed = true;
                     av_packet_unref(packet.get());
                     break;
                 }
@@ -1309,9 +1499,8 @@ DecodeResult decodeToWavWithHooks(const DecodeOptions &options, const DecodeHook
                 if (flaggedCorrupt)
                 {
                     ++corruptPackets;
-                    if (!produced && !emitSilenceForLostPacket(packet.get()))
+                    if (!produced && !recordLostPacketEstimate(packet.get()))
                     {
-                        loopFailed = true;
                         av_packet_unref(packet.get());
                         break;
                     }
@@ -1326,21 +1515,21 @@ DecodeResult decodeToWavWithHooks(const DecodeOptions &options, const DecodeHook
             av_packet_unref(packet.get());
         }
 
-        if (loopFailed)
-            return DecodeResult::failure(failureCode, std::move(failureMessage));
+        if (fatalError.has_value())
+            return DecodeResult::failure(fatalError->code, std::move(fatalError->message));
 
         if (ioState.cancelled || checkCancelled())
             return DecodeResult::cancelledResult();
 
-        // Drain decoder at EOF.
-        if (avcodec_send_packet(codecCtx.get(), nullptr) >= 0)
+        // Drain decoder at EOF (unless we already stopped due to damage silence cap).
+        if (!hitDamageSilenceLimit && avcodec_send_packet(codecCtx.get(), nullptr) >= 0)
         {
             bool produced = false;
             const int drainStatus = drainCodecFrames(produced);
             if (drainStatus == AVERROR_EXIT)
                 return DecodeResult::cancelledResult();
-            if (drainStatus == AVERROR_EXTERNAL)
-                return DecodeResult::failure(failureCode, std::move(failureMessage));
+            if (drainStatus == AVERROR_EXTERNAL && fatalError.has_value())
+                return DecodeResult::failure(fatalError->code, std::move(fatalError->message));
             if (drainStatus < 0)
             {
                 ++corruptPackets;
@@ -1355,19 +1544,10 @@ DecodeResult decodeToWavWithHooks(const DecodeOptions &options, const DecodeHook
         }
 
         // Drain resampler at EOF so no trailing samples remain buffered.
-        {
-            std::string flushErr;
-            if (!resampler.drain(writer, flushErr))
-            {
-                const auto code =
-                    flushErr.find("WAV") != std::string::npos || flushErr.find("disk") != std::string::npos
-                        ? DecodeErrorCode::WriteFailed
-                        : DecodeErrorCode::InternalError;
-                return DecodeResult::failure(code, std::move(flushErr));
-            }
-        }
+        if (auto err = resampler.drain(writer))
+            return DecodeResult::failure(err->code, std::move(err->message));
 
-        if (lastPacketFailed)
+        if (lastPacketFailed || pendingDamageDetected)
             truncated = true;
 
         // Detect clean-EOF truncation via exact-duration headers (WAV/FLAC/AIFF)

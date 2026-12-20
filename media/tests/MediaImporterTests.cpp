@@ -7,6 +7,7 @@
 #include <catch2/catch_test_macros.hpp>
 
 #include <algorithm>
+#include <atomic>
 #include <cmath>
 #include <filesystem>
 #include <fstream>
@@ -14,6 +15,22 @@
 #include <string>
 #include <thread>
 #include <vector>
+
+#if defined(_WIN32)
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#include <windows.h>
+
+#include <winioctl.h>
+#else
+#include <fcntl.h>
+#include <sys/stat.h>
+#include <unistd.h>
+#endif
 
 namespace
 {
@@ -37,6 +54,133 @@ std::string readTextFile(const std::filesystem::path &path)
     std::ifstream in(detail::toNativeLongPath(path), std::ios::binary);
     return std::string(std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>());
 }
+
+struct ScopedCurrentPath
+{
+    std::filesystem::path previous;
+    explicit ScopedCurrentPath(const std::filesystem::path &next) : previous(std::filesystem::current_path())
+    {
+        std::filesystem::current_path(next);
+    }
+    ~ScopedCurrentPath()
+    {
+        std::error_code ec;
+        std::filesystem::current_path(previous, ec);
+    }
+};
+
+// Kernel-level observer that detects if any code (including FFmpeg C demuxers)
+// opens the target file at all:
+//   - Windows: requests an exclusive RWH NTFS oplock (FSCTL_REQUEST_OPLOCK).
+//     Even a read-only open by another handle immediately breaks an RWH oplock.
+//     A watcher thread records the break and closes the handle immediately so
+//     the opener is never stalled.
+//   - POSIX: creates a FIFO at targetPath and waits in a watcher thread on
+//     open(O_WRONLY), which unblocks the instant any reader opens the path.
+class FileOpenProbe
+{
+  public:
+    explicit FileOpenProbe(const std::filesystem::path &path) : path_(path)
+    {
+#if defined(_WIN32)
+        const auto longPath = detail::toNativeLongPath(path_);
+        handle_ = ::CreateFileW(longPath.c_str(), GENERIC_READ | GENERIC_WRITE,
+                                FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING,
+                                FILE_FLAG_OVERLAPPED, nullptr);
+        if (handle_ == INVALID_HANDLE_VALUE)
+            throw std::runtime_error("FileOpenProbe: CreateFileW failed");
+
+        ov_.hEvent = ::CreateEventW(nullptr, TRUE, FALSE, nullptr);
+        stopEvent_ = ::CreateEventW(nullptr, TRUE, FALSE, nullptr);
+        if (ov_.hEvent == nullptr || stopEvent_ == nullptr)
+            throw std::runtime_error("FileOpenProbe: CreateEventW failed");
+
+        REQUEST_OPLOCK_INPUT_BUFFER req{};
+        req.StructureVersion = REQUEST_OPLOCK_CURRENT_VERSION;
+        req.StructureLength = sizeof(req);
+        req.RequestedOplockLevel = OPLOCK_LEVEL_CACHE_READ | OPLOCK_LEVEL_CACHE_WRITE | OPLOCK_LEVEL_CACHE_HANDLE;
+        req.Flags = REQUEST_OPLOCK_INPUT_FLAG_REQUEST;
+
+        DWORD bytesReturned = 0;
+        const BOOL ok = ::DeviceIoControl(handle_, FSCTL_REQUEST_OPLOCK, &req, sizeof(req), &resp_, sizeof(resp_),
+                                          &bytesReturned, &ov_);
+        if (ok || ::GetLastError() != ERROR_IO_PENDING)
+            throw std::runtime_error("FileOpenProbe: FSCTL_REQUEST_OPLOCK did not arm");
+
+        watcher_ = std::thread([this] {
+            HANDLE events[2] = {ov_.hEvent, stopEvent_};
+            const DWORD waited = ::WaitForMultipleObjects(2, events, FALSE, INFINITE);
+            if (waited == WAIT_OBJECT_0 && !stopping_.load(std::memory_order_acquire))
+            {
+                opened_.store(true, std::memory_order_release);
+                // Close immediately to acknowledge the oplock break and unblock the opener.
+                HANDLE h = handle_.exchange(INVALID_HANDLE_VALUE);
+                if (h != INVALID_HANDLE_VALUE)
+                    ::CloseHandle(h);
+            }
+        });
+#else
+        std::error_code ec;
+        std::filesystem::remove(path_, ec);
+        if (::mkfifo(path_.c_str(), 0600) != 0)
+            throw std::runtime_error("FileOpenProbe: mkfifo failed");
+
+        watcher_ = std::thread([this] {
+            const int fd = ::open(path_.c_str(), O_WRONLY);
+            if (fd >= 0)
+            {
+                if (!stopping_.load(std::memory_order_acquire))
+                    opened_.store(true, std::memory_order_release);
+                ::close(fd);
+            }
+        });
+#endif
+    }
+
+    ~FileOpenProbe()
+    {
+        stopping_.store(true, std::memory_order_release);
+#if defined(_WIN32)
+        if (stopEvent_ != nullptr)
+            ::SetEvent(stopEvent_);
+        HANDLE h = handle_.exchange(INVALID_HANDLE_VALUE);
+        if (h != INVALID_HANDLE_VALUE)
+        {
+            ::CancelIoEx(h, &ov_);
+            ::CloseHandle(h);
+        }
+        if (watcher_.joinable())
+            watcher_.join();
+        if (ov_.hEvent != nullptr)
+            ::CloseHandle(ov_.hEvent);
+        if (stopEvent_ != nullptr)
+            ::CloseHandle(stopEvent_);
+#else
+        const int dummyRd = ::open(path_.c_str(), O_RDONLY | O_NONBLOCK);
+        if (watcher_.joinable())
+            watcher_.join();
+        if (dummyRd >= 0)
+            ::close(dummyRd);
+#endif
+    }
+
+    bool wasOpened() const noexcept
+    {
+        return opened_.load(std::memory_order_acquire);
+    }
+
+  private:
+    std::filesystem::path path_;
+    std::atomic<bool> stopping_{false};
+    std::atomic<bool> opened_{false};
+    std::thread watcher_;
+#if defined(_WIN32)
+    std::atomic<HANDLE> handle_{INVALID_HANDLE_VALUE};
+    OVERLAPPED ov_{};
+    REQUEST_OPLOCK_OUTPUT_BUFFER resp_{};
+    HANDLE stopEvent_ = nullptr;
+#endif
+};
 } // namespace
 
 TEST_CASE("WAV mono and stereo decode cleanly and match JUCE WavAudioFormat", "[formats]")
@@ -561,6 +705,27 @@ TEST_CASE("Error classification, playlist blocking, no-overwrite, and cleanup gu
         CHECK(countFilesInDir(tmp.path()) == 3);
     }
 
+    SECTION("Relative ffconcat playlist never opens the referenced file in the current directory")
+    {
+        const auto relTarget = tmp.path() / "relative_target.wav";
+        writePcmWavFile(relTarget, 48000, 1, generateSine(48000, 1, 4800, 440.0, 0.5), false);
+
+        const auto concatList = tmp.path() / "relative_list.txt";
+        {
+            std::ofstream out(detail::toNativeLongPath(concatList), std::ios::binary);
+            out << "ffconcat version 1.0\nfile 'relative_target.wav'\n";
+        }
+
+        ScopedCurrentPath cwd(tmp.path());
+        FileOpenProbe probe(relTarget);
+
+        const auto res = decodeToWav({concatList, tmp.path() / "out_rel_concat.wav", 48000, {}, {}});
+        REQUIRE_FALSE(res.ok());
+        REQUIRE(res.error.has_value());
+        CHECK(res.error->code == DecodeErrorCode::UnsupportedFormat);
+        CHECK_FALSE(probe.wasOpened());
+    }
+
     SECTION("Existing output file is never overwritten (early check and publish-race)")
     {
         const auto src = tmp.path() / "src.wav";
@@ -630,6 +795,40 @@ TEST_CASE("Error classification, playlist blocking, no-overwrite, and cleanup gu
                                      {}}),
                         std::runtime_error);
         CHECK_FALSE(std::filesystem::exists(detail::toNativeLongPath(throwingDst)));
+        CHECK(countFilesInDir(tmp.path()) == 1);
+
+        // Exception thrown from isCancelled inside FFmpeg C callbacks (read/seek/interrupt)
+        // must be captured inside the C callback, abort cleanly, and rethrow in C++ without
+        // leaving stray files behind.
+        int cancelPolls = 0;
+        const auto cancelThrowDst = tmp.path() / "cancel_throws.wav";
+        CHECK_THROWS_AS(decodeToWav({src,
+                                     cancelThrowDst,
+                                     48000,
+                                     {},
+                                     [&]() -> bool {
+                                         if (++cancelPolls >= 3)
+                                             throw std::runtime_error("isCancelled callback failure");
+                                         return false;
+                                     }}),
+                        std::runtime_error);
+        CHECK(cancelPolls >= 3);
+        CHECK_FALSE(std::filesystem::exists(detail::toNativeLongPath(cancelThrowDst)));
+        CHECK(countFilesInDir(tmp.path()) == 1);
+    }
+
+    SECTION("Malicious video with excessive audio start offset is rejected without writing gigabytes")
+    {
+        const auto crafted = tmp.path() / "excessive_offset.mp4";
+        const auto dst = tmp.path() / "excessive_offset.wav";
+        // Video is 1.0 s long, but audio claims to start at +120.0 s (beyond 60 s cap and video end).
+        generateMp4VideoFile(crafted, 1.0, true, 48000, 1, 440.0, 120.0);
+
+        const auto res = decodeToWav({crafted, dst, 48000, {}, {}});
+        REQUIRE_FALSE(res.ok());
+        REQUIRE(res.error.has_value());
+        CHECK(res.error->code == DecodeErrorCode::CorruptedData);
+        CHECK_FALSE(std::filesystem::exists(detail::toNativeLongPath(dst)));
         CHECK(countFilesInDir(tmp.path()) == 1);
     }
 }

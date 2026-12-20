@@ -55,6 +55,12 @@ void generateMp4VideoFile(const std::filesystem::path &path, double videoDuratio
 void generateLongFlacFile(const std::filesystem::path &path, int sampleRate, int channels, double durationSec,
                           double freqHz = 220.0);
 
+// Generates a tiny Matroska file with a short valid audio prefix followed by
+// dozens of corrupted packets claiming large durations, to test the total
+// damage-silence cap against disk-filling attacks.
+void generateCorruptSilenceFloodMkv(const std::filesystem::path &path, int sampleRate, int channels,
+                                    int corruptPacketCount, double packetDurationSec);
+
 // DSP measurement helpers for Catch2 assertions.
 std::vector<float> generateSine(int sampleRate, int channels, std::int64_t frames, double freqHz,
                                 double amplitude = 0.5);

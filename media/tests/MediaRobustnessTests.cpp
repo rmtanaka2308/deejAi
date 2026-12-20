@@ -120,11 +120,10 @@ TEST_CASE("Corrupted packet in the middle produces warning and silence-fills wit
 
         const auto wav = readWavWithJuce(dst);
         REQUIRE(wav.ok);
-        // The click near the end must remain close to its original position (sample 60000).
-        // Tolerance: FLAC frame resynchronization after a damaged frame can skip 1 block (4608 samples);
-        // our silence replacement keeps the click aligned within one FLAC block rather than collapsing early.
+        // FLAC frame headers carry exact sample indices, so PTS-based silence fill
+        // keeps the click after the damaged region sample-aligned (<= 8 samples, <0.17 ms).
         const std::int64_t peakPos = findPeakFrame(wav.interleaved, 1, 0, 48000, wav.numFrames - 48000);
-        CHECK(std::abs(peakPos - kClickFrame) <= 4608);
+        CHECK(std::abs(peakPos - kClickFrame) <= 8);
     }
 
     SECTION("Corrupted bytes inside MP3 payload produce warning without crashing")
@@ -132,10 +131,17 @@ TEST_CASE("Corrupted packet in the middle produces warning and silence-fills wit
         auto bytes = readAllBytes(testDataDir() / "sine_440hz_44100_stereo.mp3");
         REQUIRE(bytes.size() > 2048);
 
-        // Flip a few bytes in the middle of the MP3 stream (preserving the Xing header at start).
-        const std::size_t mid = bytes.size() / 2;
-        for (std::size_t i = 0; i < 48 && mid + i < bytes.size(); ++i)
-            bytes[mid + i] ^= 0xA5U;
+        // Locate an actual MPEG-1 Layer III frame sync (0xFF 0xFB) near the middle
+        // and corrupt its 32-byte side info (bytes 4..35, keeping the 4-byte header
+        // intact) so big_values/block_type validation triggers AVERROR_INVALIDDATA.
+        std::size_t frameStart = bytes.size() / 2;
+        while (frameStart + 64 < bytes.size() && !(bytes[frameStart] == 0xFFU && bytes[frameStart + 1] == 0xFBU))
+        {
+            ++frameStart;
+        }
+        REQUIRE(frameStart + 64 < bytes.size());
+        for (std::size_t i = 4; i < 36; ++i)
+            bytes[frameStart + i] = 0xFFU;
 
         const auto corruptMp3 = tmp.path() / "corrupt_mid.mp3";
         writeAllBytes(corruptMp3, bytes.data(), bytes.size());
@@ -143,7 +149,28 @@ TEST_CASE("Corrupted packet in the middle produces warning and silence-fills wit
         const auto dst = tmp.path() / "corrupt_mp3.wav";
         const auto res = decodeToWav({corruptMp3, dst, 48000, {}, {}});
         REQUIRE(res.ok());
+        CHECK(res.info->warningCount > 0);
+        CHECK_FALSE(res.info->warningSummary.empty());
         CHECK(res.info->durationSamples > 24000);
+    }
+
+    SECTION("Small malicious file with many large-duration corrupt packets stops at damage silence cap")
+    {
+        const auto crafted = tmp.path() / "silence_flood.mkv";
+        const auto dst = tmp.path() / "silence_flood.wav";
+        // Tiny file (~6 KiB) with 80 corrupt packets claiming 1.5 s each (120 s total).
+        // Must stop well below the 120 s flood and mark the result truncated with warnings.
+        generateCorruptSilenceFloodMkv(crafted, 48000, 1, 80, 1.5);
+        REQUIRE(std::filesystem::file_size(detail::toNativeLongPath(crafted)) < 64ULL * 1024ULL);
+
+        const auto res = decodeToWav({crafted, dst, 48000, {}, {}});
+        REQUIRE(res.ok());
+        REQUIRE(res.info.has_value());
+        CHECK(res.info->truncated);
+        CHECK(res.info->warningCount > 0);
+        // Output must stay bounded by the damage-silence cap (<= 60 s absolute cap;
+        // for a ~120 s declared MKV duration, 25% cap is ~30 s, far below 120 s).
+        CHECK(res.info->durationSamples <= 35LL * 48000LL);
     }
 
     SECTION("Recognized header with completely unusable payload returns CorruptedData")
@@ -188,8 +215,10 @@ TEST_CASE("Truncated files that play up to a point are imported with a truncatio
 
     SECTION("Truncated FLAC (cut at 50%) imports first half with warning")
     {
+        // Use 2.0 s so that 50% of bytes (after FLAC's 8 KiB metadata padding block)
+        // contains substantial real audio without relying on trailing silence padding.
         const auto fullFlac = tmp.path() / "full.flac";
-        encodeAudioWithFfmpeg(fullFlac, "flac", 48000, 2, generateSine(48000, 2, 48000, 440.0, 0.5));
+        encodeAudioWithFfmpeg(fullFlac, "flac", 48000, 2, generateSine(48000, 2, 96000, 440.0, 0.5));
         auto bytes = readAllBytes(fullFlac);
 
         const auto truncFlac = tmp.path() / "trunc.flac";
@@ -200,8 +229,8 @@ TEST_CASE("Truncated files that play up to a point are imported with a truncatio
         REQUIRE(res.ok());
         CHECK(res.info->truncated);
         CHECK(res.info->warningCount > 0);
-        CHECK(res.info->durationSamples > 10000);
-        CHECK(res.info->durationSamples < 40000);
+        CHECK(res.info->durationSamples > 20000);
+        CHECK(res.info->durationSamples < 70000);
     }
 
     SECTION("Truncated MP3 (cut mid-frame near 50%) imports readable prefix with warning")
