@@ -17,6 +17,7 @@
 #include <future>
 #include <mutex>
 #include <optional>
+#include <sstream>
 #include <stdexcept>
 #include <string>
 #include <thread>
@@ -1156,6 +1157,48 @@ TEST_CASE("A trailing separator does not change the project folder", "[regressio
     CHECK(session.projectDirectory() == dir);
 }
 
+#if defined(_WIN32)
+// Reads every date of a file, or sets them all, including the one the system normally controls.
+FILE_BASIC_INFO exchangeDates(const std::filesystem::path &file, const FILE_BASIC_INFO *wanted)
+{
+    const HANDLE handle =
+        ::CreateFileW(file.c_str(), FILE_READ_ATTRIBUTES | FILE_WRITE_ATTRIBUTES,
+                      FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING, 0, nullptr);
+    REQUIRE(handle != INVALID_HANDLE_VALUE);
+    FILE_BASIC_INFO dates{};
+    const bool ok = wanted != nullptr
+                        ? ::SetFileInformationByHandle(handle, FileBasicInfo, const_cast<FILE_BASIC_INFO *>(wanted),
+                                                       sizeof(*wanted)) != 0
+                        : ::GetFileInformationByHandleEx(handle, FileBasicInfo, &dates, sizeof(dates)) != 0;
+    ::CloseHandle(handle);
+    REQUIRE(ok);
+    return dates;
+}
+#endif
+
+TEST_CASE("Removing a file of ours compares its content, not only its identity", "[regression][r16]")
+{
+    RegTempDir temp;
+    const auto file = temp.path / "x.wav";
+    const auto removed = [&](const std::string &found, const std::string &original) {
+        writeFileBytes(file, found);
+        const auto identity = fileIdentityLong(file);
+        REQUIRE(identity.has_value());
+        std::istringstream stream(original);
+        const bool result = removeFileIfSameLong(file, *identity, stream);
+        std::error_code ec;
+        CHECK(pathExistsLong(file, ec) == !result);
+        return result;
+    };
+    const std::string large(200 * 1024, 'a');
+    CHECK(removed("ours", "ours"));
+    CHECK(removed(large, large));
+    CHECK(removed(large, large + "rest of an interrupted copy"));
+    CHECK_FALSE(removed("mine", "ours"));
+    CHECK_FALSE(removed(large + "b", large + "a"));
+    CHECK_FALSE(removed("ours and more", "ours"));
+}
+
 TEST_CASE("Rollback never deletes a file that replaced or changed the copied one", "[regression][r6]")
 {
     enum class Change
@@ -1163,8 +1206,14 @@ TEST_CASE("Rollback never deletes a file that replaced or changed the copied one
         Replace,
         Edit,
         EditKeepingSizeAndDate,
+        EditKeepingEveryDate,
     };
-    const auto change = GENERATE(Change::Replace, Change::Edit, Change::EditKeepingSizeAndDate);
+    const auto change =
+        GENERATE(Change::Replace, Change::Edit, Change::EditKeepingSizeAndDate, Change::EditKeepingEveryDate);
+#if !defined(_WIN32)
+    if (change == Change::EditKeepingEveryDate)
+        return; // A program cannot set st_ctim.
+#endif
     const std::string theirs = change == Change::Edit ? "longer than ours" : "mine";
     RegTempDir temp;
     const auto source = temp.path / "source";
@@ -1177,11 +1226,26 @@ TEST_CASE("Rollback never deletes a file that replaced or changed the copied one
         // Longer than the clock step that file systems use for their dates.
         std::this_thread::sleep_for(std::chrono::milliseconds(50));
         const auto date = std::filesystem::last_write_time(media);
+#if defined(_WIN32)
+        FILE_BASIC_INFO dates{};
+        if (change == Change::EditKeepingEveryDate)
+            dates = exchangeDates(media, nullptr);
+#endif
         if (change == Change::Replace)
             std::filesystem::rename(media, temp.path / "moved.wav");
         writeFileBytes(media, theirs);
         if (change != Change::Edit)
             std::filesystem::last_write_time(media, date);
+#if defined(_WIN32)
+        if (change == Change::EditKeepingEveryDate)
+        {
+            const auto before = fileIdentityLong(media);
+            exchangeDates(media, &dates);
+            // Otherwise the dates alone would tell the files apart and this case would test nothing.
+            CHECK(before != fileIdentityLong(media));
+            CHECK(exchangeDates(media, nullptr).ChangeTime.QuadPart == dates.ChangeTime.QuadPart);
+        }
+#endif
         writeFileBytes(json, "conflict");
     };
     ProjectSession session(std::move(opts));

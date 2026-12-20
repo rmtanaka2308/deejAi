@@ -9,8 +9,12 @@
 #include <condition_variable>
 #include <deque>
 #include <exception>
+#include <fstream>
 #include <future>
+#include <istream>
+#include <memory>
 #include <mutex>
+#include <sstream>
 #include <thread>
 #include <utility>
 
@@ -179,25 +183,29 @@ struct CreationTracker
         committed = true;
     }
 
+    // What we wrote to the file, read again only if it has to be undone.
+    using OpenOriginal = std::function<std::unique_ptr<std::istream>()>;
+
     struct Entry
     {
         std::filesystem::path path;
         std::optional<FileIdentity> file; // Empty for directories.
+        OpenOriginal original;
     };
 
     std::vector<Entry> entries;
     bool committed = false;
 
-    void recordFile(std::filesystem::path path)
+    void recordFile(std::filesystem::path path, OpenOriginal original)
     {
         // A file we cannot identify is left alone: a leftover is better than deleting someone else's.
         if (auto identity = fileIdentityLong(path))
-            entries.push_back({std::move(path), identity});
+            entries.push_back({std::move(path), identity, std::move(original)});
     }
 
     void recordDirectory(std::filesystem::path path)
     {
-        entries.push_back({std::move(path), std::nullopt});
+        entries.push_back({std::move(path), std::nullopt, {}});
     }
 
     OperationResult createSingleDir(const std::filesystem::path &dir)
@@ -271,7 +279,8 @@ struct CreationTracker
             }
             else
             {
-                removeFileIfSameLong(it->path, *it->file);
+                if (const auto original = it->original(); original && *original)
+                    removeFileIfSameLong(it->path, *it->file, *original);
             }
         }
     }
@@ -279,10 +288,11 @@ struct CreationTracker
 
 // A failed publish normally leaves no file of ours, and an existing one belongs to another program.
 // The exception is a file that went live but whose directory entry could not be confirmed on disk.
-void recordPublishedFile(CreationTracker &tracker, const std::filesystem::path &file, const OperationResult &written)
+void recordPublishedFile(CreationTracker &tracker, const std::filesystem::path &file, const std::string &content,
+                         const OperationResult &written)
 {
     if (written.error.has_value() && written.error->code == StorageErrorCode::SwapCompletedWithoutDirSync)
-        tracker.recordFile(file);
+        tracker.recordFile(file, [content] { return std::make_unique<std::istringstream>(content); });
 }
 
 OperationResult prepareEmptyTargetDir(const std::filesystem::path &targetDir, CreationTracker &tracker)
@@ -471,7 +481,9 @@ OperationResult copySubtreeSafe(
 
             std::error_code existsEc;
             if (!createdByOther && pathExistsLong(childDst, existsEc) && !existsEc)
-                tracker.recordFile(childDst);
+                tracker.recordFile(childDst, [childSrc] {
+                    return std::make_unique<std::ifstream>(toNativeLongPath(childSrc), std::ios::binary);
+                });
             if (!copied)
                 return copied;
         }
@@ -538,7 +550,7 @@ OperationResult createProjectOnDisk(const std::filesystem::path &targetDir, cons
         auto written = atomicWriteFile(projectFile, serialized.jsonText, atomicOpts);
         if (!written)
         {
-            recordPublishedFile(tracker, projectFile, written);
+            recordPublishedFile(tracker, projectFile, serialized.jsonText, written);
             return written;
         }
         tracker.commit();
@@ -812,7 +824,7 @@ SaveAsIoOutput saveProjectAsOnDisk(
         auto written = atomicWriteFile(projectFile, serialized.jsonText, atomicOpts);
         if (!written)
         {
-            recordPublishedFile(tracker, projectFile, written);
+            recordPublishedFile(tracker, projectFile, serialized.jsonText, written);
             return {std::move(written), {}};
         }
         tracker.commit();

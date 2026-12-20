@@ -2,6 +2,7 @@
 
 #include <cstdint>
 #include <filesystem>
+#include <iosfwd>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -82,8 +83,10 @@ struct FileIdentity
 // Neither function follows symlinks. std::nullopt if the file cannot be inspected.
 std::optional<FileIdentity> fileIdentityLong(const std::filesystem::path &path);
 
-// Deletes the file at `path` only if it is still the one described by `expected`.
-bool removeFileIfSameLong(const std::filesystem::path &path, const FileIdentity &expected);
+// Deletes the file at `path` only if it is still the one described by `expected` and holds nothing that is
+// not in `original`. Dates alone are not enough: on Windows a program can restore all of them. An incomplete
+// copy, which holds only the start of `original`, is deleted too.
+bool removeFileIfSameLong(const std::filesystem::path &path, const FileIdentity &expected, std::istream &original);
 std::uintmax_t removeAllLong(const std::filesystem::path &path, std::error_code &ec);
 std::optional<std::uint64_t> fileSizeLong(const std::filesystem::path &path, std::error_code &ec);
 std::optional<std::filesystem::file_time_type> lastWriteTimeLong(const std::filesystem::path &path,

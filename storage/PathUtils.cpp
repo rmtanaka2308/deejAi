@@ -1,6 +1,8 @@
 #include "PathUtils.h"
 
 #include <algorithm>
+#include <cstring>
+#include <istream>
 #include <vector>
 
 #if defined(_WIN32)
@@ -19,6 +21,7 @@
 #endif
 #else
 #include <cerrno>
+#include <fcntl.h>
 #include <sys/stat.h>
 #include <unistd.h>
 #endif
@@ -561,29 +564,17 @@ std::optional<FileIdentity> identityFromHandle(HANDLE handle)
                         basic.ChangeTime.QuadPart};
 }
 
-HANDLE openEntryNoFollow(const std::filesystem::path &path, DWORD access)
+HANDLE openEntryNoFollow(const std::filesystem::path &path, DWORD access, DWORD share)
 {
-    return ::CreateFileW(toNativeLongPath(path).c_str(), access, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
-                         nullptr, OPEN_EXISTING, FILE_FLAG_OPEN_REPARSE_POINT, nullptr);
+    return ::CreateFileW(toNativeLongPath(path).c_str(), access, share, nullptr, OPEN_EXISTING,
+                         FILE_FLAG_OPEN_REPARSE_POINT, nullptr);
 }
 } // namespace
-#endif
-
-std::optional<FileIdentity> fileIdentityLong(const std::filesystem::path &path)
-{
-#if defined(_WIN32)
-    const HANDLE handle = openEntryNoFollow(path, FILE_READ_ATTRIBUTES);
-    if (handle == INVALID_HANDLE_VALUE)
-        return std::nullopt;
-    const auto identity = identityFromHandle(handle);
-    ::CloseHandle(handle);
-    return identity;
 #else
-    struct stat st
-    {
-    };
-    if (::lstat(path.c_str(), &st) != 0)
-        return std::nullopt;
+namespace
+{
+FileIdentity identityFromStat(const struct stat &st)
+{
 #if defined(__APPLE__)
     const auto &modified = st.st_mtimespec;
     const auto &changed = st.st_ctimespec;
@@ -596,20 +587,65 @@ std::optional<FileIdentity> fileIdentityLong(const std::filesystem::path &path)
         return static_cast<std::int64_t>(static_cast<std::uint64_t>(time.tv_sec) * 1'000'000'000 +
                                          static_cast<std::uint64_t>(time.tv_nsec));
     };
-    return FileIdentity{static_cast<std::uint64_t>(st.st_dev), static_cast<std::uint64_t>(st.st_ino),
-                        static_cast<std::uint64_t>(st.st_size), toNanoseconds(modified), toNanoseconds(changed)};
+    return {static_cast<std::uint64_t>(st.st_dev), static_cast<std::uint64_t>(st.st_ino),
+            static_cast<std::uint64_t>(st.st_size), toNanoseconds(modified), toNanoseconds(changed)};
+}
+} // namespace
+#endif
+
+namespace
+{
+// `read` fills a buffer and returns how many bytes it got, 0 at the end and a negative number on error.
+template <class Read> bool startsLike(std::istream &original, Read read)
+{
+    std::vector<char> ours(64 * 1024), theirs(ours.size());
+    for (;;)
+    {
+        const auto count = read(theirs.data(), theirs.size());
+        if (count <= 0)
+            return count == 0;
+        original.read(ours.data(), static_cast<std::streamsize>(count));
+        if (original.gcount() != static_cast<std::streamsize>(count) ||
+            std::memcmp(ours.data(), theirs.data(), static_cast<std::size_t>(count)) != 0)
+            return false;
+    }
+}
+} // namespace
+
+std::optional<FileIdentity> fileIdentityLong(const std::filesystem::path &path)
+{
+#if defined(_WIN32)
+    const HANDLE handle =
+        openEntryNoFollow(path, FILE_READ_ATTRIBUTES, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE);
+    if (handle == INVALID_HANDLE_VALUE)
+        return std::nullopt;
+    const auto identity = identityFromHandle(handle);
+    ::CloseHandle(handle);
+    return identity;
+#else
+    struct stat st
+    {
+    };
+    if (::lstat(path.c_str(), &st) != 0)
+        return std::nullopt;
+    return identityFromStat(st);
 #endif
 }
 
-bool removeFileIfSameLong(const std::filesystem::path &path, const FileIdentity &expected)
+bool removeFileIfSameLong(const std::filesystem::path &path, const FileIdentity &expected, std::istream &original)
 {
 #if defined(_WIN32)
-    // Check and delete through one handle, so the path cannot change hands in between.
-    const HANDLE handle = openEntryNoFollow(path, DELETE | FILE_READ_ATTRIBUTES | FILE_WRITE_ATTRIBUTES);
+    // Check and delete through one handle that lets nobody write, so nothing changes in between.
+    const HANDLE handle =
+        openEntryNoFollow(path, GENERIC_READ | DELETE | FILE_WRITE_ATTRIBUTES, FILE_SHARE_READ | FILE_SHARE_DELETE);
     if (handle == INVALID_HANDLE_VALUE)
         return false;
     bool removed = false;
-    if (identityFromHandle(handle) == expected)
+    const auto read = [handle](char *buffer, std::size_t size) -> std::int64_t {
+        DWORD count = 0;
+        return ::ReadFile(handle, buffer, static_cast<DWORD>(size), &count, nullptr) ? std::int64_t{count} : -1;
+    };
+    if (identityFromHandle(handle) == expected && startsLike(original, read))
     {
         // Read-only files refuse deletion, and a copy keeps the attribute of its source.
         FILE_BASIC_INFO basic{};
@@ -626,7 +662,24 @@ bool removeFileIfSameLong(const std::filesystem::path &path, const FileIdentity 
     ::CloseHandle(handle);
     return removed;
 #else
-    return fileIdentityLong(path) == expected && ::unlink(path.c_str()) == 0;
+    const int fd = ::open(path.c_str(), O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC);
+    if (fd < 0)
+        return false;
+    struct stat st
+    {
+    };
+    const auto read = [fd](char *buffer, std::size_t size) -> std::int64_t {
+        for (;;)
+        {
+            const auto count = ::read(fd, buffer, size);
+            if (count >= 0 || errno != EINTR)
+                return count;
+        }
+    };
+    const bool same = ::fstat(fd, &st) == 0 && identityFromStat(st) == expected && startsLike(original, read);
+    ::close(fd);
+    // Once more, because reading may have taken a while.
+    return same && fileIdentityLong(path) == expected && ::unlink(path.c_str()) == 0;
 #endif
 }
 
