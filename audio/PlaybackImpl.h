@@ -65,6 +65,7 @@ struct PlaybackEngine::Impl
     std::map<juce::File, FileState> files;
     std::map<Id, tracktion::AudioTrack::Ptr> tracks;
     std::map<Id, Instance> clips;
+    std::set<juce::File> liveFiles;
 
     Impl(ResolvePath, int);
     ~Impl();

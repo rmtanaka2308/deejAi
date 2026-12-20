@@ -87,6 +87,7 @@ void PlaybackEngine::Impl::open(const ProjectSnapshot &snapshot)
         edit->getTransport().stop(false, false);
     media.reset();
     clips.clear();
+    liveFiles.clear();
     tracks.clear();
     edit.reset();
     if (rate == 0)
@@ -317,6 +318,8 @@ void PlaybackEngine::Impl::sync(const ProjectSnapshot &snapshot)
         edit->deleteTrack(pair.second.get());
         return true;
     });
+    for (const auto &[id, instance] : clips)
+        liveFiles.insert(instance.file);
     edit->getUndoManager().clearUndoHistory();
 }
 
@@ -344,19 +347,25 @@ void PlaybackEngine::apply(const ProjectSnapshot &snapshot, const std::vector<Id
         impl->open(snapshot);
     auto plan = impl->planMedia(snapshot, replaced);
     const bool activeFileAffected =
-        !plan.unchanged && std::any_of(impl->clips.begin(), impl->clips.end(), [&](const auto &pair) {
-            return plan.invalidated.contains(pair.second.file) || plan.removed.contains(pair.second.file);
+        !plan.unchanged && std::any_of(impl->liveFiles.begin(), impl->liveFiles.end(), [&](const auto &file) {
+            return plan.invalidated.contains(file) || plan.removed.contains(file);
         });
     auto &transport = impl->edit->getTransport();
     const bool wasContextActive = activeFileAffected && transport.isPlayContextActive();
     const bool wasPlaying = wasContextActive && transport.isPlaying();
-    const auto resumePosition =
-        wasContextActive ? impl->edit->getCurrentPlaybackContext()->getPosition() : transport.getPosition();
+    const auto resumePosition = [&] {
+        if (!wasContextActive)
+            return transport.getPosition();
+        auto *context = impl->edit->getCurrentPlaybackContext();
+        return context->getPendingPositionChange().value_or(context->getPosition());
+    }();
     if (wasContextActive)
         // Synchronously unregisters the context (DeviceManager::contextLock) and destroys
         // the node graph (LockFreeMultiThreadedNodePlayer::clearNode), so no audio thread
         // reads any CachedFile while the cache is updated below.
         transport.freePlaybackContext();
+    if (!transport.isPlayContextActive())
+        impl->liveFiles.clear();
     if (!plan.unchanged)
     {
         std::erase_if(impl->clips, [&](auto &pair) {

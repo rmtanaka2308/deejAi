@@ -835,6 +835,181 @@ TEST_CASE_METHOD(Fixture, "Importing new media and aliasing an existing file dur
     CHECK(liveCounts.frees == 0);
 }
 
+TEST_CASE_METHOD(Fixture, "Back-to-back apply removing a clip and replacing its file frees the old context", "[media]")
+{
+    writeWave(file.getFile(), 0.125f);
+    const auto time = file.getFile().getLastModificationTime();
+    juce::TemporaryFile other(".wav");
+    writeWave(other.getFile(), 0.0625f);
+    const auto otherId = generateId();
+    project.media.push_back({otherId, other.getFile().getFileName().toStdString(), "sha256:b", length});
+    project.tracks.push_back({generateId(), "B", {}, {}, {{generateId(), otherId, 0, length}}});
+
+    engine.apply(project);
+    engine.prepare();
+    auto &host = PlaybackTestAccess::get(engine);
+    REQUIRE(waitUntil([&] {
+        auto *out = host.engine.getDeviceManager().getDefaultWaveOutDevice();
+        return out && out->isEnabled() && host.edit->getCurrentPlaybackContext() != nullptr &&
+               host.edit->getCurrentPlaybackContext()->isPlaybackGraphAllocated();
+    }));
+
+    engine.seek(rate);
+    engine.play();
+    float left[block]{}, right[block]{};
+    REQUIRE(waitUntil([&] {
+        engine.process(left, right);
+        return std::abs(left[block - 1] - 0.1875f) <= 0.001f && std::abs(right[block - 1] - 0.1875f) <= 0.001f;
+    }));
+
+    bool contextDestroyed = false;
+    struct Watch
+    {
+        bool *flag;
+        ~Watch()
+        {
+            *flag = true;
+        }
+    };
+    auto *ctx = host.edit->getCurrentPlaybackContext();
+    REQUIRE(ctx);
+    ctx->setInsertOptionalLastStageNodeForDeviceCallback(
+        [watch = std::make_shared<Watch>(&contextDestroyed)](te::OutputDevice &, const te::CreateNodeParams &,
+                                                             std::unique_ptr<tracktion::graph::Node> in) {
+            return in;
+        });
+
+    auto replaceA = [&](float level) {
+        juce::TemporaryFile old(".wav"), replacement(".wav");
+        writeWave(replacement.getFile(), level);
+        REQUIRE(replacement.getFile().setLastModificationTime(time));
+        REQUIRE(file.getFile().moveFileTo(old.getFile()));
+        REQUIRE(replacement.getFile().moveFileTo(file.getFile()));
+    };
+
+    SECTION("file stays in media list")
+    {
+        auto withoutClipA = project;
+        withoutClipA.tracks[0].clips.clear();
+        // First apply removes clip A; Tracktion's graph rebuild is async so the old graph can still read A.
+        engine.apply(withoutClipA);
+        REQUIRE_FALSE(contextDestroyed);
+
+        // Immediately replace A without pumping messages: the old context must be freed before touching cache.
+        replaceA(0.25f);
+        engine.apply(withoutClipA, {media});
+        REQUIRE(contextDestroyed);
+        REQUIRE(host.edit->getTransport().isPlaying());
+        REQUIRE(waitUntil([&] {
+            engine.process(left, right);
+            return std::abs(left[block - 1] - 0.0625f) <= 0.001f && std::abs(right[block - 1] - 0.0625f) <= 0.001f;
+        }));
+    }
+
+    SECTION("file leaves media list after clip removal then returns with new content")
+    {
+        auto withoutClipA = project;
+        withoutClipA.tracks[0].clips.clear();
+        engine.apply(withoutClipA);
+        REQUIRE_FALSE(contextDestroyed);
+
+        auto withoutA = withoutClipA;
+        withoutA.media.erase(withoutA.media.begin());
+        engine.apply(withoutA);
+        REQUIRE(contextDestroyed);
+
+        replaceA(0.25f);
+        engine.apply(project);
+        REQUIRE(host.edit->getTransport().isPlaying());
+        REQUIRE(waitUntil([&] {
+            engine.process(left, right);
+            return std::abs(left[block - 1] - 0.3125f) <= 0.001f && std::abs(right[block - 1] - 0.3125f) <= 0.001f;
+        }));
+    }
+
+    SECTION("clip and file leave together then file returns with new content")
+    {
+        auto withoutA = project;
+        withoutA.tracks[0].clips.clear();
+        withoutA.media.erase(withoutA.media.begin());
+        engine.apply(withoutA);
+        REQUIRE(contextDestroyed);
+
+        bool nextContextDestroyed = false;
+        auto *nextCtx = host.edit->getCurrentPlaybackContext();
+        REQUIRE(nextCtx);
+        nextCtx->setInsertOptionalLastStageNodeForDeviceCallback(
+            [watch = std::make_shared<Watch>(&nextContextDestroyed)](te::OutputDevice &, const te::CreateNodeParams &,
+                                                                     std::unique_ptr<tracktion::graph::Node> in) {
+                return in;
+            });
+
+        // Importing and removing a file that has not been in a live graph since the last release keeps the context.
+        juce::TemporaryFile unused(".wav");
+        writeWave(unused.getFile(), 0.5f);
+        auto withUnused = withoutA;
+        withUnused.media.push_back({generateId(), unused.getFile().getFileName().toStdString(), "sha256:u", length});
+        engine.apply(withUnused);
+        engine.apply(withoutA);
+        CHECK_FALSE(nextContextDestroyed);
+
+        replaceA(0.25f);
+        engine.apply(project);
+        CHECK_FALSE(nextContextDestroyed);
+        REQUIRE(host.edit->getTransport().isPlaying());
+        REQUIRE(waitUntil([&] {
+            engine.process(left, right);
+            return std::abs(left[block - 1] - 0.3125f) <= 0.001f && std::abs(right[block - 1] - 0.3125f) <= 0.001f;
+        }));
+    }
+
+    engine.stop();
+}
+
+TEST_CASE_METHOD(Fixture, "Replacing an active file preserves a pending seek position", "[media]")
+{
+    writeWave(file.getFile(), 0.125f);
+    const auto time = file.getFile().getLastModificationTime();
+    engine.apply(project);
+    engine.prepare();
+    auto &host = PlaybackTestAccess::get(engine);
+    REQUIRE(waitUntil([&] {
+        auto *out = host.engine.getDeviceManager().getDefaultWaveOutDevice();
+        return out && out->isEnabled() && host.edit->getCurrentPlaybackContext() != nullptr &&
+               host.edit->getCurrentPlaybackContext()->isPlaybackGraphAllocated();
+    }));
+
+    engine.seek(0);
+    engine.play();
+    float left[block]{}, right[block]{};
+    REQUIRE(waitUntil([&] {
+        engine.process(left, right);
+        return std::abs(left[block - 1] - 0.125f) <= 0.001f;
+    }));
+    REQUIRE(host.edit->getCurrentPlaybackContext()->getPosition().inSeconds() < 1.0);
+
+    juce::TemporaryFile old(".wav"), replacement(".wav");
+    writeWave(replacement.getFile(), 0.25f);
+    REQUIRE(replacement.getFile().setLastModificationTime(time));
+    REQUIRE(file.getFile().moveFileTo(old.getFile()));
+    REQUIRE(replacement.getFile().moveFileTo(file.getFile()));
+
+    // Seek to 4.0 s and immediately replace the active file without processing an audio block in between.
+    engine.seek(rate * 4);
+    engine.apply(project, {media});
+
+    auto *ctx = host.edit->getCurrentPlaybackContext();
+    REQUIRE(ctx);
+    CHECK(ctx->getPosition().inSeconds() >= 3.99);
+    REQUIRE(host.edit->getTransport().isPlaying());
+    REQUIRE(waitUntil([&] {
+        engine.process(left, right);
+        return std::abs(left[block - 1] - 0.25f) <= 0.001f && std::abs(right[block - 1] - 0.25f) <= 0.001f;
+    }));
+    CHECK(ctx->getPosition().inSeconds() >= 4.0);
+    engine.stop();
+}
+
 TEST_CASE_METHOD(Fixture, "A failed media resolution is recoverable on the next apply", "[media]")
 {
     writeWave(file.getFile());
