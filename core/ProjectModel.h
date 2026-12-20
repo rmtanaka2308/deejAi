@@ -51,6 +51,8 @@ struct MediaItem
     std::string path;
     std::string hash;
     std::int64_t durationSamples = 0;
+    std::string title{};
+    std::string artist{};
 
     bool operator==(const MediaItem &) const = default;
 };

@@ -94,6 +94,8 @@
         "id": { "type": "string" },
         "path": { "type": "string" },
         "hash": { "type": "string" },
+        "title": { "type": "string" },
+        "artist": { "type": "string" },
         "durationSamples": { "$ref": "#/$defs/Samples" }
       },
       "required": ["kind", "id", "path", "hash", "durationSamples"],
@@ -416,6 +418,15 @@
       "required": ["op"],
       "additionalProperties": false
     },
+    "ImportJob": {
+      "type": "object",
+      "properties": {
+        "kind": { "const": "import_media" },
+        "path": { "type": "string" }
+      },
+      "required": ["kind", "path"],
+      "additionalProperties": false
+    },
     "SelfTestJob": {
       "type": "object",
       "properties": {
@@ -429,7 +440,8 @@
     },
     "JobRequest": {
       "oneOf": [
-        { "$ref": "#/$defs/SelfTestJob" }
+        { "$ref": "#/$defs/SelfTestJob" },
+        { "$ref": "#/$defs/ImportJob" }
       ]
     },
     "StartJobRequest": {
@@ -500,6 +512,8 @@
         "id": { "type": "string" },
         "path": { "type": "string" },
         "hash": { "type": "string" },
+        "title": { "type": "string" },
+        "artist": { "type": "string" },
         "durationSamples": { "$ref": "#/$defs/Samples" }
       },
       "required": ["id", "path", "hash", "durationSamples"],
@@ -622,6 +636,8 @@
         "ReentrancyNotAllowed",
         "SessionChanged",
         "JobUnavailable",
+        "MediaUnreadable",
+        "MediaWriteFailed",
         "InternalError",
         "InvalidJson",
         "InvalidUtf8",
@@ -661,11 +677,21 @@
     },
     "JobKind": {
       "type": "string",
-      "enum": ["self_test"]
+      "enum": ["self_test", "import_media"]
     },
     "JobState": {
       "type": "string",
       "enum": ["queued", "running", "done", "failed", "cancelled"]
+    },
+    "ImportResult": {
+      "type": "object",
+      "properties": {
+        "kind": { "const": "import_media" },
+        "mediaId": { "type": "string" },
+        "warning": { "type": "string" }
+      },
+      "required": ["kind", "mediaId", "warning"],
+      "additionalProperties": false
     },
     "SelfTestResult": {
       "type": "object",
@@ -678,7 +704,8 @@
     },
     "JobResult": {
       "oneOf": [
-        { "$ref": "#/$defs/SelfTestResult" }
+        { "$ref": "#/$defs/SelfTestResult" },
+        { "$ref": "#/$defs/ImportResult" }
       ]
     },
     "Job": {

@@ -44,6 +44,8 @@ export type ImportMediaCommand = {
   id: string
   path: string
   hash: string
+  title?: string
+  artist?: string
   durationSamples: Samples
 }
 
@@ -221,6 +223,11 @@ export type ReadProjectRequest = {
   op: "readProject"
 }
 
+export type ImportJob = {
+  kind: "import_media"
+  path: string
+}
+
 export type SelfTestJob = {
   kind: "self_test"
   steps: number
@@ -228,7 +235,7 @@ export type SelfTestJob = {
   fail: boolean
 }
 
-export type JobRequest = SelfTestJob
+export type JobRequest = SelfTestJob | ImportJob
 
 export type StartJobRequest = {
   op: "startJob"
@@ -264,6 +271,8 @@ export type MediaItem = {
   id: string
   path: string
   hash: string
+  title?: string
+  artist?: string
   durationSamples: Samples
 }
 
@@ -314,7 +323,7 @@ export type ProjectSnapshot = {
   master: Master
 }
 
-export type ErrorCode = "InvalidId" | "DuplicateId" | "NotFound" | "InvalidValue" | "OutOfRange" | "Overflow" | "InvalidTarget" | "CircularRoute" | "EmptyGroup" | "GroupAlreadyActive" | "NoActiveGroup" | "ReentrancyNotAllowed" | "SessionChanged" | "JobUnavailable" | "InternalError" | "InvalidJson" | "InvalidUtf8" | "TooLarge" | "TooDeep" | "MissingField" | "UnknownField" | "WrongType" | "UnknownOperation" | "UnknownCommand"
+export type ErrorCode = "InvalidId" | "DuplicateId" | "NotFound" | "InvalidValue" | "OutOfRange" | "Overflow" | "InvalidTarget" | "CircularRoute" | "EmptyGroup" | "GroupAlreadyActive" | "NoActiveGroup" | "ReentrancyNotAllowed" | "SessionChanged" | "JobUnavailable" | "MediaUnreadable" | "MediaWriteFailed" | "InternalError" | "InvalidJson" | "InvalidUtf8" | "TooLarge" | "TooDeep" | "MissingField" | "UnknownField" | "WrongType" | "UnknownOperation" | "UnknownCommand"
 
 export type CommandError = {
   code: ErrorCode
@@ -330,16 +339,22 @@ export type ChangeEvent = {
   affectedIds: Array<string>
 }
 
-export type JobKind = "self_test"
+export type JobKind = "self_test" | "import_media"
 
 export type JobState = "queued" | "running" | "done" | "failed" | "cancelled"
+
+export type ImportResult = {
+  kind: "import_media"
+  mediaId: string
+  warning: string
+}
 
 export type SelfTestResult = {
   kind: "self_test"
   steps: Index
 }
 
-export type JobResult = SelfTestResult
+export type JobResult = SelfTestResult | ImportResult
 
 export type Job = {
   id: string

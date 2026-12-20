@@ -1,5 +1,7 @@
 #include "BinaryData.h"
 #include "CommandBridge.h"
+#include "ImportJob.h"
+#include "PlatformFile.h"
 #include "TimelineBenchmark.h"
 #include "Version.h"
 #include <algorithm>
@@ -291,8 +293,15 @@ class Application final : public juce::JUCEApplication, private juce::Timer, pri
     void startJobManager()
     {
         deejai::JobManager::Options options;
-        options.prepare = [this](const deejai::JobRequest &request,
-                                 const deejai::CommandBus &) -> deejai::JobManager::Preparation {
+        // Until the session UI opens saved projects, each untitled project owns a private directory.
+        const auto root = juce::File::getSpecialLocation(juce::File::userApplicationDataDirectory)
+                              .getChildFile("deejAi/Projects")
+                              .getChildFile(juce::String::fromUTF8(bus.snapshot().id.c_str()));
+        const auto directory = deejai::media::detail::utf8ToPath(root.getFullPathName().toStdString());
+        options.prepare = [this, directory](const deejai::JobRequest &request,
+                                            const deejai::CommandBus &current) -> deejai::JobManager::Preparation {
+            if (std::holds_alternative<deejai::ImportJob>(request))
+                return deejai::media::prepareImportJob(request, current, directory);
             if (!selfTest)
                 return deejai::JobError{deejai::ErrorCode::JobUnavailable, "job.kind", "Only for the self-test"};
             return deejai::selfTestJob(std::get<deejai::SelfTestJob>(request));

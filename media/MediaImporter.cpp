@@ -8,6 +8,7 @@ extern "C"
 {
 #include <libavcodec/avcodec.h>
 #include <libavformat/avformat.h>
+#include <libavutil/avstring.h>
 #include <libavutil/channel_layout.h>
 #include <libavutil/error.h>
 #include <libavutil/mem.h>
@@ -2130,6 +2131,30 @@ DecodeResult decodeToWavWithHooks(const DecodeOptions &options, const DecodeHook
         info.codecName = (canonicalCodec != nullptr && canonicalCodec[0] != '\0')
                              ? canonicalCodec
                              : (decoder->name != nullptr ? decoder->name : "unknown");
+        // Prefer container tags, falling back to the selected audio stream. Malformed
+        // text should not prevent importing otherwise playable audio.
+        const auto tag = [&](const char *key) -> std::string {
+            for (const auto *metadata : {formatCtx->metadata, audioStream->metadata})
+            {
+                const auto *entry = av_dict_get(metadata, key, nullptr, 0);
+                if (!entry || !entry->value || !*entry->value)
+                    continue;
+                const auto size = std::strlen(entry->value);
+                if (size > 4096)
+                    continue;
+                const auto *cursor = reinterpret_cast<const std::uint8_t *>(entry->value);
+                const auto *end = cursor + size;
+                std::int32_t codepoint;
+                bool valid = true;
+                while (valid && cursor < end)
+                    valid = av_utf8_decode(&codepoint, &cursor, end, 0) >= 0;
+                if (valid)
+                    return entry->value;
+            }
+            return {};
+        };
+        info.title = tag("title");
+        info.artist = tag("artist");
         info.sourceSha256 = std::move(sha256Hex);
         info.truncated = truncated;
         info.warningCount = corruptPackets + (truncated && corruptPackets == 0 ? 1ULL : 0ULL);

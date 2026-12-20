@@ -1,5 +1,6 @@
 #include "CommandBridge.h"
 #include "Json.h"
+#include "Snapshot.h"
 #include <atomic>
 #include <catch2/catch_message.hpp>
 #include <catch2/catch_test_macros.hpp>
@@ -230,6 +231,19 @@ TEST_CASE("Underflow rounds to zero only for floating point fields")
         rejected(bus, R"({"op":"execute","command":{"kind":"set_time_signature","numerator":1e-400,"denominator":4}})",
                  "WrongType", "command.numerator");
     }
+}
+
+TEST_CASE("Optional media tags survive a project round trip")
+{
+    CommandBus bus;
+    Object command{{"kind", "import_media"},   {"id", generateId()}, {"path", "media/test.wav"}, {"hash", "abc"},
+                   {"durationSamples", 48000}, {"artist", "Grupo"},  {"title", "Manhã"}};
+    success(bus, execute(command));
+    const auto saved = success(bus, R"({"op":"readProject"})");
+    const auto reopened = decodeSnapshot(saved["project"]);
+    REQUIRE(reopened == bus.snapshot());
+    REQUIRE(reopened.media.front().title == "Manhã");
+    REQUIRE(reopened.media.front().artist == "Grupo");
 }
 
 TEST_CASE("Jobs are started, listed and cancelled through the contract")

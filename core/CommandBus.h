@@ -131,6 +131,7 @@ class CommandBus
 
     // Returns an immutable value snapshot of the current project state.
     ProjectSnapshot snapshot() const;
+    int sampleRate() const;
 
     // Monotonically increasing revision number; starts at 0 and increments on
     // every state mutation (execute, executeGroup, undo, redo).

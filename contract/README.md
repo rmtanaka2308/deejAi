@@ -39,6 +39,10 @@ Na interface, `subscribeJobs(notify, onError)` cuida disso: lê a lista ao come�
 
 O resultado que edita o projeto entra por `executeGroup`, como um passo de desfazer, e espera o arraste em andamento terminar. Quem trocar o projeto aberto precisa chamar `JobManager::projectReplaced`: os trabalhos que iam editar o projeto anterior falham com `SessionChanged`, e os que só leem continuam.
 
+Para importar, envie `{"op":"startJob","job":{"kind":"import_media","path":"C:/Musicas/faixa.mp4"}}` com o caminho absoluto do arquivo local. A pasta de destino vem do projeto. Use `cancelJob` com o `jobId` enquanto `cancellable` for verdadeiro. A conclusão em `jobChanged` traz `result.mediaId` e `result.warning` (vazio quando não há aviso). Se apenas parte do áudio puder ser lida, mostre o aviso mesmo em `done`. Em `failed`, use `error.code` e `error.message`.
+
+A mídia guarda o caminho relativo do WAV, o hash do original e, quando disponíveis, `title` e `artist`. Projetos antigos podem omitir esses campos. Desfazer mantém o WAV para permitir refazer.
+
 O tipo `self_test` só existe para testar o caminho completo. No uso normal, o app o recusa com `JobUnavailable`.
 
 ### Como acrescentar um tipo de trabalho

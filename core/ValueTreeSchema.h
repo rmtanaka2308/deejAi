@@ -34,6 +34,8 @@ inline const juce::Identifier kTimeSigDenominator("timeSigDenominator");
 
 inline const juce::Identifier kPath("path");
 inline const juce::Identifier kHash("hash");
+inline const juce::Identifier kTitle("title");
+inline const juce::Identifier kArtist("artist");
 inline const juce::Identifier kDurationSamples("durationSamples");
 
 inline const juce::Identifier kVolumeDb("volumeDb");
@@ -151,6 +153,8 @@ inline juce::ValueTree createProjectTreeFromSnapshot(const ProjectSnapshot &snap
         media.setProperty(kId, toJuceString(item.id), nullptr);
         media.setProperty(kPath, toJuceString(item.path), nullptr);
         media.setProperty(kHash, toJuceString(item.hash), nullptr);
+        media.setProperty(kTitle, toJuceString(item.title), nullptr);
+        media.setProperty(kArtist, toJuceString(item.artist), nullptr);
         media.setProperty(kDurationSamples, static_cast<juce::int64>(item.durationSamples), nullptr);
         mediaList.appendChild(media, nullptr);
     }
@@ -270,6 +274,8 @@ inline ProjectSnapshot readSnapshot(const juce::ValueTree &root)
         item.id = toStdString(m[kId]);
         item.path = toStdString(m[kPath]);
         item.hash = toStdString(m[kHash]);
+        item.title = toStdString(m[kTitle]);
+        item.artist = toStdString(m[kArtist]);
         item.durationSamples = toInt64(m[kDurationSamples]);
         snap.media.push_back(std::move(item));
     }

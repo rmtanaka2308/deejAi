@@ -415,6 +415,8 @@ ExecutionOutcome execute(juce::ValueTree &root, juce::UndoManager *um, const Imp
     if (containsNullByte(cmd.hash) || !isValidUtf8(cmd.hash))
         return ExecutionOutcome::failure(ErrorCode::InvalidValue,
                                          "Media hash must be valid UTF-8 and contain no NUL bytes");
+    if (!isValidUtf8Text(cmd.title) || !isValidUtf8Text(cmd.artist))
+        return ExecutionOutcome::failure(ErrorCode::InvalidValue, "Invalid media tags");
     if (cmd.durationSamples <= 0)
         return ExecutionOutcome::failure(ErrorCode::OutOfRange, "Media durationSamples must be positive");
 
@@ -423,6 +425,8 @@ ExecutionOutcome execute(juce::ValueTree &root, juce::UndoManager *um, const Imp
     media.setProperty(kId, toJuceString(cmd.id), nullptr);
     media.setProperty(kPath, toJuceString(cmd.path), nullptr);
     media.setProperty(kHash, toJuceString(cmd.hash), nullptr);
+    media.setProperty(kTitle, toJuceString(cmd.title), nullptr);
+    media.setProperty(kArtist, toJuceString(cmd.artist), nullptr);
     media.setProperty(kDurationSamples, static_cast<juce::int64>(cmd.durationSamples), nullptr);
 
     root.getChildWithName(kMediaList).appendChild(media, um);
@@ -1216,6 +1220,8 @@ std::optional<CommandError> validateProjectSnapshot(const ProjectSnapshot &snaps
                                 "Media path must be non-empty valid UTF-8 and contain no NUL bytes"};
         if (containsNullByte(media.hash) || !isValidUtf8(media.hash))
             return CommandError{ErrorCode::InvalidValue, "Media hash must be valid UTF-8 and contain no NUL bytes"};
+        if (!isValidUtf8Text(media.title) || !isValidUtf8Text(media.artist))
+            return CommandError{ErrorCode::InvalidValue, "Invalid media tags"};
         if (media.durationSamples <= 0)
             return CommandError{ErrorCode::OutOfRange, "Media durationSamples must be positive"};
         mediaDurations.emplace(media.id, media.durationSamples);

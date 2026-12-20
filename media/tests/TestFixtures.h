@@ -41,7 +41,7 @@ void writePcmWavFile(const std::filesystem::path &path, int sampleRate, int chan
 //   - "aac":  AAC in MP4 container (with encoder priming/padding edit list)
 //   - "alac": ALAC in MP4/M4A container
 void encodeAudioWithFfmpeg(const std::filesystem::path &path, const std::string &formatTag, int sampleRate,
-                           int channels, const std::vector<float> &interleaved);
+                           int channels, const std::vector<float> &interleaved, bool withTags = false);
 
 // Generates an MP4 file with a synthetic MPEG-4 video stream and an optional
 // native AAC audio stream. If audioStartOffsetSec > 0, audio timestamps start
