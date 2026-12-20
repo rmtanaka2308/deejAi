@@ -17,6 +17,10 @@ class PlaybackTransport
     static constexpr std::int64_t runMask = (1 << sampleShift) - 16;
     static_assert(std::atomic<std::int64_t>::is_always_lock_free);
     std::atomic<std::int64_t> cursor{0};
+    static_assert(std::atomic<int>::is_always_lock_free);
+    std::atomic<int> outputLatency{0};
+    // Message thread only. The queue may still contain audio from a previous seek.
+    std::int64_t runStart = 0;
 
     // Audio thread only after prepare. Workers read the envelope during graph processing.
     std::int64_t before = 0, start = -1, expected = -1;
@@ -38,11 +42,13 @@ class PlaybackTransport
 
     void request(std::int64_t sample, State state) noexcept
     {
+        runStart = sample;
         cursor.store((sample << sampleShift) | (cursor.load() & runMask) | pending | static_cast<int>(state));
     }
 
     void resume(std::int64_t sample) noexcept
     {
+        runStart = sample;
         const auto run = (cursor.load() + 16) & runMask;
         cursor.store((sample << sampleShift) | run | pending | static_cast<int>(State::playing));
     }
@@ -52,17 +58,31 @@ class PlaybackTransport
         cursor.fetch_or(suspended);
     }
 
+    void setOutputLatency(int samples) noexcept
+    {
+        outputLatency.store(std::max(0, samples), std::memory_order_relaxed);
+    }
+
     void pause() noexcept
     {
         auto current = cursor.load();
         // The device may complete one more block as the message thread stops it.
-        while (!cursor.compare_exchange_weak(current, (current & ~stateMask) | static_cast<int>(State::paused)))
+        for (;;)
         {
+            const auto rendered = current >> sampleShift;
+            const auto heard = (current & pending)
+                                   ? rendered
+                                   : std::max(runStart, rendered - outputLatency.load(std::memory_order_relaxed));
+            const auto paused =
+                (heard << sampleShift) | (current & (runMask | pending | suspended)) | static_cast<int>(State::paused);
+            if (cursor.compare_exchange_weak(current, paused))
+                return;
         }
     }
 
     void prepare(int rate) noexcept
     {
+        setOutputLatency(0);
         length = rate / 250;
         offset = length;
         expected = -1;
