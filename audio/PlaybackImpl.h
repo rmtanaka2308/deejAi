@@ -39,6 +39,15 @@ struct PlaybackEngine::Impl
         ~Workspace();
     };
 
+    struct MediaPlan
+    {
+        bool unchanged = false;
+        std::map<juce::File, FileState> next;
+        std::map<Id, Source> nextSources;
+        std::set<juce::File> invalidated;
+        std::set<juce::File> removed;
+    };
+
     ResolvePath resolve;
     const int block;
     juce::ScopedJuceInitialiser_GUI gui;
@@ -60,7 +69,8 @@ struct PlaybackEngine::Impl
     Impl(ResolvePath, int);
     ~Impl();
     void open(const ProjectSnapshot &);
-    std::set<juce::File> updateMedia(const ProjectSnapshot &, const std::vector<Id> &);
+    MediaPlan planMedia(const ProjectSnapshot &, const std::vector<Id> &);
+    void commitMedia(MediaPlan &&, const ProjectSnapshot &);
     void sync(const ProjectSnapshot &);
     void updateClip(const Clip &, const Id &, bool);
 };

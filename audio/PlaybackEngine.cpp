@@ -109,14 +109,17 @@ void PlaybackEngine::Impl::open(const ProjectSnapshot &snapshot)
     tempo.bpm = 0;
 }
 
-std::set<juce::File> PlaybackEngine::Impl::updateMedia(const ProjectSnapshot &snapshot, const std::vector<Id> &replaced)
+PlaybackEngine::Impl::MediaPlan PlaybackEngine::Impl::planMedia(const ProjectSnapshot &snapshot,
+                                                                const std::vector<Id> &replaced)
 {
+    MediaPlan plan;
     if (replaced.empty() && media && *media == snapshot.media)
-        return {};
+    {
+        plan.unchanged = true;
+        return plan;
+    }
 
     // Group aliases before comparing revisions: input order must not reopen readers.
-    std::map<juce::File, FileState> next;
-    std::map<Id, Source> nextSources;
     std::set<juce::File> notified;
     for (const auto &item : snapshot.media)
     {
@@ -132,60 +135,76 @@ std::set<juce::File> PlaybackEngine::Impl::updateMedia(const ProjectSnapshot &sn
         }
         catch (const std::filesystem::filesystem_error &)
         {
-            nextSources.emplace(item.id, Source{{}, MediaStatus::unreadable});
+            plan.nextSources.emplace(item.id, Source{{}, MediaStatus::unreadable});
             continue;
         }
         if (file == juce::File{})
         {
-            nextSources.emplace(item.id, Source{{}, MediaStatus::missing});
+            plan.nextSources.emplace(item.id, Source{{}, MediaStatus::missing});
             continue;
         }
-        next[file].hashes.emplace(item.id, item.hash);
+        plan.next[file].hashes.emplace(item.id, item.hash);
         if (std::find(replaced.begin(), replaced.end(), item.id) != replaced.end())
             notified.insert(file);
     }
 
-    auto &manager = engine.getAudioFileManager();
-    std::set<juce::File> invalidated;
-    for (auto &[file, state] : next)
+    for (auto &[file, state] : plan.next)
     {
         state.modified = file.getLastModificationTime();
         state.status = inspect(file, rate);
         auto previous = files.find(file);
-        const bool changed = notified.contains(file) ||
-                             (previous == files.end() && state.status == MediaStatus::ready) ||
-                             (previous != files.end() &&
-                              (previous->second.hashes != state.hashes || previous->second.modified != state.modified ||
-                               previous->second.status != state.status));
-        if (changed)
-        {
-            te::AudioFile audio(engine, file);
-            manager.releaseFile(audio);
-            if (state.status == MediaStatus::ready)
-            {
-                manager.validateFile(audio, true);
-                // CachedFile::info only refreshes when a new mapped reader is created.
-                // Force a 1-sample read so WaveNode sees the new rate, channels and length immediately.
-                if (auto reader = manager.cache.createReader(audio))
+        bool existingHashChanged = false;
+        if (previous != files.end())
+            for (const auto &[id, hash] : state.hashes)
+                if (auto prevHash = previous->second.hashes.find(id);
+                    prevHash != previous->second.hashes.end() && prevHash->second != hash)
                 {
-                    juce::AudioBuffer<float> probe(1, 1);
-                    reader->setReadPosition(0);
-                    reader->readSamples(1, probe, te::ChannelConfiguration::mono(), 0, te::ChannelConfiguration::mono(),
-                                        5000);
+                    existingHashChanged = true;
+                    break;
                 }
-                invalidated.insert(file);
-            }
-        }
+        const bool changed =
+            notified.contains(file) || (previous == files.end() && state.status == MediaStatus::ready) ||
+            (previous != files.end() && (existingHashChanged || previous->second.modified != state.modified ||
+                                         previous->second.status != state.status));
+        if (changed)
+            plan.invalidated.insert(file);
         for (const auto &[id, hash] : state.hashes)
-            nextSources.emplace(id, Source{file, state.status});
+            plan.nextSources.emplace(id, Source{file, state.status});
     }
     for (const auto &[file, state] : files)
-        if (!next.contains(file))
-            manager.releaseFile(te::AudioFile(engine, file));
-    sources = std::move(nextSources);
-    files = std::move(next);
+        if (!plan.next.contains(file))
+            plan.removed.insert(file);
+    return plan;
+}
+
+void PlaybackEngine::Impl::commitMedia(MediaPlan &&plan, const ProjectSnapshot &snapshot)
+{
+    if (plan.unchanged)
+        return;
+    auto &manager = engine.getAudioFileManager();
+    for (const auto &file : plan.invalidated)
+    {
+        te::AudioFile audio(engine, file);
+        manager.releaseFile(audio);
+        if (plan.next.at(file).status == MediaStatus::ready)
+        {
+            manager.validateFile(audio, true);
+            // CachedFile::info only refreshes when a new mapped reader is created.
+            // Force a 1-sample read so WaveNode sees the new rate, channels, length and format immediately.
+            if (auto reader = manager.cache.createReader(audio))
+            {
+                juce::AudioBuffer<float> probe(1, 1);
+                reader->setReadPosition(0);
+                reader->readSamples(1, probe, te::ChannelConfiguration::mono(), 0, te::ChannelConfiguration::mono(),
+                                    5000);
+            }
+        }
+    }
+    for (const auto &file : plan.removed)
+        manager.releaseFile(te::AudioFile(engine, file));
+    sources = std::move(plan.nextSources);
+    files = std::move(plan.next);
     media = snapshot.media;
-    return invalidated;
 }
 
 void PlaybackEngine::Impl::updateClip(const Clip &model, const Id &trackId, bool tempoChanged)
@@ -323,20 +342,41 @@ void PlaybackEngine::apply(const ProjectSnapshot &snapshot, const std::vector<Id
     impl->rebuild = true;
     if (open)
         impl->open(snapshot);
-    const auto invalidated = impl->updateMedia(snapshot, replaced);
-    bool restart = false;
-    std::erase_if(impl->clips, [&](auto &pair) {
-        if (!invalidated.contains(pair.second.file))
-            return false;
-        // Recreate clips backed by replaced files so Tracktion drops cached
-        // sourceLength and WaveNodeRealTime's channelState (e.g. mono <-> stereo).
-        pair.second.wave->removeFromParent();
-        restart = true;
-        return true;
-    });
+    auto plan = impl->planMedia(snapshot, replaced);
+    const bool activeFileAffected =
+        !plan.unchanged && std::any_of(impl->clips.begin(), impl->clips.end(), [&](const auto &pair) {
+            return plan.invalidated.contains(pair.second.file) || plan.removed.contains(pair.second.file);
+        });
+    auto &transport = impl->edit->getTransport();
+    const bool wasContextActive = activeFileAffected && transport.isPlayContextActive();
+    const bool wasPlaying = wasContextActive && transport.isPlaying();
+    const auto resumePosition =
+        wasContextActive ? impl->edit->getCurrentPlaybackContext()->getPosition() : transport.getPosition();
+    if (wasContextActive)
+        // Synchronously unregisters the context (DeviceManager::contextLock) and destroys
+        // the node graph (LockFreeMultiThreadedNodePlayer::clearNode), so no audio thread
+        // reads any CachedFile while the cache is updated below.
+        transport.freePlaybackContext();
+    if (!plan.unchanged)
+    {
+        std::erase_if(impl->clips, [&](auto &pair) {
+            if (!plan.invalidated.contains(pair.second.file))
+                return false;
+            // Recreate clips backed by replaced files so Tracktion drops cached
+            // sourceLength and WaveNodeRealTime's channelState (e.g. mono <-> stereo).
+            pair.second.wave->removeFromParent();
+            return true;
+        });
+        impl->commitMedia(std::move(plan), snapshot);
+    }
     impl->sync(snapshot);
-    if (restart && impl->edit->getTransport().isPlayContextActive())
-        impl->edit->restartPlayback();
+    if (wasContextActive)
+    {
+        transport.setPosition(resumePosition);
+        transport.ensureContextAllocated(false);
+        if (wasPlaying)
+            transport.play(false);
+    }
     impl->rebuild = false;
 }
 

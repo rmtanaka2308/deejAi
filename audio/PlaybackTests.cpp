@@ -28,7 +28,8 @@ constexpr int rate = 48000, block = 256;
 constexpr int length = rate * 8;
 
 void writeWave(const juce::File &file, float value = 0.125f, int sampleRate = rate, bool ramp = false,
-               int numSamples = length, int numChannels = 2, float rightValue = std::numeric_limits<float>::quiet_NaN())
+               int numSamples = length, int numChannels = 2, float rightValue = std::numeric_limits<float>::quiet_NaN(),
+               bool floatingPoint = false)
 {
     juce::AudioBuffer<float> buf(numChannels, numSamples);
     for (int ch = 0; ch < numChannels; ++ch)
@@ -39,10 +40,15 @@ void writeWave(const juce::File &file, float value = 0.125f, int sampleRate = ra
     }
     juce::WavAudioFormat format;
     std::unique_ptr<juce::OutputStream> stream(file.createOutputStream().release());
-    auto writer = format.createWriterFor(
-        stream,
-        juce::AudioFormatWriterOptions{}.withSampleRate(sampleRate).withNumChannels(numChannels).withBitsPerSample(24));
+    auto options = juce::AudioFormatWriterOptions{}
+                       .withSampleRate(sampleRate)
+                       .withNumChannels(numChannels)
+                       .withBitsPerSample(floatingPoint ? 32 : 24)
+                       .withSampleFormat(floatingPoint ? juce::AudioFormatWriterOptions::SampleFormat::floatingPoint
+                                                       : juce::AudioFormatWriterOptions::SampleFormat::integral);
+    auto writer = format.createWriterFor(stream, options);
     REQUIRE(writer);
+    REQUIRE(writer->isFloatingPoint() == floatingPoint);
     REQUIRE(writer->writeFromAudioSampleBuffer(buf, 0, numSamples));
 }
 
@@ -92,9 +98,11 @@ struct WorkerObserver
     static constexpr int maxWorkers = 128;
     // Phase: 0 = warmup, 1 = control, 2 = steady, 3 = off-cursor edits, 4 = live/BPM edits.
     std::atomic<int> phase{0};
+    std::atomic<int> completedPhase{0};
     std::atomic<bool> blockActive{false};
     std::atomic<int> expectedWorkers{0};
     std::atomic<int> registeredWorkers{0};
+    std::atomic<bool> overflow{false};
     std::atomic<bool> controlArmed{false};
     std::atomic<bool> controlTriggered{false};
     std::atomic<bool> controlDone{false};
@@ -138,7 +146,10 @@ struct WorkerObserver
         if (slot < 0)
         {
             slot = registeredWorkers.fetch_add(1, std::memory_order_acq_rel);
-            activeCountsResolver = &WorkerObserver::resolve;
+            if (slot >= maxWorkers)
+                overflow.store(true, std::memory_order_release);
+            else
+                activeCountsResolver = &WorkerObserver::resolve;
         }
         if (p >= 0 && p <= 4)
             workerNodes[p].fetch_add(1, std::memory_order_relaxed);
@@ -234,6 +245,7 @@ TEST_CASE_METHOD(Fixture, "Hosted playback retains the active voice through edit
 
     WorkerObserver observer;
     const int expectedWorkers = std::max(0, host.engine.getEngineBehaviour().getNumberOfCPUsToUseForAudio() - 1);
+    REQUIRE(expectedWorkers <= WorkerObserver::maxWorkers);
     observer.expectedWorkers.store(expectedWorkers, std::memory_order_release);
     WorkerObserver::active.store(&observer, std::memory_order_release);
 
@@ -302,6 +314,7 @@ TEST_CASE_METHOD(Fixture, "Hosted playback retains the active voice through edit
             engine.process(left, right);
             observer.blockActive.store(false, std::memory_order_release);
             activeCounts = nullptr;
+            observer.completedPhase.store(current, std::memory_order_release);
             blocks[current].fetch_add(1, std::memory_order_relaxed);
             if (current == 0 && left[0] > 0.18f && right[0] > 0.18f)
                 audioFlowing.store(true, std::memory_order_release);
@@ -333,6 +346,12 @@ TEST_CASE_METHOD(Fixture, "Hosted playback retains the active voice through edit
         phase.store(1, std::memory_order_release);
         observer.controlArmed.store(true, std::memory_order_release);
         REQUIRE(waitUntil([&] { return observer.controlDone.load(std::memory_order_acquire); }));
+        // End phase 1 and wait for a full non-phase-1 block to finish before reading worker counters.
+        phase.store(0, std::memory_order_release);
+        REQUIRE(waitUntil([&] {
+            return observer.completedPhase.load(std::memory_order_acquire) == 0 &&
+                   !observer.blockActive.load(std::memory_order_acquire);
+        }));
         const auto workerControl = observer.sum(1);
         REQUIRE(workerControl.allocations == 1);
         REQUIRE(workerControl.mallocCalls == 1);
@@ -397,6 +416,7 @@ TEST_CASE_METHOD(Fixture, "Hosted playback retains the active voice through edit
     CHECK(editing.frees == 0);
     CHECK(liveEdits.totalAllocations() == 0);
     CHECK(liveEdits.frees == 0);
+    REQUIRE_FALSE(observer.overflow.load(std::memory_order_acquire));
     if (expectedWorkers > 0)
     {
         const auto workerSteady = observer.sum(2);
@@ -647,6 +667,172 @@ TEST_CASE_METHOD(Fixture, "Replacing mono and stereo while prepared and stopped 
     const auto [monoL, monoR] = readHostedBlock();
     CHECK(std::abs(monoL - 0.125f) <= 0.001f);
     CHECK(std::abs(monoR - 0.125f) <= 0.001f);
+}
+
+TEST_CASE_METHOD(Fixture, "Replacing integer and float WAVs while playing avoids corrupt samples", "[media]")
+{
+    writeWave(file.getFile(), 0.125f, rate, false, length, 2, std::numeric_limits<float>::quiet_NaN(), false);
+    const auto time = file.getFile().getLastModificationTime();
+    engine.apply(project);
+    engine.prepare();
+    auto &host = PlaybackTestAccess::get(engine);
+    REQUIRE(waitUntil([&] {
+        auto *out = host.engine.getDeviceManager().getDefaultWaveOutDevice();
+        return out && out->isEnabled() && host.edit->getCurrentPlaybackContext() != nullptr &&
+               host.edit->getCurrentPlaybackContext()->isPlaybackGraphAllocated();
+    }));
+
+    engine.seek(rate);
+    engine.play();
+
+    std::atomic<bool> outOfRange{false};
+    std::atomic<float> badSample{0.0f};
+    std::atomic<float> steadyTarget{0.125f};
+    std::atomic<bool> sawTarget{false};
+    std::jthread device([&](std::stop_token token) {
+        float left[block], right[block];
+        while (!token.stop_requested())
+        {
+            engine.process(left, right);
+            const float target = steadyTarget.load(std::memory_order_acquire);
+            bool matchesTarget = true;
+            for (int i = 0; i < block; ++i)
+            {
+                for (float s : {left[i], right[i]})
+                {
+                    if (!std::isfinite(s) || s < -0.002f || s > 0.252f)
+                    {
+                        badSample.store(s, std::memory_order_relaxed);
+                        outOfRange.store(true, std::memory_order_release);
+                    }
+                    if (std::abs(s - target) > 0.001f)
+                        matchesTarget = false;
+                }
+            }
+            if (matchesTarget)
+                sawTarget.store(true, std::memory_order_release);
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+    });
+
+    REQUIRE(waitUntil([&] { return sawTarget.load(std::memory_order_acquire); }));
+    for (int round = 0; round < 3; ++round)
+    {
+        for (bool asFloat : {true, false})
+        {
+            const float level = asFloat ? 0.25f : 0.125f;
+            juce::TemporaryFile old(".wav"), replacement(".wav");
+            writeWave(replacement.getFile(), level, rate, false, length, 2, std::numeric_limits<float>::quiet_NaN(),
+                      asFloat);
+            REQUIRE(replacement.getFile().setLastModificationTime(time));
+            REQUIRE(file.getFile().moveFileTo(old.getFile()));
+            REQUIRE(replacement.getFile().moveFileTo(file.getFile()));
+
+            sawTarget.store(false, std::memory_order_release);
+            steadyTarget.store(level, std::memory_order_release);
+            engine.apply(project, {media});
+            REQUIRE(waitUntil([&] { return sawTarget.load(std::memory_order_acquire); }));
+        }
+    }
+
+    device.request_stop();
+    device.join();
+    engine.stop();
+    CAPTURE(badSample.load());
+    REQUIRE_FALSE(outOfRange.load(std::memory_order_acquire));
+}
+
+TEST_CASE_METHOD(Fixture, "Importing new media and aliasing an existing file during playback keeps playback continuous",
+                 "[media]")
+{
+    initObserver();
+    writeWave(file.getFile(), 0.125f);
+    engine.apply(project);
+    engine.prepare();
+    auto &host = PlaybackTestAccess::get(engine);
+    REQUIRE(waitUntil([&] {
+        auto *out = host.engine.getDeviceManager().getDefaultWaveOutDevice();
+        return out && out->isEnabled() && host.edit->getCurrentPlaybackContext() != nullptr &&
+               host.edit->getCurrentPlaybackContext()->isPlaybackGraphAllocated();
+    }));
+
+    auto *initialContext = host.edit->getCurrentPlaybackContext();
+    auto *initialWave = host.clips.at(first).wave.get();
+    engine.seek(rate);
+    engine.play();
+
+    Counts liveCounts;
+    std::atomic<bool> measure{false};
+    std::atomic<bool> flowing{false};
+    std::atomic<int> measuredBlocks{0};
+    std::atomic<float> minimum{1.0f}, maximum{0.0f};
+    std::jthread device([&](std::stop_token token) {
+        float left[block], right[block];
+        while (!token.stop_requested())
+        {
+            const bool active = measure.load(std::memory_order_acquire);
+            activeCounts = active ? &liveCounts : nullptr;
+            engine.process(left, right);
+            activeCounts = nullptr;
+            if (!active && std::abs(left[0] - 0.125f) <= 0.001f && std::abs(right[0] - 0.125f) <= 0.001f)
+                flowing.store(true, std::memory_order_release);
+            if (active)
+            {
+                measuredBlocks.fetch_add(1, std::memory_order_relaxed);
+                float lo = minimum.load(std::memory_order_relaxed);
+                float hi = maximum.load(std::memory_order_relaxed);
+                for (int i = 0; i < block; ++i)
+                {
+                    lo = std::min({lo, left[i], right[i]});
+                    hi = std::max({hi, left[i], right[i]});
+                }
+                minimum.store(lo, std::memory_order_relaxed);
+                maximum.store(hi, std::memory_order_relaxed);
+            }
+            std::this_thread::sleep_for(std::chrono::milliseconds(5));
+        }
+    });
+
+    auto &transport = host.edit->getTransport();
+    REQUIRE(waitUntil([&] { return flowing.load(std::memory_order_acquire) && transport.isPlaying(); }));
+    const double posBefore = host.edit->getCurrentPlaybackContext()->getPosition().inSeconds();
+    measure.store(true, std::memory_order_release);
+
+    // Import an unrelated new media file while playing.
+    juce::TemporaryFile extra(".wav");
+    writeWave(extra.getFile(), 0.25f);
+    project.media.push_back({generateId(), extra.getFile().getFileName().toStdString(), "sha256:extra", length});
+    engine.apply(project);
+    const int afterNew = measuredBlocks.load(std::memory_order_relaxed);
+    REQUIRE(waitUntil([&] { return measuredBlocks.load(std::memory_order_relaxed) >= afterNew + 5; }));
+
+    // Add a second UUID pointing to the same unchanged playing file, then remove that alias.
+    const auto alias = generateId();
+    project.media.push_back({alias, project.media.front().path, "sha256:alias", length});
+    engine.apply(project);
+    const int afterAlias = measuredBlocks.load(std::memory_order_relaxed);
+    REQUIRE(waitUntil([&] { return measuredBlocks.load(std::memory_order_relaxed) >= afterAlias + 5; }));
+
+    project.media.pop_back();
+    engine.apply(project);
+    const int afterDrop = measuredBlocks.load(std::memory_order_relaxed);
+    REQUIRE(waitUntil([&] { return measuredBlocks.load(std::memory_order_relaxed) >= afterDrop + 5; }));
+
+    const bool stillPlaying = transport.isPlaying();
+    auto *finalContext = host.edit->getCurrentPlaybackContext();
+    const double posAfter = finalContext ? finalContext->getPosition().inSeconds() : 0.0;
+    device.request_stop();
+    device.join();
+    engine.stop();
+
+    CHECK(stillPlaying);
+    CHECK(finalContext == initialContext);
+    CHECK(host.clips.at(first).wave.get() == initialWave);
+    CHECK(posAfter > posBefore + 0.05);
+    CHECK(minimum.load() > 0.1249f);
+    CHECK(maximum.load() < 0.1251f);
+    CHECK(liveCounts.totalAllocations() == 0);
+    CHECK(liveCounts.frees == 0);
 }
 
 TEST_CASE_METHOD(Fixture, "A failed media resolution is recoverable on the next apply", "[media]")
