@@ -262,7 +262,7 @@ A IA não ouve o áudio. Para ela mixar, `get_mix_report` devolve números: loud
 
 **Segurança do agente**
 
-- O agente roda com as ferramentas nativas de arquivo e terminal desligadas, só com as do estúdio (sugestão).
+- O agente roda sem as ferramentas nativas de arquivo e terminal, só com as do app. É o que garante a RNF-06, e a F1-23 testa isso nos dois agentes.
 - O servidor MCP escuta só em 127.0.0.1, com um token gerado a cada sessão.
 - Cada pedido no chat trabalha em um rascunho do projeto e entra no fim como um grupo no desfazer, com o nome do pedido, para desfazer tudo de uma vez ([ADR 0005](adr/0005-pedido-da-ia-em-rascunho.md)).
 
@@ -366,12 +366,13 @@ A pessoa pede em texto e a IA aplica a mudança com os mesmos comandos dos botõ
 | Ao vivo | “O que combina com essa?”, “prepara um loop no refrão do deck B”, “faz a troca por mim” |
 | Estúdio | “Emenda o refrão da A no verso da B”, “corta os 8 primeiros compassos” |
 
-**Com a música tocando**
+**Com a música tocando (proposta, a confirmar no ADR da F1-24)**
 
 - O som nunca espera a IA. Uma resposta leva segundos, então a mudança entra no próximo ponto em que ela couber, e o chat diz quando.
 - O que já tocou não muda. Se a transição citada já começou, a IA avisa e oferece valer para a próxima.
 - A Sala muda o projeto enquanto a IA trabalha. O [ADR 0005](adr/0005-pedido-da-ia-em-rascunho.md) foi escrito para o projeto parado, e recusar todo conflito pode atrapalhar aqui. A tarefa F1-24 começa por um ADR sobre isso.
-- Na Sala e no Ao vivo, o padrão é aplicar direto, com desfazer à mão. No Estúdio, o padrão é propor antes (sugestão).
+- Na Sala e no Ao vivo, o padrão é aplicar direto, com desfazer à mão. No Estúdio, o padrão é propor antes (sugestão). Nos três, a pessoa pode trocar o padrão.
+- Cancelar ou recusar descarta as edições que ainda não foram aplicadas. Ações que agem na hora, como tocar ou pular para a próxima, esperam a aplicação do pedido e não são desfeitas. Um trabalho que já passou do ponto sem volta termina, e o chat conta o que ficou (sugestão).
 
 **Sem IA.** Se o agente não está instalado, sem login, sem crédito ou fora do ar, o chat explica e o resto do app funciona igual.
 
@@ -509,7 +510,7 @@ No modo sala, o loopback não serve para o celular do convidado: fora dele o Spo
 
 ## Fases e MVP
 
-O MVP é a **Sala simples com chat**, no fim da fase 1: a pessoa coloca músicas, o app mixa sozinho e ela muda a mixagem por texto. Plano refeito em 20/12/2026, quando Ricardo decidiu que o app deve ser mais de DJ. Cada fase só começa quando o critério de saída da anterior passa.
+O MVP é a **Sala simples com chat**, no fim da fase 1: a pessoa coloca músicas, o app mixa sozinho e ela muda a mixagem por texto. Plano refeito em 20/12/2026, quando Ricardo decidiu que o app deve ser mais de DJ. Cada fase só começa quando o critério de saída da anterior passa. Ricardo decidiu que o chat é essencial nos três modos; dividir a fase 1 em 1A e 1B, com o chat logo depois de a Sala tocar sozinha, é sugestão.
 
 1. **Fase 0, fundação:** concluída em 19/12/2026.
 2. **Fase 1, Sala simples com chat (MVP).** As tarefas estão em [plano-fases-0-e-1.md](plano-fases-0-e-1.md).
