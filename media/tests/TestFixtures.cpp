@@ -760,6 +760,278 @@ void generateMultiFramePacketMkv(const std::filesystem::path &path, int sampleRa
     checkAv(av_write_trailer(fmt.ctx), "av_write_trailer(multi-frame mkv)");
 }
 
+void generatePausedMkv(const std::filesystem::path &path, int sampleRate, int channels, double seg1Sec, double pauseSec,
+                       double seg2Sec, double clickOffsetInSeg2Sec)
+{
+    const std::string outUtf8 = detail::pathToUtf8(path);
+
+    const AVCodec *codec = avcodec_find_encoder(AV_CODEC_ID_FLAC);
+    if (codec == nullptr)
+        throw std::runtime_error("Native flac encoder not found");
+
+    CodecCtxGuard enc;
+    enc.ctx = avcodec_alloc_context3(codec);
+    enc.ctx->sample_rate = sampleRate;
+    av_channel_layout_default(&enc.ctx->ch_layout, channels);
+    enc.ctx->sample_fmt = AV_SAMPLE_FMT_S16;
+    enc.ctx->time_base = AVRational{1, sampleRate};
+    enc.ctx->flags |= AV_CODEC_FLAG_GLOBAL_HEADER;
+    checkAv(avcodec_open2(enc.ctx, codec, nullptr), "avcodec_open2(paused flac)");
+
+    OutFmtGuard fmt;
+    checkAv(avformat_alloc_output_context2(&fmt.ctx, nullptr, "matroska", outUtf8.c_str()),
+            "avformat_alloc_output_context2(paused mkv)");
+    AVStream *stream = avformat_new_stream(fmt.ctx, codec);
+    checkAv(avcodec_parameters_from_context(stream->codecpar, enc.ctx), "avcodec_parameters_from_context");
+    stream->time_base = AVRational{1, 1000};
+
+    checkAv(avio_open(&fmt.ctx->pb, outUtf8.c_str(), AVIO_FLAG_WRITE), "avio_open(paused mkv)");
+    checkAv(avformat_write_header(fmt.ctx, nullptr), "avformat_write_header(paused mkv)");
+
+    const int frameSize = enc.ctx->frame_size > 0 ? enc.ctx->frame_size : 4096;
+    FrameGuard frame;
+    frame.frame = av_frame_alloc();
+    PacketGuard pkt;
+    pkt.pkt = av_packet_alloc();
+
+    auto writeSegment = [&](const std::vector<float> &samples, double startTimeSec) {
+        // Re-open encoder per segment so FLAC frame sample numbering resets cleanly
+        // and Matroska packet timestamps define the exact sparse timeline.
+        CodecCtxGuard segEnc;
+        segEnc.ctx = avcodec_alloc_context3(codec);
+        segEnc.ctx->sample_rate = sampleRate;
+        av_channel_layout_default(&segEnc.ctx->ch_layout, channels);
+        segEnc.ctx->sample_fmt = AV_SAMPLE_FMT_S16;
+        segEnc.ctx->time_base = AVRational{1, sampleRate};
+        segEnc.ctx->flags |= AV_CODEC_FLAG_GLOBAL_HEADER;
+        checkAv(avcodec_open2(segEnc.ctx, codec, nullptr), "avcodec_open2(paused segment)");
+
+        const std::int64_t totalFrames = static_cast<std::int64_t>(samples.size() / static_cast<std::size_t>(channels));
+        const std::int64_t basePtsSamples = static_cast<std::int64_t>(std::llround(startTimeSec * sampleRate));
+
+        auto drainSeg = [&] {
+            for (;;)
+            {
+                const int r = avcodec_receive_packet(segEnc.ctx, pkt.pkt);
+                if (r == AVERROR(EAGAIN) || r == AVERROR_EOF)
+                    break;
+                checkAv(r, "avcodec_receive_packet(paused)");
+                pkt.pkt->pts += basePtsSamples;
+                pkt.pkt->dts = pkt.pkt->pts;
+                av_packet_rescale_ts(pkt.pkt, segEnc.ctx->time_base, stream->time_base);
+                pkt.pkt->stream_index = stream->index;
+                checkAv(av_interleaved_write_frame(fmt.ctx, pkt.pkt), "av_interleaved_write_frame(paused)");
+                av_packet_unref(pkt.pkt);
+            }
+        };
+
+        for (std::int64_t offset = 0; offset < totalFrames;)
+        {
+            const int n = static_cast<int>(std::min<std::int64_t>(frameSize, totalFrames - offset));
+            av_frame_unref(frame.frame);
+            frame.frame->nb_samples = n;
+            frame.frame->format = AV_SAMPLE_FMT_S16;
+            frame.frame->sample_rate = sampleRate;
+            checkAv(av_channel_layout_copy(&frame.frame->ch_layout, &segEnc.ctx->ch_layout), "av_channel_layout_copy");
+            checkAv(av_frame_get_buffer(frame.frame, 0), "av_frame_get_buffer");
+            checkAv(av_frame_make_writable(frame.frame), "av_frame_make_writable");
+
+            auto *dst = reinterpret_cast<std::int16_t *>(frame.frame->data[0]);
+            for (int i = 0; i < n * channels; ++i)
+            {
+                const float c = std::clamp(samples[static_cast<std::size_t>(offset * channels + i)], -1.0f, 1.0f);
+                dst[i] = static_cast<std::int16_t>(std::llround(c * 32767.0));
+            }
+            frame.frame->pts = offset;
+            checkAv(avcodec_send_frame(segEnc.ctx, frame.frame), "avcodec_send_frame(paused)");
+            drainSeg();
+            offset += n;
+        }
+        checkAv(avcodec_send_frame(segEnc.ctx, nullptr), "avcodec_send_frame(paused flush)");
+        drainSeg();
+    };
+
+    const auto seg1Frames = static_cast<std::int64_t>(std::llround(seg1Sec * sampleRate));
+    const auto seg2Frames = static_cast<std::int64_t>(std::llround(seg2Sec * sampleRate));
+    const auto seg1 = generateSine(sampleRate, channels, seg1Frames, 220.0, 0.2);
+
+    auto seg2 = generateSine(sampleRate, channels, seg2Frames, 220.0, 0.15);
+    const auto clickFrame = static_cast<std::int64_t>(std::llround(clickOffsetInSeg2Sec * sampleRate));
+    for (int k = -3; k <= 3; ++k)
+    {
+        const std::int64_t idx = clickFrame + k;
+        if (idx < 0 || idx >= seg2Frames)
+            continue;
+        const double w = 0.5 * (1.0 + std::cos(std::numbers::pi * static_cast<double>(k) / 4.0));
+        for (int c = 0; c < channels; ++c)
+            seg2[static_cast<std::size_t>(idx) * static_cast<std::size_t>(channels) + static_cast<std::size_t>(c)] =
+                static_cast<float>(0.95 * w);
+    }
+
+    writeSegment(seg1, 0.0);
+    writeSegment(seg2, seg1Sec + pauseSec);
+    checkAv(av_write_trailer(fmt.ctx), "av_write_trailer(paused mkv)");
+}
+
+void generateLeadingCorruptMkv(const std::filesystem::path &path, int sampleRate, int channels, bool includeVideo,
+                               double videoDurationSec, double audioStartOffsetSec, double corruptFirstDurationSec,
+                               double validDurationSec, double clickTimeFromZeroSec)
+{
+    const std::string outUtf8 = detail::pathToUtf8(path);
+
+    OutFmtGuard fmt;
+    checkAv(avformat_alloc_output_context2(&fmt.ctx, nullptr, "matroska", outUtf8.c_str()),
+            "avformat_alloc_output_context2(leading corrupt mkv)");
+
+    AVStream *vStream = nullptr;
+    CodecCtxGuard vEnc;
+    constexpr int kFps = 10;
+    if (includeVideo)
+    {
+        const AVCodec *vCodec = avcodec_find_encoder(AV_CODEC_ID_MPEG4);
+        if (vCodec == nullptr)
+            throw std::runtime_error("Native mpeg4 video encoder not found");
+        vStream = avformat_new_stream(fmt.ctx, vCodec);
+        vEnc.ctx = avcodec_alloc_context3(vCodec);
+        vEnc.ctx->width = 64;
+        vEnc.ctx->height = 64;
+        vEnc.ctx->pix_fmt = AV_PIX_FMT_YUV420P;
+        vEnc.ctx->time_base = AVRational{1, kFps};
+        vEnc.ctx->framerate = AVRational{kFps, 1};
+        vEnc.ctx->bit_rate = 100000;
+        vEnc.ctx->gop_size = 5;
+        vEnc.ctx->flags |= AV_CODEC_FLAG_GLOBAL_HEADER;
+        checkAv(avcodec_open2(vEnc.ctx, vCodec, nullptr), "avcodec_open2(leading corrupt video)");
+        checkAv(avcodec_parameters_from_context(vStream->codecpar, vEnc.ctx), "avcodec_parameters_from_context(video)");
+        vStream->time_base = AVRational{1, 1000};
+    }
+
+    const AVCodec *aCodec = avcodec_find_encoder(AV_CODEC_ID_FLAC);
+    if (aCodec == nullptr)
+        throw std::runtime_error("Native flac encoder not found");
+
+    AVStream *aStream = avformat_new_stream(fmt.ctx, aCodec);
+    CodecCtxGuard aEnc;
+    aEnc.ctx = avcodec_alloc_context3(aCodec);
+    aEnc.ctx->sample_rate = sampleRate;
+    av_channel_layout_default(&aEnc.ctx->ch_layout, channels);
+    aEnc.ctx->sample_fmt = AV_SAMPLE_FMT_S16;
+    aEnc.ctx->time_base = AVRational{1, sampleRate};
+    aEnc.ctx->flags |= AV_CODEC_FLAG_GLOBAL_HEADER;
+    checkAv(avcodec_open2(aEnc.ctx, aCodec, nullptr), "avcodec_open2(leading corrupt audio)");
+    checkAv(avcodec_parameters_from_context(aStream->codecpar, aEnc.ctx), "avcodec_parameters_from_context(audio)");
+    aStream->time_base = AVRational{1, 1000};
+
+    checkAv(avio_open(&fmt.ctx->pb, outUtf8.c_str(), AVIO_FLAG_WRITE), "avio_open(leading corrupt mkv)");
+    checkAv(avformat_write_header(fmt.ctx, nullptr), "avformat_write_header(leading corrupt mkv)");
+
+    PacketGuard pkt;
+    pkt.pkt = av_packet_alloc();
+
+    if (includeVideo && vEnc.ctx != nullptr && vStream != nullptr)
+    {
+        const int totalVideoFrames = std::max(1, static_cast<int>(std::llround(videoDurationSec * kFps)));
+        FrameGuard vFrame;
+        vFrame.frame = av_frame_alloc();
+        vFrame.frame->format = vEnc.ctx->pix_fmt;
+        vFrame.frame->width = vEnc.ctx->width;
+        vFrame.frame->height = vEnc.ctx->height;
+        checkAv(av_frame_get_buffer(vFrame.frame, 0), "av_frame_get_buffer(video)");
+        for (int i = 0; i < totalVideoFrames; ++i)
+        {
+            checkAv(av_frame_make_writable(vFrame.frame), "av_frame_make_writable(video)");
+            std::memset(vFrame.frame->data[0], 80,
+                        static_cast<std::size_t>(vFrame.frame->linesize[0] * vFrame.frame->height));
+            std::memset(vFrame.frame->data[1], 128,
+                        static_cast<std::size_t>(vFrame.frame->linesize[1] * (vFrame.frame->height / 2)));
+            std::memset(vFrame.frame->data[2], 128,
+                        static_cast<std::size_t>(vFrame.frame->linesize[2] * (vFrame.frame->height / 2)));
+            vFrame.frame->pts = i;
+            checkAv(avcodec_send_frame(vEnc.ctx, vFrame.frame), "avcodec_send_frame(video)");
+            drainEncodedPackets(vEnc.ctx, fmt.ctx, vStream, pkt.pkt);
+        }
+        checkAv(avcodec_send_frame(vEnc.ctx, nullptr), "avcodec_send_frame(video flush)");
+        drainEncodedPackets(vEnc.ctx, fmt.ctx, vStream, pkt.pkt);
+    }
+
+    // Packet 0: undecodable garbage at audioStartOffsetSec lasting corruptFirstDurationSec.
+    const std::int64_t corruptPtsMs = static_cast<std::int64_t>(std::llround(audioStartOffsetSec * 1000.0));
+    const std::int64_t corruptDurMs = static_cast<std::int64_t>(std::llround(corruptFirstDurationSec * 1000.0));
+    av_packet_unref(pkt.pkt);
+    checkAv(av_new_packet(pkt.pkt, 32), "av_new_packet(leading corrupt)");
+    std::memset(pkt.pkt->data, 0xA5, 32);
+    pkt.pkt->stream_index = aStream->index;
+    pkt.pkt->pts = corruptPtsMs;
+    pkt.pkt->dts = corruptPtsMs;
+    pkt.pkt->duration = corruptDurMs;
+    checkAv(av_interleaved_write_frame(fmt.ctx, pkt.pkt), "av_interleaved_write_frame(leading corrupt)");
+
+    // Valid audio starting at audioStartOffsetSec + corruptFirstDurationSec,
+    // containing a sharp click at clickTimeFromZeroSec.
+    const double validStartSec = audioStartOffsetSec + corruptFirstDurationSec;
+    const auto validFrames = static_cast<std::int64_t>(std::llround(validDurationSec * sampleRate));
+    auto validSamples = generateSine(sampleRate, channels, validFrames, 220.0, 0.15);
+    const auto clickInValid =
+        static_cast<std::int64_t>(std::llround((clickTimeFromZeroSec - validStartSec) * sampleRate));
+    for (int k = -3; k <= 3; ++k)
+    {
+        const std::int64_t idx = clickInValid + k;
+        if (idx < 0 || idx >= validFrames)
+            continue;
+        const double w = 0.5 * (1.0 + std::cos(std::numbers::pi * static_cast<double>(k) / 4.0));
+        for (int c = 0; c < channels; ++c)
+            validSamples[static_cast<std::size_t>(idx) * static_cast<std::size_t>(channels) +
+                         static_cast<std::size_t>(c)] = static_cast<float>(0.95 * w);
+    }
+
+    const int frameSize = aEnc.ctx->frame_size > 0 ? aEnc.ctx->frame_size : 4096;
+    const std::int64_t basePtsSamples = static_cast<std::int64_t>(std::llround(validStartSec * sampleRate));
+    FrameGuard aFrame;
+    aFrame.frame = av_frame_alloc();
+
+    auto drainValid = [&] {
+        for (;;)
+        {
+            const int r = avcodec_receive_packet(aEnc.ctx, pkt.pkt);
+            if (r == AVERROR(EAGAIN) || r == AVERROR_EOF)
+                break;
+            checkAv(r, "avcodec_receive_packet(leading valid)");
+            pkt.pkt->pts += basePtsSamples;
+            pkt.pkt->dts = pkt.pkt->pts;
+            av_packet_rescale_ts(pkt.pkt, aEnc.ctx->time_base, aStream->time_base);
+            pkt.pkt->stream_index = aStream->index;
+            checkAv(av_interleaved_write_frame(fmt.ctx, pkt.pkt), "av_interleaved_write_frame(leading valid)");
+            av_packet_unref(pkt.pkt);
+        }
+    };
+
+    for (std::int64_t offset = 0; offset < validFrames;)
+    {
+        const int n = static_cast<int>(std::min<std::int64_t>(frameSize, validFrames - offset));
+        av_frame_unref(aFrame.frame);
+        aFrame.frame->nb_samples = n;
+        aFrame.frame->format = AV_SAMPLE_FMT_S16;
+        aFrame.frame->sample_rate = sampleRate;
+        checkAv(av_channel_layout_copy(&aFrame.frame->ch_layout, &aEnc.ctx->ch_layout), "av_channel_layout_copy");
+        checkAv(av_frame_get_buffer(aFrame.frame, 0), "av_frame_get_buffer");
+        checkAv(av_frame_make_writable(aFrame.frame), "av_frame_make_writable");
+        auto *dst = reinterpret_cast<std::int16_t *>(aFrame.frame->data[0]);
+        for (int i = 0; i < n * channels; ++i)
+        {
+            const float c = std::clamp(validSamples[static_cast<std::size_t>(offset * channels + i)], -1.0f, 1.0f);
+            dst[i] = static_cast<std::int16_t>(std::llround(c * 32767.0));
+        }
+        aFrame.frame->pts = offset;
+        checkAv(avcodec_send_frame(aEnc.ctx, aFrame.frame), "avcodec_send_frame(leading valid)");
+        drainValid();
+        offset += n;
+    }
+    checkAv(avcodec_send_frame(aEnc.ctx, nullptr), "avcodec_send_frame(leading valid flush)");
+    drainValid();
+
+    checkAv(av_write_trailer(fmt.ctx), "av_write_trailer(leading corrupt mkv)");
+}
+
 std::vector<float> generateSine(int sampleRate, int channels, std::int64_t frames, double freqHz, double amplitude)
 {
     std::vector<float> out(static_cast<std::size_t>(frames) * static_cast<std::size_t>(channels), 0.0f);

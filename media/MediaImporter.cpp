@@ -33,6 +33,7 @@ extern "C"
 #include <optional>
 #include <string>
 #include <string_view>
+#include <type_traits>
 #include <utility>
 #include <vector>
 
@@ -63,6 +64,17 @@ constexpr double kMinKnownDamageSilenceCapSec = 2.0;
 constexpr double kMaxAbsoluteDamageSilenceCapSec = 60.0;
 constexpr double kUnknownDurationDamageSilenceCapSec = 10.0;
 constexpr double kKnownDurationDamageSilenceRatio = 0.25;
+
+// Dedicated safety cap for legitimate container PTS pauses (separate from the
+// damage silence budget so healthy sparse tracks are never truncated).
+// - When container/stream duration is known: allow at most declared duration
+//   plus 1 s of tolerance, capped absolutely at 10 minutes (600 s).
+// - When duration is unknown: cap at 60 s (consistent with video offset cap).
+// - Also enforce a 256 MiB output ceiling across all sample rates/channels so
+//   even high-rate hostile files cannot expand into gigabytes of silence.
+constexpr double kMaxAbsoluteTimelineGapSilenceSec = 600.0;
+constexpr double kUnknownDurationTimelineGapSilenceSec = 60.0;
+constexpr std::uint64_t kMaxTimelineGapSilenceBytes = 256ULL * 1024ULL * 1024ULL;
 
 constexpr int kMaxResamplerChunkFrames = 65536;
 
@@ -385,6 +397,29 @@ bool isExactDurationDemuxer(const char *formatNames)
     return false;
 }
 
+bool isContiguousElementaryAudioDemuxer(const char *formatNames)
+{
+    if (formatNames == nullptr)
+        return false;
+    static constexpr std::string_view kContiguous[] = {"flac", "wav", "aiff", "mp3", "aac"};
+    std::string_view all(formatNames);
+    std::size_t pos = 0;
+    while (pos < all.size())
+    {
+        std::size_t comma = all.find(',', pos);
+        if (comma == std::string_view::npos)
+            comma = all.size();
+        const std::string_view token = all.substr(pos, comma - pos);
+        for (std::string_view name : kContiguous)
+        {
+            if (token == name)
+                return true;
+        }
+        pos = comma + 1;
+    }
+    return false;
+}
+
 bool hasTruncatedContainerHeader(detail::SourceFile &file, const char *formatNames)
 {
     if (formatNames == nullptr)
@@ -554,7 +589,7 @@ class ProgressTracker
         if (!known_ || callback_ == nullptr || !(*callback_))
             return;
         const double clamped = std::clamp(value, 0.0, 1.0);
-        if (clamped < lastReported_)
+        if (hasReported_ && clamped <= lastReported_)
             return;
         if (hasReported_ && clamped < 1.0 && (clamped - lastReported_) < 0.01)
             return;
@@ -587,6 +622,8 @@ struct ResamplerState
     int inRate = 0;
     int outChannels = 0;
     int outRate = 0;
+    std::int64_t totalInputFrames = 0;
+    std::int64_t totalOutputFrames = 0;
     std::vector<float> outBuffer;
 
     std::optional<DecodeError> drain(detail::WavWriter &writer)
@@ -614,6 +651,63 @@ struct ResamplerState
             std::string writeErr;
             if (!writer.writeInterleavedFrames(outBuffer.data(), static_cast<std::size_t>(converted), writeErr))
                 return DecodeError{DecodeErrorCode::WriteFailed, std::move(writeErr)};
+            totalOutputFrames += converted;
+        }
+
+        // Work around libswresample's invert_initial_buffer() limitation: when
+        // an entire stream has fewer input samples than filter_length + 1 (e.g.
+        // an 8-sample 44.1 kHz WAV resampled to 48 kHz), even EOF flush returns
+        // 0 samples. Feed format-aware silence until the initial FIR buffer
+        // unlocks, and emit only the expected resampled frame count.
+        if (totalInputFrames > 0 && totalOutputFrames == 0 && inRate > 0 && outRate > 0 && inRate != outRate &&
+            inLayout.layout.nb_channels > 0 && inFormat != AV_SAMPLE_FMT_NONE)
+        {
+            const std::int64_t expectedOutFrames =
+                std::max<std::int64_t>(1, av_rescale_rnd(totalInputFrames, outRate, inRate, AV_ROUND_NEAR_INF));
+            const double factor =
+                std::clamp((static_cast<double>(outRate) * 0.97) / static_cast<double>(inRate), 1e-4, 1.0);
+            const auto estFilterLen = static_cast<std::int64_t>(std::ceil(32.0 / factor));
+            const std::int64_t maxPadFrames = std::clamp<std::int64_t>(estFilterLen * 2 + 128, 128, 65536);
+
+            std::unique_ptr<AVFrame, AvFrameDeleter> padFrame(av_frame_alloc());
+            if (!padFrame)
+                return DecodeError{DecodeErrorCode::InternalError, "Failed to allocate resampler pad frame"};
+
+            const int padChunkFrames = static_cast<int>(std::min<std::int64_t>(maxPadFrames, 1024));
+            padFrame->format = inFormat;
+            padFrame->sample_rate = inRate;
+            padFrame->nb_samples = padChunkFrames;
+            if (av_channel_layout_copy(&padFrame->ch_layout, &inLayout.layout) < 0 ||
+                av_frame_get_buffer(padFrame.get(), 0) < 0)
+            {
+                return DecodeError{DecodeErrorCode::InternalError, "Failed to allocate resampler pad buffer"};
+            }
+            av_samples_set_silence(padFrame->extended_data, 0, padChunkFrames, inLayout.layout.nb_channels, inFormat);
+
+            std::int64_t padFed = 0;
+            std::int64_t remainingExpected = expectedOutFrames;
+            while (remainingExpected > 0 && padFed < maxPadFrames)
+            {
+                const int feedNow = static_cast<int>(std::min<std::int64_t>(padChunkFrames, maxPadFrames - padFed));
+                std::uint8_t *outPlanes[1] = {reinterpret_cast<std::uint8_t *>(outBuffer.data())};
+                const int converted = swr_convert(swr.get(), outPlanes, kMaxResamplerChunkFrames,
+                                                  const_cast<const std::uint8_t **>(padFrame->extended_data), feedNow);
+                if (converted < 0)
+                {
+                    return DecodeError{DecodeErrorCode::InternalError,
+                                       "Failed to flush short audio resampler: " + avErrorToString(converted)};
+                }
+                padFed += feedNow;
+                if (converted > 0)
+                {
+                    const auto toWrite = std::min<std::int64_t>(converted, remainingExpected);
+                    std::string writeErr;
+                    if (!writer.writeInterleavedFrames(outBuffer.data(), static_cast<std::size_t>(toWrite), writeErr))
+                        return DecodeError{DecodeErrorCode::WriteFailed, std::move(writeErr)};
+                    totalOutputFrames += toWrite;
+                    remainingExpected -= toWrite;
+                }
+            }
         }
 
         // FFmpeg's swr_convert(..., nullptr, 0) sets s->flushed = 1 permanently,
@@ -622,6 +716,8 @@ struct ResamplerState
         // next frame allocates a fresh context while preserving inRate for
         // lost-packet duration estimation.
         swr.reset();
+        totalInputFrames = 0;
+        totalOutputFrames = 0;
         return std::nullopt;
     }
 
@@ -696,6 +792,8 @@ struct ResamplerState
         inRate = srcRate;
         outChannels = targetChannels;
         outRate = targetRate;
+        totalInputFrames = 0;
+        totalOutputFrames = 0;
         swr = std::move(nextSwr);
         return std::nullopt;
     }
@@ -728,11 +826,14 @@ struct ResamplerState
             return DecodeError{DecodeErrorCode::CorruptedData,
                                "Audio resampling failed: " + avErrorToString(converted)};
 
+        totalInputFrames += frame->nb_samples;
+
         if (converted > 0)
         {
             std::string writeErr;
             if (!writer.writeInterleavedFrames(outBuffer.data(), static_cast<std::size_t>(converted), writeErr))
                 return DecodeError{DecodeErrorCode::WriteFailed, std::move(writeErr)};
+            totalOutputFrames += converted;
         }
 
         // Always ensure outBuffer holds at least kMaxResamplerChunkFrames before
@@ -760,6 +861,7 @@ struct ResamplerState
             std::string writeErr;
             if (!writer.writeInterleavedFrames(outBuffer.data(), static_cast<std::size_t>(converted), writeErr))
                 return DecodeError{DecodeErrorCode::WriteFailed, std::move(writeErr)};
+            totalOutputFrames += converted;
         }
         return std::nullopt;
     }
@@ -809,7 +911,8 @@ HashStatus computeSourceSha256(detail::SourceFile &file, const std::function<boo
         {
             const double hashFrac =
                 std::clamp(static_cast<double>(hashedBytes) / static_cast<double>(totalSize), 0.0, 1.0);
-            progress.report(0.98 + 0.02 * hashFrac);
+            // Reserve 1.0 strictly for the single pre-publish completion report.
+            progress.report(0.98 + 0.015 * hashFrac);
         }
     }
 
@@ -859,6 +962,18 @@ std::int64_t computeMaxDamageSilenceSamples(double knownDurationSec, int targetS
                                            kMinKnownDamageSilenceCapSec, kMaxAbsoluteDamageSilenceCapSec)
                               : kUnknownDurationDamageSilenceCapSec;
     return static_cast<std::int64_t>(std::llround(capSec * static_cast<double>(targetSampleRate)));
+}
+
+std::int64_t computeMaxTimelineGapSilenceSamples(double knownDurationSec, int targetSampleRate, int outputChannels)
+{
+    const double timeCapSec = knownDurationSec > 0.0
+                                  ? std::min(knownDurationSec + 1.0, kMaxAbsoluteTimelineGapSilenceSec)
+                                  : kUnknownDurationTimelineGapSilenceSec;
+    const auto timeCapSamples =
+        static_cast<std::int64_t>(std::llround(timeCapSec * static_cast<double>(targetSampleRate)));
+    const std::uint64_t bytesPerFrame = static_cast<std::uint64_t>(std::max(1, outputChannels)) * sizeof(float);
+    const auto byteCapSamples = static_cast<std::int64_t>(kMaxTimelineGapSilenceBytes / bytesPerFrame);
+    return std::min(timeCapSamples, byteCapSamples);
 }
 
 std::string buildWarningSummary(std::uint64_t corruptPackets, bool truncated, std::int64_t silenceFilledSamples)
@@ -1173,6 +1288,7 @@ DecodeResult decodeToWavWithHooks(const DecodeOptions &options, const DecodeHook
         std::uint64_t corruptPackets = 0;
         std::uint64_t consecutiveBadPackets = 0;
         std::int64_t silenceFilledSamples = 0;
+        std::int64_t timelineGapSilenceSamples = 0;
         bool truncated = false;
         bool lastPacketFailed = false;
         bool hitDamageSilenceLimit = false;
@@ -1182,6 +1298,7 @@ DecodeResult decodeToWavWithHooks(const DecodeOptions &options, const DecodeHook
         // subsequent good frame carries a valid PTS (e.g. FLAC exact sample
         // index), we fill the exact missing duration rather than guessing.
         std::optional<double> lastGoodFrameEndSec;
+        std::optional<double> firstLostPacketPtsSec;
         bool pendingDamageDetected = false;
         std::int64_t pendingEstimatedLostTargetSamples = 0;
         double silenceRemainder = 0.0;
@@ -1218,11 +1335,63 @@ DecodeResult decodeToWavWithHooks(const DecodeOptions &options, const DecodeHook
             return true;
         };
 
-        auto recordLostPacketEstimate = [&](const AVPacket *pkt) -> bool {
-            if (!writer.isOpen() || goodFramesDecoded == 0)
+        auto emitTimelineGapSilence = [&](double gapSec) -> bool {
+            if (!writer.isOpen() || gapSec <= 0.0)
                 return true;
 
+            const std::int64_t maxGapSamples =
+                computeMaxTimelineGapSilenceSamples(knownDurationSec, options.targetSampleRate, outputChannels);
+            const double maxGapSec = static_cast<double>(maxGapSamples) / static_cast<double>(options.targetSampleRate);
+            if (!std::isfinite(gapSec) || gapSec > maxGapSec + 1.0)
+            {
+                fatalError = DecodeError{DecodeErrorCode::CorruptedData, "Audio timeline PTS gap exceeds safety limit"};
+                return false;
+            }
+
+            const auto samplesToWrite =
+                static_cast<std::int64_t>(std::llround(gapSec * static_cast<double>(options.targetSampleRate)));
+            if (samplesToWrite <= 0)
+                return true;
+
+            if (timelineGapSilenceSamples >= maxGapSamples ||
+                samplesToWrite > (maxGapSamples - timelineGapSilenceSamples))
+            {
+                fatalError = DecodeError{DecodeErrorCode::CorruptedData, "Audio timeline PTS gap exceeds safety limit"};
+                return false;
+            }
+
+            // Flush resampler delay before inserting pause silence so the gap
+            // lands cleanly between adjacent segments and SwrContext resets.
+            if (auto err = resampler.drain(writer))
+            {
+                fatalError = std::move(*err);
+                return false;
+            }
+
+            std::string writeErr;
+            if (!writer.writeSilenceFrames(samplesToWrite, writeErr))
+            {
+                fatalError = DecodeError{DecodeErrorCode::WriteFailed, std::move(writeErr)};
+                return false;
+            }
+            timelineGapSilenceSamples += samplesToWrite;
+            return true;
+        };
+
+        auto recordLostPacketEstimate = [&](const AVPacket *pkt) -> bool {
             pendingDamageDetected = true;
+            if (goodFramesDecoded == 0 && !firstLostPacketPtsSec.has_value() && pkt != nullptr &&
+                audioStream->time_base.den > 0)
+            {
+                const std::int64_t rawPktPts = pkt->pts != AV_NOPTS_VALUE ? pkt->pts : pkt->dts;
+                if (rawPktPts != AV_NOPTS_VALUE)
+                {
+                    const double sec = static_cast<double>(rawPktPts) * av_q2d(audioStream->time_base);
+                    if (std::isfinite(sec))
+                        firstLostPacketPtsSec = sec;
+                }
+            }
+
             const int rate = resampler.inRate > 0 ? resampler.inRate : initialSourceRate;
             if (rate <= 0)
                 return true;
@@ -1231,7 +1400,12 @@ DecodeResult decodeToWavWithHooks(const DecodeOptions &options, const DecodeHook
             if (pkt != nullptr && pkt->duration > 0 && audioStream->time_base.den > 0)
                 lostSourceSamples = av_rescale_q(pkt->duration, audioStream->time_base, AVRational{1, rate});
             if (lostSourceSamples <= 0)
-                lostSourceSamples = lastGoodFrameSourceSamples > 0 ? lastGoodFrameSourceSamples : codecCtx->frame_size;
+            {
+                lostSourceSamples =
+                    lastGoodFrameSourceSamples > 0
+                        ? lastGoodFrameSourceSamples
+                        : (codecCtx->frame_size > 0 ? codecCtx->frame_size : audioStream->codecpar->frame_size);
+            }
 
             const std::int64_t maxLost = static_cast<std::int64_t>(rate) * kMaxBadPacketSilenceSec;
             lostSourceSamples = std::clamp<std::int64_t>(lostSourceSamples, 0, maxLost);
@@ -1295,76 +1469,265 @@ DecodeResult decodeToWavWithHooks(const DecodeOptions &options, const DecodeHook
                     return false;
                 }
 
+                const double maxDamageSec =
+                    static_cast<double>(maxDamageSilenceSamples) / static_cast<double>(options.targetSampleRate);
+
                 // Preserve audio start offset relative to video start when a video
-                // stream exists and audio begins after the video.
+                // stream exists and audio begins after the video, and also account
+                // for any leading damaged packet(s) without double-counting.
                 if (hasRealVideoStream && videoStartSec.has_value())
                 {
-                    const std::optional<double> firstAudioSec =
-                        framePtsSec.has_value() ? framePtsSec : streamStartSeconds(audioStream, formatCtx.get());
-
-                    if (firstAudioSec.has_value())
+                    if (framePtsSec.has_value())
                     {
-                        const double offsetSec = *firstAudioSec - *videoStartSec;
-                        const bool exceedsVideoDuration =
-                            videoDurationSec > 0.0 && offsetSec > (videoDurationSec + 1.0);
-                        if (!std::isfinite(offsetSec) || offsetSec > kMaxVideoAudioOffsetSec || exceedsVideoDuration)
+                        const double totalOffsetSec = *framePtsSec - *videoStartSec;
+                        if (!std::isfinite(totalOffsetSec))
                         {
                             fatalError = DecodeError{DecodeErrorCode::CorruptedData,
                                                      "Audio start offset relative to video exceeds safety limit"};
                             return false;
                         }
-                        if (offsetSec > 0.0)
+
+                        if (!pendingDamageDetected)
                         {
-                            const auto leadSamples =
-                                static_cast<std::int64_t>(std::llround(offsetSec * options.targetSampleRate));
-                            if (leadSamples > 0)
+                            const bool exceedsVideoDuration =
+                                videoDurationSec > 0.0 && totalOffsetSec > (videoDurationSec + 1.0);
+                            if (totalOffsetSec > kMaxVideoAudioOffsetSec || exceedsVideoDuration)
                             {
-                                std::string writeErr;
-                                if (!writer.writeSilenceFrames(leadSamples, writeErr))
-                                {
-                                    fatalError = DecodeError{DecodeErrorCode::WriteFailed, std::move(writeErr)};
-                                    return false;
-                                }
-                                leadingOffsetSamples = leadSamples;
+                                fatalError = DecodeError{DecodeErrorCode::CorruptedData,
+                                                         "Audio start offset relative to video exceeds safety limit"};
+                                return false;
                             }
+                            if (totalOffsetSec > 0.0)
+                            {
+                                const auto leadSamples =
+                                    static_cast<std::int64_t>(std::llround(totalOffsetSec * options.targetSampleRate));
+                                if (leadSamples > 0)
+                                {
+                                    std::string writeErr;
+                                    if (!writer.writeSilenceFrames(leadSamples, writeErr))
+                                    {
+                                        fatalError = DecodeError{DecodeErrorCode::WriteFailed, std::move(writeErr)};
+                                        return false;
+                                    }
+                                    leadingOffsetSamples = leadSamples;
+                                }
+                            }
+                        }
+                        else
+                        {
+                            // Split totalOffsetSec into legitimate video-to-audio start
+                            // offset and leading damage silence so the damaged interval
+                            // is never counted twice.
+                            double videoOffsetSec = 0.0;
+                            double damageLeadSec = 0.0;
+                            if (totalOffsetSec > 0.0)
+                            {
+                                if (firstLostPacketPtsSec.has_value() && *framePtsSec > *firstLostPacketPtsSec)
+                                {
+                                    videoOffsetSec = std::max(0.0, *firstLostPacketPtsSec - *videoStartSec);
+                                    damageLeadSec = *framePtsSec - std::max(*videoStartSec, *firstLostPacketPtsSec);
+                                }
+                                else
+                                {
+                                    const double estDamageSec = static_cast<double>(pendingEstimatedLostTargetSamples) /
+                                                                static_cast<double>(options.targetSampleRate);
+                                    damageLeadSec = std::min(totalOffsetSec, std::max(0.0, estDamageSec));
+                                    videoOffsetSec = totalOffsetSec - damageLeadSec;
+                                }
+                            }
+                            else if (firstLostPacketPtsSec.has_value() && *framePtsSec > *firstLostPacketPtsSec)
+                            {
+                                damageLeadSec = *framePtsSec - *firstLostPacketPtsSec;
+                            }
+                            else
+                            {
+                                damageLeadSec = static_cast<double>(pendingEstimatedLostTargetSamples) /
+                                                static_cast<double>(options.targetSampleRate);
+                            }
+
+                            const bool exceedsVideoDuration =
+                                videoDurationSec > 0.0 && videoOffsetSec > (videoDurationSec + 1.0);
+                            if (!std::isfinite(videoOffsetSec) || videoOffsetSec > kMaxVideoAudioOffsetSec ||
+                                exceedsVideoDuration)
+                            {
+                                fatalError = DecodeError{DecodeErrorCode::CorruptedData,
+                                                         "Audio start offset relative to video exceeds safety limit"};
+                                return false;
+                            }
+                            if (!std::isfinite(damageLeadSec) || damageLeadSec > maxDamageSec + 1.0)
+                            {
+                                truncated = true;
+                                hitDamageSilenceLimit = true;
+                                return false;
+                            }
+
+                            if (videoOffsetSec > 0.0)
+                            {
+                                const auto leadSamples =
+                                    static_cast<std::int64_t>(std::llround(videoOffsetSec * options.targetSampleRate));
+                                if (leadSamples > 0)
+                                {
+                                    std::string writeErr;
+                                    if (!writer.writeSilenceFrames(leadSamples, writeErr))
+                                    {
+                                        fatalError = DecodeError{DecodeErrorCode::WriteFailed, std::move(writeErr)};
+                                        return false;
+                                    }
+                                    leadingOffsetSamples = leadSamples;
+                                }
+                            }
+
+                            std::int64_t damageLeadSamples = 0;
+                            if (damageLeadSec > 0.0005)
+                            {
+                                damageLeadSamples = static_cast<std::int64_t>(
+                                    std::llround(damageLeadSec * static_cast<double>(options.targetSampleRate)));
+                            }
+                            if (damageLeadSamples > 0 && !emitBoundedDamageSilence(damageLeadSamples))
+                                return false;
+                        }
+                    }
+                    else
+                    {
+                        const std::optional<double> firstAudioSec =
+                            firstLostPacketPtsSec.has_value() ? firstLostPacketPtsSec
+                                                              : streamStartSeconds(audioStream, formatCtx.get());
+                        if (firstAudioSec.has_value())
+                        {
+                            const double offsetSec = *firstAudioSec - *videoStartSec;
+                            const bool exceedsVideoDuration =
+                                videoDurationSec > 0.0 && offsetSec > (videoDurationSec + 1.0);
+                            if (!std::isfinite(offsetSec) || offsetSec > kMaxVideoAudioOffsetSec ||
+                                exceedsVideoDuration)
+                            {
+                                fatalError = DecodeError{DecodeErrorCode::CorruptedData,
+                                                         "Audio start offset relative to video exceeds safety limit"};
+                                return false;
+                            }
+                            if (offsetSec > 0.0)
+                            {
+                                const auto leadSamples =
+                                    static_cast<std::int64_t>(std::llround(offsetSec * options.targetSampleRate));
+                                if (leadSamples > 0)
+                                {
+                                    std::string writeErr;
+                                    if (!writer.writeSilenceFrames(leadSamples, writeErr))
+                                    {
+                                        fatalError = DecodeError{DecodeErrorCode::WriteFailed, std::move(writeErr)};
+                                        return false;
+                                    }
+                                    leadingOffsetSamples = leadSamples;
+                                }
+                            }
+                        }
+
+                        if (pendingDamageDetected && pendingEstimatedLostTargetSamples > 0)
+                        {
+                            if (!emitBoundedDamageSilence(pendingEstimatedLostTargetSamples))
+                                return false;
                         }
                     }
                 }
-            }
-            else if (pendingDamageDetected || (lastGoodFrameEndSec.has_value() && framePtsSec.has_value()))
-            {
-                // Resolve missing silence for damaged regions. Prefer exact PTS
-                // gap when the container/codec provides exact frame timestamps
-                // (e.g. FLAC frame sample indices); otherwise fall back to the
-                // accumulated bad-packet duration estimate.
-                std::int64_t silenceToEmit = 0;
-                if (lastGoodFrameEndSec.has_value() && framePtsSec.has_value())
+                else if (pendingDamageDetected)
                 {
-                    const double gapSec = *framePtsSec - *lastGoodFrameEndSec;
-                    if (pendingDamageDetected && gapSec > 0.0005)
+                    // Audio-only stream with recorded loss before the first good
+                    // frame: fill leading silence from reliable PTS delta or fall
+                    // back to accumulated lost-packet estimate, within damage cap.
+                    // Without recorded loss, nothing is emitted so MP3/AAC priming
+                    // delay is never turned into silence.
+                    std::int64_t damageLeadSamples = 0;
+                    if (framePtsSec.has_value())
                     {
-                        silenceToEmit = static_cast<std::int64_t>(
-                            std::llround(gapSec * static_cast<double>(options.targetSampleRate)));
+                        const double originSec = firstLostPacketPtsSec.value_or(
+                            streamStartSeconds(audioStream, formatCtx.get()).value_or(0.0));
+                        const double gapSec = *framePtsSec - originSec;
+                        if (!std::isfinite(gapSec) || gapSec > maxDamageSec + 1.0)
+                        {
+                            truncated = true;
+                            hitDamageSilenceLimit = true;
+                            return false;
+                        }
+                        if (gapSec > 0.0005)
+                        {
+                            damageLeadSamples = static_cast<std::int64_t>(
+                                std::llround(gapSec * static_cast<double>(options.targetSampleRate)));
+                        }
                     }
-                    else if (!pendingDamageDetected && gapSec > 0.005)
-                    {
-                        // Parser silently skipped damaged frame(s) during resync
-                        // without delivering an error packet.
-                        ++corruptPackets;
-                        silenceToEmit = static_cast<std::int64_t>(
-                            std::llround(gapSec * static_cast<double>(options.targetSampleRate)));
-                    }
+                    if (damageLeadSamples <= 0)
+                        damageLeadSamples = pendingEstimatedLostTargetSamples;
+
+                    if (damageLeadSamples > 0 && !emitBoundedDamageSilence(damageLeadSamples))
+                        return false;
                 }
-                if (pendingDamageDetected && silenceToEmit <= 0)
-                    silenceToEmit = pendingEstimatedLostTargetSamples;
 
                 pendingDamageDetected = false;
                 pendingEstimatedLostTargetSamples = 0;
+            }
+            else if (pendingDamageDetected || (lastGoodFrameEndSec.has_value() && framePtsSec.has_value()))
+            {
+                const bool isContiguousElementary =
+                    formatCtx->iformat != nullptr && isContiguousElementaryAudioDemuxer(formatCtx->iformat->name);
+                const bool hasGap = lastGoodFrameEndSec.has_value() && framePtsSec.has_value();
+                const double gapSec = hasGap ? (*framePtsSec - *lastGoodFrameEndSec) : 0.0;
+                const double maxDamageSec =
+                    static_cast<double>(maxDamageSilenceSamples) / static_cast<double>(options.targetSampleRate);
 
-                if (silenceToEmit > 0)
+                if (pendingDamageDetected)
                 {
-                    if (!emitBoundedDamageSilence(silenceToEmit))
+                    // Resolve missing silence for damaged regions. Prefer exact PTS
+                    // gap when the container/codec provides exact frame timestamps
+                    // (e.g. FLAC frame sample indices); otherwise fall back to the
+                    // accumulated bad-packet duration estimate.
+                    std::int64_t silenceToEmit = 0;
+                    if (hasGap && gapSec > 0.0005)
+                    {
+                        if (!std::isfinite(gapSec) || gapSec > maxDamageSec + 1.0)
+                        {
+                            truncated = true;
+                            hitDamageSilenceLimit = true;
+                            return false;
+                        }
+                        silenceToEmit = static_cast<std::int64_t>(
+                            std::llround(gapSec * static_cast<double>(options.targetSampleRate)));
+                    }
+                    if (silenceToEmit <= 0)
+                        silenceToEmit = pendingEstimatedLostTargetSamples;
+
+                    pendingDamageDetected = false;
+                    pendingEstimatedLostTargetSamples = 0;
+
+                    if (silenceToEmit > 0 && !emitBoundedDamageSilence(silenceToEmit))
                         return false;
+                }
+                else if (hasGap && gapSec > 0.005)
+                {
+                    if (isContiguousElementary)
+                    {
+                        // Elementary audio streams (e.g. raw FLAC) have no sparse
+                        // container timeline; a PTS jump > 5 ms without an explicit
+                        // packet error means the parser silently skipped damaged
+                        // frame(s) during resync.
+                        ++corruptPackets;
+                        if (!std::isfinite(gapSec) || gapSec > maxDamageSec + 1.0)
+                        {
+                            truncated = true;
+                            hitDamageSilenceLimit = true;
+                            return false;
+                        }
+                        const auto silenceToEmit = static_cast<std::int64_t>(
+                            std::llround(gapSec * static_cast<double>(options.targetSampleRate)));
+                        if (silenceToEmit > 0 && !emitBoundedDamageSilence(silenceToEmit))
+                            return false;
+                    }
+                    else
+                    {
+                        // Legitimate timeline pause in a sparse-capable container
+                        // (e.g. Matroska, MP4, Ogg): fill exact silence without
+                        // consuming the damage budget or marking truncated, while
+                        // still enforcing a dedicated hostile-PTS safety ceiling.
+                        if (!emitTimelineGapSilence(gapSec))
+                            return false;
+                    }
                 }
             }
 
@@ -1550,15 +1913,23 @@ DecodeResult decodeToWavWithHooks(const DecodeOptions &options, const DecodeHook
             }
         }
 
-        if (goodFramesDecoded == 0 || !writer.isOpen() || writer.framesWritten() <= 0)
+        if (goodFramesDecoded == 0 || !writer.isOpen())
         {
             return DecodeResult::failure(DecodeErrorCode::CorruptedData,
                                          "Audio stream yielded no decodable audio samples");
         }
 
-        // Drain resampler at EOF so no trailing samples remain buffered.
+        // Drain resampler at EOF BEFORE checking writer.framesWritten() so very
+        // short inputs whose samples stay buffered in the FIR delay line until
+        // EOF are flushed out and accepted.
         if (auto err = resampler.drain(writer))
             return DecodeResult::failure(err->code, std::move(err->message));
+
+        if (writer.framesWritten() <= 0)
+        {
+            return DecodeResult::failure(DecodeErrorCode::CorruptedData,
+                                         "Audio stream yielded no decodable audio samples");
+        }
 
         if (lastPacketFailed || pendingDamageDetected)
             truncated = true;
@@ -1605,22 +1976,12 @@ DecodeResult decodeToWavWithHooks(const DecodeOptions &options, const DecodeHook
                 return DecodeResult::failure(DecodeErrorCode::WriteFailed, std::move(finErr));
         }
 
-        if (hooks.beforePublish)
-            hooks.beforePublish();
-
-        if (checkCancelled())
-            return DecodeResult::cancelledResult();
-
-        {
-            std::string pubErr;
-            const auto pubStatus = writer.publishNoOverwrite(options.outputPath, pubErr);
-            if (pubStatus == PublishStatus::AlreadyExists)
-                return DecodeResult::failure(DecodeErrorCode::OutputAlreadyExists, std::move(pubErr));
-            if (pubStatus != PublishStatus::Ok)
-                return DecodeResult::failure(DecodeErrorCode::WriteFailed, std::move(pubErr));
-        }
-
-        progress.report(1.0);
+        // Assemble the entire result and run all user-facing callbacks (including
+        // the 100% progress notification) BEFORE atomic publish so any exception
+        // or OOM unwinds cleanly and deletes the temporary file without leaving
+        // a published output behind.
+        static_assert(std::is_nothrow_move_constructible_v<DecodeResult>,
+                      "DecodeResult must be nothrow move-constructible after publish");
 
         DecodedMediaInfo info;
         info.sampleRate = options.targetSampleRate;
@@ -1637,7 +1998,29 @@ DecodeResult decodeToWavWithHooks(const DecodeOptions &options, const DecodeHook
         info.warningCount = corruptPackets + (truncated && corruptPackets == 0 ? 1ULL : 0ULL);
         info.warningSummary = buildWarningSummary(corruptPackets, truncated, silenceFilledSamples);
         info.usedRf64 = usedRf64;
-        return DecodeResult::success(std::move(info));
+        DecodeResult successResult = DecodeResult::success(std::move(info));
+
+        if (hooks.beforePublish)
+            hooks.beforePublish();
+
+        if (checkCancelled())
+            return DecodeResult::cancelledResult();
+
+        progress.report(1.0);
+
+        if (checkCancelled())
+            return DecodeResult::cancelledResult();
+
+        {
+            std::string pubErr;
+            const auto pubStatus = writer.publishNoOverwrite(options.outputPath, pubErr);
+            if (pubStatus == PublishStatus::AlreadyExists)
+                return DecodeResult::failure(DecodeErrorCode::OutputAlreadyExists, std::move(pubErr));
+            if (pubStatus != PublishStatus::Ok)
+                return DecodeResult::failure(DecodeErrorCode::WriteFailed, std::move(pubErr));
+        }
+
+        return successResult;
     }
     catch (const std::bad_alloc &)
     {

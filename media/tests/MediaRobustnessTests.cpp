@@ -266,6 +266,45 @@ TEST_CASE("Corrupted packet in the middle produces warning and silence-fills wit
         CHECK(res.info->durationSamples <= 35LL * 48000LL);
     }
 
+    SECTION("Corrupted first packet preserves alignment of later click (audio-only and video+audio)")
+    {
+        // Audio-only: packet 0 [0.0, 0.1 s) is corrupted, valid audio [0.1, 1.0 s)
+        // has a sharp click at 0.50 s (sample 24000 @ 48 kHz).
+        const auto audioSrc = tmp.path() / "lead_corrupt_audio.mkv";
+        const auto audioDst = tmp.path() / "lead_corrupt_audio.wav";
+        generateLeadingCorruptMkv(audioSrc, 48000, 1, false, 0.0, 0.0, 0.1, 0.9, 0.50);
+
+        const auto audioRes = decodeToWav({audioSrc, audioDst, 48000, {}, {}});
+        REQUIRE(audioRes.ok());
+        REQUIRE(audioRes.info.has_value());
+        CHECK(audioRes.info->warningCount > 0);
+
+        const auto audioWav = readWavWithJuce(audioDst);
+        REQUIRE(audioWav.ok);
+        // Tolerance: <= 48 samples (1 ms Matroska timebase precision); without leading
+        // damage fill, the click shifts early by 4800 samples (100 ms).
+        const std::int64_t audioPeak = findPeakFrame(audioWav.interleaved, 1, 0, 16000, audioWav.numFrames - 16000);
+        CHECK(std::abs(audioPeak - 24000) <= 48);
+
+        // Video + delayed audio: video starts at 0.0 s, audio starts at 0.25 s,
+        // packet 0 [0.25, 0.35 s) is corrupted, valid audio [0.35, 1.25 s) has a
+        // sharp click at 0.75 s (sample 36000 @ 48 kHz). Must align at 36000 without
+        // shifting early OR double-counting the 0.10 s interval.
+        const auto videoSrc = tmp.path() / "lead_corrupt_video.mkv";
+        const auto videoDst = tmp.path() / "lead_corrupt_video.wav";
+        generateLeadingCorruptMkv(videoSrc, 48000, 1, true, 1.5, 0.25, 0.1, 0.9, 0.75);
+
+        const auto videoRes = decodeToWav({videoSrc, videoDst, 48000, {}, {}});
+        REQUIRE(videoRes.ok());
+        REQUIRE(videoRes.info.has_value());
+        CHECK(videoRes.info->warningCount > 0);
+
+        const auto videoWav = readWavWithJuce(videoDst);
+        REQUIRE(videoWav.ok);
+        const std::int64_t videoPeak = findPeakFrame(videoWav.interleaved, 1, 0, 24000, videoWav.numFrames - 24000);
+        CHECK(std::abs(videoPeak - 36000) <= 48);
+    }
+
     SECTION("Recognized header with completely unusable payload returns CorruptedData")
     {
         std::vector<std::uint8_t> brokenFlac(2048, 0xCC);

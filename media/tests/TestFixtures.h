@@ -67,6 +67,21 @@ void generateCorruptSilenceFloodMkv(const std::filesystem::path &path, int sampl
 void generateMultiFramePacketMkv(const std::filesystem::path &path, int sampleRate, int channels,
                                  const std::vector<float> &interleaved);
 
+// Generates a healthy sparse Matroska file with FLAC audio in [0, seg1Sec),
+// a clean timestamp pause of pauseSec (no corrupt packets), and audio in
+// [seg1Sec + pauseSec, seg1Sec + pauseSec + seg2Sec) containing a sharp click
+// at clickOffsetInSeg2Sec into the second segment.
+void generatePausedMkv(const std::filesystem::path &path, int sampleRate, int channels, double seg1Sec, double pauseSec,
+                       double seg2Sec, double clickOffsetInSeg2Sec);
+
+// Generates a Matroska file whose very first audio packet (at audioStartOffsetSec,
+// lasting corruptFirstDurationSec) is undecodable garbage, followed by valid FLAC
+// frames containing a sharp click at clickTimeFromZeroSec. Optionally includes an
+// MPEG-4 video stream starting at t = 0.
+void generateLeadingCorruptMkv(const std::filesystem::path &path, int sampleRate, int channels, bool includeVideo,
+                               double videoDurationSec, double audioStartOffsetSec, double corruptFirstDurationSec,
+                               double validDurationSec, double clickTimeFromZeroSec);
+
 // DSP measurement helpers for Catch2 assertions.
 std::vector<float> generateSine(int sampleRate, int channels, std::int64_t frames, double freqHz,
                                 double amplitude = 0.5);

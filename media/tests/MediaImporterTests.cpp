@@ -284,6 +284,28 @@ TEST_CASE("WAV mono and stereo decode cleanly and match JUCE WavAudioFormat", "[
         // Tolerance: linear-phase FIR resampler group delay / fractional sample rounding <= 4 samples (<0.1 ms).
         CHECK(std::abs(peakPos - 4800) <= 4);
     }
+
+    SECTION("Very short 8-sample WAV resampled from 44.1 kHz to 48 kHz succeeds after resampler drain")
+    {
+        const auto src = tmp.path() / "tiny_8.wav";
+        const auto dst = tmp.path() / "tiny_8_48k.wav";
+        std::vector<float> tiny = {0.0f, 0.25f, 0.5f, 0.75f, 0.5f, 0.25f, 0.0f, -0.25f};
+        writePcmWavFile(src, 44100, 1, tiny, true);
+
+        const auto res = decodeToWav({src, dst, 48000, {}, {}});
+        REQUIRE(res.ok());
+        REQUIRE(res.info.has_value());
+        CHECK(res.info->sampleRate == 48000);
+        CHECK(res.info->channels == 1);
+        CHECK(res.info->durationSamples > 0);
+        // 8 samples @ 44.1 kHz ~= 8.71 samples @ 48 kHz (+ resampler filter tail <= 32 samples).
+        CHECK(res.info->durationSamples <= 40);
+
+        const auto wav = readWavWithJuce(dst);
+        REQUIRE(wav.ok);
+        CHECK(wav.numFrames == res.info->durationSamples);
+        CHECK(measurePeakAmplitude(wav.interleaved, 1, 0, 0, wav.numFrames) > 0.2);
+    }
 }
 
 TEST_CASE("FLAC and ALAC decode cleanly, and 5.1 downmix stays within 0 dBFS", "[formats]")
@@ -380,6 +402,33 @@ TEST_CASE("FLAC and ALAC decode cleanly, and 5.1 downmix stays within 0 dBFS", "
         CHECK(wav.numFrames == kFrames);
         const double freq = estimateDominantFrequencyHz(wav.interleaved, 1, 0, 48000, 2000, kFrames - 4000);
         CHECK(freq == Catch::Approx(440.0).margin(0.5));
+    }
+
+    SECTION("Healthy Matroska with a legitimate 5 s pause keeps second segment intact and click aligned")
+    {
+        // Audio in [0, 1.0 s) and [6.0 s, 7.0 s) with a sharp click at 6.5 s (sample 312000 @ 48 kHz).
+        // Must fill the 5 s pause with exact silence, NOT consume the damage budget,
+        // NOT mark truncated, and NOT emit damage warnings.
+        const auto src = tmp.path() / "legit_pause.mkv";
+        const auto dst = tmp.path() / "legit_pause.wav";
+        generatePausedMkv(src, 48000, 1, 1.0, 5.0, 1.0, 0.5);
+
+        const auto res = decodeToWav({src, dst, 48000, {}, {}});
+        REQUIRE(res.ok());
+        REQUIRE(res.info.has_value());
+        CHECK(res.info->warningCount == 0);
+        CHECK_FALSE(res.info->truncated);
+        // Total duration: 7.0 s = 336000 samples (Matroska 1 ms timebase rounding <= 96 samples = 2 ms).
+        CHECK(std::abs(res.info->durationSamples - 336000) <= 96);
+
+        const auto wav = readWavWithJuce(dst);
+        REQUIRE(wav.ok);
+        CHECK(wav.numFrames == res.info->durationSamples);
+        // Pause interior [1.2 s, 5.8 s] must be pure silence.
+        CHECK(measurePeakAmplitude(wav.interleaved, 1, 0, 57600, 220800) == Catch::Approx(0.0).margin(1e-6));
+        // Click at 6.5 s (sample 312000) must land within <= 48 samples (1 ms Matroska timebase precision).
+        const std::int64_t peakPos = findPeakFrame(wav.interleaved, 1, 0, 288000, wav.numFrames - 288000);
+        CHECK(std::abs(peakPos - 312000) <= 48);
     }
 
     SECTION("5.1 full-scale in-phase source downmixes to stereo without exceeding 0 dBFS")
@@ -822,6 +871,41 @@ TEST_CASE("Error classification, playlist blocking, no-overwrite, and cleanup gu
         CHECK_FALSE(std::filesystem::exists(detail::toNativeLongPath(throwingDst)));
         CHECK(countFilesInDir(tmp.path()) == 1);
 
+        // Exception thrown specifically on each progress == 1.0 call must happen
+        // BEFORE atomic publish so neither the final WAV nor any temp file remains.
+        int totalFullProgressCalls = 0;
+        {
+            const auto baselineDst = tmp.path() / "baseline_progress_1.wav";
+            const auto baseRes = decodeToWav({src,
+                                              baselineDst,
+                                              48000,
+                                              [&](double p) {
+                                                  if (p >= 1.0)
+                                                      ++totalFullProgressCalls;
+                                              },
+                                              {}});
+            REQUIRE(baseRes.ok());
+            REQUIRE(totalFullProgressCalls >= 1);
+            std::filesystem::remove(detail::toNativeLongPath(baselineDst));
+        }
+        for (int throwOnCall = 1; throwOnCall <= totalFullProgressCalls; ++throwOnCall)
+        {
+            int seenFullCalls = 0;
+            const auto throwAtOneDst = tmp.path() / ("throws_at_1_" + std::to_string(throwOnCall) + ".wav");
+            CHECK_THROWS_AS(decodeToWav({src,
+                                         throwAtOneDst,
+                                         48000,
+                                         [&](double p) {
+                                             if (p >= 1.0 && ++seenFullCalls == throwOnCall)
+                                                 throw std::runtime_error("throw at progress 1.0");
+                                         },
+                                         {}}),
+                            std::runtime_error);
+            CHECK(seenFullCalls == throwOnCall);
+            CHECK_FALSE(std::filesystem::exists(detail::toNativeLongPath(throwAtOneDst)));
+            CHECK(countFilesInDir(tmp.path()) == 1);
+        }
+
         // Exception thrown from isCancelled inside FFmpeg C callbacks (read/seek/interrupt)
         // must be captured inside the C callback, abort cleanly, and rethrow in C++ without
         // leaving stray files behind.
@@ -850,6 +934,21 @@ TEST_CASE("Error classification, playlist blocking, no-overwrite, and cleanup gu
         generateMp4VideoFile(crafted, 1.0, true, 48000, 1, 440.0, 120.0);
 
         const auto res = decodeToWav({crafted, dst, 48000, {}, {}});
+        REQUIRE_FALSE(res.ok());
+        REQUIRE(res.error.has_value());
+        CHECK(res.error->code == DecodeErrorCode::CorruptedData);
+        CHECK_FALSE(std::filesystem::exists(detail::toNativeLongPath(dst)));
+        CHECK(countFilesInDir(tmp.path()) == 1);
+    }
+
+    SECTION("Hostile Matroska with an absurd multi-hour PTS gap is rejected without generating giant output")
+    {
+        const auto hostile = tmp.path() / "hostile_pts_gap.mkv";
+        const auto dst = tmp.path() / "hostile_pts_gap.wav";
+        // 0.2 s audio, then a 10000 s (~2.8 hour) PTS jump, then 0.2 s audio.
+        generatePausedMkv(hostile, 48000, 1, 0.2, 10000.0, 0.2, 0.1);
+
+        const auto res = decodeToWav({hostile, dst, 48000, {}, {}});
         REQUIRE_FALSE(res.ok());
         REQUIRE(res.error.has_value());
         CHECK(res.error->code == DecodeErrorCode::CorruptedData);
