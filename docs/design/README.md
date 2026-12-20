@@ -9,3 +9,5 @@ Ricardo escolheu em 19/12/2026 a proposta C, "etapas": uma barra guia a pessoa p
 - [Componentes, interações e contraste AA](componentes.md)
 
 Ricardo aprovou o visual em 19/12/2026.
+
+Em 20/12/2026 o app passou a ter três modos ([engenharia.md](../engenharia.md)). A tela acima, com a barra de etapas e a linha do tempo, vale para o **Estúdio**, da fase 3A em diante. As fases citadas em [componentes.md](componentes.md) são as antigas. Os tokens e os componentes básicos valem para os três modos. A tela da **Sala** ainda será desenhada (tarefa F1-21) e precisa da aprovação de Ricardo.

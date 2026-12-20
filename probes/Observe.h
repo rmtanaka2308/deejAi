@@ -4,6 +4,7 @@
 
 struct Counts
 {
+    uint64_t frees = 0;
     uint64_t allocations = 0;
     uint64_t alignedAllocations = 0;
     uint64_t mallocCalls = 0;
@@ -49,7 +50,10 @@ struct ControlReport
     void writeJson(std::ostream &out) const;
 };
 
+using CountsResolver = Counts *(*)() noexcept;
+
 extern thread_local Counts *activeCounts;
+extern thread_local CountsResolver activeCountsResolver;
 
 void initObserver();
 ControlReport runControls();

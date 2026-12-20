@@ -1,0 +1,1393 @@
+#include "ClipFades.h"
+#include "CommandBus.h"
+#include "Observe.h"
+#include "PlaybackImpl.h"
+#include <catch2/catch_test_macros.hpp>
+#include <limits>
+#include <random>
+#include <set>
+#include <thread>
+#include <tracktion_graph/tracktion_graph.h>
+
+namespace deejai
+{
+struct PlaybackTestAccess
+{
+    static auto &get(PlaybackEngine &engine)
+    {
+        return *engine.impl;
+    }
+};
+} // namespace deejai
+
+namespace
+{
+using namespace deejai;
+namespace te = tracktion;
+constexpr int rate = 48000, block = 256;
+constexpr int length = rate * 8;
+
+void writeWave(const juce::File &file, float value = 0.125f, int sampleRate = rate, bool ramp = false,
+               int numSamples = length, int numChannels = 2, float rightValue = std::numeric_limits<float>::quiet_NaN(),
+               bool floatingPoint = false)
+{
+    juce::AudioBuffer<float> buf(numChannels, numSamples);
+    for (int ch = 0; ch < numChannels; ++ch)
+    {
+        const float level = (ch == 1 && !std::isnan(rightValue)) ? rightValue : value;
+        for (int i = 0; i < numSamples; ++i)
+            buf.setSample(ch, i, ramp ? float(i % 1024) / 4096 : level);
+    }
+    juce::WavAudioFormat format;
+    std::unique_ptr<juce::OutputStream> stream(file.createOutputStream().release());
+    auto options = juce::AudioFormatWriterOptions{}
+                       .withSampleRate(sampleRate)
+                       .withNumChannels(numChannels)
+                       .withBitsPerSample(floatingPoint ? 32 : 24)
+                       .withSampleFormat(floatingPoint ? juce::AudioFormatWriterOptions::SampleFormat::floatingPoint
+                                                       : juce::AudioFormatWriterOptions::SampleFormat::integral);
+    auto writer = format.createWriterFor(stream, options);
+    REQUIRE(writer);
+    REQUIRE(writer->isFloatingPoint() == floatingPoint);
+    REQUIRE(writer->writeFromAudioSampleBuffer(buf, 0, numSamples));
+}
+
+std::filesystem::path toPath(const juce::File &file)
+{
+    const auto *utf8 = file.getFullPathName().toRawUTF8();
+    return std::filesystem::path(reinterpret_cast<const char8_t *>(utf8));
+}
+
+struct Fixture
+{
+    juce::ScopedJuceInitialiser_GUI gui;
+    juce::TemporaryFile file{".wav"};
+    PlaybackEngine::ResolvePath resolve = [this](const std::string &path) {
+        return toPath(file.getFile().getSiblingFile(path));
+    };
+    PlaybackEngine engine{resolve};
+    ProjectSnapshot project;
+    Id media = generateId(), first = generateId(), second = generateId();
+    Fixture()
+    {
+        project.id = generateId();
+        project.media.push_back({media, file.getFile().getFileName().toStdString(), "sha256:a", length});
+        project.tracks.push_back({generateId(), "A", {}, {}, {{first, media, 0, length}}});
+    }
+};
+
+void pump(int ms)
+{
+    juce::MessageManager::getInstance()->runDispatchLoopUntil(ms);
+}
+
+template <class Pred> bool waitUntil(Pred &&pred, int timeoutMs = 5000)
+{
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(timeoutMs);
+    while (!pred())
+    {
+        if (std::chrono::steady_clock::now() >= deadline)
+            return false;
+        pump(10);
+    }
+    return true;
+}
+
+struct WorkerObserver
+{
+    static constexpr int maxWorkers = 128;
+    // Phase: 0 = warmup, 1 = control, 2 = steady, 3 = off-cursor edits, 4 = live/BPM edits.
+    std::atomic<int> phase{0};
+    std::atomic<int> completedPhase{0};
+    std::atomic<bool> blockActive{false};
+    std::atomic<int> expectedWorkers{0};
+    std::atomic<int> registeredWorkers{0};
+    std::atomic<bool> overflow{false};
+    std::atomic<bool> controlArmed{false};
+    std::atomic<bool> controlTriggered{false};
+    std::atomic<bool> controlDone{false};
+    std::atomic<std::uint64_t> workerNodes[5]{};
+    std::thread::id deviceThread{};
+    Counts counts[5][maxWorkers]{};
+
+    static std::atomic<WorkerObserver *> active;
+
+    static int &workerSlot() noexcept
+    {
+        thread_local int slot = -1;
+        return slot;
+    }
+
+    static Counts *resolve() noexcept
+    {
+        auto *self = active.load(std::memory_order_acquire);
+        if (!self || !self->blockActive.load(std::memory_order_acquire))
+            return nullptr;
+        const int p = self->phase.load(std::memory_order_acquire);
+        if (p < 1 || p > 4)
+            return nullptr;
+        const int slot = workerSlot();
+        if (slot < 0 || slot >= maxWorkers)
+            return nullptr;
+        return &self->counts[p][slot];
+    }
+
+    void onNodeProcess()
+    {
+        const int p = phase.load(std::memory_order_acquire);
+        if (std::this_thread::get_id() == deviceThread)
+        {
+            if (p == 0 &&
+                registeredWorkers.load(std::memory_order_acquire) < expectedWorkers.load(std::memory_order_acquire))
+                std::this_thread::yield();
+            return;
+        }
+        auto &slot = workerSlot();
+        if (slot < 0)
+        {
+            slot = registeredWorkers.fetch_add(1, std::memory_order_acq_rel);
+            if (slot >= maxWorkers)
+                overflow.store(true, std::memory_order_release);
+            else
+                activeCountsResolver = &WorkerObserver::resolve;
+        }
+        if (p >= 0 && p <= 4)
+            workerNodes[p].fetch_add(1, std::memory_order_relaxed);
+        if (p == 0 &&
+            registeredWorkers.load(std::memory_order_acquire) < expectedWorkers.load(std::memory_order_acquire))
+        {
+            // Keep registered workers occupied briefly during warmup so remaining pool threads grab nodes.
+            std::this_thread::sleep_for(std::chrono::microseconds(250));
+            return;
+        }
+        if (p == 1 && controlArmed.load(std::memory_order_acquire) &&
+            !controlTriggered.exchange(true, std::memory_order_acq_rel))
+        {
+            auto *ptr = ::operator new(32);
+            ::operator delete(ptr);
+            void *volatile direct = std::malloc(32);
+            std::free(direct);
+            controlDone.store(true, std::memory_order_release);
+        }
+    }
+
+    Counts sum(int p) const noexcept
+    {
+        Counts total;
+        const int n = std::min(registeredWorkers.load(std::memory_order_acquire), maxWorkers);
+        for (int i = 0; i < n; ++i)
+        {
+            total.allocations += counts[p][i].allocations;
+            total.alignedAllocations += counts[p][i].alignedAllocations;
+            total.mallocCalls += counts[p][i].mallocCalls;
+            total.frees += counts[p][i].frees;
+            total.criticalSections += counts[p][i].criticalSections;
+            total.srwLocks += counts[p][i].srwLocks;
+            total.stdMutexes += counts[p][i].stdMutexes;
+            total.waits += counts[p][i].waits;
+        }
+        return total;
+    }
+};
+
+std::atomic<WorkerObserver *> WorkerObserver::active{nullptr};
+
+struct WorkerProbeNode final : tracktion::graph::Node
+{
+    explicit WorkerProbeNode(WorkerObserver &obs) : observer(obs)
+    {
+    }
+    tracktion::graph::NodeProperties getNodeProperties() override
+    {
+        return {true, false, 2, 0, 0};
+    }
+    bool isReadyToProcess() override
+    {
+        return true;
+    }
+    void process(ProcessContext &) override
+    {
+        observer.onNodeProcess();
+    }
+    WorkerObserver &observer;
+};
+
+TEST_CASE_METHOD(Fixture, "Hosted playback retains the active voice through edits", "[hosted]")
+{
+    initObserver();
+    Counts control;
+    activeCounts = &control;
+    auto *ptr = ::operator new(32);
+    ::operator delete(ptr);
+    activeCounts = nullptr;
+    REQUIRE(control.allocations == 1);
+    REQUIRE(control.frees == 1);
+    control.reset();
+    activeCounts = &control;
+    void *volatile direct = std::malloc(32);
+    std::free(direct);
+    activeCounts = nullptr;
+    REQUIRE(control.mallocCalls == 1);
+    REQUIRE(control.frees == 1);
+
+    writeWave(file.getFile());
+    // One file per track (#40). A second clip shares the playing voice's source.
+    juce::TemporaryFile other(".wav");
+    writeWave(other.getFile(), 0.0625f);
+    const auto otherId = generateId();
+    project.media.push_back({otherId, other.getFile().getFileName().toStdString(), "sha256:b", length});
+    project.tracks.push_back({generateId(), "B", {}, {}, {{generateId(), otherId, 0, length}}});
+    auto &clips = project.tracks.front().clips;
+    clips.push_back({second, media, 20, rate});
+    engine.apply(project);
+    auto &host = PlaybackTestAccess::get(engine);
+    auto *original = host.clips.at(first).wave.get();
+
+    WorkerObserver observer;
+    const int expectedWorkers = std::max(0, host.engine.getEngineBehaviour().getNumberOfCPUsToUseForAudio() - 1);
+    REQUIRE(expectedWorkers <= WorkerObserver::maxWorkers);
+    observer.expectedWorkers.store(expectedWorkers, std::memory_order_release);
+    WorkerObserver::active.store(&observer, std::memory_order_release);
+
+    std::jthread device;
+    struct Teardown
+    {
+        PlaybackEngine &engine;
+        te::Edit *edit;
+        std::jthread &device;
+        WorkerObserver &observer;
+        ~Teardown()
+        {
+            if (device.joinable())
+            {
+                device.request_stop();
+                device.join();
+            }
+            observer.blockActive.store(false, std::memory_order_release);
+            observer.phase.store(0, std::memory_order_release);
+            WorkerObserver::active.store(nullptr, std::memory_order_release);
+            engine.stop();
+            if (edit)
+            {
+                if (auto *ctx = edit->getCurrentPlaybackContext())
+                    ctx->setInsertOptionalLastStageNodeForDeviceCallback({});
+                edit->getTransport().freePlaybackContext();
+            }
+        }
+    } teardown{engine, host.edit.get(), device, observer};
+
+    engine.prepare();
+    REQUIRE(waitUntil([&] {
+        auto *out = host.engine.getDeviceManager().getDefaultWaveOutDevice();
+        return out && out->isEnabled() && host.edit->getCurrentPlaybackContext() != nullptr;
+    }));
+    auto *context = host.edit->getCurrentPlaybackContext();
+    REQUIRE(context);
+    context->setInsertOptionalLastStageNodeForDeviceCallback(
+        [&](te::OutputDevice &, const te::CreateNodeParams &, std::unique_ptr<tracktion::graph::Node> input) {
+            std::vector<std::unique_ptr<tracktion::graph::Node>> nodes;
+            nodes.push_back(std::move(input));
+            const int probes = std::max(1, expectedWorkers + 2);
+            for (int i = 0; i < probes; ++i)
+                nodes.push_back(std::make_unique<WorkerProbeNode>(observer));
+            return tracktion::graph::makeNode<tracktion::graph::SummingNode>(std::move(nodes));
+        });
+    host.edit->restartPlayback();
+    REQUIRE(waitUntil([&] { return context->isPlaybackGraphAllocated(); }));
+
+    engine.seek(rate);
+    engine.play();
+    Counts steady, editing, liveEdits;
+    std::atomic<int> phase{0};
+    std::atomic<int> blocks[5]{};
+    std::atomic<bool> audioFlowing{false};
+    std::atomic<float> minimum{1.0f}, maximum{0.0f};
+    device = std::jthread([&](std::stop_token token) {
+        observer.deviceThread = std::this_thread::get_id();
+        float left[block], right[block];
+        while (!token.stop_requested())
+        {
+            const auto current = phase.load(std::memory_order_acquire);
+            observer.phase.store(current, std::memory_order_release);
+            activeCounts = current == 2 ? &steady : current == 3 ? &editing : current == 4 ? &liveEdits : nullptr;
+            observer.blockActive.store(current >= 1, std::memory_order_release);
+            engine.process(left, right);
+            observer.blockActive.store(false, std::memory_order_release);
+            activeCounts = nullptr;
+            observer.completedPhase.store(current, std::memory_order_release);
+            blocks[current].fetch_add(1, std::memory_order_relaxed);
+            if (current == 0 && left[0] > 0.18f && right[0] > 0.18f)
+                audioFlowing.store(true, std::memory_order_release);
+            if (current == 2 || current == 3)
+            {
+                float lo = minimum.load(std::memory_order_relaxed);
+                float hi = maximum.load(std::memory_order_relaxed);
+                for (int i = 0; i < block; ++i)
+                {
+                    lo = std::min({lo, left[i], right[i]});
+                    hi = std::max({hi, left[i], right[i]});
+                }
+                minimum.store(lo, std::memory_order_relaxed);
+                maximum.store(hi, std::memory_order_relaxed);
+            }
+            std::this_thread::sleep_for(std::chrono::milliseconds(5));
+        }
+    });
+
+    auto &transport = host.edit->getTransport();
+    REQUIRE(waitUntil([&] {
+        return audioFlowing.load(std::memory_order_acquire) && transport.isPlaying() &&
+               transport.getPosition().inSeconds() > 1.0 && blocks[0].load(std::memory_order_relaxed) > 10 &&
+               observer.registeredWorkers.load(std::memory_order_acquire) >= expectedWorkers;
+    }));
+
+    if (expectedWorkers > 0)
+    {
+        phase.store(1, std::memory_order_release);
+        observer.controlArmed.store(true, std::memory_order_release);
+        REQUIRE(waitUntil([&] { return observer.controlDone.load(std::memory_order_acquire); }));
+        // End phase 1 and wait for a full non-phase-1 block to finish before reading worker counters.
+        phase.store(0, std::memory_order_release);
+        REQUIRE(waitUntil([&] {
+            return observer.completedPhase.load(std::memory_order_acquire) == 0 &&
+                   !observer.blockActive.load(std::memory_order_acquire);
+        }));
+        const auto workerControl = observer.sum(1);
+        REQUIRE(workerControl.allocations == 1);
+        REQUIRE(workerControl.mallocCalls == 1);
+        REQUIRE(workerControl.frees == 2);
+    }
+
+    phase.store(2, std::memory_order_release);
+    REQUIRE(waitUntil([&] {
+        return blocks[2].load(std::memory_order_relaxed) >= 15 &&
+               (expectedWorkers == 0 || observer.workerNodes[2].load(std::memory_order_relaxed) > 0);
+    }));
+
+    phase.store(3, std::memory_order_release);
+    const auto tail = generateId();
+    for (int i = 0; i < 12; ++i)
+    {
+        clips[1].startBeat += 0.25;
+        clips[1].lengthSamples -= 100;
+        clips[1].fadeInBeats += 0.01;
+        if (i % 2 == 0)
+            clips.push_back({tail, media, 26, rate});
+        else
+            clips.pop_back();
+        const int before = blocks[3].load(std::memory_order_relaxed);
+        engine.apply(project);
+        REQUIRE(waitUntil([&] { return blocks[3].load(std::memory_order_relaxed) >= before + 2; }));
+    }
+    const int afterEdits = blocks[3].load(std::memory_order_relaxed);
+    REQUIRE(waitUntil([&] { return blocks[3].load(std::memory_order_relaxed) >= afterEdits + 10; }));
+
+    // Edit the clip currently under the playhead and change project BPM while playing.
+    // An audible discontinuity is inherent to modifying the playing clip or tempo,
+    // so only allocation/free freedom is checked for this phase.
+    phase.store(4, std::memory_order_release);
+    for (int i = 0; i < 6; ++i)
+    {
+        clips[0].startBeat = (i % 2 == 0) ? 0.05 : 0.0;
+        clips[0].sourceOffsetSamples = i * 64;
+        clips[0].lengthSamples = length - i * 128;
+        clips[0].fadeInBeats = 0.01 * (i + 1);
+        project.tempo.bpm = 120.0 + (i % 2 == 0 ? 12.0 : -8.0);
+        const int before = blocks[4].load(std::memory_order_relaxed);
+        engine.apply(project);
+        REQUIRE(waitUntil([&] { return blocks[4].load(std::memory_order_relaxed) >= before + 3; }));
+    }
+
+    device.request_stop();
+    device.join();
+    auto *deviceOut = host.engine.getDeviceManager().getDefaultWaveOutDevice();
+    REQUIRE(deviceOut);
+    CHECK(deviceOut->isEnabled());
+    CHECK(transport.isPlaying());
+    CHECK(transport.getPosition().inSeconds() > 1.0);
+    engine.stop();
+    CHECK(host.clips.at(first).wave.get() == original);
+    CHECK(blocks[2].load() > 5);
+    CHECK(blocks[3].load() > 20);
+    CHECK(blocks[4].load() > 10);
+    CHECK(steady.totalAllocations() == 0);
+    CHECK(steady.frees == 0);
+    CHECK(editing.totalAllocations() == 0);
+    CHECK(editing.frees == 0);
+    CHECK(liveEdits.totalAllocations() == 0);
+    CHECK(liveEdits.frees == 0);
+    REQUIRE_FALSE(observer.overflow.load(std::memory_order_acquire));
+    if (expectedWorkers > 0)
+    {
+        const auto workerSteady = observer.sum(2);
+        const auto workerEditing = observer.sum(3);
+        const auto workerLive = observer.sum(4);
+        CHECK(observer.workerNodes[2].load() > 0);
+        CHECK(observer.workerNodes[3].load() > 0);
+        CHECK(observer.workerNodes[4].load() > 0);
+        CHECK(workerSteady.totalAllocations() == 0);
+        CHECK(workerSteady.frees == 0);
+        CHECK(workerEditing.totalAllocations() == 0);
+        CHECK(workerEditing.frees == 0);
+        CHECK(workerLive.totalAllocations() == 0);
+        CHECK(workerLive.frees == 0);
+    }
+    // Unity gain on an exactly representable constant, allowing float gain rounding.
+    CHECK(minimum.load() > 0.18749f);
+    CHECK(maximum.load() < 0.18751f);
+}
+
+// Inputs use binary fractions exactly representable in 24-bit PCM. The margin
+// covers float gain ramps, summation and the 32-bit WAV render round trip.
+constexpr float tolerance = 0.000002f;
+
+template <class Expected> void checkSamples(PlaybackEngine &engine, int start, int frames, Expected expected)
+{
+    const auto rendered = engine.render(start, frames);
+    for (const auto &channel : rendered)
+        for (int i = 0; i < frames; ++i)
+        {
+            const auto target = expected(i + start);
+            if (!(std::abs(channel[i] - target) <= tolerance))
+            {
+                CAPTURE(i, start, target, channel[i]);
+                FAIL("Unexpected output sample");
+            }
+        }
+}
+
+TEST_CASE_METHOD(Fixture, "Replacement invalidates a mapped reader despite identical timestamps", "[media]")
+{
+    writeWave(file.getFile());
+    const auto alias = generateId();
+    project.media.push_back({alias, project.media.front().path, "sha256:alias", length});
+    engine.apply(project);
+    auto &impl = PlaybackTestAccess::get(engine);
+    const te::AudioFile source(impl.engine, file.getFile());
+    auto &cache = impl.engine.getAudioFileManager().cache;
+    auto reader = cache.createReader(source);
+    REQUIRE(reader);
+    juce::AudioBuffer<float> buffer(2, 64);
+    const auto stereo = te::ChannelConfiguration::stereo();
+    auto read = [&] {
+        reader->setReadPosition(0);
+        REQUIRE(reader->readSamples(64, buffer, stereo, 0, stereo, 5000));
+        return buffer.getSample(0, 0);
+    };
+    REQUIRE(read() == 0.125f);
+    REQUIRE(cache.hasMappedReader(source, 0));
+    const auto time = file.getFile().getLastModificationTime();
+    juce::TemporaryFile old(".wav"), replacement(".wav");
+    writeWave(replacement.getFile(), 0.25f);
+    REQUIRE(replacement.getFile().setLastModificationTime(time));
+    REQUIRE(file.getFile().moveFileTo(old.getFile()));
+    REQUIRE(replacement.getFile().moveFileTo(file.getFile()));
+    REQUIRE(file.getFile().getLastModificationTime() == time);
+    REQUIRE(read() == 0.125f);
+    // The open handle still references the old file. An unrelated change must
+    // preserve it even when two media IDs disagree about the hash.
+    project.tracks.front().clips.front().startBeat = 0.01;
+    engine.apply(project);
+    REQUIRE(read() == 0.125f);
+    std::reverse(project.media.begin(), project.media.end());
+    engine.apply(project);
+    REQUIRE(read() == 0.125f);
+    SECTION("hash changed")
+    {
+        project.media.back().hash = "sha256:b";
+        engine.apply(project);
+    }
+    SECTION("explicit notification")
+    {
+        engine.apply(project, {media});
+    }
+    CHECK(read() == 0.25f);
+    checkSamples(engine, 1024, 2048, [](int) { return 0.25f; });
+}
+
+TEST_CASE_METHOD(Fixture, "Dragging skips path resolution and missing sources until notified", "[media]")
+{
+    int resolutions = 0;
+    PlaybackEngine player([&](const auto &path) {
+        ++resolutions;
+        return resolve(path);
+    });
+    player.apply(project);
+    REQUIRE(player.mediaStatus(media) == MediaStatus::missing);
+    writeWave(file.getFile());
+    for (int i = 1; i <= 10; ++i)
+    {
+        project.tracks.front().clips.front().startBeat = i * 0.1;
+        player.apply(project);
+    }
+    CHECK(resolutions == 1);
+    CHECK(player.mediaStatus(media) == MediaStatus::missing);
+    player.apply(project, {media});
+    CHECK(player.mediaStatus(media) == MediaStatus::ready);
+    checkSamples(player, 24000, 512, [](int) { return 0.125f; });
+}
+
+TEST_CASE_METHOD(Fixture, "UTF-8 file names survive resolution", "[media]")
+{
+    const std::u8string name = u8"\u00e1udio-\U0001f3b5-";
+    const auto path =
+        std::filesystem::temp_directory_path() / (name + std::filesystem::path(generateId() + ".wav").u8string());
+    const auto utf8 = path.u8string();
+    juce::File wav(juce::String::fromUTF8(reinterpret_cast<const char *>(utf8.c_str())));
+    juce::TemporaryFile cleanup(wav.getSiblingFile("unused.wav"), wav);
+    writeWave(wav);
+    PlaybackEngine player([&](const auto &) { return path; });
+    player.apply(project);
+    REQUIRE(player.mediaStatus(media) == MediaStatus::ready);
+    checkSamples(player, 0, 512, [](int) { return 0.125f; });
+}
+
+TEST_CASE_METHOD(Fixture, "Media transitioning from non-ready to ready invalidates stale cache", "[media]")
+{
+    writeWave(file.getFile(), 0.125f, 44100);
+    const auto time = file.getFile().getLastModificationTime();
+
+    // Project A at 44.1 kHz populates Tracktion's AudioFileInfo and reader cache for the path.
+    auto projectA = project;
+    projectA.id = generateId();
+    projectA.sampleRate = 44100;
+    engine.apply(projectA);
+    REQUIRE(engine.mediaStatus(media) == MediaStatus::ready);
+    auto &impl = PlaybackTestAccess::get(engine);
+    const te::AudioFile source(impl.engine, file.getFile());
+    auto reader = impl.engine.getAudioFileManager().cache.createReader(source);
+    REQUIRE(reader);
+    checkSamples(engine, 0, 512, [](int) { return 0.125f; });
+
+    // Project B at 48 kHz references the same path, media ID and hash -> wrongRate.
+    auto projectB = project;
+    projectB.id = generateId();
+    projectB.sampleRate = 48000;
+    engine.apply(projectB);
+    REQUIRE(engine.mediaStatus(media) == MediaStatus::wrongRate);
+
+    // Replace the file with a 48 kHz WAV keeping the exact same modification timestamp and hash.
+    juce::TemporaryFile old(".wav"), replacement(".wav");
+    writeWave(replacement.getFile(), 0.25f, 48000);
+    REQUIRE(replacement.getFile().setLastModificationTime(time));
+    REQUIRE(file.getFile().moveFileTo(old.getFile()));
+    REQUIRE(replacement.getFile().moveFileTo(file.getFile()));
+    REQUIRE(file.getFile().getLastModificationTime() == time);
+
+    // Trigger media inspection without explicit replacedMedia notification (unrelated media added).
+    juce::TemporaryFile extra(".wav");
+    projectB.media.push_back({generateId(), extra.getFile().getFileName().toStdString(), "sha256:extra", length});
+    engine.apply(projectB);
+    REQUIRE(engine.mediaStatus(media) == MediaStatus::ready);
+    CHECK(source.getSampleRate() == 48000.0);
+    checkSamples(engine, 0, 512, [](int) { return 0.25f; });
+}
+
+TEST_CASE_METHOD(Fixture, "Replacing a file with a longer one plays immediately past the old end", "[media]")
+{
+    constexpr int shortLength = 4096;
+    constexpr int longLength = 16384;
+    writeWave(file.getFile(), 0.125f, rate, false, shortLength);
+    const auto time = file.getFile().getLastModificationTime();
+    project.media.front().durationSamples = shortLength;
+    project.tracks.front().clips.front().lengthSamples = longLength;
+    engine.apply(project);
+    auto &impl = PlaybackTestAccess::get(engine);
+    REQUIRE(std::llround(impl.clips.at(first).wave->getSourceLength().inSeconds() * rate) == shortLength);
+    checkSamples(engine, 0, 1024, [](int) { return 0.125f; });
+    checkSamples(engine, shortLength + 512, 1024, [](int) { return 0.0f; });
+
+    juce::TemporaryFile old(".wav"), replacement(".wav");
+    writeWave(replacement.getFile(), 0.25f, rate, false, longLength);
+    REQUIRE(replacement.getFile().setLastModificationTime(time));
+    REQUIRE(file.getFile().moveFileTo(old.getFile()));
+    REQUIRE(replacement.getFile().moveFileTo(file.getFile()));
+
+    project.media.front().durationSamples = longLength;
+    engine.apply(project, {media});
+    CHECK(std::llround(impl.clips.at(first).wave->getSourceLength().inSeconds() * rate) == longLength);
+    checkSamples(engine, shortLength + 512, 2048, [](int) { return 0.25f; });
+}
+
+TEST_CASE_METHOD(Fixture, "Replacing mono and stereo while prepared and stopped updates playback", "[media]")
+{
+    writeWave(file.getFile(), 0.125f, rate, false, length, 1);
+    const auto time = file.getFile().getLastModificationTime();
+    engine.apply(project);
+    engine.prepare();
+    auto &host = PlaybackTestAccess::get(engine);
+    REQUIRE(waitUntil([&] {
+        auto *out = host.engine.getDeviceManager().getDefaultWaveOutDevice();
+        return out && out->isEnabled() && host.edit->getCurrentPlaybackContext() != nullptr &&
+               host.edit->getCurrentPlaybackContext()->isPlaybackGraphAllocated();
+    }));
+
+    auto readHostedBlock = [&] {
+        engine.seek(rate);
+        engine.play();
+        float left[block]{}, right[block]{};
+        bool gotAudio = waitUntil([&] {
+            engine.process(left, right);
+            return std::abs(left[block - 1]) > 0.01f || std::abs(right[block - 1]) > 0.01f;
+        });
+        REQUIRE(gotAudio);
+        for (int i = 0; i < 4; ++i)
+        {
+            pump(10);
+            engine.process(left, right);
+        }
+        engine.stop();
+        return std::pair{left[block - 1], right[block - 1]};
+    };
+
+    // Replace mono -> stereo (L=0.25, R=0.5) while prepared and stopped.
+    {
+        juce::TemporaryFile old(".wav"), replacement(".wav");
+        writeWave(replacement.getFile(), 0.25f, rate, false, length, 2, 0.5f);
+        REQUIRE(replacement.getFile().setLastModificationTime(time));
+        REQUIRE(file.getFile().moveFileTo(old.getFile()));
+        REQUIRE(replacement.getFile().moveFileTo(file.getFile()));
+    }
+    engine.apply(project, {media});
+    pump(50);
+    const auto [stereoL, stereoR] = readHostedBlock();
+    CHECK(std::abs(stereoL - 0.25f) <= 0.001f);
+    CHECK(std::abs(stereoR - 0.5f) <= 0.001f);
+
+    // Replace stereo -> mono (0.125 on both channels) while prepared and stopped.
+    {
+        juce::TemporaryFile old(".wav"), replacement(".wav");
+        writeWave(replacement.getFile(), 0.125f, rate, false, length, 1);
+        REQUIRE(replacement.getFile().setLastModificationTime(time));
+        REQUIRE(file.getFile().moveFileTo(old.getFile()));
+        REQUIRE(replacement.getFile().moveFileTo(file.getFile()));
+    }
+    engine.apply(project, {media});
+    pump(50);
+    const auto [monoL, monoR] = readHostedBlock();
+    CHECK(std::abs(monoL - 0.125f) <= 0.001f);
+    CHECK(std::abs(monoR - 0.125f) <= 0.001f);
+}
+
+TEST_CASE_METHOD(Fixture, "Replacing integer and float WAVs while playing avoids corrupt samples", "[media]")
+{
+    writeWave(file.getFile(), 0.125f, rate, false, length, 2, std::numeric_limits<float>::quiet_NaN(), false);
+    const auto time = file.getFile().getLastModificationTime();
+    engine.apply(project);
+    engine.prepare();
+    auto &host = PlaybackTestAccess::get(engine);
+    REQUIRE(waitUntil([&] {
+        auto *out = host.engine.getDeviceManager().getDefaultWaveOutDevice();
+        return out && out->isEnabled() && host.edit->getCurrentPlaybackContext() != nullptr &&
+               host.edit->getCurrentPlaybackContext()->isPlaybackGraphAllocated();
+    }));
+
+    engine.seek(rate);
+    engine.play();
+
+    std::atomic<bool> outOfRange{false};
+    std::atomic<float> badSample{0.0f};
+    std::atomic<float> steadyTarget{0.125f};
+    std::atomic<bool> sawTarget{false};
+    std::jthread device([&](std::stop_token token) {
+        float left[block], right[block];
+        while (!token.stop_requested())
+        {
+            engine.process(left, right);
+            const float target = steadyTarget.load(std::memory_order_acquire);
+            bool matchesTarget = true;
+            for (int i = 0; i < block; ++i)
+            {
+                for (float s : {left[i], right[i]})
+                {
+                    if (!std::isfinite(s) || s < -0.002f || s > 0.252f)
+                    {
+                        badSample.store(s, std::memory_order_relaxed);
+                        outOfRange.store(true, std::memory_order_release);
+                    }
+                    if (std::abs(s - target) > 0.001f)
+                        matchesTarget = false;
+                }
+            }
+            if (matchesTarget)
+                sawTarget.store(true, std::memory_order_release);
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+    });
+
+    REQUIRE(waitUntil([&] { return sawTarget.load(std::memory_order_acquire); }));
+    for (int round = 0; round < 3; ++round)
+    {
+        for (bool asFloat : {true, false})
+        {
+            const float level = asFloat ? 0.25f : 0.125f;
+            juce::TemporaryFile old(".wav"), replacement(".wav");
+            writeWave(replacement.getFile(), level, rate, false, length, 2, std::numeric_limits<float>::quiet_NaN(),
+                      asFloat);
+            REQUIRE(replacement.getFile().setLastModificationTime(time));
+            REQUIRE(file.getFile().moveFileTo(old.getFile()));
+            REQUIRE(replacement.getFile().moveFileTo(file.getFile()));
+
+            sawTarget.store(false, std::memory_order_release);
+            steadyTarget.store(level, std::memory_order_release);
+            engine.apply(project, {media});
+            REQUIRE(waitUntil([&] { return sawTarget.load(std::memory_order_acquire); }));
+        }
+    }
+
+    device.request_stop();
+    device.join();
+    engine.stop();
+    CAPTURE(badSample.load());
+    REQUIRE_FALSE(outOfRange.load(std::memory_order_acquire));
+}
+
+TEST_CASE_METHOD(Fixture, "Importing new media and aliasing an existing file during playback keeps playback continuous",
+                 "[media]")
+{
+    initObserver();
+    writeWave(file.getFile(), 0.125f);
+    engine.apply(project);
+    engine.prepare();
+    auto &host = PlaybackTestAccess::get(engine);
+    REQUIRE(waitUntil([&] {
+        auto *out = host.engine.getDeviceManager().getDefaultWaveOutDevice();
+        return out && out->isEnabled() && host.edit->getCurrentPlaybackContext() != nullptr &&
+               host.edit->getCurrentPlaybackContext()->isPlaybackGraphAllocated();
+    }));
+
+    auto *initialContext = host.edit->getCurrentPlaybackContext();
+    auto *initialWave = host.clips.at(first).wave.get();
+    engine.seek(rate);
+    engine.play();
+
+    Counts liveCounts;
+    std::atomic<bool> measure{false};
+    std::atomic<bool> flowing{false};
+    std::atomic<int> measuredBlocks{0};
+    std::atomic<float> minimum{1.0f}, maximum{0.0f};
+    std::jthread device([&](std::stop_token token) {
+        float left[block], right[block];
+        while (!token.stop_requested())
+        {
+            const bool active = measure.load(std::memory_order_acquire);
+            activeCounts = active ? &liveCounts : nullptr;
+            engine.process(left, right);
+            activeCounts = nullptr;
+            if (!active && std::abs(left[0] - 0.125f) <= 0.001f && std::abs(right[0] - 0.125f) <= 0.001f)
+                flowing.store(true, std::memory_order_release);
+            if (active)
+            {
+                measuredBlocks.fetch_add(1, std::memory_order_relaxed);
+                float lo = minimum.load(std::memory_order_relaxed);
+                float hi = maximum.load(std::memory_order_relaxed);
+                for (int i = 0; i < block; ++i)
+                {
+                    lo = std::min({lo, left[i], right[i]});
+                    hi = std::max({hi, left[i], right[i]});
+                }
+                minimum.store(lo, std::memory_order_relaxed);
+                maximum.store(hi, std::memory_order_relaxed);
+            }
+            std::this_thread::sleep_for(std::chrono::milliseconds(5));
+        }
+    });
+
+    auto &transport = host.edit->getTransport();
+    REQUIRE(waitUntil([&] { return flowing.load(std::memory_order_acquire) && transport.isPlaying(); }));
+    const double posBefore = host.edit->getCurrentPlaybackContext()->getPosition().inSeconds();
+    measure.store(true, std::memory_order_release);
+
+    // Import an unrelated new media file while playing.
+    juce::TemporaryFile extra(".wav");
+    writeWave(extra.getFile(), 0.25f);
+    project.media.push_back({generateId(), extra.getFile().getFileName().toStdString(), "sha256:extra", length});
+    engine.apply(project);
+    const int afterNew = measuredBlocks.load(std::memory_order_relaxed);
+    REQUIRE(waitUntil([&] { return measuredBlocks.load(std::memory_order_relaxed) >= afterNew + 5; }));
+
+    // Add a second UUID pointing to the same unchanged playing file, then remove that alias.
+    const auto alias = generateId();
+    project.media.push_back({alias, project.media.front().path, "sha256:alias", length});
+    engine.apply(project);
+    const int afterAlias = measuredBlocks.load(std::memory_order_relaxed);
+    REQUIRE(waitUntil([&] { return measuredBlocks.load(std::memory_order_relaxed) >= afterAlias + 5; }));
+
+    project.media.pop_back();
+    engine.apply(project);
+    const int afterDrop = measuredBlocks.load(std::memory_order_relaxed);
+    REQUIRE(waitUntil([&] { return measuredBlocks.load(std::memory_order_relaxed) >= afterDrop + 5; }));
+
+    const bool stillPlaying = transport.isPlaying();
+    auto *finalContext = host.edit->getCurrentPlaybackContext();
+    const double posAfter = finalContext ? finalContext->getPosition().inSeconds() : 0.0;
+    device.request_stop();
+    device.join();
+    engine.stop();
+
+    CHECK(stillPlaying);
+    CHECK(finalContext == initialContext);
+    CHECK(host.clips.at(first).wave.get() == initialWave);
+    CHECK(posAfter > posBefore + 0.05);
+    CHECK(minimum.load() > 0.1249f);
+    CHECK(maximum.load() < 0.1251f);
+    CHECK(liveCounts.totalAllocations() == 0);
+    CHECK(liveCounts.frees == 0);
+}
+
+TEST_CASE_METHOD(Fixture, "Back-to-back apply removing a clip and replacing its file frees the old context", "[media]")
+{
+    writeWave(file.getFile(), 0.125f);
+    const auto time = file.getFile().getLastModificationTime();
+    juce::TemporaryFile other(".wav");
+    writeWave(other.getFile(), 0.0625f);
+    const auto otherId = generateId();
+    project.media.push_back({otherId, other.getFile().getFileName().toStdString(), "sha256:b", length});
+    project.tracks.push_back({generateId(), "B", {}, {}, {{generateId(), otherId, 0, length}}});
+
+    engine.apply(project);
+    engine.prepare();
+    auto &host = PlaybackTestAccess::get(engine);
+    REQUIRE(waitUntil([&] {
+        auto *out = host.engine.getDeviceManager().getDefaultWaveOutDevice();
+        return out && out->isEnabled() && host.edit->getCurrentPlaybackContext() != nullptr &&
+               host.edit->getCurrentPlaybackContext()->isPlaybackGraphAllocated();
+    }));
+
+    engine.seek(rate);
+    engine.play();
+    float left[block]{}, right[block]{};
+    REQUIRE(waitUntil([&] {
+        engine.process(left, right);
+        return std::abs(left[block - 1] - 0.1875f) <= 0.001f && std::abs(right[block - 1] - 0.1875f) <= 0.001f;
+    }));
+
+    bool contextDestroyed = false;
+    struct Watch
+    {
+        bool *flag;
+        ~Watch()
+        {
+            *flag = true;
+        }
+    };
+    auto *ctx = host.edit->getCurrentPlaybackContext();
+    REQUIRE(ctx);
+    ctx->setInsertOptionalLastStageNodeForDeviceCallback(
+        [watch = std::make_shared<Watch>(&contextDestroyed)](te::OutputDevice &, const te::CreateNodeParams &,
+                                                             std::unique_ptr<tracktion::graph::Node> in) {
+            return in;
+        });
+
+    auto replaceA = [&](float level) {
+        juce::TemporaryFile old(".wav"), replacement(".wav");
+        writeWave(replacement.getFile(), level);
+        REQUIRE(replacement.getFile().setLastModificationTime(time));
+        REQUIRE(file.getFile().moveFileTo(old.getFile()));
+        REQUIRE(replacement.getFile().moveFileTo(file.getFile()));
+    };
+
+    SECTION("file stays in media list")
+    {
+        auto withoutClipA = project;
+        withoutClipA.tracks[0].clips.clear();
+        // First apply removes clip A; Tracktion's graph rebuild is async so the old graph can still read A.
+        engine.apply(withoutClipA);
+        REQUIRE_FALSE(contextDestroyed);
+
+        // Immediately replace A without pumping messages: the old context must be freed before touching cache.
+        replaceA(0.25f);
+        engine.apply(withoutClipA, {media});
+        REQUIRE(contextDestroyed);
+        REQUIRE(host.edit->getTransport().isPlaying());
+        REQUIRE(waitUntil([&] {
+            engine.process(left, right);
+            return std::abs(left[block - 1] - 0.0625f) <= 0.001f && std::abs(right[block - 1] - 0.0625f) <= 0.001f;
+        }));
+    }
+
+    SECTION("file leaves media list after clip removal then returns with new content")
+    {
+        auto withoutClipA = project;
+        withoutClipA.tracks[0].clips.clear();
+        engine.apply(withoutClipA);
+        REQUIRE_FALSE(contextDestroyed);
+
+        auto withoutA = withoutClipA;
+        withoutA.media.erase(withoutA.media.begin());
+        engine.apply(withoutA);
+        REQUIRE(contextDestroyed);
+
+        replaceA(0.25f);
+        engine.apply(project);
+        REQUIRE(host.edit->getTransport().isPlaying());
+        REQUIRE(waitUntil([&] {
+            engine.process(left, right);
+            return std::abs(left[block - 1] - 0.3125f) <= 0.001f && std::abs(right[block - 1] - 0.3125f) <= 0.001f;
+        }));
+    }
+
+    SECTION("clip and file leave together then file returns with new content")
+    {
+        auto withoutA = project;
+        withoutA.tracks[0].clips.clear();
+        withoutA.media.erase(withoutA.media.begin());
+        engine.apply(withoutA);
+        REQUIRE(contextDestroyed);
+
+        bool nextContextDestroyed = false;
+        auto *nextCtx = host.edit->getCurrentPlaybackContext();
+        REQUIRE(nextCtx);
+        nextCtx->setInsertOptionalLastStageNodeForDeviceCallback(
+            [watch = std::make_shared<Watch>(&nextContextDestroyed)](te::OutputDevice &, const te::CreateNodeParams &,
+                                                                     std::unique_ptr<tracktion::graph::Node> in) {
+                return in;
+            });
+
+        // Importing and removing a file that has not been in a live graph since the last release keeps the context.
+        juce::TemporaryFile unused(".wav");
+        writeWave(unused.getFile(), 0.5f);
+        auto withUnused = withoutA;
+        withUnused.media.push_back({generateId(), unused.getFile().getFileName().toStdString(), "sha256:u", length});
+        engine.apply(withUnused);
+        engine.apply(withoutA);
+        CHECK_FALSE(nextContextDestroyed);
+
+        replaceA(0.25f);
+        engine.apply(project);
+        CHECK_FALSE(nextContextDestroyed);
+        REQUIRE(host.edit->getTransport().isPlaying());
+        REQUIRE(waitUntil([&] {
+            engine.process(left, right);
+            return std::abs(left[block - 1] - 0.3125f) <= 0.001f && std::abs(right[block - 1] - 0.3125f) <= 0.001f;
+        }));
+    }
+
+    engine.stop();
+}
+
+TEST_CASE_METHOD(Fixture, "Replacing an active file preserves a pending seek position", "[media]")
+{
+    writeWave(file.getFile(), 0.125f);
+    const auto time = file.getFile().getLastModificationTime();
+    engine.apply(project);
+    engine.prepare();
+    auto &host = PlaybackTestAccess::get(engine);
+    REQUIRE(waitUntil([&] {
+        auto *out = host.engine.getDeviceManager().getDefaultWaveOutDevice();
+        return out && out->isEnabled() && host.edit->getCurrentPlaybackContext() != nullptr &&
+               host.edit->getCurrentPlaybackContext()->isPlaybackGraphAllocated();
+    }));
+
+    engine.seek(0);
+    engine.play();
+    float left[block]{}, right[block]{};
+    REQUIRE(waitUntil([&] {
+        engine.process(left, right);
+        return std::abs(left[block - 1] - 0.125f) <= 0.001f;
+    }));
+    REQUIRE(host.edit->getCurrentPlaybackContext()->getPosition().inSeconds() < 1.0);
+
+    juce::TemporaryFile old(".wav"), replacement(".wav");
+    writeWave(replacement.getFile(), 0.25f);
+    REQUIRE(replacement.getFile().setLastModificationTime(time));
+    REQUIRE(file.getFile().moveFileTo(old.getFile()));
+    REQUIRE(replacement.getFile().moveFileTo(file.getFile()));
+
+    // Seek to 4.0 s and immediately replace the active file without processing an audio block in between.
+    engine.seek(rate * 4);
+    engine.apply(project, {media});
+
+    auto *ctx = host.edit->getCurrentPlaybackContext();
+    REQUIRE(ctx);
+    CHECK(ctx->getPosition().inSeconds() >= 3.99);
+    REQUIRE(host.edit->getTransport().isPlaying());
+    REQUIRE(waitUntil([&] {
+        engine.process(left, right);
+        return std::abs(left[block - 1] - 0.25f) <= 0.001f && std::abs(right[block - 1] - 0.25f) <= 0.001f;
+    }));
+    CHECK(ctx->getPosition().inSeconds() >= 4.0);
+    engine.stop();
+}
+
+TEST_CASE_METHOD(Fixture, "A failed media resolution is recoverable on the next apply", "[media]")
+{
+    writeWave(file.getFile());
+    bool fail = false;
+    PlaybackEngine player([&](const auto &path) {
+        if (fail)
+            throw std::runtime_error("Transient resolver failure");
+        return resolve(path);
+    });
+    player.apply(project);
+    REQUIRE(player.mediaStatus(media) == MediaStatus::ready);
+    auto next = project;
+    next.media.front().hash = "sha256:changed";
+    fail = true;
+    REQUIRE_THROWS_AS(player.apply(next), std::runtime_error);
+    CHECK(player.mediaStatus(media) == MediaStatus::ready);
+    fail = false;
+    player.apply(next);
+    CHECK(player.mediaStatus(media) == MediaStatus::ready);
+    checkSamples(player, 0, 512, [](int) { return 0.125f; });
+}
+
+TEST_CASE_METHOD(Fixture, "A failed track move is recoverable on the next apply", "[sync]")
+{
+    writeWave(file.getFile());
+    project.tracks.push_back({generateId(), "Other"});
+    engine.apply(project);
+    auto &impl = PlaybackTestAccess::get(engine);
+    // Force Tracktion to reject moveTo by putting the clip in the destination early.
+    auto *destination = impl.tracks.at(project.tracks.back().id).get();
+    REQUIRE(impl.clips.at(first).wave->moveTo(*destination));
+    auto moved = project;
+    moved.tempo.bpm = 140.0;
+    moved.tempo.timeSignature = {3, 4};
+    std::swap(moved.tracks[0].clips, moved.tracks[1].clips);
+    REQUIRE_THROWS_AS(engine.apply(moved), std::runtime_error);
+    // Re-applying with the same tempo attempted in the failed sync must rebuild tempoSequence too.
+    engine.apply(moved);
+    REQUIRE(impl.clips.at(first).wave->getTrack() == impl.tracks.at(moved.tracks.back().id).get());
+    REQUIRE(impl.edit->tempoSequence.getTempos()[0]->getBpm() == 140.0);
+    REQUIRE(impl.edit->tempoSequence.getTimeSig(0)->numerator.get() == 3);
+    REQUIRE(impl.edit->tempoSequence.getTimeSig(0)->denominator.get() == 4);
+    engine.apply(project);
+    REQUIRE(impl.clips.at(first).wave->getTrack() == impl.tracks.at(project.tracks.front().id).get());
+    checkSamples(engine, 0, 512, [](int) { return 0.125f; });
+}
+
+TEST_CASE_METHOD(Fixture, "Timeline 48h limit accepts the boundary and rejects overflow intact", "[sync]")
+{
+    writeWave(file.getFile());
+    engine.apply(project);
+    auto &impl = PlaybackTestAccess::get(engine);
+    auto *originalEdit = impl.edit.get();
+
+    // 48 h at 120 BPM = 345600 beats; 345599 beats leaves 0.5 s = 24000 samples at 48 kHz.
+    auto atLimit = project;
+    atLimit.tracks.front().clips.front().startBeat = 345599.0;
+    atLimit.tracks.front().clips.front().lengthSamples = 24000;
+    REQUIRE_NOTHROW(engine.apply(atLimit));
+    CHECK(impl.edit.get() == originalEdit);
+
+    auto overLimit = atLimit;
+    overLimit.tracks.front().clips.front().lengthSamples = 24001;
+    REQUIRE_THROWS_AS(engine.apply(overLimit), std::out_of_range);
+    CHECK(impl.edit.get() == originalEdit);
+    CHECK_FALSE(impl.rebuild);
+    CHECK(impl.clips.at(first).model.lengthSamples == 24000);
+    checkSamples(engine, 0, 512, [](int) { return 0.0f; });
+}
+
+TEST_CASE_METHOD(Fixture, "Bad sources leave the rest of the mix audible", "[media]")
+{
+    writeWave(file.getFile());
+    juce::TemporaryFile missing(".wav"), bad(".wav"), wrong(".wav");
+    REQUIRE(bad.getFile().replaceWithText("invalid"));
+    writeWave(wrong.getFile(), 0.5f, 44100);
+    for (auto *item : {&missing, &bad, &wrong})
+    {
+        auto id = generateId();
+        project.media.push_back({id, item->getFile().getFileName().toStdString(), "sha256:test", length});
+        project.tracks.front().clips.push_back({generateId(), id, 0, length});
+    }
+    engine.apply(project);
+    CHECK(engine.mediaStatus(media) == MediaStatus::ready);
+    CHECK(engine.mediaStatus(project.media[1].id) == MediaStatus::missing);
+    CHECK(engine.mediaStatus(project.media[2].id) == MediaStatus::unreadable);
+    CHECK(engine.mediaStatus(project.media[3].id) == MediaStatus::wrongRate);
+    checkSamples(engine, 512, 4096, [](int) { return 0.125f; });
+}
+
+TEST_CASE_METHOD(Fixture, "Sample offsets, overlaps, trims, tempo and splits survive rendering", "[render]")
+{
+    writeWave(file.getFile(), 0, rate, true);
+    const auto track = project.tracks.front().id;
+    auto result = CommandBus::fromSnapshot(project);
+    REQUIRE(result.bus);
+    auto &bus = *result.bus;
+    auto run = [&](Command cmd) {
+        REQUIRE(bus.execute(cmd).ok);
+        engine.apply(bus.snapshot());
+    };
+    auto ramp = [](int i) { return float(i % 1024) / 4096; };
+    run(TrimClipCommand{first, 0.125, 123, 6000});
+    checkSamples(engine, 0, 10000, [&](int i) { return i >= 3000 && i < 9000 ? ramp(i - 3000 + 123) : 0; });
+    run(MoveClipCommand{first, track, 0.25});
+    run(DuplicateClipCommand{first, second, 0.375});
+    checkSamples(engine, 5000, 11000, [&](int i) {
+        return (i >= 6000 && i < 12000 ? ramp(i - 6000 + 123) : 0) +
+               (i >= 9000 && i < 15000 ? ramp(i - 9000 + 123) : 0);
+    });
+    run(DeleteClipCommand{second});
+    run(SetProjectTempoCommand{127.3});
+    const int start = int(std::round(0.25 * 60 * rate / 127.3));
+    auto expected = [&](int i) { return i >= start && i < start + 6000 ? ramp(i - start + 123) : 0; };
+    checkSamples(engine, start - 100, 6200, expected);
+    auto tail = first;
+    for (int i = 1; i <= 12; ++i)
+    {
+        auto next = generateId();
+        run(SplitClipCommand{tail, next, 0.25 + (i * 401 + 0.4) * 127.3 / (60 * rate)});
+        tail = next;
+    }
+    checkSamples(engine, start - 100, 6200, expected);
+}
+
+TEST_CASE_METHOD(Fixture, "A half sample rounds forward even for a one-sample clip", "[render]")
+{
+    writeWave(file.getFile());
+    auto &clip = project.tracks.front().clips.front();
+    clip.startBeat = 1.0 / 256;
+    project.tempo.bpm = 100;
+    // 1/256 beat at 100 BPM and 48 kHz is exactly 112.5 samples.
+    clip.lengthSamples = 1;
+    engine.apply(project);
+    checkSamples(engine, 0, 256, [](int i) { return i == 113 ? 0.125f : 0.f; });
+
+    // 0.015 beat at 60 BPM and 44.1 kHz is exactly 661.5 samples -> 662.
+    juce::TemporaryFile wav441(".wav");
+    writeWave(wav441.getFile(), 0.125f, 44100);
+    ProjectSnapshot snap441;
+    snap441.id = generateId();
+    snap441.sampleRate = 44100;
+    snap441.tempo.bpm = 60.0;
+    const auto m441 = generateId();
+    const auto c441 = generateId();
+    snap441.media.push_back({m441, wav441.getFile().getFileName().toStdString(), "sha256:441", length});
+    snap441.tracks.push_back({generateId(), "A", {}, {}, {{c441, m441, 0.015, 1}}});
+    engine.apply(snap441);
+    checkSamples(engine, 600, 128, [](int i) { return i == 662 ? 0.125f : 0.f; });
+    auto &impl = PlaybackTestAccess::get(engine);
+    const auto pos = impl.clips.at(c441).wave->getPosition();
+    CHECK(std::llround(pos.getStart().inSeconds() * 44100) == 662);
+}
+
+TEST_CASE_METHOD(Fixture, "Linear fades are independent of previous edges", "[render]")
+{
+    writeWave(file.getFile());
+    auto &clip = project.tracks.front().clips.front();
+    clip.startBeat = 0.125;
+    clip.lengthSamples = 6000;
+    clip.fadeOutBeats = 1;
+    engine.apply(project);
+    clip.fadeInBeats = 0.125;
+    clip.fadeOutBeats = 0.0625;
+    engine.apply(project);
+    checkSamples(engine, 0, 10000, [](int i) {
+        return 0.125f * std::clamp(std::min((i - 3000) / 3000.f, (9000 - i) / 1500.f), 0.f, 1.f);
+    });
+    clip.fadeInBeats = 1;
+    clip.fadeOutBeats = 2;
+    engine.apply(project);
+    checkSamples(engine, 0, 10000, [](int i) {
+        return 0.125f * std::clamp(std::min((i - 3000) / 2000.f, (9000 - i) / 4000.f), 0.f, 1.f);
+    });
+}
+
+void verifyStructure(PlaybackEngine &engine, const ProjectSnapshot &snapshot)
+{
+    auto &impl = PlaybackTestAccess::get(engine);
+    REQUIRE(impl.tracks.size() == snapshot.tracks.size());
+    REQUIRE(impl.sources.size() == snapshot.media.size());
+    REQUIRE(impl.edit->getMasterVolumePlugin()->getVolumeDb() == 0.0f);
+    REQUIRE_FALSE(impl.edit->getUndoManager().canUndo());
+    REQUIRE_FALSE(impl.edit->getUndoManager().canRedo());
+    auto &sequence = impl.edit->tempoSequence;
+    REQUIRE(sequence.getTempos()[0]->getBpm() == snapshot.tempo.bpm);
+    REQUIRE(sequence.getTimeSig(0)->numerator.get() == snapshot.tempo.timeSignature.numerator);
+    REQUIRE(sequence.getTimeSig(0)->denominator.get() == snapshot.tempo.timeSignature.denominator);
+    const auto tracks = te::getAudioTracks(*impl.edit);
+    REQUIRE(tracks.size() == snapshot.tracks.size());
+    int index = 0;
+    std::size_t expectedClips = 0;
+    for (const auto &track : snapshot.tracks)
+    {
+        auto *actual = tracks[index++];
+        REQUIRE(impl.tracks.at(track.id).get() == actual);
+        REQUIRE(actual->getName().toStdString() == track.name);
+        REQUIRE(actual->getClips().size() == track.clips.size());
+        expectedClips += track.clips.size();
+        for (const auto &clip : track.clips)
+        {
+            auto &wave = *impl.clips.at(clip.id).wave;
+            REQUIRE(wave.getTrack() == actual);
+            REQUIRE(wave.getName().toStdString() == clip.id);
+            REQUIRE(wave.getTimeStretchMode() == te::TimeStretcher::disabled);
+            REQUIRE_FALSE(wave.isLooping());
+            REQUIRE_FALSE(wave.getAutoTempo());
+            REQUIRE_FALSE(wave.getAutoPitch());
+            REQUIRE_FALSE(wave.canUseProxy());
+            REQUIRE(wave.getSpeedRatio() == 1.0);
+            REQUIRE(wave.getSyncType() == te::Clip::syncAbsolute);
+            REQUIRE(wave.getGainDB() == 0.0f);
+            REQUIRE_FALSE(wave.getAutoCrossfade());
+            REQUIRE(wave.getFadeInType() == te::AudioFadeCurve::linear);
+            REQUIRE(wave.getFadeOutType() == te::AudioFadeCurve::linear);
+            REQUIRE(wave.getPlaybackFile().getFile() == impl.sources.at(clip.mediaId).file);
+            REQUIRE_FALSE(
+                impl.engine.getAudioFileManager().proxyGenerator.isProxyBeingGenerated(wave.getPlaybackFile()));
+            const auto samples = [&](auto time) { return std::llround(time.inSeconds() * snapshot.sampleRate); };
+            const auto pos = wave.getPosition();
+            REQUIRE(samples(pos.getStart()) ==
+                    std::llround(startSample(clip.startBeat, snapshot.sampleRate, snapshot.tempo.bpm)));
+            REQUIRE(samples(pos.getLength()) == clip.lengthSamples);
+            REQUIRE(samples(pos.getOffset()) == clip.sourceOffsetSamples);
+            const auto fade = effectiveFades(clip, snapshot.sampleRate, snapshot.tempo.bpm);
+            REQUIRE(samples(wave.getFadeIn()) == fade.inSamples);
+            REQUIRE(samples(wave.getFadeOut()) == fade.outSamples);
+        }
+    }
+    REQUIRE(impl.clips.size() == expectedClips);
+}
+
+TEST_CASE_METHOD(Fixture, "Incremental edits and rebuilds agree after command sequences", "[sync]")
+{
+    constexpr unsigned seed = 240519;
+    CAPTURE(seed);
+    std::mt19937 rng(seed);
+    writeWave(file.getFile(), 0, rate, true);
+    CommandBus bus;
+    const auto a = generateId(), b = generateId(), x = generateId(), y = generateId();
+    const auto fx = generateId(), fx2 = generateId(), tail = generateId();
+    std::set<std::size_t> covered;
+    auto apply = [&] {
+        const auto snapshot = bus.snapshot();
+        engine.apply(snapshot);
+        verifyStructure(engine, snapshot);
+    };
+    auto run = [&](Command cmd) {
+        INFO(commandName(cmd));
+        covered.insert(cmd.index());
+        REQUIRE(bus.execute(cmd).ok);
+        apply();
+    };
+    PlaybackEngine rebuilt(resolve);
+    auto compare = [&] {
+        auto snapshot = bus.snapshot();
+        // Force a new Edit while reusing the hosted device.
+        snapshot.id = generateId();
+        rebuilt.apply(snapshot);
+        verifyStructure(rebuilt, snapshot);
+        const auto expected = rebuilt.render(0, 24000);
+        const auto actual = engine.render(0, 24000);
+        for (int ch = 0; ch < 2; ++ch)
+            for (int i = 0; i < 24000; ++i)
+                if (!(std::abs(expected[ch][i] - actual[ch][i]) <= tolerance))
+                {
+                    CAPTURE(ch, i, expected[ch][i], actual[ch][i]);
+                    FAIL("Incremental audio differs");
+                }
+    };
+    run(AddTrackCommand{a, "One"});
+    run(AddTrackCommand{b, "Two"});
+    run(ImportMediaCommand{media, project.media.front().path, "sha256:a", length});
+    run(CreateClipCommand{first, a, media, 0, 111, 12000});
+    run(DuplicateClipCommand{first, second, 0.2, b});
+    run(SplitClipCommand{second, tail, 0.4});
+    run(TrimClipCommand{first, 0.1, 234, 10000});
+    const auto dry = engine.render(0, 24000);
+    run(AddBusCommand{x, "X"});
+    run(AddBusCommand{y, "Y"});
+    run(RouteBusCommand{x, y});
+    run(RouteTrackCommand{a, x});
+    run(SetVolumeCommand{a, -18});
+    run(SetPanCommand{a, 0.3});
+    run(SetMuteCommand{a, true});
+    run(SetSoloCommand{b, true});
+    run(AddEffectCommand{fx, a, "eq3", {}});
+    run(AddEffectCommand{fx2, a, "eq3", {}});
+    run(SetEffectParamsCommand{a, fx, {{"lowGainDb", 4}}});
+    run(ReorderEffectCommand{a, fx, 1});
+    run(RemoveEffectCommand{a, fx});
+    const auto mixed = engine.render(0, 24000);
+    for (int channel = 0; channel < 2; ++channel)
+        for (int i = 0; i < 24000; ++i)
+            if (!(std::abs(dry[channel][i] - mixed[channel][i]) <= tolerance))
+            {
+                CAPTURE(channel, i);
+                FAIL("Mixer or effect changed playback");
+            }
+    run(RenameTrackCommand{a, "Renamed"});
+    run(SetTimeSignatureCommand{7, 8});
+    compare();
+    for (int round = 0; round < 5; ++round)
+    {
+        CAPTURE(round);
+        for (int step = 0; step < 12; ++step)
+        {
+            CAPTURE(step);
+            const auto id = rng() % 2 ? first : second;
+            switch (rng() % 5)
+            {
+            case 0:
+                run(MoveClipCommand{id, rng() % 2 ? a : b, (rng() % 500) / 1000.0});
+                break;
+            case 1:
+                run(SetClipFadesCommand{id, (rng() % 40) / 1000.0, (rng() % 40) / 1000.0});
+                break;
+            case 2:
+                run(SetProjectTempoCommand{90 + (rng() % 800) / 10.0});
+                break;
+            case 3:
+                run(ReorderTrackCommand{a, rng() % 2});
+                break;
+            default:
+                run(TrimClipCommand{id, (rng() % 300) / 1000.0, 1000, 3000 + int(rng() % 5000)});
+                break;
+            }
+        }
+        REQUIRE(bus.executeGroup("drag", {MoveClipCommand{first, a, 0.05}, MoveClipCommand{second, b, 0.15}}).ok);
+        apply();
+        compare();
+        REQUIRE(bus.undo().ok);
+        apply();
+        compare();
+        REQUIRE(bus.redo().ok);
+        apply();
+        compare();
+    }
+    run(DeleteClipCommand{tail});
+    run(RemoveTrackCommand{a});
+    run(RemoveBusCommand{x});
+    compare();
+    CHECK(covered.size() == std::variant_size_v<Command>);
+}
+
+TEST_CASE("Switching and closing projects releases edits, engines and workspaces", "[lifetime]")
+{
+    juce::ScopedJuceInitialiser_GUI gui;
+    juce::TemporaryFile file(".wav");
+    writeWave(file.getFile());
+    const auto baseline = te::Engine::getEngines().size();
+    for (int cycle = 0; cycle < 3; ++cycle)
+    {
+        juce::File folder;
+        {
+            PlaybackEngine engine([&](const std::string &) { return toPath(file.getFile()); });
+            auto &impl = PlaybackTestAccess::get(engine);
+            folder = impl.workspace.folder;
+            REQUIRE(folder.isDirectory());
+            for (int i = 0; i < 6; ++i)
+            {
+                ProjectSnapshot snapshot;
+                snapshot.id = generateId();
+                snapshot.sampleRate = i % 2 ? rate : 44100;
+                const auto media = generateId();
+                snapshot.media.push_back({media, "audio.wav", "sha256:a", length});
+                snapshot.tracks.push_back({generateId(), "Voice", {}, {}, {{generateId(), media, 0, length}}});
+                engine.apply(snapshot);
+                REQUIRE(impl.engine.getActiveEdits().getEdits().size() == 1);
+                const auto expected = snapshot.sampleRate == rate ? 0.125f : 0.0f;
+                checkSamples(engine, 512, 1024, [&](int) { return expected; });
+            }
+            engine.prepare();
+            pump(100);
+            engine.play();
+        }
+        REQUIRE(te::Engine::getEngines().size() == baseline);
+        REQUIRE_FALSE(folder.exists());
+    }
+}
+} // namespace

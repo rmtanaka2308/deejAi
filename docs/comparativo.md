@@ -25,6 +25,8 @@ Levantamento no GitHub em 2026-12-19. Estrelas e datas são dessa data. As descr
 
 ## O que isso muda para o deejAi
 
+> Escrito antes de o app passar a ser mais de DJ, em 20/12/2026, e com os números antigos das fases. A conclusão 2 apoia essa mudança: o espaço está nas emendas e na sala, não em mais um estúdio com IA.
+
 1. **IA que controla um estúdio já existe**, até com chat dentro do app (MAGDA e Mosh). Só isso não diferencia o projeto.
 2. **O espaço do deejAi é a combinação:** conversa dentro do app, etapas que guiam o iniciante, emendas entre músicas e modo sala. Nenhum projeto acima declara reunir os quatro.
 3. **As nossas regras técnicas batem com as dos projetos próximos:** Synkopa também usa AGPL-3.0, ferramentas MCP, um passo de desfazer por ação e thread de áudio sem alocação nem trava.
