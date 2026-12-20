@@ -43,10 +43,10 @@ Teste: Transport preserves attacks and smooths opposite phases.
      outputBlockSize = info.blockSize;
 +    if (! isOfflineRender && audioFile.engine != nullptr
 +        && audioFile.engine->getEngineBehaviour().handlesTransportFades())
-+        transportScratch.setSize (2, outputBlockSize + 2);
++        transportScratch.setSize (2, std::max (2, outputBlockSize) + 2);
  
      replaceStateIfPossible (info.nodeGraphToReplace);
-@@ -2446,7 +2449,36 @@
+@@ -2446,7 +2449,44 @@
      isFirstBlock = false;
  
 -    if (editReader->read (sectionEditBeats, sectionEditTime, pc.buffers.audio, isContiguous, getPlaybackSpeedRatio()))
@@ -56,23 +56,28 @@ Teste: Transport preserves attacks and smooths opposite phases.
 +                 && numChannels <= 2 && editReader->isTimeBased()
 +                   ? &audioFile.engine->getEngineBehaviour() : nullptr;
 +    const auto lookBack = host && host->startsTransportFade() && ! sectionContainsStartOfClip;
-+    auto target = lookBack ? toBufferView (transportScratch).getFirstChannels (numChannels).getStart (numFrames + 2)
++    // An isolated attack needs its right neighbour even on a one-frame callback.
++    const auto readFrames = lookBack ? std::max (2u, numFrames) : numFrames;
++    auto target = lookBack ? toBufferView (transportScratch).getFirstChannels (numChannels).getStart (readFrames + 2)
 +                           : pc.buffers.audio;
 +    auto range = sectionEditTime;
 +    if (lookBack)
 +    {
-+        range = TimeRange (range.getStart() - TimeDuration::fromSamples (2, outputSampleRate), range.getEnd());
++        range = TimeRange (range.getStart() - TimeDuration::fromSamples (2, outputSampleRate),
++                           range.getEnd() + TimeDuration::fromSamples (readFrames - numFrames, outputSampleRate));
 +        target.clear();
 +    }
 +
-+    if (editReader->read (sectionEditBeats, range, target, isContiguous && ! lookBack, getPlaybackSpeedRatio()))
++    const auto readOk = editReader->read (sectionEditBeats, range, target, isContiguous && ! lookBack, getPlaybackSpeedRatio());
++    // Lagrange tolerates a one-frame position difference. Discard the extra
++    // neighbour before the next setPosition so it cannot shift the interpolator.
++    if (readFrames > numFrames && resamplerReader != nullptr)
++        resamplerReader->reset();
++    if (readOk)
 +    {
 +        if (host)
 +        {
 +            lastSampleFadeLength = 0;
-+            if (lookBack)
-+                choc::buffer::copy (destBuffer, target.fromFrame (2));
-+
 +            for (choc::buffer::ChannelCount ch = 0; ch < numChannels; ++ch)
 +            {
 +                const auto src = target.getIterator (ch).sample;
@@ -80,8 +85,11 @@ Teste: Transport preserves attacks and smooths opposite phases.
 +                    preserveAttack[ch] = sectionContainsStartOfClip || (src[0] == 0 && src[1] == 0);
 +
 +                if (! preserveAttack[ch])
-+                    host->applyTransportFade (destBuffer.getIterator (ch).sample, numFrames, lookBack ? src : nullptr);
++                    host->applyTransportFade (lookBack ? src + 2 : src, readFrames, lookBack ? src : nullptr);
 +            }
++
++            if (lookBack)
++                choc::buffer::copy (destBuffer, target.fromFrame (2).getStart (numFrames));
 +        }
 +        else if (! isContiguous && (! getPlayHeadState().isFirstBlockOfLoop()) && (! sectionContainsStartOfClip))
              lastSampleFadeLength = std::min (numFrames, 40u);

@@ -482,12 +482,28 @@ PlaybackEngine::Position PlaybackEngine::position() const noexcept
 }
 void PlaybackEngine::process(float *left, float *right) noexcept
 {
-    float *channels[]{left, right};
-    juce::AudioBuffer<float> view(channels, 2, impl->block);
-    view.clear();
-    impl->transport.begin();
-    impl->hosted.processBlock(view, impl->midi);
-    impl->transport.finish(channels, impl->block);
+    process(left, right, impl->block, 0);
+}
+void PlaybackEngine::process(float *left, float *right, int frames, int outputLatency) noexcept
+{
+    if (frames <= 0)
+        return;
+    impl->transport.setOutputLatency(outputLatency);
+    // Keep the graph within its prepared capacity without buffering or padding
+    // the final fragment. Silence padding would advance the playhead too far.
+    while (frames > 0)
+    {
+        const int count = std::min(frames, impl->block);
+        float *channels[]{left, right};
+        juce::AudioBuffer<float> view(channels, 2, count);
+        view.clear();
+        impl->transport.begin();
+        impl->hosted.processBlock(view, impl->midi);
+        impl->transport.finish(channels, count);
+        left += count;
+        right += count;
+        frames -= count;
+    }
 }
 
 PlaybackEngine::StereoBuffer PlaybackEngine::render(std::int64_t start, int frames)
