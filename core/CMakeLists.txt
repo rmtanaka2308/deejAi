@@ -15,7 +15,7 @@ if(BUILD_TESTING)
         CommandBusTests.cpp
         CommandBusPropertyTests.cpp
         JobManagerTests.cpp)
-    target_link_libraries(core_tests PRIVATE core Catch2::Catch2WithMain)
+    target_link_libraries(core_tests PRIVATE core deejai_juce_events_headless Catch2::Catch2WithMain)
     target_compile_definitions(core_tests PRIVATE EXPECTED_VERSION="${PROJECT_VERSION}")
     add_test(NAME core.version COMMAND core_tests "~[command_bus]~[jobs]~[fades]")
     add_test(NAME core.fades COMMAND core_tests "[fades]")
