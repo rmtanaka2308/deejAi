@@ -29,7 +29,7 @@ constexpr int length = rate * 8;
 
 void writeWave(const juce::File &file, float value = 0.125f, int sampleRate = rate, bool ramp = false,
                int numSamples = length, int numChannels = 2, float rightValue = std::numeric_limits<float>::quiet_NaN(),
-               bool floatingPoint = false)
+               bool floatingPoint = false, bool transportSignal = false)
 {
     juce::AudioBuffer<float> buf(numChannels, numSamples);
     for (int ch = 0; ch < numChannels; ++ch)
@@ -37,6 +37,18 @@ void writeWave(const juce::File &file, float value = 0.125f, int sampleRate = ra
         const float level = (ch == 1 && !std::isnan(rightValue)) ? rightValue : value;
         for (int i = 0; i < numSamples; ++i)
             buf.setSample(ch, i, ramp ? float(i % 1024) / 4096 : level);
+    }
+    if (transportSignal)
+    {
+        buf.clear();
+        for (int i = 0; i < numSamples; ++i)
+            buf.setSample(0, i, float(0.5 * std::cos(juce::MathConstants<double>::twoPi * i / 384)));
+        // An impulse over a sustained signal must also survive a seek.
+        for (int i = rate * 5; i < rate * 7; ++i)
+            buf.setSample(1, i, 0.125f);
+        buf.setSample(1, rate * 6, 0.875f);
+        for (int i : {0, rate * 4 + 192})
+            buf.setSample(1, i, 0.75f);
     }
     juce::WavAudioFormat format;
     std::unique_ptr<juce::OutputStream> stream(file.createOutputStream().release());
@@ -91,6 +103,295 @@ template <class Pred> bool waitUntil(Pred &&pred, int timeoutMs = 5000)
         pump(10);
     }
     return true;
+}
+
+struct TransportFixture : Fixture
+{
+    float left[block]{}, right[block]{};
+    TransportFixture()
+    {
+        writeWave(file.getFile(), 0, rate, false, length, 2, 0, false, true);
+        engine.apply(project);
+        engine.prepare();
+        auto &host = PlaybackTestAccess::get(engine);
+        // Offline callbacks run back-to-back. CPU muting would freeze the cursor (#86).
+        host.engine.getDeviceManager().setCpuLimitBeforeMuting(1000.0);
+        REQUIRE(waitUntil([&] {
+            auto *ctx = host.edit->getCurrentPlaybackContext();
+            return ctx && ctx->isPlaybackGraphAllocated();
+        }));
+        engine.seek(rate);
+        engine.play();
+        REQUIRE(waitUntil([&] {
+            process();
+            return std::abs(left[block - 1]) > 0.01f;
+        }));
+    }
+    void process()
+    {
+        engine.process(left, right);
+    }
+};
+
+TEST_CASE_METHOD(TransportFixture, "Transport preserves attacks and smooths opposite phases", "[hosted][transport]")
+{
+    engine.seek(2 * rate);
+    for (int i = 0; i < 3; ++i)
+        process();
+    // 125 Hz, 0.5 peak. Three blocks span exactly two cycles.
+    REQUIRE(std::abs(left[block - 1] - 0.5f) < 0.001f);
+    float previous = left[block - 1];
+    engine.seek(rate * 4 + 192);
+    process();
+    CHECK(std::abs(right[0] - 0.75f) < 1e-5f);
+    CHECK(std::abs(right[1]) < 1e-5f);
+    const auto natural = std::sin(juce::MathConstants<double>::pi / 384);
+    float peak = 0;
+    for (float x : left)
+    {
+        peak = std::max(peak, std::abs(x - previous));
+        previous = x;
+    }
+    CAPTURE(peak, natural);
+    // Allow 50% above the maximum slope of the unmodified sine for the envelope.
+    CHECK(peak < 1.5 * natural);
+    CHECK(std::abs(left[255] + 0.5 * std::cos(juce::MathConstants<double>::twoPi * 255 / 384)) < 1e-5);
+    engine.stop();
+    process();
+    CHECK(std::abs(left[0] - previous) < 1.5 * natural);
+    CHECK(std::abs(left[255]) < 1e-5f);
+    engine.seek(0);
+    engine.play();
+    process();
+    CHECK(std::abs(right[0] - 0.75f) < 1e-5f);
+}
+
+TEST_CASE_METHOD(TransportFixture, "Transport preserves a click over a sustained note", "[hosted][transport]")
+{
+    engine.seek(rate * 6);
+    process();
+    // The DC component fades from zero, the added 0.75 impulse stays at sample zero.
+    CHECK(std::abs(right[0] - 0.75f) < 1e-5f);
+    CHECK(std::abs(right[1]) < 0.001f);
+    CHECK(std::abs(right[block - 1] - 0.125f) < 1e-5f);
+}
+
+TEST_CASE_METHOD(TransportFixture, "Media replacement between consuming a seek and updating the playhead",
+                 "[hosted][transport]")
+{
+    auto &host = PlaybackTestAccess::get(engine);
+    auto *ctx = host.edit->getCurrentPlaybackContext();
+    auto *head = ctx->getNodePlayHead();
+    const auto old = head->getPosition();
+    engine.seek(rate * 4 + 192);
+    REQUIRE(ctx->getPendingPositionChange());
+    // Drive only Tracktion to consume the request, withholding completion from PlaybackEngine.
+    // Restore the old cursor to reproduce exactly the two observable values between
+    // positionUpdatePending.exchange(false) and playHead.setPosition (#84).
+    float *channels[]{left, right};
+    juce::AudioBuffer<float> view(channels, 2, block);
+    host.hosted.processBlock(view, host.midi);
+    REQUIRE_FALSE(ctx->getPendingPositionChange());
+    REQUIRE(head->getPosition() == rate * 4 + 192);
+    head->overridePosition(old);
+    REQUIRE(head->getPosition() == old);
+    engine.apply(project, {media});
+    REQUIRE(host.edit->getTransport().isPlaying());
+    process();
+    CHECK(host.edit->getCurrentPlaybackContext()->getNodePlayHead()->getPosition() == rate * 4 + 192);
+    CHECK(std::abs(right[0] - 0.75f) < 1e-5f);
+}
+
+TEST_CASE_METHOD(TransportFixture, "Pause resumes on the next sample and stop rewinds", "[hosted][transport]")
+{
+    using State = PlaybackEngine::State;
+    for (int i = 0; i < 4; ++i)
+    {
+        engine.seek(rate);
+        process();
+        CHECK(engine.position().sample == rate + block);
+        const float previous = left[block - 1];
+        engine.pause();
+        process();
+        CHECK(std::abs(left[0] - previous) < 1e-5f);
+        CHECK(std::abs(left[block - 1]) < 1e-5f);
+        CHECK(engine.position().state == State::paused);
+        CHECK(engine.position().sample == rate + block);
+        engine.play();
+        process();
+        CHECK(engine.position().state == State::playing);
+        CHECK(engine.position().sample == rate + 2 * block);
+        CHECK(std::abs(left[0]) < 1e-5f);
+        for (int j = 192; j < block; ++j)
+            REQUIRE(std::abs(left[j] - 0.5 * std::cos(juce::MathConstants<double>::twoPi * (block + j) / 384)) < 1e-5);
+    }
+    engine.stop();
+    process();
+    CHECK(engine.position().state == State::stopped);
+    CHECK(engine.position().sample == 0);
+    engine.play();
+    process();
+    CHECK(std::abs(right[0] - 0.75f) < 1e-5f);
+}
+
+TEST_CASE_METHOD(Fixture, "Transport transitions span small blocks and follow the last request", "[hosted][transport]")
+{
+    constexpr int small = 64;
+    PlaybackEngine player(resolve, small);
+    writeWave(file.getFile(), 0.5f);
+    player.apply(project);
+    player.prepare();
+    auto &host = PlaybackTestAccess::get(player);
+    // A synthetic device has no real-time deadline. Keep CPU muting out of this test (#86).
+    host.engine.getDeviceManager().setCpuLimitBeforeMuting(1000.0);
+    REQUIRE(waitUntil([&] {
+        auto *ctx = host.edit->getCurrentPlaybackContext();
+        return ctx && ctx->isPlaybackGraphAllocated();
+    }));
+    float l[small]{}, r[small]{};
+    player.play();
+    REQUIRE(waitUntil([&] {
+        player.process(l, r);
+        return std::abs(l[0] - 0.5f) < 1e-5f;
+    }));
+    float previous = l[small - 1];
+    auto next = [&] {
+        player.process(l, r);
+        for (float x : l)
+        {
+            // A full-scale ramp over 4 ms changes by 1/192 per sample.
+            REQUIRE(std::abs(x - previous) <= 1.0f / 192 + 1e-5f);
+            previous = x;
+        }
+    };
+    next();
+    player.stop();
+    next();
+    player.seek(rate);
+    next();
+    CHECK(player.position().sample == rate);
+    player.play();
+    next();
+    for (int i = 0; i < 6; ++i)
+    {
+        player.seek(length + rate);
+        player.seek(i % 2 ? rate : length + 1);
+        next();
+    }
+    player.seek(length + rate);
+    for (int i = 0; i < 4; ++i)
+        next();
+    CHECK(std::abs(previous) < 1e-5f);
+    CHECK(player.position().sample == length + rate + 4 * small);
+    player.seek(rate);
+    player.pause();
+    player.play();
+    for (int i = 0; i < 4; ++i)
+        next();
+    CHECK(player.position().sample == rate + 4 * small);
+    CHECK(std::abs(previous - 0.5f) < 1e-5f);
+}
+
+TEST_CASE_METHOD(TransportFixture, "Transport fades a block silenced by the playhead", "[hosted][transport]")
+{
+    auto &host = PlaybackTestAccess::get(engine);
+    auto &transport = host.edit->getTransport();
+    const auto sample = engine.position().sample;
+    const float previous = left[block - 1];
+    REQUIRE(std::abs(previous) > 0.01f);
+    host.transport.begin();
+    host.transport.started(sample);
+
+    // These notifications run synchronously after stopping the playhead, before stop or
+    // freePlaybackContext returns. Model the silence from nodes seeing a stopped head.
+    struct FinishOnStop : te::TransportControl::Listener
+    {
+        std::function<void()> finish;
+        void stopVideo() override
+        {
+            finish();
+        }
+        void playbackContextChanged() override
+        {
+            finish();
+        }
+    } listener;
+    bool stopped = false;
+    listener.finish = [&] {
+        if (stopped)
+            return;
+        auto *ctx = host.edit->getCurrentPlaybackContext();
+        stopped = !ctx || !ctx->isPlaying();
+        std::fill_n(left, block, 0.0f);
+        std::fill_n(right, block, 0.0f);
+        float *channels[]{left, right};
+        host.transport.finish(channels, block);
+    };
+    transport.addListener(&listener);
+    SECTION("pause")
+    {
+        engine.pause();
+        CHECK(engine.position().sample == sample);
+    }
+    SECTION("stop")
+    {
+        engine.stop();
+        CHECK(engine.position().sample == 0);
+    }
+    SECTION("replace active media")
+    {
+        engine.apply(project, {media});
+        CHECK(engine.position().state == PlaybackEngine::State::playing);
+        CHECK(engine.position().sample == sample);
+    }
+    transport.removeListener(&listener);
+    REQUIRE(stopped);
+    // Linear 4 ms decay from the last audible sample, allowing float rounding.
+    for (int i = 0; i < block; ++i)
+        REQUIRE(std::abs(left[i] - previous * std::max(0.0f, 1.0f - float(i) / 192)) < 1e-5f);
+}
+
+TEST_CASE_METHOD(TransportFixture, "Resuming before the silenced block finishes preserves the tail",
+                 "[hosted][transport]")
+{
+    auto &clock = PlaybackTestAccess::get(engine).transport;
+    const auto sample = engine.position().sample;
+    const float previous = left[block - 1];
+    clock.begin();
+    clock.started(sample);
+    engine.pause();
+    engine.play();
+    std::fill_n(left, block, 0.0f);
+    std::fill_n(right, block, 0.0f);
+    float *channels[]{left, right};
+    clock.finish(channels, block);
+    CHECK(std::abs(left[0] - previous) < 1e-5f);
+    CHECK(engine.position().sample == sample);
+    process();
+    CHECK(engine.position().sample == sample + block);
+}
+
+TEST_CASE("Transport publishes only blocks heard before pause", "[hosted][transport]")
+{
+    using State = PlaybackEngine::State;
+    PlaybackTransport clock;
+    clock.prepare(rate);
+    float left[block]{}, right[block]{};
+    float *data[]{left, right};
+    clock.request(0, State::playing);
+    clock.begin();
+    // Tracktion consumes a seek posted after entering the hosted callback.
+    clock.request(rate, State::playing);
+    clock.started(rate);
+    clock.finish(data, block);
+    CHECK(clock.position().sample == rate + block);
+    clock.begin();
+    clock.started(rate + block);
+    std::fill_n(left, block, 0.5f);
+    clock.pause();
+    clock.finish(data, block);
+    CHECK(clock.position().sample == rate + block);
+    CHECK(std::abs(left[block - 1]) < 1e-5f);
 }
 
 struct WorkerObserver
@@ -241,6 +542,8 @@ TEST_CASE_METHOD(Fixture, "Hosted playback retains the active voice through edit
     clips.push_back({second, media, 20, rate});
     engine.apply(project);
     auto &host = PlaybackTestAccess::get(engine);
+    // CPU muting can mask the callback under observation on slow hosts (#86).
+    host.engine.getDeviceManager().setCpuLimitBeforeMuting(1000.0);
     auto *original = host.clips.at(first).wave.get();
 
     WorkerObserver observer;
@@ -398,6 +701,17 @@ TEST_CASE_METHOD(Fixture, "Hosted playback retains the active voice through edit
         REQUIRE(waitUntil([&] { return blocks[4].load(std::memory_order_relaxed) >= before + 3; }));
     }
 
+    // Include transport changes in the same device and worker allocation probes.
+    for (auto action : {&PlaybackEngine::pause, &PlaybackEngine::play, &PlaybackEngine::stop, &PlaybackEngine::play})
+    {
+        (engine.*action)();
+        const int before = blocks[4].load();
+        REQUIRE(waitUntil([&] { return blocks[4].load() >= before + 3; }));
+    }
+    engine.seek(2 * rate);
+    REQUIRE(
+        waitUntil([&] { return engine.position().sample > 2 * rate && transport.getPosition().inSeconds() > 1.0; }));
+
     device.request_stop();
     device.join();
     auto *deviceOut = host.engine.getDeviceManager().getDefaultWaveOutDevice();
@@ -414,6 +728,7 @@ TEST_CASE_METHOD(Fixture, "Hosted playback retains the active voice through edit
     CHECK(steady.frees == 0);
     CHECK(editing.totalAllocations() == 0);
     CHECK(editing.frees == 0);
+    CAPTURE(liveEdits.totalLocks(), liveEdits.waits);
     CHECK(liveEdits.totalAllocations() == 0);
     CHECK(liveEdits.frees == 0);
     REQUIRE_FALSE(observer.overflow.load(std::memory_order_acquire));
@@ -429,6 +744,7 @@ TEST_CASE_METHOD(Fixture, "Hosted playback retains the active voice through edit
         CHECK(workerSteady.frees == 0);
         CHECK(workerEditing.totalAllocations() == 0);
         CHECK(workerEditing.frees == 0);
+        CAPTURE(workerLive.totalLocks(), workerLive.waits);
         CHECK(workerLive.totalAllocations() == 0);
         CHECK(workerLive.frees == 0);
     }

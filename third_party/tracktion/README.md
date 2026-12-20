@@ -13,6 +13,7 @@ O alvo estático `deejai_tracktion` compila os módulos do Tracktion uma única 
 | Patch | Motivo | Teste que cobre | Relatado ao projeto original |
 | --- | --- | --- | --- |
 | [0001-evita-releasefile-sem-mudanca.patch](patches/0001-evita-releasefile-sem-mudanca.patch) | `AudioClipBase::timerCallback()` chamava `releaseFile (newProxy)` mesmo quando o arquivo não mudava, fechando o leitor em cache de outros clipes que usam o mesmo arquivo (ou do próprio proxy de time-stretch ao mover o clipe que toca; proxies de time-stretch incluem `clip.itemID`, enquanto proxies de formato comprimido são compartilhados) e causando corte de som. Troca por `checkFileForChanges (newProxy)` para só liberar e atualizar quando o arquivo realmente mudou. | `tracktion.patches` ([TracktionPatchTests.cpp](../../probes/TracktionPatchTests.cpp)) e prova de carga `load_probe` | Não relatado |
+| [0002-transporte-hospedado.patch](patches/0002-transporte-hospedado.patch) | Permite ao motor hospedado substituir o fade que apaga o início de um ataque no salto (#57) e conhecer a posição real do bloco. | `audio.hosted`, casos `[transport]` em [PlaybackTests.cpp](../../audio/PlaybackTests.cpp) | Não relatado |
 
 ## Limite conhecido do patch 0001
 

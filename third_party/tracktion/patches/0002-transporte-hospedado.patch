@@ -1,0 +1,88 @@
+Motivo (#57): WaveNodeRealTime apaga o ataque antes de o host receber
+o som. Permitir ao host aplicar a entrada por voz e a saída na soma.
+Ler duas amostras anteriores no mesmo acesso distingue silêncio antes
+do ataque de um corte no meio de um som. A posição vem do bloco real
+depois de consumir o salto. Sem adesão do host, manter o caminho original.
+Teste: Transport preserves attacks and smooths opposite phases.
+
+--- a/modules/tracktion_engine/utilities/tracktion_EngineBehaviour.h
++++ b/modules/tracktion_engine/utilities/tracktion_EngineBehaviour.h
+@@ -42,4 +42,9 @@
+     EngineBehaviour() = default;
+     virtual ~EngineBehaviour() = default;
++
++    virtual void transportBlockStarted (int64_t) noexcept {}
++    virtual bool handlesTransportFades() const noexcept { return false; }
++    virtual bool startsTransportFade() const noexcept { return false; }
++    virtual void applyTransportFade (float*, uint32_t, const float*) const noexcept {}
+ 
+     //==============================================================================
+--- a/modules/tracktion_engine/playback/tracktion_EditPlaybackContext.cpp
++++ b/modules/tracktion_engine/playback/tracktion_EditPlaybackContext.cpp
+@@ -392,4 +392,7 @@
+             }
+         }
++
++        if (playHead.isPlaying())
++            editPlaybackContext.edit.engine.getEngineBehaviour().transportBlockStarted (playHead.getPosition());
+ 
+         scratchMidiBuffer.clear();
+--- a/modules/tracktion_engine/playback/graph/tracktion_WaveNode.h
++++ b/modules/tracktion_engine/playback/graph/tracktion_WaveNode.h
+@@ -239,4 +239,6 @@
+     int outputBlockSize = 0;
+     bool isFirstBlock = false;
++    juce::AudioBuffer<float> transportScratch;
++    bool preserveAttack[2] {};
+     const ReadAhead readAhead;
+ 
+--- a/modules/tracktion_engine/playback/graph/tracktion_WaveNode.cpp
++++ b/modules/tracktion_engine/playback/graph/tracktion_WaveNode.cpp
+@@ -2162,4 +2162,7 @@
+     outputSampleRate = info.sampleRate;
+     outputBlockSize = info.blockSize;
++    if (! isOfflineRender && audioFile.engine != nullptr
++        && audioFile.engine->getEngineBehaviour().handlesTransportFades())
++        transportScratch.setSize (2, outputBlockSize + 2);
+ 
+     replaceStateIfPossible (info.nodeGraphToReplace);
+@@ -2446,7 +2449,36 @@
+     isFirstBlock = false;
+ 
+-    if (editReader->read (sectionEditBeats, sectionEditTime, pc.buffers.audio, isContiguous, getPlaybackSpeedRatio()))
+-    {
+-        if (! isContiguous && (! getPlayHeadState().isFirstBlockOfLoop()) && (! sectionContainsStartOfClip))
++    auto* host = numFrames <= (uint32_t) outputBlockSize && transportScratch.getNumSamples() > 0
++                 && numChannels <= 2 && editReader->isTimeBased()
++                   ? &audioFile.engine->getEngineBehaviour() : nullptr;
++    const auto lookBack = host && host->startsTransportFade() && ! sectionContainsStartOfClip;
++    auto target = lookBack ? toBufferView (transportScratch).getFirstChannels (numChannels).getStart (numFrames + 2)
++                           : pc.buffers.audio;
++    auto range = sectionEditTime;
++    if (lookBack)
++    {
++        range = TimeRange (range.getStart() - TimeDuration::fromSamples (2, outputSampleRate), range.getEnd());
++        target.clear();
++    }
++
++    if (editReader->read (sectionEditBeats, range, target, isContiguous && ! lookBack, getPlaybackSpeedRatio()))
++    {
++        if (host)
++        {
++            lastSampleFadeLength = 0;
++            if (lookBack)
++                choc::buffer::copy (destBuffer, target.fromFrame (2));
++
++            for (choc::buffer::ChannelCount ch = 0; ch < numChannels; ++ch)
++            {
++                const auto src = target.getIterator (ch).sample;
++                if (sectionContainsStartOfClip || lookBack)
++                    preserveAttack[ch] = sectionContainsStartOfClip || (src[0] == 0 && src[1] == 0);
++
++                if (! preserveAttack[ch])
++                    host->applyTransportFade (destBuffer.getIterator (ch).sample, numFrames, lookBack ? src : nullptr);
++            }
++        }
++        else if (! isContiguous && (! getPlayHeadState().isFirstBlockOfLoop()) && (! sectionContainsStartOfClip))
+             lastSampleFadeLength = std::min (numFrames, 40u);
+     }

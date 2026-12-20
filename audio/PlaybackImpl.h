@@ -1,5 +1,6 @@
 #pragma once
 #include "PlaybackEngine.h"
+#include "PlaybackTransport.h"
 #include <cmath>
 #include <set>
 #include <tracktion_engine/tracktion_engine.h>
@@ -52,6 +53,7 @@ struct PlaybackEngine::Impl
     const int block;
     juce::ScopedJuceInitialiser_GUI gui;
     Workspace workspace;
+    PlaybackTransport transport;
     tracktion::Engine engine;
     tracktion::HostedAudioDeviceInterface &hosted;
     juce::MidiBuffer midi;
