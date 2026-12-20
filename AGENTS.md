@@ -18,11 +18,14 @@ Valem para qualquer agente (Claude, Codex, Antigravity) e para pessoas. O quê c
 | Antigravity | React e TypeScript (interface e ponte de agentes), CI, testes de carga e C++ fora da thread de áudio: salvar, importar e exportar |
 | Codex 6.3 | Design: telas, tokens e especificação de componentes |
 
-Quem escreve o código não o revisa, porque quem revisa com contexto novo acha o que o autor não vê. Mudança comum tem um revisor: o Antigravity revisa o Codex, e Claude revisa o Antigravity. Mudança de alta prioridade tem dois: Claude e o agente, entre Codex e Antigravity, que não a escreveu. É de alta prioridade o que mexe na thread de áudio, nas correções do Tracktion, no modelo do projeto, em salvar e desfazer, ou em segurança e chaves. Se a cota do segundo revisor acabar, Claude revisa sozinho, integra, avisa Ricardo e marca o pull request com a etiqueta `segunda-revisao`. Quando o outro agente voltar, ele revisa o que está marcado, e a etiqueta só sai depois disso. A carga é dividida para não esgotar a assinatura de ninguém. No máximo duas tarefas em paralelo, sempre em áreas diferentes do código, para que uma não desfaça a outra.
+Quem escreve o código não o revisa, porque quem revisa com contexto novo acha o que o autor não vê. Toda mudança tem um revisor: o Antigravity revisa o Codex, e Claude revisa o Antigravity e o que ele mesmo escreveu passa pelo Antigravity. Só mudança na thread de áudio ou nas correções do Tracktion tem um segundo revisor, Claude, porque ali um erro vira estalo difícil de achar depois. Se faltar cota a um revisor, Claude revisa, integra e avisa Ricardo. No máximo duas tarefas em paralelo, em áreas diferentes do código, para que uma não desfaça a outra e nenhuma assinatura se esgote.
 
 Como revisar está em [REVIEW.md](REVIEW.md).
 
 ## Regras que não se quebram
+
+São poucas e protegem o som e o repositório público. O resto deste documento é orientação: use o bom senso e diga no pull request quando fugir dela.
+
 
 1. **Thread de áudio:** nunca alocar ou liberar memória, travar mutex, fazer E/S, registrar log ou chamar o sistema (RNF-02), porque qualquer espera ali vira estalo no som. A comunicação com ela usa só estruturas sem lock. Ela nunca lê o modelo do projeto: recebe cópias imutáveis, e a memória antiga é liberada em outra thread. A única exceção são as travas internas do Tracktion ([ADR 0003](docs/adr/0003-tracktion-engine.md)).
 2. **Barramento de comandos:** toda mudança no projeto passa por ele. Interface, IA e modo sala nunca mexem no modelo direto, senão o desfazer e a sincronização perdem mudanças.
@@ -42,7 +45,7 @@ Algumas regras também são checadas por máquina: a CI e as regras de bloqueio 
 3. **Testes de aceite primeiro.** Antes de escrever o código, o autor escreve poucos testes que dizem quando a tarefa está pronta, de preferência de ponta a ponta ou de renderização. Mostra quais falham hoje e por quê, e para. Claude aprova os testes antes do código, porque é mais barato corrigir um mal-entendido nesse ponto. Depois de aprovados, eles só mudam com explicação no pull request. Vale para tarefa de código com comportamento novo; correção pequena, documentação e configuração podem pular.
 4. Mudança pequena, só o que a tarefa pede. Problema encontrado fora do escopo vira issue nova.
 5. Antes de abrir ou atualizar o pull request, rode `scripts/check.sh`. Diga no pull request o que ele pulou.
-6. Um pull request por tarefa, dizendo o que mudou, como foi testado e o que **não** foi verificado. O tamanho de referência é até 800 linhas alteradas, sem contar arquivo gerado. Tarefa que deve passar disso é dividida antes de começar, em partes que funcionam e são testadas sozinhas. Se não der para dividir, o pull request diz por quê.
+6. Um pull request por tarefa, dizendo o que mudou, como foi testado e o que **não** foi verificado. Prefira pull requests pequenos, por volta de 800 linhas sem contar arquivo gerado; acima disso, divida se der para revisar melhor em partes que funcionam sozinhas.
 7. Entra na `main` com CI verde, revisão de outro agente e comentários resolvidos. Mudança em uma área que Ricardo decide espera a aprovação dele.
 
 Nunca desligue, pule ou afrouxe um teste para a CI passar. Nunca diga que testou algo que não executou. Se algo de que você precisa estiver inacessível ou um teste parecer errado, envie o que tem e diga o que está bloqueando, em vez de contornar.
