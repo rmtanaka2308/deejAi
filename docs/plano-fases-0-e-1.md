@@ -1,7 +1,7 @@
 # Plano das fases 0 e 1
 
-- Estado: aprovado por Ricardo em 2026-12-19. Fase 0 encerrada e fase 1 liberada por ele no mesmo dia
-- Data: 2026-12-19
+- Estado: fase 0 encerrada por Ricardo em 2026-12-19. A fase 1 foi refeita em 2026-12-20 para entregar a Sala simples
+- Data: 2026-12-19, revisto em 2026-12-20
 
 Cada tarefa vira uma issue e as escolhas técnicas viram registros em [adr](adr/README.md).
 
@@ -33,38 +33,52 @@ Cada tarefa vira uma issue e as escolhas técnicas viram registros em [adr](adr/
 
 Se F0-3 falhar, o trabalho para e a decisão de usar React volta para Ricardo.
 
-## Fase 1: estúdio base
+## Fase 1: Sala simples (MVP)
+
+**Entrega:** a pessoa coloca músicas, aperta tocar e o app mixa sozinho. As regras estão em [engenharia.md](engenharia.md), em “Sala simples (MVP)” e “Votos e memória”.
+
+**Prontas:** F1-0 (Tracktion no build), F1-1 (modelo e barramento), F1-2 (contrato), F1-3 (projeto e salvamento) e F1-14 (teste do time-stretch).
+
+As tarefas que já tinham número o mantêm, com o escopo que a Sala precisa.
 
 | Tarefa | Entrega | Requisitos | Critério de aceite | Quem | Depende de |
 | --- | --- | --- | --- | --- | --- |
-| F1-0 | Tracktion no build, com as nossas correções | RNF-02, RNF-03, RNF-12 | Compila no Windows e no Linux; uma correção que não encaixa para o build; o corte ao mover ou dividir clipes tem um teste que falha sem a correção; a prova de carga passa sem `setUsesProxy(false)` | Antigravity | F0-4 |
-| F1-14 | Teste de risco do time-stretch | RF-17, RNF-03 | Dois trechos com BPMs diferentes tocam juntos: atraso e silêncio na volta do loop medidos, pré-renderizado e em tempo real, com e sem as correções da `feature/v3.6`. Se não servir para emendas, o motor volta para Ricardo | Antigravity | F1-0 |
-| F1-1 | Modelo do projeto e barramento de comandos | RF-07 | Aplicar, desfazer e refazer comandos aleatórios volta sempre ao mesmo estado, inclusive acima do limite padrão do UndoManager | Codex | F0-2 |
-| F1-2 | Contrato de comandos e ponte com a interface | RF-07 | Comando inválido é recusado com erro claro; os tipos TypeScript são gerados e conferidos na CI | Codex | F1-1 |
-| F1-3 | Criar, abrir, salvar, salvar como e autosave | RF-01, RNF-07 | Salvar e reabrir dá o mesmo projeto; uma queda no meio da escrita não corrompe o arquivo | Antigravity | F1-1 |
 | F1-4 | Importação por FFmpeg | RF-02 | MP3, FLAC e MP4 importados fora da thread de áudio; arquivo corrompido gera aviso, não queda | Antigravity | F1-1 |
 | F1-5 | Reprodução de clipes: do nosso modelo para o Tracktion | RF-03, RNF-02 | Mover, cortar e aplicar fades aparece na renderização offline; depois de comandos aleatórios, o projeto do Tracktion atualizado aos poucos é igual ao montado do zero; nenhuma alocação na thread de áudio depois do aquecimento | Codex | F1-0, F1-1, F1-14 |
-| F1-6 | Transporte, loop, metrônomo, BPM e compasso | RF-04 | Loop sem falha na emenda; clipes seguem a regra de mudança de BPM do documento | Codex | F1-5 |
-| F1-7 | Mixer, barramentos, master e medidores | RF-05 | Volume, pan, mudo e solo conferidos por medição; rotas circulares são recusadas | Codex | F1-5 |
-| F1-8 | Efeitos, usando os do Tracktion quando servirem, e limitador de master | RF-06 | Cada efeito tem teste de resposta; mudar um parâmetro não gera estalo | Codex | F1-7 |
-| F1-9 | Exportação em WAV, FLAC e MP3 | RF-08 | O WAV exportado bate com a reprodução dentro da tolerância; projeto inteiro ou só uma região | Antigravity | F1-8 |
-| F1-10 | Estrutura da interface e telas de projeto | RF-01, RF-02, RF-08 | Criar, abrir, salvar, importar e exportar pela interface, com erros compreensíveis | Antigravity | F0-5, F1-2, F1-3, F1-4, F1-9 |
-| F1-11 | Linha do tempo editável | RF-03, RF-04 | Todas as edições do RF-03 com mouse e teclado, com snap e desfazer | Antigravity | F0-3, F0-5, F1-2, F1-6 |
-| F1-12 | Mixer e efeitos na interface | RF-05, RF-06 | Controles e medidores ligados ao motor; opções avançadas escondidas por padrão | Antigravity | F0-5, F1-2, F1-8 |
-| F1-13 | Teste de carga e de saída da fase | RNF-01, RNF-03 | 32 faixas com 4 efeitos por 10 minutos sem falhas; o roteiro de saída da fase 1 passa de ponta a ponta | Antigravity | Todas |
+| F1-15 | **Teste de risco da análise** | RF-16, RNF-08 | Duas bibliotecas comparadas em pelo menos 20 músicas de Ricardo, de estilos variados: BPM, batidas, primeiro tempo e tom conferidos à mão ou por ouvido, com um clique sobre a batida. O relatório diz onde cada uma erra, quanto demora e a licença do código e dos modelos. Ricardo escolhe. Se nenhuma servir, o MVP volta para ele | Antigravity | F1-4 |
+| F1-16 | Análise em segundo plano, com cache | RF-16, RF-18, RF-23, RNF-08 | Resultado igual ao do teste de risco; 4 minutos de música analisados em menos de 30 s; confiança guardada; arquivo trocado é analisado de novo | Antigravity | F1-15 |
+| F1-17 | Preparo da velocidade antes de tocar | RF-17 | Solução do [ADR 0004](adr/0004-time-stretch-pre-renderizado.md) trabalhando em blocos, com memória e cache limitados; batidas a menos de 1 ms do lugar; cancelar não deixa restos | Codex | F1-5 |
+| F1-6 | Transporte da Sala, com placa de som | RF-04, RNF-01 | Tocar, pausar, parar e saltar sem estalo (#57); trocar ou desconectar a saída de som não derruba o app | Codex | F1-5 |
+| F1-7 | Volume com automação e master | RF-05, RF-13 | Curvas de volume conferidas por medição; músicas diferentes tocam com o mesmo volume percebido | Codex | F1-5 |
+| F1-8 | EQ com automação e limitador no master | RF-06, RF-13 | Resposta do EQ medida; a troca de graves não gera estalo; a soma de duas músicas não distorce | Codex | F1-7 |
+| F1-18 | **Transição entre duas músicas** | RF-20, RF-37 | Duas músicas emendadas no começo de um bloco, com troca de graves, crossfade e corte seco, montadas só com comandos do barramento; batidas alinhadas na renderização offline. ADR com a forma de gravar a mixagem e a velocidade no projeto. **Ricardo ouve antes de seguir** | Codex | F1-6, F1-8, F1-16, F1-17 |
+| F1-19 | Fila e ordem automáticas | RF-30, RF-31, RNF-13 | Um teste para cada regra de ordem; a música movida à mão fica no lugar; música que falha ou atrasa não para o som | Antigravity | F1-18 |
+| F1-20 | 👍 e 👎 de quem usa o app | RF-32, RF-33 | O voto vai para a música ou a transição certa; só vira regra quando se repete; a pessoa pode ver e apagar | Antigravity | F1-19 |
+| F1-21 | Desenho da tela da Sala | RF-30 a RF-32 | Protótipo com fila vazia, preparando, tocando, trocando e com erro, no visual já escolhido e com contraste AA. Ricardo aprova | Codex 6.3 | – |
+| F1-10 | Estrutura da interface e tela da Sala | RF-30 a RF-32 | Arrastar músicas, tocar, pausar, “próxima”, reordenar, remover e votar, pelo mouse e pelo teclado, com erros compreensíveis | Antigravity | F1-2, F1-19, F1-20, F1-21 |
+| F1-13 | Teste de saída da fase | RNF-01, RNF-13 | 2 horas tocando sem falha de áudio nem silêncio entre músicas; o roteiro das 10 músicas passa de ponta a ponta | Antigravity | Todas |
+
+**Foram para a fase 3A:** F1-9 (exportação), F1-11 (linha do tempo editável), F1-12 (mixer e efeitos na interface), o resto de F1-6 (loop, metrônomo, compasso), de F1-7 (pan, mudo, solo, barramentos, medidores) e de F1-8 (compressor, reverb). O que já existe no modelo e nos comandos continua lá.
+
+**Issues soltas:** a #57 entra com a F1-6. A #40 (muitas faixas no mesmo arquivo) vai para a fase 3A, porque a Sala toca no máximo duas músicas juntas. A #44, a #46 e a #52 acompanham as telas que precisam delas.
+
+**Músicas do teste de risco.** São do próprio Ricardo e ficam só no PC dele. O repositório recebe os números, sem arquivos, nomes de músicas nem trechos.
 
 ## Ordem
 
-1. F0-1, sozinha.
-2. F0-2 e F0-3, depois F0-4 e F0-5. **Ponto de decisão:** Ricardo vê os resultados, escolhe entre motor próprio e Tracktion Engine, e libera a fase 1. *Feito em 2026-12-19: Tracktion com correções nossas.*
-3. F1-0 e F1-1 em paralelo. Depois F1-14, F1-2, F1-3 e F1-4. O F1-14 vem antes do F1-5 porque pode mudar a escolha do motor.
-4. F1-5 a F1-9 no motor, com F1-10 a F1-12 na interface conforme as dependências liberarem.
-5. F1-13. **Ponto de decisão:** Ricardo usa o app e encerra a fase 1.
+1. Fase 0. *Feita em 2026-12-19: Tracktion com correções nossas.*
+2. F1-4 e F1-5, em andamento.
+3. F1-15. **Ponto de decisão:** Ricardo ouve os cliques sobre a batida e escolhe a biblioteca. F1-17, F1-6 e F1-21 podem andar junto, dentro do limite de duas tarefas de código.
+4. F1-16, F1-7 e F1-8.
+5. F1-18. **Ponto de decisão:** Ricardo ouve duas músicas dele emendadas.
+6. F1-19, F1-20 e F1-10.
+7. F1-13. **Ponto de decisão:** Ricardo usa a Sala com 10 músicas e encerra a fase 1.
 
 No máximo duas tarefas em paralelo, nunca na mesma área do código.
 
 ## O que Ricardo confere à mão
 
-- O som: estalos, reverb, compressor e metrônomo.
+- O som: se a batida está certa, se as viradas soam naturais e se a velocidade ajustada não estraga a música.
+- Se a ordem das músicas faz sentido.
 - Se um iniciante entende a tela sem explicação.
 - A latência com o equipamento de áudio que ele usa.

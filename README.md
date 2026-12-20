@@ -1,6 +1,12 @@
 # deejAi
 
-Estúdio de música desktop com IA para iniciantes: você edita à mão ou pede em texto, e a IA faz a edição no mesmo projeto. Também terá o modo sala, em que um grupo vota no tema e a IA faz de DJ.
+App de DJ com IA para iniciantes, em três modos que usam o mesmo projeto:
+
+- **Sala:** você coloca as suas músicas e o app mixa sozinho. Com amigos conectados, o grupo vota.
+- **Ao vivo:** você mixa na hora em dois decks, com ajuda do app.
+- **Estúdio:** você monta sets, corta e faz mashup, à mão ou pedindo em texto.
+
+O projeto está em construção, e nenhum dos modos existe ainda. O primeiro será uma Sala simples, sem convidados. O [documento de engenharia](docs/engenharia.md) tem o plano.
 
 O esqueleto da fase 0 abre uma janela nativa e mostra a versão e o estado do motor.
 
