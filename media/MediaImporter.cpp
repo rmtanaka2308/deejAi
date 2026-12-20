@@ -1361,6 +1361,28 @@ DecodeResult decodeToWavWithHooks(const DecodeOptions &options, const DecodeHook
             return true;
         };
 
+        auto writeTimelineGapSamples = [&](std::int64_t samplesToWrite) -> bool {
+            if (samplesToWrite <= 0 || !writer.isOpen())
+                return true;
+
+            // Flush resampler delay before inserting pause silence so the gap
+            // lands cleanly between adjacent segments and SwrContext resets.
+            if (auto err = resampler.drain(writer))
+            {
+                fatalError = std::move(*err);
+                return false;
+            }
+
+            std::string writeErr;
+            if (!writer.writeSilenceFrames(samplesToWrite, writeErr))
+            {
+                fatalError = DecodeError{DecodeErrorCode::WriteFailed, std::move(writeErr)};
+                return false;
+            }
+            timelineGapSilenceSamples += samplesToWrite;
+            return true;
+        };
+
         auto emitTimelineGapSilence = [&](double gapSec) -> bool {
             if (!writer.isOpen() || gapSec <= 0.0)
                 return true;
@@ -1386,22 +1408,7 @@ DecodeResult decodeToWavWithHooks(const DecodeOptions &options, const DecodeHook
                 return false;
             }
 
-            // Flush resampler delay before inserting pause silence so the gap
-            // lands cleanly between adjacent segments and SwrContext resets.
-            if (auto err = resampler.drain(writer))
-            {
-                fatalError = std::move(*err);
-                return false;
-            }
-
-            std::string writeErr;
-            if (!writer.writeSilenceFrames(samplesToWrite, writeErr))
-            {
-                fatalError = DecodeError{DecodeErrorCode::WriteFailed, std::move(writeErr)};
-                return false;
-            }
-            timelineGapSilenceSamples += samplesToWrite;
-            return true;
+            return writeTimelineGapSamples(samplesToWrite);
         };
 
         auto recordLostPacketEstimate = [&](const AVPacket *pkt) -> bool {
@@ -1706,45 +1713,99 @@ DecodeResult decodeToWavWithHooks(const DecodeOptions &options, const DecodeHook
 
                 if (pendingDamageDetected)
                 {
-                    // Resolve missing silence for damaged regions.
-                    // - Contiguous elementary streams (raw FLAC, WAV, AIFF, MP3,
-                    //   AAC): use exact frame-to-frame PTS gap (sample-counted).
-                    // - Sparse-capable containers (Matroska, MP4, Ogg): use the
-                    //   anchored timeline gap so jitter on adjacent frames never
-                    //   amplifies the error, then re-anchor to the resumed frame.
-                    const bool useAnchor = !isContiguousElementary && hasAnchorGap;
-                    const bool hasGap = useAnchor ? hasAnchorGap : hasStepGap;
-                    const double gapSec = useAnchor ? anchorGapSec : stepGapSec;
-
-                    std::int64_t silenceToEmit = 0;
-                    bool usedPtsGap = false;
-                    if (hasGap && gapSec > 0.0005)
-                    {
-                        if (!std::isfinite(gapSec) || gapSec > maxDamageSec + 1.0)
-                        {
-                            truncated = true;
-                            hitDamageSilenceLimit = true;
-                            return false;
-                        }
-                        silenceToEmit = static_cast<std::int64_t>(
-                            std::llround(gapSec * static_cast<double>(options.targetSampleRate)));
-                        usedPtsGap = silenceToEmit > 0;
-                    }
-                    if (silenceToEmit <= 0)
-                        silenceToEmit = pendingEstimatedLostTargetSamples;
-
+                    const std::int64_t estimatedLost = pendingEstimatedLostTargetSamples;
                     pendingDamageDetected = false;
                     pendingEstimatedLostTargetSamples = 0;
 
-                    if (silenceToEmit > 0)
+                    if (!isContiguousElementary && hasAnchorGap)
                     {
-                        if (!emitBoundedDamageSilence(silenceToEmit))
-                            return false;
-                        if (usedPtsGap)
-                            reanchorToCurrentFrame = true;
-                        else if (anchorPtsSec.has_value())
-                            anchorDecodedBaseSec +=
-                                static_cast<double>(silenceToEmit) / static_cast<double>(options.targetSampleRate);
+                        // Anchored container recovery: charge at most the
+                        // estimated lost duration to the damage budget and
+                        // treat the remainder (or the full gap when no estimate
+                        // exists) as a timeline pause under its own cap, then
+                        // re-anchor. Exceeding either cap truncates with a
+                        // warning so audio already decoded is preserved.
+                        if (anchorGapSec > 0.0005)
+                        {
+                            const std::int64_t maxGapSamples = computeMaxTimelineGapSilenceSamples(
+                                knownDurationSec, options.targetSampleRate, outputChannels);
+                            const std::int64_t remainingGapBudget =
+                                std::max<std::int64_t>(0, maxGapSamples - timelineGapSilenceSamples);
+                            const std::int64_t remainingDamageBudget =
+                                std::max<std::int64_t>(0, maxDamageSilenceSamples - silenceFilledSamples);
+                            const double maxCombinedSec =
+                                static_cast<double>(remainingDamageBudget + remainingGapBudget) /
+                                static_cast<double>(options.targetSampleRate);
+                            if (!std::isfinite(anchorGapSec) || anchorGapSec > maxCombinedSec + 1.0)
+                            {
+                                truncated = true;
+                                hitDamageSilenceLimit = true;
+                                return false;
+                            }
+
+                            const auto totalGapSamples = static_cast<std::int64_t>(
+                                std::llround(anchorGapSec * static_cast<double>(options.targetSampleRate)));
+                            if (totalGapSamples > 0)
+                            {
+                                const std::int64_t damagePart =
+                                    estimatedLost > 0 ? std::min(totalGapSamples, estimatedLost) : 0;
+                                const std::int64_t pausePart = totalGapSamples - damagePart;
+
+                                if (damagePart > remainingDamageBudget || pausePart > remainingGapBudget)
+                                {
+                                    truncated = true;
+                                    hitDamageSilenceLimit = true;
+                                    return false;
+                                }
+
+                                if (damagePart > 0 && !emitBoundedDamageSilence(damagePart))
+                                    return false;
+                                if (pausePart > 0 && !writeTimelineGapSamples(pausePart))
+                                    return false;
+                                reanchorToCurrentFrame = true;
+                            }
+                        }
+                        else if (estimatedLost > 0)
+                        {
+                            if (!emitBoundedDamageSilence(estimatedLost))
+                                return false;
+                            if (anchorPtsSec.has_value())
+                                anchorDecodedBaseSec +=
+                                    static_cast<double>(estimatedLost) / static_cast<double>(options.targetSampleRate);
+                        }
+                    }
+                    else
+                    {
+                        // Contiguous elementary streams (raw FLAC, WAV, AIFF,
+                        // MP3, AAC) or unanchored fallback: use frame-to-frame
+                        // PTS gap or fall back to lost-packet estimate.
+                        std::int64_t silenceToEmit = 0;
+                        bool usedPtsGap = false;
+                        if (hasStepGap && stepGapSec > 0.0005)
+                        {
+                            if (!std::isfinite(stepGapSec) || stepGapSec > maxDamageSec + 1.0)
+                            {
+                                truncated = true;
+                                hitDamageSilenceLimit = true;
+                                return false;
+                            }
+                            silenceToEmit = static_cast<std::int64_t>(
+                                std::llround(stepGapSec * static_cast<double>(options.targetSampleRate)));
+                            usedPtsGap = silenceToEmit > 0;
+                        }
+                        if (silenceToEmit <= 0)
+                            silenceToEmit = estimatedLost;
+
+                        if (silenceToEmit > 0)
+                        {
+                            if (!emitBoundedDamageSilence(silenceToEmit))
+                                return false;
+                            if (usedPtsGap)
+                                reanchorToCurrentFrame = true;
+                            else if (anchorPtsSec.has_value())
+                                anchorDecodedBaseSec +=
+                                    static_cast<double>(silenceToEmit) / static_cast<double>(options.targetSampleRate);
+                        }
                     }
                 }
                 else if (isContiguousElementary)

@@ -770,7 +770,7 @@ void generatePausedMkv(const std::filesystem::path &path, int sampleRate, int ch
 
 void generatePerturbedMkv(const std::filesystem::path &path, int sampleRate, int channels, double seg1Sec,
                           double pauseSec, double seg2Sec, double clickOffsetInSeg2Sec, PtsPerturbationMode mode,
-                          double param, std::uint32_t seed)
+                          double param, std::uint32_t seed, bool corruptFirstSeg2Packet)
 {
     const std::string outUtf8 = detail::pathToUtf8(path);
 
@@ -807,7 +807,7 @@ void generatePerturbedMkv(const std::filesystem::path &path, int sampleRate, int
     std::int64_t packetIndex = 0;
     std::int64_t lastWrittenPtsMs = -1;
 
-    auto writeSegment = [&](const std::vector<float> &samples, double startTimeSec) {
+    auto writeSegment = [&](const std::vector<float> &samples, double startTimeSec, bool corruptFirstPacket) {
         // Re-open encoder per segment so FLAC frame sample numbering resets cleanly
         // and Matroska packet timestamps define the exact sparse timeline.
         CodecCtxGuard segEnc;
@@ -821,6 +821,7 @@ void generatePerturbedMkv(const std::filesystem::path &path, int sampleRate, int
 
         const std::int64_t totalFrames = static_cast<std::int64_t>(samples.size() / static_cast<std::size_t>(channels));
         const std::int64_t basePtsSamples = static_cast<std::int64_t>(std::llround(startTimeSec * sampleRate));
+        std::int64_t segPacketIndex = 0;
 
         auto drainSeg = [&] {
             for (;;)
@@ -829,6 +830,11 @@ void generatePerturbedMkv(const std::filesystem::path &path, int sampleRate, int
                 if (r == AVERROR(EAGAIN) || r == AVERROR_EOF)
                     break;
                 checkAv(r, "avcodec_receive_packet(perturbed)");
+                if (corruptFirstPacket && segPacketIndex == 0 && pkt.pkt->data != nullptr && pkt.pkt->size > 0)
+                {
+                    checkAv(av_packet_make_writable(pkt.pkt), "av_packet_make_writable(perturbed corrupt)");
+                    std::memset(pkt.pkt->data, 0xAA, static_cast<std::size_t>(pkt.pkt->size));
+                }
                 pkt.pkt->pts += basePtsSamples;
                 const double nominalSec = static_cast<double>(pkt.pkt->pts) / static_cast<double>(sampleRate);
                 std::int64_t ptsMs = av_rescale_q(pkt.pkt->pts, segEnc.ctx->time_base, stream->time_base);
@@ -864,6 +870,7 @@ void generatePerturbedMkv(const std::filesystem::path &path, int sampleRate, int
                 pkt.pkt->stream_index = stream->index;
                 lastWrittenPtsMs = ptsMs;
                 ++packetIndex;
+                ++segPacketIndex;
                 checkAv(av_interleaved_write_frame(fmt.ctx, pkt.pkt), "av_interleaved_write_frame(perturbed)");
                 av_packet_unref(pkt.pkt);
             }
@@ -918,15 +925,15 @@ void generatePerturbedMkv(const std::filesystem::path &path, int sampleRate, int
     if (seg2Sec <= 0.0)
     {
         injectClick(seg1, seg1Frames, clickOffsetInSeg2Sec);
-        writeSegment(seg1, 0.0);
+        writeSegment(seg1, 0.0, false);
     }
     else
     {
         const auto seg2Frames = static_cast<std::int64_t>(std::llround(seg2Sec * sampleRate));
         auto seg2 = generateSine(sampleRate, channels, seg2Frames, 220.0, 0.15);
         injectClick(seg2, seg2Frames, clickOffsetInSeg2Sec);
-        writeSegment(seg1, 0.0);
-        writeSegment(seg2, seg1Sec + pauseSec);
+        writeSegment(seg1, 0.0, false);
+        writeSegment(seg2, seg1Sec + pauseSec, corruptFirstSeg2Packet);
     }
     checkAv(av_write_trailer(fmt.ctx), "av_write_trailer(perturbed mkv)");
 }

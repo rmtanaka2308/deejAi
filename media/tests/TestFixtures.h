@@ -85,7 +85,7 @@ void generatePausedMkv(const std::filesystem::path &path, int sampleRate, int ch
 
 void generatePerturbedMkv(const std::filesystem::path &path, int sampleRate, int channels, double seg1Sec,
                           double pauseSec, double seg2Sec, double clickOffsetInSeg2Sec, PtsPerturbationMode mode,
-                          double param, std::uint32_t seed = 0xDEED1234U);
+                          double param, std::uint32_t seed = 0xDEED1234U, bool corruptFirstSeg2Packet = false);
 
 // Generates a Matroska file whose very first audio packet (at audioStartOffsetSec,
 // lasting corruptFirstDurationSec) is undecodable garbage, followed by valid FLAC

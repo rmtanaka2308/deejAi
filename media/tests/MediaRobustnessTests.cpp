@@ -645,3 +645,62 @@ TEST_CASE("Container PTS jitter and slow clock drift do not insert spurious sile
         CHECK_FALSE(hasSilentGap(wav.interleaved, 1, 0, wav.numFrames, 40));
     }
 }
+
+TEST_CASE("Corrupted packet adjacent to a container pause splits damage and pause budgets", "[robustness]")
+{
+    ScopedTempDir tmp("pause_plus_damage");
+
+    SECTION("4.992 s audio + 5 s pause + 4.992 s audio with corrupted first packet of seg2 preserves full audio")
+    {
+        constexpr int kRate = 48000;
+        constexpr double kSegSec = 4.992;                  // 239,616 samples (exact multiple of 4608)
+        constexpr double kPauseSec = 5.0;                  // 240,000 samples (> 25% damage budget of ~3.75 s)
+        constexpr double kClickInSeg2 = 2.5;               // 12.492 s = 599,616 samples
+        constexpr std::int64_t kExpectedDuration = 719232; // 14.984 s @ 48 kHz
+        constexpr std::int64_t kExpectedClick = 599616;    // 12.492 s @ 48 kHz
+        constexpr std::int64_t kMaxErrorSamples = 960;     // 20 ms @ 48 kHz
+
+        const auto src = tmp.path() / "pause_5s_corrupt_seg2_first.mkv";
+        const auto dst = tmp.path() / "pause_5s_corrupt_seg2_first.wav";
+        generatePerturbedMkv(src, kRate, 1, kSegSec, kPauseSec, kSegSec, kClickInSeg2, PtsPerturbationMode::None, 0.0,
+                             0xDEED1234U, true);
+
+        const auto res = decodeToWav({src, dst, kRate, {}, {}});
+        REQUIRE(res.ok());
+        REQUIRE(res.info.has_value());
+        CHECK(res.info->warningCount >= 1);
+        CHECK_FALSE(res.info->truncated);
+        CHECK(std::abs(res.info->durationSamples - kExpectedDuration) <= kMaxErrorSamples);
+
+        const auto wav = readWavWithJuce(dst);
+        REQUIRE(wav.ok);
+        CHECK(wav.numFrames == res.info->durationSamples);
+        const std::int64_t searchStart = 480000; // 10.0 s (start of seg2)
+        const std::int64_t peak = findPeakFrame(wav.interleaved, 1, 0, searchStart, wav.numFrames - searchStart);
+        CHECK(std::abs(peak - kExpectedClick) <= kMaxErrorSamples);
+    }
+
+    SECTION("Absurd PTS jump after damage truncates with warning and preserves audio already decoded")
+    {
+        constexpr int kRate = 48000;
+        constexpr double kSeg1Sec = 1.0;         // 48,000 samples
+        constexpr double kAbsurdPause = 10000.0; // exceeds 600 s pause cap
+        constexpr std::int64_t kExpectedSeg1 = 48000;
+
+        const auto src = tmp.path() / "absurd_pts_after_damage.mkv";
+        const auto dst = tmp.path() / "absurd_pts_after_damage.wav";
+        generatePerturbedMkv(src, kRate, 1, kSeg1Sec, kAbsurdPause, 1.0, 0.5, PtsPerturbationMode::None, 0.0,
+                             0xDEED1234U, true);
+
+        const auto res = decodeToWav({src, dst, kRate, {}, {}});
+        REQUIRE(res.ok());
+        REQUIRE(res.info.has_value());
+        CHECK(res.info->truncated);
+        CHECK(res.info->warningCount >= 1);
+        CHECK(std::abs(res.info->durationSamples - kExpectedSeg1) <= 96);
+
+        const auto wav = readWavWithJuce(dst);
+        REQUIRE(wav.ok);
+        CHECK(wav.numFrames == res.info->durationSamples);
+    }
+}
