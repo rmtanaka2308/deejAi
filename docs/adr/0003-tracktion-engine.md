@@ -1,6 +1,6 @@
 # 0003. Tracktion Engine com correções nossas
 
-- Estado: Aceita
+- Estado: Aceita. O [ADR 0007](0007-tracktion-travado.md) substitui só a parte sobre atualizar o Tracktion
 - Data: 2026-12-19
 
 ## Contexto

@@ -18,6 +18,14 @@ O alvo estático `deejai_tracktion` compila os módulos do Tracktion uma única 
 
 O Tracktion só percebe que um arquivo foi trocado no disco pela data de modificação. Se outro programa trocar a mídia e mantiver a data, o áudio antigo continua tocando. Sem o patch, mover um clipe atualizava o arquivo por acaso. Quem troca ou detecta a troca de uma mídia no deejAi precisa chamar `AudioFileManager::releaseFile()`; o `hash` guardado no projeto serve para detectar.
 
+## Patches experimentais (`experimental/v3.6/`)
+
+A pasta `experimental/v3.6/` guarda commits de time-stretch, reamostragem e troca de grafo trazidos do ramo `feature/v3.6` do Tracktion exclusivamente para a avaliação de risco F1-14. Eles ficam **desligados por padrão** e não entram no build normal nem no `ctest`. Para compilar com eles:
+
+```powershell
+cmake --preset windows-release -DDEEJAI_TRACKTION_EXPERIMENTAL_V36_PATCHES=ON
+```
+
 ## Como acrescentar uma correção
 
 1. Escreva primeiro um teste em `probes/TracktionPatchTests.cpp` (ou na suíte pertinente) que falhe sem a correção.
@@ -26,7 +34,13 @@ O Tracktion só percebe que um arquivo foi trocado no disco pela data de modific
 4. Atualize a tabela acima e recompile em Debug e Release (`.\build.cmd debug` e `.\build.cmd release`).
 5. Confirme que o teste falha sem o patch e passa com ele.
 
-## Como atualizar o commit
+## Versão travada
+
+Não acompanhamos as versões novas do Tracktion ([ADR 0007](../../docs/adr/0007-tracktion-travado.md)). Trocar o commit exige uma decisão nova de Ricardo.
+
+Se o Tracktion já corrigiu um defeito que nos afeta, traga só aquela correção como um patch nosso, seguindo os passos acima e citando o commit de origem no topo do arquivo.
+
+Se Ricardo decidir trocar o commit:
 
 1. Atualize `DEEJAI_TRACKTION_COMMIT` e `DEEJAI_TRACKTION_SHA256` em [CMakeLists.txt](CMakeLists.txt) e em [THIRD_PARTY.md](../../THIRD_PARTY.md).
 2. Reconfigure em Debug e Release e verifique se todos os patches ainda encaixam; remova ou adapte os que já tiverem sido corrigidos ou mudado de contexto.

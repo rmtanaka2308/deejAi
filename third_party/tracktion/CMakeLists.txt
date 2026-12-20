@@ -20,11 +20,20 @@ FetchContent_Populate(tracktion
     BINARY_DIR "${_tracktion_bin_dir}"
     SUBBUILD_DIR "${_tracktion_sub_dir}")
 
+option(DEEJAI_TRACKTION_EXPERIMENTAL_V36_PATCHES
+    "Apply experimental Tracktion v3.6 time-stretch/loop patches (F1-14 evaluation only)"
+    OFF)
+
 file(GLOB _tracktion_patches CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/patches/*.patch")
 list(SORT _tracktion_patches)
+if(DEEJAI_TRACKTION_EXPERIMENTAL_V36_PATCHES)
+    file(GLOB _tracktion_v36_patches CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/experimental/v3.6/*.patch")
+    list(SORT _tracktion_v36_patches)
+    list(APPEND _tracktion_patches ${_tracktion_v36_patches})
+endif()
 
 set(_tracktion_base_stamp "commit=${DEEJAI_TRACKTION_COMMIT}\nsha256=${DEEJAI_TRACKTION_SHA256}\n")
-set(_tracktion_stamp "${_tracktion_base_stamp}")
+set(_tracktion_stamp "${_tracktion_base_stamp}experimental_v36=${DEEJAI_TRACKTION_EXPERIMENTAL_V36_PATCHES}\n")
 foreach(_patch IN LISTS _tracktion_patches)
     get_filename_component(_patch_name "${_patch}" NAME)
     if(NOT _patch_name MATCHES "^[0-9][0-9][0-9][0-9]-.+\\.patch$")
@@ -188,13 +197,21 @@ function(_deejai_collect_module_deps root_target out_var)
     set(${out_var} "${_visited}" PARENT_SCOPE)
 endfunction()
 
+if(DEEJAI_TRACKTION_EXPERIMENTAL_V36_PATCHES)
+    set(_deejai_v36_patches_def 1)
+else()
+    set(_deejai_v36_patches_def 0)
+endif()
+
 add_library(deejai_tracktion STATIC)
 target_link_libraries(deejai_tracktion PRIVATE tracktion::tracktion_engine)
 target_compile_definitions(deejai_tracktion PUBLIC
     JUCE_USE_CURL=0
     JUCE_WEB_BROWSER=0
     JUCE_MODAL_LOOPS_PERMITTED=1
-    TRACKTION_ENABLE_TIMESTRETCH_SOUNDTOUCH=1)
+    TRACKTION_ENABLE_TIMESTRETCH_SOUNDTOUCH=1
+    TRACKTION_ENABLE_TIMESTRETCH_SIGNALSMITH=1
+    DEEJAI_TRACKTION_V36_PATCHES=${_deejai_v36_patches_def})
 if(MSVC)
     target_compile_options(deejai_tracktion PRIVATE /bigobj)
 endif()

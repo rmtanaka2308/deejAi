@@ -125,7 +125,7 @@ O app tem um dono único do estado: o Modelo do projeto. Interface, IA e modo sa
 | Importador de mídia | C++ | Abre qualquer áudio ou vídeo e converte para PCM interno | FFmpeg (libavformat, libavcodec, libswresample) |
 | Analisador | C++ | BPM, batidas, downbeats, tom, blocos, seções | Essentia (sugestão; licença AGPL, ok para uso pessoal) |
 | Separador de stems | Python ou ONNX | Voz, bateria, baixo, outros | Demucs (sugestão), rodando como processo separado |
-| Time-stretch e pitch | C++ | Mudar tempo sem mudar tom e vice-versa | A definir no teste F1-14: Signalsmith Stretch ou Rubber Band, pelo Tracktion (sugestão) |
+| Time-stretch e pitch | C++ | Mudar tempo sem mudar tom e vice-versa | Signalsmith Stretch, preparado por nós em segundo plano antes de tocar ([ADR 0004](adr/0004-time-stretch-pre-renderizado.md)) |
 | Biblioteca local | C++ | Escaneia pastas, lê tags, guarda análise e gêneros | SQLite; TagLib para tags (sugestão) |
 | Integração Spotify | C++ ou TypeScript | Login OAuth com PKCE, top artistas e músicas, playlists | Spotify Web API |
 | Integração MusicBrainz | C++ ou TypeScript | Gêneros e tags por artista e gravação, casamento por ISRC | MusicBrainz Web Service v2 |
@@ -279,7 +279,7 @@ Pela roda de Camelot, combinam: o mesmo número e letra, um número acima ou aba
 
 - **Essentia:** BPM, batidas, tom e descritores de energia. Licença AGPL, sem problema para uso pessoal.
 - **madmom ou Beat This:** alternativa em Python para batidas e downbeats, mais precisa em música eletrônica, rodando como processo separado.
-- **Rubber Band Library:** time-stretch e pitch-shift de alta qualidade (GPL). Alternativa: Signalsmith Stretch (MIT).
+- **Signalsmith Stretch:** time-stretch e pitch-shift (MIT). Alternativa a reavaliar na fase 3A: Rubber Band Library (GPL).
 - **Demucs:** separação em 4 stems. Lento em CPU; vale rodar em segundo plano e guardar o resultado na pasta `stems/`.
 
 ## Modo sala
@@ -395,8 +395,8 @@ Três decisões vieram da conversa (1 a 3); as outras surgiram ao escrever este 
 | 6 | Como iniciar o Claude Code | Binário `claude` em stream-json; Claude Agent SDK | Binário direto, por ficar mais claro dentro dos termos da Anthropic para uso com assinatura. Com o repositório público isso pesa mais, porque outras pessoas usariam as próprias contas e o SDK pede chave de API | Fase 2 |
 | 7 | Duração de um tema | 1 faixa; N faixas; até alguém votar | Continua até haver tema na fila; troca no próximo ponto de troca | Fase 5 |
 | 8 | Outros sistemas | Só Windows; Windows e Linux; os três | Decidido: Windows primeiro, porque o desenvolvimento acontece no PC desktop do Ricardo (substitui a decisão anterior, de Linux primeiro) | Fase 4 |
-| 9 | Bibliotecas de análise e stretch | Essentia ou madmom/Beat This; Rubber Band ou Signalsmith Stretch | Testar as duas de cada com 10 faixas e ficar com a mais precisa. O teste F1-14 adianta a parte do stretch | Fase 3A |
-| 10 | Motor de áudio | Próprio sobre o JUCE; Tracktion Engine | Decidido em 19/12/2026: Tracktion com correções nossas ([ADR 0003](adr/0003-tracktion-engine.md)) | Fase 1 |
+| 9 | Bibliotecas de análise e stretch | Essentia ou madmom/Beat This; Rubber Band ou Signalsmith Stretch | Análise: testar as duas com 10 faixas e ficar com a mais precisa. Stretch decidido em 19/12/2026: Signalsmith, preparado antes de tocar ([ADR 0004](adr/0004-time-stretch-pre-renderizado.md)) | Fase 3A |
+| 10 | Motor de áudio | Próprio sobre o JUCE; Tracktion Engine | Decidido em 19/12/2026: Tracktion com correções nossas ([ADR 0003](adr/0003-tracktion-engine.md)), travado na versão atual ([ADR 0007](adr/0007-tracktion-travado.md)) | Fase 1 |
 
 ### Base do app: C++ com JUCE ou Rust com fastframe
 
