@@ -2,6 +2,7 @@
 #include "CommandBridge.h"
 #include "TimelineBenchmark.h"
 #include "Version.h"
+#include <algorithm>
 #include <iostream>
 #include <juce_gui_extra/juce_gui_extra.h>
 #include <utility>
@@ -60,8 +61,13 @@ class AppBrowser final : public Browser
             return;
         }
         // Each event carries the whole job, so only the latest one matters.
-        std::erase_if(pendingJobs, [&](const auto &pending) { return pending.first == id; });
-        pendingJobs.emplace_back(id, text);
+        // It keeps its place, so the page receives the jobs in the order they started.
+        const auto pending =
+            std::find_if(pendingJobs.begin(), pendingJobs.end(), [&](const auto &item) { return item.first == id; });
+        if (pending == pendingJobs.end())
+            pendingJobs.emplace_back(id, text);
+        else
+            pending->second = text;
     }
 
     bool synchronousChange = false;

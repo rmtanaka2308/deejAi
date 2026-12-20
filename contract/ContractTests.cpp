@@ -239,7 +239,10 @@ TEST_CASE("Jobs are started, listed and cancelled through the contract")
     JobManager::Options options;
     options.workers = 1;
     options.prepare = [](const JobRequest &request, const CommandBus &) -> JobManager::Preparation {
-        return selfTestJob(std::get<SelfTestJob>(request));
+        const auto &selfTest = std::get<SelfTestJob>(request);
+        if (selfTest.steps == 999)
+            return JobError{ErrorCode::NotFound, "job.steps", "Refused while preparing"};
+        return selfTestJob(selfTest);
     };
     options.onChange = [&](const JobStatus &status) {
         events.push_back(parse(encodeJob(status)));
@@ -281,6 +284,7 @@ TEST_CASE("Jobs are started, listed and cancelled through the contract")
 
     refused(start(0, 0, false), "OutOfRange", "job.steps");
     refused(start(1, 101, false), "OutOfRange", "job.stepMs");
+    refused(start(999, 0, false), "NotFound", "job.steps");
     refused(R"({"op":"startJob","job":{"kind":"missing"}})", "UnknownCommand", "job.kind");
     refused(R"({"op":"startJob"})", "MissingField", "job");
     refused(R"({"op":"cancelJob","jobId":"nobody"})", "NotFound", "jobId");
@@ -330,7 +334,7 @@ TEST_CASE("Closing a drag through the contract releases the results that waited 
         std::this_thread::sleep_for(std::chrono::milliseconds(20));
         REQUIRE(std::chrono::steady_clock::now() < deadline);
     }
-    const auto op = GENERATE(std::string("commitTransaction"), std::string("undo"));
+    const auto op = GENERATE(std::string("commitTransaction"), std::string("undo"), std::string("redo"));
     handleRequest(bus, R"({"op":"readProject"})", &jobs);
     REQUIRE(wakes == 0);
     handleRequest(bus, "{\"op\":\"" + op + "\"}", &jobs);

@@ -152,7 +152,7 @@ struct JobManager::Impl
     {
         {
             const std::lock_guard lock(mutex);
-            if (wakePending)
+            if (wakePending || closing)
                 return;
             wakePending = true;
         }
@@ -266,7 +266,7 @@ struct JobManager::Impl
     {
         auto finished =
             std::count_if(records.begin(), records.end(), [](const Record &r) { return r.status.finished(); });
-        for (; finished > static_cast<std::ptrdiff_t>(options.maxFinished); --finished)
+        for (; std::cmp_greater(finished, options.maxFinished); --finished)
         {
             auto oldest = records.end();
             for (auto it = records.begin(); it != records.end(); ++it)
@@ -304,18 +304,30 @@ struct JobManager::Impl
 
     void finishReady()
     {
-        // Callbacks may change `ready`, so work on our own copy and keep the order of what waits.
-        auto batch = std::exchange(ready, {});
-        std::vector<Finished> waiting;
-        for (auto &item : batch)
-        {
+        const auto waits = [this](const Finished &item) {
             const auto *record = find(item.id);
-            if (record != nullptr && !record->projectGone && hasCommands(item.outcome) && bus->hasActiveTransaction())
-                waiting.push_back(std::move(item));
-            else
-                finish(item.id, std::move(item.outcome));
+            return record != nullptr && !record->projectGone && hasCommands(item.outcome) &&
+                   bus->hasActiveTransaction();
+        };
+        // A listener may close the drag or replace the project. What waits stays in `ready`, where
+        // transactionClosed() can see it, and every pass starts over to keep the order.
+        for (;;)
+        {
+            const auto next = std::find_if_not(ready.begin(), ready.end(), waits);
+            if (next == ready.end())
+                return;
+            auto item = std::move(*next);
+            ready.erase(next);
+            finish(item.id, std::move(item.outcome));
         }
-        ready.insert(ready.begin(), std::make_move_iterator(waiting.begin()), std::make_move_iterator(waiting.end()));
+    }
+
+    // Nothing can stop the job earlier any more.
+    void stopOffering(Record &record)
+    {
+        if (!std::exchange(record.status.cancellable, false))
+            return;
+        announce(record);
     }
 };
 
@@ -455,8 +467,7 @@ bool JobManager::cancel(const Id &id)
         impl_->finish(id, JobCancelled{});
         return true;
     }
-    record->status.cancellable = false;
-    impl_->announce(*record);
+    impl_->stopOffering(*record);
     return true;
 }
 
@@ -483,7 +494,18 @@ void JobManager::pump()
         impl_->pumpAgain = true;
         return;
     }
-    impl_->pumping = true;
+    const struct Pumping
+    {
+        bool &flag;
+        explicit Pumping(bool &f) : flag(f)
+        {
+            flag = true;
+        }
+        ~Pumping()
+        {
+            flag = false;
+        }
+    } guard(impl_->pumping);
     do
     {
         impl_->pumpAgain = false;
@@ -497,7 +519,6 @@ void JobManager::pump()
             impl_->receive(std::move(message));
         impl_->finishReady();
     } while (impl_->pumpAgain);
-    impl_->pumping = false;
 }
 
 void JobManager::transactionClosed()
@@ -518,8 +539,12 @@ void JobManager::projectReplaced(CommandBus &bus)
             affected.push_back(record.status.id);
         }
     for (const auto &id : affected)
+    {
         if (impl_->takeFromQueue(id))
             impl_->finish(id, JobCancelled{});
+        else if (auto *record = impl_->find(id); record != nullptr && !record->status.finished())
+            impl_->stopOffering(*record);
+    }
     transactionClosed();
 }
 

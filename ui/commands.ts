@@ -69,8 +69,9 @@ export function isFinished(job: Job) {
 
 function parseJob(text: string): Job {
   const job = JSON.parse(text)
-  if (!job || typeof job.id !== 'string' || !job.id || !Number.isSafeInteger(job.revision) ||
-      typeof job.kind !== 'string' || !Object.hasOwn(jobStates, job.state) ||
+  if (!job || typeof job.id !== 'string' || !job.id ||
+      !Number.isSafeInteger(job.revision) || job.revision < 0 ||
+      typeof job.kind !== 'string' || !job.kind || !Object.hasOwn(jobStates, job.state) ||
       typeof job.cancellable !== 'boolean' || !['undefined', 'number'].includes(typeof job.progress))
     throw new Error('O motor enviou um andamento inválido.')
   return job
@@ -201,6 +202,7 @@ export function createClient(transport: Transport) {
     let loaded = false
     let reading = false
     let readAgain = false
+    let undelivered = false
 
     function report(error: unknown) {
       if (!active) return
@@ -227,6 +229,7 @@ export function createClient(transport: Transport) {
       reading = true
       do {
         readAgain = false
+        undelivered = false
         try {
           const result = await send({ op: 'listJobs' })
           if (!active) return
@@ -241,6 +244,8 @@ export function createClient(transport: Transport) {
           deliver()
         } catch (error) {
           report(error)
+          // No other event may come, so what arrived during this reading asks for a new one.
+          if (undelivered) readAgain = true
         }
       } while (readAgain && active)
       reading = false
@@ -256,7 +261,8 @@ export function createClient(transport: Transport) {
       }
       if (!merge(job)) return
       if (loaded) deliver()
-      else if (!reading) void refresh()
+      else if (reading) undelivered = true
+      else void refresh()
     })
     const doc = globalThis.document
     function visibilityChanged() {

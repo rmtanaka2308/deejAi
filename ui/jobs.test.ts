@@ -89,7 +89,36 @@ it('reports a failed reading and recovers with the next event', async () => {
   expect(latest()).toEqual(['a1', 'b2'])
 })
 
-it.each(['{', 'null', '{}', JSON.stringify({ ...job('a', 1), state: 'lost' }),
+it('tries again when the first reading fails after an event arrived', async () => {
+  const { send, emit, subscribe, latest, onError } = setup()
+  const first = deferred()
+  send.mockReturnValueOnce(first.promise).mockResolvedValue(list(2, job('a', 1), job('b', 2)))
+  subscribe()
+  emit(job('b', 2))
+  first.resolve('{')
+  await tick()
+  expect(onError).toHaveBeenCalledOnce()
+  expect(send).toHaveBeenCalledTimes(2)
+  expect(latest()).toEqual(['a1', 'b2'])
+})
+
+it('reads once more when asked again during a reading', async () => {
+  const doc = Object.assign(new EventTarget(), { visibilityState: 'visible' })
+  vi.stubGlobal('document', doc)
+  const { send, receive, subscribe, latest } = setup()
+  const first = deferred()
+  send.mockReturnValueOnce(first.promise).mockResolvedValue(list(2, job('a', 2)))
+  subscribe()
+  doc.dispatchEvent(new Event('visibilitychange'))
+  receive('{')
+  expect(send).toHaveBeenCalledOnce()
+  first.resolve(list(1, job('a', 1)))
+  await tick()
+  expect(send).toHaveBeenCalledTimes(2)
+  expect(latest()).toEqual(['a2'])
+})
+
+it.each(['{', 'null', '{}', JSON.stringify({ ...job('a', 1), kind: '' }), JSON.stringify(job('a', -1)), JSON.stringify({ ...job('a', 1), state: 'lost' }),
   JSON.stringify({ ...job('a', 1), progress: 'half' })])('reads the list again after the invalid event %s', async text => {
   const { send, receive, subscribe, onError, latest } = setup()
   subscribe()

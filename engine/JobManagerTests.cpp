@@ -242,6 +242,24 @@ TEST_CASE("After the point of no return a cancellation changes nothing", "[jobs]
     f.checkEvents(id);
 }
 
+TEST_CASE("A body that ends on its own after a cancellation keeps its real outcome", "[jobs]")
+{
+    const bool fails = GENERATE(false, true);
+    Fixture f;
+    Gate gate;
+    const auto id = f.start(job([&](JobContext &) -> JobOutcome {
+        gate.arriveAndWait();
+        if (fails)
+            return JobError{ErrorCode::OutOfRange, "job.x", "real failure"};
+        return success();
+    }));
+    gate.waitArrival();
+    REQUIRE(f.jobs->cancel(id));
+    gate.release();
+    REQUIRE(f.finish(id).state == (fails ? JobState::Failed : JobState::Done));
+    f.checkEvents(id);
+}
+
 TEST_CASE("Every way to fail ends in a single failed state with its error", "[jobs]")
 {
     Fixture f;
@@ -356,6 +374,62 @@ TEST_CASE("A result waits for the drag in progress and stays out of its undo ste
     REQUIRE_FALSE(f.bus.canUndo());
 }
 
+TEST_CASE("A listener that ends the wait while results are handed out leaves no job behind", "[jobs]")
+{
+    const bool replaces = GENERATE(false, true);
+    Fixture f(1);
+    CommandBus next;
+    const auto importing = [](const char *name) {
+        return job(
+            [name](JobContext &) -> JobOutcome {
+                return JobSuccess{SelfTestResult{1}, name, {AddTrackCommand{generateId(), name}}};
+            },
+            true);
+    };
+    REQUIRE(f.bus.beginTransaction("Drag").ok);
+    const auto first = f.start(importing("1"));
+    const auto reading = f.start(job([](JobContext &) -> JobOutcome { return success(); }));
+    const auto second = f.start(importing("2"));
+    // The same worker reaches this body only after delivering the three results above.
+    Gate gate;
+    const auto last = f.start(job([&](JobContext &) -> JobOutcome {
+        gate.arriveAndWait();
+        return success();
+    }));
+    gate.waitArrival();
+    f.listener = [&](const JobStatus &status) {
+        if (status.id != reading || !status.finished())
+            return;
+        REQUIRE_FALSE(f.status(first).finished());
+        if (replaces)
+            f.jobs->projectReplaced(next);
+        else
+        {
+            REQUIRE(f.bus.commitTransaction().ok);
+            f.jobs->transactionClosed();
+        }
+    };
+    f.jobs->pump();
+    REQUIRE(f.status(reading).state == JobState::Done);
+    const auto expected = replaces ? JobState::Failed : JobState::Done;
+    REQUIRE(f.finish(first).state == expected);
+    REQUIRE(f.finish(second).state == expected);
+    f.checkEvents(first);
+    f.checkEvents(second);
+    gate.release();
+    f.finish(last);
+    const auto tracks = f.bus.snapshot().tracks;
+    REQUIRE(next.snapshot().tracks.empty());
+    if (replaces)
+        REQUIRE(tracks.empty());
+    else
+    {
+        REQUIRE(tracks.size() == 2);
+        REQUIRE(tracks[0].name == "1");
+        REQUIRE(tracks[1].name == "2");
+    }
+}
+
 TEST_CASE("Replacing the project discards edits made for the previous one", "[jobs]")
 {
     Fixture f(1);
@@ -384,6 +458,16 @@ TEST_CASE("Replacing the project discards edits made for the previous one", "[jo
         gate.waitArrival();
         f.jobs->projectReplaced(next);
         REQUIRE(f.status(queued).finished());
+        // The stop was already requested, so there is nothing left to offer.
+        REQUIRE_FALSE(f.status(running).cancellable);
+        REQUIRE_FALSE(f.status(running).finished());
+        REQUIRE(f.events.back().id == queued);
+        REQUIRE(std::count_if(f.events.begin(), f.events.end(),
+                              [&](auto &e) { return e.id == running && !e.cancellable; }) == 1);
+        REQUIRE(f.status(reading).cancellable);
+        const auto announced = f.events.size();
+        REQUIRE(f.jobs->cancel(running));
+        REQUIRE(f.events.size() == announced);
         gate.release();
         failedWithSessionChanged(running);
         failedWithSessionChanged(queued);
