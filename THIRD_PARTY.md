@@ -7,6 +7,8 @@ O deejAi usa a opção AGPLv3 do JUCE e do pacote oficial da ponte. O CMake conf
 | JUCE | 9.0.7, commit `ae9ad0d7bc5f7a96d11c69b23c1560132aadb99a` | AGPLv3 | [Licença do JUCE](https://github.com/juce-framework/JUCE/blob/9.0.7/LICENSE.md) |
 | Catch2 | 3.8.1 | BSL-1.0 | [Licença do Catch2](https://github.com/catchorg/Catch2/blob/v3.8.1/LICENSE.txt) |
 | Tracktion Engine | commit `7fc40718905c2e98804584831725cb39810681e5` (`VERSION.md`: `3.5.0`; `Engine::getVersion()`: `Tracktion Engine v3.1.0`), SHA-256 `428ea858b248d2c696e245b691099eb860c7815836dab439d0c75249243df252` | GPL-3.0-or-later (opção livre da licença dupla GPL3+/comercial) | [Licença do Tracktion Engine](https://github.com/Tracktion/tracktion_engine/blob/7fc40718905c2e98804584831725cb39810681e5/LICENSE.md) |
+| FFmpeg | `9.1` (port vcpkg `9.1#3`, tag `n9.1`, SHA-512 `07f011a15b40b3620dddd438be595952858c10868c799a50fda2adc14dbf605a47fe2819db387d9bf6fbf960b7182b6f1648bd933b5bf62f6f6db7153a0fe822`) | LGPL-2.1-or-later (`COPYING.LGPLv2.1`, sem `nonfree` e sem `gpl`) | [Licença do FFmpeg](https://github.com/FFmpeg/FFmpeg/blob/n9.1/LICENSE.md) |
+| vcpkg | commit `9818f30a97c7d9a6e00fc86708cd065773d16ec8` (ferramenta `vcpkg` `2026-11-30-43a535d19973ad34883828ded8ccac274e6905ed`; apenas tempo de build) | MIT | [Licença do vcpkg](https://github.com/microsoft/vcpkg/blob/9818f30a97c7d9a6e00fc86708cd065773d16ec8/LICENSE.txt) |
 | SDK Microsoft.Web.WebView2 | 1.0.4402.50 | BSD-3-Clause | [Licença do pacote NuGet](https://www.nuget.org/packages/Microsoft.Web.WebView2/1.0.4402.50/License) |
 | @juce-framework/webview | 1.0.0 | AGPL-3.0-only (opção adotada) | [Pacote publicado](https://www.npmjs.com/package/@juce-framework/webview/v/1.0.0) |
 | @types/react | 19.2.2 | MIT | [Pacote publicado](https://www.npmjs.com/package/@types/react/v/19.2.2) |
@@ -40,6 +42,20 @@ Compiladas junto com o alvo `deejai_tracktion` a partir do código-fonte do Trac
 | signalsmith-linear | `tracktion_engine/3rd_party/signalsmith-stretch/signalsmith-linear` | não declarada | MIT (`LICENSE.txt`; dependência interna de `signalsmith-stretch`) |
 
 Outras bibliotecas presentes na árvore do Tracktion não são compiladas com as flags atuais: `doctest` (MIT, só com `TRACKTION_UNIT_TESTS=1`) e `airwindows` (MIT conforme `tracktion_engine.h`, só com `TRACKTION_AIR_WINDOWS=1`).
+
+## FFmpeg via vcpkg (modo manifesto)
+
+Compilado pelo vcpkg em modo manifesto ([vcpkg.json](vcpkg.json), baseline `9818f30a97c7d9a6e00fc86708cd065773d16ec8`, triplet `x64-windows-static-md` no Windows e `x64-linux` no Linux) e ligado de forma `PRIVATE` ao alvo `deejai_media`.
+
+- **Versão e bibliotecas ligadas no binário:** FFmpeg `9.1` (`libavutil` `61.19.100`, `libavcodec` `63.24.100`, `libavformat` `63.16.100`, `libswresample` `7.6.100`).
+- **Licença confirmada pelo `configure`:** `LGPL version 2.1 or later` (`COPYING.LGPLv2.1`), compatível com a AGPLv3 do projeto.
+- **Recursos do port habilitados (`default-features: false`):** apenas `avcodec`, `avformat` e `swresample` (mais `libavutil`, sempre incluída).
+- **Opções exatas de compilação do `configure`:**
+  - Comuns: `--enable-pic --disable-doc --enable-runtime-cpudetect --disable-autodetect --enable-avcodec --enable-avformat --enable-swresample --disable-avdevice --disable-avfilter --disable-swscale --disable-ffmpeg --disable-ffplay --disable-ffprobe --disable-network --disable-openssl --disable-schannel --disable-securetransport` e todas as bibliotecas externas desabilitadas (`--disable-libmp3lame`, `--disable-libopus`, `--disable-libvorbis`, `--disable-libx264`, `--disable-libx265`, `--disable-libfdk-aac`, `--disable-libaom`, `--disable-libdav1d`, `--disable-libvpx`, `--disable-libwebp`, `--disable-zlib`, `--disable-bzlib`, `--disable-lzma`, `--disable-iconv` etc.); sem `--enable-nonfree`, sem `--enable-gpl` e sem `--enable-version3`.
+  - Windows (`x64-windows-static-md`): `--toolchain=msvc --target-os=win32 --enable-w32threads --enable-d3d11va --enable-d3d12va --enable-dxva2 --enable-mediafoundation --extra-cflags=-DHAVE_UNISTD_H=0` (estático, CRT `-MD`/`-MDd`).
+  - Linux (`x64-linux`): `--target-os=linux --enable-pthreads` (estático).
+- **Dependências trazidas para o binário final:** nenhuma biblioteca externa de terceiros além das quatro bibliotecas do próprio FFmpeg acima. Apenas bibliotecas padrão do sistema operacional entram na ligação (`mfuuid`, `strmiids`, `ole32`, `user32`, `bcrypt` no Windows; `m` e `pthread` no Linux).
+- **Ferramentas de host usadas apenas no tempo de build pelo vcpkg (não entram no binário):** `ffmpeg-bin2c` `9.1` (LGPL-2.1-or-later), `pkgconf` `3.0.11` (ISC), `vcpkg-cmake` `2026-11-09` (MIT), `vcpkg-cmake-get-vars` `2026-12-07` (MIT), `vcpkg-pkgconfig-get-modules` `2024-04-03` (MIT), `vcpkg-tool-meson` `1.12.1#2` (Apache-2.0), `nasm` (BSD-2-Clause) e MSYS2/automake no Windows.
 
 ## Dependências transitivas da interface
 

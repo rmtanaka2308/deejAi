@@ -1,0 +1,92 @@
+#pragma once
+
+#include <cstdint>
+#include <filesystem>
+#include <functional>
+#include <string>
+#include <vector>
+
+namespace deejai::media::test
+{
+struct ReadWavResult
+{
+    bool ok = false;
+    int sampleRate = 0;
+    int channels = 0;
+    int bitsPerSample = 0;
+    bool isFloat = false;
+    bool isRf64 = false;
+    std::int64_t numFrames = 0;
+    std::vector<float> interleaved; // numFrames * channels
+    std::string error;
+};
+
+// Reads a WAV or RF64 file using JUCE's WavAudioFormatReader to verify full
+// compatibility with the rest of the studio audio stack.
+ReadWavResult readWavWithJuce(const std::filesystem::path &path);
+
+// Checks the raw RIFF/RF64 header tag at offset 0 of a file.
+std::string readFourCc(const std::filesystem::path &path);
+
+// Computes lowercase hex SHA-256 of a file directly using FFmpeg's AVSHA
+// (reference helper for test assertions).
+std::string referenceSha256(const std::filesystem::path &path);
+
+// Generates synthetic PCM WAV (16-bit signed or 32-bit float) directly in C++.
+void writePcmWavFile(const std::filesystem::path &path, int sampleRate, int channels,
+                     const std::vector<float> &interleaved, bool asFloat32 = false);
+
+// Encodes synthetic interleaved float samples using FFmpeg's native encoders:
+//   - "flac": FLAC file
+//   - "aac":  AAC in MP4 container (with encoder priming/padding edit list)
+//   - "alac": ALAC in MP4/M4A container
+void encodeAudioWithFfmpeg(const std::filesystem::path &path, const std::string &formatTag, int sampleRate,
+                           int channels, const std::vector<float> &interleaved);
+
+// Generates an MP4 file with a synthetic MPEG-4 video stream and an optional
+// native AAC audio stream. If audioStartOffsetSec > 0, audio timestamps start
+// after video time 0 so relative offset preservation can be tested.
+void generateMp4VideoFile(const std::filesystem::path &path, double videoDurationSec, bool includeAudio,
+                          int audioSampleRate = 48000, int audioChannels = 2, double audioFreqHz = 440.0,
+                          double audioStartOffsetSec = 0.0);
+
+// Generates a multi-minute FLAC file streaming frame-by-frame (low memory)
+// for cancellation latency and bounded-memory streaming tests.
+void generateLongFlacFile(const std::filesystem::path &path, int sampleRate, int channels, double durationSec,
+                          double freqHz = 220.0);
+
+// DSP measurement helpers for Catch2 assertions.
+std::vector<float> generateSine(int sampleRate, int channels, std::int64_t frames, double freqHz,
+                                double amplitude = 0.5);
+std::vector<float> generateClick(int sampleRate, int channels, std::int64_t frames, std::int64_t clickCenterFrame,
+                                 double amplitude = 0.9);
+double estimateDominantFrequencyHz(const std::vector<float> &interleaved, int channels, int channelIndex,
+                                   int sampleRate, std::int64_t startFrame, std::int64_t frameCount);
+double measurePeakAmplitude(const std::vector<float> &interleaved, int channels, int channelIndex,
+                            std::int64_t startFrame, std::int64_t frameCount);
+double measureRmsAmplitude(const std::vector<float> &interleaved, int channels, int channelIndex,
+                           std::int64_t startFrame, std::int64_t frameCount);
+std::int64_t findPeakFrame(const std::vector<float> &interleaved, int channels, int channelIndex,
+                           std::int64_t startFrame, std::int64_t frameCount);
+
+// Returns a unique temporary directory under system temp and removes it on destruction.
+class ScopedTempDir
+{
+  public:
+    explicit ScopedTempDir(const std::string &prefix);
+    ~ScopedTempDir();
+
+    ScopedTempDir(const ScopedTempDir &) = delete;
+    ScopedTempDir &operator=(const ScopedTempDir &) = delete;
+
+    const std::filesystem::path &path() const noexcept
+    {
+        return path_;
+    }
+
+  private:
+    std::filesystem::path path_;
+};
+
+std::filesystem::path testDataDir();
+} // namespace deejai::media::test

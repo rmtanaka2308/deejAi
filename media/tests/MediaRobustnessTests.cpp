@@ -1,0 +1,371 @@
+#include "MediaImporter.h"
+#include "PlatformFile.h"
+#include "TestFixtures.h"
+
+#include <catch2/catch_approx.hpp>
+#include <catch2/catch_test_macros.hpp>
+
+#include <atomic>
+#include <chrono>
+#include <cmath>
+#include <cstdint>
+#include <filesystem>
+#include <fstream>
+#include <random>
+#include <string>
+#include <thread>
+#include <vector>
+
+#if defined(_WIN32)
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#include <windows.h>
+
+#include <psapi.h>
+#else
+#include <sys/resource.h>
+#endif
+
+namespace
+{
+using namespace deejai::media;
+using namespace deejai::media::test;
+
+std::vector<std::uint8_t> readAllBytes(const std::filesystem::path &path)
+{
+    std::ifstream in(detail::toNativeLongPath(path), std::ios::binary);
+    return std::vector<std::uint8_t>(std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>());
+}
+
+void writeAllBytes(const std::filesystem::path &path, const std::uint8_t *data, std::size_t size)
+{
+    std::ofstream out(detail::toNativeLongPath(path), std::ios::binary | std::ios::trunc);
+    out.write(reinterpret_cast<const char *>(data), static_cast<std::streamsize>(size));
+}
+
+int countFilesInDir(const std::filesystem::path &dir)
+{
+    int count = 0;
+    std::error_code ec;
+    for (const auto &entry : std::filesystem::directory_iterator(detail::toNativeLongPath(dir), ec))
+    {
+        (void)entry;
+        ++count;
+    }
+    return count;
+}
+
+std::uint64_t currentWorkingSetBytes()
+{
+#if defined(_WIN32)
+    PROCESS_MEMORY_COUNTERS pmc{};
+    if (::GetProcessMemoryInfo(::GetCurrentProcess(), &pmc, sizeof(pmc)))
+        return static_cast<std::uint64_t>(pmc.WorkingSetSize);
+    return 0;
+#else
+    struct rusage ru
+    {
+    };
+    if (::getrusage(RUSAGE_SELF, &ru) == 0)
+        return static_cast<std::uint64_t>(ru.ru_maxrss) * 1024ULL;
+    return 0;
+#endif
+}
+} // namespace
+
+TEST_CASE("Corrupted packet in the middle produces warning and silence-fills without shifting later audio",
+          "[robustness]")
+{
+    ScopedTempDir tmp("corrupt_mid");
+
+    SECTION("Corrupted FLAC frame in the middle preserves alignment of a click near the end")
+    {
+        // Build 1.5 s mono @ 48 kHz:
+        //   - quiet tone throughout
+        //   - sharp click at 1.25 s (sample 60000)
+        constexpr int kSr = 48000;
+        constexpr std::int64_t kFrames = 72000;
+        constexpr std::int64_t kClickFrame = 60000;
+        auto samples = generateSine(kSr, 1, kFrames, 220.0, 0.15);
+        for (int k = -3; k <= 3; ++k)
+        {
+            const double w = 0.5 * (1.0 + std::cos(3.14159265358979323846 * static_cast<double>(k) / 4.0));
+            samples[static_cast<std::size_t>(kClickFrame + k)] = static_cast<float>(0.95 * w);
+        }
+
+        const auto cleanFlac = tmp.path() / "clean.flac";
+        encodeAudioWithFfmpeg(cleanFlac, "flac", kSr, 1, samples);
+
+        auto bytes = readAllBytes(cleanFlac);
+        REQUIRE(bytes.size() > 4096);
+
+        // Corrupt a small slice near ~35% into the file (well after headers and well before the click at 83%).
+        const std::size_t corruptOffset = (bytes.size() * 35) / 100;
+        for (std::size_t i = 0; i < 64 && corruptOffset + i < bytes.size(); ++i)
+            bytes[corruptOffset + i] ^= 0xFFU;
+
+        const auto corruptFlac = tmp.path() / "corrupt_mid.flac";
+        writeAllBytes(corruptFlac, bytes.data(), bytes.size());
+
+        const auto dst = tmp.path() / "corrupt_mid.wav";
+        const auto res = decodeToWav({corruptFlac, dst, kSr, {}, {}});
+        REQUIRE(res.ok());
+        REQUIRE(res.info.has_value());
+        CHECK(res.info->warningCount > 0);
+        CHECK_FALSE(res.info->warningSummary.empty());
+
+        const auto wav = readWavWithJuce(dst);
+        REQUIRE(wav.ok);
+        // The click near the end must remain close to its original position (sample 60000).
+        // Tolerance: FLAC frame resynchronization after a damaged frame can skip 1 block (4608 samples);
+        // our silence replacement keeps the click aligned within one FLAC block rather than collapsing early.
+        const std::int64_t peakPos = findPeakFrame(wav.interleaved, 1, 0, 48000, wav.numFrames - 48000);
+        CHECK(std::abs(peakPos - kClickFrame) <= 4608);
+    }
+
+    SECTION("Corrupted bytes inside MP3 payload produce warning without crashing")
+    {
+        auto bytes = readAllBytes(testDataDir() / "sine_440hz_44100_stereo.mp3");
+        REQUIRE(bytes.size() > 2048);
+
+        // Flip a few bytes in the middle of the MP3 stream (preserving the Xing header at start).
+        const std::size_t mid = bytes.size() / 2;
+        for (std::size_t i = 0; i < 48 && mid + i < bytes.size(); ++i)
+            bytes[mid + i] ^= 0xA5U;
+
+        const auto corruptMp3 = tmp.path() / "corrupt_mid.mp3";
+        writeAllBytes(corruptMp3, bytes.data(), bytes.size());
+
+        const auto dst = tmp.path() / "corrupt_mp3.wav";
+        const auto res = decodeToWav({corruptMp3, dst, 48000, {}, {}});
+        REQUIRE(res.ok());
+        CHECK(res.info->durationSamples > 24000);
+    }
+
+    SECTION("Recognized header with completely unusable payload returns CorruptedData")
+    {
+        std::vector<std::uint8_t> brokenFlac(2048, 0xCC);
+        brokenFlac[0] = 'f';
+        brokenFlac[1] = 'L';
+        brokenFlac[2] = 'a';
+        brokenFlac[3] = 'C';
+        const auto src = tmp.path() / "broken.flac";
+        writeAllBytes(src, brokenFlac.data(), brokenFlac.size());
+
+        const auto res = decodeToWav({src, tmp.path() / "broken.wav", 48000, {}, {}});
+        REQUIRE_FALSE(res.ok());
+        REQUIRE(res.error.has_value());
+        CHECK(res.error->code == DecodeErrorCode::CorruptedData);
+        CHECK_FALSE(std::filesystem::exists(detail::toNativeLongPath(tmp.path() / "broken.wav")));
+    }
+}
+
+TEST_CASE("Truncated files that play up to a point are imported with a truncation warning", "[robustness]")
+{
+    ScopedTempDir tmp("truncated");
+
+    SECTION("Truncated WAV (cut at 50%) imports first half with warning")
+    {
+        const auto fullWav = tmp.path() / "full.wav";
+        writePcmWavFile(fullWav, 48000, 1, generateSine(48000, 1, 48000, 440.0, 0.5), false);
+        auto bytes = readAllBytes(fullWav);
+
+        const auto truncWav = tmp.path() / "trunc.wav";
+        writeAllBytes(truncWav, bytes.data(), bytes.size() / 2);
+
+        const auto dst = tmp.path() / "trunc_out.wav";
+        const auto res = decodeToWav({truncWav, dst, 48000, {}, {}});
+        REQUIRE(res.ok());
+        CHECK(res.info->truncated);
+        CHECK(res.info->warningCount > 0);
+        CHECK(res.info->durationSamples > 18000);
+        CHECK(res.info->durationSamples < 30000);
+    }
+
+    SECTION("Truncated FLAC (cut at 50%) imports first half with warning")
+    {
+        const auto fullFlac = tmp.path() / "full.flac";
+        encodeAudioWithFfmpeg(fullFlac, "flac", 48000, 2, generateSine(48000, 2, 48000, 440.0, 0.5));
+        auto bytes = readAllBytes(fullFlac);
+
+        const auto truncFlac = tmp.path() / "trunc.flac";
+        writeAllBytes(truncFlac, bytes.data(), bytes.size() / 2);
+
+        const auto dst = tmp.path() / "trunc_flac_out.wav";
+        const auto res = decodeToWav({truncFlac, dst, 48000, {}, {}});
+        REQUIRE(res.ok());
+        CHECK(res.info->truncated);
+        CHECK(res.info->warningCount > 0);
+        CHECK(res.info->durationSamples > 10000);
+        CHECK(res.info->durationSamples < 40000);
+    }
+
+    SECTION("Truncated MP3 (cut mid-frame near 50%) imports readable prefix with warning")
+    {
+        auto bytes = readAllBytes(testDataDir() / "sine_440hz_44100_stereo.mp3");
+        REQUIRE(bytes.size() > 4096);
+
+        const auto truncMp3 = tmp.path() / "trunc.mp3";
+        writeAllBytes(truncMp3, bytes.data(), (bytes.size() / 2) + 17);
+
+        const auto dst = tmp.path() / "trunc_mp3_out.wav";
+        const auto res = decodeToWav({truncMp3, dst, 48000, {}, {}});
+        REQUIRE(res.ok());
+        CHECK(res.info->truncated);
+        CHECK(res.info->warningCount > 0);
+        CHECK(res.info->durationSamples > 12000);
+        CHECK(res.info->durationSamples < 36000);
+    }
+}
+
+TEST_CASE("Cancellation responds in under 100 ms and multi-minute streaming uses bounded memory", "[robustness]")
+{
+    ScopedTempDir tmp("long_stream");
+
+    // Generate a 4-minute stereo 48 kHz FLAC (~11.52M frames -> ~92 MB float32 WAV output).
+    const auto longFlac = tmp.path() / "four_minutes.flac";
+    generateLongFlacFile(longFlac, 48000, 2, 240.0, 220.0);
+
+    SECTION("Cancellation aborts in under 100 ms and leaves no temp or output files")
+    {
+        const auto outDir = tmp.path() / "cancel_out";
+        std::filesystem::create_directories(detail::toNativeLongPath(outDir));
+        const auto dst = outDir / "cancelled.wav";
+
+        std::atomic<bool> cancelFlag{false};
+        std::chrono::steady_clock::time_point cancelRequestedAt;
+        bool requested = false;
+
+        const auto res = decodeToWav({longFlac, dst, 48000,
+                                      [&](double p) {
+                                          if (!requested && p >= 0.05)
+                                          {
+                                              requested = true;
+                                              cancelRequestedAt = std::chrono::steady_clock::now();
+                                              cancelFlag.store(true, std::memory_order_release);
+                                          }
+                                      },
+                                      [&] { return cancelFlag.load(std::memory_order_acquire); }});
+
+        const auto cancelReturnedAt = std::chrono::steady_clock::now();
+        REQUIRE(requested);
+        REQUIRE(res.cancelled());
+        const auto elapsedMs =
+            std::chrono::duration_cast<std::chrono::milliseconds>(cancelReturnedAt - cancelRequestedAt).count();
+        CHECK(elapsedMs < 100);
+        CHECK(countFilesInDir(outDir) == 0);
+    }
+
+    SECTION("Full 4-minute stereo decode streams with bounded memory and exact duration")
+    {
+        const auto dst = tmp.path() / "four_minutes.wav";
+        const std::uint64_t memBefore = currentWorkingSetBytes();
+
+        const auto res = decodeToWav({longFlac, dst, 48000, {}, {}});
+        const std::uint64_t memAfter = currentWorkingSetBytes();
+
+        REQUIRE(res.ok());
+        CHECK(res.info->durationSamples == 240LL * 48000LL);
+        CHECK(res.info->channels == 2);
+        CHECK(res.info->sampleRate == 48000);
+        CHECK(res.info->warningCount == 0);
+
+        // Output WAV is ~92 MiB; streaming must not buffer the full audio in RAM.
+        // Allow up to 48 MiB working-set growth (well below the 92 MiB uncompressed output).
+        if (memBefore > 0 && memAfter > memBefore)
+            CHECK((memAfter - memBefore) < (48ULL * 1024ULL * 1024ULL));
+    }
+}
+
+TEST_CASE("Fixed-seed fuzzing with random bytes and random cuts never crashes, hangs, or leaks temp files",
+          "[robustness]")
+{
+    ScopedTempDir tmp("fuzz");
+    const auto outDir = tmp.path() / "out";
+    std::filesystem::create_directories(detail::toNativeLongPath(outDir));
+
+    // Seed valid samples of each major format to mutate and truncate.
+    const auto seedWav = tmp.path() / "seed.wav";
+    const auto seedFlac = tmp.path() / "seed.flac";
+    const auto seedMp4 = tmp.path() / "seed.mp4";
+    writePcmWavFile(seedWav, 44100, 1, generateSine(44100, 1, 4410, 440.0, 0.5), false);
+    encodeAudioWithFfmpeg(seedFlac, "flac", 44100, 1, generateSine(44100, 1, 4410, 440.0, 0.5));
+    encodeAudioWithFfmpeg(seedMp4, "aac", 44100, 1, generateSine(44100, 1, 4410, 440.0, 0.5));
+
+    const std::vector<std::vector<std::uint8_t>> seeds = {
+        readAllBytes(seedWav),
+        readAllBytes(seedFlac),
+        readAllBytes(seedMp4),
+        readAllBytes(testDataDir() / "click_44100_mono.mp3"),
+    };
+
+    std::mt19937_64 rng(0xDEEA1F14ULL);
+    std::uniform_int_distribution<int> byteDist(0, 255);
+
+    // 1. Pure random byte blobs of varying sizes.
+    const std::vector<std::size_t> randomSizes = {1, 2, 4, 15, 64, 256, 1024, 8192, 32768};
+    for (std::size_t i = 0; i < randomSizes.size(); ++i)
+    {
+        std::vector<std::uint8_t> blob(randomSizes[i]);
+        for (auto &b : blob)
+            b = static_cast<std::uint8_t>(byteDist(rng));
+
+        const auto inPath = tmp.path() / ("rand_" + std::to_string(i) + ".bin");
+        const auto outPath = outDir / ("rand_" + std::to_string(i) + ".wav");
+        writeAllBytes(inPath, blob.data(), blob.size());
+
+        const auto res = decodeToWav({inPath, outPath, 48000, {}, {}});
+        if (res.ok())
+            std::filesystem::remove(detail::toNativeLongPath(outPath));
+        CHECK(countFilesInDir(outDir) == 0);
+    }
+
+    // 2. Truncations and random byte mutations across all 4 format seeds.
+    for (std::size_t s = 0; s < seeds.size(); ++s)
+    {
+        const auto &base = seeds[s];
+        REQUIRE_FALSE(base.empty());
+
+        for (int trial = 0; trial < 12; ++trial)
+        {
+            std::vector<std::uint8_t> mutated = base;
+            if (trial < 6)
+            {
+                // Cut at varied positions from tiny header prefixes to near-EOF.
+                const std::size_t cut =
+                    std::min<std::size_t>(base.size() - 1, (base.size() * static_cast<std::size_t>(trial + 1)) / 7);
+                mutated.resize(std::max<std::size_t>(1, cut));
+            }
+            else
+            {
+                // Flip 1..32 random byte positions.
+                const int flips = 1 + (trial - 6) * 5;
+                std::uniform_int_distribution<std::size_t> posDist(0, mutated.size() - 1);
+                for (int f = 0; f < flips; ++f)
+                    mutated[posDist(rng)] ^= static_cast<std::uint8_t>(1 + (byteDist(rng) & 0xFE));
+            }
+
+            const auto inPath = tmp.path() / ("mut_" + std::to_string(s) + "_" + std::to_string(trial) + ".dat");
+            const auto outPath = outDir / ("mut_" + std::to_string(s) + "_" + std::to_string(trial) + ".wav");
+            writeAllBytes(inPath, mutated.data(), mutated.size());
+
+            const auto res = decodeToWav({inPath, outPath, 48000, {}, {}});
+            if (res.ok())
+            {
+                REQUIRE(res.info.has_value());
+                CHECK(res.info->durationSamples > 0);
+                std::filesystem::remove(detail::toNativeLongPath(outPath));
+            }
+            else
+            {
+                CHECK_FALSE(std::filesystem::exists(detail::toNativeLongPath(outPath)));
+            }
+            // No temp file may ever remain behind in outDir.
+            CHECK(countFilesInDir(outDir) == 0);
+        }
+    }
+}

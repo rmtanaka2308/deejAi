@@ -1,0 +1,47 @@
+# Leitura e decodificação de mídia (`media/`)
+
+Biblioteca C++20 isolada (alvo `deejai_media`) que abre qualquer áudio ou vídeo suportado pelo FFmpeg, extrai apenas a faixa de áudio principal, reamostra/mixa para PCM float 32 bits na taxa pedida e grava o WAV resultante de forma atômica. Não conhece o modelo do projeto, o barramento de comandos nem o `JobManager` (essas ligações ficam para a parte 2 da F1-4).
+
+## API pública (`MediaImporter.h`)
+
+- Nenhum cabeçalho ou tipo do FFmpeg aparece na interface pública; a ligação com `libavformat`, `libavcodec`, `libswresample` e `libavutil` é `PRIVATE`.
+- Ponto de entrada único: `deejai::media::decodeToWav(const DecodeOptions &options)` (nunca deve ser chamada na thread de áudio).
+- **Entrada (`DecodeOptions`):**
+  - `sourcePath`: caminho do arquivo de origem (suporta Unicode, emoji e caminhos longos `\\?\` no Windows).
+  - `outputPath`: caminho do WAV de saída (nunca sobrescrito se já existir).
+  - `targetSampleRate`: taxa de saída em Hz (padrão `48000`, faixa aceita `1000..768000`).
+  - `onProgress`: retorno opcional `void(double)` no intervalo `[0, 1]`, chamado **somente** quando a duração da origem é conhecida, de forma monotônica.
+  - `isCancelled`: predicado opcional `bool()`, consultado com frequência durante E/S, sondagem, demux, decodificação e cálculo do SHA-256.
+- **Saída (`DecodeResult`):**
+  - `DecodeStatus::Ok` com `DecodedMediaInfo`: `sampleRate`, `channels`, `durationSamples` (exatamente os quadros gravados no WAV), `sourceSampleRate`, `sourceChannels`, `codecName` (nome canônico do codec no FFmpeg, ex.: `mp3`, `flac`, `aac`, `alac`, `pcm_s16le`), `sourceSha256` (hex minúsculo de 64 caracteres dos bytes brutos da origem), `warningCount`, `warningSummary`, `truncated` e `usedRf64`.
+  - `DecodeStatus::Cancelled`: cancelamento pedido antes da publicação atômica; nenhum arquivo temporário ou de saída fica no disco.
+  - `DecodeStatus::Error` com `DecodeError` (`code`, `message`):
+    - `InvalidArgument`: caminho vazio ou taxa de destino fora da faixa.
+    - `FileNotFoundOrAccess`: origem inexistente, sem permissão, diretório ou arquivo não regular (ex.: FIFO).
+    - `UnsupportedFormat`: formato não reconhecido, codec de áudio sem decodificador, arquivo de texto/legenda com extensão enganosa ou lista/referência externa bloqueada (HLS, DASH, concat, MOV drefs).
+    - `NoAudioStream`: contêiner de vídeo válido sem nenhuma faixa de áudio.
+    - `CorruptedData`: arquivo vazio (0 bytes), cabeçalho de mídia reconhecido mas ilegível, ou fluxo corrompido sem nenhum quadro de áudio útil decodificável.
+    - `OutputAlreadyExists`: o arquivo de destino já existe (antes do início ou criado concorrentemente antes da troca atômica).
+    - `WriteFailed`: falha ao criar, gravar, sincronizar ou publicar o arquivo de saída (inclusive pasta pai ausente ou disco cheio).
+    - `InternalError`: falha interna de alocação ou invariante inesperado.
+
+## Decisões técnicas
+
+### Segurança para arquivos não confiáveis
+- O arquivo de origem é aberto diretamente pelo sistema operacional (`CreateFileW` no Windows com prefixo `\\?\`, `open(..., O_RDONLY | O_NONBLOCK | O_CLOEXEC)` + `S_ISREG` no Linux) e entregue ao FFmpeg por um `AVIOContext` próprio (`AVFMT_FLAG_CUSTOM_IO`), passando `nullptr` como URL para `avformat_open_input`.
+- `formatCtx->io_open` recusa qualquer tentativa de abrir arquivos ou endereços secundários com `AVERROR(EPERM)`. Demuxers de lista/multiarquivo/texto (`hls`, `dash`, `concat`, `image2`, `tty`, `ffmetadata`, legendas etc.) são recusados explicitamente, `enable_drefs=0` desativa referências externas em MOV/MP4 e o FFmpeg é compilado com `--disable-network` e `--disable-avdevice`.
+- Limites explícitos impedem travamento e explosão de memória: `probesize = 4 MiB`, `max_analyze_duration = 5 s`, `max_probe_packets = 2500`, orçamento máximo de leitura de `max(64 MiB, 16 * tamanho_do_arquivo)` no `AVIOContext` (impede laços infinitos de seek em contêineres malformados), limite de `1024` pacotes ruins consecutivos e `100000` pacotes ruins totais, canais limitados a `1..64` e taxa de origem a `1000..768000 Hz`.
+- O log do FFmpeg é silenciado uma única vez via `std::call_once` (`av_log_set_level(AV_LOG_QUIET)` + callback vazio), seguro para chamadas concorrentes em múltiplas threads.
+
+### Fronteira entre aviso e erro em arquivos corrompidos ou truncados
+- **Erro (`CorruptedData`):** arquivo vazio (0 bytes), falha ao abrir/sondar um contêiner cuja assinatura mágica é reconhecida, ou fluxo em que **nenhum** quadro de áudio válido pôde ser decodificado.
+- **Sucesso com aviso (`Ok`, `warningCount > 0`):** quando pelo menos um quadro válido foi decodificado:
+  - Pacote isolado corrompido (`avcodec_send_packet` / `avcodec_receive_frame` retorna erro ou `AV_PKT_FLAG_CORRUPT` sem quadros) incrementa `warningCount` e preenche a duração perdida (estimada por `pkt->duration`, limitada a 10 s por pacote, ou pelo tamanho do último quadro válido) com silêncio, mantendo o restante do áudio alinhado no tempo.
+  - Arquivo truncado (erro de leitura após quadros válidos, último pacote corrompido antes do fim do arquivo, fim prematuro em contêineres de duração exata como WAV, FLAC e AIFF com perda superior a `max(2048 amostras, 50 ms)`, tamanho real menor que o declarado no cabeçalho RIFF/RF64/AIFF, ou tamanho real menor que o total de bytes declarado no cabeçalho Xing/Info de MP3) é importado até o ponto legível com `truncated = true` e `warningCount > 0`.
+
+### Exatidão temporal, canais e formato de saída
+- **Preparo e enchimento (MP3 e AAC):** `codecCtx->pkt_timebase` é configurado com `audioStream->time_base` e `AV_CODEC_FLAG2_SKIP_MANUAL` permanece desligado, para o `libavcodec` descartar automaticamente `AV_PKT_DATA_SKIP_SAMPLES` (encoder delay e trailing padding). Ao final do fluxo, tanto o decodificador quanto o `SwrContext` são drenados completamente.
+- **Áudio de vídeo começando após o tempo zero:** quando existe uma faixa de vídeo real (ignorando capas embutidas com `AV_DISPOSITION_ATTACHED_PIC`) e o primeiro quadro de áudio decodificado tem `PTS` posterior ao início do vídeo, a diferença positiva (limitada a 1 hora por segurança) é preenchida com silêncio no início do WAV para preservar a posição relativa ao vídeo. Se o áudio começar antes ou junto do vídeo (ou em arquivos só de áudio), nenhum silêncio inicial é inserido.
+- **Canais e mudanças no meio do fluxo:** mono permanece mono, estéreo permanece estéreo e mais de 2 canais (ex.: 5.1) são convertidos para estéreo pela matriz padrão do `libswresample` com `rematrix_maxval = 1.0`, garantindo que a soma de ganhos por canal de saída nunca ultrapasse `1.0` (0 dBFS quando a origem não ultrapassa 0 dBFS). Mudanças de taxa, formato de amostra ou layout de canais no meio do fluxo drenam o reamostrador atual e recriam o `SwrContext` sem falhar.
+- **WAV float 32 bits, RF64 e publicação atômica:** grava em fluxo com buffer de 64 KiB em um arquivo temporário exclusivo (`CREATE_NEW` / `O_EXCL`) na mesma pasta do destino, reservando um bloco `JUNK` de 36 bytes logo após `WAVE`. Ao finalizar, se o tamanho exceder 4 GiB (`0xFFFFFFFF` bytes), promove o cabeçalho no lugar para **RF64** (`RF64` + `ds64`, EBU Tech 3306), legível pelo `WavAudioFormat` do JUCE. A publicação usa `MoveFileExW` sem `MOVEFILE_REPLACE_EXISTING` no Windows e `link()` + `unlink()` (com fallback `renameat2(..., RENAME_NOREPLACE)` no Linux) para nunca sobrescrever um destino existente. Qualquer erro, cancelamento ou exceção remove apenas o temporário criado pela própria chamada.
+- **SHA-256 da origem:** calculado sobre o **mesmo descritor de arquivo aberto** usado na decodificação (via `AVSHA` do `libavutil`), evitando divergência se o caminho mudar durante a importação.

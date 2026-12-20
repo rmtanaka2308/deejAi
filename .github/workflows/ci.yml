@@ -95,7 +95,9 @@ jobs:
     needs: changes
     if: ${{ !cancelled() && needs.changes.outputs.code != 'false' }}
     runs-on: windows-2025
-    timeout-minutes: 30
+    timeout-minutes: 45
+    env:
+      VCPKG_DEFAULT_BINARY_CACHE: ${{ runner.temp }}\vcpkg-archives
     strategy:
       fail-fast: false
       matrix:
@@ -116,6 +118,12 @@ jobs:
           node-version: '22.24.0'
           cache: npm
           cache-dependency-path: ui/package-lock.json
+
+      - name: Restore vcpkg binary cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/vcpkg-archives
+          key: windows-x64-vcpkg-${{ hashFiles('vcpkg.json', 'cmake/vcpkg-toolchain.cmake') }}
 
       - name: Restore CMake dependencies cache
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -166,14 +174,18 @@ jobs:
         shell: cmd
         env:
           BUILD_CONFIG: ${{ matrix.config }}
-        run: build.cmd %BUILD_CONFIG%
+        run: |
+          if not exist "%VCPKG_DEFAULT_BINARY_CACHE%" mkdir "%VCPKG_DEFAULT_BINARY_CACHE%"
+          build.cmd %BUILD_CONFIG%
 
   linux:
     name: linux (debug)
     needs: changes
     if: ${{ !cancelled() && needs.changes.outputs.code != 'false' }}
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
+    timeout-minutes: 45
+    env:
+      VCPKG_DEFAULT_BINARY_CACHE: ${{ runner.temp }}/vcpkg-archives
     steps:
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -186,6 +198,9 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
             pkg-config \
+            nasm \
+            zip \
+            unzip \
             libasound2-dev \
             libfreetype-dev \
             libfontconfig-dev \
@@ -211,6 +226,12 @@ jobs:
           cache: npm
           cache-dependency-path: ui/package-lock.json
 
+      - name: Restore vcpkg binary cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/vcpkg-archives
+          key: linux-x64-vcpkg-${{ hashFiles('vcpkg.json', 'cmake/vcpkg-toolchain.cmake') }}
+
       - name: Restore CMake dependencies cache
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
@@ -221,7 +242,9 @@ jobs:
 
       - name: Configure
         shell: bash
-        run: cmake --preset linux-debug
+        run: |
+          mkdir -p "$VCPKG_DEFAULT_BINARY_CACHE"
+          cmake --preset linux-debug
 
       - name: Build
         shell: bash

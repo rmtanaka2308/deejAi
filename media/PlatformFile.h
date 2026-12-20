@@ -1,0 +1,120 @@
+#pragma once
+
+#include <cstddef>
+#include <cstdint>
+#include <filesystem>
+#include <optional>
+#include <string>
+#include <string_view>
+
+namespace deejai::media::detail
+{
+// Prepends \\?\ (or \\?\UNC\) to normalized absolute paths on Windows so Win32
+// APIs handle paths longer than MAX_PATH (260 chars) even when LongPathsEnabled
+// is disabled in the registry. Identity on POSIX.
+std::filesystem::path toNativeLongPath(const std::filesystem::path &path);
+
+std::filesystem::path utf8ToPath(std::string_view utf8);
+std::string pathToUtf8(const std::filesystem::path &path) noexcept;
+
+enum class PathStatus
+{
+    NotFound,
+    Exists,
+    Error,
+};
+
+// Inspects path without following symlinks so broken symlinks at a destination
+// are detected as existing and never silently overwritten.
+PathStatus inspectPathNoFollow(const std::filesystem::path &path, std::string &errorMessage);
+
+// Read-only native handle over a regular file. Keeps the exact inode/handle open
+// so probing, decoding, and SHA-256 hashing all observe the same file object.
+class SourceFile
+{
+  public:
+    SourceFile() = default;
+    ~SourceFile();
+
+    SourceFile(const SourceFile &) = delete;
+    SourceFile &operator=(const SourceFile &) = delete;
+    SourceFile(SourceFile &&other) noexcept;
+    SourceFile &operator=(SourceFile &&other) noexcept;
+
+    bool open(const std::filesystem::path &path, std::string &errorMessage);
+    void close() noexcept;
+
+    bool isOpen() const noexcept;
+    std::uint64_t size() const noexcept
+    {
+        return size_;
+    }
+
+    // Returns true on success (bytesRead == 0 indicates EOF), false on I/O error.
+    bool read(void *buffer, std::size_t maxBytes, std::size_t &bytesRead, std::string &errorMessage);
+
+    // whence uses SEEK_SET, SEEK_CUR, or SEEK_END.
+    bool seek(std::int64_t offset, int whence, std::int64_t &newPosition, std::string &errorMessage);
+
+  private:
+#if defined(_WIN32)
+    void *handle_ = nullptr;
+#else
+    int fd_ = -1;
+#endif
+    std::uint64_t size_ = 0;
+};
+
+enum class PublishStatus
+{
+    Ok,
+    AlreadyExists,
+    IoError,
+};
+
+// RAII temporary output file created exclusively (CREATE_NEW / O_EXCL) in the
+// target's parent directory. Always deletes itself on destruction unless
+// publishNoOverwrite() succeeds, so errors, cancellations, and exceptions never
+// leave stray files or touch pre-existing files.
+class AtomicTempFile
+{
+  public:
+    AtomicTempFile() = default;
+    ~AtomicTempFile();
+
+    AtomicTempFile(const AtomicTempFile &) = delete;
+    AtomicTempFile &operator=(const AtomicTempFile &) = delete;
+
+    bool createForTarget(const std::filesystem::path &targetPath, std::optional<std::uint64_t> failWriteAfterBytes,
+                         std::string &errorMessage);
+
+    bool writeAll(const void *data, std::size_t size, std::string &errorMessage);
+    bool seekToStart(std::string &errorMessage);
+    bool flushAndClose(std::string &errorMessage);
+
+    PublishStatus publishNoOverwrite(const std::filesystem::path &targetPath, std::string &errorMessage);
+
+    void discard() noexcept;
+
+    const std::filesystem::path &tempPath() const noexcept
+    {
+        return tempPath_;
+    }
+
+  private:
+    void closeHandle() noexcept;
+    void removeTempIfCreated() noexcept;
+
+#if defined(_WIN32)
+    void *handle_ = nullptr;
+#else
+    int fd_ = -1;
+#endif
+    std::filesystem::path tempPath_;
+    std::filesystem::path parentDir_;
+    bool created_ = false;
+    bool published_ = false;
+    std::uint64_t totalWritten_ = 0;
+    std::optional<std::uint64_t> failWriteAfterBytes_;
+};
+} // namespace deejai::media::detail
