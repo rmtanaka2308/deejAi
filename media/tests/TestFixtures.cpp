@@ -646,6 +646,120 @@ void generateCorruptSilenceFloodMkv(const std::filesystem::path &path, int sampl
     checkAv(av_write_trailer(fmt.ctx), "av_write_trailer(mkv)");
 }
 
+void generateMultiFramePacketMkv(const std::filesystem::path &path, int sampleRate, int channels,
+                                 const std::vector<float> &interleaved)
+{
+    const std::string outUtf8 = detail::pathToUtf8(path);
+
+    const AVCodec *codec = avcodec_find_encoder(AV_CODEC_ID_FLAC);
+    if (codec == nullptr)
+        throw std::runtime_error("Native flac encoder not found");
+
+    CodecCtxGuard enc;
+    enc.ctx = avcodec_alloc_context3(codec);
+    enc.ctx->sample_rate = sampleRate;
+    av_channel_layout_default(&enc.ctx->ch_layout, channels);
+    enc.ctx->sample_fmt = AV_SAMPLE_FMT_S16;
+    enc.ctx->time_base = AVRational{1, sampleRate};
+    enc.ctx->flags |= AV_CODEC_FLAG_GLOBAL_HEADER;
+    checkAv(avcodec_open2(enc.ctx, codec, nullptr), "avcodec_open2(multi-frame flac)");
+
+    const int frameSize = enc.ctx->frame_size > 0 ? enc.ctx->frame_size : 4096;
+    const std::int64_t totalFrames = static_cast<std::int64_t>(interleaved.size() / static_cast<std::size_t>(channels));
+
+    // Encode all individual FLAC frames into memory first.
+    struct EncodedFrame
+    {
+        std::vector<std::uint8_t> bytes;
+        std::int64_t pts = 0;
+        std::int64_t duration = 0;
+    };
+    std::vector<EncodedFrame> encodedFrames;
+
+    FrameGuard frame;
+    frame.frame = av_frame_alloc();
+    PacketGuard pkt;
+    pkt.pkt = av_packet_alloc();
+
+    auto collect = [&] {
+        for (;;)
+        {
+            const int r = avcodec_receive_packet(enc.ctx, pkt.pkt);
+            if (r == AVERROR(EAGAIN) || r == AVERROR_EOF)
+                break;
+            checkAv(r, "avcodec_receive_packet(multi-frame)");
+            EncodedFrame ef;
+            ef.bytes.assign(pkt.pkt->data, pkt.pkt->data + pkt.pkt->size);
+            ef.pts = pkt.pkt->pts;
+            ef.duration = pkt.pkt->duration;
+            encodedFrames.push_back(std::move(ef));
+            av_packet_unref(pkt.pkt);
+        }
+    };
+
+    for (std::int64_t offset = 0; offset < totalFrames;)
+    {
+        const int n = static_cast<int>(std::min<std::int64_t>(frameSize, totalFrames - offset));
+        av_frame_unref(frame.frame);
+        frame.frame->nb_samples = n;
+        frame.frame->format = AV_SAMPLE_FMT_S16;
+        frame.frame->sample_rate = sampleRate;
+        checkAv(av_channel_layout_copy(&frame.frame->ch_layout, &enc.ctx->ch_layout), "av_channel_layout_copy");
+        checkAv(av_frame_get_buffer(frame.frame, 0), "av_frame_get_buffer");
+        checkAv(av_frame_make_writable(frame.frame), "av_frame_make_writable");
+
+        auto *dst = reinterpret_cast<std::int16_t *>(frame.frame->data[0]);
+        for (int i = 0; i < n * channels; ++i)
+        {
+            const float c = std::clamp(interleaved[static_cast<std::size_t>(offset * channels + i)], -1.0f, 1.0f);
+            dst[i] = static_cast<std::int16_t>(std::llround(c * 32767.0));
+        }
+        frame.frame->pts = offset;
+        checkAv(avcodec_send_frame(enc.ctx, frame.frame), "avcodec_send_frame(multi-frame)");
+        collect();
+        offset += n;
+    }
+    checkAv(avcodec_send_frame(enc.ctx, nullptr), "avcodec_send_frame(multi-frame flush)");
+    collect();
+
+    // Mux into Matroska bundling 2 consecutive FLAC frames per MKV packet.
+    // Matroska does not re-parse FLAC blocks, so the decoder receives 2 frames
+    // per packet and clears PTS on the second frame (libavcodec/decode.c:518-526).
+    OutFmtGuard fmt;
+    checkAv(avformat_alloc_output_context2(&fmt.ctx, nullptr, "matroska", outUtf8.c_str()),
+            "avformat_alloc_output_context2(multi-frame mkv)");
+    AVStream *stream = avformat_new_stream(fmt.ctx, codec);
+    checkAv(avcodec_parameters_from_context(stream->codecpar, enc.ctx), "avcodec_parameters_from_context");
+    stream->time_base = AVRational{1, sampleRate};
+
+    checkAv(avio_open(&fmt.ctx->pb, outUtf8.c_str(), AVIO_FLAG_WRITE), "avio_open(multi-frame mkv)");
+    checkAv(avformat_write_header(fmt.ctx, nullptr), "avformat_write_header(multi-frame mkv)");
+
+    for (std::size_t i = 0; i < encodedFrames.size(); i += 2)
+    {
+        const bool hasPair = (i + 1) < encodedFrames.size();
+        const std::size_t totalBytes =
+            encodedFrames[i].bytes.size() + (hasPair ? encodedFrames[i + 1].bytes.size() : 0);
+
+        av_packet_unref(pkt.pkt);
+        checkAv(av_new_packet(pkt.pkt, static_cast<int>(totalBytes)), "av_new_packet(multi-frame)");
+        std::memcpy(pkt.pkt->data, encodedFrames[i].bytes.data(), encodedFrames[i].bytes.size());
+        if (hasPair)
+        {
+            std::memcpy(pkt.pkt->data + encodedFrames[i].bytes.size(), encodedFrames[i + 1].bytes.data(),
+                        encodedFrames[i + 1].bytes.size());
+        }
+        pkt.pkt->stream_index = stream->index;
+        pkt.pkt->pts = av_rescale_q(encodedFrames[i].pts, enc.ctx->time_base, stream->time_base);
+        pkt.pkt->dts = pkt.pkt->pts;
+        const std::int64_t combinedDur = encodedFrames[i].duration + (hasPair ? encodedFrames[i + 1].duration : 0);
+        pkt.pkt->duration = av_rescale_q(combinedDur, enc.ctx->time_base, stream->time_base);
+        checkAv(av_interleaved_write_frame(fmt.ctx, pkt.pkt), "av_interleaved_write_frame(multi-frame)");
+    }
+
+    checkAv(av_write_trailer(fmt.ctx), "av_write_trailer(multi-frame mkv)");
+}
+
 std::vector<float> generateSine(int sampleRate, int channels, std::int64_t frames, double freqHz, double amplitude)
 {
     std::vector<float> out(static_cast<std::size_t>(frames) * static_cast<std::size_t>(channels), 0.0f);

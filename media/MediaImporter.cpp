@@ -615,6 +615,13 @@ struct ResamplerState
             if (!writer.writeInterleavedFrames(outBuffer.data(), static_cast<std::size_t>(converted), writeErr))
                 return DecodeError{DecodeErrorCode::WriteFailed, std::move(writeErr)};
         }
+
+        // FFmpeg's swr_convert(..., nullptr, 0) sets s->flushed = 1 permanently,
+        // so the SwrContext cannot be reused after draining without corrupting
+        // subsequent audio or skipping the final EOF flush. Reset swr so the
+        // next frame allocates a fresh context while preserving inRate for
+        // lost-packet duration estimation.
+        swr.reset();
         return std::nullopt;
     }
 
@@ -730,6 +737,8 @@ struct ResamplerState
 
         // Always ensure outBuffer holds at least kMaxResamplerChunkFrames before
         // draining buffered excess samples with kMaxResamplerChunkFrames.
+        // Pass a non-null input pointer with count 0 so libswresample pulls
+        // buffered output without entering EOF flush mode (s->flushed = 1).
         while (swr_get_out_samples(swr.get(), 0) >= kMaxResamplerChunkFrames)
         {
             const std::size_t drainSamples =
@@ -738,7 +747,8 @@ struct ResamplerState
                 outBuffer.resize(drainSamples);
 
             std::uint8_t *drainPlanes[1] = {reinterpret_cast<std::uint8_t *>(outBuffer.data())};
-            converted = swr_convert(swr.get(), drainPlanes, kMaxResamplerChunkFrames, nullptr, 0);
+            converted = swr_convert(swr.get(), drainPlanes, kMaxResamplerChunkFrames,
+                                    const_cast<const std::uint8_t **>(frame->extended_data), 0);
             if (converted < 0)
             {
                 return DecodeError{DecodeErrorCode::CorruptedData,
@@ -1373,8 +1383,11 @@ DecodeResult decodeToWavWithHooks(const DecodeOptions &options, const DecodeHook
 
             ++goodFramesDecoded;
             lastGoodFrameSourceSamples = decoded->nb_samples;
+            const double frameDurationSec = static_cast<double>(decoded->nb_samples) / frameRate;
             if (framePtsSec.has_value())
-                lastGoodFrameEndSec = *framePtsSec + (static_cast<double>(decoded->nb_samples) / frameRate);
+                lastGoodFrameEndSec = *framePtsSec + frameDurationSec;
+            else if (lastGoodFrameEndSec.has_value())
+                *lastGoodFrameEndSec += frameDurationSec;
 
             const double decodedSec =
                 static_cast<double>(writer.framesWritten() - leadingOffsetSamples) / options.targetSampleRate;

@@ -126,6 +126,99 @@ TEST_CASE("Corrupted packet in the middle produces warning and silence-fills wit
         CHECK(std::abs(peakPos - kClickFrame) <= 8);
     }
 
+    SECTION(
+        "Corrupted 44.1 kHz FLAC resampled to 48 kHz recreates resampler cleanly, keeps click aligned and full tail")
+    {
+        // 1.5 s mono @ 44.1 kHz (66150 samples) -> 72000 samples @ 48 kHz.
+        // Click at 1.25 s (sample 55125 @ 44.1 kHz -> sample 60000 @ 48 kHz),
+        // plus a second click 30 samples before the end (sample 66120 @ 44.1 kHz ->
+        // sample 71967 @ 48 kHz) to verify the final EOF resampler flush works
+        // after a mid-stream drain (swr->flushed must not stay stuck at 1).
+        constexpr int kSrcSr = 44100;
+        constexpr int kDstSr = 48000;
+        constexpr std::int64_t kSrcFrames = 66150;
+        constexpr std::int64_t kExpectedDstFrames = 72000;
+        constexpr std::int64_t kSrcClick1 = 55125; // 1.25 s -> 60000 @ 48 kHz
+        constexpr std::int64_t kExpectedDstClick1 = 60000;
+        constexpr std::int64_t kSrcTailClick = 66120; // 1.49932 s -> ~71967 @ 48 kHz
+        constexpr std::int64_t kExpectedDstTailClick = 71967;
+
+        auto samples = generateSine(kSrcSr, 1, kSrcFrames, 220.0, 0.15);
+        for (std::int64_t center : {kSrcClick1, kSrcTailClick})
+        {
+            for (int k = -3; k <= 3; ++k)
+            {
+                const double w = 0.5 * (1.0 + std::cos(3.14159265358979323846 * static_cast<double>(k) / 4.0));
+                samples[static_cast<std::size_t>(center + k)] = static_cast<float>(0.95 * w);
+            }
+        }
+
+        const auto cleanFlac = tmp.path() / "clean_441.flac";
+        encodeAudioWithFfmpeg(cleanFlac, "flac", kSrcSr, 1, samples);
+
+        auto bytes = readAllBytes(cleanFlac);
+        REQUIRE(bytes.size() > 64);
+        // Walk FLAC metadata blocks (4-byte header: bit 7 = isLast, 24-bit BE length)
+        // to find the exact byte offset where audio frames begin.
+        std::size_t audioStart = 4;
+        while (audioStart + 4 <= bytes.size())
+        {
+            const bool isLast = (bytes[audioStart] & 0x80U) != 0;
+            const std::size_t blockLen = (static_cast<std::size_t>(bytes[audioStart + 1]) << 16U) |
+                                         (static_cast<std::size_t>(bytes[audioStart + 2]) << 8U) |
+                                         static_cast<std::size_t>(bytes[audioStart + 3]);
+            audioStart += 4 + blockLen;
+            if (isLast)
+                break;
+        }
+        REQUIRE(audioStart < bytes.size());
+        // Locate a middle FLAC frame header (0xFF 0xF8 sync past ~35% of audio
+        // payload, after several valid frames have warmed up the 44.1->48 kHz
+        // resampler, yet well before the click at 1.25 s) and corrupt it.
+        std::size_t corruptOffset = audioStart + ((bytes.size() - audioStart) * 35) / 100;
+        while (corruptOffset + 64 < bytes.size() &&
+               !(bytes[corruptOffset] == 0xFFU && (bytes[corruptOffset + 1] & 0xFEU) == 0xF8U))
+        {
+            ++corruptOffset;
+        }
+        REQUIRE(corruptOffset + 64 < bytes.size());
+        for (std::size_t i = 0; i < 64; ++i)
+            bytes[corruptOffset + i] ^= 0xFFU;
+
+        const auto corruptFlac = tmp.path() / "corrupt_441.flac";
+        writeAllBytes(corruptFlac, bytes.data(), bytes.size());
+
+        const auto dst = tmp.path() / "corrupt_441_to_48.wav";
+        const auto res = decodeToWav({corruptFlac, dst, kDstSr, {}, {}});
+        REQUIRE(res.ok());
+        REQUIRE(res.info.has_value());
+        CHECK(res.info->warningCount > 0);
+        CHECK_FALSE(res.info->warningSummary.empty());
+
+        const auto wav = readWavWithJuce(dst);
+        REQUIRE(wav.ok);
+        CHECK(wav.numFrames == res.info->durationSamples);
+
+        // Total duration must include the full resampled tail (if SwrContext stayed
+        // flushed=1 after mid-stream drain, the final ~16-32 samples at EOF are lost
+        // and total duration falls short). Tolerance: <= 12 samples (0.25 ms) for
+        // polyphase filter boundary rounding across two resampler segments.
+        CHECK(std::abs(wav.numFrames - kExpectedDstFrames) <= 12);
+
+        // Click 1 at 1.25 s must stay aligned within <= 8 samples (<0.17 ms) after
+        // PTS-based silence fill + fresh resampler segment.
+        const std::int64_t peak1 = findPeakFrame(wav.interleaved, 1, 0, 58000, 4000);
+        CHECK(std::abs(peak1 - kExpectedDstClick1) <= 8);
+
+        // Tail click 33 samples before EOF must be present and aligned (proves the
+        // final resampler drain actually flushed the tail of the second segment).
+        REQUIRE(wav.numFrames > 71900);
+        const std::int64_t tailPeak = findPeakFrame(wav.interleaved, 1, 0, 71900, wav.numFrames - 71900);
+        const double tailAmp = measurePeakAmplitude(wav.interleaved, 1, 0, 71900, wav.numFrames - 71900);
+        CHECK(tailAmp > 0.5);
+        CHECK(std::abs(tailPeak - kExpectedDstTailClick) <= 8);
+    }
+
     SECTION("Corrupted bytes inside MP3 payload produce warning without crashing")
     {
         auto bytes = readAllBytes(testDataDir() / "sine_440hz_44100_stereo.mp3");

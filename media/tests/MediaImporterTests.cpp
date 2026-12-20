@@ -357,6 +357,31 @@ TEST_CASE("FLAC and ALAC decode cleanly, and 5.1 downmix stays within 0 dBFS", "
         CHECK(freq == Catch::Approx(330.0).margin(0.5));
     }
 
+    SECTION("Healthy file with multiple decoded frames per packet produces exact duration and zero warnings")
+    {
+        const auto src = tmp.path() / "multi_frame_packets.mkv";
+        const auto dst = tmp.path() / "multi_frame_packets.wav";
+        // 8 FLAC frames (~0.77 s) packed 2-per-packet in Matroska (4 packets).
+        // The second frame of each packet has PTS == AV_NOPTS_VALUE; the importer
+        // must advance its timestamp tracker by nb_samples/rate and not insert
+        // false silence or warnings.
+        constexpr std::int64_t kFrames = 4608 * 8;
+        generateMultiFramePacketMkv(src, 48000, 1, generateSine(48000, 1, kFrames, 440.0, 0.5));
+
+        const auto res = decodeToWav({src, dst, 48000, {}, {}});
+        REQUIRE(res.ok());
+        REQUIRE(res.info.has_value());
+        CHECK(res.info->warningCount == 0);
+        CHECK_FALSE(res.info->truncated);
+        CHECK(res.info->durationSamples == kFrames);
+
+        const auto wav = readWavWithJuce(dst);
+        REQUIRE(wav.ok);
+        CHECK(wav.numFrames == kFrames);
+        const double freq = estimateDominantFrequencyHz(wav.interleaved, 1, 0, 48000, 2000, kFrames - 4000);
+        CHECK(freq == Catch::Approx(440.0).margin(0.5));
+    }
+
     SECTION("5.1 full-scale in-phase source downmixes to stereo without exceeding 0 dBFS")
     {
         const auto src = tmp.path() / "surround51.flac";

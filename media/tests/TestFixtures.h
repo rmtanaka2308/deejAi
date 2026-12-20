@@ -61,6 +61,12 @@ void generateLongFlacFile(const std::filesystem::path &path, int sampleRate, int
 void generateCorruptSilenceFloodMkv(const std::filesystem::path &path, int sampleRate, int channels,
                                     int corruptPacketCount, double packetDurationSec);
 
+// Generates a healthy Matroska file whose packets each bundle two consecutive
+// FLAC frames together so libavcodec emits multiple AVFrames per AVPacket
+// (leaving the second frame's PTS as AV_NOPTS_VALUE per libavcodec/decode.c).
+void generateMultiFramePacketMkv(const std::filesystem::path &path, int sampleRate, int channels,
+                                 const std::vector<float> &interleaved);
+
 // DSP measurement helpers for Catch2 assertions.
 std::vector<float> generateSine(int sampleRate, int channels, std::int64_t frames, double freqHz,
                                 double amplitude = 0.5);
