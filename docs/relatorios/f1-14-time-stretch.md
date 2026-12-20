@@ -132,7 +132,7 @@ Os limites foram escritos em código em [StretchProbe.cpp](../../probes/StretchP
 
 ### Validação do medidor (controle positivo e controle sem stretch)
 
-O `stretch_probe --selftest` (no `ctest` como `stretch.control`) confere a própria régua com defeitos plantados e com o mesmo arranjo em 120 BPM sem esticamento ([f1-14-selftest.json](dados/f1-14-selftest.json)). Se a régua deixar passar um defeito, o teste falha.
+O `stretch_probe --selftest` (no `ctest` como `stretch.control`) confere a própria régua com defeitos plantados e com o mesmo arranjo em 120 BPM sem esticamento ([f1-14-selftest.json](dados/f1-14-selftest.json)). Se a régua deixar passar um defeito, o teste falha. Nas capturas hospedadas sem ritmo de placa de som, o corte por uso de CPU do `DeviceManager` é desativado (como no `EnginePlayer` do próprio Tracktion) e cada bloco confere se houve leitura perdida ou corte por CPU: medições invalidadas são repetidas até 3 vezes e falham com `measurement_invalid_*` se todas forem inválidas, enquanto qualquer defeito com captura íntegra reprova na primeira tentativa.
 
 | Verificação | Plantado / esperado | Medido | Resultado |
 | --- | --- | --- | --- |

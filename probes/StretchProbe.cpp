@@ -98,6 +98,8 @@ constexpr double kSteadyStartSeconds = 0.500;
 constexpr double kPlayStartEndSeconds = 0.550;
 constexpr double kFarStartSeconds = 180.0;
 constexpr std::array<int, 3> kSeekTargets = {6, 15, 22};
+constexpr int kMaxInvalidMeasurementAttempts = 3;
+constexpr double kHostedCaptureCpuMuteLimit = 1000.0;
 
 double msBetween(Clock::time_point a, Clock::time_point b)
 {
@@ -1063,8 +1065,28 @@ struct HardCutReference
     ControlClickBaseline clicks;
 };
 
+struct CaptureHealth
+{
+    int totalBlocks = 0;
+    int cpuMutedBlocks = 0;  // DeviceManager skipped fillNextNodeBlock (streamTime did not advance)
+    int cacheMissBlocks = 0; // AudioFileCache::hasCacheMissed() or playback file unmapped during capture
+
+    bool isInvalid() const noexcept
+    {
+        return cpuMutedBlocks > 0 || cacheMissBlocks > 0;
+    }
+
+    void merge(const CaptureHealth &other) noexcept
+    {
+        totalBlocks += other.totalBlocks;
+        cpuMutedBlocks += other.cpuMutedBlocks;
+        cacheMissBlocks += other.cacheMissBlocks;
+    }
+};
+
 struct AlignmentVerdict
 {
+    bool measurementValid = true;
     bool proxyReadyOk = false;
     bool channelIsolationOk = false;
     bool beatCountOk = false;
@@ -1085,6 +1107,9 @@ struct AlignmentAndGlitchReport
     int blockSize = 256;
     bool v36Patches = DEEJAI_TRACKTION_V36_PATCHES != 0;
     bool proxyReadyOk = true;
+    CaptureHealth captureHealth;
+    int measurementAttempts = 1;
+    int invalidAttempts = 0;
     double projectBpm = kProjectBpm;
     double sourceSampleRate = kSampleRate;
     double expectedToneRms = kHostedToneRms;
@@ -1154,6 +1179,12 @@ AlignmentVerdict evaluateAlignmentCriteria(const AlignmentAndGlitchReport &r, co
                                            int expectedSimPairs = kExpectedSimultaneousPairs)
 {
     AlignmentVerdict v;
+    v.measurementValid = !r.captureHealth.isInvalid();
+    if (r.captureHealth.cacheMissBlocks > 0)
+        v.failureReasons.push_back("measurement_invalid_cache_miss");
+    if (r.captureHealth.cpuMutedBlocks > 0)
+        v.failureReasons.push_back("measurement_invalid_cpu_muted");
+
     v.proxyReadyOk = r.proxyReadyOk;
     if (!v.proxyReadyOk)
         v.failureReasons.push_back("proxy_not_ready");
@@ -1246,9 +1277,29 @@ AlignmentVerdict evaluateAlignmentCriteria(const AlignmentAndGlitchReport &r, co
     checkReference(r.contB, "b");
     checkReference(r.contMix, "mix");
 
-    v.passed = v.proxyReadyOk && v.channelIsolationOk && v.beatCountOk && v.timingVariableOk && v.simultaneousSkewOk &&
-               v.gapOk && v.clicksOk && v.pitchOk && v.referenceOk;
+    v.passed = v.measurementValid && v.proxyReadyOk && v.channelIsolationOk && v.beatCountOk && v.timingVariableOk &&
+               v.simultaneousSkewOk && v.gapOk && v.clicksOk && v.pitchOk && v.referenceOk;
     return v;
+}
+
+// Retry a measurement ONLY when capture infrastructure invalidated it (lost file read or CPU-overload mute).
+// Valid measurements return on the very first attempt whether they pass or fail.
+template <typename MeasureFn>
+AlignmentAndGlitchReport runMeasurementWithInvalidRetry(int maxAttempts, MeasureFn &&measure)
+{
+    AlignmentAndGlitchReport report;
+    int invalidAttempts = 0;
+    for (int attempt = 1; attempt <= maxAttempts; ++attempt)
+    {
+        report = measure();
+        if (report.captureHealth.isInvalid())
+            ++invalidAttempts;
+        report.measurementAttempts = attempt;
+        report.invalidAttempts = invalidAttempts;
+        if (!report.captureHealth.isInvalid())
+            return report;
+    }
+    return report;
 }
 
 // Analyze a complete stereo click capture (A on Left, B on Right) + 3 seek captures.
@@ -1698,6 +1749,17 @@ struct RulerValidationResult
 
     bool negClickOverNoisyControlRejected = false;
 
+    bool negPlantedCacheMissInvalid = false;
+    int negPlantedCacheMissBlocks = 0;
+    int negPlantedCacheMissAttempts = 0;
+
+    bool negPlantedCpuMuteInvalid = false;
+    int negPlantedCpuMuteBlocks = 0;
+    int negPlantedCpuMuteAttempts = 0;
+
+    bool negSilenceNoMissRejectedWithoutRetry = false;
+    int negSilenceNoMissCalls = 0;
+
     bool stretchLoopGuardsOk = false;
 
     bool allPassed() const noexcept
@@ -1705,7 +1767,8 @@ struct RulerValidationResult
         return cleanTimingOk && delayDetectionOk && driftDetectionOk && gapDetectionOk && clickDetectionOk &&
                negMissingBOverlapRejected && neg50msGapBOverlapRejected && negClickInRegionRejected &&
                negPlayStartGapRejected && negSeekGapRejected && negRegionBorderGapsRejected &&
-               negMostlySilentRejected && negClickOverNoisyControlRejected && stretchLoopGuardsOk;
+               negMostlySilentRejected && negClickOverNoisyControlRejected && negPlantedCacheMissInvalid &&
+               negPlantedCpuMuteInvalid && negSilenceNoMissRejectedWithoutRetry && stretchLoopGuardsOk;
     }
 };
 
@@ -1965,6 +2028,29 @@ RulerValidationResult runRulerValidation()
             rep.verdict.failureReasons == std::vector<std::string>{"extra_clicks_a_splice"};
     }
 
+    // Negative test (j): plant a 5 ms silence gap with a healthy capture (0 cache misses, 0 CPU mutes).
+    // Real defects without capture invalidation must fail on the first attempt with zero retries.
+    {
+        int calls = 0;
+        auto b = ideal;
+        const std::int64_t start = beatsToSamples(4);
+        const std::int64_t len5ms = static_cast<std::int64_t>(0.005 * kSampleRate);
+        for (std::int64_t i = start; i < start + len5ms; ++i)
+        {
+            const auto ui = static_cast<std::size_t>(i);
+            b.toneL[ui] = 0.0f;
+            b.toneMono[ui] = 0.5f * b.toneR[ui];
+        }
+        const auto rep = runMeasurementWithInvalidRetry(kMaxInvalidMeasurementAttempts, [&]() {
+            ++calls;
+            return evaluateIdeal(b, &idealClicks);
+        });
+        r.negSilenceNoMissCalls = calls;
+        r.negSilenceNoMissRejectedWithoutRetry = !rep.verdict.passed && rep.verdict.measurementValid &&
+                                                 !rep.verdict.gapOk && calls == 1 && rep.measurementAttempts == 1 &&
+                                                 rep.invalidAttempts == 0;
+    }
+
     // Verify stretchLoop refuses loop shorter than crossfade and guards against 3x int overflow.
     {
         bool shortRefused = false;
@@ -2041,6 +2127,7 @@ te::AudioFileCache::Reader::Ptr warmFileInCache(te::Engine &engine, const te::Au
                                  file.getFile().getFullPathName().toStdString());
     juce::AudioBuffer<float> buf(std::max(1, file.getNumChannels()), 64);
     const auto ch = te::ChannelConfiguration::canonical(buf.getNumChannels());
+    const te::SampleCount lastSample = std::max<te::SampleCount>(0, file.getLengthInSamples() - 1);
     bool readOk = false;
     for (int attempt = 0; attempt < 5 && !readOk; ++attempt)
     {
@@ -2048,7 +2135,7 @@ te::AudioFileCache::Reader::Ptr warmFileInCache(te::Engine &engine, const te::Au
         if (!readOk)
             pump(20);
     }
-    if (!readOk || !cache.hasMappedReader(file, 0))
+    if (!readOk || !cache.hasMappedReader(file, 0) || !cache.hasMappedReader(file, lastSample))
         throw std::runtime_error("failed to warm AudioFileCache reader for: " +
                                  file.getFile().getFullPathName().toStdString());
     return reader;
@@ -2063,7 +2150,8 @@ struct EditRig
     int blockSize = 256;
     double projectBpm = kProjectBpm;
 
-    explicit EditRig(int block, double bpm = kProjectBpm) : blockSize(block), projectBpm(bpm)
+    explicit EditRig(int block, double bpm = kProjectBpm, bool disableCpuMuting = true)
+        : blockSize(block), projectBpm(bpm)
     {
         folder = juce::File::getSpecialLocation(juce::File::tempDirectory)
                      .getChildFile("deejai_stretch_" + juce::Uuid().toDashedString());
@@ -2072,6 +2160,11 @@ struct EditRig
         te::SmartThumbnail::setEnabled(false);
         engine = std::make_unique<te::Engine>(std::make_unique<ProbeStorage>(folder), nullptr,
                                               std::make_unique<ProbeBehaviour>());
+        // Deterministic hosted captures pump blocks as fast as possible, so wall-clock CPU load is
+        // meaningless and must not mute blocks or freeze PlayHead (same as Tracktion's EnginePlayer).
+        // Real-time load probes pass disableCpuMuting = false to keep Tracktion's default 0.98 limit.
+        if (disableCpuMuting)
+            engine->getDeviceManager().setCpuLimitBeforeMuting(kHostedCaptureCpuMuteLimit);
         auto &h = engine->getDeviceManager().getHostedAudioDeviceInterface();
         te::HostedAudioDeviceInterface::Parameters params;
         params.sampleRate = kSampleRate;
@@ -2152,12 +2245,32 @@ struct CapturedStereo
     std::vector<float> mono;
 };
 
-CapturedStereo captureBlocks(te::HostedAudioDeviceInterface &hosted, int blockSize, std::int64_t numSamples)
+CapturedStereo captureBlocks(te::Engine &engine, te::HostedAudioDeviceInterface &hosted, int blockSize,
+                             std::int64_t numSamples, const std::vector<te::AudioFile> &playbackFiles,
+                             CaptureHealth *health = nullptr)
 {
     CapturedStereo out;
     out.left.resize(static_cast<std::size_t>(numSamples), 0.0f);
     out.right.resize(static_cast<std::size_t>(numSamples), 0.0f);
     out.mono.resize(static_cast<std::size_t>(numSamples), 0.0f);
+
+    auto &dm = engine.getDeviceManager();
+    auto &cache = engine.getAudioFileManager().cache;
+    (void)cache.hasCacheMissed(true);
+
+    std::vector<std::pair<te::AudioFile, te::SampleCount>> mappedCheckFiles;
+    mappedCheckFiles.reserve(playbackFiles.size());
+    for (const auto &f : playbackFiles)
+        mappedCheckFiles.emplace_back(f, std::max<te::SampleCount>(0, f.getLengthInSamples() - 1));
+
+    auto anyFileUnmapped = [&] {
+        for (const auto &[af, lastSample] : mappedCheckFiles)
+        {
+            if (!cache.hasMappedReader(af, 0) || !cache.hasMappedReader(af, lastSample))
+                return true;
+        }
+        return false;
+    };
 
     juce::AudioBuffer<float> buf(2, blockSize);
     juce::MidiBuffer midi;
@@ -2167,7 +2280,25 @@ CapturedStereo captureBlocks(te::HostedAudioDeviceInterface &hosted, int blockSi
         buf.clear();
         midi.clear();
         juce::AudioBuffer<float> view(buf.getArrayOfWritePointers(), 2, count);
+
+        // Tracktion's AudioFileCache::Reader::readSamples returns early on looped clips (loopLength > 1)
+        // before setting cacheMissed. Checking mapped readers around each block covers looped clips too.
+        const bool unmappedBefore = anyFileUnmapped();
+        const double streamBefore = dm.getCurrentStreamTime();
         hosted.processBlock(view, midi);
+        const double streamAfter = dm.getCurrentStreamTime();
+        const bool cacheMissedFlag = cache.hasCacheMissed(true);
+        const bool unmappedAfter = (!unmappedBefore && !cacheMissedFlag) ? anyFileUnmapped() : false;
+
+        if (health)
+        {
+            ++health->totalBlocks;
+            if (streamAfter == streamBefore)
+                ++health->cpuMutedBlocks;
+            if (cacheMissedFlag || unmappedBefore || unmappedAfter)
+                ++health->cacheMissBlocks;
+        }
+
         for (int i = 0; i < count; ++i)
         {
             const float l = view.getSample(0, i);
@@ -2179,6 +2310,104 @@ CapturedStereo captureBlocks(te::HostedAudioDeviceInterface &hosted, int blockSi
         }
     }
     return out;
+}
+
+// Tracktion-backed negative controls proving that capture invalidation (lost file read or DeviceManager
+// CPU-overload muting) marks the measurement invalid rather than letting it pass.
+void runCaptureInvalidityControls(RulerValidationResult &r)
+{
+    const auto ideal = makeIdealControlArrangement();
+    AlignmentAndGlitchReport cleanRep;
+    cleanRep.engineName = "synthetic";
+    cleanRep.modeName = "realtime";
+    cleanRep.expectedToneRms = kSyntheticToneRms;
+    analyzeClickArrangement(ideal.clickL, ideal.clickR, ideal.clickMono, ideal.seekClickL, ideal.seekClickR,
+                            ideal.seekClickMono, cleanRep);
+    analyzeContinuousArrangement(ideal.toneL, ideal.toneR, ideal.toneMono, ideal.seekTone, cleanRep);
+    const ControlClickBaseline base{extractClicks(cleanRep.contA), extractClicks(cleanRep.contB),
+                                    extractClicks(cleanRep.contMix)};
+    auto evaluateCleanWithHealth = [&](const CaptureHealth &health) {
+        auto rep = cleanRep;
+        rep.captureHealth = health;
+        rep.verdict = evaluateAlignmentCriteria(rep, base);
+        return rep;
+    };
+
+    // Negative test (h): plant a deterministic lost read on a looped Tracktion clip (release + delete file
+    // after warming so MapperThread cannot remap it). Exercises the loopLength > 1 path and proves an invalid
+    // capture fails with measurement_invalid_cache_miss even if audio metrics would otherwise pass.
+    {
+        EditRig rig(256);
+        const auto wav = rig.folder.getChildFile("planted_miss.wav");
+        writeWav24Stereo(wav, makeContinuousToneBuffer(kProjectBpm, kSourceBeats, kFreqToneA, false, 0));
+        rig.edit->ensureNumberOfAudioTracks(1);
+        auto *track = te::getAudioTracks(*rig.edit)[0];
+        track->getOutput().setOutputToDefaultDevice(false);
+        auto *clip = rig.addSpliceClip(track, "miss", wav, 0.0, kClipLengthBeats, false, te::TimeStretcher::disabled,
+                                       false, false);
+        const te::AudioFile playbackFile = clip->getPlaybackFile();
+        auto warm = warmFileInCache(*rig.engine, playbackFile);
+        rig.enableAudioOutput();
+        auto &transport = rig.edit->getTransport();
+        transport.setPosition(te::TimePosition::fromSeconds(0.0));
+        transport.play(false);
+        pump(20);
+
+        rig.engine->getAudioFileManager().releaseFile(playbackFile);
+        wav.deleteFile();
+        const auto rep = runMeasurementWithInvalidRetry(kMaxInvalidMeasurementAttempts, [&]() {
+            CaptureHealth health;
+            (void)captureBlocks(*rig.engine, *rig.hosted, 256, 256 * 2, {playbackFile}, &health);
+            return evaluateCleanWithHealth(health);
+        });
+        transport.stop(false, false);
+
+        const bool hasReason = std::find(rep.verdict.failureReasons.begin(), rep.verdict.failureReasons.end(),
+                                         "measurement_invalid_cache_miss") != rep.verdict.failureReasons.end();
+        r.negPlantedCacheMissBlocks = rep.captureHealth.cacheMissBlocks;
+        r.negPlantedCacheMissAttempts = rep.measurementAttempts;
+        r.negPlantedCacheMissInvalid = !rep.verdict.passed && !rep.verdict.measurementValid && hasReason &&
+                                       rep.captureHealth.cacheMissBlocks > 0 &&
+                                       rep.measurementAttempts == kMaxInvalidMeasurementAttempts &&
+                                       rep.invalidAttempts == kMaxInvalidMeasurementAttempts;
+    }
+
+    // Negative test (i): plant a deterministic DeviceManager CPU-overload mute by setting a tiny CPU limit.
+    // Proves captureBlocks detects streamTime stalling and fails with measurement_invalid_cpu_muted.
+    {
+        EditRig rig(256, kProjectBpm, false);
+        rig.engine->getDeviceManager().setCpuLimitBeforeMuting(1e-9);
+        const auto wav = rig.folder.getChildFile("planted_cpumute.wav");
+        writeWav24Stereo(wav, makeContinuousToneBuffer(kProjectBpm, kSourceBeats, kFreqToneA, false, 0));
+        rig.edit->ensureNumberOfAudioTracks(1);
+        auto *track = te::getAudioTracks(*rig.edit)[0];
+        track->getOutput().setOutputToDefaultDevice(false);
+        auto *clip = rig.addSpliceClip(track, "mute", wav, 0.0, kClipLengthBeats, false, te::TimeStretcher::disabled,
+                                       false, false);
+        const te::AudioFile playbackFile = clip->getPlaybackFile();
+        auto warm = warmFileInCache(*rig.engine, playbackFile);
+        rig.enableAudioOutput();
+        auto &transport = rig.edit->getTransport();
+        transport.setPosition(te::TimePosition::fromSeconds(0.0));
+        transport.play(false);
+        pump(20);
+
+        const auto rep = runMeasurementWithInvalidRetry(kMaxInvalidMeasurementAttempts, [&]() {
+            CaptureHealth health;
+            (void)captureBlocks(*rig.engine, *rig.hosted, 256, 256 * 4, {playbackFile}, &health);
+            return evaluateCleanWithHealth(health);
+        });
+        transport.stop(false, false);
+
+        const bool hasReason = std::find(rep.verdict.failureReasons.begin(), rep.verdict.failureReasons.end(),
+                                         "measurement_invalid_cpu_muted") != rep.verdict.failureReasons.end();
+        r.negPlantedCpuMuteBlocks = rep.captureHealth.cpuMutedBlocks;
+        r.negPlantedCpuMuteAttempts = rep.measurementAttempts;
+        r.negPlantedCpuMuteInvalid = !rep.verdict.passed && !rep.verdict.measurementValid && hasReason &&
+                                     rep.captureHealth.cpuMutedBlocks > 0 &&
+                                     rep.measurementAttempts == kMaxInvalidMeasurementAttempts &&
+                                     rep.invalidAttempts == kMaxInvalidMeasurementAttempts;
+    }
 }
 
 ProxyTimingReport measureProxyGeneration(te::TimeStretcher::Mode mode, int blockSize)
@@ -2320,7 +2549,8 @@ ProxyTimingReport measureProxyGeneration(te::TimeStretcher::Mode mode, int block
 }
 
 // Run only the continuous-tone pass for the unstretched control to obtain the exact per-region click baseline.
-ControlClickBaseline measureControlClickBaseline(int blockSize, double projectBpm = kProjectBpm)
+ControlClickBaseline measureControlClickBaseline(int blockSize, double projectBpm = kProjectBpm,
+                                                 CaptureHealth *healthOut = nullptr)
 {
     EditRig rig(blockSize, projectBpm);
     const auto wavA = rig.folder.getChildFile("ctrlToneA.wav");
@@ -2337,8 +2567,9 @@ ControlClickBaseline measureControlClickBaseline(int blockSize, double projectBp
         rig.addSpliceClip(tracks[0], "A", wavA, 0.0, kClipLengthBeats, false, te::TimeStretcher::disabled, false, true);
     auto *clipB = rig.addSpliceClip(tracks[1], "B", wavB, kClipBStartBeat, kClipLengthBeats, false,
                                     te::TimeStretcher::disabled, true, false);
-    auto warmA = warmFileInCache(*rig.engine, clipA->getPlaybackFile());
-    auto warmB = warmFileInCache(*rig.engine, clipB->getPlaybackFile());
+    const std::vector<te::AudioFile> playbackFiles{clipA->getPlaybackFile(), clipB->getPlaybackFile()};
+    auto warmA = warmFileInCache(*rig.engine, playbackFiles[0]);
+    auto warmB = warmFileInCache(*rig.engine, playbackFiles[1]);
 
     rig.enableAudioOutput();
     auto &transport = rig.edit->getTransport();
@@ -2349,7 +2580,8 @@ ControlClickBaseline measureControlClickBaseline(int blockSize, double projectBp
     transport.play(false);
     pump(100);
 
-    const auto cap = captureBlocks(*rig.hosted, blockSize, beatsToSamples(kTotalLoopedBeats, projectBpm));
+    const auto cap = captureBlocks(*rig.engine, *rig.hosted, blockSize, beatsToSamples(kTotalLoopedBeats, projectBpm),
+                                   playbackFiles, healthOut);
     const std::int64_t halfWin = static_cast<std::int64_t>(0.250 * kSampleRate);
     const double samplesPerBeat = beatsToSeconds(1.0, projectBpm) * kSampleRate;
 
@@ -2361,9 +2593,9 @@ ControlClickBaseline measureControlClickBaseline(int blockSize, double projectBp
         sk.seekBeat = kSeekTargets[si];
         sk.preStartBeat = cursorBeat;
         sk.splitSample = halfWin;
-        const auto pre = captureBlocks(*rig.hosted, blockSize, halfWin);
+        const auto pre = captureBlocks(*rig.engine, *rig.hosted, blockSize, halfWin, playbackFiles, healthOut);
         transport.setPosition(te::TimePosition::fromSeconds(beatsToSeconds(sk.seekBeat, projectBpm)));
-        const auto post = captureBlocks(*rig.hosted, blockSize, 2 * halfWin);
+        const auto post = captureBlocks(*rig.engine, *rig.hosted, blockSize, 2 * halfWin, playbackFiles, healthOut);
         sk.left = pre.left;
         sk.left.insert(sk.left.end(), post.left.begin(), post.left.end());
         sk.right = pre.right;
@@ -2428,8 +2660,9 @@ AlignmentAndGlitchReport runAlignmentAndGlitch(const std::string &engineName, co
         if (useProxy && mode != te::TimeStretcher::disabled)
             rep.proxyReadyOk = waitForProxyReady(*rig.engine, *clipA) && waitForProxyReady(*rig.engine, *clipB);
 
-        auto warmA = warmFileInCache(*rig.engine, clipA->getPlaybackFile());
-        auto warmB = warmFileInCache(*rig.engine, clipB->getPlaybackFile());
+        const std::vector<te::AudioFile> playbackFiles{clipA->getPlaybackFile(), clipB->getPlaybackFile()};
+        auto warmA = warmFileInCache(*rig.engine, playbackFiles[0]);
+        auto warmB = warmFileInCache(*rig.engine, playbackFiles[1]);
 
         rig.enableAudioOutput();
         auto &transport = rig.edit->getTransport();
@@ -2441,14 +2674,17 @@ AlignmentAndGlitchReport runAlignmentAndGlitch(const std::string &engineName, co
         pump(100);
 
         const std::int64_t loopedSamples = beatsToSamples(kTotalLoopedBeats, projectBpm) + kSampleRate / 2;
-        const auto loopedCap = captureBlocks(*rig.hosted, blockSize, loopedSamples);
+        const auto loopedCap =
+            captureBlocks(*rig.engine, *rig.hosted, blockSize, loopedSamples, playbackFiles, &rep.captureHealth);
 
         std::array<std::vector<float>, 3> seekL, seekR, seekMono;
         for (std::size_t si = 0; si < kSeekTargets.size(); ++si)
         {
             transport.setPosition(te::TimePosition::fromSeconds(beatsToSeconds(kSeekTargets[si], projectBpm)));
             pump(20);
-            const auto seekCap = captureBlocks(*rig.hosted, blockSize, beatsToSamples(8, projectBpm) + kSampleRate / 2);
+            const auto seekCap =
+                captureBlocks(*rig.engine, *rig.hosted, blockSize, beatsToSamples(8, projectBpm) + kSampleRate / 2,
+                              playbackFiles, &rep.captureHealth);
             seekL[si] = seekCap.left;
             seekR[si] = seekCap.right;
             seekMono[si] = seekCap.mono;
@@ -2496,8 +2732,9 @@ AlignmentAndGlitchReport runAlignmentAndGlitch(const std::string &engineName, co
             rep.proxyReadyOk =
                 rep.proxyReadyOk && waitForProxyReady(*rig.engine, *clipA) && waitForProxyReady(*rig.engine, *clipB);
 
-        auto warmA = warmFileInCache(*rig.engine, clipA->getPlaybackFile());
-        auto warmB = warmFileInCache(*rig.engine, clipB->getPlaybackFile());
+        const std::vector<te::AudioFile> playbackFiles{clipA->getPlaybackFile(), clipB->getPlaybackFile()};
+        auto warmA = warmFileInCache(*rig.engine, playbackFiles[0]);
+        auto warmB = warmFileInCache(*rig.engine, playbackFiles[1]);
 
         rig.enableAudioOutput();
         auto &transport = rig.edit->getTransport();
@@ -2509,7 +2746,8 @@ AlignmentAndGlitchReport runAlignmentAndGlitch(const std::string &engineName, co
         pump(100);
 
         const std::int64_t loopedSamples = beatsToSamples(kTotalLoopedBeats, projectBpm);
-        const auto cap = captureBlocks(*rig.hosted, blockSize, loopedSamples);
+        const auto cap =
+            captureBlocks(*rig.engine, *rig.hosted, blockSize, loopedSamples, playbackFiles, &rep.captureHealth);
 
         const std::int64_t halfWin = static_cast<std::int64_t>(0.250 * kSampleRate);
         const double samplesPerBeat = beatsToSeconds(1.0, projectBpm) * kSampleRate;
@@ -2521,9 +2759,11 @@ AlignmentAndGlitchReport runAlignmentAndGlitch(const std::string &engineName, co
             sk.seekBeat = kSeekTargets[si];
             sk.preStartBeat = cursorBeat;
             sk.splitSample = halfWin;
-            const auto pre = captureBlocks(*rig.hosted, blockSize, halfWin);
+            const auto pre =
+                captureBlocks(*rig.engine, *rig.hosted, blockSize, halfWin, playbackFiles, &rep.captureHealth);
             transport.setPosition(te::TimePosition::fromSeconds(beatsToSeconds(sk.seekBeat, projectBpm)));
-            const auto post = captureBlocks(*rig.hosted, blockSize, 2 * halfWin);
+            const auto post =
+                captureBlocks(*rig.engine, *rig.hosted, blockSize, 2 * halfWin, playbackFiles, &rep.captureHealth);
             sk.left = pre.left;
             sk.left.insert(sk.left.end(), post.left.begin(), post.left.end());
             sk.right = pre.right;
@@ -2564,7 +2804,7 @@ AlignmentAndGlitchReport runAlignmentAndGlitch(const std::string &engineName, co
     else if (engineName == "control")
         rep.controlClicks = {extractClicks(rep.contA), extractClicks(rep.contB), extractClicks(rep.contMix)};
     else
-        rep.controlClicks = measureControlClickBaseline(blockSize, projectBpm);
+        rep.controlClicks = measureControlClickBaseline(blockSize, projectBpm, &rep.captureHealth);
 
     rep.verdict = evaluateAlignmentCriteria(rep, rep.controlClicks);
 
@@ -2594,8 +2834,9 @@ AlignmentAndGlitchReport runAlignmentAndGlitch(const std::string &engineName, co
             waitForProxyReady(*rig.engine, *clipA);
             waitForProxyReady(*rig.engine, *clipB);
         }
-        auto warmA = warmFileInCache(*rig.engine, clipA->getPlaybackFile());
-        auto warmB = warmFileInCache(*rig.engine, clipB->getPlaybackFile());
+        const std::vector<te::AudioFile> playbackFiles{clipA->getPlaybackFile(), clipB->getPlaybackFile()};
+        auto warmA = warmFileInCache(*rig.engine, playbackFiles[0]);
+        auto warmB = warmFileInCache(*rig.engine, playbackFiles[1]);
 
         rig.enableAudioOutput();
         auto &transport = rig.edit->getTransport();
@@ -2606,7 +2847,8 @@ AlignmentAndGlitchReport runAlignmentAndGlitch(const std::string &engineName, co
         transport.play(false);
         pump(100);
 
-        const auto cap = captureBlocks(*rig.hosted, blockSize, beatsToSamples(48, projectBpm));
+        const auto cap =
+            captureBlocks(*rig.engine, *rig.hosted, blockSize, beatsToSamples(48, projectBpm), playbackFiles, nullptr);
         transport.stop(false, false);
 
         juce::File outDir(exportWavDir);
@@ -2625,11 +2867,19 @@ AlignmentAndGlitchReport runAlignmentAndGlitch(const std::string &engineName, co
     return rep;
 }
 
+void writeCaptureHealthJson(std::ostream &out, const CaptureHealth &h, int attempts, int invalidAttempts)
+{
+    out << "{\"total_blocks\":" << h.totalBlocks << ",\"cpu_muted_blocks\":" << h.cpuMutedBlocks
+        << ",\"cache_miss_blocks\":" << h.cacheMissBlocks << ",\"attempts\":" << attempts
+        << ",\"invalid_attempts\":" << invalidAttempts << "}";
+}
+
 void writeVerdictJson(std::ostream &out, const AlignmentVerdict &v)
 {
     auto b = [](bool x) { return x ? "true" : "false"; };
-    out << "{\"proxy_ready_ok\":" << b(v.proxyReadyOk) << ",\"channel_isolation_ok\":" << b(v.channelIsolationOk)
-        << ",\"beat_count_ok\":" << b(v.beatCountOk) << ",\"timing_variable_ok\":" << b(v.timingVariableOk)
+    out << "{\"measurement_valid\":" << b(v.measurementValid) << ",\"proxy_ready_ok\":" << b(v.proxyReadyOk)
+        << ",\"channel_isolation_ok\":" << b(v.channelIsolationOk) << ",\"beat_count_ok\":" << b(v.beatCountOk)
+        << ",\"timing_variable_ok\":" << b(v.timingVariableOk)
         << ",\"simultaneous_skew_ok\":" << b(v.simultaneousSkewOk) << ",\"gap_ok\":" << b(v.gapOk)
         << ",\"clicks_ok\":" << b(v.clicksOk) << ",\"pitch_ok\":" << b(v.pitchOk)
         << ",\"reference_ok\":" << b(v.referenceOk) << ",\"passed\":" << b(v.passed) << ",\"failure_reasons\":[";
@@ -2707,6 +2957,8 @@ void writeAlignmentJson(std::ostream &out, const AlignmentAndGlitchReport &r)
     }
     out << ",\"control_clicks\":";
     writeClickBaselineJson(out, r.controlClicks);
+    out << ",\"capture_health\":";
+    writeCaptureHealthJson(out, r.captureHealth, r.measurementAttempts, r.invalidAttempts);
     out << ",\"verdict\":";
     writeVerdictJson(out, r.verdict);
     out << ",\"passed\":" << (r.verdict.passed ? "true" : "false") << "}\n";
@@ -2846,7 +3098,7 @@ int runRealtimeLoad(const std::string &engineName, const std::string &modeName, 
     const bool useProxy = (modeName == "proxy");
     const int effectsPerTrack = (trackCount >= 32) ? 4 : 0;
 
-    EditRig rig(blockSize);
+    EditRig rig(blockSize, kProjectBpm, false);
     const auto wavA = rig.folder.getChildFile("rtToneA.wav");
     const auto wavB = rig.folder.getChildFile("rtToneB.wav");
     writeWav24Stereo(wavA, makeSource(engineName, kClipABpm, [](double bpm) {
@@ -3123,16 +3375,19 @@ int runPrerender(bool allowFail)
         auto *track = te::getAudioTracks(*rig.edit)[0];
         track->getOutput().setOutputToDefaultDevice(false);
 
+        CaptureHealth offsetHealth;
         auto *clipC = rig.addSpliceClip(track, "offC", clickFile, 0.0, playBeats, true, te::TimeStretcher::disabled,
                                         false, false, clipOffsetBeats, false);
-        auto warmC = warmFileInCache(*rig.engine, clipC->getPlaybackFile());
+        const te::AudioFile fileC = clipC->getPlaybackFile();
+        auto warmC = warmFileInCache(*rig.engine, fileC);
         rig.enableAudioOutput();
         auto &transport = rig.edit->getTransport();
         transport.looping = false;
         transport.setPosition(te::TimePosition::fromSeconds(0.0));
         transport.play(false);
         pump(100);
-        const auto capC = captureBlocks(*rig.hosted, 256, beatsToSamples(playBeats) + kSampleRate / 2);
+        const auto capC = captureBlocks(*rig.engine, *rig.hosted, 256, beatsToSamples(playBeats) + kSampleRate / 2,
+                                        {fileC}, &offsetHealth);
         transport.stop(false, false);
 
         const auto env = computeNarrowbandEnvelope(capC.left, kFreqClickA);
@@ -3148,12 +3403,14 @@ int runPrerender(bool allowFail)
         clipC->removeFromParent();
         auto *clipT = rig.addSpliceClip(track, "offT", toneFile, 0.0, playBeats, true, te::TimeStretcher::disabled,
                                         false, false, clipOffsetBeats, false);
-        auto warmT = warmFileInCache(*rig.engine, clipT->getPlaybackFile());
+        const te::AudioFile fileT = clipT->getPlaybackFile();
+        auto warmT = warmFileInCache(*rig.engine, fileT);
         rig.enableAudioOutput();
         transport.setPosition(te::TimePosition::fromSeconds(0.0));
         transport.play(false);
         pump(100);
-        const auto capT = captureBlocks(*rig.hosted, 256, beatsToSamples(playBeats));
+        const auto capT =
+            captureBlocks(*rig.engine, *rig.hosted, 256, beatsToSamples(playBeats), {fileT}, &offsetHealth);
         transport.stop(false, false);
 
         double baseRms = 0.0;
@@ -3162,7 +3419,8 @@ int runPrerender(bool allowFail)
         offsetCont =
             analyzeSingleChannelContinuity(capT.left, rms, baseRms, 2, beatsToSamples(playBeats) - 240, alwaysOne);
         offsetReferenceRms = baseRms;
-        offsetOk = offsetTiming.missedBeats == 0 && referenceLevelOk(baseRms, kHostedToneRms) &&
+        offsetOk = !offsetHealth.isInvalid() && offsetTiming.missedBeats == 0 &&
+                   referenceLevelOk(baseRms, kHostedToneRms) &&
                    offsetTiming.maxVariableMs <= StretchCriteria::maxVariableMisalignmentMs &&
                    offsetTiming.worstAbsMs <= StretchCriteria::maxVariableMisalignmentMs &&
                    offsetCont.maxGapMs <= StretchCriteria::maxGapMs && offsetCont.clickCount == 0;
@@ -3304,9 +3562,12 @@ int runPrerender(bool allowFail)
 
 int runSelfTest(const ControlReport &controls)
 {
-    const auto val = runRulerValidation();
+    auto val = runRulerValidation();
+    runCaptureInvalidityControls(val);
     // Deterministic unstretched control check through Tracktion's hosted block-by-block interface.
-    const auto ctrl = runAlignmentAndGlitch("control", "realtime", 256);
+    // Retries only when capture infrastructure invalidates the measurement (lost read or CPU mute).
+    const auto ctrl = runMeasurementWithInvalidRetry(kMaxInvalidMeasurementAttempts,
+                                                     [&] { return runAlignmentAndGlitch("control", "realtime", 256); });
 
     // Explicit click ceiling for the hosted unstretched control itself (0 on play_start/clip_loop/splice;
     // up to 2 on loop_wrap and 3 on seek where playback jumps discontinuously).
@@ -3348,6 +3609,14 @@ int runSelfTest(const ControlReport &controls)
               << ",\"f_mostly_silent_rejected\":" << b(val.negMostlySilentRejected)
               << ",\"f_reference_rms\":" << val.negMostlySilentReferenceRms
               << ",\"g_click_over_noisy_control_rejected\":" << b(val.negClickOverNoisyControlRejected)
+              << ",\"h_planted_cache_miss_invalid\":" << b(val.negPlantedCacheMissInvalid)
+              << ",\"h_cache_miss_blocks\":" << val.negPlantedCacheMissBlocks
+              << ",\"h_attempts\":" << val.negPlantedCacheMissAttempts
+              << ",\"i_planted_cpu_mute_invalid\":" << b(val.negPlantedCpuMuteInvalid)
+              << ",\"i_cpu_muted_blocks\":" << val.negPlantedCpuMuteBlocks
+              << ",\"i_attempts\":" << val.negPlantedCpuMuteAttempts
+              << ",\"j_silence_no_miss_rejected_without_retry\":" << b(val.negSilenceNoMissRejectedWithoutRetry)
+              << ",\"j_calls\":" << val.negSilenceNoMissCalls
               << ",\"stretch_loop_guards_ok\":" << b(val.stretchLoopGuardsOk)
               << ",\"all_passed\":" << b(val.allPassed()) << "},\"tracktion_control\":{\"timing\":";
     writeTimingJson(std::cout, ctrl.allBeats);
@@ -3361,7 +3630,9 @@ int runSelfTest(const ControlReport &controls)
     std::cout << ",\"mix\":";
     writeChannelContinuityJson(std::cout, ctrl.contMix);
     std::cout << "},\"measured_freq_a\":" << ctrl.measuredFreqA << ",\"measured_freq_b\":" << ctrl.measuredFreqB
-              << ",\"verdict\":";
+              << ",\"capture_health\":";
+    writeCaptureHealthJson(std::cout, ctrl.captureHealth, ctrl.measurementAttempts, ctrl.invalidAttempts);
+    std::cout << ",\"verdict\":";
     writeVerdictJson(std::cout, ctrlVerdict);
     std::cout << "},\"passed\":" << b(passed) << "}\n";
 
@@ -3429,7 +3700,9 @@ int main(int argc, char **argv)
 
         if (command == "--measure-alignment")
         {
-            const auto rep = runAlignmentAndGlitch(engine, mode, blockSize, exportDir, nullptr, projectBpm);
+            const auto rep = runMeasurementWithInvalidRetry(kMaxInvalidMeasurementAttempts, [&] {
+                return runAlignmentAndGlitch(engine, mode, blockSize, exportDir, nullptr, projectBpm);
+            });
             writeAlignmentJson(std::cout, rep);
             return (rep.verdict.passed || allowFail) ? 0 : 1;
         }
