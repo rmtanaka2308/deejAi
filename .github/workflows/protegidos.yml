@@ -1,0 +1,45 @@
+name: Arquivos protegidos
+
+# These files define how work is checked. A change to them needs Ricardo's label, so an
+# agent cannot loosen a check to make its own pull request pass. Every agent pushes with
+# the same GitHub account, so this is a visible gate, not a security boundary.
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, labeled, unlabeled]
+
+permissions:
+  contents: read
+
+jobs:
+  protegidos:
+    name: protegidos
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 2
+
+      - name: Check protected paths
+        shell: bash
+        env:
+          APPROVED: ${{ contains(github.event.pull_request.labels.*.name, 'ricardo-aprovou') }}
+        run: |
+          base=$(git rev-parse HEAD^1)
+          protected=0
+          while IFS= read -r -d '' file; do
+            case "$file" in
+              .github/* | .claude/* | scripts/check.sh | AGENTS.md | CLAUDE.md | REVIEW.md \
+                | build.cmd | CMakePresets.json | */acceptance/* | acceptance/*)
+                protected=$((protected + 1)) ;;
+            esac
+          done < <(git diff --name-only --no-renames -z "$base" HEAD)
+          # Never print file names: the runner could read one as a workflow command.
+          echo "arquivos protegidos alterados: $protected"
+          if [ "$protected" -gt 0 ] && [ "$APPROVED" != "true" ]; then
+            echo "Este pull request muda arquivos que definem as checagens."
+            echo "Precisa da etiqueta ricardo-aprovou, posta por Ricardo."
+            exit 1
+          fi
