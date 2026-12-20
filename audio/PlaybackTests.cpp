@@ -114,8 +114,6 @@ struct TransportFixture : Fixture
         engine.apply(project);
         engine.prepare();
         auto &host = PlaybackTestAccess::get(engine);
-        // Offline callbacks run back-to-back. CPU muting would freeze the cursor (#86).
-        host.engine.getDeviceManager().setCpuLimitBeforeMuting(1000.0);
         REQUIRE(waitUntil([&] {
             auto *ctx = host.edit->getCurrentPlaybackContext();
             return ctx && ctx->isPlaybackGraphAllocated();
@@ -132,6 +130,56 @@ struct TransportFixture : Fixture
         engine.process(left, right);
     }
 };
+
+// Add work inside JUCE's load measurement without changing the signal or reading a clock on the callback.
+struct CpuLoad final : juce::AudioIODeviceCallback
+{
+    int iterations = 0;
+    double value = 0.25;
+    void audioDeviceAboutToStart(juce::AudioIODevice *) override
+    {
+    }
+    void audioDeviceStopped() override
+    {
+    }
+    void audioDeviceIOCallbackWithContext(const float *const *, int, float *const *outputs, int channels, int frames,
+                                          const juce::AudioIODeviceCallbackContext &) override
+    {
+        for (int ch = 0; ch < channels; ++ch)
+            if (outputs[ch])
+                std::fill_n(outputs[ch], frames, 0.0f);
+        for (int i = 0; i < iterations; ++i)
+            value = 3.9 * value * (1.0 - value);
+    }
+};
+
+TEST_CASE_METHOD(TransportFixture, "A CPU spike does not discard the next hosted block", "[hosted][cpu]")
+{
+    auto &manager = PlaybackTestAccess::get(engine).engine.getDeviceManager();
+    CpuLoad load;
+    manager.deviceManager.addAudioCallback(&load);
+    // Grow the work until JUCE's smoothed load saturates, independent of processor speed.
+    for (load.iterations = 1024; load.iterations <= (1 << 26) && manager.deviceManager.getCpuUsage() < 1.0;
+         load.iterations *= 2)
+        process();
+    manager.deviceManager.removeAudioCallback(&load);
+    REQUIRE(std::isfinite(load.value));
+    REQUIRE(manager.deviceManager.getCpuUsage() == 1.0);
+    // Tracktion samples JUCE's previous measurement at the end of a processed block.
+    process();
+    REQUIRE(manager.getCpuUsage() == 1.0f);
+    const auto before = engine.position().sample;
+    const auto stream = manager.getCurrentStreamTime();
+    process();
+    CHECK(manager.getCurrentStreamTime() > stream);
+    CHECK(engine.position().sample == before + block);
+    // The generated 125 Hz tone is stored as 24-bit PCM. Allow float gain rounding too.
+    for (int i = 0; i < block; ++i)
+    {
+        const double expected = 0.5 * std::cos(juce::MathConstants<double>::twoPi * (before + i) / 384);
+        REQUIRE(std::abs(left[i] - expected) < 1e-5);
+    }
+}
 
 TEST_CASE_METHOD(TransportFixture, "Transport preserves attacks and smooths opposite phases", "[hosted][transport]")
 {
@@ -242,8 +290,6 @@ TEST_CASE_METHOD(Fixture, "Transport transitions span small blocks and follow th
     player.apply(project);
     player.prepare();
     auto &host = PlaybackTestAccess::get(player);
-    // A synthetic device has no real-time deadline. Keep CPU muting out of this test (#86).
-    host.engine.getDeviceManager().setCpuLimitBeforeMuting(1000.0);
     REQUIRE(waitUntil([&] {
         auto *ctx = host.edit->getCurrentPlaybackContext();
         return ctx && ctx->isPlaybackGraphAllocated();
@@ -542,8 +588,6 @@ TEST_CASE_METHOD(Fixture, "Hosted playback retains the active voice through edit
     clips.push_back({second, media, 20, rate});
     engine.apply(project);
     auto &host = PlaybackTestAccess::get(engine);
-    // CPU muting can mask the callback under observation on slow hosts (#86).
-    host.engine.getDeviceManager().setCpuLimitBeforeMuting(1000.0);
     auto *original = host.clips.at(first).wave.get();
 
     WorkerObserver observer;
@@ -552,6 +596,7 @@ TEST_CASE_METHOD(Fixture, "Hosted playback retains the active voice through edit
     observer.expectedWorkers.store(expectedWorkers, std::memory_order_release);
     WorkerObserver::active.store(&observer, std::memory_order_release);
 
+    int skippedBlocks = 0;
     std::jthread device;
     struct Teardown
     {
@@ -611,6 +656,8 @@ TEST_CASE_METHOD(Fixture, "Hosted playback retains the active voice through edit
         while (!token.stop_requested())
         {
             const auto current = phase.load(std::memory_order_acquire);
+            const auto &manager = host.engine.getDeviceManager();
+            const auto stream = manager.getCurrentStreamTime();
             observer.phase.store(current, std::memory_order_release);
             activeCounts = current == 2 ? &steady : current == 3 ? &editing : current == 4 ? &liveEdits : nullptr;
             observer.blockActive.store(current >= 1, std::memory_order_release);
@@ -623,6 +670,8 @@ TEST_CASE_METHOD(Fixture, "Hosted playback retains the active voice through edit
                 audioFlowing.store(true, std::memory_order_release);
             if (current == 2 || current == 3)
             {
+                // CPU muting skips the stream clock. A silent graph still advances it.
+                skippedBlocks += manager.getCurrentStreamTime() == stream;
                 float lo = minimum.load(std::memory_order_relaxed);
                 float hi = maximum.load(std::memory_order_relaxed);
                 for (int i = 0; i < block; ++i)
@@ -748,6 +797,7 @@ TEST_CASE_METHOD(Fixture, "Hosted playback retains the active voice through edit
         CHECK(workerLive.totalAllocations() == 0);
         CHECK(workerLive.frees == 0);
     }
+    CHECK(skippedBlocks == 0);
     // Unity gain on an exactly representable constant, allowing float gain rounding.
     CHECK(minimum.load() > 0.18749f);
     CHECK(maximum.load() < 0.18751f);
@@ -1005,11 +1055,15 @@ TEST_CASE_METHOD(Fixture, "Replacing integer and float WAVs while playing avoids
     std::atomic<float> badSample{0.0f};
     std::atomic<float> steadyTarget{0.125f};
     std::atomic<bool> sawTarget{false};
+    int skippedBlocks = 0;
     std::jthread device([&](std::stop_token token) {
         float left[block], right[block];
         while (!token.stop_requested())
         {
+            const auto &manager = host.engine.getDeviceManager();
+            const auto stream = manager.getCurrentStreamTime();
             engine.process(left, right);
+            skippedBlocks += manager.getCurrentStreamTime() == stream;
             const float target = steadyTarget.load(std::memory_order_acquire);
             bool matchesTarget = true;
             for (int i = 0; i < block; ++i)
@@ -1055,6 +1109,7 @@ TEST_CASE_METHOD(Fixture, "Replacing integer and float WAVs while playing avoids
     device.join();
     engine.stop();
     CAPTURE(badSample.load());
+    CHECK(skippedBlocks == 0);
     REQUIRE_FALSE(outOfRange.load(std::memory_order_acquire));
 }
 
@@ -1081,12 +1136,15 @@ TEST_CASE_METHOD(Fixture, "Importing new media and aliasing an existing file dur
     std::atomic<bool> measure{false};
     std::atomic<bool> flowing{false};
     std::atomic<int> measuredBlocks{0};
+    int skippedBlocks = 0;
     std::atomic<float> minimum{1.0f}, maximum{0.0f};
     std::jthread device([&](std::stop_token token) {
         float left[block], right[block];
         while (!token.stop_requested())
         {
             const bool active = measure.load(std::memory_order_acquire);
+            const auto &manager = host.engine.getDeviceManager();
+            const auto stream = manager.getCurrentStreamTime();
             activeCounts = active ? &liveCounts : nullptr;
             engine.process(left, right);
             activeCounts = nullptr;
@@ -1094,6 +1152,7 @@ TEST_CASE_METHOD(Fixture, "Importing new media and aliasing an existing file dur
                 flowing.store(true, std::memory_order_release);
             if (active)
             {
+                skippedBlocks += manager.getCurrentStreamTime() == stream;
                 measuredBlocks.fetch_add(1, std::memory_order_relaxed);
                 float lo = minimum.load(std::memory_order_relaxed);
                 float hi = maximum.load(std::memory_order_relaxed);
@@ -1145,6 +1204,7 @@ TEST_CASE_METHOD(Fixture, "Importing new media and aliasing an existing file dur
     CHECK(finalContext == initialContext);
     CHECK(host.clips.at(first).wave.get() == initialWave);
     CHECK(posAfter > posBefore + 0.05);
+    CHECK(skippedBlocks == 0);
     CHECK(minimum.load() > 0.1249f);
     CHECK(maximum.load() < 0.1251f);
     CHECK(liveCounts.totalAllocations() == 0);

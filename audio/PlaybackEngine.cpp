@@ -94,6 +94,9 @@ PlaybackEngine::Impl::Impl(ResolvePath fn, int size)
 {
     if (!resolve || block <= 0)
         throw std::invalid_argument("Invalid playback configuration");
+    // JUCE caps load at 1.0 and Tracktion uses a strict greater-than check.
+    // A late block must not discard a later one and freeze the hosted clock.
+    engine.getDeviceManager().setCpuLimitBeforeMuting(1.0);
 }
 PlaybackEngine::Impl::~Impl()
 {
