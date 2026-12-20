@@ -5,9 +5,9 @@ add_library(core
     CommandBus.cpp
     JobManager.cpp)
 target_include_directories(core PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}")
-target_link_libraries(core PRIVATE juce::juce_data_structures)
+target_link_libraries(core PRIVATE deejai_juce_base)
 target_compile_definitions(core PRIVATE APP_MAJOR=${PROJECT_VERSION_MAJOR}
-    APP_MINOR=${PROJECT_VERSION_MINOR} APP_PATCH=${PROJECT_VERSION_PATCH} JUCE_USE_CURL=0)
+    APP_MINOR=${PROJECT_VERSION_MINOR} APP_PATCH=${PROJECT_VERSION_PATCH})
 if(BUILD_TESTING)
     add_executable(core_tests
         VersionTests.cpp

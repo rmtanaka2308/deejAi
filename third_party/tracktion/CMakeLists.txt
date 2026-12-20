@@ -204,11 +204,8 @@ else()
 endif()
 
 add_library(deejai_tracktion STATIC)
-target_link_libraries(deejai_tracktion PRIVATE tracktion::tracktion_engine)
+target_link_libraries(deejai_tracktion PRIVATE tracktion::tracktion_engine PUBLIC deejai_juce_gui)
 target_compile_definitions(deejai_tracktion PUBLIC
-    JUCE_USE_CURL=0
-    JUCE_WEB_BROWSER=0
-    JUCE_MODAL_LOOPS_PERMITTED=1
     TRACKTION_ENABLE_TIMESTRETCH_SOUNDTOUCH=1
     TRACKTION_ENABLE_TIMESTRETCH_SIGNALSMITH=1
     DEEJAI_TRACKTION_V36_PATCHES=${_deejai_v36_patches_def})
