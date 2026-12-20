@@ -11,12 +11,14 @@ target_compile_definitions(core PRIVATE APP_MAJOR=${PROJECT_VERSION_MAJOR}
 if(BUILD_TESTING)
     add_executable(core_tests
         VersionTests.cpp
+        ClipFadesTests.cpp
         CommandBusTests.cpp
         CommandBusPropertyTests.cpp
         JobManagerTests.cpp)
     target_link_libraries(core_tests PRIVATE core Catch2::Catch2WithMain)
     target_compile_definitions(core_tests PRIVATE EXPECTED_VERSION="${PROJECT_VERSION}")
-    add_test(NAME core.version COMMAND core_tests "~[command_bus]~[jobs]")
+    add_test(NAME core.version COMMAND core_tests "~[command_bus]~[jobs]~[fades]")
+    add_test(NAME core.fades COMMAND core_tests "[fades]")
     add_test(NAME core.command_bus COMMAND core_tests "[command_bus]")
     add_test(NAME core.jobs COMMAND core_tests "[jobs]")
     # A body that ignores the shutdown would hang instead of failing.

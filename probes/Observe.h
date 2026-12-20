@@ -4,6 +4,7 @@
 
 struct Counts
 {
+    uint64_t frees = 0;
     uint64_t allocations = 0;
     uint64_t alignedAllocations = 0;
     uint64_t mallocCalls = 0;

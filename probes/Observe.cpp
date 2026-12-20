@@ -167,6 +167,8 @@ using SleepExFn = DWORD(WINAPI *)(DWORD, BOOL);
 using SleepCondCSFn = BOOL(WINAPI *)(PCONDITION_VARIABLE, PCRITICAL_SECTION, DWORD);
 using SleepCondSRWFn = BOOL(WINAPI *)(PCONDITION_VARIABLE, PSRWLOCK, DWORD, ULONG);
 using MtxLockFn = _Thrd_result(__cdecl *)(_Mtx_t);
+using FreeFn = void(__cdecl *)(void *);
+using AlignedMallocFn = void *(__cdecl *)(std::size_t, std::size_t);
 using MallocFn = void *(__cdecl *)(std::size_t);
 using CallocFn = void *(__cdecl *)(std::size_t, std::size_t);
 using ReallocFn = void *(__cdecl *)(void *, std::size_t);
@@ -189,6 +191,8 @@ struct NativeFns
     SleepCondSRWFn sleepCondSRW = nullptr;
     MtxLockFn mtxLock = nullptr;
     MtxLockFn mtxTryLock = nullptr;
+    FreeFn freeFn = nullptr, alignedFreeFn = nullptr;
+    AlignedMallocFn alignedMallocFn = nullptr;
     MallocFn mallocFn = nullptr;
     CallocFn callocFn = nullptr;
     ReallocFn reallocFn = nullptr;
@@ -285,6 +289,23 @@ _Thrd_result __cdecl countedMtxTryLock(_Mtx_t mtx)
 {
     bump(&Counts::stdMutexes);
     return gNative.mtxTryLock(mtx);
+}
+void __cdecl countedFree(void *ptr)
+{
+    if (ptr)
+        bump(&Counts::frees);
+    gNative.freeFn(ptr);
+}
+void __cdecl countedAlignedFree(void *ptr)
+{
+    if (ptr)
+        bump(&Counts::frees);
+    gNative.alignedFreeFn(ptr);
+}
+void *__cdecl countedAlignedMalloc(std::size_t n, std::size_t alignment)
+{
+    bump(&Counts::mallocCalls);
+    return gNative.alignedMallocFn(n, alignment);
 }
 void *__cdecl countedMalloc(std::size_t n)
 {
@@ -425,6 +446,9 @@ void installIatHooks()
     patchIatEntry("SleepConditionVariableSRW", countedSleepCondSRW, gNative.sleepCondSRW);
     patchIatEntry("_Mtx_lock", countedMtxLock, gNative.mtxLock);
     patchIatEntry("_Mtx_trylock", countedMtxTryLock, gNative.mtxTryLock);
+    patchIatEntry("free", countedFree, gNative.freeFn);
+    patchIatEntry("_aligned_free", countedAlignedFree, gNative.alignedFreeFn);
+    patchIatEntry("_aligned_malloc", countedAlignedMalloc, gNative.alignedMallocFn);
     patchIatEntry("malloc", countedMalloc, gNative.mallocFn);
     patchIatEntry("calloc", countedCalloc, gNative.callocFn);
     patchIatEntry("realloc", countedRealloc, gNative.reallocFn);
@@ -453,6 +477,13 @@ extern "C"
     int __real_pthread_cond_timedwait(pthread_cond_t *, pthread_mutex_t *, const struct timespec *);
     int __real_sem_wait(sem_t *);
     int __real_sem_trywait(sem_t *);
+    void __real_free(void *);
+    void __wrap_free(void *ptr)
+    {
+        if (ptr && activeCounts)
+            ++activeCounts->frees;
+        __real_free(ptr);
+    }
     void *__real_malloc(std::size_t);
     void *__real_calloc(std::size_t, std::size_t);
     void *__real_realloc(void *, std::size_t);

@@ -29,10 +29,12 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
         -Wl,--wrap=pthread_cond_timedwait
         -Wl,--wrap=sem_wait
         -Wl,--wrap=sem_trywait
+        -Wl,--wrap=free
         -Wl,--wrap=malloc
         -Wl,--wrap=calloc
         -Wl,--wrap=realloc
         -Wl,--wrap=posix_memalign)
+    target_link_options(playback_tests PRIVATE ${DEEJAI_PROBE_WRAPS})
     target_link_options(audio_probe PRIVATE ${DEEJAI_PROBE_WRAPS})
     target_link_options(tracktion_probe PRIVATE ${DEEJAI_PROBE_WRAPS})
     target_link_options(load_probe PRIVATE ${DEEJAI_PROBE_WRAPS})
