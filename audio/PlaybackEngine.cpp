@@ -46,11 +46,6 @@ std::unique_ptr<juce::AudioFormatReader> readWav(const juce::File &file)
     return std::unique_ptr<juce::AudioFormatReader>(juce::WavAudioFormat{}.createReaderFor(input.release(), true));
 }
 
-double startSample(const Clip &clip, int rate, double bpm)
-{
-    return std::round(clip.startBeat * 60.0 * rate / bpm);
-}
-
 MediaStatus inspect(const juce::File &file, int rate)
 {
     if (!file.existsAsFile())
@@ -90,6 +85,7 @@ void PlaybackEngine::Impl::open(const ProjectSnapshot &snapshot)
 {
     if (edit)
         edit->getTransport().stop(false, false);
+    media.reset();
     clips.clear();
     tracks.clear();
     edit.reset();
@@ -113,11 +109,15 @@ void PlaybackEngine::Impl::open(const ProjectSnapshot &snapshot)
     tempo.bpm = 0;
 }
 
-void PlaybackEngine::Impl::updateMedia(const ProjectSnapshot &snapshot, const std::vector<Id> &replaced)
+std::set<juce::File> PlaybackEngine::Impl::updateMedia(const ProjectSnapshot &snapshot, const std::vector<Id> &replaced)
 {
-    sources.clear();
-    std::set<juce::File> used;
-    std::set<juce::File> invalidated;
+    if (replaced.empty() && media && *media == snapshot.media)
+        return {};
+
+    // Group aliases before comparing revisions: input order must not reopen readers.
+    std::map<juce::File, FileState> next;
+    std::map<Id, Source> nextSources;
+    std::set<juce::File> notified;
     for (const auto &item : snapshot.media)
     {
         juce::File file;
@@ -125,66 +125,91 @@ void PlaybackEngine::Impl::updateMedia(const ProjectSnapshot &snapshot, const st
         {
             const auto path = resolve(item.path);
             if (path.is_absolute())
-                file = juce::File(juce::String(path.c_str()));
+            {
+                const auto utf8 = path.u8string();
+                file = juce::File(juce::String::fromUTF8(reinterpret_cast<const char *>(utf8.c_str())));
+            }
         }
         catch (const std::filesystem::filesystem_error &)
         {
-            sources.emplace(item.id, Source{{}, MediaStatus::unreadable});
+            nextSources.emplace(item.id, Source{{}, MediaStatus::unreadable});
             continue;
         }
         if (file == juce::File{})
         {
-            sources.emplace(item.id, Source{{}, MediaStatus::missing});
+            nextSources.emplace(item.id, Source{{}, MediaStatus::missing});
             continue;
         }
-        used.insert(file);
-        auto [it, created] = files.try_emplace(file);
-        auto &cached = it->second;
-        const auto modified = file.getLastModificationTime();
-        const bool notified = std::find(replaced.begin(), replaced.end(), item.id) != replaced.end();
-        const bool changed = notified || (!created && (cached.hash != item.hash || cached.modified != modified));
-        if (created || changed || cached.rate != rate || cached.status != MediaStatus::ready)
-            cached = {item.hash, modified, rate, inspect(file, rate)};
-        if (changed && invalidated.insert(file).second)
+        next[file].hashes.emplace(item.id, item.hash);
+        if (std::find(replaced.begin(), replaced.end(), item.id) != replaced.end())
+            notified.insert(file);
+    }
+
+    auto &manager = engine.getAudioFileManager();
+    std::set<juce::File> invalidated;
+    for (auto &[file, state] : next)
+    {
+        state.modified = file.getLastModificationTime();
+        state.status = inspect(file, rate);
+        auto previous = files.find(file);
+        const bool changed = notified.contains(file) ||
+                             (previous == files.end() && state.status == MediaStatus::ready) ||
+                             (previous != files.end() &&
+                              (previous->second.hashes != state.hashes || previous->second.modified != state.modified ||
+                               previous->second.status != state.status));
+        if (changed)
         {
             te::AudioFile audio(engine, file);
-            auto &manager = engine.getAudioFileManager();
             manager.releaseFile(audio);
-            if (cached.status == MediaStatus::ready)
+            if (state.status == MediaStatus::ready)
+            {
                 manager.validateFile(audio, true);
-            if (edit->getTransport().isPlaying())
-                edit->restartPlayback();
+                // CachedFile::info only refreshes when a new mapped reader is created.
+                // Force a 1-sample read so WaveNode sees the new rate, channels and length immediately.
+                if (auto reader = manager.cache.createReader(audio))
+                {
+                    juce::AudioBuffer<float> probe(1, 1);
+                    reader->setReadPosition(0);
+                    reader->readSamples(1, probe, te::ChannelConfiguration::mono(), 0, te::ChannelConfiguration::mono(),
+                                        5000);
+                }
+                invalidated.insert(file);
+            }
         }
-        sources.emplace(item.id, Source{file, cached.status});
+        for (const auto &[id, hash] : state.hashes)
+            nextSources.emplace(id, Source{file, state.status});
     }
-    // A forgotten path can reappear after undo or a project switch, with new content.
-    std::erase_if(files, [&](const auto &entry) {
-        if (used.contains(entry.first))
-            return false;
-        engine.getAudioFileManager().releaseFile(te::AudioFile(engine, entry.first));
-        return true;
-    });
+    for (const auto &[file, state] : files)
+        if (!next.contains(file))
+            manager.releaseFile(te::AudioFile(engine, file));
+    sources = std::move(nextSources);
+    files = std::move(next);
+    media = snapshot.media;
+    return invalidated;
 }
 
 void PlaybackEngine::Impl::updateClip(const Clip &model, const Id &trackId, bool tempoChanged)
 {
     auto &source = sources.at(model.mediaId);
     auto &track = *tracks.at(trackId);
-    auto &instance = clips[model.id];
-    auto &wave = instance.wave;
-    if (wave && instance.file != source.file)
+    auto it = clips.find(model.id);
+    te::WaveAudioClip::Ptr wave = it == clips.end() ? nullptr : it->second.wave;
+    if (wave && it->second.file != source.file)
     {
         wave->removeFromParent();
         wave = nullptr;
+        clips.erase(it);
+        it = clips.end();
     }
-    if (wave && instance.track != trackId && !wave->moveTo(track))
+    if (wave && it->second.track != trackId && !wave->moveTo(track))
         throw std::runtime_error("Cannot move clip");
-    instance.track = trackId;
-    if (wave && !tempoChanged && instance.model == model)
+    if (wave)
+        it->second.track = trackId;
+    if (wave && !tempoChanged && it->second.model == model)
         return;
 
     const auto seconds = [this](std::int64_t n) { return te::TimeDuration::fromSeconds(double(n) / rate); };
-    const double start = startSample(model, rate, tempo.bpm);
+    const double start = startSample(model.startBeat, rate, tempo.bpm);
     const te::ClipPosition pos{{te::TimePosition::fromSeconds(start / rate), seconds(model.lengthSamples)},
                                seconds(model.sourceOffsetSamples)};
     if (!wave)
@@ -211,6 +236,9 @@ void PlaybackEngine::Impl::updateClip(const Clip &model, const Id &trackId, bool
     wave->setFadeOut({});
     wave->setFadeIn(seconds(fades.inSamples));
     wave->setFadeOut(seconds(fades.outSamples));
+    auto &instance = clips[model.id];
+    instance.wave = wave;
+    instance.track = trackId;
     instance.file = source.file;
     instance.model = model;
 }
@@ -232,15 +260,17 @@ void PlaybackEngine::Impl::sync(const ProjectSnapshot &snapshot)
     for (const auto &model : snapshot.tracks)
     {
         wantedTracks.insert(model.id);
-        auto &track = tracks[model.id];
         const te::TrackInsertPoint point(nullptr, previous);
-        if (!track)
+        auto trackIt = tracks.find(model.id);
+        if (trackIt == tracks.end())
         {
-            track = edit->insertNewAudioTrack(point, nullptr, false);
-            if (!track)
+            auto inserted = edit->insertNewAudioTrack(point, nullptr, false);
+            if (!inserted)
                 throw std::runtime_error("Cannot insert track");
-            track->getOutput().setOutputToDefaultDevice(false);
+            inserted->getOutput().setOutputToDefaultDevice(false);
+            trackIt = tracks.emplace(model.id, std::move(inserted)).first;
         }
+        auto &track = trackIt->second;
         const auto order = te::getAudioTracks(*edit);
         if (order.indexOf(track.get()) != order.indexOf(previous) + 1)
             edit->moveTrack(track.get(), point);
@@ -282,12 +312,32 @@ void PlaybackEngine::apply(const ProjectSnapshot &snapshot, const std::vector<Id
     const auto limit = te::Edit::getMaximumEditEnd().inSeconds() * snapshot.sampleRate;
     for (const auto &track : snapshot.tracks)
         for (const auto &clip : track.clips)
-            if (startSample(clip, snapshot.sampleRate, snapshot.tempo.bpm) + clip.lengthSamples > limit)
+        {
+            const double start = startSample(clip.startBeat, snapshot.sampleRate, snapshot.tempo.bpm);
+            if (!std::isfinite(start) || start + double(clip.lengthSamples) > limit)
                 throw std::out_of_range("Clip exceeds engine timeline");
-    if (!impl->edit || impl->project != snapshot.id || impl->rate != snapshot.sampleRate)
+        }
+    // Tracktion may reject an insertion or a move after other changes took
+    // effect. Never reconcile a subsequent snapshot against a partial Edit.
+    const bool open = impl->rebuild || !impl->edit || impl->project != snapshot.id || impl->rate != snapshot.sampleRate;
+    impl->rebuild = true;
+    if (open)
         impl->open(snapshot);
-    impl->updateMedia(snapshot, replaced);
+    const auto invalidated = impl->updateMedia(snapshot, replaced);
+    bool restart = false;
+    std::erase_if(impl->clips, [&](auto &pair) {
+        if (!invalidated.contains(pair.second.file))
+            return false;
+        // Recreate clips backed by replaced files so Tracktion drops cached
+        // sourceLength and WaveNodeRealTime's channelState (e.g. mono <-> stereo).
+        pair.second.wave->removeFromParent();
+        restart = true;
+        return true;
+    });
     impl->sync(snapshot);
+    if (restart && impl->edit->getTransport().isPlayContextActive())
+        impl->edit->restartPlayback();
+    impl->rebuild = false;
 }
 
 MediaStatus PlaybackEngine::mediaStatus(const Id &id) const

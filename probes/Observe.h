@@ -50,7 +50,10 @@ struct ControlReport
     void writeJson(std::ostream &out) const;
 };
 
+using CountsResolver = Counts *(*)() noexcept;
+
 extern thread_local Counts *activeCounts;
+extern thread_local CountsResolver activeCountsResolver;
 
 void initObserver();
 ControlReport runControls();

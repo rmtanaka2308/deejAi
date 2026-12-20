@@ -25,7 +25,8 @@ class PlaybackEngine
     explicit PlaybackEngine(ResolvePath, int blockSize = 256);
     ~PlaybackEngine();
 
-    // Message thread only. Stop callbacks before switching project or sample rate.
+    // Message thread only. Stop audio callbacks before prepare(), ~PlaybackEngine(),
+    // switching project or sample rate, or recovering after apply() throws.
     void apply(const ProjectSnapshot &, const std::vector<Id> &replacedMedia = {});
     MediaStatus mediaStatus(const Id &) const;
     StereoBuffer render(std::int64_t startSample, int frames);

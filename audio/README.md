@@ -7,7 +7,15 @@ O `PlaybackEngine` recebe retratos válidos do `CommandBus`. O `Edit` é descart
 - Na thread de mensagens, construa o motor com uma função que converte o caminho do projeto em caminho absoluto e com o tamanho do bloco. Chame `apply`, `prepare`, deixe o JUCE processar as mensagens de preparação e use `seek` (amostras), `play` e `stop`. O dispositivo é hospedado e não abre placa de som.
 - Só `process` roda na thread de áudio. Entregue dois canais com um bloco cada. Aqueça o dispositivo antes de abrir a saída. Edições do mesmo projeto chegam por `apply` na thread de mensagens durante a reprodução. Interrompa os callbacks antes de trocar projeto ou taxa, preparar novamente ou destruir o motor.
 - `render(início, quantidade)` usa amostras, com o transporte parado. Devolve dois canais por meio de um WAV temporário de 32 bits. É um recurso síncrono para testes.
-- WAV ausente, ilegível ou fora da taxa do projeto deixa em silêncio só os clipes afetados. Consulte `mediaStatus(id)`. Mudanças de hash ou data invalidam o leitor. Para uma substituição externa, passe os UUIDs de mídia em `apply(retrato, ids)`, inclusive se a data não mudou.
+- Se o Tracktion rejeitar uma mudança e `apply` lançar uma exceção, interrompa os callbacks. A próxima aplicação remonta o `Edit` e exige nova preparação.
+
+## Mídia
+
+O resolvedor entrega um caminho absoluto. A conversão para o JUCE usa UTF-8. WAV ausente, ilegível ou fora da taxa do projeto deixa em silêncio só os clipes afetados. Consulte `mediaStatus(id)`.
+
+O motor confere os arquivos ao abrir um projeto, mudar a taxa ou a lista de mídias e receber um aviso em `apply(retrato, ids)`. Durante um arraste com a mesma lista, reutiliza inclusive os diagnósticos de arquivos ausentes. Avise quando um arquivo for substituído ou voltar a existir.
+
+UUIDs que apontam para o mesmo caminho compartilham o conteúdo em disco, mesmo se declararem hashes diferentes. O motor compara o mapa de UUIDs e hashes por caminho. Uma alteração nesse mapa, uma mudança de data ou de estado (como passar de não-pronto para pronto) detectada na conferência ou um aviso de qualquer desses UUIDs invalida o leitor uma vez por aplicação e recria os clipes ligados a esse arquivo, atualizando duração e canais (inclusive mono↔estéreo com o motor preparado e parado). A ordem da lista não importa.
 
 ## Regras de áudio
 
@@ -17,4 +25,4 @@ A função `effectiveFades` em `core` calcula os fades lineares em amostras. Se 
 
 Clipes sobrepostos se somam, inclusive na mesma faixa. Faixas e master ficam em 0 dB. Mixer, roteamento e efeitos do modelo ainda não participam da reprodução. Esticamento, ajuste automático de andamento e tom, loop, crossfade automático e proxies ficam desligados.
 
-A medição cobre o callback hospedado depois do aquecimento, com um arquivo por faixa e dois clipes que compartilham uma fonte. O caso de muitas faixas lendo o mesmo arquivo está na #40. As travas internas do Tracktion seguem a exceção do ADR 0003. O teste não cobre saltos nem a volta do loop (#57).
+A medição cobre o callback hospedado e as threads trabalhadoras de áudio do Tracktion (`LockFreeMultiThreadedNodePlayer`) depois do aquecimento, com um arquivo por faixa e dois clipes que compartilham uma fonte, inclusive durante edições no clipe sob o cursor e mudanças de BPM (onde uma descontinuidade audível é inerente à mudança). O caso de muitas faixas lendo o mesmo arquivo está na #40. As travas internas do Tracktion seguem a exceção do ADR 0003. O teste não cobre saltos nem a volta do loop (#57).

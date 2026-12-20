@@ -7,29 +7,43 @@
 #include <ostream>
 
 thread_local Counts *activeCounts = nullptr;
+thread_local CountsResolver activeCountsResolver = nullptr;
 
 namespace
 {
+thread_local bool inObserver = false;
+
+inline Counts *currentCounts() noexcept
+{
+    if (inObserver)
+        return nullptr;
+    if (activeCounts)
+        return activeCounts;
+    if (activeCountsResolver)
+        return activeCountsResolver();
+    return nullptr;
+}
 
 inline void *allocPlain(std::size_t n)
 {
-    auto *c = activeCounts;
+    auto *c = currentCounts();
     if (c)
     {
-        activeCounts = nullptr;
+        inObserver = true;
         ++c->allocations;
     }
     void *p = std::malloc(n ? n : 1);
-    activeCounts = c;
+    if (c)
+        inObserver = false;
     return p;
 }
 
 inline void *allocAligned(std::size_t n, std::size_t align)
 {
-    auto *c = activeCounts;
+    auto *c = currentCounts();
     if (c)
     {
-        activeCounts = nullptr;
+        inObserver = true;
         ++c->allocations;
         ++c->alignedAllocations;
     }
@@ -43,7 +57,8 @@ inline void *allocAligned(std::size_t n, std::size_t align)
     if (posix_memalign(&ptr, align, size) != 0)
         ptr = nullptr;
 #endif
-    activeCounts = c;
+    if (c)
+        inObserver = false;
     return ptr;
 }
 
@@ -202,11 +217,11 @@ NativeFns gNative;
 
 template <typename FieldPtr> inline void bump(FieldPtr field) noexcept
 {
-    if (auto *c = activeCounts)
+    if (auto *c = currentCounts())
     {
-        activeCounts = nullptr;
+        inObserver = true;
         ++(c->*field);
-        activeCounts = c;
+        inObserver = false;
     }
 }
 
@@ -309,38 +324,41 @@ void *__cdecl countedAlignedMalloc(std::size_t n, std::size_t alignment)
 }
 void *__cdecl countedMalloc(std::size_t n)
 {
-    auto *c = activeCounts;
+    auto *c = currentCounts();
     if (c)
     {
-        activeCounts = nullptr;
+        inObserver = true;
         ++c->mallocCalls;
     }
     void *p = gNative.mallocFn(n);
-    activeCounts = c;
+    if (c)
+        inObserver = false;
     return p;
 }
 void *__cdecl countedCalloc(std::size_t num, std::size_t size)
 {
-    auto *c = activeCounts;
+    auto *c = currentCounts();
     if (c)
     {
-        activeCounts = nullptr;
+        inObserver = true;
         ++c->mallocCalls;
     }
     void *p = gNative.callocFn(num, size);
-    activeCounts = c;
+    if (c)
+        inObserver = false;
     return p;
 }
 void *__cdecl countedRealloc(void *ptr, std::size_t size)
 {
-    auto *c = activeCounts;
+    auto *c = currentCounts();
     if (c)
     {
-        activeCounts = nullptr;
+        inObserver = true;
         ++c->mallocCalls;
     }
     void *p = gNative.reallocFn(ptr, size);
-    activeCounts = c;
+    if (c)
+        inObserver = false;
     return p;
 }
 
@@ -480,8 +498,13 @@ extern "C"
     void __real_free(void *);
     void __wrap_free(void *ptr)
     {
-        if (ptr && activeCounts)
-            ++activeCounts->frees;
+        if (ptr)
+            if (auto *c = currentCounts())
+            {
+                inObserver = true;
+                ++c->frees;
+                inObserver = false;
+            }
         __real_free(ptr);
     }
     void *__real_malloc(std::size_t);
@@ -491,151 +514,155 @@ extern "C"
 
     int __wrap_pthread_mutex_lock(pthread_mutex_t *lock)
     {
-        if (auto *c = activeCounts)
+        if (auto *c = currentCounts())
         {
-            activeCounts = nullptr;
+            inObserver = true;
             ++c->criticalSections;
-            activeCounts = c;
+            inObserver = false;
         }
         return __real_pthread_mutex_lock(lock);
     }
     int __wrap_pthread_mutex_trylock(pthread_mutex_t *lock)
     {
-        if (auto *c = activeCounts)
+        if (auto *c = currentCounts())
         {
-            activeCounts = nullptr;
+            inObserver = true;
             ++c->criticalSections;
-            activeCounts = c;
+            inObserver = false;
         }
         return __real_pthread_mutex_trylock(lock);
     }
     int __wrap_pthread_rwlock_rdlock(pthread_rwlock_t *lock)
     {
-        if (auto *c = activeCounts)
+        if (auto *c = currentCounts())
         {
-            activeCounts = nullptr;
+            inObserver = true;
             ++c->srwLocks;
-            activeCounts = c;
+            inObserver = false;
         }
         return __real_pthread_rwlock_rdlock(lock);
     }
     int __wrap_pthread_rwlock_wrlock(pthread_rwlock_t *lock)
     {
-        if (auto *c = activeCounts)
+        if (auto *c = currentCounts())
         {
-            activeCounts = nullptr;
+            inObserver = true;
             ++c->srwLocks;
-            activeCounts = c;
+            inObserver = false;
         }
         return __real_pthread_rwlock_wrlock(lock);
     }
     int __wrap_pthread_rwlock_tryrdlock(pthread_rwlock_t *lock)
     {
-        if (auto *c = activeCounts)
+        if (auto *c = currentCounts())
         {
-            activeCounts = nullptr;
+            inObserver = true;
             ++c->srwLocks;
-            activeCounts = c;
+            inObserver = false;
         }
         return __real_pthread_rwlock_tryrdlock(lock);
     }
     int __wrap_pthread_rwlock_trywrlock(pthread_rwlock_t *lock)
     {
-        if (auto *c = activeCounts)
+        if (auto *c = currentCounts())
         {
-            activeCounts = nullptr;
+            inObserver = true;
             ++c->srwLocks;
-            activeCounts = c;
+            inObserver = false;
         }
         return __real_pthread_rwlock_trywrlock(lock);
     }
     int __wrap_pthread_cond_wait(pthread_cond_t *cond, pthread_mutex_t *mtx)
     {
-        if (auto *c = activeCounts)
+        if (auto *c = currentCounts())
         {
-            activeCounts = nullptr;
+            inObserver = true;
             ++c->waits;
-            activeCounts = c;
+            inObserver = false;
         }
         return __real_pthread_cond_wait(cond, mtx);
     }
     int __wrap_pthread_cond_timedwait(pthread_cond_t *cond, pthread_mutex_t *mtx, const struct timespec *ts)
     {
-        if (auto *c = activeCounts)
+        if (auto *c = currentCounts())
         {
-            activeCounts = nullptr;
+            inObserver = true;
             ++c->waits;
-            activeCounts = c;
+            inObserver = false;
         }
         return __real_pthread_cond_timedwait(cond, mtx, ts);
     }
     int __wrap_sem_wait(sem_t *sem)
     {
-        if (auto *c = activeCounts)
+        if (auto *c = currentCounts())
         {
-            activeCounts = nullptr;
+            inObserver = true;
             ++c->waits;
-            activeCounts = c;
+            inObserver = false;
         }
         return __real_sem_wait(sem);
     }
     int __wrap_sem_trywait(sem_t *sem)
     {
-        if (auto *c = activeCounts)
+        if (auto *c = currentCounts())
         {
-            activeCounts = nullptr;
+            inObserver = true;
             ++c->waits;
-            activeCounts = c;
+            inObserver = false;
         }
         return __real_sem_trywait(sem);
     }
     void *__wrap_malloc(std::size_t n)
     {
-        auto *c = activeCounts;
+        auto *c = currentCounts();
         if (c)
         {
-            activeCounts = nullptr;
+            inObserver = true;
             ++c->mallocCalls;
         }
         void *p = __real_malloc(n);
-        activeCounts = c;
+        if (c)
+            inObserver = false;
         return p;
     }
     void *__wrap_calloc(std::size_t num, std::size_t size)
     {
-        auto *c = activeCounts;
+        auto *c = currentCounts();
         if (c)
         {
-            activeCounts = nullptr;
+            inObserver = true;
             ++c->mallocCalls;
         }
         void *p = __real_calloc(num, size);
-        activeCounts = c;
+        if (c)
+            inObserver = false;
         return p;
     }
     void *__wrap_realloc(void *p, std::size_t size)
     {
-        auto *c = activeCounts;
+        auto *c = currentCounts();
         if (c)
         {
-            activeCounts = nullptr;
+            inObserver = true;
             ++c->mallocCalls;
         }
         void *out = __real_realloc(p, size);
-        activeCounts = c;
+        if (c)
+            inObserver = false;
         return out;
     }
     int __wrap_posix_memalign(void **out, std::size_t align, std::size_t size)
     {
-        auto *c = activeCounts;
+        auto *c = currentCounts();
         if (c)
         {
-            activeCounts = nullptr;
+            inObserver = true;
             ++c->mallocCalls;
             ++c->alignedAllocations;
         }
         const int res = __real_posix_memalign(out, align, size);
-        activeCounts = c;
+        if (c)
+            inObserver = false;
         return res;
     }
 }

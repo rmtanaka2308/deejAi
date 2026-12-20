@@ -1,9 +1,16 @@
 #pragma once
 #include "PlaybackEngine.h"
+#include <cmath>
+#include <set>
 #include <tracktion_engine/tracktion_engine.h>
 
 namespace deejai
 {
+inline double startSample(double startBeat, int rate, double bpm)
+{
+    return std::round(startBeat * (60.0 * rate) / bpm);
+}
+
 struct PlaybackEngine::Impl
 {
     struct Source
@@ -13,9 +20,8 @@ struct PlaybackEngine::Impl
     };
     struct FileState
     {
-        std::string hash;
+        std::map<Id, std::string> hashes;
         juce::Time modified;
-        int rate;
         MediaStatus status;
     };
     struct Instance
@@ -44,6 +50,8 @@ struct PlaybackEngine::Impl
     int rate = 0;
     Id project;
     Tempo tempo;
+    bool rebuild = false;
+    std::optional<std::vector<MediaItem>> media;
     std::map<Id, Source> sources;
     std::map<juce::File, FileState> files;
     std::map<Id, tracktion::AudioTrack::Ptr> tracks;
@@ -52,7 +60,7 @@ struct PlaybackEngine::Impl
     Impl(ResolvePath, int);
     ~Impl();
     void open(const ProjectSnapshot &);
-    void updateMedia(const ProjectSnapshot &, const std::vector<Id> &);
+    std::set<juce::File> updateMedia(const ProjectSnapshot &, const std::vector<Id> &);
     void sync(const ProjectSnapshot &);
     void updateClip(const Clip &, const Id &, bool);
 };
