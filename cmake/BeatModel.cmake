@@ -1,0 +1,15 @@
+set(DEEJAI_BEAT_MODEL "" CACHE FILEPATH "Local Beat This! final0 ONNX file")
+set(beat_hash 604b292a3404c169f6430bdaa182dc42f68bb80a3a5992c8ea6f7047f5bff5af)
+set(beat_model "${CMAKE_BINARY_DIR}/models/beat_this_final0.onnx")
+file(MAKE_DIRECTORY "${CMAKE_BINARY_DIR}/models")
+if(DEEJAI_BEAT_MODEL)
+    file(SHA256 "${DEEJAI_BEAT_MODEL}" actual_hash)
+    if(NOT actual_hash STREQUAL beat_hash)
+        message(FATAL_ERROR "Unexpected SHA-256 for DEEJAI_BEAT_MODEL: ${actual_hash}")
+    endif()
+    configure_file("${DEEJAI_BEAT_MODEL}" "${beat_model}" COPYONLY)
+else()
+    file(DOWNLOAD
+        "https://github.com/rmtanaka2308/deejAi/releases/download/modelo-beat-this-final0-v1/beat_this_final0.onnx"
+        "${beat_model}" EXPECTED_HASH "SHA256=${beat_hash}" TLS_VERIFY ON)
+endif()

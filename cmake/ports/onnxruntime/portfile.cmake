@@ -1,0 +1,25 @@
+# Match the CPU runtime validated in F1-15, including its release build in Debug.
+vcpkg_check_linkage(ONLY_DYNAMIC_LIBRARY)
+if(VCPKG_TARGET_IS_WINDOWS)
+    set(filename "onnxruntime-win-x64-${VERSION}.zip")
+    set(hash 5b008b9ecf75f62cced2855be76451c28506a3bf5a6aca26f24e8930bd0e967eb173ce3004eea79f8fe3e26e8ac2ba7215d03538ccab44d7f32eec0420cc22d0)
+else()
+    set(filename "onnxruntime-linux-x64-${VERSION}.tgz")
+    set(hash 3828b29918e054f2d0c74fd2340782a0d54d2da1c1a68b169942b63b86e0e5ef03aa55c4b69525209c1ca50aa161b9d998cecb8893d76782f2ed421b226e2655)
+endif()
+
+vcpkg_download_distfile(archive
+    URLS "https://github.com/microsoft/onnxruntime/releases/download/v${VERSION}/${filename}"
+    FILENAME "${filename}" SHA512 "${hash}")
+vcpkg_extract_source_archive(source ARCHIVE "${archive}")
+file(INSTALL "${source}/include/" DESTINATION "${CURRENT_PACKAGES_DIR}/include")
+foreach(prefix IN ITEMS "" "/debug")
+    set(root "${CURRENT_PACKAGES_DIR}${prefix}")
+    if(VCPKG_TARGET_IS_WINDOWS)
+        file(INSTALL "${source}/lib/onnxruntime.lib" DESTINATION "${root}/lib")
+        file(INSTALL "${source}/lib/onnxruntime.dll" DESTINATION "${root}/bin")
+    else()
+        file(INSTALL "${source}/lib/libonnxruntime.so" DESTINATION "${root}/lib" FOLLOW_SYMLINK_CHAIN)
+    endif()
+endforeach()
+vcpkg_install_copyright(FILE_LIST "${source}/LICENSE" "${source}/ThirdPartyNotices.txt")

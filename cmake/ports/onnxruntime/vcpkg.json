@@ -1,0 +1,7 @@
+{
+  "name": "onnxruntime",
+  "version": "1.32.0",
+  "description": "Official ONNX Runtime CPU binaries",
+  "license": "MIT",
+  "supports": "x64 & (windows | linux) & !uwp"
+}
