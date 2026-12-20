@@ -149,7 +149,7 @@ O app tem um dono único do estado: o Modelo do projeto. Interface, IA e modo sa
 | Servidor MCP | C++ | Expõe o barramento de comandos como ferramentas MCP para o agente | Servidor HTTP local em 127.0.0.1 com token (sugestão) |
 | Ponte de agentes | TypeScript (Node) | Inicia e conversa com Claude Code ou Codex, repassa eventos ao chat | Binário oficial `claude` em stream-json para o Claude Code (sugestão; ver decisão 6); codex app-server (JSON-RPC por stdio) para o Codex. Mesmo modelo do T3 Code |
 | Importador de mídia | C++ | Abre qualquer áudio ou vídeo e converte para PCM interno | FFmpeg (libavformat, libavcodec, libswresample) |
-| Analisador | C++ | BPM, batidas, downbeats, tom, blocos, seções | Essentia (sugestão; licença AGPL, ok para uso pessoal) |
+| Analisador | C++ | BPM, batidas, downbeats, tom, blocos, seções | Beat This! e libkeyfinder ([ADR 0008](adr/0008-analise-beat-this-e-libkeyfinder.md)) |
 | Separador de stems | Python ou ONNX | Voz, bateria, baixo, outros | Demucs (sugestão), rodando como processo separado |
 | Time-stretch e pitch | C++ | Mudar tempo sem mudar tom e vice-versa | Signalsmith Stretch, preparado por nós em segundo plano antes de tocar ([ADR 0004](adr/0004-time-stretch-pre-renderizado.md)) |
 | Biblioteca local | C++ | Escaneia pastas, lê tags, guarda análise e gêneros | SQLite; TagLib para tags (sugestão) |
@@ -314,8 +314,8 @@ Pela roda de Camelot, combinam: o mesmo número e letra, um número acima ou aba
 
 **Bibliotecas sugeridas (não decididas)**
 
-- **Essentia:** BPM, batidas, tom e descritores de energia. Licença AGPL, sem problema para uso pessoal.
-- **madmom ou Beat This:** alternativa em Python para batidas e downbeats, mais precisa em música eletrônica, rodando como processo separado. Conferir também a licença dos modelos treinados, que pode ser diferente da do código.
+- **Beat This!:** batidas e primeiro tempo, de onde sai o BPM. Modelo treinado, executado em C++ com o ONNX Runtime. Código e pesos MIT.
+- **libkeyfinder:** tom. C++, licença GPL-3.0-or-later, com FFTW. Escolhas e motivos no [ADR 0008](adr/0008-analise-beat-this-e-libkeyfinder.md).
 - **Signalsmith Stretch:** time-stretch e pitch-shift (MIT). Alternativa a reavaliar se o som não agradar com música de verdade: Rubber Band Library (GPL).
 - **Demucs:** separação em 4 stems. Lento em CPU; vale rodar em segundo plano e guardar o resultado na pasta `stems/`.
 
@@ -576,7 +576,7 @@ Três decisões vieram da conversa (1 a 3); as outras surgiram ao escrever este 
 | 6 | Como iniciar o Claude Code | Binário `claude` em stream-json; Claude Agent SDK | Binário direto, por ficar mais claro dentro dos termos da Anthropic para uso com assinatura. Com o repositório público isso pesa mais, porque outras pessoas usariam as próprias contas e o SDK pede chave de API | Fase 1B |
 | 7 | Duração de um tema | 1 faixa; N faixas; até alguém votar | Continua até haver tema na fila; troca no próximo ponto de troca | Fase 4 |
 | 8 | Outros sistemas | Só Windows; Windows e Linux; os três | Decidido: Windows primeiro, porque o desenvolvimento acontece no PC desktop do Ricardo (substitui a decisão anterior, de Linux primeiro) | Fase 5 |
-| 9 | Bibliotecas de análise e stretch | Essentia ou madmom/Beat This; Rubber Band ou Signalsmith Stretch | Análise: testar as duas com músicas de verdade e ficar com a mais precisa (tarefa F1-15). Stretch decidido em 19/12/2026: Signalsmith, preparado antes de tocar ([ADR 0004](adr/0004-time-stretch-pre-renderizado.md)) | Fase 1 |
+| 9 | Bibliotecas de análise e stretch | Essentia, madmom, Beat This! ou libkeyfinder; Rubber Band ou Signalsmith Stretch | Análise decidida em 20/12/2026: Beat This! para batida e primeiro tempo e libkeyfinder para o tom ([ADR 0008](adr/0008-analise-beat-this-e-libkeyfinder.md)). Stretch decidido em 19/12/2026: Signalsmith, preparado antes de tocar ([ADR 0004](adr/0004-time-stretch-pre-renderizado.md)) | Fase 1 |
 | 10 | Motor de áudio | Próprio sobre o JUCE; Tracktion Engine | Decidido em 19/12/2026: Tracktion com correções nossas ([ADR 0003](adr/0003-tracktion-engine.md)), travado na versão atual ([ADR 0007](adr/0007-tracktion-travado.md)) | Fase 1 |
 | 11 | Guardar o gosto das pessoas | Só na sala aberta; salvar só do grupo; salvar também da pessoa | Salvar do grupo quando houver votos suficientes e da pessoa só com “lembrar de mim”, a partir dos votos no app. Conferir antes as regras do Spotify | Fase 4 |
 | 12 | Controladora física de DJ | Só mouse e teclado; aceitar controladoras MIDI | Só mouse e teclado primeiro | Fase 2 |
