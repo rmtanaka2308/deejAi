@@ -7,7 +7,7 @@
 - Delegue conforme a tabela de papéis do `AGENTS.md`. Na dúvida entre Codex e Antigravity, escolha o Antigravity para poupar o Codex. Se a cota do Codex acabar, passe a tarefa de código para o Antigravity e avise Ricardo. O design continua com o Codex 6.3. Se faltar cota a um revisor, siga o `AGENTS.md`. Em qualquer outro caso de agente indisponível, avise Ricardo em vez de trocar por conta própria.
 - Use uma worktree por tarefa de código.
 - Antes de delegar, estime o tamanho e divida o que ficar difícil de revisar (referência de 800 linhas no `AGENTS.md`).
-- Ao começar uma tarefa grande, sugira a Ricardo uma conversa nova e deixe o estado anotado para ela.
+- Ao começar uma tarefa grande, deixe o estado anotado e sugira a Ricardo uma conversa nova, sem parar a fila por isso.
 - Antes de integrar, leia o diff e rode `scripts/check.sh` você mesmo. O relato do agente não basta.
 - Código que você mesmo escreveu precisa da revisão de outro agente.
 - Leve a Ricardo só o que é dele decidir, com opções e uma recomendação.
