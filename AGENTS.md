@@ -14,8 +14,8 @@ Valem para qualquer agente (Claude, Codex, Antigravity) e para pessoas. O quê c
 | --- | --- |
 | Ricardo | Decide produto, visual, arquitetura, dependências e fim de fase |
 | Claude | Planeja, divide tarefas, revisa e integra |
-| Codex | C++ central: motor de áudio, modelo, comandos, MCP |
-| Antigravity | React e TypeScript (interface e ponte de agentes), CI, testes de carga e C++ fora da thread de áudio: salvar, importar e exportar |
+| Codex | Código em geral; tem prioridade no C++ central: motor de áudio, modelo, comandos, MCP |
+| Antigravity | Código em geral; tem prioridade em React e TypeScript (interface e ponte de agentes), CI, testes de carga e C++ fora da thread de áudio: salvar, importar e exportar |
 | Codex 6.3 | Design: telas, tokens e especificação de componentes |
 
 Quem escreve o código não o revisa, porque quem revisa com contexto novo acha o que o autor não vê. Toda mudança tem um revisor: o Antigravity revisa o Codex, e Claude revisa o Antigravity e o que ele mesmo escreveu passa pelo Antigravity. Só mudança na thread de áudio ou nas correções do Tracktion tem um segundo revisor, Claude, porque ali um erro vira estalo difícil de achar depois. Se faltar cota a um revisor, Claude revisa, integra e avisa Ricardo. No máximo duas tarefas em paralelo, em áreas diferentes do código, para que uma não desfaça a outra e nenhuma assinatura se esgote.
