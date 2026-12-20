@@ -131,6 +131,91 @@ struct TransportFixture : Fixture
     }
 };
 
+struct FakeOutput
+{
+    int latency = 0;
+    // Keep full backing storage even for short callbacks so the fixed-size
+    // engine can fail the guard check without writing out of bounds.
+    std::array<float, 2049> left{}, right{};
+
+    template <typename Player> void deliver(Player &player, int frames)
+    {
+        left.fill(2);
+        right.fill(2);
+        // Temporary bridge for running the acceptance tests on the old API.
+        if constexpr (requires { player.process(left.data(), right.data(), frames, latency); })
+            player.process(left.data(), right.data(), frames, latency);
+        else
+            player.process(left.data(), right.data());
+    }
+};
+
+TEST_CASE_METHOD(TransportFixture, "Irregular device callbacks preserve the fixed-block stream", "[hosted][blocks]")
+{
+    constexpr int frames = 32 * block;
+    constexpr int sizes[]{256, 64, 128, 441, 480, 512, 1024, 2048, 17};
+    constexpr int start = 4 * rate;
+    FakeOutput device;
+    auto capture = [&](bool irregular) {
+        engine.stop();
+        process();
+        engine.seek(start);
+        engine.play();
+        PlaybackEngine::StereoBuffer result;
+        bool guardsIntact = true;
+        int offset = 0;
+        for (int i = 0; offset < frames; ++i)
+        {
+            const int count = std::min(frames - offset, irregular ? sizes[i % std::size(sizes)] : block);
+            device.deliver(engine, count);
+            guardsIntact &= device.left[count] == 2 && device.right[count] == 2;
+            result[0].insert(result[0].end(), device.left.begin(), device.left.begin() + count);
+            result[1].insert(result[1].end(), device.right.begin(), device.right.begin() + count);
+            offset += count;
+        }
+        CHECK(guardsIntact);
+        CHECK(engine.position().sample == start + frames);
+        return result;
+    };
+    const auto fixed = capture(false);
+    REQUIRE(std::abs(fixed[1][192] - 0.75f) < 1e-5f);
+    const auto irregular = capture(true);
+    // Float gain and 24-bit WAV rounding are below 1e-5, well below
+    // the peak one-sample slope of the 125 Hz tone (about 0.008).
+    for (int ch = 0; ch < 2; ++ch)
+        for (int i = 0; i < frames; ++i)
+        {
+            CAPTURE(ch, i);
+            REQUIRE(std::abs(fixed[ch][i] - irregular[ch][i]) < 1e-5f);
+        }
+}
+
+TEST_CASE_METHOD(TransportFixture, "Pause and resume follow the sample heard at the output", "[hosted][blocks]")
+{
+    FakeOutput device{317}; // More than a block, with a partial block still queued.
+    engine.seek(rate);
+    for (int i = 0; i < 5; ++i)
+        device.deliver(engine, block);
+    const int heard = rate + 5 * block - device.latency;
+    const float last = device.left[block - 1];
+    engine.pause();
+    device.deliver(engine, block);
+    CHECK(engine.position().state == PlaybackEngine::State::paused);
+    CHECK(engine.position().sample == heard);
+    CHECK(std::abs(device.left.front() - last) < 1e-5f);
+    CHECK(std::abs(device.left[block - 1]) < 1e-5f);
+    engine.play();
+    device.deliver(engine, block);
+    CHECK(std::abs(device.left.front()) < 1e-5f);
+    // Allow 50% above the natural maximum slope for the resume envelope.
+    for (int i = 1; i < block; ++i)
+        REQUIRE(std::abs(device.left[i] - device.left[i - 1]) < 1.5 * std::sin(juce::MathConstants<double>::pi / 384));
+    // After the fade, allow only float gain and WAV quantisation error.
+    for (int i = 192; i < block; ++i)
+        REQUIRE(std::abs(device.left[i] - 0.5 * std::cos(juce::MathConstants<double>::twoPi * (heard + i) / 384)) <
+                1e-5);
+}
+
 // Add work inside JUCE's load measurement without changing the signal or reading a clock on the callback.
 struct CpuLoad final : juce::AudioIODeviceCallback
 {
