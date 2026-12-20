@@ -104,7 +104,7 @@ Dados: [alinhamento](dados/f1-14-alinhamento-prerenderizado.json), [tempo real](
 
 ## Critérios definidos antes das medições
 
-Os limites foram escritos em código em [StretchProbe.cpp](../../probes/StretchProbe.cpp) (`StretchCriteria`) antes da primeira execução e não mudaram. O que mudou na revisão foi onde eles se aplicam, por faixa e por região, e não mais na mistura, e a exigência do nível do tom, que só torna a régua mais rigorosa.
+Os limites foram escritos em código em [StretchProbe.cpp](../../probes/StretchProbe.cpp) (`StretchCriteria`) antes da primeira execução e não mudaram. O que mudou na revisão foi onde eles se aplicam, por faixa e por região, além da mistura (antes era só na mistura), e a exigência do nível do tom, que só torna a régua mais rigorosa.
 
 | Critério | Meta para "serve para emendas" | Por que importa (sem jargão) |
 | --- | --- | --- |
