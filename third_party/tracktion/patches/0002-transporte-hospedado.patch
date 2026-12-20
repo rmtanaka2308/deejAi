@@ -46,7 +46,7 @@ Teste: Transport preserves attacks and smooths opposite phases.
 +        transportScratch.setSize (2, std::max (2, outputBlockSize) + 2);
  
      replaceStateIfPossible (info.nodeGraphToReplace);
-@@ -2446,7 +2449,39 @@
+@@ -2446,7 +2449,44 @@
      isFirstBlock = false;
  
 -    if (editReader->read (sectionEditBeats, sectionEditTime, pc.buffers.audio, isContiguous, getPlaybackSpeedRatio()))
@@ -68,7 +68,12 @@ Teste: Transport preserves attacks and smooths opposite phases.
 +        target.clear();
 +    }
 +
-+    if (editReader->read (sectionEditBeats, range, target, isContiguous && ! lookBack, getPlaybackSpeedRatio()))
++    const auto readOk = editReader->read (sectionEditBeats, range, target, isContiguous && ! lookBack, getPlaybackSpeedRatio());
++    // Lagrange tolerates a one-frame position difference. Discard the extra
++    // neighbour before the next setPosition so it cannot shift the interpolator.
++    if (readFrames > numFrames && resamplerReader != nullptr)
++        resamplerReader->reset();
++    if (readOk)
 +    {
 +        if (host)
 +        {

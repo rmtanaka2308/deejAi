@@ -245,6 +245,40 @@ TEST_CASE_METHOD(TransportFixture, "A one-sample callback preserves an attack at
     CHECK(engine.position().sample == 6 * rate + 1 + block);
 }
 
+TEST_CASE_METHOD(TransportFixture, "A one-frame seek keeps the next four samples aligned", "[hosted][blocks]")
+{
+    int start = 4 * rate + 96;
+    SECTION("steepest part of the sine")
+    {
+        const auto &host = PlaybackTestAccess::get(engine);
+        REQUIRE(host.clips.at(first).wave->getResamplingQuality() == te::ResamplingQuality::lagrange);
+    }
+    SECTION("impulse over a sustained note")
+    {
+        start = 6 * rate;
+    }
+    auto restart = [&] {
+        engine.stop();
+        process();
+        engine.seek(start);
+        engine.play();
+    };
+    FakeOutput fixed, split;
+    restart();
+    fixed.deliver(engine, block);
+    restart();
+    split.deliver(engine, 1);
+    // Same float gain and WAV tolerance as the irregular stream comparison.
+    CHECK(std::abs(split.right[0] - fixed.right[0]) < 1e-5f);
+    split.deliver(engine, block);
+    for (int i = 0; i < 4; ++i)
+    {
+        CAPTURE(i);
+        CHECK(std::abs(split.left[i] - fixed.left[i + 1]) < 1e-5f);
+        CHECK(std::abs(split.right[i] - fixed.right[i + 1]) < 1e-5f);
+    }
+}
+
 // Add work inside JUCE's load measurement without changing the signal or reading a clock on the callback.
 struct CpuLoad final : juce::AudioIODeviceCallback
 {
@@ -552,6 +586,15 @@ TEST_CASE("Transport publishes only blocks heard before pause", "[hosted][transp
     clock.finish(data, block);
     CHECK(clock.position().sample == rate + block);
     CHECK(std::abs(left[block - 1]) < 1e-5f);
+
+    clock.resume(rate);
+    clock.setOutputLatency(64);
+    clock.begin();
+    clock.started(rate);
+    clock.finish(data, block);
+    clock.pause();
+    clock.pause();
+    CHECK(clock.position().sample == rate + block - 64);
 }
 
 struct WorkerObserver

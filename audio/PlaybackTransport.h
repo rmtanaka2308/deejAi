@@ -67,7 +67,7 @@ class PlaybackTransport
     {
         auto current = cursor.load();
         // The device may complete one more block as the message thread stops it.
-        for (;;)
+        while ((current & stateMask) == static_cast<int>(State::playing))
         {
             const auto rendered = current >> sampleShift;
             const auto heard = (current & pending)
