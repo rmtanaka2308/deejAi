@@ -32,7 +32,8 @@ jobs:
         id: detect
         shell: bash
         env:
-          PUSH_BEFORE: ${{ github.event.before }}
+          # Updating a pull request also sends `before` (its previous head), which says nothing about main.
+          PUSH_BEFORE: ${{ github.event_name == 'push' && github.event.before || '' }}
         run: |
           # HEAD^1 is the base branch on a pull request's merge commit, and the previous main on a squash merge.
           base=$(git rev-parse HEAD^1)
