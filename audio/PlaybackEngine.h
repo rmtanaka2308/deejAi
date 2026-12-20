@@ -47,11 +47,13 @@ class PlaybackEngine
     void stop();
     void seek(std::int64_t sample);
 
-    // Any thread. The next sample to render, including a pending seek.
+    // Any thread. Render cursor while playing, audible resume point when paused.
     Position position() const noexcept;
 
-    // Audio thread only, exactly one block per channel.
+    // Audio thread only. The two-argument form uses the prepared size and zero latency.
     void process(float *left, float *right) noexcept;
+    // Pass the cached output latency in samples. Never query the device here.
+    void process(float *left, float *right, int frames, int outputLatency) noexcept;
 
   private:
     friend struct PlaybackTestAccess;

@@ -134,19 +134,14 @@ struct TransportFixture : Fixture
 struct FakeOutput
 {
     int latency = 0;
-    // Keep full backing storage even for short callbacks so the fixed-size
-    // engine can fail the guard check without writing out of bounds.
+    // Leave a guard sample even after the largest callback.
     std::array<float, 2049> left{}, right{};
 
-    template <typename Player> void deliver(Player &player, int frames)
+    void deliver(PlaybackEngine &player, int frames)
     {
         left.fill(2);
         right.fill(2);
-        // Temporary bridge for running the acceptance tests on the old API.
-        if constexpr (requires { player.process(left.data(), right.data(), frames, latency); })
-            player.process(left.data(), right.data(), frames, latency);
-        else
-            player.process(left.data(), right.data());
+        player.process(left.data(), right.data(), frames, latency);
     }
 };
 
@@ -214,6 +209,40 @@ TEST_CASE_METHOD(TransportFixture, "Pause and resume follow the sample heard at 
     for (int i = 192; i < block; ++i)
         REQUIRE(std::abs(device.left[i] - 0.5 * std::cos(juce::MathConstants<double>::twoPi * (heard + i) / 384)) <
                 1e-5);
+}
+
+TEST_CASE_METHOD(TransportFixture, "Pause cannot rewind past the most recent seek", "[hosted][blocks]")
+{
+    FakeOutput device{317};
+    device.deliver(engine, block);
+    engine.seek(2 * rate);
+    SECTION("seek pending")
+    {
+        REQUIRE(engine.position().sample == 2 * rate);
+    }
+    SECTION("first callback still queued")
+    {
+        device.deliver(engine, 64);
+        REQUIRE(engine.position().sample == 2 * rate + 64);
+    }
+    engine.pause();
+    CHECK(engine.position().sample == 2 * rate);
+}
+
+TEST_CASE_METHOD(TransportFixture, "A one-sample callback preserves an attack at a seek", "[hosted][blocks]")
+{
+    FakeOutput device;
+    engine.seek(6 * rate);
+    device.deliver(engine, 1);
+    // Same impulse over a sustained note and WAV tolerance as the full-block case.
+    CHECK(std::abs(device.right[0] - 0.75f) < 1e-5f);
+    CHECK(device.right[1] == 2);
+    device.deliver(engine, block);
+    CHECK(std::abs(device.right[0]) < 0.001f);
+    CHECK(std::abs(device.right[block - 1] - 0.125f) < 1e-5f);
+    // The neighbour read for attack detection must not shift the next callback.
+    CHECK(std::abs(device.left[block - 1] - 0.5 * std::cos(juce::MathConstants<double>::twoPi * block / 384)) < 1e-5);
+    CHECK(engine.position().sample == 6 * rate + 1 + block);
 }
 
 // Add work inside JUCE's load measurement without changing the signal or reading a clock on the callback.
