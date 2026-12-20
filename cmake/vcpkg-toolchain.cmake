@@ -85,8 +85,10 @@ if(_deejai_needs_bootstrap)
 
     message(STATUS "Bootstrapping vcpkg in ${_deejai_vcpkg_root}")
     if(CMAKE_HOST_WIN32)
+        # Full path: Windows may be configured not to search the current directory.
+        file(TO_NATIVE_PATH "${_deejai_vcpkg_root}/bootstrap-vcpkg.bat" _deejai_bootstrap)
         execute_process(
-            COMMAND cmd /c bootstrap-vcpkg.bat -disableMetrics
+            COMMAND cmd /c call "${_deejai_bootstrap}" -disableMetrics
             WORKING_DIRECTORY "${_deejai_vcpkg_root}"
             RESULT_VARIABLE _rc
         )
