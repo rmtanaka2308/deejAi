@@ -1197,6 +1197,14 @@ TEST_CASE("Removing a file of ours compares its content, not only its identity",
     CHECK_FALSE(removed("mine", "ours"));
     CHECK_FALSE(removed(large + "b", large + "a"));
     CHECK_FALSE(removed("ours and more", "ours"));
+
+    writeFileBytes(file, "ours");
+    std::istringstream failing("our");
+    failing.exceptions(std::ios::failbit);
+    CHECK_THROWS(removeFileIfSameLong(file, *fileIdentityLong(file), failing));
+    // Nothing keeps the file open after the exception.
+    writeFileBytes(file, "theirs");
+    CHECK(readFileBytes(file) == "theirs");
 }
 
 TEST_CASE("Rollback never deletes a file that replaced or changed the copied one", "[regression][r6]")

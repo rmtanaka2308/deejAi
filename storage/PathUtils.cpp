@@ -595,6 +595,16 @@ FileIdentity identityFromStat(const struct stat &st)
 
 namespace
 {
+template <class Action> struct AtExit
+{
+    Action action;
+    ~AtExit()
+    {
+        action();
+    }
+};
+template <class Action> AtExit(Action) -> AtExit<Action>;
+
 // `read` fills a buffer and returns how many bytes it got, 0 at the end and a negative number on error.
 template <class Read> bool startsLike(std::istream &original, Read read)
 {
@@ -640,6 +650,7 @@ bool removeFileIfSameLong(const std::filesystem::path &path, const FileIdentity 
         openEntryNoFollow(path, GENERIC_READ | DELETE | FILE_WRITE_ATTRIBUTES, FILE_SHARE_READ | FILE_SHARE_DELETE);
     if (handle == INVALID_HANDLE_VALUE)
         return false;
+    const AtExit close{[handle] { ::CloseHandle(handle); }};
     bool removed = false;
     const auto read = [handle](char *buffer, std::size_t size) -> std::int64_t {
         DWORD count = 0;
@@ -659,12 +670,12 @@ bool removeFileIfSameLong(const std::filesystem::path &path, const FileIdentity 
         disposition.DeleteFile = TRUE;
         removed = ::SetFileInformationByHandle(handle, FileDispositionInfo, &disposition, sizeof(disposition)) != 0;
     }
-    ::CloseHandle(handle);
     return removed;
 #else
     const int fd = ::open(path.c_str(), O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC);
     if (fd < 0)
         return false;
+    const AtExit close{[fd] { ::close(fd); }};
     struct stat st
     {
     };
@@ -677,7 +688,6 @@ bool removeFileIfSameLong(const std::filesystem::path &path, const FileIdentity 
         }
     };
     const bool same = ::fstat(fd, &st) == 0 && identityFromStat(st) == expected && startsLike(original, read);
-    ::close(fd);
     // Once more, because reading may have taken a while.
     return same && fileIdentityLong(path) == expected && ::unlink(path.c_str()) == 0;
 #endif
