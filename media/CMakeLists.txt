@@ -13,6 +13,7 @@ target_link_libraries(deejai_media PUBLIC core PRIVATE ${FFMPEG_LIBRARIES})
 
 if(BUILD_TESTING)
     add_executable(media_tests
+        tests/BeatAnalysisTests.cpp
         tests/TestFixtures.cpp
         tests/ImportJobTests.cpp
         tests/MediaImporterTests.cpp
@@ -36,6 +37,8 @@ if(BUILD_TESTING)
         DEEJAI_MEDIA_TESTDATA_DIR="${CMAKE_CURRENT_SOURCE_DIR}/testdata"
         JUCE_STANDALONE_APPLICATION=0)
 
+    add_test(NAME media.beats COMMAND media_tests "[beats]")
+    add_test(NAME media.beatPerformance COMMAND media_tests "[beatPerformance]" CONFIGURATIONS Release)
     add_test(NAME media.formats COMMAND media_tests "[formats]")
     add_test(NAME media.errors COMMAND media_tests "[errors]")
     add_test(NAME media.robustness COMMAND media_tests "[robustness]")
