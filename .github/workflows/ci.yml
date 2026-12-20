@@ -66,15 +66,6 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Check C++ formatting (clang-format-18)
-        shell: bash
-        run: |
-          clang-format-18 --version
-          clang-format-18 --version | grep -q 'version 18\.'
-          files=$(git ls-files '*.h' '*.hpp' '*.hh' '*.c' '*.cc' '*.cpp' '*.cxx')
-          test -n "$files"
-          echo "$files" | xargs clang-format-18 --dry-run --Werror --style=file
-
       - name: Set up Node.js
         uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
@@ -82,14 +73,11 @@ jobs:
           cache: npm
           cache-dependency-path: ui/package-lock.json
 
-      - name: Check generated command types
-        run: node contract/generate.mjs --check
-
-      - name: Type-check TypeScript
+      - name: Fast checks (formatting, generated types, TypeScript)
         shell: bash
         run: |
-          npm --prefix ui ci --no-audit --no-fund
-          npm --prefix ui exec tsc -- --noEmit -p ui
+          clang-format-18 --version | grep -q 'version 18\.'
+          scripts/check.sh --rapido
 
   windows:
     name: windows (${{ matrix.config }})
