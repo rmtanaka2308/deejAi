@@ -15,8 +15,8 @@
 
 ## Automação (autorizada por Ricardo em 2026-12-20)
 
-- **Integrar sozinho:** com CI verde, revisão aprovada, comentários resolvidos e nada que seja de Ricardo decidir, integre por squash sem perguntar. Isso vale para os testes de aceite também: aprove-os você mesmo.
-- **Seguir a fila:** quando um agente termina, passe a próxima issue do plano sem perguntar. Pare só no que é de Ricardo: produto, visual, arquitetura, dependência nova e fim de fase.
+- **Integrar sozinho:** integre por squash sem perguntar quando a CI estiver verde, a revisão aprovada, os comentários resolvidos e nada for de Ricardo decidir. Aprove você mesmo os testes de aceite. Um PR com lista do que conferir ouvindo também entra; mande a lista para Ricardo no celular depois.
+- **Seguir a fila:** quando um agente termina, passe a próxima issue do plano sem perguntar, mesmo sendo grande. Pare só no que é de Ricardo decidir: produto, visual, arquitetura, dependência nova e fim de fase.
 - **Sem pilha:** toda tarefa sai da `main`. A que depende de outra só começa depois que a anterior entrar, porque o GitHub não deixa integrar nem mudar a base de pull requests empilhados pelo terminal.
-- **Avisar no celular** só quando precisar de Ricardo: decisão, algo para ouvir ou olhar, bloqueio. Progresso comum não gera aviso.
-- **Cota esgotada:** agende a retomada para quando a cota voltar, em vez de esperar Ricardo.
+- **Avisar no celular** quando precisar de Ricardo (decisão, algo para ouvir ou olhar, bloqueio) e nos avisos que este documento e o `AGENTS.md` já pedem. Progresso comum não gera aviso.
+- **Cota esgotada:** primeiro use o substituto previsto acima e no `AGENTS.md`. Sem substituto, agende a retomada para quando a cota voltar e avise Ricardo.
