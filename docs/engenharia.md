@@ -371,11 +371,12 @@ Enquanto a pessoa mexe, o app sugere o próximo passo, como um autocompletar:
 | Ao vivo | Marca o começo de um loop | O fim dele, no tamanho do bloco |
 | Estúdio | Corta um trecho | O ponto mais próximo no começo de um bloco |
 
+**De onde vem (decisão de Ricardo, 20/12/2026).** O próprio app calcula, com a análise das músicas e os votos. Não usa o agente, a internet nem a assinatura, e por isso aparece na hora: menos de 100 ms (sugestão).
+
 **Regras (sugestão)**
 
 - A sugestão aparece apagada, no lugar onde a mudança entraria. `Tab` ou um clique aceita, `Esc` dispensa, e continuar mexendo a ignora. Nada muda no projeto antes do aceite.
 - É uma por vez, e some se deixar de valer. Dispensada, não volta para o mesmo lugar.
-- Vem da análise das músicas e dos votos, calculada no próprio PC. Não usa o agente, a internet nem a assinatura, e por isso aparece na hora: menos de 100 ms.
 - Aceitar é uma edição comum: passa pelo barramento e se desfaz com um passo.
 - Dá para desligar.
 
