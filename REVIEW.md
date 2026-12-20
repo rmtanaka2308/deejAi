@@ -6,7 +6,7 @@ Vale para quem revisa um pull request: Claude, Codex ou Antigravity. Quem escrev
 
 - Leia a issue e os critérios de aceite. O pull request é julgado contra eles e contra [docs/engenharia.md](docs/engenharia.md).
 - Rode `scripts/check.sh` no branch. Não aprove com base no relato do autor.
-- Confira se os testes de aceite são os que Claude aprovou antes do código. Se mudaram, o autor precisa explicar por quê.
+- Quando a tarefa exigir testes de aceite (passo 3 do `AGENTS.md`), confira se são os que Claude aprovou antes do código. Se mudaram, o autor precisa explicar por quê.
 
 ## O que impede a integração
 

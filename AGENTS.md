@@ -18,14 +18,13 @@ Valem para qualquer agente (Claude, Codex, Antigravity) e para pessoas. O quê c
 | Antigravity | Código em geral; tem prioridade em React e TypeScript (interface e ponte de agentes), CI, testes de carga e C++ fora da thread de áudio: salvar, importar e exportar |
 | Codex 6.3 | Design: telas, tokens e especificação de componentes |
 
-Quem escreve o código não o revisa, porque quem revisa com contexto novo acha o que o autor não vê. Toda mudança tem um revisor: o Antigravity revisa o Codex, e Claude revisa o Antigravity e o que ele mesmo escreveu passa pelo Antigravity. Só mudança na thread de áudio ou nas correções do Tracktion tem um segundo revisor, Claude, porque ali um erro vira estalo difícil de achar depois. Se faltar cota a um revisor, Claude revisa, integra e avisa Ricardo. No máximo duas tarefas em paralelo, em áreas diferentes do código, para que uma não desfaça a outra e nenhuma assinatura se esgote.
+Quem escreve o código não o revisa, porque quem revisa com contexto novo acha o que o autor não vê. Toda mudança tem um revisor: o Antigravity revisa o Codex, e Claude revisa o Antigravity, e o que Claude escreve passa pelo Antigravity. Só mudança na thread de áudio ou nas correções do Tracktion tem um segundo revisor, Claude, porque ali um erro vira estalo difícil de achar depois. Se faltar cota a um revisor, Claude assume a revisão de código de outro agente, integra e avisa Ricardo; código do próprio Claude espera o outro revisor voltar. No máximo duas tarefas em paralelo, em áreas diferentes do código, para que uma não desfaça a outra e nenhuma assinatura se esgote.
 
 Como revisar está em [REVIEW.md](REVIEW.md).
 
 ## Regras que não se quebram
 
 São poucas e protegem o som e o repositório público. O resto deste documento é orientação: use o bom senso e diga no pull request quando fugir dela.
-
 
 1. **Thread de áudio:** nunca alocar ou liberar memória, travar mutex, fazer E/S, registrar log ou chamar o sistema (RNF-02), porque qualquer espera ali vira estalo no som. A comunicação com ela usa só estruturas sem lock. Ela nunca lê o modelo do projeto: recebe cópias imutáveis, e a memória antiga é liberada em outra thread. A única exceção são as travas internas do Tracktion ([ADR 0003](docs/adr/0003-tracktion-engine.md)).
 2. **Barramento de comandos:** toda mudança no projeto passa por ele. Interface, IA e modo sala nunca mexem no modelo direto, senão o desfazer e a sincronização perdem mudanças.

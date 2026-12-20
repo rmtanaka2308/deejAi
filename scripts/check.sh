@@ -24,8 +24,10 @@ step() { printf '\n== %s ==\n' "$1"; }
 step "Formatação C++ (clang-format-18)"
 # CI pins version 18 because other versions format differently.
 if command -v clang-format-18 >/dev/null 2>&1; then
-  git ls-files -z '*.h' '*.hpp' '*.hh' '*.c' '*.cc' '*.cpp' '*.cxx' \
-    | xargs -0 clang-format-18 --dry-run --Werror --style=file
+  mapfile -d '' cpp_files < <(git ls-files -z '*.h' '*.hpp' '*.hh' '*.c' '*.cc' '*.cpp' '*.cxx')
+  # An empty list would make clang-format read stdin and pass.
+  [ "${#cpp_files[@]}" -gt 0 ] || { echo "Nenhum arquivo C++ encontrado." >&2; exit 1; }
+  clang-format-18 --dry-run --Werror --style=file "${cpp_files[@]}"
 else
   echo "clang-format-18 não encontrado."
   skipped+=("formatação C++ (a CI confere)")
@@ -35,7 +37,9 @@ step "Tipos gerados dos comandos"
 node contract/generate.mjs --check
 
 step "TypeScript"
-if [ ! -d ui/node_modules ]; then
+# Reinstall when the manifest changed after the last install, so tsc never checks stale packages.
+if [ ! -f ui/node_modules/.package-lock.json ] || [ ui/package.json -nt ui/node_modules/.package-lock.json ] \
+  || [ ui/package-lock.json -nt ui/node_modules/.package-lock.json ]; then
   npm --prefix ui ci --no-audit --no-fund
 fi
 npm --prefix ui exec tsc -- --noEmit -p ui
