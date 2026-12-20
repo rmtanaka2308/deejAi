@@ -1,0 +1,64 @@
+#pragma once
+
+#include "PlatformFile.h"
+
+#include <cstddef>
+#include <cstdint>
+#include <filesystem>
+#include <optional>
+#include <string>
+#include <vector>
+
+namespace deejai::media::detail
+{
+// Streams 32-bit IEEE float interleaved PCM into a temporary WAV file in the
+// destination directory, upgrading the reserved 36-byte JUNK chunk in place to
+// an EBU Tech 3306 RF64 ds64 chunk if the RIFF payload exceeds 4 GiB (or a
+// custom threshold in tests). Readable by JUCE's WavAudioFormat.
+class WavWriter
+{
+  public:
+    WavWriter() = default;
+    ~WavWriter() = default;
+
+    WavWriter(const WavWriter &) = delete;
+    WavWriter &operator=(const WavWriter &) = delete;
+
+    bool open(const std::filesystem::path &targetPath, int sampleRate, int channels, std::uint64_t rf64ThresholdBytes,
+              std::optional<std::uint64_t> failWriteAfterBytes, std::string &errorMessage);
+
+    bool writeInterleavedFrames(const float *interleavedSamples, std::size_t frameCount, std::string &errorMessage);
+    bool writeSilenceFrames(std::int64_t frameCount, std::string &errorMessage);
+
+    // Flushes buffered audio, writes the final RIFF or RF64 header, syncs to
+    // disk, and closes the temporary file ready for publishNoOverwrite().
+    bool finalize(bool &usedRf64, std::string &errorMessage);
+
+    PublishStatus publishNoOverwrite(const std::filesystem::path &targetPath, std::string &errorMessage);
+
+    void discard() noexcept;
+
+    bool isOpen() const noexcept
+    {
+        return open_;
+    }
+
+    std::int64_t framesWritten() const noexcept
+    {
+        return framesWritten_;
+    }
+
+  private:
+    bool flushBuffer(std::string &errorMessage);
+    void buildHeaderBytes(bool asRf64, std::uint8_t (&header)[80]) const noexcept;
+
+    AtomicTempFile file_;
+    std::vector<std::uint8_t> writeBuffer_;
+    int sampleRate_ = 0;
+    int channels_ = 0;
+    std::int64_t framesWritten_ = 0;
+    std::uint64_t rf64ThresholdBytes_ = 0xFFFFFFFFULL;
+    bool open_ = false;
+    bool finalized_ = false;
+};
+} // namespace deejai::media::detail

@@ -1,0 +1,107 @@
+#pragma once
+
+#include <cstdint>
+#include <filesystem>
+#include <functional>
+#include <optional>
+#include <string>
+#include <utility>
+
+namespace deejai::media
+{
+enum class DecodeStatus
+{
+    Ok,
+    Cancelled,
+    Error,
+};
+
+enum class DecodeErrorCode
+{
+    InvalidArgument,
+    FileNotFoundOrAccess,
+    UnsupportedFormat,
+    NoAudioStream,
+    CorruptedData,
+    OutputAlreadyExists,
+    WriteFailed,
+    InternalError,
+};
+
+struct DecodeError
+{
+    DecodeErrorCode code = DecodeErrorCode::InternalError;
+    std::string message;
+};
+
+struct DecodeOptions
+{
+    std::filesystem::path sourcePath;
+    std::filesystem::path outputPath;
+    int targetSampleRate = 48000;
+
+    // Called with progress in [0.0, 1.0] only when the source duration is known.
+    std::function<void(double)> onProgress;
+
+    // Polled frequently during I/O, demuxing, decoding, resampling, and hashing.
+    std::function<bool()> isCancelled;
+};
+
+struct DecodedMediaInfo
+{
+    int sampleRate = 0;
+    int channels = 0;
+    std::int64_t durationSamples = 0;
+
+    int sourceSampleRate = 0;
+    int sourceChannels = 0;
+    std::string codecName;
+
+    // Lowercase 64-character hex SHA-256 of the raw source file bytes.
+    std::string sourceSha256;
+
+    // Non-fatal recovery count (corrupt packets replaced with silence, or truncation).
+    std::uint64_t warningCount = 0;
+    std::string warningSummary;
+    bool truncated = false;
+    bool usedRf64 = false;
+};
+
+struct DecodeResult
+{
+    DecodeStatus status = DecodeStatus::Error;
+    std::optional<DecodedMediaInfo> info;
+    std::optional<DecodeError> error;
+
+    bool ok() const noexcept
+    {
+        return status == DecodeStatus::Ok;
+    }
+
+    bool cancelled() const noexcept
+    {
+        return status == DecodeStatus::Cancelled;
+    }
+
+    static DecodeResult success(DecodedMediaInfo decodedInfo)
+    {
+        return {DecodeStatus::Ok, std::move(decodedInfo), std::nullopt};
+    }
+
+    static DecodeResult cancelledResult()
+    {
+        return {DecodeStatus::Cancelled, std::nullopt, std::nullopt};
+    }
+
+    static DecodeResult failure(DecodeErrorCode code, std::string message)
+    {
+        return {DecodeStatus::Error, std::nullopt, DecodeError{code, std::move(message)}};
+    }
+};
+
+// Opens any audio or video file readable by FFmpeg, extracts the primary audio
+// stream, resamples/downmixes it to 32-bit IEEE float PCM at targetSampleRate,
+// and writes it atomically to outputPath without overwriting an existing file.
+// Must never be called on the real-time audio thread.
+DecodeResult decodeToWav(const DecodeOptions &options);
+} // namespace deejai::media

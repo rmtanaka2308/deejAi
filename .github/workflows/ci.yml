@@ -96,7 +96,7 @@ jobs:
     needs: changes
     if: ${{ !cancelled() && needs.changes.outputs.code != 'false' }}
     runs-on: windows-2025
-    timeout-minutes: 30
+    timeout-minutes: 45
     strategy:
       fail-fast: false
       matrix:
@@ -117,6 +117,19 @@ jobs:
           node-version: '22.24.0'
           cache: npm
           cache-dependency-path: ui/package-lock.json
+
+      - name: Configure vcpkg binary cache path
+        shell: pwsh
+        run: |
+          $cacheDir = Join-Path $env:RUNNER_TEMP 'vcpkg-archives'
+          New-Item -ItemType Directory -Force -Path $cacheDir | Out-Null
+          "VCPKG_DEFAULT_BINARY_CACHE=$cacheDir" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+
+      - name: Restore vcpkg binary cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ env.VCPKG_DEFAULT_BINARY_CACHE }}
+          key: windows-x64-vcpkg-${{ hashFiles('vcpkg.json', 'cmake/vcpkg-toolchain.cmake') }}
 
       - name: Restore CMake dependencies cache
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -174,7 +187,7 @@ jobs:
     needs: changes
     if: ${{ !cancelled() && needs.changes.outputs.code != 'false' }}
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
+    timeout-minutes: 45
     steps:
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -187,6 +200,9 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
             pkg-config \
+            nasm \
+            zip \
+            unzip \
             libasound2-dev \
             libfreetype-dev \
             libfontconfig-dev \
@@ -211,6 +227,19 @@ jobs:
           node-version: '22.23.5'
           cache: npm
           cache-dependency-path: ui/package-lock.json
+
+      - name: Configure vcpkg binary cache path
+        shell: bash
+        run: |
+          cache_dir="$RUNNER_TEMP/vcpkg-archives"
+          mkdir -p "$cache_dir"
+          echo "VCPKG_DEFAULT_BINARY_CACHE=$cache_dir" >> "$GITHUB_ENV"
+
+      - name: Restore vcpkg binary cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ env.VCPKG_DEFAULT_BINARY_CACHE }}
+          key: linux-x64-vcpkg-${{ hashFiles('vcpkg.json', 'cmake/vcpkg-toolchain.cmake') }}
 
       - name: Restore CMake dependencies cache
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
