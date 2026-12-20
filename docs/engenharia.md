@@ -123,7 +123,7 @@ O áudio nunca pode falhar por causa da IA, da rede ou da interface: a thread de
 | RNF-10 | Privacidade no modo sala | só gosto agregado sai do aparelho de cada convidado; nenhum áudio trafega pela rede além da saída de som de quem hospeda. O que fica salvo está só no PC do anfitrião, nunca diz quem votou em quê, e o gosto de uma pessoa só é salvo se ela pedir (ver “Votos e memória”) |
 | RNF-11 | Código preparado para agentes | módulos pequenos, testes automáticos por módulo, CI rodando build e testes a cada commit |
 | RNF-12 | Licenças | toda dependência com licença compatível com a AGPLv3 do projeto; registrar licença de cada uma num arquivo THIRD\_PARTY.md |
-| RNF-13 | Sala tocando sem parar | 2 horas seguidas sem falha de áudio nem silêncio entre músicas, mesmo quando o preparo atrasa (ver “Sala simples”) |
+| RNF-13 | Sala tocando sem parar | 2 horas seguidas sem falha de áudio nem silêncio entre músicas, mesmo quando o preparo atrasa. Única exceção (sugestão): não sobrou nenhuma música que possa tocar (ver “Sala simples”) |
 
 ## Arquitetura geral
 
