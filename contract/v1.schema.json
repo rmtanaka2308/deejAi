@@ -416,6 +416,48 @@
       "required": ["op"],
       "additionalProperties": false
     },
+    "SelfTestJob": {
+      "type": "object",
+      "properties": {
+        "kind": { "const": "self_test" },
+        "steps": { "type": "integer", "minimum": 1, "maximum": 1000 },
+        "stepMs": { "type": "integer", "minimum": 0, "maximum": 100 },
+        "fail": { "type": "boolean" }
+      },
+      "required": ["kind", "steps", "stepMs", "fail"],
+      "additionalProperties": false
+    },
+    "JobRequest": {
+      "oneOf": [
+        { "$ref": "#/$defs/SelfTestJob" }
+      ]
+    },
+    "StartJobRequest": {
+      "type": "object",
+      "properties": {
+        "op": { "const": "startJob" },
+        "job": { "$ref": "#/$defs/JobRequest" }
+      },
+      "required": ["op", "job"],
+      "additionalProperties": false
+    },
+    "ListJobsRequest": {
+      "type": "object",
+      "properties": {
+        "op": { "const": "listJobs" }
+      },
+      "required": ["op"],
+      "additionalProperties": false
+    },
+    "CancelJobRequest": {
+      "type": "object",
+      "properties": {
+        "op": { "const": "cancelJob" },
+        "jobId": { "type": "string" }
+      },
+      "required": ["op", "jobId"],
+      "additionalProperties": false
+    },
     "Request": {
       "oneOf": [
         { "$ref": "#/$defs/ExecuteRequest" },
@@ -424,7 +466,10 @@
         { "$ref": "#/$defs/CommitTransactionRequest" },
         { "$ref": "#/$defs/UndoRequest" },
         { "$ref": "#/$defs/RedoRequest" },
-        { "$ref": "#/$defs/ReadProjectRequest" }
+        { "$ref": "#/$defs/ReadProjectRequest" },
+        { "$ref": "#/$defs/StartJobRequest" },
+        { "$ref": "#/$defs/ListJobsRequest" },
+        { "$ref": "#/$defs/CancelJobRequest" }
       ]
     },
     "Mixer": {
@@ -575,6 +620,9 @@
         "GroupAlreadyActive",
         "NoActiveGroup",
         "ReentrancyNotAllowed",
+        "SessionChanged",
+        "JobUnavailable",
+        "InternalError",
         "InvalidJson",
         "InvalidUtf8",
         "TooLarge",
@@ -611,6 +659,43 @@
       "required": ["projectId", "revision", "canUndo", "canRedo", "affectedIds"],
       "additionalProperties": false
     },
+    "JobKind": {
+      "type": "string",
+      "enum": ["self_test"]
+    },
+    "JobState": {
+      "type": "string",
+      "enum": ["queued", "running", "done", "failed", "cancelled"]
+    },
+    "SelfTestResult": {
+      "type": "object",
+      "properties": {
+        "kind": { "const": "self_test" },
+        "steps": { "$ref": "#/$defs/Index" }
+      },
+      "required": ["kind", "steps"],
+      "additionalProperties": false
+    },
+    "JobResult": {
+      "oneOf": [
+        { "$ref": "#/$defs/SelfTestResult" }
+      ]
+    },
+    "Job": {
+      "type": "object",
+      "properties": {
+        "id": { "type": "string" },
+        "revision": { "$ref": "#/$defs/Index" },
+        "kind": { "$ref": "#/$defs/JobKind" },
+        "state": { "$ref": "#/$defs/JobState" },
+        "cancellable": { "type": "boolean" },
+        "progress": { "type": "number", "minimum": 0, "maximum": 1 },
+        "result": { "$ref": "#/$defs/JobResult" },
+        "error": { "$ref": "#/$defs/CommandError" }
+      },
+      "required": ["id", "revision", "kind", "state", "cancellable"],
+      "additionalProperties": false
+    },
     "Success": {
       "type": "object",
       "properties": {
@@ -618,7 +703,13 @@
         "revision": { "$ref": "#/$defs/Index" },
         "canUndo": { "type": "boolean" },
         "canRedo": { "type": "boolean" },
-        "project": { "$ref": "#/$defs/ProjectSnapshot" }
+        "project": { "$ref": "#/$defs/ProjectSnapshot" },
+        "jobId": { "type": "string" },
+        "jobs": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/Job" }
+        },
+        "jobsRevision": { "$ref": "#/$defs/Index" }
       },
       "required": ["ok", "revision", "canUndo", "canRedo"],
       "additionalProperties": false

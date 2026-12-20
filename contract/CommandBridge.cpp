@@ -36,6 +36,12 @@ const char *codeName(ErrorCode code)
         return "NoActiveGroup";
     case ErrorCode::ReentrancyNotAllowed:
         return "ReentrancyNotAllowed";
+    case ErrorCode::SessionChanged:
+        return "SessionChanged";
+    case ErrorCode::JobUnavailable:
+        return "JobUnavailable";
+    case ErrorCode::InternalError:
+        return "InternalError";
     }
     throw std::logic_error("Unmapped engine error");
 }
@@ -143,6 +149,93 @@ CommandResult dispatch(CommandBus &bus, const Json &request)
         return CommandResult::success(bus.revision());
     throw std::logic_error("Missing operation handler");
 }
+JobRequest decodeJob(const Json &job)
+{
+    if (job["kind"].str() == "self_test")
+        return SelfTestJob{static_cast<int>(job["steps"].number()), static_cast<int>(job["stepMs"].number()),
+                           job["fail"].boolean()};
+    throw std::logic_error("Missing job decoder");
+}
+const char *stateName(JobState state)
+{
+    switch (state)
+    {
+    case JobState::Queued:
+        return "queued";
+    case JobState::Running:
+        return "running";
+    case JobState::Done:
+        return "done";
+    case JobState::Failed:
+        return "failed";
+    case JobState::Cancelled:
+        return "cancelled";
+    }
+    throw std::logic_error("Unmapped job state");
+}
+const char *kindName(JobKind kind)
+{
+    switch (kind)
+    {
+    case JobKind::SelfTest:
+        return "self_test";
+    }
+    throw std::logic_error("Unmapped job kind");
+}
+Json encodeResult(const JobResult &result)
+{
+    return std::visit([](const SelfTestResult &r) { return Object{{"kind", "self_test"}, {"steps", r.steps}}; },
+                      result);
+}
+Json encodeError(const std::string &code, const std::string &path, const std::string &message)
+{
+    return Object{{"code", code}, {"path", path.empty() ? "$" : path}, {"message", message}};
+}
+Json jobObject(const JobStatus &status)
+{
+    Object job{{"id", status.id},
+               {"revision", status.revision},
+               {"kind", kindName(status.kind)},
+               {"state", stateName(status.state)},
+               {"cancellable", status.cancellable}};
+    if (status.progress)
+        job.emplace("progress", *status.progress);
+    if (status.result)
+        job.emplace("result", encodeResult(*status.result));
+    if (status.error)
+        job.emplace("error", encodeError(codeName(status.error->code), status.error->path, status.error->message));
+    return job;
+}
+// Returns false when the request is not about jobs.
+bool dispatchJob(JobManager *jobs, const Json &request, Object &response)
+{
+    auto &op = request["op"].str();
+    if (op != "startJob" && op != "listJobs" && op != "cancelJob")
+        return false;
+    if (jobs == nullptr)
+        throw Error{codeName(ErrorCode::JobUnavailable), "op", "Jobs are not available here"};
+    if (op == "startJob")
+    {
+        auto started = jobs->start(decodeJob(request["job"]));
+        if (auto *error = std::get_if<JobError>(&started))
+            throw Error{codeName(error->code), error->path, error->message};
+        response.emplace("jobId", std::get<Id>(started));
+    }
+    else if (op == "cancelJob")
+    {
+        if (!jobs->cancel(request["jobId"].str()))
+            throw Error{codeName(ErrorCode::NotFound), "jobId", "Unknown job"};
+    }
+    else
+    {
+        Array list;
+        for (auto &status : jobs->list())
+            list.push_back(jobObject(status));
+        response.emplace("jobs", std::move(list));
+        response.emplace("jobsRevision", jobs->revision());
+    }
+    return true;
+}
 Object state(const CommandBus &bus)
 {
     return {{"revision", bus.revision()}, {"canUndo", bus.canUndo()}, {"canRedo", bus.canRedo()}};
@@ -158,7 +251,7 @@ std::string errorPath(const Json &request, const CommandError &error)
     return request["command"].has(key) ? "command." + key : "command";
 }
 } // namespace
-std::string handleRequest(CommandBus &bus, std::string_view text)
+std::string handleRequest(CommandBus &bus, std::string_view text, JobManager *jobs)
 {
     using namespace wire;
     try
@@ -167,10 +260,17 @@ std::string handleRequest(CommandBus &bus, std::string_view text)
             throw Error{"TooLarge", "$", "Request exceeds 1 MiB"};
         auto request = parse(text);
         validate(request, definitions()["Request"]);
-        auto result = dispatch(bus, request);
-        if (result.error)
-            throw Error{codeName(result.error->code), errorPath(request, *result.error), result.error->message};
+        Object jobFields;
+        if (!dispatchJob(jobs, request, jobFields))
+        {
+            auto result = dispatch(bus, request);
+            if (jobs != nullptr && !bus.hasActiveTransaction())
+                jobs->transactionClosed();
+            if (result.error)
+                throw Error{codeName(result.error->code), errorPath(request, *result.error), result.error->message};
+        }
         auto response = state(bus);
+        response.merge(jobFields);
         response.emplace("ok", true);
         if (request["op"].str() == "readProject")
         {
@@ -185,8 +285,7 @@ std::string handleRequest(CommandBus &bus, std::string_view text)
     {
         auto response = state(bus);
         response.emplace("ok", false);
-        response.emplace("error",
-                         Object{{"code", e.code}, {"path", e.path.empty() ? "$" : e.path}, {"message", e.message}});
+        response.emplace("error", encodeError(e.code, e.path, e.message));
         return encode(std::move(response));
     }
 }
@@ -196,5 +295,9 @@ std::string encodeChange(const CommandBus &bus, const ChangeEvent &event, std::s
     change.emplace("projectId", projectId.empty() ? bus.snapshot().id : std::string(projectId));
     change.emplace("affectedIds", wire::Array(event.affectedIds.begin(), event.affectedIds.end()));
     return wire::encode(std::move(change));
+}
+std::string encodeJob(const JobStatus &status)
+{
+    return wire::encode(jobObject(status));
 }
 } // namespace deejai

@@ -30,6 +30,9 @@ enum class ErrorCode
     GroupAlreadyActive,
     NoActiveGroup,
     ReentrancyNotAllowed,
+    SessionChanged,
+    JobUnavailable,
+    InternalError,
 };
 
 struct CommandError

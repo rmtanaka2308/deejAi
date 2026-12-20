@@ -1,8 +1,12 @@
 #include "CommandBridge.h"
 #include "Json.h"
+#include <atomic>
 #include <catch2/catch_message.hpp>
 #include <catch2/catch_test_macros.hpp>
+#include <catch2/generators/catch_generators.hpp>
+#include <chrono>
 #include <set>
+#include <thread>
 #include <utility>
 #include <variant>
 
@@ -226,6 +230,132 @@ TEST_CASE("Underflow rounds to zero only for floating point fields")
         rejected(bus, R"({"op":"execute","command":{"kind":"set_time_signature","numerator":1e-400,"denominator":4}})",
                  "WrongType", "command.numerator");
     }
+}
+
+TEST_CASE("Jobs are started, listed and cancelled through the contract")
+{
+    CommandBus bus;
+    std::vector<Json> events;
+    JobManager::Options options;
+    options.workers = 1;
+    options.prepare = [](const JobRequest &request, const CommandBus &) -> JobManager::Preparation {
+        const auto &selfTest = std::get<SelfTestJob>(request);
+        if (selfTest.steps == 999)
+            return JobError{ErrorCode::NotFound, "job.steps", "Refused while preparing"};
+        return selfTestJob(selfTest);
+    };
+    options.onChange = [&](const JobStatus &status) {
+        events.push_back(parse(encodeJob(status)));
+        validate(events.back(), definitions()["Job"]);
+    };
+    JobManager jobs(bus, options);
+    const auto call = [&](const std::string &text) {
+        auto reply = parse(handleRequest(bus, text, &jobs));
+        INFO(encode(reply));
+        validate(reply, definitions()["Response"]);
+        REQUIRE(reply["revision"].number() == 0);
+        return reply;
+    };
+    const auto refused = [&](const std::string &text, const std::string &code, const std::string &path) {
+        const auto reply = call(text);
+        REQUIRE_FALSE(reply["ok"].boolean());
+        REQUIRE(reply["error"]["code"].str() == code);
+        REQUIRE(reply["error"]["path"].str() == path);
+    };
+    const auto start = [](int steps, int stepMs, bool fail) {
+        return encode(
+            Object{{"op", "startJob"},
+                   {"job", Object{{"kind", "self_test"}, {"steps", steps}, {"stepMs", stepMs}, {"fail", fail}}}});
+    };
+    const auto finish = [&](const std::string &id) {
+        const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(10);
+        for (;;)
+        {
+            jobs.pump();
+            const auto reply = call(R"({"op":"listJobs"})");
+            REQUIRE(reply["jobsRevision"].number() == jobs.revision());
+            for (auto &job : reply["jobs"].array())
+                if (job["id"].str() == id && job["state"].str() != "queued" && job["state"].str() != "running")
+                    return job;
+            REQUIRE(std::chrono::steady_clock::now() < deadline);
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+    };
+
+    refused(start(0, 0, false), "OutOfRange", "job.steps");
+    refused(start(1, 101, false), "OutOfRange", "job.stepMs");
+    refused(start(999, 0, false), "NotFound", "job.steps");
+    refused(R"({"op":"startJob","job":{"kind":"missing"}})", "UnknownCommand", "job.kind");
+    refused(R"({"op":"startJob"})", "MissingField", "job");
+    refused(R"({"op":"cancelJob","jobId":"nobody"})", "NotFound", "jobId");
+    REQUIRE(call(R"({"op":"listJobs"})")["jobs"].array().empty());
+    REQUIRE(events.empty());
+    rejected(bus, R"({"op":"listJobs"})", "JobUnavailable", "op");
+
+    const auto done = finish(call(start(3, 0, false))["jobId"].str());
+    REQUIRE(done["state"].str() == "done");
+    REQUIRE(done["progress"].number() == 1);
+    REQUIRE(done["result"]["kind"].str() == "self_test");
+    REQUIRE(done["result"]["steps"].number() == 3);
+    REQUIRE_FALSE(done.has("error"));
+
+    const auto failed = finish(call(start(1, 0, true))["jobId"].str());
+    REQUIRE(failed["state"].str() == "failed");
+    REQUIRE(failed["error"]["path"].str() == "job.fail");
+    REQUIRE_FALSE(failed.has("result"));
+
+    const auto id = call(start(1000, 10, false))["jobId"].str();
+    REQUIRE(call(encode(Object{{"op", "cancelJob"}, {"jobId", id}}))["ok"].boolean());
+    REQUIRE(finish(id)["state"].str() == "cancelled");
+    REQUIRE(events.back()["id"].str() == id);
+    REQUIRE(events.back()["state"].str() == "cancelled");
+}
+
+TEST_CASE("Closing a drag through the contract releases the results that waited for it")
+{
+    CommandBus bus;
+    std::atomic<int> wakes = 0;
+    JobManager::Options options;
+    options.wake = [&] { ++wakes; };
+    JobManager jobs(bus, options);
+    REQUIRE(parse(handleRequest(bus, R"({"op":"beginTransaction","label":"Drag"})", &jobs))["ok"].boolean());
+    JobDefinition definition;
+    definition.editsProject = true;
+    definition.run = [](JobContext &) -> JobOutcome {
+        return JobSuccess{SelfTestResult{1}, "Import", {AddTrackCommand{generateId(), "A"}}};
+    };
+    REQUIRE(std::holds_alternative<Id>(jobs.start(definition)));
+    // The pump clears the pending wake-up, so only the end of the drag can ask for another one.
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(10);
+    while (jobs.list().front().cancellable || wakes > 0)
+    {
+        wakes = 0;
+        jobs.pump();
+        std::this_thread::sleep_for(std::chrono::milliseconds(20));
+        REQUIRE(std::chrono::steady_clock::now() < deadline);
+    }
+    const auto op = GENERATE(std::string("commitTransaction"), std::string("undo"), std::string("redo"));
+    handleRequest(bus, R"({"op":"readProject"})", &jobs);
+    REQUIRE(wakes == 0);
+    handleRequest(bus, "{\"op\":\"" + op + "\"}", &jobs);
+    REQUIRE(wakes == 1);
+    REQUIRE(bus.snapshot().tracks.empty());
+    jobs.pump();
+    REQUIRE(jobs.list().front().state == JobState::Done);
+    REQUIRE(bus.snapshot().tracks.size() == 1);
+}
+
+TEST_CASE("Every engine error and job state has a name in the contract")
+{
+    JobStatus status;
+    status.id = generateId();
+    for (int code = 0; code <= static_cast<int>(ErrorCode::InternalError); ++code)
+        for (int state = 0; state <= static_cast<int>(JobState::Cancelled); ++state)
+        {
+            status.state = static_cast<JobState>(state);
+            status.error = JobError{static_cast<ErrorCode>(code), "", "message"};
+            validate(parse(encodeJob(status)), definitions()["Job"]);
+        }
 }
 
 TEST_CASE("Groups are atomic and a drag creates one undo step")

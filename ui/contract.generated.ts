@@ -221,7 +221,30 @@ export type ReadProjectRequest = {
   op: "readProject"
 }
 
-export type Request = ExecuteRequest | ExecuteGroupRequest | BeginTransactionRequest | CommitTransactionRequest | UndoRequest | RedoRequest | ReadProjectRequest
+export type SelfTestJob = {
+  kind: "self_test"
+  steps: number
+  stepMs: number
+  fail: boolean
+}
+
+export type JobRequest = SelfTestJob
+
+export type StartJobRequest = {
+  op: "startJob"
+  job: JobRequest
+}
+
+export type ListJobsRequest = {
+  op: "listJobs"
+}
+
+export type CancelJobRequest = {
+  op: "cancelJob"
+  jobId: string
+}
+
+export type Request = ExecuteRequest | ExecuteGroupRequest | BeginTransactionRequest | CommitTransactionRequest | UndoRequest | RedoRequest | ReadProjectRequest | StartJobRequest | ListJobsRequest | CancelJobRequest
 
 export type Mixer = {
   volumeDb: VolumeDb
@@ -291,7 +314,7 @@ export type ProjectSnapshot = {
   master: Master
 }
 
-export type ErrorCode = "InvalidId" | "DuplicateId" | "NotFound" | "InvalidValue" | "OutOfRange" | "Overflow" | "InvalidTarget" | "CircularRoute" | "EmptyGroup" | "GroupAlreadyActive" | "NoActiveGroup" | "ReentrancyNotAllowed" | "InvalidJson" | "InvalidUtf8" | "TooLarge" | "TooDeep" | "MissingField" | "UnknownField" | "WrongType" | "UnknownOperation" | "UnknownCommand"
+export type ErrorCode = "InvalidId" | "DuplicateId" | "NotFound" | "InvalidValue" | "OutOfRange" | "Overflow" | "InvalidTarget" | "CircularRoute" | "EmptyGroup" | "GroupAlreadyActive" | "NoActiveGroup" | "ReentrancyNotAllowed" | "SessionChanged" | "JobUnavailable" | "InternalError" | "InvalidJson" | "InvalidUtf8" | "TooLarge" | "TooDeep" | "MissingField" | "UnknownField" | "WrongType" | "UnknownOperation" | "UnknownCommand"
 
 export type CommandError = {
   code: ErrorCode
@@ -307,12 +330,37 @@ export type ChangeEvent = {
   affectedIds: Array<string>
 }
 
+export type JobKind = "self_test"
+
+export type JobState = "queued" | "running" | "done" | "failed" | "cancelled"
+
+export type SelfTestResult = {
+  kind: "self_test"
+  steps: Index
+}
+
+export type JobResult = SelfTestResult
+
+export type Job = {
+  id: string
+  revision: Index
+  kind: JobKind
+  state: JobState
+  cancellable: boolean
+  progress?: number
+  result?: JobResult
+  error?: CommandError
+}
+
 export type Success = {
   ok: true
   revision: Index
   canUndo: boolean
   canRedo: boolean
   project?: ProjectSnapshot
+  jobId?: string
+  jobs?: Array<Job>
+  jobsRevision?: Index
 }
 
 export type Failure = {

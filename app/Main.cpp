@@ -2,9 +2,11 @@
 #include "CommandBridge.h"
 #include "TimelineBenchmark.h"
 #include "Version.h"
+#include <algorithm>
 #include <iostream>
 #include <juce_gui_extra/juce_gui_extra.h>
 #include <utility>
+#include <vector>
 
 namespace
 {
@@ -30,14 +32,15 @@ std::optional<Browser::Resource> resourceFor(const juce::String &path)
 class AppBrowser final : public Browser
 {
   public:
-    AppBrowser(const Browser::Options &options, deejai::CommandBus &session) : Browser(options), bus(session)
+    AppBrowser(const Browser::Options &options, deejai::CommandBus &session, deejai::JobManager &manager)
+        : Browser(options), bus(session), jobs(manager)
     {
     }
 
     juce::String request(const std::string &text)
     {
         juce::ScopedValueSetter<bool> processing(inRequest, true);
-        return juce::String::fromUTF8(deejai::handleRequest(bus, text).c_str());
+        return juce::String::fromUTF8(deejai::handleRequest(bus, text, &jobs).c_str());
     }
 
     void publish(const juce::String &text)
@@ -47,6 +50,24 @@ class AppBrowser final : public Browser
             emitEventIfBrowserIsVisible("projectChanged", text);
         else
             pendingChange = text;
+    }
+
+    void publishJob(const std::string &id, const juce::String &text)
+    {
+        synchronousChange |= inRequest;
+        if (isVisible())
+        {
+            emitEventIfBrowserIsVisible("jobChanged", text);
+            return;
+        }
+        // Each event carries the whole job, so only the latest one matters.
+        // It keeps its place, so the page receives the jobs in the order they started.
+        const auto pending =
+            std::find_if(pendingJobs.begin(), pendingJobs.end(), [&](const auto &item) { return item.first == id; });
+        if (pending == pendingJobs.end())
+            pendingJobs.emplace_back(id, text);
+        else
+            pending->second = text;
     }
 
     bool synchronousChange = false;
@@ -59,6 +80,9 @@ class AppBrowser final : public Browser
         // One event suffices: a revision gap triggers a full read.
         if (isVisible() && pendingChange.isNotEmpty())
             publish(std::exchange(pendingChange, juce::String{}));
+        if (isVisible())
+            for (const auto &[id, text] : std::exchange(pendingJobs, {}))
+                publishJob(id, text);
     }
 
     bool pageAboutToLoad(const juce::String &url) override
@@ -68,10 +92,13 @@ class AppBrowser final : public Browser
         // The previous page can no longer finish its drag.
         if (bus.hasActiveTransaction())
             bus.commitTransaction();
+        jobs.transactionClosed();
         return true;
     }
     deejai::CommandBus &bus;
+    deejai::JobManager &jobs;
     juce::String pendingChange;
+    std::vector<std::pair<std::string, juce::String>> pendingJobs;
     bool inRequest = false;
     void newWindowAttemptingToLoad(const juce::String &) override
     {
@@ -81,13 +108,13 @@ class AppBrowser final : public Browser
 class Window final : public juce::DocumentWindow
 {
   public:
-    explicit Window(Browser::Options options, deejai::CommandBus &bus,
+    explicit Window(Browser::Options options, deejai::CommandBus &bus, deejai::JobManager &jobs,
                     const deejai::BenchmarkOptions &benchmarkOptions = {})
         : DocumentWindow("deejAi", juce::Colours::darkslategrey, allButtons)
     {
         setUsingNativeTitleBar(true);
         setResizable(true, false);
-        setContentOwned(new AppBrowser(options, bus), false);
+        setContentOwned(new AppBrowser(options, bus, jobs), false);
         if (benchmarkOptions.enabled)
         {
             deejai::applyWindowModeAndFocus(this, benchmarkOptions);
@@ -110,7 +137,7 @@ class Window final : public juce::DocumentWindow
     }
 };
 
-class Application final : public juce::JUCEApplication, private juce::Timer
+class Application final : public juce::JUCEApplication, private juce::Timer, private juce::AsyncUpdater
 {
   public:
     const juce::String getApplicationName() override
@@ -226,7 +253,8 @@ class Application final : public juce::JUCEApplication, private juce::Timer
             return;
         }
 #endif
-        window = std::make_unique<Window>(options, bus, benchmark);
+        startJobManager();
+        window = std::make_unique<Window>(options, bus, *jobs, benchmark);
         const juce::Component::SafePointer<AppBrowser> browser(&window->browser());
         observer = bus.addObserver([this, browser, projectId = bus.snapshot().id](const deejai::ChangeEvent &event) {
             const auto text = juce::String::fromUTF8(deejai::encodeChange(bus, event, projectId).c_str());
@@ -250,6 +278,9 @@ class Application final : public juce::JUCEApplication, private juce::Timer
         messageBox.close();
         bus.removeObserver(observer);
         window.reset();
+        // Waits for the running jobs to stop, so nothing can ask for another update afterwards.
+        jobs.reset();
+        cancelPendingUpdate();
         // WebView2 processes release the profile shortly after the window closes.
         for (int attempt = 0; attempt < 20 && tempProfileData.exists(); ++attempt)
             if (!tempProfileData.deleteRecursively())
@@ -257,6 +288,34 @@ class Application final : public juce::JUCEApplication, private juce::Timer
     }
 
   private:
+    void startJobManager()
+    {
+        deejai::JobManager::Options options;
+        options.prepare = [this](const deejai::JobRequest &request,
+                                 const deejai::CommandBus &) -> deejai::JobManager::Preparation {
+            if (!selfTest)
+                return deejai::JobError{deejai::ErrorCode::JobUnavailable, "job.kind", "Only for the self-test"};
+            return deejai::selfTestJob(std::get<deejai::SelfTestJob>(request));
+        };
+        options.wake = [this] { triggerAsyncUpdate(); };
+        options.onChange = [this](const deejai::JobStatus &status) {
+            if (window == nullptr)
+                return;
+            const juce::Component::SafePointer<AppBrowser> browser(&window->browser());
+            const auto text = juce::String::fromUTF8(deejai::encodeJob(status).c_str());
+            // Never from inside the request that caused it.
+            juce::MessageManager::callAsync([browser, id = status.id, text] {
+                if (browser != nullptr)
+                    browser->publishJob(id, text);
+            });
+        };
+        jobs = std::make_unique<deejai::JobManager>(bus, std::move(options));
+    }
+    void handleAsyncUpdate() override
+    {
+        if (jobs != nullptr)
+            jobs->pump();
+    }
     void reportMissingWebView()
     {
         setApplicationReturnValue(1);
@@ -294,6 +353,7 @@ class Application final : public juce::JUCEApplication, private juce::Timer
     juce::ScopedMessageBox messageBox;
     deejai::CommandBus bus;
     deejai::ObserverToken observer = 0;
+    std::unique_ptr<deejai::JobManager> jobs;
     std::unique_ptr<Window> window;
 };
 } // namespace
