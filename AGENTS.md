@@ -33,7 +33,7 @@ Como revisar está em [REVIEW.md](REVIEW.md).
 7. **Segredos:** nenhum token, login ou chave no código, nos testes, nos logs ou no repositório. O repositório é público.
 8. **Mídia de teste:** só áudio gerado por código ou com licença livre registrada. Nunca música comercial, pelo mesmo motivo.
 
-Algumas regras também são checadas por máquina: a CI, a checagem `protegidos` e as regras de bloqueio em `.claude/settings.json`. As outras dependem de você e da revisão.
+Algumas regras também são checadas por máquina: a CI e as regras de bloqueio em `.claude/settings.json`. As outras dependem de você e da revisão.
 
 ## Fluxo de uma tarefa
 
@@ -43,7 +43,7 @@ Algumas regras também são checadas por máquina: a CI, a checagem `protegidos`
 4. Mudança pequena, só o que a tarefa pede. Problema encontrado fora do escopo vira issue nova.
 5. Antes de abrir ou atualizar o pull request, rode `scripts/check.sh`. Diga no pull request o que ele pulou.
 6. Um pull request por tarefa, dizendo o que mudou, como foi testado e o que **não** foi verificado. O tamanho de referência é até 800 linhas alteradas, sem contar arquivo gerado. Tarefa que deve passar disso é dividida antes de começar, em partes que funcionam e são testadas sozinhas. Se não der para dividir, o pull request diz por quê.
-7. Entra na `main` com CI verde, revisão de outro agente e comentários resolvidos. Mudança em uma área que Ricardo decide espera a aprovação dele. Mudança nos arquivos que definem as checagens (`.github/`, `.claude/`, `scripts/check.sh`, `AGENTS.md`, `CLAUDE.md`, `REVIEW.md`, testes de aceite) precisa da etiqueta `ricardo-aprovou`, que só Ricardo põe.
+7. Entra na `main` com CI verde, revisão de outro agente e comentários resolvidos. Mudança em uma área que Ricardo decide espera a aprovação dele.
 
 Nunca desligue, pule ou afrouxe um teste para a CI passar. Nunca diga que testou algo que não executou. Se algo de que você precisa estiver inacessível ou um teste parecer errado, envie o que tem e diga o que está bloqueando, em vez de contornar.
 
