@@ -44,6 +44,8 @@ const char *codeName(ErrorCode code)
         return "MediaWriteFailed";
     case ErrorCode::JobUnavailable:
         return "JobUnavailable";
+    case ErrorCode::AudioUnavailable:
+        return "AudioUnavailable";
     case ErrorCode::InternalError:
         return "InternalError";
     }
@@ -301,6 +303,12 @@ std::string handleRequest(CommandBus &bus, std::string_view text, JobManager *jo
         response.emplace("error", encodeError(e.code, e.path, e.message));
         return encode(std::move(response));
     }
+}
+void handleRequest(CommandBus &bus, std::string_view text, const BridgeServices &services,
+                   std::function<void(std::string)> reply)
+{
+    // Placeholder until the transport and picker operations exist.
+    reply(handleRequest(bus, text, services.jobs));
 }
 std::string encodeChange(const CommandBus &bus, const ChangeEvent &event, std::string_view projectId)
 {

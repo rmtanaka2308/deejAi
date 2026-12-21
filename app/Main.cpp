@@ -190,7 +190,13 @@ class Application final : public juce::JUCEApplication, private juce::Timer, pri
                 .withEventListener("interfaceReady", [this](const juce::var &payload) {
                     if (!selfTest || !window)
                         return;
-                    if (!window->browser().synchronousChange && static_cast<bool>(payload["commandsOk"]) &&
+                    // CI machines may lack a sound device, so only the answer itself is required.
+                    const auto transport = juce::JSON::parse(window->browser().request(R"({"op":"readTransport"})"));
+                    if (!static_cast<bool>(transport["ok"]))
+                        std::cerr << "Transport self-test failed: " << juce::JSON::toString(transport, true)
+                                  << std::endl;
+                    if (static_cast<bool>(transport["ok"]) && !window->browser().synchronousChange &&
+                        static_cast<bool>(payload["commandsOk"]) &&
                         payload["version"].toString() == getApplicationVersion() &&
                         payload["status"].toString() == readyMessage)
                         setApplicationReturnValue(0);

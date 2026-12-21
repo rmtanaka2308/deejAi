@@ -402,4 +402,129 @@ TEST_CASE("Groups are atomic and a drag creates one undo step")
     REQUIRE(bus.snapshot().tracks.empty());
     REQUIRE(event["canRedo"].boolean());
 }
+struct FakeTransport final : Transport
+{
+    Status current{State::stopped, 0, 48000, true};
+    std::vector<std::string> calls;
+    std::optional<CommandError> play() override
+    {
+        calls.push_back("play");
+        if (!current.outputReady)
+            return CommandError{ErrorCode::AudioUnavailable, "Nenhuma saída de som."};
+        current.state = State::playing;
+        return std::nullopt;
+    }
+    void pause() override
+    {
+        calls.push_back("pause");
+        current.state = State::paused;
+    }
+    void stop() override
+    {
+        calls.push_back("stop");
+        current = {State::stopped, 0, current.sampleRate, current.outputReady};
+    }
+    void seek(std::int64_t sample) override
+    {
+        calls.push_back("seek " + std::to_string(sample));
+        current.sample = sample;
+    }
+    Status status() const override
+    {
+        return current;
+    }
+};
+
+Json reply(CommandBus &bus, const BridgeServices &services, const std::string &text)
+{
+    std::optional<std::string> answer;
+    handleRequest(bus, text, services, [&](std::string value) {
+        REQUIRE_FALSE(answer);
+        answer = std::move(value);
+    });
+    REQUIRE(answer);
+    INFO(*answer);
+    auto result = parse(*answer);
+    validate(result, definitions()["Response"]);
+    return result;
+}
+
+TEST_CASE("Transport requests reach the session without touching the project")
+{
+    CommandBus bus;
+    FakeTransport transport;
+    BridgeServices services;
+    rejected(bus, R"({"op":"play"})", "AudioUnavailable", "op");
+    rejected(bus, R"({"op":"readTransport"})", "AudioUnavailable", "op");
+    services.transport = &transport;
+    success(bus, execute({{"kind", "add_track"}, {"id", generateId()}, {"name", "A"}}));
+    const auto before = bus.snapshot();
+    auto status = reply(bus, services, R"({"op":"play"})");
+    REQUIRE(status["ok"].boolean());
+    REQUIRE(status["transport"]["state"].str() == "playing");
+    status = reply(bus, services, R"({"op":"seek","sample":9007199254740991})");
+    REQUIRE(status["transport"]["sample"].number() == 9007199254740991.0);
+    status = reply(bus, services, R"({"op":"pause"})");
+    REQUIRE(status["transport"]["state"].str() == "paused");
+    status = reply(bus, services, R"({"op":"stop"})");
+    REQUIRE(status["transport"]["state"].str() == "stopped");
+    REQUIRE(status["transport"]["sample"].number() == 0);
+    REQUIRE(status["transport"]["sampleRate"].number() == 48000);
+    REQUIRE(status["transport"]["output"].str() == "ready");
+    status = reply(bus, services, R"({"op":"readTransport"})");
+    REQUIRE(status["ok"].boolean());
+    for (const auto *bad : {R"({"op":"seek","sample":-1})", R"({"op":"seek","sample":1.5})", R"({"op":"seek"})",
+                            R"({"op":"play","sample":0})"})
+        REQUIRE_FALSE(reply(bus, services, bad)["ok"].boolean());
+    REQUIRE(transport.calls == std::vector<std::string>{"play", "seek 9007199254740991", "pause", "stop"});
+
+    transport.current.outputReady = false;
+    status = reply(bus, services, R"({"op":"play"})");
+    REQUIRE_FALSE(status["ok"].boolean());
+    REQUIRE(status["error"]["code"].str() == "AudioUnavailable");
+    REQUIRE(status["error"]["path"].str() == "op");
+    REQUIRE(reply(bus, services, R"({"op":"readTransport"})")["transport"]["output"].str() == "unavailable");
+    REQUIRE(bus.snapshot() == before);
+    REQUIRE(bus.revision() == 1);
+    REQUIRE(bus.canUndo());
+    REQUIRE_FALSE(bus.canRedo());
+}
+
+TEST_CASE("The file picker answers once, after the person chooses or cancels")
+{
+    CommandBus bus;
+    rejected(bus, R"({"op":"chooseMediaFile"})", "Unavailable", "op");
+    BridgeServices services;
+    std::function<void(std::optional<std::string>)> pending;
+    services.chooseMediaFile = [&](auto done) { pending = std::move(done); };
+    const auto before = bus.snapshot();
+    for (const std::optional<std::string> choice :
+         {std::optional<std::string>("C:/Músicas/faixa 🎵.mp4"), std::optional<std::string>()})
+    {
+        std::vector<std::string> answers;
+        handleRequest(bus, R"({"op":"chooseMediaFile"})", services,
+                      [&](std::string value) { answers.push_back(std::move(value)); });
+        REQUIRE(answers.empty());
+        REQUIRE(pending);
+        // A second picker would race the first one for the window.
+        const auto busy = reply(bus, services, R"({"op":"chooseMediaFile"})");
+        REQUIRE(busy["error"]["code"].str() == "Unavailable");
+        std::exchange(pending, nullptr)(choice);
+        REQUIRE(answers.size() == 1);
+        const auto result = parse(answers.front());
+        validate(result, definitions()["Response"]);
+        REQUIRE(result["ok"].boolean());
+        if (choice)
+        {
+            REQUIRE(result["path"].str() == *choice);
+            REQUIRE_FALSE(result.has("cancelled"));
+        }
+        else
+        {
+            REQUIRE(result["cancelled"].boolean());
+            REQUIRE_FALSE(result.has("path"));
+        }
+    }
+    REQUIRE(bus.snapshot() == before);
+}
 } // namespace

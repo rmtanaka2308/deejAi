@@ -638,6 +638,8 @@
         "JobUnavailable",
         "MediaUnreadable",
         "MediaWriteFailed",
+        "AudioUnavailable",
+        "Unavailable",
         "InternalError",
         "InvalidJson",
         "InvalidUtf8",

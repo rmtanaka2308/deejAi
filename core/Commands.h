@@ -34,6 +34,7 @@ enum class ErrorCode
     JobUnavailable,
     MediaUnreadable,
     MediaWriteFailed,
+    AudioUnavailable,
     InternalError,
 };
 

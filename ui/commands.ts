@@ -33,6 +33,8 @@ const messages = {
   MediaUnreadable: 'Não foi possível ler o áudio. Confira se o arquivo está acessível e se toca até o fim.',
   MediaWriteFailed: 'Não foi possível guardar o áudio. Confira o espaço livre e a permissão da pasta.',
   JobUnavailable: 'Esta ação não está disponível agora.',
+  AudioUnavailable: 'Nenhuma saída de som foi encontrada. Conecte fones ou caixas de som e tente de novo.',
+  Unavailable: 'Esta ação não está disponível agora.',
   InternalError: 'Algo deu errado no deejAi. Tente de novo.',
   InvalidJson: 'Não foi possível ler o pedido.',
   InvalidUtf8: 'O texto contém caracteres inválidos.',

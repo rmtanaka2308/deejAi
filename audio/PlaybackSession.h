@@ -1,0 +1,34 @@
+#pragma once
+#include "CommandBus.h"
+#include "PlaybackEngine.h"
+#include "Transport.h"
+#include <memory>
+
+namespace juce
+{
+class AudioDeviceManager;
+}
+
+namespace deejai
+{
+// Keeps a PlaybackEngine in step with the bus and plays it through the default output.
+// Message thread only. The bus must outlive the session, and the project must not be
+// replaced while the session exists.
+class PlaybackSession final : public Transport
+{
+  public:
+    // Without a manager, the session creates one for the system's devices.
+    PlaybackSession(CommandBus &, PlaybackEngine::ResolvePath, std::unique_ptr<juce::AudioDeviceManager> = {});
+    ~PlaybackSession() override;
+
+    std::optional<CommandError> play() override;
+    void pause() override;
+    void stop() override;
+    void seek(std::int64_t sample) override;
+    Status status() const override;
+
+  private:
+    struct Impl;
+    std::unique_ptr<Impl> impl;
+};
+} // namespace deejai
