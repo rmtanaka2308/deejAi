@@ -453,13 +453,18 @@ Json reply(CommandBus &bus, BridgeServices &services, const std::string &text)
     return result;
 }
 
+TEST_CASE("A missing playback engine is distinct from a missing output device")
+{
+    CommandBus bus;
+    rejected(bus, R"({"op":"play"})", "AudioEngineUnavailable", "op");
+    rejected(bus, R"({"op":"readTransport"})", "AudioEngineUnavailable", "op");
+}
+
 TEST_CASE("Transport requests reach the session without touching the project")
 {
     CommandBus bus;
     FakeTransport transport;
     BridgeServices services;
-    rejected(bus, R"({"op":"play"})", "AudioUnavailable", "op");
-    rejected(bus, R"({"op":"readTransport"})", "AudioUnavailable", "op");
     services.transport = &transport;
     success(bus, execute({{"kind", "add_track"}, {"id", generateId()}, {"name", "A"}}));
     const auto before = bus.snapshot();
@@ -492,6 +497,21 @@ TEST_CASE("Transport requests reach the session without touching the project")
     REQUIRE(bus.revision() == 1);
     REQUIRE(bus.canUndo());
     REQUIRE_FALSE(bus.canRedo());
+}
+
+TEST_CASE("A picker throwing after a synchronous answer cannot answer twice")
+{
+    CommandBus bus;
+    BridgeServices services;
+    services.chooseMediaFile = [](auto done) {
+        done(std::nullopt);
+        throw std::runtime_error("Dialog cleanup failed");
+    };
+    std::vector<std::string> answers;
+    handleRequest(bus, R"({"op":"chooseMediaFile"})", services,
+                  [&](std::string value) { answers.push_back(std::move(value)); });
+    REQUIRE(answers.size() == 1);
+    REQUIRE(parse(answers.front())["cancelled"].boolean());
 }
 
 TEST_CASE("The file picker answers once, after the person chooses or cancels")
