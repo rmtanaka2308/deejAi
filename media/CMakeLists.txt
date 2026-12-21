@@ -1,4 +1,5 @@
 find_package(FFMPEG REQUIRED)
+find_package(KeyFinder CONFIG REQUIRED)
 find_library(ONNXRUNTIME_LIBRARY NAMES onnxruntime REQUIRED)
 find_path(ONNXRUNTIME_INCLUDE_DIR onnxruntime_cxx_api.h REQUIRED)
 include(../cmake/BeatModel.cmake)
@@ -16,7 +17,7 @@ target_include_directories(deejai_media PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}")
 target_include_directories(deejai_media PRIVATE ${FFMPEG_INCLUDE_DIRS} ${ONNXRUNTIME_INCLUDE_DIR})
 target_compile_definitions(deejai_media PRIVATE DEEJAI_BEAT_MODEL="${beat_model}")
 target_link_directories(deejai_media PRIVATE ${FFMPEG_LIBRARY_DIRS})
-target_link_libraries(deejai_media PUBLIC core PRIVATE ${FFMPEG_LIBRARIES} "${ONNXRUNTIME_LIBRARY}")
+target_link_libraries(deejai_media PUBLIC core PRIVATE ${FFMPEG_LIBRARIES} "${ONNXRUNTIME_LIBRARY}" KeyFinder::keyfinder)
 
 if(BUILD_TESTING)
     add_executable(media_tests

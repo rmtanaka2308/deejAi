@@ -83,7 +83,7 @@ TEST_CASE("Diatonic progressions recover tonic and mode at either source rate", 
             CAPTURE(rate, static_cast<int>(key.tonic), key.mode == Major);
             const auto result = analyzeKeyEnergy(progression(key, rate), rate);
             CHECK(result.key == key);
-            CHECK(result.sectionAgreement == 0);
+            CHECK_FALSE(result.sectionAgreement);
         }
     }
 }
@@ -102,14 +102,15 @@ TEST_CASE("Section agreement falls when the last section changes key", "[keyEner
     pcm.insert(pcm.end(), other.begin(), other.end());
     const auto changed = analyzeKeyEnergy(pcm, rate);
     CHECK(changed.key == key);
-    CHECK(std::abs(changed.sectionAgreement - 2.0 / 3) < 1e-6);
+    REQUIRE(changed.sectionAgreement);
+    CHECK(std::abs(*changed.sectionAgreement - 2.0 / 3) < 1e-6);
 }
 
 TEST_CASE("Empty input has neither a key nor energy windows", "[keyEnergy]")
 {
     const auto result = analyzeKeyEnergy({}, 44100);
     CHECK_FALSE(result.key);
-    CHECK(result.sectionAgreement == 0);
+    CHECK_FALSE(result.sectionAgreement);
     CHECK(result.energy.empty());
 }
 
@@ -117,7 +118,7 @@ TEST_CASE("Silence has no key and every window stays at the floor", "[keyEnergy]
 {
     const auto result = analyzeKeyEnergy(std::vector<float>(16 * 44100), 44100);
     CHECK_FALSE(result.key);
-    CHECK(result.sectionAgreement == 0);
+    CHECK_FALSE(result.sectionAgreement);
     REQUIRE(result.energy.size() == 32);
     for (auto point : result.energy)
         CHECK(point.rmsDbfs == -120);
@@ -137,7 +138,7 @@ TEST_CASE("Short audio retains RMS levels and the partial tail in original sampl
         pcm.insert(pcm.end(), 123, 0.25f);
         const auto result = analyzeKeyEnergy(pcm, rate);
         CHECK_FALSE(result.key);
-        CHECK(result.sectionAgreement == 0);
+        CHECK_FALSE(result.sectionAgreement);
         REQUIRE(result.energy.size() == 3);
         CHECK(result.energy[0].startSample == 0);
         CHECK(result.energy[1].startSample == rate / 2);
@@ -182,4 +183,49 @@ TEST_CASE("Four minutes of key and energy analysis take less than six seconds in
     CHECK(result.sectionAgreement == 1);
     REQUIRE(result.energy.size() == 480);
     CHECK(result.energy.back().startSample == 240 * rate - rate / 2);
+}
+
+TEST_CASE("Only tonal sections contribute to agreement", "[keyEnergy]")
+{
+    constexpr MusicalKey key{C, Major};
+    const auto section = progression(key, 44100);
+    std::vector<float> pcm(section.size());
+    pcm.insert(pcm.end(), section.begin(), section.end());
+    const auto single = analyzeKeyEnergy(pcm, 44100);
+    CHECK(single.key == key);
+    CHECK_FALSE(single.sectionAgreement);
+    pcm.insert(pcm.end(), section.begin(), section.end());
+    const auto pair = analyzeKeyEnergy(pcm, 44100);
+    CHECK(pair.key == key);
+    CHECK(pair.sectionAgreement == 1);
+}
+
+TEST_CASE("One LSB of noise is unpitched but quiet music keeps its key", "[keyEnergy]")
+{
+    std::vector<float> noise(16 * 44100);
+    unsigned seed = 12345;
+    for (float &sample : noise)
+    {
+        seed = 1664525u * seed + 1013904223u;
+        sample = (seed >> 31) ? 1.0f / 32768 : -1.0f / 32768;
+    }
+    const auto silent = analyzeKeyEnergy(noise, 44100);
+    CHECK_FALSE(silent.key);
+    CHECK_FALSE(silent.sectionAgreement);
+    REQUIRE_FALSE(silent.energy.empty());
+    CHECK(std::abs(silent.energy.front().rmsDbfs + 90.309) < 0.001);
+
+    constexpr MusicalKey key{A, Minor};
+    auto quiet = progression(key, 44100);
+    for (float &sample : quiet)
+        sample *= 0.0125f; // About -50 dBFS RMS.
+    CHECK(analyzeKeyEnergy(quiet, 44100).key == key);
+}
+
+TEST_CASE("Odd sample rates keep half-second windows aligned", "[keyEnergy]")
+{
+    const auto result = analyzeKeyEnergy(std::vector<float>(3 * 11025), 11025);
+    REQUIRE(result.energy.size() == 6);
+    for (std::int64_t k = 0; k < 6; ++k)
+        CHECK(result.energy[k].startSample == k * 11025 / 2);
 }

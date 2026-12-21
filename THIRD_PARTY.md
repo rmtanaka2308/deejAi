@@ -45,6 +45,19 @@ Compiladas junto com o alvo `deejai_tracktion` a partir do código-fonte do Trac
 
 Outras bibliotecas presentes na árvore do Tracktion não são compiladas com as flags atuais: `doctest` (MIT, só com `TRACKTION_UNIT_TESTS=1`) e `airwindows` (MIT conforme `tracktion_engine.h`, só com `TRACKTION_AIR_WINDOWS=1`).
 
+## Tom via vcpkg
+
+| Biblioteca | Versão e SHA-256 do arquivo de origem | Licença |
+| --- | --- | --- |
+| [libkeyfinder](https://github.com/mixxxdj/libkeyfinder/archive/2.2.8.tar.gz) | `2.2.8` (commit `b33b5a88e04a5182dd19c38c57762925631118fd`), `a54fc6c5ff435bb4b447f175bc97f9081fb5abf0edd5d125e6f5215c8fff4d11` | GPL-3.0-or-later (`LICENSE` e cabeçalhos) |
+| [FFTW](https://www.fftw.org/fftw-3.3.10.tar.gz) | `3.3.10`, `56c932549852cddcfafdab3820b0200c7742675be92179e59e6215b340e26467` | GPL-2.0-or-later (`COPYRIGHT` e `COPYING`) |
+
+O alvo `deejai_media` liga a libkeyfinder e sua dependência FFTW de precisão dupla estaticamente em `x64-windows-static-md` e `x64-linux`. Nenhuma DLL nova vai para o instalador. A curva de energia não usa biblioteca externa.
+
+O [port da libkeyfinder](https://github.com/microsoft/vcpkg/tree/9818f30a97c7d9a6e00fc86708cd065773d16ec8/ports/libkeyfinder) e o [port local da FFTW](cmake/ports/fftw3/portfile.cmake) verificam os arquivos por SHA-512. O CMake original da FFTW 3.3.10 ainda declara 3.3.9 nos metadados gerados. O port compila o arquivo oficial sem alterações.
+
+Além das ferramentas já usadas pelo FFmpeg, o build usa `vcpkg-cmake-config` de `2026-07-21` (MIT, árvore Git `51befcb03097f8d19c1c59f9ec3625e69d85322a` no vcpkg fixado). Essa ferramenta não entra no binário.
+
 ## FFmpeg via vcpkg (modo manifesto)
 
 Compilado pelo vcpkg em modo manifesto ([vcpkg.json](vcpkg.json), baseline `9818f30a97c7d9a6e00fc86708cd065773d16ec8`, triplet `x64-windows-static-md` no Windows e `x64-linux` no Linux) e ligado de forma `PRIVATE` ao alvo `deejai_media`.

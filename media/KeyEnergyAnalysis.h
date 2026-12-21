@@ -49,13 +49,15 @@ struct EnergyPoint
 struct KeyEnergyAnalysis
 {
     std::optional<MusicalKey> key;
-    // Fraction of complete 8 s sections matching the global key, not a probability
-    // of correctness. Zero without a key or with fewer than two sections.
-    double sectionAgreement = 0;
+    // Fraction of complete tonal 8 s sections matching the global key, not a probability
+    // of correctness. Absent without a key or with fewer than two tonal sections.
+    std::optional<double> sectionAgreement;
     std::vector<EnergyPoint> energy;
 };
 
-// Offline only. Silence and clips shorter than 4 s have no key.
+// Offline only. Clips shorter than 4 s or at or below -80 dBFS RMS have no key.
+// Calls may overlap. The tonal stage serializes FFTW use and skips sections
+// at or below the same threshold. Rates below the analysis band yield no key.
 // Non-overlapping 500 ms RMS windows at the input rate, including any partial
 // tail. 0 dBFS corresponds to RMS 1.0; the floor is -120 dBFS.
 // Throws std::invalid_argument for non-positive rates or non-finite samples.
