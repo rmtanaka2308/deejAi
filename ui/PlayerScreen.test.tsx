@@ -382,3 +382,14 @@ it('keeps the position bar off until both songs are ready', async () => {
   expect(bar((await open(project(), 'failed')).page())).toContain('disabled')
   expect(bar((await open()).page())).not.toContain('disabled')
 })
+
+it('marks where one song passes to the other on the bar and in words', async () => {
+  const page = (await open()).page()
+  // 33 beats at 90 BPM are 22 s, the crossfade lasts 8 s and both songs end at 42 s.
+  const mark = page.match(/left:([\d.]+)%;width:([\d.]+)%/)!
+  expect(Number(mark[1])).toBeCloseTo(22 / 42 * 100, 3)
+  expect(Number(mark[2])).toBeCloseTo(8 / 42 * 100, 3)
+  expect(page.replaceAll('<!-- -->', '')).toContain('Passagem de 0:22 a 0:30')
+  const p = project()
+  expect((await open({ ...p, tracks: [p.tracks[0]] })).page()).not.toContain('Passagem de')
+})
