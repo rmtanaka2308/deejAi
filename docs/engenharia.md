@@ -157,7 +157,7 @@ O app tem um dono único do estado: o Modelo do projeto. Interface, IA e modo sa
 | Integração Spotify | C++ ou TypeScript | Login OAuth com PKCE, top artistas e músicas, playlists | Spotify Web API |
 | Integração MusicBrainz | C++ ou TypeScript | Gêneros e tags por artista e gravação, casamento por ISRC | MusicBrainz Web Service v2 |
 | Servidor da sala | C++ ou TypeScript | Sessão, convidados, votos, fila de temas, escolha da próxima faixa | WebSocket (arquitetura de rede em aberto) |
-| Letras | C++ ou TypeScript | Letra com o tempo de cada linha, para citar pela letra e encaixar frases | LRCLIB, opcional; Whisper só como reserva (sugestão, fase 3B) |
+| Letras | C++ ou TypeScript | Letra com o tempo de cada linha, para citar pela letra e encaixar frases | LRCLIB, opcional (sugestão, fase 3B) |
 | DJ automático | C++ | Ordena a fila, escolhe ponto de troca e tipo de transição, e monta a mixagem com comandos do barramento | Usa Analisador e Time-stretch |
 | Decks ao vivo | C++ | Tocar duas músicas com controle na hora. Pode precisar de um tocador nosso, fora do Tracktion (a decidir no teste de risco da fase 2) | JUCE; Signalsmith Stretch (sugestão) |
 | Memória da sala | C++ | O que os votos confirmaram e o gosto salvo. Contagem incompleta fica só na memória | SQLite, a mesma da biblioteca (sugestão) |
@@ -323,10 +323,10 @@ Pela roda de Camelot, combinam: o mesmo número e letra, um número acima ou aba
 
 **Letras (fase 3B, sugestão)**
 
-Servem para citar pela letra no chat (“o trecho que fala X”) e para encaixar as frases de um mashup (RF-40). A experiência de um projeto anterior de Ricardo orienta a escolha: o Whisper errava muito em voz cantada, e a letra pronta resolveu.
+Servem para citar pela letra no chat (“o trecho que fala X”) e para encaixar as frases de um mashup (RF-40). O app não transcreve a voz: a transcrição (Whisper) errava muito em voz cantada num projeto anterior de Ricardo e pesa demais para rodar no PC (decisão de Ricardo, 21/12/2026).
 
-1. **LRCLIB primeiro:** banco aberto de letras com o tempo de cada linha, buscado por título, artista e duração. O tempo de cada linha vira posição em batidas pela grade da análise. É opcional e pede aviso, porque precisa de internet e envia título e artista para fora.
-2. **Whisper só como reserva**, sem internet ou quando o LRCLIB não acha a música: modelo multilíngue, rodando sobre a voz separada com o volume aumentado antes, e com o resultado marcado como incerto para a pessoa corrigir.
+1. **LRCLIB:** banco aberto de letras com o tempo de cada linha, buscado por título, artista e duração. O tempo de cada linha vira posição em batidas pela grade da análise. É opcional e pede aviso, porque precisa de internet e envia título e artista para fora.
+2. **Sem letra, sem citar pela letra:** sem internet ou quando o LRCLIB não acha a música, a pessoa cita o trecho pela linha do tempo, como em qualquer música.
 3. **Onde tem voz não depende da letra:** sai do volume do stem de voz, que é mais simples e mais confiável que transcrever.
 
 **Sugestão de mashup (RF-40, sugestão a ajustar ouvindo)**
@@ -602,7 +602,7 @@ Três decisões vieram da conversa (1 a 3); as outras surgiram ao escrever este 
 | 11 | Guardar o gosto das pessoas | Só na sala aberta; salvar só do grupo; salvar também da pessoa | Salvar do grupo quando houver votos suficientes e da pessoa só com “lembrar de mim”, a partir dos votos no app. Conferir antes as regras do Spotify | Fase 4 |
 | 12 | Controladora física de DJ | Só mouse e teclado; aceitar controladoras MIDI | Só mouse e teclado primeiro | Fase 2 |
 | 13 | Velocidade ao longo da mixagem | Uma velocidade por grupo de músicas, com corte seco entre grupos; mudança gradual de BPM no projeto | A primeira no MVP. Hoje o projeto tem um BPM só, e mudá-lo desloca todos os clipes, inclusive os que já tocaram. A forma de gravar velocidades diferentes precisa de um ADR na tarefa F1-18 | Fase 1 |
-| 14 | Separação em stems e letras | Spleeter, Demucs; letra pronta (LRCLIB) ou transcrita (Whisper) | Decidido em 21/12/2026: Demucs. Letras: LRCLIB, com o Whisper só como reserva (sugestão) | Fase 3B |
+| 14 | Separação em stems e letras | Spleeter, Demucs; letra pronta (LRCLIB) ou transcrita (Whisper) | Decidido em 21/12/2026: Demucs, e sem Whisper, por errar em voz cantada e pesar demais. Letras: LRCLIB (sugestão) | Fase 3B |
 
 ### Base do app: C++ com JUCE ou Rust com fastframe
 
