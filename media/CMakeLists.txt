@@ -1,10 +1,12 @@
 find_package(FFMPEG REQUIRED)
+find_package(KeyFinder CONFIG REQUIRED)
 find_library(ONNXRUNTIME_LIBRARY NAMES onnxruntime REQUIRED)
 find_path(ONNXRUNTIME_INCLUDE_DIR onnxruntime_cxx_api.h REQUIRED)
 include(../cmake/BeatModel.cmake)
 
 add_library(deejai_media STATIC
     BeatAnalysis.cpp
+    KeyEnergyAnalysis.cpp
     LogMel.cpp
     ImportJob.cpp
     PlatformFile.cpp
@@ -15,11 +17,12 @@ target_include_directories(deejai_media PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}")
 target_include_directories(deejai_media PRIVATE ${FFMPEG_INCLUDE_DIRS} ${ONNXRUNTIME_INCLUDE_DIR})
 target_compile_definitions(deejai_media PRIVATE DEEJAI_BEAT_MODEL="${beat_model}")
 target_link_directories(deejai_media PRIVATE ${FFMPEG_LIBRARY_DIRS})
-target_link_libraries(deejai_media PUBLIC core PRIVATE ${FFMPEG_LIBRARIES} "${ONNXRUNTIME_LIBRARY}")
+target_link_libraries(deejai_media PUBLIC core PRIVATE ${FFMPEG_LIBRARIES} "${ONNXRUNTIME_LIBRARY}" KeyFinder::keyfinder)
 
 if(BUILD_TESTING)
     add_executable(media_tests
         tests/BeatAnalysisTests.cpp
+        tests/KeyEnergyAnalysisTests.cpp
         tests/BeatComparison.cpp
         tests/TestFixtures.cpp
         tests/ImportJobTests.cpp
@@ -45,7 +48,9 @@ if(BUILD_TESTING)
         JUCE_STANDALONE_APPLICATION=0)
 
     add_test(NAME media.beats COMMAND media_tests "[beats]")
+    add_test(NAME media.keyEnergy COMMAND media_tests "[keyEnergy]")
     if(CMAKE_BUILD_TYPE STREQUAL "Release")
+        add_test(NAME media.keyEnergyPerformance COMMAND media_tests "[keyEnergyPerformance]")
         add_test(NAME media.beatPerformance COMMAND media_tests "[beatPerformance]")
     endif()
     add_test(NAME media.formats COMMAND media_tests "[formats]")
