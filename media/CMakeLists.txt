@@ -10,6 +10,7 @@ add_library(deejai_media STATIC
     LogMel.cpp
     ImportJob.cpp
     PlatformFile.cpp
+    TimeStretch.cpp
     WavWriter.cpp
     MediaImporter.cpp)
 
@@ -27,7 +28,8 @@ if(BUILD_TESTING)
         tests/TestFixtures.cpp
         tests/ImportJobTests.cpp
         tests/MediaImporterTests.cpp
-        tests/MediaRobustnessTests.cpp)
+        tests/MediaRobustnessTests.cpp
+        tests/TimeStretchTests.cpp)
 
     target_include_directories(media_tests PRIVATE
         "${CMAKE_CURRENT_SOURCE_DIR}"
@@ -52,7 +54,11 @@ if(BUILD_TESTING)
     if(CMAKE_BUILD_TYPE STREQUAL "Release")
         add_test(NAME media.keyEnergyPerformance COMMAND media_tests "[keyEnergyPerformance]")
         add_test(NAME media.beatPerformance COMMAND media_tests "[beatPerformance]")
+        add_test(NAME media.stretchPerformance COMMAND media_tests "[stretchPerformance]")
     endif()
+    add_test(NAME media.stretch COMMAND media_tests "[stretch]")
+    # A process of its own, so memory freed by other tests cannot hide what this one uses.
+    add_test(NAME media.stretchMemory COMMAND media_tests "[stretchMemory]")
     add_test(NAME media.formats COMMAND media_tests "[formats]")
     add_test(NAME media.errors COMMAND media_tests "[errors]")
     add_test(NAME media.robustness COMMAND media_tests "[robustness]")
