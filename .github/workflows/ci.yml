@@ -11,14 +11,16 @@ on:
 permissions:
   contents: read
 
+# A new commit cancels the previous run of its pull request. Each commit on main has its own group:
+# sharing one would queue the runs and drop a waiting one when the next merge arrives.
 concurrency:
-  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.sha }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   # Only skips the build when every changed file is documentation, or when the project owner put the
   # `sem-build` label on the pull request (only in the run the label itself starts). Anything uncertain builds.
-  # Main always builds after a merge.
+  # Main applies the same documentation rule after a merge, but ignores the label.
   changes:
     name: changes
     runs-on: ubuntu-24.04
@@ -55,7 +57,9 @@ jobs:
           test -s "$RUNNER_TEMP/changed" || code=true
           while IFS= read -r -d '' file; do
             case "$file" in
-              docs/* | *.md) docs=$((docs + 1)) ;;
+              # The interface imports files from docs/ (design tokens), so a folder alone proves nothing.
+              # Only these formats, which no code reads, count as documentation.
+              *.md | docs/*.html | docs/*.json) docs=$((docs + 1)) ;;
               *) others=$((others + 1)); code=true ;;
             esac
           done < "$RUNNER_TEMP/changed"
@@ -80,7 +84,7 @@ jobs:
       - name: Set up Node.js
         uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
-          node-version: '22.23.5'
+          node-version: '22.24.0'
           cache: npm
           cache-dependency-path: ui/package-lock.json
 
@@ -118,17 +122,27 @@ jobs:
           cache-dependency-path: ui/package-lock.json
 
       - name: Configure vcpkg binary cache path
+        id: vcpkg-path
         shell: pwsh
         run: |
           $cacheDir = Join-Path $env:RUNNER_TEMP 'vcpkg-archives'
           New-Item -ItemType Directory -Force -Path $cacheDir | Out-Null
           "VCPKG_DEFAULT_BINARY_CACHE=$cacheDir" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          # Set by the runner image. A new image may bring a new compiler, which changes every package.
+          $image = if ($env:ImageVersion) { $env:ImageVersion } else { 'unknown' }
+          "image=$image" | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8 -Append
 
+      # An older cache is safe to start from: vcpkg only reuses a package whose hash of sources, port,
+      # options and compiler matches, and builds the others.
       - name: Restore vcpkg binary cache
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        id: vcpkg-cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ env.VCPKG_DEFAULT_BINARY_CACHE }}
-          key: windows-x64-vcpkg-${{ hashFiles('vcpkg.json', 'cmake/vcpkg-toolchain.cmake', 'cmake/ports/**') }}
+          key: windows-x64-vcpkg-${{ steps.vcpkg-path.outputs.image }}-${{ hashFiles('vcpkg.json', 'cmake/vcpkg-toolchain.cmake', 'cmake/ports/**') }}
+          restore-keys: |
+            windows-x64-vcpkg-${{ steps.vcpkg-path.outputs.image }}-
+            windows-x64-vcpkg-
 
       - name: Restore CMake dependencies cache
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -137,7 +151,7 @@ jobs:
             out/${{ matrix.dir }}/_deps
             !out/${{ matrix.dir }}/_deps/*-build
             out/${{ matrix.dir }}/sdk
-          key: windows-${{ matrix.config }}-cmake-deps-${{ hashFiles('CMakeLists.txt', 'CMakePresets.json', 'third_party/tracktion/CMakeLists.txt') }}
+          key: windows-${{ matrix.config }}-cmake-deps-${{ hashFiles('cmake/Dependencies.cmake', 'CMakePresets.json', 'third_party/tracktion/CMakeLists.txt') }}
 
       - name: Ensure WebView2 Runtime is installed
         shell: pwsh
@@ -181,6 +195,23 @@ jobs:
           BUILD_CONFIG: ${{ matrix.config }}
         run: build.cmd %BUILD_CONFIG%
 
+      # These two run even after a failed test or a cancelled run, or the next run would build FFmpeg again.
+      # CMake writes build.ninja last, so its presence means every vcpkg package was installed.
+      - name: Keep only the vcpkg packages in use
+        id: vcpkg-packages
+        if: ${{ always() && steps.vcpkg-cache.outputs.cache-hit != 'true' && hashFiles(format('out/{0}/build.ninja', matrix.dir)) != '' }}
+        shell: bash
+        env:
+          INSTALLED: out/${{ matrix.dir }}/vcpkg_installed
+        run: scripts/prune-vcpkg-cache.sh "$INSTALLED" "$VCPKG_DEFAULT_BINARY_CACHE" >> "$GITHUB_OUTPUT"
+
+      - name: Save vcpkg binary cache
+        if: ${{ always() && steps.vcpkg-packages.outputs.changed == 'true' }}
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ env.VCPKG_DEFAULT_BINARY_CACHE }}
+          key: ${{ steps.vcpkg-cache.outputs.cache-primary-key }}
+
   linux:
     name: linux (debug)
     needs: changes
@@ -223,22 +254,31 @@ jobs:
       - name: Set up Node.js
         uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
-          node-version: '22.23.5'
+          node-version: '22.24.0'
           cache: npm
           cache-dependency-path: ui/package-lock.json
 
       - name: Configure vcpkg binary cache path
+        id: vcpkg-path
         shell: bash
         run: |
           cache_dir="$RUNNER_TEMP/vcpkg-archives"
           mkdir -p "$cache_dir"
           echo "VCPKG_DEFAULT_BINARY_CACHE=$cache_dir" >> "$GITHUB_ENV"
+          # Set by the runner image. A new image may bring a new compiler, which changes every package.
+          echo "image=${ImageVersion:-unknown}" >> "$GITHUB_OUTPUT"
 
+      # An older cache is safe to start from: vcpkg only reuses a package whose hash of sources, port,
+      # options and compiler matches, and builds the others.
       - name: Restore vcpkg binary cache
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        id: vcpkg-cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ env.VCPKG_DEFAULT_BINARY_CACHE }}
-          key: linux-x64-vcpkg-${{ hashFiles('vcpkg.json', 'cmake/vcpkg-toolchain.cmake', 'cmake/ports/**') }}
+          key: linux-x64-vcpkg-${{ steps.vcpkg-path.outputs.image }}-${{ hashFiles('vcpkg.json', 'cmake/vcpkg-toolchain.cmake', 'cmake/ports/**') }}
+          restore-keys: |
+            linux-x64-vcpkg-${{ steps.vcpkg-path.outputs.image }}-
+            linux-x64-vcpkg-
 
       - name: Restore CMake dependencies cache
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -246,11 +286,25 @@ jobs:
           path: |
             out/ld/_deps
             !out/ld/_deps/*-build
-          key: linux-debug-cmake-deps-${{ hashFiles('CMakeLists.txt', 'CMakePresets.json', 'third_party/tracktion/CMakeLists.txt') }}
+          key: linux-debug-cmake-deps-${{ hashFiles('cmake/Dependencies.cmake', 'CMakePresets.json', 'third_party/tracktion/CMakeLists.txt') }}
 
       - name: Configure
         shell: bash
         run: cmake --preset linux-debug
+
+      # Saved before the build, so a failed test does not make the next run build FFmpeg again.
+      - name: Keep only the vcpkg packages in use
+        id: vcpkg-packages
+        if: ${{ steps.vcpkg-cache.outputs.cache-hit != 'true' }}
+        shell: bash
+        run: scripts/prune-vcpkg-cache.sh out/ld/vcpkg_installed "$VCPKG_DEFAULT_BINARY_CACHE" >> "$GITHUB_OUTPUT"
+
+      - name: Save vcpkg binary cache
+        if: ${{ steps.vcpkg-packages.outputs.changed == 'true' }}
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ env.VCPKG_DEFAULT_BINARY_CACHE }}
+          key: ${{ steps.vcpkg-cache.outputs.cache-primary-key }}
 
       - name: Build
         shell: bash
