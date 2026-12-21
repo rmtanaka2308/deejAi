@@ -47,7 +47,7 @@ ctest --preset linux-debug
 
 ## Integração contínua e formatação
 
-A CI do GitHub Actions roda em todo pull request e em push na `main`. Ela verifica a formatação C++ (`clang-format-18` com [.clang-format](.clang-format)), os tipos TypeScript (`tsc --noEmit`), a compilação e os testes no Windows (`debug` e `release`, com `build.cmd`) e no Linux (`debug`, com Clang e `xvfb-run`). O job final `ci` só passa quando todos os outros passam. Se o pull request só muda documentos (`docs/` ou arquivos `.md`), a compilação e os testes são pulados.
+A CI do GitHub Actions roda em todo pull request e em push na `main`. Ela verifica a formatação C++ (`clang-format-18` com [.clang-format](.clang-format)), os tipos TypeScript (`tsc --noEmit`), a compilação e os testes no Windows (`debug` e `release`, com `build.cmd`) e no Linux (`debug`, com Clang e `xvfb-run`). O job final `ci` só passa quando todos os outros passam. Se o pull request só muda documentos (arquivos `.md`, ou `.html` e `.json` em `docs/`), a compilação e os testes são pulados.
 
 Para conferir e formatar o código C++ localmente:
 

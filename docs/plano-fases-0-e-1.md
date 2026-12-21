@@ -26,7 +26,7 @@ Cada tarefa vira uma issue e as escolhas técnicas viram registros em [adr](adr/
 | Tarefa | Entrega | Critério de aceite | Quem | Depende de |
 | --- | --- | --- | --- | --- |
 | F0-1 | Projeto CMake com JUCE, janela e página React no WebView | Um comando compila e abre o app no Windows; React e C++ trocam uma mensagem nos dois sentidos | Codex | – |
-| F0-2 | CI no Windows e no Linux | Build, testes e formatação rodam em todo pull request, exceto build e testes quando ele muda só documentação ou tem a etiqueta `sem-build`; a formatação roda sempre, e a `main` compila tudo depois de integrar; falha bloqueia a entrada na `main` | Antigravity | F0-1 |
+| F0-2 | CI no Windows e no Linux | Build, testes e formatação rodam em todo pull request, exceto build e testes quando ele muda só documentação ou tem a etiqueta `sem-build`; a formatação roda sempre; depois de integrar, a `main` também roda build e testes, exceto quando a mudança é só de documentação, e ignora a etiqueta; falha bloqueia a entrada na `main` | Antigravity | F0-1 |
 | F0-3 | Teste de risco da linha do tempo | 32 faixas e 500 clipes com forma de onda, dentro do WebView, com zoom e rolagem: 95% dos quadros abaixo de 16,7 ms neste PC | Antigravity | F0-1 |
 | F0-4 | Teste de risco do áudio | Toca um WAV; mede latência e falhas com WASAPI compartilhado e exclusivo; a renderização offline do mesmo WAV bate com o original dentro da tolerância; as mesmas medidas, mais as alocações na thread de áudio, feitas com o [Tracktion Engine](comparativo.md) | Codex | F0-1 |
 | F0-5 | Tokens e componentes da [proposta C](design/README.md), escolhida pelo dono do projeto | Cores, tipografia, espaçamento e estados documentados, com contraste AA | Codex 6.3 | – |
