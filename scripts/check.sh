@@ -51,7 +51,9 @@ node --test bridge/tests/acceptance.test.ts
 if [ "$fast_only" = false ]; then
   step "Build e testes (debug)"
   case "$(uname -s)" in
-    MINGW* | MSYS* | CYGWIN*) cmd //c build.cmd debug ;;
+    # A cmd started from a background Git Bash does not inherit the shell's directory,
+    # so call build.cmd by its full path. build.cmd switches to its own folder itself.
+    MINGW* | MSYS* | CYGWIN*) cmd //c "$(cygpath -w "$PWD/build.cmd")" debug ;;
     Linux)
       cmake --preset linux-debug
       cmake --build --preset linux-debug --parallel 4
