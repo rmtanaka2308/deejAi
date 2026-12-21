@@ -8,11 +8,13 @@ function time(seconds: number) {
 }
 
 export function PlayerScreen({ player }: { player: ReturnType<typeof createPlayer> }) {
-  const { project: p, transport: t, files, imports, picking, listed, busy, error, soundError } =
+  const { project: p, transport: t, wanted, files, imports, picking, listed, busy, error, soundError } =
     useSyncExternalStore(player.subscribe, player.snapshot, player.snapshot)
   const ready = p && slots.every(slot => track(p, slot)?.clips.length)
   const playing = t?.state === 'playing'
   const unavailable = soundError || (t?.output === 'unavailable' && errorMessage('AudioUnavailable'))
+  const now = t ? (wanted ?? t.sample) / t.sampleRate : 0
+  const end = ready ? timing(p).end / p.sampleRate : 0
   const disabled = !ready || busy || t?.output !== 'ready'
   return <section className="player">
     <h2>Ouça a passagem entre duas músicas</h2>
@@ -35,7 +37,10 @@ export function PlayerScreen({ player }: { player: ReturnType<typeof createPlaye
           {(song ? 'Trocar a ' : 'Escolher a ') + label}</button>}
       </section>
     })}
-    <p className="clock">{time(t ? t.sample / t.sampleRate : 0)} / {time(ready ? timing(p).end / p.sampleRate : 0)}</p>
+    <p className="clock">{time(now)} / {time(end)}</p>
+    <input className="position" type="range" aria-label="Posição da música"
+      aria-valuetext={time(now) + ' de ' + time(end)} min={0} max={Math.floor(end)} value={Math.floor(now)}
+      disabled={!ready || !t} onChange={e => player.seek(Number(e.target.value) * t!.sampleRate)} />
     <div className="controls">
       <button disabled={disabled || playing} onClick={() => player.control('play')}>Tocar</button>
       <button disabled={!playing || busy} onClick={() => player.control('pause')}>Pausar</button>

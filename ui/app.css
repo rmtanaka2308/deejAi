@@ -23,6 +23,9 @@ main:has(.player) h1, .player h2, .player h3 { font-size: var(--size-title); mar
   overflow-wrap: anywhere;
 }
 .clock { font: var(--size-display) var(--font-number); }
+.position { width: 100%; height: var(--height-control); margin: 0; accent-color: var(--action); }
+.position:enabled { cursor: pointer; }
+.position:focus-visible { outline: 3px solid var(--focus); outline-offset: 3px; }
 .controls { display: flex; flex-wrap: wrap; gap: var(--space-sm); }
 .player button {
   color: inherit;

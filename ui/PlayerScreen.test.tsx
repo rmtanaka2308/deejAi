@@ -331,3 +331,54 @@ it('recovers a finished job once and leaves the old arrangement intact after rej
   await tick(2000)
   expect(app.edits()).toHaveLength(1)
 })
+
+const bar = (page: string) => page.match(/<input[^>]*type="range"[^>]*>/)?.[0] ?? ''
+
+it('shows a position bar that jumps once the person stops moving it', async () => {
+  const { player, page, requests, engine } = await open()
+  expect(bar(page())).toContain('aria-label="Posição da música"')
+  expect(bar(page())).toContain('max="42"')
+  await player.control('play')
+  const seeks = () => requests.filter(r => r.op === 'seek')
+  for (const second of [5, 12, 25]) {
+    player.seek(second * rate)
+    // The bar and the clock follow the hand, not the music that is still playing.
+    expect(bar(page())).toContain('value="' + second + '"')
+    await tick(60)
+  }
+  expect(page()).toContain('0:25 / 0:42')
+  expect(seeks()).toEqual([])
+  await tick(150)
+  expect(seeks()).toEqual([{ op: 'seek', sample: 25 * rate }])
+  expect(engine.status.state).toBe('playing')
+  engine.status.sample = 27 * rate
+  await tick(200)
+  expect(bar(page())).toContain('value="27"')
+})
+
+it('plays from the chosen point and lets stop and the end win over a pending jump', async () => {
+  const { player, page, requests, engine } = await open()
+  player.seek(10 * rate)
+  await player.control('play')
+  expect(requests.slice(-2)).toEqual([{ op: 'seek', sample: 10 * rate }, { op: 'play' }])
+  player.seek(20 * rate)
+  await player.control('stop')
+  await tick(1000)
+  expect(requests.filter(r => r.op === 'seek')).toHaveLength(1)
+  expect(bar(page())).toContain('value="0"')
+
+  await player.control('play')
+  engine.status.sample = 42 * rate
+  await tick(60)
+  // Grabbing the bar just as the music ends must not be undone by the automatic stop.
+  player.seek(15 * rate)
+  await tick(400)
+  expect(engine.status).toMatchObject({ state: 'playing', sample: 15 * rate })
+})
+
+it('keeps the position bar off until both songs are ready', async () => {
+  const p = project()
+  expect(bar((await open({ ...p, tracks: [p.tracks[0]] })).page())).toContain('disabled')
+  expect(bar((await open(project(), 'failed')).page())).toContain('disabled')
+  expect(bar((await open()).page())).not.toContain('disabled')
+})
