@@ -64,9 +64,17 @@ Tocar, pausar, parar e saltar não mudam o projeto: não passam pelo barramento 
 - Sem saída de som, `output` vale `unavailable` e `play` é recusado com `AudioUnavailable`. Quando uma placa aparece, a saída abre sozinha e `output` passa a `ready`.
 - Se o motor não conseguir carregar o projeto (por exemplo, um clipe depois de 48 horas), `output` vale `unavailable` e `play`, `pause`, `stop` e `seek` são recusados com `InternalError` até uma mudança que ele aceite, como desfazer.
 - Não há evento de posição. Para acompanhar a reprodução, a tela chama `readTransport` no ritmo de que precisa, no máximo cerca de 30 vezes por segundo.
-- Fora do app, sem sessão de reprodução, essas operações são recusadas com `AudioUnavailable`.
+- Sem sessão de reprodução, inclusive quando o motor não abriu no app, essas operações são recusadas com `AudioEngineUnavailable`.
 
 Para montar uma passagem entre duas músicas bastam os comandos de sempre: duas faixas, um clipe em cada uma e `set_clip_fades` para o fim do primeiro e o começo do segundo. O início do clipe é em batidas e a duração em amostras. Clipes sobrepostos se somam.
+
+### Tela provisória da fase 1
+
+A tela reserva os nomes “Primeira música” e “Segunda música” para encontrar as faixas no retrato, independentemente da ordem de criação. Os comandos usam seus UUIDs. A passagem dura oito segundos para dar tempo de ouvir a troca. O limite é metade da música mais curta, arredondada para baixo em amostras, para preservar um trecho de cada música sozinha. “Ouvir a passagem” começa três segundos antes da sobreposição ou no início, se faltar tempo. Ao fim, a tela para e volta ao início.
+
+O seletor abre para um lugar por vez. As duas importações podem correr juntas. Enquanto uma troca está em andamento, a montagem anterior continua tocando. Falha ou cancelamento da importação a preserva. Após o sucesso, a tela para a reprodução, monta em um único grupo e espera a pessoa tocar de novo. Desfazer restaura a montagem anterior. A importação da mídia tem seu próprio passo de desfazer.
+
+Para recuperar uma recarga, a tela guarda em `history.state` o UUID do projeto, os trabalhos pendentes por lugar e os nomes de arquivo e avisos por mídia. Guarda só o nome, sem o caminho de origem. Enquanto espera a resposta de `startJob`, registra os trabalhos já conhecidos para identificar o novo na lista. A montagem espera o resultado e a mídia no retrato. Depois de cada grupo, a tela relê o projeto antes de montar a próxima música. Trabalhos já tratados não voltam à fila ao desfazer ou recarregar.
 
 ## Seletor de arquivos
 

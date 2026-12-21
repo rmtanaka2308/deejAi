@@ -373,7 +373,7 @@ class Application final : public juce::JUCEApplication, private juce::Timer, pri
         catch (const std::exception &e)
         {
             // The engine needs a writable temporary folder. Without it the app still opens,
-            // and the bridge answers transport requests with AudioUnavailable.
+            // and the bridge answers transport requests with AudioEngineUnavailable.
             std::cerr << "Playback is unavailable: " << e.what() << std::endl;
         }
     }

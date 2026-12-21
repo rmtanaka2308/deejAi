@@ -694,6 +694,7 @@
         "MediaUnreadable",
         "MediaWriteFailed",
         "AudioUnavailable",
+        "AudioEngineUnavailable",
         "Unavailable",
         "InternalError",
         "InvalidJson",

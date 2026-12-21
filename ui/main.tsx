@@ -4,10 +4,14 @@ import { getNativeFunction } from '@juce-framework/webview'
 import { listenForStatus, requestVersion } from './bridge'
 import { Status } from './Status'
 import { BenchmarkConfig, TimelineBenchmarkApp } from './TimelineBenchmarkApp'
-import { testCommands } from './commandTransport'
+import { nativeTransport, testCommands } from './commandTransport'
+import { createClient } from './commands'
+import { createPlayer } from './player'
+import { PlayerScreen } from './PlayerScreen'
 import './app.css'
 
 function App() {
+  const [player] = useState(() => createPlayer(createClient(nativeTransport)))
   const [version, setVersion] = useState('')
   const [status, setStatus] = useState('')
   const [error, setError] = useState('')
@@ -32,9 +36,11 @@ function App() {
     } else backend.emitEvent('interfaceReady', { version, status })
   }, [version, status])
 
+  const selfTest = (window.__JUCE__?.initialisationData as { selfTest?: boolean[] })?.selfTest?.[0]
   return <>
     <h1>deejAi</h1>
-    <Status version={version} status={status} error={error} />
+    {!selfTest && <PlayerScreen player={player} />}
+    <Status version={version} status={selfTest ? status : ''} error={error} />
   </>
 }
 
