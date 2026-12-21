@@ -5,11 +5,14 @@ import {
   classifyAgentErrorText,
   codexNotReleasedError,
   notLoggedInError,
+  windowsCmdShimError,
 } from './errors.ts'
 import {
   assertLoopbackMcpTarget,
   buildChildEnv,
   createIsolatedWorkspace,
+  isSpawnEinval,
+  isWindowsBatchShim,
 } from './isolation.ts'
 import type {
   AgentCommandOptions,
@@ -19,6 +22,48 @@ import type {
   LaunchSpec,
   McpServerTarget,
 } from './types.ts'
+
+export const DEFAULT_CODEX_MCP_APPROVAL_METHODS = [
+  'item/mcpToolCall/requestApproval',
+  'mcpServer/elicitation/request',
+] as const
+
+const DENIED_CODEX_APPROVAL_METHODS = new Set([
+  'item/commandExecution/requestApproval',
+  'item/fileChange/requestApproval',
+  'item/permissions/requestApproval',
+  'execCommandApproval',
+  'applyPatchApproval',
+])
+
+function extractMcpServerName(params: Record<string, unknown>): string | undefined {
+  for (const key of ['server', 'serverName', 'mcpServer']) {
+    if (typeof params[key] === 'string' && params[key]) return params[key] as string
+  }
+  const item = params.item as Record<string, unknown> | undefined
+  if (item && typeof item.server === 'string' && item.server) return item.server
+  return undefined
+}
+
+export function decideCodexServerRequest(
+  method: string,
+  params: Record<string, unknown>,
+  allowedServerName: string,
+  mcpApprovalMethods: readonly string[] = DEFAULT_CODEX_MCP_APPROVAL_METHODS,
+): { decision: 'accept' | 'decline'; blocked: boolean } {
+  if (DENIED_CODEX_APPROVAL_METHODS.has(method)) {
+    return { decision: 'decline', blocked: true }
+  }
+  if (mcpApprovalMethods.includes(method)) {
+    const server = extractMcpServerName(params)
+    if (server === allowedServerName) {
+      return { decision: 'accept', blocked: false }
+    }
+    return { decision: 'decline', blocked: true }
+  }
+  // Fail closed on any unrecognized approval/control request.
+  return { decision: 'decline', blocked: true }
+}
 
 export function buildCodexLaunchSpec(
   mcp: McpServerTarget,
@@ -197,32 +242,54 @@ export async function checkCodexStatus(options?: AgentCommandOptions): Promise<A
 
   const workspace = createIsolatedWorkspace('codex-status')
   const command = options.command ?? 'codex'
+  const childEnv = buildChildEnv(options.env)
+  if (isWindowsBatchShim(command, childEnv)) {
+    workspace.cleanup()
+    return {
+      agent: 'codex',
+      available: false,
+      loggedIn: false,
+      error: windowsCmdShimError('codex'),
+    }
+  }
   const args = [...(options.commandArgsPrefix ?? []), 'app-server']
 
   try {
-    const child = spawn(command, args, {
-      cwd: workspace.path,
-      env: buildChildEnv(options.env),
-      stdio: ['pipe', 'pipe', 'pipe'],
-      windowsHide: true,
-    })
-
-    const spawnResult = await new Promise<'ok' | 'enoent' | 'error'>(resolveSpawn => {
-      child.once('spawn', () => resolveSpawn('ok'))
-      child.once('error', (err: Error & { code?: string }) => {
-        resolveSpawn(err.code === 'ENOENT' ? 'enoent' : 'error')
+    let child: ChildProcess
+    try {
+      child = spawn(command, args, {
+        cwd: workspace.path,
+        env: childEnv,
+        stdio: ['pipe', 'pipe', 'pipe'],
+        windowsHide: true,
       })
-    })
-
-    if (spawnResult === 'enoent') {
+    } catch (err) {
       return {
         agent: 'codex',
         available: false,
         loggedIn: false,
-        error: agentNotInstalledError('codex'),
+        error: isSpawnEinval(err) ? windowsCmdShimError('codex') : agentNotInstalledError('codex'),
       }
     }
-    if (spawnResult === 'error') {
+
+    const spawnResult = await new Promise<'ok' | 'enoent' | 'einval' | 'error'>(resolveSpawn => {
+      child.once('spawn', () => resolveSpawn('ok'))
+      child.once('error', (err: Error & { code?: string }) => {
+        if (err.code === 'EINVAL') resolveSpawn('einval')
+        else if (err.code === 'ENOENT') resolveSpawn('enoent')
+        else resolveSpawn('error')
+      })
+    })
+
+    if (spawnResult === 'einval') {
+      return {
+        agent: 'codex',
+        available: false,
+        loggedIn: false,
+        error: windowsCmdShimError('codex'),
+      }
+    }
+    if (spawnResult === 'enoent' || spawnResult === 'error') {
       return {
         agent: 'codex',
         available: false,
@@ -289,6 +356,8 @@ export async function startCodexSession(options: BridgeSessionOptions): Promise<
     throw new Error(err.message)
   }
 
+  const allowedServerName = options.mcp.serverName ?? 'deejai'
+  const mcpApprovalMethods = options.codexMcpApprovalMethods ?? DEFAULT_CODEX_MCP_APPROVAL_METHODS
   const workspace = createIsolatedWorkspace('codex', options.projectDir)
   const launchSpec = buildCodexLaunchSpec(options.mcp, {
     ...options,
@@ -302,16 +371,29 @@ export async function startCodexSession(options: BridgeSessionOptions): Promise<
     workspace.cleanup()
   }
 
+  const childEnv = buildChildEnv(options.env)
+  if (isWindowsBatchShim(launchSpec.command, childEnv)) {
+    cleanup()
+    const agentErr = windowsCmdShimError('codex')
+    options.onEvent({ type: 'error', error: agentErr })
+    throw new Error(agentErr.message)
+  }
+
   let child: ChildProcess
   try {
     child = spawn(launchSpec.command, launchSpec.args, {
       cwd: launchSpec.cwd,
-      env: buildChildEnv(options.env),
+      env: childEnv,
       stdio: ['pipe', 'pipe', 'pipe'],
       windowsHide: true,
     })
   } catch (error) {
     cleanup()
+    if (isSpawnEinval(error)) {
+      const agentErr = windowsCmdShimError('codex')
+      options.onEvent({ type: 'error', error: agentErr })
+      throw new Error(agentErr.message)
+    }
     throw error
   }
 
@@ -326,6 +408,12 @@ export async function startCodexSession(options: BridgeSessionOptions): Promise<
       if (settled) return
       settled = true
       cleanup()
+      if (err.code === 'EINVAL') {
+        const agentErr = windowsCmdShimError('codex')
+        options.onEvent({ type: 'error', error: agentErr })
+        rejectSpawn(new Error(agentErr.message))
+        return
+      }
       if (err.code === 'ENOENT') {
         const agentErr = agentNotInstalledError('codex')
         options.onEvent({ type: 'error', error: agentErr })
@@ -405,14 +493,22 @@ export async function startCodexSession(options: BridgeSessionOptions): Promise<
         })
       }
     },
-    (id, method) => {
-      // Defense in depth (RNF-06): never approve native shell or file access.
-      rpc.respond(id, { decision: 'decline' })
-      options.onEvent({
-        type: 'isolation_blocked',
-        tool: method,
-        reason: 'Acesso nativo a arquivos e terminal bloqueado pelo deejAi (RNF-06).',
-      })
+    (id, method, params) => {
+      // Defense in depth (RNF-06): block native shell/file/permissions and approve only deejai MCP tools.
+      const { decision, blocked } = decideCodexServerRequest(
+        method,
+        params,
+        allowedServerName,
+        mcpApprovalMethods,
+      )
+      rpc.respond(id, { decision })
+      if (blocked) {
+        options.onEvent({
+          type: 'isolation_blocked',
+          tool: method,
+          reason: 'Acesso nativo a arquivos e terminal bloqueado pelo deejAi (RNF-06).',
+        })
+      }
     },
   )
 

@@ -1,4 +1,4 @@
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import type { McpServerTarget } from './types.ts'
@@ -80,9 +80,60 @@ export function writeEphemeralMcpConfig(config: Record<string, unknown>): Epheme
   }
 }
 
+function shouldStripClaudeSessionVar(key: string): boolean {
+  const upper = key.toUpperCase()
+  if (upper === 'CLAUDECODE') return true
+  if (!upper.startsWith('CLAUDE_CODE_')) return false
+  // Keep login/authentication variables (such as CLAUDE_CODE_OAUTH_TOKEN) while stripping active-session markers.
+  if (/(OAUTH|AUTH|LOGIN|TOKEN)/.test(upper)) return false
+  return true
+}
+
 export function buildChildEnv(
   overrides?: Record<string, string | undefined>,
+  baseEnv: Record<string, string | undefined> = process.env,
 ): Record<string, string | undefined> {
-  if (!overrides) return { ...process.env }
-  return { ...process.env, ...overrides }
+  const env: Record<string, string | undefined> = {}
+  for (const [key, value] of Object.entries(baseEnv)) {
+    if (shouldStripClaudeSessionVar(key)) continue
+    env[key] = value
+  }
+  if (!overrides) return env
+  for (const [key, value] of Object.entries(overrides)) {
+    if (value === undefined) {
+      delete env[key]
+    } else {
+      env[key] = value
+    }
+  }
+  return env
+}
+
+export function isSpawnEinval(err: unknown): boolean {
+  return Boolean(err && typeof err === 'object' && (err as { code?: unknown }).code === 'EINVAL')
+}
+
+export function isWindowsBatchShim(
+  command: string,
+  env?: Record<string, string | undefined>,
+  platform: string = process.platform,
+): boolean {
+  const trimmed = command.trim()
+  if (/\.(cmd|bat)$/i.test(trimmed)) return true
+  if (platform !== 'win32') return false
+  if (!trimmed || /[\\/]/.test(trimmed) || /\.[^.\\/]+$/.test(trimmed)) return false
+
+  const rawPath = env?.PATH ?? env?.Path ?? process.env.PATH ?? process.env.Path ?? ''
+  let sawBatch = false
+  for (const entry of rawPath.split(';')) {
+    const dir = entry.trim().replace(/^"|"$/g, '')
+    if (!dir) continue
+    if (existsSync(join(dir, `${trimmed}.exe`)) || existsSync(join(dir, `${trimmed}.com`))) {
+      return false
+    }
+    if (existsSync(join(dir, `${trimmed}.cmd`)) || existsSync(join(dir, `${trimmed}.bat`))) {
+      sawBatch = true
+    }
+  }
+  return sawBatch
 }
