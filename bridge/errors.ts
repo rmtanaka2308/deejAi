@@ -1,0 +1,80 @@
+import type { AgentError, AgentKind } from './types.ts'
+
+export function agentNotInstalledError(agent: AgentKind): AgentError {
+  if (agent === 'claude') {
+    return {
+      code: 'agent_not_installed',
+      message: 'O Claude Code não está instalado neste computador.',
+      hint: 'Instale o Claude Code da Anthropic, faça login com "claude auth login" e tente de novo.',
+    }
+  }
+  return {
+    code: 'agent_not_installed',
+    message: 'O Codex não está instalado neste computador.',
+    hint: 'Instale o Codex da OpenAI, entre na sua conta com "codex login" e tente de novo.',
+  }
+}
+
+export function codexNotReleasedError(): AgentError {
+  return {
+    code: 'agent_not_released',
+    message: 'O Codex ainda não foi liberado no deejAi.',
+    hint: 'Ele aguarda a conferência manual de isolamento neste computador para garantir que não acesse arquivos nem o terminal.',
+  }
+}
+
+export function notLoggedInError(agent: AgentKind): AgentError {
+  if (agent === 'claude') {
+    return {
+      code: 'not_logged_in',
+      message: 'Você ainda não entrou na sua conta do Claude Code.',
+      hint: 'Abra o terminal, rode "claude auth login" para entrar na sua assinatura e tente de novo.',
+    }
+  }
+  return {
+    code: 'not_logged_in',
+    message: 'Você ainda não entrou na sua conta do Codex.',
+    hint: 'Abra o terminal, rode "codex login" (ou entre com ChatGPT) e tente de novo.',
+  }
+}
+
+export function outOfCreditError(agent: AgentKind): AgentError {
+  if (agent === 'claude') {
+    return {
+      code: 'out_of_credit',
+      message: 'Acabou o crédito ou o limite de uso da sua conta do Claude Code.',
+      hint: 'Confira o saldo mensal de uso programático da sua assinatura Claude antes de tentar de novo.',
+    }
+  }
+  return {
+    code: 'out_of_credit',
+    message: 'Acabou o crédito ou o limite de uso da sua conta do Codex.',
+    hint: 'Confira o limite da sua conta OpenAI/ChatGPT antes de tentar de novo.',
+  }
+}
+
+export function classifyAgentErrorText(agent: AgentKind, rawText: string): AgentError {
+  const text = rawText.toLowerCase()
+  if (
+    /credit|insufficient_quota|usage limit|quota exceeded|out of credits|billing|rate.?limit|limit reached/.test(
+      text,
+    )
+  ) {
+    return outOfCreditError(agent)
+  }
+  if (
+    /not logged in|login required|unauthenticated|unauthorized|auth login|codex login|sign in|authentication/.test(
+      text,
+    )
+  ) {
+    return notLoggedInError(agent)
+  }
+  return {
+    code: 'agent_error',
+    message:
+      agent === 'claude'
+        ? 'O Claude Code encontrou um erro ao responder.'
+        : 'O Codex encontrou um erro ao responder.',
+    hint: 'Tente enviar o pedido novamente. Se continuar, confira a conexão e a conta do agente.',
+  }
+}

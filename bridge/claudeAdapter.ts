@@ -1,0 +1,365 @@
+import { spawn, type ChildProcess } from 'node:child_process'
+import { randomUUID } from 'node:crypto'
+import { createInterface } from 'node:readline'
+import {
+  agentNotInstalledError,
+  classifyAgentErrorText,
+  notLoggedInError,
+} from './errors.ts'
+import {
+  assertLoopbackMcpTarget,
+  buildChildEnv,
+  createIsolatedWorkspace,
+  writeEphemeralMcpConfig,
+} from './isolation.ts'
+import type {
+  AgentCommandOptions,
+  AgentSession,
+  AgentStatus,
+  BridgeSessionOptions,
+  LaunchSpec,
+  McpServerTarget,
+} from './types.ts'
+
+export function buildClaudeMcpConfig(mcp: McpServerTarget): Record<string, unknown> {
+  const target = assertLoopbackMcpTarget(mcp)
+  return {
+    mcpServers: {
+      [target.serverName]: {
+        type: 'http',
+        url: target.url,
+        headers: {
+          Authorization: `Bearer ${target.token}`,
+        },
+      },
+    },
+  }
+}
+
+export function buildClaudeLaunchSpec(
+  mcp: McpServerTarget,
+  options?: AgentCommandOptions & { cwd?: string; mcpConfigPath?: string },
+): LaunchSpec {
+  const target = assertLoopbackMcpTarget(mcp)
+  const mcpConfig = buildClaudeMcpConfig(target)
+  const mcpConfigPath = options?.mcpConfigPath ?? ''
+  return {
+    agent: 'claude',
+    command: options?.command ?? 'claude',
+    args: [
+      ...(options?.commandArgsPrefix ?? []),
+      '--print',
+      '--verbose',
+      '--input-format',
+      'stream-json',
+      '--output-format',
+      'stream-json',
+      '--include-partial-messages',
+      '--tools',
+      '',
+      '--strict-mcp-config',
+      '--mcp-config',
+      mcpConfigPath,
+      '--restricted',
+      '--disable-slash-commands',
+      '--no-chrome',
+      '--no-session-persistence',
+      '--permission-mode',
+      'dontAsk',
+      '--permission-prompts',
+      'none',
+      '--allowedTools',
+      `mcp__${target.serverName}__*`,
+    ],
+    cwd: options?.cwd ?? '',
+    mcpConfigPath: mcpConfigPath || undefined,
+    mcpConfig,
+  }
+}
+
+function runCommandOutput(
+  command: string,
+  args: string[],
+  env: Record<string, string | undefined>,
+  timeoutMs = 5000,
+): Promise<{ code: number | null; stdout: string; stderr: string; enoent: boolean }> {
+  return new Promise(resolvePromise => {
+    const child = spawn(command, args, {
+      stdio: ['ignore', 'pipe', 'pipe'],
+      env,
+      windowsHide: true,
+    })
+    let stdout = ''
+    let stderr = ''
+    let settled = false
+    const finish = (result: { code: number | null; stdout: string; stderr: string; enoent: boolean }) => {
+      if (settled) return
+      settled = true
+      clearTimeout(timer)
+      resolvePromise(result)
+    }
+    const timer = setTimeout(() => {
+      child.kill('SIGKILL')
+      finish({ code: null, stdout, stderr, enoent: false })
+    }, timeoutMs)
+
+    child.stdout?.setEncoding('utf8')
+    child.stdin?.on('error', () => {
+    // Ignore EPIPE when the child exits while input is in flight.
+  })
+  child.stderr?.setEncoding('utf8')
+    child.stdout?.on('data', (chunk: string) => {
+      stdout += chunk
+    })
+    child.stderr?.on('data', (chunk: string) => {
+      stderr += chunk
+    })
+    child.once('error', (err: Error & { code?: string }) => {
+      finish({ code: null, stdout, stderr: err.message, enoent: err.code === 'ENOENT' })
+    })
+    child.once('close', (code: number | null) => {
+      finish({ code, stdout, stderr, enoent: false })
+    })
+  })
+}
+
+export async function checkClaudeStatus(options?: AgentCommandOptions): Promise<AgentStatus> {
+  const command = options?.command ?? 'claude'
+  const args = [...(options?.commandArgsPrefix ?? []), 'auth', 'status', '--json']
+  const result = await runCommandOutput(command, args, buildChildEnv(options?.env))
+
+  if (result.enoent) {
+    return {
+      agent: 'claude',
+      available: false,
+      loggedIn: false,
+      error: agentNotInstalledError('claude'),
+    }
+  }
+
+  try {
+    const parsed = JSON.parse(result.stdout.trim()) as { loggedIn?: boolean; authenticated?: boolean }
+    if (parsed.loggedIn === true || parsed.authenticated === true) {
+      return { agent: 'claude', available: true, loggedIn: true }
+    }
+  } catch {
+    // Non-JSON output is treated as not logged in below.
+  }
+
+  return {
+    agent: 'claude',
+    available: true,
+    loggedIn: false,
+    error: notLoggedInError('claude'),
+  }
+}
+
+function waitForExit(child: ChildProcess, timeoutMs: number): Promise<void> {
+  if (child.exitCode !== null || child.signalCode !== null) return Promise.resolve()
+  return new Promise(resolvePromise => {
+    const timer = setTimeout(() => {
+      child.kill('SIGKILL')
+      resolvePromise()
+    }, timeoutMs)
+    child.once('exit', () => {
+      clearTimeout(timer)
+      resolvePromise()
+    })
+  })
+}
+
+export async function startClaudeSession(options: BridgeSessionOptions): Promise<AgentSession> {
+  const mcpConfig = buildClaudeMcpConfig(options.mcp)
+  const workspace = createIsolatedWorkspace('claude', options.projectDir)
+  const mcpFile = writeEphemeralMcpConfig(mcpConfig)
+  const launchSpec = buildClaudeLaunchSpec(options.mcp, {
+    ...options,
+    cwd: workspace.path,
+    mcpConfigPath: mcpFile.path,
+  })
+
+  let cleaned = false
+  const cleanup = () => {
+    if (cleaned) return
+    cleaned = true
+    mcpFile.cleanup()
+    workspace.cleanup()
+  }
+
+  let child: ChildProcess
+  try {
+    child = spawn(launchSpec.command, launchSpec.args, {
+      cwd: launchSpec.cwd,
+      env: buildChildEnv(options.env),
+      stdio: ['pipe', 'pipe', 'pipe'],
+      windowsHide: true,
+    })
+  } catch (error) {
+    cleanup()
+    throw error
+  }
+
+  await new Promise<void>((resolveSpawn, rejectSpawn) => {
+    let settled = false
+    const onSpawn = () => {
+      if (settled) return
+      settled = true
+      resolveSpawn()
+    }
+    const onError = (err: Error & { code?: string }) => {
+      if (settled) return
+      settled = true
+      cleanup()
+      if (err.code === 'ENOENT') {
+        const agentErr = agentNotInstalledError('claude')
+        options.onEvent({ type: 'error', error: agentErr })
+        rejectSpawn(new Error(agentErr.message))
+        return
+      }
+      rejectSpawn(err)
+    }
+    child.once('spawn', onSpawn)
+    child.once('error', onError)
+  })
+
+  const toolNamesById = new Map<string, string>()
+  let turnText = ''
+  let interruptRequested = false
+  let stopRequested = false
+  let stoppedEmitted = false
+  let stderrText = ''
+
+  const emitStopped = (reason: 'requested' | 'exited' | 'crashed') => {
+    if (stoppedEmitted) return
+    stoppedEmitted = true
+    options.onEvent({ type: 'stopped', reason })
+  }
+
+  child.stdin?.on('error', () => {
+    // Ignore EPIPE when the child exits while input is in flight.
+  })
+  child.stderr?.setEncoding('utf8')
+  child.stderr?.on('data', (chunk: string) => {
+    stderrText += chunk
+  })
+
+  const rl = child.stdout ? createInterface({ input: child.stdout, crlfDelay: Infinity }) : null
+  rl?.on('line', (line: string) => {
+    const trimmed = line.trim()
+    if (!trimmed) return
+    let msg: Record<string, unknown>
+    try {
+      msg = JSON.parse(trimmed) as Record<string, unknown>
+    } catch {
+      return
+    }
+
+    if (msg.type === 'stream_event') {
+      const event = msg.event as {
+        type?: string
+        delta?: { type?: string; text?: string }
+      } | undefined
+      if (event?.type === 'content_block_delta' && event.delta?.type === 'text_delta' && typeof event.delta.text === 'string') {
+        turnText += event.delta.text
+        options.onEvent({ type: 'text_delta', text: event.delta.text })
+      }
+      return
+    }
+
+    if (msg.type === 'assistant') {
+      const content = (msg.message as { content?: Array<Record<string, unknown>> } | undefined)?.content
+      if (Array.isArray(content)) {
+        for (const block of content) {
+          if (block.type === 'tool_use' && typeof block.id === 'string' && typeof block.name === 'string') {
+            toolNamesById.set(block.id, block.name)
+            options.onEvent({
+              type: 'tool_call',
+              id: block.id,
+              name: block.name,
+              input: block.input ?? {},
+            })
+          }
+        }
+      }
+      return
+    }
+
+    if (msg.type === 'user') {
+      const content = (msg.message as { content?: Array<Record<string, unknown>> } | undefined)?.content
+      if (Array.isArray(content)) {
+        for (const block of content) {
+          if (block.type === 'tool_result' && typeof block.tool_use_id === 'string') {
+            options.onEvent({
+              type: 'tool_result',
+              id: block.tool_use_id,
+              name: toolNamesById.get(block.tool_use_id) ?? 'unknown',
+              output: block.content,
+              isError: Boolean(block.is_error),
+            })
+          }
+        }
+      }
+      return
+    }
+
+    if (msg.type === 'result') {
+      const isError = Boolean(msg.is_error)
+      const resultText = typeof msg.result === 'string' ? msg.result : turnText
+      const interrupted = msg.subtype === 'interrupted' || interruptRequested
+      turnText = ''
+      interruptRequested = false
+      if (isError) {
+        options.onEvent({ type: 'error', error: classifyAgentErrorText('claude', resultText) })
+      } else {
+        options.onEvent({ type: 'turn_completed', text: resultText, interrupted })
+      }
+    }
+  })
+
+  child.once('close', (code: number | null) => {
+    rl?.close()
+    cleanup()
+    if (stopRequested) {
+      emitStopped('requested')
+      return
+    }
+    if (code !== 0 && stderrText.trim().length > 0) {
+      options.onEvent({ type: 'error', error: classifyAgentErrorText('claude', stderrText) })
+    }
+    emitStopped(code === 0 ? 'exited' : 'crashed')
+  })
+
+  return {
+    agent: 'claude',
+    launchSpec,
+    async sendPrompt(prompt: string) {
+      if (!child.stdin || child.stdin.destroyed) {
+        throw new Error('Claude session is not accepting input.')
+      }
+      turnText = ''
+      interruptRequested = false
+      child.stdin.write(`${JSON.stringify({ type: 'user', message: { role: 'user', content: prompt } })}\n`)
+    },
+    async interrupt() {
+      if (!child.stdin || child.stdin.destroyed) return
+      interruptRequested = true
+      child.stdin.write(
+        `${JSON.stringify({
+          type: 'control_request',
+          request_id: randomUUID(),
+          request: { subtype: 'interrupt' },
+        })}\n`,
+      )
+    },
+    async stop() {
+      stopRequested = true
+      if (child.stdin && !child.stdin.destroyed) {
+        child.stdin.end()
+      }
+      await waitForExit(child, 500)
+      rl?.close()
+      cleanup()
+      emitStopped('requested')
+    },
+  }
+}
