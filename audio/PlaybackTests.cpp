@@ -1,7 +1,9 @@
+#include "AudioOutput.h"
 #include "ClipFades.h"
 #include "CommandBus.h"
 #include "Observe.h"
 #include "PlaybackImpl.h"
+#include "TestDevice.h"
 #include <catch2/catch_test_macros.hpp>
 #include <limits>
 #include <random>
@@ -1921,6 +1923,140 @@ TEST_CASE("Switching and closing projects releases edits, engines and workspaces
         }
         REQUIRE(te::Engine::getEngines().size() == baseline);
         REQUIRE_FALSE(folder.exists());
+    }
+}
+} // namespace
+
+namespace
+{
+struct OutputFixture : Fixture
+{
+    TestManager manager;
+    std::unique_ptr<AudioOutput> output;
+    static constexpr int start = 5 * rate;
+    PlaybackEngine::StereoBuffer reference;
+
+    void connect(int channels = 2)
+    {
+        writeWave(file.getFile(), 0, rate, false, length, 2, 0, false, true);
+        engine.apply(project);
+        reference = engine.render(start, 4096);
+        REQUIRE(manager.getAvailableDeviceTypes().size() == 1);
+        manager.type->channels = channels;
+        output = std::make_unique<AudioOutput>(engine, manager);
+        output->openDefault();
+        REQUIRE(manager.device().hz == 48000);
+        REQUIRE(manager.device().size == 256);
+        if (channels == 4)
+        {
+            auto setup = manager.getAudioDeviceSetup();
+            setup.useDefaultOutputChannels = false;
+            setup.outputChannels.setRange(0, 4, true);
+            REQUIRE(manager.setAudioDeviceSetup(setup, true).isEmpty());
+        }
+        REQUIRE(manager.device().active.countNumberOfSetBits() == channels);
+        engine.seek(rate);
+        engine.play();
+        REQUIRE(waitUntil([&] { return manager.device().deliver(block).getMagnitude(0, block) > 0.01f; }));
+        engine.seek(start);
+        manager.device().deliver(block);
+    }
+
+    // Float gain and 24-bit WAV rounding are below 1e-5, much smaller than
+    // one sample of phase error at the steepest point of the 125 Hz tone.
+    static constexpr float epsilon = 1e-5f;
+};
+
+TEST_CASE_METHOD(OutputFixture, "Default output follows callback sizes and cached latency", "[hosted][output]")
+{
+    connect();
+    int offset = block;
+    for (int n : {17, 441, 128, 512})
+    {
+        auto audio = manager.device().deliver(n);
+        for (int ch = 0; ch < 2; ++ch)
+            for (int i = 0; i < n; ++i)
+                REQUIRE(std::abs(audio.getSample(ch, i) - reference[ch][offset + i]) < epsilon);
+        offset += n;
+        REQUIRE(engine.position().sample == start + offset);
+    }
+    engine.pause();
+    CHECK(engine.position().sample == start + offset - 317);
+}
+
+TEST_CASE_METHOD(OutputFixture, "Losing output pauses at the heard sample and reopening fades in", "[hosted][output]")
+{
+    connect();
+    manager.device().deliver(512);
+    constexpr int heard = block + 512 - 317;
+    manager.type->changeTo({});
+    REQUIRE(waitUntil(
+        [&] { return !manager.getCurrentAudioDevice() && engine.position().state == PlaybackEngine::State::paused; }));
+    REQUIRE(engine.position().sample == start + heard);
+    manager.type->changeTo("A");
+    REQUIRE(waitUntil([&] { return manager.getCurrentAudioDevice() && manager.device().isPlaying(); }));
+    engine.play();
+    auto audio = manager.device().deliver(block);
+    REQUIRE(engine.position().sample == start + heard + block);
+    for (int ch = 0; ch < 2; ++ch)
+    {
+        REQUIRE(std::abs(audio.getSample(ch, 0)) < epsilon);
+        // Allow the resume envelope 50% above the largest natural slope.
+        for (int i = 1; i < block; ++i)
+            REQUIRE(std::abs(audio.getSample(ch, i) - audio.getSample(ch, i - 1)) <
+                    1.5 * std::sin(juce::MathConstants<double>::pi / 384));
+        for (int i = 192; i < block; ++i)
+            REQUIRE(std::abs(audio.getSample(ch, i) - reference[ch][heard + i]) < epsilon);
+    }
+}
+
+TEST_CASE_METHOD(OutputFixture, "Switching to 44.1 kHz preserves audible project time", "[hosted][output]")
+{
+    connect();
+    manager.device().deliver(512);
+    constexpr int heard = start + block + 512 - 317;
+    manager.type->changeTo("B");
+    REQUIRE(waitUntil([&] {
+        return manager.getCurrentAudioDevice() && manager.device().hz == 44100 && manager.device().isPlaying() &&
+               engine.position().state == PlaybackEngine::State::playing;
+    }));
+    REQUIRE(engine.position().sample == heard);
+    for (int i = 0; i < 10; ++i)
+    {
+        auto audio = manager.device().deliver(441);
+        REQUIRE(audio.getMagnitude(0, 0, 441) > 0.4f);
+    }
+    // 100 ms on the new device advances 4800 project samples. Allow one
+    // sample for rounding the new device latency back to the project clock.
+    CHECK(std::abs(engine.position().sample - heard - 4800) <= 1);
+    engine.pause();
+    CHECK(std::abs(engine.position().sample - heard - 4800 + 91.0 * rate / 44100) <= 1);
+}
+
+TEST_CASE_METHOD(OutputFixture, "Output folds stereo to mono or clears extra channels", "[hosted][output]")
+{
+    int channels = 1;
+    SECTION("Mono")
+    {
+    }
+    SECTION("Four outputs")
+    {
+        channels = 4;
+    }
+    connect(channels);
+    auto audio = manager.device().deliver(block);
+    for (int i = 0; i < block; ++i)
+    {
+        const float left = reference[0][block + i], right = reference[1][block + i];
+        if (channels == 1)
+            REQUIRE(std::abs(audio.getSample(0, i) - (left + right) * 0.5f) < epsilon);
+        else
+        {
+            REQUIRE(std::abs(audio.getSample(0, i) - left) < epsilon);
+            REQUIRE(std::abs(audio.getSample(1, i) - right) < epsilon);
+            REQUIRE(audio.getSample(2, i) == 0);
+            REQUIRE(audio.getSample(3, i) == 0);
+        }
     }
 }
 } // namespace
