@@ -36,6 +36,9 @@ fi
 step "Tipos gerados dos comandos"
 node contract/generate.mjs --check
 
+step "Limpeza do cache do vcpkg"
+bash scripts/prune-vcpkg-cache.test.sh
+
 step "TypeScript"
 # Reinstall when the manifest changed after the last install, so tsc never checks stale packages.
 if [ ! -f ui/node_modules/.package-lock.json ] || [ ui/package.json -nt ui/node_modules/.package-lock.json ] \
