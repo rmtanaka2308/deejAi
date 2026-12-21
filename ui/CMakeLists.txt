@@ -1,5 +1,7 @@
 find_program(NPM NAMES npm.cmd npm REQUIRED)
 set(frontend "${CMAKE_CURRENT_BINARY_DIR}")
+configure_file(../docs/design/tokens.css ../docs/design/tokens.css COPYONLY)
+list(APPEND inputs "${frontend}/../docs/design/tokens.css")
 set(bundle "${frontend}/bundle")
 set(assets "${bundle}/index.html" "${bundle}/app.js" "${bundle}/app.css")
 foreach(source IN ITEMS package.json package-lock.json tsconfig.json vite.config.ts index.html

@@ -68,6 +68,14 @@ Tocar, pausar, parar e saltar não mudam o projeto: não passam pelo barramento 
 
 Para montar uma passagem entre duas músicas bastam os comandos de sempre: duas faixas, um clipe em cada uma e `set_clip_fades` para o fim do primeiro e o começo do segundo. O início do clipe é em batidas e a duração em amostras. Clipes sobrepostos se somam.
 
+### Tela provisória da fase 1
+
+A tela reserva os nomes “Primeira música” e “Segunda música” para encontrar as faixas no retrato, independentemente da ordem de criação. Os comandos usam seus UUIDs. A passagem dura oito segundos para dar tempo de ouvir a troca. O limite é metade da música mais curta, arredondada para baixo em amostras, para preservar um trecho de cada música sozinha. “Ouvir a passagem” começa três segundos antes da sobreposição ou no início, se faltar tempo. Ao fim, a tela para e volta ao início.
+
+O seletor abre para um lugar por vez. As duas importações podem correr juntas. Enquanto uma troca está em andamento, a montagem anterior continua tocando. Falha ou cancelamento da importação a preserva. Após o sucesso, a tela para a reprodução, monta em um único grupo e espera a pessoa tocar de novo. Desfazer restaura a montagem anterior. A importação da mídia tem seu próprio passo de desfazer.
+
+Para recuperar uma recarga, a tela guarda em `history.state` o UUID do projeto, os trabalhos pendentes por lugar e os nomes de arquivo e avisos por mídia. Guarda só o nome, sem o caminho de origem. Enquanto espera a resposta de `startJob`, registra os trabalhos já conhecidos para identificar o novo na lista. A montagem espera o resultado e a mídia no retrato. Depois de cada grupo, a tela relê o projeto antes de montar a próxima música. Trabalhos já tratados não voltam à fila ao desfazer ou recarregar.
+
 ## Seletor de arquivos
 
 `{"op":"chooseMediaFile"}` abre o seletor nativo e só responde quando a pessoa escolhe ou desiste: com `path` (caminho absoluto em UTF-8, pronto para o trabalho `import_media`) ou com `cancelled: true`. Um segundo pedido com o seletor aberto, ou um app sem seletor, recebe `Unavailable`.

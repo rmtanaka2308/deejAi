@@ -1,21 +1,216 @@
-import type { Slot } from './arrangement'
-import type { createClient } from './commands'
-import type { Job, ProjectSnapshot, TransportStatus } from './contract.generated'
+import { arrange, slots, timing, track, type Slot } from './arrangement'
+import { errorMessage, newId, type createClient } from './commands'
+import type { Job, ProjectSnapshot, Response, TransportStatus } from './contract.generated'
 
-export type PlayerState = {
+type Memory = {
+  projectId: string
+  starting?: { slot: Slot, name: string, known: string[] }
+  pending: Partial<Record<Slot, { id: string, name: string }>>
+  files: Record<string, { name: string, warning: string }>
+}
+type PlayerState = {
   project?: ProjectSnapshot
   transport?: TransportStatus
   imports: Partial<Record<Slot, Job>>
+  files: Memory['files']
+  picking?: Slot
+  listed?: boolean
+  busy?: boolean
   error?: string
+  soundError?: string
 }
 
+function checked(response: Response) {
+  if (!response.ok) throw new Error(errorMessage(response.error.code))
+  return response
+}
+const message = (e: unknown) => e instanceof Error ? e.message : errorMessage('InternalError')
+
 export function createPlayer(client: ReturnType<typeof createClient>) {
-  const state: PlayerState = { imports: {} }
-  return {
-    subscribe: (notify: () => void) => () => {},
-    snapshot: () => state,
-    choose: async (slot: Slot) => {},
-    cancel: async (slot: Slot) => {},
-    control: async (action: 'play' | 'pause' | 'stop' | 'preview') => {},
+  let state: PlayerState = { imports: {}, files: {} }
+  let active = false, reading = false
+  let revision = -1, generation = 0, timer = 0
+  let memory: Memory
+  let jobs: Job[] = []
+  let notify = () => {}
+  function update(change: Partial<PlayerState>) {
+    state = { ...state, ...change }
+    if (active) notify()
   }
+  const report = (e: unknown) => update({ error: message(e) })
+  const save = () => history.replaceState({ ...history.state, player: memory }, '')
+
+  function schedule(ms = 0) {
+    clearTimeout(timer)
+    if (active && document.visibilityState === 'visible') timer = globalThis.setTimeout(poll, ms)
+  }
+  async function poll() {
+    if (reading || !active || document.visibilityState !== 'visible') return
+    const token = generation
+    reading = true
+    try {
+      const response = await client.readTransport()
+      if (!active || token !== generation || state.busy) return
+      const transport = checked(response).transport!
+      update({ transport, soundError: undefined })
+      const p = state.project
+      if (p && transport.state === 'playing' && track(p, 'first') && track(p, 'second') &&
+          transport.sample >= timing(p).end) {
+        // The reported cursor points ahead of the audio already heard.
+        setTimeout(() => {
+          if (active && token === generation && state.project === p) void control('stop')
+        }, 80)
+        return
+      }
+    } catch (e) {
+      if (token === generation) update({ soundError: message(e), transport: undefined })
+    } finally {
+      reading = false
+      if (slots.some(slot => state.imports[slot]?.state === 'done')) reconcile()
+      schedule(state.transport?.state === 'playing' ? 50 : 750)
+    }
+  }
+
+  async function control(action: 'play' | 'pause' | 'stop' | 'preview') {
+    if (state.busy) return
+    ++generation
+    update({ busy: true, error: undefined })
+    try {
+      if (action === 'preview') checked(await client.seek(timing(state.project!).preview))
+      const transport = checked(await client[action === 'preview' ? 'play' : action]()).transport
+      update({ transport })
+    } catch (e) { report(e) }
+    finally {
+      update({ busy: false })
+      schedule(50)
+      reconcile()
+    }
+  }
+
+  function snapshot(p: ProjectSnapshot, version: number) {
+    if (!active || version <= revision) return
+    if (!memory) {
+      const saved = history.state?.player
+      memory = saved?.projectId === p.id ? saved : { projectId: p.id, pending: {}, files: {} }
+    }
+    revision = version
+    update({ project: p, files: memory.files })
+    reconcile()
+  }
+  async function read() {
+    const response = checked(await client.read())
+    snapshot(response.project!, response.revision)
+  }
+
+  // Job and project revisions are independent. Wait for both, then serialize groups.
+  function reconcile() {
+    if (!active || !memory || state.busy || !state.listed) return
+    // Only one picker can start a job. Its reply can be lost on reload.
+    if (memory.starting && !state.picking) {
+      const { slot, name, known } = memory.starting
+      const started = jobs.find(j => j.kind === 'import_media' && !known.includes(j.id))
+      if (started) memory.pending[slot] = { id: started.id, name }
+      delete memory.starting
+      save()
+    }
+    const imports: PlayerState['imports'] = {}
+    for (const slot of slots) {
+      const pending = memory.pending[slot]
+      if (!pending) continue
+      const job = jobs.find(j => j.id === pending.id)
+      if (job?.state === 'failed' || job?.state === 'cancelled') {
+        delete memory.pending[slot]
+        save()
+        if (job.error) update({ error: errorMessage(job.error.code) })
+        continue
+      }
+      imports[slot] = job ?? { id: pending.id, kind: 'import_media', state: 'queued', revision: 0, cancellable: true }
+    }
+    update({ imports })
+    if (!state.transport && !state.soundError) return
+    for (const slot of slots) {
+      const job = imports[slot]
+      if (job?.state !== 'done' || job.result?.kind !== 'import_media') continue
+      const { mediaId, warning } = job.result
+      if (state.project?.media.some(m => m.id === mediaId)) {
+        void mount(slot, mediaId, warning)
+        break
+      }
+    }
+  }
+
+  async function mount(slot: Slot, mediaId: string, warning: string) {
+    update({ busy: true })
+    try {
+      const name = memory.pending[slot]!.name
+      memory.files = { ...memory.files, [mediaId]: { name, warning } }
+      save()
+      if (track(state.project!, slot)?.clips[0]?.mediaId !== mediaId) {
+        if (state.transport && state.transport.state !== 'stopped') {
+          ++generation
+          update({ transport: checked(await client.stop()).transport })
+        }
+        if (!active) return
+        const commands = arrange(state.project!, slot, mediaId, newId)
+        checked(await client.group('Montar passagem', commands))
+        await read()
+      }
+    } catch (e) { report(e) }
+    finally {
+      if (active) {
+        delete memory.pending[slot]
+        save()
+        update({ busy: false, files: memory.files })
+        reconcile()
+      }
+    }
+  }
+
+  async function choose(slot: Slot) {
+    if (!memory || !state.listed || state.picking || memory.pending[slot]) return
+    update({ picking: slot, error: undefined })
+    try {
+      const { path } = checked(await client.chooseMediaFile())
+      if (!path || !active) return
+      const name = path.split(/[\\/]/).pop()!
+      const known = [...jobs.map(j => j.id), ...Object.values(memory.pending).map(j => j.id)]
+      memory.starting = { slot, name, known }
+      save()
+      const { jobId } = checked(await client.startJob({ kind: 'import_media', path }))
+      if (active) memory.pending[slot] = { id: jobId!, name }
+    } catch (e) { report(e) }
+    finally {
+      if (active) {
+        delete memory.starting
+        save()
+        update({ picking: undefined })
+        reconcile()
+      }
+    }
+  }
+  async function cancel(slot: Slot) {
+    try { checked(await client.cancelJob(memory.pending[slot]!.id)) }
+    catch (e) { report(e) }
+  }
+
+  function subscribe(listener: () => void) {
+    active = true
+    notify = listener
+    const stop = client.subscribe(event => {
+      if (event.project) snapshot(event.project, event.revision)
+      else void read().catch(report)
+    }, report)
+    const stopJobs = client.subscribeJobs(list => { jobs = list; update({ listed: true }); reconcile() }, report)
+    const visible = () => schedule()
+    document.addEventListener('visibilitychange', visible)
+    schedule()
+    return () => {
+      active = false
+      stop()
+      stopJobs()
+      clearTimeout(timer)
+      document.removeEventListener('visibilitychange', visible)
+    }
+  }
+  return { subscribe, snapshot: () => state, choose, cancel, control }
 }
