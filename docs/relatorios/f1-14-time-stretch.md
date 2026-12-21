@@ -4,7 +4,7 @@ Feito em 2026-12-19, sobre o commit `4490a02` da `main` (Tracktion Engine fixado
 
 ## Resposta curta
 
-**O time-stretch de dentro do Tracktion não serve. Esticar o áudio nós mesmos, antes de tocar, resolve a sincronia e os buracos** e mantém o Tracktion como motor: veja [a medição](#pré-renderização-feita-por-nós-medida-depois-por-claude) e o [ADR 0004](../adr/0004-time-stretch-pre-renderizado.md), aceito por Ricardo em 19/12/2026.
+**O time-stretch de dentro do Tracktion não serve. Esticar o áudio nós mesmos, antes de tocar, resolve a sincronia e os buracos** e mantém o Tracktion como motor: veja [a medição](#pré-renderização-feita-por-nós-medida-depois-por-claude) e o [ADR 0004](../adr/0004-time-stretch-pre-renderizado.md), aceito pelo dono do projeto em 19/12/2026.
 
 Ficam dois pontos pendentes, os dois com saída conhecida e ainda não construída:
 - **Estalo quando a reprodução salta** (volta do loop da região ou pulo). Acontece também sem esticar nada, porque é do transporte do Tracktion. Está na issue #57.
@@ -12,7 +12,7 @@ Ficam dois pontos pendentes, os dois com saída conhecida e ainda não construí
 
 As medições de alinhamento foram refeitas em 2026-12-20. A primeira régua misturava as duas músicas e aprovava até uma batida apagada. A atual mede uma música por canal e é testada com defeitos plantados. A revisão do Codex ainda achou dois furos nela: 0,1 s perto do começo não era conferido, e uma captura quase toda muda era aprovada. Os dois foram fechados, tudo foi medido de novo e nenhum número de alinhamento, buraco ou estalo mudou.
 
-O que segue é o resultado do time-stretch de dentro do Tracktion. **Não serve como está hoje** — nem com SoundTouch, nem com Signalsmith, nem no modo pré-renderizado (proxy), nem em tempo real, com ou sem os commits de time-stretch já presentes no ramo `feature/v3.6` do Tracktion. **Nenhuma das 8 combinações medidas passou nos critérios mínimos para emendas**, o que aciona a cláusula de reabertura do [ADR 0003](../adr/0003-tracktion-engine.md) e devolve a decisão do motor para Ricardo.
+O que segue é o resultado do time-stretch de dentro do Tracktion. **Não serve como está hoje** — nem com SoundTouch, nem com Signalsmith, nem no modo pré-renderizado (proxy), nem em tempo real, com ou sem os commits de time-stretch já presentes no ramo `feature/v3.6` do Tracktion. **Nenhuma das 8 combinações medidas passou nos critérios mínimos para emendas**, o que aciona a cláusula de reabertura do [ADR 0003](../adr/0003-tracktion-engine.md) e devolve a decisão do motor para o dono do projeto.
 
 O motivo não é a qualidade matemática da biblioteca de esticamento (o Signalsmith sozinho mantém estabilidade interna abaixo de 1 ms e preserva o tom exato), e sim **defeitos de integração dentro do próprio Tracktion Engine**:
 
@@ -20,11 +20,11 @@ O motivo não é a qualidade matemática da biblioteca de esticamento (o Signals
 2. **No modo pré-renderizado (proxy):** o custo na thread de áudio é excelente (mediana 0,18–0,36 ms, pior bloco 0,95 ms mesmo com 32 faixas e 4 efeitos), mas o Signalsmith no Tracktion sofre de dois bugs ainda abertos no projeto oficial ([#473](https://github.com/Tracktion/tracktion_engine/issues/473) e [#474](https://github.com/Tracktion/tracktion_engine/issues/474)): ele **não compensa o atraso interno do algoritmo** (Faixa A a 100→120 BPM atrasa **+109,5 ms** e Faixa B a 128→120 BPM atrasa **+123,9 ms**, deixando as duas faixas permanentemente **14,4 ms fora de sincronia** entre si) e **gera buracos de 91 a 110 ms de silêncio** no começo do clipe, na volta do loop interno e na volta do loop da região. Além disso, enquanto o proxy está sendo gerado ouve-se **silêncio**: no Signalsmith, de 0,2 a 0,3 s para 2 clipes e de 0,6 a 0,75 s para 64 batidas. Quando o arquivo pronto entra, pode haver um estalo, conforme o ponto da onda em que ele entra.
 3. **As correções do ramo `feature/v3.6` não resolvem o suficiente:** os 5 commits relevantes trazidos da `feature/v3.6` (especialmente o PR [#463](https://github.com/Tracktion/tracktion_engine/pull/463)) **zeram os buracos e estalos do loop interno do clipe em tempo real** (buraco de 17,88 ms → 0 ms no SoundTouch e de 5,69 ms → 0 ms no Signalsmith), mas **não mexem no modo proxy** (que continua idêntico) e **não corrigem** o desalinhamento de 9,5–30,0 ms nem os picos de 11–15 ms na volta do loop de região com 32 faixas.
 
-### Caminhos para a decisão de Ricardo
+### Caminhos para a decisão do dono do projeto
 
 - **Opção A — Manter o Tracktion só com pré-renderização (proxy) e corrigir os bugs #473/#474 (ou pré-renderizar o time-stretch nós mesmos em segundo plano com o Signalsmith):** o gargalo de 32 faixas em tempo real some completamente (pior bloco abaixo de 1 ms), e a precisão interna do Signalsmith já está abaixo de 1 ms por clipe. A condição é aceitar que mudar BPM ou esticamento leva ~0,2–0,7 s em segundo plano (não é instantâneo em tempo real para 32 faixas) e implementar nossa própria pré-renderização/correção de proxy.
 - **Opção B — Reabrir o ADR 0003 e partir para motor próprio sobre o JUCE** usando Signalsmith Stretch diretamente (já sob licença MIT). Evita consertar o agendamento de loops e cache do `WaveNodeRealTime`, que exigiria mexer na base do Tracktion.
-- **Opção C — Avaliar o Rubber Band** (não medido; ver seção dedicada abaixo): não entra sem aprovação de Ricardo por ser dependência nova e, dentro do Tracktion, continuaria preso à mesma arquitetura de `WaveNodeRealTime` e `StretchSegment` que causou os picos e buracos.
+- **Opção C — Avaliar o Rubber Band** (não medido; ver seção dedicada abaixo): não entra sem aprovação do dono do projeto por ser dependência nova e, dentro do Tracktion, continuaria preso à mesma arquitetura de `WaveNodeRealTime` e `StretchSegment` que causou os picos e buracos.
 
 ## Pré-renderização feita por nós (medida depois, por Claude)
 
@@ -214,7 +214,7 @@ Acima de 0,025 a régua conta um estalo.
 
 ## Custo na thread de áudio (tempo real: 3 rodadas completas por configuração)
 
-Todas as 108 rodadas em tempo real foram executadas em Release no PC de Ricardo (16 threads), **sem nenhuma compilação paralela** e com **carga de CPU da máquina em 0%** medida antes de cada rodada. Cada rodada tem 3 etapas de 2 s (com 1,5 s de aquecimento antes de cada etapa, cruzando a volta do loop da região em 16,0 s):
+Todas as 108 rodadas em tempo real foram executadas em Release no PC do dono do projeto (16 threads), **sem nenhuma compilação paralela** e com **carga de CPU da máquina em 0%** medida antes de cada rodada. Cada rodada tem 3 etapas de 2 s (com 1,5 s de aquecimento antes de cada etapa, cruzando a volta do loop da região em 16,0 s):
 
 1. `baseline_looped`: tocando em loop.
 2. `move_stretched_clip`: movendo um clipe esticado a cada 150 ms enquanto outros clipes esticados tocam.
@@ -313,13 +313,13 @@ Inspecionamos todos os 25 commits que estão à frente do nosso commit fixo (`7f
 
 ## Rubber Band (não medido — apenas por documentação)
 
-O Rubber Band **não está na árvore do Tracktion** e exigiría aprovação de Ricardo como dependência nova (regra 6 do `AGENTS.md`). O que se sabe por documentação e pelo código do wrapper em `tracktion_TimeStretch.cpp`:
+O Rubber Band **não está na árvore do Tracktion** e exigiría aprovação do dono do projeto como dependência nova (regra 6 do `AGENTS.md`). O que se sabe por documentação e pelo código do wrapper em `tracktion_TimeStretch.cpp`:
 
 - **Licença:** GPLv2+ (opção livre) ou comercial — compatível com a AGPLv3 do deejAi.
 - **Qualidade esperada:** é referência em DAWs livres para preservar transientes (modo `rubberbandPercussive` vs `rubberbandMelodic`), potencialmente melhor que SoundTouch em bateria e ataques secos.
 - **Limite no Tracktion:** o wrapper `RubberBandStretcher` do Tracktion usa sempre `OptionProcessRealTime` e não implementa `getLatencySamples()` (tenta compensar `getStartDelay()` internamente com `numSamplesToDrop` e `getPreferredStartPad()`). Ainda assim, rodando dentro do Tracktion, ele continuaria sujeito a `StretchSegment` (um esticador novo por segmento de loop no proxy), à re-inicialização síncrona na thread de áudio nas voltas de loop do transporte (`WaveNodeRealTime`), e às travas/alocações de `WaveNodeRealTime` em 32 faixas. Ou seja, trocar só a biblioteca não elimina os gargalos estruturais do Tracktion. **Não foi compilado nem medido.**
 
-## O que só Ricardo pode julgar ouvindo
+## O que só o dono do projeto pode julgar ouvindo
 
 Números capturam atraso, silêncio e estalos, mas só ouvindo dá para julgar:
 

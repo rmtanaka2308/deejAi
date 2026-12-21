@@ -11,7 +11,7 @@ O [ADR 0003](0003-tracktion-engine.md) fixou o Tracktion em um commit e deixou a
 2. Defeito que nos afeta é corrigido por nós, nessa versão, com as regras do ADR 0003: um arquivo por correção, com motivo e teste que falha sem ela.
 3. Se o Tracktion já tiver corrigido o mesmo defeito, podemos copiar só aquela correção, como mais um arquivo nosso.
 
-Trocar de versão passa a exigir uma decisão nova de Ricardo, em um registro novo.
+Trocar de versão passa a exigir uma decisão nova do dono do projeto, em um registro novo.
 
 ## Alternativas
 - **Voltar para o 3.2.0, o último lançamento oficial:** não traz a Signalsmith, exige repetir os testes do motor e não há garantia de que funcione com o JUCE 9.

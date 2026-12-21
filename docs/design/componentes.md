@@ -35,7 +35,7 @@ Tab e Shift+Tab percorrem controles na ordem visual. Nos botões, **ativar** sig
 
 ## Referências na conversa · RF-29
 
-Com o chat aberto, selecionar já cita: a pessoa está montando um pedido. Com ele recolhido, selecionar serve só para editar, e **Citar trecho…** anexa a seleção, para que ninguém envie música à IA por engano. Decisão de Ricardo em 19/12/2026. Na fase 1, não exibir essa ação, marcas, contagem, campo nem busca.
+Com o chat aberto, selecionar já cita: a pessoa está montando um pedido. Com ele recolhido, selecionar serve só para editar, e **Citar trecho…** anexa a seleção, para que ninguém envie música à IA por engano. Decisão do dono do projeto em 19/12/2026. Na fase 1, não exibir essa ação, marcas, contagem, campo nem busca.
 
 | Componente | Estados e vínculo | Mouse, teclado e texto |
 | --- | --- | --- |

@@ -2,7 +2,7 @@
 
 - **Data:** 2026-12-20
 - **Tarefa / Issue:** F1-15 (#67) — Requisitos **RF-16**, **RF-18**, **RNF-08** e **RNF-12**
-- **Estado:** concluído. Ricardo escolheu o **Beat This!** para batida e tempo 1 e a **`libkeyfinder`** para o tom ([ADR 0008](../adr/0008-analise-beat-this-e-libkeyfinder.md)).
+- **Estado:** concluído. O dono do projeto escolheu o **Beat This!** para batida e tempo 1 e a **`libkeyfinder`** para o tom ([ADR 0008](../adr/0008-analise-beat-this-e-libkeyfinder.md)).
 - **Base de código usada para decodificação:** commit `2219463` da `main` (`media/decodeToWav`, F1-4 parte 1).
 - **Privacidade:** nenhuma música comercial, nome de faixa, artista, nome de arquivo, áudio ou imagem de onda entra neste relatório ou no repositório. As 18 faixas são identificadas apenas pelos códigos `M01` a `M18`. A tabela de correspondência, os WAVs, os AACs e as páginas de audição ficam exclusivamente fora do repositório, em `D:\deejAi-analise\`.
 
@@ -10,15 +10,15 @@
 
 ## Resposta curta
 
-### Decisões de Ricardo (2026-12-20)
+### Decisões do dono do projeto (2026-12-20)
 
 - **Batida e tempo 1 (downbeat): Beat This!**
   - Na audição cega das 18 músicas no celular (`D:\deejAi-analise\results\listening.json`), o **Beat This!** recebeu **18/18 "sim"** em batida e **18/18 "sim"** no tempo 1 (com as ressalvas honestas registradas abaixo em `M07`, `M13`, `M17` e `M18`).
   - A **Essentia** recebeu **15 "sim"**, **1 "quase"** (`M02`, levemente fora do tempo no meio), **1 "não"** (`M06`, no contratempo) e **1 "não sei"** (`M05`, um trecho não tocou no celular), e **não** fornece downbeats nativamente.
 
 - **Tom (RF-16 / RF-18): `libkeyfinder` 2.2.8.**
-  - As duas bibliotecas deram o mesmo tom em **15 de 18** músicas. Nas 3 em que discordam, Ricardo ouviu os dois tons tocados por um piano, sem saber qual era qual: preferiu a `libkeyfinder` em **2** (`M06`, `M15`) e **nenhuma** em 1 (`M14`).
-  - É uma indicação, não uma prova: são só 3 músicas, e Ricardo respondeu "quase" para o tom errado de controle em 4 das 6 músicas respondidas, embora nunca o tenha preferido.
+  - As duas bibliotecas deram o mesmo tom em **15 de 18** músicas. Nas 3 em que discordam, o dono do projeto ouviu os dois tons tocados por um piano, sem saber qual era qual: preferiu a `libkeyfinder` em **2** (`M06`, `M15`) e **nenhuma** em 1 (`M14`).
+  - É uma indicação, não uma prova: são só 3 músicas, e o dono do projeto respondeu "quase" para o tom errado de controle em 4 das 6 músicas respondidas, embora nunca o tenha preferido.
   - Pesou também a integração: ela compila em C++ no Windows sem ajustes e analisa 4 minutos em `1,16 s`. A Essentia não tem pacote pronto para o nosso compilador.
 - **Beat This! em C++:** com o mesmo conversor de áudio do Python (soxr), o ONNX Runtime deu **as mesmas 8.367 batidas e os mesmos 2.154 tempos 1** nas 18 músicas. Detalhes em [Beat This! em C++](#beat-this-em-c-com-onnx-runtime).
 
@@ -47,7 +47,7 @@
 | Python | `3.12.10` em `.venv` isolado (para `beat-this` e scripts de medição) |
 | Compilador C++ | MSVC `19.44.35207` (VS 2022 Build Tools), CMake + Ninja (compilação da `libkeyfinder`/FFTW limitada a 6 processos) |
 | WSL | Não instalado neste PC |
-| Amostra | 18 arquivos MP3 comerciais de Ricardo (`M01`–`M18`), somando `75,04 min` (`2m10s` a `8m56s`, mediana `3m42s`) |
+| Amostra | 18 arquivos MP3 comerciais do dono do projeto (`M01`–`M18`), somando `75,04 min` (`2m10s` a `8m56s`, mediana `3m42s`) |
 
 > **Nota sobre gêneros musicais:** os cabeçalhos ID3 dos 18 MP3 não traziam gêneros musicais úteis (16 vazios, 1 `"Music"`, 1 `"Entertainment"`). Seguindo a regra de privacidade, nenhuma faixa foi pesquisada na internet nem rotulada por suposição.
 
@@ -105,7 +105,7 @@ A **RNF-08** exige que uma faixa de **4 minutos** seja analisada em **menos de 3
 
 ---
 
-## Passo 3: batida e tempo 1 — medições e resultado da audição de Ricardo
+## Passo 3: batida e tempo 1 — medições e resultado da audição do dono do projeto
 
 ### Achado técnico sobre quantização de 20 ms no Beat This!
 
@@ -113,7 +113,7 @@ O `Postprocessor(type="minimal", fps=50)` do Beat This! devolve tempos de batida
 
 ### Resultado da 1ª audição cega (`D:\deejAi-analise\results\listening.json`)
 
-Ricardo ouviu as 18 músicas no celular (`celular/1_de_3.html` a `3_de_3.html`, AAC 96 kbps embutido, ordem A/B cega):
+O dono do projeto ouviu as 18 músicas no celular (`celular/1_de_3.html` a `3_de_3.html`, AAC 96 kbps embutido, ordem A/B cega):
 
 | Métrica auditiva (18 faixas) | Beat This! (`final0`) | Essentia (`essentia.js` `0.1.3`) |
 | --- | --- | --- |
@@ -121,13 +121,13 @@ Ricardo ouviu as 18 músicas no celular (`celular/1_de_3.html` a `3_de_3.html`, 
 | **Tempo 1 ("O clique agudo cai no 1?")** | **18 Sim**, 0 Quase, 0 Não, 0 Não sei | *Não suportado nativamente* |
 | **Tom ("O acorde combina com a música?")** | *Não suportado* | **11 Sim**, 5 Quase (`M04`, `M05`, `M10`, `M15`, `M17`), 2 Não (`M06`, `M14`) — *inconclusivo* |
 
-**Decisão de Ricardo:** **Beat This! escolhido para batida e tempo 1.**
+**Decisão do dono do projeto:** **Beat This! escolhido para batida e tempo 1.**
 
 ### Tabela consolidada de batidas e audição por código (`M01`–`M18`)
 
 Legenda das respostas: `S` = Sim, `Q` = Quase, `N` = Não, `?` = Não sei.
 
-| Código | Dur. | Essentia BPM | Beat This! BPM¹ | Relação | F1 @70ms / @20ms | Offbeat @70ms | Δt med. @70ms² | Audição BT (b / 1) | Audição Ess (b / t) | Resumo das observações de Ricardo (sem nomes) |
+| Código | Dur. | Essentia BPM | Beat This! BPM¹ | Relação | F1 @70ms / @20ms | Offbeat @70ms | Δt med. @70ms² | Audição BT (b / 1) | Audição Ess (b / t) | Resumo das observações do dono do projeto (sem nomes) |
 | --- | ---: | ---: | ---: | --- | --- | ---: | ---: | --- | --- | --- |
 | `M01` | 2m10s | 119,98 | 120,00 | 1× | 0,934 / **0,444** | 0,055 | −20,6 ms | `S / S` | `S / S` | Tempo ficou certinho |
 | `M02` | 2m57s | 144,76 | 144,98 | 1× | **0,836** / **0,366** | 0,136 | −21,3 ms | `S / S` | **`Q`** `/ S` | Essentia pareceu levemente fora do tempo no meio |
@@ -153,13 +153,13 @@ Legenda das respostas: `S` = Sim, `Q` = Quase, `N` = Não, `?` = Não sei.
 
 ### Ressalvas honestas sobre a 1ª audição e os cliques
 
-1. **Contradição na `M17`:** Ricardo marcou "sim" para a batida nas duas opções, mas Essentia e Beat This! estão exatamente meia batida trocadas (`F1@70ms = 0,000` e `offbeat F1@70ms = 0,993`). Portanto **uma das duas respostas está errada** — a 1ª audição não comprova qual das duas acertou a cabeça da batida em `M17`.
+1. **Contradição na `M17`:** o dono do projeto marcou "sim" para a batida nas duas opções, mas Essentia e Beat This! estão exatamente meia batida trocadas (`F1@70ms = 0,000` e `offbeat F1@70ms = 0,993`). Portanto **uma das duas respostas está errada** — a 1ª audição não comprova qual das duas acertou a cabeça da batida em `M17`.
 2. **Limites observados no Beat This! (que valem atenção na F1-16/F1-18):**
    - Na **`M13`**, o trecho final de 12 s não teve nenhuma batida marcada pelo Beat This! (`15 / 16 / 0` cliques nos 3 trechos, contra `30 / 31 / 27` na Essentia). A página móvel avisou quando o trecho não tinha cliques; a causa não foi investigada; uma hipótese é a falta do pós-processamento DBN em trechos sem percussão clara.
    - Na **`M07`**, o trecho final (encerramento/outro) soou estranho nos cliques do Beat This! (`25` cliques contra `30` na Essentia; `IBI CV = 16,5%`).
-   - Na **`M18`**, o Beat This! marcou metade do andamento (`66,01` vs `132,11` BPM), o que Ricardo percebeu como cliques "meio lentos" (embora ainda no tempo; metade e dobro combinam nas regras de emenda do `engenharia.md`).
+   - Na **`M18`**, o Beat This! marcou metade do andamento (`66,01` vs `132,11` BPM), o que o dono do projeto percebeu como cliques "meio lentos" (embora ainda no tempo; metade e dobro combinam nas regras de emenda do `engenharia.md`).
 3. **Falha pontual no celular em `M05`:** o trecho do meio da Essentia não reproduziu no celular durante a audição, gerando a resposta `?` (não sei) em batida.
-4. **Mudança de altura do acorde no meio do teste de tom:** nas faixas `M01`–`M12` o acorde contínuo de órgão estava grave (em `M05` Ricardo pediu um pouco mais agudo); nas faixas `M13`–`M18`, o acorde foi subido uma oitava (`step7_key_octave_up.py`), mas em `M14` o som contínuo "pareceu uma buzina". Isso tornou inconclusiva a avaliação de tom da 1ª rodada.
+4. **Mudança de altura do acorde no meio do teste de tom:** nas faixas `M01`–`M12` o acorde contínuo de órgão estava grave (em `M05` o dono do projeto pediu um pouco mais agudo); nas faixas `M13`–`M18`, o acorde foi subido uma oitava (`step7_key_octave_up.py`), mas em `M14` o som contínuo "pareceu uma buzina". Isso tornou inconclusiva a avaliação de tom da 1ª rodada.
 5. **5 batidas sem clique nos últimos 30 ms dos trechos:** nos 108 trechos de 12 s havia **`2.649`** batidas na janela total e **`2.644`** cliques renderizados (`5` batidas caíram nos últimos 30 ms e foram omitidas para não cortar o clique no fim do arquivo). Nos `2.644` cliques renderizados, a medição nos arquivos em disco (repetida também independentemente por outro agente) confirmou erro máximo absoluto de **`0,0103 ms`** (`< 1,0 ms`).
 6. **Formato usado na audição:** a audição final foi feita no celular com áudio em **AAC de 96 kbps** (`MediaEncodingProfile.CreateM4a(Low)`), verificado sem deslocamento temporal em relação ao WAV de 48 kHz.
 
@@ -178,13 +178,13 @@ Antes de rodar nas músicas reais, validamos a biblioteca em **6 sinais sintéti
 ### Comparação `libkeyfinder` vs Essentia nas 18 músicas
 
 Resumo das relações entre `libkeyfinder` `2.2.8` e Essentia (`KeyExtractor`, perfil padrão `bgate`):
-- **Igual:** **15 / 18** (`M01`–`M05`, `M07`–`M13`, `M16`–`M18`) — incluindo **11 de 11** músicas em que Ricardo respondeu "sim" na 1ª audição!
+- **Igual:** **15 / 18** (`M01`–`M05`, `M07`–`M13`, `M16`–`M18`) — incluindo **11 de 11** músicas em que o dono do projeto respondeu "sim" na 1ª audição!
 - **Relativa** (mesmo número Camelot, A↔B): **1 / 18** (`M15`: `11A` vs `11B` — curiosamente igual ao perfil diagnóstico `edma` da Essentia!).
 - **Quinta** (±1 na roda de Camelot, mesmo modo): **1 / 18** (`M14`: `3A` vs `4A`).
 - **Paralela** (mesma tônica, modo oposto): **0 / 18**.
 - **Outro:** **1 / 18** (`M06`: `F menor / 4A` vs `Eb maior / 5B`).
 
-**Todas as 3 divergências entre as duas bibliotecas (`M06`, `M14` e `M15`) estão dentro das 7 faixas onde Ricardo não respondeu "sim" na 1ª audição** (incluindo os dois únicos "não": `M06` e `M14`).
+**Todas as 3 divergências entre as duas bibliotecas (`M06`, `M14` e `M15`) estão dentro das 7 faixas onde o dono do projeto não respondeu "sim" na 1ª audição** (incluindo os dois únicos "não": `M06` e `M14`).
 
 | Código | Essentia `bgate` (força) | Essentia `edma` (diag.) | `libkeyfinder` 2.2.8 | Relação KF vs Ess | Tempo KF (4 min) | Memória KF | 1ª audição (Ess) | Entra no teste de piano? |
 | --- | --- | --- | --- | --- | ---: | ---: | :---: | :---: |
@@ -209,7 +209,7 @@ Resumo das relações entre `libkeyfinder` `2.2.8` e Essentia (`KeyExtractor`, p
 
 ### Resultado do teste cego de tom com piano
 
-Respostas de Ricardo no celular (`S` sim, `Q` quase, `N` não):
+Respostas do dono do projeto no celular (`S` sim, `Q` quase, `N` não):
 
 | Código | Essentia | `libkeyfinder` | Tom errado (controle) | Preferida |
 | --- | :---: | :---: | :---: | --- |

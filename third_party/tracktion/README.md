@@ -37,11 +37,11 @@ cmake --preset windows-release -DDEEJAI_TRACKTION_EXPERIMENTAL_V36_PATCHES=ON
 
 ## Versão travada
 
-Não acompanhamos as versões novas do Tracktion ([ADR 0007](../../docs/adr/0007-tracktion-travado.md)). Trocar o commit exige uma decisão nova de Ricardo.
+Não acompanhamos as versões novas do Tracktion ([ADR 0007](../../docs/adr/0007-tracktion-travado.md)). Trocar o commit exige uma decisão nova do dono do projeto.
 
 Se o Tracktion já corrigiu um defeito que nos afeta, traga só aquela correção como um patch nosso, seguindo os passos acima e citando o commit de origem no topo do arquivo.
 
-Se Ricardo decidir trocar o commit:
+Se o dono do projeto decidir trocar o commit:
 
 1. Atualize `DEEJAI_TRACKTION_COMMIT` e `DEEJAI_TRACKTION_SHA256` em [CMakeLists.txt](CMakeLists.txt) e em [THIRD_PARTY.md](../../THIRD_PARTY.md).
 2. Reconfigure em Debug e Release e verifique se todos os patches ainda encaixam; remova ou adapte os que já tiverem sido corrigidos ou mudado de contexto.

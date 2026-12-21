@@ -32,4 +32,4 @@ O resto vira issue, com o caso que provoca o problema, e não segura o pull requ
 
 No máximo duas. Na primeira, cada revisor lê tudo e manda todos os achados de uma vez. A segunda confere só as correções e o que elas mudaram, sem achado novo fora disso, a menos que seja um dos problemas que impedem a integração.
 
-Se ainda houver problema sério depois da segunda rodada, o código não entra: Claude para as correções e muda a abordagem, divide a tarefa ou leva a escolha a Ricardo.
+Se ainda houver problema sério depois da segunda rodada, o código não entra: Claude para as correções e muda a abordagem, divide a tarefa ou leva a escolha ao dono do projeto.

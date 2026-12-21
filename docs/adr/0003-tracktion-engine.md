@@ -21,4 +21,4 @@ A fase 1 precisa de clipes, transporte, mixagem, efeitos e exportação. Escreve
 - A fase 1 começa com muita coisa pronta, e boa parte das fases 3 e 4 também.
 - Atualizar o Tracktion dá trabalho: é preciso reaplicar as correções e repetir a prova de carga. Só atualizamos por um motivo concreto.
 - Manter dois modelos iguais é um risco conhecido, que o projeto MAGDA enfrentou. Por isso, um teste compara o `Edit` atualizado aos poucos com outro montado do zero.
-- Esta decisão volta para Ricardo se uma correção exigir mudar a base do motor (como ele remonta ou agenda o áudio), se a prova de carga falhar sem correção pequena ou se o time-stretch não aguentar as emendas da fase 3.
+- Esta decisão volta para o dono do projeto se uma correção exigir mudar a base do motor (como ele remonta ou agenda o áudio), se a prova de carga falhar sem correção pequena ou se o time-stretch não aguentar as emendas da fase 3.

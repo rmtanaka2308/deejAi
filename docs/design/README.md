@@ -1,6 +1,6 @@
 # Design
 
-Ricardo escolheu em 19/12/2026 a proposta C, "etapas": uma barra guia a pessoa por importar, arranjar, mixar e exportar, a linha do tempo ocupa a largura toda e a conversa com a IA fica no rodapé.
+O dono do projeto escolheu em 19/12/2026 a proposta C, "etapas": uma barra guia a pessoa por importar, arranjar, mixar e exportar, a linha do tempo ocupa a largura toda e a conversa com a IA fica no rodapé.
 
 **Motivo da escolha:** um painel da IA na lateral tomaria espaço útil de mexer na música. Por isso, nenhum painel fixo ocupa as laterais da linha do tempo, e o que fica no rodapé pode ser recolhido.
 
@@ -8,8 +8,8 @@ Ricardo escolheu em 19/12/2026 a proposta C, "etapas": uma barra guia a pessoa p
 - [Tokens visuais](tokens.css)
 - [Componentes, interações e contraste AA](componentes.md)
 
-Ricardo aprovou o visual em 19/12/2026.
+O dono do projeto aprovou o visual em 19/12/2026.
 
 Em 20/12/2026 o app passou a ter três modos ([engenharia.md](../engenharia.md)). A tela acima, com a barra de etapas e a linha do tempo, vale para o **Estúdio**, da fase 3A em diante. As fases citadas na proposta C são as antigas. Os tokens e os componentes básicos valem para os três modos.
 
-O [protótipo da Sala com chat](sala.html) (F1-21) aguarda aprovação de Ricardo. Use o seletor no topo para conferir os estados da fase 1.
+O [protótipo da Sala com chat](sala.html) (F1-21) aguarda aprovação do dono do projeto. Use o seletor no topo para conferir os estados da fase 1.
