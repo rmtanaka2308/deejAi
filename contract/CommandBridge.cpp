@@ -196,9 +196,18 @@ const char *kindName(JobKind kind)
 }
 Json encodeResult(const JobResult &result)
 {
-    if (const auto *r = std::get_if<ImportResult>(&result))
-        return Object{{"kind", "import_media"}, {"mediaId", r->mediaId}, {"warning", r->warning}};
-    return Object{{"kind", "self_test"}, {"steps", std::get<SelfTestResult>(result).steps}};
+    struct Encode
+    {
+        Json operator()(const ImportResult &r) const
+        {
+            return Object{{"kind", "import_media"}, {"mediaId", r.mediaId}, {"warning", r.warning}};
+        }
+        Json operator()(const SelfTestResult &r) const
+        {
+            return Object{{"kind", "self_test"}, {"steps", r.steps}};
+        }
+    };
+    return std::visit(Encode{}, result);
 }
 Json encodeError(const std::string &code, const std::string &path, const std::string &message)
 {

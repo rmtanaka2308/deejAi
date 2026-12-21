@@ -1,5 +1,6 @@
 #include "CommandBridge.h"
 #include "ImportJob.h"
+#include "MediaInternal.h"
 #include "PlatformFile.h"
 #include "Snapshot.h"
 #include "TestFixtures.h"
@@ -26,9 +27,14 @@ struct ImportSession
 
     JobStatus run(const fs::path &source)
     {
+        return runIn(project.path(), source);
+    }
+
+    JobStatus runIn(const fs::path &projectDirectory, const fs::path &source)
+    {
         JobManager::Options options;
-        options.prepare = [this](const JobRequest &request, const CommandBus &current) {
-            return media::prepareImportJob(request, current, project.path());
+        options.prepare = [projectDirectory](const JobRequest &request, const CommandBus &current) {
+            return media::prepareImportJob(request, current, projectDirectory);
         };
         options.onChange = [this](const JobStatus &status) { events.push_back(status); };
         JobManager jobs(bus, std::move(options));
@@ -179,4 +185,102 @@ TEST_CASE("A relative import path is refused before starting a job", "[errors][i
     REQUIRE(std::get<JobError>(prepared).code == ErrorCode::InvalidValue);
     REQUIRE(fs::is_empty(session.project.path()));
 }
+
+TEST_CASE("A relative project directory is reported as an app error, not a bad file path", "[errors][import-job]")
+{
+    ImportSession session;
+    const auto source = testDataDir() / "sine_440hz_44100_stereo.mp3";
+    const auto prepared = media::prepareImportJob(ImportJob{media::detail::pathToUtf8(source)}, session.bus,
+                                                  fs::path("relative-project"));
+    const auto error = std::get<JobError>(prepared);
+    REQUIRE(error.code == ErrorCode::InternalError);
+    REQUIRE(error.path == "$");
+    REQUIRE_FALSE(error.message.empty());
+    REQUIRE(error.message != "Escolha o caminho completo do arquivo.");
+    REQUIRE(fs::is_empty(session.project.path()));
+}
+
+TEST_CASE("Internal decoder failures are reported as an app error, not a bad file", "[errors][import-job]")
+{
+    const auto internal = media::detail::importDecodeError(media::DecodeErrorCode::InternalError);
+    REQUIRE(internal.code == ErrorCode::InternalError);
+    REQUIRE_FALSE(internal.message.empty());
+    REQUIRE(internal.message !=
+            "Não foi possível ler o áudio. Confira se o arquivo está acessível e se toca até o fim.");
+
+    const auto corrupted = media::detail::importDecodeError(media::DecodeErrorCode::CorruptedData);
+    REQUIRE(corrupted.code == ErrorCode::MediaUnreadable);
+    REQUIRE(corrupted.path == "job.path");
+
+    const auto writeFailed = media::detail::importDecodeError(media::DecodeErrorCode::WriteFailed);
+    REQUIRE(writeFailed.code == ErrorCode::MediaWriteFailed);
+    const auto alreadyExists = media::detail::importDecodeError(media::DecodeErrorCode::OutputAlreadyExists);
+    REQUIRE(alreadyExists.code == ErrorCode::MediaWriteFailed);
+}
+
+#if defined(_WIN32)
+namespace
+{
+fs::path longProjectPath(const fs::path &root)
+{
+    auto project = root;
+    // MAX_PATH counts UTF-16 units, not UTF-8 bytes.
+    while (project.native().size() <= 300)
+        project /= "segmento-com-nome-longito-para-ultrapassar-o-limite-de-caminho";
+    fs::create_directories(media::detail::toNativeLongPath(project));
+    return project;
+}
+} // namespace
+
+TEST_CASE("Import works with a project path longer than 260 characters", "[formats][import-job]")
+{
+    ScopedTempDir root{"long-project"};
+    const auto project = longProjectPath(root.path());
+    ImportSession session;
+    const auto source = testDataDir() / "sine_440hz_44100_stereo.mp3";
+    REQUIRE(session.runIn(project, source).state == JobState::Done);
+    const auto projectState = session.bus.snapshot();
+    REQUIRE(projectState.media.size() == 1);
+    const auto wav = project / media::detail::utf8ToPath(projectState.media.front().path);
+    REQUIRE(fs::exists(media::detail::toNativeLongPath(wav)));
+    REQUIRE(fs::file_size(media::detail::toNativeLongPath(wav)) > 44);
+}
+
+TEST_CASE("Cancelling an import at the final stage removes the WAV with a long project path", "[errors][import-job]")
+{
+    ScopedTempDir root{"long-project-cancel"};
+    const auto project = longProjectPath(root.path());
+    ImportSession session;
+    const auto source = testDataDir() / "sine_440hz_44100_stereo.mp3";
+    std::promise<void> reachedFinalStage, release;
+    auto releaseFuture = release.get_future();
+    media::detail::ImportTestHooks hooks;
+    hooks.beforeFinalStage = [&] {
+        reachedFinalStage.set_value();
+        releaseFuture.wait_for(std::chrono::seconds(5));
+    };
+    auto prepared = media::detail::prepareImportJobForTest(ImportJob{media::detail::pathToUtf8(source)}, session.bus,
+                                                           project, std::move(hooks));
+    auto job = std::get<JobDefinition>(std::move(prepared));
+    JobManager jobs(session.bus, {});
+    const auto started = jobs.start(std::move(job));
+    REQUIRE(std::holds_alternative<Id>(started));
+    const auto id = std::get<Id>(started);
+    REQUIRE(reachedFinalStage.get_future().wait_for(std::chrono::seconds(5)) == std::future_status::ready);
+    REQUIRE(jobs.cancel(id));
+    release.set_value();
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+    while (!jobs.list().front().finished())
+    {
+        jobs.pump();
+        REQUIRE(std::chrono::steady_clock::now() < deadline);
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+    REQUIRE(jobs.list().front().state == JobState::Cancelled);
+    REQUIRE_FALSE(session.bus.canUndo());
+    const auto mediaDir = project / "media";
+    REQUIRE(fs::exists(media::detail::toNativeLongPath(mediaDir)));
+    REQUIRE(fs::is_empty(media::detail::toNativeLongPath(mediaDir)));
+}
+#endif
 } // namespace
