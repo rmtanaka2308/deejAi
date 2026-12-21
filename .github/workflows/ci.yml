@@ -17,7 +17,8 @@ concurrency:
 
 jobs:
   # Only skips the build when every changed file is documentation, or when the project owner put the
-  # `sem-build` label on the pull request. Anything uncertain builds. Main always builds after a merge.
+  # `sem-build` label on the pull request (only in the run the label itself starts). Anything uncertain builds.
+  # Main always builds after a merge.
   changes:
     name: changes
     runs-on: ubuntu-24.04
@@ -37,7 +38,9 @@ jobs:
         env:
           # Updating a pull request also sends `before` (its previous head), which says nothing about main.
           PUSH_BEFORE: ${{ github.event_name == 'push' && github.event.before || '' }}
-          SKIP_BUILD_LABEL: ${{ github.event_name == 'pull_request' && contains(github.event.pull_request.labels.*.name, 'sem-build') }}
+          # Only the run started by adding the label skips. A later commit (synchronize) builds even if the
+          # label is still there, so the skip never covers code pushed after the decision.
+          SKIP_BUILD_LABEL: ${{ github.event_name == 'pull_request' && github.event.action == 'labeled' && github.event.label.name == 'sem-build' }}
         run: |
           # HEAD^1 is the base branch on a pull request's merge commit, and the previous main on a squash merge.
           base=$(git rev-parse HEAD^1)
