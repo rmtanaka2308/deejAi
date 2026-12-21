@@ -151,12 +151,13 @@ O app tem um dono único do estado: o Modelo do projeto. Interface, IA e modo sa
 | Ponte de agentes | TypeScript (Node) | Inicia e conversa com Claude Code ou Codex, repassa eventos ao chat | Binário oficial `claude` em stream-json para o Claude Code (sugestão; ver decisão 6); codex app-server (JSON-RPC por stdio) para o Codex. Mesmo modelo do T3 Code |
 | Importador de mídia | C++ | Abre qualquer áudio ou vídeo e converte para PCM interno | FFmpeg (libavformat, libavcodec, libswresample) |
 | Analisador | C++ | BPM, batidas, downbeats, tom, blocos, seções | Beat This! e libkeyfinder ([ADR 0008](adr/0008-analise-beat-this-e-libkeyfinder.md)) |
-| Separador de stems | Python ou ONNX | Voz, bateria, baixo, outros | Demucs (sugestão), rodando como processo separado |
+| Separador de stems | Python ou ONNX | Voz, bateria, baixo, outros | Demucs (decidido por Ricardo em 21/12/2026), rodando como processo separado |
 | Time-stretch e pitch | C++ | Mudar tempo sem mudar tom e vice-versa | Signalsmith Stretch, preparado por nós em segundo plano antes de tocar ([ADR 0004](adr/0004-time-stretch-pre-renderizado.md)) |
 | Biblioteca local | C++ | Escaneia pastas, lê tags, guarda análise e gêneros | SQLite; TagLib para tags (sugestão) |
 | Integração Spotify | C++ ou TypeScript | Login OAuth com PKCE, top artistas e músicas, playlists | Spotify Web API |
 | Integração MusicBrainz | C++ ou TypeScript | Gêneros e tags por artista e gravação, casamento por ISRC | MusicBrainz Web Service v2 |
 | Servidor da sala | C++ ou TypeScript | Sessão, convidados, votos, fila de temas, escolha da próxima faixa | WebSocket (arquitetura de rede em aberto) |
+| Letras | C++ ou TypeScript | Letra com o tempo de cada linha, para citar pela letra e encaixar frases | LRCLIB, opcional; Whisper só como reserva (sugestão, fase 3B) |
 | DJ automático | C++ | Ordena a fila, escolhe ponto de troca e tipo de transição, e monta a mixagem com comandos do barramento | Usa Analisador e Time-stretch |
 | Decks ao vivo | C++ | Tocar duas músicas com controle na hora. Pode precisar de um tocador nosso, fora do Tracktion (a decidir no teste de risco da fase 2) | JUCE; Signalsmith Stretch (sugestão) |
 | Memória da sala | C++ | O que os votos confirmaram e o gosto salvo. Contagem incompleta fica só na memória | SQLite, a mesma da biblioteca (sugestão) |
@@ -313,12 +314,20 @@ Pela roda de Camelot, combinam: o mesmo número e letra, um número acima ou aba
 - Metade e dobro contam como iguais: 70 e 140 BPM combinam.
 - Acima disso, a Sala faz um corte seco no começo de um bloco e segue na velocidade da próxima.
 
-**Bibliotecas** (análise e time-stretch decididos; separação em stems ainda é sugestão)
+**Bibliotecas** (análise, time-stretch e separação em stems decididos; letras ainda são sugestão)
 
 - **Beat This!:** batidas e primeiro tempo, de onde sai o BPM. Modelo treinado, executado em C++ com o ONNX Runtime. Código e pesos MIT.
 - **libkeyfinder:** tom. C++, licença GPL-3.0-or-later, com FFTW. Escolhas e motivos no [ADR 0008](adr/0008-analise-beat-this-e-libkeyfinder.md).
 - **Signalsmith Stretch:** time-stretch e pitch-shift (MIT). Alternativa a reavaliar se o som não agradar com música de verdade: Rubber Band Library (GPL).
-- **Demucs:** separação em 4 stems. Lento em CPU; vale rodar em segundo plano e guardar o resultado na pasta `stems/`.
+- **Demucs:** separação em 4 stems, decidida por Ricardo em 21/12/2026 para a fase 3B. Melhor que o Spleeter, que está parado desde 2021, preso ao TensorFlow 2.12, e só separa bem voz e acompanhamento. Lento em CPU; vale rodar em segundo plano e guardar o resultado na pasta `stems/`. A versão e a linha no THIRD_PARTY.md entram com o código.
+
+**Letras (fase 3B, sugestão)**
+
+Servem para citar pela letra no chat (“o trecho que fala X”) e para encaixar as frases de um mashup (RF-40). A experiência de um projeto anterior de Ricardo orienta a escolha: o Whisper errava muito em voz cantada, e a letra pronta resolveu.
+
+1. **LRCLIB primeiro:** banco aberto de letras com o tempo de cada linha, buscado por título, artista e duração. O tempo de cada linha vira posição em batidas pela grade da análise. É opcional e pede aviso, porque precisa de internet e envia título e artista para fora.
+2. **Whisper só como reserva**, sem internet ou quando o LRCLIB não acha a música: modelo multilíngue, rodando sobre a voz separada com o volume aumentado antes, e com o resultado marcado como incerto para a pessoa corrigir.
+3. **Onde tem voz não depende da letra:** sai do volume do stem de voz, que é mais simples e mais confiável que transcrever.
 
 **Sugestão de mashup (RF-40, sugestão a ajustar ouvindo)**
 
@@ -593,6 +602,7 @@ Três decisões vieram da conversa (1 a 3); as outras surgiram ao escrever este 
 | 11 | Guardar o gosto das pessoas | Só na sala aberta; salvar só do grupo; salvar também da pessoa | Salvar do grupo quando houver votos suficientes e da pessoa só com “lembrar de mim”, a partir dos votos no app. Conferir antes as regras do Spotify | Fase 4 |
 | 12 | Controladora física de DJ | Só mouse e teclado; aceitar controladoras MIDI | Só mouse e teclado primeiro | Fase 2 |
 | 13 | Velocidade ao longo da mixagem | Uma velocidade por grupo de músicas, com corte seco entre grupos; mudança gradual de BPM no projeto | A primeira no MVP. Hoje o projeto tem um BPM só, e mudá-lo desloca todos os clipes, inclusive os que já tocaram. A forma de gravar velocidades diferentes precisa de um ADR na tarefa F1-18 | Fase 1 |
+| 14 | Separação em stems e letras | Spleeter, Demucs; letra pronta (LRCLIB) ou transcrita (Whisper) | Decidido em 21/12/2026: Demucs. Letras: LRCLIB, com o Whisper só como reserva (sugestão) | Fase 3B |
 
 ### Base do app: C++ com JUCE ou Rust com fastframe
 
