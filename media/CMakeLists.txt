@@ -5,6 +5,7 @@ include(../cmake/BeatModel.cmake)
 
 add_library(deejai_media STATIC
     BeatAnalysis.cpp
+    KeyEnergyAnalysis.cpp
     LogMel.cpp
     ImportJob.cpp
     PlatformFile.cpp
@@ -20,6 +21,7 @@ target_link_libraries(deejai_media PUBLIC core PRIVATE ${FFMPEG_LIBRARIES} "${ON
 if(BUILD_TESTING)
     add_executable(media_tests
         tests/BeatAnalysisTests.cpp
+        tests/KeyEnergyAnalysisTests.cpp
         tests/BeatComparison.cpp
         tests/TestFixtures.cpp
         tests/ImportJobTests.cpp
@@ -45,7 +47,9 @@ if(BUILD_TESTING)
         JUCE_STANDALONE_APPLICATION=0)
 
     add_test(NAME media.beats COMMAND media_tests "[beats]")
+    add_test(NAME media.keyEnergy COMMAND media_tests "[keyEnergy]")
     if(CMAKE_BUILD_TYPE STREQUAL "Release")
+        add_test(NAME media.keyEnergyPerformance COMMAND media_tests "[keyEnergyPerformance]")
         add_test(NAME media.beatPerformance COMMAND media_tests "[beatPerformance]")
     endif()
     add_test(NAME media.formats COMMAND media_tests "[formats]")
