@@ -9,8 +9,10 @@ export const track = (p: ProjectSnapshot, slot: Slot) => p.tracks.find(t => t.na
 
 export function timing(p: ProjectSnapshot) {
   const last = track(p, 'second')?.clips[0]
-  const start = Math.round((last?.startBeat ?? 0) * 60 * p.sampleRate / p.tempo.bpm)
-  return { preview: Math.max(0, start - 3 * p.sampleRate), end: last ? start + last.lengthSamples : 0 }
+  const samples = (beats: number) => Math.round(beats * 60 * p.sampleRate / p.tempo.bpm)
+  const start = samples(last?.startBeat ?? 0)
+  const fade = { start, end: start + samples(last?.fadeInBeats ?? 0) }
+  return { fade, preview: Math.max(0, start - 3 * p.sampleRate), end: last ? start + last.lengthSamples : 0 }
 }
 
 export function arrange(p: ProjectSnapshot, slot: Slot, mediaId: string, newId: () => string): Command[] {

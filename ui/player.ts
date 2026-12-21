@@ -11,6 +11,8 @@ type Memory = {
 type PlayerState = {
   project?: ProjectSnapshot
   transport?: TransportStatus
+  // Where the person is moving the position bar to, until the engine gets there.
+  wanted?: number
   imports: Partial<Record<Slot, Job>>
   files: Memory['files']
   picking?: Slot
@@ -24,12 +26,13 @@ function checked(response: Response) {
   if (!response.ok) throw new Error(errorMessage(response.error.code))
   return response
 }
+const layout = (p?: ProjectSnapshot) => JSON.stringify(p && [p.tempo, slots.map(slot => track(p, slot)?.clips)])
 const message = (e: unknown) => e instanceof Error ? e.message : errorMessage('InternalError')
 
 export function createPlayer(client: ReturnType<typeof createClient>) {
   let state: PlayerState = { imports: {}, files: {} }
   let active = false, reading = false
-  let revision = -1, generation = 0, timer = 0
+  let revision = -1, generation = 0, timer = 0, seekTimer = 0
   let memory: Memory
   let jobs: Job[] = []
   let notify = () => {}
@@ -54,7 +57,7 @@ export function createPlayer(client: ReturnType<typeof createClient>) {
       const transport = checked(response).transport!
       update({ transport, soundError: undefined })
       const p = state.project
-      if (p && transport.state === 'playing' && track(p, 'first') && track(p, 'second') &&
+      if (p && transport.state === 'playing' && state.wanted === undefined && track(p, 'first') && track(p, 'second') &&
           transport.sample >= timing(p).end) {
         // The reported cursor points ahead of the audio already heard.
         setTimeout(() => {
@@ -71,17 +74,37 @@ export function createPlayer(client: ReturnType<typeof createClient>) {
     }
   }
 
-  async function control(action: 'play' | 'pause' | 'stop' | 'preview') {
+  // A jump per movement would chop the music, so wait until the bar rests.
+  function seek(sample: number) {
+    ++generation
+    update({ wanted: sample })
+    clearTimeout(seekTimer)
+    if (active) seekTimer = globalThis.setTimeout(() => {
+      if (state.wanted === undefined) return
+      if (state.busy) seek(state.wanted)
+      else void control('seek')
+    }, 150)
+  }
+
+  async function control(action: 'play' | 'pause' | 'stop' | 'preview' | 'seek') {
     if (state.busy) return
     ++generation
+    const { wanted } = state
+    if (action !== 'pause') clearTimeout(seekTimer)
     update({ busy: true, error: undefined })
     try {
-      if (action === 'preview') checked(await client.seek(timing(state.project!).preview))
-      const transport = checked(await client[action === 'preview' ? 'play' : action]()).transport
+      let target = action === 'preview' ? timing(state.project!).preview
+        : action === 'play' || action === 'seek' ? wanted : undefined
+      // An undo can leave the position after the end, where there is nothing to hear.
+      if (action === 'play' && (target ?? state.transport?.sample ?? 0) >= timing(state.project!).end) target = 0
+      let transport = target === undefined ? state.transport : checked(await client.seek(target)).transport
+      if (action !== 'seek') transport = checked(await client[action === 'preview' ? 'play' : action]()).transport
       update({ transport })
     } catch (e) { report(e) }
     finally {
-      update({ busy: false })
+      // Keep a newer movement. Its own timer will send it.
+      const settled = action !== 'pause' && state.wanted === wanted
+      update({ busy: false, wanted: settled ? undefined : state.wanted })
       schedule(50)
       reconcile()
     }
@@ -94,6 +117,11 @@ export function createPlayer(client: ReturnType<typeof createClient>) {
       memory = saved?.projectId === p.id ? saved : { projectId: p.id, pending: {}, files: {} }
     }
     revision = version
+    // A point chosen on the previous arrangement means nothing in this one.
+    if (layout(p) !== layout(state.project)) {
+      clearTimeout(seekTimer)
+      update({ wanted: undefined })
+    }
     update({ project: p, files: memory.files })
     reconcile()
   }
@@ -140,13 +168,15 @@ export function createPlayer(client: ReturnType<typeof createClient>) {
   }
 
   async function mount(slot: Slot, mediaId: string, warning: string) {
-    update({ busy: true })
+    clearTimeout(seekTimer)
+    update({ busy: true, wanted: undefined })
     try {
       const name = memory.pending[slot]!.name
       memory.files = { ...memory.files, [mediaId]: { name, warning } }
       save()
       if (track(state.project!, slot)?.clips[0]?.mediaId !== mediaId) {
-        if (state.transport && state.transport.state !== 'stopped') {
+        // Stopped is not enough: the bar can leave a stopped position past the end of the new arrangement.
+        if (state.transport && (state.transport.state !== 'stopped' || state.transport.sample)) {
           ++generation
           update({ transport: checked(await client.stop()).transport })
         }
@@ -209,8 +239,9 @@ export function createPlayer(client: ReturnType<typeof createClient>) {
       stop()
       stopJobs()
       clearTimeout(timer)
+      clearTimeout(seekTimer)
       document.removeEventListener('visibilitychange', visible)
     }
   }
-  return { subscribe, snapshot: () => state, choose, cancel, control }
+  return { subscribe, snapshot: () => state, choose, cancel, control, seek }
 }
