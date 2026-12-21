@@ -2,6 +2,9 @@ add_executable(audio_probe AudioProbe.cpp Observe.cpp)
 target_link_libraries(audio_probe PRIVATE deejai_juce_events_headless juce::juce_audio_formats juce::juce_audio_devices)
 add_test(NAME audio.offline COMMAND audio_probe)
 
+add_executable(output_probe OutputProbe.cpp)
+target_link_libraries(output_probe PRIVATE audio deejai_tracktion)
+
 add_executable(tracktion_probe TracktionProbe.cpp Observe.cpp)
 target_link_libraries(tracktion_probe PRIVATE deejai_tracktion)
 
