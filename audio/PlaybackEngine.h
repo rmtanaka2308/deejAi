@@ -29,6 +29,7 @@ class PlaybackEngine
     };
     struct Position
     {
+        // Always in project samples, even when the output device changes rate.
         std::int64_t sample;
         State state;
     };
@@ -49,6 +50,7 @@ class PlaybackEngine
 
     // Any thread. Render cursor while playing, audible resume point when paused.
     Position position() const noexcept;
+    int sampleRate() const noexcept;
 
     // Audio thread only. The two-argument form uses the prepared size and zero latency.
     void process(float *left, float *right) noexcept;

@@ -1995,6 +1995,8 @@ TEST_CASE_METHOD(OutputFixture, "Losing output pauses at the heard sample and re
     REQUIRE(engine.position().sample == start + heard);
     manager.type->changeTo("A");
     REQUIRE(waitUntil([&] { return manager.getCurrentAudioDevice() && manager.device().isPlaying(); }));
+    REQUIRE(engine.position().state == PlaybackEngine::State::paused);
+    REQUIRE(engine.position().sample == start + heard);
     engine.play();
     auto audio = manager.device().deliver(block);
     REQUIRE(engine.position().sample == start + heard + block);
@@ -2045,6 +2047,7 @@ TEST_CASE_METHOD(OutputFixture, "Output folds stereo to mono or clears extra cha
     }
     connect(channels);
     auto audio = manager.device().deliver(block);
+    REQUIRE(audio.getNumChannels() == channels);
     for (int i = 0; i < block; ++i)
     {
         const float left = reference[0][block + i], right = reference[1][block + i];

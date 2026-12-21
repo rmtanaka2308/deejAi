@@ -1,0 +1,208 @@
+#include "AudioOutput.h"
+#include "PlaybackEngine.h"
+#include <juce_audio_devices/juce_audio_devices.h>
+
+namespace deejai
+{
+struct AudioOutput::Impl final : juce::AudioIODeviceCallback, juce::ChangeListener, juce::Timer
+{
+    PlaybackEngine &engine;
+    juce::AudioDeviceManager &manager;
+    static_assert(std::atomic<bool>::is_always_lock_free);
+    std::atomic<bool> ready{false};
+    std::atomic<int> latency{0};
+    bool attached = false;
+    juce::String defaultName;
+
+    // Tracktion runs at the project rate. Retain any input not consumed by
+    // JUCE across device callbacks, including callbacks shorter than one block.
+    double ratio = 1, deviceRate = 0, remainder = 0;
+    int projectRate = 0;
+    juce::LagrangeInterpolator converter[2];
+    juce::AudioBuffer<float> source;
+    int queued = 0;
+    static constexpr int chunk = 512;
+    float monoScratch[chunk]{};
+
+    Impl(PlaybackEngine &player, juce::AudioDeviceManager &devices) : engine(player), manager(devices)
+    {
+        manager.addChangeListener(this);
+    }
+
+    ~Impl() override
+    {
+        stopTimer();
+        manager.removeChangeListener(this);
+        detach();
+        manager.closeAudioDevice();
+    }
+
+    void detach()
+    {
+        if (attached)
+        {
+            if (auto *device = manager.getCurrentAudioDevice())
+                device->stop();
+            attached = false;
+            engine.pause();
+        }
+    }
+
+    juce::String currentDefault()
+    {
+        if (auto *type = manager.getCurrentDeviceTypeObject())
+            return type->getDeviceNames(false)[type->getDefaultDeviceIndex(false)];
+        return {};
+    }
+
+    bool open()
+    {
+        juce::AudioDeviceManager::AudioDeviceSetup preferred;
+        preferred.sampleRate = 48000;
+        preferred.bufferSize = 256;
+        auto error = manager.initialise(0, 2, nullptr, true, {}, &preferred);
+        if (error.isNotEmpty())
+            manager.initialiseWithDefaultDevices(0, 2);
+        return usable();
+    }
+
+    bool usable()
+    {
+        auto *device = manager.getCurrentAudioDevice();
+        return device && device->isOpen() && device->getCurrentSampleRate() > 0;
+    }
+
+    bool refresh(bool force)
+    {
+        const bool resume = attached && engine.position().state == PlaybackEngine::State::playing;
+        detach();
+        if (force || !usable())
+        {
+            manager.closeAudioDevice();
+            if (!open())
+            {
+                // Some drivers only report removal. Retry on the message thread,
+                // without retaining a request to play after a disconnection.
+                startTimer(1000);
+                return false;
+            }
+        }
+        defaultName = currentDefault();
+        auto *device = manager.getCurrentAudioDevice();
+        // Use the manager for discovery and setup only. Its callback multiplexer
+        // takes a lock and resizes a scratch buffer. stop() drains pending calls.
+        device->stop();
+        projectRate = engine.sampleRate();
+        deviceRate = device->getCurrentSampleRate();
+        ratio = projectRate / deviceRate;
+        latency.store(juce::roundToInt(device->getOutputLatencyInSamples() * ratio));
+        source.setSize(2, static_cast<int>(std::ceil((chunk + 1) * ratio)) + 4);
+        queued = 0;
+        remainder = 0;
+        for (auto &channel : converter)
+            channel.reset();
+        engine.prepare();
+        ready.store(true);
+        device->start(this);
+        if (!device->isPlaying())
+        {
+            manager.closeAudioDevice();
+            startTimer(1000);
+            return false;
+        }
+        attached = true;
+        if (resume)
+            engine.play();
+        startTimer(250);
+        return true;
+    }
+
+    void changeListenerCallback(juce::ChangeBroadcaster *) override
+    {
+        if (!attached)
+            return;
+        const auto name = currentDefault();
+        const bool switched = name.isNotEmpty() && name != defaultName;
+        if (switched || !ready.load() || !usable())
+            refresh(switched);
+    }
+
+    void timerCallback() override
+    {
+        // Some backends report a stop/error without a device-list change.
+        if (!attached || !usable() || !manager.getCurrentAudioDevice()->isPlaying())
+            refresh(true);
+        else if (!ready.load())
+            changeListenerCallback(&manager);
+    }
+
+    void audioDeviceAboutToStart(juce::AudioIODevice *) override
+    {
+    }
+    void audioDeviceStopped() override
+    {
+        ready.store(false);
+    }
+    void audioDeviceError(const juce::String &) override
+    {
+        ready.store(false);
+    }
+
+    void render(float *left, float *right, int frames, int delay) noexcept
+    {
+        if (ratio == 1)
+        {
+            engine.process(left, right, frames, delay);
+            return;
+        }
+        // Carry the remainder in rate units. Multiplying by the rounded ratio
+        // can request 481 samples for exactly 441 frames at 48/44.1 kHz.
+        const auto numerator = remainder + frames * projectRate;
+        const int count = static_cast<int>(std::ceil(numerator / deviceRate));
+        remainder = numerator - count * deviceRate;
+        auto *const *input = source.getArrayOfWritePointers();
+        engine.process(input[0] + queued, input[1] + queued, count, delay);
+        queued += count;
+        const int used = converter[0].process(ratio, input[0], left, frames, queued, 0);
+        converter[1].process(ratio, input[1], right, frames, queued, 0);
+        queued -= used;
+        for (int ch = 0; ch < 2; ++ch)
+            std::memmove(input[ch], input[ch] + used, sizeof(float) * queued);
+    }
+
+    void audioDeviceIOCallbackWithContext(const float *const *, int, float *const *out, int channels, int frames,
+                                          const juce::AudioIODeviceCallbackContext &) noexcept override
+    {
+        const bool active = ready.load() && channels > 0;
+        for (int ch = active ? 2 : 0; ch < channels; ++ch)
+            std::fill_n(out[ch], frames, 0.0f);
+        if (!active)
+            return;
+        const int delay = latency.load();
+        if (channels >= 2 && ratio == 1)
+        {
+            engine.process(out[0], out[1], frames, delay);
+            return;
+        }
+        for (int pos = 0; pos < frames; pos += chunk)
+        {
+            const int n = std::min(chunk, frames - pos);
+            auto *left = out[0] + pos;
+            render(left, channels == 1 ? monoScratch : out[1] + pos, n, delay);
+            if (channels == 1)
+                for (int i = 0; i < n; ++i)
+                    left[i] = (left[i] + monoScratch[i]) * 0.5f;
+        }
+    }
+};
+
+AudioOutput::AudioOutput(PlaybackEngine &engine, juce::AudioDeviceManager &manager)
+    : impl(std::make_unique<Impl>(engine, manager))
+{
+}
+AudioOutput::~AudioOutput() = default;
+bool AudioOutput::openDefault()
+{
+    return impl->refresh(true);
+}
+} // namespace deejai

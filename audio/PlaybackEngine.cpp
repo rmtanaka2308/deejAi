@@ -480,6 +480,10 @@ PlaybackEngine::Position PlaybackEngine::position() const noexcept
 {
     return impl->transport.position();
 }
+int PlaybackEngine::sampleRate() const noexcept
+{
+    return impl->rate;
+}
 void PlaybackEngine::process(float *left, float *right) noexcept
 {
     process(left, right, impl->block, 0);
