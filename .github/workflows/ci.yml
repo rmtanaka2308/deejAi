@@ -2,6 +2,8 @@ name: CI
 
 on:
   pull_request:
+    # labeled and unlabeled rerun the checks when the `sem-build` label is added or removed.
+    types: [opened, synchronize, reopened, labeled, unlabeled]
   push:
     branches:
       - main
@@ -14,7 +16,8 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
-  # Only skips the build when every changed file is documentation. Anything uncertain builds.
+  # Only skips the build when every changed file is documentation, or when the project owner put the
+  # `sem-build` label on the pull request. Anything uncertain builds. Main always builds after a merge.
   changes:
     name: changes
     runs-on: ubuntu-24.04
@@ -34,6 +37,7 @@ jobs:
         env:
           # Updating a pull request also sends `before` (its previous head), which says nothing about main.
           PUSH_BEFORE: ${{ github.event_name == 'push' && github.event.before || '' }}
+          SKIP_BUILD_LABEL: ${{ github.event_name == 'pull_request' && contains(github.event.pull_request.labels.*.name, 'sem-build') }}
         run: |
           # HEAD^1 is the base branch on a pull request's merge commit, and the previous main on a squash merge.
           base=$(git rev-parse HEAD^1)
@@ -54,6 +58,10 @@ jobs:
           done < "$RUNNER_TEMP/changed"
           # Never print file names: the runner could read one as a workflow command.
           echo "documents: $docs, other files: $others"
+          if [ "$SKIP_BUILD_LABEL" = "true" ] && [ "$code" = "true" ]; then
+            echo "Label sem-build: skipping the build on this pull request; main builds after the merge."
+            code=false
+          fi
           echo "code=$code" | tee -a "$GITHUB_OUTPUT"
 
   format:
