@@ -95,6 +95,18 @@ void generateLeadingCorruptMkv(const std::filesystem::path &path, int sampleRate
                                double videoDurationSec, double audioStartOffsetSec, double corruptFirstDurationSec,
                                double validDurationSec, double clickTimeFromZeroSec);
 
+enum class DrumHit
+{
+    Hat,
+    Kick,
+    Snare,
+    Downbeat,
+};
+
+// Overwrites 100 ms of mono with one hit of the F1-15 click pattern, quantized like
+// the PCM16 WAV used to run its reference CLI. Returns false when the hit does not fit.
+bool setDrumHit(std::vector<float> &mono, int sampleRate, double seconds, DrumHit hit);
+
 // DSP measurement helpers for Catch2 assertions.
 std::vector<float> generateSine(int sampleRate, int channels, std::int64_t frames, double freqHz,
                                 double amplitude = 0.5);
@@ -131,4 +143,5 @@ class ScopedTempDir
 };
 
 std::filesystem::path testDataDir();
+std::filesystem::path beatModelPath();
 } // namespace deejai::media::test

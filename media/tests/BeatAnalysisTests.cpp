@@ -1,47 +1,28 @@
 #include "BeatAnalysis.h"
+#include "TestFixtures.h"
 
 #include <catch2/catch_test_macros.hpp>
 
 #include <array>
 #include <chrono>
 #include <cmath>
-#include <cstdint>
-#include <numbers>
+#include <filesystem>
 #include <vector>
 
 namespace
 {
+using namespace deejai::media::test;
+
 constexpr int referenceRate = 44100;
 
 // Eighth-note clicks with a kick on 1 and 3, snare on 2 and 4 and a bell on 1.
-// Quantize like the PCM16 WAV used to run the F1-15 reference CLI.
 std::vector<float> clickTrack(int bpm, double seconds, int rate = referenceRate)
 {
-    const auto length = static_cast<int>(std::lround(seconds * rate));
-    std::vector<float> samples(static_cast<std::size_t>(length));
-    for (int step = 0;; ++step)
+    using enum DrumHit;
+    constexpr std::array pattern{Downbeat, Hat, Snare, Hat, Kick, Hat, Snare, Hat};
+    std::vector<float> samples(static_cast<std::size_t>(std::lround(seconds * rate)));
+    for (std::size_t step = 0; setDrumHit(samples, rate, 0.25 + step * 30.0 / bpm, pattern[step % 8]); ++step)
     {
-        const auto start = static_cast<int>(std::lround(rate * (0.25 + step * 30.0 / bpm)));
-        if (start + rate / 10 > length)
-            break;
-
-        for (unsigned i = 0; i < static_cast<unsigned>(rate / 10); ++i)
-        {
-            const double t = static_cast<double>(i) / rate;
-            constexpr double tau = 2 * std::numbers::pi;
-            // Fixed unsigned arithmetic keeps the noise identical across platforms.
-            const unsigned seed = i * 1664525u + 1013904223u;
-            const double noise = (seed * seed % 65536u) / 32768.0 - 1;
-            double x = 0.09 * std::exp(-90 * t) * noise;
-            if (step % 4 == 0)
-                x +=
-                    (step % 8 == 0 ? 0.5 : 0.23) * std::exp(-25 * t) * std::sin(tau * (55 * t - 2 * std::exp(-60 * t)));
-            if (step % 4 == 2)
-                x += 0.35 * std::exp(-30 * t) * noise;
-            if (step % 8 == 0)
-                x += 0.3 * std::exp(-10 * t) * noise + 0.18 * std::sin(tau * 440 * t);
-            samples[static_cast<std::size_t>(start) + i] = static_cast<std::int16_t>(x * 32767) / 32768.0f;
-        }
     }
     return samples;
 }
@@ -73,7 +54,7 @@ TEST_CASE("Accented 4/4 clicks recover tempo, beats and bar starts", "[beats]")
         {
             CAPTURE(bpm, rate);
             const auto samples = clickTrack(bpm, 0.12 + 32 * 60.0 / bpm, rate);
-            const auto result = deejai::media::analyzeBeats(samples, rate);
+            const auto result = deejai::media::analyzeBeats(samples, rate, beatModelPath());
             // A one-frame error at each endpoint over 31 intervals changes tempo by under 0.4 BPM.
             CHECK(std::abs(result.bpm - bpm) <= 0.4);
             checkGrid(result.beats, bpm, 1, rate);
@@ -88,7 +69,7 @@ TEST_CASE("Beat This final0 matches the F1-15 C++ reference", "[beats]")
     constexpr std::array frames{13,  36,  60,  83,  107, 130, 153, 177, 200, 224, 247, 271, 294, 318, 341, 365,
                                 388, 411, 435, 458, 482, 505, 528, 552, 575, 599, 622, 646, 669, 693, 716, 740};
     const auto samples = clickTrack(128, 15.12);
-    const auto result = deejai::media::analyzeBeats(samples, referenceRate);
+    const auto result = deejai::media::analyzeBeats(samples, referenceRate, beatModelPath());
     // Allow sample rounding but reject a different peak frame. BPM was printed to four decimals.
     CHECK(std::abs(result.bpm - 127.9230) <= 0.0001);
     REQUIRE(result.beats.size() == frames.size());
@@ -103,11 +84,39 @@ TEST_CASE("Beat This final0 matches the F1-15 C++ reference", "[beats]")
     }
 }
 
+TEST_CASE("The beat model is read from the given path, including accents", "[beats]")
+{
+    const ScopedTempDir temp("beat_model");
+    const auto model = temp.path() / u8"Músicas é ação" / u8"modelo não.onnx";
+    std::filesystem::create_directory(model.parent_path());
+    const auto samples = clickTrack(120, 4);
+    CHECK_THROWS(deejai::media::analyzeBeats(samples, referenceRate, model));
+
+    std::filesystem::copy_file(beatModelPath(), model);
+    CHECK(deejai::media::analyzeBeats(samples, referenceRate, model) ==
+          deejai::media::analyzeBeats(samples, referenceRate, beatModelPath()));
+}
+
+TEST_CASE("Beat analysis reports progress and stops between model windows", "[beats]")
+{
+    // 75 s need three windows of about 30 s.
+    const auto samples = clickTrack(120, 75);
+    std::vector<double> progress;
+    deejai::media::AnalysisControl control;
+    control.onProgress = [&](double fraction) { progress.push_back(fraction); };
+    control.isCancelled = [&] { return progress.size() == 2; };
+    CHECK_THROWS_AS(deejai::media::analyzeBeats(samples, referenceRate, beatModelPath(), control),
+                    deejai::media::AnalysisCancelled);
+    REQUIRE(progress.size() == 2);
+    CHECK(progress[0] < progress[1]);
+    CHECK(progress[1] < 1);
+}
+
 TEST_CASE("Four minutes of audio take less than 30 seconds in Release", "[beatPerformance]")
 {
     const auto samples = clickTrack(120, 240);
     const auto start = std::chrono::steady_clock::now();
-    const auto result = deejai::media::analyzeBeats(samples, referenceRate);
+    const auto result = deejai::media::analyzeBeats(samples, referenceRate, beatModelPath());
     const std::chrono::duration<double> elapsed = std::chrono::steady_clock::now() - start;
     CHECK(elapsed.count() < 30);
     REQUIRE_FALSE(result.beats.empty());

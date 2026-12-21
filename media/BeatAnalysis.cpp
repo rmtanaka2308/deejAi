@@ -160,7 +160,8 @@ double tempo(const std::vector<double> &beats)
 }
 } // namespace
 
-BeatAnalysis analyzeBeats(std::span<const float> mono, int sampleRate)
+BeatAnalysis analyzeBeats(std::span<const float> mono, int sampleRate, const std::filesystem::path &,
+                          const AnalysisControl &)
 {
     if (sampleRate <= 0)
         throw std::invalid_argument("Invalid audio sample rate");

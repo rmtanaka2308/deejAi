@@ -107,7 +107,7 @@ bool keysCompatible(MusicalKey first, MusicalKey second)
     return distance == 0 || (first.mode == second.mode && (distance == 1 || distance == 11));
 }
 
-KeyEnergyAnalysis analyzeKeyEnergy(std::span<const float> mono, int sampleRate)
+KeyEnergyAnalysis analyzeKeyEnergy(std::span<const float> mono, int sampleRate, const AnalysisControl &)
 {
     if (sampleRate <= 0)
         throw std::invalid_argument("Invalid audio sample rate");

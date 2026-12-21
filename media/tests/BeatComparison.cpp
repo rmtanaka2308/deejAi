@@ -21,7 +21,7 @@ TEST_CASE("Export beat positions for the local F1-15 comparison", "[.beatCompari
             mono[i] += wav.interleaved[i * wav.channels + ch];
         mono[i] /= static_cast<float>(wav.channels);
     }
-    const auto result = deejai::media::analyzeBeats(mono, wav.sampleRate);
+    const auto result = deejai::media::analyzeBeats(mono, wav.sampleRate, deejai::media::test::beatModelPath());
     std::ofstream output("positions.txt");
     output << wav.sampleRate << ' ' << std::setprecision(15) << result.bpm << '\n';
     for (const auto *positions : {&result.beats, &result.downbeats})

@@ -5,7 +5,9 @@ find_path(ONNXRUNTIME_INCLUDE_DIR onnxruntime_cxx_api.h REQUIRED)
 include(../cmake/BeatModel.cmake)
 
 add_library(deejai_media STATIC
+    AudioAnalysis.cpp
     BeatAnalysis.cpp
+    BeatGrid.cpp
     KeyEnergyAnalysis.cpp
     LogMel.cpp
     ImportJob.cpp
@@ -21,6 +23,8 @@ target_link_libraries(deejai_media PUBLIC core PRIVATE ${FFMPEG_LIBRARIES} "${ON
 
 if(BUILD_TESTING)
     add_executable(media_tests
+        tests/AudioAnalysisTests.cpp
+        tests/BeatGridTests.cpp
         tests/BeatAnalysisTests.cpp
         tests/KeyEnergyAnalysisTests.cpp
         tests/BeatComparison.cpp
@@ -44,12 +48,16 @@ if(BUILD_TESTING)
         target_link_libraries(media_tests PRIVATE psapi)
     endif()
     target_compile_definitions(media_tests PRIVATE
+        DEEJAI_BEAT_MODEL="${beat_model}"
         DEEJAI_MEDIA_TESTDATA_DIR="${CMAKE_CURRENT_SOURCE_DIR}/testdata"
         JUCE_STANDALONE_APPLICATION=0)
 
     add_test(NAME media.beats COMMAND media_tests "[beats]")
     add_test(NAME media.keyEnergy COMMAND media_tests "[keyEnergy]")
+    add_test(NAME media.beatGrid COMMAND media_tests "[beatGrid]")
+    add_test(NAME media.analysis COMMAND media_tests "[analysis]")
     if(CMAKE_BUILD_TYPE STREQUAL "Release")
+        add_test(NAME media.analysisPerformance COMMAND media_tests "[analysisPerformance]")
         add_test(NAME media.keyEnergyPerformance COMMAND media_tests "[keyEnergyPerformance]")
         add_test(NAME media.beatPerformance COMMAND media_tests "[beatPerformance]")
     endif()

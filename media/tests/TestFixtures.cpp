@@ -1281,4 +1281,36 @@ std::filesystem::path testDataDir()
 {
     return std::filesystem::path(DEEJAI_MEDIA_TESTDATA_DIR);
 }
+
+std::filesystem::path beatModelPath()
+{
+    // MSVC compiles the literal as UTF-8, which the narrow path constructor would misread.
+    return detail::utf8ToPath(DEEJAI_BEAT_MODEL);
+}
+
+bool setDrumHit(std::vector<float> &mono, int sampleRate, double seconds, DrumHit hit)
+{
+    const auto start = static_cast<std::size_t>(std::lround(sampleRate * seconds));
+    const auto length = static_cast<unsigned>(sampleRate / 10);
+    if (start + length > mono.size())
+        return false;
+    for (unsigned i = 0; i < length; ++i)
+    {
+        const double t = static_cast<double>(i) / sampleRate;
+        constexpr double tau = 2 * std::numbers::pi;
+        // Fixed unsigned arithmetic keeps the noise identical across platforms.
+        const unsigned seed = i * 1664525u + 1013904223u;
+        const double noise = (seed * seed % 65536u) / 32768.0 - 1;
+        double x = 0.09 * std::exp(-90 * t) * noise;
+        if (hit == DrumHit::Downbeat || hit == DrumHit::Kick)
+            x += (hit == DrumHit::Downbeat ? 0.5 : 0.23) * std::exp(-25 * t) *
+                 std::sin(tau * (55 * t - 2 * std::exp(-60 * t)));
+        if (hit == DrumHit::Snare)
+            x += 0.35 * std::exp(-30 * t) * noise;
+        if (hit == DrumHit::Downbeat)
+            x += 0.3 * std::exp(-10 * t) * noise + 0.18 * std::sin(tau * 440 * t);
+        mono[start + i] = static_cast<std::int16_t>(x * 32767) / 32768.0f;
+    }
+    return true;
+}
 } // namespace deejai::media::test

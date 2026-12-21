@@ -7,6 +7,7 @@
 #include <cmath>
 #include <limits>
 #include <numbers>
+#include <span>
 #include <stdexcept>
 
 namespace
@@ -150,6 +151,40 @@ TEST_CASE("Short audio retains RMS levels and the partial tail in original sampl
         for (std::size_t i = 0; i < rms.size(); ++i)
             CHECK(std::abs(result.energy[i].rmsDbfs - 20 * std::log10(rms[i])) < 0.001);
     }
+}
+
+TEST_CASE("A partial last section counts for the key but not for the agreement", "[keyEnergy]")
+{
+    constexpr int rate = 44100;
+    constexpr MusicalKey key{A, Minor};
+    const auto section = progression(key, rate);
+    // Neither length is a multiple of 8 s, of the 500 ms windows or of the decimation factor.
+    const auto tail = std::span(section).first(6 * rate + 12345);
+
+    std::vector<float> pcm(section.size());
+    pcm.insert(pcm.end(), tail.begin(), tail.end());
+    const auto onlyTail = analyzeKeyEnergy(pcm, rate);
+    CHECK(onlyTail.key == key);
+    CHECK_FALSE(onlyTail.sectionAgreement);
+
+    pcm = section;
+    pcm.insert(pcm.end(), section.begin(), section.end());
+    pcm.insert(pcm.end(), tail.begin(), tail.end());
+    const auto result = analyzeKeyEnergy(pcm, rate);
+    CHECK(result.key == key);
+    CHECK(result.sectionAgreement == 1);
+    REQUIRE(result.energy.size() == 45);
+    CHECK(result.energy.back().startSample == 22 * rate);
+}
+
+TEST_CASE("Key analysis stops between sections when cancelled", "[keyEnergy]")
+{
+    const std::vector<float> pcm(24 * 44100, 0.1f);
+    int polls = 0;
+    AnalysisControl control;
+    control.isCancelled = [&] { return ++polls == 2; };
+    CHECK_THROWS_AS(analyzeKeyEnergy(pcm, 44100, control), AnalysisCancelled);
+    CHECK(polls == 2);
 }
 
 TEST_CASE("Invalid rates and non-finite samples are rejected even in short clips", "[keyEnergy]")
