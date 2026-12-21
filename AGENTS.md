@@ -5,7 +5,7 @@ Valem para qualquer agente (Claude, Codex, Antigravity) e para pessoas. O quê c
 ## Comandos
 
 - Todas as checagens: `scripts/check.sh` (Git Bash no Windows). Só formatação e tipos: `scripts/check.sh --rapido`.
-- Só os testes de uma área, enquanto trabalha: `scripts/check.sh --so '^media\.'`. O filtro é uma expressão regular sobre o nome do teste (`core.`, `audio.`, `media.`, `contract.`, `storage.`, `bridge.`, `ui.`, `session.`).
+- Só os testes de uma área, enquanto trabalha: `scripts/check.sh --so '^media\.'`. O filtro é uma expressão regular sobre o nome do teste (`core.`, `audio.`, `media.`, `contract.`, `storage.`, `bridge.`, `ui.`, `app.`, `session.`, `stretch.`, `tracktion.`, `build.`). Motor de áudio e correções do Tracktion: `'^(audio|session|tracktion|build)\.'`.
 - Build e testes no Windows: `build.cmd debug` ou `build.cmd release`; com `abrir` no fim, abre o programa.
 - Linux: `cmake --preset linux-debug`, `cmake --build --preset linux-debug`, `ctest --preset linux-debug`.
 
@@ -19,7 +19,7 @@ Valem para qualquer agente (Claude, Codex, Antigravity) e para pessoas. O quê c
 | Antigravity | Código em geral; tem prioridade em React e TypeScript (interface e ponte de agentes), CI, testes de carga e C++ fora da thread de áudio: salvar, importar e exportar |
 | Codex 6.3 | Design: telas, tokens e especificação de componentes |
 
-Quem escreve o código não o revisa, porque quem revisa com contexto novo acha o que o autor não vê. Toda mudança tem um revisor: o Antigravity revisa o Codex, Claude revisa o Antigravity, e o que Claude escreve passa pelo Codex ou pelo Antigravity. Só mudança na thread de áudio ou nas correções do Tracktion tem dois revisores diferentes, porque ali um erro vira estalo difícil de achar depois; pelo menos um deles é Claude ou Codex. Se faltar cota a um revisor, revisa outro agente ou uma sessão nova do mesmo agente que escreveu, sem o contexto do autor, e Claude avisa o dono do projeto. No máximo três tarefas em paralelo, em áreas diferentes do código, para que uma não desfaça a outra e nenhuma assinatura se esgote.
+Quem escreve o código não o revisa, porque quem revisa com contexto novo acha o que o autor não vê. Toda mudança tem um revisor: o Antigravity revisa o Codex, Claude revisa o Antigravity, e o que Claude escreve passa pelo Codex ou pelo Antigravity. Só mudança na thread de áudio ou nas correções do Tracktion tem dois revisores diferentes, porque ali um erro vira estalo difícil de achar depois; pelo menos um deles é Claude ou Codex. Se faltar cota a um revisor, revisa outro agente ou uma sessão nova do mesmo agente que escreveu, sem o contexto do autor, e Claude avisa o dono do projeto. Na thread de áudio continuam sendo duas revisões, em sessões separadas. No máximo três tarefas em paralelo, em áreas diferentes do código, para que uma não desfaça a outra e nenhuma assinatura se esgote.
 
 Como revisar está em [REVIEW.md](REVIEW.md).
 
@@ -47,7 +47,7 @@ Algumas regras também são checadas por máquina: a CI e as regras de bloqueio 
 5. Antes de abrir ou atualizar o pull request, rode `scripts/check.sh`. Diga no pull request o que ele pulou.
    - A etiqueta `sem-build` faz a CI do pull request pular a compilação e os testes; a formatação continua, e a `main` compila tudo depois de integrar. Vale só para o commit em que foi colocada: um commit novo compila de novo, e para pular outra vez é preciso tirar e colocar a etiqueta. Serve para mudança que não altera o que roda, como comentários. Só o dono do projeto decide usá-la: nenhum agente a coloca sem que ele peça naquele pull request.
 6. Um pull request por tarefa, dizendo o que mudou, como foi testado e o que **não** foi verificado. Prefira pull requests pequenos, por volta de 800 linhas sem contar arquivo gerado; acima disso, divida se der para revisar melhor em partes que funcionam sozinhas.
-7. Entra na `main` com CI verde, revisão de outro agente e comentários resolvidos. Mudança em uma área que o dono do projeto decide espera a aprovação dele.
+7. Entra na `main` com CI verde, a revisão descrita em [Papéis](#papéis) e comentários resolvidos. Mudança em uma área que o dono do projeto decide espera a aprovação dele.
 
 Nunca desligue, pule ou afrouxe um teste para a CI passar. Nunca diga que testou algo que não executou. Se algo de que você precisa estiver inacessível ou um teste parecer errado, envie o que tem e diga o que está bloqueando, em vez de contornar.
 

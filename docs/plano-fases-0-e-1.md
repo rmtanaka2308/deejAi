@@ -84,13 +84,13 @@ As tarefas que já tinham número o mantêm, com o escopo que a Sala precisa.
 2. F1-4 e F1-5, em andamento.
 3. F1-15 e F1-6. **Ponto de decisão:** o dono do projeto ouve os cliques sobre a batida e escolhe a biblioteca.
 4. F1-27. **Ponto de decisão:** o dono do projeto ouve a primeira versão no app, com duas músicas dele.
-5. F1-16, F1-17, F1-7 e F1-8. F1-21 e F1-23 podem entrar antes, se houver vaga no limite de duas tarefas de código e sem atrasar a F1-27.
+5. F1-16, F1-17, F1-7 e F1-8. F1-21 e F1-23 podem entrar antes, se houver vaga no limite de três tarefas de código e sem atrasar a F1-27.
 6. F1-18. **Ponto de decisão:** o dono do projeto ouve duas músicas dele emendadas.
 7. F1-19, F1-26 e F1-10. **Ponto de decisão:** o dono do projeto usa a Sala com 10 músicas. Fim da 1A.
 8. #45, #46, F1-22, F1-24 e F1-25, com a F1-23 já pronta.
 9. F1-13. **Ponto de decisão:** o dono do projeto muda a mixagem pelo chat, com a música tocando, e encerra a fase 1.
 
-No máximo duas tarefas em paralelo, nunca na mesma área do código.
+No máximo três tarefas em paralelo, nunca na mesma área do código.
 
 ## O que o dono do projeto confere à mão
 

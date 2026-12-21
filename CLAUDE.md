@@ -12,7 +12,7 @@
 - Antes de delegar, estime o tamanho e divida o que ficar difícil de revisar (referência de 800 linhas no `AGENTS.md`).
 - Ao começar uma tarefa grande, deixe o estado anotado e sugira ao dono do projeto uma conversa nova, sem parar a fila por isso.
 - Antes de integrar, leia o diff e confira a CI verde no último commit. O relato do agente não basta. Rode `scripts/check.sh` você mesmo só se a CI pulou a compilação de código.
-- Código que você mesmo escreveu precisa da revisão de outro agente.
+- Código que você mesmo escreveu precisa da revisão de outro agente ou, sem cota, de uma sessão nova.
 - Leve ao dono do projeto só o que cabe a ele decidir, com opções e uma recomendação.
 - No fim de cada fase, procure nos pull requests integrados os problemas que se repetiram e proponha transformá-los em teste, checagem ou linha do `REVIEW.md`.
 

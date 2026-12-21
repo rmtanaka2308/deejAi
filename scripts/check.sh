@@ -19,6 +19,7 @@ case "${1:-}" in
   "") ;;
   --so)
     [ -n "${2:-}" ] || { echo "Diga quais testes: scripts/check.sh --so '^media\.'" >&2; exit 2; }
+    [ $# -eq 2 ] || { echo "Use um filtro só; junte as áreas assim: '^(core|media)\.'" >&2; exit 2; }
     export DEEJAI_TEST_FILTER="$2"
     ;;
   --rapido) fast_only=true ;;

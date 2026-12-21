@@ -33,6 +33,7 @@ cmake --preset %preset% || exit /b 1
 cmake --build --preset %preset% --parallel 4 || exit /b 1
 rem scripts/check.sh --so sets this to run only some tests. A filter that matches nothing is an error.
 if defined DEEJAI_TEST_FILTER (
+    echo PARCIAL: DEEJAI_TEST_FILTER esta definida, so parte dos testes vai rodar.
     ctest --preset %preset% --no-tests=error -R "%DEEJAI_TEST_FILTER%" || exit /b 1
 ) else (
     ctest --preset %preset% || exit /b 1
