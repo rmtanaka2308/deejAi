@@ -18,6 +18,8 @@ import type {
   McpServerTarget,
 } from './types.ts'
 
+export { buildChildEnv, isWindowsBatchShim } from './isolation.ts'
+export { DEFAULT_CODEX_MCP_APPROVAL_METHODS, decideCodexServerRequest } from './codexAdapter.ts'
 export type * from './types.ts'
 
 // Codex stays locked until the manual PC isolation check passes and Ricardo approves it.

@@ -5,11 +5,14 @@ import {
   agentNotInstalledError,
   classifyAgentErrorText,
   notLoggedInError,
+  windowsCmdShimError,
 } from './errors.ts'
 import {
   assertLoopbackMcpTarget,
   buildChildEnv,
   createIsolatedWorkspace,
+  isSpawnEinval,
+  isWindowsBatchShim,
   writeEphemeralMcpConfig,
 } from './isolation.ts'
 import type {
@@ -82,17 +85,36 @@ function runCommandOutput(
   args: string[],
   env: Record<string, string | undefined>,
   timeoutMs = 5000,
-): Promise<{ code: number | null; stdout: string; stderr: string; enoent: boolean }> {
+): Promise<{ code: number | null; stdout: string; stderr: string; enoent: boolean; einval: boolean }> {
   return new Promise(resolvePromise => {
-    const child = spawn(command, args, {
-      stdio: ['ignore', 'pipe', 'pipe'],
-      env,
-      windowsHide: true,
-    })
+    let child: ChildProcess
+    try {
+      child = spawn(command, args, {
+        stdio: ['ignore', 'pipe', 'pipe'],
+        env,
+        windowsHide: true,
+      })
+    } catch (err) {
+      const code = (err as { code?: string })?.code
+      resolvePromise({
+        code: null,
+        stdout: '',
+        stderr: err instanceof Error ? err.message : String(err),
+        enoent: code === 'ENOENT',
+        einval: code === 'EINVAL',
+      })
+      return
+    }
     let stdout = ''
     let stderr = ''
     let settled = false
-    const finish = (result: { code: number | null; stdout: string; stderr: string; enoent: boolean }) => {
+    const finish = (result: {
+      code: number | null
+      stdout: string
+      stderr: string
+      enoent: boolean
+      einval: boolean
+    }) => {
       if (settled) return
       settled = true
       clearTimeout(timer)
@@ -100,14 +122,11 @@ function runCommandOutput(
     }
     const timer = setTimeout(() => {
       child.kill('SIGKILL')
-      finish({ code: null, stdout, stderr, enoent: false })
+      finish({ code: null, stdout, stderr, enoent: false, einval: false })
     }, timeoutMs)
 
     child.stdout?.setEncoding('utf8')
-    child.stdin?.on('error', () => {
-    // Ignore EPIPE when the child exits while input is in flight.
-  })
-  child.stderr?.setEncoding('utf8')
+    child.stderr?.setEncoding('utf8')
     child.stdout?.on('data', (chunk: string) => {
       stdout += chunk
     })
@@ -115,19 +134,42 @@ function runCommandOutput(
       stderr += chunk
     })
     child.once('error', (err: Error & { code?: string }) => {
-      finish({ code: null, stdout, stderr: err.message, enoent: err.code === 'ENOENT' })
+      finish({
+        code: null,
+        stdout,
+        stderr: err.message,
+        enoent: err.code === 'ENOENT',
+        einval: err.code === 'EINVAL',
+      })
     })
     child.once('close', (code: number | null) => {
-      finish({ code, stdout, stderr, enoent: false })
+      finish({ code, stdout, stderr, enoent: false, einval: false })
     })
   })
 }
 
 export async function checkClaudeStatus(options?: AgentCommandOptions): Promise<AgentStatus> {
   const command = options?.command ?? 'claude'
+  const childEnv = buildChildEnv(options?.env)
+  if (isWindowsBatchShim(command, childEnv)) {
+    return {
+      agent: 'claude',
+      available: false,
+      loggedIn: false,
+      error: windowsCmdShimError('claude'),
+    }
+  }
   const args = [...(options?.commandArgsPrefix ?? []), 'auth', 'status', '--json']
-  const result = await runCommandOutput(command, args, buildChildEnv(options?.env))
+  const result = await runCommandOutput(command, args, childEnv)
 
+  if (result.einval) {
+    return {
+      agent: 'claude',
+      available: false,
+      loggedIn: false,
+      error: windowsCmdShimError('claude'),
+    }
+  }
   if (result.enoent) {
     return {
       agent: 'claude',
@@ -186,16 +228,29 @@ export async function startClaudeSession(options: BridgeSessionOptions): Promise
     workspace.cleanup()
   }
 
+  const childEnv = buildChildEnv(options.env)
+  if (isWindowsBatchShim(launchSpec.command, childEnv)) {
+    cleanup()
+    const err = windowsCmdShimError('claude')
+    options.onEvent({ type: 'error', error: err })
+    throw new Error(err.message)
+  }
+
   let child: ChildProcess
   try {
     child = spawn(launchSpec.command, launchSpec.args, {
       cwd: launchSpec.cwd,
-      env: buildChildEnv(options.env),
+      env: childEnv,
       stdio: ['pipe', 'pipe', 'pipe'],
       windowsHide: true,
     })
   } catch (error) {
     cleanup()
+    if (isSpawnEinval(error)) {
+      const agentErr = windowsCmdShimError('claude')
+      options.onEvent({ type: 'error', error: agentErr })
+      throw new Error(agentErr.message)
+    }
     throw error
   }
 
@@ -210,6 +265,12 @@ export async function startClaudeSession(options: BridgeSessionOptions): Promise
       if (settled) return
       settled = true
       cleanup()
+      if (err.code === 'EINVAL') {
+        const agentErr = windowsCmdShimError('claude')
+        options.onEvent({ type: 'error', error: agentErr })
+        rejectSpawn(new Error(agentErr.message))
+        return
+      }
       if (err.code === 'ENOENT') {
         const agentErr = agentNotInstalledError('claude')
         options.onEvent({ type: 'error', error: agentErr })

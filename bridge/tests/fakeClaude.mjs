@@ -34,7 +34,22 @@ if (mcpConfigIndex >= 0 && args[mcpConfigIndex + 1]) {
 if (process.env.FAKE_AGENT_REPORT) {
   writeFileSync(
     process.env.FAKE_AGENT_REPORT,
-    JSON.stringify({ argv: args, cwd: process.cwd(), mcpConfig }, null, 2),
+    JSON.stringify(
+      {
+        argv: args,
+        cwd: process.cwd(),
+        mcpConfig,
+        envSnapshot: {
+          CLAUDECODE: process.env.CLAUDECODE ?? null,
+          CLAUDE_CODE_ENTRYPOINT: process.env.CLAUDE_CODE_ENTRYPOINT ?? null,
+          CLAUDE_CODE_SESSION_ID: process.env.CLAUDE_CODE_SESSION_ID ?? null,
+          CLAUDE_CONFIG_DIR: process.env.CLAUDE_CONFIG_DIR ?? null,
+          CLAUDE_CODE_OAUTH_TOKEN: process.env.CLAUDE_CODE_OAUTH_TOKEN ?? null,
+        },
+      },
+      null,
+      2,
+    ),
     'utf8',
   )
 }

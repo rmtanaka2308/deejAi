@@ -23,6 +23,23 @@ export function codexNotReleasedError(): AgentError {
   }
 }
 
+export function windowsCmdShimError(agent: AgentKind): AgentError {
+  const name = agent === 'claude' ? 'Claude Code' : 'Codex'
+  return {
+    code: 'windows_cmd_unsupported',
+    message: `O ${name} encontrado neste computador usa um atalho .cmd do Windows, que o deejAi não executa por segurança (sem shell).`,
+    hint: `Instale a versão nativa (.exe) do ${name} ou aponte diretamente para o arquivo .exe.`,
+  }
+}
+
+export function bridgeCrashedError(): AgentError {
+  return {
+    code: 'bridge_crashed',
+    message: 'A ponte de agentes parou de funcionar inesperadamente. O som continua tocando normalmente.',
+    hint: 'Você pode reiniciar a ponte para voltar a usar o chat com a IA.',
+  }
+}
+
 export function notLoggedInError(agent: AgentKind): AgentError {
   if (agent === 'claude') {
     return {

@@ -1,0 +1,456 @@
+#include "BridgeProcess.h"
+
+#include <juce_core/juce_core.h>
+#include <juce_events/juce_events.h>
+
+#include <atomic>
+#include <chrono>
+#include <mutex>
+#include <utility>
+
+namespace deejai
+{
+namespace
+{
+BridgeCrashInfo makeCrashInfo()
+{
+    return BridgeCrashInfo{
+        "bridge_crashed",
+        "A ponte de agentes parou de funcionar inesperadamente. O som continua tocando normalmente.",
+        "Você pode reiniciar a ponte para voltar a usar o chat com a IA.",
+    };
+}
+
+std::string encodeCrashEvent(const BridgeCrashInfo &info)
+{
+    auto *err = new juce::DynamicObject();
+    err->setProperty("code", juce::String::fromUTF8(info.code.c_str()));
+    err->setProperty("message", juce::String::fromUTF8(info.message.c_str()));
+    err->setProperty("hint", juce::String::fromUTF8(info.hint.c_str()));
+
+    auto *root = new juce::DynamicObject();
+    root->setProperty("type", "error");
+    root->setProperty("error", juce::var(err));
+    return juce::JSON::toString(juce::var(root), true).toStdString();
+}
+
+bool readSocketLine(juce::StreamingSocket &socket, std::string &outLine, int timeoutMs)
+{
+    outLine.clear();
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(timeoutMs);
+    char ch = 0;
+    while (std::chrono::steady_clock::now() < deadline)
+    {
+        const int ready = socket.waitUntilReady(true, 25);
+        if (ready < 0)
+            return false;
+        if (ready == 0)
+            continue;
+        const int n = socket.read(&ch, 1, false);
+        if (n <= 0)
+            return false;
+        if (ch == '\n')
+            return true;
+        if (ch != '\r')
+            outLine.push_back(ch);
+    }
+    return false;
+}
+
+class ReadyLineReader final : public juce::Thread
+{
+  public:
+    explicit ReadyLineReader(juce::ChildProcess &process) : juce::Thread("deejAiBridgeReady"), process_(process)
+    {
+    }
+
+    bool waitForLine(std::string &outLine, int timeoutMs)
+    {
+        startThread();
+        const bool gotLine = done_.wait(timeoutMs);
+        if (!gotLine)
+        {
+            // Killing the unresponsive child closes its stdout pipe and unblocks readProcessOutput.
+            process_.kill();
+        }
+        stopThread(2000);
+        if (!gotLine || !ok_.load())
+            return false;
+        outLine = line_;
+        return true;
+    }
+
+  private:
+    void run() override
+    {
+        char ch = 0;
+        while (!threadShouldExit())
+        {
+            const int n = process_.readProcessOutput(&ch, 1);
+            if (n <= 0)
+                break;
+            if (ch == '\n')
+            {
+                ok_.store(true);
+                break;
+            }
+            if (ch != '\r')
+                line_.push_back(ch);
+        }
+        done_.signal();
+    }
+
+    juce::ChildProcess &process_;
+    std::string line_;
+    std::atomic<bool> ok_{false};
+    juce::WaitableEvent done_;
+};
+} // namespace
+
+struct BridgeProcess::Impl final : private juce::Thread
+{
+    explicit Impl(BridgeProcessConfig cfg) : juce::Thread("deejAiBridgeMonitor"), config(std::move(cfg))
+    {
+    }
+
+    ~Impl() override
+    {
+        alive->store(false);
+        stop();
+    }
+
+    bool start()
+    {
+        if (running.load())
+            return true;
+
+        // Clean up any finished monitor thread from a previous crash before starting again.
+        if (isThreadRunning())
+            stopThread(2000);
+
+        stopRequested.store(false);
+        {
+            std::lock_guard<std::mutex> lock(stateMutex);
+            crashInfo.reset();
+        }
+
+        if (config.nodeExecutable.empty() || config.scriptPath.empty())
+            return false;
+
+        juce::StringArray args;
+        args.add(juce::String::fromUTF8(config.nodeExecutable.c_str()));
+        args.add(juce::String::fromUTF8(config.scriptPath.c_str()));
+        args.add("--tcp");
+
+        child = std::make_unique<juce::ChildProcess>();
+        if (!child->start(args, juce::ChildProcess::wantStdOut))
+        {
+            child.reset();
+            return false;
+        }
+
+        std::string readyLine;
+        ReadyLineReader reader(*child);
+        if (!reader.waitForLine(readyLine, config.startupTimeoutMs))
+        {
+            child->kill();
+            child.reset();
+            return false;
+        }
+
+        const auto parsed = juce::JSON::parse(juce::String::fromUTF8(readyLine.c_str()));
+        const bool isReady = static_cast<bool>(parsed["ready"]);
+        const int port = static_cast<int>(parsed["port"]);
+        const juce::String token = parsed["token"].toString();
+        if (!isReady || port <= 0 || port > 65535 || token.isEmpty())
+        {
+            child->kill();
+            child.reset();
+            return false;
+        }
+
+        auto sock = std::make_unique<juce::StreamingSocket>();
+        if (!sock->connect("127.0.0.1", port, 2000))
+        {
+            child->kill();
+            child.reset();
+            return false;
+        }
+
+        auto *authObj = new juce::DynamicObject();
+        authObj->setProperty("op", "auth");
+        authObj->setProperty("token", token);
+        const std::string authLine = juce::JSON::toString(juce::var(authObj), true).toStdString() + "\n";
+        if (sock->write(authLine.data(), static_cast<int>(authLine.size())) != static_cast<int>(authLine.size()))
+        {
+            sock->close();
+            child->kill();
+            child.reset();
+            return false;
+        }
+
+        std::string authReply;
+        if (!readSocketLine(*sock, authReply, 2000))
+        {
+            sock->close();
+            child->kill();
+            child.reset();
+            return false;
+        }
+        const auto authParsed = juce::JSON::parse(juce::String::fromUTF8(authReply.c_str()));
+        if (!static_cast<bool>(authParsed["ok"]) || !static_cast<bool>(authParsed["authenticated"]))
+        {
+            sock->close();
+            child->kill();
+            child.reset();
+            return false;
+        }
+
+        {
+            std::lock_guard<std::mutex> lock(ioMutex);
+            socket = std::move(sock);
+        }
+        running.store(true);
+        startThread();
+        return true;
+    }
+
+    void stop()
+    {
+        stopRequested.store(true);
+        {
+            std::lock_guard<std::mutex> lock(ioMutex);
+            if (socket != nullptr)
+            {
+                const std::string shutdownLine = "{\"op\":\"shutdown\"}\n";
+                socket->write(shutdownLine.data(), static_cast<int>(shutdownLine.size()));
+                socket->close();
+            }
+        }
+        signalThreadShouldExit();
+        if (isThreadRunning())
+            stopThread(2000);
+
+        {
+            std::lock_guard<std::mutex> lock(ioMutex);
+            socket.reset();
+        }
+        {
+            std::lock_guard<std::mutex> lock(childMutex);
+            if (child != nullptr)
+            {
+                if (child->isRunning())
+                    child->kill();
+                child.reset();
+            }
+        }
+        running.store(false);
+    }
+
+    bool sendLine(const std::string &jsonLine)
+    {
+        if (!running.load())
+            return false;
+        std::string payload = jsonLine;
+        if (payload.empty() || payload.back() != '\n')
+            payload.push_back('\n');
+
+        std::lock_guard<std::mutex> lock(ioMutex);
+        if (socket == nullptr || !socket->isConnected())
+            return false;
+        return socket->write(payload.data(), static_cast<int>(payload.size())) == static_cast<int>(payload.size());
+    }
+
+    void killForTest()
+    {
+        std::lock_guard<std::mutex> lock(childMutex);
+        if (child != nullptr)
+            child->kill();
+    }
+
+    bool isChildRunning()
+    {
+        std::lock_guard<std::mutex> lock(childMutex);
+        return child != nullptr && child->isRunning();
+    }
+
+    void run() override
+    {
+        std::string buffer;
+        char chunk[512];
+        while (!threadShouldExit() && !stopRequested.load())
+        {
+            juce::StreamingSocket *sock = nullptr;
+            {
+                std::lock_guard<std::mutex> lock(ioMutex);
+                sock = socket.get();
+            }
+            if (sock == nullptr)
+                break;
+
+            const int ready = sock->waitUntilReady(true, 50);
+            if (ready < 0)
+                break;
+            if (ready == 0)
+            {
+                if (!isChildRunning())
+                    break;
+                continue;
+            }
+            const int n = sock->read(chunk, static_cast<int>(sizeof(chunk)), false);
+            if (n <= 0)
+                break;
+
+            buffer.append(chunk, static_cast<std::size_t>(n));
+            for (;;)
+            {
+                const auto newline = buffer.find('\n');
+                if (newline == std::string::npos)
+                    break;
+                std::string line = buffer.substr(0, newline);
+                if (!line.empty() && line.back() == '\r')
+                    line.pop_back();
+                buffer.erase(0, newline + 1);
+                if (!line.empty())
+                    dispatchEvent(std::move(line));
+            }
+        }
+
+        running.store(false);
+        {
+            std::lock_guard<std::mutex> lock(ioMutex);
+            if (socket != nullptr)
+                socket->close();
+        }
+
+        if (!stopRequested.load() && alive->load())
+        {
+            const BridgeCrashInfo info = makeCrashInfo();
+            {
+                std::lock_guard<std::mutex> lock(stateMutex);
+                crashInfo = info;
+            }
+            dispatchCrash(info);
+        }
+    }
+
+    void dispatchEvent(std::string line)
+    {
+        EventCallback cb;
+        {
+            std::lock_guard<std::mutex> lock(stateMutex);
+            cb = eventCallback;
+        }
+        if (!cb)
+            return;
+        auto token = alive;
+        if (juce::MessageManager::getInstanceWithoutCreating() != nullptr)
+        {
+            juce::MessageManager::callAsync([token = std::move(token), cb = std::move(cb), line = std::move(line)] {
+                if (token->load())
+                    cb(line);
+            });
+        }
+        else if (token->load())
+        {
+            cb(line);
+        }
+    }
+
+    void dispatchCrash(const BridgeCrashInfo &info)
+    {
+        CrashCallback crashCb;
+        EventCallback eventCb;
+        {
+            std::lock_guard<std::mutex> lock(stateMutex);
+            crashCb = crashCallback;
+            eventCb = eventCallback;
+        }
+        const std::string eventJson = encodeCrashEvent(info);
+        auto token = alive;
+        auto invoke = [token = std::move(token), crashCb = std::move(crashCb), eventCb = std::move(eventCb),
+                       message = info.message, eventJson]() mutable {
+            if (!token->load())
+                return;
+            if (eventCb)
+                eventCb(eventJson);
+            if (crashCb)
+                crashCb(message);
+        };
+        if (juce::MessageManager::getInstanceWithoutCreating() != nullptr)
+            juce::MessageManager::callAsync(std::move(invoke));
+        else
+            invoke();
+    }
+
+    BridgeProcessConfig config;
+    std::shared_ptr<std::atomic<bool>> alive = std::make_shared<std::atomic<bool>>(true);
+    std::atomic<bool> running{false};
+    std::atomic<bool> stopRequested{false};
+
+    std::mutex ioMutex;
+    std::unique_ptr<juce::StreamingSocket> socket;
+    std::mutex childMutex;
+    std::unique_ptr<juce::ChildProcess> child;
+
+    std::mutex stateMutex;
+    CrashCallback crashCallback;
+    EventCallback eventCallback;
+    std::optional<BridgeCrashInfo> crashInfo;
+};
+
+BridgeProcess::BridgeProcess(BridgeProcessConfig config) : impl_(std::make_unique<Impl>(std::move(config)))
+{
+}
+
+BridgeProcess::~BridgeProcess() = default;
+
+void BridgeProcess::onCrash(CrashCallback callback)
+{
+    std::lock_guard<std::mutex> lock(impl_->stateMutex);
+    impl_->crashCallback = std::move(callback);
+}
+
+void BridgeProcess::onEvent(EventCallback callback)
+{
+    std::lock_guard<std::mutex> lock(impl_->stateMutex);
+    impl_->eventCallback = std::move(callback);
+}
+
+bool BridgeProcess::start()
+{
+    return impl_->start();
+}
+
+bool BridgeProcess::restart()
+{
+    impl_->stop();
+    return impl_->start();
+}
+
+void BridgeProcess::stop()
+{
+    impl_->stop();
+}
+
+bool BridgeProcess::sendLine(const std::string &jsonLine)
+{
+    return impl_->sendLine(jsonLine);
+}
+
+bool BridgeProcess::isRunning() const noexcept
+{
+    return impl_->running.load();
+}
+
+std::optional<BridgeCrashInfo> BridgeProcess::lastCrash() const
+{
+    std::lock_guard<std::mutex> lock(impl_->stateMutex);
+    return impl_->crashInfo;
+}
+
+void BridgeProcess::killForTest()
+{
+    impl_->killForTest();
+}
+} // namespace deejai
