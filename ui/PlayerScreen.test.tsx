@@ -67,6 +67,7 @@ async function open(initial = project(), output: TransportStatus['output'] | 'fa
     project: initial, revision: 0, jobs: [] as Job[], path: 'C:/Músicas/Chuva.mp3',
     status: { state: 'stopped', sample: 0, sampleRate: rate, output: output === 'failed' ? 'unavailable' : output } as TransportStatus,
     delay: undefined as Promise<void> | undefined,
+    groupDelay: undefined as Promise<void> | undefined, rejectGroup: false,
   }
   const client = createClient({
     listen(event, receive) {
@@ -81,7 +82,15 @@ async function open(initial = project(), output: TransportStatus['output'] | 'fa
         case 'readProject': return ok({ project: engine.project })
         case 'listJobs': return ok({ jobs: engine.jobs, jobsRevision: job.revision })
         case 'chooseMediaFile': return ok(engine.path ? { path: engine.path } : { cancelled: true })
-        case 'startJob': engine.jobs = [job]; return ok({ jobId: job.id })
+        case 'startJob': {
+          const next = engine.jobs.length ? { ...job, id: newId(), revision: 2 } : job
+          engine.jobs.push(next)
+          return ok({ jobId: next.id })
+        }
+        case 'executeGroup':
+          await engine.groupDelay
+          if (engine.rejectGroup) return ok({ ok: false, error: { code: 'InternalError' } })
+          return ok()
         case 'readTransport': {
           if (output === 'failed') return ok({ ok: false, error: { code: 'AudioEngineUnavailable', path: 'op', message: '' } })
           const response = ok({ transport: engine.status })
@@ -117,7 +126,9 @@ async function open(initial = project(), output: TransportStatus['output'] | 'fa
       await tick()
     },
     async emit(update: Partial<Job>) {
-      listeners.get('jobChanged')?.(JSON.stringify({ ...job, ...update }))
+      const event = { ...job, ...update }
+      engine.jobs = engine.jobs.map(j => j.id === event.id && j.revision < event.revision ? event : j)
+      listeners.get('jobChanged')?.(JSON.stringify(event))
       await tick()
     },
   }
@@ -243,9 +254,63 @@ it('recovers an import after reload, waits for its media, groups once and follow
   expect(app.page()).toContain(warning)
   expect(app.page()).toMatch(/role="(status|alert)"/)
   await app.change(imported)
+  await app.reload()
   expect(app.page()).toContain('Sol')
   await app.change(replaced)
+  await app.reload()
   expect(app.page()).toContain('Chuva.mp3')
   expect(app.page()).not.toContain('C:/')
+  expect(app.edits()).toHaveLength(1)
+})
+
+const done = (id: string, mediaId: string): Job => ({
+  id, revision: 3, kind: 'import_media', state: 'done', cancellable: false,
+  result: { kind: 'import_media', mediaId, warning: '' },
+})
+
+it.each([true, false])('serializes both groups when second finishes first (picked first: %s)', async secondFirst => {
+  const p = project()
+  const app = await open({ ...p, tracks: [], media: [] })
+  await app.player.choose(secondFirst ? 'second' : 'first')
+  await app.player.choose(secondFirst ? 'first' : 'second')
+  expect(app.engine.jobs).toHaveLength(2)
+  await app.change({ ...p, tracks: [] })
+  let release!: () => void
+  app.engine.groupDelay = new Promise(resolve => { release = resolve })
+  await app.emit(done(app.engine.jobs[secondFirst ? 0 : 1].id, p.media[1].id))
+  await app.emit(done(app.engine.jobs[secondFirst ? 1 : 0].id, p.media[0].id))
+  expect(app.edits()).toHaveLength(1)
+  const group = app.edits()[0]
+  if (group.op !== 'executeGroup') throw new Error('Expected group')
+  const track = group.commands.find(c => c.kind === 'add_track')!
+  const clip = group.commands.find(c => c.kind === 'create_clip')!
+  expect(clip.mediaId).toBe(p.media[1].id)
+  await app.change({ ...p, tracks: [{ ...p.tracks[1], ...track, clips: [clip] }] })
+  expect(app.page().indexOf('Sol')).toBeGreaterThan(app.page().indexOf('Segunda música'))
+  expect(app.edits()).toHaveLength(1)
+  release()
+  await tick()
+  expect(app.edits()).toHaveLength(2)
+  expect(app.edits()[1]).toMatchObject({ commands: expect.arrayContaining([
+    expect.objectContaining({ kind: 'create_clip', mediaId: p.media[0].id, startBeat: 0, fadeOutBeats: 12 }),
+    expect.objectContaining({ kind: 'move_clip', clipId: clip.id, startBeat: 33 }),
+    expect.objectContaining({ kind: 'set_clip_fades', clipId: clip.id, fadeInBeats: 12 }),
+  ]) })
+})
+
+it('recovers a finished job once and leaves the old arrangement intact after rejection', async () => {
+  const app = await open()
+  await app.player.choose('second')
+  const song = media(20)
+  app.engine.project.media.push(song)
+  app.engine.jobs = [done(app.job.id, song.id)]
+  app.engine.rejectGroup = true
+  await app.reload()
+  expect(app.edits()).toHaveLength(1)
+  expect(app.page()).toContain('role="alert"')
+  expect(app.page()).toContain('Sol')
+  expect(app.page()).not.toContain('Importando')
+  await app.reload()
+  await tick(2000)
   expect(app.edits()).toHaveLength(1)
 })
