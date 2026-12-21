@@ -220,6 +220,7 @@ bool AudioOutput::openDefault()
 }
 bool AudioOutput::isOpen() const
 {
-    return impl->attached;
+    // A driver may stop on its own thread. ready falls at once, attached only on the next refresh.
+    return impl->attached && impl->ready.load();
 }
 } // namespace deejai

@@ -65,30 +65,41 @@ PlaybackSession::PlaybackSession(CommandBus &bus, PlaybackEngine::ResolvePath re
 }
 PlaybackSession::~PlaybackSession() = default;
 
+static CommandError notLoaded()
+{
+    return {ErrorCode::InternalError,
+            "O motor de som não conseguiu carregar o projeto. Desfaça a última mudança e tente de novo."};
+}
 std::optional<CommandError> PlaybackSession::play()
 {
     if (!impl->loaded)
-        return CommandError{ErrorCode::InternalError, "O motor de som não conseguiu carregar o projeto."};
+        return notLoaded();
     if (impl->output == nullptr || !impl->output->isOpen())
         return CommandError{ErrorCode::AudioUnavailable,
                             "Nenhuma saída de som foi encontrada. Conecte fones ou caixas de som e tente de novo."};
     impl->engine.play();
     return std::nullopt;
 }
-void PlaybackSession::pause()
+std::optional<CommandError> PlaybackSession::pause()
 {
-    if (impl->loaded)
-        impl->engine.pause();
+    if (!impl->loaded)
+        return notLoaded();
+    impl->engine.pause();
+    return std::nullopt;
 }
-void PlaybackSession::stop()
+std::optional<CommandError> PlaybackSession::stop()
 {
-    if (impl->loaded)
-        impl->engine.stop();
+    if (!impl->loaded)
+        return notLoaded();
+    impl->engine.stop();
+    return std::nullopt;
 }
-void PlaybackSession::seek(std::int64_t sample)
+std::optional<CommandError> PlaybackSession::seek(std::int64_t sample)
 {
-    if (impl->loaded)
-        impl->engine.seek(sample);
+    if (!impl->loaded)
+        return notLoaded();
+    impl->engine.seek(sample);
+    return std::nullopt;
 }
 Transport::Status PlaybackSession::status() const
 {

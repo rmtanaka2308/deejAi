@@ -415,20 +415,23 @@ struct FakeTransport final : Transport
         current.state = State::playing;
         return std::nullopt;
     }
-    void pause() override
+    std::optional<CommandError> pause() override
     {
         calls.push_back("pause");
         current.state = State::paused;
+        return std::nullopt;
     }
-    void stop() override
+    std::optional<CommandError> stop() override
     {
         calls.push_back("stop");
         current = {State::stopped, 0, current.sampleRate, current.outputReady};
+        return std::nullopt;
     }
-    void seek(std::int64_t sample) override
+    std::optional<CommandError> seek(std::int64_t sample) override
     {
         calls.push_back("seek " + std::to_string(sample));
         current.sample = sample;
+        return std::nullopt;
     }
     Status status() const override
     {
@@ -499,7 +502,7 @@ TEST_CASE("The file picker answers once, after the person chooses or cancels")
     std::function<void(std::optional<std::string>)> pending;
     services.chooseMediaFile = [&](auto done) { pending = std::move(done); };
     const auto before = bus.snapshot();
-    for (const std::optional<std::string> choice :
+    for (const std::optional<std::string> &choice :
          {std::optional<std::string>("C:/Músicas/faixa 🎵.mp4"), std::optional<std::string>()})
     {
         std::vector<std::string> answers;
@@ -546,6 +549,18 @@ TEST_CASE("A picker answer after the session closed touches neither the bus nor 
     pending(std::nullopt);
     REQUIRE(answers == 0);
     REQUIRE(transport.calls.empty());
+}
+
+TEST_CASE("A picker that fails to open reports it and can be tried again")
+{
+    CommandBus bus;
+    BridgeServices services;
+    services.chooseMediaFile = [](auto) { throw std::runtime_error("No dialog"); };
+    const auto failed = reply(bus, services, R"({"op":"chooseMediaFile"})");
+    REQUIRE_FALSE(failed["ok"].boolean());
+    REQUIRE(failed["error"]["code"].str() == "InternalError");
+    services.chooseMediaFile = [](auto done) { done(std::nullopt); };
+    REQUIRE(reply(bus, services, R"({"op":"chooseMediaFile"})")["cancelled"].boolean());
 }
 
 TEST_CASE("Each session has its own picker")

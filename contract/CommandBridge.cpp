@@ -288,17 +288,17 @@ bool dispatchTransport(Transport *transport, const Json &request, Object &respon
         return false;
     if (transport == nullptr)
         throw Error{codeName(ErrorCode::AudioUnavailable), "op", "Playback is not available here"};
+    std::optional<CommandError> error;
     if (op == "play")
-    {
-        if (auto error = transport->play())
-            throw Error{codeName(error->code), "op", error->message};
-    }
+        error = transport->play();
     else if (op == "pause")
-        transport->pause();
+        error = transport->pause();
     else if (op == "stop")
-        transport->stop();
+        error = transport->stop();
     else if (op == "seek")
-        transport->seek(static_cast<std::int64_t>(request["sample"].number()));
+        error = transport->seek(static_cast<std::int64_t>(request["sample"].number()));
+    if (error)
+        throw Error{codeName(error->code), "op", error->message};
     const auto status = transport->status();
     response.emplace("transport", Object{{"state", transportState(status.state)},
                                          {"sample", status.sample},
@@ -372,10 +372,10 @@ void openPicker(CommandBus &bus, BridgeServices &services, const std::function<v
             std::exchange(reply, nullptr)(encode(std::move(response)));
         });
     }
-    catch (...)
+    catch (const std::exception &e)
     {
         picker.open = false;
-        throw;
+        throw Error{codeName(ErrorCode::InternalError), "op", e.what()};
     }
 }
 } // namespace

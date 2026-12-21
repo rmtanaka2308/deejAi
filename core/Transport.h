@@ -27,11 +27,12 @@ class Transport
     };
 
     virtual ~Transport() = default;
+    // An error means that the operation had no effect.
     virtual std::optional<CommandError> play() = 0;
-    virtual void pause() = 0;
-    virtual void stop() = 0;
+    virtual std::optional<CommandError> pause() = 0;
+    virtual std::optional<CommandError> stop() = 0;
     // Clamped to the engine's timeline. Keeps the current state.
-    virtual void seek(std::int64_t sample) = 0;
+    virtual std::optional<CommandError> seek(std::int64_t sample) = 0;
     virtual Status status() const = 0;
 };
 } // namespace deejai

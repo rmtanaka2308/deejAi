@@ -24,9 +24,9 @@ class PlaybackSession final : public Transport
     ~PlaybackSession() override;
 
     std::optional<CommandError> play() override;
-    void pause() override;
-    void stop() override;
-    void seek(std::int64_t sample) override;
+    std::optional<CommandError> pause() override;
+    std::optional<CommandError> stop() override;
+    std::optional<CommandError> seek(std::int64_t sample) override;
     Status status() const override;
 
   private:

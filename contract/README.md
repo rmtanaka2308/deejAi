@@ -62,6 +62,7 @@ Tocar, pausar, parar e saltar não mudam o projeto: não passam pelo barramento 
 
 - `play`, `pause`, `stop`, `seek` e `readTransport` respondem com o estado depois da operação. Na pausa, `sample` é o ponto que foi ouvido por último.
 - Sem saída de som, `output` vale `unavailable` e `play` é recusado com `AudioUnavailable`. Quando uma placa aparece, a saída abre sozinha e `output` passa a `ready`.
+- Se o motor não conseguir carregar o projeto (por exemplo, um clipe depois de 48 horas), `output` vale `unavailable` e `play`, `pause`, `stop` e `seek` são recusados com `InternalError` até uma mudança que ele aceite, como desfazer.
 - Não há evento de posição. Para acompanhar a reprodução, a tela chama `readTransport` no ritmo de que precisa, no máximo cerca de 30 vezes por segundo.
 - Fora do app, sem sessão de reprodução, essas operações são recusadas com `AudioUnavailable`.
 

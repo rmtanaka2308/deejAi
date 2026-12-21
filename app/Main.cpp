@@ -88,6 +88,8 @@ class AppBrowser final : public Browser
     }
 
     bool synchronousChange = false;
+    // JUCE restarts its promise ids on every page, so an answer must not outlive its page.
+    int pageLoads = 0;
 
   private:
     void visibilityChanged() override
@@ -106,6 +108,7 @@ class AppBrowser final : public Browser
     {
         if (url != getResourceProviderRoot())
             return false;
+        ++pageLoads;
         // The previous page can no longer finish its drag.
         if (bus.hasActiveTransaction())
             bus.commitTransaction();
@@ -198,9 +201,10 @@ class Application final : public juce::JUCEApplication, private juce::Timer, pri
                                             return;
                                         }
                                         const juce::Component::SafePointer<AppBrowser> browser(&window->browser());
-                                        browser->request(text, [browser, complete](const juce::String &reply) {
-                                            // A late answer from the file picker may find the page closed.
-                                            if (browser != nullptr)
+                                        const auto page = browser->pageLoads;
+                                        browser->request(text, [browser, page, complete](const juce::String &reply) {
+                                            // A late answer from the file picker may find the page closed or reloaded.
+                                            if (browser != nullptr && browser->pageLoads == page)
                                                 complete(reply);
                                         });
                                     })
@@ -287,10 +291,7 @@ class Application final : public juce::JUCEApplication, private juce::Timer, pri
         startJobManager();
         // The benchmark measures the interface alone, so it does not open the sound device.
         if (!benchmark.enabled)
-            playback = std::make_unique<deejai::PlaybackSession>(
-                bus, [directory = projectDirectory()](const std::string &path) {
-                    return directory / deejai::media::detail::utf8ToPath(path);
-                });
+            startPlayback();
         services.jobs = jobs.get();
         services.transport = playback.get();
         services.chooseMediaFile = [this](auto done) { chooseMediaFile(std::move(done)); };
@@ -359,6 +360,22 @@ class Application final : public juce::JUCEApplication, private juce::Timer, pri
                                  else
                                      done(file.getFullPathName().toStdString());
                              });
+    }
+    void startPlayback()
+    {
+        try
+        {
+            playback = std::make_unique<deejai::PlaybackSession>(
+                bus, [directory = projectDirectory()](const std::string &path) {
+                    return directory / deejai::media::detail::utf8ToPath(path);
+                });
+        }
+        catch (const std::exception &e)
+        {
+            // The engine needs a writable temporary folder. Without it the app still opens,
+            // and the bridge answers transport requests with AudioUnavailable.
+            std::cerr << "Playback is unavailable: " << e.what() << std::endl;
+        }
     }
     void startJobManager()
     {

@@ -196,6 +196,8 @@ void requireLevels(Session &session, std::int64_t target)
     const auto first = static_cast<std::int64_t>(session.transport(Object{{"op", "readTransport"}})["sample"].number());
     const auto audio = session.deliver();
     INFO("first sample " << first);
+    // The engine's own cursor must not be the only witness of where the seek landed.
+    REQUIRE(first == target + block);
     for (int ch = 0; ch < 2; ++ch)
         for (int i = 0; i < block; ++i)
             REQUIRE(std::abs(audio.getSample(ch, i) - expected(first + i)) < 0.01f);
@@ -315,6 +317,63 @@ TEST_CASE("Without a sound device the session refuses to play and recovers when 
 
     session.devices->type->changeTo("A");
     REQUIRE(waitUntil([&] { return session.transport(Object{{"op", "readTransport"}})["output"].str() == "ready"; }));
+    REQUIRE(session.transport(Object{{"op", "play"}})["state"].str() == "playing");
+}
+
+TEST_CASE("A project the engine rejects refuses every control until the change is undone", "[session]")
+{
+    Session session;
+    const auto media = session.import("a.wav", levelA, lengthA);
+    const auto track = generateId(), clip = generateId();
+    session.ok(Object{{"op", "executeGroup"},
+                      {"label", "Clip"},
+                      {"commands", Array{Object{{"kind", "add_track"}, {"id", track}, {"name", "A"}},
+                                         Object{{"kind", "create_clip"},
+                                                {"id", clip},
+                                                {"trackId", track},
+                                                {"mediaId", media},
+                                                {"startBeat", 0.0},
+                                                {"sourceOffsetSamples", 0},
+                                                {"lengthSamples", lengthA},
+                                                {"fadeInBeats", 0.0},
+                                                {"fadeOutBeats", 0.0}}}}});
+    session.transport(Object{{"op", "play"}});
+    REQUIRE(waitUntil([&] { return session.deliver().getMagnitude(0, block) > 0.01f; }));
+
+    // 345600 beats at 120 BPM start at 48 hours, where the engine's timeline ends.
+    session.ok(
+        Object{{"op", "execute"},
+               {"command",
+                Object{{"kind", "move_clip"}, {"clipId", clip}, {"targetTrackId", track}, {"startBeat", 345600.0}}}});
+    REQUIRE(session.transport(Object{{"op", "readTransport"}})["output"].str() == "unavailable");
+    for (const auto &request : {Object{{"op", "play"}}, Object{{"op", "pause"}}, Object{{"op", "stop"}},
+                                Object{{"op", "seek"}, {"sample", beat}}})
+    {
+        const auto refused = session.send(request);
+        INFO(encode(refused));
+        REQUIRE_FALSE(refused["ok"].boolean());
+        REQUIRE(refused["error"]["code"].str() == "InternalError");
+    }
+
+    session.ok(Object{{"op", "undo"}});
+    REQUIRE(session.transport(Object{{"op", "readTransport"}})["output"].str() == "ready");
+    session.transport(Object{{"op", "play"}});
+    requireLevels(session, beat);
+}
+
+TEST_CASE("Playing is refused as soon as the sound device stops by itself", "[session]")
+{
+    Session session;
+    REQUIRE(session.transport(Object{{"op", "readTransport"}})["output"].str() == "ready");
+    // Drivers report this on their own thread, before the message thread can reopen the device.
+    session.devices->device().callback->audioDeviceStopped();
+    REQUIRE(session.transport(Object{{"op", "readTransport"}})["output"].str() == "unavailable");
+    const auto refused = session.send(Object{{"op", "play"}});
+    REQUIRE_FALSE(refused["ok"].boolean());
+    REQUIRE(refused["error"]["code"].str() == "AudioUnavailable");
+
+    REQUIRE(waitUntil([&] { return session.transport(Object{{"op", "readTransport"}})["output"].str() == "ready"; }));
+    REQUIRE(session.transport(Object{{"op", "readTransport"}})["state"].str() == "stopped");
     REQUIRE(session.transport(Object{{"op", "play"}})["state"].str() == "playing");
 }
 } // namespace
