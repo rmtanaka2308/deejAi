@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import { spawn } from 'node:child_process'
 import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { createConnection } from 'node:net'
 import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { createInterface } from 'node:readline'
@@ -432,6 +433,77 @@ test('Queda da ponte em processo separado nao muda o estado do motor nem trava',
   } finally {
     if (child.exitCode === null) child.kill('SIGKILL')
     await mcp.close()
+  }
+})
+
+function connectLines(port: number) {
+  const socket = createConnection({ host: '127.0.0.1', port })
+  const lines: string[] = []
+  const waiters: Array<() => void> = []
+  createInterface({ input: socket, crlfDelay: Infinity }).on('line', line => {
+    lines.push(line)
+    for (const wake of waiters.splice(0)) wake()
+  })
+  const nextLine = (timeoutMs = 3000) =>
+    new Promise<Record<string, unknown>>((resolveLine, rejectLine) => {
+      const take = () => {
+        const line = lines.shift()
+        if (line === undefined) return false
+        clearTimeout(timer)
+        resolveLine(JSON.parse(line) as Record<string, unknown>)
+        return true
+      }
+      const timer = setTimeout(() => rejectLine(new Error('Timed out waiting for bridge reply')), timeoutMs)
+      if (!take()) waiters.push(() => void take())
+    })
+  const closed = new Promise<void>(resolveClose => socket.once('close', () => resolveClose()))
+  socket.on('error', () => {})
+  const send = (payload: Record<string, unknown>) => socket.write(`${JSON.stringify(payload)}\n`)
+  return { socket, nextLine, closed, send }
+}
+
+test('Ponte TCP: conexao local sem token nao ocupa a vaga nem derruba a ponte', async () => {
+  const child = spawn(process.execPath, [bridgeProcessScript, '--tcp'], {
+    stdio: ['ignore', 'pipe', 'ignore'],
+    windowsHide: true,
+  })
+  try {
+    const ready = await new Promise<{ port: number; token: string }>((resolveReady, rejectReady) => {
+      const timer = setTimeout(() => rejectReady(new Error('Bridge process did not report ready')), 4000)
+      createInterface({ input: child.stdout!, crlfDelay: Infinity }).once('line', line => {
+        clearTimeout(timer)
+        resolveReady(JSON.parse(line) as { port: number; token: string })
+      })
+    })
+
+    // An idle local connection must not hold the single host slot.
+    const idle = connectLines(ready.port)
+    await new Promise<void>(resolveConnect => idle.socket.once('connect', () => resolveConnect()))
+
+    // A wrong token is rejected, and closing that connection must not stop the bridge.
+    const intruder = connectLines(ready.port)
+    intruder.send({ op: 'auth', token: 'errado' })
+    const rejected = await intruder.nextLine()
+    assert.equal(rejected.ok, false)
+    await intruder.closed
+    assert.equal(child.exitCode, null, 'a ponte nao pode encerrar por causa de uma conexao recusada')
+
+    const host = connectLines(ready.port)
+    host.send({ op: 'auth', token: ready.token })
+    assert.deepEqual(await host.nextLine(), { ok: true, authenticated: true })
+    host.send({ id: '1', op: 'ping' })
+    assert.deepEqual(await host.nextLine(), { id: '1', ok: true, pong: true })
+
+    // Once the host holds the slot, later local connections are refused outright.
+    const late = connectLines(ready.port)
+    await late.closed
+
+    idle.socket.destroy()
+    const exited = new Promise<number | null>(resolveExit => child.once('exit', code => resolveExit(code)))
+    host.send({ id: '2', op: 'shutdown' })
+    assert.equal(await exited, 0)
+  } finally {
+    if (child.exitCode === null) child.kill('SIGKILL')
   }
 })
 

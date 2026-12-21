@@ -155,13 +155,16 @@ function startLoopbackTcpWorker() {
   let activeClient: Socket | null = null
 
   const server = createServer((socket: Socket) => {
-    // Accept only a single authenticated local host connection.
+    // Accept only a single authenticated local host connection. Any local process can
+    // reach the port, so a connection only takes the slot after it proves the token.
     if (activeClient) {
       socket.destroy()
       return
     }
-    activeClient = socket
     let authenticated = false
+    const authTimer = setTimeout(() => {
+      if (!authenticated) socket.destroy()
+    }, 5000)
 
     const sendLine = (payload: Record<string, unknown>) => {
       if (!socket.destroyed) {
@@ -179,8 +182,10 @@ function startLoopbackTcpWorker() {
       if (!authenticated) {
         try {
           const auth = JSON.parse(line.trim()) as { op?: string; token?: string }
-          if (auth.op === 'auth' && auth.token === token) {
+          if (auth.op === 'auth' && auth.token === token && !activeClient) {
             authenticated = true
+            activeClient = socket
+            clearTimeout(authTimer)
             sendLine({ ok: true, authenticated: true })
             return
           }
@@ -195,7 +200,10 @@ function startLoopbackTcpWorker() {
     })
 
     socket.once('close', () => {
+      clearTimeout(authTimer)
       rl.close()
+      // A rejected or abandoned connection must not stop the bridge for the real host.
+      if (!authenticated) return
       if (shuttingDown) return
       shuttingDown = true
       void stopActiveSession().finally(() => {
