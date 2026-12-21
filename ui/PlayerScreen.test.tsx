@@ -68,6 +68,7 @@ async function open(initial = project(), output: TransportStatus['output'] | 'fa
     status: { state: 'stopped', sample: 0, sampleRate: rate, output: output === 'failed' ? 'unavailable' : output } as TransportStatus,
     delay: undefined as Promise<void> | undefined,
     groupDelay: undefined as Promise<void> | undefined, rejectGroup: false,
+    startDelay: undefined as Promise<void> | undefined,
   }
   const client = createClient({
     listen(event, receive) {
@@ -85,6 +86,7 @@ async function open(initial = project(), output: TransportStatus['output'] | 'fa
         case 'startJob': {
           const next = engine.jobs.length ? { ...job, id: newId(), revision: 2 } : job
           engine.jobs.push(next)
+          await engine.startDelay
           return ok({ jobId: next.id })
         }
         case 'executeGroup':
@@ -268,6 +270,19 @@ const done = (id: string, mediaId: string): Job => ({
   result: { kind: 'import_media', mediaId, warning: '' },
 })
 
+it('recovers the slot when the page reloads before startJob answers', async () => {
+  const app = await open()
+  let release!: () => void
+  app.engine.startDelay = new Promise(resolve => { release = resolve })
+  const choosing = app.player.choose('second')
+  await tick()
+  await app.reload()
+  expect(app.player.snapshot().imports.second?.id).toBe(app.job.id)
+  release()
+  await choosing
+  expect(app.requests.filter(r => r.op === 'startJob')).toHaveLength(1)
+})
+
 it.each([true, false])('serializes both groups when second finishes first (picked first: %s)', async secondFirst => {
   const p = project()
   const app = await open({ ...p, tracks: [], media: [] })
@@ -300,12 +315,14 @@ it.each([true, false])('serializes both groups when second finishes first (picke
 
 it('recovers a finished job once and leaves the old arrangement intact after rejection', async () => {
   const app = await open()
+  await app.player.control('play')
   await app.player.choose('second')
   const song = media(20)
   app.engine.project.media.push(song)
   app.engine.jobs = [done(app.job.id, song.id)]
   app.engine.rejectGroup = true
   await app.reload()
+  expect(app.engine.status.state).toBe('stopped')
   expect(app.edits()).toHaveLength(1)
   expect(app.page()).toContain('role="alert"')
   expect(app.page()).toContain('Sol')
