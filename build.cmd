@@ -31,7 +31,12 @@ call "%vsdir%\Common7\Tools\VsDevCmd.bat" -arch=x64 -host_arch=x64 || exit /b 1
 set "preset=windows-%config%"
 cmake --preset %preset% || exit /b 1
 cmake --build --preset %preset% --parallel 4 || exit /b 1
-ctest --preset %preset% || exit /b 1
+rem scripts/check.sh --so sets this to run only some tests. A filter that matches nothing is an error.
+if defined DEEJAI_TEST_FILTER (
+    ctest --preset %preset% --no-tests=error -R "%DEEJAI_TEST_FILTER%" || exit /b 1
+) else (
+    ctest --preset %preset% || exit /b 1
+)
 if /i not "%~2"=="abrir" exit /b 0
 set "app=out\w%config:~0,1%\app\deejai_app_artefacts\%config%\deejAi.exe"
 if not exist "%app%" (

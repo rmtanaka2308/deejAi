@@ -5,6 +5,7 @@ Valem para qualquer agente (Claude, Codex, Antigravity) e para pessoas. O quê c
 ## Comandos
 
 - Todas as checagens: `scripts/check.sh` (Git Bash no Windows). Só formatação e tipos: `scripts/check.sh --rapido`.
+- Só os testes de uma área, enquanto trabalha: `scripts/check.sh --so '^media\.'`. O filtro é uma expressão regular sobre o nome do teste (`core.`, `audio.`, `media.`, `contract.`, `storage.`, `bridge.`, `ui.`, `session.`).
 - Build e testes no Windows: `build.cmd debug` ou `build.cmd release`; com `abrir` no fim, abre o programa.
 - Linux: `cmake --preset linux-debug`, `cmake --build --preset linux-debug`, `ctest --preset linux-debug`.
 
@@ -13,12 +14,12 @@ Valem para qualquer agente (Claude, Codex, Antigravity) e para pessoas. O quê c
 | Quem | Faz |
 | --- | --- |
 | Dono do projeto | Decide produto, visual, arquitetura, dependências e fim de fase |
-| Claude | Planeja, divide tarefas, revisa e integra |
-| Codex | Código em geral; tem prioridade no C++ central: motor de áudio, modelo, comandos, MCP |
+| Claude | Planeja, divide tarefas, revisa e integra; código em geral, inclusive o C++ central |
+| Codex | Código em geral; com Claude, tem prioridade no C++ central: motor de áudio, modelo, comandos, MCP |
 | Antigravity | Código em geral; tem prioridade em React e TypeScript (interface e ponte de agentes), CI, testes de carga e C++ fora da thread de áudio: salvar, importar e exportar |
 | Codex 6.3 | Design: telas, tokens e especificação de componentes |
 
-Quem escreve o código não o revisa, porque quem revisa com contexto novo acha o que o autor não vê. Toda mudança tem um revisor: o Antigravity revisa o Codex, e Claude revisa o Antigravity, e o que Claude escreve passa pelo Antigravity. Só mudança na thread de áudio ou nas correções do Tracktion tem um segundo revisor, Claude, porque ali um erro vira estalo difícil de achar depois. Se faltar cota a um revisor, Claude assume a revisão de código de outro agente, integra e avisa o dono do projeto; código do próprio Claude espera o outro revisor voltar. No máximo duas tarefas em paralelo, em áreas diferentes do código, para que uma não desfaça a outra e nenhuma assinatura se esgote.
+Quem escreve o código não o revisa, porque quem revisa com contexto novo acha o que o autor não vê. Toda mudança tem um revisor: o Antigravity revisa o Codex, Claude revisa o Antigravity, e o que Claude escreve passa pelo Codex ou pelo Antigravity. Só mudança na thread de áudio ou nas correções do Tracktion tem dois revisores diferentes, porque ali um erro vira estalo difícil de achar depois; pelo menos um deles é Claude ou Codex. Se faltar cota a um revisor, revisa outro agente ou uma sessão nova do mesmo agente que escreveu, sem o contexto do autor, e Claude avisa o dono do projeto. No máximo três tarefas em paralelo, em áreas diferentes do código, para que uma não desfaça a outra e nenhuma assinatura se esgote.
 
 Como revisar está em [REVIEW.md](REVIEW.md).
 
@@ -57,6 +58,15 @@ Nunca desligue, pule ou afrouxe um teste para a CI passar. Nunca diga que testou
 - Interface: teste de componente e, nos fluxos principais, de ponta a ponta.
 - Correção de defeito: primeiro um teste que falha, depois a correção.
 - O que só dá para conferir ouvindo ou olhando vai para uma lista no pull request, para o dono do projeto.
+
+### Quanto testar
+
+A CI já roda tudo no Windows (debug e release) e no Linux a cada envio. Repetir a suíte inteira à toa ocupa a máquina e faz os testes dos outros agentes estourarem o tempo.
+
+- Enquanto trabalha, rode só os testes do que mudou. Rode `scripts/check.sh` completo uma vez, no fim, e de novo só se o código mudar depois.
+- Não repita teste que já passou nem compare desempenho entre versões sem que a tarefa peça.
+- Confira o quanto for preciso em defeito difícil de reproduzir, thread de áudio, formato do projeto salvo e correções do Tracktion.
+- Em tarefa de desempenho, meça antes, ataque a maior causa, fique só com a mudança claramente mais rápida e mostre os tempos de antes e depois.
 
 ## Estilo
 
