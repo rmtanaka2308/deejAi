@@ -13,7 +13,7 @@ JobError writeError()
 }
 
 JobOutcome runImport(JobContext &context, const std::filesystem::path &source, const std::filesystem::path &project,
-                     int rate)
+                     int rate, const detail::ImportTestHooks &hooks)
 {
     if (context.cancelRequested())
         return JobCancelled{};
@@ -21,7 +21,7 @@ JobOutcome runImport(JobContext &context, const std::filesystem::path &source, c
     const auto relative = "media/" + id + ".wav";
     const auto output = project / relative;
     std::error_code ec;
-    std::filesystem::create_directories(output.parent_path(), ec);
+    std::filesystem::create_directories(detail::toNativeLongPath(output.parent_path()), ec);
     if (ec)
         return writeError();
 
@@ -43,10 +43,13 @@ JobOutcome runImport(JobContext &context, const std::filesystem::path &source, c
                         "Não foi possível ler o áudio. Confira se o arquivo está acessível e se toca até o fim."};
     }
 
+    if (hooks.beforeFinalStage)
+        hooks.beforeFinalStage();
+
     // Only a successful decode gives this job ownership of the published WAV.
     if (!context.enterFinalStage())
     {
-        std::filesystem::remove(output, ec);
+        std::filesystem::remove(detail::toNativeLongPath(output), ec);
         if (ec)
             return writeError();
         return JobCancelled{};
@@ -61,19 +64,30 @@ JobOutcome runImport(JobContext &context, const std::filesystem::path &source, c
 }
 } // namespace
 
-JobManager::Preparation prepareImportJob(const JobRequest &request, const CommandBus &bus,
-                                         const std::filesystem::path &projectDirectory)
+namespace detail
+{
+JobManager::Preparation prepareImportJobForTest(const JobRequest &request, const CommandBus &bus,
+                                                const std::filesystem::path &projectDirectory,
+                                                ImportTestHooks hooks)
 {
     const auto *job = std::get_if<ImportJob>(&request);
     if (!job || job->path.empty() || job->path.find('\0') != std::string::npos)
         return JobError{ErrorCode::InvalidValue, "job.path", "Escolha um arquivo de áudio ou vídeo."};
-    const auto source = detail::utf8ToPath(job->path);
+    const auto source = utf8ToPath(job->path);
     if (!source.is_absolute() || !projectDirectory.is_absolute())
         return JobError{ErrorCode::InvalidValue, "job.path", "Escolha o caminho completo do arquivo."};
 
-    return JobDefinition{JobKind::ImportMedia, true,
-                         [source, projectDirectory, rate = bus.sampleRate()](JobContext &ctx) {
-                             return runImport(ctx, source, projectDirectory, rate);
-                         }};
+    return JobDefinition{
+        JobKind::ImportMedia, true,
+        [source, projectDirectory, rate = bus.sampleRate(), hooks = std::move(hooks)](JobContext &ctx) {
+            return runImport(ctx, source, projectDirectory, rate, hooks);
+        }};
+}
+} // namespace detail
+
+JobManager::Preparation prepareImportJob(const JobRequest &request, const CommandBus &bus,
+                                         const std::filesystem::path &projectDirectory)
+{
+    return detail::prepareImportJobForTest(request, bus, projectDirectory, {});
 }
 } // namespace deejai::media
