@@ -7,6 +7,7 @@
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <span>
 #include <utility>
 #include <vector>
 
@@ -62,8 +63,18 @@ struct Music
 
 BeatGrid analyzeGrid(const std::vector<float> &mono)
 {
+    // The grid needs only the energy. Clips of 2 s are too short for a key, whose analysis
+    // would take most of the time of these tests in Debug.
+    constexpr std::size_t clip = 2 * rate;
+    std::vector<EnergyPoint> energy;
+    for (std::size_t start = 0; start < mono.size(); start += clip)
+    {
+        const auto samples = std::span(mono).subspan(start, std::min(clip, mono.size() - start));
+        for (const auto &point : analyzeKeyEnergy(samples, rate).energy)
+            energy.push_back({static_cast<std::int64_t>(start) + point.startSample, point.rmsDbfs});
+    }
     const auto beats = analyzeBeats(mono, rate, test::beatModelPath());
-    return buildBeatGrid(beats, analyzeKeyEnergy(mono, rate).energy, static_cast<std::int64_t>(mono.size()), rate);
+    return buildBeatGrid(beats, energy, static_cast<std::int64_t>(mono.size()), rate);
 }
 
 void checkNoBlocks(const BeatGrid &grid)
