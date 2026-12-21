@@ -17,8 +17,10 @@ namespace deejai
 class PlaybackSession final : public Transport
 {
   public:
-    // Without a manager, the session creates one for the system's devices.
-    PlaybackSession(CommandBus &, PlaybackEngine::ResolvePath, std::unique_ptr<juce::AudioDeviceManager> = {});
+    // Uses the system's sound devices.
+    PlaybackSession(CommandBus &, PlaybackEngine::ResolvePath);
+    // Uses the given manager, for example a simulated device in tests.
+    PlaybackSession(CommandBus &, PlaybackEngine::ResolvePath, std::unique_ptr<juce::AudioDeviceManager>);
     ~PlaybackSession() override;
 
     std::optional<CommandError> play() override;

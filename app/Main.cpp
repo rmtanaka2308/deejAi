@@ -2,11 +2,15 @@
 #include "CommandBridge.h"
 #include "ImportJob.h"
 #include "PlatformFile.h"
+#include "PlaybackSession.h"
 #include "TimelineBenchmark.h"
 #include "Version.h"
 #include <algorithm>
+#include <filesystem>
+#include <functional>
 #include <iostream>
 #include <juce_gui_extra/juce_gui_extra.h>
+#include <optional>
 #include <utility>
 #include <vector>
 
@@ -34,15 +38,26 @@ std::optional<Browser::Resource> resourceFor(const juce::String &path)
 class AppBrowser final : public Browser
 {
   public:
-    AppBrowser(const Browser::Options &options, deejai::CommandBus &session, deejai::JobManager &manager)
-        : Browser(options), bus(session), jobs(manager)
+    AppBrowser(const Browser::Options &options, deejai::CommandBus &session, deejai::BridgeServices &offered)
+        : Browser(options), bus(session), services(offered)
     {
     }
 
-    juce::String request(const std::string &text)
+    // The answer may arrive later, while the file picker is open.
+    void request(const std::string &text, std::function<void(const juce::String &)> done)
     {
         juce::ScopedValueSetter<bool> processing(inRequest, true);
-        return juce::String::fromUTF8(deejai::handleRequest(bus, text, &jobs).c_str());
+        deejai::handleRequest(bus, text, services, [done = std::move(done)](std::string reply) {
+            done(juce::String::fromUTF8(reply.c_str()));
+        });
+    }
+
+    // Only for requests that always answer at once.
+    juce::String request(const std::string &text)
+    {
+        juce::String answer;
+        request(text, [&answer](const juce::String &reply) { answer = reply; });
+        return answer;
     }
 
     void publish(const juce::String &text)
@@ -94,11 +109,12 @@ class AppBrowser final : public Browser
         // The previous page can no longer finish its drag.
         if (bus.hasActiveTransaction())
             bus.commitTransaction();
-        jobs.transactionClosed();
+        if (services.jobs != nullptr)
+            services.jobs->transactionClosed();
         return true;
     }
     deejai::CommandBus &bus;
-    deejai::JobManager &jobs;
+    deejai::BridgeServices &services;
     juce::String pendingChange;
     std::vector<std::pair<std::string, juce::String>> pendingJobs;
     bool inRequest = false;
@@ -110,13 +126,13 @@ class AppBrowser final : public Browser
 class Window final : public juce::DocumentWindow
 {
   public:
-    explicit Window(Browser::Options options, deejai::CommandBus &bus, deejai::JobManager &jobs,
+    explicit Window(Browser::Options options, deejai::CommandBus &bus, deejai::BridgeServices &services,
                     const deejai::BenchmarkOptions &benchmarkOptions = {})
         : DocumentWindow("deejAi", juce::Colours::darkslategrey, allButtons)
     {
         setUsingNativeTitleBar(true);
         setResizable(true, false);
-        setContentOwned(new AppBrowser(options, bus, jobs), false);
+        setContentOwned(new AppBrowser(options, bus, services), false);
         if (benchmarkOptions.enabled)
         {
             deejai::applyWindowModeAndFocus(this, benchmarkOptions);
@@ -176,10 +192,17 @@ class Application final : public juce::JUCEApplication, private juce::Timer, pri
                                         auto text = args.size() == 1 && args[0].isString()
                                                         ? args[0].toString().toStdString()
                                                         : std::string{};
-                                        if (window)
-                                            complete(window->browser().request(text));
-                                        else
+                                        if (!window)
+                                        {
                                             complete(juce::var{});
+                                            return;
+                                        }
+                                        const juce::Component::SafePointer<AppBrowser> browser(&window->browser());
+                                        browser->request(text, [browser, complete](const juce::String &reply) {
+                                            // A late answer from the file picker may find the page closed.
+                                            if (browser != nullptr)
+                                                complete(reply);
+                                        });
                                     })
                 .withNativeFunction("getVersion",
                                     [this](const auto &, auto complete) {
@@ -262,7 +285,16 @@ class Application final : public juce::JUCEApplication, private juce::Timer, pri
         }
 #endif
         startJobManager();
-        window = std::make_unique<Window>(options, bus, *jobs, benchmark);
+        // The benchmark measures the interface alone, so it does not open the sound device.
+        if (!benchmark.enabled)
+            playback = std::make_unique<deejai::PlaybackSession>(
+                bus, [directory = projectDirectory()](const std::string &path) {
+                    return directory / deejai::media::detail::utf8ToPath(path);
+                });
+        services.jobs = jobs.get();
+        services.transport = playback.get();
+        services.chooseMediaFile = [this](auto done) { chooseMediaFile(std::move(done)); };
+        window = std::make_unique<Window>(options, bus, services, benchmark);
         const juce::Component::SafePointer<AppBrowser> browser(&window->browser());
         observer = bus.addObserver([this, browser, projectId = bus.snapshot().id](const deejai::ChangeEvent &event) {
             const auto text = juce::String::fromUTF8(deejai::encodeChange(bus, event, projectId).c_str());
@@ -285,7 +317,14 @@ class Application final : public juce::JUCEApplication, private juce::Timer, pri
         audioLoad.stopAndCollectStats();
         messageBox.close();
         bus.removeObserver(observer);
+        chooser.reset();
         window.reset();
+        services.chooseMediaFile = nullptr;
+        services.transport = nullptr;
+        services.jobs = nullptr;
+        // An answer from a picker that is still closing finds no session.
+        services.picker = std::make_shared<deejai::BridgeServices::PickerState>();
+        playback.reset();
         // Waits for the running jobs to stop, so nothing can ask for another update afterwards.
         jobs.reset();
         cancelPendingUpdate();
@@ -296,14 +335,35 @@ class Application final : public juce::JUCEApplication, private juce::Timer, pri
     }
 
   private:
-    void startJobManager()
+    // Until the session UI opens saved projects, each untitled project owns a private directory.
+    std::filesystem::path projectDirectory() const
     {
-        deejai::JobManager::Options options;
-        // Until the session UI opens saved projects, each untitled project owns a private directory.
         const auto root = juce::File::getSpecialLocation(juce::File::userApplicationDataDirectory)
                               .getChildFile("deejAi/Projects")
                               .getChildFile(juce::String::fromUTF8(bus.snapshot().id.c_str()));
-        const auto directory = deejai::media::detail::utf8ToPath(root.getFullPathName().toStdString());
+        return deejai::media::detail::utf8ToPath(root.getFullPathName().toStdString());
+    }
+    void chooseMediaFile(std::function<void(std::optional<std::string>)> done)
+    {
+        // Common audio and video formats. The import accepts whatever FFmpeg opens.
+        chooser = std::make_unique<juce::FileChooser>(
+            juce::String::fromUTF8("Escolha uma música ou um vídeo"),
+            juce::File::getSpecialLocation(juce::File::userMusicDirectory),
+            "*.mp3;*.wav;*.flac;*.ogg;*.opus;*.m4a;*.aac;*.aif;*.aiff;*.wma;*.mp4;*.m4v;*.mov;*.mkv;*.webm;*.avi", true,
+            false, window.get());
+        chooser->launchAsync(juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectFiles,
+                             [done = std::move(done)](const juce::FileChooser &picker) {
+                                 const auto file = picker.getResult();
+                                 if (file == juce::File{})
+                                     done(std::nullopt);
+                                 else
+                                     done(file.getFullPathName().toStdString());
+                             });
+    }
+    void startJobManager()
+    {
+        deejai::JobManager::Options options;
+        const auto directory = projectDirectory();
         options.prepare = [this, directory](const deejai::JobRequest &request,
                                             const deejai::CommandBus &current) -> deejai::JobManager::Preparation {
             if (std::holds_alternative<deejai::ImportJob>(request))
@@ -369,6 +429,10 @@ class Application final : public juce::JUCEApplication, private juce::Timer, pri
     deejai::CommandBus bus;
     deejai::ObserverToken observer = 0;
     std::unique_ptr<deejai::JobManager> jobs;
+    std::unique_ptr<deejai::PlaybackSession> playback;
+    // Destroyed before the bus, so a late picker answer is dropped.
+    deejai::BridgeServices services;
+    std::unique_ptr<juce::FileChooser> chooser;
     std::unique_ptr<Window> window;
 };
 } // namespace

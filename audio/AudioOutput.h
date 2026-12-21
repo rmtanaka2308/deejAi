@@ -18,6 +18,8 @@ class AudioOutput
     AudioOutput(PlaybackEngine &, juce::AudioDeviceManager &);
     ~AudioOutput();
     bool openDefault();
+    // True while a device is attached. It reopens on its own after a device appears.
+    bool isOpen() const;
 
   private:
     struct Impl;

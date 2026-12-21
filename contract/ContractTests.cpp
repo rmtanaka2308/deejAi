@@ -6,6 +6,7 @@
 #include <catch2/catch_test_macros.hpp>
 #include <catch2/generators/catch_generators.hpp>
 #include <chrono>
+#include <memory>
 #include <set>
 #include <thread>
 #include <utility>
@@ -435,7 +436,7 @@ struct FakeTransport final : Transport
     }
 };
 
-Json reply(CommandBus &bus, const BridgeServices &services, const std::string &text)
+Json reply(CommandBus &bus, BridgeServices &services, const std::string &text)
 {
     std::optional<std::string> answer;
     handleRequest(bus, text, services, [&](std::string value) {
@@ -526,5 +527,47 @@ TEST_CASE("The file picker answers once, after the person chooses or cancels")
         }
     }
     REQUIRE(bus.snapshot() == before);
+}
+TEST_CASE("A picker answer after the session closed touches neither the bus nor the services")
+{
+    std::function<void(std::optional<std::string>)> pending;
+    int answers = 0;
+    auto bus = std::make_unique<CommandBus>();
+    auto services = std::make_unique<BridgeServices>();
+    FakeTransport transport;
+    services->transport = &transport;
+    services->chooseMediaFile = [&](auto done) { pending = std::move(done); };
+    handleRequest(*bus, R"({"op":"chooseMediaFile"})", *services, [&](std::string) { ++answers; });
+    REQUIRE(pending);
+    REQUIRE(answers == 0);
+    services.reset();
+    bus.reset();
+    pending(std::string("C:/a.mp3"));
+    pending(std::nullopt);
+    REQUIRE(answers == 0);
+    REQUIRE(transport.calls.empty());
+}
+
+TEST_CASE("Each session has its own picker")
+{
+    CommandBus bus;
+    std::vector<std::function<void(std::optional<std::string>)>> pending;
+    BridgeServices first, second;
+    for (auto *services : {&first, &second})
+        services->chooseMediaFile = [&](auto done) { pending.push_back(std::move(done)); };
+    std::vector<std::string> answers;
+    for (auto *services : {&first, &second})
+        handleRequest(bus, R"({"op":"chooseMediaFile"})", *services,
+                      [&](std::string value) { answers.push_back(std::move(value)); });
+    REQUIRE(pending.size() == 2);
+    REQUIRE(answers.empty());
+    // Answering twice, or with a stale callback, has no effect.
+    pending[0](std::nullopt);
+    pending[0](std::string("C:/late.mp3"));
+    REQUIRE(answers.size() == 1);
+    REQUIRE(parse(answers[0])["cancelled"].boolean());
+    pending[1](std::string("C:/b.mp3"));
+    REQUIRE(answers.size() == 2);
+    REQUIRE(parse(answers[1])["path"].str() == "C:/b.mp3");
 }
 } // namespace

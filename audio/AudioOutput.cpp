@@ -218,4 +218,8 @@ bool AudioOutput::openDefault()
 {
     return impl->refresh(true);
 }
+bool AudioOutput::isOpen() const
+{
+    return impl->attached;
+}
 } // namespace deejai

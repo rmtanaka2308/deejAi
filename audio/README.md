@@ -23,6 +23,10 @@ O [patch 0002](../third_party/tracktion/patches/0002-transporte-hospedado.patch)
 
 No teste com seno de 125 Hz, pico de 0,5 e salto entre fases opostas, o maior degrau natural é 0,00818. Com 40 amostras o salto chegou a 0,0250. Com 4 ms ficou em 0,00698, abaixo do limite de 0,01227 (1,5 vez o natural), e a rampa termina dentro de um bloco de 256 amostras a 48 kHz. O teste com blocos de 64 cobre a continuação da rampa.
 
+## Sessão no app
+
+A `PlaybackSession` liga o motor ao barramento: aplica uma cópia do projeto a cada mudança, sempre na thread de mensagens, e abre a saída padrão com o `AudioOutput`. Ela implementa o `Transport` de `core/`, que a ponte do contrato usa para tocar, pausar, parar, saltar e ler o estado. Sem placa de som, recusa tocar e informa `outputReady` falso até uma placa aparecer. Se o motor rejeitar um retrato, ela fecha a saída, como o motor pede, e a reabre quando um retrato seguinte for aceito. O projeto não pode ser trocado enquanto a sessão existir.
+
 ## Mídia
 
 O resolvedor entrega um caminho absoluto. A conversão para o JUCE usa UTF-8. WAV ausente, ilegível ou fora da taxa do projeto deixa em silêncio só os clipes afetados. Consulte `mediaStatus(id)`.

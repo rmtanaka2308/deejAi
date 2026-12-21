@@ -470,6 +470,55 @@
       "required": ["op", "jobId"],
       "additionalProperties": false
     },
+    "PlayRequest": {
+      "type": "object",
+      "properties": {
+        "op": { "const": "play" }
+      },
+      "required": ["op"],
+      "additionalProperties": false
+    },
+    "PauseRequest": {
+      "type": "object",
+      "properties": {
+        "op": { "const": "pause" }
+      },
+      "required": ["op"],
+      "additionalProperties": false
+    },
+    "StopRequest": {
+      "type": "object",
+      "properties": {
+        "op": { "const": "stop" }
+      },
+      "required": ["op"],
+      "additionalProperties": false
+    },
+    "SeekRequest": {
+      "type": "object",
+      "properties": {
+        "op": { "const": "seek" },
+        "sample": { "$ref": "#/$defs/Index" }
+      },
+      "required": ["op", "sample"],
+      "additionalProperties": false
+    },
+    "ReadTransportRequest": {
+      "type": "object",
+      "properties": {
+        "op": { "const": "readTransport" }
+      },
+      "required": ["op"],
+      "additionalProperties": false
+    },
+    "ChooseMediaFileRequest": {
+      "type": "object",
+      "properties": {
+        "op": { "const": "chooseMediaFile" }
+      },
+      "required": ["op"],
+      "additionalProperties": false
+    },
     "Request": {
       "oneOf": [
         { "$ref": "#/$defs/ExecuteRequest" },
@@ -481,7 +530,13 @@
         { "$ref": "#/$defs/ReadProjectRequest" },
         { "$ref": "#/$defs/StartJobRequest" },
         { "$ref": "#/$defs/ListJobsRequest" },
-        { "$ref": "#/$defs/CancelJobRequest" }
+        { "$ref": "#/$defs/CancelJobRequest" },
+        { "$ref": "#/$defs/PlayRequest" },
+        { "$ref": "#/$defs/PauseRequest" },
+        { "$ref": "#/$defs/StopRequest" },
+        { "$ref": "#/$defs/SeekRequest" },
+        { "$ref": "#/$defs/ReadTransportRequest" },
+        { "$ref": "#/$defs/ChooseMediaFileRequest" }
       ]
     },
     "Mixer": {
@@ -725,6 +780,21 @@
       "required": ["id", "revision", "kind", "state", "cancellable"],
       "additionalProperties": false
     },
+    "TransportState": {
+      "type": "string",
+      "enum": ["stopped", "playing", "paused"]
+    },
+    "TransportStatus": {
+      "type": "object",
+      "properties": {
+        "state": { "$ref": "#/$defs/TransportState" },
+        "sample": { "$ref": "#/$defs/Index" },
+        "sampleRate": { "$ref": "#/$defs/Index" },
+        "output": { "type": "string", "enum": ["ready", "unavailable"] }
+      },
+      "required": ["state", "sample", "sampleRate", "output"],
+      "additionalProperties": false
+    },
     "Success": {
       "type": "object",
       "properties": {
@@ -738,7 +808,10 @@
           "type": "array",
           "items": { "$ref": "#/$defs/Job" }
         },
-        "jobsRevision": { "$ref": "#/$defs/Index" }
+        "jobsRevision": { "$ref": "#/$defs/Index" },
+        "transport": { "$ref": "#/$defs/TransportStatus" },
+        "path": { "type": "string" },
+        "cancelled": { "const": true }
       },
       "required": ["ok", "revision", "canUndo", "canRedo"],
       "additionalProperties": false
