@@ -87,8 +87,7 @@ JobOutcome runImport(JobContext &context, const std::filesystem::path &source, c
 namespace detail
 {
 JobManager::Preparation prepareImportJobForTest(const JobRequest &request, const CommandBus &bus,
-                                                const std::filesystem::path &projectDirectory,
-                                                ImportTestHooks hooks)
+                                                const std::filesystem::path &projectDirectory, ImportTestHooks hooks)
 {
     const auto *job = std::get_if<ImportJob>(&request);
     if (!job || job->path.empty() || job->path.find('\0') != std::string::npos)
@@ -99,11 +98,10 @@ JobManager::Preparation prepareImportJobForTest(const JobRequest &request, const
     if (!projectDirectory.is_absolute())
         return JobError{ErrorCode::InternalError, "$", "Algo deu errado ao preparar a importação. Tente de novo."};
 
-    return JobDefinition{
-        JobKind::ImportMedia, true,
-        [source, projectDirectory, rate = bus.sampleRate(), hooks = std::move(hooks)](JobContext &ctx) {
-            return runImport(ctx, source, projectDirectory, rate, hooks);
-        }};
+    auto run = [source, projectDirectory, rate = bus.sampleRate(), hooks = std::move(hooks)](JobContext &ctx) {
+        return runImport(ctx, source, projectDirectory, rate, hooks);
+    };
+    return JobDefinition{JobKind::ImportMedia, true, std::move(run)};
 }
 } // namespace detail
 

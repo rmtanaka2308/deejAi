@@ -23,7 +23,6 @@ struct ImportTestHooks
 };
 
 JobManager::Preparation prepareImportJobForTest(const JobRequest &request, const CommandBus &bus,
-                                                const std::filesystem::path &projectDirectory,
-                                                ImportTestHooks hooks);
+                                                const std::filesystem::path &projectDirectory, ImportTestHooks hooks);
 } // namespace detail
 } // namespace deejai::media

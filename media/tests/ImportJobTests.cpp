@@ -258,8 +258,8 @@ TEST_CASE("Cancelling an import at the final stage removes the WAV with a long p
         reachedFinalStage.set_value();
         releaseFuture.wait_for(std::chrono::seconds(5));
     };
-    auto prepared = media::detail::prepareImportJobForTest(
-        ImportJob{media::detail::pathToUtf8(source)}, session.bus, project, std::move(hooks));
+    auto prepared = media::detail::prepareImportJobForTest(ImportJob{media::detail::pathToUtf8(source)}, session.bus,
+                                                           project, std::move(hooks));
     auto job = std::get<JobDefinition>(std::move(prepared));
     JobManager jobs(session.bus, {});
     const auto started = jobs.start(std::move(job));
