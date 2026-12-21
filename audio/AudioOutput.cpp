@@ -9,6 +9,7 @@ struct AudioOutput::Impl final : juce::AudioIODeviceCallback, juce::ChangeListen
     PlaybackEngine &engine;
     juce::AudioDeviceManager &manager;
     static_assert(std::atomic<bool>::is_always_lock_free);
+    static_assert(std::atomic<int>::is_always_lock_free);
     std::atomic<bool> ready{false};
     std::atomic<int> latency{0};
     bool attached = false;
@@ -18,11 +19,13 @@ struct AudioOutput::Impl final : juce::AudioIODeviceCallback, juce::ChangeListen
     // JUCE across device callbacks, including callbacks shorter than one block.
     double ratio = 1, deviceRate = 0, remainder = 0;
     int projectRate = 0;
-    juce::LagrangeInterpolator converter[2];
+    using Converter = juce::WindowedSincInterpolator;
+    static constexpr int filterDelay = static_cast<int>(Converter::getBaseLatency());
+    Converter converter[2];
     juce::AudioBuffer<float> source;
     int queued = 0;
     static constexpr int chunk = 512;
-    float monoScratch[chunk]{};
+    float scratch[2][chunk]{};
 
     Impl(PlaybackEngine &player, juce::AudioDeviceManager &devices) : engine(player), manager(devices)
     {
@@ -44,8 +47,9 @@ struct AudioOutput::Impl final : juce::AudioIODeviceCallback, juce::ChangeListen
             if (auto *device = manager.getCurrentAudioDevice())
                 device->stop();
             attached = false;
-            engine.pause();
         }
+        // Discard play requests made while there was no output, too.
+        engine.pause();
     }
 
     juce::String currentDefault()
@@ -72,6 +76,8 @@ struct AudioOutput::Impl final : juce::AudioIODeviceCallback, juce::ChangeListen
         return device && device->isOpen() && device->getCurrentSampleRate() > 0;
     }
 
+    // An internal backend restart can bypass device-list notifications.
+    // audioDeviceStopped clears ready so the timer can refresh on the message thread.
     bool refresh(bool force)
     {
         const bool resume = attached && engine.position().state == PlaybackEngine::State::playing;
@@ -95,8 +101,10 @@ struct AudioOutput::Impl final : juce::AudioIODeviceCallback, juce::ChangeListen
         projectRate = engine.sampleRate();
         deviceRate = device->getCurrentSampleRate();
         ratio = projectRate / deviceRate;
-        latency.store(juce::roundToInt(device->getOutputLatencyInSamples() * ratio));
-        source.setSize(2, static_cast<int>(std::ceil((chunk + 1) * ratio)) + 4);
+        // JUCE's base latency is in input (project) samples. Only the device
+        // latency needs conversion, and the equal-rate path bypasses the filter.
+        latency.store(juce::roundToInt(device->getOutputLatencyInSamples() * ratio) + (ratio == 1 ? 0 : filterDelay));
+        source.setSize(2, static_cast<int>(std::ceil((chunk + 1) * ratio)) + 2 * filterDelay);
         queued = 0;
         remainder = 0;
         for (auto &channel : converter)
@@ -158,7 +166,10 @@ struct AudioOutput::Impl final : juce::AudioIODeviceCallback, juce::ChangeListen
         // Carry the remainder in rate units. Multiplying by the rounded ratio
         // can request 481 samples for exactly 441 frames at 48/44.1 kHz.
         const auto numerator = remainder + frames * projectRate;
-        const int count = static_cast<int>(std::ceil(numerator / deviceRate));
+        const int requested = static_cast<int>(std::ceil(numerator / deviceRate));
+        const int available = source.getNumSamples() - queued;
+        jassert(requested >= 0 && requested <= available);
+        const int count = std::clamp(requested, 0, available);
         remainder = numerator - count * deviceRate;
         auto *const *input = source.getArrayOfWritePointers();
         engine.process(input[0] + queued, input[1] + queued, count, delay);
@@ -175,11 +186,12 @@ struct AudioOutput::Impl final : juce::AudioIODeviceCallback, juce::ChangeListen
     {
         const bool active = ready.load() && channels > 0;
         for (int ch = active ? 2 : 0; ch < channels; ++ch)
-            std::fill_n(out[ch], frames, 0.0f);
+            if (out[ch])
+                std::fill_n(out[ch], frames, 0.0f);
         if (!active)
             return;
         const int delay = latency.load();
-        if (channels >= 2 && ratio == 1)
+        if (channels >= 2 && out[0] && out[1] && ratio == 1)
         {
             engine.process(out[0], out[1], frames, delay);
             return;
@@ -187,11 +199,12 @@ struct AudioOutput::Impl final : juce::AudioIODeviceCallback, juce::ChangeListen
         for (int pos = 0; pos < frames; pos += chunk)
         {
             const int n = std::min(chunk, frames - pos);
-            auto *left = out[0] + pos;
-            render(left, channels == 1 ? monoScratch : out[1] + pos, n, delay);
-            if (channels == 1)
+            auto *left = out[0] ? out[0] + pos : scratch[0];
+            auto *right = channels > 1 && out[1] ? out[1] + pos : scratch[1];
+            render(left, right, n, delay);
+            if (channels == 1 && out[0])
                 for (int i = 0; i < n; ++i)
-                    left[i] = (left[i] + monoScratch[i]) * 0.5f;
+                    left[i] = (left[i] + right[i]) * 0.5f;
         }
     }
 };

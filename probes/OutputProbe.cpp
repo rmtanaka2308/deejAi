@@ -1,4 +1,4 @@
-﻿#include "AudioOutput.h"
+#include "AudioOutput.h"
 #include "PlaybackEngine.h"
 #include <future>
 #include <iostream>
@@ -15,9 +15,10 @@ int main(int argc, char **argv)
         return 1;
     }
     const auto path = std::filesystem::absolute(argv[1]);
+    const auto utf8 = path.u8string();
+    const juce::File file(juce::String::fromUTF8(reinterpret_cast<const char *>(utf8.c_str())));
     juce::WavAudioFormat wav;
-    std::unique_ptr<juce::AudioFormatReader> reader(
-        wav.createReaderFor(juce::File(juce::String(path.c_str())).createInputStream().release(), true));
+    std::unique_ptr<juce::AudioFormatReader> reader(wav.createReaderFor(file.createInputStream().release(), true));
     if (!reader)
     {
         std::cerr << "Erro ao abrir o WAV.\n";

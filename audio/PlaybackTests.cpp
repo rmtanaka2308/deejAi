@@ -2012,6 +2012,22 @@ TEST_CASE_METHOD(OutputFixture, "Losing output pauses at the heard sample and re
     }
 }
 
+TEST_CASE_METHOD(OutputFixture, "Play without an output cannot start sound on reconnection", "[hosted][output]")
+{
+    connect();
+    manager.device().deliver(512);
+    manager.type->changeTo({});
+    REQUIRE(waitUntil(
+        [&] { return !manager.getCurrentAudioDevice() && engine.position().state == PlaybackEngine::State::paused; }));
+    const auto heard = engine.position().sample;
+    engine.play();
+    manager.type->changeTo("A");
+    REQUIRE(waitUntil([&] { return manager.getCurrentAudioDevice() && manager.device().isPlaying(); }));
+    REQUIRE(engine.position().state == PlaybackEngine::State::paused);
+    REQUIRE(manager.device().deliver(block).getMagnitude(0, block) == 0.0f);
+    REQUIRE(engine.position().sample == heard);
+}
+
 TEST_CASE_METHOD(OutputFixture, "Switching to 44.1 kHz preserves audible project time", "[hosted][output]")
 {
     connect();
@@ -2032,7 +2048,28 @@ TEST_CASE_METHOD(OutputFixture, "Switching to 44.1 kHz preserves audible project
     // sample for rounding the new device latency back to the project clock.
     CHECK(std::abs(engine.position().sample - heard - 4800) <= 1);
     engine.pause();
-    CHECK(std::abs(engine.position().sample - heard - 4800 + 91.0 * rate / 44100) <= 1);
+    // The sinc filter's group delay is already in project (input) samples.
+    constexpr auto filterDelay = juce::WindowedSincInterpolator::getBaseLatency();
+    CHECK(std::abs(engine.position().sample - heard - 4800 + 91.0 * rate / 44100 + filterDelay) <= 1);
+}
+
+TEST_CASE_METHOD(OutputFixture, "Sparse output preserves channel assignments across chunks", "[hosted][output]")
+{
+    connect(4);
+    constexpr int frames = 600;
+    std::array<float, frames> data{}, extra{};
+    for (int ch = 0; ch < 2; ++ch)
+    {
+        float *outputs[]{nullptr, nullptr, nullptr, extra.data()};
+        outputs[ch] = data.data();
+        extra.fill(2);
+        manager.device().callback->audioDeviceIOCallbackWithContext(nullptr, 0, outputs, 4, frames, {});
+        for (int i = 0; i < frames; ++i)
+        {
+            REQUIRE(std::abs(data[i] - reference[ch][block + ch * frames + i]) < epsilon);
+            REQUIRE(extra[i] == 0);
+        }
+    }
 }
 
 TEST_CASE_METHOD(OutputFixture, "Output folds stereo to mono or clears extra channels", "[hosted][output]")
