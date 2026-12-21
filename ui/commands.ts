@@ -34,6 +34,7 @@ const messages = {
   MediaWriteFailed: 'Não foi possível guardar o áudio. Confira o espaço livre e a permissão da pasta.',
   JobUnavailable: 'Esta ação não está disponível agora.',
   AudioUnavailable: 'Nenhuma saída de som foi encontrada. Conecte fones ou caixas de som e tente de novo.',
+  AudioEngineUnavailable: 'O motor de som não abriu. Reinicie o deejAi e tente de novo.',
   Unavailable: 'Esta ação não está disponível agora.',
   InternalError: 'Algo deu errado no deejAi. Tente de novo.',
   InvalidJson: 'Não foi possível ler o pedido.',

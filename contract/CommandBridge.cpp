@@ -48,6 +48,8 @@ const char *codeName(ErrorCode code)
         return "JobUnavailable";
     case ErrorCode::AudioUnavailable:
         return "AudioUnavailable";
+    case ErrorCode::AudioEngineUnavailable:
+        return "AudioEngineUnavailable";
     case ErrorCode::InternalError:
         return "InternalError";
     }
@@ -296,7 +298,7 @@ bool dispatchTransport(Transport *transport, const Json &request, Object &respon
     if (op != "play" && op != "pause" && op != "stop" && op != "seek" && op != "readTransport")
         return false;
     if (transport == nullptr)
-        throw Error{codeName(ErrorCode::AudioUnavailable), "op", "Playback is not available here"};
+        throw Error{codeName(ErrorCode::AudioEngineUnavailable), "op", "Playback is not available here"};
     std::optional<CommandError> error;
     if (op == "play")
         error = transport->play();
@@ -383,7 +385,10 @@ void openPicker(CommandBus &bus, BridgeServices &services, const std::function<v
     }
     catch (const std::exception &e)
     {
-        picker.open = false;
+        const auto live = weak.lock();
+        if (!live || !live->open || live->generation != generation)
+            return;
+        live->open = false;
         throw Error{codeName(ErrorCode::InternalError), "op", e.what()};
     }
 }
