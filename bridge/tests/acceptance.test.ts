@@ -440,6 +440,7 @@ function connectLines(port: number) {
   const socket = createConnection({ host: '127.0.0.1', port })
   const lines: string[] = []
   const waiters: Array<() => void> = []
+  let connectionError: Error | null = null
   createInterface({ input: socket, crlfDelay: Infinity }).on('line', line => {
     lines.push(line)
     for (const wake of waiters.splice(0)) wake()
@@ -447,17 +448,29 @@ function connectLines(port: number) {
   const nextLine = (timeoutMs = 3000) =>
     new Promise<Record<string, unknown>>((resolveLine, rejectLine) => {
       const take = () => {
+        if (connectionError) {
+          clearTimeout(timer)
+          rejectLine(connectionError)
+          return true
+        }
         const line = lines.shift()
         if (line === undefined) return false
         clearTimeout(timer)
         resolveLine(JSON.parse(line) as Record<string, unknown>)
         return true
       }
-      const timer = setTimeout(() => rejectLine(new Error('Timed out waiting for bridge reply')), timeoutMs)
+      const timer = setTimeout(() => {
+        rejectLine(connectionError ?? new Error('Timed out waiting for bridge reply'))
+      }, timeoutMs)
       if (!take()) waiters.push(() => void take())
     })
   const closed = new Promise<void>(resolveClose => socket.once('close', () => resolveClose()))
-  socket.on('error', () => {})
+  // Without a handler the error becomes an uncaught exception; keeping it turns a pending
+  // read into a clear failure instead of crashing the test runner.
+  socket.on('error', error => {
+    connectionError = new Error(`Bridge connection error: ${error.message}`)
+    for (const wake of waiters.splice(0)) wake()
+  })
   const send = (payload: Record<string, unknown>) => socket.write(`${JSON.stringify(payload)}\n`)
   return { socket, nextLine, closed, send }
 }
@@ -480,13 +493,12 @@ test('Ponte TCP: conexao local sem token nao ocupa a vaga nem derruba a ponte', 
     const idle = connectLines(ready.port)
     await new Promise<void>(resolveConnect => idle.socket.once('connect', () => resolveConnect()))
 
-    // A wrong token is rejected, and closing that connection must not stop the bridge.
+    // A wrong token is rejected; the host connection below proves the bridge survived it.
     const intruder = connectLines(ready.port)
     intruder.send({ op: 'auth', token: 'errado' })
     const rejected = await intruder.nextLine()
     assert.equal(rejected.ok, false)
     await intruder.closed
-    assert.equal(child.exitCode, null, 'a ponte nao pode encerrar por causa de uma conexao recusada')
 
     const host = connectLines(ready.port)
     host.send({ op: 'auth', token: ready.token })
@@ -503,6 +515,56 @@ test('Ponte TCP: conexao local sem token nao ocupa a vaga nem derruba a ponte', 
     host.send({ id: '2', op: 'shutdown' })
     assert.equal(await exited, 0)
   } finally {
+    if (child.exitCode === null) child.kill('SIGKILL')
+  }
+})
+
+test('Ponte TCP: conexao sem token nao atrasa a saida depois do desligamento', async () => {
+  const child = spawn(process.execPath, [bridgeProcessScript, '--tcp'], {
+    stdio: ['ignore', 'pipe', 'ignore'],
+    windowsHide: true,
+  })
+  let idle: ReturnType<typeof connectLines> | null = null
+  let host: ReturnType<typeof connectLines> | null = null
+  try {
+    const ready = await new Promise<{ port: number; token: string }>((resolveReady, rejectReady) => {
+      const timer = setTimeout(() => rejectReady(new Error('Bridge process did not report ready')), 4000)
+      createInterface({ input: child.stdout!, crlfDelay: Infinity }).once('line', line => {
+        clearTimeout(timer)
+        resolveReady(JSON.parse(line) as { port: number; token: string })
+      })
+    })
+
+    // An idle connection that never authenticates must not hold the exit: net.Server.close
+    // waits for open connections, and the auth timer would keep the process alive for 5 s.
+    idle = connectLines(ready.port)
+    await new Promise<void>(resolveConnect => idle!.socket.once('connect', () => resolveConnect()))
+
+    host = connectLines(ready.port)
+    host.send({ op: 'auth', token: ready.token })
+    assert.deepEqual(await host.nextLine(), { ok: true, authenticated: true })
+
+    const exited = new Promise<number | null>(resolveExit => child.once('exit', code => resolveExit(code)))
+    const startedAt = Date.now()
+    host.send({ id: '1', op: 'shutdown' })
+    let exitTimer: ReturnType<typeof setTimeout> | undefined
+    const outcome = await Promise.race([
+      exited.then(code => ({ code, timedOut: false })),
+      new Promise<{ code: null; timedOut: true }>(resolveTimeout => {
+        exitTimer = setTimeout(() => resolveTimeout({ code: null, timedOut: true }), 8000)
+      }),
+    ])
+    clearTimeout(exitTimer)
+    const elapsedMs = Date.now() - startedAt
+
+    assert.equal(outcome.timedOut, false, 'a ponte precisa encerrar depois do desligamento')
+    assert.equal(outcome.code, 0)
+    // The 5 s auth timer is the regression: 2 s leaves room for a slow machine while
+    // still failing clearly when the idle connection delays the exit.
+    assert.ok(elapsedMs < 2000, `a ponte demorou ${elapsedMs} ms para sair com uma conexao sem token parada`)
+  } finally {
+    idle?.socket.destroy()
+    host?.socket.destroy()
     if (child.exitCode === null) child.kill('SIGKILL')
   }
 })

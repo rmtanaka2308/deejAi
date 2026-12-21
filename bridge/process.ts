@@ -153,6 +153,8 @@ function startStdioWorker() {
 function startLoopbackTcpWorker() {
   const token = randomBytes(16).toString('hex')
   let activeClient: Socket | null = null
+  // Unauthenticated sockets are tracked so shutdown does not wait for their auth timers.
+  const pendingAuth = new Set<Socket>()
 
   const server = createServer((socket: Socket) => {
     // Accept only a single authenticated local host connection. Any local process can
@@ -161,6 +163,7 @@ function startLoopbackTcpWorker() {
       socket.destroy()
       return
     }
+    pendingAuth.add(socket)
     let authenticated = false
     const authTimer = setTimeout(() => {
       if (!authenticated) socket.destroy()
@@ -175,7 +178,7 @@ function startLoopbackTcpWorker() {
     const handleLine = createDispatcher(sendLine, () => {
       rl.close()
       socket.end()
-      server.close(() => process.exit(0))
+      closeServerAndExit()
     })
 
     rl.on('line', (line: string) => {
@@ -185,6 +188,7 @@ function startLoopbackTcpWorker() {
           if (auth.op === 'auth' && auth.token === token && !activeClient) {
             authenticated = true
             activeClient = socket
+            pendingAuth.delete(socket)
             clearTimeout(authTimer)
             sendLine({ ok: true, authenticated: true })
             return
@@ -200,6 +204,7 @@ function startLoopbackTcpWorker() {
     })
 
     socket.once('close', () => {
+      pendingAuth.delete(socket)
       clearTimeout(authTimer)
       rl.close()
       // A rejected or abandoned connection must not stop the bridge for the real host.
@@ -207,13 +212,20 @@ function startLoopbackTcpWorker() {
       if (shuttingDown) return
       shuttingDown = true
       void stopActiveSession().finally(() => {
-        server.close(() => process.exit(0))
+        closeServerAndExit()
       })
     })
     socket.on('error', () => {
       // Close event handles cleanup.
     })
   })
+
+  // net.Server.close waits for open connections, so an idle unauthenticated socket would
+  // hold the exit until its auth timer fires; destroy them first.
+  const closeServerAndExit = () => {
+    for (const pending of pendingAuth) pending.destroy()
+    server.close(() => process.exit(0))
+  }
 
   server.listen(0, '127.0.0.1', () => {
     const addr = server.address()
