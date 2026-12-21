@@ -8,6 +8,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <span>
+#include <string>
 #include <utility>
 #include <vector>
 
@@ -314,6 +315,20 @@ TEST_CASE("Blocks follow confirmed bar starts and ignore isolated ones", "[beatG
         downbeats.insert(downbeats.begin() + 6, music.beats.beats[22]);
         checkBlocks(music.grid().blocks32, music, 32, {0, 32, 64});
     }
+    SECTION("Two bars marked one beat late do not move the blocks when the next one is right")
+    {
+        music.play(0.25, 120, 118);
+        music.beats.downbeats[5] = music.beats.beats[21];
+        music.beats.downbeats[6] = music.beats.beats[25];
+        checkBlocks(music.grid().blocks32, music, 32, {0, 32, 64});
+    }
+    SECTION("Unmarked bars do not move the blocks")
+    {
+        music.play(0.25, 120, 118);
+        auto &downbeats = music.beats.downbeats;
+        downbeats.erase(downbeats.begin() + 5, downbeats.begin() + 9);
+        checkBlocks(music.grid().blocks32, music, 32, {0, 32, 64});
+    }
     SECTION("An early bar start that the next bars deny is not the first one")
     {
         music.play(0.25, 120, 118, 4, 2);
@@ -357,6 +372,134 @@ TEST_CASE("Blocks follow confirmed bar starts and ignore isolated ones", "[beatG
         CHECK_FALSE(grid.beatsPerBar);
         checkNoBlocks(grid);
     }
+}
+
+TEST_CASE("Blocks stop where 4/4 ends and restart where it returns", "[beatGrid]")
+{
+    for (const int beatsPerBar : {3, 5, 6, 7})
+    {
+        for (const int bars : {2, 6})
+        {
+            CAPTURE(beatsPerBar, bars);
+            Music music(120);
+            const int other = beatsPerBar * bars;
+            const auto change = music.play(0.25, 120, 84);
+            const auto back = music.play(change, 120, other, beatsPerBar);
+            SECTION("Back to 4/4 for " + std::to_string(bars) + " bars of " + std::to_string(beatsPerBar))
+            {
+                music.play(back, 120, 236 - 84 - other);
+                const auto grid = music.grid();
+                CHECK(grid.confidence.pattern == BeatPattern::Steady);
+                CHECK(grid.beatsPerBar == 4);
+                std::vector<std::size_t> starts;
+                for (std::size_t beat = 0; beat + 8 <= 84; beat += 8)
+                    starts.push_back(beat);
+                for (std::size_t beat = 84 + static_cast<std::size_t>(other); beat + 8 <= 236; beat += 8)
+                    starts.push_back(beat);
+                checkBlocks(grid.blocks8, music, 8, starts);
+            }
+        }
+    }
+    SECTION("Eighty beats in 4/4, sixty in 3/4 and ninety in 4/4")
+    {
+        Music music(116);
+        music.play(music.play(music.play(0.25, 120, 80), 120, 60, 3), 120, 90);
+        const auto grid = music.grid();
+        CHECK(grid.confidence.pattern == BeatPattern::Steady);
+        checkBlocks(grid.blocks16, music, 16, {0, 16, 32, 48, 64, 140, 156, 172, 188, 204});
+        checkBlocks(grid.blocks32, music, 32, {0, 32, 140, 172});
+    }
+    SECTION("Music that ends in 3/4")
+    {
+        Music music(75);
+        music.play(music.play(0.25, 120, 84), 120, 60, 3);
+        const auto grid = music.grid();
+        CHECK(grid.confidence.pattern == BeatPattern::Steady);
+        checkBlocks(grid.blocks8, music, 8, {0, 8, 16, 24, 32, 40, 48, 56, 64, 72});
+        checkBlocks(grid.blocks32, music, 32, {0, 32});
+    }
+    SECTION("A single bar of five beats leaves no block that ends inside it")
+    {
+        Music music(60);
+        music.play(music.play(music.play(0.25, 120, 36), 120, 5, 5), 120, 77);
+        // Counting past beat 36 would add a block from 32 to 40, one beat before the bar ends.
+        checkBlocks(music.grid().blocks8, music, 8, {0, 8, 16, 24, 41, 49, 57, 65, 73, 81, 89, 97, 105});
+    }
+}
+
+TEST_CASE("Blocks never overlap when the beat jumps", "[beatGrid]")
+{
+    Music music(60);
+    const auto next = music.play(0.25, 120, 64);
+    SECTION("The next beat comes 100 ms early, as in a splice")
+    {
+        music.play(next - 0.1, 120, 54);
+        const auto grid = music.grid();
+        checkBlocks(grid.blocks32, music, 32, {0, 32, 64});
+        CHECK(grid.blocks32[1].endSample == grid.blocks32[2].startSample);
+    }
+    SECTION("An invented beat in the middle of the interval does not shorten the block")
+    {
+        music.beats.beats.push_back(modelSample(next - 0.25));
+        music.play(next, 120, 54);
+        const auto grid = music.grid();
+        REQUIRE(grid.blocks32.size() == 3);
+        CHECK(grid.blocks32[1].endSample == modelSample(next));
+        CHECK(grid.blocks32[2].startSample == modelSample(next));
+    }
+}
+
+TEST_CASE("One bar length must cover most of the steady beats", "[beatGrid]")
+{
+    Music music(120);
+    music.play(0.25, 120, 238);
+    auto &downbeats = music.beats.downbeats;
+    SECTION("Two bar starts say nothing about the other beats")
+    {
+        downbeats.resize(2);
+        const auto grid = music.grid();
+        CHECK(grid.confidence.pattern == BeatPattern::Steady);
+        CHECK_FALSE(grid.beatsPerBar);
+        checkNoBlocks(grid);
+    }
+    SECTION("A long introduction without bar starts keeps the blocks of the rest")
+    {
+        // 48 s of two minutes. The first bar start left is beat 96.
+        downbeats.erase(downbeats.begin(), downbeats.begin() + 24);
+        const auto grid = music.grid();
+        CHECK(grid.beatsPerBar == 4);
+        checkBlocks(grid.blocks32, music, 32, {96, 128, 160, 192});
+    }
+}
+
+TEST_CASE("Many short gaps leave no clear beat even at one tempo", "[beatGrid]")
+{
+    // Two thirds of the music is steady and no gap reaches 8 s.
+    Music music(120);
+    for (int part = 0; part < 8; ++part)
+        music.play(0.25 + 15 * part, 120, 20);
+    const auto grid = music.grid();
+    CHECK(grid.confidence.pattern == BeatPattern::NoClearBeat);
+    CHECK(std::abs(grid.confidence.steadyShare - 2.0 / 3) < 0.02);
+    checkNoBlocks(grid);
+}
+
+TEST_CASE("A block without its last beat is dropped", "[beatGrid]")
+{
+    Music music(16);
+    music.play(0.25, 120, 31);
+    const auto grid = music.grid();
+    checkBlocks(grid.blocks8, music, 8, {0, 8, 16});
+    checkBlocks(grid.blocks16, music, 16, {0});
+    CHECK(grid.blocks32.empty());
+}
+
+TEST_CASE("Beats at the end of the audio or past it complete no block", "[beatGrid]")
+{
+    // Beat 23 falls on the last sample position and beat 24 past it, both in time with the rest.
+    Music music(12);
+    music.play(0.5, 120, 25);
+    checkBlocks(music.grid().blocks8, music, 8, {0, 8});
 }
 
 TEST_CASE("Incoherent input gives an empty grid instead of invalid blocks", "[beatGrid]")
