@@ -1,0 +1,251 @@
+import { renderToStaticMarkup } from 'react-dom/server'
+import { afterEach, expect, it, vi } from 'vitest'
+import { arrange } from './arrangement'
+import { createClient, newId } from './commands'
+import type { Job, ProjectSnapshot, Request, TransportStatus } from './contract.generated'
+import { createPlayer } from './player'
+import { PlayerScreen } from './PlayerScreen'
+
+const rate = 44100
+const media = (seconds: number) => ({
+  id: newId(), path: 'media/' + newId() + '.wav', hash: 'hash', durationSamples: seconds * rate,
+})
+
+function project(first = 30, second = 20): ProjectSnapshot {
+  const a = { ...media(first), title: 'Mar', artist: 'Trio' }
+  const b = { ...media(second), title: 'Sol' }
+  return {
+    id: newId(), formatVersion: 1, name: 'Teste', sampleRate: rate, tempo: { bpm: 90, timeSignature: [4, 4] },
+    master: { volumeDb: 0, effects: [] }, media: [a, b], buses: [],
+    tracks: [a, b].map((song, i) => ({
+      id: newId(), name: i ? 'Segunda música' : 'Primeira música', effects: [],
+      mixer: { volumeDb: 0, pan: 0, mute: false, solo: false, output: 'master' },
+      clips: [{ id: newId(), mediaId: song.id, lengthSamples: song.durationSamples, sourceOffsetSamples: 0,
+        startBeat: i ? 33 : 0, fadeInBeats: i ? 12 : 0, fadeOutBeats: i ? 0 : 12 }],
+    })),
+  }
+}
+
+it.each([[30, 20, 33, 12], [2, 20, 1.5, 1.5], [30, 4, 42, 3]])(
+  'places %is then %is at 90 BPM and 44100 Hz', (first, second, startBeat, fade) => {
+    const p = project(first, second)
+    p.tracks = []
+    const [a, b] = p.media
+    const commands = arrange(p, 'first', a.id, newId)
+    const track = commands.find(c => c.kind === 'add_track')
+    const clip = commands.find(c => c.kind === 'create_clip')
+    expect(track).toBeDefined()
+    expect(clip).toMatchObject({ trackId: track?.id, mediaId: a.id, startBeat: 0, lengthSamples: first * rate })
+    p.tracks.push({ ...project().tracks[0], ...track!, clips: [clip!] })
+    const group = arrange(p, 'second', b.id, newId)
+    const next = group.find(c => c.kind === 'add_track')
+    expect(next).toBeDefined()
+    expect(group).toContainEqual({ kind: 'set_clip_fades', clipId: clip!.id, fadeInBeats: 0, fadeOutBeats: fade })
+    expect(group.find(c => c.kind === 'create_clip')).toMatchObject({
+      trackId: next?.id, mediaId: b.id, startBeat, lengthSamples: second * rate,
+      sourceOffsetSamples: 0, fadeInBeats: fade, fadeOutBeats: 0,
+    })
+  })
+
+afterEach(() => {
+  vi.useRealTimers()
+  vi.unstubAllGlobals()
+})
+
+const tick = (ms = 0) => vi.advanceTimersByTimeAsync(ms)
+
+async function open(initial = project(), output: TransportStatus['output'] | 'failed' = 'ready') {
+  vi.useFakeTimers()
+  const doc = Object.assign(new EventTarget(), { visibilityState: 'visible' })
+  vi.stubGlobal('document', doc)
+  const history = { state: null as unknown, replaceState(value: unknown) { this.state = structuredClone(value) } }
+  vi.stubGlobal('history', history)
+  const requests: Request[] = []
+  const listeners = new Map<string, (text: string) => void>()
+  const job: Job = { id: newId(), revision: 1, kind: 'import_media', state: 'running', cancellable: true, progress: 0.4 }
+  const engine = {
+    project: initial, revision: 0, jobs: [] as Job[], path: 'C:/Músicas/Chuva.mp3',
+    status: { state: 'stopped', sample: 0, sampleRate: rate, output: output === 'failed' ? 'unavailable' : output } as TransportStatus,
+    delay: undefined as Promise<void> | undefined,
+  }
+  const client = createClient({
+    listen(event, receive) {
+      listeners.set(event, receive)
+      return () => { listeners.delete(event) }
+    },
+    async send(text) {
+      const r: Request = JSON.parse(text)
+      requests.push(r)
+      const ok = (extra = {}) => JSON.stringify({ ok: true, revision: engine.revision, canUndo: false, canRedo: false, ...extra })
+      switch (r.op) {
+        case 'readProject': return ok({ project: engine.project })
+        case 'listJobs': return ok({ jobs: engine.jobs, jobsRevision: job.revision })
+        case 'chooseMediaFile': return ok(engine.path ? { path: engine.path } : { cancelled: true })
+        case 'startJob': engine.jobs = [job]; return ok({ jobId: job.id })
+        case 'readTransport': {
+          if (output === 'failed') return ok({ ok: false, error: { code: 'AudioEngineUnavailable', path: 'op', message: '' } })
+          const response = ok({ transport: engine.status })
+          await engine.delay
+          return response
+        }
+        case 'play': engine.status.state = 'playing'; break
+        case 'pause': engine.status.state = 'paused'; break
+        case 'stop': engine.status.state = 'stopped'; engine.status.sample = 0; break
+        case 'seek': engine.status.sample = r.sample; break
+        default: return ok()
+      }
+      return ok({ transport: engine.status })
+    },
+  })
+  let player = createPlayer(client)
+  let dispose = player.subscribe(() => {})
+  await tick()
+  return {
+    engine, job, doc, requests, get player() { return player },
+    page: () => renderToStaticMarkup(<PlayerScreen player={player} />),
+    edits: () => requests.filter(r => r.op === 'executeGroup' || r.op === 'execute'),
+    async reload() {
+      dispose()
+      player = createPlayer(client)
+      dispose = player.subscribe(() => {})
+      await tick()
+    },
+    async change(p: ProjectSnapshot) {
+      engine.project = p
+      listeners.get('projectChanged')?.(JSON.stringify({ projectId: p.id, revision: ++engine.revision,
+        canUndo: true, canRedo: false, affectedIds: [] }))
+      await tick()
+    },
+    async emit(update: Partial<Job>) {
+      listeners.get('jobChanged')?.(JSON.stringify({ ...job, ...update }))
+      await tick()
+    },
+  }
+}
+
+const disabled = /<button[^>]*disabled[^>]*>Tocar<\/button>/
+
+it('opens without edits, explains missing songs and leaves picker cancellation silent', async () => {
+  const app = await open({ ...project(), media: [], tracks: [] })
+  app.engine.path = ''
+  await app.player.choose('first')
+  expect(app.requests.map(r => r.op)).toContain('chooseMediaFile')
+  expect(app.requests.map(r => r.op)).not.toContain('startJob')
+  expect(app.edits()).toEqual([])
+  const page = app.page()
+  for (const text of ['Primeira música', 'Segunda música', 'Escolha duas músicas', 'batida', 'ainda'])
+    expect(page).toContain(text)
+  for (const label of ['Escolher a primeira música', 'Escolher a segunda música'])
+    expect(page).toContain(label)
+  expect(page).toMatch(disabled)
+  expect(page).not.toContain('role="alert"')
+})
+
+it('shows different advice for a missing engine and a missing device', async () => {
+  const failed = (await open(project(), 'failed')).page()
+  expect(failed).toContain('O motor de som não abriu')
+  expect(failed).not.toContain('Conecte')
+  expect(failed).toMatch(disabled)
+  const missing = (await open(project(), 'unavailable')).page()
+  expect(missing).toContain('Nenhuma saída de som')
+  expect(missing).toMatch(disabled)
+})
+
+it('previews three seconds before the overlap and follows pause, resume, stop and the end', async () => {
+  const { player, requests, page, engine } = await open()
+  await player.control('preview')
+  expect(requests.slice(-2)).toEqual([{ op: 'seek', sample: 19 * rate }, { op: 'play' }])
+  expect(page()).toMatch(disabled)
+  for (const label of ['Pausar', 'Parar', 'Ouvir a passagem'])
+    expect(page()).toContain('>' + label + '</button>')
+  expect(page()).toContain('0:19')
+  expect(page()).toContain('0:42')
+  await player.control('pause')
+  expect(page()).toMatch(/<button(?![^>]*disabled)[^>]*>Tocar<\/button>/)
+  for (const op of ['play', 'stop', 'play'] as const) await player.control(op)
+  expect(requests.slice(-4).map(r => r.op)).toEqual(['pause', 'play', 'stop', 'play'])
+  engine.status.sample = 42 * rate
+  await tick(200)
+  expect(engine.status.state).toBe('stopped')
+  expect(page()).toContain('0:00')
+})
+
+it('limits visible polling, never overlaps reads and ignores a stale playing reply after pause', async () => {
+  const { requests, player, doc, engine } = await open()
+  const count = () => requests.filter(r => r.op === 'readTransport').length
+  await player.control('play')
+  await tick(1000)
+  expect(count()).toBeGreaterThan(1)
+  expect(count()).toBeLessThanOrEqual(32)
+  const before = count()
+  let release!: () => void
+  engine.delay = new Promise(resolve => { release = resolve })
+  await tick(1000)
+  expect(count()).toBe(before + 1)
+  await player.control('pause')
+  doc.visibilityState = 'hidden'
+  doc.dispatchEvent(new Event('visibilitychange'))
+  release()
+  await tick(2000)
+  expect(count()).toBe(before + 1)
+  expect(player.snapshot().transport?.state).toBe('paused')
+})
+
+it.each(['failed', 'cancelled'] as const)('keeps both songs when a replacement is %s', async state => {
+  const app = await open()
+  await app.player.choose('first')
+  await app.emit({})
+  if (state === 'cancelled') {
+    await app.player.cancel('first')
+    expect(app.requests).toContainEqual({ op: 'cancelJob', jobId: app.job.id })
+  }
+  await app.emit({ state, revision: 2, cancellable: false, error: state === 'failed'
+    ? { code: 'MediaUnreadable', path: 'job.path', message: 'Não foi possível ler o áudio.' } : undefined })
+  expect(app.edits()).toEqual([])
+  const page = app.page()
+  for (const text of ['Mar', 'Trio', 'Sol']) expect(page).toContain(text)
+  if (state === 'failed') {
+    expect(page).toContain('role="alert"')
+    expect(page).toContain('Não foi possível ler o áudio')
+  } else expect(page).not.toContain('role="alert"')
+})
+
+it('recovers an import after reload, waits for its media, groups once and follows undo and redo', async () => {
+  const app = await open()
+  await app.player.control('play')
+  await app.player.choose('second')
+  expect(app.requests).toContainEqual({ op: 'startJob', job: { kind: 'import_media', path: app.engine.path } })
+  await app.reload()
+  expect(app.page()).toContain('40%')
+  expect(app.page()).toContain('Cancelar')
+  expect(app.player.snapshot().imports.second?.id).toBe(app.job.id)
+  const song = media(24)
+  const warning = 'Alguns trechos podem estar em silêncio.'
+  await app.emit({ revision: 3, state: 'done', cancellable: false,
+    result: { kind: 'import_media', mediaId: song.id, warning } })
+  await app.emit({ revision: 2, progress: 0.6 })
+  expect(app.edits()).toEqual([])
+  expect(app.engine.status.state).toBe('playing')
+  const p = app.engine.project
+  const imported = { ...p, media: [...p.media, song] }
+  await app.change(imported)
+  expect(app.edits()).toHaveLength(1)
+  const [group] = app.edits()
+  expect(group).toMatchObject({ op: 'executeGroup', commands: expect.arrayContaining([
+    { kind: 'delete_clip', clipId: p.tracks[1].clips[0].id },
+    expect.objectContaining({ kind: 'create_clip', mediaId: song.id, trackId: p.tracks[1].id }),
+  ]) })
+  expect(app.requests.findIndex(r => r.op === 'stop')).toBeGreaterThan(-1)
+  expect(app.requests.findIndex(r => r.op === 'stop')).toBeLessThan(app.requests.indexOf(group))
+  const replaced = structuredClone(imported)
+  Object.assign(replaced.tracks[1].clips[0], { id: newId(), mediaId: song.id, lengthSamples: song.durationSamples })
+  await app.change(replaced)
+  expect(app.page()).toContain(warning)
+  expect(app.page()).toMatch(/role="(status|alert)"/)
+  await app.change(imported)
+  expect(app.page()).toContain('Sol')
+  await app.change(replaced)
+  expect(app.page()).toContain('Chuva.mp3')
+  expect(app.page()).not.toContain('C:/')
+  expect(app.edits()).toHaveLength(1)
+})

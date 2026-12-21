@@ -281,7 +281,10 @@ export function createClient(transport: Transport) {
     }
   }
 
+  const pending = async (): Promise<Response> => { throw new Error('Not implemented') }
   return {
+    chooseMediaFile: pending, play: pending, pause: pending, stop: pending, readTransport: pending,
+    seek: (_sample: number) => pending(),
     startJob: (job: JobRequest) => send({ op: 'startJob', job }),
     cancelJob: (jobId: string) => send({ op: 'cancelJob', jobId }),
     listJobs: () => send({ op: 'listJobs' }),

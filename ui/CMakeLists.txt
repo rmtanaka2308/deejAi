@@ -5,6 +5,7 @@ set(assets "${bundle}/index.html" "${bundle}/app.js" "${bundle}/app.css")
 foreach(source IN ITEMS package.json package-lock.json tsconfig.json vite.config.ts index.html
                         contract.generated.ts commands.ts commands.test.ts jobs.test.ts commandTransport.ts
                         main.tsx Status.tsx bridge.ts bridge.test.ts Status.test.tsx app.css
+                        arrangement.ts player.ts PlayerScreen.tsx PlayerScreen.test.tsx
                         timelineCoords.ts timelineCoords.test.ts timelineData.ts timelineData.test.ts
                         timelineRenderer.ts timelineBenchmark.ts timelineBenchmark.test.ts
                         TimelineBenchmarkApp.tsx)
