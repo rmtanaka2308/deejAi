@@ -107,6 +107,7 @@ Cada requisito tem um código (RF-xx) para que agentes de código e tarefas poss
 | RF-37 | Guardar o que tocou como um projeto normal, que abre no Estúdio. Fase 1: o que a Sala tocou. Fase 2: também o Ao vivo. | 1 e 2 |
 | RF-38 | Ao vivo: disparar sons curtos em botões (efeitos, palmas, bateria). | 2 |
 | RF-39 | Mudar tudo à mão, sem IA, com sugestões no estilo de um autocompletar: aparecem apagadas no lugar da edição, e a pessoa aceita com uma tecla ou clique, ou ignora. Fase 1: próxima música e transição. Fase 2: loops, pontos e trocas. Fase 3A: cortes e emendas na linha do tempo. | 1, 2 e 3A |
+| RF-40 | Sugerir mashups: achar na biblioteca pares em que a voz de uma música cabe sobre a base de outra, explicar o motivo em poucas palavras e tocar uma prévia curta. A pessoa escolhe, troca a base ou a voz e monta à mão ou pelo chat. | 3B |
 
 ## Requisitos não funcionais
 
@@ -248,7 +249,7 @@ As ferramentas se dividem em três tipos. As de **edição** são comandos do ba
 | Efeitos | `add_effect`, `remove_effect`, `set_effect_params`, `list_effect_types` |
 | Automação | `add_automation_points`, `clear_automation` |
 | Tempo e tom | `set_project_tempo`, `set_time_signature`, `sync_clip_to_tempo`, `set_clip_pitch`, `check_key_compatibility` |
-| Emendas | `find_sections`, `splice`, `create_transition`, `separate_stems` |
+| Emendas | `find_sections`, `splice`, `create_transition`, `separate_stems`, `suggest_mashups` (fase 3B) |
 | Sessão | `create_project`, `open_project`, `save_project`, `save_project_as`, `play`, `play_region`, `pause`, `stop`, `set_loop`, `set_metronome`, `set_snap`, `export`, `undo`, `redo` |
 
 A IA não ouve o áudio. Para ela mixar, `get_mix_report` devolve números: loudness (LUFS) por faixa e no master, picos, energia por banda de frequência e conflitos de grave entre faixas (sugestão).
@@ -318,6 +319,16 @@ Pela roda de Camelot, combinam: o mesmo número e letra, um número acima ou aba
 - **libkeyfinder:** tom. C++, licença GPL-3.0-or-later, com FFTW. Escolhas e motivos no [ADR 0008](adr/0008-analise-beat-this-e-libkeyfinder.md).
 - **Signalsmith Stretch:** time-stretch e pitch-shift (MIT). Alternativa a reavaliar se o som não agradar com música de verdade: Rubber Band Library (GPL).
 - **Demucs:** separação em 4 stems. Lento em CPU; vale rodar em segundo plano e guardar o resultado na pasta `stems/`.
+
+**Sugestão de mashup (RF-40, sugestão a ajustar ouvindo)**
+
+O app calcula as sugestões sozinho, sem Claude nem Codex, como as outras sugestões (RF-39). A IA só pede, escolhe entre elas e explica no chat.
+
+1. **Pré-seleção com a análise que já existe:** velocidade parecida (metade e dobro contam como iguais) e tom que combina pela roda de Camelot ou que passa a combinar mudando até 2 semitons.
+2. **Conferência com stems, só nos melhores pares**, porque separar é lento: a música da voz tem voz clara e contínua; a da base tem trechos longos sem voz; as frases das duas têm o mesmo tamanho em blocos de 16 ou 32 batidas.
+3. **Lista com nota e motivo**, por exemplo “voz de X sobre a base de Y: velocidade quase igual, tom combina subindo 1 semitom”, com uma prévia de 20 a 30 s preparada antes de tocar.
+
+Os votos (RF-33) podem guardar os mashups que funcionaram, como já guardam as combinações de músicas.
 
 ## Sala simples (MVP)
 
@@ -544,7 +555,7 @@ O MVP é a **Sala simples com chat**, no fim da fase 1: a pessoa coloca músicas
    - **1B, chat:** RF-09 a RF-12 e RF-29, para a Sala. Saída: com a música tocando, pedir “deixa essa virada mais longa e troca a terceira música por algo mais pesado” no Claude Code e no Codex, ouvir a mudança sem o som parar e desfazer com um passo.
 3. **Fase 2, Ao vivo:** RF-34 a RF-38, com filtro, delay, busca na biblioteca e o chat neste modo. Começa pelo teste de risco da velocidade na hora. Saída: alguém que nunca mixou assume no meio da Sala, faz três trocas na batida, pede uma quarta à IA e devolve o comando, sem o som parar.
 4. **Fase 3A, Estúdio:** RF-08, RF-19, citar trechos no chat e a parte da 3A dos outros requisitos. Saída: abrir uma mixagem da Sala, alongar uma transição, emendar o refrão de uma música no verso de outra à mão e por texto, desfazer, salvar e exportar um WAV igual ao que tocou.
-5. **Fase 3B, stems:** RF-21 e a troca por stems. Saída: a voz de uma música sobre a batida de outra, no tempo e no tom.
+5. **Fase 3B, stems:** RF-21, a troca por stems e a sugestão de mashups (RF-40). Saída: o app sugere um par, e a voz de uma música toca sobre a batida de outra, no tempo e no tom.
 6. **Fase 4, Sala completa:** RF-22, RF-24 a RF-28, e RF-32 e RF-33 com convidados. Saída: 3 pessoas numa sala, votos mudando o tema, o app trocando de música no fim de um bloco, alguém assumindo e devolvendo, e a sala seguinte usando o que o grupo aprovou.
 7. **Fase 5, extras:** RF-14 e RF-15. Saída: escrever uma melodia no piano roll, tocá-la com um instrumento e com um plugin VST3, e exportar.
 
