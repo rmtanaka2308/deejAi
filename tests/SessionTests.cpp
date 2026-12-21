@@ -279,6 +279,51 @@ TEST_CASE("Two imported songs cross-fade with existing commands and the transpor
     REQUIRE_FALSE(after["canRedo"].boolean());
 }
 
+TEST_CASE("The screen builds an audible transition and replaces one song in one undo step", "[session]")
+{
+    Session session;
+    const auto a = session.import("a.wav", levelA, lengthA);
+    const auto b = session.import("b.wav", levelB, lengthB);
+    const auto replace = [&](const char *slot, const Id &media) {
+        const auto snapshot = session.folder.getChildFile("snapshot.json");
+        const auto project = session.ok(Object{{"op", "readProject"}})["project"];
+        REQUIRE(snapshot.replaceWithText(juce::String::fromUTF8(encode(project).c_str())));
+        juce::ChildProcess node;
+        const auto script = juce::File(__FILE__).getSiblingFile("arrange.mjs");
+        REQUIRE(node.start(juce::StringArray{"node", "--experimental-strip-types", script.getFullPathName(),
+                                             snapshot.getFullPathName(), slot, media},
+                           juce::ChildProcess::wantStdOut));
+        const auto commands = parse(node.readAllProcessOutput().toStdString());
+        REQUIRE_FALSE(commands.array().empty());
+        session.ok(Object{{"op", "executeGroup"}, {"label", "Passagem"}, {"commands", commands}});
+    };
+    replace("first", a);
+    replace("second", b);
+    const auto before = session.bus.snapshot();
+    REQUIRE(before.tracks.size() == 2);
+    for (const auto &track : before.tracks)
+        REQUIRE(track.clips.size() == 1);
+    session.transport(Object{{"op", "play"}});
+    REQUIRE(waitUntil([&] { return session.deliver().getMagnitude(0, block) > 0.01f; }));
+    for (int sample : {beat, startB + fade / 2, 5 * beat})
+        requireLevels(session, sample);
+    session.transport(Object{{"op", "stop"}});
+    replace("first", b);
+    const auto after = session.bus.snapshot();
+    REQUIRE(after.tracks.size() == 2);
+    for (const auto &track : after.tracks)
+    {
+        REQUIRE(track.clips.size() == 1);
+        REQUIRE(track.clips.front().mediaId == b);
+    }
+    REQUIRE(after.tracks[1].clips.front().id == before.tracks[1].clips.front().id);
+    REQUIRE(after.tracks[1].clips.front().startBeat == 3.0);
+    session.ok(Object{{"op", "undo"}});
+    REQUIRE(session.bus.snapshot() == before);
+    session.ok(Object{{"op", "redo"}});
+    REQUIRE(session.bus.snapshot() == after);
+}
+
 TEST_CASE("A file that does not open explains why and the session keeps answering", "[session]")
 {
     Session session;
