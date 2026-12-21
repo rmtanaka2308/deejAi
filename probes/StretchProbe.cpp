@@ -280,7 +280,7 @@ juce::AudioBuffer<float> makeContinuousToneBuffer(double bpm, int numBeats, doub
     return buf;
 }
 
-// Musical synthetic listening signal (kick + hi-hat transient + warm chord pad) for Ricardo's ear test.
+// Musical synthetic listening signal (kick + hi-hat transient + warm chord pad) for the project owner's ear test.
 juce::AudioBuffer<float> makeListeningBuffer(double bpm, int numBeats, double rootHz, std::uint32_t seed)
 {
     const int totalSamples = static_cast<int>(beatsToSamples(numBeats, bpm));
@@ -2808,7 +2808,7 @@ AlignmentAndGlitchReport runAlignmentAndGlitch(const std::string &engineName, co
 
     rep.verdict = evaluateAlignmentCriteria(rep, rep.controlClicks);
 
-    // --- Optional Part 5: Export musical listening WAV for Ricardo (full stereo centered mix) ---
+    // --- Optional Part 5: Export musical listening WAV for the project owner (full stereo centered mix) ---
     if (!exportWavDir.empty())
     {
         EditRig rig(blockSize, projectBpm);

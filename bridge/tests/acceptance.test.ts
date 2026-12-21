@@ -1,13 +1,19 @@
 import assert from 'node:assert/strict'
+import { spawn } from 'node:child_process'
 import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { createConnection } from 'node:net'
 import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
+import { createInterface } from 'node:readline'
 import { test } from 'node:test'
 import { fileURLToPath } from 'node:url'
 import {
   buildAgentLaunchSpec,
+  buildChildEnv,
   checkAgentStatus,
+  decideCodexServerRequest,
   isAgentReleased,
+  isWindowsBatchShim,
   startAgentSession,
   type AgentKind,
   type BridgeEvent,
@@ -17,6 +23,7 @@ import { startFakeMcpServer } from './fakeMcpServer.ts'
 const here = dirname(fileURLToPath(import.meta.url))
 const fakeClaudeScript = resolve(here, 'fakeClaude.mjs')
 const fakeCodexScript = resolve(here, 'fakeCodex.mjs')
+const bridgeProcessScript = resolve(here, '../process.ts')
 
 function makeTempDir(prefix: string) {
   return mkdtempSync(join(tmpdir(), `deejai-${prefix}-`))
@@ -379,5 +386,383 @@ test('Trava do Codex: fica marcado como ainda nao liberado ate o roteiro manual 
     assert.ok(events.some(e => e.type === 'error' && e.error.code === 'agent_not_released'))
   } finally {
     await mcp.close()
+  }
+})
+
+test('Queda da ponte em processo separado nao muda o estado do motor nem trava', async () => {
+  assert.ok(existsSync(bridgeProcessScript), 'bridge/process.ts precisa existir para rodar a ponte fora do app')
+  let engineRevision = 0
+  const mcp = await startFakeMcpServer(() => {
+    engineRevision += 1
+  })
+  const child = spawn(process.execPath, [bridgeProcessScript], {
+    stdio: ['pipe', 'pipe', 'pipe'],
+    windowsHide: true,
+  })
+  assert.ok(child.stdin && child.stdout)
+
+  try {
+    const rl = createInterface({ input: child.stdout, crlfDelay: Infinity })
+    const lines: string[] = []
+    const ready = new Promise<Record<string, unknown>>((resolveReady, rejectReady) => {
+      const timer = setTimeout(() => rejectReady(new Error('Bridge process did not report ready')), 4000)
+      rl.on('line', line => {
+        lines.push(line)
+        const parsed = JSON.parse(line) as Record<string, unknown>
+        if (parsed.ready === true) {
+          clearTimeout(timer)
+          resolveReady(parsed)
+        }
+      })
+      child.once('exit', code => {
+        clearTimeout(timer)
+        rejectReady(new Error(`Bridge exited prematurely with code ${code}`))
+      })
+    })
+    await ready
+
+    const exited = new Promise<{ code: number | null; signal: string | null }>(resolveExit => {
+      child.once('exit', (code, signal) => resolveExit({ code, signal }))
+    })
+    child.kill('SIGKILL')
+    const outcome = await exited
+    assert.ok(outcome.code !== 0 || outcome.signal !== null)
+    assert.equal(engineRevision, 0)
+    assert.equal(mcp.calls.length, 0)
+    rl.close()
+  } finally {
+    if (child.exitCode === null) child.kill('SIGKILL')
+    await mcp.close()
+  }
+})
+
+function connectLines(port: number) {
+  const socket = createConnection({ host: '127.0.0.1', port })
+  const lines: string[] = []
+  const waiters: Array<() => void> = []
+  let connectionError: Error | null = null
+  createInterface({ input: socket, crlfDelay: Infinity }).on('line', line => {
+    lines.push(line)
+    for (const wake of waiters.splice(0)) wake()
+  })
+  const nextLine = (timeoutMs = 3000) =>
+    new Promise<Record<string, unknown>>((resolveLine, rejectLine) => {
+      const take = () => {
+        if (connectionError) {
+          clearTimeout(timer)
+          rejectLine(connectionError)
+          return true
+        }
+        const line = lines.shift()
+        if (line === undefined) return false
+        clearTimeout(timer)
+        resolveLine(JSON.parse(line) as Record<string, unknown>)
+        return true
+      }
+      const timer = setTimeout(() => {
+        rejectLine(connectionError ?? new Error('Timed out waiting for bridge reply'))
+      }, timeoutMs)
+      if (!take()) waiters.push(() => void take())
+    })
+  const closed = new Promise<void>(resolveClose => socket.once('close', () => resolveClose()))
+  // Without a handler the error becomes an uncaught exception; keeping it turns a pending
+  // read into a clear failure instead of crashing the test runner.
+  socket.on('error', error => {
+    connectionError = new Error(`Bridge connection error: ${error.message}`)
+    for (const wake of waiters.splice(0)) wake()
+  })
+  const send = (payload: Record<string, unknown>) => socket.write(`${JSON.stringify(payload)}\n`)
+  return { socket, nextLine, closed, send }
+}
+
+test('Ponte TCP: conexao local sem token nao ocupa a vaga nem derruba a ponte', async () => {
+  const child = spawn(process.execPath, [bridgeProcessScript, '--tcp'], {
+    stdio: ['ignore', 'pipe', 'ignore'],
+    windowsHide: true,
+  })
+  try {
+    const ready = await new Promise<{ port: number; token: string }>((resolveReady, rejectReady) => {
+      const timer = setTimeout(() => rejectReady(new Error('Bridge process did not report ready')), 4000)
+      createInterface({ input: child.stdout!, crlfDelay: Infinity }).once('line', line => {
+        clearTimeout(timer)
+        resolveReady(JSON.parse(line) as { port: number; token: string })
+      })
+    })
+
+    // An idle local connection must not hold the single host slot.
+    const idle = connectLines(ready.port)
+    await new Promise<void>(resolveConnect => idle.socket.once('connect', () => resolveConnect()))
+
+    // A wrong token is rejected; the host connection below proves the bridge survived it.
+    const intruder = connectLines(ready.port)
+    intruder.send({ op: 'auth', token: 'errado' })
+    const rejected = await intruder.nextLine()
+    assert.equal(rejected.ok, false)
+    await intruder.closed
+
+    const host = connectLines(ready.port)
+    host.send({ op: 'auth', token: ready.token })
+    assert.deepEqual(await host.nextLine(), { ok: true, authenticated: true })
+    host.send({ id: '1', op: 'ping' })
+    assert.deepEqual(await host.nextLine(), { id: '1', ok: true, pong: true })
+
+    // Once the host holds the slot, later local connections are refused outright.
+    const late = connectLines(ready.port)
+    await late.closed
+
+    idle.socket.destroy()
+    const exited = new Promise<number | null>(resolveExit => child.once('exit', code => resolveExit(code)))
+    host.send({ id: '2', op: 'shutdown' })
+    assert.equal(await exited, 0)
+  } finally {
+    if (child.exitCode === null) child.kill('SIGKILL')
+  }
+})
+
+test('Ponte TCP: conexao sem token nao atrasa a saida depois do desligamento', async () => {
+  const child = spawn(process.execPath, [bridgeProcessScript, '--tcp'], {
+    stdio: ['ignore', 'pipe', 'ignore'],
+    windowsHide: true,
+  })
+  let idle: ReturnType<typeof connectLines> | null = null
+  let host: ReturnType<typeof connectLines> | null = null
+  try {
+    const ready = await new Promise<{ port: number; token: string }>((resolveReady, rejectReady) => {
+      const timer = setTimeout(() => rejectReady(new Error('Bridge process did not report ready')), 4000)
+      createInterface({ input: child.stdout!, crlfDelay: Infinity }).once('line', line => {
+        clearTimeout(timer)
+        resolveReady(JSON.parse(line) as { port: number; token: string })
+      })
+    })
+
+    // An idle connection that never authenticates must not hold the exit: net.Server.close
+    // waits for open connections, and the auth timer would keep the process alive for 5 s.
+    idle = connectLines(ready.port)
+    await new Promise<void>(resolveConnect => idle!.socket.once('connect', () => resolveConnect()))
+
+    host = connectLines(ready.port)
+    host.send({ op: 'auth', token: ready.token })
+    assert.deepEqual(await host.nextLine(), { ok: true, authenticated: true })
+
+    const exited = new Promise<number | null>(resolveExit => child.once('exit', code => resolveExit(code)))
+    const startedAt = Date.now()
+    host.send({ id: '1', op: 'shutdown' })
+    let exitTimer: ReturnType<typeof setTimeout> | undefined
+    const outcome = await Promise.race([
+      exited.then(code => ({ code, timedOut: false })),
+      new Promise<{ code: null; timedOut: true }>(resolveTimeout => {
+        exitTimer = setTimeout(() => resolveTimeout({ code: null, timedOut: true }), 8000)
+      }),
+    ])
+    clearTimeout(exitTimer)
+    const elapsedMs = Date.now() - startedAt
+
+    assert.equal(outcome.timedOut, false, 'a ponte precisa encerrar depois do desligamento')
+    assert.equal(outcome.code, 0)
+    // The 5 s auth timer is the regression: 2 s leaves room for a slow machine while
+    // still failing clearly when the idle connection delays the exit.
+    assert.ok(elapsedMs < 2000, `a ponte demorou ${elapsedMs} ms para sair com uma conexao sem token parada`)
+  } finally {
+    idle?.socket.destroy()
+    host?.socket.destroy()
+    if (child.exitCode === null) child.kill('SIGKILL')
+  }
+})
+
+test('Codex: aprova chamadas MCP do servidor deejai e recusa outros servidores e shell/arquivo', async () => {
+  assert.deepEqual(
+    decideCodexServerRequest('execCommandApproval', { command: 'dir' }, 'deejai'),
+    { decision: 'decline', blocked: true },
+  )
+  assert.deepEqual(
+    decideCodexServerRequest('applyPatchApproval', { path: 'projeto.json' }, 'deejai'),
+    { decision: 'decline', blocked: true },
+  )
+  assert.deepEqual(
+    decideCodexServerRequest('item/permissions/requestApproval', {}, 'deejai'),
+    { decision: 'decline', blocked: true },
+  )
+  assert.deepEqual(
+    decideCodexServerRequest('custom/mcp/requestApproval', { server: 'deejai' }, 'deejai', [
+      'custom/mcp/requestApproval',
+    ]),
+    { decision: 'accept', blocked: false },
+  )
+
+  const reportDir = makeTempDir('codex-mcp-approval')
+  const reportFile = join(reportDir, 'report.json')
+  const mcp = await startFakeMcpServer()
+  const events: BridgeEvent[] = []
+  const listeners = new Set<() => void>()
+
+  try {
+    const session = await startAgentSession({
+      agent: 'codex',
+      mcp: { url: mcp.url, token: mcp.token },
+      onEvent: e => {
+        events.push(e)
+        listeners.forEach(fn => fn())
+      },
+      ...fakeAgentOptions('codex', {
+        FAKE_AGENT_REPORT: reportFile,
+        FAKE_AGENT_MODE: 'mcp_approval_probe',
+        FAKE_CODEX_MCP_METHOD: 'custom/mcp/requestApproval',
+      }),
+      codexMcpApprovalMethods: ['custom/mcp/requestApproval'],
+    })
+
+    try {
+      await session.sendPrompt('Use a ferramenta de teste do deejAi.')
+      await waitForEvent(
+        events,
+        e => e.type === 'turn_completed',
+        fn => {
+          listeners.add(fn)
+          return () => listeners.delete(fn)
+        },
+      )
+    } finally {
+      await session.stop()
+    }
+
+    const report = JSON.parse(readFileSync(reportFile, 'utf8')) as {
+      approvals: Array<{ method: string; params: { server?: string }; decision: { decision?: string } }>
+    }
+    assert.equal(report.approvals.length, 3)
+    assert.equal(report.approvals[0].params.server, 'deejai')
+    assert.equal(report.approvals[0].decision.decision, 'accept')
+    assert.equal(report.approvals[1].params.server, 'outro_servidor')
+    assert.equal(report.approvals[1].decision.decision, 'decline')
+    assert.equal(report.approvals[2].method, 'item/permissions/requestApproval')
+    assert.equal(report.approvals[2].decision.decision, 'decline')
+    assert.equal(mcp.calls.length, 1)
+    assert.equal(mcp.calls[0].name, 'ping_mix')
+    assert.equal(events.filter(e => e.type === 'isolation_blocked').length, 2)
+  } finally {
+    await mcp.close()
+    rmSync(reportDir, { recursive: true, force: true })
+  }
+})
+
+test('Windows .cmd: devolve erro claro em portugues sem rodar por shell', async () => {
+  const shimDir = makeTempDir('cmd-shim')
+  const exeDir = makeTempDir('exe-dir')
+  const cmdFile = join(shimDir, 'codex.cmd')
+  const exeFile = join(exeDir, 'codex.exe')
+  writeFileSync(cmdFile, '@echo off\r\necho nao deveria rodar\r\n', 'utf8')
+  writeFileSync(exeFile, 'placeholder', 'utf8')
+
+  try {
+    assert.equal(isWindowsBatchShim('codex', { PATH: shimDir }, 'win32'), true)
+    assert.equal(isWindowsBatchShim('codex', { PATH: `${exeDir};${shimDir}` }, 'win32'), false)
+    assert.equal(isWindowsBatchShim(cmdFile), true)
+
+    for (const agent of ['claude', 'codex'] as const) {
+      const status = await checkAgentStatus(agent, {
+        command: cmdFile,
+        allowUnverifiedCodex: agent === 'codex',
+      })
+      assert.equal(status.available, false)
+      assert.equal(status.loggedIn, false)
+      assert.equal(status.error?.code, 'windows_cmd_unsupported')
+      assert.match(status.error?.message ?? '', /\.cmd/i)
+      assert.match(status.error?.hint ?? '', /\.exe/i)
+
+      const mcp = await startFakeMcpServer()
+      const events: BridgeEvent[] = []
+      try {
+        await assert.rejects(
+          () =>
+            startAgentSession({
+              agent,
+              mcp: { url: mcp.url, token: mcp.token },
+              command: cmdFile,
+              allowUnverifiedCodex: agent === 'codex',
+              onEvent: e => events.push(e),
+            }),
+          /\.cmd/i,
+        )
+        assert.ok(events.some(e => e.type === 'error' && e.error.code === 'windows_cmd_unsupported'))
+      } finally {
+        await mcp.close()
+      }
+    }
+  } finally {
+    rmSync(shimDir, { recursive: true, force: true })
+    rmSync(exeDir, { recursive: true, force: true })
+  }
+})
+
+test('buildChildEnv: remove variaveis de sessao ativa do Claude Code sem remover as de login', async () => {
+  const cleaned = buildChildEnv(undefined, {
+    CLAUDECODE: '1',
+    CLAUDE_CODE_ENTRYPOINT: 'cli',
+    CLAUDE_CODE_SESSION_ID: 'sess-123',
+    CLAUDE_CODE_SSE_PORT: '9999',
+    CLAUDE_CONFIG_DIR: '/tmp/claude-cfg',
+    CLAUDE_CODE_OAUTH_TOKEN: 'oauth-token-keep',
+    ANTHROPIC_API_KEY: 'api-key-keep',
+    PATH: '/usr/bin',
+  })
+  assert.equal(cleaned.CLAUDECODE, undefined)
+  assert.equal(cleaned.CLAUDE_CODE_ENTRYPOINT, undefined)
+  assert.equal(cleaned.CLAUDE_CODE_SESSION_ID, undefined)
+  assert.equal(cleaned.CLAUDE_CODE_SSE_PORT, undefined)
+  assert.equal(cleaned.CLAUDE_CONFIG_DIR, '/tmp/claude-cfg')
+  assert.equal(cleaned.CLAUDE_CODE_OAUTH_TOKEN, 'oauth-token-keep')
+  assert.equal(cleaned.ANTHROPIC_API_KEY, 'api-key-keep')
+
+  // Also verify inherited session variables are stripped when spawning the child process.
+  const prevClaudeCode = process.env.CLAUDECODE
+  const prevEntrypoint = process.env.CLAUDE_CODE_ENTRYPOINT
+  const prevOAuth = process.env.CLAUDE_CODE_OAUTH_TOKEN
+  process.env.CLAUDECODE = '1'
+  process.env.CLAUDE_CODE_ENTRYPOINT = 'parent-session'
+  process.env.CLAUDE_CODE_OAUTH_TOKEN = 'oauth-preserved'
+
+  const reportDir = makeTempDir('claude-env-report')
+  const reportFile = join(reportDir, 'report.json')
+  const mcp = await startFakeMcpServer()
+  const events: BridgeEvent[] = []
+  const listeners = new Set<() => void>()
+
+  try {
+    const session = await startAgentSession({
+      agent: 'claude',
+      mcp: { url: mcp.url, token: mcp.token },
+      onEvent: e => {
+        events.push(e)
+        listeners.forEach(fn => fn())
+      },
+      ...fakeAgentOptions('claude', { FAKE_AGENT_REPORT: reportFile }),
+    })
+    try {
+      await session.sendPrompt('oi')
+      await waitForEvent(
+        events,
+        e => e.type === 'turn_completed',
+        fn => {
+          listeners.add(fn)
+          return () => listeners.delete(fn)
+        },
+      )
+    } finally {
+      await session.stop()
+    }
+    const report = JSON.parse(readFileSync(reportFile, 'utf8')) as {
+      envSnapshot: Record<string, string | null>
+    }
+    assert.equal(report.envSnapshot.CLAUDECODE, null)
+    assert.equal(report.envSnapshot.CLAUDE_CODE_ENTRYPOINT, null)
+    assert.equal(report.envSnapshot.CLAUDE_CODE_OAUTH_TOKEN, 'oauth-preserved')
+  } finally {
+    if (prevClaudeCode === undefined) delete process.env.CLAUDECODE
+    else process.env.CLAUDECODE = prevClaudeCode
+    if (prevEntrypoint === undefined) delete process.env.CLAUDE_CODE_ENTRYPOINT
+    else process.env.CLAUDE_CODE_ENTRYPOINT = prevEntrypoint
+    if (prevOAuth === undefined) delete process.env.CLAUDE_CODE_OAUTH_TOKEN
+    else process.env.CLAUDE_CODE_OAUTH_TOKEN = prevOAuth
+    await mcp.close()
+    rmSync(reportDir, { recursive: true, force: true })
   }
 })

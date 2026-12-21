@@ -12,13 +12,13 @@ Valem para qualquer agente (Claude, Codex, Antigravity) e para pessoas. O quê c
 
 | Quem | Faz |
 | --- | --- |
-| Ricardo | Decide produto, visual, arquitetura, dependências e fim de fase |
+| Dono do projeto | Decide produto, visual, arquitetura, dependências e fim de fase |
 | Claude | Planeja, divide tarefas, revisa e integra |
 | Codex | Código em geral; tem prioridade no C++ central: motor de áudio, modelo, comandos, MCP |
 | Antigravity | Código em geral; tem prioridade em React e TypeScript (interface e ponte de agentes), CI, testes de carga e C++ fora da thread de áudio: salvar, importar e exportar |
 | Codex 6.3 | Design: telas, tokens e especificação de componentes |
 
-Quem escreve o código não o revisa, porque quem revisa com contexto novo acha o que o autor não vê. Toda mudança tem um revisor: o Antigravity revisa o Codex, e Claude revisa o Antigravity, e o que Claude escreve passa pelo Antigravity. Só mudança na thread de áudio ou nas correções do Tracktion tem um segundo revisor, Claude, porque ali um erro vira estalo difícil de achar depois. Se faltar cota a um revisor, Claude assume a revisão de código de outro agente, integra e avisa Ricardo; código do próprio Claude espera o outro revisor voltar. No máximo duas tarefas em paralelo, em áreas diferentes do código, para que uma não desfaça a outra e nenhuma assinatura se esgote.
+Quem escreve o código não o revisa, porque quem revisa com contexto novo acha o que o autor não vê. Toda mudança tem um revisor: o Antigravity revisa o Codex, e Claude revisa o Antigravity, e o que Claude escreve passa pelo Antigravity. Só mudança na thread de áudio ou nas correções do Tracktion tem um segundo revisor, Claude, porque ali um erro vira estalo difícil de achar depois. Se faltar cota a um revisor, Claude assume a revisão de código de outro agente, integra e avisa o dono do projeto; código do próprio Claude espera o outro revisor voltar. No máximo duas tarefas em paralelo, em áreas diferentes do código, para que uma não desfaça a outra e nenhuma assinatura se esgote.
 
 Como revisar está em [REVIEW.md](REVIEW.md).
 
@@ -31,7 +31,7 @@ São poucas e protegem o som e o repositório público. O resto deste documento 
 3. **Edição é desfazível:** todo comando de edição valida os parâmetros, entra no desfazer e tem teste de aplicar, desfazer e refazer.
 4. **Unidades:** posição na linha do tempo em batidas; posição dentro do arquivo em amostras; volume em dB; pan de -1 a 1. Assim a música continua certa quando o andamento muda.
 5. **Ids:** sempre UUID, nunca índice, porque índices mudam quando algo é apagado ou reordenado.
-6. **Dependências:** dependência nova precisa da aprovação de Ricardo, licença compatível com a AGPLv3, versão fixada e linha em [THIRD_PARTY.md](THIRD_PARTY.md).
+6. **Dependências:** dependência nova precisa da aprovação do dono do projeto, licença compatível com a AGPLv3, versão fixada e linha em [THIRD_PARTY.md](THIRD_PARTY.md).
 7. **Segredos:** nenhum token, login ou chave no código, nos testes, nos logs ou no repositório. O repositório é público.
 8. **Mídia de teste:** só áudio gerado por código ou com licença livre registrada. Nunca música comercial, pelo mesmo motivo.
 
@@ -44,8 +44,9 @@ Algumas regras também são checadas por máquina: a CI e as regras de bloqueio 
 3. **Testes de aceite primeiro.** Antes de escrever o código, o autor escreve poucos testes que dizem quando a tarefa está pronta, de preferência de ponta a ponta ou de renderização. Mostra quais falham hoje e por quê, e para. Claude aprova os testes antes do código, porque é mais barato corrigir um mal-entendido nesse ponto. Depois de aprovados, eles só mudam com explicação no pull request. Vale para tarefa de código com comportamento novo; correção pequena, documentação e configuração podem pular.
 4. Mudança pequena, só o que a tarefa pede. Problema encontrado fora do escopo vira issue nova.
 5. Antes de abrir ou atualizar o pull request, rode `scripts/check.sh`. Diga no pull request o que ele pulou.
+   - A etiqueta `sem-build` faz a CI do pull request pular a compilação e os testes; a formatação continua, e a `main` compila tudo depois de integrar. Vale só para o commit em que foi colocada: um commit novo compila de novo, e para pular outra vez é preciso tirar e colocar a etiqueta. Serve para mudança que não altera o que roda, como comentários. Só o dono do projeto decide usá-la: nenhum agente a coloca sem que ele peça naquele pull request.
 6. Um pull request por tarefa, dizendo o que mudou, como foi testado e o que **não** foi verificado. Prefira pull requests pequenos, por volta de 800 linhas sem contar arquivo gerado; acima disso, divida se der para revisar melhor em partes que funcionam sozinhas.
-7. Entra na `main` com CI verde, revisão de outro agente e comentários resolvidos. Mudança em uma área que Ricardo decide espera a aprovação dele.
+7. Entra na `main` com CI verde, revisão de outro agente e comentários resolvidos. Mudança em uma área que o dono do projeto decide espera a aprovação dele.
 
 Nunca desligue, pule ou afrouxe um teste para a CI passar. Nunca diga que testou algo que não executou. Se algo de que você precisa estiver inacessível ou um teste parecer errado, envie o que tem e diga o que está bloqueando, em vez de contornar.
 
@@ -55,7 +56,7 @@ Nunca desligue, pule ou afrouxe um teste para a CI passar. Nunca diga que testou
 - Áudio: renderização offline comparada ao esperado, com a tolerância escrita no teste e explicada. Não compare bytes quando houver codec com perdas ou ponto flutuante entre plataformas.
 - Interface: teste de componente e, nos fluxos principais, de ponta a ponta.
 - Correção de defeito: primeiro um teste que falha, depois a correção.
-- O que só dá para conferir ouvindo ou olhando vai para uma lista no pull request, para Ricardo.
+- O que só dá para conferir ouvindo ou olhando vai para uma lista no pull request, para o dono do projeto.
 
 ## Estilo
 
@@ -67,4 +68,4 @@ Nunca desligue, pule ou afrouxe um teste para a CI passar. Nunca diga que testou
 
 ## Decisões de arquitetura
 
-Decisão técnica difícil de reverter ganha um registro em [docs/adr](docs/adr/README.md), no mesmo pull request. Só Ricardo muda o estado para "Aceita".
+Decisão técnica difícil de reverter ganha um registro em [docs/adr](docs/adr/README.md), no mesmo pull request. Só o dono do projeto muda o estado para "Aceita".

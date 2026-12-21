@@ -1,6 +1,6 @@
 # deejAi: documento de engenharia
 
-Dec 19, 2026 · @Ricardo Tanaka
+Dec 19, 2026
 
 ## Visão geral
 
@@ -36,7 +36,7 @@ Um app de DJ com IA para iniciantes. Você joga as suas músicas e ele mixa na b
 
 ## Decisões já tomadas
 
-Este arquivo, no repositório, é a versão oficial do documento; toda mudança entra por pull request. Estas decisões foram fechadas por Ricardo em dezembro de 2026 e valem como requisito. O que vier marcado como **sugestão** no resto do documento ainda pode mudar.
+Este arquivo, no repositório, é a versão oficial do documento; toda mudança entra por pull request. Estas decisões foram fechadas pelo dono do projeto em dezembro de 2026 e valem como requisito. O que vier marcado como **sugestão** no resto do documento ainda pode mudar.
 
 | Área | Decisão |
 | --- | --- |
@@ -49,7 +49,7 @@ Este arquivo, no repositório, é a versão oficial do documento; toda mudança 
 | Mudar à mão | Tudo o que a IA muda, a pessoa também muda sem ela. Enquanto mexe, recebe sugestões no estilo de um autocompletar (20/12/2026). |
 | Experiência | Simples, para iniciantes. Tema escuro com o clima do Steam (azul-marinho e cinza-azulado), com identidade própria. Controles avançados ficam escondidos até serem pedidos. |
 | Repositório | Público, com licença AGPLv3. |
-| Processo | Claude planeja, orquestra, revisa e integra com testes e revisão aprovados. Codex escreve o C++ central, Antigravity escreve React, TypeScript, CI e o C++ fora da thread de áudio, Codex 6.3 cuida do design. A carga é dividida entre Codex e Antigravity. Ricardo decide produto, visual, arquitetura, dependências e fim de fase. |
+| Processo | Claude planeja, orquestra, revisa e integra com testes e revisão aprovados. Codex escreve o C++ central, Antigravity escreve React, TypeScript, CI e o C++ fora da thread de áudio, Codex 6.3 cuida do design. A carga é dividida entre Codex e Antigravity. O dono do projeto decide produto, visual, arquitetura, dependências e fim de fase. |
 | Estúdio | Multitrack, mixer, efeitos e automação, para montar sets, cortar e fazer mashup. Edição manual e pela IA no mesmo projeto. Instrumentos, piano roll e plugins ficam para o fim. |
 | Conta da IA | Sem chave de API. O app roda o Claude Code ou o Codex já instalados e logados na assinatura do usuário, como faz o T3 Code. |
 | Como a IA edita | O estúdio expõe suas funções (cortar, mover, efeitos, volume e o resto) como ferramentas via MCP. |
@@ -96,17 +96,18 @@ Cada requisito tem um código (RF-xx) para que agentes de código e tarefas poss
 | RF-26 | Modo sala: votar em temas; mais votos vence; empate segue a ordem de chegada (FIFO). | 4 |
 | RF-27 | Modo sala: escolher a próxima música do tema vencedor na biblioteca de quem hospeda e fazer a transição no ponto certo. | 4 |
 | RF-28 | Modo sala: o app é o DJ por padrão; qualquer pessoa da sala pode assumir pelo modo Ao vivo e devolver. | 4 |
-| RF-29 | Referências no chat: a pessoa seleciona um ou mais trechos da música e eles aparecem no chat, onde podem ser ouvidos com um clique e citados no pedido. Com `@`, ela cita outros objetos do projeto (faixa, clipe, efeito, marcador, mídia). Na fase 1B, dá para citar músicas e transições da fila; os trechos da linha do tempo são da 3A. | 1B e 3A |
+| RF-29 | Referências no chat: a pessoa seleciona um ou mais trechos da música e eles aparecem no chat, onde podem ser ouvidos com um clique e citados no pedido. Com `@`, ela cita outros objetos do projeto (faixa, clipe, efeito, marcador, mídia). Na fase 1B, dá para citar músicas e transições da fila; os trechos da linha do tempo são da 3A. Na 3B, dá para citar a voz ou o instrumental de uma música (“pega o vocal de Y sobre o instrumental de X”), com os stems (RF-21, RF-40). | 1B, 3A e 3B |
 | RF-30 | Sala simples: adicionar músicas ou uma pasta e ouvir uma mixagem contínua e automática, com tocar, pausar, “próxima” e a fila à vista. | 1 |
-| RF-31 | Ordem automática da fila por velocidade, tom, energia e votos anteriores. A pessoa pode arrastar e remover; a música que ela moveu fica onde foi posta. | 1 |
-| RF-32 | 👍 e 👎 durante a reprodução, ligados à música ou à transição. Fase 1: só de quem usa o app. Fase 4: também dos convidados. | 1 e 4 |
-| RF-33 | Lembrar o que funcionou: combinações de músicas e tipos de transição (fase 1); gosto do grupo e, para quem aceitar, gosto da pessoa (fase 4). Ver e apagar o que foi guardado. | 1 e 4 |
+| RF-31 | Ordem automática da fila por velocidade, tom e energia; os votos entram na fase 2. A pessoa pode arrastar e remover; a música que ela moveu fica onde foi posta. | 1 e 2 |
+| RF-32 | 👍 e 👎 durante a reprodução, ligados à música ou à transição. Fase 2: só de quem usa o app. Fase 4: também dos convidados. | 2 e 4 |
+| RF-33 | Lembrar o que funcionou: combinações de músicas e tipos de transição (fase 2); gosto do grupo e, para quem aceitar, gosto da pessoa (fase 4). Ver e apagar o que foi guardado. | 2 e 4 |
 | RF-34 | Ao vivo: dois decks com sincronia automática, crossfader, EQ, filtro, loops e pontos marcados. As ações esperam a batida certa, salvo se a pessoa desligar isso. | 2 |
 | RF-35 | Ao vivo: mudar a velocidade na hora. | 2 |
 | RF-36 | Ao vivo: sugerir a próxima música e o momento da troca, e passar o comando entre o app e a pessoa sem parar o som. | 2 |
 | RF-37 | Guardar o que tocou como um projeto normal, que abre no Estúdio. Fase 1: o que a Sala tocou. Fase 2: também o Ao vivo. | 1 e 2 |
 | RF-38 | Ao vivo: disparar sons curtos em botões (efeitos, palmas, bateria). | 2 |
 | RF-39 | Mudar tudo à mão, sem IA, com sugestões no estilo de um autocompletar: aparecem apagadas no lugar da edição, e a pessoa aceita com uma tecla ou clique, ou ignora. Fase 1: próxima música e transição. Fase 2: loops, pontos e trocas. Fase 3A: cortes e emendas na linha do tempo. | 1, 2 e 3A |
+| RF-40 | Sugerir mashups: achar na biblioteca pares em que a voz de uma música cabe sobre a base de outra, explicar o motivo em poucas palavras e tocar uma prévia curta. A pessoa escolhe, troca a base ou a voz e monta à mão ou pelo chat. | 3B |
 
 ## Requisitos não funcionais
 
@@ -117,14 +118,14 @@ O áudio nunca pode falhar por causa da IA, da rede ou da interface: a thread de
 | RNF-01 | Latência de saída com buffer de 256 amostras a 48 kHz | cerca de 5 ms, sem estalos em PC médio. No Windows, medir com WASAPI exclusivo ou ASIO; o modo compartilhado pode ficar acima da meta |
 | RNF-02 | Thread de áudio sem alocação de memória, locks ou chamadas de sistema | regra obrigatória, verificada em revisão e, onde o compilador permitir, por RealtimeSanitizer na CI de Linux. As travas internas do Tracktion são a única exceção ([ADR 0003](adr/0003-tracktion-engine.md)) |
 | RNF-03 | Projeto de 32 faixas com 4 efeitos cada tocando sem falhas | PC com 8 núcleos e 16 GB de RAM |
-| RNF-04 | Sistemas operacionais | Windows primeiro (PC desktop do Ricardo); Linux e macOS depois |
+| RNF-04 | Sistemas operacionais | Windows primeiro (PC desktop do dono do projeto); Linux e macOS depois |
 | RNF-05 | Uma ação da IA via MCP é aplicada e confirmada | menos de 100 ms por ferramenta, sem contar o tempo do modelo. Em operações longas (importar, exportar, analisar, separar stems), o prazo vale para confirmar o início; progresso e conclusão são avisados depois ([ADR 0006](adr/0006-operacoes-longas-como-trabalhos.md)). Nas edições, vale a confirmação no rascunho do pedido ([ADR 0005](adr/0005-pedido-da-ia-em-rascunho.md)) |
 | RNF-06 | A IA nunca edita o arquivo de projeto direto no disco | só pelas ferramentas MCP, que validam e passam pelo desfazer |
 | RNF-07 | Salvamento seguro | escrita em arquivo temporário e troca atômica; autosave a cada 2 minutos |
 | RNF-08 | Análise de faixas fora da thread de áudio, com cache | faixa de 4 min analisada em menos de 30 s (sem stems) |
 | RNF-09 | Credenciais | o app não guarda login do Claude Code ou do Codex; tokens do Spotify no cofre do sistema (Secret Service no Linux, Windows Credential Manager, Keychain) |
 | RNF-10 | Privacidade no modo sala | só gosto agregado sai do aparelho de cada convidado; nenhum áudio trafega pela rede além da saída de som de quem hospeda. O que fica salvo está só no PC do anfitrião, nunca diz quem votou em quê, e o gosto de uma pessoa só é salvo se ela pedir (ver “Votos e memória”) |
-| RNF-11 | Código preparado para agentes | módulos pequenos, testes automáticos por módulo, CI rodando build e testes a cada commit |
+| RNF-11 | Código preparado para agentes | módulos pequenos, testes automáticos por módulo, CI rodando build e testes em todo pull request, exceto quando muda só documentação ou tem a etiqueta `sem-build`; a formatação roda sempre e a `main` compila tudo depois de integrar (ver [AGENTS.md](../AGENTS.md)) |
 | RNF-12 | Licenças | toda dependência com licença compatível com a AGPLv3 do projeto; registrar licença de cada uma num arquivo THIRD\_PARTY.md |
 | RNF-13 | Sala tocando sem parar | 2 horas seguidas sem falha de áudio nem silêncio entre músicas, mesmo quando o preparo atrasa. Única exceção (sugestão): não sobrou nenhuma música que possa tocar (ver “Sala simples”) |
 
@@ -150,12 +151,13 @@ O app tem um dono único do estado: o Modelo do projeto. Interface, IA e modo sa
 | Ponte de agentes | TypeScript (Node) | Inicia e conversa com Claude Code ou Codex, repassa eventos ao chat | Binário oficial `claude` em stream-json para o Claude Code (sugestão; ver decisão 6); codex app-server (JSON-RPC por stdio) para o Codex. Mesmo modelo do T3 Code |
 | Importador de mídia | C++ | Abre qualquer áudio ou vídeo e converte para PCM interno | FFmpeg (libavformat, libavcodec, libswresample) |
 | Analisador | C++ | BPM, batidas, downbeats, tom, blocos, seções | Beat This! e libkeyfinder ([ADR 0008](adr/0008-analise-beat-this-e-libkeyfinder.md)) |
-| Separador de stems | Python ou ONNX | Voz, bateria, baixo, outros | Demucs (sugestão), rodando como processo separado |
+| Separador de stems | Python ou ONNX | Voz, bateria, baixo, outros | Demucs (decidido pelo dono do projeto em 21/12/2026), rodando como processo separado |
 | Time-stretch e pitch | C++ | Mudar tempo sem mudar tom e vice-versa | Signalsmith Stretch, preparado por nós em segundo plano antes de tocar ([ADR 0004](adr/0004-time-stretch-pre-renderizado.md)) |
 | Biblioteca local | C++ | Escaneia pastas, lê tags, guarda análise e gêneros | SQLite; TagLib para tags (sugestão) |
 | Integração Spotify | C++ ou TypeScript | Login OAuth com PKCE, top artistas e músicas, playlists | Spotify Web API |
 | Integração MusicBrainz | C++ ou TypeScript | Gêneros e tags por artista e gravação, casamento por ISRC | MusicBrainz Web Service v2 |
 | Servidor da sala | C++ ou TypeScript | Sessão, convidados, votos, fila de temas, escolha da próxima faixa | WebSocket (arquitetura de rede em aberto) |
+| Letras | C++ ou TypeScript | Letra com o tempo de cada linha, para citar pela letra e encaixar frases | LRCLIB, opcional (sugestão, fase 3B) |
 | DJ automático | C++ | Ordena a fila, escolhe ponto de troca e tipo de transição, e monta a mixagem com comandos do barramento | Usa Analisador e Time-stretch |
 | Decks ao vivo | C++ | Tocar duas músicas com controle na hora. Pode precisar de um tocador nosso, fora do Tracktion (a decidir no teste de risco da fase 2) | JUCE; Signalsmith Stretch (sugestão) |
 | Memória da sala | C++ | O que os votos confirmaram e o gosto salvo. Contagem incompleta fica só na memória | SQLite, a mesma da biblioteca (sugestão) |
@@ -232,7 +234,7 @@ No Codex, a ponte usa `initialize`, `thread/start` e `turn/start` para mandar o 
 **Regras de uso das assinaturas (verificado em 19/12/2026)**
 
 - A Anthropic permite que o usuário entre com a própria assinatura no binário oficial do Claude Code, sem modificação. O app não pode coletar, guardar ou repassar tokens de login do Claude ([termos do Claude Code](https://code.claude.com/docs/en/legal-and-compliance)).
-- Os termos também dizem que quem constrói produtos com o Agent SDK deve usar chave de API. Como o projeto é pessoal e roda a conta do próprio Ricardo, a opção mais segura é chamar o binário `claude` direto (sugestão; ver Decisões em aberto).
+- Os termos também dizem que quem constrói produtos com o Agent SDK deve usar chave de API. Como o projeto é pessoal e roda a conta do próprio dono do projeto, a opção mais segura é chamar o binário `claude` direto (sugestão; ver Decisões em aberto).
 - Segundo a [VentureBeat](https://venturebeat.com/technology/anthropic-reinstates-openclaw-and-third-party-agent-usage-on-claude-subscriptions-with-a-catch), desde junho de 2026 o uso programático (`claude -p`, SDK, ferramentas de terceiros) consome um crédito mensal separado do plano (US$ 20 no Pro, US$ 100 no Max 5x). Vale conferir esse saldo na conta antes de usar muito.
 
 **Ferramentas MCP do estúdio (primeira lista, sugestão)**
@@ -248,7 +250,7 @@ As ferramentas se dividem em três tipos. As de **edição** são comandos do ba
 | Efeitos | `add_effect`, `remove_effect`, `set_effect_params`, `list_effect_types` |
 | Automação | `add_automation_points`, `clear_automation` |
 | Tempo e tom | `set_project_tempo`, `set_time_signature`, `sync_clip_to_tempo`, `set_clip_pitch`, `check_key_compatibility` |
-| Emendas | `find_sections`, `splice`, `create_transition`, `separate_stems` |
+| Emendas | `find_sections`, `splice`, `create_transition`, `separate_stems`, `suggest_mashups` (fase 3B) |
 | Sessão | `create_project`, `open_project`, `save_project`, `save_project_as`, `play`, `play_region`, `pause`, `stop`, `set_loop`, `set_metronome`, `set_snap`, `export`, `undo`, `redo` |
 
 A IA não ouve o áudio. Para ela mixar, `get_mix_report` devolve números: loudness (LUFS) por faixa e no master, picos, energia por banda de frequência e conflitos de grave entre faixas (sugestão).
@@ -312,12 +314,30 @@ Pela roda de Camelot, combinam: o mesmo número e letra, um número acima ou aba
 - Metade e dobro contam como iguais: 70 e 140 BPM combinam.
 - Acima disso, a Sala faz um corte seco no começo de um bloco e segue na velocidade da próxima.
 
-**Bibliotecas** (análise e time-stretch decididos; separação em stems ainda é sugestão)
+**Bibliotecas** (análise, time-stretch e separação em stems decididos; letras ainda são sugestão)
 
 - **Beat This!:** batidas e primeiro tempo, de onde sai o BPM. Modelo treinado, executado em C++ com o ONNX Runtime. Código e pesos MIT.
 - **libkeyfinder:** tom. C++, licença GPL-3.0-or-later, com FFTW. Escolhas e motivos no [ADR 0008](adr/0008-analise-beat-this-e-libkeyfinder.md).
 - **Signalsmith Stretch:** time-stretch e pitch-shift (MIT). Alternativa a reavaliar se o som não agradar com música de verdade: Rubber Band Library (GPL).
-- **Demucs:** separação em 4 stems. Lento em CPU; vale rodar em segundo plano e guardar o resultado na pasta `stems/`.
+- **Demucs:** separação em 4 stems, decidida pelo dono do projeto em 21/12/2026 para a fase 3B. Melhor que o Spleeter, que está parado desde 2021, preso ao TensorFlow 2.12, e só separa bem voz e acompanhamento. Lento em CPU; vale rodar em segundo plano e guardar o resultado na pasta `stems/`. A versão e a linha no THIRD_PARTY.md entram com o código.
+
+**Letras (fase 3B, sugestão)**
+
+Servem para citar pela letra no chat (“o trecho que fala X”) e para encaixar as frases de um mashup (RF-40). O app não transcreve a voz: a transcrição (Whisper) errava muito em voz cantada num projeto anterior do dono do projeto e pesa demais para rodar no PC (decisão do dono do projeto, 21/12/2026).
+
+1. **LRCLIB:** banco aberto de letras com o tempo de cada linha, buscado por título, artista e duração. O tempo de cada linha vira posição em batidas pela grade da análise. É opcional e pede aviso, porque precisa de internet e envia título e artista para fora.
+2. **Sem letra, sem citar pela letra:** sem internet ou quando o LRCLIB não acha a música, a pessoa cita o trecho pela linha do tempo, como em qualquer música.
+3. **Onde tem voz não depende da letra:** sai do volume do stem de voz, que é mais simples e mais confiável que transcrever.
+
+**Sugestão de mashup (RF-40, sugestão a ajustar ouvindo)**
+
+O app calcula as sugestões sozinho, sem Claude nem Codex, como as outras sugestões (RF-39). A IA só pede, escolhe entre elas e explica no chat.
+
+1. **Pré-seleção com a análise que já existe:** velocidade parecida (metade e dobro contam como iguais) e tom que combina pela roda de Camelot ou que passa a combinar mudando até 2 semitons.
+2. **Conferência com stems, só nos melhores pares**, porque separar é lento: a música da voz tem voz clara e contínua; a da base tem trechos longos sem voz; as frases das duas têm o mesmo tamanho em blocos de 16 ou 32 batidas.
+3. **Lista com nota e motivo**, por exemplo “voz de X sobre a base de Y: velocidade quase igual, tom combina subindo 1 semitom”, com uma prévia de 20 a 30 s preparada antes de tocar.
+
+Os votos (RF-33) podem guardar os mashups que funcionaram, como já guardam as combinações de músicas.
 
 ## Sala simples (MVP)
 
@@ -328,8 +348,9 @@ A pessoa arrasta músicas ou uma pasta, aperta tocar e ouve uma mixagem contínu
 1. Velocidade parecida com a atual.
 2. Tom que combina (Camelot).
 3. Energia: começa mais leve, sobe e evita quedas bruscas.
-4. Votos anteriores: favorece combinações com 👍 e evita as com 👎.
-5. O mesmo artista não toca duas vezes seguidas, se houver outra opção. No MVP, o nome vem das tags do arquivo na importação; sem tag, a regra não se aplica.
+4. Votos anteriores, a partir da fase 2: favorece combinações com 👍 e evita as com 👎.
+
+O mesmo artista pode tocar em seguida: às vezes é esse o clima que está bom (decisão do dono do projeto, 21/12/2026). Quando os votos chegarem, o app varia mais o artista e o estilo se vierem 👎 ou se passar um tempo sem nenhum voto (sugestão).
 
 A música que a pessoa arrasta fica onde ela pôs, e o app reorganiza só as outras. Reordenar não mexe no que já está tocando nem em uma transição que já começou.
 
@@ -356,7 +377,7 @@ O silêncio só é aceito no terceiro caso.
 
 **Erros.** Arquivo que não abre sai da fila com um aviso, e a música continua.
 
-**Tela.** O que toca agora, o que vem a seguir, a fila, tocar, pausar, “próxima”, 👍, 👎 e o chat. Clicar em uma transição abre o tipo e a duração dela, para mudar à mão. Nada de faixas, clipes ou mixer à vista. O desenho precisa da aprovação de Ricardo.
+**Tela.** O que toca agora, o que vem a seguir, a fila, tocar, pausar, “próxima”, 👍, 👎 e o chat. Clicar em uma transição abre o tipo e a duração dela, para mudar à mão. Nada de faixas, clipes ou mixer à vista. O desenho precisa da aprovação do dono do projeto.
 
 ## Mudar à mão, com sugestões
 
@@ -371,7 +392,7 @@ Enquanto a pessoa mexe, o app sugere o próximo passo, como um autocompletar:
 | Ao vivo | Marca o começo de um loop | O fim dele, no tamanho do bloco |
 | Estúdio | Corta um trecho | O ponto mais próximo no começo de um bloco |
 
-**De onde vem (decisão de Ricardo, 20/12/2026).** O próprio app calcula, com a análise das músicas e os votos. Não usa o agente, a internet nem a assinatura, e por isso aparece na hora: menos de 100 ms (sugestão).
+**De onde vem (decisão do dono do projeto, 20/12/2026).** O próprio app calcula, com a análise das músicas e, a partir da fase 2, os votos. Não usa o agente, a internet nem a assinatura, e por isso aparece na hora: menos de 100 ms (sugestão).
 
 **Aceitar é uma edição comum:** passa pelo barramento e se desfaz com um passo. Nada muda no projeto antes do aceite.
 
@@ -409,18 +430,18 @@ A pessoa pede em texto e a IA aplica a mudança com os mesmos comandos dos botõ
 
 **O que o voto avalia (RF-32, sugestão)**
 
-No MVP, só quem usa o app vota, para já ajustar as transições (sugestão).
+Os votos ficaram fora do MVP: se uma escolha não agradar, a pessoa muda à mão (decisão do dono do projeto, 21/12/2026). Na fase 2, só quem usa o app vota, para ajustar as transições; os convidados entram na fase 4.
 
 - Perto de uma troca (do começo dela até 10 segundos depois, sugestão): a transição, isto é, o par de músicas, o tipo e a duração.
 - No resto do tempo: a música e o estilo dela.
 - No 👎 durante a troca, um toque opcional pergunta “a música ou a virada?”.
 - “Próxima” conta como um 👎 fraco, porque às vezes a pessoa só quer mudar.
 
-**Quando vira aprendizado.** Só com votos suficientes (decisão de Ricardo). Os números são sugestão:
+**Quando vira aprendizado.** Só com votos suficientes (decisão do dono do projeto). Os números são sugestão:
 
 - Com grupo: pelo menos metade das pessoas votou e 70% concordam.
 - Sozinho: o mesmo resultado se repetiu em dois momentos diferentes da mesma sessão.
-- O que não chegou ao mínimo é apagado ao fechar a Sala (decisão de Ricardo, 20/12/2026). Até lá, a contagem fica só na memória do app, nunca no disco.
+- O que não chegou ao mínimo é apagado ao fechar a Sala (decisão do dono do projeto, 20/12/2026). Até lá, a contagem fica só na memória do app, nunca no disco.
 - O que já virou aprendizado continua salvo. Uma sessão que chegar ao mínimo com o resultado contrário o substitui (sugestão).
 
 **Como é usado.** Regras simples, como “evitar este par” ou “repetir esta virada”, sem treinar um modelo. Com muitos 👎 na Sala, o app antecipa a troca para o próximo ponto bom. Um 👎 sozinho não derruba a música.
@@ -448,7 +469,7 @@ Dois decks para mixar na hora, pensados para quem nunca mixou (RF-34 a RF-38).
 - O comando passa do app para a pessoa e volta, sem parar o som.
 - O que foi tocado vira um projeto.
 
-É a parte mais difícil do plano. O [ADR 0004](adr/0004-time-stretch-pre-renderizado.md) prepara a velocidade antes de tocar e deixou a mudança na hora para outra decisão. Os testes do Tracktion mediram 32 faixas em uma linha do tempo, não dois decks independentes. Por isso a fase 2 começa com um teste de risco, que leva a escolha a Ricardo em um ADR novo. Controladoras físicas de DJ ficam em aberto (decisão 12).
+É a parte mais difícil do plano. O [ADR 0004](adr/0004-time-stretch-pre-renderizado.md) prepara a velocidade antes de tocar e deixou a mudança na hora para outra decisão. Os testes do Tracktion mediram 32 faixas em uma linha do tempo, não dois decks independentes. Por isso a fase 2 começa com um teste de risco, que leva a escolha ao dono do projeto em um ADR novo. Controladoras físicas de DJ ficam em aberto (decisão 12).
 
 ## Sala completa
 
@@ -472,7 +493,7 @@ O perfil montado com os dados do Spotify fica só na memória da sala e some qua
 
 **Fila de temas e votação (RF-26)**
 
-Regra decidida: mais votos vence; empate segue a ordem de chegada (FIFO). Exemplo do Ricardo: X pede eletrônica e, como ninguém pediu mais nada, a vibe muda para eletrônica. Depois Y pede um tema e Z pede um terceiro. Se ninguém mais votar, Y vem antes de Z; se o tema de Z ganhar votos, ele passa na frente.
+Regra decidida: mais votos vence; empate segue a ordem de chegada (FIFO). Exemplo do dono do projeto: X pede eletrônica e, como ninguém pediu mais nada, a vibe muda para eletrônica. Depois Y pede um tema e Z pede um terceiro. Se ninguém mais votar, Y vem antes de Z; se o tema de Z ganhar votos, ele passa na frente.
 
 - Cada tema na fila guarda: nome, quem sugeriu, hora de chegada e votos.
 - Sugerir um tema conta como o primeiro voto nele (sugestão).
@@ -536,15 +557,15 @@ No modo sala, o loopback não serve para o celular do convidado: fora dele o Spo
 
 ## Fases e MVP
 
-O MVP é a **Sala simples com chat**, no fim da fase 1: a pessoa coloca músicas, o app mixa sozinho e ela muda a mixagem por texto. Plano refeito em 20/12/2026, quando Ricardo decidiu que o app deve ser mais de DJ. Cada fase só começa quando o critério de saída da anterior passa. Ricardo decidiu que o chat é essencial nos três modos; dividir a fase 1 em 1A e 1B, com o chat logo depois de a Sala tocar sozinha, é sugestão.
+O MVP é a **Sala simples com chat**, no fim da fase 1: a pessoa coloca músicas, o app mixa sozinho e ela muda a mixagem por texto. Plano refeito em 20/12/2026, quando o dono do projeto decidiu que o app deve ser mais de DJ. Cada fase só começa quando o critério de saída da anterior passa. O dono do projeto decidiu que o chat é essencial nos três modos; dividir a fase 1 em 1A e 1B, com o chat logo depois de a Sala tocar sozinha, é sugestão.
 
 1. **Fase 0, fundação:** concluída em 19/12/2026.
 2. **Fase 1, Sala simples com chat (MVP).** As tarefas estão em [plano-fases-0-e-1.md](plano-fases-0-e-1.md).
-   - **1A, tocar sozinho:** RF-01, RF-02, RF-07, RF-30, RF-31, RF-39 e a parte da fase 1 dos outros requisitos. Saída: Ricardo coloca 10 músicas dele, ouve até o fim e nenhuma transição soa errada.
+   - **1A, tocar sozinho:** RF-01, RF-02, RF-07, RF-30, RF-31, RF-39 e a parte da fase 1 dos outros requisitos, sem votos. Saída: o dono do projeto coloca 10 músicas dele, ouve até o fim e nenhuma transição soa errada.
    - **1B, chat:** RF-09 a RF-12 e RF-29, para a Sala. Saída: com a música tocando, pedir “deixa essa virada mais longa e troca a terceira música por algo mais pesado” no Claude Code e no Codex, ouvir a mudança sem o som parar e desfazer com um passo.
-3. **Fase 2, Ao vivo:** RF-34 a RF-38, com filtro, delay, busca na biblioteca e o chat neste modo. Começa pelo teste de risco da velocidade na hora. Saída: alguém que nunca mixou assume no meio da Sala, faz três trocas na batida, pede uma quarta à IA e devolve o comando, sem o som parar.
+3. **Fase 2, Ao vivo:** RF-34 a RF-38, mais os votos de quem usa o app (RF-32 e RF-33), com filtro, delay, busca na biblioteca e o chat neste modo. Começa pelo teste de risco da velocidade na hora. Saída: alguém que nunca mixou assume no meio da Sala, faz três trocas na batida, pede uma quarta à IA e devolve o comando, sem o som parar.
 4. **Fase 3A, Estúdio:** RF-08, RF-19, citar trechos no chat e a parte da 3A dos outros requisitos. Saída: abrir uma mixagem da Sala, alongar uma transição, emendar o refrão de uma música no verso de outra à mão e por texto, desfazer, salvar e exportar um WAV igual ao que tocou.
-5. **Fase 3B, stems:** RF-21 e a troca por stems. Saída: a voz de uma música sobre a batida de outra, no tempo e no tom.
+5. **Fase 3B, stems:** RF-21, a troca por stems e a sugestão de mashups (RF-40). Saída: o app sugere um par, e a voz de uma música toca sobre a batida de outra, no tempo e no tom.
 6. **Fase 4, Sala completa:** RF-22, RF-24 a RF-28, e RF-32 e RF-33 com convidados. Saída: 3 pessoas numa sala, votos mudando o tema, o app trocando de música no fim de um bloco, alguém assumindo e devolvendo, e a sala seguinte usando o que o grupo aprovou.
 7. **Fase 5, extras:** RF-14 e RF-15. Saída: escrever uma melodia no piano roll, tocá-la com um instrumento e com um plugin VST3, e exportar.
 
@@ -575,12 +596,13 @@ Três decisões vieram da conversa (1 a 3); as outras surgiram ao escrever este 
 | 5 | Tecnologia da interface | JUCE nativo; React dentro do WebView do JUCE 8 | Decidido em 19/12/2026: React no WebView, porque agentes de código escrevem React melhor que UI em JUCE, e o motor continua em C++ | Fase 1 |
 | 6 | Como iniciar o Claude Code | Binário `claude` em stream-json; Claude Agent SDK | Binário direto, por ficar mais claro dentro dos termos da Anthropic para uso com assinatura. Com o repositório público isso pesa mais, porque outras pessoas usariam as próprias contas e o SDK pede chave de API | Fase 1B |
 | 7 | Duração de um tema | 1 faixa; N faixas; até alguém votar | Continua até haver tema na fila; troca no próximo ponto de troca | Fase 4 |
-| 8 | Outros sistemas | Só Windows; Windows e Linux; os três | Decidido: Windows primeiro, porque o desenvolvimento acontece no PC desktop do Ricardo (substitui a decisão anterior, de Linux primeiro) | Fase 5 |
+| 8 | Outros sistemas | Só Windows; Windows e Linux; os três | Decidido: Windows primeiro, porque o desenvolvimento acontece no PC desktop do dono do projeto (substitui a decisão anterior, de Linux primeiro) | Fase 5 |
 | 9 | Bibliotecas de análise e stretch | Essentia, madmom, Beat This! ou libkeyfinder; Rubber Band ou Signalsmith Stretch | Análise decidida em 20/12/2026: Beat This! para batida e primeiro tempo e libkeyfinder para o tom ([ADR 0008](adr/0008-analise-beat-this-e-libkeyfinder.md)). Stretch decidido em 19/12/2026: Signalsmith, preparado antes de tocar ([ADR 0004](adr/0004-time-stretch-pre-renderizado.md)) | Fase 1 |
 | 10 | Motor de áudio | Próprio sobre o JUCE; Tracktion Engine | Decidido em 19/12/2026: Tracktion com correções nossas ([ADR 0003](adr/0003-tracktion-engine.md)), travado na versão atual ([ADR 0007](adr/0007-tracktion-travado.md)) | Fase 1 |
 | 11 | Guardar o gosto das pessoas | Só na sala aberta; salvar só do grupo; salvar também da pessoa | Salvar do grupo quando houver votos suficientes e da pessoa só com “lembrar de mim”, a partir dos votos no app. Conferir antes as regras do Spotify | Fase 4 |
 | 12 | Controladora física de DJ | Só mouse e teclado; aceitar controladoras MIDI | Só mouse e teclado primeiro | Fase 2 |
 | 13 | Velocidade ao longo da mixagem | Uma velocidade por grupo de músicas, com corte seco entre grupos; mudança gradual de BPM no projeto | A primeira no MVP. Hoje o projeto tem um BPM só, e mudá-lo desloca todos os clipes, inclusive os que já tocaram. A forma de gravar velocidades diferentes precisa de um ADR na tarefa F1-18 | Fase 1 |
+| 14 | Separação em stems e letras | Spleeter, Demucs; letra pronta (LRCLIB) ou transcrita (Whisper) | Decidido em 21/12/2026: Demucs, e sem Whisper, por errar em voz cantada e pesar demais. Letras: LRCLIB (sugestão) | Fase 3B |
 
 ### Base do app: C++ com JUCE ou Rust com fastframe
 
@@ -626,7 +648,7 @@ Pastas sugeridas para as próximas fases
 ```
 media/         leitura de áudio e vídeo com FFmpeg, fase 1
 analysis/      análise e preparo de velocidade, fase 1; stems, fase 3B
-library/       músicas e votos guardados, fase 1; Spotify e MusicBrainz, fase 4
+library/       músicas, fase 1; votos guardados, fase 2; Spotify e MusicBrainz, fase 4
 mix/           ordem da fila e transições automáticas, fase 1
 live/          decks ao vivo, fase 2
 mcp/           servidor MCP local (C++), fase 1B

@@ -2,7 +2,7 @@
 
 - **Data:** 2026-12-19
 - **Tarefa / Issue:** F0-4 (#7) — Requisitos RNF-01, RNF-02 e RNF-12
-- **Estado:** concluído; falta a decisão de Ricardo
+- **Estado:** concluído; falta a decisão do dono do projeto
 - **Dados brutos:** [f0-4-offline-minimal.json](dados/f0-4-offline-minimal.json), [f0-4-offline-minimal-debug.json](dados/f0-4-offline-minimal-debug.json) e [f0-4-offline-tracktion.json](dados/f0-4-offline-tracktion.json)
 - **Dados com placa de som:** [f0-4-wasapi.json](dados/f0-4-wasapi.json) e [f0-4-wasapi-com-entrada.json](dados/f0-4-wasapi-com-entrada.json)
 
@@ -100,7 +100,7 @@ Por isso, [Wasapi.h](../../probes/Wasapi.h) mantém `driver_xruns_input` rotulad
 - `late_callbacks_over_2x`: intervalos acima de `2,0 × expected_block_ms` (perda provável de um prazo inteiro de buffer).
 - `render_p50/p95/p99/max_ms` e `overrun_callbacks`: tempo gasto dentro do callback do motor e quantas vezes ultrapassou `expected_block_ms`.
 
-Esses números medem **atrasos de agendamento e estouros de orçamento no callback**, mas não substituem detecção acústica de estalos no alto-falante (que depende de teste auditivo de Ricardo ou análise de loopback).
+Esses números medem **atrasos de agendamento e estouros de orçamento no callback**, mas não substituem detecção acústica de estalos no alto-falante (que depende de teste auditivo do dono do projeto ou análise de loopback).
 
 ## Teste de comando e desfazer sobre o Tracktion (critério 6)
 
@@ -138,13 +138,13 @@ Em [TracktionProbe.cpp](../../probes/TracktionProbe.cpp), um `MoveClipCommand` m
 2. A RNF-02 passa a valer sem exceção para o nosso código. As travas internas do Tracktion são aceitas enquanto a prova de carga passar, e as alocações dele ficam restritas ao aquecimento, antes de o som começar.
 3. A primeira tarefa do motor na fase 1 é essa prova: 32 faixas com 4 efeitos cada, editando clipes enquanto toca, sem falhas. Ela antecipa parte da F1-13. Se reprovar, voltamos ao motor próprio antes de escrever o resto.
 
-O Antigravity, que fez a maior parte deste teste, recomendou o motor próprio por causa das travas e do acoplamento. Claude, na revisão, deu mais peso ao que já vem pronto e ao fato de as travas não terem causado atraso na medição. A decisão é de Ricardo.
+O Antigravity, que fez a maior parte deste teste, recomendou o motor próprio por causa das travas e do acoplamento. Claude, na revisão, deu mais peso ao que já vem pronto e ao fato de as travas não terem causado atraso na medição. A decisão é do dono do projeto.
 
 **Atualização:** a prova de carga já foi feita, com as alternativas. Veja [prova de carga e alternativas](f0-4-carga.md).
 
 ## Medições com a placa de som
 
-Feitas no PC de Ricardo, só tocando, 5 s por modo, com sinal abaixo de -40 dBFS. Os números estão na tabela comparativa.
+Feitas no PC do dono do projeto, só tocando, 5 s por modo, com sinal abaixo de -40 dBFS. Os números estão na tabela comparativa.
 
 - **Os dois motores tocaram.** O Tracktion não teve nenhuma chamada atrasada, e o pior cálculo usou cerca de 2% do prazo de 5,33 ms. O tocador mínimo teve uma chamada atrasada no modo exclusivo de 256 e um intervalo de 18 ms em blocos de 10 ms no exclusivo de 480. O Tracktion foi medido minutos depois, então essa diferença não pode ser atribuída ao motor.
 - **Travas e alocações do Tracktion na placa real:** 2 `operator new` e 1 `malloc` no início do primeiro modo, e nenhuma alocação nos outros. As travas seguiram em cerca de 10 por bloco nos três modos. O tocador mínimo teve zero de tudo.

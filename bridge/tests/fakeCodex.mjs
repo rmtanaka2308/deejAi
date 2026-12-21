@@ -173,6 +173,37 @@ rl.on('line', line => {
       return
     }
 
+    if (mode === 'mcp_approval_probe') {
+      void (async () => {
+        const customMethod = process.env.FAKE_CODEX_MCP_METHOD || 'item/mcpToolCall/requestApproval'
+        const deejaiDecision = await requestBridgeApproval('req_mcp_ok', customMethod, {
+          threadId: 'thr_fake_1',
+          turnId,
+          server: 'deejai',
+          tool: 'ping_mix',
+        })
+        await requestBridgeApproval('req_mcp_other', customMethod, {
+          threadId: 'thr_fake_1',
+          turnId,
+          server: 'outro_servidor',
+          tool: 'read_file',
+        })
+        await requestBridgeApproval('req_perm_1', 'item/permissions/requestApproval', {
+          threadId: 'thr_fake_1',
+          turnId,
+        })
+        if (deejaiDecision?.decision === 'accept') {
+          await callTestTool()
+        }
+        send({
+          jsonrpc: '2.0',
+          method: 'turn/completed',
+          params: { threadId: 'thr_fake_1', turn: { id: turnId, status: 'completed' } },
+        })
+      })()
+      return
+    }
+
     void (async () => {
       const itemId = 'item_mcp_1'
       send({

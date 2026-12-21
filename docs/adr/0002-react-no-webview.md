@@ -13,4 +13,4 @@ A interface é uma página React embutida no executável e mostrada no WebView d
 - **Interface nativa do JUCE:** menos partes, mas desenvolvimento mais lento com agentes.
 
 ## Consequências
-O app depende do WebView2 Runtime e explica o que instalar quando ele falta. A tarefa F0-3 mede se uma linha do tempo de 32 faixas fica fluida; se não ficar, esta decisão volta para Ricardo.
+O app depende do WebView2 Runtime e explica o que instalar quando ele falta. A tarefa F0-3 mede se uma linha do tempo de 32 faixas fica fluida; se não ficar, esta decisão volta para o dono do projeto.

@@ -1,6 +1,6 @@
 # Prova de carga do Tracktion e análise das alternativas
 
-Feito em 2026-12-19, depois do [teste da F0-4](f0-4-audio.md), para Ricardo decidir o motor de áudio. Este documento não adota nenhum motor. A decisão veio depois, no [ADR 0003](../adr/0003-tracktion-engine.md).
+Feito em 2026-12-19, depois do [teste da F0-4](f0-4-audio.md), para o dono do projeto decidir o motor de áudio. Este documento não adota nenhum motor. A decisão veio depois, no [ADR 0003](../adr/0003-tracktion-engine.md).
 
 ## Resposta curta
 
@@ -13,7 +13,7 @@ Feito em 2026-12-19, depois do [teste da F0-4](f0-4-audio.md), para Ricardo deci
 
 ## Prova de carga
 
-32 faixas, cada uma com EQ, compressor, delay e reverb, em Release, no PC de Ricardo (16 threads). Uma thread de alta prioridade faz o papel da placa de som e pede um bloco por período. Nenhuma placa foi aberta.
+32 faixas, cada uma com EQ, compressor, delay e reverb, em Release, no PC do dono do projeto (16 threads). Uma thread de alta prioridade faz o papel da placa de som e pede um bloco por período. Nenhuma placa foi aberta.
 
 As edições acontecem a cada 150 ms em clipes que estão a mais de 3 minutos do ponto que toca. Por isso, elas não podem mudar o que se ouve. Uma quebra no sinal é contada como corte.
 
