@@ -410,6 +410,12 @@ it('drops a pending jump when the arrangement changes, but not when only a file 
   await tick(1000)
   expect(seeks()).toEqual([])
   await app.change(p)
+  // Clips sit on beats, so a faster tempo moves the second song and the end.
+  app.player.seek(40 * rate)
+  await app.change({ ...p, tempo: { ...p.tempo, bpm: 180 } })
+  await tick(1000)
+  expect(seeks()).toEqual([])
+  await app.change(p)
   app.player.seek(12 * rate)
   await app.change({ ...p, media: [...p.media, media(5)] })
   await tick(200)

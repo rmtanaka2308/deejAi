@@ -26,7 +26,7 @@ function checked(response: Response) {
   if (!response.ok) throw new Error(errorMessage(response.error.code))
   return response
 }
-const clips = (p?: ProjectSnapshot) => JSON.stringify(p && slots.map(slot => track(p, slot)?.clips))
+const layout = (p?: ProjectSnapshot) => JSON.stringify(p && [p.tempo, slots.map(slot => track(p, slot)?.clips)])
 const message = (e: unknown) => e instanceof Error ? e.message : errorMessage('InternalError')
 
 export function createPlayer(client: ReturnType<typeof createClient>) {
@@ -118,7 +118,7 @@ export function createPlayer(client: ReturnType<typeof createClient>) {
     }
     revision = version
     // A point chosen on the previous arrangement means nothing in this one.
-    if (clips(p) !== clips(state.project)) {
+    if (layout(p) !== layout(state.project)) {
       clearTimeout(seekTimer)
       update({ wanted: undefined })
     }
