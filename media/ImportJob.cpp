@@ -94,8 +94,10 @@ JobManager::Preparation prepareImportJobForTest(const JobRequest &request, const
     if (!job || job->path.empty() || job->path.find('\0') != std::string::npos)
         return JobError{ErrorCode::InvalidValue, "job.path", "Escolha um arquivo de áudio ou vídeo."};
     const auto source = utf8ToPath(job->path);
-    if (!source.is_absolute() || !projectDirectory.is_absolute())
+    if (!source.is_absolute())
         return JobError{ErrorCode::InvalidValue, "job.path", "Escolha o caminho completo do arquivo."};
+    if (!projectDirectory.is_absolute())
+        return JobError{ErrorCode::InternalError, "$", "Algo deu errado ao preparar a importação. Tente de novo."};
 
     return JobDefinition{
         JobKind::ImportMedia, true,

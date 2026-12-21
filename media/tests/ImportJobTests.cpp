@@ -185,6 +185,20 @@ TEST_CASE("A relative import path is refused before starting a job", "[errors][i
     REQUIRE(fs::is_empty(session.project.path()));
 }
 
+TEST_CASE("A relative project directory is reported as an app error, not a bad file path", "[errors][import-job]")
+{
+    ImportSession session;
+    const auto source = testDataDir() / "sine_440hz_44100_stereo.mp3";
+    const auto prepared = media::prepareImportJob(ImportJob{media::detail::pathToUtf8(source)}, session.bus,
+                                                  fs::path("relative-project"));
+    const auto error = std::get<JobError>(prepared);
+    REQUIRE(error.code == ErrorCode::InternalError);
+    REQUIRE(error.path == "$");
+    REQUIRE_FALSE(error.message.empty());
+    REQUIRE(error.message != "Escolha o caminho completo do arquivo.");
+    REQUIRE(fs::is_empty(session.project.path()));
+}
+
 TEST_CASE("Internal decoder failures are reported as an app error, not a bad file", "[errors][import-job]")
 {
     const auto internal = media::detail::importDecodeError(media::DecodeErrorCode::InternalError);
