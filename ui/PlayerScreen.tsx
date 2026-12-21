@@ -15,6 +15,7 @@ export function PlayerScreen({ player }: { player: ReturnType<typeof createPlaye
   const unavailable = soundError || (t?.output === 'unavailable' && errorMessage('AudioUnavailable'))
   const now = t ? (wanted ?? t.sample) / t.sampleRate : 0
   const length = ready ? timing(p) : undefined
+  const fade = length && length.fade.end > length.fade.start ? length.fade : undefined
   const end = length ? length.end / p!.sampleRate : 0
   const percent = (sample: number) => sample / length!.end * 100 + '%'
   const disabled = !ready || busy || t?.output !== 'ready'
@@ -44,11 +45,11 @@ export function PlayerScreen({ player }: { player: ReturnType<typeof createPlaye
       <input type="range" aria-label="Posição da música"
         aria-valuetext={time(now) + ' de ' + time(end)} min={0} max={Math.floor(end)} value={Math.floor(now)}
         disabled={!ready || !t} onChange={e => player.seek(Number(e.target.value) * t!.sampleRate)} />
-      {length && <div className="fade" aria-hidden="true"><i style={{ left: percent(length.fade.start),
-        width: percent(length.fade.end - length.fade.start) }} /></div>}
+      {fade && <div className="fade" aria-hidden="true"><i style={{ left: percent(fade.start),
+        width: percent(fade.end - fade.start) }} /></div>}
     </div>
-    {length && <p className="fade-label">
-      Passagem de {time(length.fade.start / p!.sampleRate)} a {time(length.fade.end / p!.sampleRate)}</p>}
+    {fade && <p className="fade-label">
+      Passagem de {time(fade.start / p!.sampleRate)} a {time(fade.end / p!.sampleRate)}</p>}
     <div className="controls">
       <button disabled={disabled || playing} onClick={() => player.control('play')}>Tocar</button>
       <button disabled={!playing || busy} onClick={() => player.control('pause')}>Pausar</button>

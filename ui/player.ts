@@ -26,6 +26,7 @@ function checked(response: Response) {
   if (!response.ok) throw new Error(errorMessage(response.error.code))
   return response
 }
+const clips = (p?: ProjectSnapshot) => JSON.stringify(p && slots.map(slot => track(p, slot)?.clips))
 const message = (e: unknown) => e instanceof Error ? e.message : errorMessage('InternalError')
 
 export function createPlayer(client: ReturnType<typeof createClient>) {
@@ -92,8 +93,10 @@ export function createPlayer(client: ReturnType<typeof createClient>) {
     if (action !== 'pause') clearTimeout(seekTimer)
     update({ busy: true, error: undefined })
     try {
-      const target = action === 'preview' ? timing(state.project!).preview
+      let target = action === 'preview' ? timing(state.project!).preview
         : action === 'play' || action === 'seek' ? wanted : undefined
+      // An undo can leave the position after the end, where there is nothing to hear.
+      if (action === 'play' && (target ?? state.transport?.sample ?? 0) >= timing(state.project!).end) target = 0
       let transport = target === undefined ? state.transport : checked(await client.seek(target)).transport
       if (action !== 'seek') transport = checked(await client[action === 'preview' ? 'play' : action]()).transport
       update({ transport })
@@ -114,6 +117,11 @@ export function createPlayer(client: ReturnType<typeof createClient>) {
       memory = saved?.projectId === p.id ? saved : { projectId: p.id, pending: {}, files: {} }
     }
     revision = version
+    // A point chosen on the previous arrangement means nothing in this one.
+    if (clips(p) !== clips(state.project)) {
+      clearTimeout(seekTimer)
+      update({ wanted: undefined })
+    }
     update({ project: p, files: memory.files })
     reconcile()
   }
@@ -167,7 +175,8 @@ export function createPlayer(client: ReturnType<typeof createClient>) {
       memory.files = { ...memory.files, [mediaId]: { name, warning } }
       save()
       if (track(state.project!, slot)?.clips[0]?.mediaId !== mediaId) {
-        if (state.transport && state.transport.state !== 'stopped') {
+        // Stopped is not enough: the bar can leave a stopped position past the end of the new arrangement.
+        if (state.transport && (state.transport.state !== 'stopped' || state.transport.sample)) {
           ++generation
           update({ transport: checked(await client.stop()).transport })
         }
