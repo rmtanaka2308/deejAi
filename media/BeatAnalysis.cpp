@@ -1,6 +1,7 @@
 #include "BeatAnalysis.h"
 #include "LogMel.h"
 
+#define ORT_API_MANUAL_INIT
 #include <onnxruntime_cxx_api.h>
 extern "C"
 {
@@ -13,9 +14,25 @@ extern "C"
 #include <filesystem>
 #include <memory>
 #include <stdexcept>
+#include <string>
 
 namespace deejai::media
 {
+std::string_view beatRuntimeVersion()
+{
+    // Windows can load its older system DLL. Check before any C++ wrapper dereferences the API.
+    // Function-local static initialization serializes concurrent first calls.
+    static const auto version = [] {
+        const auto *base = OrtGetApiBase();
+        const auto *api = base->GetApi(ORT_API_VERSION);
+        if (!api)
+            throw std::runtime_error(std::string("Incompatible ONNX Runtime version: ") + base->GetVersionString());
+        Ort::InitApi(api);
+        return std::string_view(base->GetVersionString());
+    }();
+    return version;
+}
+
 namespace
 {
 using namespace detail;
@@ -61,6 +78,7 @@ struct Logits
 
 Logits infer(std::span<const float> mel)
 {
+    beatRuntimeVersion();
     Ort::Env env(ORT_LOGGING_LEVEL_WARNING, "deejAi");
     Ort::SessionOptions options;
     options.SetIntraOpNumThreads(4);

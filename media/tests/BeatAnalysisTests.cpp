@@ -59,6 +59,11 @@ void checkGrid(const auto &positions, int bpm, int stride, int rate)
 }
 } // namespace
 
+TEST_CASE("Beat analysis loads the pinned ONNX Runtime version", "[beats]")
+{
+    CHECK(deejai::media::beatRuntimeVersion() == "1.32.0");
+}
+
 TEST_CASE("Accented 4/4 clicks recover tempo, beats and bar starts", "[beats]")
 {
     // Positions must be in input samples even when the source is 48 kHz.
