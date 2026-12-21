@@ -96,11 +96,11 @@ Cada requisito tem um código (RF-xx) para que agentes de código e tarefas poss
 | RF-26 | Modo sala: votar em temas; mais votos vence; empate segue a ordem de chegada (FIFO). | 4 |
 | RF-27 | Modo sala: escolher a próxima música do tema vencedor na biblioteca de quem hospeda e fazer a transição no ponto certo. | 4 |
 | RF-28 | Modo sala: o app é o DJ por padrão; qualquer pessoa da sala pode assumir pelo modo Ao vivo e devolver. | 4 |
-| RF-29 | Referências no chat: a pessoa seleciona um ou mais trechos da música e eles aparecem no chat, onde podem ser ouvidos com um clique e citados no pedido. Com `@`, ela cita outros objetos do projeto (faixa, clipe, efeito, marcador, mídia). Na fase 1B, dá para citar músicas e transições da fila; os trechos da linha do tempo são da 3A. | 1B e 3A |
+| RF-29 | Referências no chat: a pessoa seleciona um ou mais trechos da música e eles aparecem no chat, onde podem ser ouvidos com um clique e citados no pedido. Com `@`, ela cita outros objetos do projeto (faixa, clipe, efeito, marcador, mídia). Na fase 1B, dá para citar músicas e transições da fila; os trechos da linha do tempo são da 3A. Na 3B, dá para citar a voz ou o instrumental de uma música (“pega o vocal de Y sobre o instrumental de X”), com os stems (RF-21, RF-40). | 1B, 3A e 3B |
 | RF-30 | Sala simples: adicionar músicas ou uma pasta e ouvir uma mixagem contínua e automática, com tocar, pausar, “próxima” e a fila à vista. | 1 |
-| RF-31 | Ordem automática da fila por velocidade, tom, energia e votos anteriores. A pessoa pode arrastar e remover; a música que ela moveu fica onde foi posta. | 1 |
-| RF-32 | 👍 e 👎 durante a reprodução, ligados à música ou à transição. Fase 1: só de quem usa o app. Fase 4: também dos convidados. | 1 e 4 |
-| RF-33 | Lembrar o que funcionou: combinações de músicas e tipos de transição (fase 1); gosto do grupo e, para quem aceitar, gosto da pessoa (fase 4). Ver e apagar o que foi guardado. | 1 e 4 |
+| RF-31 | Ordem automática da fila por velocidade, tom e energia; os votos entram na fase 2. A pessoa pode arrastar e remover; a música que ela moveu fica onde foi posta. | 1 e 2 |
+| RF-32 | 👍 e 👎 durante a reprodução, ligados à música ou à transição. Fase 2: só de quem usa o app. Fase 4: também dos convidados. | 2 e 4 |
+| RF-33 | Lembrar o que funcionou: combinações de músicas e tipos de transição (fase 2); gosto do grupo e, para quem aceitar, gosto da pessoa (fase 4). Ver e apagar o que foi guardado. | 2 e 4 |
 | RF-34 | Ao vivo: dois decks com sincronia automática, crossfader, EQ, filtro, loops e pontos marcados. As ações esperam a batida certa, salvo se a pessoa desligar isso. | 2 |
 | RF-35 | Ao vivo: mudar a velocidade na hora. | 2 |
 | RF-36 | Ao vivo: sugerir a próxima música e o momento da troca, e passar o comando entre o app e a pessoa sem parar o som. | 2 |
@@ -339,8 +339,9 @@ A pessoa arrasta músicas ou uma pasta, aperta tocar e ouve uma mixagem contínu
 1. Velocidade parecida com a atual.
 2. Tom que combina (Camelot).
 3. Energia: começa mais leve, sobe e evita quedas bruscas.
-4. Votos anteriores: favorece combinações com 👍 e evita as com 👎.
-5. O mesmo artista não toca duas vezes seguidas, se houver outra opção. No MVP, o nome vem das tags do arquivo na importação; sem tag, a regra não se aplica.
+4. Votos anteriores, a partir da fase 2: favorece combinações com 👍 e evita as com 👎.
+
+O mesmo artista pode tocar em seguida: às vezes é esse o clima que está bom (decisão de Ricardo, 21/12/2026). Quando os votos chegarem, o app varia mais o artista e o estilo se vierem 👎 ou se passar um tempo sem nenhum voto (sugestão).
 
 A música que a pessoa arrasta fica onde ela pôs, e o app reorganiza só as outras. Reordenar não mexe no que já está tocando nem em uma transição que já começou.
 
@@ -382,7 +383,7 @@ Enquanto a pessoa mexe, o app sugere o próximo passo, como um autocompletar:
 | Ao vivo | Marca o começo de um loop | O fim dele, no tamanho do bloco |
 | Estúdio | Corta um trecho | O ponto mais próximo no começo de um bloco |
 
-**De onde vem (decisão de Ricardo, 20/12/2026).** O próprio app calcula, com a análise das músicas e os votos. Não usa o agente, a internet nem a assinatura, e por isso aparece na hora: menos de 100 ms (sugestão).
+**De onde vem (decisão de Ricardo, 20/12/2026).** O próprio app calcula, com a análise das músicas e, a partir da fase 2, os votos. Não usa o agente, a internet nem a assinatura, e por isso aparece na hora: menos de 100 ms (sugestão).
 
 **Aceitar é uma edição comum:** passa pelo barramento e se desfaz com um passo. Nada muda no projeto antes do aceite.
 
@@ -420,7 +421,7 @@ A pessoa pede em texto e a IA aplica a mudança com os mesmos comandos dos botõ
 
 **O que o voto avalia (RF-32, sugestão)**
 
-No MVP, só quem usa o app vota, para já ajustar as transições (sugestão).
+Os votos ficaram fora do MVP: se uma escolha não agradar, a pessoa muda à mão (decisão de Ricardo, 21/12/2026). Na fase 2, só quem usa o app vota, para ajustar as transições; os convidados entram na fase 4.
 
 - Perto de uma troca (do começo dela até 10 segundos depois, sugestão): a transição, isto é, o par de músicas, o tipo e a duração.
 - No resto do tempo: a música e o estilo dela.
@@ -551,9 +552,9 @@ O MVP é a **Sala simples com chat**, no fim da fase 1: a pessoa coloca músicas
 
 1. **Fase 0, fundação:** concluída em 19/12/2026.
 2. **Fase 1, Sala simples com chat (MVP).** As tarefas estão em [plano-fases-0-e-1.md](plano-fases-0-e-1.md).
-   - **1A, tocar sozinho:** RF-01, RF-02, RF-07, RF-30, RF-31, RF-39 e a parte da fase 1 dos outros requisitos. Saída: Ricardo coloca 10 músicas dele, ouve até o fim e nenhuma transição soa errada.
+   - **1A, tocar sozinho:** RF-01, RF-02, RF-07, RF-30, RF-31, RF-39 e a parte da fase 1 dos outros requisitos, sem votos. Saída: Ricardo coloca 10 músicas dele, ouve até o fim e nenhuma transição soa errada.
    - **1B, chat:** RF-09 a RF-12 e RF-29, para a Sala. Saída: com a música tocando, pedir “deixa essa virada mais longa e troca a terceira música por algo mais pesado” no Claude Code e no Codex, ouvir a mudança sem o som parar e desfazer com um passo.
-3. **Fase 2, Ao vivo:** RF-34 a RF-38, com filtro, delay, busca na biblioteca e o chat neste modo. Começa pelo teste de risco da velocidade na hora. Saída: alguém que nunca mixou assume no meio da Sala, faz três trocas na batida, pede uma quarta à IA e devolve o comando, sem o som parar.
+3. **Fase 2, Ao vivo:** RF-34 a RF-38, mais os votos de quem usa o app (RF-32 e RF-33), com filtro, delay, busca na biblioteca e o chat neste modo. Começa pelo teste de risco da velocidade na hora. Saída: alguém que nunca mixou assume no meio da Sala, faz três trocas na batida, pede uma quarta à IA e devolve o comando, sem o som parar.
 4. **Fase 3A, Estúdio:** RF-08, RF-19, citar trechos no chat e a parte da 3A dos outros requisitos. Saída: abrir uma mixagem da Sala, alongar uma transição, emendar o refrão de uma música no verso de outra à mão e por texto, desfazer, salvar e exportar um WAV igual ao que tocou.
 5. **Fase 3B, stems:** RF-21, a troca por stems e a sugestão de mashups (RF-40). Saída: o app sugere um par, e a voz de uma música toca sobre a batida de outra, no tempo e no tom.
 6. **Fase 4, Sala completa:** RF-22, RF-24 a RF-28, e RF-32 e RF-33 com convidados. Saída: 3 pessoas numa sala, votos mudando o tema, o app trocando de música no fim de um bloco, alguém assumindo e devolvendo, e a sala seguinte usando o que o grupo aprovou.
@@ -637,7 +638,7 @@ Pastas sugeridas para as próximas fases
 ```
 media/         leitura de áudio e vídeo com FFmpeg, fase 1
 analysis/      análise e preparo de velocidade, fase 1; stems, fase 3B
-library/       músicas e votos guardados, fase 1; Spotify e MusicBrainz, fase 4
+library/       músicas, fase 1; votos guardados, fase 2; Spotify e MusicBrainz, fase 4
 mix/           ordem da fila e transições automáticas, fase 1
 live/          decks ao vivo, fase 2
 mcp/           servidor MCP local (C++), fase 1B
