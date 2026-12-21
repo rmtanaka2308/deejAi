@@ -42,6 +42,13 @@ using namespace deejai::media::test;
 using Clock = std::chrono::steady_clock;
 constexpr double tau = 2 * std::numbers::pi;
 
+// Debug runs shorter songs, because the meters are slow there and CI runs every test in Debug on two systems.
+#if defined(NDEBUG)
+constexpr bool fullLength = true;
+#else
+constexpr bool fullLength = false;
+#endif
+
 // Uses the importer's own writer, so the fixtures have the format of a real imported song. It streams because the
 // memory test cannot hold a whole song. fill receives up to one second of interleaved audio at a time.
 void writeSong(const std::filesystem::path &path, int rate, int channels, std::int64_t frames,
@@ -346,7 +353,7 @@ TEST_CASE("The stretch meters catch planted defects", "[stretch]")
     CHECK(measureTone(jump, 1, 0, tone, 0, 47997).click > 0.05);
 }
 
-TEST_CASE("Every beat of a 4 minute song lands within 1 ms", "[stretch]")
+TEST_CASE("Every beat of a song lands within 1 ms from start to end", "[stretch]")
 {
     struct Tempo
     {
@@ -360,6 +367,13 @@ TEST_CASE("Every beat of a 4 minute song lands within 1 ms", "[stretch]")
     BeatSong song;
     song.rate = rate;
     song.bpm = tempo.from;
+    // A broken ratio is the one that can drift, so it always gets the whole 4 minutes.
+    if (!fullLength && tempo.to != 127.3)
+    {
+        song.seconds = 60;
+        song.breakStart = 25;
+        song.breakEnd = 35;
+    }
     const auto source = song.render();
     ScopedTempDir tmp("stretch_beats");
     writeSamples(tmp.path() / "in.wav", rate, 2, source);
@@ -559,6 +573,45 @@ TEST_CASE("A ratio of 1 copies the samples and a ratio out of range is refused",
     }
 }
 
+TEST_CASE("Damaged samples become silence and do not spoil the rest of the song", "[stretch]")
+{
+    const auto ratio = GENERATE(1.0, 127.3 / 120);
+    const auto damage = GENERATE(std::numeric_limits<float>::quiet_NaN(), std::numeric_limits<float>::infinity(),
+                                 -std::numeric_limits<float>::infinity(), std::numeric_limits<float>::max(), -1e10f);
+    const auto length = GENERATE(1, 4800);
+    CAPTURE(ratio, damage, length);
+    const Tone tone;
+    std::vector<float> samples(std::size_t{2} * 4 * 48000);
+    for (std::size_t i = 0; i < samples.size(); ++i)
+        samples[i] = tone.at(static_cast<std::int64_t>(i / 2));
+    const std::int64_t first = 2 * 48000;
+    for (std::int64_t frame = first; frame < first + length; ++frame)
+        samples[static_cast<std::size_t>(frame * 2)] = damage; // left only
+
+    ScopedTempDir tmp("stretch_damage");
+    writeSamples(tmp.path() / "in.wav", 48000, 2, samples);
+    REQUIRE(stretchWav(stretchOptions(tmp.path() / "in.wav", tmp.path() / "out.wav", ratio)).ok());
+    const auto wav = readWavWithJuce(tmp.path() / "out.wav");
+    REQUIRE(wav.numFrames == std::llround(4 * 48000 / ratio));
+    CHECK(std::all_of(wav.interleaved.begin(), wav.interleaved.end(),
+                      [](float sample) { return std::isfinite(sample) && std::abs(sample) < 0.75f; }));
+
+    // The stretcher blends 120 ms at a time, so the damage may only touch that much on each side.
+    const auto before = std::llround(static_cast<double>(first) / ratio) - 5760;
+    const auto after = std::llround(static_cast<double>(first + length) / ratio) + 5760;
+    for (int channel = 0; channel < 2; ++channel)
+    {
+        CAPTURE(channel);
+        for (const auto &part : {measureTone(wav.interleaved, 2, channel, tone, 4800, before),
+                                 measureTone(wav.interleaved, 2, channel, tone, after, wav.numFrames - 4800)})
+        {
+            CAPTURE(part.lowest, part.highest);
+            CHECK(part.lowest > 0.9);
+            CHECK(part.highest < 1.1);
+        }
+    }
+}
+
 TEST_CASE("Cancelling at any point answers quickly and leaves nothing behind", "[stretch]")
 {
     const auto cancelAt = GENERATE(0.0, 0.01, 0.5, 1.0);
@@ -569,9 +622,22 @@ TEST_CASE("Cancelling at any point answers quickly and leaves nothing behind", "
 
     bool requested = cancelAt == 0.0;
     auto requestedAt = Clock::now();
+    int progressAfterRequest = 0;
+    int pollsAfterRequest = 0;
+    int progressSincePoll = 0;
+    double lastProgress = 0;
+    double longestStep = 0;
     auto options = stretchOptions(tmp.path() / "in.wav", out.path() / "out.wav", 128.0 / 120);
-    options.isCancelled = [&] { return requested; };
+    options.isCancelled = [&] {
+        pollsAfterRequest += requested ? 1 : 0;
+        progressSincePoll = 0;
+        return requested;
+    };
     options.onProgress = [&](double progress) {
+        progressAfterRequest += requested ? 1 : 0;
+        CHECK(++progressSincePoll == 1);
+        longestStep = std::max(longestStep, progress - lastProgress);
+        lastProgress = progress;
         if (!requested && progress >= cancelAt)
         {
             requested = true;
@@ -579,10 +645,15 @@ TEST_CASE("Cancelling at any point answers quickly and leaves nothing behind", "
         }
     };
     const auto result = stretchWav(options);
-    const std::chrono::duration<double, std::milli> elapsed = Clock::now() - requestedAt;
+    const std::chrono::duration<double> elapsed = Clock::now() - requestedAt;
     CHECK(requested);
     CHECK(result.cancelled());
-    CHECK(elapsed.count() < 100);
+    // Speed is shown by the work done, because a clock fails for no reason on a busy machine: every step asks first,
+    // is at most 30 ms of a 28.125 s song, and none runs after the first yes.
+    CHECK(progressAfterRequest == 0);
+    CHECK(pollsAfterRequest == 1);
+    CHECK(longestStep < 0.0301 / 28.125);
+    CHECK(elapsed.count() < 10); // only a safety net
     CHECK(entriesIn(out.path()) == 0);
 }
 
@@ -729,12 +800,13 @@ TEST_CASE("Memory does not grow with the length of the song", "[stretchMemory]")
         CHECK(result.info->durationSamples == std::int64_t{minutes} * 60 * 45000);
         return peak - before;
     };
-    const auto four = growth(4);
-    const auto eight = growth(8);
-    CAPTURE(four / 1024, eight / 1024);
+    const int minutes = fullLength ? 4 : 2;
+    const auto song = growth(minutes);
+    const auto twiceAsLong = growth(2 * minutes);
+    CAPTURE(minutes, song / 1024, twiceAsLong / 1024);
     // Four minutes of stereo are 88 MB of samples, and F1-14 reached 561 MB with everything in memory.
-    CHECK(four < 8 * megabyte);
-    CHECK(eight < four + 2 * megabyte);
+    CHECK(song < 8 * megabyte);
+    CHECK(twiceAsLong < song + 2 * megabyte);
 }
 
 TEST_CASE("Four minutes of audio stretch in less than 15 seconds in Release", "[stretchPerformance]")

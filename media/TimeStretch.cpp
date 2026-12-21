@@ -1,10 +1,180 @@
+// In Debug this file alone is optimized, because the stretcher is several times slower without it. MSVC refuses /O2
+// together with the /RTC1 of Debug builds, so it is done here. Other compilers get -O2 from CMakeLists.txt.
+#if defined(_MSC_VER) && defined(_DEBUG)
+#pragma runtime_checks("", off)
+#pragma optimize("gt", on)
+#endif
+
 #include "TimeStretchInternal.h"
+#include "WavReader.h"
+#include "WavWriter.h"
+
+#include <algorithm>
+#include <array>
+#include <cmath>
+#include <cstring> // signalsmith-linear/fft.h uses std::memcpy without including it.
+#include <new>
+#include <string>
+#include <vector>
+
+// Tracktion compiles the same header with its own flags. Renaming the namespace gives our copy its own symbols, so
+// the linker can never mix the two.
+#define signalsmith deejai_signalsmith
+#include <signalsmith-stretch.h>
+#undef signalsmith
 
 namespace deejai::media
 {
-std::int64_t stretchedLength(std::int64_t, double) noexcept
+namespace
 {
-    return 0;
+// Fixed, so that the same song always gives the same file.
+constexpr long kSeed = 0xDEEA1;
+// Steps of silence before the song. The stretcher's own way to start, exact() and outputSeek(), folds what comes
+// before the first sample back onto it, which doubles the level of a song that starts loud.
+constexpr int kRunInSteps = 8;
+constexpr std::size_t kCopyFrames = 1440;
+// Where a plain WAV can no longer hold the song.
+constexpr std::uint64_t kRf64ThresholdBytes = 0xFFFFFFFFULL;
+
+// Turns a WavReader into a stream of stretched audio, always one step of the stretcher (30 ms) at a time.
+class StretchedReader
+{
+  public:
+    StretchedReader(detail::WavReader &reader, double speedRatio)
+        : reader_(reader), speedRatio_(speedRatio), channels_(static_cast<std::size_t>(reader.channels())),
+          stretch_(kSeed)
+    {
+        stretch_.presetDefault(reader.channels(), static_cast<float>(reader.sampleRate()));
+        step_ = stretch_.intervalSamples();
+        // The stretcher works around the middle of a window, so it needs the song this far ahead of what it returns.
+        lead_ = stretch_.inputLatency() + std::llround(speedRatio * stretch_.outputLatency());
+        position_ = -kRunInSteps * step_;
+        consumed_ = sourceNeededFor(position_);
+
+        const auto outputFrames = static_cast<std::size_t>(step_);
+        const auto inputFrames = static_cast<std::size_t>(std::ceil(static_cast<double>(step_) * kMaxSpeedRatio)) + 1;
+        interleaved_.resize(std::max(inputFrames, outputFrames) * channels_);
+        for (std::size_t c = 0; c < channels_; ++c)
+        {
+            input_[c].resize(inputFrames);
+            output_[c].resize(outputFrames);
+            inputs_[c] = input_[c].data();
+            outputs_[c] = output_[c].data();
+        }
+    }
+
+    // Position in the stretched song of the next step. Steps before zero are silence to throw away.
+    std::int64_t position() const noexcept
+    {
+        return position_;
+    }
+
+    std::int64_t stepFrames() const noexcept
+    {
+        return step_;
+    }
+
+    // Returns stepFrames() interleaved frames, or nullptr when the source cannot be read.
+    const float *next(std::string &message)
+    {
+        const auto target = sourceNeededFor(position_ + step_);
+        const auto frames = static_cast<std::size_t>(target - consumed_);
+        const auto silent = static_cast<std::size_t>(std::clamp<std::int64_t>(-consumed_, 0, target - consumed_));
+        std::fill_n(interleaved_.begin(), silent * channels_, 0.0f);
+        if (!reader_.readInterleaved(interleaved_.data() + silent * channels_, frames - silent, message))
+            return nullptr;
+        for (std::size_t c = 0; c < channels_; ++c)
+            for (std::size_t i = 0; i < frames; ++i)
+                inputs_[c][i] = interleaved_[i * channels_ + c];
+
+        stretch_.process(inputs_, static_cast<int>(frames), outputs_, static_cast<int>(step_));
+
+        const auto outputFrames = static_cast<std::size_t>(step_);
+        for (std::size_t c = 0; c < channels_; ++c)
+            for (std::size_t i = 0; i < outputFrames; ++i)
+                interleaved_[i * channels_ + c] = outputs_[c][i];
+        consumed_ = target;
+        position_ += step_;
+        return interleaved_.data();
+    }
+
+  private:
+    // Always computed from the start of the song, so rounding never adds up.
+    std::int64_t sourceNeededFor(std::int64_t outputPosition) const
+    {
+        return lead_ + std::llround(static_cast<double>(outputPosition) * speedRatio_);
+    }
+
+    detail::WavReader &reader_;
+    double speedRatio_;
+    std::size_t channels_;
+    deejai_signalsmith::stretch::SignalsmithStretch<float> stretch_;
+    std::int64_t step_ = 0;
+    std::int64_t lead_ = 0;
+    std::int64_t position_ = 0;
+    std::int64_t consumed_ = 0; // source frames given to the stretcher, negative while still in the run-in
+    std::vector<float> interleaved_;
+    std::array<std::vector<float>, 2> input_;
+    std::array<std::vector<float>, 2> output_;
+    std::array<float *, 2> inputs_{};
+    std::array<float *, 2> outputs_{};
+};
+
+using Code = StretchErrorCode;
+
+StretchResult fail(Code code, std::string message)
+{
+    return StretchResult::failure(code, std::move(message));
+}
+
+std::optional<StretchResult> findProblem(const StretchOptions &options)
+{
+    if (options.sourcePath.empty() || options.outputPath.empty())
+        return fail(Code::InvalidArgument, "Source and output paths are required");
+    if (options.projectSampleRate < 8000 || options.projectSampleRate > 192000)
+        return fail(Code::InvalidArgument, "Project sample rate must be between 8000 and 192000 Hz");
+    if (!(options.speedRatio >= kMinSpeedRatio && options.speedRatio <= kMaxSpeedRatio)) // also true for NaN
+        return fail(Code::RatioOutOfRange, "Speed ratio must be between 2/3 and 3/2");
+
+    std::string message;
+    const auto output = detail::inspectPathNoFollow(options.outputPath, message);
+    if (output == detail::PathStatus::Exists)
+        return fail(Code::OutputAlreadyExists, "Output file already exists and will not be overwritten");
+    if (output == detail::PathStatus::Error)
+        return fail(Code::WriteFailed, message);
+    return std::nullopt;
+}
+
+std::optional<StretchResult> openSource(detail::WavReader &reader, const StretchOptions &options,
+                                        std::size_t blockFrames)
+{
+    std::string message;
+    switch (reader.open(options.sourcePath, blockFrames, message))
+    {
+    case detail::WavOpenStatus::CannotOpen:
+        return fail(Code::FileNotFoundOrAccess, message);
+    case detail::WavOpenStatus::Unsupported:
+        return fail(Code::UnsupportedFormat, message);
+    case detail::WavOpenStatus::Corrupted:
+        return fail(Code::CorruptedData, message);
+    case detail::WavOpenStatus::Ok:
+        break;
+    }
+    if (reader.sampleRate() != options.projectSampleRate)
+        return fail(Code::SampleRateMismatch, "Source is at " + std::to_string(reader.sampleRate()) +
+                                                  " Hz and the project at " +
+                                                  std::to_string(options.projectSampleRate) + " Hz");
+    if (reader.frames() == 0)
+        return fail(Code::CorruptedData, "Source has no audio");
+    return std::nullopt;
+}
+} // namespace
+
+std::int64_t stretchedLength(std::int64_t sourceSamples, double speedRatio) noexcept
+{
+    if (sourceSamples <= 0)
+        return 0;
+    return std::max<std::int64_t>(1, std::llround(static_cast<double>(sourceSamples) / speedRatio));
 }
 
 StretchResult stretchWav(const StretchOptions &options)
@@ -12,11 +182,86 @@ StretchResult stretchWav(const StretchOptions &options)
     return detail::stretchWavWithHooks(options, {});
 }
 
-namespace detail
+StretchResult detail::stretchWavWithHooks(const StretchOptions &options, const StretchHooks &hooks)
 {
-StretchResult stretchWavWithHooks(const StretchOptions &, const StretchHooks &)
-{
-    return StretchResult::failure(StretchErrorCode::InternalError, "Not implemented yet");
+    try
+    {
+        if (auto problem = findProblem(options))
+            return *problem;
+        const auto cancelled = [&] { return options.isCancelled && options.isCancelled(); };
+        if (cancelled())
+            return StretchResult::cancelledResult();
+
+        WavReader reader;
+        if (auto problem = openSource(reader, options, hooks.readBlockFrames))
+            return *problem;
+
+        const auto total = stretchedLength(reader.frames(), options.speedRatio);
+        std::string message;
+        // Deletes its temporary file on every way out except a successful publish.
+        WavWriter writer;
+        if (!writer.open(options.outputPath, reader.sampleRate(), reader.channels(), kRf64ThresholdBytes,
+                         hooks.failWriteAfterBytes, message))
+            return fail(Code::WriteFailed, message);
+
+        std::optional<StretchedReader> stretched;
+        std::vector<float> copy;
+        if (options.speedRatio == 1.0)
+            copy.resize(kCopyFrames * static_cast<std::size_t>(reader.channels()));
+        else
+            stretched.emplace(reader, options.speedRatio);
+
+        while (writer.framesWritten() < total)
+        {
+            if (cancelled())
+                return StretchResult::cancelledResult();
+
+            const float *samples = nullptr;
+            auto available = static_cast<std::int64_t>(kCopyFrames);
+            bool runIn = false;
+            if (stretched)
+            {
+                runIn = stretched->position() < 0;
+                available = stretched->stepFrames();
+                samples = stretched->next(message);
+            }
+            else if (reader.readInterleaved(copy.data(), kCopyFrames, message))
+                samples = copy.data();
+            if (samples == nullptr)
+                return fail(Code::FileNotFoundOrAccess, message);
+            if (runIn)
+                continue;
+
+            const auto frames = std::min(available, total - writer.framesWritten());
+            if (!writer.writeInterleavedFrames(samples, static_cast<std::size_t>(frames), message))
+                return fail(Code::WriteFailed, message);
+            if (options.onProgress && writer.framesWritten() < total)
+                options.onProgress(static_cast<double>(writer.framesWritten()) / static_cast<double>(total));
+        }
+
+        if (cancelled())
+            return StretchResult::cancelledResult();
+        StretchedAudioInfo info{reader.sampleRate(), reader.channels(), reader.frames(), total, false};
+        if (!writer.finalize(info.usedRf64, message))
+            return fail(Code::WriteFailed, message);
+        // Nothing below may throw or cancel once the file is published.
+        if (options.onProgress)
+            options.onProgress(1.0);
+        if (cancelled())
+            return StretchResult::cancelledResult();
+        if (hooks.beforePublish)
+            hooks.beforePublish();
+        auto result = StretchResult::success(info);
+        const auto published = writer.publishNoOverwrite(options.outputPath, message);
+        if (published == PublishStatus::AlreadyExists)
+            return fail(Code::OutputAlreadyExists, message);
+        if (published == PublishStatus::IoError)
+            return fail(Code::WriteFailed, message);
+        return result;
+    }
+    catch (const std::bad_alloc &)
+    {
+        return fail(Code::InternalError, "Out of memory while stretching");
+    }
 }
-} // namespace detail
 } // namespace deejai::media

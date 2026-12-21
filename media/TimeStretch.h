@@ -55,7 +55,8 @@ struct StretchOptions
     // Never decreases, stays in [0.0, 1.0] and reaches 1.0 just before the file is published.
     std::function<void(double)> onProgress;
 
-    // Polled at least once per 30 ms of audio, and one last time before the file is published.
+    // Polled before every 30 ms of audio, before the final flush to disk, which cannot be interrupted, and one last
+    // time before the file is published.
     std::function<bool()> isCancelled;
 };
 
@@ -113,6 +114,8 @@ std::int64_t stretchedLength(std::int64_t sourceSamples, double speedRatio) noex
 // Changes the speed of an imported song without changing its pitch and writes a new WAV that plays as plain audio.
 // Source frame n lands on output frame n / speedRatio from the first beat to the last. Reads, processes and writes
 // as a stream, so memory does not grow with the song. A ratio of exactly 1 copies the samples unchanged.
+// Samples that are not finite, or over 120 dB above full scale, are damage and become silence at any ratio, because
+// a single one would spoil the rest of the song inside the stretcher.
 // The output appears atomically, never replaces an existing file, and cancelling or failing leaves nothing behind.
 // The same input always gives the same samples on the same build. Must never be called on the audio thread.
 StretchResult stretchWav(const StretchOptions &options);

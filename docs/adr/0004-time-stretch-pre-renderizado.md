@@ -27,4 +27,4 @@ O deejAi emenda músicas com BPMs diferentes. O [ADR 0003](0003-tracktion-engine
 - Muitas faixas lendo o mesmo arquivo ainda alocam memória de vez em quando na thread de áudio, por uma trava do Tracktion. Está na issue #40.
 - Compilar o Signalsmith dentro do Tracktion muda o modo de esticar padrão dos clipes novos. O nosso código precisa criar todo clipe com o esticamento do Tracktion desligado.
 - Mudar a velocidade ao vivo, com a mão, fica de fora. Se o DJ humano da fase 5 precisar disso, será outra decisão.
-- A implementação é da fase 3A. Na fase 1, nada muda.
+- A implementação é da fase 1, na tarefa F1-17 do [plano](../plano-fases-0-e-1.md), que a adiantou da fase 3A.

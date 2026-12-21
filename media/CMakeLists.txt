@@ -11,6 +11,7 @@ add_library(deejai_media STATIC
     ImportJob.cpp
     PlatformFile.cpp
     TimeStretch.cpp
+    WavReader.cpp
     WavWriter.cpp
     MediaImporter.cpp)
 
@@ -18,7 +19,12 @@ target_include_directories(deejai_media PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}")
 target_include_directories(deejai_media PRIVATE ${FFMPEG_INCLUDE_DIRS} ${ONNXRUNTIME_INCLUDE_DIR})
 target_compile_definitions(deejai_media PRIVATE DEEJAI_BEAT_MODEL="${beat_model}")
 target_link_directories(deejai_media PRIVATE ${FFMPEG_LIBRARY_DIRS})
-target_link_libraries(deejai_media PUBLIC core PRIVATE ${FFMPEG_LIBRARIES} "${ONNXRUNTIME_LIBRARY}" KeyFinder::keyfinder)
+target_link_libraries(deejai_media PUBLIC core PRIVATE deejai_signalsmith ${FFMPEG_LIBRARIES} "${ONNXRUNTIME_LIBRARY}" KeyFinder::keyfinder)
+
+# Unoptimized, the stretcher makes Debug tests take minutes longer. This only changes how this one file is compiled:
+# iterator checks and the runtime library stay the same, so it still links with the rest. See also TimeStretch.cpp.
+set_source_files_properties(TimeStretch.cpp PROPERTIES COMPILE_OPTIONS
+    "$<$<CONFIG:Debug>:$<IF:$<CXX_COMPILER_ID:MSVC>,/Ob2,-O2>>")
 
 if(BUILD_TESTING)
     add_executable(media_tests
