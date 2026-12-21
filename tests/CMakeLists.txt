@@ -23,3 +23,9 @@ if(CMAKE_GENERATOR STREQUAL "Ninja")
         -P "${CMAKE_CURRENT_SOURCE_DIR}/JuceUnique.cmake"
         WORKING_DIRECTORY "${CMAKE_BINARY_DIR}")
 endif()
+
+# The session as the app assembles it: bridge, import jobs and playback on a simulated device.
+add_executable(session_tests SessionTests.cpp)
+target_link_libraries(session_tests PRIVATE contract deejai_media audio deejai_tracktion Catch2::Catch2WithMain)
+add_test(NAME session.acceptance COMMAND session_tests "[session]")
+set_tests_properties(session.acceptance PROPERTIES TIMEOUT 90)

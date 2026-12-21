@@ -251,7 +251,32 @@ export type CancelJobRequest = {
   jobId: string
 }
 
-export type Request = ExecuteRequest | ExecuteGroupRequest | BeginTransactionRequest | CommitTransactionRequest | UndoRequest | RedoRequest | ReadProjectRequest | StartJobRequest | ListJobsRequest | CancelJobRequest
+export type PlayRequest = {
+  op: "play"
+}
+
+export type PauseRequest = {
+  op: "pause"
+}
+
+export type StopRequest = {
+  op: "stop"
+}
+
+export type SeekRequest = {
+  op: "seek"
+  sample: Index
+}
+
+export type ReadTransportRequest = {
+  op: "readTransport"
+}
+
+export type ChooseMediaFileRequest = {
+  op: "chooseMediaFile"
+}
+
+export type Request = ExecuteRequest | ExecuteGroupRequest | BeginTransactionRequest | CommitTransactionRequest | UndoRequest | RedoRequest | ReadProjectRequest | StartJobRequest | ListJobsRequest | CancelJobRequest | PlayRequest | PauseRequest | StopRequest | SeekRequest | ReadTransportRequest | ChooseMediaFileRequest
 
 export type Mixer = {
   volumeDb: VolumeDb
@@ -323,7 +348,7 @@ export type ProjectSnapshot = {
   master: Master
 }
 
-export type ErrorCode = "InvalidId" | "DuplicateId" | "NotFound" | "InvalidValue" | "OutOfRange" | "Overflow" | "InvalidTarget" | "CircularRoute" | "EmptyGroup" | "GroupAlreadyActive" | "NoActiveGroup" | "ReentrancyNotAllowed" | "SessionChanged" | "JobUnavailable" | "MediaUnreadable" | "MediaWriteFailed" | "InternalError" | "InvalidJson" | "InvalidUtf8" | "TooLarge" | "TooDeep" | "MissingField" | "UnknownField" | "WrongType" | "UnknownOperation" | "UnknownCommand"
+export type ErrorCode = "InvalidId" | "DuplicateId" | "NotFound" | "InvalidValue" | "OutOfRange" | "Overflow" | "InvalidTarget" | "CircularRoute" | "EmptyGroup" | "GroupAlreadyActive" | "NoActiveGroup" | "ReentrancyNotAllowed" | "SessionChanged" | "JobUnavailable" | "MediaUnreadable" | "MediaWriteFailed" | "AudioUnavailable" | "Unavailable" | "InternalError" | "InvalidJson" | "InvalidUtf8" | "TooLarge" | "TooDeep" | "MissingField" | "UnknownField" | "WrongType" | "UnknownOperation" | "UnknownCommand"
 
 export type CommandError = {
   code: ErrorCode
@@ -367,6 +392,15 @@ export type Job = {
   error?: CommandError
 }
 
+export type TransportState = "stopped" | "playing" | "paused"
+
+export type TransportStatus = {
+  state: TransportState
+  sample: Index
+  sampleRate: Index
+  output: "ready" | "unavailable"
+}
+
 export type Success = {
   ok: true
   revision: Index
@@ -376,6 +410,9 @@ export type Success = {
   jobId?: string
   jobs?: Array<Job>
   jobsRevision?: Index
+  transport?: TransportStatus
+  path?: string
+  cancelled?: true
 }
 
 export type Failure = {

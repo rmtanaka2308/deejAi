@@ -1,7 +1,9 @@
 #include "CommandBridge.h"
 #include "Json.h"
 #include "Snapshot.h"
+#include <memory>
 #include <stdexcept>
+#include <utility>
 
 namespace deejai
 {
@@ -44,6 +46,8 @@ const char *codeName(ErrorCode code)
         return "MediaWriteFailed";
     case ErrorCode::JobUnavailable:
         return "JobUnavailable";
+    case ErrorCode::AudioUnavailable:
+        return "AudioUnavailable";
     case ErrorCode::InternalError:
         return "InternalError";
     }
@@ -272,44 +276,145 @@ std::string errorPath(const Json &request, const CommandError &error)
     auto key = error.message.substr(0, error.message.find(' '));
     return request["command"].has(key) ? "command." + key : "command";
 }
+const char *transportState(Transport::State state)
+{
+    switch (state)
+    {
+    case Transport::State::stopped:
+        return "stopped";
+    case Transport::State::playing:
+        return "playing";
+    case Transport::State::paused:
+        return "paused";
+    }
+    throw std::logic_error("Unmapped transport state");
+}
+// Returns false when the request is not about the transport.
+bool dispatchTransport(Transport *transport, const Json &request, Object &response)
+{
+    auto &op = request["op"].str();
+    if (op != "play" && op != "pause" && op != "stop" && op != "seek" && op != "readTransport")
+        return false;
+    if (transport == nullptr)
+        throw Error{codeName(ErrorCode::AudioUnavailable), "op", "Playback is not available here"};
+    std::optional<CommandError> error;
+    if (op == "play")
+        error = transport->play();
+    else if (op == "pause")
+        error = transport->pause();
+    else if (op == "stop")
+        error = transport->stop();
+    else if (op == "seek")
+        error = transport->seek(static_cast<std::int64_t>(request["sample"].number()));
+    if (error)
+        throw Error{codeName(error->code), "op", error->message};
+    const auto status = transport->status();
+    response.emplace("transport", Object{{"state", transportState(status.state)},
+                                         {"sample", status.sample},
+                                         {"sampleRate", status.sampleRate},
+                                         {"output", status.outputReady ? "ready" : "unavailable"}});
+    return true;
+}
+Json parseRequest(std::string_view text)
+{
+    if (text.size() > 1024 * 1024)
+        throw Error{"TooLarge", "$", "Request exceeds 1 MiB"};
+    auto request = parse(text);
+    validate(request, definitions()["Request"]);
+    return request;
+}
+std::string failure(const CommandBus &bus, const Error &e)
+{
+    auto response = state(bus);
+    response.emplace("ok", false);
+    response.emplace("error", encodeError(e.code, e.path, e.message));
+    return encode(std::move(response));
+}
+std::string respond(CommandBus &bus, const Json &request, const BridgeServices &services)
+{
+    Object fields;
+    if (!dispatchJob(services.jobs, request, fields) && !dispatchTransport(services.transport, request, fields))
+    {
+        auto result = dispatch(bus, request);
+        if (services.jobs != nullptr && !bus.hasActiveTransaction())
+            services.jobs->transactionClosed();
+        if (result.error)
+            throw Error{codeName(result.error->code), errorPath(request, *result.error), result.error->message};
+    }
+    auto response = state(bus);
+    response.merge(fields);
+    response.emplace("ok", true);
+    if (request["op"].str() == "readProject")
+    {
+        // Other bus clients may have supplied sample counts beyond JS precision.
+        auto project = snapshot(bus.snapshot());
+        validate(project, definitions()["ProjectSnapshot"], "project");
+        response.emplace("project", std::move(project));
+    }
+    return encode(std::move(response));
+}
+void openPicker(CommandBus &bus, BridgeServices &services, const std::function<void(std::string)> &reply)
+{
+    if (!services.chooseMediaFile)
+        throw Error{"Unavailable", "op", "There is no file picker here"};
+    auto &picker = *services.picker;
+    // A second dialog would compete with the first for the window.
+    if (picker.open)
+        throw Error{"Unavailable", "op", "The file picker is already open"};
+    picker.open = true;
+    const auto generation = ++picker.generation;
+    std::weak_ptr<BridgeServices::PickerState> weak = services.picker;
+    try
+    {
+        services.chooseMediaFile([weak, generation, &bus, reply = reply](std::optional<std::string> path) mutable {
+            // Once the services are gone, the bus may be gone too.
+            const auto live = weak.lock();
+            if (!live || !live->open || live->generation != generation)
+                return;
+            live->open = false;
+            auto response = state(bus);
+            if (path)
+                response.emplace("path", std::move(*path));
+            else
+                response.emplace("cancelled", true);
+            response.emplace("ok", true);
+            std::exchange(reply, nullptr)(encode(std::move(response)));
+        });
+    }
+    catch (const std::exception &e)
+    {
+        picker.open = false;
+        throw Error{codeName(ErrorCode::InternalError), "op", e.what()};
+    }
+}
 } // namespace
 std::string handleRequest(CommandBus &bus, std::string_view text, JobManager *jobs)
 {
-    using namespace wire;
+    BridgeServices services;
+    services.jobs = jobs;
+    std::string answer;
+    handleRequest(bus, text, services, [&](std::string value) { answer = std::move(value); });
+    return answer;
+}
+void handleRequest(CommandBus &bus, std::string_view text, BridgeServices &services,
+                   std::function<void(std::string)> reply)
+{
+    std::string answer;
     try
     {
-        if (text.size() > 1024 * 1024)
-            throw Error{"TooLarge", "$", "Request exceeds 1 MiB"};
-        auto request = parse(text);
-        validate(request, definitions()["Request"]);
-        Object jobFields;
-        if (!dispatchJob(jobs, request, jobFields))
+        const auto request = parseRequest(text);
+        if (request["op"].str() == "chooseMediaFile")
         {
-            auto result = dispatch(bus, request);
-            if (jobs != nullptr && !bus.hasActiveTransaction())
-                jobs->transactionClosed();
-            if (result.error)
-                throw Error{codeName(result.error->code), errorPath(request, *result.error), result.error->message};
+            openPicker(bus, services, reply);
+            return;
         }
-        auto response = state(bus);
-        response.merge(jobFields);
-        response.emplace("ok", true);
-        if (request["op"].str() == "readProject")
-        {
-            // Other bus clients may have supplied sample counts beyond JS precision.
-            auto project = snapshot(bus.snapshot());
-            validate(project, definitions()["ProjectSnapshot"], "project");
-            response.emplace("project", std::move(project));
-        }
-        return encode(std::move(response));
+        answer = respond(bus, request, services);
     }
-    catch (const Error &e)
+    catch (const wire::Error &e)
     {
-        auto response = state(bus);
-        response.emplace("ok", false);
-        response.emplace("error", encodeError(e.code, e.path, e.message));
-        return encode(std::move(response));
+        answer = failure(bus, e);
     }
+    reply(std::move(answer));
 }
 std::string encodeChange(const CommandBus &bus, const ChangeEvent &event, std::string_view projectId)
 {

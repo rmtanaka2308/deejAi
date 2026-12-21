@@ -52,6 +52,28 @@ O tipo `self_test` só existe para testar o caminho completo. No uso normal, o a
 3. Em `prepare`, valide os parâmetros e copie o retrato do projeto. O corpo do trabalho nunca usa o `CommandBus`.
 4. No corpo, consulte `cancelRequested()` com frequência. Chame `enterFinalStage()` antes do primeiro efeito que não dá para remover e apague o que criou ao desistir.
 
+## Transporte
+
+Tocar, pausar, parar e saltar não mudam o projeto: não passam pelo barramento nem entram no desfazer. São operações próprias, como os trabalhos, e cada resposta traz `transport` com o estado (`stopped`, `playing` ou `paused`), a próxima amostra a tocar (`sample`, em amostras do projeto), a taxa do projeto (`sampleRate`) e `output`.
+
+```json
+{"op":"seek","sample":96000}
+```
+
+- `play`, `pause`, `stop`, `seek` e `readTransport` respondem com o estado depois da operação. Na pausa, `sample` é o ponto que foi ouvido por último.
+- Sem saída de som, `output` vale `unavailable` e `play` é recusado com `AudioUnavailable`. Quando uma placa aparece, a saída abre sozinha e `output` passa a `ready`.
+- Se o motor não conseguir carregar o projeto (por exemplo, um clipe depois de 48 horas), `output` vale `unavailable` e `play`, `pause`, `stop` e `seek` são recusados com `InternalError` até uma mudança que ele aceite, como desfazer.
+- Não há evento de posição. Para acompanhar a reprodução, a tela chama `readTransport` no ritmo de que precisa, no máximo cerca de 30 vezes por segundo.
+- Fora do app, sem sessão de reprodução, essas operações são recusadas com `AudioUnavailable`.
+
+Para montar uma passagem entre duas músicas bastam os comandos de sempre: duas faixas, um clipe em cada uma e `set_clip_fades` para o fim do primeiro e o começo do segundo. O início do clipe é em batidas e a duração em amostras. Clipes sobrepostos se somam.
+
+## Seletor de arquivos
+
+`{"op":"chooseMediaFile"}` abre o seletor nativo e só responde quando a pessoa escolhe ou desiste: com `path` (caminho absoluto em UTF-8, pronto para o trabalho `import_media`) ou com `cancelled: true`. Um segundo pedido com o seletor aberto, ou um app sem seletor, recebe `Unavailable`.
+
+Por isso a ponte tem uma versão de `handleRequest` que responde por função de retorno. Ela responde na hora a todos os outros pedidos. O estado do seletor fica no `BridgeServices` da sessão. Se a sessão acabar com o seletor aberto, a resposta atrasada é descartada sem tocar no barramento.
+
 ## Como acrescentar um comando
 
 1. Acrescente o comando tipado ao motor e defina o objeto em `$defs`, com `kind.const` igual a `commandName()`. Liste os campos obrigatórios, feche o objeto com `additionalProperties: false` e inclua a referência em `Command.oneOf`.
