@@ -48,5 +48,5 @@ Levantamento no GitHub em 2026-12-19. Estrelas e datas são dessa data. As descr
 
 **Decisão:** a tarefa F0-4 testa o Tracktion Engine com um projeto pequeno e mede latência, alocações na thread de áudio e a adaptação ao nosso barramento de comandos. A escolha do motor fica para o ponto de decisão no fim da fase 0, antes de escrever a fase 1. O barramento continua sendo nosso nos dois casos.
 
-- Estado: Ricardo escolheu o Tracktion com correções nossas em 2026-12-19 ([ADR 0003](adr/0003-tracktion-engine.md))
+- Estado: o dono do projeto escolheu o Tracktion com correções nossas em 2026-12-19 ([ADR 0003](adr/0003-tracktion-engine.md))
 - Análise: [prova de carga e alternativas](relatorios/f0-4-carga.md)

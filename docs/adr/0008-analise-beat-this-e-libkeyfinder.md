@@ -4,7 +4,7 @@
 - Data: 2026-12-20
 
 ## Contexto
-A Sala precisa achar a batida, o primeiro tempo do compasso e o tom de cada música sozinha (RF-16, RF-18), em menos de 30 s para 4 minutos de música (RNF-08). Um erro de meia batida estraga a emenda. O [teste da F1-15](../relatorios/f1-15-analise.md) comparou bibliotecas em 18 músicas, com Ricardo ouvindo sem saber qual era qual.
+A Sala precisa achar a batida, o primeiro tempo do compasso e o tom de cada música sozinha (RF-16, RF-18), em menos de 30 s para 4 minutos de música (RNF-08). Um erro de meia batida estraga a emenda. O [teste da F1-15](../relatorios/f1-15-analise.md) comparou bibliotecas em 18 músicas, com o dono do projeto ouvindo sem saber qual era qual.
 
 ## Decisão
 1. **Batida, primeiro tempo e BPM:** Beat This! 1.1.0, modelo `final0`, executado em C++ com o ONNX Runtime. O app não leva Python.
@@ -13,7 +13,7 @@ A Sala precisa achar a batida, o primeiro tempo do compasso e o tom de cada mús
 4. As versões exatas, os SHA-256 e as licenças entram em `THIRD_PARTY.md` no pull request que trouxer cada dependência.
 
 ## Alternativas
-- **Essentia:** errou a batida em uma música e não acha o primeiro tempo. No tom, concordou com a `libkeyfinder` em 15 de 18; nas outras 3, Ricardo preferiu a `libkeyfinder` em 2 e nenhuma em 1. Não tem pacote pronto para o MSVC.
+- **Essentia:** errou a batida em uma música e não acha o primeiro tempo. No tom, concordou com a `libkeyfinder` em 15 de 18; nas outras 3, o dono do projeto preferiu a `libkeyfinder` em 2 e nenhuma em 1. Não tem pacote pronto para o MSVC.
 - **madmom:** os modelos proíbem uso comercial, o que não combina com a AGPLv3.
 - **Beat This! `small0`, de 8 MB:** mudou mais de 25% das batidas em uma música.
 

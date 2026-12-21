@@ -12,4 +12,4 @@
 
 ## O que não foi verificado
 
-## Precisa de decisão do Ricardo?
+## Precisa de decisão do dono do projeto?
