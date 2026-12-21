@@ -224,9 +224,9 @@ namespace
 fs::path longProjectPath(const fs::path &root)
 {
     auto project = root;
-    while (media::detail::pathToUtf8(project).size() <= 300)
+    // MAX_PATH counts UTF-16 units, not UTF-8 bytes.
+    while (project.native().size() <= 300)
         project /= "segmento-com-nome-longito-para-ultrapassar-o-limite-de-caminho";
-    REQUIRE(media::detail::pathToUtf8(project).size() > 260);
     fs::create_directories(media::detail::toNativeLongPath(project));
     return project;
 }
