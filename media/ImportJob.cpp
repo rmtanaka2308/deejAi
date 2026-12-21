@@ -11,7 +11,33 @@ JobError writeError()
     return {ErrorCode::MediaWriteFailed, "job.path",
             "Não foi possível guardar o áudio. Confira o espaço livre e a permissão da pasta."};
 }
+} // namespace
 
+namespace detail
+{
+JobError importDecodeError(DecodeErrorCode code)
+{
+    switch (code)
+    {
+    case DecodeErrorCode::OutputAlreadyExists:
+    case DecodeErrorCode::WriteFailed:
+        return writeError();
+    case DecodeErrorCode::InternalError:
+        return JobError{ErrorCode::InternalError, "job.path", "Algo deu errado ao importar. Tente de novo."};
+    case DecodeErrorCode::InvalidArgument:
+    case DecodeErrorCode::FileNotFoundOrAccess:
+    case DecodeErrorCode::UnsupportedFormat:
+    case DecodeErrorCode::NoAudioStream:
+    case DecodeErrorCode::CorruptedData:
+        break;
+    }
+    return JobError{ErrorCode::MediaUnreadable, "job.path",
+                    "Não foi possível ler o áudio. Confira se o arquivo está acessível e se toca até o fim."};
+}
+} // namespace detail
+
+namespace
+{
 JobOutcome runImport(JobContext &context, const std::filesystem::path &source, const std::filesystem::path &project,
                      int rate, const detail::ImportTestHooks &hooks)
 {
@@ -35,13 +61,7 @@ JobOutcome runImport(JobContext &context, const std::filesystem::path &source, c
     if (decoded.cancelled())
         return JobCancelled{};
     if (!decoded.ok())
-    {
-        const auto code = decoded.error->code;
-        if (code == DecodeErrorCode::OutputAlreadyExists || code == DecodeErrorCode::WriteFailed)
-            return writeError();
-        return JobError{ErrorCode::MediaUnreadable, "job.path",
-                        "Não foi possível ler o áudio. Confira se o arquivo está acessível e se toca até o fim."};
-    }
+        return detail::importDecodeError(decoded.error->code);
 
     if (hooks.beforeFinalStage)
         hooks.beforeFinalStage();

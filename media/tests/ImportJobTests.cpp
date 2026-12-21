@@ -185,6 +185,24 @@ TEST_CASE("A relative import path is refused before starting a job", "[errors][i
     REQUIRE(fs::is_empty(session.project.path()));
 }
 
+TEST_CASE("Internal decoder failures are reported as an app error, not a bad file", "[errors][import-job]")
+{
+    const auto internal = media::detail::importDecodeError(media::DecodeErrorCode::InternalError);
+    REQUIRE(internal.code == ErrorCode::InternalError);
+    REQUIRE_FALSE(internal.message.empty());
+    REQUIRE(internal.message !=
+            "Não foi possível ler o áudio. Confira se o arquivo está acessível e se toca até o fim.");
+
+    const auto corrupted = media::detail::importDecodeError(media::DecodeErrorCode::CorruptedData);
+    REQUIRE(corrupted.code == ErrorCode::MediaUnreadable);
+    REQUIRE(corrupted.path == "job.path");
+
+    const auto writeFailed = media::detail::importDecodeError(media::DecodeErrorCode::WriteFailed);
+    REQUIRE(writeFailed.code == ErrorCode::MediaWriteFailed);
+    const auto alreadyExists = media::detail::importDecodeError(media::DecodeErrorCode::OutputAlreadyExists);
+    REQUIRE(alreadyExists.code == ErrorCode::MediaWriteFailed);
+}
+
 #if defined(_WIN32)
 namespace
 {

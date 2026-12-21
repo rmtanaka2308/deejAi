@@ -1,6 +1,7 @@
 #pragma once
 
 #include "JobManager.h"
+#include "MediaImporter.h"
 #include <filesystem>
 #include <functional>
 
@@ -11,6 +12,9 @@ JobManager::Preparation prepareImportJob(const JobRequest &request, const Comman
 
 namespace detail
 {
+// Exposed so tests can cover every decoder error without provoking real decoder failures.
+JobError importDecodeError(DecodeErrorCode code);
+
 // Internal hook used by tests to request cancellation between decoding and the final
 // stage, where the job already owns the published WAV and must remove it.
 struct ImportTestHooks
