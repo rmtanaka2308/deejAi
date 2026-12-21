@@ -1,5 +1,6 @@
 #include "ImportJob.h"
 #include "MediaImporter.h"
+#include "MediaInternal.h"
 #include "PlatformFile.h"
 
 namespace deejai::media

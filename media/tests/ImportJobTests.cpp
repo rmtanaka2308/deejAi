@@ -1,5 +1,6 @@
 #include "CommandBridge.h"
 #include "ImportJob.h"
+#include "MediaInternal.h"
 #include "PlatformFile.h"
 #include "Snapshot.h"
 #include "TestFixtures.h"
