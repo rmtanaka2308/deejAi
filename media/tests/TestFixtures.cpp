@@ -1281,4 +1281,69 @@ std::filesystem::path testDataDir()
 {
     return std::filesystem::path(DEEJAI_MEDIA_TESTDATA_DIR);
 }
+
+std::filesystem::path beatModelPath()
+{
+    // MSVC compiles the literal as UTF-8, which the narrow path constructor would misread.
+    return detail::utf8ToPath(DEEJAI_BEAT_MODEL);
+}
+
+bool setDrumHit(std::vector<float> &mono, int sampleRate, double seconds, DrumHit hit)
+{
+    const auto start = static_cast<std::size_t>(std::lround(sampleRate * seconds));
+    const auto length = static_cast<unsigned>(sampleRate / 10);
+    if (start + length > mono.size())
+        return false;
+    for (unsigned i = 0; i < length; ++i)
+    {
+        const double t = static_cast<double>(i) / sampleRate;
+        constexpr double tau = 2 * std::numbers::pi;
+        // Fixed unsigned arithmetic keeps the noise identical across platforms.
+        const unsigned seed = i * 1664525u + 1013904223u;
+        const double noise = (seed * seed % 65536u) / 32768.0 - 1;
+        double x = 0.09 * std::exp(-90 * t) * noise;
+        if (hit == DrumHit::Downbeat || hit == DrumHit::Kick)
+            x += (hit == DrumHit::Downbeat ? 0.5 : 0.23) * std::exp(-25 * t) *
+                 std::sin(tau * (55 * t - 2 * std::exp(-60 * t)));
+        if (hit == DrumHit::Snare)
+            x += 0.35 * std::exp(-30 * t) * noise;
+        if (hit == DrumHit::Downbeat)
+            x += 0.3 * std::exp(-10 * t) * noise + 0.18 * std::sin(tau * 440 * t);
+        mono[start + i] = static_cast<std::int16_t>(x * 32767) / 32768.0f;
+    }
+    return true;
+}
+
+void addBeats(std::vector<DrumBeat> &beats, double start, double bpm, int count, int position)
+{
+    for (int i = 0; i < count; ++i)
+        beats.push_back({start + i * 60 / bpm, (position + i) % 4});
+}
+
+std::vector<float> drumTrack(int sampleRate, double seconds, const std::vector<DrumBeat> &beats)
+{
+    using enum DrumHit;
+    constexpr std::array bar{Downbeat, Snare, Kick, Snare};
+    std::vector<float> mono(static_cast<std::size_t>(std::lround(seconds * sampleRate)));
+    for (std::size_t i = 0; i < beats.size(); ++i)
+    {
+        const auto [time, position] = beats[i];
+        setDrumHit(mono, sampleRate, time, bar.at(static_cast<std::size_t>(position)));
+        if (i + 1 < beats.size() && beats[i + 1].seconds - time < 1.2)
+            setDrumHit(mono, sampleRate, (time + beats[i + 1].seconds) / 2, Hat);
+    }
+    return mono;
+}
+
+void addPad(std::vector<float> &mono, int sampleRate)
+{
+    for (std::size_t i = 0; i < mono.size(); ++i)
+    {
+        const double t = static_cast<double>(i) / sampleRate;
+        double x = 0;
+        for (const double hz : {220.0, 261.63, 329.63})
+            x += std::sin(2 * std::numbers::pi * hz * t);
+        mono[i] += static_cast<float>(0.06 * x * (0.8 + 0.2 * std::sin(2 * std::numbers::pi * 0.07 * t)));
+    }
+}
 } // namespace deejai::media::test

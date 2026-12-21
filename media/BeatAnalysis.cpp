@@ -76,14 +76,14 @@ struct Logits
     std::vector<float> beats, downbeats;
 };
 
-Logits infer(std::span<const float> mel)
+Logits infer(std::span<const float> mel, const std::filesystem::path &modelPath, const AnalysisControl &control)
 {
     beatRuntimeVersion();
     Ort::Env env(ORT_LOGGING_LEVEL_WARNING, "deejAi");
     Ort::SessionOptions options;
     options.SetIntraOpNumThreads(4);
     options.DisableCpuMemArena();
-    Ort::Session session(env, std::filesystem::path(DEEJAI_BEAT_MODEL).c_str(), options);
+    Ort::Session session(env, modelPath.c_str(), options);
     const auto memory = Ort::MemoryInfo::CreateCpu(OrtDeviceAllocator, OrtMemTypeDefault);
     const char *inputs[] = {"spectrogram"};
     const char *outputs[] = {"beat_logits", "downbeat_logits"};
@@ -95,8 +95,10 @@ Logits infer(std::span<const float> mel)
     logits.beats.resize(frames);
     logits.downbeats.resize(frames);
     // Align the last window to the end, then let earlier windows win overlaps as in final0.
-    for (auto index = (frames - 1) / step; index >= 0; --index)
+    const auto windows = (frames - 1) / step + 1;
+    for (auto index = windows - 1; index >= 0; --index)
     {
+        control.throwIfCancelled();
         const auto length = std::min<std::int64_t>(frames, step);
         const auto start = std::min(index * step, frames - length);
         const auto first = std::max<std::int64_t>(0, start - border);
@@ -109,6 +111,7 @@ Logits infer(std::span<const float> mel)
         auto result = session.Run(Ort::RunOptions{nullptr}, inputs, &tensor, 1, outputs, 2);
         std::copy_n(result[0].GetTensorData<float>() + border, length, logits.beats.data() + start);
         std::copy_n(result[1].GetTensorData<float>() + border, length, logits.downbeats.data() + start);
+        control.report(static_cast<double>(windows - index) / static_cast<double>(windows));
     }
     return logits;
 }
@@ -160,16 +163,18 @@ double tempo(const std::vector<double> &beats)
 }
 } // namespace
 
-BeatAnalysis analyzeBeats(std::span<const float> mono, int sampleRate)
+BeatAnalysis analyzeBeats(std::span<const float> mono, int sampleRate, const std::filesystem::path &modelPath,
+                          const AnalysisControl &control)
 {
     if (sampleRate <= 0)
         throw std::invalid_argument("Invalid audio sample rate");
     if (mono.empty())
         return {};
+    control.throwIfCancelled();
     const auto audio = resample(mono, sampleRate);
     if (audio.empty())
         return {};
-    const auto logits = infer(detail::logMel(audio));
+    const auto logits = infer(detail::logMel(audio), modelPath, control);
     const auto beats = peaks(logits.beats);
     BeatAnalysis result;
     result.bpm = tempo(beats);
