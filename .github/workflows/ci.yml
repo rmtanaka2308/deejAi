@@ -117,7 +117,7 @@ jobs:
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ env.VCPKG_DEFAULT_BINARY_CACHE }}
-          key: windows-x64-vcpkg-${{ hashFiles('vcpkg.json', 'cmake/vcpkg-toolchain.cmake') }}
+          key: windows-x64-vcpkg-${{ hashFiles('vcpkg.json', 'cmake/vcpkg-toolchain.cmake', 'cmake/ports/**') }}
 
       - name: Restore CMake dependencies cache
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -227,7 +227,7 @@ jobs:
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ env.VCPKG_DEFAULT_BINARY_CACHE }}
-          key: linux-x64-vcpkg-${{ hashFiles('vcpkg.json', 'cmake/vcpkg-toolchain.cmake') }}
+          key: linux-x64-vcpkg-${{ hashFiles('vcpkg.json', 'cmake/vcpkg-toolchain.cmake', 'cmake/ports/**') }}
 
       - name: Restore CMake dependencies cache
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0

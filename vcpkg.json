@@ -3,7 +3,11 @@
   "name": "deejai",
   "version-string": "0.1.0",
   "builtin-baseline": "9818f30a97c7d9a6e00fc86708cd065773d16ec8",
+  "vcpkg-configuration": {
+    "overlay-ports": ["cmake/ports"]
+  },
   "dependencies": [
+    "onnxruntime",
     {
       "name": "ffmpeg",
       "default-features": false,

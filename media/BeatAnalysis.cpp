@@ -1,0 +1,193 @@
+#include "BeatAnalysis.h"
+#include "LogMel.h"
+
+#define ORT_API_MANUAL_INIT
+#include <onnxruntime_cxx_api.h>
+extern "C"
+{
+#include <libswresample/swresample.h>
+}
+
+#include <algorithm>
+#include <array>
+#include <cmath>
+#include <filesystem>
+#include <memory>
+#include <stdexcept>
+#include <string>
+
+namespace deejai::media
+{
+std::string_view beatRuntimeVersion()
+{
+    // Windows can load its older system DLL. Check before any C++ wrapper dereferences the API.
+    // Function-local static initialization serializes concurrent first calls.
+    static const auto version = [] {
+        const auto *base = OrtGetApiBase();
+        const auto *api = base->GetApi(ORT_API_VERSION);
+        if (!api)
+            throw std::runtime_error(std::string("Incompatible ONNX Runtime version: ") + base->GetVersionString());
+        Ort::InitApi(api);
+        return std::string_view(base->GetVersionString());
+    }();
+    return version;
+}
+
+namespace
+{
+using namespace detail;
+
+std::vector<float> resample(std::span<const float> mono, int rate)
+{
+    AVChannelLayout layout = AV_CHANNEL_LAYOUT_MONO;
+    SwrContext *raw = nullptr;
+    const int status =
+        swr_alloc_set_opts2(&raw, &layout, AV_SAMPLE_FMT_FLT, modelRate, &layout, AV_SAMPLE_FMT_FLT, rate, 0, nullptr);
+    const auto release = [](SwrContext *p) { swr_free(&p); };
+    std::unique_ptr<SwrContext, decltype(release)> context(raw, release);
+    if (status < 0 || swr_init(raw) < 0)
+        throw std::runtime_error("Cannot initialize beat resampler");
+
+    std::vector<float> output;
+    constexpr int blockSize = 32768;
+    // A null input drains the filter delay after the final block.
+    for (;;)
+    {
+        const int count = static_cast<int>(std::min<std::size_t>(mono.size(), blockSize));
+        const int capacity = swr_get_out_samples(raw, count);
+        if (capacity < 0)
+            throw std::runtime_error("Invalid beat resampler capacity");
+        const auto offset = output.size();
+        output.resize(offset + capacity);
+        auto *dst = reinterpret_cast<uint8_t *>(output.data() + offset);
+        const auto *src = reinterpret_cast<const uint8_t *>(mono.data());
+        const int written = swr_convert(raw, &dst, capacity, count ? &src : nullptr, count);
+        if (written < 0)
+            throw std::runtime_error("Beat resampling failed");
+        output.resize(offset + written);
+        if (!count && !written)
+            return output;
+        mono = mono.subspan(count);
+    }
+}
+
+struct Logits
+{
+    std::vector<float> beats, downbeats;
+};
+
+Logits infer(std::span<const float> mel)
+{
+    beatRuntimeVersion();
+    Ort::Env env(ORT_LOGGING_LEVEL_WARNING, "deejAi");
+    Ort::SessionOptions options;
+    options.SetIntraOpNumThreads(4);
+    options.DisableCpuMemArena();
+    Ort::Session session(env, std::filesystem::path(DEEJAI_BEAT_MODEL).c_str(), options);
+    const auto memory = Ort::MemoryInfo::CreateCpu(OrtDeviceAllocator, OrtMemTypeDefault);
+    const char *inputs[] = {"spectrogram"};
+    const char *outputs[] = {"beat_logits", "downbeat_logits"};
+
+    constexpr int border = 6;
+    constexpr int step = 1500 - 2 * border;
+    const auto frames = static_cast<std::int64_t>(mel.size() / bands);
+    Logits logits;
+    logits.beats.resize(frames);
+    logits.downbeats.resize(frames);
+    // Align the last window to the end, then let earlier windows win overlaps as in final0.
+    for (auto index = (frames - 1) / step; index >= 0; --index)
+    {
+        const auto length = std::min<std::int64_t>(frames, step);
+        const auto start = std::min(index * step, frames - length);
+        const auto first = std::max<std::int64_t>(0, start - border);
+        const auto last = std::min(frames, start + length + border);
+        const std::array<std::int64_t, 3> shape{1, length + 2 * border, bands};
+        std::vector<float> chunk(shape[1] * bands);
+        std::copy(mel.data() + first * bands, mel.data() + last * bands,
+                  chunk.data() + (first - start + border) * bands);
+        auto tensor = Ort::Value::CreateTensor<float>(memory, chunk.data(), chunk.size(), shape.data(), shape.size());
+        auto result = session.Run(Ort::RunOptions{nullptr}, inputs, &tensor, 1, outputs, 2);
+        std::copy_n(result[0].GetTensorData<float>() + border, length, logits.beats.data() + start);
+        std::copy_n(result[1].GetTensorData<float>() + border, length, logits.downbeats.data() + start);
+    }
+    return logits;
+}
+
+std::vector<double> peaks(std::span<const float> logits)
+{
+    std::vector<double> frames;
+    for (std::size_t i = 0; i < logits.size(); ++i)
+    {
+        const auto first = i > 3 ? i - 3 : 0;
+        const auto last = std::min(i + 4, logits.size());
+        if (logits[i] <= 0 || logits[i] != *std::max_element(logits.data() + first, logits.data() + last))
+            continue;
+
+        const double frame = static_cast<double>(i);
+        if (!frames.empty() && frame - frames.back() <= 1)
+            frames.back() = (frame + frames.back()) / 2;
+        else
+            frames.push_back(frame);
+    }
+    for (auto &f : frames)
+        f /= framesPerSecond;
+    return frames;
+}
+
+double tempo(const std::vector<double> &beats)
+{
+    if (beats.size() < 2)
+        return 0;
+    std::vector<double> intervals;
+    for (std::size_t i = 1; i < beats.size(); ++i)
+        intervals.push_back(beats[i] - beats[i - 1]);
+    auto valid = intervals;
+    std::erase_if(valid, [](double d) { return d <= 0.15 || d >= 2; });
+    auto &sorted = valid.empty() ? intervals : valid;
+    std::sort(sorted.begin(), sorted.end());
+    const double median = (sorted[(sorted.size() - 1) / 2] + sorted[sorted.size() / 2]) / 2;
+
+    // Average regular intervals to reduce the 20 ms frame quantization error.
+    double total = 0;
+    int regular = 0;
+    for (double d : valid)
+        if (std::abs(d - median) <= 0.12 * median)
+        {
+            total += d;
+            ++regular;
+        }
+    return 60 / (regular >= 4 ? total / regular : median);
+}
+} // namespace
+
+BeatAnalysis analyzeBeats(std::span<const float> mono, int sampleRate)
+{
+    if (sampleRate <= 0)
+        throw std::invalid_argument("Invalid audio sample rate");
+    if (mono.empty())
+        return {};
+    const auto audio = resample(mono, sampleRate);
+    if (audio.empty())
+        return {};
+    const auto logits = infer(detail::logMel(audio));
+    const auto beats = peaks(logits.beats);
+    BeatAnalysis result;
+    result.bpm = tempo(beats);
+    for (const double beat : beats)
+        result.beats.push_back(std::llround(beat * sampleRate));
+
+    // Snap bar starts to the closest beat, preferring the earlier beat on ties.
+    for (double time : peaks(logits.downbeats))
+    {
+        auto it = std::lower_bound(beats.begin(), beats.end(), time);
+        if (it != beats.begin() && (it == beats.end() || time - it[-1] <= *it - time))
+            --it;
+        if (it != beats.end())
+            time = *it;
+        const auto sample = std::llround(time * sampleRate);
+        if (result.downbeats.empty() || sample != result.downbeats.back())
+            result.downbeats.push_back(sample);
+    }
+    return result;
+}
+} // namespace deejai::media
