@@ -4,9 +4,31 @@
 # GitHub the rest of the time, so nothing else can change it.
 set -euo pipefail
 
+# This replaces every protection of main. It asks for no pull request, because the push below is not one. 15368 is
+# GitHub Actions, so no other app can report `ci`.
+lock() {
+    gh api --silent --method PUT "repos/$repo/branches/main/protection" --input - <<JSON
+{
+  "required_status_checks": { "strict": false, "checks": [{ "context": "ci", "app_id": 15368 }] },
+  "enforce_admins": true,
+  "required_pull_request_reviews": null,
+  "restrictions": null,
+  "required_conversation_resolution": true,
+  "allow_force_pushes": false,
+  "allow_deletions": false,
+  "lock_branch": $1
+}
+JSON
+}
+relock() {
+    lock true || echo "ATENÇÃO: a main ficou destrancada. Rode este script de novo para trancar." >&2
+}
+
 repo=$(gh repo view --json nameWithOwner --jq .nameWithOwner)
 git fetch --quiet origin develop main
 commit=$(git rev-parse origin/develop)
+# Whatever happened before: a run that died halfway may have left it open.
+lock true
 
 if [ "$commit" = "$(git rev-parse origin/main)" ]; then
     echo "A main já está igual à develop."
@@ -24,23 +46,9 @@ if [ "$result" != success ]; then
     exit 1
 fi
 
-lock() {
-    gh api --silent --method PUT "repos/$repo/branches/main/protection" --input - <<JSON
-{
-  "required_status_checks": { "strict": false, "contexts": ["ci"] },
-  "enforce_admins": true,
-  "required_pull_request_reviews": null,
-  "restrictions": null,
-  "allow_force_pushes": false,
-  "allow_deletions": false,
-  "lock_branch": $1
-}
-JSON
-}
-
 echo "Entram na main:"
 git log --oneline "origin/main..$commit"
-trap 'lock true' EXIT
+trap relock EXIT
 lock false
 git push origin "$commit:refs/heads/main"
 echo "A main agora está em ${commit:0:7}."
