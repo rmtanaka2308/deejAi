@@ -16,6 +16,13 @@ export type Denominator = 1 | 2 | 4 | 8 | 16 | 32
 
 export type Params = Record<string, number>
 
+export type AutomationPoint = [number, number]
+
+export type AutomationCurve = {
+  param: string
+  points: Array<AutomationPoint>
+}
+
 export type AddTrackCommand = {
   kind: "add_track"
   id: string
@@ -178,6 +185,19 @@ export type SetEffectParamsCommand = {
   params: Params
 }
 
+export type AddAutomationPointsCommand = {
+  kind: "add_automation_points"
+  targetId: string
+  param: string
+  points: Array<AutomationPoint>
+}
+
+export type ClearAutomationCommand = {
+  kind: "clear_automation"
+  targetId: string
+  param: string
+}
+
 export type SetProjectTempoCommand = {
   kind: "set_project_tempo"
   bpm: Bpm
@@ -189,7 +209,7 @@ export type SetTimeSignatureCommand = {
   denominator: Denominator
 }
 
-export type Command = AddTrackCommand | RemoveTrackCommand | RenameTrackCommand | ReorderTrackCommand | ImportMediaCommand | CreateClipCommand | MoveClipCommand | SplitClipCommand | TrimClipCommand | DuplicateClipCommand | DeleteClipCommand | SetClipFadesCommand | SetVolumeCommand | SetPanCommand | SetMuteCommand | SetSoloCommand | AddBusCommand | RemoveBusCommand | RouteTrackCommand | RouteBusCommand | AddEffectCommand | RemoveEffectCommand | ReorderEffectCommand | SetEffectParamsCommand | SetProjectTempoCommand | SetTimeSignatureCommand
+export type Command = AddTrackCommand | RemoveTrackCommand | RenameTrackCommand | ReorderTrackCommand | ImportMediaCommand | CreateClipCommand | MoveClipCommand | SplitClipCommand | TrimClipCommand | DuplicateClipCommand | DeleteClipCommand | SetClipFadesCommand | SetVolumeCommand | SetPanCommand | SetMuteCommand | SetSoloCommand | AddBusCommand | RemoveBusCommand | RouteTrackCommand | RouteBusCommand | AddEffectCommand | RemoveEffectCommand | ReorderEffectCommand | SetEffectParamsCommand | AddAutomationPointsCommand | ClearAutomationCommand | SetProjectTempoCommand | SetTimeSignatureCommand
 
 export type ExecuteRequest = {
   op: "execute"
@@ -324,11 +344,13 @@ export type Track = {
   mixer: Mixer
   effects: Array<Effect>
   clips: Array<Clip>
+  automation?: Array<AutomationCurve>
 }
 
 export type Master = {
   volumeDb: VolumeDb
   effects: Array<Effect>
+  automation?: Array<AutomationCurve>
 }
 
 export type Tempo = {

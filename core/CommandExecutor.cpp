@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <cmath>
 #include <limits>
+#include <map>
 #include <unordered_map>
 #include <unordered_set>
 
@@ -218,6 +219,180 @@ juce::ValueTree findEffectsOwner(const juce::ValueTree &root, const Id &targetId
     return {};
 }
 
+struct ValueRange
+{
+    double min;
+    double max;
+};
+
+// Effect parameters will be looked up here too, once they can be automated.
+std::optional<ValueRange> automationRange(std::string_view param)
+{
+    if (param == "volumeDb")
+        return ValueRange{kMinVolumeDb, kMaxVolumeDb};
+    return std::nullopt;
+}
+
+std::optional<CommandError> validateAutomationPoint(const AutomationPoint &point, const ValueRange &range)
+{
+    if (!std::isfinite(point.beat) || point.beat < 0.0)
+        return CommandError{ErrorCode::InvalidValue, "points must have finite non-negative beats"};
+    if (!isFiniteInRange(point.value, range.min, range.max))
+        return CommandError{ErrorCode::OutOfRange, "points must have finite values within the parameter limits"};
+    return std::nullopt;
+}
+
+struct AutomationTarget
+{
+    juce::ValueTree curves;
+    // Invalid when the parameter never had a curve, and without points after it is cleared.
+    juce::ValueTree curve;
+    ValueRange range{};
+    std::optional<CommandError> error;
+};
+
+AutomationTarget findAutomation(const juce::ValueTree &root, const Id &targetId, const std::string &param)
+{
+    AutomationTarget out;
+    if (targetId != kMasterOutputId && !isValidUuid(targetId))
+    {
+        out.error = CommandError{ErrorCode::InvalidId, "targetId must be a track UUID or 'master'"};
+        return out;
+    }
+    const auto range = automationRange(param);
+    if (!range)
+    {
+        out.error = CommandError{ErrorCode::InvalidValue, "param cannot be automated"};
+        return out;
+    }
+    if (findChildById(root.getChildWithName(kBuses), targetId).isValid())
+    {
+        out.error = CommandError{ErrorCode::InvalidTarget, "targetId is a bus, which does not support automation"};
+        return out;
+    }
+    const auto owner = findEffectsOwner(root, targetId);
+    if (!owner.isValid())
+    {
+        out.error = CommandError{ErrorCode::NotFound, "targetId was not found"};
+        return out;
+    }
+    out.range = *range;
+    out.curves = owner.getChildWithName(kAutomation);
+    out.curve = out.curves.getChildWithProperty(kParamName, toJuceString(param));
+    return out;
+}
+
+// The value of a beat on each side of an edit. Empty means the curve has no point there.
+struct AutomationChange
+{
+    std::optional<double> before;
+    std::optional<double> after;
+};
+using AutomationChanges = std::map<double, AutomationChange>;
+
+bool isBeforeBeat(const AutomationPoint &point, double beat)
+{
+    return point.beat < beat;
+}
+
+std::optional<double> valueAt(const std::vector<AutomationPoint> &points, double beat)
+{
+    const auto it = std::lower_bound(points.begin(), points.end(), beat, isBeforeBeat);
+    if (it == points.end() || it->beat != beat)
+        return std::nullopt;
+    return it->value;
+}
+
+// Undo step of one curve. It keeps only the points that changed, because the history has no
+// limit and a whole version of the curve per edit could exhaust the memory.
+class AutomationEdit final : public juce::UndoableAction
+{
+  public:
+    AutomationEdit(juce::ValueTree curveToEdit, AutomationChanges initialChanges)
+        : curve(std::move(curveToEdit)), changes(std::move(initialChanges))
+    {
+    }
+
+    bool perform() override
+    {
+        apply(changes, &AutomationChange::after);
+        return true;
+    }
+
+    bool undo() override
+    {
+        apply(changes, &AutomationChange::before);
+        return true;
+    }
+
+    bool edits(const juce::ValueTree &other) const
+    {
+        return curve == other;
+    }
+
+    // Applies a later edit of the same step and folds it into this one.
+    void extend(const AutomationChanges &newer)
+    {
+        apply(newer, &AutomationChange::after);
+        for (const auto &[beat, change] : newer)
+        {
+            const auto [it, added] = changes.try_emplace(beat, change);
+            if (added)
+                continue;
+            it->second.after = change.after;
+            if (it->second.before == it->second.after)
+                changes.erase(it);
+        }
+    }
+
+  private:
+    void apply(const AutomationChanges &edit, std::optional<double> AutomationChange::*side)
+    {
+        const auto &current = readPoints(curve);
+        std::vector<AutomationPoint> next;
+        next.reserve(current.size() + edit.size());
+        auto from = current.begin();
+        for (const auto &[beat, change] : edit)
+        {
+            const auto to = std::lower_bound(from, current.end(), beat, isBeforeBeat);
+            next.insert(next.end(), from, to);
+            from = to != current.end() && to->beat == beat ? to + 1 : to;
+            if (const auto &value = change.*side)
+                next.push_back({beat, *value});
+        }
+        next.insert(next.end(), from, current.end());
+        curve.setProperty(kPoints, toPointsVar(std::move(next)), nullptr);
+    }
+
+    juce::ValueTree curve;
+    AutomationChanges changes;
+};
+
+// JUCE only merges an action with the one right before it, so edits that alternate curves
+// would pile up. All edits of a curve in the same undo step go into one action instead. The
+// order among actions does not matter, because no other action reads or changes the points.
+void editCurve(const juce::ValueTree &curve, AutomationChanges changes, juce::UndoManager *um)
+{
+    if (um == nullptr)
+    {
+        AutomationEdit(curve, std::move(changes)).perform();
+        return;
+    }
+    juce::Array<const juce::UndoableAction *> step;
+    um->getActionsInCurrentTransaction(step);
+    for (const auto *action : step)
+    {
+        const auto *edit = dynamic_cast<const AutomationEdit *>(action);
+        if (edit != nullptr && edit->edits(curve))
+        {
+            // JUCE owns the action and only exposes it as const.
+            const_cast<AutomationEdit *>(edit)->extend(changes);
+            return;
+        }
+    }
+    um->perform(new AutomationEdit(curve, std::move(changes)));
+}
+
 juce::ValueTree findMixerChannel(const juce::ValueTree &root, const Id &targetId)
 {
     if (auto track = findChildById(root.getChildWithName(kTracks), targetId); track.isValid())
@@ -336,6 +511,7 @@ ExecutionOutcome execute(juce::ValueTree &root, juce::UndoManager *um, const Add
     track.setProperty(kOutput, toJuceString(kMasterOutputId), nullptr);
     track.appendChild(juce::ValueTree(kEffects), nullptr);
     track.appendChild(juce::ValueTree(kClips), nullptr);
+    track.appendChild(juce::ValueTree(kAutomation), nullptr);
 
     root.getChildWithName(kTracks).appendChild(track, um);
     return ExecutionOutcome::mutated({cmd.id});
@@ -1099,6 +1275,69 @@ ExecutionOutcome execute(juce::ValueTree &root, juce::UndoManager *um, const Set
     return ExecutionOutcome::mutated({cmd.targetId, cmd.effectId});
 }
 
+ExecutionOutcome execute(juce::ValueTree &root, juce::UndoManager *um, const AddAutomationPointsCommand &cmd,
+                         const BeforeMutate &beforeMutate)
+{
+    auto target = findAutomation(root, cmd.targetId, cmd.param);
+    if (target.error)
+        return ExecutionOutcome::failure(target.error->code, std::move(target.error->message));
+    if (cmd.points.empty())
+        return ExecutionOutcome::failure(ErrorCode::InvalidValue, "points must contain at least one point");
+
+    auto points = cmd.points;
+    for (auto &point : points)
+    {
+        if (auto err = validateAutomationPoint(point, target.range))
+            return ExecutionOutcome::failure(err->code, std::move(err->message));
+        point = {quantizeDouble(point.beat), quantizeDouble(point.value)};
+    }
+    std::sort(points.begin(), points.end(),
+              [](const AutomationPoint &a, const AutomationPoint &b) { return a.beat < b.beat; });
+    // Two values for one beat may be an attempt at a jump. Keeping one would silently drop the other.
+    if (std::adjacent_find(points.begin(), points.end(), [](const AutomationPoint &a, const AutomationPoint &b) {
+            return a.beat == b.beat;
+        }) != points.end())
+        return ExecutionOutcome::failure(ErrorCode::InvalidValue, "points must not repeat a beat");
+
+    AutomationChanges changes;
+    for (const auto &point : points)
+    {
+        const auto current = target.curve.isValid() ? valueAt(readPoints(target.curve), point.beat) : std::nullopt;
+        if (current != point.value)
+            changes.emplace_hint(changes.end(), point.beat, AutomationChange{current, point.value});
+    }
+    if (changes.empty())
+        return ExecutionOutcome::noOp();
+
+    notifyMutate(beforeMutate);
+    if (!target.curve.isValid())
+    {
+        // An empty curve does not exist for readers, so only its points need to be undoable.
+        target.curve = createCurveTree(cmd.param, {});
+        target.curves.appendChild(target.curve, nullptr);
+    }
+    editCurve(target.curve, std::move(changes), um);
+    return ExecutionOutcome::mutated({cmd.targetId});
+}
+
+ExecutionOutcome execute(juce::ValueTree &root, juce::UndoManager *um, const ClearAutomationCommand &cmd,
+                         const BeforeMutate &beforeMutate)
+{
+    auto target = findAutomation(root, cmd.targetId, cmd.param);
+    if (target.error)
+        return ExecutionOutcome::failure(target.error->code, std::move(target.error->message));
+    if (!target.curve.isValid() || readPoints(target.curve).empty())
+        return ExecutionOutcome::noOp();
+
+    AutomationChanges changes;
+    for (const auto &point : readPoints(target.curve))
+        changes.emplace_hint(changes.end(), point.beat, AutomationChange{point.value, std::nullopt});
+
+    notifyMutate(beforeMutate);
+    editCurve(target.curve, std::move(changes), um);
+    return ExecutionOutcome::mutated({cmd.targetId});
+}
+
 ExecutionOutcome execute(juce::ValueTree &root, juce::UndoManager *um, const SetProjectTempoCommand &cmd,
                          const BeforeMutate &beforeMutate)
 {
@@ -1194,6 +1433,37 @@ std::optional<CommandError> validateProjectSnapshot(const ProjectSnapshot &snaps
                                         "Unknown parameter '" + name + "' for effect '" + fx.type + "'"};
                 if (!isFiniteInRange(value, paramSpec->minValue, paramSpec->maxValue))
                     return CommandError{ErrorCode::OutOfRange, "Parameter '" + name + "' is out of range"};
+            }
+        }
+        return std::nullopt;
+    };
+
+    auto validateAutomation = [](const std::vector<AutomationCurve> &curves,
+                                 const std::string &channel) -> std::optional<CommandError> {
+        std::unordered_set<std::string_view> params;
+        for (const auto &curve : curves)
+        {
+            const auto range = automationRange(curve.param);
+            if (!range)
+                return CommandError{ErrorCode::InvalidValue,
+                                    "Unknown automation parameter on " + channel + ": " + curve.param};
+            const auto fail = [&](ErrorCode code, const std::string &message) {
+                return CommandError{code, "Automation of '" + curve.param + "' on " + channel + ": " + message};
+            };
+            if (!params.insert(curve.param).second)
+                return fail(ErrorCode::InvalidValue, "the parameter has more than one curve");
+            if (curve.points.empty())
+                return fail(ErrorCode::InvalidValue, "points must contain at least one point");
+            const AutomationPoint *previous = nullptr;
+            for (const auto &point : curve.points)
+            {
+                if (auto err = validateAutomationPoint(point, *range))
+                    return fail(err->code, err->message);
+                if (quantizeDouble(point.beat) != point.beat || quantizeDouble(point.value) != point.value)
+                    return fail(ErrorCode::InvalidValue, "points must have at most nine decimal places");
+                if (previous != nullptr && point.beat <= previous->beat)
+                    return fail(ErrorCode::InvalidValue, "points must be in beat order, without repeated beats");
+                previous = &point;
             }
         }
         return std::nullopt;
@@ -1295,6 +1565,8 @@ std::optional<CommandError> validateProjectSnapshot(const ProjectSnapshot &snaps
             return CommandError{ErrorCode::NotFound, "Output bus not found"};
         if (auto err = validateEffects(track.effects))
             return err;
+        if (auto err = validateAutomation(track.automation, "track " + track.id))
+            return err;
 
         for (const auto &clip : track.clips)
         {
@@ -1321,6 +1593,8 @@ std::optional<CommandError> validateProjectSnapshot(const ProjectSnapshot &snaps
     if (!isFiniteInRange(snapshot.master.volumeDb, kMinVolumeDb, kMaxVolumeDb))
         return CommandError{ErrorCode::OutOfRange, "Master volumeDb must be finite and within [-120, 12]"};
     if (auto err = validateEffects(snapshot.master.effects))
+        return err;
+    if (auto err = validateAutomation(snapshot.master.automation, "master"))
         return err;
 
     return std::nullopt;

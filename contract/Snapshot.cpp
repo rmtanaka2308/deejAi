@@ -45,6 +45,23 @@ std::vector<Effect> decodeEffects(const Json &v)
     return out;
 }
 
+// Optional in the file. A missing field means the channel has no curves.
+std::vector<AutomationCurve> decodeAutomation(const Json &channel)
+{
+    std::vector<AutomationCurve> out;
+    if (!channel.has("automation"))
+        return out;
+    for (const auto &v : channel["automation"].array())
+    {
+        AutomationCurve curve{v["param"].str(), {}};
+        curve.points.reserve(v["points"].array().size());
+        for (const auto &point : v["points"].array())
+            curve.points.push_back({point.array()[0].number(), point.array()[1].number()});
+        out.push_back(std::move(curve));
+    }
+    return out;
+}
+
 Mixer decodeMixer(const Json &v)
 {
     Mixer m;
@@ -91,6 +108,17 @@ Object item(const Effect &e)
         params.emplace(name, value);
     return {{"id", e.id}, {"type", e.type}, {"params", std::move(params)}};
 }
+Object item(const AutomationCurve &c)
+{
+    Array points;
+    points.reserve(c.points.size());
+    for (auto &point : c.points)
+        points.emplace_back(Array{point.beat, point.value});
+    // An initializer list would copy every point.
+    Object curve{{"param", c.param}};
+    curve.emplace("points", std::move(points));
+    return curve;
+}
 template <class T> Array items(const std::vector<T> &values);
 template <class T> Object channel(const T &t)
 {
@@ -102,6 +130,8 @@ Object item(const Track &t)
 {
     auto o = channel(t);
     o.emplace("clips", items(t.clips));
+    if (!t.automation.empty())
+        o.emplace("automation", items(t.automation));
     return o;
 }
 Object item(const Bus &b)
@@ -120,6 +150,9 @@ template <class T> Array items(const std::vector<T> &values)
 Json snapshot(const ProjectSnapshot &p)
 {
     auto &sig = p.tempo.timeSignature;
+    Object master{{"volumeDb", p.master.volumeDb}, {"effects", items(p.master.effects)}};
+    if (!p.master.automation.empty())
+        master.emplace("automation", items(p.master.automation));
     return Object{{"formatVersion", p.formatVersion},
                   {"id", p.id},
                   {"name", p.name},
@@ -128,7 +161,7 @@ Json snapshot(const ProjectSnapshot &p)
                   {"media", items(p.media)},
                   {"tracks", items(p.tracks)},
                   {"buses", items(p.buses)},
-                  {"master", Object{{"volumeDb", p.master.volumeDb}, {"effects", items(p.master.effects)}}}};
+                  {"master", std::move(master)}};
 }
 
 ProjectSnapshot decodeSnapshot(const Json &value)
@@ -178,6 +211,7 @@ ProjectSnapshot decodeSnapshot(const Json &value)
         for (std::size_t c = 0; c < clipsArr.size(); ++c)
             track.clips.push_back(
                 decodeClip(clipsArr[c], "tracks[" + std::to_string(i) + "].clips[" + std::to_string(c) + "]"));
+        track.automation = decodeAutomation(t);
         p.tracks.push_back(std::move(track));
     }
 
@@ -196,6 +230,7 @@ ProjectSnapshot decodeSnapshot(const Json &value)
     const auto &master = value["master"];
     p.master.volumeDb = master["volumeDb"].number();
     p.master.effects = decodeEffects(master["effects"]);
+    p.master.automation = decodeAutomation(master);
 
     return p;
 }

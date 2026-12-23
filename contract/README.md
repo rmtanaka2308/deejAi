@@ -12,6 +12,23 @@ O esquema é validado antes das regras de negócio do barramento. Um pedido com 
 
 Use `executeGroup` para um grupo atômico. Para reunir os passos de um arraste, use `withTransaction(label, fn)` ou o par `beginTransaction` e `commitTransaction`. Se a função falhar, o cliente tenta fechar a transação e propaga o erro original. Se a página recarregar durante o arraste, o motor confirma as alterações já aplicadas como um único passo de desfazer.
 
+## Automação
+
+Uma curva guarda o volume ao longo da música, na faixa ou no master. **Por enquanto ela é salva, mas ainda não muda o som.**
+
+```json
+{"op":"execute","command":{"kind":"add_automation_points","targetId":"master","param":"volumeDb","points":[[64,0],[80,-12]]}}
+```
+
+- `targetId` é o id da faixa ou `master`. Barramentos são recusados com `InvalidTarget`. O único `param` aceito é `volumeDb`, de -120 a 12 dB.
+- `add_automation_points` mescla os pontos `[batida, valor]` com os que já existem. Em uma batida que já tem ponto, troca o valor. Para mover um ponto de batida, use `clear_automation` e envie a curva de novo, no mesmo grupo.
+- Os pontos podem vir em qualquer ordem. Uma batida repetida no mesmo comando é recusada com `InvalidValue`, porque não dá para saber qual valor vale. Batidas que ficam iguais ao arredondar para nove casas contam como repetidas. Para um salto, use duas batidas próximas.
+- Não há limite próprio de pontos. Valem o de 1 MiB por pedido e o de 64 MiB por projeto salvo.
+- `clear_automation` remove a curva inteira do parâmetro. Se não havia curva, responde `ok` e não cria passo de desfazer.
+- No retrato, `automation` só aparece em canais com curva. O evento de mudança traz o id da faixa ou `master` em `affectedIds`.
+
+O que a curva significa está em [docs/engenharia.md](../docs/engenharia.md).
+
 ## Assinaturas
 
 Cada `subscribe(notify, onError)` escuta os eventos e lê seu próprio retrato inicial. `read()` é independente. A assinatura entrega o retrato em `project` e, nas revisões consecutivas, informa os ids afetados. Ignora revisões repetidas ou atrasadas do mesmo projeto. Se `projectId` mudar, a revisão pode recomeçar em zero. Com o mesmo `projectId`, a revisão nunca pode diminuir enquanto a página estiver aberta: quem reabrir o mesmo projeto precisa continuar a contagem ou recarregar a página, senão as edições seguintes são ignoradas.

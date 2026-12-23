@@ -1,10 +1,11 @@
+import type { ChangeEvent } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { afterEach, expect, it, vi } from 'vitest'
 import { arrange } from './arrangement'
 import { createClient, newId } from './commands'
 import type { Job, ProjectSnapshot, Request, TransportStatus } from './contract.generated'
 import { createPlayer } from './player'
-import { PlayerScreen } from './PlayerScreen'
+import { PlayerScreen, PositionSlider } from './PlayerScreen'
 
 const rate = 44100
 const media = (seconds: number) => ({
@@ -67,6 +68,7 @@ async function open(initial = project(), output: TransportStatus['output'] | 'fa
     project: initial, revision: 0, jobs: [] as Job[], path: 'C:/Músicas/Chuva.mp3',
     status: { state: 'stopped', sample: 0, sampleRate: rate, output: output === 'failed' ? 'unavailable' : output } as TransportStatus,
     delay: undefined as Promise<void> | undefined,
+    seekDelay: undefined as Promise<void> | undefined,
     groupDelay: undefined as Promise<void> | undefined, rejectGroup: false,
     startDelay: undefined as Promise<void> | undefined,
   }
@@ -102,7 +104,7 @@ async function open(initial = project(), output: TransportStatus['output'] | 'fa
         case 'play': engine.status.state = 'playing'; break
         case 'pause': engine.status.state = 'paused'; break
         case 'stop': engine.status.state = 'stopped'; engine.status.sample = 0; break
-        case 'seek': engine.status.sample = r.sample; break
+        case 'seek': engine.status.sample = r.sample; await engine.seekDelay; break
         default: return ok()
       }
       return ok({ transport: engine.status })
@@ -461,4 +463,115 @@ it('marks where one song passes to the other on the bar and in words', async () 
   const cut = (await open(p)).page()
   expect(cut).not.toContain('Passagem de')
   expect(cut).not.toContain('class="fade"')
+})
+
+it('keeps a warning through the automatic seek and clears it on a button', async () => {
+  const app = await open()
+  await app.player.choose('first')
+  await app.emit({})
+  await app.emit({ state: 'failed', revision: 2, cancellable: false,
+    error: { code: 'MediaUnreadable', path: 'job.path', message: 'Não foi possível ler o áudio.' } })
+  const warning = 'Não foi possível ler o áudio.'
+  expect(app.page()).toContain(warning)
+  app.player.seek(10 * rate)
+  await tick(200)
+  expect(app.page()).toContain('role="alert"')
+  expect(app.page()).toContain(warning)
+  await app.player.control('play')
+  expect(app.page()).not.toContain(warning)
+})
+
+it('plays from the beginning when the arrangement shrinks between seek and play', async () => {
+  const app = await open()
+  let release!: () => void
+  app.engine.seekDelay = new Promise(resolve => { release = resolve })
+  app.player.seek(40 * rate)
+  const playing = app.player.control('play')
+  await tick()
+  await app.change({ ...project(30, 4), id: app.engine.project.id })
+  release()
+  await playing
+  await tick(200)
+  expect(app.requests.filter(r => r.op === 'seek')).toEqual([
+    { op: 'seek', sample: 40 * rate }, { op: 'seek', sample: 0 },
+  ])
+  expect(app.engine.status).toMatchObject({ state: 'playing', sample: 0 })
+})
+
+it('starts from the beginning when play is pressed with the bar at the end', async () => {
+  const app = await open()
+  app.player.seek(42 * rate)
+  await app.player.control('play')
+  expect(app.requests.filter(r => r.op === 'seek')).toEqual([{ op: 'seek', sample: 0 }])
+  expect(app.requests.slice(-2)).toEqual([{ op: 'seek', sample: 0 }, { op: 'play' }])
+})
+
+it('reschedules a jump while a command is still in progress', async () => {
+  const app = await open()
+  let release!: () => void
+  app.engine.seekDelay = new Promise(resolve => { release = resolve })
+  app.player.seek(5 * rate)
+  const playing = app.player.control('play')
+  app.player.seek(20 * rate)
+  await tick(200)
+  const seeks = () => app.requests.filter(r => r.op === 'seek')
+  expect(seeks()).toEqual([{ op: 'seek', sample: 5 * rate }])
+  release()
+  await playing
+  await tick(200)
+  expect(seeks()).toEqual([{ op: 'seek', sample: 5 * rate }, { op: 'seek', sample: 20 * rate }])
+})
+
+it('keeps a newer bar movement when a command finishes', async () => {
+  const app = await open()
+  let release!: () => void
+  app.engine.seekDelay = new Promise(resolve => { release = resolve })
+  app.player.seek(5 * rate)
+  const playing = app.player.control('play')
+  app.player.seek(20 * rate)
+  release()
+  await playing
+  expect(app.player.snapshot().wanted).toBe(20 * rate)
+  await tick(200)
+  expect(app.requests.filter(r => r.op === 'seek')).toEqual([
+    { op: 'seek', sample: 5 * rate }, { op: 'seek', sample: 20 * rate },
+  ])
+})
+
+it('keeps the pending jump when pause is pressed', async () => {
+  const app = await open()
+  await app.player.control('play')
+  app.player.seek(20 * rate)
+  await app.player.control('pause')
+  await tick(200)
+  expect(app.requests.filter(r => r.op === 'seek')).toEqual([{ op: 'seek', sample: 20 * rate }])
+})
+
+it('clears the pending jump and its timer as soon as a mount starts', async () => {
+  const app = await open()
+  await app.player.choose('second')
+  const song = media(4)
+  const p = { ...app.engine.project, media: [...app.engine.project.media, song] }
+  await app.change(p)
+  let release!: () => void
+  app.engine.groupDelay = new Promise(resolve => { release = resolve })
+  const timers = vi.getTimerCount()
+  app.player.seek(40 * rate)
+  expect(vi.getTimerCount()).toBe(timers + 1)
+  await app.emit(done(app.job.id, song.id))
+  expect(app.player.snapshot()).toMatchObject({ busy: true, wanted: undefined })
+  expect(vi.getTimerCount()).toBe(timers)
+  await tick(400)
+  release()
+  await tick(100)
+  expect(app.requests.filter(r => r.op === 'seek')).toEqual([])
+})
+
+it('converts seconds from the position bar into samples', async () => {
+  const app = await open()
+  const input = PositionSlider({ player: app.player, sampleRate: rate, now: 0, end: 42, disabled: false })
+  input.props.onChange({ target: { value: '12' } } as unknown as ChangeEvent<HTMLInputElement>)
+  expect(app.player.snapshot().wanted).toBe(12 * rate)
+  await tick(200)
+  expect(app.requests.filter(r => r.op === 'seek')).toEqual([{ op: 'seek', sample: 12 * rate }])
 })

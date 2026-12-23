@@ -256,6 +256,24 @@ struct SetEffectParamsCommand
     std::map<std::string, double> params;
 };
 
+// Automation commands. The only parameter so far is "volumeDb".
+struct AddAutomationPointsCommand
+{
+    // Track UUID or kMasterOutputId ("master").
+    Id targetId;
+    std::string param;
+    // In any order, without repeated beats. A point on a beat the curve already has
+    // replaces its value; the other points stay.
+    std::vector<AutomationPoint> points;
+};
+
+struct ClearAutomationCommand
+{
+    // Track UUID or kMasterOutputId ("master").
+    Id targetId;
+    std::string param;
+};
+
 // Tempo commands
 struct SetProjectTempoCommand
 {
@@ -273,8 +291,8 @@ using Command =
                  CreateClipCommand, MoveClipCommand, SplitClipCommand, TrimClipCommand, DuplicateClipCommand,
                  DeleteClipCommand, SetClipFadesCommand, SetVolumeCommand, SetPanCommand, SetMuteCommand,
                  SetSoloCommand, AddBusCommand, RemoveBusCommand, RouteTrackCommand, RouteBusCommand, AddEffectCommand,
-                 RemoveEffectCommand, ReorderEffectCommand, SetEffectParamsCommand, SetProjectTempoCommand,
-                 SetTimeSignatureCommand>;
+                 RemoveEffectCommand, ReorderEffectCommand, SetEffectParamsCommand, AddAutomationPointsCommand,
+                 ClearAutomationCommand, SetProjectTempoCommand, SetTimeSignatureCommand>;
 
 inline std::string_view commandName(const Command &command) noexcept
 {
@@ -329,6 +347,10 @@ inline std::string_view commandName(const Command &command) noexcept
                 return "reorder_effect";
             else if constexpr (std::is_same_v<T, SetEffectParamsCommand>)
                 return "set_effect_params";
+            else if constexpr (std::is_same_v<T, AddAutomationPointsCommand>)
+                return "add_automation_points";
+            else if constexpr (std::is_same_v<T, ClearAutomationCommand>)
+                return "clear_automation";
             else if constexpr (std::is_same_v<T, SetProjectTempoCommand>)
                 return "set_project_tempo";
             else if constexpr (std::is_same_v<T, SetTimeSignatureCommand>)

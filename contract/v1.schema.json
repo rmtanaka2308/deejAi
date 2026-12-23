@@ -48,6 +48,27 @@
       "type": "object",
       "additionalProperties": { "type": "number" }
     },
+    "AutomationPoint": {
+      "type": "array",
+      "prefixItems": [
+        { "type": "number" },
+        { "type": "number" }
+      ],
+      "minItems": 2,
+      "maxItems": 2
+    },
+    "AutomationCurve": {
+      "type": "object",
+      "properties": {
+        "param": { "type": "string" },
+        "points": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/AutomationPoint" }
+        }
+      },
+      "required": ["param", "points"],
+      "additionalProperties": false
+    },
     "AddTrackCommand": {
       "type": "object",
       "properties": {
@@ -306,6 +327,30 @@
       "required": ["kind", "targetId", "effectId", "params"],
       "additionalProperties": false
     },
+    "AddAutomationPointsCommand": {
+      "type": "object",
+      "properties": {
+        "kind": { "const": "add_automation_points" },
+        "targetId": { "type": "string" },
+        "param": { "type": "string" },
+        "points": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/AutomationPoint" }
+        }
+      },
+      "required": ["kind", "targetId", "param", "points"],
+      "additionalProperties": false
+    },
+    "ClearAutomationCommand": {
+      "type": "object",
+      "properties": {
+        "kind": { "const": "clear_automation" },
+        "targetId": { "type": "string" },
+        "param": { "type": "string" }
+      },
+      "required": ["kind", "targetId", "param"],
+      "additionalProperties": false
+    },
     "SetProjectTempoCommand": {
       "type": "object",
       "properties": {
@@ -351,6 +396,8 @@
         { "$ref": "#/$defs/RemoveEffectCommand" },
         { "$ref": "#/$defs/ReorderEffectCommand" },
         { "$ref": "#/$defs/SetEffectParamsCommand" },
+        { "$ref": "#/$defs/AddAutomationPointsCommand" },
+        { "$ref": "#/$defs/ClearAutomationCommand" },
         { "$ref": "#/$defs/SetProjectTempoCommand" },
         { "$ref": "#/$defs/SetTimeSignatureCommand" }
       ]
@@ -615,6 +662,10 @@
         "clips": {
           "type": "array",
           "items": { "$ref": "#/$defs/Clip" }
+        },
+        "automation": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/AutomationCurve" }
         }
       },
       "required": ["id", "name", "mixer", "effects", "clips"],
@@ -627,6 +678,10 @@
         "effects": {
           "type": "array",
           "items": { "$ref": "#/$defs/Effect" }
+        },
+        "automation": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/AutomationCurve" }
         }
       },
       "required": ["volumeDb", "effects"],

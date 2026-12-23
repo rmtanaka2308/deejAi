@@ -62,6 +62,14 @@ std::map<std::string, double> params(const Json &c)
         result.emplace(name, value.number());
     return result;
 }
+std::vector<AutomationPoint> points(const Json &c)
+{
+    std::vector<AutomationPoint> result;
+    result.reserve(c["points"].array().size());
+    for (auto &point : c["points"].array())
+        result.push_back({point.array()[0].number(), point.array()[1].number()});
+    return result;
+}
 Command decode(const Json &c)
 {
     auto &kind = c["kind"].str();
@@ -130,6 +138,10 @@ Command decode(const Json &c)
                                     static_cast<std::size_t>(c["newIndex"].number())};
     if (kind == "set_effect_params")
         return SetEffectParamsCommand{c["targetId"].str(), c["effectId"].str(), params(c)};
+    if (kind == "add_automation_points")
+        return AddAutomationPointsCommand{c["targetId"].str(), c["param"].str(), points(c)};
+    if (kind == "clear_automation")
+        return ClearAutomationCommand{c["targetId"].str(), c["param"].str()};
     if (kind == "set_project_tempo")
         return SetProjectTempoCommand{c["bpm"].number()};
     if (kind == "set_time_signature")

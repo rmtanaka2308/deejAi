@@ -181,6 +181,8 @@ Regras do formato:
 - Tempo em **batidas** (número com casas decimais) para posições na linha do tempo, e em **amostras** dentro do arquivo de origem. Assim mudar o BPM não quebra o arranjo.
 - Volume em dB, pan de -1 a 1, parâmetros de efeito no valor real (Hz, ms, dB).
 - Um clipe sem time-stretch guarda a duração em amostras (`lengthSamples`). Ao mudar o BPM, o início acompanha a batida e o áudio mantém velocidade e duração; podem surgir espaços ou sobreposições. `lengthBeats` só vale para clipes com `stretch` ligado.
+- Automação é uma curva por parâmetro, na faixa ou no master, no campo opcional `automation`. Cada ponto é `[batida, valor]`. Os pontos ficam em ordem de batida, sem batida repetida. Sem o campo, não há curva. Por enquanto só `volumeDb` é aceito, e os barramentos não têm automação.
+- Como ler a curva de volume (sugestão): entre dois pontos ela é uma reta em dB; antes do primeiro ponto e depois do último, vale o valor deles. Ela se soma em dB ao volume fixo do canal, e -120 dB é silêncio. A curva é presa às batidas da música: mover um clipe não a move.
 - Campo `formatVersion` com migração automática entre versões.
 - A análise automática (BPM, batidas, tom) fica no cache, não no projeto, e é refeita se o arquivo mudar. As correções feitas à mão ficam no projeto, junto da mídia, passam pelo desfazer e têm prioridade sobre o cache.
 

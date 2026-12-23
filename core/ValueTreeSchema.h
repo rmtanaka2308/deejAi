@@ -23,6 +23,8 @@ inline const juce::Identifier kParams("Params");
 inline const juce::Identifier kParam("Param");
 inline const juce::Identifier kClips("Clips");
 inline const juce::Identifier kClip("Clip");
+inline const juce::Identifier kAutomation("Automation");
+inline const juce::Identifier kCurve("Curve");
 
 inline const juce::Identifier kFormatVersion("formatVersion");
 inline const juce::Identifier kId("id");
@@ -54,6 +56,9 @@ inline const juce::Identifier kSourceOffsetSamples("sourceOffsetSamples");
 inline const juce::Identifier kFadeInBeats("fadeInBeats");
 inline const juce::Identifier kFadeOutBeats("fadeOutBeats");
 
+inline const juce::Identifier kParamName("param");
+inline const juce::Identifier kPoints("points");
+
 inline juce::String toJuceString(std::string_view sv)
 {
     return juce::String::fromUTF8(sv.data(), static_cast<int>(sv.size()));
@@ -69,6 +74,58 @@ inline std::string toStdString(const juce::var &value)
 inline std::int64_t toInt64(const juce::var &value) noexcept
 {
     return static_cast<std::int64_t>(static_cast<juce::int64>(value));
+}
+
+// The points of a curve are one immutable value, shared by the tree and its copies.
+// Copying the tree to stage a command group therefore never copies them. The undo history
+// keeps only the points that changed, not versions of this value.
+struct AutomationPoints final : juce::ReferenceCountedObject
+{
+    explicit AutomationPoints(std::vector<AutomationPoint> points) : values(std::move(points))
+    {
+    }
+
+    const std::vector<AutomationPoint> values;
+};
+
+inline juce::var toPointsVar(std::vector<AutomationPoint> points)
+{
+    return juce::var(new AutomationPoints(std::move(points)));
+}
+
+inline const std::vector<AutomationPoint> &readPoints(const juce::ValueTree &curve)
+{
+    return static_cast<const AutomationPoints *>(curve[kPoints].getObject())->values;
+}
+
+inline juce::ValueTree createCurveTree(std::string_view param, std::vector<AutomationPoint> points)
+{
+    juce::ValueTree curve(kCurve);
+    curve.setProperty(kParamName, toJuceString(param), nullptr);
+    curve.setProperty(kPoints, toPointsVar(std::move(points)), nullptr);
+    return curve;
+}
+
+inline juce::ValueTree createAutomationTree(const std::vector<AutomationCurve> &curves)
+{
+    juce::ValueTree automation(kAutomation);
+    for (const auto &curve : curves)
+        automation.appendChild(createCurveTree(curve.param, curve.points), nullptr);
+    return automation;
+}
+
+inline std::vector<AutomationCurve> readAutomation(const juce::ValueTree &channel)
+{
+    const auto automation = channel.getChildWithName(kAutomation);
+    std::vector<AutomationCurve> curves;
+    curves.reserve(static_cast<std::size_t>(automation.getNumChildren()));
+    for (const auto &curve : automation)
+    {
+        // A cleared curve leaves its node behind without points.
+        if (!readPoints(curve).empty())
+            curves.push_back({toStdString(curve[kParamName]), readPoints(curve)});
+    }
+    return curves;
 }
 
 inline juce::ValueTree createProjectTree(const ProjectInit &init)
@@ -89,6 +146,7 @@ inline juce::ValueTree createProjectTree(const ProjectInit &init)
     juce::ValueTree master(kMaster);
     master.setProperty(kVolumeDb, 0.0, nullptr);
     master.appendChild(juce::ValueTree(kEffects), nullptr);
+    master.appendChild(juce::ValueTree(kAutomation), nullptr);
     root.appendChild(master, nullptr);
 
     return root;
@@ -183,6 +241,7 @@ inline juce::ValueTree createProjectTreeFromSnapshot(const ProjectSnapshot &snap
             clips.appendChild(clipTree, nullptr);
         }
         trackTree.appendChild(clips, nullptr);
+        trackTree.appendChild(createAutomationTree(track.automation), nullptr);
         tracks.appendChild(trackTree, nullptr);
     }
     root.appendChild(tracks, nullptr);
@@ -202,6 +261,7 @@ inline juce::ValueTree createProjectTreeFromSnapshot(const ProjectSnapshot &snap
     juce::ValueTree master(kMaster);
     master.setProperty(kVolumeDb, quantizeDouble(snap.master.volumeDb), nullptr);
     master.appendChild(createEffectsTree(snap.master.effects), nullptr);
+    master.appendChild(createAutomationTree(snap.master.automation), nullptr);
     root.appendChild(master, nullptr);
 
     return root;
@@ -294,6 +354,7 @@ inline ProjectSnapshot readSnapshot(const juce::ValueTree &root)
         track.clips.reserve(static_cast<std::size_t>(clips.getNumChildren()));
         for (int c = 0; c < clips.getNumChildren(); ++c)
             track.clips.push_back(readClip(clips.getChild(c)));
+        track.automation = readAutomation(t);
         snap.tracks.push_back(std::move(track));
     }
 
@@ -313,6 +374,7 @@ inline ProjectSnapshot readSnapshot(const juce::ValueTree &root)
     const auto master = root.getChildWithName(kMaster);
     snap.master.volumeDb = quantizeDouble(static_cast<double>(master[kVolumeDb]));
     snap.master.effects = readEffects(master.getChildWithName(kEffects));
+    snap.master.automation = readAutomation(master);
 
     return snap;
 }
