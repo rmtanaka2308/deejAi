@@ -43,6 +43,16 @@ O início é `round(batida × 60 × taxa / BPM)`, com meia amostra arredondada p
 
 A função `effectiveFades` em `core` calcula os fades lineares em amostras. Se a soma ocupar ou ultrapassar o clipe, preserva a proporção, arredonda a entrada e atribui o restante à saída. Os valores em batidas persistidos ficam intactos.
 
-Clipes sobrepostos se somam, inclusive na mesma faixa. Faixas e master ficam em 0 dB. Mixer, roteamento e efeitos do modelo ainda não participam da reprodução. Esticamento, ajuste automático de andamento e tom, loop, crossfade automático e proxies ficam desligados.
+Clipes sobrepostos se somam, inclusive na mesma faixa. Pan, mudo, solo, barramentos, roteamento e efeitos do modelo ainda não participam da reprodução. Esticamento, ajuste automático de andamento e tom, loop, crossfade automático e proxies ficam desligados.
 
-A medição cobre o callback hospedado e as threads trabalhadoras de áudio do Tracktion (`LockFreeMultiThreadedNodePlayer`) depois do aquecimento, com um arquivo por faixa e dois clipes que compartilham uma fonte, inclusive durante edições no clipe sob o cursor e mudanças de BPM (onde uma descontinuidade audível é inerente à mudança). O caso de muitas faixas lendo o mesmo arquivo está na #40. As travas internas do Tracktion seguem a exceção do ADR 0003. O teste inclui tocar, pausar, parar e saltar. A volta de um loop dentro do bloco não está coberta e fica para a fase 3A.
+### Volume da faixa e do master
+
+Na reprodução e na renderização, o ganho da faixa multiplica a soma dos clipes dela. O ganho do master multiplica a soma das faixas. Cada estágio converte `volumeDb` em `10^(dB/20)`, com silêncio exato em −120 dB. Uma faixa em −6 dB e o master em −3 dB dão −9 dB. Os valores positivos podem levar a mistura acima do máximo da saída. Ainda não há limitador.
+
+O grafo usa uma instância de `PlaybackGain` por faixa e outra no master. O controle de volume nativo do Tracktion trabalha com a posição do fader e suaviza o ganho por 15 ms. Isso deslocaria os pontos de uma futura curva linear em dB. Por isso o motor controla o ganho diretamente e deixa o controle nativo do master em 0 dB.
+
+`apply` converte o volume na thread de mensagens. O retrato de cada canal cabe em um `float` atômico sem lock. A troca de valor não remonta o grafo nem transfere memória para a thread de áudio liberar. Cada instância lê o valor ao processar o bloco. Durante a reprodução, uma mudança faz uma rampa linear de ganho de 4 ms a partir do valor que já saiu, mesmo que precise de vários blocos. Em um salto, o novo ataque já recebe o ganho de destino e o transporte cuida da cauda anterior. A renderização usa o valor de destino desde a primeira amostra e não avança a rampa da reprodução.
+
+### Verificação na thread de áudio
+
+A medição cobre o callback hospedado e as threads trabalhadoras de áudio do Tracktion (`LockFreeMultiThreadedNodePlayer`) depois do aquecimento, com um arquivo por faixa e dois clipes que compartilham uma fonte, inclusive durante edições no clipe sob o cursor e mudanças de BPM (onde uma descontinuidade audível é inerente à mudança). O caso de muitas faixas lendo o mesmo arquivo está na #40. As travas internas do Tracktion seguem a exceção do ADR 0003. O teste inclui tocar, pausar, parar, saltar e mudar o volume da faixa e do master. A volta de um loop dentro do bloco não está coberta e fica para a fase 3A.
