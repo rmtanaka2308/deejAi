@@ -1,24 +1,12 @@
 #pragma once
 
+#include "ProjectModel.h"
 #include "Transition.h"
 
 #include <map>
 #include <optional>
 #include <string>
 #include <vector>
-
-namespace deejai
-{
-// Remove it when core/ProjectModel.h brings the same one, with the transition records (F1-18). Until then nothing else
-// may define it, and afterwards this does not compile.
-enum class TransitionType
-{
-    Cut,
-    Fade,
-    Crossfade,
-    BassSwap,
-};
-} // namespace deejai
 
 namespace deejai::mix
 {
