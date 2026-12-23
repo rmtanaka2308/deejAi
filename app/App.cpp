@@ -185,8 +185,12 @@ Browser::Options App::browserOptions()
 
 juce::File App::profileFolder() const
 {
+#if JUCE_WINDOWS
     // The profile is a disposable cache, so it must not roam.
     return juce::File::getSpecialLocation(juce::File::windowsLocalAppData).getChildFile("deejAi/WebView2");
+#else
+    return {};
+#endif
 }
 
 void App::reportMissingWebView()

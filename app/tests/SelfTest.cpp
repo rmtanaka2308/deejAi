@@ -8,6 +8,7 @@
 #include "PlatformFile.h"
 #include "TemporaryProfile.h"
 #include <iostream>
+#include <variant>
 
 namespace
 {
@@ -138,8 +139,13 @@ class SelfTest final : public deejai::App, private juce::Timer
                     [&transport](const juce::String &reply) { transport = juce::JSON::parse(reply); });
         if (!static_cast<bool>(transport["ok"]))
             std::cerr << "Transport self-test failed: " << juce::JSON::toString(transport, true) << std::endl;
-        if (static_cast<bool>(transport["ok"]) && !synchronousChange && static_cast<bool>(result["commandsOk"]) &&
-            result["version"].toString() == getApplicationVersion() && result["status"].toString() == readyMessage)
+        // This program runs the test jobs, but the app itself must refuse them.
+        const auto prepared = App::prepareSelfTestJob({});
+        const auto *refusal = std::get_if<deejai::JobError>(&prepared);
+        const bool refused = refusal != nullptr && refusal->code == deejai::ErrorCode::JobUnavailable;
+        if (refused && static_cast<bool>(transport["ok"]) && !synchronousChange &&
+            static_cast<bool>(result["commandsOk"]) && result["version"].toString() == getApplicationVersion() &&
+            result["status"].toString() == readyMessage)
             setApplicationReturnValue(0);
         else
             std::cerr << "Command self-test failed at revision " << bus.revision()
