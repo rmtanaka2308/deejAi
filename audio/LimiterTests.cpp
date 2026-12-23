@@ -1,6 +1,7 @@
 #include "CommandBus.h"
 #include "PlaybackFixture.h"
 #include <catch2/catch_test_macros.hpp>
+#include <catch2/generators/catch_generators.hpp>
 #include <limits>
 #include <random>
 #include <tracktion_graph/tracktion_graph.h>
@@ -791,6 +792,39 @@ TEST_CASE_METHOD(LimiterFixture, "Volume curves drive the limiter and return to 
     listen(heard, delay);
     // Float rounding on a sum split in different blocks.
     CHECK(firstDifference(slice(heard, delay, frames), rendered, 1e-5f) == -1);
+}
+
+TEST_CASE_METHOD(LimiterFixture, "Two songs with every fader and EQ band at the maximum stay below -1 dBTP",
+                 "[limiter]")
+{
+    // The quiet version stays 25 dB under the ceiling unless the EQ really raises it.
+    const float scale = GENERATE(1.0f, 0.001f);
+    CAPTURE(scale);
+    auto source = loudMusic(2 * rate);
+    for (auto &channel : source)
+        for (float &x : channel)
+            x *= scale / 2.6f;
+    Stereo reversed = source;
+    for (auto &channel : reversed)
+        std::reverse(channel.begin(), channel.end());
+    juce::TemporaryFile other(".wav");
+    write(other.getFile(), reversed);
+    const auto id = generateId();
+    project.media.push_back({id, other.getFile().getFileName().toStdString(), "sha256:b", length});
+    project.tracks.push_back({generateId(), "B", {}, {}, {{second, id, 0, length}}});
+    project.master.volumeDb = 12;
+    for (auto &track : project.tracks)
+    {
+        const auto eq = generateId();
+        track.mixer.volumeDb = 12;
+        track.effects = {{eq, "eq3", {{"lowGainDb", 24}, {"midGainDb", 24}, {"highGainDb", 24}}}};
+        // The bass drops and comes back while everything is at its loudest.
+        track.automation = {{eq + ".lowGainDb", {{1, 24}, {2, -48}, {3, 24}}}};
+    }
+    load(source);
+    const auto audio = engine.render(0, 2 * rate);
+    CHECK(truePeak(audio) < ceiling);
+    CHECK(truePeak(audio) > fromDb(-2));
 }
 
 TEST_CASE_METHOD(LimiterFixture, "Damaged samples never silence the output or reach it", "[limiter]")

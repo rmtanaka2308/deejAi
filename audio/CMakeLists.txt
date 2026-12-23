@@ -1,4 +1,4 @@
-add_library(audio STATIC AudioVersion.cpp MasterLimiter.cpp PlaybackEngine.cpp AudioOutput.cpp PlaybackSession.cpp)
+add_library(audio STATIC AudioVersion.cpp Equalizer.cpp MasterLimiter.cpp PlaybackEngine.cpp AudioOutput.cpp PlaybackSession.cpp)
 target_include_directories(audio PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}")
 target_link_libraries(audio PUBLIC core PRIVATE deejai_tracktion)
 
@@ -7,10 +7,11 @@ if(BUILD_TESTING)
     target_link_libraries(audio_tests PRIVATE audio Catch2::Catch2WithMain)
     add_test(NAME audio.version COMMAND audio_tests)
 
-    add_executable(playback_tests PlaybackTests.cpp AutomationTests.cpp LimiterTests.cpp ../probes/Observe.cpp)
+    add_executable(playback_tests PlaybackTests.cpp AutomationTests.cpp EqualizerTests.cpp LimiterTests.cpp
+        ../probes/Observe.cpp)
     target_include_directories(playback_tests PRIVATE ../probes)
     target_link_libraries(playback_tests PRIVATE audio storage deejai_tracktion Catch2::Catch2WithMain)
-    foreach(suite IN ITEMS hosted render sync syncSequences media lifetime volume limiter limiter_edges)
+    foreach(suite IN ITEMS hosted render sync syncSequences media lifetime volume eq eqMoves limiter limiter_edges)
         add_test(NAME audio.${suite} COMMAND playback_tests "[${suite}]")
         set_tests_properties(audio.${suite} PROPERTIES TIMEOUT 60)
     endforeach()

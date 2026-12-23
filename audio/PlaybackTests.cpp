@@ -937,6 +937,27 @@ TEST_CASE_METHOD(Fixture, "Hosted playback retains the active voice through edit
     playLoud(0);
     settle();
 
+    // The same for an EQ: add it, move a gain, move a corner, follow a curve and remove it.
+    auto withEq = mix.bus->snapshot();
+    const auto eqId = generateId();
+    const auto editEq = [&](std::vector<Effect> effects, std::vector<AutomationCurve> curves) {
+        for (auto *channel : {&withEq.tracks.front().effects, &withEq.master.effects})
+            *channel = effects;
+        for (auto *channel : {&withEq.tracks.front().automation, &withEq.master.automation})
+            *channel = curves;
+        engine.apply(withEq);
+        settle();
+    };
+    editEq({{eqId, "eq3", {{"lowGainDb", -6}}}}, {});
+    // The mix is constant, so all of it is bass, and both channels turn it down.
+    CHECK(level.load() < 0.08f);
+    editEq({{eqId, "eq3", {{"lowGainDb", -48}, {"highGainDb", 3}}}}, {});
+    editEq({{eqId, "eq3", {{"lowGainDb", -48}, {"lowFreqHz", 400}}}}, {});
+    editEq({{eqId, "eq3", {}}}, {{eqId + ".lowGainDb", {{0, 0}, {16, -48}}}});
+    engine.seek(2 * rate);
+    settle();
+    editEq({}, {});
+
     device.request_stop();
     device.join();
     auto *deviceOut = host.engine.getDeviceManager().getDefaultWaveOutDevice();

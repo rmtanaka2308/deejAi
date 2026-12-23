@@ -49,7 +49,7 @@ Onde um clipe começa e termina sai de `startSample` e `heardRange`, em `core/Cl
 
 A função `effectiveFades` em `core` calcula os fades lineares em amostras. Se a soma ocupar ou ultrapassar o clipe, preserva a proporção, arredonda a entrada e atribui o restante à saída. Os valores em batidas persistidos ficam intactos.
 
-Clipes sobrepostos se somam, inclusive na mesma faixa. Pan, mudo, solo, barramentos, roteamento e efeitos do modelo ainda não participam da reprodução. Esticamento, ajuste automático de andamento e tom, loop, crossfade automático e proxies ficam desligados.
+Clipes sobrepostos se somam, inclusive na mesma faixa. Dos efeitos do modelo, só o EQ de três bandas (`eq3`) toca, nas faixas e no master. Pan, mudo, solo, barramentos, roteamento e os outros efeitos ainda não participam da reprodução. Esticamento, ajuste automático de andamento e tom, loop, crossfade automático e proxies ficam desligados.
 
 ### Volume da faixa e do master
 
@@ -61,7 +61,7 @@ A curva é lida por amostra em `automationAt` (`AutomationLine.h`). A cada trech
 
 O andamento vem da sequência que o Tracktion está tocando, e não do retrato. O Tracktion troca essa sequência entre blocos, com a trava dele, e no bloco seguinte leva o cursor para a mesma batida. Com uma cópia nossa, a curva poderia usar o andamento novo com o cursor ainda no lugar antigo.
 
-`apply` monta na thread de mensagens uma cópia imutável com o volume fixo e a curva do canal, só quando algum dos dois mudou. O `AudioHandoff` a entrega por um ponteiro atômico, sem lock e sem remontar o grafo:
+`apply` monta na thread de mensagens uma cópia imutável com o volume, os EQs e as curvas do canal, só quando algum deles mudou. O `AudioHandoff` a entrega por um ponteiro atômico, sem lock e sem remontar o grafo:
 
 1. O áudio anuncia a cópia que vai ler e confere se ela ainda é a atual. Se não for, tenta de novo com a nova.
 2. A thread de mensagens troca a cópia atual e só depois olha o anúncio. Libera as antigas, menos a anunciada, que espera o próximo `apply`.
@@ -69,6 +69,34 @@ O andamento vem da sequência que o Tracktion está tocando, e não do retrato. 
 Como esses acessos têm uma ordem única, ou o áudio vê a troca, ou a thread de mensagens vê o anúncio. A cópia em uso nunca é liberada, e quem libera nunca é o áudio. Isso não depende de o áudio estar rodando: vale com o transporte parado e com o grafo sendo refeito. Só pode haver um leitor por vez em cada canal, o que o grafo ao vivo garante. A renderização lê a cópia atual direto, porque a thread de mensagens espera por ela.
 
 Durante a reprodução, uma edição que muda o ganho no ponto que está tocando faz uma passagem de 4 ms, do último ganho que saiu até a curva, mesmo que precise de vários blocos. Depois disso o ganho segue a curva exatamente. Uma edição em outro ponto da curva não causa passagem nem recomeça a que está em andamento, para não suavizar um trecho íngreme que foi desenhado assim. Em um salto, o novo ataque já recebe o ganho de destino e o transporte cuida da cauda anterior. A renderização usa a curva desde a primeira amostra e não avança a passagem da reprodução.
+
+### EQ de três bandas
+
+O `eq3` muda o ganho dos graves, dos médios e dos agudos de uma faixa ou do master. Ele age antes do volume, dentro do `PlaybackGain`, então pôr ou tirar um EQ não remonta o grafo. Não atrasa o som, e um EQ em 0 dB devolve as mesmas amostras.
+
+**Filtro.** Cada corte é um `ShelfFilter`, um Butterworth de 8ª ordem. Com `g` sendo o ganho e `w` a frequência dividida pela do corte, a resposta é `|H|² = (g² + w¹⁶) / (1 + w¹⁶)`. Com o grave em −48 dB e o corte em 180 Hz, 60 Hz caem 48 dB, 100 Hz caem 40 dB e 300 Hz ficam iguais. O ganho só decide como as saídas do filtro se misturam. A memória do filtro depende apenas do som, por isso uma curva age na amostra exata e não o perturba.
+
+**Curvas.** O parâmetro é `<id do efeito>.lowGainDb`, `.midGainDb` ou `.highGainDb`. Como no volume, a curva soma em dB ao valor fixo e é lida por amostra em `automationAt`. As frequências de corte não aceitam curva. Os comandos ainda recusam curvas de EQ; o motor toca as que já estiverem no retrato.
+
+**Edições ao vivo.** Uma mudança de ganho ou de corte entra em 20 ms. O ganho anda em linha reta na raiz oitava, que é o que o filtro usa. Em linha reta no próprio ganho, a saída de −48 dB seria tão rápida que os sons perto do corte pulariam de fase e estalariam.
+
+**Memória do filtro.** Nasce na thread de mensagens, no `apply` que traz o EQ, e as cópias seguintes a compartilham pelo id do efeito. O áudio só chega a ela pela cópia que está lendo. Um EQ removido primeiro vai a 0 dB. O áudio avisa quando chegou lá, e um `apply` posterior o tira da lista. A memória é liberada na thread de mensagens, junto com a última cópia que a contém.
+
+**Tempo para se acertar.** Um salto, um play ou uma parada esvaziam o filtro, que precisa ouvir um pouco de som para saber o que é grave. Isso só aparece quando o grave está sendo segurado. Com o corte em 180 Hz e −48 dB, o que escapa de um tom de 50 ou 80 Hz fica 15 dB abaixo do original nos primeiros 5 ms, 27 dB após 10 ms, 40 dB após 20 ms e assenta em 60 ms. Pode soar como um toque grave muito curto e fraco, sem estalo. Quanto mais baixo o corte, maior a demora: com 60 Hz, leva cerca de 100 ms. A troca de um arquivo em uso não esvazia o filtro. A renderização também não sofre com isso, porque o Tracktion toca 0,25 s antes do trecho pedido.
+
+**Amostras inválidas** (NaN, infinito ou acima de +120 dBFS) viram silêncio antes do filtro, que de outro modo nunca as esqueceria.
+
+Custo do bloco inteiro em Release, em um Ryzen 7 3800X, com 256 amostras a 48 kHz (prazo de 5,33 ms). É a mediana de três rodadas de 1.800 blocos:
+
+| Bloco | 2 faixas | 32 faixas |
+| --- | --- | --- |
+| Sem EQ, antes desta mudança | 0,09 ms | 0,21 ms |
+| Sem EQ | 0,09 ms | 0,20 ms |
+| Um EQ fixo por faixa, em duas bandas | 0,12 ms | 0,31 ms |
+| Um EQ com duas curvas por faixa | 0,13 ms | 0,31 ms |
+| Um EQ por faixa, 5 s depois de o som acabar | 0,08 ms | 0,16 ms |
+
+No silêncio, o filtro para de trabalhar assim que se esvazia, então números muito pequenos não o deixam lento.
 
 ### Limitador do master
 
@@ -99,4 +127,4 @@ Custo em Release, em um Ryzen 7 3800X, com blocos de 256 amostras a 48 kHz (praz
 | Com um salto | 0,15 ms | 0,36 ms |
 ### Verificação na thread de áudio
 
-A medição cobre o callback hospedado e as threads trabalhadoras de áudio do Tracktion (`LockFreeMultiThreadedNodePlayer`) depois do aquecimento, com um arquivo por faixa e dois clipes que compartilham uma fonte, inclusive durante edições no clipe sob o cursor e mudanças de BPM (onde uma descontinuidade audível é inerente à mudança). O caso de muitas faixas lendo o mesmo arquivo está na #40. As travas internas do Tracktion seguem a exceção do ADR 0003. O teste inclui tocar, pausar, parar, saltar e mudar o volume e a curva da faixa e do master e reduzir o ganho no limitador. A volta de um loop dentro do bloco não está coberta e fica para a fase 3A.
+A medição cobre o callback hospedado e as threads trabalhadoras de áudio do Tracktion (`LockFreeMultiThreadedNodePlayer`) depois do aquecimento, com um arquivo por faixa e dois clipes que compartilham uma fonte, inclusive durante edições no clipe sob o cursor e mudanças de BPM (onde uma descontinuidade audível é inerente à mudança). O caso de muitas faixas lendo o mesmo arquivo está na #40. As travas internas do Tracktion seguem a exceção do ADR 0003. O teste inclui tocar, pausar, parar, saltar, mudar o volume e a curva da faixa e do master, reduzir o ganho no limitador e pôr, mudar e remover um EQ. Outro teste chama o canal com EQ diretamente e exige zero alocações, liberações, travas e esperas. A volta de um loop dentro do bloco não está coberta e fica para a fase 3A.

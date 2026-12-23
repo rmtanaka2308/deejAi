@@ -182,6 +182,7 @@ Regras do formato:
 - Todo objeto tem um `id` estável (UUID). Ferramentas MCP e desfazer usam esses ids, nunca índices.
 - Tempo em **batidas** (número com casas decimais) para posições na linha do tempo, e em **amostras** dentro do arquivo de origem. Assim mudar o BPM não quebra o arranjo.
 - Volume em dB, pan de -1 a 1, parâmetros de efeito no valor real (Hz, ms, dB).
+- No EQ (`eq3`), o ganho do grave vai de -48 a 24 dB; o do médio e o do agudo, de -24 a 24 dB. O grave desce mais para que o de uma música suma sob o da outra na troca de graves.
 - Um clipe guarda em amostras do arquivo original de onde o áudio sai (`sourceOffsetSamples`) e quanto dele usa (`lengthSamples`). Ao mudar o BPM, o início acompanha a batida e o áudio mantém velocidade e duração; podem surgir espaços ou sobreposições.
 - O campo opcional `stretch` do clipe guarda a velocidade dele, sem mudar o tom: `speed` diz quantas vezes mais rápido que o original ele toca, de 2/3 a 3/2. Sem o campo, vale 1. O clipe dura `lengthSamples` ÷ `speed`. Só um comando que peça isso muda a velocidade, e dividir o clipe a copia para as duas partes ([ADR 0009](adr/0009-transicao-entre-musicas.md)). O motor ainda não toca clipe com velocidade diferente de 1: ele fica em silêncio.
 - Automação é uma curva por parâmetro, na faixa ou no master, no campo opcional `automation`. Cada ponto é `[batida, valor]`. Os pontos ficam em ordem de batida, sem batida repetida. Sem o campo, não há curva. Por enquanto só `volumeDb` é aceito, e os barramentos não têm automação.
