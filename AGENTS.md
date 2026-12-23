@@ -4,7 +4,7 @@ Valem para qualquer agente (Claude, Codex, Antigravity) e para pessoas. O quê c
 
 ## Comandos
 
-- Todas as checagens: `scripts/check.sh` (Git Bash no Windows). Só formatação e tipos: `scripts/check.sh --rapido`.
+- Só formatação e tipos: `scripts/check.sh --rapido` (Git Bash no Windows). Todas as checagens: `scripts/check.sh`, que só se usa quando a CI não vai compilar.
 - Só os testes de uma área, enquanto trabalha: `scripts/check.sh --so '^media\.'`. O filtro é uma expressão regular sobre o nome do teste (`core.`, `audio.`, `media.`, `contract.`, `storage.`, `bridge.`, `ui.`, `app.`, `session.`, `stretch.`, `mix.`, `tracktion.`, `build.`). Motor de áudio e correções do Tracktion: `'^(audio|session|tracktion|build)\.'`.
 - Build e testes no Windows: `build.cmd debug` ou `build.cmd release`; com `abrir` no fim, abre o programa.
 - Linux: `cmake --preset linux-debug`, `cmake --build --preset linux-debug`, `ctest --preset linux-debug`.
@@ -44,7 +44,7 @@ Algumas regras também são checadas por máquina: a CI e as regras de bloqueio 
 2. Um branch por tarefa, saído da `main`: `feat/…`, `fix/…`, `docs/…` ou `chore/…`.
 3. **Testes de aceite primeiro.** Antes de escrever o código, o autor escreve poucos testes que dizem quando a tarefa está pronta, de preferência de ponta a ponta ou de renderização. Mostra quais falham hoje e por quê, e para. Claude aprova os testes antes do código, porque é mais barato corrigir um mal-entendido nesse ponto. Depois de aprovados, eles só mudam com explicação no pull request. Vale para tarefa de código com comportamento novo; correção pequena, documentação e configuração podem pular.
 4. Mudança pequena, só o que a tarefa pede. Problema encontrado fora do escopo vira issue nova.
-5. Antes de abrir ou atualizar o pull request, rode `scripts/check.sh`. Diga no pull request o que ele pulou.
+5. Antes de abrir ou atualizar o pull request, rode `scripts/check.sh --rapido` e os testes da área que você mudou (`--so`). O resto fica com a CI. Diga no pull request o que você rodou.
    - A etiqueta `sem-build` faz a CI do pull request pular a compilação e os testes; a formatação continua, e a `main` compila tudo depois de integrar. Vale só para o commit em que foi colocada: um commit novo compila de novo, e para pular outra vez é preciso tirar e colocar a etiqueta. Serve para mudança que não altera o que roda, como comentários. Só o dono do projeto decide usá-la: nenhum agente a coloca sem que ele peça naquele pull request.
 6. Um pull request por tarefa, dizendo o que mudou, como foi testado e o que **não** foi verificado. Prefira pull requests pequenos, por volta de 800 linhas sem contar arquivo gerado; acima disso, divida se der para revisar melhor em partes que funcionam sozinhas.
 7. Entra na `main` com CI verde, a revisão descrita em [Papéis](#papéis) e comentários resolvidos. Mudança em uma área que o dono do projeto decide espera a aprovação dele.
@@ -63,7 +63,7 @@ Nunca desligue, pule ou afrouxe um teste para a CI passar. Nunca diga que testou
 
 A CI já roda tudo no Windows (debug e release) e no Linux a cada envio. Repetir a suíte inteira à toa ocupa a máquina e faz os testes dos outros agentes estourarem o tempo.
 
-- Enquanto trabalha, rode só os testes do que mudou. Rode `scripts/check.sh` completo uma vez, no fim, e de novo só se o código mudar depois.
+- Rode só os testes do que mudou. Não rode `scripts/check.sh` completo no PC, porque a CI faz o mesmo e nada entra sem ela verde (decisão do dono do projeto, 23/12/2026). A exceção é quando a CI pula a compilação de código.
 - Não repita teste que já passou nem compare desempenho entre versões sem que a tarefa peça.
 - Confira o quanto for preciso em defeito difícil de reproduzir, thread de áudio, formato do projeto salvo e correções do Tracktion.
 - Em tarefa de desempenho, meça antes, ataque a maior causa, fique só com a mudança claramente mais rápida e mostre os tempos de antes e depois.
