@@ -26,6 +26,7 @@ extern "C"
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
+#include <deque>
 #include <exception>
 #include <limits>
 #include <memory>
@@ -68,24 +69,30 @@ constexpr double kKnownDurationDamageSilenceRatio = 0.25;
 // damage silence budget so healthy sparse tracks are never truncated).
 // - When container/stream duration is known: allow at most declared duration
 //   plus 1 s of tolerance, capped absolutely at 10 minutes (600 s).
-// - When duration is unknown: cap at 60 s (consistent with video offset cap).
+// - When it is not declared (common in browser recordings): the same 600 s. A
+//   hostile file can declare any duration, so a lower cap would protect nothing.
+//   Past the cap, the audio before the pause is kept and the result is truncated.
 // - Also enforce a 256 MiB output ceiling across all sample rates/channels so
 //   even high-rate hostile files cannot expand into gigabytes of silence.
 constexpr double kMaxAbsoluteTimelineGapSilenceSec = 600.0;
-constexpr double kUnknownDurationTimelineGapSilenceSec = 60.0;
 constexpr std::uint64_t kMaxTimelineGapSilenceBytes = 256ULL * 1024ULL * 1024ULL;
 
-// Thresholds for detecting genuine timeline pauses in sparse-capable containers
-// (Matroska, MP4, Ogg, etc.) against an anchored timeline (anchorPts + decoded
-// source duration since anchor) instead of frame-to-frame deltas:
-// - 50 ms anchor deviation stays safely above +/-20 ms (40 ms peak-to-peak) PTS
-//   jitter seen in mobile/browser recordings, so oscillating PTS never inserts
-//   spurious silence.
-// - 10 ms single-frame forward step prevents slow clock drift (e.g. +0.02% over
-//   10 min = +120 ms cumulative, < 1 ms/frame) from opening holes in continuous
-//   audio while still catching real pauses and silently dropped frames.
+// Thresholds for telling real pauses and lost packets from inexact timestamps in
+// sparse-capable containers (Matroska, MP4, Ogg, etc.). See ContainerClock.
+// - 50 ms stays safely above +/-20 ms (40 ms peak-to-peak) PTS jitter seen in
+//   mobile/browser recordings.
+// - 10 ms single-frame forward step marks where the audio is missing, so slow
+//   clock drift alone never opens a hole.
 constexpr double kContainerTimelineGapAnchorThresholdSec = 0.050;
 constexpr double kContainerTimelineGapStepThresholdSec = 0.010;
+// Frames held in memory to confirm a jump, and past frames that show how much the timestamps oscillate.
+constexpr std::size_t kContainerLookaheadFrames = 7;
+constexpr std::size_t kContainerHistoryFrames = 16;
+// Just above the 0.1% of the worst real clocks. The faster the clock may drift, the more lost audio looks like drift.
+constexpr double kMaxClockDrift = 0.0012;
+// Containers that store milliseconds put consecutive timestamps up to 1 ms off, on either side.
+constexpr double kPtsRoundingSec = 0.002;
+constexpr double kLostPacketStepSec = 0.003;
 
 constexpr int kMaxResamplerChunkFrames = 65536;
 
@@ -617,6 +624,119 @@ class ProgressTracker
     double lastReported_ = 0.0;
 };
 
+// Decides how much audio is missing before a frame of a container whose timestamps are inexact: the clock
+// drifts against the samples, every timestamp oscillates, and a single one can be plain wrong.
+//
+// It works on leads: how far a timestamp is ahead of the audio written so far. A pause raises the lead of the
+// frame and of all the frames after it. Drift raises it slowly, and is not missing audio.
+class ContainerClock
+{
+  public:
+    struct Reading
+    {
+        double levelSec = 0.0;   // The lead, without the oscillation of this one frame.
+        double lowestSec = 0.0;  // The lead that the frames after it confirm.
+        double missingSec = 0.0; // The part of the level that is not drift.
+        bool isPause = false;
+    };
+
+    // `leads` starts with the current frame and goes on with the frames after it, up to the next jump.
+    Reading read(const std::vector<double> &leads, double stepSec) const
+    {
+        std::vector<double> sorted(leads);
+        std::sort(sorted.begin(), sorted.end());
+        Reading reading;
+        reading.lowestSec = sorted.front();
+        // One wrong timestamp, far below several others, must not hide a pause either.
+        if (sorted.size() > 3 && sorted[1] - sorted[0] > kContainerTimelineGapAnchorThresholdSec)
+            reading.lowestSec = sorted[1];
+        // A healthy file keeps its exact timestamp. The middle of the group is only for frames that disagree.
+        const auto agrees = [&](double lead) { return std::abs(lead - leads.front()) <= kPtsRoundingSec; };
+        const auto next = leads.begin() + 1;
+        reading.levelSec = std::all_of(next, next + std::min<std::ptrdiff_t>(2, leads.end() - next), agrees)
+                               ? leads.front()
+                               : median(sorted);
+        reading.missingSec = reading.levelSec - driftSec_;
+        reading.isPause = stepSec > kContainerTimelineGapStepThresholdSec &&
+                          leads.front() - driftSec_ > kContainerTimelineGapAnchorThresholdSec &&
+                          reading.lowestSec - driftSec_ > kContainerTimelineGapAnchorThresholdSec - kPtsRoundingSec;
+
+        // No clear jump adds up to the lead, yet it grew faster than a clock drifts: packets were lost one by
+        // one, hidden by the oscillation, and what was taken for drift meanwhile was lost audio too.
+        if (reading.isPause && !history_.empty() &&
+            reading.lowestSec - maxHistory() < kContainerTimelineGapAnchorThresholdSec - kPtsRoundingSec)
+        {
+            reading.missingSec = reading.levelSec - driftAtLastFillSec_;
+        }
+        return reading;
+    }
+
+    // Records the frame once placed. `filled` tells whether missingSec of silence went before it, and
+    // `leadSec` is what is left of its own lead.
+    void advance(const Reading &reading, double leadSec, bool filled)
+    {
+        if (filled)
+        {
+            driftSec_ = driftAtLastFillSec_ = reading.levelSec - reading.missingSec;
+            lostSec_ = 0.0;
+            history_.clear();
+        }
+        else if (history_.size() > kContainerLookaheadFrames &&
+                 reading.lowestSec - lostSec_ - maxHistory() > kLostPacketStepSec)
+        {
+            // A jump too small to fill yet. Remembering it keeps it from being taken for drift.
+            std::vector<double> sorted(history_);
+            std::sort(sorted.begin(), sorted.end());
+            lostSec_ = reading.levelSec - median(sorted);
+        }
+
+        if (history_.size() == kContainerHistoryFrames)
+            history_.erase(history_.begin());
+        history_.push_back(leadSec - lostSec_);
+
+        // The drift moves only when every recent timestamp is on the same side of it.
+        if (history_.size() == kContainerHistoryFrames)
+        {
+            const auto [low, high] = std::minmax_element(history_.begin(), history_.end());
+            const double maxMoveSec = kMaxClockDrift * unreadAudioSec_;
+            if (driftSec_ < *low - kPtsRoundingSec)
+                driftSec_ += std::min(maxMoveSec, *low - kPtsRoundingSec - driftSec_);
+            else if (driftSec_ > *high + kPtsRoundingSec)
+                driftSec_ -= std::min(maxMoveSec, driftSec_ - *high - kPtsRoundingSec);
+        }
+        unreadAudioSec_ = 0.0;
+    }
+
+    void addAudio(double seconds)
+    {
+        unreadAudioSec_ += seconds;
+    }
+
+  private:
+    static double median(const std::vector<double> &sorted)
+    {
+        return sorted[(sorted.size() - 1) / 2];
+    }
+
+    double maxHistory() const
+    {
+        return *std::max_element(history_.begin(), history_.end());
+    }
+
+    std::vector<double> history_; // Recent leads without the jumps in lostSec_.
+    double driftSec_ = 0.0;
+    double driftAtLastFillSec_ = 0.0;
+    double lostSec_ = 0.0;
+    double unreadAudioSec_ = 0.0;
+};
+
+struct DecodedFrame
+{
+    std::unique_ptr<AVFrame, AvFrameDeleter> frame;
+    std::optional<double> ptsSec;
+    double durationSec = 0.0;
+};
+
 struct ResamplerState
 {
     std::unique_ptr<SwrContext, SwrContextDeleter> swr;
@@ -955,7 +1075,7 @@ std::int64_t computeMaxTimelineGapSilenceSamples(double knownDurationSec, int ta
 {
     const double timeCapSec = knownDurationSec > 0.0
                                   ? std::min(knownDurationSec + 1.0, kMaxAbsoluteTimelineGapSilenceSec)
-                                  : kUnknownDurationTimelineGapSilenceSec;
+                                  : kMaxAbsoluteTimelineGapSilenceSec;
     const auto timeCapSamples =
         static_cast<std::int64_t>(std::llround(timeCapSec * static_cast<double>(targetSampleRate)));
     const std::uint64_t bytesPerFrame = static_cast<std::uint64_t>(std::max(1, outputChannels)) * sizeof(float);
@@ -963,7 +1083,8 @@ std::int64_t computeMaxTimelineGapSilenceSamples(double knownDurationSec, int ta
     return std::min(timeCapSamples, byteCapSamples);
 }
 
-std::string buildWarningSummary(std::uint64_t corruptPackets, bool truncated, std::int64_t silenceFilledSamples)
+std::string buildWarningSummary(std::uint64_t corruptPackets, bool truncated, bool stoppedAtPause,
+                                std::int64_t silenceFilledSamples)
 {
     std::string summary;
     if (corruptPackets > 0)
@@ -976,7 +1097,8 @@ std::string buildWarningSummary(std::uint64_t corruptPackets, bool truncated, st
     {
         if (!summary.empty())
             summary += "; ";
-        summary += "source stream ended unexpectedly (truncated)";
+        summary += stoppedAtPause ? "audio after a pause over the safety limit was not imported (truncated)"
+                                  : "source stream ended unexpectedly (truncated)";
     }
     return summary;
 }
@@ -1278,13 +1400,19 @@ DecodeResult decodeToWavWithHooks(const DecodeOptions &options, const DecodeHook
         std::int64_t timelineGapSilenceSamples = 0;
         bool truncated = false;
         bool lastPacketFailed = false;
-        bool hitDamageSilenceLimit = false;
+        bool hitSilenceLimit = false;
+        bool stoppedAtPause = false;
         std::int64_t leadingOffsetSamples = 0;
 
         // Track both the previous frame end (for contiguous elementary streams
         // and single-step jump detection) and an anchored continuous timeline
         // (anchorPts + exact source duration decoded since anchor) for container
-        // formats whose packet PTS can jitter or drift.
+        // formats whose packet PTS can jitter or drift. There, frames wait in a
+        // short queue so that the ones after a jump can confirm it.
+        const bool isContiguousElementary =
+            formatCtx->iformat != nullptr && isContiguousElementaryAudioDemuxer(formatCtx->iformat->name);
+        std::deque<DecodedFrame> queuedFrames;
+        ContainerClock containerClock;
         std::optional<double> lastGoodFrameEndSec;
         std::optional<double> anchorPtsSec;
         double anchorDecodedBaseSec = 0.0;
@@ -1314,7 +1442,7 @@ DecodeResult decodeToWavWithHooks(const DecodeOptions &options, const DecodeHook
                 samplesToWrite > (maxDamageSilenceSamples - silenceFilledSamples))
             {
                 truncated = true;
-                hitDamageSilenceLimit = true;
+                hitSilenceLimit = true;
                 return false;
             }
 
@@ -1365,11 +1493,24 @@ DecodeResult decodeToWavWithHooks(const DecodeOptions &options, const DecodeHook
             const std::int64_t maxGapSamples =
                 computeMaxTimelineGapSilenceSamples(knownDurationSec, options.targetSampleRate, outputChannels);
             const double maxGapSec = static_cast<double>(maxGapSamples) / static_cast<double>(options.targetSampleRate);
-            if (!std::isfinite(gapSec) || gapSec > maxGapSec + 1.0)
-            {
-                fatalError = DecodeError{DecodeErrorCode::CorruptedData, "Audio timeline PTS gap exceeds safety limit"};
+            // A file that declares its duration contradicts itself with a gap this long. One that does not is
+            // still good up to the pause.
+            const auto refuseGap = [&] {
+                if (knownDurationSec > 0.0)
+                {
+                    fatalError =
+                        DecodeError{DecodeErrorCode::CorruptedData, "Audio timeline PTS gap exceeds safety limit"};
+                }
+                else
+                {
+                    truncated = true;
+                    hitSilenceLimit = true;
+                    stoppedAtPause = true;
+                }
                 return false;
-            }
+            };
+            if (!std::isfinite(gapSec) || gapSec > maxGapSec + 1.0)
+                return refuseGap();
 
             const auto samplesToWrite =
                 static_cast<std::int64_t>(std::llround(gapSec * static_cast<double>(options.targetSampleRate)));
@@ -1379,8 +1520,7 @@ DecodeResult decodeToWavWithHooks(const DecodeOptions &options, const DecodeHook
             if (timelineGapSilenceSamples >= maxGapSamples ||
                 samplesToWrite > (maxGapSamples - timelineGapSilenceSamples))
             {
-                fatalError = DecodeError{DecodeErrorCode::CorruptedData, "Audio timeline PTS gap exceeds safety limit"};
-                return false;
+                return refuseGap();
             }
 
             return writeTimelineGapSamples(samplesToWrite);
@@ -1431,43 +1571,61 @@ DecodeResult decodeToWavWithHooks(const DecodeOptions &options, const DecodeHook
             if (targetSilence > remainingBudget - pendingEstimatedLostTargetSamples)
             {
                 truncated = true;
-                hitDamageSilenceLimit = true;
+                hitSilenceLimit = true;
                 return false;
             }
             pendingEstimatedLostTargetSamples += targetSilence;
             return true;
         };
 
-        auto processDecodedFrame = [&](const AVFrame *decoded) -> bool {
-            if (decoded->nb_samples <= 0)
-                return true;
+        // Leads of a frame and of the queued frames after it, as if no silence came before them.
+        // Stops at the next jump, which belongs to a later pause.
+        std::vector<double> leads;
+        auto collectLeads = [&](double framePtsSec, double audioEndSec, double frameDurationSec) {
+            leads.assign(1, framePtsSec - audioEndSec);
+            double highest = leads.front();
+            double endSec = audioEndSec + frameDurationSec;
+            for (const auto &next : queuedFrames)
+            {
+                if (next.ptsSec.has_value())
+                {
+                    const double lead = *next.ptsSec - endSec;
+                    if (lead - highest > kContainerTimelineGapAnchorThresholdSec)
+                        break;
+                    highest = std::max(highest, lead);
+                    leads.push_back(lead);
+                }
+                endSec += next.durationSec;
+            }
+        };
 
-            const int frameRate = decoded->sample_rate > 0 ? decoded->sample_rate : codecCtx->sample_rate;
+        auto processDecodedFrame = [&](const DecodedFrame &current) -> bool {
+            const AVFrame *decoded = current.frame.get();
+            const int frameRate = decoded->sample_rate;
             const int frameChannels = decoded->ch_layout.nb_channels;
             const auto frameFmt = static_cast<AVSampleFormat>(decoded->format);
+            std::optional<double> framePtsSec = current.ptsSec;
 
-            if (frameRate < kMinSampleRate || frameRate > kMaxSampleRate || frameChannels <= 0 ||
-                frameChannels > kMaxSourceChannels || frameFmt == AV_SAMPLE_FMT_NONE)
-            {
-                ++corruptPackets;
-                return true;
-            }
-
-            std::optional<double> framePtsSec;
-            const std::int64_t rawPts =
-                decoded->best_effort_timestamp != AV_NOPTS_VALUE ? decoded->best_effort_timestamp : decoded->pts;
-            if (rawPts != AV_NOPTS_VALUE && audioStream->time_base.den > 0)
-            {
-                const double sec = static_cast<double>(rawPts) * av_q2d(audioStream->time_base);
-                if (std::isfinite(sec))
-                    framePtsSec = sec;
-            }
+            // Where the audio already written ends on the container timeline, and what the timestamps say.
+            const std::optional<double> audioEndSec = expectedAnchorEndSec();
+            const bool readsContainerClock =
+                !isContiguousElementary && framePtsSec.has_value() && audioEndSec.has_value();
+            ContainerClock::Reading clockReading;
+            double leadSec = 0.0;
 
             bool reanchorToCurrentFrame = false;
 
             if (goodFramesDecoded == 0)
             {
                 reanchorToCurrentFrame = true;
+                if (framePtsSec.has_value())
+                {
+                    // The first timestamp places the whole audio, so do not trust it alone against all the others.
+                    collectLeads(*framePtsSec, *framePtsSec, current.durationSec);
+                    std::sort(leads.begin(), leads.end());
+                    if (leads.size() > 2 && leads[leads.size() - 2] < -kContainerTimelineGapAnchorThresholdSec)
+                        *framePtsSec += leads[(leads.size() - 1) / 2];
+                }
                 initialSourceRate = frameRate;
                 initialSourceChannels = frameChannels;
                 outputChannels = (frameChannels == 1) ? 1 : 2;
@@ -1568,7 +1726,7 @@ DecodeResult decodeToWavWithHooks(const DecodeOptions &options, const DecodeHook
                             if (!std::isfinite(damageLeadSec) || damageLeadSec > maxDamageSec + 1.0)
                             {
                                 truncated = true;
-                                hitDamageSilenceLimit = true;
+                                hitSilenceLimit = true;
                                 return false;
                             }
 
@@ -1655,7 +1813,7 @@ DecodeResult decodeToWavWithHooks(const DecodeOptions &options, const DecodeHook
                         if (!std::isfinite(gapSec) || gapSec > maxDamageSec + 1.0)
                         {
                             truncated = true;
-                            hitDamageSilenceLimit = true;
+                            hitSilenceLimit = true;
                             return false;
                         }
                         if (gapSec > 0.0005)
@@ -1676,13 +1834,15 @@ DecodeResult decodeToWavWithHooks(const DecodeOptions &options, const DecodeHook
             }
             else if (pendingDamageDetected || (lastGoodFrameEndSec.has_value() && framePtsSec.has_value()))
             {
-                const bool isContiguousElementary =
-                    formatCtx->iformat != nullptr && isContiguousElementaryAudioDemuxer(formatCtx->iformat->name);
                 const bool hasStepGap = lastGoodFrameEndSec.has_value() && framePtsSec.has_value();
                 const double stepGapSec = hasStepGap ? (*framePtsSec - *lastGoodFrameEndSec) : 0.0;
-                const std::optional<double> anchorEndSec = expectedAnchorEndSec();
-                const bool hasAnchorGap = anchorEndSec.has_value() && framePtsSec.has_value();
-                const double anchorGapSec = hasAnchorGap ? (*framePtsSec - *anchorEndSec) : 0.0;
+                if (readsContainerClock)
+                {
+                    leadSec = *framePtsSec - *audioEndSec;
+                    collectLeads(*framePtsSec, *audioEndSec, current.durationSec);
+                    clockReading = containerClock.read(leads, stepGapSec);
+                }
+                const double anchorGapSec = clockReading.missingSec;
                 const double maxDamageSec =
                     static_cast<double>(maxDamageSilenceSamples) / static_cast<double>(options.targetSampleRate);
 
@@ -1692,7 +1852,7 @@ DecodeResult decodeToWavWithHooks(const DecodeOptions &options, const DecodeHook
                     pendingDamageDetected = false;
                     pendingEstimatedLostTargetSamples = 0;
 
-                    if (!isContiguousElementary && hasAnchorGap)
+                    if (readsContainerClock)
                     {
                         // Anchored container recovery: charge at most the
                         // estimated lost duration to the damage budget and
@@ -1714,7 +1874,7 @@ DecodeResult decodeToWavWithHooks(const DecodeOptions &options, const DecodeHook
                             if (!std::isfinite(anchorGapSec) || anchorGapSec > maxCombinedSec + 1.0)
                             {
                                 truncated = true;
-                                hitDamageSilenceLimit = true;
+                                hitSilenceLimit = true;
                                 return false;
                             }
 
@@ -1729,7 +1889,7 @@ DecodeResult decodeToWavWithHooks(const DecodeOptions &options, const DecodeHook
                                 if (damagePart > remainingDamageBudget || pausePart > remainingGapBudget)
                                 {
                                     truncated = true;
-                                    hitDamageSilenceLimit = true;
+                                    hitSilenceLimit = true;
                                     return false;
                                 }
 
@@ -1744,9 +1904,10 @@ DecodeResult decodeToWavWithHooks(const DecodeOptions &options, const DecodeHook
                         {
                             if (!emitBoundedDamageSilence(estimatedLost))
                                 return false;
-                            if (anchorPtsSec.has_value())
-                                anchorDecodedBaseSec +=
-                                    static_cast<double>(estimatedLost) / static_cast<double>(options.targetSampleRate);
+                            const double filledSec =
+                                static_cast<double>(estimatedLost) / static_cast<double>(options.targetSampleRate);
+                            anchorDecodedBaseSec += filledSec;
+                            leadSec -= filledSec;
                         }
                     }
                     else
@@ -1761,7 +1922,7 @@ DecodeResult decodeToWavWithHooks(const DecodeOptions &options, const DecodeHook
                             if (!std::isfinite(stepGapSec) || stepGapSec > maxDamageSec + 1.0)
                             {
                                 truncated = true;
-                                hitDamageSilenceLimit = true;
+                                hitSilenceLimit = true;
                                 return false;
                             }
                             silenceToEmit = static_cast<std::int64_t>(
@@ -1795,7 +1956,7 @@ DecodeResult decodeToWavWithHooks(const DecodeOptions &options, const DecodeHook
                         if (!std::isfinite(stepGapSec) || stepGapSec > maxDamageSec + 1.0)
                         {
                             truncated = true;
-                            hitDamageSilenceLimit = true;
+                            hitSilenceLimit = true;
                             return false;
                         }
                         const auto silenceToEmit = static_cast<std::int64_t>(
@@ -1804,17 +1965,22 @@ DecodeResult decodeToWavWithHooks(const DecodeOptions &options, const DecodeHook
                             return false;
                     }
                 }
-                else if (hasAnchorGap && hasStepGap && anchorGapSec > kContainerTimelineGapAnchorThresholdSec &&
-                         stepGapSec > kContainerTimelineGapStepThresholdSec)
+                else if (clockReading.isPause)
                 {
                     // Legitimate timeline pause (or silently dropped frames) in
-                    // a sparse-capable container: emit the anchored deviation
-                    // without consuming the damage budget or marking truncated,
-                    // then re-anchor so jitter never accumulates and slow clock
-                    // drift never opens holes.
+                    // a sparse-capable container: emit what is missing without
+                    // consuming the damage budget or marking truncated, then
+                    // re-anchor so rounding never accumulates.
                     if (!emitTimelineGapSilence(anchorGapSec))
                         return false;
                     reanchorToCurrentFrame = true;
+                }
+
+                if (readsContainerClock)
+                {
+                    if (reanchorToCurrentFrame)
+                        leadSec -= clockReading.missingSec;
+                    containerClock.advance(clockReading, leadSec, reanchorToCurrentFrame);
                 }
             }
 
@@ -1833,15 +1999,16 @@ DecodeResult decodeToWavWithHooks(const DecodeOptions &options, const DecodeHook
 
             ++goodFramesDecoded;
             lastGoodFrameSourceSamples = decoded->nb_samples;
-            const double frameDurationSec = static_cast<double>(decoded->nb_samples) / frameRate;
+            containerClock.addAudio(current.durationSec);
             if (framePtsSec.has_value())
-                lastGoodFrameEndSec = *framePtsSec + frameDurationSec;
+                lastGoodFrameEndSec = *framePtsSec + current.durationSec;
             else if (lastGoodFrameEndSec.has_value())
-                *lastGoodFrameEndSec += frameDurationSec;
+                *lastGoodFrameEndSec += current.durationSec;
 
             if ((reanchorToCurrentFrame || !anchorPtsSec.has_value()) && framePtsSec.has_value())
             {
-                anchorPtsSec = *framePtsSec;
+                // What is left of the lead is drift or oscillation, and stays.
+                anchorPtsSec = *framePtsSec - leadSec;
                 anchorDecodedBaseSec = 0.0;
                 anchorSampleRate = frameRate;
                 anchorDecodedSamples = decoded->nb_samples;
@@ -1870,6 +2037,61 @@ DecodeResult decodeToWavWithHooks(const DecodeOptions &options, const DecodeHook
             return true;
         };
 
+        // Writes queued frames until only `keep` are left. After a failure nothing else may be written.
+        auto processQueuedFrames = [&](std::size_t keep) -> bool {
+            while (queuedFrames.size() > keep)
+            {
+                const DecodedFrame current = std::move(queuedFrames.front());
+                queuedFrames.pop_front();
+                if (!processDecodedFrame(current))
+                {
+                    queuedFrames.clear();
+                    return false;
+                }
+            }
+            return true;
+        };
+
+        auto acceptDecodedFrame = [&](AVFrame *decoded) -> bool {
+            if (decoded->nb_samples <= 0)
+                return true;
+
+            if (decoded->sample_rate <= 0)
+                decoded->sample_rate = codecCtx->sample_rate;
+            if (decoded->sample_rate < kMinSampleRate || decoded->sample_rate > kMaxSampleRate ||
+                decoded->ch_layout.nb_channels <= 0 || decoded->ch_layout.nb_channels > kMaxSourceChannels ||
+                decoded->format == AV_SAMPLE_FMT_NONE)
+            {
+                ++corruptPackets;
+                return true;
+            }
+
+            DecodedFrame next;
+            const std::int64_t rawPts =
+                decoded->best_effort_timestamp != AV_NOPTS_VALUE ? decoded->best_effort_timestamp : decoded->pts;
+            if (rawPts != AV_NOPTS_VALUE && audioStream->time_base.den > 0)
+            {
+                const double sec = static_cast<double>(rawPts) * av_q2d(audioStream->time_base);
+                if (std::isfinite(sec))
+                    next.ptsSec = sec;
+            }
+            next.durationSec = static_cast<double>(decoded->nb_samples) / decoded->sample_rate;
+            next.frame.reset(av_frame_alloc());
+            if (!next.frame)
+            {
+                fatalError = DecodeError{DecodeErrorCode::InternalError, "Failed to allocate AVFrame"};
+                return false;
+            }
+            av_frame_move_ref(next.frame.get(), decoded);
+            queuedFrames.push_back(std::move(next));
+            return processQueuedFrames(isContiguousElementary ? 0 : kContainerLookaheadFrames);
+        };
+
+        // The frames before a lost packet must be written first, or the silence would land before them.
+        auto recordLostPacket = [&](const AVPacket *pkt) -> bool {
+            return processQueuedFrames(0) && recordLostPacketEstimate(pkt);
+        };
+
         auto drainCodecFrames = [&](bool &producedAnyFrame) -> int {
             producedAnyFrame = false;
             for (;;)
@@ -1885,7 +2107,7 @@ DecodeResult decodeToWavWithHooks(const DecodeOptions &options, const DecodeHook
                     return recvRet;
 
                 producedAnyFrame = true;
-                const bool ok = processDecodedFrame(frame.get());
+                const bool ok = acceptDecodedFrame(frame.get());
                 av_frame_unref(frame.get());
                 if (!ok)
                     return AVERROR_EXTERNAL;
@@ -1917,6 +2139,8 @@ DecodeResult decodeToWavWithHooks(const DecodeOptions &options, const DecodeHook
                 if (ioState.ioError)
                     return DecodeResult::failure(DecodeErrorCode::FileNotFoundOrAccess, ioState.ioErrorMessage);
 
+                if (!processQueuedFrames(0))
+                    break;
                 if (goodFramesDecoded > 0)
                 {
                     truncated = true;
@@ -1939,7 +2163,7 @@ DecodeResult decodeToWavWithHooks(const DecodeOptions &options, const DecodeHook
                 ++corruptPackets;
                 ++consecutiveBadPackets;
                 lastPacketFailed = true;
-                if (!recordLostPacketEstimate(packet.get()))
+                if (!recordLostPacket(packet.get()))
                 {
                     av_packet_unref(packet.get());
                     break;
@@ -1976,7 +2200,7 @@ DecodeResult decodeToWavWithHooks(const DecodeOptions &options, const DecodeHook
                 ++corruptPackets;
                 ++consecutiveBadPackets;
                 lastPacketFailed = true;
-                if (!produced && !recordLostPacketEstimate(packet.get()))
+                if (!produced && !recordLostPacket(packet.get()))
                 {
                     av_packet_unref(packet.get());
                     break;
@@ -1987,7 +2211,7 @@ DecodeResult decodeToWavWithHooks(const DecodeOptions &options, const DecodeHook
                 if (flaggedCorrupt)
                 {
                     ++corruptPackets;
-                    if (!produced && !recordLostPacketEstimate(packet.get()))
+                    if (!produced && !recordLostPacket(packet.get()))
                     {
                         av_packet_unref(packet.get());
                         break;
@@ -2010,7 +2234,7 @@ DecodeResult decodeToWavWithHooks(const DecodeOptions &options, const DecodeHook
             return DecodeResult::cancelledResult();
 
         // Drain decoder at EOF (unless we already stopped due to damage silence cap).
-        if (!hitDamageSilenceLimit && avcodec_send_packet(codecCtx.get(), nullptr) >= 0)
+        if (!hitSilenceLimit && avcodec_send_packet(codecCtx.get(), nullptr) >= 0)
         {
             bool produced = false;
             const int drainStatus = drainCodecFrames(produced);
@@ -2018,12 +2242,17 @@ DecodeResult decodeToWavWithHooks(const DecodeOptions &options, const DecodeHook
                 return DecodeResult::cancelledResult();
             if (drainStatus == AVERROR_EXTERNAL && fatalError.has_value())
                 return DecodeResult::failure(fatalError->code, std::move(fatalError->message));
-            if (drainStatus < 0)
+            // AVERROR_EXTERNAL is our own stop at a silence limit, which already marked the truncation.
+            if (drainStatus < 0 && drainStatus != AVERROR_EXTERNAL)
             {
                 ++corruptPackets;
                 lastPacketFailed = true;
             }
         }
+
+        // No more frames will come to confirm a jump.
+        if (!processQueuedFrames(0) && fatalError.has_value())
+            return DecodeResult::failure(fatalError->code, std::move(fatalError->message));
 
         if (goodFramesDecoded == 0 || !writer.isOpen())
         {
@@ -2130,7 +2359,7 @@ DecodeResult decodeToWavWithHooks(const DecodeOptions &options, const DecodeHook
         info.sourceSha256 = std::move(sha256Hex);
         info.truncated = truncated;
         info.warningCount = corruptPackets + (truncated && corruptPackets == 0 ? 1ULL : 0ULL);
-        info.warningSummary = buildWarningSummary(corruptPackets, truncated, silenceFilledSamples);
+        info.warningSummary = buildWarningSummary(corruptPackets, truncated, stoppedAtPause, silenceFilledSamples);
         info.usedRf64 = usedRf64;
         DecodeResult successResult = DecodeResult::success(std::move(info));
 

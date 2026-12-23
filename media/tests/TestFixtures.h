@@ -3,6 +3,7 @@
 #include <cstdint>
 #include <filesystem>
 #include <functional>
+#include <limits>
 #include <string>
 #include <vector>
 
@@ -95,7 +96,7 @@ void generateLeadingCorruptMkv(const std::filesystem::path &path, int sampleRate
                                double videoDurationSec, double audioStartOffsetSec, double corruptFirstDurationSec,
                                double validDurationSec, double clickTimeFromZeroSec);
 
-// A mono Matroska/FLAC recording whose packet timestamps can be wrong while its samples are right,
+// A mono Matroska recording whose packet timestamps can be wrong while its samples are right,
 // like the files browsers and phones produce.
 struct MkvRecording
 {
@@ -110,10 +111,14 @@ struct MkvRecording
     std::vector<Segment> segments;
     double clickSec = 0.0;
 
-    // Milliseconds (>= 0) added to the timestamp of a packet recorded at `sec`.
+    // Milliseconds added to the timestamp of a packet recorded at `sec`. May be negative.
     std::function<double(std::int64_t packet, double sec)> timestampErrorMs;
     // Packets left out of the file without any sign of damage.
     std::function<bool(std::int64_t packet)> isLost;
+    // Packets whose bytes cannot be decoded.
+    std::function<bool(std::int64_t packet)> isCorrupt;
+    // From this packet on, the same sound comes in two channels.
+    std::int64_t stereoFromPacket = std::numeric_limits<std::int64_t>::max();
     // Adds a video stream that starts at 0.
     bool withVideo = false;
     // Leaves the duration out of the header, as a live recording does.

@@ -1136,21 +1136,25 @@ void generateRecordingMkv(const std::filesystem::path &path, const MkvRecording 
     const AVCodec *codec = avcodec_find_encoder(AV_CODEC_ID_FLAC);
     if (codec == nullptr)
         throw std::runtime_error("Native flac encoder not found");
-    CodecCtxGuard enc;
-    enc.ctx = avcodec_alloc_context3(codec);
-    enc.ctx->sample_rate = recording.sampleRate;
-    av_channel_layout_default(&enc.ctx->ch_layout, 1);
-    enc.ctx->sample_fmt = AV_SAMPLE_FMT_S16;
-    enc.ctx->time_base = AVRational{1, recording.sampleRate};
-    enc.ctx->frame_size = recording.samplesPerPacket;
-    enc.ctx->flags |= AV_CODEC_FLAG_GLOBAL_HEADER;
-    checkAv(avcodec_open2(enc.ctx, codec, nullptr), "avcodec_open2(recording)");
+    CodecCtxGuard encoders[2]; // Mono and stereo.
+    for (int channels = 1; channels <= 2; ++channels)
+    {
+        auto *ctx = encoders[channels - 1].ctx = avcodec_alloc_context3(codec);
+        ctx->sample_rate = recording.sampleRate;
+        av_channel_layout_default(&ctx->ch_layout, channels);
+        ctx->sample_fmt = AV_SAMPLE_FMT_S16;
+        ctx->time_base = AVRational{1, recording.sampleRate};
+        ctx->frame_size = recording.samplesPerPacket;
+        ctx->flags |= AV_CODEC_FLAG_GLOBAL_HEADER;
+        checkAv(avcodec_open2(ctx, codec, nullptr), "avcodec_open2(recording)");
+    }
 
     OutFmtGuard fmt;
     checkAv(avformat_alloc_output_context2(&fmt.ctx, nullptr, "matroska", outUtf8.c_str()),
             "avformat_alloc_output_context2(recording)");
     AVStream *stream = avformat_new_stream(fmt.ctx, codec);
-    checkAv(avcodec_parameters_from_context(stream->codecpar, enc.ctx), "avcodec_parameters_from_context(recording)");
+    checkAv(avcodec_parameters_from_context(stream->codecpar, encoders[0].ctx),
+            "avcodec_parameters_from_context(recording)");
     stream->time_base = AVRational{1, 1000};
 
     constexpr int kVideoSize = 16;
@@ -1167,6 +1171,11 @@ void generateRecordingMkv(const std::filesystem::path &path, const MkvRecording 
         video->time_base = AVRational{1, 1000};
     }
 
+    // Matroska stores only the PTS. A DTS that just counts packets, below any PTS, lets the muxer accept timestamps
+    // that go back.
+    constexpr std::int64_t kFirstDts = -1000000000;
+    fmt.ctx->avoid_negative_ts = AVFMT_AVOID_NEG_TS_DISABLED;
+
     checkAv(avio_open(&fmt.ctx->pb, outUtf8.c_str(), AVIO_FLAG_WRITE), "avio_open(recording)");
     AVDictionary *muxerOptions = nullptr;
     if (recording.omitDuration)
@@ -1182,7 +1191,8 @@ void generateRecordingMkv(const std::filesystem::path &path, const MkvRecording 
         checkAv(av_new_packet(pkt.pkt, kVideoSize * kVideoSize), "av_new_packet(recording video)");
         std::memset(pkt.pkt->data, 0, static_cast<std::size_t>(pkt.pkt->size));
         pkt.pkt->stream_index = video->index;
-        pkt.pkt->pts = pkt.pkt->dts = 0;
+        pkt.pkt->pts = 0;
+        pkt.pkt->dts = kFirstDts;
         pkt.pkt->flags |= AV_PKT_FLAG_KEY;
         checkAv(av_interleaved_write_frame(fmt.ctx, pkt.pkt), "av_interleaved_write_frame(recording video)");
     }
@@ -1199,6 +1209,8 @@ void generateRecordingMkv(const std::filesystem::path &path, const MkvRecording 
 
         for (std::int64_t offset = start; offset < start + length; offset += recording.samplesPerPacket, ++packetIndex)
         {
+            const int channels = packetIndex >= recording.stereoFromPacket ? 2 : 1;
+            const auto &enc = encoders[channels - 1];
             av_frame_unref(frame.frame);
             frame.frame->nb_samples = recording.samplesPerPacket;
             frame.frame->format = AV_SAMPLE_FMT_S16;
@@ -1206,18 +1218,22 @@ void generateRecordingMkv(const std::filesystem::path &path, const MkvRecording 
             checkAv(av_channel_layout_copy(&frame.frame->ch_layout, &enc.ctx->ch_layout), "av_channel_layout_copy");
             checkAv(av_frame_get_buffer(frame.frame, 0), "av_frame_get_buffer(recording)");
             auto *dst = reinterpret_cast<std::int16_t *>(frame.frame->data[0]);
-            for (int i = 0; i < recording.samplesPerPacket; ++i)
-                dst[i] = static_cast<std::int16_t>(audio[static_cast<std::size_t>(offset + i)] * 32768.0F);
+            for (int i = 0; i < recording.samplesPerPacket * channels; ++i)
+                dst[i] = static_cast<std::int16_t>(audio[static_cast<std::size_t>(offset + i / channels)] * 32768.0F);
             frame.frame->pts = offset;
             checkAv(avcodec_send_frame(enc.ctx, frame.frame), "avcodec_send_frame(recording)");
             checkAv(avcodec_receive_packet(enc.ctx, pkt.pkt), "avcodec_receive_packet(recording)");
 
+            if (recording.isCorrupt && recording.isCorrupt(packetIndex))
+            {
+                checkAv(av_packet_make_writable(pkt.pkt), "av_packet_make_writable(recording)");
+                std::memset(pkt.pkt->data, 0xAA, static_cast<std::size_t>(pkt.pkt->size));
+            }
             if (!recording.isLost || !recording.isLost(packetIndex))
             {
                 const double sec = static_cast<double>(offset) / recording.sampleRate;
                 const double errorMs = recording.timestampErrorMs ? recording.timestampErrorMs(packetIndex, sec) : 0.0;
-                // Matroska stores only the PTS. The DTS stays on the real time so the muxer accepts any error.
-                pkt.pkt->dts = std::llround(sec * 1000.0);
+                pkt.pkt->dts = kFirstDts + 1 + packetIndex;
                 pkt.pkt->pts = std::llround(sec * 1000.0 + errorMs);
                 pkt.pkt->duration = av_rescale_q(recording.samplesPerPacket, enc.ctx->time_base, stream->time_base);
                 pkt.pkt->stream_index = stream->index;

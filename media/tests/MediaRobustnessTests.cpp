@@ -799,6 +799,25 @@ TEST_CASE("One packet with an early timestamp does not delay the rest", "[robust
         CHECK(firstDifference(imported, recordedAudio(recording)) == -1);
     }
 
+    SECTION("Right after a pause, ahead or behind")
+    {
+        struct WrongPacket
+        {
+            std::int64_t index;
+            double errorMs;
+        };
+        const auto wrong = GENERATE(WrongPacket{50, 80.0}, WrongPacket{52, 3000.0}, WrongPacket{52, -3000.0});
+        CAPTURE(wrong.index, wrong.errorMs);
+        recording.segments = {{0.0, 3.0}, {8.0, 3.0}};
+        recording.timestampErrorMs = [=](std::int64_t packet, double) {
+            return packet == wrong.index ? wrong.errorMs : 0.0;
+        };
+
+        const auto imported = importRecording(recording, tmp);
+        CHECK(imported.result.info->warningCount == 0);
+        CHECK(firstDifference(imported, recordedAudio(recording)) == -1);
+    }
+
     SECTION("At the start of a video whose audio begins 0.24 s late")
     {
         recording.segments = {{0.24, 9.72}};
@@ -827,12 +846,62 @@ TEST_CASE("Real pauses and lost packets still become silence", "[robustness]")
         CHECK(firstDifference(imported, recordedAudio(recording)) == -1);
     }
 
+    SECTION("A corrupted packet among the ones that confirm a pause becomes silence in its own place")
+    {
+        const std::int64_t corrupt = GENERATE(50, 51, 53);
+        CAPTURE(corrupt);
+        recording.segments = {{0.0, 3.0}, {8.0, 3.0}};
+        recording.clickSec = 9.0;
+        recording.isCorrupt = [=](std::int64_t packet) { return packet == corrupt; };
+
+        const auto imported = importRecording(recording, tmp);
+        CHECK(imported.result.info->warningCount == 1);
+        CHECK_FALSE(imported.result.info->truncated);
+        auto expected = recordedAudio(recording);
+        const auto silent = expected.begin() + 64000 + (corrupt - 50) * 480;
+        std::fill(silent, silent + 480, 0.0F);
+        CHECK(firstDifference(imported, expected) == -1);
+    }
+
+    SECTION("A change to stereo among the packets that confirm a pause keeps every sample")
+    {
+        recording.segments = {{0.0, 3.0}, {8.0, 3.0}};
+        recording.clickSec = 9.0;
+        recording.stereoFromPacket = 52;
+
+        const auto imported = importRecording(recording, tmp);
+        CHECK(imported.result.info->warningCount == 0);
+        const auto expected = recordedAudio(recording);
+        // Joining the two channels again rounds the last bits.
+        CHECK(std::equal(imported.wav.interleaved.begin(), imported.wav.interleaved.end(), expected.begin(),
+                         expected.end(), [](float a, float b) { return std::abs(a - b) < 1e-5F; }));
+    }
+
+    SECTION("Cancelling while packets wait to confirm a pause leaves nothing behind")
+    {
+        recording.segments = {{0.0, 3.0}, {8.0, 3.0}};
+        recording.clickSec = 9.0;
+        const auto src = tmp.path() / "cancelled.mkv";
+        generateRecordingMkv(src, recording);
+
+        // The progress stops just before the pause, at 3 s of 11 s, with the next packets already read.
+        bool cancel = false;
+        const auto result =
+            decodeToWav({src, tmp.path() / "cancelled.wav", recording.sampleRate,
+                         [&](double progress) { cancel = cancel || progress > 0.25; }, [&] { return cancel; }});
+        CHECK(result.cancelled());
+        CHECK(countFilesInDir(tmp.path()) == 1);
+    }
+
     SECTION("A pause after minutes of drift keeps its own length")
     {
-        // The 60 ms of drift gathered before the pause must not be added to it: the beat would come late.
+        // The 60 ms of drift gathered before the pause must not be added to it, or taken from it when the
+        // clock runs slow: the beat would come late or early.
+        const double driftFraction = GENERATE(0.0002, -0.0002);
+        CAPTURE(driftFraction);
         recording.segments = {{0.0, 300.0}, {305.0, 60.0}};
         recording.clickSec = 306.0;
-        recording.timestampErrorMs = driftWithDelay(0.0002, 16);
+        recording.timestampErrorMs = driftWithDelay(driftFraction, 16);
 
         const auto imported = importRecording(recording, tmp);
         CHECK(imported.result.info->warningCount == 0);
