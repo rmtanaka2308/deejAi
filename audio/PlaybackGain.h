@@ -225,7 +225,9 @@ class PlaybackGain final : public tracktion::Plugin
 
         const AudioHandoff<Level>::Reading reading(levels);
         const auto &level = *reading;
-        const bool cut = heard == 0 || transport.starting() || !context.isPlaying;
+        // Tracktion also starts over inside a sound that goes on, as when a file is replaced, and calls initialise().
+        // The filters must not start over there: until they learn the bass again, it would come back at once.
+        const bool cut = transport.starting() || !context.isPlaying;
         for (std::size_t i = 0; i < level.eqs.size(); ++i)
         {
             const auto &eq = level.eqs.data()[i];
@@ -234,7 +236,7 @@ class PlaybackGain final : public tracktion::Plugin
             const bool flat = eq.live->filters.process(eq.settings, heard != level.version, block);
             eq.live->flatAt.store(flat ? level.version : 0);
         }
-        if (cut)
+        if (cut || heard == 0)
         {
             // On a jump the transport already crossfades the old tail with the new attack.
             live.remaining = 0;

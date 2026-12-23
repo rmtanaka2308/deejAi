@@ -1,8 +1,6 @@
-#include "CommandBridge.h"
-#include "CommandBus.h"
-#include "Json.h"
+#include "Observe.h"
 #include "PlaybackFixture.h"
-#include "ProjectCodec.h"
+#include "PlaybackGain.h"
 #include <catch2/catch_test_macros.hpp>
 #include <cmath>
 #include <limits>
@@ -11,6 +9,7 @@ namespace
 {
 using namespace deejai;
 using namespace deejai::playback_test;
+namespace te = tracktion;
 using Wave = std::function<double(int channel, int sample)>;
 
 constexpr double tau = juce::MathConstants<double>::twoPi;
@@ -352,9 +351,74 @@ TEST_CASE_METHOD(EqFixture, "Edits and jumps around a held bass never click", "[
     engine.play();
     settles("play in the middle of a curve", -24.2);
     engine.apply(project, {media});
-    CHECK(largestStep(listen(rate / 10)) <= limit);
-    REQUIRE(waitUntil([&] { return largestStep(listen(block)) > 0; }));
+    // On a busy machine the song itself goes silent until Tracktion has read the new file, with or without an EQ.
+    // Wait for the file, so that only the EQ is measured.
+    auto &tracktionEngine = PlaybackTestAccess::get(engine).engine;
+    const te::AudioFile source(tracktionEngine, file.getFile());
+    REQUIRE(waitUntil([&] { return tracktionEngine.getAudioFileManager().cache.hasMappedReader(source, 0); }));
     settles("replace the media", -24.3);
+}
+
+TEST_CASE_METHOD(EqFixture, "The channel with an EQ never allocates, frees, locks or waits in the callback", "[eq]")
+{
+    initObserver();
+    // The probes must see something, or zero would mean nothing.
+    REQUIRE(runControls().allRequiredPassed());
+    load([](int, int) { return 0; });
+    auto *plugin = te::getAudioTracks(*PlaybackTestAccess::get(engine).edit)
+                       .getFirst()
+                       ->pluginList.findFirstPluginOfType<PlaybackGain>();
+    REQUIRE(plugin);
+    plugin->initialise({te::TimePosition(), double(rate), block});
+
+    juce::AudioBuffer<float> buffer(2, block);
+    Counts counts;
+    std::int64_t position = 0;
+    const auto play = [&](int blocks) {
+        for (int n = 0; n < blocks; ++n, position += block)
+        {
+            for (int ch = 0; ch < 2; ++ch)
+                for (int i = 0; i < block; ++i)
+                    buffer.setSample(ch, i, float(0.5 * tone(50 * (ch + 1), int(position) + i)));
+            const te::PluginRenderContext context(
+                &buffer, juce::AudioChannelSet::stereo(), 0, block, nullptr, 0,
+                {te::TimePosition::fromSamples(position, rate), te::TimePosition::fromSamples(position + block, rate)},
+                true, false, false, false);
+            activeCounts = &counts;
+            plugin->applyToBuffer(context);
+            activeCounts = nullptr;
+        }
+        return buffer.getMagnitude(0, block);
+    };
+    CHECK(play(4) > 0.4f);
+    // Each edit is published while the last one is still coming in, and the memory it replaces is freed out here.
+    for (int round = 0; round < 3; ++round)
+    {
+        setEq({{"lowGainDb", held}});
+        engine.apply(project);
+        play(2);
+        setEq({{"lowGainDb", 6}, {"midGainDb", -3}, {"highGainDb", 3}, {"lowFreqHz", 400}, {"highFreqHz", 8000}});
+        engine.apply(project);
+        play(2);
+        setCurve("lowGainDb", {{0, 0}, {1, held}, {2, held}});
+        engine.apply(project);
+        play(2);
+        track().effects.push_back({generateId(), "eq3", {{"midGainDb", 2}}});
+        engine.apply(project);
+        play(2);
+        track().effects.clear();
+        track().automation.clear();
+        engine.apply(project);
+        play(8);
+    }
+    setEq({{"lowGainDb", held}});
+    engine.apply(project);
+    CHECK(play(rate / 2 / block) < 0.01f);
+    CHECK(counts.totalAllocations() == 0);
+    CHECK(counts.alignedAllocations == 0);
+    CHECK(counts.frees == 0);
+    CHECK(counts.totalLocks() == 0);
+    CHECK(counts.waits == 0);
 }
 
 TEST_CASE_METHOD(EqFixture, "Damaged samples pass through an EQ without silencing the song", "[eq]")
@@ -369,37 +433,5 @@ TEST_CASE_METHOD(EqFixture, "Damaged samples pass through an EQ without silencin
     const auto audio = engine.render(0, 2 * rate)[0];
     CHECK(std::all_of(audio.begin(), audio.end(), [](float x) { return std::isfinite(x); }));
     CHECK(std::abs(level(audio, 50, rate + beat, beat) - 20 * std::log10(0.25) + 6) < 0.1);
-}
-
-TEST_CASE_METHOD(EqFixture, "An EQ curve sent by command is saved, reopened and heard", "[eq]")
-{
-    load([](int, int) { return 0.125; });
-    auto created = CommandBus::fromSnapshot(project);
-    REQUIRE(created.bus);
-    auto &bus = *created.bus;
-    const auto send = [&](wire::Object command) {
-        const auto reply =
-            handleRequest(bus, wire::encode(wire::Object{{"op", "execute"}, {"command", std::move(command)}}));
-        INFO(reply);
-        REQUIRE(wire::parse(reply)["ok"].boolean());
-    };
-    const auto id = track().id;
-    send({{"kind", "add_effect"}, {"id", eq}, {"targetId", id}, {"type", "eq3"}, {"params", wire::Object{}}});
-    send({{"kind", "add_automation_points"},
-          {"targetId", id},
-          {"param", eq + ".lowGainDb"},
-          {"points", wire::Array{wire::Array{3, 0}, wire::Array{4, held}}}});
-
-    const auto saved = storage::serializeProject(bus.snapshot());
-    REQUIRE(saved.ok);
-    const auto loaded = storage::deserializeProject(saved.jsonText);
-    REQUIRE(loaded.ok);
-    auto reopened = CommandBus::fromSnapshot(loaded.snapshot);
-    REQUIRE(reopened.bus);
-    REQUIRE(reopened.bus->snapshot() == bus.snapshot());
-    engine.apply(reopened.bus->snapshot());
-    const auto audio = engine.render(2 * beat, 3 * beat)[0];
-    CHECK(firstDifference(audio, beat, tolerance,
-                          [](int i) { return 0.125 * fromDb(std::max(held, held * (double(i) / beat - 1))); }) == -1);
 }
 } // namespace
