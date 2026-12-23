@@ -5,6 +5,7 @@
 #include "MasterLimiter.h"
 #include "PlatformFile.h"
 #include "PlaybackSession.h"
+#include "ProjectAnalyses.h"
 #include "TestDevice.h"
 #include <catch2/catch_message.hpp>
 #include <catch2/catch_test_macros.hpp>
@@ -83,6 +84,7 @@ struct Session
     std::unique_ptr<JobManager> jobs;
     TestManager *devices = nullptr;
     std::unique_ptr<PlaybackSession> playback;
+    std::unique_ptr<media::ProjectAnalyses> analyses;
     BridgeServices services;
 
     explicit Session(bool withDevice = true)
@@ -91,9 +93,18 @@ struct Session
         REQUIRE(folder.getChildFile("input").createDirectory());
         JobManager::Options options;
         options.prepare = [this](const JobRequest &request, const CommandBus &current) {
+            if (const auto *analyze = std::get_if<AnalyzeJob>(&request))
+                return analyses->prepare(*analyze);
             return media::prepareImportJob(request, current, toPath(folder.getChildFile("project")));
         };
+        options.onChange = [this](const JobStatus &status) {
+            if (analyses)
+                analyses->jobChanged(status);
+        };
         jobs = std::make_unique<JobManager>(bus, std::move(options));
+        const auto project = toPath(folder.getChildFile("project"));
+        analyses = std::make_unique<media::ProjectAnalyses>(*jobs, bus, project, project / "missing.onnx");
+        services.analyses = analyses.get();
         auto manager = std::make_unique<TestManager>();
         REQUIRE(manager->getAvailableDeviceTypes().size() == 1);
         if (!withDevice)
@@ -111,6 +122,7 @@ struct Session
     ~Session()
     {
         playback.reset();
+        analyses.reset();
         jobs.reset();
         folder.deleteRecursively();
     }
@@ -344,6 +356,39 @@ TEST_CASE("A file that does not open explains why and the session keeps answerin
     REQUIRE_FALSE(session.bus.canUndo());
     REQUIRE(session.transport(Object{{"op", "play"}})["state"].str() == "playing");
     REQUIRE(session.transport(Object{{"op", "stop"}})["state"].str() == "stopped");
+}
+
+// This session has no analysis model, like a broken installation.
+TEST_CASE("Without the analysis model the songs still play and the contract says what is missing", "[session]")
+{
+    Session session;
+    const auto media = session.import("a.wav", levelA, lengthA);
+    const auto track = generateId();
+    session.ok(Object{{"op", "executeGroup"},
+                      {"label", "Clip"},
+                      {"commands", Array{Object{{"kind", "add_track"}, {"id", track}, {"name", "A"}},
+                                         Object{{"kind", "create_clip"},
+                                                {"id", generateId()},
+                                                {"trackId", track},
+                                                {"mediaId", media},
+                                                {"startBeat", 0.0},
+                                                {"sourceOffsetSamples", 0},
+                                                {"lengthSamples", lengthA},
+                                                {"fadeInBeats", 0.0},
+                                                {"fadeOutBeats", 0.0}}}}});
+    session.transport(Object{{"op", "play"}});
+    REQUIRE(waitUntil([&] { return session.deliver().getMagnitude(0, block) > 0.01f; }));
+
+    Json analysis;
+    REQUIRE(waitUntil([&] {
+        session.jobs->pump();
+        analysis = session.ok(Object{{"op", "readAnalysis"}, {"mediaId", media}})["analysis"];
+        return analysis["state"].str() != "pending";
+    }));
+    INFO(encode(analysis));
+    REQUIRE(analysis["state"].str() == "failed");
+    REQUIRE(analysis["error"]["code"].str() == "AnalysisUnavailable");
+    requireLevels(session, beat);
 }
 
 TEST_CASE("Without a sound device the session refuses to play and recovers when one appears", "[session]")

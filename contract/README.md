@@ -71,6 +71,8 @@ Para importar, envie `{"op":"startJob","job":{"kind":"import_media","path":"C:/M
 
 A mídia guarda o caminho relativo do WAV, o hash do original e, quando disponíveis, `title` e `artist`. Projetos antigos podem omitir esses campos. Desfazer mantém o WAV para permitir refazer.
 
+O tipo `analyze_media` está em [Análise das músicas](#análise-das-músicas).
+
 O tipo `self_test` só existe para testar o caminho completo. No uso normal, o app o recusa com `JobUnavailable`.
 
 ### Como acrescentar um tipo de trabalho
@@ -79,6 +81,40 @@ O tipo `self_test` só existe para testar o caminho completo. No uso normal, o a
 2. Em `JobManager.h`, acrescente os tipos correspondentes, e em `CommandBridge.cpp`, as conversões. Os códigos de erro novos entram no mesmo `ErrorCode`.
 3. Em `prepare`, valide os parâmetros e copie o retrato do projeto. O corpo do trabalho nunca usa o `CommandBus`.
 4. No corpo, consulte `cancelRequested()` com frequência. Chame `enterFinalStage()` antes do primeiro efeito que não dá para remover e apague o que criou ao desistir.
+5. Trabalho pesado que ninguém está esperando usa `background`: roda um por vez, em uma thread só dele e de prioridade baixa, sem ocupar as duas dos outros trabalhos. Se foi o app que começou sozinho, marque também `automatic`, para ele ficar atrás do que alguém pediu.
+
+## Análise das músicas
+
+O app analisa cada música em segundo plano: depois de toda importação que dá certo e, ao abrir um projeto, as que ele já tem. Uma música já analisada volta do cache, sem repetir a conta. A análise não faz parte do projeto: não muda a revisão nem entra no desfazer.
+
+```json
+{"op":"readAnalysis","mediaId":"9a184892-70c3-4f95-a4e2-90568331e077"}
+```
+
+A resposta traz `analysis`, com `state`:
+
+| `state` | Significa | Vem junto |
+| --- | --- | --- |
+| `pending` | Na fila ou em andamento | `jobId`, para acompanhar em `jobChanged` ou cancelar |
+| `ready` | Pronta | `summary` |
+| `failed` | Não deu certo | `error`: `MediaUnreadable` (o áudio não abre) ou `AnalysisUnavailable` (falta parte da instalação) |
+| `none` | Cancelada, ou de uma mídia que não veio por `import_media` | |
+
+O resumo tem a duração e a taxa do áudio e:
+
+- `bpm` e `beatsPerBar`, ausentes quando não há batida ou compasso para medir;
+- `beatPattern`, o quanto dá para confiar na batida: `steady` (firme), `tempo_changes` (muda de velocidade), `long_gap` (firme, com um trecho longo fora dela) ou `no_clear_beat` (sem batida clara). `steadyShare` é a parte da música na velocidade principal, de 0 a 1;
+- `key`, ausente quando não há tom: nota (`tonic`), `mode`, código Camelot e `matches`, os códigos que combinam com ele (RF-18). Duas músicas combinam quando o `camelot` de uma está nos `matches` da outra. `agreement` diz que parte da música confirma o tom.
+
+Batidas, primeiros tempos, blocos e energia são centenas de números, então só vêm para um intervalo, em amostras do WAV importado:
+
+```json
+{"op":"readAnalysis","mediaId":"9a184892-70c3-4f95-a4e2-90568331e077","range":{"startSample":0,"endSample":480000}}
+```
+
+`detail` traz tudo o que **começa** no intervalo, sem contar o fim. Cada bloco é `[início, fim]` e cada ponto de energia é `[início, dBFS]`, um a cada 500 ms.
+
+Para tentar de novo, ou depois de trocar o arquivo no projeto, use `{"op":"startJob","job":{"kind":"analyze_media","mediaId":"…"}}`. O arquivo é conferido de novo, e o pedido passa na frente das análises que o app começou sozinho. Trocar o arquivo sem pedir só é percebido quando o projeto abre de novo. Cancelar mantém o que já se sabia da música.
 
 ## Transporte
 

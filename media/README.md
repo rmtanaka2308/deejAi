@@ -106,6 +106,15 @@ Qualquer outro arquivo é ignorado, a análise é refeita e ele é substituído.
 
 **Progresso:** nunca volta para trás e só chega a 1 no sucesso.
 
+## Análise no app (`ProjectAnalyses.h`)
+
+`ProjectAnalyses` cuida das análises de um projeto aberto. Começa sozinha com as músicas que o projeto já tem e depois de cada importação que dá certo, guarda os resultados na memória e responde ao contrato (`readAnalysis`, em [contract/README.md](../contract/README.md#análise-das-músicas)). Ler nunca toca no disco: o hash do WAV, que diz se o cache vale, é calculado dentro do trabalho.
+
+- **Uma por projeto:** crie depois de abrir e destrua antes de trocar de projeto e antes do `JobManager`. Destruir pede para as análises pararem, e nada delas chega ao projeto seguinte.
+- **Uma análise por vez**, porque cada uma chega a cerca de 813 MB. Ela roda como trabalho `background` do `JobManager`, e as importações continuam com as duas threads delas.
+- **Prioridade baixa:** a música pode estar tocando. A thread da análise tem prioridade abaixo do normal, e as do ONNX Runtime seguem a de quem chama. No Linux isso já acontece; no Windows, `BeatAnalysis.cpp` cria essas threads para copiar a prioridade.
+- **Cancelar** a qualquer momento é seguro, porque o cache só recebe arquivos inteiros.
+
 ## Decisões técnicas
 
 ### Segurança para arquivos não confiáveis
