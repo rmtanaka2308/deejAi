@@ -2147,7 +2147,7 @@ void verifyStructure(PlaybackEngine &engine, const ProjectSnapshot &snapshot)
     REQUIRE(impl.clips.size() == expectedClips);
 }
 
-TEST_CASE_METHOD(Fixture, "Incremental edits and rebuilds agree after command sequences", "[sync]")
+TEST_CASE_METHOD(Fixture, "Incremental edits and rebuilds agree after command sequences", "[syncSequences]")
 {
     constexpr unsigned seed = 240519;
     CAPTURE(seed);
