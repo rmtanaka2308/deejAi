@@ -46,9 +46,15 @@ O que não cabe em nenhuma linha também é `NoClearBeat`.
 
 Regras dos blocos:
 
-- Só existem em compasso de 4 batidas e com `Steady` ou `LongGap`. Um 3/4 tem `beatsPerBar = 3` e nenhum bloco. `beatsPerBar` fica ausente quando nenhum tamanho de compasso cobre a maior parte das batidas.
+- Só existem em compasso de 4 batidas e com `Steady` ou `LongGap`. Um 3/4 tem `beatsPerBar = 3` e nenhum bloco. `beatsPerBar` fica ausente quando nenhum tamanho de compasso cobre mais da metade das batidas dos trechos regulares no andamento principal. Batidas sem primeiro tempo marcado em volta contam contra.
 - A contagem começa no primeiro primeiro tempo seguido por outro exatamente 4 batidas depois. As batidas antes dele ficam fora.
-- A contagem recomeça depois de um buraco, de uma batida que o modelo não marcou ou de um compasso de outro tamanho. Um primeiro tempo isolado no lugar errado não muda nada.
+- A contagem recomeça depois de um buraco ou de uma batida que o modelo não marcou.
+- A contagem também termina quando os primeiros tempos mostram outro compasso, e só recomeça em um compasso de 4. Ela termina no último primeiro tempo que ainda a seguia, então nenhum bloco entra no trecho em outro compasso. Vale quando aparece um destes sinais:
+  - dois compassos seguidos do mesmo tamanho, de 3, 5, 6 ou 7 batidas. A exceção é 3 + 3 + 2, uma síncope comum em 4/4;
+  - um compasso de 4 fora da contagem, sem que ela volte a bater logo depois;
+  - primeiros tempos só fora da contagem até o fim do trecho regular.
+- Um primeiro tempo isolado no lugar errado, compassos sem marca ou marcas a cada duas batidas não mudam a contagem. Se o modelo errar as marcas no trecho em outro compasso (por exemplo, marcar toda batida ou dividir um 5/4 em 3 + 2), ainda pode haver bloco ali.
+- Blocos do mesmo tamanho não se sobrepõem. Sem batida seguinte no mesmo trecho regular, a última batida do bloco dura um período médio, sem passar do começo do próximo trecho regular nem do fim do áudio.
 - Bloco sem todas as batidas é descartado, no fim da música ou antes de a contagem recomeçar.
 - Entrada incoerente (batidas fora de ordem, repetidas ou negativas, duração ou taxa inválida) devolve uma grade vazia. Batidas no fim do áudio ou depois dele são ignoradas.
 

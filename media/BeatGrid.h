@@ -37,16 +37,20 @@ struct BeatConfidence
 struct BeatBlock
 {
     std::int64_t startSample = 0;
-    std::int64_t endSample = 0; // Exclusive; the first beat after the block.
+    // Exclusive; the first beat after the block. When the steady run ends with the block, its
+    // last beat lasts one average beat, or until the next run or the end of the audio.
+    std::int64_t endSample = 0;
     bool operator==(const BeatBlock &) const = default;
 };
 
 struct BeatGrid
 {
     BeatConfidence confidence;
-    // Length of the bars that cover most of the beats. Absent when no length does.
+    // Length of the bars that cover most of the beats of the steady runs in the main tempo.
+    // Absent when no length does.
     std::optional<int> beatsPerBar;
-    // Blocks of 8, 16 and 32 beats. Empty unless the music has four beats per bar.
+    // Blocks of 8, 16 and 32 beats. Empty unless the music has four beats per bar. Stretches
+    // whose bar starts show another length have none.
     std::vector<BeatBlock> blocks8, blocks16, blocks32;
     bool operator==(const BeatGrid &) const = default;
 };

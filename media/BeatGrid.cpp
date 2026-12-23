@@ -123,59 +123,84 @@ BeatConfidence measure(std::vector<Run> &runs, double audibleStart, double audib
     return confidence;
 }
 
-// barStarts has one flag per beat. The model sometimes marks half bars, or every beat, so
-// one length must cover most of the beats.
-std::optional<int> commonBarLength(const std::vector<bool> &barStarts)
+// Beat indices of the bar starts inside one run.
+std::vector<std::size_t> barStartsIn(const Run &run, const std::vector<bool> &isBarStart)
+{
+    std::vector<std::size_t> starts;
+    for (auto beat = run.first; beat <= run.last; ++beat)
+        if (isBarStart[beat])
+            starts.push_back(beat);
+    return starts;
+}
+
+// The model sometimes marks half bars, or every beat, so one length must cover most of the
+// beats of the runs. Beats without bar starts around them count against every length.
+std::optional<int> commonBarLength(std::span<const Run> runs, std::span<const std::vector<std::size_t>> barStarts)
 {
     std::array<std::size_t, barLengths.back() + 1> covered{};
-    std::optional<std::size_t> first, previous;
-    for (std::size_t i = 0; i < barStarts.size(); ++i)
+    std::size_t total = 0;
+    for (std::size_t i = 0; i < runs.size(); ++i)
     {
-        if (!barStarts[i])
-            continue;
-        if (!first)
-            first = i;
-        else if (const auto length = i - *previous; length < covered.size())
-            covered[length] += length;
-        previous = i;
+        total += runs[i].last - runs[i].first + 1;
+        const auto &starts = barStarts[i];
+        for (std::size_t bar = 0; bar + 1 < starts.size(); ++bar)
+            if (const auto length = starts[bar + 1] - starts[bar]; length < covered.size())
+                covered[length] += length;
     }
-    if (first)
-        for (const int length : barLengths)
-            if (2 * covered[static_cast<std::size_t>(length)] > *previous - *first)
-                return length;
+    for (const int length : barLengths)
+        if (2 * covered[static_cast<std::size_t>(length)] > total)
+            return length;
     return {};
 }
 
-// Adds the blocks of one steady run in 4/4.
-void addBlocks(BeatGrid &grid, const Run &run, std::span<const std::int64_t> beats, const std::vector<bool> &barStarts,
-               std::int64_t durationSamples)
+// Follows a count of four from starts[first]. Returns the index of the last bar start on the
+// count before the music leaves it, or starts.size() when it holds until the end of the run.
+std::size_t countEnd(std::span<const std::size_t> starts, std::size_t first, std::size_t lastBeat)
 {
-    const auto starts = [&](std::size_t beat) { return beat <= run.last && barStarts[beat]; };
-    // A whole bar between two bar starts, with none in between.
-    const auto wholeBar = [&](std::size_t beat) {
-        return starts(beat) && !starts(beat + 1) && !starts(beat + 2) && !starts(beat + 3) && starts(beat + 4);
-    };
+    const auto marked = [&](std::size_t beat) { return std::ranges::binary_search(starts, beat); };
+    auto agreed = first;
+    for (auto bar = first; bar < starts.size(); ++bar)
+    {
+        const auto position = (starts[bar] - starts[first]) % 4;
+        if (position == 0)
+            agreed = bar;
+        if (bar + 1 == starts.size())
+            break;
+        const auto length = starts[bar + 1] - starts[bar];
+        // A bar of four off the count, unless the count is right again just after it. A single
+        // misplaced bar start is not enough.
+        if (length == 4 && position != 0 && !marked(starts[bar] - position + 8))
+            return agreed;
+        // Two equal bars of another length. Half bars (2) and every beat (1) still agree with a
+        // count of four, and so does 3 + 3 + 2, a common syncopation.
+        const bool otherLength = length == 3 || (length > 4 && length <= barLengths.back());
+        if (otherLength && bar + 2 < starts.size() && starts[bar + 2] - starts[bar + 1] == length &&
+            !marked(starts[bar] + 8))
+            return agreed;
+    }
+    // Bar starts went on, but none of them on the count, although it had room for one more.
+    if (agreed + 1 < starts.size() && starts[agreed] + 4 <= lastBeat)
+        return agreed;
+    return starts.size();
+}
+
+// Adds the blocks of one steady run in 4/4. Its last beat lasts one period, up to limit.
+void addBlocks(BeatGrid &grid, const Run &run, std::span<const std::int64_t> beats, std::span<const std::size_t> starts,
+               std::int64_t limit)
+{
     const auto sampleOf = [&](std::size_t beat) {
         if (beat <= run.last)
             return beats[beat];
-        const auto end = std::llround(static_cast<double>(beats[run.last]) + run.period);
-        return std::min<std::int64_t>(durationSamples, end);
+        return std::min<std::int64_t>(limit, std::llround(static_cast<double>(beats[run.last]) + run.period));
     };
-
-    auto first = run.first;
-    while (first <= run.last && !wholeBar(first))
-        ++first;
-    while (first <= run.last)
+    for (std::size_t bar = 0; bar + 1 < starts.size(); ++bar)
     {
-        // Follow the count until a whole bar contradicts it and the next two expected bar
-        // starts are missing. A single misplaced bar start is not enough.
-        auto end = first + 1;
-        for (; end <= run.last; ++end)
-        {
-            const auto position = (end - first) % 4;
-            if (position != 0 && wholeBar(end) && !starts(end - position + 4) && !starts(end - position + 8))
-                break;
-        }
+        // Only a whole bar of four starts a count.
+        if (starts[bar + 1] - starts[bar] != 4)
+            continue;
+        const auto first = starts[bar];
+        bar = countEnd(starts, bar, run.last);
+        const auto end = bar < starts.size() ? starts[bar] : run.last + 1;
         const auto add = [&](std::vector<BeatBlock> &blocks, std::size_t length) {
             for (auto beat = first; beat + length <= end; beat += length)
                 blocks.push_back({sampleOf(beat), sampleOf(beat + length)});
@@ -183,7 +208,6 @@ void addBlocks(BeatGrid &grid, const Run &run, std::span<const std::int64_t> bea
         add(grid.blocks8, 8);
         add(grid.blocks16, 16);
         add(grid.blocks32, 32);
-        first = end;
     }
 }
 } // namespace
@@ -211,16 +235,24 @@ BeatGrid buildBeatGrid(const BeatAnalysis &analysis, std::span<const EnergyPoint
     auto runs = steadyRuns(beats, audibleStart, audibleEnd);
     grid.confidence = measure(runs, audibleStart, audibleEnd, sampleRate);
 
-    std::vector<bool> barStarts(beats.size());
+    std::vector<bool> isBarStart(beats.size());
     for (const auto sample : analysis.downbeats)
         if (const auto beat = std::ranges::lower_bound(beats, sample); beat != beats.end() && *beat == sample)
-            barStarts[static_cast<std::size_t>(beat - beats.begin())] = true;
-    grid.beatsPerBar = commonBarLength(barStarts);
+            isBarStart[static_cast<std::size_t>(beat - beats.begin())] = true;
+    std::vector<std::vector<std::size_t>> barStarts;
+    for (const auto &run : runs)
+        barStarts.push_back(barStartsIn(run, isBarStart));
+    grid.beatsPerBar = commonBarLength(runs, barStarts);
 
     const auto pattern = grid.confidence.pattern;
     if (grid.beatsPerBar == 4 && (pattern == BeatPattern::Steady || pattern == BeatPattern::LongGap))
-        for (const auto &run : runs)
-            addBlocks(grid, run, beats, barStarts, durationSamples);
+        for (std::size_t i = 0; i < runs.size(); ++i)
+        {
+            // The next run, not the next beat: a beat invented between two real ones is in no
+            // run and must not cut the last beat short.
+            const auto limit = i + 1 < runs.size() ? beats[runs[i + 1].first] : durationSamples;
+            addBlocks(grid, runs[i], beats, barStarts[i], limit);
+        }
     return grid;
 }
 } // namespace deejai::media

@@ -418,6 +418,38 @@ TEST_CASE("Blocks stop where 4/4 ends and restart where it returns", "[beatGrid]
         checkBlocks(grid.blocks8, music, 8, {0, 8, 16, 24, 32, 40, 48, 56, 64, 72});
         checkBlocks(grid.blocks32, music, 32, {0, 32});
     }
+    SECTION("Music that ends in two bars of six or seven beats, too few to see two whole ones")
+    {
+        for (const int beatsPerBar : {6, 7})
+        {
+            CAPTURE(beatsPerBar);
+            Music music(50);
+            music.play(music.play(0.25, 120, 84), 120, 2 * beatsPerBar, beatsPerBar);
+            const auto grid = music.grid();
+            CHECK(grid.beatsPerBar == 4);
+            // A block from 88 to 96 would start inside the first longer bar.
+            checkBlocks(grid.blocks8, music, 8, {0, 8, 16, 24, 32, 40, 48, 56, 64, 72});
+        }
+    }
+    SECTION("Bars of seven marked as four and three")
+    {
+        Music music(120);
+        auto time = music.play(0.25, 120, 84);
+        for (int i = 0; i < 6; ++i)
+            time = music.play(music.play(time, 120, 4), 120, 3, 3);
+        music.play(time, 120, 110);
+        // The first bar of four still follows the count, which ends at beat 88.
+        checkBlocks(music.grid().blocks16, music, 16, {0, 16, 32, 48, 64, 126, 142, 158, 174, 190, 206});
+    }
+    SECTION("Three, three and two is a syncopation, not another bar")
+    {
+        Music music(60);
+        music.play(0.25, 120, 118);
+        auto &downbeats = music.beats.downbeats;
+        downbeats[5] = music.beats.beats[19];
+        downbeats.insert(downbeats.begin() + 6, music.beats.beats[22]);
+        checkBlocks(music.grid().blocks32, music, 32, {0, 32, 64});
+    }
     SECTION("A single bar of five beats leaves no block that ends inside it")
     {
         Music music(60);
