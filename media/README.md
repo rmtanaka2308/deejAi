@@ -25,6 +25,39 @@ Biblioteca C++20 isolada (alvo `deejai_media`) que abre qualquer áudio ou víde
     - `WriteFailed`: falha ao criar, gravar, sincronizar ou publicar o arquivo de saída (inclusive pasta pai ausente ou disco cheio).
     - `InternalError`: falha interna de alocação ou invariante inesperado.
 
+## Confiança da batida e blocos (`BeatGrid.h`)
+
+`buildBeatGrid` recebe o que `analyzeBeats` e `analyzeKeyEnergy` acharam e responde a duas perguntas: dá para contar com a batida desta música, e onde começam os grupos de 8, 16 e 32 batidas usados para emendar duas músicas. É só uma conta, sem modelo nem arquivo.
+
+A base é o **trecho regular**: 16 batidas ou mais, sem nenhum intervalo a mais de 12% da média dos anteriores, em que a duração de 16 batidas varia no máximo 2%. O andamento principal é o do trecho regular mais longo. Silêncio (abaixo de −60 dBFS) no começo e no fim da música não entra na conta.
+
+`steadyShare` é a parte da música, de 0 a 1, dentro de trechos regulares no andamento principal. `pattern` resume o caso, e vale a primeira linha que servir:
+
+| `pattern` | O que significa | Regra |
+| --- | --- | --- |
+| `NoClearBeat` | Não dá para contar com a batida: quase não há batidas, ou elas são irregulares | menos de 50% da música em trechos regulares |
+| `TempoChanges` | Há batida, mas a velocidade muda ao longo da música | o andamento principal cobre menos de 90% dos trechos regulares |
+| `LongGap` | Uma velocidade só, com um pedaço longo sem batida regular, como um final sem bateria | 8 s seguidos ou mais fora dos trechos regulares |
+| `Steady` | Uma velocidade só, do começo ao fim | `steadyShare` de 0,9 ou mais |
+
+O que não cabe em nenhuma linha também é `NoClearBeat`.
+
+**Isto mede regularidade, não acerto.** Uma batida marcada sempre no contratempo, ou na metade ou no dobro da velocidade, também dá `Steady` e 1. Os limites são constantes no começo de `BeatGrid.cpp` e foram ajustados só com áudio gerado por código. O modelo também continua marcando batidas por alguns segundos depois que a bateria para (cerca de 4,5 s nos testes). Por isso o buraco sai menor do que é, e um bloco pode cair nesse pedaço.
+
+Regras dos blocos:
+
+- Só existem em compasso de 4 batidas e com `Steady` ou `LongGap`. Um 3/4 tem `beatsPerBar = 3` e nenhum bloco. `beatsPerBar` fica ausente quando nenhum tamanho de compasso cobre mais da metade das batidas dos trechos regulares no andamento principal. Batidas sem primeiro tempo marcado em volta contam contra.
+- A contagem começa no primeiro primeiro tempo seguido por outro exatamente 4 batidas depois. As batidas antes dele ficam fora.
+- A contagem recomeça depois de um buraco ou de uma batida que o modelo não marcou.
+- A contagem também termina quando os primeiros tempos mostram outro compasso, e só recomeça em um compasso de 4. Ela termina no último primeiro tempo que ainda a seguia, então nenhum bloco entra no trecho em outro compasso. Vale quando aparece um destes sinais:
+  - dois compassos seguidos do mesmo tamanho, de 3, 5, 6 ou 7 batidas. A exceção é 3 + 3 + 2, uma síncope comum em 4/4;
+  - um compasso de 4 fora da contagem, sem que ela volte a bater logo depois;
+  - primeiros tempos só fora da contagem até o fim do trecho regular.
+- Um primeiro tempo isolado no lugar errado, compassos sem marca ou marcas a cada duas batidas não mudam a contagem. Se o modelo errar as marcas no trecho em outro compasso (por exemplo, marcar toda batida ou dividir um 5/4 em 3 + 2), ainda pode haver bloco ali.
+- Blocos do mesmo tamanho não se sobrepõem. Sem batida seguinte no mesmo trecho regular, a última batida do bloco dura um período médio, sem passar do começo do próximo trecho regular nem do fim do áudio.
+- Bloco sem todas as batidas é descartado, no fim da música ou antes de a contagem recomeçar.
+- Entrada incoerente (batidas fora de ordem, repetidas ou negativas, duração ou taxa inválida) devolve uma grade vazia. Batidas no fim do áudio ou depois dele são ignoradas.
+
 ## Decisões técnicas
 
 ### Segurança para arquivos não confiáveis

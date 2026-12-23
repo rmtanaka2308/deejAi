@@ -34,7 +34,8 @@ double squareSum(std::span<const float> samples)
     return sum;
 }
 
-void analyzePitch(KeyEnergyAnalysis &result, std::span<const float> mono, std::size_t rate)
+void analyzePitch(KeyEnergyAnalysis &result, std::span<const float> mono, std::size_t rate,
+                  const AnalysisControl &control)
 {
     // libkeyfinder 2.2.8 locks FFTW plan creation but not destruction.
     static std::mutex planMutex;
@@ -50,8 +51,11 @@ void analyzePitch(KeyEnergyAnalysis &result, std::span<const float> mono, std::s
     if (!factor)
         return;
     const auto sectionSize = 8 * rate;
+    const auto totalSize = static_cast<double>(mono.size());
     while (!mono.empty())
     {
+        control.report(1 - static_cast<double>(mono.size()) / totalSize);
+        control.throwIfCancelled();
         const auto samples = mono.first(std::min(mono.size(), sectionSize));
         mono = mono.subspan(samples.size());
         if (squareSum(samples) <= silencePower * samples.size())
@@ -107,7 +111,7 @@ bool keysCompatible(MusicalKey first, MusicalKey second)
     return distance == 0 || (first.mode == second.mode && (distance == 1 || distance == 11));
 }
 
-KeyEnergyAnalysis analyzeKeyEnergy(std::span<const float> mono, int sampleRate)
+KeyEnergyAnalysis analyzeKeyEnergy(std::span<const float> mono, int sampleRate, const AnalysisControl &control)
 {
     if (sampleRate <= 0)
         throw std::invalid_argument("Invalid audio sample rate");
@@ -126,7 +130,7 @@ KeyEnergyAnalysis analyzeKeyEnergy(std::span<const float> mono, int sampleRate)
         result.energy.push_back({static_cast<std::int64_t>(start), db});
     }
     if (mono.size() >= 4 * rate && sum > silencePower * mono.size())
-        analyzePitch(result, mono, rate);
+        analyzePitch(result, mono, rate, control);
     return result;
 }
 } // namespace deejai::media

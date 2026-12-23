@@ -6,6 +6,7 @@ include(../cmake/BeatModel.cmake)
 
 add_library(deejai_media STATIC
     BeatAnalysis.cpp
+    BeatGrid.cpp
     KeyEnergyAnalysis.cpp
     LogMel.cpp
     ImportJob.cpp
@@ -17,7 +18,6 @@ add_library(deejai_media STATIC
 
 target_include_directories(deejai_media PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}")
 target_include_directories(deejai_media PRIVATE ${FFMPEG_INCLUDE_DIRS} ${ONNXRUNTIME_INCLUDE_DIR})
-target_compile_definitions(deejai_media PRIVATE DEEJAI_BEAT_MODEL="${beat_model}")
 target_link_directories(deejai_media PRIVATE ${FFMPEG_LIBRARY_DIRS})
 target_link_libraries(deejai_media PUBLIC core PRIVATE deejai_signalsmith ${FFMPEG_LIBRARIES} "${ONNXRUNTIME_LIBRARY}" KeyFinder::keyfinder)
 
@@ -28,6 +28,7 @@ set_source_files_properties(TimeStretch.cpp PROPERTIES COMPILE_OPTIONS
 
 if(BUILD_TESTING)
     add_executable(media_tests
+        tests/BeatGridTests.cpp
         tests/BeatAnalysisTests.cpp
         tests/KeyEnergyAnalysisTests.cpp
         tests/BeatComparison.cpp
@@ -52,11 +53,13 @@ if(BUILD_TESTING)
         target_link_libraries(media_tests PRIVATE psapi)
     endif()
     target_compile_definitions(media_tests PRIVATE
+        DEEJAI_BEAT_MODEL="${beat_model}"
         DEEJAI_MEDIA_TESTDATA_DIR="${CMAKE_CURRENT_SOURCE_DIR}/testdata"
         JUCE_STANDALONE_APPLICATION=0)
 
     add_test(NAME media.beats COMMAND media_tests "[beats]")
     add_test(NAME media.keyEnergy COMMAND media_tests "[keyEnergy]")
+    add_test(NAME media.beatGrid COMMAND media_tests "[beatGrid]")
     if(CMAKE_BUILD_TYPE STREQUAL "Release")
         add_test(NAME media.keyEnergyPerformance COMMAND media_tests "[keyEnergyPerformance]")
         add_test(NAME media.beatPerformance COMMAND media_tests "[beatPerformance]")
