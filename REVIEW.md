@@ -37,6 +37,6 @@ Quem corrige confere cada achado antes de mudar o código. Se ele não se confir
 
 Uma só. O revisor lê tudo e manda todos os achados de uma vez.
 
-Depois das correções, ninguém revisa de novo. Claude lê o que mudou, confere se cada achado que impedia a integração tem um teste que falhava antes, quando dá para testar, e integra com a CI verde. Só pede outra revisão se a correção reescrever boa parte do código.
+Depois das correções, não há segunda revisão, a menos que elas reescrevam boa parte do código. Claude lê o que mudou, confere se cada achado que impedia a integração tem um teste que falhava antes, quando dá para testar, e integra com a CI verde.
 
 Se ainda houver problema sério depois das correções, o código não entra: Claude para as correções e muda a abordagem, divide a tarefa ou leva a escolha ao dono do projeto.
