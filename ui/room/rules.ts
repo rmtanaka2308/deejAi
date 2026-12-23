@@ -1,5 +1,6 @@
 // What the keys do and what is said aloud, apart from the components so it can be tested without a browser.
-import type { Playback, QueuedSong, RoomAction, RoomState, Suggestion, Transition, TransitionType } from './state'
+import type { Duration, Playback, QueuedSong, RoomAction, RoomState, Suggestion, Transition, TransitionType } from './state'
+import { longTransition, suggestionsOff } from './texts'
 
 type Editor = NonNullable<RoomState['editor']>
 export type Key = { key: string, shiftKey?: boolean, ctrlKey?: boolean, altKey?: boolean, metaKey?: boolean, repeat?: boolean }
@@ -56,17 +57,35 @@ export function moveKey({ key }: Key, move: Move, queue: QueuedSong[]): MoveStep
   return from.afterId === move.afterId ? { say } : { action: { type: 'moveSong', ...move }, say }
 }
 
-export function editKey(_key: Key, _edit?: { suggestion?: Suggestion, touched: boolean }): RoomAction | 'cancel' | undefined {
-  return undefined
+/**
+ * Tab and Esc while something is being edited: a song being moved or a transition being changed.
+ * `touched` turns true at the first change by hand, and from then on the suggestion is ignored.
+ */
+export function editKey(
+  { key, shiftKey, ctrlKey, altKey, metaKey }: Key, edit?: { suggestion?: Suggestion, touched: boolean },
+): RoomAction | 'cancel' | undefined {
+  if (!edit || ctrlKey || altKey || metaKey) return
+  const suggestionId = edit.touched ? undefined : edit.suggestion?.id
+  if (key === 'Tab' && !shiftKey && suggestionId) return { type: 'acceptSuggestion', suggestionId }
+  if (key === 'Escape') return suggestionId ? { type: 'dismissSuggestion', suggestionId } : 'cancel'
 }
 
-export function closest(_editor: Editor, _type: TransitionType, _beats: number): Transition | undefined {
-  return undefined
+/** A transition of this type with the duration closest to `beats` among the ones that fit. */
+export function closest({ choices }: Editor, type: TransitionType, beats: number): Transition {
+  const gap = (duration: Duration) => Math.abs(duration.beats - beats)
+  const [best] = [...choices[type].durations].sort((a, b) => gap(a) - gap(b))
+  return { type, ...best ?? { beats: 0, seconds: 0 } }
 }
 
-export function applyDraft(_editor: Editor, _draft: Transition): RoomAction | undefined {
-  return undefined
+/** What the Apply button asks for. Without a change there is no edit, or undo would have a step that does nothing. */
+export function applyDraft({ songId, transition }: Editor, { type, beats }: Transition): RoomAction {
+  if (type === transition.type && beats === transition.beats) return { type: 'cancelTransition' }
+  return { type: 'applyTransition', songId, transition: { type, beats } }
 }
+
+/** One suggestion at a time: an open editor hides the one of the queue. */
+export const queueSuggestion = ({ editor, suggestion }: Pick<RoomState, 'editor' | 'suggestion'>) =>
+  editor ? undefined : suggestion
 
 function sound(playback?: Playback) {
   if (!playback || playback.state === 'stopped') return ''
@@ -82,6 +101,15 @@ export function announcement(before: RoomState, after: RoomState): string {
   const now = sound(after.playback)
   if (now && now !== sound(before.playback)) said.push(now)
   if (!before.playback && after.playback?.state === 'stopped') said.push(`${after.playback.song.name} já pode tocar.`)
+  if (before.suggestionsOn !== after.suggestionsOn) said.push(after.suggestionsOn ? 'Sugestões ligadas.' : suggestionsOff)
+  const next = queueSuggestion(after)
+  if (next && next.id !== queueSuggestion(before)?.id)
+    said.push(`Sugestão para a próxima: ${next.song.name}. ${next.reason} ${longTransition(next.transition)}.`)
+  const { songId, suggestion } = after.editor ?? {}
+  if (suggestion && suggestion.id !== before.editor?.suggestion?.id)
+    said.push(`Sugestão: ${longTransition(suggestion.transition)}. ${suggestion.reason}`,
+      // Later the person may have changed something already, and then the keys do something else.
+      ...songId === before.editor?.songId ? [] : ['Tab aceita e Esc dispensa.'])
   if (before.queue !== after.queue && before.queue.some(s => !s.ready) && after.queue.length && after.queue.every(s => s.ready))
     said.push('Todas as músicas estão prontas.')
   for (const action of ['play', 'next', 'undo', 'redo'] as const) {

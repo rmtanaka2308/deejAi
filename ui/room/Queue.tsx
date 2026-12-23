@@ -1,8 +1,11 @@
-import { memo, useId, useLayoutEffect, useRef } from 'react'
+import { memo, useId } from 'react'
 import { Action } from './Action'
+import { Editor } from './Editor'
 import { Notices } from './Notices'
-import { clock, shortTransition } from './texts'
+import { clock, longTransition, shortTransition, suggestionsOff, transitions } from './texts'
 import type { QueuedSong, RoomAction, RoomState } from './state'
+import { Suggestion } from './Suggestion'
+import { useKeptFocus } from './useKeptFocus'
 import { useMove } from './useMove'
 
 type Act = { act: (action: RoomAction) => void }
@@ -16,9 +19,13 @@ export function AddSongs({ act, primary }: Act & { primary?: boolean }) {
   </>
 }
 
-function Row({ song, place, moving, handlers, onRemove, act }: Act & {
-  song: QueuedSong, place: number, moving: boolean
-  handlers: ReturnType<ReturnType<typeof useMove>['handlers']>, onRemove: () => void
+function Row({ song, place, moving, editing, handlers, act }: Act & {
+  song: QueuedSong, place: number
+  /** How to move it, only while it is being moved. */
+  moving?: string
+  /** Its transition is open in the editor. */
+  editing: boolean
+  handlers: ReturnType<ReturnType<typeof useMove>['handlers']>
 }) {
   const help = useId()
   const { id, name, artist, transition, blocked } = song
@@ -27,54 +34,56 @@ function Row({ song, place, moving, handlers, onRemove, act }: Act & {
     <div className="grow name"><strong>{name}</strong>{artist && ' · ' + artist}
       {song.fixed && <small> · Posição fixa</small>}
       {/* Under the name, so the buttons do not move away from the pointer. */}
-      {(blocked || moving) && <small className="below" id={help}>{blocked ?? 'Use ↑ e ↓. Enter confirma e Esc cancela.'}</small>}
+      {(blocked || moving) && <small className="below" id={help}>{blocked ?? moving}</small>}
     </div>
     {song.seconds !== undefined && <span className="number accent">{clock(song.seconds)}</span>}
     {!song.ready ? <span className="wait">Preparando…</span>
       : !transition ? <span className="soft">Transição automática</span>
       : <Action blocked={blocked} reasonId={help} aria-label={`Transição · ${shortTransition(transition)}, para ${name}`}
-        onClick={() => act({ type: 'editTransition', songId: id })}>Transição · {shortTransition(transition)}</Action>}
-    <Action className="grip" blocked={blocked} reasonId={help} aria-label={'Mover ' + name} aria-pressed={moving}
+        aria-expanded={editing}
+        onClick={() => act(editing ? { type: 'cancelTransition' } : { type: 'editTransition', songId: id })}>Transição · {shortTransition(transition)}</Action>}
+    <Action className="grip" blocked={blocked} reasonId={help} aria-label={'Mover ' + name} aria-pressed={!!moving}
       aria-describedby={moving ? help : undefined} {...(blocked ? undefined : handlers)}><span aria-hidden="true">⠿ </span>Mover</Action>
-    <Action blocked={blocked} reasonId={help} aria-label={'Remover ' + name} data-remove="" onClick={onRemove}>Remover</Action>
+    <Action blocked={blocked} reasonId={help} aria-label={'Remover ' + name} data-remove=""
+      onClick={() => act({ type: 'removeSong', songId: id })}>Remover</Action>
   </li>
 }
 
 /** Drawn again only when the queue changes, not on every tick of the playback. */
-export const Queue = memo(function Queue({ queue, notices, canUndo, counting, act, say }: Act & {
-  queue: RoomState['queue'], notices: RoomState['notices'], canUndo: boolean
+export const Queue = memo(function Queue({
+  queue, notices, suggestionsOn, suggestion, editor, canUndo, counting, act, say,
+}: Act & Pick<RoomState, 'queue' | 'notices' | 'suggestionsOn' | 'suggestion' | 'editor'> & {
+  canUndo: boolean
   /** The player panel does not show how many songs are ready, so the queue does. */
   counting: boolean
   say: (text: string) => void
 }) {
-  const { list, moving, songs, handlers } = useMove(queue, act, say)
-  const heading = useRef<HTMLHeadingElement>(null)
-  const removed = useRef<{ id: string, index: number }>(undefined)
+  const { list, moving, keys, songs, answer, handlers } = useMove(queue, act, say, suggestion)
   const ready = queue.filter(s => s.ready).length
+  const edited = editor && queue.find(s => s.id === editor.songId)
+  const help = keys ? 'Use ↑ e ↓. Enter confirma, Tab aceita a sugestão e Esc a dispensa.' : 'Use ↑ e ↓. Enter confirma e Esc cancela.'
 
-  // Removing takes the focused button away. Without this, the next Space would pause the music.
-  useLayoutEffect(() => {
-    if (!removed.current || queue.some(s => s.id === removed.current!.id)) return
-    const { index } = removed.current
-    removed.current = undefined
-    if (document.activeElement !== document.body) return
-    const row = list.current?.children[Math.min(index, queue.length - 1)]
-    ;(row?.querySelector<HTMLElement>('[data-remove]') ?? heading.current)?.focus()
-  }, [queue, list])
-
-  return <section className="queue" aria-label="Fila">
+  return <section className="queue" aria-label="Fila" {...useKeptFocus(queue)}>
     <div className="row">
-      <h2 className="title" ref={heading} tabIndex={-1}>Fila · {queue.length}</h2>
+      <h2 className="title" tabIndex={-1}>Fila · {queue.length}</h2>
       <span className="soft">Ordem automática{counting && ready < queue.length && ` · ${ready} de ${queue.length} prontas`}</span>
-      <div className="row push"><AddSongs act={act} /></div>
+      <div className="row push">
+        <button type="button" onClick={() => act({ type: 'setSuggestions', on: !suggestionsOn })}>
+          {suggestionsOn ? 'Desligar' : 'Ativar'} sugestões</button>
+        <AddSongs act={act} />
+      </div>
     </div>
     <Notices notices={notices} canUndo={canUndo} act={act} />
+    {!suggestionsOn && <p>{suggestionsOff}</p>}
+    {suggestion && <Suggestion id={suggestion.id} keys={keys} act={answer}>
+      <small>Sugestão para a próxima</small>
+      <h3 className="title">{[suggestion.song.name, suggestion.song.artist].filter(Boolean).join(' · ')}</h3>
+      {suggestion.reason} {longTransition(suggestion.transition)}. {transitions[suggestion.transition.type].help}
+    </Suggestion>}
+    {editor && edited && <Editor key={editor.songId} editor={editor} song={edited} act={act} say={say} />}
     {!queue.length && <p className="soft">A fila está vazia. Adicione músicas para a mixagem continuar.</p>}
     <ol ref={list}>{songs.map((song, index) =>
-      <Row key={song.id} song={song} place={index + 1} moving={moving?.songId === song.id} handlers={handlers(song)} act={act}
-        onRemove={() => {
-          removed.current = { id: song.id, index }
-          act({ type: 'removeSong', songId: song.id })
-        }} />)}</ol>
+      <Row key={song.id} song={song} place={index + 1} moving={moving?.songId === song.id ? help : undefined}
+        editing={editor?.songId === song.id} handlers={handlers(song)} act={act} />)}</ol>
   </section>
 })
