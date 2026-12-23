@@ -1161,11 +1161,19 @@ TEST_CASE("A cut near the ends of a short clip leaves two parts with sound or is
                     const auto &left = after.tracks[1].clips.at(0), &right = after.tracks[1].clips.at(1);
                     REQUIRE(left.lengthSamples > 0);
                     REQUIRE(right.lengthSamples > 0);
+                    REQUIRE(heardSample(right.sourceOffsetSamples, speed) > heard.start);
+                    REQUIRE(heardSample(right.sourceOffsetSamples, speed) < heard.end);
                     REQUIRE(left.lengthSamples + right.lengthSamples == length);
                     REQUIRE(right.speed == whole.speed);
                     REQUIRE(heardRange(left).start == heard.start);
                     REQUIRE(heardRange(left).end == heardRange(right).start);
                     REQUIRE(heardRange(right).end == heard.end);
+                    // No other sample of the original is heard closer to where the cut was asked.
+                    const auto miss = [&](std::int64_t source) {
+                        return std::abs(heardSample(source, speed) - heard.start - cut);
+                    };
+                    const auto edge = right.sourceOffsetSamples;
+                    REQUIRE(miss(edge) <= std::min(miss(edge - 1), miss(edge + 1)));
                     REQUIRE(startSample(right.startBeat, 48000, 120) == static_cast<double>(heardRange(left).length()));
                     REQUIRE(f.bus.undo().ok);
                     REQUIRE(f.bus.snapshot() == before);

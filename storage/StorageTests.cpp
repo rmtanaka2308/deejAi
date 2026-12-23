@@ -16,6 +16,7 @@
 #include <filesystem>
 #include <fstream>
 #include <future>
+#include <limits>
 #include <random>
 #include <string>
 #include <thread>
@@ -532,6 +533,13 @@ TEST_CASE("A v1 project without clip speeds opens the same and a broken speed is
     const auto good = withStretch(R"({"speed": 1.25})");
     REQUIRE(good.ok);
     CHECK(good.snapshot.tracks.at(0).clips.at(0).speed == 1.25);
+    // The command bus never lets this one in, so writing the file is the last place to refuse it.
+    auto broken = good.snapshot;
+    broken.tracks.at(0).clips.at(0).speed = std::numeric_limits<double>::quiet_NaN();
+    const auto written = serializeProject(broken);
+    REQUIRE_FALSE(written.ok);
+    CHECK(written.error->code == StorageErrorCode::UnrepresentableValue);
+    CHECK(written.error->path == "tracks[0].clips[0].stretch.speed");
     const auto refuse = [&](const std::string &stretch, StorageErrorCode code, const std::string &field) {
         CAPTURE(stretch);
         const auto result = withStretch(stretch);

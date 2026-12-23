@@ -743,12 +743,12 @@ ExecutionOutcome execute(juce::ValueTree &root, juce::UndoManager *um, const Spl
     if (rounded < 1.0L || rounded >= static_cast<long double>(heard.length()))
         return ExecutionOutcome::failure(ErrorCode::OutOfRange, "splitBeat must be strictly inside the clip");
 
-    // The cut is an edge of both parts, so it has to be a whole sample of the original. Two of them may be heard on
-    // the same sample, so close to an end one of the parts could be left without any.
+    // The cut is an edge of both parts, so it has to be a whole sample of the original. A slower clip has more samples
+    // as heard than in the original, so the nearest one to a cut close to an end may be that end.
     const auto rightOffset = sourceSample(heard.start + static_cast<std::int64_t>(rounded), clip.speed);
     const auto leftLength = rightOffset - clip.sourceOffsetSamples;
     const auto heardCut = heardSample(rightOffset, clip.speed);
-    if (leftLength < 1 || leftLength >= clip.lengthSamples || heardCut <= heard.start || heardCut >= heard.end)
+    if (leftLength < 1 || leftLength >= clip.lengthSamples)
         return ExecutionOutcome::failure(ErrorCode::OutOfRange, "splitBeat must be strictly inside the clip");
 
     const auto splitBeats = samplesToBeats(heardCut - heard.start, sampleRate, bpm);
