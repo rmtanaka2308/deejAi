@@ -21,7 +21,7 @@ function share<T extends object>(old: T, next: T): T {
  */
 export function applyChanges(project: ProjectSnapshot, changes: ProjectChanges): ProjectSnapshot {
   const {
-    removed: removedIds, tempo, masterVolumeDb, media, tracks, buses, effects, clips, curves, ...unknown
+    removed: removedIds, tempo, masterVolumeDb, media, tracks, buses, effects, clips, curves, transitions, ...unknown
   } = changes
   // A new field of the event stops compiling here, and would otherwise be ignored without a word. Name it above and
   // apply it below: a list of the project goes through `place`, like `media`, and its ids into `taken`.
@@ -29,7 +29,7 @@ export function applyChanges(project: ProjectSnapshot, changes: ProjectChanges):
 
   const removed = new Set(removedIds)
   const taken = new Set(removed)
-  for (const list of [media, tracks, buses, effects, clips])
+  for (const list of [media, tracks, buses, effects, clips, transitions])
     for (const { item } of list) taken.add(item.id)
 
   function place<T extends { id: string }, Arrival extends { id: string }>(
@@ -74,14 +74,18 @@ export function applyChanges(project: ProjectSnapshot, changes: ProjectChanges):
     return share(channels, next.map(channel => placeContents(channel, channel.id)))
   }
 
-  const next = {
-    ...project,
+  const { transitions: oldTransitions = [], ...rest } = project
+  const next: ProjectSnapshot = {
+    ...rest,
     tempo: keep(project.tempo, tempo ?? project.tempo),
     media: place(project.media, media, keep),
     tracks: placeChannels<Track>(project.tracks, tracks, { effects: [], clips: [] }),
     buses: placeChannels<Bus>(project.buses, buses, { effects: [] }),
     master: placeContents(project.master, 'master'),
   }
+  // The engine leaves an empty list out of the project.
+  const placedTransitions = place(oldTransitions, transitions, keep)
+  if (placedTransitions.length) next.transitions = placedTransitions
   if (masterVolumeDb !== undefined) next.master = share(next.master, { ...next.master, volumeDb: masterVolumeDb })
 
   const trackIds = new Set(next.tracks.map(({ id }) => id))

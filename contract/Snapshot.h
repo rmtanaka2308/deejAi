@@ -8,4 +8,6 @@ Json snapshot(const ProjectSnapshot &project);
 Json changes(const ProjectChanges &changes);
 // Decodes a schema-validated ProjectSnapshot JSON object back into the engine model.
 ProjectSnapshot decodeSnapshot(const Json &value);
+// Takes a name that the schema already checked.
+TransitionType decodeTransitionType(const Json &value);
 } // namespace deejai::wire

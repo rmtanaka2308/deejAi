@@ -12,7 +12,7 @@ namespace deejai
 // An object that an edit created, changed or moved, as it is after the edit.
 template <class T> struct Placed
 {
-    // The track, bus or "master" that holds it. Empty for media, tracks and buses.
+    // The track, bus or "master" that holds it. Empty for media, tracks, buses and transitions.
     Id ownerId;
     std::size_t index = 0;
     T item;
@@ -49,5 +49,6 @@ struct ProjectChanges
     std::vector<Placed<Effect>> effects;
     std::vector<Placed<Clip>> clips;
     std::vector<ChangedCurve> curves;
+    std::vector<Placed<Transition>> transitions;
 };
 } // namespace deejai

@@ -1940,3 +1940,150 @@ TEST_CASE("One undo restores curves that were alternated, replaced or removed", 
     for (int round = 0; round < 2; ++round)
         requireUndoRedoRoundTrip(f.bus, before, after);
 }
+
+namespace
+{
+// Songs of 100 beats at 120 BPM and 48 kHz, each on its track, that sound together with the next one for 16.
+struct Mix
+{
+    CommandBus bus;
+    std::vector<Id> tracks, clips;
+
+    explicit Mix(int songs)
+    {
+        const auto media = generateId();
+        REQUIRE(bus.execute(ImportMediaCommand{media, "a.wav", "", 2'400'000}).ok);
+        for (int i = 0; i < songs; ++i)
+        {
+            tracks.push_back(generateId());
+            clips.push_back(generateId());
+            REQUIRE(bus.execute(AddTrackCommand{tracks.back(), "Song"}).ok);
+            REQUIRE(bus.execute(CreateClipCommand{clips.back(), tracks.back(), media, 84.0 * i, 0, 2'400'000}).ok);
+        }
+    }
+    SetTransitionInfoCommand join(const Id &id, std::size_t from, std::size_t to) const
+    {
+        return {id, TransitionType::Crossfade, clips[from], clips[to], 16};
+    }
+};
+} // namespace
+
+TEST_CASE("A group sees the transitions that it creates, changes and removes", "[command_bus][transition_info]")
+{
+    Mix mix(4);
+    const auto ab = generateId(), bc = generateId(), cd = generateId();
+    REQUIRE(mix.bus.executeGroup("Join", {mix.join(ab, 0, 1), mix.join(bc, 1, 2), mix.join(cd, 2, 3)}).ok);
+    const auto before = mix.bus.snapshot();
+
+    // The order a, b, c, d becomes a, c, b, d. No clip may leave or enter twice, not even halfway through the group.
+    CHECK(mix.bus.executeGroup("Swap", {mix.join(ab, 0, 2), mix.join(bc, 2, 1), mix.join(cd, 1, 3)}).error->code ==
+          ErrorCode::InvalidValue);
+    CHECK(mix.bus.snapshot() == before);
+    REQUIRE(mix.bus
+                .executeGroup("Swap", {RemoveTransitionInfoCommand{bc}, RemoveTransitionInfoCommand{cd},
+                                       mix.join(ab, 0, 2), mix.join(bc, 2, 1), mix.join(cd, 1, 3)})
+                .ok);
+    const auto swapped = mix.bus.snapshot();
+    REQUIRE(swapped.transitions.size() == 3);
+    CHECK(swapped.transitions[0].toClipId == mix.clips[2]);
+    REQUIRE(mix.bus.undo().ok);
+    CHECK(mix.bus.snapshot() == before);
+    REQUIRE(mix.bus.redo().ok);
+    CHECK(mix.bus.snapshot() == swapped);
+
+    // A clip that the same group removes takes its transition along, so what comes next cannot name either of them.
+    CHECK(
+        mix.bus.executeGroup("Gone", {DeleteClipCommand{mix.clips[3]}, RemoveTransitionInfoCommand{cd}}).error->code ==
+        ErrorCode::NotFound);
+    CHECK(mix.bus.executeGroup("Gone", {RemoveTrackCommand{mix.tracks[3]}, mix.join(cd, 1, 3)}).error->code ==
+          ErrorCode::NotFound);
+    CHECK(mix.bus.snapshot() == swapped);
+}
+
+TEST_CASE("Transitions leave and return with a track in groups, drags and automatic steps",
+          "[command_bus][transition_info]")
+{
+    Mix mix(4);
+    const std::vector<Id> ids{generateId(), generateId(), generateId()};
+    for (std::size_t i = 0; i < ids.size(); ++i)
+        REQUIRE(mix.bus.execute(mix.join(ids[i], i, i + 1)).ok);
+    const auto before = mix.bus.snapshot();
+    std::vector<Id> affected;
+    mix.bus.addObserver([&](const ChangeEvent &event) { affected = event.affectedIds; });
+    // Its two transitions are the first and the second of the list, so the order also has to come back.
+    const std::vector<Command> commands{RemoveTrackCommand{mix.tracks[1]}, SetProjectTempoCommand{124}};
+    const auto check = [&](const ProjectSnapshot &undone) {
+        REQUIRE(mix.bus.snapshot().transitions.size() == 1);
+        CHECK(mix.bus.snapshot().transitions[0].id == ids[2]);
+        for (const auto &id : {mix.tracks[1], ids[0], ids[1]})
+            CHECK(std::count(affected.begin(), affected.end(), id) == 1);
+        CHECK(std::count(affected.begin(), affected.end(), ids[2]) == 0);
+        const auto after = mix.bus.snapshot();
+        REQUIRE(mix.bus.undo().ok);
+        CHECK(mix.bus.snapshot() == undone);
+        REQUIRE(mix.bus.redo().ok);
+        CHECK(mix.bus.snapshot() == after);
+        REQUIRE(mix.bus.undo().ok);
+    };
+
+    REQUIRE(mix.bus.executeGroup("Group", commands).ok);
+    check(before);
+    {
+        ScopedTransaction drag(mix.bus, "Drag");
+        REQUIRE(mix.bus.execute(commands[1]).ok);
+        REQUIRE(mix.bus.execute(commands[0]).ok);
+    }
+    check(before);
+    // An automatic step goes with the edit of the person before it.
+    REQUIRE(mix.bus.execute(RenameTrackCommand{mix.tracks[0], "First"}).ok);
+    REQUIRE(mix.bus.executeAutomaticGroup("Automatic", commands).ok);
+    check(before);
+}
+
+TEST_CASE("Transition lengths that are not finite are refused and tiny ones count as zero",
+          "[command_bus][transition_info]")
+{
+    Mix mix(2);
+    const auto before = mix.bus.snapshot();
+    const auto id = generateId();
+    for (const auto type :
+         {TransitionType::Cut, TransitionType::Fade, TransitionType::Crossfade, TransitionType::BassSwap})
+    {
+        for (const double beats : {kNaN, kInf})
+        {
+            const auto result = mix.bus.execute(SetTransitionInfoCommand{id, type, mix.clips[0], mix.clips[1], beats});
+            REQUIRE_FALSE(result.ok);
+            CHECK(result.error->code == ErrorCode::InvalidValue);
+            auto broken = before;
+            broken.transitions.push_back({id, type, mix.clips[0], mix.clips[1], beats});
+            CHECK_FALSE(CommandBus::fromSnapshot(broken));
+        }
+    }
+    CHECK(mix.bus.snapshot() == before);
+    // Below the grid of the model.
+    REQUIRE(mix.bus.execute(SetTransitionInfoCommand{id, TransitionType::Cut, mix.clips[0], mix.clips[1], -1e-10}).ok);
+    CHECK(mix.bus.snapshot().transitions.at(0).lengthBeats == 0);
+}
+
+TEST_CASE("Dividing a clip only undoes a transition where both songs still sound", "[command_bus][transition_info]")
+{
+    Mix mix(2);
+    const auto id = generateId();
+    REQUIRE(mix.bus.execute(SetTransitionInfoCommand{id, TransitionType::Fade, mix.clips[0], mix.clips[1], 4}).ok);
+    // Moved until they share only 8 beats, which start at beat 92.
+    REQUIRE(mix.bus.execute(MoveClipCommand{mix.clips[1], mix.tracks[1], 92}).ok);
+    const auto transitionsAfterCut = [&](std::size_t song, double beat) {
+        REQUIRE(mix.bus.execute(SplitClipCommand{mix.clips[song], generateId(), beat}).ok);
+        const auto transitions = mix.bus.snapshot().transitions;
+        REQUIRE(mix.bus.undo().ok);
+        return transitions;
+    };
+    CHECK(transitionsAfterCut(0, 90).size() == 1);
+    CHECK(transitionsAfterCut(0, 94).empty());
+    CHECK(transitionsAfterCut(1, 98).empty());
+    CHECK(transitionsAfterCut(1, 101).size() == 1);
+    // Apart, neither a crossfade nor a fade has a passage left to divide.
+    REQUIRE(mix.bus.execute(MoveClipCommand{mix.clips[1], mix.tracks[1], 101}).ok);
+    CHECK(transitionsAfterCut(0, 98).size() == 1);
+    CHECK(transitionsAfterCut(1, 103).size() == 1);
+}

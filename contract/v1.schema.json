@@ -82,6 +82,7 @@
       "required": ["param", "points"],
       "additionalProperties": false
     },
+    "TransitionType": { "type": "string", "enum": ["cut", "fade", "crossfade", "bassSwap"] },
     "AddTrackCommand": {
       "type": "object",
       "properties": {
@@ -375,6 +376,28 @@
       "required": ["kind", "targetId", "param"],
       "additionalProperties": false
     },
+    "SetTransitionInfoCommand": {
+      "type": "object",
+      "properties": {
+        "kind": { "const": "set_transition_info" },
+        "id": { "type": "string" },
+        "type": { "$ref": "#/$defs/TransitionType" },
+        "fromClipId": { "type": "string" },
+        "toClipId": { "type": "string" },
+        "lengthBeats": { "type": "number" }
+      },
+      "required": ["kind", "id", "type", "fromClipId", "toClipId", "lengthBeats"],
+      "additionalProperties": false
+    },
+    "RemoveTransitionInfoCommand": {
+      "type": "object",
+      "properties": {
+        "kind": { "const": "remove_transition_info" },
+        "transitionId": { "type": "string" }
+      },
+      "required": ["kind", "transitionId"],
+      "additionalProperties": false
+    },
     "SetProjectTempoCommand": {
       "type": "object",
       "properties": {
@@ -423,6 +446,8 @@
         { "$ref": "#/$defs/SetEffectParamsCommand" },
         { "$ref": "#/$defs/AddAutomationPointsCommand" },
         { "$ref": "#/$defs/ClearAutomationCommand" },
+        { "$ref": "#/$defs/SetTransitionInfoCommand" },
+        { "$ref": "#/$defs/RemoveTransitionInfoCommand" },
         { "$ref": "#/$defs/SetProjectTempoCommand" },
         { "$ref": "#/$defs/SetTimeSignatureCommand" }
       ]
@@ -771,6 +796,18 @@
       "required": ["bpm", "timeSignature"],
       "additionalProperties": false
     },
+    "Transition": {
+      "type": "object",
+      "properties": {
+        "id": { "type": "string" },
+        "type": { "$ref": "#/$defs/TransitionType" },
+        "fromClipId": { "type": "string" },
+        "toClipId": { "type": "string" },
+        "lengthBeats": { "type": "number" }
+      },
+      "required": ["id", "type", "fromClipId", "toClipId", "lengthBeats"],
+      "additionalProperties": false
+    },
     "ProjectSnapshot": {
       "type": "object",
       "properties": {
@@ -791,7 +828,11 @@
           "type": "array",
           "items": { "$ref": "#/$defs/Bus" }
         },
-        "master": { "$ref": "#/$defs/Master" }
+        "master": { "$ref": "#/$defs/Master" },
+        "transitions": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/Transition" }
+        }
       },
       "required": ["formatVersion", "id", "name", "sampleRate", "tempo", "media", "tracks", "buses", "master"],
       "additionalProperties": false
@@ -903,6 +944,15 @@
       "required": ["targetId", "param", "points"],
       "additionalProperties": false
     },
+    "ChangedTransition": {
+      "type": "object",
+      "properties": {
+        "index": { "$ref": "#/$defs/Index" },
+        "item": { "$ref": "#/$defs/Transition" }
+      },
+      "required": ["index", "item"],
+      "additionalProperties": false
+    },
     "ProjectChanges": {
       "type": "object",
       "properties": {
@@ -935,9 +985,13 @@
         "curves": {
           "type": "array",
           "items": { "$ref": "#/$defs/ChangedCurve" }
+        },
+        "transitions": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/ChangedTransition" }
         }
       },
-      "required": ["removed", "media", "tracks", "buses", "effects", "clips", "curves"],
+      "required": ["removed", "media", "tracks", "buses", "effects", "clips", "curves", "transitions"],
       "additionalProperties": false
     },
     "ChangeEvent": {

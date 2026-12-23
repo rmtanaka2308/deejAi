@@ -1,6 +1,7 @@
 #include "CommandBridge.h"
 #include "Json.h"
 #include "Snapshot.h"
+#include <algorithm>
 #include <atomic>
 #include <catch2/catch_message.hpp>
 #include <catch2/catch_test_macros.hpp>
@@ -10,6 +11,7 @@
 #include <memory>
 #include <random>
 #include <set>
+#include <string_view>
 #include <thread>
 #include <utility>
 #include <variant>
@@ -434,10 +436,353 @@ TEST_CASE("The parts of a divided clip play every sample of the whole exactly on
     }
 }
 
+// Three songs in a row at 120 BPM and 48 kHz, where a beat is 24000 samples. Each one lasts 100 beats on a track of its
+// own and sounds together with the next one during its last `shared` beats. Edited and read only through the contract.
+struct MixProject
+{
+    CommandBus bus;
+    double shared;
+    std::vector<Id> tracks, clips;
+    // The transitions into the second and into the third song.
+    Id first = generateId(), second = generateId();
+
+    explicit MixProject(double sharedBeats = 16, double fades = 16, double speed = 1) : shared(sharedBeats)
+    {
+        const auto media = generateId();
+        REQUIRE(bus.execute(ImportMediaCommand{media, "a.wav", "abc", 10'000'000}).ok);
+        for (int i = 0; i < 3; ++i)
+        {
+            tracks.push_back(generateId());
+            clips.push_back(generateId());
+            REQUIRE(bus.execute(AddTrackCommand{tracks.back(), "Song"}).ok);
+            // Songs almost never start on a whole sample. The offset makes both ends of a stretched one round.
+            REQUIRE(bus.execute(CreateClipCommand{clips.back(), tracks.back(), media, start(i), 1001,
+                                                  std::llround(2'400'000 * speed), fades, fades, speed})
+                        .ok);
+        }
+    }
+    double start(int song) const
+    {
+        return 0.1234567 + (100 - shared) * song;
+    }
+    static Object info(const Id &id, const char *type, const Id &from, const Id &to, double beats)
+    {
+        return {{"id", id}, {"type", type}, {"fromClipId", from}, {"toClipId", to}, {"lengthBeats", beats}};
+    }
+    Object into(int song, const char *type) const
+    {
+        const auto to = static_cast<std::size_t>(song);
+        return info(song == 1 ? first : second, type, clips[to - 1], clips[to], shared);
+    }
+    static Object command(Object fields, const char *kind)
+    {
+        fields.emplace("kind", kind);
+        return fields;
+    }
+    static std::string set(const Object &transition)
+    {
+        return execute(command(transition, "set_transition_info"));
+    }
+    void join(const char *type = "crossfade")
+    {
+        edit(set(into(1, type)));
+        edit(set(into(2, type)));
+    }
+    Json project()
+    {
+        auto read = success(bus, R"({"op":"readProject"})")["project"];
+        validate(read, definitions()["ProjectSnapshot"]);
+        return read;
+    }
+    Array transitions()
+    {
+        const auto read = project();
+        return read.has("transitions") ? read["transitions"].array() : Array{};
+    }
+    // What the project says apart from its transitions.
+    std::string rest()
+    {
+        auto read = project().object();
+        read.erase("transitions");
+        return encode(read);
+    }
+    // Every accepted edit must also survive undo and redo.
+    void edit(const std::string &request)
+    {
+        const auto before = encode(project());
+        success(bus, request);
+        const auto after = encode(project());
+        REQUIRE(after != before);
+        success(bus, R"({"op":"undo"})");
+        REQUIRE(encode(project()) == before);
+        success(bus, R"({"op":"redo"})");
+        REQUIRE(encode(project()) == after);
+    }
+};
+
+TEST_CASE("A transition says which clips it joins, how and for how long", "[transition_info]")
+{
+    MixProject mix;
+    const auto bare = encode(mix.project());
+    CHECK_FALSE(mix.project().has("transitions"));
+    const auto last = mix.into(2, "bassSwap");
+    mix.edit(MixProject::set(mix.into(1, "crossfade")));
+    mix.edit(MixProject::set(last));
+    CHECK(encode(mix.transitions()) == encode(Array{mix.into(1, "crossfade"), last}));
+
+    // The same id changes the transition where it is. A short change without a beat to follow takes 3 seconds, which
+    // is seldom a whole number of beats.
+    using Kind = std::pair<const char *, double>;
+    for (const auto &[type, beats] : {Kind{"fade", 2}, Kind{"fade", 4}, Kind{"fade", 8}, Kind{"cut", 0},
+                                      Kind{"bassSwap", 32}, Kind{"crossfade", 6.435}})
+    {
+        CAPTURE(type, beats);
+        const auto changed = MixProject::info(mix.first, type, mix.clips[0], mix.clips[1], beats);
+        mix.edit(MixProject::set(changed));
+        CHECK(encode(mix.transitions()) == encode(Array{changed, last}));
+        const auto revision = mix.bus.revision();
+        success(mix.bus, MixProject::set(changed));
+        CHECK(mix.bus.revision() == revision);
+    }
+    CHECK(mix.rest() == bare);
+
+    const auto remove = [](const Id &id) {
+        return execute({{"kind", "remove_transition_info"}, {"transitionId", id}});
+    };
+    mix.edit(remove(mix.second));
+    const auto skipping = MixProject::info(mix.first, "cut", mix.clips[0], mix.clips[2], 0);
+    mix.edit(MixProject::set(skipping));
+    CHECK(encode(mix.transitions()) == encode(Array{skipping}));
+    mix.edit(remove(mix.first));
+    CHECK(encode(mix.project()) == bare);
+}
+
+TEST_CASE("An invalid transition is refused and changes nothing", "[transition_info]")
+{
+    MixProject mix;
+    const auto good = mix.into(1, "crossfade");
+    mix.edit(MixProject::set(good));
+    const auto refuse = [&](Object fields, const char *field, const char *code) {
+        // Whether it would change a transition or create one.
+        for (const auto &id : {fields["id"].str(), mix.second})
+        {
+            if (id == mix.second && std::string_view(field) == "id")
+                continue;
+            // The new one also repeats the songs of the first, which is the last thing to be checked.
+            fields["id"] = id;
+            CAPTURE(encode(fields), field);
+            rejected(mix.bus, MixProject::set(fields), code, std::string("command.") + field);
+        }
+    };
+    const auto with = [&](const char *field, Json value) {
+        auto fields = good;
+        fields[field] = std::move(value);
+        return fields;
+    };
+    refuse(with("type", "filter"), "type", "InvalidValue");
+    using Kind = std::pair<const char *, double>;
+    for (const auto &[type, beats] :
+         {Kind{"fade", 0}, Kind{"fade", 1}, Kind{"fade", 3}, Kind{"fade", 4.5}, Kind{"fade", 16}, Kind{"cut", 4},
+          Kind{"crossfade", 0}, Kind{"crossfade", -8}, Kind{"bassSwap", 0}, Kind{"bassSwap", 1e-10}})
+    {
+        auto fields = with("type", type);
+        fields["lengthBeats"] = beats;
+        refuse(fields, "lengthBeats", "InvalidValue");
+    }
+    for (const auto *field : {"fromClipId", "toClipId"})
+    {
+        refuse(with(field, "clip"), field, "InvalidId");
+        refuse(with(field, generateId()), field, "NotFound");
+        // Only clips are joined.
+        refuse(with(field, mix.tracks[2]), field, "NotFound");
+    }
+    refuse(with("toClipId", mix.clips[0]), "toClipId", "InvalidValue");
+    refuse(with("id", "transition"), "id", "InvalidId");
+    refuse(with("id", mix.clips[2]), "id", "DuplicateId");
+    // A new track does not say which field is wrong.
+    rejected(mix.bus, execute({{"kind", "add_track"}, {"id", mix.first}, {"name", "Song"}}), "DuplicateId", "command");
+
+    // A song leaves once and enters once.
+    rejected(mix.bus, MixProject::set(MixProject::info(mix.second, "cut", mix.clips[0], mix.clips[2], 0)),
+             "InvalidValue", "command.fromClipId");
+    rejected(mix.bus, MixProject::set(MixProject::info(mix.second, "cut", mix.clips[2], mix.clips[1], 0)),
+             "InvalidValue", "command.toClipId");
+
+    for (const auto &id : {mix.second, mix.clips[0]})
+        rejected(mix.bus, execute({{"kind", "remove_transition_info"}, {"transitionId", id}}), "NotFound",
+                 "command.transitionId");
+    rejected(mix.bus,
+             encode(Object{{"op", "executeGroup"},
+                           {"label", "Change"},
+                           {"commands", Array{Object{{"kind", "remove_transition_info"}, {"transitionId", mix.first}},
+                                              MixProject::command(with("lengthBeats", 0), "set_transition_info")}}}),
+             "InvalidValue", "commands");
+}
+
+TEST_CASE("A transition leaves with either of its clips and stays through any other edit", "[transition_info]")
+{
+    MixProject mix;
+    mix.join();
+    const auto both = mix.transitions();
+    const auto a = mix.clips[0], b = mix.clips[1], c = mix.clips[2];
+    std::vector<Id> affected;
+    mix.bus.addObserver([&](const ChangeEvent &event) { affected = event.affectedIds; });
+
+    const auto removeTrack = [&](std::size_t song) {
+        return Object{{"kind", "remove_track"}, {"trackId", mix.tracks[song]}};
+    };
+    const auto remove = [](const Id &clip) { return Object{{"kind", "delete_clip"}, {"clipId", clip}}; };
+    const auto move = [&](const Id &clip, std::size_t track, double beat) {
+        return Object{
+            {"kind", "move_clip"}, {"clipId", clip}, {"targetTrackId", mix.tracks[track]}, {"startBeat", beat}};
+    };
+    for (const auto &[command, left] :
+         {std::pair{remove(a), Array{both[1]}}, std::pair{remove(b), Array{}}, std::pair{remove(c), Array{both[0]}},
+          std::pair{removeTrack(0), Array{both[1]}}, std::pair{removeTrack(1), Array{}}})
+    {
+        CAPTURE(encode(command));
+        mix.edit(execute(command));
+        CHECK(encode(mix.transitions()) == encode(left));
+        // Whoever listens hears about the transitions that left, too.
+        for (const auto &transition : both)
+        {
+            const bool stayed = std::ranges::any_of(
+                left, [&](const Json &other) { return other["id"].str() == transition["id"].str(); });
+            CHECK((std::ranges::count(affected, transition["id"].str()) == 1) != stayed);
+        }
+        success(mix.bus, R"({"op":"undo"})");
+        CHECK(encode(mix.transitions()) == encode(both));
+    }
+
+    const auto copy = generateId();
+    for (const Object &command :
+         {move(b, 1, 500), move(b, 2, 90),
+          Object{{"kind", "trim_clip"},
+                 {"clipId", b},
+                 {"startBeat", 90},
+                 {"sourceOffsetSamples", 0},
+                 {"lengthSamples", 24000}},
+          Object{{"kind", "duplicate_clip"}, {"clipId", b}, {"newClipId", copy}, {"startBeat", 600}},
+          Object{{"kind", "delete_clip"}, {"clipId", copy}},
+          Object{{"kind", "set_clip_fades"}, {"clipId", b}, {"fadeInBeats", 0}, {"fadeOutBeats", 0}},
+          Object{{"kind", "set_clip_speed"}, {"clipId", b}, {"speed", 1.25}},
+          Object{{"kind", "set_project_tempo"}, {"bpm", 90}},
+          Object{{"kind", "reorder_track"}, {"trackId", mix.tracks[0]}, {"newIndex", 2}},
+          // The second song already moved to the third track.
+          removeTrack(1)})
+    {
+        CAPTURE(encode(command));
+        mix.edit(execute(command));
+        CHECK(encode(mix.transitions()) == encode(both));
+    }
+    mix.edit(execute(removeTrack(2)));
+    CHECK(mix.transitions().empty());
+}
+
+TEST_CASE("Dividing a clip leaves its entry on the left and its exit on the right", "[transition_info]")
+{
+    // How many beats of a song the whole passage takes, at its start and at its end. The rise and the fall of a "fade"
+    // go beyond the beats that both songs share: ADR 0009 has the table.
+    struct Passage
+    {
+        const char *type;
+        double shared, fades, entry, exit;
+    };
+    const auto passage =
+        GENERATE(Passage{"crossfade", 16, 16, 16, 16}, Passage{"bassSwap", 16, 8, 16, 16}, Passage{"fade", 2, 0, 3, 3},
+                 Passage{"fade", 4, 0, 6, 5}, Passage{"fade", 8, 0, 12, 10}, Passage{"cut", 0, 0, 0, 0});
+    // Stretched, the cut falls up to 2 samples away from the beat asked. An edge must not depend on that.
+    const double speed = GENERATE(1.0, 0.963480963);
+    CAPTURE(passage.type, passage.shared, speed);
+    MixProject mix(passage.shared, passage.fades, speed);
+    mix.join(passage.type);
+    const auto entry = mix.into(1, passage.type), exit = mix.into(2, passage.type);
+
+    const auto cut = [&](double beat, bool entryStays, bool exitStays) {
+        CAPTURE(beat);
+        const auto right = generateId();
+        mix.edit(execute({{"kind", "split_clip"},
+                          {"clipId", mix.clips[1]},
+                          {"rightClipId", right},
+                          {"splitBeat", mix.start(1) + beat}}));
+        Array expected;
+        if (entryStays)
+            expected.push_back(entry);
+        if (exitStays)
+        {
+            auto moved = exit;
+            moved["fromClipId"] = right;
+            expected.push_back(moved);
+        }
+        CHECK(encode(mix.transitions()) == encode(expected));
+        // The sound stays as it was, with or without the transition.
+        const auto parts = mix.project()["tracks"].array().at(1)["clips"].array();
+        CHECK(parts.at(0)["fadeInBeats"].number() == passage.fades);
+        CHECK(parts.at(1)["fadeOutBeats"].number() == passage.fades);
+        success(mix.bus, R"({"op":"undo"})");
+    };
+    cut(50, true, true);
+    if (passage.shared == 0)
+    {
+        cut(0.1, true, true);
+        cut(99.9, true, true);
+        return;
+    }
+    cut(passage.entry, true, true);
+    cut(100 - passage.exit, true, true);
+    for (const double inside : {0.1, passage.entry / 2, passage.entry - 0.1})
+        cut(inside, false, true);
+    for (const double inside : {passage.exit - 0.1, passage.exit / 2, 0.1})
+        cut(100 - inside, true, false);
+}
+
+TEST_CASE("The change event carries the transitions that an edit touched", "[transition_info]")
+{
+    MixProject mix;
+    std::string text;
+    mix.bus.addObserver([&](const ChangeEvent &change) { text = encodeChange(mix.bus, change); });
+    const auto changes = [&] {
+        const auto event = parse(text);
+        INFO(text);
+        validate(event, definitions()["ChangeEvent"]);
+        REQUIRE(event.has("changes"));
+        return event["changes"];
+    };
+    const auto removed = [&] {
+        const auto event = changes();
+        std::set<std::string> ids;
+        for (const auto &id : event["removed"].array())
+            ids.insert(id.str());
+        return ids;
+    };
+    const auto second = [&](const Id &from) {
+        auto item = mix.into(2, "crossfade");
+        item["fromClipId"] = from;
+        return encode(Array{Object{{"index", 1}, {"item", item}}});
+    };
+    mix.join();
+    CHECK(encode(changes()["transitions"]) == second(mix.clips[1]));
+
+    const auto right = generateId();
+    success(mix.bus, execute({{"kind", "split_clip"},
+                              {"clipId", mix.clips[1]},
+                              {"rightClipId", right},
+                              {"splitBeat", mix.start(1) + 50}}));
+    CHECK(encode(changes()["transitions"]) == second(right));
+    success(mix.bus, execute({{"kind", "delete_clip"}, {"clipId", right}}));
+    CHECK(removed() == std::set{right, mix.second});
+    success(mix.bus, R"({"op":"undo"})");
+    CHECK(encode(changes()["transitions"]) == second(right));
+    CHECK(removed().empty());
+    // What was inside a track leaves without being listed. A transition is not inside any track.
+    success(mix.bus, execute({{"kind", "remove_track"}, {"trackId", mix.tracks[0]}}));
+    CHECK(removed() == std::set{mix.tracks[0], mix.first});
+}
+
 TEST_CASE("Every wire edit matches the typed edit, including undo and redo")
 {
     auto a = generateId(), b = generateId(), media = generateId(), clip = generateId(), copy = generateId(),
-         right = generateId();
+         right = generateId(), entry = generateId(), exit = generateId();
     auto bus1 = generateId(), bus2 = generateId(), fx = generateId(), second = generateId();
     auto sameTrackCopy = generateId();
     constexpr std::int64_t maxSamples = 9007199254740991LL;
@@ -471,7 +816,20 @@ TEST_CASE("Every wire edit matches the typed edit, including undo and redo")
          {{"clipId", clip}, {"newClipId", copy}, {"startBeat", 9}, {"targetTrackId", a}}},
         {DuplicateClipCommand{clip, sameTrackCopy, 12},
          {{"clipId", clip}, {"newClipId", sameTrackCopy}, {"startBeat", 12}}},
+        {SetTransitionInfoCommand{entry, TransitionType::BassSwap, copy, clip, 16.5},
+         {{"id", entry}, {"type", "bassSwap"}, {"fromClipId", copy}, {"toClipId", clip}, {"lengthBeats", 16.5}}},
+        {SetTransitionInfoCommand{entry, TransitionType::Fade, copy, clip, 8},
+         {{"id", entry}, {"type", "fade"}, {"fromClipId", copy}, {"toClipId", clip}, {"lengthBeats", 8}}},
+        {SetTransitionInfoCommand{exit, TransitionType::Crossfade, clip, sameTrackCopy, 0.75},
+         {{"id", exit},
+          {"type", "crossfade"},
+          {"fromClipId", clip},
+          {"toClipId", sameTrackCopy},
+          {"lengthBeats", 0.75}}},
+        {SetTransitionInfoCommand{exit, TransitionType::Cut, clip, sameTrackCopy, 0},
+         {{"id", exit}, {"type", "cut"}, {"fromClipId", clip}, {"toClipId", sameTrackCopy}, {"lengthBeats", 0}}},
         {SplitClipCommand{clip, right, 4.25}, {{"clipId", clip}, {"rightClipId", right}, {"splitBeat", 4.25}}},
+        {RemoveTransitionInfoCommand{entry}, {{"transitionId", entry}}},
         {DeleteClipCommand{right}, {{"clipId", right}}},
         {SetVolumeCommand{a, -4.75}, {{"targetId", a}, {"volumeDb", -4.75}}},
         {SetPanCommand{a, 0.75}, {{"targetId", a}, {"pan", 0.75}}},

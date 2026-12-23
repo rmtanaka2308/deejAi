@@ -70,7 +70,7 @@ void apply(Json &project, const Json &changes)
     for (const auto &id : changes["removed"].array())
         removed.insert(id.str());
     taken = removed;
-    for (const auto *key : {"media", "tracks", "buses", "effects", "clips"})
+    for (const auto *key : {"media", "tracks", "buses", "effects", "clips", "transitions"})
         for (const auto &arrival : changes[key].array())
             taken.insert(arrival["item"]["id"].str());
 
@@ -107,6 +107,10 @@ void apply(Json &project, const Json &changes)
             placeCurves(channel, changes["curves"].array(), id);
         }
     }
+    root.try_emplace("transitions", Array{});
+    place(list(project, "transitions"), taken, changes["transitions"].array());
+    if (project["transitions"].array().empty())
+        root.erase("transitions");
     place(list(root["master"], "effects"), taken, changes["effects"].array(), "targetId", "master");
     placeCurves(root["master"], changes["curves"].array(), "master");
 }
@@ -228,10 +232,10 @@ struct Randomizer
         const auto db = -static_cast<double>(below(48));
         // The kinds after the last one create, because removals would soon leave
         // little to edit.
-        switch (below(std::variant_size_v<Command> + 8))
+        switch (below(std::variant_size_v<Command> + 10))
         {
         case 0:
-        case 28:
+        case 29:
             return AddTrackCommand{id, "Faixa"};
         case 1:
             return RemoveTrackCommand{track};
@@ -254,7 +258,7 @@ struct Randomizer
         case 10:
             return SetClipFadesCommand{clip.id, 0.01 * static_cast<double>(below(9)), 0};
         case 11:
-            return SetClipSpeedCommand{clip.id, below(2) == 0 ? 1 : 1.25};
+            return SetClipSpeedCommand{clip.id, below(4) == 0 ? 1 : 1.25};
         case 12:
             return SetVolumeCommand{target, db};
         case 13:
@@ -272,8 +276,8 @@ struct Randomizer
         case 19:
             return RouteBusCommand{bus, output};
         case 20:
-        case 29:
         case 30:
+        case 31:
             return AddEffectCommand{id, target, below(2) == 0 ? "eq3" : "delay", {}};
         case 21:
             return RemoveEffectCommand{owner, effect.id};
@@ -282,7 +286,7 @@ struct Randomizer
         case 23:
             return SetEffectParamsCommand{owner, effect.id, {{effect.type == "eq3" ? "lowGainDb" : "timeMs", 1 - db}}};
         case 24:
-        case 31:
+        case 32:
             return AddAutomationPointsCommand{automated, param, {{beat(), db}}};
         case 25: {
             const auto [channelId, name] = curves.empty() ? std::pair(automated, param) : curves[below(curves.size())];
@@ -292,6 +296,15 @@ struct Randomizer
             return SetProjectTempoCommand{60 - db};
         case 27:
             return SetTimeSignatureCommand{1 + static_cast<int>(below(8)), 4};
+        case 28:
+            return RemoveTransitionInfoCommand{one(project.transitions)};
+        case 33:
+        case 34:
+        case 35: {
+            const bool changes = !project.transitions.empty() && below(3) == 0;
+            const auto type = below(2) == 0 ? TransitionType::Crossfade : TransitionType::BassSwap;
+            return SetTransitionInfoCommand{changes ? one(project.transitions) : id, type, clip.id, one(clips), 1 - db};
+        }
         default:
             return CreateClipCommand{id, track, one(project.media), beat(), 0, 96000, 0, 0};
         }
@@ -340,7 +353,7 @@ TEST_CASE("The events alone rebuild the project after any sequence of edits", "[
                 decision.refusal = "Não";
             return decision;
         };
-        for (int step = 0; step < 150; ++step)
+        for (int step = 0; step < 200; ++step)
         {
             CAPTURE(step);
             const auto before = bus.revision();
@@ -419,7 +432,7 @@ TEST_CASE("Dragging one of 2,000 clips sends that clip and nothing else", "[chan
         REQUIRE(bus.execute(MoveClipCommand{clip.id, project.tracks[track].id, 9000.0 + listener.heard}).ok);
         CHECK(listener.bytes < 1000);
         CHECK(listener.count("clips") == 1);
-        for (const auto *key : {"removed", "media", "tracks", "buses", "effects", "curves"})
+        for (const auto *key : {"removed", "media", "tracks", "buses", "effects", "curves", "transitions"})
             CHECK(listener.count(key) == 0);
     }
 }
@@ -429,7 +442,7 @@ TEST_CASE("The documented event is the one the engine sends", "[change_event]")
     // The same text is applied by the interface in ui/commands.test.ts and shown in contract/README.md.
     const auto expected =
         R"({"buses":[],"clips":[{"index":0,"item":{"fadeInBeats":0,"fadeOutBeats":0,"id":"00000000-0000-4000-8000-000000000004","lengthSamples":96000,"mediaId":"00000000-0000-4000-8000-000000000001","sourceOffsetSamples":0,"startBeat":8},"trackId":"00000000-0000-4000-8000-000000000003"}],)"
-        R"("curves":[{"param":"volumeDb","points":[],"targetId":"00000000-0000-4000-8000-000000000002"}],"effects":[],"masterVolumeDb":-3,"media":[],"removed":["00000000-0000-4000-8000-000000000005"],"tracks":[]})";
+        R"("curves":[{"param":"volumeDb","points":[],"targetId":"00000000-0000-4000-8000-000000000002"}],"effects":[],"masterVolumeDb":-3,"media":[],"removed":["00000000-0000-4000-8000-000000000005"],"tracks":[],"transitions":[]})";
     const auto media = numbered(1), first = numbered(2), second = numbered(3), clip = numbered(4), other = numbered(5);
     CommandBus bus;
     REQUIRE(bus.executeGroup("Setup", {ImportMediaCommand{media, "a.wav", "abc", 480000}, AddTrackCommand{first, "A"},
@@ -508,7 +521,7 @@ TEST_CASE("What an edit that was given up touched stays out of the next event", 
         REQUIRE(bus.redo().ok);
     CHECK(
         listener.changes() ==
-        R"({"buses":[],"clips":[],"curves":[],"effects":[],"media":[],"removed":[],"tempo":{"bpm":90,"timeSignature":[4,4]},"tracks":[]})");
+        R"({"buses":[],"clips":[],"curves":[],"effects":[],"media":[],"removed":[],"tempo":{"bpm":90,"timeSignature":[4,4]},"tracks":[],"transitions":[]})");
 }
 
 TEST_CASE("An edit too big or that JSON cannot carry asks for a new reading", "[change_event]")
