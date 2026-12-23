@@ -331,3 +331,134 @@ it('recovers a finished job once and leaves the old arrangement intact after rej
   await tick(2000)
   expect(app.edits()).toHaveLength(1)
 })
+
+const bar = (page: string) => page.match(/<input[^>]*type="range"[^>]*>/)?.[0] ?? ''
+
+it('shows a position bar that jumps once the person stops moving it', async () => {
+  const { player, page, requests, engine } = await open()
+  expect(bar(page())).toContain('aria-label="Posição da música"')
+  expect(bar(page())).toContain('max="42"')
+  await player.control('play')
+  const seeks = () => requests.filter(r => r.op === 'seek')
+  for (const second of [5, 12, 25]) {
+    player.seek(second * rate)
+    // The bar and the clock follow the hand, not the music that is still playing.
+    expect(bar(page())).toContain('value="' + second + '"')
+    await tick(60)
+  }
+  expect(page()).toContain('0:25 / 0:42')
+  expect(bar(page())).toContain('aria-valuetext="0:25 de 0:42"')
+  expect(seeks()).toEqual([])
+  await tick(150)
+  expect(seeks()).toEqual([{ op: 'seek', sample: 25 * rate }])
+  expect(engine.status.state).toBe('playing')
+  engine.status.sample = 27 * rate
+  await tick(200)
+  expect(bar(page())).toContain('value="27"')
+})
+
+it('plays from the chosen point and lets stop and the end win over a pending jump', async () => {
+  const { player, page, requests, engine } = await open()
+  player.seek(10 * rate)
+  await player.control('play')
+  expect(requests.slice(-2)).toEqual([{ op: 'seek', sample: 10 * rate }, { op: 'play' }])
+  player.seek(20 * rate)
+  await player.control('stop')
+  await tick(1000)
+  expect(requests.filter(r => r.op === 'seek')).toHaveLength(1)
+  expect(bar(page())).toContain('value="0"')
+
+  await player.control('play')
+  engine.status.sample = 42 * rate
+  await tick(60)
+  // Grabbing the bar just as the music ends must not be undone by the automatic stop.
+  player.seek(15 * rate)
+  await tick(400)
+  expect(engine.status).toMatchObject({ state: 'playing', sample: 15 * rate })
+})
+
+it('starts a new arrangement from the beginning, even when the old position was stopped', async () => {
+  const app = await open()
+  app.player.seek(40 * rate)
+  await tick(200)
+  expect(app.engine.status).toMatchObject({ state: 'stopped', sample: 40 * rate })
+  await app.player.choose('second')
+  const song = media(4)
+  await app.change({ ...app.engine.project, media: [...app.engine.project.media, song] })
+  await app.emit(done(app.job.id, song.id))
+  expect(app.edits()).toHaveLength(1)
+  expect(app.engine.status.sample).toBe(0)
+})
+
+it('plays from the beginning when an undo left the position after the end', async () => {
+  const app = await open()
+  app.player.seek(40 * rate)
+  await tick(200)
+  const shorter = project(30, 4)
+  await app.change({ ...shorter, id: app.engine.project.id })
+  expect(app.page()).toContain('/ 0:26')
+  await app.player.control('play')
+  expect(app.requests.slice(-2)).toEqual([{ op: 'seek', sample: 0 }, { op: 'play' }])
+})
+
+it('drops a pending jump when the arrangement changes, but not when only a file arrives', async () => {
+  const app = await open()
+  const p = app.engine.project
+  const seeks = () => app.requests.filter(r => r.op === 'seek')
+  app.player.seek(40 * rate)
+  await app.change({ ...p, tracks: [p.tracks[0]] })
+  await tick(1000)
+  expect(seeks()).toEqual([])
+  await app.change(p)
+  // Clips sit on beats, so a faster tempo moves the second song and the end.
+  app.player.seek(40 * rate)
+  await app.change({ ...p, tempo: { ...p.tempo, bpm: 180 } })
+  await tick(1000)
+  expect(seeks()).toEqual([])
+  await app.change(p)
+  app.player.seek(12 * rate)
+  await app.change({ ...p, media: [...p.media, media(5)] })
+  await tick(200)
+  expect(seeks()).toEqual([{ op: 'seek', sample: 12 * rate }])
+})
+
+it('drops a jump made while a new arrangement is being built', async () => {
+  const app = await open()
+  await app.player.choose('second')
+  const song = media(4)
+  const p = { ...app.engine.project, media: [...app.engine.project.media, song] }
+  await app.change(p)
+  let release!: () => void
+  app.engine.groupDelay = new Promise(resolve => { release = resolve })
+  await app.emit(done(app.job.id, song.id))
+  app.player.seek(40 * rate)
+  await tick(400)
+  const replaced = structuredClone(p)
+  Object.assign(replaced.tracks[1].clips[0], { id: newId(), mediaId: song.id, lengthSamples: song.durationSamples })
+  await app.change(replaced)
+  release()
+  await tick(1000)
+  expect(app.requests.filter(r => r.op === 'seek')).toEqual([])
+})
+
+it('keeps the position bar off until both songs are ready', async () => {
+  const p = project()
+  expect(bar((await open({ ...p, tracks: [p.tracks[0]] })).page())).toContain('disabled')
+  expect(bar((await open(project(), 'failed')).page())).toContain('disabled')
+  expect(bar((await open()).page())).not.toContain('disabled')
+})
+
+it('marks where one song passes to the other on the bar and in words', async () => {
+  const page = (await open()).page()
+  // 33 beats at 90 BPM are 22 s, the crossfade lasts 8 s and both songs end at 42 s.
+  const mark = page.match(/left:([\d.]+)%;width:([\d.]+)%/)!
+  expect(Number(mark[1])).toBeCloseTo(22 / 42 * 100, 3)
+  expect(Number(mark[2])).toBeCloseTo(8 / 42 * 100, 3)
+  expect(page.replaceAll('<!-- -->', '')).toContain('Passagem de 0:22 a 0:30')
+  const p = project()
+  expect((await open({ ...p, tracks: [p.tracks[0]] })).page()).not.toContain('Passagem de')
+  p.tracks[1].clips[0].fadeInBeats = 0
+  const cut = (await open(p)).page()
+  expect(cut).not.toContain('Passagem de')
+  expect(cut).not.toContain('class="fade"')
+})

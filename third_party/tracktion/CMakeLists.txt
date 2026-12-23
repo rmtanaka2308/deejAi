@@ -161,6 +161,11 @@ endif()
 
 add_subdirectory("${_tracktion_patched_dir}/modules" "${CMAKE_CURRENT_BINARY_DIR}/tracktion_modules")
 
+# Only the headers of Signalsmith Stretch, for code outside the engine, which must not see Tracktion.
+add_library(deejai_signalsmith INTERFACE)
+target_include_directories(deejai_signalsmith SYSTEM INTERFACE
+    "${_tracktion_patched_dir}/modules/tracktion_engine/3rd_party/signalsmith-stretch")
+
 # JUCE/Tracktion module targets attach their .cpp files via INTERFACE_SOURCES.
 # Linking tracktion::tracktion_engine PRIVATE to a single STATIC library compiles
 # the engine once instead of once per executable, while forwarding only header/config

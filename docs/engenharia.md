@@ -49,7 +49,7 @@ Este arquivo, no repositório, é a versão oficial do documento; toda mudança 
 | Mudar à mão | Tudo o que a IA muda, a pessoa também muda sem ela. Enquanto mexe, recebe sugestões no estilo de um autocompletar (20/12/2026). |
 | Experiência | Simples, para iniciantes. Tema escuro com o clima do Steam (azul-marinho e cinza-azulado), com identidade própria. Controles avançados ficam escondidos até serem pedidos. |
 | Repositório | Público, com licença AGPLv3. |
-| Processo | Claude planeja, orquestra, revisa e integra com testes e revisão aprovados. Codex escreve o C++ central, Antigravity escreve React, TypeScript, CI e o C++ fora da thread de áudio, Codex 6.3 cuida do design. A carga é dividida entre Codex e Antigravity. O dono do projeto decide produto, visual, arquitetura, dependências e fim de fase. |
+| Processo | Claude planeja, orquestra, revisa e integra com testes e revisão aprovados. Codex e Claude escrevem o C++ central, Antigravity escreve React, TypeScript, CI e o C++ fora da thread de áudio, Codex 6.3 cuida do design. A carga é dividida entre os três. O dono do projeto decide produto, visual, arquitetura, dependências e fim de fase. |
 | Estúdio | Multitrack, mixer, efeitos e automação, para montar sets, cortar e fazer mashup. Edição manual e pela IA no mesmo projeto. Instrumentos, piano roll e plugins ficam para o fim. |
 | Conta da IA | Sem chave de API. O app roda o Claude Code ou o Codex já instalados e logados na assinatura do usuário, como faz o T3 Code. |
 | Como a IA edita | O estúdio expõe suas funções (cortar, mover, efeitos, volume e o resto) como ferramentas via MCP. |
