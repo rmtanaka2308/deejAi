@@ -1,5 +1,6 @@
 #include "CommandBus.h"
 
+#include "ChangeNotes.h"
 #include "CommandExecutor.h"
 #include "ValueTreeSchema.h"
 
@@ -60,11 +61,12 @@ struct CommandBus::Impl
     };
 
     explicit Impl(juce::ValueTree initialRoot, std::uint64_t initialRevision)
-        : root(std::move(initialRoot)), revision(initialRevision)
+        : root(std::move(initialRoot)), notes(root), revision(initialRevision)
     {
     }
 
     juce::ValueTree root;
+    internal::ChangeNotes notes;
     std::uint64_t revision = 0;
 
     bool transactionActive = false;
@@ -199,6 +201,7 @@ struct CommandBus::Impl
             return CommandResult::failure(rehearsal.error->code, std::move(rehearsal.error->message), revision);
         if (!rehearsal.changed)
             return CommandResult::success(revision);
+        notes.begin();
         if (auto error = applyGroup(label, commands, rehearsal.affectedIds, automatic))
             return CommandResult::failure(error->code, std::move(error->message), revision);
 
@@ -218,6 +221,7 @@ struct CommandBus::Impl
     // These two move the project and leave the lists alone, so one takes the other back.
     void go(const Trip &trip)
     {
+        notes.begin();
         for (std::size_t i = 1; i <= trip.back; ++i)
             done[done.size() - i].undo();
         for (std::size_t i = 1; i <= trip.forward; ++i)
@@ -302,6 +306,7 @@ struct CommandBus::Impl
 
     void notify(const std::vector<Id> &affectedIds)
     {
+        notes.finish();
         const ChangeEvent event{revision, affectedIds};
         // Visit only observers registered before this notification starts, and keep
         // removed entries alive as tombstones until the pass finishes so a callback
@@ -386,6 +391,7 @@ CommandResult CommandBus::execute(const Command &command)
         step = Impl::newStep(impl_->transactionActive ? impl_->transactionLabel : commandName(command), false);
     auto *actions = sameStep ? impl_->done.back().actions.get() : step.actions.get();
 
+    impl_->notes.begin();
     // The step enters the history inside beforeMutate, so invalid or no-op commands never touch the
     // model or the redo.
     auto outcome = internal::applyCommand(impl_->root, actions, command, [&]() {
@@ -522,6 +528,11 @@ int CommandBus::sampleRate() const
 ProjectSnapshot CommandBus::snapshot() const
 {
     return schema::readSnapshot(impl_->root);
+}
+
+std::optional<ProjectChanges> CommandBus::changes(std::size_t maxObjects) const
+{
+    return impl_->notes.read(maxObjects);
 }
 
 std::uint64_t CommandBus::revision() const noexcept

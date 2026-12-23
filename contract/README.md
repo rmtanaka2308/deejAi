@@ -61,7 +61,7 @@ A conta de onde um clipe começa e termina fica em `core/ClipTime.h`. Quem preci
 
 ## O que mudou em cada evento
 
-Cada mudança do projeto gera um evento `projectChanged` com `projectId`, a nova `revision`, `canUndo`, `canRedo`, `affectedIds` e `changes`. `changes` leva o estado novo do que mudou desde a revisão anterior, para ninguém reler o projeto inteiro a cada movimento de um arraste. Um grupo, um desfazer ou um refazer é um evento só.
+Cada mudança do projeto gera um evento `projectChanged` com `projectId`, a nova `revision`, `canUndo`, `canRedo`, `affectedIds` e `changes`. `changes` leva o estado novo do que mudou desde a revisão anterior, para ninguém reler o projeto inteiro a cada movimento de um arraste. Um grupo, um desfazer ou um refazer é um evento só. Por enquanto, a interface só usa os ids e ainda relê o projeto.
 
 Neste exemplo, um clipe foi para o começo de outra faixa e voltou à velocidade original, outro clipe foi apagado, a primeira faixa perdeu a curva de volume e o master baixou 3 dB:
 
@@ -80,9 +80,11 @@ Neste exemplo, um clipe foi para o começo de outra faixa e voltou à velocidade
 | `removed` | Ids do que saiu do projeto. O que estava dentro de uma faixa ou de um barramento removido sai junto e não aparece aqui |
 | `media`, `tracks`, `buses`, `effects`, `clips` | Cada objeto novo, alterado ou que mudou de lugar: `item` é o objeto inteiro, e `index` é a posição dele na lista depois da mudança. `trackId` ou `targetId` (faixa, barramento ou `master`) diz de quem é a lista |
 | `curves` | Cada curva de automação alterada, com todos os pontos. Sem pontos, a curva não existe mais |
-| `tempo`, `masterVolumeDb` | Só aparecem quando mudam |
+| `tempo`, `masterVolumeDb` | Só aparecem quando alguém os edita |
 
 Em `tracks` e `buses`, `item` traz só `id`, `name` e `mixer`. O que a faixa contém vem nas outras listas, e só o que mudou.
+
+Um objeto também pode vir igual ao que era, quando a mesma edição o altera e o devolve ao estado anterior.
 
 ### Como montar o projeto
 
@@ -96,13 +98,11 @@ Só aplique `changes` sobre a revisão imediatamente anterior do mesmo projeto. 
 
 ## Assinaturas
 
-Cada `subscribe(notify, onError)` lê seu próprio retrato inicial, escuta os eventos e entrega em `project` o projeto completo e atual a cada revisão. Quem assina não precisa saber se ele veio de uma leitura ou de um evento. O projeto entregue nunca é alterado depois. Entre duas revisões consecutivas, cada faixa, clipe, efeito, curva, mixer ou lista que não mudou continua sendo o mesmo objeto, e a tela pode comparar por referência para não redesenhar à toa. Depois de uma releitura, todos são novos.
+Cada `subscribe(notify, onError)` escuta os eventos e lê seu próprio retrato inicial. `read()` é independente. A assinatura entrega o retrato em `project` e, nas revisões consecutivas, informa os ids afetados. Ignora revisões repetidas ou atrasadas do mesmo projeto. Se `projectId` mudar, a revisão pode recomeçar em zero. Com o mesmo `projectId`, a revisão nunca pode diminuir enquanto a página estiver aberta: quem reabrir o mesmo projeto precisa continuar a contagem ou recarregar a página, senão as edições seguintes são ignoradas.
 
-`read()` é independente. A assinatura ignora revisões repetidas ou atrasadas do mesmo projeto. Se `projectId` mudar, a revisão pode recomeçar em zero. Com o mesmo `projectId`, a revisão nunca pode diminuir enquanto a página estiver aberta: quem reabrir o mesmo projeto precisa continuar a contagem ou recarregar a página, senão as edições seguintes são ignoradas.
+Uma troca de projeto, um salto de revisão, um evento inválido ou a volta do documento ao estado visível provocam nova leitura. Só há uma leitura em andamento por assinatura. Se chegarem eventos durante a leitura, o cliente confere se o retrato já os inclui. Para uma mesma revisão pendente, tenta mais uma vez se a resposta estiver atrasada. Se a leitura trouxer um projeto diferente do citado no evento, vale a leitura, porque o evento é de um projeto que já foi fechado. Falhas chegam a `onError` e o próximo evento pode retomar a atualização. A função devolvida por `subscribe` cancela os ouvintes e descarta respostas pendentes.
 
-Uma troca de projeto, um salto de revisão, um evento sem `changes`, inválido ou que não encaixa no projeto, ou a volta do documento ao estado visível provocam nova leitura. Só há uma leitura em andamento por assinatura. Se chegarem eventos durante a leitura, o cliente confere se o retrato já os inclui. Para uma mesma revisão pendente, tenta mais uma vez se a resposta estiver atrasada. Se a leitura trouxer um projeto diferente do citado no evento, vale a leitura, porque o evento é de um projeto que já foi fechado. Falhas chegam a `onError` e o próximo evento pode retomar a atualização. A função devolvida por `subscribe` cancela os ouvintes e descarta respostas pendentes.
-
-O JUCE verifica a visibilidade do próprio componente, que pode mudar sem aviso do documento. Quando o componente está oculto, o app guarda o último evento e o envia ao reaparecer. Se só um se acumulou, ele é aplicado como qualquer outro. Se foram vários, o salto de revisão aciona a releitura.
+O JUCE verifica a visibilidade do próprio componente, que pode mudar sem aviso do documento. Quando o componente está oculto, o app guarda o último evento e o envia ao reaparecer. Se vários eventos se acumularem, o salto de revisão aciona a releitura.
 
 ## Trabalhos longos
 

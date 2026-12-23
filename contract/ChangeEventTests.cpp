@@ -2,11 +2,13 @@
 #include "Json.h"
 #include <algorithm>
 #include <catch2/catch_test_macros.hpp>
+#include <catch2/generators/catch_generators.hpp>
 #include <cstdio>
 #include <map>
 #include <optional>
 #include <random>
 #include <set>
+#include <stdexcept>
 #include <string>
 #include <utility>
 #include <variant>
@@ -424,8 +426,7 @@ TEST_CASE("Dragging one of 2,000 clips sends that clip and nothing else", "[chan
 
 TEST_CASE("The documented event is the one the engine sends", "[change_event]")
 {
-    // The same text is applied by the interface in ui/commands.test.ts and shown
-    // in contract/README.md.
+    // The same text is shown in contract/README.md.
     const auto expected =
         R"({"buses":[],"clips":[{"index":0,"item":{"fadeInBeats":0,"fadeOutBeats":0,"id":"00000000-0000-4000-8000-000000000004","lengthSamples":96000,"mediaId":"00000000-0000-4000-8000-000000000001","sourceOffsetSamples":0,"startBeat":8},"trackId":"00000000-0000-4000-8000-000000000003"}],)"
         R"("curves":[{"param":"volumeDb","points":[],"targetId":"00000000-0000-4000-8000-000000000002"}],"effects":[],"masterVolumeDb":-3,"media":[],"removed":["00000000-0000-4000-8000-000000000005"],"tracks":[]})";
@@ -460,6 +461,54 @@ TEST_CASE("A track made again with the same id does not inherit what the old one
     REQUIRE(bus.undo().ok);
     REQUIRE(bus.redo().ok);
     CHECK(listener.heard == 3);
+}
+
+TEST_CASE("What an edit that was given up touched stays out of the next event", "[change_event]")
+{
+    const auto track = generateId();
+    CommandBus bus;
+    REQUIRE(bus.execute(AddTrackCommand{track, "A"}).ok);
+    REQUIRE(bus.execute(SetVolumeCommand{track, -6}).ok);
+    REQUIRE(bus.execute(SetProjectTempoCommand{90}).ok);
+    REQUIRE(bus.undo().ok);
+    Listener listener(bus);
+    const auto next = GENERATE(0, 1, 2);
+    CAPTURE(next);
+    const std::vector<Command> failing{RenameTrackCommand{track, "B"}, RemoveTrackCommand{generateId()}};
+    SECTION("A group whose second command fails")
+    {
+        REQUIRE_FALSE(bus.executeGroup("Group", failing).ok);
+    }
+    SECTION("An undo that the app refuses")
+    {
+        REQUIRE_FALSE(bus.undo([&](const auto &, const auto &) {
+                             // The undo was only tried, so there is nothing to tell yet.
+                             CHECK_FALSE(bus.changes(500));
+                             return HistoryDecision{"Não", {}};
+                         })
+                          .ok);
+    }
+    SECTION("An undo whose review throws")
+    {
+        REQUIRE_THROWS_AS(
+            bus.undo([](const auto &, const auto &) -> HistoryDecision { throw std::runtime_error("Review"); }),
+            std::runtime_error);
+    }
+    SECTION("An undo whose automatic commands fail")
+    {
+        REQUIRE_FALSE(bus.undo([&](const auto &, const auto &) { return HistoryDecision{std::nullopt, failing}; }).ok);
+    }
+    REQUIRE(listener.heard == 0);
+    // Each way of editing has to forget the attempt.
+    if (next == 0)
+        REQUIRE(bus.execute(SetProjectTempoCommand{90}).ok);
+    else if (next == 1)
+        REQUIRE(bus.executeGroup("Tempo", {SetProjectTempoCommand{90}}).ok);
+    else
+        REQUIRE(bus.redo().ok);
+    CHECK(
+        listener.changes() ==
+        R"({"buses":[],"clips":[],"curves":[],"effects":[],"media":[],"removed":[],"tempo":{"bpm":90,"timeSignature":[4,4]},"tracks":[]})");
 }
 
 TEST_CASE("An edit too big or that JSON cannot carry asks for a new reading", "[change_event]")

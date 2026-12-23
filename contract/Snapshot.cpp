@@ -125,12 +125,26 @@ Object item(const AutomationCurve &c)
     curve.emplace("points", std::move(points));
     return curve;
 }
+Object item(const Tempo &t)
+{
+    return {{"bpm", t.bpm}, {"timeSignature", Array{t.timeSignature.numerator, t.timeSignature.denominator}}};
+}
 template <class T> Array items(const std::vector<T> &values);
-template <class T> Object channel(const T &t)
+template <class T> Object head(const T &t)
 {
     auto &m = t.mixer;
     Object mixer{{"volumeDb", m.volumeDb}, {"pan", m.pan}, {"mute", m.mute}, {"solo", m.solo}, {"output", m.output}};
-    return {{"id", t.id}, {"name", t.name}, {"mixer", std::move(mixer)}, {"effects", items(t.effects)}};
+    return {{"id", t.id}, {"name", t.name}, {"mixer", std::move(mixer)}};
+}
+Object item(const ChannelHead &c)
+{
+    return head(c);
+}
+template <class T> Object channel(const T &t)
+{
+    auto o = head(t);
+    o.emplace("effects", items(t.effects));
+    return o;
 }
 Object item(const Track &t)
 {
@@ -152,10 +166,22 @@ template <class T> Array items(const std::vector<T> &values)
         a.emplace_back(item(v));
     return a;
 }
+template <class T> Array placed(const std::vector<Placed<T>> &values, const char *ownerKey = nullptr)
+{
+    Array a;
+    a.reserve(values.size());
+    for (auto &v : values)
+    {
+        Object entry{{"index", v.index}, {"item", item(v.item)}};
+        if (ownerKey != nullptr)
+            entry.emplace(ownerKey, v.ownerId);
+        a.emplace_back(std::move(entry));
+    }
+    return a;
+}
 } // namespace
 Json snapshot(const ProjectSnapshot &p)
 {
-    auto &sig = p.tempo.timeSignature;
     Object master{{"volumeDb", p.master.volumeDb}, {"effects", items(p.master.effects)}};
     if (!p.master.automation.empty())
         master.emplace("automation", items(p.master.automation));
@@ -163,11 +189,35 @@ Json snapshot(const ProjectSnapshot &p)
                   {"id", p.id},
                   {"name", p.name},
                   {"sampleRate", p.sampleRate},
-                  {"tempo", Object{{"bpm", p.tempo.bpm}, {"timeSignature", Array{sig.numerator, sig.denominator}}}},
+                  {"tempo", item(p.tempo)},
                   {"media", items(p.media)},
                   {"tracks", items(p.tracks)},
                   {"buses", items(p.buses)},
                   {"master", std::move(master)}};
+}
+
+Json changes(const ProjectChanges &c)
+{
+    Array curves;
+    curves.reserve(c.curves.size());
+    for (auto &changed : c.curves)
+    {
+        auto curve = item(changed.curve);
+        curve.emplace("targetId", changed.ownerId);
+        curves.emplace_back(std::move(curve));
+    }
+    Object o{{"removed", Array(c.removed.begin(), c.removed.end())},
+             {"media", placed(c.media)},
+             {"tracks", placed(c.tracks)},
+             {"buses", placed(c.buses)},
+             {"effects", placed(c.effects, "targetId")},
+             {"clips", placed(c.clips, "trackId")},
+             {"curves", std::move(curves)}};
+    if (c.tempo)
+        o.emplace("tempo", item(*c.tempo));
+    if (c.masterVolumeDb)
+        o.emplace("masterVolumeDb", *c.masterVolumeDb);
+    return o;
 }
 
 ProjectSnapshot decodeSnapshot(const Json &value)
