@@ -470,9 +470,8 @@ TEST_CASE("Effect commands on track, bus and master", "[command_bus]")
     REQUIRE(f.bus.execute(AddEffectCommand{generateId(), f.trackA, "eq3", {{"nope", 1.0}}}).error->code ==
             ErrorCode::InvalidValue);
     // The bass goes down to where it disappears under another song's. The other bands do not.
-    const auto deepest = generateId();
-    REQUIRE(f.bus.execute(AddEffectCommand{deepest, f.trackA, "eq3", {{"lowGainDb", -48.0}}}).ok);
-    REQUIRE(f.bus.execute(RemoveEffectCommand{f.trackA, deepest}).ok);
+    REQUIRE(f.bus.execute(AddEffectCommand{generateId(), f.trackA, "eq3", {{"lowGainDb", -48.0}}}).ok);
+    REQUIRE(f.bus.undo().ok);
     for (const auto &[param, value] : std::map<std::string, double>{{"lowGainDb", -48.1}, {"midGainDb", -24.1}})
         REQUIRE(f.bus.execute(AddEffectCommand{generateId(), f.trackA, "eq3", {{param, value}}}).error->code ==
                 ErrorCode::OutOfRange);
