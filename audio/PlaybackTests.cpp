@@ -1886,6 +1886,8 @@ TEST_CASE_METHOD(Fixture, "Incremental edits and rebuilds agree after command se
     run(DeleteClipCommand{tail});
     run(RemoveTrackCommand{a});
     run(RemoveBusCommand{x});
+    run(AddAutomationPointsCommand{b, "volumeDb", {{0, -12}}});
+    run(ClearAutomationCommand{b, "volumeDb"});
     compare();
     CHECK(covered.size() == std::variant_size_v<Command>);
 }

@@ -31,6 +31,22 @@ std::optional<StorageError> checkEffectsRepresentable(const std::vector<Effect> 
     return std::nullopt;
 }
 
+std::optional<StorageError> checkAutomationRepresentable(const std::vector<AutomationCurve> &curves,
+                                                         const std::string &basePath)
+{
+    for (std::size_t i = 0; i < curves.size(); ++i)
+    {
+        for (const auto &point : curves[i].points)
+        {
+            if (!std::isfinite(point.beat) || !std::isfinite(point.value))
+                return StorageError{StorageErrorCode::UnrepresentableValue,
+                                    basePath + "[" + std::to_string(i) + "].points",
+                                    "Non-finite automation point cannot be represented in JSON"};
+        }
+    }
+    return std::nullopt;
+}
+
 std::optional<StorageError> checkRepresentableInJson(const ProjectSnapshot &snapshot)
 {
     if (!std::isfinite(snapshot.tempo.bpm))
@@ -56,6 +72,8 @@ std::optional<StorageError> checkRepresentableInJson(const ProjectSnapshot &snap
             return StorageError{StorageErrorCode::UnrepresentableValue, tp + ".mixer.pan",
                                 "Non-finite pan cannot be represented in JSON"};
         if (auto err = checkEffectsRepresentable(t.effects, tp + ".effects"))
+            return err;
+        if (auto err = checkAutomationRepresentable(t.automation, tp + ".automation"))
             return err;
 
         for (std::size_t c = 0; c < t.clips.size(); ++c)
@@ -98,6 +116,8 @@ std::optional<StorageError> checkRepresentableInJson(const ProjectSnapshot &snap
         return StorageError{StorageErrorCode::UnrepresentableValue, "master.volumeDb",
                             "Non-finite master volumeDb cannot be represented in JSON"};
     if (auto err = checkEffectsRepresentable(snapshot.master.effects, "master.effects"))
+        return err;
+    if (auto err = checkAutomationRepresentable(snapshot.master.automation, "master.automation"))
         return err;
 
     return std::nullopt;

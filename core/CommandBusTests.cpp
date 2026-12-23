@@ -6,6 +6,7 @@
 #include <cmath>
 #include <cstdio>
 #include <limits>
+#include <map>
 #include <memory>
 #include <stdexcept>
 #include <string>
@@ -1355,4 +1356,206 @@ TEST_CASE("Notification ended callback runs once the bus is usable again", "[com
     CHECK_THROWS(f.bus.execute(SetProjectTempoCommand{91.0}));
     CHECK(calls == 3);
     CHECK_FALSE(f.bus.isNotifying());
+}
+
+TEST_CASE("Automation points merge by beat on tracks and master", "[command_bus][automation]")
+{
+    Fixture f;
+    const auto curveOf = [&](const Id &target) {
+        const auto snap = f.bus.snapshot();
+        return target == kMasterOutputId ? snap.master.automation : snap.tracks[0].automation;
+    };
+    for (const auto &target : {f.trackA, Id{kMasterOutputId}})
+    {
+        CAPTURE(target);
+        std::vector<Id> affected;
+        const auto token = f.bus.addObserver([&](const ChangeEvent &e) { affected = e.affectedIds; });
+        const auto empty = f.bus.snapshot();
+        // Points may come in any order and both limits are valid values.
+        REQUIRE(
+            f.bus.execute(AddAutomationPointsCommand{target, "volumeDb", {{8, kMaxVolumeDb}, {0, kMinVolumeDb}}}).ok);
+        REQUIRE(affected == std::vector<Id>{target});
+        REQUIRE(curveOf(target) == std::vector<AutomationCurve>{{"volumeDb", {{0, -120}, {8, 12}}}});
+        const auto first = f.bus.snapshot();
+        requireUndoRedoRoundTrip(f.bus, empty, first);
+
+        // 1e-10 is below the grid, so the point lands on beat 8 and replaces its value.
+        REQUIRE(f.bus.execute(AddAutomationPointsCommand{target, "volumeDb", {{8 + 1e-10, -3}, {4, 0.1}}}).ok);
+        REQUIRE(curveOf(target) == std::vector<AutomationCurve>{{"volumeDb", {{0, -120}, {4, 0.1}, {8, -3}}}});
+        const auto merged = f.bus.snapshot();
+        requireUndoRedoRoundTrip(f.bus, first, merged);
+
+        // Sending what is already there keeps the revision and the redo stack.
+        REQUIRE(f.bus.undo().ok);
+        const auto revision = f.bus.revision();
+        REQUIRE(f.bus.execute(AddAutomationPointsCommand{target, "volumeDb", {{8, 12}}}).ok);
+        REQUIRE(f.bus.revision() == revision);
+        REQUIRE(f.bus.canRedo());
+        REQUIRE(f.bus.redo().ok);
+
+        REQUIRE(f.bus.execute(ClearAutomationCommand{target, "volumeDb"}).ok);
+        REQUIRE(affected == std::vector<Id>{target});
+        REQUIRE(curveOf(target).empty());
+        requireUndoRedoRoundTrip(f.bus, merged, empty);
+        const auto cleared = f.bus.revision();
+        REQUIRE(f.bus.execute(ClearAutomationCommand{target, "volumeDb"}).ok);
+        REQUIRE(f.bus.revision() == cleared);
+        f.bus.removeObserver(token);
+    }
+}
+
+TEST_CASE("Invalid automation commands leave the project and its history alone", "[command_bus][automation]")
+{
+    Fixture f;
+    const auto busId = generateId();
+    REQUIRE(f.bus.execute(AddBusCommand{busId, "Bus"}).ok);
+    REQUIRE(f.bus.execute(AddAutomationPointsCommand{f.trackA, "volumeDb", {{1, -6}}}).ok);
+    REQUIRE(f.bus.execute(SetVolumeCommand{f.trackA, -1}).ok);
+    REQUIRE(f.bus.undo().ok);
+    const auto before = f.bus.snapshot();
+    const auto revision = f.bus.revision();
+    const auto reject = [&](const Command &command, ErrorCode code) {
+        const auto result = f.bus.execute(command);
+        REQUIRE_FALSE(result.ok);
+        CHECK(result.error->code == code);
+        // A group must reject it too, even after a valid edit.
+        REQUIRE_FALSE(f.bus.executeGroup("Bad", {SetVolumeCommand{f.trackA, -9}, command}).ok);
+        CHECK(f.bus.snapshot() == before);
+        CHECK(f.bus.revision() == revision);
+        CHECK(f.bus.canRedo());
+    };
+    const std::vector<std::pair<Id, ErrorCode>> badTargets{{"nope", ErrorCode::InvalidId},
+                                                           {generateId(), ErrorCode::NotFound},
+                                                           {f.clip1, ErrorCode::NotFound},
+                                                           {busId, ErrorCode::InvalidTarget}};
+    for (const auto &[target, code] : badTargets)
+    {
+        CAPTURE(target);
+        reject(AddAutomationPointsCommand{target, "volumeDb", {{0, 0}}}, code);
+        reject(ClearAutomationCommand{target, "volumeDb"}, code);
+    }
+    for (const auto *param : {"", "pan", "VolumeDb"})
+    {
+        reject(AddAutomationPointsCommand{f.trackA, param, {{0, 0}}}, ErrorCode::InvalidValue);
+        reject(ClearAutomationCommand{f.trackA, param}, ErrorCode::InvalidValue);
+    }
+    const auto rejectPoints = [&](std::vector<AutomationPoint> points, ErrorCode code) {
+        reject(AddAutomationPointsCommand{f.trackA, "volumeDb", std::move(points)}, code);
+    };
+    rejectPoints({}, ErrorCode::InvalidValue);
+    for (const double beat : {-1.0, kNaN, kInf})
+        rejectPoints({{2, 0}, {beat, 0}}, ErrorCode::InvalidValue);
+    for (const double value : {-120.5, 12.5, kNaN, -kInf})
+        rejectPoints({{2, 0}, {3, value}}, ErrorCode::OutOfRange);
+    // Repeated beats are ambiguous, also when they only meet on the grid.
+    rejectPoints({{4, 0}, {2, 0}, {4, -6}}, ErrorCode::InvalidValue);
+    rejectPoints({{4, 0}, {4 + 1e-10, 0}}, ErrorCode::InvalidValue);
+}
+
+TEST_CASE("Automation works in groups and drags and follows its track", "[command_bus][automation]")
+{
+    Fixture f;
+    const auto start = f.bus.snapshot();
+    REQUIRE(f.bus
+                .executeGroup("Transition", {AddAutomationPointsCommand{f.trackA, "volumeDb", {{8, 0}, {16, -120}}},
+                                             AddAutomationPointsCommand{f.trackB, "volumeDb", {{8, -120}, {16, 0}}},
+                                             ClearAutomationCommand{f.trackB, "volumeDb"},
+                                             AddAutomationPointsCommand{f.trackB, "volumeDb", {{12, -3}}},
+                                             AddAutomationPointsCommand{f.trackB, "volumeDb", {{10, -6}}}})
+                .ok);
+    const auto grouped = f.bus.snapshot();
+    REQUIRE(grouped.tracks[1].automation == std::vector<AutomationCurve>{{"volumeDb", {{10, -6}, {12, -3}}}});
+    requireUndoRedoRoundTrip(f.bus, start, grouped);
+
+    {
+        // The drag also creates a curve, so its undo has to remove it.
+        ScopedTransaction drag(f.bus, "Drag point");
+        for (int i = 1; i <= 10; ++i)
+        {
+            REQUIRE(f.bus.execute(AddAutomationPointsCommand{f.trackA, "volumeDb", {{16, -double(i)}}}).ok);
+            REQUIRE(f.bus.execute(AddAutomationPointsCommand{"master", "volumeDb", {{16, -double(i)}}}).ok);
+        }
+        REQUIRE(f.bus.execute(ClearAutomationCommand{f.trackB, "volumeDb"}).ok);
+    }
+    const auto dragged = f.bus.snapshot();
+    REQUIRE(dragged.tracks[0].automation[0].points == std::vector<AutomationPoint>{{8, 0}, {16, -10}});
+    requireUndoRedoRoundTrip(f.bus, grouped, dragged);
+
+    // Moving a clip does not move the curve.
+    REQUIRE(f.bus.execute(MoveClipCommand{f.clip1, f.trackA, 40}).ok);
+    REQUIRE(f.bus.snapshot().tracks[0].automation == dragged.tracks[0].automation);
+    const auto moved = f.bus.snapshot();
+    REQUIRE(f.bus.execute(RemoveTrackCommand{f.trackA}).ok);
+    requireUndoRedoRoundTrip(f.bus, moved, f.bus.snapshot());
+    while (f.bus.undo().ok)
+    {
+    }
+    REQUIRE(f.bus.snapshot().tracks.empty());
+    REQUIRE(f.bus.snapshot().master.automation.empty());
+    while (f.bus.redo().ok)
+    {
+    }
+    REQUIRE(f.bus.snapshot().tracks.size() == 1);
+}
+
+TEST_CASE("A long automation curve merges like a sorted map", "[command_bus][automation]")
+{
+    Fixture f;
+    std::map<double, double> expected;
+    for (int batch = 0; batch < 3; ++batch)
+    {
+        std::vector<AutomationPoint> points;
+        for (int i = 0; i < 5000; ++i)
+        {
+            // Strides that are coprime with 5000 visit each beat once, out of order.
+            const double beat = double((i * 1237) % 5000) * (batch + 1) / 4;
+            points.push_back({beat, -double((i + batch) % 100)});
+            expected[beat] = points.back().value;
+        }
+        REQUIRE(f.bus.execute(AddAutomationPointsCommand{f.trackA, "volumeDb", points}).ok);
+    }
+    const auto points = f.bus.snapshot().tracks[0].automation.at(0).points;
+    REQUIRE(
+        std::equal(points.begin(), points.end(), expected.begin(), expected.end(),
+                   [](const AutomationPoint &p, const auto &e) { return p.beat == e.first && p.value == e.second; }));
+}
+
+TEST_CASE("Snapshots with broken automation are refused", "[command_bus][automation]")
+{
+    Fixture f;
+    REQUIRE(f.bus.execute(AddAutomationPointsCommand{f.trackB, "volumeDb", {{1, -6}, {2.5, 0.1}}}).ok);
+    REQUIRE(f.bus.execute(AddAutomationPointsCommand{"master", "volumeDb", {{0, 0}}}).ok);
+    const auto good = f.bus.snapshot();
+    const auto hydrated = CommandBus::fromSnapshot(good);
+    REQUIRE(hydrated);
+    REQUIRE(hydrated.bus->snapshot() == good);
+
+    using Curves = std::vector<AutomationCurve>;
+    const std::vector<std::pair<Curves, ErrorCode>> cases{
+        {{{"volumeDb", {}}}, ErrorCode::InvalidValue},
+        {{{"fx1.lowGainDb", {{0, 0}}}}, ErrorCode::InvalidValue},
+        {{{"volumeDb", {{0, 0}}}, {"volumeDb", {{1, 0}}}}, ErrorCode::InvalidValue},
+        {{{"volumeDb", {{2, 0}, {1, 0}}}}, ErrorCode::InvalidValue},
+        {{{"volumeDb", {{2, 0}, {2, -6}}}}, ErrorCode::InvalidValue},
+        {{{"volumeDb", {{1.0 / 3, 0}}}}, ErrorCode::InvalidValue},
+        {{{"volumeDb", {{0, -1.0 / 3}}}}, ErrorCode::InvalidValue},
+        {{{"volumeDb", {{-1, 0}}}}, ErrorCode::InvalidValue},
+        {{{"volumeDb", {{kNaN, 0}}}}, ErrorCode::InvalidValue},
+        {{{"volumeDb", {{0, 12.5}}}}, ErrorCode::OutOfRange},
+    };
+    for (std::size_t i = 0; i < cases.size(); ++i)
+    {
+        CAPTURE(i);
+        auto bad = good;
+        bad.tracks[1].automation = cases[i].first;
+        const auto track = CommandBus::fromSnapshot(bad);
+        REQUIRE_FALSE(track);
+        CHECK(track.error->code == cases[i].second);
+        CHECK(track.error->message.find(f.trackB) != std::string::npos);
+        bad = good;
+        bad.master.automation = cases[i].first;
+        const auto master = CommandBus::fromSnapshot(bad);
+        REQUIRE_FALSE(master);
+        CHECK(master.error->code == cases[i].second);
+    }
 }
