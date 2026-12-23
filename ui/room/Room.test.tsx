@@ -1,12 +1,14 @@
-/// <reference types="vite/client" />
 import { build } from 'vite'
 import { expect, it } from 'vitest'
-import tokens from '../../docs/design/tokens.css?raw'
-import css from './room.css?raw'
 import { announcement, moveKey, screenKey, type Move } from './rules'
 import { manySongs, scenes } from './scenes'
 import type { RoomState } from './state'
 import { show } from './testing'
+
+// Vitest replaces imported CSS with nothing, even with ?raw, so read the files. The cast avoids needing Node types.
+const { readFileSync } = await import('node:fs' as string)
+const css: string = readFileSync('room/room.css', 'utf8')
+const tokens: string = readFileSync('../docs/design/tokens.css', 'utf8')
 
 const { playing, empty, preparing, mixing, error, refused } = scenes
 

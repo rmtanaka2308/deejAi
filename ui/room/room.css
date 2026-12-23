@@ -1,0 +1,105 @@
+@import "../../docs/design/tokens.css";
+
+.room, .room * { box-sizing: border-box; }
+.room {
+  display: flex;
+  flex-direction: column;
+  height: 100dvh;
+  overflow: auto;
+  background: var(--surface-base);
+  color: var(--text-primary);
+  font: var(--size-body)/1.45 var(--font-body);
+}
+.room.dropping { outline: 2px dashed var(--action); outline-offset: -4px; }
+.room :is(h1, h2, p, ol) { margin: 0; }
+.room .display, .room .brand { font-size: var(--size-display); }
+.room .title { font-size: var(--size-title); font-weight: bold; }
+/* Names are never cut. They break anywhere, even without spaces. */
+.room .name { overflow-wrap: anywhere; min-width: 0; }
+.room small, .room .soft { font-size: var(--size-small); color: var(--text-secondary); }
+.room .below { display: block; }
+.room .accent { color: var(--action); }
+.room .number { font-family: var(--font-number); }
+.room .ok, .room .success { color: var(--success); }
+.room .error { color: var(--danger); }
+.room .wait, .room .warning { color: var(--warning); }
+
+.room button {
+  font: inherit;
+  font-weight: var(--weight-strong);
+  color: var(--text-primary);
+  background: var(--surface-raised);
+  border: 1px solid var(--border-control);
+  border-radius: var(--radius-small);
+  min-height: var(--height-control);
+  padding: var(--space-xs) var(--space-md);
+  cursor: pointer;
+  transition: border-color var(--motion-fast);
+}
+.room button:hover { border-color: var(--action); }
+.room button.primary { background: var(--action); color: var(--text-on-action); border-color: var(--action); }
+.room button[aria-disabled] {
+  background: none;
+  color: var(--text-secondary);
+  border-color: var(--border-divider);
+  cursor: not-allowed;
+}
+.room :focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
+
+.room .row, .room-header { display: flex; align-items: center; gap: var(--space-sm); flex-wrap: wrap; }
+.room .stack { display: grid; gap: var(--space-sm); }
+.room .grow { flex: 1; min-width: min(24ch, 100%); }
+.room .push { margin-left: auto; }
+
+.room-header, .room .panel { background: var(--surface-panel); }
+.room-header { gap: var(--space-lg); padding: var(--space-md) var(--space-xl); }
+.room .brand { display: flex; align-items: center; gap: var(--space-xs); font-weight: bold; }
+.room .brand svg { width: var(--height-control); color: var(--action); }
+.room .brand b { color: var(--action); }
+.room .menu { position: relative; }
+.room .menu > div:not([hidden]) {
+  position: absolute;
+  z-index: 1;
+  top: calc(100% + var(--space-xs));
+  display: grid;
+  gap: var(--space-xs);
+  padding: var(--space-sm);
+  background: var(--surface-panel);
+  border: 1px solid var(--border-control);
+  border-radius: var(--radius-medium);
+}
+.room .menu > div button { text-align: left; white-space: nowrap; }
+
+.room .player {
+  margin: var(--space-lg) var(--space-xl) var(--space-xs);
+  padding: var(--space-lg) var(--space-xl);
+  border-radius: var(--radius-medium);
+}
+.room .top { align-items: flex-start; }
+.room .wave { display: block; width: 100%; height: var(--height-compact); }
+.room .played { stroke: var(--track-sky); }
+.room .coming { stroke: var(--track-mint); }
+.room .rest { stroke: var(--border-control); }
+.room .gap { stroke: var(--surface-base); }
+.room .cursor { stroke: var(--focus); }
+
+/* The list scrolls between the player and the end of the window. In a short window, the page scrolls too. */
+.room .queue { flex: 1 0 auto; display: flex; flex-direction: column; gap: var(--space-sm); padding: var(--space-sm) var(--space-xl); }
+.room ol { flex: 1 0 0px; min-height: calc(2 * var(--height-track)); overflow: auto; list-style: none; padding: var(--space-xs); }
+.room .notices { display: grid; gap: var(--space-sm); padding: var(--space-xs); max-height: var(--height-dock-content); overflow: auto; }
+.room .line { padding: var(--space-sm) var(--space-sm) var(--space-sm) var(--space-md); border-top: 1px solid var(--border-divider); }
+.room .track { border-left: 4px solid var(--track-mint); }
+.room .track:last-child { border-left-color: var(--track-lilac); }
+.room .moving { background: var(--surface-raised); }
+.room .grip { cursor: grab; touch-action: none; }
+.room .moving .grip { cursor: grabbing; border-color: var(--focus); }
+
+.room .empty { justify-items: center; text-align: center; padding: calc(2 * var(--space-xl)) var(--space-lg); }
+.room .empty .row { justify-content: center; }
+.room .spoken { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+
+@media (max-width: 760px) {
+  .room-header, .room .queue { padding: var(--space-sm) var(--space-md); }
+  .room .player { margin: var(--space-md); padding: var(--space-md); }
+  .room .push { margin-left: 0; }
+}

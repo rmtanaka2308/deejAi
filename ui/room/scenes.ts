@@ -1,6 +1,6 @@
 // The scenes of docs/design/sala.html as data, for the tests and for the scene page (scenes.html).
 // The app never imports this file.
-import type { QueuedSong, RoomState, Song, TransitionChoice, TransitionType } from './state'
+import type { QueuedSong, RoomState, Song } from './state'
 
 const mare: Song = { id: 'mare', name: 'Maré', artist: 'Nina Sul', seconds: 240, bpm: 120 }
 const lume: Song = { id: 'lume', name: 'Lume', artist: 'Caio Luz', seconds: 252 }
@@ -18,35 +18,12 @@ const playing: RoomState = {
   queue: [brisa, lume, pulso].map(queued),
   notices: [],
   suggestionsOn: true,
-  suggestion: {
-    id: 'next', song: lume, reason: 'Mesma velocidade e tons que combinam.',
-    transition: { type: 'bassSwap', beats: 32, seconds: 16 },
-  },
 }
-const calm: RoomState = { ...playing, suggestion: undefined }
-
-const [short, medium, long] = [8, 16, 32].map(beats => ({ beats, seconds: beats / 2 }))
-const choices: Record<TransitionType, TransitionChoice> = {
-  crossfade: { durations: [short, medium, long] },
-  bassSwap: { durations: [medium, long], reason: 'Os graves precisam de tempo para trocar de música.' },
-  fade: { durations: [short, medium], reason: 'Uma saída mais longa deixaria a música baixa por tempo demais.' },
-  cut: { durations: [] },
-}
-const editing = {
-  ...calm,
-  editor: {
-    songId: 'brisa', from: 'Maré', transition: { type: 'crossfade', beats: 16, seconds: 8 }, choices,
-    suggestion: {
-      id: 'transition', transition: { type: 'bassSwap', beats: 32, seconds: 16 },
-      reason: 'Os ritmos combinam. Só os sons mais baixos mudam de uma vez.',
-    },
-  },
-} satisfies RoomState
 
 const names = [brisa, lume, pulso, mare]
 export function manySongs(count: number, long = false): RoomState {
   return {
-    ...calm,
+    ...playing,
     queue: Array.from({ length: count }, (_, i) => {
       const song = names[i % names.length]
       const words = long ? Array(6).fill('Brisa Lume Pulso Maré').join(' ') : song.name
@@ -58,25 +35,25 @@ export function manySongs(count: number, long = false): RoomState {
 }
 
 export const scenes = {
-  playing: { title: 'Tocando · sugestão apagada', state: playing },
+  playing: { title: 'Tocando', state: playing },
   empty: {
     title: 'Vazia',
     state: {
-      ...calm, project: { unsaved: false }, playback: undefined, queue: [],
+      ...playing, project: { unsaved: false }, playback: undefined, queue: [],
       blocked: { undo: 'Nada para desfazer.', redo: 'Nada para refazer.' },
     },
   },
   preparing: {
     title: 'Preparando',
     state: {
-      ...calm, playback: { state: 'stopped', song: mare, position: 0 },
+      ...playing, playback: { state: 'stopped', song: mare, position: 0 },
       queue: [queued(brisa), { ...lume, ready: false }, { ...pulso, ready: false }],
     },
   },
   mixing: {
     title: 'Trocando de música',
     state: {
-      ...calm,
+      ...playing,
       playback: {
         state: 'playing', song: mare, position: 230, peaks,
         mix: { to: lume, transition: { type: 'bassSwap', beats: 32, seconds: 16 }, elapsed: 10, total: 16 },
@@ -87,41 +64,17 @@ export const scenes = {
   error: {
     title: 'Erro ao abrir arquivo',
     state: {
-      ...calm,
+      ...playing,
       notices: [{
         id: 'farol', tone: 'error', actions: ['retry', 'dismiss'],
         text: 'Retiramos Farol.wav da fila porque o arquivo não abriu. Maré continua tocando.',
       }],
     },
   },
-  accepted: {
-    title: 'Sugestão aceita',
-    state: {
-      ...calm,
-      queue: [{ ...queued(lume), fixed: true, transition: { type: 'bassSwap', beats: 32, seconds: 16 } }, queued(brisa), queued(pulso)],
-      notices: [{
-        id: 'accepted', tone: 'success', actions: ['undo'],
-        text: 'Lume ficou em primeiro. Troca de graves por 16 segundos.',
-      }],
-    },
-  },
-  dismissed: {
-    title: 'Sugestão dispensada',
-    state: {
-      ...calm,
-      notices: [{ id: 'dismissed', tone: 'info', text: 'Sugestão dispensada. Brisa continua em primeiro.' }],
-    },
-  },
-  suggestionsOff: { title: 'Sugestões desligadas', state: { ...calm, suggestionsOn: false } },
-  editing: { title: 'Mudar transição', state: editing },
-  editingFade: {
-    title: 'Mudar transição · fade',
-    state: { ...editing, editor: { ...editing.editor, transition: { type: 'fade', beats: 8, seconds: 4 }, suggestion: undefined } },
-  },
   refused: {
     title: 'Ações que não podem acontecer agora',
     state: {
-      ...calm,
+      ...playing,
       project: { name: 'Fim de tarde', unsaved: true },
       blocked: {
         undo: 'Este trecho já tocou. Pause a música para desfazer.',
