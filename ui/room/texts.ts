@@ -4,7 +4,7 @@ import type { Transition, TransitionType } from './state'
 export const transitions: Record<TransitionType, { name: string, short: string }> = {
   crossfade: { name: 'Troca suave', short: 'suave' },
   bassSwap: { name: 'Troca de graves', short: 'graves' },
-  fade: { name: 'Uma de cada vez', short: 'uma de cada vez' },
+  fade: { name: 'Subida', short: 'subida' },
   cut: { name: 'Corte seco', short: 'corte seco' },
 }
 

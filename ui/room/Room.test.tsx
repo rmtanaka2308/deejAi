@@ -148,6 +148,8 @@ it.each([1, 10, 100])('keeps whole names and all controls with %i songs', count 
     expect(page.text).toContain(name)
     for (const verb of ['Mover ', 'Remover ']) page.button(verb + name)
   }
+  // The project owner's name for the fade, with the length of the whole passage.
+  if (count > 1) expect(page.text).toContain('Transição · subida · 3 s')
   expect(page.html.match(/<li[ >]/g)).toHaveLength(count)
   expect(css).not.toMatch(/ellipsis|line-clamp/)
 })

@@ -9,7 +9,7 @@ export type TransitionType = 'crossfade' | 'bassSwap' | 'fade' | 'cut'
 
 /**
  * `beats` is what counts. `seconds` is only for reading, already rounded by whoever fills it.
- * In a `fade` they are the way out of the current song (ADR 0009); the way in takes half of that.
+ * They cover the whole passage, from the first change in the current song to the next one playing alone.
  * A `cut` has 0 in both.
  */
 export type Duration = { beats: number, seconds: number }

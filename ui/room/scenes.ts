@@ -28,7 +28,7 @@ export function manySongs(count: number, long = false): RoomState {
       const song = names[i % names.length]
       const words = long ? Array(6).fill('Brisa Lume Pulso Maré').join(' ') : song.name
       const next: QueuedSong = { ...song, id: 'song-' + i, name: words + ' ' + (i + 1), ready: i < 12 }
-      if (i < 10) next.transition = i === 1 ? { type: 'fade', beats: 8, seconds: 4 } : { type: 'crossfade', beats: 16, seconds: 8 }
+      if (i < 10) next.transition = i === 1 ? { type: 'fade', beats: 6, seconds: 3 } : { type: 'crossfade', beats: 16, seconds: 8 }
       return next
     }),
   }
