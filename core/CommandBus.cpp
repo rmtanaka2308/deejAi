@@ -430,8 +430,7 @@ CommandResult CommandBus::beginTransaction(std::string_view label)
         return CommandResult::failure(
             ErrorCode::InvalidValue, "Transaction label must be valid UTF-8 and contain no NUL bytes", impl_->revision);
 
-    // Unique across buses: a ScopedTransaction may outlive the project its bus held
-    // when another project is moved into that bus.
+    // Unique across buses, so a number never stands for two transactions.
     static std::atomic<std::uint64_t> nextGeneration{1};
 
     impl_->transactionActive = true;
