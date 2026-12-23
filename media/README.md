@@ -182,7 +182,7 @@ A pasta deve ser só deste cache. Ela pode ser apagada a qualquer momento: o que
 
 **Em uso.** O resultado traz um `shared_ptr`. Enquanto existir uma cópia dele, nenhuma chamada deste processo apaga ou muda o arquivo. Guarde a cópia até o motor soltar o arquivo, o que só acontece com o som parado, e nunca solte a última na thread de áudio.
 
-**Limite.** Depois de cada preparo que dá certo, saem primeiro os arquivos usados há mais tempo. Cancelar ou falhar não apaga nenhuma música pronta. Por isso a pasta pode passar do limite durante o preparo, em uma música para cada chamada em andamento. `cacheBytes` diz o tamanho final. Ele passa do limite quando o que está em uso não cabe, ou quando o Windows não deixa apagar um arquivo aberto por outro programa, que é tentado de novo na próxima vez.
+**Limite.** Quem chama escolhe; o do app está em [Preparo](#preparo-das-músicas-em-outra-velocidade-projectstretchesh). Depois de cada preparo que dá certo, saem primeiro os arquivos usados há mais tempo. Cancelar ou falhar não apaga nenhuma música pronta. Por isso a pasta pode passar do limite durante o preparo, em uma música para cada chamada em andamento. `cacheBytes` diz o tamanho final. Ele passa do limite quando o que está em uso não cabe, ou quando o Windows não deixa apagar um arquivo aberto por outro programa, que é tentado de novo na próxima vez.
 
 **Último uso.** Nós mesmos gravamos a data de acesso do arquivo ao preparar e ao soltar, sem depender do sistema, que muitas vezes não a atualiza. A data de modificação não muda, porque o Tracktion recarrega um arquivo quando ela muda. Se a data de acesso não puder ser gravada, o preparo continua valendo: o arquivo só parece usado há mais tempo do que foi, no pior caso desde que foi criado, e pode sair antes de outros.
 
@@ -190,4 +190,25 @@ A pasta deve ser só deste cache. Ela pode ser apagada a qualquer momento: o que
 
 **Arquivos de outros** na pasta ficam como estão e não contam no limite.
 
-Ficam para depois a ligação com o `JobManager` e o campo de velocidade no projeto.
+## Preparo das músicas em outra velocidade (`ProjectStretches.h`)
+
+`ProjectStretches` cuida das músicas em outra velocidade de um projeto aberto. Ele lê no projeto quais músicas e velocidades os clipes têm, prepara as que tocam antes e segura os arquivos até elas serem ouvidas. Não escolhe músicas nem velocidades: isso é de `mix/`. **Ainda não está ligado ao app nem ao motor**, o que vem na segunda parte da #69.
+
+**Como usar.** Crie um por projeto, depois de abrir. Destrua antes de trocar de projeto e antes do `JobManager`, mas depois do motor que usa `find`. O destrutor pede para os preparos pararem e não espera por eles.
+
+- `update(posição)` decide tudo. Chame umas 4 vezes por segundo, com o som tocando ou parado, com a próxima amostra a ser ouvida. O projeto só é copiado quando a revisão dele muda.
+- `find(mídia, velocidade)` responde de memória, com o arquivo pronto ou nada.
+- `onChange` avisa que `find` tem respostas novas, para o motor receber o mesmo projeto de novo. Vem no máximo uma vez por `update`, juntando tudo o que ficou pronto, porque abrir cada arquivo ocupa a thread de mensagens.
+
+**O que fica seguro, nesta ordem:** o que está tocando, as duas próximas e as seguintes, enquanto couberem no limite. A mesma música na mesma velocidade conta uma vez, mesmo em vários clipes. Ela conta como ouvida depois da última amostra do último clipe. Aí o arquivo é solto, mas continua no cache até faltar espaço. Se a posição volta, ele é conferido ou refeito, e o clipe fica em silêncio até lá.
+
+**Limite de 2 GB** (`kStretchCacheLimit`). Uma música estéreo de 4 minutos ocupa 48.000 × 240 × 8 bytes = 92 MB. Cabem cerca de 21, ou 1 h 25 de música. O mínimo em uso é de cerca de 0,4 GB: duas soando juntas em uma transição e as duas próximas. Sem limite, seriam cerca de 1,4 GB por hora. A conta supõe que toda música é estéreo, então as mono ocupam metade do previsto. Se só o que toca e as duas próximas já passarem do limite, elas ficam assim mesmo, e nada além delas é preparado. A pasta também pode passar do limite em uma música durante um preparo, ou até o preparo seguinte, quando o motor ainda não fechou um arquivo.
+
+**Quando um preparo começa e para:**
+
+- Uma velocidade só é preparada quando dois `update` seguidos a encontram no projeto. Assim, arrastar a velocidade não começa um preparo por movimento.
+- O preparo que não serve mais a nenhum clipe a ser ouvido é cancelado e não deixa restos. O que já está em andamento e ainda serve termina, mesmo que outras músicas passem à frente. A nova próxima espera por ele, cerca de 4 s em uma música de 4 minutos.
+- A música que falhou, ou que alguém cancelou, só é tentada de novo a pedido (`stretch_media`, no [contrato](../contract/README.md#músicas-em-outra-velocidade)), quando sai do projeto e volta, ou ao reabrir.
+- Um arquivo apagado por fora é refeito sozinho. Cada `update` confere um dos arquivos seguros. Um arquivo que foi alterado, e não apagado, só é percebido no próximo preparo.
+
+**Fila própria.** Os preparos são trabalhos `urgent` do `JobManager`: rodam um por vez em uma thread de prioridade baixa só deles, e não esperam as análises. Quando a ordem muda, `runFirst` reordena os que esperam sem trocar o id.

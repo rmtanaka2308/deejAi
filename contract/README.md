@@ -38,7 +38,7 @@ Uma curva muda o volume ou o ganho de uma banda do EQ ao longo da música, na fa
 - Os pontos podem vir em qualquer ordem. Uma batida repetida no mesmo comando é recusada com `InvalidValue`, porque não dá para saber qual valor vale. Batidas que ficam iguais ao arredondar para nove casas contam como repetidas. Para um salto, use duas batidas próximas.
 - Não há limite próprio de pontos. Valem o de 1 MiB por pedido e o de 64 MiB por projeto salvo.
 - `clear_automation` remove a curva inteira do parâmetro. Se não havia curva, responde `ok` e não cria passo de desfazer.
-- No retrato, `automation` só aparece em canais com curva, e as curvas vêm em ordem alfabética de `param`. O evento de mudança traz o id da faixa ou `master` em `affectedIds`.
+- No retrato, `automation` só aparece em canais com curva, e as curvas vêm em ordem alfabética de `param`. O evento de mudança traz o id da faixa ou `master` em `affectedIds` e a curva em `changes`.
 
 O que a curva significa está em [docs/engenharia.md](../docs/engenharia.md).
 
@@ -59,6 +59,43 @@ Um clipe pode tocar mais rápido ou mais devagar que o original, sem mudar o tom
 
 A conta de onde um clipe começa e termina fica em `core/ClipTime.h`. Quem precisar dela usa `heardRange`.
 
+## O que mudou em cada evento
+
+Cada mudança do projeto gera um evento `projectChanged` com `projectId`, a nova `revision`, `canUndo`, `canRedo`, `affectedIds` e `changes`. `changes` leva o estado novo do que mudou desde a revisão anterior, para ninguém reler o projeto inteiro a cada movimento de um arraste. Um grupo, um desfazer ou um refazer é um evento só. Por enquanto, a interface só usa os ids e ainda relê o projeto.
+
+Neste exemplo, um clipe foi para o começo de outra faixa e voltou à velocidade original, outro clipe foi apagado, a primeira faixa perdeu a curva de volume e o master baixou 3 dB:
+
+```json
+{"removed":["00000000-0000-4000-8000-000000000005"],
+ "masterVolumeDb":-3,
+ "media":[],"tracks":[],"buses":[],"effects":[],
+ "clips":[{"trackId":"00000000-0000-4000-8000-000000000003","index":0,"item":{
+   "id":"00000000-0000-4000-8000-000000000004","mediaId":"00000000-0000-4000-8000-000000000001","startBeat":8,
+   "sourceOffsetSamples":0,"lengthSamples":96000,"fadeInBeats":0,"fadeOutBeats":0}}],
+ "curves":[{"targetId":"00000000-0000-4000-8000-000000000002","param":"volumeDb","points":[]}]}
+```
+
+| Campo | O que traz |
+| --- | --- |
+| `removed` | Ids do que saiu do projeto. O que estava dentro de uma faixa ou de um barramento removido sai junto e não aparece aqui |
+| `media`, `tracks`, `buses`, `effects`, `clips` | Cada objeto novo, alterado ou que mudou de lugar: `item` é o objeto inteiro, e `index` é a posição dele na lista depois da mudança. `trackId` ou `targetId` (faixa, barramento ou `master`) diz de quem é a lista |
+| `curves` | Cada curva de automação alterada, com todos os pontos. Sem pontos, a curva não existe mais |
+| `tempo`, `masterVolumeDb` | Só aparecem quando alguém os edita |
+
+Em `tracks` e `buses`, `item` traz só `id`, `name` e `mixer`. O que a faixa contém vem nas outras listas, e só o que mudou.
+
+Um objeto também pode vir igual ao que era, quando a mesma edição o altera e o devolve ao estado anterior.
+
+### Como montar o projeto
+
+Só aplique `changes` sobre a revisão imediatamente anterior do mesmo projeto. Em qualquer outro caso, releia.
+
+1. Tire das listas os objetos de `removed`, com tudo o que contêm, e também os que vêm nas listas do evento, onde quer que estejam.
+2. Ponha cada `item` na posição `index` da lista dele, na ordem em que aparecem. Uma faixa ou um barramento que já existia mantém o que continha. Se for novo, ou se o id também estiver em `removed` porque ele foi refeito, começa vazio.
+3. Troque as curvas citadas. Elas ficam em ordem alfabética de `param`, e um canal sem curva não tem `automation`.
+
+**Sem `changes`, releia o projeto.** Isso acontece quando a mudança passa de 500 objetos, contando os removidos, como ao desfazer um grupo enorme, porque o evento poderia ficar maior que o próprio projeto. Acontece também quando ela tem um valor que o JSON não representa.
+
 ## Assinaturas
 
 Cada `subscribe(notify, onError)` escuta os eventos e lê seu próprio retrato inicial. `read()` é independente. A assinatura entrega o retrato em `project` e, nas revisões consecutivas, informa os ids afetados. Ignora revisões repetidas ou atrasadas do mesmo projeto. Se `projectId` mudar, a revisão pode recomeçar em zero. Com o mesmo `projectId`, a revisão nunca pode diminuir enquanto a página estiver aberta: quem reabrir o mesmo projeto precisa continuar a contagem ou recarregar a página, senão as edições seguintes são ignoradas.
@@ -76,9 +113,11 @@ Uma operação longa, como importar ou exportar, é um trabalho ([ADR 0006](../d
 ```
 
 - `startJob` valida os parâmetros e responde na hora com `jobId`, ou com um erro, sem ter começado nada.
-- `listJobs` devolve os trabalhos ativos e os 50 terminados por último, com `jobsRevision`.
+- `listJobs` devolve os trabalhos ativos e os 50 terminados por último, com `jobsRevision`. Uma falha mais antiga que isso não aparece para a página que recarregou.
 - `cancelJob` é só um pedido. Cancelar um trabalho que já terminou, ou que já não pode parar, responde `ok` e não muda nada.
 - O evento `jobChanged` leva sempre o trabalho inteiro. Todo trabalho termina uma única vez, em `done`, `failed` ou `cancelled`.
+
+`subject`, quando vem, diz em que música o trabalho mexe (`mediaId`) e em que velocidade (`speed`), desde a fila e também na falha. Por enquanto só `stretch_media` o preenche.
 
 `revision` cresce a cada mudança de qualquer trabalho. Ela não tem relação com a revisão do projeto. Ignore um evento com revisão menor ou igual à que você já tem desse trabalho. `cancellable` fica falso quando o cancelamento já foi pedido ou não teria mais efeito.
 
@@ -90,7 +129,7 @@ Para importar, envie `{"op":"startJob","job":{"kind":"import_media","path":"C:/M
 
 A mídia guarda o caminho relativo do WAV, o hash do original e, quando disponíveis, `title` e `artist`. Projetos antigos podem omitir esses campos. Desfazer mantém o WAV para permitir refazer.
 
-O tipo `analyze_media` está em [Análise das músicas](#análise-das-músicas).
+O tipo `analyze_media` está em [Análise das músicas](#análise-das-músicas), e `stretch_media`, em [Músicas em outra velocidade](#músicas-em-outra-velocidade).
 
 O tipo `self_test` só existe para testar o caminho completo. No uso normal, o app o recusa com `JobUnavailable`.
 
@@ -100,7 +139,7 @@ O tipo `self_test` só existe para testar o caminho completo. No uso normal, o a
 2. Em `JobManager.h`, acrescente os tipos correspondentes, e em `CommandBridge.cpp`, as conversões. Os códigos de erro novos entram no mesmo `ErrorCode`.
 3. Em `prepare`, valide os parâmetros e copie o retrato do projeto. O corpo do trabalho nunca usa o `CommandBus`.
 4. No corpo, consulte `cancelRequested()` com frequência. Chame `enterFinalStage()` antes do primeiro efeito que não dá para remover e apague o que criou ao desistir.
-5. Trabalho pesado que ninguém está esperando usa `background`: roda um por vez, em uma thread só dele e de prioridade baixa, sem ocupar as duas dos outros trabalhos. Se foi o app que começou sozinho, marque também `automatic`, para ele ficar atrás do que alguém pediu.
+5. Trabalho pesado que ninguém está esperando usa `background`: roda um por vez, em uma thread de prioridade baixa, sem ocupar as duas dos outros trabalhos. Se a música vai precisar do resultado logo, marque também `urgent`: ele roda em outra thread de prioridade baixa, também um por vez, e não espera as análises. Se foi o app que começou sozinho, marque `automatic`, para ele ficar atrás do que alguém pediu. `JobManager::runFirst` muda a ordem dos que esperam sem trocar o id deles.
 
 ## Análise das músicas
 
@@ -134,6 +173,21 @@ Batidas, primeiros tempos, blocos e energia são centenas de números, então s�
 `detail` traz tudo o que **começa** no intervalo, sem contar o fim. Cada bloco é `[início, fim]` e cada ponto de energia é `[início, dBFS]`, um a cada 500 ms.
 
 Para tentar de novo, ou depois de trocar o arquivo no projeto, use `{"op":"startJob","job":{"kind":"analyze_media","mediaId":"…"}}`. O arquivo é conferido de novo, e o pedido passa na frente das análises que o app começou sozinho. Trocar o arquivo sem pedir só é percebido quando o projeto abre de novo. Cancelar mantém o que já se sabia da música.
+
+## Músicas em outra velocidade
+
+Um clipe com velocidade diferente de 1 toca de um arquivo preparado antes, e fica em silêncio enquanto ele não está pronto. O preparo começa sozinho, pela música que toca antes, e não muda a revisão nem entra no desfazer. **Por enquanto** o app ainda não o faz e recusa `stretch_media` com `JobUnavailable`: isso vem na segunda parte da #69.
+
+Cada preparo é um trabalho `stretch_media`. Para saber o que está na fila, quanto falta e o que falhou, acompanhe `jobChanged` ou `listJobs` e use `subject` para achar a música:
+
+```json
+{"id":"0b8f7c55-3f0e-4e0c-9d0c-2f8f4f3f9a11","revision":12,"kind":"stretch_media","subject":{"mediaId":"9a184892-70c3-4f95-a4e2-90568331e077","speed":0.963480963},"state":"running","cancellable":true,"progress":0.4}
+```
+
+- `cancelled` nem sempre veio da pessoa: o app cancela o preparo quando a velocidade muda, a música sai do projeto ou já foi ouvida.
+- Em `failed`, `error` traz `MediaUnreadable` (o áudio da música sumiu, está cortado ou mudou durante o preparo) ou `MediaWriteFailed` (não deu para guardar, em geral por falta de espaço). O resto da mixagem continua.
+- O app não repete sozinho o que falhou ou foi cancelado pela pessoa. Para tentar de novo, use `{"op":"startJob","job":{"kind":"stretch_media","mediaId":"…","speed":0.963480963}}`, com os valores de `subject`. Se nenhum clipe toca a música nessa velocidade, a resposta é `NotFound`.
+- Uma música que já foi ouvida pode ser preparada de novo quando a posição volta. O trabalho aparece outra vez, com outro id.
 
 ## Transporte
 
@@ -170,4 +224,5 @@ Por isso a ponte tem uma versão de `handleRequest` que responde por função de
 1. Acrescente o comando tipado ao motor e defina o objeto em `$defs`, com `kind.const` igual a `commandName()`. Liste os campos obrigatórios, feche o objeto com `additionalProperties: false` e inclua a referência em `Command.oneOf`.
 2. Faça a conversão em `CommandBridge.cpp` e acrescente um caso com valores distintos em `ContractTests.cpp`. Se usar uma palavra-chave nova, implemente-a em `Validation.cpp` e `generate.mjs` com testes.
 3. Na raiz, rode `node contract/generate.mjs` e versione `ui/contract.generated.ts`. Para conferir sem alterar arquivos, rode `node contract/generate.mjs --check`. A CI e o CTest fazem essa conferência.
-4. Se houver um código de erro novo, atualize o esquema, o mapeamento C++ e a mensagem em `ui/commands.ts`. Rode `build.cmd debug` e `build.cmd release`.
+4. Acrescente o comando à sequência aleatória de `ChangeEventTests.cpp`, que falha enquanto ele não estiver lá. Ela prova que o evento conta tudo o que o comando muda.
+5. Se houver um código de erro novo, atualize o esquema, o mapeamento C++ e a mensagem em `ui/commands.ts`. Rode `build.cmd debug` e `build.cmd release`.

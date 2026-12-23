@@ -17,6 +17,7 @@
 #include <fstream>
 #include <future>
 #include <limits>
+#include <optional>
 #include <random>
 #include <string>
 #include <thread>
@@ -293,7 +294,8 @@ TEST_CASE("Round-trip preserves random projects, oversized fades, UTF-8 text, an
     for (std::uint32_t seed : {1U, 42U, 1337U, 9999U})
     {
         const auto dir = temp.path / utf8ToPath("random-" + std::to_string(seed));
-        ProjectSession session;
+        std::optional<ProjectSession> owner(std::in_place);
+        auto &session = *owner;
         ProjectInit init{
             generateId(), "Projeto \xC3\x81udio \xF0\x9F\x8E\xB5 #" + std::to_string(seed), 48000, 124.5, {4, 4}};
         REQUIRE(session.createProject(dir, init).ok);
@@ -339,6 +341,7 @@ TEST_CASE("Round-trip preserves random projects, oversized fades, UTF-8 text, an
         REQUIRE(firstJson.find("\n  \"") != std::string::npos);
         REQUIRE(firstJson.back() == '\n');
 
+        owner.reset(); // A project opens in one session at a time.
         ProjectSession reopened;
         auto openRes = reopened.openProject(dir);
         REQUIRE(openRes.ok);
@@ -422,7 +425,8 @@ TEST_CASE("Clip speeds survive saving, reopening and recovering a backup", "[sto
     FakeClock fakeClock;
     ProjectSession::Options options;
     options.clock = fakeClock.clock();
-    ProjectSession session(std::move(options));
+    std::optional<ProjectSession> owner(std::in_place, std::move(options));
+    auto &session = *owner;
     REQUIRE(session.createProject(dir, {generateId(), "Speeds", 48000, 124.0, {4, 4}}).ok);
     const auto track = generateId(), media = generateId();
     REQUIRE(session.bus().execute(AddTrackCommand{track, "A"}).ok);
@@ -468,17 +472,19 @@ TEST_CASE("Clip speeds survive saving, reopening and recovering a backup", "[sto
     const std::vector<double> speeds{0.963480963, 0.963480963, 0.666666667, 1.5, 1};
     REQUIRE(session.saveProject().ok);
     const auto text = readRawFile(dir / utf8ToPath(kProjectFileName));
-    ProjectSession reopened;
-    REQUIRE(reopened.openProject(dir).ok);
-    check(reopened.bus().snapshot(), saved, speeds);
-    REQUIRE(reopened.saveProject().ok);
-    CHECK(readRawFile(dir / utf8ToPath(kProjectFileName)) == text);
 
     requireAccepted(session.bus(), {{"kind", "set_clip_speed"}, {"clipId", ids[3]}, {"speed", 1.037903226}});
     const auto edited = session.bus().snapshot();
     fakeClock.advance(kDefaultAutosaveInterval);
     REQUIRE(session.pollAutosave());
     session.waitForPendingOperations();
+    CHECK(readRawFile(dir / utf8ToPath(kProjectFileName)) == text);
+
+    owner.reset(); // A project opens in one session at a time.
+    ProjectSession reopened;
+    REQUIRE(reopened.openProject(dir).ok);
+    check(reopened.bus().snapshot(), saved, speeds);
+    REQUIRE(reopened.saveProject().ok);
     CHECK(readRawFile(dir / utf8ToPath(kProjectFileName)) == text);
     REQUIRE(reopened.openBackup(listAutosaveFiles(dir / "backups").at(0).path).ok);
     check(reopened.bus().snapshot(), edited, {0.963480963, 0.963480963, 0.666666667, 1.5, 1.037903226});
@@ -491,7 +497,8 @@ TEST_CASE("EQ curves survive saving, reopening and recovering a backup", "[stora
     FakeClock fakeClock;
     ProjectSession::Options options;
     options.clock = fakeClock.clock();
-    ProjectSession session(std::move(options));
+    std::optional<ProjectSession> owner(std::in_place, std::move(options));
+    auto &session = *owner;
     REQUIRE(session.createProject(dir, {generateId(), "EQ", 48000, 124.0, {4, 4}}).ok);
     const auto track = generateId(), eq = generateId(), masterEq = generateId();
     REQUIRE(session.bus().execute(AddTrackCommand{track, "A"}).ok);
@@ -511,6 +518,14 @@ TEST_CASE("EQ curves survive saving, reopening and recovering a backup", "[stora
     const std::vector<AutomationPoint> points{{0.333333333, 0.1}, {364.5, -48}};
     REQUIRE(session.saveProject().ok);
     const auto text = readRawFile(dir / utf8ToPath(kProjectFileName));
+
+    requireAccepted(session.bus(), {{"kind", "remove_effect"}, {"targetId", track}, {"effectId", eq}});
+    const auto edited = session.bus().snapshot();
+    fakeClock.advance(kDefaultAutosaveInterval);
+    REQUIRE(session.pollAutosave());
+    session.waitForPendingOperations();
+
+    owner.reset(); // A project opens in one session at a time.
     ProjectSession reopened;
     REQUIRE(reopened.openProject(dir).ok);
     CHECK(reopened.bus().snapshot() == saved);
@@ -518,13 +533,8 @@ TEST_CASE("EQ curves survive saving, reopening and recovering a backup", "[stora
     CHECK(saved.master.automation == std::vector<AutomationCurve>{{masterEq + ".lowGainDb", points}});
     REQUIRE(reopened.saveProject().ok);
     CHECK(readRawFile(dir / utf8ToPath(kProjectFileName)) == text);
-
-    requireAccepted(session.bus(), {{"kind", "remove_effect"}, {"targetId", track}, {"effectId", eq}});
-    fakeClock.advance(kDefaultAutosaveInterval);
-    REQUIRE(session.pollAutosave());
-    session.waitForPendingOperations();
     REQUIRE(reopened.openBackup(listAutosaveFiles(dir / "backups").at(0).path).ok);
-    CHECK(reopened.bus().snapshot() == session.bus().snapshot());
+    CHECK(reopened.bus().snapshot() == edited);
     CHECK(reopened.bus().snapshot().tracks.at(0).automation.empty());
     CHECK(reopened.bus().snapshot().master == saved.master);
 }
@@ -639,7 +649,8 @@ TEST_CASE("JSON integer precision boundary refuses integers above 2^53-1 without
 {
     TempDir temp;
     const auto dir = temp.path / "precision";
-    ProjectSession session;
+    std::optional<ProjectSession> owner(std::in_place);
+    auto &session = *owner;
     REQUIRE(session.createProject(dir, {generateId(), "Precision", 48000, 120.0, {4, 4}}).ok);
 
     // Exact 2^53 - 1 succeeds and round-trips bit-exactly.
@@ -647,11 +658,6 @@ TEST_CASE("JSON integer precision boundary refuses integers above 2^53-1 without
     REQUIRE(session.bus().execute(ImportMediaCommand{okMedia, "media/max.wav", "", kMaxSafeJsonInteger}).ok);
     REQUIRE(session.saveProject().ok);
     const std::string savedBefore = readRawFile(dir / utf8ToPath(kProjectFileName));
-
-    ProjectSession reopened;
-    REQUIRE(reopened.openProject(dir).ok);
-    REQUIRE(reopened.bus().snapshot().media.size() == 1);
-    REQUIRE(reopened.bus().snapshot().media[0].durationSamples == kMaxSafeJsonInteger);
 
     // 2^53 + 1 is accepted by CommandBus (int64) but MUST be refused on save without rounding.
     const auto tooBigMedia = generateId();
@@ -666,6 +672,12 @@ TEST_CASE("JSON integer precision boundary refuses integers above 2^53-1 without
 
     // Existing projeto.json on disk must be untouched.
     REQUIRE(readRawFile(dir / utf8ToPath(kProjectFileName)) == savedBefore);
+
+    owner.reset(); // A project opens in one session at a time.
+    ProjectSession reopened;
+    REQUIRE(reopened.openProject(dir).ok);
+    REQUIRE(reopened.bus().snapshot().media.size() == 1);
+    REQUIRE(reopened.bus().snapshot().media[0].durationSamples == kMaxSafeJsonInteger);
 }
 
 TEST_CASE("Bad and corrupted files fail cleanly without altering the active session", "[storage]")
@@ -959,7 +971,8 @@ TEST_CASE("Save As copies media and stems only, rejects unsafe destinations, and
     const auto absAudio = temp.path / "external.wav";
     writeRawFile(absAudio, "external-audio");
 
-    ProjectSession session;
+    std::optional<ProjectSession> owner(std::in_place);
+    auto &session = *owner;
     REQUIRE(session.createProject(srcDir, {generateId(), "Source", 48000, 120.0, {4, 4}}).ok);
 
     writeRawFile(srcDir / "media" / "kick.wav", "kick-data");
@@ -992,6 +1005,7 @@ TEST_CASE("Save As copies media and stems only, rejects unsafe destinations, and
         REQUIRE(pathExistsLong(srcDir / "backups" / "autosave-20261219-120000-000.json", ec));
 
         // Absolute media path kept verbatim.
+        owner.reset(); // A project opens in one session at a time.
         ProjectSession reopened;
         REQUIRE(reopened.openProject(dstDir).ok);
         REQUIRE(reopened.bus().snapshot().media[2].path == pathToUtf8(absAudio));
@@ -1060,6 +1074,8 @@ TEST_CASE("Save As copies media and stems only, rejects unsafe destinations, and
 
     SECTION("Mid-copy failure rolls back newly created folder and leaves pre-existing empty folder empty")
     {
+        owner.reset(); // A project opens in one session at a time.
+
         // Case 1: Non-existent target dir -> completely removed on failure.
         {
             std::atomic<int> copied{0};
@@ -1120,7 +1136,8 @@ TEST_CASE("Opening a project with missing media succeeds and reports missing ite
     const auto missingAbs = temp.path / "missing-abs.wav";
     writeRawFile(existingAbs, "ok");
 
-    ProjectSession creator;
+    std::optional<ProjectSession> owner(std::in_place);
+    auto &creator = *owner;
     REQUIRE(creator.createProject(dir, {generateId(), "Missing Media", 48000, 120.0, {4, 4}}).ok);
     writeRawFile(dir / "media" / "ok.wav", "ok");
 
@@ -1135,6 +1152,7 @@ TEST_CASE("Opening a project with missing media succeeds and reports missing ite
     REQUIRE(creator.bus().execute(ImportMediaCommand{mMissingAbs, pathToUtf8(missingAbs), "", 48000}).ok);
     REQUIRE(creator.saveProject().ok);
 
+    owner.reset(); // A project opens in one session at a time.
     ProjectSession opener;
     auto res = opener.openProject(dir);
     REQUIRE(res.ok);
@@ -1170,7 +1188,8 @@ TEST_CASE("Autosave obeys 2-minute interval, 20-file retention, newer backup rec
         return std::nullopt;
     };
 
-    ProjectSession session(std::move(opts));
+    std::optional<ProjectSession> owner(std::in_place, std::move(opts));
+    auto &session = *owner;
     session.setAutosaveCallback([&](const AutosaveEvent &ev) { autosaveEvents.push_back(ev); });
 
     REQUIRE(session.createProject(dir, {generateId(), "Autosave Project", 48000, 120.0, {4, 4}}).ok);
@@ -1247,6 +1266,7 @@ TEST_CASE("Autosave obeys 2-minute interval, 20-file retention, newer backup rec
     REQUIRE_FALSE(ec);
 
     // Reopening reports the newer backup without auto-recovering it.
+    owner.reset(); // A project opens in one session at a time.
     ProjectSession reopened;
     auto openRes = reopened.openProject(dir);
     REQUIRE(openRes.ok);
@@ -1289,7 +1309,8 @@ TEST_CASE("Editing during async save keeps unsaved flag and shutdown waits clean
             }
         };
 
-        ProjectSession session(std::move(opts));
+        std::optional<ProjectSession> owner(std::in_place, std::move(opts));
+        auto &session = *owner;
         REQUIRE(session.createProject(dir, {generateId(), "Async Save", 48000, 120.0, {4, 4}}).ok);
         REQUIRE(sawWorkerThread.load());
 
@@ -1319,6 +1340,7 @@ TEST_CASE("Editing during async save keeps unsaved flag and shutdown waits clean
         REQUIRE(session.hasUnsavedChanges());
 
         // Disk contains the snapshot captured before the edit (1 track).
+        owner.reset(); // A project opens in one session at a time.
         ProjectSession verifier;
         REQUIRE(verifier.openProject(dir).ok);
         REQUIRE(verifier.bus().snapshot().tracks.size() == 1);
@@ -1399,7 +1421,8 @@ TEST_CASE("Editing during async save keeps unsaved flag and shutdown waits clean
             activeWriters.fetch_sub(1);
         };
 
-        ProjectSession session(std::move(opts));
+        std::optional<ProjectSession> owner(std::in_place, std::move(opts));
+        auto &session = *owner;
         REQUIRE(session.createProject(fifoDir, {generateId(), "FIFO", 48000, 120.0, {4, 4}}).ok);
         const auto tId = generateId();
         REQUIRE(session.bus().execute(AddTrackCommand{tId, "v0"}).ok);
@@ -1418,6 +1441,7 @@ TEST_CASE("Editing during async save keeps unsaved flag and shutdown waits clean
         REQUIRE(completionOrder == std::vector<int>{1, 2, 3, 4, 5});
         REQUIRE_FALSE(session.hasUnsavedChanges());
 
+        owner.reset(); // A project opens in one session at a time.
         ProjectSession verifier;
         REQUIRE(verifier.openProject(fifoDir).ok);
         REQUIRE(verifier.bus().snapshot().tracks[0].name == "v5");
@@ -1440,7 +1464,8 @@ TEST_CASE("Paths with accents, spaces, emojis, and length beyond 260 characters 
     FakeClock fakeClock;
     ProjectSession::Options opts;
     opts.clock = fakeClock.clock();
-    ProjectSession session(std::move(opts));
+    std::optional<ProjectSession> owner(std::in_place, std::move(opts));
+    auto &session = *owner;
 
     REQUIRE(session.createProject(deepDir, {generateId(), "Projeto Longo \xF0\x9F\x94\xA5", 48000, 128.0, {4, 4}}).ok);
     writeRawFile(deepDir / "media" / utf8ToPath("batida \xC3\xA7\xC3\xA3o \xF0\x9F\xA5\x81.wav"), "pcm");
@@ -1460,10 +1485,12 @@ TEST_CASE("Paths with accents, spaces, emojis, and length beyond 260 characters 
     // Save As to another long accented/emoji path.
     const auto secondLongDir = deepDir.parent_path() / utf8ToPath("C\xC3\xB3pia Final \xF0\x9F\x8E\xA7 9876543210");
     REQUIRE(session.saveProjectAs(secondLongDir).ok);
+    const auto saved = session.bus().snapshot();
 
+    owner.reset(); // A project opens in one session at a time.
     ProjectSession reopened;
     auto openRes = reopened.openProject(secondLongDir);
     REQUIRE(openRes.ok);
     REQUIRE(openRes.missingMedia.empty());
-    REQUIRE(reopened.bus().snapshot() == session.bus().snapshot());
+    REQUIRE(reopened.bus().snapshot() == saved);
 }

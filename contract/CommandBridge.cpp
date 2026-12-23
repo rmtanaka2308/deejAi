@@ -190,6 +190,8 @@ JobRequest decodeJob(const Json &job)
         return ImportJob{job["path"].str()};
     if (job["kind"].str() == "analyze_media")
         return AnalyzeJob{job["mediaId"].str()};
+    if (job["kind"].str() == "stretch_media")
+        return StretchJob{job["mediaId"].str(), job["speed"].number()};
     if (job["kind"].str() == "self_test")
         return SelfTestJob{static_cast<int>(job["steps"].number()), static_cast<int>(job["stepMs"].number()),
                            job["fail"].boolean()};
@@ -220,6 +222,8 @@ const char *kindName(JobKind kind)
         return "import_media";
     case JobKind::AnalyzeMedia:
         return "analyze_media";
+    case JobKind::StretchMedia:
+        return "stretch_media";
     case JobKind::SelfTest:
         return "self_test";
     }
@@ -236,6 +240,10 @@ Json encodeResult(const JobResult &result)
         Json operator()(const AnalyzeJobResult &r) const
         {
             return Object{{"kind", "analyze_media"}, {"mediaId", r.mediaId}};
+        }
+        Json operator()(const StretchJobResult &r) const
+        {
+            return Object{{"kind", "stretch_media"}, {"mediaId", r.mediaId}, {"speed", r.speed}};
         }
         Json operator()(const SelfTestResult &r) const
         {
@@ -255,6 +263,13 @@ Json jobObject(const JobStatus &status)
                {"kind", kindName(status.kind)},
                {"state", stateName(status.state)},
                {"cancellable", status.cancellable}};
+    if (status.subject)
+    {
+        Object subject{{"mediaId", status.subject->mediaId}};
+        if (status.subject->speed)
+            subject.emplace("speed", *status.subject->speed);
+        job.emplace("subject", std::move(subject));
+    }
     if (status.progress)
         job.emplace("progress", *status.progress);
     if (status.result)
@@ -535,9 +550,24 @@ void handleRequest(CommandBus &bus, std::string_view text, BridgeServices &servi
 }
 std::string encodeChange(const CommandBus &bus, const ChangeEvent &event, std::string_view projectId)
 {
+    // Beyond this, the event could be longer than the whole project.
+    constexpr std::size_t maxObjects = 500;
     auto change = state(bus);
     change.emplace("projectId", projectId.empty() ? bus.snapshot().id : std::string(projectId));
     change.emplace("affectedIds", wire::Array(event.affectedIds.begin(), event.affectedIds.end()));
+    if (const auto changes = event.revision == bus.revision() ? bus.changes(maxObjects) : std::nullopt)
+    {
+        try
+        {
+            auto encoded = wire::changes(*changes);
+            wire::validate(encoded, wire::definitions()["ProjectChanges"], "changes");
+            change.emplace("changes", std::move(encoded));
+        }
+        catch (const wire::Error &)
+        {
+            // Without `changes`, the interface reads the project, and that request reports the error.
+        }
+    }
     return wire::encode(std::move(change));
 }
 std::string encodeJob(const JobStatus &status)

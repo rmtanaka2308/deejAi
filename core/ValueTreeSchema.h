@@ -322,6 +322,27 @@ inline Clip readClip(const juce::ValueTree &clipTree)
     return clip;
 }
 
+inline MediaItem readMedia(const juce::ValueTree &mediaTree)
+{
+    MediaItem item;
+    item.id = toStdString(mediaTree[kId]);
+    item.path = toStdString(mediaTree[kPath]);
+    item.hash = toStdString(mediaTree[kHash]);
+    item.title = toStdString(mediaTree[kTitle]);
+    item.artist = toStdString(mediaTree[kArtist]);
+    item.durationSamples = toInt64(mediaTree[kDurationSamples]);
+    return item;
+}
+
+inline Tempo readTempo(const juce::ValueTree &root)
+{
+    Tempo tempo;
+    tempo.bpm = quantizeDouble(static_cast<double>(root[kBpm]));
+    tempo.timeSignature.numerator = static_cast<int>(root[kTimeSigNumerator]);
+    tempo.timeSignature.denominator = static_cast<int>(root[kTimeSigDenominator]);
+    return tempo;
+}
+
 inline ProjectSnapshot readSnapshot(const juce::ValueTree &root)
 {
     ProjectSnapshot snap;
@@ -329,24 +350,12 @@ inline ProjectSnapshot readSnapshot(const juce::ValueTree &root)
     snap.id = toStdString(root[kId]);
     snap.name = toStdString(root[kName]);
     snap.sampleRate = static_cast<int>(root[kSampleRate]);
-    snap.tempo.bpm = quantizeDouble(static_cast<double>(root[kBpm]));
-    snap.tempo.timeSignature.numerator = static_cast<int>(root[kTimeSigNumerator]);
-    snap.tempo.timeSignature.denominator = static_cast<int>(root[kTimeSigDenominator]);
+    snap.tempo = readTempo(root);
 
     const auto mediaList = root.getChildWithName(kMediaList);
     snap.media.reserve(static_cast<std::size_t>(mediaList.getNumChildren()));
     for (int i = 0; i < mediaList.getNumChildren(); ++i)
-    {
-        const auto m = mediaList.getChild(i);
-        MediaItem item;
-        item.id = toStdString(m[kId]);
-        item.path = toStdString(m[kPath]);
-        item.hash = toStdString(m[kHash]);
-        item.title = toStdString(m[kTitle]);
-        item.artist = toStdString(m[kArtist]);
-        item.durationSamples = toInt64(m[kDurationSamples]);
-        snap.media.push_back(std::move(item));
-    }
+        snap.media.push_back(readMedia(mediaList.getChild(i)));
 
     const auto tracks = root.getChildWithName(kTracks);
     snap.tracks.reserve(static_cast<std::size_t>(tracks.getNumChildren()));
