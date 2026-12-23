@@ -31,7 +31,7 @@ Hoje o app toca duas músicas, e quem monta a troca é a interface. A Sala preci
 - Ficam montadas até 10 músicas à frente, como no ADR 0009.
 - Uma função só monta “desta música para a próxima”. Hoje ela faz os 3 segundos; é ali que o módulo `mix/` entra.
 
-**O estado chega pronto à tela.** O C++ envia o `RoomState` que a tela aprovada já usa, pelo evento `roomChanged`, e responde a `readRoom` quando a página recarrega. A posição continua vindo de `readTransport`. As ações da tela viram uma operação `room`.
+**O estado chega pronto à tela.** O C++ envia o `RoomState` que a tela aprovada já usa, pelo evento `roomChanged`, e responde a `readRoom` quando a página recarrega. O evento leva o estado inteiro, e a página reaproveita os objetos que não mudaram, como já faz com o projeto, para não redesenhar a fila toda. A posição continua vindo de `readTransport`. As ações da tela viram uma operação `room`.
 
 **Arrastar arquivos.** A página não recebe o caminho deles. No teste feito no Windows, com o WebView2 e o JUCE do projeto, isto funcionou para arquivo e pasta, com acentos: a página avisa que um arraste entrou, o C++ põe por cima dela uma janela quase transparente do JUCE, e essa janela recebe os caminhos completos. Usa só funções públicas. Remover o receptor de arraste do WebView2 não serviu, porque a página continuou recebendo os arquivos depois de recarregar.
 
@@ -43,7 +43,7 @@ Hoje o app toca duas músicas, e quem monta a troca é a interface. A Sala preci
 | Fila deduzida dos clipes | Não guarda música ainda não lida nem lugar fixo, e exige montar tudo: o ADR 0009 mediu de 120 a 170 ms por mudança com 202 faixas, contra 30 a 53 ms com 42 |
 | Guardar só as que ainda vão tocar | Cada troca de música viraria uma edição |
 | Montar na interface | Para quando a página recarrega, e o chat não teria como usar |
-| A página juntar projeto, análises e trabalhos | Repete em TypeScript regras que o C++ já precisa ter |
+| A página juntar projeto, análises e trabalhos | O projeto já chega atualizado à página, mas não diz o BPM de cada música, o andamento da leitura, os avisos nem por que uma ação está bloqueada. A página repetiria em TypeScript regras que o C++ já precisa ter |
 
 ## Consequências
 
@@ -51,15 +51,18 @@ Hoje o app toca duas músicas, e quem monta a troca é a interface. A Sala preci
 - Até a fila entrar no projeto (PR 3), a ordem vem dos clipes e cada música adicionada é um passo de desfazer.
 - Com a música tocando, desfazer é recusado quando apagaria algo já ouvido, com o texto já aprovado na tela.
 - O final em silêncio de um arquivo precisa ser pulado, senão a troca cairia no vazio.
+- A tela provisória sai inteira no PR 2, com `player.ts`, `arrangement.ts` e os testes delas, inclusive o caso de `session.acceptance` que troca uma das duas músicas. O que a Sala também faz ganha teste novo: falta de saída de som, página recarregada, escolha de arquivo cancelada e leitura da posição.
 - O arraste não foi testado no Linux. Lá os botões continuam funcionando.
 
 ## Divisão em pull requests
 
 | PR | Entrega | Espera por | Linhas |
 | --- | --- | --- | --- |
-| 1 | `room/`: várias músicas na ordem de chegada, troca de 3 s, tocar, pausar, próxima, mover, remover, desfazer e avisos, com as operações no contrato. Nada muda na tela | Ficha da transição (F1-18), se ela entrar antes: as duas mudam o contrato | ~800 |
-| 2 | **O primeiro para abrir e usar.** A tela da Sala no lugar da provisória, com vários arquivos, pasta e arraste. O que falta fica escondido | 1; #183 é desejável | ~500, e ~1.000 apagadas |
-| 3 | A fila no projeto: modelo, comandos, contrato e salvamento | 2 e a ficha da transição | ~700 |
-| 4 | Ordem automática, lugar fixo, um desfazer por gesto e volume igual | 3; em `media/`, ler a análise completa; em `core/JobManager`, a importação como passo automático | ~700 |
+| 1 | `room/`: várias músicas na ordem de chegada, troca de 3 s, tocar, pausar, próxima, mover, remover, desfazer e avisos. Nada muda na tela nem no contrato | Nada | ~1.100, com 562 já escritas |
+| 2 | **O primeiro para abrir e usar.** A tela da Sala no lugar da provisória, com vários arquivos, pasta e arraste, e as operações dela no contrato. O que falta fica escondido | 1. A ficha da transição (F1-18), que muda os mesmos arquivos do contrato, e a #183 são desejáveis | ~900, e ~1.000 apagadas |
+| 3 | A fila no projeto: modelo, comandos, contrato, evento de mudança e salvamento | 2 e a ficha da transição | ~1.200 |
+| 4 | Ordem automática, lugar fixo, um desfazer por gesto e volume igual | 3; em `media/`, ler a análise completa; em `core/JobManager`, a importação como passo automático | ~900 |
 | 5 | Fila longa, próxima música que não ficou pronta e o teste das 10 músicas | 4 | ~500 |
 | 6 | Troca no ritmo e na velocidade do ADR 0009, com o `mix/` | 5, #70, #183 e a parte 2 do #69 | ~300 |
+
+As linhas incluem os testes. A conta do PR 3 vem da ficha da transição, que tem 1.199 com uma lista e dois comandos. As dos PRs 4 a 6 ainda são palpite.
