@@ -55,7 +55,7 @@ class PlaybackGain final : public tracktion::Plugin
 
     // Set before the graph runs. After that only the live graph touches `heard` and `live`.
     double rate = 0;
-    int fadeLength = 1;
+    int fadeLength = 1, eqFadeLength = 1;
     std::uint64_t heard = 0;
     Fade live;
     // Filters of the current offline render, one for each EQ of the latest level.
@@ -177,17 +177,15 @@ class PlaybackGain final : public tracktion::Plugin
     static void beginRender(tracktion::PluginList &list)
     {
         if (auto *plugin = list.findFirstPluginOfType<PlaybackGain>())
-        {
             plugin->offline = std::vector<Equalizer>(plugin->levels.latest().eqs.size());
-            for (auto &eq : plugin->offline)
-                eq.reset();
-        }
     }
 
     void initialise(const tracktion::PluginInitialisationInfo &info) override
     {
         rate = info.sampleRate;
         fadeLength = std::max(1, static_cast<int>(rate * 0.004));
+        // In 4 ms, a corner that crosses its whole range would click.
+        eqFadeLength = std::max(1, static_cast<int>(rate * 0.02));
         heard = 0;
     }
     void deinitialise() override
@@ -210,7 +208,7 @@ class PlaybackGain final : public tracktion::Plugin
                                      context.bufferNumSamples,
                                      position,
                                      samplesPerBeat,
-                                     fadeLength};
+                                     eqFadeLength};
 
         // Offline renders share the plugin but never touch the live fade. The message thread waits for them.
         if (context.isRendering)

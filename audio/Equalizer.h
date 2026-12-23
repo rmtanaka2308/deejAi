@@ -61,7 +61,7 @@ class Equalizer
         // Of the first frame, in project samples.
         std::int64_t position;
         double samplesPerBeat;
-        // How long an edit takes to come in.
+        // How many frames an edit takes to come in.
         int fadeLength;
     };
     // `edited` tells that the settings may differ from those of the previous block. Returns true when the EQ is
@@ -70,6 +70,8 @@ class Equalizer
 
   private:
     // Leads from the last gain heard to the settings after an edit. `target` is where they were at that sample.
+    // All in eighth roots, as the filters take them. A straight line of the gain itself would leave -48 dB so
+    // fast that sounds near the corner would jump in phase.
     struct Ramp
     {
         double from = 1, last = 1, target = 1;

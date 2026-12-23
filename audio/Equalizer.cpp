@@ -10,19 +10,12 @@ namespace
 // Samples louder than +120 dBFS are damage, not music. NaN fails the comparison too. The filters would never
 // forget one.
 constexpr float loudestValid = 1e6f;
-// A corner that moves in 4 ms, like the gains, would be heard from one end of its range to the other.
-constexpr int cornerFades = 5;
 
 double gainOf(double root) noexcept
 {
     root *= root;
     root *= root;
     return root * root;
-}
-
-double rootOf(double gain) noexcept
-{
-    return std::sqrt(std::sqrt(std::sqrt(gain)));
 }
 
 // The eighth root of a band's gain, which is what the filters take. A straight line in dB is a constant ratio.
@@ -103,7 +96,7 @@ void Equalizer::startRamps(const EqSettings &settings, const Block &block) noexc
         // with the gain heard, so that it does not restart a ramp in progress either.
         auto &ramp = ramps[band];
         const auto line = rootAt(settings.bands[band], block.position - 1, block.samplesPerBeat);
-        if (std::abs(gainOf(line.root) - ramp.target) > 1e-6)
+        if (std::abs(line.root - ramp.target) > 1e-6)
         {
             ramp.from = ramp.last;
             ramp.remaining = block.fadeLength;
@@ -122,12 +115,11 @@ void Equalizer::readRoots(const EqSettings &settings, int band, const Block &blo
             roots[done] = root;
     }
     auto &ramp = ramps[band];
-    ramp.target = gainOf(roots[count - 1]);
+    ramp.target = roots[count - 1];
     for (int i = 0; i < count && ramp.remaining > 0; ++i)
     {
         const double progress = 1 - double(--ramp.remaining) / block.fadeLength;
-        ramp.last = ramp.from + (gainOf(roots[i]) - ramp.from) * progress;
-        roots[i] = rootOf(ramp.last);
+        roots[i] = ramp.last = ramp.from + (roots[i] - ramp.from) * progress;
     }
     if (ramp.remaining == 0)
         ramp.last = ramp.target;
@@ -168,7 +160,7 @@ bool Equalizer::process(const EqSettings &settings, bool edited, const Block &bl
             if (wanted && !runs)
                 filter.reset(corner);
             else if (wanted && filter.corner() != corner)
-                filter.moveTo(corner, cornerFades * block.fadeLength);
+                filter.moveTo(corner, block.fadeLength);
             runs = wanted;
         };
         prepare(lowFilter, lowRuns, settings.usesLow || ramping, settings.lowCorner);

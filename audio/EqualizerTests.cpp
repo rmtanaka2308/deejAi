@@ -336,6 +336,10 @@ TEST_CASE_METHOD(EqFixture, "Edits and jumps around a held bass never click", "[
     edit("hold the bass", held, {{"lowGainDb", held}});
     edit("move the corner", held, {{"lowGainDb", held}, {"lowFreqHz", 400}});
     edit("raise the bass", 3, {{"lowGainDb", 3}, {"lowFreqHz", 400}});
+    // The farthest a corner can go, from letting the tone through to holding all of it, and back.
+    edit("let the bass through", 0, {{"lowGainDb", held}, {"lowFreqHz", 20}});
+    edit("close over the bass", held, {{"lowGainDb", held}, {"lowFreqHz", 1000}});
+    edit("open again", 0, {{"lowGainDb", held}, {"lowFreqHz", 20}});
     track().effects.clear();
     engine.apply(project);
     settles("remove the EQ", 0);
@@ -419,6 +423,22 @@ TEST_CASE_METHOD(EqFixture, "The channel with an EQ never allocates, frees, lock
     CHECK(counts.frees == 0);
     CHECK(counts.totalLocks() == 0);
     CHECK(counts.waits == 0);
+}
+
+TEST_CASE_METHOD(EqFixture, "The end of a song rings out through an EQ", "[eq]")
+{
+    load([](int, int) { return 0.125; });
+    setEq({{"lowGainDb", -12}, {"highGainDb", 6}});
+    // Not on a block boundary, so whole blocks of silence reach the filters while they still ring.
+    constexpr int end = 2 * rate + 100, frames = rate / 4;
+    track().clips = {{first, media, 0, end}};
+    engine.apply(project);
+    const auto audio = engine.render(0, end + frames);
+    // The filters are linear: the end is the start turned upside down, seen from the level it had settled at.
+    const float settled = audio[0][end - 1];
+    CHECK(std::abs(settled - 0.125 * fromDb(-12)) < tolerance);
+    CHECK(firstDifference({audio[0].begin() + end, audio[0].end()}, 0, tolerance,
+                          [&](int i) { return settled - audio[0][i]; }) == -1);
 }
 
 TEST_CASE_METHOD(EqFixture, "Damaged samples pass through an EQ without silencing the song", "[eq]")
