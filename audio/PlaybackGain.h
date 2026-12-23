@@ -1,6 +1,7 @@
 #pragma once
+#include "AudioHandoff.h"
+#include "AutomationLine.h"
 #include "PlaybackTransport.h"
-#include <atomic>
 #include <cmath>
 #include <stdexcept>
 #include <tracktion_engine/tracktion_engine.h>
@@ -9,11 +10,91 @@ namespace deejai
 {
 class PlaybackGain final : public tracktion::Plugin
 {
+    // Everything that sets the gain of one channel. Immutable, so a block never mixes two edits.
+    struct Level
+    {
+        std::vector<AutomationPoint> curve;
+        double volumeDb;
+        std::uint64_t version;
+    };
+    // A straight line in dB is a constant ratio between neighbouring samples.
+    struct GainLine
+    {
+        double gain;
+        double ratio;
+        int length;
+    };
+    // Leads from the last gain heard to the curve after an edit. `target` is where the curve was at that sample.
+    struct Fade
+    {
+        double from = 0, last = 0, target = 0;
+        int remaining = 0;
+    };
+
     const PlaybackTransport &transport;
-    // The entire channel snapshot fits in one word. No ownership crosses the audio boundary.
-    static_assert(std::atomic<float>::is_always_lock_free);
-    std::atomic<float> level{1.0f};
-    juce::SmoothedValue<float> ramp{1.0f};
+    AudioHandoff<Level> levels{Level{{{0, 0}}, 0, 1}};
+
+    // Set before the graph runs. After that only the live graph touches `heard` and `live`.
+    double rate = 0;
+    int fadeLength = 1;
+    std::uint64_t heard = 0;
+    Fade live;
+
+    static GainLine gainAt(const Level &level, std::int64_t sample, double samplesPerBeat) noexcept
+    {
+        const auto line = automationAt(level.curve, sample, samplesPerBeat);
+        // The floor is exact silence, whatever the fixed volume adds. A sloped line leaves it on the next sample.
+        if (line.value <= kMinVolumeDb)
+            return {0, 1, line.perSample == 0 ? line.length : 1};
+        return {std::pow(10.0, (line.value + level.volumeDb) / 20.0),
+                line.perSample == 0 ? 1.0 : std::pow(10.0, line.perSample / 20.0), line.length};
+    }
+
+    void apply(const Level &level, const tracktion::PluginRenderContext &context, std::int64_t position,
+               double samplesPerBeat, Fade &fade) const noexcept
+    {
+        auto &buffer = *context.destBuffer;
+        for (int done = 0; done < context.bufferNumSamples;)
+        {
+            const auto line = gainAt(level, position + done, samplesPerBeat);
+            const int start = context.bufferStartSample + done;
+            const int count = std::min(line.length, context.bufferNumSamples - done);
+            done += count;
+            if (line.ratio == 1 && fade.remaining == 0)
+            {
+                buffer.applyGain(start, count, static_cast<float>(line.gain));
+                fade.last = fade.target = line.gain;
+                continue;
+            }
+            auto *const *channels = buffer.getArrayOfWritePointers();
+            double gain = line.gain;
+            for (int i = start; i < start + count; ++i, gain *= line.ratio)
+            {
+                fade.last = fade.target = gain;
+                if (fade.remaining > 0)
+                    fade.last = fade.from + (gain - fade.from) * (1 - double(--fade.remaining) / fadeLength);
+                for (int channel = 0; channel < buffer.getNumChannels(); ++channel)
+                    channels[channel][i] *= static_cast<float>(fade.last);
+            }
+        }
+    }
+
+    void setLevel(double volumeDb, const std::vector<AutomationCurve> &automation)
+    {
+        static const std::vector<AutomationPoint> flat{{0, 0}}, silent{{0, kMinVolumeDb}};
+        const auto *curve = &flat;
+        for (const auto &candidate : automation)
+            if (candidate.param == "volumeDb")
+                curve = &candidate.points;
+        if (volumeDb <= kMinVolumeDb)
+            curve = &silent;
+        const auto &latest = levels.latest();
+        // Every edit in the project comes through here. Most leave this channel alone.
+        if (latest.volumeDb == volumeDb && latest.curve == *curve)
+            levels.collect();
+        else
+            levels.publish({*curve, volumeDb, latest.version + 1});
+    }
 
   public:
     static constexpr auto type = "deejaiGain";
@@ -27,7 +108,7 @@ class PlaybackGain final : public tracktion::Plugin
     }
 
     // Message thread. Only the first insertion changes the graph.
-    static void publish(tracktion::PluginList &list, double db)
+    static void publish(tracktion::PluginList &list, double volumeDb, const std::vector<AutomationCurve> &automation)
     {
         auto *plugin = list.findFirstPluginOfType<PlaybackGain>();
         if (!plugin)
@@ -39,14 +120,14 @@ class PlaybackGain final : public tracktion::Plugin
             if (!plugin)
                 throw std::runtime_error("Cannot insert playback gain");
         }
-        const float gain = db <= kMinVolumeDb ? 0.0f : static_cast<float>(std::pow(10.0, db / 20.0));
-        plugin->level.store(gain, std::memory_order_relaxed);
+        plugin->setLevel(volumeDb, automation);
     }
 
     void initialise(const tracktion::PluginInitialisationInfo &info) override
     {
-        ramp.reset(info.sampleRate, 0.004);
-        ramp.setCurrentAndTargetValue(level.load(std::memory_order_relaxed));
+        rate = info.sampleRate;
+        fadeLength = std::max(1, static_cast<int>(rate * 0.004));
+        heard = 0;
     }
     void deinitialise() override
     {
@@ -54,32 +135,42 @@ class PlaybackGain final : public tracktion::Plugin
 
     void applyToBuffer(const tracktion::PluginRenderContext &context) noexcept override
     {
-        auto *buffer = context.destBuffer;
-        if (!buffer)
+        if (!context.destBuffer)
             return;
-        const float gain = level.load(std::memory_order_relaxed);
-        const int start = context.bufferStartSample, frames = context.bufferNumSamples;
-        // Offline renders share the plugin but never consume the live ramp or transport.
+        const auto start = context.editTime.getStart();
+        const auto position = tracktion::toSamples(start, rate);
+        // Tracktion swaps its tempo between blocks and moves the playhead to the same beat in the next one.
+        // Reading the tempo it is playing, not a copy of ours, keeps the curve on that beat too.
+        const double samplesPerBeat = 60.0 * rate / edit.tempoSequence.getInternalSequence().getBpmAt(start);
+
+        // Offline renders share the plugin but never touch the live fade. The message thread waits for them.
         if (context.isRendering)
         {
-            buffer->applyGain(start, frames, gain);
+            Fade none;
+            apply(levels.latest(), context, position, samplesPerBeat, none);
             return;
         }
-        // On a jump the transport already crossfades the old tail with the new attack.
-        if (transport.starting() || !context.isPlaying)
-            ramp.setCurrentAndTargetValue(gain);
-        else
-            ramp.setTargetValue(gain);
 
-        int i = 0;
-        for (; i < frames && ramp.isSmoothing(); ++i)
+        const AudioHandoff<Level>::Reading reading(levels);
+        const auto &level = *reading;
+        if (heard == 0 || transport.starting() || !context.isPlaying)
         {
-            const auto value = ramp.getNextValue();
-            for (int channel = 0; channel < buffer->getNumChannels(); ++channel)
-                buffer->getWritePointer(channel)[start + i] *= value;
+            // On a jump the transport already crossfades the old tail with the new attack.
+            live.remaining = 0;
         }
-        if (i < frames)
-            buffer->applyGain(start + i, frames - i, gain);
+        else if (heard != level.version)
+        {
+            // An edit elsewhere on the curve changes nothing here: it must not smooth what was drawn, nor
+            // restart a ramp in progress. So compare with the old curve, not with the gain heard.
+            const double expected = gainAt(level, position - 1, samplesPerBeat).gain;
+            if (std::abs(live.target - expected) > 1e-6)
+            {
+                live.from = live.last;
+                live.remaining = fadeLength;
+            }
+        }
+        heard = level.version;
+        apply(level, context, position, samplesPerBeat, live);
     }
 
     bool shouldMeasureCpuUsage() const noexcept override
