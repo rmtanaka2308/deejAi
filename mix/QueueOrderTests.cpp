@@ -163,6 +163,8 @@ TEST_CASE("Similar speeds play together, and the closest speed comes next", "[qu
     CHECK(orderOf({playing(140), {song("other", 100), song("half", 70)}}) == "half other");
     // The three only play together when the one in the middle sets the speed.
     CHECK(orderQueue({{}, {song("low", 100), song("high", 112), song("middle", 106)}}).front().id == "middle");
+    // Here they always do, and the one in the middle stretches the others the least.
+    CHECK(orderQueue({{}, {song("low", 120), song("high", 124), song("middle", 122)}}).front().id == "middle");
 
     // The song that plays is of 104 BPM, but its group is at 100. The limit counts from the group.
     Queue queue{playing(104), {song("a", 109), song("b", 95)}};
@@ -191,6 +193,8 @@ TEST_CASE("Energy starts low, rises, and falls in small steps when it has to", "
                    {song("a", 120, "8A", -9), song("b", 120, "8A", -18), song("c", 120, "8A", -12),
                     song("d", 120, "8A", -15)}}) == "b d c a");
     CHECK(orderOf({playing(120, "8A", -12), {song("a", 120, "8A", -20), song("b", 120, "8A", -16)}}) == "b a");
+    // The song in between was not analyzed, so only the start of the queue tells the two orders apart.
+    CHECK(orderOf({{}, {song("a", 120, "8A", -9), {"pin", {}, true}, song("b", 120, "8A", -18)}}) == "b pin a");
 }
 
 TEST_CASE("Speed comes before key and energy, and key before energy", "[queueOrder]")
@@ -359,6 +363,7 @@ TEST_CASE("Any queue keeps its songs, its pins and the limit of 6%", "[queueOrde
         sameAfterPlaying += order[0].id + " " + orderOf(advanced(seen)) == ids(order) || order.size() == 1;
         auto more = seen;
         more.songs.push_back(song("new", between(random, 60, 190)));
+        CHECK(orderOf(ordered(more)) == orderOf(more));
         // Around a pinned song one of the others has to jump over it, so only the free ones are compared.
         auto others = orderQueue(more), same = order;
         std::erase_if(others, [](const auto &song) { return song.id == "new" || song.reason.place == Place::Pinned; });

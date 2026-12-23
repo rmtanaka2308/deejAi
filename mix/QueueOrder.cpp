@@ -78,8 +78,7 @@ class Search
     void addToGroup(double group, double bpm);
     double dropCost(double drop) const;
     Cost repeatCost(const Songs &songs) const;
-    Cost moveCost() const;
-    Cost toll(std::size_t song) const;
+    Cost moveCost(const Songs &songs) const;
     Cost step(std::size_t before, std::size_t song, std::size_t &leader) const;
     void measure(const Songs &order, Order &result, std::span<const std::size_t> hidden = {}) const;
     Cost splice(const Order &start, const Order &end, std::size_t from, std::size_t to, Cost bound) const;
@@ -101,11 +100,12 @@ class Search
     // A song that joins the group of a leader, or that ends it because it does not fit.
     std::vector<std::int32_t> joins, ends;
     std::vector<bool> repeated;
+    std::vector<bool> seen; // By the person, and free to move.
     // The songs that can move, in the order of now, and the places that they fill.
     Songs free, places;
     Order current;
     Cost total = 0;
-    // Whether it matters what the person sees and, between equal costs, which song arrived first.
+    // Whether it matters what the person already sees and, between equal costs, which song arrived first.
     bool fromArrival = true;
     // Only used by move, here to not allocate each time.
     Order passed;
@@ -135,6 +135,7 @@ Search::Search(const Queue &q, const OrderWeights &w)
         repeated.push_back(std::ranges::any_of(traits, [&](const SongTraits *other) {
             return traits[song] && other && other != traits[song] && other->audioSha256 == traits[song]->audioSha256;
         }));
+        seen.push_back(song < queue.seen && traits[song] && !queue.songs[song].pinned);
         if (queue.songs[song].pinned)
             continue;
         places.push_back(song);
@@ -219,30 +220,23 @@ Cost Search::repeatCost(const Songs &songs) const
 }
 
 // Of all the songs that left the order that the person sees: all but the longest part still in that order.
-Cost Search::moveCost() const
+Cost Search::moveCost(const Songs &songs) const
 {
     Songs kept;
     Cost left = 0;
-    for (const auto song : free)
+    for (const auto song : songs)
     {
-        if (song >= queue.seen)
+        if (!seen[song])
             continue;
-        const auto next = std::ranges::lower_bound(kept, song);
-        if (next == kept.end())
-            kept.push_back(song);
-        else
+        if (kept.empty() || kept.back() < song)
         {
-            *next = song;
-            ++left;
+            kept.push_back(song);
+            continue;
         }
+        *std::ranges::lower_bound(kept, song) = song;
+        ++left;
     }
     return left * units(weights.moveCost);
-}
-
-// What a song that the person already sees must gain, at least, to leave its order.
-Cost Search::toll(std::size_t song) const
-{
-    return fromArrival && song < queue.seen ? units(weights.moveCost) : 0;
 }
 
 Cost Search::step(std::size_t before, std::size_t song, std::size_t &leader) const
@@ -300,14 +294,16 @@ Cost Search::splice(const Order &start, const Order &end, std::size_t from, std:
         if (leader == song || cost >= bound)
             return bound;
     }
-    return cost < bound ? std::min(bound, cost + repeatCost(trial)) : bound;
+    if (cost < bound)
+        cost += repeatCost(trial) + (fromArrival ? moveCost(trial) : 0);
+    return std::min(cost, bound);
 }
 
 void Search::set(const Songs &order)
 {
     free = order;
     measure(free, current);
-    total = current.cost[count] + repeatCost(current.songs);
+    total = current.cost[count] + repeatCost(current.songs) + (fromArrival ? moveCost(free) : 0);
 }
 
 // Moves the songs of free[from, from + length) together to where the queue costs the least.
@@ -322,12 +318,7 @@ bool Search::move(std::size_t from, std::size_t length)
             std::rotate(at(to), at(from), at(from + length));
         return order;
     };
-    auto toLeave = total;
-    for (auto i = from; i < from + length; ++i)
-        toLeave -= toll(free[i]);
-
-    // The cost and, between equal costs, how many pairs of songs leave the order of arrival. Less than zero is a
-    // return.
+    // The cost and, between equal costs, how many more pairs of songs are out of the order of arrival.
     using Value = std::pair<Cost, std::int64_t>;
     Value best{total, 0};
     auto bestTo = from;
@@ -351,10 +342,9 @@ bool Search::move(std::size_t from, std::size_t length)
                 if (fromArrival)
                     pairs += later == (free[other] < free[from + i]) ? -1 : 1;
             }
-            const auto limit = pairs < 0 ? best : std::min(best, Value{toLeave, 0});
             const auto &start = later ? passed : current, &end = later ? current : passed;
-            const Value value{splice(start, end, places[to], places[to + length - 1], limit.first + 1), pairs};
-            if (value < limit)
+            const Value value{splice(start, end, places[to], places[to + length - 1], best.first + 1), pairs};
+            if (value < best)
             {
                 best = value;
                 bestTo = to;
@@ -370,14 +360,12 @@ bool Search::move(std::size_t from, std::size_t length)
 // Plays some songs in a row backwards, from this one on, if that costs less.
 bool Search::turn(std::size_t from)
 {
-    auto bound = total;
     trial = current.songs;
     for (auto to = from + 1; to < std::min(free.size(), from + kLongestTurn); ++to)
     {
-        bound -= toll(free[to]);
         for (auto i = from; i <= to; ++i)
             trial[places[i]] = free[from + to - i];
-        if (splice(current, current, places[from], places[to], bound) == bound)
+        if (splice(current, current, places[from], places[to], total) == total)
             continue;
         auto order = free;
         const auto start = order.begin() + static_cast<std::ptrdiff_t>(from);
@@ -450,14 +438,14 @@ std::vector<OrderedSong> Search::run()
     // An order that nobody has seen yet is just one more, and a bad one to start from.
     improve(queue.seen > 0 ? kTrySweeps : 0);
     auto best = free;
-    auto bestCost = total + moveCost();
+    auto bestCost = total;
     // The others do not start from what the person sees, so they pay for all the difference at the end.
     fromArrival = false;
     for (const auto &order : otherOrders())
     {
         set(order);
         improve(kTrySweeps);
-        if (const auto cost = total + moveCost(); cost < bestCost)
+        if (const auto cost = total + moveCost(free); cost < bestCost)
         {
             best = free;
             bestCost = cost;
