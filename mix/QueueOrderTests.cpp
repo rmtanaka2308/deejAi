@@ -123,14 +123,19 @@ double between(std::mt19937 &random, double low, double high)
     return low + (high - low) * (random() / 4294967296.0);
 }
 
-// All kinds of songs: some without beat, key or analysis, some pinned and some repeated.
+// All kinds of songs: some without beat, key or analysis, some pinned and some repeated. Each value has a line of its
+// own because the order in which arguments are evaluated changes with the compiler, and so would the queue.
 Queue randomQueue(std::mt19937 &random, int size)
 {
     const auto chance = [&](double share) { return between(random, 0, 1) < share; };
     const auto any = [&](const std::string &id) {
-        const auto key = std::to_string(random() % 12 + 1) + (chance(0.5) ? "A" : "B");
-        return song(id, chance(0.08) ? 0 : between(random, 60, 190), chance(0.05) ? "" : key, between(random, -22, -8),
-                    chance(0.1));
+        auto key = std::to_string(random() % 12 + 1);
+        key += chance(0.5) ? "A" : "B";
+        const double bpm = chance(0.08) ? 0 : between(random, 60, 190);
+        if (chance(0.05))
+            key.clear();
+        const double energy = between(random, -22, -8);
+        return song(id, bpm, key, energy, chance(0.1));
     };
     Queue queue;
     if (chance(0.5))
@@ -366,6 +371,18 @@ TEST_CASE("Any queue keeps its songs, its pins and the limit of 6%", "[queueOrde
     CHECK(sameAfterArrival >= 75);
 }
 
+TEST_CASE("Every machine finds the same order", "[queueOrder]")
+{
+    // A checksum (FNV-1a) of the orders of large queues. It changes with the weights and with the search: then copy the
+    // new one from the failure. What matters is that Windows and Linux agree on it.
+    std::mt19937 random(34);
+    std::uint64_t checksum = 14695981039346656037U;
+    for (int size = 21; size <= 60; ++size)
+        for (const unsigned char letter : orderOf(randomQueue(random, size)) + "\n")
+            checksum = (checksum ^ letter) * 1099511628211U;
+    CHECK(checksum == 11190163838403978499U);
+}
+
 TEST_CASE("Small queues have as few passages between groups as possible", "[queueOrder]")
 {
     std::mt19937 random(71);
@@ -375,8 +392,11 @@ TEST_CASE("Small queues have as few passages between groups as possible", "[queu
         CAPTURE(run);
         Queue queue;
         for (int i = 0; i < 6; ++i)
-            queue.songs.push_back(song(std::to_string(i), random() % 10 == 0 ? 0 : between(random, 60, 190), "8A",
-                                       between(random, -22, -8), random() % 10 == 0));
+        {
+            const double bpm = random() % 10 == 0 ? 0 : between(random, 60, 190);
+            const double energy = between(random, -22, -8);
+            queue.songs.push_back(song(std::to_string(i), bpm, "8A", energy, random() % 10 == 0));
+        }
         const int found = passages(ordered(queue));
         std::vector<std::size_t> free;
         for (std::size_t i = 0; i < queue.songs.size(); ++i)
@@ -422,7 +442,7 @@ TEST_CASE("The order expects the transition that planTransition makes", "[queueO
         return seconds;
     };
     std::vector<AudioAnalysis> songs;
-    for (const double bpm : {50.0, 62.0, 90.0, 100.0, 124.0, 128.0, 148.0, 200.0})
+    for (const double bpm : {50.0, 62.0, 90.0, 100.0, 114.0, 126.0, 128.0, 148.0, 200.0})
         songs.push_back(analyzed(steady(bpm), 4));
     songs.push_back(analyzed(steady(120), 3));
     auto changing = steady(120), irregular = steady(110);
@@ -433,25 +453,35 @@ TEST_CASE("The order expects the transition that planTransition makes", "[queueO
     songs.push_back(analyzed(changing, 4));
     songs.push_back(analyzed(irregular, 4));
 
+    // The song that plays may be stretched to the speed of its group, and be at half or double that speed. In a group
+    // of 120 BPM, one of 126 meets one of 114, which is too far from it at the original speed.
     int kinds[3] = {};
-    for (std::size_t i = 0; i < songs.size(); ++i)
-        for (std::size_t j = 0; j < songs.size(); ++j)
-        {
-            CAPTURE(i, j);
-            const auto plan = planTransition(songs[i], songs[j]);
-            const auto reason =
-                orderQueue({PlayingSong{describeSong(songs[i]), {}}, {{"next", describeSong(songs[j]), false}}})
-                    .front()
-                    .reason;
-            ++kinds[plan.index()];
-            constexpr Meeting expected[] = {Meeting::Together, Meeting::Fade, Meeting::ShortCrossfade};
-            CHECK(reason.meeting == expected[plan.index()]);
-            if (const auto *aligned = std::get_if<AlignedTransition>(&plan))
-                CHECK_THAT(reason.speed.value_or(0), WithinAbs(aligned->incomingSpeed, 0.005));
-            if (const auto *fade = std::get_if<FadeTransition>(&plan))
-                CHECK_THAT(reason.speed.value_or(0), WithinAbs(fade->neededSpeed, 0.005));
-        }
-    CHECK(std::ranges::min(kinds) > 10);
+    for (const double playingSpeed : {1.0, 120.0 / 126, 1.05})
+        for (const double octave : {1.0, 0.5, 2.0})
+            for (std::size_t i = 0; i < songs.size(); ++i)
+                for (std::size_t j = 0; j < songs.size(); ++j)
+                {
+                    CAPTURE(playingSpeed, octave, i, j);
+                    const auto plan = planTransition(songs[i], songs[j], {}, playingSpeed);
+                    PlayingSong before{describeSong(songs[i]), {}};
+                    if (before.traits->bpm && (playingSpeed != 1 || octave != 1))
+                        before.groupBpm = *before.traits->bpm * playingSpeed * octave;
+                    const auto reason = orderQueue({before, {{"next", describeSong(songs[j]), false}}}).front().reason;
+                    ++kinds[plan.index()];
+                    constexpr Meeting expected[] = {Meeting::Together, Meeting::Fade, Meeting::ShortCrossfade};
+                    CHECK(reason.meeting == expected[plan.index()]);
+                    if (const auto *aligned = std::get_if<AlignedTransition>(&plan))
+                        CHECK_THAT(reason.speed.value_or(0), WithinAbs(aligned->incomingSpeed, 0.005));
+                    if (const auto *fade = std::get_if<FadeTransition>(&plan))
+                        CHECK_THAT(reason.speed.value_or(0), WithinAbs(fade->neededSpeed, 0.005));
+                }
+    CHECK(std::ranges::min(kinds) > 100);
+    const auto next = [&](std::optional<double> groupBpm) {
+        return orderQueue({PlayingSong{song("playing", 126).traits, groupBpm}, {song("next", 114)}}).front();
+    };
+    CHECK(next(120).reason.meeting == Meeting::Together);
+    CHECK(next(120).groupBpm == 120);
+    CHECK(next({}).reason.meeting == Meeting::Fade);
 }
 
 TEST_CASE("The description of a music comes from its analysis", "[queueOrder]")

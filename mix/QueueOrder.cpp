@@ -6,6 +6,7 @@
 #include <cmath>
 #include <cstdint>
 #include <limits>
+#include <span>
 #include <utility>
 
 namespace deejai::mix
@@ -30,12 +31,22 @@ std::int32_t units(double cost)
     return static_cast<std::int32_t>(std::lround(cost * 1000));
 }
 
-// How many times faster than the original a song plays in a group: the closest to 1 when half and double tempo count as
-// equal. Four times the tempo is not equal, as in planTransition.
+// How many times faster than the original a song must play to follow a tempo: the closest to 1 after halving or
+// doubling it up to so many times.
+double speedToFollow(double tempo, double bpm, int octaves)
+{
+    double speed = tempo / bpm;
+    for (; octaves > 0 && speed * speed > 2; --octaves)
+        speed /= 2;
+    for (; octaves > 0 && speed * speed < 0.5; --octaves)
+        speed *= 2;
+    return speed;
+}
+
+// Any number of octaves from its leader. That two songs in a row are at most one apart is a matter of the pair.
 double speedInGroup(double groupBpm, double bpm)
 {
-    const double speed = groupBpm / bpm;
-    return speed * speed > 2 ? speed / 2 : speed * speed < 0.5 ? speed * 2 : speed;
+    return speedToFollow(groupBpm, bpm, 10);
 }
 
 KeyMatch matchKeys(const SongTraits &before, const SongTraits &song)
@@ -70,8 +81,8 @@ class Search
     Cost moveCost() const;
     Cost toll(std::size_t song) const;
     Cost step(std::size_t before, std::size_t song, std::size_t &leader) const;
-    void measure(const Songs &order, Order &result) const;
-    Cost splice(const Order &start, const Order &end, std::size_t first, std::size_t last, Cost bound) const;
+    void measure(const Songs &order, Order &result, std::span<const std::size_t> hidden = {}) const;
+    Cost splice(const Order &start, const Order &end, std::size_t from, std::size_t to, Cost bound) const;
     void set(const Songs &order);
     bool move(std::size_t from, std::size_t length);
     bool turn(std::size_t from);
@@ -153,8 +164,8 @@ void Search::addPair(const SongTraits *from, const SongTraits *to, bool opening)
         pair = dropCost(from->energyDbfs - to->energyDbfs);
         if (from->bpm && to->bpm)
         {
-            // One song at half and the other at double the speed of a group both fit it, but they are four times apart,
-            // and those do not play together. Anything between two and four times tells them from the others.
+            // As in planTransition, four times the tempo is not the same tempo, even if both songs fit the group.
+            // Inside a group the others are at most 2.3 times apart and those at least 3.5.
             const double ratio = *to->bpm / *from->bpm;
             canMeet = ratio < 3 && ratio > 1.0 / 3;
         }
@@ -243,20 +254,24 @@ Cost Search::step(std::size_t before, std::size_t song, std::size_t &leader) con
     return apart[pair] + ends[group];
 }
 
-// The places that no song of the order fills stay as they are.
-void Search::measure(const Songs &order, Order &result) const
+// The places that no song of the order fills stay as they are. The hidden songs cost nothing and lead no group.
+void Search::measure(const Songs &order, Order &result, std::span<const std::size_t> hidden) const
 {
     result.songs = current.songs;
-    result.cost.assign(1, 0);
-    result.leader.assign(1, first);
+    result.cost.resize(count + 1);
+    result.leader.resize(count + 1);
+    result.cost[0] = 0;
+    result.leader[0] = first;
     for (std::size_t i = 0; i < order.size(); ++i)
         result.songs[places[i]] = order[i];
     auto before = first, leader = first;
-    for (const auto song : result.songs)
+    for (std::size_t place = 0; place < count; ++place)
     {
-        result.cost.push_back(result.cost.back() + step(before, song, leader));
-        result.leader.push_back(leader);
-        before = song;
+        const auto song = result.songs[place];
+        const bool counts = std::ranges::find(hidden, song) == hidden.end();
+        result.cost[place + 1] = result.cost[place] + (counts ? step(before, song, leader) : 0);
+        result.leader[place + 1] = leader;
+        before = counts ? song : before;
     }
 }
 
@@ -321,7 +336,7 @@ bool Search::move(std::size_t from, std::size_t length)
         const auto farthest = later ? free.size() - length : 0;
         if (from == farthest)
             continue;
-        measure(moved(farthest), passed);
+        measure(moved(farthest), passed, std::span(free).subspan(from, length));
         trial = current.songs;
         std::int64_t pairs = 0;
         for (auto to = from; to != farthest;)
@@ -356,17 +371,17 @@ bool Search::move(std::size_t from, std::size_t length)
 bool Search::turn(std::size_t from)
 {
     auto bound = total;
+    trial = current.songs;
     for (auto to = from + 1; to < std::min(free.size(), from + kLongestTurn); ++to)
     {
         bound -= toll(free[to]);
-        auto order = free;
-        std::reverse(order.begin() + static_cast<std::ptrdiff_t>(from),
-                     order.begin() + static_cast<std::ptrdiff_t>(to + 1));
-        trial = current.songs;
         for (auto i = from; i <= to; ++i)
-            trial[places[i]] = order[i];
+            trial[places[i]] = free[from + to - i];
         if (splice(current, current, places[from], places[to], bound) == bound)
             continue;
+        auto order = free;
+        const auto start = order.begin() + static_cast<std::ptrdiff_t>(from);
+        std::reverse(start, start + static_cast<std::ptrdiff_t>(to - from + 1));
         set(order);
         return true;
     }
@@ -432,7 +447,8 @@ std::vector<Search::Songs> Search::otherOrders() const
 std::vector<OrderedSong> Search::run()
 {
     set(Songs(free));
-    improve(kTrySweeps);
+    // An order that nobody has seen yet is just one more, and a bad one to start from.
+    improve(queue.seen > 0 ? kTrySweeps : 0);
     auto best = free;
     auto bestCost = total + moveCost();
     // The others do not start from what the person sees, so they pay for all the difference at the end.
@@ -477,8 +493,9 @@ std::vector<OrderedSong> Search::result() const
             if (from->bpm && to->bpm)
             {
                 reason.meeting = newGroup == group ? Meeting::Together : Meeting::Fade;
-                // From the song before as it is heard, which may be at half or double the speed of the group.
-                reason.speed = speedInGroup(*from->bpm * speedInGroup(groupBpm[group], *from->bpm), *to->bpm);
+                // It follows the song before as it is heard, which may be octaves away from the leader.
+                const double heardBpm = *from->bpm * speedInGroup(groupBpm[group], *from->bpm);
+                reason.speed = speedToFollow(heardBpm, *to->bpm, 1);
             }
         }
         order.push_back(std::move(next));
