@@ -55,7 +55,7 @@ Um clipe pode tocar mais rápido ou mais devagar que o original, sem mudar o tom
 - `sourceOffsetSamples` e `lengthSamples` continuam em amostras do original. O clipe é ouvido por `lengthSamples` ÷ `speed`, e é nesse tempo que os fades precisam caber.
 - `set_clip_speed` não muda o início, o trecho nem os fades guardados. Se o clipe ficar mais curto que os fades, eles são reduzidos ao tocar, como ao aparar. Os outros comandos não mudam a velocidade, e `split_clip` e `duplicate_clip` a copiam.
 - `split_clip` corta na amostra do original mais próxima do ponto pedido, a no máximo duas amostras dele. As duas partes ficam emendadas, sem perder nem repetir som. Um corte que deixaria uma parte sem som é recusado com `OutOfRange`.
-- **Por enquanto** o motor deixa em silêncio o clipe com velocidade diferente de 1.
+- O clipe com velocidade diferente de 1 toca um arquivo já esticado. **Por enquanto** ele fica em silêncio no app, até a #69 preparar esses arquivos.
 
 A conta de onde um clipe começa e termina fica em `core/ClipTime.h`. Quem precisar dela usa `heardRange`.
 
