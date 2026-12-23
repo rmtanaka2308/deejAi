@@ -37,8 +37,8 @@ A base é o **trecho regular**: 16 batidas ou mais, sem nenhum intervalo a mais 
 | --- | --- | --- |
 | `NoClearBeat` | Não dá para contar com a batida: quase não há batidas, ou elas são irregulares | menos de 50% da música em trechos regulares |
 | `TempoChanges` | Há batida, mas a velocidade muda ao longo da música | o andamento principal cobre menos de 90% dos trechos regulares |
-| `LongGap` | Uma velocidade só, com um pedaço longo sem batida regular, como um final sem bateria | 8 s seguidos ou mais fora dos trechos regulares |
-| `Steady` | Uma velocidade só, do começo ao fim | `steadyShare` de 0,9 ou mais |
+| `LongGap` | Uma velocidade só, com um pedaço longo sem batida regular ou em outro andamento, como um final sem bateria | 8 s seguidos ou mais fora dos trechos regulares no andamento principal, inclusive um trecho regular em outro andamento |
+| `Steady` | Uma velocidade só, do começo ao fim, sem trecho em outro andamento de 8 s ou mais | `steadyShare` de 0,9 ou mais |
 
 O que não cabe em nenhuma linha também é `NoClearBeat`.
 
