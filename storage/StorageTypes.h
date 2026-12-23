@@ -56,6 +56,17 @@ enum class StorageErrorCode
     OperationPending,
     SessionChanged,
     ReentrancyNotAllowed,
+    // The folder is open in another copy of the app, or in another session of this one.
+    ProjectInUse,
+    // projeto.json is not the one this session last read or wrote.
+    ProjectChangedOnDisk,
+};
+
+// What saving does when projeto.json was changed by someone else since this session last read or wrote it.
+enum class ExternalChangePolicy
+{
+    Refuse,    // Keeps the file and fails with StorageErrorCode::ProjectChangedOnDisk.
+    Overwrite, // Only after asking the user: the other version is lost.
 };
 
 struct StorageError

@@ -480,7 +480,8 @@ TEST_CASE("Defect 5: changing current working directory does not redirect saves 
     } restore{originalCwd};
 
     std::filesystem::current_path(cwdA);
-    ProjectSession session;
+    std::optional<ProjectSession> owner(std::in_place);
+    auto &session = *owner;
     REQUIRE(session.createProject("relproj", {generateId(), "In Cwd A", 48000, 120.0, {4, 4}}).ok);
 
     // Create a second project at the same relative path inside cwdB.
@@ -498,6 +499,7 @@ TEST_CASE("Defect 5: changing current working directory does not redirect saves 
     // Project B in cwdB MUST NOT have been overwritten!
     REQUIRE(readFileBytes(cwdB / "relproj" / utf8ToPath(kProjectFileName)) == projBOriginal);
     // Project A in cwdA MUST have the new track!
+    owner.reset(); // A project opens in one session at a time.
     ProjectSession verifyA;
     REQUIRE(verifyA.openProject(cwdA / "relproj").ok);
     REQUIRE(verifyA.bus().snapshot().tracks.size() == 1);
