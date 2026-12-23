@@ -24,7 +24,7 @@ O deejAi usa a opção AGPLv3 do JUCE e do pacote oficial da ponte. O CMake conf
 
 ## Bibliotecas embutidas no Tracktion Engine
 
-Compiladas junto com o alvo `deejai_tracktion` a partir do código-fonte do Tracktion Engine no commit fixado acima. Licenças conferidas nos arquivos de licença e cabeçalhos do código.
+Compiladas junto com o alvo `deejai_tracktion` a partir do código-fonte do Tracktion Engine no commit fixado acima. O Signalsmith Stretch e o signalsmith-linear também são compilados no alvo `deejai_media`, a partir dos mesmos cabeçalhos. Licenças conferidas nos arquivos de licença e cabeçalhos do código.
 
 | Biblioteca | Caminho em `modules/` | Versão declarada | Licença |
 | --- | --- | --- | --- |

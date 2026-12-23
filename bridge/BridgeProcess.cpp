@@ -119,8 +119,20 @@ struct BridgeProcess::Impl final : private juce::Thread
         stop();
     }
 
+    bool isMonitorThread() const
+    {
+        const auto id = getThreadId();
+        return id != ThreadID() && id == getCurrentThreadId();
+    }
+
     bool start()
     {
+        if (isMonitorThread())
+            return false;
+
+        if (stopDeferred.load())
+            finishStop();
+
         if (running.load())
             return true;
 
@@ -129,6 +141,7 @@ struct BridgeProcess::Impl final : private juce::Thread
             stopThread(2000);
 
         stopRequested.store(false);
+        stopDeferred.store(false);
         {
             std::lock_guard<std::mutex> lock(stateMutex);
             crashInfo.reset();
@@ -228,6 +241,32 @@ struct BridgeProcess::Impl final : private juce::Thread
             }
         }
         signalThreadShouldExit();
+
+        if (isMonitorThread())
+        {
+            stopDeferred.store(true);
+            return;
+        }
+
+        finishStop();
+    }
+
+    bool sendLine(const std::string &jsonLine)
+    {
+        if (!running.load())
+            return false;
+        std::string payload = jsonLine;
+        if (payload.empty() || payload.back() != '\n')
+            payload.push_back('\n');
+
+        std::lock_guard<std::mutex> lock(ioMutex);
+        if (socket == nullptr || !socket->isConnected())
+            return false;
+        return socket->write(payload.data(), static_cast<int>(payload.size())) == static_cast<int>(payload.size());
+    }
+
+    void finishStop()
+    {
         if (isThreadRunning())
             stopThread(2000);
 
@@ -245,20 +284,7 @@ struct BridgeProcess::Impl final : private juce::Thread
             }
         }
         running.store(false);
-    }
-
-    bool sendLine(const std::string &jsonLine)
-    {
-        if (!running.load())
-            return false;
-        std::string payload = jsonLine;
-        if (payload.empty() || payload.back() != '\n')
-            payload.push_back('\n');
-
-        std::lock_guard<std::mutex> lock(ioMutex);
-        if (socket == nullptr || !socket->isConnected())
-            return false;
-        return socket->write(payload.data(), static_cast<int>(payload.size())) == static_cast<int>(payload.size());
+        stopDeferred.store(false);
     }
 
     void killForTest()
@@ -387,6 +413,7 @@ struct BridgeProcess::Impl final : private juce::Thread
     std::shared_ptr<std::atomic<bool>> alive = std::make_shared<std::atomic<bool>>(true);
     std::atomic<bool> running{false};
     std::atomic<bool> stopRequested{false};
+    std::atomic<bool> stopDeferred{false};
 
     std::mutex ioMutex;
     std::unique_ptr<juce::StreamingSocket> socket;
@@ -424,6 +451,8 @@ bool BridgeProcess::start()
 
 bool BridgeProcess::restart()
 {
+    if (impl_->isMonitorThread())
+        return false;
     impl_->stop();
     return impl_->start();
 }

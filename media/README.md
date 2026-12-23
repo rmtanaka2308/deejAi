@@ -70,6 +70,8 @@ Regras dos blocos:
 
 **O que foi analisado é o que o hash descreve.** O hash e as amostras saem dos mesmos bytes, lidos uma vez só. A música é lida primeiro só para o hash, com pouca memória. Se não houver resultado guardado, ela é lida de novo, agora com as amostras, e vale o hash dessa segunda leitura. Se outro programa mudar o arquivo no meio, o resultado pode ser de um conteúdo misturado, mas nunca fica guardado com o hash de outro.
 
+**Amostra danificada vale como silêncio.** NaN, infinito e valores mais de 120 dB acima do máximo viram silêncio dentro do `WavReader`, que a análise e o esticamento usam. A regra existe só ali: uma amostra estragada que não impede de tocar também não deixa a música sem análise. O hash continua sendo o dos bytes do arquivo.
+
 **O cache nunca é fonte de erro.** Um arquivo só é aceito se:
 
 - escrever de novo o que foi lido der exatamente os mesmos bytes, o que confere de uma vez a versão, a soma de verificação e o fim do arquivo;
@@ -81,10 +83,12 @@ Qualquer outro arquivo é ignorado, a análise é refeita e ele é substituído.
 
 **Versão.** O arquivo diz qual modelo e quais regras o fizeram:
 
-- o modelo entra pelo SHA-256 fixado em `cmake/BeatModel.cmake`, então trocá-lo já invalida o cache. `analyzeAudio` também confere o arquivo do modelo antes de usar e recusa qualquer outro com `ModelUnavailable`;
+- o modelo entra pelo SHA-256 fixado em `cmake/BeatModel.cmake`, então trocá-lo já invalida o cache. `analyzeBeats` lê o arquivo do modelo uma vez, confere esses bytes e executa os mesmos bytes, então trocar o arquivo no meio da análise não muda o resultado. Qualquer outro arquivo é recusado com `ModelUnavailable`;
 - as regras de batida, grade, tom e energia são o número `DEEJAI_ANALYSIS_RULES`, em `AnalysisCache.cpp`. **Ao mudar uma regra que altera algum resultado, suba esse número.** O teste "Changing a result requires a new cache version" analisa uma música fixa e falha quando o resultado muda. Ele cobre uma música só: uma mudança que não a afeta passa sem aviso. A grade tem uma proteção a mais, porque é recalculada na leitura.
 
-**Erros (`AnalyzeErrorCode`):** `InvalidArgument` (caminho vazio), `FileNotFoundOrAccess` (WAV ausente ou falha de leitura do disco), `InvalidAudio` (não é um WAV do importador, está cortado, vazio ou tem amostra que não é número), `ModelUnavailable` e `InternalError`. Nenhuma exceção sai da função: a de um retorno de chamada vira `InternalError`.
+**Onde ficam o modelo e o ONNX Runtime.** O app procura `models/beat_this_final0.onnx` ao lado do próprio executável, e o build copia o modelo para lá. O vcpkg copia `onnxruntime.dll` 1.32 para a pasta de todo executável que usa a análise. A cópia ao lado do programa é a que o Windows carrega, e não a 1.17 que o Windows 11 traz em `System32`; com uma versão incompatível, a análise responde `ModelUnavailable`. O teste `app.analysis` roda só esses três arquivos fora da pasta de build, em um caminho com acento. No Linux, a biblioteca ainda vem da pasta de build.
+
+**Erros (`AnalyzeErrorCode`):** `InvalidArgument` (caminho vazio), `FileNotFoundOrAccess` (WAV ausente ou falha de leitura do disco), `InvalidAudio` (não é um WAV do importador, está cortado ou vazio), `ModelUnavailable` e `InternalError`. Nenhuma exceção sai da função: a de um retorno de chamada vira `InternalError`. A exceção do último aviso de progresso é ignorada, porque a análise já está pronta.
 
 **Progresso:** nunca volta para trás e só chega a 1 no sucesso.
 
@@ -124,8 +128,8 @@ Prepara uma música antes de tocar (RF-17, [ADR 0004](../docs/adr/0004-time-stre
 - **Latência:** o Signalsmith Stretch precisa de áudio adiante do ponto que devolve. A música entra adiantada nessa medida, calculada sempre desde o início, então o arredondamento não se acumula.
 - **Começo:** 0,24 s de silêncio entram antes da música, e o que sai deles é descartado. O caminho pronto da biblioteca (`exact()`) dobra o volume de uma música que já começa alta.
 - **Blocos:** o esticador anda sempre 30 ms por vez, e a leitura do disco é separada disso. O resultado não depende do tamanho da leitura, e a memória não cresce com a música: cerca de 1 MB, com limite de 8 MB no teste.
-- **Origem aceita:** WAV ou RF64 float de 32 bits, mono ou estéreo, na taxa do projeto. Outra taxa é recusada com `SampleRateMismatch`, porque a importação já converte. Origem sem áudio é recusada com `CorruptedData`.
-- **Amostras estragadas:** NaN, infinito ou valores mais de 120 dB acima do máximo viram silêncio. Uma só estragaria o resto da música dentro do esticador.
+- **Origem aceita:** WAV ou RF64 float de 32 bits, mono ou estéreo, na taxa do projeto. Outra taxa é recusada com `SampleRateMismatch`, porque a importação já converte. Origem sem áudio, ou que encolhe durante a leitura, é recusada com `CorruptedData`.
+- **Amostras estragadas:** viram silêncio no `WavReader`, pela mesma regra da análise. Uma só estragaria o resto da música dentro do esticador.
 - **Gravação:** igual à da importação, com arquivo temporário exclusivo e troca atômica. Não sobrescreve nada, e cancelar ou falhar não deixa restos. O cancelamento é consultado a cada 30 ms de áudio; só a descarga final para o disco não pode ser interrompida.
 - **Signalsmith sem o Tracktion:** o alvo `deejai_signalsmith` expõe só os cabeçalhos da biblioteca. `TimeStretch.cpp` é o único arquivo que os inclui e troca o nome do namespace, para que o ligador não misture a nossa compilação com a do Tracktion.
 

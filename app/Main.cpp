@@ -1,3 +1,5 @@
+#include "AudioAnalysis.h"
+#include "BeatAnalysis.h"
 #include "BinaryData.h"
 #include "CommandBridge.h"
 #include "ImportJob.h"
@@ -33,6 +35,35 @@ std::optional<Browser::Resource> resourceFor(const juce::String &path)
     if (path == "/app.css")
         return resource("app_css", "text/css");
     return std::nullopt;
+}
+
+std::filesystem::path toPath(const juce::String &path)
+{
+    return deejai::media::detail::utf8ToPath(path.toStdString());
+}
+
+// Installed beside the program, wherever that is.
+std::filesystem::path beatModelPath()
+{
+    return toPath(juce::File::getSpecialLocation(juce::File::currentExecutableFile)
+                      .getSiblingFile("models/beat_this_final0.onnx")
+                      .getFullPathName());
+}
+
+// Proves that an installed copy can analyse a song, without opening a window.
+bool analysisSelfTest(const juce::String &wav, const juce::String &cache)
+{
+    const auto result = deejai::media::analyzeAudio({toPath(wav), toPath(cache), beatModelPath(), {}});
+    if (result.error)
+    {
+        std::cerr << (result.error->code == deejai::media::AnalyzeErrorCode::ModelUnavailable ? "ModelUnavailable: "
+                                                                                              : "")
+                  << result.error->message << std::endl;
+        return false;
+    }
+    std::cerr << "ONNX Runtime " << deejai::media::beatRuntimeVersion()
+              << (result.cached ? "" : "; the analysis could not be saved") << std::endl;
+    return result.cached;
 }
 
 class SelfTestTrace
@@ -230,6 +261,12 @@ class Application final : public juce::JUCEApplication, private juce::Timer, pri
 
     void initialise(const juce::String &arguments) override
     {
+        if (const auto words = getCommandLineParameterArray(); words.size() == 3 && words[0] == "--self-test-analysis")
+        {
+            setApplicationReturnValue(analysisSelfTest(words[1], words[2]) ? 0 : 1);
+            quit();
+            return;
+        }
         selfTest = arguments.trim() == "--self-test";
         benchmark = deejai::parseBenchmarkOptions(arguments);
         if (selfTest)

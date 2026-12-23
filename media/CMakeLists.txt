@@ -2,7 +2,6 @@ find_package(FFMPEG REQUIRED)
 find_package(KeyFinder CONFIG REQUIRED)
 find_library(ONNXRUNTIME_LIBRARY NAMES onnxruntime REQUIRED)
 find_path(ONNXRUNTIME_INCLUDE_DIR onnxruntime_cxx_api.h REQUIRED)
-include(../cmake/BeatModel.cmake)
 
 add_library(deejai_media STATIC
     AnalysisCache.cpp
