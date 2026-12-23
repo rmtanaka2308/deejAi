@@ -14,7 +14,8 @@ foreach(source IN ITEMS package.json package-lock.json tsconfig.json vite.config
                         scenes.html room/state.ts room/rules.ts room/texts.ts room/scenes.ts
                         room/Room.tsx room/Header.tsx room/Player.tsx room/Queue.tsx room/Notices.tsx
                         room/Action.tsx room/useMove.ts room/room.css room/gallery.tsx room/gallery.css
-                        room/testing.tsx room/Room.test.tsx)
+                        room/testing.tsx room/Room.test.tsx room/Suggestion.tsx room/Editor.tsx
+                        room/Editing.test.tsx)
     configure_file("${source}" "${frontend}/${source}" COPYONLY)
     list(APPEND inputs "${frontend}/${source}")
 endforeach()

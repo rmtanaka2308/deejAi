@@ -1,6 +1,7 @@
 // What the keys do and what is said aloud, apart from the components so it can be tested without a browser.
-import type { Playback, QueuedSong, RoomAction, RoomState } from './state'
+import type { Playback, QueuedSong, RoomAction, RoomState, Suggestion, Transition, TransitionType } from './state'
 
+type Editor = NonNullable<RoomState['editor']>
 export type Key = { key: string, shiftKey?: boolean, ctrlKey?: boolean, altKey?: boolean, metaKey?: boolean, repeat?: boolean }
 
 /** A song being moved and the song it would come after. Without `afterId`, it would be the first. */
@@ -53,6 +54,18 @@ export function moveKey({ key }: Key, move: Move, queue: QueuedSong[]): MoveStep
   if (key !== 'Enter') return
   const say = `${name} ficou na posição ${place}.`
   return from.afterId === move.afterId ? { say } : { action: { type: 'moveSong', ...move }, say }
+}
+
+export function editKey(_key: Key, _edit?: { suggestion?: Suggestion, touched: boolean }): RoomAction | 'cancel' | undefined {
+  return undefined
+}
+
+export function closest(_editor: Editor, _type: TransitionType, _beats: number): Transition | undefined {
+  return undefined
+}
+
+export function applyDraft(_editor: Editor, _draft: Transition): RoomAction | undefined {
+  return undefined
 }
 
 function sound(playback?: Playback) {

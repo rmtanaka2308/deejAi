@@ -8,9 +8,11 @@
 export type TransitionType = 'crossfade' | 'bassSwap' | 'fade' | 'cut'
 
 /**
- * `beats` is what counts. `seconds` is only for reading, already rounded by whoever fills it.
- * They cover the whole passage, from the first change in the current song to the next one playing alone.
- * A `cut` has 0 in both.
+ * `beats` is what counts: how many beats of the current song both songs sound together. It is the
+ * `lengthBeats` of ADR 0009: 2, 4 or 8 in a `fade`, and 8, 16 or 32 in a `crossfade` or `bassSwap`.
+ * `seconds` is the whole passage, from the first change in the current song to the next one playing
+ * alone. It is only for reading, already rounded by whoever fills it. In a `fade` the passage is longer
+ * than the beats together: the usual 4 beats take about 3 seconds. A `cut` has 0 in both.
  */
 export type Duration = { beats: number, seconds: number }
 export type Transition = Duration & { type: TransitionType }
@@ -62,7 +64,10 @@ export type Suggestion = { id: string, transition: Transition, reason: string }
 
 /** What fits between this pair of songs. */
 export type TransitionChoice = {
-  /** From the shortest to the longest. Transitions follow the blocks of the songs, so few lengths fit. */
+  /**
+   * From the shortest to the longest. Transitions follow the blocks of the songs, so few lengths fit.
+   * The current duration is always among the ones of its type. Empty for a `cut` and for a blocked type.
+   */
   durations: Duration[]
   /** Why there is no longer or shorter one, shown beside the choice. */
   reason?: string
@@ -83,7 +88,10 @@ export type RoomState = {
   suggestionsOn: boolean
   /** The next song the app proposes. It disappears as soon as it no longer holds. */
   suggestion?: Suggestion & { song: Song }
-  /** The transition being changed, after `editTransition`. `songId` is the queued song it leads to. */
+  /**
+   * The transition being changed, after `editTransition`. `songId` is the queued song it leads to.
+   * It goes away with `applyTransition`, `cancelTransition` or when its suggestion is accepted.
+   */
   editor?: {
     songId: string
     from: string
