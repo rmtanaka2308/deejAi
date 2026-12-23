@@ -45,8 +45,8 @@ std::vector<EqSettings> readEqs(const std::vector<Effect> &, const std::vector<A
 class Equalizer
 {
   public:
-    // Call where the sound is cut and before a render. The next block starts at its settings, with nothing left
-    // of the old sound. A new object behaves as if it had been flat, so its first settings come in smoothly.
+    // Call where the sound is cut. The next block starts at its settings, with nothing left of the old sound.
+    // A new object behaves as if it had been flat: pass `edited` to bring its first settings in smoothly.
     void reset() noexcept
     {
         started = false;
