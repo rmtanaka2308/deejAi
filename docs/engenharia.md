@@ -477,7 +477,7 @@ Dois decks para mixar na hora, pensados para quem nunca mixou (RF-34 a RF-38).
 
 ## Sala com ouvintes
 
-Logo depois do MVP, sem Spotify e sem conta (RF-41). Decisão do dono do projeto em 23/12/2026.
+Logo depois do MVP, em uma versão simples, por QR code e sem Spotify (RF-41).
 
 | O que pode | Criador | Ouvinte |
 | --- | --- | --- |
@@ -489,6 +489,8 @@ Logo depois do MVP, sem Spotify e sem conta (RF-41). Decisão do dono do projeto
 | Sugerir música e votar nas sugestões | Sim | Sim |
 | Aceitar ou recusar uma sugestão | Sim | Não |
 
+O dono do projeto decidiu em 23/12/2026 quem mexe na fila, quem sugere, quem vota e quem aceita. As outras linhas vêm daí e podem mudar (sugestão).
+
 - **Criador** é quem abriu a Sala no PC, com a biblioteca de arquivos e a saída de som. No MVP só existe ele.
 - **Sugestão não mexe na fila.** Ela fica em uma lista à parte até o criador decidir. Ao aceitar, a música entra na ordem automática, e a entrada pode ser desfeita como qualquer edição.
 - **O papel é conferido no PC do criador**, em cada pedido que chega. Esconder um botão no celular não basta.
@@ -498,6 +500,7 @@ Sugestões, a confirmar na tarefa:
 - O ouvinte escolhe entre as músicas da biblioteca do criador. Se a música não está lá, ele escreve o nome, e o criador decide se adiciona o arquivo.
 - As sugestões mais votadas aparecem primeiro. Cada ouvinte tem um voto por sugestão, e sugerir já conta como o primeiro.
 - A página é servida pelo PC do criador na rede local, e o QR code leva um código que vale só enquanto a Sala está aberta.
+- O ouvinte entra sem conta, só com um apelido.
 - Nada sobre os ouvintes é salvo: apelidos, sugestões e votos somem ao fechar a Sala.
 - A Sala continua igual se nenhum ouvinte entrar ou se a rede cair.
 
@@ -596,7 +599,7 @@ O MVP é a **Sala simples com chat**, no fim da fase 1: a pessoa coloca músicas
    - **1A, tocar sozinho:** RF-01, RF-02, RF-07, RF-30, RF-31, RF-39 e a parte da fase 1 dos outros requisitos, sem votos. Saída: o dono do projeto coloca 10 músicas dele, ouve até o fim e nenhuma transição soa errada.
    - **1B, chat:** RF-09 a RF-12 e RF-29, para a Sala. Saída: com a música tocando, pedir “deixa essa virada mais longa e troca a terceira música por algo mais pesado” no Claude Code e no Codex, ouvir a mudança sem o som parar e desfazer com um passo.
 3. **Fase 1C, Sala com ouvintes:** RF-41, logo depois do MVP. Saída: duas pessoas entram pelo celular, sugerem e votam; o criador aceita uma sugestão e recusa outra, e só a aceita entra na fila, sem o som parar.
-4. **Fase 2, Ao vivo:** RF-34 a RF-38, mais os votos de quem usa o app (RF-32 e RF-33), com filtro, delay, busca na biblioteca e o chat neste modo. Começa pelo teste de risco da velocidade na hora. Saída: alguém que nunca mixou assume no meio da Sala, faz três trocas na batida, pede uma quarta à IA e devolve o comando, sem o som parar.
+4. **Fase 2, Ao vivo:** RF-34 a RF-38, mais os votos de quem usa o app (RF-32 e RF-33), com filtro, delay, busca na biblioteca e o chat neste modo. Começa pelo teste de risco da velocidade na hora. Saída: o criador, sem nunca ter mixado, assume no meio da Sala, faz três trocas na batida, pede uma quarta à IA e devolve o comando, sem o som parar.
 5. **Fase 3A, Estúdio:** RF-08, RF-19, citar trechos no chat e a parte da 3A dos outros requisitos. Saída: abrir uma mixagem da Sala, alongar uma transição, emendar o refrão de uma música no verso de outra à mão e por texto, desfazer, salvar e exportar um WAV igual ao que tocou.
 6. **Fase 3B, stems:** RF-21, a troca por stems e a sugestão de mashups (RF-40). Saída: o app sugere um par, e a voz de uma música toca sobre a batida de outra, no tempo e no tom.
 7. **Fase 4, Sala completa:** RF-22, RF-24 a RF-28, e RF-32 e RF-33 com ouvintes. Saída: 3 pessoas numa sala, votos mudando o tema, o app trocando de música no fim de um bloco, o criador assumindo e devolvendo, e a sala seguinte usando o que o grupo aprovou.
