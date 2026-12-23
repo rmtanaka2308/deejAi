@@ -4,4 +4,7 @@ target_link_libraries(deejai_app PRIVATE core contract deejai_media audio ui_ass
 if(BUILD_TESTING)
     add_test(NAME app.webview COMMAND deejai_app --self-test)
     set_tests_properties(app.webview PROPERTIES TIMEOUT 45)
+    add_test(NAME app.analysis COMMAND "${NODE}" "${CMAKE_CURRENT_SOURCE_DIR}/analysis.test.mjs"
+        "$<TARGET_FILE:deejai_app>" "${CMAKE_BINARY_DIR}/models/beat_this_final0.onnx")
+    set_tests_properties(app.analysis PROPERTIES TIMEOUT 150)
 endif()
