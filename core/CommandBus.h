@@ -1,8 +1,10 @@
 #pragma once
 
 #include "Commands.h"
+#include "ProjectChanges.h"
 #include "ProjectModel.h"
 
+#include <cstddef>
 #include <cstdint>
 #include <functional>
 #include <memory>
@@ -37,7 +39,7 @@ using HistoryReview = std::function<HistoryDecision(const ProjectSnapshot &curre
 //   If an observer or a HistoryReview calls any mutating method (execute, executeGroup,
 //   executeAutomaticGroup, undo, redo, beginTransaction, commitTransaction) while it runs,
 //   that call fails immediately with ErrorCode::ReentrancyNotAllowed and changes nothing.
-//   Reading snapshot(), revision(), canUndo(), canRedo(), and adding/removing
+//   Reading snapshot(), changes(), revision(), canUndo(), canRedo(), and adding/removing
 //   observers are allowed at that point.
 class CommandBus
 {
@@ -112,10 +114,9 @@ class CommandBus
 
     ~CommandBus();
 
+    // Not movable: ScopedTransaction holds a reference to the bus, so moving it would leave the transaction behind.
     CommandBus(const CommandBus &) = delete;
     CommandBus &operator=(const CommandBus &) = delete;
-    CommandBus(CommandBus &&) noexcept;
-    CommandBus &operator=(CommandBus &&) noexcept;
 
     // Applies a single command. Unless an interactive transaction is active,
     // a valid mutating command becomes one undo step.
@@ -160,6 +161,11 @@ class CommandBus
     // Monotonically increasing revision number; starts at 0 and increments on
     // every state mutation (execute, executeGroup, undo, redo).
     std::uint64_t revision() const noexcept;
+
+    // What the last revision changed. It is worked out here, not during the edit, so only who asks pays for
+    // it. Returns nullopt, and the caller reads snapshot(), when there are more than `maxObjects` or when
+    // an edit given up since then erased the notes. An observer always asks in time.
+    std::optional<ProjectChanges> changes(std::size_t maxObjects) const;
 
     ObserverToken addObserver(ChangeCallback callback);
     void removeObserver(ObserverToken token);

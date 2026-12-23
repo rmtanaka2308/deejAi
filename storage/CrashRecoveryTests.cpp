@@ -7,6 +7,8 @@
 #include <chrono>
 #include <filesystem>
 #include <fstream>
+#include <iterator>
+#include <optional>
 #include <string>
 #include <thread>
 #include <vector>
@@ -243,6 +245,32 @@ TEST_CASE("Atomic write fault injection at every stage keeps previous projeto.js
             REQUIRE_FALSE(isOwnedTempFileName(name, kProjectFileName));
         }
     }
+}
+
+TEST_CASE("A target that cannot be compared yet is tried again and never replaced blindly", "[storage][crash]")
+{
+    TempDir temp;
+    const auto file = temp.path / utf8ToPath(kProjectFileName);
+    REQUIRE(atomicWriteFile(file, "original").ok);
+
+    int busyAnswers = 2;
+    AtomicWriteOptions opts;
+    opts.maxSwapRetries = 3;
+    opts.initialRetryDelayMs = 1;
+    opts.confirmReplace = [&]() -> std::optional<StorageError> {
+        if (busyAnswers-- > 0)
+            return StorageError{StorageErrorCode::BusyOrLocked, "test", "Open in another program"};
+        return std::nullopt;
+    };
+    CHECK(atomicWriteFile(file, "new", opts).ok);
+    CHECK(readFileBounded(file, 1024).content == "new");
+
+    busyAnswers = 1000;
+    const auto refused = atomicWriteFile(file, "newer", opts);
+    REQUIRE(refused.error.has_value());
+    CHECK(refused.error->code == StorageErrorCode::BusyOrLocked);
+    CHECK(readFileBounded(file, 1024).content == "new");
+    CHECK(std::distance(std::filesystem::directory_iterator(temp.path), {}) == 1); // No temporary file left.
 }
 
 #if defined(_WIN32)

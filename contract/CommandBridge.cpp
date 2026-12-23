@@ -540,9 +540,24 @@ void handleRequest(CommandBus &bus, std::string_view text, BridgeServices &servi
 }
 std::string encodeChange(const CommandBus &bus, const ChangeEvent &event, std::string_view projectId)
 {
+    // Beyond this, the event could be longer than the whole project.
+    constexpr std::size_t maxObjects = 500;
     auto change = state(bus);
     change.emplace("projectId", projectId.empty() ? bus.snapshot().id : std::string(projectId));
     change.emplace("affectedIds", wire::Array(event.affectedIds.begin(), event.affectedIds.end()));
+    if (const auto changes = event.revision == bus.revision() ? bus.changes(maxObjects) : std::nullopt)
+    {
+        try
+        {
+            auto encoded = wire::changes(*changes);
+            wire::validate(encoded, wire::definitions()["ProjectChanges"], "changes");
+            change.emplace("changes", std::move(encoded));
+        }
+        catch (const wire::Error &)
+        {
+            // Without `changes`, the interface reads the project, and that request reports the error.
+        }
+    }
     return wire::encode(std::move(change));
 }
 std::string encodeJob(const JobStatus &status)

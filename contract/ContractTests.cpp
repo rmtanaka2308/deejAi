@@ -749,8 +749,9 @@ TEST_CASE("The change event carries the transitions that an edit touched", "[tra
         return event["changes"];
     };
     const auto removed = [&] {
+        const auto event = changes();
         std::set<std::string> ids;
-        for (const auto &id : changes()["removed"].array())
+        for (const auto &id : event["removed"].array())
             ids.insert(id.str());
         return ids;
     };

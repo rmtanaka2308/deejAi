@@ -1,6 +1,7 @@
 #include "ProjectSession.h"
 
 #include "Autosave.h"
+#include "FolderLock.h"
 #include "PathUtils.h"
 #include "ProjectCodec.h"
 
@@ -295,7 +296,72 @@ void recordPublishedFile(CreationTracker &tracker, const std::filesystem::path &
         tracker.recordFile(file, [content] { return std::make_unique<std::istringstream>(content); });
 }
 
-OperationResult prepareEmptyTargetDir(const std::filesystem::path &targetDir, CreationTracker &tracker)
+// What the session holds of a project folder.
+struct BoundFolder
+{
+    std::shared_ptr<FolderLock> lock; // Empty where the system cannot lock folders.
+    std::string projectFile;          // projeto.json as this session last read or wrote it.
+};
+
+// Only the I/O worker uses this. The message thread touches it just to switch projects, when no task is queued.
+struct FolderBinding
+{
+    bool canLock = true;
+    BoundFolder current;
+    BoundFolder next; // The project just read or written, until the session switches to it.
+};
+
+// Fills `lock`, or leaves it as it was where the system cannot lock the folder: the project still opens, because
+// refusing would keep people from their own work, and saving still compares projeto.json.
+OperationResult lockFolder(const std::filesystem::path &dir, const FolderBinding &binding,
+                           std::shared_ptr<FolderLock> &lock)
+{
+    if (!binding.canLock)
+        return OperationResult::success();
+    auto attempt = FolderLock::acquire(dir, binding.current.lock);
+    if (attempt.inUse)
+    {
+        return OperationResult::failure(
+            {StorageErrorCode::ProjectInUse, pathToUtf8(dir),
+             "O projeto desta pasta já está aberto em outra janela do deejAi. Continue na outra janela, feche-a e "
+             "tente de novo, ou escolha outra pasta."});
+    }
+    if (attempt.lock)
+        lock = std::move(attempt.lock);
+    return OperationResult::success();
+}
+
+StorageError changedOnDisk(const std::filesystem::path &projectFile)
+{
+    return {StorageErrorCode::ProjectChangedOnDisk, pathToUtf8(projectFile),
+            "O arquivo deste projeto foi mudado por outro programa ou em outro computador. Para não apagar essa "
+            "mudança, nada foi salvo. Você pode salvar o seu trabalho em outra pasta, abrir o projeto de novo para "
+            "ficar com a outra versão ou salvar por cima dela."};
+}
+
+// Compares the whole file, because a program can change it and keep both its size and its date.
+std::optional<StorageError> findOutsideChange(const std::filesystem::path &projectFile, const std::string &known,
+                                              const std::string &ours)
+{
+    const auto onDisk = readFileBounded(projectFile, kMaxProjectFileBytes);
+    if (onDisk)
+    {
+        // Replacing a file by an equal one loses nothing.
+        if (onDisk.content == known || onDisk.content == ours)
+            return std::nullopt;
+        return changedOnDisk(projectFile);
+    }
+    if (onDisk.error->code == StorageErrorCode::FileTooLarge)
+        return changedOnDisk(projectFile);
+    std::error_code ec;
+    if (!pathExistsLong(projectFile, ec) && !ec)
+        return std::nullopt; // It vanished during the save, so there is nothing to lose.
+    return onDisk.error;     // Without reading it there is no way to tell.
+}
+
+// The caller declares `lock` before `tracker`, so the folder stays locked during the rollback.
+OperationResult prepareEmptyTargetDir(const std::filesystem::path &targetDir, CreationTracker &tracker,
+                                      const FolderBinding &binding, std::shared_ptr<FolderLock> &lock)
 {
     if (targetDir.empty())
         return OperationResult::failure({StorageErrorCode::InvalidPath, {}, "Target project directory is empty"});
@@ -316,21 +382,28 @@ OperationResult prepareEmptyTargetDir(const std::filesystem::path &targetDir, Cr
             return OperationResult::failure(
                 {StorageErrorCode::TargetNotEmpty, targetUtf8, "Target path exists and is not a directory"});
         }
-        const bool empty = isDirectoryEmptyLong(targetDir, ec);
-        if (ec)
-        {
-            return OperationResult::failure(
-                {StorageErrorCode::IoError, targetUtf8, "Failed to read target directory: " + ec.message()});
-        }
-        if (!empty)
-        {
-            return OperationResult::failure(
-                {StorageErrorCode::TargetNotEmpty, targetUtf8, "Target project directory is not empty"});
-        }
-        return OperationResult::success();
+    }
+    else if (auto created = tracker.createDirChain(targetDir); !created)
+    {
+        return created;
     }
 
-    return tracker.createDirChain(targetDir);
+    // Before looking inside: a project open elsewhere is "in use", not just "not empty".
+    if (auto locked = lockFolder(targetDir, binding, lock); !locked)
+        return locked;
+
+    const bool empty = isDirectoryEmptyLong(targetDir, ec);
+    if (ec)
+    {
+        return OperationResult::failure(
+            {StorageErrorCode::IoError, targetUtf8, "Failed to read target directory: " + ec.message()});
+    }
+    if (!empty)
+    {
+        return OperationResult::failure(
+            {StorageErrorCode::TargetNotEmpty, targetUtf8, "Target project directory is not empty"});
+    }
+    return OperationResult::success();
 }
 
 std::vector<MissingMedia> scanMissingMedia(const std::filesystem::path &projectDir, const ProjectSnapshot &snapshot)
@@ -501,7 +574,8 @@ OperationResult copySubtreeSafe(
 
 OperationResult createProjectOnDisk(const std::filesystem::path &targetDir, const ProjectSnapshot &snap,
                                     AtomicWriteOptions atomicOpts,
-                                    const std::function<void(const std::filesystem::path &)> &beforeWrite)
+                                    const std::function<void(const std::filesystem::path &)> &beforeWrite,
+                                    FolderBinding &binding)
 {
     try
     {
@@ -509,8 +583,9 @@ OperationResult createProjectOnDisk(const std::filesystem::path &targetDir, cons
         if (!serialized)
             return OperationResult::failure(std::move(*serialized.error));
 
+        std::shared_ptr<FolderLock> lock;
         CreationTracker tracker;
-        if (auto prep = prepareEmptyTargetDir(targetDir, tracker); !prep)
+        if (auto prep = prepareEmptyTargetDir(targetDir, tracker, binding, lock); !prep)
         {
             return prep;
         }
@@ -554,6 +629,7 @@ OperationResult createProjectOnDisk(const std::filesystem::path &targetDir, cons
             return written;
         }
         tracker.commit();
+        binding.next = {std::move(lock), std::move(serialized.jsonText)};
         return OperationResult::success();
     }
     catch (const std::exception &e)
@@ -577,10 +653,12 @@ struct LoadedProjectPayload
     std::optional<BackupInfo> newerBackup;
 };
 
+// `binding` is null for a backup: the session keeps the folder it already has, and what it knows of projeto.json.
 LoadedProjectPayload loadProjectFromDisk(const std::filesystem::path &projectDir,
                                          const std::filesystem::path &jsonFilePath, bool scanBackups,
                                          bool cleanAbandonedTemps, std::chrono::seconds minTempAge,
-                                         bool requireBackupConstraints, const Id &expectedProjectId)
+                                         bool requireBackupConstraints, const Id &expectedProjectId,
+                                         FolderBinding *binding)
 {
     LoadedProjectPayload out;
     try
@@ -597,6 +675,16 @@ LoadedProjectPayload loadProjectFromDisk(const std::filesystem::path &projectDir
             out.error =
                 StorageError{StorageErrorCode::InvalidPath, pathToUtf8(projectDir), "Project directory does not exist"};
             return out;
+        }
+
+        std::shared_ptr<FolderLock> lock;
+        if (binding != nullptr)
+        {
+            if (auto locked = lockFolder(projectDir, *binding, lock); !locked)
+            {
+                out.error = std::move(locked.error);
+                return out;
+            }
         }
 
         if (requireBackupConstraints)
@@ -686,6 +774,8 @@ LoadedProjectPayload loadProjectFromDisk(const std::filesystem::path &projectDir
             cleanupAbandonedAutosaveTempFiles(projectDir / utf8ToPath(kBackupsDirName), minTempAge);
         }
 
+        if (binding != nullptr)
+            binding->next = {std::move(lock), std::move(readRes.content)};
         out.validated = std::move(validated.validated);
         out.ok = true;
         return out;
@@ -705,7 +795,8 @@ LoadedProjectPayload loadProjectFromDisk(const std::filesystem::path &projectDir
 
 OperationResult saveProjectOnDisk(const std::filesystem::path &targetDir, const ProjectSnapshot &snap,
                                   AtomicWriteOptions atomicOpts, std::chrono::seconds minTempAge,
-                                  const std::function<void(const std::filesystem::path &)> &beforeWrite)
+                                  const std::function<void(const std::filesystem::path &)> &beforeWrite,
+                                  ExternalChangePolicy policy, FolderBinding &binding)
 {
     try
     {
@@ -713,14 +804,35 @@ OperationResult saveProjectOnDisk(const std::filesystem::path &targetDir, const 
         if (!serialized)
             return OperationResult::failure(std::move(*serialized.error));
 
+        // Usually the lock the session already has. It differs when the folder at this path was replaced, and then
+        // the new one may belong to another copy of the app, where not even Overwrite writes.
+        auto lock = binding.current.lock;
+        if (auto locked = lockFolder(targetDir, binding, lock); !locked)
+            return locked;
+
         const auto projectFile = targetDir / utf8ToPath(kProjectFileName);
         if (beforeWrite)
             beforeWrite(projectFile);
 
         atomicOpts.replaceMode = ReplaceMode::ReplaceExisting;
+        if (policy == ExternalChangePolicy::Refuse)
+        {
+            std::error_code ec;
+            if (!pathExistsLong(projectFile, ec) && !ec)
+                atomicOpts.replaceMode = ReplaceMode::FailIfExists; // Nobody's version to lose, unless one appears.
+            else
+                atomicOpts.confirmReplace = [&] {
+                    return findOutsideChange(projectFile, binding.current.projectFile, serialized.jsonText);
+                };
+        }
         auto written = atomicWriteFile(projectFile, serialized.jsonText, atomicOpts);
         if (written)
             cleanupAbandonedTempFiles(targetDir, kProjectFileName, minTempAge);
+        else if (written.error->code == StorageErrorCode::TargetNotEmpty)
+            return OperationResult::failure(changedOnDisk(projectFile));
+        // Without the folder sync the file is not guaranteed to survive a power cut, but it is already ours.
+        if (written || written.error->code == StorageErrorCode::SwapCompletedWithoutDirSync)
+            binding.current = {std::move(lock), std::move(serialized.jsonText)};
         return written;
     }
     catch (const std::exception &e)
@@ -745,7 +857,8 @@ SaveAsIoOutput saveProjectAsOnDisk(
     const std::filesystem::path &targetDir, const std::optional<std::filesystem::path> &sourceDir,
     const ProjectSnapshot &snap, AtomicWriteOptions atomicOpts,
     const std::function<void(const std::filesystem::path &)> &beforeWrite,
-    const std::function<OperationResult(const std::filesystem::path &, const std::filesystem::path &)> &copyHook)
+    const std::function<OperationResult(const std::filesystem::path &, const std::filesystem::path &)> &copyHook,
+    FolderBinding &binding)
 {
     try
     {
@@ -777,8 +890,9 @@ SaveAsIoOutput saveProjectAsOnDisk(
         if (!serialized)
             return {OperationResult::failure(std::move(*serialized.error)), {}};
 
+        std::shared_ptr<FolderLock> lock;
         CreationTracker tracker;
-        if (auto prep = prepareEmptyTargetDir(targetDir, tracker); !prep)
+        if (auto prep = prepareEmptyTargetDir(targetDir, tracker, binding, lock); !prep)
         {
             return {std::move(prep), {}};
         }
@@ -828,6 +942,7 @@ SaveAsIoOutput saveProjectAsOnDisk(
             return {std::move(written), {}};
         }
         tracker.commit();
+        binding.next = {std::move(lock), std::move(serialized.jsonText)};
         return {OperationResult::success(), std::move(missing)};
     }
     catch (const std::exception &e)
@@ -844,16 +959,23 @@ SaveAsIoOutput saveProjectAsOnDisk(
     }
 }
 
-OperationResult writeAutosaveOnDisk(const std::filesystem::path &backupsDir, const std::filesystem::path &backupFile,
-                                    const std::string &fileName, const ProjectSnapshot &snap, std::size_t maxKeep,
-                                    AtomicWriteOptions atomicOpts, std::chrono::seconds minTempAge,
-                                    const std::function<void(const std::filesystem::path &)> &beforeWrite)
+OperationResult writeAutosaveOnDisk(const std::filesystem::path &projectDir, const std::filesystem::path &backupsDir,
+                                    const std::filesystem::path &backupFile, const std::string &fileName,
+                                    const ProjectSnapshot &snap, std::size_t maxKeep, AtomicWriteOptions atomicOpts,
+                                    std::chrono::seconds minTempAge,
+                                    const std::function<void(const std::filesystem::path &)> &beforeWrite,
+                                    FolderBinding &binding)
 {
     try
     {
         auto serialized = serializeProject(snap);
         if (!serialized)
             return OperationResult::failure(std::move(*serialized.error));
+
+        // Same rule as saving: the folder at this path may now belong to another copy of the app.
+        auto lock = binding.current.lock;
+        if (auto locked = lockFolder(projectDir, binding, lock); !locked)
+            return locked;
 
         std::error_code kindEc;
         const auto kind = classifyEntryNoFollow(backupsDir, kindEc);
@@ -890,9 +1012,16 @@ OperationResult writeAutosaveOnDisk(const std::filesystem::path &backupsDir, con
         if (!written)
             return written;
 
-        // Protect the just-written backup from retention pruning even when
-        // future-dated backups exist after a clock adjustment.
-        pruneAutosaves(backupsDir, maxKeep, fileName);
+        // A projeto.json that is not ours means that someone else, such as another computer sharing the folder, may
+        // need the old backups. Delete none until the user decides which version stays.
+        const auto onDisk = readFileBounded(projectDir / utf8ToPath(kProjectFileName), kMaxProjectFileBytes);
+        if (onDisk && onDisk.content == binding.current.projectFile)
+        {
+            binding.current.lock = std::move(lock);
+            // Protect the just-written backup from retention pruning even when
+            // future-dated backups exist after a clock adjustment.
+            pruneAutosaves(backupsDir, maxKeep, fileName);
+        }
 
         // Confirm the newly written backup still exists on disk before reporting
         // this revision as protected.
@@ -937,6 +1066,7 @@ struct ProjectSession::Impl
             options.clock.steadyNow = [] { return std::chrono::steady_clock::now(); };
         if (!options.clock.systemNow)
             options.clock.systemNow = [] { return std::chrono::system_clock::now(); };
+        folders.canLock = !options.simulateNoFolderLock;
         attachBusObserver();
     }
 
@@ -945,7 +1075,7 @@ struct ProjectSession::Impl
         // Prevent any dispatched completions from touching this session.
         alive->store(false, std::memory_order_release);
         // Wait for any in-flight disk writes/copies to finish cleanly before
-        // destroying session state.
+        // destroying session state, which also releases the project folder.
         worker.stopAndJoin();
         if (bus && busObserverToken != 0)
             bus->removeObserver(busObserverToken);
@@ -954,6 +1084,7 @@ struct ProjectSession::Impl
     Options options;
     std::shared_ptr<std::atomic<bool>> alive;
     std::shared_ptr<CompletionQueue> completions;
+    FolderBinding folders;
     SerialIoWorker worker;
 
     std::unique_ptr<CommandBus> bus;
@@ -1173,6 +1304,7 @@ struct ProjectSession::Impl
                                           std::uint64_t capturedRev, bool checkSessionChanged, OperationResult ioResult)
     {
         exclusiveOpInFlight = false;
+        auto folder = std::exchange(folders.next, {});
         if (!ioResult)
             return ioResult;
 
@@ -1185,6 +1317,7 @@ struct ProjectSession::Impl
 
         auto newBus = CommandBus::fromValidatedSnapshot(std::move(validated), nextReplacementRevision());
         const auto rev = newBus->revision();
+        folders.current = std::move(folder);
         installNewBus(std::move(newBus), targetDir, rev, rev, {}, std::nullopt);
         return OperationResult::success();
     }
@@ -1194,6 +1327,7 @@ struct ProjectSession::Impl
                                    bool markUnsaved)
     {
         exclusiveOpInFlight = false;
+        auto folder = std::exchange(folders.next, {});
         OpenResult res;
         if (!payload.ok || !payload.validated.has_value())
         {
@@ -1214,6 +1348,8 @@ struct ProjectSession::Impl
         res.missingMedia = payload.missingMedia;
         res.newerBackup = payload.newerBackup;
 
+        if (!markUnsaved) // A backup belongs to the folder that is already open.
+            folders.current = std::move(folder);
         installNewBus(std::move(newBus), targetDir, newSavedRev, rev, std::move(payload.missingMedia),
                       std::move(payload.newerBackup));
         res.ok = true;
@@ -1241,8 +1377,10 @@ struct ProjectSession::Impl
                                           OperationResult ioResult)
     {
         exclusiveOpInFlight = false;
+        auto folder = std::exchange(folders.next, {});
         if (ioResult && capturedGen == projectGeneration)
         {
+            folders.current = std::move(folder);
             const bool sameDir = projectDir.has_value() && *projectDir == targetDir;
             projectDir = targetDir;
             if (!sameDir || !savedRevision.has_value() || capturedRev > *savedRevision)
@@ -1347,9 +1485,10 @@ OperationResult ProjectSession::createProject(const std::filesystem::path &targe
     auto promise = std::make_shared<std::promise<OperationResult>>();
     auto future = promise->get_future();
 
-    impl_->worker.enqueue([absTarget = *absTarget, snap, atomicOpts, beforeWrite, promise]() {
-        promise->set_value(createProjectOnDisk(absTarget, snap, atomicOpts, beforeWrite));
-    });
+    impl_->worker.enqueue(
+        [folders = &impl_->folders, absTarget = *absTarget, snap, atomicOpts, beforeWrite, promise]() {
+            promise->set_value(createProjectOnDisk(absTarget, snap, atomicOpts, beforeWrite, *folders));
+        });
 
     auto ioRes = future.get();
     return impl_->applyCreateCompletion(*absTarget, std::move(*validated.validated), capturedGen, capturedRev, false,
@@ -1417,9 +1556,10 @@ void ProjectSession::createProjectAsync(const std::filesystem::path &targetDir, 
     auto dispatcher = impl_->options.dispatcher;
 
     impl_->exclusiveOpInFlight = true;
-    impl_->worker.enqueue([self, aliveFlag, queue, dispatcher, absTarget = *absTarget, snap, validatedPtr, atomicOpts,
-                           beforeWrite, capturedGen, capturedRev, cb = std::move(callback)]() mutable {
-        auto ioRes = createProjectOnDisk(absTarget, snap, atomicOpts, beforeWrite);
+    impl_->worker.enqueue([self, folders = &impl_->folders, aliveFlag, queue, dispatcher, absTarget = *absTarget, snap,
+                           validatedPtr, atomicOpts, beforeWrite, capturedGen, capturedRev,
+                           cb = std::move(callback)]() mutable {
+        auto ioRes = createProjectOnDisk(absTarget, snap, atomicOpts, beforeWrite, *folders);
         Impl::postToMessageThread(self, aliveFlag, queue, dispatcher,
                                   [self, absTarget, validatedPtr, capturedGen, capturedRev, ioRes = std::move(ioRes),
                                    cb = std::move(cb)]() mutable {
@@ -1467,9 +1607,9 @@ OpenResult ProjectSession::openProject(const std::filesystem::path &projectDir)
     auto promise = std::make_shared<std::promise<LoadedProjectPayload>>();
     auto future = promise->get_future();
 
-    impl_->worker.enqueue([absDir = *absDir, minTempAge, promise]() {
+    impl_->worker.enqueue([folders = &impl_->folders, absDir = *absDir, minTempAge, promise]() {
         const auto jsonPath = absDir / utf8ToPath(kProjectFileName);
-        promise->set_value(loadProjectFromDisk(absDir, jsonPath, true, true, minTempAge, false, {}));
+        promise->set_value(loadProjectFromDisk(absDir, jsonPath, true, true, minTempAge, false, {}, folders));
     });
 
     auto payload = future.get();
@@ -1525,11 +1665,11 @@ void ProjectSession::openProjectAsync(const std::filesystem::path &projectDir, O
     auto dispatcher = impl_->options.dispatcher;
 
     impl_->exclusiveOpInFlight = true;
-    impl_->worker.enqueue([self, aliveFlag, queue, dispatcher, absDir = *absDir, minTempAge, capturedGen, capturedRev,
-                           cb = std::move(callback)]() mutable {
+    impl_->worker.enqueue([self, folders = &impl_->folders, aliveFlag, queue, dispatcher, absDir = *absDir, minTempAge,
+                           capturedGen, capturedRev, cb = std::move(callback)]() mutable {
         const auto jsonPath = absDir / utf8ToPath(kProjectFileName);
         auto payloadPtr = std::make_shared<LoadedProjectPayload>(
-            loadProjectFromDisk(absDir, jsonPath, true, true, minTempAge, false, {}));
+            loadProjectFromDisk(absDir, jsonPath, true, true, minTempAge, false, {}, folders));
         Impl::postToMessageThread(self, aliveFlag, queue, dispatcher,
                                   [self, absDir, payloadPtr, capturedGen, capturedRev, cb = std::move(cb)]() mutable {
                                       auto result = self->applyOpenCompletion(absDir, std::move(*payloadPtr),
@@ -1583,8 +1723,8 @@ OpenResult ProjectSession::openBackup(const std::filesystem::path &backupPath)
     auto future = promise->get_future();
 
     impl_->worker.enqueue([targetDir, absBackup = *absBackup, expectedId, promise]() {
-        promise->set_value(
-            loadProjectFromDisk(targetDir, absBackup, false, false, kDefaultTempCleanupMinAge, true, expectedId));
+        promise->set_value(loadProjectFromDisk(targetDir, absBackup, false, false, kDefaultTempCleanupMinAge, true,
+                                               expectedId, nullptr));
     });
 
     auto payload = future.get();
@@ -1653,8 +1793,8 @@ void ProjectSession::openBackupAsync(const std::filesystem::path &backupPath, Op
     impl_->exclusiveOpInFlight = true;
     impl_->worker.enqueue([self, aliveFlag, queue, dispatcher, targetDir, absBackup = *absBackup, expectedId,
                            capturedGen, capturedRev, cb = std::move(callback)]() mutable {
-        auto payloadPtr = std::make_shared<LoadedProjectPayload>(
-            loadProjectFromDisk(targetDir, absBackup, false, false, kDefaultTempCleanupMinAge, true, expectedId));
+        auto payloadPtr = std::make_shared<LoadedProjectPayload>(loadProjectFromDisk(
+            targetDir, absBackup, false, false, kDefaultTempCleanupMinAge, true, expectedId, nullptr));
         Impl::postToMessageThread(
             self, aliveFlag, queue, dispatcher,
             [self, targetDir, payloadPtr, capturedGen, capturedRev, cb = std::move(cb)]() mutable {
@@ -1666,7 +1806,7 @@ void ProjectSession::openBackupAsync(const std::filesystem::path &backupPath, Op
     });
 }
 
-OperationResult ProjectSession::saveProject()
+OperationResult ProjectSession::saveProject(ExternalChangePolicy policy)
 {
     if (impl_->exclusiveOpInFlight)
     {
@@ -1690,15 +1830,16 @@ OperationResult ProjectSession::saveProject()
     auto promise = std::make_shared<std::promise<OperationResult>>();
     auto future = promise->get_future();
 
-    impl_->worker.enqueue([targetDir, snap, atomicOpts, minTempAge, beforeWrite, promise]() {
-        promise->set_value(saveProjectOnDisk(targetDir, snap, atomicOpts, minTempAge, beforeWrite));
+    impl_->worker.enqueue([folders = &impl_->folders, policy, targetDir, snap, atomicOpts, minTempAge, beforeWrite,
+                           promise]() {
+        promise->set_value(saveProjectOnDisk(targetDir, snap, atomicOpts, minTempAge, beforeWrite, policy, *folders));
     });
 
     auto ioRes = future.get();
     return impl_->applySaveCompletion(capturedGen, capturedRev, targetDir, std::move(ioRes));
 }
 
-void ProjectSession::saveProjectAsync(OperationCallback callback)
+void ProjectSession::saveProjectAsync(OperationCallback callback, ExternalChangePolicy policy)
 {
     if (impl_->exclusiveOpInFlight)
     {
@@ -1729,9 +1870,10 @@ void ProjectSession::saveProjectAsync(OperationCallback callback)
     auto queue = impl_->completions;
     auto dispatcher = impl_->options.dispatcher;
 
-    impl_->worker.enqueue([self, aliveFlag, queue, dispatcher, targetDir, snap, capturedRev, capturedGen, atomicOpts,
-                           minTempAge, beforeWrite, cb = std::move(callback)]() mutable {
-        auto ioRes = saveProjectOnDisk(targetDir, snap, atomicOpts, minTempAge, beforeWrite);
+    impl_->worker.enqueue([self, folders = &impl_->folders, policy, aliveFlag, queue, dispatcher, targetDir, snap,
+                           capturedRev, capturedGen, atomicOpts, minTempAge, beforeWrite,
+                           cb = std::move(callback)]() mutable {
+        auto ioRes = saveProjectOnDisk(targetDir, snap, atomicOpts, minTempAge, beforeWrite, policy, *folders);
         Impl::postToMessageThread(
             self, aliveFlag, queue, dispatcher,
             [self, capturedGen, capturedRev, targetDir, ioRes = std::move(ioRes), cb = std::move(cb)]() mutable {
@@ -1770,8 +1912,10 @@ OperationResult ProjectSession::saveProjectAs(const std::filesystem::path &targe
     auto promise = std::make_shared<std::promise<SaveAsIoOutput>>();
     auto future = promise->get_future();
 
-    impl_->worker.enqueue([absTarget = *absTarget, sourceDir, snap, atomicOpts, beforeWrite, copyHook, promise]() {
-        promise->set_value(saveProjectAsOnDisk(absTarget, sourceDir, snap, atomicOpts, beforeWrite, copyHook));
+    impl_->worker.enqueue([folders = &impl_->folders, absTarget = *absTarget, sourceDir, snap, atomicOpts, beforeWrite,
+                           copyHook, promise]() {
+        promise->set_value(
+            saveProjectAsOnDisk(absTarget, sourceDir, snap, atomicOpts, beforeWrite, copyHook, *folders));
     });
 
     auto output = future.get();
@@ -1814,9 +1958,10 @@ void ProjectSession::saveProjectAsAsync(const std::filesystem::path &targetDir, 
     auto dispatcher = impl_->options.dispatcher;
 
     impl_->exclusiveOpInFlight = true;
-    impl_->worker.enqueue([self, aliveFlag, queue, dispatcher, absTarget = *absTarget, sourceDir, snap, capturedRev,
-                           capturedGen, atomicOpts, beforeWrite, copyHook, cb = std::move(callback)]() mutable {
-        auto output = saveProjectAsOnDisk(absTarget, sourceDir, snap, atomicOpts, beforeWrite, copyHook);
+    impl_->worker.enqueue([self, folders = &impl_->folders, aliveFlag, queue, dispatcher, absTarget = *absTarget,
+                           sourceDir, snap, capturedRev, capturedGen, atomicOpts, beforeWrite, copyHook,
+                           cb = std::move(callback)]() mutable {
+        auto output = saveProjectAsOnDisk(absTarget, sourceDir, snap, atomicOpts, beforeWrite, copyHook, *folders);
         Impl::postToMessageThread(self, aliveFlag, queue, dispatcher,
                                   [self, capturedGen, capturedRev, absTarget, missing = std::move(output.missingMedia),
                                    ioRes = std::move(output.result), cb = std::move(cb)]() mutable {
@@ -1877,10 +2022,11 @@ bool ProjectSession::pollAutosave()
     // than spinning tightly on every poll.
     impl_->dirtySince = nowSteady;
 
-    impl_->worker.enqueue([self, aliveFlag, queue, dispatcher, targetDir, backupsDir, backupFile, fileName, snap,
-                           capturedRev, capturedGen, maxKeep, atomicOpts, minTempAge, beforeWrite]() {
-        auto ioRes =
-            writeAutosaveOnDisk(backupsDir, backupFile, fileName, snap, maxKeep, atomicOpts, minTempAge, beforeWrite);
+    impl_->worker.enqueue([self, folders = &impl_->folders, aliveFlag, queue, dispatcher, targetDir, backupsDir,
+                           backupFile, fileName, snap, capturedRev, capturedGen, maxKeep, atomicOpts, minTempAge,
+                           beforeWrite]() {
+        auto ioRes = writeAutosaveOnDisk(targetDir, backupsDir, backupFile, fileName, snap, maxKeep, atomicOpts,
+                                         minTempAge, beforeWrite, *folders);
         Impl::postToMessageThread(
             self, aliveFlag, queue, dispatcher,
             [self, targetDir, capturedGen, capturedRev, backupFile, ioRes = std::move(ioRes)]() mutable {

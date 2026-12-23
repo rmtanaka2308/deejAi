@@ -36,6 +36,14 @@ namespace deejai
 //     a notification are deferred rather than discarded.
 //   - Destroying ProjectSession waits for any in-flight disk write to finish
 //     and is safe even when triggered from inside an async completion callback.
+//   - A project folder is open in one session at a time on this computer, whatever
+//     the process or the path used: anywhere else, opening, creating or saving
+//     there fails with StorageErrorCode::ProjectInUse. The folder is free again when
+//     the session switches projects, is destroyed, or its process ends.
+//   - Saving never replaces a projeto.json that someone else changed: it fails with
+//     StorageErrorCode::ProjectChangedOnDisk unless called with
+//     ExternalChangePolicy::Overwrite. The messages of these two errors are in
+//     Portuguese, ready to be shown.
 class ProjectSession
 {
   public:
@@ -55,6 +63,8 @@ class ProjectSession
         // Test hooks executed on the background I/O worker thread.
         std::function<void(const std::filesystem::path &targetPath)> beforeWriteHook;
         std::function<OperationResult(const std::filesystem::path &from, const std::filesystem::path &to)> copyFileHook;
+        // Test hook: acts like a system that cannot lock a folder.
+        bool simulateNoFolderLock = false;
     };
 
     using OperationCallback = std::function<void(OperationResult)>;
@@ -87,7 +97,7 @@ class ProjectSession
     OperationResult createProject(const std::filesystem::path &targetDir, const ProjectInit &init);
     OpenResult openProject(const std::filesystem::path &projectDir);
     OpenResult openBackup(const std::filesystem::path &backupPath);
-    OperationResult saveProject();
+    OperationResult saveProject(ExternalChangePolicy policy = ExternalChangePolicy::Refuse);
     OperationResult saveProjectAs(const std::filesystem::path &targetDir);
 
     // Asynchronous operations (snapshot is copied on the message thread, I/O runs
@@ -96,7 +106,7 @@ class ProjectSession
                             OperationCallback callback = {});
     void openProjectAsync(const std::filesystem::path &projectDir, OpenCallback callback = {});
     void openBackupAsync(const std::filesystem::path &backupPath, OpenCallback callback = {});
-    void saveProjectAsync(OperationCallback callback = {});
+    void saveProjectAsync(OperationCallback callback = {}, ExternalChangePolicy policy = ExternalChangePolicy::Refuse);
     void saveProjectAsAsync(const std::filesystem::path &targetDir, OperationCallback callback = {});
 
     // Checks the configured clock and dirty state; if an autosave is due,
