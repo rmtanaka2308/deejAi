@@ -13,12 +13,18 @@ export function useMove(queue: QueuedSong[], act: (action: RoomAction) => void, 
   const latest = useRef({ queue, act, say, moving })
   useEffect(() => { latest.current = { queue, act, say, moving } })
 
+  // Known at once, because a quick drag can end before React draws its last step.
+  function change(next?: Move) {
+    latest.current.moving = next
+    setMove(next)
+  }
+
   function press(key: Key) {
     const now = latest.current
     const step = now.moving && moveKey(key, now.moving, now.queue)
     if (!step) return false
     if (!step.move) stopDrag.current?.()
-    setMove(step.move)
+    change(step.move)
     if (step.action) now.act(step.action)
     now.say(step.say)
     return true
@@ -41,7 +47,7 @@ export function useMove(queue: QueuedSong[], act: (action: RoomAction) => void, 
       return top + height / 2 < y
     }).length
     const next = moveTo(queue, songId, index)
-    if (moving?.afterId !== next.afterId || moving?.songId !== songId) setMove(next)
+    if (moving?.afterId !== next.afterId || moving?.songId !== songId) change(next)
   }
 
   function onPointerDown(event: PointerEvent, songId: string) {
@@ -93,7 +99,7 @@ export function useMove(queue: QueuedSong[], act: (action: RoomAction) => void, 
         if (latest.current.moving?.songId === song.id && press({ key: 'Enter' })) return
         event.currentTarget.focus()
         const from = startMove(queue, song.id)
-        setMove(from)
+        change(from)
         say(`Movendo ${song.name}, posição ${preview(queue, from).place} de ${queue.length}. ` +
           'Use as setas para cima e para baixo, Enter para confirmar e Esc para cancelar.')
       },
