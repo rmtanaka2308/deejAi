@@ -101,11 +101,7 @@ BenchmarkOptions parseBenchmarkOptions(const juce::String &arguments)
     for (auto raw : tokens)
     {
         const auto token = raw.unquoted();
-        if (token == "--timeline-benchmark")
-        {
-            options.enabled = true;
-        }
-        else if (token.startsWith("--output="))
+        if (token.startsWith("--output="))
         {
             const auto path = token.fromFirstOccurrenceOf("--output=", false, false).unquoted();
             if (path.isNotEmpty())
@@ -131,13 +127,10 @@ BenchmarkOptions parseBenchmarkOptions(const juce::String &arguments)
         }
     }
 
-    if (options.enabled)
-    {
-        if (options.label.isEmpty() || (options.label == "1280x720" && options.sizeMode == "maximized"))
-            options.label = options.sizeMode;
-        if (options.outputFile == juce::File{})
-            options.outputFile = juce::File::getCurrentWorkingDirectory().getChildFile("timeline-benchmark.json");
-    }
+    if (options.label.isEmpty() || (options.label == "1280x720" && options.sizeMode == "maximized"))
+        options.label = options.sizeMode;
+    if (options.outputFile == juce::File{})
+        options.outputFile = juce::File::getCurrentWorkingDirectory().getChildFile("timeline-benchmark.json");
 
     return options;
 }
@@ -309,7 +302,6 @@ void applyWindowModeAndFocus(juce::DocumentWindow *window, const BenchmarkOption
 juce::var buildBenchmarkConfigVar(const BenchmarkOptions &options, juce::Component *windowComponent)
 {
     auto *cfg = new juce::DynamicObject();
-    cfg->setProperty("enabled", options.enabled);
     cfg->setProperty("runs", options.runs);
     cfg->setProperty("sizeMode", options.sizeMode);
     cfg->setProperty("label", options.label);

@@ -1,6 +1,6 @@
 @import "../docs/design/tokens.css";
 
-body:not(.benchmark-mode) {
+body {
   font: var(--size-body)/1.5 var(--font-body);
   background: var(--surface-base);
   color: var(--text-primary);
@@ -58,22 +58,3 @@ main:has(.player) h1, .player h2, .player h3 { font-size: var(--size-title); mar
 .player button:disabled { color: var(--text-secondary); border-color: var(--border-divider); }
 .player button:focus-visible { outline: 3px solid var(--focus); outline-offset: 3px; }
 .player [role="alert"] { color: var(--warning); }
-
-body.benchmark-mode {
-  margin: 0;
-  overflow: hidden;
-  background: #0c1522;
-}
-
-body.benchmark-mode main {
-  margin: 0;
-  width: 100vw;
-  height: 100vh;
-  overflow: hidden;
-}
-
-.timeline-canvas {
-  display: block;
-  width: 100%;
-  height: 100%;
-}

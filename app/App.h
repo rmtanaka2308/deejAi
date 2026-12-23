@@ -1,0 +1,92 @@
+#pragma once
+
+#include "CommandBridge.h"
+#include "PlaybackSession.h"
+#include "ProjectAnalyses.h"
+#include "WebPage.h"
+#include <cstdint>
+#include <filesystem>
+#include <functional>
+#include <memory>
+#include <optional>
+#include <string>
+#include <utility>
+#include <vector>
+
+namespace deejai
+{
+class AppBrowser final : public Browser
+{
+  public:
+    AppBrowser(const Browser::Options &options, CommandBus &session, BridgeServices &offered);
+
+    // While the browser is hidden, these wait and go out when it shows again.
+    void publish(const juce::String &text);
+    void publishJob(const std::string &id, const juce::String &text);
+
+    // JUCE restarts its promise ids on every page, so an answer must not outlive its page.
+    int pageLoads = 0;
+
+  private:
+    void visibilityChanged() override;
+    bool pageAboutToLoad(const juce::String &url) override;
+    void newWindowAttemptingToLoad(const juce::String &) override
+    {
+    }
+
+    CommandBus &bus;
+    BridgeServices &services;
+    juce::String pendingChange;
+    std::vector<std::pair<std::string, juce::String>> pendingJobs;
+};
+
+// The whole program, except for the page it embeds.
+class App : public juce::JUCEApplication, private juce::AsyncUpdater
+{
+  public:
+    explicit App(PageFiles files) : pageFiles(files)
+    {
+    }
+    const juce::String getApplicationName() override;
+    const juce::String getApplicationVersion() override;
+    void initialise(const juce::String &arguments) override;
+    void shutdown() override;
+
+  protected:
+    static constexpr auto readyMessage = "Motor conectado.";
+    // Installed beside the program, wherever that is.
+    static std::filesystem::path beatModelPath();
+    AppBrowser *browser() const;
+
+    // The self-test (tests/SelfTest.cpp) runs this same class and changes only what is virtual here.
+    virtual Browser::Options browserOptions();
+    virtual juce::File profileFolder() const;
+    virtual void reportMissingWebView();
+    // Answers one request of the page. The answer may arrive later, while the file picker is open.
+    virtual void answer(const std::string &request, std::function<void(const juce::String &)> done);
+    virtual void publishChange(AppBrowser &target, std::uint64_t revision, const juce::String &text);
+    virtual void publishJob(AppBrowser &target, const std::string &id, const juce::String &text);
+    virtual JobManager::Preparation prepareSelfTestJob(const SelfTestJob &job);
+
+    CommandBus bus;
+
+  private:
+    std::filesystem::path projectDirectory() const;
+    void chooseMediaFile(std::function<void(std::optional<std::string>)> done);
+    void startPlayback();
+    void startJobManager();
+    void jobChanged(const JobStatus &status);
+    void handleAsyncUpdate() override;
+
+    const PageFiles pageFiles;
+    juce::ScopedMessageBox messageBox;
+    ObserverToken observer = 0;
+    std::unique_ptr<JobManager> jobs;
+    std::unique_ptr<PlaybackSession> playback;
+    std::unique_ptr<media::ProjectAnalyses> analyses;
+    // Destroyed before the bus, so a late picker answer is dropped.
+    BridgeServices services;
+    std::unique_ptr<juce::FileChooser> chooser;
+    std::unique_ptr<juce::DocumentWindow> window;
+};
+} // namespace deejai

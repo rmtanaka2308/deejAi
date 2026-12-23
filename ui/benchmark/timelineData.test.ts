@@ -1,12 +1,11 @@
 import { describe, expect, it } from 'vitest'
 import {
-  buildWaveformPyramid,
   DEFAULT_CLIP_COUNT,
   DEFAULT_TRACK_COUNT,
   generateTimelineDataset,
   RAW_WAVEFORM_SAMPLES,
-  WAVEFORM_BUCKET_SIZES,
 } from './timelineData'
+import { WAVEFORM_BUCKET_SIZES } from '../timeline/timelineModel'
 
 const UUID_V4_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/
 
@@ -38,7 +37,7 @@ describe('timeline dataset generator', () => {
     }
   })
 
-  it('produces distinct waveforms per clip and valid min/max pyramids', () => {
+  it('produces distinct waveforms per clip', () => {
     const dataset = generateTimelineDataset(4, 8, 64, 120, 42)
     const first = dataset.allClips[0].waveform.rawSamples
     const second = dataset.allClips[1].waveform.rawSamples
@@ -47,12 +46,5 @@ describe('timeline dataset generator', () => {
       if (Math.abs(first[i] - second[i]) > 1e-4) differences++
     }
     expect(differences).toBeGreaterThan(100)
-
-    const raw = new Float32Array([-0.8, 0.2, 0.9, -0.1, -0.4, 0.5, 0.1, -0.3])
-    const pyramid = buildWaveformPyramid(raw, [4])
-    expect(pyramid.levels[0][0]).toBeCloseTo(-0.8, 5)
-    expect(pyramid.levels[0][1]).toBeCloseTo(0.9, 5)
-    expect(pyramid.levels[0][2]).toBeCloseTo(-0.4, 5)
-    expect(pyramid.levels[0][3]).toBeCloseTo(0.5, 5)
   })
 })

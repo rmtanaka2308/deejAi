@@ -10,11 +10,10 @@ import {
   summarizeSamples,
   WindowStateSnapshot,
 } from './timelineBenchmark'
+import { renderBenchmarkFrame } from './benchmarkFrame'
 import { generateTimelineDataset } from './timelineData'
-import { renderTimelineFrame } from '../timeline/timelineRenderer'
 
 export interface BenchmarkConfig {
-  enabled: boolean
   runs: number
   sizeMode: string
   label: string
@@ -77,7 +76,6 @@ export function TimelineBenchmarkApp({ config }: { config: BenchmarkConfig }) {
   const canvasRef = useRef<HTMLCanvasElement | null>(null)
 
   useEffect(() => {
-    document.body.classList.add('benchmark-mode')
     const canvas = canvasRef.current
     if (!canvas) return
     const ctx = canvas.getContext('2d', { alpha: false })
@@ -124,7 +122,7 @@ export function TimelineBenchmarkApp({ config }: { config: BenchmarkConfig }) {
           dataset.totalBeats,
           dataset.trackCount,
         )
-        renderTimelineFrame(ctx, dataset, viewport, dpr, {
+        renderBenchmarkFrame(ctx, dataset, viewport, dpr, {
           playheadBeat,
           statusLabel: 'Aquecendo…',
         })
@@ -151,7 +149,7 @@ export function TimelineBenchmarkApp({ config }: { config: BenchmarkConfig }) {
             dataset.totalBeats,
             dataset.trackCount,
           )
-          renderTimelineFrame(ctx, dataset, viewport, dpr, {
+          renderBenchmarkFrame(ctx, dataset, viewport, dpr, {
             playheadBeat,
             statusLabel: 'Aquecendo…',
           })
@@ -196,7 +194,7 @@ export function TimelineBenchmarkApp({ config }: { config: BenchmarkConfig }) {
                 dataset.totalBeats,
                 dataset.trackCount,
               )
-              renderTimelineFrame(ctx, dataset, viewport, dpr, {
+              renderBenchmarkFrame(ctx, dataset, viewport, dpr, {
                 playheadBeat,
                 heavyControl: scenario.heavyControl,
                 statusLabel: `${scenario.id} · aquecimento`,
@@ -242,7 +240,7 @@ export function TimelineBenchmarkApp({ config }: { config: BenchmarkConfig }) {
               )
 
               const drawStart = performance.now()
-              const metrics = renderTimelineFrame(ctx, dataset, viewport, dpr, {
+              const metrics = renderBenchmarkFrame(ctx, dataset, viewport, dpr, {
                 playheadBeat,
                 heavyControl: scenario.heavyControl,
                 statusLabel: `${scenario.id} · ${r + 1}/${runsPerScenario}`,
@@ -391,7 +389,6 @@ export function TimelineBenchmarkApp({ config }: { config: BenchmarkConfig }) {
     return () => {
       signal.cancelled = true
       window.removeEventListener('resize', onResize)
-      document.body.classList.remove('benchmark-mode')
     }
   }, [config])
 

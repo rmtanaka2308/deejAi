@@ -1,47 +1,13 @@
+import { buildWaveformPyramid, type TimelineClip, type TimelineModel, type TimelineTrack } from '../timeline/timelineModel'
+
 export const DEFAULT_TRACK_COUNT = 32
 export const DEFAULT_CLIP_COUNT = 500
 export const DEFAULT_TOTAL_BEATS = 512 // 128 bars in 4/4
 export const DEFAULT_BPM = 120
 export const RAW_WAVEFORM_SAMPLES = 4096
-export const WAVEFORM_BUCKET_SIZES = [4, 16, 64, 256] as const
 
-export interface WaveformPyramid {
-  rawSamples: Float32Array
-  /** Interleaved [min, max] pairs for each bucket size in WAVEFORM_BUCKET_SIZES. */
-  levels: Float32Array[]
-  bucketSizes: readonly number[]
-}
-
-export interface TimelineTrack {
-  id: string
-  name: string
-  color: string
-  muted: boolean
-  solo: boolean
-  clips: TimelineClip[]
-}
-
-export interface TimelineClip {
-  id: string
-  trackId: string
-  name: string
-  startBeat: number
-  durationBeats: number
-  fadeInBeats: number
-  fadeOutBeats: number
-  muted: boolean
-  selected: boolean
-  color: string
-  waveform: WaveformPyramid
-}
-
-export interface TimelineDataset {
-  totalBeats: number
-  bpm: number
-  tracks: TimelineTrack[]
+export interface TimelineDataset extends TimelineModel {
   allClips: TimelineClip[]
-  clipCount: number
-  trackCount: number
   generationTimeMs: number
 }
 
@@ -91,31 +57,6 @@ function deterministicUuid(rng: () => number): string {
     if (i === 3 || i === 5 || i === 7 || i === 9) out += '-'
   }
   return out
-}
-
-export function buildWaveformPyramid(
-  rawSamples: Float32Array,
-  bucketSizes: readonly number[] = WAVEFORM_BUCKET_SIZES,
-): WaveformPyramid {
-  const levels = bucketSizes.map(bucketSize => {
-    const bucketCount = Math.ceil(rawSamples.length / bucketSize)
-    const pairs = new Float32Array(bucketCount * 2)
-    for (let b = 0; b < bucketCount; b++) {
-      const start = b * bucketSize
-      const end = Math.min(rawSamples.length, start + bucketSize)
-      let min = Infinity
-      let max = -Infinity
-      for (let i = start; i < end; i++) {
-        const s = rawSamples[i]
-        if (s < min) min = s
-        if (s > max) max = s
-      }
-      pairs[b * 2] = min === Infinity ? 0 : min
-      pairs[b * 2 + 1] = max === -Infinity ? 0 : max
-    }
-    return pairs
-  })
-  return { rawSamples, levels, bucketSizes }
 }
 
 function generateClipWaveform(rng: () => number, styleIndex: number, sampleCount: number): Float32Array {

@@ -12,12 +12,25 @@ import {
   TRACK_HEIGHT_PX,
   ViewportState,
 } from './timelineCoords'
-import { TimelineClip, TimelineDataset } from '../benchmark/timelineData'
+import type { TimelineClip, TimelineModel } from './timelineModel'
+
+export interface ClipBox {
+  x: number
+  y: number
+  width: number
+  height: number
+}
+
+/** Draws the body of a clip and its waveform, and returns how many waveform points it drew. */
+export type DrawClip = (
+  ctx: CanvasRenderingContext2D, clip: TimelineClip, box: ClipBox, viewport: ViewportState) => number
 
 export interface RenderOptions {
   playheadBeat: number
-  heavyControl?: boolean
-  statusLabel?: string
+  /** Another way to draw the clips. The default is drawClip. */
+  drawClip?: DrawClip
+  /** Also draws the tracks and clips that are off screen. */
+  drawHidden?: boolean
 }
 
 export interface RenderFrameMetrics {
@@ -26,7 +39,7 @@ export interface RenderFrameMetrics {
   waveformPoints: number
 }
 
-const COLORS = {
+export const COLORS = {
   surfaceBase: '#0c1522',
   surfacePanel: '#142336',
   surfaceRaised: '#213650',
@@ -43,12 +56,12 @@ const COLORS = {
   clipMutedAlpha: 0.1,
 } as const
 
-const FONT_BODY = '"Segoe UI", system-ui, sans-serif'
+export const FONT_BODY = '"Segoe UI", system-ui, sans-serif'
 const FONT_NUMBER = 'Consolas, monospace'
 
 const rgbaCache = new Map<string, string>()
 
-function hexToRgba(hex: string, alpha: number): string {
+export function hexToRgba(hex: string, alpha: number): string {
   const key = `${hex}_${alpha}`
   const cached = rgbaCache.get(key)
   if (cached) return cached
@@ -61,7 +74,7 @@ function hexToRgba(hex: string, alpha: number): string {
   return value
 }
 
-function drawRoundedRect(
+export function drawRoundedRect(
   ctx: CanvasRenderingContext2D,
   x: number,
   y: number,
@@ -83,7 +96,7 @@ function drawRoundedRect(
   ctx.closePath()
 }
 
-function drawWaveformOptimized(
+function drawWaveform(
   ctx: CanvasRenderingContext2D,
   clip: TimelineClip,
   clipX: number,
@@ -163,38 +176,6 @@ function drawWaveformOptimized(
   return drawn
 }
 
-function drawWaveformUnoptimized(
-  ctx: CanvasRenderingContext2D,
-  clip: TimelineClip,
-  clipX: number,
-  clipWidth: number,
-  waveTop: number,
-  waveHeight: number,
-): number {
-  // Deliberately skips mipmaps and viewport clipping while adding shadows and double passes.
-  const raw = clip.waveform.rawSamples
-  const midY = waveTop + waveHeight * 0.5
-  const halfHeight = waveHeight * 0.44
-  const step = 4
-  let points = 0
-  ctx.save()
-  ctx.shadowColor = clip.color
-  ctx.shadowBlur = 8
-  ctx.strokeStyle = clip.color
-  ctx.lineWidth = 1.25
-  ctx.beginPath()
-  for (let i = 0; i < raw.length; i += step) {
-    const px = clipX + (i / (raw.length - 1)) * clipWidth
-    const py = midY - raw[i] * halfHeight
-    if (i === 0) ctx.moveTo(px, py)
-    else ctx.lineTo(px, py)
-    points++
-  }
-  ctx.stroke()
-  ctx.restore()
-  return points
-}
-
 function drawFadeHandles(
   ctx: CanvasRenderingContext2D,
   clip: TimelineClip,
@@ -227,14 +208,37 @@ function drawFadeHandles(
   }
 }
 
+export const drawClip: DrawClip = (ctx, clip, { x, y, width, height }, viewport) => {
+  const bgAlpha = clip.muted ? COLORS.clipMutedAlpha : COLORS.clipBgAlpha
+  ctx.fillStyle = hexToRgba(clip.color, bgAlpha)
+  if (width >= 8) {
+    drawRoundedRect(ctx, x, y, width, height, 4)
+    ctx.fill()
+    ctx.strokeStyle = clip.selected ? COLORS.focus : hexToRgba(clip.color, 0.78)
+    ctx.lineWidth = clip.selected ? 2 : 1
+    ctx.stroke()
+  } else {
+    ctx.fillRect(x, y, width, height)
+    ctx.strokeStyle = hexToRgba(clip.color, 0.72)
+    ctx.lineWidth = 1
+    ctx.strokeRect(x + 0.5, y + 0.5, Math.max(1, width - 1), height - 1)
+  }
+
+  const headerH = width >= 30 ? 14 : 2
+  const points = drawWaveform(ctx, clip, x, width, y + headerH, Math.max(8, height - headerH - 2),
+    HEADER_WIDTH_PX, viewport.viewWidthPx)
+  drawFadeHandles(ctx, clip, x, y, width, height, viewport.pixelsPerBeat)
+  return points
+}
+
 export function renderTimelineFrame(
   ctx: CanvasRenderingContext2D,
-  dataset: TimelineDataset,
+  dataset: TimelineModel,
   viewport: ViewportState,
   dpr: number,
   options: RenderOptions,
 ): RenderFrameMetrics {
-  const heavyControl = options.heavyControl === true
+  const { drawHidden = false, drawClip: draw = drawClip } = options
   const viewW = viewport.viewWidthPx
   const viewH = viewport.viewHeightPx
   const timelineW = getTimelineWidthPx(viewW, HEADER_WIDTH_PX)
@@ -260,8 +264,8 @@ export function renderTimelineFrame(
   ctx.rect(HEADER_WIDTH_PX, RULER_HEIGHT_PX, timelineW, trackAreaH)
   ctx.clip()
 
-  const firstTrackToDraw = heavyControl ? 0 : visibleRange.first
-  const lastTrackToDraw = heavyControl ? dataset.trackCount - 1 : visibleRange.last
+  const firstTrackToDraw = drawHidden ? 0 : visibleRange.first
+  const lastTrackToDraw = drawHidden ? dataset.trackCount - 1 : visibleRange.last
 
   // 1. Track lane backgrounds.
   for (let t = firstTrackToDraw; t <= lastTrackToDraw; t++) {
@@ -302,55 +306,13 @@ export function renderTimelineFrame(
       const clip = track.clips[c]
       const inHorizView = isClipVisible(clip.startBeat, clip.durationBeats, visibleStartBeat, visibleEndBeat)
       if (trackVisible && inHorizView) visibleClips++
-      if (!heavyControl && !inHorizView) continue
+      if (!drawHidden && !inHorizView) continue
 
       const clipX = beatToX(clip.startBeat, viewport.scrollBeat, viewport.pixelsPerBeat, HEADER_WIDTH_PX)
       const clipW = Math.max(2, clip.durationBeats * viewport.pixelsPerBeat)
       drawnClips++
 
-      if (heavyControl) {
-        ctx.save()
-        ctx.shadowColor = 'rgba(0, 0, 0, 0.6)'
-        ctx.shadowBlur = 10
-        drawRoundedRect(ctx, clipX, clipY, clipW, clipH, 5)
-        ctx.fillStyle = hexToRgba(clip.color, COLORS.clipBgAlpha)
-        ctx.fill()
-        ctx.lineWidth = 1.5
-        ctx.strokeStyle = clip.color
-        ctx.stroke()
-        ctx.restore()
-        waveformPoints += drawWaveformUnoptimized(ctx, clip, clipX, clipW, clipY + 14, clipH - 16)
-      } else {
-        const bgAlpha = clip.muted ? COLORS.clipMutedAlpha : COLORS.clipBgAlpha
-        ctx.fillStyle = hexToRgba(clip.color, bgAlpha)
-        if (clipW >= 8) {
-          drawRoundedRect(ctx, clipX, clipY, clipW, clipH, 4)
-          ctx.fill()
-          ctx.strokeStyle = clip.selected ? COLORS.focus : hexToRgba(clip.color, 0.78)
-          ctx.lineWidth = clip.selected ? 2 : 1
-          ctx.stroke()
-        } else {
-          ctx.fillRect(clipX, clipY, clipW, clipH)
-          ctx.strokeStyle = hexToRgba(clip.color, 0.72)
-          ctx.lineWidth = 1
-          ctx.strokeRect(clipX + 0.5, clipY + 0.5, Math.max(1, clipW - 1), clipH - 1)
-        }
-
-        const headerH = clipW >= 30 ? 14 : 2
-        const waveTop = clipY + headerH
-        const waveH = Math.max(8, clipH - headerH - 2)
-        waveformPoints += drawWaveformOptimized(
-          ctx,
-          clip,
-          clipX,
-          clipW,
-          waveTop,
-          waveH,
-          HEADER_WIDTH_PX,
-          viewW,
-        )
-        drawFadeHandles(ctx, clip, clipX, clipY, clipW, clipH, viewport.pixelsPerBeat)
-      }
+      waveformPoints += draw(ctx, clip, { x: clipX, y: clipY, width: clipW, height: clipH }, viewport)
 
       if (clipW >= 44) {
         const labelX = Math.max(clipX + 6, HEADER_WIDTH_PX + 4)
@@ -496,25 +458,6 @@ export function renderTimelineFrame(
     ctx.stroke()
   }
   ctx.restore()
-
-  // Small benchmark badge in the top-right corner of the ruler (only shown during benchmark runs).
-  if (options.statusLabel) {
-    ctx.save()
-    ctx.font = `600 11px ${FONT_BODY}`
-    const textW = ctx.measureText(options.statusLabel).width
-    const badgeW = textW + 16
-    const badgeX = viewW - badgeW - 8
-    drawRoundedRect(ctx, badgeX, 6, badgeW, 22, 4)
-    ctx.fillStyle = hexToRgba(COLORS.surfaceBase, 0.88)
-    ctx.fill()
-    ctx.strokeStyle = heavyControl ? COLORS.danger : COLORS.action
-    ctx.lineWidth = 1
-    ctx.stroke()
-    ctx.fillStyle = COLORS.textPrimary
-    ctx.textBaseline = 'middle'
-    ctx.fillText(options.statusLabel, badgeX + 8, 17)
-    ctx.restore()
-  }
 
   return { visibleClips, drawnClips, waveformPoints }
 }
