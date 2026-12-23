@@ -297,7 +297,8 @@ void PlaybackEngine::Impl::updateClip(const Clip &model, const Id &trackId, bool
 
 void PlaybackEngine::Impl::sync(const ProjectSnapshot &snapshot)
 {
-    PlaybackGain::publish(edit->getMasterPluginList(), snapshot.master.volumeDb, snapshot.master.automation);
+    PlaybackGain::publish(edit->getMasterPluginList(), snapshot.master.volumeDb, snapshot.master.effects,
+                          snapshot.master.automation, rate);
     const bool changed = tempo != snapshot.tempo;
     if (changed)
     {
@@ -328,7 +329,7 @@ void PlaybackEngine::Impl::sync(const ProjectSnapshot &snapshot)
             trackIt = tracks.emplace(model.id, std::move(inserted)).first;
         }
         auto &track = trackIt->second;
-        PlaybackGain::publish(track->pluginList, model.mixer.volumeDb, model.automation);
+        PlaybackGain::publish(track->pluginList, model.mixer.volumeDb, model.effects, model.automation, rate);
         const auto order = te::getAudioTracks(*edit);
         if (order.indexOf(track.get()) != order.indexOf(previous) + 1)
             edit->moveTrack(track.get(), point);
@@ -554,6 +555,9 @@ PlaybackEngine::StereoBuffer PlaybackEngine::render(std::int64_t start, int fram
     params.useMasterPlugins = true;
     params.ditheringEnabled = false;
     params.checkNodesForAudio = false;
+    PlaybackGain::beginRender(impl->edit->getMasterPluginList());
+    for (const auto &[id, track] : impl->tracks)
+        PlaybackGain::beginRender(track->pluginList);
     auto task = te::render_utils::createRenderTask(params, "Playback", nullptr, nullptr);
     if (!task)
         throw std::runtime_error("Cannot create render task");

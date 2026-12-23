@@ -1,4 +1,4 @@
-add_library(audio STATIC AudioVersion.cpp MasterLimiter.cpp PlaybackEngine.cpp AudioOutput.cpp PlaybackSession.cpp)
+add_library(audio STATIC AudioVersion.cpp Equalizer.cpp MasterLimiter.cpp PlaybackEngine.cpp AudioOutput.cpp PlaybackSession.cpp)
 target_include_directories(audio PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}")
 target_link_libraries(audio PUBLIC core PRIVATE deejai_tracktion)
 
