@@ -408,12 +408,59 @@ export type CommandError = {
   message: string
 }
 
+export type Channel = {
+  id: string
+  name: string
+  mixer: Mixer
+}
+
+export type ChangedMedia = {
+  index: Index
+  item: MediaItem
+}
+
+export type ChangedChannel = {
+  index: Index
+  item: Channel
+}
+
+export type ChangedEffect = {
+  targetId: string
+  index: Index
+  item: Effect
+}
+
+export type ChangedClip = {
+  trackId: string
+  index: Index
+  item: Clip
+}
+
+export type ChangedCurve = {
+  targetId: string
+  param: string
+  points: Array<AutomationPoint>
+}
+
+export type ProjectChanges = {
+  removed: Array<string>
+  tempo?: Tempo
+  masterVolumeDb?: VolumeDb
+  media: Array<ChangedMedia>
+  tracks: Array<ChangedChannel>
+  buses: Array<ChangedChannel>
+  effects: Array<ChangedEffect>
+  clips: Array<ChangedClip>
+  curves: Array<ChangedCurve>
+}
+
 export type ChangeEvent = {
   projectId: string
   revision: Index
   canUndo: boolean
   canRedo: boolean
   affectedIds: Array<string>
+  changes?: ProjectChanges
 }
 
 export type JobKind = "self_test" | "import_media" | "analyze_media"

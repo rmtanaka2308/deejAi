@@ -38,7 +38,7 @@ Uma curva muda o volume ou o ganho de uma banda do EQ ao longo da música, na fa
 - Os pontos podem vir em qualquer ordem. Uma batida repetida no mesmo comando é recusada com `InvalidValue`, porque não dá para saber qual valor vale. Batidas que ficam iguais ao arredondar para nove casas contam como repetidas. Para um salto, use duas batidas próximas.
 - Não há limite próprio de pontos. Valem o de 1 MiB por pedido e o de 64 MiB por projeto salvo.
 - `clear_automation` remove a curva inteira do parâmetro. Se não havia curva, responde `ok` e não cria passo de desfazer.
-- No retrato, `automation` só aparece em canais com curva, e as curvas vêm em ordem alfabética de `param`. O evento de mudança traz o id da faixa ou `master` em `affectedIds`.
+- No retrato, `automation` só aparece em canais com curva, e as curvas vêm em ordem alfabética de `param`. O evento de mudança traz o id da faixa ou `master` em `affectedIds` e a curva em `changes`.
 
 O que a curva significa está em [docs/engenharia.md](../docs/engenharia.md).
 
@@ -58,6 +58,43 @@ Um clipe pode tocar mais rápido ou mais devagar que o original, sem mudar o tom
 - **Por enquanto** o motor deixa em silêncio o clipe com velocidade diferente de 1.
 
 A conta de onde um clipe começa e termina fica em `core/ClipTime.h`. Quem precisar dela usa `heardRange`.
+
+## O que mudou em cada evento
+
+Cada mudança do projeto gera um evento `projectChanged` com `projectId`, a nova `revision`, `canUndo`, `canRedo`, `affectedIds` e `changes`. `changes` leva o estado novo do que mudou desde a revisão anterior, para ninguém reler o projeto inteiro a cada movimento de um arraste. Um grupo, um desfazer ou um refazer é um evento só. Por enquanto, a interface só usa os ids e ainda relê o projeto.
+
+Neste exemplo, um clipe foi para o começo de outra faixa e voltou à velocidade original, outro clipe foi apagado, a primeira faixa perdeu a curva de volume e o master baixou 3 dB:
+
+```json
+{"removed":["00000000-0000-4000-8000-000000000005"],
+ "masterVolumeDb":-3,
+ "media":[],"tracks":[],"buses":[],"effects":[],
+ "clips":[{"trackId":"00000000-0000-4000-8000-000000000003","index":0,"item":{
+   "id":"00000000-0000-4000-8000-000000000004","mediaId":"00000000-0000-4000-8000-000000000001","startBeat":8,
+   "sourceOffsetSamples":0,"lengthSamples":96000,"fadeInBeats":0,"fadeOutBeats":0}}],
+ "curves":[{"targetId":"00000000-0000-4000-8000-000000000002","param":"volumeDb","points":[]}]}
+```
+
+| Campo | O que traz |
+| --- | --- |
+| `removed` | Ids do que saiu do projeto. O que estava dentro de uma faixa ou de um barramento removido sai junto e não aparece aqui |
+| `media`, `tracks`, `buses`, `effects`, `clips` | Cada objeto novo, alterado ou que mudou de lugar: `item` é o objeto inteiro, e `index` é a posição dele na lista depois da mudança. `trackId` ou `targetId` (faixa, barramento ou `master`) diz de quem é a lista |
+| `curves` | Cada curva de automação alterada, com todos os pontos. Sem pontos, a curva não existe mais |
+| `tempo`, `masterVolumeDb` | Só aparecem quando alguém os edita |
+
+Em `tracks` e `buses`, `item` traz só `id`, `name` e `mixer`. O que a faixa contém vem nas outras listas, e só o que mudou.
+
+Um objeto também pode vir igual ao que era, quando a mesma edição o altera e o devolve ao estado anterior.
+
+### Como montar o projeto
+
+Só aplique `changes` sobre a revisão imediatamente anterior do mesmo projeto. Em qualquer outro caso, releia.
+
+1. Tire das listas os objetos de `removed`, com tudo o que contêm, e também os que vêm nas listas do evento, onde quer que estejam.
+2. Ponha cada `item` na posição `index` da lista dele, na ordem em que aparecem. Uma faixa ou um barramento que já existia mantém o que continha. Se for novo, ou se o id também estiver em `removed` porque ele foi refeito, começa vazio.
+3. Troque as curvas citadas. Elas ficam em ordem alfabética de `param`, e um canal sem curva não tem `automation`.
+
+**Sem `changes`, releia o projeto.** Isso acontece quando a mudança passa de 500 objetos, contando os removidos, como ao desfazer um grupo enorme, porque o evento poderia ficar maior que o próprio projeto. Acontece também quando ela tem um valor que o JSON não representa.
 
 ## Assinaturas
 
@@ -170,4 +207,5 @@ Por isso a ponte tem uma versão de `handleRequest` que responde por função de
 1. Acrescente o comando tipado ao motor e defina o objeto em `$defs`, com `kind.const` igual a `commandName()`. Liste os campos obrigatórios, feche o objeto com `additionalProperties: false` e inclua a referência em `Command.oneOf`.
 2. Faça a conversão em `CommandBridge.cpp` e acrescente um caso com valores distintos em `ContractTests.cpp`. Se usar uma palavra-chave nova, implemente-a em `Validation.cpp` e `generate.mjs` com testes.
 3. Na raiz, rode `node contract/generate.mjs` e versione `ui/contract.generated.ts`. Para conferir sem alterar arquivos, rode `node contract/generate.mjs --check`. A CI e o CTest fazem essa conferência.
-4. Se houver um código de erro novo, atualize o esquema, o mapeamento C++ e a mensagem em `ui/commands.ts`. Rode `build.cmd debug` e `build.cmd release`.
+4. Acrescente o comando à sequência aleatória de `ChangeEventTests.cpp`, que falha enquanto ele não estiver lá. Ela prova que o evento conta tudo o que o comando muda.
+5. Se houver um código de erro novo, atualize o esquema, o mapeamento C++ e a mensagem em `ui/commands.ts`. Rode `build.cmd debug` e `build.cmd release`.
