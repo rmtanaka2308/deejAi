@@ -17,9 +17,9 @@ O `PlaybackEngine` recebe retratos válidos do `CommandBus`. O `Edit` é descart
 
 O motor publica a pausa ou a parada antes de parar o cursor do Tracktion. Na troca de mídia ativa, suspende o avanço antes de liberar o contexto. Se os nós devolverem silêncio nesse intervalo, o bloco termina com a cauda do som anterior sem avançar a música. Cada retomada recebe um número no mesmo valor atômico, para distinguir o bloco antigo mesmo quando a pausa e a retomada acontecem antes de ele terminar.
 
-A transição linear dura cerca de 4 ms (192 amostras a 48 kHz). Na saída, o último valor de cada canal cai até zero. A entrada de cada voz usa a rampa complementar a partir da amostra pedida. A cauda não consome tempo da música e continua mesmo se o próximo bloco já estiver fora dos clipes. Outro salto reinicia a transição do último valor que saiu. O grafo permanece preparado entre pausas para evitar liberar nós nas threads de áudio.
+A transição linear dura cerca de 4 ms (192 amostras a 48 kHz). Na saída, o último valor de cada canal cai até zero, ou mais depressa se faltar espaço sob o teto do limitador. A entrada de cada voz usa a rampa complementar a partir da amostra pedida. A cauda não consome tempo da música e continua mesmo se o próximo bloco já estiver fora dos clipes. Outro salto reinicia a transição do último valor que saiu. O grafo permanece preparado entre pausas para evitar liberar nós nas threads de áudio.
 
-O [patch 0002](../third_party/tracktion/patches/0002-transporte-hospedado.patch) entrega a posição efetiva do bloco e permite substituir o fade de 40 amostras do `WaveNodeRealTime`. Na saída da mistura já seria tarde para recuperar o primeiro ataque. Só o nosso motor hospedado usa essa opção. O nó reserva espaço na preparação e lê duas amostras anteriores no mesmo acesso. O início do clipe e ataques após silêncio entram inteiros. Sobre um som contínuo, o motor estima um impulso isolado pela diferença entre a primeira amostra e a média das vizinhas. Preserva a diferença quando ela supera quatro vezes a variação local. Essa estimativa não identifica todo tipo de ataque musical.
+O [patch 0002](../third_party/tracktion/patches/0002-transporte-hospedado.patch) entrega a posição efetiva do bloco e permite substituir o fade de 40 amostras do `WaveNodeRealTime`. Na saída da mistura já seria tarde para recuperar o primeiro ataque. Só o nosso motor hospedado usa essa opção. O nó reserva espaço na preparação e lê duas amostras anteriores no mesmo acesso. O início do clipe e ataques após silêncio entram inteiros, salvo o arredondamento de 0,25 ms descrito em [Limitador do master](#limitador-do-master). Sobre um som contínuo, o motor estima um impulso isolado pela diferença entre a primeira amostra e a média das vizinhas. Preserva a diferença quando ela supera quatro vezes a variação local. Essa estimativa não identifica todo tipo de ataque musical.
 
 No teste com seno de 125 Hz, pico de 0,5 e salto entre fases opostas, o maior degrau natural é 0,00818. Com 40 amostras o salto chegou a 0,0250. Com 4 ms ficou em 0,00698, abaixo do limite de 0,01227 (1,5 vez o natural), e a rampa termina dentro de um bloco de 256 amostras a 48 kHz. O teste com blocos de 64 cobre a continuação da rampa.
 
@@ -47,12 +47,46 @@ Clipes sobrepostos se somam, inclusive na mesma faixa. Pan, mudo, solo, barramen
 
 ### Volume da faixa e do master
 
-Na reprodução e na renderização, o ganho da faixa multiplica a soma dos clipes dela. O ganho do master multiplica a soma das faixas. Cada estágio converte `volumeDb` em `10^(dB/20)`, com silêncio exato em −120 dB. Uma faixa em −6 dB e o master em −3 dB dão −9 dB. Os valores positivos podem levar a mistura acima do máximo da saída. Ainda não há limitador.
+Na reprodução e na renderização, o ganho da faixa multiplica a soma dos clipes dela. O ganho do master multiplica a soma das faixas. Cada estágio converte `volumeDb` em `10^(dB/20)`, com silêncio exato em −120 dB. Uma faixa em −6 dB e o master em −3 dB dão −9 dB. Os valores positivos podem levar a mistura acima do máximo da saída. O limitador do master segura o excesso.
 
 O grafo usa uma instância de `PlaybackGain` por faixa e outra no master. O controle de volume nativo do Tracktion trabalha com a posição do fader e suaviza o ganho por 15 ms. Isso deslocaria os pontos de uma futura curva linear em dB. Por isso o motor controla o ganho diretamente e deixa o controle nativo do master em 0 dB.
 
 `apply` converte o volume na thread de mensagens. O retrato de cada canal cabe em um `float` atômico sem lock. A troca de valor não remonta o grafo nem transfere memória para a thread de áudio liberar. Cada instância lê o valor ao processar o bloco. Durante a reprodução, uma mudança faz uma rampa linear de ganho de 4 ms a partir do valor que já saiu, mesmo que precise de vários blocos. Em um salto, o novo ataque já recebe o ganho de destino e o transporte cuida da cauda anterior. A renderização usa o valor de destino desde a primeira amostra e não avança a rampa da reprodução.
 
+### Limitador do master
+
+O `MasterLimiter` mantém o pico real (o ponto mais alto da onda, inclusive entre duas amostras) abaixo de −1 dBTP. É uma proteção fixa, sempre ligada, e não tem relação com o efeito `limiter` do modelo, que a pessoa escolhe. Os dois canais recebem o mesmo ganho, para a imagem estéreo não andar. Som que não chega ao teto sai com as mesmas amostras.
+
+Ele atua depois do volume do master e da emenda do transporte, porque a emenda também soma som. O alvo interno é −1,1 dBTP, com 0,1 dB de folga para o erro do detector, que calcula 7 pontos entre cada par de amostras a partir de 32 vizinhas.
+
+| Etapa | Tempo a 48 kHz | Motivo |
+| --- | --- | --- |
+| Olhar à frente | 60 amostras (1,25 ms) | 16 para calcular o pico e 44 para baixar o ganho antes dele |
+| Queda do ganho | 44 amostras (0,9 ms) | O próprio pico encobre uma queda tão curta |
+| Espera | 25 ms, um ciclo de 40 Hz | Sem ela, o ganho sobe e desce dentro de cada ciclo do grave e distorce |
+| Volta | Constante de 100 ms | Sem degrau que vire estalo |
+
+**Posição e atraso.** O grafo trabalha 60 amostras à frente da saída. Ele ganha essa dianteira na passada que começa a tocar ou salta: o motor vê o pedido no cursor e pede 60 amostras a mais. Se o pedido chegar depois dessa leitura, o motor completa o bloco com outra passada. Tocar, pausar e saltar não ganham atraso, e `position()` continua informando a próxima amostra da saída. Na pausa, o que já foi calculado e ainda não saiu é descartado. Uma edição durante a reprodução é ouvida 1,25 ms mais tarde.
+
+**Salto.** O limitador recomeça sem a redução de ganho anterior. Se a cauda do som antigo e o som novo não couberem juntos sob o teto, a cauda cede. Depois de um som próximo do teto, a entrada do som novo é arredondada em 12 amostras (0,25 ms). Sem isso, o degrau faria a onda passar do teto em volta dele.
+
+**Exceção conhecida.** Um salto que sai de um som agudo muito alto, ou que entra no meio de um, pode passar de −1 dBTP entre duas amostras por um instante, porque o que já foi ouvido não pode ser corrigido. Em 12 mil saltos simulados com o limitador e o transporte, o pior caso foi −0,51 dBTP. O teste exige que nunca chegue a 0 dBTP.
+
+**Renderização.** Cada `render` usa um limitador próprio, que começa sem redução de ganho. Por isso, ele não interfere na reprodução nem depende do tamanho do bloco. Dois trechos renderizados separados podem ficar com ganhos diferentes na divisa. A exportação da fase 3A precisa renderizar a música inteira de uma vez ou manter o mesmo limitador entre os trechos.
+
+Amostras inválidas (NaN, infinito ou acima de +120 dBFS) viram silêncio antes do cálculo.
+
+Custo medido em Release, em um Ryzen 7 3800X, com blocos de 256 amostras a 48 kHz (prazo de 5,33 ms), 32 faixas sem efeitos e três rodadas:
+
+| Bloco | Mediana | Pior |
+| --- | --- | --- |
+| Só o limitador | 0,03 ms | 0,35 ms |
+| Tocando sem parar | 0,19 ms | 0,97 ms |
+| Logo depois de um salto | 0,22 ms | 0,97 ms |
+| Salto pedido no meio do bloco (duas passadas) | 0,30 ms | 1,02 ms |
+
+O salto sem o limitador tem mediana de 0,17 ms. Efeitos pesados encarecem as duas passadas na mesma proporção do bloco comum, então o caso a vigiar é um projeto que já use quase metade do prazo.
+
 ### Verificação na thread de áudio
 
-A medição cobre o callback hospedado e as threads trabalhadoras de áudio do Tracktion (`LockFreeMultiThreadedNodePlayer`) depois do aquecimento, com um arquivo por faixa e dois clipes que compartilham uma fonte, inclusive durante edições no clipe sob o cursor e mudanças de BPM (onde uma descontinuidade audível é inerente à mudança). O caso de muitas faixas lendo o mesmo arquivo está na #40. As travas internas do Tracktion seguem a exceção do ADR 0003. O teste inclui tocar, pausar, parar, saltar e mudar o volume da faixa e do master. A volta de um loop dentro do bloco não está coberta e fica para a fase 3A.
+A medição cobre o callback hospedado e as threads trabalhadoras de áudio do Tracktion (`LockFreeMultiThreadedNodePlayer`) depois do aquecimento, com um arquivo por faixa e dois clipes que compartilham uma fonte, inclusive durante edições no clipe sob o cursor e mudanças de BPM (onde uma descontinuidade audível é inerente à mudança). O caso de muitas faixas lendo o mesmo arquivo está na #40. As travas internas do Tracktion seguem a exceção do ADR 0003. O teste inclui tocar, pausar, parar, saltar, mudar o volume da faixa e do master e reduzir o ganho no limitador. A volta de um loop dentro do bloco não está coberta e fica para a fase 3A.
