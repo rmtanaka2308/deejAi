@@ -3,8 +3,11 @@
 #include "CommandBus.h"
 #include "Observe.h"
 #include "PlaybackImpl.h"
+#include "ProjectCodec.h"
 #include "TestDevice.h"
+#include <algorithm>
 #include <catch2/catch_test_macros.hpp>
+#include <cmath>
 #include <limits>
 #include <random>
 #include <set>
@@ -920,6 +923,20 @@ TEST_CASE_METHOD(Fixture, "Hosted playback retains the active voice through edit
     REQUIRE(
         waitUntil([&] { return engine.position().sample > 2 * rate && transport.getPosition().inSeconds() > 1.0; }));
 
+    // Keep both the device and graph worker probes armed through publication and retirement.
+    auto mix = CommandBus::fromSnapshot(project);
+    REQUIRE(mix.bus);
+    for (const auto &target : {project.tracks.front().id, Id{"master"}})
+    {
+        for (int i = 0; i < 4; ++i)
+        {
+            REQUIRE(mix.bus->execute(SetVolumeCommand{target, -2.0 * (i + 1)}).ok);
+            engine.apply(mix.bus->snapshot());
+            const int before = blocks[4].load();
+            REQUIRE(waitUntil([&] { return blocks[4].load() >= before + 4; }));
+        }
+    }
+
     device.request_stop();
     device.join();
     auto *deviceOut = host.engine.getDeviceManager().getDefaultWaveOutDevice();
@@ -979,6 +996,126 @@ template <class Expected> void checkSamples(PlaybackEngine &engine, int start, i
                 FAIL("Unexpected output sample");
             }
         }
+}
+
+double gain(double db)
+{
+    return std::pow(10.0, db / 20.0);
+}
+
+TEST_CASE_METHOD(Fixture, "A v1 project without automation plays its saved track and master levels", "[volume]")
+{
+    writeWave(file.getFile());
+    // A frozen v1 document must stay readable even if the current writer changes.
+    auto loaded = storage::deserializeProject(R"({
+        "formatVersion":1,"id":"00000000-0000-4000-8000-000000000001","name":"Mix","sampleRate":48000,
+        "tempo":{"bpm":120,"timeSignature":[4,4]},"buses":[],"master":{"volumeDb":-3,"effects":[]},
+        "media":[{"id":"00000000-0000-4000-8000-000000000002","path":"a.wav","hash":"abc","durationSamples":384000}],
+        "tracks":[{"id":"00000000-0000-4000-8000-000000000003","name":"A","effects":[],
+            "mixer":{"volumeDb":-6,"pan":0,"mute":false,"solo":false,"output":"master"},
+            "clips":[{"id":"00000000-0000-4000-8000-000000000004","mediaId":"00000000-0000-4000-8000-000000000002",
+                "startBeat":0,"lengthSamples":384000,"sourceOffsetSamples":0,"fadeInBeats":0,"fadeOutBeats":0}]}]
+    })");
+    REQUIRE(loaded.ok);
+    auto result = CommandBus::fromSnapshot(loaded.snapshot);
+    REQUIRE(result.bus);
+    PlaybackEngine reopened([&](const std::string &) { return toPath(file.getFile()); });
+    reopened.apply(result.bus->snapshot());
+    checkSamples(reopened, rate, block, [](int) { return 0.125 * gain(-9); });
+}
+
+TEST_CASE_METHOD(Fixture, "The volume floor silences a channel even with positive gain elsewhere", "[volume]")
+{
+    writeWave(file.getFile());
+    auto result = CommandBus::fromSnapshot(project);
+    REQUIRE(result.bus);
+    const auto track = project.tracks.front().id;
+    REQUIRE(result.bus->execute(SetVolumeCommand{"master", 12}).ok);
+    REQUIRE(result.bus->execute(SetVolumeCommand{track, -120}).ok);
+    engine.apply(result.bus->snapshot());
+    const auto audio = engine.render(rate, block);
+    // Above 32-bit PCM rounding, below the 5e-7 residual of a literal -120 dB gain.
+    for (const auto &channel : audio)
+        for (float sample : channel)
+            REQUIRE(std::abs(sample) < 1e-8f);
+}
+
+TEST_CASE_METHOD(Fixture, "Live edits affect only the intended tracks and preserve continuity", "[volume]")
+{
+    // Independent channels distinguish a track fader from a second master fader.
+    juce::TemporaryFile other(".wav");
+    writeWave(file.getFile(), 0.125f, rate, false, length, 2, 0);
+    writeWave(other.getFile(), 0, rate, false, length, 2, 0.125f);
+    const auto track = project.tracks.front().id;
+    const auto source = generateId();
+    project.media.push_back({source, other.getFile().getFileName().toStdString(), "b", length});
+    project.tracks.push_back({generateId(), "B", {}, {}, {{second, source, 0, length}}});
+    auto result = CommandBus::fromSnapshot(project);
+    REQUIRE(result.bus);
+    auto &bus = *result.bus;
+    engine.apply(bus.snapshot());
+    engine.prepare();
+    REQUIRE(waitUntil([&] {
+        auto *ctx = PlaybackTestAccess::get(engine).edit->getCurrentPlaybackContext();
+        return ctx && ctx->isPlaybackGraphAllocated();
+    }));
+    engine.seek(rate);
+    engine.play();
+    float samples[2][block]{};
+    auto process = [&] { engine.process(samples[0], samples[1]); };
+    REQUIRE(waitUntil([&] {
+        process();
+        return samples[0][block - 1] > 0.12f && samples[1][block - 1] > 0.12f;
+    }));
+    auto measure = [&](double leftDb, double rightDb) {
+        const auto start = engine.position().sample;
+        double previous[]{samples[0][block - 1], samples[1][block - 1]};
+        const double target[]{0.125 * gain(leftDb), 0.125 * gain(rightDb)};
+        double largestStep = 0;
+        bool continuous = true;
+        engine.apply(bus.snapshot());
+        for (int n = 0; n < 8; ++n)
+        {
+            pump(1);
+            process();
+            for (int ch = 0; ch < 2; ++ch)
+                for (float x : samples[ch])
+                {
+                    continuous &= x >= std::min(previous[ch], target[ch]) - tolerance &&
+                                  x <= std::max(previous[ch], target[ch]) + tolerance;
+                    largestStep = std::max(largestStep, std::abs(x - previous[ch]));
+                    previous[ch] = x;
+                }
+        }
+        CAPTURE(leftDb, rightDb);
+        CHECK(engine.position().sample == start + 8 * block);
+        // DC has no natural steps. Bound them to 1/48 of full input (a 1 ms full-scale ramp)
+        // and require the new level within eight blocks (~43 ms), allowing float rounding.
+        CHECK(largestStep <= 0.125 / 48 + tolerance);
+        CHECK(continuous);
+        for (int ch = 0; ch < 2; ++ch)
+            CHECK(std::abs(previous[ch] - target[ch]) <= tolerance);
+    };
+    REQUIRE(bus.execute(SetVolumeCommand{track, -6}).ok);
+    measure(-6, 0);
+    REQUIRE(bus.execute(SetVolumeCommand{"master", -3}).ok);
+    measure(-9, -3);
+    engine.stop();
+}
+
+TEST_CASE_METHOD(TransportFixture, "A seek uses both new gains on the first attack", "[volume]")
+{
+    auto result = CommandBus::fromSnapshot(project);
+    REQUIRE(result.bus);
+    REQUIRE(result.bus->execute(SetVolumeCommand{project.tracks.front().id, -6}).ok);
+    REQUIRE(result.bus->execute(SetVolumeCommand{"master", -3}).ok);
+    engine.apply(result.bus->snapshot());
+    engine.seek(6 * rate);
+    process();
+    // Transport preserves the 0.75 impulse and fades in the 0.125 DC bed over 192 samples.
+    CHECK(std::abs(right[0] - 0.75 * gain(-9)) <= tolerance);
+    for (int i = 192; i < block; ++i)
+        REQUIRE(std::abs(right[i] - 0.125 * gain(-9)) <= tolerance);
 }
 
 TEST_CASE_METHOD(Fixture, "Replacement invalidates a mapped reader despite identical timestamps", "[media]")
@@ -1782,6 +1919,7 @@ TEST_CASE_METHOD(Fixture, "Incremental edits and rebuilds agree after command se
     constexpr unsigned seed = 240519;
     CAPTURE(seed);
     std::mt19937 rng(seed);
+    std::mt19937 levels(seed + 1);
     writeWave(file.getFile(), 0, rate, true);
     CommandBus bus;
     const auto a = generateId(), b = generateId(), x = generateId(), y = generateId();
@@ -1827,7 +1965,6 @@ TEST_CASE_METHOD(Fixture, "Incremental edits and rebuilds agree after command se
     run(AddBusCommand{y, "Y"});
     run(RouteBusCommand{x, y});
     run(RouteTrackCommand{a, x});
-    run(SetVolumeCommand{a, -18});
     run(SetPanCommand{a, 0.3});
     run(SetMuteCommand{a, true});
     run(SetSoloCommand{b, true});
@@ -1842,8 +1979,12 @@ TEST_CASE_METHOD(Fixture, "Incremental edits and rebuilds agree after command se
             if (!(std::abs(dry[channel][i] - mixed[channel][i]) <= tolerance))
             {
                 CAPTURE(channel, i);
-                FAIL("Mixer or effect changed playback");
+                FAIL("Routing, pan, mute, solo or effects changed playback");
             }
+    run(SetVolumeCommand{a, -18});
+    const auto quieter = engine.render(0, 24000);
+    // Only A is playing at sample 3000. B starts at 4800.
+    CHECK(std::abs(quieter[0][3000] - dry[0][3000] * gain(-18)) <= tolerance);
     run(RenameTrackCommand{a, "Renamed"});
     run(SetTimeSignatureCommand{7, 8});
     compare();
@@ -1881,6 +2022,11 @@ TEST_CASE_METHOD(Fixture, "Incremental edits and rebuilds agree after command se
         compare();
         REQUIRE(bus.redo().ok);
         apply();
+        compare();
+
+        const auto target = round % 2 == 0 ? a : b;
+        run(SetVolumeCommand{target, -double(levels() % 20)});
+        run(SetVolumeCommand{"master", -double(levels() % 6)});
         compare();
     }
     run(DeleteClipCommand{tail});

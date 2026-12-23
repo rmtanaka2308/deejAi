@@ -1,4 +1,5 @@
 #include "ClipFades.h"
+#include "PlaybackGain.h"
 #include "PlaybackImpl.h"
 #include <set>
 
@@ -12,6 +13,12 @@ struct Behaviour final : te::EngineBehaviour
     PlaybackTransport &transport;
     explicit Behaviour(PlaybackTransport &t) : transport(t)
     {
+    }
+    te::Plugin::Ptr createCustomPlugin(te::PluginCreationInfo info) override
+    {
+        if (info.state[te::IDs::type].toString() == PlaybackGain::type)
+            return new PlaybackGain(info, transport);
+        return {};
     }
     void transportBlockStarted(std::int64_t sample) noexcept override
     {
@@ -127,7 +134,7 @@ void PlaybackEngine::Impl::open(const ProjectSnapshot &snapshot)
     edit = te::createEmptyEdit(engine, workspace.folder.getChildFile("session.tracktionedit"));
     // Keep the graph alive across pauses. Releasing it can retire nodes on audio workers.
     edit->playInStopEnabled = true;
-    // The hosted graph includes the default -3 dB master, unlike the offline graph.
+    // Both graphs include Tracktion's separate -3 dB fader after our master plugin.
     edit->getMasterVolumePlugin()->setVolumeDb(0.0f);
     for (auto *track : te::getAudioTracks(*edit))
         edit->deleteTrack(track);
@@ -290,6 +297,7 @@ void PlaybackEngine::Impl::updateClip(const Clip &model, const Id &trackId, bool
 
 void PlaybackEngine::Impl::sync(const ProjectSnapshot &snapshot)
 {
+    PlaybackGain::publish(edit->getMasterPluginList(), snapshot.master.volumeDb);
     const bool changed = tempo != snapshot.tempo;
     if (changed)
     {
@@ -316,6 +324,7 @@ void PlaybackEngine::Impl::sync(const ProjectSnapshot &snapshot)
             trackIt = tracks.emplace(model.id, std::move(inserted)).first;
         }
         auto &track = trackIt->second;
+        PlaybackGain::publish(track->pluginList, model.mixer.volumeDb);
         const auto order = te::getAudioTracks(*edit);
         if (order.indexOf(track.get()) != order.indexOf(previous) + 1)
             edit->moveTrack(track.get(), point);
@@ -530,8 +539,8 @@ PlaybackEngine::StereoBuffer PlaybackEngine::render(std::int64_t start, int fram
                    te::TimeDuration::fromSeconds(double(frames) / impl->rate)};
     params.tracksToDo = te::toBitSet(te::getAllTracks(*impl->edit));
     params.canRenderInMono = false;
-    params.usePlugins = false;
-    params.useMasterPlugins = false;
+    params.usePlugins = true;
+    params.useMasterPlugins = true;
     params.ditheringEnabled = false;
     params.checkNodesForAudio = false;
     auto task = te::render_utils::createRenderTask(params, "Playback", nullptr, nullptr);
