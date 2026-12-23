@@ -383,11 +383,12 @@ TEST_CASE("The parts of a divided clip play every sample of the whole exactly on
                        {"splitBeat", part["startBeat"].number() + beats(inside)}});
             const auto after = song.clips();
             checkParts(after, whole, song.rate, song.bpm);
-            // Close to where it was asked: the cut has to fall between two samples of the original.
+            // Two samples at most from where it was asked: the start of the clip and the cut are both rounded, and the
+            // cut also has to fall between two samples of the original.
             for (const auto &clip : after)
                 if (clip["id"].str() == right)
-                    REQUIRE(std::abs(clip["startBeat"].number() - part["startBeat"].number() - beats(inside)) <=
-                            beats(1.5));
+                    REQUIRE(std::abs(clip["startBeat"].number() - part["startBeat"].number() - beats(inside)) <
+                            beats(2.1));
         }
     }
 }
