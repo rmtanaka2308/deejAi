@@ -35,6 +35,8 @@ Quem corrige confere cada achado antes de mudar o código. Se ele não se confir
 
 ## Rodadas
 
-No máximo duas. Na primeira, cada revisor lê tudo e manda todos os achados de uma vez. A segunda confere só as correções e o que elas mudaram, sem achado novo fora disso, a menos que seja um dos problemas que impedem a integração.
+Uma só. O revisor lê tudo e manda todos os achados de uma vez.
 
-Se ainda houver problema sério depois da segunda rodada, o código não entra: Claude para as correções e muda a abordagem, divide a tarefa ou leva a escolha ao dono do projeto.
+Depois das correções, não há segunda revisão, a menos que elas reescrevam boa parte do código. Claude lê o que mudou, confere se cada achado que impedia a integração tem um teste que falhava antes, quando dá para testar, e integra com a CI verde.
+
+Se ainda houver problema sério depois das correções, o código não entra: Claude para as correções e muda a abordagem, divide a tarefa ou leva a escolha ao dono do projeto.
