@@ -141,6 +141,7 @@ struct BridgeProcess::Impl final : private juce::Thread
             stopThread(2000);
 
         stopRequested.store(false);
+        stopDeferred.store(false);
         {
             std::lock_guard<std::mutex> lock(stateMutex);
             crashInfo.reset();
