@@ -1,0 +1,46 @@
+Commit de origem: 8c2c9f93d5752bde13d57a8b7f20f45f310af0d3 (Tracktion/tracktion_engine, ramo
+feature/v3.6, PR #527), sem o arquivo de teste dele.
+
+Motivo (#183): cada grafo novo passa por createThreads(), que pegava processMutex mesmo com todas
+as threads já criadas. Se um bloco de áudio chegava nesse instante, process() não conseguia a trava
+e devolvia o bloco inteiro em silêncio, com o cursor andando. A janela é curta, mas se estende
+quando o sistema tira a thread de mensagens do processador com a trava na mão. O motor não tem como
+evitar isso, porque toda edição que muda clipes ou faixas troca o grafo por aqui. Agora a trava só
+é usada quando o número de threads muda.
+Teste: "A block that arrives while the graph changes is not lost", em tracktion.patches.
+
+--- a/modules/tracktion_graph/tracktion_graph/tracktion_LockFreeMultiThreadedNodePlayer.cpp
++++ b/modules/tracktion_graph/tracktion_graph/tracktion_LockFreeMultiThreadedNodePlayer.cpp
+@@ -240,12 +240,21 @@ void LockFreeMultiThreadedNodePlayer::clearThreads()
+ {
+     const std::scoped_lock<RealTimeSpinLock> sl (processMutex);
+     threadPool->clearThreads();
++    numThreadsCreated = 0;
+ }
+ 
+ void LockFreeMultiThreadedNodePlayer::createThreads()
+ {
++    const auto numThreads = numThreadsToUse.load();
++
++    // Every pool skips creating threads if it already has this many, so
++    // return before taking the lock as that would make process() drop a block
++    if (numThreadsCreated == numThreads)
++        return;
++
+     const std::scoped_lock<RealTimeSpinLock> sl (processMutex);
+-    threadPool->createThreads (numThreadsToUse.load(), audioWorkgroup);
++    threadPool->createThreads (numThreads, audioWorkgroup);
++    numThreadsCreated = numThreads;
+ }
+ 
+ inline void LockFreeMultiThreadedNodePlayer::pause()
+--- a/modules/tracktion_graph/tracktion_graph/tracktion_LockFreeMultiThreadedNodePlayer.h
++++ b/modules/tracktion_graph/tracktion_graph/tracktion_LockFreeMultiThreadedNodePlayer.h
+@@ -309,6 +309,7 @@ class LockFreeMultiThreadedNodePlayer
+ private:
+     //==============================================================================
+     std::atomic<size_t> numThreadsToUse { std::max ((size_t) 0, (size_t) std::thread::hardware_concurrency() - 1) };
++    size_t numThreadsCreated = 0; // Only used on the control thread
+     juce::Range<int64_t> referenceSampleRange;
+     choc::buffer::FrameCount numSamplesToProcess = 0;
+     std::atomic<bool> threadsShouldExit { false }, useMemoryPool { false }, disableLatencyComp { false };
