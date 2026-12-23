@@ -41,7 +41,11 @@ UUIDs que apontam para o mesmo caminho compartilham o conteúdo em disco, mesmo 
 
 O motor desliga o corte por CPU do Tracktion com `setCpuLimitBeforeMuting(1.0)`. O JUCE limita a carga medida a 1,0 e o Tracktion só corta acima do limite. Assim, um pico não descarta outro bloco nem congela a posição. Com sobrecarga contínua, o processamento ainda pode perder prazos e causar estalos na saída. O teste `[cpu]` força a saturação e confere o relógio, a posição e o sinal.
 
-O início é `round(batida × 60 × taxa / BPM)`, com meia amostra arredondada para a frente. Duração e deslocamento na fonte são inteiros. Cada início vem da posição absoluta no retrato, sem somar intervalos arredondados. Os cortes já chegam ajustados pelo comando, sujeitos à grade de 10⁻⁹ batida do modelo. O compasso organiza os tempos e não altera essa conversão. O Tracktion limita a linha do tempo a 48 horas. O motor rejeita clipes além desse limite antes de alterar o projeto.
+O início é `round(batida × 60 × taxa / BPM)`, com meia amostra arredondada para a frente. Duração e deslocamento na fonte são inteiros. Cada início vem da posição absoluta no retrato, sem somar intervalos arredondados. Os cortes já chegam ajustados pelo comando, com a parte direita na amostra em que a esquerda termina. O compasso organiza os tempos e não altera essa conversão. O Tracktion limita a linha do tempo a 48 horas. O motor rejeita clipes além desse limite antes de alterar o projeto.
+
+**Clipe com outra velocidade (limite temporário).** O motor ainda não toca clipe com `speed` diferente de 1. Até o PR 4 do [ADR 0009](../docs/adr/0009-transicao-entre-musicas.md), ele fica em silêncio, como uma mídia que falta, e o resto da mixagem toca normalmente. **O motor não avisa ninguém:** `mediaStatus` continua `ready` e nenhum erro aparece. Na velocidade original, o clipe sairia do tempo. O limite de 48 horas já conta o tempo em que ele é ouvido.
+
+Onde um clipe começa e termina sai de `startSample` e `heardRange`, em `core/ClipTime.h`. A duração não é arredondada sozinha, e sim as duas bordas: de `round(início ÷ speed)` até `round(fim ÷ speed)`, em amostras da música esticada. Assim as partes de um clipe dividido se emendam exatamente.
 
 A função `effectiveFades` em `core` calcula os fades lineares em amostras. Se a soma ocupar ou ultrapassar o clipe, preserva a proporção, arredonda a entrada e atribui o restante à saída. Os valores em batidas persistidos ficam intactos.
 

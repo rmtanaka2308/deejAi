@@ -1,8 +1,11 @@
+#include "ClipTime.h"
 #include "CommandBus.h"
 
+#include <algorithm>
 #include <catch2/catch_test_macros.hpp>
 #include <cmath>
 #include <cstdio>
+#include <iterator>
 #include <limits>
 #include <optional>
 #include <random>
@@ -161,6 +164,9 @@ void assertModelInvariants(const ProjectSnapshot &snap)
             REQUIRE(c.fadeInBeats >= 0.0);
             REQUIRE(std::isfinite(c.fadeOutBeats));
             REQUIRE(c.fadeOutBeats >= 0.0);
+            REQUIRE(c.speed >= kMinClipSpeed);
+            REQUIRE(c.speed <= kMaxClipSpeed);
+            REQUIRE(c.speed == quantizeDouble(c.speed));
         }
     }
 
@@ -216,7 +222,7 @@ std::vector<std::pair<Id, Id>> collectAllEffects(const ProjectSnapshot &snap)
 
 Command randomCommand(std::mt19937_64 &rng, std::uint64_t seed, std::uint64_t &idCounter, const ProjectSnapshot &snap)
 {
-    std::uniform_int_distribution<int> opDist(0, 32);
+    std::uniform_int_distribution<int> opDist(0, 34);
     const int op = opDist(rng);
     const auto nextId = [&]() { return deterministicUuid(seed, idCounter); };
 
@@ -247,6 +253,9 @@ Command randomCommand(std::mt19937_64 &rng, std::uint64_t seed, std::uint64_t &i
         return candidate;
     };
 
+    const auto randomSpeed = [&] {
+        return std::clamp(0.65 + static_cast<double>(rng() % 900) / 1000, kMinClipSpeed, kMaxClipSpeed);
+    };
     const auto pickTrack = [&]() -> Id {
         if (snap.tracks.empty())
             return nextId();
@@ -325,7 +334,8 @@ Command randomCommand(std::mt19937_64 &rng, std::uint64_t seed, std::uint64_t &i
         const auto maxLen = dur - offset;
         const auto len = 1 + static_cast<std::int64_t>(rng() % static_cast<std::uint64_t>(maxLen));
         const double startBeat = static_cast<double>(rng() % 64) * 0.5;
-        return CreateClipCommand{nextId(), pickTrack(), mediaId, startBeat, offset, len, 0.0, 0.0};
+        const double speed = rng() % 2 == 0 ? 1.0 : randomSpeed();
+        return CreateClipCommand{nextId(), pickTrack(), mediaId, startBeat, offset, len, 0.0, 0.0, speed};
     }
     case 6:
         return MoveClipCommand{pickClip(), pickTrack(), static_cast<double>(rng() % 64) * 0.25};
@@ -338,7 +348,7 @@ Command randomCommand(std::mt19937_64 &rng, std::uint64_t seed, std::uint64_t &i
             {
                 if (c.id == clipId)
                 {
-                    if (auto beats = samplesToBeats(c.lengthSamples, snap.sampleRate, snap.tempo.bpm))
+                    if (auto beats = samplesToBeats(heardRange(c).length(), snap.sampleRate, snap.tempo.bpm))
                         splitBeat = c.startBeat + (*beats) * 0.5;
                 }
             }
@@ -499,6 +509,21 @@ Command randomCommand(std::mt19937_64 &rng, std::uint64_t seed, std::uint64_t &i
                 {perturbNear(point.beat, 0.0, 1000.0), perturbNear(point.value, kMinVolumeDb, kMaxVolumeDb)}};
         }
         return command;
+    }
+    case 32:
+        return SetClipSpeedCommand{pickClip(), rng() % 4 == 0 ? 1.0 : randomSpeed()};
+    case 33: {
+        // Invalid speeds, and changes below the grid of the model.
+        double current = 1.0;
+        const auto clipId = pickClip();
+        for (const auto &t : snap.tracks)
+            for (const auto &c : t.clips)
+                if (c.id == clipId)
+                    current = c.speed;
+        const double speeds[] = {
+            std::numeric_limits<double>::quiet_NaN(),          std::numeric_limits<double>::infinity(), 0.0, -1.0, 1.51,
+            perturbNear(current, kMinClipSpeed, kMaxClipSpeed)};
+        return SetClipSpeedCommand{clipId, speeds[rng() % std::size(speeds)]};
     }
     default:
         // Near-zero volume perturbation around 0.0 or 0.1.

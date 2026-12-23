@@ -28,6 +28,19 @@
       "minimum": 20,
       "maximum": 300
     },
+    "ClipSpeed": {
+      "type": "number",
+      "minimum": 0.6666666666666666,
+      "maximum": 1.5
+    },
+    "ClipStretch": {
+      "type": "object",
+      "properties": {
+        "speed": { "$ref": "#/$defs/ClipSpeed" }
+      },
+      "required": ["speed"],
+      "additionalProperties": false
+    },
     "Numerator": {
       "type": "integer",
       "minimum": 1,
@@ -133,7 +146,8 @@
         "sourceOffsetSamples": { "$ref": "#/$defs/Samples" },
         "lengthSamples": { "$ref": "#/$defs/Samples" },
         "fadeInBeats": { "type": "number" },
-        "fadeOutBeats": { "type": "number" }
+        "fadeOutBeats": { "type": "number" },
+        "stretch": { "$ref": "#/$defs/ClipStretch" }
       },
       "required": ["kind", "id", "trackId", "mediaId", "startBeat", "sourceOffsetSamples", "lengthSamples", "fadeInBeats", "fadeOutBeats"],
       "additionalProperties": false
@@ -202,6 +216,16 @@
         "fadeOutBeats": { "type": "number" }
       },
       "required": ["kind", "clipId", "fadeInBeats", "fadeOutBeats"],
+      "additionalProperties": false
+    },
+    "SetClipSpeedCommand": {
+      "type": "object",
+      "properties": {
+        "kind": { "const": "set_clip_speed" },
+        "clipId": { "type": "string" },
+        "speed": { "$ref": "#/$defs/ClipSpeed" }
+      },
+      "required": ["kind", "clipId", "speed"],
       "additionalProperties": false
     },
     "SetVolumeCommand": {
@@ -384,6 +408,7 @@
         { "$ref": "#/$defs/DuplicateClipCommand" },
         { "$ref": "#/$defs/DeleteClipCommand" },
         { "$ref": "#/$defs/SetClipFadesCommand" },
+        { "$ref": "#/$defs/SetClipSpeedCommand" },
         { "$ref": "#/$defs/SetVolumeCommand" },
         { "$ref": "#/$defs/SetPanCommand" },
         { "$ref": "#/$defs/SetMuteCommand" },
@@ -660,7 +685,8 @@
         "sourceOffsetSamples": { "$ref": "#/$defs/Samples" },
         "lengthSamples": { "$ref": "#/$defs/Samples" },
         "fadeInBeats": { "type": "number" },
-        "fadeOutBeats": { "type": "number" }
+        "fadeOutBeats": { "type": "number" },
+        "stretch": { "$ref": "#/$defs/ClipStretch" }
       },
       "required": ["id", "mediaId", "startBeat", "sourceOffsetSamples", "lengthSamples", "fadeInBeats", "fadeOutBeats"],
       "additionalProperties": false

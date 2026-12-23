@@ -1,7 +1,7 @@
 import type { ChangeEvent } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { afterEach, expect, it, vi } from 'vitest'
-import { arrange } from './arrangement'
+import { arrange, heardSamples, timing } from './arrangement'
 import { createClient, newId } from './commands'
 import type { Job, ProjectSnapshot, Request, TransportStatus } from './contract.generated'
 import { createPlayer } from './player'
@@ -47,6 +47,20 @@ it.each([[30, 20, 33, 12], [2, 20, 1.5, 1.5], [30, 4, 42, 3]])(
       sourceOffsetSamples: 0, fadeInBeats: fade, fadeOutBeats: 0,
     })
   })
+
+it('ends a stretched clip where it stops being heard', () => {
+  const p = project()
+  const [first, second] = p.tracks.map(t => t.clips[0])
+  const start = timing(p).end - second.lengthSamples
+  second.stretch = { speed: 1.25 }
+  expect(timing(p).end).toBe(start + second.lengthSamples / 1.25)
+  // Heard from sample 1 (2 / 1.5) to sample 669 (1003 / 1.5).
+  expect(heardSamples({ ...second, sourceOffsetSamples: 2, lengthSamples: 1001, stretch: { speed: 1.5 } })).toBe(668)
+  // The first song lasts 24 s instead of 30, so the second one enters 8 s before that.
+  first.stretch = { speed: 1.25 }
+  expect(arrange(p, 'second', p.media[1].id, newId)).toContainEqual(
+    expect.objectContaining({ kind: 'create_clip', startBeat: 24, fadeInBeats: 12 }))
+})
 
 afterEach(() => {
   vi.useRealTimers()

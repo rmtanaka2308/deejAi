@@ -10,6 +10,12 @@ export type Pan = number
 
 export type Bpm = number
 
+export type ClipSpeed = number
+
+export type ClipStretch = {
+  speed: ClipSpeed
+}
+
 export type Numerator = number
 
 export type Denominator = 1 | 2 | 4 | 8 | 16 | 32
@@ -66,6 +72,7 @@ export type CreateClipCommand = {
   lengthSamples: Samples
   fadeInBeats: number
   fadeOutBeats: number
+  stretch?: ClipStretch
 }
 
 export type MoveClipCommand = {
@@ -108,6 +115,12 @@ export type SetClipFadesCommand = {
   clipId: string
   fadeInBeats: number
   fadeOutBeats: number
+}
+
+export type SetClipSpeedCommand = {
+  kind: "set_clip_speed"
+  clipId: string
+  speed: ClipSpeed
 }
 
 export type SetVolumeCommand = {
@@ -209,7 +222,7 @@ export type SetTimeSignatureCommand = {
   denominator: Denominator
 }
 
-export type Command = AddTrackCommand | RemoveTrackCommand | RenameTrackCommand | ReorderTrackCommand | ImportMediaCommand | CreateClipCommand | MoveClipCommand | SplitClipCommand | TrimClipCommand | DuplicateClipCommand | DeleteClipCommand | SetClipFadesCommand | SetVolumeCommand | SetPanCommand | SetMuteCommand | SetSoloCommand | AddBusCommand | RemoveBusCommand | RouteTrackCommand | RouteBusCommand | AddEffectCommand | RemoveEffectCommand | ReorderEffectCommand | SetEffectParamsCommand | AddAutomationPointsCommand | ClearAutomationCommand | SetProjectTempoCommand | SetTimeSignatureCommand
+export type Command = AddTrackCommand | RemoveTrackCommand | RenameTrackCommand | ReorderTrackCommand | ImportMediaCommand | CreateClipCommand | MoveClipCommand | SplitClipCommand | TrimClipCommand | DuplicateClipCommand | DeleteClipCommand | SetClipFadesCommand | SetClipSpeedCommand | SetVolumeCommand | SetPanCommand | SetMuteCommand | SetSoloCommand | AddBusCommand | RemoveBusCommand | RouteTrackCommand | RouteBusCommand | AddEffectCommand | RemoveEffectCommand | ReorderEffectCommand | SetEffectParamsCommand | AddAutomationPointsCommand | ClearAutomationCommand | SetProjectTempoCommand | SetTimeSignatureCommand
 
 export type ExecuteRequest = {
   op: "execute"
@@ -345,6 +358,7 @@ export type Clip = {
   lengthSamples: Samples
   fadeInBeats: number
   fadeOutBeats: number
+  stretch?: ClipStretch
 }
 
 export type Bus = {

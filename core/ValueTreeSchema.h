@@ -55,6 +55,7 @@ inline const juce::Identifier kLengthSamples("lengthSamples");
 inline const juce::Identifier kSourceOffsetSamples("sourceOffsetSamples");
 inline const juce::Identifier kFadeInBeats("fadeInBeats");
 inline const juce::Identifier kFadeOutBeats("fadeOutBeats");
+inline const juce::Identifier kSpeed("speed");
 
 inline const juce::Identifier kParamName("param");
 inline const juce::Identifier kPoints("points");
@@ -238,6 +239,7 @@ inline juce::ValueTree createProjectTreeFromSnapshot(const ProjectSnapshot &snap
             clipTree.setProperty(kSourceOffsetSamples, static_cast<juce::int64>(clip.sourceOffsetSamples), nullptr);
             clipTree.setProperty(kFadeInBeats, quantizeDouble(clip.fadeInBeats), nullptr);
             clipTree.setProperty(kFadeOutBeats, quantizeDouble(clip.fadeOutBeats), nullptr);
+            clipTree.setProperty(kSpeed, quantizeDouble(clip.speed), nullptr);
             clips.appendChild(clipTree, nullptr);
         }
         trackTree.appendChild(clips, nullptr);
@@ -311,6 +313,7 @@ inline Clip readClip(const juce::ValueTree &clipTree)
     clip.sourceOffsetSamples = toInt64(clipTree[kSourceOffsetSamples]);
     clip.fadeInBeats = quantizeDouble(static_cast<double>(clipTree[kFadeInBeats]));
     clip.fadeOutBeats = quantizeDouble(static_cast<double>(clipTree[kFadeOutBeats]));
+    clip.speed = quantizeDouble(static_cast<double>(clipTree[kSpeed]));
     return clip;
 }
 

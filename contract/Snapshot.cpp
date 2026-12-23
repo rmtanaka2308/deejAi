@@ -83,6 +83,9 @@ Clip decodeClip(const Json &v, const std::string &path)
     c.sourceOffsetSamples = checkedSafeInt64(v["sourceOffsetSamples"], path + ".sourceOffsetSamples");
     c.fadeInBeats = v["fadeInBeats"].number();
     c.fadeOutBeats = v["fadeOutBeats"].number();
+    // Optional in the file. A missing field means the original speed.
+    if (v.has("stretch"))
+        c.speed = v["stretch"]["speed"].number();
     return c;
 }
 
@@ -93,13 +96,16 @@ Object item(const MediaItem &m)
 }
 Object item(const Clip &c)
 {
-    return {{"id", c.id},
-            {"mediaId", c.mediaId},
-            {"startBeat", c.startBeat},
-            {"lengthSamples", c.lengthSamples},
-            {"sourceOffsetSamples", c.sourceOffsetSamples},
-            {"fadeInBeats", c.fadeInBeats},
-            {"fadeOutBeats", c.fadeOutBeats}};
+    Object clip{{"id", c.id},
+                {"mediaId", c.mediaId},
+                {"startBeat", c.startBeat},
+                {"lengthSamples", c.lengthSamples},
+                {"sourceOffsetSamples", c.sourceOffsetSamples},
+                {"fadeInBeats", c.fadeInBeats},
+                {"fadeOutBeats", c.fadeOutBeats}};
+    if (c.speed != 1.0)
+        clip.emplace("stretch", Object{{"speed", c.speed}});
+    return clip;
 }
 Object item(const Effect &e)
 {
