@@ -1,11 +1,11 @@
 # Dependências de terceiros
 
-O deejAi usa a opção AGPLv3 do JUCE e do pacote oficial da ponte. O CMake confere o SHA-256 de cada arquivo baixado. O SDK fornece cabeçalhos e o carregador estático do WebView2. O runtime Evergreen é fornecido pelo sistema do usuário.
+O deejAi usa a opção AGPLv3 do JUCE e do pacote oficial da ponte. O CMake confere o SHA-256 de cada arquivo que baixa; o vcpkg confere o SHA-512 dos seus. O SDK fornece cabeçalhos e o carregador estático do WebView2. O runtime Evergreen é fornecido pelo sistema do usuário.
 
 | Dependência | Versão | Licença | Origem |
 | --- | --- | --- | --- |
 | JUCE | 9.0.7, commit `ae9ad0d7bc5f7a96d11c69b23c1560132aadb99a` | AGPLv3 | [Licença do JUCE](https://github.com/juce-framework/JUCE/blob/9.0.7/LICENSE.md) |
-| Catch2 | 3.8.1 | BSL-1.0 | [Licença do Catch2](https://github.com/catchorg/Catch2/blob/v3.8.1/LICENSE.txt) |
+| Catch2 (só nos testes) | `3.8.1`, port local do vcpkg, SHA-256 `11e422a9d5a0a1732b3845ebb374c2d17e9d04337f3e717b21210be4ec2ec45b` | BSL-1.0 | [Licença do Catch2](https://github.com/catchorg/Catch2/blob/v3.8.1/LICENSE.txt), instalada pelo [port](cmake/ports/catch2/portfile.cmake) |
 | Tracktion Engine | commit `7fc40718905c2e98804584831725cb39810681e5` (`VERSION.md`: `3.5.0`; `Engine::getVersion()`: `Tracktion Engine v3.1.0`), SHA-256 `428ea858b248d2c696e245b691099eb860c7815836dab439d0c75249243df252` | GPL-3.0-or-later (opção livre da licença dupla GPL3+/comercial) | [Licença do Tracktion Engine](https://github.com/Tracktion/tracktion_engine/blob/7fc40718905c2e98804584831725cb39810681e5/LICENSE.md) |
 | ONNX Runtime CPU x64 | `1.32.0`, port local do vcpkg, SHA-256 Windows `aaa1d04fcf86bd31e84b90bc0cbde80e632bd0720dcc5d8ba05c4fe45c09d127`, Linux `bb169b7e374731730d2ae406fb39de7be4b315f413a9132efe896261c31bb503` | MIT | [Binários oficiais](https://github.com/microsoft/onnxruntime/releases/tag/v1.32.0), [licença](https://github.com/microsoft/onnxruntime/blob/v1.32.0/LICENSE) e avisos de terceiros instalados pelo [port](cmake/ports/onnxruntime/portfile.cmake) |
 | Beat This! (pesos, JKU Linz) | `1.1.0`, checkpoint `final0` convertido para ONNX opset 17, SHA-256 `604b292a3404c169f6430bdaa182dc42f68bb80a3a5992c8ea6f7047f5bff5af` | MIT | [Modelo](https://github.com/rmtanaka2308/deejAi/releases/download/modelo-beat-this-final0-v1/beat_this_final0.onnx), [licença](https://github.com/rmtanaka2308/deejAi/releases/download/modelo-beat-this-final0-v1/LICENSE-beat-this.txt) |
