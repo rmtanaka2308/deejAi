@@ -11,7 +11,7 @@ pids=()
 abi() { printf "$1%.0s" {1..64}; }
 a=$(abi a) b=$(abi b) c=$(abi c) old=$(abi d)
 record() { printf 'Package: %s\nVersion: 1\nArchitecture: x64\nAbi: %s\nStatus: %s\n\n' "$1" "$2" "${3:-install ok installed}"; }
-feature() { printf 'Package: %s\nFeature: %s\nArchitecture: x64\nStatus: install ok installed\n\n' "$1" "$2"; }
+feature() { printf 'Package: %s\nFeature: %s\nArchitecture: x64\nStatus: %s\n\n' "$1" "$2" "${3:-install ok installed}"; }
 archive() { mkdir -p "archives/${1:0:2}"; : > "archives/${1:0:2}/$1.zip"; }
 
 # Packages a and b installed; the archive called old is left from an earlier cache.
@@ -56,15 +56,39 @@ unreadable_update() {
   record b "$b" > installed/vcpkg/updates/0000000001
   chmod 000 installed/vcpkg/updates/0000000001
   # Windows and root ignore the mode; status_is_a_folder covers them.
-  if ! cat installed/vcpkg/updates/0000000001 > /dev/null 2>&1; then expect false 3; fi
+  if cat installed/vcpkg/updates/0000000001 > /dev/null 2>&1; then
+    echo "PULADO: aqui o arquivo continua legível"
+    return
+  fi
+  expect false 3
 }
 two_versions() { archive "$c"; record b "$c" > installed/vcpkg/updates/0000000001; expect false 4; }
 pending_removal() { record b "$b" "purge ok not-installed" > installed/vcpkg/updates/0000000001; expect false 3; }
 unfinished_install() { record b "$b" "install ok half-installed" > installed/vcpkg/updates/0000000001; expect false 3; }
+# vcpkg writes the package as installed before it finishes the features.
+unfinished_feature() {
+  record a "$a" "install ok half-installed" > installed/vcpkg/updates/0000000000
+  feature a extra "install ok half-installed" > installed/vcpkg/updates/0000000001
+  record a "$a" > installed/vcpkg/updates/0000000002
+  expect false 3
+}
+finished_feature() {
+  record a "$a" "install ok half-installed" > installed/vcpkg/updates/0000000000
+  feature a extra "install ok half-installed" > installed/vcpkg/updates/0000000001
+  record a "$a" > installed/vcpkg/updates/0000000002
+  feature a extra > installed/vcpkg/updates/0000000003
+  expect true 2
+}
+# vcpkg writes each update to this file before renaming it, and ignores it when reading.
+interrupted_update() {
+  record b "$b" "install ok half-installed" > installed/vcpkg/updates/0000000000
+  record b "$b" > installed/vcpkg/updates/incomplete
+  expect false 3
+}
 
 cases=(remove_old_and_save skip_same_packages save_new_package windows_line_endings only_updates finished_in_updates
   no_updates_folder missing_archive empty_record no_record status_is_a_folder unreadable_update two_versions
-  pending_removal unfinished_install)
+  pending_removal unfinished_install unfinished_feature finished_feature interrupted_update)
 # Starting processes is slow on Windows, so the cases run at the same time, each in its own folder.
 for name in "${cases[@]}"; do
   mkdir "$name"
@@ -74,7 +98,8 @@ done
 failed=0
 for i in "${!cases[@]}"; do
   if wait "${pids[$i]}"; then
-    echo "ok: ${cases[$i]}"
+    note=$(cat "${cases[$i]}.log")
+    echo "ok: ${cases[$i]}${note:+ ($note)}"
   else
     echo "FALHOU: ${cases[$i]}: $(cat "${cases[$i]}.log")"
     failed=1

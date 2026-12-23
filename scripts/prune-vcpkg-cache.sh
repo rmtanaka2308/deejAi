@@ -29,6 +29,8 @@ give_up() {
 # One that exists and cannot be read must stop here: its packages would look unused and be deleted.
 records=()
 [ ! -e "$installed/vcpkg/status" ] || records+=("$installed/vcpkg/status")
+# vcpkg writes each update here before renaming it, so this file only stays behind when it was interrupted.
+[ ! -e "$installed/vcpkg/updates/incomplete" ] || give_up "o vcpkg parou no meio de uma gravação."
 if [ -e "$installed/vcpkg/updates" ]; then
   updates=$(find "$installed/vcpkg/updates" -mindepth 1 2>/dev/null | sort) ||
     give_up "não foi possível ler o registro de pacotes."
@@ -43,24 +45,23 @@ for record in ${records[@]+"${records[@]}"}; do
 done
 
 # vcpkg names each archive after the package hash ("Abi"). Later records replace earlier ones. Two hashes for
-# one package, or a package that did not end up installed, mean we cannot tell which archives are in use.
+# one package, or a package or feature that did not end up installed, mean we cannot tell which archives are in
+# use. Features have their own status but no hash: they come in the archive of their package.
 used=$(tr -d '\r' <<< "$registry" | awk '
   BEGIN { RS = ""; FS = "\n" }
   {
     split("", field)
     for (i = 1; i <= NF; i++)
       if (match($i, /^[A-Za-z-]+: /)) field[substr($i, 1, RLENGTH - 2)] = substr($i, RLENGTH + 1)
-    if ("Feature" in field) next # Part of a package that has its own record.
     name = field["Package"] ":" field["Architecture"]
+    status[name, field["Feature"]] = field["Status"]
+    if (field["Feature"] != "") next
     if (field["Abi"] == "" || (name in abi && abi[name] != field["Abi"])) bad = 1
     abi[name] = field["Abi"]
-    status[name] = field["Status"]
   }
   END {
-    for (name in abi) {
-      if (status[name] != "install ok installed") bad = 1
-      print abi[name]
-    }
+    for (part in status) if (status[part] != "install ok installed") bad = 1
+    for (name in abi) print abi[name]
     exit bad
   }' | sort -u) || give_up "o registro tem pacotes em conflito ou não instalados."
 [ -n "$used" ] || give_up "nenhum pacote no registro."
