@@ -40,8 +40,8 @@ function Row({ song, place, moving, editing, handlers, act }: Act & {
     {!song.ready ? <span className="wait">Preparando…</span>
       : !transition ? <span className="soft">Transição automática</span>
       : <Action blocked={blocked} reasonId={help} aria-label={`Transição · ${shortTransition(transition)}, para ${name}`}
-        aria-expanded={editing}
-        onClick={() => act(editing ? { type: 'cancelTransition' } : { type: 'editTransition', songId: id })}>Transição · {shortTransition(transition)}</Action>}
+        aria-expanded={editing} onClick={() => act(editing ? { type: 'cancelTransition' } : { type: 'editTransition', songId: id })}>
+        Transição · {shortTransition(transition)}</Action>}
     <Action className="grip" blocked={blocked} reasonId={help} aria-label={'Mover ' + name} aria-pressed={!!moving}
       aria-describedby={moving ? help : undefined} {...(blocked ? undefined : handlers)}><span aria-hidden="true">⠿ </span>Mover</Action>
     <Action blocked={blocked} reasonId={help} aria-label={'Remover ' + name} data-remove=""
@@ -61,9 +61,10 @@ export const Queue = memo(function Queue({
   const { list, moving, keys, songs, answer, handlers } = useMove(queue, act, say, suggestion)
   const ready = queue.filter(s => s.ready).length
   const edited = editor && queue.find(s => s.id === editor.songId)
-  const help = keys ? 'Use ↑ e ↓. Enter confirma, Tab aceita a sugestão e Esc a dispensa.' : 'Use ↑ e ↓. Enter confirma e Esc cancela.'
+  const help = 'Use ↑ e ↓. Enter confirma' + (keys ? ', Tab aceita a sugestão e Esc a dispensa.' : ' e Esc cancela.')
+  const keptFocus = useKeptFocus(queue)
 
-  return <section className="queue" aria-label="Fila" {...useKeptFocus(queue)}>
+  return <section className="queue" aria-label="Fila" {...keptFocus}>
     <div className="row">
       <h2 className="title" tabIndex={-1}>Fila · {queue.length}</h2>
       <span className="soft">Ordem automática{counting && ready < queue.length && ` · ${ready} de ${queue.length} prontas`}</span>

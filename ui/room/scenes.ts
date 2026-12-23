@@ -1,6 +1,6 @@
 // The scenes of docs/design/sala.html as data, for the tests and for the scene page (scenes.html).
 // The app never imports this file.
-import type { QueuedSong, RoomState, Song, TransitionChoice, TransitionType } from './state'
+import type { QueuedSong, RoomState, Song, Transition, TransitionChoice, TransitionType } from './state'
 
 const mare: Song = { id: 'mare', name: 'Maré', artist: 'Nina Sul', seconds: 240, bpm: 120 }
 const lume: Song = { id: 'lume', name: 'Lume', artist: 'Caio Luz', seconds: 252 }
@@ -46,6 +46,13 @@ const editing = {
   },
 } satisfies RoomState
 
+const rising: Transition = { type: 'fade', beats: 4, seconds: 3 }
+const editingFade = {
+  ...editing, queue: [{ ...queued(brisa), transition: rising }, queued(lume), queued(pulso)],
+  editor: { ...editing.editor, transition: rising, suggestion: undefined },
+} satisfies RoomState
+const apart: TransitionChoice = { durations: [], blocked: 'As velocidades são distantes, e as batidas brigariam.' }
+
 const names = [brisa, lume, pulso, mare]
 export function manySongs(count: number, long = false): RoomState {
   return {
@@ -54,7 +61,7 @@ export function manySongs(count: number, long = false): RoomState {
       const song = names[i % names.length]
       const words = long ? Array(6).fill('Brisa Lume Pulso Maré').join(' ') : song.name
       const next: QueuedSong = { ...song, id: 'song-' + i, name: words + ' ' + (i + 1), ready: i < 12 }
-      if (i < 10) next.transition = i === 1 ? { type: 'fade', beats: 4, seconds: 3 } : { type: 'crossfade', beats: 16, seconds: 8 }
+      if (i < 10) next.transition = i === 1 ? rising : { type: 'crossfade', beats: 16, seconds: 8 }
       return next
     }),
   }
@@ -102,7 +109,8 @@ export const scenes = {
     state: {
       ...calm,
       queue: [
-        { ...queued(lume), fixed: true, transition: { type: 'bassSwap', beats: 32, seconds: 16 } }, queued(brisa), queued(pulso),
+        { ...queued(lume), fixed: true, transition: { type: 'bassSwap', beats: 32, seconds: 16 } },
+        queued(brisa), queued(pulso),
       ],
       notices: [{
         id: 'accepted', tone: 'success', actions: ['undo'],
@@ -119,11 +127,12 @@ export const scenes = {
   },
   suggestionsOff: { title: 'Sugestões desligadas', state: { ...calm, suggestionsOn: false } },
   editing: { title: 'Mudar transição', state: editing },
-  editingFade: {
-    title: 'Mudar transição · Subida',
+  editingFade: { title: 'Mudar transição · Subida', state: editingFade },
+  editingApart: {
+    title: 'Mudar transição · velocidades distantes',
     state: {
-      ...editing,
-      editor: { ...editing.editor, transition: { type: 'fade', beats: 4, seconds: 3 }, suggestion: undefined },
+      ...editingFade,
+      editor: { ...editingFade.editor, choices: { ...choices, crossfade: apart, bassSwap: apart } },
     },
   },
   refused: {

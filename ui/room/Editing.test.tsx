@@ -4,7 +4,7 @@ import { manySongs, scenes } from './scenes'
 import type { RoomState } from './state'
 import { show } from './testing'
 
-const { playing, accepted, dismissed, suggestionsOff, editing, editingFade } = scenes
+const { playing, accepted, dismissed, suggestionsOff, editing, editingFade, editingApart } = scenes
 const { editor } = editing.state
 
 // Part 2 of F1-10: suggestions and the transition editor.
@@ -49,8 +49,9 @@ it('accepts, dismisses and turns suggestions off and on by button', () => {
   expect(announcement(dismissed.state, playing.state)).toContain('Sugestão para a próxima: Lume')
   expect(announcement(playing.state, accepted.state)).toContain('Lume ficou em primeiro.')
   expect(announcement(playing.state, suggestionsOff.state)).toContain('Sugestões desligadas.')
-  expect(announcement(suggestionsOff.state, playing.state)).toContain('Sugestões ligadas.')
+  expect(announcement(suggestionsOff.state, playing.state)).toContain('Sugestões ativadas.')
   expect(announcement({ ...editing.state, editor: undefined }, editing.state)).toContain('Tab aceita')
+  expect(announcement(editing.state, withEditor({ suggestion: undefined }))).toBe('Sugestão retirada.')
 })
 
 it('uses Tab and Esc for the suggestion only while editing and until the first change by hand', () => {
@@ -81,10 +82,12 @@ it('offers the four transitions in plain words', () => {
   const cut = show(withEditor({ transition: { type: 'cut', beats: 0, seconds: 0 }, suggestion: undefined }))
   expect(cut.text).toContain('Uma música para e a outra começa na hora, sem misturar.')
   expect(cut.text).not.toContain('Duração')
-  const apart = 'As velocidades são distantes, e as batidas brigariam.'
-  const blocked = show(withEditor({ choices: { ...editor.choices, bassSwap: { durations: [], blocked: apart } } }))
-  expect(blocked.html).toMatch(/<option[^>]*disabled[^>]*>Troca de graves/)
-  expect(blocked.text).toContain(apart)
+  const blocked = show(editingApart.state)
+  for (const name of ['Troca suave', 'Troca de graves']) {
+    expect(blocked.html).toMatch(new RegExp('<option[^>]*disabled[^>]*>' + name))
+    expect(blocked.text).toContain(name + ' não está disponível. As velocidades são distantes, e as batidas brigariam.')
+  }
+  expect(blocked.html).not.toMatch(/<option[^>]*disabled[^>]*>(Subida|Corte seco)/)
 })
 
 it('offers only the durations that fit, with the reason of the limit beside them', () => {

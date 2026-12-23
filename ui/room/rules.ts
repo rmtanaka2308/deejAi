@@ -101,7 +101,7 @@ export function announcement(before: RoomState, after: RoomState): string {
   const now = sound(after.playback)
   if (now && now !== sound(before.playback)) said.push(now)
   if (!before.playback && after.playback?.state === 'stopped') said.push(`${after.playback.song.name} já pode tocar.`)
-  if (before.suggestionsOn !== after.suggestionsOn) said.push(after.suggestionsOn ? 'Sugestões ligadas.' : suggestionsOff)
+  if (before.suggestionsOn !== after.suggestionsOn) said.push(after.suggestionsOn ? 'Sugestões ativadas.' : suggestionsOff)
   const next = queueSuggestion(after)
   if (next && next.id !== queueSuggestion(before)?.id)
     said.push(`Sugestão para a próxima: ${next.song.name}. ${next.reason} ${longTransition(next.transition)}.`)
@@ -110,6 +110,7 @@ export function announcement(before: RoomState, after: RoomState): string {
     said.push(`Sugestão: ${longTransition(suggestion.transition)}. ${suggestion.reason}`,
       // Later the person may have changed something already, and then the keys do something else.
       ...songId === before.editor?.songId ? [] : ['Tab aceita e Esc dispensa.'])
+  if (songId && songId === before.editor?.songId && before.editor.suggestion && !suggestion) said.push('Sugestão retirada.')
   if (before.queue !== after.queue && before.queue.some(s => !s.ready) && after.queue.length && after.queue.every(s => s.ready))
     said.push('Todas as músicas estão prontas.')
   for (const action of ['play', 'next', 'undo', 'redo'] as const) {

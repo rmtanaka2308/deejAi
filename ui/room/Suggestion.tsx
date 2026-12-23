@@ -9,9 +9,11 @@ export function Suggestion({ id, keys, act, children }: {
   const keepFocus = (event: MouseEvent) => event.preventDefault()
   return <div className="row ghost" role="group" aria-label="Sugestão">
     <div className="grow name">{children}</div>
-    <button type="button" onMouseDown={keepFocus} onClick={() => act({ type: 'acceptSuggestion', suggestionId: id })}>
-      Aceitar{keys && ' · Tab'}</button>
-    <button type="button" onMouseDown={keepFocus} onClick={() => act({ type: 'dismissSuggestion', suggestionId: id })}>
-      Dispensar{keys && ' · Esc'}</button>
+    <div className="row">
+      <button type="button" onMouseDown={keepFocus} onClick={() => act({ type: 'acceptSuggestion', suggestionId: id })}>
+        Aceitar{keys && ' · Tab'}</button>
+      <button type="button" onMouseDown={keepFocus} onClick={() => act({ type: 'dismissSuggestion', suggestionId: id })}>
+        Dispensar{keys && ' · Esc'}</button>
+    </div>
   </div>
 }

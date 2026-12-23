@@ -52,8 +52,11 @@ export function Editor({ editor, song, act, say }: {
         {durations.map(({ beats, seconds: length }) => <option key={beats} value={beats}>{seconds(length)}</option>)}
       </select></label>}
       {reason && <small id={id + 'duration'}>{reason}</small>}
-      <Action className="primary" blocked={song.blocked ?? blocked} onClick={() => act(applyDraft(editor, draft))}>Aplicar</Action>
-      <button type="button" onClick={() => act({ type: 'cancelTransition' })}>Cancelar</button>
+      <div className="row">
+        <Action className="primary" blocked={song.blocked ?? blocked} onClick={() => act(applyDraft(editor, draft))}>
+          Aplicar</Action>
+        <button type="button" onClick={() => act({ type: 'cancelTransition' })}>Cancelar</button>
+      </div>
     </div>
     <div id={id + 'type'}>
       <p>{transitions[draft.type].help}</p>
