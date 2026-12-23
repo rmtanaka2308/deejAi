@@ -2,8 +2,12 @@
 add_library(deejai_web_page STATIC WebPage.cpp)
 target_include_directories(deejai_web_page PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}")
 target_link_libraries(deejai_web_page PUBLIC deejai_juce_gui)
+# Alone, so its tests do not link the engine.
+add_library(deejai_song_files STATIC SongFiles.cpp)
+target_include_directories(deejai_song_files PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}")
+target_link_libraries(deejai_song_files PUBLIC deejai_juce_gui)
 add_library(deejai_app_session STATIC App.cpp)
-target_link_libraries(deejai_app_session PUBLIC core contract deejai_media audio deejai_web_page)
+target_link_libraries(deejai_app_session PUBLIC core contract deejai_media audio deejai_web_page deejai_song_files)
 
 # The app looks for the model in its own folder. vcpkg puts onnxruntime.dll there too, because the app imports it.
 function(deejai_add_app target name source page)
@@ -19,6 +23,13 @@ endfunction()
 deejai_add_app(deejai_app deejAi Main.cpp ui_assets)
 
 if(BUILD_TESTING)
+    add_executable(song_files_tests tests/SongFilesTests.cpp)
+    target_link_libraries(song_files_tests PRIVATE deejai_song_files Catch2::Catch2WithMain)
+    target_compile_definitions(song_files_tests PRIVATE JUCE_STANDALONE_APPLICATION=0)
+    add_test(NAME app.songFiles COMMAND song_files_tests "[songFiles]")
+    add_test(NAME app.songDrag COMMAND song_files_tests "[songDrag]")
+    set_tests_properties(app.songFiles app.songDrag PROPERTIES TIMEOUT 60)
+
     # The same app, with a page that tests it.
     deejai_add_app(deejai_self_test deejAi-self-test tests/SelfTest.cpp ui_self_test_assets)
     add_test(NAME app.webview COMMAND deejai_self_test --self-test)

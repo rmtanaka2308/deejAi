@@ -2,6 +2,7 @@
 
 #include "ImportJob.h"
 #include "PlatformFile.h"
+#include "SongFiles.h"
 #include "Version.h"
 #include <algorithm>
 #include <iostream>
@@ -238,12 +239,9 @@ std::filesystem::path App::projectDirectory() const
 
 void App::chooseMediaFile(std::function<void(std::optional<std::string>)> done)
 {
-    // Common audio and video formats. The import accepts whatever FFmpeg opens.
-    chooser = std::make_unique<juce::FileChooser>(
-        juce::String::fromUTF8("Escolha uma música ou um vídeo"),
-        juce::File::getSpecialLocation(juce::File::userMusicDirectory),
-        "*.mp3;*.wav;*.flac;*.ogg;*.opus;*.m4a;*.aac;*.aif;*.aiff;*.wma;*.mp4;*.m4v;*.mov;*.mkv;*.webm;*.avi", true,
-        false, window.get());
+    chooser = std::make_unique<juce::FileChooser>(juce::String::fromUTF8("Escolha uma música ou um vídeo"),
+                                                  juce::File::getSpecialLocation(juce::File::userMusicDirectory),
+                                                  songFormats, true, false, window.get());
     chooser->launchAsync(juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectFiles,
                          [done = std::move(done)](const juce::FileChooser &picker) {
                              const auto file = picker.getResult();
