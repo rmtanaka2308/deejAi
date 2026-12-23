@@ -262,8 +262,9 @@ void PlaybackEngine::Impl::updateClip(const Clip &model, const Id &trackId, bool
 
     const auto seconds = [this](std::int64_t n) { return te::TimeDuration::fromSeconds(double(n) / rate); };
     const double start = startSample(model.startBeat, rate, tempo.bpm);
-    const te::ClipPosition pos{{te::TimePosition::fromSeconds(start / rate), seconds(model.lengthSamples)},
-                               seconds(model.sourceOffsetSamples)};
+    const auto heard = heardRange(model);
+    const te::ClipPosition pos{{te::TimePosition::fromSeconds(start / rate), seconds(heard.length())},
+                               seconds(heard.start)};
     if (!wave)
     {
         wave = track.insertWaveClip(model.id, source.file, pos, false);
@@ -337,7 +338,9 @@ void PlaybackEngine::Impl::sync(const ProjectSnapshot &snapshot)
             track->setName(model.name);
         for (const auto &clip : model.clips)
         {
-            if (sources.at(clip.mediaId).status != MediaStatus::ready)
+            // A clip at another speed plays from a stretched file, which the engine does not open yet. The original
+            // would be out of time, so the clip is silent, like one whose file is missing.
+            if (sources.at(clip.mediaId).status != MediaStatus::ready || clip.speed != 1.0)
                 continue;
             wantedClips.insert(clip.id);
             updateClip(clip, model.id, changed);
@@ -374,7 +377,7 @@ void PlaybackEngine::apply(const ProjectSnapshot &snapshot, const std::vector<Id
         for (const auto &clip : track.clips)
         {
             const double start = startSample(clip.startBeat, snapshot.sampleRate, snapshot.tempo.bpm);
-            if (!std::isfinite(start) || start + double(clip.lengthSamples) > limit)
+            if (!std::isfinite(start) || start + double(heardRange(clip).length()) > limit)
                 throw std::out_of_range("Clip exceeds engine timeline");
         }
     // Tracktion may reject an insertion or a move after other changes took

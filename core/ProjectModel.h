@@ -24,6 +24,9 @@ inline constexpr double kMinVolumeDb = -120.0;
 inline constexpr double kMaxVolumeDb = 12.0;
 inline constexpr double kMinPan = -1.0;
 inline constexpr double kMaxPan = 1.0;
+// The range that the time-stretch accepts, both ends included (media/TimeStretch.h).
+inline constexpr double kMinClipSpeed = 2.0 / 3.0;
+inline constexpr double kMaxClipSpeed = 3.0 / 2.0;
 // Fixed quantization grid for all doubles stored in the model so distinct
 // stored values always differ by far more than JUCE juce::var's double
 // comparison epsilon (~2.22e-16).
@@ -84,11 +87,12 @@ struct Clip
     double startBeat = 0.0;
     std::int64_t lengthSamples = 0;
     std::int64_t sourceOffsetSamples = 0;
-    // Stored fades may exceed clip duration after split_clip, trim_clip, or
-    // set_project_tempo; renderers and UI must clamp them to the clip length.
+    // Stored fades may exceed clip duration after split_clip, trim_clip, set_clip_speed,
+    // or set_project_tempo; renderers and UI must clamp them to the clip length.
     double fadeInBeats = 0.0;
     double fadeOutBeats = 0.0;
-    // How many times faster than the original the clip plays, at the same pitch.
+    // How many times faster than the original the clip plays, at the same pitch. The length and the
+    // offset stay in samples of the original: heardRange() in ClipTime.h says how long it is heard.
     double speed = 1.0;
 
     bool operator==(const Clip &) const = default;

@@ -124,6 +124,7 @@ struct CreateClipCommand
     std::int64_t lengthSamples = 0;
     double fadeInBeats = 0.0;
     double fadeOutBeats = 0.0;
+    double speed = 1.0;
 };
 
 struct MoveClipCommand
@@ -137,11 +138,10 @@ struct SplitClipCommand
 {
     Id clipId;
     Id rightClipId;
-    // Requested timeline split position in beats. The split snaps to the nearest
-    // whole sample (at most 0.5 sample away) and the right clip's startBeat is set
-    // to that position, so successive splits do not accumulate sample rounding.
-    // Storing startBeat on the 1e-9 grid then adds about 0.001 sample per split in
-    // the worst case (384 kHz, 20 BPM, positions below 2^22 beats).
+    // Requested timeline split position in beats. The split snaps to a whole sample
+    // of the original, at most 2 samples away as heard. The right clip starts on the
+    // sample where the left one ends, so the parts sound like the whole and
+    // successive splits do not accumulate rounding.
     double splitBeat = 0.0;
 };
 
@@ -171,6 +171,14 @@ struct SetClipFadesCommand
     Id clipId;
     double fadeInBeats = 0.0;
     double fadeOutBeats = 0.0;
+};
+
+struct SetClipSpeedCommand
+{
+    Id clipId;
+    // How many times faster than the original, within [kMinClipSpeed, kMaxClipSpeed]. The clip keeps its
+    // start, its samples of the original and its stored fades, so only the time it is heard changes.
+    double speed = 1.0;
 };
 
 // Mixer commands
@@ -291,10 +299,10 @@ struct SetTimeSignatureCommand
 using Command =
     std::variant<AddTrackCommand, RemoveTrackCommand, RenameTrackCommand, ReorderTrackCommand, ImportMediaCommand,
                  CreateClipCommand, MoveClipCommand, SplitClipCommand, TrimClipCommand, DuplicateClipCommand,
-                 DeleteClipCommand, SetClipFadesCommand, SetVolumeCommand, SetPanCommand, SetMuteCommand,
-                 SetSoloCommand, AddBusCommand, RemoveBusCommand, RouteTrackCommand, RouteBusCommand, AddEffectCommand,
-                 RemoveEffectCommand, ReorderEffectCommand, SetEffectParamsCommand, AddAutomationPointsCommand,
-                 ClearAutomationCommand, SetProjectTempoCommand, SetTimeSignatureCommand>;
+                 DeleteClipCommand, SetClipFadesCommand, SetClipSpeedCommand, SetVolumeCommand, SetPanCommand,
+                 SetMuteCommand, SetSoloCommand, AddBusCommand, RemoveBusCommand, RouteTrackCommand, RouteBusCommand,
+                 AddEffectCommand, RemoveEffectCommand, ReorderEffectCommand, SetEffectParamsCommand,
+                 AddAutomationPointsCommand, ClearAutomationCommand, SetProjectTempoCommand, SetTimeSignatureCommand>;
 
 inline std::string_view commandName(const Command &command) noexcept
 {
@@ -325,6 +333,8 @@ inline std::string_view commandName(const Command &command) noexcept
                 return "delete_clip";
             else if constexpr (std::is_same_v<T, SetClipFadesCommand>)
                 return "set_clip_fades";
+            else if constexpr (std::is_same_v<T, SetClipSpeedCommand>)
+                return "set_clip_speed";
             else if constexpr (std::is_same_v<T, SetVolumeCommand>)
                 return "set_volume";
             else if constexpr (std::is_same_v<T, SetPanCommand>)

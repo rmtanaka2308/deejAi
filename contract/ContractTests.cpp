@@ -425,6 +425,7 @@ TEST_CASE("Every wire edit matches the typed edit, including undo and redo")
         {TrimClipCommand{clip, 3, 37, 72000},
          {{"clipId", clip}, {"startBeat", 3}, {"sourceOffsetSamples", 37}, {"lengthSamples", 72000}}},
         {SetClipFadesCommand{clip, 0.1, 0.3}, {{"clipId", clip}, {"fadeInBeats", 0.1}, {"fadeOutBeats", 0.3}}},
+        {SetClipSpeedCommand{clip, 1.25}, {{"clipId", clip}, {"speed", 1.25}}},
         {DuplicateClipCommand{clip, copy, 9, a},
          {{"clipId", clip}, {"newClipId", copy}, {"startBeat", 9}, {"targetTrackId", a}}},
         {DuplicateClipCommand{clip, sameTrackCopy, 12},
@@ -518,6 +519,7 @@ TEST_CASE("The schema covers the entire bus and uses its limits")
     limits("VolumeDb", kMinVolumeDb, kMaxVolumeDb);
     limits("Pan", kMinPan, kMaxPan);
     limits("Bpm", kMinBpm, kMaxBpm);
+    limits("ClipSpeed", kMinClipSpeed, kMaxClipSpeed);
     limits("Numerator", kMinTimeSignatureNumerator, kMaxTimeSignatureNumerator);
     std::set<int> allowed;
     for (auto &n : defs["Denominator"]["enum"].array())

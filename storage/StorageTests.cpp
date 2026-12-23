@@ -88,7 +88,8 @@ std::string readRawFile(const std::filesystem::path &path)
 void populateRandomProject(CommandBus &bus, std::uint32_t seed, int steps)
 {
     std::mt19937 rng(seed);
-    std::uniform_int_distribution<int> opDist(0, 16);
+    std::uniform_int_distribution<int> opDist(0, 17);
+    std::uniform_real_distribution<double> speedDist(kMinClipSpeed, kMaxClipSpeed);
     std::uniform_real_distribution<double> volDist(kMinVolumeDb, kMaxVolumeDb);
     std::uniform_real_distribution<double> panDist(kMinPan, kMaxPan);
     std::uniform_real_distribution<double> bpmDist(kMinBpm, kMaxBpm);
@@ -127,8 +128,8 @@ void populateRandomProject(CommandBus &bus, std::uint32_t seed, int steps)
                 const std::int64_t offset = static_cast<std::int64_t>(rng() % 20000);
                 const std::int64_t len = std::min<std::int64_t>(96000, media.durationSamples - offset);
                 if (len > 0)
-                    bus.execute(
-                        CreateClipCommand{generateId(), track.id, media.id, beatDist(rng), offset, len, 0.25, 0.5});
+                    bus.execute(CreateClipCommand{generateId(), track.id, media.id, beatDist(rng), offset, len, 0.25,
+                                                  0.5, rng() % 2 == 0 ? 1.0 : speedDist(rng)});
             }
             break;
         case 3:
@@ -247,6 +248,16 @@ void populateRandomProject(CommandBus &bus, std::uint32_t seed, int steps)
                                     : snap.tracks[static_cast<std::size_t>(rng()) % snap.tracks.size()].id,
                 "volumeDb",
                 {{beatDist(rng), volDist(rng)}, {256.0 + beatDist(rng), volDist(rng)}}});
+            break;
+        case 17:
+            if (!snap.tracks.empty())
+            {
+                const auto &track = snap.tracks[static_cast<std::size_t>(rng()) % snap.tracks.size()];
+                if (!track.clips.empty())
+                    bus.execute(
+                        SetClipSpeedCommand{track.clips[static_cast<std::size_t>(rng()) % track.clips.size()].id,
+                                            rng() % 4 == 0 ? 1.0 : speedDist(rng)});
+            }
             break;
         }
     }

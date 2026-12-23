@@ -102,7 +102,8 @@ Command decode(const Json &c)
                                  static_cast<std::int64_t>(c["sourceOffsetSamples"].number()),
                                  static_cast<std::int64_t>(c["lengthSamples"].number()),
                                  c["fadeInBeats"].number(),
-                                 c["fadeOutBeats"].number()};
+                                 c["fadeOutBeats"].number(),
+                                 c.has("stretch") ? c["stretch"]["speed"].number() : 1.0};
     if (kind == "move_clip")
         return MoveClipCommand{c["clipId"].str(), c["targetTrackId"].str(), c["startBeat"].number()};
     if (kind == "split_clip")
@@ -119,6 +120,8 @@ Command decode(const Json &c)
         return DeleteClipCommand{c["clipId"].str()};
     if (kind == "set_clip_fades")
         return SetClipFadesCommand{c["clipId"].str(), c["fadeInBeats"].number(), c["fadeOutBeats"].number()};
+    if (kind == "set_clip_speed")
+        return SetClipSpeedCommand{c["clipId"].str(), c["speed"].number()};
     if (kind == "set_volume")
         return SetVolumeCommand{c["targetId"].str(), c["volumeDb"].number()};
     if (kind == "set_pan")

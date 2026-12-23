@@ -2228,6 +2228,11 @@ TEST_CASE_METHOD(Fixture, "Incremental edits and rebuilds agree after command se
     run(DuplicateClipCommand{first, second, 0.2, b});
     run(SplitClipCommand{second, tail, 0.4});
     run(TrimClipCommand{first, 0.1, 234, 10000});
+    // The clip leaves the edit while it has another speed. It must come back as if nothing had happened.
+    REQUIRE(bus.execute(SetClipSpeedCommand{first, 1.25}).ok);
+    engine.apply(bus.snapshot());
+    run(SetClipSpeedCommand{first, 1});
+    compare();
     const auto dry = engine.render(0, 24000);
     run(AddBusCommand{x, "X"});
     run(AddBusCommand{y, "Y"});

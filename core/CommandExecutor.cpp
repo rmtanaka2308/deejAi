@@ -1,5 +1,6 @@
 #include "CommandExecutor.h"
 
+#include "ClipTime.h"
 #include "ValueTreeSchema.h"
 
 #include <algorithm>
@@ -426,8 +427,15 @@ bool validateClipSampleRange(std::int64_t sourceOffsetSamples, std::int64_t leng
     return true;
 }
 
-bool validateClipFades(double fadeInBeats, double fadeOutBeats, std::int64_t lengthSamples, int sampleRate, double bpm,
-                       ErrorCode &outCode, std::string &outMessage)
+std::optional<CommandError> validateClipSpeed(double speed)
+{
+    if (!isFiniteInRange(speed, kMinClipSpeed, kMaxClipSpeed))
+        return CommandError{ErrorCode::OutOfRange, "speed must be finite and within [2/3, 3/2]"};
+    return std::nullopt;
+}
+
+bool validateClipFades(double fadeInBeats, double fadeOutBeats, const HeardRange &heard, double speed, int sampleRate,
+                       double bpm, ErrorCode &outCode, std::string &outMessage)
 {
     if (!std::isfinite(fadeInBeats) || fadeInBeats < 0.0)
     {
@@ -441,7 +449,9 @@ bool validateClipFades(double fadeInBeats, double fadeOutBeats, std::int64_t len
         outMessage = "fadeOutBeats must be a finite non-negative number";
         return false;
     }
-    const auto durationBeats = samplesToBeats(lengthSamples, sampleRate, bpm);
+    // Whoever sends the fades divides the length by the speed, without rounding the edges as heardRange() does.
+    // The two results are less than one sample apart.
+    const auto durationBeats = samplesToBeats(heard.length() + (speed == 1.0 ? 0 : 1), sampleRate, bpm);
     if (!durationBeats.has_value())
     {
         outCode = ErrorCode::Overflow;
@@ -635,9 +645,14 @@ ExecutionOutcome execute(juce::ValueTree &root, juce::UndoManager *um, const Cre
     if (!validateClipSampleRange(cmd.sourceOffsetSamples, cmd.lengthSamples, mediaDuration, code, msg))
         return ExecutionOutcome::failure(code, std::move(msg));
 
+    if (auto err = validateClipSpeed(cmd.speed))
+        return ExecutionOutcome::failure(err->code, std::move(err->message));
+
     const auto sampleRate = static_cast<int>(root[kSampleRate]);
     const auto bpm = static_cast<double>(root[kBpm]);
-    if (!validateClipFades(cmd.fadeInBeats, cmd.fadeOutBeats, cmd.lengthSamples, sampleRate, bpm, code, msg))
+    const auto speed = quantizeDouble(cmd.speed);
+    const auto heard = heardRange(cmd.sourceOffsetSamples, cmd.lengthSamples, speed);
+    if (!validateClipFades(cmd.fadeInBeats, cmd.fadeOutBeats, heard, speed, sampleRate, bpm, code, msg))
         return ExecutionOutcome::failure(code, std::move(msg));
 
     notifyMutate(beforeMutate);
@@ -649,6 +664,7 @@ ExecutionOutcome execute(juce::ValueTree &root, juce::UndoManager *um, const Cre
     clip.setProperty(kSourceOffsetSamples, static_cast<juce::int64>(cmd.sourceOffsetSamples), nullptr);
     clip.setProperty(kFadeInBeats, quantizeDouble(cmd.fadeInBeats), nullptr);
     clip.setProperty(kFadeOutBeats, quantizeDouble(cmd.fadeOutBeats), nullptr);
+    clip.setProperty(kSpeed, speed, nullptr);
 
     track.getChildWithName(kClips).appendChild(clip, um);
     return ExecutionOutcome::mutated({cmd.trackId, cmd.id});
@@ -708,10 +724,9 @@ ExecutionOutcome execute(juce::ValueTree &root, juce::UndoManager *um, const Spl
     if (!loc.clip.isValid())
         return ExecutionOutcome::failure(ErrorCode::NotFound, "Clip not found");
 
-    const auto clipStart = quantizeDouble(static_cast<double>(loc.clip[kStartBeat]));
-    const auto lengthSamples = toInt64(loc.clip[kLengthSamples]);
-    const auto sourceOffset = toInt64(loc.clip[kSourceOffsetSamples]);
-    const auto fadeOutBeats = quantizeDouble(static_cast<double>(loc.clip[kFadeOutBeats]));
+    const auto clip = readClip(loc.clip);
+    const auto clipStart = clip.startBeat;
+    const auto heard = heardRange(clip);
 
     if (cmd.splitBeat <= clipStart)
         return ExecutionOutcome::failure(ErrorCode::OutOfRange, "splitBeat must be strictly inside the clip");
@@ -725,38 +740,42 @@ ExecutionOutcome execute(juce::ValueTree &root, juce::UndoManager *um, const Spl
         return ExecutionOutcome::failure(ErrorCode::Overflow, "Split position overflows sample calculation");
 
     const long double rounded = std::round(deltaSamplesLong);
-    if (rounded < 1.0L || rounded >= static_cast<long double>(lengthSamples))
+    if (rounded < 1.0L || rounded >= static_cast<long double>(heard.length()))
         return ExecutionOutcome::failure(ErrorCode::OutOfRange, "splitBeat must be strictly inside the clip");
 
-    const auto splitOffset = static_cast<std::int64_t>(rounded);
-    if (sourceOffset > std::numeric_limits<std::int64_t>::max() - splitOffset)
-        return ExecutionOutcome::failure(ErrorCode::Overflow, "Right clip sourceOffset overflows");
+    // The cut is an edge of both parts, so it has to be a whole sample of the original. Two of them may be heard on
+    // the same sample, so close to an end one of the parts could be left without any.
+    const auto rightOffset = sourceSample(heard.start + static_cast<std::int64_t>(rounded), clip.speed);
+    const auto leftLength = rightOffset - clip.sourceOffsetSamples;
+    const auto heardCut = heardSample(rightOffset, clip.speed);
+    if (leftLength < 1 || leftLength >= clip.lengthSamples || heardCut <= heard.start || heardCut >= heard.end)
+        return ExecutionOutcome::failure(ErrorCode::OutOfRange, "splitBeat must be strictly inside the clip");
 
-    const auto splitBeats = samplesToBeats(splitOffset, sampleRate, bpm);
+    const auto splitBeats = samplesToBeats(heardCut - heard.start, sampleRate, bpm);
     if (!splitBeats.has_value())
         return ExecutionOutcome::failure(ErrorCode::Overflow, "Split position overflows beat calculation");
-    const double rightStartBeat = quantizeDouble(clipStart + *splitBeats);
+    double rightStartBeat = quantizeDouble(clipStart + *splitBeats);
+    // A clip may start halfway between two samples. The grid of the model could then round the right part to the
+    // sample before or after the end of the left one, so it starts on that sample instead.
+    const auto rightStart =
+        startSample(clipStart, sampleRate, bpm) + static_cast<double>(heardCut) - static_cast<double>(heard.start);
+    if (startSample(rightStartBeat, sampleRate, bpm) != rightStart)
+        rightStartBeat = quantizeDouble(rightStart * bpm / (60.0 * sampleRate));
     if (!std::isfinite(rightStartBeat))
         return ExecutionOutcome::failure(ErrorCode::Overflow, "Split position overflows beat calculation");
 
-    const auto rightOffset = sourceOffset + splitOffset;
-    const auto rightLength = lengthSamples - splitOffset;
-
     notifyMutate(beforeMutate);
-    // Update left clip in place.
-    loc.clip.setProperty(kLengthSamples, static_cast<juce::int64>(splitOffset), um);
-    loc.clip.setProperty(kFadeOutBeats, 0.0, um);
-
-    // Insert right clip immediately after left clip at the effective
-    // sample-aligned beat position so successive splits do not drift.
-    juce::ValueTree rightClip(kClip);
+    // The right clip keeps everything that is not about the cut, such as the speed.
+    auto rightClip = loc.clip.createCopy();
     rightClip.setProperty(kId, toJuceString(cmd.rightClipId), nullptr);
-    rightClip.setProperty(kMediaId, loc.clip[kMediaId], nullptr);
     rightClip.setProperty(kStartBeat, rightStartBeat, nullptr);
-    rightClip.setProperty(kLengthSamples, static_cast<juce::int64>(rightLength), nullptr);
+    rightClip.setProperty(kLengthSamples, static_cast<juce::int64>(clip.lengthSamples - leftLength), nullptr);
     rightClip.setProperty(kSourceOffsetSamples, static_cast<juce::int64>(rightOffset), nullptr);
     rightClip.setProperty(kFadeInBeats, 0.0, nullptr);
-    rightClip.setProperty(kFadeOutBeats, fadeOutBeats, nullptr);
+
+    // Update left clip in place and insert the right one immediately after it.
+    loc.clip.setProperty(kLengthSamples, static_cast<juce::int64>(leftLength), um);
+    loc.clip.setProperty(kFadeOutBeats, 0.0, um);
     loc.clips.addChild(rightClip, loc.index + 1, um);
 
     return ExecutionOutcome::mutated({toStdString(loc.track[kId]), cmd.clipId, cmd.rightClipId});
@@ -861,24 +880,43 @@ ExecutionOutcome execute(juce::ValueTree &root, juce::UndoManager *um, const Set
     if (!loc.clip.isValid())
         return ExecutionOutcome::failure(ErrorCode::NotFound, "Clip not found");
 
-    const auto lengthSamples = toInt64(loc.clip[kLengthSamples]);
+    const auto clip = readClip(loc.clip);
     const auto sampleRate = static_cast<int>(root[kSampleRate]);
     const auto bpm = static_cast<double>(root[kBpm]);
     ErrorCode code = ErrorCode::InvalidValue;
     std::string msg;
-    if (!validateClipFades(cmd.fadeInBeats, cmd.fadeOutBeats, lengthSamples, sampleRate, bpm, code, msg))
+    if (!validateClipFades(cmd.fadeInBeats, cmd.fadeOutBeats, heardRange(clip), clip.speed, sampleRate, bpm, code, msg))
         return ExecutionOutcome::failure(code, std::move(msg));
 
     const auto normIn = quantizeDouble(cmd.fadeInBeats);
     const auto normOut = quantizeDouble(cmd.fadeOutBeats);
-    const auto curIn = quantizeDouble(static_cast<double>(loc.clip[kFadeInBeats]));
-    const auto curOut = quantizeDouble(static_cast<double>(loc.clip[kFadeOutBeats]));
-    if (curIn == normIn && curOut == normOut)
+    if (clip.fadeInBeats == normIn && clip.fadeOutBeats == normOut)
         return ExecutionOutcome::noOp();
 
     notifyMutate(beforeMutate);
     loc.clip.setProperty(kFadeInBeats, normIn, um);
     loc.clip.setProperty(kFadeOutBeats, normOut, um);
+    return ExecutionOutcome::mutated({toStdString(loc.track[kId]), cmd.clipId});
+}
+
+ExecutionOutcome execute(juce::ValueTree &root, juce::UndoManager *um, const SetClipSpeedCommand &cmd,
+                         const BeforeMutate &beforeMutate)
+{
+    if (!isValidUuid(cmd.clipId))
+        return ExecutionOutcome::failure(ErrorCode::InvalidId, "clipId must be a canonical lowercase UUID");
+    if (auto err = validateClipSpeed(cmd.speed))
+        return ExecutionOutcome::failure(err->code, std::move(err->message));
+
+    auto loc = findClip(root, cmd.clipId);
+    if (!loc.clip.isValid())
+        return ExecutionOutcome::failure(ErrorCode::NotFound, "Clip not found");
+
+    const auto speed = quantizeDouble(cmd.speed);
+    if (readClip(loc.clip).speed == speed)
+        return ExecutionOutcome::noOp();
+
+    notifyMutate(beforeMutate);
+    loc.clip.setProperty(kSpeed, speed, um);
     return ExecutionOutcome::mutated({toStdString(loc.track[kId]), cmd.clipId});
 }
 
@@ -1587,6 +1625,8 @@ std::optional<CommandError> validateProjectSnapshot(const ProjectSnapshot &snaps
                 return CommandError{ErrorCode::InvalidValue, "fadeInBeats must be a finite non-negative number"};
             if (!std::isfinite(clip.fadeOutBeats) || clip.fadeOutBeats < 0.0)
                 return CommandError{ErrorCode::InvalidValue, "fadeOutBeats must be a finite non-negative number"};
+            if (auto err = validateClipSpeed(clip.speed))
+                return err;
         }
     }
 
