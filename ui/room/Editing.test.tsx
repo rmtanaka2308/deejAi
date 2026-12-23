@@ -1,5 +1,5 @@
 import { expect, it } from 'vitest'
-import { announcement, applyDraft, closest, editKey } from './rules'
+import { announcement, applyDraft, changeType, closest, editKey } from './rules'
 import { manySongs, scenes } from './scenes'
 import type { RoomState } from './state'
 import { show } from './testing'
@@ -99,11 +99,51 @@ it('offers only the durations that fit, with the reason of the limit beside them
   expect(fields(smooth.html)[1]).toEqual(['4 segundos', '8 segundos', '16 segundos'])
   expect(smooth.text).toContain('Maré só tem mais 16 segundos para dividir com Brisa.')
   expect(smooth.text).not.toContain('Uma subida mais longa')
-  // Another type keeps the closest duration that fits.
-  expect(closest(editor, 'fade', 32)).toEqual({ type: 'fade', beats: 8, seconds: 6 })
-  expect(closest(editor, 'bassSwap', 4)).toEqual({ type: 'bassSwap', beats: 8, seconds: 4 })
-  expect(closest(editor, 'crossfade', 16)).toEqual({ type: 'crossfade', beats: 16, seconds: 8 })
-  expect(closest(editor, 'cut', 16)).toEqual({ type: 'cut', beats: 0, seconds: 0 })
+})
+
+it('starts another type with its usual duration while the person has not picked one', () => {
+  const rise = { type: 'fade', beats: 4, seconds: 3 }
+  expect(changeType(editor, 'fade')).toEqual(rise)
+  expect(changeType(editor, 'bassSwap')).toEqual({ type: 'bassSwap', beats: 16, seconds: 8 })
+  expect(changeType(editor, 'cut')).toEqual({ type: 'cut', beats: 0, seconds: 0 })
+  // Leaving a cut, which has no duration to compare with, does not fall on the shortest one.
+  const cut = { ...editor, transition: { type: 'cut', beats: 0, seconds: 0 } } as const
+  expect(changeType(cut, 'crossfade')).toEqual({ type: 'crossfade', beats: 16, seconds: 8 })
+  expect(changeType(cut, 'fade')).toEqual(rise)
+})
+
+it('keeps the duration picked by hand in another type, as close as fits in seconds', () => {
+  const [short, , long] = editor.choices.crossfade.durations.map(d => ({ type: 'crossfade' as const, ...d }))
+  // 4 seconds are 8 beats, but 8 beats of a rise take 6 seconds. The person sees seconds.
+  expect(changeType(editor, 'fade', short)).toEqual({ type: 'fade', beats: 4, seconds: 3 })
+  expect(changeType(editor, 'fade', long)).toEqual({ type: 'fade', beats: 8, seconds: 6 })
+  expect(changeType(editor, 'bassSwap', { type: 'fade', beats: 8, seconds: 6 })).toEqual({ type: 'bassSwap', beats: 8, seconds: 4 })
+  expect(changeType(editor, 'cut', long)).toEqual({ type: 'cut', beats: 0, seconds: 0 })
+  // Back in the first type, what was picked is worth more than what was there.
+  expect(changeType(editor, 'crossfade', long)).toEqual(long)
+})
+
+it('brings the original duration back with the original type', () => {
+  const sixteen = { type: 'crossfade', beats: 32, seconds: 16 } as const
+  const back = changeType({ ...editor, transition: sixteen }, 'crossfade')
+  expect(back).toEqual(sixteen)
+  expect(applyDraft({ ...editor, transition: sixteen }, back)).toEqual({ type: 'cancelTransition' })
+})
+
+it('moves to the closest duration in seconds when the one in use no longer fits', () => {
+  const [short, medium, long] = editor.choices.crossfade.durations
+  const fewer = (durations: typeof editor.choices.crossfade.durations) =>
+    withEditor({ choices: { ...editor.choices, crossfade: { durations, usual: durations[0].beats } } })
+  expect(closest(fewer([short, medium]).editor!, { type: 'crossfade', ...long })).toEqual({ type: 'crossfade', ...medium })
+  expect(closest(fewer([short, medium]).editor!, { type: 'crossfade', ...medium })).toEqual({ type: 'crossfade', ...medium })
+  // The screen shows the same duration that Apply asks for.
+  const page = show(fewer([short, long]))
+  expect(page.html).toMatch(/<option[^>]*selected[^>]*>4 segundos/)
+  expect(page.click('Aplicar')).toEqual(
+    [{ type: 'applyTransition', songId: 'brisa', transition: { type: 'crossfade', beats: 8 } }])
+  // Two lengths can look the same in seconds, and each one can still be chosen.
+  const alike = [{ beats: 8, seconds: 3 }, { beats: 16, seconds: 3 }]
+  expect(closest(fewer(alike).editor!, { type: 'crossfade', ...alike[1] })).toEqual({ type: 'crossfade', ...alike[1] })
 })
 
 it('uses the lengths of ADR 0009 in every scene', () => {
@@ -113,8 +153,11 @@ it('uses the lengths of ADR 0009 in every scene', () => {
     const used = [...queue.map(s => s.transition), playback?.mix?.transition, suggestion?.transition,
       editor?.transition, editor?.suggestion?.transition]
     for (const transition of used) if (transition) expect(lengths[transition.type]).toContain(transition.beats)
-    for (const type of ['fade', 'crossfade', 'bassSwap'] as const)
-      for (const { beats } of editor?.choices[type].durations ?? []) expect(lengths[type]).toContain(beats)
+    for (const type of ['fade', 'crossfade', 'bassSwap'] as const) {
+      const { durations = [], usual } = editor?.choices[type] ?? {}
+      for (const { beats } of durations) expect(lengths[type]).toContain(beats)
+      if (durations.length) expect(durations.map(d => d.beats)).toContain(usual)
+    }
   }
 })
 

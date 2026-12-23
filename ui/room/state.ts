@@ -66,9 +66,12 @@ export type Suggestion = { id: string, transition: Transition, reason: string }
 export type TransitionChoice = {
   /**
    * From the shortest to the longest. Transitions follow the blocks of the songs, so few lengths fit.
-   * The current duration is always among the ones of its type. Empty for a `cut` and for a blocked type.
+   * Empty for a `cut` and for a blocked type. Keep the current duration among the ones of its type:
+   * without it the editor shows the closest one, and Apply asks for that change.
    */
   durations: Duration[]
+  /** The beats of the duration this type starts with, one of `durations`. Missing only when they are empty. */
+  usual?: number
   /** Why there is no longer or shorter one, shown beside the choice. */
   reason?: string
   /** Why this type cannot be used between these two songs. */

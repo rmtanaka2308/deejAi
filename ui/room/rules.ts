@@ -70,11 +70,24 @@ export function editKey(
   if (key === 'Escape') return suggestionId ? { type: 'dismissSuggestion', suggestionId } : 'cancel'
 }
 
-/** A transition of this type with the duration closest to `beats` among the ones that fit. */
-export function closest({ choices }: Editor, type: TransitionType, beats: number): Transition {
-  const gap = (duration: Duration) => Math.abs(duration.beats - beats)
-  const [best] = [...choices[type].durations].sort((a, b) => gap(a) - gap(b))
+/**
+ * The same transition if its duration still fits, or the closest one. The gap is in seconds, which is what the
+ * person sees. Beats do not compare between types: in a `fade` they are only a part of the passage.
+ */
+export function closest({ choices }: Editor, wanted: Transition, type = wanted.type): Transition {
+  const { durations } = choices[type]
+  const same = type === wanted.type && durations.find(d => d.beats === wanted.beats)
+  const gap = (duration: Duration) => Math.abs(duration.seconds - wanted.seconds)
+  const [best] = same ? [same] : [...durations].sort((a, b) => gap(a) - gap(b))
   return { type, ...best ?? { beats: 0, seconds: 0 } }
+}
+
+/** The transition after choosing a type. `picked` is the last duration the person chose by hand in this edit. */
+export function changeType(editor: Editor, type: TransitionType, picked?: Transition): Transition {
+  if (picked) return closest(editor, picked, type)
+  if (type === editor.transition.type) return closest(editor, editor.transition)
+  const { durations, usual } = editor.choices[type]
+  return { type, ...durations.find(d => d.beats === usual) ?? durations[0] ?? { beats: 0, seconds: 0 } }
 }
 
 /** What the Apply button asks for. Without a change there is no edit, or undo would have a step that does nothing. */

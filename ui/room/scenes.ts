@@ -27,10 +27,10 @@ const calm: RoomState = { ...playing, suggestion: undefined }
 
 const blocks = [8, 16, 32].map(beats => ({ beats, seconds: beats / 2 }))
 export const choices: Record<TransitionType, TransitionChoice> = {
-  crossfade: { durations: blocks, reason: 'Maré só tem mais 16 segundos para dividir com Brisa.' },
-  bassSwap: { durations: blocks },
+  crossfade: { durations: blocks, usual: 16, reason: 'Maré só tem mais 16 segundos para dividir com Brisa.' },
+  bassSwap: { durations: blocks, usual: 16 },
   fade: {
-    durations: [{ beats: 2, seconds: 2 }, { beats: 4, seconds: 3 }, { beats: 8, seconds: 6 }],
+    durations: [{ beats: 2, seconds: 2 }, { beats: 4, seconds: 3 }, { beats: 8, seconds: 6 }], usual: 4,
     reason: 'Uma subida mais longa deixaria o som baixo por tempo demais.',
   },
   cut: { durations: [] },
