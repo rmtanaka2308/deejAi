@@ -195,11 +195,11 @@ TEST_CASE("Half and double tempo count as the same speed", "[transition]")
 
 TEST_CASE("The passage keeps the times that the project owner approved by listening", "[transition]")
 {
-    // The first two pairs are the ones that they heard. The third one is slower on the way in. In the last one, the
-    // first song is at 126 BPM and plays at 120 in its group, so it must sound like the second pair.
-    const auto [bpmA, speed, bpmB, total] =
-        GENERATE(std::tuple{101.0, 1.0, 130.0, 3.4}, std::tuple{120.0, 1.0, 145.0, 3.0},
-                 std::tuple{130.0, 1.0, 101.0, 3.2}, std::tuple{126.0, 120.0 / 126, 145.0, 3.0});
+    // The first two pairs are the ones that they heard. In the third one the second song is the slower. In the others
+    // the first song is at 126 BPM and plays at 120 in its group, so the fourth must sound like the second.
+    const auto [bpmA, speed, bpmB, total] = GENERATE(
+        std::tuple{101.0, 1.0, 130.0, 3.4}, std::tuple{120.0, 1.0, 145.0, 3.0}, std::tuple{130.0, 1.0, 101.0, 3.2},
+        std::tuple{126.0, 120.0 / 126, 145.0, 3.0}, std::tuple{126.0, 120.0 / 126, 95.0, 3.5});
     CAPTURE(bpmA, speed, bpmB);
     const auto plan = planned<FadeTransition>(steadySong(bpmA), steadySong(bpmB), {}, speed);
     // Seconds heard since the first song starts to fall.

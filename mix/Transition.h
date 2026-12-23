@@ -11,7 +11,7 @@
 
 namespace deejai::mix
 {
-// Limits proposed in ADR 0009, to be tuned by listening.
+// Limits of ADR 0009, which the project owner approved by listening. Each speed is relative to the original song.
 inline constexpr double kMinSpeed = 0.94;
 inline constexpr double kMaxSpeed = 1.06;
 inline constexpr double kMaxBeatErrorMs = 35;
@@ -46,14 +46,17 @@ struct AlignedTransition
     double worstBeatErrorMs = 0;
 };
 
-// The songs are too far apart in speed to line up. The incoming one rises while the outgoing one falls, both at their
-// original speed, and its bass waits until the outgoing song is over. With 4 shared beats, which is what the project
-// owner chose by listening, the fall takes 5 beats of the outgoing song, the incoming one enters 1 beat after it starts
-// and rises for 6 beats of its own. With 2 shared beats these are 3, 1 and 3, and with 8 they are 10, 2 and 12. The
-// bass always takes 1 beat.
+// The songs are too far apart in speed to line up. The incoming one, at its original speed, rises while the outgoing
+// one falls, and its bass waits until the outgoing song is over. The lengths depend on the beats that the songs share.
+// The rise is counted in beats of the faster song, because in beats of a slower incoming song it would leave a hole:
 //
-// Every curve has the shape of volumeRise or volumeFall. The songs play at their original speed and were analyzed at
-// the same rate, so a sample lasts the same in both.
+// | Shared | Fall, in beats of the outgoing song | Beats before the entry | Rise, in beats of the faster song |
+// | 2      | 3                                   | 1                      | 3                                 |
+// | 4      | 5                                   | 1                      | 6                                 |
+// | 8      | 10                                  | 2                      | 12                                |
+//
+// The bass always takes 1 beat of the outgoing song. Every curve has the shape of volumeRise or volumeFall. Here the
+// beats are the ones that are heard, so the outgoing song counts at the speed at which it plays.
 struct FadeTransition
 {
     // In samples of the outgoing song. It falls from outgoingFadeStart to outgoingEnd, which is the end of a block and
@@ -110,8 +113,10 @@ BeatLine fitBeats(std::span<const std::int64_t> beats);
 using TransitionPlan = std::variant<AlignedTransition, FadeTransition, Refusal>;
 
 // Pure function: it leaves on the last block of the outgoing song and enters on the first block of the incoming one.
-// Half and double tempo count as the same speed. Throws std::invalid_argument when an option is out of range or when
-// the songs were analyzed at different rates.
+// Half and double tempo count as the same speed. outgoingSpeed is how many times faster than the original the outgoing
+// song already plays, because inside a group it may be stretched. The incoming song follows it as it sounds, but every
+// position in the plan is in samples of the original of each song. Throws std::invalid_argument when an argument is out
+// of range or when the songs were analyzed at different rates.
 TransitionPlan planTransition(const media::AudioAnalysis &outgoing, const media::AudioAnalysis &incoming,
                               const TransitionOptions &options = {}, double outgoingSpeed = 1);
 
