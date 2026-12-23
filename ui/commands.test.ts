@@ -1,15 +1,26 @@
 import { afterEach, expect, it, vi } from 'vitest'
 import { createClient, errorMessage, newId } from './commands'
-import type { ChangeEvent, Request } from './contract.generated'
+import type { ChangeEvent, Clip, Effect, Mixer, ProjectChanges, ProjectSnapshot, Request } from './contract.generated'
 
 afterEach(() => vi.unstubAllGlobals())
 
 const tick = () => new Promise(resolve => setTimeout(resolve, 0))
-const snapshot = (revision: number, id = 'A') => JSON.stringify({
-  ok: true, revision, canUndo: revision > 0, canRedo: false, project: { id, name: 'Atual' },
+// The master volume tells the revision, so an outdated project never passes for the current one.
+const project = (revision: number, id = 'A'): ProjectSnapshot => ({
+  id, name: 'Atual', formatVersion: 1, sampleRate: 48000, tempo: { bpm: 120, timeSignature: [4, 4] },
+  media: [], tracks: [], buses: [], master: { volumeDb: 0 - revision, effects: [] },
 })
-const event = (revision: number, projectId = 'A'): ChangeEvent =>
-  ({ projectId, revision, affectedIds: ['master'], canUndo: true, canRedo: false })
+const snapshot = (revision: number, id = 'A') => JSON.stringify({
+  ok: true, revision, canUndo: revision > 0, canRedo: false, project: project(revision, id),
+})
+const nothing: ProjectChanges = { removed: [], media: [], tracks: [], buses: [], effects: [], clips: [], curves: [] }
+const event = (revision: number, projectId = 'A', changes: ProjectChanges = { ...nothing, masterVolumeDb: 0 - revision }) =>
+  ({ projectId, revision, affectedIds: ['master'], canUndo: true, canRedo: false, changes }) satisfies ChangeEvent
+// What a subscriber gets for that event: the whole project, and not how it was assembled.
+const update = (revision: number, projectId = 'A') => {
+  const { changes: _, ...rest } = event(revision, projectId)
+  return { ...rest, project: project(revision, projectId) }
+}
 
 function deferred() {
   let resolve!: (response: string) => void
@@ -31,7 +42,10 @@ function setup() {
   const receive = (text: string) => listeners.forEach(fn => fn(text))
   const emit = (revision: number, id = 'A') => receive(JSON.stringify(event(revision, id)))
   const subscribe = () => client.subscribe(notify, onError)
-  const revisions = () => notify.mock.calls.map(([value]) => value.revision)
+  const revisions = () => notify.mock.calls.map(([value]) => {
+    expect(value.project).toStrictEqual(project(value.revision, value.projectId))
+    return value.revision
+  })
   return { client, send, notify, emit, receive, onError, stop, subscribe, revisions }
 }
 
@@ -84,7 +98,7 @@ it.each([0, 1, 2])('reloads when another project starts at revision %i', async r
   await tick()
   expect(notify.mock.lastCall?.[0].project?.id).toBe('B')
   emit(revision + 1, 'B')
-  expect(notify.mock.lastCall?.[0]).toEqual(event(revision + 1, 'B'))
+  expect(notify.mock.lastCall?.[0]).toStrictEqual(update(revision + 1, 'B'))
 })
 
 it('accepts the open project when the event names one already closed', async () => {
@@ -102,7 +116,7 @@ it('accepts the open project when the event names one already closed', async () 
   expect(onError).not.toHaveBeenCalled()
   expect(revisions()).toEqual([0, 0])
   emit(1, 'C')
-  expect(notify.mock.lastCall?.[0]).toEqual(event(1, 'C'))
+  expect(notify.mock.lastCall?.[0]).toStrictEqual(update(1, 'C'))
 })
 
 it('rereads when the project changes during a read', async () => {
@@ -218,7 +232,12 @@ it.each(['transport', 'engine'])('reports %s failure before comparing revisions 
 })
 
 it.each(['{', '{}', 'null', JSON.stringify({ ...event(1), revision: '1' }),
-  JSON.stringify({ ...event(1), affectedIds: [false] })])('recovers after malformed event %s', async text => {
+  JSON.stringify({ ...event(1), affectedIds: [false] }), JSON.stringify({ ...event(1), changes: null }),
+  JSON.stringify({ ...event(1), changes: {} }),
+  // It names a place that this project does not have, so something was lost before it.
+  JSON.stringify(event(1, 'A', { ...nothing, buses: [{ index: 1, item: { id: 'b', name: 'B', mixer: {} as Mixer } }] })),
+  JSON.stringify(event(1, 'A', { ...nothing, curves: [{ targetId: 't', param: 'volumeDb', points: [] }] })),
+])('recovers after malformed event %s', async text => {
   const { receive, subscribe, send, revisions, onError } = setup()
   subscribe()
   await tick()
@@ -240,9 +259,9 @@ it('contains throwing callbacks and lets the next listener run', async () => {
   onError.mockImplementationOnce(() => { throw new Error('onError') })
   expect(() => emit(1)).not.toThrow()
   expect(onError).toHaveBeenCalledWith(error)
-  expect(other.mock.lastCall?.[0]).toEqual(event(1))
+  expect(other.mock.lastCall?.[0]).toStrictEqual(update(1))
   emit(2)
-  expect(notify.mock.lastCall?.[0]).toEqual(event(2))
+  expect(notify.mock.lastCall?.[0]).toStrictEqual(update(2))
 })
 
 it('refreshes when visible and removes the listener on unsubscribe', async () => {
@@ -292,4 +311,269 @@ it('preserves engine errors and explains them in Portuguese', async () => {
   expect(response.ok).toBe(false)
   if (!response.ok) expect(errorMessage(response.error.code)).toBe('Não há edição em andamento.')
   expect(errorMessage('MissingField')).toBe('Falta uma informação necessária.')
+})
+
+it('reads the project again when the event does not tell what changed', async () => {
+  const { receive, emit, subscribe, send, revisions, onError } = setup()
+  subscribe()
+  await tick()
+  send.mockResolvedValue(snapshot(1))
+  const { changes: _, ...large } = event(1)
+  receive(JSON.stringify(large))
+  await tick()
+  expect(send).toHaveBeenCalledTimes(2)
+  emit(2)
+  expect(send).toHaveBeenCalledTimes(2)
+  expect(revisions()).toEqual([0, 1, 2])
+  expect(onError).not.toHaveBeenCalled()
+})
+
+function deepFreeze<T>(value: T): T {
+  if (value && typeof value === 'object' && !Object.isFrozen(value)) Object.values(Object.freeze(value)).forEach(deepFreeze)
+  return value
+}
+
+// These never come alone in an event, only inside the object they belong to.
+const inner = ['stretch', 'params', 'points', 'timeSignature']
+
+// Every object of a project by its place, with ids instead of positions.
+function parts(value: unknown, path = '', found = new Map<string, object>()) {
+  if (value && typeof value === 'object') {
+    found.set(path, value)
+    for (const [key, child] of Object.entries(value))
+      if (!inner.includes(key)) parts(child, path + '/' + (Array.isArray(value) ? child?.id ?? child?.param ?? key : key), found)
+  }
+  return found
+}
+
+// Follows a project from one reading on, without ever reading again. What it delivers is frozen.
+async function follow(initial: ProjectSnapshot) {
+  const { subscribe, send, receive, notify, onError } = setup()
+  send.mockResolvedValue(JSON.stringify({ ok: true, revision: 0, canUndo: false, canRedo: false, project: initial }))
+  subscribe()
+  await tick()
+  let revision = 0
+  let current: ProjectSnapshot = deepFreeze(notify.mock.lastCall?.[0].project)
+  return {
+    hear(changes: ProjectChanges, expected: ProjectSnapshot) {
+      receive(JSON.stringify(event(++revision, initial.id, changes)))
+      expect(onError).not.toHaveBeenCalled()
+      expect(send).toHaveBeenCalledOnce()
+      const next: ProjectSnapshot = deepFreeze(notify.mock.lastCall?.[0].project)
+      expect(next).toStrictEqual(expected)
+      // The screen compares by reference, so an object is only new when something inside it is.
+      const before = parts(current)
+      for (const [path, part] of parts(next)) {
+        const old = before.get(path)
+        if (old && old !== part) expect(part, path).not.toStrictEqual(old)
+      }
+      current = next
+    },
+  }
+}
+
+const mixer: Mixer = { volumeDb: 0, pan: 0, mute: false, solo: false, output: 'master' }
+
+it('applies the event documented in the contract', async () => {
+  // The same text the engine sends in contract/ChangeEventTests.cpp.
+  const changes = '{"buses":[],"clips":[{"index":0,"item":{"fadeInBeats":0,"fadeOutBeats":0,"id":"00000000-0000-4000-8000-000000000004","lengthSamples":96000,"mediaId":"00000000-0000-4000-8000-000000000001","sourceOffsetSamples":0,"startBeat":8},"trackId":"00000000-0000-4000-8000-000000000003"}],' +
+    '"curves":[{"param":"volumeDb","points":[],"targetId":"00000000-0000-4000-8000-000000000002"}],"effects":[],"masterVolumeDb":-3,"media":[],"removed":["00000000-0000-4000-8000-000000000005"],"tracks":[]}'
+  const id = (n: number) => '00000000-0000-4000-8000-00000000000' + n
+  const clip: Clip = { id: id(4), mediaId: id(1), startBeat: 8, sourceOffsetSamples: 0, lengthSamples: 96000,
+    fadeInBeats: 0, fadeOutBeats: 0 }
+  const before = project(0)
+  const first = { id: id(2), name: 'A', mixer, effects: [] }
+  const second = { id: id(3), name: 'B', mixer, effects: [], clips: [] }
+  before.tracks = [{ ...first, automation: [{ param: 'volumeDb', points: [[0, 0], [8, -12]] }],
+    clips: [{ ...clip, startBeat: 0, stretch: { speed: 1.25 } }, { ...clip, id: id(5), startBeat: 4 }] }, second]
+  const client = await follow(before)
+  client.hear(JSON.parse(changes), { ...before, master: { volumeDb: -3, effects: [] },
+    tracks: [{ ...first, clips: [] }, { ...second, clips: [clip] }] })
+})
+
+it('starts a track made again with the same id empty', async () => {
+  const before = project(0)
+  before.tracks = [{ id: 't', name: 'A', mixer, effects: [{ id: 'e', type: 'eq3', params: {} }],
+    clips: [{ id: 'c', mediaId: 'm', startBeat: 0, sourceOffsetSamples: 0, lengthSamples: 96000, fadeInBeats: 0, fadeOutBeats: 0 }],
+    automation: [{ param: 'volumeDb', points: [[0, 0]] }] }]
+  const client = await follow(before)
+  client.hear({ ...nothing, removed: ['t'], tracks: [{ index: 0, item: { id: 't', name: 'A', mixer } }] },
+    { ...before, tracks: [{ id: 't', name: 'A', mixer, effects: [], clips: [] }] })
+})
+
+it('keeps every object that the event sends again without a change', async () => {
+  const before: ProjectSnapshot = {
+    ...project(0),
+    media: [{ durationSamples: 480000, hash: '', id: 'm', path: 'a.wav' }],
+    tracks: [{ id: 't', name: 'A', mixer, effects: [{ id: 'e', params: { lowGainDb: 1 }, type: 'eq3' }],
+      clips: [{ fadeInBeats: 0, fadeOutBeats: 0, id: 'c', lengthSamples: 96000, mediaId: 'm', sourceOffsetSamples: 0, startBeat: 8 }],
+      automation: [{ param: 'volumeDb', points: [[0, 0], [8, -12]] }] }],
+    buses: [{ id: 'b', name: 'B', mixer, effects: [] }],
+  }
+  const { subscribe, send, receive, notify } = setup()
+  send.mockResolvedValue(JSON.stringify({ ok: true, revision: 0, canUndo: false, canRedo: false, project: before }))
+  subscribe()
+  await tick()
+  const [track] = before.tracks, [bus] = before.buses
+  const first = notify.mock.lastCall?.[0].project
+  receive(JSON.stringify(event(1, 'A', {
+    removed: [], tempo: before.tempo, masterVolumeDb: 0, media: [{ index: 0, item: before.media[0] }],
+    tracks: [{ index: 0, item: { id: 't', name: 'A', mixer } }], buses: [{ index: 0, item: { id: 'b', name: bus.name, mixer } }],
+    effects: [{ targetId: 't', index: 0, item: track.effects[0] }],
+    clips: [{ trackId: 't', index: 0, item: track.clips[0] }],
+    curves: [{ targetId: 't', ...track.automation![0] }],
+  })))
+  expect(notify).toHaveBeenCalledTimes(2)
+  expect(notify.mock.lastCall?.[0].project).toBe(first)
+})
+
+// Describes an edit as contract/README.md says, by comparing the project on both sides of it.
+function describe(before: ProjectSnapshot, after: ProjectSnapshot): ProjectChanges {
+  const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b)
+  const removed: string[] = []
+  function compare<T extends { id: string }>(old: T[], now: T[]) {
+    removed.push(...old.map(({ id }) => id).filter(id => !now.some(item => item.id === id)))
+    let last = -1
+    return now.flatMap((item, index) => {
+      const from = old.findIndex(({ id }) => id === item.id)
+      const kept = from > last && same(old[from], item)
+      if (kept) last = from
+      return kept ? [] : [{ index, item }]
+    })
+  }
+  type Channel = { id: string, effects: Effect[], clips?: Clip[], automation?: ProjectSnapshot['master']['automation'] }
+  const channels = (p: ProjectSnapshot): Channel[] => [...p.tracks, ...p.buses, { ...p.master, id: 'master' }]
+  const pairs = channels(after).map(now =>
+    ({ now, id: now.id, old: channels(before).find(({ id }) => id === now.id) ?? { id: now.id, effects: [] } as Channel }))
+  const head = ({ id, name, mixer }: { id: string, name: string, mixer: Mixer }) => ({ id, name, mixer })
+  const changes: ProjectChanges = {
+    removed,
+    media: compare(before.media, after.media),
+    tracks: compare(before.tracks.map(head), after.tracks.map(head)),
+    buses: compare(before.buses.map(head), after.buses.map(head)),
+    effects: pairs.flatMap(({ id, old, now }) => compare(old.effects, now.effects).map(e => ({ targetId: id, ...e }))),
+    clips: pairs.flatMap(({ id, old, now }) => compare(old.clips ?? [], now.clips ?? []).map(c => ({ trackId: id, ...c }))),
+    curves: pairs.flatMap(({ id, old, now }) => {
+      const params = new Set([...old.automation ?? [], ...now.automation ?? []].map(({ param }) => param))
+      return [...params].map(param => {
+        const points = (channel: Channel) => channel.automation?.find(curve => curve.param === param)?.points ?? []
+        return { targetId: id, param, points: points(now), changed: !same(points(old), points(now)) }
+      }).filter(({ changed }) => changed).map(({ changed: _, ...curve }) => curve)
+    }),
+    // A new list of the event stops compiling here. The random edits below have to cover it too.
+  } satisfies Record<Exclude<keyof ProjectChanges, 'tempo' | 'masterVolumeDb'>, unknown>
+  const present = new Set(changes.clips.map(({ item }) => item.id))
+  changes.removed = removed.filter(id => !present.has(id))
+  if (!same(before.tempo, after.tempo)) changes.tempo = after.tempo
+  if (before.master.volumeDb !== after.master.volumeDb) changes.masterVolumeDb = after.master.volumeDb
+  return changes
+}
+
+// A linear congruential generator. Math.random cannot repeat a failure.
+function random(state: number) {
+  return (count: number) => {
+    state = (state * 48271) % 2147483647
+    return state % count
+  }
+}
+
+// The project before and after each of many edits, groups, undos and redos.
+function* randomHistory(seed: number, steps: number): Generator<[ProjectSnapshot, ProjectSnapshot]> {
+  const below = random(seed)
+  let ids = 0
+  const id = () => 'id' + ++ids
+  const at = <T>(list: T[]): T | undefined => list[below(list.length || 1)]
+  const insert = <T>(list: T[], item: T) => { list.splice(below(list.length + 1), 0, item) }
+  const take = <T>(list: T[]) => list.splice(below(list.length || 1), 1)
+  const shuffle = <T>(list: T[]) => { take(list).forEach(item => insert(list, item)) }
+
+  function edit(p: ProjectSnapshot) {
+    const track = at(p.tracks), bus = at(p.buses), channel = at([...p.tracks, ...p.buses])
+    const owner = at([p.master, ...p.tracks, ...p.buses])!, automated = at([p.master, ...p.tracks])!
+    const clip = track && at(track.clips), effect = at(owner.effects)
+    const edits = [
+      () => insert(p.tracks, { id: id(), name: 'Faixa', mixer, effects: [], clips: [] }),
+      () => insert(p.buses, { id: id(), name: 'Grupo', mixer, effects: [] }),
+      () => insert(p.media, { id: id(), path: 'a.wav', hash: '', durationSamples: 480000 }),
+      () => { if (below(3) === 0) take<unknown>(at<unknown[]>([p.tracks, p.buses, p.media])!) },
+      () => shuffle(p.tracks),
+      () => { if (channel) channel.name = 'Nome ' + below(9) },
+      () => { if (channel) channel.mixer = { ...channel.mixer, volumeDb: 0 - below(60) } },
+      () => { if (track && bus) track.mixer = { ...track.mixer, output: bus.id } },
+      () => { p.master.volumeDb = 0 - below(60) },
+      () => { p.tempo = { bpm: 60 + below(90), timeSignature: [3 + below(2), 4] } },
+      () => insert(owner.effects, { id: id(), type: 'eq3', params: { lowGainDb: 0 } }),
+      () => take(owner.effects),
+      () => shuffle(owner.effects),
+      () => { if (effect) effect.params = { lowGainDb: 0 - below(40) } },
+      () => {
+        const param = at(['a.lowGainDb', 'b.lowGainDb', 'volumeDb'])!
+        const others = (automated.automation ?? []).filter(curve => curve.param !== param)
+        if (below(2)) others.push({ param, points: [[0, 0], [1 + below(8), 0 - below(40)]] })
+        if (others.length) automated.automation = others.sort((a, b) => a.param < b.param ? -1 : 1)
+        else delete automated.automation
+      },
+      () => { if (clip) clip.startBeat = below(64) },
+      () => { if (clip) { if (clip.stretch) delete clip.stretch; else clip.stretch = { speed: 1.25 } } },
+      () => { if (track) take(track.clips) },
+      () => { if (track) take(track.clips).forEach(moved => insert(at(p.tracks)!.clips, moved)) },
+    ]
+    const create = () => { if (track) insert(track.clips, { id: id(), mediaId: 'm', startBeat: below(64),
+      sourceOffsetSamples: 0, lengthSamples: 96000, fadeInBeats: 0, fadeOutBeats: 0 }) }
+    ;(edits[below(edits.length + 4)] ?? create)()
+  }
+
+  const history = [project(0)]
+  let cursor = 0
+  for (let step = 0; step < steps; step++) {
+    const before = history[cursor]
+    const kind = below(10)
+    if (kind < 2 && cursor > 0) cursor--
+    else if (kind === 2 && cursor + 1 < history.length) cursor++
+    else {
+      const after = structuredClone(before)
+      for (let left = kind === 3 ? 6 : 1; left > 0; left--) edit(after)
+      history.splice(++cursor, Infinity, after)
+    }
+    yield [before, history[cursor]]
+  }
+  // From the end to the beginning at once, as when a large group is undone.
+  yield [history[cursor], history[0]]
+}
+
+it.each([1, 2, 3])('assembles the same project from the events of random edits, seed %i', async seed => {
+  const client = await follow(project(0))
+  for (const [before, after] of randomHistory(seed, 300)) client.hear(describe(before, after), after)
+})
+
+it.each([4, 5])('reaches the same project after lost events and reloaded pages, seed %i', async seed => {
+  const { send, receive, subscribe, notify, onError } = setup()
+  let revision = 0, current = project(0)
+  send.mockImplementation(async () =>
+    JSON.stringify({ ok: true, revision, canUndo: true, canRedo: true, project: current }))
+  let close = subscribe()
+  await tick()
+  const below = random(seed)
+  const times = { lost: 0, reloaded: 0, applied: 0 }
+  for (const [before, after] of randomHistory(seed, 150)) {
+    current = after
+    revision++
+    const kind = below(6)
+    if (kind === 0) {
+      times.lost++
+      continue
+    }
+    const reads = send.mock.calls.length
+    if (kind === 1) {
+      times.reloaded++
+      close()
+      close = subscribe()
+    } else receive(JSON.stringify(event(revision, 'A', describe(before, after))))
+    if (send.mock.calls.length > reads) await tick()
+    else times.applied++
+    expect(notify.mock.lastCall?.[0].revision).toBe(revision)
+    expect(notify.mock.lastCall?.[0].project).toStrictEqual(after)
+  }
+  expect(onError).not.toHaveBeenCalled()
+  for (const count of Object.values(times)) expect(count).toBeGreaterThan(10)
 })

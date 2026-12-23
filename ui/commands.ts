@@ -1,6 +1,7 @@
 import type {
   ChangeEvent, Command, ErrorCode, Job, JobRequest, JobState, ProjectSnapshot, Request, Response, SampleRange,
 } from './contract.generated'
+import { applyChanges } from './projectChanges'
 
 export type Transport = {
   send(text: string): Promise<string>
@@ -54,7 +55,10 @@ export function errorMessage(code: ErrorCode) {
   return messages[code]
 }
 
-type Update = ChangeEvent & { project?: ProjectSnapshot }
+// Who subscribes always gets the whole project, and never has to know whether it was read or assembled.
+type Update = Omit<ChangeEvent, 'changes'> & { project: ProjectSnapshot }
+
+const invalidChange = 'O motor enviou uma alteração inválida.'
 
 function parseEvent(text: string): ChangeEvent {
   const event = JSON.parse(text)
@@ -62,7 +66,7 @@ function parseEvent(text: string): ChangeEvent {
       !Number.isSafeInteger(event.revision) || event.revision < 0 ||
       typeof event.canUndo !== 'boolean' || typeof event.canRedo !== 'boolean' ||
       !Array.isArray(event.affectedIds) || !event.affectedIds.every((id: unknown) => typeof id === 'string'))
-    throw new Error('O motor enviou uma alteração inválida.')
+    throw new Error(invalidChange)
   return event
 }
 
@@ -110,7 +114,7 @@ export function createClient(transport: Transport) {
 
   function subscribe(notify: (update: Update) => void, onError: (error: unknown) => void) {
     let active = true
-    let baseline: Pick<ChangeEvent, 'projectId' | 'revision'> | undefined
+    let baseline: Update | undefined
     let target: ChangeEvent | undefined
     let reading = false
     let invalidated = false
@@ -121,7 +125,7 @@ export function createClient(transport: Transport) {
     }
 
     function deliver(update: Update) {
-      baseline = { projectId: update.projectId, revision: update.revision }
+      baseline = update
       try { notify(update) } catch (error) { report(error) }
     }
 
@@ -155,7 +159,7 @@ export function createClient(transport: Transport) {
           target = undefined
           reading = false
           if (projectId !== baseline?.projectId || result.revision > baseline.revision)
-            deliver({ ...result, projectId, affectedIds: [] })
+            deliver({ ...result, project: result.project, projectId, affectedIds: [] })
           return
         }
       } catch (error) {
@@ -182,8 +186,17 @@ export function createClient(transport: Transport) {
       }
       const latest = target ?? baseline
       if (change.projectId === latest?.projectId && change.revision <= latest.revision) return
-      if (!reading && change.projectId === baseline?.projectId && change.revision === baseline.revision + 1) {
-        deliver(change)
+      const { changes, ...rest } = change
+      if (changes !== undefined && !reading && change.projectId === baseline?.projectId &&
+          change.revision === baseline.revision + 1) {
+        let project: ProjectSnapshot
+        try { project = applyChanges(baseline.project, changes) } catch (cause) {
+          report(new Error(invalidChange, { cause }))
+          target = change
+          void refresh()
+          return
+        }
+        deliver({ ...rest, project })
         return
       }
       target = change
