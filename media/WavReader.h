@@ -22,7 +22,7 @@ enum class WavOpenStatus
 };
 
 // Streams the mono or stereo 32-bit float WAV and RF64 files that WavWriter writes. Damaged samples, which are not
-// finite or too large to be sound, come out as silence, so that every part of the program hears the same song.
+// finite or too large to be sound, come out as silence, so that the time stretch and the analysis hear the same song.
 class WavReader
 {
   public:
