@@ -2308,7 +2308,13 @@ TEST_CASE_METHOD(Fixture, "Incremental edits and rebuilds agree after command se
                 break;
             }
         }
-        REQUIRE(bus.executeGroup("drag", {MoveClipCommand{first, a, 0.05}, MoveClipCommand{second, b, 0.15}}).ok);
+        const auto eqOwner = round % 3 == 0 ? Id{"master"} : round % 3 == 1 ? a : b;
+        const auto eq = generateId();
+        const std::vector<AutomationPoint> bass{{0.1, -double(levels() % 49)}, {0.4, 0}};
+        REQUIRE(bus.executeGroup("drag", {MoveClipCommand{first, a, 0.05}, MoveClipCommand{second, b, 0.15},
+                                          AddEffectCommand{eq, eqOwner, "eq3", {}},
+                                          AddAutomationPointsCommand{eqOwner, eq + ".lowGainDb", bass}})
+                    .ok);
         apply();
         compare();
         REQUIRE(bus.undo().ok);
@@ -2329,7 +2335,8 @@ TEST_CASE_METHOD(Fixture, "Incremental edits and rebuilds agree after command se
         }
         compare();
         covered.insert(editCurve(bus, target, {}));
-        apply();
+        // The curve of the EQ leaves with it.
+        run(RemoveEffectCommand{eqOwner, eq});
         compare();
     }
     run(DeleteClipCommand{tail});

@@ -76,7 +76,7 @@ O `eq3` muda o ganho dos graves, dos médios e dos agudos de uma faixa ou do mas
 
 **Filtro.** Cada corte é um `ShelfFilter`, um Butterworth de 8ª ordem. Com `g` sendo o ganho e `w` a frequência dividida pela do corte, a resposta é `|H|² = (g² + w¹⁶) / (1 + w¹⁶)`. Com o grave em −48 dB e o corte em 180 Hz, 60 Hz caem 48 dB, 100 Hz caem 40 dB e 300 Hz ficam iguais. O ganho só decide como as saídas do filtro se misturam. A memória do filtro depende apenas do som, por isso uma curva age na amostra exata e não o perturba.
 
-**Curvas.** O parâmetro é `<id do efeito>.lowGainDb`, `.midGainDb` ou `.highGainDb`. Como no volume, a curva soma em dB ao valor fixo e é lida por amostra em `automationAt`. As frequências de corte não aceitam curva. Os comandos ainda recusam curvas de EQ; o motor toca as que já estiverem no retrato.
+**Curvas.** O parâmetro é `<id do efeito>.lowGainDb`, `.midGainDb` ou `.highGainDb`. Como no volume, a curva soma em dB ao valor fixo e é lida por amostra em `automationAt`. As frequências de corte não aceitam curva. Os comandos que criam e removem curvas estão em [contract/README.md](../contract/README.md#automação).
 
 **Edições ao vivo.** Uma mudança de ganho ou de corte entra em 20 ms. O ganho anda em linha reta na raiz oitava, que é o que o filtro usa. Em linha reta no próprio ganho, a saída de −48 dB seria tão rápida que os sons perto do corte pulariam de fase e estalariam.
 

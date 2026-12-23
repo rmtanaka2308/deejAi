@@ -25,18 +25,20 @@ Quem instala `BridgeServices::reviewHistory` decide sobre cada `undo` e `redo` a
 
 ## Automação
 
-Uma curva muda o volume ao longo da música, na faixa ou no master, ao tocar e ao renderizar.
+Uma curva muda o volume ou o ganho de uma banda do EQ ao longo da música, na faixa ou no master, ao tocar e ao renderizar.
 
 ```json
 {"op":"execute","command":{"kind":"add_automation_points","targetId":"master","param":"volumeDb","points":[[64,0],[80,-12]]}}
 ```
 
-- `targetId` é o id da faixa ou `master`. Barramentos são recusados com `InvalidTarget`. O único `param` aceito é `volumeDb`, de -120 a 12 dB.
+- `targetId` é o id da faixa ou `master`. Barramentos são recusados com `InvalidTarget`.
+- `param` é `volumeDb`, de -120 a 12 dB, ou um ganho do EQ: `<id do efeito>.lowGainDb`, de -48 a 24 dB, e `<id do efeito>.midGainDb` ou `<id do efeito>.highGainDb`, de -24 a 24 dB. O efeito precisa ser um `eq3` do mesmo canal. Qualquer outro parâmetro, inclusive as frequências do EQ, é recusado com `InvalidValue`, e um valor fora da faixa, com `OutOfRange`.
+- Para criar o EQ já com a curva, envie `add_effect` e `add_automation_points` no mesmo grupo, nesta ordem. `remove_effect` remove as curvas do efeito no mesmo passo, e desfazer traz tudo de volta.
 - `add_automation_points` mescla os pontos `[batida, valor]` com os que já existem. Em uma batida que já tem ponto, troca o valor. Para mover um ponto de batida, use `clear_automation` e envie a curva de novo, no mesmo grupo.
 - Os pontos podem vir em qualquer ordem. Uma batida repetida no mesmo comando é recusada com `InvalidValue`, porque não dá para saber qual valor vale. Batidas que ficam iguais ao arredondar para nove casas contam como repetidas. Para um salto, use duas batidas próximas.
 - Não há limite próprio de pontos. Valem o de 1 MiB por pedido e o de 64 MiB por projeto salvo.
 - `clear_automation` remove a curva inteira do parâmetro. Se não havia curva, responde `ok` e não cria passo de desfazer.
-- No retrato, `automation` só aparece em canais com curva. O evento de mudança traz o id da faixa ou `master` em `affectedIds`.
+- No retrato, `automation` só aparece em canais com curva, e as curvas vêm em ordem alfabética de `param`. O evento de mudança traz o id da faixa ou `master` em `affectedIds`.
 
 O que a curva significa está em [docs/engenharia.md](../docs/engenharia.md).
 

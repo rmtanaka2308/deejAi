@@ -1559,6 +1559,166 @@ TEST_CASE("Invalid automation commands leave the project and its history alone",
     rejectPoints({{4, 0}, {4 + 1e-10, 0}}, ErrorCode::InvalidValue);
 }
 
+TEST_CASE("EQ curves belong to their effect and leave and return with it", "[command_bus][automation]")
+{
+    Fixture f;
+    const auto curveOf = [&](const Id &target) {
+        const auto snap = f.bus.snapshot();
+        return target == kMasterOutputId ? snap.master.automation : snap.tracks[0].automation;
+    };
+    for (const auto &target : {f.trackA, Id{kMasterOutputId}})
+    {
+        CAPTURE(target);
+        const auto eq = generateId();
+        const auto low = eq + ".lowGainDb", high = eq + ".highGainDb";
+        const auto empty = f.bus.snapshot();
+        // A transition adds the EQ and its curve in one group.
+        REQUIRE(f.bus
+                    .executeGroup("Transition", {AddEffectCommand{eq, target, "eq3", {}},
+                                                 AddAutomationPointsCommand{target, low, {{8, -48}, {4, 0}}}})
+                    .ok);
+        REQUIRE(curveOf(target) == std::vector<AutomationCurve>{{low, {{4, 0}, {8, -48}}}});
+        requireUndoRedoRoundTrip(f.bus, empty, f.bus.snapshot());
+
+        const auto one = f.bus.snapshot();
+        REQUIRE(f.bus.execute(AddAutomationPointsCommand{target, high, {{8, 24}}}).ok);
+        REQUIRE(f.bus.execute(AddAutomationPointsCommand{target, "volumeDb", {{8, -3}}}).ok);
+        REQUIRE(f.bus.execute(ClearAutomationCommand{target, low}).ok);
+        REQUIRE(curveOf(target) == std::vector<AutomationCurve>{{high, {{8, 24}}}, {"volumeDb", {{8, -3}}}});
+        REQUIRE(f.bus.undo().ok);
+
+        // A curve without its effect would point at nothing, so both go and come back in the same step.
+        const auto full = f.bus.snapshot();
+        REQUIRE(CommandBus::fromSnapshot(full));
+        REQUIRE(f.bus.execute(RemoveEffectCommand{target, eq}).ok);
+        REQUIRE(curveOf(target) == std::vector<AutomationCurve>{{"volumeDb", {{8, -3}}}});
+        requireUndoRedoRoundTrip(f.bus, full, f.bus.snapshot());
+        REQUIRE(f.bus.undo().ok);
+        REQUIRE(f.bus.undo().ok);
+        REQUIRE(f.bus.undo().ok);
+        REQUIRE(f.bus.snapshot() == one);
+    }
+}
+
+TEST_CASE("Curves that point at no EQ gain are refused", "[command_bus][automation]")
+{
+    Fixture f;
+    const auto eq = generateId(), other = generateId(), compressor = generateId();
+    REQUIRE(f.bus.execute(AddEffectCommand{eq, f.trackA, "eq3", {}}).ok);
+    REQUIRE(f.bus.execute(AddEffectCommand{other, f.trackB, "eq3", {}}).ok);
+    REQUIRE(f.bus.execute(AddEffectCommand{compressor, f.trackA, "compressor", {}}).ok);
+    // The control: only the parameter changes below.
+    REQUIRE(f.bus.execute(AddAutomationPointsCommand{f.trackA, eq + ".midGainDb", {{0, 0}}}).ok);
+    REQUIRE(f.bus.undo().ok);
+    const auto before = f.bus.snapshot();
+    // An effect of another channel, one that does not exist, and parameters that the engine does not move.
+    for (const auto &param :
+         {other + ".lowGainDb", generateId() + ".lowGainDb", compressor + ".ratio", eq + ".lowFreqHz", eq + ".gain",
+          eq + ".", eq, "." + eq, eq + "lowGainDb", std::string("lowGainDb")})
+    {
+        CAPTURE(param);
+        for (const Command &command : {Command{AddAutomationPointsCommand{f.trackA, param, {{0, 0}}}},
+                                       Command{ClearAutomationCommand{f.trackA, param}}})
+        {
+            const auto result = f.bus.execute(command);
+            REQUIRE_FALSE(result.ok);
+            CHECK(result.error->code == ErrorCode::InvalidValue);
+        }
+        auto broken = before;
+        broken.tracks[0].automation = {{param, {{0, 0}}}};
+        CHECK_FALSE(CommandBus::fromSnapshot(broken));
+    }
+    for (const double value : {-48.1, 24.1})
+    {
+        const auto result = f.bus.execute(AddAutomationPointsCommand{f.trackA, eq + ".lowGainDb", {{0, value}}});
+        REQUIRE_FALSE(result.ok);
+        CHECK(result.error->code == ErrorCode::OutOfRange);
+    }
+    CHECK(f.bus.snapshot() == before);
+}
+
+TEST_CASE("EQ curves follow the rules of the volume curve", "[command_bus][automation]")
+{
+    Fixture f;
+    const auto eq = generateId(), busId = generateId(), busEq = generateId();
+    const auto low = eq + ".lowGainDb";
+    REQUIRE(f.bus.execute(AddBusCommand{busId, "Bus"}).ok);
+    REQUIRE(f.bus.execute(AddEffectCommand{busEq, busId, "eq3", {}}).ok);
+    CHECK(f.bus.execute(AddAutomationPointsCommand{busId, busEq + ".lowGainDb", {{0, 0}}}).error->code ==
+          ErrorCode::InvalidTarget);
+    REQUIRE(f.bus.execute(AddEffectCommand{eq, f.trackA, "eq3", {}}).ok);
+
+    // The beat is matched on the grid, and both ends of the range are valid.
+    REQUIRE(f.bus.execute(AddAutomationPointsCommand{f.trackA, low, {{8, 24}, {1.0 / 3, -2.0 / 3}, {2, -48}}}).ok);
+    REQUIRE(f.bus.execute(AddAutomationPointsCommand{f.trackA, low, {{8 + 1e-10, -3}}}).ok);
+    CHECK(f.bus.execute(AddAutomationPointsCommand{f.trackA, low, {{4, 0}, {4 + 1e-10, 0}}}).error->code ==
+          ErrorCode::InvalidValue);
+    const std::vector<AutomationCurve> curves{{low, {{0.333333333, -0.666666667}, {2, -48}, {8, -3}}}};
+    REQUIRE(f.bus.snapshot().tracks[0].automation == curves);
+    const auto revision = f.bus.revision();
+    REQUIRE(f.bus.execute(AddAutomationPointsCommand{f.trackA, low, {{8, -3}}}).ok);
+    REQUIRE(f.bus.revision() == revision);
+
+    auto broken = f.bus.snapshot();
+    broken.tracks[0].automation[0].points[1].value = -48.5;
+    CHECK(CommandBus::fromSnapshot(broken).error->code == ErrorCode::OutOfRange);
+}
+
+TEST_CASE("The list of curves does not depend on the edits that led to it", "[command_bus][automation]")
+{
+    Fixture f;
+    const auto eq = generateId();
+    const auto send = [&](const std::string &param) {
+        REQUIRE(f.bus.execute(AddAutomationPointsCommand{f.trackA, param, {{0, 0}}}).ok);
+    };
+    REQUIRE(f.bus.execute(AddEffectCommand{eq, f.trackA, "eq3", {}}).ok);
+    send("volumeDb");
+    REQUIRE(f.bus.undo().ok);
+    send(eq + ".lowGainDb");
+    // The same edit, on the project that lived through the undo and on a copy that did not.
+    auto reopened = CommandBus::fromSnapshot(f.bus.snapshot());
+    REQUIRE(reopened);
+    for (const std::string &param : {std::string("volumeDb"), eq + ".highGainDb"})
+    {
+        send(param);
+        REQUIRE(reopened.bus->execute(AddAutomationPointsCommand{f.trackA, param, {{0, 0}}}).ok);
+        CHECK(reopened.bus->snapshot() == f.bus.snapshot());
+    }
+}
+
+TEST_CASE("One undo restores an EQ that was edited, removed and added again", "[command_bus][automation]")
+{
+    const bool drag = GENERATE(false, true);
+    CAPTURE(drag);
+    Fixture f;
+    const auto eq = generateId();
+    const auto low = eq + ".lowGainDb", high = eq + ".highGainDb";
+    for (const Command &command : {Command{AddEffectCommand{eq, "master", "eq3", {{"midGainDb", 3}}}},
+                                   Command{AddAutomationPointsCommand{"master", low, {{0, 0}, {4, -48}}}},
+                                   Command{AddAutomationPointsCommand{"master", high, {{0, 6}}}},
+                                   Command{AddAutomationPointsCommand{"master", "volumeDb", {{0, -1}}}}})
+        REQUIRE(f.bus.execute(command).ok);
+    const auto before = f.bus.snapshot();
+    const std::vector<Command> commands{AddAutomationPointsCommand{"master", low, {{2, -12}}},
+                                        RemoveEffectCommand{"master", eq}, AddEffectCommand{eq, "master", "eq3", {}},
+                                        AddAutomationPointsCommand{"master", low, {{4, -48}, {6, -6}}},
+                                        AddAutomationPointsCommand{"master", "volumeDb", {{0, -2}}}};
+    if (drag)
+    {
+        ScopedTransaction transaction(f.bus, "Drag");
+        for (const auto &command : commands)
+            REQUIRE(f.bus.execute(command).ok);
+    }
+    else
+        REQUIRE(f.bus.executeGroup("Group", commands).ok);
+    const auto after = f.bus.snapshot();
+    // Nothing of the old EQ comes back with the new one.
+    REQUIRE(after.master.automation ==
+            std::vector<AutomationCurve>{{low, {{4, -48}, {6, -6}}}, {"volumeDb", {{0, -2}}}});
+    for (int round = 0; round < 2; ++round)
+        requireUndoRedoRoundTrip(f.bus, before, after);
+}
+
 TEST_CASE("Automation works in groups and drags and follows its track", "[command_bus][automation]")
 {
     Fixture f;

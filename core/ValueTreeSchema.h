@@ -2,6 +2,7 @@
 
 #include "ProjectModel.h"
 
+#include <algorithm>
 #include <cstddef>
 #include <cstdint>
 #include <juce_data_structures/juce_data_structures.h>
@@ -126,6 +127,10 @@ inline std::vector<AutomationCurve> readAutomation(const juce::ValueTree &channe
         if (!readPoints(curve).empty())
             curves.push_back({toStdString(curve[kParamName]), readPoints(curve)});
     }
+    // The nodes are in an order that depends on edits already undone or cleared, and equal projects must
+    // read, compare and save the same.
+    std::sort(curves.begin(), curves.end(),
+              [](const AutomationCurve &a, const AutomationCurve &b) { return a.param < b.param; });
     return curves;
 }
 
