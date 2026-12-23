@@ -192,6 +192,8 @@ TEST_CASE_METHOD(TransportFixture, "A one-sample callback preserves an attack at
     engine.seek(6 * rate);
     device.deliver(engine, 1);
     CHECK(device.right[1] == 2);
+    // The old sound is still coming out, but the position never falls behind the target.
+    CHECK(engine.position().sample == 6 * rate);
     device.deliver(engine, block);
     // Same impulse over a sustained note and WAV tolerance as the full-block case.
     CHECK(std::abs(device.right[delay - 1] - 0.75f) < 1e-5f);

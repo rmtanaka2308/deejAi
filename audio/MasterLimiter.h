@@ -11,10 +11,11 @@ namespace deejai
 class MasterLimiter
 {
   public:
-    // Neighbours needed on each side to rebuild the wave between two samples.
-    static constexpr int neighbours = 16;
-    // The gain falls in just under 1 ms at 48 kHz, short enough for the peak itself to mask it.
-    static constexpr int attack = 44;
+    // Neighbours needed on each side to rebuild the wave between two samples. With fewer, noise
+    // above 20 kHz would read too low.
+    static constexpr int neighbours = 24;
+    // The gain falls in 0.75 ms at 48 kHz, short enough for the peak itself to mask it.
+    static constexpr int attack = 36;
     static constexpr int lookAhead = attack + neighbours;
 
     // Allocates. Everything else is safe on the audio thread.

@@ -12,14 +12,15 @@ constexpr int taps = 2 * MasterLimiter::neighbours;
 constexpr float loudestValid = 1e6f;
 
 // Weight of each neighbour at 1/16, 2/16 ... 15/16 of the way to the next sample. The last
-// column stays zero and only rounds the inner loop up to a size compilers vectorise.
+// column stays zero and only rounds the inner loop up to a size compilers vectorise. A crest
+// halfway between two points reads at most 0.04 dB low, at the highest possible frequency.
 struct Interpolator
 {
     static constexpr int points = 16;
     float weights[taps][points]{};
 
-    // Kaiser window. At this length and shape the response stays within 0.04 dB up to 20 kHz
-    // even at 44.1 kHz, where a rounder window would miss bright peaks.
+    // Kaiser window. This shape keeps the response flat up to 20 kHz even at 44.1 kHz, where a
+    // rounder window would miss bright peaks.
     static double window(double x) noexcept
     {
         constexpr double shape = 4;
@@ -60,15 +61,18 @@ MasterLimiter::MasterLimiter(int sampleRate)
 {
     // The window has hold + attack + 1 frames, and a new one enters before the oldest leaves.
     needs.resize(std::bit_ceil(static_cast<std::uint32_t>(hold + attack + 2)));
-    needs.front() = {0, 1.0f};
     release();
 }
 
+// Back to a gain of 1, with no peak known.
 void MasterLimiter::release() noexcept
 {
     gain = 1;
     steps.fill(unity);
     sum = std::int64_t{unity} * (attack + 1);
+    needs.front() = {written - neighbours - 1, 1.0f};
+    first = 0;
+    last = 1;
 }
 
 // Highest point of the wave between a frame and the next one.
@@ -152,21 +156,18 @@ void MasterLimiter::process(const float *const *in, int frames, float *const *ou
 
 void MasterLimiter::splice(int frames, float *heard) noexcept
 {
-    // The frames still inside get their gain now. From here on they count as sound that was
-    // recorded at that level, so the new sound starts from a gain of 1 without a step.
-    const auto oldest = written - lookAhead;
-    for (auto frame = oldest; frame < written; ++frame)
+    // The frames still inside get their gain now. From here on they count as sound recorded at
+    // that level, so the new sound starts from a gain of 1 without a step in the wave.
+    for (auto frame = written - lookAhead; frame < written; ++frame)
         settle(frame);
-    for (int ch = 0; ch < 2; ++ch)
-        heard[ch] = channels[ch].wave[(written - 1) & (ring - 1)];
-    spliceEnd = written + frames;
-    first = last = 0;
     release();
-    // They are measured again, because the cut changes the wave around it. If that raises a
-    // peak, there is still a whole ramp ahead to bring it down.
-    for (auto &channel : channels)
-        channel.previous = between(channel, oldest - 1);
-    for (auto frame = oldest; frame < written - neighbours; ++frame)
-        measure(frame);
+    spliceEnd = written + frames;
+    // The last ones wait for neighbours from the other side of the cut. If those raise a peak,
+    // there is still a whole ramp ahead to bring it down.
+    for (int ch = 0; ch < 2; ++ch)
+    {
+        heard[ch] = channels[ch].wave[(written - 1) & (ring - 1)];
+        channels[ch].previous = between(channels[ch], written - neighbours - 1);
+    }
 }
 } // namespace deejai

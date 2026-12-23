@@ -272,6 +272,49 @@ TEST_CASE("Bright music stays below -1 dBTP at other sample rates", "[limiter]")
     }
 }
 
+TEST_CASE("Noise around the level where limiting starts stays below -1 dBTP", "[limiter]")
+{
+    // Louder noise gets extra headroom. Here the detector itself has to be right, and samples
+    // with random signs are the hardest wave to rebuild.
+    constexpr int frames = 4096;
+    double worst = 0;
+    for (int seed = 0; seed < 24; ++seed)
+    {
+        std::mt19937 rng(seed);
+        Stereo audio;
+        for (int i = 0; i < frames; ++i)
+        {
+            const auto sample = float(rng() / 2147483648.0 - 1);
+            audio[0].push_back(seed % 2 ? sample : std::copysign(1.0f, sample));
+        }
+        const auto scale = float(fromDb(-1.2 + 0.1 * (seed % 6)) / truePeak(audio[0]));
+        for (float &x : audio[0])
+            x *= scale;
+        audio[1] = audio[0];
+        MasterLimiter limiter;
+        float *channels[]{audio[0].data(), audio[1].data()};
+        limiter.process(channels, frames, channels);
+        worst = std::max(worst, truePeak(audio[0]));
+    }
+    // At 44.1 kHz this 19.6 kHz tone repeats every 9 samples, always with its crests halfway
+    // between two points of the detector.
+    for (double level = -1.16; level < -0.95; level += 0.01)
+    {
+        Stereo audio;
+        for (auto &channel : audio)
+            for (int i = 0; i < frames; ++i)
+                channel.push_back(
+                    float(fromDb(level) * std::min(1.0, i / 512.0) * std::cos(tau * 4 / 9 * (i - 1 / 32.0))));
+        MasterLimiter limiter(44100);
+        float *channels[]{audio[0].data(), audio[1].data()};
+        limiter.process(channels, frames, channels);
+        worst = std::max(worst, truePeak(audio[0]));
+    }
+    CAPTURE(worst);
+    CHECK(worst < ceiling);
+    CHECK(worst > fromDb(-1.3));
+}
+
 TEST_CASE_METHOD(LimiterFixture, "Sound below the ceiling keeps every sample and its position", "[limiter]")
 {
     // The crest sits 0.2 dB under the ceiling: room for the error of any true-peak detector.
@@ -838,7 +881,7 @@ TEST_CASE_METHOD(LimiterFixture, "Bright mixes at maximum gain respect the true 
             a[0].push_back(float(rng() / 2147483648.0 - 1));
         b[0] = a[0];
     }
-    SECTION("two crests halfway between detector points")
+    SECTION("two bright tones that crest between samples")
     {
         for (int i = 0; i < rate; ++i)
         {
@@ -981,6 +1024,23 @@ TEST_CASE_METHOD(RulerFixture, "A seek announced at the graph cursor plays only 
     }
 }
 
+TEST_CASE("A seek confirmed while its first block plays still counts that block", "[limiter_edges]")
+{
+    PlaybackTransport clock;
+    clock.prepare(rate);
+    float left[block]{}, right[block]{};
+    float *data[]{left, right};
+    clock.request(rate, PlaybackEngine::State::playing);
+    clock.begin();
+    // Tracktion jumped, and the message thread returns from posting the seek only now.
+    clock.started(rate);
+    clock.confirmPosted();
+    clock.finish(data, block);
+    CHECK(clock.position().sample == rate + block - delay);
+    clock.pause();
+    CHECK(clock.position().sample == rate + block);
+}
+
 // Runs a function in the middle of every pass of the graph.
 struct HookNode final : tracktion::graph::Node
 {
@@ -1041,8 +1101,9 @@ TEST_CASE_METHOD(RulerFixture, "Seeks that never stop cost one graph pass per bl
 
 TEST_CASE("A full limiter queue holds the same peaks as an extra slot", "[limiter_edges]")
 {
-    // The rates have nearly identical release times. At 39160 the original window
-    // had exactly 1024 entries and appending the next one overwrote the minimum.
+    // The window lasts one cycle of 40 Hz plus the ramp. Where it has exactly 1024 frames, the
+    // queue once overwrote its lowest gain. With the first ramp that was 39160 Hz.
+    constexpr int full = 40 * (1024 - MasterLimiter::attack - 1);
     const auto render = [](int hz) {
         MasterLimiter limiter(hz);
         Stereo audio;
@@ -1054,6 +1115,7 @@ TEST_CASE("A full limiter queue holds the same peaks as an extra slot", "[limite
         return audio;
     };
     // A one-frame change to a 25 ms hold shifts the level by less than 0.01 dB.
-    CHECK(firstDifference(render(39160), render(39200), 0.001f) == -1);
+    for (int hz : {39160, full})
+        CHECK(firstDifference(render(hz), render(hz + 40), 0.001f) == -1);
 }
 } // namespace
