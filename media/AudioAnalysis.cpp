@@ -120,7 +120,7 @@ AnalyzeResult analyze(const AnalyzeOptions &options)
 
     // The file may have changed since the first reading, so from here on only the hash of this one counts.
     const auto song = readSong(options.wavPath, true, step(control, 0.05, 0.1));
-    AudioAnalysis analysis{song.sha256, song.sampleRate, song.frames, {}, {}, {}};
+    AudioAnalysis analysis{song.sha256, song.sampleRate, song.frames, {}, {}, {}, {}};
     analysis.beats = analyzeBeats(song.mono, song.sampleRate, options.modelPath, step(control, 0.1, 0.95));
     analysis.keyEnergy = analyzeKeyEnergy(song.mono, song.sampleRate, step(control, 0.95, 0.99));
     analysis.grid = buildBeatGrid(analysis.beats, analysis.keyEnergy.energy, song.frames, song.sampleRate);

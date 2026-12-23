@@ -10,6 +10,7 @@ add_library(deejai_media STATIC
     BeatGrid.cpp
     KeyEnergyAnalysis.cpp
     LogMel.cpp
+    Loudness.cpp
     ImportJob.cpp
     PlatformFile.cpp
     Sha256.cpp
@@ -37,6 +38,7 @@ if(BUILD_TESTING)
         tests/BeatGridTests.cpp
         tests/BeatAnalysisTests.cpp
         tests/KeyEnergyAnalysisTests.cpp
+        tests/LoudnessTests.cpp
         tests/BeatComparison.cpp
         tests/TestFixtures.cpp
         tests/ImportJobTests.cpp
@@ -65,6 +67,7 @@ if(BUILD_TESTING)
 
     add_test(NAME media.beats COMMAND media_tests "[beats]")
     add_test(NAME media.keyEnergy COMMAND media_tests "[keyEnergy]")
+    add_test(NAME media.loudness COMMAND media_tests "[loudness]")
     add_test(NAME media.beatGrid COMMAND media_tests "[beatGrid]")
     add_test(NAME media.analysis COMMAND media_tests "[analysis]")
     if(CMAKE_BUILD_TYPE STREQUAL "Release")

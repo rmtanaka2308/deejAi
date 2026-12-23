@@ -69,7 +69,7 @@ std::size_t countFiles(const fs::path &directory)
 // of the model.
 AudioAnalysis syntheticAnalysis()
 {
-    AudioAnalysis analysis{std::string(64, 'b'), rate, 12 * rate - 1, {}, {}, {}};
+    AudioAnalysis analysis{std::string(64, 'b'), rate, 12 * rate - 1, {}, {}, {}, {}};
     analysis.beats.bpm = 120;
     for (int i = 1; i <= 24; ++i)
     {
@@ -81,6 +81,7 @@ AudioAnalysis syntheticAnalysis()
     }
     analysis.keyEnergy.key = MusicalKey{PitchClass::FSharp, Mode::Minor};
     analysis.keyEnergy.sectionAgreement = 2.0 / 3;
+    analysis.loudness = {-41.0 / 3, -1.0 / 3};
     analysis.grid = buildBeatGrid(analysis.beats, analysis.keyEnergy.energy, analysis.durationSamples, rate);
     return analysis;
 }
@@ -138,6 +139,10 @@ TEST_CASE("The cache gives back exactly what was saved", "[analysis]")
         analysis.keyEnergy.key.reset();
         analysis.keyEnergy.sectionAgreement.reset();
         analysis.beats.downbeats.clear();
+    }
+    SECTION("Without a loudness, but with a peak")
+    {
+        analysis.loudness.integratedLufs.reset();
     }
     SECTION("Bar starts without any beat, which the model can give")
     {

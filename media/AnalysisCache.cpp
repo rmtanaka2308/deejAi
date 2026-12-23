@@ -135,7 +135,7 @@ template <class File, class Analysis, class Version> void describe(File &file, A
         file.text("]");
     };
     const auto block = [&](auto &value) { pair(value.startSample, value.endSample); };
-    auto &[sha256, sampleRate, durationSamples, beats, grid, keyEnergy] = analysis;
+    auto &[sha256, sampleRate, durationSamples, beats, grid, keyEnergy, loudness] = analysis;
 
     file.text("{\n  \"formatVersion\": ");
     file.number(version.format);
@@ -227,7 +227,7 @@ bool energyCovers(const std::vector<EnergyPoint> &energy, std::int64_t durationS
 // The checksum already catches a damaged file. This catches a whole one that no analysis could have written.
 bool isPossible(const AudioAnalysis &analysis)
 {
-    const auto &[sha256, sampleRate, durationSamples, beats, grid, keyEnergy] = analysis;
+    const auto &[sha256, sampleRate, durationSamples, beats, grid, keyEnergy, loudness] = analysis;
     const auto last = lastModelFrame(durationSamples, sampleRate);
     if (!increasesWithin(beats.beats, last) || !increasesWithin(beats.downbeats, last) ||
         !tempoFitsBeats(beats, sampleRate) || !energyCovers(keyEnergy.energy, durationSamples, sampleRate))
