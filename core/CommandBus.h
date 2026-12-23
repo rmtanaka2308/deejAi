@@ -34,11 +34,11 @@ using HistoryReview = std::function<HistoryDecision(const ProjectSnapshot &curre
 //
 // Observer re-entrancy contract:
 //   Observers are notified synchronously after a state mutation completes.
-//   If an observer calls any mutating method (execute, executeGroup, undo,
-//   redo, beginTransaction, commitTransaction) during notification, that call
-//   fails immediately with ErrorCode::ReentrancyNotAllowed and changes nothing.
+//   If an observer or a HistoryReview calls any mutating method (execute, executeGroup,
+//   executeAutomaticGroup, undo, redo, beginTransaction, commitTransaction) while it runs,
+//   that call fails immediately with ErrorCode::ReentrancyNotAllowed and changes nothing.
 //   Reading snapshot(), revision(), canUndo(), canRedo(), and adding/removing
-//   observers are allowed during notification.
+//   observers are allowed at that point.
 class CommandBus
 {
   public:
@@ -146,7 +146,8 @@ class CommandBus
     // Undo / redo. Implicitly commits any open interactive transaction first.
     // One step is an edit of the person with the automatic steps that came after it. `review` is only
     // asked when there is a step to move. If it refuses, the call fails with HistoryRefused, its reason
-    // as the message, and nothing changes: an open transaction stays open.
+    // as the message, and nothing changes: an open transaction stays open. The same if it throws, and
+    // the exception reaches the caller.
     bool canUndo() const noexcept;
     bool canRedo() const noexcept;
     CommandResult undo(const HistoryReview &review = {});
@@ -163,13 +164,13 @@ class CommandBus
     ObserverToken addObserver(ChangeCallback callback);
     void removeObserver(ObserverToken token);
 
-    // True while synchronously notifying observers. Callers (such as ProjectSession)
+    // True while synchronously notifying observers or asking a HistoryReview. Callers (such as ProjectSession)
     // must not destroy or replace the bus while this returns true.
     bool isNotifying() const noexcept;
 
-    // Called each time a notification ends, when isNotifying() is false again.
-    // It still runs inside the call that changed the project: it may only schedule
-    // work for later, never use, replace or destroy the bus.
+    // Called each time a notification or a HistoryReview ends, when isNotifying() is false
+    // again. It still runs inside the call that started it: it may only schedule work for
+    // later, never use, replace or destroy the bus.
     void setNotificationEndedCallback(std::function<void()> callback);
 
   private:

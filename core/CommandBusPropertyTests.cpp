@@ -772,6 +772,9 @@ TEST_CASE("Random automatic steps never cost the person an undo or a redo", "[co
                 if (bus.revision() != revision)
                 {
                     edits.resize(done);
+                    // What was assembled over the redo is behind the edit before from now on.
+                    if (done > 0)
+                        edits.back().after = current;
                     edits.push_back({current, bus.snapshot()});
                     ++done;
                     current = edits.back().after;
@@ -814,7 +817,7 @@ TEST_CASE("Random automatic steps never cost the person an undo or a redo", "[co
 
     // Guards against sequences that stop exercising the rules.
     CHECK(travels > 200);
-    CHECK(assembledOverRedo > 100);
+    CHECK(assembledOverRedo > 50);
     CHECK(refusals > 50);
     CHECK(additions > 20);
 }

@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <catch2/catch_test_macros.hpp>
 #include <catch2/generators/catch_generators.hpp>
+#include <stdexcept>
 #include <string>
 #include <vector>
 
@@ -216,6 +217,51 @@ TEST_CASE("A review sees both projects and its refusal changes nothing", "[comma
     // With nothing to undo there is nothing to decide.
     s.refuses(true, ErrorCode::OutOfRange, refuse);
     CHECK(reviews == 3);
+}
+
+TEST_CASE("A review that throws leaves everything as it was", "[command_bus][history]")
+{
+    Session s;
+    s.person("P1");
+    s.person("P2");
+    s.undoesTo({"P1"});
+    s.automatic("T1");
+    REQUIRE(s.bus.beginTransaction("Arraste").ok);
+
+    const HistoryReview broken = [](const ProjectSnapshot &, const ProjectSnapshot &) -> HistoryDecision {
+        throw std::runtime_error("review");
+    };
+    const auto throwsWithoutChanges = [&](bool undo) {
+        const auto before = s.bus.snapshot();
+        const auto revision = s.bus.revision();
+        const bool couldRedo = s.bus.canRedo();
+        CHECK_THROWS_AS(s.travel(undo, broken), std::runtime_error);
+        CHECK(s.bus.snapshot() == before);
+        CHECK(s.bus.revision() == revision);
+        CHECK(s.bus.canUndo());
+        CHECK(s.bus.canRedo() == couldRedo);
+        CHECK(s.bus.hasActiveTransaction());
+        CHECK_FALSE(s.bus.isNotifying());
+        CHECK(s.heard.empty());
+    };
+    throwsWithoutChanges(true);
+    throwsWithoutChanges(false);
+
+    SECTION("The histories are whole")
+    {
+        s.redoesTo({"P1", "P2"});
+        s.undoesTo({"P1"});
+        s.undoesTo({});
+    }
+    SECTION("The drag is still one step")
+    {
+        const auto before = s.bus.snapshot();
+        REQUIRE(s.bus.execute(SetProjectTempoCommand{121.0}).ok);
+        throwsWithoutChanges(true);
+        REQUIRE(s.bus.execute(SetProjectTempoCommand{122.0}).ok);
+        REQUIRE(s.bus.undo().ok);
+        CHECK(s.bus.snapshot() == before);
+    }
 }
 
 TEST_CASE("A review adds automatic commands to the same undo or redo", "[command_bus][history]")
