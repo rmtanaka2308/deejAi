@@ -1,0 +1,16 @@
+/* Only for the scene page: a bar above the screen, which gives up that height. */
+body { margin: 0; }
+.scenes {
+  display: flex;
+  align-items: center;
+  gap: var(--space-md);
+  height: var(--height-dock-bar);
+  padding: 0 var(--space-xl);
+  overflow: hidden;
+  white-space: nowrap;
+  background: var(--surface-base);
+  color: var(--text-secondary);
+  font: var(--size-small) var(--font-body);
+}
+.scenes select { font: inherit; }
+.scenes + .room { height: calc(100dvh - var(--height-dock-bar)); }

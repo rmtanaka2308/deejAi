@@ -5,7 +5,8 @@
   "type": "module",
   "scripts": {
     "build": "tsc --noEmit && vite build",
-    "test": "vitest run"
+    "test": "vitest run",
+    "scenes": "vite --open /scenes.html"
   },
   "dependencies": {
     "@juce-framework/webview": "1.0.0",

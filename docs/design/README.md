@@ -12,4 +12,6 @@ O dono do projeto aprovou o visual em 19/12/2026.
 
 Em 20/12/2026 o app passou a ter três modos ([engenharia.md](../engenharia.md)). A tela acima, com a barra de etapas e a linha do tempo, vale para o **Estúdio**, da fase 3A em diante. As fases citadas na proposta C são as antigas. Os tokens e os componentes básicos valem para os três modos.
 
-O [protótipo da Sala com chat](sala.html) (F1-21) aguarda aprovação do dono do projeto. Use o seletor no topo para conferir os estados da fase 1.
+O [protótipo da Sala com chat](sala.html) (F1-21) foi aprovado pelo dono do projeto em 20/12/2026. Use o seletor no topo para conferir os estados da fase 1.
+
+Os componentes de verdade da Sala ficam em `ui/room`. Para abrir cada cena no navegador, sem o app, rode `npm run scenes` dentro de `ui`.
