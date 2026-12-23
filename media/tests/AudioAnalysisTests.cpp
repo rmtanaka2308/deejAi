@@ -433,13 +433,6 @@ TEST_CASE("Unusable input is an error and never reaches the cache", "[analysis]"
         writePcmWavFile(library.wav, rate, 1, {}, true);
         checkError(library.analyze(), InvalidAudio);
     }
-    SECTION("A sample that is not a number")
-    {
-        auto mono = steadyDrums(12, 120);
-        mono[rate] = std::numeric_limits<float>::quiet_NaN();
-        writePcmWavFile(library.wav, rate, 1, mono, true);
-        checkError(library.analyze(), InvalidAudio);
-    }
     SECTION("A model file that is not a model")
     {
         checkError(library.analyze(writeFile(library.temp.path() / "bad.onnx", "not a model")), ModelUnavailable);

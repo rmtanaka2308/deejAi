@@ -33,7 +33,7 @@ enum class AnalyzeErrorCode
 {
     InvalidArgument,
     FileNotFoundOrAccess,
-    // Not a 32-bit float WAV as written by decodeToWav, truncated, or with non-finite samples.
+    // Not a 32-bit float WAV as written by decodeToWav, or truncated. Damaged samples count as silence instead.
     InvalidAudio,
     // The model cannot be read, is not the one pinned in cmake/BeatModel.cmake, or has no ONNX Runtime to run it.
     ModelUnavailable,
@@ -65,6 +65,7 @@ struct AnalyzeResult
 };
 
 // Offline only; never call it on the audio thread. Calls may overlap, even for the same music. Never throws: an
-// exception from a callback ends the analysis with InternalError.
+// exception from a callback ends the analysis with InternalError, except in the last progress report, which comes after
+// everything is done.
 AnalyzeResult analyzeAudio(const AnalyzeOptions &options);
 } // namespace deejai::media

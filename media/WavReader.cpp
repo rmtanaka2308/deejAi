@@ -120,10 +120,7 @@ bool WavReader::readInterleaved(float *destination, std::size_t frameCount, std:
             }
         }
         const auto count = std::min(wanted, pending_.size());
-        const float *source = pending_.data();
-        for (std::size_t i = 0; i < count; ++i)
-            destination[i] = std::abs(source[i]) <= kLargestSample ? source[i] : 0.0f; // also false for NaN
-        destination += count;
+        destination = std::copy_n(pending_.data(), count, destination);
         pending_ = pending_.subspan(count);
         wanted -= count;
     }
@@ -133,9 +130,12 @@ bool WavReader::readInterleaved(float *destination, std::size_t frameCount, std:
 bool WavReader::nextBlock(std::span<const float> &block, std::string &errorMessage)
 {
     const auto frames = std::min(remaining_, static_cast<std::int64_t>(block_.size()) / channels_);
-    block = std::span(block_).first(static_cast<std::size_t>(frames * channels_));
-    if (!readExactly(block_.data(), block.size_bytes(), errorMessage))
+    const auto samples = std::span(block_).first(static_cast<std::size_t>(frames * channels_));
+    if (!readExactly(samples.data(), samples.size_bytes(), errorMessage))
         return false;
+    const auto damaged = [](float sample) { return !(std::abs(sample) <= kLargestSample); }; // also true for NaN
+    std::replace_if(samples.begin(), samples.end(), damaged, 0.0f);
+    block = samples;
     remaining_ -= frames;
     return true;
 }
