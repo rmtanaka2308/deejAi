@@ -529,6 +529,37 @@ TEST_CASE_METHOD(TransportFixture, "Resuming before the silenced block finishes 
     CHECK(engine.position().sample == sample + block - delay);
 }
 
+TEST_CASE_METHOD(TransportFixture, "Writing or removing a transition changes no sample and builds no graph", "[hosted]")
+{
+    const auto builds = std::make_shared<int>(0);
+    auto *context = PlaybackTestAccess::get(engine).edit->getCurrentPlaybackContext();
+    context->setInsertOptionalLastStageNodeForDeviceCallback(
+        [builds](te::OutputDevice &, const te::CreateNodeParams &, std::unique_ptr<tracktion::graph::Node> input) {
+            ++*builds;
+            return input;
+        });
+    // The second song starts 2 seconds in. It also proves that an edit that does change the sound is counted.
+    project.tracks.push_back({generateId(), "B", {}, {}, {{second, media, 4, length}}});
+    engine.apply(project);
+    REQUIRE(waitUntil([&] { return *builds > 0; }));
+    const auto before = engine.render(2 * rate - 4000, 8000);
+    const auto bare = project;
+    project.transitions.push_back({generateId(), TransitionType::Crossfade, first, second, 12});
+    auto changed = project;
+    changed.transitions.front().type = TransitionType::BassSwap;
+    for (const auto &next : {project, changed, bare})
+    {
+        // Whatever the edit before asked for has already been built.
+        pump(100);
+        *builds = 0;
+        engine.apply(next);
+        pump(100);
+        CHECK(*builds == 0);
+        const bool same = engine.render(2 * rate - 4000, 8000) == before;
+        CHECK(same);
+    }
+}
+
 TEST_CASE("Transport publishes only blocks heard before pause", "[hosted][transport]")
 {
     using State = PlaybackEngine::State;
@@ -717,7 +748,22 @@ TEST_CASE_METHOD(Fixture, "Hosted playback retains the active voice through edit
     writeWave(other.getFile(), 0.0625f);
     const auto otherId = generateId();
     project.media.push_back({otherId, other.getFile().getFileName().toStdString(), "sha256:b", length});
-    project.tracks.push_back({generateId(), "B", {}, {}, {{generateId(), otherId, 0, length}}});
+    // B plays at another speed, from its stretched file. So does the song that comes next, which changes all the time.
+    project.tracks.push_back({generateId(), "B", {}, {}, {{generateId(), otherId, 0, length, 0, 0, 0, 0.8}}});
+    juce::TemporaryFile third(".wav");
+    writeWave(third.getFile(), 0.0625f);
+    const auto nextId = generateId();
+    const MediaItem nextMedia{nextId, third.getFile().getFileName().toStdString(), "sha256:c", length};
+    project.media.push_back(nextMedia);
+    project.tracks.push_back({generateId(), "Next", {}, {}, {{generateId(), nextId, 40, length, 0, 1, 1, 0.9}}});
+    std::map<std::pair<Id, double>, juce::TemporaryFile> stretched;
+    for (const auto &[id, speed] : {std::pair{otherId, 0.8}, std::pair{nextId, 0.9}, std::pair{nextId, 1.1}})
+        writeWave(stretched.try_emplace({id, speed}, ".wav").first->second.getFile(), 0.0625f, rate, false,
+                  int(std::lround(length / speed)));
+    // In place of the one in the fixture, which has no stretched files.
+    PlaybackEngine engine(resolve, block, [&](const Id &id, double speed) {
+        return std::optional(StretchedFile{toPath(stretched.at({id, speed}).getFile()), nullptr});
+    });
     auto &clips = project.tracks.front().clips;
     clips.push_back({second, media, 20, rate});
     engine.apply(project);
@@ -862,6 +908,15 @@ TEST_CASE_METHOD(Fixture, "Hosted playback retains the active voice through edit
             clips.push_back({tail, media, 26, rate});
         else
             clips.pop_back();
+        // The next song goes to another speed, then to its original, and then gives way to another one and leaves with
+        // its media.
+        auto &next = project.tracks[2].clips.front();
+        const bool leaves = i % 4 == 3;
+        next.mediaId = leaves ? media : nextId;
+        next.speed = std::array{0.9, 1.1, 1.0, 1.0}[i % 4];
+        project.media.resize(2);
+        if (!leaves)
+            project.media.push_back(nextMedia);
         const int before = blocks[3].load(std::memory_order_relaxed);
         engine.apply(project);
         REQUIRE(waitUntil([&] { return blocks[3].load(std::memory_order_relaxed) >= before + 2; }));
@@ -2006,8 +2061,8 @@ TEST_CASE_METHOD(Fixture, "Timeline 48h limit accepts the boundary and rejects o
     checkSamples(engine, 0, 512, [](int) { return 0.0f; });
 }
 
-// Until the engine can play the stretched file, silence is the defined result: the song at its original speed would be
-// out of time and end somewhere else.
+// Without its stretched file, silence is the defined result: the song at its original speed would be out of time and
+// end somewhere else.
 TEST_CASE_METHOD(Fixture, "A clip at another speed is silent and leaves the rest of the mix alone", "[sync]")
 {
     writeWave(file.getFile());
@@ -2212,7 +2267,7 @@ TEST_CASE_METHOD(Fixture, "Incremental edits and rebuilds agree after command se
     writeWave(file.getFile(), 0, rate, true);
     CommandBus bus;
     const auto a = generateId(), b = generateId(), x = generateId(), y = generateId();
-    const auto fx = generateId(), fx2 = generateId(), tail = generateId();
+    const auto fx = generateId(), fx2 = generateId(), tail = generateId(), transition = generateId();
     std::set<std::string> covered;
     auto apply = [&] {
         const auto snapshot = bus.snapshot();
@@ -2267,14 +2322,17 @@ TEST_CASE_METHOD(Fixture, "Incremental edits and rebuilds agree after command se
     run(SetEffectParamsCommand{a, fx, {{"lowGainDb", 4}}});
     run(ReorderEffectCommand{a, fx, 1});
     run(RemoveEffectCommand{a, fx});
+    run(SetTransitionInfoCommand{transition, TransitionType::Crossfade, first, second, 0.2});
     const auto mixed = engine.render(0, 24000);
     for (int channel = 0; channel < 2; ++channel)
         for (int i = 0; i < 24000; ++i)
             if (!(std::abs(dry[channel][i] - mixed[channel][i]) <= tolerance))
             {
                 CAPTURE(channel, i);
-                FAIL("Routing, pan, mute, solo or effects changed playback");
+                FAIL("Routing, pan, mute, solo, effects or a transition changed playback");
             }
+    // The comparisons below cover playback without it again.
+    run(RemoveTransitionInfoCommand{transition});
     run(SetVolumeCommand{a, -18});
     const auto quieter = engine.render(0, 24000);
     // Only A is playing at sample 3000. B starts at 4800.

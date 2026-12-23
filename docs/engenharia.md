@@ -184,9 +184,10 @@ Regras do formato:
 - Volume em dB, pan de -1 a 1, parâmetros de efeito no valor real (Hz, ms, dB).
 - No EQ (`eq3`), o ganho do grave vai de -48 a 24 dB; o do médio e o do agudo, de -24 a 24 dB. O grave desce mais para que o de uma música suma sob o da outra na troca de graves.
 - Um clipe guarda em amostras do arquivo original de onde o áudio sai (`sourceOffsetSamples`) e quanto dele usa (`lengthSamples`). Ao mudar o BPM, o início acompanha a batida e o áudio mantém velocidade e duração; podem surgir espaços ou sobreposições.
-- O campo opcional `stretch` do clipe guarda a velocidade dele, sem mudar o tom: `speed` diz quantas vezes mais rápido que o original ele toca, de 2/3 a 3/2. Sem o campo, vale 1. O clipe dura `lengthSamples` ÷ `speed`. Só um comando que peça isso muda a velocidade, e dividir o clipe a copia para as duas partes ([ADR 0009](adr/0009-transicao-entre-musicas.md)). O motor ainda não toca clipe com velocidade diferente de 1: ele fica em silêncio.
+- O campo opcional `stretch` do clipe guarda a velocidade dele, sem mudar o tom: `speed` diz quantas vezes mais rápido que o original ele toca, de 2/3 a 3/2. Sem o campo, vale 1. O clipe dura `lengthSamples` ÷ `speed`. Só um comando que peça isso muda a velocidade, e dividir o clipe a copia para as duas partes ([ADR 0009](adr/0009-transicao-entre-musicas.md)). O motor toca o clipe com velocidade diferente de 1 a partir de um arquivo já esticado, e sem ele o deixa em silêncio. No app, esse clipe ainda fica em silêncio até a #69 preparar os arquivos.
 - Automação é uma curva por parâmetro, na faixa ou no master, no campo opcional `automation`. Cada ponto é `[batida, valor]`. Os pontos ficam em ordem de batida, sem batida repetida. Sem o campo, não há curva. Por enquanto são aceitos `volumeDb` e os ganhos de um EQ do mesmo canal, como `<id do efeito>.lowGainDb`; as frequências do EQ e os barramentos não têm automação. Remover o efeito remove as curvas dele.
 - Como ler a curva (sugestão): entre dois pontos ela é uma reta em dB; antes do primeiro ponto e depois do último, vale o valor deles. Ela se soma em dB ao valor fixo, seja o volume do canal ou o ganho do EQ. No volume, -120 dB é silêncio. A curva é presa às batidas da música: mover um clipe não a move.
+- O campo opcional `transitions` do projeto guarda a ficha de cada transição: `id`, `type` (`cut`, `fade`, `crossfade` ou `bassSwap`), os clipes que ela liga (`fromClipId` e `toClipId`) e `lengthBeats`, por quantas batidas as duas músicas soam juntas. O motor ignora a ficha, porque o som vem só dos clipes, dos fades e das curvas. Ela existe para a transição poder ser mudada depois ([ADR 0009](adr/0009-transicao-entre-musicas.md)). As regras estão em [contract/README.md](../contract/README.md#ficha-da-transição).
 - Campo `formatVersion` com migração automática entre versões.
 - A análise automática (BPM, batidas, tom) fica no cache, não no projeto, e é refeita se o arquivo mudar. As correções feitas à mão ficam no projeto, junto da mídia, passam pelo desfazer e têm prioridade sobre o cache.
 
@@ -259,7 +260,7 @@ As ferramentas se dividem em três tipos. As de **edição** são comandos do ba
 | Emendas | `find_sections`, `splice`, `create_transition`, `separate_stems`, `suggest_mashups` (fase 3B) |
 | Sessão | `create_project`, `open_project`, `save_project`, `save_project_as`, `play`, `play_region`, `pause`, `stop`, `set_loop`, `set_metronome`, `set_snap`, `export`, `undo`, `redo` |
 
-`set_transition` e `sync_clip_to_tempo` não são um comando cada: calculam e enviam um grupo de comandos, que desfaz de uma vez ([ADR 0009](adr/0009-transicao-entre-musicas.md)).
+`set_transition` e `sync_clip_to_tempo` não são um comando cada: calculam e enviam um grupo de comandos, que desfaz de uma vez ([ADR 0009](adr/0009-transicao-entre-musicas.md)). `set_transition_info` e `remove_transition_info` são comandos que só gravam a ficha da transição e ficam fora da lista de ferramentas.
 
 A IA não ouve o áudio. Para ela mixar, `get_mix_report` devolve números: loudness (LUFS) por faixa e no master, picos, energia por banda de frequência e conflitos de grave entre faixas (sugestão).
 

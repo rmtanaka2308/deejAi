@@ -82,6 +82,7 @@
       "required": ["param", "points"],
       "additionalProperties": false
     },
+    "TransitionType": { "type": "string", "enum": ["cut", "fade", "crossfade", "bassSwap"] },
     "AddTrackCommand": {
       "type": "object",
       "properties": {
@@ -375,6 +376,28 @@
       "required": ["kind", "targetId", "param"],
       "additionalProperties": false
     },
+    "SetTransitionInfoCommand": {
+      "type": "object",
+      "properties": {
+        "kind": { "const": "set_transition_info" },
+        "id": { "type": "string" },
+        "type": { "$ref": "#/$defs/TransitionType" },
+        "fromClipId": { "type": "string" },
+        "toClipId": { "type": "string" },
+        "lengthBeats": { "type": "number" }
+      },
+      "required": ["kind", "id", "type", "fromClipId", "toClipId", "lengthBeats"],
+      "additionalProperties": false
+    },
+    "RemoveTransitionInfoCommand": {
+      "type": "object",
+      "properties": {
+        "kind": { "const": "remove_transition_info" },
+        "transitionId": { "type": "string" }
+      },
+      "required": ["kind", "transitionId"],
+      "additionalProperties": false
+    },
     "SetProjectTempoCommand": {
       "type": "object",
       "properties": {
@@ -423,6 +446,8 @@
         { "$ref": "#/$defs/SetEffectParamsCommand" },
         { "$ref": "#/$defs/AddAutomationPointsCommand" },
         { "$ref": "#/$defs/ClearAutomationCommand" },
+        { "$ref": "#/$defs/SetTransitionInfoCommand" },
+        { "$ref": "#/$defs/RemoveTransitionInfoCommand" },
         { "$ref": "#/$defs/SetProjectTempoCommand" },
         { "$ref": "#/$defs/SetTimeSignatureCommand" }
       ]
@@ -519,11 +544,22 @@
       "required": ["kind", "mediaId"],
       "additionalProperties": false
     },
+    "StretchJob": {
+      "type": "object",
+      "properties": {
+        "kind": { "const": "stretch_media" },
+        "mediaId": { "type": "string" },
+        "speed": { "type": "number" }
+      },
+      "required": ["kind", "mediaId", "speed"],
+      "additionalProperties": false
+    },
     "JobRequest": {
       "oneOf": [
         { "$ref": "#/$defs/SelfTestJob" },
         { "$ref": "#/$defs/ImportJob" },
-        { "$ref": "#/$defs/AnalyzeJob" }
+        { "$ref": "#/$defs/AnalyzeJob" },
+        { "$ref": "#/$defs/StretchJob" }
       ]
     },
     "StartJobRequest": {
@@ -760,6 +796,18 @@
       "required": ["bpm", "timeSignature"],
       "additionalProperties": false
     },
+    "Transition": {
+      "type": "object",
+      "properties": {
+        "id": { "type": "string" },
+        "type": { "$ref": "#/$defs/TransitionType" },
+        "fromClipId": { "type": "string" },
+        "toClipId": { "type": "string" },
+        "lengthBeats": { "type": "number" }
+      },
+      "required": ["id", "type", "fromClipId", "toClipId", "lengthBeats"],
+      "additionalProperties": false
+    },
     "ProjectSnapshot": {
       "type": "object",
       "properties": {
@@ -780,7 +828,11 @@
           "type": "array",
           "items": { "$ref": "#/$defs/Bus" }
         },
-        "master": { "$ref": "#/$defs/Master" }
+        "master": { "$ref": "#/$defs/Master" },
+        "transitions": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/Transition" }
+        }
       },
       "required": ["formatVersion", "id", "name", "sampleRate", "tempo", "media", "tracks", "buses", "master"],
       "additionalProperties": false
@@ -831,6 +883,117 @@
       "required": ["code", "path", "message"],
       "additionalProperties": false
     },
+    "Channel": {
+      "type": "object",
+      "properties": {
+        "id": { "type": "string" },
+        "name": { "type": "string" },
+        "mixer": { "$ref": "#/$defs/Mixer" }
+      },
+      "required": ["id", "name", "mixer"],
+      "additionalProperties": false
+    },
+    "ChangedMedia": {
+      "type": "object",
+      "properties": {
+        "index": { "$ref": "#/$defs/Index" },
+        "item": { "$ref": "#/$defs/MediaItem" }
+      },
+      "required": ["index", "item"],
+      "additionalProperties": false
+    },
+    "ChangedChannel": {
+      "type": "object",
+      "properties": {
+        "index": { "$ref": "#/$defs/Index" },
+        "item": { "$ref": "#/$defs/Channel" }
+      },
+      "required": ["index", "item"],
+      "additionalProperties": false
+    },
+    "ChangedEffect": {
+      "type": "object",
+      "properties": {
+        "targetId": { "type": "string" },
+        "index": { "$ref": "#/$defs/Index" },
+        "item": { "$ref": "#/$defs/Effect" }
+      },
+      "required": ["targetId", "index", "item"],
+      "additionalProperties": false
+    },
+    "ChangedClip": {
+      "type": "object",
+      "properties": {
+        "trackId": { "type": "string" },
+        "index": { "$ref": "#/$defs/Index" },
+        "item": { "$ref": "#/$defs/Clip" }
+      },
+      "required": ["trackId", "index", "item"],
+      "additionalProperties": false
+    },
+    "ChangedCurve": {
+      "type": "object",
+      "properties": {
+        "targetId": { "type": "string" },
+        "param": { "type": "string" },
+        "points": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/AutomationPoint" }
+        }
+      },
+      "required": ["targetId", "param", "points"],
+      "additionalProperties": false
+    },
+    "ChangedTransition": {
+      "type": "object",
+      "properties": {
+        "index": { "$ref": "#/$defs/Index" },
+        "item": { "$ref": "#/$defs/Transition" }
+      },
+      "required": ["index", "item"],
+      "additionalProperties": false
+    },
+    "ProjectChanges": {
+      "type": "object",
+      "properties": {
+        "removed": {
+          "type": "array",
+          "items": { "type": "string" }
+        },
+        "tempo": { "$ref": "#/$defs/Tempo" },
+        "masterVolumeDb": { "$ref": "#/$defs/VolumeDb" },
+        "media": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/ChangedMedia" }
+        },
+        "tracks": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/ChangedChannel" }
+        },
+        "buses": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/ChangedChannel" }
+        },
+        "effects": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/ChangedEffect" }
+        },
+        "clips": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/ChangedClip" }
+        },
+        "curves": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/ChangedCurve" }
+        },
+        "transitions": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/ChangedTransition" }
+        }
+      },
+      "required": ["removed", "media", "tracks", "buses", "effects", "clips", "curves", "transitions"],
+      "additionalProperties": false
+    },
     "ChangeEvent": {
       "type": "object",
       "properties": {
@@ -841,14 +1004,15 @@
         "affectedIds": {
           "type": "array",
           "items": { "type": "string" }
-        }
+        },
+        "changes": { "$ref": "#/$defs/ProjectChanges" }
       },
       "required": ["projectId", "revision", "canUndo", "canRedo", "affectedIds"],
       "additionalProperties": false
     },
     "JobKind": {
       "type": "string",
-      "enum": ["self_test", "import_media", "analyze_media"]
+      "enum": ["self_test", "import_media", "analyze_media", "stretch_media"]
     },
     "JobState": {
       "type": "string",
@@ -882,12 +1046,32 @@
       "required": ["kind", "mediaId"],
       "additionalProperties": false
     },
+    "StretchJobResult": {
+      "type": "object",
+      "properties": {
+        "kind": { "const": "stretch_media" },
+        "mediaId": { "type": "string" },
+        "speed": { "type": "number" }
+      },
+      "required": ["kind", "mediaId", "speed"],
+      "additionalProperties": false
+    },
     "JobResult": {
       "oneOf": [
         { "$ref": "#/$defs/SelfTestResult" },
         { "$ref": "#/$defs/ImportResult" },
-        { "$ref": "#/$defs/AnalyzeJobResult" }
+        { "$ref": "#/$defs/AnalyzeJobResult" },
+        { "$ref": "#/$defs/StretchJobResult" }
       ]
+    },
+    "JobSubject": {
+      "type": "object",
+      "properties": {
+        "mediaId": { "type": "string" },
+        "speed": { "type": "number" }
+      },
+      "required": ["mediaId"],
+      "additionalProperties": false
     },
     "Job": {
       "type": "object",
@@ -895,6 +1079,7 @@
         "id": { "type": "string" },
         "revision": { "$ref": "#/$defs/Index" },
         "kind": { "$ref": "#/$defs/JobKind" },
+        "subject": { "$ref": "#/$defs/JobSubject" },
         "state": { "$ref": "#/$defs/JobState" },
         "cancellable": { "type": "boolean" },
         "progress": { "type": "number", "minimum": 0, "maximum": 1 },

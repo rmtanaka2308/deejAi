@@ -2,6 +2,7 @@ add_library(core
     Version.cpp
     ProjectModel.cpp
     CommandExecutor.cpp
+    ChangeNotes.cpp
     CommandBus.cpp
     JobManager.cpp
     ThreadPriority.cpp)

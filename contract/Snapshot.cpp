@@ -1,13 +1,22 @@
 #include "Snapshot.h"
 #include "Json.h"
+#include <algorithm>
 #include <cmath>
+#include <iterator>
 #include <limits>
+#include <stdexcept>
 #include <utility>
 namespace deejai::wire
 {
 namespace
 {
 constexpr double kMaxSafeJsonInt = 9007199254740991.0;
+constexpr std::pair<TransitionType, const char *> kTransitionTypes[] = {
+    {TransitionType::Cut, "cut"},
+    {TransitionType::Fade, "fade"},
+    {TransitionType::Crossfade, "crossfade"},
+    {TransitionType::BassSwap, "bassSwap"},
+};
 
 int checkedInt(const Json &value, const std::string &path)
 {
@@ -125,12 +134,37 @@ Object item(const AutomationCurve &c)
     curve.emplace("points", std::move(points));
     return curve;
 }
+Object item(const Transition &t)
+{
+    const auto type = std::ranges::find(kTransitionTypes, t.type, &std::pair<TransitionType, const char *>::first);
+    if (type == std::end(kTransitionTypes))
+        throw std::logic_error("Unmapped transition type");
+    return {{"id", t.id},
+            {"type", type->second},
+            {"fromClipId", t.fromClipId},
+            {"toClipId", t.toClipId},
+            {"lengthBeats", t.lengthBeats}};
+}
+Object item(const Tempo &t)
+{
+    return {{"bpm", t.bpm}, {"timeSignature", Array{t.timeSignature.numerator, t.timeSignature.denominator}}};
+}
 template <class T> Array items(const std::vector<T> &values);
-template <class T> Object channel(const T &t)
+template <class T> Object head(const T &t)
 {
     auto &m = t.mixer;
     Object mixer{{"volumeDb", m.volumeDb}, {"pan", m.pan}, {"mute", m.mute}, {"solo", m.solo}, {"output", m.output}};
-    return {{"id", t.id}, {"name", t.name}, {"mixer", std::move(mixer)}, {"effects", items(t.effects)}};
+    return {{"id", t.id}, {"name", t.name}, {"mixer", std::move(mixer)}};
+}
+Object item(const ChannelHead &c)
+{
+    return head(c);
+}
+template <class T> Object channel(const T &t)
+{
+    auto o = head(t);
+    o.emplace("effects", items(t.effects));
+    return o;
 }
 Object item(const Track &t)
 {
@@ -152,22 +186,70 @@ template <class T> Array items(const std::vector<T> &values)
         a.emplace_back(item(v));
     return a;
 }
+template <class T> Array placed(const std::vector<Placed<T>> &values, const char *ownerKey = nullptr)
+{
+    Array a;
+    a.reserve(values.size());
+    for (auto &v : values)
+    {
+        Object entry{{"index", v.index}, {"item", item(v.item)}};
+        if (ownerKey != nullptr)
+            entry.emplace(ownerKey, v.ownerId);
+        a.emplace_back(std::move(entry));
+    }
+    return a;
+}
 } // namespace
 Json snapshot(const ProjectSnapshot &p)
 {
-    auto &sig = p.tempo.timeSignature;
     Object master{{"volumeDb", p.master.volumeDb}, {"effects", items(p.master.effects)}};
     if (!p.master.automation.empty())
         master.emplace("automation", items(p.master.automation));
-    return Object{{"formatVersion", p.formatVersion},
-                  {"id", p.id},
-                  {"name", p.name},
-                  {"sampleRate", p.sampleRate},
-                  {"tempo", Object{{"bpm", p.tempo.bpm}, {"timeSignature", Array{sig.numerator, sig.denominator}}}},
-                  {"media", items(p.media)},
-                  {"tracks", items(p.tracks)},
-                  {"buses", items(p.buses)},
-                  {"master", std::move(master)}};
+    Object project{{"formatVersion", p.formatVersion},
+                   {"id", p.id},
+                   {"name", p.name},
+                   {"sampleRate", p.sampleRate},
+                   {"tempo", item(p.tempo)},
+                   {"media", items(p.media)},
+                   {"tracks", items(p.tracks)},
+                   {"buses", items(p.buses)},
+                   {"master", std::move(master)}};
+    if (!p.transitions.empty())
+        project.emplace("transitions", items(p.transitions));
+    return project;
+}
+
+TransitionType decodeTransitionType(const Json &value)
+{
+    for (const auto &[type, name] : kTransitionTypes)
+        if (value.str() == name)
+            return type;
+    throw std::logic_error("Unmapped transition type");
+}
+
+Json changes(const ProjectChanges &c)
+{
+    Array curves;
+    curves.reserve(c.curves.size());
+    for (auto &changed : c.curves)
+    {
+        auto curve = item(changed.curve);
+        curve.emplace("targetId", changed.ownerId);
+        curves.emplace_back(std::move(curve));
+    }
+    Object o{{"removed", Array(c.removed.begin(), c.removed.end())},
+             {"media", placed(c.media)},
+             {"tracks", placed(c.tracks)},
+             {"buses", placed(c.buses)},
+             {"effects", placed(c.effects, "targetId")},
+             {"clips", placed(c.clips, "trackId")},
+             {"curves", std::move(curves)},
+             {"transitions", placed(c.transitions)}};
+    if (c.tempo)
+        o.emplace("tempo", item(*c.tempo));
+    if (c.masterVolumeDb)
+        o.emplace("masterVolumeDb", *c.masterVolumeDb);
+    return o;
 }
 
 ProjectSnapshot decodeSnapshot(const Json &value)
@@ -237,6 +319,12 @@ ProjectSnapshot decodeSnapshot(const Json &value)
     p.master.volumeDb = master["volumeDb"].number();
     p.master.effects = decodeEffects(master["effects"]);
     p.master.automation = decodeAutomation(master);
+
+    // Optional in the file. A missing list means that there are no transitions.
+    if (value.has("transitions"))
+        for (const auto &t : value["transitions"].array())
+            p.transitions.push_back({t["id"].str(), decodeTransitionType(t["type"]), t["fromClipId"].str(),
+                                     t["toClipId"].str(), t["lengthBeats"].number()});
 
     return p;
 }

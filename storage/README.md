@@ -25,6 +25,7 @@ MeuProjeto/
   - Qualquer campo desconhecido é recusado com `UnknownField`, evitando perda silenciosa de dados ao salvar de volta.
 - **Automação:** `automation` é opcional na faixa e no master e só é gravado quando há curva. Uma curva sem pontos, fora da ordem de batida, com batida ou parâmetro repetido, com mais de nove casas decimais, com valor fora dos limites ou de um efeito que não é um EQ do mesmo canal é recusada com `ModelValidationFailed`, e a mensagem diz em que canal ela está. Exceção: a partir da batida 4.194.304 (2²²), o modelo não arredonda, e a batida é aceita com as casas que tiver.
 - **Velocidade do clipe:** `stretch` é opcional no clipe e só é gravado quando a velocidade não é 1. Um `speed` fora de 2/3 a 3/2 é recusado com `SchemaViolation`. `formatVersion` continua 1, como na automação: projeto sem o campo abre e é gravado igual, e uma versão do app sem ele recusa o projeto com `UnknownField`, em vez de tocá-lo na velocidade errada.
+- **Ficha da transição:** `transitions` é opcional no projeto e só é gravado quando há alguma ficha. Um `type` desconhecido é recusado com `SchemaViolation`. Id repetido, clipe que não existe, dois lados iguais, duração que o tipo não aceita ou duas fichas do mesmo lado de um clipe são recusados com `ModelValidationFailed`, e a mensagem traz o id da ficha. `formatVersion` continua 1: projeto sem fichas abre e é gravado igual, e uma versão do app sem o campo recusa o projeto com `UnknownField`.
 - **Validação e reconstrução do motor:** a validação completa do modelo (incluindo detecção linear `O(N)` de ciclos entre barramentos, UUIDs únicos, referências, faixas, parâmetros de efeito e trechos dentro da mídia) roda uma única vez na thread de E/S via `CommandBus::validateSnapshotForLoad`; a thread de mensagens hidrata o `ValueTree` diretamente por `CommandBus::fromValidatedSnapshot`, com o desfazer vazio e preservando fades maiores que a duração do clipe.
 
 ## Escrita segura e garantias de troca atômica
@@ -46,6 +47,35 @@ Cada gravação de `projeto.json` e de autosave segue etapas explícitas (`Atomi
 **Limpeza de temporários abandonados:** reconhece apenas arquivos regulares que sigam exatamente `.{alvo}.deejai-{32 hex}.tmp` ou `.autosave-AAAAMMDD-HHMMSS-mmm.json.deejai-{32 hex}.tmp`, e só remove arquivos mais antigos que a idade mínima (`kDefaultTempCleanupMinAge = 10 min`, configurável em testes) para nunca apagar o temporário ativo de outra sessão na etapa `Swap`.
 
 **Limites das garantias:** a persistência em queda de energia real depende também do sistema de arquivos e de o hardware/controlador de disco honrar o flush.
+
+## Duas cópias do deejAi e o mesmo projeto
+
+Duas proteções diferentes evitam que uma pessoa perca o trabalho da outra (#43). A primeira impede abrir o projeto duas vezes no mesmo computador. A segunda vale sempre, inclusive entre computadores.
+
+### Projeto em uso (`ProjectInUse`)
+
+- Uma pasta de projeto fica aberta em uma sessão por vez, em todo o computador. A segunda cópia não abre, não cria e não salva ali, e não toca em nada da pasta. O projeto que ela já tinha aberto continua como estava.
+- O bloqueio (`FolderLock.cpp`) existe só na memória do sistema operacional, nunca em arquivo. Por isso ele some sozinho quando o programa fecha, cai ou o computador desliga, e um sincronizador não tem o que copiar nem o que travar.
+  - **Windows:** um mutex com nome no espaço `Global\`. O nome vem da identidade da pasta no disco (volume e índice de 128 bits), e não do caminho. Existir o nome já quer dizer "em uso", inclusive se outra conta do Windows o criou.
+  - **Linux:** `flock()` na própria pasta. Programas filhos não herdam o bloqueio (`O_CLOEXEC`).
+- Maiúsculas, `..`, links e junções levam à mesma pasta e por isso ao mesmo bloqueio. Um caminho de rede para uma pasta deste computador também, desde que o servidor informe a identidade dela.
+- A sessão pega o bloqueio antes de ler ou criar o projeto. Ela só solta o anterior depois que o novo abriu de verdade, e nunca antes de terminar as gravações pendentes.
+- **Pasta que não aceita bloqueio**, ou que não tem identidade confiável, como em alguns discos de rede: o projeto abre assim mesmo, porque recusar deixaria a pessoa sem acesso ao próprio trabalho. A proteção que resta é a comparação ao salvar.
+- Se a pasta aberta foi movida e outro projeto, aberto em outra cópia, tomou o lugar dela, salvar e autosave falham com `ProjectInUse`, mesmo com `Overwrite`.
+
+### Arquivo mudado por fora (`ProjectChangedOnDisk`)
+
+- Antes de trocar o `projeto.json`, `saveProject` lê o arquivo inteiro e compara com o último conteúdo que esta sessão leu ou gravou. Data e tamanho não contam: uma data nova não é mudança, e uma mudança com o mesmo tamanho e a mesma data é percebida.
+- Se o conteúdo mudou, nada é gravado e o projeto continua com alterações não salvas. Quem chama pode salvar em outra pasta, abrir de novo para ficar com a outra versão ou chamar `saveProject(ExternalChangePolicy::Overwrite)`, só depois de a pessoa confirmar.
+- Se o arquivo sumiu, ele é gravado de novo, porque não há versão de ninguém para perder. Se outro arquivo aparecer antes da troca, a gravação falha com `ProjectChangedOnDisk`.
+- Se não der para ler o arquivo, a gravação falha com o erro da leitura, sem sobrescrever.
+- O autosave continua gravando em `backups/`, mas não apaga nenhum backup enquanto o `projeto.json` não for o desta sessão. O limite de 20 volta quando a pessoa resolve.
+
+### Limites
+
+- O bloqueio não alcança outro computador. Em pasta de rede ou sincronizada, os dois abrem o projeto, e quem salvar por último recebe `ProjectChangedOnDisk` se a mudança do outro já tiver chegado a este disco. Se os dois salvarem antes de sincronizar, cada um tem a sua versão, e quem decide é o sincronizador.
+- Entre a última comparação e a troca do arquivo sobra um instante em que outro programa pode gravar sem ser percebido. A comparação é a última coisa feita antes de cada tentativa de troca, mas nem o Windows nem o Linux oferecem "troque só se ainda for igual".
+- A outra cópia só é notada por mudar o `projeto.json`. Em dois computadores, enquanto ela só fizer autosave, os backups dela contam no limite de 20.
 
 ## Sessão, exclusividade, "Salvar como", links/junções e autosave
 

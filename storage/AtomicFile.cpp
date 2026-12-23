@@ -104,6 +104,13 @@ bool isTransientPosixBusyError(int err)
 }
 #endif
 
+std::optional<StorageError> refusalToReplace(const AtomicWriteOptions &options)
+{
+    if (options.replaceMode != ReplaceMode::ReplaceExisting || !options.confirmReplace)
+        return std::nullopt;
+    return options.confirmReplace();
+}
+
 OperationResult runFaultHook(const AtomicWriteOptions &options, AtomicWriteStage stage,
                              const std::filesystem::path &tempPath)
 {
@@ -366,14 +373,20 @@ OperationResult atomicWriteFile(const std::filesystem::path &targetPath, std::st
     DWORD lastErr = ERROR_SUCCESS;
     for (int attempt = 0; attempt <= retries; ++attempt)
     {
-        if (::MoveFileExW(longTemp.c_str(), longTarget.c_str(), moveFlags))
+        const auto refusal = refusalToReplace(options);
+        if (refusal && (refusal->code != StorageErrorCode::BusyOrLocked || attempt == retries))
+        {
+            cleanupTemp();
+            return OperationResult::failure(*refusal);
+        }
+        if (!refusal && ::MoveFileExW(longTemp.c_str(), longTarget.c_str(), moveFlags))
         {
             if (auto hooked = runFaultHook(options, AtomicWriteStage::DirSync, tempPath); !hooked)
                 return hooked;
             return OperationResult::success();
         }
 
-        lastErr = ::GetLastError();
+        lastErr = refusal ? DWORD{ERROR_SHARING_VIOLATION} : ::GetLastError();
         if (options.replaceMode == ReplaceMode::FailIfExists &&
             (lastErr == ERROR_ALREADY_EXISTS || lastErr == ERROR_FILE_EXISTS))
         {
@@ -577,12 +590,19 @@ OperationResult atomicWriteFile(const std::filesystem::path &targetPath, std::st
     {
         for (int attempt = 0; attempt <= retries; ++attempt)
         {
-            if (::rename(longTemp.c_str(), longTarget.c_str()) == 0)
+            const auto refusal = refusalToReplace(options);
+            if (refusal && (refusal->code != StorageErrorCode::BusyOrLocked || attempt == retries))
+            {
+                ::close(dirFd);
+                cleanupTemp();
+                return OperationResult::failure(*refusal);
+            }
+            if (!refusal && ::rename(longTemp.c_str(), longTarget.c_str()) == 0)
             {
                 published = true;
                 break;
             }
-            lastErr = errno;
+            lastErr = refusal ? EBUSY : errno;
             if (!isTransientPosixBusyError(lastErr) || attempt == retries)
                 break;
             std::this_thread::sleep_for(std::chrono::milliseconds(delayMs));

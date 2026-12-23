@@ -14,6 +14,7 @@ O alvo estático `deejai_tracktion` compila os módulos do Tracktion uma única 
 | --- | --- | --- | --- |
 | [0001-evita-releasefile-sem-mudanca.patch](patches/0001-evita-releasefile-sem-mudanca.patch) | `AudioClipBase::timerCallback()` chamava `releaseFile (newProxy)` mesmo quando o arquivo não mudava, fechando o leitor em cache de outros clipes que usam o mesmo arquivo (ou do próprio proxy de time-stretch ao mover o clipe que toca; proxies de time-stretch incluem `clip.itemID`, enquanto proxies de formato comprimido são compartilhados) e causando corte de som. Troca por `checkFileForChanges (newProxy)` para só liberar e atualizar quando o arquivo realmente mudou. | `tracktion.patches` ([TracktionPatchTests.cpp](../../probes/TracktionPatchTests.cpp)) e prova de carga `load_probe` | Não relatado |
 | [0002-transporte-hospedado.patch](patches/0002-transporte-hospedado.patch) | Permite ao motor hospedado substituir o fade que apaga o início de um ataque no salto (#57) e conhecer a posição real do bloco. | `audio.hosted`, casos `[transport]` e `[blocks]` em [PlaybackTests.cpp](../../audio/PlaybackTests.cpp) | Não relatado |
+| [0003-troca-de-grafo-sem-perder-bloco.patch](patches/0003-troca-de-grafo-sem-perder-bloco.patch) | A cada edição que muda clipes ou faixas, `createThreads()` pegava a trava do processamento mesmo sem threads para criar. Um bloco de áudio que chegasse nesse instante saía inteiro em silêncio (#183). Cópia da correção `8c2c9f93` do Tracktion (PR #527). | `tracktion.patches`, caso `[patch0003]` em [TracktionPatchTests.cpp](../../probes/TracktionPatchTests.cpp) | Já corrigido lá, no ramo `feature/v3.6` |
 
 ## Limite conhecido do patch 0001
 
@@ -21,7 +22,7 @@ O Tracktion só percebe que um arquivo foi trocado no disco pela data de modific
 
 ## Patches experimentais (`experimental/v3.6/`)
 
-A pasta `experimental/v3.6/` guarda commits de time-stretch, reamostragem e troca de grafo trazidos do ramo `feature/v3.6` do Tracktion exclusivamente para a avaliação de risco F1-14. Eles ficam **desligados por padrão** e não entram no build normal nem no `ctest`. Para compilar com eles:
+A pasta `experimental/v3.6/` guarda commits de time-stretch, reamostragem e troca de grafo trazidos do ramo `feature/v3.6` do Tracktion exclusivamente para a avaliação de risco F1-14. Eles ficam **desligados por padrão** e não entram no build normal nem no `ctest`. O `0105`, citado no [relatório da F1-14](../../docs/relatorios/f1-14-time-stretch.md), virou o patch `0003` e não está mais aqui. Para compilar com eles:
 
 ```powershell
 cmake --preset windows-release -DDEEJAI_TRACKTION_EXPERIMENTAL_V36_PATCHES=ON

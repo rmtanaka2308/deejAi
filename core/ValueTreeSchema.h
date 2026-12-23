@@ -26,6 +26,8 @@ inline const juce::Identifier kClips("Clips");
 inline const juce::Identifier kClip("Clip");
 inline const juce::Identifier kAutomation("Automation");
 inline const juce::Identifier kCurve("Curve");
+inline const juce::Identifier kTransitions("Transitions");
+inline const juce::Identifier kTransition("Transition");
 
 inline const juce::Identifier kFormatVersion("formatVersion");
 inline const juce::Identifier kId("id");
@@ -57,6 +59,10 @@ inline const juce::Identifier kSourceOffsetSamples("sourceOffsetSamples");
 inline const juce::Identifier kFadeInBeats("fadeInBeats");
 inline const juce::Identifier kFadeOutBeats("fadeOutBeats");
 inline const juce::Identifier kSpeed("speed");
+
+inline const juce::Identifier kFromClipId("fromClipId");
+inline const juce::Identifier kToClipId("toClipId");
+inline const juce::Identifier kLengthBeats("lengthBeats");
 
 inline const juce::Identifier kParamName("param");
 inline const juce::Identifier kPoints("points");
@@ -134,6 +140,22 @@ inline std::vector<AutomationCurve> readAutomation(const juce::ValueTree &channe
     return curves;
 }
 
+inline void writeTransition(juce::ValueTree &tree, const Transition &transition, juce::UndoManager *um)
+{
+    tree.setProperty(kId, toJuceString(transition.id), um);
+    tree.setProperty(kType, static_cast<int>(transition.type), um);
+    tree.setProperty(kFromClipId, toJuceString(transition.fromClipId), um);
+    tree.setProperty(kToClipId, toJuceString(transition.toClipId), um);
+    tree.setProperty(kLengthBeats, quantizeDouble(transition.lengthBeats), um);
+}
+
+inline Transition readTransition(const juce::ValueTree &tree)
+{
+    return {toStdString(tree[kId]), static_cast<TransitionType>(static_cast<int>(tree[kType])),
+            toStdString(tree[kFromClipId]), toStdString(tree[kToClipId]),
+            quantizeDouble(static_cast<double>(tree[kLengthBeats]))};
+}
+
 inline juce::ValueTree createProjectTree(const ProjectInit &init)
 {
     juce::ValueTree root(kProject);
@@ -154,6 +176,7 @@ inline juce::ValueTree createProjectTree(const ProjectInit &init)
     master.appendChild(juce::ValueTree(kEffects), nullptr);
     master.appendChild(juce::ValueTree(kAutomation), nullptr);
     root.appendChild(master, nullptr);
+    root.appendChild(juce::ValueTree(kTransitions), nullptr);
 
     return root;
 }
@@ -271,6 +294,15 @@ inline juce::ValueTree createProjectTreeFromSnapshot(const ProjectSnapshot &snap
     master.appendChild(createAutomationTree(snap.master.automation), nullptr);
     root.appendChild(master, nullptr);
 
+    juce::ValueTree transitions(kTransitions);
+    for (const auto &transition : snap.transitions)
+    {
+        juce::ValueTree tree(kTransition);
+        writeTransition(tree, transition, nullptr);
+        transitions.appendChild(tree, nullptr);
+    }
+    root.appendChild(transitions, nullptr);
+
     return root;
 }
 
@@ -322,6 +354,27 @@ inline Clip readClip(const juce::ValueTree &clipTree)
     return clip;
 }
 
+inline MediaItem readMedia(const juce::ValueTree &mediaTree)
+{
+    MediaItem item;
+    item.id = toStdString(mediaTree[kId]);
+    item.path = toStdString(mediaTree[kPath]);
+    item.hash = toStdString(mediaTree[kHash]);
+    item.title = toStdString(mediaTree[kTitle]);
+    item.artist = toStdString(mediaTree[kArtist]);
+    item.durationSamples = toInt64(mediaTree[kDurationSamples]);
+    return item;
+}
+
+inline Tempo readTempo(const juce::ValueTree &root)
+{
+    Tempo tempo;
+    tempo.bpm = quantizeDouble(static_cast<double>(root[kBpm]));
+    tempo.timeSignature.numerator = static_cast<int>(root[kTimeSigNumerator]);
+    tempo.timeSignature.denominator = static_cast<int>(root[kTimeSigDenominator]);
+    return tempo;
+}
+
 inline ProjectSnapshot readSnapshot(const juce::ValueTree &root)
 {
     ProjectSnapshot snap;
@@ -329,24 +382,12 @@ inline ProjectSnapshot readSnapshot(const juce::ValueTree &root)
     snap.id = toStdString(root[kId]);
     snap.name = toStdString(root[kName]);
     snap.sampleRate = static_cast<int>(root[kSampleRate]);
-    snap.tempo.bpm = quantizeDouble(static_cast<double>(root[kBpm]));
-    snap.tempo.timeSignature.numerator = static_cast<int>(root[kTimeSigNumerator]);
-    snap.tempo.timeSignature.denominator = static_cast<int>(root[kTimeSigDenominator]);
+    snap.tempo = readTempo(root);
 
     const auto mediaList = root.getChildWithName(kMediaList);
     snap.media.reserve(static_cast<std::size_t>(mediaList.getNumChildren()));
     for (int i = 0; i < mediaList.getNumChildren(); ++i)
-    {
-        const auto m = mediaList.getChild(i);
-        MediaItem item;
-        item.id = toStdString(m[kId]);
-        item.path = toStdString(m[kPath]);
-        item.hash = toStdString(m[kHash]);
-        item.title = toStdString(m[kTitle]);
-        item.artist = toStdString(m[kArtist]);
-        item.durationSamples = toInt64(m[kDurationSamples]);
-        snap.media.push_back(std::move(item));
-    }
+        snap.media.push_back(readMedia(mediaList.getChild(i)));
 
     const auto tracks = root.getChildWithName(kTracks);
     snap.tracks.reserve(static_cast<std::size_t>(tracks.getNumChildren()));
@@ -383,6 +424,11 @@ inline ProjectSnapshot readSnapshot(const juce::ValueTree &root)
     snap.master.volumeDb = quantizeDouble(static_cast<double>(master[kVolumeDb]));
     snap.master.effects = readEffects(master.getChildWithName(kEffects));
     snap.master.automation = readAutomation(master);
+
+    const auto transitions = root.getChildWithName(kTransitions);
+    snap.transitions.reserve(static_cast<std::size_t>(transitions.getNumChildren()));
+    for (const auto &transition : transitions)
+        snap.transitions.push_back(readTransition(transition));
 
     return snap;
 }
