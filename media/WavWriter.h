@@ -43,6 +43,11 @@ class WavWriter
         return open_;
     }
 
+    const std::filesystem::path &tempPath() const noexcept
+    {
+        return file_.tempPath();
+    }
+
     std::int64_t framesWritten() const noexcept
     {
         return framesWritten_;
