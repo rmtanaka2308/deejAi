@@ -447,7 +447,7 @@ TEST_CASE("The order expects the transition that planTransition makes", "[queueO
         return seconds;
     };
     std::vector<AudioAnalysis> songs;
-    for (const double bpm : {50.0, 62.0, 90.0, 100.0, 114.0, 126.0, 128.0, 148.0, 200.0})
+    for (const double bpm : {50.0, 62.0, 90.0, 100.0, 114.0, 124.0, 126.0, 128.0, 148.0, 200.0})
         songs.push_back(analyzed(steady(bpm), 4));
     songs.push_back(analyzed(steady(120), 3));
     auto changing = steady(120), irregular = steady(110);
