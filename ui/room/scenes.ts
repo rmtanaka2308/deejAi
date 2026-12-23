@@ -1,6 +1,6 @@
 // The scenes of docs/design/sala.html as data, for the tests and for the scene page (scenes.html).
 // The app never imports this file.
-import type { QueuedSong, RoomState, Song, TransitionLimit, TransitionType } from './state'
+import type { QueuedSong, RoomState, Song, TransitionChoice, TransitionType } from './state'
 
 const mare: Song = { id: 'mare', name: 'Maré', artist: 'Nina Sul', seconds: 240, bpm: 120 }
 const lume: Song = { id: 'lume', name: 'Lume', artist: 'Caio Luz', seconds: 252 }
@@ -8,7 +8,7 @@ const brisa: Song = { id: 'brisa', name: 'Brisa', artist: 'Lia Vale', seconds: 2
 const pulso: Song = { id: 'pulso', name: 'Pulso', artist: 'Sol Prado', seconds: 208 }
 
 const queued = (song: Song): QueuedSong =>
-  ({ ...song, ready: true, transition: { type: 'crossfade', seconds: 8 } })
+  ({ ...song, ready: true, transition: { type: 'crossfade', beats: 16, seconds: 8 } })
 const peaks = Array.from({ length: 240 }, (_, i) => (4 + Math.abs(Math.sin(i * 0.14) * 18) + (i * 37 % 23)) / 44)
 
 const playing: RoomState = {
@@ -20,23 +20,24 @@ const playing: RoomState = {
   suggestionsOn: true,
   suggestion: {
     id: 'next', song: lume, reason: 'Mesma velocidade e tons que combinam.',
-    transition: { type: 'bassSwap', seconds: 16 },
+    transition: { type: 'bassSwap', beats: 32, seconds: 16 },
   },
 }
 const calm: RoomState = { ...playing, suggestion: undefined }
 
-const limits: Record<TransitionType, TransitionLimit> = {
-  crossfade: { min: 2, max: 30, reason: 'Maré só tem mais 30 segundos para dividir com Brisa.' },
-  bassSwap: { min: 8, max: 30, reason: 'Os graves precisam de tempo para trocar de música.' },
-  fade: { min: 2, max: 8, reason: 'Uma saída mais longa deixaria a música baixa por tempo demais.' },
-  cut: { min: 0, max: 0 },
+const [short, medium, long] = [8, 16, 32].map(beats => ({ beats, seconds: beats / 2 }))
+const choices: Record<TransitionType, TransitionChoice> = {
+  crossfade: { durations: [short, medium, long] },
+  bassSwap: { durations: [medium, long], reason: 'Os graves precisam de tempo para trocar de música.' },
+  fade: { durations: [short, medium], reason: 'Uma saída mais longa deixaria a música baixa por tempo demais.' },
+  cut: { durations: [] },
 }
 const editing = {
   ...calm,
   editor: {
-    songId: 'brisa', from: 'Maré', transition: { type: 'crossfade', seconds: 8 }, limits,
+    songId: 'brisa', from: 'Maré', transition: { type: 'crossfade', beats: 16, seconds: 8 }, choices,
     suggestion: {
-      id: 'transition', transition: { type: 'bassSwap', seconds: 16 },
+      id: 'transition', transition: { type: 'bassSwap', beats: 32, seconds: 16 },
       reason: 'Os ritmos combinam. Só os sons mais baixos mudam de uma vez.',
     },
   },
@@ -50,7 +51,7 @@ export function manySongs(count: number, long = false): RoomState {
       const song = names[i % names.length]
       const words = long ? Array(6).fill('Brisa Lume Pulso Maré').join(' ') : song.name
       const next: QueuedSong = { ...song, id: 'song-' + i, name: words + ' ' + (i + 1), ready: i < 12 }
-      if (i < 10) next.transition = i === 1 ? { type: 'fade', seconds: 4 } : { type: 'crossfade', seconds: 8 }
+      if (i < 10) next.transition = i === 1 ? { type: 'fade', beats: 8, seconds: 4 } : { type: 'crossfade', beats: 16, seconds: 8 }
       return next
     }),
   }
@@ -78,7 +79,7 @@ export const scenes = {
       ...calm,
       playback: {
         state: 'playing', song: mare, position: 230, peaks,
-        mix: { to: lume, transition: { type: 'bassSwap', seconds: 16 }, elapsed: 10, total: 16 },
+        mix: { to: lume, transition: { type: 'bassSwap', beats: 32, seconds: 16 }, elapsed: 10, total: 16 },
       },
       queue: [brisa, pulso].map(queued),
     },
@@ -97,7 +98,7 @@ export const scenes = {
     title: 'Sugestão aceita',
     state: {
       ...calm,
-      queue: [{ ...queued(lume), fixed: true, transition: { type: 'bassSwap', seconds: 16 } }, queued(brisa), queued(pulso)],
+      queue: [{ ...queued(lume), fixed: true, transition: { type: 'bassSwap', beats: 32, seconds: 16 } }, queued(brisa), queued(pulso)],
       notices: [{
         id: 'accepted', tone: 'success', actions: ['undo'],
         text: 'Lume ficou em primeiro. Troca de graves por 16 segundos.',
@@ -115,7 +116,7 @@ export const scenes = {
   editing: { title: 'Mudar transição', state: editing },
   editingFade: {
     title: 'Mudar transição · fade',
-    state: { ...editing, editor: { ...editing.editor, transition: { type: 'fade', seconds: 4 }, suggestion: undefined } },
+    state: { ...editing, editor: { ...editing.editor, transition: { type: 'fade', beats: 8, seconds: 4 }, suggestion: undefined } },
   },
   refused: {
     title: 'Ações que não podem acontecer agora',

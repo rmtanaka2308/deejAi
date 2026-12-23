@@ -8,11 +8,12 @@
 export type TransitionType = 'crossfade' | 'bassSwap' | 'fade' | 'cut'
 
 /**
- * Whole seconds, because that is what a person reads and types. Whoever fills it converts from beats.
+ * `beats` is what counts. `seconds` is only for reading, already rounded by whoever fills it.
  * In a `fade` they are the way out of the current song (ADR 0009); the way in takes half of that.
- * A `cut` has 0.
+ * A `cut` has 0 in both.
  */
-export type Transition = { type: TransitionType, seconds: number }
+export type Duration = { beats: number, seconds: number }
+export type Transition = Duration & { type: TransitionType }
 
 export type Song = {
   id: string
@@ -59,11 +60,11 @@ export type Notice = {
 /** The id lets the engine refuse a suggestion that no longer holds. */
 export type Suggestion = { id: string, transition: Transition, reason: string }
 
-/** What the engine accepts for this pair of songs. `max` 0 means the type has no duration. */
-export type TransitionLimit = {
-  min: number
-  max: number
-  /** Where the limit comes from, shown together with it. */
+/** What fits between this pair of songs. */
+export type TransitionChoice = {
+  /** From the shortest to the longest. Transitions follow the blocks of the songs, so few lengths fit. */
+  durations: Duration[]
+  /** Why there is no longer or shorter one, shown beside the choice. */
   reason?: string
   /** Why this type cannot be used between these two songs. */
   blocked?: string
@@ -87,7 +88,7 @@ export type RoomState = {
     songId: string
     from: string
     transition: Transition
-    limits: Record<TransitionType, TransitionLimit>
+    choices: Record<TransitionType, TransitionChoice>
     suggestion?: Suggestion
   }
 }
@@ -96,6 +97,7 @@ export type RoomAction =
   | { type: 'newProject' | 'openProject' | 'saveProject' | 'saveProjectAs' }
   | { type: 'undo' | 'redo' | 'play' | 'pause' | 'next' }
   | { type: 'addSongs' | 'addFolder' }
+  /** The browser empties `data` when the call returns, so read it right away. */
   | { type: 'dropFiles', data: DataTransfer }
   /** `afterId` is the song that will be right before it. Without it, the song becomes the first. */
   | { type: 'moveSong', songId: string, afterId?: string }
@@ -103,7 +105,7 @@ export type RoomAction =
   | { type: 'editTransition', songId: string }
   | { type: 'cancelTransition' }
   /** Type and duration together, as one edit. */
-  | { type: 'applyTransition', songId: string, transition: Transition }
+  | { type: 'applyTransition', songId: string, transition: Pick<Transition, 'type' | 'beats'> }
   | { type: 'acceptSuggestion' | 'dismissSuggestion', suggestionId: string }
   | { type: 'setSuggestions', on: boolean }
   | { type: 'retryNotice' | 'dismissNotice', noticeId: string }

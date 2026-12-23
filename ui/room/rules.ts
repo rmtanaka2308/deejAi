@@ -1,5 +1,5 @@
 // What the keys do and what is said aloud, apart from the components so it can be tested without a browser.
-import type { QueuedSong, RoomAction, RoomState, Suggestion, TransitionLimit, Transition } from './state'
+import type { QueuedSong, RoomAction, RoomState, Suggestion, Transition, TransitionType } from './state'
 
 export type Key = { key: string, shiftKey?: boolean, ctrlKey?: boolean, altKey?: boolean, metaKey?: boolean, repeat?: boolean }
 
@@ -27,13 +27,14 @@ export function editKey(
   return undefined
 }
 
-export function checkDuration(_text: string, _limit: TransitionLimit): { seconds: number } | { error: string } {
-  return { error: '' }
+/** The draft after choosing another type: the closest duration that fits. */
+export function changeType(_editor: NonNullable<RoomState['editor']>, draft: Transition, _type: TransitionType): Transition {
+  return draft
 }
 
 /** What the Apply button of the transition editor asks for. */
-export function applyDraft(_editor: NonNullable<RoomState['editor']>, _draft: Transition): RoomAction | undefined {
-  return undefined
+export function applyDraft(_editor: NonNullable<RoomState['editor']>, _draft: Transition): RoomAction {
+  return { type: 'cancelTransition' }
 }
 
 /** What a screen reader says when the state changes. Empty when there is nothing worth saying. */
