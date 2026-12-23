@@ -1,15 +1,40 @@
-juce_add_gui_app(deejai_app PRODUCT_NAME deejAi NEEDS_WEB_BROWSER TRUE NEEDS_WEBVIEW2 TRUE)
-target_sources(deejai_app PRIVATE Main.cpp TimelineBenchmark.cpp)
-target_link_libraries(deejai_app PRIVATE core contract deejai_media audio ui_assets deejai_juce_gui)
+# What the app and its test programs have in common, compiled once.
+add_library(deejai_web_page STATIC WebPage.cpp)
+target_include_directories(deejai_web_page PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}")
+target_link_libraries(deejai_web_page PUBLIC deejai_juce_gui)
+add_library(deejai_app_session STATIC App.cpp)
+target_link_libraries(deejai_app_session PUBLIC core contract deejai_media audio deejai_web_page)
+
 # The app looks for the model in its own folder. vcpkg puts onnxruntime.dll there too, because the app imports it.
-add_custom_command(TARGET deejai_app POST_BUILD
-    COMMAND "${CMAKE_COMMAND}" -E make_directory "$<TARGET_FILE_DIR:deejai_app>/models"
-    COMMAND "${CMAKE_COMMAND}" -E copy_if_different "${beat_model}"
-        "$<TARGET_FILE_DIR:deejai_app>/models/beat_this_final0.onnx" VERBATIM)
+function(deejai_add_app target name source page)
+    juce_add_gui_app(${target} PRODUCT_NAME ${name} NEEDS_WEB_BROWSER TRUE NEEDS_WEBVIEW2 TRUE)
+    target_sources(${target} PRIVATE ${source})
+    target_link_libraries(${target} PRIVATE deejai_app_session ${page})
+    add_custom_command(TARGET ${target} POST_BUILD
+        COMMAND "${CMAKE_COMMAND}" -E make_directory "$<TARGET_FILE_DIR:${target}>/models"
+        COMMAND "${CMAKE_COMMAND}" -E copy_if_different "${beat_model}"
+            "$<TARGET_FILE_DIR:${target}>/models/beat_this_final0.onnx" VERBATIM)
+endfunction()
+
+deejai_add_app(deejai_app deejAi Main.cpp ui_assets)
+
 if(BUILD_TESTING)
-    add_test(NAME app.webview COMMAND deejai_app --self-test)
+    # The same app, with a page that tests it.
+    deejai_add_app(deejai_self_test deejAi-self-test tests/SelfTest.cpp ui_self_test_assets)
+    add_test(NAME app.webview COMMAND deejai_self_test --self-test)
     set_tests_properties(app.webview PROPERTIES TIMEOUT 45)
-    add_test(NAME app.analysis COMMAND "${NODE}" "${CMAKE_CURRENT_SOURCE_DIR}/analysis.test.mjs"
-        "$<TARGET_FILE:deejai_app>" "${beat_model}")
+    add_test(NAME app.analysis COMMAND "${NODE}" "${CMAKE_CURRENT_SOURCE_DIR}/tests/analysis.test.mjs"
+        "$<TARGET_FILE:deejai_self_test>" "${beat_model}")
     set_tests_properties(app.analysis PROPERTIES TIMEOUT 150)
+
+    # Measures the interface alone, so it does not link the engine.
+    juce_add_gui_app(deejai_benchmark PRODUCT_NAME deejAi-benchmark NEEDS_WEB_BROWSER TRUE NEEDS_WEBVIEW2 TRUE)
+    target_sources(deejai_benchmark PRIVATE benchmark/Main.cpp benchmark/TimelineBenchmark.cpp)
+    target_link_libraries(deejai_benchmark PRIVATE core deejai_web_page ui_benchmark_assets)
+
+    add_test(NAME app.shipped COMMAND "${NODE}" "${CMAKE_CURRENT_SOURCE_DIR}/tests/shipped.test.mjs" "${beat_model}"
+        "$<TARGET_FILE:deejai_app>" "$<TARGET_PROPERTY:ui_assets,DEEJAI_BUNDLE>"
+        "$<TARGET_FILE:deejai_self_test>" "$<TARGET_PROPERTY:ui_self_test_assets,DEEJAI_BUNDLE>"
+        "$<TARGET_FILE:deejai_benchmark>" "$<TARGET_PROPERTY:ui_benchmark_assets,DEEJAI_BUNDLE>")
+    set_tests_properties(app.shipped PROPERTIES TIMEOUT 60)
 endif()

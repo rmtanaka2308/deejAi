@@ -1,37 +1,45 @@
 find_program(NPM NAMES npm.cmd npm REQUIRED)
-set(frontend "${CMAKE_CURRENT_BINARY_DIR}")
-configure_file(../docs/design/tokens.css ../docs/design/tokens.css COPYONLY)
-list(APPEND inputs "${frontend}/../docs/design/tokens.css")
-set(bundle "${frontend}/bundle")
-set(assets "${bundle}/index.html" "${bundle}/app.js" "${bundle}/app.css")
-foreach(source IN ITEMS package.json package-lock.json tsconfig.json vite.config.ts index.html
-                        contract.generated.ts commands.ts commands.test.ts jobs.test.ts commandTransport.ts
-                        main.tsx Status.tsx bridge.ts bridge.test.ts Status.test.tsx app.css
-                        arrangement.ts player.ts PlayerScreen.tsx PlayerScreen.test.tsx
-                        timelineCoords.ts timelineCoords.test.ts timelineData.ts timelineData.test.ts
-                        timelineRenderer.ts timelineBenchmark.ts timelineBenchmark.test.ts
-                        TimelineBenchmarkApp.tsx
-                        scenes.html room/state.ts room/rules.ts room/texts.ts room/scenes.ts
-                        room/Room.tsx room/Header.tsx room/Player.tsx room/Queue.tsx room/Notices.tsx
-                        room/Action.tsx room/useMove.ts room/useKeptFocus.ts room/room.css room/gallery.tsx room/gallery.css
-                        room/testing.tsx room/Room.test.tsx room/Suggestion.tsx room/Editor.tsx
-                        room/Editing.test.tsx)
-    configure_file("${source}" "${frontend}/${source}" COPYONLY)
-    list(APPEND inputs "${frontend}/${source}")
-endforeach()
-set(installed "${frontend}/npm-ci.stamp")
-add_custom_command(OUTPUT "${installed}"
+set(copy "${CMAKE_CURRENT_BINARY_DIR}/copy")
+set(stamps "${CMAKE_CURRENT_BINARY_DIR}/stamps")
+file(MAKE_DIRECTORY "${stamps}")
+configure_file(../docs/design/tokens.css docs/design/tokens.css COPYONLY)
+
+# Runs on every build, and what comes after runs only if a file changed.
+add_custom_target(ui_copy
+    COMMAND "${CMAKE_COMMAND}" "-DFROM=${CMAKE_CURRENT_SOURCE_DIR}" "-DTO=${copy}" "-DSTAMP=${stamps}/files"
+        -P "${CMAKE_CURRENT_SOURCE_DIR}/Mirror.cmake"
+    BYPRODUCTS "${stamps}/files" "${copy}/package.json" "${copy}/package-lock.json"
+    VERBATIM)
+add_custom_command(OUTPUT "${stamps}/npm-ci"
     COMMAND "${NPM}" ci --no-audit --no-fund
-    COMMAND "${CMAKE_COMMAND}" -E touch "${installed}"
-    WORKING_DIRECTORY "${frontend}"
-    DEPENDS "${frontend}/package.json" "${frontend}/package-lock.json"
+    COMMAND "${CMAKE_COMMAND}" -E touch "${stamps}/npm-ci"
+    WORKING_DIRECTORY "${copy}"
+    DEPENDS ui_copy "${copy}/package.json" "${copy}/package-lock.json"
     VERBATIM)
-add_custom_command(OUTPUT ${assets}
-    COMMAND "${NPM}" run build -- --outDir "${bundle}" --emptyOutDir
-    WORKING_DIRECTORY "${frontend}"
-    DEPENDS ${inputs} "${installed}"
+add_custom_command(OUTPUT "${stamps}/types"
+    COMMAND "${NPM}" exec -- tsc --noEmit
+    COMMAND "${CMAKE_COMMAND}" -E touch "${stamps}/types"
+    WORKING_DIRECTORY "${copy}"
+    DEPENDS ui_copy "${stamps}/files" "${stamps}/npm-ci"
     VERBATIM)
-juce_add_binary_data(ui_assets SOURCES ${assets})
+
+# Each program embeds a page of its own, so the app never carries what only tests or measures.
+# The mode picks the page; see vite.config.ts.
+function(deejai_add_page target mode)
+    set(bundle "${CMAKE_CURRENT_BINARY_DIR}/${target}")
+    set(files "${bundle}/index.html" "${bundle}/app.js" "${bundle}/app.css")
+    add_custom_command(OUTPUT ${files}
+        COMMAND "${NPM}" exec -- vite build --mode "${mode}" --outDir "${bundle}" --emptyOutDir
+        WORKING_DIRECTORY "${copy}"
+        DEPENDS "${stamps}/types" "${CMAKE_CURRENT_BINARY_DIR}/docs/design/tokens.css"
+        VERBATIM)
+    juce_add_binary_data(${target} SOURCES ${files})
+    set_target_properties(${target} PROPERTIES DEEJAI_BUNDLE "${bundle}")
+endfunction()
+
+deejai_add_page(ui_assets production)
 if(BUILD_TESTING)
-    add_test(NAME ui.bridge COMMAND "${NPM}" test WORKING_DIRECTORY "${frontend}")
+    deejai_add_page(ui_self_test_assets selfTest)
+    deejai_add_page(ui_benchmark_assets benchmark)
+    add_test(NAME ui.bridge COMMAND "${NPM}" test WORKING_DIRECTORY "${copy}")
 endif()
