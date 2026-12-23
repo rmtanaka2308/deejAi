@@ -59,12 +59,6 @@ struct PlaybackEngine::Impl
     tracktion::HostedAudioDeviceInterface &hosted;
     juce::MidiBuffer midi;
     MasterLimiter limiter;
-    // The graph can deliver a whole block and the limiter's look-ahead in one pass.
-    const int capacity;
-    // Limited sound and its true peaks. It keeps up to one look-ahead between blocks when a
-    // pass was enlarged for a jump that the graph had not received yet.
-    juce::AudioBuffer<float> graph, limited, peaks;
-    int available = 0;
     std::unique_ptr<tracktion::Edit> edit;
     int rate = 0;
     Id project;
@@ -77,16 +71,6 @@ struct PlaybackEngine::Impl
     std::map<Id, Instance> clips;
     std::set<juce::File> liveFiles;
 
-    // Up to one prepared block of output. The message thread may act between any two steps,
-    // so tests drive the same steps by hand.
-    struct Chunk
-    {
-        float *channels[2];
-        int frames;
-        // Size of the next graph pass.
-        int wanted;
-    };
-
     Impl(ResolvePath, int);
     ~Impl();
     void open(const ProjectSnapshot &);
@@ -94,8 +78,5 @@ struct PlaybackEngine::Impl
     void commitMedia(MediaPlan &&, const ProjectSnapshot &);
     void sync(const ProjectSnapshot &);
     void updateClip(const Clip &, const Id &, bool);
-    Chunk begin(float *left, float *right, int frames) noexcept;
-    bool pass(Chunk &) noexcept;
-    void finish(const Chunk &) noexcept;
 };
 } // namespace deejai

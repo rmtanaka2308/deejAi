@@ -18,6 +18,8 @@ namespace deejai::playback_test
 {
 inline constexpr int rate = 48000, block = 256;
 inline constexpr int length = rate * 8;
+// Live sound leaves the engine this many samples after the graph makes it.
+inline constexpr int delay = MasterLimiter::lookAhead;
 
 inline std::filesystem::path toPath(const juce::File &file)
 {

@@ -124,11 +124,11 @@ TEST_CASE_METHOD(TransportFixture, "Irregular device callbacks preserve the fixe
             offset += count;
         }
         CHECK(guardsIntact);
-        CHECK(engine.position().sample == start + frames);
+        CHECK(engine.position().sample == start + frames - delay);
         return result;
     };
     const auto fixed = capture(false);
-    REQUIRE(std::abs(fixed[1][192] - 0.75f) < 1e-5f);
+    REQUIRE(std::abs(fixed[1][delay + 192] - 0.75f) < 1e-5f);
     const auto irregular = capture(true);
     // Float gain and 24-bit WAV rounding are below 1e-5, well below
     // the peak one-sample slope of the 125 Hz tone (about 0.008).
@@ -147,12 +147,14 @@ TEST_CASE_METHOD(TransportFixture, "Pause and resume follow the sample heard at 
     for (int i = 0; i < 5; ++i)
         device.deliver(engine, block);
     const int heard = rate + 5 * block - device.latency;
-    const float last = device.left[block - 1];
     engine.pause();
     device.deliver(engine, block);
     CHECK(engine.position().state == PlaybackEngine::State::paused);
     CHECK(engine.position().sample == heard);
-    CHECK(std::abs(device.left.front() - last) < 1e-5f);
+    // What was already inside the limiter still goes out, then its last sample fades.
+    const double last = 0.5 * std::cos(juce::MathConstants<double>::twoPi * (5 * block - 1) / 384);
+    CHECK(std::abs(device.left[delay - 1] - last) < 1e-5);
+    CHECK(std::abs(device.left[delay] - last) < 1e-5);
     CHECK(std::abs(device.left[block - 1]) < 1e-5f);
     engine.play();
     device.deliver(engine, block);
@@ -161,9 +163,9 @@ TEST_CASE_METHOD(TransportFixture, "Pause and resume follow the sample heard at 
     for (int i = 1; i < block; ++i)
         REQUIRE(std::abs(device.left[i] - device.left[i - 1]) < 1.5 * std::sin(juce::MathConstants<double>::pi / 384));
     // After the fade, allow only float gain and WAV quantisation error.
-    for (int i = 192; i < block; ++i)
-        REQUIRE(std::abs(device.left[i] - 0.5 * std::cos(juce::MathConstants<double>::twoPi * (heard + i) / 384)) <
-                1e-5);
+    for (int i = 192; i < block - delay; ++i)
+        REQUIRE(std::abs(device.left[delay + i] -
+                         0.5 * std::cos(juce::MathConstants<double>::twoPi * (heard + i) / 384)) < 1e-5);
 }
 
 TEST_CASE_METHOD(TransportFixture, "Pause cannot rewind past the most recent seek", "[hosted][blocks]")
@@ -178,7 +180,7 @@ TEST_CASE_METHOD(TransportFixture, "Pause cannot rewind past the most recent see
     SECTION("first callback still queued")
     {
         device.deliver(engine, 64);
-        REQUIRE(engine.position().sample == 2 * rate + 64);
+        REQUIRE(engine.position().sample == 2 * rate + 64 - delay);
     }
     engine.pause();
     CHECK(engine.position().sample == 2 * rate);
@@ -189,15 +191,16 @@ TEST_CASE_METHOD(TransportFixture, "A one-sample callback preserves an attack at
     FakeOutput device;
     engine.seek(6 * rate);
     device.deliver(engine, 1);
-    // Same impulse over a sustained note and WAV tolerance as the full-block case.
-    CHECK(std::abs(device.right[0] - 0.75f) < 1e-5f);
     CHECK(device.right[1] == 2);
     device.deliver(engine, block);
-    CHECK(std::abs(device.right[0]) < 0.001f);
+    // Same impulse over a sustained note and WAV tolerance as the full-block case.
+    CHECK(std::abs(device.right[delay - 1] - 0.75f) < 1e-5f);
+    CHECK(std::abs(device.right[delay]) < 0.001f);
     CHECK(std::abs(device.right[block - 1] - 0.125f) < 1e-5f);
     // The neighbour read for attack detection must not shift the next callback.
-    CHECK(std::abs(device.left[block - 1] - 0.5 * std::cos(juce::MathConstants<double>::twoPi * block / 384)) < 1e-5);
-    CHECK(engine.position().sample == 6 * rate + 1 + block);
+    CHECK(std::abs(device.left[block - 1] -
+                   0.5 * std::cos(juce::MathConstants<double>::twoPi * (block - delay) / 384)) < 1e-5);
+    CHECK(engine.position().sample == 6 * rate + 1 + block - delay);
 }
 
 TEST_CASE_METHOD(TransportFixture, "A one-frame seek keeps the next four samples aligned", "[hosted][blocks]")
@@ -223,12 +226,12 @@ TEST_CASE_METHOD(TransportFixture, "A one-frame seek keeps the next four samples
     fixed.deliver(engine, block);
     restart();
     split.deliver(engine, 1);
-    // Same float gain and WAV tolerance as the irregular stream comparison.
-    CHECK(std::abs(split.right[0] - fixed.right[0]) < 1e-5f);
     split.deliver(engine, block);
-    for (int i = 0; i < 4; ++i)
+    // The attack itself and the four samples after it.
+    for (int i = delay - 1; i < delay + 4; ++i)
     {
         CAPTURE(i);
+        // Same float gain and WAV tolerance as the irregular stream comparison.
         CHECK(std::abs(split.left[i] - fixed.left[i + 1]) < 1e-5f);
         CHECK(std::abs(split.right[i] - fixed.right[i + 1]) < 1e-5f);
     }
@@ -289,13 +292,13 @@ TEST_CASE_METHOD(TransportFixture, "Transport preserves attacks and smooths oppo
     engine.seek(2 * rate);
     for (int i = 0; i < 3; ++i)
         process();
-    // 125 Hz, 0.5 peak. Three blocks span exactly two cycles.
-    REQUIRE(std::abs(left[block - 1] - 0.5f) < 0.001f);
     float previous = left[block - 1];
     engine.seek(rate * 4 + 192);
     process();
-    CHECK(std::abs(right[0] - 0.75f) < 1e-5f);
-    CHECK(std::abs(right[1]) < 1e-5f);
+    // 125 Hz, 0.5 peak. Three blocks span exactly two cycles.
+    REQUIRE(std::abs(left[delay - 1] - 0.5f) < 0.001f);
+    CHECK(std::abs(right[delay] - 0.75f) < 1e-5f);
+    CHECK(std::abs(right[delay + 1]) < 1e-5f);
     const auto natural = std::sin(juce::MathConstants<double>::pi / 384);
     float peak = 0;
     for (float x : left)
@@ -306,7 +309,7 @@ TEST_CASE_METHOD(TransportFixture, "Transport preserves attacks and smooths oppo
     CAPTURE(peak, natural);
     // Allow 50% above the maximum slope of the unmodified sine for the envelope.
     CHECK(peak < 1.5 * natural);
-    CHECK(std::abs(left[255] + 0.5 * std::cos(juce::MathConstants<double>::twoPi * 255 / 384)) < 1e-5);
+    CHECK(std::abs(left[255] + 0.5 * std::cos(juce::MathConstants<double>::twoPi * (255 - delay) / 384)) < 1e-5);
     engine.stop();
     process();
     CHECK(std::abs(left[0] - previous) < 1.5 * natural);
@@ -314,7 +317,7 @@ TEST_CASE_METHOD(TransportFixture, "Transport preserves attacks and smooths oppo
     engine.seek(0);
     engine.play();
     process();
-    CHECK(std::abs(right[0] - 0.75f) < 1e-5f);
+    CHECK(std::abs(right[delay] - 0.75f) < 1e-5f);
 }
 
 TEST_CASE_METHOD(TransportFixture, "Transport preserves a click over a sustained note", "[hosted][transport]")
@@ -322,8 +325,8 @@ TEST_CASE_METHOD(TransportFixture, "Transport preserves a click over a sustained
     engine.seek(rate * 6);
     process();
     // The DC component fades from zero, the added 0.75 impulse stays at sample zero.
-    CHECK(std::abs(right[0] - 0.75f) < 1e-5f);
-    CHECK(std::abs(right[1]) < 0.001f);
+    CHECK(std::abs(right[delay] - 0.75f) < 1e-5f);
+    CHECK(std::abs(right[delay + 1]) < 0.001f);
     CHECK(std::abs(right[block - 1] - 0.125f) < 1e-5f);
 }
 
@@ -350,7 +353,7 @@ TEST_CASE_METHOD(TransportFixture, "Media replacement between consuming a seek a
     REQUIRE(host.edit->getTransport().isPlaying());
     process();
     CHECK(host.edit->getCurrentPlaybackContext()->getNodePlayHead()->getPosition() == rate * 4 + 192);
-    CHECK(std::abs(right[0] - 0.75f) < 1e-5f);
+    CHECK(std::abs(right[delay] - 0.75f) < 1e-5f);
 }
 
 TEST_CASE_METHOD(TransportFixture, "Pause resumes on the next sample and stop rewinds", "[hosted][transport]")
@@ -360,21 +363,24 @@ TEST_CASE_METHOD(TransportFixture, "Pause resumes on the next sample and stop re
     {
         engine.seek(rate);
         process();
-        CHECK(engine.position().sample == rate + block);
-        const float previous = left[block - 1];
+        CHECK(engine.position().sample == rate + block - delay);
         engine.pause();
         process();
-        CHECK(std::abs(left[0] - previous) < 1e-5f);
+        // The samples still inside the limiter are heard before the fade, so they do not come back.
+        for (int j = 0; j <= delay; ++j)
+            REQUIRE(std::abs(left[j] - 0.5 * std::cos(juce::MathConstants<double>::twoPi *
+                                                      (block - delay + std::min(j, delay - 1)) / 384)) < 1e-5);
         CHECK(std::abs(left[block - 1]) < 1e-5f);
         CHECK(engine.position().state == State::paused);
         CHECK(engine.position().sample == rate + block);
         engine.play();
         process();
         CHECK(engine.position().state == State::playing);
-        CHECK(engine.position().sample == rate + 2 * block);
+        CHECK(engine.position().sample == rate + 2 * block - delay);
         CHECK(std::abs(left[0]) < 1e-5f);
-        for (int j = 192; j < block; ++j)
-            REQUIRE(std::abs(left[j] - 0.5 * std::cos(juce::MathConstants<double>::twoPi * (block + j) / 384)) < 1e-5);
+        for (int j = delay + 192; j < block; ++j)
+            REQUIRE(std::abs(left[j] - 0.5 * std::cos(juce::MathConstants<double>::twoPi * (block - delay + j) / 384)) <
+                    1e-5);
     }
     engine.stop();
     process();
@@ -382,7 +388,7 @@ TEST_CASE_METHOD(TransportFixture, "Pause resumes on the next sample and stop re
     CHECK(engine.position().sample == 0);
     engine.play();
     process();
-    CHECK(std::abs(right[0] - 0.75f) < 1e-5f);
+    CHECK(std::abs(right[delay] - 0.75f) < 1e-5f);
 }
 
 TEST_CASE_METHOD(Fixture, "Transport transitions span small blocks and follow the last request", "[hosted][transport]")
@@ -431,13 +437,13 @@ TEST_CASE_METHOD(Fixture, "Transport transitions span small blocks and follow th
     for (int i = 0; i < 4; ++i)
         next();
     CHECK(std::abs(previous) < 1e-5f);
-    CHECK(player.position().sample == length + rate + 4 * small);
+    CHECK(player.position().sample == length + rate + 4 * small - delay);
     player.seek(rate);
     player.pause();
     player.play();
     for (int i = 0; i < 4; ++i)
         next();
-    CHECK(player.position().sample == rate + 4 * small);
+    CHECK(player.position().sample == rate + 4 * small - delay);
     CHECK(std::abs(previous - 0.5f) < 1e-5f);
 }
 
@@ -445,8 +451,9 @@ TEST_CASE_METHOD(TransportFixture, "Transport fades a block silenced by the play
 {
     auto &host = PlaybackTestAccess::get(engine);
     auto &transport = host.edit->getTransport();
-    const auto sample = engine.position().sample;
-    const float previous = left[block - 1];
+    // This test reads the transport before the limiter, so it works with the graph's own position.
+    const auto sample = engine.position().sample + delay;
+    const auto previous = float(0.5 * std::cos(juce::MathConstants<double>::twoPi * (sample - 1) / 384));
     REQUIRE(std::abs(previous) > 0.01f);
     host.transport.begin();
     host.transport.started(sample);
@@ -504,8 +511,8 @@ TEST_CASE_METHOD(TransportFixture, "Resuming before the silenced block finishes 
                  "[hosted][transport]")
 {
     auto &clock = PlaybackTestAccess::get(engine).transport;
-    const auto sample = engine.position().sample;
-    const float previous = left[block - 1];
+    const auto sample = engine.position().sample + delay;
+    const auto previous = float(0.5 * std::cos(juce::MathConstants<double>::twoPi * (sample - 1) / 384));
     clock.begin();
     clock.started(sample);
     engine.pause();
@@ -517,7 +524,7 @@ TEST_CASE_METHOD(TransportFixture, "Resuming before the silenced block finishes 
     CHECK(std::abs(left[0] - previous) < 1e-5f);
     CHECK(engine.position().sample == sample);
     process();
-    CHECK(engine.position().sample == sample + block);
+    CHECK(engine.position().sample == sample + block - delay);
 }
 
 TEST_CASE("Transport publishes only blocks heard before pause", "[hosted][transport]")
@@ -533,7 +540,7 @@ TEST_CASE("Transport publishes only blocks heard before pause", "[hosted][transp
     clock.request(rate, State::playing);
     clock.started(rate);
     clock.finish(data, block);
-    CHECK(clock.position().sample == rate + block);
+    CHECK(clock.position().sample == rate + block - delay);
     clock.begin();
     clock.started(rate + block);
     std::fill_n(left, block, 0.5f);
@@ -1151,9 +1158,9 @@ TEST_CASE_METHOD(TransportFixture, "A seek into both curves scales even the firs
     engine.seek(6 * rate);
     process();
     // Transport preserves the 0.75 impulse at beat 12 and fades in the 0.125 DC bed over 192 samples.
-    CHECK(std::abs(right[0] - 0.75 * gain(-9)) <= tolerance);
-    for (int i = 192; i < block; ++i)
-        REQUIRE(std::abs(right[i] - 0.125 * gain(-9 + 6.0 * i / 24000)) <= tolerance);
+    CHECK(std::abs(right[delay] - 0.75 * gain(-9)) <= tolerance);
+    for (int i = 192; i < block - delay; ++i)
+        REQUIRE(std::abs(right[delay + i] - 0.125 * gain(-9 + 6.0 * i / 24000)) <= tolerance);
 }
 
 // Live playback of a constant, so each output sample shows the gain it was given.
@@ -1183,10 +1190,11 @@ struct LevelFixture : Fixture
         CHECK(left == right);
         return left;
     }
-    // Leaves the next block at `start`, with the transport's own fade already finished.
+    // The next sample to be heard is `start`, with the transport's own fade already finished.
+    // An edit made now is heard after `delay` samples.
     void playFrom(std::int64_t start)
     {
-        engine.seek(start - block);
+        engine.seek(start + delay - block);
         process(block);
         REQUIRE(engine.position().sample == start);
     }
@@ -1228,7 +1236,7 @@ TEST_CASE_METHOD(LevelFixture, "Rendering beside playback uses the new level at 
     CHECK(run(true) == alone);
     // The live sound still starts from the old level, a 1 ms full-scale ramp away at most, and lands on the curve.
     CHECK(std::abs(alone.front() - 0.125) <= 0.125 / 48 + tolerance);
-    for (int i = 192; i < int(alone.size()); ++i)
+    for (int i = delay + 192; i < int(alone.size()); ++i)
         REQUIRE(std::abs(alone[i] - expected(rate + i)) <= tolerance);
 }
 
@@ -1274,7 +1282,7 @@ TEST_CASE_METHOD(LevelFixture, "A steep curve plays as drawn in any block size a
     setVolume(-6);
     const auto audio = process(1280);
     CHECK(std::abs(audio.front() - 0.125) <= 0.125 / 48 + tolerance);
-    for (int i = 192; i < 1280; ++i)
+    for (int i = delay + 192; i < 1280; ++i)
     {
         CAPTURE(i);
         REQUIRE(std::abs(audio[i] - drawn(71900 + i, -6)) <= tolerance);
@@ -1298,7 +1306,7 @@ TEST_CASE_METHOD(LevelFixture, "An edit elsewhere on the curve leaves the ramp i
     const auto alone = run(false);
     CHECK(alone[63] > 0.01f);
     // 4 ms after the first edit nothing may be heard, however many edits came in between.
-    for (int i = 192; i < int(alone.size()); ++i)
+    for (int i = delay + 192; i < int(alone.size()); ++i)
         REQUIRE(alone[i] == 0);
     CHECK(run(true) == alone);
 }
@@ -2348,7 +2356,7 @@ struct OutputFixture : Fixture
 TEST_CASE_METHOD(OutputFixture, "Default output follows callback sizes and cached latency", "[hosted][output]")
 {
     connect();
-    int offset = block;
+    int offset = block - delay;
     for (int n : {17, 441, 128, 512})
     {
         auto audio = manager.device().deliver(n);
@@ -2359,7 +2367,7 @@ TEST_CASE_METHOD(OutputFixture, "Default output follows callback sizes and cache
         REQUIRE(engine.position().sample == start + offset);
     }
     engine.pause();
-    CHECK(engine.position().sample == start + offset - 317);
+    CHECK(engine.position().sample == start + offset + delay - 317);
 }
 
 TEST_CASE_METHOD(OutputFixture, "Losing output pauses at the heard sample and reopening fades in", "[hosted][output]")
@@ -2377,7 +2385,7 @@ TEST_CASE_METHOD(OutputFixture, "Losing output pauses at the heard sample and re
     REQUIRE(engine.position().sample == start + heard);
     engine.play();
     auto audio = manager.device().deliver(block);
-    REQUIRE(engine.position().sample == start + heard + block);
+    REQUIRE(engine.position().sample == start + heard + block - delay);
     for (int ch = 0; ch < 2; ++ch)
     {
         REQUIRE(std::abs(audio.getSample(ch, 0)) < epsilon);
@@ -2385,8 +2393,8 @@ TEST_CASE_METHOD(OutputFixture, "Losing output pauses at the heard sample and re
         for (int i = 1; i < block; ++i)
             REQUIRE(std::abs(audio.getSample(ch, i) - audio.getSample(ch, i - 1)) <
                     1.5 * std::sin(juce::MathConstants<double>::pi / 384));
-        for (int i = 192; i < block; ++i)
-            REQUIRE(std::abs(audio.getSample(ch, i) - reference[ch][heard + i]) < epsilon);
+        for (int i = 192; i < block - delay; ++i)
+            REQUIRE(std::abs(audio.getSample(ch, delay + i) - reference[ch][heard + i]) < epsilon);
     }
 }
 
@@ -2424,7 +2432,7 @@ TEST_CASE_METHOD(OutputFixture, "Switching to 44.1 kHz preserves audible project
     }
     // 100 ms on the new device advances 4800 project samples. Allow one
     // sample for rounding the new device latency back to the project clock.
-    CHECK(std::abs(engine.position().sample - heard - 4800) <= 1);
+    CHECK(std::abs(engine.position().sample + delay - heard - 4800) <= 1);
     engine.pause();
     // The sinc filter's group delay is already in project (input) samples.
     constexpr auto filterDelay = juce::WindowedSincInterpolator::getBaseLatency();
@@ -2444,7 +2452,7 @@ TEST_CASE_METHOD(OutputFixture, "Sparse output preserves channel assignments acr
         manager.device().callback->audioDeviceIOCallbackWithContext(nullptr, 0, outputs, 4, frames, {});
         for (int i = 0; i < frames; ++i)
         {
-            REQUIRE(std::abs(data[i] - reference[ch][block + ch * frames + i]) < epsilon);
+            REQUIRE(std::abs(data[i] - reference[ch][block - delay + ch * frames + i]) < epsilon);
             REQUIRE(extra[i] == 0);
         }
     }
@@ -2465,7 +2473,7 @@ TEST_CASE_METHOD(OutputFixture, "Output folds stereo to mono or clears extra cha
     REQUIRE(audio.getNumChannels() == channels);
     for (int i = 0; i < block; ++i)
     {
-        const float left = reference[0][block + i], right = reference[1][block + i];
+        const float left = reference[0][block - delay + i], right = reference[1][block - delay + i];
         if (channels == 1)
             REQUIRE(std::abs(audio.getSample(0, i) - (left + right) * 0.5f) < epsilon);
         else
