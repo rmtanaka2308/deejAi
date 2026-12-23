@@ -6,7 +6,9 @@
 #include <catch2/catch_test_macros.hpp>
 #include <catch2/generators/catch_generators.hpp>
 #include <chrono>
+#include <cmath>
 #include <memory>
+#include <random>
 #include <set>
 #include <thread>
 #include <utility>
@@ -153,6 +155,245 @@ TEST_CASE("Automation errors name the field, events name the channel and empty c
     CHECK_FALSE(success(bus, R"({"op":"readProject"})")["project"]["master"].has("automation"));
 }
 
+// One song on one track, edited and read only through the contract.
+struct SongProject
+{
+    int rate;
+    double bpm;
+    std::unique_ptr<CommandBus> bus;
+    Id track = generateId(), media = generateId(), clip = generateId();
+
+    explicit SongProject(int sampleRate = 48000, double tempo = 120)
+        : rate(sampleRate), bpm(tempo), bus(CommandBus::create({generateId(), "Mix", sampleRate, tempo}).bus)
+    {
+        REQUIRE(bus->execute(AddTrackCommand{track, "A"}).ok);
+        REQUIRE(bus->execute(ImportMediaCommand{media, "a.wav", "abc", 10'000'000}).ok);
+    }
+    Object createClip(double startBeat, std::int64_t offset, std::int64_t length) const
+    {
+        return {{"kind", "create_clip"},  {"id", clip},       {"trackId", track},  {"mediaId", media},
+                {"startBeat", startBeat}, {"fadeInBeats", 0}, {"fadeOutBeats", 0}, {"sourceOffsetSamples", offset},
+                {"lengthSamples", length}};
+    }
+    // Every accepted edit must also survive undo and redo.
+    void edit(const Object &command)
+    {
+        const auto before = bus->snapshot();
+        success(*bus, execute(command));
+        const auto after = bus->snapshot();
+        REQUIRE(after != before);
+        success(*bus, R"({"op":"undo"})");
+        REQUIRE(bus->snapshot() == before);
+        success(*bus, R"({"op":"redo"})");
+        REQUIRE(bus->snapshot() == after);
+    }
+    Array clips() const
+    {
+        return success(*bus, R"({"op":"readProject"})")["project"]["tracks"].array().at(0)["clips"].array();
+    }
+};
+
+TEST_CASE("A clip keeps its own speed until a command asks for another", "[clip_speed]")
+{
+    SongProject song;
+    auto create = song.createClip(4, 1000, 96000);
+    create.emplace("stretch", Object{{"speed", 0.963480963}});
+    song.edit(create);
+    const auto stretch = [&](std::size_t index) { return encode(song.clips().at(index)["stretch"]); };
+    CHECK(stretch(0) == R"({"speed":0.963480963})");
+
+    song.edit({{"kind", "set_project_tempo"}, {"bpm", 90}});
+    song.edit({{"kind", "move_clip"}, {"clipId", song.clip}, {"targetTrackId", song.track}, {"startBeat", 8}});
+    song.edit({{"kind", "trim_clip"},
+               {"clipId", song.clip},
+               {"startBeat", 8},
+               {"sourceOffsetSamples", 2000},
+               {"lengthSamples", 48000}});
+    song.edit({{"kind", "duplicate_clip"}, {"clipId", song.clip}, {"newClipId", generateId()}, {"startBeat", 32}});
+    CHECK(stretch(0) == R"({"speed":0.963480963})");
+    CHECK(stretch(1) == R"({"speed":0.963480963})");
+
+    // Only the speed of that clip changes. Both ends of the range are valid, and 1 is the same as no field.
+    auto expected = song.clips();
+    const Object setSpeed{{"kind", "set_clip_speed"}, {"clipId", song.clip}};
+    for (const double speed : {1.25, 2.0 / 3, 1.5, 1.0})
+    {
+        CAPTURE(speed);
+        auto command = setSpeed;
+        command.emplace("speed", speed);
+        song.edit(command);
+        auto clip = expected[0].object();
+        clip.erase("stretch");
+        if (speed != 1)
+            clip.emplace("stretch", Object{{"speed", quantizeDouble(speed)}});
+        expected[0] = clip;
+        CHECK(encode(song.clips()) == encode(expected));
+        const auto revision = song.bus->revision();
+        success(*song.bus, execute(command));
+        CHECK(song.bus->revision() == revision);
+    }
+}
+
+TEST_CASE("An invalid clip speed is refused and changes nothing", "[clip_speed]")
+{
+    SongProject song;
+    song.edit(song.createClip(0, 0, 96000));
+    const auto refuse = [&](const std::string &speed, const std::string &code, bool syntax = false) {
+        CAPTURE(speed);
+        rejected(*song.bus,
+                 R"({"op":"execute","command":{"kind":"set_clip_speed","clipId":")" + song.clip + R"(","speed":)" +
+                     speed + "}}",
+                 code, syntax ? "$" : "command.speed");
+        auto create = song.createClip(0, 0, 96000);
+        create["id"] = generateId();
+        create["stretch"] = Object{{"speed", "?"}};
+        auto text = execute(create);
+        text.replace(text.find(R"("?")"), 3, speed);
+        rejected(*song.bus, text, code, syntax ? "$" : "command.stretch.speed");
+    };
+    for (const auto *speed : {"0", "-1", "0.6666", "1.5001", "1e300"})
+        refuse(speed, "OutOfRange");
+    for (const auto *speed : {"null", "\"1\"", "true"})
+        refuse(speed, "WrongType");
+    for (const auto *speed : {"NaN", "Infinity", "1e999"})
+        refuse(speed, "InvalidJson", true);
+
+    auto create = song.createClip(0, 0, 96000);
+    create["id"] = generateId();
+    create["stretch"] = Object{};
+    rejected(*song.bus, execute(create), "MissingField", "command.stretch.speed");
+    create["stretch"] = Object{{"speed", 1.25}, {"mode", "syncToProject"}};
+    rejected(*song.bus, execute(create), "UnknownField", "command.stretch.mode");
+    rejected(*song.bus, execute({{"kind", "set_clip_speed"}, {"clipId", generateId()}, {"speed", 1.25}}), "NotFound",
+             "command");
+    const auto speed = [&](double value) {
+        return Object{{"kind", "set_clip_speed"}, {"clipId", song.clip}, {"speed", value}};
+    };
+    rejected(*song.bus,
+             encode(Object{{"op", "executeGroup"}, {"label", "Speeds"}, {"commands", Array{speed(1.25), speed(0)}}}),
+             "OutOfRange", "commands[1].speed");
+}
+
+TEST_CASE("A stretched clip ends where it stops being heard", "[clip_speed]")
+{
+    // At the original speed, 96000 samples are 4 beats. At 0.8 they last 5, and at 1.25 they last 3.2.
+    SongProject song;
+    auto create = song.createClip(0, 0, 96000);
+    create.emplace("stretch", Object{{"speed", 0.8}});
+    song.edit(create);
+    const auto fades = [&](double in, double out) {
+        return Object{{"kind", "set_clip_fades"}, {"clipId", song.clip}, {"fadeInBeats", in}, {"fadeOutBeats", out}};
+    };
+    song.edit(fades(2, 3));
+    rejected(*song.bus, execute(fades(2, 3.01)), "OutOfRange", "command");
+    // A shorter clip keeps its stored fades, as it does after a trim or a new tempo.
+    song.edit({{"kind", "set_clip_speed"}, {"clipId", song.clip}, {"speed", 1.25}});
+    CHECK(song.clips()[0]["fadeOutBeats"].number() == 3);
+    rejected(*song.bus, execute(fades(2, 2)), "OutOfRange", "command");
+    song.edit(fades(2, 1.2));
+
+    const auto split = [&](double beat) {
+        return Object{
+            {"kind", "split_clip"}, {"clipId", song.clip}, {"rightClipId", generateId()}, {"splitBeat", beat}};
+    };
+    rejected(*song.bus, execute(split(3.5)), "OutOfRange", "command.splitBeat");
+    song.edit({{"kind", "set_clip_speed"}, {"clipId", song.clip}, {"speed", 0.8}});
+    song.edit(split(4.5));
+    CHECK(song.clips()[0]["lengthSamples"].number() == 86400);
+    CHECK(song.clips()[1]["lengthSamples"].number() == 9600);
+}
+
+// What a clip plays: `count` frames of the song at that speed, from frame `from`, starting on output sample `at`.
+// stretchWav() puts source frame n on the frame nearest to n / speed, and the engine starts a clip on the nearest
+// sample. The parts of a clip sound like the whole when these pieces continue each other.
+struct Played
+{
+    std::int64_t at, from, count;
+};
+Played played(const Json &clip, int rate, double bpm)
+{
+    const double speed = clip.has("stretch") ? clip["stretch"]["speed"].number() : 1;
+    const double offset = clip["sourceOffsetSamples"].number();
+    const auto from = std::llround(offset / speed);
+    return {std::llround(clip["startBeat"].number() * (60.0 * rate) / bpm), from,
+            std::llround((offset + clip["lengthSamples"].number()) / speed) - from};
+}
+
+void checkParts(const Array &parts, const Json &whole, int rate, double bpm)
+{
+    auto next = played(whole, rate, bpm);
+    const auto end = next.at + next.count;
+    auto source = whole["sourceOffsetSamples"].number();
+    for (std::size_t i = 0; i < parts.size(); ++i)
+    {
+        CAPTURE(i, encode(parts[i]));
+        const auto part = played(parts[i], rate, bpm);
+        REQUIRE(parts[i]["sourceOffsetSamples"].number() == source);
+        REQUIRE(part.at == next.at);
+        REQUIRE(part.from == next.from);
+        REQUIRE(part.count > 0);
+        REQUIRE(parts[i].has("stretch") == whole.has("stretch"));
+        if (whole.has("stretch"))
+            REQUIRE(encode(parts[i]["stretch"]) == encode(whole["stretch"]));
+        REQUIRE(parts[i]["fadeInBeats"].number() == (i == 0 ? whole["fadeInBeats"].number() : 0));
+        REQUIRE(parts[i]["fadeOutBeats"].number() == (i + 1 == parts.size() ? whole["fadeOutBeats"].number() : 0));
+        source += parts[i]["lengthSamples"].number();
+        next = {part.at + part.count, part.from + part.count, 0};
+    }
+    REQUIRE(source == whole["sourceOffsetSamples"].number() + whole["lengthSamples"].number());
+    REQUIRE(next.at == end);
+}
+
+TEST_CASE("The parts of a divided clip play every sample of the whole exactly once", "[clip_speed]")
+{
+    // Beat 0.25 at 120 BPM and 44.1 kHz is sample 5512.5, where rounding the start of a part can go either way.
+    const bool stretched = GENERATE(false, true);
+    std::mt19937_64 rng(20261223);
+    for (int round = 0; round < 150; ++round)
+    {
+        const bool halfSample = round % 3 == 0;
+        SongProject song(halfSample ? 44100 : 48000, halfSample ? 120 : 60 + static_cast<double>(rng() % 14000) / 100);
+        const auto start = static_cast<double>(rng() % 200);
+        const auto offset = static_cast<std::int64_t>(rng() % 1'000'000);
+        const auto length = 96000 + static_cast<std::int64_t>(rng() % 3'000'000);
+        auto create = song.createClip(halfSample ? start / 2 + 0.25 : start / 7, offset, length);
+        if (stretched)
+            create.emplace("stretch", Object{{"speed", 0.666667 + static_cast<double>(rng() % 833'000) / 1e6}});
+        if (round % 2 == 0)
+        {
+            create["fadeInBeats"] = 0.5;
+            create["fadeOutBeats"] = 0.25;
+        }
+        song.edit(create);
+        const auto whole = song.clips()[0];
+        CAPTURE(round, song.rate, song.bpm, encode(whole));
+        const auto beats = [&](double samples) { return samples * song.bpm / (60.0 * song.rate); };
+        for (int cut = 0; cut < 5; ++cut)
+        {
+            const auto parts = song.clips();
+            const auto &part = parts[rng() % parts.size()];
+            const auto room = played(part, song.rate, song.bpm).count;
+            if (room < 8)
+                continue;
+            const double inside = 2 + static_cast<double>(rng() % (static_cast<std::uint64_t>(room - 4) * 1000)) / 1000;
+            CAPTURE(cut, inside);
+            const auto right = generateId();
+            song.edit({{"kind", "split_clip"},
+                       {"clipId", part["id"]},
+                       {"rightClipId", right},
+                       {"splitBeat", part["startBeat"].number() + beats(inside)}});
+            const auto after = song.clips();
+            checkParts(after, whole, song.rate, song.bpm);
+            // Two samples at most from where it was asked: the start of the clip and the cut are both rounded, and the
+            // cut also has to fall between two samples of the original.
+            for (const auto &clip : after)
+                if (clip["id"].str() == right)
+                    REQUIRE(std::abs(clip["startBeat"].number() - part["startBeat"].number() - beats(inside)) <
+                            beats(2.1));
+        }
+    }
+}
+
 TEST_CASE("Every wire edit matches the typed edit, including undo and redo")
 {
     auto a = generateId(), b = generateId(), media = generateId(), clip = generateId(), copy = generateId(),
@@ -185,6 +426,7 @@ TEST_CASE("Every wire edit matches the typed edit, including undo and redo")
         {TrimClipCommand{clip, 3, 37, 72000},
          {{"clipId", clip}, {"startBeat", 3}, {"sourceOffsetSamples", 37}, {"lengthSamples", 72000}}},
         {SetClipFadesCommand{clip, 0.1, 0.3}, {{"clipId", clip}, {"fadeInBeats", 0.1}, {"fadeOutBeats", 0.3}}},
+        {SetClipSpeedCommand{clip, 1.25}, {{"clipId", clip}, {"speed", 1.25}}},
         {DuplicateClipCommand{clip, copy, 9, a},
          {{"clipId", clip}, {"newClipId", copy}, {"startBeat", 9}, {"targetTrackId", a}}},
         {DuplicateClipCommand{clip, sameTrackCopy, 12},
@@ -278,6 +520,7 @@ TEST_CASE("The schema covers the entire bus and uses its limits")
     limits("VolumeDb", kMinVolumeDb, kMaxVolumeDb);
     limits("Pan", kMinPan, kMaxPan);
     limits("Bpm", kMinBpm, kMaxBpm);
+    limits("ClipSpeed", kMinClipSpeed, kMaxClipSpeed);
     limits("Numerator", kMinTimeSignatureNumerator, kMaxTimeSignatureNumerator);
     std::set<int> allowed;
     for (auto &n : defs["Denominator"]["enum"].array())
@@ -560,6 +803,13 @@ TEST_CASE("A missing playback engine is distinct from a missing output device")
     CommandBus bus;
     rejected(bus, R"({"op":"play"})", "AudioEngineUnavailable", "op");
     rejected(bus, R"({"op":"readTransport"})", "AudioEngineUnavailable", "op");
+}
+
+TEST_CASE("A session without analyses refuses to read them")
+{
+    CommandBus bus;
+    rejected(bus, R"({"op":"readAnalysis","mediaId":"a"})", "Unavailable", "op");
+    rejected(bus, R"({"op":"readAnalysis"})", "MissingField", "mediaId");
 }
 
 TEST_CASE("Transport requests reach the session without touching the project")

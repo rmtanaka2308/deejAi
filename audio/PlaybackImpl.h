@@ -1,17 +1,13 @@
 #pragma once
+#include "ClipTime.h"
+#include "MasterLimiter.h"
 #include "PlaybackEngine.h"
 #include "PlaybackTransport.h"
-#include <cmath>
 #include <set>
 #include <tracktion_engine/tracktion_engine.h>
 
 namespace deejai
 {
-inline double startSample(double startBeat, int rate, double bpm)
-{
-    return std::round(startBeat * (60.0 * rate) / bpm);
-}
-
 struct PlaybackEngine::Impl
 {
     struct Source
@@ -57,6 +53,7 @@ struct PlaybackEngine::Impl
     tracktion::Engine engine;
     tracktion::HostedAudioDeviceInterface &hosted;
     juce::MidiBuffer midi;
+    MasterLimiter limiter;
     std::unique_ptr<tracktion::Edit> edit;
     int rate = 0;
     Id project;

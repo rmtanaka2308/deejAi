@@ -8,7 +8,7 @@
 
 ## Como foi testado
 
-<!-- Resultado de scripts/check.sh e o que ele pulou. -->
+<!-- Os testes que você rodou e o resultado. O que ficou só com a CI. -->
 
 ## O que não foi verificado
 

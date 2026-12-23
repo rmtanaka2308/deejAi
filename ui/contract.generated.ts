@@ -10,6 +10,12 @@ export type Pan = number
 
 export type Bpm = number
 
+export type ClipSpeed = number
+
+export type ClipStretch = {
+  speed: ClipSpeed
+}
+
 export type Numerator = number
 
 export type Denominator = 1 | 2 | 4 | 8 | 16 | 32
@@ -66,6 +72,7 @@ export type CreateClipCommand = {
   lengthSamples: Samples
   fadeInBeats: number
   fadeOutBeats: number
+  stretch?: ClipStretch
 }
 
 export type MoveClipCommand = {
@@ -108,6 +115,12 @@ export type SetClipFadesCommand = {
   clipId: string
   fadeInBeats: number
   fadeOutBeats: number
+}
+
+export type SetClipSpeedCommand = {
+  kind: "set_clip_speed"
+  clipId: string
+  speed: ClipSpeed
 }
 
 export type SetVolumeCommand = {
@@ -209,7 +222,7 @@ export type SetTimeSignatureCommand = {
   denominator: Denominator
 }
 
-export type Command = AddTrackCommand | RemoveTrackCommand | RenameTrackCommand | ReorderTrackCommand | ImportMediaCommand | CreateClipCommand | MoveClipCommand | SplitClipCommand | TrimClipCommand | DuplicateClipCommand | DeleteClipCommand | SetClipFadesCommand | SetVolumeCommand | SetPanCommand | SetMuteCommand | SetSoloCommand | AddBusCommand | RemoveBusCommand | RouteTrackCommand | RouteBusCommand | AddEffectCommand | RemoveEffectCommand | ReorderEffectCommand | SetEffectParamsCommand | AddAutomationPointsCommand | ClearAutomationCommand | SetProjectTempoCommand | SetTimeSignatureCommand
+export type Command = AddTrackCommand | RemoveTrackCommand | RenameTrackCommand | ReorderTrackCommand | ImportMediaCommand | CreateClipCommand | MoveClipCommand | SplitClipCommand | TrimClipCommand | DuplicateClipCommand | DeleteClipCommand | SetClipFadesCommand | SetClipSpeedCommand | SetVolumeCommand | SetPanCommand | SetMuteCommand | SetSoloCommand | AddBusCommand | RemoveBusCommand | RouteTrackCommand | RouteBusCommand | AddEffectCommand | RemoveEffectCommand | ReorderEffectCommand | SetEffectParamsCommand | AddAutomationPointsCommand | ClearAutomationCommand | SetProjectTempoCommand | SetTimeSignatureCommand
 
 export type ExecuteRequest = {
   op: "execute"
@@ -255,7 +268,12 @@ export type SelfTestJob = {
   fail: boolean
 }
 
-export type JobRequest = SelfTestJob | ImportJob
+export type AnalyzeJob = {
+  kind: "analyze_media"
+  mediaId: string
+}
+
+export type JobRequest = SelfTestJob | ImportJob | AnalyzeJob
 
 export type StartJobRequest = {
   op: "startJob"
@@ -296,7 +314,18 @@ export type ChooseMediaFileRequest = {
   op: "chooseMediaFile"
 }
 
-export type Request = ExecuteRequest | ExecuteGroupRequest | BeginTransactionRequest | CommitTransactionRequest | UndoRequest | RedoRequest | ReadProjectRequest | StartJobRequest | ListJobsRequest | CancelJobRequest | PlayRequest | PauseRequest | StopRequest | SeekRequest | ReadTransportRequest | ChooseMediaFileRequest
+export type SampleRange = {
+  startSample: Index
+  endSample: Index
+}
+
+export type ReadAnalysisRequest = {
+  op: "readAnalysis"
+  mediaId: string
+  range?: SampleRange
+}
+
+export type Request = ExecuteRequest | ExecuteGroupRequest | BeginTransactionRequest | CommitTransactionRequest | UndoRequest | RedoRequest | ReadProjectRequest | StartJobRequest | ListJobsRequest | CancelJobRequest | PlayRequest | PauseRequest | StopRequest | SeekRequest | ReadTransportRequest | ReadAnalysisRequest | ChooseMediaFileRequest
 
 export type Mixer = {
   volumeDb: VolumeDb
@@ -329,6 +358,7 @@ export type Clip = {
   lengthSamples: Samples
   fadeInBeats: number
   fadeOutBeats: number
+  stretch?: ClipStretch
 }
 
 export type Bus = {
@@ -370,7 +400,7 @@ export type ProjectSnapshot = {
   master: Master
 }
 
-export type ErrorCode = "InvalidId" | "DuplicateId" | "NotFound" | "InvalidValue" | "OutOfRange" | "Overflow" | "InvalidTarget" | "CircularRoute" | "EmptyGroup" | "GroupAlreadyActive" | "NoActiveGroup" | "ReentrancyNotAllowed" | "SessionChanged" | "JobUnavailable" | "MediaUnreadable" | "MediaWriteFailed" | "AudioUnavailable" | "AudioEngineUnavailable" | "HistoryRefused" | "Unavailable" | "InternalError" | "InvalidJson" | "InvalidUtf8" | "TooLarge" | "TooDeep" | "MissingField" | "UnknownField" | "WrongType" | "UnknownOperation" | "UnknownCommand"
+export type ErrorCode = "InvalidId" | "DuplicateId" | "NotFound" | "InvalidValue" | "OutOfRange" | "Overflow" | "InvalidTarget" | "CircularRoute" | "EmptyGroup" | "GroupAlreadyActive" | "NoActiveGroup" | "ReentrancyNotAllowed" | "SessionChanged" | "JobUnavailable" | "MediaUnreadable" | "MediaWriteFailed" | "AudioUnavailable" | "AudioEngineUnavailable" | "AnalysisUnavailable" | "HistoryRefused" | "Unavailable" | "InternalError" | "InvalidJson" | "InvalidUtf8" | "TooLarge" | "TooDeep" | "MissingField" | "UnknownField" | "WrongType" | "UnknownOperation" | "UnknownCommand"
 
 export type CommandError = {
   code: ErrorCode
@@ -386,7 +416,7 @@ export type ChangeEvent = {
   affectedIds: Array<string>
 }
 
-export type JobKind = "self_test" | "import_media"
+export type JobKind = "self_test" | "import_media" | "analyze_media"
 
 export type JobState = "queued" | "running" | "done" | "failed" | "cancelled"
 
@@ -401,7 +431,12 @@ export type SelfTestResult = {
   steps: Index
 }
 
-export type JobResult = SelfTestResult | ImportResult
+export type AnalyzeJobResult = {
+  kind: "analyze_media"
+  mediaId: string
+}
+
+export type JobResult = SelfTestResult | ImportResult | AnalyzeJobResult
 
 export type Job = {
   id: string
@@ -423,6 +458,46 @@ export type TransportStatus = {
   output: "ready" | "unavailable"
 }
 
+export type SongKey = {
+  tonic: "C" | "C#" | "D" | "D#" | "E" | "F" | "F#" | "G" | "G#" | "A" | "A#" | "B"
+  mode: "major" | "minor"
+  camelot: string
+  matches: Array<string>
+  agreement?: number
+}
+
+export type AnalysisSummary = {
+  sampleRate: Index
+  durationSamples: Index
+  bpm?: number
+  beatsPerBar?: Index
+  beatPattern: "steady" | "tempo_changes" | "long_gap" | "no_clear_beat"
+  steadyShare: number
+  key?: SongKey
+}
+
+export type BeatBlock = [Index, Index]
+
+export type EnergyPoint = [Index, number]
+
+export type AnalysisDetail = {
+  beats: Array<Index>
+  downbeats: Array<Index>
+  blocks8: Array<BeatBlock>
+  blocks16: Array<BeatBlock>
+  blocks32: Array<BeatBlock>
+  energy: Array<EnergyPoint>
+}
+
+export type SongAnalysis = {
+  mediaId: string
+  state: "none" | "pending" | "ready" | "failed"
+  jobId?: string
+  error?: CommandError
+  summary?: AnalysisSummary
+  detail?: AnalysisDetail
+}
+
 export type Success = {
   ok: true
   revision: Index
@@ -433,6 +508,7 @@ export type Success = {
   jobs?: Array<Job>
   jobsRevision?: Index
   transport?: TransportStatus
+  analysis?: SongAnalysis
   path?: string
   cancelled?: true
 }

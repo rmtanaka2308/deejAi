@@ -44,6 +44,18 @@ it('sends the job requests as JSON', async () => {
   ] satisfies Request[])
 })
 
+it('asks for the analysis of a song, whole or in part', async () => {
+  const { client, send } = setup()
+  await client.startJob({ kind: 'analyze_media', mediaId: 'a' })
+  await client.readAnalysis('a')
+  await client.readAnalysis('a', { startSample: 0, endSample: 48000 })
+  expect(send.mock.calls.map(([text]) => JSON.parse(text))).toEqual([
+    { op: 'startJob', job: { kind: 'analyze_media', mediaId: 'a' } },
+    { op: 'readAnalysis', mediaId: 'a' },
+    { op: 'readAnalysis', mediaId: 'a', range: { startSample: 0, endSample: 48000 } },
+  ] satisfies Request[])
+})
+
 it('recovers the active jobs when the page loads and follows them', async () => {
   const { send, emit, subscribe, notify, latest } = setup()
   send.mockResolvedValue(list(4, job('a', 2), job('b', 4)))

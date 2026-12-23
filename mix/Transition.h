@@ -1,15 +1,17 @@
 #pragma once
 
 #include "AudioAnalysis.h"
+#include "ProjectModel.h"
 
 #include <cstdint>
 #include <optional>
 #include <span>
 #include <variant>
+#include <vector>
 
 namespace deejai::mix
 {
-// Limits proposed in ADR 0009, to be tuned by listening.
+// Limits of ADR 0009, which the project owner approved by listening. Each speed is relative to the original song.
 inline constexpr double kMinSpeed = 0.94;
 inline constexpr double kMaxSpeed = 1.06;
 inline constexpr double kMaxBeatErrorMs = 35;
@@ -19,9 +21,10 @@ struct TransitionOptions
     // Size of the blocks that the transition uses, in beats of each song: 8, 16 or 32. Songs that play together do so
     // for one block of the outgoing song.
     int beats = 16;
-    // Only for songs too far apart in speed to play together. From 1 to beats, in beats of the song that fades.
-    int fadeOutBeats = 8;
-    int fadeInBeats = 4;
+    // Only for songs too far apart in speed to line up: 2, 4 or 8 beats of the outgoing song during which both sound.
+    // The rest of the passage follows from it, see FadeTransition. The fall must fit in the block, so 8 needs beats to
+    // be 16 or more.
+    int sharedBeats = 4;
 };
 
 // The songs play together with their beats lined up.
@@ -43,17 +46,30 @@ struct AlignedTransition
     double worstBeatErrorMs = 0;
 };
 
-// The songs are too far apart in speed, so one fades out and the other fades in after it. Both play at their original
-// speed and never together.
+// The songs are too far apart in speed to line up. The incoming one, at its original speed, rises while the outgoing
+// one falls, and its bass waits until the outgoing song is over. The lengths depend on the beats that the songs share.
+// The rise is counted in beats of the faster song, because in beats of a slower incoming song it would leave a hole:
+//
+// | Shared | Fall, in beats of the outgoing song | Beats before the entry | Rise, in beats of the faster song |
+// | 2      | 3                                   | 1                      | 3                                 |
+// | 4      | 5                                   | 1                      | 6                                 |
+// | 8      | 10                                  | 2                      | 12                                |
+//
+// The bass always takes 1 beat of the outgoing song. Every curve has the shape of volumeRise or volumeFall. Here the
+// beats are the ones that are heard, so the outgoing song counts at the speed at which it plays.
 struct FadeTransition
 {
-    // The outgoing song fades over the last beats of a block and is silent from outgoingEnd on, which is where the
-    // incoming song starts. In samples of the outgoing song.
+    // In samples of the outgoing song. It falls from outgoingFadeStart to outgoingEnd, which is the end of a block and
+    // may be past the end of the audio by less than one beat.
     double outgoingFadeStart = 0, outgoingEnd = 0;
-    // First beat of a block, where the incoming song starts to play and to fade in, and the length of that fade. In
-    // samples of the incoming song.
+    // Where incomingStart must sound: on a beat of the outgoing song.
+    double entrySample = 0;
+    // In samples of the incoming song. It starts to play and to rise on the first beat of a block.
     std::int64_t incomingStart = 0;
-    double incomingFade = 0;
+    double incomingFull = 0;
+    // The bass of the incoming song is held back until bassStart and whole from bassFull on. The end of the outgoing
+    // song falls halfway between them.
+    double bassStart = 0, bassFull = 0;
     double outgoingBpm = 0, incomingBpm = 0;
     // Speed that the incoming song would need to play together. Always outside [kMinSpeed, kMaxSpeed].
     double neededSpeed = 1;
@@ -97,8 +113,18 @@ BeatLine fitBeats(std::span<const std::int64_t> beats);
 using TransitionPlan = std::variant<AlignedTransition, FadeTransition, Refusal>;
 
 // Pure function: it leaves on the last block of the outgoing song and enters on the first block of the incoming one.
-// Half and double tempo count as the same speed. Throws std::invalid_argument when an option is out of range or when
-// the songs were analyzed at different rates.
+// Half and double tempo count as the same speed. outgoingSpeed is how many times faster than the original the outgoing
+// song already plays, because inside a group it may be stretched. The incoming song follows it as it sounds, but every
+// position in the plan is in samples of the original of each song. Throws std::invalid_argument when an argument is out
+// of range or when the songs were analyzed at different rates.
 TransitionPlan planTransition(const media::AudioAnalysis &outgoing, const media::AudioAnalysis &incoming,
-                              const TransitionOptions &options = {});
+                              const TransitionOptions &options = {}, double outgoingSpeed = 1);
+
+// A rise from silence to 0 dB, as points for a volume curve of the project. The gain follows sine squared, which is
+// flat at both ends. The curve of the project is straight in dB between points, so this uses the fewest points that
+// stay within 0.5 dB of that shape. Below -40 dB it only stays below -40 dB, because the other song covers it. Throws
+// std::invalid_argument unless startBeat comes before endBeat.
+std::vector<AutomationPoint> volumeRise(double startBeat, double endBeat);
+// The same shape backwards, from 0 dB to silence.
+std::vector<AutomationPoint> volumeFall(double startBeat, double endBeat);
 } // namespace deejai::mix

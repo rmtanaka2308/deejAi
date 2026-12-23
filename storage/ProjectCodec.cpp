@@ -95,6 +95,9 @@ std::optional<StorageError> checkRepresentableInJson(const ProjectSnapshot &snap
             if (!std::isfinite(clip.fadeOutBeats))
                 return StorageError{StorageErrorCode::UnrepresentableValue, cp + ".fadeOutBeats",
                                     "Non-finite fadeOutBeats cannot be represented in JSON"};
+            if (!std::isfinite(clip.speed))
+                return StorageError{StorageErrorCode::UnrepresentableValue, cp + ".stretch.speed",
+                                    "Non-finite speed cannot be represented in JSON"};
         }
     }
 

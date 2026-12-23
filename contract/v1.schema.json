@@ -28,6 +28,19 @@
       "minimum": 20,
       "maximum": 300
     },
+    "ClipSpeed": {
+      "type": "number",
+      "minimum": 0.6666666666666666,
+      "maximum": 1.5
+    },
+    "ClipStretch": {
+      "type": "object",
+      "properties": {
+        "speed": { "$ref": "#/$defs/ClipSpeed" }
+      },
+      "required": ["speed"],
+      "additionalProperties": false
+    },
     "Numerator": {
       "type": "integer",
       "minimum": 1,
@@ -133,7 +146,8 @@
         "sourceOffsetSamples": { "$ref": "#/$defs/Samples" },
         "lengthSamples": { "$ref": "#/$defs/Samples" },
         "fadeInBeats": { "type": "number" },
-        "fadeOutBeats": { "type": "number" }
+        "fadeOutBeats": { "type": "number" },
+        "stretch": { "$ref": "#/$defs/ClipStretch" }
       },
       "required": ["kind", "id", "trackId", "mediaId", "startBeat", "sourceOffsetSamples", "lengthSamples", "fadeInBeats", "fadeOutBeats"],
       "additionalProperties": false
@@ -202,6 +216,16 @@
         "fadeOutBeats": { "type": "number" }
       },
       "required": ["kind", "clipId", "fadeInBeats", "fadeOutBeats"],
+      "additionalProperties": false
+    },
+    "SetClipSpeedCommand": {
+      "type": "object",
+      "properties": {
+        "kind": { "const": "set_clip_speed" },
+        "clipId": { "type": "string" },
+        "speed": { "$ref": "#/$defs/ClipSpeed" }
+      },
+      "required": ["kind", "clipId", "speed"],
       "additionalProperties": false
     },
     "SetVolumeCommand": {
@@ -384,6 +408,7 @@
         { "$ref": "#/$defs/DuplicateClipCommand" },
         { "$ref": "#/$defs/DeleteClipCommand" },
         { "$ref": "#/$defs/SetClipFadesCommand" },
+        { "$ref": "#/$defs/SetClipSpeedCommand" },
         { "$ref": "#/$defs/SetVolumeCommand" },
         { "$ref": "#/$defs/SetPanCommand" },
         { "$ref": "#/$defs/SetMuteCommand" },
@@ -485,10 +510,20 @@
       "required": ["kind", "steps", "stepMs", "fail"],
       "additionalProperties": false
     },
+    "AnalyzeJob": {
+      "type": "object",
+      "properties": {
+        "kind": { "const": "analyze_media" },
+        "mediaId": { "type": "string" }
+      },
+      "required": ["kind", "mediaId"],
+      "additionalProperties": false
+    },
     "JobRequest": {
       "oneOf": [
         { "$ref": "#/$defs/SelfTestJob" },
-        { "$ref": "#/$defs/ImportJob" }
+        { "$ref": "#/$defs/ImportJob" },
+        { "$ref": "#/$defs/AnalyzeJob" }
       ]
     },
     "StartJobRequest": {
@@ -566,6 +601,25 @@
       "required": ["op"],
       "additionalProperties": false
     },
+    "SampleRange": {
+      "type": "object",
+      "properties": {
+        "startSample": { "$ref": "#/$defs/Index" },
+        "endSample": { "$ref": "#/$defs/Index" }
+      },
+      "required": ["startSample", "endSample"],
+      "additionalProperties": false
+    },
+    "ReadAnalysisRequest": {
+      "type": "object",
+      "properties": {
+        "op": { "const": "readAnalysis" },
+        "mediaId": { "type": "string" },
+        "range": { "$ref": "#/$defs/SampleRange" }
+      },
+      "required": ["op", "mediaId"],
+      "additionalProperties": false
+    },
     "Request": {
       "oneOf": [
         { "$ref": "#/$defs/ExecuteRequest" },
@@ -583,6 +637,7 @@
         { "$ref": "#/$defs/StopRequest" },
         { "$ref": "#/$defs/SeekRequest" },
         { "$ref": "#/$defs/ReadTransportRequest" },
+        { "$ref": "#/$defs/ReadAnalysisRequest" },
         { "$ref": "#/$defs/ChooseMediaFileRequest" }
       ]
     },
@@ -630,7 +685,8 @@
         "sourceOffsetSamples": { "$ref": "#/$defs/Samples" },
         "lengthSamples": { "$ref": "#/$defs/Samples" },
         "fadeInBeats": { "type": "number" },
-        "fadeOutBeats": { "type": "number" }
+        "fadeOutBeats": { "type": "number" },
+        "stretch": { "$ref": "#/$defs/ClipStretch" }
       },
       "required": ["id", "mediaId", "startBeat", "sourceOffsetSamples", "lengthSamples", "fadeInBeats", "fadeOutBeats"],
       "additionalProperties": false
@@ -750,6 +806,7 @@
         "MediaWriteFailed",
         "AudioUnavailable",
         "AudioEngineUnavailable",
+        "AnalysisUnavailable",
         "HistoryRefused",
         "Unavailable",
         "InternalError",
@@ -791,7 +848,7 @@
     },
     "JobKind": {
       "type": "string",
-      "enum": ["self_test", "import_media"]
+      "enum": ["self_test", "import_media", "analyze_media"]
     },
     "JobState": {
       "type": "string",
@@ -816,10 +873,20 @@
       "required": ["kind", "steps"],
       "additionalProperties": false
     },
+    "AnalyzeJobResult": {
+      "type": "object",
+      "properties": {
+        "kind": { "const": "analyze_media" },
+        "mediaId": { "type": "string" }
+      },
+      "required": ["kind", "mediaId"],
+      "additionalProperties": false
+    },
     "JobResult": {
       "oneOf": [
         { "$ref": "#/$defs/SelfTestResult" },
-        { "$ref": "#/$defs/ImportResult" }
+        { "$ref": "#/$defs/ImportResult" },
+        { "$ref": "#/$defs/AnalyzeJobResult" }
       ]
     },
     "Job": {
@@ -852,6 +919,97 @@
       "required": ["state", "sample", "sampleRate", "output"],
       "additionalProperties": false
     },
+    "SongKey": {
+      "type": "object",
+      "properties": {
+        "tonic": { "type": "string", "enum": ["C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B"] },
+        "mode": { "type": "string", "enum": ["major", "minor"] },
+        "camelot": { "type": "string" },
+        "matches": {
+          "type": "array",
+          "items": { "type": "string" }
+        },
+        "agreement": { "type": "number", "minimum": 0, "maximum": 1 }
+      },
+      "required": ["tonic", "mode", "camelot", "matches"],
+      "additionalProperties": false
+    },
+    "AnalysisSummary": {
+      "type": "object",
+      "properties": {
+        "sampleRate": { "$ref": "#/$defs/Index" },
+        "durationSamples": { "$ref": "#/$defs/Index" },
+        "bpm": { "type": "number", "minimum": 0 },
+        "beatsPerBar": { "$ref": "#/$defs/Index" },
+        "beatPattern": { "type": "string", "enum": ["steady", "tempo_changes", "long_gap", "no_clear_beat"] },
+        "steadyShare": { "type": "number", "minimum": 0, "maximum": 1 },
+        "key": { "$ref": "#/$defs/SongKey" }
+      },
+      "required": ["sampleRate", "durationSamples", "beatPattern", "steadyShare"],
+      "additionalProperties": false
+    },
+    "BeatBlock": {
+      "type": "array",
+      "prefixItems": [
+        { "$ref": "#/$defs/Index" },
+        { "$ref": "#/$defs/Index" }
+      ],
+      "minItems": 2,
+      "maxItems": 2
+    },
+    "EnergyPoint": {
+      "type": "array",
+      "prefixItems": [
+        { "$ref": "#/$defs/Index" },
+        { "type": "number" }
+      ],
+      "minItems": 2,
+      "maxItems": 2
+    },
+    "AnalysisDetail": {
+      "type": "object",
+      "properties": {
+        "beats": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/Index" }
+        },
+        "downbeats": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/Index" }
+        },
+        "blocks8": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/BeatBlock" }
+        },
+        "blocks16": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/BeatBlock" }
+        },
+        "blocks32": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/BeatBlock" }
+        },
+        "energy": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/EnergyPoint" }
+        }
+      },
+      "required": ["beats", "downbeats", "blocks8", "blocks16", "blocks32", "energy"],
+      "additionalProperties": false
+    },
+    "SongAnalysis": {
+      "type": "object",
+      "properties": {
+        "mediaId": { "type": "string" },
+        "state": { "type": "string", "enum": ["none", "pending", "ready", "failed"] },
+        "jobId": { "type": "string" },
+        "error": { "$ref": "#/$defs/CommandError" },
+        "summary": { "$ref": "#/$defs/AnalysisSummary" },
+        "detail": { "$ref": "#/$defs/AnalysisDetail" }
+      },
+      "required": ["mediaId", "state"],
+      "additionalProperties": false
+    },
     "Success": {
       "type": "object",
       "properties": {
@@ -867,6 +1025,7 @@
         },
         "jobsRevision": { "$ref": "#/$defs/Index" },
         "transport": { "$ref": "#/$defs/TransportStatus" },
+        "analysis": { "$ref": "#/$defs/SongAnalysis" },
         "path": { "type": "string" },
         "cancelled": { "const": true }
       },

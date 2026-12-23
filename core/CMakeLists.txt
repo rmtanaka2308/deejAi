@@ -3,7 +3,8 @@ add_library(core
     ProjectModel.cpp
     CommandExecutor.cpp
     CommandBus.cpp
-    JobManager.cpp)
+    JobManager.cpp
+    ThreadPriority.cpp)
 target_include_directories(core PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}")
 target_link_libraries(core PRIVATE deejai_juce_base)
 target_compile_definitions(core PRIVATE APP_MAJOR=${PROJECT_VERSION_MAJOR}

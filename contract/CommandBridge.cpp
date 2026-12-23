@@ -1,6 +1,8 @@
 #include "CommandBridge.h"
 #include "Json.h"
 #include "Snapshot.h"
+#include <algorithm>
+#include <cstdint>
 #include <memory>
 #include <stdexcept>
 #include <utility>
@@ -50,6 +52,8 @@ const char *codeName(ErrorCode code)
         return "AudioUnavailable";
     case ErrorCode::AudioEngineUnavailable:
         return "AudioEngineUnavailable";
+    case ErrorCode::AnalysisUnavailable:
+        return "AnalysisUnavailable";
     case ErrorCode::HistoryRefused:
         return "HistoryRefused";
     case ErrorCode::InternalError:
@@ -98,7 +102,8 @@ Command decode(const Json &c)
                                  static_cast<std::int64_t>(c["sourceOffsetSamples"].number()),
                                  static_cast<std::int64_t>(c["lengthSamples"].number()),
                                  c["fadeInBeats"].number(),
-                                 c["fadeOutBeats"].number()};
+                                 c["fadeOutBeats"].number(),
+                                 c.has("stretch") ? c["stretch"]["speed"].number() : 1.0};
     if (kind == "move_clip")
         return MoveClipCommand{c["clipId"].str(), c["targetTrackId"].str(), c["startBeat"].number()};
     if (kind == "split_clip")
@@ -115,6 +120,8 @@ Command decode(const Json &c)
         return DeleteClipCommand{c["clipId"].str()};
     if (kind == "set_clip_fades")
         return SetClipFadesCommand{c["clipId"].str(), c["fadeInBeats"].number(), c["fadeOutBeats"].number()};
+    if (kind == "set_clip_speed")
+        return SetClipSpeedCommand{c["clipId"].str(), c["speed"].number()};
     if (kind == "set_volume")
         return SetVolumeCommand{c["targetId"].str(), c["volumeDb"].number()};
     if (kind == "set_pan")
@@ -181,6 +188,8 @@ JobRequest decodeJob(const Json &job)
 {
     if (job["kind"].str() == "import_media")
         return ImportJob{job["path"].str()};
+    if (job["kind"].str() == "analyze_media")
+        return AnalyzeJob{job["mediaId"].str()};
     if (job["kind"].str() == "self_test")
         return SelfTestJob{static_cast<int>(job["steps"].number()), static_cast<int>(job["stepMs"].number()),
                            job["fail"].boolean()};
@@ -209,6 +218,8 @@ const char *kindName(JobKind kind)
     {
     case JobKind::ImportMedia:
         return "import_media";
+    case JobKind::AnalyzeMedia:
+        return "analyze_media";
     case JobKind::SelfTest:
         return "self_test";
     }
@@ -221,6 +232,10 @@ Json encodeResult(const JobResult &result)
         Json operator()(const ImportResult &r) const
         {
             return Object{{"kind", "import_media"}, {"mediaId", r.mediaId}, {"warning", r.warning}};
+        }
+        Json operator()(const AnalyzeJobResult &r) const
+        {
+            return Object{{"kind", "analyze_media"}, {"mediaId", r.mediaId}};
         }
         Json operator()(const SelfTestResult &r) const
         {
@@ -331,6 +346,88 @@ bool dispatchTransport(Transport *transport, const Json &request, Object &respon
                                          {"output", status.outputReady ? "ready" : "unavailable"}});
     return true;
 }
+const char *analysisState(SongAnalyses::State state)
+{
+    switch (state)
+    {
+    case SongAnalyses::State::None:
+        return "none";
+    case SongAnalyses::State::Pending:
+        return "pending";
+    case SongAnalyses::State::Ready:
+        return "ready";
+    case SongAnalyses::State::Failed:
+        return "failed";
+    }
+    throw std::logic_error("Unmapped analysis state");
+}
+Json encodeSummary(const SongAnalyses::Summary &summary)
+{
+    Object result{{"sampleRate", summary.sampleRate},
+                  {"durationSamples", summary.durationSamples},
+                  {"beatPattern", summary.beatPattern},
+                  {"steadyShare", summary.steadyShare}};
+    if (summary.bpm)
+        result.emplace("bpm", *summary.bpm);
+    if (summary.beatsPerBar)
+        result.emplace("beatsPerBar", *summary.beatsPerBar);
+    if (const auto &key = summary.key)
+    {
+        Object described{{"tonic", key->tonic},
+                         {"mode", key->mode},
+                         {"camelot", key->camelot},
+                         {"matches", Array(key->matches.begin(), key->matches.end())}};
+        if (key->agreement)
+            described.emplace("agreement", *key->agreement);
+        result.emplace("key", std::move(described));
+    }
+    return result;
+}
+Json encodeDetail(const SongAnalyses::Detail &detail)
+{
+    const auto numbers = [](const std::vector<std::int64_t> &values) { return Array(values.begin(), values.end()); };
+    const auto pairs = [](const auto &values) {
+        Array result;
+        for (const auto &[first, second] : values)
+            result.push_back(Array{first, second});
+        return result;
+    };
+    return Object{{"beats", numbers(detail.beats)},     {"downbeats", numbers(detail.downbeats)},
+                  {"blocks8", pairs(detail.blocks8)},   {"blocks16", pairs(detail.blocks16)},
+                  {"blocks32", pairs(detail.blocks32)}, {"energy", pairs(detail.energy)}};
+}
+// Returns false when the request is not about analyses.
+bool dispatchAnalysis(const CommandBus &bus, const SongAnalyses *analyses, const Json &request, Object &response)
+{
+    if (request["op"].str() != "readAnalysis")
+        return false;
+    if (analyses == nullptr)
+        throw Error{"Unavailable", "op", "Analyses are not available here"};
+    const auto &mediaId = request["mediaId"].str();
+    const auto project = bus.snapshot();
+    if (std::ranges::find(project.media, mediaId, &MediaItem::id) == project.media.end())
+        throw Error{codeName(ErrorCode::NotFound), "mediaId", "Unknown media"};
+    std::optional<SongAnalyses::Range> range;
+    if (request.has("range"))
+    {
+        range = SongAnalyses::Range{static_cast<std::int64_t>(request["range"]["startSample"].number()),
+                                    static_cast<std::int64_t>(request["range"]["endSample"].number())};
+        if (range->startSample >= range->endSample)
+            throw Error{codeName(ErrorCode::InvalidValue), "range", "The range must end after it starts"};
+    }
+    const auto status = analyses->read(mediaId, range);
+    Object analysis{{"mediaId", mediaId}, {"state", analysisState(status.state)}};
+    if (status.jobId)
+        analysis.emplace("jobId", *status.jobId);
+    if (status.error)
+        analysis.emplace("error", encodeError(codeName(status.error->code), status.error->path, status.error->message));
+    if (status.summary)
+        analysis.emplace("summary", encodeSummary(*status.summary));
+    if (status.detail)
+        analysis.emplace("detail", encodeDetail(*status.detail));
+    response.emplace("analysis", std::move(analysis));
+    return true;
+}
 Json parseRequest(std::string_view text)
 {
     if (text.size() > 1024 * 1024)
@@ -349,7 +446,8 @@ std::string failure(const CommandBus &bus, const Error &e)
 std::string respond(CommandBus &bus, const Json &request, const BridgeServices &services)
 {
     Object fields;
-    if (!dispatchJob(services.jobs, request, fields) && !dispatchTransport(services.transport, request, fields))
+    if (!dispatchJob(services.jobs, request, fields) && !dispatchTransport(services.transport, request, fields) &&
+        !dispatchAnalysis(bus, services.analyses, request, fields))
     {
         auto result = dispatch(bus, request, services.reviewHistory);
         if (services.jobs != nullptr && !bus.hasActiveTransaction())

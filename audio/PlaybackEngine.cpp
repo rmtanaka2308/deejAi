@@ -262,8 +262,9 @@ void PlaybackEngine::Impl::updateClip(const Clip &model, const Id &trackId, bool
 
     const auto seconds = [this](std::int64_t n) { return te::TimeDuration::fromSeconds(double(n) / rate); };
     const double start = startSample(model.startBeat, rate, tempo.bpm);
-    const te::ClipPosition pos{{te::TimePosition::fromSeconds(start / rate), seconds(model.lengthSamples)},
-                               seconds(model.sourceOffsetSamples)};
+    const auto heard = heardRange(model);
+    const te::ClipPosition pos{{te::TimePosition::fromSeconds(start / rate), seconds(heard.length())},
+                               seconds(heard.start)};
     if (!wave)
     {
         wave = track.insertWaveClip(model.id, source.file, pos, false);
@@ -297,7 +298,8 @@ void PlaybackEngine::Impl::updateClip(const Clip &model, const Id &trackId, bool
 
 void PlaybackEngine::Impl::sync(const ProjectSnapshot &snapshot)
 {
-    PlaybackGain::publish(edit->getMasterPluginList(), snapshot.master.volumeDb, snapshot.master.automation);
+    PlaybackGain::publish(edit->getMasterPluginList(), snapshot.master.volumeDb, snapshot.master.effects,
+                          snapshot.master.automation, rate);
     const bool changed = tempo != snapshot.tempo;
     if (changed)
     {
@@ -310,6 +312,7 @@ void PlaybackEngine::Impl::sync(const ProjectSnapshot &snapshot)
         // Tracktion applies the change on the next message or query. Query now, so that a render or a seek
         // right after this call already finds the curves at the new tempo.
         sequence.getBpmAt({});
+        transport.tempoChanged();
     }
     std::set<Id> wantedTracks, wantedClips;
     te::AudioTrack *previous = nullptr;
@@ -327,7 +330,7 @@ void PlaybackEngine::Impl::sync(const ProjectSnapshot &snapshot)
             trackIt = tracks.emplace(model.id, std::move(inserted)).first;
         }
         auto &track = trackIt->second;
-        PlaybackGain::publish(track->pluginList, model.mixer.volumeDb, model.automation);
+        PlaybackGain::publish(track->pluginList, model.mixer.volumeDb, model.effects, model.automation, rate);
         const auto order = te::getAudioTracks(*edit);
         if (order.indexOf(track.get()) != order.indexOf(previous) + 1)
             edit->moveTrack(track.get(), point);
@@ -336,7 +339,9 @@ void PlaybackEngine::Impl::sync(const ProjectSnapshot &snapshot)
             track->setName(model.name);
         for (const auto &clip : model.clips)
         {
-            if (sources.at(clip.mediaId).status != MediaStatus::ready)
+            // A clip at another speed plays from a stretched file, which the engine does not open yet. The original
+            // would be out of time, so the clip is silent, like one whose file is missing.
+            if (sources.at(clip.mediaId).status != MediaStatus::ready || clip.speed != 1.0)
                 continue;
             wantedClips.insert(clip.id);
             updateClip(clip, model.id, changed);
@@ -373,7 +378,7 @@ void PlaybackEngine::apply(const ProjectSnapshot &snapshot, const std::vector<Id
         for (const auto &clip : track.clips)
         {
             const double start = startSample(clip.startBeat, snapshot.sampleRate, snapshot.tempo.bpm);
-            if (!std::isfinite(start) || start + double(clip.lengthSamples) > limit)
+            if (!std::isfinite(start) || start + double(heardRange(clip).length()) > limit)
                 throw std::out_of_range("Clip exceeds engine timeline");
         }
     // Tracktion may reject an insertion or a move after other changes took
@@ -416,11 +421,12 @@ void PlaybackEngine::apply(const ProjectSnapshot &snapshot, const std::vector<Id
     {
         // After unregistering the old graph, a seek is either still requested
         // or has been acknowledged by a completed callback (#84).
-        transport.setPosition(te::TimePosition::fromSamples(position().sample, impl->rate));
+        const auto next = impl->transport.next();
+        transport.setPosition(te::TimePosition::fromSamples(next, impl->rate));
         transport.ensureContextAllocated(false);
         if (wasPlaying)
         {
-            impl->transport.resume(position().sample);
+            impl->transport.resume(next);
             transport.play(false);
         }
     }
@@ -438,6 +444,7 @@ void PlaybackEngine::prepare()
     if (!impl->edit)
         throw std::logic_error("No project loaded");
     impl->transport.prepare(impl->rate);
+    impl->limiter = MasterLimiter(impl->rate);
     auto &dm = impl->engine.getDeviceManager();
     dm.dispatchPendingUpdates();
     if (auto *out = dm.getDefaultWaveOutDevice())
@@ -451,12 +458,12 @@ void PlaybackEngine::play()
 {
     if (!impl->edit)
         throw std::logic_error("No project loaded");
-    const auto pos = position();
     auto &transport = impl->edit->getTransport();
-    if (pos.state == State::playing && transport.isPlaying())
+    if (position().state == State::playing && transport.isPlaying())
         return;
-    transport.setPosition(te::TimePosition::fromSamples(pos.sample, impl->rate));
-    impl->transport.resume(pos.sample);
+    const auto next = impl->transport.next();
+    transport.setPosition(te::TimePosition::fromSamples(next, impl->rate));
+    impl->transport.resume(next);
     transport.play(false);
 }
 void PlaybackEngine::pause()
@@ -487,6 +494,7 @@ void PlaybackEngine::seek(std::int64_t sample)
         impl->edit->getCurrentPlaybackContext()->postPosition(target);
     else
         transport.setPosition(target);
+    impl->transport.confirmPosted();
 }
 PlaybackEngine::Position PlaybackEngine::position() const noexcept
 {
@@ -515,7 +523,8 @@ void PlaybackEngine::process(float *left, float *right, int frames, int outputLa
         view.clear();
         impl->transport.begin();
         impl->hosted.processBlock(view, impl->midi);
-        impl->transport.finish(channels, count);
+        impl->transport.finish(channels, count, &impl->limiter);
+        impl->limiter.process(channels, count, channels);
         left += count;
         right += count;
         frames -= count;
@@ -531,6 +540,9 @@ PlaybackEngine::StereoBuffer PlaybackEngine::render(std::int64_t start, int fram
         channel.resize(frames);
     if (impl->clips.empty())
         return output;
+    // Room for the limiter's delay, filled with silence that pushes out the last frames.
+    for (auto &channel : output)
+        channel.resize(frames + MasterLimiter::lookAhead);
     juce::TemporaryFile temp(impl->workspace.folder.getChildFile("render.wav"));
     te::Renderer::Parameters params(*impl->edit);
     params.destFile = temp.getFile();
@@ -546,6 +558,9 @@ PlaybackEngine::StereoBuffer PlaybackEngine::render(std::int64_t start, int fram
     params.useMasterPlugins = true;
     params.ditheringEnabled = false;
     params.checkNodesForAudio = false;
+    PlaybackGain::beginRender(impl->edit->getMasterPluginList());
+    for (const auto &[id, track] : impl->tracks)
+        PlaybackGain::beginRender(track->pluginList);
     auto task = te::render_utils::createRenderTask(params, "Playback", nullptr, nullptr);
     if (!task)
         throw std::runtime_error("Cannot create render task");
@@ -558,6 +573,10 @@ PlaybackEngine::StereoBuffer PlaybackEngine::render(std::int64_t start, int fram
     juce::AudioBuffer<float> view(channels, 2, frames);
     if (!reader || reader->lengthInSamples < frames || !reader->read(&view, 0, frames, 0, true, true))
         throw std::runtime_error("Cannot read render");
+    // A limiter of its own, so a render neither hears nor disturbs the live one.
+    MasterLimiter(impl->rate).process(channels, frames + MasterLimiter::lookAhead, channels);
+    for (auto &channel : output)
+        channel.erase(channel.begin(), channel.begin() + MasterLimiter::lookAhead);
     return output;
 }
 } // namespace deejai

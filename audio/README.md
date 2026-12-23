@@ -11,7 +11,9 @@ O `PlaybackEngine` recebe retratos válidos do `CommandBus`. O `Edit` é descart
 
 ## Transporte
 
-`position()` pode ser lida em qualquer thread enquanto o motor existir. Uma única leitura atômica devolve o estado (`playing`, `paused` ou `stopped`) e a próxima amostra a tocar. Um salto já aparece nessa leitura antes de sair som. O bloco só confirma a nova posição se o pedido continuar válido. Na troca de mídia, `apply` usa esse mesmo cursor depois de retirar o contexto antigo. Assim o destino continua disponível mesmo que o Tracktion já tenha consumido o pedido e ainda não tenha atualizado a posição (#84).
+`position()` pode ser lida em qualquer thread enquanto o motor existir. Uma única leitura atômica devolve o estado (`playing`, `paused` ou `stopped`) e a próxima amostra a ser ouvida. Um salto já aparece nessa leitura antes de sair som. O bloco só confirma a nova posição se o pedido continuar válido e o Tracktion já tiver saltado. Chegar ao destino por acaso, antes de o Tracktion receber o pedido, não conta: o som antigo segue até o salto de verdade, e a posição espera no destino. Na troca de mídia, `apply` usa esse mesmo cursor depois de retirar o contexto antigo. Assim o destino continua disponível mesmo que o Tracktion já tenha consumido o pedido e ainda não tenha atualizado a posição (#84).
+
+O som sai 60 amostras (1,25 ms a 48 kHz) depois de o grafo produzi-lo, por causa do [limitador do master](#limitador-do-master). A posição já desconta esse atraso. Tocar, pausar, saltar e editar são ouvidos esse tempo depois, sem perder nem repetir som. Ao pausar, o que está no limitador ainda sai antes da cauda, então a pausa guarda a amostra seguinte a ele. Só se a placa de som sumir essas 60 amostras não são ouvidas.
 
 `pause()` mantém a próxima amostra. `play()` retoma dali. `stop()` volta a zero, inclusive depois de uma pausa. Saltar com a reprodução parada ou pausada só muda a posição. O intervalo vai de zero a 48 horas e, depois do último clipe, o transporte continua em silêncio. Esses controles não alteram o projeto nem o histórico.
 
@@ -39,15 +41,19 @@ UUIDs que apontam para o mesmo caminho compartilham o conteúdo em disco, mesmo 
 
 O motor desliga o corte por CPU do Tracktion com `setCpuLimitBeforeMuting(1.0)`. O JUCE limita a carga medida a 1,0 e o Tracktion só corta acima do limite. Assim, um pico não descarta outro bloco nem congela a posição. Com sobrecarga contínua, o processamento ainda pode perder prazos e causar estalos na saída. O teste `[cpu]` força a saturação e confere o relógio, a posição e o sinal.
 
-O início é `round(batida × 60 × taxa / BPM)`, com meia amostra arredondada para a frente. Duração e deslocamento na fonte são inteiros. Cada início vem da posição absoluta no retrato, sem somar intervalos arredondados. Os cortes já chegam ajustados pelo comando, sujeitos à grade de 10⁻⁹ batida do modelo. O compasso organiza os tempos e não altera essa conversão. O Tracktion limita a linha do tempo a 48 horas. O motor rejeita clipes além desse limite antes de alterar o projeto.
+O início é `round(batida × 60 × taxa / BPM)`, com meia amostra arredondada para a frente. Duração e deslocamento na fonte são inteiros. Cada início vem da posição absoluta no retrato, sem somar intervalos arredondados. Os cortes já chegam ajustados pelo comando, com a parte direita na amostra em que a esquerda termina. O compasso organiza os tempos e não altera essa conversão. O Tracktion limita a linha do tempo a 48 horas. O motor rejeita clipes além desse limite antes de alterar o projeto.
+
+**Clipe com outra velocidade (limite temporário).** O motor ainda não toca clipe com `speed` diferente de 1. Até o PR 4 do [ADR 0009](../docs/adr/0009-transicao-entre-musicas.md), ele fica em silêncio, como uma mídia que falta, e o resto da mixagem toca normalmente. **O motor não avisa ninguém:** `mediaStatus` continua `ready` e nenhum erro aparece. Na velocidade original, o clipe sairia do tempo. O limite de 48 horas já conta o tempo em que ele é ouvido.
+
+Onde um clipe começa e termina sai de `startSample` e `heardRange`, em `core/ClipTime.h`. A duração não é arredondada sozinha, e sim as duas bordas: de `round(início ÷ speed)` até `round(fim ÷ speed)`, em amostras da música esticada. Assim as partes de um clipe dividido se emendam exatamente.
 
 A função `effectiveFades` em `core` calcula os fades lineares em amostras. Se a soma ocupar ou ultrapassar o clipe, preserva a proporção, arredonda a entrada e atribui o restante à saída. Os valores em batidas persistidos ficam intactos.
 
-Clipes sobrepostos se somam, inclusive na mesma faixa. Pan, mudo, solo, barramentos, roteamento e efeitos do modelo ainda não participam da reprodução. Esticamento, ajuste automático de andamento e tom, loop, crossfade automático e proxies ficam desligados.
+Clipes sobrepostos se somam, inclusive na mesma faixa. Dos efeitos do modelo, só o EQ de três bandas (`eq3`) toca, nas faixas e no master. Pan, mudo, solo, barramentos, roteamento e os outros efeitos ainda não participam da reprodução. Esticamento, ajuste automático de andamento e tom, loop, crossfade automático e proxies ficam desligados.
 
 ### Volume da faixa e do master
 
-Na reprodução e na renderização, o ganho da faixa multiplica a soma dos clipes dela. O ganho do master multiplica a soma das faixas. Cada estágio soma em dB o volume fixo e a curva, se houver, e converte o total em `10^(dB/20)`. Se o volume fixo ou a curva estiver em −120 dB, o silêncio é exato, mesmo com ganho positivo no outro. Uma faixa em −6 dB e o master em −3 dB dão −9 dB. Os valores positivos podem levar a mistura acima do máximo da saída. Ainda não há limitador.
+Na reprodução e na renderização, o ganho da faixa multiplica a soma dos clipes dela. O ganho do master multiplica a soma das faixas. Cada estágio soma em dB o volume fixo e a curva, se houver, e converte o total em `10^(dB/20)`. Se o volume fixo ou a curva estiver em −120 dB, o silêncio é exato, mesmo com ganho positivo no outro. Uma faixa em −6 dB e o master em −3 dB dão −9 dB. Os valores positivos podem levar a mistura acima do máximo da saída. O limitador do master segura o excesso.
 
 O grafo usa uma instância de `PlaybackGain` por faixa e outra no master. O controle de volume nativo do Tracktion trabalha com a posição do fader e suaviza o ganho por 15 ms. Isso deslocaria os pontos da curva, que é uma reta em dB. Por isso o motor controla o ganho diretamente e deixa o controle nativo do master em 0 dB.
 
@@ -55,7 +61,7 @@ A curva é lida por amostra em `automationAt` (`AutomationLine.h`). A cada trech
 
 O andamento vem da sequência que o Tracktion está tocando, e não do retrato. O Tracktion troca essa sequência entre blocos, com a trava dele, e no bloco seguinte leva o cursor para a mesma batida. Com uma cópia nossa, a curva poderia usar o andamento novo com o cursor ainda no lugar antigo.
 
-`apply` monta na thread de mensagens uma cópia imutável com o volume fixo e a curva do canal, só quando algum dos dois mudou. O `AudioHandoff` a entrega por um ponteiro atômico, sem lock e sem remontar o grafo:
+`apply` monta na thread de mensagens uma cópia imutável com o volume, os EQs e as curvas do canal, só quando algum deles mudou. O `AudioHandoff` a entrega por um ponteiro atômico, sem lock e sem remontar o grafo:
 
 1. O áudio anuncia a cópia que vai ler e confere se ela ainda é a atual. Se não for, tenta de novo com a nova.
 2. A thread de mensagens troca a cópia atual e só depois olha o anúncio. Libera as antigas, menos a anunciada, que espera o próximo `apply`.
@@ -64,6 +70,61 @@ Como esses acessos têm uma ordem única, ou o áudio vê a troca, ou a thread d
 
 Durante a reprodução, uma edição que muda o ganho no ponto que está tocando faz uma passagem de 4 ms, do último ganho que saiu até a curva, mesmo que precise de vários blocos. Depois disso o ganho segue a curva exatamente. Uma edição em outro ponto da curva não causa passagem nem recomeça a que está em andamento, para não suavizar um trecho íngreme que foi desenhado assim. Em um salto, o novo ataque já recebe o ganho de destino e o transporte cuida da cauda anterior. A renderização usa a curva desde a primeira amostra e não avança a passagem da reprodução.
 
+### EQ de três bandas
+
+O `eq3` muda o ganho dos graves, dos médios e dos agudos de uma faixa ou do master. Ele age antes do volume, dentro do `PlaybackGain`, então pôr ou tirar um EQ não remonta o grafo. Não atrasa o som, e um EQ em 0 dB devolve as mesmas amostras.
+
+**Filtro.** Cada corte é um `ShelfFilter`, um Butterworth de 8ª ordem. Com `g` sendo o ganho e `w` a frequência dividida pela do corte, a resposta é `|H|² = (g² + w¹⁶) / (1 + w¹⁶)`. Com o grave em −48 dB e o corte em 180 Hz, 60 Hz caem 48 dB, 100 Hz caem 40 dB e 300 Hz ficam iguais. O ganho só decide como as saídas do filtro se misturam. A memória do filtro depende apenas do som, por isso uma curva age na amostra exata e não o perturba.
+
+**Curvas.** O parâmetro é `<id do efeito>.lowGainDb`, `.midGainDb` ou `.highGainDb`. Como no volume, a curva soma em dB ao valor fixo e é lida por amostra em `automationAt`. As frequências de corte não aceitam curva. Os comandos ainda recusam curvas de EQ; o motor toca as que já estiverem no retrato.
+
+**Edições ao vivo.** Uma mudança de ganho ou de corte entra em 20 ms. O ganho anda em linha reta na raiz oitava, que é o que o filtro usa. Em linha reta no próprio ganho, a saída de −48 dB seria tão rápida que os sons perto do corte pulariam de fase e estalariam.
+
+**Memória do filtro.** Nasce na thread de mensagens, no `apply` que traz o EQ, e as cópias seguintes a compartilham pelo id do efeito. O áudio só chega a ela pela cópia que está lendo. Um EQ removido primeiro vai a 0 dB. O áudio avisa quando chegou lá, e um `apply` posterior o tira da lista. A memória é liberada na thread de mensagens, junto com a última cópia que a contém.
+
+**Tempo para se acertar.** Um salto, um play ou uma parada esvaziam o filtro, que precisa ouvir um pouco de som para saber o que é grave. Isso só aparece quando o grave está sendo segurado. Com o corte em 180 Hz e −48 dB, o que escapa de um tom de 50 ou 80 Hz fica 15 dB abaixo do original nos primeiros 5 ms, 27 dB após 10 ms, 40 dB após 20 ms e assenta em 60 ms. Pode soar como um toque grave muito curto e fraco, sem estalo. Quanto mais baixo o corte, maior a demora: com 60 Hz, leva cerca de 100 ms. A troca de um arquivo em uso não esvazia o filtro. A renderização também não sofre com isso, porque o Tracktion toca 0,25 s antes do trecho pedido.
+
+**Amostras inválidas** (NaN, infinito ou acima de +120 dBFS) viram silêncio antes do filtro, que de outro modo nunca as esqueceria.
+
+Custo do bloco inteiro em Release, em um Ryzen 7 3800X, com 256 amostras a 48 kHz (prazo de 5,33 ms). É a mediana de três rodadas de 1.800 blocos:
+
+| Bloco | 2 faixas | 32 faixas |
+| --- | --- | --- |
+| Sem EQ, antes desta mudança | 0,09 ms | 0,21 ms |
+| Sem EQ | 0,09 ms | 0,20 ms |
+| Um EQ fixo por faixa, em duas bandas | 0,12 ms | 0,31 ms |
+| Um EQ com duas curvas por faixa | 0,13 ms | 0,31 ms |
+| Um EQ por faixa, 5 s depois de o som acabar | 0,08 ms | 0,16 ms |
+
+No silêncio, o filtro para de trabalhar assim que se esvazia, então números muito pequenos não o deixam lento.
+
+### Limitador do master
+
+O `MasterLimiter` é o último estágio do som. Ele mantém o pico real (o ponto mais alto da onda, inclusive entre duas amostras) em −1 dBTP ou menos ao tocar, pausar, parar, saltar, trocar mídia e renderizar. É uma proteção fixa, sempre ligada, e não tem relação com o efeito `limiter` do modelo, que a pessoa escolhe. Os dois canais recebem o mesmo ganho, para a imagem estéreo não andar. Som até −1,2 dBTP sai com as mesmas amostras. O teto de −1 dBTP vale para som até 20 kHz; acima disso, perto do limite da taxa de amostragem, o pico pode passar do teto, o que não aparece em música.
+
+| Etapa | Valor | Motivo |
+| --- | --- | --- |
+| Atraso | 60 amostras (1,25 ms a 48 kHz) | 24 para calcular o pico e 36 para baixar o ganho antes dele |
+| Detector | 15 pontos entre cada par de amostras, a partir de 48 vizinhas | Com 32 vizinhas, ruído branco perto do teto passaria dele |
+| Alvo | Age a partir de −1,15 dBTP e assenta em −1,4 dBTP | Folga para o erro do detector e para as emendas |
+| Espera | 25 ms, um ciclo de 40 Hz | Sem ela, o ganho sobe e desce dentro de cada ciclo do grave e distorce |
+| Volta | Constante de 100 ms | Sem degrau que vire estalo |
+
+**Emenda.** O transporte soma a cauda do som antigo antes do limitador, que por isso vê o corte chegando e baixa o ganho a tempo. Para o som novo não sair abafado, `splice` fecha a conta do som antigo: aplica o ganho às 60 amostras que ainda não saíram, começa a cauda no nível em que a última delas será ouvida e volta o ganho a 1. Nos 4 ms da transição, o ganho só olha para a frente, sem espera nem volta lenta. O teto continua garantido, porque depende só do que vem adiante.
+
+**Trabalho por bloco.** O grafo roda uma vez por bloco, não importa quantos saltos cheguem. Cada bloco tem no máximo uma emenda, que custa ao limitador menos de 1 µs.
+
+**Renderização.** Cada `render` usa um limitador próprio e desconta o atraso. Ele não interfere na reprodução nem depende do tamanho do bloco. Dois trechos renderizados separados podem ficar com ganhos diferentes na divisa. A exportação da fase 3A precisa renderizar a música inteira de uma vez ou manter o mesmo limitador entre os trechos.
+
+Amostras inválidas (NaN, infinito ou acima de +120 dBFS) viram silêncio antes do cálculo.
+
+Custo em Release, em um Ryzen 7 3800X, com blocos de 256 amostras a 48 kHz (prazo de 5,33 ms) e 32 faixas sem efeitos, em três rodadas de 1.800 blocos:
+
+| Bloco | Mediana | Pior |
+| --- | --- | --- |
+| Só o limitador | 0,04 ms | 0,11 ms |
+| Tocando sem parar | 0,14 ms | 0,30 ms |
+| Com um salto | 0,15 ms | 0,36 ms |
 ### Verificação na thread de áudio
 
-A medição cobre o callback hospedado e as threads trabalhadoras de áudio do Tracktion (`LockFreeMultiThreadedNodePlayer`) depois do aquecimento, com um arquivo por faixa e dois clipes que compartilham uma fonte, inclusive durante edições no clipe sob o cursor e mudanças de BPM (onde uma descontinuidade audível é inerente à mudança). O caso de muitas faixas lendo o mesmo arquivo está na #40. As travas internas do Tracktion seguem a exceção do ADR 0003. O teste inclui tocar, pausar, parar, saltar e mudar o volume e a curva da faixa e do master. A volta de um loop dentro do bloco não está coberta e fica para a fase 3A.
+A medição cobre o callback hospedado e as threads trabalhadoras de áudio do Tracktion (`LockFreeMultiThreadedNodePlayer`) depois do aquecimento, com um arquivo por faixa e dois clipes que compartilham uma fonte, inclusive durante edições no clipe sob o cursor e mudanças de BPM (onde uma descontinuidade audível é inerente à mudança). O caso de muitas faixas lendo o mesmo arquivo está na #40. As travas internas do Tracktion seguem a exceção do ADR 0003. O teste inclui tocar, pausar, parar, saltar, mudar o volume e a curva da faixa e do master, reduzir o ganho no limitador e pôr, mudar e remover um EQ. Outro teste chama o canal com EQ diretamente e exige zero alocações, liberações, travas e esperas. A volta de um loop dentro do bloco não está coberta e fica para a fase 3A.

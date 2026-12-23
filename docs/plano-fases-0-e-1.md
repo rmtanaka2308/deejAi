@@ -26,7 +26,7 @@ Cada tarefa vira uma issue e as escolhas técnicas viram registros em [adr](adr/
 | Tarefa | Entrega | Critério de aceite | Quem | Depende de |
 | --- | --- | --- | --- | --- |
 | F0-1 | Projeto CMake com JUCE, janela e página React no WebView | Um comando compila e abre o app no Windows; React e C++ trocam uma mensagem nos dois sentidos | Codex | – |
-| F0-2 | CI no Windows e no Linux | Build, testes e formatação rodam em todo pull request, exceto build e testes quando ele muda só documentação ou tem a etiqueta `sem-build`; a formatação roda sempre; depois de integrar, a `main` também roda build e testes, exceto quando a mudança é só de documentação, e ignora a etiqueta; falha bloqueia a entrada na `main` | Antigravity | F0-1 |
+| F0-2 | CI no Windows e no Linux | Build, testes e formatação rodam em todo pull request, exceto build e testes quando ele muda só documentação ou tem a etiqueta `sem-build`; a formatação roda sempre; depois de integrar, a `develop` também roda build e testes, exceto quando a mudança é só de documentação, e ignora a etiqueta; falha bloqueia a entrada na `develop` | Antigravity | F0-1 |
 | F0-3 | Teste de risco da linha do tempo | 32 faixas e 500 clipes com forma de onda, dentro do WebView, com zoom e rolagem: 95% dos quadros abaixo de 16,7 ms neste PC | Antigravity | F0-1 |
 | F0-4 | Teste de risco do áudio | Toca um WAV; mede latência e falhas com WASAPI compartilhado e exclusivo; a renderização offline do mesmo WAV bate com o original dentro da tolerância; as mesmas medidas, mais as alocações na thread de áudio, feitas com o [Tracktion Engine](comparativo.md) | Codex | F0-1 |
 | F0-5 | Tokens e componentes da [proposta C](design/README.md), escolhida pelo dono do projeto | Cores, tipografia, espaçamento e estados documentados, com contraste AA | Codex 6.3 | – |
@@ -71,6 +71,8 @@ As tarefas que já tinham número o mantêm, com o escopo que a Sala precisa.
 | F1-13 | Teste de saída da fase | RNF-01, RNF-13 | 2 horas tocando sem falha de áudio nem silêncio entre músicas, com a exceção da RNF-13; o roteiro das 10 músicas e o do chat, nos dois agentes, passam de ponta a ponta | Antigravity | Todas |
 
 **Foi para a fase 2 (decisão do dono do projeto, 21/12/2026):** F1-20, os 👍 e 👎 de quem usa o app, com a memória do que funcionou. Se uma escolha da Sala não agradar, a pessoa muda à mão.
+
+**Vem logo depois do MVP (decisão do dono do projeto, 23/12/2026):** a Sala com ouvintes (RF-41, fase 1C). Os ouvintes sugerem músicas e votam pelo celular, e o criador aceita ou recusa. Nenhuma tarefa da fase 1 muda por causa dela.
 
 **Foram para a fase 3A:** F1-9 (exportação), F1-11 (linha do tempo editável), F1-12 (mixer e efeitos na interface), o resto de F1-6 (loop, metrônomo, compasso), de F1-7 (pan, mudo, solo, barramentos, medidores) e de F1-8 (compressor, reverb). A prova de 32 faixas com 4 efeitos (RNF-03), que estava na F1-13, também vai, porque é do Estúdio. A correção à mão de BPM, primeiro tempo e tom fica para a fase 2. O que já existe no modelo e nos comandos continua lá.
 

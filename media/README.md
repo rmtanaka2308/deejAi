@@ -58,9 +58,22 @@ Regras dos blocos:
 - Bloco sem todas as batidas é descartado, no fim da música ou antes de a contagem recomeçar.
 - Entrada incoerente (batidas fora de ordem, repetidas ou negativas, duração ou taxa inválida) devolve uma grade vazia. Batidas no fim do áudio ou depois dele são ignoradas.
 
+## Volume de cada música (`Loudness.h`)
+
+Duas músicas com o mesmo pico podem soar com volumes bem diferentes. Para que todas toquem na mesma altura, `LoudnessMeter` mede o volume como o ouvido percebe, em **LUFS**, e `gainToTarget` diz quantos dB pôr no volume fixo da faixa para chegar ao alvo de **−14 LUFS** (`kTargetLufs`). Quem aplica o ganho é a montagem da mixagem, não este módulo.
+
+A conta é a da norma [ITU-R BS.1770-4](https://www.itu.int/rec/R-REC-BS.1770-4-201510-S/en): um filtro dá menos peso aos graves e mais aos agudos, como o ouvido, e a música é medida em blocos de 400 ms, um a cada 100 ms. Ficam de fora os blocos em silêncio (−70 LUFS ou menos) e os que estão 10 LU ou mais abaixo da média, para que uma introdução baixa não mude o resultado. Os testes usam os sinais da EBU Tech 3341, com a tolerância dela (0,1 LU).
+
+- **Mono conta como dois canais iguais**, porque o motor toca o mesmo som dos dois lados. A norma, sozinha, daria 3 LU a menos, e toda música mono tocaria alta demais.
+- **Outras taxas:** a norma só traz o filtro para 48 kHz. O código o converte para as outras, com diferença abaixo de 0,01 dB a partir de 44,1 kHz e de até 0,2 dB em 8 kHz.
+- **Limite do ganho:** no máximo +12 dB (`kMaxLoudnessGainDb`), para não levantar o ruído de uma gravação quase muda. Por isso, música abaixo de −26 LUFS fica abaixo do alvo.
+- **Sem volume:** silêncio, gravação quase muda ou menos de 400 ms de áudio não têm `integratedLufs`, e o ganho é 0.
+- **`peakDbfs` é só uma estimativa** de quanto o limitador do master vai trabalhar. É a maior amostra do arquivo. O pico real, entre as amostras, pode ser um pouco maior, e esticar a música muda os picos depois.
+- **Amostra estragada:** acima de +24 dBFS, a amostra vale como silêncio só nesta conta. O limite do `WavReader` é bem mais alto (+120 dB) e não muda, porque ele também altera o que o esticamento toca. Sem o limite daqui, uma única amostra ruim faria a música parecer altíssima, e o ganho quase a calaria.
+
 ## Análise completa e cache (`AudioAnalysis.h`)
 
-`analyzeAudio` recebe o WAV que `decodeToWav` gravou e devolve batidas, grade com confiança, tom e energia. É o mesmo resultado de chamar `analyzeBeats`, `analyzeKeyEnergy` e `buildBeatGrid` separados, com a média dos canais quando o WAV é estéreo. O resultado fica em um arquivo, então a segunda vez não roda o modelo. Roda em segundo plano e nunca na thread de áudio.
+`analyzeAudio` recebe o WAV que `decodeToWav` gravou e devolve batidas, grade com confiança, tom, energia e volume. É o mesmo resultado de chamar `analyzeBeats`, `analyzeKeyEnergy` e `buildBeatGrid` separados, com a média dos canais quando o WAV é estéreo, e `LoudnessMeter` com os canais como estão no arquivo. O volume sai da mesma leitura que junta os canais. O resultado fica em um arquivo, então a segunda vez não roda o modelo. Roda em segundo plano e nunca na thread de áudio.
 
 **Quando o cache vale.** Cada música tem um arquivo `<SHA-256 do WAV>.json` na pasta recebida em `cacheDirectory`. Como o nome vem do conteúdo:
 
@@ -70,12 +83,12 @@ Regras dos blocos:
 
 **O que foi analisado é o que o hash descreve.** O hash e as amostras saem dos mesmos bytes, lidos uma vez só. A música é lida primeiro só para o hash, com pouca memória. Se não houver resultado guardado, ela é lida de novo, agora com as amostras, e vale o hash dessa segunda leitura. Se outro programa mudar o arquivo no meio, o resultado pode ser de um conteúdo misturado, mas nunca fica guardado com o hash de outro.
 
-**Amostra danificada vale como silêncio.** NaN, infinito e valores mais de 120 dB acima do máximo viram silêncio dentro do `WavReader`, que a análise e o esticamento usam. A regra existe só ali: uma amostra estragada que não impede de tocar também não deixa a música sem análise. O hash continua sendo o dos bytes do arquivo.
+**Amostra danificada vale como silêncio.** NaN, infinito e valores mais de 120 dB acima do máximo viram silêncio dentro do `WavReader`, que a análise e o esticamento usam. A regra existe só ali (a medida de volume tem ainda um limite próprio, mais baixo): uma amostra estragada que não impede de tocar também não deixa a música sem análise. O hash continua sendo o dos bytes do arquivo.
 
 **O cache nunca é fonte de erro.** Um arquivo só é aceito se:
 
 - escrever de novo o que foi lido der exatamente os mesmos bytes, o que confere de uma vez a versão, a soma de verificação e o fim do arquivo;
-- os valores forem possíveis: batidas em ordem e dentro da música, andamento compatível com elas, uma janela de energia a cada 500 ms, e grade igual à que `buildBeatGrid` calcula agora.
+- os valores forem possíveis: batidas em ordem e dentro da música, andamento compatível com elas, uma janela de energia a cada 500 ms, volume e pico dentro do que a medida pode dar, e grade igual à que `buildBeatGrid` calcula agora.
 
 Qualquer outro arquivo é ignorado, a análise é refeita e ele é substituído. Se não der para gravar, a análise vale e `cached` é `false`.
 
@@ -84,13 +97,23 @@ Qualquer outro arquivo é ignorado, a análise é refeita e ele é substituído.
 **Versão.** O arquivo diz qual modelo e quais regras o fizeram:
 
 - o modelo entra pelo SHA-256 fixado em `cmake/BeatModel.cmake`, então trocá-lo já invalida o cache. `analyzeBeats` lê o arquivo do modelo uma vez, confere esses bytes e executa os mesmos bytes, então trocar o arquivo no meio da análise não muda o resultado. Qualquer outro arquivo é recusado com `ModelUnavailable`;
-- as regras de batida, grade, tom e energia são o número `DEEJAI_ANALYSIS_RULES`, em `AnalysisCache.cpp`. **Ao mudar uma regra que altera algum resultado, suba esse número.** O teste "Changing a result requires a new cache version" analisa uma música fixa e falha quando o resultado muda. Ele cobre uma música só: uma mudança que não a afeta passa sem aviso. A grade tem uma proteção a mais, porque é recalculada na leitura.
+- as regras de batida, grade, tom, energia e volume são o número `DEEJAI_ANALYSIS_RULES`, em `AnalysisCache.cpp`. **Ao mudar uma regra que altera algum resultado, suba esse número.** O teste "Changing a result requires a new cache version" analisa uma música fixa e falha quando o resultado muda. Ele cobre uma música só: uma mudança que não a afeta passa sem aviso. A grade tem uma proteção a mais, porque é recalculada na leitura;
+- os campos do arquivo são o `formatVersion`. Suba-o ao criar, tirar ou mudar um campo: a versão 2 trouxe o volume e o pico.
 
 **Onde ficam o modelo e o ONNX Runtime.** O app procura `models/beat_this_final0.onnx` ao lado do próprio executável, e o build copia o modelo para lá. O vcpkg copia `onnxruntime.dll` 1.32 para a pasta de todo executável que usa a análise. A cópia ao lado do programa é a que o Windows carrega, e não a 1.17 que o Windows 11 traz em `System32`; com uma versão incompatível, a análise responde `ModelUnavailable`. O teste `app.analysis` roda só esses três arquivos fora da pasta de build, em um caminho com acento. No Linux, a biblioteca ainda vem da pasta de build.
 
 **Erros (`AnalyzeErrorCode`):** `InvalidArgument` (caminho vazio), `FileNotFoundOrAccess` (WAV ausente ou falha de leitura do disco), `InvalidAudio` (não é um WAV do importador, está cortado ou vazio), `ModelUnavailable` e `InternalError`. Nenhuma exceção sai da função: a de um retorno de chamada vira `InternalError`. A exceção do último aviso de progresso é ignorada, porque a análise já está pronta.
 
 **Progresso:** nunca volta para trás e só chega a 1 no sucesso.
+
+## Análise no app (`ProjectAnalyses.h`)
+
+`ProjectAnalyses` cuida das análises de um projeto aberto. Começa sozinha com as músicas que o projeto já tem e depois de cada importação que dá certo, guarda os resultados na memória e responde ao contrato (`readAnalysis`, em [contract/README.md](../contract/README.md#análise-das-músicas)). Ler nunca toca no disco: o hash do WAV, que diz se o cache vale, é calculado dentro do trabalho.
+
+- **Uma por projeto:** crie depois de abrir e destrua antes de trocar de projeto e antes do `JobManager`. Destruir pede para as análises pararem, e nada delas chega ao projeto seguinte.
+- **Uma análise por vez**, porque cada uma chega a cerca de 813 MB. Ela roda como trabalho `background` do `JobManager`, e as importações continuam com as duas threads delas.
+- **Prioridade baixa:** a música pode estar tocando. A thread da análise tem prioridade abaixo do normal, e as do ONNX Runtime seguem a de quem chama. No Linux isso já acontece; no Windows, `BeatAnalysis.cpp` cria essas threads para copiar a prioridade.
+- **Cancelar** a qualquer momento é seguro, porque o cache só recebe arquivos inteiros.
 
 ## Decisões técnicas
 

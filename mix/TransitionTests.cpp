@@ -1,5 +1,6 @@
 // Acceptance tests of the math of a transition (F1-18). They know where every beat really is, so they judge the
 // plan by the beats that will sound, and not by the ones the analysis marked.
+#include "CommandBus.h"
 #include "Transition.h"
 
 #include <catch2/catch_test_macros.hpp>
@@ -9,9 +10,12 @@
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <limits>
+#include <numbers>
 #include <random>
 #include <stdexcept>
 #include <string>
+#include <tuple>
 #include <utility>
 #include <variant>
 #include <vector>
@@ -73,8 +77,9 @@ std::size_t closestBeat(const TestSong &song, double sample)
     return static_cast<std::size_t>(std::ranges::min_element(song.beats, {}, distance) - song.beats.begin());
 }
 
-// Distance from each true beat of the outgoing song inside the transition to the closest beat of the incoming one.
-double worstTrueErrorMs(const TestSong &a, const TestSong &b, const AlignedTransition &plan)
+// Distance from each true beat of the outgoing song inside the transition to the closest beat of the incoming one, as
+// they are heard.
+double worstTrueErrorMs(const TestSong &a, const TestSong &b, const AlignedTransition &plan, double outgoingSpeed = 1)
 {
     const auto first = closestBeat(a, static_cast<double>(plan.outgoingStart));
     double worst = 0;
@@ -83,21 +88,35 @@ double worstTrueErrorMs(const TestSong &a, const TestSong &b, const AlignedTrans
         double best = 1e9;
         for (const double beat : b.beats)
         {
-            const double heard =
-                plan.entrySample + (beat - static_cast<double>(plan.incomingStart)) / plan.incomingSpeed;
+            const double heard = plan.entrySample +
+                                 (beat - static_cast<double>(plan.incomingStart)) / plan.incomingSpeed * outgoingSpeed;
             best = std::min(best, std::abs(a.beats.at(i) - heard));
         }
         worst = std::max(worst, best);
     }
-    return worst * 1000 / rate;
+    return worst * 1000 / rate / outgoingSpeed;
 }
 
 // The plan of the kind that the test expects.
-template <class Kind> Kind planned(const TestSong &a, const TestSong &b, const TransitionOptions &options = {})
+template <class Kind>
+Kind planned(const TestSong &a, const TestSong &b, const TransitionOptions &options = {}, double outgoingSpeed = 1)
 {
-    const auto plan = planTransition(a.analysis, b.analysis, options);
+    const auto plan = planTransition(a.analysis, b.analysis, options, outgoingSpeed);
     REQUIRE(std::holds_alternative<Kind>(plan));
     return std::get<Kind>(plan);
+}
+
+// Level in dB at one beat, the way the project plays a curve: straight in dB between points and flat outside them.
+double levelAt(const std::vector<deejai::AutomationPoint> &curve, double beat)
+{
+    REQUIRE_FALSE(curve.empty());
+    if (beat <= curve.front().beat)
+        return curve.front().value;
+    for (std::size_t i = 1; i < curve.size(); ++i)
+        if (beat <= curve[i].beat)
+            return std::lerp(curve[i - 1].value, curve[i].value,
+                             (beat - curve[i - 1].beat) / (curve[i].beat - curve[i - 1].beat));
+    return curve.back().value;
 }
 } // namespace
 
@@ -174,7 +193,69 @@ TEST_CASE("Half and double tempo count as the same speed", "[transition]")
     }
 }
 
-TEST_CASE("Songs more than 6% apart fade one after the other, on blocks and at their own speed", "[transition]")
+TEST_CASE("The passage keeps the times that the project owner approved by listening", "[transition]")
+{
+    // The first two pairs are the ones that they heard. In the third one the second song is the slower. In the others
+    // the first song is at 126 BPM and plays at 120 in its group, so the fourth must sound like the second.
+    const auto [bpmA, speed, bpmB, total] = GENERATE(
+        std::tuple{101.0, 1.0, 130.0, 3.4}, std::tuple{120.0, 1.0, 145.0, 3.0}, std::tuple{130.0, 1.0, 101.0, 3.2},
+        std::tuple{126.0, 120.0 / 126, 145.0, 3.0}, std::tuple{126.0, 120.0 / 126, 95.0, 3.5});
+    CAPTURE(bpmA, speed, bpmB);
+    const auto plan = planned<FadeTransition>(steadySong(bpmA), steadySong(bpmB), {}, speed);
+    // Seconds heard since the first song starts to fall.
+    const auto first = [&](double sample) { return (sample - plan.outgoingFadeStart) / rate / speed; };
+    const auto second = [&](double sample) {
+        return first(plan.entrySample) + (sample - static_cast<double>(plan.incomingStart)) / rate;
+    };
+    const double beatA = 60 / bpmA / speed, beatB = 60 / bpmB;
+    constexpr double tolerance = 0.01; // the 20 ms steps of the marks, spread over 16 beats
+    CHECK(std::abs(first(plan.entrySample) - beatA) < tolerance);
+    CHECK(std::abs(first(plan.outgoingEnd) - 5 * beatA) < tolerance);
+    CHECK(std::abs(second(plan.incomingFull) - (beatA + 6 * std::min(beatA, beatB))) < tolerance);
+    CHECK(std::abs(second(plan.bassStart) - 4.5 * beatA) < tolerance);
+    CHECK(std::abs(second(plan.bassFull) - 5.5 * beatA) < tolerance);
+    // The whole passage, as it was told to the project owner.
+    CHECK(std::abs(second(plan.incomingFull) - total) < 0.05);
+}
+
+TEST_CASE("The incoming song follows the outgoing one at the speed at which it plays", "[transition]")
+{
+    SECTION("Two songs that fit in a group at 120 BPM, but are more than 6% apart")
+    {
+        const double speed = 120.0 / 126;
+        const auto a = steadySong(126);
+        planned<FadeTransition>(a, steadySong(114));
+        // Half and double tempo count as the same here too.
+        const double bpm = GENERATE(114.0, 228.0);
+        const auto b = steadySong(bpm);
+        const auto plan = planned<AlignedTransition>(a, b, {}, speed);
+        CHECK(std::abs(plan.incomingSpeed - 120.0 / 114) < 0.004);
+        CHECK(worstTrueErrorMs(a, b, plan, speed) < 15);
+        // The tempos are the ones of the originals.
+        CHECK(std::abs(plan.outgoingBpm - 126) < 0.5);
+        CHECK(std::abs(plan.incomingBpm - bpm) < 1);
+    }
+    SECTION("Two songs less than 6% apart that do not fit in the group")
+    {
+        const auto a = steadySong(120), b = steadySong(114);
+        planned<AlignedTransition>(a, b);
+        const auto plan = planned<FadeTransition>(a, b, {}, 1.05);
+        CHECK(std::abs(plan.neededSpeed - 126.0 / 114) < 0.004);
+    }
+    SECTION("The error between beats is the one that is heard")
+    {
+        // At 100 and 150 BPM the 20 ms steps are exact. Played 1.5 times faster, the error shrinks as much.
+        std::vector<double> seconds;
+        addBeats(seconds, 0.2, 100, 96);
+        seconds[88] += 0.06;
+        const auto a = makeSong(seconds);
+        const auto original = planned<Refusal>(a, steadySong(100, 96, 0.2));
+        const auto faster = planned<Refusal>(a, steadySong(150, 96, 0.2), {}, 1.5);
+        CHECK(std::abs(original.worstBeatErrorMs.value() / 1.5 - faster.worstBeatErrorMs.value()) < 0.5);
+    }
+}
+
+TEST_CASE("Songs more than 6% apart cross on blocks and on a beat, with one bass at a time", "[transition]")
 {
     // Close to the limit on both sides, the songs still play together.
     for (const double bpm : {100 / 0.945, 100 / 1.055})
@@ -184,20 +265,71 @@ TEST_CASE("Songs more than 6% apart fade one after the other, on blocks and at t
     const auto [bpmA, bpmB] = GENERATE(std::pair{100.0, 100 / 0.935}, std::pair{100.0, 100 / 1.065},
                                        std::pair{90.0, 128.0}, std::pair{128.0, 90.0}, std::pair{50.0, 200.0});
     CAPTURE(bpmA, bpmB);
+    // Beats of the block, beats that the songs share, beats of the first one before that, and beats of the rise, which
+    // are the ones of the faster song.
+    const auto [beats, shared, before, rise] =
+        GENERATE(std::tuple{16, 4, 1, 6}, std::tuple{8, 4, 1, 6}, std::tuple{16, 2, 1, 3}, std::tuple{32, 8, 2, 12});
+    CAPTURE(beats, shared);
     const auto a = steadySong(bpmA), b = steadySong(bpmB);
     const double beatA = 60.0 * rate / bpmA, beatB = 60.0 * rate / bpmB;
-    const auto options = GENERATE(TransitionOptions{}, TransitionOptions{32, 32, 1});
-    const auto plan = planned<FadeTransition>(a, b, options);
-    // The last block ends where the beat after the last one would be. 25 ms are the 20 ms steps, as above.
-    constexpr double tolerance = 0.025 * rate;
+    const auto plan = planned<FadeTransition>(a, b, {beats, shared});
+    constexpr double tolerance = 0.025 * rate; // the 20 ms steps, as above
+    const auto entry = static_cast<std::size_t>(96 - shared);
+    CHECK(closestBeat(a, plan.entrySample) == entry);
+    CHECK(std::abs(plan.entrySample - a.beats[entry]) < tolerance);
+    CHECK(std::abs(plan.entrySample - plan.outgoingFadeStart - before * beatA) < tolerance);
+    // The last block ends where the beat after the last one would be.
     CHECK(std::abs(plan.outgoingEnd - (a.beats.back() + beatA)) < tolerance);
-    CHECK(std::abs(plan.outgoingEnd - plan.outgoingFadeStart - options.fadeOutBeats * beatA) < tolerance);
-    CHECK(closestBeat(b, static_cast<double>(plan.incomingStart)) == 0);
-    CHECK(std::abs(static_cast<double>(plan.incomingStart) - b.beats.front()) < tolerance);
-    CHECK(std::abs(plan.incomingFade - options.fadeInBeats * beatB) < tolerance);
-    CHECK(std::abs(plan.outgoingBpm - bpmA) < 0.5);
-    CHECK(std::abs(plan.incomingBpm - bpmB) < 0.5);
+
+    const auto start = static_cast<double>(plan.incomingStart);
+    CHECK(closestBeat(b, start) == 0);
+    CHECK(std::abs(start - b.beats.front()) < tolerance);
+    CHECK(std::abs(plan.incomingFull - start - rise * std::min(beatA, beatB)) < tolerance);
+    CHECK(std::abs(plan.bassFull - plan.bassStart - beatA) < tolerance);
+    // The bass changes hands where the first song ends. It is already 20 dB down when the second bass starts.
+    CHECK(std::abs((plan.bassStart + plan.bassFull) / 2 - start - (plan.outgoingEnd - plan.entrySample)) < 1);
+    CHECK(levelAt(volumeFall(plan.outgoingFadeStart, plan.outgoingEnd), plan.entrySample + plan.bassStart - start) <
+          -20);
+
+    const double bpmTolerance = beats == 8 ? 1 : 0.5; // the 20 ms steps weigh more on fewer beats
+    CHECK(std::abs(plan.outgoingBpm - bpmA) < bpmTolerance);
+    CHECK(std::abs(plan.incomingBpm - bpmB) < bpmTolerance);
     CHECK((plan.neededSpeed < kMinSpeed || plan.neededSpeed > kMaxSpeed));
+}
+
+TEST_CASE("The volume curves sound like sine squared and fit in the project", "[transition]")
+{
+    const auto [start, end] = GENERATE(std::pair{0.0, 5.0}, std::pair{356.25, 368.25});
+    CAPTURE(start, end);
+    const auto rise = volumeRise(start, end), fall = volumeFall(start, end);
+    REQUIRE(rise.size() == 7);
+    REQUIRE(fall.size() == 7);
+    // Exact silence, so nothing is left of a song outside the passage.
+    CHECK(rise.front() == deejai::AutomationPoint{start, deejai::kMinVolumeDb});
+    CHECK(rise.back() == deejai::AutomationPoint{end, 0});
+    CHECK(fall.front() == deejai::AutomationPoint{start, 0});
+    CHECK(fall.back() == deejai::AutomationPoint{end, deejai::kMinVolumeDb});
+
+    // Half of the 1 dB that people start to notice in music. Below -40 dB the other song, near full volume, covers it.
+    constexpr double tolerance = 0.5, covered = -40;
+    double worst = 0;
+    for (int i = 1; i <= 1000; ++i)
+    {
+        const double progress = i / 1000.0;
+        const double recipe = 40 * std::log10(std::sin(progress * std::numbers::pi / 2));
+        for (const double level :
+             {levelAt(rise, std::lerp(start, end, progress)), levelAt(fall, std::lerp(end, start, progress))})
+            worst = std::max(worst, recipe >= covered ? std::abs(level - recipe) : level - covered);
+    }
+    CHECK(worst <= tolerance);
+
+    deejai::CommandBus bus;
+    REQUIRE(bus.execute(deejai::AddTrackCommand{"6f1c2c1e-6a0b-4c55-9a51-0d6f7b1f2a01", "A"}));
+    const auto track = bus.snapshot().tracks.front().id;
+    REQUIRE(bus.execute(deejai::AddAutomationPointsCommand{track, "volumeDb", rise}));
+    REQUIRE(bus.execute(deejai::AddAutomationPointsCommand{"master", "volumeDb", fall}));
+    CHECK(bus.snapshot().tracks.front().automation.front().points.size() == rise.size());
+    CHECK(bus.snapshot().master.automation.front().points.size() == fall.size());
 }
 
 TEST_CASE("The transition uses only music that is still playing", "[transition]")
@@ -218,6 +350,16 @@ TEST_CASE("The transition uses only music that is still playing", "[transition]"
         REQUIRE(a.analysis.grid.confidence.pattern == BeatPattern::LongGap);
         const auto plan = planned<AlignedTransition>(a, steadySong(120));
         CHECK(closestBeat(a, static_cast<double>(plan.outgoingStart)) == 64);
+    }
+    SECTION("The audio stops before the last beat is over")
+    {
+        addBeats(seconds, 0.25, 100, 80);
+        const auto a = makeSong(seconds, 4, 1e9, 0.2);
+        const auto plan = planned<FadeTransition>(a, steadySong(130));
+        // The passage keeps its times, so the second song still enters on a beat.
+        CHECK(closestBeat(a, plan.entrySample) == 76);
+        CHECK(std::abs(plan.entrySample - a.beats[76]) < 0.025 * rate);
+        CHECK(std::abs(plan.outgoingEnd - plan.entrySample - 4 * 0.6 * rate) < 0.025 * rate);
     }
 }
 
@@ -291,7 +433,11 @@ TEST_CASE("Options out of range and songs at different rates are errors", "[tran
     other.sampleRate = 44100;
     for (const TransitionOptions &options :
          {TransitionOptions{0}, TransitionOptions{12}, TransitionOptions{64}, TransitionOptions{16, 0},
-          TransitionOptions{16, 17}, TransitionOptions{16, 8, 0}, TransitionOptions{16, 8, 17}})
+          TransitionOptions{16, 3}, TransitionOptions{16, 16}, TransitionOptions{8, 8}})
         CHECK_THROWS_AS(planTransition(song.analysis, song.analysis, options), std::invalid_argument);
     CHECK_THROWS_AS(planTransition(song.analysis, other), std::invalid_argument);
+    for (const double speed : {0.0, -1.0, std::numeric_limits<double>::infinity()})
+        CHECK_THROWS_AS(planTransition(song.analysis, song.analysis, {}, speed), std::invalid_argument);
+    CHECK_THROWS_AS(volumeRise(4, 4), std::invalid_argument);
+    CHECK_THROWS_AS(volumeFall(4, 3), std::invalid_argument);
 }
