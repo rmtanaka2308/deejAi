@@ -62,7 +62,7 @@ O andamento vem da sequência que o Tracktion está tocando, e não do retrato. 
 
 Como esses acessos têm uma ordem única, ou o áudio vê a troca, ou a thread de mensagens vê o anúncio. A cópia em uso nunca é liberada, e quem libera nunca é o áudio. Isso não depende de o áudio estar rodando: vale com o transporte parado e com o grafo sendo refeito. Só pode haver um leitor por vez em cada canal, o que o grafo ao vivo garante. A renderização lê a cópia atual direto, porque a thread de mensagens espera por ela.
 
-Durante a reprodução, uma edição que muda o ganho no ponto que está tocando faz uma passagem de 4 ms, do último ganho que saiu até a curva, mesmo que precise de vários blocos. Depois disso o ganho segue a curva exatamente. Uma edição em outro ponto da curva não causa passagem, para não suavizar um trecho íngreme que foi desenhado assim. Em um salto, o novo ataque já recebe o ganho de destino e o transporte cuida da cauda anterior. A renderização usa a curva desde a primeira amostra e não avança a passagem da reprodução.
+Durante a reprodução, uma edição que muda o ganho no ponto que está tocando faz uma passagem de 4 ms, do último ganho que saiu até a curva, mesmo que precise de vários blocos. Depois disso o ganho segue a curva exatamente. Uma edição em outro ponto da curva não causa passagem nem recomeça a que está em andamento, para não suavizar um trecho íngreme que foi desenhado assim. Em um salto, o novo ataque já recebe o ganho de destino e o transporte cuida da cauda anterior. A renderização usa a curva desde a primeira amostra e não avança a passagem da reprodução.
 
 ### Verificação na thread de áudio
 

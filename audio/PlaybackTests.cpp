@@ -1310,6 +1310,28 @@ TEST_CASE_METHOD(LevelFixture, "A steep curve plays as drawn in any block size a
     }
 }
 
+TEST_CASE_METHOD(LevelFixture, "An edit elsewhere on the curve leaves the ramp in progress alone", "[volume]")
+{
+    const auto run = [&](bool editing) {
+        setCurve({wire::Array{0, 0}, wire::Array{8, 0}, wire::Array{12, 0}});
+        playFrom(rate);
+        // Beat 2 is playing. The channel goes silent there and the ramp starts.
+        setCurve({wire::Array{0, -120}, wire::Array{8, -120}, wire::Array{12, 0}});
+        auto heard = process(64);
+        if (editing)
+            setCurve({wire::Array{0, -120}, wire::Array{8, -120}, wire::Array{12, -3}});
+        const auto rest = process(block);
+        heard.insert(heard.end(), rest.begin(), rest.end());
+        return heard;
+    };
+    const auto alone = run(false);
+    CHECK(alone[63] > 0.01f);
+    // 4 ms after the first edit nothing may be heard, however many edits came in between.
+    for (int i = 192; i < int(alone.size()); ++i)
+        REQUIRE(alone[i] == 0);
+    CHECK(run(true) == alone);
+}
+
 TEST_CASE_METHOD(LevelFixture, "A tempo change during playback keeps the curve on the beat that is playing", "[volume]")
 {
     // Playback is at beat 3. At 180 BPM the same sample would be beat 4.5, where the curve is silent.

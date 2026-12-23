@@ -24,10 +24,10 @@ class PlaybackGain final : public tracktion::Plugin
         double ratio;
         int length;
     };
-    // Leads from the last gain heard to the curve after an edit.
+    // Leads from the last gain heard to the curve after an edit. `target` is where the curve was at that sample.
     struct Fade
     {
-        double from = 0, last = 0;
+        double from = 0, last = 0, target = 0;
         int remaining = 0;
     };
 
@@ -63,14 +63,14 @@ class PlaybackGain final : public tracktion::Plugin
             if (line.ratio == 1 && fade.remaining == 0)
             {
                 buffer.applyGain(start, count, static_cast<float>(line.gain));
-                fade.last = line.gain;
+                fade.last = fade.target = line.gain;
                 continue;
             }
             auto *const *channels = buffer.getArrayOfWritePointers();
             double gain = line.gain;
             for (int i = start; i < start + count; ++i, gain *= line.ratio)
             {
-                fade.last = gain;
+                fade.last = fade.target = gain;
                 if (fade.remaining > 0)
                     fade.last = fade.from + (gain - fade.from) * (1 - double(--fade.remaining) / fadeLength);
                 for (int channel = 0; channel < buffer.getNumChannels(); ++channel)
@@ -160,10 +160,14 @@ class PlaybackGain final : public tracktion::Plugin
         }
         else if (heard != level.version)
         {
-            // An edit elsewhere on the curve changes nothing here, so it must not smooth what was drawn.
+            // An edit elsewhere on the curve changes nothing here: it must not smooth what was drawn, nor
+            // restart a ramp in progress. So compare with the old curve, not with the gain heard.
             const double expected = gainAt(level, position - 1, samplesPerBeat).gain;
-            live.from = live.last;
-            live.remaining = std::abs(live.last - expected) > 1e-6 ? fadeLength : 0;
+            if (std::abs(live.target - expected) > 1e-6)
+            {
+                live.from = live.last;
+                live.remaining = fadeLength;
+            }
         }
         heard = level.version;
         apply(level, context, position, samplesPerBeat, live);

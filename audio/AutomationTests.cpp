@@ -2,6 +2,7 @@
 #include "AutomationLine.h"
 #include <array>
 #include <catch2/catch_test_macros.hpp>
+#include <chrono>
 #include <limits>
 #include <thread>
 
@@ -37,6 +38,50 @@ TEST_CASE("A curve reads as straight lines held at both ends", "[volume]")
         CHECK(automationAt(single, sample, samplesPerBeat).value == -9);
     CHECK(automationAt(single, 48000, samplesPerBeat).length == std::numeric_limits<int>::max());
 }
+
+#if defined(_MSC_VER) && _ITERATOR_DEBUG_LEVEL == 2
+TEST_CASE("Reading a curve never takes the lock behind debug iterators", "[volume]")
+{
+    // MSVC registers every std::vector iterator under one global lock in Debug builds. Any thread may hold it, so
+    // the audio thread must read curves without creating iterators.
+    AudioHandoff<std::vector<AutomationPoint>> handoff{{{0, 0}, {4, -6}}};
+    enum Stage
+    {
+        starting,
+        ready,
+        locked,
+        finished
+    };
+    std::atomic<Stage> stage{starting};
+    double value = 0;
+    std::thread audio([&] {
+        stage.store(ready);
+        while (stage.load() != locked)
+            std::this_thread::yield();
+        {
+            const AudioHandoff<std::vector<AutomationPoint>>::Reading reading(handoff);
+            value = automationAt(*reading, 48000, 24000).value;
+        }
+        stage.store(finished);
+    });
+    while (stage.load() != ready)
+        std::this_thread::yield();
+    bool waited = true;
+    {
+        const std::_Lockit held(_LOCK_DEBUG);
+        stage.store(locked);
+        const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(2);
+        while (waited && std::chrono::steady_clock::now() < deadline)
+        {
+            std::this_thread::yield();
+            waited = stage.load() != finished;
+        }
+    }
+    audio.join();
+    CHECK_FALSE(waited);
+    CHECK(value == -3);
+}
+#endif
 
 // Records its own destruction where a reader can still look after the memory is gone.
 struct Tracked
