@@ -41,13 +41,14 @@ Algumas regras também são checadas por máquina: a CI e as regras de bloqueio 
 ## Fluxo de uma tarefa
 
 1. Cada tarefa é uma issue, com os códigos RF e RNF que cobre e os critérios de aceite.
-2. Um branch por tarefa, saído da `main`: `feat/…`, `fix/…`, `docs/…` ou `chore/…`.
+2. Um branch por tarefa, saído da `develop`: `feat/…`, `fix/…`, `docs/…` ou `chore/…`.
 3. **Testes de aceite primeiro.** Antes de escrever o código, o autor escreve poucos testes que dizem quando a tarefa está pronta, de preferência de ponta a ponta ou de renderização. Mostra quais falham hoje e por quê, e para. Claude aprova os testes antes do código, porque é mais barato corrigir um mal-entendido nesse ponto. Depois de aprovados, eles só mudam com explicação no pull request. Vale para tarefa de código com comportamento novo; correção pequena, documentação e configuração podem pular.
 4. Mudança pequena, só o que a tarefa pede. Problema encontrado fora do escopo vira issue nova.
 5. Antes de abrir ou atualizar o pull request, rode `scripts/check.sh --rapido` e os testes da área que você mudou (`--so`). O resto fica com a CI. Diga no pull request o que você rodou.
-   - A etiqueta `sem-build` faz a CI do pull request pular a compilação e os testes; a formatação continua, e a `main` compila tudo depois de integrar. Vale só para o commit em que foi colocada: um commit novo compila de novo, e para pular outra vez é preciso tirar e colocar a etiqueta. Serve para mudança que não altera o que roda, como comentários. Só o dono do projeto decide usá-la: nenhum agente a coloca sem que ele peça naquele pull request.
+   - A etiqueta `sem-build` faz a CI do pull request pular a compilação e os testes; a formatação continua, e a `develop` compila tudo depois de integrar. Vale só para o commit em que foi colocada: um commit novo compila de novo, e para pular outra vez é preciso tirar e colocar a etiqueta. Serve para mudança que não altera o que roda, como comentários. Só o dono do projeto decide usá-la: nenhum agente a coloca sem que ele peça naquele pull request.
 6. Um pull request por tarefa, dizendo o que mudou, como foi testado e o que **não** foi verificado. Prefira pull requests pequenos, por volta de 800 linhas sem contar arquivo gerado; acima disso, divida se der para revisar melhor em partes que funcionam sozinhas.
-7. Entra na `main` com CI verde, a revisão descrita em [Papéis](#papéis) e comentários resolvidos. Mudança em uma área que o dono do projeto decide espera a aprovação dele.
+7. Entra na `develop` com CI verde, a revisão descrita em [Papéis](#papéis) e comentários resolvidos. Mudança em uma área que o dono do projeto decide espera a aprovação dele.
+8. Só o dono do projeto decide quando a `develop` vai para a `main`, que é a versão que ele testou e aprovou. A `main` fica trancada no GitHub: nenhum pull request entra direto nela.
 
 Nunca desligue, pule ou afrouxe um teste para a CI passar. Nunca diga que testou algo que não executou. Se algo de que você precisa estiver inacessível ou um teste parecer errado, envie o que tem e diga o que está bloqueando, em vez de contornar.
 
