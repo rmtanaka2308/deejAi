@@ -93,6 +93,9 @@ constexpr double kMaxClockDrift = 0.0012;
 // Containers that store milliseconds put consecutive timestamps up to 1 ms off, on either side.
 constexpr double kPtsRoundingSec = 0.002;
 constexpr double kLostPacketStepSec = 0.003;
+// How fast a small jump is forgotten: 1 ms every 5 s. Without it, timestamps that stay late for seconds and come
+// back add up their errors when the clock also drifts, and a hole opens in continuous audio.
+constexpr double kLostPacketForgetRate = 0.0002;
 
 constexpr int kMaxResamplerChunkFrames = 65536;
 
@@ -635,6 +638,7 @@ class ContainerClock
     struct Reading
     {
         double levelSec = 0.0;   // The lead, without the oscillation of this one frame.
+        double medianSec = 0.0;  // The middle of the leads of this frame and the ones after it.
         double lowestSec = 0.0;  // The lead that the frames after it confirm.
         double missingSec = 0.0; // The part of the level that is not drift.
         bool isPause = false;
@@ -653,20 +657,23 @@ class ContainerClock
         // A healthy file keeps its exact timestamp. The middle of the group is only for frames that disagree.
         const auto agrees = [&](double lead) { return std::abs(lead - leads.front()) <= kPtsRoundingSec; };
         const auto next = leads.begin() + 1;
+        reading.medianSec = median(sorted);
         reading.levelSec = std::all_of(next, next + std::min<std::ptrdiff_t>(2, leads.end() - next), agrees)
                                ? leads.front()
-                               : median(sorted);
+                               : reading.medianSec;
         reading.missingSec = reading.levelSec - driftSec_;
         reading.isPause = stepSec > kContainerTimelineGapStepThresholdSec &&
                           leads.front() - driftSec_ > kContainerTimelineGapAnchorThresholdSec &&
                           reading.lowestSec - driftSec_ > kContainerTimelineGapAnchorThresholdSec - kPtsRoundingSec;
 
         // No clear jump adds up to the lead, yet it grew faster than a clock drifts: packets were lost one by
-        // one, hidden by the oscillation, and what was taken for drift meanwhile was lost audio too.
+        // one, and part of what was taken for drift meanwhile was lost audio too. Only part of it: after a long
+        // time, most of it is real drift.
         if (reading.isPause && !history_.empty() &&
-            reading.lowestSec - maxHistory() < kContainerTimelineGapAnchorThresholdSec - kPtsRoundingSec)
+            reading.lowestSec - lostSec_ - maxHistory() < kContainerTimelineGapAnchorThresholdSec - kPtsRoundingSec)
         {
-            reading.missingSec = reading.levelSec - driftAtLastFillSec_;
+            reading.missingSec += std::clamp(driftSec_ - driftAtLastFillSec_, -kContainerTimelineGapAnchorThresholdSec,
+                                             kContainerTimelineGapAnchorThresholdSec);
         }
         return reading;
     }
@@ -689,6 +696,11 @@ class ContainerClock
             std::sort(sorted.begin(), sorted.end());
             lostSec_ = reading.levelSec - median(sorted);
         }
+
+        // A lost packet never comes back, but a late timestamp does. So the memory never exceeds what the timestamps
+        // are above the drift. Otherwise it would pull the drift below them, and the next step would look like a pause.
+        lostSec_ = std::max(0.0, std::min(lostSec_ - kLostPacketForgetRate * unreadAudioSec_,
+                                          reading.medianSec - driftSec_ - kPtsRoundingSec));
 
         if (history_.size() == kContainerHistoryFrames)
             history_.erase(history_.begin());

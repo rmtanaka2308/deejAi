@@ -781,6 +781,27 @@ TEST_CASE("A clock that drifts and oscillates at once opens no holes", "[robustn
     CHECK_FALSE(hasSilentGap(imported.wav.interleaved, 1, 0, imported.wav.numFrames, 40));
 }
 
+TEST_CASE("Timestamps that stay late for seconds and come back open no holes", "[robustness]")
+{
+    // Nothing is missing. A step up looks like a lost packet, and only the step back tells them apart.
+    const double lateMs = GENERATE(10.0, 20.0);
+    const double periodSec = GENERATE(5.0, 20.0);
+    CAPTURE(lateMs, periodSec);
+
+    ScopedTempDir tmp("timestamp_plateaus");
+    MkvRecording recording;
+    recording.segments = {{0.0, 600.0}};
+    recording.clickSec = 595.0;
+    recording.timestampErrorMs = [=](std::int64_t, double sec) {
+        return static_cast<std::int64_t>(sec / periodSec) % 2 == 1 ? lateMs : 0.0;
+    };
+
+    const auto imported = importRecording(recording, tmp);
+    CHECK(imported.result.info->warningCount == 0);
+    CHECK(imported.result.info->durationSamples == 4800000);
+    CHECK(firstDifference(imported, recordedAudio(recording)) == -1);
+}
+
 TEST_CASE("One packet with an early timestamp does not delay the rest", "[robustness]")
 {
     ScopedTempDir tmp("isolated_jump");
@@ -942,6 +963,19 @@ TEST_CASE("Real pauses and lost packets still become silence", "[robustness]")
 
         const auto imported = importRecording(recording, tmp);
         CHECK(std::abs(imported.clickFrame() - 4792000) <= loss.allowedFrames);
+    }
+
+    SECTION("Packets lost after minutes of drift do not bring the drift back as silence")
+    {
+        // 0.6 s of drift, then 20 ms lost every 2 s in the last 10 s.
+        recording.samplesPerPacket = 160;
+        recording.segments = {{0.0, 600.0}};
+        recording.clickSec = 599.0;
+        recording.timestampErrorMs = driftWithDelay(0.001, 0);
+        recording.isLost = [](std::int64_t packet) { return packet >= 29500 && packet % 100 == 99; };
+
+        const auto imported = importRecording(recording, tmp);
+        CHECK(std::abs(imported.clickFrame() - 4792000) <= 400);
     }
 }
 
