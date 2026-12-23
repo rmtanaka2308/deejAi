@@ -37,6 +37,9 @@ struct AtomicWriteOptions
     int maxSwapRetries = 5;
     int initialRetryDelayMs = 20;
     ReplaceMode replaceMode = ReplaceMode::ReplaceExisting;
+    // With ReplaceExisting, called right before each attempt to replace the target. Returning an error keeps the
+    // target; BusyOrLocked is tried again like a busy target.
+    std::function<std::optional<StorageError>()> confirmReplace;
     // Test hook invoked immediately before each stage executes. Returning an error
     // aborts the write at that stage so callers can verify rollback/atomicity.
     std::function<std::optional<StorageError>(AtomicWriteStage, const std::filesystem::path &tempPath)> faultHook;

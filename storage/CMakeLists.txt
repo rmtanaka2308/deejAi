@@ -1,6 +1,7 @@
 add_library(storage
     PathUtils.cpp
     AtomicFile.cpp
+    FolderLock.cpp
     ProjectCodec.cpp
     Autosave.cpp
     ProjectSession.cpp)

@@ -294,7 +294,8 @@ TEST_CASE("Round-trip preserves random projects, oversized fades, UTF-8 text, an
     for (std::uint32_t seed : {1U, 42U, 1337U, 9999U})
     {
         const auto dir = temp.path / utf8ToPath("random-" + std::to_string(seed));
-        ProjectSession session;
+        std::optional<ProjectSession> owner(std::in_place);
+        auto &session = *owner;
         ProjectInit init{
             generateId(), "Projeto \xC3\x81udio \xF0\x9F\x8E\xB5 #" + std::to_string(seed), 48000, 124.5, {4, 4}};
         REQUIRE(session.createProject(dir, init).ok);
@@ -340,6 +341,7 @@ TEST_CASE("Round-trip preserves random projects, oversized fades, UTF-8 text, an
         REQUIRE(firstJson.find("\n  \"") != std::string::npos);
         REQUIRE(firstJson.back() == '\n');
 
+        owner.reset(); // A project opens in one session at a time.
         ProjectSession reopened;
         auto openRes = reopened.openProject(dir);
         REQUIRE(openRes.ok);

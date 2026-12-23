@@ -36,6 +36,14 @@ namespace deejai
 //     a notification are deferred rather than discarded.
 //   - Destroying ProjectSession waits for any in-flight disk write to finish
 //     and is safe even when triggered from inside an async completion callback.
+//   - A project folder is open in one session at a time on this computer, whatever
+//     the process or the path used: anywhere else, opening, creating or saving
+//     there fails with StorageErrorCode::ProjectInUse. The folder is free again when
+//     the session switches projects, is destroyed, or its process ends.
+//   - Saving never replaces a projeto.json that someone else changed: it fails with
+//     StorageErrorCode::ProjectChangedOnDisk unless called with
+//     ExternalChangePolicy::Overwrite. The messages of these two errors are in
+//     Portuguese, ready to be shown.
 class ProjectSession
 {
   public:
