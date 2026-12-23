@@ -21,14 +21,15 @@ enum class WavOpenStatus
     Corrupted,
 };
 
-// Streams the mono or stereo 32-bit float WAV and RF64 files that WavWriter writes.
+// Streams the mono or stereo 32-bit float WAV and RF64 files that WavWriter writes. Damaged samples, which are not
+// finite or too large to be sound, come out as silence, so that every part of the program hears the same song.
 class WavReader
 {
   public:
     using ByteSink = std::function<void(std::span<const std::uint8_t>)>;
 
-    // The sink receives every byte of the file once and in order, up to the size that it had when it was opened, if
-    // the song is read to the end and readRest() is called. It may throw to stop the reading.
+    // The sink receives every byte of the file as it is, once and in order, up to the size that it had when it was
+    // opened, if the song is read to the end and readRest() is called. It may throw to stop the reading.
     explicit WavReader(ByteSink sink = {}) : sink_(std::move(sink))
     {
     }
@@ -51,12 +52,11 @@ class WavReader
         return frames_;
     }
 
-    // Fills exactly frameCount interleaved frames, with silence past the end of the song. Samples that are not
-    // finite, or too large to be sound, also become silence.
+    // Fills exactly frameCount interleaved frames, with silence past the end of the song.
     bool readInterleaved(float *destination, std::size_t frameCount, std::string &errorMessage);
 
-    // Reads the next interleaved frames exactly as they are in the file. The block is empty at the end of the song and
-    // valid until the next call. Do not mix with readInterleaved.
+    // Reads the next interleaved frames. The block is empty at the end of the song and valid until the next call. Do
+    // not mix with readInterleaved.
     bool nextBlock(std::span<const float> &block, std::string &errorMessage);
 
     // Reads what the file has after the song.

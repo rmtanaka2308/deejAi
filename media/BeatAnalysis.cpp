@@ -1,5 +1,7 @@
 #include "BeatAnalysis.h"
 #include "LogMel.h"
+#include "PlatformFile.h"
+#include "Sha256.h"
 
 #define ORT_API_MANUAL_INIT
 #include <onnxruntime_cxx_api.h>
@@ -26,7 +28,7 @@ std::string_view beatRuntimeVersion()
         const auto *base = OrtGetApiBase();
         const auto *api = base->GetApi(ORT_API_VERSION);
         if (!api)
-            throw std::runtime_error(std::string("Incompatible ONNX Runtime version: ") + base->GetVersionString());
+            throw BeatModelUnavailable(std::string("Incompatible ONNX Runtime version: ") + base->GetVersionString());
         Ort::InitApi(api);
         return std::string_view(base->GetVersionString());
     }();
@@ -71,19 +73,47 @@ std::vector<float> resample(std::span<const float> mono, int rate)
     }
 }
 
+std::vector<std::uint8_t> readPinnedModel(const std::filesystem::path &path, const AnalysisControl &control)
+{
+    SourceFile file;
+    std::string message;
+    if (!file.open(path, message))
+        throw BeatModelUnavailable(message);
+    // Another file may be huge.
+    constexpr std::uint64_t largestModel = 256U << 20;
+    std::vector<std::uint8_t> bytes(static_cast<std::size_t>(std::min(file.size(), largestModel)));
+    Sha256 hash;
+    for (std::size_t done = 0, got = 0; done < bytes.size(); done += got)
+    {
+        control.throwIfCancelled();
+        if (!file.read(bytes.data() + done, std::min<std::size_t>(bytes.size() - done, 1U << 20), got, message))
+            throw BeatModelUnavailable(message);
+        if (got == 0)
+            break;
+        hash.update(bytes.data() + done, got);
+    }
+    if (hash.hexDigest() != DEEJAI_BEAT_MODEL_SHA256)
+        throw BeatModelUnavailable("The file is not the expected beat model");
+    return bytes;
+}
+
+// The runtime copies the weights, so the bytes of the file are gone before the memory peak of the analysis.
+Ort::Session openModel(const Ort::Env &env, const std::filesystem::path &path, const AnalysisControl &control)
+{
+    const auto bytes = readPinnedModel(path, control);
+    Ort::SessionOptions options;
+    options.SetIntraOpNumThreads(4);
+    options.DisableCpuMemArena();
+    return Ort::Session(env, bytes.data(), bytes.size(), options);
+}
+
 struct Logits
 {
     std::vector<float> beats, downbeats;
 };
 
-Logits infer(std::span<const float> mel, const std::filesystem::path &modelPath, const AnalysisControl &control)
+Logits infer(std::span<const float> mel, Ort::Session &session, const AnalysisControl &control)
 {
-    beatRuntimeVersion();
-    Ort::Env env(ORT_LOGGING_LEVEL_WARNING, "deejAi");
-    Ort::SessionOptions options;
-    options.SetIntraOpNumThreads(4);
-    options.DisableCpuMemArena();
-    Ort::Session session(env, modelPath.c_str(), options);
     const auto memory = Ort::MemoryInfo::CreateCpu(OrtDeviceAllocator, OrtMemTypeDefault);
     const char *inputs[] = {"spectrogram"};
     const char *outputs[] = {"beat_logits", "downbeat_logits"};
@@ -171,10 +201,13 @@ BeatAnalysis analyzeBeats(std::span<const float> mono, int sampleRate, const std
     if (mono.empty())
         return {};
     control.throwIfCancelled();
+    beatRuntimeVersion();
+    const Ort::Env env(ORT_LOGGING_LEVEL_WARNING, "deejAi");
+    auto session = openModel(env, modelPath, control);
     const auto audio = resample(mono, sampleRate);
     if (audio.empty())
         return {};
-    const auto logits = infer(detail::logMel(audio), modelPath, control);
+    const auto logits = infer(detail::logMel(audio), session, control);
     const auto beats = peaks(logits.beats);
     BeatAnalysis result;
     result.bpm = tempo(beats);

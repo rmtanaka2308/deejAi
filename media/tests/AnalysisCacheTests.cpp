@@ -328,33 +328,37 @@ TEST_CASE("A model that changes during the analysis never decides the result or 
     CHECK(accepted > 0);
 }
 
-TEST_CASE("A sample too loud to be sound counts as silence, as in the time stretch", "[analysis]")
+TEST_CASE("A damaged sample counts as silence, as in the time stretch", "[analysis]")
 {
     const ScopedTempDir temp("analysis_damage");
     const auto mono = drums(12, 120);
     std::vector<float> stereo;
     for (const float sample : mono)
         stereo.insert(stereo.end(), {sample, sample});
-    const auto analyzeWith = [&](const std::string &name, float left, float right) {
-        // One sample of each channel, at different moments.
-        stereo[2 * rate] = left;
-        stereo[2 * (5 * rate) + 1] = right;
+    // The limit is 1e6, 120 dB above full scale.
+    constexpr auto infinity = std::numeric_limits<float>::infinity();
+    const std::array damage{1e20f, -1.1e6f, std::numeric_limits<float>::quiet_NaN(), infinity, -infinity};
+    const auto analyzeWith = [&](const std::string &name, bool damaged) {
+        // One sample at a time, a second and a half apart, in one channel and then in the other.
+        for (std::size_t i = 0; i < damage.size(); ++i)
+            stereo[(i + 1) * 3 * rate + i % 2] = damaged ? damage[i] : 0;
         const auto wav = temp.path() / (name + ".wav");
         writePcmWavFile(wav, rate, 2, stereo, true);
-        return analyzeAudio({wav, temp.path() / "cache", beatModelPath(), {}});
+        const auto result = analyzeAudio({wav, temp.path() / "cache", beatModelPath(), {}});
+        INFO((result.error ? result.error->message : ""));
+        REQUIRE(result.status == AnalyzeStatus::Ok);
+        CHECK(result.cached);
+        // The hash still describes the file as it is.
+        CHECK(result.analysis->audioSha256 == referenceSha256(wav));
+        CHECK(result.analysis->beats.beats.size() == 24);
+        return *result.analysis;
     };
-    const auto silent = analyzeWith("silent", 0, 0);
-    REQUIRE(silent.analysis);
-    REQUIRE(silent.analysis->beats.beats.size() == 24);
-
-    // The limit is 1e6, 120 dB above full scale.
-    const auto damaged = analyzeWith("damaged", 1e20f, -1.1e6f);
-    REQUIRE(damaged.status == AnalyzeStatus::Ok);
-    CHECK(damaged.cached);
-    CHECK(damaged.analysis->beats.beats.size() == 24);
-    CHECK(damaged.analysis->beats == silent.analysis->beats);
-    CHECK(damaged.analysis->grid == silent.analysis->grid);
-    CHECK(damaged.analysis->keyEnergy == silent.analysis->keyEnergy);
+    const auto silent = analyzeWith("silent", false);
+    const auto damaged = analyzeWith("damaged", true);
+    CHECK(damaged.audioSha256 != silent.audioSha256);
+    CHECK(damaged.beats == silent.beats);
+    CHECK(damaged.grid == silent.grid);
+    CHECK(damaged.keyEnergy == silent.keyEnergy);
 }
 
 TEST_CASE("Progress reaches 1 only on success, and exceptions from callbacks do not escape", "[analysis]")
