@@ -4,8 +4,8 @@
 
 #include <algorithm>
 #include <cmath>
-#include <iterator>
 #include <limits>
+#include <map>
 #include <unordered_map>
 #include <unordered_set>
 
@@ -245,7 +245,7 @@ std::optional<CommandError> validateAutomationPoint(const AutomationPoint &point
 struct AutomationTarget
 {
     juce::ValueTree curves;
-    // Invalid when the parameter has no curve yet.
+    // Invalid when the parameter never had a curve, and without points after it is cleared.
     juce::ValueTree curve;
     ValueRange range{};
     std::optional<CommandError> error;
@@ -280,6 +280,117 @@ AutomationTarget findAutomation(const juce::ValueTree &root, const Id &targetId,
     out.curves = owner.getChildWithName(kAutomation);
     out.curve = out.curves.getChildWithProperty(kParamName, toJuceString(param));
     return out;
+}
+
+// The value of a beat on each side of an edit. Empty means the curve has no point there.
+struct AutomationChange
+{
+    std::optional<double> before;
+    std::optional<double> after;
+};
+using AutomationChanges = std::map<double, AutomationChange>;
+
+bool isBeforeBeat(const AutomationPoint &point, double beat)
+{
+    return point.beat < beat;
+}
+
+std::optional<double> valueAt(const std::vector<AutomationPoint> &points, double beat)
+{
+    const auto it = std::lower_bound(points.begin(), points.end(), beat, isBeforeBeat);
+    if (it == points.end() || it->beat != beat)
+        return std::nullopt;
+    return it->value;
+}
+
+// Undo step of one curve. It keeps only the points that changed, because the history has no
+// limit and a whole version of the curve per edit could exhaust the memory.
+class AutomationEdit final : public juce::UndoableAction
+{
+  public:
+    AutomationEdit(juce::ValueTree curveToEdit, AutomationChanges initialChanges)
+        : curve(std::move(curveToEdit)), changes(std::move(initialChanges))
+    {
+    }
+
+    bool perform() override
+    {
+        apply(changes, &AutomationChange::after);
+        return true;
+    }
+
+    bool undo() override
+    {
+        apply(changes, &AutomationChange::before);
+        return true;
+    }
+
+    bool edits(const juce::ValueTree &other) const
+    {
+        return curve == other;
+    }
+
+    // Applies a later edit of the same step and folds it into this one.
+    void extend(const AutomationChanges &newer)
+    {
+        apply(newer, &AutomationChange::after);
+        for (const auto &[beat, change] : newer)
+        {
+            const auto [it, added] = changes.try_emplace(beat, change);
+            if (added)
+                continue;
+            it->second.after = change.after;
+            if (it->second.before == it->second.after)
+                changes.erase(it);
+        }
+    }
+
+  private:
+    void apply(const AutomationChanges &edit, std::optional<double> AutomationChange::*side)
+    {
+        const auto &current = readPoints(curve);
+        std::vector<AutomationPoint> next;
+        next.reserve(current.size() + edit.size());
+        auto from = current.begin();
+        for (const auto &[beat, change] : edit)
+        {
+            const auto to = std::lower_bound(from, current.end(), beat, isBeforeBeat);
+            next.insert(next.end(), from, to);
+            from = to != current.end() && to->beat == beat ? to + 1 : to;
+            if (const auto &value = change.*side)
+                next.push_back({beat, *value});
+        }
+        next.insert(next.end(), from, current.end());
+        curve.setProperty(kPoints, toPointsVar(std::move(next)), nullptr);
+    }
+
+    juce::ValueTree curve;
+    AutomationChanges changes;
+};
+
+// JUCE only merges an action with the one right before it, so edits that alternate curves
+// would pile up. All edits of a curve in the same undo step go into one action instead. The
+// order among actions does not matter, because no other action reads or changes the points.
+void editCurve(const juce::ValueTree &curve, AutomationChanges changes, juce::UndoManager *um)
+{
+    if (um == nullptr)
+    {
+        AutomationEdit(curve, std::move(changes)).perform();
+        return;
+    }
+    juce::Array<const juce::UndoableAction *> step;
+    um->getActionsInCurrentTransaction(step);
+    for (const auto *action : step)
+    {
+        const auto *edit = dynamic_cast<const AutomationEdit *>(action);
+        if (edit != nullptr && edit->edits(curve))
+        {
+            // JUCE owns the action and only exposes it as const.
+            const_cast<AutomationEdit *>(edit)->extend(changes);
+            return;
+        }
+    }
+    um->perform(new AutomationEdit(curve, std::move(changes)));
 }
 
 juce::ValueTree findMixerChannel(const juce::ValueTree &root, const Id &targetId)
@@ -1180,32 +1291,32 @@ ExecutionOutcome execute(juce::ValueTree &root, juce::UndoManager *um, const Add
             return ExecutionOutcome::failure(err->code, std::move(err->message));
         point = {quantizeDouble(point.beat), quantizeDouble(point.value)};
     }
-    const auto byBeat = [](const AutomationPoint &a, const AutomationPoint &b) { return a.beat < b.beat; };
-    std::sort(points.begin(), points.end(), byBeat);
+    std::sort(points.begin(), points.end(),
+              [](const AutomationPoint &a, const AutomationPoint &b) { return a.beat < b.beat; });
     // Two values for one beat may be an attempt at a jump. Keeping one would silently drop the other.
     if (std::adjacent_find(points.begin(), points.end(), [](const AutomationPoint &a, const AutomationPoint &b) {
             return a.beat == b.beat;
         }) != points.end())
         return ExecutionOutcome::failure(ErrorCode::InvalidValue, "points must not repeat a beat");
 
-    if (target.curve.isValid())
+    AutomationChanges changes;
+    for (const auto &point : points)
     {
-        const auto &current = readPoints(target.curve);
-        std::vector<AutomationPoint> merged;
-        merged.reserve(current.size() + points.size());
-        // On equal beats set_union keeps the element of the first range, which is the new value.
-        std::set_union(points.begin(), points.end(), current.begin(), current.end(), std::back_inserter(merged),
-                       byBeat);
-        if (merged == current)
-            return ExecutionOutcome::noOp();
-        points = std::move(merged);
+        const auto current = target.curve.isValid() ? valueAt(readPoints(target.curve), point.beat) : std::nullopt;
+        if (current != point.value)
+            changes.emplace_hint(changes.end(), point.beat, AutomationChange{current, point.value});
     }
+    if (changes.empty())
+        return ExecutionOutcome::noOp();
 
     notifyMutate(beforeMutate);
-    if (target.curve.isValid())
-        target.curve.setProperty(kPoints, toPointsVar(std::move(points)), um);
-    else
-        target.curves.appendChild(createCurveTree(cmd.param, std::move(points)), um);
+    if (!target.curve.isValid())
+    {
+        // An empty curve does not exist for readers, so only its points need to be undoable.
+        target.curve = createCurveTree(cmd.param, {});
+        target.curves.appendChild(target.curve, nullptr);
+    }
+    editCurve(target.curve, std::move(changes), um);
     return ExecutionOutcome::mutated({cmd.targetId});
 }
 
@@ -1215,11 +1326,15 @@ ExecutionOutcome execute(juce::ValueTree &root, juce::UndoManager *um, const Cle
     auto target = findAutomation(root, cmd.targetId, cmd.param);
     if (target.error)
         return ExecutionOutcome::failure(target.error->code, std::move(target.error->message));
-    if (!target.curve.isValid())
+    if (!target.curve.isValid() || readPoints(target.curve).empty())
         return ExecutionOutcome::noOp();
 
+    AutomationChanges changes;
+    for (const auto &point : readPoints(target.curve))
+        changes.emplace_hint(changes.end(), point.beat, AutomationChange{point.value, std::nullopt});
+
     notifyMutate(beforeMutate);
-    target.curves.removeChild(target.curve, um);
+    editCurve(target.curve, std::move(changes), um);
     return ExecutionOutcome::mutated({cmd.targetId});
 }
 

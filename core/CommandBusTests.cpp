@@ -1,8 +1,11 @@
 #include "CommandBus.h"
+#include "CommandExecutor.h"
+#include "ValueTreeSchema.h"
 
 #include <algorithm>
 #include <catch2/catch_approx.hpp>
 #include <catch2/catch_test_macros.hpp>
+#include <catch2/generators/catch_generators.hpp>
 #include <cmath>
 #include <cstdio>
 #include <limits>
@@ -1558,4 +1561,125 @@ TEST_CASE("Snapshots with broken automation are refused", "[command_bus][automat
         REQUIRE_FALSE(master);
         CHECK(master.error->code == cases[i].second);
     }
+}
+
+TEST_CASE("Automation history keeps changes, not a version of the curve per edit", "[command_bus][automation]")
+{
+    auto root = schema::createProjectTree({generateId()});
+    const auto track = generateId();
+    REQUIRE(internal::applyCommand(root, nullptr, AddTrackCommand{track, "A"}).ok);
+    std::vector<AutomationPoint> curve;
+    for (int i = 0; i < 500; ++i)
+        curve.push_back({double(i), 0});
+    for (const auto &target : {track, Id{"master"}})
+        REQUIRE(internal::applyCommand(root, nullptr, AddAutomationPointsCommand{target, "volumeDb", curve}).ok);
+
+    juce::UndoManager history(std::numeric_limits<int>::max(), std::numeric_limits<int>::max());
+    // Every version of the points that ever existed. A count above ours means something else keeps it.
+    std::vector<juce::ReferenceCountedObjectPtr<juce::ReferenceCountedObject>> versions;
+    const auto edit = [&](const Command &command) {
+        REQUIRE(internal::applyCommand(root, &history, command).changed);
+        for (const auto &owner :
+             {root.getChildWithName(schema::kTracks).getChild(0), root.getChildWithName(schema::kMaster)})
+            for (const auto &node : owner.getChildWithName(schema::kAutomation))
+                versions.emplace_back(node[schema::kPoints].getObject());
+    };
+    const auto kept = [&] {
+        std::sort(versions.begin(), versions.end(), [](const auto &a, const auto &b) { return a.get() < b.get(); });
+        versions.erase(std::unique(versions.begin(), versions.end()), versions.end());
+        return std::count_if(versions.begin(), versions.end(),
+                             [](const auto &v) { return v->getReferenceCount() > 1; });
+    };
+    const auto before = schema::readSnapshot(root);
+
+    SECTION("One step that alternates curves, as in a group or a drag")
+    {
+        const bool rewrite = GENERATE(false, true);
+        CAPTURE(rewrite);
+        history.beginNewTransaction();
+        for (int i = 0; i < 40; ++i)
+        {
+            const auto target = i % 2 == 0 ? track : Id{"master"};
+            if (rewrite)
+            {
+                // The documented way to move a point to another beat.
+                edit(ClearAutomationCommand{target, "volumeDb"});
+                curve.back().beat = 1000 + i;
+                edit(AddAutomationPointsCommand{target, "volumeDb", curve});
+            }
+            else
+                edit(AddAutomationPointsCommand{target, "volumeDb", {{0, -1.0 - i}}});
+        }
+        CHECK(kept() == 2);
+        // One entry per curve, however many edits it had.
+        CHECK(history.getNumActionsInCurrentTransaction() == 2);
+        const auto after = schema::readSnapshot(root);
+        REQUIRE(history.undo());
+        CHECK(schema::readSnapshot(root) == before);
+        REQUIRE(history.redo());
+        CHECK(schema::readSnapshot(root) == after);
+    }
+    SECTION("Separate edits")
+    {
+        for (int i = 0; i < 40; ++i)
+        {
+            history.beginNewTransaction();
+            edit(AddAutomationPointsCommand{track, "volumeDb", {{double(i), -1}}});
+        }
+        CHECK(kept() == 2);
+        while (history.undo())
+        {
+        }
+        CHECK(schema::readSnapshot(root) == before);
+    }
+}
+
+TEST_CASE("One undo restores curves that were alternated, replaced or removed", "[command_bus][automation]")
+{
+    const bool drag = GENERATE(false, true);
+    CAPTURE(drag);
+    Fixture f;
+    for (const auto &target : {f.trackA, Id{"master"}})
+        REQUIRE(f.bus.execute(AddAutomationPointsCommand{target, "volumeDb", {{0, -1}, {4, -2}, {8, -3}}}).ok);
+    const auto before = f.bus.snapshot();
+    std::vector<Command> commands;
+    for (int i = 0; i < 6; ++i)
+        for (const auto &target : {f.trackA, f.trackB, Id{"master"}})
+        {
+            commands.emplace_back(AddAutomationPointsCommand{target, "volumeDb", {{4, -10.0 - i}, {20.0 + i, 0}}});
+            if (i == 3)
+            {
+                commands.emplace_back(ClearAutomationCommand{target, "volumeDb"});
+                // Beat 8 returns with its old value and beat 0 does not return.
+                commands.emplace_back(AddAutomationPointsCommand{target, "volumeDb", {{8, -3}, {30, -7}}});
+            }
+        }
+    SECTION("Curves replaced halfway")
+    {
+    }
+    SECTION("A curve left empty")
+    {
+        commands.emplace_back(ClearAutomationCommand{"master", "volumeDb"});
+    }
+    SECTION("A track removed at the end")
+    {
+        commands.emplace_back(RemoveTrackCommand{f.trackA});
+    }
+    if (drag)
+    {
+        ScopedTransaction transaction(f.bus, "Drag");
+        for (const auto &command : commands)
+            REQUIRE(f.bus.execute(command).ok);
+    }
+    else
+        REQUIRE(f.bus.executeGroup("Group", commands).ok);
+    const auto after = f.bus.snapshot();
+    const std::vector<AutomationPoint> expected{{4, -15}, {8, -3}, {24, 0}, {25, 0}, {30, -7}};
+    if (!after.master.automation.empty())
+        CHECK(after.master.automation[0].points == expected);
+    const auto &trackB = after.tracks.back();
+    REQUIRE(trackB.id == f.trackB);
+    CHECK(trackB.automation.at(0).points == expected);
+    for (int round = 0; round < 2; ++round)
+        requireUndoRedoRoundTrip(f.bus, before, after);
 }

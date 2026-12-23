@@ -76,10 +76,9 @@ inline std::int64_t toInt64(const juce::var &value) noexcept
     return static_cast<std::int64_t>(static_cast<juce::int64>(value));
 }
 
-// The points of a curve are one immutable value, shared by the tree, its copies and the
-// undo history. Copying the tree to stage a command group therefore never copies them.
-// Each undo step holds a whole version of the curve, except in a drag on a single curve,
-// where JUCE merges the steps and keeps only the first and last versions.
+// The points of a curve are one immutable value, shared by the tree and its copies.
+// Copying the tree to stage a command group therefore never copies them. The undo history
+// keeps only the points that changed, not versions of this value.
 struct AutomationPoints final : juce::ReferenceCountedObject
 {
     explicit AutomationPoints(std::vector<AutomationPoint> points) : values(std::move(points))
@@ -121,7 +120,11 @@ inline std::vector<AutomationCurve> readAutomation(const juce::ValueTree &channe
     std::vector<AutomationCurve> curves;
     curves.reserve(static_cast<std::size_t>(automation.getNumChildren()));
     for (const auto &curve : automation)
-        curves.push_back({toStdString(curve[kParamName]), readPoints(curve)});
+    {
+        // A cleared curve leaves its node behind without points.
+        if (!readPoints(curve).empty())
+            curves.push_back({toStdString(curve[kParamName]), readPoints(curve)});
+    }
     return curves;
 }
 
