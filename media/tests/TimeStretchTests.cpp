@@ -1,4 +1,5 @@
 #include "PlatformFile.h"
+#include "StretchCache.h"
 #include "TestFixtures.h"
 #include "TimeStretchInternal.h"
 #include "WavWriter.h"
@@ -854,6 +855,37 @@ TEST_CASE("Memory does not grow with the length of the song", "[stretchMemory]")
     // Four minutes of stereo are 88 MB of samples, and F1-14 reached 561 MB with everything in memory.
     CHECK(song < 8 * megabyte);
     CHECK(twiceAsLong < song + 2 * megabyte);
+}
+
+TEST_CASE("Making or checking a cached file does not use more memory for a longer song", "[stretchMemory]")
+{
+    constexpr std::int64_t megabyte = 1024 * 1024;
+    ScopedTempDir tmp("stretch_cache_memory");
+    std::int64_t before = 0;
+    std::int64_t peak = 0;
+    StretchCacheOptions options;
+    options.cacheDirectory = tmp.path() / "cache";
+    options.speedRatio = 1.0; // The stretcher itself is measured above.
+    options.maxCacheBytes = 1024 * megabyte;
+    options.isCancelled = [&] {
+        peak = std::max(peak, residentBytes());
+        return false;
+    };
+    // One minute of stereo is 22 MB of samples.
+    for (const int minutes : {1, 4})
+    {
+        options.sourcePath = tmp.path() / (std::to_string(minutes) + ".wav");
+        writeLongTone(options.sourcePath, minutes);
+        for (const bool ready : {false, true})
+        {
+            before = peak = residentBytes();
+            const auto result = prepareStretchedWav(options);
+            CAPTURE(minutes, ready, (peak - before) / 1024);
+            REQUIRE(result.file);
+            CHECK(result.reused == ready);
+            CHECK(peak - before < 8 * megabyte);
+        }
+    }
 }
 
 TEST_CASE("Four minutes of audio stretch in less than 15 seconds in Release", "[stretchPerformance]")

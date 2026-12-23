@@ -30,6 +30,7 @@ enum class StretchErrorCode
     UnsupportedFormat,    // not a mono or stereo 32-bit float WAV/RF64, which is what decodeToWav() writes
     SampleRateMismatch,   // the source is not at the project sample rate
     CorruptedData,        // broken header, less audio than declared, or no audio at all
+    SourceChanged,        // another program changed the source while it was being read; only the cache checks this
     OutputAlreadyExists,
     WriteFailed,
     InternalError,
