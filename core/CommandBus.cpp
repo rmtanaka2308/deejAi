@@ -334,8 +334,6 @@ CommandBus::CommandBus(std::unique_ptr<Impl> impl) noexcept : impl_(std::move(im
 }
 
 CommandBus::~CommandBus() = default;
-CommandBus::CommandBus(CommandBus &&) noexcept = default;
-CommandBus &CommandBus::operator=(CommandBus &&) noexcept = default;
 
 CommandBus::CreateResult CommandBus::create(const ProjectInit &init, std::uint64_t initialRevision)
 {

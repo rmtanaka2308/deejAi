@@ -14,12 +14,18 @@
 #include <memory>
 #include <stdexcept>
 #include <string>
+#include <type_traits>
 #include <utility>
 #include <vector>
 
 namespace
 {
 using namespace deejai;
+
+static_assert(!std::is_move_constructible_v<CommandBus>,
+              "CommandBus must not move: ScopedTransaction holds a reference");
+static_assert(!std::is_move_assignable_v<CommandBus>,
+              "CommandBus must not move: ScopedTransaction holds a reference");
 
 constexpr double kNaN = std::numeric_limits<double>::quiet_NaN();
 constexpr double kInf = std::numeric_limits<double>::infinity();
@@ -1240,18 +1246,6 @@ TEST_CASE("ScopedTransaction destroyed by an observer still closes its transacti
     REQUIRE(bus.snapshot().tempo.bpm == 130.0);
     REQUIRE(bus.undo().ok);
     REQUIRE(bus.snapshot().tempo.bpm == 120.0);
-}
-
-TEST_CASE("ScopedTransaction from a replaced project never closes the new project's transaction", "[command_bus]")
-{
-    CommandBus bus;
-    auto stale = std::make_unique<ScopedTransaction>(bus, "Old project");
-    REQUIRE(*stale);
-
-    bus = CommandBus{};
-    REQUIRE(bus.beginTransaction("New project").ok);
-    stale.reset();
-    REQUIRE(bus.hasActiveTransaction());
 }
 
 TEST_CASE("Stateful mutable lambda observers retain state across notifications", "[command_bus]")
