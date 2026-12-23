@@ -5,7 +5,8 @@ Vale para quem revisa um pull request: Claude, Codex ou Antigravity. Quem escrev
 ## Antes de ler o código
 
 - Leia a issue e os critérios de aceite. O pull request é julgado contra eles e contra [docs/engenharia.md](docs/engenharia.md).
-- Rode `scripts/check.sh` no branch. Não aprove com base no relato do autor.
+- Não aprove com base no relato do autor. A prova de que tudo passa é a CI verde no commit revisado; se ela ainda estiver rodando, revise e diga que a aprovação depende dela.
+- Rode você mesmo os testes da área alterada (`scripts/check.sh --so`) e o que for preciso para provar um achado. Rode `scripts/check.sh` completo só se a CI pulou a compilação de código.
 - Quando a tarefa exigir testes de aceite (passo 3 do `AGENTS.md`), confira se são os que Claude aprovou antes do código. Se mudaram, o autor precisa explicar por quê.
 
 ## O que impede a integração
@@ -27,6 +28,10 @@ O resto vira issue, com o caso que provoca o problema, e não segura o pull requ
 - Diga se impede a integração ou se é detalhe.
 - Estilo e nomes são detalhe. Mande no máximo cinco.
 - Não peça mudança fora do escopo da tarefa.
+
+## Como responder a um achado
+
+Quem corrige confere cada achado antes de mudar o código. Se ele não se confirmar, responda com a prova em vez de obedecer. Se autor e revisor não concordarem, Claude decide; se Claude for um dos dois, decide um terceiro agente.
 
 ## Rodadas
 

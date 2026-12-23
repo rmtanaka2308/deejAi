@@ -70,7 +70,7 @@ Para montar uma passagem entre duas músicas bastam os comandos de sempre: duas 
 
 ### Tela provisória da fase 1
 
-A tela reserva os nomes “Primeira música” e “Segunda música” para encontrar as faixas no retrato, independentemente da ordem de criação. Os comandos usam seus UUIDs. A passagem dura oito segundos para dar tempo de ouvir a troca. O limite é metade da música mais curta, arredondada para baixo em amostras, para preservar um trecho de cada música sozinha. “Ouvir a passagem” começa três segundos antes da sobreposição ou no início, se faltar tempo. Ao fim, a tela para e volta ao início.
+A tela reserva os nomes “Primeira música” e “Segunda música” para encontrar as faixas no retrato, independentemente da ordem de criação. Os comandos usam seus UUIDs. A passagem dura oito segundos para dar tempo de ouvir a troca. O limite é metade da música mais curta, arredondada para baixo em amostras, para preservar um trecho de cada música sozinha. “Ouvir a passagem” começa três segundos antes da sobreposição ou no início, se faltar tempo. A barra de posição salta para qualquer ponto das duas músicas. Enquanto a pessoa a move, a música continua, e o `seek` só vai 150 ms depois do último movimento, para não picotar o som. Uma marca colorida sob a barra mostra onde uma música passa para a outra. Ao fim, a tela para e volta ao início.
 
 O seletor abre para um lugar por vez. As duas importações podem correr juntas. Enquanto uma troca está em andamento, a montagem anterior continua tocando. Falha ou cancelamento da importação a preserva. Após o sucesso, a tela para a reprodução, monta em um único grupo e espera a pessoa tocar de novo. Desfazer restaura a montagem anterior. A importação da mídia tem seu próprio passo de desfazer.
 
