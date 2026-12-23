@@ -25,7 +25,7 @@ Quem instala `BridgeServices::reviewHistory` decide sobre cada `undo` e `redo` a
 
 ## Automação
 
-Uma curva guarda o volume ao longo da música, na faixa ou no master. **Por enquanto ela é salva, mas ainda não muda o som.**
+Uma curva muda o volume ao longo da música, na faixa ou no master, ao tocar e ao renderizar.
 
 ```json
 {"op":"execute","command":{"kind":"add_automation_points","targetId":"master","param":"volumeDb","points":[[64,0],[80,-12]]}}

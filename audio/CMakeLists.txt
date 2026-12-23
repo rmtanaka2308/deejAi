@@ -7,7 +7,7 @@ if(BUILD_TESTING)
     target_link_libraries(audio_tests PRIVATE audio Catch2::Catch2WithMain)
     add_test(NAME audio.version COMMAND audio_tests)
 
-    add_executable(playback_tests PlaybackTests.cpp ../probes/Observe.cpp)
+    add_executable(playback_tests PlaybackTests.cpp AutomationTests.cpp ../probes/Observe.cpp)
     target_include_directories(playback_tests PRIVATE ../probes)
     target_link_libraries(playback_tests PRIVATE audio storage deejai_tracktion Catch2::Catch2WithMain)
     foreach(suite IN ITEMS hosted render sync media lifetime volume)
