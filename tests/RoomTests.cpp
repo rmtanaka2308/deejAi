@@ -44,9 +44,10 @@ struct EnergyOnly final : SongAnalyses
             return {};
         Status status;
         status.state = State::Ready;
-        status.summary.emplace();
-        status.summary->sampleRate = project.sampleRate;
-        status.summary->durationSamples = media->durationSamples;
+        Summary summary;
+        summary.sampleRate = project.sampleRate;
+        summary.durationSamples = media->durationSamples;
+        status.summary = summary;
         if (!range)
             return status;
         if (!known.contains(mediaId))
