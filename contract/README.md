@@ -21,7 +21,7 @@ O que o app monta sozinho com a música tocando entra no histórico como passo a
 - Um passo automático depois de um desfazer mantém o refazer. Ele sai no próximo desfazer ou refazer, a menos que a pessoa edite antes.
 - Com um arraste aberto, o passo automático é recusado com `GroupAlreadyActive`, e quem o enviou tenta de novo quando o arraste terminar.
 
-Quem instala `BridgeServices::reviewHistory` decide sobre cada `undo` e `redo` antes de ele valer. A função recebe o projeto como está e como ficaria. Ela pode acrescentar comandos automáticos ao mesmo passo ou recusar: nada muda, e a resposta traz `HistoryRefused` com o motivo em `message`.
+Quem instala `BridgeServices::reviewHistory` decide sobre cada `undo` e `redo` antes de ele valer. A função recebe o projeto como está e como ficaria. Ela pode acrescentar comandos automáticos ao mesmo passo ou recusar. Na recusa, nada muda, e a resposta traz `HistoryRefused` com o motivo em `message`.
 
 ## Automação
 
