@@ -1,10 +1,10 @@
-# Transição entre duas músicas (`mix/`)
+# Transição e ordem das músicas (`mix/`)
 
-Biblioteca C++20 (alvo `mix`) que calcula como passar de uma música para outra. Recebe as duas análises de `media/` (`AudioAnalysis`) e devolve um plano. É só conta: não lê arquivo, não guarda estado e não conhece os comandos nem o motor. Do projeto, só usa o formato dos pontos de uma curva. As decisões estão no [ADR 0009](../docs/adr/0009-transicao-entre-musicas.md).
+Biblioteca C++20 (alvo `mix`) com duas contas: como passar de uma música para outra (`Transition.h`) e em que ordem a fila toca (`QueueOrder.h`). As duas partem das análises de `media/` (`AudioAnalysis`). São só contas: não leem arquivo, não guardam estado e não conhecem os comandos nem o motor. Do projeto, só usam o formato dos pontos de uma curva. As decisões estão no [ADR 0009](../docs/adr/0009-transicao-entre-musicas.md) e em “Sala simples”, no [engenharia.md](../docs/engenharia.md).
 
-Por enquanto existe só essa conta. Montar a transição no projeto com comandos (F1-18) e ordenar a fila (F1-19) vêm depois.
+Montar a transição no projeto com comandos (F1-18) e ligar a ordem à Sala (F1-19) vêm depois.
 
-## Uso (`Transition.h`)
+## Transição (`Transition.h`)
 
 `planTransition(saindo, entrando, opções, velocidade)` devolve um destes três planos:
 
@@ -37,14 +37,14 @@ A saída e a entrada contam nas batidas da primeira, e a subida nas da mais ráp
 
 `volumeRise(início, fim)` e `volumeFall(início, fim)` dão a forma dessas curvas como pontos `[batida, dB]` da curva de volume do projeto. O volume segue seno ao quadrado, e a curva do projeto é reta em dB entre os pontos. Com 7 pontos ela fica a até 0,5 dB dessa forma, metade do 1 dB que se começa a notar em música. Uma busca numérica não achou jeito de fazer isso com 6. Abaixo de −40 dB ela só precisa continuar abaixo, porque a outra música, quase no volume cheio, cobre. As pontas são silêncio exato e 0 dB.
 
-## Como a conta é feita
+### Como a conta é feita
 
 1. **Onde sair e entrar.** Sai no último bloco da primeira e entra no primeiro bloco da segunda. Blocos com algum compasso 20 dB abaixo da média da música não contam, porque ali ela já está acabando.
 2. **Velocidade.** A análise marca as batidas de 20 em 20 ms, então o BPM médio erra demais. `fitBeats` passa uma reta pelas batidas da transição em cada música, e a velocidade sai da comparação das duas retas.
 3. **Metade e dobro contam como iguais.** Uma música de 70 BPM entra em uma de 140 com velocidade 1, com uma batida da lenta para cada duas da rápida.
 4. **Conferência.** Se algum par de batidas marcadas ficar a mais de 35 ms, o plano é recusado (`BeatsApart`), porque soaria como uma batida dupla.
 
-## Limites conhecidos
+### Limites conhecidos
 
 - **Desencontro de até 23 ms.** Em 20.000 pares simulados, com batida perfeita e 16 batidas de transição, 1% passou de 13 ms e o pior chegou a 23 ms. O erro vem do passo de 20 ms da análise. O ADR 0009 mediu 15 ms em 300 pares.
 - **A conferência compara as marcas, não o som.** Se a análise marcar todas as batidas atrasadas ou no contratempo, o plano sai errado sem aviso.
@@ -52,6 +52,58 @@ A saída e a entrada contam nas batidas da primeira, e a subida nas da mais ráp
 - O dono do projeto aprovou ouvindo os limites de 6% e de 35 ms. O de 20 dB só foi testado com grades geradas por código.
 - **A Subida abaixa o som no meio.** Pela conta das curvas, o volume somado cai cerca de 6 dB nos pares aprovados e até 7,7 dB quando a segunda é mais lenta.
 
+## Ordem da fila (`QueueOrder.h`)
+
+`orderQueue(fila, pesos)` recebe a música que toca e as que esperam, e devolve todas na ordem em que devem tocar, cada uma com o motivo (`OrderReason`). `describeSong(análise)` tira da análise o que a ordem precisa saber: velocidade, tom, energia média e o hash do áudio.
+
+- **Música fixada (`pinned`)** fica no lugar. O lugar é quantas músicas tocam antes dela, então só diminui quando uma dessas toca ou é removida.
+- **Música sem análise** espera no fim da fila. Sem batida confiável, fica fora dos grupos.
+- **`seen`** diz quantas músicas, a partir da primeira, a pessoa já vê nessa ordem. Uma delas só sai do lugar se a troca valer a pena. Uma fila já ordenada volta igual.
+
+### Pesos
+
+A ordem escolhida é a de menor custo somado. **Os números são sugestão, a acertar ouvindo**, e ficam todos em `OrderWeights`.
+
+| Regra | Custo |
+| --- | --- |
+| 1. Velocidade | 150 a cada passagem entre grupos, ou de uma música sem batida confiável, e até 30 a mais conforme a distância. Dentro do grupo, até 2 para a música esticada ao limite de 6% |
+| 2. Tom | 15 se não combina pela roda de Camelot, 7 se falta o tom de uma delas. Não conta na Subida |
+| 3. Energia | 1 por dB de queda, 1,5 por dB além de 3, no máximo 14. Subir não custa. A primeira da fila paga pelo que está acima da mais fraca |
+| Música repetida | 200 se tocar duas vezes seguidas, caindo a zero com 10 músicas entre as duas |
+| Tirar do lugar uma música que a pessoa já vê | 10 |
+
+Em um par de músicas, uma regra nunca pesa mais que uma unidade da regra acima dela.
+
+### Exemplo de referência
+
+Dez músicas inventadas, do teste “A queue of ten different songs”. Quando um peso mudar esta ordem, vale ouvir a nova. A fila chega em ordem alfabética e toca assim:
+
+| Música | BPM | Tom | Energia (dB) | Como entra |
+| --- | --- | --- | --- | --- |
+| B | 92 | 5A | −17 | Abre a fila, por ser das mais fracas |
+| D | 95 | 4A | −15 | Junto, a 0,97 da velocidade. O tom combina e a energia sobe |
+| G | 90 | 12B | −16 | Junto, a 1,02. O tom não combina |
+| I | sem batida | 8A | −20 | Troca curta, entre dois grupos |
+| J | 62 | 7A | −14 | Troca curta, e começa o grupo seguinte |
+| F | 122 | 8B | −13 | Junto: 62 e 124 contam como iguais |
+| A | 124 | 8A | −12 | Junto, e o tom combina |
+| C | 126 | 9A | −10 | Junto, e o tom combina |
+| H | 128 | 2A | −9 | Junto, a 0,97. O tom não combina |
+| E | 148 | 3B | −9 | Subida |
+
+### Como a busca é feita
+
+Testar todas as ordens só é possível com poucas músicas. A busca começa em várias ordens por velocidade e, se a pessoa já vê a fila, também na de agora. Em cada uma, muda de lugar uma música ou um grupo, ou toca um trecho de até 8 músicas ao contrário, sempre que isso baixa o custo. Depois continua só com a melhor, até nada mais baixar.
+
+Os custos são milésimos inteiros. Assim a soma é exata, ordens igualmente boas empatam de verdade (e fica a de chegada) e o resultado é o mesmo no Windows e no Linux.
+
+### Limites conhecidos
+
+- **Nem sempre é a melhor ordem.** Comparada com todas as possíveis em 1.912 filas novas de 8 músicas, foi a melhor em 98%. O custo ficou em média 0,02% acima.
+- **Tempo.** Com 200 músicas leva de 17 a 36 ms em Release (Ryzen 7 3800X). Com 500, 0,13 s; com 1.000, 1,4 s e uns 30 MB de memória. A pessoa sentiria a espera, então filas desse tamanho pedem outra solução.
+- **A ordem prevê a transição pela velocidade média da música.** `planTransition` olha só as batidas da emenda e ainda pode recusar um par por falta de um bloco inteiro ou por batidas a mais de 35 ms.
+- **Energia é a média da música toda**, então uma que começa fraca e termina forte conta como média.
+
 ## Testes
 
-`scripts/check.sh --so '^mix\.'`. Os testes montam grades de batidas à mão e comparam o plano com os andamentos exatos, sem rodar o modelo.
+`scripts/check.sh --so '^mix\.'`. Os testes da transição montam grades de batidas à mão e comparam o plano com os andamentos exatos, sem rodar o modelo. Os da ordem descrevem as músicas por velocidade, tom e energia, conferem cada regra e usam filas aleatórias, iguais em toda máquina. Um deles compara a ordem com o que `planTransition` faria. O de desempenho só roda em Release.
