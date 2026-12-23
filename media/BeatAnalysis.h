@@ -5,6 +5,7 @@
 #include <cstdint>
 #include <filesystem>
 #include <span>
+#include <stdexcept>
 #include <string_view>
 #include <vector>
 
@@ -18,12 +19,19 @@ struct BeatAnalysis
     bool operator==(const BeatAnalysis &) const = default;
 };
 
-// Initializes the runtime and throws if the loaded library lacks the required API.
+// The model cannot be read, is not the one pinned in cmake/BeatModel.cmake, or has no ONNX Runtime to run it.
+struct BeatModelUnavailable : std::runtime_error
+{
+    using std::runtime_error::runtime_error;
+};
+
+// Initializes the runtime. Throws BeatModelUnavailable if the loaded library lacks the required API.
 std::string_view beatRuntimeVersion();
 
 // Offline only. Positions are sample offsets at the original input rate.
-// modelPath is the Beat This! final0 ONNX file pinned in cmake/BeatModel.cmake.
-// Throws on invalid input, resampling errors, model failures or cancellation.
+// modelPath is the Beat This! final0 ONNX file pinned in cmake/BeatModel.cmake. It is read once, and the bytes that
+// run are the ones that were checked, so changing the file meanwhile never changes the result.
+// Throws BeatModelUnavailable before any work, and on invalid input, resampling errors, model failures or cancellation.
 BeatAnalysis analyzeBeats(std::span<const float> mono, int sampleRate, const std::filesystem::path &modelPath,
                           const AnalysisControl &control = {});
 } // namespace deejai::media

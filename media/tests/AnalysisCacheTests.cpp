@@ -4,6 +4,7 @@
 #include "TestFixtures.h"
 
 #include <catch2/catch_test_macros.hpp>
+#include <catch2/generators/catch_generators.hpp>
 
 #include <algorithm>
 #include <array>
@@ -152,19 +153,29 @@ TEST_CASE("The cache gives back exactly what was saved", "[analysis]")
 TEST_CASE("Nobody sees half a cache file while others replace it", "[analysis]")
 {
     const ScopedTempDir temp("cache_replace");
-    const auto analysis = syntheticAnalysis();
-    const auto entry = temp.path() / (analysis.audioSha256 + ".json");
-    const auto whole = detail::encodeAnalysis(analysis, detail::currentCacheVersion());
-    REQUIRE(detail::saveAnalysis(temp.path(), analysis, {}));
+    // With contents of their own, a swap that never happens shows. With the same content, every save must succeed.
+    const bool same = GENERATE(true, false);
+    CAPTURE(same);
+    std::array<AudioAnalysis, 4> analyses;
+    std::array<std::string, 4> contents;
+    for (std::size_t i = 0; i < analyses.size(); ++i)
+    {
+        analyses[i] = syntheticAnalysis();
+        analyses[i].keyEnergy.sectionAgreement = same ? 0.5 : 0.2 * static_cast<double>(i + 1);
+        contents[i] = detail::encodeAnalysis(analyses[i], detail::currentCacheVersion());
+    }
+    const auto entry = temp.path() / (analyses[0].audioSha256 + ".json");
+    REQUIRE(detail::saveAnalysis(temp.path(), analyses[0], {}));
+    REQUIRE(readFile(entry) == contents[0]);
 
     std::atomic<int> saved = 0, torn = 0, writing = 3;
     std::atomic<int> reads = 0;
     {
         std::vector<std::jthread> threads;
-        for (int i = 0; i < 3; ++i)
-            threads.emplace_back([&] {
+        for (std::size_t i = 1; i < analyses.size(); ++i)
+            threads.emplace_back([&, i] {
                 for (int n = 0; n < 40; ++n)
-                    saved += detail::saveAnalysis(temp.path(), analysis, {});
+                    saved += detail::saveAnalysis(temp.path(), analyses[i], {});
                 --writing;
             });
         for (int i = 0; i < 2; ++i)
@@ -173,18 +184,23 @@ TEST_CASE("Nobody sees half a cache file while others replace it", "[analysis]")
                 {
                     // While Windows swaps the file, opening it may fail. That is a miss, not a torn read.
                     detail::SourceFile file;
-                    std::string error, text(whole.size() + 1, '\0');
+                    std::string error, text(contents[0].size() + 100, '\0');
                     std::size_t got = 0;
                     if (!file.open(entry, error) || !file.read(text.data(), text.size(), got, error))
                         continue;
                     ++reads;
-                    torn += text.substr(0, got) != whole;
+                    torn += std::ranges::count(contents, text.substr(0, got)) == 0;
                 }
             });
     }
-    CHECK(saved == 3 * 40);
     CHECK(reads > 0);
     CHECK(torn == 0);
+    const auto last = readFile(entry);
+    CHECK(std::ranges::count(contents, last) > 0);
+    if (same)
+        CHECK(saved == 3 * 40);
+    else // Windows may refuse a swap while another one is happening, but never all of them.
+        CHECK(last != contents[0]);
     CHECK(countFiles(temp.path()) == 1);
 }
 
@@ -254,6 +270,97 @@ TEST_CASE("A WAV that changes while it is read never mixes one hash with another
     CHECK(seen.size() > 2);
 }
 
+TEST_CASE("A model that changes during the analysis never decides the result or the cache", "[analysis]")
+{
+    const ScopedTempDir temp("analysis_model_swap");
+    const auto wav = temp.path() / "music.wav";
+    const auto model = temp.path() / "model.onnx";
+    writePcmWavFile(wav, rate, 1, drums(3.5, 120), true);
+    fs::copy_file(beatModelPath(), model);
+    // The last weights of the pinned model turn what it heard into beats. With zeros it still runs, but finds none.
+    const auto weightsAt = static_cast<std::streamoff>(fs::file_size(model)) - 4254;
+    std::string good(4096, '\0');
+    const std::string bad = good;
+    std::ifstream(model, std::ios::binary).seekg(weightsAt).read(good.data(), 4096);
+    REQUIRE(good != bad);
+    const auto change = [&](const std::string &weights) {
+        // Closed right away, because the ONNX Runtime does not open a file that someone else can write.
+        std::fstream file(model, std::ios::binary | std::ios::in | std::ios::out);
+        CHECK(file.seekp(weightsAt).write(weights.data(), 4096).flush().good());
+    };
+
+    const auto reference = analyzeAudio({wav, temp.path() / "expected", model, {}});
+    INFO((reference.error ? reference.error->message : ""));
+    REQUIRE(reference.analysis);
+    const auto expected = reference.analysis;
+    REQUIRE_FALSE(expected->beats.beats.empty());
+
+    // Each of the two readings of the WAV reports three times, and the beat model at least once after them.
+    int accepted = 0;
+    for (int moment = 1; moment <= 7; ++moment)
+    {
+        CAPTURE(moment);
+        change(good);
+        const auto cache = temp.path() / std::to_string(moment);
+        int reports = 0;
+        AnalysisControl control;
+        control.onProgress = [&](double) {
+            if (++reports == moment)
+                change(bad);
+        };
+        const auto result = analyzeAudio({wav, cache, model, control});
+        REQUIRE(reports >= moment);
+        // Either the whole analysis used the right model, or there is none.
+        if (result.status == AnalyzeStatus::Ok)
+        {
+            ++accepted;
+            CHECK(result.analysis->beats.beats.size() == expected->beats.beats.size());
+            CHECK(result.analysis == expected);
+            CHECK(load(cache, *expected) == expected);
+        }
+        else
+        {
+            REQUIRE(result.error);
+            CHECK(result.error->code == AnalyzeErrorCode::ModelUnavailable);
+            CHECK(countFiles(cache) == 0);
+        }
+    }
+    CHECK(accepted > 0);
+}
+
+TEST_CASE("A damaged sample counts as silence, as in the time stretch", "[analysis]")
+{
+    const ScopedTempDir temp("analysis_damage");
+    const auto mono = drums(12, 120);
+    std::vector<float> stereo;
+    for (const float sample : mono)
+        stereo.insert(stereo.end(), {sample, sample});
+    // The limit is 1e6, 120 dB above full scale.
+    constexpr auto infinity = std::numeric_limits<float>::infinity();
+    const std::array damage{1e20f, -1.1e6f, std::numeric_limits<float>::quiet_NaN(), infinity, -infinity};
+    const auto analyzeWith = [&](const std::string &name, bool damaged) {
+        // One sample at a time, a second and a half apart, in one channel and then in the other.
+        for (std::size_t i = 0; i < damage.size(); ++i)
+            stereo[(i + 1) * 3 * rate + i % 2] = damaged ? damage[i] : 0;
+        const auto wav = temp.path() / (name + ".wav");
+        writePcmWavFile(wav, rate, 2, stereo, true);
+        const auto result = analyzeAudio({wav, temp.path() / "cache", beatModelPath(), {}});
+        INFO((result.error ? result.error->message : ""));
+        REQUIRE(result.status == AnalyzeStatus::Ok);
+        CHECK(result.cached);
+        // The hash still describes the file as it is.
+        CHECK(result.analysis->audioSha256 == referenceSha256(wav));
+        CHECK(result.analysis->beats.beats.size() == 24);
+        return *result.analysis;
+    };
+    const auto silent = analyzeWith("silent", false);
+    const auto damaged = analyzeWith("damaged", true);
+    CHECK(damaged.audioSha256 != silent.audioSha256);
+    CHECK(damaged.beats == silent.beats);
+    CHECK(damaged.grid == silent.grid);
+    CHECK(damaged.keyEnergy == silent.keyEnergy);
+}
+
 TEST_CASE("Progress reaches 1 only on success, and exceptions from callbacks do not escape", "[analysis]")
 {
     const ScopedTempDir temp("analysis_callbacks");
@@ -285,6 +392,22 @@ TEST_CASE("Progress reaches 1 only on success, and exceptions from callbacks do 
     REQUIRE(analyze(control).status == AnalyzeStatus::Ok); // From the cache.
     CHECK(polls < total);
     CHECK(last == 1);
+
+    // Once 1 is announced the analysis is saved, so a listener that fails there cannot turn it into an error.
+    const auto throwAtEnd = [&](double fraction) {
+        last = fraction;
+        if (fraction == 1)
+            throw std::runtime_error("last report");
+    };
+    fs::remove_all(cache);
+    for (int i = 0; i < 2; ++i) // The second one comes from the cache.
+    {
+        const auto finished = analyze({throwAtEnd, {}});
+        CHECK(last == 1);
+        CHECK(finished.status == AnalyzeStatus::Ok);
+        CHECK(finished.analysis);
+        CHECK(countFiles(cache) == 1);
+    }
 
     fs::remove_all(cache);
     auto cancelLate = control;
