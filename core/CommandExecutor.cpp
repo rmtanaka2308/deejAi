@@ -226,12 +226,22 @@ struct ValueRange
     double max;
 };
 
-// Effect parameters will be looked up here too, once they can be automated.
-std::optional<ValueRange> automationRange(std::string_view param)
+// Empty when the channel has no such parameter or it does not accept a curve. `typeOfEffect` takes the id of an
+// effect and returns its type, or an empty text when it is not on the channel.
+template <class TypeOfEffect>
+std::optional<ValueRange> automationRange(std::string_view param, TypeOfEffect typeOfEffect)
 {
     if (param == "volumeDb")
         return ValueRange{kMinVolumeDb, kMaxVolumeDb};
-    return std::nullopt;
+    const auto dot = param.find('.');
+    const Id effectId(param.substr(0, dot));
+    if (dot == std::string_view::npos || !isValidUuid(effectId))
+        return std::nullopt;
+    const auto *effect = findEffectType(typeOfEffect(effectId));
+    const auto *spec = effect != nullptr ? findEffectParam(*effect, param.substr(dot + 1)) : nullptr;
+    if (spec == nullptr || !spec->acceptsCurve)
+        return std::nullopt;
+    return ValueRange{spec->minValue, spec->maxValue};
 }
 
 std::optional<CommandError> validateAutomationPoint(const AutomationPoint &point, const ValueRange &range)
@@ -260,12 +270,6 @@ AutomationTarget findAutomation(const juce::ValueTree &root, const Id &targetId,
         out.error = CommandError{ErrorCode::InvalidId, "targetId must be a track UUID or 'master'"};
         return out;
     }
-    const auto range = automationRange(param);
-    if (!range)
-    {
-        out.error = CommandError{ErrorCode::InvalidValue, "param cannot be automated"};
-        return out;
-    }
     if (findChildById(root.getChildWithName(kBuses), targetId).isValid())
     {
         out.error = CommandError{ErrorCode::InvalidTarget, "targetId is a bus, which does not support automation"};
@@ -275,6 +279,14 @@ AutomationTarget findAutomation(const juce::ValueTree &root, const Id &targetId,
     if (!owner.isValid())
     {
         out.error = CommandError{ErrorCode::NotFound, "targetId was not found"};
+        return out;
+    }
+    const auto effects = owner.getChildWithName(kEffects);
+    const auto range = automationRange(
+        param, [&](const Id &effectId) { return toStdString(findChildById(effects, effectId)[kType]); });
+    if (!range)
+    {
+        out.error = CommandError{ErrorCode::InvalidValue, "param cannot be automated on this channel"};
         return out;
     }
     out.range = *range;
@@ -392,6 +404,16 @@ void editCurve(const juce::ValueTree &curve, AutomationChanges changes, juce::Un
         }
     }
     um->perform(new AutomationEdit(curve, std::move(changes)));
+}
+
+// Takes only the points. For readers a curve without points does not exist, and the undo needs its node.
+void clearCurve(const juce::ValueTree &curve, juce::UndoManager *um)
+{
+    AutomationChanges changes;
+    for (const auto &point : readPoints(curve))
+        changes.emplace_hint(changes.end(), point.beat, AutomationChange{point.value, std::nullopt});
+    if (!changes.empty())
+        editCurve(curve, std::move(changes), um);
 }
 
 juce::ValueTree findMixerChannel(const juce::ValueTree &root, const Id &targetId)
@@ -1191,6 +1213,10 @@ ExecutionOutcome execute(juce::ValueTree &root, juce::UndoManager *um, const Rem
 
     notifyMutate(beforeMutate);
     effects.removeChild(idx, um);
+    // Without the effect, its curves would point at nothing and the project would not open again.
+    for (const auto &curve : owner.getChildWithName(kAutomation))
+        if (toStdString(curve[kParamName]).starts_with(cmd.effectId + "."))
+            clearCurve(curve, um);
     return ExecutionOutcome::mutated({cmd.targetId, cmd.effectId});
 }
 
@@ -1367,12 +1393,8 @@ ExecutionOutcome execute(juce::ValueTree &root, juce::UndoManager *um, const Cle
     if (!target.curve.isValid() || readPoints(target.curve).empty())
         return ExecutionOutcome::noOp();
 
-    AutomationChanges changes;
-    for (const auto &point : readPoints(target.curve))
-        changes.emplace_hint(changes.end(), point.beat, AutomationChange{point.value, std::nullopt});
-
     notifyMutate(beforeMutate);
-    editCurve(target.curve, std::move(changes), um);
+    clearCurve(target.curve, um);
     return ExecutionOutcome::mutated({cmd.targetId});
 }
 
@@ -1476,12 +1498,17 @@ std::optional<CommandError> validateProjectSnapshot(const ProjectSnapshot &snaps
         return std::nullopt;
     };
 
-    auto validateAutomation = [](const std::vector<AutomationCurve> &curves,
+    auto validateAutomation = [](const std::vector<AutomationCurve> &curves, const std::vector<Effect> &effects,
                                  const std::string &channel) -> std::optional<CommandError> {
+        const auto typeOfEffect = [&](const Id &id) {
+            const auto effect =
+                std::find_if(effects.begin(), effects.end(), [&](const Effect &fx) { return fx.id == id; });
+            return effect != effects.end() ? effect->type : std::string{};
+        };
         std::unordered_set<std::string_view> params;
         for (const auto &curve : curves)
         {
-            const auto range = automationRange(curve.param);
+            const auto range = automationRange(curve.param, typeOfEffect);
             if (!range)
                 return CommandError{ErrorCode::InvalidValue,
                                     "Unknown automation parameter on " + channel + ": " + curve.param};
@@ -1603,7 +1630,7 @@ std::optional<CommandError> validateProjectSnapshot(const ProjectSnapshot &snaps
             return CommandError{ErrorCode::NotFound, "Output bus not found"};
         if (auto err = validateEffects(track.effects))
             return err;
-        if (auto err = validateAutomation(track.automation, "track " + track.id))
+        if (auto err = validateAutomation(track.automation, track.effects, "track " + track.id))
             return err;
 
         for (const auto &clip : track.clips)
@@ -1634,7 +1661,7 @@ std::optional<CommandError> validateProjectSnapshot(const ProjectSnapshot &snaps
         return CommandError{ErrorCode::OutOfRange, "Master volumeDb must be finite and within [-120, 12]"};
     if (auto err = validateEffects(snapshot.master.effects))
         return err;
-    if (auto err = validateAutomation(snapshot.master.automation, "master"))
+    if (auto err = validateAutomation(snapshot.master.automation, snapshot.master.effects, "master"))
         return err;
 
     return std::nullopt;

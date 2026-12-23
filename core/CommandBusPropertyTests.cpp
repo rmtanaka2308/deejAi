@@ -9,9 +9,12 @@
 #include <limits>
 #include <optional>
 #include <random>
+#include <string>
+#include <string_view>
 #include <unordered_map>
 #include <unordered_set>
 #include <utility>
+#include <variant>
 #include <vector>
 
 namespace
@@ -46,12 +49,42 @@ bool hasCycle(const std::vector<Bus> &buses)
     return false;
 }
 
-void assertAutomationInvariants(const std::vector<AutomationCurve> &curves)
+struct Limits
 {
-    REQUIRE(curves.size() <= 1);
+    double min;
+    double max;
+};
+
+Limits curveLimits(const std::string &param)
+{
+    if (param == "volumeDb")
+        return {kMinVolumeDb, kMaxVolumeDb};
+    return {param.ends_with(".lowGainDb") ? -48.0 : -24.0, 24.0};
+}
+
+bool belongsTo(const AutomationCurve &curve, const Id &effectId)
+{
+    return curve.param.starts_with(effectId + ".");
+}
+
+// Curves come in the order of their parameters, whatever the edits that led to them.
+void assertAutomationInvariants(const std::vector<AutomationCurve> &curves, const std::vector<Effect> &effects)
+{
+    const std::string *previousParam = nullptr;
     for (const auto &curve : curves)
     {
-        REQUIRE(curve.param == "volumeDb");
+        REQUIRE((previousParam == nullptr || *previousParam < curve.param));
+        previousParam = &curve.param;
+        if (curve.param != "volumeDb")
+        {
+            const auto owner = std::find_if(effects.begin(), effects.end(),
+                                            [&](const Effect &effect) { return belongsTo(curve, effect.id); });
+            REQUIRE(owner != effects.end());
+            REQUIRE(owner->type == "eq3");
+            const auto name = curve.param.substr(owner->id.size() + 1);
+            REQUIRE((name == "lowGainDb" || name == "midGainDb" || name == "highGainDb"));
+        }
+        const auto limits = curveLimits(curve.param);
         REQUIRE_FALSE(curve.points.empty());
         double previous = -1.0;
         for (const auto &point : curve.points)
@@ -60,8 +93,8 @@ void assertAutomationInvariants(const std::vector<AutomationCurve> &curves)
             previous = point.beat;
             REQUIRE(point.beat == quantizeDouble(point.beat));
             REQUIRE(point.value == quantizeDouble(point.value));
-            REQUIRE(point.value >= kMinVolumeDb);
-            REQUIRE(point.value <= kMaxVolumeDb);
+            REQUIRE(point.value >= limits.min);
+            REQUIRE(point.value <= limits.max);
         }
     }
 }
@@ -122,11 +155,11 @@ void assertModelInvariants(const ProjectSnapshot &snap)
         REQUIRE((b.mixer.output == kMasterOutputId || busIds.contains(b.mixer.output)));
     }
 
-    assertAutomationInvariants(snap.master.automation);
+    assertAutomationInvariants(snap.master.automation, snap.master.effects);
     for (const auto &t : snap.tracks)
     {
         checkUniqueUuid(t.id);
-        assertAutomationInvariants(t.automation);
+        assertAutomationInvariants(t.automation, t.effects);
         REQUIRE(std::isfinite(t.mixer.volumeDb));
         REQUIRE(t.mixer.volumeDb >= kMinVolumeDb);
         REQUIRE(t.mixer.volumeDb <= kMaxVolumeDb);
@@ -220,6 +253,40 @@ std::vector<std::pair<Id, Id>> collectAllEffects(const ProjectSnapshot &snap)
     return out;
 }
 
+bool hasCurve(const ProjectSnapshot &snap, const Id &effectId)
+{
+    const auto among = [&](const std::vector<AutomationCurve> &curves) {
+        return std::any_of(curves.begin(), curves.end(), [&](const auto &curve) { return belongsTo(curve, effectId); });
+    };
+    return among(snap.master.automation) ||
+           std::any_of(snap.tracks.begin(), snap.tracks.end(), [&](const auto &t) { return among(t.automation); });
+}
+
+// An EQ and its curve in one group, as a transition adds them. Some groups take it out again, and some of
+// those bring it back under the same id.
+std::vector<Command> randomEqGroup(std::mt19937_64 &rng, std::uint64_t seed, std::uint64_t &idCounter,
+                                   const ProjectSnapshot &snap)
+{
+    const auto target =
+        snap.tracks.empty() || rng() % 3 == 0 ? Id{kMasterOutputId} : snap.tracks[rng() % snap.tracks.size()].id;
+    const auto id = deterministicUuid(seed, idCounter);
+    std::vector<Command> group;
+    const auto add = [&] {
+        const auto *param = rng() % 2 == 0 ? ".lowGainDb" : ".highGainDb";
+        const auto beat = static_cast<double>(rng() % 32);
+        group.emplace_back(AddEffectCommand{id, target, "eq3", {}});
+        group.emplace_back(AddAutomationPointsCommand{target, id + param, {{beat + 1, 0}, {beat, -24}}});
+    };
+    add();
+    // Half of the EQs stay, so that they do not pile up.
+    const auto kind = rng() % 6;
+    if (kind < 4)
+        group.emplace_back(RemoveEffectCommand{target, id});
+    if (kind == 0)
+        add();
+    return group;
+}
+
 Command randomCommand(std::mt19937_64 &rng, std::uint64_t seed, std::uint64_t &idCounter, const ProjectSnapshot &snap)
 {
     std::uniform_int_distribution<int> opDist(0, 34);
@@ -283,13 +350,26 @@ Command randomCommand(std::mt19937_64 &rng, std::uint64_t seed, std::uint64_t &i
         std::uniform_int_distribution<std::size_t> d(0, owners.size() - 1);
         return owners[d(rng)];
     };
-    // Includes buses, which must refuse automation.
+    // The effect is sometimes of another channel or not an EQ, and must then be refused.
+    const auto randomParam = [&](const Id &targetId) -> std::string {
+        auto candidates = collectAllEffects(snap);
+        if (rng() % 8 != 0)
+            std::erase_if(candidates, [&](const auto &effect) { return effect.first != targetId; });
+        if (candidates.empty() || rng() % 3 == 0)
+            return "volumeDb";
+        static constexpr const char *kNames[] = {".lowGainDb", ".midGainDb", ".highGainDb"};
+        return candidates[rng() % candidates.size()].second + (rng() % 8 == 0 ? ".lowFreqHz" : kNames[rng() % 3]);
+    };
+    // Includes buses, which must refuse automation, and values just above the limit.
     const auto randomPoints = [&](const Id &targetId) {
+        auto param = randomParam(targetId);
+        const auto limits = curveLimits(param);
         std::vector<AutomationPoint> points;
         const int count = 1 + static_cast<int>(rng() % 4);
         for (int i = 0; i < count; ++i)
-            points.push_back({static_cast<double>(rng() % 32) * 0.25, -60.0 + static_cast<double>(rng() % 74)});
-        return AddAutomationPointsCommand{targetId, "volumeDb", std::move(points)};
+            points.push_back(
+                {static_cast<double>(rng() % 32) * 0.25, limits.max + 1 - static_cast<double>(rng() % 48)});
+        return AddAutomationPointsCommand{targetId, std::move(param), std::move(points)};
     };
     const auto pickChannel = [&]() -> Id {
         std::vector<Id> ch;
@@ -406,8 +486,9 @@ Command randomCommand(std::mt19937_64 &rng, std::uint64_t seed, std::uint64_t &i
         return RouteBusCommand{pickBus(), (rng() % 3 == 0) ? std::string(kMasterOutputId) : pickBus()};
     case 20: {
         const auto &types = effectTypes();
-        const auto &spec = types[rng() % types.size()];
-        return AddEffectCommand{nextId(), pickEffectOwner(), std::string(spec.type), {}};
+        // Half are EQs, the only effects with curves.
+        const auto type = rng() % 2 == 0 ? std::string_view{"eq3"} : types[rng() % types.size()].type;
+        return AddEffectCommand{nextId(), pickEffectOwner(), std::string(type), {}};
     }
     case 21:
         if (effects.empty())
@@ -496,17 +577,20 @@ Command randomCommand(std::mt19937_64 &rng, std::uint64_t seed, std::uint64_t &i
         return RemoveTrackCommand{nextId()};
     case 29:
         return randomPoints(pickEffectOwner());
-    case 30:
-        return ClearAutomationCommand{pickEffectOwner(), "volumeDb"};
+    case 30: {
+        const auto owner = pickEffectOwner();
+        return ClearAutomationCommand{owner, randomParam(owner)};
+    }
     case 31: {
         // Sub-grid changes next to points that already exist.
         auto command = randomPoints(std::string(kMasterOutputId));
         if (!snap.master.automation.empty())
         {
-            const auto &points = snap.master.automation[0].points;
-            const auto &point = points[rng() % points.size()];
-            command.points = {
-                {perturbNear(point.beat, 0.0, 1000.0), perturbNear(point.value, kMinVolumeDb, kMaxVolumeDb)}};
+            const auto &curve = snap.master.automation[rng() % snap.master.automation.size()];
+            const auto &point = curve.points[rng() % curve.points.size()];
+            const auto limits = curveLimits(curve.param);
+            command.param = curve.param;
+            command.points = {{perturbNear(point.beat, 0.0, 1000.0), perturbNear(point.value, limits.min, limits.max)}};
         }
         return command;
     }
@@ -535,6 +619,7 @@ Command randomCommand(std::mt19937_64 &rng, std::uint64_t seed, std::uint64_t &i
 TEST_CASE("Randomized command sequences round-trip through undo and redo", "[command_bus]")
 {
     constexpr std::uint64_t kSeeds[] = {42ULL, 1337ULL, 20261219ULL, 99999ULL, 314159ULL};
+    int curvesRemovedWithEffect = 0;
 
     for (const auto seed : kSeeds)
     {
@@ -588,6 +673,9 @@ TEST_CASE("Randomized command sequences round-trip through undo and redo", "[com
                 for (int j = 0; j < n; ++j)
                     group.push_back(randomCommand(rng, seed, idCounter, before));
                 if (rng() % 3 == 0)
+                    for (auto &command : randomEqGroup(rng, seed, idCounter, before))
+                        group.push_back(std::move(command));
+                if (rng() % 3 == 0)
                     group.push_back(SetProjectTempoCommand{999.0}); // force rollback
 
                 const auto res = bus.executeGroup("RandomGroup", group);
@@ -613,6 +701,9 @@ TEST_CASE("Randomized command sequences round-trip through undo and redo", "[com
                     const int n = 2 + static_cast<int>(rng() % 4);
                     for (int j = 0; j < n; ++j)
                     {
+                        if (rng() % 8 == 0)
+                            for (const auto &command : randomEqGroup(rng, seed, idCounter, bus.snapshot()))
+                                REQUIRE(bus.execute(command).ok);
                         const auto cmd =
                             SetVolumeCommand{std::string(kMasterOutputId), -40.0 + static_cast<double>(rng() % 50)};
                         (void)bus.execute(cmd);
@@ -642,6 +733,8 @@ TEST_CASE("Randomized command sequences round-trip through undo and redo", "[com
                 }
                 else
                 {
+                    if (const auto *removal = std::get_if<RemoveEffectCommand>(&cmd))
+                        curvesRemovedWithEffect += hasCurve(before, removal->effectId) ? 1 : 0;
                     recordRevision(revBefore, res.revision, after);
                 }
             }
@@ -674,6 +767,8 @@ TEST_CASE("Randomized command sequences round-trip through undo and redo", "[com
         REQUIRE_FALSE(bus.canRedo());
         REQUIRE(bus.snapshot() == history.back());
     }
+    // Guards against sequences that stop exercising the rule.
+    CHECK(curvesRemovedWithEffect > 10);
 }
 
 // The reference is two projects per edit of the person: the one right before it, which undo must give
@@ -705,6 +800,8 @@ TEST_CASE("Random automatic steps never cost the person an undo or a redo", "[co
 
         const auto randomGroup = [&] {
             std::vector<Command> group;
+            if (rng() % 4 == 0)
+                group = randomEqGroup(rng, seed, idCounter, current);
             for (auto left = 1 + rng() % 2; left > 0; --left)
                 group.push_back(randomCommand(rng, seed, idCounter, current));
             return group;

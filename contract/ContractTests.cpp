@@ -155,6 +155,46 @@ TEST_CASE("Automation errors name the field, events name the channel and empty c
     CHECK_FALSE(success(bus, R"({"op":"readProject"})")["project"]["master"].has("automation"));
 }
 
+TEST_CASE("EQ curves cross the contract and leave with their effect")
+{
+    CommandBus bus;
+    const auto track = generateId(), eq = generateId(), other = generateId();
+    REQUIRE(bus.execute(AddTrackCommand{track, "A"}).ok);
+    REQUIRE(bus.execute(AddEffectCommand{other, track, "eq3", {}}).ok);
+    const auto add = [&](const std::string &param, Array points) {
+        return Object{
+            {"kind", "add_automation_points"}, {"targetId", "master"}, {"param", param}, {"points", std::move(points)}};
+    };
+    const Array points{Array{1.5, 0}, Array{4, -48}};
+    const auto before = bus.snapshot();
+    success(bus, encode(Object{{"op", "executeGroup"},
+                               {"label", "Bass"},
+                               {"commands", Array{Object{{"kind", "add_effect"},
+                                                         {"id", eq},
+                                                         {"targetId", "master"},
+                                                         {"type", "eq3"},
+                                                         {"params", Object{}}},
+                                                  add(eq + ".lowGainDb", points)}}}));
+    const auto project = success(bus, R"({"op":"readProject"})")["project"];
+    validate(project, definitions()["ProjectSnapshot"]);
+    CHECK(encode(project["master"]["automation"]) ==
+          R"([{"param":")" + eq + R"(.lowGainDb","points":[[1.5,0],[4,-48]]}])");
+    CHECK(decodeSnapshot(project) == bus.snapshot());
+
+    for (const auto &param : {eq + ".lowFreqHz", other + ".lowGainDb"})
+        rejected(bus, execute(add(param, points)), "InvalidValue", "command.param");
+    // -48 dB is only for the bass.
+    rejected(bus, execute(add(eq + ".midGainDb", points)), "OutOfRange", "command.points");
+
+    const auto full = bus.snapshot();
+    success(bus, execute({{"kind", "remove_effect"}, {"targetId", "master"}, {"effectId", eq}}));
+    CHECK_FALSE(success(bus, R"({"op":"readProject"})")["project"]["master"].has("automation"));
+    success(bus, R"({"op":"undo"})");
+    CHECK(bus.snapshot() == full);
+    success(bus, R"({"op":"undo"})");
+    CHECK(bus.snapshot() == before);
+}
+
 // One song on one track, edited and read only through the contract.
 struct SongProject
 {

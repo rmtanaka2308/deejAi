@@ -89,7 +89,7 @@ std::string readRawFile(const std::filesystem::path &path)
 void populateRandomProject(CommandBus &bus, std::uint32_t seed, int steps)
 {
     std::mt19937 rng(seed);
-    std::uniform_int_distribution<int> opDist(0, 17);
+    std::uniform_int_distribution<int> opDist(0, 19);
     std::uniform_real_distribution<double> speedDist(kMinClipSpeed, kMaxClipSpeed);
     std::uniform_real_distribution<double> volDist(kMinVolumeDb, kMaxVolumeDb);
     std::uniform_real_distribution<double> panDist(kMinPan, kMaxPan);
@@ -260,6 +260,27 @@ void populateRandomProject(CommandBus &bus, std::uint32_t seed, int steps)
                                             rng() % 4 == 0 ? 1.0 : speedDist(rng)});
             }
             break;
+        case 18: {
+            const auto eq = generateId();
+            const auto target = snap.tracks.empty() || rng() % 3 == 0
+                                    ? Id{kMasterOutputId}
+                                    : snap.tracks[static_cast<std::size_t>(rng()) % snap.tracks.size()].id;
+            std::uniform_real_distribution<double> gainDist(-24.0, 24.0);
+            bus.executeGroup(
+                "EQ", {AddEffectCommand{eq, target, "eq3", {}},
+                       AddAutomationPointsCommand{target, eq + ".lowGainDb", {{beatDist(rng), gainDist(rng)}}},
+                       AddAutomationPointsCommand{target, eq + ".highGainDb", {{beatDist(rng), gainDist(rng)}}}});
+            break;
+        }
+        case 19:
+            // Its curves leave with it, or the project would not open again.
+            for (const auto &track : snap.tracks)
+                if (!track.automation.empty() && !track.effects.empty())
+                {
+                    bus.execute(RemoveEffectCommand{track.id, track.effects.back().id});
+                    break;
+                }
+            break;
         }
     }
 }
@@ -284,6 +305,13 @@ TEST_CASE("Round-trip preserves random projects, oversized fades, UTF-8 text, an
         REQUIRE(session.bus()
                     .execute(AddAutomationPointsCommand{
                         std::string(kMasterOutputId), "volumeDb", {{1.0 / 3, -2.0 / 3}, {16.1, -120}}})
+                    .ok);
+        const auto eq = generateId();
+        REQUIRE(session.bus()
+                    .executeGroup("EQ", {AddEffectCommand{eq, std::string(kMasterOutputId), "eq3", {}},
+                                         AddAutomationPointsCommand{std::string(kMasterOutputId),
+                                                                    eq + ".lowGainDb",
+                                                                    {{16.1, -48}, {1.0 / 3, -2.0 / 3}}}})
                     .ok);
 
         // Explicitly guarantee at least one clip has fades exceeding its duration
@@ -454,6 +482,51 @@ TEST_CASE("Clip speeds survive saving, reopening and recovering a backup", "[sto
     CHECK(readRawFile(dir / utf8ToPath(kProjectFileName)) == text);
     REQUIRE(reopened.openBackup(listAutosaveFiles(dir / "backups").at(0).path).ok);
     check(reopened.bus().snapshot(), edited, {0.963480963, 0.963480963, 0.666666667, 1.5, 1.037903226});
+}
+
+TEST_CASE("EQ curves survive saving, reopening and recovering a backup", "[storage]")
+{
+    TempDir temp;
+    const auto dir = temp.path / "eq";
+    FakeClock fakeClock;
+    ProjectSession::Options options;
+    options.clock = fakeClock.clock();
+    ProjectSession session(std::move(options));
+    REQUIRE(session.createProject(dir, {generateId(), "EQ", 48000, 124.0, {4, 4}}).ok);
+    const auto track = generateId(), eq = generateId(), masterEq = generateId();
+    REQUIRE(session.bus().execute(AddTrackCommand{track, "A"}).ok);
+    for (const auto &[target, id] : {std::pair{track, eq}, std::pair{Id{kMasterOutputId}, masterEq}})
+    {
+        requireAccepted(session.bus(), {{"kind", "add_effect"},
+                                        {"id", id},
+                                        {"targetId", target},
+                                        {"type", "eq3"},
+                                        {"params", wire::Object{{"lowFreqHz", 180}}}});
+        requireAccepted(session.bus(), {{"kind", "add_automation_points"},
+                                        {"targetId", target},
+                                        {"param", id + ".lowGainDb"},
+                                        {"points", wire::Array{wire::Array{364.5, -48}, wire::Array{1.0 / 3, 0.1}}}});
+    }
+    const auto saved = session.bus().snapshot();
+    const std::vector<AutomationPoint> points{{0.333333333, 0.1}, {364.5, -48}};
+    REQUIRE(session.saveProject().ok);
+    const auto text = readRawFile(dir / utf8ToPath(kProjectFileName));
+    ProjectSession reopened;
+    REQUIRE(reopened.openProject(dir).ok);
+    CHECK(reopened.bus().snapshot() == saved);
+    CHECK(saved.tracks.at(0).automation == std::vector<AutomationCurve>{{eq + ".lowGainDb", points}});
+    CHECK(saved.master.automation == std::vector<AutomationCurve>{{masterEq + ".lowGainDb", points}});
+    REQUIRE(reopened.saveProject().ok);
+    CHECK(readRawFile(dir / utf8ToPath(kProjectFileName)) == text);
+
+    requireAccepted(session.bus(), {{"kind", "remove_effect"}, {"targetId", track}, {"effectId", eq}});
+    fakeClock.advance(kDefaultAutosaveInterval);
+    REQUIRE(session.pollAutosave());
+    session.waitForPendingOperations();
+    REQUIRE(reopened.openBackup(listAutosaveFiles(dir / "backups").at(0).path).ok);
+    CHECK(reopened.bus().snapshot() == session.bus().snapshot());
+    CHECK(reopened.bus().snapshot().tracks.at(0).automation.empty());
+    CHECK(reopened.bus().snapshot().master == saved.master);
 }
 
 TEST_CASE("A v1 project without clip speeds opens the same and a broken speed is refused", "[storage]")
@@ -655,6 +728,8 @@ TEST_CASE("Bad and corrupted files fail cleanly without altering the active sess
         openWith(R"([{"param":"volumeDb","points":[[1,12.5]]}])", model);
         openWith(R"([{"param":"volumeDb","points":[]}])", model);
         openWith(R"([{"param":"unknown","points":[[1,0]]}])", model);
+        // An EQ that the project does not have.
+        openWith(R"([{"param":"00000000-0000-4000-8000-0000000000ee.lowGainDb","points":[[1,0]]}])", model);
         openWith(R"([{"param":"volumeDb","points":[[1]]}])", StorageErrorCode::SchemaViolation);
         openWith(R"([{"param":"volumeDb","points":[[1,0]],"shape":"line"}])", StorageErrorCode::UnknownField);
     }
