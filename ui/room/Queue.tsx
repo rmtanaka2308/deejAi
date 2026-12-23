@@ -7,9 +7,11 @@ import { useMove } from './useMove'
 
 type Act = { act: (action: RoomAction) => void }
 
-export function AddSongs({ act }: Act) {
+/** `primary` when adding songs is the only thing left to do. */
+export function AddSongs({ act, primary }: Act & { primary?: boolean }) {
   return <>
-    <button type="button" onClick={() => act({ type: 'addSongs' })}><span aria-hidden="true">+ </span>Adicionar músicas…</button>
+    <button type="button" className={primary ? 'primary' : undefined} onClick={() => act({ type: 'addSongs' })}>
+      <span aria-hidden="true">+ </span>Adicionar músicas…</button>
     <button type="button" onClick={() => act({ type: 'addFolder' })}>Adicionar pasta…</button>
   </>
 }

@@ -56,7 +56,7 @@ export function Room({ state, act }: { state: RoomState, act: (action: RoomActio
       <Notices notices={notices} canUndo={canUndo} act={act} />
       <h2 className="display">Comece com suas músicas</h2>
       <p>Arraste arquivos ou uma pasta para cá. A Sala escolhe a ordem e mistura as músicas.</p>
-      <div className="row"><AddSongs act={act} /></div>
+      <div className="row"><AddSongs act={act} primary /></div>
     </section> : <>
       <Player playback={playback} queue={queue} blocked={blocked} act={act} />
       <Queue queue={queue} notices={notices} canUndo={canUndo} counting={!!playback && playback.state !== 'stopped'} act={act} say={say} />

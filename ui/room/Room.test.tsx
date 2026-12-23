@@ -63,6 +63,12 @@ it('asks for one action per control, and every control has a name', () => {
   }
 })
 
+it('highlights adding songs only while there is nothing else to do', () => {
+  expect(show(empty.state).button('Adicionar músicas…').props.className).toBe('primary')
+  expect(show(empty.state).button('Adicionar pasta…').props.className).toBeUndefined()
+  expect(show(playing.state).button('Adicionar músicas…').props.className).toBeUndefined()
+})
+
 it('explains beside the control what cannot happen now, and asks for nothing', () => {
   const silent = 'Nenhuma saída de som foi encontrada. Conecte fones ou caixas de som e tente de novo.'
   const waiting = 'A primeira música ainda está sendo preparada.'
