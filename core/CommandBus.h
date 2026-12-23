@@ -114,10 +114,9 @@ class CommandBus
 
     ~CommandBus();
 
+    // Not movable: ScopedTransaction holds a reference to the bus, so moving it would leave the transaction behind.
     CommandBus(const CommandBus &) = delete;
     CommandBus &operator=(const CommandBus &) = delete;
-    CommandBus(CommandBus &&) noexcept;
-    CommandBus &operator=(CommandBus &&) noexcept;
 
     // Applies a single command. Unless an interactive transaction is active,
     // a valid mutating command becomes one undo step.
