@@ -681,10 +681,10 @@ void Room::add(const std::vector<std::string> &paths)
     const auto fit = std::min(paths.size(), maxQueued - std::min(maxQueued, queued));
     for (std::size_t i = 0; i < fit; ++i)
         impl_->files.push_back({generateId(), paths[i]});
-    if (const auto left = paths.size() - fit; left > 0)
-        impl_->show(Notice::Tone::Warning,
-                    "Por enquanto, a fila aceita até " + std::to_string(maxQueued) + " músicas. " +
-                        (left == 1 ? "1 música ficou de fora." : std::to_string(left) + " músicas ficaram de fora."));
+    // Without how many: the search in a folder stops at the limit, so the number would be wrong.
+    if (fit < paths.size())
+        impl_->show(Notice::Tone::Warning, "Por enquanto, a fila aceita até " + std::to_string(maxQueued) +
+                                               " músicas. As outras ficaram de fora.");
     impl_->readNext();
 }
 

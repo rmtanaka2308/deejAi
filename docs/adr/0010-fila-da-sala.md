@@ -73,7 +73,7 @@ Hoje o app toca duas músicas, e quem monta a troca é a interface. A Sala preci
 - O formato do projeto e o contrato ganham a fila e os comandos `add_to_queue`, `move_in_queue` e `remove_from_queue`.
 - Até a fila entrar no projeto (PR 3), a ordem vem dos clipes. A música que ainda está sendo lida pode mudar de lugar ou sair, mas isso não entra no desfazer.
 - **Condições do PR 3.** A entrada na fila vira o passo da pessoa, e a importação passa a ser um passo automático no mesmo pull request. Senão cada música teria dois passos, e o primeiro desfazer só tiraria a leitura. Desfazer leva junto os passos automáticos que vieram depois. Com dez músicas já lidas, isso inclui a leitura das outras nove, e a revisão da Sala precisa repô-las no mesmo desfazer, sem ler os arquivos de novo. Um teste cobre esse caso.
-- Por enquanto, a fila aceita até 100 músicas, porque cada uma ocupa cerca de 92 MB por 4 minutos. Um aviso diz quantas ficaram de fora. O PR 5 pode trocar por algo melhor.
+- Por enquanto, a fila aceita até 100 músicas, porque cada uma ocupa cerca de 92 MB por 4 minutos. Um aviso diz que as outras ficaram de fora, sem dizer quantas, porque a busca em uma pasta para no limite. O PR 5 pode trocar por algo melhor.
 - Com a música tocando, desfazer é recusado quando apagaria algo já ouvido, com o texto já aprovado na tela.
 - A troca dura no máximo metade de cada música, então uma música de 2 segundos entra e sai em 1 segundo e também é ouvida.
 - O final em silêncio de um arquivo é pulado quando a análise dele está pronta, senão a troca cairia no vazio (PR 1). Conta como silêncio o que fica abaixo de −60 dBFS, medido de meio em meio segundo. Um final que some devagar ainda pode deixar a troca mais fraca, até o PR 6.

@@ -577,7 +577,7 @@ TEST_CASE("Each undo takes out the last song in the order in which the files wer
     sala.hearChange(0.5f, 0.2f, 13);
 }
 
-TEST_CASE("The queue has a limit, and a warning says how many songs were left out", "[room][limit]")
+TEST_CASE("The queue has a limit, and a warning says that the other songs were left out", "[room][limit]")
 {
     Sala sala;
     sala.hold = true;
@@ -587,8 +587,8 @@ TEST_CASE("The queue has a limit, and a warning says how many songs were left ou
     REQUIRE(state.notices.size() == 1);
     REQUIRE(state.notices.front().tone == room::Notice::Tone::Warning);
     REQUIRE_FALSE(state.notices.front().canRetry);
-    REQUIRE(state.notices.front().text.find("100") != std::string::npos);
-    REQUIRE(state.notices.front().text.find("3 músicas") != std::string::npos);
+    // Without how many: the search in a folder stops at the limit, so the app does not know.
+    REQUIRE(state.notices.front().text == "Por enquanto, a fila aceita até 100 músicas. As outras ficaram de fora.");
     // A song that is still waiting can leave.
     REQUIRE_FALSE(sala.room->remove(state.queue.back().song.id));
     REQUIRE_FALSE(sala.room->remove(state.queue.front().song.id));
