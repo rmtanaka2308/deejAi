@@ -14,6 +14,7 @@ if(BUILD_TESTING)
         VersionTests.cpp
         ClipFadesTests.cpp
         CommandBusTests.cpp
+        CommandBusHistoryTests.cpp
         CommandBusPropertyTests.cpp
         JobManagerTests.cpp)
     target_link_libraries(core_tests PRIVATE core deejai_juce_events_headless Catch2::Catch2WithMain)

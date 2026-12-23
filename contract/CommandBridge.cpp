@@ -54,6 +54,8 @@ const char *codeName(ErrorCode code)
         return "AudioEngineUnavailable";
     case ErrorCode::AnalysisUnavailable:
         return "AnalysisUnavailable";
+    case ErrorCode::HistoryRefused:
+        return "HistoryRefused";
     case ErrorCode::InternalError:
         return "InternalError";
     }
@@ -155,7 +157,7 @@ Command decode(const Json &c)
     throw std::logic_error("Missing command decoder");
 }
 
-CommandResult dispatch(CommandBus &bus, const Json &request)
+CommandResult dispatch(CommandBus &bus, const Json &request, const HistoryReview &reviewHistory)
 {
     auto &op = request["op"].str();
     if (op == "execute")
@@ -172,9 +174,9 @@ CommandResult dispatch(CommandBus &bus, const Json &request)
     if (op == "commitTransaction")
         return bus.commitTransaction();
     if (op == "undo")
-        return bus.undo();
+        return bus.undo(reviewHistory);
     if (op == "redo")
-        return bus.redo();
+        return bus.redo(reviewHistory);
     if (op == "readProject")
         return CommandResult::success(bus.revision());
     throw std::logic_error("Missing operation handler");
@@ -444,7 +446,7 @@ std::string respond(CommandBus &bus, const Json &request, const BridgeServices &
     if (!dispatchJob(services.jobs, request, fields) && !dispatchTransport(services.transport, request, fields) &&
         !dispatchAnalysis(bus, services.analyses, request, fields))
     {
-        auto result = dispatch(bus, request);
+        auto result = dispatch(bus, request, services.reviewHistory);
         if (services.jobs != nullptr && !bus.hasActiveTransaction())
             services.jobs->transactionClosed();
         if (result.error)

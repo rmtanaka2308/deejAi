@@ -137,9 +137,37 @@ Prepara uma música antes de tocar (RF-17, [ADR 0004](../docs/adr/0004-time-stre
 - **Latência:** o Signalsmith Stretch precisa de áudio adiante do ponto que devolve. A música entra adiantada nessa medida, calculada sempre desde o início, então o arredondamento não se acumula.
 - **Começo:** 0,24 s de silêncio entram antes da música, e o que sai deles é descartado. O caminho pronto da biblioteca (`exact()`) dobra o volume de uma música que já começa alta.
 - **Blocos:** o esticador anda sempre 30 ms por vez, e a leitura do disco é separada disso. O resultado não depende do tamanho da leitura, e a memória não cresce com a música: cerca de 1 MB, com limite de 8 MB no teste.
-- **Origem aceita:** WAV ou RF64 float de 32 bits, mono ou estéreo, na taxa do projeto. Outra taxa é recusada com `SampleRateMismatch`, porque a importação já converte. Origem sem áudio, ou que encolhe durante a leitura, é recusada com `CorruptedData`.
+- **Origem aceita:** WAV ou RF64 float de 32 bits, mono ou estéreo, na taxa do projeto. Outra taxa é recusada com `SampleRateMismatch`, porque a importação já converte. Origem sem áudio, ou em que a leitura termina antes do áudio declarado, é recusada com `CorruptedData`.
 - **Amostras estragadas:** viram silêncio no `WavReader`, pela mesma regra da análise. Uma só estragaria o resto da música dentro do esticador.
 - **Gravação:** igual à da importação, com arquivo temporário exclusivo e troca atômica. Não sobrescreve nada, e cancelar ou falhar não deixa restos. O cancelamento é consultado a cada 30 ms de áudio; só a descarga final para o disco não pode ser interrompida.
 - **Signalsmith sem o Tracktion:** o alvo `deejai_signalsmith` expõe só os cabeçalhos da biblioteca. `TimeStretch.cpp` é o único arquivo que os inclui e troca o nome do namespace, para que o ligador não misture a nossa compilação com a do Tracktion.
 
-Ficam para a parte 2 da F1-17: o cache com limite de tamanho, a ligação com o `JobManager` e o campo de velocidade no projeto.
+`stretchWav` sozinho não percebe se outro programa mudar a origem durante a leitura. Quem confere isso é o cache, abaixo.
+
+## Cache das músicas em outra velocidade (`StretchCache.h`)
+
+`prepareStretchedWav` recebe uma música importada, uma velocidade, uma pasta e um limite de tamanho, e devolve o caminho de um WAV pronto para tocar. Se ele já existe e está inteiro, nada é esticado de novo. Uma música estéreo de 4 minutos ocupa cerca de 92 MB. Roda em segundo plano e nunca na thread de áudio. Com velocidade 1, toque o próprio original.
+
+A pasta deve ser só deste cache. Ela pode ser apagada a qualquer momento: o que faltar é refeito.
+
+**Nome do arquivo:** `deejai-stretch-<chave>-<soma>.wav`.
+
+- A chave junta o hash do conteúdo do WAV importado, a velocidade, a taxa e a versão do esticador ([ADR 0009](../docs/adr/0009-transicao-entre-musicas.md)). O caminho da música não conta. O hash é do WAV, e não o do arquivo original que está no projeto, porque é o WAV que é lido.
+- A soma é o hash do próprio arquivo. No nome, ela aparece junto com ele, na mesma troca atômica, e não há índice que possa ficar desatualizado.
+- A versão é a da biblioteca mais o número `kRules`, em `TimeStretch.cpp`. **Ao mudar algo que altera o som, suba esse número.** Nenhum teste avisa se isso for esquecido.
+
+**Conferência completa a cada uso.** A música e o arquivo pronto são lidos inteiros, em blocos. O hash é o MurmurHash3 de 128 bits, que já vem no FFmpeg e é mais de dez vezes mais rápido que o SHA-256. Ele protege contra acidente, e não contra alguém que monte dois arquivos com o mesmo hash. Um arquivo estragado é apagado e refeito. Se ele estiver em uso ou preso por outro programa, fica onde está, e o novo ganha um número no fim do nome.
+
+**A origem não pode mudar no meio.** O hash é calculado antes e de novo sobre os mesmos bytes que são esticados. Se os dois diferem, nada é guardado e o erro é `SourceChanged`.
+
+**Em uso.** O resultado traz um `shared_ptr`. Enquanto existir uma cópia dele, nenhuma chamada deste processo apaga ou muda o arquivo. Guarde a cópia até o motor soltar o arquivo, o que só acontece com o som parado, e nunca solte a última na thread de áudio.
+
+**Limite.** Depois de cada preparo que dá certo, saem primeiro os arquivos usados há mais tempo. Cancelar ou falhar não apaga nenhuma música pronta. Por isso a pasta pode passar do limite durante o preparo, em uma música para cada chamada em andamento. `cacheBytes` diz o tamanho final. Ele passa do limite quando o que está em uso não cabe, ou quando o Windows não deixa apagar um arquivo aberto por outro programa, que é tentado de novo na próxima vez.
+
+**Último uso.** Nós mesmos gravamos a data de acesso do arquivo ao preparar e ao soltar, sem depender do sistema, que muitas vezes não a atualiza. A data de modificação não muda, porque o Tracktion recarrega um arquivo quando ela muda. Se a data de acesso não puder ser gravada, o preparo continua valendo: o arquivo só parece usado há mais tempo do que foi, no pior caso desde que foi criado, e pode sair antes de outros.
+
+**Restos de uma queda.** Cada chamada avisa ao sistema que está usando a pasta, e o sistema esquece o aviso se o processo morrer. Quem chega e não encontra ninguém apaga os temporários que houver.
+
+**Arquivos de outros** na pasta ficam como estão e não contam no limite.
+
+Ficam para depois a ligação com o `JobManager` e o campo de velocidade no projeto.

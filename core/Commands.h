@@ -37,6 +37,7 @@ enum class ErrorCode
     AudioUnavailable,
     AudioEngineUnavailable,
     AnalysisUnavailable,
+    HistoryRefused,
     InternalError,
 };
 

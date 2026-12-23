@@ -781,6 +781,7 @@
         "AudioUnavailable",
         "AudioEngineUnavailable",
         "AnalysisUnavailable",
+        "HistoryRefused",
         "Unavailable",
         "InternalError",
         "InvalidJson",

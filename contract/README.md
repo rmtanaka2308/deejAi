@@ -12,6 +12,17 @@ O esquema é validado antes das regras de negócio do barramento. Um pedido com 
 
 Use `executeGroup` para um grupo atômico. Para reunir os passos de um arraste, use `withTransaction(label, fn)` ou o par `beginTransaction` e `commitTransaction`. Se a função falhar, o cliente tenta fechar a transação e propaga o erro original. Se a página recarregar durante o arraste, o motor confirma as alterações já aplicadas como um único passo de desfazer.
 
+## Desfazer e refazer
+
+O que o app monta sozinho com a música tocando entra no histórico como passo automático, pelo `executeAutomaticGroup` do barramento. Só o código C++ do app usa essa função: tudo o que chega pelo contrato é edição da pessoa.
+
+- Desfazer leva os passos automáticos do topo junto com a última edição da pessoa. Refazer traz a edição e os automáticos que vinham logo depois dela.
+- Só com passos automáticos no histórico, `canUndo` é falso.
+- Um passo automático depois de um desfazer mantém o refazer. Ele sai no próximo desfazer ou refazer, a menos que a pessoa edite antes.
+- Com um arraste aberto, o passo automático é recusado com `GroupAlreadyActive`, e quem o enviou tenta de novo quando o arraste terminar.
+
+Quem instala `BridgeServices::reviewHistory` decide sobre cada `undo` e `redo` antes de ele valer. A função recebe o projeto como está e como ficaria. Ela pode acrescentar comandos automáticos ao mesmo passo ou recusar. Na recusa, nada muda, e a resposta traz `HistoryRefused` com o motivo em `message`.
+
 ## Automação
 
 Uma curva muda o volume ao longo da música, na faixa ou no master, ao tocar e ao renderizar.

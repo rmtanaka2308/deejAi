@@ -13,6 +13,7 @@ add_library(deejai_media STATIC
     ImportJob.cpp
     PlatformFile.cpp
     Sha256.cpp
+    StretchCache.cpp
     TimeStretch.cpp
     WavReader.cpp
     WavWriter.cpp
@@ -44,6 +45,7 @@ if(BUILD_TESTING)
         tests/ImportJobTests.cpp
         tests/MediaImporterTests.cpp
         tests/MediaRobustnessTests.cpp
+        tests/StretchCacheTests.cpp
         tests/TimeStretchTests.cpp)
 
     target_include_directories(media_tests PRIVATE
@@ -78,6 +80,7 @@ if(BUILD_TESTING)
         add_test(NAME media.stretchPerformance COMMAND media_tests "[stretchPerformance]")
     endif()
     add_test(NAME media.stretch COMMAND media_tests "[stretch]")
+    add_test(NAME media.stretchCache COMMAND media_tests "[stretchCache]")
     # A process of its own, so memory freed by other tests cannot hide what this one uses.
     add_test(NAME media.stretchMemory COMMAND media_tests "[stretchMemory]")
     add_test(NAME media.formats COMMAND media_tests "[formats]")

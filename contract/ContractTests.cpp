@@ -562,6 +562,13 @@ TEST_CASE("A missing playback engine is distinct from a missing output device")
     rejected(bus, R"({"op":"readTransport"})", "AudioEngineUnavailable", "op");
 }
 
+TEST_CASE("A session without analyses refuses to read them")
+{
+    CommandBus bus;
+    rejected(bus, R"({"op":"readAnalysis","mediaId":"a"})", "Unavailable", "op");
+    rejected(bus, R"({"op":"readAnalysis"})", "MissingField", "mediaId");
+}
+
 TEST_CASE("Transport requests reach the session without touching the project")
 {
     CommandBus bus;
@@ -599,6 +606,52 @@ TEST_CASE("Transport requests reach the session without touching the project")
     REQUIRE(bus.revision() == 1);
     REQUIRE(bus.canUndo());
     REQUIRE_FALSE(bus.canRedo());
+}
+
+TEST_CASE("Undo and redo from the screen go through the installed review")
+{
+    CommandBus bus;
+    BridgeServices services;
+    const auto names = [&] {
+        std::vector<std::string> result;
+        for (const auto &track : bus.snapshot().tracks)
+            result.push_back(track.name);
+        return result;
+    };
+    using Names = std::vector<std::string>;
+    REQUIRE(bus.execute(AddTrackCommand{generateId(), "Mine"}).ok);
+    const auto op = GENERATE(std::string("undo"), std::string("redo"));
+    if (op == "redo")
+        REQUIRE(bus.undo().ok);
+    const auto before = names();
+    const auto after = op == "undo" ? Names{} : Names{"Mine"};
+    const auto request = "{\"op\":\"" + op + "\"}";
+
+    services.reviewHistory = [](const ProjectSnapshot &, const ProjectSnapshot &) {
+        return HistoryDecision{"Esse trecho já tocou.", {}};
+    };
+    const auto revision = bus.revision();
+    const auto refused = reply(bus, services, request);
+    REQUIRE_FALSE(refused["ok"].boolean());
+    CHECK(refused["error"]["code"].str() == "HistoryRefused");
+    CHECK(refused["error"]["path"].str() == "op");
+    CHECK(refused["error"]["message"].str() == "Esse trecho já tocou.");
+    CHECK(refused["revision"].number() == revision);
+    CHECK(refused["canUndo"].boolean() == (op == "undo"));
+    CHECK(refused["canRedo"].boolean() == (op == "redo"));
+    CHECK(names() == before);
+
+    services.reviewHistory = [](const ProjectSnapshot &, const ProjectSnapshot &) {
+        return HistoryDecision{std::nullopt, {AddTrackCommand{generateId(), "Kept"}}};
+    };
+    REQUIRE(reply(bus, services, request)["ok"].boolean());
+    auto expected = after;
+    expected.push_back("Kept");
+    CHECK(names() == expected);
+    CHECK(bus.revision() == revision + 1);
+
+    // Nothing from outside can pass for an automatic step.
+    rejected(bus, R"({"op":"executeGroup","label":"A","commands":[],"automatic":true})", "UnknownField", "automatic");
 }
 
 TEST_CASE("A picker throwing after a synchronous answer cannot answer twice")
