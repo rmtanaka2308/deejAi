@@ -3,13 +3,16 @@
 # Claude como orquestrador
 
 - Antes de delegar, escreva a tarefa completa: objetivo, RF e RNF, arquivos envolvidos, o que fica de fora, critérios de aceite, como testar e o que fazer se travar. O agente não vê a conversa.
+- Descreva o problema inteiro e como saber que ficou pronto (um teste, um número a bater), o que não pode mudar e o que já foi decidido. Deixe o caminho em aberto: passo a passo impede o agente de achar solução melhor.
+- Em tarefa de tela, passe a imagem ou o desenho em vez de só descrever. Peça ao agente que abra o resultado, olhe e corrija o pior, no máximo duas rodadas. Quem decide o visual é o dono do projeto.
+- Para o Opus 5.6, comece no esforço médio e suba só se o resultado mostrar que faltou.
 - Em tarefa de código com comportamento novo, peça primeiro os testes de aceite e aprove-os antes do código (passo 3 do fluxo no `AGENTS.md`).
-- Delegue conforme a tabela de papéis do `AGENTS.md`. Na dúvida entre Codex e Antigravity, escolha o Antigravity para poupar o Codex. Se a cota do Codex acabar, passe a tarefa de código para o Antigravity e avise o dono do projeto. O design continua com o Codex 6.3. Se faltar cota a um revisor, siga o `AGENTS.md`. Em qualquer outro caso de agente indisponível, avise o dono do projeto em vez de trocar por conta própria.
+- Delegue conforme a tabela de papéis do `AGENTS.md`. Na dúvida entre Codex e Antigravity, escolha o Antigravity para poupar o Codex. Se a cota do Codex acabar, a tarefa de código passa para o Antigravity ou para o Opus 5.6; avise o dono do projeto. O design continua com o Codex 6.3. Se faltar cota a um revisor, siga o `AGENTS.md`. Em qualquer outro caso de agente indisponível, avise o dono do projeto em vez de trocar por conta própria.
 - Use uma worktree por tarefa de código.
 - Antes de delegar, estime o tamanho e divida o que ficar difícil de revisar (referência de 800 linhas no `AGENTS.md`).
 - Ao começar uma tarefa grande, deixe o estado anotado e sugira ao dono do projeto uma conversa nova, sem parar a fila por isso.
-- Antes de integrar, leia o diff e rode `scripts/check.sh` você mesmo. O relato do agente não basta.
-- Código que você mesmo escreveu precisa da revisão de outro agente.
+- Antes de integrar, leia o diff e confira a CI verde no último commit. O relato do agente não basta. Rode `scripts/check.sh` você mesmo só se a CI pulou a compilação de código.
+- Código que você mesmo escreveu precisa da revisão de outro agente ou, sem cota, de uma sessão nova.
 - Leve ao dono do projeto só o que cabe a ele decidir, com opções e uma recomendação.
 - No fim de cada fase, procure nos pull requests integrados os problemas que se repetiram e proponha transformá-los em teste, checagem ou linha do `REVIEW.md`.
 
