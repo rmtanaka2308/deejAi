@@ -24,8 +24,7 @@ using namespace deejai;
 
 static_assert(!std::is_move_constructible_v<CommandBus>,
               "CommandBus must not move: ScopedTransaction holds a reference");
-static_assert(!std::is_move_assignable_v<CommandBus>,
-              "CommandBus must not move: ScopedTransaction holds a reference");
+static_assert(!std::is_move_assignable_v<CommandBus>, "CommandBus must not move: ScopedTransaction holds a reference");
 
 constexpr double kNaN = std::numeric_limits<double>::quiet_NaN();
 constexpr double kInf = std::numeric_limits<double>::infinity();
