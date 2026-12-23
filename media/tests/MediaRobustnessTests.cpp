@@ -4,13 +4,16 @@
 
 #include <catch2/catch_approx.hpp>
 #include <catch2/catch_test_macros.hpp>
+#include <catch2/generators/catch_generators.hpp>
 
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <cmath>
 #include <cstdint>
 #include <filesystem>
 #include <fstream>
+#include <functional>
 #include <random>
 #include <string>
 #include <thread>
@@ -702,5 +705,310 @@ TEST_CASE("Corrupted packet adjacent to a container pause splits damage and paus
         const auto wav = readWavWithJuce(dst);
         REQUIRE(wav.ok);
         CHECK(wav.numFrames == res.info->durationSamples);
+    }
+}
+
+namespace
+{
+struct ImportedRecording
+{
+    DecodeResult result;
+    ReadWavResult wav;
+    int progressCalls = 0;
+
+    std::int64_t clickFrame() const
+    {
+        return findPeakFrame(wav.interleaved, 1, 0, 0, wav.numFrames);
+    }
+};
+
+// The first frame where the import differs from the expected audio, or -1. Comparing the vectors directly
+// would print every sample when a test fails.
+std::int64_t firstDifference(const ImportedRecording &imported, const std::vector<float> &expected)
+{
+    const auto &actual = imported.wav.interleaved;
+    const auto [a, e] = std::mismatch(actual.begin(), actual.end(), expected.begin(), expected.end());
+    return a == actual.end() && e == expected.end() ? -1 : a - actual.begin();
+}
+
+ImportedRecording importRecording(const MkvRecording &recording, const ScopedTempDir &tmp)
+{
+    const auto src = tmp.path() / "recording.mkv";
+    const auto dst = tmp.path() / "recording.wav";
+    generateRecordingMkv(src, recording);
+    ImportedRecording imported;
+    imported.result = decodeToWav({src, dst, recording.sampleRate, [&](double) { ++imported.progressCalls; }, {}});
+    INFO((imported.result.error ? imported.result.error->message : std::string()));
+    REQUIRE(imported.result.ok());
+    imported.wav = readWavWithJuce(dst);
+    REQUIRE(imported.wav.ok);
+    CHECK(imported.wav.numFrames == imported.result.info->durationSamples);
+    return imported;
+}
+
+// Clock drift plus a random delay of 0..maxDelayMs, repeatable on every platform.
+std::function<double(std::int64_t, double)> driftWithDelay(double driftFraction, unsigned maxDelayMs)
+{
+    return [=, rng = std::mt19937(80U)](std::int64_t, double sec) mutable {
+        return sec * driftFraction * 1000.0 + static_cast<double>(rng() % (maxDelayMs + 1U));
+    };
+}
+
+// 20 ms at 8 kHz, the same tolerance as the oscillation tests above.
+constexpr std::int64_t kInPlace = 160;
+} // namespace
+
+TEST_CASE("A clock that drifts and oscillates at once opens no holes", "[robustness]")
+{
+    struct Clock
+    {
+        double driftFraction;
+        unsigned maxDelayMs;
+    };
+    const auto clock = GENERATE(Clock{0.0002, 16}, Clock{0.0002, 40}, Clock{0.001, 40});
+    CAPTURE(clock.driftFraction, clock.maxDelayMs);
+
+    ScopedTempDir tmp("drift_and_delay");
+    MkvRecording recording;
+    recording.segments = {{0.0, 600.0}};
+    recording.clickSec = 595.0;
+    recording.timestampErrorMs = driftWithDelay(clock.driftFraction, clock.maxDelayMs);
+
+    const auto imported = importRecording(recording, tmp);
+    CHECK(imported.result.info->warningCount == 0);
+    CHECK(imported.result.info->durationSamples == 4800000);
+    CHECK(imported.clickFrame() == 4760000);
+    CHECK_FALSE(hasSilentGap(imported.wav.interleaved, 1, 0, imported.wav.numFrames, 40));
+}
+
+TEST_CASE("Timestamps that stay late for seconds and come back open no holes", "[robustness]")
+{
+    // Nothing is missing. A step up looks like a lost packet, and only the step back tells them apart.
+    const double lateMs = GENERATE(10.0, 20.0);
+    const double periodSec = GENERATE(5.0, 20.0);
+    CAPTURE(lateMs, periodSec);
+
+    ScopedTempDir tmp("timestamp_plateaus");
+    MkvRecording recording;
+    recording.segments = {{0.0, 600.0}};
+    recording.clickSec = 595.0;
+    recording.timestampErrorMs = [=](std::int64_t, double sec) {
+        return static_cast<std::int64_t>(sec / periodSec) % 2 == 1 ? lateMs : 0.0;
+    };
+
+    const auto imported = importRecording(recording, tmp);
+    CHECK(imported.result.info->warningCount == 0);
+    CHECK(imported.result.info->durationSamples == 4800000);
+    CHECK(firstDifference(imported, recordedAudio(recording)) == -1);
+}
+
+TEST_CASE("One packet with an early timestamp does not delay the rest", "[robustness]")
+{
+    ScopedTempDir tmp("isolated_jump");
+    MkvRecording recording;
+    recording.segments = {{0.0, 9.96}};
+    recording.clickSec = 9.0;
+
+    SECTION("In the middle of the audio")
+    {
+        const double jumpMs = GENERATE(80.0, 3000.0);
+        CAPTURE(jumpMs);
+        recording.timestampErrorMs = [=](std::int64_t packet, double) { return packet == 10 ? jumpMs : 0.0; };
+
+        const auto imported = importRecording(recording, tmp);
+        CHECK(imported.result.info->warningCount == 0);
+        CHECK(firstDifference(imported, recordedAudio(recording)) == -1);
+    }
+
+    SECTION("Right after a pause, ahead or behind")
+    {
+        struct WrongPacket
+        {
+            std::int64_t index;
+            double errorMs;
+        };
+        const auto wrong = GENERATE(WrongPacket{50, 80.0}, WrongPacket{52, 3000.0}, WrongPacket{52, -3000.0});
+        CAPTURE(wrong.index, wrong.errorMs);
+        recording.segments = {{0.0, 3.0}, {8.0, 3.0}};
+        recording.timestampErrorMs = [=](std::int64_t packet, double) {
+            return packet == wrong.index ? wrong.errorMs : 0.0;
+        };
+
+        const auto imported = importRecording(recording, tmp);
+        CHECK(imported.result.info->warningCount == 0);
+        CHECK(firstDifference(imported, recordedAudio(recording)) == -1);
+    }
+
+    SECTION("At the start of a video whose audio begins 0.24 s late")
+    {
+        recording.segments = {{0.24, 9.72}};
+        recording.withVideo = true;
+        recording.timestampErrorMs = [](std::int64_t packet, double) { return packet == 0 ? 80.0 : 0.0; };
+
+        const auto imported = importRecording(recording, tmp);
+        CHECK(imported.result.info->warningCount == 0);
+        CHECK(firstDifference(imported, recordedAudio(recording)) == -1);
+    }
+}
+
+TEST_CASE("Real pauses and lost packets still become silence", "[robustness]")
+{
+    ScopedTempDir tmp("real_pauses");
+    MkvRecording recording;
+
+    SECTION("A healthy file with pauses is reproduced sample by sample")
+    {
+        // One packet alone between two pauses, and one alone at the end, have few neighbors to confirm them.
+        recording.segments = {{0.0, 3.0}, {8.0, 0.06}, {9.0, 3.0}, {12.06, 3.0}, {20.0, 0.06}};
+        recording.clickSec = 14.0;
+
+        const auto imported = importRecording(recording, tmp);
+        CHECK(imported.result.info->warningCount == 0);
+        CHECK(firstDifference(imported, recordedAudio(recording)) == -1);
+    }
+
+    SECTION("A corrupted packet among the ones that confirm a pause becomes silence in its own place")
+    {
+        const std::int64_t corrupt = GENERATE(50, 51, 53);
+        CAPTURE(corrupt);
+        recording.segments = {{0.0, 3.0}, {8.0, 3.0}};
+        recording.clickSec = 9.0;
+        recording.isCorrupt = [=](std::int64_t packet) { return packet == corrupt; };
+
+        const auto imported = importRecording(recording, tmp);
+        CHECK(imported.result.info->warningCount == 1);
+        CHECK_FALSE(imported.result.info->truncated);
+        auto expected = recordedAudio(recording);
+        const auto silent = expected.begin() + 64000 + (corrupt - 50) * 480;
+        std::fill(silent, silent + 480, 0.0F);
+        CHECK(firstDifference(imported, expected) == -1);
+    }
+
+    SECTION("A change to stereo among the packets that confirm a pause keeps every sample")
+    {
+        recording.segments = {{0.0, 3.0}, {8.0, 3.0}};
+        recording.clickSec = 9.0;
+        recording.stereoFromPacket = 52;
+
+        const auto imported = importRecording(recording, tmp);
+        CHECK(imported.result.info->warningCount == 0);
+        const auto expected = recordedAudio(recording);
+        // Joining the two channels again rounds the last bits.
+        CHECK(std::equal(imported.wav.interleaved.begin(), imported.wav.interleaved.end(), expected.begin(),
+                         expected.end(), [](float a, float b) { return std::abs(a - b) < 1e-5F; }));
+    }
+
+    SECTION("Cancelling while packets wait to confirm a pause leaves nothing behind")
+    {
+        recording.segments = {{0.0, 3.0}, {8.0, 3.0}};
+        recording.clickSec = 9.0;
+        const auto src = tmp.path() / "cancelled.mkv";
+        generateRecordingMkv(src, recording);
+
+        // The progress stops just before the pause, at 3 s of 11 s, with the next packets already read.
+        bool cancel = false;
+        const auto result =
+            decodeToWav({src, tmp.path() / "cancelled.wav", recording.sampleRate,
+                         [&](double progress) { cancel = cancel || progress > 0.25; }, [&] { return cancel; }});
+        CHECK(result.cancelled());
+        CHECK(countFilesInDir(tmp.path()) == 1);
+    }
+
+    SECTION("A pause after minutes of drift keeps its own length")
+    {
+        // The 60 ms of drift gathered before the pause must not be added to it, or taken from it when the
+        // clock runs slow: the beat would come late or early.
+        const double driftFraction = GENERATE(0.0002, -0.0002);
+        CAPTURE(driftFraction);
+        recording.segments = {{0.0, 300.0}, {305.0, 60.0}};
+        recording.clickSec = 306.0;
+        recording.timestampErrorMs = driftWithDelay(driftFraction, 16);
+
+        const auto imported = importRecording(recording, tmp);
+        CHECK(imported.result.info->warningCount == 0);
+        CHECK(std::abs(imported.clickFrame() - 2448000) <= kInPlace);
+        CHECK_FALSE(hasSilentGap(imported.wav.interleaved, 1, 0, 2400000, 40));
+        CHECK(measurePeakAmplitude(imported.wav.interleaved, 1, 0, 2400000 + kInPlace, 40000 - 2 * kInPlace) == 0.0);
+    }
+
+    SECTION("Many pauses with oscillating timestamps do not add up their errors")
+    {
+        for (int i = 0; i < 100; ++i)
+            recording.segments.push_back({i * 3.0, 1.5});
+        recording.clickSec = 298.0;
+        recording.timestampErrorMs = driftWithDelay(0.0, 16);
+
+        const auto imported = importRecording(recording, tmp);
+        CHECK(imported.result.info->warningCount == 0);
+        CHECK(std::abs(imported.clickFrame() - 2384000) <= kInPlace);
+    }
+
+    SECTION("Packets lost one by one do not pull the audio ahead")
+    {
+        // 20 ms packets, each loss below the 50 ms limit. A rule that takes every slow change for clock drift
+        // ends 0.8 s early in the first case and 6 s early in the second.
+        struct Loss
+        {
+            std::int64_t everyPackets;
+            unsigned maxDelayMs;
+            std::int64_t allowedFrames; // 50 ms is what the rule leaves uncorrected; oscillation hides a little more.
+        };
+        const auto loss = GENERATE(Loss{750, 0, 400}, Loss{100, 16, 800});
+        CAPTURE(loss.everyPackets, loss.maxDelayMs);
+        recording.samplesPerPacket = 160;
+        recording.segments = {{0.0, 600.0}};
+        recording.clickSec = 599.0;
+        recording.timestampErrorMs = driftWithDelay(0.0, loss.maxDelayMs);
+        recording.isLost = [=](std::int64_t packet) { return packet % loss.everyPackets == loss.everyPackets - 1; };
+
+        const auto imported = importRecording(recording, tmp);
+        CHECK(std::abs(imported.clickFrame() - 4792000) <= loss.allowedFrames);
+    }
+
+    SECTION("Packets lost after minutes of drift do not bring the drift back as silence")
+    {
+        // 0.6 s of drift, then 20 ms lost every 2 s in the last 10 s.
+        recording.samplesPerPacket = 160;
+        recording.segments = {{0.0, 600.0}};
+        recording.clickSec = 599.0;
+        recording.timestampErrorMs = driftWithDelay(0.001, 0);
+        recording.isLost = [](std::int64_t packet) { return packet >= 29500 && packet % 100 == 99; };
+
+        const auto imported = importRecording(recording, tmp);
+        CHECK(std::abs(imported.clickFrame() - 4792000) <= 400);
+    }
+}
+
+TEST_CASE("A long pause in a file without a declared duration does not refuse the import", "[robustness]")
+{
+    ScopedTempDir tmp("unknown_duration_pause");
+    MkvRecording recording;
+    recording.omitDuration = true;
+    recording.clickSec = 2.0;
+
+    SECTION("90 s: the whole recording is imported, like in a file that declares its duration")
+    {
+        recording.segments = {{0.0, 3.0}, {93.0, 3.0}};
+        recording.clickSec = 95.0;
+
+        const auto imported = importRecording(recording, tmp);
+        CHECK(imported.progressCalls == 0);
+        CHECK(imported.result.info->warningCount == 0);
+        CHECK(firstDifference(imported, recordedAudio(recording)) == -1);
+    }
+
+    SECTION("Over 600 s: the audio before the pause is imported, with a warning")
+    {
+        recording.segments = {{0.0, 3.0}, {703.0, 3.0}};
+
+        const auto imported = importRecording(recording, tmp);
+        CHECK(imported.progressCalls == 0);
+        CHECK(imported.result.info->truncated);
+        CHECK(imported.result.info->warningCount > 0);
+        CHECK(imported.result.info->warningSummary.find("pause") != std::string::npos);
+
+        auto expected = recordedAudio(recording);
+        expected.resize(24000);
+        CHECK(firstDifference(imported, expected) == -1);
     }
 }
