@@ -11,7 +11,7 @@
   font: var(--size-body)/1.45 var(--font-body);
 }
 .room.dropping { outline: 2px dashed var(--action); outline-offset: -4px; }
-.room :is(h1, h2, p, ol) { margin: 0; }
+.room :is(h1, h2, h3, p, ol) { margin: 0; }
 .room .display, .room .brand { font-size: var(--size-display); }
 .room .title { font-size: var(--size-title); font-weight: bold; }
 /* Names are never cut. They break anywhere, even without spaces. */
@@ -24,9 +24,8 @@
 .room .error { color: var(--danger); }
 .room .wait, .room .warning { color: var(--warning); }
 
-.room button {
+.room :is(button, select) {
   font: inherit;
-  font-weight: var(--weight-strong);
   color: var(--text-primary);
   background: var(--surface-raised);
   border: 1px solid var(--border-control);
@@ -36,7 +35,8 @@
   cursor: pointer;
   transition: border-color var(--motion-fast);
 }
-.room button:hover { border-color: var(--action); }
+.room button { font-weight: var(--weight-strong); }
+.room :is(button, select):hover { border-color: var(--action); }
 .room button.primary { background: var(--action); color: var(--text-on-action); border-color: var(--action); }
 .room button[aria-disabled] {
   background: none;
@@ -93,6 +93,10 @@
 .room .moving { background: var(--surface-raised); }
 .room .grip { cursor: grab; touch-action: none; }
 .room .moving .grip { cursor: grabbing; border-color: var(--focus); }
+
+.room .ghost, .room .editor { padding: var(--space-md) var(--space-lg); border-radius: var(--radius-medium); }
+.room .ghost { border: 1px dashed var(--border-control); color: var(--text-secondary); }
+.room label { display: flex; align-items: center; gap: var(--space-sm); }
 
 .room .empty { justify-items: center; text-align: center; padding: calc(2 * var(--space-xl)) var(--space-lg); }
 .room .empty .row { justify-content: center; }

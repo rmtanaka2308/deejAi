@@ -1,6 +1,10 @@
+#include "CommandBridge.h"
+#include "CommandBus.h"
+#include "Json.h"
 #include "Observe.h"
 #include "PlaybackFixture.h"
 #include "PlaybackGain.h"
+#include "ProjectCodec.h"
 #include <catch2/catch_test_macros.hpp>
 #include <cmath>
 #include <limits>
@@ -454,5 +458,37 @@ TEST_CASE_METHOD(EqFixture, "Damaged samples pass through an EQ without silencin
     const auto audio = engine.render(0, 2 * rate)[0];
     CHECK(std::all_of(audio.begin(), audio.end(), [](float x) { return std::isfinite(x); }));
     CHECK(std::abs(level(audio, 50, rate + beat, beat) - 20 * std::log10(0.25) + 6) < 0.1);
+}
+
+TEST_CASE_METHOD(EqFixture, "An EQ curve sent by command is saved, reopened and heard", "[eq]")
+{
+    load([](int, int) { return 0.125; });
+    auto created = CommandBus::fromSnapshot(project);
+    REQUIRE(created.bus);
+    auto &bus = *created.bus;
+    const auto send = [&](wire::Object command) {
+        const auto reply =
+            handleRequest(bus, wire::encode(wire::Object{{"op", "execute"}, {"command", std::move(command)}}));
+        INFO(reply);
+        REQUIRE(wire::parse(reply)["ok"].boolean());
+    };
+    const auto id = track().id;
+    send({{"kind", "add_effect"}, {"id", eq}, {"targetId", id}, {"type", "eq3"}, {"params", wire::Object{}}});
+    send({{"kind", "add_automation_points"},
+          {"targetId", id},
+          {"param", eq + ".lowGainDb"},
+          {"points", wire::Array{wire::Array{3, 0}, wire::Array{4, held}}}});
+
+    const auto saved = storage::serializeProject(bus.snapshot());
+    REQUIRE(saved.ok);
+    const auto loaded = storage::deserializeProject(saved.jsonText);
+    REQUIRE(loaded.ok);
+    auto reopened = CommandBus::fromSnapshot(loaded.snapshot);
+    REQUIRE(reopened.bus);
+    REQUIRE(reopened.bus->snapshot() == bus.snapshot());
+    engine.apply(reopened.bus->snapshot());
+    const auto audio = engine.render(2 * beat, 3 * beat)[0];
+    CHECK(firstDifference(audio, beat, tolerance,
+                          [](int i) { return 0.125 * fromDb(std::max(held, held * (double(i) / beat - 1))); }) == -1);
 }
 } // namespace

@@ -108,6 +108,7 @@ struct AutomationPoint
 
 struct AutomationCurve
 {
+    // "volumeDb", or "<effect id>.<parameter>" for an effect of the same channel.
     std::string param;
     // Never empty, on the numeric grid and in strictly increasing beat order.
     std::vector<AutomationPoint> points;
@@ -176,6 +177,7 @@ struct EffectParamSpec
     double minValue = 0.0;
     double maxValue = 0.0;
     double defaultValue = 0.0;
+    bool acceptsCurve = false;
 };
 
 struct EffectTypeSpec

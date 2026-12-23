@@ -21,9 +21,9 @@ const std::vector<EffectTypeSpec> &effectTypes()
             "eq3",
             {
                 // Deep enough to hold a song's bass under another's. -24 dB would still be heard.
-                {"lowGainDb", -48.0, 24.0, 0.0},
-                {"midGainDb", -24.0, 24.0, 0.0},
-                {"highGainDb", -24.0, 24.0, 0.0},
+                {"lowGainDb", -48.0, 24.0, 0.0, true},
+                {"midGainDb", -24.0, 24.0, 0.0, true},
+                {"highGainDb", -24.0, 24.0, 0.0, true},
                 {"lowFreqHz", 20.0, 1000.0, 200.0},
                 {"highFreqHz", 1000.0, 20000.0, 4000.0},
             },

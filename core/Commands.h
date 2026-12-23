@@ -266,7 +266,8 @@ struct SetEffectParamsCommand
     std::map<std::string, double> params;
 };
 
-// Automation commands. The only parameter so far is "volumeDb".
+// Automation commands. AutomationCurve says how a parameter is named. Of the effects, only the gains of an EQ
+// accept a curve. Removing the effect removes its curves.
 struct AddAutomationPointsCommand
 {
     // Track UUID or kMasterOutputId ("master").
