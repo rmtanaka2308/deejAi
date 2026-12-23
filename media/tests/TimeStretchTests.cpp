@@ -782,6 +782,19 @@ TEST_CASE("Failures say what went wrong, keep existing files and leave no leftov
         expectError(options, {4096, {}, {}}, Code::CorruptedData);
         CHECK(entriesIn(out.path()) == 0);
     }
+#if defined(_WIN32)
+    SECTION("The disk fails while the source is being read")
+    {
+        // A locked range opens normally and then fails to read, like a bad sector or a lost network drive.
+        const auto file = ::CreateFileW(source.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr,
+                                        OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+        REQUIRE(file != INVALID_HANDLE_VALUE);
+        CHECK(::LockFile(file, 100000, 0, 1000, 0));
+        expectError(stretchOptions(source, output, 1.1), {}, Code::FileNotFoundOrAccess);
+        ::CloseHandle(file);
+        CHECK(entriesIn(out.path()) == 0);
+    }
+#endif
     SECTION("The header has more empty chunks than any real file")
     {
         const auto good = readBytes(source);

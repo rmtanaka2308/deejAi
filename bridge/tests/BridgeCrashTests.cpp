@@ -14,6 +14,7 @@
 #include <functional>
 #include <memory>
 #include <string>
+#include <thread>
 #include <vector>
 
 namespace
@@ -54,6 +55,18 @@ bool waitUntil(const std::function<bool()> &predicate, int timeoutMs = 5000)
         if (std::chrono::steady_clock::now() >= deadline)
             return false;
         juce::MessageManager::getInstance()->runDispatchLoopUntil(10);
+    }
+    return true;
+}
+
+bool waitWithoutMessageManager(const std::function<bool()> &predicate, int timeoutMs = 5000)
+{
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(timeoutMs);
+    while (!predicate())
+    {
+        if (std::chrono::steady_clock::now() >= deadline)
+            return false;
+        std::this_thread::sleep_for(std::chrono::milliseconds(10));
     }
     return true;
 }
@@ -167,5 +180,95 @@ TEST_CASE("BridgeProcess reports bridge_crashed event and can restart cleanly", 
 
     bridge.stop();
     REQUIRE_FALSE(bridge.isRunning());
+}
+
+TEST_CASE("BridgeProcess start and restart from crash callback without MessageManager fail fast", "[bridge][crash]")
+{
+    REQUIRE(juce::MessageManager::getInstanceWithoutCreating() == nullptr);
+    auto bridge =
+        std::make_unique<BridgeProcess>(BridgeProcessConfig{NODE_EXECUTABLE_PATH, BRIDGE_PROCESS_SCRIPT_PATH});
+
+    std::atomic<bool> callbackDone{false};
+    std::atomic<bool> startResult{true};
+    std::atomic<bool> restartResult{true};
+    std::atomic<long long> elapsedMs{-1};
+    std::atomic<bool> crashKept{false};
+
+    bridge->onCrash([&](const std::string &) {
+        const auto begin = std::chrono::steady_clock::now();
+        startResult.store(bridge->start());
+        restartResult.store(bridge->restart());
+        elapsedMs.store(
+            std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - begin).count());
+        crashKept.store(bridge->lastCrash().has_value());
+        callbackDone.store(true);
+    });
+
+    REQUIRE(bridge->start());
+    REQUIRE(bridge->isRunning());
+    bridge->killForTest();
+
+    const bool returned = waitWithoutMessageManager([&] { return callbackDone.load(); });
+    if (!returned)
+    {
+        // Destroying the bridge after the monitor thread was killed by stopThread would deadlock on its lock.
+        bridge.release();
+        FAIL("start() and restart() did not return from the crash callback");
+    }
+    REQUIRE_FALSE(startResult.load());
+    REQUIRE_FALSE(restartResult.load());
+    REQUIRE(elapsedMs.load() >= 0);
+    REQUIRE(elapsedMs.load() < 500);
+    REQUIRE(crashKept.load());
+    REQUIRE_FALSE(bridge->isRunning());
+
+    REQUIRE(bridge->restart());
+    REQUIRE(bridge->isRunning());
+    REQUIRE_FALSE(bridge->lastCrash().has_value());
+
+    bridge->stop();
+    REQUIRE_FALSE(bridge->isRunning());
+    bridge.reset();
+}
+
+TEST_CASE("BridgeProcess stop from crash callback without MessageManager returns promptly", "[bridge][crash]")
+{
+    REQUIRE(juce::MessageManager::getInstanceWithoutCreating() == nullptr);
+    auto bridge =
+        std::make_unique<BridgeProcess>(BridgeProcessConfig{NODE_EXECUTABLE_PATH, BRIDGE_PROCESS_SCRIPT_PATH});
+
+    std::atomic<bool> callbackDone{false};
+    std::atomic<long long> elapsedMs{-1};
+
+    bridge->onCrash([&](const std::string &) {
+        const auto begin = std::chrono::steady_clock::now();
+        bridge->stop();
+        elapsedMs.store(
+            std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - begin).count());
+        callbackDone.store(true);
+    });
+
+    REQUIRE(bridge->start());
+    REQUIRE(bridge->isRunning());
+    bridge->killForTest();
+
+    const bool returned = waitWithoutMessageManager([&] { return callbackDone.load(); });
+    if (!returned)
+    {
+        // Destroying the bridge after the monitor thread was killed by stopThread would deadlock on its lock.
+        bridge.release();
+        FAIL("stop() did not return from the crash callback");
+    }
+    REQUIRE(elapsedMs.load() >= 0);
+    REQUIRE(elapsedMs.load() < 500);
+    REQUIRE_FALSE(bridge->isRunning());
+
+    REQUIRE(bridge->restart());
+    REQUIRE(bridge->isRunning());
+    REQUIRE_FALSE(bridge->lastCrash().has_value());
+
+    bridge->stop();
+    REQUIRE_FALSE(bridge->isRunning());
+    bridge.reset();
 }
 } // namespace

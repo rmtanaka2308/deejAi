@@ -33,7 +33,6 @@ constexpr long kSeed = 0xDEEA1;
 // Steps of silence before the song. The stretcher's own way to start, exact() and outputSeek(), folds what comes
 // before the first sample back onto it, which doubles the level of a song that starts loud.
 constexpr int kRunInSteps = 8;
-constexpr std::size_t kCopyFrames = 1440;
 
 // Turns a WavReader into a stream of stretched audio, always one step of the stretcher (30 ms) at a time.
 class StretchedReader
@@ -206,9 +205,11 @@ StretchResult detail::stretchInto(WavReader &reader, WavWriter &writer, const St
     const auto total = stretchedLength(reader.frames(), options.speedRatio);
     std::string message;
     std::optional<StretchedReader> stretched;
+    // The same 30 ms as the stretcher, at any sample rate, because the cancellation is polled once per block.
+    const auto copyFrames = static_cast<std::size_t>(reader.sampleRate()) * 3 / 100;
     std::vector<float> copy;
     if (options.speedRatio == 1.0)
-        copy.resize(kCopyFrames * static_cast<std::size_t>(reader.channels()));
+        copy.resize(copyFrames * static_cast<std::size_t>(reader.channels()));
     else
         stretched.emplace(reader, options.speedRatio);
 
@@ -218,7 +219,7 @@ StretchResult detail::stretchInto(WavReader &reader, WavWriter &writer, const St
             return StretchResult::cancelledResult();
 
         const float *samples = nullptr;
-        auto available = static_cast<std::int64_t>(kCopyFrames);
+        auto available = static_cast<std::int64_t>(copyFrames);
         bool runIn = false;
         if (stretched)
         {
@@ -226,10 +227,10 @@ StretchResult detail::stretchInto(WavReader &reader, WavWriter &writer, const St
             available = stretched->stepFrames();
             samples = stretched->next(message);
         }
-        else if (reader.readInterleaved(copy.data(), kCopyFrames, message))
+        else if (reader.readInterleaved(copy.data(), copyFrames, message))
             samples = copy.data();
-        if (samples == nullptr)
-            return fail(Code::FileNotFoundOrAccess, message);
+        if (samples == nullptr) // The header was whole, so without a disk failure the file has shrunk since.
+            return fail(reader.diskFailed() ? Code::FileNotFoundOrAccess : Code::CorruptedData, message);
         if (runIn)
             continue;
 
