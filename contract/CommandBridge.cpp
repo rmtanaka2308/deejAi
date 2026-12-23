@@ -535,7 +535,7 @@ void handleRequest(CommandBus &bus, std::string_view text, BridgeServices &servi
 }
 std::string encodeChange(const CommandBus &bus, const ChangeEvent &event, std::string_view projectId)
 {
-    // Beyond this, reading the project again costs about the same.
+    // Beyond this, the event could be longer than the whole project.
     constexpr std::size_t maxObjects = 500;
     auto change = state(bus);
     change.emplace("projectId", projectId.empty() ? bus.snapshot().id : std::string(projectId));
