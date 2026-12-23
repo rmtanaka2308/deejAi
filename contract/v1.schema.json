@@ -831,6 +831,104 @@
       "required": ["code", "path", "message"],
       "additionalProperties": false
     },
+    "Channel": {
+      "type": "object",
+      "properties": {
+        "id": { "type": "string" },
+        "name": { "type": "string" },
+        "mixer": { "$ref": "#/$defs/Mixer" }
+      },
+      "required": ["id", "name", "mixer"],
+      "additionalProperties": false
+    },
+    "ChangedMedia": {
+      "type": "object",
+      "properties": {
+        "index": { "$ref": "#/$defs/Index" },
+        "item": { "$ref": "#/$defs/MediaItem" }
+      },
+      "required": ["index", "item"],
+      "additionalProperties": false
+    },
+    "ChangedChannel": {
+      "type": "object",
+      "properties": {
+        "index": { "$ref": "#/$defs/Index" },
+        "item": { "$ref": "#/$defs/Channel" }
+      },
+      "required": ["index", "item"],
+      "additionalProperties": false
+    },
+    "ChangedEffect": {
+      "type": "object",
+      "properties": {
+        "targetId": { "type": "string" },
+        "index": { "$ref": "#/$defs/Index" },
+        "item": { "$ref": "#/$defs/Effect" }
+      },
+      "required": ["targetId", "index", "item"],
+      "additionalProperties": false
+    },
+    "ChangedClip": {
+      "type": "object",
+      "properties": {
+        "trackId": { "type": "string" },
+        "index": { "$ref": "#/$defs/Index" },
+        "item": { "$ref": "#/$defs/Clip" }
+      },
+      "required": ["trackId", "index", "item"],
+      "additionalProperties": false
+    },
+    "ChangedCurve": {
+      "type": "object",
+      "properties": {
+        "targetId": { "type": "string" },
+        "param": { "type": "string" },
+        "points": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/AutomationPoint" }
+        }
+      },
+      "required": ["targetId", "param", "points"],
+      "additionalProperties": false
+    },
+    "ProjectChanges": {
+      "type": "object",
+      "properties": {
+        "removed": {
+          "type": "array",
+          "items": { "type": "string" }
+        },
+        "tempo": { "$ref": "#/$defs/Tempo" },
+        "masterVolumeDb": { "$ref": "#/$defs/VolumeDb" },
+        "media": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/ChangedMedia" }
+        },
+        "tracks": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/ChangedChannel" }
+        },
+        "buses": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/ChangedChannel" }
+        },
+        "effects": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/ChangedEffect" }
+        },
+        "clips": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/ChangedClip" }
+        },
+        "curves": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/ChangedCurve" }
+        }
+      },
+      "required": ["removed", "media", "tracks", "buses", "effects", "clips", "curves"],
+      "additionalProperties": false
+    },
     "ChangeEvent": {
       "type": "object",
       "properties": {
@@ -841,7 +939,8 @@
         "affectedIds": {
           "type": "array",
           "items": { "type": "string" }
-        }
+        },
+        "changes": { "$ref": "#/$defs/ProjectChanges" }
       },
       "required": ["projectId", "revision", "canUndo", "canRedo", "affectedIds"],
       "additionalProperties": false
