@@ -25,10 +25,45 @@ give_up() {
 }
 
 [ -d "$installed/vcpkg" ] || give_up "registro de pacotes não encontrado."
-# vcpkg names each archive after the package hash ("Abi") that it records here. An install that just
-# finished may still be in updates/ instead of status.
-used=$(find "$installed/vcpkg/status" "$installed/vcpkg/updates" -type f -exec cat {} + 2>/dev/null |
-  tr -d '\r' | sed -n 's/^Abi: //p' | sort -u) || true
+# An install that just finished may still be in updates/ instead of status, so either may be missing.
+# One that exists and cannot be read must stop here: its packages would look unused and be deleted.
+records=()
+[ ! -e "$installed/vcpkg/status" ] || records+=("$installed/vcpkg/status")
+# vcpkg writes each update here before renaming it, so this file only stays behind when it was interrupted.
+[ ! -e "$installed/vcpkg/updates/incomplete" ] || give_up "o vcpkg parou no meio de uma gravação."
+if [ -e "$installed/vcpkg/updates" ]; then
+  updates=$(find "$installed/vcpkg/updates" -mindepth 1 2>/dev/null | sort) ||
+    give_up "não foi possível ler o registro de pacotes."
+  while IFS= read -r update; do
+    [ -z "$update" ] || records+=("$update")
+  done <<< "$updates"
+fi
+registry=""
+for record in ${records[@]+"${records[@]}"}; do
+  content=$(cat -- "$record" 2>/dev/null) || give_up "não foi possível ler o registro de pacotes."
+  registry+="$content"$'\n\n'
+done
+
+# vcpkg names each archive after the package hash ("Abi"). Later records replace earlier ones. Two hashes for
+# one package, or a package or feature that did not end up installed, mean we cannot tell which archives are in
+# use. Features have their own status but no hash: they come in the archive of their package.
+used=$(tr -d '\r' <<< "$registry" | awk '
+  BEGIN { RS = ""; FS = "\n" }
+  {
+    split("", field)
+    for (i = 1; i <= NF; i++)
+      if (match($i, /^[A-Za-z-]+: /)) field[substr($i, 1, RLENGTH - 2)] = substr($i, RLENGTH + 1)
+    name = field["Package"] ":" field["Architecture"]
+    status[name, field["Feature"]] = field["Status"]
+    if (field["Feature"] != "") next
+    if (field["Abi"] == "" || (name in abi && abi[name] != field["Abi"])) bad = 1
+    abi[name] = field["Abi"]
+  }
+  END {
+    for (part in status) if (status[part] != "install ok installed") bad = 1
+    for (name in abi) print abi[name]
+    exit bad
+  }' | sort -u) || give_up "o registro tem pacotes em conflito ou não instalados."
 [ -n "$used" ] || give_up "nenhum pacote no registro."
 
 # If vcpkg ever changes how it names archives, stop here instead of deleting everything.
