@@ -34,7 +34,7 @@
 
 ## Método e critério de aprovação
 
-O modo `--timeline-benchmark` foi adicionado ao próprio executável do `deejAi` (não aparece no uso normal do app). Ele:
+O modo `--timeline-benchmark` foi adicionado ao próprio executável do `deejAi` (não aparece no uso normal do app). Desde a issue #52, ele é um programa separado, o `deejAi-benchmark`. Ele:
 
 1. Gera um conjunto determinístico de **32 faixas** (altura compacta de 52 px e cabeçalho de 300 px, cores e proporções baseadas na proposta C) e **500 clipes** não sobrepostos ao longo de **128 compassos (512 batidas, 4/4, 120 BPM)**, com IDs em UUID v4.
 2. Gera uma forma de onda sintética diferente por clipe (`4.096` amostras) e pré-calcula uma pirâmide de picos (mínimo e máximo) em 4 níveis de detalhe (`4`, `16`, `64` e `256` amostras por bloco). Tempo de geração na inicialização: ~192–196 ms (feito uma única vez antes da medição).
@@ -105,8 +105,8 @@ Isso mostra dois pontos práticos importantes:
 
 ```powershell
 .\build.cmd release
-.\out\wr\app\deejai_app_artefacts\Release\deejAi.exe --timeline-benchmark --size=1280x720 --runs=5 --output=docs\relatorios\dados\f0-3-1280x720.json
-.\out\wr\app\deejai_app_artefacts\Release\deejAi.exe --timeline-benchmark --size=maximized --runs=5 --output=docs\relatorios\dados\f0-3-maximized.json
+.\out\wr\app\deejai_benchmark_artefacts\Release\deejAi-benchmark.exe --size=1280x720 --runs=5 --output=docs\relatorios\dados\f0-3-1280x720.json
+.\out\wr\app\deejai_benchmark_artefacts\Release\deejAi-benchmark.exe --size=maximized --runs=5 --output=docs\relatorios\dados\f0-3-maximized.json
 ```
 
 O programa sai com código 0 só quando os cenários normais passam, o controle pesado reprova, a janela fica em primeiro plano em todas as leituras, a carga de áudio roda e o arquivo é gravado.
@@ -115,7 +115,7 @@ O programa sai com código 0 só quando os cenários normais passam, o controle 
 
 Manter a decisão do [ADR 0002](../adr/0002-react-no-webview.md): **React para controles e painéis + `<canvas>` fora do loop de renderização do React para a linha do tempo**. Nas próximas etapas da linha do tempo editável (F1-11), preservar:
 
-1. Separação entre lógica de coordenadas em batidas e desenho (`ui/timelineCoords.ts`).
+1. Separação entre lógica de coordenadas em batidas e desenho (`ui/timeline/timelineCoords.ts`).
 2. Recorte vertical de faixas e horizontal de clipes (só desenhar o que está visível).
-3. Pirâmide de picos pré-calculada por zoom (`ui/timelineData.ts`).
+3. Pirâmide de picos pré-calculada por zoom (`ui/timeline/timelineModel.ts`).
 4. Nenhum `shadowBlur` ou estado do React atualizado por quadro durante rolagem, zoom ou reprodução.

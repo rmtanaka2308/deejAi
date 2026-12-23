@@ -1,0 +1,46 @@
+#include "WebPage.h"
+
+#include <optional>
+
+namespace deejai
+{
+Browser::Options pageOptions(PageFiles files)
+{
+    return Browser::Options{}
+        .withNativeIntegrationEnabled()
+        .withKeepPageLoadedWhenBrowserIsHidden()
+        .withResourceProvider([files](const juce::String &path) -> std::optional<Browser::Resource> {
+            const auto resource = [files](const char *name, const char *mime) {
+                int size = 0;
+                const auto *first = reinterpret_cast<const std::byte *>(files(name, size));
+                return Browser::Resource{{first, first + size}, mime};
+            };
+            if (path == "/")
+                return resource("index_html", "text/html");
+            if (path == "/app.js")
+                return resource("app_js", "text/javascript");
+            if (path == "/app.css")
+                return resource("app_css", "text/css");
+            return std::nullopt;
+        });
+}
+
+bool useProfile(Browser::Options &options, const juce::File &folder)
+{
+#if JUCE_WINDOWS
+    options = options.withBackend(Browser::Options::Backend::webview2)
+                  .withWinWebView2Options(Browser::Options::WinWebView2{}.withUserDataFolder(folder));
+    return Browser::areOptionsSupported(options);
+#else
+    juce::ignoreUnused(options, folder);
+    return true;
+#endif
+}
+
+juce::String missingWebViewMessage()
+{
+    return juce::String::fromUTF8("O deejAi usa o Microsoft Edge WebView2 para mostrar a interface, e ele não foi "
+                                  "encontrado neste computador.\n\nInstale o WebView2 Runtime e abra o deejAi de "
+                                  "novo:\nhttps://developer.microsoft.com/microsoft-edge/webview2/");
+}
+} // namespace deejai

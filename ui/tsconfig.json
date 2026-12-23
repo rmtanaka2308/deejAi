@@ -8,8 +8,7 @@
     "skipLibCheck": true
   },
   "include": [
-    "*.ts",
-    "*.tsx",
-    "room"
+    "**/*.ts",
+    "**/*.tsx"
   ]
 }
