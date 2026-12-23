@@ -3,6 +3,7 @@
 #include <cstdint>
 #include <filesystem>
 #include <functional>
+#include <limits>
 #include <string>
 #include <vector>
 
@@ -94,6 +95,40 @@ void generatePerturbedMkv(const std::filesystem::path &path, int sampleRate, int
 void generateLeadingCorruptMkv(const std::filesystem::path &path, int sampleRate, int channels, bool includeVideo,
                                double videoDurationSec, double audioStartOffsetSec, double corruptFirstDurationSec,
                                double validDurationSec, double clickTimeFromZeroSec);
+
+// A mono Matroska recording whose packet timestamps can be wrong while its samples are right,
+// like the files browsers and phones produce.
+struct MkvRecording
+{
+    struct Segment
+    {
+        double startSec;
+        double durationSec; // A whole number of packets.
+    };
+
+    int sampleRate = 8000;
+    int samplesPerPacket = 480; // 60 ms, what Chrome's MediaRecorder writes.
+    std::vector<Segment> segments;
+    double clickSec = 0.0;
+
+    // Milliseconds added to the timestamp of a packet recorded at `sec`. May be negative.
+    std::function<double(std::int64_t packet, double sec)> timestampErrorMs;
+    // Packets left out of the file without any sign of damage.
+    std::function<bool(std::int64_t packet)> isLost;
+    // Packets whose bytes cannot be decoded.
+    std::function<bool(std::int64_t packet)> isCorrupt;
+    // From this packet on, the same sound comes in two channels.
+    std::int64_t stereoFromPacket = std::numeric_limits<std::int64_t>::max();
+    // Adds a video stream that starts at 0.
+    bool withVideo = false;
+    // Leaves the duration out of the header, as a live recording does.
+    bool omitDuration = false;
+};
+
+// What a perfect import of the recording yields: a tone with one click, and silence between segments.
+std::vector<float> recordedAudio(const MkvRecording &recording);
+
+void generateRecordingMkv(const std::filesystem::path &path, const MkvRecording &recording);
 
 enum class DrumHit
 {
