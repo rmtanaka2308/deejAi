@@ -87,12 +87,12 @@ Uma mixagem salva não muda sozinha, porque tudo o que ela usa para tocar está 
 
 ### 5. Mudar enquanto toca
 - **Preparo:** as duas próximas músicas são esticadas antes. Uma troca passa a nova para a frente.
-- **Até quando:** até 2 s antes de a transição começar (sugestão, com folga sobre o medido). Depois disso ela termina como está, e a mudança vale para a seguinte.
+- **Até quando:** até 2 s antes de a transição começar (sugestão; a troca mais lenta medida levou 0,8 s). Depois disso ela termina como está, e a mudança vale para a seguinte.
 - **O que já tocou não muda.** Essa regra é da Sala (`mix/`), não do barramento, porque no Estúdio a pessoa edita qualquer ponto. O limite vem da posição de reprodução e fica só na memória.
 - **Desfazer e refazer:** cada passo guarda a primeira batida cujo som ele altera. Com a música tocando, a Sala recusa desfazer ou refazer um passo que mexe no que já tocou e explica o motivo. Com a música parada, tudo pode ser desfeito.
 - **Montagem automática:** montar mais uma música ou adiar a entrada entra no último passo, sem criar outro. Assim, desfazer sempre volta algo que a pessoa fez.
 - **Se o esticamento não terminou:** o app adia a entrada, um bloco por vez, enquanto a atual tiver blocos (pergunta 3). Depois valem as três saídas de `engenharia.md`: outra música pronta, a próxima na velocidade original com corte seco, ou uma saída suave com aviso.
-- **Arquivos abertos:** o motor só solta um arquivo esticado com o som parado. A prova mostrou que tirar uma mídia da lista enquanto toca abre um buraco de 4 ms de silêncio na música atual.
+- **Arquivos abertos:** o motor só solta um arquivo de música com o som parado. Hoje, tirar da lista uma mídia em uso faz o motor parar e retomar, e a música atual some por um instante: de 9 a 15 ms em 11 de 12 vezes, e 164 ms em uma.
 
 ### 6. Batida pouco confiável
 
@@ -106,7 +106,7 @@ Na troca curta, a música sem batida confiável fica sem `stretch` e toca na vel
 
 ### 7. Salvar, reabrir e recuperar
 - Tudo está no `projeto.json`, em campos opcionais, com `formatVersion` 1. O autosave grava o mesmo conteúdo. Como cada montagem é um grupo atômico, ele nunca pega uma pela metade.
-- Ao abrir, o app refaz os arquivos esticados que faltam, começando pelos primeiros. A primeira música do grupo não precisa de preparo.
+- Ao abrir, o app refaz os arquivos esticados que faltam, começando pelos primeiros. A primeira música do grupo não precisa de preparo. Enquanto o arquivo não fica pronto, o clipe fica em silêncio, como uma mídia que falta, e a tela avisa. O mesmo vale para quem muda o BPM no Estúdio.
 - O projeto salvo inclui o que já tocou e o que estava montado. A posição de reprodução não é salva: depois de uma queda, a mixagem abre parada no começo, sem as edições feitas depois do último autosave (até 2 minutos).
 
 ## Exemplo
@@ -159,7 +159,7 @@ Também são novos `sync_clip_to_tempo` (muda `stretch` de um clipe que já exis
 - **Transição calculada pelo motor na hora de tocar:** criaria duas fontes para o mesmo som, e a pessoa não poderia ajustar o resultado.
 - **Duas faixas alternadas, como dois decks:** visual mais compacto, mas o volume fixo e o EQ são da faixa, e inserir uma música trocaria todas as seguintes de lado.
 - **Montar só a próxima:** cada música que avança criaria uma montagem automática, quase sempre em cima da última ação da pessoa.
-- **Montar a fila inteira:** com 202 faixas, cada mudança levou até 210 ms no motor, contra cerca de 60 ms com 42.
+- **Montar a fila inteira:** com 202 faixas, cada troca levou de 120 a 170 ms no motor, contra 30 a 53 ms com 42.
 - **Montagem automática fora do desfazer:** o histórico do JUCE guarda posições em listas, e mudar o projeto por fora estragaria os passos antigos.
 
 ## Consequências
@@ -167,7 +167,7 @@ Também são novos `sync_clip_to_tempo` (muda `stretch` de um clipe que já exis
 - O caminho até ouvir a primeira emenda não depende das curvas de volume nem de EQ.
 - O fade é uma reta, então o meio de um crossfade pode soar cerca de 3 dB mais baixo. Se incomodar, a F1-18 passa a usar a curva de volume.
 - Uma música feita em computador ainda pode ficar até 15 ms fora, por causa das marcas de 20 ms. Se a batida soar dupla, o próximo passo é refinar o ponto pelo próprio áudio.
-- O cache pesa mais que o previsto no ADR 0004: 92 MB por música de 4 minutos, porque o arquivo é estéreo de 32 bits. O limite precisa contar com isso.
+- O cache pesa mais que o previsto no ADR 0004: 92 MB por música de 4 minutos, porque o arquivo é estéreo de 32 bits. Como o motor só solta os arquivos com o som parado, uma noite de música acumula cerca de 1,4 GB por hora. O limite precisa contar com isso.
 - O histórico é linear. Com a música tocando, um passo que já tocou também segura os que vieram antes dele.
 - Uma versão do app sem estes campos recusa o projeto novo, como já acontece com as curvas.
 
@@ -207,6 +207,6 @@ Programas descartáveis, fora do repositório, em Release no Windows, com o cód
 
 - **Alinhamento:** 300 pares por caso, de 100 a 140 BPM, com batidas arredondadas para 20 ms e grade `Steady` pelo `buildBeatGrid` real. A simulação supõe que a análise só erra no arredondamento.
 - **Esticador:** três pares passaram por `stretchWav`. O erro medido no áudio ficou a até 0,25 ms do calculado. Apagar e refazer deu arquivos idênticos, byte a byte.
-- **Motor:** com a música atual tocando, 12 trocas da próxima por um arquivo novo, encurtando a atual, e 12 voltas. Sem corte com 2 e 42 faixas, com a troca feita de 2 s a 50 ms antes da entrada. Com 202 faixas, faltou o começo da nova a 100 ms ou menos. O buraco de 4 ms só apareceu ao tirar a mídia da lista.
+- **Motor:** com a música atual tocando em uma saída simulada, 12 trocas da próxima por um arquivo novo, encurtando a atual, e 12 voltas, conferidas amostra por amostra. Com a mídia mantida na lista, a atual saiu inteira com 2, 42 e 202 faixas. A nova só perdeu o começo quando a troca veio 200 ms antes ou menos. Com quatro simulações ao mesmo tempo, a troca levou até 0,3 s com 42 faixas e 0,8 s com 202, e a pausa ao tirar a mídia da lista chegou a 260 ms.
 
 **Não verificado:** música de verdade, Linux, placa de som, faixas com EQ e arquivos longos no teste do motor, e se 6%, 35 ms, 3 s e 16 batidas soam bem.
