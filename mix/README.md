@@ -1,6 +1,6 @@
 # Transição e ordem das músicas (`mix/`)
 
-Biblioteca C++20 (alvo `mix`) com duas contas: como passar de uma música para outra (`Transition.h`) e em que ordem a fila toca (`QueueOrder.h`). As duas partem das análises de `media/` (`AudioAnalysis`). São só contas: não leem arquivo, não guardam estado e não conhecem os comandos nem o motor. Do projeto, só usam o formato dos pontos de uma curva. As decisões estão no [ADR 0009](../docs/adr/0009-transicao-entre-musicas.md) e em “Sala simples”, no [engenharia.md](../docs/engenharia.md).
+Biblioteca C++20 (alvo `mix`) com três contas: como passar de uma música para outra (`Transition.h`), quais tipos e durações cabem entre elas (`TransitionChoices.h`) e em que ordem a fila toca (`QueueOrder.h`). Todas partem das análises de `media/` (`AudioAnalysis`). São só contas: não leem arquivo, não guardam estado e não conhecem os comandos nem o motor. Do projeto, só usam o formato dos pontos de uma curva. As decisões estão no [ADR 0009](../docs/adr/0009-transicao-entre-musicas.md) e em “Sala simples”, no [engenharia.md](../docs/engenharia.md).
 
 Montar a transição no projeto com comandos (F1-18) e ligar a ordem à Sala (F1-19) vêm depois.
 
@@ -51,6 +51,31 @@ A saída e a entrada contam nas batidas da primeira, e a subida nas da mais ráp
 - **A análise pode ler o dobro da velocidade.** Com um prato entre as batidas, músicas geradas de 70 e 90 BPM foram lidas como 140 e 180. A velocidade ainda sai certa, porque o dobro conta como igual. Mas, se for a primeira música, a transição dura metade do esperado.
 - O dono do projeto aprovou ouvindo os limites de 6% e de 35 ms. O de 20 dB só foi testado com grades geradas por código.
 - **A Subida abaixa o som no meio.** Pela conta das curvas, o volume somado cai cerca de 6 dB nos pares aprovados e até 7,7 dB quando a segunda é mais lenta.
+
+## O que cabe entre duas músicas (`TransitionChoices.h`)
+
+`transitionChoices(saindo, entrando, velocidade)` diz o que a pessoa pode escolher ao abrir uma transição, no formato que a tela espera (`TransitionChoice`, em `ui/room/state.ts`), e o que o app usa quando ninguém escolhe (`best`). Serve sozinha: quem monta a transição pega o tipo e a duração daqui, e cada duração já traz o plano de `planTransition`.
+
+| Como as músicas se encontram | O que cabe | O que o app usa |
+| --- | --- | --- |
+| Tocam juntas | Troca suave e troca de graves, em 8, 16 ou 32 batidas | Troca de graves em 16. Em 8 se os tons não combinam ou se falta o tom de uma delas |
+| Velocidades distantes | Subida, em 2, 4 ou 8 | Subida de 4 |
+| Não dá para alinhar | Só a troca suave de 3 s, sem alinhar | A troca suave de 3 s |
+
+O corte seco cabe sempre, não tem duração e nunca é o que o app usa.
+
+- **Só oferece o que o plano aceita.** A conta chama `planTransition` com blocos de 8, 16 e 32. O de 16 decide como as músicas se encontram. Se ele não cabe, decide o de 32 e, por último, o de 8.
+- **Duração usual (`usual`):** a da tabela. Se ela não cabe, a maior que seja menor que ela. Se só há maiores, a menor delas.
+- **Batidas (`beats`)** contam na música que sai, como na ficha da transição. As da troca de 3 s dependem da velocidade e quase nunca são um número inteiro: 6,2 a 124 BPM.
+- **Segundos (`seconds`)** são da passagem inteira como se ouve, arredondados, e só servem para ler. Na Subida, vão até a primeira acabar e a segunda estar inteira, já com os graves.
+- **Textos prontos para a tela:** por que não há outras durações (`reason`), por que um tipo não pode ser usado (`blocked`) e por que o app escolhe aquele.
+
+### Limites conhecidos
+
+- **Não há Subida entre velocidades próximas.** `planTransition` alinha essas músicas e não tem outro plano para elas. O tipo aparece bloqueado, com o motivo.
+- **Se 16 batidas não cabem e 8 cabem, o app usa 8**, mesmo quando a de 16 foi recusada pelos 35 ms. A de 8 passou na mesma conferência.
+- **A troca de 3 s não confere se a música tem 3 s.**
+- **Custa cerca de 2 ms por par** com músicas de 4 minutos (Release, Ryzen 7 3800X). É pouco para uma transição, mas não para testar uma fila inteira.
 
 ## Ordem da fila (`QueueOrder.h`)
 
@@ -106,4 +131,4 @@ Os custos são milésimos inteiros. Assim a soma é exata, ordens igualmente boa
 
 ## Testes
 
-`scripts/check.sh --so '^mix\.'`. Os testes da transição montam grades de batidas à mão e comparam o plano com os andamentos exatos, sem rodar o modelo. Os da ordem descrevem as músicas por velocidade, tom e energia, conferem cada regra e usam filas aleatórias, iguais em toda máquina. Um deles compara a ordem com o que `planTransition` faria. O de desempenho só roda em Release.
+`scripts/check.sh --so '^mix\.'`. Os testes da transição montam grades de batidas à mão e comparam o plano com os andamentos exatos, sem rodar o modelo. Os do que cabe entre duas músicas comparam as escolhas com `planTransition` em 200 pares aleatórios e conferem os segundos pela tabela do ADR 0009. Os da ordem descrevem as músicas por velocidade, tom e energia, conferem cada regra e usam filas aleatórias, iguais em toda máquina. Um deles compara a ordem com o que `planTransition` faria. O de desempenho só roda em Release.

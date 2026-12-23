@@ -7,25 +7,28 @@
 #include <string>
 #include <vector>
 
-namespace deejai::mix
+namespace deejai
 {
-// Same names as the transition records of ADR 0009.
+// Remove it when core/ProjectModel.h brings the same one, with the transition records (F1-18). Until then nothing else
+// may define it, and afterwards this does not compile.
 enum class TransitionType
 {
+    Cut,
+    Fade,
     Crossfade,
     BassSwap,
-    // One song falls while the next one rises at its own speed. "Subida" on the screen.
-    Fade,
-    Cut,
 };
+} // namespace deejai
 
+namespace deejai::mix
+{
 // Length of the crossfade between songs that cannot be lined up. By ADR 0009.
 inline constexpr double kShortCrossfadeSeconds = 3;
 
 struct Duration
 {
-    // For how many beats of the outgoing song both songs sound: 2, 4 or 8 in a Fade and 8, 16 or 32 in a Crossfade or
-    // a BassSwap. The short crossfade follows no beat, so its number is seldom whole.
+    // For how many beats of the outgoing song both songs sound, as in the transition records: 2, 4 or 8 in a Fade and
+    // 8, 16 or 32 in a Crossfade or a BassSwap. The short crossfade follows no beat, so its number is seldom whole.
     double beats = 0;
     // The whole passage as it is heard, from the first change in the outgoing song to the incoming one alone. Rounded,
     // because it is only for reading.

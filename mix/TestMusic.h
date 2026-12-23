@@ -1,6 +1,6 @@
 #pragma once
 
-// Music made of nothing but beats, for the tests of the choices and of the suggestions.
+// Music made of nothing but beats, for the tests.
 #include "AudioAnalysis.h"
 
 #include <cmath>

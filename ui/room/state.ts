@@ -10,6 +10,7 @@ export type TransitionType = 'crossfade' | 'bassSwap' | 'fade' | 'cut'
 /**
  * `beats` is what counts: how many beats of the current song both songs sound together. It is the
  * `lengthBeats` of ADR 0009: 2, 4 or 8 in a `fade`, and 8, 16 or 32 in a `crossfade` or `bassSwap`.
+ * Songs that cannot be lined up only get a `crossfade` of 3 seconds, and its beats are seldom a whole number.
  * `seconds` is the whole passage, from the first change in the current song to the next one playing
  * alone. It is only for reading, already rounded by whoever fills it. In a `fade` the passage is longer
  * than the beats together: the usual 4 beats take about 3 seconds. A `cut` has 0 in both.

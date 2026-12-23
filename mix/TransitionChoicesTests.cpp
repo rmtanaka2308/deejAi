@@ -19,7 +19,7 @@ namespace
 using namespace deejai::mix;
 using namespace deejai::mix::test;
 using Catch::Matchers::WithinAbs;
-using enum TransitionType;
+using enum deejai::TransitionType;
 
 std::string durations(const TransitionChoice &choice)
 {
@@ -27,6 +27,16 @@ std::string durations(const TransitionChoice &choice)
     for (const auto &[beats, seconds, plan] : choice.durations)
         out << (out.str().empty() ? "" : ", ") << beats << " = " << seconds << " s";
     return out.str();
+}
+
+// The whole passage by ADR 0009, given how long a beat of each song lasts as it is heard.
+double passage(deejai::TransitionType type, double beats, double outgoingBeat, double incomingBeat)
+{
+    if (type != Fade)
+        return beats * outgoingBeat;
+    const double before = beats == 8 ? 2 : 1, rise = 1.5 * beats * std::min(outgoingBeat, incomingBeat);
+    // The bass comes in around the end of the outgoing song, and may be the last thing to change.
+    return std::max(before * outgoingBeat + rise, (before + beats + 0.5) * outgoingBeat);
 }
 
 bool offers(const TransitionChoice &choice, double beats)
@@ -96,6 +106,31 @@ TEST_CASE("Without beats to trust, only a short crossfade fits", "[transitionCho
     CHECK(choices.reason == "Não dá para alinhar as batidas, e uma troca curta disfarça isso.");
 }
 
+TEST_CASE("When something does not fit, it says which song is the reason", "[transitionChoices]")
+{
+    const auto a = music("a", 75), brief = music("brief", 75, "8A", Beat::Steady, 20);
+    for (const bool first : {true, false})
+    {
+        const auto choices = first ? transitionChoices(brief, a) : transitionChoices(a, brief);
+        CHECK(durations(choices.types.at(BassSwap)) == "8 = 6 s, 16 = 13 s");
+        CHECK(choices.types.at(BassSwap).reason == (first ? "Falta na música atual um trecho firme mais longo."
+                                                          : "Falta na próxima música um trecho firme mais longo."));
+    }
+    // Only the first 8 beats are loud enough to rise on.
+    auto fading = music("fading", 100, "8A", Beat::Steady, 20);
+    for (auto &window : fading.keyEnergy.energy)
+        if (window.startSample > fading.beats.beats[8])
+            window.rmsDbfs = -50;
+    const auto rising = transitionChoices(a, fading);
+    CHECK(rising.best == Fade);
+    CHECK(durations(rising.types.at(Fade)) == "2 = 3 s, 4 = 4 s");
+    CHECK(rising.types.at(Fade).reason == "Falta na próxima música um trecho firme mais longo.");
+
+    const auto choices = transitionChoices(a, music("uneven", 75, "8A", Beat::Uneven));
+    CHECK(choices.best == Crossfade);
+    CHECK(choices.types.at(BassSwap).blocked == "As batidas das duas se desencontram.");
+}
+
 TEST_CASE("A choice offers all that planTransition accepts and nothing else", "[transitionChoices]")
 {
     std::mt19937 random(26);
@@ -144,7 +179,12 @@ TEST_CASE("A choice offers all that planTransition accepts and nothing else", "[
             CHECK(choice.blocked.has_value() == (choice.durations.empty() && type != Cut));
             for (const auto &[beats, seconds, plan] : choice.durations)
             {
-                CHECK(seconds > 0);
+                if (type == Fade || aligned > 0)
+                {
+                    const double exact = passage(type, beats, 60 / (a.beats.bpm * speed), 60 / b.beats.bpm);
+                    // Half a second of rounding, and the 20 ms steps of the marks.
+                    CHECK_THAT(seconds, WithinAbs(exact, 0.55));
+                }
                 if (type == Fade)
                     CHECK(std::holds_alternative<FadeTransition>(plan));
                 else if (aligned > 0)
