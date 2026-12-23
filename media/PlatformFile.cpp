@@ -1,5 +1,6 @@
 #include "PlatformFile.h"
 
+#include <algorithm>
 #include <array>
 #include <chrono>
 #include <cstdio>
@@ -17,7 +18,9 @@
 #include <windows.h>
 #else
 #include <cerrno>
+#include <ctime>
 #include <fcntl.h>
+#include <sys/file.h>
 #include <sys/stat.h>
 #include <unistd.h>
 #endif
@@ -192,6 +195,86 @@ PathStatus inspectPathNoFollow(const std::filesystem::path &path, std::string &e
 
     errorMessage = "Failed to inspect path: " + formatErrno(err);
     return PathStatus::Error;
+#endif
+}
+
+std::optional<FileUse> inspectFileUse(const std::filesystem::path &path) noexcept
+{
+#if defined(_WIN32)
+    WIN32_FILE_ATTRIBUTE_DATA file{};
+    if (!::GetFileAttributesExW(path.c_str(), GetFileExInfoStandard, &file) ||
+        (file.dwFileAttributes & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT)) != 0)
+        return {};
+    const auto join = [](DWORD high, DWORD low) { return (std::uint64_t{high} << 32U) | low; };
+    const auto ticks = [&](const FILETIME &time) {
+        return static_cast<std::int64_t>(join(time.dwHighDateTime, time.dwLowDateTime));
+    };
+    return FileUse{join(file.nFileSizeHigh, file.nFileSizeLow),
+                   std::max(ticks(file.ftLastAccessTime), ticks(file.ftLastWriteTime))};
+#else
+    struct stat file
+    {
+    };
+    if (::lstat(path.c_str(), &file) != 0 || !S_ISREG(file.st_mode))
+        return {};
+    const auto nanoseconds = [](const timespec &time) {
+        return static_cast<std::int64_t>(time.tv_sec) * 1'000'000'000 + time.tv_nsec;
+    };
+    return FileUse{static_cast<std::uint64_t>(file.st_size),
+                   std::max(nanoseconds(file.st_atim), nanoseconds(file.st_mtim))};
+#endif
+}
+
+void markFileUsed(const std::filesystem::path &path) noexcept
+{
+#if defined(_WIN32)
+    // Asking only for the attributes works even while another program has the file open for itself.
+    const HANDLE file =
+        ::CreateFileW(path.c_str(), FILE_WRITE_ATTRIBUTES, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                      nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (file == INVALID_HANDLE_VALUE)
+        return;
+    FILETIME now{};
+    ::GetSystemTimePreciseAsFileTime(&now);
+    ::SetFileTime(file, nullptr, &now, nullptr);
+    ::CloseHandle(file);
+#else
+    // UTIME_NOW is only as fine as the kernel tick, and two songs can be used within one.
+    timespec times[2]{{}, {0, UTIME_OMIT}};
+    ::clock_gettime(CLOCK_REALTIME, &times[0]);
+    ::utimensat(AT_FDCWD, path.c_str(), times, AT_SYMLINK_NOFOLLOW);
+#endif
+}
+
+FolderPresence::FolderPresence(const std::filesystem::path &folder, const std::function<void()> &whenAlone)
+{
+#if defined(_WIN32)
+    // The event itself is never used. Its name exists while any process has it open.
+    const auto name = L"Local\\deejai-folder-" + std::to_wstring(std::hash<std::wstring>{}(folder.native()));
+    event_ = ::CreateEventW(nullptr, TRUE, FALSE, name.c_str());
+    const bool alone = event_ != nullptr && ::GetLastError() != ERROR_ALREADY_EXISTS;
+#else
+    fd_ = ::open(folder.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+    const bool alone = fd_ >= 0 && ::flock(fd_, LOCK_EX | LOCK_NB) == 0;
+#endif
+    if (alone)
+        whenAlone();
+#if !defined(_WIN32)
+    // Whoever arrives waits here until the one that is alone has finished.
+    while (fd_ >= 0 && ::flock(fd_, LOCK_SH) != 0 && errno == EINTR)
+    {
+    }
+#endif
+}
+
+FolderPresence::~FolderPresence()
+{
+#if defined(_WIN32)
+    if (event_ != nullptr)
+        ::CloseHandle(event_);
+#else
+    if (fd_ >= 0)
+        ::close(fd_);
 #endif
 }
 

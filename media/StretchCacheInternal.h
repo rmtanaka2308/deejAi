@@ -1,6 +1,7 @@
 #pragma once
 
 #include "StretchCache.h"
+#include "TimeStretchInternal.h"
 
 #include <cstdint>
 #include <optional>
@@ -8,9 +9,6 @@
 
 namespace deejai::media::detail
 {
-// Names the stretcher and every rule of ours that changes how the same song sounds.
-std::string stretcherVersion();
-
 // Internal hooks used by tests to act as another version of the app and to run out of disk halfway.
 struct StretchCacheHooks
 {

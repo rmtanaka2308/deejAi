@@ -900,3 +900,24 @@ TEST_CASE("Four minutes of audio stretch in less than 15 seconds in Release", "[
     CHECK(result.ok());
     CHECK(elapsed.count() < 15);
 }
+
+TEST_CASE("Checking four minutes that are ready takes less than 2 seconds in Release", "[stretchPerformance]")
+{
+    ScopedTempDir tmp("stretch_cache_speed");
+    StretchCacheOptions options;
+    options.sourcePath = tmp.path() / "in.wav";
+    options.cacheDirectory = tmp.path() / "cache";
+    options.maxCacheBytes = std::uint64_t{1} << 30;
+    writeLongTone(options.sourcePath, 4);
+    // A ratio of 1 makes the largest file of the two that are read, and is quick to prepare.
+    REQUIRE(prepareStretchedWav(options).file);
+    for (int i = 0; i < 5; ++i)
+    {
+        const auto start = Clock::now();
+        const auto result = prepareStretchedWav(options);
+        const std::chrono::duration<double> elapsed = Clock::now() - start;
+        CAPTURE(elapsed.count());
+        CHECK(result.reused);
+        CHECK(elapsed.count() < 2);
+    }
+}

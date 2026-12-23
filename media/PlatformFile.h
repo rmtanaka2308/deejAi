@@ -3,6 +3,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <filesystem>
+#include <functional>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -27,6 +28,40 @@ enum class PathStatus
 // Inspects path without following symlinks so broken symlinks at a destination
 // are detected as existing and never silently overwritten.
 PathStatus inspectPathNoFollow(const std::filesystem::path &path, std::string &errorMessage);
+
+struct FileUse
+{
+    std::uint64_t size = 0;
+    // The later of the access and modification times. Only good for comparing one file with another.
+    std::int64_t lastUse = 0;
+};
+
+// Empty for what is not a regular file, links included.
+std::optional<FileUse> inspectFileUse(const std::filesystem::path &path) noexcept;
+
+// Writes the access time ourselves, because many systems do not update it on their own. The modification time stays as
+// it is. Does nothing when the file is gone or cannot be changed.
+void markFileUsed(const std::filesystem::path &path) noexcept;
+
+// Shows to other calls, in this and in other processes, that this one is writing in a folder. The system forgets it
+// when the process dies.
+class FolderPresence
+{
+  public:
+    // Calls whenAlone when nobody else is there. Everyone who arrives in the meantime sees this one.
+    FolderPresence(const std::filesystem::path &folder, const std::function<void()> &whenAlone);
+    ~FolderPresence();
+
+    FolderPresence(const FolderPresence &) = delete;
+    FolderPresence &operator=(const FolderPresence &) = delete;
+
+  private:
+#if defined(_WIN32)
+    void *event_ = nullptr;
+#else
+    int fd_ = -1;
+#endif
+};
 
 // Read-only native handle over a regular file. Keeps the exact inode/handle open
 // so probing, decoding, and SHA-256 hashing all observe the same file object.

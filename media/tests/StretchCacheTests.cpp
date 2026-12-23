@@ -127,7 +127,7 @@ bool runInAnotherProcess(const fs::path &folder, const std::string &tag)
     const auto previous = fs::current_path();
     fs::current_path(folder);
 #if defined(_WIN32)
-    const int code = ::_wsystem((command + " >nul 2>&1").quoted().toWideCharPointer()); // cmd drops the outer quotes
+    const int code = ::_wsystem(("\"" + command + " >nul 2>&1\"").toWideCharPointer()); // cmd drops the outer quotes
 #else
     const int code = std::system((command + " >/dev/null 2>&1").toRawUTF8());
 #endif
@@ -348,6 +348,26 @@ TEST_CASE("A file that Windows does not let go is skipped until it can be delete
     CHECK_FALSE(fs::exists(path));
 }
 #endif
+
+TEST_CASE("The folder can have accents and go beyond 260 characters", "[stretchCache]")
+{
+    Folder folder;
+    auto deep = folder.temp.path() / u8"Músicas é ação 🎵";
+    for (int i = 0; i < 5; ++i)
+        deep /= std::string(60, 'p');
+    folder.cache = deep;
+    // Reached through a name that is not the canonical one, like a folder typed by hand.
+    auto options = folder.request(folder.song("song.wav", 440), fileBytes);
+    const auto first = prepareStretchedWav(options);
+    REQUIRE(first.file);
+    options.cacheDirectory = deep / ".." / deep.filename();
+    CHECK(prepareStretchedWav(options).reused);
+
+    options.sourcePath = folder.song("other.wav", 550);
+    CHECK(prepareStretchedWav(options).cacheBytes == 2 * fileBytes); // The first is still in use, by its other name.
+    CHECK(fs::exists(detail::toNativeLongPath(first.file->path)));
+    fs::remove_all(detail::toNativeLongPath(folder.temp.path() / u8"Músicas é ação 🎵"));
+}
 
 TEST_CASE("Only files made by the cache are ever deleted", "[stretchCache]")
 {
