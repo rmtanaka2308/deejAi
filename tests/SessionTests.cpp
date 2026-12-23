@@ -2,6 +2,7 @@
 #include "CommandBridge.h"
 #include "ImportJob.h"
 #include "Json.h"
+#include "MasterLimiter.h"
 #include "PlatformFile.h"
 #include "PlaybackSession.h"
 #include "TestDevice.h"
@@ -197,7 +198,8 @@ void requireLevels(Session &session, std::int64_t target)
     const auto audio = session.deliver();
     INFO("first sample " << first);
     // The engine's own cursor must not be the only witness of where the seek landed.
-    REQUIRE(first == target + block);
+    // It counts from the target what already left the master limiter.
+    REQUIRE(first == target + block - MasterLimiter::lookAhead);
     for (int ch = 0; ch < 2; ++ch)
         for (int i = 0; i < block; ++i)
             REQUIRE(std::abs(audio.getSample(ch, i) - expected(first + i)) < 0.01f);
