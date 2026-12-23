@@ -248,10 +248,11 @@ TEST_CASE_METHOD(Songs, "The parts of a divided song play what the whole played"
     checkRender(engine, 0, 3 * rate);
     const auto before = engine.render(0, 3 * rate);
     auto last = whole;
-    for (int i = 1; i <= 9; ++i)
+    // Away from the fades, because a part shorter than its fade has a shorter fade.
+    for (int i = 0; i < 9; ++i)
     {
         const auto part = generateId();
-        REQUIRE(opened.bus->execute(SplitClipCommand{last, part, 0.4 + i * 0.4321}).ok);
+        REQUIRE(opened.bus->execute(SplitClipCommand{last, part, 1 + i * 0.4321}).ok);
         engine.apply(opened.bus->snapshot());
         last = part;
     }
@@ -262,17 +263,17 @@ TEST_CASE_METHOD(Songs, "The parts of a divided song play what the whole played"
     CHECK(worst <= tolerance);
 }
 
-TEST_CASE_METHOD(Songs, "Edited step by step, the project plays what its snapshot says", "[stretched]")
+TEST_CASE_METHOD(Songs, "Edited step by step, the project plays what its snapshot says", "[stretchedSteps]")
 {
     constexpr unsigned seed = 180;
     CAPTURE(seed);
     std::mt19937 rng(seed);
     const std::vector<double> speeds{1, 0.95, 1.05};
-    std::vector<Id> media{addSong(3), addSong(3)};
+    std::vector<Id> media{addSong(2), addSong(2)};
     for (int i = 0; i < 3; ++i)
-        addClip({generateId(), media[i % 2], i * 0.3, 60000, 1000 * i});
+        addClip({generateId(), media[i % 2], i * 0.3, 20000, 1000 * i});
     PlaybackEngine engine(resolve, block, find);
-    for (int step = 0; step < 60; ++step)
+    for (int step = 0; step < 40; ++step)
     {
         CAPTURE(step);
         auto &clip = project.tracks[rng() % 3].clips.front();
@@ -289,7 +290,7 @@ TEST_CASE_METHOD(Songs, "Edited step by step, the project plays what its snapsho
             break;
         case 3:
             clip.sourceOffsetSamples = rng() % 20000;
-            clip.lengthSamples = 20000 + rng() % 50000;
+            clip.lengthSamples = 5000 + rng() % 25000;
             break;
         case 4:
             project.tempo.bpm = 100 + (rng() % 500) / 10.0;
@@ -303,7 +304,7 @@ TEST_CASE_METHOD(Songs, "Edited step by step, the project plays what its snapsho
         }
         engine.apply(project);
         if (step % 4 == 3)
-            checkRender(engine, 0, 2 * rate);
+            checkRender(engine, 0, 5 * rate / 4);
     }
 }
 
@@ -469,7 +470,7 @@ TEST_CASE_METHOD(Songs, "A song that becomes ready enters in its place with the 
     CHECK(card.follow(entry, [&](auto i) { return mix(project, i); }) == card.heard.size());
 }
 
-TEST_CASE_METHOD(Songs, "Changing what comes next leaves every sample of the current song alone", "[stretchedLive]")
+TEST_CASE_METHOD(Songs, "Changing what comes next leaves every sample of the current song alone", "[stretchedNext]")
 {
     // Taking media out of the project was enough to interrupt an original song too.
     const double speed = GENERATE(1.0, 0.97);

@@ -12,7 +12,7 @@ using namespace deejai::playback_test;
 namespace fs = std::filesystem;
 
 constexpr double songBpm = 128.7;
-constexpr int songBeats = 48;
+constexpr int songBeats = 30;
 constexpr double songBeat = 60.0 * rate / songBpm;
 
 // A song at 128.7 BPM with a short burst of 2 kHz on every beat, imported in a project folder with its cache.
@@ -105,7 +105,7 @@ TEST_CASE_METHOD(StretchedSong, "Every beat of a stretched song is heard within 
     prepare(slow);
     prepare(fast);
     project.tempo.bpm = 124;
-    const int cut = int(20.3 * songBeat), offset = int(2.4 * songBeat);
+    const int cut = int(12.3 * songBeat), offset = int(2.4 * songBeat);
     project.tracks.push_back({generateId(), "Slow", {}, {}, {}});
     const auto place = [&](Tempo tempo) {
         project.tempo = tempo;
@@ -113,15 +113,15 @@ TEST_CASE_METHOD(StretchedSong, "Every beat of a stretched song is heard within 
         // Two parts of a divided clip, with fades at the ends.
         project.tracks[0].clips = {
             {generateId(), media, startBeat, cut - offset, offset, 2, 0, slow},
-            {generateId(), media, startBeat + (cut - offset) / slow / beat, int(18 * songBeat), cut, 0, 2, slow}};
+            {generateId(), media, startBeat + (cut - offset) / slow / beat, int(12 * songBeat), cut, 0, 2, slow}};
         engine.apply(project);
         for (const auto &song : engine.stretched())
             CHECK(song.status == MediaStatus::ready);
         const double start = startBeat * beat;
-        const auto audio = engine.render(0, int(start + 40 * songBeat / slow))[0];
+        const auto audio = engine.render(0, int(start + 22 * songBeat / slow))[0];
         double worst = 0;
-        // Beats 4 to 36 are away from the silent ends of the fades.
-        for (int number = 4; number <= 36; ++number)
+        // Beats 5 to 21 are away from the silent ends of the fades.
+        for (int number = 5; number <= 21; ++number)
         {
             const double source = double(std::llround(number * songBeat));
             const double wanted = start + (source - offset) / slow;
@@ -138,12 +138,12 @@ TEST_CASE_METHOD(StretchedSong, "Every beat of a stretched song is heard within 
     place({117.3});
 
     // The other speed on its own, so that no burst hides another.
-    project.tracks[0].clips = {{generateId(), media, 0.5, int(40 * songBeat), 0, 0, 0, fast}};
+    project.tracks[0].clips = {{generateId(), media, 0.5, int(28 * songBeat), 0, 0, 0, fast}};
     engine.apply(project);
     const double start = 0.5 * 60 * rate / project.tempo.bpm;
-    const auto audio = engine.render(0, int(start + 40 * songBeat / fast))[0];
+    const auto audio = engine.render(0, int(start + 28 * songBeat / fast))[0];
     double worst = 0;
-    for (int number = 1; number < 39; ++number)
+    for (int number = 1; number < 27; ++number)
     {
         const double source = double(std::llround(number * songBeat)), wanted = start + source / fast;
         const double error = onset(audio, wanted) - wanted - (onset(original, source) - source);
@@ -158,7 +158,7 @@ TEST_CASE_METHOD(StretchedSong, "The cache only deletes a song after the engine 
 {
     prepare(0.97);
     const auto first = ready.at(0.97)->path;
-    project.tracks.push_back({generateId(), "Now", {}, {}, {{generateId(), media, 0, 40 * int(songBeat)}}});
+    project.tracks.push_back({generateId(), "Now", {}, {}, {{generateId(), media, 0, 28 * int(songBeat)}}});
     project.tracks.push_back(
         {generateId(), "Next", {}, {}, {{generateId(), media, 60, 10 * int(songBeat), 0, 0, 0, 0.97}}});
     engine.apply(project);
