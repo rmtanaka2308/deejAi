@@ -1,12 +1,23 @@
 import type { Transition, TransitionType } from './state'
 
-/** `name` stands alone. `short` goes after the word "Transição" in the queue. */
-export const transitions: Record<TransitionType, { name: string, short: string }> = {
-  crossfade: { name: 'Troca suave', short: 'suave' },
-  bassSwap: { name: 'Troca de graves', short: 'graves' },
-  fade: { name: 'Subida', short: 'subida' },
-  cut: { name: 'Corte seco', short: 'corte seco' },
+/** `name` stands alone. `short` goes after the word "Transição" in the queue. In the order of the editor. */
+export const transitions: Record<TransitionType, { name: string, short: string, help: string }> = {
+  crossfade: {
+    name: 'Troca suave', short: 'suave', help: 'Na troca suave, uma música baixa enquanto a outra aumenta.',
+  },
+  bassSwap: {
+    name: 'Troca de graves', short: 'graves', help: 'A parte grave de uma música dá lugar à da outra.',
+  },
+  fade: {
+    name: 'Subida', short: 'subida',
+    help: 'A música atual some enquanto a próxima vem subindo. O grave da próxima só entra no fim.',
+  },
+  cut: {
+    name: 'Corte seco', short: 'corte seco', help: 'Uma música para e a outra começa na hora, sem misturar.',
+  },
 }
+
+export const suggestionsOff = 'Sugestões desligadas. A fila continua em ordem automática.'
 
 export const seconds = (count: number) => count + (count === 1 ? ' segundo' : ' segundos')
 
