@@ -1,12 +1,15 @@
 #include "AudioOutput.h"
 #include "ClipFades.h"
+#include "CommandBridge.h"
 #include "CommandBus.h"
+#include "Json.h"
 #include "Observe.h"
 #include "PlaybackImpl.h"
 #include "ProjectCodec.h"
 #include "TestDevice.h"
 #include <algorithm>
 #include <catch2/catch_test_macros.hpp>
+#include <catch2/generators/catch_generators.hpp>
 #include <cmath>
 #include <limits>
 #include <random>
@@ -602,6 +605,19 @@ TEST_CASE("Transport publishes only blocks heard before pause", "[hosted][transp
     CHECK(clock.position().sample == rate + block - 64);
 }
 
+std::string editCurve(CommandBus &bus, const Id &target, wire::Array points)
+{
+    const bool clear = points.empty();
+    wire::Object command{
+        {"kind", clear ? "clear_automation" : "add_automation_points"}, {"targetId", target}, {"param", "volumeDb"}};
+    if (!clear)
+        command.emplace("points", std::move(points));
+    const auto reply = handleRequest(bus, wire::encode(wire::Object{{"op", "execute"}, {"command", command}}));
+    INFO(reply);
+    REQUIRE(wire::parse(reply)["ok"].boolean());
+    return command.at("kind").str();
+}
+
 struct WorkerObserver
 {
     static constexpr int maxWorkers = 128;
@@ -931,6 +947,10 @@ TEST_CASE_METHOD(Fixture, "Hosted playback retains the active voice through edit
         for (int i = 0; i < 4; ++i)
         {
             REQUIRE(mix.bus->execute(SetVolumeCommand{target, -2.0 * (i + 1)}).ok);
+            if (i == 1 || i == 2)
+                editCurve(*mix.bus, target, {wire::Array{0, -12}, wire::Array{16, i * 3}});
+            if (i == 3)
+                editCurve(*mix.bus, target, {});
             engine.apply(mix.bus->snapshot());
             const int before = blocks[4].load();
             REQUIRE(waitUntil([&] { return blocks[4].load() >= before + 4; }));
@@ -1024,14 +1044,54 @@ TEST_CASE_METHOD(Fixture, "A v1 project without automation plays its saved track
     checkSamples(reopened, rate, block, [](int) { return 0.125 * gain(-9); });
 }
 
+TEST_CASE_METHOD(Fixture, "Saved volume curves follow absolute beats through moves and tempo changes", "[volume]")
+{
+    writeWave(file.getFile());
+    const auto track = project.tracks.front().id;
+    auto result = CommandBus::fromSnapshot(project);
+    REQUIRE(result.bus);
+    auto &bus = *result.bus;
+    REQUIRE(bus.execute(SetVolumeCommand{track, -3}).ok);
+    REQUIRE(bus.execute(SetVolumeCommand{"master", 2}).ok);
+    editCurve(bus, track, {wire::Array{1, -18}, wire::Array{3, 0}, wire::Array{3.5, -6}});
+    editCurve(bus, "master", {wire::Array{1.5, -2}, wire::Array{2.5, -8}});
+    REQUIRE(bus.execute(MoveClipCommand{first, track, 0.25}).ok);
+    const auto saved = storage::serializeProject(bus.snapshot());
+    REQUIRE(saved.ok);
+    const auto loaded = storage::deserializeProject(saved.jsonText);
+    REQUIRE(loaded.ok);
+    auto reopened = CommandBus::fromSnapshot(loaded.snapshot);
+    REQUIRE(reopened.bus);
+    REQUIRE(reopened.bus->snapshot() == bus.snapshot());
+    for (int bpm : {120, 90})
+    {
+        CAPTURE(bpm);
+        REQUIRE(reopened.bus->execute(SetProjectTempoCommand{double(bpm)}).ok);
+        engine.apply(reopened.bus->snapshot());
+        // Check every sample, including block edges. A gain held for one block misses this tolerance.
+        checkSamples(engine, rate / 4, rate * 3, [=](int sample) {
+            const double beat = double(sample) * bpm / (60 * rate);
+            const double a = -18 + 9 * std::clamp(beat - 1, 0.0, 2.0) - 12 * std::clamp(beat - 3, 0.0, 0.5);
+            const double master = -2 - 6 * std::clamp(beat - 1.5, 0.0, 1.0);
+            return 0.125 * gain(-3 + a + 2 + master);
+        });
+    }
+}
+
 TEST_CASE_METHOD(Fixture, "The volume floor silences a channel even with positive gain elsewhere", "[volume]")
 {
+    const bool automated = GENERATE(false, true);
+    CAPTURE(automated);
     writeWave(file.getFile());
     auto result = CommandBus::fromSnapshot(project);
     REQUIRE(result.bus);
     const auto track = project.tracks.front().id;
     REQUIRE(result.bus->execute(SetVolumeCommand{"master", 12}).ok);
-    REQUIRE(result.bus->execute(SetVolumeCommand{track, -120}).ok);
+    // A lone point needs an explicit Json: MSVC reads {Array{...}} as a copy of the point.
+    if (automated)
+        editCurve(*result.bus, track, {wire::Json{wire::Array{1, -120}}});
+    else
+        REQUIRE(result.bus->execute(SetVolumeCommand{track, -120}).ok);
     engine.apply(result.bus->snapshot());
     const auto audio = engine.render(rate, block);
     // Above 32-bit PCM rounding, below the 5e-7 residual of a literal -120 dB gain.
@@ -1100,22 +1160,192 @@ TEST_CASE_METHOD(Fixture, "Live edits affect only the intended tracks and preser
     measure(-6, 0);
     REQUIRE(bus.execute(SetVolumeCommand{"master", -3}).ok);
     measure(-9, -3);
+    editCurve(bus, track, {wire::Json{wire::Array{0, -9}}});
+    measure(-18, -3);
+    editCurve(bus, "master", {wire::Json{wire::Array{0, -6}}});
+    measure(-24, -9);
+    editCurve(bus, track, {});
+    measure(-15, -9);
     engine.stop();
 }
 
-TEST_CASE_METHOD(TransportFixture, "A seek uses both new gains on the first attack", "[volume]")
+TEST_CASE_METHOD(TransportFixture, "A seek into both curves scales even the first attack", "[volume]")
 {
     auto result = CommandBus::fromSnapshot(project);
     REQUIRE(result.bus);
-    REQUIRE(result.bus->execute(SetVolumeCommand{project.tracks.front().id, -6}).ok);
-    REQUIRE(result.bus->execute(SetVolumeCommand{"master", -3}).ok);
+    editCurve(*result.bus, project.tracks.front().id, {wire::Array{10, -12}, wire::Array{14, 0}});
+    editCurve(*result.bus, "master", {wire::Array{11, -6}, wire::Array{13, 0}});
     engine.apply(result.bus->snapshot());
+    pump(10);
     engine.seek(6 * rate);
     process();
-    // Transport preserves the 0.75 impulse and fades in the 0.125 DC bed over 192 samples.
+    // Transport preserves the 0.75 impulse at beat 12 and fades in the 0.125 DC bed over 192 samples.
     CHECK(std::abs(right[0] - 0.75 * gain(-9)) <= tolerance);
     for (int i = 192; i < block; ++i)
-        REQUIRE(std::abs(right[i] - 0.125 * gain(-9)) <= tolerance);
+        REQUIRE(std::abs(right[i] - 0.125 * gain(-9 + 6.0 * i / 24000)) <= tolerance);
+}
+
+// Live playback of a constant, so each output sample shows the gain it was given.
+struct LevelFixture : Fixture
+{
+    std::unique_ptr<CommandBus> bus;
+    const Id track = project.tracks.front().id;
+    LevelFixture()
+    {
+        writeWave(file.getFile());
+        auto result = CommandBus::fromSnapshot(project);
+        REQUIRE(result.bus);
+        bus = std::move(result.bus);
+        engine.apply(bus->snapshot());
+        engine.prepare();
+        REQUIRE(waitUntil([&] {
+            auto *ctx = PlaybackTestAccess::get(engine).edit->getCurrentPlaybackContext();
+            return ctx && ctx->isPlaybackGraphAllocated();
+        }));
+        engine.play();
+        REQUIRE(waitUntil([&] { return std::abs(process(block).back()) > 0.12f; }));
+    }
+    std::vector<float> process(int frames)
+    {
+        std::vector<float> left(frames), right(frames);
+        engine.process(left.data(), right.data(), frames, 0);
+        CHECK(left == right);
+        return left;
+    }
+    // Leaves the next block at `start`, with the transport's own fade already finished.
+    void playFrom(std::int64_t start)
+    {
+        engine.seek(start - block);
+        process(block);
+        REQUIRE(engine.position().sample == start);
+    }
+    void setVolume(double db)
+    {
+        REQUIRE(bus->execute(SetVolumeCommand{track, db}).ok);
+        engine.apply(bus->snapshot());
+    }
+    void setCurve(wire::Array points)
+    {
+        editCurve(*bus, track, std::move(points));
+        engine.apply(bus->snapshot());
+    }
+};
+
+TEST_CASE_METHOD(LevelFixture, "Rendering beside playback uses the new level at once and leaves the live ramp alone",
+                 "[volume]")
+{
+    // At 120 BPM a beat lasts 24000 samples. The curve rises 12 dB over 8 beats.
+    const auto expected = [](std::int64_t sample) { return 0.125 * gain(-6 - 12 + 1.5 * double(sample) / 24000); };
+    const auto run = [&](bool rendering) {
+        setVolume(0);
+        setCurve({});
+        playFrom(rate);
+        REQUIRE(bus->execute(SetVolumeCommand{track, -6}).ok);
+        setCurve({wire::Array{0, -12}, wire::Array{8, 0}});
+        std::vector<float> heard;
+        // Once before the live graph sees the edit, once in the middle of its ramp and once after it.
+        for (int frames : {64, 64, 512})
+        {
+            if (rendering)
+                checkSamples(engine, 2 * rate, 2 * block, expected);
+            const auto audio = process(frames);
+            heard.insert(heard.end(), audio.begin(), audio.end());
+        }
+        return heard;
+    };
+    const auto alone = run(false);
+    CHECK(run(true) == alone);
+    // The live sound still starts from the old level, a 1 ms full-scale ramp away at most, and lands on the curve.
+    CHECK(std::abs(alone.front() - 0.125) <= 0.125 / 48 + tolerance);
+    for (int i = 192; i < int(alone.size()); ++i)
+        REQUIRE(std::abs(alone[i] - expected(rate + i)) <= tolerance);
+}
+
+TEST_CASE_METHOD(LevelFixture, "A steep curve plays as drawn in any block size and beside edits elsewhere", "[volume]")
+{
+    // Drops of 48 samples, a jump between two samples and a silent stretch, none aligned to a block.
+    const std::vector<AutomationPoint> points{{2, 0},     {3, 0},        {3.002, -60}, {3.01, -60}, {3.0100001, -3},
+                                              {3.02, -3}, {3.022, -120}, {3.03, -120}, {3.04, 0},   {10, 0}};
+    const auto drawn = [&](std::int64_t sample, double volumeDb) {
+        const double beat = double(sample) / 24000;
+        auto after = std::find_if(points.begin(), points.end(), [&](const auto &p) { return p.beat > beat; });
+        if (after == points.begin() || after == points.end())
+            return 0.125 * gain(volumeDb);
+        const auto &a = *std::prev(after);
+        const double db = a.value + (after->value - a.value) * (beat - a.beat) / (after->beat - a.beat);
+        return db <= -120 ? 0.0 : 0.125 * gain(db + volumeDb);
+    };
+    wire::Array curve;
+    for (const auto &point : points)
+        curve.push_back(wire::Array{point.beat, point.value});
+    setCurve(curve);
+    constexpr int start = 71900, frames = 1280;
+    checkSamples(engine, start, frames, [&](int sample) { return drawn(sample, 0); });
+
+    const auto [editing, size] = GENERATE(table<bool, int>({{false, 1}, {false, 100}, {true, 17}, {true, 256}}));
+    CAPTURE(editing, size);
+    playFrom(start);
+    for (int done = 0; done < frames; done += size)
+    {
+        // Moving a point far away must not smooth what is playing now.
+        if (editing)
+            setCurve({wire::Json{wire::Array{15, -double(done % 7)}}});
+        const auto audio = process(size);
+        for (int i = 0; i < size; ++i)
+        {
+            CAPTURE(done, i);
+            REQUIRE(std::abs(audio[i] - drawn(start + done + i, 0)) <= tolerance);
+        }
+    }
+
+    // An edit that does change this spot fades for 4 ms and then follows the drop exactly.
+    playFrom(71900);
+    setVolume(-6);
+    const auto audio = process(1280);
+    CHECK(std::abs(audio.front() - 0.125) <= 0.125 / 48 + tolerance);
+    for (int i = 192; i < 1280; ++i)
+    {
+        CAPTURE(i);
+        REQUIRE(std::abs(audio[i] - drawn(71900 + i, -6)) <= tolerance);
+    }
+}
+
+TEST_CASE_METHOD(LevelFixture, "A tempo change during playback keeps the curve on the beat that is playing", "[volume]")
+{
+    // Playback is at beat 3. At 180 BPM the same sample would be beat 4.5, where the curve is silent.
+    setCurve({wire::Array{4, 0}, wire::Array{4.1, -120}});
+    playFrom(3 * 24000);
+    REQUIRE(bus->execute(SetProjectTempoCommand{180}).ok);
+    engine.apply(bus->snapshot());
+    for (int n = 0; n < 20; ++n)
+    {
+        for (float sample : process(block))
+            REQUIRE(std::abs(sample - 0.125f) <= tolerance);
+        pump(5);
+    }
+    // Beat 4.5 at the new tempo.
+    playFrom(72000);
+    for (float sample : process(block))
+        REQUIRE(sample == 0);
+}
+
+TEST_CASE_METHOD(Fixture, "A curve stays on its beat after two days of music", "[volume]")
+{
+    // The timeline ends at 48 hours. A position that gathered rounding errors would be far off by then.
+    constexpr std::int64_t start = (48 * 3600 - 60) * std::int64_t{rate};
+    constexpr double beat = double(start) / 24000;
+    writeWave(file.getFile());
+    project.tracks.front().clips.front().startBeat = beat;
+    auto result = CommandBus::fromSnapshot(project);
+    REQUIRE(result.bus);
+    editCurve(*result.bus, project.tracks.front().id, {wire::Array{beat, 0}, wire::Array{beat + 0.01, -48}});
+    engine.apply(result.bus->snapshot());
+    const auto audio = engine.render(start, 2 * block);
+    for (int i = 0; i < 2 * block; ++i)
+    {
+        CAPTURE(i);
+        REQUIRE(std::abs(audio[0][i] - 0.125 * gain(-std::min(48.0, 0.2 * i))) <= tolerance);
+    }
 }
 
 TEST_CASE_METHOD(Fixture, "Replacement invalidates a mapped reader despite identical timestamps", "[media]")
@@ -1924,7 +2154,7 @@ TEST_CASE_METHOD(Fixture, "Incremental edits and rebuilds agree after command se
     CommandBus bus;
     const auto a = generateId(), b = generateId(), x = generateId(), y = generateId();
     const auto fx = generateId(), fx2 = generateId(), tail = generateId();
-    std::set<std::size_t> covered;
+    std::set<std::string> covered;
     auto apply = [&] {
         const auto snapshot = bus.snapshot();
         engine.apply(snapshot);
@@ -1932,7 +2162,7 @@ TEST_CASE_METHOD(Fixture, "Incremental edits and rebuilds agree after command se
     };
     auto run = [&](Command cmd) {
         INFO(commandName(cmd));
-        covered.insert(cmd.index());
+        covered.emplace(commandName(cmd));
         REQUIRE(bus.execute(cmd).ok);
         apply();
     };
@@ -2027,13 +2257,20 @@ TEST_CASE_METHOD(Fixture, "Incremental edits and rebuilds agree after command se
         const auto target = round % 2 == 0 ? a : b;
         run(SetVolumeCommand{target, -double(levels() % 20)});
         run(SetVolumeCommand{"master", -double(levels() % 6)});
+        for (const auto &channel : {target, Id{"master"}})
+        {
+            covered.insert(editCurve(
+                bus, channel, {wire::Array{0, -double(levels() % 18)}, wire::Array{0.5, -double(levels() % 12)}}));
+            apply();
+        }
+        compare();
+        covered.insert(editCurve(bus, target, {}));
+        apply();
         compare();
     }
     run(DeleteClipCommand{tail});
     run(RemoveTrackCommand{a});
     run(RemoveBusCommand{x});
-    run(AddAutomationPointsCommand{b, "volumeDb", {{0, -12}}});
-    run(ClearAutomationCommand{b, "volumeDb"});
     compare();
     CHECK(covered.size() == std::variant_size_v<Command>);
 }
