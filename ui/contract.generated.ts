@@ -273,7 +273,13 @@ export type AnalyzeJob = {
   mediaId: string
 }
 
-export type JobRequest = SelfTestJob | ImportJob | AnalyzeJob
+export type StretchJob = {
+  kind: "stretch_media"
+  mediaId: string
+  speed: number
+}
+
+export type JobRequest = SelfTestJob | ImportJob | AnalyzeJob | StretchJob
 
 export type StartJobRequest = {
   op: "startJob"
@@ -463,7 +469,7 @@ export type ChangeEvent = {
   changes?: ProjectChanges
 }
 
-export type JobKind = "self_test" | "import_media" | "analyze_media"
+export type JobKind = "self_test" | "import_media" | "analyze_media" | "stretch_media"
 
 export type JobState = "queued" | "running" | "done" | "failed" | "cancelled"
 
@@ -483,12 +489,24 @@ export type AnalyzeJobResult = {
   mediaId: string
 }
 
-export type JobResult = SelfTestResult | ImportResult | AnalyzeJobResult
+export type StretchJobResult = {
+  kind: "stretch_media"
+  mediaId: string
+  speed: number
+}
+
+export type JobResult = SelfTestResult | ImportResult | AnalyzeJobResult | StretchJobResult
+
+export type JobSubject = {
+  mediaId: string
+  speed?: number
+}
 
 export type Job = {
   id: string
   revision: Index
   kind: JobKind
+  subject?: JobSubject
   state: JobState
   cancellable: boolean
   progress?: number

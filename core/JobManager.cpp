@@ -2,6 +2,7 @@
 #include "ThreadPriority.h"
 
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <chrono>
 #include <cmath>
@@ -54,12 +55,19 @@ struct Message
     Content content;
 };
 
+// Each one has its own threads and its own queue.
+enum class Lane
+{
+    Normal,
+    Background,
+    Urgent,
+};
+
 struct QueuedJob
 {
     Id id;
     std::shared_ptr<Ticket> ticket;
     std::function<JobOutcome(JobContext &)> run;
-    bool background = false;
     bool automatic = false;
 };
 
@@ -107,7 +115,7 @@ struct JobManager::Impl
     // Shared with the workers, under the mutex.
     std::mutex mutex;
     std::condition_variable queueChanged;
-    std::deque<QueuedJob> queue;
+    std::array<std::deque<QueuedJob>, 3> queues;
     std::vector<std::shared_ptr<Ticket>> running;
     std::vector<Message> inbox;
     bool wakePending = false;
@@ -120,11 +128,12 @@ struct JobManager::Impl
         try
         {
             for (std::size_t i = 0; i < std::max<std::size_t>(1, options.workers); ++i)
-                threads.emplace_back([this] { work(false); });
-            threads.emplace_back([this] {
-                lowerThreadPriority();
-                work(true);
-            });
+                threads.emplace_back([this] { work(Lane::Normal); });
+            for (const auto lane : {Lane::Background, Lane::Urgent})
+                threads.emplace_back([this, lane] {
+                    lowerThreadPriority();
+                    work(lane);
+                });
         }
         catch (...)
         {
@@ -143,7 +152,8 @@ struct JobManager::Impl
         {
             const std::lock_guard lock(mutex);
             closing = true;
-            queue.clear();
+            for (auto &queue : queues)
+                queue.clear();
             for (auto &ticket : running)
                 ticket->advance(Phase::StopRequested);
         }
@@ -187,12 +197,12 @@ struct JobManager::Impl
 
     // Worker threads.
 
-    void work(bool background);
+    void work(Lane lane);
 
     // Under the mutex.
-    std::deque<QueuedJob>::iterator nextFor(bool background)
+    std::deque<QueuedJob> &queueOf(Lane lane)
     {
-        return std::ranges::find(queue, background, &QueuedJob::background);
+        return queues[static_cast<std::size_t>(lane)];
     }
 
     // Message thread.
@@ -293,7 +303,9 @@ struct JobManager::Impl
     bool takeFromQueue(const Id &id)
     {
         const std::lock_guard lock(mutex);
-        return std::erase_if(queue, [&](const QueuedJob &job) { return job.id == id; }) > 0;
+        return std::ranges::any_of(queues, [&](auto &queue) {
+            return std::erase_if(queue, [&](const QueuedJob &job) { return job.id == id; }) > 0;
+        });
     }
 
     void receive(Message message)
@@ -377,19 +389,19 @@ bool JobContext::enterFinalStage()
     return !access_.ticket.stopRequested();
 }
 
-void JobManager::Impl::work(bool background)
+void JobManager::Impl::work(Lane lane)
 {
     for (;;)
     {
         QueuedJob job;
         {
             std::unique_lock lock(mutex);
-            queueChanged.wait(lock, [&] { return closing || nextFor(background) != queue.end(); });
+            auto &queue = queueOf(lane);
+            queueChanged.wait(lock, [&] { return closing || !queue.empty(); });
             if (closing)
                 return;
-            const auto next = nextFor(background);
-            job = std::move(*next);
-            queue.erase(next);
+            job = std::move(queue.front());
+            queue.pop_front();
             running.push_back(job.ticket);
         }
         post(job.id, Started{});
@@ -456,22 +468,31 @@ JobManager::StartResult JobManager::start(JobDefinition definition)
     record.status.id = definition.id.empty() ? generateId() : std::move(definition.id);
     record.status.kind = definition.kind;
     record.ticket = std::make_shared<Ticket>();
+    record.status.subject = std::move(definition.subject);
     record.editsProject = definition.editsProject;
     const auto id = record.status.id;
     const auto ticket = record.ticket;
     impl_->records.push_back(std::move(record));
     {
         const std::lock_guard lock(impl_->mutex);
-        auto &queue = impl_->queue;
+        auto &queue = impl_->queueOf(!definition.background ? Lane::Normal
+                                     : definition.urgent    ? Lane::Urgent
+                                                            : Lane::Background);
         // The automatic jobs are always the last ones of the queue, so only they can be overtaken.
         const auto place = definition.automatic ? queue.end() : std::ranges::find(queue, true, &QueuedJob::automatic);
-        queue.insert(place,
-                     QueuedJob{id, ticket, std::move(definition.run), definition.background, definition.automatic});
+        queue.insert(place, QueuedJob{id, ticket, std::move(definition.run), definition.automatic});
     }
     // One may wake a thread that does not take this kind of job.
     impl_->queueChanged.notify_all();
     impl_->announce(impl_->records.back());
     return id;
+}
+
+void JobManager::runFirst(const std::vector<Id> &ids)
+{
+    const std::lock_guard lock(impl_->mutex);
+    for (auto &queue : impl_->queues)
+        std::ranges::stable_sort(queue, {}, [&](const QueuedJob &job) { return std::ranges::find(ids, job.id); });
 }
 
 bool JobManager::cancel(const Id &id)
