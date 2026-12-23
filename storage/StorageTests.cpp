@@ -21,6 +21,7 @@
 #include <random>
 #include <string>
 #include <thread>
+#include <tuple>
 #include <vector>
 
 namespace
@@ -537,6 +538,117 @@ TEST_CASE("EQ curves survive saving, reopening and recovering a backup", "[stora
     CHECK(reopened.bus().snapshot() == edited);
     CHECK(reopened.bus().snapshot().tracks.at(0).automation.empty());
     CHECK(reopened.bus().snapshot().master == saved.master);
+}
+
+TEST_CASE("Transitions survive saving, reopening and recovering a backup, and a broken one is refused", "[storage]")
+{
+    TempDir temp;
+    const auto dir = temp.path / "transitions";
+    const auto file = dir / utf8ToPath(kProjectFileName);
+    FakeClock fakeClock;
+    ProjectSession::Options options;
+    options.clock = fakeClock.clock();
+    std::optional<ProjectSession> owner(std::in_place, std::move(options));
+    auto &session = *owner;
+    REQUIRE(session.createProject(dir, {generateId(), "Transitions", 48000, 124.0, {4, 4}}).ok);
+    const auto media = generateId(), other = generateId();
+    REQUIRE(session.bus().execute(ImportMediaCommand{media, "media/a.wav", "sha256:a", 10'000'000}).ok);
+    std::vector<Id> tracks, clips;
+    for (int i = 0; i < 3; ++i)
+    {
+        tracks.push_back(generateId());
+        clips.push_back(generateId());
+        REQUIRE(session.bus().execute(AddTrackCommand{tracks.back(), "A"}).ok);
+        REQUIRE(
+            session.bus().execute(CreateClipCommand{clips.back(), tracks.back(), media, 96.5 * i, 0, 2'322'581}).ok);
+    }
+    REQUIRE(session.saveProject().ok);
+    const auto bare = readRawFile(file);
+    CHECK_FALSE(wire::parse(bare).has("transitions"));
+
+    const wire::Object fade{
+        {"id", generateId()}, {"type", "fade"}, {"fromClipId", clips[0]}, {"toClipId", clips[1]}, {"lengthBeats", 4}};
+    // 3 seconds at 124 BPM.
+    const wire::Object crossfade{
+        {"id", other}, {"type", "crossfade"}, {"fromClipId", clips[1]}, {"toClipId", clips[2]}, {"lengthBeats", 6.2}};
+    for (auto command : {fade, crossfade})
+    {
+        command.emplace("kind", "set_transition_info");
+        requireAccepted(session.bus(), command);
+    }
+    const auto saved = session.bus().snapshot();
+    REQUIRE(session.saveProject().ok);
+    const auto text = readRawFile(file);
+    const auto written = wire::parse(text);
+    CHECK(written["formatVersion"].number() == 1);
+    CHECK(wire::encode(written["transitions"]) == wire::encode(wire::Array{fade, crossfade}));
+    requireAccepted(session.bus(), {{"kind", "remove_transition_info"}, {"transitionId", fade.at("id")}});
+    const auto edited = session.bus().snapshot();
+    fakeClock.advance(kDefaultAutosaveInterval);
+    REQUIRE(session.pollAutosave());
+    session.waitForPendingOperations();
+    CHECK(readRawFile(file) == text);
+
+    owner.reset(); // A project opens in one session at a time.
+    ProjectSession reopened;
+    REQUIRE(reopened.openProject(dir).ok);
+    CHECK(reopened.bus().snapshot() == saved);
+    REQUIRE(reopened.saveProject().ok);
+    CHECK(readRawFile(file) == text);
+    REQUIRE(reopened.openBackup(listAutosaveFiles(dir / "backups").at(0).path).ok);
+    CHECK(reopened.bus().snapshot() == edited);
+    CHECK(edited != saved);
+
+    const auto open = [&](wire::Array transitions) {
+        auto project = written.object();
+        project["transitions"] = std::move(transitions);
+        writeRawFile(file, wire::encodePretty(project));
+        const auto result = reopened.openProject(dir);
+        INFO(wire::encode(project["transitions"]));
+        REQUIRE_FALSE(result.ok);
+        CHECK(reopened.bus().snapshot() == edited);
+        return *result.error;
+    };
+    const auto with = [&](const char *field, wire::Json value) {
+        auto transition = fade;
+        transition[field] = std::move(value);
+        return transition;
+    };
+    auto incomplete = fade;
+    incomplete.erase("lengthBeats");
+    for (const auto &[transition, code, field] :
+         {std::tuple{with("type", "filter"), StorageErrorCode::SchemaViolation, "type"},
+          std::tuple{with("lengthBeats", "4"), StorageErrorCode::SchemaViolation, "lengthBeats"},
+          std::tuple{incomplete, StorageErrorCode::SchemaViolation, "lengthBeats"},
+          std::tuple{with("name", "A"), StorageErrorCode::UnknownField, "name"}})
+    {
+        const auto error = open({transition});
+        CHECK(error.code == code);
+        CHECK(error.path == std::string("transitions[0].") + field);
+    }
+    // Two that leave the same song, two with the same id, and one with the id of another object.
+    auto again = crossfade, twin = crossfade;
+    again["fromClipId"] = clips[0];
+    twin["id"] = fade.at("id");
+    for (const auto &transitions :
+         {wire::Array{with("lengthBeats", 3)}, wire::Array{with("type", "cut")},
+          wire::Array{with("fromClipId", generateId())}, wire::Array{with("toClipId", tracks[1])},
+          wire::Array{with("toClipId", clips[0])}, wire::Array{fade, again}, wire::Array{fade, twin},
+          wire::Array{with("id", clips[2])}})
+    {
+        const auto error = open(transitions);
+        CHECK(error.code == StorageErrorCode::ModelValidationFailed);
+        INFO(error.message);
+        CHECK(error.message.find(transitions.back()["id"].str()) != std::string::npos);
+    }
+
+    // Without transitions, the file is the one from before they existed.
+    writeRawFile(file, text);
+    REQUIRE(reopened.openProject(dir).ok);
+    for (const auto &transition : {fade, crossfade})
+        requireAccepted(reopened.bus(), {{"kind", "remove_transition_info"}, {"transitionId", transition.at("id")}});
+    REQUIRE(reopened.saveProject().ok);
+    CHECK(readRawFile(file) == bare);
 }
 
 TEST_CASE("A v1 project without clip speeds opens the same and a broken speed is refused", "[storage]")

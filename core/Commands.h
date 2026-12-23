@@ -285,6 +285,24 @@ struct ClearAutomationCommand
     std::string param;
 };
 
+// Transition commands. They only write the record: Transition says what it means. Removing one of the clips, alone or
+// with its track, removes the transition. Dividing a clip leaves its entry on the left and hands its exit to the
+// right, and removes the transition that the cut falls inside of.
+struct SetTransitionInfoCommand
+{
+    // The id of a transition changes it, and a new id creates one.
+    Id id;
+    TransitionType type = TransitionType::Cut;
+    Id fromClipId;
+    Id toClipId;
+    double lengthBeats = 0.0;
+};
+
+struct RemoveTransitionInfoCommand
+{
+    Id transitionId;
+};
+
 // Tempo commands
 struct SetProjectTempoCommand
 {
@@ -303,7 +321,8 @@ using Command =
                  DeleteClipCommand, SetClipFadesCommand, SetClipSpeedCommand, SetVolumeCommand, SetPanCommand,
                  SetMuteCommand, SetSoloCommand, AddBusCommand, RemoveBusCommand, RouteTrackCommand, RouteBusCommand,
                  AddEffectCommand, RemoveEffectCommand, ReorderEffectCommand, SetEffectParamsCommand,
-                 AddAutomationPointsCommand, ClearAutomationCommand, SetProjectTempoCommand, SetTimeSignatureCommand>;
+                 AddAutomationPointsCommand, ClearAutomationCommand, SetTransitionInfoCommand,
+                 RemoveTransitionInfoCommand, SetProjectTempoCommand, SetTimeSignatureCommand>;
 
 inline std::string_view commandName(const Command &command) noexcept
 {
@@ -364,6 +383,10 @@ inline std::string_view commandName(const Command &command) noexcept
                 return "add_automation_points";
             else if constexpr (std::is_same_v<T, ClearAutomationCommand>)
                 return "clear_automation";
+            else if constexpr (std::is_same_v<T, SetTransitionInfoCommand>)
+                return "set_transition_info";
+            else if constexpr (std::is_same_v<T, RemoveTransitionInfoCommand>)
+                return "remove_transition_info";
             else if constexpr (std::is_same_v<T, SetProjectTempoCommand>)
                 return "set_project_tempo";
             else if constexpr (std::is_same_v<T, SetTimeSignatureCommand>)

@@ -59,6 +59,33 @@ Um clipe pode tocar mais rápido ou mais devagar que o original, sem mudar o tom
 
 A conta de onde um clipe começa e termina fica em `core/ClipTime.h`. Quem precisar dela usa `heardRange`.
 
+## Ficha da transição
+
+O projeto guarda uma ficha para cada troca de música: que clipes ela liga, de que jeito e por quanto tempo ([ADR 0009](../docs/adr/0009-transicao-entre-musicas.md)). Ela serve para mudar a troca depois. O som vem só dos clipes, dos fades e das curvas, e o motor ignora a ficha. Por isso os comandos dela não viram ferramenta do chat: mudar só a ficha não muda o que se ouve.
+
+```json
+{"op":"execute","command":{"kind":"set_transition_info","id":"5f0c2d7e-6a0b-4b0e-9a53-2f1d8c7b4e90","type":"bassSwap","fromClipId":"9a184892-70c3-4f95-a4e2-90568331e077","toClipId":"c1b7a3de-0f42-4d0c-8f5e-7d3a9b6e2c14","lengthBeats":16}}
+```
+
+- Um `id` novo cria a ficha. O `id` de uma ficha que existe muda aquela ficha, sem tirá-la do lugar na lista. O `id` de outro objeto é recusado com `DuplicateId`.
+- `fromClipId` é o clipe da música que sai, e `toClipId`, o da que entra. Precisam ser dois clipes diferentes do projeto.
+- `lengthBeats` é por quantas batidas da música que sai as duas soam juntas. Qualquer valor fora desta tabela é recusado com `InvalidValue`:
+
+| `type` | Transição | `lengthBeats` |
+| --- | --- | --- |
+| `cut` | Corte seco | 0 |
+| `fade` | Subida | 2, 4 ou 8 |
+| `crossfade` | Crossfade | Mais que 0, inteiro ou com fração |
+| `bassSwap` | Troca de graves | Mais que 0, inteiro ou com fração |
+
+- Cada clipe sai por no máximo uma transição e entra por no máximo uma. Uma segunda ficha do mesmo lado é recusada com `InvalidValue`. Para trocar a ordem das músicas, remova as fichas que mudam e crie as novas no mesmo grupo.
+- `remove_transition_info` recebe `transitionId` e tira só a ficha.
+- Apagar um dos dois clipes, sozinho ou com a faixa, apaga a ficha no mesmo passo. Desfazer a devolve na mesma posição da lista.
+- Ao dividir um clipe, a ficha da entrada fica na parte esquerda, e a da saída passa para a direita. Se o corte cai dentro da transição, a ficha sai, e os clipes e fades ficam. “Dentro” é o trecho em que os dois clipes soam juntos agora, que pode não ser mais o de `lengthBeats`. Na `fade`, é a passagem inteira, contada em batidas do projeto: a saída leva 3, 5 ou 10, e a subida, 3, 6 ou 12. Um corte exatamente na borda mantém a ficha.
+- **Por enquanto**, um corte logo depois da Subida também pode tirar a ficha quando a próxima música é a mais lenta. A subida dura 3, 6 ou 12 batidas da música mais rápida, mas o projeto ainda não guarda o andamento de cada uma. As marcas de andamento ([ADR 0009](../docs/adr/0009-transicao-entre-musicas.md), PR 7) resolvem isso.
+- Os outros comandos não mexem na ficha. Depois de mover, aparar ou mudar a velocidade ou o andamento, ela pode citar clipes que não se tocam mais. A cópia feita por `duplicate_clip` não ganha ficha.
+- No retrato, `transitions` só aparece quando há alguma ficha. O evento de mudança traz as fichas criadas ou mudadas em `changes.transitions` e as apagadas em `changes.removed`, inclusive as que saíram com a faixa.
+
 ## O que mudou em cada evento
 
 Cada mudança do projeto gera um evento `projectChanged` com `projectId`, a nova `revision`, `canUndo`, `canRedo`, `affectedIds` e `changes`. `changes` leva o estado novo do que mudou desde a revisão anterior, para ninguém reler o projeto inteiro a cada movimento de um arraste. Um grupo, um desfazer ou um refazer é um evento só.
@@ -72,13 +99,14 @@ Neste exemplo, um clipe foi para o começo de outra faixa e voltou à velocidade
  "clips":[{"trackId":"00000000-0000-4000-8000-000000000003","index":0,"item":{
    "id":"00000000-0000-4000-8000-000000000004","mediaId":"00000000-0000-4000-8000-000000000001","startBeat":8,
    "sourceOffsetSamples":0,"lengthSamples":96000,"fadeInBeats":0,"fadeOutBeats":0}}],
- "curves":[{"targetId":"00000000-0000-4000-8000-000000000002","param":"volumeDb","points":[]}]}
+ "curves":[{"targetId":"00000000-0000-4000-8000-000000000002","param":"volumeDb","points":[]}],
+ "transitions":[]}
 ```
 
 | Campo | O que traz |
 | --- | --- |
 | `removed` | Ids do que saiu do projeto. O que estava dentro de uma faixa ou de um barramento removido sai junto e não aparece aqui |
-| `media`, `tracks`, `buses`, `effects`, `clips` | Cada objeto novo, alterado ou que mudou de lugar: `item` é o objeto inteiro, e `index` é a posição dele na lista depois da mudança. `trackId` ou `targetId` (faixa, barramento ou `master`) diz de quem é a lista |
+| `media`, `tracks`, `buses`, `effects`, `clips`, `transitions` | Cada objeto novo, alterado ou que mudou de lugar: `item` é o objeto inteiro, e `index` é a posição dele na lista depois da mudança. `trackId` ou `targetId` (faixa, barramento ou `master`) diz de quem é a lista |
 | `curves` | Cada curva de automação alterada, com todos os pontos. Sem pontos, a curva não existe mais |
 | `tempo`, `masterVolumeDb` | Só aparecem quando alguém os edita |
 

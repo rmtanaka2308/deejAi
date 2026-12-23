@@ -51,6 +51,8 @@ class Reading
                 changes_.effects.push_back({ownerId, index, readEffect(node)});
             else if (node.hasType(kClip))
                 changes_.clips.push_back({ownerId, index, readClip(node)});
+            else if (node.hasType(kTransition))
+                changes_.transitions.push_back({{}, index, readTransition(node)});
             else
                 takeChannel(node, id, index, whole);
         }
@@ -78,6 +80,7 @@ class Reading
         sort(changes_.buses);
         sort(changes_.effects);
         sort(changes_.clips);
+        sort(changes_.transitions);
         return std::move(changes_);
     }
 

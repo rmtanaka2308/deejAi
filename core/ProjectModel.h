@@ -147,6 +147,30 @@ struct Master
     bool operator==(const Master &) const = default;
 };
 
+enum class TransitionType
+{
+    Cut,
+    Fade,
+    Crossfade,
+    BassSwap,
+};
+
+// How a song gives way to the next one (ADR 0009). It is only a record for whoever edits the mix: the sound comes from
+// the clips, the fades and the curves, and the engine ignores it. It may join clips that no longer sound together,
+// because only dividing or removing a clip changes it.
+struct Transition
+{
+    Id id;
+    TransitionType type = TransitionType::Cut;
+    // Each clip leaves through at most one transition and enters through at most one.
+    Id fromClipId;
+    Id toClipId;
+    // For how many beats of the outgoing song both sound: 0 in a cut, 2, 4 or 8 in a fade, more than 0 in the others.
+    double lengthBeats = 0.0;
+
+    bool operator==(const Transition &) const = default;
+};
+
 struct ProjectSnapshot
 {
     int formatVersion = kFormatVersion;
@@ -158,6 +182,7 @@ struct ProjectSnapshot
     std::vector<Track> tracks;
     std::vector<Bus> buses;
     Master master{};
+    std::vector<Transition> transitions{};
 
     bool operator==(const ProjectSnapshot &) const = default;
 };

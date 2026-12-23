@@ -174,7 +174,7 @@ bool idExistsAnywhere(const juce::ValueTree &root, const Id &id)
     if (idExistsInEffects(master.getChildWithName(kEffects), juceId))
         return true;
 
-    return false;
+    return root.getChildWithName(kTransitions).getChildWithProperty(kId, juceId).isValid();
 }
 
 std::optional<CommandError> validateNewUuid(const juce::ValueTree &root, const Id &id, std::string_view label)
@@ -500,6 +500,122 @@ bool validateClipFades(double fadeInBeats, double fadeOutBeats, const HeardRange
     return true;
 }
 
+std::optional<CommandError> validateTransitionLength(TransitionType type, double lengthBeats)
+{
+    const auto fail = [](const char *message) { return CommandError{ErrorCode::InvalidValue, message}; };
+    if (!std::isfinite(lengthBeats))
+        return fail("lengthBeats must be a finite number");
+    // What counts is the value that would be stored.
+    const auto beats = quantizeDouble(lengthBeats);
+    switch (type)
+    {
+    case TransitionType::Cut:
+        return beats == 0.0 ? std::nullopt : std::optional(fail("lengthBeats must be 0 in a cut"));
+    case TransitionType::Fade:
+        return beats == 2.0 || beats == 4.0 || beats == 8.0
+                   ? std::nullopt
+                   : std::optional(fail("lengthBeats must be 2, 4 or 8 in a fade"));
+    case TransitionType::Crossfade:
+    case TransitionType::BassSwap:
+        return beats > 0.0 ? std::nullopt : std::optional(fail("lengthBeats must be greater than 0"));
+    }
+    return CommandError{ErrorCode::InvalidValue, "type is unknown"};
+}
+
+// Everything but the id. `hasClip`, `leaves` and `enters` take the id of a clip. The last two say whether another
+// transition already joins that clip on the same side.
+template <class HasClip, class Leaves, class Enters>
+std::optional<CommandError> validateTransition(const Transition &transition, HasClip hasClip, Leaves leaves,
+                                               Enters enters)
+{
+    if (!isValidUuid(transition.fromClipId))
+        return CommandError{ErrorCode::InvalidId, "fromClipId must be a canonical lowercase UUID"};
+    if (!isValidUuid(transition.toClipId))
+        return CommandError{ErrorCode::InvalidId, "toClipId must be a canonical lowercase UUID"};
+    if (!hasClip(transition.fromClipId))
+        return CommandError{ErrorCode::NotFound, "fromClipId is not a clip of the project"};
+    if (!hasClip(transition.toClipId))
+        return CommandError{ErrorCode::NotFound, "toClipId is not a clip of the project"};
+    if (transition.fromClipId == transition.toClipId)
+        return CommandError{ErrorCode::InvalidValue, "toClipId must be another clip"};
+    if (auto err = validateTransitionLength(transition.type, transition.lengthBeats))
+        return err;
+    if (leaves(transition.fromClipId))
+        return CommandError{ErrorCode::InvalidValue, "fromClipId already leaves through another transition"};
+    if (enters(transition.toClipId))
+        return CommandError{ErrorCode::InvalidValue, "toClipId already enters through another transition"};
+    return std::nullopt;
+}
+
+// A transition needs both of its clips. Takes the transitions of the clips that `isLeaving` accepts, by id, in the same
+// undo step, and adds them to `affectedIds`.
+template <class IsLeaving>
+void removeTransitions(const juce::ValueTree &root, juce::UndoManager *um, IsLeaving isLeaving,
+                       std::vector<Id> &affectedIds)
+{
+    auto transitions = root.getChildWithName(kTransitions);
+    for (int i = transitions.getNumChildren(); --i >= 0;)
+    {
+        const auto transition = readTransition(transitions.getChild(i));
+        if (!isLeaving(transition.fromClipId) && !isLeaving(transition.toClipId))
+            continue;
+        transitions.removeChild(i, um);
+        affectedIds.push_back(transition.id);
+    }
+}
+
+// Samples of the project, [start, end).
+struct Passage
+{
+    double start, end;
+};
+
+// Where the two clips sound together now. Moving or trimming them may have changed it since the transition was made,
+// and it is empty when they no longer meet. In a fade the first song falls from before it and the second rises until
+// after it, by the beats in the table of ADR 0009.
+Passage passageOf(const Transition &transition, const Clip &from, const Clip &to, int sampleRate, double bpm)
+{
+    const auto start = [&](const Clip &clip) { return startSample(clip.startBeat, sampleRate, bpm); };
+    const auto end = [&](const Clip &clip) { return start(clip) + static_cast<double>(heardRange(clip).length()); };
+    Passage passage{std::max(start(from), start(to)), std::min(end(from), end(to))};
+    if (transition.type != TransitionType::Fade || passage.start >= passage.end)
+        return passage;
+    const double fall = transition.lengthBeats == 2.0 ? 3 : transition.lengthBeats == 4.0 ? 5 : 10;
+    const double rise = 1.5 * transition.lengthBeats;
+    const auto beat = 60.0 * sampleRate / bpm;
+    return {std::min(passage.start, passage.end - fall * beat), std::max(passage.end, passage.start + rise * beat)};
+}
+
+// Call it before the cut, which is a sample of the project. The transition into the clip stays with the left part,
+// which keeps the id, and the one out of it goes to the right part. A cut inside a transition undoes what it describes,
+// so it leaves.
+void divideTransitions(const juce::ValueTree &root, juce::UndoManager *um, const Clip &clip, double cut,
+                       const Id &rightClipId, std::vector<Id> &affectedIds)
+{
+    // Whoever cuts on the edge of a transition means the edge. The cut lands up to 2 samples from the beat asked, and
+    // both it and the edge are rounded to whole samples.
+    constexpr double kEdge = 4;
+    auto transitions = root.getChildWithName(kTransitions);
+    for (int i = transitions.getNumChildren(); --i >= 0;)
+    {
+        auto tree = transitions.getChild(i);
+        const auto transition = readTransition(tree);
+        const bool leaves = transition.fromClipId == clip.id;
+        if (!leaves && transition.toClipId != clip.id)
+            continue;
+        const auto other = readClip(findClip(root, leaves ? transition.toClipId : transition.fromClipId).clip);
+        const auto passage = passageOf(transition, leaves ? clip : other, leaves ? other : clip,
+                                       static_cast<int>(root[kSampleRate]), static_cast<double>(root[kBpm]));
+        if (cut > passage.start + kEdge && cut < passage.end - kEdge)
+            transitions.removeChild(i, um);
+        else if (leaves)
+            tree.setProperty(kFromClipId, toJuceString(rightClipId), um);
+        else
+            continue;
+        affectedIds.push_back(transition.id);
+    }
+}
+
 bool createsBusCycle(const juce::ValueTree &buses, const Id &sourceBusId, const Id &destinationId)
 {
     if (destinationId == kMasterOutputId)
@@ -562,8 +678,11 @@ ExecutionOutcome execute(juce::ValueTree &root, juce::UndoManager *um, const Rem
         return ExecutionOutcome::failure(ErrorCode::NotFound, "Track not found");
 
     notifyMutate(beforeMutate);
+    std::vector<Id> affectedIds{cmd.trackId};
+    const auto clips = track.getChildWithName(kClips);
+    removeTransitions(root, um, [&](const Id &clipId) { return findChildById(clips, clipId).isValid(); }, affectedIds);
     tracks.removeChild(idx, um);
-    return ExecutionOutcome::mutated({cmd.trackId});
+    return ExecutionOutcome::mutated(std::move(affectedIds));
 }
 
 ExecutionOutcome execute(juce::ValueTree &root, juce::UndoManager *um, const RenameTrackCommand &cmd,
@@ -795,12 +914,15 @@ ExecutionOutcome execute(juce::ValueTree &root, juce::UndoManager *um, const Spl
     rightClip.setProperty(kSourceOffsetSamples, static_cast<juce::int64>(rightOffset), nullptr);
     rightClip.setProperty(kFadeInBeats, 0.0, nullptr);
 
+    std::vector<Id> affectedIds{toStdString(loc.track[kId]), cmd.clipId, cmd.rightClipId};
+    divideTransitions(root, um, clip, rightStart, cmd.rightClipId, affectedIds);
+
     // Update left clip in place and insert the right one immediately after it.
     loc.clip.setProperty(kLengthSamples, static_cast<juce::int64>(leftLength), um);
     loc.clip.setProperty(kFadeOutBeats, 0.0, um);
     loc.clips.addChild(rightClip, loc.index + 1, um);
 
-    return ExecutionOutcome::mutated({toStdString(loc.track[kId]), cmd.clipId, cmd.rightClipId});
+    return ExecutionOutcome::mutated(std::move(affectedIds));
 }
 
 ExecutionOutcome execute(juce::ValueTree &root, juce::UndoManager *um, const TrimClipCommand &cmd,
@@ -888,8 +1010,10 @@ ExecutionOutcome execute(juce::ValueTree &root, juce::UndoManager *um, const Del
 
     notifyMutate(beforeMutate);
     const auto trackId = toStdString(loc.track[kId]);
+    std::vector<Id> affectedIds{trackId, cmd.clipId};
+    removeTransitions(root, um, [&](const Id &clipId) { return clipId == cmd.clipId; }, affectedIds);
     loc.clips.removeChild(loc.index, um);
-    return ExecutionOutcome::mutated({trackId, cmd.clipId});
+    return ExecutionOutcome::mutated(std::move(affectedIds));
 }
 
 ExecutionOutcome execute(juce::ValueTree &root, juce::UndoManager *um, const SetClipFadesCommand &cmd,
@@ -1398,6 +1522,57 @@ ExecutionOutcome execute(juce::ValueTree &root, juce::UndoManager *um, const Cle
     return ExecutionOutcome::mutated({cmd.targetId});
 }
 
+ExecutionOutcome execute(juce::ValueTree &root, juce::UndoManager *um, const SetTransitionInfoCommand &cmd,
+                         const BeforeMutate &beforeMutate)
+{
+    auto transitions = root.getChildWithName(kTransitions);
+    auto tree = findChildById(transitions, cmd.id);
+    if (!tree.isValid())
+    {
+        if (auto err = validateNewUuid(root, cmd.id, "id"))
+            return ExecutionOutcome::failure(err->code, std::move(err->message));
+    }
+    const Transition transition{cmd.id, cmd.type, cmd.fromClipId, cmd.toClipId, quantizeDouble(cmd.lengthBeats)};
+    const auto isTaken = [&](const juce::Identifier &side) {
+        return [&](const Id &clipId) {
+            const auto other = transitions.getChildWithProperty(side, toJuceString(clipId));
+            return other.isValid() && other != tree;
+        };
+    };
+    if (auto err = validateTransition(
+            transition, [&](const Id &clipId) { return findClip(root, clipId).clip.isValid(); }, isTaken(kFromClipId),
+            isTaken(kToClipId)))
+        return ExecutionOutcome::failure(err->code, std::move(err->message));
+    if (tree.isValid() && readTransition(tree) == transition)
+        return ExecutionOutcome::noOp();
+
+    notifyMutate(beforeMutate);
+    if (tree.isValid())
+        writeTransition(tree, transition, um);
+    else
+    {
+        tree = juce::ValueTree(kTransition);
+        writeTransition(tree, transition, nullptr);
+        transitions.appendChild(tree, um);
+    }
+    return ExecutionOutcome::mutated({cmd.id});
+}
+
+ExecutionOutcome execute(juce::ValueTree &root, juce::UndoManager *um, const RemoveTransitionInfoCommand &cmd,
+                         const BeforeMutate &beforeMutate)
+{
+    if (!isValidUuid(cmd.transitionId))
+        return ExecutionOutcome::failure(ErrorCode::InvalidId, "transitionId must be a canonical lowercase UUID");
+    auto transitions = root.getChildWithName(kTransitions);
+    int index = -1;
+    if (!findChildById(transitions, cmd.transitionId, &index).isValid())
+        return ExecutionOutcome::failure(ErrorCode::NotFound, "transitionId was not found");
+
+    notifyMutate(beforeMutate);
+    transitions.removeChild(index, um);
+    return ExecutionOutcome::mutated({cmd.transitionId});
+}
+
 ExecutionOutcome execute(juce::ValueTree &root, juce::UndoManager *um, const SetProjectTempoCommand &cmd,
                          const BeforeMutate &beforeMutate)
 {
@@ -1617,6 +1792,7 @@ std::optional<CommandError> validateProjectSnapshot(const ProjectSnapshot &snaps
             color[node] = 2;
     }
 
+    std::unordered_set<std::string_view> clipIds;
     for (const auto &track : snapshot.tracks)
     {
         if (auto err = registerUniqueId(track.id, "Track id"))
@@ -1637,6 +1813,7 @@ std::optional<CommandError> validateProjectSnapshot(const ProjectSnapshot &snaps
         {
             if (auto err = registerUniqueId(clip.id, "Clip id"))
                 return err;
+            clipIds.insert(clip.id);
             if (!isValidUuid(clip.mediaId))
                 return CommandError{ErrorCode::InvalidId, "mediaId must be a canonical lowercase UUID"};
             const auto mediaIt = mediaDurations.find(clip.mediaId);
@@ -1663,6 +1840,19 @@ std::optional<CommandError> validateProjectSnapshot(const ProjectSnapshot &snaps
         return err;
     if (auto err = validateAutomation(snapshot.master.automation, snapshot.master.effects, "master"))
         return err;
+
+    std::unordered_set<std::string_view> leaving, entering;
+    for (const auto &transition : snapshot.transitions)
+    {
+        auto err = registerUniqueId(transition.id, "id");
+        if (!err)
+            err = validateTransition(
+                transition, [&](const Id &clipId) { return clipIds.contains(clipId); },
+                [&](const Id &clipId) { return !leaving.insert(clipId).second; },
+                [&](const Id &clipId) { return !entering.insert(clipId).second; });
+        if (err)
+            return CommandError{err->code, "Transition " + transition.id + ": " + err->message};
+    }
 
     return std::nullopt;
 }

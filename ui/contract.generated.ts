@@ -29,6 +29,8 @@ export type AutomationCurve = {
   points: Array<AutomationPoint>
 }
 
+export type TransitionType = "cut" | "fade" | "crossfade" | "bassSwap"
+
 export type AddTrackCommand = {
   kind: "add_track"
   id: string
@@ -211,6 +213,20 @@ export type ClearAutomationCommand = {
   param: string
 }
 
+export type SetTransitionInfoCommand = {
+  kind: "set_transition_info"
+  id: string
+  type: TransitionType
+  fromClipId: string
+  toClipId: string
+  lengthBeats: number
+}
+
+export type RemoveTransitionInfoCommand = {
+  kind: "remove_transition_info"
+  transitionId: string
+}
+
 export type SetProjectTempoCommand = {
   kind: "set_project_tempo"
   bpm: Bpm
@@ -222,7 +238,7 @@ export type SetTimeSignatureCommand = {
   denominator: Denominator
 }
 
-export type Command = AddTrackCommand | RemoveTrackCommand | RenameTrackCommand | ReorderTrackCommand | ImportMediaCommand | CreateClipCommand | MoveClipCommand | SplitClipCommand | TrimClipCommand | DuplicateClipCommand | DeleteClipCommand | SetClipFadesCommand | SetClipSpeedCommand | SetVolumeCommand | SetPanCommand | SetMuteCommand | SetSoloCommand | AddBusCommand | RemoveBusCommand | RouteTrackCommand | RouteBusCommand | AddEffectCommand | RemoveEffectCommand | ReorderEffectCommand | SetEffectParamsCommand | AddAutomationPointsCommand | ClearAutomationCommand | SetProjectTempoCommand | SetTimeSignatureCommand
+export type Command = AddTrackCommand | RemoveTrackCommand | RenameTrackCommand | ReorderTrackCommand | ImportMediaCommand | CreateClipCommand | MoveClipCommand | SplitClipCommand | TrimClipCommand | DuplicateClipCommand | DeleteClipCommand | SetClipFadesCommand | SetClipSpeedCommand | SetVolumeCommand | SetPanCommand | SetMuteCommand | SetSoloCommand | AddBusCommand | RemoveBusCommand | RouteTrackCommand | RouteBusCommand | AddEffectCommand | RemoveEffectCommand | ReorderEffectCommand | SetEffectParamsCommand | AddAutomationPointsCommand | ClearAutomationCommand | SetTransitionInfoCommand | RemoveTransitionInfoCommand | SetProjectTempoCommand | SetTimeSignatureCommand
 
 export type ExecuteRequest = {
   op: "execute"
@@ -394,6 +410,14 @@ export type Tempo = {
   timeSignature: [Numerator, Denominator]
 }
 
+export type Transition = {
+  id: string
+  type: TransitionType
+  fromClipId: string
+  toClipId: string
+  lengthBeats: number
+}
+
 export type ProjectSnapshot = {
   formatVersion: Index
   id: string
@@ -404,6 +428,7 @@ export type ProjectSnapshot = {
   tracks: Array<Track>
   buses: Array<Bus>
   master: Master
+  transitions?: Array<Transition>
 }
 
 export type ErrorCode = "InvalidId" | "DuplicateId" | "NotFound" | "InvalidValue" | "OutOfRange" | "Overflow" | "InvalidTarget" | "CircularRoute" | "EmptyGroup" | "GroupAlreadyActive" | "NoActiveGroup" | "ReentrancyNotAllowed" | "SessionChanged" | "JobUnavailable" | "MediaUnreadable" | "MediaWriteFailed" | "AudioUnavailable" | "AudioEngineUnavailable" | "AnalysisUnavailable" | "HistoryRefused" | "Unavailable" | "InternalError" | "InvalidJson" | "InvalidUtf8" | "TooLarge" | "TooDeep" | "MissingField" | "UnknownField" | "WrongType" | "UnknownOperation" | "UnknownCommand"
@@ -448,6 +473,11 @@ export type ChangedCurve = {
   points: Array<AutomationPoint>
 }
 
+export type ChangedTransition = {
+  index: Index
+  item: Transition
+}
+
 export type ProjectChanges = {
   removed: Array<string>
   tempo?: Tempo
@@ -458,6 +488,7 @@ export type ProjectChanges = {
   effects: Array<ChangedEffect>
   clips: Array<ChangedClip>
   curves: Array<ChangedCurve>
+  transitions: Array<ChangedTransition>
 }
 
 export type ChangeEvent = {

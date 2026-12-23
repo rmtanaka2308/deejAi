@@ -529,6 +529,37 @@ TEST_CASE_METHOD(TransportFixture, "Resuming before the silenced block finishes 
     CHECK(engine.position().sample == sample + block - delay);
 }
 
+TEST_CASE_METHOD(TransportFixture, "Writing or removing a transition changes no sample and builds no graph", "[hosted]")
+{
+    const auto builds = std::make_shared<int>(0);
+    auto *context = PlaybackTestAccess::get(engine).edit->getCurrentPlaybackContext();
+    context->setInsertOptionalLastStageNodeForDeviceCallback(
+        [builds](te::OutputDevice &, const te::CreateNodeParams &, std::unique_ptr<tracktion::graph::Node> input) {
+            ++*builds;
+            return input;
+        });
+    // The second song starts 2 seconds in. It also proves that an edit that does change the sound is counted.
+    project.tracks.push_back({generateId(), "B", {}, {}, {{second, media, 4, length}}});
+    engine.apply(project);
+    REQUIRE(waitUntil([&] { return *builds > 0; }));
+    const auto before = engine.render(2 * rate - 4000, 8000);
+    const auto bare = project;
+    project.transitions.push_back({generateId(), TransitionType::Crossfade, first, second, 12});
+    auto changed = project;
+    changed.transitions.front().type = TransitionType::BassSwap;
+    for (const auto &next : {project, changed, bare})
+    {
+        // Whatever the edit before asked for has already been built.
+        pump(100);
+        *builds = 0;
+        engine.apply(next);
+        pump(100);
+        CHECK(*builds == 0);
+        const bool same = engine.render(2 * rate - 4000, 8000) == before;
+        CHECK(same);
+    }
+}
+
 TEST_CASE("Transport publishes only blocks heard before pause", "[hosted][transport]")
 {
     using State = PlaybackEngine::State;
@@ -2236,7 +2267,7 @@ TEST_CASE_METHOD(Fixture, "Incremental edits and rebuilds agree after command se
     writeWave(file.getFile(), 0, rate, true);
     CommandBus bus;
     const auto a = generateId(), b = generateId(), x = generateId(), y = generateId();
-    const auto fx = generateId(), fx2 = generateId(), tail = generateId();
+    const auto fx = generateId(), fx2 = generateId(), tail = generateId(), transition = generateId();
     std::set<std::string> covered;
     auto apply = [&] {
         const auto snapshot = bus.snapshot();
@@ -2291,14 +2322,17 @@ TEST_CASE_METHOD(Fixture, "Incremental edits and rebuilds agree after command se
     run(SetEffectParamsCommand{a, fx, {{"lowGainDb", 4}}});
     run(ReorderEffectCommand{a, fx, 1});
     run(RemoveEffectCommand{a, fx});
+    run(SetTransitionInfoCommand{transition, TransitionType::Crossfade, first, second, 0.2});
     const auto mixed = engine.render(0, 24000);
     for (int channel = 0; channel < 2; ++channel)
         for (int i = 0; i < 24000; ++i)
             if (!(std::abs(dry[channel][i] - mixed[channel][i]) <= tolerance))
             {
                 CAPTURE(channel, i);
-                FAIL("Routing, pan, mute, solo or effects changed playback");
+                FAIL("Routing, pan, mute, solo, effects or a transition changed playback");
             }
+    // The comparisons below cover playback without it again.
+    run(RemoveTransitionInfoCommand{transition});
     run(SetVolumeCommand{a, -18});
     const auto quieter = engine.render(0, 24000);
     // Only A is playing at sample 3000. B starts at 4800.
