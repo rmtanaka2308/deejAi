@@ -1,0 +1,111 @@
+// Everything the Sala screen needs to draw itself, and everything a person can do on it.
+// The screen never talks to the engine: whoever mounts it fills RoomState and handles RoomAction.
+// Texts called `reason`, `text` or `blocked` arrive ready to show, in plain Portuguese.
+// The playback position changes many times per second. Keep the other objects identical between
+// two states when they did not change, so a queue of 100 songs is not drawn again on each tick.
+
+/** Same names as the transition records of ADR 0009. */
+export type TransitionType = 'crossfade' | 'bassSwap' | 'fade' | 'cut'
+
+/**
+ * `beats` is what counts. `seconds` is only for reading, already rounded by whoever fills it.
+ * They cover the whole passage, from the first change in the current song to the next one playing alone.
+ * A `cut` has 0 in both.
+ */
+export type Duration = { beats: number, seconds: number }
+export type Transition = Duration & { type: TransitionType }
+
+export type Song = {
+  id: string
+  /** Title, or the file name when the file has no title. */
+  name: string
+  artist?: string
+  /** Missing while the file is still being read. */
+  seconds?: number
+  bpm?: number
+}
+
+/** The id is of the place in the queue, so the same file can be there twice. */
+export type QueuedSong = Song & {
+  /** Read, analysed and prepared: it can play as soon as its turn comes. */
+  ready: boolean
+  /** The person chose this place, and the automatic order leaves it there. */
+  fixed?: boolean
+  /** How the song before leads into this one. Missing while the app has not chosen it yet. */
+  transition?: Transition
+  /** Why this song cannot be moved, removed or have its transition changed right now. */
+  blocked?: string
+}
+
+export type Playback = {
+  /** `stopped` means it has not started yet. */
+  state: 'stopped' | 'playing' | 'paused'
+  song: Song
+  /** Seconds since the start of the song. */
+  position: number
+  /** Loudness from 0 to 1 along the song, or along the transition during `mix`. Without it, a plain bar. */
+  peaks?: number[]
+  /** Present from the start to the end of a transition. `song` is on its way out and `to` on its way in. */
+  mix?: { to: Song, transition: Transition, elapsed: number, total: number }
+}
+
+export type Notice = {
+  id: string
+  tone: 'info' | 'success' | 'warning' | 'error'
+  text: string
+  /** Errors stay until the person acts, so they always offer `dismiss`. */
+  actions?: ('undo' | 'retry' | 'dismiss')[]
+}
+
+/** The id lets the engine refuse a suggestion that no longer holds. */
+export type Suggestion = { id: string, transition: Transition, reason: string }
+
+/** What fits between this pair of songs. */
+export type TransitionChoice = {
+  /** From the shortest to the longest. Transitions follow the blocks of the songs, so few lengths fit. */
+  durations: Duration[]
+  /** Why there is no longer or shorter one, shown beside the choice. */
+  reason?: string
+  /** Why this type cannot be used between these two songs. */
+  blocked?: string
+}
+
+export type RoomState = {
+  /** Without a name, the project was never saved. */
+  project: { name?: string, unsaved: boolean }
+  /** Why each action cannot happen now. A missing key means it can. */
+  blocked: { play?: string, next?: string, undo?: string, redo?: string }
+  /** The song that is playing, or that plays first. Missing while no song is ready. */
+  playback?: Playback
+  /** What comes after `playback.song`, or after `playback.mix.to` during a transition, in order. */
+  queue: QueuedSong[]
+  notices: Notice[]
+  suggestionsOn: boolean
+  /** The next song the app proposes. It disappears as soon as it no longer holds. */
+  suggestion?: Suggestion & { song: Song }
+  /** The transition being changed, after `editTransition`. `songId` is the queued song it leads to. */
+  editor?: {
+    songId: string
+    from: string
+    transition: Transition
+    choices: Record<TransitionType, TransitionChoice>
+    suggestion?: Suggestion
+  }
+}
+
+export type RoomAction =
+  | { type: 'newProject' | 'openProject' | 'saveProject' | 'saveProjectAs' }
+  | { type: 'undo' | 'redo' | 'play' | 'pause' | 'next' }
+  | { type: 'addSongs' | 'addFolder' }
+  /** The browser empties `data` when the call returns, so read it right away. */
+  | { type: 'dropFiles', data: DataTransfer }
+  /** `afterId` is the song that will be right before it. Without it, the song becomes the first. */
+  | { type: 'moveSong', songId: string, afterId?: string }
+  | { type: 'removeSong', songId: string }
+  | { type: 'editTransition', songId: string }
+  | { type: 'cancelTransition' }
+  /** Type and duration together, as one edit. */
+  | { type: 'applyTransition', songId: string, transition: Pick<Transition, 'type' | 'beats'> }
+  | { type: 'acceptSuggestion' | 'dismissSuggestion', suggestionId: string }
+  | { type: 'setSuggestions', on: boolean }
+  | { type: 'retryNotice' | 'dismissNotice', noticeId: string }

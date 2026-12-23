@@ -48,7 +48,7 @@ class PlaybackEngine
     void stop();
     void seek(std::int64_t sample);
 
-    // Any thread. Render cursor while playing, audible resume point when paused.
+    // Any thread. Next sample to be heard, with the limiter delay already discounted.
     Position position() const noexcept;
     int sampleRate() const noexcept;
 
