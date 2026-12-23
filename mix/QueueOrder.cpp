@@ -4,6 +4,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdint>
 #include <limits>
 #include <utility>
 
@@ -11,25 +12,30 @@ namespace deejai::mix
 {
 namespace
 {
-constexpr float kNever = std::numeric_limits<float>::infinity();
-constexpr double kSame = 1e-6;        // Costs closer than this are equal.
+// Costs are whole thousandths. Their sums are exact, so every machine finds the same order, and two orders that are
+// equally good cost exactly the same.
+using Cost = std::int64_t;
+constexpr std::int32_t kNever = 1'000'000'000; // The sum of two still fits.
+
 constexpr double kFarthestJump = 0.5; // In octaves, because half and double tempo count as equal.
 constexpr double kSilenceDbfs = -60;
 
 // How hard the search tries. More finds slightly better orders and takes longer.
-constexpr std::size_t kSwapReach = 16;                 // Places between two songs that change places.
-constexpr std::size_t kMostTries = 3, kTrySongs = 200; // Other orders to start from: kTrySongs / songs, up to this.
+constexpr std::size_t kTrySongs = 400;  // Other orders to start from: kTrySongs / songs.
+constexpr int kTrySweeps = 2;           // Over each start, before going on with the best one only.
+constexpr std::size_t kLongestTurn = 8; // Songs in a row that may play backwards.
 
-// How many times faster than the original a song plays in a group. Four times the tempo is not equal, as in
-// planTransition.
-double speedInGroup(double groupBpm, double bpm)
+std::int32_t units(double cost)
 {
-    return groupBpm / bpm * std::exp2(std::clamp(std::round(std::log2(bpm / groupBpm)), -1.0, 1.0));
+    return static_cast<std::int32_t>(std::lround(cost * 1000));
 }
 
-bool playsTogether(double speed)
+// How many times faster than the original a song plays in a group: the closest to 1 when half and double tempo count as
+// equal. Four times the tempo is not equal, as in planTransition.
+double speedInGroup(double groupBpm, double bpm)
 {
-    return speed >= kMinSpeed && speed <= kMaxSpeed;
+    const double speed = groupBpm / bpm;
+    return speed * speed > 2 ? speed / 2 : speed * speed < 0.5 ? speed * 2 : speed;
 }
 
 KeyMatch matchKeys(const SongTraits &before, const SongTraits &song)
@@ -49,79 +55,75 @@ class Search
 
   private:
     using Songs = std::vector<std::size_t>;
-    // Of a song right after another, when they play together or not.
-    struct PairCost
-    {
-        float together = kNever, apart = 0;
-    };
-    // Of a song that joins a group, or that ends it because it does not fit.
-    struct GroupCost
-    {
-        float join = kNever, end = 0;
-    };
-    // An order of the whole queue. Index i of the last three is the state before place i.
+    // An order of the whole queue. Index i of the other two is the state before place i.
     struct Order
     {
         Songs songs;
-        std::vector<double> cost;    // Of the places so far, without the repeated songs.
-        Songs leader;                // The song that gives the speed of the group, or nothing.
-        std::vector<double> atLeast; // Of the places from this one on, whatever group comes before them.
+        std::vector<Cost> cost; // Of the places so far, without the repeated songs.
+        Songs leader;           // The song that gives the speed of the group.
     };
 
-    PairCost pairCost(std::size_t before, std::size_t song) const;
-    GroupCost groupCost(std::size_t leader, std::size_t song) const;
+    void addPair(const SongTraits *from, const SongTraits *to, bool opening);
+    void addToGroup(double group, double bpm);
     double dropCost(double drop) const;
-    double repeatCost(const Songs &songs) const;
-    double toll(std::size_t song) const;
-    double step(std::size_t before, std::size_t song, std::size_t &leader) const;
+    Cost repeatCost(const Songs &songs) const;
+    Cost moveCost() const;
+    Cost toll(std::size_t song) const;
+    Cost step(std::size_t before, std::size_t song, std::size_t &leader) const;
     void measure(const Songs &order, Order &result) const;
-    double splice(const Songs &songs, const Order &start, const Order &end, std::size_t first, std::size_t last,
-                  double bound) const;
+    Cost splice(const Order &start, const Order &end, std::size_t first, std::size_t last, Cost bound) const;
     void set(const Songs &order);
-    bool move(std::size_t from, std::size_t length, bool tidy = false);
-    bool swap(std::size_t from);
-    bool moveGroups();
-    void improve();
+    bool move(std::size_t from, std::size_t length);
+    bool turn(std::size_t from);
+    void improve(int sweeps);
     std::vector<Songs> otherOrders() const;
-    double moveCost() const;
     std::vector<OrderedSong> result() const;
 
     const Queue &queue;
     const OrderWeights &weights;
-    const std::size_t count, playing, nothing;
+    const std::size_t count, playing, nothing, first;
     std::vector<const SongTraits *> traits;
     std::vector<double> groupBpm; // Of the group that a song would lead. Zero without a reliable beat.
     double weakest = 0;
-    std::vector<PairCost> pairs;
-    std::vector<GroupCost> groups;
+    // Tables of [before or leader][song]. A song after another, when they play together or not.
+    std::vector<std::int32_t> together, apart;
+    // A song that joins the group of a leader, or that ends it because it does not fit.
+    std::vector<std::int32_t> joins, ends;
     std::vector<bool> repeated;
     // The songs that can move, in the order of now, and the places that they fill.
     Songs free, places;
     Order current;
-    // Kept between moves, only to not allocate again.
+    Cost total = 0;
+    // Whether it matters what the person sees and, between equal costs, which song arrived first.
+    bool fromArrival = true;
+    // Only used by move, here to not allocate each time.
     Order passed;
-    Songs songs;
-    double total = 0;
-    bool holdsSeen = true;
+    Songs trial;
 };
 
 Search::Search(const Queue &q, const OrderWeights &w)
-    : queue(q), weights(w), count(q.songs.size()), playing(count), nothing(count + 1)
+    : queue(q), weights(w), count(q.songs.size()), playing(count), nothing(count + 1),
+      first(q.playing ? playing : nothing)
 {
     for (const auto &song : queue.songs)
         traits.push_back(song.traits ? &*song.traits : nullptr);
     traits.push_back(queue.playing && queue.playing->traits ? &*queue.playing->traits : nullptr);
     traits.push_back(nullptr);
     for (const auto *song : traits)
+    {
         groupBpm.push_back(song ? song->bpm.value_or(0) : 0);
-    if (queue.playing && groupBpm[playing] > 0)
+        weakest = std::min(weakest, song ? song->energyDbfs : 0);
+    }
+    if (groupBpm[playing] > 0)
         groupBpm[playing] = queue.playing->groupBpm.value_or(groupBpm[playing]);
 
     Songs waiting;
-    current.songs.resize(count);
     for (std::size_t song = 0; song < count; ++song)
     {
-        current.songs[song] = song;
+        current.songs.push_back(song);
+        repeated.push_back(std::ranges::any_of(traits, [&](const SongTraits *other) {
+            return traits[song] && other && other != traits[song] && other->audioSha256 == traits[song]->audioSha256;
+        }));
         if (queue.songs[song].pinned)
             continue;
         places.push_back(song);
@@ -130,57 +132,48 @@ Search::Search(const Queue &q, const OrderWeights &w)
     for (std::size_t i = 0; i < waiting.size(); ++i)
         current.songs[places[free.size() + i]] = waiting[i];
 
-    for (std::size_t song = 0; song < count; ++song)
-    {
-        if (traits[song])
-            weakest = std::min(weakest, traits[song]->energyDbfs);
-        const auto isSame = [&](const SongTraits *other) {
-            return traits[song] && other && other != traits[song] && other->audioSha256 == traits[song]->audioSha256;
-        };
-        repeated.push_back(std::ranges::any_of(traits, isSame));
-    }
-    pairs.reserve((count + 2) * count);
-    groups.reserve(pairs.capacity());
     for (std::size_t before = 0; before < count + 2; ++before)
         for (std::size_t song = 0; song < count; ++song)
         {
-            pairs.push_back(pairCost(before, song));
-            groups.push_back(groupCost(before, song));
+            addPair(traits[before], traits[song], before == nothing);
+            addToGroup(groupBpm[before], groupBpm[song]);
         }
 }
 
-Search::PairCost Search::pairCost(std::size_t before, std::size_t song) const
+void Search::addPair(const SongTraits *from, const SongTraits *to, bool opening)
 {
-    const auto *from = traits[before], *to = traits[song];
-    if (before == nothing && to)
-        return {kNever, static_cast<float>(dropCost(to->energyDbfs - weakest))};
-    if (!from || !to)
-        return {kNever, static_cast<float>(weights.groupChange)};
-    const auto match = matchKeys(*from, *to);
-    const double key = match == KeyMatch::Clashing  ? weights.keyClash
-                       : match == KeyMatch::Unknown ? weights.keyUnknown
-                                                    : 0;
-    const double drop = dropCost(from->energyDbfs - to->energyDbfs);
-    const double apart = weights.groupChange + drop;
-    if (!from->bpm || !to->bpm)
-        return {kNever, static_cast<float>(apart + key)};
-    // Two songs of one group are at most this far apart. One at half and the other at double its speed fit the group but
-    // are four times apart, and those do not meet.
-    const double most = kMaxSpeed / kMinSpeed + kSame;
-    const double speed = speedInGroup(before == playing ? groupBpm[playing] : *from->bpm, *to->bpm);
-    const bool canMeet = speed < most && speed > 1 / most && std::abs(std::log2(*to->bpm / *from->bpm)) < 1.5;
-    return {canMeet ? static_cast<float>(drop + key) : kNever, static_cast<float>(apart)};
+    double pair = 0, change = opening && to ? 0 : weights.groupChange, key = 0;
+    bool canMeet = false;
+    if (opening && to)
+        pair = dropCost(to->energyDbfs - weakest);
+    else if (from && to)
+    {
+        const auto match = matchKeys(*from, *to);
+        key = match == KeyMatch::Clashing ? weights.keyClash : match == KeyMatch::Unknown ? weights.keyUnknown : 0;
+        pair = dropCost(from->energyDbfs - to->energyDbfs);
+        if (from->bpm && to->bpm)
+        {
+            // One song at half and the other at double the speed of a group both fit it, but they are four times apart,
+            // and those do not play together. Anything between two and four times tells them from the others.
+            const double ratio = *to->bpm / *from->bpm;
+            canMeet = ratio < 3 && ratio > 1.0 / 3;
+        }
+        else
+            change += key;
+    }
+    together.push_back(canMeet ? units(pair + key) : kNever);
+    apart.push_back(units(pair + change));
 }
 
-Search::GroupCost Search::groupCost(std::size_t leader, std::size_t song) const
+void Search::addToGroup(double group, double bpm)
 {
-    if (groupBpm[leader] <= 0 || groupBpm[song] <= 0)
-        return {};
-    const double speed = speedInGroup(groupBpm[leader], groupBpm[song]);
+    const bool hasBeat = group > 0 && bpm > 0;
+    const double speed = hasBeat ? speedInGroup(group, bpm) : 1;
     const double stretch = (speed - 1) / (kMaxSpeed - 1);
     const double jump = std::min(1.0, std::abs(std::log2(speed)) / kFarthestJump);
-    return {playsTogether(speed) ? static_cast<float>(weights.stretch * stretch * stretch) : kNever,
-            static_cast<float>(weights.speedJump * jump)};
+    const bool fits = hasBeat && speed >= kMinSpeed && speed <= kMaxSpeed;
+    joins.push_back(fits ? units(weights.stretch * stretch * stretch) : kNever);
+    ends.push_back(units(weights.speedJump * jump));
 }
 
 double Search::dropCost(double drop) const
@@ -190,9 +183,9 @@ double Search::dropCost(double drop) const
     return std::min(weights.maxDrop, weights.dropPerDb * felt);
 }
 
-double Search::repeatCost(const Songs &songs) const
+Cost Search::repeatCost(const Songs &songs) const
 {
-    double cost = 0;
+    Cost cost = 0;
     for (std::size_t place = 0; place < count; ++place)
     {
         if (!repeated[songs[place]])
@@ -204,7 +197,7 @@ double Search::repeatCost(const Songs &songs) const
             const auto *other = distance <= place ? traits[songs[place - distance]] : traits[playing];
             if (other && other->audioSha256 == music)
             {
-                cost += weights.repeat * (1 - static_cast<double>(between) / weights.repeatGap);
+                cost += units(weights.repeat * (1 - static_cast<double>(between) / weights.repeatGap));
                 break;
             }
             if (distance > place)
@@ -214,292 +207,256 @@ double Search::repeatCost(const Songs &songs) const
     return cost;
 }
 
-// What a song must gain to leave the order in which the person sees it.
-double Search::toll(std::size_t song) const
+// Of all the songs that left the order that the person sees: all but the longest part still in that order.
+Cost Search::moveCost() const
 {
-    return holdsSeen && song < queue.seen ? weights.moveCost : 0;
+    Songs kept;
+    Cost left = 0;
+    for (const auto song : free)
+    {
+        if (song >= queue.seen)
+            continue;
+        const auto next = std::ranges::lower_bound(kept, song);
+        if (next == kept.end())
+            kept.push_back(song);
+        else
+        {
+            *next = song;
+            ++left;
+        }
+    }
+    return left * units(weights.moveCost);
 }
 
-double Search::step(std::size_t before, std::size_t song, std::size_t &leader) const
+// What a song that the person already sees must gain, at least, to leave its order.
+Cost Search::toll(std::size_t song) const
 {
-    const auto &pair = pairs[before * count + song];
-    const auto &group = groups[leader * count + song];
-    if (const float together = pair.together + group.join; together < kNever)
-        return together;
-    leader = groupBpm[song] > 0 ? song : nothing;
-    return pair.apart + group.end;
+    return fromArrival && song < queue.seen ? units(weights.moveCost) : 0;
+}
+
+Cost Search::step(std::size_t before, std::size_t song, std::size_t &leader) const
+{
+    const auto pair = before * count + song, group = leader * count + song;
+    if (const auto cost = together[pair] + joins[group]; cost < kNever)
+        return cost;
+    leader = song;
+    return apart[pair] + ends[group];
 }
 
 // The places that no song of the order fills stay as they are.
 void Search::measure(const Songs &order, Order &result) const
 {
     result.songs = current.songs;
-    result.cost.assign(count + 1, 0);
-    result.atLeast.assign(count + 1, 0);
-    result.leader.assign(count + 1, groupBpm[playing] > 0 ? playing : nothing);
+    result.cost.assign(1, 0);
+    result.leader.assign(1, first);
     for (std::size_t i = 0; i < order.size(); ++i)
         result.songs[places[i]] = order[i];
-    auto before = queue.playing ? playing : nothing;
-    auto leader = result.leader[0];
-    for (std::size_t place = 0; place < count; ++place)
+    auto before = first, leader = first;
+    for (const auto song : result.songs)
     {
-        const auto song = result.songs[place];
-        const auto &pair = pairs[before * count + song];
-        result.atLeast[place] = std::min(pair.together, pair.apart);
-        result.cost[place + 1] = result.cost[place] + step(before, song, leader);
-        result.leader[place + 1] = leader;
+        result.cost.push_back(result.cost.back() + step(before, song, leader));
+        result.leader.push_back(leader);
         before = song;
     }
-    for (std::size_t place = count; place-- > 0;)
-        result.atLeast[place] += result.atLeast[place + 1];
 }
 
-// Cost of an order that is equal to start before the first place, and to end after the last one. It stops as soon as
-// the group is the same as in end, or the cost cannot stay under the bound.
-double Search::splice(const Songs &songs, const Order &start, const Order &end, std::size_t first, std::size_t last,
-                      double bound) const
+// Cost of trial, which is equal to start before the place from, and to end after the place to. It stops as soon as the
+// group is the same as in end. When the cost cannot stay under the bound it returns the bound.
+Cost Search::splice(const Order &start, const Order &end, std::size_t from, std::size_t to, Cost bound) const
 {
-    double cost = start.cost[first];
-    auto leader = start.leader[first];
-    auto before = first > 0 ? songs[first - 1] : queue.playing ? playing : nothing;
-    for (auto place = first; place < count; ++place)
+    Cost cost = start.cost[from];
+    auto leader = start.leader[from];
+    auto before = from > 0 ? trial[from - 1] : first;
+    for (auto place = from; place < count; ++place)
     {
-        cost += step(before, songs[place], leader);
-        before = songs[place];
+        const auto song = trial[place];
+        cost += step(before, song, leader);
+        before = song;
         // The song after the last one has another song before it, so it counts too.
-        if (place <= last)
+        if (place <= to)
             continue;
         if (leader == end.leader[place + 1])
         {
             cost += end.cost[count] - end.cost[place + 1];
             break;
         }
-        if (cost + end.atLeast[place + 1] >= bound)
-            return kNever;
+        // A song that followed another now leads. One more group is almost never worth it, and following it to the end
+        // of the queue takes most of the time.
+        if (leader == song || cost >= bound)
+            return bound;
     }
-    return cost < bound ? cost + repeatCost(songs) : cost;
+    return cost < bound ? std::min(bound, cost + repeatCost(trial)) : bound;
 }
 
 void Search::set(const Songs &order)
 {
     free = order;
-    measure(order, current);
+    measure(free, current);
     total = current.cost[count] + repeatCost(current.songs);
 }
 
-// Moves the songs of free[from, from + length) together to where the queue costs the least. To tidy up, it moves one
-// song toward its order of arrival instead, as long as the cost stays the same.
-bool Search::move(std::size_t from, std::size_t length, bool tidy)
+// Moves the songs of free[from, from + length) together to where the queue costs the least.
+bool Search::move(std::size_t from, std::size_t length)
 {
-    const auto shift = [length](Songs &order, std::size_t at, std::size_t to) {
-        const auto start = order.begin();
-        const auto place = [&](std::size_t i) { return start + static_cast<std::ptrdiff_t>(i); };
-        if (to > at)
-            std::rotate(place(at), place(at + length), place(to + length));
+    const auto moved = [&](std::size_t to) {
+        auto order = free;
+        const auto at = [&](std::size_t i) { return order.begin() + static_cast<std::ptrdiff_t>(i); };
+        if (to > from)
+            std::rotate(at(from), at(from + length), at(to + length));
         else
-            std::rotate(place(to), place(at), place(at + length));
+            std::rotate(at(to), at(from), at(from + length));
+        return order;
     };
-    double bound = tidy ? total + kSame : total - kSame;
-    for (auto i = from; i < from + length && !tidy; ++i)
-        bound -= toll(free[i]);
-    int misplaced = 0;
-    auto best = from;
+    auto toLeave = total;
+    for (auto i = from; i < from + length; ++i)
+        toLeave -= toll(free[i]);
+
+    // The cost and, between equal costs, how many pairs of songs leave the order of arrival. Less than zero is a
+    // return.
+    using Value = std::pair<Cost, std::int64_t>;
+    Value best{total, 0};
+    auto bestTo = from;
     for (const bool later : {true, false})
     {
         const auto farthest = later ? free.size() - length : 0;
         if (from == farthest)
             continue;
-        auto order = free;
-        shift(order, from, farthest);
-        measure(order, passed);
-        songs = current.songs;
-        int change = 0;
-        for (auto at = from; at != farthest;)
+        measure(moved(farthest), passed);
+        trial = current.songs;
+        std::int64_t pairs = 0;
+        for (auto to = from; to != farthest;)
         {
             // One step further: the next song on the way takes the place that they leave.
-            const auto to = later ? at + 1 : at - 1;
-            const auto other = free[later ? to + length - 1 : to];
-            songs[places[later ? at : to + length]] = other;
+            const auto other = later ? to + length : to - 1;
+            trial[places[later ? to : other + length]] = free[other];
+            to = later ? to + 1 : to - 1;
             for (std::size_t i = 0; i < length; ++i)
-                songs[places[to + i]] = free[from + i];
-            change += later == (other < free[from]) ? -1 : 1;
-            at = to;
-            if (tidy && change >= misplaced)
-                continue;
-            const double cost = splice(songs, later ? passed : current, later ? current : passed, places[to],
-                                       places[to + length - 1], bound);
-            if (cost >= bound)
-                continue;
-            best = to;
-            misplaced = change;
-            bound = tidy ? bound : cost;
+            {
+                trial[places[to + i]] = free[from + i];
+                if (fromArrival)
+                    pairs += later == (free[other] < free[from + i]) ? -1 : 1;
+            }
+            const auto limit = pairs < 0 ? best : std::min(best, Value{toLeave, 0});
+            const auto &start = later ? passed : current, &end = later ? current : passed;
+            const Value value{splice(start, end, places[to], places[to + length - 1], limit.first + 1), pairs};
+            if (value < limit)
+            {
+                best = value;
+                bestTo = to;
+            }
         }
     }
-    if (best == from)
+    if (bestTo == from)
         return false;
-    auto order = free;
-    shift(order, from, best);
-    set(order);
+    set(moved(bestTo));
     return true;
 }
 
-// Exchanges one song with the best of those that come soon after it.
-bool Search::swap(std::size_t from)
+// Plays some songs in a row backwards, from this one on, if that costs less.
+bool Search::turn(std::size_t from)
 {
-    double bound = total - kSame - toll(free[from]);
-    auto best = from;
-    songs = current.songs;
-    for (auto to = from + 2; to < std::min(free.size(), from + 1 + kSwapReach); ++to)
+    auto bound = total;
+    for (auto to = from + 1; to < std::min(free.size(), from + kLongestTurn); ++to)
     {
-        std::swap(songs[places[from]], songs[places[to]]);
-        const double other = toll(free[to]);
-        const double cost = splice(songs, current, current, places[from], places[to], bound - other);
-        if (cost < bound - other)
-        {
-            bound = cost + other;
-            best = to;
-        }
-        std::swap(songs[places[from]], songs[places[to]]);
+        bound -= toll(free[to]);
+        auto order = free;
+        std::reverse(order.begin() + static_cast<std::ptrdiff_t>(from),
+                     order.begin() + static_cast<std::ptrdiff_t>(to + 1));
+        trial = current.songs;
+        for (auto i = from; i <= to; ++i)
+            trial[places[i]] = order[i];
+        if (splice(current, current, places[from], places[to], bound) == bound)
+            continue;
+        set(order);
+        return true;
     }
-    if (best == from)
-        return false;
-    auto order = free;
-    std::swap(order[from], order[best]);
-    set(order);
-    return true;
+    return false;
 }
 
-bool Search::moveGroups()
+// Tries each song, each group and each turn, until nothing changes or for this many sweeps.
+void Search::improve(int sweeps)
 {
-    bool changed = false;
-    for (std::size_t start = 0, end = 0; start < free.size(); start = end)
-    {
-        const auto leader = [&](std::size_t i) { return current.leader[places[i] + 1]; };
-        while (++end < free.size() && leader(end) == free[start])
-            ;
-        if (end - start > 1)
-            changed = move(start, end - start) || changed;
-    }
-    return changed;
-}
-
-void Search::improve()
-{
-    for (bool changed = true; changed;)
+    for (bool changed = true; changed && sweeps > 0; --sweeps)
     {
         changed = false;
         // From the end of the queue, so that a song that just arrived finds its place before the others move.
-        auto pending = free;
-        while (!pending.empty())
+        for (auto i = free.size(); i-- > 0;)
+            changed = move(i, 1) || changed;
+        for (std::size_t start = 0, end = 0; start < free.size(); start = end)
         {
-            const auto song = pending.back();
-            const auto find = [&] { return static_cast<std::size_t>(std::ranges::find(free, song) - free.begin()); };
-            const auto from = find();
-            pending.pop_back();
-            if (!move(from, 1) && !swap(from))
-                continue;
-            changed = true;
-            // The songs around the change have a new reason to move.
-            for (const auto near : {from, find()})
-                for (auto i = near - std::min<std::size_t>(near, 1); i < std::min(free.size(), near + 2); ++i)
-                    pending.push_back(free[i]);
+            while (++end < free.size() && current.leader[places[end] + 1] == free[start])
+                ;
+            if (end - start > 1)
+                changed = move(start, end - start) || changed;
         }
-        changed = moveGroups() || changed;
+        for (std::size_t i = 0; i < free.size(); ++i)
+            changed = turn(i) || changed;
     }
 }
 
-// The songs by speed, slower and faster first, starting at the widest gaps between one speed and the next. It does not
-// depend on the order of now, so a queue that is already in order never finds a reason to change.
+// The songs by speed, starting at any of them and going up or down: the cheapest of these orders. They do not depend on
+// the order of now, so a queue that is already in order never finds a reason to change.
 std::vector<Search::Songs> Search::otherOrders() const
 {
     auto songs = free;
     std::ranges::sort(songs, {}, [&](std::size_t song) { return queue.songs[song].id; });
     const auto withoutBeat = std::ranges::stable_partition(songs, [&](std::size_t song) { return groupBpm[song] > 0; });
-    const Songs rest(withoutBeat.begin(), withoutBeat.end());
-    songs.erase(withoutBeat.begin(), withoutBeat.end());
-    const auto octave = [&](std::size_t song) {
-        const double pitch = std::log2(groupBpm[song]);
-        return pitch - std::floor(pitch);
-    };
-    std::ranges::stable_sort(songs, {}, octave);
-
-    std::vector<std::pair<double, std::size_t>> gaps;
-    for (std::size_t i = 0; i < songs.size(); ++i)
-        gaps.emplace_back(i > 0 ? octave(songs[i - 1]) - octave(songs[i]) : octave(songs.back()) - octave(songs[0]) - 1,
-                          i);
-    std::ranges::sort(gaps);
-    gaps.resize(std::min({gaps.size(), kMostTries, kTrySongs / std::max<std::size_t>(1, free.size())}));
+    const auto size = songs.size() - withoutBeat.size();
+    const auto by = [&](std::size_t i) { return songs.begin() + static_cast<std::ptrdiff_t>(i); };
+    // From 0.5 to 1, and equal for songs that are octaves apart.
+    std::ranges::stable_sort(songs.begin(), by(size), {}, [&](std::size_t song) {
+        int octave = 0;
+        return std::frexp(groupBpm[song], &octave);
+    });
 
     std::vector<Songs> orders;
-    for (const auto &[gap, start] : gaps)
+    std::vector<std::pair<Cost, std::size_t>> cheapest;
+    Order order;
+    for (std::size_t i = 0; i < 2 * size; ++i)
     {
-        auto order = songs;
-        std::ranges::rotate(order, order.begin() + static_cast<std::ptrdiff_t>(start));
-        for (int direction = 0; direction < 2; ++direction)
-        {
-            orders.push_back(order);
-            orders.back().insert(orders.back().end(), rest.begin(), rest.end());
-            std::ranges::reverse(order);
-        }
+        if (i == size)
+            std::reverse(songs.begin(), by(size));
+        orders.push_back(songs);
+        measure(songs, order);
+        cheapest.emplace_back(order.cost[count], i);
+        std::rotate(songs.begin(), by(1), by(size));
     }
-    return orders;
-}
-
-// The toll of all the songs that left the order that the person sees: all but the longest part still in that order.
-double Search::moveCost() const
-{
-    Songs kept;
-    std::size_t seen = 0;
-    for (const auto song : free)
-    {
-        if (song >= queue.seen)
-            continue;
-        ++seen;
-        const auto next = std::ranges::lower_bound(kept, song);
-        if (next == kept.end())
-            kept.push_back(song);
-        else
-            *next = song;
-    }
-    return weights.moveCost * static_cast<double>(seen - kept.size());
+    std::ranges::sort(cheapest);
+    cheapest.resize(std::min(cheapest.size(), std::max<std::size_t>(1, kTrySongs / std::max<std::size_t>(1, size))));
+    std::vector<Songs> chosen;
+    for (const auto &[cost, i] : cheapest)
+        chosen.push_back(std::move(orders[i]));
+    return chosen;
 }
 
 std::vector<OrderedSong> Search::run()
 {
-    const auto arrival = free;
-    set(arrival);
-    improve();
+    set(Songs(free));
+    improve(kTrySweeps);
     auto best = free;
-    double bestCost = total + moveCost();
-    // These do not start from what the person sees, so they pay for all the difference at the end.
-    holdsSeen = false;
+    auto bestCost = total + moveCost();
+    // The others do not start from what the person sees, so they pay for all the difference at the end.
+    fromArrival = false;
     for (const auto &order : otherOrders())
     {
         set(order);
-        improve();
-        if (const double cost = total + moveCost(); cost < bestCost - kSame)
+        improve(kTrySweeps);
+        if (const auto cost = total + moveCost(); cost < bestCost)
         {
             best = free;
             bestCost = cost;
         }
     }
-    holdsSeen = true;
+    fromArrival = true;
     set(best);
-    for (bool changed = true; changed;)
-    {
-        changed = false;
-        for (std::size_t i = 0; i < free.size(); ++i)
-            changed = move(i, 1, true) || changed;
-        if (changed)
-            improve();
-    }
+    improve(std::numeric_limits<int>::max());
     return result();
 }
 
 std::vector<OrderedSong> Search::result() const
 {
     std::vector<OrderedSong> order;
-    auto before = queue.playing ? playing : nothing;
+    auto before = first;
     for (std::size_t place = 0; place < count; ++place)
     {
         const auto song = current.songs[place];
@@ -516,11 +473,13 @@ std::vector<OrderedSong> Search::result() const
         {
             reason.key = matchKeys(*from, *to);
             reason.energyChangeDb = to->energyDbfs - from->energyDbfs;
-            reason.meeting = !from->bpm || !to->bpm ? Meeting::ShortCrossfade
-                             : newGroup == group    ? Meeting::Together
-                                                    : Meeting::Fade;
-            if (reason.meeting != Meeting::ShortCrossfade)
-                reason.speed = speedInGroup(groupBpm[group], groupBpm[song]);
+            reason.meeting = Meeting::ShortCrossfade;
+            if (from->bpm && to->bpm)
+            {
+                reason.meeting = newGroup == group ? Meeting::Together : Meeting::Fade;
+                // From the song before as it is heard, which may be at half or double the speed of the group.
+                reason.speed = speedInGroup(*from->bpm * speedInGroup(groupBpm[group], *from->bpm), *to->bpm);
+            }
         }
         order.push_back(std::move(next));
         before = song;
