@@ -1,0 +1,135 @@
+// The scenes of docs/design/sala.html as data, for the tests and for the scene page (scenes.html).
+// The app never imports this file.
+import type { QueuedSong, RoomState, Song, TransitionLimit, TransitionType } from './state'
+
+const mare: Song = { id: 'mare', name: 'Maré', artist: 'Nina Sul', seconds: 240, bpm: 120 }
+const lume: Song = { id: 'lume', name: 'Lume', artist: 'Caio Luz', seconds: 252 }
+const brisa: Song = { id: 'brisa', name: 'Brisa', artist: 'Lia Vale', seconds: 232 }
+const pulso: Song = { id: 'pulso', name: 'Pulso', artist: 'Sol Prado', seconds: 208 }
+
+const queued = (song: Song): QueuedSong =>
+  ({ ...song, ready: true, transition: { type: 'crossfade', seconds: 8 } })
+const peaks = Array.from({ length: 240 }, (_, i) => (4 + Math.abs(Math.sin(i * 0.14) * 18) + (i * 37 % 23)) / 44)
+
+const playing: RoomState = {
+  project: { name: 'Fim de tarde', unsaved: false },
+  blocked: {},
+  playback: { state: 'playing', song: mare, position: 144, peaks },
+  queue: [brisa, lume, pulso].map(queued),
+  notices: [],
+  suggestionsOn: true,
+  suggestion: {
+    id: 'next', song: lume, reason: 'Mesma velocidade e tons que combinam.',
+    transition: { type: 'bassSwap', seconds: 16 },
+  },
+}
+const calm: RoomState = { ...playing, suggestion: undefined }
+
+const limits: Record<TransitionType, TransitionLimit> = {
+  crossfade: { min: 2, max: 30, reason: 'Maré só tem mais 30 segundos para dividir com Brisa.' },
+  bassSwap: { min: 8, max: 30, reason: 'Os graves precisam de tempo para trocar de música.' },
+  fade: { min: 2, max: 8, reason: 'Uma saída mais longa deixaria a música baixa por tempo demais.' },
+  cut: { min: 0, max: 0 },
+}
+const editing = {
+  ...calm,
+  editor: {
+    songId: 'brisa', from: 'Maré', transition: { type: 'crossfade', seconds: 8 }, limits,
+    suggestion: {
+      id: 'transition', transition: { type: 'bassSwap', seconds: 16 },
+      reason: 'Os ritmos combinam. Só os sons mais baixos mudam de uma vez.',
+    },
+  },
+} satisfies RoomState
+
+const names = [brisa, lume, pulso, mare]
+export function manySongs(count: number, long = false): RoomState {
+  return {
+    ...calm,
+    queue: Array.from({ length: count }, (_, i) => {
+      const song = names[i % names.length]
+      const words = long ? Array(6).fill('Brisa Lume Pulso Maré').join(' ') : song.name
+      const next: QueuedSong = { ...song, id: 'song-' + i, name: words + ' ' + (i + 1), ready: i < 12 }
+      if (i < 10) next.transition = i === 1 ? { type: 'fade', seconds: 4 } : { type: 'crossfade', seconds: 8 }
+      return next
+    }),
+  }
+}
+
+export const scenes = {
+  playing: { title: 'Tocando · sugestão apagada', state: playing },
+  empty: {
+    title: 'Vazia',
+    state: {
+      ...calm, project: { unsaved: false }, playback: undefined, queue: [],
+      blocked: { undo: 'Nada para desfazer.', redo: 'Nada para refazer.' },
+    },
+  },
+  preparing: {
+    title: 'Preparando',
+    state: {
+      ...calm, playback: { state: 'stopped', song: mare, position: 0 },
+      queue: [queued(brisa), { ...lume, ready: false }, { ...pulso, ready: false }],
+    },
+  },
+  mixing: {
+    title: 'Trocando de música',
+    state: {
+      ...calm,
+      playback: {
+        state: 'playing', song: mare, position: 230, peaks,
+        mix: { to: lume, transition: { type: 'bassSwap', seconds: 16 }, elapsed: 10, total: 16 },
+      },
+      queue: [brisa, pulso].map(queued),
+    },
+  },
+  error: {
+    title: 'Erro ao abrir arquivo',
+    state: {
+      ...calm,
+      notices: [{
+        id: 'farol', tone: 'error', actions: ['retry', 'dismiss'],
+        text: 'Retiramos Farol.wav da fila porque o arquivo não abriu. Maré continua tocando.',
+      }],
+    },
+  },
+  accepted: {
+    title: 'Sugestão aceita',
+    state: {
+      ...calm,
+      queue: [{ ...queued(lume), fixed: true, transition: { type: 'bassSwap', seconds: 16 } }, queued(brisa), queued(pulso)],
+      notices: [{
+        id: 'accepted', tone: 'success', actions: ['undo'],
+        text: 'Lume ficou em primeiro. Troca de graves por 16 segundos.',
+      }],
+    },
+  },
+  dismissed: {
+    title: 'Sugestão dispensada',
+    state: {
+      ...calm,
+      notices: [{ id: 'dismissed', tone: 'info', text: 'Sugestão dispensada. Brisa continua em primeiro.' }],
+    },
+  },
+  suggestionsOff: { title: 'Sugestões desligadas', state: { ...calm, suggestionsOn: false } },
+  editing: { title: 'Mudar transição', state: editing },
+  editingFade: {
+    title: 'Mudar transição · fade',
+    state: { ...editing, editor: { ...editing.editor, transition: { type: 'fade', seconds: 4 }, suggestion: undefined } },
+  },
+  refused: {
+    title: 'Ações que não podem acontecer agora',
+    state: {
+      ...calm,
+      project: { name: 'Fim de tarde', unsaved: true },
+      blocked: {
+        undo: 'Este trecho já tocou. Pause a música para desfazer.',
+        redo: 'Nada para refazer.',
+        next: 'A troca começa em instantes.',
+      },
+      queue: [{ ...queued(brisa), blocked: 'A troca para esta música já vai começar.' }, queued(lume), queued(pulso)],
+    },
+  },
+  many: { title: 'Fila com 100 músicas', state: manySongs(100) },
+  long: { title: 'Nomes muito longos', state: manySongs(10, true) },
+} satisfies Record<string, { title: string, state: RoomState }>

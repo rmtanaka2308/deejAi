@@ -10,7 +10,9 @@ foreach(source IN ITEMS package.json package-lock.json tsconfig.json vite.config
                         arrangement.ts player.ts PlayerScreen.tsx PlayerScreen.test.tsx
                         timelineCoords.ts timelineCoords.test.ts timelineData.ts timelineData.test.ts
                         timelineRenderer.ts timelineBenchmark.ts timelineBenchmark.test.ts
-                        TimelineBenchmarkApp.tsx)
+                        TimelineBenchmarkApp.tsx
+                        room/state.ts room/rules.ts room/scenes.ts room/Room.tsx room/room.css
+                        room/testing.tsx room/Room.test.tsx room/Editing.test.tsx)
     configure_file("${source}" "${frontend}/${source}" COPYONLY)
     list(APPEND inputs "${frontend}/${source}")
 endforeach()

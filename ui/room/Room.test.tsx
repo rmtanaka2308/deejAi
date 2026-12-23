@@ -1,0 +1,169 @@
+/// <reference types="vite/client" />
+import { build } from 'vite'
+import { expect, it } from 'vitest'
+import tokens from '../../docs/design/tokens.css?raw'
+import css from './room.css?raw'
+import { announcement, moveKey, screenKey, type Move } from './rules'
+import { manySongs, scenes } from './scenes'
+import type { RoomState } from './state'
+import { show } from './testing'
+
+const { playing, empty, preparing, mixing, error, refused } = scenes
+
+// Part 1 of F1-10: playback and queue.
+
+it.each([
+  ['playing', ['Sala', 'Projeto', 'Fim de tarde', 'Desfazer', 'Refazer', 'Tocando agora', 'Maré',
+    'Nina Sul · 120 batidas por minuto', 'A seguir', 'Brisa · Lia Vale', 'Pausar', 'Próxima', '02:24 / 04:00',
+    'Fila · 3', 'Ordem automática', 'Adicionar músicas…', 'Adicionar pasta…',
+    '01', 'Brisa', '03:52', 'Transição · suave · 8 s', '03', 'Pulso', '03:28', 'Mover', 'Remover']],
+  ['empty', ['Projeto novo', 'Comece com suas músicas',
+    'Arraste arquivos ou uma pasta para cá. A Sala escolhe a ordem e mistura as músicas.',
+    'Adicionar músicas…', 'Adicionar pasta…']],
+  ['preparing', ['Preparando 2 de 4 músicas…',
+    'Estamos identificando o ritmo para fazer as trocas. Maré já pode tocar.', 'Tocar', 'Fila · 3', 'Preparando…']],
+  ['mixing', ['Trocando · faltam 6 segundos', 'Maré → Lume', 'Nina Sul → Caio Luz', 'Em andamento',
+    'Troca de graves · 16 segundos', '00:10 / 00:16', 'Pausar', 'Fila · 2']],
+  ['error', ['Retiramos Farol.wav da fila porque o arquivo não abriu. Maré continua tocando.',
+    'Tentar de novo', 'Dispensar', 'Tocando agora']],
+] as const)('shows the approved content of the scene: %s', (scene, contents) => {
+  const page = show(scenes[scene].state)
+  for (const content of contents) expect(page.text).toContain(content)
+  // Votes left phase 1 and the chat belongs to F1-25.
+  for (const gone of ['Gostei', 'Avaliar', 'aprendeu', 'Assistente', 'Codex', 'Configurar'])
+    expect(page.text).not.toContain(gone)
+  if (scene === 'empty') expect(page.text).not.toMatch(/Tocar|Pausar|Fila/)
+})
+
+it('asks for one action per control, and every control has a name', () => {
+  const expected: [RoomState, string | RegExp, object][] = [
+    [playing.state, 'Novo projeto', { type: 'newProject' }],
+    [playing.state, 'Abrir…', { type: 'openProject' }],
+    [playing.state, 'Salvar', { type: 'saveProject' }],
+    [playing.state, 'Salvar como…', { type: 'saveProjectAs' }],
+    [playing.state, 'Desfazer', { type: 'undo' }],
+    [playing.state, 'Refazer', { type: 'redo' }],
+    [playing.state, 'Pausar', { type: 'pause' }],
+    [playing.state, 'Próxima', { type: 'next' }],
+    [playing.state, 'Remover Pulso', { type: 'removeSong', songId: 'pulso' }],
+    [playing.state, /^Transição.*Brisa/, { type: 'editTransition', songId: 'brisa' }],
+    [preparing.state, 'Tocar', { type: 'play' }],
+    [empty.state, 'Adicionar músicas…', { type: 'addSongs' }],
+    [empty.state, 'Adicionar pasta…', { type: 'addFolder' }],
+    [error.state, 'Tentar de novo', { type: 'retryNotice', noticeId: 'farol' }],
+    [error.state, 'Dispensar', { type: 'dismissNotice', noticeId: 'farol' }],
+  ]
+  for (const [state, name, action] of expected) expect(show(state).click(name)).toEqual([action])
+  for (const { state } of Object.values(scenes)) {
+    const page = show(state)
+    expect(page.buttons.length).toBeGreaterThan(0)
+    for (const { name } of page.buttons) expect(name).not.toBe('')
+  }
+})
+
+it('explains beside the control what cannot happen now, and asks for nothing', () => {
+  const silent = 'Nenhuma saída de som foi encontrada. Conecte fones ou caixas de som e tente de novo.'
+  const waiting = 'A primeira música ainda está sendo preparada.'
+  const cases: [RoomState, string | RegExp, string][] = [
+    [refused.state, 'Desfazer', 'Este trecho já tocou. Pause a música para desfazer.'],
+    [refused.state, 'Próxima', 'A troca começa em instantes.'],
+    [refused.state, 'Mover Brisa', 'A troca para esta música já vai começar.'],
+    [refused.state, 'Remover Brisa', 'A troca para esta música já vai começar.'],
+    [refused.state, /^Transição.*Brisa/, 'A troca para esta música já vai começar.'],
+    [{ ...preparing.state, blocked: { play: silent } }, 'Tocar', silent],
+    [{ ...preparing.state, playback: undefined, blocked: { play: waiting } }, 'Tocar', waiting],
+  ]
+  for (const [state, name, reason] of cases) {
+    const page = show(state)
+    expect(page.text).toContain(reason)
+    // aria-disabled keeps the control reachable by Tab, so the reason can be found without a mouse.
+    expect(page.button(name).props).toMatchObject({ 'aria-disabled': true })
+    expect(page.button(name).props.disabled).toBeFalsy()
+    expect(page.explanation(name)).toBe(reason)
+    expect(page.click(name)).toEqual([])
+  }
+  expect(show(refused.state).click('Remover Lume')).toHaveLength(1)
+})
+
+it('moves a song with the arrows, confirms with Enter and gives up with Esc', () => {
+  const { queue } = playing.state
+  const press = (keys: string[], from: Move, songs = queue) => keys.reduce(
+    (step, key) => moveKey({ key }, step.move!, songs) ?? step, { move: from } as ReturnType<typeof moveKey> & object)
+  const pulso = { songId: 'pulso', afterId: 'lume' }
+
+  expect(press(['ArrowUp'], pulso)).toEqual({ move: { songId: 'pulso', afterId: 'brisa' }, say: 'Pulso, posição 2 de 3.' })
+  expect(press(['ArrowUp', 'Enter'], pulso)).toEqual({
+    action: { type: 'moveSong', songId: 'pulso', afterId: 'brisa' }, say: 'Pulso ficou na posição 2.' })
+  // Past the first place there is nowhere to go.
+  expect(press(['ArrowUp', 'ArrowUp', 'ArrowUp', 'Enter'], pulso).action).toEqual({ type: 'moveSong', songId: 'pulso' })
+  expect(press(['ArrowUp', 'Escape'], pulso)).toEqual({ say: 'Pulso voltou para a posição 3.' })
+  // The same place is not an edit.
+  expect(press(['ArrowUp', 'ArrowDown', 'Enter'], pulso).action).toBeUndefined()
+  expect(moveKey({ key: 'a' }, pulso, queue)).toBeUndefined()
+  // Nothing goes before a song whose transition is about to start.
+  expect(press(['ArrowUp', 'ArrowUp', 'Enter'], pulso, refused.state.queue).action)
+    .toEqual({ type: 'moveSong', songId: 'pulso', afterId: 'brisa' })
+  expect(show(playing.state).button('Mover Pulso').props.onClick).toBeTypeOf('function')
+})
+
+it('plays and pauses with Space outside the controls', () => {
+  const space = { key: ' ' }
+  const paused: RoomState = { ...playing.state, playback: { ...playing.state.playback!, state: 'paused' } }
+  expect(screenKey(space, false, playing.state)).toEqual({ type: 'pause' })
+  expect(screenKey(space, false, paused)).toEqual({ type: 'play' })
+  expect(show(paused).click('Tocar')).toEqual([{ type: 'play' }])
+  expect(screenKey(space, true, playing.state)).toBeUndefined()
+  expect(screenKey({ ...space, repeat: true }, false, playing.state)).toBeUndefined()
+  expect(screenKey(space, false, { ...paused, blocked: { play: 'Sem som.' } })).toBeUndefined()
+  expect(screenKey(space, false, empty.state)).toBeUndefined()
+  expect(screenKey({ key: 'z', ctrlKey: true }, false, playing.state)).toEqual({ type: 'undo' })
+  expect(screenKey({ key: 'y', ctrlKey: true }, false, playing.state)).toEqual({ type: 'redo' })
+  expect(screenKey({ key: 'z', ctrlKey: true }, false, refused.state)).toBeUndefined()
+})
+
+it('says each change of state aloud, but not each second', () => {
+  const { state } = playing
+  const at = (change: Partial<NonNullable<RoomState['playback']>>, from: RoomState = state): RoomState =>
+    ({ ...from, playback: { ...from.playback!, ...change } })
+  expect(announcement(state, at({ position: 145 }))).toBe('')
+  expect(announcement(mixing.state, at({ mix: { ...mixing.state.playback.mix, elapsed: 11 } }, mixing.state))).toBe('')
+  expect(announcement(state, at({ state: 'paused' }))).toContain('Em pausa')
+  expect(announcement(at({ state: 'paused' }), state)).toContain('Tocando Maré')
+  expect(announcement(state, mixing.state)).toContain('Trocando de Maré para Lume')
+  expect(announcement(mixing.state, at({ song: { id: 'lume', name: 'Lume' }, mix: undefined }))).toContain('Tocando Lume')
+  expect(announcement(state, error.state)).toContain('Retiramos Farol.wav da fila')
+  expect(announcement(error.state, error.state)).toBe('')
+  expect(announcement(state, refused.state)).toContain('Este trecho já tocou. Pause a música para desfazer.')
+  // One region says everything, without taking the focus, and starts quiet.
+  expect(show(error.state).html.match(/aria-live|role="(status|alert)"/g)).toHaveLength(1)
+})
+
+it.each([1, 10, 100])('keeps whole names and all controls with %i songs', count => {
+  const { queue } = manySongs(count, true)
+  const page = show(manySongs(count, true))
+  expect(page.text).toContain('Fila · ' + count)
+  for (const { name } of [queue[0], queue[count - 1]]) {
+    expect(page.text).toContain(name)
+    for (const verb of ['Mover ', 'Remover ']) page.button(verb + name)
+  }
+  expect(page.html.match(/<li[ >]/g)).toHaveLength(count)
+  expect(css).not.toMatch(/ellipsis|line-clamp/)
+})
+
+it('takes colors, spaces and sizes from the tokens only', () => {
+  const used = [...css.matchAll(/var\((--[\w-]+)/g)].map(m => m[1])
+  expect(used.length).toBeGreaterThan(20)
+  for (const name of new Set(used)) expect(tokens).toContain(name + ':')
+  const rules = css.replace(/\/\*[^]*?\*\//g, '').replace(/@media[^{]+/g, '')
+  expect(rules).not.toMatch(/#[\da-f]{3,8}\b|rgb|hsl|oklch/i)
+  // Lines may be 1, 2 or 4 px thick, as in the prototype. Everything else has a token.
+  expect(rules.match(/(?<![\w-])(?!(?:1|2|4)px)[\d.]*[1-9][\d.]*(?:px|r?em)\b/g) ?? []).toEqual([])
+})
+
+it('leaves the scenes out of the app', async () => {
+  const result = await build({ logLevel: 'silent', build: { write: false } })
+  const files = [result].flat().flatMap(r => 'output' in r ? r.output : [])
+  const bundle = files.map(f => f.type === 'chunk' ? f.code : String(f.source)).join('')
+  expect(bundle).toContain('Escolha duas músicas')
+  expect(bundle).not.toContain('Nina Sul')
+}, 60_000)
