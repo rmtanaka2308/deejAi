@@ -7,6 +7,7 @@
 #include <numbers>
 #include <random>
 #include <thread>
+#include <tracktion_graph/tracktion_graph.h>
 
 namespace
 {
@@ -154,6 +155,10 @@ struct Songs
             auto *context = host.edit->getCurrentPlaybackContext();
             return context && context->isPlaybackGraphAllocated();
         }));
+        playFrom(engine, sample);
+    }
+    void playFrom(PlaybackEngine &engine, std::int64_t sample)
+    {
         engine.seek(sample);
         engine.play();
         // Tracktion opens the files in another thread, and until then they are silent.
@@ -482,13 +487,18 @@ TEST_CASE_METHOD(Songs, "Changing what comes next leaves every sample of the cur
     auto next = addSong(2);
     addClip({generateId(), next, 60, 2 * rate, 0, 1, 1, 0.9});
     stretch(next, 0.9);
+    // As in a transition, another song sounds together with the current one.
+    const auto together = addSong(20), later = addSong(2);
+    addClip({generateId(), together, 0.5, 19 * rate, 0, 0, 0, 1.06});
+    stretch(together, 1.06);
+    addClip({generateId(), later, 90, 2 * rate});
     PlaybackEngine engine(resolve, block, find);
     start(engine, rate / 2);
     const auto wanted = project;
 
     SoundCard card(engine);
-    const auto apply = [&] {
-        engine.apply(project);
+    const auto apply = [&](const std::vector<Id> &replaced = {}) {
+        engine.apply(project, replaced);
         card.wait(4);
     };
     const auto nextClip = [&]() -> Clip & { return project.tracks[1].clips.front(); };
@@ -528,15 +538,26 @@ TEST_CASE_METHOD(Songs, "Changing what comes next leaves every sample of the cur
         apply();
         project.tracks[1].clips = removed;
         apply();
+        // The file of an original that comes later has another song now, in the same path.
+        const auto file = folder.getChildFile(juce::String(project.media[2].path));
+        REQUIRE(project.media[2].id == later);
+        REQUIRE(file.moveFileTo(newFile()));
+        songs[later] = 20 + round;
+        writeFile(file, 2 * rate, [&](std::int64_t i) { return songAt(songs[later], double(i)); });
+        apply({later});
     }
     card.wait(20);
     card.stop();
     CHECK(card.follow(0, [&](auto i) { return mix(wanted, i); }) == card.heard.size());
     REQUIRE(card.first + std::int64_t(card.heard.size()) < 20 * rate);
 
-    // After all of this, the next song is still where the project puts it.
+    // After all of this, what comes next is still where the project puts it, also in the graph that is playing.
+    const auto laterStart = std::llround(90 * 60.0 * rate / project.tempo.bpm);
+    playFrom(engine, 30 * rate);
+    playFrom(engine, laterStart + rate / 2);
     engine.stop();
     checkRender(engine, 29 * rate, 2 * rate);
+    checkRender(engine, int(laterStart) - 100, rate);
 }
 
 TEST_CASE_METHOD(Songs, "Changing the speed of the song that is playing leaves no gap", "[stretchedLive]")
@@ -576,27 +597,53 @@ bool isOpen(const juce::File &file)
 #endif
 }
 
-TEST_CASE_METHOD(Songs, "The engine says that it uses a file until it has closed it", "[stretchedFiles]")
+// Stands for the pin of the cache, which can only delete a file that nobody uses.
+struct PinnedSongs : Songs
 {
-    // Stands for the pin of the cache, which can only delete a file that nobody uses.
     struct Use
     {
         bool released = false, wasOpen = false, onMessageThread = false;
     };
     std::map<double, std::shared_ptr<Use>> uses;
-    const auto pinned = [&](const Id &media, double speed) {
+
+    void pin(const Id &media, double speed)
+    {
         const auto file = stretch(media, speed);
         const auto use = uses[speed] = std::make_shared<Use>();
         ready[{media, speed}].inUse = std::shared_ptr<const void>(use.get(), [use, file](const void *) {
             *use = {true, isOpen(file), juce::MessageManager::existsAndIsCurrentThread()};
         });
-    };
+    }
+    // From here on only the engine knows what it uses.
+    void letGo()
+    {
+        for (auto &[song, file] : ready)
+            file.inUse.reset();
+    }
+    bool released(double speed) const
+    {
+        return uses.at(speed)->released;
+    }
+    void checkReleases() const
+    {
+        for (const auto &[speed, use] : uses)
+        {
+            CAPTURE(speed);
+            CHECK(use->released);
+            CHECK_FALSE(use->wasOpen);
+            CHECK(use->onMessageThread);
+        }
+    }
+};
+
+TEST_CASE_METHOD(PinnedSongs, "The engine says that it uses a file until it has closed it", "[stretchedFiles]")
+{
     const auto current = addSong(30), next = addSong(2);
     addClip({generateId(), current, 0, 30 * rate, 0, 0, 0, 0.97});
     addClip({generateId(), next, 60, 2 * rate, 0, 0, 0, 0.8});
-    pinned(current, 0.97);
+    pin(current, 0.97);
     const auto playing = folder.getChildFile(juce::String(files) + ".wav");
-    pinned(next, 0.8);
+    pin(next, 0.8);
     auto engine = std::make_unique<PlaybackEngine>(resolve, block, find);
     start(*engine, rate / 2);
     REQUIRE(isOpen(playing));
@@ -606,7 +653,7 @@ TEST_CASE_METHOD(Songs, "The engine says that it uses a file until it has closed
     SoundCard card(*engine);
     for (const double speed : {0.85, 0.9, 1.1})
     {
-        pinned(next, speed);
+        pin(next, speed);
         clip.speed = speed;
         engine->apply(project);
         card.wait(4);
@@ -614,10 +661,7 @@ TEST_CASE_METHOD(Songs, "The engine says that it uses a file until it has closed
     // Back to one that the engine may still have, as in an undo.
     clip.speed = 0.9;
     engine->apply(project);
-    // The user keeps nothing. From here on only the engine knows what it uses.
-    for (auto &[song, file] : ready)
-        file.inUse.reset();
-    const auto released = [&](double speed) { return uses.at(speed)->released; };
+    letGo();
     // With the sound playing and without another edit.
     CHECK(waitUntil([&] { return released(0.8) && released(0.85) && released(1.1); }, 15000));
     CHECK_FALSE(released(0.97));
@@ -627,13 +671,129 @@ TEST_CASE_METHOD(Songs, "The engine says that it uses a file until it has closed
 
     // The rest goes with the engine.
     engine.reset();
-    CHECK(released(0.97));
-    CHECK(released(0.9));
-    for (const auto &[speed, use] : uses)
+    checkReleases();
+}
+
+TEST_CASE_METHOD(PinnedSongs, "A song that starts while the engine takes it out sounds whole until it goes",
+                 "[stretchedFiles]")
+{
+    const double speed = GENERATE(1.0, 0.9);
+    CAPTURE(speed);
+    const auto current = addSong(8), next = addSong(4);
+    addClip({generateId(), current, 0, 8 * rate, 0, 0, 0, 0.97});
+    pin(current, 0.97);
+    if (speed != 1)
+        pin(next, speed);
+    PlaybackEngine engine(resolve, block, find);
+    start(engine, rate);
+    const double beat = 60.0 * rate / project.tempo.bpm;
+    const double startBeat = double(engine.position().sample + rate) / beat;
+    addClip({generateId(), next, startBeat, 3 * rate, 0, 0, 0, speed});
+    engine.apply(project);
+    pump(200);
+    const auto before = project;
+    letGo();
+
+    SoundCard card(engine);
+    // Holds the change in the middle until the song is playing, as a project with many tracks would.
+    struct Hold : juce::ValueTree::Listener
     {
-        CAPTURE(speed);
-        CHECK_FALSE(use->wasOpen);
-        CHECK(use->onMessageThread);
+        std::function<bool()> started;
+        void valueTreeChildRemoved(juce::ValueTree &, juce::ValueTree &, int) override
+        {
+            while (!started())
+                std::this_thread::sleep_for(std::chrono::milliseconds(5));
+        }
+    } hold;
+    const auto songStart = std::llround(startBeat * beat) - card.first;
+    hold.started = [&] { return card.blocks * block > songStart + 20 * block; };
+    auto &state = PlaybackTestAccess::get(engine).edit->state;
+    state.addListener(&hold);
+    project.tracks.pop_back();
+    project.media.pop_back();
+    engine.apply(project);
+    state.removeListener(&hold);
+    card.wait(60);
+    card.stop();
+    const auto change = card.follow(0, [&](auto i) { return mix(before, i); });
+    CHECK(std::int64_t(change) > songStart + 20 * block);
+    CHECK(card.follow(change, [&](auto i) { return mix(project, i); }) == card.heard.size());
+    if (speed != 1)
+    {
+        REQUIRE(waitUntil([&] { return released(speed); }, 15000));
+        CHECK_FALSE(uses.at(speed)->wasOpen);
     }
+}
+
+TEST_CASE_METHOD(PinnedSongs, "The engine rebuilds the graph by itself only when it has a file to close",
+                 "[stretchedRest]")
+{
+    const auto current = addSong(4), next = addSong(2);
+    addClip({generateId(), current, 0, 4 * rate, 0, 0, 0, 0.97});
+    addClip({generateId(), next, 20, 2 * rate, 0, 0, 0, 0.8});
+    pin(current, 0.97);
+    pin(next, 0.8);
+    auto engine = std::make_unique<PlaybackEngine>(resolve, block, find);
+    start(*engine, rate / 2);
+    int graphs = 0;
+    PlaybackTestAccess::get(*engine).edit->getCurrentPlaybackContext()->setInsertOptionalLastStageNodeForDeviceCallback(
+        [&](auto &, const auto &, auto node) {
+            ++graphs;
+            return node;
+        });
+    auto &clip = project.tracks[1].clips.front();
+    const auto swap = [&](double speed) {
+        pin(next, speed);
+        clip.speed = speed;
+        engine->apply(project);
+        letGo();
+    };
+
+    // Every file is still in use.
+    SoundCard card(*engine);
+    clip.startBeat = 21;
+    engine->apply(project);
+    REQUIRE(waitUntil([&] { return graphs > 0; }));
+    pump(200);
+    const int edited = graphs;
+    pump(1300);
+    CHECK(graphs == edited);
+    // One graph for the edit and another to close the file. That one only leaves with the sound output running.
+    swap(0.85);
+    REQUIRE(waitUntil([&] { return released(0.8); }, 15000));
+    const int closed = graphs;
+    CHECK(closed >= edited + 2);
+    pump(1300);
+    CHECK(graphs == closed);
+
+    // With a file waiting to be closed: a render, a preparation, another rate, another project and the end.
+    card.stop();
+    engine->stop();
+    swap(0.9);
+    checkRender(*engine, 9 * rate, 2 * rate);
+    CHECK_FALSE(released(0.85));
+    swap(1.1);
+    start(*engine, rate / 2);
+    engine->stop();
+    swap(1.15);
+    project.sampleRate = 44100;
+    engine->apply(project);
+    for (const auto &[song, state] : status(*engine))
+        CHECK(state == MediaStatus::wrongRate);
+    project.sampleRate = rate;
+    swap(1.2);
+    auto other = project;
+    other.id = generateId();
+    other.tracks.pop_back();
+    engine->apply(other);
+    REQUIRE(waitUntil([&] { return std::ranges::count_if(uses, [](auto &use) { return use.second->released; }) == 6; },
+                      15000));
+    CHECK_FALSE(released(0.97));
+    checkRender(*engine, 0, rate);
+    other.tracks.clear();
+    engine->apply(other);
+    engine.reset();
+    checkReleases();
+    pump(1000);
 }
 } // namespace

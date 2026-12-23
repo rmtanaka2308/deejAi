@@ -14,6 +14,19 @@ struct PlaybackEngine::Impl
     {
         juce::File file;
         MediaStatus status;
+        // Only for stretched files.
+        std::shared_ptr<const void> inUse;
+    };
+    using SongAtSpeed = std::pair<Id, double>;
+    // A file that Tracktion may have open. It opens them by itself, and closes them seconds after the last reader.
+    struct OpenFile
+    {
+        std::shared_ptr<const void> inUse;
+        // From the first to the last place where a graph that still exists may play it. Empty when only the file itself
+        // is still open.
+        std::optional<HeardRange> played;
+        // Consecutive checks that found it closed.
+        int closedChecks = 0;
     };
     struct FileState
     {
@@ -46,10 +59,14 @@ struct PlaybackEngine::Impl
     };
 
     ResolvePath resolve;
+    FindStretched findStretched;
     const int block;
     juce::ScopedJuceInitialiser_GUI gui;
     Workspace workspace;
     PlaybackTransport transport;
+    // Before the engine, which closes the files when it is destroyed. Only then is each one no longer in use.
+    std::map<SongAtSpeed, Source> stretched;
+    std::map<juce::File, OpenFile> opened;
     tracktion::Engine engine;
     tracktion::HostedAudioDeviceInterface &hosted;
     juce::MidiBuffer midi;
@@ -64,13 +81,23 @@ struct PlaybackEngine::Impl
     std::map<juce::File, FileState> files;
     std::map<Id, tracktion::AudioTrack::Ptr> tracks;
     std::map<Id, Instance> clips;
-    std::set<juce::File> liveFiles;
+    // Runs after an edit, until no file waits to be closed. The last member, so that it stops before all the others go.
+    int closerTicks = 0;
+    juce::TimedCallback closer{[this] { closeUnused(); }};
 
-    Impl(ResolvePath, int);
+    Impl(ResolvePath, int, FindStretched);
     ~Impl();
     void open(const ProjectSnapshot &);
     MediaPlan planMedia(const ProjectSnapshot &, const std::vector<Id> &);
-    void commitMedia(MediaPlan &&, const ProjectSnapshot &);
+    void commitMedia(MediaPlan &&, const ProjectSnapshot &, bool closeRemoved);
+    std::map<SongAtSpeed, Source> planStretched(const ProjectSnapshot &) const;
+    void commitStretched(std::map<SongAtSpeed, Source> &&);
+    void map(const juce::File &);
+    const Source &sourceOf(const Clip &) const;
+    bool isHeard(const juce::File &, std::int64_t ahead) const;
+    void notePlaces();
+    void closeLater();
+    void closeUnused();
     void sync(const ProjectSnapshot &);
     void updateClip(const Clip &, const Id &, bool);
 };

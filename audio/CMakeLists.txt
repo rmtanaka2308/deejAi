@@ -12,7 +12,7 @@ if(BUILD_TESTING)
     target_include_directories(playback_tests PRIVATE ../probes)
     target_link_libraries(playback_tests PRIVATE audio storage deejai_tracktion Catch2::Catch2WithMain)
     foreach(suite IN ITEMS hosted render sync syncSequences media lifetime volume eq eqMoves limiter limiter_edges stretched
-                         stretchedSteps stretchedLive stretchedNext stretchedFiles)
+                         stretchedSteps stretchedLive stretchedNext stretchedFiles stretchedRest)
         add_test(NAME audio.${suite} COMMAND playback_tests "[${suite}]")
         set_tests_properties(audio.${suite} PROPERTIES TIMEOUT 60)
     endforeach()

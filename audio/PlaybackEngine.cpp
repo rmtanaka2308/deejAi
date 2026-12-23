@@ -73,14 +73,24 @@ std::unique_ptr<juce::AudioFormatReader> readWav(const juce::File &file)
     return std::unique_ptr<juce::AudioFormatReader>(juce::WavAudioFormat{}.createReaderFor(input.release(), true));
 }
 
-MediaStatus inspect(const juce::File &file, int rate)
+juce::File toFile(const std::filesystem::path &path)
+{
+    if (!path.is_absolute())
+        return {};
+    const auto utf8 = path.u8string();
+    return juce::File(juce::String::fromUTF8(reinterpret_cast<const char *>(utf8.c_str())));
+}
+
+MediaStatus inspect(const juce::File &file, int rate, std::int64_t length = 0)
 {
     if (!file.existsAsFile())
         return MediaStatus::missing;
     auto reader = readWav(file);
     if (!reader || reader->lengthInSamples <= 0 || reader->numChannels == 0)
         return MediaStatus::unreadable;
-    return reader->sampleRate == rate ? MediaStatus::ready : MediaStatus::wrongRate;
+    if (reader->sampleRate != rate)
+        return MediaStatus::wrongRate;
+    return reader->lengthInSamples < length ? MediaStatus::tooShort : MediaStatus::ready;
 }
 } // namespace
 
@@ -94,8 +104,8 @@ PlaybackEngine::Impl::Workspace::~Workspace()
     folder.deleteRecursively();
 }
 
-PlaybackEngine::Impl::Impl(ResolvePath fn, int size)
-    : resolve(std::move(fn)), block(size),
+PlaybackEngine::Impl::Impl(ResolvePath fn, int size, FindStretched finder)
+    : resolve(std::move(fn)), findStretched(std::move(finder)), block(size),
       engine(std::make_unique<Settings>(workspace.folder), nullptr, std::make_unique<Behaviour>(transport)),
       hosted(engine.getDeviceManager().getHostedAudioDeviceInterface())
 {
@@ -118,9 +128,11 @@ void PlaybackEngine::Impl::open(const ProjectSnapshot &snapshot)
     transport.request(0, State::stopped);
     media.reset();
     clips.clear();
-    liveFiles.clear();
+    stretched.clear();
     tracks.clear();
     edit.reset();
+    for (auto &[file, state] : opened)
+        state.played.reset();
     if (rate == 0)
     {
         te::HostedAudioDeviceInterface::Parameters params;
@@ -159,21 +171,16 @@ PlaybackEngine::Impl::MediaPlan PlaybackEngine::Impl::planMedia(const ProjectSna
         juce::File file;
         try
         {
-            const auto path = resolve(item.path);
-            if (path.is_absolute())
-            {
-                const auto utf8 = path.u8string();
-                file = juce::File(juce::String::fromUTF8(reinterpret_cast<const char *>(utf8.c_str())));
-            }
+            file = toFile(resolve(item.path));
         }
         catch (const std::filesystem::filesystem_error &)
         {
-            plan.nextSources.emplace(item.id, Source{{}, MediaStatus::unreadable});
+            plan.nextSources.emplace(item.id, Source{{}, MediaStatus::unreadable, {}});
             continue;
         }
         if (file == juce::File{})
         {
-            plan.nextSources.emplace(item.id, Source{{}, MediaStatus::missing});
+            plan.nextSources.emplace(item.id, Source{{}, MediaStatus::missing, {}});
             continue;
         }
         plan.next[file].hashes.emplace(item.id, item.hash);
@@ -202,7 +209,7 @@ PlaybackEngine::Impl::MediaPlan PlaybackEngine::Impl::planMedia(const ProjectSna
         if (changed)
             plan.invalidated.insert(file);
         for (const auto &[id, hash] : state.hashes)
-            plan.nextSources.emplace(id, Source{file, state.status});
+            plan.nextSources.emplace(id, Source{file, state.status, {}});
     }
     for (const auto &[file, state] : files)
         if (!plan.next.contains(file))
@@ -210,39 +217,158 @@ PlaybackEngine::Impl::MediaPlan PlaybackEngine::Impl::planMedia(const ProjectSna
     return plan;
 }
 
-void PlaybackEngine::Impl::commitMedia(MediaPlan &&plan, const ProjectSnapshot &snapshot)
+void PlaybackEngine::Impl::map(const juce::File &file)
+{
+    auto &manager = engine.getAudioFileManager();
+    te::AudioFile audio(engine, file);
+    manager.validateFile(audio, true);
+    // CachedFile::info only refreshes when a new mapped reader is created.
+    // Force a 1-sample read so WaveNode sees the new rate, channels, length and format immediately.
+    if (auto reader = manager.cache.createReader(audio))
+    {
+        juce::AudioBuffer<float> probe(1, 1);
+        reader->setReadPosition(0);
+        reader->readSamples(1, probe, te::ChannelConfiguration::mono(), 0, te::ChannelConfiguration::mono(), 5000);
+    }
+}
+
+void PlaybackEngine::Impl::commitMedia(MediaPlan &&plan, const ProjectSnapshot &snapshot, bool closeRemoved)
 {
     if (plan.unchanged)
         return;
     auto &manager = engine.getAudioFileManager();
     for (const auto &file : plan.invalidated)
     {
-        te::AudioFile audio(engine, file);
-        manager.releaseFile(audio);
-        if (plan.next.at(file).status == MediaStatus::ready)
-        {
-            manager.validateFile(audio, true);
-            // CachedFile::info only refreshes when a new mapped reader is created.
-            // Force a 1-sample read so WaveNode sees the new rate, channels, length and format immediately.
-            if (auto reader = manager.cache.createReader(audio))
-            {
-                juce::AudioBuffer<float> probe(1, 1);
-                reader->setReadPosition(0);
-                reader->readSamples(1, probe, te::ChannelConfiguration::mono(), 0, te::ChannelConfiguration::mono(),
-                                    5000);
-            }
-        }
-    }
-    for (const auto &file : plan.removed)
         manager.releaseFile(te::AudioFile(engine, file));
+        if (plan.next.at(file).status == MediaStatus::ready)
+            map(file);
+    }
+    // While a graph has the file, Tracktion would only open it again. closeUnused() takes care of it later.
+    if (closeRemoved)
+        for (const auto &file : plan.removed)
+            manager.releaseFile(te::AudioFile(engine, file));
     sources = std::move(plan.nextSources);
     files = std::move(plan.next);
     media = snapshot.media;
 }
 
+std::map<PlaybackEngine::Impl::SongAtSpeed, PlaybackEngine::Impl::Source> PlaybackEngine::Impl::planStretched(
+    const ProjectSnapshot &snapshot) const
+{
+    std::map<SongAtSpeed, Source> plan;
+    for (const auto &track : snapshot.tracks)
+        for (const auto &clip : track.clips)
+        {
+            const SongAtSpeed song{clip.mediaId, clip.speed};
+            if (clip.speed == 1.0 || plan.contains(song))
+                continue;
+            auto &source = plan[song] = {{}, MediaStatus::missing, {}};
+            auto found = findStretched ? findStretched(clip.mediaId, clip.speed) : std::nullopt;
+            const auto file = found ? toFile(found->path) : juce::File{};
+            if (file == juce::File{})
+                continue;
+            const auto previous = stretched.find(song);
+            const bool known = previous != stretched.end() && previous->second.file == file &&
+                               previous->second.status == MediaStatus::ready;
+            // The same rounding that gives the stretcher the length of its file.
+            const auto media = std::ranges::find(snapshot.media, clip.mediaId, &MediaItem::id);
+            const auto length =
+                media == snapshot.media.end() ? 0 : heardRange(0, media->durationSamples, clip.speed).end;
+            source = {file, known ? MediaStatus::ready : inspect(file, rate, length), std::move(found->inUse)};
+        }
+    return plan;
+}
+
+void PlaybackEngine::Impl::commitStretched(std::map<SongAtSpeed, Source> &&plan)
+{
+    stretched = std::move(plan);
+    const auto &cache = engine.getAudioFileManager().cache;
+    for (const auto &[song, source] : stretched)
+        if (source.status == MediaStatus::ready)
+        {
+            auto &open = opened[source.file];
+            // An answer without it does not take back the copy of a file that is still open.
+            if (source.inUse)
+                open.inUse = source.inUse;
+            // Before any clip has it, so that a change under the cursor leaves no gap.
+            if (!cache.hasMappedReader(te::AudioFile(engine, source.file), 0))
+                map(source.file);
+        }
+}
+
+const PlaybackEngine::Impl::Source &PlaybackEngine::Impl::sourceOf(const Clip &clip) const
+{
+    return clip.speed == 1.0 ? sources.at(clip.mediaId) : stretched.at({clip.mediaId, clip.speed});
+}
+
+// Whether the sound is in a place that a graph may read from the file, or gets there within some samples.
+bool PlaybackEngine::Impl::isHeard(const juce::File &file, std::int64_t ahead) const
+{
+    const auto state = opened.find(file);
+    if (state == opened.end() || !state->second.played)
+        return false;
+    const auto inside = [&, places = *state->second.played](std::int64_t sample) {
+        return sample + ahead >= places.start && sample < places.end;
+    };
+    // The next sample is already the target of a seek that the graph may not have received.
+    const auto *context = edit->getCurrentPlaybackContext();
+    return inside(transport.next()) || (context && inside(te::toSamples(context->getPosition(), rate)));
+}
+
+// Adds where the clips are now to the places of each file.
+void PlaybackEngine::Impl::notePlaces()
+{
+    for (const auto &[id, instance] : clips)
+    {
+        const auto start = static_cast<std::int64_t>(startSample(instance.model.startBeat, rate, tempo.bpm));
+        const auto end = start + heardRange(instance.model).length();
+        auto &places = opened[instance.file].played;
+        places =
+            places ? HeardRange{std::min(places->start, start), std::max(places->end, end)} : HeardRange{start, end};
+    }
+}
+
+void PlaybackEngine::Impl::closeLater()
+{
+    closerTicks = 0;
+    closer.startTimer(500);
+}
+
+// Lets go of the files that no clip plays any more, with the sound playing.
+void PlaybackEngine::Impl::closeUnused()
+{
+    // Tracktion built the graph of the last edit milliseconds after it, so only the places of now count.
+    for (auto &[file, state] : opened)
+        state.played.reset();
+    notePlaces();
+    // It keeps the graph before that one until another comes, and with it the files.
+    const int tick = closerTicks++;
+    const auto &cache = engine.getAudioFileManager().cache;
+    bool waiting = false;
+    for (auto it = opened.begin(); it != opened.end();)
+    {
+        auto &[file, state] = *it;
+        const bool closed = !state.played && tick > 0 && !cache.hasMappedReader(te::AudioFile(engine, file), 0);
+        // Tracktion also answers that a file is closed when it is busy with it for a moment.
+        state.closedChecks = closed ? state.closedChecks + 1 : 0;
+        if (state.closedChecks == 2)
+        {
+            it = opened.erase(it);
+            continue;
+        }
+        waiting = waiting || !state.played;
+        ++it;
+    }
+    if (!waiting)
+        closer.stopTimer();
+    else if (tick % 10 == 0)
+        // The same graph again, which the sound does not notice. Once is enough unless something held it back.
+        edit->restartPlayback();
+}
+
 void PlaybackEngine::Impl::updateClip(const Clip &model, const Id &trackId, bool tempoChanged)
 {
-    auto &source = sources.at(model.mediaId);
+    auto &source = sourceOf(model);
     auto &track = *tracks.at(trackId);
     auto it = clips.find(model.id);
     te::WaveAudioClip::Ptr wave = it == clips.end() ? nullptr : it->second.wave;
@@ -339,9 +465,8 @@ void PlaybackEngine::Impl::sync(const ProjectSnapshot &snapshot)
             track->setName(model.name);
         for (const auto &clip : model.clips)
         {
-            // A clip at another speed plays from a stretched file, which the engine does not open yet. The original
-            // would be out of time, so the clip is silent, like one whose file is missing.
-            if (sources.at(clip.mediaId).status != MediaStatus::ready || clip.speed != 1.0)
+            // The original in place of a missing stretched file would be out of time, so the clip is silent.
+            if (sourceOf(clip).status != MediaStatus::ready)
                 continue;
             wantedClips.insert(clip.id);
             updateClip(clip, model.id, changed);
@@ -360,13 +485,13 @@ void PlaybackEngine::Impl::sync(const ProjectSnapshot &snapshot)
         edit->deleteTrack(pair.second.get());
         return true;
     });
-    for (const auto &[id, instance] : clips)
-        liveFiles.insert(instance.file);
+    notePlaces();
+    closeLater();
     edit->getUndoManager().clearUndoHistory();
 }
 
-PlaybackEngine::PlaybackEngine(ResolvePath fn, int block, FindStretched)
-    : impl(std::make_unique<Impl>(std::move(fn), block))
+PlaybackEngine::PlaybackEngine(ResolvePath fn, int block, FindStretched finder)
+    : impl(std::make_unique<Impl>(std::move(fn), block, std::move(finder)))
 {
 }
 PlaybackEngine::~PlaybackEngine() = default;
@@ -386,16 +511,26 @@ void PlaybackEngine::apply(const ProjectSnapshot &snapshot, const std::vector<Id
     // effect. Never reconcile a subsequent snapshot against a partial Edit.
     const bool open = impl->rebuild || !impl->edit || impl->project != snapshot.id || impl->rate != snapshot.sampleRate;
     impl->rebuild = true;
+    // Nothing is closed in the middle of a change, or after one that failed.
+    impl->closer.stopTimer();
     if (open)
         impl->open(snapshot);
     auto plan = impl->planMedia(snapshot, replaced);
-    const bool activeFileAffected =
-        !plan.unchanged && std::any_of(impl->liveFiles.begin(), impl->liveFiles.end(), [&](const auto &file) {
-            return plan.invalidated.contains(file) || plan.removed.contains(file);
-        });
+    auto stretched = impl->planStretched(snapshot);
     auto &transport = impl->edit->getTransport();
-    const bool wasContextActive = activeFileAffected && transport.isPlayContextActive();
-    const bool wasPlaying = wasContextActive && transport.isPlaying();
+    const bool playing = transport.isPlaying();
+    const auto affects = [&](const std::set<juce::File> &files, std::int64_t ahead) {
+        return std::ranges::any_of(files, [&](const auto &file) {
+            const auto state = impl->opened.find(file);
+            return state != impl->opened.end() && state->second.played && (!playing || impl->isHeard(file, ahead));
+        });
+    };
+    // Changing an open file takes the graph down, which interrupts all the sound, so it is only for what is heard.
+    // A removed file stays open while a graph has it, so a song that starts while this runs is still whole. A replaced
+    // one is opened again right here, and the graph that knows the new one can take 0.8 s with 202 tracks (ADR 0009).
+    const bool wasContextActive = !plan.unchanged && transport.isPlayContextActive() &&
+                                  (affects(plan.removed, 0) || affects(plan.invalidated, 2 * impl->rate));
+    const bool wasPlaying = wasContextActive && playing;
     if (wasPlaying)
         impl->transport.suspendForMediaChange();
     if (wasContextActive)
@@ -403,8 +538,10 @@ void PlaybackEngine::apply(const ProjectSnapshot &snapshot, const std::vector<Id
         // the node graph (LockFreeMultiThreadedNodePlayer::clearNode), so no audio thread
         // reads any CachedFile while the cache is updated below.
         transport.freePlaybackContext();
-    if (!transport.isPlayContextActive())
-        impl->liveFiles.clear();
+    const bool noGraph = !transport.isPlayContextActive();
+    if (noGraph)
+        for (auto &[file, state] : impl->opened)
+            state.played.reset();
     if (!plan.unchanged)
     {
         std::erase_if(impl->clips, [&](auto &pair) {
@@ -415,8 +552,9 @@ void PlaybackEngine::apply(const ProjectSnapshot &snapshot, const std::vector<Id
             pair.second.wave->removeFromParent();
             return true;
         });
-        impl->commitMedia(std::move(plan), snapshot);
+        impl->commitMedia(std::move(plan), snapshot, noGraph);
     }
+    impl->commitStretched(std::move(stretched));
     impl->sync(snapshot);
     if (wasContextActive)
     {
@@ -442,7 +580,10 @@ MediaStatus PlaybackEngine::mediaStatus(const Id &id) const
 
 std::vector<PlaybackEngine::Stretched> PlaybackEngine::stretched() const
 {
-    return {};
+    std::vector<Stretched> all;
+    for (const auto &[song, source] : impl->stretched)
+        all.push_back({song.first, song.second, source.status});
+    return all;
 }
 
 void PlaybackEngine::prepare()
@@ -459,6 +600,9 @@ void PlaybackEngine::prepare()
     auto &transport = impl->edit->getTransport();
     transport.ensureContextAllocated(true);
     impl->edit->restartPlayback();
+    // Not in the middle of the preparation.
+    if (impl->closer.isTimerRunning())
+        impl->closeLater();
 }
 void PlaybackEngine::play()
 {
