@@ -33,6 +33,7 @@ set_source_files_properties(TimeStretch.cpp PROPERTIES COMPILE_OPTIONS
 if(BUILD_TESTING)
     add_executable(media_tests
         tests/AnalysisCacheTests.cpp
+        tests/AnalysisJobTests.cpp
         tests/AudioAnalysisTests.cpp
         tests/BeatGridTests.cpp
         tests/BeatAnalysisTests.cpp
@@ -67,6 +68,7 @@ if(BUILD_TESTING)
     add_test(NAME media.keyEnergy COMMAND media_tests "[keyEnergy]")
     add_test(NAME media.beatGrid COMMAND media_tests "[beatGrid]")
     add_test(NAME media.analysis COMMAND media_tests "[analysis]")
+    add_test(NAME media.analysisJobs COMMAND media_tests "[analysisJobs]")
     if(CMAKE_BUILD_TYPE STREQUAL "Release")
         # A process of its own, because it compares the memory peak of the whole process.
         add_test(NAME media.analysisPerformance COMMAND media_tests "[analysisPerformance]")

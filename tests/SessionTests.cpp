@@ -344,6 +344,39 @@ TEST_CASE("A file that does not open explains why and the session keeps answerin
     REQUIRE(session.transport(Object{{"op", "stop"}})["state"].str() == "stopped");
 }
 
+// This session has no analysis model, like a broken installation.
+TEST_CASE("Without the analysis model the songs still play and the contract says what is missing", "[session]")
+{
+    Session session;
+    const auto media = session.import("a.wav", levelA, lengthA);
+    const auto track = generateId();
+    session.ok(Object{{"op", "executeGroup"},
+                      {"label", "Clip"},
+                      {"commands", Array{Object{{"kind", "add_track"}, {"id", track}, {"name", "A"}},
+                                         Object{{"kind", "create_clip"},
+                                                {"id", generateId()},
+                                                {"trackId", track},
+                                                {"mediaId", media},
+                                                {"startBeat", 0.0},
+                                                {"sourceOffsetSamples", 0},
+                                                {"lengthSamples", lengthA},
+                                                {"fadeInBeats", 0.0},
+                                                {"fadeOutBeats", 0.0}}}}});
+    session.transport(Object{{"op", "play"}});
+    REQUIRE(waitUntil([&] { return session.deliver().getMagnitude(0, block) > 0.01f; }));
+
+    Json analysis;
+    REQUIRE(waitUntil([&] {
+        session.jobs->pump();
+        analysis = session.ok(Object{{"op", "readAnalysis"}, {"mediaId", media}})["analysis"];
+        return analysis["state"].str() != "pending";
+    }));
+    INFO(encode(analysis));
+    REQUIRE(analysis["state"].str() == "failed");
+    REQUIRE(analysis["error"]["code"].str() == "AnalysisUnavailable");
+    requireLevels(session, beat);
+}
+
 TEST_CASE("Without a sound device the session refuses to play and recovers when one appears", "[session]")
 {
     Session session(false);
