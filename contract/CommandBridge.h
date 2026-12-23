@@ -20,6 +20,8 @@ struct BridgeServices
     // Opens the native file picker and calls back once on the message thread, with the
     // chosen absolute path in UTF-8 or nullopt when cancelled.
     std::function<void(std::function<void(std::optional<std::string>)>)> chooseMediaFile;
+    // Decides about each undo and redo that comes from outside. Without one, they always happen.
+    HistoryReview reviewHistory;
 
     // Kept by the bridge. A late answer from the picker sees that the services are gone.
     struct PickerState

@@ -21,25 +21,66 @@ struct CommandBus::Impl
         bool active = true;
     };
 
+    // One step of the history, with a JUCE history of its own. A single one for the whole project would
+    // discard the redo at the first automatic step, and could not give that step back after a refusal.
+    struct Step
+    {
+        std::unique_ptr<juce::UndoManager> actions;
+        std::vector<Id> affectedIds;
+        bool automatic = false;
+
+        void undo()
+        {
+            while (actions->undo())
+            {
+            }
+        }
+        void redo()
+        {
+            while (actions->redo())
+            {
+            }
+        }
+    };
+
+    // What a group would do, worked out on a copy of the project.
+    struct Rehearsal
+    {
+        std::optional<CommandError> error;
+        bool changed = false;
+        std::vector<Id> affectedIds;
+    };
+
+    // How far an undo or redo goes: steps to take back from the end of `done`, then steps to bring from
+    // the end of `undone`.
+    struct Trip
+    {
+        std::size_t back = 0;
+        std::size_t forward = 0;
+    };
+
     explicit Impl(juce::ValueTree initialRoot, std::uint64_t initialRevision)
-        // Configure JUCE UndoManager not to discard older transactions (RF-07).
-        : undoManager(std::numeric_limits<int>::max(), std::numeric_limits<int>::max()), root(std::move(initialRoot)),
-          revision(initialRevision)
+        : root(std::move(initialRoot)), revision(initialRevision)
     {
     }
 
-    juce::UndoManager undoManager;
     juce::ValueTree root;
     std::uint64_t revision = 0;
 
     bool transactionActive = false;
-    bool transactionOpenedInUndoManager = false;
+    // The last of `done` is the step of the open transaction. Until its first edit there is none.
+    bool transactionHasStep = false;
     bool closeTransactionAfterNotify = false;
     std::uint64_t transactionGeneration = 0;
     std::string transactionLabel;
 
-    std::vector<std::vector<Id>> undoAffectedIds;
-    std::vector<std::vector<Id>> redoAffectedIds;
+    // Both grow at the end, so the next step to undo or redo is always the last one. Undo stops at an
+    // edit of the person, so `undone` always ends with one.
+    std::vector<Step> done;
+    std::vector<Step> undone;
+    // Automatic steps at the end of `done` made while a redo was waiting. The next undo or redo throws
+    // them away, because the steps in `undone` were recorded without them.
+    std::size_t provisional = 0;
 
     bool notifying = false;
     ObserverToken nextObserverToken = 1;
@@ -49,46 +90,225 @@ struct CommandBus::Impl
     void closeTransactionState()
     {
         transactionActive = false;
-        transactionOpenedInUndoManager = false;
+        transactionHasStep = false;
         transactionLabel.clear();
         closeTransactionAfterNotify = false;
     }
 
+    // Refuses mutations while code from outside runs.
+    struct CallbackGuard
+    {
+        Impl &self;
+        explicit CallbackGuard(Impl &impl) noexcept : self(impl)
+        {
+            self.notifying = true;
+        }
+        ~CallbackGuard()
+        {
+            self.notifying = false;
+            if (self.closeTransactionAfterNotify)
+                self.closeTransactionState();
+            std::erase_if(self.observers, [](const ObserverEntry &entry) { return !entry.active; });
+            if (!self.notificationEnded)
+                return;
+            try
+            {
+                self.notificationEnded();
+            }
+            catch (...)
+            {
+                // A destructor must not throw, and the edit itself already succeeded.
+            }
+        }
+    };
+
+    static Step newStep(std::string_view label, bool automatic)
+    {
+        // JUCE must not discard older actions (RF-07).
+        constexpr auto unlimited = std::numeric_limits<int>::max();
+        Step step{std::make_unique<juce::UndoManager>(unlimited, unlimited), {}, automatic};
+        step.actions->beginNewTransaction(schema::toJuceString(label));
+        return step;
+    }
+
+    void push(Step step)
+    {
+        if (!step.automatic)
+        {
+            undone.clear();
+            provisional = 0;
+        }
+        else if (!undone.empty())
+            ++provisional;
+        done.push_back(std::move(step));
+    }
+
+    Rehearsal rehearse(const std::vector<Command> &commands) const
+    {
+        auto staging = root.createCopy();
+        Rehearsal result;
+        for (const auto &command : commands)
+        {
+            auto outcome = internal::applyCommand(staging, nullptr, command);
+            if (!outcome.ok)
+                return {std::move(outcome.error), false, {}};
+            result.changed |= outcome.changed;
+            for (const auto &id : outcome.affectedIds)
+                internal::appendUniqueId(result.affectedIds, id);
+        }
+        return result;
+    }
+
+    // Only for commands that passed the rehearsal on this same project.
+    std::optional<CommandError> applyGroup(std::string_view label, const std::vector<Command> &commands,
+                                           std::vector<Id> affectedIds, bool automatic)
+    {
+        auto step = newStep(label, automatic);
+        step.affectedIds = std::move(affectedIds);
+        auto *actions = step.actions.get();
+        push(std::move(step));
+        for (const auto &command : commands)
+        {
+            auto outcome = internal::applyCommand(root, actions, command);
+            if (!outcome.ok)
+                return std::move(outcome.error);
+        }
+        return std::nullopt;
+    }
+
+    CommandResult executeGroup(std::string_view label, const std::vector<Command> &commands, bool automatic)
+    {
+        if (notifying)
+            return CommandResult::failure(ErrorCode::ReentrancyNotAllowed,
+                                          "Cannot execute command groups while notifying observers", revision);
+        if (transactionActive)
+            return CommandResult::failure(ErrorCode::GroupAlreadyActive,
+                                          "Cannot execute an atomic group while an interactive "
+                                          "transaction is active",
+                                          revision);
+        if (!internal::isValidUtf8Text(label))
+            return CommandResult::failure(ErrorCode::InvalidValue,
+                                          "Command group label must be valid UTF-8 and contain no NUL bytes", revision);
+        if (commands.empty())
+            return CommandResult::failure(ErrorCode::EmptyGroup, "Command group must contain at least one command",
+                                          revision);
+
+        // If any command fails, the live model and the history remain untouched.
+        auto rehearsal = rehearse(commands);
+        if (rehearsal.error)
+            return CommandResult::failure(rehearsal.error->code, std::move(rehearsal.error->message), revision);
+        if (!rehearsal.changed)
+            return CommandResult::success(revision);
+        if (auto error = applyGroup(label, commands, rehearsal.affectedIds, automatic))
+            return CommandResult::failure(error->code, std::move(error->message), revision);
+
+        ++revision;
+        notify(rehearsal.affectedIds);
+        return CommandResult::success(revision);
+    }
+
+    static std::size_t automaticAtEnd(const std::vector<Step> &steps, std::size_t from)
+    {
+        std::size_t count = 0;
+        while (from + count < steps.size() && steps[steps.size() - 1 - from - count].automatic)
+            ++count;
+        return count;
+    }
+
+    // These two move the project and leave the lists alone, so one takes the other back.
+    void go(const Trip &trip)
+    {
+        for (std::size_t i = 1; i <= trip.back; ++i)
+            done[done.size() - i].undo();
+        for (std::size_t i = 1; i <= trip.forward; ++i)
+            undone[undone.size() - i].redo();
+    }
+    void comeBack(const Trip &trip)
+    {
+        for (std::size_t i = trip.forward; i > 0; --i)
+            undone[undone.size() - i].undo();
+        for (std::size_t i = trip.back; i > 0; --i)
+            done[done.size() - i].redo();
+    }
+
+    // Brings the lists in line with a project that went on `trip`. Returns every id it touched.
+    std::vector<Id> settle(const Trip &trip)
+    {
+        std::vector<Id> affectedIds;
+        const auto collect = [&](const Step &step) {
+            if (affectedIds.empty())
+                affectedIds = step.affectedIds;
+            else
+                for (const auto &id : step.affectedIds)
+                    internal::appendUniqueId(affectedIds, id);
+        };
+        for (std::size_t i = 0; i < trip.back; ++i)
+        {
+            collect(done.back());
+            if (i >= provisional)
+                undone.push_back(std::move(done.back()));
+            done.pop_back();
+        }
+        for (std::size_t i = 0; i < trip.forward; ++i)
+        {
+            collect(undone.back());
+            done.push_back(std::move(undone.back()));
+            undone.pop_back();
+        }
+        provisional = 0;
+        return affectedIds;
+    }
+
+    CommandResult travel(const Trip &trip, const HistoryReview &review)
+    {
+        HistoryDecision decision;
+        if (review)
+        {
+            const auto current = schema::readSnapshot(root);
+            go(trip);
+            const auto proposed = schema::readSnapshot(root);
+            // The review runs on the project as it was, so a refusal or an exception needs no repair.
+            comeBack(trip);
+            CallbackGuard guard(*this);
+            decision = review(current, proposed);
+        }
+        if (decision.refusal)
+            return CommandResult::failure(ErrorCode::HistoryRefused, std::move(*decision.refusal), revision);
+
+        go(trip);
+        Rehearsal rehearsal;
+        if (!decision.automaticCommands.empty())
+            rehearsal = rehearse(decision.automaticCommands);
+        if (rehearsal.error)
+        {
+            comeBack(trip);
+            return CommandResult::failure(rehearsal.error->code, std::move(rehearsal.error->message), revision);
+        }
+
+        closeTransactionState();
+        auto affectedIds = settle(trip);
+        if (rehearsal.changed)
+        {
+            for (const auto &id : rehearsal.affectedIds)
+                internal::appendUniqueId(affectedIds, id);
+            if (auto error =
+                    applyGroup("Automatic", decision.automaticCommands, std::move(rehearsal.affectedIds), true))
+                return CommandResult::failure(error->code, std::move(error->message), revision);
+        }
+        ++revision;
+        notify(affectedIds);
+        return CommandResult::success(revision);
+    }
+
     void notify(const std::vector<Id> &affectedIds)
     {
-        struct NotifyGuard
-        {
-            Impl &self;
-            explicit NotifyGuard(Impl &impl) noexcept : self(impl)
-            {
-                self.notifying = true;
-            }
-            ~NotifyGuard()
-            {
-                self.notifying = false;
-                if (self.closeTransactionAfterNotify)
-                    self.closeTransactionState();
-                std::erase_if(self.observers, [](const ObserverEntry &entry) { return !entry.active; });
-                if (!self.notificationEnded)
-                    return;
-                try
-                {
-                    self.notificationEnded();
-                }
-                catch (...)
-                {
-                    // A destructor must not throw, and the edit itself already succeeded.
-                }
-            }
-        };
-
         const ChangeEvent event{revision, affectedIds};
         // Visit only observers registered before this notification starts, and keep
         // removed entries alive as tombstones until the pass finishes so a callback
         // removed by another observer is skipped immediately and self-removal never
         // destroys the currently executing callback.
         const std::size_t initialCount = observers.size();
-        NotifyGuard guard(*this);
+        CallbackGuard guard(*this);
         for (std::size_t i = 0; i < initialCount; ++i)
         {
             if (!observers[i].active)
@@ -160,25 +380,19 @@ CommandResult CommandBus::execute(const Command &command)
         return CommandResult::failure(ErrorCode::ReentrancyNotAllowed,
                                       "Cannot execute commands while notifying observers", impl_->revision);
 
-    // beginNewTransaction runs lazily inside beforeMutate so invalid or no-op
-    // commands never touch the model, UndoManager, or redo stack.
-    auto outcome = internal::applyCommand(impl_->root, &impl_->undoManager, command, [&]() {
-        if (impl_->transactionActive)
-        {
-            if (!impl_->transactionOpenedInUndoManager)
-            {
-                impl_->undoManager.beginNewTransaction(schema::toJuceString(impl_->transactionLabel));
-                impl_->transactionOpenedInUndoManager = true;
-                impl_->redoAffectedIds.clear();
-                impl_->undoAffectedIds.emplace_back();
-            }
-        }
-        else
-        {
-            impl_->undoManager.beginNewTransaction(schema::toJuceString(commandName(command)));
-            impl_->redoAffectedIds.clear();
-            impl_->undoAffectedIds.emplace_back();
-        }
+    const bool sameStep = impl_->transactionHasStep;
+    Impl::Step step;
+    if (!sameStep)
+        step = Impl::newStep(impl_->transactionActive ? impl_->transactionLabel : commandName(command), false);
+    auto *actions = sameStep ? impl_->done.back().actions.get() : step.actions.get();
+
+    // The step enters the history inside beforeMutate, so invalid or no-op commands never touch the
+    // model or the redo.
+    auto outcome = internal::applyCommand(impl_->root, actions, command, [&]() {
+        if (sameStep)
+            return;
+        impl_->push(std::move(step));
+        impl_->transactionHasStep = impl_->transactionActive;
     });
 
     if (!outcome.ok)
@@ -187,7 +401,7 @@ CommandResult CommandBus::execute(const Command &command)
     if (!outcome.changed)
         return CommandResult::success(impl_->revision);
 
-    auto &bucket = impl_->undoAffectedIds.back();
+    auto &bucket = impl_->done.back().affectedIds;
     for (const auto &id : outcome.affectedIds)
         internal::appendUniqueId(bucket, id);
 
@@ -198,59 +412,12 @@ CommandResult CommandBus::execute(const Command &command)
 
 CommandResult CommandBus::executeGroup(std::string_view label, const std::vector<Command> &commands)
 {
-    if (impl_->notifying)
-        return CommandResult::failure(ErrorCode::ReentrancyNotAllowed,
-                                      "Cannot execute command groups while notifying observers", impl_->revision);
-    if (impl_->transactionActive)
-        return CommandResult::failure(ErrorCode::GroupAlreadyActive,
-                                      "Cannot execute an atomic group while an interactive "
-                                      "transaction is active",
-                                      impl_->revision);
-    if (!internal::isValidUtf8Text(label))
-        return CommandResult::failure(ErrorCode::InvalidValue,
-                                      "Command group label must be valid UTF-8 and contain no NUL bytes",
-                                      impl_->revision);
-    if (commands.empty())
-        return CommandResult::failure(ErrorCode::EmptyGroup, "Command group must contain at least one command",
-                                      impl_->revision);
+    return impl_->executeGroup(label, commands, false);
+}
 
-    // Simulate the entire group on a deep copy first. If any command fails,
-    // the live model, undo stack, and redo stack remain untouched.
-    juce::ValueTree staging = impl_->root.createCopy();
-    bool anyChanged = false;
-    std::vector<Id> affectedIds;
-
-    for (const auto &cmd : commands)
-    {
-        auto dryOutcome = internal::applyCommand(staging, nullptr, cmd);
-        if (!dryOutcome.ok)
-            return CommandResult::failure(dryOutcome.error->code, std::move(dryOutcome.error->message),
-                                          impl_->revision);
-        if (dryOutcome.changed)
-        {
-            anyChanged = true;
-            for (const auto &id : dryOutcome.affectedIds)
-                internal::appendUniqueId(affectedIds, id);
-        }
-    }
-
-    if (!anyChanged)
-        return CommandResult::success(impl_->revision);
-
-    impl_->undoManager.beginNewTransaction(schema::toJuceString(label));
-    impl_->redoAffectedIds.clear();
-    impl_->undoAffectedIds.push_back(affectedIds);
-
-    for (const auto &cmd : commands)
-    {
-        auto outcome = internal::applyCommand(impl_->root, &impl_->undoManager, cmd);
-        if (!outcome.ok)
-            return CommandResult::failure(outcome.error->code, std::move(outcome.error->message), impl_->revision);
-    }
-
-    ++impl_->revision;
-    impl_->notify(affectedIds);
-    return CommandResult::success(impl_->revision);
+CommandResult CommandBus::executeAutomaticGroup(std::string_view label, const std::vector<Command> &commands)
+{
+    return impl_->executeGroup(label, commands, true);
 }
 
 CommandResult CommandBus::beginTransaction(std::string_view label)
@@ -270,7 +437,7 @@ CommandResult CommandBus::beginTransaction(std::string_view label)
     static std::atomic<std::uint64_t> nextGeneration{1};
 
     impl_->transactionActive = true;
-    impl_->transactionOpenedInUndoManager = false;
+    impl_->transactionHasStep = false;
     impl_->transactionGeneration = nextGeneration.fetch_add(1, std::memory_order_relaxed);
     impl_->transactionLabel = std::string(label);
     return CommandResult::success(impl_->revision);
@@ -313,70 +480,38 @@ void CommandBus::commitTransactionIfGeneration(std::uint64_t generation)
 
 bool CommandBus::canUndo() const noexcept
 {
-    return impl_->undoManager.canUndo();
+    return Impl::automaticAtEnd(impl_->done, 0) < impl_->done.size();
 }
 
 bool CommandBus::canRedo() const noexcept
 {
-    return impl_->undoManager.canRedo();
+    return !impl_->undone.empty();
 }
 
-CommandResult CommandBus::undo()
+CommandResult CommandBus::undo(const HistoryReview &review)
 {
     if (impl_->notifying)
         return CommandResult::failure(ErrorCode::ReentrancyNotAllowed, "Cannot undo while notifying observers",
                                       impl_->revision);
-
-    if (impl_->transactionActive)
-        impl_->closeTransactionState();
-
-    if (!impl_->undoManager.canUndo())
-        return CommandResult::failure(ErrorCode::OutOfRange, "Nothing to undo", impl_->revision);
-
-    const bool didUndo = impl_->undoManager.undo();
-    if (!didUndo)
-        return CommandResult::failure(ErrorCode::OutOfRange, "Nothing to undo", impl_->revision);
-
-    std::vector<Id> affectedIds;
-    if (!impl_->undoAffectedIds.empty())
+    if (!canUndo())
     {
-        affectedIds = std::move(impl_->undoAffectedIds.back());
-        impl_->undoAffectedIds.pop_back();
-        impl_->redoAffectedIds.push_back(affectedIds);
+        impl_->closeTransactionState();
+        return CommandResult::failure(ErrorCode::OutOfRange, "Nothing to undo", impl_->revision);
     }
-
-    ++impl_->revision;
-    impl_->notify(affectedIds);
-    return CommandResult::success(impl_->revision);
+    return impl_->travel({Impl::automaticAtEnd(impl_->done, 0) + 1, 0}, review);
 }
 
-CommandResult CommandBus::redo()
+CommandResult CommandBus::redo(const HistoryReview &review)
 {
     if (impl_->notifying)
         return CommandResult::failure(ErrorCode::ReentrancyNotAllowed, "Cannot redo while notifying observers",
                                       impl_->revision);
-
-    if (impl_->transactionActive)
-        impl_->closeTransactionState();
-
-    if (!impl_->undoManager.canRedo())
-        return CommandResult::failure(ErrorCode::OutOfRange, "Nothing to redo", impl_->revision);
-
-    const bool didRedo = impl_->undoManager.redo();
-    if (!didRedo)
-        return CommandResult::failure(ErrorCode::OutOfRange, "Nothing to redo", impl_->revision);
-
-    std::vector<Id> affectedIds;
-    if (!impl_->redoAffectedIds.empty())
+    if (!canRedo())
     {
-        affectedIds = std::move(impl_->redoAffectedIds.back());
-        impl_->redoAffectedIds.pop_back();
-        impl_->undoAffectedIds.push_back(affectedIds);
+        impl_->closeTransactionState();
+        return CommandResult::failure(ErrorCode::OutOfRange, "Nothing to redo", impl_->revision);
     }
-
-    ++impl_->revision;
-    impl_->notify(affectedIds);
-    return CommandResult::success(impl_->revision);
+    return impl_->travel({impl_->provisional, 1 + Impl::automaticAtEnd(impl_->undone, 1)}, review);
 }
 
 int CommandBus::sampleRate() const
