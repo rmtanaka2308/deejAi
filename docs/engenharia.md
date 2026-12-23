@@ -75,20 +75,20 @@ Cada requisito tem um código (RF-xx) para que agentes de código e tarefas poss
 | RF-04 | Transporte. Fase 1: tocar, pausar e parar. Fase 3A: loop de região, metrônomo, BPM e compasso do projeto, grade e snap por batida. | 1 e 3A |
 | RF-05 | Mixer. Fase 1: volume por canal, master e igualar o volume das músicas. Fase 3A: pan, mudo, solo, barramentos (bus) e medidores de pico e RMS. | 1 e 3A |
 | RF-06 | Efeitos por canal em cadeia. Fase 1: EQ, e limitador no master. Fase 2: filtro passa-alta e passa-baixa, e delay. Fase 3A: compressor e reverb. | 1, 2 e 3A |
-| RF-07 | Desfazer e refazer ilimitados na sessão, iguais para ações manuais e da IA. | 1 |
+| RF-07 | Desfazer e refazer ilimitados na sessão, iguais para ações manuais e da IA. Com a música tocando, fica de fora a edição que já tocou ou que toca em menos de 2 s, e as mais antigas que ela. Parar a música libera todas ([ADR 0009](adr/0009-transicao-entre-musicas.md)). | 1 |
 | RF-08 | Exportar o projeto ou uma região para WAV, FLAC e MP3. | 3A |
 | RF-09 | Chat com a IA nos três modos, mostrando o que ela vai fazer e o que fez. Entra na Sala (1B), no Ao vivo (2) e no Estúdio (3A). | 1B, 2 e 3A |
 | RF-10 | Toda ação que a pessoa faz em um modo está disponível como ferramenta MCP, com os mesmos parâmetros e validações. Cada fase entrega as ferramentas do que ela cria. | 1B em diante |
 | RF-11 | Escolher o agente (Claude Code ou Codex), ver se está instalado e logado, e mostrar como logar quando não estiver. | 1B |
 | RF-12 | Modo de aprovação: a IA propõe as mudanças, o usuário aceita ou rejeita; ou aplica direto. As mudanças da IA ficam agrupadas em um passo de desfazer por pedido. | 1B |
-| RF-13 | Automação de parâmetros (volume, pan, qualquer parâmetro de efeito). Fase 1: volume e EQ no motor, usados pelas transições. Fase 3A: curvas editáveis na linha do tempo. | 1 e 3A |
+| RF-13 | Automação de parâmetros (volume, pan, qualquer parâmetro de efeito). Fase 1: volume e EQ no motor. Nas transições, o volume usa os fades dos clipes, e a curva fica para o EQ e para a Subida ([ADR 0009](adr/0009-transicao-entre-musicas.md)). Fase 3A: curvas editáveis na linha do tempo. | 1 e 3A |
 | RF-14 | Piano roll e instrumentos MIDI simples (sampler e sintetizador básico). | 5 |
 | RF-15 | Suporte a plugins VST3 (e AU no macOS) de terceiros. | 5 |
 | RF-16 | Analisar cada música importada e guardar em cache. Fase 1: BPM, grade de batidas, downbeats, tom, energia, e blocos de 8, 16 e 32 batidas. Fase 3A: seções com nome (intro, verso, refrão). | 1 e 3A |
 | RF-17 | Fase 1: ajustar o tempo de uma música sem mudar o tom (time-stretch). Fase 3A: mudar o tom sem mudar o tempo (pitch-shift). | 1 e 3A |
 | RF-18 | Indicar se dois trechos combinam em tom pela roda de Camelot (fase 1) e sugerir transposição (fase 3A). | 1 e 3A |
 | RF-19 | Emendar trechos: arrastar um trecho até o outro e o app alinha batidas e blocos; ou pedir em texto, “emenda o refrão da A no verso da B”. | 3A |
-| RF-20 | Tipos de transição. Fase 1: corte seco, crossfade e troca de graves (EQ). Fase 2: filtro. Fase 3B: troca por stems. | 1, 2 e 3B |
+| RF-20 | Tipos de transição. Fase 1: corte seco, crossfade, troca de graves (EQ) e, entre velocidades distantes, Subida. Fase 2: filtro. Fase 3B: troca por stems. | 1, 2 e 3B |
 | RF-21 | Separar uma faixa em stems (voz, bateria, baixo, outros). | 3B |
 | RF-22 | Conectar o Spotify, importar playlists e casar cada faixa com arquivos da biblioteca local. | 4 |
 | RF-23 | Biblioteca local. Fase 1: adicionar arquivos e pastas, ler título e artista, e guardar a análise. Fase 2: buscar por artista, título, gênero, BPM e tom. | 1 e 2 |
@@ -183,7 +183,8 @@ Regras do formato:
 - Tempo em **batidas** (número com casas decimais) para posições na linha do tempo, e em **amostras** dentro do arquivo de origem. Assim mudar o BPM não quebra o arranjo.
 - Volume em dB, pan de -1 a 1, parâmetros de efeito no valor real (Hz, ms, dB).
 - No EQ (`eq3`), o ganho do grave vai de -48 a 24 dB; o do médio e o do agudo, de -24 a 24 dB. O grave desce mais para que o de uma música suma sob o da outra na troca de graves.
-- Um clipe sem time-stretch guarda a duração em amostras (`lengthSamples`). Ao mudar o BPM, o início acompanha a batida e o áudio mantém velocidade e duração; podem surgir espaços ou sobreposições. `lengthBeats` só vale para clipes com `stretch` ligado.
+- Um clipe guarda em amostras do arquivo original de onde o áudio sai (`sourceOffsetSamples`) e quanto dele usa (`lengthSamples`). Ao mudar o BPM, o início acompanha a batida e o áudio mantém velocidade e duração; podem surgir espaços ou sobreposições.
+- O campo opcional `stretch` do clipe guarda a velocidade dele, sem mudar o tom: `speed` diz quantas vezes mais rápido que o original ele toca, de 2/3 a 3/2. Sem o campo, vale 1. O clipe dura `lengthSamples` ÷ `speed`. Só um comando que peça isso muda a velocidade, e dividir o clipe a copia para as duas partes ([ADR 0009](adr/0009-transicao-entre-musicas.md)). O motor ainda não toca clipe com velocidade diferente de 1: ele fica em silêncio.
 - Automação é uma curva por parâmetro, na faixa ou no master, no campo opcional `automation`. Cada ponto é `[batida, valor]`. Os pontos ficam em ordem de batida, sem batida repetida. Sem o campo, não há curva. Por enquanto só `volumeDb` é aceito, e os barramentos não têm automação.
 - Como ler a curva de volume (sugestão): entre dois pontos ela é uma reta em dB; antes do primeiro ponto e depois do último, vale o valor deles. Ela se soma em dB ao volume fixo do canal, e -120 dB é silêncio. A curva é presa às batidas da música: mover um clipe não a move.
 - Campo `formatVersion` com migração automática entre versões.
@@ -209,8 +210,8 @@ O exemplo abaixo mostra um projeto completo, com campos que ainda não existem, 
       "clips": [
         {
           "id": "c1", "mediaId": "m1",
-          "startBeat": 0.0, "lengthBeats": 64.0, "sourceOffsetSamples": 960000,
-          "stretch": { "mode": "syncToProject", "originalBpm": 120.0 },
+          "startBeat": 0.0, "lengthSamples": 1536000, "sourceOffsetSamples": 960000,
+          "stretch": { "speed": 1.033333333 },
           "pitchSemitones": 0, "fadeInBeats": 0.0, "fadeOutBeats": 4.0
         }
       ],
@@ -250,13 +251,15 @@ As ferramentas se dividem em três tipos. As de **edição** são comandos do ba
 | --- | --- |
 | Leitura | `get_project`, `list_tracks`, `get_track`, `get_clip`, `list_media`, `get_analysis`, `get_mix_report` |
 | Sala | `get_queue`, `add_to_queue`, `move_in_queue`, `remove_from_queue`, `set_transition`, `play_next`. Votar, apagar o que foi aprendido e aceitar sugestões são só da pessoa (sugestão) |
-| Arranjo | `import_media`, `add_track`, `remove_track`, `create_clip`, `move_clip`, `split_clip`, `trim_clip`, `duplicate_clip`, `delete_clip`, `set_clip_fades` |
+| Arranjo | `import_media`, `add_track`, `remove_track`, `create_clip`, `move_clip`, `split_clip`, `trim_clip`, `duplicate_clip`, `delete_clip`, `set_clip_fades`, `set_clip_speed` |
 | Mixer | `set_volume`, `set_pan`, `set_mute`, `set_solo`, `route_track`, `add_bus` |
 | Efeitos | `add_effect`, `remove_effect`, `set_effect_params`, `list_effect_types` |
 | Automação | `add_automation_points`, `clear_automation` |
 | Tempo e tom | `set_project_tempo`, `set_time_signature`, `sync_clip_to_tempo`, `set_clip_pitch`, `check_key_compatibility` |
 | Emendas | `find_sections`, `splice`, `create_transition`, `separate_stems`, `suggest_mashups` (fase 3B) |
 | Sessão | `create_project`, `open_project`, `save_project`, `save_project_as`, `play`, `play_region`, `pause`, `stop`, `set_loop`, `set_metronome`, `set_snap`, `export`, `undo`, `redo` |
+
+`set_transition` e `sync_clip_to_tempo` não são um comando cada: calculam e enviam um grupo de comandos, que desfaz de uma vez ([ADR 0009](adr/0009-transicao-entre-musicas.md)).
 
 A IA não ouve o áudio. Para ela mixar, `get_mix_report` devolve números: loudness (LUFS) por faixa e no master, picos, energia por banda de frequência e conflitos de grave entre faixas (sugestão).
 
@@ -307,6 +310,7 @@ Pela roda de Camelot, combinam: o mesmo número e letra, um número acima ou aba
 | --- | --- | --- |
 | Corte seco | Troca no primeiro tempo do bloco | 0 batidas |
 | Crossfade | Abaixa A e sobe B ao mesmo tempo | 8 a 16 batidas |
+| Subida (nome provisório) | Entre velocidades distantes: A some no fim de um bloco enquanto B sobe, cada uma na sua velocidade, com um grave só de cada vez | 4 batidas juntas, cerca de 3 s no total |
 | Troca de graves | Corta os graves de B, sobe B, e na troca tira os graves de A e devolve os de B | 16 a 32 batidas |
 | Filtro | Passa-alta em A subindo até sumir enquanto B entra | 8 a 16 batidas |
 | Troca por stems | Entra a bateria de B, depois baixo, depois voz, enquanto A sai na ordem inversa | 16 a 32 batidas |
@@ -317,7 +321,7 @@ Pela roda de Camelot, combinam: o mesmo número e letra, um número acima ou aba
 
 - Músicas com até 6% de diferença tocam na mesma velocidade, esticadas antes de tocar ([ADR 0004](adr/0004-time-stretch-pre-renderizado.md)).
 - Metade e dobro contam como iguais: 70 e 140 BPM combinam.
-- Acima disso, a Sala faz um corte seco no começo de um bloco e segue na velocidade da próxima.
+- Acima disso, a Sala usa a Subida: uma música some enquanto a outra sobe, cada uma na sua velocidade, e a Sala segue na velocidade da próxima. A passagem dura cerca de 3 s (decisão do dono do projeto, 23/12/2026; a receita está no [ADR 0009](adr/0009-transicao-entre-musicas.md)).
 
 **Bibliotecas** (análise, time-stretch e separação em stems decididos; letras ainda são sugestão)
 
@@ -365,7 +369,7 @@ A música que a pessoa arrasta fica onde ela pôs, e o app reorganiza só as out
 | --- | --- |
 | Batida confiável, velocidade próxima e tons que combinam | Troca de graves |
 | Igual, mas os tons não combinam | Transição mais curta |
-| Velocidade distante | Corte seco |
+| Velocidade distante | Subida |
 | Batida duvidosa | Troca curta, sem alinhar |
 
 **“Próxima”** troca no próximo ponto bom, em poucos compassos, e não no meio de uma frase.
@@ -374,11 +378,12 @@ A música que a pessoa arrasta fica onde ela pôs, e o app reorganiza só as out
 
 **Quando a próxima não está pronta (sugestão).** Em ordem, o app:
 
-1. usa outra música já preparada;
-2. toca a próxima sem preparo, na velocidade original, com corte seco;
-3. se nenhuma outra puder tocar, termina a atual com uma saída suave e avisa.
+1. adia a troca, um bloco por vez, enquanto a atual tiver blocos;
+2. usa outra música já preparada;
+3. toca a próxima sem preparo, na velocidade original, com fade;
+4. se nenhuma outra puder tocar, termina a atual com uma saída suave e avisa.
 
-O silêncio só é aceito no terceiro caso.
+O silêncio só é aceito no quarto caso.
 
 **Erros.** Arquivo que não abre sai da fila com um aviso, e a música continua.
 
@@ -627,7 +632,7 @@ Três decisões vieram da conversa (1 a 3); as outras surgiram ao escrever este 
 | # | Decisão | Opções | Sugestão | Trava |
 | --- | --- | --- | --- | --- |
 | 1 | Download de músicas | Fora do app, ou dentro | Fora do app: o estúdio só abre arquivos que o usuário já tem. Sugerido na conversa e ainda não confirmado | Fase 1 |
-| 2 | Transição padrão | Corte seco ou suave | Suave (troca de graves) quando BPM e tom combinam; mais curta ou corte seco nos outros casos (ver “Sala simples”) | Fase 1 |
+| 2 | Transição padrão | Corte seco ou suave | Decidido em 23/12/2026: troca de graves em 16 batidas quando BPM e tom combinam. Se só o tom não combina, 8 batidas. Com velocidades distantes, a Subida ([ADR 0009](adr/0009-transicao-entre-musicas.md) e “Sala simples”) | Fase 1 |
 | 3 | Rede do modo sala | Rede local com página web e QR code; servidor na nuvem; ponto a ponto | Rede local: o PC do anfitrião serve a página da sala, convidados entram pelo celular lendo um QR code. Sem Spotify, a página local basta para a Sala com ouvintes. O login do Spotify pelo celular exige HTTPS, ainda sem solução definida, e só trava a fase 4 | Fase 1C |
 | 4 | Limite de 6 contas Spotify | Aceitar; permitir convidado sem Spotify escolhendo artistas à mão; somar Last.fm | Aceitar o limite e deixar convidado sem Spotify escolher 5 artistas à mão | Fase 4 |
 | 5 | Tecnologia da interface | JUCE nativo; React dentro do WebView do JUCE 8 | Decidido em 19/12/2026: React no WebView, porque agentes de código escrevem React melhor que UI em JUCE, e o motor continua em C++ | Fase 1 |
@@ -638,7 +643,7 @@ Três decisões vieram da conversa (1 a 3); as outras surgiram ao escrever este 
 | 10 | Motor de áudio | Próprio sobre o JUCE; Tracktion Engine | Decidido em 19/12/2026: Tracktion com correções nossas ([ADR 0003](adr/0003-tracktion-engine.md)), travado na versão atual ([ADR 0007](adr/0007-tracktion-travado.md)) | Fase 1 |
 | 11 | Guardar o gosto das pessoas | Só na sala aberta; salvar só do grupo; salvar também da pessoa | Salvar do grupo quando houver votos suficientes e da pessoa só com “lembrar de mim”, a partir dos votos no app. Conferir antes as regras do Spotify | Fase 4 |
 | 12 | Controladora física de DJ | Só mouse e teclado; aceitar controladoras MIDI | Só mouse e teclado primeiro | Fase 2 |
-| 13 | Velocidade ao longo da mixagem | Uma velocidade por grupo de músicas, com corte seco entre grupos; mudança gradual de BPM no projeto | A primeira no MVP. Hoje o projeto tem um BPM só, e mudá-lo desloca todos os clipes, inclusive os que já tocaram. A forma de gravar velocidades diferentes precisa de um ADR na tarefa F1-18 | Fase 1 |
+| 13 | Velocidade ao longo da mixagem | Uma velocidade por grupo de músicas; mudança gradual de BPM no projeto | Decidido em 23/12/2026: a primeira. De um grupo para outro, a Subida. Cada clipe guarda a sua velocidade, e o projeto terá marcas de andamento ([ADR 0009](adr/0009-transicao-entre-musicas.md)) | Fase 1 |
 | 14 | Separação em stems e letras | Spleeter, Demucs; letra pronta (LRCLIB) ou transcrita (Whisper) | Decidido em 21/12/2026: Demucs, e sem Whisper, por errar em voz cantada e pesar demais. Letras: LRCLIB (sugestão) | Fase 3B |
 
 ### Base do app: C++ com JUCE ou Rust com fastframe

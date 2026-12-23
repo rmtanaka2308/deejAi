@@ -1,3 +1,4 @@
+#include "ClipTime.h"
 #include "CommandBus.h"
 #include "CommandExecutor.h"
 #include "ValueTreeSchema.h"
@@ -1090,6 +1091,103 @@ TEST_CASE("Successive clip splits stay aligned with direct split samples", "[com
             currentClip = nextClip;
         }
     }
+}
+
+TEST_CASE("Clip speeds that are not finite or are out of range change nothing", "[command_bus]")
+{
+    Fixture f;
+    const auto before = f.bus.snapshot();
+    const auto revision = f.bus.revision();
+    for (const double speed :
+         {kNaN, kInf, -kInf, 0.0, -1.0, std::nextafter(kMinClipSpeed, 0.0), std::nextafter(kMaxClipSpeed, 2.0)})
+    {
+        CAPTURE(speed);
+        CHECK(f.bus.execute(SetClipSpeedCommand{f.clip1, speed}).error->code == ErrorCode::OutOfRange);
+        CHECK(
+            f.bus.execute(CreateClipCommand{generateId(), f.trackA, f.mediaId, 0, 0, 48000, 0, 0, speed}).error->code ==
+            ErrorCode::OutOfRange);
+        auto broken = before;
+        broken.tracks[0].clips[0].speed = speed;
+        CHECK(CommandBus::fromSnapshot(broken).error->code == ErrorCode::OutOfRange);
+    }
+    CHECK(f.bus.execute(SetClipSpeedCommand{"clip", 1.25}).error->code == ErrorCode::InvalidId);
+    CHECK(f.bus.execute(SetClipSpeedCommand{generateId(), 1.25}).error->code == ErrorCode::NotFound);
+    CHECK(f.bus.snapshot() == before);
+    CHECK(f.bus.revision() == revision);
+
+    REQUIRE(f.bus.execute(SetClipSpeedCommand{f.clip1, kMinClipSpeed}).ok);
+    CHECK(f.bus.snapshot().tracks[0].clips[0].speed == 0.666666667);
+    requireUndoRedoRoundTrip(f.bus, before, f.bus.snapshot());
+}
+
+TEST_CASE("Fades may fill a stretched clip, whatever its edges round to", "[command_bus]")
+{
+    Fixture f;
+    for (const double speed : {0.963480963, 1.25, 1.5})
+        for (std::int64_t offset = 0; offset < 20; ++offset)
+        {
+            CAPTURE(speed, offset);
+            const auto id = generateId();
+            const auto beats = [&](double extra) { return (1001 / speed + extra) * 120 / (60.0 * 48000); };
+            const auto fades = [&](double extra) {
+                return SetClipFadesCommand{id, beats(0) / 4, beats(extra) * 3 / 4};
+            };
+            REQUIRE(f.bus.execute(CreateClipCommand{id, f.trackB, f.mediaId, 0, offset, 1001, 0, 0, speed}).ok);
+            CHECK(f.bus.execute(fades(0)).ok);
+            CHECK_FALSE(f.bus.execute(fades(3)).ok);
+        }
+}
+
+TEST_CASE("A cut near the ends of a short clip leaves two parts with sound or is refused", "[command_bus]")
+{
+    Fixture f;
+    int accepted = 0, refused = 0;
+    for (const double speed : {kMinClipSpeed, 0.8, 1.0, 1.25, kMaxClipSpeed})
+        for (std::int64_t offset = 0; offset < 6; ++offset)
+            for (std::int64_t length = 1; length < 8; ++length)
+            {
+                const auto id = generateId();
+                REQUIRE(f.bus.execute(CreateClipCommand{id, f.trackB, f.mediaId, 0, offset, length, 0, 0, speed}).ok);
+                const auto before = f.bus.snapshot();
+                const auto whole = before.tracks[1].clips[0];
+                const auto heard = heardRange(whole);
+                for (int cut = 0; cut < 13; ++cut)
+                {
+                    CAPTURE(speed, offset, length, cut);
+                    const auto result = f.bus.execute(SplitClipCommand{id, generateId(), cut / 24000.0});
+                    if (!result.ok)
+                    {
+                        ++refused;
+                        REQUIRE(result.error->code == ErrorCode::OutOfRange);
+                        REQUIRE(f.bus.snapshot() == before);
+                        continue;
+                    }
+                    ++accepted;
+                    const auto after = f.bus.snapshot();
+                    const auto &left = after.tracks[1].clips.at(0), &right = after.tracks[1].clips.at(1);
+                    REQUIRE(left.lengthSamples > 0);
+                    REQUIRE(right.lengthSamples > 0);
+                    REQUIRE(heardSample(right.sourceOffsetSamples, speed) > heard.start);
+                    REQUIRE(heardSample(right.sourceOffsetSamples, speed) < heard.end);
+                    REQUIRE(left.lengthSamples + right.lengthSamples == length);
+                    REQUIRE(right.speed == whole.speed);
+                    REQUIRE(heardRange(left).start == heard.start);
+                    REQUIRE(heardRange(left).end == heardRange(right).start);
+                    REQUIRE(heardRange(right).end == heard.end);
+                    // No other sample of the original is heard closer to where the cut was asked.
+                    const auto miss = [&](std::int64_t source) {
+                        return std::abs(heardSample(source, speed) - heard.start - cut);
+                    };
+                    const auto edge = right.sourceOffsetSamples;
+                    REQUIRE(miss(edge) <= std::min(miss(edge - 1), miss(edge + 1)));
+                    REQUIRE(startSample(right.startBeat, 48000, 120) == static_cast<double>(heardRange(left).length()));
+                    REQUIRE(f.bus.undo().ok);
+                    REQUIRE(f.bus.snapshot() == before);
+                }
+                REQUIRE(f.bus.execute(DeleteClipCommand{id}).ok);
+            }
+    CHECK(accepted > 500);
+    CHECK(refused > 500);
 }
 
 TEST_CASE("ScopedTransaction only commits the transaction generation it opened", "[command_bus]")

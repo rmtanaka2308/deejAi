@@ -1,5 +1,5 @@
 #pragma once
-#include "ProjectModel.h"
+#include "ClipTime.h"
 #include <algorithm>
 #include <cmath>
 
@@ -11,14 +11,14 @@ struct ClipFades
     bool operator==(const ClipFades &) const = default;
 };
 
-// Validated, unstretched clips only. Scale before rounding so the two edges
-// keep their relative lengths, even if both exceed the entire clip.
+// Validated clips only, in samples as they are heard. Scale before rounding so the two
+// edges keep their relative lengths, even if both exceed the entire clip.
 inline ClipFades effectiveFades(const Clip &clip, int sampleRate, double bpm)
 {
     const auto in = clip.fadeInBeats;
     const auto out = clip.fadeOutBeats;
     const double samplesPerBeat = sampleRate * 60.0 / bpm;
-    const auto length = clip.lengthSamples;
+    const auto length = heardRange(clip).length();
     if ((in + out) * samplesPerBeat >= length)
     {
         const auto largest = std::max(in, out);

@@ -1,18 +1,13 @@
 #pragma once
+#include "ClipTime.h"
 #include "MasterLimiter.h"
 #include "PlaybackEngine.h"
 #include "PlaybackTransport.h"
-#include <cmath>
 #include <set>
 #include <tracktion_engine/tracktion_engine.h>
 
 namespace deejai
 {
-inline double startSample(double startBeat, int rate, double bpm)
-{
-    return std::round(startBeat * (60.0 * rate) / bpm);
-}
-
 struct PlaybackEngine::Impl
 {
     struct Source

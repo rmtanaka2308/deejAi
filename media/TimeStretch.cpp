@@ -5,6 +5,7 @@
 #pragma optimize("gt", on)
 #endif
 
+#include "ClipTime.h"
 #include "TimeStretchInternal.h"
 
 #include <algorithm>
@@ -191,7 +192,9 @@ std::int64_t stretchedLength(std::int64_t sourceSamples, double speedRatio) noex
 {
     if (sourceSamples <= 0)
         return 0;
-    return std::max<std::int64_t>(1, std::llround(static_cast<double>(sourceSamples) / speedRatio));
+    // The project counts on finding each sample of the song here, so both use the same rounding.
+    static_assert(kMinSpeedRatio == kMinClipSpeed && kMaxSpeedRatio == kMaxClipSpeed);
+    return std::max<std::int64_t>(1, heardSample(sourceSamples, speedRatio));
 }
 
 StretchResult stretchWav(const StretchOptions &options)
