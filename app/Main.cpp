@@ -35,11 +35,64 @@ std::optional<Browser::Resource> resourceFor(const juce::String &path)
     return std::nullopt;
 }
 
+class SelfTestTrace
+{
+  public:
+    void start()
+    {
+        enabled = true;
+        lastAt = startedAt = juce::Time::getMillisecondCounterHiRes();
+    }
+
+    void step(const juce::String &name, int page = 0)
+    {
+        if (!enabled)
+            return;
+        lastStep = name + (page > 1 ? " (2a pagina)" : "");
+        lastAt = juce::Time::getMillisecondCounterHiRes();
+        std::cerr << "autoteste: " << juce::roundToInt(lastAt - startedAt) << " ms - " << lastStep << std::endl;
+    }
+
+    void request(const std::string &text, int page)
+    {
+        if (!enabled)
+            return;
+        if (commandPage != page)
+        {
+            commandPage = page;
+            step("primeiro comando", page);
+        }
+        if (jobPage == page)
+            return;
+        const auto parsed = juce::JSON::parse(juce::String::fromUTF8(text.c_str()));
+        if (parsed.isObject() && parsed["op"].toString() == "startJob")
+        {
+            jobPage = page;
+            step("primeiro trabalho", page);
+        }
+    }
+
+    void timeout() const
+    {
+        const auto now = juce::Time::getMillisecondCounterHiRes();
+        std::cerr << "autoteste: tempo esgotado aos " << juce::roundToInt(now - startedAt)
+                  << " ms; ultima etapa: " << lastStep << " (" << juce::roundToInt(now - lastAt) << " ms desde ela)"
+                  << std::endl;
+    }
+
+  private:
+    bool enabled = false;
+    double startedAt = 0, lastAt = 0;
+    juce::String lastStep = "inicio";
+    int commandPage = -1, jobPage = -1;
+};
+
 class AppBrowser final : public Browser
 {
   public:
-    AppBrowser(const Browser::Options &options, deejai::CommandBus &session, deejai::BridgeServices &offered)
-        : Browser(options), bus(session), services(offered)
+    AppBrowser(const Browser::Options &options, deejai::CommandBus &session, deejai::BridgeServices &offered,
+               SelfTestTrace *selfTestTrace)
+        : Browser(options), bus(session), services(offered), trace(selfTestTrace)
     {
     }
 
@@ -109,6 +162,8 @@ class AppBrowser final : public Browser
         if (url != getResourceProviderRoot())
             return false;
         ++pageLoads;
+        if (trace != nullptr)
+            trace->step(pageLoads == 1 ? "pagina pedida" : "recarga da pagina");
         // The previous page can no longer finish its drag.
         if (bus.hasActiveTransaction())
             bus.commitTransaction();
@@ -118,6 +173,7 @@ class AppBrowser final : public Browser
     }
     deejai::CommandBus &bus;
     deejai::BridgeServices &services;
+    SelfTestTrace *trace;
     juce::String pendingChange;
     std::vector<std::pair<std::string, juce::String>> pendingJobs;
     bool inRequest = false;
@@ -130,12 +186,12 @@ class Window final : public juce::DocumentWindow
 {
   public:
     explicit Window(Browser::Options options, deejai::CommandBus &bus, deejai::BridgeServices &services,
-                    const deejai::BenchmarkOptions &benchmarkOptions = {})
+                    const deejai::BenchmarkOptions &benchmarkOptions = {}, SelfTestTrace *selfTestTrace = nullptr)
         : DocumentWindow("deejAi", juce::Colours::darkslategrey, allButtons)
     {
         setUsingNativeTitleBar(true);
         setResizable(true, false);
-        setContentOwned(new AppBrowser(options, bus, services), false);
+        setContentOwned(new AppBrowser(options, bus, services, selfTestTrace), false);
         if (benchmarkOptions.enabled)
         {
             deejai::applyWindowModeAndFocus(this, benchmarkOptions);
@@ -145,6 +201,8 @@ class Window final : public juce::DocumentWindow
             centreWithSize(640, 400);
             setVisible(true);
         }
+        if (selfTestTrace != nullptr)
+            selfTestTrace->step("janela criada");
         browser().goToURL(Browser::getResourceProviderRoot());
     }
 
@@ -176,6 +234,7 @@ class Application final : public juce::JUCEApplication, private juce::Timer, pri
         benchmark = deejai::parseBenchmarkOptions(arguments);
         if (selfTest)
         {
+            trace.start();
             setApplicationReturnValue(1);
             startTimer(30000);
         }
@@ -202,6 +261,7 @@ class Application final : public juce::JUCEApplication, private juce::Timer, pri
                                         }
                                         const juce::Component::SafePointer<AppBrowser> browser(&window->browser());
                                         const auto page = browser->pageLoads;
+                                        trace.request(text, page);
                                         browser->request(text, [browser, page, complete](const juce::String &reply) {
                                             // A late answer from the file picker may find the page closed or reloaded.
                                             if (browser != nullptr && browser->pageLoads == page)
@@ -212,11 +272,15 @@ class Application final : public juce::JUCEApplication, private juce::Timer, pri
                                     [this](const auto &, auto complete) {
                                         complete(getApplicationVersion());
                                         if (window != nullptr)
+                                        {
+                                            trace.step("versao lida", window->browser().pageLoads);
                                             window->browser().emitEventIfBrowserIsVisible("engineStatus", readyMessage);
+                                        }
                                     })
                 .withEventListener("interfaceReady", [this](const juce::var &payload) {
                     if (!selfTest || !window)
                         return;
+                    trace.step("resultado recebido", window->browser().pageLoads);
                     // CI machines may lack a sound device, so only the answer itself is required.
                     const auto transport = juce::JSON::parse(window->browser().request(R"({"op":"readTransport"})"));
                     if (!static_cast<bool>(transport["ok"]))
@@ -295,7 +359,7 @@ class Application final : public juce::JUCEApplication, private juce::Timer, pri
         services.jobs = jobs.get();
         services.transport = playback.get();
         services.chooseMediaFile = [this](auto done) { chooseMediaFile(std::move(done)); };
-        window = std::make_unique<Window>(options, bus, services, benchmark);
+        window = std::make_unique<Window>(options, bus, services, benchmark, &trace);
         const juce::Component::SafePointer<AppBrowser> browser(&window->browser());
         observer = bus.addObserver([this, browser, projectId = bus.snapshot().id](const deejai::ChangeEvent &event) {
             const auto text = juce::String::fromUTF8(deejai::encodeChange(bus, event, projectId).c_str());
@@ -436,9 +500,12 @@ class Application final : public juce::JUCEApplication, private juce::Timer, pri
     {
         if (benchmark.enabled)
             std::cerr << "Tempo esgotado no benchmark da linha do tempo." << std::endl;
+        if (selfTest)
+            trace.timeout();
         quit();
     }
     bool selfTest = false;
+    SelfTestTrace trace;
     deejai::BenchmarkOptions benchmark;
     deejai::AudioLoadSimulator audioLoad;
     juce::File tempProfileData;
