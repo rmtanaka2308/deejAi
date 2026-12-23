@@ -19,7 +19,8 @@ add_library(deejai_media STATIC
     WavReader.cpp
     WavWriter.cpp
     MediaImporter.cpp
-    ProjectAnalyses.cpp)
+    ProjectAnalyses.cpp
+    ProjectStretches.cpp)
 
 target_include_directories(deejai_media PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}")
 target_include_directories(deejai_media PRIVATE ${FFMPEG_INCLUDE_DIRS} ${ONNXRUNTIME_INCLUDE_DIR})
@@ -48,6 +49,7 @@ if(BUILD_TESTING)
         tests/MediaImporterTests.cpp
         tests/MediaRobustnessTests.cpp
         tests/StretchCacheTests.cpp
+        tests/StretchJobTests.cpp
         tests/TimeStretchTests.cpp)
 
     target_include_directories(media_tests PRIVATE
@@ -84,6 +86,7 @@ if(BUILD_TESTING)
     endif()
     add_test(NAME media.stretch COMMAND media_tests "[stretch]")
     add_test(NAME media.stretchCache COMMAND media_tests "[stretchCache]")
+    add_test(NAME media.stretchJobs COMMAND media_tests "[stretchJobs]")
     # A process of its own, so memory freed by other tests cannot hide what this one uses.
     add_test(NAME media.stretchMemory COMMAND media_tests "[stretchMemory]")
     add_test(NAME media.formats COMMAND media_tests "[formats]")

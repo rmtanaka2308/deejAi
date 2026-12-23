@@ -568,21 +568,69 @@ TEST_CASE("Background jobs give way to the threads of the rest of the app", "[jo
 #endif
     };
     Fixture f(1);
-    int background = 0, normal = 0;
-    auto heavy = job([&](JobContext &) {
-        background = priority();
-        return success();
-    });
-    heavy.background = true;
-    f.finish(f.start(std::move(heavy)));
+    int normal = 0;
     f.finish(f.start(job([&](JobContext &) {
         normal = priority();
         return success();
     })));
     CHECK(normal == priority());
-    CHECK(background < normal);
+    for (const bool urgent : {false, true})
+    {
+        int background = 0;
+        auto heavy = job([&](JobContext &) {
+            background = priority();
+            return success();
+        });
+        heavy.background = true;
+        heavy.urgent = urgent;
+        f.finish(f.start(std::move(heavy)));
+        CHECK(background < normal);
+    }
 }
 #endif
+
+TEST_CASE("Urgent jobs do not wait for the other background ones, and those waiting can change places", "[jobs]")
+{
+    Fixture f(1);
+    Gate slow, gate;
+    std::vector<int> order;
+    const auto background = [&](int number, bool urgent, Gate *hold = nullptr) {
+        auto definition = job([&order, number, urgent, hold](JobContext &) {
+            if (hold != nullptr)
+                hold->arriveAndWait();
+            if (urgent)
+                order.push_back(number); // Only the urgent thread writes here.
+            return success();
+        });
+        definition.background = definition.automatic = true;
+        definition.urgent = urgent;
+        return definition;
+    };
+    const auto analysis = f.start(background(0, false, &slow));
+    const auto waiting = f.start(background(0, false));
+    slow.waitArrival();
+    const auto first = f.start(background(1, true, &gate));
+    gate.waitArrival();
+    std::vector<Id> urgent;
+    for (int number = 2; number <= 5; ++number)
+        urgent.push_back(f.start(background(number, true)));
+
+    // Unknown, running and finished jobs in the list change nothing, and neither do the jobs left out of it.
+    f.jobs->runFirst({generateId(), first, urgent[3], urgent[1]});
+    const auto events = f.events.size();
+    CHECK(f.status(urgent[3]).state == JobState::Queued);
+    CHECK(f.events.size() == events);
+    gate.release();
+    for (const auto &id : urgent)
+        CHECK(f.finish(id).state == JobState::Done);
+    CHECK(order == std::vector{1, 5, 3, 2, 4});
+    f.jobs->runFirst({first});
+    // Neither queue takes the jobs of the other.
+    CHECK(f.status(analysis).state == JobState::Running);
+    CHECK(f.status(waiting).state == JobState::Queued);
+    slow.release();
+    CHECK(f.finish(waiting).state == JobState::Done);
+}
 
 TEST_CASE("Progress is bounded, never goes back and ignores invalid numbers", "[jobs]")
 {

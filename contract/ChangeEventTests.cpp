@@ -439,7 +439,7 @@ TEST_CASE("Dragging one of 2,000 clips sends that clip and nothing else", "[chan
 
 TEST_CASE("The documented event is the one the engine sends", "[change_event]")
 {
-    // The same text is shown in contract/README.md.
+    // The same text is applied by the interface in ui/commands.test.ts and shown in contract/README.md.
     const auto expected =
         R"({"buses":[],"clips":[{"index":0,"item":{"fadeInBeats":0,"fadeOutBeats":0,"id":"00000000-0000-4000-8000-000000000004","lengthSamples":96000,"mediaId":"00000000-0000-4000-8000-000000000001","sourceOffsetSamples":0,"startBeat":8},"trackId":"00000000-0000-4000-8000-000000000003"}],)"
         R"("curves":[{"param":"volumeDb","points":[],"targetId":"00000000-0000-4000-8000-000000000002"}],"effects":[],"masterVolumeDb":-3,"media":[],"removed":["00000000-0000-4000-8000-000000000005"],"tracks":[],"transitions":[]})";
