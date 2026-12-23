@@ -1666,7 +1666,7 @@ void ProjectSession::openBackupAsync(const std::filesystem::path &backupPath, Op
     });
 }
 
-OperationResult ProjectSession::saveProject()
+OperationResult ProjectSession::saveProject(ExternalChangePolicy)
 {
     if (impl_->exclusiveOpInFlight)
     {
@@ -1698,7 +1698,7 @@ OperationResult ProjectSession::saveProject()
     return impl_->applySaveCompletion(capturedGen, capturedRev, targetDir, std::move(ioRes));
 }
 
-void ProjectSession::saveProjectAsync(OperationCallback callback)
+void ProjectSession::saveProjectAsync(OperationCallback callback, ExternalChangePolicy)
 {
     if (impl_->exclusiveOpInFlight)
     {

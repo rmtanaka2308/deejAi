@@ -12,12 +12,18 @@ if(BUILD_TESTING)
         CrashWriterMain.cpp)
     target_link_libraries(storage_crash_writer PRIVATE storage deejai_juce_events_headless)
 
+    add_executable(storage_project_holder
+        ProjectHolderMain.cpp)
+    target_link_libraries(storage_project_holder PRIVATE storage deejai_juce_events_headless)
+
     add_executable(storage_tests
         StorageTests.cpp
         CrashRecoveryTests.cpp
+        ProjectInUseTests.cpp
         RegressionTests.cpp)
     target_link_libraries(storage_tests PRIVATE storage deejai_juce_events_headless Catch2::Catch2WithMain)
     target_compile_definitions(storage_tests PRIVATE
-        STORAGE_CRASH_WRITER_PATH="$<TARGET_FILE:storage_crash_writer>")
+        STORAGE_CRASH_WRITER_PATH="$<TARGET_FILE:storage_crash_writer>"
+        STORAGE_PROJECT_HOLDER_PATH="$<TARGET_FILE:storage_project_holder>")
     add_test(NAME storage.persistence COMMAND storage_tests)
 endif()

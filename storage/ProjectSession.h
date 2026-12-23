@@ -55,6 +55,8 @@ class ProjectSession
         // Test hooks executed on the background I/O worker thread.
         std::function<void(const std::filesystem::path &targetPath)> beforeWriteHook;
         std::function<OperationResult(const std::filesystem::path &from, const std::filesystem::path &to)> copyFileHook;
+        // Test hook: acts like a system that cannot lock a folder.
+        bool simulateNoFolderLock = false;
     };
 
     using OperationCallback = std::function<void(OperationResult)>;
@@ -87,7 +89,7 @@ class ProjectSession
     OperationResult createProject(const std::filesystem::path &targetDir, const ProjectInit &init);
     OpenResult openProject(const std::filesystem::path &projectDir);
     OpenResult openBackup(const std::filesystem::path &backupPath);
-    OperationResult saveProject();
+    OperationResult saveProject(ExternalChangePolicy policy = ExternalChangePolicy::Refuse);
     OperationResult saveProjectAs(const std::filesystem::path &targetDir);
 
     // Asynchronous operations (snapshot is copied on the message thread, I/O runs
@@ -96,7 +98,7 @@ class ProjectSession
                             OperationCallback callback = {});
     void openProjectAsync(const std::filesystem::path &projectDir, OpenCallback callback = {});
     void openBackupAsync(const std::filesystem::path &backupPath, OpenCallback callback = {});
-    void saveProjectAsync(OperationCallback callback = {});
+    void saveProjectAsync(OperationCallback callback = {}, ExternalChangePolicy policy = ExternalChangePolicy::Refuse);
     void saveProjectAsAsync(const std::filesystem::path &targetDir, OperationCallback callback = {});
 
     // Checks the configured clock and dirty state; if an autosave is due,
