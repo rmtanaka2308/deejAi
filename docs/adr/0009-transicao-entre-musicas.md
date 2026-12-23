@@ -82,13 +82,13 @@ O exemplo de `engenharia.md` guarda `originalBpm` e calcula a velocidade pelo an
 
 Depois do ajuste, o app confere as batidas marcadas. Se alguma ficar a mais de 35 ms do par (limite aprovado na escuta 1), a transição é tratada como batida duvidosa.
 
-**Subida.** É a passagem entre velocidades distantes. O dono do projeto a escolheu ouvindo dois pares, de 101 para 130 BPM e de 120 para 145:
+**Subida.** É a passagem entre velocidades distantes. O dono do projeto a escolheu ouvindo dois pares, de 101 para 130 BPM e de 120 para 145, e depois aprovou os mesmos pares ao contrário, da mais rápida para a mais lenta:
 
 - A atual some nas últimas 5 batidas do bloco.
 - A próxima entra no começo de um bloco dela, em cima de uma batida da atual, 1 batida depois do começo da saída. Ela sobe por 6 batidas.
 - As duas curvas de volume são seno ao quadrado, sem quina no começo nem no fim.
 - A próxima sobe sem os graves (abaixo de uns 170 Hz). Eles entram ao longo de 1 batida da atual, em volta do ponto em que ela acaba.
-- As 6 batidas da subida contam na música mais rápida das duas, que era a próxima nos pares ouvidos. Contadas em uma próxima mais lenta, deixariam um buraco: de 140 para 80 BPM, o volume somado cairia 13,5 dB no meio da passagem, contra 7,7 dB assim.
+- As 6 batidas da subida contam na música mais rápida das duas, seja ela a atual ou a próxima. Contadas em uma próxima mais lenta, deixariam um buraco: de 140 para 80 BPM, o volume somado cairia 13,5 dB no meio da passagem, contra 7,7 dB assim.
 
 A duração se escolhe pelas batidas da atual em que as duas soam juntas:
 
@@ -98,7 +98,7 @@ A duração se escolhe pelas batidas da atual em que as duas soam juntas:
 | **4 (padrão)** | 5 | 1 | 6 | 3,4 s | 3,0 s | Sim |
 | 8 | 10 | 2 | 12 | 6,7 s | 6,0 s | **Ainda não** |
 
-Na curta, a saída leva 3 batidas, e não 2,5, para a próxima ainda entrar em cima de uma batida. Os graves levam sempre 1 batida. Falta ouvir também a Subida para uma música mais lenta.
+Na curta, a saída leva 3 batidas, e não 2,5, para a próxima ainda entrar em cima de uma batida. Os graves levam sempre 1 batida.
 
 ### 3. A mixagem no projeto
 - **Uma faixa por música.** Volume fixo, curva e efeitos já são da faixa, e `remove_track` tira tudo de uma vez.
@@ -250,4 +250,4 @@ Programas descartáveis, fora do repositório, em Release no Windows, com o cód
 - **Caminho do PR 1:** duas músicas de cliques, de 124 e 128,7 BPM, emendadas com um crossfade de 16 batidas só com os comandos de hoje. No som renderizado, o pior par de batidas ficou a 4,8 ms, o mesmo que as marcas de 20 ms já previam.
 - **Motor:** com a música atual tocando em uma saída simulada, 12 trocas da próxima por um arquivo novo e 12 voltas, conferidas amostra por amostra. Com a mídia mantida na lista, a atual saiu inteira com 2, 42 e 202 faixas. A nova só perdeu o começo quando a troca veio 200 ms antes ou menos. Com quatro simulações ao mesmo tempo, a troca levou até 0,3 s com 42 faixas e 0,8 s com 202, e a pausa ao tirar a mídia da lista chegou a 260 ms.
 
-**Não verificado:** música de verdade fora dos pares da escuta 1, Linux, placa de som, faixas com EQ e arquivos longos no teste do motor, desfazer depois que o app usou outra música no lugar da escolhida, e se soam bem o crossfade de 3 s, a troca de graves em 16 batidas, a Subida curta, a longa e a que vai para uma música mais lenta.
+**Não verificado:** música de verdade fora dos pares da escuta 1, Linux, placa de som, faixas com EQ e arquivos longos no teste do motor, desfazer depois que o app usou outra música no lugar da escolhida, e se soam bem o crossfade de 3 s, a troca de graves em 16 batidas, a Subida curta e a longa.

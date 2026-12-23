@@ -33,7 +33,7 @@ Argumento fora da faixa ou taxas diferentes lançam `std::invalid_argument`.
 | 4 | 5 | 1 | 6 | 3,4 s |
 | 8 | 10 | 2 | 12 | 6,7 s |
 
-A saída e a entrada contam nas batidas da primeira, e a subida nas da mais rápida das duas. Os graves da segunda entram ao longo de 1 batida da primeira, em volta do ponto em que ela acaba. O dono do projeto só ouviu a de 4 batidas, e com a segunda mais rápida.
+A saída e a entrada contam nas batidas da primeira, e a subida nas da mais rápida das duas. Os graves da segunda entram ao longo de 1 batida da primeira, em volta do ponto em que ela acaba. O dono do projeto só ouviu a de 4 batidas, para uma música mais rápida e para uma mais lenta.
 
 `volumeRise(início, fim)` e `volumeFall(início, fim)` dão a forma dessas curvas como pontos `[batida, dB]` da curva de volume do projeto. O volume segue seno ao quadrado, e a curva do projeto é reta em dB entre os pontos. Com 7 pontos ela fica a até 0,5 dB dessa forma, metade do 1 dB que se começa a notar em música. Uma busca numérica não achou jeito de fazer isso com 6. Abaixo de −40 dB ela só precisa continuar abaixo, porque a outra música, quase no volume cheio, cobre. As pontas são silêncio exato e 0 dB.
 
