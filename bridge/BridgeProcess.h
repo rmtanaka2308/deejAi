@@ -39,6 +39,8 @@ class BridgeProcess
     void onEvent(EventCallback callback);
 
     // Starts the bridge process and waits until its local loopback channel is authenticated.
+    // From the monitor thread (for example a crash callback without a MessageManager), start() and
+    // restart() return false immediately, while stop() requests a stop and defers cleanup.
     bool start();
     // Stops any existing process and starts a fresh bridge process.
     bool restart();
