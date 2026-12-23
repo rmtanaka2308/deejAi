@@ -200,8 +200,11 @@ TEST_CASE("A review sees both projects and its refusal changes nothing", "[comma
         CHECK(stepsIn(current) == now);
         CHECK(stepsIn(proposed) == (undo ? Steps{} : Steps{"P1", "A1", "P2", "A2"}));
         CHECK(s.bus.snapshot() == current);
-        CHECK(s.bus.execute(add("X")).error->code == ErrorCode::ReentrancyNotAllowed);
-        CHECK(s.bus.undo().error->code == ErrorCode::ReentrancyNotAllowed);
+        for (const auto &result : {s.bus.execute(add("X")), s.bus.undo()})
+        {
+            REQUIRE_FALSE(result.ok);
+            CHECK(result.error->code == ErrorCode::ReentrancyNotAllowed);
+        }
         return HistoryDecision{"Esse trecho já tocou.", {add("X")}};
     };
     for (int attempt = 0; attempt < 2; ++attempt)
