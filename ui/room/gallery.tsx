@@ -5,23 +5,65 @@ import { StrictMode, useCallback, useReducer, useState } from 'react'
 import { createRoot } from 'react-dom/client'
 import { Room } from './Room'
 import { preview } from './rules'
-import { scenes } from './scenes'
-import type { Notice, RoomAction, RoomState } from './state'
+import { choices, scenes } from './scenes'
+import type { Notice, RoomAction, RoomState, Transition } from './state'
+import { longTransition } from './texts'
 import './gallery.css'
 
 type Scene = keyof typeof scenes
 type Demo = { state: RoomState, past: RoomState[], future: RoomState[] }
 
+const offered = scenes.editing.state.editor.suggestion
+
+/** The state after an edit, which can be undone. Any edit takes the suggestion away, because it may no longer hold. */
 function edit(state: RoomState, action: RoomAction): RoomState | undefined {
-  const say = (text: string): Notice[] => [{ id: text, tone: 'success', text, actions: ['undo'] }]
-  if (action.type === 'moveSong') {
-    const queue = preview(state.queue, action).songs.map(s => s.id === action.songId ? { ...s, fixed: true } : s)
-    return { ...state, queue, notices: [] }
+  const { queue, suggestion, editor } = state
+  const done = (queue: RoomState['queue'], text?: string): RoomState => ({
+    ...state, queue, editor: undefined, suggestion: undefined,
+    notices: text ? [{ id: text, tone: 'success', text, actions: ['undo'] }] : [],
+  })
+  const change = (songId: string, transition: Transition) =>
+    done(queue.map(s => s.id === songId ? { ...s, transition } : s), `Transição mudada para ${longTransition(transition)}.`)
+  if (action.type === 'moveSong')
+    return done(preview(queue, action).songs.map(s => s.id === action.songId ? { ...s, fixed: true } : s))
+  if (action.type === 'removeSong')
+    return done(queue.filter(s => s.id !== action.songId),
+      `${queue.find(s => s.id === action.songId)?.name} saiu da fila. O arquivo continua no computador.`)
+  if (action.type === 'applyTransition') {
+    const { type, beats } = action.transition
+    const seconds = choices[type].durations.find(d => d.beats === beats)?.seconds ?? 0
+    return change(action.songId, { type, beats, seconds })
   }
-  if (action.type === 'removeSong') {
-    const name = state.queue.find(s => s.id === action.songId)?.name
-    return { ...state, queue: state.queue.filter(s => s.id !== action.songId),
-      notices: say(`${name} saiu da fila. O arquivo continua no computador.`) }
+  if (action.type !== 'acceptSuggestion') return
+  if (editor?.suggestion) return change(editor.songId, editor.suggestion.transition)
+  if (!suggestion) return
+  const { song, transition } = suggestion
+  return done(preview(queue, { songId: song.id }).songs.map(s => s.id === song.id ? { ...s, fixed: true, transition } : s),
+    `${song.name} ficou em primeiro. ${longTransition(transition)}.`)
+}
+
+/** What changes on the screen without being an edit. */
+function look(state: RoomState, action: RoomAction): Partial<RoomState> | undefined {
+  const { playback, queue, notices, editor } = state
+  switch (action.type) {
+    case 'play': case 'pause':
+      return playback && { playback: { ...playback, state: action.type === 'play' ? 'playing' : 'paused' } }
+    case 'dismissNotice': return { notices: notices.filter(n => n.id !== action.noticeId) }
+    case 'cancelTransition': return { editor: undefined }
+    case 'editTransition': {
+      const place = queue.findIndex(s => s.id === action.songId)
+      const { transition } = queue[place]
+      return transition && { editor: { songId: action.songId, from: queue[place - 1]?.name ?? playback?.song.name ?? '', transition,
+        choices, suggestion: transition.type === 'bassSwap' ? undefined : offered } }
+    }
+    case 'dismissSuggestion': {
+      if (editor) return { editor: { ...editor, suggestion: undefined } }
+      const text = `Sugestão dispensada. ${queue[0].name} continua em primeiro.`
+      const notice: Notice = { id: text, tone: 'info', text }
+      return { suggestion: undefined, notices: [notice] }
+    }
+    case 'setSuggestions': return { suggestionsOn: action.on, notices: [],
+      suggestion: action.on && queue[1] ? { ...scenes.playing.state.suggestion!, song: queue[1] } : undefined }
   }
 }
 
@@ -34,12 +76,10 @@ function answer(demo: Demo, action: RoomAction | { type: 'open', scene: Scene })
     return { state: { ...past[0], playback }, past: past.slice(1), future: [state, ...future] }
   if (action.type === 'redo' && future.length)
     return { state: { ...future[0], playback }, past: [state, ...past], future: future.slice(1) }
-  if ((action.type === 'play' || action.type === 'pause') && playback)
-    return { ...demo, state: { ...state, playback: { ...playback, state: action.type === 'play' ? 'playing' : 'paused' } } }
-  if (action.type === 'dismissNotice')
-    return { ...demo, state: { ...state, notices: state.notices.filter(n => n.id !== action.noticeId) } }
   const next = edit(state, action)
-  return next ? { state: next, past: [state, ...past], future: [] } : demo
+  // Undoing an edit does not open the editor again.
+  return next ? { state: next, past: [{ ...state, editor: undefined }, ...past], future: [] }
+    : { ...demo, state: { ...state, ...look(state, action) } }
 }
 
 const asked = new URLSearchParams(location.search).get('cena') ?? ''

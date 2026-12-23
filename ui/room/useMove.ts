@@ -1,22 +1,35 @@
 import { useEffect, useRef, useState, type KeyboardEvent, type MouseEvent, type PointerEvent } from 'react'
-import { moveKey, moveTo, preview, startMove, type Key, type Move } from './rules'
-import type { QueuedSong, RoomAction } from './state'
+import { editKey, moveKey, moveTo, preview, startMove, type Key, type Move } from './rules'
+import type { QueuedSong, RoomAction, Suggestion } from './state'
 
 /** Moving a song: by dragging its button, or by pressing it and using the arrows. */
-export function useMove(queue: QueuedSong[], act: (action: RoomAction) => void, say: (text: string) => void) {
+export function useMove(
+  queue: QueuedSong[], act: (action: RoomAction) => void, say: (text: string) => void, suggestion?: Suggestion,
+) {
   const [move, setMove] = useState<Move>()
+  const [touched, setTouched] = useState(false)
   const list = useRef<HTMLOListElement>(null)
   const stopDrag = useRef<() => void>(undefined)
   const dragged = useRef(false)
   // A song can start to play while it is being moved, and then there is nothing left to move.
   const moving = move && queue.some(s => s.id === move.songId && !s.blocked) ? move : undefined
-  const latest = useRef({ queue, act, say, moving })
-  useEffect(() => { latest.current = { queue, act, say, moving } })
+  const latest = useRef({ queue, act, say, moving, touched })
+  useEffect(() => { latest.current = { queue, act, say, moving, touched } })
 
   // Known at once, because a quick drag can end before React draws its last step.
-  function change(next?: Move) {
-    latest.current.moving = next
+  function change(next?: Move, touched = true) {
+    Object.assign(latest.current, { moving: next, touched })
     setMove(next)
+    setTouched(touched)
+  }
+
+  /** Accepting changes the order, so there is no place left to confirm. After dismissing, the move goes on. */
+  function answer(action: RoomAction) {
+    if (action.type === 'acceptSuggestion') {
+      stopDrag.current?.()
+      change()
+    }
+    latest.current.act(action)
   }
 
   function press(key: Key) {
@@ -88,7 +101,9 @@ export function useMove(queue: QueuedSong[], act: (action: RoomAction) => void, 
   }
 
   return {
-    list, moving,
+    list, moving, answer,
+    /** Tab and Esc answer the suggestion until the first arrow or drag. */
+    keys: !!moving && !touched && !!suggestion,
     songs: moving ? preview(queue, moving).songs : queue,
     handlers: (song: QueuedSong) => ({
       onPointerDown: (event: PointerEvent) => onPointerDown(event, song.id),
@@ -99,12 +114,17 @@ export function useMove(queue: QueuedSong[], act: (action: RoomAction) => void, 
         if (latest.current.moving?.songId === song.id && press({ key: 'Enter' })) return
         event.currentTarget.focus()
         const from = startMove(queue, song.id)
-        change(from)
-        say(`Movendo ${song.name}, posição ${preview(queue, from).place} de ${queue.length}. ` +
-          'Use as setas para cima e para baixo, Enter para confirmar e Esc para cancelar.')
+        change(from, false)
+        say(`Movendo ${song.name}, posição ${preview(queue, from).place} de ${queue.length}. ` + (suggestion
+          ? 'Use as setas para cima e para baixo e Enter para confirmar. Tab aceita a sugestão e Esc a dispensa.'
+          : 'Use as setas para cima e para baixo, Enter para confirmar e Esc para cancelar.'))
       },
       onKeyDown(event: KeyboardEvent) {
-        if (press(event)) event.preventDefault()
+        const { moving, touched } = latest.current
+        const asked = moving && editKey(event, { suggestion, touched })
+        if (asked && asked !== 'cancel') answer(asked)
+        else if (!press(event)) return
+        event.preventDefault()
       },
       onBlur() { press({ key: 'Escape' }) },
     }),

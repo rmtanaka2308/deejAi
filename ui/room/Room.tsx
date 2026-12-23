@@ -3,13 +3,13 @@ import { Header } from './Header'
 import { Notices } from './Notices'
 import { Player } from './Player'
 import { AddSongs, Queue } from './Queue'
-import { announcement, screenKey } from './rules'
+import { announcement, queueSuggestion, screenKey } from './rules'
 import type { RoomAction, RoomState } from './state'
 import './room.css'
 
 /** The whole Sala screen. Keep `act` the same function between renders, or a long queue is drawn on every tick. */
 export function Room({ state, act }: { state: RoomState, act: (action: RoomAction) => void }) {
-  const { project, blocked, playback, queue, notices } = state
+  const { project, blocked, playback, queue, notices, suggestionsOn, editor } = state
   const [spoken, setSpoken] = useState('')
   const [dropping, setDropping] = useState(false)
   // Readers skip a text equal to the last one, so a repeated one gains an invisible difference.
@@ -59,7 +59,8 @@ export function Room({ state, act }: { state: RoomState, act: (action: RoomActio
       <div className="row"><AddSongs act={act} primary /></div>
     </section> : <>
       <Player playback={playback} queue={queue} blocked={blocked} act={act} />
-      <Queue queue={queue} notices={notices} canUndo={canUndo} counting={!!playback && playback.state !== 'stopped'} act={act} say={say} />
+      <Queue queue={queue} notices={notices} canUndo={canUndo} counting={!!playback && playback.state !== 'stopped'}
+        suggestionsOn={suggestionsOn} suggestion={queueSuggestion(state)} editor={editor} act={act} say={say} />
     </>}
     <p className="spoken" role="status">{spoken}</p>
   </div>
