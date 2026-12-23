@@ -110,9 +110,6 @@ TransitionPlan planTransition(const AudioAnalysis &outgoing, const AudioAnalysis
     const int beats = options.beats;
     if (beats != 8 && beats != 16 && beats != 32)
         throw std::invalid_argument("A transition has 8, 16 or 32 beats");
-    if (options.fadeOutBeats < 1 || options.fadeOutBeats > beats || options.fadeInBeats < 1 ||
-        options.fadeInBeats > beats)
-        throw std::invalid_argument("A fade has from 1 beat to the length of the transition");
     if (outgoing.sampleRate <= 0 || outgoing.sampleRate != incoming.sampleRate)
         throw std::invalid_argument("Both songs must be analyzed at the same sample rate");
 
@@ -144,16 +141,7 @@ TransitionPlan planTransition(const AudioAnalysis &outgoing, const AudioAnalysis
     const double rate = outgoing.sampleRate;
     const double outgoingBpm = 60 * rate / out.period, incomingBpm = 60 * rate / in.period;
     if (!playsTogether(speed))
-    {
-        const double end = std::min(out.start + beats * out.period, static_cast<double>(outgoing.durationSamples));
-        return FadeTransition{.outgoingFadeStart = end - options.fadeOutBeats * out.period,
-                              .outgoingEnd = end,
-                              .incomingStart = entering.front(),
-                              .incomingFade = options.fadeInBeats * in.period,
-                              .outgoingBpm = outgoingBpm,
-                              .incomingBpm = incomingBpm,
-                              .neededSpeed = speed};
-    }
+        return FadeTransition{}; // not written yet
 
     const auto heardAt = [&](std::int64_t sample) {
         return out.start + (static_cast<double>(sample) - in.start) / speed;
@@ -175,5 +163,15 @@ TransitionPlan planTransition(const AudioAnalysis &outgoing, const AudioAnalysis
                              .outgoingBpm = outgoingBpm,
                              .incomingBpm = incomingBpm,
                              .worstBeatErrorMs = worstMs};
+}
+
+std::vector<AutomationPoint> volumeRise(double, double)
+{
+    return {}; // not written yet
+}
+
+std::vector<AutomationPoint> volumeFall(double, double)
+{
+    return {}; // not written yet
 }
 } // namespace deejai::mix

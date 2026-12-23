@@ -1,11 +1,13 @@
 #pragma once
 
 #include "AudioAnalysis.h"
+#include "ProjectModel.h"
 
 #include <cstdint>
 #include <optional>
 #include <span>
 #include <variant>
+#include <vector>
 
 namespace deejai::mix
 {
@@ -19,9 +21,10 @@ struct TransitionOptions
     // Size of the blocks that the transition uses, in beats of each song: 8, 16 or 32. Songs that play together do so
     // for one block of the outgoing song.
     int beats = 16;
-    // Only for songs too far apart in speed to play together. From 1 to beats, in beats of the song that fades.
-    int fadeOutBeats = 8;
-    int fadeInBeats = 4;
+    // Only for songs too far apart in speed to line up: 2, 4 or 8 beats of the outgoing song during which both sound.
+    // The rest of the passage follows from it, see FadeTransition. The fall must fit in the block, so 8 needs beats to
+    // be 16 or more.
+    int sharedBeats = 4;
 };
 
 // The songs play together with their beats lined up.
@@ -43,17 +46,27 @@ struct AlignedTransition
     double worstBeatErrorMs = 0;
 };
 
-// The songs are too far apart in speed, so one fades out and the other fades in after it. Both play at their original
-// speed and never together.
+// The songs are too far apart in speed to line up. The incoming one rises while the outgoing one falls, both at their
+// original speed, and its bass waits until the outgoing song is over. With 4 shared beats, which is what the project
+// owner chose by listening, the fall takes 5 beats of the outgoing song, the incoming one enters 1 beat after it starts
+// and rises for 6 beats of its own. With 2 shared beats these are 3, 1 and 3, and with 8 they are 10, 2 and 12. The
+// bass always takes 1 beat.
+//
+// Every curve has the shape of volumeRise or volumeFall. The songs play at their original speed and were analyzed at
+// the same rate, so a sample lasts the same in both.
 struct FadeTransition
 {
-    // The outgoing song fades over the last beats of a block and is silent from outgoingEnd on, which is where the
-    // incoming song starts. In samples of the outgoing song.
+    // In samples of the outgoing song. It falls from outgoingFadeStart to outgoingEnd, which is the end of a block and
+    // may be past the end of the audio by less than one beat.
     double outgoingFadeStart = 0, outgoingEnd = 0;
-    // First beat of a block, where the incoming song starts to play and to fade in, and the length of that fade. In
-    // samples of the incoming song.
+    // Where incomingStart must sound: on a beat of the outgoing song.
+    double entrySample = 0;
+    // In samples of the incoming song. It starts to play and to rise on the first beat of a block.
     std::int64_t incomingStart = 0;
-    double incomingFade = 0;
+    double incomingFull = 0;
+    // The bass of the incoming song is held back until bassStart and whole from bassFull on. The end of the outgoing
+    // song falls halfway between them.
+    double bassStart = 0, bassFull = 0;
     double outgoingBpm = 0, incomingBpm = 0;
     // Speed that the incoming song would need to play together. Always outside [kMinSpeed, kMaxSpeed].
     double neededSpeed = 1;
@@ -101,4 +114,12 @@ using TransitionPlan = std::variant<AlignedTransition, FadeTransition, Refusal>;
 // the songs were analyzed at different rates.
 TransitionPlan planTransition(const media::AudioAnalysis &outgoing, const media::AudioAnalysis &incoming,
                               const TransitionOptions &options = {});
+
+// A rise from silence to 0 dB, as points for a volume curve of the project. The gain follows sine squared, which is
+// flat at both ends. The curve of the project is straight in dB between points, so this uses the fewest points that
+// stay within 0.5 dB of that shape. Below -40 dB it only stays below -40 dB, because the other song covers it. Throws
+// std::invalid_argument unless startBeat comes before endBeat.
+std::vector<AutomationPoint> volumeRise(double startBeat, double endBeat);
+// The same shape backwards, from 0 dB to silence.
+std::vector<AutomationPoint> volumeFall(double startBeat, double endBeat);
 } // namespace deejai::mix
