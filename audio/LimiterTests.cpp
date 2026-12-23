@@ -140,6 +140,17 @@ struct LimiterFixture : Fixture
             auto *context = PlaybackTestAccess::get(engine).edit->getCurrentPlaybackContext();
             return context && context->isPlaybackGraphAllocated();
         }));
+        // Tracktion maps the file on another thread and plays silence until it is ready.
+        engine.seek(rate / 2);
+        engine.play();
+        REQUIRE(waitUntil([&] {
+            Stereo heard;
+            listen(heard, block);
+            return largest(heard) > 0.01f;
+        }));
+        engine.stop();
+        Stereo tail;
+        listen(tail, block);
     }
 
     // Appends what the sound card would receive.
@@ -231,6 +242,37 @@ TEST_CASE_METHOD(LimiterFixture, "Rendered true peaks stay below -1 dBTP", "[lim
     }
 }
 
+TEST_CASE("Bright music stays below -1 dBTP at other sample rates", "[limiter]")
+{
+    // Most songs are stored at 44.1 kHz, where 20 kHz is close to the highest possible tone
+    // and the wave between samples is hardest to rebuild.
+    for (int hz : {44100, 96000})
+    {
+        CAPTURE(hz);
+        std::mt19937 rng(3);
+        const auto uniform = [&] { return rng() / 4294967296.0; };
+        Stereo audio;
+        audio[0].resize(hz / 2);
+        for (int voice = 0; voice < 60; ++voice)
+        {
+            // A third of the tones sit in the top octave edge, from 18.6 to 20 kHz.
+            const double pitch = 20000 * (voice % 3 ? uniform() : 0.93 + 0.07 * uniform());
+            const double step = tau * pitch / hz, phase = tau * uniform();
+            for (int i = 0; i < int(audio[0].size()); ++i)
+                audio[0][i] += float(0.4 * std::sin(step * i + phase));
+        }
+        audio[1] = audio[0];
+        REQUIRE(largest(audio) > fromDb(8));
+        MasterLimiter limiter(hz);
+        float *channels[]{audio[0].data(), audio[1].data()};
+        const int ready = limiter.process(channels, int(audio[0].size()), channels);
+        CHECK(ready == int(audio[0].size()) - MasterLimiter::lookAhead);
+        audio[0].resize(ready);
+        CHECK(truePeak(audio[0]) < ceiling);
+        CHECK(truePeak(audio[0]) > fromDb(-2));
+    }
+}
+
 TEST_CASE_METHOD(LimiterFixture, "Sound below the ceiling keeps every sample and its position", "[limiter]")
 {
     // The crest sits 0.2 dB under the ceiling: room for the error of any true-peak detector.
@@ -316,9 +358,11 @@ TEST_CASE_METHOD(LimiterFixture, "A sustained bass tone well above the ceiling s
         for (int i = 0; i < 2 * rate; ++i)
             channel.push_back(float(fromDb(8) * std::sin(tau * i / period)));
     load(source);
-    constexpr int frames = 20 * period;
-    const auto audio = engine.render(rate / 2, frames);
-    CHECK(truePeak(audio) < ceiling);
+    constexpr int frames = 20 * period, settling = 10 * period;
+    const auto whole = engine.render(0, settling + frames);
+    CHECK(truePeak(whole) < ceiling);
+    // A render starts at full gain. Measure the tone after the first crests brought it down.
+    const auto audio = slice(whole, settling, frames);
     // Remove the best-fitting tone and offset over whole cycles. The rest is distortion.
     double sine = 0, cosine = 0, offset = 0;
     for (int i = 0; i < frames; ++i)
@@ -464,6 +508,212 @@ TEST_CASE_METHOD(LimiterFixture, "Jumps and pauses respect the ceiling without d
     listen(heard, block);
     CHECK(engine.position().sample == 0);
     CHECK(truePeak(heard) < ceiling);
+}
+
+TEST_CASE_METHOD(LimiterFixture, "Jumps around loud bright sound never clip the converter", "[limiter]")
+{
+    constexpr int noiseStart = 3 * rate / 2, kick = 4 * rate, counterKick = 5 * rate;
+    Stereo source;
+    source[0].resize(length);
+    std::mt19937 rng(7);
+    const auto uniform = [&] { return rng() / 4294967296.0; };
+    for (int i = 0; i < noiseStart; ++i)
+        source[0][i] = float(2.5 * std::cos(tau * i / 48));
+    // Dense noise up to 20 kHz: many tones at random frequencies and phases.
+    for (int voice = 0; voice < 96; ++voice)
+    {
+        const double step = tau * 20000 * uniform() / rate, phase = tau * uniform();
+        for (int i = 0; i < noiseStart; ++i)
+            source[0][noiseStart + i] += float(0.3 * std::sin(step * i + phase));
+    }
+    for (int i = 0; i < rate / 2; ++i)
+    {
+        source[0][kick + i] = float(2 * std::cos(tau * i / 800) * std::exp(-i / 3000.0));
+        source[0][counterKick + i] = -source[0][kick + i];
+    }
+    source[1] = source[0];
+    load(source);
+    startPlayback();
+    engine.play();
+    const auto worstJump = [&](int from, int step, int count, std::initializer_list<int> targets) {
+        double worst = 0;
+        for (int i = 0; i < count; ++i)
+            for (int target : targets)
+            {
+                Stereo heard;
+                engine.seek(from + i * step);
+                for (int n = 0; n < 4; ++n)
+                    listen(heard, block);
+                REQUIRE(largest(slice(heard, 2 * block, 2 * block)) > fromDb(-6));
+                engine.seek(target);
+                for (int n = 0; n < 2; ++n)
+                    listen(heard, block);
+                worst = std::max(worst, truePeak(slice(heard, 4 * block - 64, 384)[0]));
+            }
+        return worst;
+    };
+    // Every third sample of the 1 kHz cycle, up to its full length.
+    CHECK(worstJump(1000, 3, 16, {kick, counterKick}) < ceiling);
+    // Cutting into or out of noise can raise the wave between two samples: those already heard
+    // were followed by others, and the old tail gives way at the pace of the noise. That may
+    // pass the ceiling for an instant, but never reach full scale.
+    CHECK(worstJump(noiseStart + 1000, 977, 48, {kick, counterKick}) < 1.0);
+    CHECK(worstJump(1000, 3, 16, {noiseStart + 5003, noiseStart + 9001, noiseStart + 20011}) < 1.0);
+}
+
+// Each sample tells its own place in the file, well below the ceiling.
+struct RulerFixture : LimiterFixture
+{
+    float left[2 * block]{}, right[2 * block]{};
+
+    RulerFixture()
+    {
+        Stereo source;
+        for (auto &channel : source)
+            for (int i = 0; i < length; ++i)
+                channel.push_back(float(0.7 * (i + 1) / length));
+        load(source);
+        startPlayback();
+        engine.play();
+    }
+    void process(int frames)
+    {
+        engine.process(left, right, frames, 0);
+    }
+    std::int64_t place(int frame) const
+    {
+        return std::llround(left[frame] / 0.7 * length) - 1;
+    }
+};
+
+TEST_CASE_METHOD(RulerFixture, "Transport changes inside a callback keep position and sound together", "[limiter]")
+{
+    using State = PlaybackEngine::State;
+    auto &host = PlaybackTestAccess::get(engine);
+    constexpr int first = 2 * rate, next = 3 * rate;
+    enum class Moment
+    {
+        betweenPasses,
+        beforeFinish
+    };
+    enum class Change
+    {
+        none,
+        seek,
+        seekToGraph,
+        seekTwice,
+        pause,
+        pauseAndPlay,
+        stop,
+        replaceMedia
+    };
+    for (int frames : {1, 64, block})
+        for (auto moment : {Moment::betweenPasses, Moment::beforeFinish})
+            for (auto change : {Change::none, Change::seek, Change::seekToGraph, Change::seekTwice, Change::pause,
+                                Change::pauseAndPlay, Change::stop, Change::replaceMedia})
+            {
+                CAPTURE(frames, int(moment), int(change));
+                engine.seek(rate);
+                engine.play();
+                for (int i = 0; i < 2; ++i)
+                    process(block);
+                REQUIRE(place(block - 1) == rate + 2 * block - 1);
+
+                std::int64_t target = first;
+                const auto act = [&] {
+                    switch (change)
+                    {
+                    case Change::none:
+                        break;
+                    case Change::seek:
+                        engine.seek(target = next);
+                        break;
+                    case Change::seekToGraph:
+                        // The graph is ahead of the output, so for Tracktion this is no jump at all.
+                        target = first + frames + (moment == Moment::beforeFinish ? MasterLimiter::lookAhead : 0);
+                        engine.seek(target);
+                        break;
+                    case Change::seekTwice:
+                        engine.seek(first + 1000);
+                        engine.seek(target = next);
+                        break;
+                    case Change::pause:
+                        engine.pause();
+                        break;
+                    case Change::pauseAndPlay:
+                        engine.pause();
+                        engine.play();
+                        break;
+                    case Change::stop:
+                        engine.stop();
+                        target = 0;
+                        break;
+                    case Change::replaceMedia:
+                        engine.apply(project, {media});
+                        break;
+                    }
+                };
+                // The first jump arrives after begin(), so the first pass lacks the look-ahead.
+                auto chunk = host.begin(left, right, frames);
+                engine.seek(first);
+                REQUIRE(host.pass(chunk));
+                if (moment == Moment::betweenPasses)
+                    act();
+                int passes = 1;
+                do
+                    ++passes;
+                while (host.pass(chunk));
+                // One more only when another jump replaces the first one.
+                CHECK(passes <= 3);
+                if (moment == Moment::beforeFinish)
+                    act();
+                host.finish(chunk);
+
+                const bool halted = change == Change::pause || change == Change::stop;
+                const bool applied = change == Change::none || (moment == Moment::betweenPasses && !halted);
+                // Either the change reached the graph and this chunk is its beginning, or the
+                // position waits at the target.
+                REQUIRE(engine.position().sample == target + (applied ? frames : 0));
+                REQUIRE(engine.position().state == (change == Change::pause  ? State::paused
+                                                    : change == Change::stop ? State::stopped
+                                                                             : State::playing));
+                if (halted)
+                {
+                    process(block);
+                    REQUIRE(std::abs(left[block - 1]) < 1e-5f);
+                    REQUIRE(engine.position().sample == target);
+                    engine.play();
+                }
+                for (int i = 0; i < 3; ++i)
+                {
+                    process(block);
+                    // The 4 ms transition is over and nothing was skipped or repeated.
+                    REQUIRE(place(block - 1) == engine.position().sample - 1);
+                }
+                REQUIRE(engine.position().sample == target + (applied ? frames : 0) + 3 * block);
+            }
+}
+
+TEST_CASE_METHOD(RulerFixture, "Announcing a jump before the graph receives it does not skip sound", "[limiter]")
+{
+    engine.seek(rate);
+    for (int i = 0; i < 2; ++i)
+        process(block);
+    std::int64_t heard = rate + 2 * block;
+    // The message thread may be suspended between publishing the target and posting it.
+    PlaybackTestAccess::get(engine).transport.request(4 * rate, PlaybackEngine::State::playing);
+    for (int frames : {1, 1, 17, block, 64, 1, 2 * block})
+    {
+        process(frames);
+        for (int i = 0; i < frames; ++i)
+            REQUIRE(place(i) == heard + i);
+        heard += frames;
+        REQUIRE(engine.position().sample == 4 * rate);
+    }
+    engine.seek(4 * rate);
+    process(block);
+    CHECK(place(block - 1) == 4 * rate + block - 1);
+    CHECK(engine.position().sample == 4 * rate + block);
 }
 
 TEST_CASE_METHOD(LimiterFixture, "Damaged samples never silence the output or reach it", "[limiter]")

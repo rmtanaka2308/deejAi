@@ -97,7 +97,9 @@ PlaybackEngine::Impl::Workspace::~Workspace()
 PlaybackEngine::Impl::Impl(ResolvePath fn, int size)
     : resolve(std::move(fn)), block(size),
       engine(std::make_unique<Settings>(workspace.folder), nullptr, std::make_unique<Behaviour>(transport)),
-      hosted(engine.getDeviceManager().getHostedAudioDeviceInterface())
+      hosted(engine.getDeviceManager().getHostedAudioDeviceInterface()),
+      capacity(std::max(1, size) + MasterLimiter::lookAhead), graph(2, capacity), limited(2, capacity),
+      peaks(2, capacity)
 {
     if (!resolve || block <= 0)
         throw std::invalid_argument("Invalid playback configuration");
@@ -125,12 +127,12 @@ void PlaybackEngine::Impl::open(const ProjectSnapshot &snapshot)
     {
         te::HostedAudioDeviceInterface::Parameters params;
         params.sampleRate = snapshot.sampleRate;
-        params.blockSize = block;
+        params.blockSize = capacity;
         params.inputChannels = 0;
         hosted.initialise(params);
     }
     rate = snapshot.sampleRate;
-    hosted.prepareToPlay(rate, block);
+    hosted.prepareToPlay(rate, capacity);
     edit = te::createEmptyEdit(engine, workspace.folder.getChildFile("session.tracktionedit"));
     // Keep the graph alive across pauses. Releasing it can retire nodes on audio workers.
     edit->playInStopEnabled = true;
@@ -435,6 +437,8 @@ void PlaybackEngine::prepare()
     if (!impl->edit)
         throw std::logic_error("No project loaded");
     impl->transport.prepare(impl->rate);
+    impl->limiter = MasterLimiter(impl->rate);
+    impl->available = 0;
     auto &dm = impl->engine.getDeviceManager();
     dm.dispatchPendingUpdates();
     if (auto *out = dm.getDefaultWaveOutDevice())
@@ -493,6 +497,47 @@ int PlaybackEngine::sampleRate() const noexcept
 {
     return impl->rate;
 }
+PlaybackEngine::Impl::Chunk PlaybackEngine::Impl::begin(float *left, float *right, int frames) noexcept
+{
+    transport.begin();
+    // The limiter hears a little ahead, so the graph runs ahead of the output. It gains that
+    // lead in the pass that starts or jumps, which keeps the output and the position in step.
+    const int lead = transport.jumping() && available == 0 ? MasterLimiter::lookAhead : 0;
+    return {{left, right}, frames, std::max(1, frames - available + lead)};
+}
+// Returns whether the chunk still needs sound from the graph. Only a jump that arrives after
+// begin() takes a second pass.
+bool PlaybackEngine::Impl::pass(Chunk &chunk) noexcept
+{
+    juce::AudioBuffer<float> view(graph.getArrayOfWritePointers(), 2, chunk.wanted);
+    view.clear();
+    hosted.processBlock(view, midi);
+    const auto result = transport.rendered(chunk.wanted);
+    if (result == PlaybackTransport::Pass::silent)
+        return false;
+    if (result == PlaybackTransport::Pass::restarted)
+    {
+        limiter.restart();
+        available = 0;
+    }
+    float *const out[]{limited.getWritePointer(0, available), limited.getWritePointer(1, available)};
+    float *const peak[]{peaks.getWritePointer(0, available), peaks.getWritePointer(1, available)};
+    available += limiter.process(view.getArrayOfReadPointers(), chunk.wanted, out, peak);
+    chunk.wanted = chunk.frames - available + limiter.missing();
+    return available < chunk.frames;
+}
+void PlaybackEngine::Impl::finish(const Chunk &chunk) noexcept
+{
+    for (int ch = 0; ch < 2; ++ch)
+        std::copy_n(limited.getReadPointer(ch), chunk.frames, chunk.channels[ch]);
+    // After a pause or a stop, the sound rendered ahead will never be heard.
+    const bool heard = transport.finish(chunk.channels, chunk.frames, peaks.getArrayOfReadPointers());
+    const int rest = heard ? available - chunk.frames : 0;
+    for (auto *buffer : {&limited, &peaks})
+        for (int ch = 0; ch < 2; ++ch)
+            std::copy_n(buffer->getReadPointer(ch) + available - rest, rest, buffer->getWritePointer(ch));
+    available = rest;
+}
 void PlaybackEngine::process(float *left, float *right) noexcept
 {
     process(left, right, impl->block, 0);
@@ -506,16 +551,14 @@ void PlaybackEngine::process(float *left, float *right, int frames, int outputLa
     // the final fragment. Silence padding would advance the playhead too far.
     while (frames > 0)
     {
-        const int count = std::min(frames, impl->block);
-        float *channels[]{left, right};
-        juce::AudioBuffer<float> view(channels, 2, count);
-        view.clear();
-        impl->transport.begin();
-        impl->hosted.processBlock(view, impl->midi);
-        impl->transport.finish(channels, count);
-        left += count;
-        right += count;
-        frames -= count;
+        auto chunk = impl->begin(left, right, std::min(frames, impl->block));
+        while (impl->pass(chunk))
+        {
+        }
+        impl->finish(chunk);
+        left += chunk.frames;
+        right += chunk.frames;
+        frames -= chunk.frames;
     }
 }
 
@@ -555,6 +598,14 @@ PlaybackEngine::StereoBuffer PlaybackEngine::render(std::int64_t start, int fram
     juce::AudioBuffer<float> view(channels, 2, frames);
     if (!reader || reader->lengthInSamples < frames || !reader->read(&view, 0, frames, 0, true, true))
         throw std::runtime_error("Cannot read render");
+    // A limiter of its own, so a render neither hears nor disturbs the live one. Silence at
+    // the end pushes out the frames it still holds.
+    MasterLimiter limiter(impl->rate);
+    const int ready = limiter.process(channels, frames, channels);
+    const std::array<float, MasterLimiter::lookAhead> silence{};
+    const float *const after[]{silence.data(), silence.data()};
+    float *const rest[]{channels[0] + ready, channels[1] + ready};
+    limiter.process(after, MasterLimiter::lookAhead, rest);
     return output;
 }
 } // namespace deejai
