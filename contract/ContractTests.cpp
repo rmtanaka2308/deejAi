@@ -171,9 +171,9 @@ struct SongProject
     }
     Object createClip(double startBeat, std::int64_t offset, std::int64_t length) const
     {
-        return {{"kind", "create_clip"},         {"id", clip},     {"trackId", track}, {"mediaId", media},
-                {"startBeat", startBeat},        {"fadeInBeats", 0}, {"fadeOutBeats", 0},
-                {"sourceOffsetSamples", offset}, {"lengthSamples", length}};
+        return {{"kind", "create_clip"},  {"id", clip},       {"trackId", track},  {"mediaId", media},
+                {"startBeat", startBeat}, {"fadeInBeats", 0}, {"fadeOutBeats", 0}, {"sourceOffsetSamples", offset},
+                {"lengthSamples", length}};
     }
     // Every accepted edit must also survive undo and redo.
     void edit(const Object &command)
@@ -292,7 +292,8 @@ TEST_CASE("A stretched clip ends where it stops being heard", "[clip_speed]")
     song.edit(fades(2, 1.2));
 
     const auto split = [&](double beat) {
-        return Object{{"kind", "split_clip"}, {"clipId", song.clip}, {"rightClipId", generateId()}, {"splitBeat", beat}};
+        return Object{
+            {"kind", "split_clip"}, {"clipId", song.clip}, {"rightClipId", generateId()}, {"splitBeat", beat}};
     };
     rejected(*song.bus, execute(split(3.5)), "OutOfRange", "command.splitBeat");
     song.edit({{"kind", "set_clip_speed"}, {"clipId", song.clip}, {"speed", 0.8}});
@@ -351,10 +352,10 @@ TEST_CASE("The parts of a divided clip play every sample of the whole exactly on
     {
         const bool halfSample = round % 3 == 0;
         SongProject song(halfSample ? 44100 : 48000, halfSample ? 120 : 60 + static_cast<double>(rng() % 14000) / 100);
-        auto create = song.createClip(halfSample ? 0.25 + static_cast<double>(rng() % 64) / 2
-                                                 : static_cast<double>(rng() % 100000) / 1000,
-                                      static_cast<std::int64_t>(rng() % 1'000'000),
-                                      96000 + static_cast<std::int64_t>(rng() % 3'000'000));
+        const auto start = static_cast<double>(rng() % 200);
+        const auto offset = static_cast<std::int64_t>(rng() % 1'000'000);
+        const auto length = 96000 + static_cast<std::int64_t>(rng() % 3'000'000);
+        auto create = song.createClip(halfSample ? start / 2 + 0.25 : start / 7, offset, length);
         if (stretched)
             create.emplace("stretch", Object{{"speed", 0.666667 + static_cast<double>(rng() % 833'000) / 1e6}});
         if (round % 2 == 0)
