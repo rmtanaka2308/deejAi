@@ -94,7 +94,7 @@ struct PlaybackEngine::Impl
     void commitStretched(std::map<SongAtSpeed, Source> &&);
     void map(const juce::File &);
     const Source &sourceOf(const Clip &) const;
-    bool isHeard(const juce::File &, std::int64_t ahead) const;
+    bool mayBeRead(const juce::File &, std::int64_t ahead) const;
     void notePlaces();
     void closeLater();
     void closeUnused();

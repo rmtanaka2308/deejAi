@@ -301,12 +301,15 @@ const PlaybackEngine::Impl::Source &PlaybackEngine::Impl::sourceOf(const Clip &c
     return clip.speed == 1.0 ? sources.at(clip.mediaId) : stretched.at({clip.mediaId, clip.speed});
 }
 
-// Whether the sound is in a place that a graph may read from the file, or gets there within some samples.
-bool PlaybackEngine::Impl::isHeard(const juce::File &file, std::int64_t ahead) const
+// Whether a graph may read the file now or within some samples. With the sound stopped, a play or a seek can come at
+// any moment, so any graph that has the file counts.
+bool PlaybackEngine::Impl::mayBeRead(const juce::File &file, std::int64_t ahead) const
 {
     const auto state = opened.find(file);
     if (state == opened.end() || !state->second.played)
         return false;
+    if (!edit->getTransport().isPlaying())
+        return true;
     const auto inside = [&, places = *state->second.played](std::int64_t sample) {
         return sample + ahead >= places.start && sample < places.end;
     };
@@ -518,19 +521,15 @@ void PlaybackEngine::apply(const ProjectSnapshot &snapshot, const std::vector<Id
     auto plan = impl->planMedia(snapshot, replaced);
     auto stretched = impl->planStretched(snapshot);
     auto &transport = impl->edit->getTransport();
-    const bool playing = transport.isPlaying();
     const auto affects = [&](const std::set<juce::File> &files, std::int64_t ahead) {
-        return std::ranges::any_of(files, [&](const auto &file) {
-            const auto state = impl->opened.find(file);
-            return state != impl->opened.end() && state->second.played && (!playing || impl->isHeard(file, ahead));
-        });
+        return std::ranges::any_of(files, [&](const auto &file) { return impl->mayBeRead(file, ahead); });
     };
     // Changing an open file takes the graph down, which interrupts all the sound, so it is only for what is heard.
     // A removed file stays open while a graph has it, so a song that starts while this runs is still whole. A replaced
     // one is opened again right here, and the graph that knows the new one can take 0.8 s with 202 tracks (ADR 0009).
     const bool wasContextActive = !plan.unchanged && transport.isPlayContextActive() &&
                                   (affects(plan.removed, 0) || affects(plan.invalidated, 2 * impl->rate));
-    const bool wasPlaying = wasContextActive && playing;
+    const bool wasPlaying = wasContextActive && transport.isPlaying();
     if (wasPlaying)
         impl->transport.suspendForMediaChange();
     if (wasContextActive)
