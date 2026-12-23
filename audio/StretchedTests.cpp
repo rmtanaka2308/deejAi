@@ -725,6 +725,45 @@ TEST_CASE_METHOD(PinnedSongs, "A song that starts while the engine takes it out 
     }
 }
 
+TEST_CASE_METHOD(Songs, "No graph reads a file that changes just before its song starts", "[stretchedFiles]")
+{
+    // The new graph can take 0.8 s in a large project, and the song would start in the old one.
+    const auto [seconds, interrupts] = GENERATE(std::pair{1, true}, std::pair{8, false});
+    CAPTURE(seconds);
+    const auto current = addSong(12), next = addSong(2);
+    addClip({generateId(), current, 0, 12 * rate});
+    addClip({generateId(), next, 0, 2 * rate});
+    PlaybackEngine engine(resolve, block, find);
+    start(engine, 3 * rate);
+    auto &edit = *PlaybackTestAccess::get(engine).edit;
+    project.tracks[1].clips.front().startBeat =
+        (double(engine.position().sample) / rate + seconds) * project.tempo.bpm / 60;
+    engine.apply(project);
+    pump(700);
+    struct Watch : juce::ValueTree::Listener
+    {
+        tracktion::Edit &edit;
+        std::optional<bool> hadGraph;
+        explicit Watch(tracktion::Edit &e) : edit(e)
+        {
+            edit.state.addListener(this);
+        }
+        ~Watch() override
+        {
+            edit.state.removeListener(this);
+        }
+        // The clip is made again for the new content.
+        void valueTreeChildRemoved(juce::ValueTree &, juce::ValueTree &, int) override
+        {
+            hadGraph = edit.getTransport().isPlayContextActive();
+        }
+    } watch(edit);
+    engine.apply(project, {next});
+    REQUIRE(watch.hadGraph);
+    CHECK(*watch.hadGraph == !interrupts);
+    CHECK(engine.position().state == PlaybackEngine::State::playing);
+}
+
 TEST_CASE_METHOD(PinnedSongs, "The engine rebuilds the graph by itself only when it has a file to close",
                  "[stretchedRest]")
 {
