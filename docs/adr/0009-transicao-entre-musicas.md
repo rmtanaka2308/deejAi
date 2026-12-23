@@ -6,7 +6,7 @@
 ## Resumo
 
 - A mixagem continua sendo um projeto comum, com uma faixa para cada música.
-- Músicas de velocidade parecida tocam juntas na mesma velocidade, sem mudar o tom. Quando a próxima é distante demais, a atual some aos poucos no fim de um bloco (grupo de 8, 16 ou 32 batidas), e a próxima entra em seguida na velocidade dela, também aos poucos.
+- Músicas de velocidade parecida tocam juntas na mesma velocidade, sem mudar o tom. Quando a próxima é distante demais, ela sobe na velocidade dela enquanto a atual some, no fim de um bloco (grupo de 8, 16 ou 32 batidas). As duas se cruzam por cerca de 2 segundos, com um grave só de cada vez.
 - O projeto guarda a velocidade de cada música e o ponto exato em que ela entra. Por isso abre e toca igual, mesmo sem os arquivos temporários.
 - Cada transição tem uma ficha com o tipo e a duração, para mudar depois à mão, por sugestão ou pelo chat.
 - Trocar a próxima música não corta o som, enquanto a transição não começou.
@@ -16,6 +16,8 @@
 ## O que o dono do projeto decidiu
 
 Respostas de 2026-12-23: **A nas três perguntas, com uma mudança na primeira**. Entre um grupo e outro não há corte seco, e sim um fade de saída e um de entrada. As tabelas ficam como foram apresentadas, e o resto do documento já segue as respostas. Ele também aceitou o limite do desfazer com a música tocando (diferença 3, no fim).
+
+No mesmo dia, depois da escuta 1, ele aprovou os limites de 6% e de 35 ms e trocou os dois fades pela **Subida** (nome provisório na tela), em que as músicas se cruzam em vez de tocar uma depois da outra. A receita está na parte 2.
 
 **1. O que acontece com a velocidade ao longo da mixagem?** (decisão 13 de [engenharia.md](../engenharia.md))
 
@@ -56,7 +58,8 @@ O [ADR 0004](0004-time-stretch-pre-renderizado.md) já decidiu que o esticamento
 ### 1. Andamento por trechos
 - `tempo` ganha o campo opcional `changes`, uma lista de `[batida, bpm]`. `tempo.bpm` vale do começo até a primeira marca. A mudança é em degrau e já vale na batida da marca: um clipe que começa exatamente nela está no andamento novo.
 - A primeira música de um grupo toca na velocidade original e define o BPM dele. Assim o som começa sem esperar preparo. O BPM de um grupo que já começou não muda.
-- A próxima entra no grupo se a velocidade dela ficar entre 0,94 e 1,06. Metade e dobro contam como iguais: 70 entra em um grupo de 140 com velocidade 1. Fora disso (90 e 128, por exemplo), começa outro grupo. A atual some nas últimas 8 batidas de um bloco, e a próxima começa logo depois, com fade de entrada de 4 batidas (sugestão, a ajustar ouvindo). As duas não tocam juntas, porque as batidas brigariam. A marca de andamento fica onde a próxima começa.
+- A próxima entra no grupo se a velocidade dela ficar entre 0,94 e 1,06. Metade e dobro contam como iguais: 70 entra em um grupo de 140 com velocidade 1. Fora disso (90 e 128, por exemplo), começa outro grupo, com a Subida. A marca de andamento fica onde a próxima começa, então o resto da saída da atual já é contado no andamento novo. A montagem põe mais um ponto na marca, para a curva de saída não entortar ali.
+- O limite conta sobre o original de cada música, e a próxima acompanha a atual na velocidade em que ela já está tocando. Em um grupo de 120, uma de 126 passa para uma de 114 sem trocar de grupo.
 - A conversão de batida em tempo passa a ser uma função só, em `core/`. O motor já posiciona cada clipe em segundos e não depende do andamento do Tracktion.
 
 ### 2. Velocidade no clipe
@@ -77,12 +80,30 @@ O exemplo de `engenharia.md` guarda `originalBpm` e calcula a velocidade pelo an
 | Baterista firme (varia 0,3%) | 76 ms | 20 ms | 28 ms |
 | Baterista solto (varia 0,8%) | 160 ms | 29 ms | 45 ms |
 
-Depois do ajuste, o app confere as batidas marcadas. Se alguma ficar a mais de 35 ms do par (sugestão, a ajustar ouvindo), a transição é tratada como batida duvidosa.
+Depois do ajuste, o app confere as batidas marcadas. Se alguma ficar a mais de 35 ms do par (limite aprovado na escuta 1), a transição é tratada como batida duvidosa.
+
+**Subida.** É a passagem entre velocidades distantes. O dono do projeto a escolheu ouvindo dois pares, de 101 para 130 BPM e de 120 para 145, e depois aprovou os mesmos pares ao contrário, da mais rápida para a mais lenta:
+
+- A atual some nas últimas 5 batidas do bloco.
+- A próxima entra no começo de um bloco dela, em cima de uma batida da atual, 1 batida depois do começo da saída. Ela sobe por 6 batidas.
+- As duas curvas de volume são seno ao quadrado, sem quina no começo nem no fim.
+- A próxima sobe sem os graves (abaixo de uns 170 Hz). Eles entram ao longo de 1 batida da atual, em volta do ponto em que ela acaba.
+- As 6 batidas da subida contam na música mais rápida das duas, seja ela a atual ou a próxima. Contadas em uma próxima mais lenta, deixariam um buraco: de 140 para 80 BPM, o volume somado cairia 13,5 dB no meio da passagem, contra 7,7 dB assim.
+
+A duração se escolhe pelas batidas da atual em que as duas soam juntas:
+
+| Juntas | Saída | Entrada depois de | Subida | De 101 para 130 BPM | De 120 para 145 BPM | Ouvida? |
+| --- | --- | --- | --- | --- | --- | --- |
+| 2 | 3 | 1 | 3 | 2,0 s | 1,7 s | **Ainda não** |
+| **4 (padrão)** | 5 | 1 | 6 | 3,4 s | 3,0 s | Sim |
+| 8 | 10 | 2 | 12 | 6,7 s | 6,0 s | **Ainda não** |
+
+Na curta, a saída leva 3 batidas, e não 2,5, para a próxima ainda entrar em cima de uma batida. Os graves levam sempre 1 batida.
 
 ### 3. A mixagem no projeto
 - **Uma faixa por música.** Volume fixo, curva e efeitos já são da faixa, e `remove_track` tira tudo de uma vez.
-- **O som vem só de clipes, fades e curvas.** O volume da transição usa os fades do clipe, que já tocam hoje e andam junto com ele. A troca de graves usa a curva do grave do EQ. A curva de volume fica livre para a pessoa.
-- **Ficha da transição.** O projeto ganha a lista opcional `transitions`, com `id`, `type` (`cut`, `fade`, `crossfade` ou `bassSwap`), `fromClipId`, `toClipId` e `lengthBeats`. No `fade`, `lengthBeats` é a saída da atual, e a entrada da próxima tem metade. O `cut` fica só para quem o escolher à mão. O motor ignora a ficha, então uma ficha errada nunca estraga o som. Apagar um dos clipes apaga a ficha no mesmo passo. Ao dividir, a ficha acompanha o fade: a da entrada fica na parte esquerda, que mantém o id, e a da saída passa para a direita. Se o corte cai dentro da transição, a ficha é apagada e sobram os clipes e fades.
+- **O som vem só de clipes, fades e curvas.** O volume da transição usa os fades do clipe, que já tocam hoje e andam junto com ele. A Subida é a exceção: usa a curva de volume, porque o fade do clipe é uma reta. São 7 pontos por música, que ficam a até 0,5 dB da forma aprovada, metade do que se começa a notar. A troca de graves e os graves da Subida usam a curva do grave do EQ. No resto da música, a curva de volume fica livre para a pessoa.
+- **Ficha da transição.** O projeto ganha a lista opcional `transitions`, com `id`, `type` (`cut`, `fade`, `crossfade` ou `bassSwap`), `fromClipId`, `toClipId` e `lengthBeats`. `lengthBeats` é quantas batidas da atual as duas músicas soam juntas. O `fade` é a Subida: aceita 2, 4 ou 8, e o resto da passagem sai desse número. O `cut` fica só para quem o escolher à mão. O motor ignora a ficha, então uma ficha errada nunca estraga o som. Apagar um dos clipes apaga a ficha no mesmo passo. Ao dividir, a ficha acompanha o fade: a da entrada fica na parte esquerda, que mantém o id, e a da saída passa para a direita. Se o corte cai dentro da transição, a ficha é apagada e sobram os clipes e fades.
 - **Quem monta** é um módulo novo, `mix/`: recebe o retrato do projeto, as análises e o pedido, e devolve comandos comuns, enviados em um grupo. Pessoa, sugestão (F1-26), ordem automática (F1-19) e IA (F1-24, no rascunho dela) usam o mesmo caminho. A ferramenta `set_transition` do chat também chama `mix/`. O comando que só grava a ficha tem outro nome, `set_transition_info`, e não vira ferramenta, para o chat não dizer que alongou uma virada que soa igual.
 - **Mudar a duração** primeiro prolonga a saída da música atual, o que não desloca nada. Só adianta a próxima, e tudo depois dela, se a atual não tiver mais blocos.
 - **Adiar ou adiantar uma música** desloca, sem gerar de novo, tudo o que vem depois: clipes, marcas e pontos das curvas das faixas e do master. Ao adiar, a curva da música atual segura no bloco a mais o valor que tinha no começo da transição, e nada antes dali muda. Ao adiantar, os pontos do pedaço que deixa de tocar saem junto. O app só adianta a pedido da pessoa, e avisa antes se houver ali um ajuste feito à mão.
@@ -112,7 +133,7 @@ Uma mixagem salva não muda sozinha, porque tudo o que ela usa para tocar está 
 | Situação | Transição |
 | --- | --- |
 | `Steady`, ou `LongGap` com um bloco inteiro na saída de uma e na entrada da outra | A padrão, se passar na conferência de 35 ms |
-| Batida boa, velocidades a mais de 6% | Fade de saída no fim de um bloco e fade de entrada da próxima, sem as duas juntas, com marca de andamento |
+| Batida boa, velocidades a mais de 6% | Subida no fim de um bloco, com marca de andamento |
 | `NoClearBeat`, `TempoChanges`, compasso que não é de 4 ou reprovada na conferência | Crossfade de 3 s (sugestão), sem alinhar |
 
 Na troca curta, a música sem batida confiável toca na velocidade original. O andamento do projeto só muda na próxima música com batida confiável.
@@ -149,7 +170,7 @@ Duas músicas, de 124 e 128,7 BPM, a 48 kHz. Ids encurtados, e campos no valor p
 }
 ```
 
-B toca a 124 ÷ 128,7 = 0,963 da velocidade original. A transição vai da batida 356 à 372, e os graves trocam na 364. Uma terceira música, de 90 BPM, entraria com fade e `"changes": [[804, 90]]` em `tempo`.
+B toca a 124 ÷ 128,7 = 0,963 da velocidade original. A transição vai da batida 356 à 372, e os graves trocam na 364. Uma terceira música, de 90 BPM, entraria com a Subida, 4 batidas antes do fim de um bloco de B, e `"changes": [[800, 90]]` em `tempo`.
 
 A montagem envia um grupo, “Emendar Música A e Música B”, nesta ordem:
 
@@ -177,6 +198,8 @@ Também são novos `set_clip_speed`, `remove_transition_info`, `set_tempo_change
 ## Consequências
 
 - O fade é uma reta, então o meio de um crossfade pode soar cerca de 3 dB mais baixo. Se incomodar, a F1-18 passa a usar a curva de volume.
+- Na Subida padrão, o volume somado cai cerca de 6 dB no meio da passagem nos pares aprovados, e até 7,7 dB quando a próxima é mais lenta. É conta sobre as curvas, sem contar os graves presos.
+- O volume da Subida fica na faixa, e não no clipe. No Estúdio, mover o clipe precisa levar os pontos junto, como na troca de graves.
 - Uma música feita em computador ainda pode ficar até 15 ms fora, por causa das marcas de 20 ms. Se a batida soar dupla, o próximo passo é refinar o ponto pelo próprio áudio.
 - O cache pesa mais que o previsto no ADR 0004: 92 MB por música de 4 minutos, porque o arquivo é estéreo de 32 bits. Como o motor só solta os arquivos com o som parado, uma noite de música acumula cerca de 1,4 GB por hora. O limite precisa contar com isso.
 - Uma versão do app sem estes campos recusa o projeto novo, como já acontece com as curvas.
@@ -186,32 +209,35 @@ Também são novos `set_clip_speed`, `remove_transition_info`, `set_tempo_change
 O PR 2 atualiza o documento nestes pontos:
 
 1. **Clipe esticado:** o documento usa `lengthBeats` e `originalBpm`. Aqui ficam `lengthSamples`, que o esquema já exige em todo clipe, e `speed`.
-2. **RF-13:** diz que as transições usam volume e EQ automatizados. Aqui o volume usa fades, e só o EQ usa curva.
+2. **RF-13:** diz que as transições usam volume e EQ automatizados. Aqui o volume usa fades, e a curva fica para o EQ e para a Subida.
 3. **RF-07:** promete desfazer e refazer ilimitados. Com a música tocando, fica de fora a edição que já tocou ou que toca em menos de 2 s. Como o histórico é linear, ela também segura as edições mais antigas. Parar a música libera todas.
 4. **Próxima que não está pronta:** entra a opção de adiar antes das três saídas do documento, que são sugestão.
 5. **Transição padrão:** a decisão 2 estava em aberto. Fica a troca de graves em 16 batidas.
 6. **Ferramentas do chat:** `set_transition` e `sync_clip_to_tempo` continuam na lista, mas calculam e enviam um grupo de comandos, em vez de serem um comando cada.
+7. **Velocidades distantes:** o documento manda fazer um corte seco entre grupos. Aqui é a Subida.
 
 ## Divisão em pull requests
 
 | PR | Entrega | Depende de | Linhas (estimativa, com testes) |
 | --- | --- | --- | --- |
-| 1 | **Programa de escuta.** `mix/` começa pelas contas: escolher os blocos, alinhar e conferir os 35 ms. O programa junta duas músicas do PC em um WAV, com crossfade, ou com fade se as velocidades forem distantes | – | 600 |
-| – | **Escuta 1: o dono do projeto ouve um WAV com duas músicas dele a até 6% uma da outra, e outro com duas distantes** | 1 | – |
+| 1 | `mix/` começa pelas contas: escolher os blocos, alinhar e conferir os 35 ms (#164). Um programa de escuta, fora da `main`, junta duas músicas do PC em um WAV | – | 600 |
+| – | **Escuta 1, feita em 2026-12-23:** o dono do projeto ouviu pares de músicas dele. Aprovou os que tocam juntos e escolheu a Subida para os distantes | 1 | – |
+| 1B | Subida em `mix/`: tempos, durações e pontos da curva de volume | Escuta 1 | 400 |
 | 2 | `stretch` no clipe e na divisão: modelo, comandos, contrato, salvamento | Escuta 1 | 600 |
 | 3 | Passo automático no histórico, e desfazer e refazer da tela passando pela Sala (`core/` e `contract/`) | – | 500 |
 | 4 | Motor toca o arquivo esticado no lugar certo e não corta o som ao trocar | 2 | 500 |
 | 5 | Esticar em segundo plano, com cache limitado (parte 2 da F1-17, #69) | 2 | 800 |
-| 6 | `mix/` monta crossfade, fade e corte seco no projeto, com a ficha, o tipo, a duração e o deslocamento do que vem depois | 2 | 700 |
-| 7 | Marcas de andamento e fade entre velocidades, com salvar, reabrir sem cache e recuperar | 4, 5 e 6 | 700 |
-| 8 | Troca de graves | 6 e a curva de EQ (F1-8, parte 2) | 250 |
+| 6 | `mix/` monta crossfade, Subida e corte seco no projeto, com a ficha, o tipo, a duração e o deslocamento do que vem depois. A Subida ainda não segura os graves | 1B e 2 | 700 |
+| 7 | Marcas de andamento e Subida entre velocidades, com salvar, reabrir sem cache e recuperar | 4, 5 e 6 | 700 |
+| 8 | Troca de graves, e os graves presos na Subida | 7 e a curva de EQ (F1-8, parte 2) | 300 |
 | 9 | Trocar a próxima, desfazer e refazer enquanto toca, com adiamento | 3 e 7 | 700 |
 | 10 | Ligação na tela provisória, com tipo e duração | 8, 9, análise no app (F1-16, 3B) e limitador (#152) | 500 |
 | – | **Escuta 2: no app, trocando a próxima com a música tocando** | 10 | – |
 
-- **O PR 1 usa só o que já está na `main`.** O programa registra o arquivo esticado como uma mídia comum e renderiza com o motor de hoje. Ele não grava formato nenhum, então o dono do projeto pode ouvir antes de aceitar este registro. As contas de `mix/` e os testes delas ficam. O programa e o registro da mídia esticada são descartáveis e saem no PR 6. Sem o limitador, o WAV sai 8 dB mais baixo, porque esticar aumenta os picos.
+- **O programa de escuta não entra na `main`**, porque sairia no PR 6. Ele fica no branch `feat/f1-18-programa-de-escuta`, registra o arquivo esticado como uma mídia comum e renderiza com o motor de hoje. Só as contas de `mix/` e os testes delas ficam.
+- **Enquanto não houver curva de EQ**, a Subida usa as mesmas curvas de volume, sem segurar os graves.
 - **Em paralelo:** 1 e 3 (o 3 só depois do aceite), e mais tarde 4, 5 e 6. O 2 e o 3 mexem nos mesmos arquivos de `core/` e `contract/`, então não andam juntos.
-- **Necessário para o MVP:** todos. Se o prazo apertar, o primeiro a esperar é o 8, com crossfade no lugar da troca de graves. Como o RF-20 a pede na fase 1, essa escolha cabe ao dono do projeto.
+- **Necessário para o MVP:** todos. Se o prazo apertar, o primeiro a esperar é o 8, com crossfade no lugar da troca de graves e a Subida sem segurar os graves. Como o RF-20 a pede na fase 1, essa escolha cabe ao dono do projeto.
 - **Pode ficar para depois, sem mudar o formato salvo:** avisar sobre ajustes feitos à mão, que só o Estúdio (3A) permite; oferecer “refazer esta transição” quando a análise mudar; escolher um BPM no meio do grupo para caber mais músicas (F1-19); levar as músicas junto quando a pessoa muda o BPM (3A).
 
 ## Provas
@@ -224,4 +250,4 @@ Programas descartáveis, fora do repositório, em Release no Windows, com o cód
 - **Caminho do PR 1:** duas músicas de cliques, de 124 e 128,7 BPM, emendadas com um crossfade de 16 batidas só com os comandos de hoje. No som renderizado, o pior par de batidas ficou a 4,8 ms, o mesmo que as marcas de 20 ms já previam.
 - **Motor:** com a música atual tocando em uma saída simulada, 12 trocas da próxima por um arquivo novo e 12 voltas, conferidas amostra por amostra. Com a mídia mantida na lista, a atual saiu inteira com 2, 42 e 202 faixas. A nova só perdeu o começo quando a troca veio 200 ms antes ou menos. Com quatro simulações ao mesmo tempo, a troca levou até 0,3 s com 42 faixas e 0,8 s com 202, e a pausa ao tirar a mídia da lista chegou a 260 ms.
 
-**Não verificado:** música de verdade, Linux, placa de som, faixas com EQ e arquivos longos no teste do motor, desfazer depois que o app usou outra música no lugar da escolhida, e se 6%, 35 ms, 3 s, 16 batidas e o fade de 8 e 4 batidas soam bem.
+**Não verificado:** música de verdade fora dos pares da escuta 1, Linux, placa de som, faixas com EQ e arquivos longos no teste do motor, desfazer depois que o app usou outra música no lugar da escolhida, e se soam bem o crossfade de 3 s, a troca de graves em 16 batidas, a Subida curta e a longa.
