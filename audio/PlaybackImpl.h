@@ -1,4 +1,5 @@
 #pragma once
+#include "MasterLimiter.h"
 #include "PlaybackEngine.h"
 #include "PlaybackTransport.h"
 #include <cmath>
@@ -57,6 +58,7 @@ struct PlaybackEngine::Impl
     tracktion::Engine engine;
     tracktion::HostedAudioDeviceInterface &hosted;
     juce::MidiBuffer midi;
+    MasterLimiter limiter;
     std::unique_ptr<tracktion::Edit> edit;
     int rate = 0;
     Id project;
