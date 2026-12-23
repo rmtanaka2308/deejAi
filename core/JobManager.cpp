@@ -1,4 +1,5 @@
 #include "JobManager.h"
+#include "ThreadPriority.h"
 
 #include <algorithm>
 #include <atomic>
@@ -58,6 +59,8 @@ struct QueuedJob
     Id id;
     std::shared_ptr<Ticket> ticket;
     std::function<JobOutcome(JobContext &)> run;
+    bool background = false;
+    bool automatic = false;
 };
 
 struct Record
@@ -117,7 +120,11 @@ struct JobManager::Impl
         try
         {
             for (std::size_t i = 0; i < std::max<std::size_t>(1, options.workers); ++i)
-                threads.emplace_back([this] { work(); });
+                threads.emplace_back([this] { work(false); });
+            threads.emplace_back([this] {
+                lowerThreadPriority();
+                work(true);
+            });
         }
         catch (...)
         {
@@ -180,7 +187,13 @@ struct JobManager::Impl
 
     // Worker threads.
 
-    void work();
+    void work(bool background);
+
+    // Under the mutex.
+    std::deque<QueuedJob>::iterator nextFor(bool background)
+    {
+        return std::ranges::find(queue, background, &QueuedJob::background);
+    }
 
     // Message thread.
 
@@ -364,18 +377,19 @@ bool JobContext::enterFinalStage()
     return !access_.ticket.stopRequested();
 }
 
-void JobManager::Impl::work()
+void JobManager::Impl::work(bool background)
 {
     for (;;)
     {
         QueuedJob job;
         {
             std::unique_lock lock(mutex);
-            queueChanged.wait(lock, [this] { return closing || !queue.empty(); });
+            queueChanged.wait(lock, [&] { return closing || nextFor(background) != queue.end(); });
             if (closing)
                 return;
-            job = std::move(queue.front());
-            queue.pop_front();
+            const auto next = nextFor(background);
+            job = std::move(*next);
+            queue.erase(next);
             running.push_back(job.ticket);
         }
         post(job.id, Started{});
@@ -439,7 +453,7 @@ JobManager::StartResult JobManager::start(JobDefinition definition)
     if (!definition.run)
         return JobError{ErrorCode::InternalError, "job", "The job has no body"};
     Record record;
-    record.status.id = generateId();
+    record.status.id = definition.id.empty() ? generateId() : std::move(definition.id);
     record.status.kind = definition.kind;
     record.ticket = std::make_shared<Ticket>();
     record.editsProject = definition.editsProject;
@@ -448,9 +462,14 @@ JobManager::StartResult JobManager::start(JobDefinition definition)
     impl_->records.push_back(std::move(record));
     {
         const std::lock_guard lock(impl_->mutex);
-        impl_->queue.push_back({id, ticket, std::move(definition.run)});
+        auto &queue = impl_->queue;
+        // The automatic jobs are always the last ones of the queue, so only they can be overtaken.
+        const auto place = definition.automatic ? queue.end() : std::ranges::find(queue, true, &QueuedJob::automatic);
+        queue.insert(place,
+                     QueuedJob{id, ticket, std::move(definition.run), definition.background, definition.automatic});
     }
-    impl_->queueChanged.notify_one();
+    // One may wake a thread that does not take this kind of job.
+    impl_->queueChanged.notify_all();
     impl_->announce(impl_->records.back());
     return id;
 }

@@ -36,6 +36,7 @@ enum class ErrorCode
     MediaWriteFailed,
     AudioUnavailable,
     AudioEngineUnavailable,
+    AnalysisUnavailable,
     HistoryRefused,
     InternalError,
 };

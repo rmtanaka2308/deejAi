@@ -1,0 +1,61 @@
+#pragma once
+
+#include "AudioAnalysis.h"
+#include "JobManager.h"
+#include "SongAnalyses.h"
+
+#include <filesystem>
+#include <map>
+#include <memory>
+#include <optional>
+
+namespace deejai::media
+{
+// Analyzes the songs of one open project in the background and remembers the results while it is open. Starts by itself
+// with the songs that the project already has and with each one imported afterwards. Results already in the project's
+// cache come back without running the model.
+//
+// Message thread only. Create one per project, after the project opens, and destroy it before the project is replaced
+// and before the manager: that stops its analyses.
+class ProjectAnalyses final : public SongAnalyses
+{
+  public:
+    ProjectAnalyses(JobManager &jobs, const CommandBus &bus, std::filesystem::path projectDirectory,
+                    std::filesystem::path modelPath);
+    ~ProjectAnalyses() override;
+
+    ProjectAnalyses(const ProjectAnalyses &) = delete;
+    ProjectAnalyses &operator=(const ProjectAnalyses &) = delete;
+
+    // For JobManager::Options. An analysis that someone asks for goes ahead of the automatic ones, and always checks
+    // the file again.
+    JobManager::Preparation prepare(const AnalyzeJob &request);
+    void jobChanged(const JobStatus &status);
+
+    Status read(const Id &mediaId, const std::optional<Range> &range) const override;
+
+  private:
+    struct Song
+    {
+        // The latest analysis asked for, while it is not finished. Its job writes to `found` before it ends.
+        Id jobId;
+        std::shared_ptr<AudioAnalysis> found;
+        // How the last finished one ended.
+        std::shared_ptr<const AudioAnalysis> analysis;
+        std::optional<JobError> error;
+    };
+
+    JobDefinition define(const MediaItem &media, bool automatic);
+
+    JobManager &jobs_;
+    const CommandBus &bus_;
+    const std::filesystem::path projectDirectory_;
+    const std::filesystem::path modelPath_;
+    std::map<Id, Song> songs_;
+};
+
+namespace detail
+{
+SongAnalyses::Summary summarize(const AudioAnalysis &analysis);
+}
+} // namespace deejai::media

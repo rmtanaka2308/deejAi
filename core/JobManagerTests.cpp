@@ -15,6 +15,18 @@
 #include <thread>
 #include <utility>
 
+#if defined(_WIN32)
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#include <windows.h>
+#elif defined(__linux__)
+#include <sys/resource.h>
+#endif
+
 namespace
 {
 using namespace deejai;
@@ -499,6 +511,78 @@ TEST_CASE("Replacing the project discards edits made for the previous one", "[jo
     REQUIRE(next.revision() == 0);
     REQUIRE(f.bus.revision() == 0);
 }
+
+TEST_CASE("Background jobs run one at a time and never hold the others back", "[jobs]")
+{
+    Fixture f(1);
+    Gate gate;
+    std::vector<int> order;
+    const auto background = [&](int number, bool automatic) {
+        auto definition = job([&order, number](JobContext &) {
+            order.push_back(number); // Only the background thread writes here.
+            return success();
+        });
+        definition.background = true;
+        definition.automatic = automatic;
+        return definition;
+    };
+    auto first = background(1, true);
+    first.id = generateId();
+    first.run = [&](JobContext &) {
+        order.push_back(1);
+        gate.arriveAndWait();
+        return success();
+    };
+    const auto chosen = first.id;
+    const auto running = f.start(std::move(first));
+    CHECK(running == chosen);
+    gate.waitArrival();
+    const auto second = f.start(background(2, true));
+    const auto third = f.start(background(3, true));
+    // What someone asks for goes ahead of what the app started by itself.
+    const auto asked = f.start(background(4, false));
+    const auto askedLater = f.start(background(5, false));
+
+    // The single worker still takes the other jobs, while every background job waits for the first.
+    CHECK(f.finish(f.start(job([](JobContext &) { return success(); }))).state == JobState::Done);
+    for (const auto &waiting : {second, third, asked, askedLater})
+        CHECK(f.status(waiting).state == JobState::Queued);
+    f.jobs->cancel(third);
+    CHECK(f.status(third).state == JobState::Cancelled);
+
+    gate.release();
+    for (const auto &waiting : {running, second, asked, askedLater})
+        CHECK(f.finish(waiting).state == JobState::Done);
+    CHECK(order == std::vector{1, 4, 5, 2});
+}
+
+#if defined(_WIN32) || defined(__linux__)
+TEST_CASE("Background jobs give way to the threads of the rest of the app", "[jobs]")
+{
+    // Higher means more important on both systems.
+    const auto priority = [] {
+#if defined(_WIN32)
+        return ::GetThreadPriority(::GetCurrentThread());
+#else
+        return -::getpriority(PRIO_PROCESS, 0);
+#endif
+    };
+    Fixture f(1);
+    int background = 0, normal = 0;
+    auto heavy = job([&](JobContext &) {
+        background = priority();
+        return success();
+    });
+    heavy.background = true;
+    f.finish(f.start(std::move(heavy)));
+    f.finish(f.start(job([&](JobContext &) {
+        normal = priority();
+        return success();
+    })));
+    CHECK(normal == priority());
+    CHECK(background < normal);
+}
+#endif
 
 TEST_CASE("Progress is bounded, never goes back and ignores invalid numbers", "[jobs]")
 {

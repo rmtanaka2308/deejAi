@@ -1,6 +1,7 @@
 #pragma once
 #include "CommandBus.h"
 #include "JobManager.h"
+#include "SongAnalyses.h"
 #include "Transport.h"
 #include <cstdint>
 #include <functional>
@@ -17,6 +18,7 @@ struct BridgeServices
 {
     JobManager *jobs = nullptr;
     Transport *transport = nullptr;
+    SongAnalyses *analyses = nullptr;
     // Opens the native file picker and calls back once on the message thread, with the
     // chosen absolute path in UTF-8 or nullopt when cancelled.
     std::function<void(std::function<void(std::optional<std::string>)>)> chooseMediaFile;

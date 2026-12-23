@@ -17,6 +17,17 @@ extern "C"
 #include <memory>
 #include <stdexcept>
 #include <string>
+#include <thread>
+
+#if defined(_WIN32)
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#include <windows.h>
+#endif
 
 namespace deejai::media
 {
@@ -83,7 +94,8 @@ std::vector<std::uint8_t> readPinnedModel(const std::filesystem::path &path, con
     constexpr std::uint64_t largestModel = 256U << 20;
     std::vector<std::uint8_t> bytes(static_cast<std::size_t>(std::min(file.size(), largestModel)));
     Sha256 hash;
-    for (std::size_t done = 0, got = 0; done < bytes.size(); done += got)
+    std::size_t done = 0;
+    for (std::size_t got = 0; done < bytes.size(); done += got)
     {
         control.throwIfCancelled();
         if (!file.read(bytes.data() + done, std::min<std::size_t>(bytes.size() - done, 1U << 20), got, message))
@@ -92,10 +104,39 @@ std::vector<std::uint8_t> readPinnedModel(const std::filesystem::path &path, con
             break;
         hash.update(bytes.data() + done, got);
     }
+    // The file may have become shorter meanwhile. Only what was read was checked.
+    bytes.resize(done);
     if (hash.hexDigest() != DEEJAI_BEAT_MODEL_SHA256)
         throw BeatModelUnavailable("The file is not the expected beat model");
     return bytes;
 }
+
+#if defined(_WIN32)
+// On Windows, unlike on Linux, a thread does not inherit the priority of the one that creates it. Without this, the
+// workers of an analysis in the background would compete with the sound as equals.
+OrtCustomThreadHandle startWorker(void *, OrtThreadWorkerFn work, void *argument)
+{
+    try
+    {
+        const int priority = ::GetThreadPriority(::GetCurrentThread());
+        auto worker = std::make_unique<std::thread>([=] {
+            ::SetThreadPriority(::GetCurrentThread(), priority);
+            work(argument);
+        });
+        return reinterpret_cast<OrtCustomThreadHandle>(worker.release());
+    }
+    catch (...) // The runtime turns a null worker into its own error.
+    {
+        return nullptr;
+    }
+}
+
+void joinWorker(OrtCustomThreadHandle handle)
+{
+    const std::unique_ptr<std::thread> worker(const_cast<std::thread *>(reinterpret_cast<const std::thread *>(handle)));
+    worker->join();
+}
+#endif
 
 // The runtime copies the weights, so the bytes of the file are gone before the memory peak of the analysis.
 Ort::Session openModel(const Ort::Env &env, const std::filesystem::path &path, const AnalysisControl &control)
@@ -104,6 +145,10 @@ Ort::Session openModel(const Ort::Env &env, const std::filesystem::path &path, c
     Ort::SessionOptions options;
     options.SetIntraOpNumThreads(4);
     options.DisableCpuMemArena();
+#if defined(_WIN32)
+    options.SetCustomCreateThreadFn(startWorker);
+    options.SetCustomJoinThreadFn(joinWorker);
+#endif
     return Ort::Session(env, bytes.data(), bytes.size(), options);
 }
 

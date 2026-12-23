@@ -255,7 +255,12 @@ export type SelfTestJob = {
   fail: boolean
 }
 
-export type JobRequest = SelfTestJob | ImportJob
+export type AnalyzeJob = {
+  kind: "analyze_media"
+  mediaId: string
+}
+
+export type JobRequest = SelfTestJob | ImportJob | AnalyzeJob
 
 export type StartJobRequest = {
   op: "startJob"
@@ -296,7 +301,18 @@ export type ChooseMediaFileRequest = {
   op: "chooseMediaFile"
 }
 
-export type Request = ExecuteRequest | ExecuteGroupRequest | BeginTransactionRequest | CommitTransactionRequest | UndoRequest | RedoRequest | ReadProjectRequest | StartJobRequest | ListJobsRequest | CancelJobRequest | PlayRequest | PauseRequest | StopRequest | SeekRequest | ReadTransportRequest | ChooseMediaFileRequest
+export type SampleRange = {
+  startSample: Index
+  endSample: Index
+}
+
+export type ReadAnalysisRequest = {
+  op: "readAnalysis"
+  mediaId: string
+  range?: SampleRange
+}
+
+export type Request = ExecuteRequest | ExecuteGroupRequest | BeginTransactionRequest | CommitTransactionRequest | UndoRequest | RedoRequest | ReadProjectRequest | StartJobRequest | ListJobsRequest | CancelJobRequest | PlayRequest | PauseRequest | StopRequest | SeekRequest | ReadTransportRequest | ReadAnalysisRequest | ChooseMediaFileRequest
 
 export type Mixer = {
   volumeDb: VolumeDb
@@ -370,7 +386,7 @@ export type ProjectSnapshot = {
   master: Master
 }
 
-export type ErrorCode = "InvalidId" | "DuplicateId" | "NotFound" | "InvalidValue" | "OutOfRange" | "Overflow" | "InvalidTarget" | "CircularRoute" | "EmptyGroup" | "GroupAlreadyActive" | "NoActiveGroup" | "ReentrancyNotAllowed" | "SessionChanged" | "JobUnavailable" | "MediaUnreadable" | "MediaWriteFailed" | "AudioUnavailable" | "AudioEngineUnavailable" | "HistoryRefused" | "Unavailable" | "InternalError" | "InvalidJson" | "InvalidUtf8" | "TooLarge" | "TooDeep" | "MissingField" | "UnknownField" | "WrongType" | "UnknownOperation" | "UnknownCommand"
+export type ErrorCode = "InvalidId" | "DuplicateId" | "NotFound" | "InvalidValue" | "OutOfRange" | "Overflow" | "InvalidTarget" | "CircularRoute" | "EmptyGroup" | "GroupAlreadyActive" | "NoActiveGroup" | "ReentrancyNotAllowed" | "SessionChanged" | "JobUnavailable" | "MediaUnreadable" | "MediaWriteFailed" | "AudioUnavailable" | "AudioEngineUnavailable" | "AnalysisUnavailable" | "HistoryRefused" | "Unavailable" | "InternalError" | "InvalidJson" | "InvalidUtf8" | "TooLarge" | "TooDeep" | "MissingField" | "UnknownField" | "WrongType" | "UnknownOperation" | "UnknownCommand"
 
 export type CommandError = {
   code: ErrorCode
@@ -386,7 +402,7 @@ export type ChangeEvent = {
   affectedIds: Array<string>
 }
 
-export type JobKind = "self_test" | "import_media"
+export type JobKind = "self_test" | "import_media" | "analyze_media"
 
 export type JobState = "queued" | "running" | "done" | "failed" | "cancelled"
 
@@ -401,7 +417,12 @@ export type SelfTestResult = {
   steps: Index
 }
 
-export type JobResult = SelfTestResult | ImportResult
+export type AnalyzeJobResult = {
+  kind: "analyze_media"
+  mediaId: string
+}
+
+export type JobResult = SelfTestResult | ImportResult | AnalyzeJobResult
 
 export type Job = {
   id: string
@@ -423,6 +444,46 @@ export type TransportStatus = {
   output: "ready" | "unavailable"
 }
 
+export type SongKey = {
+  tonic: "C" | "C#" | "D" | "D#" | "E" | "F" | "F#" | "G" | "G#" | "A" | "A#" | "B"
+  mode: "major" | "minor"
+  camelot: string
+  matches: Array<string>
+  agreement?: number
+}
+
+export type AnalysisSummary = {
+  sampleRate: Index
+  durationSamples: Index
+  bpm?: number
+  beatsPerBar?: Index
+  beatPattern: "steady" | "tempo_changes" | "long_gap" | "no_clear_beat"
+  steadyShare: number
+  key?: SongKey
+}
+
+export type BeatBlock = [Index, Index]
+
+export type EnergyPoint = [Index, number]
+
+export type AnalysisDetail = {
+  beats: Array<Index>
+  downbeats: Array<Index>
+  blocks8: Array<BeatBlock>
+  blocks16: Array<BeatBlock>
+  blocks32: Array<BeatBlock>
+  energy: Array<EnergyPoint>
+}
+
+export type SongAnalysis = {
+  mediaId: string
+  state: "none" | "pending" | "ready" | "failed"
+  jobId?: string
+  error?: CommandError
+  summary?: AnalysisSummary
+  detail?: AnalysisDetail
+}
+
 export type Success = {
   ok: true
   revision: Index
@@ -433,6 +494,7 @@ export type Success = {
   jobs?: Array<Job>
   jobsRevision?: Index
   transport?: TransportStatus
+  analysis?: SongAnalysis
   path?: string
   cancelled?: true
 }

@@ -310,6 +310,7 @@ void PlaybackEngine::Impl::sync(const ProjectSnapshot &snapshot)
         // Tracktion applies the change on the next message or query. Query now, so that a render or a seek
         // right after this call already finds the curves at the new tempo.
         sequence.getBpmAt({});
+        transport.tempoChanged();
     }
     std::set<Id> wantedTracks, wantedClips;
     te::AudioTrack *previous = nullptr;
@@ -416,11 +417,12 @@ void PlaybackEngine::apply(const ProjectSnapshot &snapshot, const std::vector<Id
     {
         // After unregistering the old graph, a seek is either still requested
         // or has been acknowledged by a completed callback (#84).
-        transport.setPosition(te::TimePosition::fromSamples(position().sample, impl->rate));
+        const auto next = impl->transport.next();
+        transport.setPosition(te::TimePosition::fromSamples(next, impl->rate));
         transport.ensureContextAllocated(false);
         if (wasPlaying)
         {
-            impl->transport.resume(position().sample);
+            impl->transport.resume(next);
             transport.play(false);
         }
     }
@@ -438,6 +440,7 @@ void PlaybackEngine::prepare()
     if (!impl->edit)
         throw std::logic_error("No project loaded");
     impl->transport.prepare(impl->rate);
+    impl->limiter = MasterLimiter(impl->rate);
     auto &dm = impl->engine.getDeviceManager();
     dm.dispatchPendingUpdates();
     if (auto *out = dm.getDefaultWaveOutDevice())
@@ -451,12 +454,12 @@ void PlaybackEngine::play()
 {
     if (!impl->edit)
         throw std::logic_error("No project loaded");
-    const auto pos = position();
     auto &transport = impl->edit->getTransport();
-    if (pos.state == State::playing && transport.isPlaying())
+    if (position().state == State::playing && transport.isPlaying())
         return;
-    transport.setPosition(te::TimePosition::fromSamples(pos.sample, impl->rate));
-    impl->transport.resume(pos.sample);
+    const auto next = impl->transport.next();
+    transport.setPosition(te::TimePosition::fromSamples(next, impl->rate));
+    impl->transport.resume(next);
     transport.play(false);
 }
 void PlaybackEngine::pause()
@@ -487,6 +490,7 @@ void PlaybackEngine::seek(std::int64_t sample)
         impl->edit->getCurrentPlaybackContext()->postPosition(target);
     else
         transport.setPosition(target);
+    impl->transport.confirmPosted();
 }
 PlaybackEngine::Position PlaybackEngine::position() const noexcept
 {
@@ -515,7 +519,8 @@ void PlaybackEngine::process(float *left, float *right, int frames, int outputLa
         view.clear();
         impl->transport.begin();
         impl->hosted.processBlock(view, impl->midi);
-        impl->transport.finish(channels, count);
+        impl->transport.finish(channels, count, &impl->limiter);
+        impl->limiter.process(channels, count, channels);
         left += count;
         right += count;
         frames -= count;
@@ -531,6 +536,9 @@ PlaybackEngine::StereoBuffer PlaybackEngine::render(std::int64_t start, int fram
         channel.resize(frames);
     if (impl->clips.empty())
         return output;
+    // Room for the limiter's delay, filled with silence that pushes out the last frames.
+    for (auto &channel : output)
+        channel.resize(frames + MasterLimiter::lookAhead);
     juce::TemporaryFile temp(impl->workspace.folder.getChildFile("render.wav"));
     te::Renderer::Parameters params(*impl->edit);
     params.destFile = temp.getFile();
@@ -558,6 +566,10 @@ PlaybackEngine::StereoBuffer PlaybackEngine::render(std::int64_t start, int fram
     juce::AudioBuffer<float> view(channels, 2, frames);
     if (!reader || reader->lengthInSamples < frames || !reader->read(&view, 0, frames, 0, true, true))
         throw std::runtime_error("Cannot read render");
+    // A limiter of its own, so a render neither hears nor disturbs the live one.
+    MasterLimiter(impl->rate).process(channels, frames + MasterLimiter::lookAhead, channels);
+    for (auto &channel : output)
+        channel.erase(channel.begin(), channel.begin() + MasterLimiter::lookAhead);
     return output;
 }
 } // namespace deejai

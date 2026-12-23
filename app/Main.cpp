@@ -5,6 +5,7 @@
 #include "ImportJob.h"
 #include "PlatformFile.h"
 #include "PlaybackSession.h"
+#include "ProjectAnalyses.h"
 #include "TimelineBenchmark.h"
 #include "Version.h"
 #include <algorithm>
@@ -45,7 +46,7 @@ std::filesystem::path toPath(const juce::String &path)
 // Installed beside the program, wherever that is.
 std::filesystem::path beatModelPath()
 {
-    return toPath(juce::File::getSpecialLocation(juce::File::currentExecutableFile)
+    return toPath(juce::File::getSpecialLocation(juce::File::hostApplicationPath)
                       .getSiblingFile("models/beat_this_final0.onnx")
                       .getFullPathName());
 }
@@ -395,6 +396,8 @@ class Application final : public juce::JUCEApplication, private juce::Timer, pri
             startPlayback();
         services.jobs = jobs.get();
         services.transport = playback.get();
+        analyses = std::make_unique<deejai::media::ProjectAnalyses>(*jobs, bus, projectDirectory(), beatModelPath());
+        services.analyses = analyses.get();
         services.chooseMediaFile = [this](auto done) { chooseMediaFile(std::move(done)); };
         window = std::make_unique<Window>(options, bus, services, benchmark, &trace);
         const juce::Component::SafePointer<AppBrowser> browser(&window->browser());
@@ -423,10 +426,12 @@ class Application final : public juce::JUCEApplication, private juce::Timer, pri
         window.reset();
         services.chooseMediaFile = nullptr;
         services.transport = nullptr;
+        services.analyses = nullptr;
         services.jobs = nullptr;
         // An answer from a picker that is still closing finds no session.
         services.picker = std::make_shared<deejai::BridgeServices::PickerState>();
         playback.reset();
+        analyses.reset();
         // Waits for the running jobs to stop, so nothing can ask for another update afterwards.
         jobs.reset();
         cancelPendingUpdate();
@@ -486,23 +491,31 @@ class Application final : public juce::JUCEApplication, private juce::Timer, pri
                                             const deejai::CommandBus &current) -> deejai::JobManager::Preparation {
             if (std::holds_alternative<deejai::ImportJob>(request))
                 return deejai::media::prepareImportJob(request, current, directory);
+            if (const auto *analyze = std::get_if<deejai::AnalyzeJob>(&request); analyze && analyses)
+                return analyses->prepare(*analyze);
             if (!selfTest)
                 return deejai::JobError{deejai::ErrorCode::JobUnavailable, "job.kind", "Only for the self-test"};
             return deejai::selfTestJob(std::get<deejai::SelfTestJob>(request));
         };
         options.wake = [this] { triggerAsyncUpdate(); };
         options.onChange = [this](const deejai::JobStatus &status) {
-            if (window == nullptr)
-                return;
-            const juce::Component::SafePointer<AppBrowser> browser(&window->browser());
-            const auto text = juce::String::fromUTF8(deejai::encodeJob(status).c_str());
-            // Never from inside the request that caused it.
-            juce::MessageManager::callAsync([browser, id = status.id, text] {
-                if (browser != nullptr)
-                    browser->publishJob(id, text);
-            });
+            publishJob(status);
+            if (analyses != nullptr)
+                analyses->jobChanged(status);
         };
         jobs = std::make_unique<deejai::JobManager>(bus, std::move(options));
+    }
+    void publishJob(const deejai::JobStatus &status)
+    {
+        if (window == nullptr)
+            return;
+        const juce::Component::SafePointer<AppBrowser> browser(&window->browser());
+        const auto text = juce::String::fromUTF8(deejai::encodeJob(status).c_str());
+        // Never from inside the request that caused it.
+        juce::MessageManager::callAsync([browser, id = status.id, text] {
+            if (browser != nullptr)
+                browser->publishJob(id, text);
+        });
     }
     void handleAsyncUpdate() override
     {
@@ -551,6 +564,7 @@ class Application final : public juce::JUCEApplication, private juce::Timer, pri
     deejai::ObserverToken observer = 0;
     std::unique_ptr<deejai::JobManager> jobs;
     std::unique_ptr<deejai::PlaybackSession> playback;
+    std::unique_ptr<deejai::media::ProjectAnalyses> analyses;
     // Destroyed before the bus, so a late picker answer is dropped.
     deejai::BridgeServices services;
     std::unique_ptr<juce::FileChooser> chooser;
