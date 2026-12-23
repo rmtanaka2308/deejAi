@@ -1,6 +1,6 @@
 # 0009. Como gravar e tocar a transição entre duas músicas
 
-- Estado: Proposta
+- Estado: Aceita
 - Data: 2026-12-23
 
 ## Resumo
@@ -15,7 +15,7 @@
 
 ## O que o dono do projeto decidiu
 
-Respostas de 2026-12-23: **A nas três perguntas, com uma mudança na primeira**. Entre um grupo e outro não há corte seco, e sim um fade de saída e um de entrada. As tabelas ficam como foram apresentadas, e o resto do documento já segue as respostas.
+Respostas de 2026-12-23: **A nas três perguntas, com uma mudança na primeira**. Entre um grupo e outro não há corte seco, e sim um fade de saída e um de entrada. As tabelas ficam como foram apresentadas, e o resto do documento já segue as respostas. Ele também aceitou o limite do desfazer com a música tocando (diferença 3, no fim).
 
 **1. O que acontece com a velocidade ao longo da mixagem?** (decisão 13 de [engenharia.md](../engenharia.md))
 
@@ -183,7 +183,7 @@ Também são novos `set_clip_speed`, `remove_transition_info`, `set_tempo_change
 
 ### Diferenças em relação a `engenharia.md`
 
-Se este registro for aceito, o PR 2 atualiza o documento nestes pontos:
+O PR 2 atualiza o documento nestes pontos:
 
 1. **Clipe esticado:** o documento usa `lengthBeats` e `originalBpm`. Aqui ficam `lengthSamples`, que o esquema já exige em todo clipe, e `speed`.
 2. **RF-13:** diz que as transições usam volume e EQ automatizados. Aqui o volume usa fades, e só o EQ usa curva.
