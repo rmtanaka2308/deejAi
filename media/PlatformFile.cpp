@@ -654,6 +654,16 @@ bool AtomicTempFile::flushAndClose(std::string &errorMessage)
 
 PublishStatus AtomicTempFile::publishNoOverwrite(const std::filesystem::path &targetPath, std::string &errorMessage)
 {
+    return publish(targetPath, false, errorMessage);
+}
+
+PublishStatus AtomicTempFile::publishReplacing(const std::filesystem::path &targetPath, std::string &errorMessage)
+{
+    return publish(targetPath, true, errorMessage);
+}
+
+PublishStatus AtomicTempFile::publish(const std::filesystem::path &targetPath, bool replace, std::string &errorMessage)
+{
     if (!created_ || published_)
     {
         errorMessage = "Temporary output file is not ready to publish";
@@ -670,12 +680,13 @@ PublishStatus AtomicTempFile::publishNoOverwrite(const std::filesystem::path &ta
 #if defined(_WIN32)
     // MoveFileExW without MOVEFILE_REPLACE_EXISTING atomically refuses to
     // overwrite a target that already exists (or appeared concurrently).
+    const DWORD flags = MOVEFILE_WRITE_THROUGH | (replace ? MOVEFILE_REPLACE_EXISTING : 0);
     constexpr int kMaxRetries = 4;
     int delayMs = 10;
     DWORD lastErr = ERROR_SUCCESS;
     for (int attempt = 0; attempt <= kMaxRetries; ++attempt)
     {
-        if (::MoveFileExW(longTemp.c_str(), longTarget.c_str(), MOVEFILE_WRITE_THROUGH))
+        if (::MoveFileExW(longTemp.c_str(), longTarget.c_str(), flags))
         {
             published_ = true;
             return PublishStatus::Ok;
@@ -687,7 +698,9 @@ PublishStatus AtomicTempFile::publishNoOverwrite(const std::filesystem::path &ta
             errorMessage = "Output file already exists and will not be overwritten";
             return PublishStatus::AlreadyExists;
         }
-        if (!isTransientWindowsLockError(lastErr) || attempt == kMaxRetries)
+        // Replacing a file that someone is reading fails with ERROR_ACCESS_DENIED until they close it.
+        const bool transient = isTransientWindowsLockError(lastErr) || (replace && lastErr == ERROR_ACCESS_DENIED);
+        if (!transient || attempt == kMaxRetries)
             break;
         std::this_thread::sleep_for(std::chrono::milliseconds(delayMs));
         delayMs *= 2;
@@ -697,7 +710,8 @@ PublishStatus AtomicTempFile::publishNoOverwrite(const std::filesystem::path &ta
     errorMessage = "Failed to publish output WAV file: " + formatWinError(lastErr);
     return PublishStatus::IoError;
 #else
-    // Use link() + unlink() so an existing target is never overwritten.
+    // rename() replaces the target atomically. Otherwise use link() + unlink() so an existing target is never
+    // overwritten.
     // On filesystems without hard links, fall back to Linux renameat2(RENAME_NOREPLACE).
     constexpr int kMaxRetries = 4;
     int delayMs = 10;
@@ -705,9 +719,12 @@ PublishStatus AtomicTempFile::publishNoOverwrite(const std::filesystem::path &ta
     bool published = false;
     for (int attempt = 0; attempt <= kMaxRetries; ++attempt)
     {
-        if (::link(longTemp.c_str(), longTarget.c_str()) == 0)
+        const int result =
+            replace ? ::rename(longTemp.c_str(), longTarget.c_str()) : ::link(longTemp.c_str(), longTarget.c_str());
+        if (result == 0)
         {
-            ::unlink(longTemp.c_str());
+            if (!replace)
+                ::unlink(longTemp.c_str());
             published = true;
             break;
         }
@@ -718,7 +735,7 @@ PublishStatus AtomicTempFile::publishNoOverwrite(const std::filesystem::path &ta
             errorMessage = "Output file already exists and will not be overwritten";
             return PublishStatus::AlreadyExists;
         }
-        if (lastErr == EPERM || lastErr == EOPNOTSUPP || lastErr == ENOTSUP)
+        if (!replace && (lastErr == EPERM || lastErr == EOPNOTSUPP || lastErr == ENOTSUP))
         {
 #if defined(__linux__)
             if (::renameat2(AT_FDCWD, longTemp.c_str(), AT_FDCWD, longTarget.c_str(), RENAME_NOREPLACE) == 0)
