@@ -86,7 +86,7 @@ std::string readRawFile(const std::filesystem::path &path)
 void populateRandomProject(CommandBus &bus, std::uint32_t seed, int steps)
 {
     std::mt19937 rng(seed);
-    std::uniform_int_distribution<int> opDist(0, 15);
+    std::uniform_int_distribution<int> opDist(0, 16);
     std::uniform_real_distribution<double> volDist(kMinVolumeDb, kMaxVolumeDb);
     std::uniform_real_distribution<double> panDist(kMinPan, kMaxPan);
     std::uniform_real_distribution<double> bpmDist(kMinBpm, kMaxBpm);
@@ -239,6 +239,13 @@ void populateRandomProject(CommandBus &bus, std::uint32_t seed, int steps)
             if (bus.canRedo())
                 bus.redo();
             break;
+        case 16:
+            bus.execute(AddAutomationPointsCommand{
+                snap.tracks.empty() ? Id{kMasterOutputId}
+                                    : snap.tracks[static_cast<std::size_t>(rng()) % snap.tracks.size()].id,
+                "volumeDb",
+                {{beatDist(rng), volDist(rng)}, {256.0 + beatDist(rng), volDist(rng)}}});
+            break;
         }
     }
 }
@@ -258,6 +265,12 @@ TEST_CASE("Round-trip preserves random projects, oversized fades, UTF-8 text, an
         REQUIRE_FALSE(session.hasUnsavedChanges());
 
         populateRandomProject(session.bus(), seed, 80);
+
+        // Fractional points prove that the text keeps the exact values of the grid.
+        REQUIRE(session.bus()
+                    .execute(AddAutomationPointsCommand{
+                        std::string(kMasterOutputId), "volumeDb", {{1.0 / 3, -2.0 / 3}, {16.1, -120}}})
+                    .ok);
 
         // Explicitly guarantee at least one clip has fades exceeding its duration
         // via split, trim, and tempo drop (cannot be reconstructed via commands).
@@ -297,6 +310,60 @@ TEST_CASE("Round-trip preserves random projects, oversized fades, UTF-8 text, an
         const std::string secondJson = readRawFile(jsonPath);
         REQUIRE(secondJson == firstJson);
     }
+}
+
+TEST_CASE("A v1 project without automation opens the same and saves no empty fields", "[storage]")
+{
+    TempDir temp;
+    const auto dir = temp.path / "old";
+    // Frozen text from before automation existed, in the layout the app writes.
+    const std::string text = R"({
+  "buses": [],
+  "formatVersion": 1,
+  "id": "00000000-0000-4000-8000-000000000001",
+  "master": {
+    "effects": [],
+    "volumeDb": -3
+  },
+  "media": [],
+  "name": "Mix",
+  "sampleRate": 48000,
+  "tempo": {
+    "bpm": 120,
+    "timeSignature": [
+      4,
+      4
+    ]
+  },
+  "tracks": [
+    {
+      "clips": [],
+      "effects": [],
+      "id": "00000000-0000-4000-8000-000000000003",
+      "mixer": {
+        "mute": false,
+        "output": "master",
+        "pan": 0,
+        "solo": false,
+        "volumeDb": -6
+      },
+      "name": "A"
+    }
+  ]
+}
+)";
+    writeRawFile(dir / utf8ToPath(kProjectFileName), text);
+    ProjectSession session;
+    REQUIRE(session.openProject(dir).ok);
+    REQUIRE(session.bus().snapshot().tracks.at(0).automation.empty());
+    REQUIRE(session.bus().snapshot().master.automation.empty());
+    const auto track = session.bus().snapshot().tracks[0].id;
+    REQUIRE(session.bus().execute(AddAutomationPointsCommand{track, "volumeDb", {{4, -6}}}).ok);
+    REQUIRE(session.saveProject().ok);
+    REQUIRE(readRawFile(dir / utf8ToPath(kProjectFileName)).find("\"automation\"") != std::string::npos);
+    REQUIRE(session.bus().execute(ClearAutomationCommand{track, "volumeDb"}).ok);
+    REQUIRE(session.saveProject().ok);
+    REQUIRE(readRawFile(dir / utf8ToPath(kProjectFileName)) == text);
 }
 
 TEST_CASE("JSON integer precision boundary refuses integers above 2^53-1 without rounding", "[storage]")
@@ -365,6 +432,35 @@ TEST_CASE("Bad and corrupted files fail cleanly without altering the active sess
         const auto badDir = temp.path / "empty";
         writeRawFile(badDir / utf8ToPath(kProjectFileName), "");
         assertOpenFailsUnchanged(badDir, StorageErrorCode::EmptyFile);
+    }
+
+    SECTION("Automation out of order, repeated, off the grid, empty or malformed")
+    {
+        const auto badDir = temp.path / "automation";
+        const auto openWith = [&](const char *curves, StorageErrorCode code) {
+            INFO(curves);
+            for (const bool onTrack : {true, false})
+            {
+                auto root = wire::parse(validJson).object();
+                auto channel = onTrack ? root.at("tracks").array().at(0).object() : root.at("master").object();
+                channel["automation"] = wire::parse(curves);
+                if (onTrack)
+                    root["tracks"] = wire::Array{channel};
+                else
+                    root["master"] = channel;
+                writeRawFile(badDir / utf8ToPath(kProjectFileName), wire::encodePretty(root, 2));
+                assertOpenFailsUnchanged(badDir, code);
+            }
+        };
+        constexpr auto model = StorageErrorCode::ModelValidationFailed;
+        openWith(R"([{"param":"volumeDb","points":[[2,0],[1,0]]}])", model);
+        openWith(R"([{"param":"volumeDb","points":[[1,0],[1,-6]]}])", model);
+        openWith(R"([{"param":"volumeDb","points":[[1.0000000001,0]]}])", model);
+        openWith(R"([{"param":"volumeDb","points":[[1,12.5]]}])", model);
+        openWith(R"([{"param":"volumeDb","points":[]}])", model);
+        openWith(R"([{"param":"unknown","points":[[1,0]]}])", model);
+        openWith(R"([{"param":"volumeDb","points":[[1]]}])", StorageErrorCode::SchemaViolation);
+        openWith(R"([{"param":"volumeDb","points":[[1,0]],"shape":"line"}])", StorageErrorCode::UnknownField);
     }
 
     SECTION("Truncated at multiple offsets")

@@ -92,6 +92,23 @@ struct Clip
     bool operator==(const Clip &) const = default;
 };
 
+struct AutomationPoint
+{
+    double beat = 0.0;
+    double value = 0.0;
+
+    bool operator==(const AutomationPoint &) const = default;
+};
+
+struct AutomationCurve
+{
+    std::string param;
+    // Never empty, on the numeric grid and in strictly increasing beat order.
+    std::vector<AutomationPoint> points;
+
+    bool operator==(const AutomationCurve &) const = default;
+};
+
 struct Track
 {
     Id id;
@@ -99,6 +116,7 @@ struct Track
     Mixer mixer{};
     std::vector<Effect> effects;
     std::vector<Clip> clips;
+    std::vector<AutomationCurve> automation{};
 
     bool operator==(const Track &) const = default;
 };
@@ -117,6 +135,7 @@ struct Master
 {
     double volumeDb = 0.0;
     std::vector<Effect> effects;
+    std::vector<AutomationCurve> automation{};
 
     bool operator==(const Master &) const = default;
 };

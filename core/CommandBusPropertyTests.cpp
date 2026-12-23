@@ -42,6 +42,26 @@ bool hasCycle(const std::vector<Bus> &buses)
     return false;
 }
 
+void assertAutomationInvariants(const std::vector<AutomationCurve> &curves)
+{
+    REQUIRE(curves.size() <= 1);
+    for (const auto &curve : curves)
+    {
+        REQUIRE(curve.param == "volumeDb");
+        REQUIRE_FALSE(curve.points.empty());
+        double previous = -1.0;
+        for (const auto &point : curve.points)
+        {
+            REQUIRE(point.beat > previous);
+            previous = point.beat;
+            REQUIRE(point.beat == quantizeDouble(point.beat));
+            REQUIRE(point.value == quantizeDouble(point.value));
+            REQUIRE(point.value >= kMinVolumeDb);
+            REQUIRE(point.value <= kMaxVolumeDb);
+        }
+    }
+}
+
 void assertModelInvariants(const ProjectSnapshot &snap)
 {
     std::unordered_set<Id> ids;
@@ -98,9 +118,11 @@ void assertModelInvariants(const ProjectSnapshot &snap)
         REQUIRE((b.mixer.output == kMasterOutputId || busIds.contains(b.mixer.output)));
     }
 
+    assertAutomationInvariants(snap.master.automation);
     for (const auto &t : snap.tracks)
     {
         checkUniqueUuid(t.id);
+        assertAutomationInvariants(t.automation);
         REQUIRE(std::isfinite(t.mixer.volumeDb));
         REQUIRE(t.mixer.volumeDb >= kMinVolumeDb);
         REQUIRE(t.mixer.volumeDb <= kMaxVolumeDb);
@@ -193,7 +215,7 @@ std::vector<std::pair<Id, Id>> collectAllEffects(const ProjectSnapshot &snap)
 
 Command randomCommand(std::mt19937_64 &rng, std::uint64_t seed, std::uint64_t &idCounter, const ProjectSnapshot &snap)
 {
-    std::uniform_int_distribution<int> opDist(0, 29);
+    std::uniform_int_distribution<int> opDist(0, 32);
     const int op = opDist(rng);
     const auto nextId = [&]() { return deterministicUuid(seed, idCounter); };
 
@@ -250,6 +272,14 @@ Command randomCommand(std::mt19937_64 &rng, std::uint64_t seed, std::uint64_t &i
             owners.push_back(b.id);
         std::uniform_int_distribution<std::size_t> d(0, owners.size() - 1);
         return owners[d(rng)];
+    };
+    // Includes buses, which must refuse automation.
+    const auto randomPoints = [&](const Id &targetId) {
+        std::vector<AutomationPoint> points;
+        const int count = 1 + static_cast<int>(rng() % 4);
+        for (int i = 0; i < count; ++i)
+            points.push_back({static_cast<double>(rng() % 32) * 0.25, -60.0 + static_cast<double>(rng() % 74)});
+        return AddAutomationPointsCommand{targetId, "volumeDb", std::move(points)};
     };
     const auto pickChannel = [&]() -> Id {
         std::vector<Id> ch;
@@ -453,6 +483,22 @@ Command randomCommand(std::mt19937_64 &rng, std::uint64_t seed, std::uint64_t &i
         if (rng() % 2 == 0)
             return SetPanCommand{std::string(kMasterOutputId), 0.5};
         return RemoveTrackCommand{nextId()};
+    case 29:
+        return randomPoints(pickEffectOwner());
+    case 30:
+        return ClearAutomationCommand{pickEffectOwner(), "volumeDb"};
+    case 31: {
+        // Sub-grid changes next to points that already exist.
+        auto command = randomPoints(std::string(kMasterOutputId));
+        if (!snap.master.automation.empty())
+        {
+            const auto &points = snap.master.automation[0].points;
+            const auto &point = points[rng() % points.size()];
+            command.points = {
+                {perturbNear(point.beat, 0.0, 1000.0), perturbNear(point.value, kMinVolumeDb, kMaxVolumeDb)}};
+        }
+        return command;
+    }
     default:
         // Near-zero volume perturbation around 0.0 or 0.1.
         return SetVolumeCommand{std::string(kMasterOutputId), (rng() % 2 == 0) ? 1e-16 : std::nextafter(0.1, 1.0)};
@@ -544,6 +590,13 @@ TEST_CASE("Randomized command sequences round-trip through undo and redo", "[com
                         const auto cmd =
                             SetVolumeCommand{std::string(kMasterOutputId), -40.0 + static_cast<double>(rng() % 50)};
                         (void)bus.execute(cmd);
+                        if (rng() % 8 == 0)
+                            (void)bus.execute(ClearAutomationCommand{std::string(kMasterOutputId), "volumeDb"});
+                        else
+                            (void)bus.execute(AddAutomationPointsCommand{
+                                std::string(kMasterOutputId),
+                                "volumeDb",
+                                {{static_cast<double>(rng() % 8), -40.0 + static_cast<double>(rng() % 50)}}});
                     }
                 }
                 recordRevision(revBefore, bus.revision(), bus.snapshot());

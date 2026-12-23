@@ -23,6 +23,7 @@ MeuProjeto/
   - Versão maior que a conhecida (`formatVersion > 1`) falha com `UnsupportedFormatVersion` e não altera nada na pasta.
   - Versões antigas passam por uma cadeia de migração (`v -> v + 1`), preparada para crescer quando surgirem versões novas.
   - Qualquer campo desconhecido é recusado com `UnknownField`, evitando perda silenciosa de dados ao salvar de volta.
+- **Automação:** `automation` é opcional na faixa e no master e só é gravado quando há curva. Uma curva sem pontos, fora da ordem de batida, com batida ou parâmetro repetido, com mais de nove casas decimais ou com valor fora dos limites é recusada com `ModelValidationFailed`, e a mensagem diz em que canal ela está. Exceção: a partir da batida 4.194.304 (2²²), o modelo não arredonda, e a batida é aceita com as casas que tiver.
 - **Validação e reconstrução do motor:** a validação completa do modelo (incluindo detecção linear `O(N)` de ciclos entre barramentos, UUIDs únicos, referências, faixas, parâmetros de efeito e trechos dentro da mídia) roda uma única vez na thread de E/S via `CommandBus::validateSnapshotForLoad`; a thread de mensagens hidrata o `ValueTree` diretamente por `CommandBus::fromValidatedSnapshot`, com o desfazer vazio e preservando fades maiores que a duração do clipe.
 
 ## Escrita segura e garantias de troca atômica
