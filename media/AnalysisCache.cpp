@@ -16,8 +16,8 @@ namespace deejai::media::detail
 {
 namespace
 {
-// Raise this when a change in the rules for beats, tempo, grid, key or energy changes any result, or when a new
-// version of a library does. The test "Changing a result requires a new cache version" fails until you do.
+// Raise this when a change in the rules for beats, tempo, grid, key, energy or loudness changes any result, or when a
+// new version of a library does. The test "Changing a result requires a new cache version" fails until you do.
 #define DEEJAI_ANALYSIS_RULES "1"
 
 // Ten hours of music take about 4 MB.
@@ -177,6 +177,10 @@ template <class File, class Analysis, class Version> void describe(File &file, A
     file.optional(keyEnergy.sectionAgreement, number);
     file.text(",\n  \"energy\": ");
     file.list(keyEnergy.energy, [&](auto &point) { pair(point.startSample, point.rmsDbfs); });
+    file.text(",\n  \"integratedLufs\": ");
+    file.optional(loudness.integratedLufs, number);
+    file.text(",\n  \"peakDbfs\": ");
+    file.number(loudness.peakDbfs);
 }
 
 // The last sample where the model can place a beat. Its frames are 20 ms apart and resampling can round the length
@@ -241,6 +245,11 @@ bool isPossible(const AudioAnalysis &analysis)
     if (const auto &agreement = keyEnergy.sectionAgreement;
         agreement && !(keyEnergy.key && *agreement >= 0 && *agreement <= 1))
         return false;
+    // The gate of the loudness and the floor of the peak, with a margin for rounding.
+    if (const auto &lufs = loudness.integratedLufs; lufs && !(std::isfinite(*lufs) && *lufs >= -70.001))
+        return false;
+    if (!std::isfinite(loudness.peakDbfs) || loudness.peakDbfs < -120.001)
+        return false;
     // Also refuses a grid made by older rules, even if someone forgot to raise the version.
     return grid == buildBeatGrid(beats, keyEnergy.energy, durationSamples, sampleRate);
 }
@@ -283,7 +292,7 @@ template <class Action> bool succeeds(Action action) noexcept
 
 CacheVersion currentCacheVersion()
 {
-    return {1, "beat model " DEEJAI_BEAT_MODEL_SHA256 ", rules " DEEJAI_ANALYSIS_RULES};
+    return {2, "beat model " DEEJAI_BEAT_MODEL_SHA256 ", rules " DEEJAI_ANALYSIS_RULES};
 }
 
 std::string encodeAnalysis(const AudioAnalysis &analysis, const CacheVersion &version)

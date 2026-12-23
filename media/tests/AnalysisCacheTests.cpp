@@ -100,7 +100,11 @@ TEST_CASE("Changing a result requires a new cache version", "[analysis]")
     const auto beats = analyzeBeats(mono, rate, beatModelPath());
     const auto keyEnergy = analyzeKeyEnergy(mono, rate);
     const auto grid = buildBeatGrid(beats, keyEnergy.energy, static_cast<std::int64_t>(mono.size()), rate);
+    LoudnessMeter meter(rate, 1);
+    meter.add(mono);
+    const auto loudness = meter.result();
     REQUIRE(keyEnergy.key);
+    REQUIRE(loudness.integratedLufs);
 
     const auto sum = [](const std::vector<std::int64_t> &samples) {
         return std::accumulate(samples.begin(), samples.end(), std::int64_t{0}) / (rate / 100);
@@ -113,16 +117,16 @@ TEST_CASE("Changing a result requires a new cache version", "[analysis]")
     std::array<char, 300> summary{};
     std::snprintf(summary.data(), summary.size(),
                   "%s: %.2f BPM, beats %zu/%lld, bar starts %zu/%lld, share %.2f, blocks %zu, key %s %.2f, energy "
-                  "%zu/%.1f",
+                  "%zu/%.1f, loudness %.1f, peak %.1f",
                   algorithm.substr(algorithm.find("rules")).c_str(), beats.bpm, beats.beats.size(),
                   static_cast<long long>(sum(beats.beats)), beats.downbeats.size(),
                   static_cast<long long>(sum(beats.downbeats)), grid.confidence.steadyShare, grid.blocks8.size(),
                   std::string(camelot(*keyEnergy.key)).c_str(), keyEnergy.sectionAgreement.value_or(-1),
-                  keyEnergy.energy.size(), energy);
+                  keyEnergy.energy.size(), energy, *loudness.integratedLufs, loudness.peakDbfs);
     INFO("The analysis gives another result, but the caches of the users still have the old one. Raise "
          "DEEJAI_ANALYSIS_RULES in AnalysisCache.cpp first, and only then update the line below.");
     CHECK(std::string(summary.data()) == "rules 1: 124.00 BPM, beats 68/111984, bar starts 17/26762, share 0.99, "
-                                         "blocks 8, key 8A 1.00, energy 66/-1426.0");
+                                         "blocks 8, key 8A 1.00, energy 66/-1426.0, loudness -17.8, peak 0.1");
 }
 
 TEST_CASE("The cache gives back exactly what was saved", "[analysis]")

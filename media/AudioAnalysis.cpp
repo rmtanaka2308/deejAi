@@ -26,6 +26,7 @@ struct Song
     int sampleRate = 0;
     std::int64_t frames = 0;
     std::vector<float> mono;
+    Loudness loudness;
 };
 
 // Maps the progress of one step to its part of the whole.
@@ -36,7 +37,8 @@ AnalysisControl step(const AnalysisControl &control, double from, double to)
 }
 
 // The hash and the samples come from the same bytes, read once, so they always belong together even if another program
-// is changing the file. Without keepAudio, memory use does not depend on the length of the song.
+// is changing the file. Without keepAudio only the hash counts, and memory use does not depend on the length of the
+// song.
 Song readSong(const std::filesystem::path &path, bool keepAudio, const AnalysisControl &control)
 {
     constexpr std::size_t blockFrames = 64 * 1024;
@@ -59,21 +61,25 @@ Song readSong(const std::filesystem::path &path, bool keepAudio, const AnalysisC
     if (reader.sampleRate() < kMinSampleRate || reader.sampleRate() > kMaxSampleRate || reader.frames() == 0)
         throw Failure{AnalyzeErrorCode::InvalidAudio, "WAV file has no audio or an unsupported sample rate"};
 
-    Song song{{}, reader.sampleRate(), reader.frames(), {}};
+    Song song{{}, reader.sampleRate(), reader.frames(), {}, {}};
     if (keepAudio) // WavReader has checked that the file is large enough to have these frames.
         song.mono.reserve(static_cast<std::size_t>(song.frames));
     const auto channels = static_cast<std::size_t>(reader.channels());
+    LoudnessMeter meter(song.sampleRate, reader.channels());
     std::int64_t done = 0;
     for (std::span<const float> block; done < song.frames; done += static_cast<std::int64_t>(block.size() / channels))
     {
         control.report(static_cast<double>(done) / static_cast<double>(song.frames));
         check(reader.nextBlock(block, message));
-        if (keepAudio)
-            for (std::size_t i = 0; i < block.size(); i += channels)
-                song.mono.push_back(channels == 2 ? (block[i] + block[i + 1]) / 2 : block[i]);
+        if (!keepAudio)
+            continue;
+        meter.add(block); // Here, because the mono mix loses what the channels cancel.
+        for (std::size_t i = 0; i < block.size(); i += channels)
+            song.mono.push_back(channels == 2 ? (block[i] + block[i + 1]) / 2 : block[i]);
     }
     check(reader.readRest(message));
     song.sha256 = hash.hexDigest();
+    song.loudness = meter.result();
     return song;
 }
 
@@ -120,7 +126,7 @@ AnalyzeResult analyze(const AnalyzeOptions &options)
 
     // The file may have changed since the first reading, so from here on only the hash of this one counts.
     const auto song = readSong(options.wavPath, true, step(control, 0.05, 0.1));
-    AudioAnalysis analysis{song.sha256, song.sampleRate, song.frames, {}, {}, {}, {}};
+    AudioAnalysis analysis{song.sha256, song.sampleRate, song.frames, {}, {}, {}, song.loudness};
     analysis.beats = analyzeBeats(song.mono, song.sampleRate, options.modelPath, step(control, 0.1, 0.95));
     analysis.keyEnergy = analyzeKeyEnergy(song.mono, song.sampleRate, step(control, 0.95, 0.99));
     analysis.grid = buildBeatGrid(analysis.beats, analysis.keyEnergy.energy, song.frames, song.sampleRate);
