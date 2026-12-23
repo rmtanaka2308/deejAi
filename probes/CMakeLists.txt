@@ -19,6 +19,22 @@ add_executable(tracktion_patch_tests TracktionPatchTests.cpp)
 target_link_libraries(tracktion_patch_tests PRIVATE deejai_tracktion Catch2::Catch2WithMain)
 add_test(NAME tracktion.patches COMMAND tracktion_patch_tests)
 
+# Listening program of F1-18. Disposable: see Splice.h.
+find_package(FFMPEG REQUIRED)
+include(../cmake/BeatModel.cmake)
+add_executable(splice_tests SpliceTests.cpp Splice.cpp ../media/tests/TestFixtures.cpp)
+target_include_directories(splice_tests PRIVATE ../media/tests ${FFMPEG_INCLUDE_DIRS})
+target_link_directories(splice_tests PRIVATE ${FFMPEG_LIBRARY_DIRS})
+target_link_libraries(splice_tests PRIVATE mix audio deejai_tracktion ${FFMPEG_LIBRARIES} Catch2::Catch2WithMain)
+target_compile_definitions(splice_tests PRIVATE
+    DEEJAI_BEAT_MODEL="${beat_model}"
+    DEEJAI_MEDIA_TESTDATA_DIR="${PROJECT_SOURCE_DIR}/media/testdata")
+# One test each, because analyzing two songs in debug takes long.
+foreach(suite IN ITEMS meter joined double clicks fades refused files)
+    add_test(NAME mix.splice_${suite} COMMAND splice_tests "[${suite}]")
+    set_tests_properties(mix.splice_${suite} PROPERTIES TIMEOUT 120)
+endforeach()
+
 if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
     set(DEEJAI_PROBE_WRAPS
         -Wl,--wrap=pthread_mutex_lock
