@@ -40,6 +40,23 @@ Uma curva muda o volume ao longo da música, na faixa ou no master, ao tocar e a
 
 O que a curva significa está em [docs/engenharia.md](../docs/engenharia.md).
 
+## Velocidade do clipe
+
+Um clipe pode tocar mais rápido ou mais devagar que o original, sem mudar o tom.
+
+```json
+{"op":"execute","command":{"kind":"set_clip_speed","clipId":"9a184892-70c3-4f95-a4e2-90568331e077","speed":0.963480963}}
+```
+
+- `speed` é quantas vezes mais rápido que o original o clipe toca, de 2/3 a 3/2. Fora disso, o pedido é recusado com `OutOfRange`. O modelo guarda nove casas decimais.
+- `create_clip` aceita o campo opcional `stretch`, como `{"speed":0.963480963}`. No retrato, `stretch` só aparece em clipes com velocidade diferente de 1. `set_clip_speed` com 1 volta ao original.
+- `sourceOffsetSamples` e `lengthSamples` continuam em amostras do original. O clipe é ouvido por `lengthSamples` ÷ `speed`, e é nesse tempo que os fades precisam caber.
+- `set_clip_speed` não muda o início, o trecho nem os fades guardados. Se o clipe ficar mais curto que os fades, eles são reduzidos ao tocar, como ao aparar. Os outros comandos não mudam a velocidade, e `split_clip` e `duplicate_clip` a copiam.
+- `split_clip` corta na amostra do original mais próxima do ponto pedido, a no máximo duas amostras dele. As duas partes ficam emendadas, sem perder nem repetir som. Um corte que deixaria uma parte sem som é recusado com `OutOfRange`.
+- **Por enquanto** o motor deixa em silêncio o clipe com velocidade diferente de 1.
+
+A conta de onde um clipe começa e termina fica em `core/ClipTime.h`. Quem precisar dela usa `heardRange`.
+
 ## Assinaturas
 
 Cada `subscribe(notify, onError)` escuta os eventos e lê seu próprio retrato inicial. `read()` é independente. A assinatura entrega o retrato em `project` e, nas revisões consecutivas, informa os ids afetados. Ignora revisões repetidas ou atrasadas do mesmo projeto. Se `projectId` mudar, a revisão pode recomeçar em zero. Com o mesmo `projectId`, a revisão nunca pode diminuir enquanto a página estiver aberta: quem reabrir o mesmo projeto precisa continuar a contagem ou recarregar a página, senão as edições seguintes são ignoradas.
