@@ -35,7 +35,36 @@ O resolvedor entrega um caminho absoluto. A conversão para o JUCE usa UTF-8. WA
 
 O motor confere os arquivos ao abrir um projeto, mudar a taxa ou a lista de mídias e receber um aviso em `apply(retrato, ids)`. Durante um arraste com a mesma lista, reutiliza inclusive os diagnósticos de arquivos ausentes. Avise quando um arquivo for substituído ou voltar a existir.
 
-UUIDs que apontam para o mesmo caminho compartilham o conteúdo em disco, mesmo se declararem hashes diferentes. Adicionar ou remover outro UUID para um arquivo que não mudou não invalida o leitor nem interrompe o som. Alterar o hash de um UUID já existente, a data ou o estado (como passar de não-pronto para pronto) detectados na conferência, ou enviar um aviso explícito para qualquer desses UUIDs, invalida o leitor uma vez por aplicação e recria os clipes ligados a esse arquivo, atualizando duração, formato e canais (inclusive mono↔estéreo com o motor preparado e parado). Quando o arquivo alterado está em uso por um clipe ativo com contexto de reprodução aberto, o motor libera o contexto de forma síncrona antes de tocar no cache e o recria na mesma posição, retomando o transporte se estava tocando; uma interrupção audível nessa troca é esperada. A ordem da lista não importa.
+UUIDs que apontam para o mesmo caminho compartilham o conteúdo em disco, mesmo se declararem hashes diferentes. Adicionar ou remover outro UUID para um arquivo que não mudou não invalida o leitor nem interrompe o som. Alterar o hash de um UUID já existente, a data ou o estado (como passar de não-pronto para pronto) detectados na conferência, ou enviar um aviso explícito para qualquer desses UUIDs, invalida o leitor uma vez por aplicação e recria os clipes ligados a esse arquivo, atualizando duração, formato e canais (inclusive mono↔estéreo com o motor preparado e parado). A ordem da lista não importa.
+
+**Quando a mudança interrompe o som.** Trocar o conteúdo de um arquivo que está soando, ou tirar da lista a mídia dele, libera o contexto de forma síncrona e o recria na mesma posição. Uma interrupção audível nessa troca é esperada. Para uma mídia que não está soando, o grafo continua, e a música atual sai inteira, amostra por amostra. O mesmo vale para mudar, pôr e tirar os clipes e as faixas dela.
+
+- “Está soando” é o cursor estar entre o primeiro e o último lugar em que o arquivo toca, contando também os de antes da edição, porque o grafo antigo pode ainda existir.
+- Um arquivo trocado no mesmo caminho conta como soando 2 s antes. Ele é reaberto durante o `apply`, e montar o grafo novo já levou 0,8 s com 202 faixas (ADR 0009).
+- Um arquivo removido não precisa dessa folga. Ele fica aberto enquanto algum grafo o usa, então uma música que começa no meio do `apply` toca até o grafo novo entrar.
+- Com o som parado ou pausado, qualquer arquivo trocado ou removido que tenha clipe recria o contexto.
+
+### Músicas em outra velocidade
+
+O motor não estica nem conhece o cache. Quem o usa passa no construtor uma função `FindStretched(mídia, velocidade)`, que devolve o caminho do arquivo e um `inUse`, ou nada enquanto ele não está pronto. O `apply` a chama uma vez para cada música e velocidade dos clipes, então ela responde de memória. Um caminho nunca recebe outro áudio depois.
+
+`stretched()` informa o estado de cada música e velocidade no último `apply`. Só `ready` toca:
+
+| Estado | O que houve |
+| --- | --- |
+| `ready` | Toca |
+| `missing` | Ainda não está pronta, ou o arquivo não existe |
+| `unreadable` | O arquivo está danificado |
+| `wrongRate` | A taxa não é a do projeto |
+| `tooShort` | O arquivo tem menos áudio do que a música inteira teria nessa velocidade, pela conta de `heardRange` |
+
+Quando um arquivo fica pronto, chame `apply` de novo com o mesmo retrato. A música entra no lugar certo, também com o som tocando. Mudar a velocidade da música que está soando não deixa buraco: em uma amostra sai o som de uma velocidade, e na seguinte o da outra, com o degrau que qualquer edição sob o cursor tem.
+
+**Quem segura o arquivo.** `inUse` diz que o arquivo está em uso, e é o que impede o cache de apagá-lo. O motor guarda uma cópia até fechar o arquivo e a solta na thread de mensagens, nunca na de áudio.
+
+**Quando ele fecha.** O Tracktion abre e fecha os arquivos nas threads dele, e guarda o grafo anterior até chegar outro. Por isso, 500 ms depois da última edição, se algum arquivo ficou sem clipe, o motor monta o mesmo grafo mais uma vez, o que não muda o som. O Tracktion fecha o arquivo pelo menos 2 s depois da última leitura, e o motor confere a cada 500 ms. Sem arquivo para fechar, ele não refaz o grafo por conta própria. Edições seguidas, `prepare` e a troca de projeto ou de taxa recomeçam a contagem. O grafo antigo só sai com a saída de som rodando. Sem ela, o arquivo espera e o motor tenta de novo a cada 5 s. Destruir o motor fecha tudo.
+
+**Memória.** Cada arquivo com clipe no projeto fica mapeado inteiro, mesmo depois de a música tocar. O sistema pode retomar essa memória quando precisar. O espaço em disco, porém, continua preso: cerca de 1,4 GB por hora de música esticada (ADR 0009). O que sai do projeto não se acumula.
 
 ## Regras de áudio
 
@@ -43,7 +72,7 @@ O motor desliga o corte por CPU do Tracktion com `setCpuLimitBeforeMuting(1.0)`.
 
 O início é `round(batida × 60 × taxa / BPM)`, com meia amostra arredondada para a frente. Duração e deslocamento na fonte são inteiros. Cada início vem da posição absoluta no retrato, sem somar intervalos arredondados. Os cortes já chegam ajustados pelo comando, com a parte direita na amostra em que a esquerda termina. O compasso organiza os tempos e não altera essa conversão. O Tracktion limita a linha do tempo a 48 horas. O motor rejeita clipes além desse limite antes de alterar o projeto.
 
-**Clipe com outra velocidade (limite temporário).** O motor ainda não toca clipe com `speed` diferente de 1. Até o PR 4 do [ADR 0009](../docs/adr/0009-transicao-entre-musicas.md), ele fica em silêncio, como uma mídia que falta, e o resto da mixagem toca normalmente. **O motor não avisa ninguém:** `mediaStatus` continua `ready` e nenhum erro aparece. Na velocidade original, o clipe sairia do tempo. O limite de 48 horas já conta o tempo em que ele é ouvido.
+**Clipe com outra velocidade.** Toca um arquivo já esticado, e não o original. Sem esse arquivo, só o clipe fica em silêncio, porque na velocidade original ele sairia do tempo. Veja [Músicas em outra velocidade](#músicas-em-outra-velocidade).
 
 Onde um clipe começa e termina sai de `startSample` e `heardRange`, em `core/ClipTime.h`. A duração não é arredondada sozinha, e sim as duas bordas: de `round(início ÷ speed)` até `round(fim ÷ speed)`, em amostras da música esticada. Assim as partes de um clipe dividido se emendam exatamente.
 
@@ -127,4 +156,4 @@ Custo em Release, em um Ryzen 7 3800X, com blocos de 256 amostras a 48 kHz (praz
 | Com um salto | 0,15 ms | 0,36 ms |
 ### Verificação na thread de áudio
 
-A medição cobre o callback hospedado e as threads trabalhadoras de áudio do Tracktion (`LockFreeMultiThreadedNodePlayer`) depois do aquecimento, com um arquivo por faixa e dois clipes que compartilham uma fonte, inclusive durante edições no clipe sob o cursor e mudanças de BPM (onde uma descontinuidade audível é inerente à mudança). O caso de muitas faixas lendo o mesmo arquivo está na #40. As travas internas do Tracktion seguem a exceção do ADR 0003. O teste inclui tocar, pausar, parar, saltar, mudar o volume e a curva da faixa e do master, reduzir o ganho no limitador e pôr, mudar e remover um EQ. Outro teste chama o canal com EQ diretamente e exige zero alocações, liberações, travas e esperas. A volta de um loop dentro do bloco não está coberta e fica para a fase 3A.
+A medição cobre o callback hospedado e as threads trabalhadoras de áudio do Tracktion (`LockFreeMultiThreadedNodePlayer`) depois do aquecimento, com um arquivo por faixa e dois clipes que compartilham uma fonte, inclusive durante edições no clipe sob o cursor e mudanças de BPM (onde uma descontinuidade audível é inerente à mudança). O caso de muitas faixas lendo o mesmo arquivo está na #40. As travas internas do Tracktion seguem a exceção do ADR 0003. O teste inclui tocar, pausar, parar, saltar, mudar o volume e a curva da faixa e do master, reduzir o ganho no limitador, pôr, mudar e remover um EQ, tocar um clipe esticado e trocar a próxima música, com a mídia dela saindo da lista. Outro teste chama o canal com EQ diretamente e exige zero alocações, liberações, travas e esperas. A volta de um loop dentro do bloco não está coberta e fica para a fase 3A.

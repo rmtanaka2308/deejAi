@@ -174,7 +174,7 @@ A pasta deve ser só deste cache. Ela pode ser apagada a qualquer momento: o que
 
 **A origem não pode mudar no meio.** O hash é calculado antes e de novo sobre os mesmos bytes que são esticados. Se os dois diferem, nada é guardado e o erro é `SourceChanged`.
 
-**Em uso.** O resultado traz um `shared_ptr`. Enquanto existir uma cópia dele, nenhuma chamada deste processo apaga ou muda o arquivo. Guarde a cópia até o motor soltar o arquivo, o que só acontece com o som parado, e nunca solte a última na thread de áudio.
+**Em uso.** O resultado traz um `shared_ptr`. Enquanto existir uma cópia dele, nenhuma chamada deste processo apaga ou muda o arquivo. Entregue uma cópia ao motor em `inUse`: ele a guarda até fechar o arquivo, também com o som tocando ([audio/README](../audio/README.md#músicas-em-outra-velocidade)). Nunca solte a última na thread de áudio.
 
 **Limite.** Depois de cada preparo que dá certo, saem primeiro os arquivos usados há mais tempo. Cancelar ou falhar não apaga nenhuma música pronta. Por isso a pasta pode passar do limite durante o preparo, em uma música para cada chamada em andamento. `cacheBytes` diz o tamanho final. Ele passa do limite quando o que está em uso não cabe, ou quando o Windows não deixa apagar um arquivo aberto por outro programa, que é tentado de novo na próxima vez.
 

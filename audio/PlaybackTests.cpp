@@ -2030,8 +2030,8 @@ TEST_CASE_METHOD(Fixture, "Timeline 48h limit accepts the boundary and rejects o
     checkSamples(engine, 0, 512, [](int) { return 0.0f; });
 }
 
-// Until the engine can play the stretched file, silence is the defined result: the song at its original speed would be
-// out of time and end somewhere else.
+// Without its stretched file, silence is the defined result: the song at its original speed would be out of time and
+// end somewhere else.
 TEST_CASE_METHOD(Fixture, "A clip at another speed is silent and leaves the rest of the mix alone", "[sync]")
 {
     writeWave(file.getFile());
