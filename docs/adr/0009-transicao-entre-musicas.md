@@ -103,7 +103,7 @@ Uma mixagem salva não muda sozinha, porque tudo o que ela usa para tocar está 
 
 - **Desfazer** leva os passos automáticos do topo junto com o último passo da pessoa. **Refazer** traz o passo da pessoa e os automáticos que vinham logo depois dele.
 - **Só há passos automáticos**, como em um projeto recém-aberto ou recuperado: não há o que desfazer.
-- **O app monta algo logo depois de um desfazer:** o refazer continua valendo. O JUCE guarda de lado os passos que uma mudança nova descartaria, e `undoCurrentTransactionOnly()` os devolve. Para isso, as montagens seguidas ficam em um passo só. Uma edição da pessoa descarta o refazer, como hoje.
+- **O app monta algo logo depois de um desfazer:** o refazer continua valendo. O barramento guarda um histórico do JUCE para cada passo, em uma lista de feitos e outra de desfeitos, e a montagem não mexe na segunda. Com um histórico só, `undoCurrentTransactionOnly()` devolveria o refazer, mas apagaria a montagem, e a recusa da Sala não teria como trazê-la de volta. Uma edição da pessoa descarta o refazer, como hoje.
 - **Um adiamento já tocou, e a pessoa desfaz uma edição de mais adiante:** `mix/` compara o projeto antes e depois, até o limite de 2 s, e refaz por cima o que o app fez e já tocou, no mesmo desfazer. O motor só recebe o resultado final.
 - **A própria edição da pessoa já tocou:** a Sala recusa, explica o motivo e nada muda. Com a música parada, tudo pode ser desfeito.
 

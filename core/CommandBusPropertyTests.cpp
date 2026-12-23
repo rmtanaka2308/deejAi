@@ -4,6 +4,7 @@
 #include <cmath>
 #include <cstdio>
 #include <limits>
+#include <optional>
 #include <random>
 #include <unordered_map>
 #include <unordered_set>
@@ -648,4 +649,175 @@ TEST_CASE("Randomized command sequences round-trip through undo and redo", "[com
         REQUIRE_FALSE(bus.canRedo());
         REQUIRE(bus.snapshot() == history.back());
     }
+}
+
+// The reference is two projects per edit of the person: the one right before it, which undo must give
+// back, and the one with it plus what the app assembled behind it, which redo must give back.
+TEST_CASE("Random automatic steps never cost the person an undo or a redo", "[command_bus][history]")
+{
+    struct Edit
+    {
+        ProjectSnapshot before;
+        ProjectSnapshot after;
+    };
+    int travels = 0, assembledOverRedo = 0, refusals = 0, additions = 0;
+
+    for (const std::uint64_t seed : {7ULL, 1984ULL, 20261223ULL, 271828ULL, 777777ULL})
+    {
+        INFO("seed=" << seed);
+        std::mt19937_64 rng(seed);
+        std::uint64_t idCounter = 1;
+        CommandBus bus;
+        std::vector<Edit> edits;
+        std::size_t done = 0;
+        auto current = bus.snapshot();
+        int notifications = 0;
+        ProjectSnapshot heard;
+        bus.addObserver([&](const ChangeEvent &) {
+            ++notifications;
+            heard = bus.snapshot();
+        });
+
+        const auto randomGroup = [&] {
+            std::vector<Command> group;
+            for (auto left = 1 + rng() % 2; left > 0; --left)
+                group.push_back(randomCommand(rng, seed, idCounter, current));
+            return group;
+        };
+        // What the group does to a project, worked out by a bus without any history.
+        const auto applied = [](const ProjectSnapshot &project,
+                                const std::vector<Command> &group) -> std::optional<ProjectSnapshot> {
+            auto other = CommandBus::fromSnapshot(project);
+            REQUIRE(other);
+            if (!other.bus->executeGroup("Reference", group).ok)
+                return std::nullopt;
+            return other.bus->snapshot();
+        };
+        const auto travel = [&](bool undo) {
+            const bool possible = undo ? done > 0 : done < edits.size();
+            const auto proposed = !possible ? current : undo ? edits[done - 1].before : edits[done].after;
+            auto expected = std::optional(proposed);
+            HistoryDecision decision;
+            const auto kind = rng() % 4;
+            if (kind == 0)
+            {
+                decision.refusal = "No";
+                expected.reset();
+            }
+            else if (kind == 1)
+            {
+                decision.automaticCommands = randomGroup();
+                expected = applied(proposed, decision.automaticCommands);
+            }
+            bool reviewed = false;
+            const HistoryReview review = [&](const ProjectSnapshot &from, const ProjectSnapshot &to) {
+                reviewed = true;
+                REQUIRE(from == current);
+                REQUIRE(to == proposed);
+                return decision;
+            };
+            const auto result =
+                undo ? bus.undo(kind == 3 ? HistoryReview{} : review) : bus.redo(kind == 3 ? HistoryReview{} : review);
+            REQUIRE(reviewed == (possible && kind != 3));
+            REQUIRE(result.ok == (possible && expected.has_value()));
+            if (!result.ok)
+            {
+                refusals += possible ? 1 : 0;
+                return;
+            }
+            ++travels;
+            additions += *expected != proposed ? 1 : 0;
+            current = *expected;
+            done = undo ? done - 1 : done + 1;
+            // On the newest edit, what was added on top is behind that edit from now on.
+            if (!undo && done == edits.size())
+                edits.back().after = current;
+        };
+
+        for (int step = 0; step < 400; ++step)
+        {
+            INFO("step=" << step << " done=" << done << " edits=" << edits.size());
+            const auto revision = bus.revision();
+            notifications = 0;
+            switch (rng() % 8)
+            {
+            case 0:
+            case 1:
+            case 2: {
+                const auto group = randomGroup();
+                const auto expected = applied(current, group);
+                const auto result = bus.executeAutomaticGroup("Automatic", group);
+                REQUIRE(result.ok == expected.has_value());
+                if (expected && *expected != current)
+                {
+                    current = *expected;
+                    if (done < edits.size())
+                        ++assembledOverRedo;
+                    else if (done > 0)
+                        edits.back().after = current;
+                }
+                break;
+            }
+            case 3:
+            case 4: {
+                if (rng() % 4 == 0)
+                {
+                    ScopedTransaction drag(bus, "Drag");
+                    for (int move = 0; move < 3; ++move)
+                        REQUIRE(bus.execute(SetProjectTempoCommand{60.0 + static_cast<double>(rng() % 140)}).ok);
+                    REQUIRE_FALSE(bus.executeAutomaticGroup("Automatic", randomGroup()).ok);
+                }
+                else
+                    (void)bus.execute(randomCommand(rng, seed, idCounter, current));
+                if (bus.revision() != revision)
+                {
+                    edits.resize(done);
+                    // What was assembled over the redo is behind the edit before from now on.
+                    if (done > 0)
+                        edits.back().after = current;
+                    edits.push_back({current, bus.snapshot()});
+                    ++done;
+                    current = edits.back().after;
+                }
+                break;
+            }
+            default:
+                travel(rng() % 5 < 3);
+                break;
+            }
+            REQUIRE(bus.snapshot() == current);
+            REQUIRE(bus.canUndo() == (done > 0));
+            REQUIRE(bus.canRedo() == (done < edits.size()));
+            REQUIRE(notifications == static_cast<int>(bus.revision() - revision));
+            if (notifications > 0)
+                REQUIRE(heard == current);
+        }
+
+        // The person still reaches every edit, with the app assembling at each step.
+        const auto assemble = [&] {
+            REQUIRE(
+                bus.executeAutomaticGroup("Automatic", {AddTrackCommand{deterministicUuid(seed, idCounter), "A"}}).ok);
+        };
+        while (done > 0)
+        {
+            REQUIRE(bus.undo().ok);
+            REQUIRE(bus.snapshot() == edits[--done].before);
+            assemble();
+        }
+        REQUIRE_FALSE(bus.canUndo());
+        while (done < edits.size())
+        {
+            REQUIRE(bus.redo().ok);
+            REQUIRE(bus.snapshot() == edits[done++].after);
+            if (done < edits.size())
+                assemble();
+        }
+        REQUIRE_FALSE(bus.canRedo());
+    }
+
+    // Guards against sequences that stop exercising the rules.
+    CHECK(travels > 200);
+    CHECK(assembledOverRedo > 50);
+    CHECK(refusals > 50);
+    CHECK(additions > 20);
 }

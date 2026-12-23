@@ -750,6 +750,7 @@
         "MediaWriteFailed",
         "AudioUnavailable",
         "AudioEngineUnavailable",
+        "HistoryRefused",
         "Unavailable",
         "InternalError",
         "InvalidJson",
