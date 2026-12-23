@@ -152,6 +152,10 @@ TEST_CASE("The full analysis of an imported WAV equals the separate analyses", "
     CHECK(result.analysis->keyEnergy.key);
     CHECK(result.analysis->grid ==
           buildBeatGrid(result.analysis->beats, result.analysis->keyEnergy.energy, 20 * rate, rate));
+    LoudnessMeter meter(rate, 2); // Both channels, and not the mono mix.
+    meter.add(stereo);
+    CHECK(result.analysis->loudness == meter.result());
+    CHECK(result.analysis->loudness.integratedLufs);
 
     REQUIRE(progress.size() > 2);
     CHECK(progress.front() >= 0);
@@ -263,7 +267,7 @@ TEST_CASE("Impossible values in a well-formed cache file are ignored", "[analysi
     REQUIRE_FALSE(reference.analysis->grid.blocks8.empty());
 
     using Change = std::function<void(AudioAnalysis &)>;
-    const std::array<std::pair<const char *, Change>, 18> changes{{
+    const std::array<std::pair<const char *, Change>, 22> changes{{
         {"negative tempo", [](auto &a) { a.beats.bpm = -120; }},
         {"infinite tempo", [](auto &a) { a.beats.bpm = std::numeric_limits<double>::infinity(); }},
         {"tempo that the beats deny", [](auto &a) { a.beats.bpm = 90; }},
@@ -282,6 +286,11 @@ TEST_CASE("Impossible values in a well-formed cache file are ignored", "[analysi
          }},
         {"missing energy window", [](auto &a) { a.keyEnergy.energy.pop_back(); }},
         {"energy below the floor", [](auto &a) { a.keyEnergy.energy.front().rmsDbfs = -500; }},
+        {"loudness that is not a number",
+         [](auto &a) { a.loudness.integratedLufs = std::numeric_limits<double>::quiet_NaN(); }},
+        {"loudness below the gate", [](auto &a) { a.loudness.integratedLufs = -80; }},
+        {"infinite peak", [](auto &a) { a.loudness.peakDbfs = std::numeric_limits<double>::infinity(); }},
+        {"peak below the floor", [](auto &a) { a.loudness.peakDbfs = -500; }},
         {"wrong rate", [](auto &a) { a.sampleRate = 44100; }},
         {"wrong duration", [](auto &a) { --a.durationSamples; }},
         {"no duration", [](auto &a) { a.durationSamples = 0; }},
@@ -380,6 +389,7 @@ TEST_CASE("Silence is a valid analysis without beat or key", "[analysis]")
         CHECK(result.analysis->grid == BeatGrid{});
         CHECK_FALSE(result.analysis->keyEnergy.key);
         CHECK(result.analysis->keyEnergy.energy.size() == 20);
+        CHECK(result.analysis->loudness == Loudness{});
     }
 }
 

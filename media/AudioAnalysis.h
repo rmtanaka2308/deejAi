@@ -2,6 +2,7 @@
 
 #include "AnalysisControl.h"
 #include "BeatGrid.h"
+#include "Loudness.h"
 
 #include <cstdint>
 #include <filesystem>
@@ -19,6 +20,7 @@ struct AudioAnalysis
     BeatAnalysis beats;
     BeatGrid grid;
     KeyEnergyAnalysis keyEnergy;
+    Loudness loudness;
     bool operator==(const AudioAnalysis &) const = default;
 };
 
