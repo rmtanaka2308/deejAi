@@ -210,7 +210,7 @@ TEST_CASE_METHOD(EqFixture, "The lowest bass gain holds the bass and keeps the r
     }
 }
 
-TEST_CASE_METHOD(EqFixture, "An EQ curve lands on its samples in any block size", "[eq]")
+TEST_CASE_METHOD(EqFixture, "An EQ curve lands on its samples in any block size", "[eqMoves]")
 {
     // A constant is all bass, so each output sample shows the bass gain it was given.
     load([](int, int) { return 0.125; });
@@ -266,7 +266,7 @@ TEST_CASE_METHOD(EqFixture, "An EQ at 0 dB keeps every sample in its place", "[e
     CHECK(firstDifference(listen(frames), 0, 0, [&](int i) { return plainLive[i]; }) == -1);
 }
 
-TEST_CASE_METHOD(EqFixture, "Swapping basses leaves one at a time and never clicks", "[eq]")
+TEST_CASE_METHOD(EqFixture, "Swapping basses leaves one at a time and never clicks", "[eqMoves]")
 {
     const auto otherEq = generateId();
     constexpr double centre = 5;
@@ -309,7 +309,7 @@ TEST_CASE_METHOD(EqFixture, "Swapping basses leaves one at a time and never clic
     CHECK(firstDifference(heard, 0, 1e-5, [&](int i) { return rendered[i]; }) == -1);
 }
 
-TEST_CASE_METHOD(EqFixture, "Edits and jumps around a held bass never click", "[eq]")
+TEST_CASE_METHOD(EqFixture, "Edits and jumps around a held bass never click", "[eqMoves]")
 {
     constexpr double amplitude = 0.5;
     load([](int, int i) { return amplitude * tone(50, i); });
@@ -363,7 +363,8 @@ TEST_CASE_METHOD(EqFixture, "Edits and jumps around a held bass never click", "[
     settles("replace the media", -24.3);
 }
 
-TEST_CASE_METHOD(EqFixture, "The channel with an EQ never allocates, frees, locks or waits in the callback", "[eq]")
+TEST_CASE_METHOD(EqFixture, "The channel with an EQ never allocates, frees, locks or waits in the callback",
+                 "[eqMoves]")
 {
     initObserver();
     // The probes must see something, or zero would mean nothing.
