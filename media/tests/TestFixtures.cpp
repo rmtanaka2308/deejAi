@@ -1102,6 +1102,149 @@ void generateLeadingCorruptMkv(const std::filesystem::path &path, int sampleRate
     checkAv(av_write_trailer(fmt.ctx), "av_write_trailer(leading corrupt mkv)");
 }
 
+std::vector<float> recordedAudio(const MkvRecording &recording)
+{
+    const auto toFrame = [&](double sec) {
+        return static_cast<std::int64_t>(std::llround(sec * recording.sampleRate));
+    };
+    const auto &last = recording.segments.back();
+    std::vector<float> audio(static_cast<std::size_t>(toFrame(last.startSec + last.durationSec)), 0.0F);
+    for (const auto &segment : recording.segments)
+    {
+        const std::int64_t end = toFrame(segment.startSec + segment.durationSec);
+        for (std::int64_t i = toFrame(segment.startSec); i < end; ++i)
+        {
+            const double phase = 2.0 * std::numbers::pi * 220.0 * static_cast<double>(i) / recording.sampleRate;
+            audio[static_cast<std::size_t>(i)] = static_cast<float>(0.2 * std::sin(phase));
+        }
+    }
+    const std::int64_t click = toFrame(recording.clickSec);
+    for (int k = -3; k <= 3; ++k)
+        audio.at(static_cast<std::size_t>(click + k)) =
+            static_cast<float>(0.475 * (1.0 + std::cos(std::numbers::pi * static_cast<double>(k) / 4.0)));
+    // The file stores 16 bits, so this is exactly what comes back.
+    for (float &sample : audio)
+        sample = std::round(sample * 32768.0F) / 32768.0F;
+    return audio;
+}
+
+void generateRecordingMkv(const std::filesystem::path &path, const MkvRecording &recording)
+{
+    const std::string outUtf8 = detail::pathToUtf8(path);
+    const std::vector<float> audio = recordedAudio(recording);
+
+    const AVCodec *codec = avcodec_find_encoder(AV_CODEC_ID_FLAC);
+    if (codec == nullptr)
+        throw std::runtime_error("Native flac encoder not found");
+    CodecCtxGuard encoders[2]; // Mono and stereo.
+    for (int channels = 1; channels <= 2; ++channels)
+    {
+        auto *ctx = encoders[channels - 1].ctx = avcodec_alloc_context3(codec);
+        ctx->sample_rate = recording.sampleRate;
+        av_channel_layout_default(&ctx->ch_layout, channels);
+        ctx->sample_fmt = AV_SAMPLE_FMT_S16;
+        ctx->time_base = AVRational{1, recording.sampleRate};
+        ctx->frame_size = recording.samplesPerPacket;
+        ctx->flags |= AV_CODEC_FLAG_GLOBAL_HEADER;
+        checkAv(avcodec_open2(ctx, codec, nullptr), "avcodec_open2(recording)");
+    }
+
+    OutFmtGuard fmt;
+    checkAv(avformat_alloc_output_context2(&fmt.ctx, nullptr, "matroska", outUtf8.c_str()),
+            "avformat_alloc_output_context2(recording)");
+    AVStream *stream = avformat_new_stream(fmt.ctx, codec);
+    checkAv(avcodec_parameters_from_context(stream->codecpar, encoders[0].ctx),
+            "avcodec_parameters_from_context(recording)");
+    stream->time_base = AVRational{1, 1000};
+
+    constexpr int kVideoSize = 16;
+    AVStream *video = nullptr;
+    if (recording.withVideo)
+    {
+        video = avformat_new_stream(fmt.ctx, nullptr);
+        video->codecpar->codec_type = AVMEDIA_TYPE_VIDEO;
+        video->codecpar->codec_id = AV_CODEC_ID_RAWVIDEO;
+        video->codecpar->codec_tag = MKTAG('Y', '8', '0', '0');
+        video->codecpar->format = AV_PIX_FMT_GRAY8;
+        video->codecpar->width = kVideoSize;
+        video->codecpar->height = kVideoSize;
+        video->time_base = AVRational{1, 1000};
+    }
+
+    // Matroska stores only the PTS. A DTS that just counts packets, below any PTS, lets the muxer accept timestamps
+    // that go back.
+    constexpr std::int64_t kFirstDts = -1000000000;
+    fmt.ctx->avoid_negative_ts = AVFMT_AVOID_NEG_TS_DISABLED;
+
+    checkAv(avio_open(&fmt.ctx->pb, outUtf8.c_str(), AVIO_FLAG_WRITE), "avio_open(recording)");
+    AVDictionary *muxerOptions = nullptr;
+    if (recording.omitDuration)
+        av_dict_set(&muxerOptions, "live", "1", 0);
+    const int headerRet = avformat_write_header(fmt.ctx, &muxerOptions);
+    av_dict_free(&muxerOptions);
+    checkAv(headerRet, "avformat_write_header(recording)");
+
+    PacketGuard pkt;
+    pkt.pkt = av_packet_alloc();
+    if (video != nullptr)
+    {
+        checkAv(av_new_packet(pkt.pkt, kVideoSize * kVideoSize), "av_new_packet(recording video)");
+        std::memset(pkt.pkt->data, 0, static_cast<std::size_t>(pkt.pkt->size));
+        pkt.pkt->stream_index = video->index;
+        pkt.pkt->pts = 0;
+        pkt.pkt->dts = kFirstDts;
+        pkt.pkt->flags |= AV_PKT_FLAG_KEY;
+        checkAv(av_interleaved_write_frame(fmt.ctx, pkt.pkt), "av_interleaved_write_frame(recording video)");
+    }
+
+    FrameGuard frame;
+    frame.frame = av_frame_alloc();
+    std::int64_t packetIndex = 0;
+    for (const auto &segment : recording.segments)
+    {
+        const auto start = static_cast<std::int64_t>(std::llround(segment.startSec * recording.sampleRate));
+        const auto length = static_cast<std::int64_t>(std::llround(segment.durationSec * recording.sampleRate));
+        if (length % recording.samplesPerPacket != 0)
+            throw std::runtime_error("A recording segment must be a whole number of packets");
+
+        for (std::int64_t offset = start; offset < start + length; offset += recording.samplesPerPacket, ++packetIndex)
+        {
+            const int channels = packetIndex >= recording.stereoFromPacket ? 2 : 1;
+            const auto &enc = encoders[channels - 1];
+            av_frame_unref(frame.frame);
+            frame.frame->nb_samples = recording.samplesPerPacket;
+            frame.frame->format = AV_SAMPLE_FMT_S16;
+            frame.frame->sample_rate = recording.sampleRate;
+            checkAv(av_channel_layout_copy(&frame.frame->ch_layout, &enc.ctx->ch_layout), "av_channel_layout_copy");
+            checkAv(av_frame_get_buffer(frame.frame, 0), "av_frame_get_buffer(recording)");
+            auto *dst = reinterpret_cast<std::int16_t *>(frame.frame->data[0]);
+            for (int i = 0; i < recording.samplesPerPacket * channels; ++i)
+                dst[i] = static_cast<std::int16_t>(audio[static_cast<std::size_t>(offset + i / channels)] * 32768.0F);
+            frame.frame->pts = offset;
+            checkAv(avcodec_send_frame(enc.ctx, frame.frame), "avcodec_send_frame(recording)");
+            checkAv(avcodec_receive_packet(enc.ctx, pkt.pkt), "avcodec_receive_packet(recording)");
+
+            if (recording.isCorrupt && recording.isCorrupt(packetIndex))
+            {
+                checkAv(av_packet_make_writable(pkt.pkt), "av_packet_make_writable(recording)");
+                std::memset(pkt.pkt->data, 0xAA, static_cast<std::size_t>(pkt.pkt->size));
+            }
+            if (!recording.isLost || !recording.isLost(packetIndex))
+            {
+                const double sec = static_cast<double>(offset) / recording.sampleRate;
+                const double errorMs = recording.timestampErrorMs ? recording.timestampErrorMs(packetIndex, sec) : 0.0;
+                pkt.pkt->dts = kFirstDts + 1 + packetIndex;
+                pkt.pkt->pts = std::llround(sec * 1000.0 + errorMs);
+                pkt.pkt->duration = av_rescale_q(recording.samplesPerPacket, enc.ctx->time_base, stream->time_base);
+                pkt.pkt->stream_index = stream->index;
+                checkAv(av_interleaved_write_frame(fmt.ctx, pkt.pkt), "av_interleaved_write_frame(recording)");
+            }
+            av_packet_unref(pkt.pkt);
+        }
+    }
+    checkAv(av_write_trailer(fmt.ctx), "av_write_trailer(recording)");
+}
+
 std::vector<float> generateSine(int sampleRate, int channels, std::int64_t frames, double freqHz, double amplitude)
 {
     std::vector<float> out(static_cast<std::size_t>(frames) * static_cast<std::size_t>(channels), 0.0f);
