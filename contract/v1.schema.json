@@ -519,11 +519,22 @@
       "required": ["kind", "mediaId"],
       "additionalProperties": false
     },
+    "StretchJob": {
+      "type": "object",
+      "properties": {
+        "kind": { "const": "stretch_media" },
+        "mediaId": { "type": "string" },
+        "speed": { "type": "number" }
+      },
+      "required": ["kind", "mediaId", "speed"],
+      "additionalProperties": false
+    },
     "JobRequest": {
       "oneOf": [
         { "$ref": "#/$defs/SelfTestJob" },
         { "$ref": "#/$defs/ImportJob" },
-        { "$ref": "#/$defs/AnalyzeJob" }
+        { "$ref": "#/$defs/AnalyzeJob" },
+        { "$ref": "#/$defs/StretchJob" }
       ]
     },
     "StartJobRequest": {
@@ -848,7 +859,7 @@
     },
     "JobKind": {
       "type": "string",
-      "enum": ["self_test", "import_media", "analyze_media"]
+      "enum": ["self_test", "import_media", "analyze_media", "stretch_media"]
     },
     "JobState": {
       "type": "string",
@@ -882,12 +893,32 @@
       "required": ["kind", "mediaId"],
       "additionalProperties": false
     },
+    "StretchJobResult": {
+      "type": "object",
+      "properties": {
+        "kind": { "const": "stretch_media" },
+        "mediaId": { "type": "string" },
+        "speed": { "type": "number" }
+      },
+      "required": ["kind", "mediaId", "speed"],
+      "additionalProperties": false
+    },
     "JobResult": {
       "oneOf": [
         { "$ref": "#/$defs/SelfTestResult" },
         { "$ref": "#/$defs/ImportResult" },
-        { "$ref": "#/$defs/AnalyzeJobResult" }
+        { "$ref": "#/$defs/AnalyzeJobResult" },
+        { "$ref": "#/$defs/StretchJobResult" }
       ]
+    },
+    "JobSubject": {
+      "type": "object",
+      "properties": {
+        "mediaId": { "type": "string" },
+        "speed": { "type": "number" }
+      },
+      "required": ["mediaId"],
+      "additionalProperties": false
     },
     "Job": {
       "type": "object",
@@ -895,6 +926,7 @@
         "id": { "type": "string" },
         "revision": { "$ref": "#/$defs/Index" },
         "kind": { "$ref": "#/$defs/JobKind" },
+        "subject": { "$ref": "#/$defs/JobSubject" },
         "state": { "$ref": "#/$defs/JobState" },
         "cancellable": { "type": "boolean" },
         "progress": { "type": "number", "minimum": 0, "maximum": 1 },

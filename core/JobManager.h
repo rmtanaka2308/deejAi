@@ -51,14 +51,29 @@ struct AnalyzeJobResult
     bool operator==(const AnalyzeJobResult &) const = default;
 };
 
-using JobRequest = std::variant<SelfTestJob, ImportJob, AnalyzeJob>;
-using JobResult = std::variant<SelfTestResult, ImportResult, AnalyzeJobResult>;
+// Prepares a song of the project to play at the speed of one of its clips.
+struct StretchJob
+{
+    Id mediaId;
+    double speed = 1;
+};
+
+struct StretchJobResult
+{
+    Id mediaId;
+    double speed = 1;
+    bool operator==(const StretchJobResult &) const = default;
+};
+
+using JobRequest = std::variant<SelfTestJob, ImportJob, AnalyzeJob, StretchJob>;
+using JobResult = std::variant<SelfTestResult, ImportResult, AnalyzeJobResult, StretchJobResult>;
 
 enum class JobKind
 {
     SelfTest,
     ImportMedia,
     AnalyzeMedia,
+    StretchMedia,
 };
 
 enum class JobState
@@ -78,12 +93,21 @@ struct JobError
     bool operator==(const JobError &) const = default;
 };
 
+// What a job works on, for whoever sees it before it ends or when it fails.
+struct JobSubject
+{
+    Id mediaId;
+    std::optional<double> speed;
+    bool operator==(const JobSubject &) const = default;
+};
+
 struct JobStatus
 {
     Id id;
     // Increases on every change of any job, so a late event can be told from a newer reading.
     std::uint64_t revision = 0;
     JobKind kind = JobKind::SelfTest;
+    std::optional<JobSubject> subject{};
     JobState state = JobState::Queued;
     // False once a cancellation was requested or could no longer have any effect.
     bool cancellable = true;
@@ -148,8 +172,12 @@ struct JobDefinition
     bool background = false;
     // Started by the app itself. Waits behind the background jobs that someone asked for.
     bool automatic = false;
+    // For a background job that the music is about to need. These also run one at a time, on another low-priority
+    // thread, so they never wait for an analysis.
+    bool urgent = false;
     // Set it when the id must be known before the job starts. Generated when empty.
     Id id{};
+    std::optional<JobSubject> subject{};
 };
 
 // Runs long operations (ADR 0006) off the message thread and reports them back on it.
