@@ -68,7 +68,7 @@ Durante a reprodução, uma edição que muda o ganho no ponto que está tocando
 
 ### Limitador do master
 
-O `MasterLimiter` é o último estágio do som. Ele mantém o pico real (o ponto mais alto da onda, inclusive entre duas amostras) em −1 dBTP ou menos ao tocar, pausar, parar, saltar, trocar mídia e renderizar. É uma proteção fixa, sempre ligada, e não tem relação com o efeito `limiter` do modelo, que a pessoa escolhe. Os dois canais recebem o mesmo ganho, para a imagem estéreo não andar. Som até −1,2 dBTP sai com as mesmas amostras.
+O `MasterLimiter` é o último estágio do som. Ele mantém o pico real (o ponto mais alto da onda, inclusive entre duas amostras) em −1 dBTP ou menos ao tocar, pausar, parar, saltar, trocar mídia e renderizar. É uma proteção fixa, sempre ligada, e não tem relação com o efeito `limiter` do modelo, que a pessoa escolhe. Os dois canais recebem o mesmo ganho, para a imagem estéreo não andar. Som até −1,2 dBTP sai com as mesmas amostras. O teto de −1 dBTP vale para som até 20 kHz; acima disso, perto do limite da taxa de amostragem, o pico pode passar do teto, o que não aparece em música.
 
 | Etapa | Valor | Motivo |
 | --- | --- | --- |
