@@ -144,8 +144,11 @@ jobs:
             windows-x64-vcpkg-${{ steps.vcpkg-path.outputs.image }}-
             windows-x64-vcpkg-
 
+      # Pull requests only read this cache; only main writes it, because the repository is over the
+      # 10 GB cache limit and every new key would push older caches out.
       - name: Restore CMake dependencies cache
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        id: cmake-deps-cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
             out/${{ matrix.dir }}/_deps
@@ -194,6 +197,18 @@ jobs:
         env:
           BUILD_CONFIG: ${{ matrix.config }}
         run: build.cmd %BUILD_CONFIG%
+
+      # build.cmd configures, builds and tests in one step, so the dependencies are complete only when
+      # the step succeeds. A failed build must not save a partial cache.
+      - name: Save CMake dependencies cache
+        if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.cmake-deps-cache.outputs.cache-hit != 'true' }}
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            out/${{ matrix.dir }}/_deps
+            !out/${{ matrix.dir }}/_deps/*-build
+            out/${{ matrix.dir }}/sdk
+          key: ${{ steps.cmake-deps-cache.outputs.cache-primary-key }}
 
       # These two run even after a failed test or a cancelled run, or the next run would build FFmpeg again.
       # CMake writes build.ninja last, so its presence means every vcpkg package was installed.
@@ -280,8 +295,11 @@ jobs:
             linux-x64-vcpkg-${{ steps.vcpkg-path.outputs.image }}-
             linux-x64-vcpkg-
 
+      # Pull requests only read this cache; only main writes it, because the repository is over the
+      # 10 GB cache limit and every new key would push older caches out.
       - name: Restore CMake dependencies cache
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        id: cmake-deps-cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
             out/ld/_deps
@@ -291,6 +309,17 @@ jobs:
       - name: Configure
         shell: bash
         run: cmake --preset linux-debug
+
+      # Configure downloads the dependencies, so the cache is complete here even if a later build or
+      # test fails.
+      - name: Save CMake dependencies cache
+        if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.cmake-deps-cache.outputs.cache-hit != 'true' }}
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            out/ld/_deps
+            !out/ld/_deps/*-build
+          key: ${{ steps.cmake-deps-cache.outputs.cache-primary-key }}
 
       # Saved before the build, so a failed test does not make the next run build FFmpeg again.
       - name: Keep only the vcpkg packages in use
