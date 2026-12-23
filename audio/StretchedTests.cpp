@@ -1,0 +1,638 @@
+// Clips at another speed. They play a file stretched beforehand, and whoever uses the engine says where it is.
+#include "CommandBus.h"
+#include "PlaybackFixture.h"
+#include <catch2/catch_test_macros.hpp>
+#include <catch2/generators/catch_generators.hpp>
+#include <fstream>
+#include <numbers>
+#include <random>
+#include <thread>
+
+namespace
+{
+using namespace deejai;
+using namespace deejai::playback_test;
+using Status = std::map<std::pair<Id, double>, MediaStatus>;
+
+// Float gains and sums stay below this. One sample out of place changes a song by about 0.001.
+constexpr float tolerance = 0.00001f;
+constexpr double level = 0.2;
+
+// Two tones without a common period, so that no two places of a song are alike. Each song has a pitch of its own.
+double songAt(int song, double sample)
+{
+    constexpr double turn = 2 * std::numbers::pi;
+    return level * (0.7 * std::sin(turn * sample / (384 + 40 * song)) + 0.3 * std::sin(turn * sample / 1009.3));
+}
+// The most that a song changes from one sample to the next, in the fastest file of these tests.
+const double slope = level * 1.25 * 2 * std::numbers::pi * (0.7 / 384 + 0.3 / 1009.3);
+
+void writeFile(const juce::File &file, std::int64_t frames, const std::function<double(std::int64_t)> &sample,
+               int sampleRate = rate)
+{
+    juce::AudioBuffer<float> audio(2, static_cast<int>(frames));
+    for (int i = 0; i < audio.getNumSamples(); ++i)
+        for (int ch = 0; ch < 2; ++ch)
+            audio.setSample(ch, i, static_cast<float>(sample(i)));
+    std::unique_ptr<juce::OutputStream> stream(file.createOutputStream().release());
+    auto writer = juce::WavAudioFormat{}.createWriterFor(
+        stream, juce::AudioFormatWriterOptions{}
+                    .withSampleRate(sampleRate)
+                    .withNumChannels(2)
+                    .withBitsPerSample(32)
+                    .withSampleFormat(juce::AudioFormatWriterOptions::SampleFormat::floatingPoint));
+    REQUIRE(writer);
+    REQUIRE(writer->writeFromAudioSampleBuffer(audio, 0, audio.getNumSamples()));
+}
+
+// The user of the engine: has the songs and knows which stretched files are ready.
+struct Songs
+{
+    juce::ScopedJuceInitialiser_GUI gui;
+    juce::File folder =
+        juce::File::getSpecialLocation(juce::File::tempDirectory).getChildFile("deejai-" + juce::Uuid().toString());
+    ProjectSnapshot project;
+    std::map<Id, int> songs;
+    std::map<std::pair<Id, double>, StretchedFile> ready;
+    PlaybackEngine::ResolvePath resolve = [this](const std::string &path) { return toPath(folder.getChildFile(path)); };
+    PlaybackEngine::FindStretched find = [this](const Id &media, double speed) -> std::optional<StretchedFile> {
+        const auto file = ready.find({media, speed});
+        return file == ready.end() ? std::nullopt : std::optional(file->second);
+    };
+    int files = 0;
+
+    Songs()
+    {
+        REQUIRE(folder.createDirectory());
+        project.id = generateId();
+        project.tempo.bpm = 124;
+    }
+    ~Songs()
+    {
+        folder.deleteRecursively();
+    }
+
+    juce::File newFile()
+    {
+        return folder.getChildFile(juce::String(++files) + ".wav");
+    }
+    Id addSong(int seconds)
+    {
+        const auto id = generateId();
+        const int song = songs[id] = static_cast<int>(songs.size());
+        const auto file = newFile();
+        writeFile(file, seconds * rate, [&](std::int64_t i) { return songAt(song, double(i)); });
+        project.media.push_back({id, file.getFileName().toStdString(), "sha256:" + id, seconds * rate});
+        return id;
+    }
+    // What a perfect stretcher would write, which is what makes every sample of the result known.
+    juce::File stretch(const Id &media, double speed)
+    {
+        const auto file = newFile();
+        const auto length = std::ranges::find(project.media, media, &MediaItem::id)->durationSamples;
+        writeFile(file, std::llround(double(length) / speed),
+                  [&](std::int64_t i) { return songAt(songs.at(media), double(i) * speed); });
+        ready[{media, speed}] = {toPath(file), nullptr};
+        return file;
+    }
+    Clip &addClip(Clip clip)
+    {
+        project.tracks.push_back({generateId(), "Track", {}, {}, {std::move(clip)}});
+        return project.tracks.back().clips.front();
+    }
+
+    // Every sample of a project, worked out from the rules and not from the engine's own code.
+    double mix(const ProjectSnapshot &wanted, std::int64_t sample) const
+    {
+        const double beat = 60.0 * rate / wanted.tempo.bpm;
+        double sum = 0;
+        for (const auto &track : wanted.tracks)
+            for (const auto &clip : track.clips)
+            {
+                if (clip.speed != 1 && !ready.contains({clip.mediaId, clip.speed}))
+                    continue;
+                const auto first = std::llround(double(clip.sourceOffsetSamples) / clip.speed);
+                const auto length =
+                    std::llround(double(clip.sourceOffsetSamples + clip.lengthSamples) / clip.speed) - first;
+                const auto at = sample - std::llround(clip.startBeat * beat);
+                if (at < 0 || at >= length)
+                    continue;
+                const double in = std::round(clip.fadeInBeats * beat), out = std::round(clip.fadeOutBeats * beat);
+                const double gain = std::min(at < in ? at / in : 1, length - at < out ? (length - at) / out : 1);
+                sum += gain * float(songAt(songs.at(clip.mediaId), double(first + at) * clip.speed));
+            }
+        return sum;
+    }
+    void checkRender(PlaybackEngine &engine, int first, int frames)
+    {
+        const auto audio = engine.render(first, frames);
+        for (int i = 0; i < frames; ++i)
+        {
+            const double wanted = mix(project, first + i);
+            if (std::abs(audio[0][i] - wanted) > tolerance || std::abs(audio[1][i] - wanted) > tolerance)
+            {
+                CAPTURE(first + i, wanted, audio[0][i], audio[1][i]);
+                FAIL("Unexpected output sample");
+            }
+        }
+    }
+    Status status(const PlaybackEngine &engine)
+    {
+        Status all;
+        for (const auto &[media, speed, state] : engine.stretched())
+            REQUIRE(all.emplace(std::pair{media, speed}, state).second);
+        return all;
+    }
+
+    // Leaves the engine playing the whole project, with its next sample at a known place.
+    void start(PlaybackEngine &engine, std::int64_t sample)
+    {
+        engine.apply(project);
+        engine.prepare();
+        auto &host = PlaybackTestAccess::get(engine);
+        REQUIRE(waitUntil([&] {
+            auto *context = host.edit->getCurrentPlaybackContext();
+            return context && context->isPlaybackGraphAllocated();
+        }));
+        engine.seek(sample);
+        engine.play();
+        // Tracktion opens the files in another thread, and until then they are silent.
+        REQUIRE(waitUntil([&] {
+            float left[block], right[block];
+            const auto next = engine.position().sample;
+            engine.process(left, right, block, 0);
+            for (int i = 0; i < block; ++i)
+                if (std::abs(left[i] - mix(project, next + i)) > tolerance)
+                    return false;
+            return true;
+        }));
+    }
+};
+
+// Plays at the pace of a sound card, in a thread of its own, and keeps all that comes out.
+struct SoundCard
+{
+    PlaybackEngine &engine;
+    const std::int64_t first = engine.position().sample;
+    std::vector<float> heard;
+    std::atomic<int> blocks{0};
+    std::jthread thread;
+
+    explicit SoundCard(PlaybackEngine &player) : engine(player)
+    {
+        heard.reserve(60 * rate);
+        thread = std::jthread([this](std::stop_token token) {
+            auto next = std::chrono::steady_clock::now();
+            while (!token.stop_requested())
+            {
+                float left[block], right[block];
+                engine.process(left, right);
+                heard.insert(heard.end(), left, left + block);
+                ++blocks;
+                next += std::chrono::microseconds(1000000LL * block / rate);
+                std::this_thread::sleep_until(next);
+            }
+        });
+    }
+    void wait(int count)
+    {
+        const int target = blocks + count;
+        REQUIRE(waitUntil([&] { return blocks >= target; }));
+    }
+    void stop()
+    {
+        thread.request_stop();
+        thread.join();
+    }
+    // Follows a sound from a place on and returns the first place where the output is something else, or the end.
+    std::size_t follow(std::size_t from, const std::function<double(std::int64_t)> &sound) const
+    {
+        while (from < heard.size() && std::abs(heard[from] - sound(first + std::int64_t(from))) <= tolerance)
+            ++from;
+        return from;
+    }
+};
+
+TEST_CASE_METHOD(Songs, "Songs at other speeds play exactly where the project puts them", "[stretched]")
+{
+    const auto a = addSong(4), b = addSong(4);
+    // Two speeds of one song and the original, all at the same time, trimmed and with fades.
+    addClip({generateId(), a, 0.37, 120001, 31200, 0.5, 0.25, 0.963480963});
+    addClip({generateId(), a, 1.1, 90007, 12345, 0.125, 1, 1.25});
+    addClip({generateId(), a, 0.2, 100000, 777, 0.3, 0.3});
+    addClip({generateId(), b, 2.03, 50000, 4801, 0, 0, 1.037218});
+    stretch(a, 0.963480963);
+    stretch(a, 1.25);
+    stretch(b, 1.037218);
+    PlaybackEngine engine(resolve, block, find);
+    engine.apply(project);
+    CHECK(status(engine) == Status{{{a, 0.963480963}, MediaStatus::ready},
+                                   {{a, 1.25}, MediaStatus::ready},
+                                   {{b, 1.037218}, MediaStatus::ready}});
+    checkRender(engine, 0, 3 * rate);
+    // A new tempo only moves the clips. Their speeds stay the same.
+    project.tempo.bpm = 97.3;
+    engine.apply(project);
+    checkRender(engine, 0, 3 * rate);
+}
+
+TEST_CASE_METHOD(Songs, "The parts of a divided song play what the whole played", "[stretched]")
+{
+    const auto song = addSong(3);
+    const Id whole = addClip({generateId(), song, 0.4, 130001, 4567, 0.5, 0.5, 0.963480963}).id;
+    stretch(song, 0.963480963);
+    auto opened = CommandBus::fromSnapshot(project);
+    REQUIRE(opened.bus);
+    PlaybackEngine engine(resolve, block, find);
+    engine.apply(opened.bus->snapshot());
+    checkRender(engine, 0, 3 * rate);
+    const auto before = engine.render(0, 3 * rate);
+    auto last = whole;
+    for (int i = 1; i <= 9; ++i)
+    {
+        const auto part = generateId();
+        REQUIRE(opened.bus->execute(SplitClipCommand{last, part, 0.4 + i * 0.4321}).ok);
+        engine.apply(opened.bus->snapshot());
+        last = part;
+    }
+    const auto after = engine.render(0, 3 * rate);
+    double worst = 0;
+    for (int i = 0; i < 3 * rate; ++i)
+        worst = std::max(worst, std::abs(double(after[0][i]) - before[0][i]));
+    CHECK(worst <= tolerance);
+}
+
+TEST_CASE_METHOD(Songs, "Edited step by step, the project plays what its snapshot says", "[stretched]")
+{
+    constexpr unsigned seed = 180;
+    CAPTURE(seed);
+    std::mt19937 rng(seed);
+    const std::vector<double> speeds{1, 0.95, 1.05};
+    std::vector<Id> media{addSong(3), addSong(3)};
+    for (int i = 0; i < 3; ++i)
+        addClip({generateId(), media[i % 2], i * 0.3, 60000, 1000 * i});
+    PlaybackEngine engine(resolve, block, find);
+    for (int step = 0; step < 60; ++step)
+    {
+        CAPTURE(step);
+        auto &clip = project.tracks[rng() % 3].clips.front();
+        switch (rng() % 6)
+        {
+        case 0:
+            clip.speed = speeds[rng() % 3];
+            break;
+        case 1:
+            clip.mediaId = media[rng() % 2];
+            break;
+        case 2:
+            clip.startBeat = (rng() % 900) / 1000.0;
+            break;
+        case 3:
+            clip.sourceOffsetSamples = rng() % 20000;
+            clip.lengthSamples = 20000 + rng() % 50000;
+            break;
+        case 4:
+            project.tempo.bpm = 100 + (rng() % 500) / 10.0;
+            break;
+        default:
+            // A file becomes ready, or the user no longer has it.
+            const std::pair key{media[rng() % 2], speeds[1 + rng() % 2]};
+            if (!ready.erase(key))
+                stretch(key.first, key.second);
+            break;
+        }
+        engine.apply(project);
+        if (step % 4 == 3)
+            checkRender(engine, 0, 2 * rate);
+    }
+}
+
+TEST_CASE_METHOD(Songs, "A bad stretched file silences only its clip and says why", "[stretched]")
+{
+    const double speed = 1.1;
+    std::vector<Id> media;
+    for (int i = 0; i < 6; ++i)
+    {
+        media.push_back(addSong(1));
+        // At most four at a time, or the limiter would work.
+        addClip({generateId(), media.back(), 0.35 * i, 30000, 100 * i, 0, 0, speed});
+    }
+    const auto &[good, notReady, absent, damaged, wrongRate, tooShort] =
+        std::tie(media[0], media[1], media[2], media[3], media[4], media[5]);
+    stretch(good, speed);
+    std::map<std::pair<Id, double>, StretchedFile> bad;
+    const auto length = std::llround(rate / speed);
+    const auto put = [&](const Id &id) {
+        const auto file = newFile();
+        bad[{id, speed}] = {toPath(file), nullptr};
+        return file;
+    };
+    put(absent);
+    REQUIRE(put(damaged).replaceWithText("not audio"));
+    writeFile(put(wrongRate), length, [](auto) { return 0.5; }, 44100);
+    writeFile(put(tooShort), length - 1, [](auto) { return 0.5; });
+    PlaybackEngine engine(resolve, block, [&](const Id &id, double wanted) -> std::optional<StretchedFile> {
+        const auto file = bad.find({id, wanted});
+        return file == bad.end() ? find(id, wanted) : std::optional(file->second);
+    });
+    engine.apply(project);
+    CHECK(status(engine) == Status{{{good, speed}, MediaStatus::ready},
+                                   {{notReady, speed}, MediaStatus::missing},
+                                   {{absent, speed}, MediaStatus::missing},
+                                   {{damaged, speed}, MediaStatus::unreadable},
+                                   {{wrongRate, speed}, MediaStatus::wrongRate},
+                                   {{tooShort, speed}, MediaStatus::tooShort}});
+    // The original is another file and has its own status.
+    for (const auto &id : media)
+        CHECK(engine.mediaStatus(id) == MediaStatus::ready);
+    checkRender(engine, 0, 3 * rate / 2);
+
+    bad.clear();
+    for (const auto &id : media)
+        stretch(id, speed);
+    engine.apply(project);
+    for (const auto &[song, state] : status(engine))
+        CHECK(state == MediaStatus::ready);
+    CHECK(status(engine).size() == 6);
+    checkRender(engine, 0, 3 * rate / 2);
+
+    // Only what some clip uses is reported.
+    project.tracks.resize(1);
+    engine.apply(project);
+    CHECK(status(engine) == Status{{{good, speed}, MediaStatus::ready}});
+}
+
+TEST_CASE_METHOD(Songs, "Playback is the same as rendering in blocks of any size", "[stretchedLive]")
+{
+    const auto song = addSong(3), other = addSong(3);
+    addClip({generateId(), song, 0.3, 40000, 5000, 0.2, 0.2, 0.97});
+    addClip({generateId(), other, 0.5, 50000, 300, 0, 0, 1.04});
+    stretch(song, 0.97);
+    stretch(other, 1.04);
+    const int size = GENERATE(64, 256, 1024);
+    CAPTURE(size);
+    PlaybackEngine engine(resolve, size, find);
+    start(engine, 40000);
+    engine.stop();
+    std::vector<float> left(4096), right(4096), heard;
+    engine.process(left.data(), right.data(), 4096, 0);
+    engine.seek(0);
+    engine.play();
+    // Sound cards also ask for blocks that change size from one to the next.
+    for (int i = 0; heard.size() < std::size_t(rate + delay); ++i)
+    {
+        const int count = i % 3 == 0 ? size : i % 3 == 1 ? 441 : 17;
+        engine.process(left.data(), right.data(), count, 0);
+        heard.insert(heard.end(), left.begin(), left.begin() + count);
+    }
+    engine.stop();
+    const auto rendered = engine.render(0, rate);
+    double worst = 0, wrong = 0;
+    for (int i = 0; i < rate; ++i)
+    {
+        worst = std::max(worst, std::abs(double(heard[i + delay]) - rendered[0][i]));
+        wrong = std::max(wrong, std::abs(double(rendered[0][i]) - mix(project, i)));
+    }
+    CHECK(worst <= tolerance);
+    CHECK(wrong <= tolerance);
+}
+
+TEST_CASE_METHOD(Songs, "Moving around a stretched song does not click", "[stretchedLive]")
+{
+    const auto song = addSong(8);
+    addClip({generateId(), song, 1, 7 * rate, rate / 2, 0, 0, 0.97});
+    stretch(song, 0.97);
+    PlaybackEngine engine(resolve, block, find);
+    start(engine, 2 * rate + 77);
+    std::vector<float> heard;
+    float left[block], right[block];
+    const auto play = [&](int blocks) {
+        for (int i = 0; i < blocks; ++i)
+        {
+            engine.process(left, right);
+            heard.insert(heard.end(), left, left + block);
+        }
+    };
+    play(3);
+    for (const std::int64_t target : {3 * rate + 100, rate + 12345, 5 * rate + 7})
+    {
+        engine.seek(target);
+        play(2);
+        // After the 4 ms that the change takes, the song is where the seek asked for.
+        const auto next = engine.position().sample;
+        play(1);
+        REQUIRE(next == target + 2 * block - delay);
+        for (int i = 0; i < block; ++i)
+            REQUIRE(std::abs(left[i] - mix(project, next + i)) <= tolerance);
+    }
+    engine.pause();
+    play(3);
+    CHECK(std::abs(left[block - 1]) <= tolerance);
+    engine.play();
+    play(3);
+    engine.stop();
+    play(3);
+    engine.seek(4 * rate);
+    engine.play();
+    play(3);
+    // On top of the song's own movement, the old sound leaves and the new one enters in ramps of 192 samples.
+    const double limit = slope + 2 * level / 192;
+    double worst = 0;
+    for (std::size_t i = 1; i < heard.size(); ++i)
+        worst = std::max(worst, std::abs(double(heard[i]) - heard[i - 1]));
+    CHECK(worst <= limit);
+}
+
+TEST_CASE_METHOD(Songs, "A song that becomes ready enters in its place with the mix playing", "[stretchedLive]")
+{
+    const auto current = addSong(8), next = addSong(8);
+    addClip({generateId(), current, 0, 8 * rate, 0, 0, 0, 0.97});
+    addClip({generateId(), next, 0.75, 7 * rate, 9000, 0, 0, 1.04});
+    stretch(current, 0.97);
+    PlaybackEngine engine(resolve, block, find);
+    start(engine, rate);
+    CHECK(status(engine)[{next, 1.04}] == MediaStatus::missing);
+    auto alone = project;
+    alone.tracks.pop_back();
+
+    SoundCard card(engine);
+    card.wait(20);
+    stretch(next, 1.04);
+    engine.apply(project);
+    CHECK(status(engine)[{next, 1.04}] == MediaStatus::ready);
+    card.wait(60);
+    card.stop();
+
+    const auto entry = card.follow(0, [&](auto i) { return mix(alone, i); });
+    CHECK(entry > 20 * block);
+    CHECK(entry < card.heard.size() - 20 * block);
+    CHECK(card.follow(entry, [&](auto i) { return mix(project, i); }) == card.heard.size());
+}
+
+TEST_CASE_METHOD(Songs, "Changing what comes next leaves every sample of the current song alone", "[stretchedLive]")
+{
+    // Taking media out of the project was enough to interrupt an original song too.
+    const double speed = GENERATE(1.0, 0.97);
+    CAPTURE(speed);
+    const auto current = addSong(20);
+    addClip({generateId(), current, 0, 20 * rate, 0, 0, 0, speed});
+    if (speed != 1)
+        stretch(current, speed);
+    auto next = addSong(2);
+    addClip({generateId(), next, 60, 2 * rate, 0, 1, 1, 0.9});
+    stretch(next, 0.9);
+    PlaybackEngine engine(resolve, block, find);
+    start(engine, rate / 2);
+    const auto wanted = project;
+
+    SoundCard card(engine);
+    const auto apply = [&] {
+        engine.apply(project);
+        card.wait(4);
+    };
+    const auto nextClip = [&]() -> Clip & { return project.tracks[1].clips.front(); };
+    for (int round = 0; round < 3; ++round)
+    {
+        // Another speed of the same song, and the user drops the file of the old one.
+        nextClip().speed = 1.05;
+        stretch(next, 1.05);
+        ready.erase({next, 0.9});
+        apply();
+        // Another song in its place. The old one leaves the project, in the same edit or in the next one.
+        const auto old = next;
+        next = addSong(2);
+        stretch(next, 0.9);
+        nextClip().mediaId = next;
+        nextClip().speed = 0.9;
+        if (round == 1)
+            apply();
+        std::erase_if(project.media, [&](const auto &item) { return item.id == old; });
+        ready.erase({old, 1.05});
+        apply();
+        // A third song, at its own speed, comes and goes with its track and its media.
+        const auto before = project;
+        const auto extra = addSong(2);
+        addClip({generateId(), extra, 80, 2 * rate});
+        apply();
+        project = before;
+        apply();
+        // The next one is no longer ready, and then it is.
+        ready.erase({next, 0.9});
+        apply();
+        stretch(next, 0.9);
+        apply();
+        // The clip leaves and comes back, as in an undo.
+        auto removed = project.tracks[1].clips;
+        project.tracks[1].clips.clear();
+        apply();
+        project.tracks[1].clips = removed;
+        apply();
+    }
+    card.wait(20);
+    card.stop();
+    CHECK(card.follow(0, [&](auto i) { return mix(wanted, i); }) == card.heard.size());
+    REQUIRE(card.first + std::int64_t(card.heard.size()) < 20 * rate);
+
+    // After all of this, the next song is still where the project puts it.
+    engine.stop();
+    checkRender(engine, 29 * rate, 2 * rate);
+}
+
+TEST_CASE_METHOD(Songs, "Changing the speed of the song that is playing leaves no gap", "[stretchedLive]")
+{
+    const auto song = addSong(8), other = addSong(8);
+    addClip({generateId(), song, 0, 8 * rate, 0, 0, 0, 0.97});
+    addClip({generateId(), other, 0, 8 * rate, 0, 0, 0, 1.1});
+    stretch(song, 0.97);
+    stretch(song, 1.04);
+    stretch(other, 1.1);
+    PlaybackEngine engine(resolve, block, find);
+    start(engine, rate);
+    const auto before = project;
+    SoundCard card(engine);
+    card.wait(20);
+    project.tracks[0].clips.front().speed = 1.04;
+    engine.apply(project);
+    card.wait(60);
+    card.stop();
+    // One sound until some sample and the other from there on. Nothing is missing, and the other song never notices.
+    const auto change = card.follow(0, [&](auto i) { return mix(before, i); });
+    CHECK(change > 20 * block);
+    CHECK(change < card.heard.size() - 20 * block);
+    CHECK(card.follow(change, [&](auto i) { return mix(project, i); }) == card.heard.size());
+}
+
+// Asks the system, and not the engine, whether this process has a file open.
+bool isOpen(const juce::File &file)
+{
+#if JUCE_WINDOWS
+    // Refused while there is another handle.
+    return juce::MemoryMappedFile(file, juce::MemoryMappedFile::readOnly, true).getData() == nullptr;
+#else
+    std::ifstream maps("/proc/self/maps");
+    const std::string all{std::istreambuf_iterator<char>(maps), {}};
+    return all.find(file.getFullPathName().toStdString()) != std::string::npos;
+#endif
+}
+
+TEST_CASE_METHOD(Songs, "The engine says that it uses a file until it has closed it", "[stretchedFiles]")
+{
+    // Stands for the pin of the cache, which can only delete a file that nobody uses.
+    struct Use
+    {
+        bool released = false, wasOpen = false, onMessageThread = false;
+    };
+    std::map<double, std::shared_ptr<Use>> uses;
+    const auto pinned = [&](const Id &media, double speed) {
+        const auto file = stretch(media, speed);
+        const auto use = uses[speed] = std::make_shared<Use>();
+        ready[{media, speed}].inUse = std::shared_ptr<const void>(use.get(), [use, file](const void *) {
+            *use = {true, isOpen(file), juce::MessageManager::existsAndIsCurrentThread()};
+        });
+    };
+    const auto current = addSong(30), next = addSong(2);
+    addClip({generateId(), current, 0, 30 * rate, 0, 0, 0, 0.97});
+    addClip({generateId(), next, 60, 2 * rate, 0, 0, 0, 0.8});
+    pinned(current, 0.97);
+    const auto playing = folder.getChildFile(juce::String(files) + ".wav");
+    pinned(next, 0.8);
+    auto engine = std::make_unique<PlaybackEngine>(resolve, block, find);
+    start(*engine, rate / 2);
+    REQUIRE(isOpen(playing));
+    const auto wanted = project;
+    auto &clip = project.tracks[1].clips.front();
+
+    SoundCard card(*engine);
+    for (const double speed : {0.85, 0.9, 1.1})
+    {
+        pinned(next, speed);
+        clip.speed = speed;
+        engine->apply(project);
+        card.wait(4);
+    }
+    // Back to one that the engine may still have, as in an undo.
+    clip.speed = 0.9;
+    engine->apply(project);
+    // The user keeps nothing. From here on only the engine knows what it uses.
+    for (auto &[song, file] : ready)
+        file.inUse.reset();
+    const auto released = [&](double speed) { return uses.at(speed)->released; };
+    // With the sound playing and without another edit.
+    CHECK(waitUntil([&] { return released(0.8) && released(0.85) && released(1.1); }, 15000));
+    CHECK_FALSE(released(0.97));
+    CHECK_FALSE(released(0.9));
+    card.stop();
+    CHECK(card.follow(0, [&](auto i) { return mix(wanted, i); }) == card.heard.size());
+
+    // The rest goes with the engine.
+    engine.reset();
+    CHECK(released(0.97));
+    CHECK(released(0.9));
+    for (const auto &[speed, use] : uses)
+    {
+        CAPTURE(speed);
+        CHECK_FALSE(use->wasOpen);
+        CHECK(use->onMessageThread);
+    }
+}
+} // namespace

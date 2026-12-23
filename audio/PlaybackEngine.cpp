@@ -365,7 +365,8 @@ void PlaybackEngine::Impl::sync(const ProjectSnapshot &snapshot)
     edit->getUndoManager().clearUndoHistory();
 }
 
-PlaybackEngine::PlaybackEngine(ResolvePath fn, int block) : impl(std::make_unique<Impl>(std::move(fn), block))
+PlaybackEngine::PlaybackEngine(ResolvePath fn, int block, FindStretched)
+    : impl(std::make_unique<Impl>(std::move(fn), block))
 {
 }
 PlaybackEngine::~PlaybackEngine() = default;
@@ -437,6 +438,11 @@ MediaStatus PlaybackEngine::mediaStatus(const Id &id) const
 {
     auto it = impl->sources.find(id);
     return it == impl->sources.end() ? MediaStatus::unknown : it->second.status;
+}
+
+std::vector<PlaybackEngine::Stretched> PlaybackEngine::stretched() const
+{
+    return {};
 }
 
 void PlaybackEngine::prepare()

@@ -4,6 +4,7 @@
 #include <filesystem>
 #include <functional>
 #include <memory>
+#include <optional>
 
 namespace deejai
 {
@@ -13,13 +14,35 @@ enum class MediaStatus
     ready,
     missing,
     unreadable,
-    wrongRate
+    wrongRate,
+    // A stretched file with less audio than the whole song has at that speed.
+    tooShort
+};
+
+// A song already stretched to another speed. The path never gets other audio later: another version of the song is
+// another path.
+struct StretchedFile
+{
+    std::filesystem::path path;
+    // Says that the file is in use, whatever it points to. The engine keeps a copy until it has closed the file and
+    // drops it on the message thread, never on an audio one.
+    std::shared_ptr<const void> inUse;
 };
 
 class PlaybackEngine
 {
   public:
     using ResolvePath = std::function<std::filesystem::path(const std::string &)>;
+    // Where a song at a speed other than 1 is. Nothing, or an empty path, while it is not ready. apply() calls it for
+    // every song and speed in the clips, so it must answer from memory.
+    using FindStretched = std::function<std::optional<StretchedFile>(const Id &mediaId, double speed)>;
+    // A song and a speed other than 1 that some clip uses. Only `ready` is heard.
+    struct Stretched
+    {
+        Id mediaId;
+        double speed;
+        MediaStatus status;
+    };
     using StereoBuffer = std::array<std::vector<float>, 2>;
     enum class State
     {
@@ -34,13 +57,16 @@ class PlaybackEngine
         State state;
     };
 
-    explicit PlaybackEngine(ResolvePath, int blockSize = 256);
+    explicit PlaybackEngine(ResolvePath, int blockSize = 256, FindStretched = {});
     ~PlaybackEngine();
 
     // Message thread only. Stop audio callbacks before prepare(), ~PlaybackEngine(),
     // switching project or sample rate, or recovering after apply() throws.
+    // Call it again with the same project when a stretched file becomes ready.
     void apply(const ProjectSnapshot &, const std::vector<Id> &replacedMedia = {});
     MediaStatus mediaStatus(const Id &) const;
+    // As of the last apply(), once for each song and speed.
+    std::vector<Stretched> stretched() const;
     StereoBuffer render(std::int64_t startSample, int frames);
     void prepare();
     void play();

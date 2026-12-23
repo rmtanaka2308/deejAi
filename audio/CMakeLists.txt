@@ -8,10 +8,11 @@ if(BUILD_TESTING)
     add_test(NAME audio.version COMMAND audio_tests)
 
     add_executable(playback_tests PlaybackTests.cpp AutomationTests.cpp EqualizerTests.cpp LimiterTests.cpp
-        ../probes/Observe.cpp)
+        StretchedTests.cpp ../probes/Observe.cpp)
     target_include_directories(playback_tests PRIVATE ../probes)
     target_link_libraries(playback_tests PRIVATE audio storage deejai_tracktion Catch2::Catch2WithMain)
-    foreach(suite IN ITEMS hosted render sync syncSequences media lifetime volume eq eqMoves limiter limiter_edges)
+    foreach(suite IN ITEMS hosted render sync syncSequences media lifetime volume eq eqMoves limiter limiter_edges stretched
+                         stretchedLive stretchedFiles)
         add_test(NAME audio.${suite} COMMAND playback_tests "[${suite}]")
         set_tests_properties(audio.${suite} PROPERTIES TIMEOUT 60)
     endforeach()
