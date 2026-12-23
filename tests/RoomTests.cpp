@@ -13,6 +13,7 @@
 #include <chrono>
 #include <cmath>
 #include <juce_audio_formats/juce_audio_formats.h>
+#include <map>
 #include <thread>
 
 namespace
@@ -33,6 +34,7 @@ struct EnergyOnly final : SongAnalyses
     }
     const CommandBus &bus;
     const std::filesystem::path folder;
+    mutable std::map<Id, media::KeyEnergyAnalysis> known;
 
     Status read(const Id &mediaId, const std::optional<Range> &range) const override
     {
@@ -47,18 +49,21 @@ struct EnergyOnly final : SongAnalyses
         status.summary->durationSamples = media->durationSamples;
         if (!range)
             return status;
-        const auto path = (folder / media::detail::utf8ToPath(media->path)).u8string();
-        const juce::File file(juce::String::fromUTF8(reinterpret_cast<const char *>(path.c_str())));
-        std::unique_ptr<juce::AudioFormatReader> reader(
-            juce::WavAudioFormat{}.createReaderFor(file.createInputStream().release(), true));
-        REQUIRE(reader);
-        juce::AudioBuffer<float> audio(2, int(reader->lengthInSamples));
-        REQUIRE(reader->read(&audio, 0, audio.getNumSamples(), 0, true, true));
-        // Both channels are the same in these files.
-        const auto energy =
-            media::analyzeKeyEnergy({audio.getReadPointer(0), std::size_t(audio.getNumSamples())}, rate);
+        if (!known.contains(mediaId))
+        {
+            const auto path = (folder / media::detail::utf8ToPath(media->path)).u8string();
+            const juce::File file(juce::String::fromUTF8(reinterpret_cast<const char *>(path.c_str())));
+            std::unique_ptr<juce::AudioFormatReader> reader(
+                juce::WavAudioFormat{}.createReaderFor(file.createInputStream().release(), true));
+            REQUIRE(reader);
+            juce::AudioBuffer<float> audio(2, int(reader->lengthInSamples));
+            REQUIRE(reader->read(&audio, 0, audio.getNumSamples(), 0, true, true));
+            // Both channels are the same in these files.
+            known[mediaId] =
+                media::analyzeKeyEnergy({audio.getReadPointer(0), std::size_t(audio.getNumSamples())}, rate);
+        }
         status.detail.emplace();
-        for (const auto &window : energy.energy)
+        for (const auto &window : known.at(mediaId).energy)
             if (window.startSample >= range->startSample && window.startSample < range->endSample)
                 status.detail->energy.emplace_back(window.startSample, window.rmsDbfs);
         return status;
@@ -98,8 +103,11 @@ struct Sala
             return prepared;
         };
         options.onChange = [this](const JobStatus &status) {
-            analyses->jobChanged(status);
-            room->jobChanged(status);
+            // Closing cancels the analyses that are still open, which is announced too.
+            if (analyses)
+                analyses->jobChanged(status);
+            if (room)
+                room->jobChanged(status);
         };
         jobs = std::make_unique<JobManager>(bus, std::move(options));
         // Without the model, every analysis fails. The songs must play anyway.
@@ -429,26 +437,29 @@ TEST_CASE("A song shorter than the change between songs is heard, without silenc
     Sala sala;
     sala.add({sala.song("a.wav", 0.5f, 8), sala.song("b.wav", 0.2f, 2), sala.song("c.wav", 0.35f, 8)}, 3);
     sala.play();
-    float last = 0.5f, lowest = 1;
+    float last = 0.5f, lowest = 1, highest = 0, steepest = 0;
     int samples = 0;
     for (bool over = false; !over;)
     {
         const auto heard = sala.hear();
+        const bool ending = std::abs(last - 0.35f) < tolerance && sala.next().empty();
         for (int n = 0; n < block && !over; ++n, ++samples)
         {
             const auto level = heard.getSample(0, n);
             // The end of the last song.
-            over = sala.next().empty() && std::abs(last - 0.35f) < tolerance && level < tolerance;
+            over = ending && level < tolerance;
             if (over)
                 break;
-            INFO("sample " << samples << ": " << last << " to " << level);
-            REQUIRE(level > 0.2f - tolerance);
-            REQUIRE(level < 0.5f + tolerance);
-            // The steepest crossfade moves far less than this in one sample.
-            REQUIRE(std::abs(level - last) < tolerance / 10);
+            steepest = std::max(steepest, std::abs(level - last));
             lowest = std::min(lowest, level);
+            highest = std::max(highest, level);
             last = level;
         }
+        INFO("sample " << samples << ": " << last);
+        REQUIRE(lowest > 0.2f - tolerance);
+        REQUIRE(highest < 0.5f + tolerance);
+        // The steepest crossfade moves far less than this in one sample.
+        REQUIRE(steepest < tolerance / 10);
         REQUIRE(samples < 20 * rate);
     }
     REQUIRE(lowest < 0.22f);

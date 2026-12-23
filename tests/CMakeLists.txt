@@ -33,10 +33,10 @@ add_test(NAME session.stretched COMMAND session_tests "[stretched]")
 set_tests_properties(session.stretched PROPERTIES TIMEOUT 60)
 
 # The Sala on top of the same session: files from the disk in, sound of a simulated device out.
-add_executable(room_tests RoomTests.cpp)
+add_executable(room_tests RoomTests.cpp RoomRandomTests.cpp)
 target_link_libraries(room_tests PRIVATE room deejai_media audio deejai_tracktion Catch2::Catch2WithMain)
 # One test for each case, because they play whole songs and the whole set takes long.
-foreach(case IN ITEMS ten broken edit next heard short soon tail order limit end wait)
+foreach(case IN ITEMS ten broken edit next heard short soon tail order limit end wait random)
     add_test(NAME session.room.${case} COMMAND room_tests "[${case}]")
     set_tests_properties(session.room.${case} PROPERTIES TIMEOUT 120)
 endforeach()

@@ -1,3 +1,3 @@
-add_library(room STATIC Room.cpp)
+add_library(room STATIC Room.cpp Timeline.cpp)
 target_include_directories(room PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}")
 target_link_libraries(room PUBLIC core)
