@@ -113,7 +113,7 @@ using TransitionPlan = std::variant<AlignedTransition, FadeTransition, Refusal>;
 // Half and double tempo count as the same speed. Throws std::invalid_argument when an option is out of range or when
 // the songs were analyzed at different rates.
 TransitionPlan planTransition(const media::AudioAnalysis &outgoing, const media::AudioAnalysis &incoming,
-                              const TransitionOptions &options = {});
+                              const TransitionOptions &options = {}, double outgoingSpeed = 1);
 
 // A rise from silence to 0 dB, as points for a volume curve of the project. The gain follows sine squared, which is
 // flat at both ends. The curve of the project is straight in dB between points, so this uses the fewest points that

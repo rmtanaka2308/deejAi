@@ -105,7 +105,7 @@ BeatLine fitBeats(std::span<const std::int64_t> beats)
 }
 
 TransitionPlan planTransition(const AudioAnalysis &outgoing, const AudioAnalysis &incoming,
-                              const TransitionOptions &options)
+                              const TransitionOptions &options, double)
 {
     const int beats = options.beats;
     if (beats != 8 && beats != 16 && beats != 32)
