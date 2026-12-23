@@ -61,7 +61,7 @@ export function createPlayer(client: ReturnType<typeof createClient>) {
           transport.sample >= timing(p).end) {
         // The reported cursor points ahead of the audio already heard.
         setTimeout(() => {
-          if (active && token === generation && state.project === p) void control('stop')
+          if (active && token === generation && state.project === p) void control('stop', true)
         }, 80)
         return
       }
@@ -82,22 +82,27 @@ export function createPlayer(client: ReturnType<typeof createClient>) {
     if (active) seekTimer = globalThis.setTimeout(() => {
       if (state.wanted === undefined) return
       if (state.busy) seek(state.wanted)
-      else void control('seek')
+      else void control('seek', true)
     }, 150)
   }
 
-  async function control(action: 'play' | 'pause' | 'stop' | 'preview' | 'seek') {
+  // Automatic commands keep a warning on screen; only a person's click clears it.
+  async function control(action: 'play' | 'pause' | 'stop' | 'preview' | 'seek', automatic = false) {
     if (state.busy) return
     ++generation
     const { wanted } = state
     if (action !== 'pause') clearTimeout(seekTimer)
-    update({ busy: true, error: undefined })
+    update(automatic ? { busy: true } : { busy: true, error: undefined })
     try {
       let target = action === 'preview' ? timing(state.project!).preview
         : action === 'play' || action === 'seek' ? wanted : undefined
       // An undo can leave the position after the end, where there is nothing to hear.
       if (action === 'play' && (target ?? state.transport?.sample ?? 0) >= timing(state.project!).end) target = 0
       let transport = target === undefined ? state.transport : checked(await client.seek(target)).transport
+      // The arrangement may shrink while the seek above is on its way.
+      if (action === 'play' && target !== undefined && target !== 0 && target >= timing(state.project!).end) {
+        transport = checked(await client.seek(0)).transport
+      }
       if (action !== 'seek') transport = checked(await client[action === 'preview' ? 'play' : action]()).transport
       update({ transport })
     } catch (e) { report(e) }

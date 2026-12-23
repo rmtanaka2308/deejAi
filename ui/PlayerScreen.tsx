@@ -7,6 +7,18 @@ function time(seconds: number) {
   return Math.floor(seconds / 60) + ':' + String(Math.floor(seconds % 60)).padStart(2, '0')
 }
 
+export function PositionSlider({ player, sampleRate, now, end, disabled }: {
+  player: ReturnType<typeof createPlayer>
+  sampleRate: number
+  now: number
+  end: number
+  disabled: boolean
+}) {
+  return <input type="range" aria-label="Posição da música"
+    aria-valuetext={time(now) + ' de ' + time(end)} min={0} max={Math.floor(end)} value={Math.floor(now)}
+    disabled={disabled} onChange={e => player.seek(Number(e.target.value) * sampleRate)} />
+}
+
 export function PlayerScreen({ player }: { player: ReturnType<typeof createPlayer> }) {
   const { project: p, transport: t, wanted, files, imports, picking, listed, busy, error, soundError } =
     useSyncExternalStore(player.subscribe, player.snapshot, player.snapshot)
@@ -42,9 +54,8 @@ export function PlayerScreen({ player }: { player: ReturnType<typeof createPlaye
     })}
     <p className="clock">{time(now)} / {time(end)}</p>
     <div className="position">
-      <input type="range" aria-label="Posição da música"
-        aria-valuetext={time(now) + ' de ' + time(end)} min={0} max={Math.floor(end)} value={Math.floor(now)}
-        disabled={!ready || !t} onChange={e => player.seek(Number(e.target.value) * t!.sampleRate)} />
+      <PositionSlider player={player} sampleRate={t?.sampleRate ?? 0} now={now} end={end}
+        disabled={!ready || !t} />
       {fade && <div className="fade" aria-hidden="true"><i style={{ left: percent(fade.start),
         width: percent(fade.end - fade.start) }} /></div>}
     </div>
