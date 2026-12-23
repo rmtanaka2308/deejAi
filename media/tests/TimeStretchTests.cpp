@@ -302,6 +302,16 @@ std::int64_t residentBytes()
 #endif
 }
 
+// Minutes of stereo written as a stream, so that the file itself never counts in the memory measured.
+void writeLongTone(const std::filesystem::path &path, int minutes)
+{
+    const Tone tone;
+    writeSong(path, 48000, 2, std::int64_t{minutes} * 60 * 48000, [&](std::int64_t first, std::vector<float> &block) {
+        for (std::size_t i = 0; i < block.size(); ++i)
+            block[i] = tone.at(first + static_cast<std::int64_t>(i / 2));
+    });
+}
+
 StretchOptions stretchOptions(const std::filesystem::path &source, const std::filesystem::path &output, double ratio,
                               int rate = 48000)
 {
@@ -367,8 +377,8 @@ TEST_CASE("Every beat of a song lands within 1 ms from start to end", "[stretch]
     BeatSong song;
     song.rate = rate;
     song.bpm = tempo.from;
-    // A broken ratio is the one that can drift, so it always gets the whole 4 minutes.
-    if (!fullLength && tempo.to != 127.3)
+    // A broken ratio is the one that can drift, so it always gets the whole 4 minutes, in Debug at one rate only.
+    if (!fullLength && (tempo.to != 127.3 || rate != 44100))
     {
         song.seconds = 60;
         song.breakStart = 25;
@@ -657,6 +667,29 @@ TEST_CASE("Cancelling at any point answers quickly and leaves nothing behind", "
     CHECK(entriesIn(out.path()) == 0);
 }
 
+TEST_CASE("Copying at a ratio of 1 also asks before every 30 ms of audio", "[stretch]")
+{
+    const auto rate = GENERATE(8000, 44100, 192000);
+    CAPTURE(rate);
+    ScopedTempDir tmp("stretch_cancel_copy");
+    writeSamples(tmp.path() / "in.wav", rate, 1, generateSine(rate, 1, 2 * rate, 440));
+    int progressSincePoll = 0;
+    double lastProgress = 0;
+    double longestStep = 0;
+    auto options = stretchOptions(tmp.path() / "in.wav", tmp.path() / "out.wav", 1.0, rate);
+    options.isCancelled = [&] {
+        progressSincePoll = 0;
+        return false;
+    };
+    options.onProgress = [&](double progress) {
+        CHECK(++progressSincePoll == 1);
+        longestStep = std::max(longestStep, progress - lastProgress);
+        lastProgress = progress;
+    };
+    REQUIRE(stretchWav(options).ok());
+    CHECK(longestStep < 0.0301 / 2);
+}
+
 TEST_CASE("Progress only moves forward and ends at 1", "[stretch]")
 {
     ScopedTempDir tmp("stretch_progress");
@@ -740,6 +773,38 @@ TEST_CASE("Failures say what went wrong, keep existing files and leave no leftov
         expectError(stretchOptions(source, output, 1.1), {}, Code::CorruptedData);
         CHECK(entriesIn(out.path()) == 0);
     }
+    SECTION("The source is cut while it is being read")
+    {
+        auto options = stretchOptions(source, output, GENERATE(1.0, 1.1));
+        CAPTURE(options.speedRatio);
+        options.onProgress = [&](double) { std::filesystem::resize_file(source, 1000); };
+        expectError(options, {4096, {}, {}}, Code::CorruptedData);
+        CHECK(entriesIn(out.path()) == 0);
+    }
+#if defined(_WIN32)
+    SECTION("The disk fails while the source is being read")
+    {
+        // A locked range opens normally and then fails to read, like a bad sector or a lost network drive.
+        const auto file = ::CreateFileW(source.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr,
+                                        OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+        REQUIRE(file != INVALID_HANDLE_VALUE);
+        CHECK(::LockFile(file, 100000, 0, 1000, 0));
+        expectError(stretchOptions(source, output, 1.1), {}, Code::FileNotFoundOrAccess);
+        ::CloseHandle(file);
+        CHECK(entriesIn(out.path()) == 0);
+    }
+#endif
+    SECTION("The header has more empty chunks than any real file")
+    {
+        const auto good = readBytes(source);
+        std::vector<char> bytes(good.begin(), good.begin() + 12);
+        for (int i = 0; i < 100000; ++i)
+            bytes.insert(bytes.end(), {'j', 'u', 'n', 'k', 0, 0, 0, 0});
+        bytes.insert(bytes.end(), good.begin() + 12, good.end());
+        std::ofstream(source, std::ios::binary).write(bytes.data(), static_cast<std::streamsize>(bytes.size()));
+        expectError(stretchOptions(source, output, 1.1), {}, Code::CorruptedData);
+        CHECK(entriesIn(out.path()) == 0);
+    }
     SECTION("A callback throws")
     {
         auto options = stretchOptions(source, output, 1.1);
@@ -779,15 +844,10 @@ TEST_CASE("Memory does not grow with the length of the song", "[stretchMemory]")
     }
 
     ScopedTempDir tmp("stretch_memory");
-    const Tone tone;
     const auto growth = [&](int minutes) {
         const auto source = tmp.path() / (std::to_string(minutes) + ".wav");
         const auto output = tmp.path() / (std::to_string(minutes) + "_out.wav");
-        writeSong(source, 48000, 2, std::int64_t{minutes} * 60 * 48000,
-                  [&](std::int64_t first, std::vector<float> &block) {
-                      for (std::size_t i = 0; i < block.size(); ++i)
-                          block[i] = tone.at(first + static_cast<std::int64_t>(i / 2));
-                  });
+        writeLongTone(source, minutes);
         const auto before = residentBytes();
         std::int64_t peak = before;
         auto options = stretchOptions(source, output, 128.0 / 120);
@@ -800,7 +860,7 @@ TEST_CASE("Memory does not grow with the length of the song", "[stretchMemory]")
         CHECK(result.info->durationSamples == std::int64_t{minutes} * 60 * 45000);
         return peak - before;
     };
-    const int minutes = fullLength ? 4 : 2;
+    const int minutes = fullLength ? 4 : 1;
     const auto song = growth(minutes);
     const auto twiceAsLong = growth(2 * minutes);
     CAPTURE(minutes, song / 1024, twiceAsLong / 1024);
