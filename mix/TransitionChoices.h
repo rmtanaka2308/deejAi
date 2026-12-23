@@ -1,0 +1,64 @@
+#pragma once
+
+#include "Transition.h"
+
+#include <map>
+#include <optional>
+#include <string>
+#include <vector>
+
+namespace deejai::mix
+{
+// Same names as the transition records of ADR 0009.
+enum class TransitionType
+{
+    Crossfade,
+    BassSwap,
+    // One song falls while the next one rises at its own speed. "Subida" on the screen.
+    Fade,
+    Cut,
+};
+
+// Length of the crossfade between songs that cannot be lined up. By ADR 0009.
+inline constexpr double kShortCrossfadeSeconds = 3;
+
+struct Duration
+{
+    // For how many beats of the outgoing song both songs sound: 2, 4 or 8 in a Fade and 8, 16 or 32 in a Crossfade or
+    // a BassSwap. The short crossfade follows no beat, so its number is seldom whole.
+    double beats = 0;
+    // The whole passage as it is heard, from the first change in the outgoing song to the incoming one alone. Rounded,
+    // because it is only for reading.
+    int seconds = 0;
+    // What planTransition answers for this duration, ready to be built. A Refusal only in the short crossfade.
+    TransitionPlan plan;
+};
+
+// The texts are in Portuguese, ready to show, as the screen expects them.
+struct TransitionChoice
+{
+    // From the shortest to the longest. Empty for a Cut and for a blocked type.
+    std::vector<Duration> durations;
+    // The beats of the duration that this type starts with. Absent only when there are no durations.
+    std::optional<double> usual;
+    // Why there is no longer or shorter one.
+    std::optional<std::string> reason;
+    // Why this type cannot be used between these two songs.
+    std::optional<std::string> blocked;
+};
+
+struct TransitionChoices
+{
+    // Always the four types.
+    std::map<TransitionType, TransitionChoice> types;
+    // What ADR 0009 uses between these two songs, with the usual duration of the type. Never a Cut, which only the
+    // person chooses.
+    TransitionType best = TransitionType::Crossfade;
+    std::string reason;
+};
+
+// Pure function: what fits between two songs, and what fits best. It offers only what planTransition accepts.
+// outgoingSpeed is the one of planTransition, which also says when this throws.
+TransitionChoices transitionChoices(const media::AudioAnalysis &outgoing, const media::AudioAnalysis &incoming,
+                                    double outgoingSpeed = 1);
+} // namespace deejai::mix

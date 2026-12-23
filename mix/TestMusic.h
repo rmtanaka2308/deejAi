@@ -1,0 +1,59 @@
+#pragma once
+
+// Music made of nothing but beats, for the tests of the choices and of the suggestions.
+#include "AudioAnalysis.h"
+
+#include <cmath>
+#include <cstdint>
+#include <random>
+#include <string>
+#include <string_view>
+
+namespace deejai::mix::test
+{
+// How the beats of a song are. The average speed is the same in the first two.
+enum class Beat
+{
+    Steady,
+    // One beat in four comes 60 ms late. Up to about 80 BPM the analysis still calls it steady, but these beats are too
+    // far from the ones of any other song for planTransition.
+    Uneven,
+    None,
+};
+
+// Beats in steps of 20 ms, like the model marks them, on the real grid. With key "" the analysis found none.
+inline media::AudioAnalysis music(const std::string &name, double bpm, std::string_view key = "8A",
+                                  Beat beat = Beat::Steady, int count = 96)
+{
+    constexpr int rate = 48000;
+    media::AudioAnalysis song{.audioSha256 = name, .sampleRate = rate};
+    for (int i = 0; i < count; ++i)
+    {
+        const double late = beat == Beat::Uneven && i % 4 == 2 ? 0.06 : beat == Beat::None && i % 2 == 1 ? 0.2 : 0;
+        song.beats.beats.push_back(std::llround((0.24 + i * 60 / bpm + late) * 50) * (rate / 50));
+        if (i % 4 == 0)
+            song.beats.downbeats.push_back(song.beats.beats.back());
+    }
+    song.beats.bpm = bpm;
+    song.durationSamples = std::llround((0.24 + count * 60 / bpm) * rate);
+    for (std::int64_t start = 0; start < song.durationSamples; start += rate / 2)
+        song.keyEnergy.energy.push_back({start, -12});
+    for (int i = 0; i < 24; ++i)
+        if (const media::MusicalKey each{static_cast<media::PitchClass>(i % 12), static_cast<media::Mode>(i / 12)};
+            media::camelot(each) == key)
+            song.keyEnergy.key = each;
+    song.grid = media::buildBeatGrid(song.beats, song.keyEnergy.energy, song.durationSamples, rate);
+    return song;
+}
+
+inline double between(std::mt19937 &random, double low, double high)
+{
+    return low + (high - low) * (random() / 4294967296.0);
+}
+
+inline std::string anyKey(std::mt19937 &random)
+{
+    auto key = std::to_string(random() % 12 + 1);
+    return key + (random() % 2 == 0 ? "A" : "B");
+}
+} // namespace deejai::mix::test
