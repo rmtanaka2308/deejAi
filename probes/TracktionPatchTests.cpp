@@ -1,12 +1,18 @@
-// Deterministic regression tests for third_party/tracktion/patches/0001-evita-releasefile-sem-mudanca.patch.
-// Uses a SmartThumbnail spy to observe AudioFileManager::releaseFile() directly without real-time deadlines.
+// Deterministic regression tests for the patches of third_party/tracktion/patches, without real-time deadlines.
+// 0001 uses a SmartThumbnail spy to observe AudioFileManager::releaseFile() directly.
+// 0003 makes a block arrive in the middle of a change of graph.
+#include <algorithm>
+#include <array>
 #include <catch2/catch_test_macros.hpp>
+#include <catch2/generators/catch_generators.hpp>
 #include <chrono>
 #include <cmath>
+#include <functional>
 #include <memory>
 #include <numbers>
 #include <stdexcept>
 #include <tracktion_engine/tracktion_engine.h>
+#include <tracktion_graph/tracktion_graph.h>
 #include <utility>
 
 namespace te = tracktion;
@@ -390,4 +396,111 @@ TEST_CASE("Moving a time-stretched clip does not release its proxy cache", "[tra
 
     CHECK(spy->clearCount == 0);
     CHECK(fx.engine->getAudioFileManager().cache.hasMappedReader(proxyFile, 0));
+}
+
+namespace
+{
+using Player = tracktion::graph::LockFreeMultiThreadedNodePlayer;
+
+// Calls back while the player holds its lock. It starts no threads, so the caller of process() does all the work.
+struct WatchedPool final : Player::ThreadPool
+{
+    const std::function<void()> &locked;
+    WatchedPool(Player &p, const std::function<void()> &callback) : ThreadPool(p), locked(callback)
+    {
+    }
+    void createThreads(size_t, juce::AudioWorkgroup) override
+    {
+        resetExitSignal();
+        locked();
+    }
+    void clearThreads() override
+    {
+        signalShouldExit();
+    }
+    void signalOne() override
+    {
+    }
+    void signal(int) override
+    {
+    }
+    void signalAll() override
+    {
+    }
+    void waitForFinalNode() override
+    {
+    }
+};
+
+// The same value in every sample, so that a lost block shows up as silence.
+struct LevelNode final : tracktion::graph::Node
+{
+    const float level;
+    const std::function<void()> &preparing;
+    LevelNode(float value, const std::function<void()> &callback) : level(value), preparing(callback)
+    {
+    }
+    tracktion::graph::NodeProperties getNodeProperties() override
+    {
+        tracktion::graph::NodeProperties properties;
+        properties.hasAudio = true;
+        properties.numberOfChannels = 1;
+        return properties;
+    }
+    void prepareToPlay(const tracktion::graph::PlaybackInitialisationInfo &) override
+    {
+        preparing();
+    }
+    bool isReadyToProcess() override
+    {
+        return true;
+    }
+    void process(ProcessContext &context) override
+    {
+        choc::buffer::setAllSamples(context.buffers.audio, [this] { return level; });
+    }
+};
+} // namespace
+
+TEST_CASE("A block that arrives while the graph changes is not lost", "[tracktion][patch0003]")
+{
+    const size_t threads = GENERATE(0, 2);
+    CAPTURE(threads);
+    std::function<void()> arrival = [] {};
+    Player player([&](Player &p) { return std::make_unique<WatchedPool>(p, arrival); });
+    player.setNumThreads(threads);
+
+    std::int64_t played = 0;
+    const auto nextBlock = [&] {
+        constexpr int frames = 64;
+        std::array<float, frames> samples{};
+        float *channels[]{samples.data()};
+        te::MidiMessageArray midi;
+        player.process({frames,
+                        juce::Range<std::int64_t>::withStartAndLength(played, frames),
+                        {choc::buffer::createChannelArrayView(channels, 1, frames), midi}});
+        played += frames;
+        return samples;
+    };
+    const auto allEqual = [](const auto &samples, float level) {
+        return std::ranges::all_of(samples, [&](float sample) { return sample == level; });
+    };
+
+    player.setNode(std::make_unique<LevelNode>(1.0f, arrival), sampleRate, 256);
+    REQUIRE(allEqual(nextBlock(), 1.0f));
+    for (int change = 1; change < 4; ++change)
+    {
+        // The old graph plays until the new one is ready.
+        int arrived = 0, lost = 0;
+        arrival = [&] {
+            ++arrived;
+            lost += !allEqual(nextBlock(), float(change));
+        };
+        player.setNode(std::make_unique<LevelNode>(float(change + 1), arrival), sampleRate, 256);
+        arrival = [] {};
+        CHECK(arrived > 0);
+        CHECK(lost == 0);
+        CHECK(allEqual(nextBlock(), float(change + 1)));
+    }
+    player.clearNode();
 }

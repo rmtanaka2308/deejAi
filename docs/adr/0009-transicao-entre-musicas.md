@@ -119,6 +119,7 @@ Uma mixagem salva não muda sozinha, porque tudo o que ela usa para tocar está 
 - **O que já tocou não muda.** A regra é da Sala (`mix/`), não do barramento, porque no Estúdio a pessoa edita qualquer ponto.
 - **Se a próxima não está pronta**, porque falta ler, analisar ou esticar, o app adia a entrada, um bloco por vez, enquanto a atual tiver blocos (pergunta 3). Depois valem as três saídas de `engenharia.md`: outra música pronta, a próxima na velocidade original com fade, ou uma saída suave com aviso.
 - **Arquivos abertos:** o motor só solta um arquivo com o som parado. Hoje, tirar da lista uma mídia em uso interrompe a música atual: de 9 a 15 ms em 11 de 12 vezes, e 164 ms em uma.
+  - **Nota do PR 4:** o motor agora também solta arquivos com o som tocando, alguns segundos depois de a música sair do projeto. Tirar da lista uma mídia que não está soando não interrompe mais a atual. A música que já tocou continua no projeto e segura o arquivo dela.
 
 **Desfazer e o que o app monta sozinho.** Montar mais uma música, adiar a entrada ou usar outra que está pronta vira um passo próprio, marcado como automático no barramento.
 
@@ -201,7 +202,7 @@ Também são novos `set_clip_speed`, `remove_transition_info`, `set_tempo_change
 - Na Subida padrão, o volume somado cai cerca de 6 dB no meio da passagem nos pares aprovados, e até 7,7 dB quando a próxima é mais lenta. É conta sobre as curvas, sem contar os graves presos.
 - O volume da Subida fica na faixa, e não no clipe. No Estúdio, mover o clipe precisa levar os pontos junto, como na troca de graves.
 - Uma música feita em computador ainda pode ficar até 15 ms fora, por causa das marcas de 20 ms. Se a batida soar dupla, o próximo passo é refinar o ponto pelo próprio áudio.
-- O cache pesa mais que o previsto no ADR 0004: 92 MB por música de 4 minutos, porque o arquivo é estéreo de 32 bits. Como o motor só solta os arquivos com o som parado, uma noite de música acumula cerca de 1,4 GB por hora. O limite precisa contar com isso.
+- O cache pesa mais que o previsto no ADR 0004: 92 MB por música de 4 minutos, porque o arquivo é estéreo de 32 bits. Como o motor só solta os arquivos com o som parado, uma noite de música acumula cerca de 1,4 GB por hora. O limite precisa contar com isso. **Nota do PR 4:** a conta continua valendo por outro motivo. O motor já solta arquivos com o som tocando, mas as músicas que já tocaram seguem no projeto. As que foram trocadas antes de tocar não se acumulam mais.
 - Uma versão do app sem estes campos recusa o projeto novo, como já acontece com as curvas.
 
 ### Diferenças em relação a `engenharia.md`

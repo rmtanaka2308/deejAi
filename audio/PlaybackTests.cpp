@@ -717,7 +717,22 @@ TEST_CASE_METHOD(Fixture, "Hosted playback retains the active voice through edit
     writeWave(other.getFile(), 0.0625f);
     const auto otherId = generateId();
     project.media.push_back({otherId, other.getFile().getFileName().toStdString(), "sha256:b", length});
-    project.tracks.push_back({generateId(), "B", {}, {}, {{generateId(), otherId, 0, length}}});
+    // B plays at another speed, from its stretched file. So does the song that comes next, which changes all the time.
+    project.tracks.push_back({generateId(), "B", {}, {}, {{generateId(), otherId, 0, length, 0, 0, 0, 0.8}}});
+    juce::TemporaryFile third(".wav");
+    writeWave(third.getFile(), 0.0625f);
+    const auto nextId = generateId();
+    const MediaItem nextMedia{nextId, third.getFile().getFileName().toStdString(), "sha256:c", length};
+    project.media.push_back(nextMedia);
+    project.tracks.push_back({generateId(), "Next", {}, {}, {{generateId(), nextId, 40, length, 0, 1, 1, 0.9}}});
+    std::map<std::pair<Id, double>, juce::TemporaryFile> stretched;
+    for (const auto &[id, speed] : {std::pair{otherId, 0.8}, std::pair{nextId, 0.9}, std::pair{nextId, 1.1}})
+        writeWave(stretched.try_emplace({id, speed}, ".wav").first->second.getFile(), 0.0625f, rate, false,
+                  int(std::lround(length / speed)));
+    // In place of the one in the fixture, which has no stretched files.
+    PlaybackEngine engine(resolve, block, [&](const Id &id, double speed) {
+        return std::optional(StretchedFile{toPath(stretched.at({id, speed}).getFile()), nullptr});
+    });
     auto &clips = project.tracks.front().clips;
     clips.push_back({second, media, 20, rate});
     engine.apply(project);
@@ -862,6 +877,15 @@ TEST_CASE_METHOD(Fixture, "Hosted playback retains the active voice through edit
             clips.push_back({tail, media, 26, rate});
         else
             clips.pop_back();
+        // The next song goes to another speed, then to its original, and then gives way to another one and leaves with
+        // its media.
+        auto &next = project.tracks[2].clips.front();
+        const bool leaves = i % 4 == 3;
+        next.mediaId = leaves ? media : nextId;
+        next.speed = std::array{0.9, 1.1, 1.0, 1.0}[i % 4];
+        project.media.resize(2);
+        if (!leaves)
+            project.media.push_back(nextMedia);
         const int before = blocks[3].load(std::memory_order_relaxed);
         engine.apply(project);
         REQUIRE(waitUntil([&] { return blocks[3].load(std::memory_order_relaxed) >= before + 2; }));
@@ -2006,8 +2030,8 @@ TEST_CASE_METHOD(Fixture, "Timeline 48h limit accepts the boundary and rejects o
     checkSamples(engine, 0, 512, [](int) { return 0.0f; });
 }
 
-// Until the engine can play the stretched file, silence is the defined result: the song at its original speed would be
-// out of time and end somewhere else.
+// Without its stretched file, silence is the defined result: the song at its original speed would be out of time and
+// end somewhere else.
 TEST_CASE_METHOD(Fixture, "A clip at another speed is silent and leaves the rest of the mix alone", "[sync]")
 {
     writeWave(file.getFile());

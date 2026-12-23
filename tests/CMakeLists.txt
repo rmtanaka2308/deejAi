@@ -25,10 +25,12 @@ if(CMAKE_GENERATOR STREQUAL "Ninja")
 endif()
 
 # The session as the app assembles it: bridge, import jobs and playback on a simulated device.
-add_executable(session_tests SessionTests.cpp)
+add_executable(session_tests SessionTests.cpp StretchedSongTests.cpp)
 target_link_libraries(session_tests PRIVATE contract deejai_media audio deejai_tracktion Catch2::Catch2WithMain)
 add_test(NAME session.acceptance COMMAND session_tests "[session]")
 set_tests_properties(session.acceptance PROPERTIES TIMEOUT 90)
+add_test(NAME session.stretched COMMAND session_tests "[stretched]")
+set_tests_properties(session.stretched PROPERTIES TIMEOUT 60)
 
 # The Sala on top of the same session: files from the disk in, sound of a simulated device out.
 add_executable(room_tests RoomTests.cpp)
