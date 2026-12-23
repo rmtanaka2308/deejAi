@@ -67,6 +67,9 @@ export async function testCommands() {
   }
   const invalid = await client.execute({ kind: 'set_pan', targetId: newId(), pan: 2 })
   if (invalid.ok || invalid.error.path !== 'command.pan' || invalid.revision !== 0) return false
+  // Proves that the app offers the analyses, which a session without them refuses in another way.
+  const unknown = await client.readAnalysis(newId())
+  if (unknown.ok || unknown.error.code !== 'NotFound' || unknown.error.path !== 'mediaId') return false
   const id = newId()
   let baseline!: () => void
   const ready = new Promise<void>(resolve => { baseline = resolve })

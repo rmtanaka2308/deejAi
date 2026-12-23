@@ -16,7 +16,8 @@ add_library(deejai_media STATIC
     TimeStretch.cpp
     WavReader.cpp
     WavWriter.cpp
-    MediaImporter.cpp)
+    MediaImporter.cpp
+    ProjectAnalyses.cpp)
 
 target_include_directories(deejai_media PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}")
 target_include_directories(deejai_media PRIVATE ${FFMPEG_INCLUDE_DIRS} ${ONNXRUNTIME_INCLUDE_DIR})

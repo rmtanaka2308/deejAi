@@ -1,5 +1,5 @@
 import type {
-  ChangeEvent, Command, ErrorCode, Job, JobRequest, JobState, ProjectSnapshot, Request, Response,
+  ChangeEvent, Command, ErrorCode, Job, JobRequest, JobState, ProjectSnapshot, Request, Response, SampleRange,
 } from './contract.generated'
 
 export type Transport = {
@@ -35,6 +35,7 @@ const messages = {
   JobUnavailable: 'Esta ação não está disponível agora.',
   AudioUnavailable: 'Nenhuma saída de som foi encontrada. Conecte fones ou caixas de som e tente de novo.',
   AudioEngineUnavailable: 'O motor de som não abriu. Reinicie o deejAi e tente de novo.',
+  AnalysisUnavailable: 'A análise de músicas não está funcionando. Instale o deejAi de novo.',
   Unavailable: 'Esta ação não está disponível agora.',
   InternalError: 'Algo deu errado no deejAi. Tente de novo.',
   InvalidJson: 'Não foi possível ler o pedido.',
@@ -292,6 +293,9 @@ export function createClient(transport: Transport) {
     startJob: (job: JobRequest) => send({ op: 'startJob', job }),
     cancelJob: (jobId: string) => send({ op: 'cancelJob', jobId }),
     listJobs: () => send({ op: 'listJobs' }),
+    // Beats, blocks and energy only come for a range.
+    readAnalysis: (mediaId: string, range?: SampleRange) =>
+      send({ op: 'readAnalysis', mediaId, ...(range && { range }) }),
     subscribeJobs,
     execute: (command: Command) => send({ op: 'execute', command }),
     group: (label: string, commands: Command[]) => send({ op: 'executeGroup', label, commands }),

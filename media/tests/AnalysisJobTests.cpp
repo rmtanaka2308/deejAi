@@ -5,6 +5,7 @@
 #include "ImportJob.h"
 #include "Json.h"
 #include "PlatformFile.h"
+#include "ProjectAnalyses.h"
 #include "TestFixtures.h"
 
 #include <catch2/catch_message.hpp>
@@ -89,11 +90,18 @@ class Session
         REQUIRE(bus);
         JobManager::Options options;
         options.prepare = [this](const JobRequest &request, const CommandBus &current) {
+            if (const auto *analyze = std::get_if<AnalyzeJob>(&request))
+                return analyses->prepare(*analyze);
             return media::prepareImportJob(request, current, folder);
         };
-        options.onChange = [](const JobStatus &status) { validate(parse(encodeJob(status)), definitions()["Job"]); };
+        options.onChange = [this](const JobStatus &status) {
+            validate(parse(encodeJob(status)), definitions()["Job"]);
+            if (analyses)
+                analyses->jobChanged(status);
+        };
         jobs = std::make_unique<JobManager>(*bus, std::move(options));
         services.jobs = jobs.get();
+        openAnalyses();
     }
 
     // Opens an empty project in another folder while the jobs of this one may still be running.
@@ -102,8 +110,10 @@ class Session
         folder = std::move(projectFolder);
         fs::create_directories(folder);
         auto next = std::make_unique<CommandBus>();
+        analyses.reset();
         jobs->projectReplaced(*next);
         bus = std::move(next);
+        openAnalyses();
     }
 
     Json call(const Object &request)
@@ -212,8 +222,15 @@ class Session
     std::ptrdiff_t mostAnalysesAtOnce = 0;
 
   private:
+    void openAnalyses()
+    {
+        analyses = std::make_unique<media::ProjectAnalyses>(*jobs, *bus, folder, model);
+        services.analyses = analyses.get();
+    }
+
     BridgeServices services;
     std::unique_ptr<JobManager> jobs;
+    std::unique_ptr<media::ProjectAnalyses> analyses;
 };
 
 Array numbers(const std::vector<std::int64_t> &values)
@@ -342,6 +359,22 @@ TEST_CASE("Importing goes on during an analysis, which can be cancelled and aske
     CHECK(session.mostAnalysesAtOnce == 1);
 }
 
+TEST_CASE("An analysis that someone asks for goes ahead of the automatic ones", "[analysisJobs]")
+{
+    const ScopedTempDir temp("analysis_job_order");
+    const auto longFile = writeSong(temp.path() / "long.wav", song(120, 120));
+    const auto shortFile = writeSong(temp.path() / "short.wav", song(5, 120));
+    const auto toneFile = writeSong(temp.path() / "tone.wav", std::vector<float>(rate, 0.25f));
+    Session session(temp.path() / "project");
+    const auto longSong = session.import(longFile);
+    const auto shortSong = session.import(shortFile);
+    const auto tone = session.import(toneFile);
+    session.start(analyze(tone));
+    session.cancel(session.analysis(longSong)["jobId"].str());
+    session.settled(tone, "ready");
+    CHECK(session.analysis(shortSong)["state"].str() == "pending");
+}
+
 TEST_CASE("An analysis that fails says why and leaves the song in the project", "[analysisJobs]")
 {
     const ScopedTempDir temp("analysis_job_failure");
@@ -396,6 +429,51 @@ TEST_CASE("Opening a project finds its analyses in the cache, and a changed file
     Session reopened(folder, beatModelPath(), &saved);
     CHECK(std::abs(reopened.settled(media, "ready")["summary"]["bpm"].number() - 140) < 1);
     CHECK(cachedFiles(folder) == 2);
+}
+
+TEST_CASE("Every song keeps its own analysis, even with more songs than the list of jobs remembers", "[analysisJobs]")
+{
+    const ScopedTempDir temp("analysis_job_many");
+    const auto folder = temp.path() / "project";
+    const auto file = writeSong(temp.path() / "tone.wav", std::vector<float>(rate / 10, 0.25f));
+    std::vector<Id> songs;
+    ProjectSnapshot saved;
+    {
+        Session session(folder);
+        for (int i = 0; i < 60; ++i)
+            songs.push_back(session.import(file));
+        for (const auto &song : songs)
+            session.settled(song, "ready");
+        saved = session.bus->snapshot();
+    }
+    // The copies have the same sound, so they share one entry. Without a model, only the cache can answer.
+    CHECK(cachedFiles(folder) == 1);
+    Session session(folder, temp.path() / "missing.onnx", &saved);
+    for (const auto &song : songs)
+        session.settled(song, "ready");
+    CHECK(session.ok({{"op", "listJobs"}})["jobs"].array().size() == 50);
+    for (const auto &song : songs)
+        CHECK(session.analysis(song)["summary"]["durationSamples"].number() == rate / 10);
+}
+
+TEST_CASE("Every key and beat pattern has a name in the contract", "[analysisJobs]")
+{
+    for (int tonic = 0; tonic < 12; ++tonic)
+        for (const auto mode : {media::Mode::Major, media::Mode::Minor})
+            for (int pattern = 0; pattern <= static_cast<int>(media::BeatPattern::NoClearBeat); ++pattern)
+            {
+                media::AudioAnalysis analysis;
+                analysis.keyEnergy.key = media::MusicalKey{static_cast<media::PitchClass>(tonic), mode};
+                analysis.grid.confidence.pattern = static_cast<media::BeatPattern>(pattern);
+                const auto summary = media::detail::summarize(analysis);
+                const auto &names = definitions()["AnalysisSummary"]["properties"];
+                CHECK_NOTHROW(validate(summary.beatPattern, names["beatPattern"]));
+                const auto &key = summary.key.value();
+                CHECK_NOTHROW(validate(key.tonic, definitions()["SongKey"]["properties"]["tonic"]));
+                CHECK_NOTHROW(validate(key.mode, definitions()["SongKey"]["properties"]["mode"]));
+                CHECK(key.matches.size() == 4);
+                CHECK(std::ranges::count(key.matches, key.camelot) == 1);
+            }
 }
 
 TEST_CASE("Replacing or closing the project stops its analysis and mixes nothing up", "[analysisJobs]")
