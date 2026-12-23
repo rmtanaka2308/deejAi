@@ -4,13 +4,28 @@
 #include "ProjectModel.h"
 
 #include <cstdint>
+#include <functional>
 #include <memory>
 #include <optional>
+#include <string>
 #include <string_view>
 #include <vector>
 
 namespace deejai
 {
+// What a HistoryReview answers. A refusal wins over the commands.
+struct HistoryDecision
+{
+    // Why the undo or redo must not happen, in words for the person.
+    std::optional<std::string> refusal;
+    // Applied on top of the result, in the same step, as an automatic step.
+    std::vector<Command> automaticCommands;
+};
+
+// Decides about an undo or redo before it takes effect, from the project as it is and as it would be.
+// The bus still reads as before the call, and refuses mutations with ReentrancyNotAllowed.
+using HistoryReview = std::function<HistoryDecision(const ProjectSnapshot &current, const ProjectSnapshot &proposed)>;
+
 // Single owner of the project model and its command/undo history.
 //
 // Threading contract:
@@ -116,6 +131,11 @@ class CommandBus
     // state is undefined and the caller must not continue using the project.
     CommandResult executeGroup(std::string_view label, const std::vector<Command> &commands);
 
+    // The same, for what the app assembles by itself while the music plays. The person never undoes
+    // an automatic step alone, and it never discards their redo. Only for C++ code of the app:
+    // whatever comes through the contract is an edit of the person.
+    CommandResult executeAutomaticGroup(std::string_view label, const std::vector<Command> &commands);
+
     // Explicitly coalesces subsequent execute() calls (e.g., dragging a fader
     // or clip) into a single undo step without relying on wall-clock timing.
     // Valid commands still apply and notify observers immediately.
@@ -124,10 +144,13 @@ class CommandBus
     bool hasActiveTransaction() const noexcept;
 
     // Undo / redo. Implicitly commits any open interactive transaction first.
+    // One step is an edit of the person with the automatic steps that came after it. `review` is only
+    // asked when there is a step to move. If it refuses, the call fails with HistoryRefused, its reason
+    // as the message, and nothing changes: an open transaction stays open.
     bool canUndo() const noexcept;
     bool canRedo() const noexcept;
-    CommandResult undo();
-    CommandResult redo();
+    CommandResult undo(const HistoryReview &review = {});
+    CommandResult redo(const HistoryReview &review = {});
 
     // Returns an immutable value snapshot of the current project state.
     ProjectSnapshot snapshot() const;

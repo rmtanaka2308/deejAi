@@ -253,6 +253,11 @@ CommandResult CommandBus::executeGroup(std::string_view label, const std::vector
     return CommandResult::success(impl_->revision);
 }
 
+CommandResult CommandBus::executeAutomaticGroup(std::string_view label, const std::vector<Command> &commands)
+{
+    return executeGroup(label, commands);
+}
+
 CommandResult CommandBus::beginTransaction(std::string_view label)
 {
     if (impl_->notifying)
@@ -321,7 +326,7 @@ bool CommandBus::canRedo() const noexcept
     return impl_->undoManager.canRedo();
 }
 
-CommandResult CommandBus::undo()
+CommandResult CommandBus::undo(const HistoryReview &)
 {
     if (impl_->notifying)
         return CommandResult::failure(ErrorCode::ReentrancyNotAllowed, "Cannot undo while notifying observers",
@@ -350,7 +355,7 @@ CommandResult CommandBus::undo()
     return CommandResult::success(impl_->revision);
 }
 
-CommandResult CommandBus::redo()
+CommandResult CommandBus::redo(const HistoryReview &)
 {
     if (impl_->notifying)
         return CommandResult::failure(ErrorCode::ReentrancyNotAllowed, "Cannot redo while notifying observers",

@@ -370,7 +370,7 @@ export type ProjectSnapshot = {
   master: Master
 }
 
-export type ErrorCode = "InvalidId" | "DuplicateId" | "NotFound" | "InvalidValue" | "OutOfRange" | "Overflow" | "InvalidTarget" | "CircularRoute" | "EmptyGroup" | "GroupAlreadyActive" | "NoActiveGroup" | "ReentrancyNotAllowed" | "SessionChanged" | "JobUnavailable" | "MediaUnreadable" | "MediaWriteFailed" | "AudioUnavailable" | "AudioEngineUnavailable" | "Unavailable" | "InternalError" | "InvalidJson" | "InvalidUtf8" | "TooLarge" | "TooDeep" | "MissingField" | "UnknownField" | "WrongType" | "UnknownOperation" | "UnknownCommand"
+export type ErrorCode = "InvalidId" | "DuplicateId" | "NotFound" | "InvalidValue" | "OutOfRange" | "Overflow" | "InvalidTarget" | "CircularRoute" | "EmptyGroup" | "GroupAlreadyActive" | "NoActiveGroup" | "ReentrancyNotAllowed" | "SessionChanged" | "JobUnavailable" | "MediaUnreadable" | "MediaWriteFailed" | "AudioUnavailable" | "AudioEngineUnavailable" | "HistoryRefused" | "Unavailable" | "InternalError" | "InvalidJson" | "InvalidUtf8" | "TooLarge" | "TooDeep" | "MissingField" | "UnknownField" | "WrongType" | "UnknownOperation" | "UnknownCommand"
 
 export type CommandError = {
   code: ErrorCode

@@ -50,6 +50,8 @@ const char *codeName(ErrorCode code)
         return "AudioUnavailable";
     case ErrorCode::AudioEngineUnavailable:
         return "AudioEngineUnavailable";
+    case ErrorCode::HistoryRefused:
+        return "HistoryRefused";
     case ErrorCode::InternalError:
         return "InternalError";
     }
