@@ -19,7 +19,7 @@ O esqueleto da fase 0 abre uma janela nativa e mostra a versão e o estado do mo
 - Windows primeiro, depois Linux e macOS
 - IA pela assinatura que o usuário já tem (Claude Code ou Codex), com as ferramentas do estúdio via MCP
 
-O modelo e o barramento ficam em `core/`. O contrato de comandos fica em `contract/` e o armazenamento em `storage/`. Esses módulos e seus testes compilam e ligam sem o Tracktion. No app, só `audio/` usa o Tracktion diretamente. As provas em `probes/` também têm acesso a ele.
+O modelo e o barramento ficam em `core/`. O contrato de comandos fica em `contract/` e o armazenamento em `storage/`. A Sala fica em `room/`: lê os arquivos, monta a mixagem pelo barramento e acompanha a reprodução. Esses módulos e seus testes compilam e ligam sem o Tracktion. No app, só `audio/` usa o Tracktion diretamente. As provas em `probes/` também têm acesso a ele.
 
 ## Compilar, testar e abrir no Windows
 

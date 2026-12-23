@@ -47,7 +47,7 @@ Hoje o app toca duas músicas, e quem monta a troca é a interface. A Sala preci
 
 **O estado chega pronto à tela.** O C++ envia o `RoomState` que a tela aprovada já usa, pelo evento `roomChanged`, e responde a `readRoom` quando a página recarrega. O evento leva o estado inteiro, e a página reaproveita os objetos que não mudaram, como já faz com o projeto, para não redesenhar a fila toda. A posição continua vindo de `readTransport`. As ações da tela viram uma operação `room`.
 
-**Desfazer uma música de cada vez.** O app lê um arquivo por vez, na ordem escolhida, então a ordem dos passos é a da fila. Enquanto a última ainda está sendo lida, desfazer é recusado com o motivo, para nunca tirar outra no lugar dela. Tirar da fila uma música que ainda não foi lida cancela a leitura.
+**Desfazer uma música de cada vez.** O app lê um arquivo por vez, na ordem da fila, então a ordem dos passos é a mesma. Enquanto a última ainda está sendo lida, desfazer é recusado com o motivo, para nunca tirar outra no lugar dela. Tirar da fila uma música que ainda não foi lida cancela a leitura.
 
 **Apagar pastas de sessões antigas.** Um engano aqui apagaria algo da pessoa, então a limpeza é estreita:
 
@@ -75,6 +75,7 @@ Hoje o app toca duas músicas, e quem monta a troca é a interface. A Sala preci
 - **Condições do PR 3.** A entrada na fila vira o passo da pessoa, e a importação passa a ser um passo automático no mesmo pull request. Senão cada música teria dois passos, e o primeiro desfazer só tiraria a leitura. Desfazer leva junto os passos automáticos que vieram depois. Com dez músicas já lidas, isso inclui a leitura das outras nove, e a revisão da Sala precisa repô-las no mesmo desfazer, sem ler os arquivos de novo. Um teste cobre esse caso.
 - Por enquanto, a fila aceita até 100 músicas, porque cada uma ocupa cerca de 92 MB por 4 minutos. Um aviso diz quantas ficaram de fora. O PR 5 pode trocar por algo melhor.
 - Com a música tocando, desfazer é recusado quando apagaria algo já ouvido, com o texto já aprovado na tela.
+- A troca dura no máximo metade de cada música, então uma música de 2 segundos entra e sai em 1 segundo e também é ouvida.
 - O final em silêncio de um arquivo é pulado quando a análise dele está pronta, senão a troca cairia no vazio (PR 1). Conta como silêncio o que fica abaixo de −60 dBFS, medido de meio em meio segundo. Um final que some devagar ainda pode deixar a troca mais fraca, até o PR 6.
 - A tela provisória sai inteira no PR 2b, com `player.ts`, `arrangement.ts` e os testes delas, inclusive o caso de `session.acceptance` que troca uma das duas músicas. O que a Sala também faz ganha teste novo: falta de saída de som, página recarregada, escolha de arquivo cancelada e leitura da posição.
 - O arraste não foi testado no Linux. Lá os botões continuam funcionando.
@@ -83,7 +84,7 @@ Hoje o app toca duas músicas, e quem monta a troca é a interface. A Sala preci
 
 | PR | Entrega | Espera por | Linhas |
 | --- | --- | --- | --- |
-| 1 | `room/`: várias músicas na ordem de chegada, troca de 3 s, silêncio do fim pulado, tocar, pausar, próxima, mover, remover, desfazer e avisos. Nada muda na tela nem no contrato | Nada | ~1.500 |
+| 1 | `room/`: várias músicas na ordem de chegada, troca de 3 s, silêncio do fim pulado, tocar, pausar, próxima, mover, remover, desfazer e avisos. Nada muda na tela nem no contrato | Nada | ~2.200, metade delas de testes |
 | – | Entrada de arquivos, só em C++ (`app/SongFiles.*`): vários de uma vez, pasta e arraste. Com outro agente | Nada | – |
 | 2a | O contrato (`readRoom`, as ações e o evento `roomChanged`), com os tipos do estado em `core/`, e o cliente da tela em `ui/`. Com outro agente | O `Room.h` do PR 1 | ~500 |
 | 2b | **O primeiro para abrir e usar.** A tela da Sala no lugar da provisória, ligada ao `Room` e à entrada de arquivos. A limpeza das pastas antigas. O que falta fica escondido | 1, 2a e a entrada de arquivos | ~500, e ~1.000 apagadas |
