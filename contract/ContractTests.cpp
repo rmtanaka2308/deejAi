@@ -56,6 +56,75 @@ std::string execute(Object c)
     return encode(Object{{"op", "execute"}, {"command", std::move(c)}});
 }
 
+TEST_CASE("Volume automation validates, merges by beat and round-trips through history")
+{
+    CommandBus bus;
+    const auto track = generateId();
+    REQUIRE(bus.execute(AddTrackCommand{track, "A"}).ok);
+    const Object add{{"kind", "add_automation_points"},
+                     {"targetId", track},
+                     {"param", "volumeDb"},
+                     {"points", Array{Array{1.5, -12}, Array{4, 0}}}};
+    const Object clear{{"kind", "clear_automation"}, {"targetId", track}, {"param", "volumeDb"}};
+    auto edit = [&](const Object &command) {
+        const auto before = bus.snapshot();
+        success(bus, execute(command));
+        const auto after = bus.snapshot();
+        REQUIRE(after != before);
+        success(bus, R"({"op":"undo"})");
+        REQUIRE(bus.snapshot() == before);
+        success(bus, R"({"op":"redo"})");
+        REQUIRE(bus.snapshot() == after);
+    };
+    SECTION("Invalid edits cannot change the project or its history")
+    {
+        auto reject = [&](const Object &command) {
+            const auto before = bus.snapshot();
+            const auto rev = bus.revision();
+            const auto reply = send(bus, execute(command));
+            INFO(encode(reply));
+            REQUIRE_FALSE(reply["ok"].boolean());
+            CHECK(reply["error"]["code"].str() != "UnknownCommand");
+            CHECK(bus.snapshot() == before);
+            CHECK(bus.revision() == rev);
+        };
+        for (auto command : {add, clear})
+        {
+            command["targetId"] = generateId();
+            reject(command);
+            command["targetId"] = "master";
+            command["param"] = "unknown";
+            reject(command);
+        }
+        for (const auto &points :
+             {Array{}, Array{Array{1}}, Array{Array{-1, 0}}, Array{Array{1, -121}}, Array{Array{1, 0}, Array{2, 13}}})
+        {
+            auto command = add;
+            command["points"] = points;
+            reject(command);
+        }
+        REQUIRE(bus.undo().ok);
+        CHECK(bus.snapshot().tracks.empty());
+    }
+    SECTION("Updating an existing beat preserves the other points and the other channel")
+    {
+        auto master = add;
+        master["targetId"] = "master";
+        edit(master);
+        const auto masterOnly = bus.snapshot();
+        edit(add);
+        auto change = add;
+        change["points"] = Array{Array{2, -6.5}, Array{4, 3}};
+        edit(change);
+        const auto snapshot = success(bus, R"({"op":"readProject"})")["project"];
+        const auto &trackCurves = snapshot["tracks"].array().at(0)["automation"];
+        CHECK(encode(trackCurves) == R"([{"param":"volumeDb","points":[[1.5,-12],[2,-6.5],[4,3]]}])");
+        CHECK(encode(snapshot["master"]["automation"]) == R"([{"param":"volumeDb","points":[[1.5,-12],[4,0]]}])");
+        edit(clear);
+        CHECK(bus.snapshot() == masterOnly);
+    }
+}
+
 TEST_CASE("Every wire edit matches the typed edit, including undo and redo")
 {
     auto a = generateId(), b = generateId(), media = generateId(), clip = generateId(), copy = generateId(),
