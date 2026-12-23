@@ -579,4 +579,9 @@ std::string encodeJob(const JobStatus &status)
 {
     return wire::encode(jobObject(status));
 }
+std::string encodeRoom(BridgeServices &)
+{
+    // Only enough to compile the acceptance tests. The code comes after they are approved.
+    return "{}";
+}
 } // namespace deejai

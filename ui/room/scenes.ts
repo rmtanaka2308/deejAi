@@ -18,6 +18,7 @@ const playing: RoomState = {
   queue: [brisa, lume, pulso].map(queued),
   notices: [],
   suggestionsOn: true,
+  automaticOrder: true,
   suggestion: {
     id: 'next', song: lume, reason: 'Mesma velocidade e tons que combinam.',
     transition: { type: 'bassSwap', beats: 32, seconds: 16 },

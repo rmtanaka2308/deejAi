@@ -1,6 +1,7 @@
 #pragma once
 #include "CommandBus.h"
 #include "JobManager.h"
+#include "RoomControl.h"
 #include "SongAnalyses.h"
 #include "Transport.h"
 #include <cstdint>
@@ -9,6 +10,7 @@
 #include <optional>
 #include <string>
 #include <string_view>
+#include <vector>
 
 namespace deejai
 {
@@ -19,11 +21,30 @@ struct BridgeServices
     JobManager *jobs = nullptr;
     Transport *transport = nullptr;
     SongAnalyses *analyses = nullptr;
+    deejai::room::Control *room = nullptr;
     // Opens the native file picker and calls back once on the message thread, with the
     // chosen absolute path in UTF-8 or nullopt when cancelled.
     std::function<void(std::function<void(std::optional<std::string>)>)> chooseMediaFile;
+    enum class SongSource
+    {
+        Files,
+        Folder,
+        // Files that the person is dragging over the page, which cannot see their paths.
+        Drag,
+    };
+    // Lets the person choose songs for the Sala and calls back once on the message thread, with absolute paths in
+    // UTF-8. An empty list says that there was no song in what they chose, and nullopt that they gave up.
+    std::function<void(SongSource, std::function<void(std::optional<std::vector<std::string>>)>)> chooseSongs;
     // Decides about each undo and redo that comes from outside. Without one, they always happen.
     HistoryReview reviewHistory;
+
+    // Kept by the bridge: the last state of the Sala that left, and its number.
+    struct RoomSent
+    {
+        deejai::room::State state;
+        std::uint64_t revision = 0;
+    };
+    RoomSent roomSent;
 
     // Kept by the bridge. A late answer from the picker sees that the services are gone.
     struct PickerState
@@ -48,4 +69,8 @@ void handleRequest(CommandBus &bus, std::string_view request, BridgeServices &se
 // A session may cache its immutable project ID to avoid copying every clip on each drag.
 std::string encodeChange(const CommandBus &bus, const ChangeEvent &event, std::string_view projectId = {});
 std::string encodeJob(const JobStatus &status);
+// The `roomChanged` event, with the whole state of `services.room`, which must exist. A state equal to the last one
+// keeps its number, so the page ignores it. The numbers grow for as long as the app runs, also from one session to the
+// next, because the page may stay open.
+std::string encodeRoom(BridgeServices &services);
 } // namespace deejai

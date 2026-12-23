@@ -51,7 +51,7 @@ export function Room({ state, act }: { state: RoomState, act: (action: RoomActio
       event.preventDefault()
       act({ type: 'dropFiles', data: event.dataTransfer })
     }}>
-    <Header project={project} blocked={blocked} act={act} />
+    <Header project={project!} blocked={blocked} act={act} />
     {empty ? <section className="empty stack" aria-label="Começar">
       <Notices notices={notices} canUndo={canUndo} act={act} />
       <h2 className="display">Comece com suas músicas</h2>

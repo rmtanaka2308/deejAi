@@ -656,6 +656,122 @@
       "required": ["op", "mediaId"],
       "additionalProperties": false
     },
+    "RoomPlay": {
+      "type": "object",
+      "properties": {
+        "kind": { "const": "play" }
+      },
+      "required": ["kind"],
+      "additionalProperties": false
+    },
+    "RoomPause": {
+      "type": "object",
+      "properties": {
+        "kind": { "const": "pause" }
+      },
+      "required": ["kind"],
+      "additionalProperties": false
+    },
+    "RoomNext": {
+      "type": "object",
+      "properties": {
+        "kind": { "const": "next" }
+      },
+      "required": ["kind"],
+      "additionalProperties": false
+    },
+    "RoomAddSongs": {
+      "type": "object",
+      "properties": {
+        "kind": { "const": "addSongs" }
+      },
+      "required": ["kind"],
+      "additionalProperties": false
+    },
+    "RoomAddFolder": {
+      "type": "object",
+      "properties": {
+        "kind": { "const": "addFolder" }
+      },
+      "required": ["kind"],
+      "additionalProperties": false
+    },
+    "RoomAddDragged": {
+      "type": "object",
+      "properties": {
+        "kind": { "const": "addDragged" }
+      },
+      "required": ["kind"],
+      "additionalProperties": false
+    },
+    "RoomMoveSong": {
+      "type": "object",
+      "properties": {
+        "kind": { "const": "moveSong" },
+        "songId": { "type": "string" },
+        "afterId": { "type": "string" }
+      },
+      "required": ["kind", "songId"],
+      "additionalProperties": false
+    },
+    "RoomRemoveSong": {
+      "type": "object",
+      "properties": {
+        "kind": { "const": "removeSong" },
+        "songId": { "type": "string" }
+      },
+      "required": ["kind", "songId"],
+      "additionalProperties": false
+    },
+    "RoomRetryNotice": {
+      "type": "object",
+      "properties": {
+        "kind": { "const": "retryNotice" },
+        "noticeId": { "type": "string" }
+      },
+      "required": ["kind", "noticeId"],
+      "additionalProperties": false
+    },
+    "RoomDismissNotice": {
+      "type": "object",
+      "properties": {
+        "kind": { "const": "dismissNotice" },
+        "noticeId": { "type": "string" }
+      },
+      "required": ["kind", "noticeId"],
+      "additionalProperties": false
+    },
+    "RoomOperation": {
+      "oneOf": [
+        { "$ref": "#/$defs/RoomPlay" },
+        { "$ref": "#/$defs/RoomPause" },
+        { "$ref": "#/$defs/RoomNext" },
+        { "$ref": "#/$defs/RoomAddSongs" },
+        { "$ref": "#/$defs/RoomAddFolder" },
+        { "$ref": "#/$defs/RoomAddDragged" },
+        { "$ref": "#/$defs/RoomMoveSong" },
+        { "$ref": "#/$defs/RoomRemoveSong" },
+        { "$ref": "#/$defs/RoomRetryNotice" },
+        { "$ref": "#/$defs/RoomDismissNotice" }
+      ]
+    },
+    "RoomRequest": {
+      "type": "object",
+      "properties": {
+        "op": { "const": "room" },
+        "action": { "$ref": "#/$defs/RoomOperation" }
+      },
+      "required": ["op", "action"],
+      "additionalProperties": false
+    },
+    "ReadRoomRequest": {
+      "type": "object",
+      "properties": {
+        "op": { "const": "readRoom" }
+      },
+      "required": ["op"],
+      "additionalProperties": false
+    },
     "Request": {
       "oneOf": [
         { "$ref": "#/$defs/ExecuteRequest" },
@@ -674,7 +790,9 @@
         { "$ref": "#/$defs/SeekRequest" },
         { "$ref": "#/$defs/ReadTransportRequest" },
         { "$ref": "#/$defs/ReadAnalysisRequest" },
-        { "$ref": "#/$defs/ChooseMediaFileRequest" }
+        { "$ref": "#/$defs/ChooseMediaFileRequest" },
+        { "$ref": "#/$defs/ReadRoomRequest" },
+        { "$ref": "#/$defs/RoomRequest" }
       ]
     },
     "Mixer": {
@@ -1195,6 +1313,97 @@
       "required": ["mediaId", "state"],
       "additionalProperties": false
     },
+    "RoomSong": {
+      "type": "object",
+      "properties": {
+        "id": { "type": "string" },
+        "name": { "type": "string" },
+        "artist": { "type": "string" },
+        "seconds": { "type": "number", "minimum": 0 },
+        "bpm": { "type": "number", "minimum": 0 }
+      },
+      "required": ["id", "name"],
+      "additionalProperties": false
+    },
+    "RoomQueuedSong": {
+      "type": "object",
+      "properties": {
+        "id": { "type": "string" },
+        "name": { "type": "string" },
+        "artist": { "type": "string" },
+        "seconds": { "type": "number", "minimum": 0 },
+        "bpm": { "type": "number", "minimum": 0 },
+        "ready": { "type": "boolean" },
+        "blocked": { "type": "string" }
+      },
+      "required": ["id", "name", "ready"],
+      "additionalProperties": false
+    },
+    "RoomMix": {
+      "type": "object",
+      "properties": {
+        "to": { "$ref": "#/$defs/RoomSong" },
+        "type": { "$ref": "#/$defs/TransitionType" },
+        "startSample": { "$ref": "#/$defs/Index" },
+        "endSample": { "$ref": "#/$defs/Index" }
+      },
+      "required": ["to", "type", "startSample", "endSample"],
+      "additionalProperties": false
+    },
+    "RoomPlayback": {
+      "type": "object",
+      "properties": {
+        "state": { "$ref": "#/$defs/TransportState" },
+        "song": { "$ref": "#/$defs/RoomSong" },
+        "startSample": { "$ref": "#/$defs/Index" },
+        "mix": { "$ref": "#/$defs/RoomMix" }
+      },
+      "required": ["state", "song", "startSample"],
+      "additionalProperties": false
+    },
+    "RoomNotice": {
+      "type": "object",
+      "properties": {
+        "id": { "type": "string" },
+        "tone": { "type": "string", "enum": ["info", "warning", "error"] },
+        "text": { "type": "string" },
+        "actions": {
+          "type": "array",
+          "items": { "type": "string", "enum": ["retry", "dismiss"] }
+        }
+      },
+      "required": ["id", "tone", "text", "actions"],
+      "additionalProperties": false
+    },
+    "RoomBlocked": {
+      "type": "object",
+      "properties": {
+        "play": { "type": "string" },
+        "next": { "type": "string" },
+        "undo": { "type": "string" },
+        "redo": { "type": "string" }
+      },
+      "required": [],
+      "additionalProperties": false
+    },
+    "RoomStatus": {
+      "type": "object",
+      "properties": {
+        "revision": { "$ref": "#/$defs/Index" },
+        "blocked": { "$ref": "#/$defs/RoomBlocked" },
+        "playback": { "$ref": "#/$defs/RoomPlayback" },
+        "queue": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/RoomQueuedSong" }
+        },
+        "notices": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/RoomNotice" }
+        }
+      },
+      "required": ["revision", "blocked", "queue", "notices"],
+      "additionalProperties": false
+    },
     "Success": {
       "type": "object",
       "properties": {
@@ -1211,6 +1420,7 @@
         "jobsRevision": { "$ref": "#/$defs/Index" },
         "transport": { "$ref": "#/$defs/TransportStatus" },
         "analysis": { "$ref": "#/$defs/SongAnalysis" },
+        "room": { "$ref": "#/$defs/RoomStatus" },
         "path": { "type": "string" },
         "cancelled": { "const": true }
       },

@@ -5,7 +5,7 @@ import { applyChanges } from './projectChanges'
 
 export type Transport = {
   send(text: string): Promise<string>
-  listen(event: 'projectChanged' | 'jobChanged', receive: (text: string) => void): () => void
+  listen(event: 'projectChanged' | 'jobChanged' | 'roomChanged', receive: (text: string) => void): () => void
 }
 
 export function newId() {

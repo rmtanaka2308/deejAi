@@ -6,7 +6,7 @@ const options = [
   ['newProject', 'Novo projeto'], ['openProject', 'Abrir…'], ['saveProject', 'Salvar'], ['saveProjectAs', 'Salvar como…'],
 ] as const
 
-export function Header({ project, blocked, act }: Pick<RoomState, 'project' | 'blocked'> & {
+export function Header({ project, blocked, act }: Pick<Required<RoomState>, 'project' | 'blocked'> & {
   act: (action: RoomAction) => void
 }) {
   const [open, setOpen] = useState(false)

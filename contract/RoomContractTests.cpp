@@ -1,0 +1,299 @@
+// Acceptance tests for the Sala in the contract (RF-30), with a false Sala in place of the engine.
+#include "CommandBridge.h"
+#include "Json.h"
+#include <catch2/catch_message.hpp>
+#include <catch2/catch_test_macros.hpp>
+#include <memory>
+#include <optional>
+#include <string>
+#include <utility>
+#include <vector>
+
+namespace
+{
+using namespace deejai;
+using namespace deejai::wire;
+using Source = BridgeServices::SongSource;
+using Paths = std::optional<std::vector<std::string>>;
+
+struct FakeRoom final : room::Control
+{
+    room::State current;
+    std::vector<std::string> calls;
+    std::optional<CommandError> refusal;
+
+    std::optional<CommandError> called(std::string call)
+    {
+        calls.push_back(std::move(call));
+        // As in the engine, the new state can be read as soon as the call returns.
+        if (!refusal)
+            current.notices = {{"n", room::Notice::Tone::Info, calls.back()}};
+        return refusal;
+    }
+    room::State state() const override
+    {
+        return current;
+    }
+    void add(const std::vector<std::string> &paths) override
+    {
+        std::string call = "add";
+        for (const auto &path : paths)
+            call += " " + path;
+        called(call);
+    }
+    std::optional<CommandError> play() override
+    {
+        return called("play");
+    }
+    std::optional<CommandError> pause() override
+    {
+        return called("pause");
+    }
+    std::optional<CommandError> next() override
+    {
+        return called("next");
+    }
+    std::optional<CommandError> move(const Id &song, const std::optional<Id> &after) override
+    {
+        return called("move " + song + (after ? " after " + *after : ""));
+    }
+    std::optional<CommandError> remove(const Id &song) override
+    {
+        return called("remove " + song);
+    }
+    void retryNotice(const Id &notice) override
+    {
+        called("retry " + notice);
+    }
+    void dismissNotice(const Id &notice) override
+    {
+        called("dismiss " + notice);
+    }
+};
+
+struct Session
+{
+    CommandBus bus;
+    BridgeServices services;
+    std::vector<Json> answers;
+
+    explicit Session(FakeRoom *room)
+    {
+        services.room = room;
+    }
+    void send(const std::string &request)
+    {
+        handleRequest(bus, request, services, [this](const std::string &text) {
+            INFO(text);
+            answers.push_back(parse(text));
+            validate(answers.back(), definitions()["Response"]);
+        });
+    }
+    // For what is answered at once.
+    Json ask(const std::string &request)
+    {
+        const auto before = answers.size();
+        send(request);
+        REQUIRE(answers.size() == before + 1);
+        return answers.back();
+    }
+};
+
+const std::string readRoom = R"({"op":"readRoom"})";
+std::string request(const std::string &action)
+{
+    return R"({"op":"room","action":)" + action + "}";
+}
+// The number changes from one run to the other.
+std::string withoutRevision(const Json &room)
+{
+    auto fields = room.object();
+    REQUIRE(fields.erase("revision") == 1);
+    return encode(std::move(fields));
+}
+void refused(const Json &answer, const char *code, const std::string &message)
+{
+    INFO(encode(answer));
+    REQUIRE_FALSE(answer["ok"].boolean());
+    CHECK(answer["error"]["code"].str() == code);
+    CHECK(answer["error"]["message"].str() == message);
+}
+
+TEST_CASE("The page gets the whole state of the Sala, by asking and by the event", "[room]")
+{
+    // The same text is read by the interface in ui/room/connection.test.ts and shown in contract/README.md.
+    const std::string expected =
+        R"({"blocked":{"next":"A troca já começou."},"notices":[{"actions":["retry","dismiss"],"id":"n1","text":"Farol.wav não abriu.","tone":"error"},{"actions":["dismiss"],"id":"n2","text":"3 músicas não couberam na fila.","tone":"warning"}],)"
+        R"("playback":{"mix":{"endSample":11376000,"startSample":11232000,"to":{"id":"s2","name":"Lume"},"type":"crossfade"},"song":{"artist":"Nina Sul","bpm":120.5,"id":"s1","name":"Maré","seconds":237},"startSample":0,"state":"playing"},)"
+        R"("queue":[{"blocked":"A troca para esta música já vai começar.","id":"s3","name":"Brisa","ready":true,"seconds":232},{"id":"s4","name":"pulso.mp3","ready":false}]})";
+    FakeRoom room;
+    Session session(&room);
+    CHECK(withoutRevision(session.ask(readRoom)["room"]) == R"({"blocked":{},"notices":[],"queue":[]})");
+
+    using Tone = room::Notice::Tone;
+    room.current.blocked.next = "A troca já começou.";
+    room.current.playback = {Transport::State::playing, {"s1", "Maré", "Nina Sul", 237, 120.5}, 0, {}};
+    room.current.playback->mix = {{"s2", "Lume", {}, {}, {}}, 11232000, 11376000};
+    room.current.queue = {{{"s3", "Brisa", {}, 232, {}}, true, "A troca para esta música já vai começar."},
+                          {{"s4", "pulso.mp3", {}, {}, {}}, false, {}}};
+    room.current.notices = {{"n1", Tone::Error, "Farol.wav não abriu.", true},
+                            {"n2", Tone::Warning, "3 músicas não couberam na fila.", false}};
+    CHECK(withoutRevision(session.ask(readRoom)["room"]) == expected);
+    const auto event = parse(encodeRoom(session.services));
+    validate(event, definitions()["RoomStatus"]);
+    CHECK(withoutRevision(event) == expected);
+
+    for (const auto &[type, name] : {std::pair{TransitionType::Cut, "cut"}, std::pair{TransitionType::Fade, "fade"},
+                                     std::pair{TransitionType::BassSwap, "bassSwap"}})
+    {
+        room.current.playback->mix->type = type;
+        CHECK(session.ask(readRoom)["room"]["playback"]["mix"]["type"].str() == name);
+    }
+}
+
+TEST_CASE("The number of the state grows with each change, also in the next session", "[room]")
+{
+    FakeRoom room;
+    Session session(&room);
+    const auto event = [&] { return parse(encodeRoom(session.services))["revision"].number(); };
+    const auto first = session.ask(readRoom)["room"]["revision"].number();
+    CHECK(session.ask(readRoom)["room"]["revision"].number() == first);
+    CHECK(event() == first);
+
+    room.current.blocked.play = "Ainda não há músicas.";
+    const auto second = event();
+    CHECK(second > first);
+    CHECK(session.ask(readRoom)["room"]["revision"].number() == second);
+    // Going back to what it was is also news.
+    room.current = {};
+    const auto third = event();
+    CHECK(third > second);
+
+    // The page stays open when another project opens.
+    FakeRoom other;
+    Session next(&other);
+    CHECK(next.ask(readRoom)["room"]["revision"].number() > third);
+}
+
+TEST_CASE("Each request reaches the Sala once and brings the new state, or the reason of the refusal", "[room]")
+{
+    FakeRoom room;
+    Session session(&room);
+    const auto check = [&](const std::string &action, const std::string &call) {
+        INFO(action);
+        room.calls.clear();
+        const auto answer = session.ask(request(action));
+        CHECK(answer["ok"].boolean());
+        CHECK(room.calls == std::vector{call});
+        CHECK(answer["room"]["notices"].array().front()["text"].str() == call);
+    };
+    const std::vector<std::pair<std::string, std::string>> refusable{
+        {R"({"kind":"play"})", "play"},
+        {R"({"kind":"pause"})", "pause"},
+        {R"({"kind":"next"})", "next"},
+        {R"({"kind":"moveSong","songId":"a","afterId":"b"})", "move a after b"},
+        {R"({"kind":"moveSong","songId":"a"})", "move a"},
+        {R"({"kind":"removeSong","songId":"a"})", "remove a"},
+    };
+    for (const auto &[action, call] : refusable)
+        check(action, call);
+    check(R"({"kind":"retryNotice","noticeId":"n"})", "retry n");
+    check(R"({"kind":"dismissNotice","noticeId":"n"})", "dismiss n");
+
+    room.refusal = CommandError{ErrorCode::InvalidTarget, "A troca para esta música já vai começar."};
+    for (const auto &[action, call] : refusable)
+        refused(session.ask(request(action)), "InvalidTarget", room.refusal->message);
+
+    room.calls.clear();
+    const auto incomplete = session.ask(request(R"({"kind":"removeSong"})"));
+    REQUIRE_FALSE(incomplete["ok"].boolean());
+    CHECK(incomplete["error"]["path"].str() == "action.songId");
+    CHECK(room.calls.empty());
+    CHECK(session.bus.revision() == 0);
+}
+
+TEST_CASE("Songs that the person chooses, finds in a folder or drops go to the queue when they finish", "[room]")
+{
+    FakeRoom room;
+    Session session(&room);
+    std::vector<Source> opened;
+    std::function<void(Paths)> finish;
+    session.services.chooseSongs = [&](Source source, auto done) {
+        opened.push_back(source);
+        finish = std::move(done);
+    };
+    for (const auto &[kind, source] : {std::pair{"addSongs", Source::Files}, std::pair{"addFolder", Source::Folder},
+                                       std::pair{"addDragged", Source::Drag}})
+    {
+        INFO(kind);
+        const auto action = request(R"({"kind":")" + std::string(kind) + R"("})");
+        const auto begin = [&] {
+            room.calls.clear();
+            opened.clear();
+            session.answers.clear();
+            session.send(action);
+            REQUIRE(opened == std::vector{source});
+            REQUIRE(session.answers.empty());
+        };
+        begin();
+        // Another one would race the first for the window.
+        refused(session.ask(action), "Unavailable", "Termine primeiro a escolha de músicas que está aberta.");
+        REQUIRE(opened.size() == 1);
+        // The page may do anything else meanwhile.
+        CHECK(session.ask(readRoom)["ok"].boolean());
+        session.answers.clear();
+        finish(Paths({"C:/Músicas/b.mp3", "C:/Músicas/a.mp3"}));
+        REQUIRE(session.answers.size() == 1);
+        CHECK(room.calls == std::vector<std::string>{"add C:/Músicas/b.mp3 C:/Músicas/a.mp3"});
+        CHECK(session.answers[0]["room"]["notices"].array().front()["text"].str() == room.calls[0]);
+
+        begin();
+        finish(std::nullopt);
+        REQUIRE(session.answers.size() == 1);
+        CHECK(session.answers[0]["ok"].boolean());
+        CHECK(session.answers[0]["cancelled"].boolean());
+
+        begin();
+        finish(Paths(std::in_place));
+        REQUIRE(session.answers.size() == 1);
+        refused(session.answers[0], "NotFound", "Não encontramos nenhuma música no que você escolheu.");
+        // A second call back changes nothing.
+        finish(Paths({"C:/late.mp3"}));
+        CHECK(session.answers.size() == 1);
+        CHECK(room.calls.empty());
+    }
+}
+
+TEST_CASE("Songs chosen after the session closed go nowhere", "[room]")
+{
+    auto room = std::make_unique<FakeRoom>();
+    auto session = std::make_unique<Session>(room.get());
+    std::function<void(Paths)> finish;
+    session->services.chooseSongs = [&](Source, auto done) { finish = std::move(done); };
+    session->send(request(R"({"kind":"addSongs"})"));
+    REQUIRE(finish);
+    session.reset();
+    room.reset();
+    // It would write to freed memory if it still used the session.
+    finish(Paths({"C:/a.mp3"}));
+}
+
+TEST_CASE("Without a Sala, its requests are refused with a message ready to show", "[room]")
+{
+    Session session(nullptr);
+    bool opened = false;
+    session.services.chooseSongs = [&](Source, auto) { opened = true; };
+    const std::string message = "A Sala não está disponível agora.";
+    refused(session.ask(readRoom), "Unavailable", message);
+    for (const auto *action :
+         {R"({"kind":"play"})", R"({"kind":"removeSong","songId":"a"})", R"({"kind":"addFolder"})"})
+        refused(session.ask(request(action)), "Unavailable", message);
+    CHECK_FALSE(opened);
+    refused(parse(handleRequest(session.bus, readRoom)), "Unavailable", message);
+
+    // The Sala exists, but nothing here can open files.
+    FakeRoom room;
+    Session closed(&room);
+    refused(closed.ask(request(R"({"kind":"addSongs"})")), "Unavailable", "Não dá para escolher músicas agora.");
+}
+} // namespace
