@@ -356,8 +356,11 @@ std::string describe(const mix::AlignedTransition &plan, const Assembly &assembl
 std::string describe(const mix::FadeTransition &plan, const Assembly &assembly)
 {
     const auto change = static_cast<double>(assembly.second.start);
-    return "Para tocar junto, a segunda precisaria tocar " + speedChange(plan.neededSpeed) +
-           ", e o limite é 6%. Por isso elas não tocam juntas, e cada uma fica na velocidade original.\n"
+    return "Mesmo contando o dobro e a metade como iguais, a segunda teria que mudar " +
+           decimal(std::abs(plan.neededSpeed - 1) * 100) +
+           "% de velocidade para acompanhar a primeira, e o limite é 6%. Por isso elas não tocam juntas, e cada uma "
+           "fica "
+           "na velocidade original.\n"
            "A transição começa em " +
            clock(assembly.fadeOutStart) + " do WAV e termina em " + clock(change + plan.incomingFade) +
            ". A primeira some até " + clock(change) + ", e ali a segunda começa a subir.\n";
