@@ -93,21 +93,21 @@ BeatConfidence measure(std::vector<Run> &runs, double audibleStart, double audib
         return {};
     const double mainPeriod = std::ranges::max_element(runs, {}, &Run::length)->period;
     double steady = 0;
-    double longestGap = 0;
-    double previousEnd = audibleStart;
     for (const auto &run : runs)
-    {
         steady += run.length();
-        longestGap = std::max(longestGap, run.start - previousEnd);
-        previousEnd = run.end;
-    }
-    longestGap = std::max(longestGap, audibleEnd - previousEnd);
 
     std::erase_if(runs,
                   [&](const Run &run) { return std::abs(run.period - mainPeriod) > maxTempoDifference * mainPeriod; });
     double main = 0;
+    double longestGap = 0;
+    double previousEnd = audibleStart;
     for (const auto &run : runs)
+    {
         main += run.length();
+        longestGap = std::max(longestGap, run.start - previousEnd);
+        previousEnd = run.end;
+    }
+    longestGap = std::max(longestGap, audibleEnd - previousEnd);
 
     const double audible = audibleEnd - audibleStart;
     BeatConfidence confidence;
