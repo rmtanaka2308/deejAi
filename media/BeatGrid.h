@@ -12,11 +12,13 @@ namespace deejai::media
 {
 enum class BeatPattern
 {
-    // One tempo holds for at least 90% of the audible music, without a long gap.
+    // One tempo holds for at least 90% of the audible music, without 8 s or more outside its
+    // steady runs.
     Steady,
     // Steady stretches exist, but they do not share one tempo.
     TempoChanges,
-    // One tempo, but 8 s or more of audible music in a row lies outside the steady runs.
+    // One tempo holds for at least 90% of the steady music, but 8 s or more of audible music
+    // in a row lies outside the steady runs of its tempo, including runs in another tempo.
     LongGap,
     // Too few beats, or beats too irregular to count on.
     NoClearBeat,

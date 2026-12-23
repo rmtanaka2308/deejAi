@@ -186,6 +186,34 @@ TEST_CASE("Silent audio and empty input have no beat", "[beatGrid]")
     CHECK(buildBeatGrid({}, {}, 0, rate) == BeatGrid{});
 }
 
+TEST_CASE("A tempo change at an end is a long gap, not a steady beat", "[beatGrid]")
+{
+    SECTION("Ninety BPM for twenty seconds at the end")
+    {
+        Music music(239);
+        music.play(music.play(0.25, 120, 436), 90, 30);
+        const auto grid = music.grid();
+        CHECK(grid.confidence.pattern == BeatPattern::LongGap);
+        checkBlocks(grid.blocks32, music, 32, {0, 32, 64, 96, 128, 160, 192, 224, 256, 288, 320, 352, 384});
+    }
+    SECTION("Ninety BPM for twenty seconds at the beginning")
+    {
+        Music music(239);
+        music.play(music.play(0.25, 90, 30), 120, 436);
+        const auto grid = music.grid();
+        CHECK(grid.confidence.pattern == BeatPattern::LongGap);
+        checkBlocks(grid.blocks32, music, 32, {34, 66, 98, 130, 162, 194, 226, 258, 290, 322, 354, 386, 418});
+    }
+    SECTION("A shorter stretch in another tempo at the end stays steady")
+    {
+        Music music(127);
+        // The first 140 BPM beat keeps the 120 BPM interval; the other sixteen last 6.9 s.
+        music.play(music.play(0.25, 120, 238), 140, 17);
+        const auto grid = music.grid();
+        CHECK(grid.confidence.pattern == BeatPattern::Steady);
+    }
+}
+
 TEST_CASE("A long stretch without beats is reported wherever it is and however long the music", "[beatGrid]")
 {
     SECTION("A third of the music at the end")
