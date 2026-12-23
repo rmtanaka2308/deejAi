@@ -47,11 +47,22 @@ Clipes sobrepostos se somam, inclusive na mesma faixa. Pan, mudo, solo, barramen
 
 ### Volume da faixa e do master
 
-Na reprodução e na renderização, o ganho da faixa multiplica a soma dos clipes dela. O ganho do master multiplica a soma das faixas. Cada estágio converte `volumeDb` em `10^(dB/20)`, com silêncio exato em −120 dB. Uma faixa em −6 dB e o master em −3 dB dão −9 dB. Os valores positivos podem levar a mistura acima do máximo da saída. O limitador do master segura o excesso.
+Na reprodução e na renderização, o ganho da faixa multiplica a soma dos clipes dela. O ganho do master multiplica a soma das faixas. Cada estágio soma em dB o volume fixo e a curva, se houver, e converte o total em `10^(dB/20)`. Se o volume fixo ou a curva estiver em −120 dB, o silêncio é exato, mesmo com ganho positivo no outro. Uma faixa em −6 dB e o master em −3 dB dão −9 dB. Os valores positivos podem levar a mistura acima do máximo da saída. O limitador do master segura o excesso.
 
-O grafo usa uma instância de `PlaybackGain` por faixa e outra no master. O controle de volume nativo do Tracktion trabalha com a posição do fader e suaviza o ganho por 15 ms. Isso deslocaria os pontos de uma futura curva linear em dB. Por isso o motor controla o ganho diretamente e deixa o controle nativo do master em 0 dB.
+O grafo usa uma instância de `PlaybackGain` por faixa e outra no master. O controle de volume nativo do Tracktion trabalha com a posição do fader e suaviza o ganho por 15 ms. Isso deslocaria os pontos da curva, que é uma reta em dB. Por isso o motor controla o ganho diretamente e deixa o controle nativo do master em 0 dB.
 
-`apply` converte o volume na thread de mensagens. O retrato de cada canal cabe em um `float` atômico sem lock. A troca de valor não remonta o grafo nem transfere memória para a thread de áudio liberar. Cada instância lê o valor ao processar o bloco. Durante a reprodução, uma mudança faz uma rampa linear de ganho de 4 ms a partir do valor que já saiu, mesmo que precise de vários blocos. Em um salto, o novo ataque já recebe o ganho de destino e o transporte cuida da cauda anterior. A renderização usa o valor de destino desde a primeira amostra e não avança a rampa da reprodução.
+A curva é lida por amostra em `automationAt` (`AutomationLine.h`). A cada trecho reto, a posição vem de novo da amostra absoluta e uma busca binária acha o trecho. Assim o erro não cresce ao longo da música, e uma curva longa não é percorrida a cada bloco. A função devolve a reta na unidade do parâmetro. Quem a chama decide como transformá-la em som, para que outras curvas possam usá-la.
+
+O andamento vem da sequência que o Tracktion está tocando, e não do retrato. O Tracktion troca essa sequência entre blocos, com a trava dele, e no bloco seguinte leva o cursor para a mesma batida. Com uma cópia nossa, a curva poderia usar o andamento novo com o cursor ainda no lugar antigo.
+
+`apply` monta na thread de mensagens uma cópia imutável com o volume fixo e a curva do canal, só quando algum dos dois mudou. O `AudioHandoff` a entrega por um ponteiro atômico, sem lock e sem remontar o grafo:
+
+1. O áudio anuncia a cópia que vai ler e confere se ela ainda é a atual. Se não for, tenta de novo com a nova.
+2. A thread de mensagens troca a cópia atual e só depois olha o anúncio. Libera as antigas, menos a anunciada, que espera o próximo `apply`.
+
+Como esses acessos têm uma ordem única, ou o áudio vê a troca, ou a thread de mensagens vê o anúncio. A cópia em uso nunca é liberada, e quem libera nunca é o áudio. Isso não depende de o áudio estar rodando: vale com o transporte parado e com o grafo sendo refeito. Só pode haver um leitor por vez em cada canal, o que o grafo ao vivo garante. A renderização lê a cópia atual direto, porque a thread de mensagens espera por ela.
+
+Durante a reprodução, uma edição que muda o ganho no ponto que está tocando faz uma passagem de 4 ms, do último ganho que saiu até a curva, mesmo que precise de vários blocos. Depois disso o ganho segue a curva exatamente. Uma edição em outro ponto da curva não causa passagem nem recomeça a que está em andamento, para não suavizar um trecho íngreme que foi desenhado assim. Em um salto, o novo ataque já recebe o ganho de destino e o transporte cuida da cauda anterior. A renderização usa a curva desde a primeira amostra e não avança a passagem da reprodução.
 
 ### Limitador do master
 
@@ -89,4 +100,4 @@ O salto sem o limitador tem mediana de 0,17 ms. Efeitos pesados encarecem as dua
 
 ### Verificação na thread de áudio
 
-A medição cobre o callback hospedado e as threads trabalhadoras de áudio do Tracktion (`LockFreeMultiThreadedNodePlayer`) depois do aquecimento, com um arquivo por faixa e dois clipes que compartilham uma fonte, inclusive durante edições no clipe sob o cursor e mudanças de BPM (onde uma descontinuidade audível é inerente à mudança). O caso de muitas faixas lendo o mesmo arquivo está na #40. As travas internas do Tracktion seguem a exceção do ADR 0003. O teste inclui tocar, pausar, parar, saltar, mudar o volume da faixa e do master e reduzir o ganho no limitador. A volta de um loop dentro do bloco não está coberta e fica para a fase 3A.
+A medição cobre o callback hospedado e as threads trabalhadoras de áudio do Tracktion (`LockFreeMultiThreadedNodePlayer`) depois do aquecimento, com um arquivo por faixa e dois clipes que compartilham uma fonte, inclusive durante edições no clipe sob o cursor e mudanças de BPM (onde uma descontinuidade audível é inerente à mudança). O caso de muitas faixas lendo o mesmo arquivo está na #40. As travas internas do Tracktion seguem a exceção do ADR 0003. O teste inclui tocar, pausar, parar, saltar e mudar o volume e a curva da faixa e do master e reduzir o ganho no limitador. A volta de um loop dentro do bloco não está coberta e fica para a fase 3A.

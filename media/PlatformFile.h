@@ -74,7 +74,7 @@ enum class PublishStatus
 
 // RAII temporary output file created exclusively (CREATE_NEW / O_EXCL) in the
 // target's parent directory. Always deletes itself on destruction unless
-// publishNoOverwrite() succeeds, so errors, cancellations, and exceptions never
+// publishing succeeds, so errors, cancellations, and exceptions never
 // leave stray files or touch pre-existing files.
 class AtomicTempFile
 {
@@ -94,6 +94,9 @@ class AtomicTempFile
 
     PublishStatus publishNoOverwrite(const std::filesystem::path &targetPath, std::string &errorMessage);
 
+    // Replaces the target in one step: whoever opens it sees the old file or the new one, whole.
+    PublishStatus publishReplacing(const std::filesystem::path &targetPath, std::string &errorMessage);
+
     void discard() noexcept;
 
     const std::filesystem::path &tempPath() const noexcept
@@ -102,6 +105,7 @@ class AtomicTempFile
     }
 
   private:
+    PublishStatus publish(const std::filesystem::path &targetPath, bool replace, std::string &errorMessage);
     void closeHandle() noexcept;
     void removeTempIfCreated() noexcept;
 

@@ -58,6 +58,36 @@ Regras dos blocos:
 - Bloco sem todas as batidas é descartado, no fim da música ou antes de a contagem recomeçar.
 - Entrada incoerente (batidas fora de ordem, repetidas ou negativas, duração ou taxa inválida) devolve uma grade vazia. Batidas no fim do áudio ou depois dele são ignoradas.
 
+## Análise completa e cache (`AudioAnalysis.h`)
+
+`analyzeAudio` recebe o WAV que `decodeToWav` gravou e devolve batidas, grade com confiança, tom e energia. É o mesmo resultado de chamar `analyzeBeats`, `analyzeKeyEnergy` e `buildBeatGrid` separados, com a média dos canais quando o WAV é estéreo. O resultado fica em um arquivo, então a segunda vez não roda o modelo. Roda em segundo plano e nunca na thread de áudio.
+
+**Quando o cache vale.** Cada música tem um arquivo `<SHA-256 do WAV>.json` na pasta recebida em `cacheDirectory`. Como o nome vem do conteúdo:
+
+- arquivo trocado no mesmo caminho é analisado de novo;
+- o mesmo conteúdo em outro caminho reaproveita o resultado;
+- a mesma música importada em outra taxa é analisada de novo, porque as posições contam amostras daquele WAV.
+
+**O que foi analisado é o que o hash descreve.** O hash e as amostras saem dos mesmos bytes, lidos uma vez só. A música é lida primeiro só para o hash, com pouca memória. Se não houver resultado guardado, ela é lida de novo, agora com as amostras, e vale o hash dessa segunda leitura. Se outro programa mudar o arquivo no meio, o resultado pode ser de um conteúdo misturado, mas nunca fica guardado com o hash de outro.
+
+**O cache nunca é fonte de erro.** Um arquivo só é aceito se:
+
+- escrever de novo o que foi lido der exatamente os mesmos bytes, o que confere de uma vez a versão, a soma de verificação e o fim do arquivo;
+- os valores forem possíveis: batidas em ordem e dentro da música, andamento compatível com elas, uma janela de energia a cada 500 ms, e grade igual à que `buildBeatGrid` calcula agora.
+
+Qualquer outro arquivo é ignorado, a análise é refeita e ele é substituído. Se não der para gravar, a análise vale e `cached` é `false`.
+
+**Gravação.** O arquivo é escrito com nome temporário e troca de lugar com o antigo de uma vez (`AtomicTempFile::publishReplacing`), então ninguém lê um arquivo pela metade, nem de outro processo. Cancelar ou falhar apaga o temporário. O cancelamento é conferido pela última vez logo antes da troca.
+
+**Versão.** O arquivo diz qual modelo e quais regras o fizeram:
+
+- o modelo entra pelo SHA-256 fixado em `cmake/BeatModel.cmake`, então trocá-lo já invalida o cache. `analyzeAudio` também confere o arquivo do modelo antes de usar e recusa qualquer outro com `ModelUnavailable`;
+- as regras de batida, grade, tom e energia são o número `DEEJAI_ANALYSIS_RULES`, em `AnalysisCache.cpp`. **Ao mudar uma regra que altera algum resultado, suba esse número.** O teste "Changing a result requires a new cache version" analisa uma música fixa e falha quando o resultado muda. Ele cobre uma música só: uma mudança que não a afeta passa sem aviso. A grade tem uma proteção a mais, porque é recalculada na leitura.
+
+**Erros (`AnalyzeErrorCode`):** `InvalidArgument` (caminho vazio), `FileNotFoundOrAccess` (WAV ausente ou falha de leitura do disco), `InvalidAudio` (não é um WAV do importador, está cortado, vazio ou tem amostra que não é número), `ModelUnavailable` e `InternalError`. Nenhuma exceção sai da função: a de um retorno de chamada vira `InternalError`.
+
+**Progresso:** nunca volta para trás e só chega a 1 no sucesso.
+
 ## Decisões técnicas
 
 ### Segurança para arquivos não confiáveis

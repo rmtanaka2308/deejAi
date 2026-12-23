@@ -5,12 +5,15 @@ find_path(ONNXRUNTIME_INCLUDE_DIR onnxruntime_cxx_api.h REQUIRED)
 include(../cmake/BeatModel.cmake)
 
 add_library(deejai_media STATIC
+    AnalysisCache.cpp
+    AudioAnalysis.cpp
     BeatAnalysis.cpp
     BeatGrid.cpp
     KeyEnergyAnalysis.cpp
     LogMel.cpp
     ImportJob.cpp
     PlatformFile.cpp
+    Sha256.cpp
     TimeStretch.cpp
     WavReader.cpp
     WavWriter.cpp
@@ -20,6 +23,8 @@ target_include_directories(deejai_media PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}")
 target_include_directories(deejai_media PRIVATE ${FFMPEG_INCLUDE_DIRS} ${ONNXRUNTIME_INCLUDE_DIR})
 target_link_directories(deejai_media PRIVATE ${FFMPEG_LIBRARY_DIRS})
 target_link_libraries(deejai_media PUBLIC core PRIVATE deejai_signalsmith ${FFMPEG_LIBRARIES} "${ONNXRUNTIME_LIBRARY}" KeyFinder::keyfinder)
+# Names the model in the cache of analyses, so another model never reuses them.
+target_compile_definitions(deejai_media PRIVATE DEEJAI_BEAT_MODEL_SHA256="${beat_hash}")
 
 # Unoptimized, the stretcher makes Debug tests take minutes longer. This only changes how this one file is compiled:
 # iterator checks and the runtime library stay the same, so it still links with the rest. See also TimeStretch.cpp.
@@ -28,6 +33,8 @@ set_source_files_properties(TimeStretch.cpp PROPERTIES COMPILE_OPTIONS
 
 if(BUILD_TESTING)
     add_executable(media_tests
+        tests/AnalysisCacheTests.cpp
+        tests/AudioAnalysisTests.cpp
         tests/BeatGridTests.cpp
         tests/BeatAnalysisTests.cpp
         tests/KeyEnergyAnalysisTests.cpp
@@ -60,7 +67,10 @@ if(BUILD_TESTING)
     add_test(NAME media.beats COMMAND media_tests "[beats]")
     add_test(NAME media.keyEnergy COMMAND media_tests "[keyEnergy]")
     add_test(NAME media.beatGrid COMMAND media_tests "[beatGrid]")
+    add_test(NAME media.analysis COMMAND media_tests "[analysis]")
     if(CMAKE_BUILD_TYPE STREQUAL "Release")
+        # A process of its own, because it compares the memory peak of the whole process.
+        add_test(NAME media.analysisPerformance COMMAND media_tests "[analysisPerformance]")
         add_test(NAME media.keyEnergyPerformance COMMAND media_tests "[keyEnergyPerformance]")
         add_test(NAME media.beatPerformance COMMAND media_tests "[beatPerformance]")
         add_test(NAME media.stretchPerformance COMMAND media_tests "[stretchPerformance]")

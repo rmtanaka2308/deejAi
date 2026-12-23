@@ -5,7 +5,10 @@
 #include <cstddef>
 #include <cstdint>
 #include <filesystem>
+#include <functional>
+#include <span>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace deejai::media::detail
@@ -22,6 +25,14 @@ enum class WavOpenStatus
 class WavReader
 {
   public:
+    using ByteSink = std::function<void(std::span<const std::uint8_t>)>;
+
+    // The sink receives every byte of the file once and in order, up to the size that it had when it was opened, if
+    // the song is read to the end and readRest() is called. It may throw to stop the reading.
+    explicit WavReader(ByteSink sink = {}) : sink_(std::move(sink))
+    {
+    }
+
     // blockFrames is how much is read from the disk at a time.
     WavOpenStatus open(const std::filesystem::path &path, std::size_t blockFrames, std::string &errorMessage);
 
@@ -44,14 +55,30 @@ class WavReader
     // finite, or too large to be sound, also become silence.
     bool readInterleaved(float *destination, std::size_t frameCount, std::string &errorMessage);
 
+    // Reads the next interleaved frames exactly as they are in the file. The block is empty at the end of the song and
+    // valid until the next call. Do not mix with readInterleaved.
+    bool nextBlock(std::span<const float> &block, std::string &errorMessage);
+
+    // Reads what the file has after the song.
+    bool readRest(std::string &errorMessage);
+
+    // True when the last failure came from the disk, and not from what is in the file.
+    bool diskFailed() const noexcept
+    {
+        return diskFailed_;
+    }
+
   private:
     WavOpenStatus parseHeader(std::string &errorMessage);
     bool readExactly(void *destination, std::size_t size, std::string &errorMessage);
+    bool skip(std::uint64_t size, std::string &errorMessage);
 
+    ByteSink sink_;
     SourceFile file_;
+    std::uint64_t position_ = 0; // never past the size that the file had when it was opened
+    bool diskFailed_ = false;
     std::vector<float> block_;
-    std::size_t blockPosition_ = 0;
-    std::size_t blockSize_ = 0;
+    std::span<const float> pending_; // the part of block_ that readInterleaved has not delivered yet
     std::int64_t remaining_ = 0;
     std::int64_t frames_ = 0;
     int sampleRate_ = 0;

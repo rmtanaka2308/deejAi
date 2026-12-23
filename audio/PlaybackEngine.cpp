@@ -299,7 +299,7 @@ void PlaybackEngine::Impl::updateClip(const Clip &model, const Id &trackId, bool
 
 void PlaybackEngine::Impl::sync(const ProjectSnapshot &snapshot)
 {
-    PlaybackGain::publish(edit->getMasterPluginList(), snapshot.master.volumeDb);
+    PlaybackGain::publish(edit->getMasterPluginList(), snapshot.master.volumeDb, snapshot.master.automation);
     const bool changed = tempo != snapshot.tempo;
     if (changed)
     {
@@ -309,6 +309,9 @@ void PlaybackEngine::Impl::sync(const ProjectSnapshot &snapshot)
         auto *sig = sequence.getTimeSig(0);
         sig->numerator = tempo.timeSignature.numerator;
         sig->denominator = tempo.timeSignature.denominator;
+        // Tracktion applies the change on the next message or query. Query now, so that a render or a seek
+        // right after this call already finds the curves at the new tempo.
+        sequence.getBpmAt({});
     }
     std::set<Id> wantedTracks, wantedClips;
     te::AudioTrack *previous = nullptr;
@@ -326,7 +329,7 @@ void PlaybackEngine::Impl::sync(const ProjectSnapshot &snapshot)
             trackIt = tracks.emplace(model.id, std::move(inserted)).first;
         }
         auto &track = trackIt->second;
-        PlaybackGain::publish(track->pluginList, model.mixer.volumeDb);
+        PlaybackGain::publish(track->pluginList, model.mixer.volumeDb, model.automation);
         const auto order = te::getAudioTracks(*edit);
         if (order.indexOf(track.get()) != order.indexOf(previous) + 1)
             edit->moveTrack(track.get(), point);
