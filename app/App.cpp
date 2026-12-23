@@ -6,7 +6,7 @@
 #include "PlatformFile.h"
 #include "PlaybackSession.h"
 #include "ProjectAnalyses.h"
-#include "TimelineBenchmark.h"
+#include "benchmark/TimelineBenchmark.h"
 #include "Version.h"
 #include <algorithm>
 #include <filesystem>

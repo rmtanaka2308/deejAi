@@ -12,7 +12,7 @@ import {
   TRACK_HEIGHT_PX,
   ViewportState,
 } from './timelineCoords'
-import { TimelineClip, TimelineDataset } from './timelineData'
+import { TimelineClip, TimelineDataset } from '../benchmark/timelineData'
 
 export interface RenderOptions {
   playheadBeat: number

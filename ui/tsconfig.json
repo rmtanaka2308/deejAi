@@ -10,6 +10,8 @@
   "include": [
     "*.ts",
     "*.tsx",
-    "room"
+    "room",
+    "benchmark",
+    "timeline"
   ]
 }

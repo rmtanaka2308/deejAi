@@ -8,9 +8,9 @@ foreach(source IN ITEMS package.json package-lock.json tsconfig.json vite.config
                         contract.generated.ts commands.ts commands.test.ts jobs.test.ts commandTransport.ts
                         main.tsx Status.tsx bridge.ts bridge.test.ts Status.test.tsx app.css
                         arrangement.ts player.ts PlayerScreen.tsx PlayerScreen.test.tsx
-                        timelineCoords.ts timelineCoords.test.ts timelineData.ts timelineData.test.ts
-                        timelineRenderer.ts timelineBenchmark.ts timelineBenchmark.test.ts
-                        TimelineBenchmarkApp.tsx
+                        timeline/timelineCoords.ts timeline/timelineCoords.test.ts benchmark/timelineData.ts benchmark/timelineData.test.ts
+                        timeline/timelineRenderer.ts benchmark/timelineBenchmark.ts benchmark/timelineBenchmark.test.ts
+                        benchmark/TimelineBenchmarkApp.tsx
                         scenes.html room/state.ts room/rules.ts room/texts.ts room/scenes.ts
                         room/Room.tsx room/Header.tsx room/Player.tsx room/Queue.tsx room/Notices.tsx
                         room/Action.tsx room/useMove.ts room/room.css room/gallery.tsx room/gallery.css

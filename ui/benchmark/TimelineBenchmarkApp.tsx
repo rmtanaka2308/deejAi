@@ -11,7 +11,7 @@ import {
   WindowStateSnapshot,
 } from './timelineBenchmark'
 import { generateTimelineDataset } from './timelineData'
-import { renderTimelineFrame } from './timelineRenderer'
+import { renderTimelineFrame } from '../timeline/timelineRenderer'
 
 export interface BenchmarkConfig {
   enabled: boolean
