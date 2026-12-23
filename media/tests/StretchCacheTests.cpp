@@ -46,6 +46,7 @@ constexpr double speed = 1.25;
 constexpr std::uint64_t fileBytes = 80 + 38400 * sizeof(float);
 constexpr std::uint64_t noLimit = std::numeric_limits<std::uint64_t>::max();
 
+// Compare with double parentheses: trying to print audio as text stops the Debug build on Windows with a dialog.
 std::string readFile(const fs::path &path)
 {
     std::ifstream in(path, std::ios::binary);
@@ -145,7 +146,7 @@ TEST_CASE("A song is stretched once, and only the same audio at the same speed r
     CHECK_FALSE(first.reused);
     CHECK(first.cacheBytes == fileBytes);
     CHECK(first.file->durationSamples == 38400);
-    CHECK(readFile(first.file->path) == folder.expected(song));
+    CHECK((readFile(first.file->path) == folder.expected(song)));
 
     const auto ready = filesIn(folder.cache);
     CHECK(ready.size() == 1);
@@ -184,7 +185,7 @@ TEST_CASE("A song is stretched once, and only the same audio at the same speed r
     const auto remade = prepareStretchedWav(folder.request(copy));
     REQUIRE(remade.file);
     CHECK_FALSE(remade.reused);
-    CHECK(readFile(remade.file->path) == folder.expected(copy));
+    CHECK((readFile(remade.file->path) == folder.expected(copy)));
 }
 
 TEST_CASE("A damaged file is made again and never returned", "[stretchCache]")
@@ -238,7 +239,7 @@ TEST_CASE("A damaged file is made again and never returned", "[stretchCache]")
             const auto again = prepareStretchedWav(folder.request(song));
             REQUIRE(again.file);
             CHECK_FALSE(again.reused);
-            CHECK(readFile(again.file->path) == good);
+            CHECK((readFile(again.file->path) == good));
             CHECK(filesIn(folder.cache).size() == (cannotBeDeleted ? 2 : 1));
             if (cannotBeDeleted)
                 CHECK(stateOf(path) == FileState{bytes, modified});
@@ -288,6 +289,12 @@ TEST_CASE("The folder keeps to the limit by deleting what was used the longest a
     playing.file.reset();
     use(4);
     CHECK(kept() == std::set{2, 3, 4});
+
+    // The start of the use counts too, in case the app dies with the song still playing.
+    use(4);
+    playing = use(2);
+    CHECK(detail::inspectFileUse(paths[2])->lastUse >= detail::inspectFileUse(paths[4])->lastUse);
+    playing.file.reset();
 
     CHECK(use(3, fileBytes).cacheBytes == fileBytes); // The person chose a smaller limit.
     CHECK(kept() == std::set{3});
@@ -356,11 +363,16 @@ TEST_CASE("The folder can have accents and go beyond 260 characters", "[stretchC
     for (int i = 0; i < 5; ++i)
         deep /= std::string(60, 'p');
     folder.cache = deep;
-    // Reached through a name that is not the canonical one, like a folder typed by hand.
+    // Reached through a name that is not the canonical one, like a folder typed by hand. Case only matters on Linux.
+#if defined(_WIN32)
+    const std::string typed(60, 'P');
+#else
+    const std::string typed(60, 'p');
+#endif
     auto options = folder.request(folder.song("song.wav", 440), fileBytes);
     const auto first = prepareStretchedWav(options);
     REQUIRE(first.file);
-    options.cacheDirectory = deep / ".." / deep.filename();
+    options.cacheDirectory = deep / ".." / typed;
     CHECK(prepareStretchedWav(options).reused);
 
     options.sourcePath = folder.song("other.wav", 550);
@@ -479,9 +491,12 @@ TEST_CASE("Cancelling or failing leaves nothing behind and keeps what was ready"
         wrong = options;
         wrong.speedRatio = 2;
         CHECK(codeOf(wrong) == StretchErrorCode::RatioOutOfRange);
-        wrong = options;
-        wrong.projectSampleRate = 44100;
-        CHECK(codeOf(wrong) == StretchErrorCode::SampleRateMismatch);
+        for (const auto &source : {song, ready}) // Even when it is ready at the right rate.
+        {
+            wrong = folder.request(source);
+            wrong.projectSampleRate = 44100;
+            CHECK(codeOf(wrong) == StretchErrorCode::SampleRateMismatch);
+        }
         wrong = options;
         wrong.cacheDirectory.clear();
         CHECK(codeOf(wrong) == StretchErrorCode::InvalidArgument);
@@ -529,7 +544,7 @@ TEST_CASE("What a crashed run left is deleted, and what a live one is writing is
     };
     const auto result = prepareStretchedWav(options);
     REQUIRE(result.file);
-    CHECK(readFile(result.file->path) == folder.expected(song));
+    CHECK((readFile(result.file->path) == folder.expected(song)));
     REQUIRE(sameProcess);
     CHECK(sameProcess->file);
     CHECK_FALSE(sameProcess->reused);
@@ -549,7 +564,7 @@ TEST_CASE("A song that changes while it is read is never kept as if it were whol
         writeFile(song, sources[i]);
         expected[i] = folder.expected(song);
     }
-    REQUIRE(expected[0] != expected[1]);
+    REQUIRE((expected[0] != expected[1]));
 
     auto options = folder.request(song);
     int polls = 0;
@@ -590,7 +605,7 @@ TEST_CASE("A song that changes while it is read is never kept as if it were whol
             writeFile(song, sources[i]);
             const auto after = prepareStretchedWav(folder.request(song));
             REQUIRE(after.file);
-            CHECK(readFile(after.file->path) == expected[i]);
+            CHECK((readFile(after.file->path) == expected[i]));
         }
     }
     CHECK(refused > 0);
@@ -625,4 +640,17 @@ TEST_CASE("Requests at the same time, equal or not, all end with their own song"
     const auto last = prepareStretchedWav(folder.request(songs[0], 0));
     CHECK(last.cacheBytes == fileBytes);
     CHECK(filesIn(folder.cache).size() == 1);
+
+    // Someone else finishes the same song first, and both get the same file.
+    std::shared_ptr<const CachedStretch> faster;
+    auto options = folder.request(songs[1]);
+    options.onProgress = [&](double fraction) {
+        if (fraction > 0.5 && !faster)
+            faster = prepareStretchedWav(folder.request(songs[1])).file;
+    };
+    const auto slower = prepareStretchedWav(options);
+    REQUIRE(faster);
+    REQUIRE(slower.file);
+    CHECK(slower.file->path == faster->path);
+    CHECK(filesIn(folder.cache).size() == 2);
 }
