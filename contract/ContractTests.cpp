@@ -246,8 +246,9 @@ TEST_CASE("An invalid clip speed is refused and changes nothing", "[clip_speed]"
                  code, syntax ? "$" : "command.speed");
         auto create = song.createClip(0, 0, 96000);
         create["id"] = generateId();
+        create["stretch"] = Object{{"speed", "?"}};
         auto text = execute(create);
-        text.insert(text.size() - 2, R"(,"stretch":{"speed":)" + speed + "}");
+        text.replace(text.find(R"("?")"), 3, speed);
         rejected(*song.bus, text, code, syntax ? "$" : "command.stretch.speed");
     };
     for (const auto *speed : {"0", "-1", "0.6666", "1.5001", "1e300"})
