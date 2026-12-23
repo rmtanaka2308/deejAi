@@ -2,6 +2,7 @@
 
 #include "MediaInternal.h"
 #include "PlatformFile.h"
+#include "Sha256.h"
 #include "WavWriter.h"
 
 extern "C"
@@ -15,7 +16,6 @@ extern "C"
 #include <libavutil/opt.h>
 #include <libavutil/rational.h>
 #include <libavutil/samplefmt.h>
-#include <libavutil/sha.h>
 #include <libswresample/swresample.h>
 }
 
@@ -42,8 +42,6 @@ namespace deejai::media
 {
 namespace
 {
-constexpr int kMinSampleRate = 1000;
-constexpr int kMaxSampleRate = 768000;
 constexpr int kMaxSourceChannels = 64;
 constexpr int kAvioBufferSize = 64 * 1024;
 constexpr std::int64_t kMaxProbeSizeBytes = 4 * 1024 * 1024;
@@ -187,14 +185,6 @@ struct AvDictGuard
     AvDictGuard() = default;
     AvDictGuard(const AvDictGuard &) = delete;
     AvDictGuard &operator=(const AvDictGuard &) = delete;
-};
-
-struct AvShaDeleter
-{
-    void operator()(AVSHA *sha) const noexcept
-    {
-        av_free(sha);
-    }
 };
 
 struct AvChannelLayoutGuard
@@ -885,7 +875,6 @@ enum class HashStatus
     Ok,
     Cancelled,
     IoError,
-    InternalError,
 };
 
 HashStatus computeSourceSha256(detail::SourceFile &file, const std::function<bool()> *isCancelled,
@@ -896,13 +885,7 @@ HashStatus computeSourceSha256(detail::SourceFile &file, const std::function<boo
     if (!file.seek(0, SEEK_SET, pos, errorMessage))
         return HashStatus::IoError;
 
-    std::unique_ptr<AVSHA, AvShaDeleter> sha(av_sha_alloc());
-    if (!sha || av_sha_init(sha.get(), 256) < 0)
-    {
-        errorMessage = "Failed to initialize SHA-256 context";
-        return HashStatus::InternalError;
-    }
-
+    detail::Sha256 sha;
     std::vector<std::uint8_t> chunk(64 * 1024);
     const std::uint64_t totalSize = file.size();
     std::uint64_t hashedBytes = 0;
@@ -918,7 +901,7 @@ HashStatus computeSourceSha256(detail::SourceFile &file, const std::function<boo
         if (got == 0)
             break;
 
-        av_sha_update(sha.get(), chunk.data(), got);
+        sha.update(chunk.data(), got);
         hashedBytes += got;
         if (totalSize > 0)
         {
@@ -929,16 +912,7 @@ HashStatus computeSourceSha256(detail::SourceFile &file, const std::function<boo
         }
     }
 
-    std::array<std::uint8_t, 32> digest{};
-    av_sha_final(sha.get(), digest.data());
-
-    static constexpr char kHex[] = "0123456789abcdef";
-    hexOut.reserve(64);
-    for (std::uint8_t b : digest)
-    {
-        hexOut.push_back(kHex[(b >> 4U) & 0xFU]);
-        hexOut.push_back(kHex[b & 0xFU]);
-    }
+    hexOut = sha.hexDigest();
     return HashStatus::Ok;
 }
 
@@ -2100,8 +2074,6 @@ DecodeResult decodeToWavWithHooks(const DecodeOptions &options, const DecodeHook
                 return DecodeResult::cancelledResult();
             if (hashStatus == HashStatus::IoError)
                 return DecodeResult::failure(DecodeErrorCode::FileNotFoundOrAccess, std::move(hashErr));
-            if (hashStatus == HashStatus::InternalError)
-                return DecodeResult::failure(DecodeErrorCode::InternalError, std::move(hashErr));
         }
 
         if (checkCancelled())

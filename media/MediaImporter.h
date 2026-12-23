@@ -9,6 +9,10 @@
 
 namespace deejai::media
 {
+// Range of the rates that decodeToWav reads and writes, in Hz.
+inline constexpr int kMinSampleRate = 1000;
+inline constexpr int kMaxSampleRate = 768000;
+
 enum class DecodeStatus
 {
     Ok,
