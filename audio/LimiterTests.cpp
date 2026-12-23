@@ -133,7 +133,7 @@ struct LimiterFixture : Fixture
         engine.apply(project);
     }
 
-    void startPlayback()
+    void startPlayback(int warmup = rate / 2)
     {
         engine.prepare();
         REQUIRE(waitUntil([&] {
@@ -141,7 +141,7 @@ struct LimiterFixture : Fixture
             return context && context->isPlaybackGraphAllocated();
         }));
         // Tracktion maps the file on another thread and plays silence until it is ready.
-        engine.seek(rate / 2);
+        engine.seek(warmup);
         engine.play();
         REQUIRE(waitUntil([&] {
             Stereo heard;
@@ -755,5 +755,157 @@ TEST_CASE_METHOD(LimiterFixture, "Damaged samples never silence the output or re
     for (int i = 0; i < frames / block; ++i)
         listen(heard, block);
     check(heard);
+}
+TEST_CASE_METHOD(LimiterFixture, "A bright crest can end in silence without clipping", "[limiter_edges]")
+{
+    Stereo source;
+    for (auto &channel : source)
+        for (int i = 0; i < rate; ++i)
+            channel.push_back(float(std::min(1., i / 512.) * 2.5 * std::cos(tau * 18000 * (i + 1) / rate)));
+    load(source);
+    startPlayback();
+    for (auto action : {"pause", "seek", "stop", "media"})
+    {
+        CAPTURE(action);
+        engine.stop();
+        Stereo tail, heard;
+        listen(tail, block);
+        engine.play();
+        constexpr int cut = 8192;
+        listen(heard, cut);
+        REQUIRE(heard[0].back() > fromDb(-2));
+        if (std::string_view(action) == "pause")
+            engine.pause();
+        else if (std::string_view(action) == "seek")
+            engine.seek(4 * rate);
+        else if (std::string_view(action) == "stop")
+            engine.stop();
+        else
+        {
+            project.tracks.front().clips.clear();
+            engine.apply(project, {media});
+        }
+        listen(heard, block);
+        CHECK(truePeak(slice(heard, cut - block, 2 * block)) < ceiling);
+        CHECK(std::abs(heard[0].back()) < tolerance);
+    }
+}
+
+TEST_CASE_METHOD(LimiterFixture, "Bright mixes at maximum gain respect the true peak ceiling", "[limiter_edges]")
+{
+    Stereo a, b;
+    SECTION("white noise")
+    {
+        std::mt19937 rng(7);
+        for (int i = 0; i < 2 * rate; ++i)
+            a[0].push_back(float(rng() / 2147483648.0 - 1));
+        b[0] = a[0];
+    }
+    SECTION("two crests halfway between detector points")
+    {
+        for (int i = 0; i < rate; ++i)
+        {
+            const double phase = tau * (i - 0.0625) / rate, fade = std::min(1., i / 512.);
+            a[0].push_back(float(fade * std::cos(18000 * phase)));
+            b[0].push_back(float(fade * std::cos(20000 * phase)));
+        }
+    }
+    a[1] = a[0];
+    b[1] = b[0];
+    juce::TemporaryFile other(".wav");
+    write(other.getFile(), b);
+    const auto id = generateId();
+    project.media.push_back({id, other.getFile().getFileName().toStdString(), "sha256:b", length});
+    project.tracks.push_back({generateId(), "B", {12.0}, {}, {{second, id, 0, length}}});
+    project.tracks.front().mixer.volumeDb = project.master.volumeDb = 12;
+    load(a);
+    const int frames = int(a[0].size());
+    const auto mix = engine.render(0, frames);
+    REQUIRE(mix[0].size() == frames);
+    const double peak = truePeak(slice(mix, 1024, frames - 2048)[0]);
+    CHECK(peak > fromDb(-2));
+    CHECK(peak < ceiling);
+}
+
+TEST_CASE_METHOD(LimiterFixture, "Tempo follows the audible beat at a clip attack", "[limiter_edges]")
+{
+    Stereo source;
+    for (auto &channel : source)
+    {
+        channel.resize(length);
+        std::fill(channel.begin() + rate / 3, channel.begin() + 2 * rate / 3, 0.2f);
+        channel[0] = 0.75f;
+    }
+    project.tracks.front().clips.front().startBeat = 2;
+    load(source);
+    startPlayback(3 * rate / 2);
+    engine.seek(rate - 2 * block);
+    engine.play();
+    Stereo before, after;
+    listen(before, 2 * block);
+    REQUIRE(engine.position().sample == rate);
+    REQUIRE(largest(before) < tolerance);
+    project.tempo.bpm = 60;
+    engine.apply(project);
+    pump(120);
+    listen(after, block);
+    CHECK(engine.position().sample == 2 * rate + block);
+    CHECK(std::abs(after[0][0] - 0.75f) < tolerance);
+    CHECK(std::abs(truePeak(after) - 0.75) < tolerance);
+}
+
+TEST_CASE_METHOD(RulerFixture, "A seek announced at the graph cursor plays only once", "[limiter_edges]")
+{
+    engine.seek(rate);
+    process(2 * block);
+    const auto heard = engine.position().sample, target = heard + MasterLimiter::lookAhead;
+    auto &host = PlaybackTestAccess::get(engine);
+    // Split seek() at the exact point where the message thread can be preempted.
+    host.transport.request(target, PlaybackEngine::State::playing);
+    process(block);
+    CHECK(place(block - 1) == heard + block - 1);
+    CHECK(engine.position().sample == target);
+    host.edit->getTransport().setPosition(tracktion::TimePosition::fromSamples(target, rate));
+    for (int i = 1; i <= 2; ++i)
+    {
+        process(block);
+        CHECK(place(block - 1) == target + i * block - 1);
+        CHECK(engine.position().sample == target + i * block);
+    }
+}
+
+TEST_CASE_METHOD(RulerFixture, "A stream of seeks cannot monopolise a callback", "[limiter_edges]")
+{
+    process(block);
+    auto &host = PlaybackTestAccess::get(engine);
+    auto chunk = host.begin(left, right, block);
+    for (int i = 0; i < 3; ++i)
+    {
+        engine.seek(rate * (2 + i % 2));
+        if (!host.pass(chunk))
+        {
+            host.finish(chunk);
+            return;
+        }
+    }
+    FAIL("Still waiting for the same block after three graph passes");
+}
+
+TEST_CASE("A full limiter queue holds the same peaks as an extra slot", "[limiter_edges]")
+{
+    // The rates have nearly identical release times. At 39160 the original window
+    // had exactly 1024 entries and appending the next one overwrote the minimum.
+    const auto render = [](int hz) {
+        MasterLimiter limiter(hz);
+        Stereo audio;
+        for (auto &ch : audio)
+            for (int i = 0; i < 2148; ++i)
+                ch.push_back(4.0f - 2.6f * i / 2148);
+        float *channels[]{audio[0].data(), audio[1].data()};
+        const int ready = limiter.process(channels, 2148, channels);
+        return slice(audio, 0, ready);
+    };
+    // A one-frame change to a 25 ms hold shifts the level by less than 0.01 dB.
+    CHECK(firstDifference(render(39160), render(39200), 0.001f) == -1);
 }
 } // namespace
