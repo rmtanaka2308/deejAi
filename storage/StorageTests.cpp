@@ -1,5 +1,6 @@
 #include "AtomicFile.h"
 #include "Autosave.h"
+#include "CommandBridge.h"
 #include "CommandBus.h"
 #include "Json.h"
 #include "PathUtils.h"
@@ -9,6 +10,7 @@
 #include "StorageTypes.h"
 
 #include <atomic>
+#include <catch2/catch_message.hpp>
 #include <catch2/catch_test_macros.hpp>
 #include <chrono>
 #include <filesystem>
@@ -364,6 +366,181 @@ TEST_CASE("A v1 project without automation opens the same and saves no empty fie
     REQUIRE(session.bus().execute(ClearAutomationCommand{track, "volumeDb"}).ok);
     REQUIRE(session.saveProject().ok);
     REQUIRE(readRawFile(dir / utf8ToPath(kProjectFileName)) == text);
+}
+
+void requireAccepted(CommandBus &bus, wire::Object command)
+{
+    const auto reply = handleRequest(bus, wire::encode(wire::Object{{"op", "execute"}, {"command", command}}));
+    INFO(reply);
+    REQUIRE(wire::parse(reply)["ok"].boolean());
+}
+
+TEST_CASE("Clip speeds survive saving, reopening and recovering a backup", "[storage]")
+{
+    TempDir temp;
+    const auto dir = temp.path / "speeds";
+    FakeClock fakeClock;
+    ProjectSession::Options options;
+    options.clock = fakeClock.clock();
+    ProjectSession session(std::move(options));
+    REQUIRE(session.createProject(dir, {generateId(), "Speeds", 48000, 124.0, {4, 4}}).ok);
+    const auto track = generateId(), media = generateId();
+    REQUIRE(session.bus().execute(AddTrackCommand{track, "A"}).ok);
+    REQUIRE(session.bus().execute(ImportMediaCommand{media, "media/a.wav", "sha256:a", 10'000'000}).ok);
+    std::vector<Id> ids;
+    for (const double speed : {0.963480963, 2.0 / 3, 1.5, 1.0})
+    {
+        ids.push_back(generateId());
+        requireAccepted(session.bus(), {{"kind", "create_clip"},
+                                        {"id", ids.back()},
+                                        {"trackId", track},
+                                        {"mediaId", media},
+                                        {"startBeat", 32.1 * static_cast<double>(ids.size())},
+                                        {"sourceOffsetSamples", 31200},
+                                        {"lengthSamples", 480001},
+                                        {"fadeInBeats", 0.25},
+                                        {"fadeOutBeats", 1.5},
+                                        {"stretch", wire::Object{{"speed", speed}}}});
+    }
+    REQUIRE(session.bus().execute(SplitClipCommand{ids[0], generateId(), 40.3}).ok);
+
+    const auto check = [](const ProjectSnapshot &actual, const ProjectSnapshot &expected,
+                          const std::vector<double> &speeds) {
+        const auto &clips = actual.tracks.at(0).clips;
+        const auto &wanted = expected.tracks.at(0).clips;
+        REQUIRE(clips.size() == speeds.size());
+        REQUIRE(wanted.size() == speeds.size());
+        for (std::size_t i = 0; i < speeds.size(); ++i)
+        {
+            CAPTURE(i);
+            CHECK(clips[i].id == wanted[i].id);
+            CHECK(clips[i].mediaId == wanted[i].mediaId);
+            CHECK(clips[i].startBeat == wanted[i].startBeat);
+            CHECK(clips[i].sourceOffsetSamples == wanted[i].sourceOffsetSamples);
+            CHECK(clips[i].lengthSamples == wanted[i].lengthSamples);
+            CHECK(clips[i].fadeInBeats == wanted[i].fadeInBeats);
+            CHECK(clips[i].fadeOutBeats == wanted[i].fadeOutBeats);
+            CHECK(clips[i].speed == speeds[i]);
+        }
+        CHECK(actual == expected);
+    };
+    const auto saved = session.bus().snapshot();
+    const std::vector<double> speeds{0.963480963, 0.963480963, 0.666666667, 1.5, 1};
+    REQUIRE(session.saveProject().ok);
+    const auto text = readRawFile(dir / utf8ToPath(kProjectFileName));
+    ProjectSession reopened;
+    REQUIRE(reopened.openProject(dir).ok);
+    check(reopened.bus().snapshot(), saved, speeds);
+    REQUIRE(reopened.saveProject().ok);
+    CHECK(readRawFile(dir / utf8ToPath(kProjectFileName)) == text);
+
+    requireAccepted(session.bus(), {{"kind", "set_clip_speed"}, {"clipId", ids[3]}, {"speed", 1.037903226}});
+    const auto edited = session.bus().snapshot();
+    fakeClock.advance(kDefaultAutosaveInterval);
+    REQUIRE(session.pollAutosave());
+    session.waitForPendingOperations();
+    CHECK(readRawFile(dir / utf8ToPath(kProjectFileName)) == text);
+    REQUIRE(reopened.openBackup(listAutosaveFiles(dir / "backups").at(0).path).ok);
+    check(reopened.bus().snapshot(), edited, {0.963480963, 0.963480963, 0.666666667, 1.5, 1.037903226});
+}
+
+TEST_CASE("A v1 project without clip speeds opens the same and a broken speed is refused", "[storage]")
+{
+    TempDir temp;
+    const auto dir = temp.path / "old";
+    // Frozen text from before clips had a speed, in the layout the app writes.
+    const std::string text = R"({
+  "buses": [],
+  "formatVersion": 1,
+  "id": "00000000-0000-4000-8000-000000000001",
+  "master": {
+    "effects": [],
+    "volumeDb": 0
+  },
+  "media": [
+    {
+      "artist": "",
+      "durationSamples": 480000,
+      "hash": "sha256:a",
+      "id": "00000000-0000-4000-8000-000000000002",
+      "path": "media/a.wav",
+      "title": ""
+    }
+  ],
+  "name": "Mix",
+  "sampleRate": 48000,
+  "tempo": {
+    "bpm": 120,
+    "timeSignature": [
+      4,
+      4
+    ]
+  },
+  "tracks": [
+    {
+      "clips": [
+        {
+          "fadeInBeats": 0.5,
+          "fadeOutBeats": 1,
+          "id": "00000000-0000-4000-8000-000000000004",
+          "lengthSamples": 96000,
+          "mediaId": "00000000-0000-4000-8000-000000000002",
+          "sourceOffsetSamples": 1000,
+          "startBeat": 4
+        }
+      ],
+      "effects": [],
+      "id": "00000000-0000-4000-8000-000000000003",
+      "mixer": {
+        "mute": false,
+        "output": "master",
+        "pan": 0,
+        "solo": false,
+        "volumeDb": 0
+      },
+      "name": "A"
+    }
+  ]
+}
+)";
+    const auto path = dir / utf8ToPath(kProjectFileName);
+    writeRawFile(path, text);
+    ProjectSession session;
+    REQUIRE(session.openProject(dir).ok);
+    const auto clip = session.bus().snapshot().tracks.at(0).clips.at(0);
+    CHECK(clip.speed == 1);
+    REQUIRE(session.saveProject().ok);
+    CHECK(readRawFile(path) == text);
+
+    const std::string lastField = "\"startBeat\": 4";
+    const auto withStretch = [&](const std::string &stretch) {
+        auto changed = text;
+        changed.replace(changed.find(lastField), lastField.size(), lastField + ", \"stretch\": " + stretch);
+        return deserializeProject(changed);
+    };
+    const auto good = withStretch(R"({"speed": 1.25})");
+    REQUIRE(good.ok);
+    CHECK(good.snapshot.tracks.at(0).clips.at(0).speed == 1.25);
+    const auto refuse = [&](const std::string &stretch, StorageErrorCode code, const std::string &field) {
+        CAPTURE(stretch);
+        const auto result = withStretch(stretch);
+        REQUIRE_FALSE(result.ok);
+        CHECK(result.error->code == code);
+        CHECK(result.error->path == "tracks[0].clips[0].stretch" + field);
+    };
+    for (const auto *speed : {R"({"speed": 0})", R"({"speed": -1})", R"({"speed": 0.6666})", R"({"speed": 1.5001})",
+                              R"({"speed": "1"})", R"({"speed": null})", R"({})"})
+        refuse(speed, StorageErrorCode::SchemaViolation, ".speed");
+    refuse("1.25", StorageErrorCode::SchemaViolation, "");
+    refuse(R"({"speed": 1.25, "originalBpm": 120})", StorageErrorCode::UnknownField, ".originalBpm");
+
+    // Back at the original speed, the file is the old one again.
+    requireAccepted(session.bus(), {{"kind", "set_clip_speed"}, {"clipId", clip.id}, {"speed", 1.25}});
+    REQUIRE(session.saveProject().ok);
+    CHECK(readRawFile(path) != text);
+    requireAccepted(session.bus(), {{"kind", "set_clip_speed"}, {"clipId", clip.id}, {"speed", 1}});
+    REQUIRE(session.saveProject().ok);
+    CHECK(readRawFile(path) == text);
 }
 
 TEST_CASE("JSON integer precision boundary refuses integers above 2^53-1 without rounding", "[storage]")

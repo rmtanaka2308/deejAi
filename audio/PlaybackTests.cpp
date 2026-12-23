@@ -1985,6 +1985,41 @@ TEST_CASE_METHOD(Fixture, "Timeline 48h limit accepts the boundary and rejects o
     checkSamples(engine, 0, 512, [](int) { return 0.0f; });
 }
 
+// Until the engine can play the stretched file, silence is the defined result: the song at its original speed would be
+// out of time and end somewhere else.
+TEST_CASE_METHOD(Fixture, "A clip at another speed is silent and leaves the rest of the mix alone", "[sync]")
+{
+    writeWave(file.getFile());
+    auto &original = project.tracks.front().clips.front();
+    original.lengthSamples = 9600;
+    project.tracks.push_back({generateId(), "B", {}, {}, {{second, media, 0.2, 9600}}});
+    auto &changed = project.tracks.back().clips.front();
+    const auto hear = [&](bool a, bool b) {
+        engine.apply(project);
+        checkSamples(engine, 0, 16000, [&](int i) {
+            return (a && i < 9600 ? 0.125f : 0.f) + (b && i >= 4800 && i < 14400 ? 0.125f : 0.f);
+        });
+    };
+    changed.speed = 1.25;
+    hear(true, false);
+    changed.speed = 1;
+    hear(true, true);
+    changed.speed = 0.8;
+    hear(true, false);
+    original.speed = 1.000000001;
+    hear(false, false);
+    changed.speed = 1;
+    hear(false, true);
+
+    // The timeline has 48 hours, and only half a second is left here: 24000 samples as heard, whatever the speed.
+    changed.startBeat = 345599;
+    changed.lengthSamples = 30000;
+    changed.speed = 1.25;
+    CHECK_NOTHROW(engine.apply(project));
+    changed.speed = 1.2;
+    CHECK_THROWS_AS(engine.apply(project), std::out_of_range);
+}
+
 TEST_CASE_METHOD(Fixture, "Bad sources leave the rest of the mix audible", "[media]")
 {
     writeWave(file.getFile());

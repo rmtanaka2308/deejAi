@@ -88,6 +88,8 @@ struct Clip
     // set_project_tempo; renderers and UI must clamp them to the clip length.
     double fadeInBeats = 0.0;
     double fadeOutBeats = 0.0;
+    // How many times faster than the original the clip plays, at the same pitch.
+    double speed = 1.0;
 
     bool operator==(const Clip &) const = default;
 };
