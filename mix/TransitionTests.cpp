@@ -59,11 +59,12 @@ void addBeats(std::vector<double> &seconds, double start, double bpm, int count)
         seconds.push_back(start + i * 60 / bpm);
 }
 
+// The last beat lasts as long as the others.
 TestSong steadySong(double bpm, int count = 96, double start = 0.25)
 {
     std::vector<double> seconds;
     addBeats(seconds, start, bpm, count);
-    return makeSong(seconds);
+    return makeSong(seconds, 4, 1e9, 60 / bpm);
 }
 
 std::size_t closestBeat(const TestSong &song, double sample)

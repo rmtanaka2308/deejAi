@@ -11,6 +11,7 @@
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <cstdio>
 #include <filesystem>
 #include <numbers>
 #include <string>
@@ -171,6 +172,16 @@ struct Splice
         return report.text.find(words) != std::string::npos;
     }
 
+    // The time that follows these words, such as 1:07,3, in samples.
+    std::int64_t timeAfter(const std::string &words) const
+    {
+        const auto at = report.text.find(words);
+        REQUIRE(at != std::string::npos);
+        int minutes = 0, seconds = 0, tenths = 0;
+        REQUIRE(std::sscanf(report.text.c_str() + at + words.size(), "%d:%2d,%1d", &minutes, &seconds, &tenths) == 3);
+        return (minutes * 600 + seconds * 10 + tenths) * std::int64_t{rate / 10};
+    }
+
     // The plan of the kind that the test expects, when there is a WAV.
     template <class Kind> Kind plan() const
     {
@@ -243,7 +254,8 @@ TEST_CASE("Songs at 124 and 128.7 BPM come out joined on the beat", "[joined]")
     CHECK(splice.says("124,0 BPM"));
     CHECK(splice.says("128,"));
     CHECK(splice.says("% mais devagar"));
-    CHECK(splice.says("começa em"));
+    CHECK(std::abs(splice.timeAfter("começa em ") - start) <= rate / 10);
+    CHECK(std::abs(splice.timeAfter("termina em ") - end) <= rate / 10);
     CHECK(splice.says(" ms"));
     CHECK(splice.says(" dB") == (splice.report.loweredDb > 0));
 }
@@ -331,6 +343,8 @@ TEST_CASE("Songs at 90 and 128 BPM fade one after the other and never sound toge
     CHECK(splice.says("90,0 BPM"));
     CHECK(splice.says("6%"));
     CHECK(splice.says("não tocam juntas"));
+    CHECK(std::abs(splice.timeAfter("começa em ") - splice.report.fadeOutStart) <= rate / 10);
+    CHECK(std::abs(splice.timeAfter("termina em ") - std::llround(at + 4 * beatB)) <= rate / 10);
 }
 
 TEST_CASE("A song without a clear beat leaves no WAV and a reason that anyone can read", "[refused]")

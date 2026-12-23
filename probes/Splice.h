@@ -19,7 +19,7 @@ struct SpliceOptions
     mix::TransitionOptions transition{};
     // Adds a click on every beat of the first song, while it plays.
     bool clicks = false;
-    // Where the temporary folder is created. It is gone when spliceSongs returns, whatever happens.
+    // Where the temporary folder is created. It is gone when spliceSongs returns, with or without a WAV.
     std::filesystem::path workFolder = std::filesystem::temp_directory_path();
 };
 

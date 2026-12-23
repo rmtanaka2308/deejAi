@@ -4,6 +4,7 @@
 
 #include <cstdint>
 #include <optional>
+#include <span>
 #include <variant>
 
 namespace deejai::mix
@@ -83,6 +84,15 @@ struct Refusal
     // Only with BeatsApart.
     std::optional<double> worstBeatErrorMs;
 };
+
+// Beat i is expected at start + i * period, in samples.
+struct BeatLine
+{
+    double start = 0, period = 0;
+};
+
+// The straight line closest to some beats in a row (least squares). Throws std::invalid_argument with fewer than two.
+BeatLine fitBeats(std::span<const std::int64_t> beats);
 
 using TransitionPlan = std::variant<AlignedTransition, FadeTransition, Refusal>;
 
