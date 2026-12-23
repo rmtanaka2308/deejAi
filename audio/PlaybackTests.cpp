@@ -2,7 +2,7 @@
 #include "ClipFades.h"
 #include "CommandBus.h"
 #include "Observe.h"
-#include "PlaybackImpl.h"
+#include "PlaybackFixture.h"
 #include "ProjectCodec.h"
 #include "TestDevice.h"
 #include <algorithm>
@@ -14,23 +14,11 @@
 #include <thread>
 #include <tracktion_graph/tracktion_graph.h>
 
-namespace deejai
-{
-struct PlaybackTestAccess
-{
-    static auto &get(PlaybackEngine &engine)
-    {
-        return *engine.impl;
-    }
-};
-} // namespace deejai
-
 namespace
 {
 using namespace deejai;
+using namespace deejai::playback_test;
 namespace te = tracktion;
-constexpr int rate = 48000, block = 256;
-constexpr int length = rate * 8;
 
 void writeWave(const juce::File &file, float value = 0.125f, int sampleRate = rate, bool ramp = false,
                int numSamples = length, int numChannels = 2, float rightValue = std::numeric_limits<float>::quiet_NaN(),
@@ -67,47 +55,6 @@ void writeWave(const juce::File &file, float value = 0.125f, int sampleRate = ra
     REQUIRE(writer);
     REQUIRE(writer->isFloatingPoint() == floatingPoint);
     REQUIRE(writer->writeFromAudioSampleBuffer(buf, 0, numSamples));
-}
-
-std::filesystem::path toPath(const juce::File &file)
-{
-    const auto *utf8 = file.getFullPathName().toRawUTF8();
-    return std::filesystem::path(reinterpret_cast<const char8_t *>(utf8));
-}
-
-struct Fixture
-{
-    juce::ScopedJuceInitialiser_GUI gui;
-    juce::TemporaryFile file{".wav"};
-    PlaybackEngine::ResolvePath resolve = [this](const std::string &path) {
-        return toPath(file.getFile().getSiblingFile(path));
-    };
-    PlaybackEngine engine{resolve};
-    ProjectSnapshot project;
-    Id media = generateId(), first = generateId(), second = generateId();
-    Fixture()
-    {
-        project.id = generateId();
-        project.media.push_back({media, file.getFile().getFileName().toStdString(), "sha256:a", length});
-        project.tracks.push_back({generateId(), "A", {}, {}, {{first, media, 0, length}}});
-    }
-};
-
-void pump(int ms)
-{
-    juce::MessageManager::getInstance()->runDispatchLoopUntil(ms);
-}
-
-template <class Pred> bool waitUntil(Pred &&pred, int timeoutMs = 5000)
-{
-    const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(timeoutMs);
-    while (!pred())
-    {
-        if (std::chrono::steady_clock::now() >= deadline)
-            return false;
-        pump(10);
-    }
-    return true;
 }
 
 struct TransportFixture : Fixture
@@ -811,7 +758,7 @@ TEST_CASE_METHOD(Fixture, "Hosted playback retains the active voice through edit
     std::atomic<int> phase{0};
     std::atomic<int> blocks[5]{};
     std::atomic<bool> audioFlowing{false};
-    std::atomic<float> minimum{1.0f}, maximum{0.0f};
+    std::atomic<float> minimum{1.0f}, maximum{0.0f}, level{0.0f};
     device = std::jthread([&](std::stop_token token) {
         observer.deviceThread = std::this_thread::get_id();
         float left[block], right[block];
@@ -827,6 +774,7 @@ TEST_CASE_METHOD(Fixture, "Hosted playback retains the active voice through edit
             observer.blockActive.store(false, std::memory_order_release);
             activeCounts = nullptr;
             observer.completedPhase.store(current, std::memory_order_release);
+            level.store(left[block - 1], std::memory_order_relaxed);
             blocks[current].fetch_add(1, std::memory_order_relaxed);
             if (current == 0 && left[0] > 0.18f && right[0] > 0.18f)
                 audioFlowing.store(true, std::memory_order_release);
@@ -936,6 +884,29 @@ TEST_CASE_METHOD(Fixture, "Hosted playback retains the active voice through edit
             REQUIRE(waitUntil([&] { return blocks[4].load() >= before + 4; }));
         }
     }
+
+    // Make the master limiter work under the same probes: attack, sustained gain reduction,
+    // a jump in the middle of it and the release. The mix reaches 2.2 without a limiter.
+    const auto playLoud = [&](double db) {
+        for (const auto &target : {project.tracks.front().id, Id{"master"}})
+            REQUIRE(mix.bus->execute(SetVolumeCommand{target, db}).ok);
+        engine.apply(mix.bus->snapshot());
+    };
+    const auto settle = [&] {
+        const int before = blocks[4].load();
+        REQUIRE(waitUntil([&] { return blocks[4].load() >= before + 8; }));
+    };
+    playLoud(12);
+    settle();
+    // Between -2 and -1 dBFS: reduced, but not silenced.
+    CHECK(level.load() > 0.794f);
+    CHECK(level.load() < 0.8913f);
+    engine.seek(2 * rate);
+    settle();
+    CHECK(level.load() > 0.794f);
+    CHECK(level.load() < 0.8913f);
+    playLoud(0);
+    settle();
 
     device.request_stop();
     device.join();
