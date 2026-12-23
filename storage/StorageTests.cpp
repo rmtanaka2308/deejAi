@@ -17,6 +17,7 @@
 #include <fstream>
 #include <future>
 #include <limits>
+#include <optional>
 #include <random>
 #include <string>
 #include <thread>
@@ -538,7 +539,8 @@ TEST_CASE("Transitions survive saving, reopening and recovering a backup, and a 
     FakeClock fakeClock;
     ProjectSession::Options options;
     options.clock = fakeClock.clock();
-    ProjectSession session(std::move(options));
+    std::optional<ProjectSession> owner(std::in_place, std::move(options));
+    auto &session = *owner;
     REQUIRE(session.createProject(dir, {generateId(), "Transitions", 48000, 124.0, {4, 4}}).ok);
     const auto media = generateId(), other = generateId();
     REQUIRE(session.bus().execute(ImportMediaCommand{media, "media/a.wav", "sha256:a", 10'000'000}).ok);
@@ -571,17 +573,18 @@ TEST_CASE("Transitions survive saving, reopening and recovering a backup, and a 
     const auto written = wire::parse(text);
     CHECK(written["formatVersion"].number() == 1);
     CHECK(wire::encode(written["transitions"]) == wire::encode(wire::Array{fade, crossfade}));
-    ProjectSession reopened;
-    REQUIRE(reopened.openProject(dir).ok);
-    CHECK(reopened.bus().snapshot() == saved);
-    REQUIRE(reopened.saveProject().ok);
-    CHECK(readRawFile(file) == text);
-
     requireAccepted(session.bus(), {{"kind", "remove_transition_info"}, {"transitionId", fade.at("id")}});
     const auto edited = session.bus().snapshot();
     fakeClock.advance(kDefaultAutosaveInterval);
     REQUIRE(session.pollAutosave());
     session.waitForPendingOperations();
+    CHECK(readRawFile(file) == text);
+
+    owner.reset(); // A project opens in one session at a time.
+    ProjectSession reopened;
+    REQUIRE(reopened.openProject(dir).ok);
+    CHECK(reopened.bus().snapshot() == saved);
+    REQUIRE(reopened.saveProject().ok);
     CHECK(readRawFile(file) == text);
     REQUIRE(reopened.openBackup(listAutosaveFiles(dir / "backups").at(0).path).ok);
     CHECK(reopened.bus().snapshot() == edited);

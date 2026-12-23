@@ -123,6 +123,14 @@ std::optional<StorageError> checkRepresentableInJson(const ProjectSnapshot &snap
     if (auto err = checkAutomationRepresentable(snapshot.master.automation, "master.automation"))
         return err;
 
+    for (std::size_t i = 0; i < snapshot.transitions.size(); ++i)
+    {
+        if (!std::isfinite(snapshot.transitions[i].lengthBeats))
+            return StorageError{StorageErrorCode::UnrepresentableValue,
+                                "transitions[" + std::to_string(i) + "].lengthBeats",
+                                "Non-finite lengthBeats cannot be represented in JSON"};
+    }
+
     return std::nullopt;
 }
 

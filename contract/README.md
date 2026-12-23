@@ -59,6 +59,32 @@ Um clipe pode tocar mais rápido ou mais devagar que o original, sem mudar o tom
 
 A conta de onde um clipe começa e termina fica em `core/ClipTime.h`. Quem precisar dela usa `heardRange`.
 
+## Ficha da transição
+
+O projeto guarda uma ficha para cada troca de música: que clipes ela liga, de que jeito e por quanto tempo ([ADR 0009](../docs/adr/0009-transicao-entre-musicas.md)). Ela serve para mudar a troca depois. O som vem só dos clipes, dos fades e das curvas, e o motor ignora a ficha. Por isso os comandos dela não viram ferramenta do chat: mudar só a ficha não muda o que se ouve.
+
+```json
+{"op":"execute","command":{"kind":"set_transition_info","id":"5f0c2d7e-6a0b-4b0e-9a53-2f1d8c7b4e90","type":"bassSwap","fromClipId":"9a184892-70c3-4f95-a4e2-90568331e077","toClipId":"c1b7a3de-0f42-4d0c-8f5e-7d3a9b6e2c14","lengthBeats":16}}
+```
+
+- Um `id` novo cria a ficha. O `id` de uma ficha que existe muda aquela ficha, sem tirá-la do lugar na lista. O `id` de outro objeto é recusado com `DuplicateId`.
+- `fromClipId` é o clipe da música que sai, e `toClipId`, o da que entra. Precisam ser dois clipes diferentes do projeto.
+- `lengthBeats` é por quantas batidas da música que sai as duas soam juntas. Qualquer valor fora desta tabela é recusado com `InvalidValue`:
+
+| `type` | Transição | `lengthBeats` |
+| --- | --- | --- |
+| `cut` | Corte seco | 0 |
+| `fade` | Subida | 2, 4 ou 8 |
+| `crossfade` | Crossfade | Mais que 0, inteiro ou com fração |
+| `bassSwap` | Troca de graves | Mais que 0, inteiro ou com fração |
+
+- Cada clipe sai por no máximo uma transição e entra por no máximo uma. Uma segunda ficha do mesmo lado é recusada com `InvalidValue`. Para trocar a ordem das músicas, remova as fichas que mudam e crie as novas no mesmo grupo.
+- `remove_transition_info` recebe `transitionId` e tira só a ficha.
+- Apagar um dos dois clipes, sozinho ou com a faixa, apaga a ficha no mesmo passo. Desfazer a devolve na mesma posição da lista.
+- Ao dividir um clipe, a ficha da entrada fica na parte esquerda, e a da saída passa para a direita. Se o corte cai dentro da transição, a ficha sai, e os clipes e fades ficam. “Dentro” é o trecho em que os dois clipes soam juntos agora, que pode não ser mais o de `lengthBeats`. Na `fade`, é a passagem inteira, contada em batidas do projeto: a saída leva 3, 5 ou 10, e a subida, 3, 6 ou 12. Um corte exatamente na borda mantém a ficha.
+- Os outros comandos não mexem na ficha. Depois de mover, aparar ou mudar a velocidade ou o andamento, ela pode citar clipes que não se tocam mais. A cópia feita por `duplicate_clip` não ganha ficha.
+- No retrato, `transitions` só aparece quando há alguma ficha. O evento de mudança traz em `affectedIds` os ids das fichas criadas, mudadas ou apagadas.
+
 ## Assinaturas
 
 Cada `subscribe(notify, onError)` escuta os eventos e lê seu próprio retrato inicial. `read()` é independente. A assinatura entrega o retrato em `project` e, nas revisões consecutivas, informa os ids afetados. Ignora revisões repetidas ou atrasadas do mesmo projeto. Se `projectId` mudar, a revisão pode recomeçar em zero. Com o mesmo `projectId`, a revisão nunca pode diminuir enquanto a página estiver aberta: quem reabrir o mesmo projeto precisa continuar a contagem ou recarregar a página, senão as edições seguintes são ignoradas.

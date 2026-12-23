@@ -151,6 +151,11 @@ Command decode(const Json &c)
         return AddAutomationPointsCommand{c["targetId"].str(), c["param"].str(), points(c)};
     if (kind == "clear_automation")
         return ClearAutomationCommand{c["targetId"].str(), c["param"].str()};
+    if (kind == "set_transition_info")
+        return SetTransitionInfoCommand{c["id"].str(), decodeTransitionType(c["type"]), c["fromClipId"].str(),
+                                        c["toClipId"].str(), c["lengthBeats"].number()};
+    if (kind == "remove_transition_info")
+        return RemoveTransitionInfoCommand{c["transitionId"].str()};
     if (kind == "set_project_tempo")
         return SetProjectTempoCommand{c["bpm"].number()};
     if (kind == "set_time_signature")

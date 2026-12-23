@@ -123,6 +123,7 @@ void assertModelInvariants(const ProjectSnapshot &snap)
         mediaDurations.emplace(m.id, m.durationSamples);
     }
 
+    std::unordered_set<Id> clipIds, leaving, entering;
     std::unordered_set<Id> busIds;
     for (const auto &b : snap.buses)
     {
@@ -185,6 +186,7 @@ void assertModelInvariants(const ProjectSnapshot &snap)
         for (const auto &c : t.clips)
         {
             checkUniqueUuid(c.id);
+            clipIds.insert(c.id);
             REQUIRE(mediaDurations.contains(c.mediaId));
             const auto dur = mediaDurations.at(c.mediaId);
             REQUIRE(std::isfinite(c.startBeat));
@@ -201,6 +203,21 @@ void assertModelInvariants(const ProjectSnapshot &snap)
             REQUIRE(c.speed <= kMaxClipSpeed);
             REQUIRE(c.speed == quantizeDouble(c.speed));
         }
+    }
+
+    for (const auto &t : snap.transitions)
+    {
+        checkUniqueUuid(t.id);
+        REQUIRE(clipIds.contains(t.fromClipId));
+        REQUIRE(clipIds.contains(t.toClipId));
+        REQUIRE(t.fromClipId != t.toClipId);
+        REQUIRE(leaving.insert(t.fromClipId).second);
+        REQUIRE(entering.insert(t.toClipId).second);
+        const auto beats = t.lengthBeats;
+        REQUIRE(beats == quantizeDouble(beats));
+        REQUIRE((t.type == TransitionType::Cut    ? beats == 0
+                 : t.type == TransitionType::Fade ? beats == 2 || beats == 4 || beats == 8
+                                                  : beats > 0));
     }
 
     REQUIRE(std::isfinite(snap.master.volumeDb));
@@ -289,7 +306,7 @@ std::vector<Command> randomEqGroup(std::mt19937_64 &rng, std::uint64_t seed, std
 
 Command randomCommand(std::mt19937_64 &rng, std::uint64_t seed, std::uint64_t &idCounter, const ProjectSnapshot &snap)
 {
-    std::uniform_int_distribution<int> opDist(0, 34);
+    std::uniform_int_distribution<int> opDist(0, 38);
     const int op = opDist(rng);
     const auto nextId = [&]() { return deterministicUuid(seed, idCounter); };
 
@@ -393,6 +410,13 @@ Command randomCommand(std::mt19937_64 &rng, std::uint64_t seed, std::uint64_t &i
         std::uniform_int_distribution<std::size_t> d(0, clips.size() - 1);
         return clips[d(rng)];
     };
+    // Mostly one that a transition joins, because few clips are.
+    const auto pickClipToChange = [&]() -> Id {
+        if (snap.transitions.empty() || rng() % 5 == 0)
+            return pickClip();
+        const auto &transition = snap.transitions[rng() % snap.transitions.size()];
+        return rng() % 2 == 0 ? transition.fromClipId : transition.toClipId;
+    };
     const auto effects = collectAllEffects(snap);
 
     switch (op)
@@ -424,7 +448,7 @@ Command randomCommand(std::mt19937_64 &rng, std::uint64_t seed, std::uint64_t &i
     case 6:
         return MoveClipCommand{pickClip(), pickTrack(), static_cast<double>(rng() % 64) * 0.25};
     case 7: {
-        const auto clipId = pickClip();
+        const auto clipId = pickClipToChange();
         double splitBeat = static_cast<double>(rng() % 64) * 0.5;
         for (const auto &t : snap.tracks)
         {
@@ -468,7 +492,7 @@ Command randomCommand(std::mt19937_64 &rng, std::uint64_t seed, std::uint64_t &i
         return DuplicateClipCommand{pickClip(), nextId(), static_cast<double>(rng() % 32),
                                     (rng() % 2 == 0) ? std::optional<Id>(pickTrack()) : std::nullopt};
     case 10:
-        return DeleteClipCommand{pickClip()};
+        return DeleteClipCommand{pickClipToChange()};
     case 11:
         return SetClipFadesCommand{pickClip(), static_cast<double>(rng() % 4) * 0.25,
                                    static_cast<double>(rng() % 4) * 0.25};
@@ -613,6 +637,23 @@ Command randomCommand(std::mt19937_64 &rng, std::uint64_t seed, std::uint64_t &i
             perturbNear(current, kMinClipSpeed, kMaxClipSpeed)};
         return SetClipSpeedCommand{clipId, speeds[rng() % std::size(speeds)]};
     }
+    case 34:
+    case 35:
+    case 36: {
+        // Most lengths are valid. Some transitions still join a clip to itself or repeat a side of another one.
+        const auto type = static_cast<TransitionType>(rng() % 4);
+        const double valid = type == TransitionType::Cut    ? 0.0
+                             : type == TransitionType::Fade ? static_cast<double>(2 << rng() % 3)
+                                                            : static_cast<double>(1 + rng() % 48) / 3;
+        const double others[] = {0, 3, -4, 1e-10, 8 + 1e-10, std::numeric_limits<double>::infinity()};
+        const bool change = !snap.transitions.empty() && rng() % 4 == 0;
+        const auto id = change ? snap.transitions[rng() % snap.transitions.size()].id : nextId();
+        return SetTransitionInfoCommand{id, type, pickClip(), pickClip(),
+                                        rng() % 6 == 0 ? others[rng() % std::size(others)] : valid};
+    }
+    case 37:
+        return RemoveTransitionInfoCommand{
+            snap.transitions.empty() ? nextId() : snap.transitions[rng() % snap.transitions.size()].id};
     default:
         // Near-zero volume perturbation around 0.0 or 0.1.
         return SetVolumeCommand{std::string(kMasterOutputId), (rng() % 2 == 0) ? 1e-16 : std::nextafter(0.1, 1.0)};
@@ -623,7 +664,7 @@ Command randomCommand(std::mt19937_64 &rng, std::uint64_t seed, std::uint64_t &i
 TEST_CASE("Randomized command sequences round-trip through undo and redo", "[command_bus]")
 {
     constexpr std::uint64_t kSeeds[] = {42ULL, 1337ULL, 20261219ULL, 99999ULL, 314159ULL};
-    int curvesRemovedWithEffect = 0;
+    int curvesRemovedWithEffect = 0, transitionsRemovedWithClip = 0, transitionsDivided = 0;
 
     for (const auto seed : kSeeds)
     {
@@ -646,7 +687,7 @@ TEST_CASE("Randomized command sequences round-trip through undo and redo", "[com
         };
 
         // One long sequence goes far past JUCE's default undo limit.
-        const int steps = seed == *std::begin(kSeeds) ? 1500 : 150;
+        const int steps = seed == *std::begin(kSeeds) ? 1500 : 200;
         for (int step = 0; step < steps; ++step)
         {
             INFO("step=" << step << " cursor=" << cursor << " historySize=" << history.size());
@@ -739,6 +780,11 @@ TEST_CASE("Randomized command sequences round-trip through undo and redo", "[com
                 {
                     if (const auto *removal = std::get_if<RemoveEffectCommand>(&cmd))
                         curvesRemovedWithEffect += hasCurve(before, removal->effectId) ? 1 : 0;
+                    if (std::holds_alternative<DeleteClipCommand>(cmd) ||
+                        std::holds_alternative<RemoveTrackCommand>(cmd))
+                        transitionsRemovedWithClip += before.transitions != after.transitions ? 1 : 0;
+                    if (std::holds_alternative<SplitClipCommand>(cmd))
+                        transitionsDivided += before.transitions != after.transitions ? 1 : 0;
                     recordRevision(revBefore, res.revision, after);
                 }
             }
@@ -773,6 +819,8 @@ TEST_CASE("Randomized command sequences round-trip through undo and redo", "[com
     }
     // Guards against sequences that stop exercising the rule.
     CHECK(curvesRemovedWithEffect > 10);
+    CHECK(transitionsRemovedWithClip > 5);
+    CHECK(transitionsDivided > 2);
 }
 
 // The reference is two projects per edit of the person: the one right before it, which undo must give

@@ -599,8 +599,8 @@ TEST_CASE("An invalid transition is refused and changes nothing", "[transition_i
     refuse(with("toClipId", mix.clips[0]), "toClipId", "InvalidValue");
     refuse(with("id", "transition"), "id", "InvalidId");
     refuse(with("id", mix.clips[2]), "id", "DuplicateId");
-    rejected(mix.bus, execute({{"kind", "add_track"}, {"id", mix.first}, {"name", "Song"}}), "DuplicateId",
-             "command.id");
+    // A new track does not say which field is wrong.
+    rejected(mix.bus, execute({{"kind", "add_track"}, {"id", mix.first}, {"name", "Song"}}), "DuplicateId", "command");
 
     // A song leaves once and enters once.
     rejected(mix.bus, MixProject::set(MixProject::info(mix.second, "cut", mix.clips[0], mix.clips[2], 0)),
@@ -781,7 +781,7 @@ TEST_CASE("The change event carries the transitions that an edit touched", "[tra
 TEST_CASE("Every wire edit matches the typed edit, including undo and redo")
 {
     auto a = generateId(), b = generateId(), media = generateId(), clip = generateId(), copy = generateId(),
-         right = generateId();
+         right = generateId(), entry = generateId(), exit = generateId();
     auto bus1 = generateId(), bus2 = generateId(), fx = generateId(), second = generateId();
     auto sameTrackCopy = generateId();
     constexpr std::int64_t maxSamples = 9007199254740991LL;
@@ -815,7 +815,20 @@ TEST_CASE("Every wire edit matches the typed edit, including undo and redo")
          {{"clipId", clip}, {"newClipId", copy}, {"startBeat", 9}, {"targetTrackId", a}}},
         {DuplicateClipCommand{clip, sameTrackCopy, 12},
          {{"clipId", clip}, {"newClipId", sameTrackCopy}, {"startBeat", 12}}},
+        {SetTransitionInfoCommand{entry, TransitionType::BassSwap, copy, clip, 16.5},
+         {{"id", entry}, {"type", "bassSwap"}, {"fromClipId", copy}, {"toClipId", clip}, {"lengthBeats", 16.5}}},
+        {SetTransitionInfoCommand{entry, TransitionType::Fade, copy, clip, 8},
+         {{"id", entry}, {"type", "fade"}, {"fromClipId", copy}, {"toClipId", clip}, {"lengthBeats", 8}}},
+        {SetTransitionInfoCommand{exit, TransitionType::Crossfade, clip, sameTrackCopy, 0.75},
+         {{"id", exit},
+          {"type", "crossfade"},
+          {"fromClipId", clip},
+          {"toClipId", sameTrackCopy},
+          {"lengthBeats", 0.75}}},
+        {SetTransitionInfoCommand{exit, TransitionType::Cut, clip, sameTrackCopy, 0},
+         {{"id", exit}, {"type", "cut"}, {"fromClipId", clip}, {"toClipId", sameTrackCopy}, {"lengthBeats", 0}}},
         {SplitClipCommand{clip, right, 4.25}, {{"clipId", clip}, {"rightClipId", right}, {"splitBeat", 4.25}}},
+        {RemoveTransitionInfoCommand{entry}, {{"transitionId", entry}}},
         {DeleteClipCommand{right}, {{"clipId", right}}},
         {SetVolumeCommand{a, -4.75}, {{"targetId", a}, {"volumeDb", -4.75}}},
         {SetPanCommand{a, 0.75}, {{"targetId", a}, {"pan", 0.75}}},
