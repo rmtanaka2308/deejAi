@@ -6,7 +6,7 @@ import {
   TRACK_HEIGHT_PX,
   ViewportState,
   zoomAtX,
-} from './timelineCoords'
+} from '../timeline/timelineCoords'
 
 export const ORIGINAL_TARGET_MS = 1000 / 60 // 16.6667 ms
 export const PASS_THRESHOLD_PCT = 95

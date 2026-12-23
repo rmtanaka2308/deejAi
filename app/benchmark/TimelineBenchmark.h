@@ -10,13 +10,13 @@ namespace deejai
 
 struct BenchmarkOptions
 {
-    bool enabled = false;
     int runs = 5;
     juce::String sizeMode = "1280x720";
     juce::String label = "1280x720";
     juce::File outputFile;
 };
 
+// Ignores words it does not know, such as the --timeline-benchmark that used to turn this mode on inside the app.
 BenchmarkOptions parseBenchmarkOptions(const juce::String &arguments);
 juce::var collectSystemInfo(juce::Component *windowComponent);
 juce::var captureWindowState(juce::Component *windowComponent);
