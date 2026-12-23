@@ -1,12 +1,17 @@
 #pragma once
 
+#include "ClipTime.h"
 #include "JobManager.h"
 #include "StretchCache.h"
 
 #include <cstdint>
 #include <filesystem>
 #include <functional>
+#include <map>
 #include <memory>
+#include <optional>
+#include <utility>
+#include <vector>
 
 namespace deejai::media
 {
@@ -56,5 +61,48 @@ class ProjectStretches final
     // it stays in the project.
     JobManager::Preparation prepare(const StretchJob &request);
     void jobChanged(const JobStatus &status);
+
+  private:
+    using Song = std::pair<Id, double>;
+    using File = std::shared_ptr<const CachedStretch>;
+    // A song at a speed that some clip of the project has.
+    struct Entry
+    {
+        std::filesystem::path wav;
+        // At most: a mono song takes half of it.
+        std::uint64_t bytes = 0;
+        // Where the clips play it, in samples of the project.
+        std::vector<HeardRange> places;
+        // An update() before this one already found it in the project.
+        bool settled = false;
+        // The preparation that is not finished. Its job writes to `found` before it ends.
+        Id jobId;
+        bool running = false;
+        std::shared_ptr<File> found;
+        // What find() answers.
+        File file;
+        // The last preparation failed or was cancelled by someone.
+        bool gaveUp = false;
+
+        // Where the first clip that was not heard to its end starts. Nothing when all of them were.
+        std::optional<std::int64_t> nextStart(std::int64_t sample) const;
+    };
+
+    void readProject();
+    std::vector<Song> songsToHold(std::int64_t sample) const;
+    JobDefinition define(const Song &song, Entry &entry, bool automatic);
+    void cancel(Entry &entry);
+
+    JobManager &jobs_;
+    const CommandBus &bus_;
+    const Options options_;
+    // The revision of the project that songs_ was made from.
+    std::optional<std::uint64_t> revision_;
+    int sampleRate_ = 0;
+    std::map<Song, Entry> songs_;
+    // Which file is the next one to be checked on the disk.
+    std::size_t checks_ = 0;
+    // The engine does not know the latest answers of find() yet.
+    bool changed_ = false;
 };
 } // namespace deejai::media

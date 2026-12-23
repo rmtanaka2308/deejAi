@@ -524,6 +524,52 @@ TEST_CASE("A song that was heard lets go of its file, and jumping back to it wor
     }
 }
 
+TEST_CASE("Two songs that sound together are both held, each one until its last sample", "[stretchJobs]")
+{
+    const ScopedTempDir temp("stretch_jobs_overlap");
+    // No song fits in this limit.
+    Session session(temp.path() / "project", 1);
+    std::vector<Song> songs;
+    // Each one is 0.8 s long, so the second starts in the middle of the first.
+    for (const double seconds : {0.0, 0.5, 2.0, 3.0, 4.0})
+        songs.push_back(session.place(session.addSong(300 + 50 * seconds), seconds, 1.25).song);
+    const auto between = [&](std::ptrdiff_t from, std::ptrdiff_t to) {
+        return Songs(songs.begin() + from, songs.begin() + to);
+    };
+    session.position = 24000;
+    session.waitReady(between(0, 4));
+    session.position = 38399;
+    session.look(2);
+    CHECK(session.ready() == between(0, 4));
+    session.position = 38400;
+    session.look();
+    CHECK(session.ready() == between(1, 4));
+    session.position = 62400;
+    session.waitReady(between(2, 4));
+}
+
+TEST_CASE("A preparation that is halfway goes on when other songs take the place of its own", "[stretchJobs]")
+{
+    const ScopedTempDir temp("stretch_jobs_change");
+    constexpr std::uint64_t songBytes = 80 + 38400 * 2 * sizeof(float);
+    Session session(temp.path() / "project", 3 * songBytes);
+    session.position = 1;
+    session.pauseHalfway = true;
+    session.place(session.addSong(300), 10, 1.25);
+    session.waitHalfWritten();
+    Songs next;
+    for (int i = 1; i <= 3; ++i)
+        next.insert(session.place(session.addSong(300 + 50 * i), i, 1.25).song);
+    session.look(5);
+    REQUIRE(session.preparations.size() == 4);
+    CHECK(session.preparations[0]["state"].str() == "running");
+    CHECK(session.preparations[0]["cancellable"].boolean());
+    session.pauseHalfway = false;
+    session.waitReady(next);
+    CHECK(session.preparations[0]["state"].str() == "done");
+    CHECK(bytesIn(filesIn(session.cache())) <= 3 * songBytes);
+}
+
 TEST_CASE("A project whose cache was deleted makes everything again, the same as before", "[stretchJobs]")
 {
     const ScopedTempDir temp("stretch_jobs_deleted");

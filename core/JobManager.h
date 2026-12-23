@@ -167,13 +167,12 @@ struct JobDefinition
     // cancelRequested(). What it returns is the real outcome: a success returned after a
     // cancellation request is still a success. An exception becomes InternalError.
     std::function<JobOutcome(JobContext &)> run;
-    // Background jobs run one at a time on a low-priority thread of their own. However heavy, they never hold the
-    // other jobs back.
+    // Background jobs run on low-priority threads of their own, so that however heavy, they never hold the other jobs
+    // back. There are two of these threads, one for the urgent jobs and one for the rest, and each runs one at a time.
     bool background = false;
     // Started by the app itself. Waits behind the background jobs that someone asked for.
     bool automatic = false;
-    // For a background job that the music is about to need. These also run one at a time, on another low-priority
-    // thread, so they never wait for an analysis.
+    // For a background job that the music is about to need, so that it never waits for an analysis.
     bool urgent = false;
     // Set it when the id must be known before the job starts. Generated when empty.
     Id id{};
@@ -217,6 +216,9 @@ class JobManager
 
     StartResult start(const JobRequest &request);
     StartResult start(JobDefinition definition);
+
+    // Those that are still waiting go to the front of their queue, in this order. The others are left as they are.
+    void runFirst(const std::vector<Id> &ids);
 
     // A request only. Returns false for an unknown id; a finished job stays as it is.
     bool cancel(const Id &id);
