@@ -360,15 +360,19 @@ Command randomCommand(std::mt19937_64 &rng, std::uint64_t seed, std::uint64_t &i
         static constexpr const char *kNames[] = {".lowGainDb", ".midGainDb", ".highGainDb"};
         return candidates[rng() % candidates.size()].second + (rng() % 8 == 0 ? ".lowFreqHz" : kNames[rng() % 3]);
     };
-    // Includes buses, which must refuse automation, and values just above the limit.
+    // Includes buses, which must refuse automation, and values just past either limit.
     const auto randomPoints = [&](const Id &targetId) {
         auto param = randomParam(targetId);
         const auto limits = curveLimits(param);
+        const bool fromTop = rng() % 2 == 0;
         std::vector<AutomationPoint> points;
         const int count = 1 + static_cast<int>(rng() % 4);
         for (int i = 0; i < count; ++i)
+        {
+            const auto inwards = static_cast<double>(rng() % 48) - 1;
             points.push_back(
-                {static_cast<double>(rng() % 32) * 0.25, limits.max + 1 - static_cast<double>(rng() % 48)});
+                {static_cast<double>(rng() % 32) * 0.25, fromTop ? limits.max - inwards : limits.min + inwards});
+        }
         return AddAutomationPointsCommand{targetId, std::move(param), std::move(points)};
     };
     const auto pickChannel = [&]() -> Id {
