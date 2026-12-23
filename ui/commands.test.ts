@@ -460,7 +460,8 @@ function describe(before: ProjectSnapshot, after: ProjectSnapshot): ProjectChang
         return { targetId: id, param, points: points(now), changed: !same(points(old), points(now)) }
       }).filter(({ changed }) => changed).map(({ changed: _, ...curve }) => curve)
     }),
-  }
+    // A new list of the event stops compiling here. The random edits below have to cover it too.
+  } satisfies Record<Exclude<keyof ProjectChanges, 'tempo' | 'masterVolumeDb'>, unknown>
   const present = new Set(changes.clips.map(({ item }) => item.id))
   changes.removed = removed.filter(id => !present.has(id))
   if (!same(before.tempo, after.tempo)) changes.tempo = after.tempo
@@ -468,13 +469,17 @@ function describe(before: ProjectSnapshot, after: ProjectSnapshot): ProjectChang
   return changes
 }
 
-it.each([1, 2, 3])('assembles the same project from the events of random edits, seed %i', async seed => {
-  let state = seed
-  // A linear congruential generator. Math.random cannot repeat a failure.
-  const below = (count: number) => {
+// A linear congruential generator. Math.random cannot repeat a failure.
+function random(state: number) {
+  return (count: number) => {
     state = (state * 48271) % 2147483647
     return state % count
   }
+}
+
+// The project before and after each of many edits, groups, undos and redos.
+function* randomHistory(seed: number, steps: number): Generator<[ProjectSnapshot, ProjectSnapshot]> {
+  const below = random(seed)
   let ids = 0
   const id = () => 'id' + ++ids
   const at = <T>(list: T[]): T | undefined => list[below(list.length || 1)]
@@ -520,8 +525,7 @@ it.each([1, 2, 3])('assembles the same project from the events of random edits, 
 
   const history = [project(0)]
   let cursor = 0
-  const client = await follow(history[0])
-  for (let step = 0; step < 300; step++) {
+  for (let step = 0; step < steps; step++) {
     const before = history[cursor]
     const kind = below(10)
     if (kind < 2 && cursor > 0) cursor--
@@ -531,8 +535,45 @@ it.each([1, 2, 3])('assembles the same project from the events of random edits, 
       for (let left = kind === 3 ? 6 : 1; left > 0; left--) edit(after)
       history.splice(++cursor, Infinity, after)
     }
-    client.hear(describe(before, history[cursor]), history[cursor])
+    yield [before, history[cursor]]
   }
   // From the end to the beginning at once, as when a large group is undone.
-  client.hear(describe(history[cursor], history[0]), history[0])
+  yield [history[cursor], history[0]]
+}
+
+it.each([1, 2, 3])('assembles the same project from the events of random edits, seed %i', async seed => {
+  const client = await follow(project(0))
+  for (const [before, after] of randomHistory(seed, 300)) client.hear(describe(before, after), after)
+})
+
+it.each([4, 5])('reaches the same project after lost events and reloaded pages, seed %i', async seed => {
+  const { send, receive, subscribe, notify, onError } = setup()
+  let revision = 0, current = project(0)
+  send.mockImplementation(async () =>
+    JSON.stringify({ ok: true, revision, canUndo: true, canRedo: true, project: current }))
+  let close = subscribe()
+  await tick()
+  const below = random(seed)
+  const times = { lost: 0, reloaded: 0, applied: 0 }
+  for (const [before, after] of randomHistory(seed, 150)) {
+    current = after
+    revision++
+    const kind = below(6)
+    if (kind === 0) {
+      times.lost++
+      continue
+    }
+    const reads = send.mock.calls.length
+    if (kind === 1) {
+      times.reloaded++
+      close()
+      close = subscribe()
+    } else receive(JSON.stringify(event(revision, 'A', describe(before, after))))
+    if (send.mock.calls.length > reads) await tick()
+    else times.applied++
+    expect(notify.mock.lastCall?.[0].revision).toBe(revision)
+    expect(notify.mock.lastCall?.[0].project).toStrictEqual(after)
+  }
+  expect(onError).not.toHaveBeenCalled()
+  for (const count of Object.values(times)) expect(count).toBeGreaterThan(10)
 })

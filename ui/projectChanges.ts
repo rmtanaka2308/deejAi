@@ -20,9 +20,14 @@ function share<T extends object>(old: T, next: T): T {
  * change is the same object in both. Throws if the changes do not fit the project.
  */
 export function applyChanges(project: ProjectSnapshot, changes: ProjectChanges): ProjectSnapshot {
-  const removed = new Set(changes.removed)
+  const { removed: removedIds, tempo, masterVolumeDb, media, tracks, buses, effects, clips, curves, ...unknown } = changes
+  // A new field of the event stops compiling here, and would otherwise be ignored without a word. Name it above and
+  // apply it below: a list of the project goes through `place`, like `media`, and its ids into `taken`.
+  unknown satisfies Record<string, never>
+
+  const removed = new Set(removedIds)
   const taken = new Set(removed)
-  for (const list of [changes.media, changes.tracks, changes.buses, changes.effects, changes.clips])
+  for (const list of [media, tracks, buses, effects, clips])
     for (const { item } of list) taken.add(item.id)
 
   function place<T extends { id: string }, Arrival extends { id: string }>(
@@ -38,7 +43,7 @@ export function applyChanges(project: ProjectSnapshot, changes: ProjectChanges):
   }
 
   function placeCurves(old: AutomationCurve[], owner: string) {
-    const changed = changes.curves.filter(({ targetId }) => targetId === owner)
+    const changed = curves.filter(({ targetId }) => targetId === owner)
     const next = old.filter(({ param }) => !changed.some(curve => curve.param === param))
     for (const { param, points } of changed)
       if (points.length) next.push(keep(old.find(curve => curve.param === param), { param, points }))
@@ -48,12 +53,12 @@ export function applyChanges(project: ProjectSnapshot, changes: ProjectChanges):
   function placeContents<T extends Contents>(channel: T, owner: string): T {
     const { automation = [], ...rest } = channel
     const next: Contents = {
-      ...rest, effects: place(channel.effects, changes.effects.filter(({ targetId }) => targetId === owner), keep),
+      ...rest, effects: place(channel.effects, effects.filter(({ targetId }) => targetId === owner), keep),
     }
     if (channel.clips)
-      next.clips = place(channel.clips, changes.clips.filter(({ trackId }) => trackId === owner), keep)
-    const curves = placeCurves(automation, owner)
-    if (curves.length) next.automation = curves
+      next.clips = place(channel.clips, clips.filter(({ trackId }) => trackId === owner), keep)
+    const placed = placeCurves(automation, owner)
+    if (placed.length) next.automation = placed
     return share(channel, next as T)
   }
 
@@ -67,19 +72,20 @@ export function applyChanges(project: ProjectSnapshot, changes: ProjectChanges):
     return share(channels, next.map(channel => placeContents(channel, channel.id)))
   }
 
-  const tracks = placeChannels<Track>(project.tracks, changes.tracks, { effects: [], clips: [] })
-  const buses = placeChannels<Bus>(project.buses, changes.buses, { effects: [] })
-  const trackIds = new Set(['master', ...tracks.map(({ id }) => id)])
-  const ownerIds = new Set([...trackIds, ...buses.map(({ id }) => id)])
-  if (!changes.clips.every(({ trackId }) => trackIds.has(trackId)) ||
-      ![...changes.effects, ...changes.curves].every(({ targetId }) => ownerIds.has(targetId)))
-    throw new Error('The changes are for a track or bus that is not in the project')
+  const next = {
+    ...project,
+    tempo: keep(project.tempo, tempo ?? project.tempo),
+    media: place(project.media, media, keep),
+    tracks: placeChannels<Track>(project.tracks, tracks, { effects: [], clips: [] }),
+    buses: placeChannels<Bus>(project.buses, buses, { effects: [] }),
+    master: placeContents(project.master, 'master'),
+  }
+  if (masterVolumeDb !== undefined) next.master = share(next.master, { ...next.master, volumeDb: masterVolumeDb })
 
-  const master = placeContents(project.master, 'master')
-  return share(project, {
-    ...project, tracks, buses,
-    media: place(project.media, changes.media, keep),
-    tempo: keep(project.tempo, changes.tempo ?? project.tempo),
-    master: share(master, { ...master, volumeDb: changes.masterVolumeDb ?? master.volumeDb }),
-  })
+  const trackIds = new Set(next.tracks.map(({ id }) => id))
+  const ownerIds = new Set(['master', ...trackIds, ...next.buses.map(({ id }) => id)])
+  if (!clips.every(({ trackId }) => trackIds.has(trackId)) ||
+      ![...effects, ...curves].every(({ targetId }) => ownerIds.has(targetId)))
+    throw new Error('The changes are for a track or bus that is not in the project')
+  return share(project, next)
 }
