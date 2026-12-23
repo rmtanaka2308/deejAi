@@ -562,6 +562,13 @@ TEST_CASE("A missing playback engine is distinct from a missing output device")
     rejected(bus, R"({"op":"readTransport"})", "AudioEngineUnavailable", "op");
 }
 
+TEST_CASE("A session without analyses refuses to read them")
+{
+    CommandBus bus;
+    rejected(bus, R"({"op":"readAnalysis","mediaId":"a"})", "Unavailable", "op");
+    rejected(bus, R"({"op":"readAnalysis"})", "MissingField", "mediaId");
+}
+
 TEST_CASE("Transport requests reach the session without touching the project")
 {
     CommandBus bus;

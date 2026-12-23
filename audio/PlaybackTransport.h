@@ -1,4 +1,5 @@
 #pragma once
+#include "MasterLimiter.h"
 #include "PlaybackEngine.h"
 #include <algorithm>
 #include <atomic>
@@ -10,11 +11,14 @@ class PlaybackTransport
 {
     using State = PlaybackEngine::State;
     using Position = PlaybackEngine::Position;
-    // 39 sample bits cover 48 hours at 192 kHz. The low bits distinguish runs
+    // 39 sample bits cover 48 hours at 192 kHz. They hold the next sample for the graph, and the
+    // delay bits how many before it are still inside the limiter. The run bits distinguish runs
     // even when pause and resume at the same sample both happen inside one block.
-    static constexpr int sampleShift = 24;
-    static constexpr std::int64_t stateMask = 3, pending = 4, suspended = 8;
-    static constexpr std::int64_t runMask = (1 << sampleShift) - 16;
+    static constexpr int sampleShift = 24, delayShift = 5, runShift = 11;
+    static constexpr std::int64_t stateMask = 3, pending = 4, suspended = 8, posted = 16;
+    static constexpr std::int64_t delayMask = (1 << runShift) - (1 << delayShift);
+    static constexpr std::int64_t runMask = (1 << sampleShift) - (1 << runShift);
+    static_assert(MasterLimiter::lookAhead <= delayMask >> delayShift);
     static_assert(std::atomic<std::int64_t>::is_always_lock_free);
     std::atomic<std::int64_t> cursor{0};
     static_assert(std::atomic<int>::is_always_lock_free);
@@ -23,21 +27,26 @@ class PlaybackTransport
     std::int64_t runStart = 0;
 
     // Audio thread only after prepare. Workers read the envelope during graph processing.
-    std::int64_t before = 0, start = -1, expected = -1;
+    std::int64_t entered = 0, before = 0, start = -1, expected = -1;
+    // First sample of the sound that is playing without a cut.
+    std::int64_t origin = 0;
+    // Whether Tracktion has already moved to the requested position.
+    bool arrived = false;
     int length = 1, offset = 1;
     float last[2]{}, tail[2]{};
 
-    void transition() noexcept
-    {
-        offset = 0;
-        std::copy_n(last, 2, tail);
-    }
-
   public:
+    // The next sample to be heard.
     Position position() const noexcept
     {
         const auto value = cursor.load();
-        return {value >> sampleShift, static_cast<State>(value & stateMask)};
+        return {(value >> sampleShift) - ((value & delayMask) >> delayShift), static_cast<State>(value & stateMask)};
+    }
+
+    // The next sample for the graph. What came before it is heard even if playback stops now.
+    std::int64_t next() const noexcept
+    {
+        return cursor.load() >> sampleShift;
     }
 
     void request(std::int64_t sample, State state) noexcept
@@ -46,11 +55,27 @@ class PlaybackTransport
         cursor.store((sample << sampleShift) | (cursor.load() & runMask) | pending | static_cast<int>(state));
     }
 
+    // Call after Tracktion received the position of the last request().
+    void confirmPosted() noexcept
+    {
+        auto current = cursor.load();
+        while ((current & pending) && !cursor.compare_exchange_weak(current, current | posted))
+        {
+        }
+    }
+
+    // Tracktion must already have received the position.
     void resume(std::int64_t sample) noexcept
     {
         runStart = sample;
-        const auto run = (cursor.load() + 16) & runMask;
-        cursor.store((sample << sampleShift) | run | pending | static_cast<int>(State::playing));
+        const auto run = (cursor.load() + (1 << runShift)) & runMask;
+        cursor.store((sample << sampleShift) | run | pending | posted | static_cast<int>(State::playing));
+    }
+
+    // The last seek was counted in samples of the old tempo, so it no longer limits a pause.
+    void tempoChanged() noexcept
+    {
+        runStart = 0;
     }
 
     void suspendForMediaChange() noexcept
@@ -73,8 +98,9 @@ class PlaybackTransport
             const auto heard = (current & pending)
                                    ? rendered
                                    : std::max(runStart, rendered - outputLatency.load(std::memory_order_relaxed));
-            const auto paused =
-                (heard << sampleShift) | (current & (runMask | pending | suspended)) | static_cast<int>(State::paused);
+            // Without the limiter's delay, because what is inside it still goes out before the fade.
+            const auto paused = (heard << sampleShift) | (current & (runMask | pending | posted | suspended)) |
+                                static_cast<int>(State::paused);
             if (cursor.compare_exchange_weak(current, paused))
                 return;
         }
@@ -91,6 +117,7 @@ class PlaybackTransport
 
     void begin() noexcept
     {
+        entered = cursor.load();
         start = -1;
     }
 
@@ -99,8 +126,16 @@ class PlaybackTransport
         // Tracktion can consume a seek after begin() and before dispatching the graph.
         before = cursor.load();
         start = sample;
-        if (sample != expected)
-            transition();
+        const bool jumped = sample != expected;
+        // Playback may reach the target by itself before Tracktion receives the request. Then
+        // Tracktion still has to jump there, so arriving by chance does not count. Once the
+        // request was posted before this block, Tracktion has consumed it by now.
+        arrived = (jumped && sample == before >> sampleShift) || ((before & posted) && before == entered);
+        if (jumped)
+        {
+            offset = 0;
+            origin = sample;
+        }
     }
 
     bool starting() const noexcept
@@ -126,7 +161,9 @@ class PlaybackTransport
             data[0] += impulse;
     }
 
-    void finish(float **channels, int frames) noexcept
+    // Adds the fading tail of the old sound after a cut. The limiter comes next, so it must hear
+    // about the cut first. Tests of the transport alone leave it out.
+    void finish(float *const *channels, int frames, MasterLimiter *limiter = nullptr) noexcept
     {
         if (start >= 0)
         {
@@ -135,8 +172,19 @@ class PlaybackTransport
             auto current = before;
             if ((before & activeMask) == playing)
             {
-                if (!(before & pending) || (before >> sampleShift) == start)
-                    cursor.compare_exchange_strong(current, ((start + frames) << sampleShift) | playing);
+                if (!(before & pending) || arrived)
+                {
+                    if (before & pending)
+                        origin = before >> sampleShift;
+                    const auto next = start + frames;
+                    const auto delay = std::clamp<std::int64_t>(next - origin, 0, MasterLimiter::lookAhead);
+                    // The message thread may only be confirming the same request. Any other change wins.
+                    while (!cursor.compare_exchange_strong(current,
+                                                           (next << sampleShift) | (delay << delayShift) | playing) &&
+                           current == (before | posted))
+                    {
+                    }
+                }
                 else
                     current = cursor.load();
             }
@@ -146,8 +194,15 @@ class PlaybackTransport
                 start = -1;
         }
         if (start < 0 && expected >= 0)
-            transition();
+            offset = 0;
         expected = start < 0 ? -1 : start + frames;
+        if (offset == 0)
+        {
+            if (limiter)
+                limiter->splice(length, tail);
+            else
+                std::copy_n(last, 2, tail);
+        }
         for (int ch = 0; ch < 2; ++ch)
         {
             auto *data = channels[ch];

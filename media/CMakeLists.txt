@@ -10,6 +10,7 @@ add_library(deejai_media STATIC
     BeatGrid.cpp
     KeyEnergyAnalysis.cpp
     LogMel.cpp
+    Loudness.cpp
     ImportJob.cpp
     PlatformFile.cpp
     Sha256.cpp
@@ -17,7 +18,8 @@ add_library(deejai_media STATIC
     TimeStretch.cpp
     WavReader.cpp
     WavWriter.cpp
-    MediaImporter.cpp)
+    MediaImporter.cpp
+    ProjectAnalyses.cpp)
 
 target_include_directories(deejai_media PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}")
 target_include_directories(deejai_media PRIVATE ${FFMPEG_INCLUDE_DIRS} ${ONNXRUNTIME_INCLUDE_DIR})
@@ -34,10 +36,12 @@ set_source_files_properties(TimeStretch.cpp PROPERTIES COMPILE_OPTIONS
 if(BUILD_TESTING)
     add_executable(media_tests
         tests/AnalysisCacheTests.cpp
+        tests/AnalysisJobTests.cpp
         tests/AudioAnalysisTests.cpp
         tests/BeatGridTests.cpp
         tests/BeatAnalysisTests.cpp
         tests/KeyEnergyAnalysisTests.cpp
+        tests/LoudnessTests.cpp
         tests/BeatComparison.cpp
         tests/TestFixtures.cpp
         tests/ImportJobTests.cpp
@@ -67,8 +71,10 @@ if(BUILD_TESTING)
 
     add_test(NAME media.beats COMMAND media_tests "[beats]")
     add_test(NAME media.keyEnergy COMMAND media_tests "[keyEnergy]")
+    add_test(NAME media.loudness COMMAND media_tests "[loudness]")
     add_test(NAME media.beatGrid COMMAND media_tests "[beatGrid]")
     add_test(NAME media.analysis COMMAND media_tests "[analysis]")
+    add_test(NAME media.analysisJobs COMMAND media_tests "[analysisJobs]")
     if(CMAKE_BUILD_TYPE STREQUAL "Release")
         # A process of its own, because it compares the memory peak of the whole process.
         add_test(NAME media.analysisPerformance COMMAND media_tests "[analysisPerformance]")

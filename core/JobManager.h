@@ -40,13 +40,25 @@ struct ImportResult
     bool operator==(const ImportResult &) const = default;
 };
 
-using JobRequest = std::variant<SelfTestJob, ImportJob>;
-using JobResult = std::variant<SelfTestResult, ImportResult>;
+struct AnalyzeJob
+{
+    Id mediaId;
+};
+
+struct AnalyzeJobResult
+{
+    Id mediaId;
+    bool operator==(const AnalyzeJobResult &) const = default;
+};
+
+using JobRequest = std::variant<SelfTestJob, ImportJob, AnalyzeJob>;
+using JobResult = std::variant<SelfTestResult, ImportResult, AnalyzeJobResult>;
 
 enum class JobKind
 {
     SelfTest,
     ImportMedia,
+    AnalyzeMedia,
 };
 
 enum class JobState
@@ -131,6 +143,13 @@ struct JobDefinition
     // cancelRequested(). What it returns is the real outcome: a success returned after a
     // cancellation request is still a success. An exception becomes InternalError.
     std::function<JobOutcome(JobContext &)> run;
+    // Background jobs run one at a time on a low-priority thread of their own. However heavy, they never hold the
+    // other jobs back.
+    bool background = false;
+    // Started by the app itself. Waits behind the background jobs that someone asked for.
+    bool automatic = false;
+    // Set it when the id must be known before the job starts. Generated when empty.
+    Id id{};
 };
 
 // Runs long operations (ADR 0006) off the message thread and reports them back on it.
@@ -157,6 +176,7 @@ class JobManager
         // Must schedule a call to pump() on the message thread and return without running it.
         // Called from any thread.
         std::function<void()> wake;
+        // Threads for the jobs that are not in the background.
         std::size_t workers = 2;
         std::size_t maxFinished = 50;
     };

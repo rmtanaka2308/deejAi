@@ -72,6 +72,8 @@ As tarefas que já tinham número o mantêm, com o escopo que a Sala precisa.
 
 **Foi para a fase 2 (decisão do dono do projeto, 21/12/2026):** F1-20, os 👍 e 👎 de quem usa o app, com a memória do que funcionou. Se uma escolha da Sala não agradar, a pessoa muda à mão.
 
+**Vem logo depois do MVP (decisão do dono do projeto, 23/12/2026):** a Sala com ouvintes (RF-41, fase 1C). Os ouvintes sugerem músicas e votam pelo celular, e o criador aceita ou recusa. Nenhuma tarefa da fase 1 muda por causa dela.
+
 **Foram para a fase 3A:** F1-9 (exportação), F1-11 (linha do tempo editável), F1-12 (mixer e efeitos na interface), o resto de F1-6 (loop, metrônomo, compasso), de F1-7 (pan, mudo, solo, barramentos, medidores) e de F1-8 (compressor, reverb). A prova de 32 faixas com 4 efeitos (RNF-03), que estava na F1-13, também vai, porque é do Estúdio. A correção à mão de BPM, primeiro tempo e tom fica para a fase 2. O que já existe no modelo e nos comandos continua lá.
 
 **Issues soltas:** a #57 entra com a F1-6. A #40 (muitas faixas no mesmo arquivo) vai para a fase 3A, porque a Sala toca no máximo duas músicas juntas. A #45 (rascunho da IA, do [ADR 0005](adr/0005-pedido-da-ia-em-rascunho.md), para o projeto parado) e a #46 (descrever efeitos e comandos no contrato) vêm antes da F1-22; a F1-24 estende o rascunho para a música tocando. A #44 e a #52 vêm antes da F1-10.
