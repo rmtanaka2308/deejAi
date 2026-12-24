@@ -72,7 +72,9 @@ declare module 'node:crypto' {
 }
 
 declare module 'node:fs' {
+  export function copyFileSync(from: string, to: string): void
   export function existsSync(path: string): boolean
+  export function realpathSync(path: string): string
   export function readFileSync(path: string, encoding: 'utf8'): string
   export function writeFileSync(path: string, data: string, encoding?: 'utf8'): void
   export function mkdirSync(path: string, options?: { recursive?: boolean }): string | undefined
