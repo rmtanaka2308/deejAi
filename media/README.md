@@ -139,6 +139,8 @@ A Sala desenha barras que acompanham a música (RF-30): graves de um lado, agudo
 - em um projeto que já existia, só quando alguém pede com `readSpectrum`. Medir tudo ao abrir leria cerca de 9 GB em um projeto de 100 músicas. O último pedido passa na frente do que esperava;
 - uma por vez, na fila das importações, para sempre sobrar uma thread para a próxima leitura.
 
+Se o projeto muda de pasta, ao salvar em outro lugar, a medida que espera já lê e grava na pasta certa. A que já tinha virado trabalho guardava os caminhos de antes, então é feita de novo a partir da pasta nova. As que já estavam prontas vão junto no próprio salvamento ([storage/README](../storage/README.md)).
+
 Se a medida falha, a música toca igual e não há aviso na tela. Ela só é tentada de novo quando o projeto abre outra vez. As medidas do projeto aberto ficam na memória.
 
 ## Decisões técnicas

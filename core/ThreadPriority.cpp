@@ -24,4 +24,18 @@ void lowerThreadPriority() noexcept
     ::setpriority(PRIO_PROCESS, 0, 10);
 #endif
 }
+
+BackgroundDisk::BackgroundDisk() noexcept
+{
+#if defined(_WIN32)
+    ::SetThreadPriority(::GetCurrentThread(), THREAD_MODE_BACKGROUND_BEGIN);
+#endif
+}
+
+BackgroundDisk::~BackgroundDisk()
+{
+#if defined(_WIN32)
+    ::SetThreadPriority(::GetCurrentThread(), THREAD_MODE_BACKGROUND_END);
+#endif
+}
 } // namespace deejai

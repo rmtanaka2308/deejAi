@@ -2,6 +2,7 @@
 
 #include "AudioAnalysis.h"
 #include "JobManager.h"
+#include "ProjectFolder.h"
 #include "ProjectSpectra.h"
 #include "SongAnalyses.h"
 
@@ -21,7 +22,7 @@ namespace deejai::media
 class ProjectAnalyses final : public SongAnalyses
 {
   public:
-    ProjectAnalyses(JobManager &jobs, const CommandBus &bus, std::filesystem::path projectDirectory,
+    ProjectAnalyses(JobManager &jobs, const CommandBus &bus, const ProjectFolder &files,
                     std::filesystem::path modelPath);
     ~ProjectAnalyses() override;
 
@@ -51,7 +52,7 @@ class ProjectAnalyses final : public SongAnalyses
 
     JobManager &jobs_;
     const CommandBus &bus_;
-    const std::filesystem::path projectDirectory_;
+    const ProjectFolder files_;
     const std::filesystem::path modelPath_;
     std::map<Id, Song> songs_;
     ProjectSpectra spectra_;

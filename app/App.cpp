@@ -334,7 +334,6 @@ void App::startStretches()
         return;
     media::ProjectStretches::Options options;
     options.projectDirectory = projectDirectory();
-    options.cacheDirectory = options.projectDirectory / "cache" / "velocidade";
     options.onChange = [this] { playback->stretchedChanged(); };
     stretches = std::make_unique<media::ProjectStretches>(*jobs, bus, std::move(options));
     stretchClock.startTimerHz(4);

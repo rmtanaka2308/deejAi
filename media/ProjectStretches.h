@@ -2,6 +2,7 @@
 
 #include "ClipTime.h"
 #include "JobManager.h"
+#include "ProjectFolder.h"
 #include "StretchCache.h"
 
 #include <cstdint>
@@ -33,8 +34,9 @@ class ProjectStretches final
   public:
     struct Options
     {
-        std::filesystem::path projectDirectory;
-        // Only for these files. Anyone may delete it at any time.
+        ProjectFolder projectDirectory;
+        // Only for these files. Anyone may delete it at any time. When empty, it is the one of the project, wherever
+        // the project goes.
         std::filesystem::path cacheDirectory;
         std::uint64_t maxCacheBytes = kStretchCacheLimit;
         // find() has new answers for the same project: apply it to the engine again. At most once in each update(), for

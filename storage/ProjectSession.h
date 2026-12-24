@@ -2,6 +2,7 @@
 
 #include "AtomicFile.h"
 #include "CommandBus.h"
+#include "ProjectFolder.h"
 #include "StorageTypes.h"
 
 #include <chrono>
@@ -87,6 +88,11 @@ class ProjectSession
     const std::optional<std::filesystem::path> &projectDirectory() const noexcept;
     const Id &projectId() const noexcept;
 
+    // Where the songs of a project that was never saved are. Its first save copies from there.
+    void setUnsavedFolder(const std::filesystem::path &directory);
+    // Where each file of the project is, also while it was never saved. Follows saveProjectAs().
+    const ProjectFolder &files() const noexcept;
+
     bool hasUnsavedChanges() const noexcept;
     const std::vector<MissingMedia> &missingMedia() const noexcept;
     const std::optional<BackupInfo> &newerBackup() const noexcept;
@@ -98,6 +104,8 @@ class ProjectSession
     OpenResult openProject(const std::filesystem::path &projectDir);
     OpenResult openBackup(const std::filesystem::path &backupPath);
     OperationResult saveProject(ExternalChangePolicy policy = ExternalChangePolicy::Refuse);
+    // The new folder gets the songs, the stems and the analyses, but not the backups. The folder of before stays as it
+    // is, and files() goes on finding there what was already in use.
     OperationResult saveProjectAs(const std::filesystem::path &targetDir);
 
     // Asynchronous operations (snapshot is copied on the message thread, I/O runs

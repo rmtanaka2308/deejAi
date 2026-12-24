@@ -1,5 +1,4 @@
 #include "ProjectSpectra.h"
-#include "PlatformFile.h"
 
 #include <algorithm>
 #include <string>
@@ -24,8 +23,8 @@ std::filesystem::path cacheName(const MediaItem &media, int sampleRate)
 }
 } // namespace
 
-ProjectSpectra::ProjectSpectra(JobManager &jobs, const CommandBus &bus, std::filesystem::path projectDirectory)
-    : jobs_(jobs), bus_(bus), projectDirectory_(std::move(projectDirectory))
+ProjectSpectra::ProjectSpectra(JobManager &jobs, const CommandBus &bus, const ProjectFolder &files)
+    : jobs_(jobs), bus_(bus), files_(files)
 {
 }
 
@@ -45,12 +44,12 @@ void ProjectSpectra::stop()
 JobDefinition ProjectSpectra::define(const MediaItem &media)
 {
     SpectrumRequest request;
-    request.wavPath = projectDirectory_ / detail::utf8ToPath(media.path);
+    request.wavPath = files_.find(media.path);
     request.sampleRate = bus_.sampleRate();
     if (const auto name = cacheName(media, request.sampleRate); !name.empty())
-        request.cachePath = projectDirectory_ / "cache" / "espectro" / name;
+        request.cachePath = files_.directory() / "cache" / "espectro" / name;
 
-    running_ = {generateId(), media.id, std::make_shared<SpectrumLevels>()};
+    running_ = {generateId(), media.id, files_.directory(), std::make_shared<SpectrumLevels>()};
     JobDefinition job;
     job.kind = JobKind::MeasureMedia;
     job.subject = JobSubject{media.id, {}};
@@ -96,7 +95,14 @@ void ProjectSpectra::jobChanged(const JobStatus &status)
     else if (status.id == running_.jobId)
     {
         auto done = std::exchange(running_, {});
-        songs_[done.mediaId] = status.state == JobState::Done ? std::move(done.found) : nullptr;
+        if (status.state == JobState::Done)
+            songs_[done.mediaId] = std::move(done.found);
+        // If the project moved meanwhile, the cache was written in the folder of before, or the song is not there any
+        // more. Doing it again takes a moment, and only this song needs it: the others get their paths when they start.
+        if (done.folder != files_.directory())
+            waiting_.push_front(done.mediaId);
+        else
+            songs_.try_emplace(done.mediaId, nullptr);
     }
     startNext();
 }

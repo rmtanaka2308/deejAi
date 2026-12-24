@@ -2,6 +2,7 @@
 
 #include "ProjectModel.h"
 
+#include <array>
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
@@ -20,6 +21,8 @@ inline constexpr std::string_view kStemsDirName = "stems";
 inline constexpr std::string_view kBackupsDirName = "backups";
 inline constexpr std::string_view kCacheDirName = "cache";
 inline constexpr std::string_view kAnalysisCacheSubdir = "analise";
+// The caches that go along when the project is saved: small, and slow to make again.
+inline constexpr std::array<std::string_view, 2> kSavedCacheSubdirs{kAnalysisCacheSubdir, "espectro"};
 
 // Generous limit for projeto.json on disk (unlike the 1 MiB wire command request
 // cap): supports huge multitrack projects while preventing accidental OOM when

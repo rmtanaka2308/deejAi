@@ -128,6 +128,7 @@ class Session
         jobs->projectReplaced(*next);
         bus = std::move(next);
         folder = std::move(projectFolder);
+        files = folder;
         openStretches();
     }
 
@@ -289,6 +290,7 @@ class Session
 
     const std::uint64_t limit;
     fs::path folder;
+    ProjectFolder files{folder};
     std::unique_ptr<CommandBus> bus;
     std::unique_ptr<JobManager> jobs;
     // The latest news of each preparation, in the order they were asked for.
@@ -304,8 +306,7 @@ class Session
     void openStretches()
     {
         media::ProjectStretches::Options options;
-        options.projectDirectory = folder;
-        options.cacheDirectory = cache();
+        options.projectDirectory = files;
         options.maxCacheBytes = limit;
         options.onChange = [this] {
             // Each file that the engine opens holds the message thread for tens of milliseconds.
@@ -617,6 +618,23 @@ TEST_CASE("A project whose cache was deleted makes everything again, the same as
     fs::remove_all(cache);
     REQUIRE(session.ready().empty());
     check(session);
+}
+
+TEST_CASE("After the project moves, what was ready stays, and the next songs are prepared in the new folder",
+          "[stretchJobs]")
+{
+    const ScopedTempDir temp("stretch_jobs_moved");
+    Session session(temp.path() / "project");
+    const auto first = session.place(session.addSong(300), 0, 0.9).song;
+    session.waitReady({first});
+    const auto before = filesIn(session.cache());
+    session.files.moveTo(temp.path() / "saved");
+    // This one was being read when the project moved, so its file is in the folder of before.
+    const auto second = session.place(session.addSong(400), 1, 1.1).song;
+    session.waitReady({first, second});
+    CHECK(session.engine.at(first)->path.parent_path() == session.cache());
+    CHECK(session.engine.at(second)->path.parent_path() == temp.path() / "saved" / "cache" / "velocidade");
+    CHECK((filesIn(session.cache()) == before));
 }
 
 TEST_CASE("A song that cannot be prepared says why once, and the others go on", "[stretchJobs]")

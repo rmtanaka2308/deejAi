@@ -1,6 +1,7 @@
 #pragma once
 
 #include "JobManager.h"
+#include "ProjectFolder.h"
 #include "SongAnalyses.h"
 #include "Spectrum.h"
 
@@ -19,7 +20,7 @@ namespace deejai::media
 class ProjectSpectra final
 {
   public:
-    ProjectSpectra(JobManager &jobs, const CommandBus &bus, std::filesystem::path projectDirectory);
+    ProjectSpectra(JobManager &jobs, const CommandBus &bus, const ProjectFolder &files);
     ~ProjectSpectra();
 
     ProjectSpectra(const ProjectSpectra &) = delete;
@@ -38,6 +39,8 @@ class ProjectSpectra final
     {
         Id jobId;
         Id mediaId;
+        // Where the project was when the job got its paths.
+        std::filesystem::path folder;
         // The job writes to it before it ends.
         std::shared_ptr<SpectrumLevels> found;
     };
@@ -47,7 +50,7 @@ class ProjectSpectra final
 
     JobManager &jobs_;
     const CommandBus &bus_;
-    const std::filesystem::path projectDirectory_;
+    const ProjectFolder files_;
     // One at a time, so that there is always a thread free for the next import.
     Running running_;
     std::deque<Id> waiting_;

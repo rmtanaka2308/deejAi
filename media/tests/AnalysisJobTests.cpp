@@ -175,6 +175,7 @@ class Session
     {
         folder = std::move(projectFolder);
         fs::create_directories(folder);
+        files = folder;
         auto next = std::make_unique<CommandBus>();
         analyses.reset();
         jobs->projectReplaced(*next);
@@ -252,6 +253,14 @@ class Session
         return job(jobId);
     }
 
+    bool measuring()
+    {
+        const auto list = ok({{"op", "listJobs"}});
+        return std::ranges::any_of(list["jobs"].array(), [](const Json &job) {
+            return job["kind"].str() == "measure_media" && !finished(job);
+        });
+    }
+
     // Keeps one thread busy until the job is cancelled or the session ends. The analyses have only one.
     Id hold(bool background)
     {
@@ -309,6 +318,7 @@ class Session
     }
 
     fs::path folder;
+    ProjectFolder files{folder};
     fs::path model;
     std::unique_ptr<CommandBus> bus;
     std::ptrdiff_t mostAnalysesAtOnce = 0;
@@ -316,7 +326,7 @@ class Session
   private:
     void openAnalyses()
     {
-        analyses = std::make_unique<media::ProjectAnalyses>(*jobs, *bus, folder, model);
+        analyses = std::make_unique<media::ProjectAnalyses>(*jobs, *bus, files, model);
         services.analyses = analyses.get();
     }
 
@@ -521,6 +531,18 @@ TEST_CASE("Opening a project finds its analyses in the cache, and a changed file
     Session reopened(folder, beatModelPath(), &saved);
     CHECK(std::abs(reopened.settled(media, "ready")["summary"]["bpm"].number() - 140) < 1);
     CHECK(cachedFiles(folder) == 2);
+}
+
+TEST_CASE("After the project moves, a song that stayed behind is analyzed, and the result goes along", "[analysisJobs]")
+{
+    const ScopedTempDir temp("analysis_job_moved");
+    const auto moved = temp.path() / "saved";
+    Session session(temp.path() / "project");
+    session.files.moveTo(moved);
+    const auto media = session.import(writeSong(temp.path() / "song.wav", song(12, 120)));
+    session.settled(media, "ready");
+    CHECK(cachedFiles(moved) == 1);
+    CHECK(cachedFiles(session.folder) == 0);
 }
 
 TEST_CASE("Every song keeps its own analysis, even with more songs than the list of jobs remembers", "[analysisJobs]")
@@ -791,6 +813,61 @@ TEST_CASE("Opening a project measures nothing until someone reads, and the last 
     CHECK(measured() == std::vector{songs[0], songs[2], songs[1]});
     CHECK(std::distance(fs::directory_iterator(cache), {}) == 2);
     CHECK_FALSE(fs::exists(temp.path() / "outside-48000.bin"));
+}
+
+TEST_CASE("Levels being measured when the project moves are kept in the new folder", "[spectrum]")
+{
+    const ScopedTempDir temp("spectrum_moved");
+    const auto after = temp.path() / "saved";
+    Session session(temp.path() / "project");
+    session.hold(true); // No analysis reads the songs.
+    // Its measure began when the import ended, and the session only hears of the end in the next waitUntil().
+    const auto media = session.import(writeSong(temp.path() / "song.wav", std::vector<float>(rate, 0.25f)));
+    session.files.moveTo(after);
+    CHECK(session.spectrum(media).steps.size() == 30);
+    session.waitUntil([&] { return !session.measuring(); });
+    CHECK(session.spectrum(media).steps.size() == 30);
+    const auto cache = after / "cache" / "espectro";
+    REQUIRE(fs::exists(cache));
+    CHECK(std::distance(fs::directory_iterator(cache), {}) == 1);
+}
+
+TEST_CASE("Levels that wait when the project moves come from the new folder, even without the old one", "[spectrum]")
+{
+    const ScopedTempDir temp("spectrum_moved_queue");
+    const auto before = temp.path() / "project", after = temp.path() / "saved";
+    const auto noModel = temp.path() / "missing.onnx";
+    std::vector<Id> songs;
+    ProjectSnapshot saved;
+    {
+        Session session(before, noModel);
+        for (const float level : {0.1f, 0.2f})
+        {
+            songs.push_back(session.import(writeSong(temp.path() / "song.wav", std::vector<float>(rate, level))));
+            session.spectrum(songs.back());
+        }
+        saved = session.bus->snapshot();
+    }
+    fs::remove_all(before / "cache");
+    Session session(before, noModel, &saved);
+    for (const auto &song : songs)
+        session.settled(song, "failed");
+    const std::vector<Id> imports{session.hold(false), session.hold(false)};
+    session.waitUntil([&] {
+        return std::ranges::all_of(imports, [&](const Id &id) { return session.job(id)["state"].str() == "running"; });
+    });
+    // The first one is already a job, and the second one waits for it.
+    for (const auto &song : songs)
+        CHECK(session.ok(readSpectrum(song))["spectrum"]["state"].str() == "pending");
+    fs::copy(before, after, fs::copy_options::recursive);
+    session.files.moveTo(after);
+    fs::remove_all(before);
+    session.cancel(imports[0]);
+    for (const auto &song : songs)
+        CHECK(session.spectrum(song).steps.size() == 30);
+    session.waitUntil([&] { return !session.measuring(); });
+    CHECK(std::distance(fs::directory_iterator(after / "cache" / "espectro"), {}) == 2);
+    CHECK_FALSE(fs::exists(before));
 }
 
 TEST_CASE("Levels that someone reads do not wait for the imports in the queue", "[spectrum]")
