@@ -77,6 +77,7 @@ if(BUILD_TESTING)
     add_test(NAME media.beatGrid COMMAND media_tests "[beatGrid]")
     add_test(NAME media.analysis COMMAND media_tests "[analysis]")
     add_test(NAME media.analysisJobs COMMAND media_tests "[analysisJobs]")
+    add_test(NAME media.spectrum COMMAND media_tests "[spectrum]")
     if(CMAKE_BUILD_TYPE STREQUAL "Release")
         # A process of its own, because it compares the memory peak of the whole process.
         add_test(NAME media.analysisPerformance COMMAND media_tests "[analysisPerformance]")
