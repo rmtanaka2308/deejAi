@@ -838,14 +838,17 @@ TEST_CASE("A song that is no longer heard joins the ones that played, and going 
     sala.play();
     shows({}, "a", {"b", "c"});
 
-    seek(14);
-    playToTheEnd();
+    // In the middle of the second one, each undo takes out the last song.
+    seek(8.5);
+    REQUIRE_FALSE(sala.room->pause());
     REQUIRE(sala.undo().ok);
-    sala.turn();
     shows({"a"}, "b", {});
     REQUIRE(sala.redo().ok);
-    sala.turn();
     shows({"a"}, "b", {"c"});
+    REQUIRE(sala.undo().ok);
+    REQUIRE(sala.undo().ok);
+    sala.turn();
+    shows({}, "a", {});
 }
 
 TEST_CASE("The queue has a limit, and a warning says that the other songs were left out", "[room][limit]")
