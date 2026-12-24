@@ -5,6 +5,7 @@ add_library(core
     CommandExecutor.cpp
     ChangeNotes.cpp
     CommandBus.cpp
+    DraftConflicts.cpp
     JobManager.cpp
     ThreadPriority.cpp)
 target_include_directories(core PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}")
@@ -18,13 +19,15 @@ if(BUILD_TESTING)
         CommandBusTests.cpp
         CommandBusHistoryTests.cpp
         CommandBusPropertyTests.cpp
+        DraftConflictsTests.cpp
         QueueTests.cpp
         JobManagerTests.cpp)
     target_link_libraries(core_tests PRIVATE core deejai_juce_events_headless Catch2::Catch2WithMain)
     target_compile_definitions(core_tests PRIVATE EXPECTED_VERSION="${PROJECT_VERSION}")
-    add_test(NAME core.version COMMAND core_tests "~[command_bus]~[jobs]~[fades]")
+    add_test(NAME core.version COMMAND core_tests "~[command_bus]~[jobs]~[fades]~[draft]")
     add_test(NAME core.fades COMMAND core_tests "[fades]")
     add_test(NAME core.command_bus COMMAND core_tests "[command_bus]")
+    add_test(NAME core.draft COMMAND core_tests "[draft]")
     add_test(NAME core.jobs COMMAND core_tests "[jobs]")
     # A body that ignores the shutdown would hang instead of failing.
     set_tests_properties(core.jobs PROPERTIES TIMEOUT 60)

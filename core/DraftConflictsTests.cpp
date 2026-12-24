@@ -1,0 +1,343 @@
+// When a request to the AI no longer fits the project of the person (RF-12, ADR 0005).
+#include "CommandBus.h"
+#include "DraftConflicts.h"
+
+#include <algorithm>
+#include <catch2/catch_test_macros.hpp>
+#include <catch2/generators/catch_generators.hpp>
+#include <memory>
+#include <optional>
+#include <ostream>
+#include <string>
+#include <utility>
+#include <vector>
+
+namespace deejai
+{
+// For Catch2 to print a failure.
+std::ostream &operator<<(std::ostream &out, const DraftConflict &conflict)
+{
+    return out << "kind " << static_cast<int>(conflict.kind) << " '" << conflict.name << "' " << conflict.id;
+}
+} // namespace deejai
+
+namespace
+{
+using namespace deejai;
+using Commands = std::vector<Command>;
+using Conflicts = std::vector<DraftConflict>;
+const Id kMaster{kMasterOutputId};
+
+struct Song
+{
+    std::string name;
+    // Empty when the file does not say it.
+    std::string title;
+    Id media = generateId(), track = generateId(), clip = generateId(), entry = generateId();
+
+    // What the app adds to the project when it finishes reading a file.
+    Commands mount(double startBeat) const
+    {
+        return {AddToQueueCommand{entry, name + ".mp3"},
+                ImportMediaCommand{media, "media/" + media + ".wav", "", 480000, title}, AddTrackCommand{track, name},
+                CreateClipCommand{clip, track, media, startBeat, 0, 480000}, LinkQueueEntryCommand{entry, media, clip}};
+    }
+};
+
+// A project with three songs and a request open on it. The two sides never see each other.
+struct Request
+{
+    Song drums{"Drums", "Drums loop"}, bass{"Bass", "Bass loop"}, vocals{"Vocals", ""};
+    Id strings = generateId();
+    Id echoes = generateId(), delay = generateId(), transition = generateId();
+    Id compressor = generateId(), eq = generateId(), limiter = generateId();
+    CommandBus project;
+    ProjectSnapshot origin;
+    std::unique_ptr<CommandBus> draft;
+    Commands commands;
+
+    Request()
+    {
+        personDoes(drums.mount(0));
+        personDoes(bass.mount(16));
+        personDoes(vocals.mount(32));
+        personDoes({AddBusCommand{echoes, "Echoes"}, AddEffectCommand{delay, echoes, "delay", {}},
+                    AddEffectCommand{compressor, drums.track, "compressor", {}},
+                    AddEffectCommand{eq, drums.track, "eq3", {}}, AddEffectCommand{limiter, drums.track, "limiter", {}},
+                    SetTransitionInfoCommand{transition, TransitionType::Crossfade, drums.clip, bass.clip, 4}});
+        // The last edit before the request, for the person to undo.
+        personDoes({ImportMediaCommand{strings, "media/strings.wav", "", 480000, "Strings"}});
+        origin = project.snapshot();
+        draft = CommandBus::fromSnapshot(origin).bus;
+        REQUIRE(draft);
+    }
+
+    void personDoes(const Commands &edits)
+    {
+        for (const auto &edit : edits)
+            REQUIRE(project.execute(edit).ok);
+    }
+    void aiDoes(const Commands &edits)
+    {
+        for (const auto &edit : edits)
+        {
+            REQUIRE(draft->execute(edit).ok);
+            commands.push_back(edit);
+        }
+    }
+    Conflicts conflicts() const
+    {
+        return findDraftConflicts(origin, project.snapshot(), draft->snapshot(), commands);
+    }
+};
+} // namespace
+
+// Each row is one object, with an edit of it for each side. The edits touch different fields when they can, because the
+// whole object is what conflicts.
+TEST_CASE("Two sides conflict when they edit the same object, and never when the objects are different", "[draft]")
+{
+    struct Row
+    {
+        DraftConflict conflict;
+        Command person;
+        Command ai;
+    };
+    const auto rowsOf = [](const Request &r) -> std::vector<Row> {
+        const auto &project = r.origin.id;
+        return {
+            {{ConflictKind::Tempo, project, ""}, SetTimeSignatureCommand{3, 4}, SetTimeSignatureCommand{6, 8}},
+            {{ConflictKind::Master, kMaster, ""}, SetVolumeCommand{kMaster, -3}, SetVolumeCommand{kMaster, -6}},
+            // With the name that the person sees now.
+            {{ConflictKind::Track, r.bass.track, "Low end"},
+             RenameTrackCommand{r.bass.track, "Low end"},
+             SetPanCommand{r.bass.track, 0.5}},
+            {{ConflictKind::Bus, r.echoes, "Echoes"}, SetVolumeCommand{r.echoes, -3}, SetMuteCommand{r.echoes, true}},
+            {{ConflictKind::Effect, r.delay, "Echoes"},
+             SetEffectParamsCommand{r.echoes, r.delay, {{"wetMix", 0.5}}},
+             SetEffectParamsCommand{r.echoes, r.delay, {{"timeMs", 500}}}},
+            // Its media has no title, so the track says which song it is.
+            {{ConflictKind::Clip, r.vocals.clip, "Vocals"},
+             MoveClipCommand{r.vocals.clip, r.vocals.track, 40},
+             SetClipFadesCommand{r.vocals.clip, 1, 1}},
+            {{ConflictKind::Curve, r.vocals.track, "Vocals"},
+             AddAutomationPointsCommand{r.vocals.track, "volumeDb", {{0, 0}}},
+             AddAutomationPointsCommand{r.vocals.track, "volumeDb", {{8, -6}}}},
+            {{ConflictKind::Transition, r.transition, "Drums loop → Bass loop"},
+             SetTransitionInfoCommand{r.transition, TransitionType::Crossfade, r.drums.clip, r.bass.clip, 2},
+             SetTransitionInfoCommand{r.transition, TransitionType::BassSwap, r.drums.clip, r.bass.clip, 4}},
+            {{ConflictKind::QueueEntry, r.bass.entry, "Bass.mp3"},
+             SetQueueFixedCommand{r.bass.entry, true},
+             LinkQueueEntryCommand{r.bass.entry, r.bass.media}},
+            {{ConflictKind::TrackOrder, project, ""},
+             ReorderTrackCommand{r.vocals.track, 0},
+             ReorderTrackCommand{r.vocals.track, 1}},
+            {{ConflictKind::EffectOrder, r.drums.track, "Drums"},
+             ReorderEffectCommand{r.drums.track, r.limiter, 0},
+             ReorderEffectCommand{r.drums.track, r.limiter, 1}},
+            {{ConflictKind::QueueOrder, project, ""},
+             MoveInQueueCommand{r.vocals.entry, std::nullopt, false},
+             MoveInQueueCommand{r.vocals.entry, r.drums.entry, false}},
+        };
+    };
+    const auto count = rowsOf(Request{}).size();
+    for (std::size_t person = 0; person < count; ++person)
+        for (std::size_t ai = 0; ai < count; ++ai)
+        {
+            Request request;
+            const auto rows = rowsOf(request);
+            request.personDoes({rows[person].person});
+            request.aiDoes({rows[ai].ai});
+            INFO("person: " << rows[person].conflict << ", AI: " << rows[ai].conflict);
+            CHECK(request.conflicts() == (person == ai ? Conflicts{rows[ai].conflict} : Conflicts{}));
+        }
+}
+
+TEST_CASE("New songs of both sides never conflict", "[draft]")
+{
+    Request request;
+    // The app reading files during the request, which is not even an edit of the person.
+    const Song read{"Read", "Read"}, asked{"Asked", "Asked"};
+    REQUIRE(request.project.executeAutomaticGroup("Montagem", read.mount(48)).ok);
+    request.aiDoes(asked.mount(64));
+    request.aiDoes({MoveInQueueCommand{asked.entry, request.drums.entry}, ReorderTrackCommand{asked.track, 1}});
+    CHECK(request.conflicts().empty());
+}
+
+TEST_CASE("A command that is no longer valid says what is missing", "[draft]")
+{
+    Request request;
+    SECTION("the person deleted the track that the AI edited")
+    {
+        request.aiDoes({SetVolumeCommand{request.bass.track, -6}});
+        request.personDoes({RemoveTrackCommand{request.bass.track}});
+        CHECK(request.conflicts() == Conflicts{{ConflictKind::Track, request.bass.track, "Bass"}});
+    }
+    SECTION("the person deleted the track where the AI put a clip")
+    {
+        request.aiDoes({CreateClipCommand{generateId(), request.bass.track, request.drums.media, 64, 0, 1000}});
+        request.personDoes({RemoveTrackCommand{request.bass.track}});
+        CHECK(request.conflicts() == Conflicts{{ConflictKind::Track, request.bass.track, "Bass"}});
+    }
+    SECTION("the person undid, from before the request, the song that the AI used")
+    {
+        request.aiDoes({CreateClipCommand{generateId(), request.bass.track, request.strings, 64, 0, 1000}});
+        REQUIRE(request.project.undo().ok);
+        CHECK(request.conflicts() == Conflicts{{ConflictKind::Media, request.strings, "Strings"}});
+    }
+    SECTION("both deleted the same clip")
+    {
+        request.aiDoes({DeleteClipCommand{request.vocals.clip}});
+        request.personDoes({DeleteClipCommand{request.vocals.clip}});
+        CHECK(request.conflicts() == Conflicts{{ConflictKind::Clip, request.vocals.clip, "Vocals"}});
+    }
+    SECTION("the place that the AI chose no longer exists")
+    {
+        // Nothing that the command names has changed, so it says what the AI could not move.
+        request.aiDoes({ReorderTrackCommand{request.bass.track, 2}});
+        request.personDoes({RemoveTrackCommand{request.drums.track}});
+        CHECK(request.conflicts() == Conflicts{{ConflictKind::Track, request.bass.track, "Bass"}});
+    }
+    SECTION("the person deleted the EQ that the AI gave a curve")
+    {
+        const auto &drums = request.drums;
+        request.aiDoes({AddAutomationPointsCommand{drums.track, request.eq + ".lowGainDb", {{0, -24}}}});
+        request.personDoes({RemoveEffectCommand{drums.track, request.eq}});
+        CHECK(request.conflicts() == Conflicts{{ConflictKind::Effect, request.eq, "Drums"}});
+    }
+    SECTION("the AI itself deleted what it could not move")
+    {
+        // No project has what the command names, but the answer still has to say something.
+        const Id first = generateId(), second = generateId();
+        request.aiDoes({AddTrackCommand{first, "First"}, AddTrackCommand{second, "Second"},
+                        ReorderTrackCommand{first, 4}, RemoveTrackCommand{first}, RemoveTrackCommand{second}});
+        request.personDoes({RemoveTrackCommand{request.drums.track}});
+        const DraftConflict deleted{ConflictKind::Track, request.drums.track, "Drums"};
+        CHECK(std::ranges::count(request.conflicts(), deleted) == 1);
+    }
+}
+
+// Every command here is still valid, so applying them would lose an edit without a word.
+TEST_CASE("A request that would take an edit of the person with it conflicts", "[draft]")
+{
+    Request request;
+    SECTION("the AI deleted the track where the person put a clip")
+    {
+        const auto clip = generateId();
+        request.aiDoes({RemoveTrackCommand{request.drums.track}});
+        request.personDoes({CreateClipCommand{clip, request.drums.track, request.bass.media, 64, 0, 1000}});
+        CHECK(request.conflicts() == Conflicts{{ConflictKind::Clip, clip, "Bass loop"}});
+    }
+    SECTION("the AI deleted the bus where the person sent a track")
+    {
+        request.aiDoes({RemoveBusCommand{request.echoes}});
+        request.personDoes({RouteTrackCommand{request.vocals.track, request.echoes}});
+        CHECK(request.conflicts() == Conflicts{{ConflictKind::Track, request.vocals.track, "Vocals"}});
+    }
+    SECTION("the AI changed a volume and put it back, and the person changed it")
+    {
+        request.aiDoes({SetVolumeCommand{request.bass.track, -6}, SetVolumeCommand{request.bass.track, 0}});
+        request.personDoes({SetVolumeCommand{request.bass.track, -3}});
+        CHECK(request.conflicts() == Conflicts{{ConflictKind::Track, request.bass.track, "Bass"}});
+    }
+}
+
+TEST_CASE("What ends up equal is no conflict", "[draft]")
+{
+    Request request;
+    request.aiDoes({SetVolumeCommand{request.bass.track, -6}});
+    SECTION("the person undid and redid")
+    {
+        REQUIRE(request.project.undo().ok);
+        REQUIRE(request.project.redo().ok);
+        CHECK(request.project.snapshot() == request.origin);
+    }
+    SECTION("the person changed the same track and put it back")
+    {
+        request.personDoes({SetMuteCommand{request.bass.track, true}, SetMuteCommand{request.bass.track, false}});
+    }
+    SECTION("both did the same")
+    {
+        request.personDoes({SetVolumeCommand{request.bass.track, -6}});
+    }
+    SECTION("the person undid what the AI does not use")
+    {
+        REQUIRE(request.project.undo().ok);
+        CHECK(request.project.snapshot() != request.origin);
+    }
+    CHECK(request.conflicts().empty());
+}
+
+// The AI worked out its beats from the BPM that it read.
+TEST_CASE("A new BPM of the person conflicts with clips, curves and transitions of the AI", "[draft]")
+{
+    Request request;
+    const auto &vocals = request.vocals;
+    const std::vector<Commands> kinds{{MoveClipCommand{vocals.clip, vocals.track, 40}},
+                                      {AddAutomationPointsCommand{vocals.track, "volumeDb", {{40, -6}}}},
+                                      {SetTransitionInfoCommand{request.transition, TransitionType::Crossfade,
+                                                                request.drums.clip, request.bass.clip, 2}}};
+    const auto &timed = kinds[GENERATE(0U, 1U, 2U)];
+    const Conflicts tempo{{ConflictKind::Tempo, request.origin.id, ""}};
+
+    SECTION("changed by the person")
+    {
+        request.aiDoes(timed);
+        request.personDoes({SetProjectTempoCommand{128}});
+        CHECK(request.conflicts() == tempo);
+    }
+    SECTION("changed by both, to the same")
+    {
+        request.aiDoes({SetProjectTempoCommand{128}});
+        request.aiDoes(timed);
+        request.personDoes({SetProjectTempoCommand{128}});
+        CHECK(request.conflicts().empty());
+    }
+    SECTION("changed by the AI, with the clips edited by the person")
+    {
+        // The same as the person editing first and asking later.
+        request.aiDoes({SetProjectTempoCommand{128}});
+        request.personDoes(timed);
+        CHECK(request.conflicts().empty());
+    }
+    SECTION("changed by the person, and the AI edited nothing with a time")
+    {
+        request.aiDoes({RenameTrackCommand{vocals.track, "Voice"}, SetVolumeCommand{kMaster, -6},
+                        AddToQueueCommand{generateId(), "other.mp3"}});
+        request.personDoes({SetProjectTempoCommand{128}});
+        CHECK(request.conflicts().empty());
+    }
+}
+
+// Every pair that a side put in another order has to stay in that order. A new item counts as added at the end.
+TEST_CASE("Both sides may reorder a list while the two orders fit together", "[draft]")
+{
+    Request request;
+    const auto &drums = request.drums, &bass = request.bass, &vocals = request.vocals;
+    const auto &project = request.origin.id;
+    SECTION("the two orders fit")
+    {
+        request.aiDoes({MoveInQueueCommand{drums.entry, bass.entry, false}});
+        request.personDoes({MoveInQueueCommand{vocals.entry, std::nullopt, false}});
+        CHECK(request.conflicts().empty());
+    }
+    SECTION("the song before the place that the AI chose is now the last one")
+    {
+        request.aiDoes({MoveInQueueCommand{vocals.entry, drums.entry, false}});
+        request.personDoes({MoveInQueueCommand{drums.entry, vocals.entry, false}});
+        CHECK(request.conflicts() == Conflicts{{ConflictKind::QueueOrder, project, ""}});
+    }
+    SECTION("a deleted track makes the number that the AI chose mean another place")
+    {
+        request.aiDoes({ReorderTrackCommand{vocals.track, 1}});
+        request.personDoes({RemoveTrackCommand{drums.track}});
+        CHECK(request.conflicts() == Conflicts{{ConflictKind::TrackOrder, project, ""}});
+    }
+    SECTION("the same for a new effect, which would end up after the limiter")
+    {
+        const auto added = generateId();
+        request.aiDoes(
+            {AddEffectCommand{added, drums.track, "delay", {}}, ReorderEffectCommand{drums.track, added, 2}});
+        request.personDoes({RemoveEffectCommand{drums.track, request.compressor}});
+        CHECK(request.conflicts() == Conflicts{{ConflictKind::EffectOrder, drums.track, "Drums"}});
+    }
+}
