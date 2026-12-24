@@ -276,8 +276,10 @@ class Session
             return JobSuccess{SelfTestResult{1}, {}, {}};
         };
         jobs->start(std::move(job));
-        waitUntil(urgent ? "an urgent job runs during an analysis" : "a background job runs",
-                  [&] { return running->load(); });
+        // Without looking at the project, or a slow start of this job would let the preparations go ahead of it.
+        const auto *what = urgent ? "an urgent job runs during an analysis" : "a background job runs";
+        const auto started = [&] { return running->load(); };
+        waitUntil(what, started, false);
         return free;
     }
 
