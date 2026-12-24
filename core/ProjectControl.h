@@ -53,5 +53,11 @@ class ProjectControl
     // Also answers exactly once, with how the save ended. Cancel is the same as giving up, and so is an answer to a
     // question that is no longer there.
     virtual void answerQuestion(Choice choice, Answer done) = 0;
+    // Another project takes the place of this one: an empty one, or a saved one that the person chooses. What is not
+    // saved is asked about first (State::asking), and only once the other project was read and is fine. Until then
+    // nothing of this one stops. Both answer exactly once. After Done the new project is there, stopped at its start.
+    // After GaveUp, which is also how staying ends, and after Failed, this one goes on as if nobody had asked.
+    virtual void newProject(Answer done) = 0;
+    virtual void openProject(Answer done) = 0;
 };
 } // namespace deejai

@@ -13,9 +13,7 @@ const names = (state: RoomState) => show(state).names
 it('has only the buttons that work, in the order of the approved design', () => {
   const player = ['Voltar ao começo', 'Pausar', 'Próxima']
   const queue = ['Adicionar músicas', 'Adicionar pasta', 'Remover Brisa', 'Remover Lume', 'Remover Pulso']
-  expect(names(calm)).toEqual(['Projeto', 'Salvar como…', 'Salvar', 'Desfazer', 'Refazer', ...player, ...queue])
-  // Opening and starting a project come together (#117).
-  expect(names({ ...calm, project: { ...project, opens: true } }))
+  expect(names(calm))
     .toEqual(['Projeto', 'Novo projeto', 'Salvar como…', 'Abrir projeto', 'Salvar', 'Desfazer', 'Refazer', ...player, ...queue])
   expect(names({ ...calm, project: undefined })).toEqual(['Desfazer', 'Refazer', ...player, ...queue])
 })

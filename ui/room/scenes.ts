@@ -15,7 +15,7 @@ const queued = (song: Song): QueuedSong =>
   ({ ...song, ready: true, transition: { type: 'crossfade', beats: 16, seconds: 8 } })
 
 const playing: RoomState = {
-  project: { name: 'Fim de tarde', unsaved: false, opens: true },
+  project: { name: 'Fim de tarde', unsaved: false },
   blocked: {},
   playback: { state: 'playing', song: mare, position: 144 },
   queue: [brisa, lume, pulso].map(queued),
@@ -84,7 +84,7 @@ export const scenes = {
   empty: {
     title: 'Vazia',
     state: {
-      ...calm, project: { unsaved: false, opens: true }, playback: undefined, queue: [],
+      ...calm, project: { unsaved: false }, playback: undefined, queue: [],
       blocked: { undo: 'Nada para desfazer.', redo: 'Nada para refazer.' },
     },
   },
@@ -159,7 +159,7 @@ export const scenes = {
     title: 'Ações que não podem acontecer agora',
     state: {
       ...calm,
-      project: { name: 'Fim de tarde', unsaved: true, opens: true },
+      project: { name: 'Fim de tarde', unsaved: true },
       blocked: {
         undo: 'Este trecho já tocou. Pause a música para desfazer.',
         redo: 'Nada para refazer.',

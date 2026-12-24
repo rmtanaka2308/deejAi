@@ -5,7 +5,7 @@ import type { RoomState } from '../room/state'
 import { open, pass, soon, type Expect } from './openRoom'
 import { focusOn, pointer, press } from './testScreen'
 
-const project = { name: 'Fim de tarde', unsaved: false, opens: true }
+const project = { name: 'Fim de tarde', unsaved: false }
 /** What the app sends, with a project that can be opened too. */
 const calm: RoomState = { ...scenes.first.state, project, blocked: {} }
 const { blocked } = scenes.refused.state
@@ -268,7 +268,7 @@ async function testList(expect: Expect, go: (to?: Element) => void, tips: () => 
 
   Object.assign(screen.place.style, { right: 'auto', width: '360px' })
   screen.show({ ...manySongs(4, true), blocked: scenes.refused.state.blocked,
-    project: { name: 'A mixagem da festa de aniversário que começa às dez da noite', unsaved: true, saving: true, opens: true } })
+    project: { name: 'A mixagem da festa de aniversário que começa às dez da noite', unsaved: true, saving: true } })
   const wide = [screen.place.querySelector('.room')!, list].map(({ scrollWidth, clientWidth }) => scrollWidth - clientWidth)
   const cut = [...screen.place.querySelectorAll('button')].filter(button => button.checkVisibility())
     .filter(button => { const { left, right } = button.getBoundingClientRect(); return left < 0 || right > 360 }).length
