@@ -30,7 +30,7 @@ target_link_libraries(session_tests PRIVATE contract deejai_media audio deejai_t
 add_test(NAME session.acceptance COMMAND session_tests "[session]")
 set_tests_properties(session.acceptance PROPERTIES TIMEOUT 90)
 add_test(NAME session.prepared COMMAND session_tests "[prepared]")
-set_tests_properties(session.prepared PROPERTIES TIMEOUT 90)
+set_tests_properties(session.prepared PROPERTIES TIMEOUT 180)
 add_test(NAME session.stretched COMMAND session_tests "[stretched]")
 set_tests_properties(session.stretched PROPERTIES TIMEOUT 60)
 

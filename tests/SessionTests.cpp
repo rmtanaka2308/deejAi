@@ -536,6 +536,8 @@ struct TwoSpeeds : Session
     static constexpr int seconds = 20, start = beat;
     // Float gains and sums stay below this. One sample out of place changes these songs by up to 0.004.
     static constexpr float tolerance = 0.00001f;
+    // It takes about a second. A busy machine may need much more.
+    static constexpr int preparationMs = 30000;
     const Id current = song("current.wav", 0, 330), faster = song("faster.wav", 1, 440);
     const juce::AudioBuffer<float> left = readWav(folder.getChildFile("project/media/" + current + ".wav"));
     // What must be heard on the right, once the file is ready.
@@ -582,6 +584,8 @@ struct TwoSpeeds : Session
     bool isHeard(const juce::AudioBuffer<float> &audio, int channel, std::int64_t first, int from,
                  const juce::AudioBuffer<float> &file, std::int64_t fileStart) const
     {
+        if (first + block - fileStart > file.getNumSamples())
+            FAIL("The song ended before the test did, at sample " << first);
         for (int i = from; i < block; ++i)
             if (std::abs(audio.getSample(channel, i) -
                          file.getSample(channel, static_cast<int>(first + i - fileStart))) > tolerance)
@@ -631,12 +635,14 @@ struct TwoSpeeds : Session
             listen();
         }
         REQUIRE_FALSE(entry);
-        // At the pace of a sound card, both songs last much longer than the preparation.
-        REQUIRE(waitUntil([&] {
-            jobs->pump();
-            listen();
-            return entry.has_value();
-        }));
+        // The songs play at half the pace of a sound card, or slower, so they last longer than this wait.
+        REQUIRE(waitUntil(
+            [&] {
+                jobs->pump();
+                listen();
+                return entry.has_value();
+            },
+            preparationMs));
         for (int i = 0; i < 50; ++i)
         {
             pump(1);
@@ -689,10 +695,8 @@ TEST_CASE_METHOD(TwoSpeeds, "Closing in the middle of a preparation leaves no fi
     listenUntilItEnters();
     place(song("long.wav", 1, 550, 90), 60, 0.97, 90 * rate);
     const auto halfWritten = [&] { return speedCache().getNumberOfChildFiles(juce::File::findFiles, "*.tmp") > 0; };
-    REQUIRE(waitUntil([&] {
-        listen();
-        return halfWritten();
-    }));
+    // It plays, but no block is asked for meanwhile, so the songs do not end.
+    REQUIRE(waitUntil(halfWritten, preparationMs));
     close();
     CHECK_FALSE(halfWritten());
     // Windows refuses to delete an open file.

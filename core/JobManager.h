@@ -193,7 +193,8 @@ class JobManager
 {
   public:
     using StartResult = std::variant<Id, JobError>;
-    using Preparation = std::variant<JobDefinition, JobError>;
+    // The id is of a job in progress that already does what was asked.
+    using Preparation = std::variant<JobDefinition, JobError, Id>;
 
     struct Options
     {
