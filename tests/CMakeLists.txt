@@ -1,7 +1,8 @@
 # Check the actual include paths, including private ones, without parsing localized diagnostics.
 add_library(tracktion_isolation OBJECT EXCLUDE_FROM_ALL TracktionIsolation.cpp)
 foreach(target IN ITEMS core contract storage deejai_media bridge_host deejai_app deejai_project_saver core_tests
-                        contract_tests storage_tests storage_crash_writer audio_tests media_tests mix mix_tests room)
+                        contract_tests storage_tests storage_crash_writer audio_tests media_tests mix mix_tests room mcp
+                        mcp_tests)
     target_include_directories(tracktion_isolation PRIVATE "$<TARGET_PROPERTY:${target},INCLUDE_DIRECTORIES>")
 endforeach()
 add_test(NAME build.tracktion_isolation
@@ -38,7 +39,8 @@ set_tests_properties(session.sala session.stretched PROPERTIES TIMEOUT 60)
 add_test(NAME session.save COMMAND session_tests "[save]")
 add_test(NAME session.close COMMAND session_tests "[close]")
 add_test(NAME session.longPath COMMAND session_tests "[longPath]")
-set_tests_properties(session.save session.close session.longPath PROPERTIES TIMEOUT 120)
+add_test(NAME session.open COMMAND session_tests "[open]")
+set_tests_properties(session.save session.close session.longPath session.open PROPERTIES TIMEOUT 120)
 
 # The Sala on top of the same session: files from the disk in, sound of a simulated device out.
 add_executable(room_tests RoomTests.cpp RoomRandomTests.cpp RoomTimelineTests.cpp)

@@ -370,7 +370,7 @@ O C++ monta a mixagem da Sala e manda o estado pronto para desenhar ([ADR 0010](
 - **Recusas:** aqui `error.message` já vem pronta para a pessoa ler, em português, ao contrário das outras operações. `error.path` é `action`, e nada mudou. Um pedido fora do formato é a exceção: a mensagem dele é para quem programa.
 - **Escolher músicas:** a resposta só vem quando a pessoa termina, com `room`, com `cancelled: true` se ela desistiu ou com `NotFound` se não havia nenhuma música no que ela escolheu. Pode haver mais de um pedido esperando, como soltar músicas enquanto uma pasta grande ainda é lida, e cada um recebe a sua resposta. Depois disso as músicas são lidas uma de cada vez, e o que não abrir vira um aviso.
 
-### Salvar o projeto
+### Salvar e trocar de projeto
 
 `{"op":"saveProject"}` grava no lugar já escolhido e `{"op":"saveProjectAs"}` pergunta antes o nome e o lugar. Em um projeto que nunca foi salvo, os dois perguntam. O estado da Sala traz em `project` o que o cabeçalho mostra, e ele falta quando o app não sabe salvar:
 
@@ -382,15 +382,22 @@ O C++ monta a mixagem da Sala e manda o estado pronto para desenhar ([ADR 0010](
 - A resposta só vem no fim, com `room`, com `cancelled: true` se a pessoa desistiu ou com `SaveFailed`. A mensagem já vem pronta para ela ler, em português, e nada mudou. Copiar as músicas leva tempo, e a página pode pedir qualquer outra coisa enquanto espera. Só um segundo salvamento é recusado.
 - Salvar não é edição: não muda a revisão do projeto nem entra no desfazer. O que muda durante o salvamento continua em `unsaved`.
 
-Antes de fechar com algo não salvo, o app pergunta. Enquanto espera, `project` traz também `"asking":true`, e a página mostra a pergunta. A resposta é `{"op":"answerSaveQuestion","answer":"save"}`, com `save`, `discard` ou `cancel`:
+`{"op":"newProject"}` põe um projeto vazio no lugar do aberto, e `{"op":"openProject"}` pergunta antes a pasta de um projeto salvo:
 
-- **`save`** salva e fecha, e responde como `saveProject`. Se algo mudar durante o salvamento, o app salva de novo antes de fechar. Se a pessoa desistir de escolher o lugar ou se salvar falhar, o app continua aberto.
-- **`discard`** fecha sem salvar, e **`cancel`** fica, com `cancelled: true` na resposta.
+- **Nada para antes da hora.** O app lê e confere o outro projeto primeiro, pergunta sobre o que não foi salvo e só então baixa o som e troca. O projeto novo começa parado, no começo.
+- **Resposta:** só vem no fim, com `room`, que já é o do projeto novo, com `cancelled: true` se a pessoa desistiu ou com `OpenFailed`. A mensagem já vem pronta para ela ler, em português. Nos dois últimos casos, o projeto aberto continua como se ninguém tivesse pedido.
+- **Um de cada vez:** um segundo pedido, ou um pedido de salvar com a troca já começada, recebe `cancelled: true` na hora. Fechar o app toma o lugar de uma troca que ainda não começou.
+- **O que era do anterior:** quem ainda esperava a escolha de músicas ou de um arquivo recebe `cancelled: true`, porque a escolha era para o outro projeto. Desfazer não volta a ele. Um `projectChanged` com o `projectId` novo avisa quem usa `subscribe`.
+
+Antes de fechar ou de trocar de projeto com algo não salvo, o app pergunta. Enquanto espera, `project` traz também `"asking":true`, e a página mostra a pergunta. A resposta é `{"op":"answerSaveQuestion","answer":"save"}`, com `save`, `discard` ou `cancel`:
+
+- **`save`** salva e segue, e responde como `saveProject`. Se algo mudar durante o salvamento, o app salva de novo antes de seguir. Se a pessoa desistir de escolher o lugar ou se salvar falhar, o projeto continua aberto.
+- **`discard`** segue sem salvar, e **`cancel`** fica, com `cancelled: true` na resposta.
 - A pergunta sai do estado assim que é respondida. Uma resposta atrasada, sem pergunta aberta, vale como `cancel`.
 
 Se a página não mostrar a pergunta, um segundo X abre a mesma pergunta em uma janela do sistema. Para saber se ela está na tela, o app procura `role="alertdialog"` na página.
 
-Quem salva é `ProjectControl` (`BridgeServices::project`). No app é o `ProjectSaver`, que também faz a cópia automática e decide quando perguntar (`leave`).
+Quem salva e troca é `ProjectControl` (`BridgeServices::project`). No app é o `ProjectSaver`, que também faz a cópia automática e decide quando perguntar (`leave`). Depois de uma troca, quem monta o projeto novo chama `projectReplaced`, para a ponte responder a quem ainda esperava.
 
 Quem envia os eventos usa `encodeRoom` e `encodeRoomReading`, que devolve um texto vazio quando não há o que enviar. Com a página escondida não é preciso guardar nada: ao reaparecer, chame `encodeRoom` de novo e envie o estado daquele momento, que já traz o progresso.
 
@@ -398,7 +405,7 @@ Quem envia os eventos usa `encodeRoom` e `encodeRoomReading`, que devolve um tex
 
 `{"op":"chooseMediaFile"}` abre o seletor nativo e só responde quando a pessoa escolhe ou desiste: com `path` (caminho absoluto em UTF-8, pronto para o trabalho `import_media`) ou com `cancelled: true`. Um segundo pedido com o seletor aberto, ou um app sem seletor, recebe `Unavailable`.
 
-Por isso a ponte tem uma versão de `handleRequest` que responde por função de retorno. Ela responde na hora a todos os outros pedidos, menos aos que escolhem músicas para a [Sala](#sala) e aos que [salvam o projeto](#salvar-o-projeto). O estado do seletor fica no `BridgeServices` da sessão. Se a sessão acabar com o seletor aberto, a resposta atrasada é descartada sem tocar no barramento.
+Por isso a ponte tem uma versão de `handleRequest` que responde por função de retorno. Ela responde na hora a todos os outros pedidos, menos aos que escolhem músicas para a [Sala](#sala) e aos que [salvam ou trocam o projeto](#salvar-e-trocar-de-projeto). O estado do seletor fica no `BridgeServices` da sessão. Se a sessão acabar com o seletor aberto, a resposta atrasada é descartada sem tocar no barramento.
 
 ## Como acrescentar um comando
 

@@ -738,11 +738,21 @@ export type SaveProjectAsRequest = {
   op: "saveProjectAs"
 }
 
-/** Answers the question that the app asks before closing with changes that are not saved. */
+/** Answers the question that the app asks before closing, or changing to another project, with changes that are not saved. */
 export type AnswerSaveQuestionRequest = {
   op: "answerSaveQuestion"
-  /** `save` saves and closes, `discard` closes without saving, and `cancel` keeps the app open. */
+  /** `save` saves and goes on, `discard` goes on without saving, and `cancel` keeps the project open. */
   answer: "save" | "discard" | "cancel"
+}
+
+/** Puts a new, empty project in place of the open one. With changes that are not saved, the app asks about them first. */
+export type NewProjectRequest = {
+  op: "newProject"
+}
+
+/** Asks the person for the folder of a saved project, and puts it in place of the open one. With changes that are not saved, the app asks about them first. When the folder cannot be opened, the open project stays. */
+export type OpenProjectRequest = {
+  op: "openProject"
 }
 
 /** Reads the whole state of the Sala. */
@@ -751,7 +761,7 @@ export type ReadRoomRequest = {
 }
 
 /** Anything that the interface can ask of the engine. */
-export type Request = ExecuteRequest | ExecuteGroupRequest | BeginTransactionRequest | CommitTransactionRequest | UndoRequest | RedoRequest | ReadProjectRequest | StartJobRequest | ListJobsRequest | CancelJobRequest | PlayRequest | PauseRequest | StopRequest | SeekRequest | ReadTransportRequest | ReadAnalysisRequest | ReadSpectrumRequest | ChooseMediaFileRequest | ReadRoomRequest | RoomRequest | SaveProjectRequest | SaveProjectAsRequest | AnswerSaveQuestionRequest
+export type Request = ExecuteRequest | ExecuteGroupRequest | BeginTransactionRequest | CommitTransactionRequest | UndoRequest | RedoRequest | ReadProjectRequest | StartJobRequest | ListJobsRequest | CancelJobRequest | PlayRequest | PauseRequest | StopRequest | SeekRequest | ReadTransportRequest | ReadAnalysisRequest | ReadSpectrumRequest | ChooseMediaFileRequest | ReadRoomRequest | RoomRequest | SaveProjectRequest | SaveProjectAsRequest | AnswerSaveQuestionRequest | NewProjectRequest | OpenProjectRequest
 
 /** Mixer settings of a track or bus. */
 export type Mixer = {
@@ -914,7 +924,7 @@ export type ProjectSnapshot = {
 }
 
 /** Why something was refused or failed, for a program to check. */
-export type ErrorCode = "InvalidId" | "DuplicateId" | "NotFound" | "InvalidValue" | "OutOfRange" | "Overflow" | "InvalidTarget" | "CircularRoute" | "EmptyGroup" | "GroupAlreadyActive" | "NoActiveGroup" | "ReentrancyNotAllowed" | "SessionChanged" | "JobUnavailable" | "MediaUnreadable" | "MediaWriteFailed" | "AudioUnavailable" | "AudioEngineUnavailable" | "AnalysisUnavailable" | "HistoryRefused" | "SaveFailed" | "Unavailable" | "InternalError" | "InvalidJson" | "InvalidUtf8" | "TooLarge" | "TooDeep" | "MissingField" | "UnknownField" | "WrongType" | "UnknownOperation" | "UnknownCommand"
+export type ErrorCode = "InvalidId" | "DuplicateId" | "NotFound" | "InvalidValue" | "OutOfRange" | "Overflow" | "InvalidTarget" | "CircularRoute" | "EmptyGroup" | "GroupAlreadyActive" | "NoActiveGroup" | "ReentrancyNotAllowed" | "SessionChanged" | "JobUnavailable" | "MediaUnreadable" | "MediaWriteFailed" | "AudioUnavailable" | "AudioEngineUnavailable" | "AnalysisUnavailable" | "HistoryRefused" | "SaveFailed" | "OpenFailed" | "Unavailable" | "InternalError" | "InvalidJson" | "InvalidUtf8" | "TooLarge" | "TooDeep" | "MissingField" | "UnknownField" | "WrongType" | "UnknownOperation" | "UnknownCommand"
 
 /** Why something was refused or failed. */
 export type CommandError = {

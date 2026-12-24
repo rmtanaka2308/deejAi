@@ -129,6 +129,8 @@ class ProjectSession
     // on: it may change, and be saved. Nothing in the other folder changes. Besides what openProject() can say, the
     // folder may be the open one (AlreadyOpen), and one without a project is an InvalidPath.
     void loadProjectAsync(const std::filesystem::path &projectDir, LoadCallback callback);
+    // What was read. Only until it takes the place of the open one.
+    static const ProjectSnapshot &snapshotOf(const Loaded &project);
     // The second step happens at once, and what was not saved is lost. bus() is destroyed, so nobody may still refer to
     // it. Fails only while notifying observers or while another operation that switches projects or folders is pending,
     // and then nothing changed. Each loaded project serves once.

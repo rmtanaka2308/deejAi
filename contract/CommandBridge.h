@@ -51,11 +51,16 @@ struct BridgeServices
     };
     RoomSent roomSent;
 
+    using Reply = std::function<void(std::string)>;
     // Kept by the bridge. A late answer from a picker sees that the services are gone.
     struct PickerState
     {
-        bool open = false;
-        std::uint64_t generation = 0;
+        // Who asked for one file, until the answer. Empty when the file picker is closed.
+        std::shared_ptr<Reply> file;
+        // Who asked for songs. Each one is empty once it was given its answer.
+        std::vector<std::weak_ptr<Reply>> songs;
+        // Of the open project, for an answer about it that comes after the projects changed.
+        CommandBus *bus = nullptr;
     };
     std::shared_ptr<PickerState> picker = std::make_shared<PickerState>();
 
@@ -71,6 +76,10 @@ std::string handleRequest(CommandBus &bus, std::string_view request, JobManager 
 // the services are destroyed first, the late answer is dropped without touching the bus.
 void handleRequest(CommandBus &bus, std::string_view request, BridgeServices &services,
                    std::function<void(std::string)> reply);
+// Call it when another project took the place of the open one, before anything else reaches the page. Whoever still
+// waits for a choice of files hears that nothing was chosen, because it was for the other project, and every answer
+// from now on is about this one.
+void projectReplaced(CommandBus &bus, BridgeServices &services);
 // A session may cache its immutable project ID to avoid copying every clip on each drag.
 std::string encodeChange(const CommandBus &bus, const ChangeEvent &event, std::string_view projectId = {});
 std::string encodeJob(const JobStatus &status);
