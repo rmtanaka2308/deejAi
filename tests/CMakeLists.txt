@@ -1,7 +1,7 @@
 # Check the actual include paths, including private ones, without parsing localized diagnostics.
 add_library(tracktion_isolation OBJECT EXCLUDE_FROM_ALL TracktionIsolation.cpp)
 foreach(target IN ITEMS core contract storage deejai_media bridge_host deejai_app core_tests contract_tests storage_tests
-                        storage_crash_writer audio_tests media_tests mix mix_tests)
+                        storage_crash_writer audio_tests media_tests mix mix_tests room)
     target_include_directories(tracktion_isolation PRIVATE "$<TARGET_PROPERTY:${target},INCLUDE_DIRECTORIES>")
 endforeach()
 add_test(NAME build.tracktion_isolation
@@ -31,3 +31,12 @@ add_test(NAME session.acceptance COMMAND session_tests "[session]")
 set_tests_properties(session.acceptance PROPERTIES TIMEOUT 90)
 add_test(NAME session.stretched COMMAND session_tests "[stretched]")
 set_tests_properties(session.stretched PROPERTIES TIMEOUT 60)
+
+# The Sala on top of the same session: files from the disk in, sound of a simulated device out.
+add_executable(room_tests RoomTests.cpp RoomRandomTests.cpp)
+target_link_libraries(room_tests PRIVATE room deejai_media audio deejai_tracktion Catch2::Catch2WithMain)
+# One test for each case, because they play whole songs and the whole set takes long.
+foreach(case IN ITEMS ten broken edit next heard short soon tail order limit end wait random)
+    add_test(NAME session.room.${case} COMMAND room_tests "[${case}]")
+    set_tests_properties(session.room.${case} PROPERTIES TIMEOUT 120)
+endforeach()
