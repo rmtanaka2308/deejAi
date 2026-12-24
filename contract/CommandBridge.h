@@ -1,6 +1,7 @@
 #pragma once
 #include "CommandBus.h"
 #include "JobManager.h"
+#include "ProjectControl.h"
 #include "RoomControl.h"
 #include "SongAnalyses.h"
 #include "Transport.h"
@@ -22,6 +23,7 @@ struct BridgeServices
     Transport *transport = nullptr;
     SongAnalyses *analyses = nullptr;
     deejai::room::Control *room = nullptr;
+    ProjectControl *project = nullptr;
     // Opens the native file picker and calls back once on the message thread, with the
     // chosen absolute path in UTF-8 or nullopt when cancelled.
     std::function<void(std::function<void(std::optional<std::string>)>)> chooseMediaFile;
@@ -40,10 +42,11 @@ struct BridgeServices
     // Decides about each undo and redo that comes from outside. Without one, they always happen.
     HistoryReview reviewHistory;
 
-    // Kept by the bridge: the last state of the Sala that left, and its number.
+    // Kept by the bridge: the last state of the Sala and of the project that left, and its number.
     struct RoomSent
     {
         deejai::room::State state;
+        std::optional<ProjectControl::State> project;
         std::uint64_t revision = 0;
     };
     RoomSent roomSent;
@@ -64,16 +67,16 @@ struct BridgeServices
 // These functions run on the message thread, with the caller's existing bus. Without a manager, the
 // requests about jobs are refused with JobUnavailable. Transport and picker requests are refused too.
 std::string handleRequest(CommandBus &bus, std::string_view request, JobManager *jobs = nullptr);
-// Replies once, synchronously except while the person chooses a file or songs. If the services are
-// destroyed first, the late answer is dropped without touching the bus.
+// Replies once, synchronously except while the person chooses a file or songs, and while the project is saved. If
+// the services are destroyed first, the late answer is dropped without touching the bus.
 void handleRequest(CommandBus &bus, std::string_view request, BridgeServices &services,
                    std::function<void(std::string)> reply);
 // A session may cache its immutable project ID to avoid copying every clip on each drag.
 std::string encodeChange(const CommandBus &bus, const ChangeEvent &event, std::string_view projectId = {});
 std::string encodeJob(const JobStatus &status);
-// The `roomChanged` event, with the whole state of `services.room`, which must exist. A state equal to the last one
-// keeps its number, so the page ignores it. The numbers grow for as long as the app runs, also from one session to the
-// next, because the page may stay open.
+// The `roomChanged` event, with the whole state of `services.room`, which must exist, and of the project. A state equal
+// to the last one keeps its number, so the page ignores it. The numbers grow for as long as the app runs, also from one
+// session to the next, because the page may stay open.
 std::string encodeRoom(BridgeServices &services);
 // The `roomReading` event: how much of the file being read is done, for the state that left last. It goes apart because
 // it changes many times per second, and the state can have a hundred songs. Empty when there is nothing to say.

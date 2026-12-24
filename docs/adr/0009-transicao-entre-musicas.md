@@ -118,6 +118,10 @@ Uma mixagem salva não muda sozinha, porque tudo o que ela usa para tocar está 
 ### 5. Mudar enquanto toca
 - **Preparo:** as duas próximas músicas são esticadas antes. Uma troca passa a nova para a frente.
 - **Até quando:** até 2 s antes de a transição começar (sugestão; a troca mais lenta medida levou 0,8 s). Depois disso ela termina como está, e a mudança vale para a seguinte. Desfazer e refazer têm o mesmo limite.
+- **“Próxima” sai no próximo compasso.** O dono do projeto decidiu em 2026-12-24 que a espera curta vale mais que a frase inteira, então a música atual pode sair no meio de uma. A troca automática, no fim da música, continua no início de um bloco.
+  - A troca é do tipo de sempre, só que mais curta: 8 batidas juntas, ou a Subida de 4. No pior caso, ela começa 4,7 s depois do clique a 90 BPM, 3,9 s a 124 e 3,4 s a 174, já com os 2 s acima. Se não há um compasso firme logo adiante, entra a troca de 3 s, sem alinhar e sem esperar.
+  - **Metade de cada música.** Uma troca dura no máximo metade do que cada música toca. No botão “Próxima” isso vale só para a que entra, porque a que sai pode ter tocado pouco. Em troca, ela termina de entrar antes de sair.
+  - **Velocidade.** A próxima mantém a velocidade do arquivo que já está pronto, se as batidas ficarem a até 35 ms. Em pares simulados, medir de novo em cada ponto de saída daria de 5 a 19 velocidades por par, e cada arquivo novo leva alguns segundos.
 - **O que já tocou não muda.** A regra é da Sala (`mix/`), não do barramento, porque no Estúdio a pessoa edita qualquer ponto.
 - **Se a próxima não está pronta**, porque falta ler, analisar ou esticar, o app adia a entrada, um bloco por vez, enquanto a atual tiver blocos (pergunta 3). Depois valem as três saídas de `engenharia.md`: outra música pronta, a próxima na velocidade original com fade, ou uma saída suave com aviso.
 - **Arquivos abertos:** o motor só solta um arquivo com o som parado. Hoje, tirar da lista uma mídia em uso interrompe a música atual: de 9 a 15 ms em 11 de 12 vezes, e 164 ms em uma.

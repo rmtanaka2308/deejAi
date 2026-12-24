@@ -1,9 +1,11 @@
 #include "TransitionChoices.h"
 
 #include "Passage.h"
+#include "Ruler.h"
 
 #include <algorithm>
 #include <cmath>
+#include <span>
 #include <utility>
 
 namespace deejai::mix
@@ -75,11 +77,12 @@ void setUsual(TransitionChoice &choice, double wanted)
 }
 
 // Takes out the durations that are too long for one of the songs, and says which one.
-std::optional<Song> dropLongOnes(TransitionChoice &choice, const SongToMix &outgoing, const SongToMix &incoming)
+std::optional<Song> dropLongOnes(TransitionChoice &choice, const SongToMix &outgoing, const SongToMix &incoming,
+                                 bool asked = false)
 {
     std::optional<Song> brief;
     std::erase_if(choice.durations, [&](const Duration &duration) {
-        const auto song = tooShort(*passageOf(duration.plan, outgoing.song.clip.speed), outgoing, incoming);
+        const auto song = tooShort(*passageOf(duration.plan, outgoing.song.clip.speed), outgoing, incoming, asked);
         brief = song ? song : brief;
         return song.has_value();
     });
@@ -94,9 +97,69 @@ std::optional<Song> dropLongOnes(TransitionChoice &choice, const SongToMix &outg
         choice.reason = isTooShort(*brief) + " para uma troca mais longa.";
     return brief;
 }
+
+// Whether the outgoing song starts to change less than one step of the grid of kEarlyGrid after `from`.
+bool isNext(const Duration &duration, double from, const SongToMix &outgoing)
+{
+    const double fall = passageOf(duration.plan, outgoing.song.clip.speed)->fall;
+    const auto *together = std::get_if<AlignedTransition>(&duration.plan);
+    const double bpm = together ? together->outgoingBpm : std::get<FadeTransition>(duration.plan).outgoingBpm;
+    return fall >= from && fall < from + kEarlyGrid * 60 * outgoing.analysis.sampleRate / bpm;
+}
+
+// Moves the durations to the first place where they fit after `from`, in samples of the original of the outgoing song,
+// and takes out the others. The ones that already start there stay.
+void leaveEarly(TransitionChoice &choice, double from, std::span<const double> speeds, const SongToMix &outgoing,
+                const SongToMix &incoming)
+{
+    const auto taken = std::erase_if(choice.durations, [&](Duration &duration) {
+        if (isNext(duration, from, outgoing))
+            return false;
+        duration.plan =
+            planEarlier(duration.plan, outgoing.analysis, incoming.analysis, from, speeds, outgoing.song.clip.speed);
+        return std::holds_alternative<Refusal>(duration.plan);
+    });
+    if (taken == 0)
+        return;
+    choice.reason = "Falta na música atual um trecho firme mais longo.";
+    if (choice.durations.empty())
+    {
+        choice.reason.reset();
+        choice.blocked = "Falta na música atual um trecho firme longo o bastante.";
+    }
+}
+
+// Keeps the durations that fit in what the songs play, and chooses the usual one. With `from` the outgoing song leaves
+// as soon as it can after it, and `early` is the usual duration. Says which song is too short for some duration.
+std::optional<Song> settle(TransitionChoice &choice, double wanted, double early, const SongToMix &outgoing,
+                           const SongToMix &incoming, const std::optional<double> &from)
+{
+    if (choice.durations.empty())
+        return {};
+    auto atTheEnd = choice;
+    auto brief = dropLongOnes(atTheEnd, outgoing, incoming);
+    setUsual(atTheEnd, wanted);
+    if (!from)
+    {
+        choice = std::move(atTheEnd);
+        return brief;
+    }
+    const auto &usual = atTheEnd.usual ? *std::ranges::find(atTheEnd.durations, *atTheEnd.usual, &Duration::beats)
+                                       : choice.durations.front();
+    const bool stays = atTheEnd.usual && isNext(usual, *from, outgoing);
+    // The first speed is the one of the file that is ready. The other is on the grid of the project, as the clip will
+    // be, so building again changes nothing.
+    const double speeds[]{incoming.song.clip.speed,
+                          quantizeDouble(passageOf(usual.plan, outgoing.song.clip.speed)->speed)};
+    leaveEarly(choice, *from, speeds, outgoing, incoming);
+    brief = dropLongOnes(choice, outgoing, incoming, true);
+    setUsual(choice, stays ? *atTheEnd.usual : early);
+    return brief;
+}
 } // namespace
 
-TransitionChoices transitionChoices(const SongToMix &outgoing, const SongToMix &incoming)
+TransitionChoices transitionChoices(const SongToMix &outgoing, const SongToMix &incoming, double projectBpm,
+                                    const std::optional<std::int64_t> &from)
 {
     const auto &out = outgoing.analysis, &in = incoming.analysis;
     const double rate = out.sampleRate, outgoingSpeed = outgoing.song.clip.speed;
@@ -147,10 +210,14 @@ TransitionChoices transitionChoices(const SongToMix &outgoing, const SongToMix &
     }
     else
         fade.blocked = together.blocked.value_or("As velocidades são parecidas, e as duas já tocam no mesmo ritmo.");
-    const auto briefTogether = dropLongOnes(together, outgoing, incoming),
-               briefFade = dropLongOnes(fade, outgoing, incoming);
-    setUsual(together, keysMatch ? 16 : 8);
-    setUsual(fade, 4);
+    std::optional<double> leave;
+    if (from)
+    {
+        const auto ruler = rulerOf(out.sampleRate, projectBpm);
+        leave = ruler.sourceAt(outgoing.song.clip, static_cast<double>(earliestExit(outgoing.song, ruler, *from)));
+    }
+    const auto briefTogether = settle(together, keysMatch ? 16 : 8, kEarlyBeats, outgoing, incoming, leave),
+               briefFade = settle(fade, 4, kEarlyFadeBeats, outgoing, incoming, leave);
 
     TransitionChoices choices;
     auto crossfade = together;
@@ -163,11 +230,11 @@ TransitionChoices transitionChoices(const SongToMix &outgoing, const SongToMix &
         const double bpm = out.beats.bpm > 0 ? out.beats.bpm : Tempo{}.bpm;
         const double beats = kShortCrossfadeSeconds * bpm * outgoingSpeed / 60;
         const int seconds = static_cast<int>(std::lround(kShortCrossfadeSeconds));
-        crossfade = {
-            .durations = {{beats, seconds, brief ? Refusal{RefusalReason::NoWholeBlock, *brief, {}} : plans.at(8)}},
-            .usual = beats,
-            .reason = brief ? isTooShort(*brief) + " para uma troca mais longa."
-                            : "Sem alinhar as batidas, uma troca mais longa soaria fora do ritmo."};
+        const Refusal noPlace{RefusalReason::NoWholeBlock, brief.value_or(Song::Outgoing), {}};
+        crossfade = {.durations = {{beats, seconds, block == 0 ? plans.at(8) : noPlace}},
+                     .usual = beats,
+                     .reason = brief ? isTooShort(*brief) + " para uma troca mais longa."
+                                     : "Sem alinhar as batidas, uma troca mais longa soaria fora do ritmo."};
         choices.best = TransitionType::Crossfade;
         choices.reason = brief ? isTooShort(*brief) + " para uma troca no ritmo."
                                : "Não dá para alinhar as batidas, e uma troca curta disfarça isso.";

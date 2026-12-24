@@ -4,6 +4,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
+#include <juce_core/juce_core.h>
 #include <memory>
 #include <stdexcept>
 #include <utility>
@@ -241,6 +242,8 @@ const char *kindName(JobKind kind)
         return "analyze_media";
     case JobKind::StretchMedia:
         return "stretch_media";
+    case JobKind::MeasureMedia:
+        return "measure_media";
     case JobKind::SelfTest:
         return "self_test";
     }
@@ -261,6 +264,10 @@ Json encodeResult(const JobResult &result)
         Json operator()(const StretchJobResult &r) const
         {
             return Object{{"kind", "stretch_media"}, {"mediaId", r.mediaId}, {"speed", r.speed}};
+        }
+        Json operator()(const MeasureJobResult &r) const
+        {
+            return Object{{"kind", "measure_media"}, {"mediaId", r.mediaId}};
         }
         Json operator()(const SelfTestResult &r) const
         {
@@ -428,10 +435,25 @@ Json encodeDetail(const SongAnalyses::Detail &detail)
                   {"blocks8", pairs(detail.blocks8)},   {"blocks16", pairs(detail.blocks16)},
                   {"blocks32", pairs(detail.blocks32)}, {"energy", pairs(detail.energy)}};
 }
-// Returns false when the request is not about analyses.
-bool dispatchAnalysis(const CommandBus &bus, const SongAnalyses *analyses, const Json &request, Object &response)
+Json encodeSpectrum(const Id &mediaId, const SongAnalyses::Spectrum &spectrum)
 {
-    if (request["op"].str() != "readAnalysis")
+    Object result{{"mediaId", mediaId}, {"state", analysisState(spectrum.state)}};
+    if (spectrum.state == SongAnalyses::State::Ready)
+    {
+        result.emplace("stepsPerSecond", spectrum.stepsPerSecond);
+        result.emplace("firstStep", spectrum.firstStep);
+        result.emplace("edgesHz", Array(spectrum.edgesHz.begin(), spectrum.edgesHz.end()));
+        result.emplace("unitDb", spectrum.unitDb);
+        // Thousands of small numbers: as a list they would take over twice as much, and longer to read.
+        result.emplace("levels", juce::Base64::toBase64(spectrum.levels.data(), spectrum.levels.size()).toStdString());
+    }
+    return result;
+}
+// Returns false when the request is not about analyses.
+bool dispatchAnalysis(const CommandBus &bus, SongAnalyses *analyses, const Json &request, Object &response)
+{
+    const auto &op = request["op"].str();
+    if (op != "readAnalysis" && op != "readSpectrum")
         return false;
     if (analyses == nullptr)
         throw Error{"Unavailable", "op", "Analyses are not available here"};
@@ -446,6 +468,11 @@ bool dispatchAnalysis(const CommandBus &bus, const SongAnalyses *analyses, const
                                     static_cast<std::int64_t>(request["range"]["endSample"].number())};
         if (range->startSample >= range->endSample)
             throw Error{codeName(ErrorCode::InvalidValue), "range", "The range must end after it starts"};
+    }
+    if (op == "readSpectrum")
+    {
+        response.emplace("spectrum", encodeSpectrum(mediaId, analyses->readSpectrum(mediaId, *range)));
+        return true;
     }
     const auto status = analyses->read(mediaId, range);
     Object analysis{{"mediaId", mediaId}, {"state", analysisState(status.state)}};
@@ -494,10 +521,13 @@ Object roomObject(BridgeServices &services)
 {
     // Shared by all sessions: a page that stays open must see it grow from one to the next.
     static std::uint64_t revisions = 0;
-    auto &[sent, revision] = services.roomSent;
-    if (auto now = services.room->state(); revision == 0 || now != sent)
+    auto &[sent, project, revision] = services.roomSent;
+    auto now = services.room->state();
+    auto projectNow = services.project != nullptr ? std::optional(services.project->state()) : std::nullopt;
+    if (revision == 0 || now != sent || projectNow != project)
     {
         sent = std::move(now);
+        project = std::move(projectNow);
         revision = ++revisions;
     }
     Object blocked;
@@ -528,6 +558,13 @@ Object roomObject(BridgeServices &services)
                   {"blocked", std::move(blocked)},
                   {"queue", std::move(queue)},
                   {"notices", std::move(notices)}};
+    if (project)
+    {
+        Object known{{"unsaved", project->unsaved}, {"saving", project->saving}};
+        if (project->name)
+            known.emplace("name", *project->name);
+        result.emplace("project", std::move(known));
+    }
     if (!played.empty())
         result.emplace("played", std::move(played));
     if (const auto &playback = sent.playback)
@@ -549,6 +586,7 @@ Object roomObject(BridgeServices &services)
 // The only reason for the app to have no Sala.
 constexpr auto noRoom = "O motor de som não abriu. Reinicie o deejAi e tente de novo.";
 constexpr auto noSongChooser = "Não dá para escolher músicas agora.";
+constexpr auto noProject = "Não dá para salvar agora.";
 Error unavailable(const char *message)
 {
     return {"Unavailable", "action", message};
@@ -736,6 +774,37 @@ void chooseSongs(CommandBus &bus, BridgeServices &services, BridgeServices::Song
             throw Error{codeName(ErrorCode::InternalError), "action", noSongChooser};
     }
 }
+// Returns false when the request is not about saving.
+bool saveProject(CommandBus &bus, BridgeServices &services, const Json &request,
+                 const std::function<void(std::string)> &reply)
+{
+    const auto &op = request["op"].str();
+    if (op != "saveProject" && op != "saveProjectAs")
+        return false;
+    if (services.project == nullptr)
+        throw unavailable(noProject);
+    const std::weak_ptr<BridgeServices::PickerState> session = services.picker;
+    auto done = [&bus, &services, session, reply](const ProjectControl::Saved &saved) {
+        // Once the session is gone, the bus and the services may be gone too.
+        if (session.expired())
+            return;
+        using Outcome = ProjectControl::Saved::Outcome;
+        if (saved.outcome == Outcome::Failed)
+            return reply(failure(bus, {"SaveFailed", "op", saved.message}));
+        auto response = state(bus);
+        if (saved.outcome == Outcome::GaveUp)
+            response.emplace("cancelled", true);
+        else if (services.room != nullptr)
+            response.emplace("room", roomObject(services));
+        response.emplace("ok", true);
+        reply(encode(std::move(response)));
+    };
+    if (op == "saveProject")
+        services.project->save(std::move(done));
+    else
+        services.project->saveAs(std::move(done));
+    return true;
+}
 } // namespace
 std::string handleRequest(CommandBus &bus, std::string_view text, JobManager *jobs)
 {
@@ -757,6 +826,8 @@ void handleRequest(CommandBus &bus, std::string_view text, BridgeServices &servi
             openPicker(bus, services, reply);
             return;
         }
+        if (saveProject(bus, services, request, reply))
+            return;
         if (const auto source = songSource(request))
         {
             chooseSongs(bus, services, *source, reply);
@@ -802,11 +873,12 @@ std::string encodeRoom(BridgeServices &services)
 }
 std::string encodeRoomReading(BridgeServices &services)
 {
-    const auto &[sent, revision] = services.roomSent;
+    const auto &sent = services.roomSent.state;
     const auto song = std::ranges::find(sent.queue, true, &room::QueuedSong::reading);
     const auto progress = readingProgress(services);
     if (song == sent.queue.end() || !progress)
         return {};
-    return wire::encode(Object{{"revision", revision}, {"songId", song->song.id}, {"progress", *progress}});
+    return wire::encode(
+        Object{{"revision", services.roomSent.revision}, {"songId", song->song.id}, {"progress", *progress}});
 }
 } // namespace deejai

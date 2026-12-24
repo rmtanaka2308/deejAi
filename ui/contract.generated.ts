@@ -378,6 +378,12 @@ export type ReadAnalysisRequest = {
   range?: SampleRange
 }
 
+export type ReadSpectrumRequest = {
+  op: "readSpectrum"
+  mediaId: string
+  range: SampleRange
+}
+
 export type RoomPlay = {
   kind: "play"
 }
@@ -430,11 +436,19 @@ export type RoomRequest = {
   action: RoomOperation
 }
 
+export type SaveProjectRequest = {
+  op: "saveProject"
+}
+
+export type SaveProjectAsRequest = {
+  op: "saveProjectAs"
+}
+
 export type ReadRoomRequest = {
   op: "readRoom"
 }
 
-export type Request = ExecuteRequest | ExecuteGroupRequest | BeginTransactionRequest | CommitTransactionRequest | UndoRequest | RedoRequest | ReadProjectRequest | StartJobRequest | ListJobsRequest | CancelJobRequest | PlayRequest | PauseRequest | StopRequest | SeekRequest | ReadTransportRequest | ReadAnalysisRequest | ChooseMediaFileRequest | ReadRoomRequest | RoomRequest
+export type Request = ExecuteRequest | ExecuteGroupRequest | BeginTransactionRequest | CommitTransactionRequest | UndoRequest | RedoRequest | ReadProjectRequest | StartJobRequest | ListJobsRequest | CancelJobRequest | PlayRequest | PauseRequest | StopRequest | SeekRequest | ReadTransportRequest | ReadAnalysisRequest | ReadSpectrumRequest | ChooseMediaFileRequest | ReadRoomRequest | RoomRequest | SaveProjectRequest | SaveProjectAsRequest
 
 export type Mixer = {
   volumeDb: VolumeDb
@@ -527,7 +541,7 @@ export type ProjectSnapshot = {
   queue?: Array<QueueEntry>
 }
 
-export type ErrorCode = "InvalidId" | "DuplicateId" | "NotFound" | "InvalidValue" | "OutOfRange" | "Overflow" | "InvalidTarget" | "CircularRoute" | "EmptyGroup" | "GroupAlreadyActive" | "NoActiveGroup" | "ReentrancyNotAllowed" | "SessionChanged" | "JobUnavailable" | "MediaUnreadable" | "MediaWriteFailed" | "AudioUnavailable" | "AudioEngineUnavailable" | "AnalysisUnavailable" | "HistoryRefused" | "Unavailable" | "InternalError" | "InvalidJson" | "InvalidUtf8" | "TooLarge" | "TooDeep" | "MissingField" | "UnknownField" | "WrongType" | "UnknownOperation" | "UnknownCommand"
+export type ErrorCode = "InvalidId" | "DuplicateId" | "NotFound" | "InvalidValue" | "OutOfRange" | "Overflow" | "InvalidTarget" | "CircularRoute" | "EmptyGroup" | "GroupAlreadyActive" | "NoActiveGroup" | "ReentrancyNotAllowed" | "SessionChanged" | "JobUnavailable" | "MediaUnreadable" | "MediaWriteFailed" | "AudioUnavailable" | "AudioEngineUnavailable" | "AnalysisUnavailable" | "HistoryRefused" | "SaveFailed" | "Unavailable" | "InternalError" | "InvalidJson" | "InvalidUtf8" | "TooLarge" | "TooDeep" | "MissingField" | "UnknownField" | "WrongType" | "UnknownOperation" | "UnknownCommand"
 
 export type CommandError = {
   code: ErrorCode
@@ -602,7 +616,7 @@ export type ChangeEvent = {
   changes?: ProjectChanges
 }
 
-export type JobKind = "self_test" | "import_media" | "analyze_media" | "stretch_media"
+export type JobKind = "self_test" | "import_media" | "analyze_media" | "stretch_media" | "measure_media"
 
 export type JobState = "queued" | "running" | "done" | "failed" | "cancelled"
 
@@ -628,7 +642,12 @@ export type StretchJobResult = {
   speed: number
 }
 
-export type JobResult = SelfTestResult | ImportResult | AnalyzeJobResult | StretchJobResult
+export type MeasureJobResult = {
+  kind: "measure_media"
+  mediaId: string
+}
+
+export type JobResult = SelfTestResult | ImportResult | AnalyzeJobResult | StretchJobResult | MeasureJobResult
 
 export type JobSubject = {
   mediaId: string
@@ -696,6 +715,16 @@ export type SongAnalysis = {
   detail?: AnalysisDetail
 }
 
+export type SongSpectrum = {
+  mediaId: string
+  state: "none" | "pending" | "ready"
+  stepsPerSecond?: number
+  firstStep?: Index
+  edgesHz?: Array<number>
+  unitDb?: number
+  levels?: string
+}
+
 export type RoomSong = {
   id: string
   name: string
@@ -754,8 +783,15 @@ export type RoomBlocked = {
   redo?: string
 }
 
+export type RoomProject = {
+  name?: string
+  unsaved: boolean
+  saving: boolean
+}
+
 export type RoomStatus = {
   revision: Index
+  project?: RoomProject
   blocked: RoomBlocked
   playback?: RoomPlayback
   played?: Array<RoomSong>
@@ -774,6 +810,7 @@ export type Success = {
   jobsRevision?: Index
   transport?: TransportStatus
   analysis?: SongAnalysis
+  spectrum?: SongSpectrum
   room?: RoomStatus
   path?: string
   cancelled?: true

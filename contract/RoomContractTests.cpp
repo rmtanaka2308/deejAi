@@ -80,6 +80,28 @@ struct FakeRoom final : room::Control
     }
 };
 
+struct FakeProject final : ProjectControl
+{
+    State current;
+    std::vector<std::string> calls;
+    Answer done;
+
+    State state() const override
+    {
+        return current;
+    }
+    void save(Answer answer) override
+    {
+        calls.push_back("save");
+        done = std::move(answer);
+    }
+    void saveAs(Answer answer) override
+    {
+        calls.push_back("saveAs");
+        done = std::move(answer);
+    }
+};
+
 struct Session
 {
     CommandBus bus;
@@ -375,5 +397,71 @@ TEST_CASE("Without a Sala, its requests are refused with a message ready to show
     closed.services.chooseSongs = [](Source, auto) { throw std::runtime_error("0x80070005"); };
     refused(closed.ask(request(R"({"kind":"addSongs"})")), "InternalError", noChooser);
     CHECK(room.calls.empty());
+}
+
+TEST_CASE("The page knows the name of the project and hears how each save ended", "[project]")
+{
+    using Outcome = ProjectControl::Saved::Outcome;
+    FakeRoom room;
+    FakeProject project;
+    Session session(&room);
+    // Without the service there is nothing to show, and the page hides the menu.
+    CHECK_FALSE(session.ask(readRoom)["room"].has("project"));
+    session.services.project = &project;
+    const auto shown = [&] { return encode(session.ask(readRoom)["room"]["project"]); };
+    const auto revision = [&] { return parse(encodeRoom(session.services))["revision"].number(); };
+    CHECK(shown() == R"({"saving":false,"unsaved":false})");
+    const auto before = revision();
+    project.current = {"Fim de tarde", true, true};
+    CHECK(revision() > before);
+    CHECK(shown() == R"({"name":"Fim de tarde","saving":true,"unsaved":true})");
+
+    for (const auto &[op, call] : {std::pair{"saveProject", "save"}, std::pair{"saveProjectAs", "saveAs"}})
+    {
+        INFO(op);
+        const auto finish = [&](const ProjectControl::Saved &saved) {
+            project.calls.clear();
+            project.done = nullptr;
+            session.answers.clear();
+            session.send(R"({"op":")" + std::string(op) + R"("})");
+            REQUIRE(project.calls == std::vector<std::string>{call});
+            REQUIRE(session.answers.empty());
+            // The page may do anything else meanwhile.
+            CHECK(session.ask(readRoom)["ok"].boolean());
+            session.answers.clear();
+            project.done(saved);
+            REQUIRE(session.answers.size() == 1);
+            return session.answers[0];
+        };
+        project.current = {"Fim de tarde", false, false};
+        const auto done = finish({Outcome::Done, {}});
+        CHECK(done["ok"].boolean());
+        CHECK_FALSE(done.has("cancelled"));
+        CHECK(encode(done["room"]["project"]) == R"({"name":"Fim de tarde","saving":false,"unsaved":false})");
+        const auto gaveUp = finish({Outcome::GaveUp, {}});
+        CHECK(gaveUp["ok"].boolean());
+        CHECK(gaveUp["cancelled"].boolean());
+        refused(finish({Outcome::Failed, "Escolha outro lugar."}), "SaveFailed", "Escolha outro lugar.");
+    }
+    // Saving is not an edit.
+    CHECK(session.bus.revision() == 0);
+    CHECK_FALSE(session.bus.canUndo());
+}
+
+TEST_CASE("A save that nobody can do is refused, and one that ends after the session closed goes nowhere", "[project]")
+{
+    for (const auto *op : {R"({"op":"saveProject"})", R"({"op":"saveProjectAs"})"})
+    {
+        FakeRoom room;
+        FakeProject project;
+        auto session = std::make_unique<Session>(&room);
+        refused(session->ask(op), "Unavailable", "Não dá para salvar agora.");
+        session->services.project = &project;
+        session->send(op);
+        REQUIRE(project.done);
+        session.reset();
+        // It would write to freed memory if it still used the session.
+        project.done({});
+    }
 }
 } // namespace

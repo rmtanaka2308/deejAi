@@ -3,6 +3,8 @@
 #include "CommandBridge.h"
 #include "PlaybackSession.h"
 #include "ProjectAnalyses.h"
+#include "ProjectSaver.h"
+#include "ProjectSession.h"
 #include "ProjectStretches.h"
 #include "Room.h"
 #include "SessionFolder.h"
@@ -22,7 +24,7 @@ namespace deejai
 class AppBrowser final : public Browser
 {
   public:
-    AppBrowser(const Browser::Options &options, CommandBus &session, BridgeServices &offered);
+    AppBrowser(const Browser::Options &options, ProjectSession &project, BridgeServices &offered);
 
     // While the browser is hidden, these wait and go out when it shows again.
     void publish(const juce::String &text);
@@ -41,7 +43,7 @@ class AppBrowser final : public Browser
     {
     }
 
-    CommandBus &bus;
+    ProjectSession &session;
     BridgeServices &services;
     juce::String pendingChange;
     std::vector<std::pair<std::string, juce::String>> pendingJobs;
@@ -75,19 +77,26 @@ class App : public juce::JUCEApplication, private juce::AsyncUpdater
     virtual void publishChange(AppBrowser &target, std::uint64_t revision, const juce::String &text);
     virtual void publishJob(AppBrowser &target, const std::string &id, const juce::String &text);
     virtual void publishRoom(AppBrowser &target);
+    // Where the songs are while the project was never saved.
     virtual std::filesystem::path projectDirectory() const;
     virtual void chooseSongs(BridgeServices::SongSource source,
                              std::function<void(std::optional<std::vector<std::string>>)> done);
+    // Asks for the name and the place of the project. Answers with the new folder, or nullopt when the person gives up.
+    virtual void chooseProjectFolder(const std::string &suggestedName,
+                                     std::function<void(std::optional<std::filesystem::path>)> done);
     virtual JobManager::Preparation prepareSelfTestJob(const SelfTestJob &job);
 
-    CommandBus bus;
+    // Of the open project, until shutdown().
+    CommandBus &bus() const;
 
   private:
+    static std::unique_ptr<ProjectSession> createSession();
     void chooseMediaFile(std::function<void(std::optional<std::string>)> done);
     void startPlayback();
     void startStretches();
     void startJobManager();
     void startRoom();
+    void updateRoom();
     void jobChanged(const JobStatus &status);
     void handleAsyncUpdate() override;
 
@@ -96,6 +105,9 @@ class App : public juce::JUCEApplication, private juce::AsyncUpdater
     ObserverToken observer = 0;
     // Outlives everything that reads or writes in it.
     std::unique_ptr<storage::SessionFolder> sessionFolder;
+    // The open project. When it goes, it waits for a save that is still running.
+    std::unique_ptr<ProjectSession> session = createSession();
+    std::unique_ptr<ProjectSaver> saver;
     std::unique_ptr<JobManager> jobs;
     // Goes away after the engine, which has their files open, and before the jobs. Missing without the engine.
     std::unique_ptr<media::ProjectStretches> stretches;
@@ -104,10 +116,14 @@ class App : public juce::JUCEApplication, private juce::AsyncUpdater
     std::unique_ptr<media::ProjectAnalyses> analyses;
     // Missing when the sound engine did not start.
     std::unique_ptr<deejai::room::Room> room;
-    juce::TimedCallback roomClock{[this] { room->update(); }};
+    // The page has something new to show, in the Sala or in the project.
+    bool roomChanged = false;
+    // Only how much of the file being read is done.
+    bool roomProgressed = false;
+    juce::TimedCallback roomClock{[this] { updateRoom(); }};
     // Destroyed before the bus, so a late picker answer is dropped.
     BridgeServices services;
-    std::unique_ptr<juce::FileChooser> chooser;
+    std::unique_ptr<juce::FileChooser> chooser, folderChooser;
     std::unique_ptr<juce::DocumentWindow> window;
     std::unique_ptr<SongFiles> songFiles;
 };

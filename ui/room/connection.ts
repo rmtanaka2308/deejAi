@@ -46,7 +46,7 @@ function parse(text: string): RoomStatus {
 /** What the screen can ask today. The other actions belong to parts that it still hides. */
 function toRequest(action: RoomAction): Request | undefined {
   switch (action.type) {
-    case 'undo': case 'redo': return { op: action.type }
+    case 'undo': case 'redo': case 'saveProject': case 'saveProjectAs': return { op: action.type }
     case 'play': case 'pause': case 'next': case 'addSongs': case 'addFolder': case 'addDragged':
     case 'moveSong': case 'removeSong': case 'retryNotice': case 'dismissNotice': {
       const { type, ...rest } = action
@@ -78,9 +78,10 @@ export function createRoom(transport: Transport) {
 
   function draw() {
     if (!active || !status && !refusal) return
-    const { blocked, playback, played, queue, notices }: Omit<RoomStatus, 'revision'> =
+    const { project, blocked, playback, played, queue, notices }: Omit<RoomStatus, 'revision'> =
       status ?? { blocked: {}, queue: [], notices: [] }
     const next: RoomState = { blocked, queue, notices: refusal ? [...notices, refusal] : notices }
+    if (project) next.project = project
     if (playback) next.playback = place(playback, sound)
     if (played) next.played = played
     if (drags) next.dropping = true
@@ -194,7 +195,8 @@ export function createRoom(transport: Transport) {
     else if (!response.ok) {
       const { code, message } = response.error
       // Only these messages are ready to show. The others are for programmers.
-      refuse(code, request.op === 'room' || code === 'HistoryRefused' ? message : undefined)
+      const ready = ['room', 'saveProject', 'saveProjectAs'].includes(request.op) || code === 'HistoryRefused'
+      refuse(code, ready ? message : undefined)
     } else {
       receive(response.room)
       draw()

@@ -7,6 +7,7 @@
 #include <catch2/generators/catch_generators.hpp>
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
@@ -440,4 +441,48 @@ TEST_CASE("Options out of range and songs at different rates are errors", "[tran
         CHECK_THROWS_AS(planTransition(song.analysis, song.analysis, {}, speed), std::invalid_argument);
     CHECK_THROWS_AS(volumeRise(4, 4), std::invalid_argument);
     CHECK_THROWS_AS(volumeFall(4, 3), std::invalid_argument);
+}
+
+TEST_CASE("At a speed that is not quite theirs, the songs are closest in the middle of an early transition",
+          "[transition]")
+{
+    const auto a = steadySong(120), b = steadySong(123);
+    const auto usual = planTransition(a.analysis, b.analysis, {.beats = 8});
+    // 1% off is 17 ms on both ends of 8 beats, and would be 34 ms on one of them.
+    const double speed = 120.0 / 123 * GENERATE(0.99, 1.01);
+    const auto plan = planEarlier(usual, a.analysis, b.analysis, a.beats[21], std::array{speed});
+    REQUIRE(std::holds_alternative<AlignedTransition>(plan));
+    const auto &early = std::get<AlignedTransition>(plan);
+    CHECK(early.incomingSpeed == speed);
+    CHECK(closestBeat(a, static_cast<double>(early.outgoingStart)) == 24);
+    const auto entering = closestBeat(b, static_cast<double>(early.incomingStart));
+    const auto apart = [&](std::size_t beat) {
+        const double heard =
+            early.entrySample + (b.beats[entering + beat] - static_cast<double>(early.incomingStart)) / speed;
+        return heard - a.beats[24 + beat];
+    };
+    // Each mark is up to 10 ms from its beat.
+    CHECK(std::abs(apart(0) + apart(7)) / 2 < 0.01 * rate);
+    CHECK(std::abs(apart(7) - apart(0)) > 0.03 * rate);
+}
+
+TEST_CASE("An early transition does not cross a place where the bars are not firm", "[transition]")
+{
+    // Beats 28 to 35 are the next ones for both: together from the first, or with the fall from beat 31.
+    const auto [bpm, asked] = GENERATE(std::pair{123.0, 25}, std::pair{150.0, 28});
+    CAPTURE(bpm);
+    auto a = steadySong(120);
+    const auto b = steadySong(bpm);
+    const auto usual = planTransition(a.analysis, b.analysis, {.beats = 8, .sharedBeats = 4});
+    const auto early = [&] {
+        return planEarlier(usual, a.analysis, b.analysis, a.beats[static_cast<std::size_t>(asked)],
+                           std::array{120.0 / 123});
+    };
+    REQUIRE(!std::holds_alternative<Refusal>(early()));
+    REQUIRE(std::erase_if(a.analysis.grid.blocks8, [&](const auto &block) {
+                return closestBeat(a, static_cast<double>(block.startSample)) == 32;
+            }) == 1);
+    const auto refused = early();
+    REQUIRE(std::holds_alternative<Refusal>(refused));
+    CHECK(std::get<Refusal>(refused).reason == RefusalReason::NoWholeBlock);
 }

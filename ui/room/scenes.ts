@@ -12,7 +12,7 @@ const queued = (song: Song): QueuedSong =>
 const peaks = Array.from({ length: 240 }, (_, i) => (4 + Math.abs(Math.sin(i * 0.14) * 18) + (i * 37 % 23)) / 44)
 
 const playing: RoomState = {
-  project: { name: 'Fim de tarde', unsaved: false },
+  project: { name: 'Fim de tarde', unsaved: false, opens: true },
   blocked: {},
   playback: { state: 'playing', song: mare, position: 144, peaks },
   queue: [brisa, lume, pulso].map(queued),
@@ -81,7 +81,7 @@ export const scenes = {
   empty: {
     title: 'Vazia',
     state: {
-      ...calm, project: { unsaved: false }, playback: undefined, queue: [],
+      ...calm, project: { unsaved: false, opens: true }, playback: undefined, queue: [],
       blocked: { undo: 'Nada para desfazer.', redo: 'Nada para refazer.' },
     },
   },
@@ -156,7 +156,7 @@ export const scenes = {
     title: 'Ações que não podem acontecer agora',
     state: {
       ...calm,
-      project: { name: 'Fim de tarde', unsaved: true },
+      project: { name: 'Fim de tarde', unsaved: true, opens: true },
       blocked: {
         undo: 'Este trecho já tocou. Pause a música para desfazer.',
         redo: 'Nada para refazer.',
@@ -165,6 +165,7 @@ export const scenes = {
       queue: [{ ...queued(brisa), blocked: 'A troca para esta música já vai começar.' }, queued(lume), queued(pulso)],
     },
   },
+  closing: { title: 'Pergunta antes de fechar', state: { ...calm, project: { name: 'Fim de tarde', unsaved: true } } },
   first: { title: 'Primeira versão', state: first(calm) },
   firstEmpty: { title: 'Primeira versão · vazia', state: nothing },
   dropping: { title: 'Primeira versão · arrastando arquivos', state: { ...nothing, dropping: true } },

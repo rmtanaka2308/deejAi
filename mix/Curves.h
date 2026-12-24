@@ -18,4 +18,6 @@ Curve bassCurve(Curve shape);
 // The song without what a transition left in its curves where it enters, or where it leaves. The clip stays as it is.
 MixSong withoutEntryCurves(MixSong song);
 MixSong withoutExitCurves(MixSong song);
+// The beat of the project from which the song plays whole and alone, after the transition that it entered by.
+double entryEnd(const MixSong &song);
 } // namespace deejai::mix

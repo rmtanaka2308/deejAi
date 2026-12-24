@@ -51,7 +51,7 @@ TransitionChoices transitionChoices(const deejai::media::AudioAnalysis &outgoing
     const auto whole = [](const auto &analysis, double speed) {
         return SongToMix{analysis, {{.lengthSamples = analysis.durationSamples, .speed = speed}, {}}};
     };
-    return deejai::mix::transitionChoices(whole(outgoing, outgoingSpeed), whole(incoming, 1));
+    return deejai::mix::transitionChoices(whole(outgoing, outgoingSpeed), whole(incoming, 1), 120);
 }
 
 // Whether planTransition accepts it and the songs, which play whole, are twice as long as their passages.

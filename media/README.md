@@ -115,6 +115,34 @@ Qualquer outro arquivo é ignorado, a análise é refeita e ele é substituído.
 - **Prioridade baixa:** a música pode estar tocando. A thread da análise tem prioridade abaixo do normal, e as do ONNX Runtime seguem a de quem chama. No Linux isso já acontece; no Windows, `BeatAnalysis.cpp` cria essas threads para copiar a prioridade.
 - **Cancelar** a qualquer momento é seguro, porque o cache só recebe arquivos inteiros.
 
+## Som por faixa, para as barras da Sala (`Spectrum.h` e `ProjectSpectra.h`)
+
+A Sala desenha barras que acompanham a música (RF-30): graves de um lado, agudos do outro. `prepareSpectrum` mede uma vez a força do som em cada barra ao longo da música, e a página só busca o trecho que vai desenhar. Roda em segundo plano e nunca na thread de áudio.
+
+- **Barras:** 48, de 30 Hz a 16 kHz. As mais graves têm cerca de 20 Hz, perto do mínimo que a conta separa, e cada uma é um pouco mais larga que a anterior.
+- **Passos:** 30 por segundo. O passo `n` é o som em volta do segundo `n / 30` do arquivo.
+- **Janela:** 4096 amostras em 44,1 e 48 kHz, ou 85 a 93 ms, com o passo no centro. Mais curta, misturaria os graves. Mais longa, acenderia as barras antes de o bumbo soar.
+- **Valor:** um byte de 0,3 dB, de −60 dB (0, silêncio) a +16,5 dB. A força de cada barra é dividida pela parte das oitavas que ela cobre. Assim, um ruído rosa, que tem a mesma energia em cada oitava como a música costuma ter, desenha uma linha reta.
+- **Estéreo:** vale a média da força dos dois canais, então canais opostos não se anulam. Mono conta como dois iguais.
+- **O que não entra:** volume da faixa, fades, filtros e velocidade. É a medida do arquivo, e não do que sai na caixa.
+
+**Tamanho e cache.** São 1.440 bytes por segundo, ou 346 KB em 4 minutos. Cada música tem um arquivo `cache/espectro/<SHA-256 do original>-<taxa>.bin`. O hash é o que o projeto já guarda, então achar a medida não exige ler a música.
+
+- O arquivo traz as regras com que foi feito e uma soma de verificação. Se estiver estragado, cortado ou for de outras regras, é medido de novo e trocado. **Ao mudar as barras, os passos ou a conta, suba `DEEJAI_SPECTRUM_RULES`**, em `Spectrum.cpp`.
+- Se não der para gravar, a medida vale do mesmo jeito.
+- **Trocar à mão o WAV do projeto não refaz as barras**, porque o hash é do arquivo original. Para refazer, apague `cache/espectro` e abra o projeto de novo.
+- Um hash que não tenha a forma certa não vira nome de arquivo: a música é medida, e nada é guardado.
+
+**Quando mede.** `ProjectSpectra`, dentro de `ProjectAnalyses`, cuida das medidas de um projeto aberto:
+
+- logo depois de cada importação, sem esperar a análise, que demora bem mais;
+- em um projeto que já existia, só quando alguém pede com `readSpectrum`. Medir tudo ao abrir leria cerca de 9 GB em um projeto de 100 músicas. O último pedido passa na frente do que esperava;
+- uma por vez, na fila das importações, para sempre sobrar uma thread para a próxima leitura.
+
+Se o projeto muda de pasta, ao salvar em outro lugar, a medida que espera já lê e grava na pasta certa. A que já tinha virado trabalho guardava os caminhos de antes, então é feita de novo a partir da pasta nova. As que já estavam prontas vão junto no próprio salvamento ([storage/README](../storage/README.md)).
+
+Se a medida falha, a música toca igual e não há aviso na tela. Ela só é tentada de novo quando o projeto abre outra vez. As medidas do projeto aberto ficam na memória.
+
 ## Decisões técnicas
 
 ### Segurança para arquivos não confiáveis
