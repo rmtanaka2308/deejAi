@@ -100,5 +100,7 @@ if(BUILD_TESTING)
     add_test(NAME media.robustness COMMAND media_tests "[robustness]")
     # First, because it is by far the longest and would otherwise finish alone.
     set_tests_properties(media.analysis PROPERTIES COST 1000)
+    # The beat model starts four threads by itself (BeatAnalysis.cpp), so these take the place of four tests.
+    set_tests_properties(media.beats media.analysisJobs PROPERTIES PROCESSORS 4)
     set_tests_properties(media.formats media.errors media.robustness PROPERTIES TIMEOUT 60)
 endif()
