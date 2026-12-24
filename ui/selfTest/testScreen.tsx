@@ -4,7 +4,7 @@ import { manySongs, scenes } from '../room/scenes'
 import type { QueuedSong, RoomAction, RoomState } from '../room/state'
 import { clock } from '../room/texts'
 import { open, pass, type Expect } from './openRoom'
-import { testBars, testChange, testReading } from './testBars'
+import { testBars, testChange, testPassage, testReading } from './testBars'
 import { testColors, testPanel } from './testPanel'
 import { testPlayed } from './testPlayed'
 import { testSaveQuestion } from './testSaveQuestion'
@@ -508,8 +508,14 @@ async function testRing(expect: Expect) {
   screen.close()
 }
 
+/** The self-test program asks for one half at a time, because a slow machine could not finish both in time. */
+const halves = {
+  queue: { bar: testBar, drag: testDrag, ring: testRing, played: testPlayed, question: testSaveQuestion },
+  player: { panel: testPanel, colors: testColors, bars: testBars, change: testChange, passage: testPassage, reading: testReading },
+}
+
 /** What went wrong, one text for each problem. `started` hears the name of each test, to know where the time goes. */
-export async function testScreen(started: (name: string) => void = () => {}) {
+export async function testScreen(started: (name: string) => void = () => {}, half?: keyof typeof halves) {
   const wrong: string[] = []
   // Someone may be using the computer, with the mouse over this window. Only what the tests do counts.
   const listening = new AbortController()
@@ -519,10 +525,7 @@ export async function testScreen(started: (name: string) => void = () => {}) {
       // An element loses the focus by what the tests do, and the window by what the person does.
       if (event.isTrusted && (type !== 'blur' || event.target === window)) event.stopImmediatePropagation()
     }, { capture: true, signal: listening.signal })
-  const tests = {
-    bar: testBar, drag: testDrag, ring: testRing, played: testPlayed, question: testSaveQuestion, panel: testPanel, colors: testColors,
-    bars: testBars, change: testChange, reading: testReading,
-  }
+  const tests = half ? halves[half] : { ...halves.queue, ...halves.player }
   for (const [name, test] of Object.entries(tests)) {
     started(name)
     try {

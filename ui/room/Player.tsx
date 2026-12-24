@@ -1,5 +1,6 @@
-import { useId, type ComponentProps } from 'react'
+import { useEffect, useId, useRef, type ComponentProps } from 'react'
 import { Action } from './Action'
+import { createBars, type Scene } from './bars'
 import { seekWaits } from './rules'
 import { clock, longTransition, seconds } from './texts'
 import type { Playback, RoomAction, RoomState } from './state'
@@ -35,6 +36,17 @@ function Now({ playback, color }: { playback: Playback, color: ReturnType<typeof
   </>
 }
 
+/** The sound of the songs behind the words. The drawing asks for the levels by itself, so nothing else changes in the page. */
+function Bars(scene: Scene) {
+  const canvas = useRef<HTMLCanvasElement>(null), bars = useRef<ReturnType<typeof createBars>>(undefined)
+  useEffect(() => {
+    const made = bars.current = createBars(canvas.current!)
+    return () => made.stop()
+  }, [])
+  useEffect(() => bars.current!.show(scene))
+  return <canvas ref={canvas} aria-hidden="true" />
+}
+
 const icons = {
   play: 'M7 3.9c0-.9 1-1.5 1.8-1l12 7.9c.8.5.8 1.7 0 2.3l-12 7.9c-.8.5-1.8-.1-1.8-1z',
   pause: 'M5.5 3.5h4.5v17H5.5zM14 3.5h4.5v17H14z',
@@ -48,8 +60,8 @@ function IconAction({ name, icon, blocked, ...props }: ComponentProps<typeof Act
     <svg viewBox="0 0 24 24" aria-hidden="true"><path d={icons[icon]} /></svg></Action>
 }
 
-export function Player({ playback, queue, blocked, act }: Pick<RoomState, 'playback' | 'queue' | 'blocked'> & {
-  act: (action: RoomAction) => void
+export function Player({ playback, queue, blocked, levels, act }: Pick<RoomState, 'playback' | 'queue' | 'blocked'> & {
+  levels?: Scene['levels'], act: (action: RoomAction) => void
 }) {
   const started = playback && (playback.state !== 'stopped' || queue.every(s => s.ready)) ? playback : undefined
   const mix = started?.mix, next = queue[0]
@@ -59,7 +71,10 @@ export function Player({ playback, queue, blocked, act }: Pick<RoomState, 'playb
   const color = songColors([playback?.song, playback?.mix?.to, ...queue].filter(song => !!song))
   const [verb, action] = playback?.state === 'playing' ? ['Pausar', 'pause'] as const : ['Tocar', 'play'] as const
   const cannotPlay = action === 'play' ? blocked.play : undefined
+  const sound = ({ id }: { id: string }) => ({ id, color: color({ id }) })
   return <section className="panel player" aria-label="Reprodução">
+    {started && levels && <Bars levels={levels} playing={started.state === 'playing'}
+      song={sound(started.song)} next={mix && sound(mix.to)} part={end ? Math.min(1, point / end) : 0} />}
     <div className="now">
       {started ? <Now playback={started} color={color} /> : <Preparing playback={playback} queue={queue} />}
       {cannotPlay && <small className="below" id={whyPlay}>{cannotPlay}</small>}

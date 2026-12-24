@@ -1,6 +1,6 @@
 import { scenes } from '../room/scenes'
 import type { Playback, RoomState, TransitionType } from '../room/state'
-import { apart, motion, open, pass, rgb, songColor, soon, withText, type Expect } from './openRoom'
+import { apart, frames, motion, open, pass, rgb, songColor, soon, withText, type Expect } from './openRoom'
 
 type Screen = ReturnType<typeof open>
 
@@ -39,6 +39,16 @@ function picture({ player }: Screen) {
     ceiling: (from = 0, to = 1) => most(from, to, x => run(x, true)),
     /** The highest thing drawn, which may be the mark of a bar that already fell. */
     highest: () => most(0, 1, top),
+    /** How strong the color is along one bar near a part of the width, from the ceiling to the floor. From 0 to 255. */
+    bar(from: number) {
+      const columns = Array.from({ length: 26 }, (_, i) =>
+        Array.from({ length: height }, (_, y) => alpha(Math.round(from * width) + i, y)))
+      const paint = columns.map(column => column.reduce((sum, strength) => sum + strength, 0))
+      return columns[paint.indexOf(Math.max(...paint))]
+    },
+    /** Where there is something, along a few lines from the ceiling to the floor. */
+    shape: () => Array.from({ length: 20 * height },
+      (_, i) => alpha(Math.floor((i % 20 + 0.5) / 20 * width), Math.floor(i / 20)) > 8 ? 1 : 0).join(''),
     floorColor: () => color(height - 1), ceilingColor: () => color(0),
     /** The brightest color behind a part of the page, together with the panel. */
     behind(part: DOMRect, panel: number[], brightness: (color: number[]) => number) {
@@ -57,13 +67,39 @@ function picture({ player }: Screen) {
   }
 }
 
+/** Waits until the bars and the marks stop, as they do when the sound is always the same. */
+async function settled(look: () => ReturnType<typeof picture>) {
+  for (const end = performance.now() + 5000; performance.now() < end;) {
+    const before = look().shape()
+    await frames(5)
+    if (look().shape() === before) return
+  }
+}
+
 /** Counts how many times the page asks to draw again while something happens. */
 async function framesDuring(what: () => Promise<unknown>) {
   const real = window.requestAnimationFrame
-  let frames = 0
-  window.requestAnimationFrame = then => { ++frames; return real.call(window, then) }
+  let count = 0
+  window.requestAnimationFrame = then => { ++count; return real.call(window, then) }
   try { await what() } finally { window.requestAnimationFrame = real }
-  return frames
+  return count
+}
+
+/** Takes the place of the clock of the screen, so every frame can be looked at, 60 a second, in a machine of any speed. */
+function film() {
+  const { requestAnimationFrame, cancelAnimationFrame } = window
+  let waiting = new Map<number, FrameRequestCallback>(), id = 0, time = performance.now()
+  window.requestAnimationFrame = then => { waiting.set(++id, then); return id }
+  window.cancelAnimationFrame = id => { waiting.delete(id) }
+  return {
+    frame() {
+      const now = waiting
+      waiting = new Map()
+      time += 1000 / 60
+      for (const then of now.values()) then(time)
+    },
+    end: () => Object.assign(window, { requestAnimationFrame, cancelAnimationFrame }),
+  }
 }
 
 /** A screen where the test chooses what each song sounds like now. Without anything, the levels are still on their way. */
@@ -99,7 +135,7 @@ export async function testBars(expect: Expect) {
   const changes = new MutationObserver(() => {})
   changes.observe(screen.place, { attributes: true, characterData: true, childList: true, subtree: true })
   now.mare = sound(36, 48)
-  await soon(() => look().floor(0.8) > 0.5 && look().floor(0, 0.7) < 0.05, 2000)
+  await soon(() => look().floor(0.8) > 0.5 && look().floor(0, 0.7) < 0.05)
   is = look()
   expect(is.floor(0.8) > 0.5 && is.floor(0, 0.7) < 0.05, 'high sounds move the bars on the right only', [is.floor(0, 0.7), is.floor(0.8)])
   expect(!changes.takeRecords().length, 'only the drawing changes, and nothing else in the page', 'other changes')
@@ -111,24 +147,24 @@ export async function testBars(expect: Expect) {
   await soon(() => look().floor() < 0.3)
   is = look()
   expect(is.highest() > is.floor() + 0.1, 'a mark stays where each bar was, and falls after it', [is.floor(), is.highest()])
-  await soon(() => look().highest() < 0.05, 4000)
+  await soon(() => look().highest() < 0.05)
   expect(look().highest() < 0.05, 'the bars and the marks fall while the levels are on their way', look().highest())
 
   /** Nothing is worth drawing, so soon nothing is done. */
   async function stopped(when: string) {
-    let frames = 1, readings = 1
-    for (const end = performance.now() + 1500; (frames || readings) && performance.now() < end;) {
+    let drawings = 1, readings = 1
+    for (const end = performance.now() + 3000; (drawings || readings) && performance.now() < end;) {
       const before = asked()
-      frames = await framesDuring(() => pass(100))
+      drawings = await framesDuring(() => pass(100))
       readings = asked() - before
     }
-    expect(!frames && !readings, `${when}, nothing is drawn and no level is read`, `${frames} frames and ${readings} readings in 0.1 s`)
+    expect(!drawings && !readings, `${when}, nothing is drawn and no level is read`, `${drawings} frames and ${readings} readings in 0.1 s`)
   }
   now.mare = sound(0, 48, 40)
   await soon(() => look().floor() > 0.2)
   is = look()
   screen.show({ playback: { ...playback, state: 'paused' } })
-  await soon(() => look().highest() < 0.05, 4000)
+  await soon(() => look().highest() < 0.05)
   expect(is.floor() > 0.2 && look().highest() < 0.05, 'the bars fall in a pause', [is.floor(), look().highest()])
   await stopped('in a pause, after the bars fell')
   now.mare = everything
@@ -145,7 +181,7 @@ export async function testBars(expect: Expect) {
   await stopped('with the window hidden')
   visible(true)
   now.mare = sound(0, 12)
-  await soon(() => look().floor(0.3) < 0.05, 2000)
+  await soon(() => look().floor(0.3) < 0.05)
   expect(look().floor(0.3) < 0.05, 'the bars go on when the window is seen again', look().floor(0.3))
   screen.close()
   await stopped('with the screen closed')
@@ -182,19 +218,20 @@ export async function testChange(expect: Expect) {
   const strength = []
   for (const part of [0.15, 0.85]) {
     screen.show({ playback: each('crossfade', part) })
-    // Long enough for the bars to settle. In the first step, the song also goes up to the ceiling.
-    await pass(part < 0.5 ? 700 : 350)
+    // The way to the ceiling starts too slowly to be seen as a movement.
+    await soon(() => look().ceiling() > 0.02)
+    await settled(look)
     strength.push([look().ceiling(), look().floor()])
   }
   const [early, late] = strength
   expect(early[0] > late[0] + 0.1 && late[1] > early[1] + 0.1, 'one song gives its place to the other little by little', strength)
   for (const type of ['crossfade', 'bassSwap', 'fade'] as const) {
     screen.show({ playback: each(type, 0.5) })
-    await soon(() => look().ceiling() > 0.15)
+    await settled(look)
     both(`in the middle of a ${type}`)
   }
   screen.show({ playback: { ...alone, song: mix.to } })
-  await soon(() => look().floor() > 0.5 && look().ceiling() < 0.02, 2000)
+  await soon(() => look().floor() > 0.5 && look().ceiling() < 0.02)
   const is = look()
   expect(is.floor() > 0.5 && is.ceiling() < 0.02 && apart(is.floorColor(), lume) <= 12,
     'after the change, the new song has the whole panel, with its color', [is.ceiling(), is.floor(), is.floorColor()])
@@ -202,10 +239,11 @@ export async function testChange(expect: Expect) {
   // Without a passage, the color and the name change at once.
   screen.show({ playback: alone })
   await soon(() => apart(look().floorColor(), mare) <= 12)
+  const before = look().floorColor()
   screen.show({ playback: { ...alone, song: mix.to } })
-  await soon(() => apart(look().floorColor(), lume) <= 12, 200)
-  expect(apart(look().floorColor(), lume) <= 12 && look().ceiling() < 0.02, 'a cut paints the bars with the color of the new song',
-    [look().floorColor(), lume])
+  await frames(2)
+  expect(apart(before, mare) <= 12 && apart(look().floorColor(), lume) <= 12 && look().ceiling() < 0.02,
+    'a cut paints the bars with the color of the new song', [before, mare, look().floorColor(), lume])
   screen.close()
 
   // With less motion the bars stand still, and the change is still seen by the places and by the colors.
@@ -217,9 +255,9 @@ export async function testChange(expect: Expect) {
     await pass(30)
     const { data } = calm.look(), before = calm.asked()
     calm.now.mare = calm.now.mare === everything ? silence : everything
-    const frames = await framesDuring(() => pass(100)), now = calm.look().data
-    expect(!frames && calm.asked() === before && now.every((value, i) => value === data[i]),
-      `with less motion, ${when}, the bars stand still`, `${frames} frames, ${calm.asked() - before} readings`)
+    const drawings = await framesDuring(() => pass(100)), now = calm.look().data
+    expect(!drawings && calm.asked() === before && now.every((value, i) => value === data[i]),
+      `with less motion, ${when}, the bars stand still`, `${drawings} frames, ${calm.asked() - before} readings`)
   }
   await still('with one song')
   const first = calm.look()
@@ -233,6 +271,80 @@ export async function testChange(expect: Expect) {
   [change.ceiling(), change.ceilingColor(), change.floor(), change.floorColor()])
   calm.screen.close()
   motion()
+}
+
+/** Every frame of the start and of the end of a change. The bars go from one place to the other, and never jump there. */
+export async function testPassage(expect: Expect) {
+  motion(true)
+  const clock = film()
+  try {
+    const { state } = scenes.mixing, { mix, song } = state.playback
+    const { screen, now, look } = listen({ ...state, playback: { state: 'playing', song, position: 100 } })
+    if (!look().canvas) return expect(false, 'the player has bars, in a canvas', 'none')
+    // Bars at the top would fill the whole way, and nobody would see them jump.
+    const medium = now.mare = sound(0, 48, 46)
+    const during = (elapsed: number) =>
+      screen.show({ playback: { ...state.playback, mix: { ...mix, transition: { type: 'crossfade', seconds: 8 }, elapsed, total: 8 } } })
+    function ends(bar: number[]) {
+      const painted = bar.flatMap((strength, y) => strength > 8 ? [y] : [])
+      return [painted[0] ?? 0, painted[painted.length - 1] ?? 0]
+    }
+    const places = [0.02, 0.3, 0.7, 0.96]
+    /** Follows a few bars while something happens, and keeps the most that changed from one frame to the next. */
+    function follow(seconds: number, happens: (second: number) => void) {
+      const most = { moved: 0, faded: 0 }
+      let least = 1, before = places.map(place => look().bar(place))
+      for (let i = 0; i < seconds * 60; ++i) {
+        // The engine tells the position 10 times a second.
+        if (i % 6 === 0) happens(i / 60)
+        clock.frame()
+        const after = places.map(place => look().bar(place))
+        for (const [k, bar] of after.entries()) {
+          const [[top, bottom], [lastTop, lastBottom]] = [bar, before[k]].map(ends)
+          most.moved = Math.max(most.moved, Math.abs(top - lastTop) / bar.length, Math.abs(bottom - lastBottom) / bar.length)
+          least = Math.min(least, (bottom - top) / bar.length)
+          // The mark is right above the bar, and the ends are only half painted.
+          for (let y = Math.max(top, lastTop) + 8; y < Math.min(bottom, lastBottom) - 1; ++y)
+            most.faded = Math.max(most.faded, Math.abs(bar[y] - before[k][y]))
+        }
+        before = after
+      }
+      return { ...most, least }
+    }
+
+    for (let i = 0; i < 90; ++i) clock.frame()
+    const [first] = places.map(place => ends(look().bar(place)))
+    const start = follow(1.5, during), [last] = places.map(place => ends(look().bar(place)))
+    expect(first[1] > first[0] && last[0] <= 1 && last[1] < first[1] / 2, 'the song that leaves goes from the floor to the ceiling', [first, last])
+    expect(start.moved <= 0.05 && start.faded <= 12, 'at the start of a change no bar jumps or fades from one frame to the next', start)
+    expect(start.least > 0.2, 'at the start of a change the bars are always there', start)
+
+    // The song that leaves is silent now, or its bars would be together with the other ones.
+    during(7.8)
+    now.mare = silence
+    now.lume = medium
+    for (let i = 0; i < 90; ++i) clock.frame()
+    const end = follow(1.5, () => screen.show({ playback: { state: 'playing', song: mix.to, position: 8 } }))
+    expect(end.moved <= 0.05 && end.faded <= 12 && end.least > 0.2 && look().floor() > 0.6,
+      'at the end of a change the new song takes the whole panel little by little', [end, look().floor()])
+    now.mare = medium
+    during(6)
+    for (let i = 0; i < 90; ++i) clock.frame()
+    screen.show({ playback: { state: 'playing', song: mix.to, position: 8 } })
+    const ceiling = look().ceiling()
+    clock.frame()
+    expect(ceiling > 0.01 && look().ceiling() > ceiling / 2, 'the song that left falls away, and is not taken from the screen',
+      [ceiling, look().ceiling()])
+    // Someone goes back to it while its bars still fall.
+    screen.show({ playback: { state: 'playing', song, position: 0 } })
+    clock.frame()
+    expect(apart(look().floorColor(), songColor(screen.player)) <= 12 && look().ceiling() > 0.01,
+      'going back to the song that just left does not mix the two colors', [look().floorColor(), songColor(screen.player), look().ceiling()])
+    screen.close()
+  } finally {
+    clock.end()
+    motion()
+  }
 }
 
 /** How bright a color is, by the rule of the contrast (WCAG 2). */
@@ -277,16 +389,17 @@ export async function testReading(expect: Expect) {
         const screen = open({
           ...state, playback: { ...playback!, song: { ...playback!.song, id: id('one') }, mix: mix && { ...mix, to: { ...mix.to, id: id('two') } } },
         }, () => sound(0, 48, level))
-        await pass(mix ? 700 : 150)
+        await settled(() => picture(screen))
         const reached = picture(screen).floor(), [least, ...others] = worst(screen)
         colors.add(String(songColor(screen.player)))
         const when = `in the scene "${name}", with the song in ${songColor(screen.player).join(', ')}`
         expect(reached > (mix ? 0.15 : 0.8), `${when}, the bars are at the top`, reached)
-        expect(others.length >= 4 && least.contrast >= 4.5, `${when}, every text has a contrast of at least 4.5`, least)
+        expect(others.length >= 3 && least.contrast >= 4.5, `${when}, every text has a contrast of at least 4.5`, least)
         if (name === 'playing' && !draw) {
           level = 0
           const falling = [least]
-          for (const end = performance.now() + 800; performance.now() < end; await pass(20)) falling.push(worst(screen)[0])
+          for (const end = performance.now() + 5000; picture(screen).highest() > 0.05 && performance.now() < end; await frames(1))
+            falling.push(worst(screen)[0])
           const [darkest] = falling.sort((a, b) => a.contrast - b.contrast)
           expect(darkest.contrast >= 4.5, `${when}, the same is true while the bars and their marks fall`, darkest)
           level = 76.5

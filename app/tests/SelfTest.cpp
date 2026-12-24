@@ -1,5 +1,6 @@
 // The app running its own tests: the same class, with a page that sends the commands instead of the player.
 //   --self-test                            opens the page and goes all the way through commands, jobs and a reload
+//   --self-test-player                     the same, with the tests of the player instead of the ones of the queue
 //   --self-test-analysis <wav> <cache>     analyses a file without opening a window
 #include "App.h"
 #include "AudioAnalysis.h"
@@ -88,9 +89,10 @@ class SelfTest final : public deejai::App, private juce::Timer
             return;
         }
         setApplicationReturnValue(1);
-        if (words != juce::StringArray{"--self-test"})
+        if (words != juce::StringArray{"--self-test"} && words != juce::StringArray{"--self-test-player"})
         {
-            std::cerr << "Uso: --self-test, ou --self-test-analysis <wav> <pasta do cache>" << std::endl;
+            std::cerr << "Uso: --self-test, --self-test-player ou --self-test-analysis <wav> <pasta do cache>"
+                      << std::endl;
             quit();
             return;
         }
@@ -147,7 +149,8 @@ class SelfTest final : public deejai::App, private juce::Timer
     deejai::Browser::Options browserOptions() override
     {
         const auto options = App::browserOptions();
-        return options
+        const bool player = getCommandLineParameterArray().contains("--self-test-player");
+        return options.withInitialisationData("screenTests", player ? "player" : "queue")
             .withResourceProvider([this, files = options.getResourceProvider()](const juce::String &path) {
                 if (path == "/")
                     trace.step(page() > 1 ? "recarga da pagina" : "pagina pedida");

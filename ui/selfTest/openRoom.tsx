@@ -9,9 +9,14 @@ import type { RoomAction, RoomState } from '../room/state'
 export type Expect = (ok: boolean, what: string, got: unknown) => void
 
 export const pass = (ms: number) => new Promise(done => setTimeout(done, ms))
-/** Waits until something is true, for as long as a person would. What did not happen is told by who asked. */
-export async function soon(ok: () => boolean, ms = 500) {
+/** Waits until something is true, and gives up long after a slow machine would. What did not happen is told by who asked. */
+export async function soon(ok: () => boolean, ms = 3000) {
   for (const end = performance.now() + ms; !ok() && performance.now() < end;) await pass(10)
+}
+
+/** Waits until the page was drawn so many times, however long it takes. */
+export async function frames(count: number) {
+  while (count--) await new Promise(requestAnimationFrame)
 }
 
 /** `levels` gives the strength of each bar of a song now, in dB above silence, or nothing while it is on its way. */

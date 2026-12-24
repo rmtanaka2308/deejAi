@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState, type DragEvent } from 'react'
+import type { Scene } from './bars'
 import { Header } from './Header'
 import { Notices } from './Notices'
 import { Player } from './Player'
@@ -7,8 +8,11 @@ import { announcement, queueSuggestion, screenKey } from './rules'
 import type { RoomAction, RoomState } from './state'
 import './room.css'
 
-/** The whole Sala screen. Keep `act` the same function between renders, or a long queue is drawn on every tick. */
-export function Room({ state, act }: { state: RoomState, act: (action: RoomAction) => void }) {
+/**
+ * The whole Sala screen. Keep `act` the same function between renders, or a long queue is drawn on every tick.
+ * `levels` gives how strong a song is now. Without it, the player has no bars.
+ */
+export function Room({ state, act, levels }: { state: RoomState, act: (action: RoomAction) => void, levels?: Scene['levels'] }) {
   const { project, blocked, playback, played, queue, notices, suggestionsOn, automaticOrder, dropping, editor } = state
   const [spoken, setSpoken] = useState('')
   // Readers skip a text equal to the last one, so a repeated one gains an invisible difference.
@@ -49,7 +53,7 @@ export function Room({ state, act }: { state: RoomState, act: (action: RoomActio
       <p>Arraste arquivos ou uma pasta para cá. A Sala {automaticOrder && 'escolhe a ordem e '}mistura as músicas.</p>
       <div className="row"><AddSongs act={act} primary /></div>
     </section> : <>
-      <Player playback={playback} queue={queue} blocked={blocked} act={act} />
+      <Player playback={playback} queue={queue} blocked={blocked} levels={levels} act={act} />
       <Queue queue={queue} played={played} notices={notices} canUndo={canUndo}
         counting={!!playback && playback.state !== 'stopped'} automaticOrder={automaticOrder}
         suggestionsOn={suggestionsOn} suggestion={queueSuggestion(state)} editor={editor} act={act} say={say} />
