@@ -405,6 +405,9 @@ std::int64_t cutTo(Timeline &timeline, std::size_t index, std::int64_t now, bool
     {
         auto &before = timeline.songs[index - 1];
         start = std::max(start, before.start + samples(kShortestSeconds, timeline.sampleRate));
+        // With the sound paused at the very end of a change, there is still a little of the song before that one.
+        if (index > 1)
+            start = std::max(start, timeline.songs[index - 2].end);
         if (before.end > start)
         {
             giveSound(before, mix::withoutExit(fromItsStart(before), musicStop(before, musicEnd)));

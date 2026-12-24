@@ -230,6 +230,17 @@ TEST_CASE("A song at another speed leaves when Next says, and the change is as l
     REQUIRE(mix.songs[1].start >= when.entry);
 }
 
+TEST_CASE("A cut never enters over the song before the one that it takes out", "[timeline]")
+{
+    Timeline mix{rate, bpm, {songOf(10), songOf(11), songOf(12)}};
+    arrange(mix, 0, momentAt(0, false, rate), wholeFile);
+    // With the sound paused at the very end of the first change, the song that leaves may still have a little left.
+    const auto start = cutTo(mix, 2, 10 * rate - rate / 20, false, 0, wholeFile);
+    REQUIRE(start == 10 * rate);
+    REQUIRE(mix.songs[1].end == start);
+    REQUIRE(mix.songs[2].start == start);
+}
+
 // Songs that are only a beat, and what is known about them.
 struct Beats
 {
