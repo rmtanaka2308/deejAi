@@ -38,8 +38,15 @@ export function show(state: RoomState) {
     expect(found, 'buttons called ' + name + ' among: ' + buttons.map(b => b.name).join(' | ')).toHaveLength(1)
     return found[0]
   }
+  const page = made.find(({ props }) => /^room\b/.test(props.className))!.props
   return {
     html, text: text(html), buttons, button,
+    /** The actions asked for when something with these types comes in over the page. */
+    dragIn(types: string[]) {
+      actions.length = 0
+      page.onDragEnter?.({ dataTransfer: { types }, preventDefault() {} })
+      return [...actions]
+    },
     /** The actions one click asks for. */
     click(name: string | RegExp) {
       actions.length = 0

@@ -51,8 +51,8 @@ function Row({ song, place, moving, editing, handlers, act }: Act & {
 
 /** Drawn again only when the queue changes, not on every tick of the playback. */
 export const Queue = memo(function Queue({
-  queue, notices, suggestionsOn, suggestion, editor, canUndo, counting, act, say,
-}: Act & Pick<RoomState, 'queue' | 'notices' | 'suggestionsOn' | 'suggestion' | 'editor'> & {
+  queue, notices, automaticOrder, suggestionsOn, suggestion, editor, canUndo, counting, act, say,
+}: Act & Pick<RoomState, 'queue' | 'notices' | 'automaticOrder' | 'suggestionsOn' | 'suggestion' | 'editor'> & {
   canUndo: boolean
   /** The player panel does not show how many songs are ready, so the queue does. */
   counting: boolean
@@ -67,15 +67,17 @@ export const Queue = memo(function Queue({
   return <section className="queue" aria-label="Fila" {...keptFocus}>
     <div className="row">
       <h2 className="title" tabIndex={-1}>Fila · {queue.length}</h2>
-      <span className="soft">Ordem automática{counting && ready < queue.length && ` · ${ready} de ${queue.length} prontas`}</span>
+      <span className="soft">{[automaticOrder && 'Ordem automática',
+        counting && ready < queue.length && `${ready} de ${queue.length} prontas`].filter(Boolean).join(' · ')}</span>
       <div className="row push">
-        <button type="button" onClick={() => act({ type: 'setSuggestions', on: !suggestionsOn })}>
-          {suggestionsOn ? 'Desligar' : 'Ativar'} sugestões</button>
+        {suggestionsOn !== undefined && <button type="button"
+          onClick={() => act({ type: 'setSuggestions', on: !suggestionsOn })}>
+          {suggestionsOn ? 'Desligar' : 'Ativar'} sugestões</button>}
         <AddSongs act={act} />
       </div>
     </div>
     <Notices notices={notices} canUndo={canUndo} act={act} />
-    {!suggestionsOn && <p>{suggestionsOff}</p>}
+    {suggestionsOn === false && <p>{suggestionsOff}</p>}
     {suggestion && <Suggestion id={suggestion.id} keys={keys} act={answer}>
       <small>Sugestão para a próxima</small>
       <h3 className="title">{[suggestion.song.name, suggestion.song.artist].filter(Boolean).join(' · ')}</h3>

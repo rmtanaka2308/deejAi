@@ -1,0 +1,179 @@
+import { createClient, errorMessage, type Transport } from '../commands'
+import type { ErrorCode, Request, Response, RoomOperation, RoomStatus, TransportStatus } from '../contract.generated'
+import type { Notice, Playback, RoomAction, RoomState } from './state'
+
+/** The next value, made of the parts of the old one that say the same. Items with an id are found by it. */
+function reuse<T>(old: unknown, next: T): T {
+  if (old === next || typeof old !== 'object' || typeof next !== 'object' || !old || !next ||
+      Array.isArray(old) !== Array.isArray(next)) return next
+  const before = old as Record<string, unknown>
+  const find = (key: string, value: unknown) => {
+    const id = Array.isArray(old) && (value as { id?: string } | null)?.id
+    return id ? (old as { id?: string }[]).find(item => item.id === id) : before[key]
+  }
+  const pairs = Object.entries(next).map(([key, value]) => [key, reuse(find(key, value), value)] as const)
+  if (pairs.length === Object.keys(old).length && pairs.every(([key, value]) => before[key] === value)) return old as T
+  return (Array.isArray(next) ? pairs.map(([, value]) => value) : Object.fromEntries(pairs)) as T
+}
+
+function place({ state, song, startSample, mix }: NonNullable<RoomStatus['playback']>, sound?: TransportStatus): Playback {
+  const seconds = (from: number, to: number) => sound ? Math.max(0, to - from) / sound.sampleRate : 0
+  const now = sound?.sample ?? 0
+  const playback: Playback = { state, song, position: state === 'stopped' ? 0 : seconds(startSample, now) }
+  if (mix) {
+    const total = seconds(mix.startSample, mix.endSample)
+    playback.mix = {
+      to: mix.to, transition: { type: mix.type, seconds: Math.round(total) },
+      elapsed: Math.min(total, seconds(mix.startSample, now)), total,
+    }
+  }
+  return playback
+}
+
+function parse(text: string): RoomStatus {
+  const status = JSON.parse(text)
+  if (!status || !Number.isSafeInteger(status.revision) || !status.blocked ||
+      !Array.isArray(status.queue) || !Array.isArray(status.notices))
+    throw new Error('O motor enviou um estado inválido da Sala.')
+  return status
+}
+
+/** What the screen can ask today. The other actions belong to parts that it still hides. */
+function toRequest(action: RoomAction): Request | undefined {
+  switch (action.type) {
+    case 'undo': case 'redo': return { op: action.type }
+    case 'play': case 'pause': case 'next': case 'addSongs': case 'addFolder': case 'addDragged':
+    case 'moveSong': case 'removeSong': case 'retryNotice': case 'dismissNotice': {
+      const { type, ...rest } = action
+      return { op: 'room', action: { kind: type, ...rest } as RoomOperation }
+    }
+  }
+}
+
+/**
+ * Joins the Sala screen to the engine. `subscribe` and `state` are the two halves of useSyncExternalStore, and `act`
+ * is always the same function. The state is missing until the engine answers for the first time.
+ */
+export function createRoom(transport: Transport) {
+  const client = createClient(transport)
+  let active = false, reading = false, polling = false
+  let status: RoomStatus | undefined
+  let sound: TransportStatus | undefined
+  let state: RoomState | undefined
+  let notify = () => {}
+  let timer: ReturnType<typeof setTimeout> | undefined
+  /** Why the last action was refused, or why there is no state to show. */
+  let refusal: Notice | undefined
+  let refusals = 0
+  /** Drags without an answer. A second one may come while the songs of the first are still being found. */
+  let drags = 0
+
+  function draw() {
+    if (!active || !status && !refusal) return
+    const { blocked, playback, queue, notices } = status ?? { blocked: {}, playback: undefined, queue: [], notices: [] }
+    const next: RoomState = { blocked, queue, notices: refusal ? [...notices, refusal] : notices }
+    if (playback) next.playback = place(playback, sound)
+    if (drags) next.dropping = true
+    const last = state
+    state = reuse(state, next)
+    if (state !== last) notify()
+  }
+
+  function receive(next?: RoomStatus) {
+    if (!next) return
+    // Whatever refused the reading before works now.
+    if (refusal?.id === 'reading') refusal = undefined
+    // The answer to an action and the event may come in any order.
+    if (!status || next.revision > status.revision) {
+      // Back to an earlier song: until the next reading, the last one would put the sound after the end of this song.
+      if ((next.playback?.startSample ?? 0) < (status?.playback?.startSample ?? 0)) sound = undefined
+      status = reuse(status, next)
+      follow()
+    }
+    draw()
+  }
+
+  const visible = () => document.visibilityState === 'visible'
+  function follow(ms = 0) {
+    clearTimeout(timer)
+    if (active && visible() && status?.playback && status.playback.state !== 'stopped') timer = setTimeout(poll, ms)
+  }
+  async function poll() {
+    if (polling) return
+    polling = true
+    const asked = status
+    try {
+      const response = await client.readTransport()
+      if (response.ok && response.transport) sound = response.transport
+      draw()
+    } catch { /* The next reading may work. */ }
+    polling = false
+    // A pause only needs one reading, but it must start after the pause.
+    if (status?.playback?.state === 'playing') follow(50)
+    else if (asked !== status) follow()
+  }
+
+  function refuse(code: ErrorCode, message = errorMessage(code), id = 'refusal-' + ++refusals) {
+    refusal = { id, tone: 'warning', text: message, actions: ['dismiss'] }
+    draw()
+  }
+
+  async function read() {
+    if (reading) return
+    reading = true
+    try {
+      const response = await client.readRoom()
+      if (response.ok) receive(response.room)
+      else refuse(response.error.code, response.error.message, 'reading')
+    } catch { refuse('InternalError', undefined, 'reading') }
+    reading = false
+  }
+
+  async function act(action: RoomAction) {
+    if (action.type === 'dismissNotice' && action.noticeId === refusal?.id) {
+      refusal = undefined
+      draw()
+      return
+    }
+    const request = toRequest(action)
+    if (!request) return
+    const drag = Number(action.type === 'addDragged')
+    drags += drag
+    refusal = undefined
+    draw()
+    let response: Response | undefined
+    try { response = await client.ask(request) } catch { /* Told below. */ }
+    drags -= drag
+    if (!response) refuse('InternalError')
+    else if (!response.ok) {
+      const { code, message } = response.error
+      // Only these messages are ready to show. The others are for programmers.
+      refuse(code, request.op === 'room' || code === 'HistoryRefused' ? message : undefined)
+    } else {
+      receive(response.room)
+      draw()
+    }
+  }
+
+  function subscribe(listener: () => void) {
+    active = true
+    notify = listener
+    const stop = transport.listen('roomChanged', text => {
+      try { receive(parse(text)) } catch { void read() }
+    })
+    const shown = () => {
+      if (visible()) void read()
+      follow()
+    }
+    document.addEventListener('visibilitychange', shown)
+    void read()
+    follow()
+    return () => {
+      active = false
+      clearTimeout(timer)
+      document.removeEventListener('visibilitychange', shown)
+      stop()
+    }
+  }
+  return { subscribe, state: () => state, act: (action: RoomAction) => void act(action) }
+}

@@ -18,6 +18,7 @@ const playing: RoomState = {
   queue: [brisa, lume, pulso].map(queued),
   notices: [],
   suggestionsOn: true,
+  automaticOrder: true,
   suggestion: {
     id: 'next', song: lume, reason: 'Mesma velocidade e tons que combinam.',
     transition: { type: 'bassSwap', beats: 32, seconds: 16 },
@@ -52,6 +53,14 @@ const editingFade = {
   editor: { ...editing.editor, transition: rising, suggestion: undefined },
 } satisfies RoomState
 const apart: TransitionChoice = { durations: [], blocked: 'As velocidades são distantes, e as batidas brigariam.' }
+
+/** Only what the engine sends in the first version (PR 2b of ADR 0010). */
+const first = ({ blocked, playback, queue, notices }: RoomState): RoomState => ({
+  blocked, notices,
+  playback: playback && { ...playback, peaks: undefined },
+  queue: queue.map(({ transition: _, ...song }) => song),
+})
+const nothing = first({ ...calm, playback: undefined, queue: [] })
 
 const names = [brisa, lume, pulso, mare]
 export function manySongs(count: number, long = false): RoomState {
@@ -89,7 +98,8 @@ export const scenes = {
       ...calm,
       playback: {
         state: 'playing', song: mare, position: 230, peaks,
-        mix: { to: lume, transition: { type: 'bassSwap', beats: 32, seconds: 16 }, elapsed: 10, total: 16 },
+        // It ends a little before 16 s, when the song that leaves can no longer be heard.
+        mix: { to: lume, transition: { type: 'bassSwap', beats: 32, seconds: 16 }, elapsed: 10, total: 15.5 },
       },
       queue: [brisa, pulso].map(queued),
     },
@@ -148,6 +158,9 @@ export const scenes = {
       queue: [{ ...queued(brisa), blocked: 'A troca para esta música já vai começar.' }, queued(lume), queued(pulso)],
     },
   },
+  first: { title: 'Primeira versão', state: first(calm) },
+  firstEmpty: { title: 'Primeira versão · vazia', state: nothing },
+  dropping: { title: 'Primeira versão · arrastando arquivos', state: { ...nothing, dropping: true } },
   many: { title: 'Fila com 100 músicas', state: manySongs(100) },
   long: { title: 'Nomes muito longos', state: manySongs(10, true) },
 } satisfies Record<string, { title: string, state: RoomState }>

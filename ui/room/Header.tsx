@@ -28,13 +28,13 @@ export function Header({ project, blocked, act }: Pick<RoomState, 'project' | 'b
       <path stroke="currentColor" strokeWidth="2.6" d="M2 10v4M6 6v12M10 2v20M14 8v8M18 5v14M22 10v4" /></svg>
       <span>deej<b>Ai</b></span></div>
     <h1 className="title">Sala</h1>
-    <div className="menu" ref={menu} onKeyDown={event => { if (open && event.key === 'Escape') close() }}
+    {project && <><div className="menu" ref={menu} onKeyDown={event => { if (open && event.key === 'Escape') close() }}
       onBlur={event => { if (event.relatedTarget && !event.currentTarget.contains(event.relatedTarget)) setOpen(false) }}>
       <button type="button" ref={opener} aria-expanded={open} onClick={() => setOpen(!open)}>Projeto</button>
       <div hidden={!open}>{options.map(([type, label]) =>
         <button type="button" key={type} onClick={() => { close(); act({ type }) }}>{label}</button>)}</div>
     </div>
-    <span className="soft name">{project.name ?? 'Projeto novo'}{project.unsaved && ' · Alterações sem salvar'}</span>
+    <span className="soft name">{project.name ?? 'Projeto novo'}{project.unsaved && ' · Alterações sem salvar'}</span></>}
     <div className="row push">
       <Action blocked={blocked.undo} onClick={() => act({ type: 'undo' })}>Desfazer</Action>
       <Action blocked={blocked.redo} onClick={() => act({ type: 'redo' })}>Refazer</Action>
