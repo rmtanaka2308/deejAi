@@ -67,8 +67,15 @@ struct StretchJobResult
     bool operator==(const StretchJobResult &) const = default;
 };
 
+// The app starts these by itself, and nobody can ask for one.
+struct MeasureJobResult
+{
+    Id mediaId;
+    bool operator==(const MeasureJobResult &) const = default;
+};
+
 using JobRequest = std::variant<SelfTestJob, ImportJob, AnalyzeJob, StretchJob>;
-using JobResult = std::variant<SelfTestResult, ImportResult, AnalyzeJobResult, StretchJobResult>;
+using JobResult = std::variant<SelfTestResult, ImportResult, AnalyzeJobResult, StretchJobResult, MeasureJobResult>;
 
 enum class JobKind
 {
@@ -76,6 +83,7 @@ enum class JobKind
     ImportMedia,
     AnalyzeMedia,
     StretchMedia,
+    MeasureMedia,
 };
 
 enum class JobState

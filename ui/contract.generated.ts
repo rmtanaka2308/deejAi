@@ -378,6 +378,12 @@ export type ReadAnalysisRequest = {
   range?: SampleRange
 }
 
+export type ReadSpectrumRequest = {
+  op: "readSpectrum"
+  mediaId: string
+  range: SampleRange
+}
+
 export type RoomPlay = {
   kind: "play"
 }
@@ -434,7 +440,7 @@ export type ReadRoomRequest = {
   op: "readRoom"
 }
 
-export type Request = ExecuteRequest | ExecuteGroupRequest | BeginTransactionRequest | CommitTransactionRequest | UndoRequest | RedoRequest | ReadProjectRequest | StartJobRequest | ListJobsRequest | CancelJobRequest | PlayRequest | PauseRequest | StopRequest | SeekRequest | ReadTransportRequest | ReadAnalysisRequest | ChooseMediaFileRequest | ReadRoomRequest | RoomRequest
+export type Request = ExecuteRequest | ExecuteGroupRequest | BeginTransactionRequest | CommitTransactionRequest | UndoRequest | RedoRequest | ReadProjectRequest | StartJobRequest | ListJobsRequest | CancelJobRequest | PlayRequest | PauseRequest | StopRequest | SeekRequest | ReadTransportRequest | ReadAnalysisRequest | ReadSpectrumRequest | ChooseMediaFileRequest | ReadRoomRequest | RoomRequest
 
 export type Mixer = {
   volumeDb: VolumeDb
@@ -602,7 +608,7 @@ export type ChangeEvent = {
   changes?: ProjectChanges
 }
 
-export type JobKind = "self_test" | "import_media" | "analyze_media" | "stretch_media"
+export type JobKind = "self_test" | "import_media" | "analyze_media" | "stretch_media" | "measure_media"
 
 export type JobState = "queued" | "running" | "done" | "failed" | "cancelled"
 
@@ -628,7 +634,12 @@ export type StretchJobResult = {
   speed: number
 }
 
-export type JobResult = SelfTestResult | ImportResult | AnalyzeJobResult | StretchJobResult
+export type MeasureJobResult = {
+  kind: "measure_media"
+  mediaId: string
+}
+
+export type JobResult = SelfTestResult | ImportResult | AnalyzeJobResult | StretchJobResult | MeasureJobResult
 
 export type JobSubject = {
   mediaId: string
@@ -694,6 +705,16 @@ export type SongAnalysis = {
   error?: CommandError
   summary?: AnalysisSummary
   detail?: AnalysisDetail
+}
+
+export type SongSpectrum = {
+  mediaId: string
+  state: "none" | "pending" | "ready"
+  stepsPerSecond?: number
+  firstStep?: Index
+  edgesHz?: Array<number>
+  unitDb?: number
+  levels?: string
 }
 
 export type RoomSong = {
@@ -774,6 +795,7 @@ export type Success = {
   jobsRevision?: Index
   transport?: TransportStatus
   analysis?: SongAnalysis
+  spectrum?: SongSpectrum
   room?: RoomStatus
   path?: string
   cancelled?: true
