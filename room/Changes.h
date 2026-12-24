@@ -6,6 +6,7 @@
 #include <cstdint>
 #include <map>
 #include <memory>
+#include <optional>
 #include <utility>
 #include <vector>
 
@@ -56,8 +57,10 @@ class Changes
         return unfinished_;
     }
     // `from` goes until the end of its music and `to` is bare. Absent without the analysis of both, or when there are
-    // no more questions.
-    const Change *find(const mix::MixSong &from, const mix::MixSong &to, int sampleRate, double bpm);
+    // no more questions. With `leaves`, the first song gives way on the next bar after that sample since its start.
+    // Then `to` has a speed whose file may be ready, and mix/ keeps it if it can.
+    const Change *find(const mix::MixSong &from, const mix::MixSong &to, int sampleRate, double bpm,
+                       const std::optional<std::int64_t> &leaves = {});
     // The answers keep the analyses of their songs. When an undo brings a song back, it asks again.
     void forgetAllBut(const Timeline &timeline);
 
@@ -70,6 +73,7 @@ class Changes
     struct Answer
     {
         mix::MixSong from, to;
+        std::optional<std::int64_t> leaves;
         Analysis outgoing, incoming;
         double bpm = 0;
         Change change;

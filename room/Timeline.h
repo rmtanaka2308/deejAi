@@ -93,8 +93,9 @@ struct Guide
     Changes *changes = nullptr;
     // The project before this, whose changes stay while nobody can say better.
     const Timeline *before = nullptr;
-    // Next was pressed in the last settled song. It keeps the end that it has, and the next one enters in 3 s.
-    bool skipped = true;
+    // The person asked for the next song, so the last settled one gives way from this sample of the project on: on the
+    // next bar, or right there in 3 s.
+    std::optional<std::int64_t> leaves{};
 };
 // The change into the first song that is not settled, when it can be on the beat.
 struct NextChange
@@ -114,9 +115,10 @@ struct NextChange
 // end of the last one follows the song after it.
 std::optional<NextChange> arrange(Timeline &timeline, std::size_t settled, const Moment &moment,
                                   const MusicEnd &musicEnd, const Guide &guide = {});
-// Cuts the last settled song short, so that the next one enters as soon as it can. Then the others follow it.
-void skipToNext(Timeline &timeline, std::size_t settled, const Moment &moment, const MusicEnd &musicEnd,
-                const Guide &guide = {});
+// Where the playback has to jump to for this song to start now, at the sample `firstSound` of its file and at its own
+// speed. The one before it stops there. The songs after it stay where they are, so arrange() has to put them after it.
+std::int64_t cutTo(Timeline &timeline, std::size_t index, std::int64_t now, bool playing, std::int64_t firstSound,
+                   const MusicEnd &musicEnd);
 
 // Gives the song the speed, the curves and the record of `other`, without taking it out of its place.
 void soundLike(PlacedSong &song, const PlacedSong &other);

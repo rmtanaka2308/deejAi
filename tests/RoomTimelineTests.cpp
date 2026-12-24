@@ -222,7 +222,7 @@ TEST_CASE("A song at another speed leaves when Next says, and the change is as l
     mix.songs[1].clip.speed = 0.8;
     const auto when = momentAt(10 * rate, true, rate);
     arrange(mix, 0, momentAt(0, false, rate), wholeFile);
-    skipToNext(mix, 1, when, wholeFile);
+    arrange(mix, 1, when, wholeFile, {.leaves = when.entry});
     // Half of the 5 s that the second one takes at its speed.
     const auto heard = mix.songs[0].end - mix.songs[1].start;
     REQUIRE(std::abs(heard - 5 * rate / 2) <= 1);
@@ -254,7 +254,7 @@ struct Beats
                                    const Timeline *before = nullptr, int questions = 9)
     {
         changes.allow(questions);
-        return arrange(mix, settled, when, wholeFile, {&changes, before, false});
+        return arrange(mix, settled, when, wholeFile, {&changes, before});
     }
 };
 const auto stopped = momentAt(0, false, rate);

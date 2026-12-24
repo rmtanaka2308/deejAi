@@ -523,7 +523,8 @@ struct Session
             const auto playback = room->state().playback;
             const auto error = room->next();
             REQUIRE(error.has_value() == blocked.has_value());
-            REQUIRE(order() == before);
+            // The songs that were not read in time let the next one pass.
+            REQUIRE(agrees(order(), before, starts()));
             if (!error)
                 skipped[playback->song.id] = clock.now.sample - playback->startSample;
             break;

@@ -313,7 +313,17 @@ struct Sala
     // between the two levels.
     double hearChange(float from, float to, double limitSeconds)
     {
-        const auto low = std::min(from, to) - tolerance, high = std::max(from, to) + tolerance;
+        return hearChange(from, to, limitSeconds, std::max(from, to));
+    }
+    // After a cut. The first sample of a constant level is a step, and the engine plays it whole, like the start of any
+    // loud song. For 4 ms the end of the other one is still under it.
+    double hearCut(float from, float to)
+    {
+        return hearChange(from, to, 6, from + to);
+    }
+    double hearChange(float from, float to, double limitSeconds, float highest)
+    {
+        const auto low = std::min(from, to) - tolerance, high = highest + tolerance;
         for (int i = 0; i < int(limitSeconds * rate / block); ++i)
         {
             const auto heard = hear().findMinMax(0, 0, block);
@@ -1054,7 +1064,8 @@ TEST_CASE("Undo after Next brings back the whole change that was there before", 
     sala.play();
     sala.seek(seconds(planned[1].start) + 1);
     REQUIRE_FALSE(sala.room->next());
-    REQUIRE(sala.hearChange(0.5f, 0.35f, 6) > 4);
+    // On the next bar, after the 2 s that an edit needs.
+    REQUIRE(sala.hearChange(0.5f, 0.35f, 8) > 2);
     REQUIRE_FALSE(sala.room->pause());
     // The playback goes back to where the other song enters, before the point where Next was pressed.
     REQUIRE(sala.undo().ok);
@@ -1116,8 +1127,8 @@ using room::SongChange;
 
 TEST_CASE("One click cuts to the next song at once, from its first sound, without a crack", "[room][cut]")
 {
-    const bool paused = GENERATE(false, true);
-    INFO((paused ? "paused" : "playing"));
+    const auto [paused, byName] = GENERATE(std::pair{false, false}, std::pair{true, false}, std::pair{false, true});
+    INFO((paused ? "paused" : "playing") << (byName ? ", in the queue" : ", with Next"));
     Sala sala;
     // The first song is a constant level, so a cut without a fade would be a step of 0.5, wherever it falls. The next
     // one is a sine after 1.3 s of nothing, so any sample that is lost or late shows.
@@ -1148,7 +1159,7 @@ TEST_CASE("One click cuts to the next song at once, from its first sound, withou
     }
     const auto pressed = sala.position();
 
-    REQUIRE_FALSE(sala.room->next(SongChange::Cut));
+    REQUIRE_FALSE((byName ? sala.room->playSong(sala.id("b"), SongChange::Cut) : sala.room->next(SongChange::Cut)));
     // The sound card does not wait for the app: it asks for a few blocks before the next turn.
     sala.blocks = 0;
     const auto heard = record(sala, 0.4);
@@ -1189,6 +1200,14 @@ TEST_CASE("One click cuts to the next song at once, from its first sound, withou
     const auto saved = again.render(next.start - rate / 10, rate / 5)[0];
     REQUIRE(std::abs(saved.front() - level) < tolerance);
     REQUIRE(largestStep(saved, level) < smooth);
+
+    // The change after it is on the beat again. And since "b" was the next one anyway, the person did nothing to the
+    // queue: it stays as it was, and undo takes back the last song that came in.
+    REQUIRE(songs[1].transition.value().type == TransitionType::BassSwap);
+    REQUIRE(sala.kept() == Names{"a.wav", "b.wav", "c.wav"});
+    REQUIRE(sala.undo().ok);
+    REQUIRE(sala.now() == "b");
+    REQUIRE(sala.next().empty());
 }
 
 TEST_CASE("A song played from the middle of the queue goes to the front, in one step of undo", "[room][pick]")
@@ -1203,7 +1222,7 @@ TEST_CASE("A song played from the middle of the queue goes to the front, in one 
     sala.hearOnly(0.5f, 1);
 
     REQUIRE_FALSE(sala.room->playSong(sala.id("c"), change));
-    const auto took = sala.hearChange(0.5f, 0.35f, 6);
+    const auto took = change == SongChange::Cut ? sala.hearCut(0.5f, 0.35f) : sala.hearChange(0.5f, 0.35f, 6);
     REQUIRE((took < 0.1) == (change == SongChange::Cut));
     REQUIRE(sala.now() == "c");
     REQUIRE(sala.played() == Names{"a"});
@@ -1237,9 +1256,12 @@ TEST_CASE("A song played from the middle of the queue goes to the front, in one 
 
 TEST_CASE("Before anything was heard, the chosen song plays first and the others keep their order", "[room][pick]")
 {
+    // Nothing plays yet, so there is nothing to change from.
+    const auto change = GENERATE(SongChange::Cut, SongChange::Transition);
+    INFO((change == SongChange::Cut ? "one click" : "two clicks"));
     Sala sala;
     sala.add({sala.song("a.wav", 0.5f, 9), sala.song("b.wav", 0.2f, 9), sala.song("c.wav", 0.35f, 9)}, 3);
-    REQUIRE_FALSE(sala.room->playSong(sala.id("c"), SongChange::Cut));
+    REQUIRE_FALSE(sala.room->playSong(sala.id("c"), change));
     REQUIRE(sala.hearChange(0, 0.35f, 1) < 0.1);
     REQUIRE(sala.now() == "c");
     REQUIRE(sala.played().empty());
@@ -1252,10 +1274,11 @@ TEST_CASE("Two clicks change songs once, on the next bar, with the beats togethe
     enum class From
     {
         Next,
+        First,
         Queue,
         Paused
     };
-    const auto from = GENERATE(From::Next, From::Queue, From::Paused);
+    const auto from = GENERATE(From::Next, From::First, From::Queue, From::Paused);
     INFO("case " << int(from));
     Sala sala;
     // High enough for the EQ of the change to leave them alone.
@@ -1272,8 +1295,9 @@ TEST_CASE("Two clicks change songs once, on the next bar, with the beats togethe
         REQUIRE_FALSE(sala.room->pause());
     const auto pressed = sala.position();
     const auto ask = [&] {
-        return from == From::Queue ? sala.room->playSong(sala.id("c"), SongChange::Transition)
-                                   : sala.room->next(SongChange::Transition);
+        return from == From::Queue   ? sala.room->playSong(sala.id("c"), SongChange::Transition)
+               : from == From::First ? sala.room->playSong(sala.id("b"), SongChange::Transition)
+                                     : sala.room->next(SongChange::Transition);
     };
     REQUIRE_FALSE(ask());
 
@@ -1307,6 +1331,10 @@ TEST_CASE("Two clicks change songs once, on the next bar, with the beats togethe
     REQUIRE(sala.next() == (from == From::Queue ? Names{"b"} : Names{"c"}));
     REQUIRE(placed(sala)[0] == leaves);
     REQUIRE(placed(sala)[1].start == enters.start);
+    // Only a song from further back changes the queue, and only then there is something to undo.
+    REQUIRE(sala.kept() ==
+            (from == From::Queue ? Names{"a.wav", "c.wav*", "b.wav"} : Names{"a.wav", "b.wav", "c.wav"}));
+    REQUIRE(sala.undo().ok == (from != From::Queue));
 }
 
 TEST_CASE("Without a beat, or without the file at the other speed, two clicks change songs in 3 s", "[room][bar]")
@@ -1371,7 +1399,7 @@ TEST_CASE("While a song cannot play at once, it says why, and asking changes not
     sala.seek(10.5);
     REQUIRE_FALSE(why("c"));
     REQUIRE_FALSE(sala.room->playSong(sala.id("c"), SongChange::Cut));
-    REQUIRE(sala.hearChange(0.2f, 0.35f, 1) < 0.1);
+    REQUIRE(sala.hearCut(0.2f, 0.35f) < 0.1);
 }
 
 TEST_CASE("A song shorter than the change between songs is heard, without silence or a cut", "[room][short]")

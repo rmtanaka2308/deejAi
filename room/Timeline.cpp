@@ -20,6 +20,13 @@ constexpr double kDecideSeconds = kEditSeconds + 0.5;
 constexpr double kUrgentSeconds = 0.5;
 // ADR 0009, for songs without a reliable beat.
 constexpr double kCrossfadeSeconds = 3;
+// For a song that is cut while it plays. The edit takes less than this to reach the sound, together with the jump, so
+// until then the song goes on.
+constexpr double kCutSeconds = 0.4;
+// So that a cut is no crack when the project is heard again.
+constexpr double kCutFadeSeconds = 0.005;
+// Of a song that is cut before anybody heard it. A clip cannot be empty.
+constexpr double kShortestSeconds = 0.01;
 
 constexpr auto kVolume = "volumeDb";
 std::string bassOf(const Id &eq)
@@ -285,6 +292,11 @@ std::optional<NextChange> arrange(Timeline &timeline, std::size_t settled, const
     auto &songs = timeline.songs;
     auto *const changes = guide.changes;
     std::optional<NextChange> next;
+    const auto leaves = settled > 0 && settled < songs.size() ? guide.leaves : std::nullopt;
+    // There is no time for a file at another speed, so the ones that are ready come first.
+    const auto speed = leaves && changes && changes->canPlay(songs[settled].clip.mediaId, songs[settled].clip.speed)
+                           ? songs[settled].clip.speed
+                           : 1;
     for (auto i = settled; i < songs.size(); ++i)
         if (changes)
             playAlone(timeline, songs[i], musicStop(songs[i], musicEnd));
@@ -298,10 +310,7 @@ std::optional<NextChange> arrange(Timeline &timeline, std::size_t settled, const
     else if (settled > 0 && songs[settled - 1].end > moment.now)
     {
         auto &song = songs[settled - 1];
-        const auto whole = musicLength(song, musicEnd);
-        // A song that was cut short for the next one stays like that, unless there is no next one any more.
-        const bool cut = guide.skipped && settled < songs.size();
-        const auto length = cut ? std::min(whole, song.clip.lengthSamples) : whole;
+        const auto length = musicLength(song, musicEnd);
         // In the middle of the silence at its end, there is nothing left to cut.
         if (song.start + heardRange(song.clip.sourceOffsetSamples, length, song.clip.speed).length() > moment.editable)
         {
@@ -316,20 +325,27 @@ std::optional<NextChange> arrange(Timeline &timeline, std::size_t settled, const
     {
         auto &from = songs[i - 1];
         auto &to = songs[i];
-        auto start = from.end - sharedSamples(timeline, from, to);
-        const auto *change =
-            changes ? changes->find(fromItsStart(from), fromItsStart(to), timeline.sampleRate, timeline.bpm) : nullptr;
-        auto pair = change                    ? onBeat(timeline, from, to, *change, *changes)
-                    : changes && guide.before ? asBefore(timeline, from, to, *guide.before)
-                                              : std::nullopt;
+        const auto exit = i == settled ? leaves : std::nullopt;
+        const auto shortest = sharedSamples(timeline, from, to);
+        auto start = exit ? std::min(*exit, from.end - shortest) : from.end - shortest;
+        const Changes::Change *change = nullptr;
+        if (changes)
+        {
+            auto entering = fromItsStart(to);
+            // What somebody drew on the song belongs to its own speed.
+            if (exit && entering.volume.empty() && entering.bass.empty())
+                entering.clip.speed = speed;
+            change = changes->find(fromItsStart(from), entering, timeline.sampleRate, timeline.bpm,
+                                   exit ? std::optional(*exit - from.start) : std::nullopt);
+        }
+        auto pair = change                             ? onBeat(timeline, from, to, *change, *changes)
+                    : changes && guide.before && !exit ? asBefore(timeline, from, to, *guide.before)
+                                                       : std::nullopt;
         if (pair && i == settled)
         {
-            const NextChange chosen{to.clip.mediaId, pair->to.clip.speed, pair->changeStart,
-                                    std::min(pair->changeStart, start)};
-            const bool fits = !guide.skipped && chosen.canBeOnBeat(*changes, moment, timeline.sampleRate);
-            if (!guide.skipped)
-                next = chosen, next->onBeat = fits;
-            if (!fits)
+            next = {to.clip.mediaId, pair->to.clip.speed, pair->changeStart, std::min(pair->changeStart, start)};
+            next->onBeat = next->canBeOnBeat(*changes, moment, timeline.sampleRate);
+            if (!next->onBeat)
                 pair.reset();
         }
         if (pair)
@@ -337,6 +353,12 @@ std::optional<NextChange> arrange(Timeline &timeline, std::size_t settled, const
             from = std::move(pair->from);
             to = std::move(pair->to);
             continue;
+        }
+        if (exit)
+        {
+            setLength(from, std::clamp<std::int64_t>(sourceSample(start + shortest - from.start, from.clip.speed), 1,
+                                                     from.clip.lengthSamples));
+            start = from.end - sharedSamples(timeline, from, to);
         }
         if (i == settled)
         {
@@ -367,18 +389,37 @@ std::optional<NextChange> arrange(Timeline &timeline, std::size_t settled, const
     return next;
 }
 
-void skipToNext(Timeline &timeline, std::size_t settled, const Moment &moment, const MusicEnd &musicEnd,
-                const Guide &guide)
+std::int64_t cutTo(Timeline &timeline, std::size_t index, std::int64_t now, bool playing, std::int64_t firstSound,
+                   const MusicEnd &musicEnd)
 {
-    auto &song = timeline.songs.at(settled - 1), &next = timeline.songs.at(settled);
-    if (guide.changes)
+    auto &song = timeline.songs.at(index);
+    const auto stop = musicStop(song, musicEnd);
+    playAlone(timeline, song, stop);
+    song.clip.sourceOffsetSamples = std::clamp<std::int64_t>(firstSound, 0, stop - 1);
+    // What somebody drew on it goes along with the music.
+    moveCurves(song, -beats(timeline, song.clip.sourceOffsetSamples));
+    setLength(song, stop - song.clip.sourceOffsetSamples);
+
+    auto start = playing ? now + samples(kCutSeconds, timeline.sampleRate) : now;
+    if (index > 0)
     {
-        giveSound(song, mix::withoutExit(fromItsStart(song), musicStop(song, musicEnd)));
-        playAlone(timeline, next, musicStop(next, musicEnd));
+        auto &before = timeline.songs[index - 1];
+        start = std::max(start, before.start + samples(kShortestSeconds, timeline.sampleRate));
+        if (before.end > start)
+        {
+            giveSound(before, mix::withoutExit(fromItsStart(before), musicStop(before, musicEnd)));
+            setLength(before, std::clamp<std::int64_t>(sourceSample(start - before.start, before.clip.speed), 1,
+                                                       before.clip.lengthSamples));
+            start = before.end;
+            const auto heard = start - before.start;
+            const auto fade = std::min(samples(kCutFadeSeconds, timeline.sampleRate), heard / 2);
+            before.clip.fadeInBeats = std::min(before.clip.fadeInBeats, beats(timeline, heard - fade));
+            before.clip.fadeOutBeats = beats(timeline, fade);
+        }
+        before.transition.reset();
     }
-    const auto heard = moment.entry - song.start + sharedSamples(timeline, song, next);
-    setLength(song, std::min(song.clip.lengthSamples, sourceSample(heard, song.clip.speed)));
-    arrange(timeline, settled, moment, musicEnd, guide);
+    setStart(timeline, song, start);
+    return start;
 }
 
 void soundLike(PlacedSong &song, const PlacedSong &other)
