@@ -346,13 +346,27 @@ O C++ monta a mixagem da Sala e manda o estado pronto para desenhar ([ADR 0010](
 - **Recusas:** aqui `error.message` já vem pronta para a pessoa ler, em português, ao contrário das outras operações. `error.path` é `action`, e nada mudou. Um pedido fora do formato é a exceção: a mensagem dele é para quem programa.
 - **Escolher músicas:** a resposta só vem quando a pessoa termina, com `room`, com `cancelled: true` se ela desistiu ou com `NotFound` se não havia nenhuma música no que ela escolheu. Pode haver mais de um pedido esperando, como soltar músicas enquanto uma pasta grande ainda é lida, e cada um recebe a sua resposta. Depois disso as músicas são lidas uma de cada vez, e o que não abrir vira um aviso.
 
+### Salvar o projeto
+
+`{"op":"saveProject"}` grava no lugar já escolhido e `{"op":"saveProjectAs"}` pergunta antes o nome e o lugar. Em um projeto que nunca foi salvo, os dois perguntam. O estado da Sala traz em `project` o que o cabeçalho mostra, e ele falta quando o app não sabe salvar:
+
+```json
+{"project":{"name":"Fim de tarde","unsaved":true,"saving":false}}
+```
+
+- `name` é o nome da pasta, e falta enquanto o projeto nunca foi salvo. `unsaved` diz que fechar agora perderia algo: é falso em um projeto novo em que ninguém fez nada. `saving` dura até os arquivos estarem no disco.
+- A resposta só vem no fim, com `room`, com `cancelled: true` se a pessoa desistiu ou com `SaveFailed`. A mensagem já vem pronta para ela ler, em português, e nada mudou. Copiar as músicas leva tempo, e a página pode pedir qualquer outra coisa enquanto espera. Só um segundo salvamento é recusado.
+- Salvar não é edição: não muda a revisão do projeto nem entra no desfazer. O que muda durante o salvamento continua em `unsaved`.
+
+Quem salva é `ProjectControl` (`BridgeServices::project`). No app é o `ProjectSaver`, que também faz a cópia automática.
+
 Quem envia os eventos usa `encodeRoom` e `encodeRoomReading`, que devolve um texto vazio quando não há o que enviar. Com a página escondida não é preciso guardar nada: ao reaparecer, chame `encodeRoom` de novo e envie o estado daquele momento, que já traz o progresso.
 
 ## Seletor de arquivos
 
 `{"op":"chooseMediaFile"}` abre o seletor nativo e só responde quando a pessoa escolhe ou desiste: com `path` (caminho absoluto em UTF-8, pronto para o trabalho `import_media`) ou com `cancelled: true`. Um segundo pedido com o seletor aberto, ou um app sem seletor, recebe `Unavailable`.
 
-Por isso a ponte tem uma versão de `handleRequest` que responde por função de retorno. Ela responde na hora a todos os outros pedidos, menos aos que escolhem músicas para a [Sala](#sala). O estado do seletor fica no `BridgeServices` da sessão. Se a sessão acabar com o seletor aberto, a resposta atrasada é descartada sem tocar no barramento.
+Por isso a ponte tem uma versão de `handleRequest` que responde por função de retorno. Ela responde na hora a todos os outros pedidos, menos aos que escolhem músicas para a [Sala](#sala) e aos que [salvam o projeto](#salvar-o-projeto). O estado do seletor fica no `BridgeServices` da sessão. Se a sessão acabar com o seletor aberto, a resposta atrasada é descartada sem tocar no barramento.
 
 ## Como acrescentar um comando
 

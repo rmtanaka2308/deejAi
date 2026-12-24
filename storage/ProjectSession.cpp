@@ -4,7 +4,6 @@
 #include "FolderLock.h"
 #include "PathUtils.h"
 #include "ProjectCodec.h"
-#include "ThreadPriority.h"
 
 #include <algorithm>
 #include <atomic>
@@ -593,7 +592,6 @@ OperationResult copySubtreeSafe(const std::filesystem::path &srcDir, const std::
 OperationResult bringSongs(const std::filesystem::path &projectDir, const std::vector<std::filesystem::path> &places,
                            const ProjectSnapshot &snap, CreationTracker &tracker, const CopyFileHook &copyFileHook)
 {
-    const BackgroundDisk background;
     for (const auto &item : snap.media)
     {
         std::error_code ec;
@@ -630,7 +628,6 @@ void bringCaches(const std::filesystem::path &projectDir, const std::vector<std:
 {
     try
     {
-        const BackgroundDisk background;
         for (const auto &place : places)
             for (const auto subdir : kSavedCacheSubdirs)
             {
@@ -1014,7 +1011,6 @@ SaveAsIoOutput saveProjectAsOnDisk(const std::filesystem::path &targetDir,
         // folder of a project that was never saved also has the songs that left it, and those stay behind.
         if (sourceDir.has_value() && !sourceGone)
         {
-            const BackgroundDisk background;
             if (auto r =
                     copySubtreeSafe(*sourceDir / utf8ToPath(kMediaDirName), dstMedia, *sourceDir, tracker, copyHook);
                 !r)

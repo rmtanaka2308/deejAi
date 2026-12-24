@@ -436,11 +436,19 @@ export type RoomRequest = {
   action: RoomOperation
 }
 
+export type SaveProjectRequest = {
+  op: "saveProject"
+}
+
+export type SaveProjectAsRequest = {
+  op: "saveProjectAs"
+}
+
 export type ReadRoomRequest = {
   op: "readRoom"
 }
 
-export type Request = ExecuteRequest | ExecuteGroupRequest | BeginTransactionRequest | CommitTransactionRequest | UndoRequest | RedoRequest | ReadProjectRequest | StartJobRequest | ListJobsRequest | CancelJobRequest | PlayRequest | PauseRequest | StopRequest | SeekRequest | ReadTransportRequest | ReadAnalysisRequest | ReadSpectrumRequest | ChooseMediaFileRequest | ReadRoomRequest | RoomRequest
+export type Request = ExecuteRequest | ExecuteGroupRequest | BeginTransactionRequest | CommitTransactionRequest | UndoRequest | RedoRequest | ReadProjectRequest | StartJobRequest | ListJobsRequest | CancelJobRequest | PlayRequest | PauseRequest | StopRequest | SeekRequest | ReadTransportRequest | ReadAnalysisRequest | ReadSpectrumRequest | ChooseMediaFileRequest | ReadRoomRequest | RoomRequest | SaveProjectRequest | SaveProjectAsRequest
 
 export type Mixer = {
   volumeDb: VolumeDb
@@ -533,7 +541,7 @@ export type ProjectSnapshot = {
   queue?: Array<QueueEntry>
 }
 
-export type ErrorCode = "InvalidId" | "DuplicateId" | "NotFound" | "InvalidValue" | "OutOfRange" | "Overflow" | "InvalidTarget" | "CircularRoute" | "EmptyGroup" | "GroupAlreadyActive" | "NoActiveGroup" | "ReentrancyNotAllowed" | "SessionChanged" | "JobUnavailable" | "MediaUnreadable" | "MediaWriteFailed" | "AudioUnavailable" | "AudioEngineUnavailable" | "AnalysisUnavailable" | "HistoryRefused" | "Unavailable" | "InternalError" | "InvalidJson" | "InvalidUtf8" | "TooLarge" | "TooDeep" | "MissingField" | "UnknownField" | "WrongType" | "UnknownOperation" | "UnknownCommand"
+export type ErrorCode = "InvalidId" | "DuplicateId" | "NotFound" | "InvalidValue" | "OutOfRange" | "Overflow" | "InvalidTarget" | "CircularRoute" | "EmptyGroup" | "GroupAlreadyActive" | "NoActiveGroup" | "ReentrancyNotAllowed" | "SessionChanged" | "JobUnavailable" | "MediaUnreadable" | "MediaWriteFailed" | "AudioUnavailable" | "AudioEngineUnavailable" | "AnalysisUnavailable" | "HistoryRefused" | "SaveFailed" | "Unavailable" | "InternalError" | "InvalidJson" | "InvalidUtf8" | "TooLarge" | "TooDeep" | "MissingField" | "UnknownField" | "WrongType" | "UnknownOperation" | "UnknownCommand"
 
 export type CommandError = {
   code: ErrorCode
@@ -775,8 +783,15 @@ export type RoomBlocked = {
   redo?: string
 }
 
+export type RoomProject = {
+  name?: string
+  unsaved: boolean
+  saving: boolean
+}
+
 export type RoomStatus = {
   revision: Index
+  project?: RoomProject
   blocked: RoomBlocked
   playback?: RoomPlayback
   played?: Array<RoomSong>

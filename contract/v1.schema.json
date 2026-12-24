@@ -830,6 +830,22 @@
       "required": ["op", "action"],
       "additionalProperties": false
     },
+    "SaveProjectRequest": {
+      "type": "object",
+      "properties": {
+        "op": { "const": "saveProject" }
+      },
+      "required": ["op"],
+      "additionalProperties": false
+    },
+    "SaveProjectAsRequest": {
+      "type": "object",
+      "properties": {
+        "op": { "const": "saveProjectAs" }
+      },
+      "required": ["op"],
+      "additionalProperties": false
+    },
     "ReadRoomRequest": {
       "type": "object",
       "properties": {
@@ -859,7 +875,9 @@
         { "$ref": "#/$defs/ReadSpectrumRequest" },
         { "$ref": "#/$defs/ChooseMediaFileRequest" },
         { "$ref": "#/$defs/ReadRoomRequest" },
-        { "$ref": "#/$defs/RoomRequest" }
+        { "$ref": "#/$defs/RoomRequest" },
+        { "$ref": "#/$defs/SaveProjectRequest" },
+        { "$ref": "#/$defs/SaveProjectAsRequest" }
       ]
     },
     "Mixer": {
@@ -1061,6 +1079,7 @@
         "AudioEngineUnavailable",
         "AnalysisUnavailable",
         "HistoryRefused",
+        "SaveFailed",
         "Unavailable",
         "InternalError",
         "InvalidJson",
@@ -1529,10 +1548,21 @@
       "required": [],
       "additionalProperties": false
     },
+    "RoomProject": {
+      "type": "object",
+      "properties": {
+        "name": { "type": "string" },
+        "unsaved": { "type": "boolean" },
+        "saving": { "type": "boolean" }
+      },
+      "required": ["unsaved", "saving"],
+      "additionalProperties": false
+    },
     "RoomStatus": {
       "type": "object",
       "properties": {
         "revision": { "$ref": "#/$defs/Index" },
+        "project": { "$ref": "#/$defs/RoomProject" },
         "blocked": { "$ref": "#/$defs/RoomBlocked" },
         "playback": { "$ref": "#/$defs/RoomPlayback" },
         "played": {
