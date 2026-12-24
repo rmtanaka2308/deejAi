@@ -13,8 +13,8 @@ export function useMove(
   const dragged = useRef(false)
   // A song can start to play while it is being moved, and then there is nothing left to move.
   const moving = move && queue.some(s => s.id === move.songId && !s.blocked) ? move : undefined
-  const latest = useRef({ queue, act, say, moving, touched })
-  useEffect(() => { latest.current = { queue, act, say, moving, touched } })
+  const latest = useRef({ queue, act, say, moving, touched, suggestion })
+  useEffect(() => { latest.current = { queue, act, say, moving, touched, suggestion } })
 
   // Known at once, because a quick drag can end before React draws its last step.
   function change(next?: Move, touched = true) {
@@ -100,33 +100,36 @@ export function useMove(
     addEventListener('pointercancel', end('Escape'), listening)
   }
 
+  /** Always the same function, or every row would be drawn again with each change of the queue. */
+  const [handlers] = useState(() => (song: QueuedSong) => ({
+    onPointerDown: (event: PointerEvent) => onPointerDown(event, song.id),
+    onClick(event: MouseEvent<HTMLButtonElement>) {
+      // The click that ends a drag is not a request to move with the arrows.
+      if (event.detail && dragged.current) return
+      // Some browsers do not focus a clicked button, so another song may still be moving. Its move is dropped.
+      if (latest.current.moving?.songId === song.id && press({ key: 'Enter' })) return
+      event.currentTarget.focus()
+      const { queue, say, suggestion } = latest.current
+      const from = startMove(queue, song.id)
+      change(from, false)
+      say(`Movendo ${song.name}, posição ${preview(queue, from).place} de ${queue.length}. ` + (suggestion
+        ? 'Use as setas para cima e para baixo e Enter para confirmar. Tab aceita a sugestão e Esc a dispensa.'
+        : 'Use as setas para cima e para baixo, Enter para confirmar e Esc para cancelar.'))
+    },
+    onKeyDown(event: KeyboardEvent) {
+      const { moving, touched, suggestion } = latest.current
+      const asked = moving && editKey(event, { suggestion, touched })
+      if (asked && asked !== 'cancel') answer(asked)
+      else if (!press(event)) return
+      event.preventDefault()
+    },
+    onBlur() { press({ key: 'Escape' }) },
+  }))
+
   return {
-    list, moving, answer,
+    list, moving, answer, handlers,
     /** Tab and Esc answer the suggestion until the first arrow or drag. */
     keys: !!moving && !touched && !!suggestion,
     songs: moving ? preview(queue, moving).songs : queue,
-    handlers: (song: QueuedSong) => ({
-      onPointerDown: (event: PointerEvent) => onPointerDown(event, song.id),
-      onClick(event: MouseEvent<HTMLButtonElement>) {
-        // The click that ends a drag is not a request to move with the arrows.
-        if (event.detail && dragged.current) return
-        // Some browsers do not focus a clicked button, so another song may still be moving. Its move is dropped.
-        if (latest.current.moving?.songId === song.id && press({ key: 'Enter' })) return
-        event.currentTarget.focus()
-        const from = startMove(queue, song.id)
-        change(from, false)
-        say(`Movendo ${song.name}, posição ${preview(queue, from).place} de ${queue.length}. ` + (suggestion
-          ? 'Use as setas para cima e para baixo e Enter para confirmar. Tab aceita a sugestão e Esc a dispensa.'
-          : 'Use as setas para cima e para baixo, Enter para confirmar e Esc para cancelar.'))
-      },
-      onKeyDown(event: KeyboardEvent) {
-        const { moving, touched } = latest.current
-        const asked = moving && editKey(event, { suggestion, touched })
-        if (asked && asked !== 'cancel') answer(asked)
-        else if (!press(event)) return
-        event.preventDefault()
-      },
-      onBlur() { press({ key: 'Escape' }) },
-    }),
   }
 }

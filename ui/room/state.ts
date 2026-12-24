@@ -35,6 +35,11 @@ export type CurrentTransition = Omit<Transition, 'beats'> & Partial<Pick<Transit
 export type QueuedSong = Song & {
   /** Read, analysed and prepared: it can play as soon as its turn comes. */
   ready: boolean
+  /**
+   * Its file is being read now. Missing while it waits for its turn, because the app reads one at a time.
+   * `progress` goes from 0 to 1, and is missing when the file does not tell its length.
+   */
+  reading?: { progress?: number }
   /** The person chose this place, and the automatic order leaves it there. */
   fixed?: boolean
   /** How the song before leads into this one. Missing while the app has not chosen it yet. */
@@ -117,6 +122,8 @@ export type RoomState = {
 export type RoomAction =
   | { type: 'newProject' | 'openProject' | 'saveProject' | 'saveProjectAs' }
   | { type: 'undo' | 'redo' | 'play' | 'pause' | 'next' }
+  /** Goes to a point of the song that plays. Another one may have started since the person pressed the bar. */
+  | { type: 'seek', songId: string, seconds: number }
   | { type: 'addSongs' | 'addFolder' }
   /** Files dragged from outside came in. Whoever handles it receives them, because the page cannot see their paths. */
   | { type: 'addDragged' }

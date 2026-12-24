@@ -23,6 +23,23 @@ export function screenKey(key: Key, onControl: boolean, { blocked, playback }: R
   return blocked.play ? undefined : { type: 'play' }
 }
 
+/** A jump along the song is refused while the songs change, and when the change is about to start. */
+export const seekWaits = ({ playback, queue }: { playback?: { mix?: object }, queue: { blocked?: string }[] }) =>
+  !!playback?.mix || !!queue[0]?.blocked
+
+/** How far a jump goes. The rest is left so that the change is heard, and the last song does not stop at once. */
+export const lastPoint = (seconds: number) => Math.max(0, seconds - 5)
+
+/** The point a key asks for, in seconds. Near the end of the song, going forward does nothing. */
+export function seekKey({ key, ctrlKey, altKey, metaKey }: Key, now: number, last: number) {
+  if (ctrlKey || altKey || metaKey) return
+  if (key === 'Home') return 0
+  if (key === 'ArrowLeft' || key === 'ArrowDown') return Math.max(0, Math.min(last, now - 5))
+  if (now > last) return
+  if (key === 'End') return last
+  if (key === 'ArrowRight' || key === 'ArrowUp') return Math.min(last, now + 5)
+}
+
 /** The queue as it would be after the move, and the 1-based place of the song in it. */
 export function preview(queue: QueuedSong[], { songId, afterId }: Move) {
   const songs = queue.filter(s => s.id !== songId)

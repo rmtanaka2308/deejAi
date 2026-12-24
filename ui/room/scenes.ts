@@ -89,7 +89,14 @@ export const scenes = {
     title: 'Preparando',
     state: {
       ...calm, playback: { state: 'stopped', song: mare, position: 0 },
-      queue: [queued(brisa), { ...lume, ready: false }, { ...pulso, ready: false }],
+      queue: [queued(brisa), { ...lume, ready: false, reading: { progress: 0.4 } }, { ...pulso, ready: false }],
+    },
+  },
+  measuring: {
+    title: 'Preparando um arquivo que não diz a duração',
+    state: {
+      ...calm,
+      queue: [queued(brisa), { ...lume, seconds: undefined, ready: false, reading: {} }, { ...pulso, ready: false }],
     },
   },
   mixing: {
