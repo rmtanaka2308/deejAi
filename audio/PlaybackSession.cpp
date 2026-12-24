@@ -54,16 +54,22 @@ struct PlaybackSession::Impl
     }
 };
 
-PlaybackSession::PlaybackSession(CommandBus &bus, PlaybackEngine::ResolvePath resolve)
-    : PlaybackSession(bus, std::move(resolve), std::make_unique<juce::AudioDeviceManager>())
+PlaybackSession::PlaybackSession(CommandBus &bus, PlaybackEngine::ResolvePath resolve,
+                                 PlaybackEngine::FindStretched findStretched)
+    : PlaybackSession(bus, std::move(resolve), std::make_unique<juce::AudioDeviceManager>(), std::move(findStretched))
 {
 }
+// The acceptance tests come first: this still ignores the stretched files (#69).
 PlaybackSession::PlaybackSession(CommandBus &bus, PlaybackEngine::ResolvePath resolve,
-                                 std::unique_ptr<juce::AudioDeviceManager> manager)
+                                 std::unique_ptr<juce::AudioDeviceManager> manager, PlaybackEngine::FindStretched)
     : impl(std::make_unique<Impl>(bus, std::move(resolve), std::move(manager)))
 {
 }
 PlaybackSession::~PlaybackSession() = default;
+
+void PlaybackSession::stretchedChanged()
+{
+}
 
 static CommandError notLoaded()
 {
