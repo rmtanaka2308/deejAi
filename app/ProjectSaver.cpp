@@ -43,15 +43,23 @@ ProjectControl::State ProjectSaver::state() const
         now.name = storage::pathToUtf8(folder->filename());
         now.unsaved = session_.hasUnsavedChanges();
     }
-    else if (session_.bus().revision() > 0)
-    {
-        // Undoing everything also changes the revision.
-        const auto project = session_.bus().snapshot();
-        now.unsaved = !project.media.empty() || !project.tracks.empty() || !project.queue.empty();
-    }
+    else
+        now.unsaved = hasSongs();
     now.saving = saving_;
     now.asking = asking_;
     return now;
+}
+
+bool ProjectSaver::hasSongs() const
+{
+    // Every edit changes the revision, and so do undo and redo.
+    if (const auto revision = session_.bus().revision(); songsAt_ != revision)
+    {
+        const auto project = session_.bus().snapshot();
+        hasSongs_ = !project.media.empty() || !project.tracks.empty() || !project.queue.empty();
+        songsAt_ = revision;
+    }
+    return hasSongs_;
 }
 
 void ProjectSaver::save(Answer done)

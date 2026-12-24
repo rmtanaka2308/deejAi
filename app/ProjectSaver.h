@@ -3,6 +3,7 @@
 #include "ProjectControl.h"
 #include "ProjectSession.h"
 
+#include <cstdint>
 #include <filesystem>
 #include <functional>
 #include <memory>
@@ -38,6 +39,8 @@ class ProjectSaver final : public ProjectControl
     void update();
 
   private:
+    // Reads the whole project only after it changed, because state() is called many times per second.
+    bool hasSongs() const;
     // What to call when the save ends. Empty when another one is still running, and then `done` already knows.
     ProjectSession::OperationCallback start(const Answer &done);
     static void refuse(const Answer &done);
@@ -50,6 +53,9 @@ class ProjectSaver final : public ProjectControl
     const ChooseFolder chooseFolder_;
     const std::function<void()> changed_;
     bool choosing_ = false, saving_ = false, asking_ = false;
+    // What hasSongs() found, and in which revision. A new project starts at 0, without songs.
+    mutable bool hasSongs_ = false;
+    mutable std::uint64_t songsAt_ = 0;
     // From leave(), until the project goes away or the person decides to stay.
     std::function<void()> go_;
     // The last state that `changed` told about.
