@@ -1313,16 +1313,21 @@ TEST_CASE("During a change, the page knows how strong each song is heard, in the
     Sala sala;
     // Of the track, which the state tells together with the rest.
     sala.gainDb = -6;
-    // Each song has a low and a high tone, all with whole turns in what is measured at once, so they do not mix.
+    // Each song has a low tone, one where the EQ of a change starts to hold and a high one. All have whole turns in
+    // what is measured at once, so they do not mix.
     constexpr int window = 4096;
-    constexpr double low[]{5.0 * rate / window, 9.0 * rate / window}, high[]{1500, 3000}, level = 0.2;
+    constexpr double tones[2][3]{{5.0 * rate / window, 15.0 * rate / window, 1500},
+                                 {9.0 * rate / window, 17.0 * rate / window, 3000}};
+    constexpr double level = 0.2;
     const auto song = [&](const std::string &name, double bpm, mix::test::Beat beat, int which) {
         juce::AudioBuffer<float> buffer(2, int(sala.know(name, bpm, 48, beat) * rate));
         for (int n = 0; n < buffer.getNumSamples(); ++n)
             for (int ch = 0; ch < 2; ++ch)
             {
-                const auto turn = juce::MathConstants<double>::twoPi * n / rate;
-                buffer.setSample(ch, n, float(level * (std::sin(turn * low[which]) + std::sin(turn * high[which]))));
+                double sum = 0;
+                for (const auto hz : tones[which])
+                    sum += std::sin(juce::MathConstants<double>::twoPi * n / rate * hz);
+                buffer.setSample(ch, n, float(level * sum));
             }
         return sala.write(name, buffer);
     };
@@ -1375,8 +1380,11 @@ TEST_CASE("During a change, the page knows how strong each song is heard, in the
         // The change may have started in the meantime.
         if (!told[1])
             told[1] = soundOf(sala, "b");
+        // In a Fade the change starts before this song does.
+        if (told[1])
+            REQUIRE(told[1]->startSample == songs[1].start);
         for (std::size_t which = 0; which < 2; ++which)
-            for (const auto hz : {low[which], high[which]})
+            for (const auto hz : tones[which])
             {
                 double real = 0, imaginary = 0, expected = 0, sum = 0;
                 for (int n = 0; n < window; ++n)
