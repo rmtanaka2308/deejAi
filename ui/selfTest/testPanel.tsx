@@ -19,11 +19,14 @@ export async function testPanel(expect: Expect) {
   for (const [when, change] of cases) {
     screen.show({ playback, queue, ...change })
     const { player } = screen, play = button(player, 'Pausar'), next = button(player, 'Próxima')
+    const back = box(button(player, 'Voltar ao começo'))
     const panel = box(player), round = box(play), side = box(next), line = box(player.querySelector('[role="slider"]'))
     expect(Math.abs(middle(round) - middle(panel)) <= 1, `${when}, Pausar is in the middle of the panel`,
       `${middle(round) - middle(panel)} px away`)
     expect(side.left > round.right && side.left - round.right < round.width && Math.abs(level(side) - level(round)) <= 2,
       `${when}, Próxima is right beside Pausar`, [round, side].map(where))
+    expect(Math.abs((round.left - back.right) - (side.left - round.right)) <= 1 && Math.abs(level(back) - level(round)) <= 2,
+      `${when}, Voltar ao começo is on the other side, just as close`, [back, round, side].map(where))
     const [now, end] = ['02:24', '04:00'].map(time => box(withText(player, time)))
     expect(line.top >= round.bottom && now.right <= line.left && end.left >= line.right
       && [now, end].every(time => Math.abs(level(time) - level(line)) <= 3),
@@ -34,8 +37,29 @@ export async function testPanel(expect: Expect) {
   // The corners of a round button are not a part of it.
   expect(Math.abs(width - height) <= 1 && document.elementFromPoint(left + 2, top + 2)?.closest('button') !== play,
     'Pausar is round', `${width} x ${height}`)
-  for (const name of ['Aleatório', 'Anterior', 'Repetir'])
+  for (const name of ['Aleatório', 'Repetir'])
     expect(!button(screen.player, name), `there is no ${name} button before it works`, 'one')
+
+  // Going back to the start, and what is written then.
+  screen.asked()
+  button(screen.player, 'Voltar ao começo')!.click()
+  await pass(0)
+  const asked = screen.asked()
+  expect(asked.length === 1 && asked[0].type === 'seek' && asked[0].seconds === 0 && !!withText(screen.player, '00:00'),
+    'Voltar ao começo goes to the start of the song', asked)
+  function written(state: Partial<RoomState>, wanted: string) {
+    screen.show(state)
+    const words = document.createTreeWalker(screen.player, NodeFilter.SHOW_TEXT), found = []
+    while (words.nextNode()) if (words.currentNode.parentElement!.offsetWidth > 1) found.push(words.currentNode.textContent)
+    const got = found.join(' ').replace(/\s+/g, ' ').trim()
+    expect(got === wanted, `the player only writes "${wanted}"`, got)
+  }
+  written({ playback }, 'Maré Nina Sul · 120 BPM A seguir Brisa · Lia Vale 02:24 04:00')
+  written(scenes.mixing.state, 'Maré → Lume Nina Sul → Caio Luz 00:10 00:16')
+  const tips = [button(screen.player, 'Voltar ao começo')!, screen.player.querySelector('[role="slider"]')!]
+    .map(element => getComputedStyle(element, '::after').content)
+  expect(tips.every(tip => tip === '"Espere a troca terminar para avançar ou voltar."'),
+    'the pointer shows why the bar and Voltar ao começo wait', tips)
   screen.close()
 }
 
