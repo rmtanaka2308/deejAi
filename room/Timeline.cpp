@@ -60,7 +60,10 @@ Timeline readTimeline(const ProjectSnapshot &project)
     for (const auto &track : project.tracks)
         for (const auto &clip : track.clips)
         {
-            PlacedSong song{clip, track.id, track.name, {}, track.mixer.volumeDb, 0, 0, 0};
+            const auto entry = std::ranges::find(project.queue, clip.id, &QueueEntry::clipId);
+            if (entry == project.queue.end())
+                continue;
+            PlacedSong song{entry->id, clip, track.id, track.name, {}, track.mixer.volumeDb, 0, 0, 0};
             if (const auto media = std::ranges::find(project.media, clip.mediaId, &MediaItem::id);
                 media != project.media.end())
             {

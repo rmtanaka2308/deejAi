@@ -458,6 +458,9 @@ TEST_CASE("Changing what comes next never touches the song that plays", "[room][
     sala.hearOnly(0.5f, 0.5);
     REQUIRE(sala.bus.undo(review).ok);
     REQUIRE(sala.next() == Names{"b", "c", "d"});
+    // Dropping a song where it already is does nothing, so there is still something to redo.
+    REQUIRE_FALSE(sala.room->move(sala.id("c"), sala.id("b")));
+    REQUIRE(sala.kept() == Names{"a.wav", "b.wav", "c.wav", "d.wav"});
     sala.hearOnly(0.5f, 0.5);
     REQUIRE(sala.bus.redo(review).ok);
     REQUIRE(sala.next() == Names{"c", "b", "d"});
@@ -970,7 +973,28 @@ TEST_CASE("A file imported by a command is a step of its own and stays out of th
     REQUIRE(sala.bus.snapshot().media.empty());
 }
 
-// By hand, because the numbers depend on the machine: room_tests "[time]"
+TEST_CASE("A song whose file nobody knows leaves the queue with a warning", "[room][project]")
+{
+    Sala sala;
+    const auto first = generateId();
+    REQUIRE(sala.bus.execute(AddToQueueCommand{first, "lost.mp3"}).ok);
+    sala.add({sala.song("a.wav", 0.5f, 1)}, 1);
+    REQUIRE(sala.kept() == Names{"a.wav"});
+    const auto notices = sala.room->state().notices;
+    REQUIRE(notices.size() == 1);
+    REQUIRE(notices.front().text ==
+            "Retiramos lost.mp3 da fila porque não sabemos onde está o arquivo. Adicione de novo.");
+    // It would fail again.
+    REQUIRE_FALSE(notices.front().canRetry);
+    REQUIRE(sala.undo().ok);
+    REQUIRE(sala.kept().empty());
+    REQUIRE(sala.room->state().blocked.undo);
+    REQUIRE(sala.redo().ok);
+    REQUIRE(sala.kept() == Names{"a.wav"});
+    REQUIRE(sala.room->state().notices == notices);
+}
+
+// By hand and in Release, because the numbers depend on the machine: room_tests "[time]"
 TEST_CASE("Adding 100 songs while 50 are in the mix never holds the window for long", "[.][time]")
 {
     using Clock = std::chrono::steady_clock;
@@ -1007,5 +1031,26 @@ TEST_CASE("Adding 100 songs while 50 are in the mix never holds the window for l
     CHECK(adding < 200);
     CHECK(receiving < 200);
     CHECK(updating < 200);
+}
+
+TEST_CASE("An undo that skips 50 files that did not open takes little time", "[.][time]")
+{
+    using Clock = std::chrono::steady_clock;
+    Sala sala;
+    sala.add(std::vector(50, sala.song("a.wav", 0.5f, 5)), 50);
+    const auto broken = sala.folder.getChildFile("broken.mp3");
+    REQUIRE(broken.replaceWithText("not audio"));
+    sala.room->add(std::vector(50, broken.getFullPathName().toStdString()));
+    REQUIRE(sala.waitUntil([&] { return sala.room->state().notices.size() == 50 && sala.nothingRuns(); }));
+    sala.play();
+    REQUIRE(sala.kept().size() == 50);
+    const auto from = Clock::now();
+    REQUIRE(sala.undo().ok);
+    const auto undone = Clock::now();
+    // Looks at the history again, for the reasons in the state.
+    sala.room->update();
+    const std::chrono::duration<double, std::milli> undoing = undone - from, updating = Clock::now() - undone;
+    REQUIRE(sala.kept().size() == 49);
+    WARN("Undo: " << undoing.count() << " ms. The update after it: " << updating.count() << " ms.");
 }
 } // namespace

@@ -4,6 +4,7 @@
 #include "Room.h"
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <catch2/catch_message.hpp>
 #include <catch2/catch_test_macros.hpp>
 #include <chrono>
@@ -13,6 +14,7 @@
 #include <random>
 #include <semaphore>
 #include <set>
+#include <thread>
 
 namespace
 {
@@ -99,6 +101,9 @@ struct Session
     NoAnalyses analyses;
     std::counting_semaphore<> allowed{0};
     int read = 0;
+    // Files read to the end, and how many of them the app knows about.
+    std::atomic<int> ended{0};
+    int told = 0;
     std::unique_ptr<JobManager> jobs;
     std::unique_ptr<room::Room> room;
     // The queue of the project after each thing that the person did, and where the history is in that list.
@@ -130,6 +135,9 @@ struct Session
                 while (!allowed.try_acquire_for(std::chrono::milliseconds(1)))
                     if (context.cancelRequested())
                         return JobCancelled{};
+                if (!context.enterFinalStage())
+                    return JobCancelled{};
+                ++ended;
                 if (seconds == 0)
                     return JobError{ErrorCode::MediaUnreadable, "job.path", "No"};
                 const auto id = generateId();
@@ -144,6 +152,7 @@ struct Session
             const auto before = order();
             room->jobChanged(status);
             read += status.finished();
+            told += status.state == JobState::Done || status.state == JobState::Failed;
             if (status.state == JobState::Done)
                 opened.insert(reading.at(status.id));
             if (status.state != JobState::Failed)
@@ -222,16 +231,16 @@ struct Session
         steps.push_back(std::move(after));
     }
 
-    // The same songs in the same order, except for the ones that were not read in time.
-    bool agrees(const Order &now, const Order &expected)
+    using Starts = std::vector<std::pair<std::int64_t, Id>>;
+
+    // The same songs in the same order, except for the ones that were not read in time. `songs` is the mix that has the
+    // order `now`.
+    bool agrees(const Order &now, const Order &expected, const Starts &songs)
     {
         if (!std::ranges::is_permutation(now, expected))
             return false;
-        const auto songs = starts();
         std::vector<std::pair<Id, Id>> late;
-        const auto inMix = [&](const Id &id) {
-            return std::ranges::find(songs, id, &decltype(songs)::value_type::second);
-        };
+        const auto inMix = [&](const Id &id) { return std::ranges::find(songs, id, &Starts::value_type::second); };
         for (std::size_t j = 1; j < expected.size(); ++j)
             for (std::size_t i = 0; i < j; ++i)
             {
@@ -252,13 +261,33 @@ struct Session
     void finishReading()
     {
         const int target = read + 1;
-        allowed.release();
+        if (ended == told)
+            allowed.release();
         const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(10);
         while (read < target)
         {
             REQUIRE(std::chrono::steady_clock::now() < deadline);
             jobs->pump();
             room->update();
+        }
+    }
+
+    // From here on it is too late to stop reading, although the app does not know it yet.
+    void finishReadingUntold()
+    {
+        const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(10);
+        while (ended == told && std::ranges::none_of(jobs->list(), &JobStatus::cancellable))
+        {
+            REQUIRE(std::chrono::steady_clock::now() < deadline);
+            jobs->pump();
+            room->update();
+        }
+        if (ended == told)
+            allowed.release();
+        while (ended == told)
+        {
+            REQUIRE(std::chrono::steady_clock::now() < deadline);
+            std::this_thread::yield();
         }
     }
 
@@ -328,6 +357,7 @@ struct Session
         const auto blocked = back ? room->state().blocked.undo : room->state().blocked.redo;
         const auto project = bus.snapshot();
         const auto before = order();
+        const auto songs = starts();
         const auto review = [&](const auto &current, const auto &proposed) { return room->review(current, proposed); };
         const auto result = back ? bus.undo(review) : bus.redo(review);
         INFO((back ? "undo, " : "redo, ") << blocked.value_or("free"));
@@ -339,7 +369,7 @@ struct Session
             if (!playing())
                 for (std::size_t i = 0; i < steps.size(); ++i)
                     if (back ? i < step : i > step)
-                        REQUIRE(agrees(before, steps[i]));
+                        REQUIRE(agrees(before, steps[i], songs));
             ++refused;
             return;
         }
@@ -350,9 +380,9 @@ struct Session
         {
             REQUIRE(step != (back ? 0 : steps.size() - 1));
             step += back ? std::size_t(-1) : 1;
-            if (agrees(after, steps[step]))
+            if (agrees(after, steps[step], starts()))
                 break;
-            REQUIRE(agrees(before, steps[step]));
+            REQUIRE(agrees(before, steps[step], songs));
         }
         ++undone;
     }
@@ -366,6 +396,12 @@ struct Session
             add(pick(4) + 1);
             break;
         case 2:
+            if (isReading() && pick(3) == 0)
+            {
+                finishReadingUntold();
+                break;
+            }
+            [[fallthrough]];
         case 3:
             for (int i = pick(4); i >= 0 && isReading(); --i)
                 finishReading();
@@ -487,7 +523,7 @@ struct Session
             room->update();
             checkFuture();
             checkQueue();
-            REQUIRE(agrees(order(), steps.at(step)));
+            REQUIRE(agrees(order(), steps.at(step), starts()));
         }
     }
 };

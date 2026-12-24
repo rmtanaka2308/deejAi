@@ -50,7 +50,11 @@ Hoje o app toca duas músicas, e quem monta a troca é a interface. A Sala preci
 
 **O volume igual vem da leitura do arquivo.** A importação já passa pela música inteira, então mede ali o volume dela, em cerca de 0,1 segundo, e diz qual ganho a leva ao alvo de −14 LUFS. A Sala põe esse ganho no volume da faixa, no mesmo passo que monta a música. A análise das batidas também mede, mas termina muitos segundos depois, com a primeira já tocando, e mudar o volume no meio dela se ouviria.
 
-**Desfazer uma música de cada vez.** O app lê um arquivo por vez, na ordem da fila, então a ordem dos passos é a mesma. Enquanto a última ainda está sendo lida, desfazer é recusado com o motivo, para nunca tirar outra no lugar dela. Tirar da fila uma música que ainda não foi lida cancela a leitura.
+**Desfazer uma música de cada vez.** Cada música entra na fila em um passo da pessoa, antes de ser lida, então desfazer tira a última que entrou, lida ou não. Os arquivos são lidos depois, um por vez, na ordem da fila, e tirar uma música que ainda não foi lida cancela a leitura.
+
+Ler e montar são passos automáticos, e desfazer leva junto os que vieram depois da edição. A revisão da Sala repõe no mesmo desfazer as músicas que continuam na fila, com a mesma mídia, o mesmo clipe e o mesmo volume. Para isso, ela guarda na memória o que aprendeu ao ler, enquanto o app está aberto, e nenhum arquivo é lido de novo. Um passo que não mudaria nada na tela é pulado, como o da música cujo arquivo não abriu.
+
+Se chega a vez de uma música e a que está antes dela ainda não foi lida, a que está pronta passa na frente, também na fila do projeto.
 
 **Apagar pastas de sessões antigas.** Um engano aqui apagaria algo da pessoa, então a limpeza é estreita:
 
@@ -74,8 +78,8 @@ Hoje o app toca duas músicas, e quem monta a troca é a interface. A Sala preci
 ## Consequências
 
 - O formato do projeto e o contrato ganham a fila e os comandos `add_to_queue`, `move_in_queue` e `remove_from_queue`.
-- Até a fila entrar no projeto (PR 3), a ordem vem dos clipes. A música que ainda está sendo lida pode mudar de lugar ou sair, mas isso não entra no desfazer.
-- **Condições do PR 3.** A entrada na fila vira o passo da pessoa, e a importação passa a ser um passo automático no mesmo pull request. Senão cada música teria dois passos, e o primeiro desfazer só tiraria a leitura. Desfazer leva junto os passos automáticos que vieram depois. Com dez músicas já lidas, isso inclui a leitura das outras nove, e a revisão da Sala precisa repô-las no mesmo desfazer, sem ler os arquivos de novo. Um teste cobre esse caso.
+- Mudar de lugar ou tirar uma música que ainda está sendo lida entra no desfazer, como com as outras.
+- Uma entrada que chega por comando sem mídia sai com um aviso, porque o projeto não guarda onde está o arquivo.
 - Por enquanto, a fila aceita até 100 músicas, porque cada uma ocupa cerca de 92 MB por 4 minutos. Um aviso diz que as outras ficaram de fora, sem dizer quantas, porque a busca em uma pasta para no limite. O PR 5 pode trocar por algo melhor.
 - Com a música tocando, desfazer é recusado quando apagaria algo já ouvido, com o texto já aprovado na tela.
 - A troca dura no máximo metade de cada música, então uma música de 2 segundos entra e sai em 1 segundo e também é ouvida.

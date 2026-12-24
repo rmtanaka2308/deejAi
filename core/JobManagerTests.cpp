@@ -343,6 +343,27 @@ TEST_CASE("Results edit the project as one undo step each", "[jobs]")
     REQUIRE(f.bus.snapshot() == after);
 }
 
+TEST_CASE("What an automatic request edits leaves with the edit of the person before it", "[jobs]")
+{
+    Fixture f;
+    f.options.prepare = [](const JobRequest &, const CommandBus &) -> JobManager::Preparation {
+        return job(
+            [](JobContext &) -> JobOutcome {
+                return JobSuccess{SelfTestResult{}, "Import", {AddTrackCommand{generateId(), "Track"}}};
+            },
+            true);
+    };
+    f.create();
+    REQUIRE(f.finish(std::get<Id>(f.jobs->start(SelfTestJob{}, true))).state == JobState::Done);
+    REQUIRE(f.bus.snapshot().tracks.size() == 1);
+    REQUIRE_FALSE(f.bus.canUndo());
+    REQUIRE(f.finish(std::get<Id>(f.jobs->start(SelfTestJob{}))).state == JobState::Done);
+    REQUIRE(f.finish(std::get<Id>(f.jobs->start(SelfTestJob{}, true))).state == JobState::Done);
+    REQUIRE(f.bus.undo().ok);
+    REQUIRE(f.bus.snapshot().tracks.size() == 1);
+    REQUIRE_FALSE(f.bus.canUndo());
+}
+
 TEST_CASE("A result waits for the drag in progress and stays out of its undo step", "[jobs]")
 {
     Fixture f(1);

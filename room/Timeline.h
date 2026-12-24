@@ -14,9 +14,11 @@
 // when to use them and sends the commands.
 namespace deejai::room
 {
-// One song is one track with one clip (ADR 0009). Its place in the queue has the id of the clip.
+// One song is one track with one clip (ADR 0009).
 struct PlacedSong
 {
+    // Its place in the queue.
+    Id entryId;
     Clip clip;
     Id trackId;
     std::string name, artist;
@@ -26,6 +28,7 @@ struct PlacedSong
     std::int64_t fileSamples = 0;
     // Where it is heard, in samples of the project. The end is exclusive.
     std::int64_t start = 0, end = 0;
+    bool operator==(const PlacedSong &) const = default;
 };
 
 struct Timeline
@@ -36,6 +39,7 @@ struct Timeline
     std::vector<PlacedSong> songs;
 };
 
+// The songs of the queue that are in the mix.
 Timeline readTimeline(const ProjectSnapshot &project);
 
 // What the playback allows to change.
