@@ -448,6 +448,121 @@ bool dispatchAnalysis(const CommandBus &bus, const SongAnalyses *analyses, const
     response.emplace("analysis", std::move(analysis));
     return true;
 }
+Json encodeSong(const room::Song &song)
+{
+    Object result{{"id", song.id}, {"name", song.name}};
+    if (!song.artist.empty())
+        result.emplace("artist", song.artist);
+    if (song.seconds)
+        result.emplace("seconds", *song.seconds);
+    if (song.bpm)
+        result.emplace("bpm", *song.bpm);
+    return result;
+}
+const char *toneName(room::Notice::Tone tone)
+{
+    switch (tone)
+    {
+    case room::Notice::Tone::Info:
+        return "info";
+    case room::Notice::Tone::Warning:
+        return "warning";
+    case room::Notice::Tone::Error:
+        return "error";
+    }
+    throw std::logic_error("Unmapped notice tone");
+}
+Object roomObject(BridgeServices &services)
+{
+    // Shared by all sessions: a page that stays open must see it grow from one to the next.
+    static std::uint64_t revisions = 0;
+    auto &[sent, revision] = services.roomSent;
+    if (auto now = services.room->state(); revision == 0 || now != sent)
+    {
+        sent = std::move(now);
+        revision = ++revisions;
+    }
+    Object blocked;
+    for (const auto &[action, reason] : {std::pair{"play", &sent.blocked.play}, std::pair{"next", &sent.blocked.next},
+                                         std::pair{"undo", &sent.blocked.undo}, std::pair{"redo", &sent.blocked.redo}})
+        if (*reason)
+            blocked.emplace(action, **reason);
+    Array queue, notices;
+    for (const auto &queued : sent.queue)
+    {
+        auto song = encodeSong(queued.song).object();
+        song.emplace("ready", queued.ready);
+        if (queued.blocked)
+            song.emplace("blocked", *queued.blocked);
+        queue.push_back(std::move(song));
+    }
+    for (const auto &notice : sent.notices)
+        notices.push_back(Object{{"id", notice.id},
+                                 {"tone", toneName(notice.tone)},
+                                 {"text", notice.text},
+                                 {"actions", notice.canRetry ? Array{"retry", "dismiss"} : Array{"dismiss"}}});
+    Object result{{"revision", revision},
+                  {"blocked", std::move(blocked)},
+                  {"queue", std::move(queue)},
+                  {"notices", std::move(notices)}};
+    if (const auto &playback = sent.playback)
+    {
+        Object playing{{"state", transportState(playback->state)},
+                       {"song", encodeSong(playback->song)},
+                       {"startSample", playback->startSample}};
+        if (const auto &mix = playback->mix)
+            playing.emplace("mix", Object{{"to", encodeSong(mix->to)},
+                                          {"type", transitionTypeName(mix->type)},
+                                          {"startSample", mix->startSample},
+                                          {"endSample", mix->endSample}});
+        result.emplace("playback", std::move(playing));
+    }
+    return result;
+}
+// Errors about the Sala are shown to the person as they are, so they are in Portuguese.
+constexpr auto noRoom = "A Sala não está disponível agora.";
+constexpr auto noSongChooser = "Não dá para escolher músicas agora.";
+Error unavailable(const char *message)
+{
+    return {"Unavailable", "action", message};
+}
+// Returns false when the request is not about the Sala.
+bool dispatchRoom(BridgeServices &services, const Json &request, Object &response)
+{
+    const auto &op = request["op"].str();
+    if (op != "readRoom" && op != "room")
+        return false;
+    if (services.room == nullptr)
+        throw unavailable(noRoom);
+    auto &room = *services.room;
+    if (op == "room")
+    {
+        const auto &action = request["action"];
+        const auto &kind = action["kind"].str();
+        std::optional<CommandError> error;
+        if (kind == "play")
+            error = room.play();
+        else if (kind == "pause")
+            error = room.pause();
+        else if (kind == "next")
+            error = room.next();
+        else if (kind == "moveSong")
+            error = room.move(action["songId"].str(),
+                              action.has("afterId") ? std::optional(action["afterId"].str()) : std::nullopt);
+        else if (kind == "removeSong")
+            error = room.remove(action["songId"].str());
+        else if (kind == "retryNotice")
+            room.retryNotice(action["noticeId"].str());
+        else if (kind == "dismissNotice")
+            room.dismissNotice(action["noticeId"].str());
+        else
+            throw std::logic_error("Missing room handler");
+        if (error)
+            throw Error{codeName(error->code), "action", error->message};
+    }
+    response.emplace("room", roomObject(services));
+    return true;
+}
 Json parseRequest(std::string_view text)
 {
     if (text.size() > 1024 * 1024)
@@ -463,11 +578,11 @@ std::string failure(const CommandBus &bus, const Error &e)
     response.emplace("error", encodeError(e.code, e.path, e.message));
     return encode(std::move(response));
 }
-std::string respond(CommandBus &bus, const Json &request, const BridgeServices &services)
+std::string respond(CommandBus &bus, const Json &request, BridgeServices &services)
 {
     Object fields;
     if (!dispatchJob(services.jobs, request, fields) && !dispatchTransport(services.transport, request, fields) &&
-        !dispatchAnalysis(bus, services.analyses, request, fields))
+        !dispatchAnalysis(bus, services.analyses, request, fields) && !dispatchRoom(services, request, fields))
     {
         auto result = dispatch(bus, request, services.reviewHistory);
         if (services.jobs != nullptr && !bus.hasActiveTransaction())
@@ -524,6 +639,69 @@ void openPicker(CommandBus &bus, BridgeServices &services, const std::function<v
         throw Error{codeName(ErrorCode::InternalError), "op", e.what()};
     }
 }
+std::optional<BridgeServices::SongSource> songSource(const Json &request)
+{
+    if (request["op"].str() != "room")
+        return std::nullopt;
+    const auto &kind = request["action"]["kind"].str();
+    using Source = BridgeServices::SongSource;
+    return kind == "addSongs"     ? std::optional(Source::Files)
+           : kind == "addFolder"  ? std::optional(Source::Folder)
+           : kind == "addDragged" ? std::optional(Source::Drag)
+                                  : std::nullopt;
+}
+// What the page hears after the person chooses. Without paths, they gave up.
+std::string songsChosen(CommandBus &bus, BridgeServices &services, const std::optional<std::vector<std::string>> &paths)
+{
+    try
+    {
+        auto response = state(bus);
+        if (!paths)
+            response.emplace("cancelled", true);
+        else if (services.room == nullptr)
+            throw unavailable(noRoom);
+        else if (paths->empty())
+            throw Error{codeName(ErrorCode::NotFound), "action",
+                        "Não encontramos nenhuma música no que você escolheu."};
+        else
+        {
+            services.room->add(*paths);
+            response.emplace("room", roomObject(services));
+        }
+        response.emplace("ok", true);
+        return encode(std::move(response));
+    }
+    catch (const Error &e)
+    {
+        return failure(bus, e);
+    }
+}
+void chooseSongs(CommandBus &bus, BridgeServices &services, BridgeServices::SongSource source,
+                 std::function<void(std::string)> reply)
+{
+    if (services.room == nullptr)
+        throw unavailable(noRoom);
+    if (!services.chooseSongs)
+        throw unavailable(noSongChooser);
+    // Each request keeps its own answer, because others may wait at the same time. Empty once it was given.
+    const auto pending = std::make_shared<std::function<void(std::string)>>(std::move(reply));
+    const std::weak_ptr<BridgeServices::PickerState> session = services.picker;
+    const auto finish = [&bus, &services, session, pending](const std::optional<std::vector<std::string>> &paths) {
+        // Once the session is gone, the bus and the services may be gone too.
+        if (!session.expired() && *pending)
+            std::exchange(*pending, nullptr)(songsChosen(bus, services, paths));
+    };
+    try
+    {
+        services.chooseSongs(source, finish);
+    }
+    catch (const std::exception &)
+    {
+        // The person sees this message, so what the system said does not go in it.
+        if (!session.expired() && std::exchange(*pending, nullptr))
+            throw Error{codeName(ErrorCode::InternalError), "action", noSongChooser};
+    }
+}
 } // namespace
 std::string handleRequest(CommandBus &bus, std::string_view text, JobManager *jobs)
 {
@@ -543,6 +721,11 @@ void handleRequest(CommandBus &bus, std::string_view text, BridgeServices &servi
         if (request["op"].str() == "chooseMediaFile")
         {
             openPicker(bus, services, reply);
+            return;
+        }
+        if (const auto source = songSource(request))
+        {
+            chooseSongs(bus, services, *source, reply);
             return;
         }
         answer = respond(bus, request, services);
@@ -578,5 +761,9 @@ std::string encodeChange(const CommandBus &bus, const ChangeEvent &event, std::s
 std::string encodeJob(const JobStatus &status)
 {
     return wire::encode(jobObject(status));
+}
+std::string encodeRoom(BridgeServices &services)
+{
+    return wire::encode(roomObject(services));
 }
 } // namespace deejai

@@ -1,0 +1,109 @@
+#pragma once
+#include "Commands.h"
+#include "ProjectModel.h"
+#include "Transport.h"
+#include <cstdint>
+#include <optional>
+#include <string>
+#include <vector>
+
+namespace deejai::room
+{
+// What the Sala screen shows, ready to draw. It mirrors RoomState in ui/room/state.ts, and every text is in plain
+// Portuguese. A missing reason in `blocked` means that the action can happen now.
+struct Song
+{
+    // Of the place in the queue, not of the file, which can be there twice.
+    Id id;
+    // Title, or the file name when the file has no title. Never the folder.
+    std::string name;
+    std::string artist;
+    // Absent while the file is still being read.
+    std::optional<double> seconds;
+    std::optional<double> bpm;
+    bool operator==(const Song &) const = default;
+};
+
+struct QueuedSong
+{
+    Song song;
+    // It can play as soon as its turn comes.
+    bool ready = false;
+    std::optional<std::string> blocked;
+    bool operator==(const QueuedSong &) const = default;
+};
+
+// The screen gets the position from Transport::status(), so the state does not change on every tick.
+struct Playback
+{
+    Transport::State state = Transport::State::stopped;
+    Song song;
+    // Sample of the project where the song starts.
+    std::int64_t startSample = 0;
+
+    // Present from the start to the end of a transition. `song` is on its way out and `to` on its way in.
+    struct Mix
+    {
+        Song to;
+        std::int64_t startSample = 0, endSample = 0;
+        // The only one that the Sala does so far.
+        TransitionType type = TransitionType::Crossfade;
+        bool operator==(const Mix &) const = default;
+    };
+    std::optional<Mix> mix;
+    bool operator==(const Playback &) const = default;
+};
+
+struct Notice
+{
+    enum class Tone
+    {
+        Info,
+        Warning,
+        Error,
+    };
+    Id id;
+    Tone tone = Tone::Info;
+    std::string text;
+    bool canRetry = false;
+    bool operator==(const Notice &) const = default;
+};
+
+struct State
+{
+    struct Blocked
+    {
+        std::optional<std::string> play, next, undo, redo;
+        bool operator==(const Blocked &) const = default;
+    };
+    Blocked blocked;
+    // The song that plays, or that plays first. Absent while no song is ready.
+    std::optional<Playback> playback;
+    // What comes after `playback->song`, or after `playback->mix->to` during a transition.
+    std::vector<QueuedSong> queue;
+    std::vector<Notice> notices;
+    bool operator==(const State &) const = default;
+};
+
+// What the page can ask of the Sala (RF-30). Undo and redo go through the bus. Message thread only.
+class Control
+{
+  public:
+    virtual ~Control() = default;
+    virtual State state() const = 0;
+
+    // Absolute paths in UTF-8, in the order in which they will play. A file that cannot be read becomes a notice, and
+    // so do the songs that did not fit.
+    virtual void add(const std::vector<std::string> &paths) = 0;
+
+    // An error means that nothing happened. Its message is ready to show.
+    virtual std::optional<CommandError> play() = 0;
+    virtual std::optional<CommandError> pause() = 0;
+    virtual std::optional<CommandError> next() = 0;
+    // Without `after`, the song becomes the next one.
+    virtual std::optional<CommandError> move(const Id &song, const std::optional<Id> &after) = 0;
+    virtual std::optional<CommandError> remove(const Id &song) = 0;
+    virtual void retryNotice(const Id &notice) = 0;
+    virtual void dismissNotice(const Id &notice) = 0;
+};
+} // namespace deejai::room

@@ -136,11 +136,8 @@ Object item(const AutomationCurve &c)
 }
 Object item(const Transition &t)
 {
-    const auto type = std::ranges::find(kTransitionTypes, t.type, &std::pair<TransitionType, const char *>::first);
-    if (type == std::end(kTransitionTypes))
-        throw std::logic_error("Unmapped transition type");
     return {{"id", t.id},
-            {"type", type->second},
+            {"type", transitionTypeName(t.type)},
             {"fromClipId", t.fromClipId},
             {"toClipId", t.toClipId},
             {"lengthBeats", t.lengthBeats}};
@@ -217,6 +214,14 @@ Json snapshot(const ProjectSnapshot &p)
     if (!p.transitions.empty())
         project.emplace("transitions", items(p.transitions));
     return project;
+}
+
+const char *transitionTypeName(TransitionType type)
+{
+    const auto found = std::ranges::find(kTransitionTypes, type, &std::pair<TransitionType, const char *>::first);
+    if (found == std::end(kTransitionTypes))
+        throw std::logic_error("Unmapped transition type");
+    return found->second;
 }
 
 TransitionType decodeTransitionType(const Json &value)

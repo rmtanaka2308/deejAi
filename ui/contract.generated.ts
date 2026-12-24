@@ -347,7 +347,63 @@ export type ReadAnalysisRequest = {
   range?: SampleRange
 }
 
-export type Request = ExecuteRequest | ExecuteGroupRequest | BeginTransactionRequest | CommitTransactionRequest | UndoRequest | RedoRequest | ReadProjectRequest | StartJobRequest | ListJobsRequest | CancelJobRequest | PlayRequest | PauseRequest | StopRequest | SeekRequest | ReadTransportRequest | ReadAnalysisRequest | ChooseMediaFileRequest
+export type RoomPlay = {
+  kind: "play"
+}
+
+export type RoomPause = {
+  kind: "pause"
+}
+
+export type RoomNext = {
+  kind: "next"
+}
+
+export type RoomAddSongs = {
+  kind: "addSongs"
+}
+
+export type RoomAddFolder = {
+  kind: "addFolder"
+}
+
+export type RoomAddDragged = {
+  kind: "addDragged"
+}
+
+export type RoomMoveSong = {
+  kind: "moveSong"
+  songId: string
+  afterId?: string
+}
+
+export type RoomRemoveSong = {
+  kind: "removeSong"
+  songId: string
+}
+
+export type RoomRetryNotice = {
+  kind: "retryNotice"
+  noticeId: string
+}
+
+export type RoomDismissNotice = {
+  kind: "dismissNotice"
+  noticeId: string
+}
+
+export type RoomOperation = RoomPlay | RoomPause | RoomNext | RoomAddSongs | RoomAddFolder | RoomAddDragged | RoomMoveSong | RoomRemoveSong | RoomRetryNotice | RoomDismissNotice
+
+export type RoomRequest = {
+  op: "room"
+  action: RoomOperation
+}
+
+export type ReadRoomRequest = {
+  op: "readRoom"
+}
+
+export type Request = ExecuteRequest | ExecuteGroupRequest | BeginTransactionRequest | CommitTransactionRequest | UndoRequest | RedoRequest | ReadProjectRequest | StartJobRequest | ListJobsRequest | CancelJobRequest | PlayRequest | PauseRequest | StopRequest | SeekRequest | ReadTransportRequest | ReadAnalysisRequest | ChooseMediaFileRequest | ReadRoomRequest | RoomRequest
 
 export type Mixer = {
   volumeDb: VolumeDb
@@ -594,6 +650,60 @@ export type SongAnalysis = {
   detail?: AnalysisDetail
 }
 
+export type RoomSong = {
+  id: string
+  name: string
+  artist?: string
+  seconds?: number
+  bpm?: number
+}
+
+export type RoomQueuedSong = {
+  id: string
+  name: string
+  artist?: string
+  seconds?: number
+  bpm?: number
+  ready: boolean
+  blocked?: string
+}
+
+export type RoomMix = {
+  to: RoomSong
+  type: TransitionType
+  startSample: Index
+  endSample: Index
+}
+
+export type RoomPlayback = {
+  state: TransportState
+  song: RoomSong
+  startSample: Index
+  mix?: RoomMix
+}
+
+export type RoomNotice = {
+  id: string
+  tone: "info" | "warning" | "error"
+  text: string
+  actions: Array<"retry" | "dismiss">
+}
+
+export type RoomBlocked = {
+  play?: string
+  next?: string
+  undo?: string
+  redo?: string
+}
+
+export type RoomStatus = {
+  revision: Index
+  blocked: RoomBlocked
+  playback?: RoomPlayback
+  queue: Array<RoomQueuedSong>
+  notices: Array<RoomNotice>
+}
+
 export type Success = {
   ok: true
   revision: Index
@@ -605,6 +715,7 @@ export type Success = {
   jobsRevision?: Index
   transport?: TransportStatus
   analysis?: SongAnalysis
+  room?: RoomStatus
   path?: string
   cancelled?: true
 }
