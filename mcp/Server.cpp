@@ -15,7 +15,6 @@
 #include <optional>
 #include <random>
 #include <string_view>
-#include <system_error>
 #include <thread>
 #include <utility>
 
@@ -176,23 +175,31 @@ struct Server::Impl
                     std::this_thread::sleep_for(std::chrono::milliseconds(kPollMs));
                 continue;
             }
-            std::unique_ptr<juce::StreamingSocket> socket(listener.waitForNextConnection());
-            if (!socket)
-                continue;
-            auto &visit = visits.emplace_back();
-            visit.socket = std::move(socket);
             try
             {
+                std::unique_ptr<juce::StreamingSocket> socket(listener.waitForNextConnection());
+                if (!socket)
+                    continue;
+                auto &visit = visits.emplace_back();
+                visit.socket = std::move(socket);
                 visit.thread = std::thread([this, &visit] {
-                    serve(*visit.socket);
+                    try
+                    {
+                        serve(*visit.socket);
+                    }
+                    catch (...)
+                    {
+                        // Out of a thread, an error would end the whole app. Here only this connection is lost.
+                    }
                     visit.socket.reset();
                     visit.over = true;
                 });
             }
-            catch (const std::system_error &)
+            catch (...)
             {
-                // The computer has no thread to spare. Only this connection is lost.
-                visits.pop_back();
+                // The computer has no memory or no thread to spare. Only this connection is lost.
+                if (!visits.empty() && !visits.back().thread.joinable())
+                    visits.pop_back();
             }
         }
         for (auto &visit : visits)
@@ -222,8 +229,20 @@ struct Server::Impl
                 connection.answer(connection.status(), "{}", false);
             return;
         }
-        const auto reply = handle(*body);
-        connection.answer(reply.status, reply.status == 202 ? "" : wire::encode(reply.body), true);
+        int status = 500;
+        std::string text;
+        try
+        {
+            const auto reply = handle(*body);
+            text = reply.status == 202 ? "" : wire::encode(reply.body);
+            status = reply.status;
+        }
+        catch (...)
+        {
+            // Our mistake, like a tool with an incomplete schema.
+            text = wire::encode(failure({}, -32603, "Internal error"));
+        }
+        connection.answer(status, text, true);
     }
 
     // The status to send away with, before reading anything else. First of all, who asks.

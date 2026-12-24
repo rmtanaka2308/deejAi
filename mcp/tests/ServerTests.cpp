@@ -371,6 +371,22 @@ TEST_CASE("A request that is wrong gets the right answer, and the next one works
     CHECK(desk.ask(desk.ping()).status == 200);
 }
 
+TEST_CASE("An error that nobody expected loses only its own call", "[mcp]")
+{
+    Desk desk;
+    auto options = desk.options();
+    // Our mistake: the schema does not say what `text` is.
+    options.tools[0].input = wire::parse(R"({"type":"object","properties":{"text":{}}})");
+    desk.start(std::move(options));
+    const auto answer = desk.ask(desk.call("Olá"));
+    CHECK(answer.status == 500);
+    CHECK(answer.errorCode() == -32603);
+    // Without the detail.
+    CHECK(answer.json()["error"]["message"].str() == "Internal error");
+    CHECK(desk.ask(desk.ping()).status == 200);
+    CHECK(desk.messages.isEmpty());
+}
+
 TEST_CASE("Connections that say nothing do not hold the next one", "[mcp]")
 {
     Desk desk;
