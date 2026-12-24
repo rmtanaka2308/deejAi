@@ -1,6 +1,7 @@
 import { spawn, type ChildProcess } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
 import { createInterface } from 'node:readline'
+import { endAgent } from './agentProcess.ts'
 import {
   agentNotInstalledError,
   agentNotRespondingError,
@@ -13,11 +14,11 @@ import {
 import {
   assertLoopbackMcpTarget,
   buildChildEnv,
-  createIsolatedWorkspace,
   isSpawnEinval,
-  writeEphemeralMcpConfig,
+  SESSION_TOKEN_VAR,
 } from './isolation.ts'
 import { isOutdated, MIN_VERSIONS, resolveAgentCommand, VERSION_CHECK_TIMEOUT_MS } from './program.ts'
+import { createSessionFolder } from './sessionFolder.ts'
 import type {
   AgentCommandOptions,
   AgentError,
@@ -76,7 +77,7 @@ export function buildClaudeMcpConfig(mcp: McpServerTarget): Record<string, unkno
         type: 'http',
         url: target.url,
         headers: {
-          Authorization: `Bearer ${target.token}`,
+          Authorization: `Bearer \${${SESSION_TOKEN_VAR}}`,
         },
       },
     },
@@ -242,20 +243,6 @@ export async function checkClaudeStatus(options?: AgentCommandOptions): Promise<
   }
 }
 
-function waitForExit(child: ChildProcess, timeoutMs: number): Promise<void> {
-  if (child.exitCode !== null || child.signalCode !== null) return Promise.resolve()
-  return new Promise(resolvePromise => {
-    const timer = setTimeout(() => {
-      child.kill('SIGKILL')
-      resolvePromise()
-    }, timeoutMs)
-    child.once('exit', () => {
-      clearTimeout(timer)
-      resolvePromise()
-    })
-  })
-}
-
 export async function startClaudeSession(options: BridgeSessionOptions): Promise<AgentSession> {
   const { serverName } = assertLoopbackMcpTarget(options.mcp)
   const childEnv = buildClaudeSessionEnv(options.env)
@@ -264,29 +251,27 @@ export async function startClaudeSession(options: BridgeSessionOptions): Promise
     options.onEvent({ type: 'error', error: program.error })
     throw new Error(program.error.message)
   }
-  const mcpConfig = buildClaudeMcpConfig(options.mcp)
-  const workspace = createIsolatedWorkspace('claude', options.projectDir)
-  const mcpFile = writeEphemeralMcpConfig(mcpConfig)
+  const folder = createSessionFolder(options.projectDir)
   const launchSpec = buildClaudeLaunchSpec(options.mcp, {
     ...options,
     command: program.command,
-    cwd: workspace.path,
-    mcpConfigPath: mcpFile.path,
+    cwd: folder.cwd,
+    mcpConfigPath: folder.writeFile('mcp.json', JSON.stringify(buildClaudeMcpConfig(options.mcp), null, 2)),
   })
 
   let cleaned = false
   const cleanup = () => {
     if (cleaned) return
     cleaned = true
-    mcpFile.cleanup()
-    workspace.cleanup()
+    folder.remove()
   }
 
   let child: ChildProcess
   try {
     child = spawn(launchSpec.command, launchSpec.args, {
       cwd: launchSpec.cwd,
-      env: childEnv,
+      // Only this process gets the token; the version check above runs without it.
+      env: { ...childEnv, [SESSION_TOKEN_VAR]: options.mcp.token },
       stdio: ['pipe', 'pipe', 'pipe'],
       windowsHide: true,
     })
@@ -504,10 +489,7 @@ export async function startClaudeSession(options: BridgeSessionOptions): Promise
     async stop() {
       stopRequested = true
       clearTimeout(isolationTimer)
-      if (child.stdin && !child.stdin.destroyed) {
-        child.stdin.end()
-      }
-      await waitForExit(child, 500)
+      await endAgent(child)
       rl?.close()
       cleanup()
       emitStopped('requested')

@@ -95,11 +95,11 @@ export type TransitionChoice = {
 /** What is missing here is missing on the screen too, so a part appears as soon as the engine has it. */
 export type RoomState = {
   /**
-   * Missing while projects cannot be saved. Without a name, the project was never saved. `saving` lasts until the files
-   * are on the disk. `asking` means that the project is about to go away, and the person has to say what to do with what
-   * is not saved. `opens` means that the app can also open a project or start a new one.
+   * Missing while projects cannot be saved or opened. Without a name, the project was never saved. `saving` lasts until
+   * the files are on the disk. `asking` means that the project is about to go away, and the person has to say what to do
+   * with what is not saved.
    */
-  project?: { name?: string, unsaved: boolean, saving?: boolean, asking?: boolean, opens?: boolean }
+  project?: { name?: string, unsaved: boolean, saving?: boolean, asking?: boolean }
   /** Why each action cannot happen now. A missing key means it can. */
   blocked: { play?: string, next?: string, undo?: string, redo?: string }
   /** The song that is playing, or that plays first. Missing while no song is ready. */
