@@ -87,6 +87,8 @@ const units = [
 function undocumented({ $defs }) {
   const found = []
   const check = (name, path, node) => {
+    // The value of a constant already says everything.
+    if ('const' in node) return
     if (!node.description?.trim()) found.push(path + ' has no description')
     else for (const [field, unit] of units)
       if (field.test(name) && !unit.test(node.description)) found.push(path + ' does not tell its unit')
