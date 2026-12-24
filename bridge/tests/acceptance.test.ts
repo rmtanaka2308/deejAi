@@ -18,6 +18,7 @@ import {
   type BridgeEvent,
 } from '../index.ts'
 import { classifyAgentErrorText, outOfCreditError } from '../errors.ts'
+import { findAgentProgram } from '../program.ts'
 import { startFakeMcpServer } from './fakeMcpServer.ts'
 
 const here = dirname(fileURLToPath(import.meta.url))
@@ -1255,11 +1256,8 @@ test('buildChildEnv: nao apaga as variaveis que escolhem o login da pessoa por n
   assert.equal(cleaned.CLAUDE_CODE_MESSAGING_TOKEN, undefined)
 })
 
-// Loaded on demand so that the other tests run while the module does not exist.
-async function findProgram(agent: AgentKind, pathValue: string) {
-  const module = '../program.ts'
-  const { findAgentProgram } = await import(module)
-  return findAgentProgram(agent, { Path: pathValue }, 'win32') as { command?: string; error?: { code: string } }
+function findProgram(agent: AgentKind, pathValue: string): { command?: string; error?: { code: string } } {
+  return findAgentProgram(agent, { Path: pathValue }, 'win32')
 }
 
 function writeFiles(root: string, files: Record<string, string>) {
@@ -1367,7 +1365,7 @@ test('Windows: acha o programa de verdade por tras dos atalhos do npm e do pnpm,
     const root = makeTempDir('programa')
     try {
       writeFiles(root, files)
-      const found = await findProgram(agent, `${join(root, 'vazia')};"${join(root, dir)}"`)
+      const found = findProgram(agent, `${join(root, 'vazia')};"${join(root, dir)}"`)
       assert.equal(found.error, undefined, name)
       assert.equal(realpathSync(found.command ?? ''), realpathSync(join(root, exe)), name)
     } finally {
@@ -1393,19 +1391,33 @@ test('Windows: atalho que aponta para algo inesperado e recusado', async () => {
     const root = makeTempDir('atalho')
     try {
       writeFiles(root, files)
-      const found = await findProgram('claude', root)
+      const found = findProgram('claude', root)
       assert.equal(found.command, undefined, name)
       assert.equal(found.error?.code, 'windows_cmd_unsupported', name)
       // A good install later in the PATH still counts.
       writeFiles(root, { 'boa/claude.exe': EXE })
-      const next = await findProgram('claude', `${root};${join(root, 'boa')}`)
+      const next = findProgram('claude', `${root};${join(root, 'boa')}`)
       assert.equal(next.command, join(root, 'boa', 'claude.exe'), name)
     } finally {
       rmSync(root, { recursive: true, force: true })
     }
   }
+  // pnpm launchers do leave their folder, so what counts is the package name and a real program.
+  const root = makeTempDir('fora')
+  try {
+    writeFiles(root, {
+      'a/b/claude.cmd': pnpmExeShim(`..\\..\\longe\\${CLAUDE_TARGET}`),
+      ...claudePackage(EXE, 'longe/'),
+    })
+    const search = () => findProgram('claude', join(root, 'a', 'b'))
+    assert.equal(search().command, join(root, 'longe', CLAUDE, 'bin', 'claude.exe'))
+    writeFiles(root, { [`longe/${CLAUDE}/package.json`]: manifest('outro') })
+    assert.equal(search().error?.code, 'windows_cmd_unsupported')
+  } finally {
+    rmSync(root, { recursive: true, force: true })
+  }
   // A relative entry would run whatever sits in the current folder.
-  assert.equal((await findProgram('claude', '.;bin;')).error?.code, 'agent_not_installed')
+  assert.equal(findProgram('claude', '.;bin;').error?.code, 'agent_not_installed')
 })
 
 test('claude: conversa usando o programa achado no PATH, sem rodar o atalho', async () => {
@@ -1435,6 +1447,8 @@ test('Versao: programa antigo pede para atualizar, e isso e diferente de nao est
   const oldCodex = fakeAgentOptions('codex', { FAKE_CODEX_ISOLATION: 'old_version' })
   for (const [agent, options, minimum] of [
     ['claude', old, '2.1.259'],
+    // Compared as numbers, not as text.
+    ['claude', fakeAgentOptions('claude', { FAKE_AGENT_VERSION: '2.0.999 (Claude Code)' }), '2.1.259'],
     ['codex', oldCodex, '0.180.0'],
   ] as const) {
     const status = await checkAgentStatus(agent, options)
@@ -1455,24 +1469,27 @@ test('Versao: programa antigo pede para atualizar, e isso e diferente de nao est
   }
 
   // An unknown format passes, as in Codex: the isolation is still checked before the first answer.
-  for (const version of ['2.1.259 (Claude Code)', '2.2.0 (Claude Code)', '3.0.0', 'versao nova']) {
+  for (const version of ['2.1.259 (Claude Code)', '2.1.1000 (Claude Code)', '2.10.0', '3.0.0', 'versao nova']) {
     const status = await checkAgentStatus('claude', fakeAgentOptions('claude', { FAKE_AGENT_VERSION: version }))
     assert.equal(status.loggedIn, true, version)
   }
 })
 
-test('Versao: programa que nao responde nao trava a ponte', async () => {
-  const env = { FAKE_AGENT_VERSION: 'hang' }
-  const options = { ...fakeAgentOptions('claude', env), versionCheckTimeoutMs: 300 }
+for (const agent of ['claude', 'codex'] as const) test(`Versao: ${agent} que nao responde nao trava a ponte`, async () => {
+  const env: Record<string, string> =
+    agent === 'claude' ? { FAKE_AGENT_VERSION: 'hang' } : { FAKE_CODEX_ISOLATION: 'hang' }
+  const options = { ...fakeAgentOptions(agent, env), versionCheckTimeoutMs: 300 }
   const startedAt = Date.now()
-  const status = await checkAgentStatus('claude', options)
+  const status = await checkAgentStatus(agent, options)
   assert.equal(status.available, false)
-  assert.equal(status.error?.code as string, 'agent_not_responding')
+  assert.equal(status.error?.code, 'agent_not_responding')
 
-  const run = await startWithReport('claude', env, { versionCheckTimeoutMs: 300 })
+  const run = await startWithReport(agent, env, { versionCheckTimeoutMs: 300 })
   try {
     await assert.rejects(run.started)
-    assert.deepEqual(run.events.map(e => (e.type === 'error' ? e.error.code : e.type) as string), ['agent_not_responding'])
+    const errors = run.events.flatMap(e => (e.type === 'error' ? [e.error] : []))
+    assert.deepEqual(errors.map(e => e.code), ['agent_not_responding'])
+    assert.match(errors[0].hint, /Tente de novo/)
     assert.ok(Date.now() - startedAt < 5000)
   } finally {
     await run.close()
@@ -1485,7 +1502,7 @@ test('Windows: sem Git Bash nem PowerShell, a pessoa sabe o que instalar', async
     await run.started
     await run.waitFor(e => e.type === 'stopped')
     const errors = run.events.flatMap(e => (e.type === 'error' ? [e.error] : []))
-    assert.deepEqual(errors.map(e => e.code as string), ['windows_shell_missing'])
+    assert.deepEqual(errors.map(e => e.code), ['windows_shell_missing'])
     assert.match(errors[0].hint, /Git/)
   } finally {
     await run.close()

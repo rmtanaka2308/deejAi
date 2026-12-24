@@ -10,7 +10,9 @@ export type AgentErrorCode =
   | 'agent_not_installed'
   | 'agent_not_released'
   | 'agent_outdated'
+  | 'agent_not_responding'
   | 'windows_cmd_unsupported'
+  | 'windows_shell_missing'
   | 'not_logged_in'
   | 'out_of_credit'
   | 'isolation_rejected'
@@ -58,6 +60,8 @@ export type AgentCommandOptions = {
   env?: Record<string, string | undefined>
   // Codex stays locked until the manual PC isolation check passes.
   allowUnverifiedCodex?: boolean
+  // How long the agent may take to say its version.
+  versionCheckTimeoutMs?: number
 }
 
 export type BridgeSessionOptions = AgentCommandOptions & {
