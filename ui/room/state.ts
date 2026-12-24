@@ -54,6 +54,11 @@ export type Playback = {
   song: Song
   /** Seconds since the start of the song. */
   position: number
+  /**
+   * How many seconds of the song are heard, up to the end of the change to the next one. Files may end in silence, and
+   * Próxima ends a song sooner. Missing until the engine tells the position, and then the bar takes the whole file.
+   */
+  length?: number
   /** Loudness from 0 to 1 along the song, or along the transition during `mix`. Without it, a plain bar. */
   peaks?: number[]
   /** Present from the start to the end of a transition. `song` is on its way out and `to` on its way in. */

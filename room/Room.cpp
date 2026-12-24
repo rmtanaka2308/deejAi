@@ -67,6 +67,8 @@ struct Room::Impl
         Id clipId = generateId(), trackId = generateId();
         // The songs that went ahead because their turn came before this one was read.
         std::vector<Id> passedBy{};
+        // Where Next was pressed, in samples since the start of the song. It was cut short from then on.
+        std::optional<std::int64_t> skippedAt{};
     };
     struct Read
     {
@@ -360,23 +362,40 @@ struct Room::Impl
                 passed.push_back(ahead);
     }
 
+    // The playback jumped back to before the point where Next was pressed, so the song goes on to its own end again.
+    bool isBackBeforeSkip(const PlacedSong &song, const Moment &when) const
+    {
+        const auto known = memory.find(song.entryId);
+        return known != memory.end() && known->second.skippedAt && when.now < song.start + *known->second.skippedAt;
+    }
+
     // After anything changes, puts in the mix what can be there and takes out of the queue what cannot come, in an
     // automatic step. It fails during a drag, and then the next update tries again.
     bool follow()
     {
         const auto when = moment();
         const auto settled = settledSongs(timeline(), when);
-        if (!analysesChanged && followed == std::pair(bus.revision(), settled))
+        const auto isBack = [&](const PlacedSong &song) { return isBackBeforeSkip(song, when); };
+        const bool wentBack = std::ranges::any_of(timeline().songs, isBack);
+        if (!wentBack && !analysesChanged && followed == std::pair(bus.revision(), settled))
             return true;
         for (const auto &entry : project().queue)
             if (auto &known = memory[entry.id];
                 !entry.mediaId && known.mediaId.empty() && known.path.empty() && !std::exchange(known.gone, true))
                 show(Notice::Tone::Error, "Retiramos " + entry.fileName +
                                               " da fila porque não sabemos onde está o arquivo. Adicione de novo.");
-        const auto plan = bring(project(), project().queue, timeline(), settled, when);
-        if ((plan.structural || analysesChanged) && !plan.commands.empty() &&
+        // A song that was cut short stays like that in arrange(), unless it gets its length back here.
+        auto heard = timeline();
+        for (auto &song : heard.songs)
+            if (isBack(song))
+                song.clip.lengthSamples = song.fileSamples;
+        const auto plan = bring(project(), project().queue, heard, settled, when);
+        if ((plan.structural || analysesChanged || wentBack) && !plan.commands.empty() &&
             !bus.executeAutomaticGroup("Montar a mixagem", plan.commands).ok)
             return false;
+        for (const auto &song : heard.songs)
+            if (isBack(song))
+                memory[song.entryId].skippedAt.reset();
         remember(plan.late);
         analysesChanged = false;
         followed = {bus.revision(), settledSongs(timeline(), when)};
@@ -934,10 +953,13 @@ std::optional<CommandError> Room::next()
     if (const auto reason = impl_->cannotSkip(when))
         return refused(*reason);
     auto next = impl_->timeline();
-    skipToNext(next, settledSongs(next, when), when, impl_->musicEnd());
+    const auto settled = settledSongs(next, when);
+    skipToNext(next, settled, when, impl_->musicEnd());
     // Not an edit: undo takes back the last thing that the person did to the queue, and this was already heard.
     if (!impl_->bus.executeAutomaticGroup("Ir para a próxima", commandsBetween(impl_->timeline(), next)).ok)
         return CommandError{ErrorCode::InternalError, "Não foi possível trocar de música agora. Tente de novo."};
+    const auto &song = next.songs[settled - 1];
+    impl_->memory[song.entryId].skippedAt = when.now - song.start;
     return std::nullopt;
 }
 std::optional<CommandError> Room::move(const Id &song, const std::optional<Id> &after)

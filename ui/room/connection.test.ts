@@ -118,7 +118,7 @@ it('shows what the engine sent, with the position in seconds', async () => {
   expect(page.state).toEqual({
     blocked, played, queue, notices,
     playback: {
-      state: 'playing', song: sent.playback!.song, position: 235,
+      state: 'playing', song: sent.playback!.song, position: 235, length: 237,
       mix: { to: { id: 's2', name: 'Lume' }, transition: { type: 'crossfade', seconds: 3 }, elapsed: 1, total: 3 },
     },
   })
@@ -205,6 +205,27 @@ it('fills the ring of the song being read without touching the rest', async () =
   expect(page.state.queue.map(({ reading }) => reading)).toEqual([undefined, undefined, { progress: 0.05 }])
   page.close()
   expect(engine.listeners.size).toBe(0)
+})
+
+it('catches up with a reading that went on while the page was hidden', async () => {
+  const read = (progress: number): RoomStatus =>
+    ({ ...queued(4), queue: [{ id: 'a', name: 'a', ready: false, reading: { progress } }] })
+  const engine = openEngine(read(0.25))
+  const page = openPage(engine)
+  await pass()
+  // The events were lost, and the state has the same number, because only the reading went on.
+  look('hidden')
+  engine.room = read(0.6)
+  look('visible')
+  await pass()
+  expect(page.state.queue[0].reading).toEqual({ progress: 0.6 })
+
+  // An answer that left before the last event does not take the ring back.
+  look('hidden')
+  look('visible')
+  engine.tell('{"progress":0.7,"revision":4,"songId":"a"}')
+  await pass()
+  expect(page.state.queue[0].reading).toEqual({ progress: 0.7 })
 })
 
 it('follows the position only while the music plays on a visible page, and never guesses it', async () => {
@@ -325,6 +346,19 @@ it('asks the engine for what the screen asks', async () => {
     await pass()
     expect(engine.asked).toEqual([request])
   }
+})
+
+it('tells how much of the song is heard, which silence at the end of a file and Próxima make shorter', async () => {
+  const engine = openEngine(playing(1))
+  engine.sample = 12 * rate
+  const page = openPage(engine)
+  await pass()
+  expect(page.state.playback!.length).toBe(100)
+  const sooner = playing(2)
+  sooner.playback!.endSample = 16 * rate
+  engine.emit(sooner)
+  expect(page.state.playback).toMatchObject({ position: 2, length: 6, song: { seconds: 100 } })
+  expect(show(page.state).text).toContain('00:02 / 00:06')
 })
 
 it('jumps inside the song that plays, and only in it', async () => {

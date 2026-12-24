@@ -21,10 +21,13 @@ function reuse<T>(old: unknown, next: T): T {
   return (Array.isArray(next) ? pairs.map(([, value]) => value) : Object.fromEntries(pairs)) as T
 }
 
-function place({ state, song, startSample, mix }: NonNullable<RoomStatus['playback']>, sound?: Sound): Playback {
+function place(
+  { state, song, startSample, endSample, mix }: NonNullable<RoomStatus['playback']>, sampleRate: number, sound?: Sound,
+): Playback {
   const seconds = (from: number, to: number) => sound ? Math.max(0, to - from) / sound.sampleRate : 0
   const now = sound?.sample ?? 0
   const playback: Playback = { state, song, position: seconds(startSample, now) }
+  if (sampleRate) playback.length = (endSample - startSample) / sampleRate
   if (mix) {
     const total = seconds(mix.startSample, mix.endSample)
     playback.mix = {
@@ -82,7 +85,7 @@ export function createRoom(transport: Transport) {
       status ?? { blocked: {}, queue: [], notices: [] }
     const next: RoomState = { blocked, queue, notices: refusal ? [...notices, refusal] : notices }
     if (project) next.project = project
-    if (playback) next.playback = place(playback, sound)
+    if (playback) next.playback = place(playback, sampleRate, sound)
     if (played) next.played = played
     if (drags) next.dropping = true
     const last = state
@@ -101,15 +104,23 @@ export function createRoom(transport: Transport) {
       if (back || next.playback?.state === 'stopped' && status?.playback?.state !== 'stopped') sound = undefined
       status = reuse(status, next)
       follow()
+    } else {
+      // A page that was hidden lost the events of the reading, and the state only gets another number when more changes.
+      const { revision, queue } = next
+      for (const { id, reading } of queue)
+        if (reading?.progress !== undefined) advance({ revision, songId: id, progress: reading.progress })
     }
     draw()
   }
 
-  /** The ring of the song being read. It tells of one state only, and with any other the next one comes soon. */
+  /**
+   * The ring of the song being read. It tells of one state only, and with any other the next one comes soon. It never
+   * goes back, because an answer may come after an event that left later.
+   */
   function advance({ revision, songId, progress }: RoomReading) {
     if (status?.revision !== revision) return
-    const queue = status.queue.map(song =>
-      song.id === songId && song.reading ? { ...song, reading: { progress } } : song)
+    const queue = status.queue.map(song => song.id === songId && song.reading ?
+      { ...song, reading: { progress: Math.max(progress, song.reading.progress ?? 0) } } : song)
     status = { ...status, queue }
     draw()
   }

@@ -116,7 +116,9 @@ struct Session
     int files = 0;
     std::map<Id, std::string> reading;
     std::set<std::string> opened;
-    int undone = 0, refused = 0;
+    // Where Next was pressed in each song, counted from its start.
+    std::map<Id, std::int64_t> skipped;
+    int undone = 0, refused = 0, jumps = 0;
 
     explicit Session(unsigned seed) : random(seed)
     {
@@ -387,9 +389,24 @@ struct Session
         ++undone;
     }
 
+    // What the bar of the song offers: nothing during a change or just before one, and then up to 5 s before the end.
+    void jump()
+    {
+        const auto before = room->state();
+        if (!before.playback || before.playback->mix || (!before.queue.empty() && before.queue.front().blocked))
+            return;
+        const auto [start, end] = std::pair{before.playback->startSample, before.playback->endSample};
+        const auto last = std::max(start, end - 5 * rate);
+        clock.now.sample = std::uniform_int_distribution(start, last)(random);
+        ++jumps;
+        // At the start of a song, the one before it is still leaving.
+        const auto after = room->state().playback;
+        REQUIRE((after->mix ? after->mix->to.id : after->song.id) == before.playback->song.id);
+    }
+
     void act()
     {
-        switch (pick(12))
+        switch (pick(14))
         {
         case 0:
         case 1:
@@ -422,9 +439,12 @@ struct Session
         case 9: {
             const auto blocked = room->state().blocked.next;
             const auto before = order();
+            const auto playback = room->state().playback;
             const auto error = room->next();
             REQUIRE(error.has_value() == blocked.has_value());
             REQUIRE(order() == before);
+            if (!error)
+                skipped[playback->song.id] = clock.now.sample - playback->startSample;
             break;
         }
         case 10: {
@@ -434,6 +454,10 @@ struct Session
         }
         case 11:
             REQUIRE_FALSE(room->pause());
+            break;
+        case 12:
+        case 13:
+            jump();
             break;
         }
     }
@@ -477,6 +501,21 @@ struct Session
             seen.push_back(queued.song.id);
         }
         REQUIRE(seen == order());
+    }
+
+    // A song only ends before its file because of Next, and only after the point where it was pressed.
+    void checkEnds() const
+    {
+        const auto project = bus.snapshot();
+        for (const auto &[start, id] : starts())
+        {
+            const auto entry = std::ranges::find(project.queue, id, &QueueEntry::id);
+            const auto media = std::ranges::find(project.media, *entry->mediaId, &MediaItem::id);
+            for (const auto &track : project.tracks)
+                if (const auto &clip = track.clips[0];
+                    clip.id == entry->clipId && clip.lengthSamples != media->durationSamples)
+                    REQUIRE((skipped.contains(id) && clock.now.sample >= start + skipped.at(id)));
+        }
     }
 
     // What will be heard has no hole and no cut: the songs always add up to one.
@@ -545,6 +584,7 @@ struct Session
             room->update();
             checkFuture();
             checkQueue();
+            checkEnds();
             REQUIRE(agrees(order(), steps.at(step), starts()));
         }
     }
@@ -552,7 +592,7 @@ struct Session
 
 TEST_CASE("Nothing that a person does cuts the sound, and each undo takes back one thing", "[random]")
 {
-    int undone = 0, refused = 0;
+    int undone = 0, refused = 0, jumps = 0;
     // To look for rarer cases by hand, start from another number.
     const auto first = juce::SystemStats::getEnvironmentVariable("DEEJAI_ROOM_SEED", "1").getIntValue();
     for (auto seed = unsigned(first); seed < unsigned(first) + 40; ++seed)
@@ -562,9 +602,11 @@ TEST_CASE("Nothing that a person does cuts the sound, and each undo takes back o
         session.run(80);
         undone += session.undone;
         refused += session.refused;
+        jumps += session.jumps;
     }
-    // The sequences really go through the history.
+    // The sequences really go through the history and along the songs.
     REQUIRE(undone > 100);
     REQUIRE(refused > 20);
+    REQUIRE(jumps > 100);
 }
 } // namespace

@@ -30,7 +30,7 @@ class AppBrowser final : public Browser
     void publish(const juce::String &text);
     void publishJob(const std::string &id, const juce::String &text);
     void publishRoom();
-    // Lost while the browser is hidden, because the state that goes out when it shows again tells it too.
+    // Lost while the browser is hidden, because the page reads the state when it shows again, and it tells this too.
     void publishRoomReading();
 
     // JUCE restarts its promise ids on every page, so an answer must not outlive its page.
