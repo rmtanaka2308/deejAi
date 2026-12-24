@@ -69,6 +69,14 @@ std::map<Path, std::string> contentsOf(const Path &dir)
     }
     return found;
 }
+
+// While another thread deletes a folder, Windows denies access to it for an instant. That is not gone yet, and exists()
+// would throw or say that it is.
+bool isGone(const Path &path)
+{
+    std::error_code ec;
+    return std::filesystem::status(path, ec).type() == std::filesystem::file_type::not_found;
+}
 } // namespace
 
 TEST_CASE("Opening the app deletes what old sessions left and nothing else", "[storage][sessionFolder]")
@@ -115,9 +123,9 @@ TEST_CASE("A session cleans up when it opens and keeps its own folder until it c
         const SessionFolder session(dir);
         CHECK(exists(dir));
         write(dir / "media/song.wav");
-        for (int i = 0; i < 1000 && exists(old); ++i)
+        for (int i = 0; i < 1000 && !isGone(old); ++i)
             std::this_thread::sleep_for(std::chrono::milliseconds(5));
-        CHECK_FALSE(exists(old));
+        CHECK(isGone(old));
         removeOldSessions(temp.path, false);
         CHECK(exists(dir / "media/song.wav"));
     }
