@@ -89,17 +89,6 @@ export async function testIcons(expect: Expect) {
     pointer('pointerdown', middle(button))
     pointer('pointerup', middle(button))
   }
-  /** All of it can be read: inside the window, over everything else, and next to its button without covering it. */
-  function problem(tip: HTMLElement, button: HTMLElement) {
-    const { left, right, top, bottom } = tip.getBoundingClientRect(), of = button.getBoundingClientRect()
-    const x = (left + right) / 2, y = (top + bottom) / 2
-    tip.style.pointerEvents = 'auto'
-    const hidden = [[left + 3, y], [right - 3, y], [x, top + 3], [x, bottom - 3]]
-      .filter(([x, y]) => !tip.contains(document.elementFromPoint(x, y))).length
-    tip.style.removeProperty('pointer-events')
-    const gap = Math.max(top - of.bottom, of.top - bottom), beside = left < of.right && right > of.left
-    return hidden ? `${hidden} of its 4 sides are hidden` : gap < 0 || gap > 12 || !beside ? `${Math.round(gap)} px away` : ''
-  }
   async function tells(name: string, wanted: string, how: string) {
     // The name of the button before may say the same.
     await pass(20)
@@ -182,6 +171,15 @@ export async function testIcons(expect: Expect) {
   under = undefined
   await quiet('after the song under the mouse left the queue')
 
+  screen.show(calm)
+  go(button('Salvar'))
+  await soon(() => tips().length > 0)
+  pointer('pointerdown', middle(button('Salvar')))
+  await quiet('after pressing the button')
+  pointer('pointerup', middle(button('Salvar')))
+  go()
+  screen.asked()
+
   // The menu of the project.
   screen.show(calm)
   const item = (name: string) => buttons(header).find(button => words(button) === name)
@@ -213,6 +211,18 @@ export async function testIcons(expect: Expect) {
   style.removeProperty('--motion-fast')
 }
 
+/** All of it can be read: inside the window, over everything else, and next to its button without covering it. */
+function problem(tip: HTMLElement, button: Element) {
+  const { left, right, top, bottom } = tip.getBoundingClientRect(), of = button.getBoundingClientRect()
+  const x = (left + right) / 2, y = (top + bottom) / 2
+  tip.style.pointerEvents = 'auto'
+  const hidden = [[left + 3, y], [right - 3, y], [x, top + 3], [x, bottom - 3]]
+    .filter(([x, y]) => !tip.contains(document.elementFromPoint(x, y))).length
+  tip.style.removeProperty('pointer-events')
+  const gap = Math.max(top - of.bottom, of.top - bottom), beside = left < of.right && right > of.left
+  return hidden ? `${hidden} of its 4 sides are hidden` : gap < 0 || gap > 12 || !beside ? `${Math.round(gap)} px away` : ''
+}
+
 /** With many songs, and in a narrow window. */
 async function testList(expect: Expect, go: (to?: Element) => void, tips: () => HTMLElement[]) {
   let drawn = 0
@@ -235,6 +245,17 @@ async function testList(expect: Expect, go: (to?: Element) => void, tips: () => 
   list.scrollTop = 600
   for (let i = 0; i < 60 && tips().length; ++i) await pass(10)
   expect(!tips().length, 'a button out of sight has no name on the screen', tips().length)
+  go()
+  list.scrollTop = 0
+
+  // The last button in the window has no room below for its name.
+  const below = (i: number) => remove(i).getBoundingClientRect().bottom - (innerHeight - 4)
+  const last = hundred.queue.findIndex((_, i) => below(i) > 0)
+  list.scrollTop += Math.ceil(below(last))
+  go(remove(last))
+  for (let i = 0; i < 60 && !tips().length; ++i) await pass(10)
+  const wrong = tips()[0] ? problem(tips()[0], remove(last)) : 'nothing'
+  expect(!wrong, 'at the end of the window, the name is whole and right by its button', wrong)
   go()
   list.scrollTop = 0
 
