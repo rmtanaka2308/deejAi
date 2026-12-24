@@ -305,6 +305,12 @@ void App::chooseSongs(BridgeServices::SongSource source,
     }
 }
 
+// Not written yet: the acceptance tests come first.
+void App::chooseProjectFolder(const std::string &, std::function<void(std::optional<std::filesystem::path>)> done)
+{
+    done(std::nullopt);
+}
+
 void App::startPlayback()
 {
     try
@@ -334,7 +340,6 @@ void App::startStretches()
         return;
     media::ProjectStretches::Options options;
     options.projectDirectory = projectDirectory();
-    options.cacheDirectory = options.projectDirectory / "cache" / "velocidade";
     options.onChange = [this] { playback->stretchedChanged(); };
     stretches = std::make_unique<media::ProjectStretches>(*jobs, bus, std::move(options));
     stretchClock.startTimerHz(4);

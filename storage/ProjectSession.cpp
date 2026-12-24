@@ -1093,6 +1093,7 @@ struct ProjectSession::Impl
     std::uint64_t projectGeneration = 1;
 
     std::optional<std::filesystem::path> projectDir;
+    ProjectFolder files;
     std::optional<std::uint64_t> savedRevision;
     std::optional<std::uint64_t> lastAutosavedRevision;
     std::optional<SteadyTimePoint> dirtySince;
@@ -1424,6 +1425,16 @@ const std::optional<std::filesystem::path> &ProjectSession::projectDirectory() c
 const Id &ProjectSession::projectId() const noexcept
 {
     return impl_->currentProjectId;
+}
+
+void ProjectSession::setUnsavedFolder(const std::filesystem::path &directory)
+{
+    impl_->files = ProjectFolder(directory);
+}
+
+const ProjectFolder &ProjectSession::files() const noexcept
+{
+    return impl_->files;
 }
 
 bool ProjectSession::hasUnsavedChanges() const noexcept

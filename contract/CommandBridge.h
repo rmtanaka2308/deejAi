@@ -1,6 +1,7 @@
 #pragma once
 #include "CommandBus.h"
 #include "JobManager.h"
+#include "ProjectControl.h"
 #include "RoomControl.h"
 #include "SongAnalyses.h"
 #include "Transport.h"
@@ -22,6 +23,7 @@ struct BridgeServices
     Transport *transport = nullptr;
     SongAnalyses *analyses = nullptr;
     deejai::room::Control *room = nullptr;
+    ProjectControl *project = nullptr;
     // Opens the native file picker and calls back once on the message thread, with the
     // chosen absolute path in UTF-8 or nullopt when cancelled.
     std::function<void(std::function<void(std::optional<std::string>)>)> chooseMediaFile;

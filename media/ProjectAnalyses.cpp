@@ -108,9 +108,9 @@ SongAnalyses::Summary detail::summarize(const AudioAnalysis &analysis)
     return summary;
 }
 
-ProjectAnalyses::ProjectAnalyses(JobManager &jobs, const CommandBus &bus, std::filesystem::path projectDirectory,
+ProjectAnalyses::ProjectAnalyses(JobManager &jobs, const CommandBus &bus, const ProjectFolder &files,
                                  std::filesystem::path modelPath)
-    : jobs_(jobs), bus_(bus), projectDirectory_(std::move(projectDirectory)), modelPath_(std::move(modelPath))
+    : jobs_(jobs), bus_(bus), projectDirectory_(files.directory()), modelPath_(std::move(modelPath))
 {
     const auto project = bus_.snapshot();
     for (const auto &media : project.media)

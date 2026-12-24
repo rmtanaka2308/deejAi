@@ -51,7 +51,11 @@ std::optional<std::int64_t> ProjectStretches::Entry::nextStart(std::int64_t samp
 }
 
 ProjectStretches::ProjectStretches(JobManager &jobs, const CommandBus &bus, Options options)
-    : jobs_(jobs), bus_(bus), options_(std::move(options))
+    : jobs_(jobs), bus_(bus), options_([&] {
+          if (options.cacheDirectory.empty())
+              options.cacheDirectory = options.projectDirectory.directory() / "cache" / "velocidade";
+          return std::move(options);
+      }())
 {
 }
 
@@ -88,7 +92,7 @@ void ProjectStretches::readProject()
             if (clip.speed == 1.0 || media == project.media.end())
                 continue;
             auto &entry = songs_[{clip.mediaId, clip.speed}];
-            entry.wav = options_.projectDirectory / detail::utf8ToPath(media->path);
+            entry.wav = options_.projectDirectory.directory() / detail::utf8ToPath(media->path);
             const auto frames = heardRange(0, media->durationSamples, clip.speed).end;
             entry.bytes = kHeaderBytes + static_cast<std::uint64_t>(frames) * 2 * sizeof(float);
             // The project accepts any beat, even one that no integer can count in samples.

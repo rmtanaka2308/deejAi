@@ -740,6 +740,9 @@ void handleRequest(CommandBus &bus, std::string_view text, BridgeServices &servi
             openPicker(bus, services, reply);
             return;
         }
+        // Not written yet: the acceptance tests come first.
+        if (const auto &op = request["op"].str(); op == "saveProject" || op == "saveProjectAs")
+            throw unavailable("Ainda não dá para salvar.");
         if (const auto source = songSource(request))
         {
             chooseSongs(bus, services, *source, reply);

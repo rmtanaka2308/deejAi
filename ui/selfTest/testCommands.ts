@@ -30,12 +30,14 @@ function waitForRoom(condition: (room: RoomStatus) => boolean) {
   })
 }
 
-// A song goes from what the person chose to the queue, and undo takes it out.
+// A song goes from what the person chose to the queue and to the saved project, and undo takes it out.
 async function testSong(client: Client) {
   const ready = waitForRoom(({ playback }) => !!playback)
   const chosen = await client.ask({ op: 'room', action: { kind: 'addSongs' } })
   if (!chosen.ok || chosen.room?.queue.length !== 1 || chosen.room.queue[0].ready) return false
   if ((await ready).playback?.song.name !== 'Maré') return false
+  const saved = await client.ask({ op: 'saveProjectAs' })
+  if (!saved.ok || saved.cancelled || saved.room?.project?.name !== 'Fim de tarde' || saved.room.project.saving) return false
   const empty = waitForRoom(({ playback }) => !playback)
   return (await client.undo()).ok && (await empty).queue.length === 0
 }

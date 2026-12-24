@@ -6,6 +6,7 @@
 #include "BeatAnalysis.h"
 #include "BinaryData.h"
 #include "PlatformFile.h"
+#include "ProjectSession.h"
 #include "TemporaryProfile.h"
 #include "WavWriter.h"
 #include <iostream>
@@ -112,9 +113,10 @@ class SelfTest final : public deejai::App, private juce::Timer
         closeSoon.stopTimer();
         App::shutdown();
         // Windows refuses to delete an open file, so nothing of the app may still be using one.
-        if (closedHalfway && (hasUnfinishedSong() || !toFile(projectDirectory()).deleteRecursively()))
+        if (closedHalfway && (hasUnfinishedSong() || !opensAgain() || !savedProject.deleteRecursively() ||
+                              !toFile(projectDirectory()).deleteRecursively()))
         {
-            std::cerr << "The app closed with files of the project still in use" << std::endl;
+            std::cerr << "The app closed with files of the project still in use, or did not save it whole" << std::endl;
             setApplicationReturnValue(1);
         }
         if (oldSong.exists())
@@ -184,7 +186,7 @@ class SelfTest final : public deejai::App, private juce::Timer
     {
         constexpr int seconds = 90;
         const auto name = deejai::generateId(), track = deejai::generateId();
-        const auto file = toFile(projectDirectory()).getChildFile("media/" + name + ".wav");
+        const auto file = savedProject.getChildFile("media/" + name + ".wav");
         return file.getParentDirectory().createDirectory().wasOk() && writeSong(file, seconds) &&
                bus.executeGroup("Song", {deejai::ImportMediaCommand{name, "media/" + name + ".wav",
                                                                     std::string(64, '0'), seconds * 48000},
@@ -199,9 +201,16 @@ class SelfTest final : public deejai::App, private juce::Timer
 
     bool hasUnfinishedSong() const
     {
-        return toFile(projectDirectory())
-                   .getChildFile("cache/velocidade")
-                   .getNumberOfChildFiles(juce::File::findFiles, "*.tmp") > 0;
+        return savedProject.getChildFile("cache/velocidade").getNumberOfChildFiles(juce::File::findFiles, "*.tmp") > 0;
+    }
+
+    // The page saved it while it had one song, and took the song out afterwards.
+    bool opensAgain() const
+    {
+        deejai::ProjectSession session;
+        const auto opened = session.openProject(toPath(savedProject.getFullPathName()));
+        const auto project = session.bus().snapshot();
+        return opened.ok && opened.missingMedia.empty() && project.media.size() == 1 && project.tracks.size() == 1;
     }
 
     void answer(const std::string &request, std::function<void(const juce::String &)> done) override
@@ -264,6 +273,12 @@ class SelfTest final : public deejai::App, private juce::Timer
         done(std::vector{song.getFullPathName().toStdString()});
     }
 
+    void chooseProjectFolder(const std::string &,
+                             std::function<void(std::optional<std::filesystem::path>)> done) override
+    {
+        done(toPath(savedProject.getFullPathName()));
+    }
+
     static bool writeSong(const juce::File &file, int seconds)
     {
         const auto path = toPath(file.getFullPathName());
@@ -299,6 +314,7 @@ class SelfTest final : public deejai::App, private juce::Timer
     Trace trace;
     const deejai::TemporaryProfile profile{"deejAi-self-test"};
     const juce::File projects = profile.folder.getChildFile("Projects");
+    const juce::File savedProject = profile.folder.getChildFile("Fim de tarde");
     // Left by a session that ended without saving.
     const juce::File oldSong = projects.getChildFile(deejai::generateId() + "/media/song.wav");
     // A change may only reach the page after the answer to the request that caused it.

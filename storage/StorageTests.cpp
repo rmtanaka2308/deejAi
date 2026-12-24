@@ -1333,6 +1333,96 @@ TEST_CASE("Save As copies media and stems only, rejects unsafe destinations, and
     }
 }
 
+TEST_CASE("The first save brings the songs of the unsaved project, and the next ones bring what came late", "[storage]")
+{
+    TempDir temp;
+    const auto unsaved = temp.path / "unsaved", saved = temp.path / "saved", copy = temp.path / "copy";
+    const auto song = [](const std::filesystem::path &folder, const std::string &name) {
+        return folder / "media" / utf8ToPath(name);
+    };
+    const auto songs = [](const std::filesystem::path &folder) {
+        std::vector<std::string> names;
+        for (const auto &entry : std::filesystem::directory_iterator(folder / "media"))
+            names.push_back(pathToUtf8(entry.path().filename()));
+        std::ranges::sort(names);
+        return names;
+    };
+    FakeClock clock;
+    bool diskFull = false;
+    ProjectSession::Options options;
+    options.clock = clock.clock();
+    options.copyFileHook = [&](const std::filesystem::path &from, const std::filesystem::path &to) {
+        std::error_code ec;
+        // Like a full disk, it leaves a piece of the file behind.
+        if (diskFull)
+            writeRawFile(to, "ha");
+        if (!diskFull && copyFileLong(from, to, ec))
+            return OperationResult::success();
+        return OperationResult::failure({StorageErrorCode::IoError, pathToUtf8(to), "No space"});
+    };
+    ProjectSession session(std::move(options));
+    session.setUnsavedFolder(unsaved);
+    const auto files = session.files();
+    const auto add = [&](const std::string &name) {
+        writeRawFile(song(unsaved, name), "sound of " + name);
+        REQUIRE(session.bus().execute(ImportMediaCommand{generateId(), "media/" + name, "hash", 48000}).ok);
+    };
+    add("a.wav");
+    // One that left the project, and one that is still being written.
+    const std::string unfinished = ".deejai-media-0123456789abcdef0123456789abcdef.tmp";
+    writeRawFile(song(unsaved, "removed.wav"), "sound");
+    writeRawFile(song(unsaved, unfinished), "so");
+
+    CHECK(files.directory() == unsaved);
+    const auto first = session.saveProjectAs(saved);
+    INFO((first.error ? first.error->message : ""));
+    REQUIRE(first.ok);
+    CHECK(songs(saved) == std::vector<std::string>{"a.wav"});
+    CHECK(readRawFile(song(saved, "a.wav")) == "sound of a.wav");
+    CHECK(session.missingMedia().empty());
+    // New files go to the new folder. What may be playing stays where it is.
+    CHECK(files.directory() == saved);
+    CHECK(files.find("media/a.wav") == song(unsaved, "a.wav"));
+
+    // This one was being read during the save, so its file went to the folder of before.
+    add("late.wav");
+    CHECK(files.find("media/late.wav") == song(unsaved, "late.wav"));
+    const auto before = readRawFile(saved / "projeto.json");
+    diskFull = true;
+    const auto refused = session.saveProject();
+    REQUIRE_FALSE(refused.ok);
+    CHECK(refused.error->code == StorageErrorCode::IoError);
+    CHECK(readRawFile(saved / "projeto.json") == before);
+    CHECK(songs(saved) == std::vector<std::string>{"a.wav"});
+    CHECK(session.hasUnsavedChanges());
+    diskFull = false;
+    SECTION("when the person saves")
+    {
+        REQUIRE(session.saveProject().ok);
+    }
+    SECTION("and the automatic copy too, or it would not open whole")
+    {
+        REQUIRE_FALSE(session.pollAutosave());
+        clock.advance(std::chrono::minutes(2));
+        REQUIRE(session.pollAutosave());
+        session.waitForPendingOperations();
+    }
+    CHECK(songs(saved) == std::vector<std::string>{"a.wav", "late.wav"});
+    CHECK(readRawFile(song(saved, "late.wav")) == "sound of late.wav");
+
+    // From a folder of the person, everything goes along, except what the app itself is still writing.
+    writeRawFile(song(saved, "notes.txt"), "mine");
+    writeRawFile(song(saved, unfinished), "so");
+    REQUIRE(session.saveProjectAs(copy).ok);
+    CHECK(songs(copy) == std::vector<std::string>{"a.wav", "late.wav", "notes.txt"});
+    CHECK(files.directory() == copy);
+    CHECK(files.find("media/a.wav") == song(unsaved, "a.wav"));
+    CHECK(files.find("media/new.wav") == song(copy, "new.wav"));
+    std::error_code ec;
+    removeAllLong(unsaved, ec);
+    CHECK(readRawFile(files.find("media/a.wav")) == "sound of a.wav");
+}
+
 TEST_CASE("Opening a project with missing media succeeds and reports missing items", "[storage]")
 {
     TempDir temp;

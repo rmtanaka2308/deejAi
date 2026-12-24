@@ -76,6 +76,9 @@ class App : public juce::JUCEApplication, private juce::AsyncUpdater
     virtual std::filesystem::path projectDirectory() const;
     virtual void chooseSongs(BridgeServices::SongSource source,
                              std::function<void(std::optional<std::vector<std::string>>)> done);
+    // Asks for the name and the place of the project. Answers with the new folder, or nullopt when the person gives up.
+    virtual void chooseProjectFolder(const std::string &suggestedName,
+                                     std::function<void(std::optional<std::filesystem::path>)> done);
     virtual JobManager::Preparation prepareSelfTestJob(const SelfTestJob &job);
 
     CommandBus bus;

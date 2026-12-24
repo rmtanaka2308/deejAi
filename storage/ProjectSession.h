@@ -2,6 +2,7 @@
 
 #include "AtomicFile.h"
 #include "CommandBus.h"
+#include "ProjectFolder.h"
 #include "StorageTypes.h"
 
 #include <chrono>
@@ -86,6 +87,11 @@ class ProjectSession
     // Current bound project folder (always absolute), or std::nullopt if in memory only.
     const std::optional<std::filesystem::path> &projectDirectory() const noexcept;
     const Id &projectId() const noexcept;
+
+    // Where the songs of a project that was never saved are. Its first save copies from there.
+    void setUnsavedFolder(const std::filesystem::path &directory);
+    // Where each file of the project is, also while it was never saved. Follows saveProjectAs().
+    const ProjectFolder &files() const noexcept;
 
     bool hasUnsavedChanges() const noexcept;
     const std::vector<MissingMedia> &missingMedia() const noexcept;
