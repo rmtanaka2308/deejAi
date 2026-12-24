@@ -75,4 +75,7 @@ std::string encodeJob(const JobStatus &status);
 // keeps its number, so the page ignores it. The numbers grow for as long as the app runs, also from one session to the
 // next, because the page may stay open.
 std::string encodeRoom(BridgeServices &services);
+// The `roomReading` event: how much of the file being read is done, for the state that left last. It goes apart because
+// it changes many times per second, and the state can have a hundred songs. Empty when there is nothing to say.
+std::string encodeRoomReading(BridgeServices &services);
 } // namespace deejai

@@ -54,7 +54,7 @@ A saída e a entrada contam nas batidas da primeira, e a subida nas da mais ráp
 
 ## O que cabe entre duas músicas (`TransitionChoices.h`)
 
-`transitionChoices(saindo, entrando, velocidade)` diz o que a pessoa pode escolher ao abrir uma transição, no formato que a tela espera (`TransitionChoice`, em `ui/room/state.ts`), e o que o app usa quando ninguém escolhe (`best`). Serve sozinha: quem monta a transição pega o tipo e a duração daqui, e cada duração já traz o plano de `planTransition`.
+`transitionChoices(saindo, entrando)` recebe de cada música a análise e o clipe como está no projeto, e diz o que a pessoa pode escolher ao abrir uma transição, no formato que a tela espera (`TransitionChoice`, em `ui/room/state.ts`), e o que o app usa quando ninguém escolhe (`best`). Serve sozinha: quem monta a transição pega o tipo e a duração daqui, e cada duração já traz o plano de `planTransition`.
 
 | Como as músicas se encontram | O que cabe | O que o app usa |
 | --- | --- | --- |
@@ -64,7 +64,8 @@ A saída e a entrada contam nas batidas da primeira, e a subida nas da mais ráp
 
 O corte seco cabe sempre, não tem duração e nunca é o que o app usa.
 
-- **Só oferece o que o plano aceita.** A conta chama `planTransition` com blocos de 8, 16 e 32. O de 16 decide como as músicas se encontram. Se ele não cabe, decide o de 32 e, por último, o de 8.
+- **Só oferece o que a montagem aceita.** A conta chama `planTransition` com blocos de 8, 16 e 32. O de 16 decide como as músicas se encontram. Se ele não cabe, decide o de 32 e, por último, o de 8.
+- **No máximo metade de cada música.** Uma troca não passa da metade do que cada uma toca, senão a música ainda estaria entrando na hora de sair. As durações maiores somem, e o motivo diz qual música é curta. Se nenhuma sobra, o app usa a troca de 3 s.
 - **Duração usual (`usual`):** a da tabela. Se ela não cabe, a maior que seja menor que ela. Se só há maiores, a menor delas.
 - **Batidas (`beats`)** contam na música que sai, como na ficha da transição. As da troca de 3 s dependem da velocidade e quase nunca são um número inteiro: 6,2 a 124 BPM.
 - **Segundos (`seconds`)** são da passagem inteira como se ouve, arredondados, e só servem para ler. Na Subida, vão até a primeira acabar e a segunda estar inteira, já com os graves.
@@ -74,7 +75,6 @@ O corte seco cabe sempre, não tem duração e nunca é o que o app usa.
 
 - **Não há Subida entre velocidades próximas.** `planTransition` alinha essas músicas e não tem outro plano para elas. O tipo aparece bloqueado, com o motivo.
 - **Se 16 batidas não cabem e 8 cabem, o app usa 8**, mesmo quando a de 16 foi recusada pelos 35 ms. A de 8 passou na mesma conferência.
-- **Não sabe quanto de cada música toca.** Quem limita a troca à metade de cada música é a montagem, que pode recusar uma duração oferecida aqui.
 - **Custa cerca de 2 ms por par** com músicas de 4 minutos (Release, Ryzen 7 3800X). É pouco para uma transição, mas não para testar uma fila inteira.
 
 ## Como as duas ficam no projeto (`TransitionBuild.h`)
@@ -91,14 +91,29 @@ O corte seco cabe sempre, não tem duração e nunca é o que o app usa.
 
 - **Graves (`bass`):** é a curva `<id do efeito>.lowGainDb` da faixa. Se ela não está vazia, a faixa precisa do EQ que `bassEq(id)` descreve, com corte em 180 Hz. Quem usa escolhe o id e cria o efeito. O grave preso fica em −48 dB, o mínimo do EQ.
 - **Os graves trocam de música ao longo de 1 batida da que sai.** As duas curvas são seno ao quadrado, a forma aprovada para a Subida, em 7 pontos. No meio, os dois graves somados ficam uns 3,5 dB mais baixos. Com retas em dB, seriam 21 dB, um furo.
-- **No máximo metade de cada música.** Se a melhor troca passa disso, monta a de 3 s, que também respeita a metade. Se a pessoa escolheu, recusa e diz qual música é curta.
+- **No máximo metade de cada música.** Quem cuida disso é `transitionChoices`. A troca de 3 s encurta para também respeitar a metade.
 - **Curvas da pessoa:** vão junto com a música, e só os pontos dentro da troca são substituídos. A troca parte do nível que a curva tinha ali. O volume fixo da faixa não entra na conta.
 - **Áudio que acaba antes da última batida:** o fade ou a descida termina junto com ele, menos de uma batida antes.
 - **O resultado já vem arredondado como o projeto guarda.** Montar de novo a partir dele não muda nada.
+- **Pode ser montada em cima de outra troca**, de outro tipo ou com outra música. O que a antiga deixou nas curvas sai sozinho, mas os clipes precisam vir com todo o áudio que pode tocar, como `withoutExit` e `withoutEntry` os deixam. Com o clipe já cortado, a regra da metade pode mudar a troca.
 
-Quem depois mover um desses clipes, ou mudar o andamento do projeto, precisa mover os pontos das curvas, porque eles são da faixa. Quem trocar a próxima música precisa antes tirar das curvas os pontos da troca antiga.
+Quem depois mover um desses clipes, ou mudar o andamento do projeto, precisa mover os pontos das curvas, porque eles são da faixa.
 
 **Limite conhecido: a Subida tem um momento quase sem grave.** A primeira some antes de os graves da segunda entrarem. Os dois ficam ao mesmo tempo 20 dB ou mais abaixo do normal por cerca de 0,4 batida da primeira na Subida de 2, 0,8 na de 4 e 1,8 na de 8. Se o áudio da primeira acaba antes da última batida, soma-se o que falta. É a receita que o dono do projeto aprovou ouvindo a de 4. As de 2 e de 8 ele ainda não ouviu.
+
+### Tirar uma troca sem montar outra
+
+Para quando a próxima música muda ou sai da fila. Quem usa também apaga a ficha da transição.
+
+| Função | A música volta a |
+| --- | --- |
+| `withoutExit(música, fimDaMúsica)` | Tocar até `fimDaMúsica`, sem fade nem descida, com os graves dela |
+| `withoutEntry(música, começoDaMúsica, batida, taxa, bpm)` | Tocar inteira a partir de `batida` do projeto, na velocidade original, sem fade nem subida. As curvas vão junto |
+
+`começoDaMúsica` e `fimDaMúsica` são amostras do original: 0 e o fim do arquivo ou, na Sala, o ponto em que começa o silêncio do fim.
+
+- **Pontos da pessoa:** os de fora da troca ficam todos. Os que a troca substituiu não voltam, porque ninguém os guardou.
+- **A troca é reconhecida pela forma dos 7 pontos.** Se alguém mexeu em um deles, ela é tratada como desenho da pessoa e fica na curva.
 
 ## Ordem da fila (`QueueOrder.h`)
 

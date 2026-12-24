@@ -91,5 +91,6 @@ std::uintmax_t removeAllLong(const std::filesystem::path &path, std::error_code 
 std::optional<std::uint64_t> fileSizeLong(const std::filesystem::path &path, std::error_code &ec);
 std::optional<std::filesystem::file_time_type> lastWriteTimeLong(const std::filesystem::path &path,
                                                                  std::error_code &ec);
+// Never replaces a file. Returns when the disk has the whole copy, so it survives a power cut.
 bool copyFileLong(const std::filesystem::path &from, const std::filesystem::path &to, std::error_code &ec);
 } // namespace deejai::storage

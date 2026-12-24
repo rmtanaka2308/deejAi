@@ -73,6 +73,14 @@ void AppBrowser::publishRoom()
         emitEventIfBrowserIsVisible("roomChanged", juce::String::fromUTF8(encodeRoom(services).c_str()));
 }
 
+void AppBrowser::publishRoomReading()
+{
+    if (!isVisible())
+        return;
+    if (const auto text = encodeRoomReading(services); !text.empty())
+        emitEventIfBrowserIsVisible("roomReading", juce::String::fromUTF8(text.c_str()));
+}
+
 void AppBrowser::visibilityChanged()
 {
     Browser::visibilityChanged();
@@ -334,7 +342,6 @@ void App::startStretches()
         return;
     media::ProjectStretches::Options options;
     options.projectDirectory = projectDirectory();
-    options.cacheDirectory = options.projectDirectory / "cache" / "velocidade";
     options.onChange = [this] { playback->stretchedChanged(); };
     stretches = std::make_unique<media::ProjectStretches>(*jobs, bus, std::move(options));
     stretchClock.startTimerHz(4);
@@ -373,10 +380,16 @@ void App::startRoom()
 {
     if (playback == nullptr)
         return;
-    room = std::make_unique<room::Room>(bus, *jobs, *playback, *analyses, [this] {
-        if (auto *target = browser())
-            publishRoom(*target);
-    });
+    room = std::make_unique<room::Room>(
+        bus, *jobs, *playback, *analyses,
+        [this] {
+            if (auto *target = browser())
+                publishRoom(*target);
+        },
+        [this] {
+            if (auto *target = browser())
+                target->publishRoomReading();
+        });
     services.room = room.get();
     services.reviewHistory = [this](const ProjectSnapshot &current, const ProjectSnapshot &proposed) {
         return room->review(current, proposed);

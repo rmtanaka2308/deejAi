@@ -29,7 +29,9 @@ struct QueuedSong
     Song song;
     // It can play as soon as its turn comes.
     bool ready = false;
-    std::optional<std::string> blocked;
+    std::optional<std::string> blocked{};
+    // Its file is being read now. The app reads one at a time, so the others wait for their turn.
+    bool reading = false;
     bool operator==(const QueuedSong &) const = default;
 };
 
@@ -39,8 +41,9 @@ struct Playback
     // Also `playing` while the sound waits for a file that is still being read.
     Transport::State state = Transport::State::stopped;
     Song song;
-    // Sample of the project where the song starts.
-    std::int64_t startSample = 0;
+    // Samples of the project where the song starts and where it stops being heard. The end is exclusive, and it can be
+    // before the end of the file, because the next song covers the rest.
+    std::int64_t startSample = 0, endSample = 0;
 
     // Present from the start to the end of a transition. `song` is on its way out and `to` on its way in.
     struct Mix
@@ -80,6 +83,8 @@ struct State
     Blocked blocked;
     // The song that plays, or that plays first. Absent while no song is ready.
     std::optional<Playback> playback;
+    // The songs before `playback->song`, in the order in which they played. They stay in the queue of the project.
+    std::vector<Song> played;
     // What comes after `playback->song`, or after `playback->mix->to` during a transition.
     std::vector<QueuedSong> queue;
     std::vector<Notice> notices;
@@ -92,6 +97,9 @@ class Control
   public:
     virtual ~Control() = default;
     virtual State state() const = 0;
+    // How much of the file being read is done, from 0 to 1. Absent without one, or when the file does not tell its
+    // length. Like the playback position, it changes too often to be in the state.
+    virtual std::optional<double> readingProgress() const = 0;
 
     // Absolute paths in UTF-8, in the order in which they will play. A file that cannot be read becomes a notice, and
     // so do the songs that did not fit.

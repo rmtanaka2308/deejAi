@@ -1,6 +1,8 @@
 #include "TransitionBuild.h"
 
 #include "ClipTime.h"
+#include "Curves.h"
+#include "Passage.h"
 #include "TransitionChoices.h"
 
 #include <algorithm>
@@ -13,8 +15,6 @@ namespace deejai::mix
 {
 namespace
 {
-using Curve = std::vector<AutomationPoint>;
-
 // The number of beats goes through JSON on its way to the screen and back.
 constexpr double kSameBeats = 0.001;
 
@@ -56,84 +56,23 @@ struct Ruler
     }
 };
 
-// Where each song changes, in samples of its own original.
-struct Passage
+Ruler rulerOf(int sampleRate, double projectBpm)
 {
-    // The outgoing song starts to fall and ends.
-    double fall = 0, end = 0;
-    // The incoming song plays from `start` on, which sounds together with `entry` of the outgoing one, and is alone or
-    // at its full volume at `full`.
-    double entry = 0;
-    std::int64_t start = 0;
-    double full = 0;
-    double speed = 1;
-    // The basses change songs, in samples of the incoming one.
-    double bassStart = 0, bassFull = 0;
-};
-
-// Absent when the beats cannot be lined up.
-std::optional<Passage> passageOf(const TransitionPlan &plan, double outgoingSpeed)
-{
-    if (const auto *fade = std::get_if<FadeTransition>(&plan))
-        return Passage{.fall = fade->outgoingFadeStart,
-                       .end = fade->outgoingEnd,
-                       .entry = fade->entrySample,
-                       .start = fade->incomingStart,
-                       .full = fade->incomingFull,
-                       .bassStart = fade->bassStart,
-                       .bassFull = fade->bassFull};
-    const auto *together = std::get_if<AlignedTransition>(&plan);
-    if (!together)
-        return {};
-    // Where a beat of the outgoing song, counted from the entry, sounds in the incoming one.
-    const auto incomingAt = [&](double beat) {
-        return static_cast<double>(together->incomingStart) +
-               beat * together->beatSamples / outgoingSpeed * together->incomingSpeed;
-    };
-    return Passage{.fall = together->entrySample,
-                   .end = together->entrySample + together->beats * together->beatSamples,
-                   .entry = together->entrySample,
-                   .start = together->incomingStart,
-                   .full = incomingAt(together->beats),
-                   .speed = together->incomingSpeed,
-                   .bassStart = incomingAt(together->beats / 2.0 - 0.5),
-                   .bassFull = incomingAt(together->beats / 2.0 + 0.5)};
+    if (!(projectBpm >= kMinBpm && projectBpm <= kMaxBpm))
+        throw std::invalid_argument("The tempo is not one that a project accepts");
+    return {sampleRate, projectBpm};
 }
 
-// Changes the ends that meet, without any fade. Says which song is too short, when the passage takes more than half of
-// what it plays. The audio may stop before the last beat is over.
-std::optional<Song> placeClips(Clip &out, Clip &in, const Passage &passage, std::int64_t outgoingFile,
-                               const Ruler &ruler)
+// Changes the ends that meet, without any fade. The audio may stop before the last beat is over.
+void placeClips(Clip &out, Clip &in, const Passage &passage, std::int64_t outgoingFile, const Ruler &ruler)
 {
-    const auto end = std::min<std::int64_t>(std::llround(passage.end), outgoingFile);
-    out.lengthSamples = end - out.sourceOffsetSamples;
-    if (out.lengthSamples <= 0 ||
-        2 * (static_cast<double>(end) - passage.fall) > static_cast<double>(out.lengthSamples))
-        return Song::Outgoing;
-
+    out.lengthSamples = std::min<std::int64_t>(std::llround(passage.end), outgoingFile) - out.sourceOffsetSamples;
     in.lengthSamples += in.sourceOffsetSamples - passage.start;
     in.sourceOffsetSamples = passage.start;
     in.speed = quantizeDouble(passage.speed);
-    const auto start = static_cast<double>(passage.start);
-    if (in.lengthSamples <= 0 || 2 * (passage.full - start) > static_cast<double>(in.lengthSamples))
-        return Song::Incoming;
     // The stretched copy starts on a whole sample, and the beat may be between two.
-    const double early = start / in.speed - static_cast<double>(heardRange(in).start);
+    const double early = static_cast<double>(passage.start) / in.speed - static_cast<double>(heardRange(in).start);
     in.startBeat = ruler.beats(std::llround(ruler.heardAt(out, passage.entry) - early));
-    return {};
-}
-
-double levelAt(const Curve &curve, double beat)
-{
-    if (curve.empty())
-        return 0;
-    const auto next = std::ranges::upper_bound(curve, beat, {}, &AutomationPoint::beat);
-    if (next == curve.begin())
-        return next->value;
-    const auto &last = *std::prev(next);
-    if (next == curve.end())
-        return last.value;
-    return std::lerp(last.value, next->value, (beat - last.beat) / (next->beat - last.beat));
 }
 
 // The same curve over the same music, which now plays somewhere else. Nobody hears the part before the clip.
@@ -172,16 +111,6 @@ Curve withPassage(const Curve &curve, Curve passage, double level)
     return passage;
 }
 
-// The shape of volumeRise or volumeFall, down to the lowest gain that the EQ accepts. Two of them that cross add up to
-// one bass. Straight lines in dB would leave a hole of 21 dB between the songs.
-Curve bassCurve(Curve shape)
-{
-    static const double held = findEffectParam(*findEffectType("eq3"), "lowGainDb")->minValue;
-    for (auto &point : shape)
-        point.value = std::max(held, point.value);
-    return shape;
-}
-
 // Held from the start of the clip, whatever the person had there.
 void enterBass(MixSong &song, double from, double to)
 {
@@ -208,13 +137,36 @@ Effect bassEq(Id id)
     return eq;
 }
 
+MixSong withoutExit(MixSong song, std::int64_t musicEnd)
+{
+    song = withoutExitCurves(std::move(song));
+    song.clip.lengthSamples = musicEnd - song.clip.sourceOffsetSamples;
+    song.clip.fadeOutBeats = 0;
+    return song;
+}
+
+MixSong withoutEntry(MixSong song, std::int64_t musicStart, double startBeat, int sampleRate, double projectBpm)
+{
+    const auto ruler = rulerOf(sampleRate, projectBpm);
+    song = withoutEntryCurves(std::move(song));
+    const auto before = song.clip;
+    auto &clip = song.clip;
+    clip.startBeat = startBeat;
+    clip.lengthSamples += clip.sourceOffsetSamples - musicStart;
+    clip.sourceOffsetSamples = musicStart;
+    clip.fadeInBeats = 0;
+    clip.speed = 1;
+    song.volume = follow(song.volume, before, clip, ruler);
+    song.bass = follow(song.bass, before, clip, ruler);
+    return song;
+}
+
 std::variant<BuiltTransition, std::string> buildTransition(const SongToMix &outgoing, const SongToMix &incoming,
                                                            double projectBpm, const std::optional<TransitionWish> &wish)
 {
-    if (!(projectBpm >= kMinBpm && projectBpm <= kMaxBpm))
-        throw std::invalid_argument("The tempo is not one that a project accepts");
+    const auto ruler = rulerOf(outgoing.analysis.sampleRate, projectBpm);
     const double speed = outgoing.song.clip.speed;
-    const auto choices = transitionChoices(outgoing.analysis, incoming.analysis, speed);
+    const auto choices = transitionChoices(outgoing, incoming);
     const auto type = wish ? wish->type : choices.best;
     const bool cut = type == TransitionType::Cut;
     const auto &choice = choices.types.at(type);
@@ -228,8 +180,7 @@ std::variant<BuiltTransition, std::string> buildTransition(const SongToMix &outg
     if (duration == offered.durations.end() || (cut && wish->beats != 0))
         return choice.reason.value_or("Esta troca não tem essa duração.");
 
-    const Ruler ruler{outgoing.analysis.sampleRate, projectBpm};
-    BuiltTransition built{outgoing.song, incoming.song, type, 0};
+    BuiltTransition built{withoutExitCurves(outgoing.song), withoutEntryCurves(incoming.song), type, 0};
     auto &out = built.outgoing.clip, &in = built.incoming.clip;
     out.fadeOutBeats = in.fadeInBeats = 0;
     auto passage = passageOf(duration->plan, speed);
@@ -238,25 +189,11 @@ std::variant<BuiltTransition, std::string> buildTransition(const SongToMix &outg
         passage->fall = passage->entry = passage->end;
         passage->full = static_cast<double>(passage->start);
     }
-    if (passage)
-    {
-        auto placedOut = out, placedIn = in;
-        const auto tooShort = placeClips(placedOut, placedIn, *passage, outgoing.analysis.durationSamples, ruler);
-        if (tooShort && wish)
-            return std::string(*tooShort == Song::Outgoing ? "A música atual" : "A próxima música") +
-                   " é curta demais para esta troca.";
-        if (tooShort)
-            passage.reset();
-        else
-        {
-            out = placedOut;
-            in = placedIn;
-        }
-    }
 
     std::int64_t shared = 0;
     if (passage)
     {
+        placeClips(out, in, *passage, outgoing.analysis.durationSamples, ruler);
         shared = cut ? 0 : ruler.end(out) - ruler.start(in);
         built.lengthBeats = cut ? 0 : duration->beats;
     }
@@ -270,8 +207,8 @@ std::variant<BuiltTransition, std::string> buildTransition(const SongToMix &outg
         const auto bpm = outgoing.analysis.beats.bpm;
         built.lengthBeats = Ruler{ruler.sampleRate, (bpm > 0 ? bpm : Tempo{}.bpm) * speed}.beats(shared);
     }
-    built.incoming.volume = follow(incoming.song.volume, incoming.song.clip, in, ruler);
-    built.incoming.bass = follow(incoming.song.bass, incoming.song.clip, in, ruler);
+    built.incoming.volume = follow(built.incoming.volume, incoming.song.clip, in, ruler);
+    built.incoming.bass = follow(built.incoming.bass, incoming.song.clip, in, ruler);
     const bool swap = passage && type == TransitionType::BassSwap;
     if (swap || (passage && type == TransitionType::Fade))
     {

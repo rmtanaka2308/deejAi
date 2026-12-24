@@ -1,5 +1,6 @@
 #pragma once
 
+#include "MixSong.h"
 #include "ProjectModel.h"
 #include "Transition.h"
 
@@ -48,9 +49,8 @@ struct TransitionChoices
     std::string reason;
 };
 
-// Pure function: what fits between two songs, and what fits best. It offers only what planTransition accepts. It does
-// not know how much of each song plays, so buildTransition may still refuse one of these because it takes more than
-// half of a song. outgoingSpeed is the one of planTransition, which also says when this throws.
-TransitionChoices transitionChoices(const media::AudioAnalysis &outgoing, const media::AudioAnalysis &incoming,
-                                    double outgoingSpeed = 1);
+// Pure function: what fits between two songs as they are in the project, and what fits best. It offers what
+// buildTransition accepts and nothing else. A passage takes at most half of what each song plays: songs too short for
+// the usual duration get a shorter one and, without any, the short crossfade. Throws when planTransition does.
+TransitionChoices transitionChoices(const SongToMix &outgoing, const SongToMix &incoming);
 } // namespace deejai::mix

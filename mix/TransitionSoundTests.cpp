@@ -186,15 +186,23 @@ struct Mix
         REQUIRE(reader->read(channels, 1, 0, static_cast<int>(heard[song].size())));
     }
 
+    // As it is before the transition.
+    SongToMix whole(int song, double bpm) const
+    {
+        const auto length = analyses[song].durationSamples;
+        if (song == 1)
+            return {analyses[1], {{clips[1], media[1], 0, length}, {}}};
+        return {analyses[0],
+                {{clips[0], media[0], firstStart * bpm / (60.0 * rate), length - firstOffset, firstOffset, 0, 0,
+                  quantizeDouble(songs[0].speed)},
+                 {}}};
+    }
+
     // Everything through the bus, in one group, like the Sala.
     void build(double bpm, const std::optional<TransitionWish> &wish = {})
     {
-        const double speed = quantizeDouble(songs[0].speed);
         const auto lengthOf = [&](int song) { return analyses[song].durationSamples; };
-        const Clip first{
-            clips[0], media[0], firstStart * bpm / (60.0 * rate), lengthOf(0) - firstOffset, firstOffset, 0, 0, speed};
-        const Clip second{clips[1], media[1], 0, lengthOf(1)};
-        const auto result = buildTransition({analyses[0], {first, {}}}, {analyses[1], {second, {}}}, bpm, wish);
+        const auto result = buildTransition(whole(0, bpm), whole(1, bpm), bpm, wish);
         if (const auto *why = std::get_if<std::string>(&result))
             FAIL("Refused: " << *why);
         built = std::get<BuiltTransition>(result);
@@ -399,7 +407,7 @@ void checkTogether(const TestSong &first, const TestSong &second, const std::opt
     if (swap)
         mix.checkBass(around, mix.firstBeat(start + beats / 2));
 
-    const auto choices = transitionChoices(mix.analyses[0], mix.analyses[1], quantizeDouble(first.speed));
+    const auto choices = transitionChoices(mix.whole(0, 124), mix.whole(1, 124));
     const auto &offered = choices.types.at(TransitionType::BassSwap).durations;
     const auto &plan = std::get<AlignedTransition>(std::ranges::find(offered, beats, &Duration::beats)->plan);
     // Beats of the second song for each one of the first.

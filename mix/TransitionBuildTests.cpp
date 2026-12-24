@@ -2,7 +2,6 @@
 #include "ClipTime.h"
 #include "CommandBus.h"
 #include "TestMusic.h"
-#include "Timeline.h"
 #include "TransitionBuild.h"
 #include "TransitionChoices.h"
 
@@ -11,6 +10,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <random>
 #include <stdexcept>
 #include <tuple>
 
@@ -108,10 +108,10 @@ TEST_CASE("Without a wish the best transition is built, and with one exactly wha
     is(built(from, unsteady, 120, TransitionWish{Crossfade, 6.2000001}), Crossfade, 6.2);
 
     // What transitionChoices does not offer is refused with the reason that it gives.
-    const auto choices = transitionChoices(a, far), short3 = transitionChoices(a, loose);
+    const auto choices = transitionChoices(from, distant), short3 = transitionChoices(from, unsteady);
     CHECK(refusal(from, distant, {Crossfade, 16}) == choices.types.at(Crossfade).blocked);
     CHECK(refusal(from, distant, {Fade, 16}) == choices.types.at(Fade).reason);
-    CHECK(refusal(from, to, {Fade, 4}) == transitionChoices(a, b).types.at(Fade).blocked);
+    CHECK(refusal(from, to, {Fade, 4}) == transitionChoices(from, to).types.at(Fade).blocked);
     CHECK(refusal(from, unsteady, {Crossfade, 8}) == short3.types.at(Crossfade).reason);
     CHECK(refusal(from, to, {Crossfade, 12}) == "Esta troca não tem essa duração.");
     CHECK(refusal(from, to, {Cut, 4}) == "Esta troca não tem essa duração.");
@@ -202,41 +202,36 @@ TEST_CASE("A song that entered with its bass held leaves in a bass swap", "[buil
     CHECK(levelAt(song.bass, end) == held);
     for (double beat = start; beat < middle; beat += 0.1)
         CHECK(levelAt(song.bass, beat) == levelAt(entry.incoming.bass, beat));
+    // Without the exit, only what the entry left stays.
+    CHECK(withoutExit(song, b.durationSamples) == entry.incoming);
     // Either of the two can be built again.
     CHECK(built({a, entry.outgoing}, {b, song}).incoming == song);
     CHECK(built({b, song}, {c, exit.incoming}).outgoing == song);
 }
 
-TEST_CASE("Songs without a reliable beat get the same numbers as the Sala uses today", "[build]")
+TEST_CASE("Songs without a reliable beat cross for 3 seconds, or for half of the shorter one", "[build]")
 {
     const double bpm = GENERATE(20.0, 120.0, 300.0);
-    const auto [first, second] =
-        GENERATE(std::pair{100.0, 90.0}, std::pair{2.0, 90.0}, std::pair{100.0, 1.00001}, std::pair{5.5, 3.30001});
+    // In samples: what each song plays, and what they share.
+    const auto [first, second, shared] =
+        GENERATE(std::tuple{4320000, 4320000, 144000}, std::tuple{86400, 4320000, 43200},
+                 std::tuple{4800000, 48001, 24000}, std::tuple{237600, 158401, 79200});
     CAPTURE(bpm, first, second);
-    media::AudioAnalysis nobodyKnows{.sampleRate = rate};
-    room::Timeline timeline{rate, bpm, {}};
-    for (const double seconds : {first, second})
-    {
-        const auto samples = std::llround(seconds * rate);
-        timeline.songs.push_back(
-            {.clip = {generateId(), generateId(), 0, samples}, .fileSamples = samples, .end = samples});
-    }
-    // The first file ends in silence, which the Sala skips.
-    room::arrange(timeline, 0, room::momentAt(0, false, rate), [&](const auto &song) -> std::optional<std::int64_t> {
-        return song.clip.id == timeline.songs[0].clip.id ? std::optional(song.fileSamples * 9 / 10) : std::nullopt;
-    });
-    const auto &out = timeline.songs[0].clip, &in = timeline.songs[1].clip;
-    REQUIRE(in.fadeInBeats > 0);
-    auto from = out, to = in;
-    from.fadeOutBeats = to.fadeInBeats = 0;
+    const media::AudioAnalysis nobodyKnows{.sampleRate = rate};
+    const Clip out{generateId(), generateId(), 0, first};
     // Where another transition left it.
-    to.startBeat = 7;
-    to.speed = 1.05;
-    const auto result = built({nobodyKnows, {from, {}}}, {nobodyKnows, {to, {}}}, bpm);
-    CHECK(result.outgoing.clip == out);
-    CHECK(result.incoming.clip == in);
+    const Clip in{generateId(), generateId(), 7, second, 0, 0, 0, 1.05};
+    const auto result = built({nobodyKnows, {out, {}}}, {nobodyKnows, {in, {}}}, bpm);
+    const auto beats = [](int samples, double tempo) { return quantizeDouble(samples * tempo / (60.0 * rate)); };
+    auto leaves = out, enters = in;
+    leaves.fadeOutBeats = enters.fadeInBeats = beats(shared, bpm);
+    enters.startBeat = beats(first - shared, bpm);
+    enters.speed = 1;
+    CHECK(result.outgoing.clip == leaves);
+    CHECK(result.incoming.clip == enters);
     CHECK(result.type == Crossfade);
-    CHECK(result.lengthBeats > 0);
+    // In a song without a tempo the beats are counted as in a new project.
+    CHECK(result.lengthBeats == beats(shared, 120));
 }
 
 TEST_CASE("The project takes the result as it is, and building it again changes nothing", "[build]")
@@ -327,13 +322,131 @@ TEST_CASE("The project takes the result as it is, and building it again changes 
     same(&MixSong::bass, result.incoming, songs[1], 5, 45);
 }
 
+namespace
+{
+// Every type of transition from the same song, which already plays slower and without its first moment.
+struct Exits
+{
+    media::AudioAnalysis a = music("a", 124), close = music("b", 118), distant = music("c", 101),
+                         unsteady = music("d", 120, "8A", Beat::None);
+    MixSong first = whole(a, 3), others[3]{whole(close, 2), whole(distant, 2), whole(unsteady, 2)};
+    struct Case
+    {
+        SongToMix to;
+        TransitionWish wish;
+    };
+
+    Exits()
+    {
+        first.clip.speed = 0.96;
+        first.clip.sourceOffsetSamples = 9000;
+        first.clip.lengthSamples -= 9000;
+    }
+    std::vector<Case> cases() const
+    {
+        const SongToMix b{close, others[0]}, c{distant, others[1]}, d{unsteady, others[2]};
+        return {{b, {BassSwap, 8}}, {b, {BassSwap, 32}}, {b, {Crossfade, 16}}, {b, {Cut, 0}},
+                {c, {Fade, 2}},     {c, {Fade, 8}},      {c, {Cut, 0}},        {d, {Crossfade, 5.952}}};
+    }
+};
+} // namespace
+
+TEST_CASE("A transition can be taken out or replaced by any other, and nothing of it stays", "[build]")
+{
+    Exits exits;
+    const auto &[a, close, distant, unsteady, first, others] = exits;
+    // What the person drew is outside of every passage.
+    exits.first.volume = {{10, -3}, {40, -6}};
+    exits.first.bass = {{12, 2}, {38, -4}};
+    for (auto &song : exits.others)
+    {
+        song.volume = {{60, -2}, {80, 1}};
+        song.bass = {{61, 3}, {70, -1}};
+    }
+    const auto same = [](const MixSong &one, const MixSong &other) {
+        CHECK(one.clip == other.clip);
+        for (const auto curve : {&MixSong::volume, &MixSong::bass})
+            // A curve that moved twice was rounded twice.
+            CHECK(std::ranges::equal(one.*curve, other.*curve, [](const auto &point, const auto &expected) {
+                return std::abs(point.beat - expected.beat) < 1e-6 && std::abs(point.value - expected.value) < 1e-6;
+            }));
+    };
+    same(withoutExit(first, a.durationSamples), first);
+    // The Sala skips the silence at the end.
+    CHECK(withoutExit(first, a.durationSamples - rate).clip.lengthSamples == first.clip.lengthSamples - rate);
+    for (const auto &[oldSong, oldWish] : exits.cases())
+    {
+        const auto old = built({a, first}, oldSong, 120, oldWish);
+        CAPTURE(static_cast<int>(oldWish.type), oldWish.beats);
+        same(withoutExit(old.outgoing, a.durationSamples), first);
+        same(withoutEntry(old.incoming, 0, 2, rate, 120), oldSong.song);
+        for (const auto &[song, wish] : exits.cases())
+        {
+            CAPTURE(static_cast<int>(wish.type), wish.beats);
+            const auto expected = built({a, first}, song, 120, wish);
+            // Only the clip has all of its music back.
+            auto leaves = old.outgoing;
+            leaves.clip = first.clip;
+            const bool sameSong = &oldSong.analysis == &song.analysis;
+            const auto result = built({a, leaves}, {song.analysis, sameSong ? old.incoming : song.song}, 120, wish);
+            same(result.outgoing, expected.outgoing);
+            same(result.incoming, expected.incoming);
+        }
+    }
+}
+
+TEST_CASE("A transition that is taken out leaves only what the person drew", "[build]")
+{
+    Exits exits;
+    // Points all over both songs.
+    for (int i = 0; i < 150; ++i)
+        for (auto *song : {&exits.first, &exits.others[0], &exits.others[1], &exits.others[2]})
+        {
+            song->volume.push_back({quantizeDouble(3 + i * 0.7), -1.0 - i % 3});
+            song->bass.push_back({quantizeDouble(3 + i * 0.7), 2.0 - i % 4});
+        }
+    // Every point is on the curve of the person, and only the ones from `from` to `to` may be missing.
+    const auto check = [](const MixSong &song, const MixSong &before, double from, double to) {
+        CHECK(song.clip == before.clip);
+        for (const auto curve : {&MixSong::volume, &MixSong::bass})
+        {
+            const auto &points = song.*curve;
+            for (const auto &[beat, value] : points)
+                CHECK(std::abs(levelAt(before.*curve, beat) - value) < 1e-6);
+            for (const auto &[beat, value] : before.*curve)
+                CHECK(((beat > from && beat < to) ||
+                       std::ranges::any_of(points, [&](const auto &p) { return std::abs(p.beat - beat) < 1e-6; })));
+        }
+    };
+    for (const auto &[other, wish] : exits.cases())
+    {
+        CAPTURE(static_cast<int>(wish.type), wish.beats);
+        const auto made = built({exits.a, exits.first}, other, 120, wish);
+        const double start = made.incoming.clip.startBeat, end = endOf(made.outgoing.clip, 120) * 2 / rate;
+        // A Fade falls for up to 2 beats before the other song enters, and that one rises for half as long again.
+        check(withoutExit(made.outgoing, exits.a.durationSamples), exits.first, start - 2.1, end + 0.01);
+        check(withoutEntry(made.incoming, 0, 2, rate, 120), other.song, 0, 2 + 1.5 * (end - start) + 1.5);
+    }
+}
+
 TEST_CASE("A passage takes at most half of each song", "[build]")
 {
     // The short song would still be entering when it had to leave.
     const auto a = music("a", 124), brief = music("b", 124, "8A", Beat::Steady, 24);
     const bool leaves = GENERATE(true, false);
+    const std::string shortSong = leaves ? "A música atual é curta demais" : "A próxima música é curta demais";
     SongToMix from{leaves ? brief : a, whole(leaves ? brief : a)}, to{leaves ? a : brief, whole(leaves ? a : brief)};
-    from.song.bass = to.song.bass = {{20, 3}};
+    from.song.bass = to.song.bass = {{2, 3}};
+    const auto shorter = built(from, to);
+    CHECK((shorter.type == BassSwap && shorter.lengthBeats == 8));
+    CHECK(refusal(from, to, {Crossfade, 16}) == shortSong + " para uma troca mais longa.");
+    CHECK(built(from, to, 120, TransitionWish{Crossfade, 8}).lengthBeats == 8);
+
+    // Only 14 of its 24 beats play.
+    auto &clip = (leaves ? from : to).song.clip;
+    const auto rest = std::llround(beatSecond(10, 124) * rate);
+    clip.lengthSamples -= rest;
+    clip.sourceOffsetSamples = leaves ? rest : 0;
     const auto result = built(from, to);
     CHECK(result.type == Crossfade);
     CHECK(result.outgoing.bass == from.song.bass);
@@ -343,7 +456,64 @@ TEST_CASE("A passage takes at most half of each song", "[build]")
     CHECK(result.outgoing.clip.lengthSamples == from.song.clip.lengthSamples);
     CHECK(result.incoming.clip.sourceOffsetSamples == 0);
     CHECK(result.incoming.clip.lengthSamples == to.song.clip.lengthSamples);
-    CHECK(refusal(from, to, {Crossfade, 16}) == (leaves ? "A música atual é curta demais para esta troca."
-                                                        : "A próxima música é curta demais para esta troca."));
-    CHECK(built(from, to, 120, TransitionWish{Crossfade, 8}).lengthBeats == 8);
+    CHECK(refusal(from, to, {BassSwap, 8}) == shortSong + " para esta troca.");
+    CHECK(refusal(from, to, {Crossfade, 8}) == shortSong + " para uma troca mais longa.");
+}
+
+TEST_CASE("What transitionChoices offers can be built and nothing else, and the best is the same", "[build]")
+{
+    std::mt19937 random(70);
+    // Some songs are too short for the longest transitions, or play only a part.
+    const auto any = [&](const std::string &name) {
+        constexpr int counts[]{18, 30, 50, 96};
+        const double bpm = between(random, 80, 150);
+        const auto beat = random() % 12 == 0 ? Beat::None : Beat::Steady;
+        const auto key = anyKey(random);
+        return music(name, bpm, key, beat, counts[random() % 4]);
+    };
+    const auto partOf = [&](const media::AudioAnalysis &analysis, double startBeat) {
+        auto song = whole(analysis, startBeat);
+        song.clip.sourceOffsetSamples = random() % 2 * std::llround(between(random, 0, 0.6) * song.clip.lengthSamples);
+        song.clip.lengthSamples -= song.clip.sourceOffsetSamples;
+        song.clip.speed = quantizeDouble(between(random, 0.95, 1.05));
+        return song;
+    };
+    int offered = 0, refused = 0, tooLong = 0;
+    for (int run = 0; run < 120; ++run)
+    {
+        const auto a = any("a"), b = any("b");
+        const SongToMix out{a, partOf(a, 5)}, in{b, partOf(b, 0)};
+        CAPTURE(run, a.beats.bpm, b.beats.bpm, out.song.clip.speed);
+        const auto choices = transitionChoices(out, in);
+        const auto best = built(out, in);
+        CHECK(best.type == choices.best);
+        // The 3 seconds may be more than what is left of the songs.
+        const double usual = *choices.types.at(choices.best).usual;
+        CHECK((best.type == Crossfade ? best.lengthBeats < usual + 0.001 : best.lengthBeats == usual));
+
+        for (const auto type : {Crossfade, BassSwap, Fade})
+            for (const double beats : {2, 4, 8, 16, 32})
+            {
+                CAPTURE(static_cast<int>(type), beats);
+                const auto &durations = choices.types.at(type).durations;
+                const bool offers = std::ranges::find(durations, beats, &Duration::beats) != durations.end();
+                const auto result = buildTransition(out, in, 120, TransitionWish{type, beats});
+                const auto *made = std::get_if<BuiltTransition>(&result);
+                CHECK((made != nullptr) == offers);
+                (made ? offered : refused) += 1;
+                if (!made)
+                {
+                    tooLong += std::get<std::string>(result).find("curta demais") != std::string::npos;
+                    continue;
+                }
+                const auto &leaves = made->outgoing.clip, &enters = made->incoming.clip;
+                const double shared = endOf(leaves, 120) - startOf(enters, 120);
+                CHECK(made->type == type);
+                CHECK(made->lengthBeats == beats);
+                CHECK(2 * shared <= static_cast<double>(heardRange(enters).length()) + 1);
+                CHECK(2 * shared <= static_cast<double>(heardRange(leaves).length()) + 1);
+            }
+    }
+    CAPTURE(offered, refused, tooLong);
+    CHECK(std::min({offered, refused, tooLong}) >= 20);
 }

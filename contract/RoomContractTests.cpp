@@ -22,6 +22,7 @@ struct FakeRoom final : room::Control
     room::State current;
     std::vector<std::string> calls;
     std::optional<CommandError> refusal;
+    std::optional<double> progress;
     bool broken = false;
 
     std::optional<CommandError> called(std::string call)
@@ -35,6 +36,10 @@ struct FakeRoom final : room::Control
     room::State state() const override
     {
         return current;
+    }
+    std::optional<double> readingProgress() const override
+    {
+        return progress;
     }
     void add(const std::vector<std::string> &paths) override
     {
@@ -128,18 +133,22 @@ TEST_CASE("The page gets the whole state of the Sala, by asking and by the event
     // The same text is read by the interface in ui/room/connection.test.ts and shown in contract/README.md.
     const std::string expected =
         R"({"blocked":{"next":"A troca já começou."},"notices":[{"actions":["retry","dismiss"],"id":"n1","text":"Farol.wav não abriu.","tone":"error"},{"actions":["dismiss"],"id":"n2","text":"3 músicas não couberam na fila.","tone":"warning"}],)"
-        R"("playback":{"mix":{"endSample":11376000,"startSample":11232000,"to":{"id":"s2","name":"Lume"},"type":"crossfade"},"song":{"artist":"Nina Sul","bpm":120.5,"id":"s1","name":"Maré","seconds":237},"startSample":0,"state":"playing"},)"
-        R"("queue":[{"blocked":"A troca para esta música já vai começar.","id":"s3","name":"Brisa","ready":true,"seconds":232},{"id":"s4","name":"pulso.mp3","ready":false}]})";
+        R"("playback":{"endSample":20832000,"mix":{"endSample":20832000,"startSample":20688000,"to":{"id":"s2","name":"Lume"},"type":"crossfade"},"song":{"artist":"Nina Sul","bpm":120.5,"id":"s1","name":"Maré","seconds":237},"startSample":9456000,"state":"playing"},)"
+        R"("played":[{"id":"s0","name":"Cais","seconds":200}],)"
+        R"("queue":[{"blocked":"A troca para esta música já vai começar.","id":"s3","name":"Brisa","ready":true,"seconds":232},{"id":"s4","name":"pulso.mp3","reading":{"progress":0.42},"ready":false},{"id":"s5","name":"farol.wav","ready":false}]})";
     FakeRoom room;
     Session session(&room);
     CHECK(withoutRevision(session.ask(readRoom)["room"]) == R"({"blocked":{},"notices":[],"queue":[]})");
 
     using Tone = room::Notice::Tone;
     room.current.blocked.next = "A troca já começou.";
-    room.current.playback = {Transport::State::playing, {"s1", "Maré", "Nina Sul", 237, 120.5}, 0, {}};
-    room.current.playback->mix = {{"s2", "Lume", {}, {}, {}}, 11232000, 11376000};
+    room.current.playback = {Transport::State::playing, {"s1", "Maré", "Nina Sul", 237, 120.5}, 9456000, 20832000, {}};
+    room.current.playback->mix = {{"s2", "Lume", {}, {}, {}}, 20688000, 20832000};
+    room.current.played = {{"s0", "Cais", {}, 200, {}}};
     room.current.queue = {{{"s3", "Brisa", {}, 232, {}}, true, "A troca para esta música já vai começar."},
-                          {{"s4", "pulso.mp3", {}, {}, {}}, false, {}}};
+                          {{"s4", "pulso.mp3", {}, {}, {}}, false, {}, true},
+                          {{"s5", "farol.wav", {}, {}, {}}, false}};
+    room.progress = 0.4237;
     room.current.notices = {{"n1", Tone::Error, "Farol.wav não abriu.", true},
                             {"n2", Tone::Warning, "3 músicas não couberam na fila.", false}};
     CHECK(withoutRevision(session.ask(readRoom)["room"]) == expected);
@@ -153,6 +162,35 @@ TEST_CASE("The page gets the whole state of the Sala, by asking and by the event
         room.current.playback->mix->type = type;
         CHECK(session.ask(readRoom)["room"]["playback"]["mix"]["type"].str() == name);
     }
+}
+
+TEST_CASE("The progress of a reading goes apart, without the queue and without a new state", "[room]")
+{
+    FakeRoom room;
+    Session session(&room);
+    CHECK(encodeRoomReading(session.services).empty());
+    for (int i = 0; i < 100; ++i)
+        room.current.queue.push_back({{generateId(), "Uma música qualquer", {}, {}, {}}, false});
+    auto &first = room.current.queue.front();
+    first.reading = true;
+    const auto state = parse(encodeRoom(session.services));
+    // The page tells this one from the ones that wait for their turn, although nobody knows how much is missing.
+    CHECK(encode(state["queue"].array()[0]["reading"]) == "{}");
+    CHECK_FALSE(state["queue"].array()[1].has("reading"));
+    CHECK(encodeRoomReading(session.services).empty());
+
+    room.progress = 0.4237;
+    const auto revision = encode(state["revision"]);
+    const auto event = encodeRoomReading(session.services);
+    // A ring cannot show more than this.
+    REQUIRE(event == R"({"progress":0.42,"revision":)" + revision + R"(,"songId":")" + first.song.id + R"("})");
+    validate(parse(event), definitions()["RoomReading"]);
+    CHECK(event.size() < 100);
+
+    // A page that asks gets it too. The number is the same, so the page does not draw the queue again.
+    const auto asked = session.ask(readRoom)["room"];
+    CHECK(encode(asked["revision"]) == revision);
+    CHECK(encode(asked["queue"].array()[0]["reading"]) == R"({"progress":0.42})");
 }
 
 TEST_CASE("The number of the state grows with each change, also in the next session", "[room]")

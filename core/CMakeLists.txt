@@ -1,6 +1,7 @@
 add_library(core
     Version.cpp
     ProjectModel.cpp
+    ProjectFolder.cpp
     CommandExecutor.cpp
     ChangeNotes.cpp
     CommandBus.cpp

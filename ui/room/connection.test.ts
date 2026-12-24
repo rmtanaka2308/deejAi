@@ -1,7 +1,7 @@
 // Acceptance tests for the piece between the engine and the Sala screen, with a false engine.
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import type { Transport } from '../commands'
-import type { CommandError, Request, Response, RoomStatus } from '../contract.generated'
+import type { CommandError, Request, Response, RoomReading, RoomStatus } from '../contract.generated'
 import { createRoom } from './connection'
 import type { RoomAction, RoomState } from './state'
 import { show } from './testing'
@@ -41,19 +41,24 @@ type Engine = {
   answer(request: Request): Promise<Response> | undefined
   count(op: Request['op']): number
   emit(room: RoomStatus): void
-  listeners: Set<(text: string) => void>
+  /** The small event, as the engine writes it. */
+  tell(text: string): void
+  listeners: Set<{ event: string, receive(text: string): void }>
   transport: Transport
 }
 
 function openEngine(room: RoomStatus): Engine {
+  const send = (event: string, text: string) =>
+    engine.listeners.forEach(listener => listener.event === event && listener.receive(text))
   const engine: Engine = {
     room, sample: 0, asked: [], listeners: new Set(),
     answer: () => undefined,
     count: op => engine.asked.filter(request => request.op === op).length,
     emit(room) {
       engine.room = room
-      engine.listeners.forEach(receive => receive(JSON.stringify(room)))
+      send('roomChanged', JSON.stringify(room))
     },
+    tell: text => send('roomReading', text),
     transport: {
       async send(text) {
         const request: Request = JSON.parse(text)
@@ -66,8 +71,9 @@ function openEngine(room: RoomStatus): Engine {
         return JSON.stringify(answer)
       },
       listen(event, receive) {
-        if (event === 'roomChanged') engine.listeners.add(receive)
-        return () => { engine.listeners.delete(receive) }
+        const listener = { event, receive }
+        engine.listeners.add(listener)
+        return () => { engine.listeners.delete(listener) }
       },
     },
   }
@@ -92,23 +98,25 @@ const queued = (revision: number, ...ids: string[]): RoomStatus =>
   ({ revision, blocked: {}, queue: ids.map(song), notices: [] })
 const playing = (revision: number, state: 'stopped' | 'playing' | 'paused' = 'playing'): RoomStatus => ({
   ...queued(revision, 'a', 'b', 'c'), blocked: { undo: 'Este trecho já tocou.' },
-  playback: { state, song: { id: 's', name: 'Maré', seconds: 100 }, startSample: 10 * rate },
+  playback: { state, song: { id: 's', name: 'Maré', seconds: 100 }, startSample: 10 * rate, endSample: 110 * rate },
   notices: [{ id: 'n', tone: 'info', text: 'Esperando a música.', actions: ['dismiss'] }],
 })
 
 it('shows what the engine sent, with the position in seconds', async () => {
   // The same text the engine sends in contract/RoomContractTests.cpp.
   const text = '{"blocked":{"next":"A troca já começou."},"notices":[{"actions":["retry","dismiss"],"id":"n1","text":"Farol.wav não abriu.","tone":"error"},{"actions":["dismiss"],"id":"n2","text":"3 músicas não couberam na fila.","tone":"warning"}],' +
-    '"playback":{"mix":{"endSample":11376000,"startSample":11232000,"to":{"id":"s2","name":"Lume"},"type":"crossfade"},"song":{"artist":"Nina Sul","bpm":120.5,"id":"s1","name":"Maré","seconds":237},"startSample":0,"state":"playing"},' +
-    '"queue":[{"blocked":"A troca para esta música já vai começar.","id":"s3","name":"Brisa","ready":true,"seconds":232},{"id":"s4","name":"pulso.mp3","ready":false}]}'
+    '"playback":{"endSample":20832000,"mix":{"endSample":20832000,"startSample":20688000,"to":{"id":"s2","name":"Lume"},"type":"crossfade"},"song":{"artist":"Nina Sul","bpm":120.5,"id":"s1","name":"Maré","seconds":237},"startSample":9456000,"state":"playing"},' +
+    '"played":[{"id":"s0","name":"Cais","seconds":200}],' +
+    '"queue":[{"blocked":"A troca para esta música já vai começar.","id":"s3","name":"Brisa","ready":true,"seconds":232},{"id":"s4","name":"pulso.mp3","reading":{"progress":0.42},"ready":false},{"id":"s5","name":"farol.wav","ready":false}]}'
   const sent: RoomStatus = { revision: 1, ...JSON.parse(text) }
   const engine = openEngine(sent)
-  engine.sample = 11280000
+  engine.sample = 20736000
   const page = openPage(engine)
   await pass()
-  const { blocked, queue, notices } = sent
+  const { blocked, played, queue, notices } = sent
+  expect(played).toHaveLength(1)
   expect(page.state).toEqual({
-    blocked, queue, notices,
+    blocked, played, queue, notices,
     playback: {
       state: 'playing', song: sent.playback!.song, position: 235,
       mix: { to: { id: 's2', name: 'Lume' }, transition: { type: 'crossfade', seconds: 3 }, elapsed: 1, total: 3 },
@@ -120,6 +128,10 @@ it('shows what the engine sent, with the position in seconds', async () => {
 
   engine.emit({ ...sent, revision: 2, playback: { ...sent.playback!, mix: { ...sent.playback!.mix!, type: 'bassSwap' } } })
   expect(page.state.playback?.mix?.transition.type).toBe('bassSwap')
+
+  // Back at the start, none has played.
+  engine.emit(queued(3))
+  expect(page.state).not.toHaveProperty('played')
 })
 
 it('never goes back to an older state, whichever way it comes', async () => {
@@ -164,6 +176,35 @@ it('keeps every object that did not change, so the queue is not drawn again', as
   expect(queue[0]).toBe(c)
   expect(queue[2]).toBe(b)
   expect(notices).toBe(before.notices)
+})
+
+it('fills the ring of the song being read without touching the rest', async () => {
+  const waiting = (id: string) => ({ id, name: id, ready: false })
+  const engine = openEngine({ ...playing(4), queue: [song('a'), { ...waiting('b'), reading: {} }, waiting('c')] })
+  const page = openPage(engine)
+  await pass()
+  const before = page.state
+  expect(before.queue[1].reading).toEqual({})
+  // The same text the engine sends in contract/RoomContractTests.cpp, for another state and song.
+  const tell = (reading: Partial<RoomReading>) =>
+    engine.tell(JSON.stringify({ progress: 0.43, revision: 4, songId: 'b', ...reading }))
+  tell({})
+  const told = page.state
+  expect(told).toEqual({ ...before, queue: [before.queue[0], { ...waiting('b'), reading: { progress: 0.43 } }, before.queue[2]] })
+  for (const place of [0, 2]) expect(told.queue[place]).toBe(before.queue[place])
+  for (const part of ['playback', 'notices', 'blocked'] as const) expect(told[part]).toBe(before[part])
+  expect(show(told).html).toContain('Preparando, 43%')
+
+  // It is of another state, or of a song that is not being read here.
+  for (const other of [{ revision: 3 }, { revision: 5 }, { songId: 'c' }, { songId: 'gone' }]) tell({ progress: 0.9, ...other })
+  for (const broken of ['', 'null', '{']) engine.tell(broken)
+  expect(page.state).toBe(told)
+
+  // The next state takes over, and nothing comes after the screen closes.
+  engine.emit({ ...playing(5), queue: [song('a'), song('b'), { ...waiting('c'), reading: { progress: 0.05 } }] })
+  expect(page.state.queue.map(({ reading }) => reading)).toEqual([undefined, undefined, { progress: 0.05 }])
+  page.close()
+  expect(engine.listeners.size).toBe(0)
 })
 
 it('follows the position only while the music plays on a visible page, and never guesses it', async () => {
@@ -212,7 +253,8 @@ it('does not show the old position in the song that starts over, nor stops when 
   expect(room.state()!.playback!.position).toBe(100)
   const slow = deferred()
   engine.answer = request => request.op === 'readTransport' ? slow.promise : undefined
-  engine.emit({ ...playing(2), playback: { state: 'playing', song: { id: 'first', name: 'Lume', seconds: 100 }, startSample: 0 } })
+  engine.emit({ ...playing(2), playback: {
+    state: 'playing', song: { id: 'first', name: 'Lume', seconds: 100 }, startSample: 0, endSample: 100 * rate } })
   expect(room.state()!.playback!.position).toBe(0)
 
   engine.answer = () => undefined
