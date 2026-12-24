@@ -863,6 +863,28 @@ TEST_CASE("The beat of a whole queue is written at once, after the next change",
         REQUIRE(room::isOnBeat(songs[i].transition));
 }
 
+TEST_CASE("The analysis of a song that left the queue is not kept, and undo brings its changes back", "[returns]")
+{
+    Session session(1, true);
+    session.readAll(3, "60");
+    session.learn(mix::test::Beat::Steady);
+    session.room->update();
+    const auto songs = [&] { return room::readTimeline(session.bus.snapshot()).songs; };
+    const auto planned = songs();
+    auto &tune = session.tunes.at(planned[1].clip.mediaId);
+    const std::weak_ptr analysis = tune.analysis;
+    REQUIRE_FALSE(session.room->remove(planned[1].entryId));
+    session.room->update();
+    REQUIRE(room::isOnBeat(songs()[0].transition));
+    const auto again = std::make_shared<media::AudioAnalysis>(*tune.analysis);
+    tune.analysis = again;
+    REQUIRE(analysis.expired());
+    const auto review = [&](const auto &now, const auto &proposed) { return session.room->review(now, proposed); };
+    REQUIRE(session.bus.undo(review).ok);
+    session.room->update();
+    REQUIRE(songs() == planned);
+}
+
 TEST_CASE("Back in an earlier song, the changes after it come on the beat again", "[returns]")
 {
     Session session(1, true);

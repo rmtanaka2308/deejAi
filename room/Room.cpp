@@ -427,6 +427,7 @@ struct Room::Impl
                 speeds.push_back(song.clip.speed);
         }
         unfinished = changes.unfinished();
+        changes.forgetAllBut(plan.mix);
     }
 
     // The playback jumped back to before the point where Next was pressed, so the song goes on to its own end again.
