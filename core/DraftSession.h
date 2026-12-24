@@ -1,0 +1,86 @@
+#pragma once
+
+#include "Commands.h"
+#include "Draft.h"
+#include "DraftConflicts.h"
+#include "ProjectModel.h"
+
+#include <functional>
+#include <memory>
+#include <optional>
+#include <string>
+#include <variant>
+#include <vector>
+
+namespace deejai
+{
+class CommandBus;
+
+// The requests to the AI on the open project, one at a time (ADR 0005). Each one has a draft of its own, which ends up
+// in the project as a single undo step or does not touch it at all.
+//
+// Message thread only, and never from an observer of the bus. It must be told when the project is replaced.
+class DraftSession
+{
+  public:
+    enum class Outcome
+    {
+        Applied,
+        // The project already is as the request would leave it, so there is no step.
+        NothingChanged,
+        // The person changed the same things, or what the request needs. `conflicts` says which.
+        Conflict,
+        // `error` says why.
+        Refused,
+        // It was cancelled, it already ended, or it was for another project.
+        Gone,
+    };
+    // Only Applied changes the project.
+    struct Answer
+    {
+        Outcome outcome = Outcome::Gone;
+        std::vector<DraftConflict> conflicts;
+        std::optional<CommandError> error;
+    };
+    using Done = std::function<void(const Answer &)>;
+
+    // Turns what the AI asked for into all that enters the project, or says why it cannot enter now, in words for the
+    // person. `after` is the project with `commands`. The step enters right after the answer, and what it adds never
+    // counts as a conflict.
+    using Assembly = std::function<std::variant<std::vector<Command>, CommandError>(
+        const std::vector<Command> &commands, const ProjectSnapshot &after)>;
+
+    // Without an assembly, the commands of the AI enter as they are.
+    explicit DraftSession(CommandBus &bus, Assembly assemble = {});
+
+    // `label` names the undo step. Returns the id of the request, never used again, or nothing while another one is
+    // open.
+    std::optional<Id> open(std::string label);
+    // Where the tools of the AI act. Null when the request is gone, and from apply() on, because the person accepted
+    // the draft as it was. Valid until the next call that is not const.
+    Draft *find(const Id &id);
+
+    // Answers exactly once, unless this is destroyed first. While the person drags something, the answer waits for
+    // update(). After Conflict and Refused the request stays open, to be applied again or discarded.
+    void apply(const Id &id, Done done);
+    // Returns false when the request is already gone. One that waits to be applied is answered with Gone.
+    bool discard(const Id &id);
+    // Applies what was waiting, once the drag ends. Call it about ten times per second.
+    void update();
+
+    // Call right after the open project is swapped, also for the same one opened again. The old bus is not used.
+    void projectReplaced(CommandBus &bus);
+
+  private:
+    struct Request
+    {
+        Id id;
+        std::string label;
+        std::unique_ptr<Draft> draft;
+    };
+
+    CommandBus *bus_;
+    Assembly assemble_;
+    std::optional<Request> request_;
+};
+} // namespace deejai
