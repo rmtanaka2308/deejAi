@@ -4,6 +4,7 @@ import { manySongs, scenes } from '../room/scenes'
 import type { QueuedSong, RoomAction, RoomState } from '../room/state'
 import { clock } from '../room/texts'
 import { open, pass, type Expect } from './openRoom'
+import { testBars, testChange, testReading } from './testBars'
 import { testColors, testPanel } from './testPanel'
 import { testPlayed } from './testPlayed'
 import { testSaveQuestion } from './testSaveQuestion'
@@ -520,6 +521,7 @@ export async function testScreen(started: (name: string) => void = () => {}) {
     }, { capture: true, signal: listening.signal })
   const tests = {
     bar: testBar, drag: testDrag, ring: testRing, played: testPlayed, question: testSaveQuestion, panel: testPanel, colors: testColors,
+    bars: testBars, change: testChange, reading: testReading,
   }
   for (const [name, test] of Object.entries(tests)) {
     started(name)

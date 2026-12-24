@@ -14,7 +14,8 @@ export async function soon(ok: () => boolean, ms = 500) {
   for (const end = performance.now() + ms; !ok() && performance.now() < end;) await pass(10)
 }
 
-export function open(first: RoomState) {
+/** `levels` gives the strength of each bar of a song now, in dB above silence, or nothing while it is on its way. */
+export function open(first: RoomState, levels?: (songId: string) => Float32Array | undefined) {
   let state = first
   const place = document.body.appendChild(document.createElement('div'))
   // As in the app, where the Sala is all there is in the window. The page of the self-test has a few words over it.
@@ -29,7 +30,7 @@ export function open(first: RoomState) {
   }
   function show(change: Partial<RoomState>) {
     state = { ...state, ...change }
-    flushSync(() => root.render(<Room state={state} act={act} />))
+    flushSync(() => root.render(<Room state={state} act={act} levels={levels} />))
   }
   show({})
   return {
