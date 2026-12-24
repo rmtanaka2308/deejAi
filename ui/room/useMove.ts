@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type FocusEvent, type KeyboardEvent, type PointerEvent } from 'react'
+import { useEffect, useLayoutEffect, useRef, useState, type FocusEvent, type KeyboardEvent, type PointerEvent } from 'react'
 import { editKey, firstFree, moveKey, moveTo, preview, startMove, type Key, type Move } from './rules'
 import type { QueuedSong, RoomAction, Suggestion } from './state'
 import { useDrag } from './useDrag'
@@ -23,7 +23,8 @@ export function useMove(
   // A song can start to play while it is being moved, and then there is nothing left to move.
   const moving = move && queue.some(s => s.id === move.songId && !s.blocked) ? move : undefined
   const latest = useRef({ known, queue, act, say, moving, touched, suggestion })
-  useEffect(() => { latest.current = { known, queue, act, say, moving, touched, suggestion } })
+  // Together with the page. A later effect could bring back the place from before the last change().
+  useLayoutEffect(() => { latest.current = { known, queue, act, say, moving, touched, suggestion } })
 
   useEffect(() => {
     if (!sent) return
