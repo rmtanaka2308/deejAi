@@ -14,6 +14,24 @@ async function until(ok: () => unknown, problem: string) {
   }
 }
 
+const styleRules = (from: CSSStyleSheet | CSSGroupingRule): CSSStyleRule[] => [...from.cssRules].flatMap(rule =>
+  rule instanceof CSSStyleRule ? rule : 'cssRules' in rule ? styleRules(rule as CSSGroupingRule) : [])
+/**
+ * The outline of an element that got the focus without the keyboard, when :focus-visible does not hold. The window has
+ * no focus in the CI, and there :focus holds for nothing either, so for a moment its rules look for a mark instead.
+ */
+function focusedByMouse(element: HTMLElement) {
+  const rules = [...document.styleSheets].flatMap(styleRules).map(rule => ({ rule, selector: rule.selectorText }))
+    .filter(({ selector }) => selector.includes(':focus'))
+  element.setAttribute('data-focused', '')
+  for (const { rule, selector } of rules)
+    rule.selectorText = selector.replaceAll(':focus-visible', ':not(*)').replace(/:focus(?!-)/g, '[data-focused]')
+  const { outlineStyle, outlineWidth } = getComputedStyle(element)
+  for (const { rule, selector } of rules) rule.selectorText = selector
+  element.removeAttribute('data-focused')
+  return { outlineStyle, outlineWidth }
+}
+
 /**
  * Asks over the Sala, in the same page and under the same rules as the app, and throws what went wrong.
  * The keys here are made up, so going around with Tab still has to be tried by hand in the scene page.
@@ -59,14 +77,9 @@ export async function testSaveQuestion() {
     check(said('aria-describedby') === 'Se não salvar, você perde o que mudou.', 'A reader does not hear the explanation')
     check(opener.closest('[aria-hidden=true], [inert]'), 'A reader still finds the Sala behind the question')
 
-    // Who opened it with the mouse also sees where the focus is, although :focus-visible does not hold for them.
-    const cancel = button('Cancelar')!
-    box.focus()
-    cancel.focus({ preventScroll: true, focusVisible: false } as FocusOptions)
-    const ring = getComputedStyle(cancel)
-    // A window behind the others, as in the CI of Linux, draws no focus: there :focus holds for nothing on the page.
-    if (document.hasFocus())
-      check(ring.outlineStyle === 'solid' && parseFloat(ring.outlineWidth) >= 2, 'The focus on Cancelar is not visible')
+    // Who opened it with the mouse also sees where the focus is.
+    const { outlineStyle, outlineWidth } = focusedByMouse(button('Cancelar')!)
+    check(outlineStyle === 'solid' && parseFloat(outlineWidth) >= 2, 'The focus on Cancelar is not visible')
 
     // Nothing behind it answers to the mouse or to the keys.
     const corner = document.elementFromPoint(1, 1) as HTMLElement
