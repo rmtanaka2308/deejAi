@@ -13,6 +13,7 @@ export type AgentErrorCode =
   | 'not_logged_in'
   | 'out_of_credit'
   | 'isolation_rejected'
+  | 'isolation_blocked'
   | 'bridge_crashed'
   | 'agent_error'
 
@@ -62,6 +63,8 @@ export type BridgeSessionOptions = AgentCommandOptions & {
   mcp: McpServerTarget
   onEvent: (event: BridgeEvent) => void
   projectDir?: string
+  // How long the agent may take to describe its tools after the first prompt.
+  isolationCheckTimeoutMs?: number
 }
 
 export type AgentSession = {

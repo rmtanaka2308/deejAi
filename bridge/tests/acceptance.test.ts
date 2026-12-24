@@ -924,3 +924,167 @@ test('buildChildEnv: remove variaveis de sessao ativa do Claude Code sem remover
     rmSync(reportDir, { recursive: true, force: true })
   }
 })
+
+async function startWithReport(agent: AgentKind, env: Record<string, string>, extra: object = {}) {
+  const reportDir = makeTempDir(`${agent}-isolation`)
+  const reportFile = join(reportDir, 'report.json')
+  const mcp = await startFakeMcpServer()
+  const events: BridgeEvent[] = []
+  const listeners = new Set<() => void>()
+  const base = fakeAgentOptions(agent, { ...env, FAKE_AGENT_REPORT: reportFile })
+  const started = startAgentSession({
+    agent,
+    mcp: { url: mcp.url, token: mcp.token },
+    onEvent: e => {
+      events.push(e)
+      listeners.forEach(fn => fn())
+    },
+    ...base,
+    ...extra,
+  })
+  return {
+    mcp,
+    events,
+    started,
+    waitFor: (predicate: (event: BridgeEvent) => boolean) =>
+      waitForEvent(events, predicate, fn => {
+        listeners.add(fn)
+        return () => listeners.delete(fn)
+      }),
+    report: () => JSON.parse(readFileSync(reportFile, 'utf8')),
+    async close() {
+      await started.then(session => session.stop()).catch(() => {})
+      await mcp.close()
+      rmSync(reportDir, { recursive: true, force: true })
+    },
+  }
+}
+
+function assertIsolationRefusal(events: BridgeEvent[]) {
+  const errors = events.flatMap(e => (e.type === 'error' ? [e.error] : []))
+  assert.deepEqual(errors.map(e => e.code as string), ['isolation_blocked'], JSON.stringify(events))
+  assert.ok(errors[0].message.length > 0 && errors[0].hint.length > 0)
+  assert.doesNotMatch(`${errors[0].message} ${errors[0].hint}`, /RNF|MCP|JSON|sandbox|system\/init/i)
+}
+
+// Compares every argument on purpose: any addition fails until someone reviews it.
+test('Isolamento (RNF-06): configuracao completa que o Claude recebe', async () => {
+  const run = await startWithReport('claude', {
+    // The host environment cannot switch these back on.
+    CLAUDE_CODE_DISABLE_CLAUDE_MDS: '0',
+    ENABLE_CLAUDEAI_MCP_SERVERS: 'true',
+  })
+  try {
+    const session = await run.started
+    await session.sendPrompt('oi')
+    await run.waitFor(e => e.type === 'turn_completed')
+    const { argv, envSnapshot } = run.report()
+    assert.deepEqual(argv, [
+      '--print', '--verbose',
+      '--input-format', 'stream-json',
+      '--output-format', 'stream-json',
+      '--include-partial-messages',
+      '--tools', '',
+      '--strict-mcp-config',
+      '--mcp-config', session.launchSpec.mcpConfigPath,
+      '--restricted',
+      '--disable-slash-commands',
+      '--no-chrome',
+      '--no-session-persistence',
+      '--permission-mode', 'dontAsk',
+      '--permission-prompts', 'none',
+      '--allowedTools', 'mcp__deejai__*',
+    ])
+    // https://code.claude.com/docs/en/env-vars
+    assert.equal(envSnapshot.CLAUDE_CODE_DISABLE_ARTIFACT, '1')
+    assert.equal(envSnapshot.CLAUDE_CODE_DISABLE_ATTACHMENTS, '1')
+    assert.equal(envSnapshot.CLAUDE_CODE_DISABLE_AUTO_MEMORY, '1')
+    assert.equal(envSnapshot.CLAUDE_CODE_DISABLE_CLAUDE_MDS, '1')
+    assert.equal(envSnapshot.ENABLE_CLAUDEAI_MCP_SERVERS, 'false')
+  } finally {
+    await run.close()
+  }
+})
+
+for (const variant of ['extra_tool', 'extra_server', 'unknown_format', 'missing', 'silent']) {
+  test(`Isolamento (RNF-06): Claude com system/init "${variant}" e recusado antes da resposta`, async () => {
+    const run = await startWithReport('claude', { FAKE_CLAUDE_INIT: variant }, { isolationCheckTimeoutMs: 1000 })
+    try {
+      const session = await run.started
+      await session.sendPrompt('oi')
+      await run.waitFor(e => e.type === 'stopped')
+      assertIsolationRefusal(run.events)
+      assert.deepEqual(run.events.map(e => e.type), ['error', 'stopped'])
+      assert.equal(existsSync(session.launchSpec.mcpConfigPath ?? ''), false)
+      await assert.rejects(() => session.sendPrompt('de novo'))
+    } finally {
+      await run.close()
+    }
+  })
+}
+
+test('Isolamento (RNF-06): Claude e conferido de novo a cada resposta', async () => {
+  // Claude Code sends system/init on every turn, and its tools can change in between.
+  const run = await startWithReport('claude', { FAKE_CLAUDE_INIT: 'later_turn' })
+  try {
+    const session = await run.started
+    await session.sendPrompt('oi')
+    await run.waitFor(e => e.type === 'turn_completed')
+    const before = run.events.length
+    await session.sendPrompt('de novo')
+    await run.waitFor(e => e.type === 'stopped')
+    assertIsolationRefusal(run.events)
+    assert.deepEqual(run.events.slice(before).map(e => e.type), ['error', 'stopped'])
+  } finally {
+    await run.close()
+  }
+})
+
+test('Isolamento (RNF-06): eventos de inicio documentados antes do system/init nao recusam o Claude', async () => {
+  const run = await startWithReport('claude', { FAKE_CLAUDE_INIT: 'startup_events' })
+  try {
+    await (await run.started).sendPrompt('oi')
+    await run.waitFor(e => e.type === 'turn_completed')
+    assert.equal(run.events.some(e => e.type === 'error'), false)
+  } finally {
+    await run.close()
+  }
+})
+
+test('buildChildEnv: nao apaga as variaveis que escolhem o login da pessoa por nuvem ou certificado', () => {
+  // https://code.claude.com/docs/en/env-vars
+  const login = {
+    CLAUDE_CODE_OAUTH_TOKEN: 'fake',
+    CLAUDE_CODE_OAUTH_REFRESH_TOKEN: 'fake',
+    CLAUDE_CODE_OAUTH_SCOPES: 'user:inference',
+    CLAUDE_CODE_SKIP_BEDROCK_AUTH: '1',
+    CLAUDE_CODE_SKIP_VERTEX_AUTH: '1',
+    CLAUDE_CODE_SKIP_FOUNDRY_AUTH: '1',
+    CLAUDE_CODE_SKIP_MANTLE_AUTH: '1',
+    CLAUDE_CODE_SKIP_ANTHROPIC_AWS_AUTH: '1',
+    CLAUDE_CODE_SKIP_ANTHROPIC_GOOGLE_CLOUD_AUTH: '1',
+    CLAUDE_CODE_DISABLE_AUTH_REFRESH_LOCK: '1',
+    CLAUDE_CODE_USE_BEDROCK: '1',
+    CLAUDE_CODE_USE_VERTEX: '1',
+    CLAUDE_CODE_USE_FOUNDRY: '1',
+    CLAUDE_CODE_USE_MANTLE: '1',
+    CLAUDE_CODE_USE_ANTHROPIC_AWS: '1',
+    CLAUDE_CODE_USE_ANTHROPIC_GOOGLE_CLOUD: '1',
+    CLAUDE_CODE_CERT_STORE: 'system',
+    CLAUDE_CODE_CLIENT_CERT: '/fake/cert.pem',
+    CLAUDE_CODE_CLIENT_KEY: '/fake/key.pem',
+    CLAUDE_CODE_CLIENT_KEY_PASSPHRASE: 'fake',
+    CLAUDE_CODE_API_KEY_HELPER_TTL_MS: '1000',
+    CLAUDE_CODE_GOOGLE_CREDENTIAL_HOSTS: 'example.com',
+    CLAUDE_CODE_SKIP_AWS_CRED_CACHE: '1',
+  }
+  const cleaned = buildChildEnv(undefined, {
+    ...login,
+    CLAUDE_CODE_USE_POWERSHELL_TOOL: '1',
+    // Belongs to the session that started the app, not to the person's login.
+    CLAUDE_CODE_MESSAGING_TOKEN: 'fake',
+  })
+  assert.deepEqual(Object.fromEntries(Object.keys(login).map(key => [key, cleaned[key]])), login)
+  assert.equal(cleaned.CLAUDE_CODE_USE_POWERSHELL_TOOL, undefined)
+  assert.equal(cleaned.CLAUDE_CODE_MESSAGING_TOKEN, undefined)
+})
