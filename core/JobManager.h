@@ -123,7 +123,8 @@ struct JobStatus
     }
 };
 
-// `commands` edit the open project, on the message thread, as a single undo step named `label`.
+// `commands` edit the open project, on the message thread, as a single step named `label`. It is an edit of the person,
+// or an automatic step if the job is automatic.
 struct JobSuccess
 {
     JobResult result;
@@ -172,7 +173,8 @@ struct JobDefinition
     // Background jobs run on low-priority threads of their own, so that however heavy, they never hold the other jobs
     // back. There are two of these threads, one for the urgent jobs and one for the rest, and each runs one at a time.
     bool background = false;
-    // Started by the app itself. Waits behind the background jobs that someone asked for.
+    // Started by the app itself. Waits behind the jobs that someone asked for, and what it changes in the project is
+    // never an undo step of its own.
     bool automatic = false;
     // For a background job that the music is about to need, so that it never waits for an analysis.
     bool urgent = false;
@@ -217,7 +219,8 @@ class JobManager
     JobManager(const JobManager &) = delete;
     JobManager &operator=(const JobManager &) = delete;
 
-    StartResult start(const JobRequest &request);
+    // `automatic` is for what the app does by itself. See JobDefinition.
+    StartResult start(const JobRequest &request, bool automatic = false);
     StartResult start(JobDefinition definition);
 
     // Those that are still waiting go to the front of their queue, in this order. The others are left as they are.

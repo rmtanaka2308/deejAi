@@ -90,7 +90,13 @@ O projeto guarda uma ficha para cada troca de música: que clipes ela liga, de q
 
 ## Fila da Sala no projeto
 
-O projeto guarda em `queue` todas as músicas da Sala, na ordem em que tocam, inclusive as que já tocaram ([ADR 0010](../docs/adr/0010-fila-da-sala.md)). Uma música entra na fila quando a pessoa a escolhe, antes de o arquivo ser lido. Qual toca agora não fica guardado: sai da posição da reprodução. **Por enquanto** a Sala ainda não usa esta lista. Isso vem na segunda metade do PR 3 do ADR.
+O projeto guarda em `queue` todas as músicas da Sala, na ordem em que tocam, inclusive as que já tocaram ([ADR 0010](../docs/adr/0010-fila-da-sala.md)). Uma música entra na fila quando a pessoa a escolhe, antes de o arquivo ser lido. Qual toca agora não fica guardado: sai da posição da reprodução.
+
+A Sala segue esta lista. Ela lê os arquivos que a pessoa escolheu, monta na mixagem cada entrada que já tem mídia e liga as duas, sempre em passos automáticos. Isso vale também para o que chega por comando:
+
+- Uma entrada com mídia e sem clipe entra na mixagem sozinha, com o volume medido na importação.
+- Uma entrada sem mídia sai da fila com um aviso, porque a Sala não sabe onde está o arquivo. Por isso, envie `add_to_queue` e `link_queue_entry` no mesmo grupo.
+- Uma música movida para antes do que já tocou volta para depois.
 
 ```json
 {"op":"execute","command":{"kind":"move_in_queue","entryId":"5f0c2d7e-6a0b-4b0e-9a53-2f1d8c7b4e90","afterId":"c1b7a3de-0f42-4d0c-8f5e-7d3a9b6e2c14"}}
@@ -111,7 +117,7 @@ Cada entrada tem:
 - `set_queue_fixed` fixa ou solta a música sem tirá-la do lugar.
 - `link_queue_entry` liga a entrada a `mediaId` e, se vier, a `clipId`. O que não veio deixa de valer: sem `clipId`, a entrada fica sem clipe. Ligar de novo troca a ligação. O clipe precisa tocar essa mídia, e cada clipe é de uma entrada só. O contrário é recusado com `InvalidValue`.
 - `remove_from_queue` tira só a entrada. O clipe continua na mixagem.
-- Apagar o clipe, sozinho ou com a faixa, tira a entrada no mesmo passo. Se ela ficasse, a Sala montaria de novo o que a pessoa acabou de apagar. Para tirar uma música da mixagem e mantê-la na fila, envie antes `link_queue_entry` sem `clipId`, no mesmo grupo.
+- Apagar o clipe, sozinho ou com a faixa, tira a entrada no mesmo passo. Se ela ficasse, a Sala montaria de novo o que a pessoa acabou de apagar. Para trocar o clipe de uma música e mantê-la na fila, envie antes `link_queue_entry` sem `clipId`, no mesmo grupo. A Sala monta de novo a entrada que continuar sem clipe.
 - Ao dividir um clipe, a entrada fica com a parte esquerda. **Por enquanto**, apagar essa parte tira a música da fila, embora a direita continue tocando. Isso fica para quando o Estúdio existir.
 - No retrato, `queue` só aparece quando há alguma música. O evento de mudança traz em `changes.queue` só as entradas criadas, mudadas ou movidas, e em `changes.removed` as que saíram.
 
@@ -182,7 +188,7 @@ Uma operação longa, como importar ou exportar, é um trabalho ([ADR 0006](../d
 
 Na interface, `subscribeJobs(notify, onError)` cuida disso: lê a lista ao começar e ao voltar a ficar visível, junta os eventos e entrega a lista inteira. Uma página que recarregou recupera assim os trabalhos ativos.
 
-O resultado que edita o projeto entra por `executeGroup`, como um passo de desfazer, e espera o arraste em andamento terminar. Quem trocar o projeto aberto precisa chamar `JobManager::projectReplaced`: os trabalhos que iam editar o projeto anterior falham com `SessionChanged`, e os que só leem continuam.
+O resultado que edita o projeto entra por `executeGroup`, como um passo de desfazer, e espera o arraste em andamento terminar. Só a leitura que a Sala pede entra como passo automático, porque o passo da pessoa foi pôr a música na fila. Quem trocar o projeto aberto precisa chamar `JobManager::projectReplaced`: os trabalhos que iam editar o projeto anterior falham com `SessionChanged`, e os que só leem continuam.
 
 Para importar, envie `{"op":"startJob","job":{"kind":"import_media","path":"C:/Musicas/faixa.mp4"}}` com o caminho absoluto do arquivo local. A pasta de destino vem do projeto. Use `cancelJob` com o `jobId` enquanto `cancellable` for verdadeiro. A conclusão em `jobChanged` traz `result.mediaId` e `result.warning` (vazio quando não há aviso). Se apenas parte do áudio puder ser lida, mostre o aviso mesmo em `done`. Em `failed`, use `error.code` e `error.message`.
 

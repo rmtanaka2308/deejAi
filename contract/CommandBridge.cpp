@@ -678,6 +678,8 @@ std::string songsChosen(CommandBus &bus, BridgeServices &services, const std::op
         else
         {
             services.room->add(*paths);
+            // Each song was an edit.
+            response = state(bus);
             response.emplace("room", roomObject(services));
         }
         response.emplace("ok", true);
