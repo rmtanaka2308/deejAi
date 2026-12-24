@@ -1,6 +1,14 @@
 import assert from 'node:assert/strict'
 import { spawn } from 'node:child_process'
-import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs'
 import { createConnection } from 'node:net'
 import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
@@ -1253,4 +1261,171 @@ test('buildChildEnv: nao apaga as variaveis que escolhem o login da pessoa por n
   assert.deepEqual(Object.fromEntries(Object.keys(login).map(key => [key, cleaned[key]])), login)
   assert.equal(cleaned.CLAUDE_CODE_USE_POWERSHELL_TOOL, undefined)
   assert.equal(cleaned.CLAUDE_CODE_MESSAGING_TOKEN, undefined)
+})
+
+// Passes as soon as the condition holds; the limit only ends a test that already failed.
+async function waitUntil(condition: () => boolean, what: string, limitMs = 5000) {
+  const deadline = Date.now() + limitMs
+  for (;;) {
+    try {
+      if (condition()) return
+    } catch {
+      // For example, a report that is still being written.
+    }
+    if (Date.now() > deadline) throw new Error(`Timed out waiting until ${what}`)
+    await new Promise(done => setTimeout(done, 10))
+  }
+}
+
+for (const gate of ['[gate_reply]', '[gate_started]']) {
+  // The app-server refuses turn/interrupt until it announces the turn, even after replying to turn/start:
+  // https://github.com/openai/codex/blob/rust-v0.180.0/codex-rs/app-server/src/request_processors/turn_processor.rs
+  const when = gate === '[gate_reply]' ? 'antes de o Codex responder' : 'entre a resposta e o aviso de inicio'
+  test(`codex: parar ${when} vale assim que a resposta comeca`, async () => {
+    const gateDir = makeTempDir('codex-gate')
+    const gateFile = join(gateDir, 'open')
+    const run = await startWithReport('codex', { FAKE_AGENT_GATE: gateFile })
+    try {
+      const session = await run.started
+      const sent = session.sendPrompt(`${gate} oi`)
+      await waitUntil(() => run.report().turnStartParams !== null, 'Codex received the prompt')
+      if (gate === '[gate_started]') await sent
+      const stopping = session.interrupt()
+      writeFileSync(gateFile, '')
+      await Promise.all([sent, stopping])
+      const stopped = await run.waitFor(isTurnEnd)
+      assert.ok(stopped.type === 'turn_completed' && stopped.interrupted, JSON.stringify(run.events))
+
+      // The stop belongs to that turn only.
+      const before = run.events.length
+      await session.sendPrompt('oi')
+      const next = await run.waitFor(e => run.events.indexOf(e) >= before && isTurnEnd(e))
+      assert.ok(next.type === 'turn_completed' && !next.interrupted, JSON.stringify(run.events))
+    } finally {
+      await run.close()
+      rmSync(gateDir, { recursive: true, force: true })
+    }
+  })
+}
+
+test('claude: o token da sessao nao vai para arquivo nem para a linha de comando (RNF-09)', async () => {
+  const run = await startWithReport('claude', {})
+  try {
+    const session = await run.started
+    await session.sendPrompt('oi')
+    await run.waitFor(isTurnEnd)
+    // The agent still gets in with it.
+    assert.equal(run.mcp.calls.length, 1)
+    assert.equal(run.mcp.unauthorizedAttempts, 0)
+
+    const config = readFileSync(session.launchSpec.mcpConfigPath ?? '', 'utf8')
+    assert.equal(config.includes(run.mcp.token), false, 'o token esta no arquivo de configuracao')
+    assert.equal(JSON.stringify(run.report().argv).includes(run.mcp.token), false)
+  } finally {
+    await run.close()
+  }
+})
+
+// A copy of the bridge in its own process, with a session open, sharing the temporary folder `root`.
+async function openBridgeCopy(root: string, treeFile: string) {
+  const child = spawn(process.execPath, [bridgeProcessScript], {
+    stdio: ['pipe', 'pipe', 'ignore'],
+    windowsHide: true,
+    env: { ...process.env, TEMP: root, TMP: root, TMPDIR: root, FAKE_AGENT_TREE: treeFile },
+  })
+  const exited = new Promise<void>(done => child.once('exit', () => done()))
+  const replies: Array<{ id?: string; ok?: boolean }> = []
+  createInterface({ input: child.stdout!, crlfDelay: Infinity }).on('line', line => replies.push(JSON.parse(line)))
+  const request = async (id: string, payload: object) => {
+    child.stdin!.write(`${JSON.stringify({ id, ...payload })}\n`)
+    await waitUntil(() => replies.some(reply => reply.id === id && reply.ok === true), `the bridge answers ${id}`)
+  }
+  const openSession = () =>
+    request('start', {
+      op: 'start',
+      agent: 'claude',
+      mcp: { url: 'http://127.0.0.1:9/mcp', token: 'fake' },
+      options: { command: process.execPath, commandArgsPrefix: [fakeClaudeScript] },
+    })
+  return { child, exited, request, openSession }
+}
+
+function isProcessAlive(pid: number) {
+  try {
+    process.kill(pid, 0)
+    return true
+  } catch {
+    return false
+  }
+}
+
+test('Sobras de uma queda somem na abertura seguinte, sem tocar no que esta em uso ou nao e nosso', async () => {
+  const outside = makeTempDir('sobras')
+  const root = join(outside, 'temp')
+  mkdirSync(root)
+  const tree = (name: string) => join(outside, `${name}.json`)
+  const copies: Array<Awaited<ReturnType<typeof openBridgeCopy>>> = []
+  const open = async (name: string) => {
+    const copy = await openBridgeCopy(root, tree(name))
+    copies.push(copy)
+    return copy
+  }
+  try {
+    const other = await open('other')
+    await other.openSession()
+    const inUse = readdirSync(root)
+    assert.ok(inUse.length > 0)
+
+    const crashed = await open('crashed')
+    await crashed.openSession()
+    await waitUntil(() => existsSync(tree('crashed')) && readFileSync(tree('crashed'), 'utf8').endsWith('}'), 'the agent runs')
+    crashed.child.kill('SIGKILL')
+    await crashed.exited
+    const { agent } = JSON.parse(readFileSync(tree('crashed'), 'utf8')) as { agent: number }
+    await waitUntil(() => !isProcessAlive(agent), 'the agent is gone')
+    const leftovers = readdirSync(root).filter(name => !inUse.includes(name))
+    assert.ok(leftovers.length > 0, 'a queda precisa deixar uma sobra para o teste valer')
+
+    // Folders of the person: one with a similar name and one with the very shape of ours.
+    const [sample] = leftovers
+    const lookalike = sample.slice(0, -1) + (sample.endsWith('x') ? 'y' : 'x')
+    const personal = ['deejai-bridge-notas', lookalike]
+    for (const name of personal) {
+      mkdirSync(join(root, name))
+      writeFileSync(join(root, name, 'leia.txt'), 'meu')
+    }
+
+    const next = await open('next')
+    await waitUntil(() => leftovers.every(name => !existsSync(join(root, name))), 'the leftovers are gone')
+    // Once it has left, nothing else can be removed.
+    next.child.stdin!.end()
+    await next.exited
+    for (const name of personal) assert.equal(readFileSync(join(root, name, 'leia.txt'), 'utf8'), 'meu')
+    for (const name of inUse) assert.ok(existsSync(join(root, name)), `${name} esta em uso`)
+    await other.request('ping', { op: 'ping' })
+  } finally {
+    for (const { child, exited } of copies) {
+      if (child.exitCode === null && child.signalCode === null) child.kill('SIGKILL')
+      await exited
+    }
+    // The helpers the fake agents left behind, each started by this test.
+    for (const name of ['other', 'crashed']) {
+      if (!existsSync(tree(name))) continue
+      const { child } = JSON.parse(readFileSync(tree(name), 'utf8')) as { child: number }
+      if (isProcessAlive(child)) process.kill(child, 'SIGKILL')
+    }
+    rmSync(outside, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
+  }
+})
+
+test('Ponte TCP: sai sozinha se o app cair antes de se conectar', async () => {
+  const child = spawn(process.execPath, [bridgeProcessScript, '--tcp', '--host-timeout-ms', '200'], {
+    stdio: ['ignore', 'pipe', 'ignore'],
+    windowsHide: true,
+  })
+  try {
+    await waitUntil(() => child.exitCode !== null, 'the bridge leaves')
+  } finally {
+    if (child.exitCode === null) child.kill('SIGKILL')
+  }
 })

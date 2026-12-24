@@ -9,6 +9,7 @@ declare const process: {
   readonly stdout: import('node:stream').Writable
   readonly stderr: import('node:stream').Writable
   exit(code?: number): never
+  kill(pid: number, signal?: string | number): boolean
   on(event: string, listener: (...args: unknown[]) => void): unknown
 }
 
