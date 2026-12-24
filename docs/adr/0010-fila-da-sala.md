@@ -77,7 +77,7 @@ Hoje o app toca duas músicas, e quem monta a troca é a interface. A Sala preci
 - Com a música tocando, desfazer é recusado quando apagaria algo já ouvido, com o texto já aprovado na tela.
 - A troca dura no máximo metade de cada música, então uma música de 2 segundos entra e sai em 1 segundo e também é ouvida.
 - O final em silêncio de um arquivo é pulado quando a análise dele está pronta, senão a troca cairia no vazio (PR 1). Conta como silêncio o que fica abaixo de −60 dBFS, medido de meio em meio segundo. Um final que some devagar ainda pode deixar a troca mais fraca, até o PR 6.
-- A tela provisória sai inteira no PR 2b, com `player.ts`, `arrangement.ts` e os testes delas, inclusive o caso de `session.acceptance` que troca uma das duas músicas. O que a Sala também faz ganha teste novo: falta de saída de som, página recarregada, escolha de arquivo cancelada e leitura da posição.
+- A tela provisória sai inteira no PR 2b, com `player.ts`, `arrangement.ts` e os testes delas, inclusive o caso de `session.acceptance` que troca uma das duas músicas. O que a Sala também faz ganha teste novo: falta de saída de som, página recarregada, escolha de arquivo cancelada e leitura da posição. Saem com ela, porque o desenho aprovado da Sala não tem: pular para um ponto da música, o botão Parar e a versão do app na tela. A falta de saída de som passa a aparecer só ao apertar Tocar.
 - O arraste não foi testado no Linux. Lá os botões continuam funcionando.
 
 ## Divisão em pull requests
@@ -87,7 +87,8 @@ Hoje o app toca duas músicas, e quem monta a troca é a interface. A Sala preci
 | 1 | `room/`: várias músicas na ordem de chegada, troca de 3 s, silêncio do fim pulado, tocar, pausar, próxima, mover, remover, desfazer e avisos. Nada muda na tela nem no contrato | Nada | ~2.200, metade delas de testes |
 | – | Entrada de arquivos, só em C++ (`app/SongFiles.*`): vários de uma vez, pasta e arraste. Com outro agente | Nada | – |
 | 2a | O contrato (`readRoom`, as ações e o evento `roomChanged`), com os tipos do estado em `core/`, e o cliente da tela em `ui/`. Com outro agente | O `Room.h` do PR 1 | ~500 |
-| 2b | **O primeiro para abrir e usar.** A tela da Sala no lugar da provisória, ligada ao `Room` e à entrada de arquivos. A limpeza das pastas antigas. O que falta fica escondido | 1, 2a e a entrada de arquivos | ~500, e ~1.000 apagadas |
+| 2b | **O primeiro para abrir e usar.** A tela da Sala no lugar da provisória, ligada ao `Room` e à entrada de arquivos. O que falta fica escondido | 1, 2a e a entrada de arquivos | ~500, e ~1.000 apagadas |
+| 2c | A limpeza das pastas de sessões antigas | 2b | ~250 |
 | 3 | A fila no projeto: modelo, comandos, contrato, evento de mudança e salvamento, com a importação como passo automático (`core/JobManager`). Pode ir para outro agente | 2b | ~1.200 |
 | 4 | Ordem automática, lugar fixo e volume igual | 3; em `media/`, ler a análise completa | ~900 |
 | 5 | Fila longa, próxima música que não ficou pronta e o teste das 10 músicas | 4 | ~500 |

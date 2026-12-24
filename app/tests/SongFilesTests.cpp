@@ -5,6 +5,7 @@
 #include <catch2/generators/catch_generators.hpp>
 #include <filesystem>
 #include <memory>
+#include <new>
 #if JUCE_WINDOWS
 #define WIN32_LEAN_AND_MEAN
 #define NOMINMAX
@@ -226,6 +227,14 @@ TEST_CASE("A link back to the folder and a locked subfolder do not stop the sear
     CHECK(folder.names(findSongs({folder.root}, 100, neverStop)) == Names{"1.mp3", "Zebra/3.mp3"});
 }
 
+TEST_CASE("A folder whose name is not text still gives its songs", "[songFiles]")
+{
+    const TestFolder folder;
+    folder.add("1.mp3");
+    folder.add("Festa \xED\xA0\xBC/2.mp3"); // Half of an emoji, which Windows accepts.
+    CHECK(folder.names(findSongs({folder.root}, 100, neverStop)) == Names{"1.mp3", utf8("Festa \xED\xA0\xBC/2.mp3")});
+}
+
 TEST_CASE("The search ends past the limit, saying there was more, and when told to stop", "[songFiles]")
 {
     const TestFolder folder;
@@ -307,6 +316,17 @@ TEST_CASE("A request made during the search of another gets its own songs", "[so
     REQUIRE(session.answered(2));
     CHECK(session.songsIn(0) == Names{"B/1.mp3"});
     CHECK(session.songsIn(1) == Names{"A/2.mp3"});
+}
+
+TEST_CASE("A search that breaks still answers, as if it had found nothing", "[songFiles]")
+{
+    Session session;
+    session.system.search = [](auto, std::size_t, const auto &) -> FoundSongs { throw std::bad_alloc(); };
+    session.open();
+    session.songs->chooseFolder(100, session.answer);
+    session.pick({session.folder.root});
+    REQUIRE(session.answered(1));
+    CHECK(session.songsIn(0).empty());
 }
 
 TEST_CASE("A search leaves the window free, and closing the app stops it", "[songFiles]")

@@ -1,6 +1,7 @@
 // The page of the self-test program (app/tests/SelfTest.cpp). It connects like the app and sends the commands itself.
-import { useEffect } from 'react'
+import { useEffect, useState } from 'react'
 import { createRoot } from 'react-dom/client'
+import { LiveRoom } from '../room/LiveRoom'
 import { Status } from '../Status'
 import { useConnection } from '../useConnection'
 import { testCommands } from './testCommands'
@@ -8,6 +9,7 @@ import '../app.css'
 
 function SelfTest() {
   const { version, status, error } = useConnection()
+  const [commandsOk, setCommandsOk] = useState<boolean>()
 
   useEffect(() => {
     if (version) window.__JUCE__.backend.emitEvent('versionRead', {})
@@ -15,17 +17,27 @@ function SelfTest() {
 
   useEffect(() => {
     if (!version || !status) return
-    const finish = (commandsOk: boolean) =>
-      window.__JUCE__.backend.emitEvent('interfaceReady', { version, status, commandsOk })
     void testCommands().then(result => {
       if (result === 'reload') window.location.reload()
-      else finish(result)
-    }).catch(() => finish(false))
+      else setCommandsOk(result)
+    }).catch(() => setCommandsOk(false))
   }, [version, status])
+
+  // At last, the screen of the app opens on the same engine. Without its first words, the program runs out of time.
+  useEffect(() => {
+    if (commandsOk === undefined) return
+    const look = setInterval(() => {
+      if (commandsOk && !document.body.innerText.includes('Comece com suas músicas')) return
+      clearInterval(look)
+      window.__JUCE__.backend.emitEvent('interfaceReady', { version, status, commandsOk })
+    }, 20)
+    return () => clearInterval(look)
+  }, [commandsOk])
 
   return <>
     <h1>deejAi</h1>
     <Status version={version} status={status} error={error} />
+    {commandsOk && <LiveRoom />}
   </>
 }
 

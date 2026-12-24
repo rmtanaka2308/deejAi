@@ -1,6 +1,6 @@
 import { createClient, isFinished, newId } from '../commands'
 import { nativeTransport } from '../commandTransport'
-import type { Job } from '../contract.generated'
+import type { Job, RoomStatus } from '../contract.generated'
 
 type Client = ReturnType<typeof createClient>
 
@@ -14,6 +14,30 @@ function waitForJobs(client: Client, condition: (jobs: Job[]) => boolean) {
       resolve(jobs)
     }, reject)
   })
+}
+
+// Resolves with the first state that the Sala sends by itself and that satisfies the condition.
+function waitForRoom(condition: (room: RoomStatus) => boolean) {
+  return new Promise<RoomStatus>((resolve, reject) => {
+    const stop = nativeTransport.listen('roomChanged', text => {
+      try {
+        const room: RoomStatus = JSON.parse(text)
+        if (!condition(room)) return
+        stop()
+        resolve(room)
+      } catch (error) { reject(error) }
+    })
+  })
+}
+
+// A song goes from what the person chose to the queue, and undo takes it out.
+async function testSong(client: Client) {
+  const ready = waitForRoom(({ playback }) => !!playback)
+  const chosen = await client.ask({ op: 'room', action: { kind: 'addSongs' } })
+  if (!chosen.ok || chosen.room?.queue.length !== 1 || chosen.room.queue[0].ready) return false
+  if ((await ready).playback?.song.name !== 'Maré') return false
+  const empty = waitForRoom(({ playback }) => !playback)
+  return (await client.undo()).ok && (await empty).queue.length === 0
 }
 
 async function testJobsBeforeReload(client: Client) {
@@ -48,13 +72,16 @@ export async function testCommands() {
     if (!group.ok || !(await client.undo()).ok || !(await client.undo()).ok) return false
     const restored = await client.read()
     return restored.ok && restored.project?.master.volumeDb === 0 && !restored.canUndo &&
-      await testJobsAfterReload(client)
+      await testJobsAfterReload(client) && await testSong(client)
   }
   const invalid = await client.execute({ kind: 'set_pan', targetId: newId(), pan: 2 })
   if (invalid.ok || invalid.error.path !== 'command.pan' || invalid.revision !== 0) return false
   // Proves that the app offers the analyses, which a session without them refuses in another way.
   const unknown = await client.readAnalysis(newId())
   if (unknown.ok || unknown.error.code !== 'NotFound' || unknown.error.path !== 'mediaId') return false
+  const sala = await client.readRoom()
+  if (!sala.ok || !sala.room?.blocked.undo) return false
+  const { room } = sala
   const id = newId()
   let baseline!: () => void
   const ready = new Promise<void>(resolve => { baseline = resolve })
@@ -75,10 +102,12 @@ export async function testCommands() {
       } catch (error) { reject(error) }
     })
   })
+  const roomTold = waitForRoom(({ blocked }) => !blocked.undo)
   try {
     await Promise.race([ready, changed])
     const added = await client.execute({ kind: 'add_track', id, name: 'Teste' })
     if (!added.ok || !added.canUndo || !(await changed) || !(await delivered)) return false
+    if ((await roomTold).revision <= room.revision) return false
     const before = await client.read()
     const undone = await client.undo()
     const after = await client.read()

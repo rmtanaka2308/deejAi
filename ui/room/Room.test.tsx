@@ -196,6 +196,6 @@ it('leaves the scenes out of the app', async () => {
   const result = await build({ logLevel: 'silent', build: { write: false } })
   const files = [result].flat().flatMap(r => 'output' in r ? r.output : [])
   const bundle = files.map(f => f.type === 'chunk' ? f.code : String(f.source)).join('')
-  expect(bundle).toContain('Escolha duas músicas')
+  expect(bundle).toContain('Comece com suas músicas')
   expect(bundle).not.toContain('Nina Sul')
 }, 60_000)
