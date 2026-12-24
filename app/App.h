@@ -30,6 +30,8 @@ class AppBrowser final : public Browser
     void publish(const juce::String &text);
     void publishJob(const std::string &id, const juce::String &text);
     void publishRoom();
+    // Another project took the place of the open one. What the page did not hear about the old one no longer matters.
+    void forgetChange();
     // Lost while the browser is hidden, because the page reads the state when it shows again, and it tells this too.
     void publishRoomReading();
 
@@ -101,6 +103,14 @@ class App : public juce::JUCEApplication, private juce::AsyncUpdater
   private:
     static std::unique_ptr<ProjectSession> createSession();
     void chooseMediaFile(std::function<void(std::optional<std::string>)> done);
+    void chooseFolder(const char *title, const juce::File &start, const char *filter, int flags,
+                      std::function<void(std::optional<std::filesystem::path>)> done);
+    // Where the open project was saved, or the music of the person.
+    juce::File projectsFolder() const;
+    // Everything that uses the open project. The jobs, the window and the page stay from one project to the next.
+    void startProject();
+    void stopProject();
+    void replaceProject(std::function<void()> change, std::function<void()> then);
     void startPlayback();
     void startStretches();
     void startJobManager();
@@ -117,6 +127,8 @@ class App : public juce::JUCEApplication, private juce::AsyncUpdater
     const PageFiles pageFiles;
     juce::ScopedMessageBox messageBox, questionBox;
     ObserverToken observer = 0;
+    // Dies with the open project, and with it the news about it that did not reach the page yet.
+    std::shared_ptr<bool> projectAlive;
     // Outlives everything that reads or writes in it.
     std::unique_ptr<storage::SessionFolder> sessionFolder;
     // The open project. When it goes, it waits for a save that is still running.

@@ -51,11 +51,16 @@ struct BridgeServices
     };
     RoomSent roomSent;
 
+    using Reply = std::function<void(std::string)>;
     // Kept by the bridge. A late answer from a picker sees that the services are gone.
     struct PickerState
     {
-        bool open = false;
-        std::uint64_t generation = 0;
+        // Who asked for one file, until the answer. Empty when the file picker is closed.
+        std::shared_ptr<Reply> file;
+        // Who asked for songs. Each one is empty once it was given its answer.
+        std::vector<std::weak_ptr<Reply>> songs;
+        // Of the open project, for an answer about it that comes after the projects changed.
+        CommandBus *bus = nullptr;
     };
     std::shared_ptr<PickerState> picker = std::make_shared<PickerState>();
 

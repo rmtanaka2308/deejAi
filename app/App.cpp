@@ -72,6 +72,11 @@ void AppBrowser::publishJob(const std::string &id, const juce::String &text)
         pending->second = text;
 }
 
+void AppBrowser::forgetChange()
+{
+    pendingChange.clear();
+}
+
 void AppBrowser::publishRoom()
 {
     roomPending = !isVisible();
@@ -133,28 +138,85 @@ void App::initialise(const juce::String &)
         reportMissingWebView();
         return;
     }
-    sessionFolder = std::make_unique<storage::SessionFolder>(projectDirectory());
-    session->setUnsavedFolder(projectDirectory());
     startJobManager();
+    services.jobs = jobs.get();
+    services.chooseMediaFile = [this](auto done) { chooseMediaFile(std::move(done)); };
+    services.chooseSongs = [this](auto source, auto done) { chooseSongs(source, std::move(done)); };
+    startProject();
+    if (room != nullptr)
+        saver = std::make_unique<ProjectSaver>(
+            *session, [this](const std::string &name, auto done) { chooseProjectFolder(name, std::move(done)); },
+            [this] { roomChanged = true; },
+            ProjectSaver::Change{
+                [this](auto done) { chooseProjectToOpen(std::move(done)); },
+                [this](auto change, auto then) { replaceProject(std::move(change), std::move(then)); }});
+    services.project = saver.get();
+    window = std::make_unique<Window>(options, *session, services, [this] { closePressed(); });
+    songFiles = std::make_unique<SongFiles>(*browser());
+}
+
+void App::startProject()
+{
+    // A new project has no place yet. The folder of the one before goes first, so that this one finds it free and
+    // deletes it.
+    if (session->files().directory().empty())
+    {
+        sessionFolder.reset();
+        sessionFolder = std::make_unique<storage::SessionFolder>(projectDirectory());
+        session->setUnsavedFolder(projectDirectory());
+    }
     startPlayback();
     startStretches();
-    services.jobs = jobs.get();
     services.transport = playback.get();
     analyses = std::make_unique<media::ProjectAnalyses>(*jobs, bus(), session->files(), beatModelPath());
     services.analyses = analyses.get();
-    services.chooseMediaFile = [this](auto done) { chooseMediaFile(std::move(done)); };
-    services.chooseSongs = [this](auto source, auto done) { chooseSongs(source, std::move(done)); };
     startRoom();
-    window = std::make_unique<Window>(options, *session, services, [this] { closePressed(); });
-    songFiles = std::make_unique<SongFiles>(*browser());
-    const juce::Component::SafePointer<AppBrowser> target(browser());
-    observer = bus().addObserver([this, target, projectId = bus().snapshot().id](const ChangeEvent &event) {
+    projectAlive = std::make_shared<bool>(true);
+    observer = bus().addObserver([this, projectId = bus().snapshot().id](const ChangeEvent &event) {
         const auto text = juce::String::fromUTF8(encodeChange(bus(), event, projectId).c_str());
-        juce::MessageManager::callAsync([this, target, revision = event.revision, text] {
-            if (target != nullptr)
+        juce::MessageManager::callAsync([this, alive = std::weak_ptr(projectAlive), revision = event.revision, text] {
+            if (alive.expired())
+                return;
+            if (auto *target = browser())
                 publishChange(*target, revision, text);
         });
     });
+}
+
+// The order matters: the engine closes the files before their owners go.
+void App::stopProject()
+{
+    bus().removeObserver(observer);
+    projectAlive.reset();
+    roomClock.stopTimer();
+    stretchClock.stopTimer();
+    services.reviewHistory = nullptr;
+    services.room = nullptr;
+    services.transport = nullptr;
+    services.analyses = nullptr;
+    room.reset();
+    playback.reset();
+    stretches.reset();
+    analyses.reset();
+}
+
+void App::replaceProject(std::function<void()> change, std::function<void()> then)
+{
+    auto replace = [this, change = std::move(change), then = std::move(then)] {
+        stopProject();
+        change();
+        jobs->projectReplaced(bus());
+        startProject();
+        browser()->forgetChange();
+        projectReplaced(bus(), services);
+        roomChanged = true;
+        // The last thing here, because the app may close.
+        then();
+    };
+    // Without the engine there is nothing to hear.
+    if (playback == nullptr)
+        return replace();
+    playback->fadeOut(std::move(replace));
 }
 
 void App::shutdown()
@@ -162,27 +224,17 @@ void App::shutdown()
     messageBox.close();
     questionBox.close();
     questionClock.stopTimer();
-    bus().removeObserver(observer);
-    roomClock.stopTimer();
-    stretchClock.stopTimer();
     chooser.reset();
     folderChooser.reset();
     songFiles.reset();
     window.reset();
     services.chooseMediaFile = nullptr;
     services.chooseSongs = nullptr;
-    services.reviewHistory = nullptr;
-    services.room = nullptr;
     services.project = nullptr;
-    services.transport = nullptr;
-    services.analyses = nullptr;
     services.jobs = nullptr;
     // An answer from a picker that is still closing finds no session.
     services.picker = std::make_shared<BridgeServices::PickerState>();
-    room.reset();
-    playback.reset();
-    stretches.reset();
-    analyses.reset();
+    stopProject();
     // Waits for the running jobs to stop, so nothing can ask for another update afterwards.
     jobs.reset();
     saver.reset();
@@ -297,7 +349,8 @@ JobManager::Preparation App::prepareSelfTestJob(const SelfTestJob &)
     return JobError{ErrorCode::JobUnavailable, "job.kind", "Only for the self-test"};
 }
 
-// Each untitled project owns a private directory, and the next time the app opens it deletes this one (SessionFolder).
+// Each untitled project owns a private directory. The next one deletes it, or the next time the app opens
+// (SessionFolder).
 std::filesystem::path App::projectDirectory() const
 {
     const auto root = juce::File::getSpecialLocation(juce::File::userApplicationDataDirectory)
@@ -343,33 +396,46 @@ void App::chooseSongs(BridgeServices::SongSource source,
     }
 }
 
+juce::File App::projectsFolder() const
+{
+    const auto &saved = session->projectDirectory();
+    return saved ? juce::File(juce::String::fromUTF8(storage::pathToUtf8(saved->parent_path()).c_str()))
+                 : juce::File::getSpecialLocation(juce::File::userMusicDirectory);
+}
+
+void App::chooseFolder(const char *title, const juce::File &start, const char *filter, int flags,
+                       std::function<void(std::optional<std::filesystem::path>)> done)
+{
+    folderChooser =
+        std::make_unique<juce::FileChooser>(juce::String::fromUTF8(title), start, filter, true, false, window.get());
+    folderChooser->launchAsync(flags, [done = std::move(done)](const juce::FileChooser &picker) {
+        const auto folder = picker.getResult();
+        if (folder == juce::File{})
+            done(std::nullopt);
+        else
+            done(media::detail::utf8ToPath(folder.getFullPathName().toStdString()));
+    });
+}
+
 void App::chooseProjectFolder(const std::string &suggestedName,
                               std::function<void(std::optional<std::filesystem::path>)> done)
 {
-    const auto &saved = session->projectDirectory();
-    const auto place = saved ? juce::File(juce::String::fromUTF8(storage::pathToUtf8(saved->parent_path()).c_str()))
-                             : juce::File::getSpecialLocation(juce::File::userMusicDirectory);
+    const auto place = projectsFolder();
     // The window would take what comes after a dot for an extension, and add it to any other name.
     const auto name = juce::String::fromUTF8(suggestedName.c_str()).replaceCharacter('.', ' ');
     auto suggestion = place.getChildFile(name);
     for (int number = 2; suggestion.exists(); ++number)
         suggestion = place.getChildFile(name + " " + juce::String(number));
-    folderChooser = std::make_unique<juce::FileChooser>(juce::String::fromUTF8("Escolha o nome e o lugar do projeto"),
-                                                        suggestion, "*", true, false, window.get());
-    folderChooser->launchAsync(juce::FileBrowserComponent::saveMode | juce::FileBrowserComponent::canSelectFiles,
-                               [done = std::move(done)](const juce::FileChooser &picker) {
-                                   const auto folder = picker.getResult();
-                                   if (folder == juce::File{})
-                                       done(std::nullopt);
-                                   else
-                                       done(media::detail::utf8ToPath(folder.getFullPathName().toStdString()));
-                               });
+    using Mode = juce::FileBrowserComponent;
+    chooseFolder("Escolha o nome e o lugar do projeto", suggestion, "*", Mode::saveMode | Mode::canSelectFiles,
+                 std::move(done));
 }
 
-// To do (#117).
 void App::chooseProjectToOpen(std::function<void(std::optional<std::filesystem::path>)> done)
 {
-    done(std::nullopt);
+    using Mode = juce::FileBrowserComponent;
+    chooseFolder("Escolha a pasta do projeto", projectsFolder(), "", Mode::openMode | Mode::canSelectDirectories,
+                 std::move(done));
 }
 
 void App::startPlayback()
@@ -438,10 +504,6 @@ void App::startRoom()
     room = std::make_unique<room::Room>(
         bus(), *jobs, *playback, *analyses, [this] { roomChanged = true; }, [this] { roomProgressed = true; });
     services.room = room.get();
-    saver = std::make_unique<ProjectSaver>(
-        *session, [this](const std::string &name, auto done) { chooseProjectFolder(name, std::move(done)); },
-        [this] { roomChanged = true; });
-    services.project = saver.get();
     services.reviewHistory = [this](const ProjectSnapshot &current, const ProjectSnapshot &proposed) {
         return room->review(current, proposed);
     };

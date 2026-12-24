@@ -3,6 +3,7 @@
 #include "PathUtils.h"
 
 #include <algorithm>
+#include <memory>
 #include <string_view>
 #include <system_error>
 #include <utility>
@@ -32,7 +33,28 @@ std::string explain(const StorageError &error)
     }
 }
 
+std::string explainOpening(const StorageError &error)
+{
+    switch (error.code)
+    {
+    case StorageErrorCode::InvalidPath:
+        return "Esta pasta não tem um projeto do deejAi.";
+    case StorageErrorCode::UnsupportedFormatVersion:
+        return "Este projeto é de uma versão mais nova. Atualize o deejAi.";
+    case StorageErrorCode::AlreadyOpen:
+        return "Este projeto já está aberto.";
+    case StorageErrorCode::ProjectInUse:
+        return "Este projeto está aberto em outra janela do deejAi.";
+    case StorageErrorCode::IoError:
+    case StorageErrorCode::BusyOrLocked:
+        return "Não deu para ler esta pasta.";
+    default:
+        return "O arquivo deste projeto está estragado.";
+    }
+}
+
 constexpr auto tooLong = "O caminho desta pasta é longo demais. Escolha um lugar mais curto.";
+constexpr auto tooLongToOpen = "O caminho desta pasta é longo demais. Mova a pasta para um lugar mais curto.";
 
 #if defined(_WIN32)
 // The longest path that a project makes in its folder: a song at another speed, named in media/StretchCache.cpp. The
@@ -98,6 +120,9 @@ bool ProjectSaver::hasSongs() const
 
 void ProjectSaver::save(Answer done)
 {
+    // The person already decided what to do with this project.
+    if (replacing_)
+        return done({Saved::Outcome::GaveUp, {}});
     if (!session_.projectDirectory())
         saveAs(std::move(done));
     else if (auto finish = start(done))
@@ -107,7 +132,7 @@ void ProjectSaver::save(Answer done)
 void ProjectSaver::saveAs(Answer done)
 {
     // The page still answers to clicks behind the window of the system. One window is enough.
-    if (choosing_)
+    if (choosing_ || replacing_)
         return done({Saved::Outcome::GaveUp, {}});
     if (saving_)
         return refuse(done);
@@ -138,22 +163,86 @@ void ProjectSaver::answerQuestion(Choice choice, Answer done)
         return done({Saved::Outcome::GaveUp, {}});
     if (choice == Choice::Save)
         return saveEverything(std::move(done));
-    const auto go = std::exchange(go_, {});
     if (choice == Choice::Cancel)
-        return done({Saved::Outcome::GaveUp, {}});
+    {
+        done({Saved::Outcome::GaveUp, {}});
+        return stay();
+    }
     done({});
-    go();
+    stay_ = {};
+    std::exchange(go_, {})();
 }
 
-// To do (#117).
+bool ProjectSaver::isBusy() const
+{
+    return choosing_ || changing_ || go_;
+}
+
 void ProjectSaver::newProject(Answer done)
 {
-    done({Saved::Outcome::Failed, "Ainda não dá para trocar de projeto."});
+    if (isBusy())
+        return done({Saved::Outcome::GaveUp, {}});
+    changing_ = true;
+    changeTo([this] { return session_.startNewProject(); }, std::move(done));
 }
 
 void ProjectSaver::openProject(Answer done)
 {
-    done({Saved::Outcome::Failed, "Ainda não dá para trocar de projeto."});
+    if (isBusy())
+        return done({Saved::Outcome::GaveUp, {}});
+    choosing_ = changing_ = true;
+    change_.chooseProject([this, alive = std::weak_ptr(alive_), done = std::move(done)](const auto &folder) {
+        if (alive.expired())
+            return;
+        choosing_ = false;
+        // Closing the app takes the place of this.
+        if (!folder || go_)
+        {
+            changing_ = false;
+            done({Saved::Outcome::GaveUp, {}});
+            return settle();
+        }
+        session_.loadProjectAsync(*folder, [this, alive, folder = *folder, done](const auto &loaded) {
+            if (alive.expired())
+                return;
+            const auto refuse = [&](const std::string &message) {
+                changing_ = false;
+                done({Saved::Outcome::Failed, message});
+            };
+            if (loaded.error)
+                return refuse(explainOpening(*loaded.error));
+            if (!fits(folder, ProjectSession::snapshotOf(*loaded.project)))
+                return refuse(tooLongToOpen);
+            changeTo([this, project = loaded.project] { return session_.replaceProject(*project); }, done);
+        });
+    });
+}
+
+void ProjectSaver::changeTo(std::function<OperationResult()> next, Answer done)
+{
+    const auto stayed = [this, done] {
+        changing_ = false;
+        done({Saved::Outcome::GaveUp, {}});
+    };
+    if (go_)
+        return stayed();
+    leave(
+        [this, next = std::move(next), done] {
+            replacing_ = true;
+            const auto result = std::make_shared<OperationResult>();
+            change_.replace([next, result] { *result = next(); },
+                            [this, alive = std::weak_ptr(alive_), result, done] {
+                                if (alive.expired())
+                                    return;
+                                changing_ = replacing_ = false;
+                                if (*result)
+                                    done({});
+                                else
+                                    done({Saved::Outcome::Failed, explainOpening(*result->error)});
+                                settle();
+                            });
+        },
+        stayed);
 }
 
 void ProjectSaver::saveEverything(Answer done)
@@ -163,25 +252,36 @@ void ProjectSaver::saveEverything(Answer done)
             return saveEverything(done);
         // The person stays, to read why or to choose again.
         if (saved.outcome != Saved::Outcome::Done)
-            go_ = {};
+            stay();
         done(saved);
     });
 }
 
-void ProjectSaver::leave(std::function<void()> go)
+void ProjectSaver::leave(std::function<void()> go, std::function<void()> stayed)
 {
+    stay();
     go_ = std::move(go);
+    stay_ = std::move(stayed);
     settle();
+}
+
+void ProjectSaver::stay()
+{
+    go_ = {};
+    if (const auto stayed = std::exchange(stay_, {}))
+        stayed();
 }
 
 void ProjectSaver::settle()
 {
-    if (!go_ || choosing_ || saving_)
+    if (!go_ || choosing_ || saving_ || replacing_)
         return;
     asking_ = state().unsaved;
+    if (asking_)
+        return;
+    stay_ = {};
     // The last thing here, because it may take this object along.
-    if (!asking_)
-        std::exchange(go_, {})();
+    std::exchange(go_, {})();
 }
 
 ProjectSession::OperationCallback ProjectSaver::start(const Answer &done)

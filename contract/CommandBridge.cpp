@@ -669,40 +669,46 @@ std::string respond(CommandBus &bus, const Json &request, BridgeServices &servic
     }
     return encode(std::move(response));
 }
+// What the page hears when the person chose nothing.
+std::string cancelled(const CommandBus &bus)
+{
+    auto response = state(bus);
+    response.emplace("cancelled", true);
+    response.emplace("ok", true);
+    return encode(std::move(response));
+}
 void openPicker(CommandBus &bus, BridgeServices &services, const std::function<void(std::string)> &reply)
 {
     if (!services.chooseMediaFile)
         throw Error{"Unavailable", "op", "There is no file picker here"};
     auto &picker = *services.picker;
     // A second dialog would compete with the first for the window.
-    if (picker.open)
+    if (picker.file)
         throw Error{"Unavailable", "op", "The file picker is already open"};
-    picker.open = true;
-    const auto generation = ++picker.generation;
-    std::weak_ptr<BridgeServices::PickerState> weak = services.picker;
+    const auto pending = picker.file = std::make_shared<BridgeServices::Reply>(reply);
+    const std::weak_ptr<BridgeServices::PickerState> weak = services.picker;
     try
     {
-        services.chooseMediaFile([weak, generation, &bus, reply = reply](std::optional<std::string> path) mutable {
+        services.chooseMediaFile([weak, pending, &bus](std::optional<std::string> path) {
             // Once the services are gone, the bus may be gone too.
             const auto live = weak.lock();
-            if (!live || !live->open || live->generation != generation)
+            if (!live || live->file != pending)
                 return;
-            live->open = false;
+            live->file = nullptr;
+            if (!path)
+                return (*pending)(cancelled(bus));
             auto response = state(bus);
-            if (path)
-                response.emplace("path", std::move(*path));
-            else
-                response.emplace("cancelled", true);
+            response.emplace("path", std::move(*path));
             response.emplace("ok", true);
-            std::exchange(reply, nullptr)(encode(std::move(response)));
+            (*pending)(encode(std::move(response)));
         });
     }
     catch (const std::exception &e)
     {
         const auto live = weak.lock();
-        if (!live || !live->open || live->generation != generation)
+        if (!live || live->file != pending)
             return;
-        live->open = false;
+        live->file = nullptr;
         throw Error{codeName(ErrorCode::InternalError), "op", e.what()};
     }
 }
@@ -758,7 +764,9 @@ void chooseSongs(CommandBus &bus, BridgeServices &services, BridgeServices::Song
     if (!services.chooseSongs)
         throw unavailable(noSongChooser);
     // Each request keeps its own answer, because others may wait at the same time. Empty once it was given.
-    const auto pending = std::make_shared<std::function<void(std::string)>>(std::move(reply));
+    const auto pending = std::make_shared<BridgeServices::Reply>(std::move(reply));
+    std::erase_if(services.picker->songs, [](const auto &other) { return other.expired(); });
+    services.picker->songs.push_back(pending);
     const std::weak_ptr<BridgeServices::PickerState> session = services.picker;
     const auto finish = [&bus, &services, session, pending](const std::optional<std::vector<std::string>> &paths) {
         // Once the session is gone, the bus and the services may be gone too.
@@ -786,11 +794,15 @@ bool saveProject(CommandBus &bus, BridgeServices &services, const Json &request,
         return false;
     if (services.project == nullptr)
         throw unavailable(noProject);
+    services.picker->bus = &bus;
     const std::weak_ptr<BridgeServices::PickerState> session = services.picker;
-    auto done = [&bus, &services, session, reply, changes](const ProjectControl::Saved &saved) {
+    auto done = [&services, session, reply, changes](const ProjectControl::Saved &saved) {
         // Once the session is gone, the bus and the services may be gone too.
-        if (session.expired())
+        const auto live = session.lock();
+        if (!live)
             return;
+        // Another project may have taken the place of the one that was open when the page asked.
+        const auto &bus = *live->bus;
         using Outcome = ProjectControl::Saved::Outcome;
         if (saved.outcome == Outcome::Failed)
             return reply(failure(bus, {changes ? "OpenFailed" : "SaveFailed", "op", saved.message}));
@@ -822,10 +834,15 @@ bool saveProject(CommandBus &bus, BridgeServices &services, const Json &request,
     return true;
 }
 } // namespace
-// To do (#117): nobody who waits gets an answer.
-void projectReplaced(CommandBus &, BridgeServices &services)
+void projectReplaced(CommandBus &bus, BridgeServices &services)
 {
-    services.picker = std::make_shared<BridgeServices::PickerState>();
+    auto &picker = *services.picker;
+    picker.bus = &bus;
+    auto waiting = std::exchange(picker.songs, {});
+    waiting.push_back(std::exchange(picker.file, nullptr));
+    for (const auto &weak : waiting)
+        if (const auto pending = weak.lock(); pending && *pending)
+            std::exchange(*pending, nullptr)(cancelled(bus));
 }
 std::string handleRequest(CommandBus &bus, std::string_view text, JobManager *jobs)
 {

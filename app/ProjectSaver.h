@@ -43,8 +43,8 @@ class ProjectSaver final : public ProjectControl
 
     // Before the open project goes away, because the app closes or another project takes its place. Calls `go` once
     // nothing would be lost: at once, after a save that is running, or after the person answered. Never when they stay.
-    // A new call takes the place of the one that still waits.
-    void leave(std::function<void()> go);
+    // A new call takes the place of the one that still waits. `stay` is called when either of these happens.
+    void leave(std::function<void()> go, std::function<void()> stay = {});
 
     // Notices what changed, and makes the automatic copy when its time comes. Call it a few times per second.
     void update();
@@ -57,19 +57,28 @@ class ProjectSaver final : public ProjectControl
     static void refuse(const Answer &done);
     // Saves again while something changed during the last save, because the person asked to keep everything.
     void saveEverything(Answer done);
-    // Goes on with leave() when no save is running.
+    // Goes on with leave() when nothing else is under way.
     void settle();
+    // Forgets leave(), because the project is not going away.
+    void stay();
+    // Whether the person has to finish something else before the projects can change.
+    bool isBusy() const;
+    // Puts the other project in the session with `next`, once nothing of the open one would be lost.
+    void changeTo(std::function<OperationResult()> next, Answer done);
 
     ProjectSession &session_;
     const ChooseFolder chooseFolder_;
     const std::function<void()> changed_;
     const Change change_;
     bool choosing_ = false, saving_ = false, asking_ = false;
+    // From a request for another project until its answer, and from when the open one is given up until the other one
+    // is in its place.
+    bool changing_ = false, replacing_ = false;
     // What hasSongs() found, and in which revision. A new project starts at 0, without songs.
     mutable bool hasSongs_ = false;
     mutable std::uint64_t songsAt_ = 0;
     // From leave(), until the project goes away or the person decides to stay.
-    std::function<void()> go_;
+    std::function<void()> go_, stay_;
     // The last state that `changed` told about.
     State told_;
     // Dies with this object. An answer that arrives later checks it before touching anything.
