@@ -96,9 +96,17 @@ class Wire
         return socket_.write(bytes.data(), static_cast<int>(bytes.size())) == static_cast<int>(bytes.size());
     }
     // Something came, which here is always the answer or the end.
-    bool heard()
+    bool heard(std::chrono::milliseconds wait = 0ms)
     {
-        return socket_.waitUntilReady(true, 0) != 0;
+        return socket_.waitUntilReady(true, static_cast<int>(wait.count())) != 0;
+    }
+    // The server closed the connection. Seen without reading, because reading would let its answer go on.
+    bool wasDropped()
+    {
+        for (const auto until = Clock::now() + kPatience; send("x"); std::this_thread::sleep_for(50ms))
+            if (Clock::now() >= until)
+                return false;
+        return true;
     }
     Answer read()
     {
@@ -297,7 +305,7 @@ TEST_CASE("A request that is wrong gets the right answer, and the next one works
     Desk desk;
     auto options = desk.options();
     options.maxBody = 1000;
-    // Only the slow one gets here.
+    // Only the slow ones get here.
     options.transfer = 2s;
     desk.start(std::move(options));
     const auto head = [&](const std::string &line, const std::string &headers) {
@@ -340,6 +348,14 @@ TEST_CASE("A request that is wrong gets the right answer, and the next one works
     }
     desk.messages.turn();
     CHECK(desk.ask(desk.ping()).status == 200);
+    // Stays, and never reads its long answer.
+    Wire stuck(desk.port());
+    REQUIRE(stuck.send(desk.call("long")));
+    desk.waitForCall();
+    desk.messages.turn();
+    REQUIRE(stuck.heard(kPatience));
+    CHECK(desk.ask(desk.ping()).status == 200);
+    CHECK(stuck.wasDropped());
 
     // One byte at a time would never end.
     Wire slow(desk.port());
@@ -409,9 +425,14 @@ TEST_CASE("The server closes at once, whatever is going on", "[mcp]")
     Desk desk;
     desk.start(desk.options());
     const auto port = desk.port();
-    Wire silent(port), half(port), waiting(port);
+    Wire silent(port), half(port), stuck(port), waiting(port);
     REQUIRE(silent.connected());
     REQUIRE(half.send("POST /mcp HTTP/1.1\r\n"));
+    // Never reads its long answer.
+    REQUIRE(stuck.send(desk.call("long")));
+    desk.waitForCall();
+    desk.messages.turn();
+    REQUIRE(stuck.heard(kPatience));
     REQUIRE(waiting.send(desk.call("late")));
     desk.waitForCall();
 
@@ -420,7 +441,7 @@ TEST_CASE("The server closes at once, whatever is going on", "[mcp]")
     desk.server.reset();
     CHECK(Clock::now() - start < 5s);
     desk.messages.turn();
-    CHECK(desk.said.empty());
+    CHECK(desk.said == std::vector<std::string>{"long"});
     CHECK(silent.read().status == 0);
     juce::StreamingSocket again;
     CHECK_FALSE(again.connect("127.0.0.1", port, 500));
