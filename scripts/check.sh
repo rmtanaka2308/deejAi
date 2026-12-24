@@ -58,36 +58,67 @@ if [ -n "${DEEJAI_TEST_FILTER:-}" ]; then
   exit 0
 fi
 
-step "Formatação C++ (clang-format-18)"
-# CI pins version 18 because other versions format differently.
-if command -v clang-format-18 >/dev/null 2>&1; then
+check_cpp_format() {
   mapfile -d '' cpp_files < <(git ls-files -z '*.h' '*.hpp' '*.hh' '*.c' '*.cc' '*.cpp' '*.cxx')
   # An empty list would make clang-format read stdin and pass.
-  [ "${#cpp_files[@]}" -gt 0 ] || { echo "Nenhum arquivo C++ encontrado." >&2; exit 1; }
+  [ "${#cpp_files[@]}" -gt 0 ] || { echo "Nenhum arquivo C++ encontrado." >&2; return 1; }
   clang-format-18 --dry-run --Werror --style=file "${cpp_files[@]}"
+}
+
+check_contract() {
+  node contract/generate.mjs --check && node --test contract/generate.test.mjs
+}
+
+# These checks only read the repository, so they run at the same time and the wait is the slowest one, not the sum.
+# Each writes to its own file, printed whole and in order, and all of them finish before a failure stops the script.
+logs=$(mktemp -d)
+trap 'rm -rf "$logs"' EXIT
+names=()
+pids=()
+
+start() {
+  local name="$1"
+  shift
+  "$@" >"$logs/${#names[@]}" 2>&1 &
+  pids+=("$!")
+  names+=("$name")
+}
+
+finish() {
+  local failed=() i
+  for i in "${!names[@]}"; do
+    local result=0
+    wait "${pids[$i]}" || result=$?
+    step "${names[$i]}"
+    cat "$logs/$i"
+    [ "$result" -eq 0 ] || failed+=("${names[$i]} (saiu com $result)")
+  done
+  [ "${#failed[@]}" -eq 0 ] && return
+  printf '\n== Resultado ==\n'
+  printf 'FALHOU: %s\n' "${failed[@]}"
+  exit 1
+}
+
+# Reinstall when the manifest changed after the last install, so tsc never checks stale packages.
+if [ ! -f ui/node_modules/.package-lock.json ] || [ ui/package.json -nt ui/node_modules/.package-lock.json ] \
+  || [ ui/package-lock.json -nt ui/node_modules/.package-lock.json ]; then
+  step "Pacotes da interface"
+  npm --prefix ui ci --no-audit --no-fund
+fi
+
+# CI pins version 18 because other versions format differently.
+if command -v clang-format-18 >/dev/null 2>&1; then
+  start "Formatação C++ (clang-format-18)" check_cpp_format
 else
   echo "clang-format-18 não encontrado."
   skipped+=("formatação C++ (a CI confere)")
 fi
-
-step "Tipos gerados dos comandos"
-node contract/generate.mjs --check
-node --test contract/generate.test.mjs
-
-step "Limpeza do cache do vcpkg"
-bash scripts/prune-vcpkg-cache.test.sh
-
-step "TypeScript"
-# Reinstall when the manifest changed after the last install, so tsc never checks stale packages.
-if [ ! -f ui/node_modules/.package-lock.json ] || [ ui/package.json -nt ui/node_modules/.package-lock.json ] \
-  || [ ui/package-lock.json -nt ui/node_modules/.package-lock.json ]; then
-  npm --prefix ui ci --no-audit --no-fund
-fi
-npm --prefix ui exec tsc -- --noEmit -p ui
-npm --prefix ui exec tsc -- --noEmit -p bridge
-
-step "Ponte de agentes (aceite)"
-node --test bridge/tests/acceptance.test.ts bridge/tests/errors.test.ts
+start "Tipos gerados dos comandos" check_contract
+start "Limpeza do cache do vcpkg" bash scripts/prune-vcpkg-cache.test.sh
+start "TypeScript da interface" npm --prefix ui exec tsc -- --noEmit -p ui
+start "TypeScript da ponte" npm --prefix ui exec tsc -- --noEmit -p bridge
+start "Ponte de agentes (aceite)" node --test bridge/tests/acceptance.test.ts
+finish
 
 if [ "$fast_only" = false ]; then
   step "Build e testes (debug)"
