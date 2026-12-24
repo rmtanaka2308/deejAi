@@ -5,10 +5,16 @@
 #include <juce_core/juce_core.h>
 #include <juce_events/juce_events.h>
 
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <mutex>
+#include <optional>
 #include <utility>
+
+#if !JUCE_WINDOWS
+#include <sys/socket.h>
+#endif
 
 namespace deejai
 {
@@ -66,6 +72,20 @@ bool readSocketLine(juce::StreamingSocket &socket, std::string &outLine, int tim
             outLine.push_back(ch);
     }
     return false;
+}
+
+// Writes what fits right now, without ever waiting. Returns 0 or less if nothing fits or the bridge is
+// gone; only reading tells the two apart.
+int writeWithoutWaiting(juce::StreamingSocket &socket, const char *data, int size)
+{
+#if JUCE_WINDOWS
+    // Reading the reply to the token has already left the socket in the mode that does not wait.
+    return socket.write(data, size);
+#else
+    // Without MSG_NOSIGNAL, writing to a bridge that is gone would end the app.
+    const auto length = static_cast<std::size_t>(size);
+    return static_cast<int>(::send(socket.getRawSocketHandle(), data, length, MSG_DONTWAIT | MSG_NOSIGNAL));
+#endif
 }
 
 class ReadyLineReader final : public juce::Thread
@@ -189,8 +209,8 @@ struct BridgeProcess::Impl final : private juce::Thread
         {
             std::lock_guard<std::mutex> lock(ioMutex);
             socket = std::move(sock);
+            running.store(true);
         }
-        running.store(true);
         startThread();
         return true;
     }
@@ -250,12 +270,13 @@ struct BridgeProcess::Impl final : private juce::Thread
             if (socket != nullptr)
             {
                 const std::string shutdownLine = "{\"op\":\"shutdown\"}\n";
-                // A bridge that stopped reading leaves no room to write, and the write would wait for it.
-                if (socket->waitUntilReady(false, 0) == 1)
-                    socket->write(shutdownLine.data(), static_cast<int>(shutdownLine.size()));
+                // Not in the middle of another line. Closing is enough for the bridge to leave.
+                if (outbox.empty())
+                    writeWithoutWaiting(*socket, shutdownLine.data(), static_cast<int>(shutdownLine.size()));
                 // The bridge only leaves once this side has closed too.
                 socket->close();
             }
+            outbox.clear();
         }
         signalThreadShouldExit();
 
@@ -268,18 +289,47 @@ struct BridgeProcess::Impl final : private juce::Thread
         finishStop();
     }
 
+    // Only the monitor thread writes to the bridge, so that no caller depends on it reading.
     bool sendLine(const std::string &jsonLine)
     {
-        if (!running.load())
-            return false;
-        std::string payload = jsonLine;
-        if (payload.empty() || payload.back() != '\n')
-            payload.push_back('\n');
+        const bool needsNewline = jsonLine.empty() || jsonLine.back() != '\n';
 
         std::lock_guard<std::mutex> lock(ioMutex);
-        if (socket == nullptr || !socket->isConnected())
+        if (!running.load() || socket == nullptr || !socket->isConnected())
             return false;
-        return socket->write(payload.data(), static_cast<int>(payload.size())) == static_cast<int>(payload.size());
+        if (jsonLine.size() + (needsNewline ? 1 : 0) > maxWaitingBytes - outbox.size())
+            return false;
+        outbox += jsonLine;
+        if (needsNewline)
+            outbox.push_back('\n');
+        return true;
+    }
+
+    enum class Sending
+    {
+        nothingWaits,
+        sent,
+        noRoom
+    };
+
+    // Hands over one piece of what waits. The lock is never held while waiting for the bridge.
+    Sending sendWaiting()
+    {
+        // Small enough that the system does not take a whole large line at once, beyond the limit.
+        constexpr std::size_t maxPiece = 64 * 1024;
+
+        std::lock_guard<std::mutex> lock(ioMutex);
+        if (outbox.empty())
+            return Sending::nothingWaits;
+        const int written =
+            writeWithoutWaiting(*socket, outbox.data(), static_cast<int>(std::min(outbox.size(), maxPiece)));
+        if (written <= 0)
+            return Sending::noRoom;
+        outbox.erase(0, static_cast<std::size_t>(written));
+        // Gives back the memory of a large request.
+        if (outbox.empty())
+            outbox.shrink_to_fit();
+        return Sending::sent;
     }
 
     void finishStop()
@@ -321,16 +371,18 @@ struct BridgeProcess::Impl final : private juce::Thread
 
     void run() override
     {
-        readEvents();
+        exchangeLines();
         if (stopRequested.load())
             waitForBridgeToLeave();
         tree.end();
 
-        running.store(false);
         {
+            // Together, so that a line accepted before this always has the crash below as its answer.
             std::lock_guard<std::mutex> lock(ioMutex);
+            running.store(false);
             if (socket != nullptr)
                 socket->close();
+            outbox.clear();
         }
 
         if (!stopRequested.load() && alive->load())
@@ -351,10 +403,12 @@ struct BridgeProcess::Impl final : private juce::Thread
             juce::Thread::sleep(5);
     }
 
-    void readEvents()
+    // Returns when the bridge has to end: it left, it takes nothing for too long, or stop() was called.
+    void exchangeLines()
     {
         std::string buffer;
         char chunk[512];
+        std::optional<std::chrono::steady_clock::time_point> stalledSince;
         while (!threadShouldExit() && !stopRequested.load())
         {
             juce::StreamingSocket *sock = nullptr;
@@ -365,7 +419,19 @@ struct BridgeProcess::Impl final : private juce::Thread
             if (sock == nullptr)
                 break;
 
-            const int ready = sock->waitUntilReady(true, 50);
+            const Sending sending = sendWaiting();
+            if (sending != Sending::noRoom)
+                stalledSince.reset();
+            else if (!stalledSince.has_value())
+                stalledSince = std::chrono::steady_clock::now();
+            else if (std::chrono::steady_clock::now() - *stalledSince >
+                     std::chrono::milliseconds(config.stalledTimeoutMs))
+                break;
+
+            // The socket cannot wait to read and to write at the same time, so this is also how long a new
+            // line may take to leave.
+            const int waitMs = sending == Sending::sent ? 0 : sending == Sending::noRoom ? 5 : 50;
+            const int ready = sock->waitUntilReady(true, waitMs);
             if (ready < 0)
                 break;
             if (ready == 0)
@@ -451,6 +517,8 @@ struct BridgeProcess::Impl final : private juce::Thread
 
     std::mutex ioMutex;
     std::unique_ptr<juce::StreamingSocket> socket;
+    // What the bridge has not taken yet. The first line may already be partly sent.
+    std::string outbox;
     std::mutex childMutex;
     std::unique_ptr<juce::ChildProcess> child;
     ProcessTree tree;

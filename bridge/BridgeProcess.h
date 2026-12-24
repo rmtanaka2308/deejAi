@@ -65,8 +65,8 @@ class BridgeProcess
     // Queues one newline-delimited JSON request and returns at once, whatever the bridge is doing. Lines
     // arrive whole and in order.
     // Returns false if the line was refused: the bridge is not running or, while isRunning(), what already
-    // waits leaves no room for it. A line that was accepted but could not be delivered ends in the crash
-    // callback, unless stop() discarded it.
+    // waits leaves no room for it. If an accepted line cannot be handed over, the crash callback and event
+    // follow, unless stop() discarded it. Only the reply of the bridge tells that it read the line.
     bool sendLine(const std::string &jsonLine);
 
     bool isRunning() const noexcept;

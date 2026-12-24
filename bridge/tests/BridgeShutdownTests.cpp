@@ -389,16 +389,15 @@ TEST_CASE("A bridge that stopped reading never holds who sends, nor the app when
     PausedBridge paused;
     const auto line = numberedLine(0, kMegabyte);
     std::size_t accepted = 0;
-    long long slowestMs = 0;
+    double slowestMs = 0.0;
     bool refused = false;
     // Far beyond the limit, only to end if nothing is ever refused.
     while (!refused && accepted < 4 * BridgeProcess::maxWaitingBytes)
     {
         const auto begin = std::chrono::steady_clock::now();
         refused = !paused.bridge.sendLine(line);
-        const auto elapsed = std::chrono::steady_clock::now() - begin;
-        slowestMs = std::max<long long>(slowestMs,
-                                        std::chrono::duration_cast<std::chrono::milliseconds>(elapsed).count());
+        const std::chrono::duration<double, std::milli> elapsed = std::chrono::steady_clock::now() - begin;
+        slowestMs = std::max(slowestMs, elapsed.count());
         if (!refused)
             accepted += line.size();
     }
