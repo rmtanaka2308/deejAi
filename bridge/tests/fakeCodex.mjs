@@ -39,6 +39,14 @@ const EXPERIMENTAL_THREAD_FIELDS = ['environments', 'isolatedDynamicTools', 'dyn
 let activeSlowTurnId = null
 let lateToolTurnId = null
 let turnCounter = 0
+// For each prompt, the exact notifications to send, or one of these steps:
+//   { refuse }           answers turn/start with this error
+//   { complete, error }  ends the turn with this status
+//   'wait_for_stop'      leaves the turn running until turn/interrupt
+//   'hold_end'           answers turn/interrupt but keeps the end of the turn for later
+//   'end_held'           sends the end that was kept
+const scriptedTurns = JSON.parse(process.env.FAKE_AGENT_TURNS ?? '[]')
+let heldTurnId = null
 const pendingApprovals = new Map()
 const THREAD_ID = 'thr_fake_1'
 
@@ -72,6 +80,23 @@ function completeTurn(id, status, error = null) {
     method: 'turn/completed',
     params: { threadId: THREAD_ID, turn: { id, items: [], itemsView: 'notLoaded', status, error } },
   })
+}
+
+function runScript(requestId, turnId, script) {
+  if (script[0]?.refuse) {
+    send({ id: requestId, error: { code: -32600, message: script[0].refuse } })
+    return
+  }
+  const turn = { id: turnId, items: [], status: 'inProgress', error: null }
+  send({ id: requestId, result: { turn } })
+  send({ method: 'turn/started', params: { threadId: THREAD_ID, turn } })
+  for (const step of script) {
+    if (step === 'wait_for_stop') activeSlowTurnId = turnId
+    else if (step === 'hold_end') heldTurnId = turnId
+    else if (step === 'end_held') completeTurn(heldTurnId, 'interrupted')
+    else if (step.complete) completeTurn(turnId, step.complete, step.error)
+    else send({ method: step.method, params: { threadId: THREAD_ID, turnId, ...step.params } })
+  }
 }
 
 // The client runs its own tools: Codex asks with item/tool/call and reports a dynamicToolCall item.
@@ -141,6 +166,11 @@ rl.on('line', line => {
 
   if (msg.method === 'initialized') return
 
+  if (msg.method === 'account/read' && process.env.FAKE_AGENT_AUTH === 'unreadable') {
+    send({ id: msg.id, error: { code: -32603, message: 'Unexpected failure' } })
+    return
+  }
+
   if (msg.method === 'account/read') {
     // requiresOpenaiAuth describes the provider, not the login: it stays true for a signed-in account.
     const accounts = {
@@ -194,6 +224,7 @@ rl.on('line', line => {
     if (activeSlowTurnId) {
       const turnId = activeSlowTurnId
       activeSlowTurnId = null
+      if (turnId === heldTurnId) return
       if (turnId === lateToolTurnId) {
         // Codex can have more tools in line when the stop arrives, and may even ask after the end.
         lateToolTurnId = null
@@ -212,6 +243,11 @@ rl.on('line', line => {
     report.turnStartParams = msg.params ?? null
     flushReport()
     const turnId = `turn_fake_${turnCounter}`
+    const script = scriptedTurns.shift()
+    if (script) {
+      runScript(msg.id, turnId, script)
+      return
+    }
     send({ id: msg.id, result: { turn: { id: turnId, status: 'inProgress' } } })
 
     const mode = process.env.FAKE_AGENT_MODE ?? 'tool'

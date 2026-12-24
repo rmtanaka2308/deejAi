@@ -25,6 +25,10 @@ if (process.env.FAKE_AGENT_MODE === 'no_shell') {
 }
 
 if (args[0] === 'auth' && args[1] === 'status') {
+  if (process.env.FAKE_AGENT_AUTH === 'unreadable') {
+    process.stdout.write('Unexpected failure\n')
+    process.exit(2)
+  }
   const loggedOut = process.env.FAKE_AGENT_AUTH === 'logged_out'
   writeJsonLine(
     loggedOut
@@ -73,6 +77,8 @@ if (process.env.FAKE_AGENT_REPORT) {
 
 const sessionId = randomUUID()
 let initCount = 0
+// For each prompt, the exact messages to send. 'wait_for_stop' leaves the turn running.
+const scriptedTurns = JSON.parse(process.env.FAKE_AGENT_TURNS ?? '[]')
 // Set while a turn waits for an interrupt: the documented reason the loop would end with.
 let pendingAbortReason = null
 
@@ -204,6 +210,15 @@ rl.on('line', line => {
   emitInit()
   if (process.env.FAKE_CLAUDE_INIT === 'silent') return
 
+  const script = scriptedTurns.shift()
+  if (script) {
+    for (const step of script) {
+      if (step === 'wait_for_stop') pendingAbortReason = 'aborted_streaming'
+      else emit(step)
+    }
+    return
+  }
+
   const mode = process.env.FAKE_AGENT_MODE ?? 'tool'
   const text = String(msg.message?.content ?? '')
   if (mode === 'not_logged_in') {
@@ -211,8 +226,7 @@ rl.on('line', line => {
     return
   }
   if (mode === 'out_of_credit') {
-    emit({ type: 'rate_limit_event', rate_limit_info: { status: 'rejected' } })
-    emitApiError("You've hit your session limit · resets 3:45pm", 'rate_limit', 429)
+    emitApiError('Credit balance is too low', 'billing_error', 402)
     return
   }
   if (mode === 'execution_error' || text.includes('[error]')) {
