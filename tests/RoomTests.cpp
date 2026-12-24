@@ -12,6 +12,7 @@
 #include <atomic>
 #include <catch2/catch_message.hpp>
 #include <catch2/catch_test_macros.hpp>
+#include <catch2/generators/catch_generators.hpp>
 #include <chrono>
 #include <cmath>
 #include <juce_audio_formats/juce_audio_formats.h>
@@ -541,6 +542,12 @@ TEST_CASE("Undoing during a paused change of songs goes on from the same point",
     REQUIRE_FALSE(sala.room->pause());
     const auto paused = sala.playback->status().sample;
 
+    // What a command did to a song that was heard also comes back, and alone.
+    const auto before = sala.bus.snapshot();
+    REQUIRE(sala.bus.execute(SetClipSpeedCommand{before.tracks.front().clips.front().id, 1.1}).ok);
+    REQUIRE(sala.undo().ok);
+    REQUIRE(sala.bus.snapshot() == before);
+
     // The first song still had 2 s to go when the second one covered it.
     REQUIRE(sala.undo().ok);
     sala.turn();
@@ -745,6 +752,18 @@ TEST_CASE("After the last song the app stops, Play starts over and a new song go
     REQUIRE(sala.playback->status().state != Transport::State::playing);
     sala.play();
     sala.hearOnly(0.2f, 2);
+    end(0.2f);
+
+    // A song that can play now goes ahead of the one that is still being read.
+    sala.hold = true;
+    sala.room->add({sala.song("c.wav", 0.35f, 3)});
+    const auto again = generateId();
+    const auto media = *sala.bus.snapshot().queue.front().mediaId;
+    REQUIRE(
+        sala.bus.executeGroup("Repeat", {AddToQueueCommand{again, "a.wav"}, LinkQueueEntryCommand{again, media}}).ok);
+    sala.turn();
+    REQUIRE(sala.kept() == Names{"a.wav", "b.wav", "a.wav", "c.wav"});
+    REQUIRE(sala.now() == "a");
 }
 
 TEST_CASE("When the sound stops because the next file is still being read, it comes back by itself", "[room][wait]")
@@ -771,6 +790,30 @@ TEST_CASE("When the sound stops because the next file is still being read, it co
     REQUIRE(sala.waitUntil([&] { return sala.now() == "b"; }));
     REQUIRE(sala.waitUntil([&] { return sala.hear().getMagnitude(0, block) > 0.2f - tolerance; }));
     sala.hearOnly(0.2f, 1);
+    REQUIRE(sala.room->state().notices.empty());
+}
+
+TEST_CASE("The app stops waiting for a file when an undo takes out all the other songs", "[room][wait]")
+{
+    Sala sala;
+    sala.hold = true;
+    sala.room->add({sala.song("b.wav", 0.2f, 8), sala.song("a.wav", 0.5f, 3)});
+    REQUIRE_FALSE(sala.room->remove(sala.id("b")));
+    sala.hold = false;
+    REQUIRE(sala.waitUntil([&] { return sala.now() == "a"; }));
+    sala.hold = true;
+    REQUIRE(sala.undo().ok);
+    sala.play();
+    while (sala.playback->status().state == Transport::State::playing)
+        sala.hear();
+    REQUIRE(sala.room->state().playback->state == Transport::State::playing);
+    REQUIRE(sala.undo().ok);
+    REQUIRE(sala.next() == Names{"b"});
+    sala.hold = false;
+    REQUIRE(sala.waitUntil([&] { return sala.now() == "b"; }));
+    sala.turn();
+    // The screen had no Pause button any more, so nothing starts by itself.
+    REQUIRE(sala.room->state().playback->state != Transport::State::playing);
     REQUIRE(sala.room->state().notices.empty());
 }
 
@@ -884,6 +927,48 @@ TEST_CASE("Moving and taking out a song before it is read can be undone", "[room
     REQUIRE(sala.next() == Names{"d", "b", "c"});
     REQUIRE(sala.kept() == Names{"a.wav", "d.wav*", "b.wav", "c.wav"});
     sala.hearChange(0.5f, 0.25f, 15);
+}
+
+TEST_CASE("A song that is not read in time stays behind the next one, until the person moves them", "[room][unread]")
+{
+    // It is in the queue all the time, or comes back when the next one already plays.
+    const bool comesBack = GENERATE(false, true);
+    const std::string late = comesBack ? "late.wav" : "late.wav*";
+    Sala sala;
+    sala.add({sala.song("a.wav", 0.5f, 6), sala.song("next.wav", 0.35f, 20)}, 2);
+    // The end of an analysis would also make the app look at the queue.
+    REQUIRE(sala.waitUntil([&] { return sala.nothingRuns(); }));
+    sala.hold = true;
+    sala.room->add({sala.song("late.wav", 0.2f, 5)});
+    const auto first = sala.bus.snapshot().queue.front().id;
+    REQUIRE(sala.bus.execute(MoveInQueueCommand{sala.id("late"), first, !comesBack}).ok);
+    sala.room->add({sala.song("b.wav", 0.25f, 5)});
+    if (comesBack)
+        REQUIRE_FALSE(sala.room->remove(sala.id("late")));
+    sala.play();
+    sala.hearChange(0.5f, 0.35f, 7);
+    if (comesBack)
+        REQUIRE(sala.undo().ok);
+    REQUIRE(sala.kept() == Names{"a.wav", "next.wav", late, "b.wav"});
+    sala.hold = false;
+    REQUIRE(sala.waitUntil([&] { return sala.allReady(); }));
+
+    // The app did that by itself before the undo, and what is heard stays.
+    REQUIRE(sala.undo().ok);
+    REQUIRE(sala.kept() == Names{"a.wav", "next.wav", late});
+    sala.hearOnly(0.35f, 0.5);
+
+    // From the start again, the last word is of the person.
+    REQUIRE_FALSE(sala.room->pause());
+    REQUIRE_FALSE(sala.playback->seek(0));
+    sala.turn();
+    if (comesBack)
+        REQUIRE_FALSE(sala.room->move(sala.id("next"), sala.id("late")));
+    else
+        REQUIRE_FALSE(sala.room->move(sala.id("late"), std::nullopt));
+    sala.room->add({sala.song("c.wav", 0.25f, 5)});
+    REQUIRE(sala.undo().ok);
+    REQUIRE(sala.next() == Names{"late", "next"});
 }
 
 TEST_CASE("A file that did not open leaves no undo that does nothing", "[room][broken]")
