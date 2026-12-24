@@ -1,10 +1,12 @@
 #include "App.h"
 
 #include "ImportJob.h"
+#include "PathUtils.h"
 #include "PlatformFile.h"
 #include "Version.h"
 #include <algorithm>
 #include <iostream>
+#include <utility>
 #include <variant>
 
 namespace deejai
@@ -14,12 +16,12 @@ namespace
 class Window final : public juce::DocumentWindow
 {
   public:
-    Window(const Browser::Options &options, CommandBus &bus, BridgeServices &services)
+    Window(const Browser::Options &options, ProjectSession &session, BridgeServices &services)
         : DocumentWindow("deejAi", juce::Colours::darkslategrey, allButtons)
     {
         setUsingNativeTitleBar(true);
         setResizable(true, false);
-        auto *browser = new AppBrowser(options, bus, services);
+        auto *browser = new AppBrowser(options, session, services);
         setContentOwned(browser, false);
         // On a small screen, the window still leaves room for its title bar.
         const auto *screen = juce::Desktop::getInstance().getDisplays().getPrimaryDisplay();
@@ -36,8 +38,8 @@ class Window final : public juce::DocumentWindow
 };
 } // namespace
 
-AppBrowser::AppBrowser(const Browser::Options &options, CommandBus &session, BridgeServices &offered)
-    : Browser(options), bus(session), services(offered)
+AppBrowser::AppBrowser(const Browser::Options &options, ProjectSession &project, BridgeServices &offered)
+    : Browser(options), session(project), services(offered)
 {
 }
 
@@ -93,8 +95,8 @@ bool AppBrowser::pageAboutToLoad(const juce::String &url)
         return false;
     ++pageLoads;
     // The previous page can no longer finish its drag.
-    if (bus.hasActiveTransaction())
-        bus.commitTransaction();
+    if (session.bus().hasActiveTransaction())
+        session.bus().commitTransaction();
     if (services.jobs != nullptr)
         services.jobs->transactionClosed();
     return true;
@@ -120,21 +122,22 @@ void App::initialise(const juce::String &)
         return;
     }
     sessionFolder = std::make_unique<storage::SessionFolder>(projectDirectory());
+    session->setUnsavedFolder(projectDirectory());
     startJobManager();
     startPlayback();
     startStretches();
     services.jobs = jobs.get();
     services.transport = playback.get();
-    analyses = std::make_unique<media::ProjectAnalyses>(*jobs, bus, projectDirectory(), beatModelPath());
+    analyses = std::make_unique<media::ProjectAnalyses>(*jobs, bus(), session->files(), beatModelPath());
     services.analyses = analyses.get();
     services.chooseMediaFile = [this](auto done) { chooseMediaFile(std::move(done)); };
     services.chooseSongs = [this](auto source, auto done) { chooseSongs(source, std::move(done)); };
     startRoom();
-    window = std::make_unique<Window>(options, bus, services);
+    window = std::make_unique<Window>(options, *session, services);
     songFiles = std::make_unique<SongFiles>(*browser());
     const juce::Component::SafePointer<AppBrowser> target(browser());
-    observer = bus.addObserver([this, target, projectId = bus.snapshot().id](const ChangeEvent &event) {
-        const auto text = juce::String::fromUTF8(encodeChange(bus, event, projectId).c_str());
+    observer = bus().addObserver([this, target, projectId = bus().snapshot().id](const ChangeEvent &event) {
+        const auto text = juce::String::fromUTF8(encodeChange(bus(), event, projectId).c_str());
         juce::MessageManager::callAsync([this, target, revision = event.revision, text] {
             if (target != nullptr)
                 publishChange(*target, revision, text);
@@ -145,16 +148,18 @@ void App::initialise(const juce::String &)
 void App::shutdown()
 {
     messageBox.close();
-    bus.removeObserver(observer);
+    bus().removeObserver(observer);
     roomClock.stopTimer();
     stretchClock.stopTimer();
     chooser.reset();
+    folderChooser.reset();
     songFiles.reset();
     window.reset();
     services.chooseMediaFile = nullptr;
     services.chooseSongs = nullptr;
     services.reviewHistory = nullptr;
     services.room = nullptr;
+    services.project = nullptr;
     services.transport = nullptr;
     services.analyses = nullptr;
     services.jobs = nullptr;
@@ -166,6 +171,9 @@ void App::shutdown()
     analyses.reset();
     // Waits for the running jobs to stop, so nothing can ask for another update afterwards.
     jobs.reset();
+    saver.reset();
+    // A save that is still copying ends first, so the project in the folder that the person chose is whole.
+    session.reset();
     sessionFolder.reset();
     cancelPendingUpdate();
 }
@@ -176,6 +184,18 @@ std::filesystem::path App::beatModelPath()
                                          .getSiblingFile("models/beat_this_final0.onnx")
                                          .getFullPathName()
                                          .toStdString());
+}
+
+std::unique_ptr<ProjectSession> App::createSession()
+{
+    ProjectSession::Options options;
+    options.dispatcher = [](std::function<void()> done) { juce::MessageManager::callAsync(std::move(done)); };
+    return std::make_unique<ProjectSession>(std::move(options));
+}
+
+CommandBus &App::bus() const
+{
+    return session->bus();
 }
 
 AppBrowser *App::browser() const
@@ -234,7 +254,7 @@ void App::reportMissingWebView()
 
 void App::answer(const std::string &request, std::function<void(const juce::String &)> done)
 {
-    handleRequest(bus, request, services,
+    handleRequest(bus(), request, services,
                   [done = std::move(done)](std::string reply) { done(juce::String::fromUTF8(reply.c_str())); });
 }
 
@@ -258,13 +278,12 @@ JobManager::Preparation App::prepareSelfTestJob(const SelfTestJob &)
     return JobError{ErrorCode::JobUnavailable, "job.kind", "Only for the self-test"};
 }
 
-// Until the session UI opens saved projects, each untitled project owns a private directory, and the next time
-// the app opens it deletes this one (SessionFolder).
+// Each untitled project owns a private directory, and the next time the app opens it deletes this one (SessionFolder).
 std::filesystem::path App::projectDirectory() const
 {
     const auto root = juce::File::getSpecialLocation(juce::File::userApplicationDataDirectory)
                           .getChildFile("deejAi/Projects")
-                          .getChildFile(juce::String::fromUTF8(bus.snapshot().id.c_str()));
+                          .getChildFile(juce::String::fromUTF8(bus().snapshot().id.c_str()));
     return media::detail::utf8ToPath(root.getFullPathName().toStdString());
 }
 
@@ -305,10 +324,27 @@ void App::chooseSongs(BridgeServices::SongSource source,
     }
 }
 
-// Not written yet: the acceptance tests come first.
-void App::chooseProjectFolder(const std::string &, std::function<void(std::optional<std::filesystem::path>)> done)
+void App::chooseProjectFolder(const std::string &suggestedName,
+                              std::function<void(std::optional<std::filesystem::path>)> done)
 {
-    done(std::nullopt);
+    const auto &saved = session->projectDirectory();
+    const auto place = saved ? juce::File(juce::String::fromUTF8(storage::pathToUtf8(saved->parent_path()).c_str()))
+                             : juce::File::getSpecialLocation(juce::File::userMusicDirectory);
+    // The window would take what comes after a dot for an extension, and add it to any other name.
+    const auto name = juce::String::fromUTF8(suggestedName.c_str()).replaceCharacter('.', ' ');
+    auto suggestion = place.getChildFile(name);
+    for (int number = 2; suggestion.exists(); ++number)
+        suggestion = place.getChildFile(name + " " + juce::String(number));
+    folderChooser = std::make_unique<juce::FileChooser>(juce::String::fromUTF8("Escolha o nome e o lugar do projeto"),
+                                                        suggestion, "*", true, false, window.get());
+    folderChooser->launchAsync(juce::FileBrowserComponent::saveMode | juce::FileBrowserComponent::canSelectFiles,
+                               [done = std::move(done)](const juce::FileChooser &picker) {
+                                   const auto folder = picker.getResult();
+                                   if (folder == juce::File{})
+                                       done(std::nullopt);
+                                   else
+                                       done(media::detail::utf8ToPath(folder.getFullPathName().toStdString()));
+                               });
 }
 
 void App::startPlayback()
@@ -316,10 +352,7 @@ void App::startPlayback()
     try
     {
         playback = std::make_unique<PlaybackSession>(
-            bus,
-            [directory = projectDirectory()](const std::string &path) {
-                return directory / media::detail::utf8ToPath(path);
-            },
+            bus(), [files = session->files()](const std::string &path) { return files.find(path); },
             [this](const Id &mediaId, double speed) -> std::optional<StretchedFile> {
                 const auto file = stretches != nullptr ? stretches->find(mediaId, speed) : nullptr;
                 return file != nullptr ? std::optional(StretchedFile{file->path, file}) : std::nullopt;
@@ -339,19 +372,18 @@ void App::startStretches()
     if (playback == nullptr)
         return;
     media::ProjectStretches::Options options;
-    options.projectDirectory = projectDirectory();
+    options.projectDirectory = session->files();
     options.onChange = [this] { playback->stretchedChanged(); };
-    stretches = std::make_unique<media::ProjectStretches>(*jobs, bus, std::move(options));
+    stretches = std::make_unique<media::ProjectStretches>(*jobs, bus(), std::move(options));
     stretchClock.startTimerHz(4);
 }
 
 void App::startJobManager()
 {
     JobManager::Options options;
-    options.prepare = [this, directory = projectDirectory()](const JobRequest &request,
-                                                             const CommandBus &current) -> JobManager::Preparation {
+    options.prepare = [this](const JobRequest &request, const CommandBus &current) -> JobManager::Preparation {
         if (std::holds_alternative<ImportJob>(request))
-            return media::prepareImportJob(request, current, directory);
+            return media::prepareImportJob(request, current, session->files().directory());
         if (const auto *analyze = std::get_if<AnalyzeJob>(&request); analyze && analyses)
             return analyses->prepare(*analyze);
         if (const auto *stretch = std::get_if<StretchJob>(&request); stretch && stretches)
@@ -371,22 +403,33 @@ void App::startJobManager()
         if (room != nullptr)
             room->jobChanged(status);
     };
-    jobs = std::make_unique<JobManager>(bus, std::move(options));
+    jobs = std::make_unique<JobManager>(bus(), std::move(options));
 }
 
 void App::startRoom()
 {
     if (playback == nullptr)
         return;
-    room = std::make_unique<room::Room>(bus, *jobs, *playback, *analyses, [this] {
-        if (auto *target = browser())
-            publishRoom(*target);
-    });
+    room = std::make_unique<room::Room>(bus(), *jobs, *playback, *analyses, [this] { roomChanged = true; });
     services.room = room.get();
+    saver = std::make_unique<ProjectSaver>(
+        *session, [this](const std::string &name, auto done) { chooseProjectFolder(name, std::move(done)); },
+        [this] { roomChanged = true; });
+    services.project = saver.get();
     services.reviewHistory = [this](const ProjectSnapshot &current, const ProjectSnapshot &proposed) {
         return room->review(current, proposed);
     };
     roomClock.startTimerHz(10);
+}
+
+// The Sala and the project often change together, and the page hears of both at once.
+void App::updateRoom()
+{
+    room->update();
+    saver->update();
+    if (std::exchange(roomChanged, false))
+        if (auto *target = browser())
+            publishRoom(*target);
 }
 
 void App::jobChanged(const JobStatus &status)

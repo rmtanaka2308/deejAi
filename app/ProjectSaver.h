@@ -5,7 +5,9 @@
 
 #include <filesystem>
 #include <functional>
+#include <memory>
 #include <optional>
+#include <string>
 
 namespace deejai
 {
@@ -30,8 +32,17 @@ class ProjectSaver final : public ProjectControl
     void update();
 
   private:
+    // What to call when the save ends. Empty when another one is still running, and then `done` already knows.
+    ProjectSession::OperationCallback start(const Answer &done);
+    static void refuse(const Answer &done);
+
     ProjectSession &session_;
     const ChooseFolder chooseFolder_;
     const std::function<void()> changed_;
+    bool choosing_ = false, saving_ = false;
+    // The last state that `changed` told about.
+    State told_;
+    // Dies with this object. An answer that arrives later checks it before touching anything.
+    const std::shared_ptr<bool> alive_ = std::make_shared<bool>(true);
 };
 } // namespace deejai

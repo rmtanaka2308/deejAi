@@ -2,9 +2,8 @@ import { useEffect, useRef, useState } from 'react'
 import { Action } from './Action'
 import type { RoomAction, RoomState } from './state'
 
-const options = [
-  ['newProject', 'Novo projeto'], ['openProject', 'Abrir…'], ['saveProject', 'Salvar'], ['saveProjectAs', 'Salvar como…'],
-] as const
+const opening = [['newProject', 'Novo projeto'], ['openProject', 'Abrir…']] as const
+const saving = [['saveProject', 'Salvar'], ['saveProjectAs', 'Salvar como…']] as const
 
 export function Header({ project, blocked, act }: Pick<RoomState, 'project' | 'blocked'> & {
   act: (action: RoomAction) => void
@@ -31,10 +30,11 @@ export function Header({ project, blocked, act }: Pick<RoomState, 'project' | 'b
     {project && <><div className="menu" ref={menu} onKeyDown={event => { if (open && event.key === 'Escape') close() }}
       onBlur={event => { if (event.relatedTarget && !event.currentTarget.contains(event.relatedTarget)) setOpen(false) }}>
       <button type="button" ref={opener} aria-expanded={open} onClick={() => setOpen(!open)}>Projeto</button>
-      <div hidden={!open}>{options.map(([type, label]) =>
+      <div hidden={!open}>{[...project.opens ? opening : [], ...saving].map(([type, label]) =>
         <button type="button" key={type} onClick={() => { close(); act({ type }) }}>{label}</button>)}</div>
     </div>
-    <span className="soft name">{project.name ?? 'Projeto novo'}{project.unsaved && ' · Alterações sem salvar'}</span></>}
+    <span className="soft name">{project.name ?? 'Projeto novo'}{project.saving ? ' · Salvando…'
+      : project.unsaved && ' · Alterações sem salvar'}</span></>}
     <div className="row push">
       <Action blocked={blocked.undo} onClick={() => act({ type: 'undo' })}>Desfazer</Action>
       <Action blocked={blocked.redo} onClick={() => act({ type: 'redo' })}>Refazer</Action>

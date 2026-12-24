@@ -20,6 +20,7 @@
 #include <juce_audio_formats/juce_audio_formats.h>
 #include <numbers>
 #include <thread>
+#include <utility>
 
 namespace
 {
@@ -114,6 +115,7 @@ struct Session
     std::unique_ptr<room::Room> room;
     // What the page receives without asking.
     std::vector<Json> roomEvents;
+    bool roomChanged = false;
     BridgeServices services;
 
     explicit Session(bool withDevice = true)
@@ -155,7 +157,7 @@ struct Session
                 ++asked;
                 done(chosen);
             },
-            [this] { tellPage(); });
+            [this] { roomChanged = true; });
         services.project = saver.get();
         JobManager::Options options;
         options.prepare = [this](const JobRequest &request, const CommandBus &current) {
@@ -241,7 +243,7 @@ struct Session
     }
     void openRoom()
     {
-        room = std::make_unique<room::Room>(bus, *jobs, *playback, *analyses, [this] { tellPage(); });
+        room = std::make_unique<room::Room>(bus, *jobs, *playback, *analyses, [this] { roomChanged = true; });
         services.room = room.get();
         services.reviewHistory = [this](const auto &current, const auto &proposed) {
             return room->review(current, proposed);
@@ -254,6 +256,8 @@ struct Session
         jobs->pump();
         room->update();
         saver->update();
+        if (std::exchange(roomChanged, false))
+            tellPage();
     }
 
     Json send(const Object &request)
@@ -1145,8 +1149,8 @@ TEST_CASE("A save that does not happen says why, and everything stays as it was"
     ProjectSession another;
     session.chosen = toPath(session.child("Em uso"));
     REQUIRE(another.createProject(*session.chosen, {generateId(), "Em uso", rate, 120, {4, 4}}).ok);
-    refused("saveProjectAs", "O projeto desta pasta já está aberto em outra janela do deejAi. Continue na outra "
-                             "janela, feche-a e tente de novo, ou escolha outra pasta.");
+    refused("saveProjectAs", "Este projeto já está aberto em outra janela do deejAi. Feche-a e tente de novo, ou "
+                             "escolha outra pasta.");
 
     session.chosen = toPath(session.child("Fim de tarde"));
     session.diskFull = true;

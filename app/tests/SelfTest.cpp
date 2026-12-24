@@ -111,10 +111,11 @@ class SelfTest final : public deejai::App, private juce::Timer
     {
         stopTimer();
         closeSoon.stopTimer();
+        const auto unsaved = toFile(projectDirectory());
         App::shutdown();
         // Windows refuses to delete an open file, so nothing of the app may still be using one.
-        if (closedHalfway && (hasUnfinishedSong() || !opensAgain() || !savedProject.deleteRecursively() ||
-                              !toFile(projectDirectory()).deleteRecursively()))
+        if (closedHalfway &&
+            (hasUnfinishedSong() || !opensAgain() || !savedProject.deleteRecursively() || !unsaved.deleteRecursively()))
         {
             std::cerr << "The app closed with files of the project still in use, or did not save it whole" << std::endl;
             setApplicationReturnValue(1);
@@ -185,7 +186,7 @@ class SelfTest final : public deejai::App, private juce::Timer
                 std::cerr << "Screen self-test failed (ui/selfTest/testScreen.tsx): " << problem.toString()
                           << std::endl;
         std::cerr << "Self-test failed. Commands ok: " << result["commandsOk"].toString()
-                  << ", revision: " << bus.revision() << ", transaction active: " << bus.hasActiveTransaction()
+                  << ", revision: " << bus().revision() << ", transaction active: " << bus().hasActiveTransaction()
                   << std::endl;
         quit();
     }
@@ -197,14 +198,15 @@ class SelfTest final : public deejai::App, private juce::Timer
         const auto name = deejai::generateId(), track = deejai::generateId();
         const auto file = savedProject.getChildFile("media/" + name + ".wav");
         return file.getParentDirectory().createDirectory().wasOk() && writeSong(file, seconds) &&
-               bus.executeGroup("Song", {deejai::ImportMediaCommand{name, "media/" + name + ".wav",
-                                                                    std::string(64, '0'), seconds * 48000},
-                                         deejai::AddTrackCommand{track, "Song"},
-                                         deejai::CreateClipCommand{.id = deejai::generateId(),
-                                                                   .trackId = track,
-                                                                   .mediaId = name,
-                                                                   .lengthSamples = seconds * 48000,
-                                                                   .speed = 1.04}})
+               bus()
+                   .executeGroup("Song", {deejai::ImportMediaCommand{name, "media/" + name + ".wav",
+                                                                     std::string(64, '0'), seconds * 48000},
+                                          deejai::AddTrackCommand{track, "Song"},
+                                          deejai::CreateClipCommand{.id = deejai::generateId(),
+                                                                    .trackId = track,
+                                                                    .mediaId = name,
+                                                                    .lengthSamples = seconds * 48000,
+                                                                    .speed = 1.04}})
                    .ok;
     }
 
@@ -249,7 +251,7 @@ class SelfTest final : public deejai::App, private juce::Timer
     template <class Send> void publish(deejai::AppBrowser &target, Send send)
     {
         synchronousChange |= inRequest;
-        const bool hide = bus.revision() == 1;
+        const bool hide = bus().revision() == 1;
         if (hide)
             target.setVisible(false);
         send();
@@ -270,7 +272,7 @@ class SelfTest final : public deejai::App, private juce::Timer
     // Goes away with the profile.
     std::filesystem::path projectDirectory() const override
     {
-        return toPath(projects.getChildFile(bus.snapshot().id).getFullPathName());
+        return toPath(projects.getChildFile(bus().snapshot().id).getFullPathName());
     }
 
     // A test may not open the window of the system, so this song takes the place of the choice.
