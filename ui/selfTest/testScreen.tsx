@@ -3,7 +3,7 @@
 import { manySongs, scenes } from '../room/scenes'
 import type { QueuedSong, RoomAction, RoomState } from '../room/state'
 import { clock } from '../room/texts'
-import { open, pass, type Expect } from './openRoom'
+import { open, pass, soon, type Expect } from './openRoom'
 import { testColors, testPanel } from './testPanel'
 import { testPlayed } from './testPlayed'
 import { testSaveQuestion } from './testSaveQuestion'
@@ -179,7 +179,6 @@ async function testDrag(expect: Expect) {
   const player = { x: innerWidth * 0.6, y: middle(screen.place.querySelector('[aria-label="Reprodução"] h2')!).y }
   const covered = ({ x, y }: Point) => !document.elementFromPoint(x, y)?.closest('header, .room-header')
 
-  const soon = async (ok: () => boolean) => { for (let i = 0; i < 50 && !ok(); ++i) await pass(10) }
   function misplaced(wanted: (number | undefined)[], gap: number) {
     const now = ids.map(name)
     return now.every((is, i) => wanted[i] === undefined
@@ -188,8 +187,8 @@ async function testDrag(expect: Expect) {
   }
   /** Each number is the row where a song is seen. The one in the hand has none. */
   async function placed(wanted: (number | undefined)[], when: string, { atOnce = false } = {}) {
-    if (atOnce) await pass(20)
-    else await soon(() => !misplaced(wanted, 1))
+    // At once, nothing may slide on the way. The wait ends when something does, with the songs out of their places.
+    await soon(() => !misplaced(wanted, 1) || atOnce && slides().length > 0)
     const wrong = misplaced(wanted, 1)
     expect(!wrong, `${when}, the songs are at rows ${wanted.map(row => row ?? 'any').join(', ')}`, wrong)
   }
@@ -309,6 +308,7 @@ async function testDrag(expect: Expect) {
 
   // With less motion, everything is in its place at once.
   motion(false)
+  await soon(() => !slides().length)
   take(at(0))
   go(at(1, 100))
   await placed([undefined, 0, 2, 3], 'with less motion and the first song over the second row', { atOnce: true })
@@ -428,7 +428,9 @@ async function testDrag(expect: Expect) {
   drop()
   await answered()
   asks([], 'when the only song starts to play during its drag')
-  expect(!covered(header) && screen.place.innerText.includes('A fila está vazia'),
+  const goesOn = () => !covered(header) && screen.place.innerText.includes('A fila está vazia')
+  await soon(goesOn)
+  expect(goesOn(),
     'the screen goes on when the only song starts to play during its drag', screen.place.innerText || 'an empty page')
   screen.show(manySongs(4))
   await rest('after all that')

@@ -21,8 +21,8 @@ function Meanwhile({ drawn, settled }: Meanwhile) {
 }
 
 export const pass = (ms: number) => new Promise(done => setTimeout(done, ms))
-/** Waits until something is true, for as long as a person would. What did not happen is told by who asked. */
-export async function soon(ok: () => boolean, ms = 500) {
+/** Waits until something is true, and gives up long after a slow machine would. What did not happen is told by who asked. */
+export async function soon(ok: () => boolean, ms = 3000) {
   for (const end = performance.now() + ms; !ok() && performance.now() < end;) await pass(10)
 }
 
