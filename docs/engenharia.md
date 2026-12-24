@@ -234,7 +234,7 @@ O app não fala com nenhuma API de modelo. Ele inicia o Claude Code ou o Codex j
 
 | Agente | Como a ponte conversa | Login | Como recebe as ferramentas |
 | --- | --- | --- | --- |
-| Claude Code | Binário `claude` oficial, sem modificação, em modo stream-json; ou Claude Agent SDK em TypeScript, que é o que o T3 Code usa | `claude auth login`, feito pelo usuário no fluxo da Anthropic | Arquivo de configuração MCP passado na inicialização, apontando para o servidor local do estúdio |
+| Claude Code | Binário `claude` oficial, sem modificação, em modo stream-json; ou Claude Agent SDK em TypeScript, que é o que o T3 Code usa | `claude auth login`, feito pelo usuário no fluxo da Anthropic | Arquivo de configuração MCP passado na inicialização, apontando para o servidor local do estúdio. O token não vai no arquivo: o processo do agente o recebe por variável de ambiente |
 | Codex | `codex app-server`: JSON-RPC 2.0 por stdio, uma mensagem JSON por linha ([documentação](https://learn.chatgpt.com/docs/app-server)) | `codex login` ou “Sign in with ChatGPT” | A ponte lê a lista no servidor MCP do estúdio e a entrega em `thread/start` (`dynamicTools`). O Codex pede cada uso à ponte (`item/tool/call`), que chama o servidor. Ele não recebe o endereço nem o token do estúdio |
 
 No Codex, a ponte usa `initialize`, `thread/start` e `turn/start` para mandar o pedido, `turn/interrupt` para parar, e recebe `item/agentMessage/delta`, `item/started`, `item/completed` e `turn/completed` para mostrar o progresso no chat.
@@ -280,6 +280,7 @@ A IA não ouve o áudio. Para ela mixar, `get_mix_report` devolve números: loud
 
 - O agente roda sem as ferramentas nativas de arquivo e terminal, só com as do app. É o que garante a RNF-06, e a F1-23 testa isso nos dois agentes.
 - O servidor MCP escuta só em 127.0.0.1, com um token gerado a cada sessão.
+- Quando o app para a ponte, quando ela cai e quando o app cai, o agente e o que ele iniciou terminam junto. No Windows quem garante é o sistema (Job Object). No Linux é o grupo de processos da ponte, com dois limites: o app e a ponte caírem no mesmo instante, e um processo que mude de grupo por conta própria.
 - Cada pedido no chat trabalha em um rascunho do projeto e entra no fim como um grupo no desfazer, com o nome do pedido, para desfazer tudo de uma vez ([ADR 0005](adr/0005-pedido-da-ia-em-rascunho.md)).
 
 ## Análise e transições

@@ -23,6 +23,7 @@ export type AgentErrorCode =
   | 'isolation_rejected'
   | 'isolation_blocked'
   | 'bridge_crashed'
+  | 'bridge_not_contained'
   | 'agent_error'
 
 export type AgentError = {

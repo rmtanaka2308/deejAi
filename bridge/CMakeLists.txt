@@ -1,5 +1,6 @@
 add_library(bridge_host STATIC
-    BridgeProcess.cpp)
+    BridgeProcess.cpp
+    ProcessTree.cpp)
 target_include_directories(bridge_host PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}")
 target_link_libraries(bridge_host PUBLIC deejai_juce_base)
 
@@ -13,7 +14,8 @@ if(BUILD_TESTING)
     set_tests_properties(bridge.errors PROPERTIES TIMEOUT 30)
 
     add_executable(bridge_host_tests
-        tests/BridgeCrashTests.cpp)
+        tests/BridgeCrashTests.cpp
+        tests/BridgeShutdownTests.cpp)
     target_link_libraries(bridge_host_tests PRIVATE
         bridge_host
         audio
@@ -21,7 +23,12 @@ if(BUILD_TESTING)
         Catch2::Catch2WithMain)
     target_compile_definitions(bridge_host_tests PRIVATE
         NODE_EXECUTABLE_PATH="${NODE}"
-        BRIDGE_PROCESS_SCRIPT_PATH="${CMAKE_CURRENT_SOURCE_DIR}/process.ts")
-    add_test(NAME bridge.crash COMMAND bridge_host_tests)
+        BRIDGE_PROCESS_SCRIPT_PATH="${CMAKE_CURRENT_SOURCE_DIR}/process.ts"
+        STUCK_BRIDGE_SCRIPT_PATH="${CMAKE_CURRENT_SOURCE_DIR}/tests/fakeStuckBridge.mjs"
+        FAKE_AGENT_SCRIPT_PATH="${CMAKE_CURRENT_SOURCE_DIR}/tests/fakeClaude.mjs")
+    add_test(NAME bridge.crash COMMAND bridge_host_tests "~[shutdown]")
+    add_test(NAME bridge.shutdown COMMAND bridge_host_tests "[shutdown]")
     set_tests_properties(bridge.crash PROPERTIES TIMEOUT 30)
+    # Opens several Node processes, one app at a time.
+    set_tests_properties(bridge.shutdown PROPERTIES TIMEOUT 60)
 endif()

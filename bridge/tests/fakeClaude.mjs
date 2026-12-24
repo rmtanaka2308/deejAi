@@ -1,8 +1,9 @@
 // Speaks the stream-json format described in
 // https://code.claude.com/docs/en/headless and https://code.claude.com/docs/en/agent-sdk/typescript
 import { randomUUID } from 'node:crypto'
-import { readFileSync, writeFileSync } from 'node:fs'
+import { existsSync, readFileSync, writeFileSync } from 'node:fs'
 import { createInterface } from 'node:readline'
+import { startLingeringChild } from './lingeringChild.mjs'
 
 const args = process.argv.slice(2)
 
@@ -13,6 +14,9 @@ function writeJsonLine(payload) {
 if (args.includes('--version') || args.includes('-v')) {
   if (process.env.FAKE_AGENT_VERSION === 'hang') {
     await new Promise(resolve => setTimeout(resolve, 20_000))
+  }
+  if (process.env.FAKE_AGENT_REPORT && process.env.DEEJAI_SESSION) {
+    writeFileSync(`${process.env.FAKE_AGENT_REPORT}.version-check`, '')
   }
   process.stdout.write(`${process.env.FAKE_AGENT_VERSION ?? '2.1.353 (Claude Code)'}\n`)
   process.exit(0)
@@ -38,13 +42,22 @@ if (args[0] === 'auth' && args[1] === 'status') {
   process.exit(loggedOut ? 1 : 0)
 }
 
+// ${VAR} is replaced by the variable's value, or by nothing when its name is a credential's, such as
+// NPM_TOKEN: https://code.claude.com/docs/en/mcp#environment-variable-expansion-in-mcp-json
+function expandVariables(_key, value) {
+  if (typeof value !== 'string') return value
+  return value.replace(/\$\{(\w+)\}/g, (reference, name) =>
+    /TOKEN/i.test(name) ? '' : (process.env[name] ?? reference),
+  )
+}
+
 const mcpConfigIndex = args.indexOf('--mcp-config')
 let mcpConfig = null
 if (mcpConfigIndex >= 0 && args[mcpConfigIndex + 1]) {
   const value = args[mcpConfigIndex + 1]
   mcpConfig = value.trim().startsWith('{')
-    ? JSON.parse(value)
-    : JSON.parse(readFileSync(value, 'utf8'))
+    ? JSON.parse(value, expandVariables)
+    : JSON.parse(readFileSync(value, 'utf8'), expandVariables)
 }
 
 if (process.env.FAKE_AGENT_REPORT) {
@@ -55,6 +68,7 @@ if (process.env.FAKE_AGENT_REPORT) {
         argv: args,
         cwd: process.cwd(),
         mcpConfig,
+        versionCheckSawSession: existsSync(`${process.env.FAKE_AGENT_REPORT}.version-check`),
         envSnapshot: {
           CLAUDECODE: process.env.CLAUDECODE ?? null,
           CLAUDE_CODE_ENTRYPOINT: process.env.CLAUDE_CODE_ENTRYPOINT ?? null,
@@ -73,6 +87,17 @@ if (process.env.FAKE_AGENT_REPORT) {
     ),
     'utf8',
   )
+}
+
+if (process.env.FAKE_AGENT_TREE) {
+  const child = startLingeringChild()
+  child.once('spawn', () => {
+    writeFileSync(
+      process.env.FAKE_AGENT_TREE,
+      JSON.stringify({ bridge: process.ppid, agent: process.pid, child: child.pid }),
+    )
+  })
+  child.unref()
 }
 
 const sessionId = randomUUID()
@@ -181,6 +206,11 @@ async function callTestTool() {
 }
 
 const rl = createInterface({ input: process.stdin, crlfDelay: Infinity })
+rl.on('close', () => {
+  // How the agent reacts when its input ends, which is how the bridge asks it to leave.
+  const stayMs = { slow: 200, ignore: 60_000 }[process.env.FAKE_AGENT_EXIT]
+  if (stayMs) setTimeout(() => {}, stayMs)
+})
 rl.on('line', line => {
   const trimmed = line.trim()
   if (!trimmed) return

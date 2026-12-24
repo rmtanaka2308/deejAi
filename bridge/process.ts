@@ -2,6 +2,7 @@ import { randomBytes } from 'node:crypto'
 import { createServer, type Socket } from 'node:net'
 import { createInterface } from 'node:readline'
 import { checkAgentStatus, startAgentSession } from './index.ts'
+import { removeLeftoverFolders } from './sessionFolder.ts'
 import type {
   AgentCommandOptions,
   AgentKind,
@@ -35,6 +36,20 @@ async function stopActiveSession() {
   if (session) {
     await session.stop().catch(() => {})
   }
+}
+
+// On Linux the app starts the bridge as the leader of its own process group (BridgeProcess.cpp), and what
+// the agent started stays in that group, so the last act of the bridge is to end all of it. A process
+// that left the group escapes this. Windows needs nothing here: the app holds a Job Object.
+function leave(): never {
+  if (process.platform !== 'win32') {
+    try {
+      process.kill(-process.pid, 'SIGKILL')
+    } catch {
+      // Not a group leader: a person or a test started the bridge directly.
+    }
+  }
+  process.exit(0)
 }
 
 function createDispatcher(sendLine: (payload: Record<string, unknown>) => void, onShutdown: () => void) {
@@ -137,7 +152,7 @@ function startStdioWorker() {
   const rl = createInterface({ input: process.stdin, crlfDelay: Infinity })
   const handleLine = createDispatcher(sendLine, () => {
     rl.close()
-    process.exit(0)
+    leave()
   })
   rl.on('line', (line: string) => {
     void handleLine(line)
@@ -145,9 +160,16 @@ function startStdioWorker() {
   rl.once('close', () => {
     if (shuttingDown) return
     shuttingDown = true
-    void stopActiveSession().finally(() => process.exit(0))
+    void stopActiveSession().finally(leave)
   })
   sendLine({ ready: true, pid: process.pid })
+}
+
+// The app connects as soon as the bridge says it is ready. If it crashed in between, nobody else would
+// end the bridge.
+function hostTimeoutMs(): number {
+  const index = process.argv.indexOf('--host-timeout-ms')
+  return index >= 0 ? Number(process.argv[index + 1]) : 15_000
 }
 
 function startLoopbackTcpWorker() {
@@ -190,6 +212,7 @@ function startLoopbackTcpWorker() {
             activeClient = socket
             pendingAuth.delete(socket)
             clearTimeout(authTimer)
+            clearTimeout(hostTimer)
             sendLine({ ok: true, authenticated: true })
             return
           }
@@ -224,8 +247,10 @@ function startLoopbackTcpWorker() {
   // hold the exit until its auth timer fires; destroy them first.
   const closeServerAndExit = () => {
     for (const pending of pendingAuth) pending.destroy()
-    server.close(() => process.exit(0))
+    server.close(leave)
   }
+
+  const hostTimer = setTimeout(closeServerAndExit, hostTimeoutMs())
 
   server.listen(0, '127.0.0.1', () => {
     const addr = server.address()
@@ -239,7 +264,7 @@ function startLoopbackTcpWorker() {
 process.on('SIGTERM', () => {
   if (shuttingDown) return
   shuttingDown = true
-  void stopActiveSession().finally(() => process.exit(0))
+  void stopActiveSession().finally(leave)
 })
 
 if (process.argv.includes('--tcp')) {
@@ -247,3 +272,5 @@ if (process.argv.includes('--tcp')) {
 } else {
   startStdioWorker()
 }
+// After the ready line, so that the app never waits for it.
+setImmediate(removeLeftoverFolders)

@@ -1,6 +1,5 @@
-import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
-import { tmpdir } from 'node:os'
-import { join, resolve } from 'node:path'
+import { existsSync } from 'node:fs'
+import { join } from 'node:path'
 import type { McpServerTarget } from './types.ts'
 
 export type ValidatedMcpTarget = {
@@ -9,10 +8,10 @@ export type ValidatedMcpTarget = {
   serverName: string
 }
 
-export type EphemeralPath = {
-  path: string
-  cleanup(): void
-}
+// Hands the session token to Claude Code without writing it to a file. The name must not look like a
+// credential, because Claude Code may replace those with nothing:
+// https://code.claude.com/docs/en/mcp#environment-variable-expansion-in-mcp-json
+export const SESSION_TOKEN_VAR = 'DEEJAI_SESSION'
 
 export function assertLoopbackMcpTarget(mcp: McpServerTarget): ValidatedMcpTarget {
   let parsed: URL
@@ -35,49 +34,6 @@ export function assertLoopbackMcpTarget(mcp: McpServerTarget): ValidatedMcpTarge
     throw new Error(`Invalid MCP server name: ${serverName}`)
   }
   return { url: mcp.url, token: mcp.token, serverName }
-}
-
-function isSameOrChildPath(candidate: string, parent: string): boolean {
-  const normCandidate = resolve(candidate).toLowerCase()
-  const normParent = resolve(parent).toLowerCase()
-  if (normCandidate === normParent) return true
-  const sep = process.platform === 'win32' ? '\\' : '/'
-  const prefix = normParent.endsWith(sep) ? normParent : `${normParent}${sep}`
-  return normCandidate.startsWith(prefix)
-}
-
-function safeRemoveDir(dir: string) {
-  try {
-    rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
-  } catch {
-    // Best-effort cleanup if the OS briefly holds a directory handle.
-  }
-}
-
-export function createIsolatedWorkspace(prefix: string, projectDir?: string): EphemeralPath {
-  const cwd = mkdtempSync(join(tmpdir(), `deejai-bridge-${prefix}-`))
-  if (projectDir && isSameOrChildPath(cwd, projectDir)) {
-    safeRemoveDir(cwd)
-    throw new Error('Isolated bridge working directory must not reside inside the project directory.')
-  }
-  return {
-    path: cwd,
-    cleanup() {
-      safeRemoveDir(cwd)
-    },
-  }
-}
-
-export function writeEphemeralMcpConfig(config: Record<string, unknown>): EphemeralPath {
-  const dir = mkdtempSync(join(tmpdir(), 'deejai-mcp-'))
-  const filePath = join(dir, 'mcp.json')
-  writeFileSync(filePath, JSON.stringify(config, null, 2), 'utf8')
-  return {
-    path: filePath,
-    cleanup() {
-      safeRemoveDir(dir)
-    },
-  }
 }
 
 // How the person signs in to Claude Code: https://code.claude.com/docs/en/env-vars
@@ -113,9 +69,10 @@ const CLAUDE_KEPT_VARS = new Set(
   ].map(name => `CLAUDE_CODE_${name}`),
 )
 
-function shouldStripClaudeSessionVar(key: string): boolean {
+function shouldStripSessionVar(key: string): boolean {
   const upper = key.toUpperCase()
-  if (upper === 'CLAUDECODE') return true
+  // The app itself may have been opened by a program that belongs to another session.
+  if (upper === 'CLAUDECODE' || upper === SESSION_TOKEN_VAR) return true
   return upper.startsWith('CLAUDE_CODE_') && !CLAUDE_KEPT_VARS.has(upper)
 }
 
@@ -125,7 +82,7 @@ export function buildChildEnv(
 ): Record<string, string | undefined> {
   const env: Record<string, string | undefined> = {}
   for (const [key, value] of Object.entries(baseEnv)) {
-    if (shouldStripClaudeSessionVar(key)) continue
+    if (shouldStripSessionVar(key)) continue
     env[key] = value
   }
   if (!overrides) return env
