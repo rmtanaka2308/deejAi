@@ -23,7 +23,7 @@ it.each([
     'Arraste arquivos ou uma pasta para cá. A Sala escolhe a ordem e mistura as músicas.',
     'Adicionar músicas…', 'Adicionar pasta…']],
   ['preparing', ['Preparando 2 de 4 músicas…',
-    'Estamos identificando o ritmo para fazer as trocas. Maré já pode tocar.', 'Tocar', 'Fila · 3', 'Preparando…']],
+    'Estamos lendo os arquivos. Maré já pode tocar.', 'Tocar', 'Fila · 3', 'Preparando…']],
   ['mixing', ['Trocando · faltam 6 segundos', 'Maré → Lume', 'Nina Sul → Caio Luz', 'Em andamento',
     'Troca de graves · 16 segundos', '00:10 / 00:16', 'Pausar', 'Fila · 2']],
   ['error', ['Retiramos Farol.wav da fila porque o arquivo não abriu. Maré continua tocando.',
@@ -158,6 +158,28 @@ it.each([1, 10, 100])('keeps whole names and all controls with %i songs', count 
   if (count > 1) expect(page.text).toContain('Transição · subida · 3 s')
   expect(page.html.match(/<li[ >]/g)).toHaveLength(count)
   expect(css).not.toMatch(/ellipsis|line-clamp/)
+})
+
+it('hides each part that the state does not bring', () => {
+  const { first, firstEmpty } = scenes
+  const page = show(first.state)
+  for (const content of ['Sala', 'Desfazer', 'Refazer', 'Tocando agora', 'Fila · 3', 'Adicionar pasta…', 'Mover'])
+    expect(page.text).toContain(content)
+  expect(page.text).not.toMatch(/projeto|salv|sugest|ordem automática/i)
+  const nothing = show(firstEmpty.state).text
+  expect(nothing).toContain('Arraste arquivos ou uma pasta para cá. A Sala mistura as músicas.')
+  expect(nothing).not.toMatch(/projeto|ordem/i)
+  // One part does not depend on another.
+  expect(show({ ...first.state, automaticOrder: true }).text).toMatch(/Ordem automática(?!.*sugestões)/)
+})
+
+it('says that files are being dragged in, and is marked while the state says so', () => {
+  const page = show(playing.state)
+  expect(page.dragIn(['text/plain'])).toEqual([])
+  expect(page.dragIn(['Files'])).toEqual([{ type: 'addDragged' }])
+  const marked = /^<div class="[^"]*\bdropping\b/
+  expect(page.html).not.toMatch(marked)
+  expect(show({ ...playing.state, dropping: true }).html).toMatch(marked)
 })
 
 it('takes colors, spaces and sizes from the tokens only', () => {

@@ -27,7 +27,8 @@ function Preparing({ playback, queue }: Pick<RoomState, 'playback' | 'queue'>) {
   const songs = playback ? 1 : 0
   return <div className="stack">
     <h2 className="title">Preparando {queue.filter(s => s.ready).length + songs} de {queue.length + songs} músicas…</h2>
-    <p>Estamos identificando o ritmo para fazer as trocas.{playback && ` ${playback.song.name} já pode tocar.`}</p>
+    {/* Back to the approved text about the beat when the songs change in time with it (PR 6 of ADR 0010). */}
+    <p>Estamos lendo os arquivos.{playback && ` ${playback.song.name} já pode tocar.`}</p>
   </div>
 }
 
@@ -65,7 +66,8 @@ export function Player({ playback, queue, blocked, act }: Pick<RoomState, 'playb
           <span aria-hidden="true">▶ </span>Tocar</Action>}
       {started && <>
         <Action blocked={blocked.next} onClick={() => act({ type: 'next' })}>Próxima<span aria-hidden="true"> ›</span></Action>
-        <span className="number accent">{clock(now)}{end !== undefined && ' / ' + clock(end)}</span>
+        {/* The same length that is written in words above. */}
+        <span className="number accent">{clock(now)}{end !== undefined && ' / ' + clock(mix?.transition.seconds ?? end)}</span>
       </>}
     </div>
   </section>
