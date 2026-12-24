@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { spawn } from 'node:child_process'
-import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { createConnection } from 'node:net'
 import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
@@ -18,6 +18,7 @@ import {
   type BridgeEvent,
 } from '../index.ts'
 import { classifyAgentErrorText, outOfCreditError } from '../errors.ts'
+import { findAgentProgram } from '../program.ts'
 import { startFakeMcpServer } from './fakeMcpServer.ts'
 
 const here = dirname(fileURLToPath(import.meta.url))
@@ -1253,4 +1254,259 @@ test('buildChildEnv: nao apaga as variaveis que escolhem o login da pessoa por n
   assert.deepEqual(Object.fromEntries(Object.keys(login).map(key => [key, cleaned[key]])), login)
   assert.equal(cleaned.CLAUDE_CODE_USE_POWERSHELL_TOOL, undefined)
   assert.equal(cleaned.CLAUDE_CODE_MESSAGING_TOKEN, undefined)
+})
+
+function findProgram(agent: AgentKind, pathValue: string): { command?: string; error?: { code: string } } {
+  return findAgentProgram(agent, { Path: pathValue }, 'win32')
+}
+
+function writeFiles(root: string, files: Record<string, string>) {
+  for (const [name, content] of Object.entries(files)) {
+    mkdirSync(dirname(join(root, name)), { recursive: true })
+    writeFileSync(join(root, name), content, 'utf8')
+  }
+}
+
+const EXE = 'MZ fake executable'
+// What npm leaves in bin/claude.exe when it skips the install script, the default since npm 12.
+const PLACEHOLDER = 'echo "Error: claude native binary not installed." >&2\n'
+const manifest = (name: string) => JSON.stringify({ name, version: '1.0.0' })
+const CLAUDE = 'node_modules/@anthropic-ai/claude-code'
+const CODEX = 'node_modules/@openai/codex'
+const CODEX_EXE = 'vendor/x86_64-pc-windows-msvc/bin/codex.exe'
+const claudePackage = (exe: string, root = '') => ({
+  [`${root}${CLAUDE}/package.json`]: manifest('@anthropic-ai/claude-code'),
+  [`${root}${CLAUDE}/bin/claude.exe`]: exe,
+})
+
+// The launchers written by https://github.com/npm/cmd-shim and https://github.com/pnpm/cmd-shim
+const npmHead =
+  '@ECHO off\r\nGOTO start\r\n:find_dp0\r\nSET dp0=%~dp0\r\nEXIT /b\r\n:start\r\nSETLOCAL\r\nCALL :find_dp0\r\n'
+const npmExeShim = (target: string) => `${npmHead}"%dp0%\\${target}"   %*\r\n`
+const npmNodeShim = (target: string) =>
+  `${npmHead}\r\nIF EXIST "%dp0%\\node.exe" (\r\n  SET "_prog=%dp0%\\node.exe"\r\n) ELSE (\r\n  SET "_prog=node"\r\n  SET PATHEXT=%PATHEXT:;.JS;=;%\r\n)\r\n\r\n` +
+  `endLocal & goto #_undefined_# 2>NUL || title %COMSPEC% & "%_prog%"  "%dp0%\\${target}" %*\r\n`
+const pnpmExeShim = (target: string) => `@SETLOCAL\r\n@"%~dp0\\${target}"   %*\r\n`
+const pnpmNodeShim = (target: string) =>
+  `@SETLOCAL\r\n@IF EXIST "%~dp0\\node.exe" (\r\n  "%~dp0\\node.exe"  "%~dp0\\${target}" %*\r\n) ELSE (\r\n` +
+  `  @SET PATHEXT=%PATHEXT:;.JS;=;%\r\n  node  "%~dp0\\${target}" %*\r\n)\r\n`
+const CLAUDE_TARGET = 'node_modules\\@anthropic-ai\\claude-code\\bin\\claude.exe'
+const CODEX_TARGET = 'node_modules\\@openai\\codex\\bin\\codex.js'
+
+test('Windows: acha o programa de verdade por tras dos atalhos do npm e do pnpm, e o do WinGet no PATH', async () => {
+  const store = 'global/v11/abc'
+  const winStore = '..\\global\\v11\\abc'
+  const layouts: Array<{ name: string; agent: AgentKind; dir: string; files: Record<string, string>; exe: string }> = [
+    {
+      name: 'npm, claude',
+      agent: 'claude',
+      dir: 'npm',
+      files: { 'npm/claude.cmd': npmExeShim(CLAUDE_TARGET), ...claudePackage(EXE, 'npm/') },
+      exe: `npm/${CLAUDE}/bin/claude.exe`,
+    },
+    {
+      name: 'npm 12, claude sem o passo de instalacao',
+      agent: 'claude',
+      dir: 'npm',
+      files: {
+        'npm/claude.cmd': npmExeShim(CLAUDE_TARGET),
+        ...claudePackage(PLACEHOLDER, 'npm/'),
+        [`npm/${CLAUDE}/node_modules/@anthropic-ai/claude-code-win32-x64/package.json`]: manifest(
+          '@anthropic-ai/claude-code-win32-x64',
+        ),
+        [`npm/${CLAUDE}/node_modules/@anthropic-ai/claude-code-win32-x64/claude.exe`]: EXE,
+      },
+      exe: `npm/${CLAUDE}/node_modules/@anthropic-ai/claude-code-win32-x64/claude.exe`,
+    },
+    {
+      name: 'npm, codex',
+      agent: 'codex',
+      dir: 'npm',
+      files: {
+        'npm/codex.cmd': npmNodeShim(CODEX_TARGET),
+        [`npm/${CODEX}/package.json`]: manifest('@openai/codex'),
+        [`npm/${CODEX}/bin/codex.js`]: '',
+        // The platform package is an npm alias, so its own name is still @openai/codex.
+        [`npm/${CODEX}/node_modules/@openai/codex-win32-x64/package.json`]: manifest('@openai/codex'),
+        [`npm/${CODEX}/node_modules/@openai/codex-win32-x64/${CODEX_EXE}`]: EXE,
+      },
+      exe: `npm/${CODEX}/node_modules/@openai/codex-win32-x64/${CODEX_EXE}`,
+    },
+    {
+      name: 'pnpm, claude',
+      agent: 'claude',
+      dir: 'bin',
+      files: { 'bin/claude.cmd': pnpmExeShim(`${winStore}\\${CLAUDE_TARGET}`), ...claudePackage(EXE, `${store}/`) },
+      exe: `${store}/${CLAUDE}/bin/claude.exe`,
+    },
+    {
+      name: 'pnpm, codex',
+      agent: 'codex',
+      dir: 'bin',
+      files: {
+        'bin/codex.cmd': pnpmNodeShim(`${winStore}\\${CODEX_TARGET}`),
+        [`${store}/${CODEX}/package.json`]: manifest('@openai/codex'),
+        [`${store}/${CODEX}/bin/codex.js`]: '',
+        [`${store}/node_modules/@openai/codex-win32-x64/package.json`]: manifest('@openai/codex'),
+        [`${store}/node_modules/@openai/codex-win32-x64/${CODEX_EXE}`]: EXE,
+      },
+      exe: `${store}/node_modules/@openai/codex-win32-x64/${CODEX_EXE}`,
+    },
+    // WinGet links an .exe in this folder: winget-cli, src/AppInstallerCLICore/PortableInstaller.cpp
+    ...(['claude', 'codex'] as const).map(agent => ({
+      name: `WinGet, ${agent}`,
+      agent,
+      dir: 'WinGet/Links',
+      files: { [`WinGet/Links/${agent}.exe`]: EXE },
+      exe: `WinGet/Links/${agent}.exe`,
+    })),
+  ]
+  for (const { name, agent, dir, files, exe } of layouts) {
+    const root = makeTempDir('programa')
+    try {
+      writeFiles(root, files)
+      const found = findProgram(agent, `${join(root, 'vazia')};"${join(root, dir)}"`)
+      assert.equal(found.error, undefined, name)
+      assert.equal(realpathSync(found.command ?? ''), realpathSync(join(root, exe)), name)
+    } finally {
+      rmSync(root, { recursive: true, force: true })
+    }
+  }
+})
+
+test('Windows: atalho que aponta para algo inesperado e recusado', async () => {
+  const other = { 'outro/claude.exe': EXE, 'outro/package.json': manifest('outro') }
+  const refused: Record<string, Record<string, string>> = {
+    'outro programa': { 'claude.cmd': npmExeShim('outro\\claude.exe'), ...other },
+    'pacote com outro nome': {
+      'claude.cmd': npmExeShim(CLAUDE_TARGET),
+      ...claudePackage(EXE),
+      [`${CLAUDE}/package.json`]: manifest('outro'),
+    },
+    'comando solto': { 'claude.cmd': '@powershell -Command "echo oi" & claude.exe %*\r\n', ...claudePackage(EXE) },
+    'arquivo .bat': { 'claude.bat': '@echo oi\r\n', ...claudePackage(EXE) },
+    'programa que nao e executavel': { 'claude.cmd': npmExeShim(CLAUDE_TARGET), ...claudePackage(PLACEHOLDER) },
+  }
+  for (const [name, files] of Object.entries(refused)) {
+    const root = makeTempDir('atalho')
+    try {
+      writeFiles(root, files)
+      const found = findProgram('claude', root)
+      assert.equal(found.command, undefined, name)
+      assert.equal(found.error?.code, 'windows_cmd_unsupported', name)
+      // A good install later in the PATH still counts.
+      writeFiles(root, { 'boa/claude.exe': EXE })
+      const next = findProgram('claude', `${root};${join(root, 'boa')}`)
+      assert.equal(next.command, join(root, 'boa', 'claude.exe'), name)
+    } finally {
+      rmSync(root, { recursive: true, force: true })
+    }
+  }
+  // pnpm launchers do leave their folder, so what counts is the package name and a real program.
+  const root = makeTempDir('fora')
+  try {
+    writeFiles(root, {
+      'a/b/claude.cmd': pnpmExeShim(`..\\..\\longe\\${CLAUDE_TARGET}`),
+      ...claudePackage(EXE, 'longe/'),
+    })
+    const search = () => findProgram('claude', join(root, 'a', 'b'))
+    assert.equal(search().command, join(root, 'longe', CLAUDE, 'bin', 'claude.exe'))
+    writeFiles(root, { [`longe/${CLAUDE}/package.json`]: manifest('outro') })
+    assert.equal(search().error?.code, 'windows_cmd_unsupported')
+  } finally {
+    rmSync(root, { recursive: true, force: true })
+  }
+  // A relative entry would run whatever sits in the current folder.
+  assert.equal(findProgram('claude', '.;bin;').error?.code, 'agent_not_installed')
+})
+
+test('claude: conversa usando o programa achado no PATH, sem rodar o atalho', async () => {
+  const root = makeTempDir('path')
+  const windows = process.platform === 'win32'
+  const marker = join(root, 'atalho-rodou.txt')
+  const exe = windows ? `${CLAUDE}/bin/claude.exe` : 'claude'
+  writeFiles(root, windows ? claudePackage('') : {})
+  if (windows) {
+    writeFileSync(join(root, 'claude.cmd'), `${npmExeShim(CLAUDE_TARGET)}echo x>"${marker}"\r\n`, 'utf8')
+  }
+  copyFileSync(process.execPath, join(root, exe))
+  const run = await startWithReport('claude', { PATH: root }, { command: undefined })
+  try {
+    await (await run.started).sendPrompt('oi')
+    await run.waitFor(e => e.type === 'turn_completed')
+    assert.equal(existsSync(marker), false)
+  } finally {
+    await run.close()
+    rmSync(root, { recursive: true, force: true })
+  }
+})
+
+test('Versao: programa antigo pede para atualizar, e isso e diferente de nao estar instalado', async () => {
+  // --permission-prompts exists since 2.1.259: https://code.claude.com/docs/en/cli-reference
+  const old = fakeAgentOptions('claude', { FAKE_AGENT_VERSION: '2.1.258 (Claude Code)' })
+  const oldCodex = fakeAgentOptions('codex', { FAKE_CODEX_ISOLATION: 'old_version' })
+  for (const [agent, options, minimum] of [
+    ['claude', old, '2.1.259'],
+    // Compared as numbers, not as text.
+    ['claude', fakeAgentOptions('claude', { FAKE_AGENT_VERSION: '2.0.999 (Claude Code)' }), '2.1.259'],
+    ['codex', oldCodex, '0.180.0'],
+  ] as const) {
+    const status = await checkAgentStatus(agent, options)
+    assert.equal(status.available, false, agent)
+    assert.equal(status.error?.code, 'agent_outdated', agent)
+    assert.ok(status.error?.hint.includes(minimum), agent)
+    assert.match(status.error?.hint ?? '', /Atualize/)
+  }
+
+  const run = await startWithReport('claude', { FAKE_AGENT_VERSION: '2.1.258 (Claude Code)' })
+  try {
+    await assert.rejects(run.started)
+    assert.deepEqual(run.events.map(e => (e.type === 'error' ? e.error.code : e.type)), ['agent_outdated'])
+    // Refused before the conversation starts, so the fake never wrote its report.
+    assert.throws(() => run.report())
+  } finally {
+    await run.close()
+  }
+
+  // An unknown format passes, as in Codex: the isolation is still checked before the first answer.
+  for (const version of ['2.1.259 (Claude Code)', '2.1.1000 (Claude Code)', '2.10.0', '3.0.0', 'versao nova']) {
+    const status = await checkAgentStatus('claude', fakeAgentOptions('claude', { FAKE_AGENT_VERSION: version }))
+    assert.equal(status.loggedIn, true, version)
+  }
+})
+
+for (const agent of ['claude', 'codex'] as const) test(`Versao: ${agent} que nao responde nao trava a ponte`, async () => {
+  const env: Record<string, string> =
+    agent === 'claude' ? { FAKE_AGENT_VERSION: 'hang' } : { FAKE_CODEX_ISOLATION: 'hang' }
+  const options = { ...fakeAgentOptions(agent, env), versionCheckTimeoutMs: 300 }
+  const startedAt = Date.now()
+  const status = await checkAgentStatus(agent, options)
+  assert.equal(status.available, false)
+  assert.equal(status.error?.code, 'agent_not_responding')
+
+  const run = await startWithReport(agent, env, { versionCheckTimeoutMs: 300 })
+  try {
+    await assert.rejects(run.started)
+    const errors = run.events.flatMap(e => (e.type === 'error' ? [e.error] : []))
+    assert.deepEqual(errors.map(e => e.code), ['agent_not_responding'])
+    assert.match(errors[0].hint, /Tente de novo/)
+    assert.ok(Date.now() - startedAt < 5000)
+  } finally {
+    await run.close()
+  }
+})
+
+test('Windows: sem Git Bash nem PowerShell, a pessoa sabe o que instalar', async () => {
+  const run = await startWithReport('claude', { FAKE_AGENT_MODE: 'no_shell' })
+  try {
+    await run.started
+    await run.waitFor(e => e.type === 'stopped')
+    const errors = run.events.flatMap(e => (e.type === 'error' ? [e.error] : []))
+    assert.deepEqual(errors.map(e => e.code), ['windows_shell_missing'])
+    assert.match(errors[0].hint, /Git/)
+  } finally {
+    await run.close()
+  }
+  const git = { CLAUDE_CODE_GIT_BASH_PATH: 'D:\\Git\\bin\\bash.exe' }
+  assert.equal(buildChildEnv(undefined, git).CLAUDE_CODE_GIT_BASH_PATH, git.CLAUDE_CODE_GIT_BASH_PATH)
 })

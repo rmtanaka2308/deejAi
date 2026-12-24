@@ -7,6 +7,7 @@ add_library(core
     CommandBus.cpp
     DraftConflicts.cpp
     Draft.cpp
+    DraftSession.cpp
     JobManager.cpp
     ThreadPriority.cpp)
 target_include_directories(core PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}")
