@@ -348,7 +348,7 @@ O app calcula as sugestões sozinho, sem Claude nem Codex, como as outras sugest
 2. **Conferência com stems, só nos melhores pares**, porque separar é lento: a música da voz tem voz clara e contínua; a da base tem trechos longos sem voz; as frases das duas têm o mesmo tamanho em blocos de 16 ou 32 batidas.
 3. **Lista com nota e motivo**, por exemplo “voz de X sobre a base de Y: velocidade quase igual, tom combina subindo 1 semitom”, com uma prévia de 20 a 30 s preparada antes de tocar.
 
-Os votos (RF-33) podem guardar os mashups que funcionaram, como já guardam as combinações de músicas.
+Quando os votos chegarem (RF-33, fase 2), eles podem guardar os mashups que funcionaram, como farão com as combinações de músicas.
 
 ## Sala simples (MVP)
 
