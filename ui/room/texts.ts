@@ -21,6 +21,13 @@ export const suggestionsOff = 'Sugestões desligadas. A fila continua em ordem a
 
 export const seconds = (count: number) => count + (count === 1 ? ' segundo' : ' segundos')
 
+/** A time in words, for who hears the screen. */
+export function longTime(total: number) {
+  const minutes = Math.floor(total / 60), rest = Math.floor(total % 60)
+  const words = minutes ? [minutes + (minutes === 1 ? ' minuto' : ' minutos')] : []
+  return [...words, ...rest || !minutes ? [seconds(rest)] : []].join(' e ')
+}
+
 export function longTransition(transition: CurrentTransition) {
   const { name } = transitions[transition.type]
   return transition.seconds ? name + ' · ' + seconds(transition.seconds) : name

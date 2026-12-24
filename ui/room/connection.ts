@@ -1,6 +1,9 @@
 import { createClient, errorMessage, type Transport } from '../commands'
 import type { ErrorCode, Request, Response, RoomOperation, RoomStatus, TransportStatus } from '../contract.generated'
+import { seekWaits } from './rules'
 import type { Notice, Playback, RoomAction, RoomState } from './state'
+
+type Sound = Pick<TransportStatus, 'sample' | 'sampleRate'>
 
 /** The next value, made of the parts of the old one that say the same. Items with an id are found by it. */
 function reuse<T>(old: unknown, next: T): T {
@@ -16,10 +19,10 @@ function reuse<T>(old: unknown, next: T): T {
   return (Array.isArray(next) ? pairs.map(([, value]) => value) : Object.fromEntries(pairs)) as T
 }
 
-function place({ state, song, startSample, mix }: NonNullable<RoomStatus['playback']>, sound?: TransportStatus): Playback {
+function place({ state, song, startSample, mix }: NonNullable<RoomStatus['playback']>, sound?: Sound): Playback {
   const seconds = (from: number, to: number) => sound ? Math.max(0, to - from) / sound.sampleRate : 0
   const now = sound?.sample ?? 0
-  const playback: Playback = { state, song, position: state === 'stopped' ? 0 : seconds(startSample, now) }
+  const playback: Playback = { state, song, position: seconds(startSample, now) }
   if (mix) {
     const total = seconds(mix.startSample, mix.endSample)
     playback.mix = {
@@ -58,7 +61,10 @@ export function createRoom(transport: Transport) {
   const client = createClient(transport)
   let active = false, reading = false, polling = false
   let status: RoomStatus | undefined
-  let sound: TransportStatus | undefined
+  let sound: Sound | undefined
+  let sampleRate = 0
+  /** Counts the jumps, because a reading from before one of them tells an old position. */
+  let jumps = 0
   let state: RoomState | undefined
   let notify = () => {}
   let timer: ReturnType<typeof setTimeout> | undefined
@@ -85,32 +91,39 @@ export function createRoom(transport: Transport) {
     if (refusal?.id === 'reading') refusal = undefined
     // The answer to an action and the event may come in any order.
     if (!status || next.revision > status.revision) {
-      // Back to an earlier song: until the next reading, the last one would put the sound after the end of this song.
-      if ((next.playback?.startSample ?? 0) < (status?.playback?.startSample ?? 0)) sound = undefined
+      // Back to an earlier song, or to the start: until the next reading, the last one would put the sound after it.
+      const back = (next.playback?.startSample ?? 0) < (status?.playback?.startSample ?? 0)
+      if (back || next.playback?.state === 'stopped' && status?.playback?.state !== 'stopped') sound = undefined
       status = reuse(status, next)
       follow()
     }
     draw()
   }
 
+  function hear(response: Response) {
+    if (!response.ok || !response.transport) return
+    sound = response.transport
+    sampleRate = sound.sampleRate
+  }
+
   const visible = () => document.visibilityState === 'visible'
   function follow(ms = 0) {
     clearTimeout(timer)
-    if (active && visible() && status?.playback && status.playback.state !== 'stopped') timer = setTimeout(poll, ms)
+    if (active && visible() && status?.playback) timer = setTimeout(poll, ms)
   }
   async function poll() {
     if (polling) return
     polling = true
-    const asked = status
+    const asked = status, jump = jumps
     try {
       const response = await client.readTransport()
-      if (response.ok && response.transport) sound = response.transport
+      if (jump === jumps) hear(response)
       draw()
     } catch { /* The next reading may work. */ }
     polling = false
-    // A pause only needs one reading, but it must start after the pause.
+    // While the sound stands still one reading is enough, but it must start after the pause or the jump.
     if (status?.playback?.state === 'playing') follow(50)
-    else if (asked !== status) follow()
+    else if (asked !== status || jump !== jumps) follow()
   }
 
   function refuse(code: ErrorCode, message = errorMessage(code), id = 'refusal-' + ++refusals) {
@@ -129,7 +142,27 @@ export function createRoom(transport: Transport) {
     reading = false
   }
 
+  /** Goes to a point of the song that plays. The bar stays there while the engine does not answer. */
+  async function seek({ songId, seconds }: Extract<RoomAction, { type: 'seek' }>) {
+    if (!sampleRate || !status?.playback || status.playback.song.id !== songId || seekWaits(status)) return
+    const sample = status.playback.startSample + Math.round(seconds * sampleRate)
+    const jump = ++jumps
+    sound = { sample, sampleRate }
+    refusal = undefined
+    draw()
+    let response: Response | undefined
+    try { response = await client.ask({ op: 'seek', sample }) } catch { /* Told below. */ }
+    if (!response?.ok) {
+      refuse(response?.error.code ?? 'InternalError')
+      // The sound is still where it was.
+      return follow()
+    }
+    if (jump === jumps) hear(response)
+    draw()
+  }
+
   async function act(action: RoomAction) {
+    if (action.type === 'seek') return seek(action)
     if (action.type === 'dismissNotice' && action.noticeId === refusal?.id) {
       refusal = undefined
       draw()

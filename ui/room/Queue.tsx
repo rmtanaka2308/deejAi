@@ -2,6 +2,7 @@ import { memo, useId } from 'react'
 import { Action } from './Action'
 import { Editor } from './Editor'
 import { Notices } from './Notices'
+import { Ring } from './Ring'
 import { clock, longTransition, shortTransition, suggestionsOff, transitions } from './texts'
 import type { QueuedSong, RoomAction, RoomState } from './state'
 import { Suggestion } from './Suggestion'
@@ -19,7 +20,7 @@ export function AddSongs({ act, primary }: Act & { primary?: boolean }) {
   </>
 }
 
-/** Drawn again only when its own song or place changes, so moving one song does not draw 100. */
+/** Drawn again only when its own song or place changes, so what happens to one song does not draw 100. */
 const Row = memo(function Row({ song, place, moving, lifted, editing, handlers, act }: Act & {
   song: QueuedSong, place: number
   /** How to move it with the keys, only while it is being moved. */
@@ -34,7 +35,7 @@ const Row = memo(function Row({ song, place, moving, lifted, editing, handlers, 
   const { id, name, artist, transition, blocked } = song
   const move = blocked ? undefined : handlers(song)
   const look = lifted ? ' moving lifted' : moving ? ' moving' : ''
-  return <li className={'row line track' + (move ? ' loose' : '') + look} data-song={id} {...move?.row}>
+  return <li className={'row line' + (move ? ' loose' : '') + look} data-song={id} {...move?.row}>
     <span className="number">{String(place).padStart(2, '0')}</span>
     <div className="grow name"><strong>{name}</strong>{artist && ' · ' + artist}
       {song.fixed && <small> · Posição fixa</small>}
@@ -42,7 +43,7 @@ const Row = memo(function Row({ song, place, moving, lifted, editing, handlers, 
       {(blocked || moving) && <small className="below" id={help}>{blocked ?? moving}</small>}
     </div>
     {song.seconds !== undefined && <span className="number accent">{clock(song.seconds)}</span>}
-    {!song.ready ? <span className="wait">Preparando…</span>
+    {!song.ready ? <Ring reading={song.reading} />
       : !transition ? <span className="soft">Transição automática</span>
       : <Action blocked={blocked} reasonId={help} aria-label={`Transição · ${shortTransition(transition)}, para ${name}`}
         aria-expanded={editing} onClick={() => act(editing ? { type: 'cancelTransition' } : { type: 'editTransition', songId: id })}>

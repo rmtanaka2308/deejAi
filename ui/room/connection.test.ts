@@ -283,6 +283,69 @@ it('asks the engine for what the screen asks', async () => {
   }
 })
 
+it('jumps inside the song that plays, and only in it', async () => {
+  const engine = openEngine(playing(1, 'paused'))
+  engine.sample = 12 * rate
+  const page = openPage(engine)
+  await pass()
+  engine.answer = request => {
+    if (request.op !== 'seek') return
+    engine.sample = request.sample
+    return Promise.resolve({ ...ok, transport: { state: engine.room.playback!.state, sample: request.sample, sampleRate: rate, output: 'ready' } })
+  }
+  const jump = async (seconds: number, songId = 's') => {
+    engine.asked.length = 0
+    page.act({ type: 'seek', songId, seconds })
+    await pass()
+    return engine.asked.filter(({ op }) => op === 'seek')
+  }
+  // The song starts at 10 s of the mix. While paused, nothing else reads the position.
+  expect(await jump(42.5)).toEqual([{ op: 'seek', sample: 52.5 * rate }])
+  expect(page.state.playback!.position).toBe(42.5)
+  // The engine only takes whole samples.
+  expect(await jump(1 / 7)).toEqual([{ op: 'seek', sample: 10 * rate + 6857 }])
+
+  // Before the first Play, it is where the music will start.
+  engine.emit(playing(2, 'stopped'))
+  expect(page.state.playback!.position).toBe(0)
+  expect(await jump(30)).toHaveLength(1)
+  expect(page.state.playback!.position).toBe(30)
+
+  // Another song, or a change of songs, started since the person pressed the bar.
+  expect(await jump(5, 'a')).toEqual([])
+  const { playback, ...rest } = playing(3)
+  engine.emit({ ...rest, playback: { ...playback!,
+    mix: { to: { id: 'a', name: 'a' }, type: 'crossfade', startSample: 107 * rate, endSample: 110 * rate } } })
+  expect(await jump(5)).toEqual([])
+
+  engine.emit(playing(4))
+  engine.answer = request => request.op === 'seek' ?
+    Promise.resolve(failed('AudioEngineUnavailable', 'Playback is not available here')) : undefined
+  await jump(5)
+  expect(page.state.notices.map(({ text }) => text)).toContain('O motor de som não abriu. Reinicie o deejAi e tente de novo.')
+})
+
+it('shows the chosen point at once, and goes back when the engine refuses the jump', async () => {
+  const engine = openEngine(playing(1))
+  engine.sample = 12 * rate
+  const page = openPage(engine)
+  await pass()
+  const old = deferred(), jump = deferred()
+  engine.answer = request => request.op === 'readTransport' ? old.promise : request.op === 'seek' ? jump.promise : undefined
+  await pass(100)
+  page.act({ type: 'seek', songId: 's', seconds: 60 })
+  expect(page.state.playback!.position).toBe(60)
+  // This reading was asked before the jump.
+  old.resolve({ ...ok, transport: { state: 'playing', sample: 13 * rate, sampleRate: rate, output: 'ready' } })
+  engine.answer = request => request.op === 'readTransport' ? new Promise(() => {}) : undefined
+  await pass()
+  expect(page.state.playback!.position).toBe(60)
+  engine.answer = () => undefined
+  jump.resolve(failed('InternalError', 'No'))
+  await pass(100)
+  expect(page.state.playback!.position).toBe(2)
+})
+
 it('shows why an action was refused, until the person dismisses it or does something else', async () => {
   const engine = openEngine(playing(1, 'stopped'))
   const page = openPage(engine)
