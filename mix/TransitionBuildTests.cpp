@@ -56,18 +56,25 @@ double endOf(const Clip &clip, double bpm)
     return startOf(clip, bpm) + static_cast<double>(heardRange(clip).length());
 }
 
-// The way the project plays a curve, by a sample of the original of the song that it belongs to.
-double levelAt(const MixSong &song, double source, double bpm)
+// The way the project plays a curve.
+double levelAt(const std::vector<AutomationPoint> &curve, double beat)
 {
-    const auto &curve = song.volume;
-    const double heard = source / song.clip.speed - static_cast<double>(heardRange(song.clip).start);
-    const double beat = (startOf(song.clip, bpm) + heard) * bpm / (60.0 * rate);
     const auto next = std::ranges::find_if(curve, [&](const auto &point) { return point.beat > beat; });
     if (next == curve.begin() || next == curve.end())
         return curve.empty() ? 0 : next == curve.end() ? curve.back().value : next->value;
     const auto &last = *(next - 1);
     return std::lerp(last.value, next->value, (beat - last.beat) / (next->beat - last.beat));
 }
+
+// Where a sample of the original of a song sounds, in beats of the project.
+double beatOf(const Clip &clip, double source, double bpm)
+{
+    const double heard = source / clip.speed - static_cast<double>(heardRange(clip).start);
+    return (startOf(clip, bpm) + heard) * bpm / (60.0 * rate);
+}
+
+// The lowest gain that the EQ accepts.
+constexpr double held = -48;
 } // namespace
 
 TEST_CASE("Without a wish the best transition is built, and with one exactly what was asked", "[build]")
@@ -82,16 +89,18 @@ TEST_CASE("Without a wish the best transition is built, and with one exactly wha
         // Both songs sound for that many beats of the first one.
         const double shared = endOf(result.outgoing.clip, 120) - startOf(result.incoming.clip, 120);
         CHECK(std::abs(shared - beats * 60 * rate / 124) < markStep);
+        // Only the songs that hold their bass need an EQ.
+        CHECK(result.outgoing.bass.empty() == (type != BassSwap));
+        CHECK(result.incoming.bass.empty() == (type == Crossfade));
     };
-    // A bass swap still sounds, and is recorded, as a crossfade.
-    is(built(from, to), Crossfade, 16);
-    is(built(from, {clash, whole(clash)}), Crossfade, 8);
+    is(built(from, to), BassSwap, 16);
+    is(built(from, {clash, whole(clash)}), BassSwap, 8);
     is(built(from, distant), Fade, 4);
     is(built(from, unsteady), Crossfade, 6.2);
     for (const double beats : {8, 16, 32})
     {
         is(built(from, to, 120, TransitionWish{Crossfade, beats}), Crossfade, beats);
-        is(built(from, to, 120, TransitionWish{BassSwap, beats}), Crossfade, beats);
+        is(built(from, to, 120, TransitionWish{BassSwap, beats}), BassSwap, beats);
     }
     for (const double beats : {2, 4, 8})
         is(built(from, distant, 120, TransitionWish{Fade, beats}), Fade, beats);
@@ -122,10 +131,80 @@ TEST_CASE("In a cut the next song enters on the beat where the block of the firs
     CHECK(result.type == Cut);
     CHECK(result.lengthBeats == 0);
     CHECK((out.fadeOutBeats == 0 && in.fadeInBeats == 0));
+    CHECK((result.outgoing.bass.empty() && result.incoming.bass.empty()));
     CHECK(std::abs(in.speed - speed) < 0.004);
     CHECK(std::abs(startOf(in, 120) - endOf(out, 120)) < markStep);
     CHECK(std::abs(startOf(in, 120) - beatSecond(96, 124) * rate) < markStep);
     CHECK(std::abs(in.sourceOffsetSamples - (beat == Beat::Steady ? beatSecond(0, bpm) * rate : 0)) <= markStep / 2);
+}
+
+TEST_CASE("The basses change songs over one beat, and only one is there before and after it", "[build]")
+{
+    const auto [type, beats] = GENERATE(table<TransitionType, double>(
+        {{BassSwap, 8}, {BassSwap, 16}, {BassSwap, 32}, {Fade, 2}, {Fade, 4}, {Fade, 8}}));
+    CAPTURE(type, beats);
+    const auto a = music("a", 124), b = music("b", type == Fade ? 101 : 128.7);
+    auto from = whole(a), to = whole(b);
+    // The person had turned both basses up, and left points all over the passage.
+    constexpr double turnedUp = 3;
+    for (double beat = 0; beat < 300; beat += 0.7)
+        for (auto *song : {&from, &to})
+            song->bass.push_back({beat, turnedUp});
+    // At the tempo of the first song, so everything here counts in its beats.
+    const auto result = built({a, from}, {b, to}, 124, TransitionWish{type, beats});
+    const auto &[outgoing, outVolume, leaves] = result.outgoing;
+    const auto &[incoming, inVolume, enters] = result.incoming;
+    constexpr double step = markStep / rate * 124 / 60;
+    const double start = incoming.startBeat, end = endOf(outgoing, 124) * 124 / (60.0 * rate);
+    const double middle = type == Fade ? end : start + beats / 2;
+    if (type == BassSwap)
+    {
+        CHECK(std::abs(incoming.fadeInBeats - beats / 2) < step);
+        CHECK(std::abs(outgoing.fadeOutBeats - beats / 2) < step);
+    }
+    // How strong a bass is, from 0 to 1.
+    const auto strength = [&](const auto &curve, double beat) {
+        return std::pow(10, (levelAt(curve, beat) - turnedUp) / 20);
+    };
+    for (double beat = start; beat < end + 2; beat += 0.1)
+    {
+        CAPTURE(beat - middle);
+        if (beat < middle - 0.5 - step)
+            CHECK((levelAt(enters, beat) == held && levelAt(leaves, beat) == turnedUp));
+        else if (beat > middle + 0.5 + step)
+            CHECK(levelAt(enters, beat) == turnedUp);
+        else if (type == BassSwap)
+            // Together they are one bass, without a hole. The points may be 0.5 dB, a factor of 0.06, from the shape.
+            CHECK(std::abs(strength(enters, beat) + strength(leaves, beat) - 1) < 0.06);
+        if (beat < end)
+            CHECK((type == Fade || beat < middle + 0.5 + step || levelAt(leaves, beat) == held));
+    }
+    // The same 0.06, and the step of the marks, which changes this by 0.06 at the steepest point.
+    CHECK(std::abs(strength(enters, middle) - 0.5) < 0.12);
+    if (type == Fade)
+        CHECK(leaves == from.bass);
+}
+
+TEST_CASE("A song that entered with its bass held leaves in a bass swap", "[build]")
+{
+    const double bpm = GENERATE(128.7, 101.0);
+    const auto a = music("a", 124), b = music("b", bpm), c = music("c", bpm + 1);
+    const auto entry = built({a, whole(a)}, {b, whole(b)});
+    const auto exit = built({b, entry.incoming}, {c, whole(c)});
+    REQUIRE(entry.type == (bpm == 101 ? Fade : BassSwap));
+    REQUIRE(exit.type == BassSwap);
+    const auto &song = exit.outgoing;
+    CHECK(song.clip.fadeInBeats == entry.incoming.clip.fadeInBeats);
+    const double start = song.clip.startBeat, end = endOf(song.clip, 120) * 120 / (60.0 * rate),
+                 middle = (start + end) / 2;
+    CHECK(levelAt(song.bass, start) == held);
+    CHECK(levelAt(song.bass, middle) == 0);
+    CHECK(levelAt(song.bass, end) == held);
+    for (double beat = start; beat < middle; beat += 0.1)
+        CHECK(levelAt(song.bass, beat) == levelAt(entry.incoming.bass, beat));
+    // Either of the two can be built again.
+    CHECK(built({a, entry.outgoing}, {b, song}).incoming == song);
+    CHECK(built({b, song}, {c, exit.incoming}).outgoing == song);
 }
 
 TEST_CASE("Songs without a reliable beat get the same numbers as the Sala uses today", "[build]")
@@ -174,46 +253,58 @@ TEST_CASE("The project takes the result as it is, and building it again changes 
     const double toBeats = bpm / 60;
     CommandBus bus;
     REQUIRE(bus.execute(SetProjectTempoCommand{bpm}));
-    std::vector<Id> tracks;
+    std::vector<Id> tracks, bassCurves;
     // Both have a curve that the person drew, and the first one already plays slower.
     std::vector<MixSong> songs{
         {{generateId(), generateId(), quantizeDouble(1.7 * toBeats), a.durationSamples - 9000, 9000},
-         {{5 * toBeats, -3}, {20 * toBeats, -6}}},
+         {{5 * toBeats, -3}, {20 * toBeats, -6}},
+         {{8 * toBeats, 2}, {30 * toBeats, -4}}},
         {{generateId(), generateId(), quantizeDouble(3 * toBeats), b.durationSamples},
-         {{1 * toBeats, -20}, {10 * toBeats, -9}, {28 * toBeats, -2}, {33 * toBeats, -4}}}};
+         {{1 * toBeats, -20}, {10 * toBeats, -9}, {28 * toBeats, -2}, {33 * toBeats, -4}},
+         {{2 * toBeats, -5}, {25 * toBeats, 6}}}};
     songs[0].clip.speed = quantizeDouble(120.0 / 126);
     for (auto &song : songs)
     {
-        for (auto &point : song.volume)
-            point.beat = quantizeDouble(point.beat);
+        for (auto *curve : {&song.volume, &song.bass})
+            for (auto &point : *curve)
+                point.beat = quantizeDouble(point.beat);
         const auto &clip = song.clip;
         tracks.push_back(generateId());
+        const auto eq = bassEq(generateId());
+        bassCurves.push_back(eq.id + ".lowGainDb");
         REQUIRE(bus.executeGroup(
             "", {ImportMediaCommand{clip.mediaId, "a.wav", "sha256:a", clip.sourceOffsetSamples + clip.lengthSamples},
                  AddTrackCommand{tracks.back(), "Song"},
                  CreateClipCommand{clip.id, tracks.back(), clip.mediaId, clip.startBeat, clip.sourceOffsetSamples,
                                    clip.lengthSamples, 0, 0, clip.speed},
-                 AddAutomationPointsCommand{tracks.back(), "volumeDb", song.volume}}));
+                 AddAutomationPointsCommand{tracks.back(), "volumeDb", song.volume},
+                 AddEffectCommand{eq.id, tracks.back(), eq.type, eq.params},
+                 AddAutomationPointsCommand{tracks.back(), bassCurves.back(), song.bass}}));
+        CHECK(bus.snapshot().tracks.back().effects.front() == eq);
     }
     const auto result = built({a, songs[0]}, {b, songs[1]}, bpm);
-    const auto put = [&](const MixSong &song, const Id &track) {
+    const auto put = [&](const MixSong &song, const Id &track, const std::string &bass) {
         const auto &clip = song.clip;
         const auto done = bus.executeGroup(
-            "",
-            {SetClipFadesCommand{clip.id, 0, 0}, SetClipSpeedCommand{clip.id, clip.speed},
-             TrimClipCommand{clip.id, clip.startBeat, clip.sourceOffsetSamples, clip.lengthSamples},
-             SetClipFadesCommand{clip.id, clip.fadeInBeats, clip.fadeOutBeats},
-             ClearAutomationCommand{track, "volumeDb"}, AddAutomationPointsCommand{track, "volumeDb", song.volume}});
+            "", {SetClipFadesCommand{clip.id, 0, 0}, SetClipSpeedCommand{clip.id, clip.speed},
+                 TrimClipCommand{clip.id, clip.startBeat, clip.sourceOffsetSamples, clip.lengthSamples},
+                 SetClipFadesCommand{clip.id, clip.fadeInBeats, clip.fadeOutBeats},
+                 ClearAutomationCommand{track, "volumeDb"}, AddAutomationPointsCommand{track, "volumeDb", song.volume},
+                 ClearAutomationCommand{track, bass}, AddAutomationPointsCommand{track, bass, song.bass}});
         CAPTURE(done.error ? done.error->message : "");
         CHECK(done);
     };
-    put(result.outgoing, tracks[0]);
-    put(result.incoming, tracks[1]);
+    put(result.outgoing, tracks[0], bassCurves[0]);
+    put(result.incoming, tracks[1], bassCurves[1]);
     CHECK(bus.execute(
         SetTransitionInfoCommand{generateId(), result.type, songs[0].clip.id, songs[1].clip.id, result.lengthBeats}));
     std::vector<MixSong> stored;
     for (const auto &track : bus.snapshot().tracks)
-        stored.push_back({track.clips.front(), track.automation.front().points});
+    {
+        // In alphabetical order, and the name of an id comes before "volumeDb".
+        REQUIRE(track.automation.size() == 2);
+        stored.push_back({track.clips.front(), track.automation[1].points, track.automation[0].points});
+    }
     CHECK(stored[0] == result.outgoing);
     CHECK(stored[1] == result.incoming);
 
@@ -224,10 +315,16 @@ TEST_CASE("The project takes the result as it is, and building it again changes 
     CHECK(again.lengthBeats == result.lengthBeats);
 
     // Outside of the passage the curves of the person stay on the same music, even in the song that moved.
-    for (double second = 0.5; second < 36; second += 0.5)
-        CHECK(std::abs(levelAt(result.outgoing, second * rate, bpm) - levelAt(songs[0], second * rate, bpm)) < 0.001);
-    for (double second = 4; second < 45; second += 0.5)
-        CHECK(std::abs(levelAt(result.incoming, second * rate, bpm) - levelAt(songs[1], second * rate, bpm)) < 0.001);
+    const auto same = [&](auto curve, const MixSong &after, const MixSong &before, double from, double to) {
+        for (double second = from; second < to; second += 0.5)
+            CHECK(std::abs(levelAt(after.*curve, beatOf(after.clip, second * rate, bpm)) -
+                           levelAt(before.*curve, beatOf(before.clip, second * rate, bpm))) < 0.001);
+    };
+    same(&MixSong::volume, result.outgoing, songs[0], 0.5, 36);
+    same(&MixSong::bass, result.outgoing, songs[0], 0.5, 36);
+    same(&MixSong::volume, result.incoming, songs[1], 4, 45);
+    // The basses change songs half a second later.
+    same(&MixSong::bass, result.incoming, songs[1], 5, 45);
 }
 
 TEST_CASE("A passage takes at most half of each song", "[build]")
@@ -235,10 +332,12 @@ TEST_CASE("A passage takes at most half of each song", "[build]")
     // The short song would still be entering when it had to leave.
     const auto a = music("a", 124), brief = music("b", 124, "8A", Beat::Steady, 24);
     const bool leaves = GENERATE(true, false);
-    const SongToMix from{leaves ? brief : a, whole(leaves ? brief : a)},
-        to{leaves ? a : brief, whole(leaves ? a : brief)};
+    SongToMix from{leaves ? brief : a, whole(leaves ? brief : a)}, to{leaves ? a : brief, whole(leaves ? a : brief)};
+    from.song.bass = to.song.bass = {{20, 3}};
     const auto result = built(from, to);
     CHECK(result.type == Crossfade);
+    CHECK(result.outgoing.bass == from.song.bass);
+    CHECK((result.incoming.bass.size() == 1 && result.incoming.bass[0].value == 3));
     CHECK(std::abs(endOf(result.outgoing.clip, 120) - startOf(result.incoming.clip, 120) - 3 * rate) <= 1);
     // Nothing is left of the transition that did not fit.
     CHECK(result.outgoing.clip.lengthSamples == from.song.clip.lengthSamples);
