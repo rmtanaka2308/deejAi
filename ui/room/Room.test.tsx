@@ -3,7 +3,7 @@ import { expect, it } from 'vitest'
 import { announcement, moveKey, screenKey, type Move } from './rules'
 import { manySongs, scenes } from './scenes'
 import type { RoomState } from './state'
-import { show } from './testing'
+import { show, text } from './testing'
 
 // Vitest replaces imported CSS with nothing, even with ?raw, so read the files. The cast avoids needing Node types.
 const { readFileSync } = await import('node:fs' as string)
@@ -18,7 +18,7 @@ it.each([
   ['playing', ['Sala', 'Projeto', 'Fim de tarde', 'Desfazer', 'Refazer', 'Tocando agora', 'Maré',
     'Nina Sul · 120 batidas por minuto', 'A seguir', 'Brisa · Lia Vale', 'Pausar', 'Próxima', '02:24 / 04:00',
     'Fila · 3', 'Ordem automática', 'Adicionar músicas…', 'Adicionar pasta…',
-    '01', 'Brisa', '03:52', 'Transição · suave · 8 s', '03', 'Pulso', '03:28', 'Mover', 'Remover']],
+    '01', 'Brisa', '03:52', 'Transição · suave · 8 s', '03', 'Pulso', '03:28', 'Remover']],
   ['empty', ['Projeto novo', 'Comece com suas músicas',
     'Arraste arquivos ou uma pasta para cá. A Sala escolhe a ordem e mistura as músicas.',
     'Adicionar músicas…', 'Adicionar pasta…']],
@@ -75,7 +75,6 @@ it('explains beside the control what cannot happen now, and asks for nothing', (
   const cases: [RoomState, string | RegExp, string][] = [
     [refused.state, 'Desfazer', 'Este trecho já tocou. Pause a música para desfazer.'],
     [refused.state, 'Próxima', 'A troca começa em instantes.'],
-    [refused.state, 'Mover Brisa', 'A troca para esta música já vai começar.'],
     [refused.state, 'Remover Brisa', 'A troca para esta música já vai começar.'],
     [refused.state, /^Transição.*Brisa/, 'A troca para esta música já vai começar.'],
     [{ ...preparing.state, blocked: { play: silent } }, 'Tocar', silent],
@@ -111,7 +110,21 @@ it('moves a song with the arrows, confirms with Enter and gives up with Esc', ()
   // Nothing goes before a song whose transition is about to start.
   expect(press(['ArrowUp', 'ArrowUp', 'Enter'], pulso, refused.state.queue).action)
     .toEqual({ type: 'moveSong', songId: 'pulso', afterId: 'brisa' })
-  expect(show(playing.state).button('Mover Pulso').props.onClick).toBeTypeOf('function')
+})
+
+it('takes a song by its row, which Tab reaches, without a button for that', () => {
+  const rows = (state: RoomState) => show(state).html.match(/<li[^>]*>/g)!
+  const described = (state: RoomState, row: string) =>
+    text(show(state).html.split(`id="${/aria-describedby="([^"]*)"/.exec(row)![1]}"`)[1].replace(/^[^>]*>/, '').split('</')[0])
+  for (const state of [playing.state, refused.state]) {
+    expect(show(state).text).not.toContain('Mover')
+    expect(rows(state)).toHaveLength(3)
+    for (const [i, row] of rows(state).entries()) {
+      expect(row).toContain('tabindex="0"')
+      expect(row).toContain(`aria-label="${state.queue[i].name}"`)
+      expect(described(state, row)).toBe(state.queue[i].blocked ?? 'Enter para mover.')
+    }
+  }
 })
 
 it('plays and pauses with Space outside the controls', () => {
@@ -187,7 +200,7 @@ it.each([1, 10, 100])('keeps whole names and all controls with %i songs', count 
   expect(page.text).toContain('Fila · ' + count)
   for (const { name } of [queue[0], queue[count - 1]]) {
     expect(page.text).toContain(name)
-    for (const verb of ['Mover ', 'Remover ']) page.button(verb + name)
+    page.button('Remover ' + name)
   }
   // The project owner's name for the fade, with the length of the whole passage.
   if (count > 1) expect(page.text).toContain('Transição · subida · 3 s')
@@ -198,7 +211,7 @@ it.each([1, 10, 100])('keeps whole names and all controls with %i songs', count 
 it('hides each part that the state does not bring', () => {
   const { first, firstEmpty } = scenes
   const page = show(first.state)
-  for (const content of ['Sala', 'Desfazer', 'Refazer', 'Tocando agora', 'Fila · 3', 'Adicionar pasta…', 'Mover'])
+  for (const content of ['Sala', 'Desfazer', 'Refazer', 'Tocando agora', 'Fila · 3', 'Adicionar pasta…', 'Remover'])
     expect(page.text).toContain(content)
   expect(page.text).not.toMatch(/projeto|salv|sugest|ordem automática/i)
   const nothing = show(firstEmpty.state).text

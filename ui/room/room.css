@@ -88,7 +88,7 @@
 
 /* The list scrolls between the player and the end of the window. In a short window, the page scrolls too. */
 .room .queue { flex: 1 0 auto; display: flex; flex-direction: column; gap: var(--space-sm); padding: var(--space-sm) var(--space-xl); }
-.room ol { position: relative; flex: 1 0 0px; min-height: calc(2 * var(--height-track)); overflow: auto; list-style: none; padding: var(--space-xs); }
+.room ol { overflow-anchor: none; position: relative; flex: 1 0 0px; min-height: calc(2 * var(--height-track)); overflow: auto; list-style: none; padding: var(--space-xs); }
 .room .notices { display: grid; gap: var(--space-sm); padding: var(--space-xs); max-height: var(--height-dock-content); overflow: auto; }
 /* A row slides when its place changes (useSlide.ts). */
 .room .line { transition: transform var(--motion-fast); user-select: none; padding: var(--space-sm) var(--space-sm) var(--space-sm) var(--space-md); border-top: 1px solid var(--border-divider); }
@@ -99,9 +99,22 @@
 .room .turning { animation: turn var(--motion-turn); }
 @keyframes turn { to { transform: rotate(1turn); } }
 .room .moving { background: var(--surface-raised); }
-.room .lifted { position: relative; z-index: 1; cursor: grabbing; }
-.room .grip { cursor: grab; touch-action: none; }
-.room .moving .grip { cursor: grabbing; border-color: var(--focus); }
+/* A song in the hand. Its row is the empty space where it would enter, and it is drawn over the whole page (useDrag.ts). */
+.room .space { outline: 1px dashed var(--border-control); outline-offset: calc(-1 * var(--space-xs)); border-radius: var(--radius-medium); }
+.room .space > * { visibility: hidden; }
+.room .hand { position: fixed; inset: 0; z-index: 2; overflow: hidden; cursor: grabbing; }
+.room .refused { cursor: not-allowed; }
+.room .hand .line {
+  position: absolute;
+  transition: none;
+  background: var(--surface-raised);
+  border-color: transparent;
+  border-radius: var(--radius-medium);
+  outline: 1px solid var(--border-control);
+  box-shadow: 0 var(--space-sm) var(--space-xl) var(--surface-base);
+}
+.room .landing { pointer-events: none; }
+.room .landing .line { transition: transform var(--motion-settle); }
 
 .room .ghost, .room .editor { padding: var(--space-md) var(--space-lg); border-radius: var(--radius-medium); }
 .room .ghost { border: 1px dashed var(--border-control); color: var(--text-secondary); }

@@ -20,7 +20,8 @@ export function useKeptFocus(queue: QueuedSong[]) {
     const place = (songs: QueuedSong[]) => songs.findIndex(s => s.id === id)
     // The row of the same song, or the one that took its place.
     const row = ref.current?.querySelectorAll('li')[place(queue) < 0 ? Math.min(place(last), queue.length - 1) : place(queue)]
-    const next = id === undefined ? ref.current?.querySelector<HTMLElement>('select, li button')
+    const next = id === undefined ? ref.current?.querySelector<HTMLElement>('select, li')
+      : gone.matches('li') ? row
       : row?.querySelector<HTMLElement>(gone.hasAttribute('data-remove') ? '[data-remove]' : 'button')
     ;(next ?? ref.current?.querySelector<HTMLElement>('h2'))?.focus()
   })
