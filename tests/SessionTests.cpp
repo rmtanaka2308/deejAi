@@ -783,7 +783,7 @@ TEST_CASE("Leaving a project that plays only calls back when nothing is left to 
     Session session;
     const auto media = session.import("a.wav", levelA, 5 * rate);
     const auto track = generateId();
-    REQUIRE(session.bus
+    REQUIRE(session.bus()
                 .executeGroup("Song", {AddTrackCommand{track, "a"},
                                        CreateClipCommand{generateId(), track, media, 0, 0, 5 * rate}})
                 .ok);

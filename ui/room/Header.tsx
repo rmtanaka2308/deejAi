@@ -32,10 +32,10 @@ export function Header({ project, blocked, act }: Pick<RoomState, 'project' | 'b
       <div className="menu" ref={menu} onKeyDown={event => { if (open && event.key === 'Escape') close() }}
         onBlur={event => { if (event.relatedTarget && !event.currentTarget.contains(event.relatedTarget)) setOpen(false) }}>
         <IconButton icon={FileMusic} name="Projeto" ref={opener} aria-expanded={open} onClick={() => setOpen(!open)} />
-        <div hidden={!open}>{[...project.opens ? [create] : [], saveAs].map(([type, label]) =>
+        <div hidden={!open}>{[create, saveAs].map(([type, label]) =>
           <button type="button" key={type} onClick={() => { close(); act({ type }) }}>{label}</button>)}</div>
       </div>
-      {project.opens && <IconButton icon={FolderOpen} name="Abrir projeto" onClick={() => act({ type: 'openProject' })} />}
+      <IconButton icon={FolderOpen} name="Abrir projeto" onClick={() => act({ type: 'openProject' })} />
       <IconButton icon={Save} name={project.unsaved ? 'Salvar · Alterações sem salvar' : 'Salvar'} onClick={() => act({ type: 'saveProject' })}>
         {project.unsaved && <i className="dot" />}</IconButton>
     </div>

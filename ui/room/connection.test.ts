@@ -490,7 +490,7 @@ it('shows the name of the project and what is not saved, and offers only what wo
     const { html } = show(page.state)
     expect(html).toContain(`>${text}<`)
     expect(html).not.toMatch(/>[^<]*Alterações sem salvar/)
-    expect(offered()).toEqual(['Projeto', 'Salvar como…', save])
+    expect(offered()).toEqual(['Projeto', 'Novo projeto', 'Salvar como…', 'Abrir projeto', save])
   }
 })
 
