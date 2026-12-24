@@ -7,18 +7,19 @@ import { preview } from '../room/rules'
 import { manySongs, scenes } from '../room/scenes'
 import type { QueuedSong, RoomAction, RoomState } from '../room/state'
 import { clock } from '../room/texts'
+import { testPlayed } from './testPlayed'
 import { testSaveQuestion } from './testSaveQuestion'
 
 /** `what` says what should happen, and `got` what happened instead. Someone reads both in a log, without the screen. */
-type Expect = (ok: boolean, what: string, got: unknown) => void
-type Point = { x: number, y: number }
+export type Expect = (ok: boolean, what: string, got: unknown) => void
+export type Point = { x: number, y: number }
 
-const pass = (ms: number) => new Promise(done => setTimeout(done, ms))
+export const pass = (ms: number) => new Promise(done => setTimeout(done, ms))
 const near = (value: number | undefined, wanted: number) => value !== undefined && Math.abs(value - wanted) <= 1
 /** The engine below takes 10 ms to put a moved song in its place. */
 const answered = () => pass(25)
 
-function open(first: RoomState) {
+export function open(first: RoomState) {
   let state = first
   const place = document.body.appendChild(document.createElement('div'))
   // As in the app, where the Sala is all there is in the window. The page of the self-test has a few words over it.
@@ -48,7 +49,7 @@ function open(first: RoomState) {
 let pressed: Element | undefined
 const pointers = { mouse: 1, pen: 2, touch: 3 }
 /** Without `held` in a move, the button was let go where the page could not see it: another window or a system menu. */
-function pointer(
+export function pointer(
   type: 'pointerdown' | 'pointermove' | 'pointerup', { x, y }: Point,
   { held = type !== 'pointerup', by = 'mouse' }: { held?: boolean, by?: keyof typeof pointers } = {},
 ) {
@@ -178,6 +179,12 @@ async function testDrag(expect: Expect) {
   const screen = open(manySongs(4))
   const songs = screen.state.queue, ids = songs.map(({ id }) => id)
   const row = (id: string) => screen.place.querySelector(`li[data-song="${id}"]`)!
+  /** What scrolls with the songs. */
+  function scroller() {
+    let part = row(ids[0]).parentElement!
+    while (!/auto|scroll/.test(getComputedStyle(part).overflowY)) part = part.parentElement!
+    return part
+  }
   const middle = (element: Element) => {
     const { left, width, top, height } = element.getBoundingClientRect()
     return { x: left + width / 2, y: top + height / 2 }
@@ -274,7 +281,7 @@ async function testDrag(expect: Expect) {
   await rest('after a click on the name of a song')
 
   // Everywhere on the screen.
-  const sizes = () => [document.documentElement, screen.place.querySelector('.room')!, screen.place.querySelector('ol')!]
+  const sizes = () => [document.documentElement, screen.place.querySelector('.room')!, scroller()]
     .map(({ scrollWidth, scrollHeight }) => scrollWidth + ' x ' + scrollHeight).join(', ')
   const size = sizes(), width = button(ids[0]).x - x
   take(at(0))
@@ -439,7 +446,7 @@ async function testDrag(expect: Expect) {
 
   // A long list may be far from where the song came from. Leaving it by mistake does not lose the place.
   screen.show(manySongs(40))
-  const list = screen.place.querySelector('ol')!, scrolled = () => Math.round(list.scrollTop)
+  const list = scroller(), scrolled = () => Math.round(list.scrollTop)
   // In a narrow window the words over a long list take one more line, so its first row is lower.
   const top = name(ids[0])
   take(top)
@@ -543,7 +550,7 @@ export async function testScreen(started: (name: string) => void = () => {}) {
       // An element loses the focus by what the tests do, and the window by what the person does.
       if (event.isTrusted && (type !== 'blur' || event.target === window)) event.stopImmediatePropagation()
     }, { capture: true, signal: listening.signal })
-  const tests = { bar: testBar, drag: testDrag, ring: testRing, question: testSaveQuestion }
+  const tests = { bar: testBar, drag: testDrag, ring: testRing, played: testPlayed, question: testSaveQuestion }
   for (const [name, test] of Object.entries(tests)) {
     started(name)
     try {
