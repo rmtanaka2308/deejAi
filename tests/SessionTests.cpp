@@ -2318,7 +2318,7 @@ TEST_CASE("Opening a project keeps the automatic copy that is newer than what wa
     const auto text = session.child("Outra/projeto.json").loadFileAsString().replace("\"b\"", "\"Mais nova\"");
     REQUIRE(text.contains("Mais nova"));
     REQUIRE(copy.create());
-    REQUIRE(copy.replaceWithText(text));
+    REQUIRE(copy.replaceWithText(text, false, false, "\n"));
     REQUIRE(copy.setLastModificationTime(juce::Time::getCurrentTime() + juce::RelativeTime::hours(1)));
     session.toOpen = toPath(session.child("Outra"));
     REQUIRE(session.change("openProject")["ok"].boolean());
