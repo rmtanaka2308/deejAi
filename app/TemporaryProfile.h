@@ -11,6 +11,8 @@ class TemporaryProfile
     explicit TemporaryProfile(const juce::String &name)
         : folder(juce::File::getSpecialLocation(juce::File::tempDirectory).getNonexistentChildFile(name, {}, false))
     {
+        // WebView2 creates it when the window opens, and WebKitGTK never does.
+        folder.createDirectory();
     }
 
     // Call after closing the window. WebView2 processes release the profile shortly after that.
