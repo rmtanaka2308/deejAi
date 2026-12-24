@@ -5,7 +5,9 @@
 
 #include <algorithm>
 #include <cmath>
+#include <numeric>
 #include <stdexcept>
+#include <utility>
 
 namespace deejai::mix
 {
@@ -15,6 +17,10 @@ using Curve = std::vector<AutomationPoint>;
 
 // The number of beats goes through JSON on its way to the screen and back.
 constexpr double kSameBeats = 0.001;
+
+// Below this is the bass. In the passage that the project owner approved by ear it was about 170 Hz, and with this
+// number the filter of the EQ comes closest to it: it lets less of a bass of 100 or 120 Hz through.
+constexpr double kBassHz = 180;
 
 // The project counts in beats, and everything here in its samples.
 struct Ruler
@@ -61,24 +67,37 @@ struct Passage
     std::int64_t start = 0;
     double full = 0;
     double speed = 1;
+    // The basses change songs, in samples of the incoming one.
+    double bassStart = 0, bassFull = 0;
 };
 
 // Absent when the beats cannot be lined up.
 std::optional<Passage> passageOf(const TransitionPlan &plan, double outgoingSpeed)
 {
     if (const auto *fade = std::get_if<FadeTransition>(&plan))
-        return Passage{fade->outgoingFadeStart, fade->outgoingEnd, fade->entrySample, fade->incomingStart,
-                       fade->incomingFull};
+        return Passage{.fall = fade->outgoingFadeStart,
+                       .end = fade->outgoingEnd,
+                       .entry = fade->entrySample,
+                       .start = fade->incomingStart,
+                       .full = fade->incomingFull,
+                       .bassStart = fade->bassStart,
+                       .bassFull = fade->bassFull};
     const auto *together = std::get_if<AlignedTransition>(&plan);
     if (!together)
         return {};
-    const double length = together->beats * together->beatSamples;
-    return Passage{together->entrySample,
-                   together->entrySample + length,
-                   together->entrySample,
-                   together->incomingStart,
-                   static_cast<double>(together->incomingStart) + length / outgoingSpeed * together->incomingSpeed,
-                   together->incomingSpeed};
+    // Where a beat of the outgoing song, counted from the entry, sounds in the incoming one.
+    const auto incomingAt = [&](double beat) {
+        return static_cast<double>(together->incomingStart) +
+               beat * together->beatSamples / outgoingSpeed * together->incomingSpeed;
+    };
+    return Passage{.fall = together->entrySample,
+                   .end = together->entrySample + together->beats * together->beatSamples,
+                   .entry = together->entrySample,
+                   .start = together->incomingStart,
+                   .full = incomingAt(together->beats),
+                   .speed = together->incomingSpeed,
+                   .bassStart = incomingAt(together->beats / 2.0 - 0.5),
+                   .bassFull = incomingAt(together->beats / 2.0 + 0.5)};
 }
 
 // Changes the ends that meet, without any fade. Says which song is too short, when the passage takes more than half of
@@ -139,11 +158,12 @@ Curve follow(const Curve &curve, const Clip &before, const Clip &after, const Ru
 // Replaces what the curve has inside of the passage. The points of the passage are relative to `level`.
 Curve withPassage(const Curve &curve, Curve passage, double level)
 {
+    // Silence is silence at any level, and so is a bass that is held.
+    const double lowest = std::ranges::min(passage, {}, &AutomationPoint::value).value;
     for (auto &[beat, value] : passage)
     {
         beat = quantizeDouble(beat);
-        // Silence is silence at any level.
-        value = value <= kMinVolumeDb ? kMinVolumeDb : quantizeDouble(std::max(kMinVolumeDb, value + level));
+        value = value <= lowest ? lowest : quantizeDouble(std::max(lowest, value + level));
     }
     const auto before = std::ranges::lower_bound(curve, passage.front().beat, {}, &AutomationPoint::beat);
     const auto after = std::ranges::upper_bound(curve, passage.back().beat, {}, &AutomationPoint::beat);
@@ -151,7 +171,42 @@ Curve withPassage(const Curve &curve, Curve passage, double level)
     passage.insert(passage.end(), after, curve.end());
     return passage;
 }
+
+// The shape of volumeRise or volumeFall, down to the lowest gain that the EQ accepts. Two of them that cross add up to
+// one bass. Straight lines in dB would leave a hole of 21 dB between the songs.
+Curve bassCurve(Curve shape)
+{
+    static const double held = findEffectParam(*findEffectType("eq3"), "lowGainDb")->minValue;
+    for (auto &point : shape)
+        point.value = std::max(held, point.value);
+    return shape;
+}
+
+// Held from the start of the clip, whatever the person had there.
+void enterBass(MixSong &song, double from, double to)
+{
+    auto rise = bassCurve(volumeRise(from, to));
+    rise.insert(rise.begin(), {song.clip.startBeat, rise.front().value});
+    song.bass = withPassage(song.bass, std::move(rise), levelAt(song.bass, quantizeDouble(to)));
+}
+
+// Held until the end of the clip.
+void leaveBass(MixSong &song, double from, double to, double end)
+{
+    auto fall = bassCurve(volumeFall(from, to));
+    fall.push_back({end, fall.back().value});
+    song.bass = withPassage(song.bass, std::move(fall), levelAt(song.bass, quantizeDouble(from)));
+}
 } // namespace
+
+Effect bassEq(Id id)
+{
+    Effect eq{std::move(id), "eq3", {}};
+    for (const auto &param : findEffectType(eq.type)->params)
+        eq.params.emplace(param.name, param.defaultValue);
+    eq.params["lowFreqHz"] = kBassHz;
+    return eq;
+}
 
 std::variant<BuiltTransition, std::string> buildTransition(const SongToMix &outgoing, const SongToMix &incoming,
                                                            double projectBpm, const std::optional<TransitionWish> &wish)
@@ -216,6 +271,16 @@ std::variant<BuiltTransition, std::string> buildTransition(const SongToMix &outg
         built.lengthBeats = Ruler{ruler.sampleRate, (bpm > 0 ? bpm : Tempo{}.bpm) * speed}.beats(shared);
     }
     built.incoming.volume = follow(incoming.song.volume, incoming.song.clip, in, ruler);
+    built.incoming.bass = follow(incoming.song.bass, incoming.song.clip, in, ruler);
+    const bool swap = passage && type == TransitionType::BassSwap;
+    if (swap || (passage && type == TransitionType::Fade))
+    {
+        const double from = ruler.beatAt(ruler.heardAt(in, passage->bassStart));
+        const double to = ruler.beatAt(ruler.heardAt(in, passage->bassFull));
+        enterBass(built.incoming, from, to);
+        if (swap)
+            leaveBass(built.outgoing, from, to, ruler.beats(ruler.end(out)));
+    }
     if (passage && type == TransitionType::Fade)
     {
         const double fall = ruler.beatAt(ruler.heardAt(out, passage->fall));
@@ -223,6 +288,14 @@ std::variant<BuiltTransition, std::string> buildTransition(const SongToMix &outg
         auto &falls = built.outgoing.volume, &rises = built.incoming.volume;
         falls = withPassage(falls, volumeFall(fall, ruler.beats(ruler.end(out))), levelAt(falls, quantizeDouble(fall)));
         rises = withPassage(rises, volumeRise(in.startBeat, full), levelAt(rises, quantizeDouble(full)));
+        return built;
+    }
+    if (swap)
+    {
+        // One song rises before the basses change, and the other falls after it.
+        const auto middle = std::llround(ruler.heardAt(in, std::midpoint(passage->bassStart, passage->bassFull)));
+        in.fadeInBeats = ruler.beats(middle - ruler.start(in));
+        out.fadeOutBeats = ruler.beats(ruler.end(out) - middle);
         return built;
     }
     // A song of a single sample leaves nothing to cross.
