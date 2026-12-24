@@ -98,14 +98,14 @@ const queued = (revision: number, ...ids: string[]): RoomStatus =>
   ({ revision, blocked: {}, queue: ids.map(song), notices: [] })
 const playing = (revision: number, state: 'stopped' | 'playing' | 'paused' = 'playing'): RoomStatus => ({
   ...queued(revision, 'a', 'b', 'c'), blocked: { undo: 'Este trecho já tocou.' },
-  playback: { state, song: { id: 's', name: 'Maré', seconds: 100 }, startSample: 10 * rate, endSample: 110 * rate },
+  playback: { state, song: { id: 's', name: 'Maré', seconds: 100 }, startSample: 10 * rate, endSample: 110 * rate, changeSample: 107 * rate },
   notices: [{ id: 'n', tone: 'info', text: 'Esperando a música.', actions: ['dismiss'] }],
 })
 
 it('shows what the engine sent, with the position in seconds', async () => {
   // The same text the engine sends in contract/RoomContractTests.cpp.
   const text = '{"blocked":{"next":"A troca já começou."},"notices":[{"actions":["retry","dismiss"],"id":"n1","text":"Farol.wav não abriu.","tone":"error"},{"actions":["dismiss"],"id":"n2","text":"3 músicas não couberam na fila.","tone":"warning"}],' +
-    '"playback":{"endSample":20832000,"mix":{"endSample":20832000,"startSample":20688000,"to":{"id":"s2","name":"Lume"},"type":"crossfade"},"song":{"artist":"Nina Sul","bpm":120.5,"id":"s1","name":"Maré","seconds":237},"startSample":9456000,"state":"playing"},' +
+    '"playback":{"changeSample":20688000,"endSample":20832000,"mix":{"endSample":20832000,"startSample":20688000,"to":{"id":"s2","name":"Lume"},"type":"crossfade"},"song":{"artist":"Nina Sul","bpm":120.5,"id":"s1","name":"Maré","seconds":237},"startSample":9456000,"state":"playing"},' +
     '"played":[{"id":"s0","name":"Cais","seconds":200}],' +
     '"queue":[{"blocked":"A troca para esta música já vai começar.","id":"s3","name":"Brisa","ready":true,"seconds":232},{"id":"s4","name":"pulso.mp3","reading":{"progress":0.42},"ready":false},{"id":"s5","name":"farol.wav","ready":false}]}'
   const sent: RoomStatus = { revision: 1, ...JSON.parse(text) }
@@ -118,7 +118,7 @@ it('shows what the engine sent, with the position in seconds', async () => {
   expect(page.state).toEqual({
     blocked, played, queue, notices,
     playback: {
-      state: 'playing', song: sent.playback!.song, position: 235, length: 237,
+      state: 'playing', song: sent.playback!.song, position: 235, length: 237, change: 234,
       mix: { to: { id: 's2', name: 'Lume' }, transition: { type: 'crossfade', seconds: 3 }, elapsed: 1, total: 3 },
     },
   })
@@ -275,7 +275,7 @@ it('does not show the old position in the song that starts over, nor stops when 
   const slow = deferred()
   engine.answer = request => request.op === 'readTransport' ? slow.promise : undefined
   engine.emit({ ...playing(2), playback: {
-    state: 'playing', song: { id: 'first', name: 'Lume', seconds: 100 }, startSample: 0, endSample: 100 * rate } })
+    state: 'playing', song: { id: 'first', name: 'Lume', seconds: 100 }, startSample: 0, endSample: 100 * rate, changeSample: 97 * rate } })
   expect(room.state()!.playback!.position).toBe(0)
 
   engine.answer = () => undefined
@@ -359,8 +359,9 @@ it('tells how much of the song is heard, which silence at the end of a file and 
   expect(page.state.playback!.length).toBe(100)
   const sooner = playing(2)
   sooner.playback!.endSample = 16 * rate
+  sooner.playback!.changeSample = 13 * rate
   engine.emit(sooner)
-  expect(page.state.playback).toMatchObject({ position: 2, length: 6, song: { seconds: 100 } })
+  expect(page.state.playback).toMatchObject({ position: 2, length: 6, change: 3, song: { seconds: 100 } })
   for (const time of ['00:02', '00:06']) expect(show(page.state).text).toContain(time)
 })
 
@@ -473,22 +474,23 @@ it('shows the name of the project and what is not saved, and offers only what wo
   const engine = openEngine(queued(1, 'a'))
   const page = openPage(engine)
   await pass()
-  const saving = ['Projeto', 'Salvar', 'Salvar como…']
-  const offered = () => show(page.state).buttons.map(({ name }) => name)
-    .filter(name => [...saving, 'Novo projeto', 'Abrir…'].includes(name))
+  const offered = () => show(page.state).names.filter(name => /projeto|salv/i.test(name))
   expect(offered()).toEqual([])
   const steps = [
-    [{ unsaved: false, saving: false }, 'Projeto novo '],
-    [{ unsaved: true, saving: false }, 'Projeto novo · Alterações sem salvar '],
-    [{ unsaved: true, saving: true }, 'Projeto novo · Salvando… '],
-    [{ name: 'Fim de tarde', unsaved: true, saving: false }, 'Fim de tarde · Alterações sem salvar '],
-    [{ name: 'Fim de tarde', unsaved: false, saving: false }, 'Fim de tarde '],
+    [{ unsaved: false, saving: false }, 'Projeto novo', 'Salvar'],
+    [{ unsaved: true, saving: false }, 'Projeto novo', 'Salvar · Alterações sem salvar'],
+    [{ unsaved: true, saving: true }, 'Projeto novo · Salvando…', 'Salvar · Alterações sem salvar'],
+    [{ name: 'Fim de tarde', unsaved: true, saving: false }, 'Fim de tarde', 'Salvar · Alterações sem salvar'],
+    [{ name: 'Fim de tarde', unsaved: false, saving: false }, 'Fim de tarde', 'Salvar'],
   ] as const
-  for (const [index, [project, text]] of steps.entries()) {
+  for (const [index, [project, text, save]] of steps.entries()) {
     engine.emit({ ...queued(index + 2, 'a'), project })
     expect(page.state.project).toEqual(project)
-    expect(show(page.state).text).toContain('Salvar como… ' + text + 'Desfazer')
-    expect(offered()).toEqual(saving)
+    // The name of the project, up to the player.
+    const { html } = show(page.state)
+    expect(html).toContain(`>${text}<`)
+    expect(html).not.toMatch(/>[^<]*Alterações sem salvar/)
+    expect(offered()).toEqual(['Projeto', 'Salvar como…', save])
   }
 })
 

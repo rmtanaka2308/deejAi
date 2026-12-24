@@ -14,6 +14,8 @@
 // when to use them and sends the commands.
 namespace deejai::room
 {
+class Changes;
+
 // A curve of the bass and the EQ that it moves. One is no use without the other.
 struct BassCurve
 {
@@ -70,6 +72,12 @@ struct Moment
 };
 Moment momentAt(std::int64_t now, bool playing, int sampleRate);
 
+// Whether two songs change on the beat. The record of any other change says nothing that is heard.
+bool isOnBeat(const std::optional<Transition> &record);
+// Where the song before this one starts to leave. In a Fade it falls before this one enters.
+std::int64_t changeStart(const Timeline &timeline, std::size_t index);
+// How many songs are heard up to this sample, with the one whose change already started.
+std::size_t songsUntil(const Timeline &timeline, std::int64_t sample);
 // Songs from the first one that started, or is about to. Their order can no longer change.
 std::size_t settledSongs(const Timeline &timeline, const Moment &moment);
 // How many songs, from the first, are the same in the two.
@@ -79,14 +87,41 @@ std::size_t sameStart(const Timeline &a, const Timeline &b, std::size_t limit);
 // file.
 using MusicEnd = std::function<std::optional<std::int64_t>(const PlacedSong &)>;
 
+// For changes on the beat. Without `changes`, every song keeps its speed and its curves, and the changes last 3 s.
+struct Guide
+{
+    Changes *changes = nullptr;
+    // The project before this, whose changes stay while nobody can say better.
+    const Timeline *before = nullptr;
+    // Next was pressed in the last settled song. It keeps the end that it has, and the next one enters in 3 s.
+    bool skipped = true;
+};
+// The change into the first song that is not settled, when it can be on the beat.
+struct NextChange
+{
+    Id mediaId;
+    double speed = 1;
+    // Where it starts, and where it or the one of 3 s would: whichever comes first.
+    std::int64_t start = 0, sooner = 0;
+    bool onBeat = false;
+
+    // On the beat until it is time to decide, so that the project asks for the file at the other speed. From then on
+    // only if the file is ready, because without it the song would be silent.
+    bool canBeOnBeat(const Changes &changes, const Moment &moment, int sampleRate) const;
+};
+
 // Puts every song after the first `settled` ones in its place, in the order of the list. In the settled ones, only the
 // end of the last one follows the song after it.
-void arrange(Timeline &timeline, std::size_t settled, const Moment &moment, const MusicEnd &musicEnd);
+std::optional<NextChange> arrange(Timeline &timeline, std::size_t settled, const Moment &moment,
+                                  const MusicEnd &musicEnd, const Guide &guide = {});
 // Cuts the last settled song short, so that the next one enters as soon as it can. Then the others follow it.
-void skipToNext(Timeline &timeline, std::size_t settled, const Moment &moment, const MusicEnd &musicEnd);
+void skipToNext(Timeline &timeline, std::size_t settled, const Moment &moment, const MusicEnd &musicEnd,
+                const Guide &guide = {});
 
 // Gives the song the speed, the curves and the record of `other`, without taking it out of its place.
 void soundLike(PlacedSong &song, const PlacedSong &other);
+// Whether two versions of a song only differ in what a change on the beat writes, besides the speed.
+bool sameBesidesChanges(const PlacedSong &a, const PlacedSong &b, const Timeline &timeline);
 
 // What turns the project from one timeline into the other.
 std::vector<Command> commandsBetween(const Timeline &before, const Timeline &after);

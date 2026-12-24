@@ -72,6 +72,7 @@ fi
 
 step "Tipos gerados dos comandos"
 node contract/generate.mjs --check
+node --test contract/generate.test.mjs
 
 step "Limpeza do cache do vcpkg"
 bash scripts/prune-vcpkg-cache.test.sh

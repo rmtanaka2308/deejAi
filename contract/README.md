@@ -25,6 +25,26 @@ Quem instala `BridgeServices::reviewHistory` decide sobre cada `undo` e `redo` a
 
 Ela também pode pular um passo que não mudaria nada para a pessoa, como a entrada de um arquivo que não abriu. O barramento segue então para a edição anterior ou, ao refazer, para a seguinte, e pergunta de novo. O passo pulado continua no histórico, e tudo sai em uma revisão só. Se todos os que restam forem pulados, a resposta é a mesma de quando não há o que desfazer ou refazer, e nada muda. `canUndo` e `canRedo` não consultam essa função, então ainda podem ser verdadeiros nesse caso.
 
+## Efeitos
+
+`EffectTypes`, no esquema, lista os tipos de efeito e, para cada parâmetro, a unidade (`unit`), os limites (`minimum` e `maximum`), o valor inicial (`default`) e se aceita uma curva (`acceptsCurve`). Um parâmetro sem `unit` não tem unidade. A interface recebe tudo isso pronto:
+
+```ts
+import { effectTypes } from './contract.generated'
+effectTypes.eq3.lowGainDb // { unit: 'dB', minimum: -48, maximum: 24, default: 0, acceptsCurve: true }
+```
+
+O motor continua usando `effectTypes()`, em `core/ProjectModel.cpp`, e um teste falha se os dois divergirem. Para mudar um efeito, mude os dois lugares.
+
+`EffectTypes` só informa. O `type` e os `params` dos comandos continuam livres no esquema, e quem recusa um efeito inválido é o barramento. Se o esquema recusasse antes, o código e o caminho do erro mudariam.
+
+## Descrições
+
+Toda definição e todo campo do esquema têm `description`, menos os de valor fixo (`const`), como `kind` e `op`. Ela vira o comentário do tipo em TypeScript e vai servir às ferramentas da IA, que nunca viu o projeto. Um teste falha se faltar alguma, ou se a unidade não aparecer em um campo que a traz no nome, como `startBeat` ou `volumeDb`.
+
+- Escreva em inglês uma frase curta: na definição de um comando, o que ele faz e quando falha, se não for óbvio; no campo, o sentido e a unidade.
+- O que o projeto guarda e o motor ainda não toca leva a frase `Stored, but not heard yet.`, sempre igual. Quando passar a tocar, procure por ela e apague.
+
 ## Automação
 
 Uma curva muda o volume ou o ganho de uma banda do EQ ao longo da música, na faixa ou no master, ao tocar e ao renderizar.
@@ -322,7 +342,7 @@ O C++ monta a mixagem da Sala e manda o estado pronto para desenhar ([ADR 0010](
 ```json
 {"revision":12,
  "blocked":{"next":"A troca já começou."},
- "playback":{"state":"playing","song":{"id":"s1","name":"Maré","artist":"Nina Sul","seconds":237,"bpm":120.5},"startSample":9456000,"endSample":20832000,
+ "playback":{"state":"playing","song":{"id":"s1","name":"Maré","artist":"Nina Sul","seconds":237,"bpm":120.5},"startSample":9456000,"endSample":20832000,"changeSample":20688000,
    "mix":{"to":{"id":"s2","name":"Lume"},"type":"crossfade","startSample":20688000,"endSample":20832000}},
  "played":[{"id":"s0","name":"Cais","seconds":200}],
  "queue":[
@@ -337,6 +357,7 @@ O C++ monta a mixagem da Sala e manda o estado pronto para desenhar ([ADR 0010](
 - `id` é do lugar na fila, não do arquivo, que pode estar nela duas vezes. `seconds` e `bpm` faltam enquanto o app ainda não os conhece.
 - `playback` traz a música que toca, ou a primeira que vai tocar, e falta enquanto nenhuma está pronta. `mix` só existe durante uma troca. `queue` é o que vem depois: de `song` ou, durante a troca, de `mix.to`.
 - `startSample` e `endSample` de `playback` dizem onde a música começa e onde ela deixa de ser ouvida, em amostras do projeto. O fim não faz parte dela e pode vir antes do fim do arquivo, porque a música seguinte cobre o resto. A barra da música vai só até aí. Depois de “Próxima” o fim chega mais cedo, e pular para antes do ponto em que ela foi pedida devolve o fim de antes.
+- `changeSample` diz onde começa a troca para a música seguinte, ou é igual a `endSample` quando não há outra. Em uma troca no ritmo, isso pode ser 8 segundos ou mais antes do fim. Em uma subida (`fade`), a música atual começa a baixar antes de a próxima entrar, e `changeSample` é o começo da descida. Durante a troca, é igual a `mix.startSample`. A barra não deixa pular para os 2 segundos antes dele, porque ali a troca já não pode mudar.
 - `played` traz as músicas que vieram antes de `playback.song`, na ordem em que tocaram: a última da lista é a mais recente. Falta enquanto nenhuma tocou. Durante a troca, a que está saindo ainda não entra.
 - `reading` só aparece na música cujo arquivo está sendo lido agora, uma por vez. `progress` vai de 0 a 1 e falta (`"reading":{}`) enquanto não dá para saber quanto falta. Com `ready: false` e sem `reading`, a música espera a vez.
 - `blocked` diz por que `play`, `next`, `undo` ou `redo` não pode acontecer agora. Sem o motivo, pode. Desfazer e refazer são os pedidos `undo` e `redo` de sempre.
@@ -378,7 +399,7 @@ Por isso a ponte tem uma versão de `handleRequest` que responde por função de
 
 ## Como acrescentar um comando
 
-1. Acrescente o comando tipado ao motor e defina o objeto em `$defs`, com `kind.const` igual a `commandName()`. Liste os campos obrigatórios, feche o objeto com `additionalProperties: false` e inclua a referência em `Command.oneOf`.
+1. Acrescente o comando tipado ao motor e defina o objeto em `$defs`, com `kind.const` igual a `commandName()`. Liste os campos obrigatórios, feche o objeto com `additionalProperties: false`, [descreva](#descrições) o comando e os campos e inclua a referência em `Command.oneOf`.
 2. Faça a conversão em `CommandBridge.cpp` e acrescente um caso com valores distintos em `ContractTests.cpp`. Se usar uma palavra-chave nova, implemente-a em `Validation.cpp` e `generate.mjs` com testes.
 3. Na raiz, rode `node contract/generate.mjs` e versione `ui/contract.generated.ts`. Para conferir sem alterar arquivos, rode `node contract/generate.mjs --check`. A CI e o CTest fazem essa conferência.
 4. Acrescente o comando à sequência aleatória de `ChangeEventTests.cpp`, que falha enquanto ele não estiver lá. Ela prova que o evento conta tudo o que o comando muda. Se o comando criar uma lista ou um campo novo no projeto, leve-o também a `ProjectChanges`, a `core/ChangeNotes.cpp` e a `ui/projectChanges.ts`, que não compila enquanto o ignorar.

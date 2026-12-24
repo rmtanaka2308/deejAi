@@ -5,7 +5,7 @@ type Props = ComponentProps<'button'> & {
   blocked?: string
   /** The id of a reason already on the screen, when several buttons share it. */
   reasonId?: string
-  /** The reason is only for who hears the screen, because a `data-tip` already shows it to who sees it. */
+  /** The reason is not written here, because a `data-tip` shows it (Tip.tsx). A screen reader still finds it by its id. */
   quiet?: boolean
 }
 
@@ -18,6 +18,6 @@ export function Action({ blocked, reasonId, quiet, onClick, ...props }: Props) {
   return <>
     <button type="button" {...props} aria-disabled={blocked ? true : undefined}
       aria-describedby={blocked ? reasonId ?? own : props['aria-describedby']} onClick={blocked ? undefined : onClick} />
-    {blocked && !reasonId && <small className={quiet ? 'spoken' : undefined} id={own}>{blocked}</small>}
+    {blocked && !reasonId && <small hidden={quiet} id={own}>{blocked}</small>}
   </>
 }

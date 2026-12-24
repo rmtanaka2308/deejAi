@@ -1,8 +1,9 @@
 #pragma once
 
-// The curves of a song, for buildTransition.
+// The curves of a song, for buildTransition and for whoever reads what it wrote.
 #include "MixSong.h"
 
+#include <optional>
 #include <vector>
 
 namespace deejai::mix
@@ -20,4 +21,6 @@ MixSong withoutEntryCurves(MixSong song);
 MixSong withoutExitCurves(MixSong song);
 // The beat of the project from which the song plays whole and alone, after the transition that it entered by.
 double entryEnd(const MixSong &song);
+// Where the volume of the song starts to fall, in a Fade. The next song only enters later.
+std::optional<double> fallStart(const MixSong &song);
 } // namespace deejai::mix

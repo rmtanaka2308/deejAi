@@ -502,7 +502,9 @@ void App::startRoom()
     if (playback == nullptr)
         return;
     room = std::make_unique<room::Room>(
-        bus(), *jobs, *playback, *analyses, [this] { roomChanged = true; }, [this] { roomProgressed = true; });
+        bus(), *jobs, *playback, *analyses, [this] { roomChanged = true; }, [this] { roomProgressed = true; },
+        room::Rhythm{[this](const Id &mediaId) { return analyses->find(mediaId); },
+                     [this](const Id &mediaId, double speed) { return stretches->find(mediaId, speed) != nullptr; }});
     services.room = room.get();
     services.reviewHistory = [this](const ProjectSnapshot &current, const ProjectSnapshot &proposed) {
         return room->review(current, proposed);

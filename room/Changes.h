@@ -1,0 +1,86 @@
+#pragma once
+
+#include "Room.h"
+#include "TransitionBuild.h"
+
+#include <cstdint>
+#include <map>
+#include <memory>
+#include <utility>
+#include <vector>
+
+namespace deejai::room
+{
+struct Timeline;
+
+// How each song leads into the next one on the beat. mix/ decides it, and the answers stay here: each one takes about
+// 1 ms, and most of them are still good after a change in the queue. Message thread only.
+class Changes
+{
+  public:
+    struct Change
+    {
+        // Each one counted from its own start.
+        mix::MixSong from, to;
+        // Where `to` enters and where the change starts, in samples since the start of `from`. In a Fade the change
+        // starts sooner, because `from` falls first.
+        std::int64_t entry = 0, start = 0;
+        TransitionType type = TransitionType::Crossfade;
+        double lengthBeats = 0;
+        // Of `from`, as it is heard.
+        double beatSamples = 0;
+    };
+
+    explicit Changes(Rhythm rhythm) : rhythm_(std::move(rhythm))
+    {
+    }
+    // Without it every song keeps the speed that it has.
+    bool enabled() const
+    {
+        return rhythm_.analysis && rhythm_.canPlay;
+    }
+    bool canPlay(const Id &mediaId, double speed) const
+    {
+        return speed == 1 || rhythm_.canPlay(mediaId, speed);
+    }
+
+    // How many new questions mix/ gets until the next call. The songs that play first ask first.
+    void allow(int questions)
+    {
+        allowed_ = questions;
+        unfinished_ = false;
+    }
+    // Some question was left for later.
+    bool unfinished() const
+    {
+        return unfinished_;
+    }
+    // `from` goes until the end of its music and `to` is bare. Absent without the analysis of both, or when there are
+    // no more questions.
+    const Change *find(const mix::MixSong &from, const mix::MixSong &to, int sampleRate, double bpm);
+    // The answers keep the analyses of their songs. When an undo brings a song back, it asks again.
+    void forgetAllBut(const Timeline &timeline);
+
+    // The same ids each time, so that rebuilding a change that is already there changes nothing.
+    const Id &eqOf(const Id &clip);
+    const Id &recordOf(const Id &from, const Id &to);
+
+  private:
+    using Analysis = std::shared_ptr<const media::AudioAnalysis>;
+    struct Answer
+    {
+        mix::MixSong from, to;
+        Analysis outgoing, incoming;
+        double bpm = 0;
+        Change change;
+    };
+
+    Rhythm rhythm_;
+    int allowed_ = 0;
+    bool unfinished_ = false;
+    // By the clips of the two songs. The first one may play at more than one speed, because of the songs before it.
+    std::map<std::pair<Id, Id>, std::vector<Answer>> answers_;
+    std::map<std::pair<Id, Id>, Id> records_;
+    std::map<Id, Id> eqs_;
+};
+} // namespace deejai::room

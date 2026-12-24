@@ -1,13 +1,19 @@
 // What a transition writes besides the clips (speed, curves, EQ and record) follows its song through any change of the
 // list. Pure functions and a bus, without files or sound: RoomTests.cpp listens to it.
+#include "Changes.h"
 #include "ClipTime.h"
 #include "CommandBus.h"
+#include "TestMusic.h"
 #include "Timeline.h"
 #include <algorithm>
 #include <array>
 #include <catch2/catch_message.hpp>
 #include <catch2/catch_test_macros.hpp>
+#include <map>
+#include <memory>
+#include <optional>
 #include <random>
+#include <vector>
 
 namespace
 {
@@ -222,5 +228,142 @@ TEST_CASE("A song at another speed leaves when Next says, and the change is as l
     REQUIRE(std::abs(heard - 5 * rate / 2) <= 1);
     REQUIRE(std::abs(mix.songs[1].start - 12 * rate) <= 1);
     REQUIRE(mix.songs[1].start >= when.entry);
+}
+
+// Songs that are only a beat, and what is known about them.
+struct Beats
+{
+    std::map<Id, std::shared_ptr<const media::AudioAnalysis>> analyses;
+    bool areKnown = true, hasFiles = true;
+    Changes changes{{[this](const Id &id) { return areKnown ? analyses.at(id) : nullptr; },
+                     [this](const Id &, double) { return hasFiles; }}};
+
+    Timeline mixOf(const std::vector<double> &tempos)
+    {
+        Timeline mix{rate, bpm, {}};
+        for (const auto tempo : tempos)
+        {
+            const auto music = mix::test::music("", tempo);
+            auto &song = mix.songs.emplace_back(songOf(1));
+            song.fileSamples = song.clip.lengthSamples = music.durationSamples;
+            analyses[song.clip.mediaId] = std::make_shared<media::AudioAnalysis>(music);
+        }
+        return mix;
+    }
+    std::optional<NextChange> plan(Timeline &mix, std::size_t settled, const Moment &when,
+                                   const Timeline *before = nullptr, int questions = 9)
+    {
+        changes.allow(questions);
+        return arrange(mix, settled, when, wholeFile, {&changes, before, false});
+    }
+};
+const auto stopped = momentAt(0, false, rate);
+
+void requireShortChange(const PlacedSong &from, const PlacedSong &to)
+{
+    REQUIRE_FALSE(isOnBeat(from.transition));
+    REQUIRE(from.volume.empty());
+    REQUIRE(to.clip.speed == 1);
+    REQUIRE(to.clip.sourceOffsetSamples == 0);
+    REQUIRE(std::abs(from.end - to.start - 3 * rate) <= 1);
+}
+
+TEST_CASE("The next change is on the beat only while there is time for it and for its file", "[timeline]")
+{
+    Beats beats;
+    auto planned = beats.mixOf({120, 124});
+    beats.plan(planned, 0, stopped);
+    REQUIRE(planned.songs[1].clip.speed != 1);
+    const auto isOnBeatAt = [&](double secondsBefore) {
+        auto mix = planned;
+        const auto when = momentAt(changeStart(planned, 1) - std::int64_t(secondsBefore * rate), true, rate);
+        const auto next = beats.plan(mix, 1, when);
+        REQUIRE(next);
+        if (next->onBeat)
+            REQUIRE(mix.songs == planned.songs);
+        else
+            requireShortChange(mix.songs[0], mix.songs[1]);
+        return next->onBeat;
+    };
+    REQUIRE(isOnBeatAt(2.6));
+    REQUIRE(isOnBeatAt(2.1));
+    REQUIRE_FALSE(isOnBeatAt(1.9));
+    // Until the last moment the project asks for the file.
+    beats.hasFiles = false;
+    REQUIRE(isOnBeatAt(2.6));
+    REQUIRE_FALSE(isOnBeatAt(2.4));
+}
+
+TEST_CASE("While nobody knows the songs, a change of the project stays if they still enter it in the same way",
+          "[timeline]")
+{
+    Beats beats;
+    auto mix = beats.mixOf({120, 124, 122});
+    beats.plan(mix, 0, stopped);
+    const auto saved = mix;
+    REQUIRE(saved.songs[1].clip.speed != 1);
+    beats.areKnown = false;
+    beats.plan(mix, 0, stopped, &saved);
+    REQUIRE(mix.songs == saved.songs);
+
+    SECTION("not when the first song entered at another speed")
+    {
+        mix.songs.erase(mix.songs.begin());
+        beats.plan(mix, 0, stopped, &saved);
+        REQUIRE(mix.songs[0].clip.speed == 1);
+        requireShortChange(mix.songs[0], mix.songs[1]);
+    }
+    SECTION("nor when its file does not come in time")
+    {
+        beats.hasFiles = false;
+        beats.plan(mix, 1, momentAt(changeStart(saved, 1) - rate, true, rate), &saved);
+        requireShortChange(mix.songs[0], mix.songs[1]);
+    }
+}
+
+TEST_CASE("A new analysis of a song rebuilds its change", "[timeline]")
+{
+    Beats beats;
+    auto mix = beats.mixOf({120, 124});
+    beats.plan(mix, 0, stopped);
+    const auto speed = mix.songs[1].clip.speed;
+    beats.analyses[mix.songs[1].clip.mediaId] = std::make_shared<media::AudioAnalysis>(mix::test::music("", 122));
+    beats.plan(mix, 0, stopped);
+    REQUIRE(isOnBeat(mix.songs[0].transition));
+    REQUIRE(mix.songs[1].clip.speed > speed + 0.01);
+}
+
+TEST_CASE("A long queue builds a few changes at a time, and later only the ones that are different", "[timeline]")
+{
+    std::mt19937 random(3);
+    std::vector<double> tempos(30);
+    std::ranges::generate(tempos, [&] { return mix::test::between(random, 118, 126); });
+    Beats beats;
+    auto mix = beats.mixOf(tempos);
+    // Returns whether nothing was left for later.
+    const auto plan = [&](int questions) {
+        beats.plan(mix, 0, stopped, nullptr, questions);
+        return !beats.changes.unfinished();
+    };
+    REQUIRE_FALSE(plan(5));
+    // The ones that play first come first, and the others change in 3 s for now.
+    for (std::size_t i = 0; i < 29; ++i)
+        REQUIRE(isOnBeat(mix.songs[i].transition) == (i < 5));
+    int rounds = 1;
+    for (; !plan(5); ++rounds)
+        REQUIRE(rounds < 6);
+    for (std::size_t i = 0; i < 29; ++i)
+        REQUIRE(isOnBeat(mix.songs[i].transition));
+
+    const auto whole = mix.songs;
+    REQUIRE(plan(0));
+    REQUIRE(mix.songs == whole);
+    // Three songs meet another one, and the last change starts from another speed.
+    std::swap(mix.songs[26], mix.songs[27]);
+    REQUIRE_FALSE(plan(3));
+    REQUIRE(plan(1));
+    std::swap(mix.songs[26], mix.songs[27]);
+    REQUIRE(plan(0));
+    REQUIRE(mix.songs == whole);
 }
 } // namespace

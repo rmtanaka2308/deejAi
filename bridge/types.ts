@@ -9,6 +9,7 @@ export type McpServerTarget = {
 export type AgentErrorCode =
   | 'agent_not_installed'
   | 'agent_not_released'
+  | 'agent_outdated'
   | 'windows_cmd_unsupported'
   | 'not_logged_in'
   | 'out_of_credit'
@@ -36,6 +37,7 @@ export type BridgeEvent =
   | { type: 'tool_call'; id: string; name: string; input: unknown }
   | { type: 'tool_result'; id: string; name: string; output: unknown; isError?: boolean }
   | { type: 'isolation_blocked'; tool: string; reason: string }
+  | { type: 'unsupported_request'; method: string; reason: string }
   | { type: 'turn_completed'; text: string; interrupted?: boolean }
   | { type: 'error'; error: AgentError }
   | { type: 'stopped'; reason: 'requested' | 'exited' | 'crashed' }
