@@ -43,6 +43,30 @@ bool offers(const TransitionChoice &choice, double beats)
 {
     return std::ranges::find(choice.durations, beats, &Duration::beats) != choice.durations.end();
 }
+
+// Whether planTransition accepts it and the songs, which play whole, are twice as long as their passages.
+bool fits(const TransitionPlan &plan, const deejai::media::AudioAnalysis &incoming, double outgoingSpeed)
+{
+    double fall = 0, end = 0, rise = 0, start = 0;
+    if (const auto *fade = std::get_if<FadeTransition>(&plan))
+    {
+        end = fade->outgoingEnd;
+        fall = end - fade->outgoingFadeStart;
+        start = static_cast<double>(fade->incomingStart);
+        rise = fade->incomingFull - start;
+    }
+    else if (const auto *together = std::get_if<AlignedTransition>(&plan))
+    {
+        fall = together->beats * together->beatSamples;
+        end = together->entrySample + fall;
+        start = static_cast<double>(together->incomingStart);
+        rise = fall / outgoingSpeed * together->incomingSpeed;
+    }
+    else
+        return false;
+    // A tenth of a second, because the rounding of the ends is not what this is about.
+    return 2 * fall <= end + 4800 && 2 * rise <= static_cast<double>(incoming.durationSamples) - start + 4800;
+}
 } // namespace
 
 TEST_CASE("Songs at close speeds play together, for less time when their keys clash", "[transitionChoices]")
@@ -109,12 +133,26 @@ TEST_CASE("Without beats to trust, only a short crossfade fits", "[transitionCho
 TEST_CASE("When something does not fit, it says which song is the reason", "[transitionChoices]")
 {
     const auto a = music("a", 75), brief = music("brief", 75, "8A", Beat::Steady, 20);
+    auto broken = music("broken", 75);
+    // After each 20 beats that are loud enough, 4 are not. A window lasts for most of a beat.
+    for (auto &window : broken.keyEnergy.energy)
+    {
+        const double beat = (static_cast<double>(window.startSample) / 48000 - beatSecond(0, 75)) * 75 / 60;
+        if (std::fmod(beat, 24) > 19.3)
+            window.rmsDbfs = -50;
+    }
     for (const bool first : {true, false})
     {
-        const auto choices = first ? transitionChoices(brief, a) : transitionChoices(a, brief);
-        CHECK(durations(choices.types.at(BassSwap)) == "8 = 6 s, 16 = 13 s");
-        CHECK(choices.types.at(BassSwap).reason == (first ? "Falta na música atual um trecho firme mais longo."
-                                                          : "Falta na próxima música um trecho firme mais longo."));
+        const auto choicesWith = [&](const auto &song) {
+            return (first ? transitionChoices(song, a) : transitionChoices(a, song)).types.at(BassSwap);
+        };
+        CHECK(durations(choicesWith(broken)) == "8 = 6 s, 16 = 13 s");
+        CHECK(choicesWith(broken).reason == (first ? "Falta na música atual um trecho firme mais longo."
+                                                   : "Falta na próxima música um trecho firme mais longo."));
+        // A passage takes at most half of each song.
+        CHECK(durations(choicesWith(brief)) == "8 = 6 s");
+        CHECK(choicesWith(brief).reason == (first ? "A música atual é curta demais para uma troca mais longa."
+                                                  : "A próxima música é curta demais para uma troca mais longa."));
     }
     // Only the first 8 beats are loud enough to rise on.
     auto fading = music("fading", 100, "8A", Beat::Steady, 20);
@@ -131,7 +169,8 @@ TEST_CASE("When something does not fit, it says which song is the reason", "[tra
     CHECK(choices.types.at(BassSwap).blocked == "As batidas das duas se desencontram.");
 }
 
-TEST_CASE("A choice offers all that planTransition accepts and nothing else", "[transitionChoices]")
+TEST_CASE("A choice offers all that planTransition accepts in half of each song and nothing else",
+          "[transitionChoices]")
 {
     std::mt19937 random(26);
     const auto any = [&](const std::string &name) {
@@ -155,20 +194,23 @@ TEST_CASE("A choice offers all that planTransition accepts and nothing else", "[
         for (const int beats : {8, 16, 32})
         {
             const auto plan = planTransition(a, b, {.beats = beats}, speed);
-            const bool fits = std::holds_alternative<AlignedTransition>(plan);
-            aligned += fits;
-            CHECK(offers(choices.types.at(BassSwap), beats) == fits);
-            CHECK(offers(choices.types.at(Crossfade), beats) == fits);
+            const bool expected = std::holds_alternative<AlignedTransition>(plan) && fits(plan, b, speed);
+            aligned += expected;
+            CHECK(offers(choices.types.at(BassSwap), beats) == expected);
+            CHECK(offers(choices.types.at(Crossfade), beats) == expected);
         }
         bool fades = false;
         for (const int shared : {2, 4, 8})
         {
-            bool fits = false;
+            bool expected = false;
             for (const int beats : {8, 16, 32})
-                fits = fits || (beats > shared &&
-                                std::holds_alternative<FadeTransition>(planTransition(a, b, {beats, shared}, speed)));
-            fades = fades || fits;
-            CHECK(offers(choices.types.at(Fade), shared) == fits);
+                if (beats > shared)
+                {
+                    const auto plan = planTransition(a, b, {beats, shared}, speed);
+                    expected = expected || (std::holds_alternative<FadeTransition>(plan) && fits(plan, b, speed));
+                }
+            fades = fades || expected;
+            CHECK(offers(choices.types.at(Fade), shared) == expected);
         }
         for (const auto &[type, choice] : choices.types)
         {

@@ -156,4 +156,10 @@ TransitionChoices transitionChoices(const AudioAnalysis &outgoing, const AudioAn
     choices.types.emplace(TransitionType::Cut, TransitionChoice{});
     return choices;
 }
+
+TransitionChoices transitionChoices(const SongToMix &outgoing, const SongToMix &incoming, double,
+                                    const std::optional<std::int64_t> &)
+{
+    return transitionChoices(outgoing.analysis, incoming.analysis, outgoing.song.clip.speed);
+}
 } // namespace deejai::mix

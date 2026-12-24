@@ -1,39 +1,18 @@
 #pragma once
 
-#include "AudioAnalysis.h"
+#include "MixSong.h"
 #include "ProjectModel.h"
 
+#include <cstdint>
 #include <optional>
 #include <string>
 #include <variant>
-#include <vector>
 
 namespace deejai::mix
 {
-// A song of the mix, which is one track with one clip (ADR 0009). The volume is the "volumeDb" curve of the track,
-// empty when it has none. The fixed volume of the track is not here, because no transition changes it.
-struct MixSong
-{
-    Clip clip;
-    std::vector<AutomationPoint> volume;
-    // The "<effect id>.lowGainDb" curve of the bassEq of the track. Empty when it has none, and then the track needs no
-    // such effect.
-    std::vector<AutomationPoint> bass{};
-
-    bool operator==(const MixSong &) const = default;
-};
-
 // The effect that a track needs when its song has a bass curve, with every parameter as the project stores it. Whoever
 // puts it in the project makes the id.
 Effect bassEq(Id id);
-
-struct SongToMix
-{
-    const media::AudioAnalysis &analysis;
-    // As it is now, with all the music that may play. Without beats to line up, the outgoing song leaves at the end of
-    // its clip and the incoming one enters at the start of its own.
-    MixSong song;
-};
 
 // What the person chose. The beats are the ones of a Duration in transitionChoices, and 0 in a Cut.
 struct TransitionWish
@@ -60,6 +39,14 @@ struct BuiltTransition
 // that it was drawn on, and only the points inside the passage are replaced. A passage takes at most half of each song:
 // without a wish, songs too short for the best one get the short crossfade.
 //
+// With `from` the outgoing song leaves early. It is a sample of the project as it is heard, like room::Moment::entry,
+// and not of a file. Nothing of the outgoing song changes before it, and the passage starts on the next bar. The best
+// transition is of the usual type, as short as possible: 8 beats together, or 4 in a Fade. When no bar serves, the
+// short crossfade starts right there. The usual transition stays if it already starts on that bar. The outgoing song
+// may then play for less than twice the passage, but a song that is still entering finishes that first. The incoming
+// song keeps the speed of its clip when the beats allow it, because that file is ready. The transition that the songs
+// already have must not have started at `from`.
+//
 // In a BassSwap and in a Fade only one bass plays at a time. The bass of the incoming song is held from its start, and
 // in a BassSwap the one of the outgoing song is held until its end.
 //
@@ -71,5 +58,6 @@ struct BuiltTransition
 // the tempo is not one that a project accepts.
 std::variant<BuiltTransition, std::string> buildTransition(const SongToMix &outgoing, const SongToMix &incoming,
                                                            double projectBpm,
-                                                           const std::optional<TransitionWish> &wish = {});
+                                                           const std::optional<TransitionWish> &wish = {},
+                                                           const std::optional<std::int64_t> &from = {});
 } // namespace deejai::mix

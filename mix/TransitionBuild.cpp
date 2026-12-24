@@ -209,7 +209,8 @@ Effect bassEq(Id id)
 }
 
 std::variant<BuiltTransition, std::string> buildTransition(const SongToMix &outgoing, const SongToMix &incoming,
-                                                           double projectBpm, const std::optional<TransitionWish> &wish)
+                                                           double projectBpm, const std::optional<TransitionWish> &wish,
+                                                           const std::optional<std::int64_t> &)
 {
     if (!(projectBpm >= kMinBpm && projectBpm <= kMaxBpm))
         throw std::invalid_argument("The tempo is not one that a project accepts");

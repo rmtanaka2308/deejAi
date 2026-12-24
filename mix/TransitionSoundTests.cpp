@@ -186,15 +186,23 @@ struct Mix
         REQUIRE(reader->read(channels, 1, 0, static_cast<int>(heard[song].size())));
     }
 
-    // Everything through the bus, in one group, like the Sala.
-    void build(double bpm, const std::optional<TransitionWish> &wish = {})
+    // As it is before the transition.
+    SongToMix whole(int song, double bpm) const
     {
-        const double speed = quantizeDouble(songs[0].speed);
+        const auto length = analyses[song].durationSamples;
+        if (song == 1)
+            return {analyses[1], {{clips[1], media[1], 0, length}, {}}};
+        return {analyses[0],
+                {{clips[0], media[0], firstStart * bpm / (60.0 * rate), length - firstOffset, firstOffset, 0, 0,
+                  quantizeDouble(songs[0].speed)},
+                 {}}};
+    }
+
+    // Everything through the bus, in one group, like the Sala.
+    void build(double bpm, const std::optional<TransitionWish> &wish = {}, const std::optional<std::int64_t> &from = {})
+    {
         const auto lengthOf = [&](int song) { return analyses[song].durationSamples; };
-        const Clip first{
-            clips[0], media[0], firstStart * bpm / (60.0 * rate), lengthOf(0) - firstOffset, firstOffset, 0, 0, speed};
-        const Clip second{clips[1], media[1], 0, lengthOf(1)};
-        const auto result = buildTransition({analyses[0], {first, {}}}, {analyses[1], {second, {}}}, bpm, wish);
+        const auto result = buildTransition(whole(0, bpm), whole(1, bpm), bpm, wish, from);
         if (const auto *why = std::get_if<std::string>(&result))
             FAIL("Refused: " << *why);
         built = std::get<BuiltTransition>(result);
@@ -382,24 +390,32 @@ constexpr double swapDb = -0.5;
 // windows.
 constexpr double fadeDb = -8.5;
 
+// The first song is asked to leave this long before the bar on which it starts to do so.
+constexpr double askedBefore = 2.5;
+
 // Both songs keep the beat together, at the speed at which the first one sounds, while one takes the place of the
-// other. Without a wish it is the bass swap of 16 beats.
-void checkTogether(const TestSong &first, const TestSong &second, const std::optional<TransitionWish> &wish = {})
+// other. Without a wish it is the bass swap of 16 beats, or of 8 when the first song leaves early, on beat `last`.
+void checkTogether(const TestSong &first, const TestSong &second, const std::optional<TransitionWish> &wish = {},
+                   const std::optional<int> &last = {})
 {
     CAPTURE(first.bpm, first.speed, second.bpm);
     Mix mix(first, second);
-    mix.build(124, wish);
     const auto type = wish ? wish->type : TransitionType::BassSwap;
-    const int beats = wish ? static_cast<int>(wish->beats) : 16;
+    const int beats = wish ? static_cast<int>(wish->beats) : last ? 8 : 16;
+    const int start = last.value_or(first.beats) - beats;
+    const auto from = last ? std::optional(std::llround(mix.firstBeat(start - askedBefore))) : std::nullopt;
+    mix.build(124, wish, from);
     const bool swap = type == TransitionType::BassSwap;
     CHECK(mix.built.type == type);
     CHECK(mix.built.lengthBeats == beats);
-    const int start = first.beats - beats;
-    const auto around = mix.checkPassage(mix.firstBeat(start), mix.firstBeat(first.beats), swap ? swapDb : crossfadeDb);
+    // Within the 20 ms steps of the marks. Anywhere else there is nothing to compare.
+    REQUIRE(std::abs(static_cast<double>(mix.start(1)) - mix.firstBeat(start)) < 0.03 * rate);
+    const auto around =
+        mix.checkPassage(mix.firstBeat(start), mix.firstBeat(start + beats), swap ? swapDb : crossfadeDb);
     if (swap)
         mix.checkBass(around, mix.firstBeat(start + beats / 2));
 
-    const auto choices = transitionChoices(mix.analyses[0], mix.analyses[1], quantizeDouble(first.speed));
+    const auto choices = transitionChoices(mix.whole(0, 124), mix.whole(1, 124), 124, from);
     const auto &offered = choices.types.at(TransitionType::BassSwap).durations;
     const auto &plan = std::get<AlignedTransition>(std::ranges::find(offered, beats, &Duration::beats)->plan);
     // Beats of the second song for each one of the first.
@@ -435,17 +451,24 @@ void checkTogether(const TestSong &first, const TestSong &second, const std::opt
     CHECK(worst < plan.worstBeatErrorMs + 1);
 }
 
-// The second song rises at its own speed while the first one falls, and enters on one of its beats.
-void checkFade(const TestSong &first, const TestSong &second, double cutSeconds = 0)
+// The second song rises at its own speed while the first one falls, and enters on one of its beats. The first one may
+// leave early, on beat `last`.
+void checkFade(const TestSong &first, const TestSong &second, double cutSeconds = 0,
+               const std::optional<int> &last = {})
 {
     CAPTURE(first.bpm, first.speed, second.bpm, cutSeconds);
     Mix mix(first, second, cutSeconds);
-    mix.build(124);
+    const double entry = mix.firstBeat(last.value_or(first.beats) - 4);
+    if (last)
+        mix.build(124, {}, std::llround(mix.firstBeat(*last - 5 - askedBefore)));
+    else
+        mix.build(124);
     CHECK(mix.built.type == TransitionType::Fade);
     CHECK(mix.built.lengthBeats == 4);
     CHECK(mix.built.incoming.clip.speed == 1);
+    REQUIRE(std::abs(static_cast<double>(mix.start(1)) - entry) < 0.03 * rate);
     const double beatA = 60 * rate / first.bpm / first.speed, beatB = 60 * rate / second.bpm;
-    const double entry = mix.firstBeat(first.beats - 4), rise = 6 * std::min(beatA, beatB);
+    const double rise = 6 * std::min(beatA, beatB);
     // The fall ends in silence even when the audio ends first.
     const double fall = 5 * beatA - cutSeconds * rate;
     const auto around = mix.checkPassage(entry - beatA, entry + rise, fadeDb);
@@ -556,5 +579,17 @@ TEST_CASE("The tempo of the project does not change the sound", "[tempo]")
             CAPTURE(second.bpm, bpm);
             CHECK(worst < 0.0001);
         }
+    }
+}
+
+TEST_CASE("Asked for in the middle of a song, the next one takes its place on the next bar", "[early]")
+{
+    SECTION("Songs of close speeds")
+    {
+        checkTogether({124}, {128.7, Beat::Steady, 1, 36}, {}, 24);
+    }
+    SECTION("Songs of distant speeds")
+    {
+        checkFade({101}, {130}, 0, 24);
     }
 }
