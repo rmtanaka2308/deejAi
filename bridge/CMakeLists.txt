@@ -29,6 +29,6 @@ if(BUILD_TESTING)
     add_test(NAME bridge.crash COMMAND bridge_host_tests "~[shutdown]")
     add_test(NAME bridge.shutdown COMMAND bridge_host_tests "[shutdown]")
     set_tests_properties(bridge.crash PROPERTIES TIMEOUT 30)
-    # Opens several Node processes, one app at a time.
-    set_tests_properties(bridge.shutdown PROPERTIES TIMEOUT 60)
+    # Opens several Node processes, one app at a time, and measures how long each takes to stop.
+    set_tests_properties(bridge.shutdown PROPERTIES TIMEOUT 60 RUN_SERIAL TRUE)
 endif()
