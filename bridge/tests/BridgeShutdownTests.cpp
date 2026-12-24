@@ -174,6 +174,11 @@ class Scene
         return tree;
     }
 
+    bool agentStarted() const
+    {
+        return tree_.existsAsFile();
+    }
+
     juce::StringArray filesWithToken() const
     {
         juce::StringArray found;
@@ -220,16 +225,19 @@ long long millisecondsToStop(BridgeProcess &bridge)
 
 TEST_CASE("Stopping the bridge leaves no process and no token, whatever the agent does", "[bridge][shutdown]")
 {
-    const std::string agentExit = GENERATE("slow", "ignore");
+    const std::string agentExit = GENERATE("normal", "slow", "ignore");
     CAPTURE(agentExit);
     const Scene scene{agentExit};
-    BridgeProcess bridge({NODE_EXECUTABLE_PATH, BRIDGE_PROCESS_SCRIPT_PATH});
-    REQUIRE(bridge.start());
-    REQUIRE(bridge.sendLine(startRequest()));
+    auto bridge =
+        std::make_unique<BridgeProcess>(BridgeProcessConfig{NODE_EXECUTABLE_PATH, BRIDGE_PROCESS_SCRIPT_PATH});
+    REQUIRE(bridge->start());
+    REQUIRE(bridge->sendLine(startRequest()));
     const auto tree = scene.waitForAgent();
 
-    CHECK(millisecondsToStop(bridge) < kStopLimitMs + kBusyMachineMs);
-    CHECK_FALSE(bridge.isRunning());
+    CHECK(millisecondsToStop(*bridge) < kStopLimitMs + kBusyMachineMs);
+    CHECK_FALSE(bridge->isRunning());
+    // Nothing may still be using it, whatever the processes are doing.
+    bridge.reset();
     checkNothingIsLeft(scene, tree);
 }
 
@@ -258,6 +266,25 @@ TEST_CASE("A bridge killed by force takes the agent and what it started", "[brid
     bridge.killForTest();
     CHECK(waitUntil([&] { return crashReported.load(); }));
     checkNothingIsLeft(scene, tree);
+}
+
+TEST_CASE("A bridge that cannot be tied to the app does not open, and the person knows why", "[bridge][shutdown]")
+{
+    const Scene scene;
+    // No system accepts this one.
+    const ScopedEnvironment pid{"FAKE_BRIDGE_PID", "0"};
+    std::string event;
+    BridgeProcess bridge({NODE_EXECUTABLE_PATH, STUCK_BRIDGE_SCRIPT_PATH});
+    bridge.onEvent([&](const std::string &line) { event = line; });
+
+    CHECK_FALSE(bridge.start());
+    CHECK_FALSE(bridge.isRunning());
+    REQUIRE(bridge.lastCrash().has_value());
+    CHECK(bridge.lastCrash()->code == "bridge_not_contained");
+    const auto parsed = juce::JSON::parse(juce::String::fromUTF8(event.c_str()));
+    CHECK(parsed["type"].toString() == "error");
+    CHECK(parsed["error"]["message"].toString().isNotEmpty());
+    CHECK_FALSE(scene.agentStarted());
 }
 
 // Not a test: the next one runs it in another process, to be the app that crashes.

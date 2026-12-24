@@ -13,7 +13,8 @@ const server = createServer(socket => {
   })
 })
 server.listen(0, '127.0.0.1', () => {
-  process.stdout.write(`${JSON.stringify({ ready: true, port: server.address().port, token: 'fake' })}\n`)
+  const pid = Number(process.env.FAKE_BRIDGE_PID ?? process.pid)
+  process.stdout.write(`${JSON.stringify({ ready: true, pid, port: server.address().port, token: 'fake' })}\n`)
 })
 
 // Only cleans up after a failed test.
