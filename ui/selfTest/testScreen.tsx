@@ -528,6 +528,14 @@ async function testRing(expect: Expect) {
 /** What went wrong, one text for each problem. `started` hears the name of each test, to know where the time goes. */
 export async function testScreen(started: (name: string) => void = () => {}) {
   const wrong: string[] = []
+  // Someone may be using the computer, with the mouse over this window. Only what the tests do counts.
+  const listening = new AbortController()
+  for (const type of ['pointermove', 'pointerdown', 'pointerup', 'pointercancel', 'mousemove', 'mousedown', 'mouseup',
+    'click', 'wheel', 'keydown', 'blur'])
+    addEventListener(type, event => {
+      // An element loses the focus by what the tests do, and the window by what the person does.
+      if (event.isTrusted && (type !== 'blur' || event.target === window)) event.stopImmediatePropagation()
+    }, { capture: true, signal: listening.signal })
   for (const [name, test] of Object.entries({ bar: testBar, drag: testDrag, ring: testRing })) {
     started(name)
     try {
@@ -536,6 +544,7 @@ export async function testScreen(started: (name: string) => void = () => {}) {
       })
     } catch (error) { wrong.push(`${name} - stopped by ${error}`) }
   }
+  listening.abort()
   started('done')
   return wrong
 }
