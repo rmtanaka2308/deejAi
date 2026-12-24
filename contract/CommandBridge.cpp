@@ -545,6 +545,8 @@ Object roomObject(BridgeServices &services)
         song.emplace("ready", queued.ready);
         if (queued.blocked)
             song.emplace("blocked", *queued.blocked);
+        if (queued.playBlocked)
+            song.emplace("playBlocked", *queued.playBlocked);
         if (queued.reading)
             song.emplace("reading", progress ? Object{{"progress", *progress}} : Object{});
         queue.push_back(std::move(song));
@@ -607,13 +609,17 @@ bool dispatchRoom(BridgeServices &services, const Json &request, Object &respons
     {
         const auto &action = request["action"];
         const auto &kind = action["kind"].str();
+        const auto change = action.has("change") && action["change"].str() == "cut" ? room::SongChange::Cut
+                                                                                    : room::SongChange::Transition;
         std::optional<CommandError> error;
         if (kind == "play")
             error = room.play();
         else if (kind == "pause")
             error = room.pause();
         else if (kind == "next")
-            error = room.next();
+            error = room.next(change);
+        else if (kind == "playSong")
+            error = room.playSong(action["songId"].str(), change);
         else if (kind == "moveSong")
             error = room.move(action["songId"].str(),
                               action.has("afterId") ? std::optional(action["afterId"].str()) : std::nullopt);

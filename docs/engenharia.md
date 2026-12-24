@@ -377,7 +377,14 @@ A música que a pessoa arrasta fica onde ela pôs, e o app reorganiza só as out
 | Velocidade distante | Subida |
 | Batida duvidosa | Troca curta, sem alinhar |
 
-**“Próxima”** troca no próximo compasso, com uma troca de 8 batidas ou a Subida de 4, mesmo que corte uma frase. O dono do projeto decidiu em 24/12/2026 que a espera curta vale mais. Já a troca automática, no fim da música, continua sem cortar frase, porque começa no início de um bloco.
+**“Próxima” e tocar uma música da fila.** Cada música da fila pode tocar na hora. Ali e em “Próxima” há duas formas de trocar (decisão do dono do projeto, 24/12/2026):
+
+- **Um clique, corte seco:** a música escolhida toca em menos de 0,1 s, a partir do primeiro som dela e na velocidade original. A que tocava some em poucos milésimos de segundo, só para não estalar.
+- **Dois cliques, transição:** a troca começa no próximo compasso, com 8 batidas ou a Subida de 4, mesmo que corte uma frase, porque a espera curta vale mais. Sem ritmo conhecido, ou sem o arquivo na nova velocidade a tempo, é a troca de 3 s.
+
+A música escolhida no meio da fila passa para a frente, e as que estavam antes dela continuam logo depois. Isso é um passo só no desfazer. “Próxima” não mexe na ordem, então não entra no desfazer.
+
+Já a troca automática, no fim da música, continua sem cortar frase, porque começa no início de um bloco.
 
 **A mixagem é um projeto (RF-37).** A Sala monta faixas, clipes e automação com os mesmos comandos do Estúdio, sempre um pouco à frente do que toca. Assim, o que tocou pode ser salvo e aberto depois. O ADR da tarefa F1-18 define como isso convive com o desfazer e com o salvamento automático, e como separar o que já tocou do que só foi preparado.
 
@@ -392,7 +399,7 @@ O silêncio só é aceito no quarto caso.
 
 **Erros.** Arquivo que não abre sai da fila com um aviso, e a música continua.
 
-**Tela.** O que toca agora, o que vem a seguir, a fila, tocar, pausar, “próxima”, 👍, 👎 e o chat. Clicar em uma transição abre o tipo e a duração dela, para mudar à mão. Nada de faixas, clipes ou mixer à vista. O desenho precisa da aprovação do dono do projeto.
+**Tela.** O que toca agora, o que vem a seguir, a fila, tocar, pausar, “próxima”, tocar uma música da fila, 👍, 👎 e o chat. Clicar em uma transição abre o tipo e a duração dela, para mudar à mão. Nada de faixas, clipes ou mixer à vista. O desenho precisa da aprovação do dono do projeto.
 
 ## Mudar à mão, com sugestões
 

@@ -4,6 +4,7 @@
 #include "Room.h"
 #include "TestMusic.h"
 #include "Timeline.h"
+#include "Transition.h"
 #include <algorithm>
 #include <array>
 #include <atomic>
@@ -106,6 +107,11 @@ double gainOf(std::int64_t seconds)
 {
     return -double(seconds) / 4;
 }
+// Some files start with silence.
+std::int64_t firstSoundOf(std::int64_t seconds)
+{
+    return seconds % 20 == 0 ? rate / 2 : 0;
+}
 
 struct Session
 {
@@ -132,9 +138,9 @@ struct Session
     int files = 0;
     std::map<Id, std::string> reading;
     std::set<std::string> opened;
-    // Where Next was pressed in each song, counted from its start.
+    // Where the person asked for another song during each one, counted from its start.
     std::map<Id, std::int64_t> skipped;
-    int undone = 0, refused = 0, jumps = 0;
+    int undone = 0, refused = 0, jumps = 0, cuts = 0, chosen = 0;
     // For changes on the beat. The analyses come in any order, long after the songs, and so do the files at another
     // speed. By media.
     struct Tune
@@ -198,8 +204,9 @@ struct Session
                 if (seconds == 0)
                     return JobError{ErrorCode::MediaUnreadable, "job.path", "No"};
                 const auto id = generateId();
-                return JobSuccess{
-                    ImportResult{id, {}, gainOf(seconds)}, "Import", {ImportMediaCommand{id, id, {}, seconds * rate}}};
+                return JobSuccess{ImportResult{id, {}, gainOf(seconds), firstSoundOf(seconds)},
+                                  "Import",
+                                  {ImportMediaCommand{id, id, {}, seconds * rate}}};
             };
             return job;
         };
@@ -314,6 +321,15 @@ struct Session
     }
 
     using Starts = std::vector<std::pair<std::int64_t, Id>>;
+    // Where the change into each song starts. In a Fade the one before it falls first.
+    Starts changes() const
+    {
+        const auto mix = room::readTimeline(bus.snapshot());
+        Starts songs;
+        for (std::size_t i = 0; i < mix.songs.size(); ++i)
+            songs.emplace_back(room::changeStart(mix, i), mix.songs[i].entryId);
+        return songs;
+    }
 
     // The same songs in the same order, except for the ones that were not read in time. `songs` is the mix that has the
     // order `now`.
@@ -406,6 +422,7 @@ struct Session
         const auto after = place == 0 ? std::nullopt : std::optional(expected[place - 1]);
         expected.insert(expected.begin() + std::ptrdiff_t(place), song.song.id);
         const auto before = order();
+        expected.insert(expected.begin(), before.begin(), before.end() - std::ptrdiff_t(expected.size()));
         const auto error = room->move(song.song.id, after);
         if (error)
         {
@@ -414,7 +431,8 @@ struct Session
             return;
         }
         REQUIRE_FALSE(song.blocked);
-        REQUIRE(queue() == expected);
+        // A song in the new place may have to enter so soon that the ones that were not read let it pass.
+        REQUIRE(agrees(order(), expected, changes()));
         if (order() != before)
             did(order());
     }
@@ -440,7 +458,7 @@ struct Session
         const auto blocked = back ? room->state().blocked.undo : room->state().blocked.redo;
         const auto project = bus.snapshot();
         const auto before = order();
-        const auto songs = starts();
+        const auto songs = changes();
         const auto review = [&](const auto &current, const auto &proposed) { return room->review(current, proposed); };
         const auto result = back ? bus.undo(review) : bus.redo(review);
         INFO((back ? "undo, " : "redo, ") << blocked.value_or("free"));
@@ -463,7 +481,7 @@ struct Session
         {
             REQUIRE(step != (back ? 0 : steps.size() - 1));
             step += back ? std::size_t(-1) : 1;
-            if (agrees(after, steps[step], starts()))
+            if (agrees(after, steps[step], changes()))
                 break;
             REQUIRE(agrees(before, steps[step], songs));
         }
@@ -485,9 +503,88 @@ struct Session
         REQUIRE((after->mix ? after->mix->to.id : after->song.id) == before.playback->song.id);
     }
 
+    // Next, or any song of the queue, at once or on the next bar.
+    void change()
+    {
+        room->update();
+        const auto state = room->state();
+        const bool byName = pick(2) && !state.queue.empty();
+        const auto how = pick(2) ? room::SongChange::Cut : room::SongChange::Transition;
+        const auto place = std::size_t(byName ? pick(int(state.queue.size())) : 0);
+        const auto &blocked = byName ? state.queue[place].playBlocked : state.blocked.next;
+        const auto project = bus.snapshot();
+        const auto before = order();
+        const auto mix = room::readTimeline(project).songs;
+        const auto now = clock.now.sample;
+        const bool wasPlaying = playing(), couldRedo = bus.canRedo();
+        const auto id = byName ? state.queue[place].song.id : Id{};
+        const auto error = byName ? room->playSong(id, how) : room->next(how);
+        INFO((byName ? "by name" : "next")
+             << (how == room::SongChange::Cut ? ", cut: " : ": ") << blocked.value_or("free"));
+        REQUIRE(error.has_value() == blocked.has_value());
+        if (error)
+        {
+            REQUIRE(bus.snapshot() == project);
+            return;
+        }
+        REQUIRE(playing());
+        const auto current = std::max<std::size_t>(room::songsUntil(room::readTimeline(project), now), 1) - 1;
+        const auto &leaving = mix[current];
+        // Nobody heard the one that would play first, so it stays in the queue.
+        const bool isFirst = byName && !wasPlaying && now <= leaving.start;
+        const auto wanted = byName ? id : mix[current + 1].entryId;
+        const bool isStep = isFirst || wanted != mix[current + 1].entryId;
+        auto expected = before;
+        if (isStep)
+        {
+            std::erase(expected, wanted);
+            expected.insert(std::ranges::find(expected, leaving.entryId) + (isFirst ? 0 : 1), wanted);
+        }
+        // The songs that were not read in time let the next ones pass.
+        REQUIRE(agrees(order(), expected, changes()));
+        // Next is not an edit, so what was undone can still come again.
+        REQUIRE(bus.canRedo() == (couldRedo && !isStep));
+        if (isStep)
+        {
+            did(order());
+            ++chosen;
+        }
+        if (!isFirst)
+            skipped[leaving.entryId] = now - leaving.start;
+
+        const auto songs = room::readTimeline(bus.snapshot()).songs;
+        const auto &entering = songs[isFirst ? current : current + 1];
+        REQUIRE(entering.entryId == wanted);
+        if (how == room::SongChange::Transition && !isFirst)
+        {
+            // Not before the edit can be heard, nor later than the next bar of the slowest song.
+            REQUIRE(clock.now.sample == now);
+            REQUIRE(entering.start - now < 8 * rate);
+            REQUIRE(room->state().blocked.next);
+            return;
+        }
+        ++cuts;
+        REQUIRE(clock.now.sample == entering.start);
+        REQUIRE(room->state().playback->song.id == wanted);
+        REQUIRE(entering.clip.speed == 1);
+        REQUIRE(entering.clip.sourceOffsetSamples == firstSoundOf(entering.fileSamples / rate));
+        REQUIRE(levels(bus.snapshot(), entering.start) == std::map<Id, double>{{entering.clip.id, 1}});
+        // The song after it changes with it like with any other, however short it is.
+        if (const auto next = songs.begin() + (&entering - songs.data()) + 1; next != songs.end() && !onBeat)
+            REQUIRE(entering.end - next->start == std::min<std::int64_t>({3 * rate, (entering.end - entering.start) / 2,
+                                                                          (next->end - next->start) / 2}));
+        // Until the jump, the song that plays goes on as it was.
+        REQUIRE(entering.start - now < rate / 2);
+        for (int i = 0; i < 5 && wasPlaying; ++i)
+        {
+            const auto sample = now + pick(rate * 39 / 100);
+            REQUIRE(levels(bus.snapshot(), sample) == levels(project, sample));
+        }
+    }
+
     void act()
     {
-        switch (pick(14))
+        switch (pick(16))
         {
         case 0:
         case 1:
@@ -517,20 +614,18 @@ struct Session
         case 8:
             travel(false);
             break;
-        case 9: {
-            const auto blocked = room->state().blocked.next;
-            const auto before = order();
-            const auto playback = room->state().playback;
-            const auto error = room->next();
-            REQUIRE(error.has_value() == blocked.has_value());
-            REQUIRE(order() == before);
-            if (!error)
-                skipped[playback->song.id] = clock.now.sample - playback->startSample;
+        case 9:
+        case 14:
+        case 15:
+            change();
             break;
-        }
         case 10: {
             const auto blocked = room->state().blocked.play;
+            const auto now = clock.now.sample;
             REQUIRE(room->play().has_value() == blocked.has_value());
+            // From the start again, a song that had arrived too late has time to enter without a hole.
+            if (clock.now.sample < now)
+                room->update();
             break;
         }
         case 11:
@@ -594,7 +689,8 @@ struct Session
             const auto media = std::ranges::find(project.media, *entry->mediaId, &MediaItem::id);
             for (const auto &track : project.tracks)
                 if (const auto &clip = track.clips[0];
-                    clip.id == entry->clipId && clip.lengthSamples != media->durationSamples &&
+                    clip.id == entry->clipId &&
+                    clip.sourceOffsetSamples + clip.lengthSamples != media->durationSamples &&
                     !(onBeat && std::ranges::any_of(project.transitions, [&](const Transition &record) {
                           return record.fromClipId == clip.id || record.toClipId == clip.id;
                       })))
@@ -708,7 +804,8 @@ struct Session
         rest(other);
         REQUIRE(bus.revision() == revision);
     }
-    // While two songs play together, their beats do too.
+    // While two songs play together, their beats do too. mix/ measures them where the analysis marks them, in steps of
+    // 20 ms.
     void checkBeats()
     {
         const auto songs = room::readTimeline(bus.snapshot()).songs;
@@ -721,16 +818,18 @@ struct Session
                 continue;
             ++aligned;
             const auto place = [&](const room::PlacedSong &song, int number) {
-                return double(song.start - heardRange(song.clip).start) / rate +
-                       mix::test::beatSecond(number, tunes.at(song.clip.mediaId).bpm) / song.clip.speed;
+                const auto mark = std::round(mix::test::beatSecond(number, tunes.at(song.clip.mediaId).bpm) * 50) / 50;
+                return double(song.start - heardRange(song.clip).start) / rate + mark / song.clip.speed;
             };
+            // The beat where the song that leaves ends is already silent.
+            const auto end = double(from.end) / rate - 0.1;
             for (int beat = 0; beat < 200; ++beat)
-                if (const auto at = place(to, beat); at >= double(to.start) / rate && at < double(from.end) / rate)
+                if (const auto at = place(to, beat); at >= double(to.start) / rate && at < end)
                 {
                     double nearest = 1;
                     for (int other = 0; other < 200; ++other)
                         nearest = std::min(nearest, std::abs(place(from, other) - at));
-                    REQUIRE(nearest < 0.035);
+                    REQUIRE(nearest * 1000 < mix::kMaxBeatErrorMs + 0.1);
                 }
         }
     }
@@ -785,7 +884,7 @@ struct Session
             checkFuture();
             checkQueue();
             checkEnds();
-            REQUIRE(agrees(order(), steps.at(step), starts()));
+            REQUIRE(agrees(order(), steps.at(step), changes()));
         }
         if (!onBeat)
             return;
@@ -802,7 +901,7 @@ struct Session
 
 TEST_CASE("Nothing that a person does cuts the sound, and each undo takes back one thing", "[random]")
 {
-    int undone = 0, refused = 0, jumps = 0;
+    int undone = 0, refused = 0, jumps = 0, cuts = 0, chosen = 0;
     // To look for rarer cases by hand, start from another number.
     const auto first = juce::SystemStats::getEnvironmentVariable("DEEJAI_ROOM_SEED", "1").getIntValue();
     for (auto seed = unsigned(first); seed < unsigned(first) + 40; ++seed)
@@ -813,11 +912,16 @@ TEST_CASE("Nothing that a person does cuts the sound, and each undo takes back o
         undone += session.undone;
         refused += session.refused;
         jumps += session.jumps;
+        cuts += session.cuts;
+        chosen += session.chosen;
     }
+    INFO(undone << " " << refused << " " << jumps << " " << cuts << " " << chosen);
     // The sequences really go through the history and along the songs.
     REQUIRE(undone > 100);
     REQUIRE(refused > 20);
     REQUIRE(jumps > 100);
+    REQUIRE(cuts > 20);
+    REQUIRE(chosen > 10);
 }
 
 TEST_CASE("The same with changes on the beat, whose analyses and files come at any time", "[randomBeat]")

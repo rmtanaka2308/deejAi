@@ -133,6 +133,27 @@ TEST_CASE("An import says the volume that makes each song as loud as the others"
     CHECK(gainFor(-120, 2) == 0); // Silence has no loudness.
 }
 
+TEST_CASE("An import says where the sound of each song starts", "[formats][import-job]")
+{
+    ScopedTempDir input{"import-first-sound"};
+    const auto firstSoundOf = [&](double silentSeconds, float peak) {
+        std::vector<float> song(2 * 2 * 44100);
+        // Only on the right, and with the noise of an old recording before it.
+        for (std::size_t i = 0; i < song.size() / 2; ++i)
+            song[2 * i + 1] = float(double(i) < silentSeconds * 44100 ? 0.0004 * std::sin(0.3 * double(i))
+                                                                      : peak * std::sin(0.1 * double(i)));
+        const auto source = input.path() / (generateId() + ".flac");
+        encodeAudioWithFfmpeg(source, "flac", 44100, 2, song);
+        const auto status = ImportSession{}.run(source);
+        REQUIRE(status.result);
+        return std::get<ImportResult>(*status.result).firstSoundSample;
+    };
+    // In samples of the project, up to 1 ms away.
+    CHECK(std::abs(firstSoundOf(1.3, 0.25f) - 13 * 4800) < 48);
+    CHECK(firstSoundOf(0, 0.25f) < 48);
+    CHECK(firstSoundOf(0, 0) == 0);
+}
+
 TEST_CASE("Unreadable media reports a warning without editing the project", "[errors][import-job]")
 {
     ScopedTempDir input{"invalid-source"};

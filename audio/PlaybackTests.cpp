@@ -358,6 +358,44 @@ TEST_CASE_METHOD(TransportFixture, "Media replacement between consuming a seek a
     CHECK(std::abs(right[delay] - 0.75f) < 1e-5f);
 }
 
+TEST_CASE_METHOD(TransportFixture, "A seek right after an edit is heard where the edit put a new song",
+                 "[hosted][transport]")
+{
+    const bool paused = GENERATE(false, true);
+    juce::TemporaryFile other(".wav");
+    writeWave(other.getFile(), 0.25f);
+    const auto otherId = generateId();
+    project.media.push_back({otherId, other.getFile().getFileName().toStdString(), "sha256:b", length});
+    engine.apply(project);
+    // Nobody plays it yet, so Tracktion closes it after a while.
+    auto &host = PlaybackTestAccess::get(engine);
+    const te::AudioFile opened(host.engine, other.getFile());
+    REQUIRE(waitUntil([&] { return !host.engine.getAudioFileManager().cache.hasMappedReader(opened, 0); }, 20000));
+    if (paused)
+        engine.pause();
+
+    project.tracks.push_back({generateId(), "B", {}, {}, {{generateId(), otherId, 40, length}}});
+    engine.apply(project);
+    engine.seek(20 * rate);
+    engine.play();
+    // The sound card asks for more before the message thread has another turn.
+    for (int i = 0; i < 8; ++i)
+    {
+        process();
+        // The sound enters in 4 ms.
+        for (int n = i == 0 ? delay + rate / 250 : 0; n < block; ++n)
+            REQUIRE(std::abs(left[n] - 0.25f) < 1e-5f);
+    }
+    REQUIRE(engine.position().sample == 20 * rate + 8 * block - delay);
+    // And Tracktion building the same graph again is not heard.
+    for (int i = 0; i < 20; ++i)
+    {
+        pump(5);
+        process();
+        REQUIRE(std::ranges::all_of(left, [](float sample) { return std::abs(sample - 0.25f) < 1e-5f; }));
+    }
+}
+
 TEST_CASE_METHOD(TransportFixture, "Pause resumes on the next sample and stop rewinds", "[hosted][transport]")
 {
     using State = PlaybackEngine::State;

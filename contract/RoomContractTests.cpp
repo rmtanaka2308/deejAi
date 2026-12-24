@@ -58,9 +58,13 @@ struct FakeRoom final : room::Control
     {
         return called("pause");
     }
-    std::optional<CommandError> next() override
+    std::optional<CommandError> next(room::SongChange change) override
     {
-        return called("next");
+        return called(change == room::SongChange::Cut ? "next cut" : "next");
+    }
+    std::optional<CommandError> playSong(const Id &song, room::SongChange change) override
+    {
+        return called("playSong " + song + (change == room::SongChange::Cut ? " cut" : ""));
     }
     std::optional<CommandError> move(const Id &song, const std::optional<Id> &after) override
     {
@@ -172,7 +176,7 @@ TEST_CASE("The page gets the whole state of the Sala, by asking and by the event
         R"({"blocked":{"next":"A troca já começou."},"notices":[{"actions":["retry","dismiss"],"id":"n1","text":"Farol.wav não abriu.","tone":"error"},{"actions":["dismiss"],"id":"n2","text":"3 músicas não couberam na fila.","tone":"warning"}],)"
         R"("playback":{"changeSample":20688000,"endSample":20832000,"mix":{"endSample":20832000,"startSample":20688000,"to":{"id":"s2","name":"Lume"},"type":"crossfade"},"song":{"artist":"Nina Sul","bpm":120.5,"id":"s1","name":"Maré","seconds":237},"startSample":9456000,"state":"playing"},)"
         R"("played":[{"id":"s0","name":"Cais","seconds":200}],)"
-        R"("queue":[{"blocked":"A troca para esta música já vai começar.","id":"s3","name":"Brisa","ready":true,"seconds":232},{"id":"s4","name":"pulso.mp3","reading":{"progress":0.42},"ready":false},{"id":"s5","name":"farol.wav","ready":false}]})";
+        R"("queue":[{"blocked":"A troca para esta música já vai começar.","id":"s3","name":"Brisa","playBlocked":"A troca já começou.","ready":true,"seconds":232},{"id":"s4","name":"pulso.mp3","playBlocked":"Esta música ainda está sendo lida.","reading":{"progress":0.42},"ready":false},{"id":"s5","name":"farol.wav","playBlocked":"Esta música ainda está sendo lida.","ready":false}]})";
     FakeRoom room;
     Session session(&room);
     CHECK(withoutRevision(session.ask(readRoom)["room"]) == R"({"blocked":{},"notices":[],"queue":[]})");
@@ -186,6 +190,8 @@ TEST_CASE("The page gets the whole state of the Sala, by asking and by the event
     room.current.queue = {{{"s3", "Brisa", {}, 232, {}}, true, "A troca para esta música já vai começar."},
                           {{"s4", "pulso.mp3", {}, {}, {}}, false, {}, true},
                           {{"s5", "farol.wav", {}, {}, {}}, false}};
+    room.current.queue[0].playBlocked = "A troca já começou.";
+    room.current.queue[1].playBlocked = room.current.queue[2].playBlocked = "Esta música ainda está sendo lida.";
     room.progress = 0.4237;
     room.current.notices = {{"n1", Tone::Error, "Farol.wav não abriu.", true},
                             {"n2", Tone::Warning, "3 músicas não couberam na fila.", false}};
@@ -200,6 +206,20 @@ TEST_CASE("The page gets the whole state of the Sala, by asking and by the event
         room.current.playback->mix->type = type;
         CHECK(session.ask(readRoom)["room"]["playback"]["mix"]["type"].str() == name);
     }
+}
+
+TEST_CASE("The page knows why a song of the queue cannot play right now", "[room]")
+{
+    FakeRoom room;
+    Session session(&room);
+    room.current.queue = {{{"s1", "Maré", {}, 237, {}}, true}, {{"s2", "pulso.mp3", {}, {}, {}}, false}};
+    room.current.queue[1].playBlocked = "Esta música ainda está sendo lida.";
+    const auto queue = session.ask(readRoom)["room"]["queue"].array();
+    CHECK_FALSE(queue[0].has("playBlocked"));
+    // It can still be moved or removed.
+    CHECK_FALSE(queue[1].has("blocked"));
+    REQUIRE(queue[1].has("playBlocked"));
+    CHECK(queue[1]["playBlocked"].str() == "Esta música ainda está sendo lida.");
 }
 
 TEST_CASE("The progress of a reading goes apart, without the queue and without a new state", "[room]")
@@ -271,6 +291,10 @@ TEST_CASE("Each request reaches the Sala once and brings the new state, or the r
         {R"({"kind":"play"})", "play"},
         {R"({"kind":"pause"})", "pause"},
         {R"({"kind":"next"})", "next"},
+        {R"({"kind":"next","change":"transition"})", "next"},
+        {R"({"kind":"next","change":"cut"})", "next cut"},
+        {R"({"kind":"playSong","songId":"a","change":"transition"})", "playSong a"},
+        {R"({"kind":"playSong","songId":"a","change":"cut"})", "playSong a cut"},
         {R"({"kind":"moveSong","songId":"a","afterId":"b"})", "move a after b"},
         {R"({"kind":"moveSong","songId":"a"})", "move a"},
         {R"({"kind":"removeSong","songId":"a"})", "remove a"},

@@ -32,6 +32,8 @@ struct QueuedSong
     std::optional<std::string> blocked{};
     // Its file is being read now. The app reads one at a time, so the others wait for their turn.
     bool reading = false;
+    // Why it cannot play right now, in any of the two ways. `blocked` is about moving and removing it.
+    std::optional<std::string> playBlocked{};
     bool operator==(const QueuedSong &) const = default;
 };
 
@@ -94,6 +96,15 @@ struct State
     bool operator==(const State &) const = default;
 };
 
+// How the song that plays gives way to the one that the person asked for.
+enum class SongChange
+{
+    // At once: this one stops, and the other starts at its first sound, at its own speed.
+    Cut,
+    // On the next bar, with both playing together for a while.
+    Transition,
+};
+
 // What the page can ask of the Sala (RF-30). Undo and redo go through the bus. Message thread only.
 class Control
 {
@@ -111,8 +122,10 @@ class Control
     // An error means that nothing happened. Its message is ready to show.
     virtual std::optional<CommandError> play() = 0;
     virtual std::optional<CommandError> pause() = 0;
-    // Changes to the next song at the next good point, a few seconds from now.
-    virtual std::optional<CommandError> next() = 0;
+    // Changes to the next song. With the sound paused, it comes back.
+    virtual std::optional<CommandError> next(SongChange change = SongChange::Transition) = 0;
+    // The same with any song of the queue. It goes to the front, and the ones that were before it come right after.
+    virtual std::optional<CommandError> playSong(const Id &song, SongChange change) = 0;
     // Without `after`, the song becomes the next one.
     virtual std::optional<CommandError> move(const Id &song, const std::optional<Id> &after) = 0;
     virtual std::optional<CommandError> remove(const Id &song) = 0;

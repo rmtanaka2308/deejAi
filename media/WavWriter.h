@@ -31,6 +31,11 @@ class WavWriter
     // Call it right after open(), to know in the end how loud everything written is, silence included.
     void measureLoudness();
     Loudness loudness() const;
+    // The first frame written that can be heard. Absent while all is silence.
+    std::optional<std::int64_t> firstSound() const noexcept
+    {
+        return firstSound_;
+    }
 
     bool writeInterleavedFrames(const float *interleavedSamples, std::size_t frameCount, std::string &errorMessage);
     bool writeSilenceFrames(std::int64_t frameCount, std::string &errorMessage);
@@ -65,6 +70,7 @@ class WavWriter
     AtomicTempFile file_;
     std::vector<std::uint8_t> writeBuffer_;
     std::optional<LoudnessMeter> meter_;
+    std::optional<std::int64_t> firstSound_;
     int sampleRate_ = 0;
     int channels_ = 0;
     std::int64_t framesWritten_ = 0;

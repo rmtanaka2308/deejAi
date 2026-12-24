@@ -904,13 +904,26 @@
     },
     "RoomNext": {
       "type": "object",
-      "description": "Changes to the next song at the next good point, a few seconds from now.",
+      "description": "Changes to the next song. With the sound paused, it comes back.",
       "properties": {
-        "kind": { "const": "next" }
+        "kind": { "const": "next" },
+        "change": { "$ref": "#/$defs/RoomSongChange", "description": "How to change songs. Without it, `transition`." }
       },
       "required": ["kind"],
       "additionalProperties": false
     },
+    "RoomPlaySong": {
+      "type": "object",
+      "description": "Plays a song of the queue right now. It goes to the front, and the ones that were before it come right after. Fails when `playBlocked` of the song says why.",
+      "properties": {
+        "kind": { "const": "playSong" },
+        "songId": { "type": "string", "description": "Id of the place in the queue, not of the file, which can be there twice." },
+        "change": { "$ref": "#/$defs/RoomSongChange", "description": "How to change songs. Before the first song plays, the two are the same." }
+      },
+      "required": ["kind", "songId", "change"],
+      "additionalProperties": false
+    },
+    "RoomSongChange": { "type": "string", "enum": ["cut", "transition"], "description": "How the song that plays gives way: `cut` stops it at once and starts the other at its first sound, and `transition` plays both together from the next bar on, a few seconds from now." },
     "RoomAddSongs": {
       "type": "object",
       "description": "Opens a window for the person to choose songs for the queue.",
@@ -985,6 +998,7 @@
         { "$ref": "#/$defs/RoomPlay" },
         { "$ref": "#/$defs/RoomPause" },
         { "$ref": "#/$defs/RoomNext" },
+        { "$ref": "#/$defs/RoomPlaySong" },
         { "$ref": "#/$defs/RoomAddSongs" },
         { "$ref": "#/$defs/RoomAddFolder" },
         { "$ref": "#/$defs/RoomAddDragged" },
@@ -1771,6 +1785,7 @@
         "bpm": { "type": "number", "minimum": 0, "description": "Tempo of the song in BPM. Absent while unknown or without a clear beat." },
         "ready": { "type": "boolean", "description": "Whether it can play as soon as its turn comes." },
         "blocked": { "type": "string", "description": "Why it cannot be moved or removed now, in Portuguese for the person. Absent when it can." },
+        "playBlocked": { "type": "string", "description": "Why `playSong` cannot play it now, in Portuguese for the person. Absent when it can." },
         "reading": { "$ref": "#/$defs/RoomSongReading", "description": "Present while its file is being read." }
       },
       "required": ["id", "name", "ready"],

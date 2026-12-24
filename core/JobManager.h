@@ -39,6 +39,8 @@ struct ImportResult
     std::string warning;
     // The volume for the track of this song, so that it is heard as loud as the others. The page does not get it.
     double gainDb = 0;
+    // Where its sound starts, after the silence that the file may have. The page does not get it either.
+    std::int64_t firstSoundSample = 0;
     bool operator==(const ImportResult &) const = default;
 };
 

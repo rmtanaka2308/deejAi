@@ -3,8 +3,10 @@
 #include <algorithm>
 #include <array>
 #include <bit>
+#include <cmath>
 #include <cstring>
 #include <limits>
+#include <span>
 
 namespace deejai::media::detail
 {
@@ -16,6 +18,8 @@ static_assert(sizeof(float) == 4 && std::numeric_limits<float>::is_iec559, "WavW
 constexpr std::size_t kHeaderSize = 80;
 constexpr std::size_t kBufferCapacity = 64U * 1024U;
 constexpr std::uint16_t kWaveFormatIeeeFloat = 3;
+// -60 dBFS, the level that the rest of the app takes for silence.
+constexpr float kSilence = 0.001f;
 
 void putTag(std::uint8_t *dst, const char tag[4]) noexcept
 {
@@ -106,8 +110,13 @@ bool WavWriter::writeInterleavedFrames(const float *interleavedSamples, std::siz
         return false;
     }
 
+    const std::span samples(interleavedSamples, frameCount * static_cast<std::size_t>(channels_));
     if (meter_)
-        meter_->add({interleavedSamples, frameCount * static_cast<std::size_t>(channels_)});
+        meter_->add(samples);
+    if (!firstSound_)
+        if (const auto heard = std::ranges::find_if(samples, [](float each) { return std::abs(each) > kSilence; });
+            heard != samples.end())
+            firstSound_ = framesWritten_ + (heard - samples.begin()) / channels_;
 
     const std::size_t totalBytes = frameCount * bytesPerFrame;
     const auto *src = reinterpret_cast<const std::uint8_t *>(interleavedSamples);

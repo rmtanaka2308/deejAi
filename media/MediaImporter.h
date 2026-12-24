@@ -60,6 +60,8 @@ struct DecodedMediaInfo
     std::int64_t durationSamples = 0;
     // Of the whole WAV.
     Loudness loudness;
+    // What comes before this sample is silence. 0 also for a file without any sound.
+    std::int64_t firstSoundSample = 0;
 
     int sourceSampleRate = 0;
     int sourceChannels = 0;

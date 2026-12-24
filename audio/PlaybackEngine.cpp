@@ -232,6 +232,23 @@ void PlaybackEngine::Impl::map(const juce::File &file)
     }
 }
 
+// Tracktion waits for the next turn of the message thread to build the graph of an edit, and opens the files of the new
+// clips on another thread after that. A jump to one of them cannot wait for either, or it would start in silence.
+void PlaybackEngine::Impl::buildGraphFor(std::int64_t sample)
+{
+    auto &control = edit->getTransport();
+    if (!std::exchange(isGraphLate, false) || !control.isPlayContextActive())
+        return;
+    for (const auto &[id, instance] : clips)
+    {
+        const auto start = static_cast<std::int64_t>(startSample(instance.model.startBeat, rate, tempo.bpm));
+        if (sample >= start && sample < start + heardRange(instance.model).length() &&
+            !engine.getAudioFileManager().cache.hasMappedReader(te::AudioFile(engine, instance.file), 0))
+            map(instance.file);
+    }
+    control.ensureContextAllocated(true);
+}
+
 void PlaybackEngine::Impl::commitMedia(MediaPlan &&plan, const ProjectSnapshot &snapshot, bool closeRemoved)
 {
     if (plan.unchanged)
@@ -341,6 +358,7 @@ void PlaybackEngine::Impl::closeLater()
 void PlaybackEngine::Impl::closeUnused()
 {
     // Tracktion built the graph of the last edit milliseconds after it, so only the places of now count.
+    isGraphLate = false;
     for (auto &[file, state] : opened)
         state.played.reset();
     notePlaces();
@@ -569,6 +587,7 @@ void PlaybackEngine::apply(const ProjectSnapshot &snapshot, const std::vector<Id
         }
     }
     impl->rebuild = false;
+    impl->isGraphLate = true;
 }
 
 MediaStatus PlaybackEngine::mediaStatus(const Id &id) const
@@ -635,6 +654,8 @@ void PlaybackEngine::seek(std::int64_t sample)
     if (!impl->edit)
         throw std::logic_error("No project loaded");
     sample = std::clamp<std::int64_t>(sample, 0, te::toSamples(te::Edit::getMaximumEditEnd(), impl->rate));
+    // Before the request, because the sound only goes to the new place when both are there.
+    impl->buildGraphFor(sample);
     impl->transport.request(sample, position().state);
     const auto target = te::TimePosition::fromSamples(sample, impl->rate);
     auto &transport = impl->edit->getTransport();

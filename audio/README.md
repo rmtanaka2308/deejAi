@@ -23,6 +23,8 @@ A transição linear dura cerca de 4 ms (192 amostras a 48 kHz). Na saída, o ú
 
 O [patch 0002](../third_party/tracktion/patches/0002-transporte-hospedado.patch) entrega a posição efetiva do bloco e permite substituir o fade de 40 amostras do `WaveNodeRealTime`. Na saída da mistura já seria tarde para recuperar o primeiro ataque. Só o nosso motor hospedado usa essa opção. O nó reserva espaço na preparação e lê duas amostras anteriores no mesmo acesso. O início do clipe e ataques após silêncio entram inteiros. Sobre um som contínuo, o motor estima um impulso isolado pela diferença entre a primeira amostra e a média das vizinhas. Preserva a diferença quando ela supera quatro vezes a variação local. Essa estimativa não identifica todo tipo de ataque musical.
 
+**Salto logo depois de uma edição.** O Tracktion só monta o grafo novo na próxima volta da thread de mensagens, e abre os arquivos novos em outra thread depois disso. Sem esperar, um salto para uma música recém-colocada começaria em silêncio. Por isso o primeiro `seek` depois de um `apply` abre o arquivo do destino e monta o grafo ali mesmo, na thread de mensagens, antes de pedir o salto. A thread de áudio só troca de grafo, como em qualquer edição. O corte seco da Sala depende disso.
+
 No teste com seno de 125 Hz, pico de 0,5 e salto entre fases opostas, o maior degrau natural é 0,00818. Com 40 amostras o salto chegou a 0,0250. Com 4 ms ficou em 0,00698, abaixo do limite de 0,01227 (1,5 vez o natural), e a rampa termina dentro de um bloco de 256 amostras a 48 kHz. O teste com blocos de 64 cobre a continuação da rampa.
 
 ## Sessão no app

@@ -22,15 +22,23 @@ const Id &idFor(auto &ids, const auto &key)
 }
 } // namespace
 
-const Changes::Change *Changes::find(const mix::MixSong &from, const mix::MixSong &to, int sampleRate, double bpm)
+const Changes::Change *Changes::find(const mix::MixSong &from, const mix::MixSong &to, int sampleRate, double bpm,
+                                     const std::optional<std::int64_t> &leaves)
 {
     const auto outgoing = rhythm_.analysis(from.clip.mediaId), incoming = rhythm_.analysis(to.clip.mediaId);
     if (!outgoing || !incoming || outgoing->sampleRate != sampleRate || incoming->sampleRate != sampleRate)
         return nullptr;
     auto &answers = answers_[{from.clip.id, to.clip.id}];
+    const auto isFor = [&](const Answer &answer) {
+        auto asked = answer.to;
+        // Once the answer is in the project, the question comes back with the speed that it chose.
+        if (leaves && answer.change.to.clip.speed == to.clip.speed)
+            asked.clip.speed = to.clip.speed;
+        return asked == to;
+    };
     const auto known = std::ranges::find_if(answers, [&](const Answer &answer) {
-        return answer.outgoing == outgoing && answer.incoming == incoming && answer.bpm == bpm && answer.from == from &&
-               answer.to == to;
+        return answer.outgoing == outgoing && answer.incoming == incoming && answer.bpm == bpm &&
+               answer.leaves == leaves && answer.from == from && isFor(answer);
     });
     if (known != answers.end())
         return &known->change;
@@ -40,7 +48,7 @@ const Changes::Change *Changes::find(const mix::MixSong &from, const mix::MixSon
         return nullptr;
     }
     --allowed_;
-    const auto result = mix::buildTransition({*outgoing, from}, {*incoming, to}, bpm);
+    const auto result = mix::buildTransition({*outgoing, from}, {*incoming, to}, bpm, {}, leaves);
     // Only a wish can be refused.
     const auto &built = std::get<mix::BuiltTransition>(result);
     Change change{built.outgoing, built.incoming, 0, 0, built.type, built.lengthBeats, 0};
@@ -55,7 +63,7 @@ const Changes::Change *Changes::find(const mix::MixSong &from, const mix::MixSon
     change.beatSamples = 60.0 * sampleRate / (songBpm * from.clip.speed);
     if (answers.size() == kAnswersPerPair)
         answers.erase(answers.begin());
-    answers.push_back({from, to, outgoing, incoming, bpm, std::move(change)});
+    answers.push_back({from, to, leaves, outgoing, incoming, bpm, std::move(change)});
     return &answers.back().change;
 }
 
