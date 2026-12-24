@@ -20,25 +20,19 @@ export function AddSongs({ act, primary }: Act & { primary?: boolean }) {
   </>
 }
 
-/** Drawn again only when its own song or place changes, so what happens to one song does not draw 100. */
-const Row = memo(function Row({ song, place, moving, lifted, editing, handlers, act }: Act & {
+type Cells = Act & {
   song: QueuedSong, place: number
   /** How to move it with the keys, only while it is being moved. */
   moving?: string
-  /** It is under the pointer. */
-  lifted: boolean
   /** Its transition is open in the editor. */
   editing: boolean
-  handlers: ReturnType<typeof useMove>['handlers']
-}) {
-  const help = useId()
+}
+
+function Cells({ song, place, moving, editing, help, act }: Cells & { help?: string }) {
   const { id, name, artist, transition, blocked } = song
-  const move = blocked ? undefined : handlers(song)
-  const look = lifted ? ' moving lifted' : moving ? ' moving' : ''
-  return <li className={'row line' + (move ? ' loose' : '') + look} data-song={id} {...move?.row}>
+  return <>
     <span className="number">{String(place).padStart(2, '0')}</span>
     <div className="grow name"><strong>{name}</strong>{artist && ' · ' + artist}
-      {song.fixed && <small> · Posição fixa</small>}
       {/* Under the name, so the buttons do not move away from the pointer. */}
       {(blocked || moving) && <small className="below" id={help}>{blocked ?? moving}</small>}
     </div>
@@ -48,11 +42,24 @@ const Row = memo(function Row({ song, place, moving, lifted, editing, handlers, 
       : <Action blocked={blocked} reasonId={help} aria-label={`Transição · ${shortTransition(transition)}, para ${name}`}
         aria-expanded={editing} onClick={() => act(editing ? { type: 'cancelTransition' } : { type: 'editTransition', songId: id })}>
         Transição · {shortTransition(transition)}</Action>}
-    <Action className="grip" blocked={blocked} reasonId={help} aria-label={'Mover ' + name} aria-pressed={!!moving || lifted}
-      aria-describedby={moving ? help : undefined} {...move?.button}><span aria-hidden="true">⠿ </span>Mover</Action>
     <Action blocked={blocked} reasonId={help} aria-label={'Remover ' + name} data-remove=""
       onClick={() => act({ type: 'removeSong', songId: id })}>Remover</Action>
-  </li>
+  </>
+}
+
+/** Drawn again only when its own song or place changes, so what happens to one song does not draw 100. */
+const Row = memo(function Row({ space, hint, handlers, ...cells }: Cells & {
+  /** The song is in the hand, and this is the empty space where it would enter. */
+  space: boolean
+  /** The id of what says how to start moving it. */
+  hint: string
+  handlers: ReturnType<typeof useMove>['handlers']
+}) {
+  const help = useId()
+  const { song: { id, name, blocked }, moving } = cells
+  const look = (blocked ? '' : ' loose') + (space ? ' space' : moving ? ' moving' : '')
+  return <li className={'row line' + look} data-song={id} aria-label={name} aria-describedby={blocked || moving ? help : hint}
+    {...handlers(cells.song)}><Cells {...cells} help={help} /></li>
 })
 
 /** Drawn again only when the queue changes, not on every tick of the playback. */
@@ -64,7 +71,8 @@ export const Queue = memo(function Queue({
   counting: boolean
   say: (text: string) => void
 }) {
-  const { list, moving, lifted, keys, songs, answer, handlers } = useMove(queue, act, say, suggestion)
+  const { list, moving, held, float, keys, songs, answer, handlers } = useMove(queue, act, say, suggestion)
+  const hint = useId()
   const ready = queue.filter(s => s.ready).length
   const edited = editor && queue.find(s => s.id === editor.songId)
   const help = 'Use ↑ e ↓. Enter confirma' + (keys ? ', Tab aceita a sugestão e Esc a dispensa.' : ' e Esc cancela.')
@@ -91,10 +99,22 @@ export const Queue = memo(function Queue({
     </Suggestion>}
     {editor && edited && <Editor key={editor.songId} editor={editor} song={edited} act={act} say={say} />}
     {!queue.length && <p className="soft">A fila está vazia. Adicione músicas para a mixagem continuar.</p>}
-    <ol ref={list}>{songs.map((song, index) => {
-      const mine = moving?.songId === song.id
-      return <Row key={song.id} song={song} place={index + 1} moving={mine && !lifted ? help : undefined}
-        lifted={mine && lifted} editing={editor?.songId === song.id} handlers={handlers} act={act} />
+    <ol ref={list} onContextMenu={event => {
+      // Holding a finger takes the song.
+      if ((event.nativeEvent as PointerEvent).pointerType === 'touch') event.preventDefault()
+    }}>{songs.map((song, index) => {
+      const space = held?.song.id === song.id
+      return <Row key={song.id} song={song} place={index + 1} moving={moving?.songId === song.id && !space ? help : undefined}
+        space={space} hint={hint} editing={editor?.songId === song.id} handlers={handlers} act={act} />
     })}</ol>
+    <p id={hint} hidden>Enter para mover.</p>
+    {/* Covers the page, so nothing under the song answers to the mouse and the cursor is the same everywhere. */}
+    {held && <div className={'hand' + (held.landing ? ' landing' : held.refused ? ' refused' : '')} aria-hidden="true"
+      onWheel={event => { list.current!.scrollTop += event.deltaY }}>
+      <div key={held.key} ref={float} inert className="row line" style={{ width: held.width, height: held.height }}>
+        <Cells song={songs.find(s => s.id === held.song.id) ?? held.song} act={act} editing={editor?.songId === held.song.id}
+          place={(songs.findIndex(s => s.id === held.song.id) + 1) || 1} />
+      </div>
+    </div>}
   </section>
 })

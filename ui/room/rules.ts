@@ -53,11 +53,14 @@ export function startMove(queue: QueuedSong[], songId: string): Move {
   return { songId, afterId: queue[queue.findIndex(s => s.id === songId) - 1]?.id }
 }
 
-/** The move to a place counted among the other songs. Nothing goes before a transition about to start. */
+/** The first place a song can go to, counted among the others. Nothing goes before a transition about to start. */
+export const firstFree = (queue: QueuedSong[], songId: string) =>
+  queue.filter(s => s.id !== songId).map(s => !!s.blocked).lastIndexOf(true) + 1
+
+/** The move to a place counted among the other songs, or to the closest one that is free. */
 export function moveTo(queue: QueuedSong[], songId: string, index: number): Move {
   const others = queue.filter(s => s.id !== songId)
-  const first = others.map(s => !!s.blocked).lastIndexOf(true) + 1
-  return { songId, afterId: others[Math.min(Math.max(index, first), others.length) - 1]?.id }
+  return { songId, afterId: others[Math.min(Math.max(index, firstFree(queue, songId)), others.length) - 1]?.id }
 }
 
 export function moveKey({ key }: Key, move: Move, queue: QueuedSong[]): MoveStep | undefined {

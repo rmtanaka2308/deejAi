@@ -181,8 +181,7 @@ function queue(state) {
       const pending = state === 'prepare' && i > 0
       return `<div class="row line track">
         <span class="number">0${i+1}</span>
-        <div class="grow"><strong>${name}</strong> · ${artist}
-        ${fixed ? '<small> · Posição fixa</small>' : ''}</div>
+        <div class="grow"><strong>${name}</strong> · ${artist}</div>
         <time>${duration}</time>
         ${pending ? '<span class="wait">Preparando…</span>' :
           `<button>Transição · ${i === 0 && fixed ? state === 'done' ? 'graves · 24 s' : 'graves · 16 s' : 'suave · 8 s'}</button>`}

@@ -20,7 +20,7 @@ it.each([
     'Troca de graves · 16 segundos', 'A parte grave de uma música dá lugar à da outra.',
     'Aceitar', 'Dispensar', 'Desligar sugestões']],
   ['accepted', ['Lume ficou em primeiro. Troca de graves por 16 segundos.', 'Desfazer',
-    'Lume · Caio Luz', 'Posição fixa', 'Transição · graves · 16 s']],
+    'Lume · Caio Luz', 'Transição · graves · 16 s']],
   ['dismissed', ['Sugestão dispensada. Brisa continua em primeiro.']],
   ['suggestionsOff', ['Sugestões desligadas. A fila continua em ordem automática.', 'Ativar sugestões']],
   ['editing', ['Transição · Maré → Brisa', 'Tipo', 'Duração', 'Aplicar', 'Cancelar',
@@ -33,6 +33,12 @@ it.each([
   for (const content of contents) expect(page.text).toContain(content)
   if (scene !== 'playing' && scene !== 'editing') expect(page.text).not.toContain('Aceitar')
   for (const gone of ['Gostei', 'Avaliar', 'aprendeu', 'Assistente']) expect(page.text).not.toContain(gone)
+})
+
+it('shows a song moved by the person like the others', () => {
+  const { state } = accepted, [moved, ...others] = state.queue
+  expect(moved.fixed).toBe(true)
+  expect(show(state).html).toBe(show({ ...state, queue: [{ ...moved, fixed: undefined }, ...others] }).html)
 })
 
 it('accepts, dismisses and turns suggestions off and on by button', () => {
