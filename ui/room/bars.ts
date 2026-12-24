@@ -13,11 +13,10 @@ type Voice = {
   sound: Sound
   /** The height of each bar, and its mark, which falls faster and faster. */
   size: number[], mark: number[], speed: number[]
-  /** How much of the song is heard. None after its change, and then its bars fall where they are. */
-  share: number
-  /** How far the bars are on the way from the floor to the ceiling, and from the whole panel to their part of it. */
+  /** How much of the panel the song should have, and has on the screen now. None after its change, and then its bars fall. */
+  share: number, space: number
+  /** How far the bars are on the way from the floor to the ceiling. */
   leaving: boolean, lift: number
-  sharing: boolean, tight: number
 }
 
 const wide = 13, gap = 3, thin = 2
@@ -25,17 +24,22 @@ const wide = 13, gap = 3, thin = 2
 const strength = { words: 0.27, floor: 0.56, mark: 0.5 }
 /** A bar starts to show at the first level, in dB, and is at the top at the second. */
 const quiet = 18, loud = 56
-/** In a change, each song has a little less than half of the height, so the two never touch. */
-const half = 0.45
-/** How many seconds the bars take to go to another place. */
+/** How many seconds the bars take, at least, to go to another place or to take the whole panel. */
 const move = 1
+/** The engine tells how a change goes 10 times a second. This time, in seconds, hides the steps. */
+const smooth = 0.15
 
 const clamp = (value: number) => Math.min(1, Math.max(0, value))
 /** Starts and ends slowly, so nobody sees where a movement begins. */
 const gently = (way: number) => way * way * (3 - 2 * way)
 const towards = (from: number, to: number, dt: number, time: number) => from + (to - from) * (1 - Math.exp(-dt / time))
-/** How much of each song is heard in a change. A straight line, until the curves of the engine come with the state. */
+/**
+ * How much of the panel each song has in a change, together always 1, so one takes the place of the other. A straight
+ * line, until the curves of the engine come with the state.
+ */
 const shares = (part: number) => [1 - part, part]
+/** The part of the height that is really used. In the middle of a change there is a little air between the two songs. */
+const roomy = (space: number) => space * (0.8 + 0.2 * space)
 /** With less motion, the bars stand still in this shape, which is not the sound of any song. */
 const calm = (i: number) => 0.3 + 0.2 * Math.sin(i * 0.35) * Math.sin(i * 0.11 + 1)
 
@@ -79,13 +83,13 @@ export function createBars(canvas: HTMLCanvasElement) {
   }
 
   /** Moves each bar for `dt` seconds towards the sound of now. It jumps up and falls slowly, or it would only blink. */
-  function follow({ size, mark, speed }: Voice, count: number, dt: number, share: number, levels?: Levels) {
+  function follow({ size, mark, speed }: Voice, count: number, dt: number, levels?: Levels) {
     size.length = mark.length = speed.length = count
     let moving = false
     for (let i = 0; i < count; ++i) {
       const place = i / (count - 1) * ((levels?.length ?? 1) - 1), before = Math.floor(place)
       const low = levels?.[before] ?? 0, high = levels?.[before + 1] ?? low
-      const heard = still ? calm(i) : clamp((low + (high - low) * (place - before) - quiet) / (loud - quiet)) * share
+      const heard = still ? calm(i) : clamp((low + (high - low) * (place - before) - quiet) / (loud - quiet))
       const was = size[i] ?? 0
       size[i] = still ? heard : towards(was, heard, dt, heard > was ? 0.03 : 0.16)
       speed[i] = size[i] >= (mark[i] ?? 0) ? 0 : speed[i] + dt * 0.9
@@ -101,15 +105,15 @@ export function createBars(canvas: HTMLCanvasElement) {
     const tallest = height - 3 * thin, leaving = voices.find(voice => voice.leaving)
     let moving = false
     voices = voices.filter(voice => {
-      const go = (way: number, there: boolean) => still ? Number(there) : clamp(way + (there ? dt : -dt) / move)
-      voice.lift = go(voice.lift, voice.leaving)
-      voice.tight = go(voice.tight, voice.sharing)
-      // The song that comes in takes the floor as the other one leaves it.
-      const { sound: { id, color }, size, mark, share } = voice, free = leaving && voice !== leaving ? gently(leaving.lift) : 1
+      voice.lift = still ? Number(voice.leaving) : clamp(voice.lift + (voice.leaving ? dt : -dt) / move)
+      const growth = towards(voice.space, voice.share, dt, smooth) - voice.space
+      voice.space = still ? voice.share : voice.space + Math.sign(growth) * Math.min(Math.abs(growth), dt / move)
+      const { sound: { id, color }, size, mark, share } = voice, hanging = gently(voice.lift)
       const levels = scene!.playing && share && !still ? scene!.levels(id) : undefined
-      const moves = follow(voice, count, dt, share * free, levels), stays = moves || share > 0
+      const moves = follow(voice, count, dt, levels), stays = moves || share > 0 || (voice.leaving && voice.lift < 1)
       moving ||= moves
-      const hanging = gently(voice.lift), room = tallest * (1 - (1 - half) * gently(voice.tight))
+      // The song that comes in takes the floor as the other one leaves it.
+      const free = leaving && voice !== leaving ? gently(leaving.lift) : 1, room = tallest * roomy(voice.space) * free
       // The strength only depends on the place, so a bar never changes at once.
       const fade = (high: number, low: number) => {
         const colors = pen.createLinearGradient(0, 0, 0, height)
@@ -126,8 +130,8 @@ export function createBars(canvas: HTMLCanvasElement) {
         ? [[i * step + gap / 2, tops[i] - (mark - size[i]) * room - 2 * thin, step - gap, thin]] : [])
       const crosses = ([x, y, w, h]: number[]) =>
         words.some(({ left, right, top, bottom }) => x < right && x + w > left && y < bottom && y + h > top)
-      fill(marks.filter(mark => !crosses(mark)), fade(strength.mark * (1 - hanging), 0))
-      fill(marks.filter(crosses), paint(color, strength.words * (1 - hanging)))
+      fill(marks.filter(mark => !crosses(mark)), fade(strength.mark * free * (1 - hanging), 0))
+      fill(marks.filter(crosses), paint(color, strength.words * free * (1 - hanging)))
       return stays
     })
     return moving
@@ -170,9 +174,11 @@ export function createBars(canvas: HTMLCanvasElement) {
       const cut = !sharing && before.every(({ id }) => id !== now.song.id) ? before[0]?.id : undefined
       const old = [...voices]
       voices = songs.map((sound, i) => {
-        const leaving = sharing && !i, known = old.findIndex(voice => voice.sound.id === (cut ?? sound.id))
-        const [voice] = known < 0 ? [{ size: [], mark: [], speed: [], lift: Number(leaving), tight: Number(sharing) }] : old.splice(known, 1)
-        return { ...voice, sound, share: sharing ? shares(now.part)[i] : 1, leaving, sharing }
+        // With less motion nothing moves in a change either, so each song has half.
+        const share = sharing ? shares(still ? 0.5 : now.part)[i] : 1, leaving = sharing && !i
+        const known = old.findIndex(voice => voice.sound.id === (cut ?? sound.id))
+        const [voice] = known < 0 ? [{ size: [], mark: [], speed: [], lift: Number(leaving), space: share }] : old.splice(known, 1)
+        return { ...voice, sound, share, leaving }
       })
       if (!still) voices.push(...old.map(voice => ({ ...voice, share: 0 })))
       scene = now

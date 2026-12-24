@@ -71,7 +71,8 @@ function picture({ player }: Screen) {
 async function settled(look: () => ReturnType<typeof picture>) {
   for (const end = performance.now() + 5000; performance.now() < end;) {
     const before = look().shape()
-    await frames(5)
+    // Some screens draw 180 frames a second, and a movement ends slowly.
+    await Promise.all([frames(5), pass(60)])
     if (look().shape() === before) return
   }
 }
@@ -269,39 +270,48 @@ export async function testChange(expect: Expect) {
   expect(change.ceiling() > 0.15 && change.floor() > 0.15 && apart(change.ceilingColor(), mare) <= 12
     && apart(change.floorColor(), lume) <= 12, 'with less motion, a change shows both songs, each in its place and with its color',
   [change.ceiling(), change.ceilingColor(), change.floor(), change.floorColor()])
+  calm.screen.show({ playback: each('crossfade', 0.9) })
+  await still('later in the change')
+  expect(calm.look().shape() === change.shape(), 'with less motion, the bars do not grow during the change', 'another drawing')
   calm.screen.close()
   motion()
 }
 
-/** Every frame of the start and of the end of a change. The bars go from one place to the other, and never jump there. */
+/** Every frame of a whole change. One song takes the place of the other, and no bar ever jumps. */
 export async function testPassage(expect: Expect) {
   motion(true)
-  const clock = film()
+  const clock = film(), wait = (seconds: number) => { for (let i = 0; i < seconds * 60; ++i) clock.frame() }
   try {
-    const { state } = scenes.mixing, { mix, song } = state.playback
-    const { screen, now, look } = listen({ ...state, playback: { state: 'playing', song, position: 100 } })
+    const { state } = scenes.mixing, { mix, song } = state.playback, total = 4
+    const alone: Playback = { state: 'playing', song, position: 100 }, after: Playback = { state: 'playing', song: mix.to, position: total }
+    const { screen, now, look } = listen({ ...state, playback: alone })
     if (!look().canvas) return expect(false, 'the player has bars, in a canvas', 'none')
-    // Bars at the top would fill the whole way, and nobody would see them jump.
-    const medium = now.mare = sound(0, 48, 46)
     const during = (elapsed: number) =>
-      screen.show({ playback: { ...state.playback, mix: { ...mix, transition: { type: 'crossfade', seconds: 8 }, elapsed, total: 8 } } })
+      screen.show({ playback: { ...state.playback, mix: { ...mix, transition: { type: 'crossfade', seconds: total }, elapsed, total } } })
+    /** Where a bar starts and ends, from the ceiling. */
     function ends(bar: number[]) {
       const painted = bar.flatMap((strength, y) => strength > 8 ? [y] : [])
       return [painted[0] ?? 0, painted[painted.length - 1] ?? 0]
     }
-    const places = [0.02, 0.3, 0.7, 0.96]
+    function bars() {
+      const is = look()
+      return [0.02, 0.3, 0.7, 0.96].map(place => is.bar(place))
+    }
+    const height = () => { const [[bar]] = [bars()], [top, bottom] = ends(bar); return (bottom - top) / bar.length }
     /** Follows a few bars while something happens, and keeps the most that changed from one frame to the next. */
     function follow(seconds: number, happens: (second: number) => void) {
       const most = { moved: 0, faded: 0 }
-      let least = 1, before = places.map(place => look().bar(place))
+      let least = 1, before = bars()
       for (let i = 0; i < seconds * 60; ++i) {
         // The engine tells the position 10 times a second.
         if (i % 6 === 0) happens(i / 60)
         clock.frame()
-        const after = places.map(place => look().bar(place))
+        const after = bars()
         for (const [k, bar] of after.entries()) {
           const [[top, bottom], [lastTop, lastBottom]] = [bar, before[k]].map(ends)
-          most.moved = Math.max(most.moved, Math.abs(top - lastTop) / bar.length, Math.abs(bottom - lastBottom) / bar.length)
+          // A bar that was not there starts, or ends, from the size of nothing.
+          const moved = !lastBottom || !bottom ? [bottom - top, lastBottom - lastTop] : [top - lastTop, bottom - lastBottom]
+          most.moved = Math.max(most.moved, ...moved.map(way => Math.abs(way) / bar.length))
           least = Math.min(least, (bottom - top) / bar.length)
           // The mark is right above the bar, and the ends are only half painted.
           for (let y = Math.max(top, lastTop) + 8; y < Math.min(bottom, lastBottom) - 1; ++y)
@@ -311,26 +321,64 @@ export async function testPassage(expect: Expect) {
       }
       return { ...most, least }
     }
+    const steady = ({ moved, faded }: ReturnType<typeof follow>, way: number) => moved <= way && faded <= 12
 
-    for (let i = 0; i < 90; ++i) clock.frame()
-    const [first] = places.map(place => ends(look().bar(place)))
-    const start = follow(1.5, during), [last] = places.map(place => ends(look().bar(place)))
-    expect(first[1] > first[0] && last[0] <= 1 && last[1] < first[1] / 2, 'the song that leaves goes from the floor to the ceiling', [first, last])
-    expect(start.moved <= 0.05 && start.faded <= 12, 'at the start of a change no bar jumps or fades from one frame to the next', start)
-    expect(start.least > 0.2, 'at the start of a change the bars are always there', start)
+    // The same sound in both, but one at a time, or their bars would be together. At the top they would fill the whole
+    // way, and nobody would see them jump.
+    const medium = sound(0, 48, 46), heights: number[][] = []
+    for (const [who, heard] of [['leaves', song], ['comes in', mix.to]] as const) {
+      screen.show({ playback: alone })
+      now.mare = now.lume = silence
+      now[heard.id] = medium
+      wait(2.5)
+      const [first] = bars().map(ends)
+      const start = follow(0.5, during), [halfway] = bars().map(ends), end = follow(0.5, more => during(0.5 + more))
+      const tall = [height()], [last] = bars().map(ends)
+      expect(steady(start, 0.05) && steady(end, 0.05), `at the start of a change, no bar of the song that ${who} jumps or fades from one frame to the next`, [start, end])
+      if (who === 'leaves') {
+        expect(first[1] > first[0] && last[0] <= 1 && last[1] < first[1] * 0.7, 'the song that leaves goes from the floor to the ceiling', [first, last])
+        expect(halfway[0] < first[0] && halfway[0] > last[0] + 5 && halfway[1] < first[1] - 5, 'after half a second it is still on its way',
+          [first, halfway, last])
+        expect(Math.min(start.least, end.least) > 0.2, 'at the start of a change the bars are always there', [start, end])
+      }
+      const rest = []
+      for (let second = 1; second < total; ++second) {
+        rest.push(follow(1, more => during(second + more)))
+        tall.push(height())
+      }
+      rest.push(follow(1, () => screen.show({ playback: after })))
+      tall.push(height())
+      expect(rest.every(part => steady(part, 0.017)), `until the end, the bars of the song that ${who} never go in steps`, rest)
+      heights.push(tall)
+    }
+    const [leaves, comes] = heights, [, half] = comes
+    expect(comes.every((is, i) => !i || i === total || is > comes[i - 1] + 0.1), 'the song that comes in grows during the whole change', comes)
+    expect(leaves.every((is, i) => !i || i === total || is < leaves[i - 1] - 0.1), 'the song that leaves gets smaller during the whole change', leaves)
+    expect(Math.abs(leaves[1] - half) < 0.1, 'in the middle of a change, the two songs have the same size', [leaves[1], half])
+    expect(comes[total - 1] > comes[total] * 0.9 && comes[total] > 0.6, 'at the end of a change, the new song already has almost the whole panel',
+      comes)
 
-    // The song that leaves is silent now, or its bars would be together with the other ones.
-    during(7.8)
-    now.mare = silence
-    now.lume = medium
-    for (let i = 0; i < 90; ++i) clock.frame()
-    const end = follow(1.5, () => screen.show({ playback: { state: 'playing', song: mix.to, position: 8 } }))
-    expect(end.moved <= 0.05 && end.faded <= 12 && end.least > 0.2 && look().floor() > 0.6,
-      'at the end of a change the new song takes the whole panel little by little', [end, look().floor()])
+    screen.show({ playback: alone })
+    now.mare = now.lume = everything
+    wait(2.5)
+    const one = Math.max(...bars().flat())
+    let strongest = 0
+    for (let i = 0; i < 60; ++i) {
+      if (i % 6 === 0) during(i / 60)
+      clock.frame()
+      strongest = Math.max(strongest, ...bars().flat())
+    }
+    expect(strongest <= one + 3, 'the song that comes in is never drawn over the one that leaves', [one, strongest])
+    for (const part of [0.1, 0.3, 0.5, 0.7, 0.9]) {
+      during(part * total)
+      wait(1.5)
+      const is = [look().ceiling(), look().floor()]
+      expect(is[0] > 0.05 && is[1] > 0.05 && is[0] + is[1] < 1, `with ${part * 100}% of a change, two loud songs do not touch`, is)
+    }
     now.mare = medium
-    during(6)
-    for (let i = 0; i < 90; ++i) clock.frame()
-    screen.show({ playback: { state: 'playing', song: mix.to, position: 8 } })
+    during(total * 0.75)
+    wait(1.5)
+    screen.show({ playback: after })
     const ceiling = look().ceiling()
     clock.frame()
     expect(ceiling > 0.01 && look().ceiling() > ceiling / 2, 'the song that left falls away, and is not taken from the screen',
@@ -379,12 +427,17 @@ export async function testReading(expect: Expect) {
   let level = 76.5
   try {
     const colors = new Set<string>()
-    const cases = { playing: [0, 0.3, 0.6, 0.95], mixing: [0.2, 0.8], refused: [0.4] }
-    for (const [name, draws] of Object.entries(cases))
+    const { playback: change } = scenes.mixing.state
+    const mixing = (part: number) => ({ ...scenes.mixing.state, playback: { ...change, mix: { ...change.mix, elapsed: change.mix.total * part } } })
+    const cases: Record<string, [state: RoomState, draws: number[], reached: number]> = {
+      playing: [scenes.playing.state, [0, 0.3, 0.6, 0.95], 0.8], refused: [scenes.refused.state, [0.4], 0.8],
+      starting: [mixing(0.05), [0.6], 0], mixing: [mixing(0.5), [0.2, 0.8], 0.4], ending: [mixing(0.95), [0.2, 0.8], 0.8],
+    }
+    for (const [name, [state, draws, high]] of Object.entries(cases))
       for (const draw of draws) {
         // The colors are drawn, so each time it is another one. The two songs of a change draw one after the other.
         Math.random = () => draw
-        const state: RoomState = scenes[name as keyof typeof cases].state, { playback } = state, mix = playback!.mix
+        const { playback } = state, mix = playback!.mix
         const id = (song: string) => `${name}-${draw}-${song}`
         const screen = open({
           ...state, playback: { ...playback!, song: { ...playback!.song, id: id('one') }, mix: mix && { ...mix, to: { ...mix.to, id: id('two') } } },
@@ -393,7 +446,7 @@ export async function testReading(expect: Expect) {
         const reached = picture(screen).floor(), [least, ...others] = worst(screen)
         colors.add(String(songColor(screen.player)))
         const when = `in the scene "${name}", with the song in ${songColor(screen.player).join(', ')}`
-        expect(reached > (mix ? 0.15 : 0.8), `${when}, the bars are at the top`, reached)
+        expect(reached > high, `${when}, the bars are at the top`, reached)
         expect(others.length >= 3 && least.contrast >= 4.5, `${when}, every text has a contrast of at least 4.5`, least)
         if (name === 'playing' && !draw) {
           level = 0
