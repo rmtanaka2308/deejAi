@@ -1056,6 +1056,30 @@ TEST_CASE("A song that is still being read when the project is saved also ends u
     session.requireOpensAgain("Fim de tarde");
 }
 
+TEST_CASE("Closing the app in the middle of a save waits for it, and the project ends whole", "[save]")
+{
+    Session session;
+    session.openRoom();
+    session.import("a.wav", levelA, rate);
+    session.import("b.wav", levelB, rate);
+    session.chosen = toPath(session.child("Fim de tarde"));
+    session.holdCopy = true;
+    bool answered = false;
+    handleRequest(session.bus, encode(Object{{"op", "saveProjectAs"}}), session.services,
+                  [&](const std::string &) { answered = true; });
+    REQUIRE(waitUntil([&] { return session.copying.load(); }));
+    // The first song only gets to the disk when the app is already closing.
+    std::jthread disk([&] {
+        std::this_thread::sleep_for(std::chrono::milliseconds(200));
+        session.holdCopy = false;
+    });
+    session.requireOpensAgain("Fim de tarde");
+    disk.join();
+    // Nobody is there to hear the answer.
+    pump(10);
+    CHECK_FALSE(answered);
+}
+
 TEST_CASE("The app and the page know the name of the project and whether something is not saved", "[save]")
 {
     Session session;
