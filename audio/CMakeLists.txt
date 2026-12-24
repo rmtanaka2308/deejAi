@@ -16,4 +16,6 @@ if(BUILD_TESTING)
         add_test(NAME audio.${suite} COMMAND playback_tests "[${suite}]")
         set_tests_properties(audio.${suite} PROPERTIES TIMEOUT 60)
     endforeach()
+    # Alone, because they already use most of their time limit without sharing the processor.
+    set_tests_properties(audio.syncSequences audio.limiter PROPERTIES RUN_SERIAL TRUE)
 endif()
