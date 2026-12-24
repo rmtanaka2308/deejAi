@@ -66,6 +66,15 @@ export function moveTo(queue: QueuedSong[], songId: string, index: number): Move
   return { songId, afterId: others[Math.min(Math.max(index, firstFree(queue, songId)), others.length) - 1]?.id }
 }
 
+/** The move after the queue changes. If the song before the place left, the closest one before it that stayed counts. */
+export function keepPlace(before: QueuedSong[], after: QueuedSong[], move: Move): Move {
+  const stayed = (id?: string) => after.some(s => s.id === id)
+  if (!move.afterId || stayed(move.afterId)) return move
+  const { songs, place } = preview(before, move)
+  const afterId = songs.slice(0, place - 1).reverse().find(s => stayed(s.id))?.id
+  return moveTo(after, move.songId, preview(after, { songId: move.songId, afterId }).place - 1)
+}
+
 export function moveKey({ key }: Key, move: Move, queue: QueuedSong[]): MoveStep | undefined {
   const name = queue.find(s => s.id === move.songId)?.name
   const { place } = preview(queue, move)
