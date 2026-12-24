@@ -371,7 +371,9 @@ TEST_CASE("Changing what comes next never touches the song that plays", "[room][
     // Each edit is heard for a while, because the engine finishes it after the call.
     sala.room->add({sala.song("d.wav", 0.25f, 7)});
     sala.hearOnly(0.5f, 1.5);
-    REQUIRE(sala.waitUntil([&] { return sala.next() == Names{"b", "c", "d"}; }));
+    // It shows in the queue before it is read, and undo takes back what came last: the song, if it came after the move.
+    REQUIRE(
+        sala.waitUntil([&] { return sala.next() == Names{"b", "c", "d"} && sala.room->state().queue.back().ready; }));
     REQUIRE_FALSE(sala.room->move(sala.id("c"), std::nullopt));
     REQUIRE(sala.next() == Names{"c", "b", "d"});
     sala.hearOnly(0.5f, 0.5);
