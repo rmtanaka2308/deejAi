@@ -2,6 +2,7 @@ import { memo, useId } from 'react'
 import { Action } from './Action'
 import { Editor } from './Editor'
 import { Notices } from './Notices'
+import { Ring } from './Ring'
 import { clock, longTransition, shortTransition, suggestionsOff, transitions } from './texts'
 import type { QueuedSong, RoomAction, RoomState } from './state'
 import { Suggestion } from './Suggestion'
@@ -19,17 +20,18 @@ export function AddSongs({ act, primary }: Act & { primary?: boolean }) {
   </>
 }
 
-function Row({ song, place, moving, editing, handlers, act }: Act & {
+/** Drawn again only when its own song or place changes, so the progress of one file does not draw 100 songs. */
+const Row = memo(function Row({ song, place, moving, editing, handlers, act }: Act & {
   song: QueuedSong, place: number
   /** How to move it, only while it is being moved. */
   moving?: string
   /** Its transition is open in the editor. */
   editing: boolean
-  handlers: ReturnType<ReturnType<typeof useMove>['handlers']>
+  handlers: ReturnType<typeof useMove>['handlers']
 }) {
   const help = useId()
   const { id, name, artist, transition, blocked } = song
-  return <li className={'row line track' + (moving ? ' moving' : '')} data-song={id}>
+  return <li className={'row line' + (moving ? ' moving' : '')} data-song={id}>
     <span className="number">{String(place).padStart(2, '0')}</span>
     <div className="grow name"><strong>{name}</strong>{artist && ' · ' + artist}
       {song.fixed && <small> · Posição fixa</small>}
@@ -37,17 +39,17 @@ function Row({ song, place, moving, editing, handlers, act }: Act & {
       {(blocked || moving) && <small className="below" id={help}>{blocked ?? moving}</small>}
     </div>
     {song.seconds !== undefined && <span className="number accent">{clock(song.seconds)}</span>}
-    {!song.ready ? <span className="wait">Preparando…</span>
+    {!song.ready ? <Ring reading={song.reading} />
       : !transition ? <span className="soft">Transição automática</span>
       : <Action blocked={blocked} reasonId={help} aria-label={`Transição · ${shortTransition(transition)}, para ${name}`}
         aria-expanded={editing} onClick={() => act(editing ? { type: 'cancelTransition' } : { type: 'editTransition', songId: id })}>
         Transição · {shortTransition(transition)}</Action>}
     <Action className="grip" blocked={blocked} reasonId={help} aria-label={'Mover ' + name} aria-pressed={!!moving}
-      aria-describedby={moving ? help : undefined} {...(blocked ? undefined : handlers)}><span aria-hidden="true">⠿ </span>Mover</Action>
+      aria-describedby={moving ? help : undefined} {...(blocked ? undefined : handlers(song))}><span aria-hidden="true">⠿ </span>Mover</Action>
     <Action blocked={blocked} reasonId={help} aria-label={'Remover ' + name} data-remove=""
       onClick={() => act({ type: 'removeSong', songId: id })}>Remover</Action>
   </li>
-}
+})
 
 /** Drawn again only when the queue changes, not on every tick of the playback. */
 export const Queue = memo(function Queue({
@@ -87,6 +89,6 @@ export const Queue = memo(function Queue({
     {!queue.length && <p className="soft">A fila está vazia. Adicione músicas para a mixagem continuar.</p>}
     <ol ref={list}>{songs.map((song, index) =>
       <Row key={song.id} song={song} place={index + 1} moving={moving?.songId === song.id ? help : undefined}
-        editing={editor?.songId === song.id} handlers={handlers(song)} act={act} />)}</ol>
+        editing={editor?.songId === song.id} handlers={handlers} act={act} />)}</ol>
   </section>
 })

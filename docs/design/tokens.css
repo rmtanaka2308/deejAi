@@ -38,10 +38,12 @@
   --height-dock-bar: 44px;
   --height-dock-content: clamp(136px, 18vh, 196px);
   --motion-fast: 140ms ease-out;
+  --motion-turn: 1.4s linear infinite;
 }
 
 @media (prefers-reduced-motion: reduce) {
   :root {
     --motion-fast: 0s;
+    --motion-turn: 0s;
   }
 }

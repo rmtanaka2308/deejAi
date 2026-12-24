@@ -325,6 +325,27 @@ it('jumps inside the song that plays, and only in it', async () => {
   expect(page.state.notices.map(({ text }) => text)).toContain('O motor de som não abriu. Reinicie o deejAi e tente de novo.')
 })
 
+it('shows the chosen point at once, and goes back when the engine refuses the jump', async () => {
+  const engine = openEngine(playing(1))
+  engine.sample = 12 * rate
+  const page = openPage(engine)
+  await pass()
+  const old = deferred(), jump = deferred()
+  engine.answer = request => request.op === 'readTransport' ? old.promise : request.op === 'seek' ? jump.promise : undefined
+  await pass(100)
+  page.act({ type: 'seek', songId: 's', seconds: 60 })
+  expect(page.state.playback!.position).toBe(60)
+  // This reading was asked before the jump.
+  old.resolve({ ...ok, transport: { state: 'playing', sample: 13 * rate, sampleRate: rate, output: 'ready' } })
+  engine.answer = request => request.op === 'readTransport' ? new Promise(() => {}) : undefined
+  await pass()
+  expect(page.state.playback!.position).toBe(60)
+  engine.answer = () => undefined
+  jump.resolve(failed('InternalError', 'No'))
+  await pass(100)
+  expect(page.state.playback!.position).toBe(2)
+})
+
 it('shows why an action was refused, until the person dismisses it or does something else', async () => {
   const engine = openEngine(playing(1, 'stopped'))
   const page = openPage(engine)

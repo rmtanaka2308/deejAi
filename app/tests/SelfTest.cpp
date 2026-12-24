@@ -151,6 +151,9 @@ class SelfTest final : public deejai::App, private juce::Timer
                 return files(path);
             })
             .withEventListener("versionRead", [this](const auto &) { trace.step("versao lida", page()); })
+            .withEventListener(
+                "screenTest",
+                [this](const juce::var &name) { trace.step("teste da tela: " + name.toString(), page()); })
             .withEventListener("interfaceReady", [this](const juce::var &result) { finish(result); });
     }
 
@@ -175,10 +178,13 @@ class SelfTest final : public deejai::App, private juce::Timer
             closeSoon.startTimer(10);
             return;
         }
-        if (result["screen"].size() > 0)
-            std::cerr << "Screen self-test failed: " << juce::JSON::toString(result["screen"]) << std::endl;
-        std::cerr << "Command self-test failed at revision " << bus.revision()
-                  << ", transaction active: " << bus.hasActiveTransaction() << std::endl;
+        if (const auto *problems = result["screen"].getArray())
+            for (const auto &problem : *problems)
+                std::cerr << "Screen self-test failed (ui/selfTest/testScreen.tsx): " << problem.toString()
+                          << std::endl;
+        std::cerr << "Self-test failed. Commands ok: " << result["commandsOk"].toString()
+                  << ", revision: " << bus.revision() << ", transaction active: " << bus.hasActiveTransaction()
+                  << std::endl;
         quit();
     }
 

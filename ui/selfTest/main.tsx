@@ -21,7 +21,7 @@ function SelfTest() {
     if (!version || !status) return
     void testCommands().then(async result => {
       if (result === 'reload') return window.location.reload()
-      setScreen(result ? await testScreen() : [])
+      setScreen(result ? await testScreen(name => window.__JUCE__.backend.emitEvent('screenTest', name)) : [])
       setCommandsOk(result)
     }).catch(() => setCommandsOk(false))
   }, [version, status])

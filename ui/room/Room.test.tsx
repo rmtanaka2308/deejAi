@@ -148,12 +148,17 @@ it('offers the point of the song as a slider, which waits while the songs change
 
 it('shows how much of each song was read as a ring, without saying each step aloud', () => {
   const [brisa, lume, pulso] = playing.state.queue
-  const reading = (progress: number): RoomState =>
-    ({ ...playing.state, queue: [brisa, { ...lume, ready: false, progress }, { ...pulso, ready: false }] })
+  const reading = (progress?: number): RoomState =>
+    ({ ...playing.state, queue: [brisa, { ...lume, ready: false, reading: { progress } }, { ...pulso, ready: false }] })
   const rings = (state: RoomState) => show(state).html.match(/(?<=aria-label=")Preparando[^"]*/g) ?? []
-  // The one that waits for its turn stays empty, and says nothing about how much is left.
+  // The last one waits for its turn.
   expect(rings(reading(0.4))).toEqual(['Preparando, 40%', 'Preparando'])
   expect(rings(reading(0))).toEqual(['Preparando, 0%', 'Preparando'])
+  // Without the length of the file nobody knows how much is left, but it does not look like the one that waits.
+  expect(rings(reading())).toEqual(['Preparando', 'Preparando'])
+  const drawings = show(reading()).html.match(/<svg[^>]*aria-label="Preparando"[^]*?<\/svg>/g)
+  expect(drawings).toHaveLength(2)
+  expect(drawings![0]).not.toBe(drawings![1])
   expect(rings(playing.state)).toEqual([])
   expect(show(reading(0.4)).text).not.toContain('Preparando')
   expect(announcement(reading(0.4), reading(0.5))).toBe('')
