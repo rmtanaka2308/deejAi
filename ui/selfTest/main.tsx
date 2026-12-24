@@ -6,7 +6,7 @@ import { Status } from '../Status'
 import { useConnection } from '../useConnection'
 import { testClosing } from './testClosing'
 import { testCommands } from './testCommands'
-import { testScreen } from './testScreen'
+import { testScreen, type ScreenPart } from './testScreen'
 import '../app.css'
 
 function SelfTest() {
@@ -22,7 +22,8 @@ function SelfTest() {
     if (!version || !status) return
     void testCommands().then(async result => {
       if (result === 'reload') return window.location.reload()
-      setScreen(result ? await testScreen(name => window.__JUCE__.backend.emitEvent('screenTest', name)) : [])
+      const { screenTests: [part] } = window.__JUCE__.initialisationData as unknown as { screenTests: [ScreenPart] }
+      setScreen(result ? await testScreen(name => window.__JUCE__.backend.emitEvent('screenTest', name), part) : [])
       setCommandsOk(result)
     }).catch(() => setCommandsOk(false))
   }, [version, status])

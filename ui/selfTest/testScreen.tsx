@@ -4,6 +4,7 @@ import { manySongs, scenes } from '../room/scenes'
 import type { QueuedSong, RoomAction, RoomState } from '../room/state'
 import { clock } from '../room/texts'
 import { open, pass, soon, type Expect } from './openRoom'
+import { testBars, testChange, testPassage, testReading } from './testBars'
 import { testIcons } from './testIcons'
 import { testColors, testPanel } from './testPanel'
 import { testPlayed } from './testPlayed'
@@ -531,8 +532,16 @@ async function testRing(expect: Expect) {
   screen.close()
 }
 
+/** The self-test program asks for one part at a time, because a slow machine could not finish them all in time. */
+const parts = {
+  queue: { bar: testBar, drag: testDrag, ring: testRing, icons: testIcons, played: testPlayed, question: testSaveQuestion },
+  player: { panel: testPanel, colors: testColors, bars: testBars, reading: testReading },
+  change: { change: testChange, passage: testPassage },
+}
+export type ScreenPart = keyof typeof parts
+
 /** What went wrong, one text for each problem. `started` hears the name of each test, to know where the time goes. */
-export async function testScreen(started: (name: string) => void = () => {}) {
+export async function testScreen(started: (name: string) => void = () => {}, part?: ScreenPart) {
   const wrong: string[] = []
   // Someone may be using the computer, with the mouse over this window. Only what the tests do counts.
   const listening = new AbortController()
@@ -542,10 +551,7 @@ export async function testScreen(started: (name: string) => void = () => {}) {
       // An element loses the focus by what the tests do, and the window by what the person does.
       if (event.isTrusted && (type !== 'blur' || event.target === window)) event.stopImmediatePropagation()
     }, { capture: true, signal: listening.signal })
-  const tests = {
-    bar: testBar, drag: testDrag, ring: testRing, icons: testIcons, played: testPlayed, question: testSaveQuestion, panel: testPanel,
-    colors: testColors,
-  }
+  const tests = part ? parts[part] : { ...parts.queue, ...parts.player, ...parts.change }
   for (const [name, test] of Object.entries(tests)) {
     started(name)
     try {
