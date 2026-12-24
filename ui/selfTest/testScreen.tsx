@@ -7,6 +7,7 @@ import { preview } from '../room/rules'
 import { manySongs, scenes } from '../room/scenes'
 import type { RoomAction, RoomState } from '../room/state'
 import { clock } from '../room/texts'
+import { testSaveQuestion } from './testSaveQuestion'
 
 /** `what` says what should happen, and `got` what happened instead. Someone reads both in a log, without the screen. */
 type Expect = (ok: boolean, what: string, got: unknown) => void
@@ -386,7 +387,8 @@ async function testRing(expect: Expect) {
 /** What went wrong, one text for each problem. `started` hears the name of each test, to know where the time goes. */
 export async function testScreen(started: (name: string) => void = () => {}) {
   const wrong: string[] = []
-  for (const [name, test] of Object.entries({ bar: testBar, drag: testDrag, ring: testRing })) {
+  const tests = { bar: testBar, drag: testDrag, ring: testRing, question: testSaveQuestion }
+  for (const [name, test] of Object.entries(tests)) {
     started(name)
     try {
       await test((ok, what, got) => {

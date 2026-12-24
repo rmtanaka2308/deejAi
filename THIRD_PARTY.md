@@ -12,12 +12,16 @@ O deejAi usa a opção AGPLv3 do JUCE e do pacote oficial da ponte. O CMake conf
 | FFmpeg | `9.1` (port vcpkg `9.1#3`, tag `n9.1`, SHA-512 `07f011a15b40b3620dddd438be595952858c10868c799a50fda2adc14dbf605a47fe2819db387d9bf6fbf960b7182b6f1648bd933b5bf62f6f6db7153a0fe822`) | LGPL-2.1-or-later (`COPYING.LGPLv2.1`, sem `nonfree` e sem `gpl`) | [Licença do FFmpeg](https://github.com/FFmpeg/FFmpeg/blob/n9.1/LICENSE.md) |
 | vcpkg | commit `9818f30a97c7d9a6e00fc86708cd065773d16ec8` (ferramenta `vcpkg` `2026-11-30-43a535d19973ad34883828ded8ccac274e6905ed`; apenas tempo de build) | MIT | [Licença do vcpkg](https://github.com/microsoft/vcpkg/blob/9818f30a97c7d9a6e00fc86708cd065773d16ec8/LICENSE.txt) |
 | SDK Microsoft.Web.WebView2 | 1.0.4402.50 | BSD-3-Clause | [Licença do pacote NuGet](https://www.nuget.org/packages/Microsoft.Web.WebView2/1.0.4402.50/License) |
+| @base-ui/react | 1.10.0 | MIT | [Pacote publicado](https://www.npmjs.com/package/@base-ui/react/v/1.10.0) |
 | @juce-framework/webview | 1.0.0 | AGPL-3.0-only (opção adotada) | [Pacote publicado](https://www.npmjs.com/package/@juce-framework/webview/v/1.0.0) |
+| @tailwindcss/vite | 4.3.5 | MIT | [Pacote publicado](https://www.npmjs.com/package/@tailwindcss/vite/v/4.3.5) |
 | @types/react | 19.2.2 | MIT | [Pacote publicado](https://www.npmjs.com/package/@types/react/v/19.2.2) |
 | @types/react-dom | 19.2.2 | MIT | [Pacote publicado](https://www.npmjs.com/package/@types/react-dom/v/19.2.2) |
 | @vitejs/plugin-react | 5.1.1 | MIT | [Pacote publicado](https://www.npmjs.com/package/@vitejs/plugin-react/v/5.1.1) |
 | react | 19.2.7 | MIT | [Pacote publicado](https://www.npmjs.com/package/react/v/19.2.7) |
 | react-dom | 19.2.7 | MIT | [Pacote publicado](https://www.npmjs.com/package/react-dom/v/19.2.7) |
+| shadcn/ui (código copiado em `ui/components`) | commit `b37b8de86abf8da35698ac8a0249118959330ed6` | MIT | [Repositório oficial](https://github.com/shadcn-ui/ui/tree/b37b8de86abf8da35698ac8a0249118959330ed6), [licença](ui/components/LICENSE) |
+| tailwindcss | 4.3.5 | MIT | [Pacote publicado](https://www.npmjs.com/package/tailwindcss/v/4.3.5) |
 | typescript | 5.9.3 | Apache-2.0 | [Pacote publicado](https://www.npmjs.com/package/typescript/v/5.9.3) |
 | vite | 7.3.1 | MIT | [Pacote publicado](https://www.npmjs.com/package/vite/v/7.3.1) |
 | vitest | 4.1.0 | MIT | [Pacote publicado](https://www.npmjs.com/package/vitest/v/4.1.0) |
@@ -76,6 +80,10 @@ Compilado pelo vcpkg em modo manifesto ([vcpkg.json](vcpkg.json), baseline `9818
 
 O npm verifica a integridade dos pacotes pelo [arquivo de bloqueio](ui/package-lock.json). A relação inclui pacotes opcionais para outras plataformas. Cada pacote publicado contém seus avisos de licença.
 
+- **Vão dentro do app:** `@juce-framework/webview`, `react`, `react-dom` e, com eles, `scheduler`. Com o diálogo das telas novas, também `@base-ui/react`, `@base-ui/utils`, `@floating-ui/utils` e `use-sync-external-store`. Do Tailwind vai só o CSS que ele gera.
+- **Podem ir com os próximos componentes:** `@babel/runtime`, `@floating-ui/core`, `@floating-ui/dom`, `@floating-ui/react-dom` e `reselect`, que o Base UI traz e o diálogo não usa.
+- **Só compilam ou testam a interface:** todos os outros. Entre eles, o `lightningcss` é MPL-2.0 e não vai no app.
+
 | Pacote | Versão | Licença declarada pelo pacote | Origem |
 | --- | --- | --- | --- |
 | @babel/code-frame | 7.29.20 | MIT | [Pacote publicado](https://www.npmjs.com/package/@babel/code-frame/v/7.29.20) |
@@ -94,9 +102,14 @@ O npm verifica a integridade dos pacotes pelo [arquivo de bloqueio](ui/package-l
 | @babel/parser | 7.29.21 | MIT | [Pacote publicado](https://www.npmjs.com/package/@babel/parser/v/7.29.21) |
 | @babel/plugin-transform-react-jsx-self | 7.29.7 | MIT | [Pacote publicado](https://www.npmjs.com/package/@babel/plugin-transform-react-jsx-self/v/7.29.7) |
 | @babel/plugin-transform-react-jsx-source | 7.29.7 | MIT | [Pacote publicado](https://www.npmjs.com/package/@babel/plugin-transform-react-jsx-source/v/7.29.7) |
+| @babel/runtime | 8.1.8 | MIT | [Pacote publicado](https://www.npmjs.com/package/@babel/runtime/v/8.1.8) |
 | @babel/template | 7.29.17 | MIT | [Pacote publicado](https://www.npmjs.com/package/@babel/template/v/7.29.17) |
 | @babel/traverse | 7.29.20 | MIT | [Pacote publicado](https://www.npmjs.com/package/@babel/traverse/v/7.29.20) |
 | @babel/types | 7.29.20 | MIT | [Pacote publicado](https://www.npmjs.com/package/@babel/types/v/7.29.20) |
+| @base-ui/utils | 0.6.0 | MIT | [Pacote publicado](https://www.npmjs.com/package/@base-ui/utils/v/0.6.0) |
+| @emnapi/core | 1.11.3 | MIT | [Pacote publicado](https://www.npmjs.com/package/@emnapi/core/v/1.11.3) |
+| @emnapi/runtime | 1.11.3 | MIT | [Pacote publicado](https://www.npmjs.com/package/@emnapi/runtime/v/1.11.3) |
+| @emnapi/wasi-threads | 1.2.3 | MIT | [Pacote publicado](https://www.npmjs.com/package/@emnapi/wasi-threads/v/1.2.3) |
 | @esbuild/aix-ppc64 | 0.27.7 | MIT | [Pacote publicado](https://www.npmjs.com/package/@esbuild/aix-ppc64/v/0.27.7) |
 | @esbuild/android-arm | 0.27.7 | MIT | [Pacote publicado](https://www.npmjs.com/package/@esbuild/android-arm/v/0.27.7) |
 | @esbuild/android-arm64 | 0.27.7 | MIT | [Pacote publicado](https://www.npmjs.com/package/@esbuild/android-arm64/v/0.27.7) |
@@ -123,11 +136,16 @@ O npm verifica a integridade dos pacotes pelo [arquivo de bloqueio](ui/package-l
 | @esbuild/win32-arm64 | 0.27.7 | MIT | [Pacote publicado](https://www.npmjs.com/package/@esbuild/win32-arm64/v/0.27.7) |
 | @esbuild/win32-ia32 | 0.27.7 | MIT | [Pacote publicado](https://www.npmjs.com/package/@esbuild/win32-ia32/v/0.27.7) |
 | @esbuild/win32-x64 | 0.27.7 | MIT | [Pacote publicado](https://www.npmjs.com/package/@esbuild/win32-x64/v/0.27.7) |
+| @floating-ui/core | 1.8.1 | MIT | [Pacote publicado](https://www.npmjs.com/package/@floating-ui/core/v/1.8.1) |
+| @floating-ui/dom | 1.8.1 | MIT | [Pacote publicado](https://www.npmjs.com/package/@floating-ui/dom/v/1.8.1) |
+| @floating-ui/react-dom | 2.1.10 | MIT | [Pacote publicado](https://www.npmjs.com/package/@floating-ui/react-dom/v/2.1.10) |
+| @floating-ui/utils | 0.2.13 | MIT | [Pacote publicado](https://www.npmjs.com/package/@floating-ui/utils/v/0.2.13) |
 | @jridgewell/gen-mapping | 0.3.13 | MIT | [Pacote publicado](https://www.npmjs.com/package/@jridgewell/gen-mapping/v/0.3.13) |
 | @jridgewell/remapping | 2.3.5 | MIT | [Pacote publicado](https://www.npmjs.com/package/@jridgewell/remapping/v/2.3.5) |
 | @jridgewell/resolve-uri | 3.1.3 | MIT | [Pacote publicado](https://www.npmjs.com/package/@jridgewell/resolve-uri/v/3.1.3) |
 | @jridgewell/sourcemap-codec | 1.6.0 | MIT | [Pacote publicado](https://www.npmjs.com/package/@jridgewell/sourcemap-codec/v/1.6.0) |
 | @jridgewell/trace-mapping | 0.3.31 | MIT | [Pacote publicado](https://www.npmjs.com/package/@jridgewell/trace-mapping/v/0.3.31) |
+| @napi-rs/wasm-runtime | 1.2.2 | MIT | [Pacote publicado](https://www.npmjs.com/package/@napi-rs/wasm-runtime/v/1.2.2) |
 | @rolldown/pluginutils | 1.0.0-beta.47 | MIT | [Pacote publicado](https://www.npmjs.com/package/@rolldown/pluginutils/v/1.0.0-beta.47) |
 | @rollup/rollup-android-arm-eabi | 4.71.1 | MIT | [Pacote publicado](https://www.npmjs.com/package/@rollup/rollup-android-arm-eabi/v/4.71.1) |
 | @rollup/rollup-android-arm64 | 4.71.1 | MIT | [Pacote publicado](https://www.npmjs.com/package/@rollup/rollup-android-arm64/v/4.71.1) |
@@ -156,6 +174,21 @@ O npm verifica a integridade dos pacotes pelo [arquivo de bloqueio](ui/package-l
 | @rollup/rollup-win32-x64-gnu | 4.71.1 | MIT | [Pacote publicado](https://www.npmjs.com/package/@rollup/rollup-win32-x64-gnu/v/4.71.1) |
 | @rollup/rollup-win32-x64-msvc | 4.71.1 | MIT | [Pacote publicado](https://www.npmjs.com/package/@rollup/rollup-win32-x64-msvc/v/4.71.1) |
 | @standard-schema/spec | 1.1.0 | MIT | [Pacote publicado](https://www.npmjs.com/package/@standard-schema/spec/v/1.1.0) |
+| @tailwindcss/node | 4.3.5 | MIT | [Pacote publicado](https://www.npmjs.com/package/@tailwindcss/node/v/4.3.5) |
+| @tailwindcss/oxide | 4.3.5 | MIT | [Pacote publicado](https://www.npmjs.com/package/@tailwindcss/oxide/v/4.3.5) |
+| @tailwindcss/oxide-android-arm64 | 4.3.5 | MIT | [Pacote publicado](https://www.npmjs.com/package/@tailwindcss/oxide-android-arm64/v/4.3.5) |
+| @tailwindcss/oxide-darwin-arm64 | 4.3.5 | MIT | [Pacote publicado](https://www.npmjs.com/package/@tailwindcss/oxide-darwin-arm64/v/4.3.5) |
+| @tailwindcss/oxide-darwin-x64 | 4.3.5 | MIT | [Pacote publicado](https://www.npmjs.com/package/@tailwindcss/oxide-darwin-x64/v/4.3.5) |
+| @tailwindcss/oxide-freebsd-x64 | 4.3.5 | MIT | [Pacote publicado](https://www.npmjs.com/package/@tailwindcss/oxide-freebsd-x64/v/4.3.5) |
+| @tailwindcss/oxide-linux-arm-gnueabihf | 4.3.5 | MIT | [Pacote publicado](https://www.npmjs.com/package/@tailwindcss/oxide-linux-arm-gnueabihf/v/4.3.5) |
+| @tailwindcss/oxide-linux-arm64-gnu | 4.3.5 | MIT | [Pacote publicado](https://www.npmjs.com/package/@tailwindcss/oxide-linux-arm64-gnu/v/4.3.5) |
+| @tailwindcss/oxide-linux-arm64-musl | 4.3.5 | MIT | [Pacote publicado](https://www.npmjs.com/package/@tailwindcss/oxide-linux-arm64-musl/v/4.3.5) |
+| @tailwindcss/oxide-linux-x64-gnu | 4.3.5 | MIT | [Pacote publicado](https://www.npmjs.com/package/@tailwindcss/oxide-linux-x64-gnu/v/4.3.5) |
+| @tailwindcss/oxide-linux-x64-musl | 4.3.5 | MIT | [Pacote publicado](https://www.npmjs.com/package/@tailwindcss/oxide-linux-x64-musl/v/4.3.5) |
+| @tailwindcss/oxide-wasm32-wasi | 4.3.5 | MIT | [Pacote publicado](https://www.npmjs.com/package/@tailwindcss/oxide-wasm32-wasi/v/4.3.5) |
+| @tailwindcss/oxide-win32-arm64-msvc | 4.3.5 | MIT | [Pacote publicado](https://www.npmjs.com/package/@tailwindcss/oxide-win32-arm64-msvc/v/4.3.5) |
+| @tailwindcss/oxide-win32-x64-msvc | 4.3.5 | MIT | [Pacote publicado](https://www.npmjs.com/package/@tailwindcss/oxide-win32-x64-msvc/v/4.3.5) |
+| @tybys/wasm-util | 0.10.3 | MIT | [Pacote publicado](https://www.npmjs.com/package/@tybys/wasm-util/v/0.10.3) |
 | @types/babel__core | 7.20.5 | MIT | [Pacote publicado](https://www.npmjs.com/package/@types/babel__core/v/7.20.5) |
 | @types/babel__generator | 7.27.1 | MIT | [Pacote publicado](https://www.npmjs.com/package/@types/babel__generator/v/7.27.1) |
 | @types/babel__template | 7.4.4 | MIT | [Pacote publicado](https://www.npmjs.com/package/@types/babel__template/v/7.4.4) |
@@ -178,7 +211,9 @@ O npm verifica a integridade dos pacotes pelo [arquivo de bloqueio](ui/package-l
 | convert-source-map | 2.0.0 | MIT | [Pacote publicado](https://www.npmjs.com/package/convert-source-map/v/2.0.0) |
 | csstype | 3.2.4 | MIT | [Pacote publicado](https://www.npmjs.com/package/csstype/v/3.2.4) |
 | debug | 4.4.3 | MIT | [Pacote publicado](https://www.npmjs.com/package/debug/v/4.4.3) |
+| detect-libc | 2.1.2 | Apache-2.0 | [Pacote publicado](https://www.npmjs.com/package/detect-libc/v/2.1.2) |
 | electron-to-chromium | 1.5.513 | ISC | [Pacote publicado](https://www.npmjs.com/package/electron-to-chromium/v/1.5.513) |
+| enhanced-resolve | 5.27.3 | MIT | [Pacote publicado](https://www.npmjs.com/package/enhanced-resolve/v/5.27.3) |
 | es-module-lexer | 2.3.2 | MIT | [Pacote publicado](https://www.npmjs.com/package/es-module-lexer/v/2.3.2) |
 | esbuild | 0.27.7 | MIT | [Pacote publicado](https://www.npmjs.com/package/esbuild/v/0.27.7) |
 | escalade | 3.2.0 | MIT | [Pacote publicado](https://www.npmjs.com/package/escalade/v/3.2.0) |
@@ -187,11 +222,26 @@ O npm verifica a integridade dos pacotes pelo [arquivo de bloqueio](ui/package-l
 | fdir | 6.5.0 | MIT | [Pacote publicado](https://www.npmjs.com/package/fdir/v/6.5.0) |
 | fsevents | 2.3.3 | MIT | [Pacote publicado](https://www.npmjs.com/package/fsevents/v/2.3.3) |
 | gensync | 1.0.0-beta.2 | MIT | [Pacote publicado](https://www.npmjs.com/package/gensync/v/1.0.0-beta.2) |
+| graceful-fs | 4.2.12 | BlueOak-1.0.0 | [Pacote publicado](https://www.npmjs.com/package/graceful-fs/v/4.2.12) |
+| jiti | 2.7.0 | MIT | [Pacote publicado](https://www.npmjs.com/package/jiti/v/2.7.0) |
 | js-tokens | 4.0.0 | MIT | [Pacote publicado](https://www.npmjs.com/package/js-tokens/v/4.0.0) |
 | jsesc | 3.1.0 | MIT | [Pacote publicado](https://www.npmjs.com/package/jsesc/v/3.1.0) |
 | json5 | 2.2.3 | MIT | [Pacote publicado](https://www.npmjs.com/package/json5/v/2.2.3) |
+| lightningcss | 1.33.0 | MPL-2.0 | [Pacote publicado](https://www.npmjs.com/package/lightningcss/v/1.33.0) |
+| lightningcss-android-arm64 | 1.33.0 | MPL-2.0 | [Pacote publicado](https://www.npmjs.com/package/lightningcss-android-arm64/v/1.33.0) |
+| lightningcss-darwin-arm64 | 1.33.0 | MPL-2.0 | [Pacote publicado](https://www.npmjs.com/package/lightningcss-darwin-arm64/v/1.33.0) |
+| lightningcss-darwin-x64 | 1.33.0 | MPL-2.0 | [Pacote publicado](https://www.npmjs.com/package/lightningcss-darwin-x64/v/1.33.0) |
+| lightningcss-freebsd-x64 | 1.33.0 | MPL-2.0 | [Pacote publicado](https://www.npmjs.com/package/lightningcss-freebsd-x64/v/1.33.0) |
+| lightningcss-linux-arm-gnueabihf | 1.33.0 | MPL-2.0 | [Pacote publicado](https://www.npmjs.com/package/lightningcss-linux-arm-gnueabihf/v/1.33.0) |
+| lightningcss-linux-arm64-gnu | 1.33.0 | MPL-2.0 | [Pacote publicado](https://www.npmjs.com/package/lightningcss-linux-arm64-gnu/v/1.33.0) |
+| lightningcss-linux-arm64-musl | 1.33.0 | MPL-2.0 | [Pacote publicado](https://www.npmjs.com/package/lightningcss-linux-arm64-musl/v/1.33.0) |
+| lightningcss-linux-x64-gnu | 1.33.0 | MPL-2.0 | [Pacote publicado](https://www.npmjs.com/package/lightningcss-linux-x64-gnu/v/1.33.0) |
+| lightningcss-linux-x64-musl | 1.33.0 | MPL-2.0 | [Pacote publicado](https://www.npmjs.com/package/lightningcss-linux-x64-musl/v/1.33.0) |
+| lightningcss-win32-arm64-msvc | 1.33.0 | MPL-2.0 | [Pacote publicado](https://www.npmjs.com/package/lightningcss-win32-arm64-msvc/v/1.33.0) |
+| lightningcss-win32-x64-msvc | 1.33.0 | MPL-2.0 | [Pacote publicado](https://www.npmjs.com/package/lightningcss-win32-x64-msvc/v/1.33.0) |
 | lru-cache | 5.1.1 | ISC | [Pacote publicado](https://www.npmjs.com/package/lru-cache/v/5.1.1) |
 | magic-string | 0.30.21 | MIT | [Pacote publicado](https://www.npmjs.com/package/magic-string/v/0.30.21) |
+| magic-string | 1.5.3 | MIT | [Pacote publicado](https://www.npmjs.com/package/magic-string/v/1.5.3) |
 | ms | 2.1.3 | MIT | [Pacote publicado](https://www.npmjs.com/package/ms/v/2.1.3) |
 | nanoid | 3.3.20 | MIT | [Pacote publicado](https://www.npmjs.com/package/nanoid/v/3.3.20) |
 | node-releases | 2.0.70 | MIT | [Pacote publicado](https://www.npmjs.com/package/node-releases/v/2.0.70) |
@@ -201,6 +251,7 @@ O npm verifica a integridade dos pacotes pelo [arquivo de bloqueio](ui/package-l
 | picomatch | 4.0.7 | MIT | [Pacote publicado](https://www.npmjs.com/package/picomatch/v/4.0.7) |
 | postcss | 8.5.35 | MIT | [Pacote publicado](https://www.npmjs.com/package/postcss/v/8.5.35) |
 | react-refresh | 0.18.0 | MIT | [Pacote publicado](https://www.npmjs.com/package/react-refresh/v/0.18.0) |
+| reselect | 5.4.0 | MIT | [Pacote publicado](https://www.npmjs.com/package/reselect/v/5.4.0) |
 | rollup | 4.71.1 | MIT | [Pacote publicado](https://www.npmjs.com/package/rollup/v/4.71.1) |
 | scheduler | 0.27.0 | MIT | [Pacote publicado](https://www.npmjs.com/package/scheduler/v/0.27.0) |
 | semver | 6.3.2 | ISC | [Pacote publicado](https://www.npmjs.com/package/semver/v/6.3.2) |
@@ -208,11 +259,14 @@ O npm verifica a integridade dos pacotes pelo [arquivo de bloqueio](ui/package-l
 | source-map-js | 1.3.0 | BSD-3-Clause | [Pacote publicado](https://www.npmjs.com/package/source-map-js/v/1.3.0) |
 | stackback | 0.0.2 | MIT | [Pacote publicado](https://www.npmjs.com/package/stackback/v/0.0.2) |
 | std-env | 4.3.0 | MIT | [Pacote publicado](https://www.npmjs.com/package/std-env/v/4.3.0) |
+| tapable | 2.3.6 | MIT | [Pacote publicado](https://www.npmjs.com/package/tapable/v/2.3.6) |
 | tinybench | 2.9.0 | MIT | [Pacote publicado](https://www.npmjs.com/package/tinybench/v/2.9.0) |
 | tinyexec | 1.5.1 | MIT | [Pacote publicado](https://www.npmjs.com/package/tinyexec/v/1.5.1) |
 | tinyglobby | 0.2.17 | MIT | [Pacote publicado](https://www.npmjs.com/package/tinyglobby/v/0.2.17) |
 | tinyrainbow | 3.2.1 | MIT | [Pacote publicado](https://www.npmjs.com/package/tinyrainbow/v/3.2.1) |
+| tslib | 2.8.1 | 0BSD | [Pacote publicado](https://www.npmjs.com/package/tslib/v/2.8.1) |
 | update-browserslist-db | 1.4.0 | MIT | [Pacote publicado](https://www.npmjs.com/package/update-browserslist-db/v/1.4.0) |
+| use-sync-external-store | 1.7.0 | MIT | [Pacote publicado](https://www.npmjs.com/package/use-sync-external-store/v/1.7.0) |
 | why-is-node-running | 2.3.0 | MIT | [Pacote publicado](https://www.npmjs.com/package/why-is-node-running/v/2.3.0) |
 | yallist | 3.1.1 | ISC | [Pacote publicado](https://www.npmjs.com/package/yallist/v/3.1.1) |
 
