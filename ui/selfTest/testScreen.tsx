@@ -8,6 +8,7 @@ import { testBars, testChange, testPassage, testReading } from './testBars'
 import { testIcons } from './testIcons'
 import { testColors, testPanel } from './testPanel'
 import { testPlayed } from './testPlayed'
+import { testPlayNow } from './testPlayNow'
 import { testSaveQuestion } from './testSaveQuestion'
 
 export type Point = { x: number, y: number }
@@ -536,7 +537,7 @@ async function testRing(expect: Expect) {
 const parts = {
   queue: { bar: testBar, drag: testDrag, ring: testRing, icons: testIcons, played: testPlayed, question: testSaveQuestion },
   player: { panel: testPanel, colors: testColors, bars: testBars, reading: testReading },
-  change: { change: testChange, passage: testPassage },
+  change: { change: testChange, passage: testPassage, playNow: testPlayNow },
 }
 export type ScreenPart = keyof typeof parts
 

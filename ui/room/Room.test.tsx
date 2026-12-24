@@ -3,7 +3,7 @@ import { expect, it } from 'vitest'
 import { announcement, moveKey, screenKey, type Move } from './rules'
 import { manySongs, scenes } from './scenes'
 import type { RoomState } from './state'
-import { show, text } from './testing'
+import { next, show, text } from './testing'
 
 // Vitest replaces imported CSS with nothing, even with ?raw, so read the files. The cast avoids needing Node types.
 const { readFileSync } = await import('node:fs' as string)
@@ -61,12 +61,12 @@ it('writes little in the player, and tells the rest to who hears the screen', ()
 
 it('shows under the pointer the name of each button of the player, or why it waits', () => {
   const tip = (state: RoomState, name: string) => show(state).button(name).props['data-tip']
-  for (const name of ['Voltar ao começo', 'Pausar', 'Próxima']) expect(tip(playing.state, name)).toBe(name)
+  for (const name of ['Voltar ao começo', 'Pausar', next]) expect(tip(playing.state, name)).toBe(name)
   const waiting = 'Espere a troca terminar para avançar ou voltar.'
   const during: RoomState = { ...mixing.state, blocked: { next: 'A troca já começou.' } }
   const cases: [RoomState, string, string][] = [
-    [refused.state, 'Próxima', 'A troca começa em instantes.'], [refused.state, 'Voltar ao começo', waiting],
-    [during, 'Próxima', 'A troca já começou.'], [during, 'Voltar ao começo', waiting],
+    [refused.state, next, 'A troca começa em instantes.'], [refused.state, 'Voltar ao começo', waiting],
+    [during, next, 'A troca já começou.'], [during, 'Voltar ao começo', waiting],
   ]
   for (const [state, name, reason] of cases) {
     expect(tip(state, name)).toBe(reason)
@@ -103,7 +103,6 @@ it('asks for one action per control, and every control has a name', () => {
     [playing.state, 'Desfazer', { type: 'undo' }],
     [playing.state, 'Refazer', { type: 'redo' }],
     [playing.state, 'Pausar', { type: 'pause' }],
-    [playing.state, 'Próxima', { type: 'next' }],
     [playing.state, 'Adicionar músicas', { type: 'addSongs' }],
     [playing.state, 'Adicionar pasta', { type: 'addFolder' }],
     [playing.state, 'Remover Pulso', { type: 'removeSong', songId: 'pulso' }],
@@ -133,7 +132,7 @@ it('explains beside the control what cannot happen now, and asks for nothing', (
   const waiting = 'A primeira música ainda está sendo preparada.'
   const cases: [RoomState, string | RegExp, string][] = [
     [refused.state, 'Desfazer', 'Este trecho já tocou. Pause a música para desfazer.'],
-    [refused.state, 'Próxima', 'A troca começa em instantes.'],
+    [refused.state, next, 'A troca começa em instantes.'],
     [refused.state, 'Remover Brisa', 'A troca para esta música já vai começar.'],
     [refused.state, /^Transição.*Brisa/, 'A troca para esta música já vai começar.'],
     [{ ...preparing.state, blocked: { play: silent } }, 'Tocar', silent],

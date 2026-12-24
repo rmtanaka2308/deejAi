@@ -24,6 +24,10 @@ function words(node: any): string {
   return node?.props && !node.props['aria-hidden'] ? words(node.props.children) : ''
 }
 
+/** The buttons that change songs tell their two ways. */
+export const next = 'Próxima. Duas vezes, com transição.'
+export const playNow = (song: string) => `Tocar ${song} agora. Duas vezes, com transição.`
+
 /** All the text, with a single space between pieces. Some of it is only for who hears the screen. */
 export const text = (html: string) => html.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').replace(/ ([.,:])/g, '$1').trim()
 
@@ -64,6 +68,10 @@ export function show(state: RoomState) {
       button(name).props.onClick?.({})
       return [...actions]
     },
+    /** Presses a button like click(), for what it only asks later. */
+    press(name: string | RegExp) { button(name).props.onClick?.({}) },
+    /** What was asked since the last time. */
+    asked: () => actions.splice(0),
     /** The text a control points to as its explanation. */
     explanation(name: string | RegExp) {
       return described(button(name).props['aria-describedby'])

@@ -75,7 +75,7 @@ export function Player({ playback, queue, blocked, levels, act }: Pick<RoomState
         onClick={() => act({ type: 'seek', songId: started.song.id, seconds: 0 })} />}
       <IconButton name={verb} icon={action === 'play' ? Play : Pause} className="primary round" blocked={cannotPlay} reasonId={whyPlay}
         onClick={() => act({ type: action })} />
-      {started && <IconButton name="Próxima" icon={SkipForward} blocked={blocked.next} onClick={() => act({ type: 'next' })} />}
+      {started && <IconButton name="Próxima" icon={SkipForward} blocked={blocked.next} onClick={() => act({ type: 'next', change: 'transition' })} />}
     </div>
     {started && !mix && <div className="next">
       <small>A seguir</small>
