@@ -132,18 +132,20 @@ export function useMove(
         row.style.transition = row.style.transform = ''
       },
     }
+    // Without a drag, the click that follows decides whether the move starts or ends.
+    const end = (key: string) => () => {
+      if (!dragged.current || !press({ key })) drag.current?.stop()
+    }
     // On the window, because the row leaves the page for a moment when it changes place.
-    addEventListener('pointermove', ({ clientY: now }) => {
+    addEventListener('pointermove', ({ clientY: now, buttons }) => {
+      // The button was let go where the page cannot see it: another window or a system menu.
+      if (!buttons) return end('Escape')()
       if (!drag.current || !dragged.current && Math.abs(now - clientY) < 4) return
       dragged.current = true
       drag.current.now = now
       follow()
     }, listening)
     list.current!.addEventListener('scroll', follow, listening)
-    // Without a drag, the click that follows decides whether the move starts or ends.
-    const end = (key: string) => () => {
-      if (!dragged.current || !press({ key })) drag.current?.stop()
-    }
     addEventListener('pointerup', end('Enter'), listening)
     addEventListener('pointercancel', end('Escape'), listening)
     addEventListener('keydown', event => {

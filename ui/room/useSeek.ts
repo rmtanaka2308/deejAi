@@ -50,7 +50,8 @@ export function useSeek(playback: Playback | undefined, waits: boolean, act: (ac
     }
     setChosen(under(event))
     // On the window, because the pointer may leave the bar.
-    addEventListener('pointermove', event => setChosen(under(event)), listening)
+    // Without a button, it was let go where the page cannot see it: another window or a system menu.
+    addEventListener('pointermove', event => event.buttons ? setChosen(under(event)) : stop(), listening)
     addEventListener('pointerup', event => { stop(); go(under(event)) }, listening)
     addEventListener('pointercancel', stop, listening)
     addEventListener('keydown', event => {

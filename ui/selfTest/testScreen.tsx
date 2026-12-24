@@ -44,11 +44,12 @@ function open(first: RoomState) {
 }
 
 let pressed: Element | undefined
-function pointer(type: 'pointerdown' | 'pointermove' | 'pointerup', { x, y }: Point) {
+/** Without `held` in a move, the button was let go where the page could not see it: another window or a system menu. */
+function pointer(type: 'pointerdown' | 'pointermove' | 'pointerup', { x, y }: Point, held = type !== 'pointerup') {
   const at = document.elementFromPoint(x, y) ?? document.body
   const where = { bubbles: true, cancelable: true, clientX: x, clientY: y }
   at.dispatchEvent(new PointerEvent(type, { ...where, pointerId: 1, pointerType: 'mouse', isPrimary: true,
-    button: type === 'pointermove' ? -1 : 0, buttons: type === 'pointerup' ? 0 : 1 }))
+    button: type === 'pointermove' ? -1 : 0, buttons: Number(held) }))
   if (type === 'pointerdown') pressed = at
   if (type !== 'pointerup') return
   // The browser clicks on what holds both ends.
@@ -103,6 +104,12 @@ async function testBar(expect: Expect) {
   press('Escape')
   pointer('pointerup', at(0.5))
   jumps(undefined, 'after Esc during a drag')
+  pointer('pointerdown', at(0.5))
+  pointer('pointermove', at(0.75), false)
+  await pass(20)
+  shows(24, 'with the button let go outside the window')
+  pointer('pointerup', at(0.75))
+  jumps(undefined, 'after the button was let go outside the window')
   pointer('pointerdown', at(0.5))
   const { song } = playback()
   screen.show({ playback: { ...playback(), song: { ...song, id: 'other' } } })
@@ -216,6 +223,12 @@ async function testDrag(expect: Expect) {
     await answered()
     nothing('after Esc during a drag')
   }
+  pointer('pointerdown', name)
+  pointer('pointermove', down(name, step))
+  pointer('pointermove', down(name, step * 2), false)
+  await answered()
+  nothing('after the button was let go outside the window')
+  pointer('pointerup', down(name, step * 2))
   const remove = middle(row(ids[0]).querySelector('[data-remove]')!)
   pointer('pointerdown', remove)
   pointer('pointermove', down(remove, step))
