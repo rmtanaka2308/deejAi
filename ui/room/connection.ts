@@ -22,12 +22,15 @@ function reuse<T>(old: unknown, next: T): T {
 }
 
 function place(
-  { state, song, startSample, endSample, mix }: NonNullable<RoomStatus['playback']>, sampleRate: number, sound?: Sound,
+  { state, song, startSample, endSample, changeSample, mix }: NonNullable<RoomStatus['playback']>, sampleRate: number, sound?: Sound,
 ): Playback {
   const seconds = (from: number, to: number) => sound ? Math.max(0, to - from) / sound.sampleRate : 0
   const now = sound?.sample ?? 0
   const playback: Playback = { state, song, position: seconds(startSample, now) }
-  if (sampleRate) playback.length = (endSample - startSample) / sampleRate
+  if (sampleRate) {
+    playback.length = (endSample - startSample) / sampleRate
+    playback.change = (changeSample - startSample) / sampleRate
+  }
   if (mix) {
     const total = seconds(mix.startSample, mix.endSample)
     playback.mix = {

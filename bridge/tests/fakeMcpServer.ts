@@ -11,6 +11,8 @@ export type FakeMcpServer = {
   readonly token: string
   readonly calls: RecordedToolCall[]
   readonly unauthorizedAttempts: number
+  readonly cancelledRequests: unknown[]
+  releaseSlowCalls(): void
   close(): Promise<void>
 }
 
@@ -33,6 +35,8 @@ export async function startFakeMcpServer(
 ): Promise<FakeMcpServer> {
   const token = randomBytes(16).toString('hex')
   const calls: RecordedToolCall[] = []
+  const slowCalls: Array<{ id: unknown; finish(): void }> = []
+  const cancelledRequests: unknown[] = []
   let unauthorizedAttempts = 0
 
   const server = createServer((req, res) => {
@@ -63,6 +67,16 @@ export async function startFakeMcpServer(
         })
         return
       }
+      if (rpc.method?.startsWith('notifications/')) {
+        if (rpc.method === 'notifications/cancelled') {
+          // Recorded only when it names a call that is really running.
+          const { requestId } = rpc.params ?? {}
+          if (slowCalls.some(call => call.id === requestId)) cancelledRequests.push(requestId)
+        }
+        res.writeHead(202)
+        res.end()
+        return
+      }
       if (rpc.method === 'tools/list') {
         sendJson(res, 200, {
           jsonrpc: '2.0',
@@ -89,6 +103,20 @@ export async function startFakeMcpServer(
         calls.push({ name, arguments: args })
         if (name === 'ping_mix') {
           const label = String(args.label ?? '')
+          // MCP reports a tool failure in the result, and a protocol failure as an RPC error.
+          if (label === 'falha') {
+            const content = [{ type: 'text', text: 'faixa não encontrada' }]
+            sendJson(res, 200, { jsonrpc: '2.0', id: rpc.id, result: { content, isError: true } })
+            return
+          }
+          if (label === 'erro') {
+            const error = { code: -32603, message: 'faixa não encontrada' }
+            sendJson(res, 200, { jsonrpc: '2.0', id: rpc.id, error })
+            return
+          }
+          if (label === 'lento') {
+            await new Promise<void>(finish => slowCalls.push({ id: rpc.id, finish }))
+          }
           onCommand?.(label)
           sendJson(res, 200, {
             jsonrpc: '2.0',
@@ -123,6 +151,8 @@ export async function startFakeMcpServer(
     get unauthorizedAttempts() {
       return unauthorizedAttempts
     },
+    cancelledRequests,
+    releaseSlowCalls: () => slowCalls.splice(0).forEach(call => call.finish()),
     close: () => new Promise<void>(resolve => server.close(() => resolve())),
   }
 }

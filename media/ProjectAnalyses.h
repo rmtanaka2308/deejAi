@@ -36,6 +36,8 @@ class ProjectAnalyses final : public SongAnalyses
 
     Status read(const Id &mediaId, const std::optional<Range> &range) const override;
     Spectrum readSpectrum(const Id &mediaId, const Range &range) override;
+    // All of it, for whoever builds the changes between songs. Nothing until it is ready.
+    std::shared_ptr<const AudioAnalysis> find(const Id &mediaId) const;
 
   private:
     struct Song

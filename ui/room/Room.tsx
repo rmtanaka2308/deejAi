@@ -6,6 +6,7 @@ import { Player } from './Player'
 import { AddSongs, Queue } from './Queue'
 import { announcement, queueSuggestion, screenKey } from './rules'
 import type { RoomAction, RoomState } from './state'
+import { Tip } from './Tip'
 import './room.css'
 
 /**
@@ -51,7 +52,7 @@ export function Room({ state, act, levels }: { state: RoomState, act: (action: R
       <Notices notices={notices} canUndo={canUndo} act={act} />
       <h2 className="display">Comece com suas músicas</h2>
       <p>Arraste arquivos ou uma pasta para cá. A Sala {automaticOrder && 'escolhe a ordem e '}mistura as músicas.</p>
-      <div className="row"><AddSongs act={act} primary /></div>
+      <div className="row"><AddSongs act={act} /></div>
     </section> : <>
       <Player playback={playback} queue={queue} blocked={blocked} levels={levels} act={act} />
       <Queue queue={queue} played={played} notices={notices} canUndo={canUndo}
@@ -59,5 +60,6 @@ export function Room({ state, act, levels }: { state: RoomState, act: (action: R
         suggestionsOn={suggestionsOn} suggestion={queueSuggestion(state)} editor={editor} act={act} say={say} />
     </>}
     <p className="spoken" role="status">{spoken}</p>
+    <Tip />
   </div>
 }

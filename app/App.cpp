@@ -430,7 +430,9 @@ void App::startRoom()
     if (playback == nullptr)
         return;
     room = std::make_unique<room::Room>(
-        bus(), *jobs, *playback, *analyses, [this] { roomChanged = true; }, [this] { roomProgressed = true; });
+        bus(), *jobs, *playback, *analyses, [this] { roomChanged = true; }, [this] { roomProgressed = true; },
+        room::Rhythm{[this](const Id &mediaId) { return analyses->find(mediaId); },
+                     [this](const Id &mediaId, double speed) { return stretches->find(mediaId, speed) != nullptr; }});
     services.room = room.get();
     saver = std::make_unique<ProjectSaver>(
         *session, [this](const std::string &name, auto done) { chooseProjectFolder(name, std::move(done)); },

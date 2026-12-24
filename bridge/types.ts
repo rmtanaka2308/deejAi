@@ -9,10 +9,12 @@ export type McpServerTarget = {
 export type AgentErrorCode =
   | 'agent_not_installed'
   | 'agent_not_released'
+  | 'agent_outdated'
   | 'windows_cmd_unsupported'
   | 'not_logged_in'
   | 'out_of_credit'
   | 'isolation_rejected'
+  | 'isolation_blocked'
   | 'bridge_crashed'
   | 'agent_error'
 
@@ -35,6 +37,7 @@ export type BridgeEvent =
   | { type: 'tool_call'; id: string; name: string; input: unknown }
   | { type: 'tool_result'; id: string; name: string; output: unknown; isError?: boolean }
   | { type: 'isolation_blocked'; tool: string; reason: string }
+  | { type: 'unsupported_request'; method: string; reason: string }
   | { type: 'turn_completed'; text: string; interrupted?: boolean }
   | { type: 'error'; error: AgentError }
   | { type: 'stopped'; reason: 'requested' | 'exited' | 'crashed' }
@@ -62,6 +65,8 @@ export type BridgeSessionOptions = AgentCommandOptions & {
   mcp: McpServerTarget
   onEvent: (event: BridgeEvent) => void
   projectDir?: string
+  // How long the agent may take to describe its tools after the first prompt.
+  isolationCheckTimeoutMs?: number
 }
 
 export type AgentSession = {
