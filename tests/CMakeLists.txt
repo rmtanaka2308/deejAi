@@ -51,3 +51,10 @@ foreach(case IN ITEMS ten volume broken edit next heard short soon tail order ag
     add_test(NAME session.room.${case} COMMAND room_tests "[${case}]")
     set_tests_properties(session.room.${case} PROPERTIES TIMEOUT 120)
 endforeach()
+
+# The requests to the AI on a project that a person edits through the contract. Without the engine, which never hears of
+# a draft.
+add_executable(draft_session_tests DraftSessionTests.cpp)
+target_link_libraries(draft_session_tests PRIVATE storage contract deejai_juce_events_headless Catch2::Catch2WithMain)
+add_test(NAME session.draft COMMAND draft_session_tests)
+set_tests_properties(session.draft PROPERTIES TIMEOUT 60)
