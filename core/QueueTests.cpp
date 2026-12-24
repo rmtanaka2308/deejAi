@@ -190,6 +190,15 @@ TEST_CASE("A song leaves the queue with its clip, unless the Sala unlinks it fir
         CHECK(sala.queue() == std::vector{waiting, two, three});
     }
 
+    // Linking again replaces what the entry had, here with another file and then back. No clip leaves the mix.
+    const Reading other{second.entry};
+    sala.edit(other.commands());
+    CHECK(sala.queue() ==
+          std::vector<QueueEntry>{waiting, {second.entry, "a.mp3", false, other.media, other.clip}, three});
+    sala.edit({LinkQueueEntryCommand{second.entry, first.media, second.clip}});
+    CHECK(sala.queue() == std::vector{waiting, two, three});
+    CHECK(sala.bus.snapshot().tracks.size() == 2);
+
     // The other way around, the clip stays. Whoever wants both gone removes the track.
     sala.edit({RemoveFromQueueCommand{second.entry}});
     CHECK(sala.queue() == std::vector{waiting, three});

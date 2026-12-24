@@ -30,7 +30,7 @@ export function applyChanges(project: ProjectSnapshot, changes: ProjectChanges):
 
   const removed = new Set(removedIds)
   const taken = new Set(removed)
-  for (const list of [media, tracks, buses, effects, clips, transitions])
+  for (const list of [media, tracks, buses, effects, clips, transitions, queue])
     for (const { item } of list) taken.add(item.id)
 
   function place<T extends { id: string }, Arrival extends { id: string }>(
@@ -75,7 +75,7 @@ export function applyChanges(project: ProjectSnapshot, changes: ProjectChanges):
     return share(channels, next.map(channel => placeContents(channel, channel.id)))
   }
 
-  const { transitions: oldTransitions = [], ...rest } = project
+  const { transitions: oldTransitions = [], queue: oldQueue = [], ...rest } = project
   const next: ProjectSnapshot = {
     ...rest,
     tempo: keep(project.tempo, tempo ?? project.tempo),
@@ -84,9 +84,11 @@ export function applyChanges(project: ProjectSnapshot, changes: ProjectChanges):
     buses: placeChannels<Bus>(project.buses, buses, { effects: [] }),
     master: placeContents(project.master, 'master'),
   }
-  // The engine leaves an empty list out of the project.
+  // The engine leaves these lists out of the project while they are empty.
   const placedTransitions = place(oldTransitions, transitions, keep)
   if (placedTransitions.length) next.transitions = placedTransitions
+  const placedQueue = place(oldQueue, queue, keep)
+  if (placedQueue.length) next.queue = placedQueue
   if (masterVolumeDb !== undefined) next.master = share(next.master, { ...next.master, volumeDb: masterVolumeDb })
 
   const trackIds = new Set(next.tracks.map(({ id }) => id))

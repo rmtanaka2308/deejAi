@@ -6,6 +6,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <juce_data_structures/juce_data_structures.h>
+#include <optional>
 #include <utility>
 
 namespace deejai::schema
@@ -28,6 +29,8 @@ inline const juce::Identifier kAutomation("Automation");
 inline const juce::Identifier kCurve("Curve");
 inline const juce::Identifier kTransitions("Transitions");
 inline const juce::Identifier kTransition("Transition");
+inline const juce::Identifier kQueue("Queue");
+inline const juce::Identifier kQueueEntry("QueueEntry");
 
 inline const juce::Identifier kFormatVersion("formatVersion");
 inline const juce::Identifier kId("id");
@@ -63,6 +66,10 @@ inline const juce::Identifier kSpeed("speed");
 inline const juce::Identifier kFromClipId("fromClipId");
 inline const juce::Identifier kToClipId("toClipId");
 inline const juce::Identifier kLengthBeats("lengthBeats");
+
+inline const juce::Identifier kFileName("fileName");
+inline const juce::Identifier kFixed("fixed");
+inline const juce::Identifier kClipId("clipId");
 
 inline const juce::Identifier kParamName("param");
 inline const juce::Identifier kPoints("points");
@@ -156,6 +163,37 @@ inline Transition readTransition(const juce::ValueTree &tree)
             quantizeDouble(static_cast<double>(tree[kLengthBeats]))};
 }
 
+inline void writeOptionalId(juce::ValueTree &tree, const juce::Identifier &name, const std::optional<Id> &id,
+                            juce::UndoManager *um)
+{
+    if (id)
+        tree.setProperty(name, toJuceString(*id), um);
+    else
+        tree.removeProperty(name, um);
+}
+
+inline std::optional<Id> readOptionalId(const juce::ValueTree &tree, const juce::Identifier &name)
+{
+    return tree.hasProperty(name) ? std::optional(toStdString(tree[name])) : std::nullopt;
+}
+
+inline juce::ValueTree createQueueEntryTree(const QueueEntry &entry)
+{
+    juce::ValueTree tree(kQueueEntry);
+    tree.setProperty(kId, toJuceString(entry.id), nullptr);
+    tree.setProperty(kFileName, toJuceString(entry.fileName), nullptr);
+    tree.setProperty(kFixed, entry.fixed, nullptr);
+    writeOptionalId(tree, kMediaId, entry.mediaId, nullptr);
+    writeOptionalId(tree, kClipId, entry.clipId, nullptr);
+    return tree;
+}
+
+inline QueueEntry readQueueEntry(const juce::ValueTree &tree)
+{
+    return {toStdString(tree[kId]), toStdString(tree[kFileName]), static_cast<bool>(tree[kFixed]),
+            readOptionalId(tree, kMediaId), readOptionalId(tree, kClipId)};
+}
+
 inline juce::ValueTree createProjectTree(const ProjectInit &init)
 {
     juce::ValueTree root(kProject);
@@ -177,6 +215,7 @@ inline juce::ValueTree createProjectTree(const ProjectInit &init)
     master.appendChild(juce::ValueTree(kAutomation), nullptr);
     root.appendChild(master, nullptr);
     root.appendChild(juce::ValueTree(kTransitions), nullptr);
+    root.appendChild(juce::ValueTree(kQueue), nullptr);
 
     return root;
 }
@@ -302,6 +341,11 @@ inline juce::ValueTree createProjectTreeFromSnapshot(const ProjectSnapshot &snap
         transitions.appendChild(tree, nullptr);
     }
     root.appendChild(transitions, nullptr);
+
+    juce::ValueTree queue(kQueue);
+    for (const auto &entry : snap.queue)
+        queue.appendChild(createQueueEntryTree(entry), nullptr);
+    root.appendChild(queue, nullptr);
 
     return root;
 }
@@ -429,6 +473,11 @@ inline ProjectSnapshot readSnapshot(const juce::ValueTree &root)
     snap.transitions.reserve(static_cast<std::size_t>(transitions.getNumChildren()));
     for (const auto &transition : transitions)
         snap.transitions.push_back(readTransition(transition));
+
+    const auto queue = root.getChildWithName(kQueue);
+    snap.queue.reserve(static_cast<std::size_t>(queue.getNumChildren()));
+    for (const auto &entry : queue)
+        snap.queue.push_back(readQueueEntry(entry));
 
     return snap;
 }

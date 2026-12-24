@@ -142,6 +142,15 @@ Object item(const Transition &t)
             {"toClipId", t.toClipId},
             {"lengthBeats", t.lengthBeats}};
 }
+Object item(const QueueEntry &q)
+{
+    Object entry{{"id", q.id}, {"fileName", q.fileName}, {"fixed", q.fixed}};
+    if (q.mediaId)
+        entry.emplace("mediaId", *q.mediaId);
+    if (q.clipId)
+        entry.emplace("clipId", *q.clipId);
+    return entry;
+}
 Object item(const Tempo &t)
 {
     return {{"bpm", t.bpm}, {"timeSignature", Array{t.timeSignature.numerator, t.timeSignature.denominator}}};
@@ -213,6 +222,8 @@ Json snapshot(const ProjectSnapshot &p)
                    {"master", std::move(master)}};
     if (!p.transitions.empty())
         project.emplace("transitions", items(p.transitions));
+    if (!p.queue.empty())
+        project.emplace("queue", items(p.queue));
     return project;
 }
 
@@ -230,6 +241,11 @@ TransitionType decodeTransitionType(const Json &value)
         if (value.str() == name)
             return type;
     throw std::logic_error("Unmapped transition type");
+}
+
+std::optional<Id> optionalId(const Json &object, const char *field)
+{
+    return object.has(field) ? std::optional(object[field].str()) : std::nullopt;
 }
 
 Json changes(const ProjectChanges &c)
@@ -250,8 +266,7 @@ Json changes(const ProjectChanges &c)
              {"clips", placed(c.clips, "trackId")},
              {"curves", std::move(curves)},
              {"transitions", placed(c.transitions)},
-             // Empty until the code of the queue is written.
-             {"queue", Array{}}};
+             {"queue", placed(c.queue)}};
     if (c.tempo)
         o.emplace("tempo", item(*c.tempo));
     if (c.masterVolumeDb)
@@ -327,11 +342,15 @@ ProjectSnapshot decodeSnapshot(const Json &value)
     p.master.effects = decodeEffects(master["effects"]);
     p.master.automation = decodeAutomation(master);
 
-    // Optional in the file. A missing list means that there are no transitions.
+    // Optional in the file. A missing list is an empty one.
     if (value.has("transitions"))
         for (const auto &t : value["transitions"].array())
             p.transitions.push_back({t["id"].str(), decodeTransitionType(t["type"]), t["fromClipId"].str(),
                                      t["toClipId"].str(), t["lengthBeats"].number()});
+    if (value.has("queue"))
+        for (const auto &q : value["queue"].array())
+            p.queue.push_back({q["id"].str(), q["fileName"].str(), q["fixed"].boolean(), optionalId(q, "mediaId"),
+                               optionalId(q, "clipId")});
 
     return p;
 }

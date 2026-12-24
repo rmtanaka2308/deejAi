@@ -174,7 +174,8 @@ bool idExistsAnywhere(const juce::ValueTree &root, const Id &id)
     if (idExistsInEffects(master.getChildWithName(kEffects), juceId))
         return true;
 
-    return root.getChildWithName(kTransitions).getChildWithProperty(kId, juceId).isValid();
+    return root.getChildWithName(kTransitions).getChildWithProperty(kId, juceId).isValid() ||
+           root.getChildWithName(kQueue).getChildWithProperty(kId, juceId).isValid();
 }
 
 std::optional<CommandError> validateNewUuid(const juce::ValueTree &root, const Id &id, std::string_view label)
@@ -616,6 +617,75 @@ void divideTransitions(const juce::ValueTree &root, juce::UndoManager *um, const
     }
 }
 
+std::optional<CommandError> validateFileName(std::string_view fileName)
+{
+    // Both separators on any system, because a project may be opened on the other one.
+    if (!isValidLabel(fileName) || fileName.find_first_of("/\\") != std::string_view::npos)
+        return CommandError{ErrorCode::InvalidValue,
+                            "fileName must be non-empty valid UTF-8, without NUL bytes and without a folder"};
+    return std::nullopt;
+}
+
+// What a queue entry points to. `mediaOf` takes the id of a clip and returns the id of its media, or nothing when there
+// is no such clip. `isTaken` says whether another entry already has that clip.
+template <class HasMedia, class MediaOf, class IsTaken>
+std::optional<CommandError> validateQueueLink(const std::optional<Id> &mediaId, const std::optional<Id> &clipId,
+                                              HasMedia hasMedia, MediaOf mediaOf, IsTaken isTaken)
+{
+    if (mediaId && !isValidUuid(*mediaId))
+        return CommandError{ErrorCode::InvalidId, "mediaId must be a canonical lowercase UUID"};
+    if (mediaId && !hasMedia(*mediaId))
+        return CommandError{ErrorCode::NotFound, "mediaId is not a media of the project"};
+    if (!clipId)
+        return std::nullopt;
+    if (!isValidUuid(*clipId))
+        return CommandError{ErrorCode::InvalidId, "clipId must be a canonical lowercase UUID"};
+    const std::optional<Id> played = mediaOf(*clipId);
+    if (!played)
+        return CommandError{ErrorCode::NotFound, "clipId is not a clip of the project"};
+    if (played != mediaId)
+        return CommandError{ErrorCode::InvalidValue, "clipId must play the media of the entry"};
+    if (isTaken(*clipId))
+        return CommandError{ErrorCode::InvalidValue, "clipId already belongs to another entry"};
+    return std::nullopt;
+}
+
+struct QueuePlace
+{
+    juce::ValueTree entry;
+    int index = -1;
+    std::optional<CommandError> error;
+};
+
+// `field` is the one of the command that has the id.
+QueuePlace findQueueEntry(const juce::ValueTree &root, const Id &id, const std::string &field)
+{
+    QueuePlace place;
+    if (!isValidUuid(id))
+        place.error = CommandError{ErrorCode::InvalidId, field + " must be a canonical lowercase UUID"};
+    else if (place.entry = findChildById(root.getChildWithName(kQueue), id, &place.index); !place.entry.isValid())
+        place.error = CommandError{ErrorCode::NotFound, field + " is not in the queue"};
+    return place;
+}
+
+// Without its clip, the song is no longer in the mix, so it leaves the queue too. Otherwise the Sala would put back
+// what the person has just deleted. Takes the entries of the clips that `isLeaving` accepts, by id, in the same undo
+// step, and adds them to `affectedIds`.
+template <class IsLeaving>
+void removeQueueEntries(const juce::ValueTree &root, juce::UndoManager *um, IsLeaving isLeaving,
+                        std::vector<Id> &affectedIds)
+{
+    auto queue = root.getChildWithName(kQueue);
+    for (int i = queue.getNumChildren(); --i >= 0;)
+    {
+        const auto entry = readQueueEntry(queue.getChild(i));
+        if (!entry.clipId || !isLeaving(*entry.clipId))
+            continue;
+        queue.removeChild(i, um);
+        affectedIds.push_back(entry.id);
+    }
+}
+
 bool createsBusCycle(const juce::ValueTree &buses, const Id &sourceBusId, const Id &destinationId)
 {
     if (destinationId == kMasterOutputId)
@@ -680,7 +750,9 @@ ExecutionOutcome execute(juce::ValueTree &root, juce::UndoManager *um, const Rem
     notifyMutate(beforeMutate);
     std::vector<Id> affectedIds{cmd.trackId};
     const auto clips = track.getChildWithName(kClips);
-    removeTransitions(root, um, [&](const Id &clipId) { return findChildById(clips, clipId).isValid(); }, affectedIds);
+    const auto isLeaving = [&](const Id &clipId) { return findChildById(clips, clipId).isValid(); };
+    removeTransitions(root, um, isLeaving, affectedIds);
+    removeQueueEntries(root, um, isLeaving, affectedIds);
     tracks.removeChild(idx, um);
     return ExecutionOutcome::mutated(std::move(affectedIds));
 }
@@ -1011,7 +1083,9 @@ ExecutionOutcome execute(juce::ValueTree &root, juce::UndoManager *um, const Del
     notifyMutate(beforeMutate);
     const auto trackId = toStdString(loc.track[kId]);
     std::vector<Id> affectedIds{trackId, cmd.clipId};
-    removeTransitions(root, um, [&](const Id &clipId) { return clipId == cmd.clipId; }, affectedIds);
+    const auto isLeaving = [&](const Id &clipId) { return clipId == cmd.clipId; };
+    removeTransitions(root, um, isLeaving, affectedIds);
+    removeQueueEntries(root, um, isLeaving, affectedIds);
     loc.clips.removeChild(loc.index, um);
     return ExecutionOutcome::mutated(std::move(affectedIds));
 }
@@ -1573,14 +1647,93 @@ ExecutionOutcome execute(juce::ValueTree &root, juce::UndoManager *um, const Rem
     return ExecutionOutcome::mutated({cmd.transitionId});
 }
 
-// Only enough to compile the acceptance tests of the queue. The code comes after they are approved.
-template <class T>
-    requires(std::is_same_v<T, AddToQueueCommand> || std::is_same_v<T, MoveInQueueCommand> ||
-             std::is_same_v<T, RemoveFromQueueCommand> || std::is_same_v<T, LinkQueueEntryCommand> ||
-             std::is_same_v<T, SetQueueFixedCommand>)
-ExecutionOutcome execute(juce::ValueTree &, juce::UndoManager *, const T &, const BeforeMutate &)
+ExecutionOutcome execute(juce::ValueTree &root, juce::UndoManager *um, const AddToQueueCommand &cmd,
+                         const BeforeMutate &beforeMutate)
 {
-    return ExecutionOutcome::failure(ErrorCode::InternalError, "The queue is not written yet");
+    if (auto err = validateNewUuid(root, cmd.id, "id"))
+        return ExecutionOutcome::failure(err->code, std::move(err->message));
+    if (auto err = validateFileName(cmd.fileName))
+        return ExecutionOutcome::failure(err->code, std::move(err->message));
+
+    notifyMutate(beforeMutate);
+    root.getChildWithName(kQueue).appendChild(createQueueEntryTree({cmd.id, cmd.fileName}), um);
+    return ExecutionOutcome::mutated({cmd.id});
+}
+
+ExecutionOutcome execute(juce::ValueTree &root, juce::UndoManager *um, const MoveInQueueCommand &cmd,
+                         const BeforeMutate &beforeMutate)
+{
+    auto [entry, from, error] = findQueueEntry(root, cmd.entryId, "entryId");
+    if (error)
+        return ExecutionOutcome::failure(error->code, std::move(error->message));
+    int to = 0;
+    if (cmd.afterId)
+    {
+        auto after = findQueueEntry(root, *cmd.afterId, "afterId");
+        if (after.error)
+            return ExecutionOutcome::failure(after.error->code, std::move(after.error->message));
+        if (after.index == from)
+            return ExecutionOutcome::failure(ErrorCode::InvalidValue, "afterId must be another entry");
+        // The ones after the entry move back when it leaves its place.
+        to = after.index < from ? after.index + 1 : after.index;
+    }
+    if (to == from && static_cast<bool>(entry[kFixed]) == cmd.fixed)
+        return ExecutionOutcome::noOp();
+
+    notifyMutate(beforeMutate);
+    root.getChildWithName(kQueue).moveChild(from, to, um);
+    entry.setProperty(kFixed, cmd.fixed, um);
+    return ExecutionOutcome::mutated({cmd.entryId});
+}
+
+ExecutionOutcome execute(juce::ValueTree &root, juce::UndoManager *um, const RemoveFromQueueCommand &cmd,
+                         const BeforeMutate &beforeMutate)
+{
+    auto place = findQueueEntry(root, cmd.entryId, "entryId");
+    if (place.error)
+        return ExecutionOutcome::failure(place.error->code, std::move(place.error->message));
+
+    notifyMutate(beforeMutate);
+    root.getChildWithName(kQueue).removeChild(place.index, um);
+    return ExecutionOutcome::mutated({cmd.entryId});
+}
+
+ExecutionOutcome execute(juce::ValueTree &root, juce::UndoManager *um, const LinkQueueEntryCommand &cmd,
+                         const BeforeMutate &beforeMutate)
+{
+    auto place = findQueueEntry(root, cmd.entryId, "entryId");
+    if (!place.error)
+        place.error = validateQueueLink(
+            cmd.mediaId, cmd.clipId,
+            [&](const Id &mediaId) { return findChildById(root.getChildWithName(kMediaList), mediaId).isValid(); },
+            [&](const Id &clipId) { return readOptionalId(findClip(root, clipId).clip, kMediaId); },
+            [&](const Id &clipId) {
+                const auto other = root.getChildWithName(kQueue).getChildWithProperty(kClipId, toJuceString(clipId));
+                return other.isValid() && other != place.entry;
+            });
+    if (place.error)
+        return ExecutionOutcome::failure(place.error->code, std::move(place.error->message));
+    if (readOptionalId(place.entry, kMediaId) == cmd.mediaId && readOptionalId(place.entry, kClipId) == cmd.clipId)
+        return ExecutionOutcome::noOp();
+
+    notifyMutate(beforeMutate);
+    writeOptionalId(place.entry, kMediaId, cmd.mediaId, um);
+    writeOptionalId(place.entry, kClipId, cmd.clipId, um);
+    return ExecutionOutcome::mutated({cmd.entryId});
+}
+
+ExecutionOutcome execute(juce::ValueTree &root, juce::UndoManager *um, const SetQueueFixedCommand &cmd,
+                         const BeforeMutate &beforeMutate)
+{
+    auto [entry, index, error] = findQueueEntry(root, cmd.entryId, "entryId");
+    if (error)
+        return ExecutionOutcome::failure(error->code, std::move(error->message));
+    if (static_cast<bool>(entry[kFixed]) == cmd.fixed)
+        return ExecutionOutcome::noOp();
+
+    notifyMutate(beforeMutate);
+    entry.setProperty(kFixed, cmd.fixed, um);
+    return ExecutionOutcome::mutated({cmd.entryId});
 }
 
 ExecutionOutcome execute(juce::ValueTree &root, juce::UndoManager *um, const SetProjectTempoCommand &cmd,
@@ -1802,7 +1955,7 @@ std::optional<CommandError> validateProjectSnapshot(const ProjectSnapshot &snaps
             color[node] = 2;
     }
 
-    std::unordered_set<std::string_view> clipIds;
+    std::unordered_map<std::string_view, std::string_view> mediaOfClip;
     for (const auto &track : snapshot.tracks)
     {
         if (auto err = registerUniqueId(track.id, "Track id"))
@@ -1823,7 +1976,7 @@ std::optional<CommandError> validateProjectSnapshot(const ProjectSnapshot &snaps
         {
             if (auto err = registerUniqueId(clip.id, "Clip id"))
                 return err;
-            clipIds.insert(clip.id);
+            mediaOfClip.emplace(clip.id, clip.mediaId);
             if (!isValidUuid(clip.mediaId))
                 return CommandError{ErrorCode::InvalidId, "mediaId must be a canonical lowercase UUID"};
             const auto mediaIt = mediaDurations.find(clip.mediaId);
@@ -1857,11 +2010,29 @@ std::optional<CommandError> validateProjectSnapshot(const ProjectSnapshot &snaps
         auto err = registerUniqueId(transition.id, "id");
         if (!err)
             err = validateTransition(
-                transition, [&](const Id &clipId) { return clipIds.contains(clipId); },
+                transition, [&](const Id &clipId) { return mediaOfClip.contains(clipId); },
                 [&](const Id &clipId) { return !leaving.insert(clipId).second; },
                 [&](const Id &clipId) { return !entering.insert(clipId).second; });
         if (err)
             return CommandError{err->code, "Transition " + transition.id + ": " + err->message};
+    }
+
+    std::unordered_set<std::string_view> queuedClips;
+    for (const auto &entry : snapshot.queue)
+    {
+        auto err = registerUniqueId(entry.id, "id");
+        if (!err)
+            err = validateFileName(entry.fileName);
+        if (!err)
+            err = validateQueueLink(
+                entry.mediaId, entry.clipId, [&](const Id &mediaId) { return mediaDurations.contains(mediaId); },
+                [&](const Id &clipId) {
+                    const auto clip = mediaOfClip.find(clipId);
+                    return clip == mediaOfClip.end() ? std::nullopt : std::optional<Id>(clip->second);
+                },
+                [&](const Id &clipId) { return !queuedClips.insert(clipId).second; });
+        if (err)
+            return CommandError{err->code, "Queue entry " + entry.id + ": " + err->message};
     }
 
     return std::nullopt;
