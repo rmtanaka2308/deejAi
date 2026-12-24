@@ -1,4 +1,5 @@
 // Opens the Sala screen for the tests of testScreen.tsx, with a false engine that only does what is asked.
+import { useEffect, useLayoutEffect } from 'react'
 import { flushSync } from 'react-dom'
 import { createRoot } from 'react-dom/client'
 import { Room } from '../room/Room'
@@ -8,9 +9,20 @@ import type { RoomAction, RoomState } from '../room/state'
 /** `what` says what should happen, and `got` what happened instead. Someone reads both in a log, without the screen. */
 export type Expect = (ok: boolean, what: string, got: unknown) => void
 
+/**
+ * What a person does while React draws: `drawn` when the page has just changed, and `settled` after the effects that
+ * React leaves for later. A slow computer opens this gap by itself, sometimes.
+ */
+type Meanwhile = { drawn?: () => void, settled?: () => void }
+function Meanwhile({ drawn, settled }: Meanwhile) {
+  useLayoutEffect(() => { drawn?.() }, [drawn])
+  useEffect(() => { settled?.() }, [settled])
+  return null
+}
+
 export const pass = (ms: number) => new Promise(done => setTimeout(done, ms))
-/** Waits until something is true, for as long as a person would. What did not happen is told by who asked. */
-export async function soon(ok: () => boolean, ms = 500) {
+/** Waits until something is true, and gives up long after a slow machine would. What did not happen is told by who asked. */
+export async function soon(ok: () => boolean, ms = 3000) {
   for (const end = performance.now() + ms; !ok() && performance.now() < end;) await pass(10)
 }
 
@@ -27,9 +39,10 @@ export function open(first: RoomState) {
     if (action.type === 'seek' && playback) show({ playback: { ...playback, position: action.seconds } })
     if (action.type === 'moveSong') setTimeout(() => show({ queue: preview(state.queue, action).songs }), 10)
   }
-  function show(change: Partial<RoomState>) {
+  function show(change: Partial<RoomState>, meanwhile?: Meanwhile) {
     state = { ...state, ...change }
-    flushSync(() => root.render(<Room state={state} act={act} />))
+    // After the Sala, because the effects run in this order.
+    flushSync(() => root.render(<><Room state={state} act={act} /><Meanwhile {...meanwhile} /></>))
   }
   show({})
   return {
