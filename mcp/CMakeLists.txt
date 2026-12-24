@@ -1,4 +1,4 @@
-add_library(mcp STATIC Server.cpp)
+add_library(mcp STATIC Http.cpp Server.cpp)
 target_include_directories(mcp PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}")
 target_link_libraries(mcp PUBLIC contract PRIVATE deejai_juce_base)
 
