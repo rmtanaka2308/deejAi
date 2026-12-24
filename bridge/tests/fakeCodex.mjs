@@ -1,6 +1,6 @@
 // Speaks the protocol described in https://learn.chatgpt.com/docs/app-server, with the field names of
 // the public schema (openai/codex, codex-rs/app-server-protocol/schema/typescript).
-import { writeFileSync } from 'node:fs'
+import { existsSync, writeFileSync } from 'node:fs'
 import { createInterface } from 'node:readline'
 
 const args = process.argv.slice(2)
@@ -72,6 +72,10 @@ function completeTurn(id, status, error = null) {
     method: 'turn/completed',
     params: { threadId: THREAD_ID, turn: { id, items: [], itemsView: 'notLoaded', status, error } },
   })
+}
+
+async function gateOpen() {
+  while (!existsSync(process.env.FAKE_AGENT_GATE)) await new Promise(done => setTimeout(done, 10))
 }
 
 // The client runs its own tools: Codex asks with item/tool/call and reports a dynamicToolCall item.
@@ -189,20 +193,24 @@ rl.on('line', line => {
   }
 
   if (msg.method === 'turn/interrupt') {
-    send({ id: msg.id, result: {} })
-    if (activeSlowTurnId) {
-      const turnId = activeSlowTurnId
-      activeSlowTurnId = null
-      if (turnId === lateToolTurnId) {
-        // Codex can have more tools in line when the stop arrives, and may even ask after the end.
-        lateToolTurnId = null
-        void callTestTool(turnId, 'atrasada')
-          .then(() => completeTurn(turnId, 'interrupted'))
-          .then(() => callTestTool(turnId, 'atrasada'))
-        return
-      }
-      completeTurn(turnId, 'interrupted')
+    // The id in the turn/start reply is not enough: the turn has to be running
+    // (codex-rs/app-server/src/request_processors/turn_processor.rs, turn_interrupt_inner).
+    if (!activeSlowTurnId || msg.params?.turnId !== activeSlowTurnId) {
+      send({ id: msg.id, error: { code: -32600, message: 'no active turn to interrupt' } })
+      return
     }
+    send({ id: msg.id, result: {} })
+    const turnId = activeSlowTurnId
+    activeSlowTurnId = null
+    if (turnId === lateToolTurnId) {
+      // Codex can have more tools in line when the stop arrives, and may even ask after the end.
+      lateToolTurnId = null
+      void callTestTool(turnId, 'atrasada')
+        .then(() => completeTurn(turnId, 'interrupted'))
+        .then(() => callTestTool(turnId, 'atrasada'))
+      return
+    }
+    completeTurn(turnId, 'interrupted')
     return
   }
 
@@ -211,10 +219,25 @@ rl.on('line', line => {
     report.turnStartParams = msg.params ?? null
     flushReport()
     const turnId = `turn_fake_${turnCounter}`
-    send({ id: msg.id, result: { turn: { id: turnId, status: 'inProgress' } } })
-
     const mode = process.env.FAKE_AGENT_MODE ?? 'tool'
     const text = String(msg.params?.input?.[0]?.text ?? '')
+    const turn = { id: turnId, items: [], status: 'inProgress', error: null }
+    const reply = () => send({ id: msg.id, result: { turn } })
+    const announce = () => send({ method: 'turn/started', params: { threadId: THREAD_ID, turn } })
+
+    if (text.includes('[gate_reply]') || text.includes('[gate_started]')) {
+      // Holds the turn where the test wants it, and then leaves it running until turn/interrupt.
+      void (async () => {
+        if (text.includes('[gate_reply]')) await gateOpen()
+        reply()
+        if (text.includes('[gate_started]')) await gateOpen()
+        activeSlowTurnId = turnId
+        announce()
+      })()
+      return
+    }
+    reply()
+    announce()
 
     if (mode === 'out_of_credit') {
       const error = {
