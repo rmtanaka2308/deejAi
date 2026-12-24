@@ -17,7 +17,9 @@ if (args.includes('--version') || args.includes('-v')) {
 const report = {
   argv: args,
   cwd: process.cwd(),
+  initializeParams: null,
   threadStartParams: null,
+  turnStartParams: null,
   approvals: [],
   framesWithJsonrpcHeader: 0,
 }
@@ -31,6 +33,13 @@ function flushReport() {
 flushReport()
 
 let threadConfig = null
+const variant = process.env.FAKE_CODEX_ISOLATION ?? 'ok'
+// What the person already has in their own config.toml, including a credential.
+const personalServers = {
+  pessoal: { command: 'servidor-pessoal', env: { API_TOKEN: 'segredo-da-pessoa' } },
+}
+// thread/start fields marked #[experimental] in app-server-protocol/src/protocol/v2/thread.rs
+const EXPERIMENTAL_THREAD_FIELDS = ['permissions', 'environments']
 let activeSlowTurnId = null
 let turnCounter = 0
 const pendingApprovals = new Map()
@@ -120,6 +129,7 @@ rl.on('line', line => {
   }
 
   if (msg.method === 'initialize') {
+    report.initializeParams = msg.params ?? null
     send({ id: msg.id, result: { userAgent: 'fake-codex/0.99.0', codexHome: '/fake', platformFamily: 'unix', platformOs: 'linux' } })
     return
   }
@@ -141,11 +151,68 @@ rl.on('line', line => {
     return
   }
 
+  if (msg.method === 'config/read') {
+    if (variant === 'config_unreadable') {
+      send({ id: msg.id, error: { code: -32603, message: 'config unavailable' } })
+      return
+    }
+    const config = variant === 'personal_server' ? { mcp_servers: personalServers } : { mcp_servers: {} }
+    send({ id: msg.id, result: { config, origins: {}, layers: null } })
+    return
+  }
+
   if (msg.method === 'thread/start') {
     report.threadStartParams = msg.params ?? null
     threadConfig = msg.params?.config ?? null
     flushReport()
-    send({ id: msg.id, result: { thread: { id: THREAD_ID, ephemeral: false } } })
+    const experimental = EXPERIMENTAL_THREAD_FIELDS.find(field => field in (msg.params ?? {}))
+    if (experimental && report.initializeParams?.capabilities?.experimentalApi !== true) {
+      const message = `thread/start.${experimental} requires experimentalApi capability`
+      send({ id: msg.id, error: { code: -32600, message } })
+      return
+    }
+    const profile = variant === 'profile_ignored' ? null : (msg.params?.permissions ?? null)
+    send({
+      id: msg.id,
+      result: {
+        thread: { id: THREAD_ID, ephemeral: msg.params?.ephemeral === true },
+        instructionSources: variant === 'personal_instructions' ? ['/fake/AGENTS.md'] : [],
+        sandbox: { type: 'readOnly', networkAccess: false },
+        activePermissionProfile: profile && { id: profile, extends: null },
+      },
+    })
+    return
+  }
+
+  if (msg.method === 'mcpServerStatus/list') {
+    if (variant === 'status_unsupported') {
+      send({ id: msg.id, error: { code: -32601, message: 'Method not found' } })
+      return
+    }
+    if (variant === 'status_unknown_format') {
+      send({ id: msg.id, result: { servers: 'deejai' } })
+      return
+    }
+    // Extra servers come on the second page, so reading only the first one is not enough.
+    if (!msg.params?.cursor) {
+      const own = { name: 'deejai', runtimeStatus: 'connected', tools: { ping_mix: { name: 'ping_mix' } } }
+      send({ id: msg.id, result: { data: [own], nextCursor: '1' } })
+      return
+    }
+    const data = []
+    if (variant === 'extra_server') {
+      data.push({ name: 'codex_apps', runtimeStatus: 'connected', tools: { read_mail: { name: 'read_mail' } } })
+    }
+    if (variant === 'personal_server') {
+      // A disabled server stays in the list, with no tools.
+      const disabled = threadConfig?.mcp_servers?.pessoal?.enabled === false
+      data.push({
+        name: 'pessoal',
+        runtimeStatus: disabled ? 'disabled' : 'connected',
+        tools: disabled ? {} : { read_file: { name: 'read_file' } },
+      })
+    }
+    send({ id: msg.id, result: { data, nextCursor: null } })
     return
   }
 
@@ -161,6 +228,8 @@ rl.on('line', line => {
 
   if (msg.method === 'turn/start') {
     turnCounter += 1
+    report.turnStartParams = msg.params ?? null
+    flushReport()
     const turnId = `turn_fake_${turnCounter}`
     send({ id: msg.id, result: { turn: { id: turnId, status: 'inProgress' } } })
 
@@ -184,6 +253,13 @@ rl.on('line', line => {
         method: 'item/agentMessage/delta',
         params: { threadId: THREAD_ID, turnId, delta: 'Pensando...' },
       })
+      return
+    }
+
+    if (mode === 'failed_tool') {
+      const failed = { status: 'failed', error: { message: 'faixa não encontrada' } }
+      send({ method: 'item/completed', params: { threadId: THREAD_ID, turnId, item: mcpToolCallItem(failed) } })
+      completeTurn(turnId, 'completed')
       return
     }
 
