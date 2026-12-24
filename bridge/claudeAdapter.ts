@@ -4,6 +4,7 @@ import { createInterface } from 'node:readline'
 import {
   agentNotInstalledError,
   classifyAgentErrorText,
+  isolationFailedError,
   notLoggedInError,
   windowsCmdShimError,
 } from './errors.ts'
@@ -23,6 +24,46 @@ import type {
   LaunchSpec,
   McpServerTarget,
 } from './types.ts'
+
+// What still gets in with --restricted and --strict-mcp-config: https://code.claude.com/docs/en/env-vars
+const ISOLATION_ENV: Record<string, string> = {
+  CLAUDE_CODE_DISABLE_ARTIFACT: '1',
+  // Otherwise an @file mention in the prompt is replaced by the contents of that file.
+  CLAUDE_CODE_DISABLE_ATTACHMENTS: '1',
+  CLAUDE_CODE_DISABLE_AUTO_MEMORY: '1',
+  CLAUDE_CODE_DISABLE_CLAUDE_MDS: '1',
+  ENABLE_CLAUDEAI_MCP_SERVERS: 'false',
+}
+
+const ISOLATION_CHECK_TIMEOUT_MS = 60_000
+
+// Claude Code keeps this tool while any other one is available. It only ends the conversation:
+// https://code.claude.com/docs/en/tools-reference
+const UNREMOVABLE_TOOLS = ['EndConversation']
+
+// The isolation values win over the person's environment, whatever the letter case on Windows.
+function buildClaudeSessionEnv(overrides?: Record<string, string | undefined>) {
+  const env = buildChildEnv(overrides)
+  for (const key of Object.keys(env)) {
+    if (key.toUpperCase() in ISOLATION_ENV) delete env[key]
+  }
+  return { ...env, ...ISOLATION_ENV }
+}
+
+// An unknown format is refused, because it says nothing about what the agent can reach.
+function isIsolatedInit(msg: Record<string, unknown>, serverName: string): boolean {
+  const { tools, mcp_servers: servers } = msg
+  return (
+    Array.isArray(tools) &&
+    tools.every(
+      tool =>
+        typeof tool === 'string' &&
+        (tool.startsWith(`mcp__${serverName}__`) || UNREMOVABLE_TOOLS.includes(tool)),
+    ) &&
+    Array.isArray(servers) &&
+    servers.every(server => (server as { name?: unknown } | null)?.name === serverName)
+  )
+}
 
 export function buildClaudeMcpConfig(mcp: McpServerTarget): Record<string, unknown> {
   const target = assertLoopbackMcpTarget(mcp)
@@ -211,6 +252,7 @@ function waitForExit(child: ChildProcess, timeoutMs: number): Promise<void> {
 }
 
 export async function startClaudeSession(options: BridgeSessionOptions): Promise<AgentSession> {
+  const { serverName } = assertLoopbackMcpTarget(options.mcp)
   const mcpConfig = buildClaudeMcpConfig(options.mcp)
   const workspace = createIsolatedWorkspace('claude', options.projectDir)
   const mcpFile = writeEphemeralMcpConfig(mcpConfig)
@@ -228,7 +270,7 @@ export async function startClaudeSession(options: BridgeSessionOptions): Promise
     workspace.cleanup()
   }
 
-  const childEnv = buildChildEnv(options.env)
+  const childEnv = buildClaudeSessionEnv(options.env)
   if (isWindowsBatchShim(launchSpec.command, childEnv)) {
     cleanup()
     const err = windowsCmdShimError('claude')
@@ -289,11 +331,23 @@ export async function startClaudeSession(options: BridgeSessionOptions): Promise
   let stopRequested = false
   let stoppedEmitted = false
   let stderrText = ''
+  let isolationConfirmed = false
+  let isolationRefused = false
+  let isolationTimer: ReturnType<typeof setTimeout> | undefined
 
   const emitStopped = (reason: 'requested' | 'exited' | 'crashed') => {
     if (stoppedEmitted) return
     stoppedEmitted = true
     options.onEvent({ type: 'stopped', reason })
+  }
+
+  // Killed rather than asked to stop: whatever the agent is doing must not go on.
+  const refuseIsolation = () => {
+    if (isolationRefused || stopRequested) return
+    isolationRefused = true
+    clearTimeout(isolationTimer)
+    options.onEvent({ type: 'error', error: isolationFailedError('claude') })
+    child.kill('SIGKILL')
   }
 
   child.stdin?.on('error', () => {
@@ -307,11 +361,27 @@ export async function startClaudeSession(options: BridgeSessionOptions): Promise
   const rl = child.stdout ? createInterface({ input: child.stdout, crlfDelay: Infinity }) : null
   rl?.on('line', (line: string) => {
     const trimmed = line.trim()
-    if (!trimmed) return
+    if (!trimmed || isolationRefused) return
     let msg: Record<string, unknown>
     try {
       msg = JSON.parse(trimmed) as Record<string, unknown>
     } catch {
+      return
+    }
+
+    // Sent again on later turns, when the tools may have changed.
+    if (msg.type === 'system' && msg.subtype === 'init') {
+      if (!isIsolatedInit(msg, serverName)) {
+        refuseIsolation()
+        return
+      }
+      isolationConfirmed = true
+      clearTimeout(isolationTimer)
+      return
+    }
+    // Hook and plugin notices may precede init, but nothing from the conversation may.
+    if (!isolationConfirmed && ['stream_event', 'assistant', 'user', 'result'].includes(String(msg.type))) {
+      refuseIsolation()
       return
     }
 
@@ -385,10 +455,15 @@ export async function startClaudeSession(options: BridgeSessionOptions): Promise
   })
 
   child.once('close', (code: number | null) => {
+    clearTimeout(isolationTimer)
     rl?.close()
     cleanup()
     if (stopRequested) {
       emitStopped('requested')
+      return
+    }
+    if (isolationRefused) {
+      emitStopped('exited')
       return
     }
     if (code !== 0 && stderrText.trim().length > 0) {
@@ -401,11 +476,14 @@ export async function startClaudeSession(options: BridgeSessionOptions): Promise
     agent: 'claude',
     launchSpec,
     async sendPrompt(prompt: string) {
-      if (!child.stdin || child.stdin.destroyed) {
+      if (isolationRefused || !child.stdin || child.stdin.destroyed) {
         throw new Error('Claude session is not accepting input.')
       }
       turnText = ''
       interruptRequested = false
+      if (!isolationConfirmed && isolationTimer === undefined) {
+        isolationTimer = setTimeout(refuseIsolation, options.isolationCheckTimeoutMs ?? ISOLATION_CHECK_TIMEOUT_MS)
+      }
       child.stdin.write(`${JSON.stringify({ type: 'user', message: { role: 'user', content: prompt } })}\n`)
     },
     async interrupt() {
@@ -421,6 +499,7 @@ export async function startClaudeSession(options: BridgeSessionOptions): Promise
     },
     async stop() {
       stopRequested = true
+      clearTimeout(isolationTimer)
       if (child.stdin && !child.stdin.destroyed) {
         child.stdin.end()
       }

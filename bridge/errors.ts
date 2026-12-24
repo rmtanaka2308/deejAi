@@ -32,6 +32,15 @@ export function windowsCmdShimError(agent: AgentKind): AgentError {
   }
 }
 
+export function isolationFailedError(agent: AgentKind): AgentError {
+  const name = agent === 'claude' ? 'Claude Code' : 'Codex'
+  return {
+    code: 'isolation_blocked',
+    message: `O deejAi encerrou a conversa porque não conseguiu confirmar que o ${name} usa só as ferramentas do app.`,
+    hint: `Atualize o ${name} e abra uma conversa nova. Se continuar, veja se há alguma extensão ou regra da empresa ligada nele.`,
+  }
+}
+
 export function bridgeCrashedError(): AgentError {
   return {
     code: 'bridge_crashed',
