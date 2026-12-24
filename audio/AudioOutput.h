@@ -20,6 +20,10 @@ class AudioOutput
     bool openDefault();
     // True while a device is attached and running. It reopens on its own after a device appears.
     bool isOpen() const;
+    // Waits for silence to reach the ear. Stop the engine first, call listenForSilence() once, and then ask isSilent()
+    // until it says yes: from there on, closing the device cuts no sound. Without a device it is silent at once.
+    void listenForSilence();
+    bool isSilent() const;
 
   private:
     struct Impl;

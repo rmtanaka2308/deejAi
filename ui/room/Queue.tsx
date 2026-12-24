@@ -50,7 +50,7 @@ function Cells({ song, place, moving, editing, help, act }: Cells & { help?: str
         aria-expanded={editing} onClick={() => act(editing ? { type: 'cancelTransition' } : { type: 'editTransition', songId: id })}>
         Transição · {shortTransition(transition)}</Action>}
     {song.seconds !== undefined && <span className="number accent">{clock(song.seconds)}</span>}
-    <IconButton icon={Trash2} name={'Remover ' + name} tip="Remover" className="remove" blocked={blocked} reasonId={help} data-remove=""
+    <IconButton icon={Trash2} name={'Remover ' + name} tip="Remover" className="icon remove" blocked={blocked} reasonId={help} data-remove=""
       onClick={() => act({ type: 'removeSong', songId: id })} />
   </>
 }

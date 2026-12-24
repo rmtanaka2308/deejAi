@@ -5,6 +5,7 @@ import { Player } from './Player'
 import { AddSongs, Queue } from './Queue'
 import { announcement, queueSuggestion, screenKey } from './rules'
 import type { RoomAction, RoomState } from './state'
+import { Tip } from './Tip'
 import './room.css'
 
 /** The whole Sala screen. Keep `act` the same function between renders, or a long queue is drawn on every tick. */
@@ -55,5 +56,6 @@ export function Room({ state, act }: { state: RoomState, act: (action: RoomActio
         suggestionsOn={suggestionsOn} suggestion={queueSuggestion(state)} editor={editor} act={act} say={say} />
     </>}
     <p className="spoken" role="status">{spoken}</p>
+    <Tip />
   </div>
 }

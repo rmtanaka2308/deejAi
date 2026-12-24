@@ -2,6 +2,7 @@
 #include "CommandBus.h"
 #include "PlaybackEngine.h"
 #include "Transport.h"
+#include <functional>
 #include <memory>
 
 namespace juce
@@ -27,6 +28,11 @@ class PlaybackSession final : public Transport
     // Call it when FindStretched has other answers for the same project. Each new file takes the message thread for
     // tens of milliseconds, so call it once for all that became ready together.
     void stretchedChanged();
+    // Call it once before destroying this while the app stays open, or the sound ends with a click. Pauses for good,
+    // and calls back on the message thread when all that is left in the device is silence, or after a second if the
+    // device does not get there. Without a device, it calls back before returning. The callback may destroy this
+    // object.
+    void fadeOut(std::function<void()> done);
 
     std::optional<CommandError> play() override;
     std::optional<CommandError> pause() override;

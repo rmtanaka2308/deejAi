@@ -151,8 +151,12 @@ JobDefinition ProjectAnalyses::define(const MediaItem &media, bool automatic)
         return JobSuccess{AnalyzeJobResult{mediaId}, {}, {}};
     };
     auto &song = songs_[media.id];
-    song.jobId = job.id;
+    const auto last = std::exchange(song.jobId, job.id);
     song.found = std::move(found);
+    // Nobody waits for it anymore, and it could hold the only thread of the analyses for seconds. Cancelling announces
+    // the change, which may come back to jobChanged().
+    if (!last.empty())
+        jobs_.cancel(last);
     return job;
 }
 

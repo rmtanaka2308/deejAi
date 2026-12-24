@@ -11,7 +11,7 @@ const calm: RoomState = { ...scenes.first.state, project }
 const names = (state: RoomState) => show(state).names
 
 it('has only the buttons that work, in the order of the approved design', () => {
-  const player = ['Pausar', 'Próxima']
+  const player = ['Voltar ao começo', 'Pausar', 'Próxima']
   const queue = ['Adicionar músicas', 'Adicionar pasta', 'Remover Brisa', 'Remover Lume', 'Remover Pulso']
   expect(names(calm)).toEqual(['Projeto', 'Salvar como…', 'Salvar', 'Desfazer', 'Refazer', ...player, ...queue])
   // Opening and starting a project come together (#117).

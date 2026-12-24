@@ -44,27 +44,28 @@
   border-color: var(--border-divider);
   cursor: not-allowed;
 }
-/* Only a picture (IconButton.tsx). Its name is the tip. */
-.room .icon { position: relative; display: grid; place-items: center; width: calc(var(--height-control) + 2px); height: calc(var(--height-control) + 2px); padding: 0; }
-.room .icon:not(:hover, [aria-expanded="true"]), .room .icon[aria-disabled] { background: none; border-color: transparent; }
+/* Only a picture (IconButton.tsx). */
+.room .icon { position: relative; display: grid; place-items: center; width: var(--height-control); padding: 0; }
+.room .icon:is(:not(:hover, [aria-expanded="true"]), [aria-disabled]) { background: none; border-color: transparent; }
 .room .icon[aria-disabled] { color: var(--border-control); }
-.room .icon svg { width: calc(var(--space-xl) - 4px); height: calc(var(--space-xl) - 4px); }
+.room .icon svg { width: calc(var(--space-lg) + var(--space-xs)); }
 .room .icons { display: flex; gap: var(--space-xs); }
 .room .remove:not([aria-disabled]) { color: var(--text-secondary); }
 .room .remove:not([aria-disabled]):hover { color: var(--danger); border-color: var(--danger); }
 .room .dot { position: absolute; top: 4px; right: 4px; width: var(--space-sm); height: var(--space-sm); border-radius: 50%; background: var(--warning); outline: 2px solid var(--surface-panel); }
+/* The name of a button that has only a picture, or why something cannot happen now (Tip.tsx). */
 .room .tip {
   position: fixed;
   z-index: 3;
   width: max-content;
   max-width: min(48ch, calc(100vw - var(--space-lg)));
-  text-wrap: balance;
   padding: var(--space-xs) var(--space-sm);
   border-radius: var(--radius-small);
   background: var(--text-primary);
   color: var(--text-on-action);
-  font-size: var(--size-small);
-  font-weight: var(--weight-strong);
+  font: var(--weight-strong) var(--size-small)/1.45 var(--font-body);
+  text-align: center;
+  text-wrap: balance;
   pointer-events: none;
   animation: appear var(--motion-fast);
 }
@@ -96,21 +97,40 @@
 .room .menu > div button { text-align: left; white-space: nowrap; }
 .room .menu > div button:not(:hover) { background: none; border-color: transparent; }
 
+/* What plays on the left, the buttons exactly in the middle and what comes next on the right, over the progress of the song. */
 .room .player {
+  display: grid;
+  grid-template: "now controls next" 1fr "progress progress progress" / 1fr auto 1fr;
+  align-items: start;
+  gap: var(--space-sm) var(--space-xl);
   margin: var(--space-lg) var(--space-xl) var(--space-xs);
-  padding: var(--space-lg) var(--space-xl);
+  padding: var(--space-lg) var(--space-xl) var(--space-md);
   border-radius: var(--radius-medium);
 }
-.room .top { align-items: flex-start; }
-.room .wave { display: block; width: 100%; height: var(--height-compact); }
-/* The color of the song that plays. What is drawn in the bar only repeats it. */
-.room .bar { color: var(--track-sky); cursor: pointer; touch-action: none; user-select: none; }
+.room .now { grid-area: now; min-width: 0; }
+.room .next { grid-area: next; min-width: 0; text-align: right; }
+.room .controls { grid-area: controls; place-self: center; display: grid; grid-template-columns: 1fr auto 1fr; align-items: center; gap: var(--space-sm); }
+.room .controls svg { width: var(--space-xl); fill: currentColor; }
+.room .round { grid-column: 2; display: grid; place-items: center; width: calc(2.5 * var(--space-xl)); height: calc(2.5 * var(--space-xl)); padding: 0; border-radius: 50%; }
+.room .round:hover { border-color: var(--text-primary); }
+.room .progress { grid-area: progress; display: flex; align-items: center; gap: var(--space-md); }
+/* A thin line in the color of the song, in the middle of a place that is easy to press. */
+.room .bar { flex: 1; position: relative; height: var(--space-xl); cursor: pointer; touch-action: none; user-select: none; }
 .room .bar[aria-disabled] { cursor: not-allowed; }
-.room .played { stroke: currentColor; }
-.room .coming { stroke: var(--track-mint); }
-.room .rest { stroke: var(--border-control); }
-.room .gap { stroke: var(--surface-base); }
-.room .cursor { stroke: var(--focus); }
+.room .bar::before, .room .bar i { content: ""; position: absolute; left: 0; top: calc(50% - 2px); height: 4px; border-radius: 2px; background: currentColor; }
+.room .bar::before { right: 0; }
+.room .bar:not(.mixing)::before { background: var(--border-control); }
+.room .bar i::after {
+  content: "";
+  position: absolute;
+  right: calc(var(--space-md) / -2);
+  top: calc(2px - var(--space-md) / 2);
+  width: var(--space-md);
+  height: var(--space-md);
+  border-radius: 50%;
+  background: currentColor;
+  outline: 2px solid var(--surface-panel);
+}
 
 /* The list scrolls between the player and the end of the window. In a short window, the page scrolls too. */
 .room .queue { flex: 1 0 auto; display: flex; flex-direction: column; gap: var(--space-sm); padding: var(--space-sm) var(--space-xl); }
@@ -160,7 +180,7 @@
 
 @media (max-width: 760px) {
   .room-header, .room .queue { padding: var(--space-sm) var(--space-md); }
-  .room .player { margin: var(--space-md); padding: var(--space-md); }
+  .room .player { grid-template: "now next" "controls controls" "progress progress" / 1fr 1fr; margin: var(--space-md); padding: var(--space-md); }
   /* The name of the project may be long, so it gets a line of its own. */
   .room-header .name { order: 1; flex-basis: 100%; }
 }

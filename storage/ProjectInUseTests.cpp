@@ -12,6 +12,7 @@
 #include <filesystem>
 #include <fstream>
 #include <functional>
+#include <future>
 #include <juce_core/juce_core.h>
 #include <memory>
 #include <optional>
@@ -19,7 +20,8 @@
 #include <utility>
 #include <vector>
 
-// Acceptance tests of issue #43: two copies of the app never damage the same project.
+// Acceptance tests of issue #43: two copies of the app never damage the same project. At last, those for reading
+// another project before leaving the open one (#117).
 
 // Without this, a failed check prints "{?}" instead of the error code.
 template <> struct Catch::StringMaker<std::optional<deejai::StorageErrorCode>>
@@ -536,4 +538,274 @@ TEST_CASE("Where folders cannot be locked, a project still opens and saving stil
     addTrack(second, "Second");
     CHECK(save(first, false) == std::nullopt);
     CHECK(save(second, false) == Code::ProjectChangedOnDisk);
+}
+
+namespace
+{
+// Reads the project while `meanwhile` happens to the open one.
+ProjectSession::LoadResult load(
+    ProjectSession &session, const Path &dir, const std::function<void()> &meanwhile = [] {})
+{
+    std::optional<ProjectSession::LoadResult> answer;
+    session.loadProjectAsync(dir, [&](ProjectSession::LoadResult result) {
+        REQUIRE_FALSE(answer);
+        answer = std::move(result);
+    });
+    meanwhile();
+    session.waitForPendingOperations();
+    REQUIRE(answer);
+    REQUIRE((answer->project == nullptr) == answer->error.has_value());
+    return std::move(*answer);
+}
+
+std::optional<Code> loadError(ProjectSession &session, const Path &dir)
+{
+    const auto result = load(session, dir);
+    return errorOf(OperationResult{result.project != nullptr, result.error});
+}
+
+std::vector<std::string> trackNames(const ProjectSession &session)
+{
+    std::vector<std::string> names;
+    for (const auto &track : session.bus().snapshot().tracks)
+        names.push_back(track.name);
+    return names;
+}
+} // namespace
+
+TEST_CASE("A project is read while the open one goes on, and then takes its place at once", "[storage][two-steps]")
+{
+    TempDir temp;
+    const auto a = temp.path / "a", b = temp.path / "b";
+    makeProject(a, "A");
+    makeProject(b, "B");
+    // What the app left behind when it crashed: a copy that is newer than the project, and a file written by halves.
+    const auto saved = b / utf8ToPath(kProjectFileName);
+    const auto backup = b / "backups" / "autosave-20200101-000000-000.json";
+    const auto half = b / utf8ToPath(".projeto.json.deejai-" + std::string(32, 'a') + ".tmp");
+    writeFile(backup, replaced(readFile(saved), "\"B\"", "\"Newer\""));
+    writeFile(half, "{");
+    const auto date = std::filesystem::last_write_time(saved);
+    std::filesystem::last_write_time(backup, date + std::chrono::hours(1));
+    std::filesystem::last_write_time(half, date - std::chrono::hours(24));
+    const auto untouched = contentsOf(b);
+
+    ProjectSession session, other;
+    REQUIRE(session.openProject(a).ok);
+    std::vector<SessionChangeEvent> events;
+    session.addObserver([&](const SessionChangeEvent &event) { events.push_back(event); });
+    const auto loaded = load(session, b, [&] {
+        addTrack(session, "Saved");
+        session.saveProjectAsync([](OperationResult result) { CHECK(result.ok); });
+        addTrack(session, "Lost");
+    });
+    REQUIRE(loaded.project);
+    CHECK(session.projectDirectory() == a);
+    CHECK(trackNames(session) == std::vector<std::string>{"Saved", "Lost"});
+    CHECK(events.size() == 2);
+    CHECK(errorOf(other.openProject(b)) == Code::ProjectInUse);
+
+    const auto revision = session.bus().revision();
+    REQUIRE(errorOf(session.replaceProject(*loaded.project)) == std::nullopt);
+    CHECK(session.projectDirectory() == b);
+    CHECK(session.files().directory() == b);
+    CHECK(session.bus().snapshot().name == "B");
+    CHECK(session.bus().revision() > revision + 1);
+    CHECK_FALSE(session.bus().canUndo());
+    CHECK_FALSE(session.hasUnsavedChanges());
+    REQUIRE(events.size() == 3);
+    CHECK(events.back().projectReplaced);
+    CHECK(events.back().projectId == session.projectId());
+    // The person may still want it.
+    REQUIRE(session.newerBackup());
+    CHECK(session.newerBackup()->path == backup);
+    CHECK(contentsOf(b) == untouched);
+
+    CHECK(errorOf(session.replaceProject(*loaded.project)) == Code::SessionChanged);
+    CHECK(errorOf(other.openProject(b)) == Code::ProjectInUse);
+    REQUIRE(errorOf(other.openProject(a)) == std::nullopt);
+    CHECK(trackNames(other) == std::vector<std::string>{"Saved"});
+    addTrack(session, "B goes on");
+    CHECK(events.size() == 4);
+    CHECK(save(session, true) == std::nullopt);
+}
+
+TEST_CASE("A project that cannot be read leaves everything as it was", "[storage][two-steps]")
+{
+    TempDir temp;
+    const auto a = temp.path / "a", b = temp.path / "b", file = b / utf8ToPath(kProjectFileName);
+    makeProject(a);
+    makeProject(b);
+    ProjectSession session, other;
+    REQUIRE(session.openProject(a).ok);
+    addTrack(session, "Not saved");
+    const auto before = session.bus().snapshot();
+    const auto revision = session.bus().revision();
+
+    const auto refused = [&](const Path &dir, Code expected) {
+        const auto untouched = contentsOf(temp.path);
+        CHECK(loadError(session, dir) == expected);
+        CHECK(contentsOf(temp.path) == untouched);
+    };
+    SECTION("because there is no project there")
+    {
+        refused(temp.path / "nothing", Code::InvalidPath);
+        refused({}, Code::InvalidPath);
+        std::filesystem::remove(file);
+        refused(b, Code::InvalidPath);
+    }
+    SECTION("because it is damaged")
+    {
+        writeFile(file, readFile(file).substr(0, 40));
+        refused(b, Code::InvalidJson);
+    }
+    SECTION("because a newer version saved it")
+    {
+        writeFile(file, replaced(readFile(file), "\"formatVersion\": 1", "\"formatVersion\": 999"));
+        refused(b, Code::UnsupportedFormatVersion);
+    }
+    SECTION("because the disk does not let it")
+    {
+        std::filesystem::remove(file);
+        std::filesystem::create_directory(file);
+#if defined(_WIN32)
+        refused(b, Code::BusyOrLocked);
+#else
+        refused(b, Code::IoError);
+#endif
+    }
+    SECTION("because it is open in another window")
+    {
+        REQUIRE(other.openProject(b).ok);
+        refused(b, Code::ProjectInUse);
+    }
+    SECTION("because it is the open one")
+    {
+        refused(a, Code::AlreadyOpen);
+        for (const auto &path : otherPathsTo(a))
+            CHECK(loadError(session, path) == Code::AlreadyOpen);
+    }
+    CHECK(session.projectDirectory() == a);
+    CHECK(session.bus().snapshot() == before);
+    CHECK(session.bus().revision() == revision);
+    CHECK(session.bus().canUndo());
+    CHECK(save(session, true) == std::nullopt);
+}
+
+TEST_CASE("A project that was read and not opened is free again", "[storage][two-steps]")
+{
+    TempDir temp;
+    const auto a = temp.path / "a", b = temp.path / "b";
+    makeProject(a);
+    makeProject(b);
+    ProjectSession other;
+    {
+        ProjectSession session;
+        REQUIRE(session.openProject(a).ok);
+        auto loaded = load(session, b);
+        CHECK(errorOf(other.openProject(b)) == Code::ProjectInUse);
+        loaded.project.reset();
+        CHECK(errorOf(other.openProject(b)) == std::nullopt);
+        CHECK(errorOf(other.openProject(temp.path / "nothing")) == Code::InvalidPath);
+        REQUIRE(other.createProject(temp.path / "c", named("C")).ok);
+        // The app closes before it receives the answer.
+        session.loadProjectAsync(b, [](const auto &) { FAIL("Nobody waits for it anymore"); });
+    }
+    CHECK(errorOf(other.openProject(b)) == std::nullopt);
+}
+
+TEST_CASE("A project does not change while others hear about a change or another change is pending",
+          "[storage][two-steps]")
+{
+    TempDir temp;
+    const auto a = temp.path / "a", b = temp.path / "b";
+    makeProject(b, "B");
+    ProjectSession session;
+    REQUIRE(session.createProject(a, named("A")).ok);
+    const auto loaded = load(session, b);
+    REQUIRE(loaded.project);
+
+    std::vector<std::optional<Code>> refusals;
+    const auto token = session.addObserver([&](const SessionChangeEvent &) {
+        refusals.push_back(errorOf(session.replaceProject(*loaded.project)));
+        refusals.push_back(errorOf(session.startNewProject()));
+    });
+    addTrack(session, "Edit");
+    session.removeObserver(token);
+    CHECK(refusals == std::vector<std::optional<Code>>(2, Code::ReentrancyNotAllowed));
+
+    session.saveProjectAsAsync(temp.path / "copy");
+    CHECK(errorOf(session.replaceProject(*loaded.project)) == Code::OperationPending);
+    CHECK(errorOf(session.startNewProject()) == Code::OperationPending);
+    session.waitForPendingOperations();
+    CHECK(session.projectDirectory() == temp.path / "copy");
+
+    // None of the refusals spent it.
+    CHECK(errorOf(session.replaceProject(*loaded.project)) == std::nullopt);
+    CHECK(session.bus().snapshot().name == "B");
+}
+
+TEST_CASE("What is still being written of the old project ends in its own folder", "[storage][two-steps]")
+{
+    TempDir temp;
+    const auto a = temp.path / "a", b = temp.path / "b", c = temp.path / "c";
+    makeProject(b, "B");
+    std::promise<void> writing, goOn;
+    ControlledSession controlled;
+    auto &session = *controlled.session;
+    REQUIRE(session.createProject(a, named("A")).ok);
+    const auto loaded = load(session, b);
+    REQUIRE(loaded.project);
+    const auto untouched = contentsOf(b);
+
+    addTrack(session, "Autosaved");
+    controlled.time.passed += kDefaultAutosaveInterval;
+    controlled.beforeNextSwap = [&] {
+        writing.set_value();
+        goOn.get_future().wait();
+    };
+    REQUIRE(session.pollAutosave());
+    writing.get_future().wait();
+    // Does not wait for the disk.
+    REQUIRE(errorOf(session.replaceProject(*loaded.project)) == std::nullopt);
+    ProjectSession other;
+    CHECK(errorOf(other.openProject(a)) == Code::ProjectInUse);
+    goOn.set_value();
+    session.waitForPendingOperations();
+
+    CHECK(listAutosaveFiles(a / "backups").size() == 1);
+    CHECK(contentsOf(b) == untouched);
+    CHECK(errorOf(other.openProject(a)) == std::nullopt);
+    addTrack(session, "Other");
+    CHECK(save(session, true) == std::nullopt);
+    CHECK(errorOf(session.saveProjectAs(c)) == std::nullopt);
+    CHECK(errorOf(other.openProject(b)) == std::nullopt);
+}
+
+TEST_CASE("A new project starts empty and without a folder, and can be saved", "[storage][two-steps]")
+{
+    TempDir temp;
+    const auto a = temp.path / "a", unsaved = temp.path / "unsaved", b = temp.path / "b";
+    ProjectSession session, other;
+    REQUIRE(session.createProject(a, named("A")).ok);
+    addTrack(session, "Lost");
+    const auto id = session.projectId();
+    const auto revision = session.bus().revision();
+
+    REQUIRE(errorOf(session.startNewProject()) == std::nullopt);
+    CHECK(session.projectId() != id);
+    CHECK(session.bus().revision() > revision + 1);
+    CHECK_FALSE(session.bus().canUndo());
+    CHECK(trackNames(session).empty());
+    CHECK(session.projectDirectory() == std::nullopt);
+    CHECK(session.hasUnsavedChanges() == other.hasUnsavedChanges());
+    CHECK(errorOf(other.openProject(a)) == std::nullopt);
+
+    std::filesystem::create_directories(unsaved / "media");
+    writeFile(unsaved / "media" / "song.wav", "song");
+    session.setUnsavedFolder(unsaved);
+    REQUIRE(session.bus().execute(ImportMediaCommand{generateId(), "media/song.wav", std::string(64, '0'), 1000}).ok);
+    REQUIRE(errorOf(session.saveProjectAs(b)) == std::nullopt);
+    CHECK(session.projectDirectory() == b);
+    CHECK(readFile(b / "media" / "song.wav") == "song");
 }

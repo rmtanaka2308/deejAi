@@ -688,6 +688,73 @@ TEST_CASE("Playing is refused as soon as the sound device stops by itself", "[se
     REQUIRE(session.transport(Object{{"op", "play"}})["state"].str() == "playing");
 }
 
+TEST_CASE("Leaving a project that plays only calls back when nothing is left to hear", "[session]")
+{
+    Session session;
+    const auto media = session.import("a.wav", levelA, 5 * rate);
+    const auto track = generateId();
+    REQUIRE(session.bus
+                .executeGroup("Song", {AddTrackCommand{track, "a"},
+                                       CreateClipCommand{generateId(), track, media, 0, 0, 5 * rate}})
+                .ok);
+    session.ok(Object{{"op", "play"}});
+    REQUIRE(waitUntil([&] { return session.deliver().getMagnitude(0, block) > levelA - 0.01f; }));
+    for (int i = 0; i < 4; ++i)
+        session.deliver();
+    const auto playedAt = [&] { return session.playback->status().sample; };
+
+    bool left = false;
+    SECTION("because the sound went down first")
+    {
+        const int latency = session.devices->device().getOutputLatencyInSamples();
+        std::vector<float> heard;
+        session.playback->fadeOut([&] {
+            // As the app does, while the device goes on.
+            session.services.transport = nullptr;
+            session.playback.reset();
+            left = true;
+        });
+        CHECK_FALSE(left);
+        const auto refused = session.send(Object{{"op", "play"}});
+        CHECK_FALSE(refused["ok"].boolean());
+        CHECK(refused["error"]["code"].str() == "SessionChanged");
+        REQUIRE(waitUntil([&] {
+            if (left)
+                return true;
+            const auto audio = session.deliver();
+            heard.insert(heard.end(), audio.getReadPointer(0), audio.getReadPointer(0) + block);
+            return false;
+        }));
+        REQUIRE(heard.size() > static_cast<std::size_t>(latency));
+        CHECK(std::abs(heard.front() - levelA) < 0.01f);
+        float step = 0;
+        for (std::size_t i = 1; i < heard.size(); ++i)
+            step = std::max(step, std::abs(heard[i] - heard[i - 1]));
+        CHECK(step < 0.01f);
+        // The device still had to play this much when it was closed.
+        CHECK(std::all_of(heard.end() - latency, heard.end(), [](float sample) { return sample == 0; }));
+    }
+    SECTION("or after a second, if the device stopped asking for sound")
+    {
+        const auto start = std::chrono::steady_clock::now();
+        session.playback->fadeOut([&] { left = true; });
+        REQUIRE(waitUntil([&] { return left; }));
+        CHECK(std::chrono::steady_clock::now() - start > std::chrono::milliseconds(900));
+    }
+    SECTION("or at once, if there is no device")
+    {
+        session.devices->device().callback->audioDeviceStopped();
+        session.playback->fadeOut([&] { left = true; });
+        CHECK(left);
+        // One that appears now does not play the old project.
+        REQUIRE(waitUntil([&] { return session.playback->status().outputReady; }));
+        const auto stopped = playedAt();
+        CHECK(session.playback->play());
+        CHECK(session.deliver(4 * block).getMagnitude(0, 4 * block) == 0);
+        CHECK(playedAt() == stopped);
+    }
+}
+
 juce::AudioBuffer<float> readWav(const juce::File &file)
 {
     juce::WavAudioFormat format;

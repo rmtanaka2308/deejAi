@@ -17,6 +17,9 @@
   --track-mint: #64dfbe;
   --track-lilac: #c5aaff;
   --track-peach: #ffb77f;
+  /* Each song draws only its hue (ui/room/songColors.ts), so every one is as easy to read as the others. */
+  --song-lightness: 0.82;
+  --song-strength: 0.1;
   --font-body: "Segoe UI", system-ui, sans-serif;
   --font-number: Consolas, monospace;
   --size-small: 13px;

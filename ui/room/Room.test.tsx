@@ -15,26 +15,83 @@ const { playing, empty, preparing, mixing, error, refused } = scenes
 // Part 1 of F1-10: playback and queue.
 
 it.each([
-  ['playing', ['Sala', 'Fim de tarde', 'Tocando agora', 'Maré',
-    'Nina Sul · 120 batidas por minuto', 'A seguir', 'Brisa · Lia Vale', 'Pausar', 'Próxima', '02:24 / 04:00',
-    'Fila · 3', 'Ordem automática',
-    '01', 'Brisa', '03:52', 'Transição · suave · 8 s', '03', 'Pulso', '03:28']],
+  ['playing', ['Sala', 'Projeto', 'Fim de tarde', 'Desfazer', 'Refazer', 'Tocando agora', 'Maré',
+    'Nina Sul · 120 BPM', 'A seguir', 'Brisa · Lia Vale', 'Voltar ao começo', 'Pausar', 'Próxima', '02:24', '04:00',
+    'Fila · 3', 'Ordem automática', 'Adicionar músicas', 'Adicionar pasta',
+    '01', 'Brisa', '03:52', 'Transição · suave · 8 s', '03', 'Pulso', '03:28', 'Remover']],
   ['empty', ['Projeto novo', 'Comece com suas músicas',
     'Arraste arquivos ou uma pasta para cá. A Sala escolhe a ordem e mistura as músicas.',
     'Adicionar músicas…', 'Adicionar pasta…']],
   ['preparing', ['Preparando 2 de 4 músicas…',
     'Estamos lendo os arquivos. Maré já pode tocar.', 'Tocar', 'Fila · 3']],
-  ['mixing', ['Trocando · faltam 6 segundos', 'Maré → Lume', 'Nina Sul → Caio Luz', 'Em andamento',
-    'Troca de graves · 16 segundos', '00:10 / 00:16', 'Pausar', 'Fila · 2']],
+  ['mixing', ['Trocando · faltam 6 segundos', 'Maré → Lume', 'Nina Sul → Caio Luz',
+    'Troca de graves · 16 segundos', '00:10', '00:16', 'Pausar', 'Fila · 2']],
   ['error', ['Retiramos Farol.wav da fila porque o arquivo não abriu. Maré continua tocando.',
     'Tentar de novo', 'Dispensar', 'Tocando agora']],
 ] as const)('shows the approved content of the scene: %s', (scene, contents) => {
   const page = show(scenes[scene].state)
-  for (const content of contents) expect(page.text).toContain(content)
+  for (const content of contents) expect(page.heard).toContain(content)
   // Votes left phase 1 and the chat belongs to F1-25.
   for (const gone of ['Gostei', 'Avaliar', 'aprendeu', 'Assistente', 'Codex', 'Configurar'])
-    expect(page.text).not.toContain(gone)
-  if (scene === 'empty') expect(page.text).not.toMatch(/Tocar|Pausar|Fila/)
+    expect(page.heard).not.toContain(gone)
+  if (scene === 'empty') expect(page.heard).not.toMatch(/Tocar|Pausar|Fila/)
+})
+
+it('writes little in the player, and tells the rest to who hears the screen', () => {
+  const { playback } = playing.state, song = 'Maré Nina Sul · 120 BPM A seguir Brisa · Lia Vale'
+  const noSound = 'Nenhuma saída de som foi encontrada. Conecte fones ou caixas de som e tente de novo.'
+  const cases: [RoomState, string, string[]][] = [
+    [playing.state, song + ' 02:24 04:00', ['Tocando agora']],
+    [{ ...playing.state, playback: { ...playback!, state: 'paused' } }, song + ' 02:24 04:00', ['Em pausa']],
+    // The change is about to start, and what waits for it says so only when asked.
+    [refused.state, song + ' 02:24 04:00', ['Tocando agora']],
+    [mixing.state, 'Maré → Lume Nina Sul → Caio Luz 00:10 00:16',
+      ['Trocando · faltam 6 segundos', 'Troca de graves · 16 segundos']],
+    [preparing.state, 'Preparando 2 de 4 músicas…', ['Estamos lendo os arquivos. Maré já pode tocar.']],
+    // Without this one, the person could not know what to do.
+    [{ ...playing.state, playback: { ...playback!, state: 'stopped', position: 0 }, blocked: { play: noSound } },
+      `Maré Nina Sul · 120 BPM ${noSound} A seguir Brisa · Lia Vale 00:00 04:00`, ['Tudo pronto para tocar']],
+  ]
+  for (const [state, seen, heard] of cases) {
+    const page = show(state)
+    expect(page.player).toBe(seen)
+    for (const words of heard) expect(page.text).toContain(words)
+  }
+})
+
+it('shows under the pointer the name of each button of the player, or why it waits', () => {
+  const tip = (state: RoomState, name: string) => show(state).button(name).props['data-tip']
+  for (const name of ['Voltar ao começo', 'Pausar', 'Próxima']) expect(tip(playing.state, name)).toBe(name)
+  const waiting = 'Espere a troca terminar para avançar ou voltar.'
+  const during: RoomState = { ...mixing.state, blocked: { next: 'A troca já começou.' } }
+  const cases: [RoomState, string, string][] = [
+    [refused.state, 'Próxima', 'A troca começa em instantes.'], [refused.state, 'Voltar ao começo', waiting],
+    [during, 'Próxima', 'A troca já começou.'], [during, 'Voltar ao começo', waiting],
+  ]
+  for (const [state, name, reason] of cases) {
+    expect(tip(state, name)).toBe(reason)
+    expect(show(state).explanation(name)).toBe(reason)
+    expect(show(state).slider!.props['data-tip']).toBe(waiting)
+    expect(show(state).slider!.explanation).toBe(waiting)
+  }
+  expect(show(playing.state).slider!.props['data-tip']).toBeUndefined()
+})
+
+it('goes back to the start of the song that plays, when the bar could go there too', () => {
+  const back = 'Voltar ao começo', { playback } = playing.state
+  const at = (change: Partial<RoomState['playback']>): RoomState => ({ ...playing.state, playback: { ...playback!, ...change } })
+  const start = { type: 'seek', songId: 'mare', seconds: 0 }
+  expect(show(playing.state).click(back)).toEqual([start])
+  // The engine refuses Próxima in a pause and in the last song, and neither matters here.
+  for (const next of ['Toque a música para poder ir para a próxima.', 'Não há outra música na fila.'])
+    expect(show({ ...at({ state: 'paused' }), blocked: { next } }).click(back)).toEqual([start])
+  for (const state of [mixing.state, refused.state, at({ state: 'stopped', position: 0 })]) {
+    expect(show(state).button(back).props).toMatchObject({ 'aria-disabled': true })
+    expect(show(state).click(back)).toEqual([])
+  }
+  expect(show(at({ state: 'stopped', position: 0 })).explanation(back)).toBe('Toque a música para poder voltar ao começo.')
+  // As Próxima, it is only there with a song in the player.
+  for (const name of [back, 'Próxima']) expect(show(preparing.state).heard).not.toContain(name)
 })
 
 it('asks for one action per control, and every control has a name', () => {
@@ -157,7 +214,7 @@ it('offers the point of the song as a slider, which waits while the songs change
   const sooner = { ...playing.state, playback: { ...playing.state.playback!, length: 150 } }
   for (const part of ['aria-valuemax="145"', 'aria-valuetext="2 minutos e 24 segundos de 2 minutos e 30 segundos"'])
     expect(sliders(sooner)[0]).toContain(part)
-  expect(show(sooner).text).toContain('02:24 / 02:30')
+  for (const time of ['02:24', '02:30']) expect(show(sooner).text).toContain(time)
   // During a change, and when it is about to start.
   for (const { state } of [mixing, refused]) {
     expect(sliders(state)[0]).toContain('aria-disabled="true"')

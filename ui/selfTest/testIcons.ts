@@ -1,8 +1,9 @@
-// The buttons drawn as icons, in the header and in the queue (#243). Part of testScreen.tsx, for the same real page.
+// The buttons drawn as icons, in the header, in the player and in the queue (#243). Part of testScreen.tsx, for the same real page.
 // `role="tooltip"` marks what shows the name of a button. The mouse here is made of events, so :hover never holds.
 import { manySongs, scenes } from '../room/scenes'
 import type { RoomState } from '../room/state'
-import { focusOn, open, pass, pointer, press, type Expect } from './testScreen'
+import { open, pass, type Expect } from './openRoom'
+import { focusOn, pointer, press } from './testScreen'
 
 const project = { name: 'Fim de tarde', unsaved: false, opens: true }
 /** What the app sends, with a project that can be opened too. */
@@ -113,7 +114,7 @@ export async function testIcons(expect: Expect) {
   }
   const tipOf = (name: string) => name.replace(/^(Remover) .*/, '$1')
 
-  for (const name of all) {
+  for (const name of [...all, 'Voltar ao começo', 'Pausar', 'Próxima']) {
     arrive(button(name))
     await tells(name, tipOf(name), 'with the keyboard')
   }
@@ -145,6 +146,19 @@ export async function testIcons(expect: Expect) {
   go()
   focusOn(null)
   screen.show(calm)
+
+  // The bar of the song has no name to show, but it says why it waits, also when that starts under the mouse.
+  const bar = () => part('[role="slider"]')
+  go(bar())
+  await pass(300)
+  expect(!shown(), 'the bar shows nothing while it can be used', shown())
+  screen.show(scenes.mixing.state)
+  const waiting = 'Espere a troca terminar para avançar ou voltar.'
+  await soon(() => shown() === waiting)
+  expect(shown() === waiting && !problem(tips()[0], bar()), `the bar shows "${waiting}" as soon as it waits`, shown() || 'nothing')
+  screen.show(calm)
+  await quiet('after the bar can be used again')
+  go()
 
   // It never gets in the way.
   let seen = ''
