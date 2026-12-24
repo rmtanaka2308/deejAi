@@ -1,15 +1,19 @@
+import { useId } from 'react'
 import { Action } from './Action'
+import { seekWaits } from './rules'
 import { clock, longTransition, seconds } from './texts'
 import type { Playback, QueuedSong, RoomAction, RoomState } from './state'
+import { useSeek } from './useSeek'
 
 const plain = Array<number>(240).fill(0.1)
 
 function Wave({ peaks = plain, progress, mixing }: { peaks?: number[], progress: number, mixing: boolean }) {
   const step = 1200 / peaks.length
-  const played = Math.round(Math.min(1, Math.max(0, progress)) * peaks.length)
+  const part = Math.min(1, Math.max(0, progress))
+  const played = Math.round(part * peaks.length)
   const bars = (from: number, to: number) => peaks.slice(from, to)
     .map((peak, i) => `M${(from + i) * step} ${24 - peak * 22}v${peak * 44}`).join('')
-  const cursor = `M${played * step} 0v48`
+  const cursor = `M${part * 1200} 0v48`
   return <svg className="wave" aria-hidden="true" viewBox="0 0 1200 48" preserveAspectRatio="none" strokeWidth={step * 0.6}>
     <path className="played" d={bars(0, played)} />
     <path className={mixing ? 'coming' : 'rest'} d={bars(played, peaks.length)} />
@@ -54,11 +58,15 @@ export function Player({ playback, queue, blocked, act }: Pick<RoomState, 'playb
 }) {
   const started = playback && (playback.state !== 'stopped' || queue.every(s => s.ready)) ? playback : undefined
   const mix = started?.mix
-  const [now, end] = mix ? [mix.elapsed, mix.total] : [started?.position ?? 0, started?.song.seconds]
+  const waits = seekWaits({ playback: started, queue })
+  const { point, end, bar } = useSeek(started, waits, act)
+  const help = useId()
   // The buttons keep their place when the panel changes, so the focus stays on the one just pressed.
   return <section className="panel player stack" aria-label="Reprodução">
     {started ? <Now playback={started} next={queue[0]} /> : <Preparing playback={playback} queue={queue} />}
-    {started && <Wave peaks={started.peaks} progress={end ? now / end : 0} mixing={!!mix} />}
+    {started && <div className="bar" {...bar} aria-describedby={waits ? help : undefined}>
+      <Wave peaks={started.peaks} progress={end ? point / end : 0} mixing={!!mix} />
+    </div>}
     <div className="row">
       {playback?.state === 'playing'
         ? <Action className="primary" onClick={() => act({ type: 'pause' })}><span aria-hidden="true">Ⅱ </span>Pausar</Action>
@@ -67,7 +75,8 @@ export function Player({ playback, queue, blocked, act }: Pick<RoomState, 'playb
       {started && <>
         <Action blocked={blocked.next} onClick={() => act({ type: 'next' })}>Próxima<span aria-hidden="true"> ›</span></Action>
         {/* The same length that is written in words above. */}
-        <span className="number accent">{clock(now)}{end !== undefined && ' / ' + clock(mix?.transition.seconds ?? end)}</span>
+        <span className="number accent">{clock(point)}{end !== undefined && ' / ' + clock(mix?.transition.seconds ?? end)}</span>
+        {waits && <small id={help}>Espere a troca terminar para avançar ou voltar.</small>}
       </>}
     </div>
   </section>

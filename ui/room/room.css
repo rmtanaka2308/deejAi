@@ -22,7 +22,7 @@
 .room .number { font-family: var(--font-number); }
 .room .ok, .room .success { color: var(--success); }
 .room .error { color: var(--danger); }
-.room .wait, .room .warning { color: var(--warning); }
+.room .warning { color: var(--warning); }
 
 .room :is(button, select) {
   font: inherit;
@@ -77,7 +77,10 @@
 }
 .room .top { align-items: flex-start; }
 .room .wave { display: block; width: 100%; height: var(--height-compact); }
-.room .played { stroke: var(--track-sky); }
+/* The color of the song that plays. What is drawn in the bar only repeats it. */
+.room .bar { color: var(--track-sky); cursor: pointer; touch-action: none; user-select: none; }
+.room .bar[aria-disabled] { cursor: not-allowed; }
+.room .played { stroke: currentColor; }
 .room .coming { stroke: var(--track-mint); }
 .room .rest { stroke: var(--border-control); }
 .room .gap { stroke: var(--surface-base); }
@@ -88,8 +91,11 @@
 .room ol { flex: 1 0 0px; min-height: calc(2 * var(--height-track)); overflow: auto; list-style: none; padding: var(--space-xs); }
 .room .notices { display: grid; gap: var(--space-sm); padding: var(--space-xs); max-height: var(--height-dock-content); overflow: auto; }
 .room .line { padding: var(--space-sm) var(--space-sm) var(--space-sm) var(--space-md); border-top: 1px solid var(--border-divider); }
-.room .track { border-left: 4px solid var(--track-mint); }
-.room .track:last-child { border-left-color: var(--track-lilac); }
+.room .ring { flex: none; width: var(--space-xl); fill: none; }
+.room .unread { stroke: var(--border-divider); }
+.room .read { stroke: var(--success); }
+.room .turning { animation: turn var(--motion-turn); }
+@keyframes turn { to { transform: rotate(1turn); } }
 .room .moving { background: var(--surface-raised); }
 .room .grip { cursor: grab; touch-action: none; }
 .room .moving .grip { cursor: grabbing; border-color: var(--focus); }
