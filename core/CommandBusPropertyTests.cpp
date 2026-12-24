@@ -1,5 +1,6 @@
 #include "ClipTime.h"
 #include "CommandBus.h"
+#include "DraftConflicts.h"
 
 #include <algorithm>
 #include <catch2/catch_test_macros.hpp>
@@ -7,8 +8,10 @@
 #include <cstdio>
 #include <iterator>
 #include <limits>
+#include <map>
 #include <optional>
 #include <random>
+#include <sstream>
 #include <string>
 #include <string_view>
 #include <unordered_map>
@@ -705,6 +708,155 @@ Command randomCommand(std::mt19937_64 &rng, std::uint64_t seed, std::uint64_t &i
         return SetVolumeCommand{std::string(kMasterOutputId), (rng() % 2 == 0) ? 1e-16 : std::nextafter(0.1, 1.0)};
     }
 }
+
+// The reference for two sides that edit at the same time: the project as a plain list of objects, each one a text. The
+// keys start with the kind of the object, in the order of ConflictKind.
+constexpr std::string_view kObjectKinds[] = {"tempo",   "master", "media ", "track ",      "bus ",
+                                             "effect ", "clip ",  "curve ", "transition ", "entry "};
+using Objects = std::map<std::string, std::string>;
+using Lists = std::map<Id, std::vector<Id>>;
+
+template <class... Fields> std::string asText(const Fields &...fields)
+{
+    std::ostringstream text;
+    text.precision(17);
+    ((text << fields << '|'), ...);
+    return text.str();
+}
+
+Objects objectsOf(const ProjectSnapshot &project)
+{
+    const auto &[bpm, signature] = project.tempo;
+    Objects all{{"tempo", asText(bpm, signature.numerator, signature.denominator)},
+                {"master", asText(project.master.volumeDb)}};
+    const auto addChannel = [&](const std::string &kind, const auto &channel) {
+        const auto &mixer = channel.mixer;
+        all[kind + channel.id] = asText(channel.name, mixer.volumeDb, mixer.pan, mixer.mute, mixer.solo, mixer.output);
+    };
+    const auto addEffects = [&](const Id &owner, const std::vector<Effect> &effects) {
+        for (const auto &effect : effects)
+        {
+            auto &text = all["effect " + effect.id] = asText(owner, effect.type);
+            for (const auto &[name, value] : effect.params)
+                text += asText(name, value);
+        }
+    };
+    const auto addCurves = [&](const Id &owner, const std::vector<AutomationCurve> &curves) {
+        for (const auto &curve : curves)
+            for (const auto &point : curve.points)
+                all["curve " + owner + " " + curve.param] += asText(point.beat, point.value);
+    };
+    for (const auto &media : project.media)
+        all["media " + media.id] = asText(media.path, media.hash, media.durationSamples, media.title, media.artist);
+    for (const auto &track : project.tracks)
+    {
+        addChannel("track ", track);
+        addEffects(track.id, track.effects);
+        addCurves(track.id, track.automation);
+        for (const auto &clip : track.clips)
+            all["clip " + clip.id] = asText(track.id, clip.mediaId, clip.startBeat, clip.lengthSamples,
+                                            clip.sourceOffsetSamples, clip.fadeInBeats, clip.fadeOutBeats, clip.speed);
+    }
+    for (const auto &bus : project.buses)
+    {
+        addChannel("bus ", bus);
+        addEffects(bus.id, bus.effects);
+    }
+    addEffects(Id{kMasterOutputId}, project.master.effects);
+    addCurves(Id{kMasterOutputId}, project.master.automation);
+    for (const auto &transition : project.transitions)
+        all["transition " + transition.id] = asText(static_cast<int>(transition.type), transition.fromClipId,
+                                                    transition.toClipId, transition.lengthBeats);
+    for (const auto &entry : project.queue)
+        all["entry " + entry.id] =
+            asText(entry.fileName, entry.fixed, entry.mediaId.value_or("none"), entry.clipId.value_or("none"));
+    return all;
+}
+
+// The lists where the order means something: how the tracks and the queue are shown, and what each effect receives.
+Lists listsOf(const ProjectSnapshot &project)
+{
+    Lists lists;
+    const auto add = [&](const Id &name, const auto &items) {
+        for (const auto &item : items)
+            lists[name].push_back(item.id);
+    };
+    add("tracks", project.tracks);
+    add("queue", project.queue);
+    add(Id{kMasterOutputId}, project.master.effects);
+    for (const auto &track : project.tracks)
+        add(track.id, track.effects);
+    for (const auto &bus : project.buses)
+        add(bus.id, bus.effects);
+    return lists;
+}
+
+// Whether each pair that `side` put in another order is still in that order in `result`.
+bool keepsOrder(Lists origin, const Lists &side, Lists result)
+{
+    const auto placeIn = [](const std::vector<Id> &list, const Id &id) {
+        return std::find(list.begin(), list.end(), id) - list.begin();
+    };
+    for (const auto &[name, items] : side)
+        for (std::size_t i = 0; i < items.size(); ++i)
+            for (std::size_t j = i + 1; j < items.size(); ++j)
+            {
+                // What is not in a list has its size as place, so a new item counts as added at the end.
+                const auto &before = origin[name], &after = result[name];
+                const auto left = placeIn(after, items[i]), right = placeIn(after, items[j]);
+                const auto missing = static_cast<std::ptrdiff_t>(after.size());
+                if (placeIn(before, items[i]) >= placeIn(before, items[j]) && left > right && left != missing)
+                    return false;
+            }
+    return true;
+}
+
+struct Clash
+{
+    // Empty when the edits of both sides fit together.
+    std::vector<std::string> reasons;
+    // The keys of the objects that ended up different on each side.
+    std::vector<std::string> both;
+};
+
+// `result` is the project after the request, or nothing when a command of it is no longer valid.
+Clash clashOf(const ProjectSnapshot &origin, const ProjectSnapshot &current, const ProjectSnapshot &draft,
+              const std::optional<ProjectSnapshot> &result)
+{
+    Clash clash;
+    auto before = objectsOf(origin), person = objectsOf(current), ai = objectsOf(draft);
+    auto after = result ? objectsOf(*result) : Objects{};
+    std::unordered_set<std::string> keys;
+    for (const auto *objects : {&before, &person, &ai, &after})
+        for (const auto &[key, text] : *objects)
+            keys.insert(key);
+    bool lost = false, timed = false;
+    for (const auto &key : keys)
+    {
+        // An object that does not exist reads as an empty text.
+        const bool byPerson = person[key] != before[key], byAi = ai[key] != before[key];
+        if (byPerson && byAi && person[key] != ai[key])
+            clash.both.push_back(key);
+        else
+            lost |= after[key] != (byPerson ? person[key] : ai[key]);
+        timed |= byAi && (key.starts_with("clip ") || key.starts_with("curve ") || key.starts_with("transition "));
+    }
+    const auto bpm = current.tempo.bpm;
+    const auto because = [&](bool applies, const std::string &reason) {
+        if (applies)
+            clash.reasons.push_back(reason);
+    };
+    because(!clash.both.empty(), "both");
+    because(timed && bpm != origin.tempo.bpm && bpm != draft.tempo.bpm, "tempo");
+    because(!result, "invalid");
+    if (result)
+    {
+        const auto lists = listsOf(origin), merged = listsOf(*result);
+        because(lost, "lost");
+        because(!keepsOrder(lists, listsOf(current), merged) || !keepsOrder(lists, listsOf(draft), merged), "order");
+    }
+    return clash;
+}
 } // namespace
 
 TEST_CASE("Randomized command sequences round-trip through undo and redo", "[command_bus]")
@@ -1058,4 +1210,133 @@ TEST_CASE("Random automatic steps never cost the person an undo or a redo", "[co
     CHECK(additions > 20);
     CHECK(skips > 20);
     CHECK(skippedAll > 5);
+}
+
+TEST_CASE("Random edits of the person and of a request either conflict or are all in the result", "[draft]")
+{
+    std::map<std::string, int> outcomes;
+    for (const std::uint64_t seed : {11ULL, 2001ULL, 20261225ULL, 161803ULL})
+    {
+        INFO("seed=" << seed);
+        std::mt19937_64 rng(seed);
+        std::uint64_t idCounter = 1;
+        const auto newId = [&] { return deterministicUuid(seed, idCounter); };
+        // A small project, so that the two sides meet often.
+        CommandBus first;
+        const auto send = newId();
+        std::vector<Command> songs{AddBusCommand{send, "Send"}};
+        for (double beat = 0; beat < 48; beat += 16)
+        {
+            const auto media = newId(), track = newId(), clip = newId(), entry = newId();
+            songs.insert(songs.end(),
+                         {ImportMediaCommand{media, "media/x.wav", "", 480000}, AddTrackCommand{track, "Song"},
+                          CreateClipCommand{clip, track, media, beat, 0, 480000},
+                          AddEffectCommand{newId(), track, "eq3", {}}, AddEffectCommand{newId(), track, "delay", {}},
+                          AddEffectCommand{newId(), track, "limiter", {}}, AddToQueueCommand{entry, "x.mp3"},
+                          LinkQueueEntryCommand{entry, media, clip}});
+        }
+        REQUIRE(first.executeGroup("Songs", songs).ok);
+        const auto small = first.snapshot();
+
+        for (int round = 0; round < 90; ++round)
+        {
+            INFO("round=" << round);
+            const auto person = CommandBus::fromSnapshot(small);
+            REQUIRE(person);
+            auto &bus = *person.bus;
+            // Any edit, or one of the few that the other side is probably doing too. Otherwise they would seldom meet.
+            const auto randomEdit = [&](const CommandBus &project, std::uint64_t kind) -> Command {
+                const auto now = project.snapshot();
+                const auto pick = [&](const auto &items) { return items[rng() % items.size()]; };
+                if (kind == 0 && !now.tracks.empty())
+                    return ReorderTrackCommand{pick(now.tracks).id, rng() % now.tracks.size()};
+                if (kind == 1 && !now.tracks.empty() && !now.tracks.front().effects.empty())
+                {
+                    const auto &[id, name, mixer, effects, clips, curves] = now.tracks.front();
+                    return ReorderEffectCommand{id, pick(effects).id, rng() % effects.size()};
+                }
+                if (kind == 2 && !now.queue.empty())
+                {
+                    const auto entry = pick(now.queue);
+                    return MoveInQueueCommand{entry.id, pick(now.queue).id, entry.fixed};
+                }
+                if (kind == 3 && !now.tracks.empty())
+                    return RemoveTrackCommand{pick(now.tracks).id};
+                if ((kind == 4 || kind == 5) && rng() % 2 == 0)
+                    return SetProjectTempoCommand{100.0 + static_cast<double>(rng() % 3)};
+                if (const auto clips = collectAllClipIds(now); (kind == 4 || kind == 5) && !clips.empty())
+                    return MoveClipCommand{pick(clips), pick(now.tracks).id, static_cast<double>(rng() % 64)};
+                return randomCommand(rng, seed, idCounter, now);
+            };
+            for (int step = 0; step < 4; ++step)
+                (void)bus.execute(randomCommand(rng, seed, idCounter, bus.snapshot()));
+
+            const auto personKind = rng() % 8, aiKind = rng() % 2 == 0 ? personKind : rng() % 8;
+            const auto origin = bus.snapshot();
+            const auto ai = CommandBus::fromSnapshot(origin);
+            REQUIRE(ai);
+            std::vector<Command> commands;
+            const auto ask = [&](const Command &command) {
+                const auto revision = ai.bus->revision();
+                if (ai.bus->execute(command).ok && ai.bus->revision() != revision)
+                    commands.push_back(command);
+            };
+            for (auto left = 1 + rng() % 4; left > 0; --left)
+                ask(randomEdit(*ai.bus, aiKind));
+            const auto master = origin.master.volumeDb;
+            const bool cameBack = rng() % 4 == 0;
+            // Leaves no trace in the draft, but applying it takes back what the person did to the same volume.
+            if (cameBack)
+                for (const auto change : {-1.0, 0.0})
+                    ask(SetVolumeCommand{Id{kMasterOutputId}, master + change});
+
+            for (auto left = 1 + rng() % 4; left > 0; --left)
+            {
+                const auto kind = rng() % 6;
+                if (kind > 1)
+                    (void)bus.execute(randomEdit(bus, personKind));
+                else if (bus.undo().ok && kind == 1)
+                    REQUIRE(bus.redo().ok);
+            }
+
+            if (cameBack && rng() % 2 == 0)
+                (void)bus.execute(SetVolumeCommand{Id{kMasterOutputId}, master - 3});
+
+            const auto current = bus.snapshot(), draft = ai.bus->snapshot();
+            const auto applied = CommandBus::fromSnapshot(current);
+            const bool valid = commands.empty() || applied.bus->executeGroup("Request", commands).ok;
+            const auto clash =
+                clashOf(origin, current, draft, valid ? std::optional(applied.bus->snapshot()) : std::nullopt);
+            const auto conflicts = findDraftConflicts(origin, current, draft, commands);
+            INFO("reasons=" << Catch::StringMaker<std::vector<std::string>>::convert(clash.reasons));
+            REQUIRE(conflicts.empty() == clash.reasons.empty());
+            // Only a reason that comes alone shows that nothing else covers for it.
+            if (clash.reasons.size() < 2)
+                ++outcomes[clash.reasons.empty() ? "together" : clash.reasons.front()];
+
+            // Whatever both sides changed is named, and by something that a person can read.
+            for (const auto &key : clash.both)
+                REQUIRE(std::any_of(conflicts.begin(), conflicts.end(), [&](const DraftConflict &conflict) {
+                    const auto kind = static_cast<std::size_t>(conflict.kind);
+                    if (kind >= std::size(kObjectKinds))
+                        return false;
+                    const bool single = conflict.kind == ConflictKind::Tempo || conflict.kind == ConflictKind::Master;
+                    return key.starts_with(std::string(kObjectKinds[kind]) + (single ? "" : conflict.id));
+                }));
+            for (const auto &conflict : conflicts)
+            {
+                const bool ofProject = conflict.id == origin.id || conflict.id == kMasterOutputId;
+                const bool ofMaster = conflict.kind == ConflictKind::Effect;
+                REQUIRE((ofProject || ofMaster || !conflict.name.empty()));
+                REQUIRE_FALSE(isValidUuid(conflict.name));
+            }
+        }
+    }
+    // Guards against sequences that stop exercising the rules.
+    CHECK(outcomes["together"] > 80);
+    CHECK(outcomes["invalid"] > 5);
+    CHECK(outcomes["both"] > 5);
+    CHECK(outcomes["lost"] > 5);
+    CHECK(outcomes["tempo"] > 2);
+    CHECK(outcomes["order"] > 2);
 }
