@@ -83,7 +83,7 @@ export function writeEphemeralMcpConfig(config: Record<string, unknown>): Epheme
 // How the person signs in to Claude Code: https://code.claude.com/docs/en/env-vars
 // Passed along without being read or logged. Every other CLAUDE_CODE_* variable is dropped, since it
 // may describe the session that started the app or switch on something the bridge keeps off.
-const CLAUDE_LOGIN_VARS = new Set(
+const CLAUDE_KEPT_VARS = new Set(
   [
     'OAUTH_TOKEN',
     'OAUTH_REFRESH_TOKEN',
@@ -108,13 +108,15 @@ const CLAUDE_LOGIN_VARS = new Set(
     'CLIENT_CERT',
     'CLIENT_KEY',
     'CLIENT_KEY_PASSPHRASE',
+    // Not about signing in: where Git Bash is, for who installed it outside the usual folder.
+    'GIT_BASH_PATH',
   ].map(name => `CLAUDE_CODE_${name}`),
 )
 
 function shouldStripClaudeSessionVar(key: string): boolean {
   const upper = key.toUpperCase()
   if (upper === 'CLAUDECODE') return true
-  return upper.startsWith('CLAUDE_CODE_') && !CLAUDE_LOGIN_VARS.has(upper)
+  return upper.startsWith('CLAUDE_CODE_') && !CLAUDE_KEPT_VARS.has(upper)
 }
 
 export function buildChildEnv(
