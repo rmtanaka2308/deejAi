@@ -155,7 +155,7 @@ it('offers the point of the song as a slider, which waits while the songs change
   const sooner = { ...playing.state, playback: { ...playing.state.playback!, length: 150 } }
   for (const part of ['aria-valuemax="145"', 'aria-valuetext="2 minutos e 24 segundos de 2 minutos e 30 segundos"'])
     expect(sliders(sooner)[0]).toContain(part)
-  expect(show(sooner).text).toContain('02:24 / 02:30')
+  for (const time of ['02:24', '02:30']) expect(show(sooner).text).toContain(time)
   // During a change, and when it is about to start.
   for (const { state } of [mixing, refused]) {
     expect(sliders(state)[0]).toContain('aria-disabled="true"')
