@@ -88,15 +88,20 @@ export async function testPlayed(expect: Expect) {
     const { left, width, top, height } = row(i)!.getBoundingClientRect()
     return { x: left + width / 2, y: top + height / 2 }
   }
-  async function drag(from: Point, to: Point) {
+  const soon = async (ok: () => boolean) => { for (let i = 0; i < 50 && !ok(); ++i) await pass(10) }
+  /** Answers how the mouse looks over the last place. With `wanted`, gives the page time to draw it. */
+  async function drag(from: Point, to: Point, wanted?: string) {
     pointer('pointerdown', from)
     for (let part = 1; part <= 4; ++part)
       pointer('pointermove', { x: from.x + (to.x - from.x) * part / 4, y: from.y + (to.y - from.y) * part / 4 })
-    await pass(20)
-    const { cursor } = getComputedStyle(document.elementFromPoint(to.x, to.y)!)
+    const cursor = () => getComputedStyle(document.elementFromPoint(to.x, to.y)!).cursor
+    await (wanted ? soon(() => cursor() === wanted) : pass(20))
+    const seen = cursor()
     pointer('pointerup', to)
     await pass(50)
-    return cursor
+    // The row of a song is an empty space until it lands.
+    await soon(() => [0, 2, 3].every(row))
+    return seen
   }
   screen.show(during(1))
   // One more, so there are three parts to try: a place in the queue, its end and what already played.
@@ -104,7 +109,7 @@ export async function testPlayed(expect: Expect) {
   screen.asked()
   await drag(middle(0), middle(2))
   expect(!screen.asked().length, 'a song that played cannot be dragged to the queue', 'a request')
-  const cursor = await drag(middle(2), middle(0))
+  const cursor = await drag(middle(2), middle(0), 'not-allowed')
   expect(cursor === 'not-allowed', 'the mouse says that a song cannot be left among the ones that played', cursor)
   expect(!screen.asked().length, 'a song left among the ones that played goes back', 'a request')
   reads([2, 3], [0], 'after leaving a song among the ones that played')
