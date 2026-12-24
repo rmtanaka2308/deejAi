@@ -483,4 +483,54 @@ TEST_CASE("The mix enters in the step of the request, and never counts as a conf
         CHECK(desk.answers.back().error->message == "Essa música já começou.");
         CHECK(desk.look() == before);
     }
+    SECTION("it has a command that the project refuses, after others that are valid")
+    {
+        desk.mix.push_back(DeleteClipCommand{generateId()});
+        REQUIRE(desk.outcome(id) == Outcome::Refused);
+        REQUIRE(desk.answers.back().error);
+        CHECK(desk.answers.back().error->code == ErrorCode::NotFound);
+        CHECK(desk.look() == before);
+    }
+}
+
+TEST_CASE("Whoever gets the answer may already open the next request or discard this one", "[draft]")
+{
+    Desk desk;
+    const auto id = desk.opens();
+    desk.ai(id, {SetVolumeCommand{desk.bass.track, -6}});
+    auto expected = Outcome::Applied;
+    // Only a request that did not enter is still there to discard.
+    bool stillOpen = false;
+    SECTION("it entered")
+    {
+    }
+    SECTION("it is in conflict")
+    {
+        desk.setsVolume(desk.bass.track, -3);
+        expected = Outcome::Conflict;
+        stillOpen = true;
+    }
+    SECTION("it was cancelled while it waited")
+    {
+        desk.startsDrag();
+        expected = Outcome::Gone;
+    }
+
+    std::optional<Id> next;
+    int answered = 0;
+    desk.drafts.apply(id, [&](const Answer &answer) {
+        ++answered;
+        CHECK(answer.outcome == expected);
+        CHECK(desk.drafts.discard(id) == stillOpen);
+        next = desk.drafts.open("Outro pedido");
+        // Still whole, although its request is gone.
+        CHECK(answer.conflicts.size() == (expected == Outcome::Conflict ? 1 : 0));
+    });
+    if (expected == Outcome::Gone)
+        CHECK(desk.drafts.discard(id));
+    CHECK(answered == 1);
+    REQUIRE(next);
+    CHECK(desk.drafts.find(*next) != nullptr);
+    desk.drafts.update();
+    CHECK(answered == 1);
 }

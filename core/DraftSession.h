@@ -60,8 +60,9 @@ class DraftSession
     // the draft as it was. Valid until the next call that is not const.
     Draft *find(const Id &id);
 
-    // Answers exactly once, unless this is destroyed first. While the person drags something, the answer waits for
-    // update(). After Conflict and Refused the request stays open, to be applied again or discarded.
+    // Answers exactly once, unless this is destroyed first. `done` may already open or discard a request. While the
+    // person drags something, the answer waits for update(). After Conflict and Refused the request stays open, to be
+    // applied again or discarded.
     void apply(const Id &id, Done done);
     // Returns false when the request is already gone. One that waits to be applied is answered with Gone.
     bool discard(const Id &id);
@@ -77,7 +78,14 @@ class DraftSession
         Id id;
         std::string label;
         std::unique_ptr<Draft> draft;
+        // The person accepted the draft as it is.
+        bool accepted = false;
+        // Set while the request waits to be applied.
+        Done done{};
     };
+
+    // Changes nothing unless the answer is Applied.
+    Answer enter(const Request &request);
 
     CommandBus *bus_;
     Assembly assemble_;
