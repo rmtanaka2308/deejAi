@@ -7,6 +7,10 @@ const lume: Song = { id: 'lume', name: 'Lume', artist: 'Caio Luz', seconds: 252 
 const brisa: Song = { id: 'brisa', name: 'Brisa', artist: 'Lia Vale', seconds: 232 }
 const pulso: Song = { id: 'pulso', name: 'Pulso', artist: 'Sol Prado', seconds: 208 }
 
+const cais: Song = { id: 'cais', name: 'Cais', artist: 'Rui Mar', seconds: 200 }
+const vento: Song = { id: 'vento', name: 'Vento', artist: 'Ana Serra', seconds: 226 }
+const farol: Song = { id: 'farol', name: 'Farol', artist: 'Trio Norte', seconds: 245 }
+
 const queued = (song: Song): QueuedSong =>
   ({ ...song, ready: true, transition: { type: 'crossfade', beats: 16, seconds: 8 } })
 
@@ -167,6 +171,11 @@ export const scenes = {
   closing: { title: 'Pergunta antes de fechar', state: { ...calm, project: { name: 'Fim de tarde', unsaved: true } } },
   first: { title: 'Primeira versão', state: first(calm) },
   firstEmpty: { title: 'Primeira versão · vazia', state: nothing },
+  played: { title: 'Primeira versão · três já tocaram', state: { ...first(calm), played: [cais, vento, farol] } },
+  last: {
+    title: 'Primeira versão · a última tocando',
+    state: { ...first(calm), blocked: { next: 'Não há outra música na fila.' }, queue: [], played: [cais, vento, farol] },
+  },
   dropping: { title: 'Primeira versão · arrastando arquivos', state: { ...nothing, dropping: true } },
   many: { title: 'Fila com 100 músicas', state: manySongs(100) },
   long: { title: 'Nomes muito longos', state: manySongs(10, true) },

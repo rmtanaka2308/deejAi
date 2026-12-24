@@ -134,7 +134,8 @@
 
 /* The list scrolls between the player and the end of the window. In a short window, the page scrolls too. */
 .room .queue { flex: 1 0 auto; display: flex; flex-direction: column; gap: var(--space-sm); padding: var(--space-sm) var(--space-xl); }
-.room ol { overflow-anchor: none; position: relative; flex: 1 0 0px; min-height: calc(2 * var(--height-track)); overflow: auto; list-style: none; padding: var(--space-xs); }
+.room .songs { overflow-anchor: none; position: relative; flex: 1 0 0px; min-height: calc(2 * var(--height-track)); overflow: auto; padding: var(--space-xs); }
+.room ol { list-style: none; padding: 0; }
 .room .notices { display: grid; gap: var(--space-sm); padding: var(--space-xs); max-height: var(--height-dock-content); overflow: auto; }
 /* A row slides when its place changes (useSlide.ts). */
 .room .line { transition: transform var(--motion-fast); user-select: none; padding: var(--space-sm) var(--space-sm) var(--space-sm) var(--space-md); border-top: 1px solid var(--border-divider); }
@@ -161,6 +162,13 @@
 }
 .room .landing { pointer-events: none; }
 .room .landing .line { transition: transform var(--motion-settle); }
+
+/* The songs that already played (Played.tsx). Each one slides a little when it arrives. */
+.room .past h3 { flex-wrap: nowrap; gap: var(--space-md); padding: var(--space-lg) var(--space-sm) var(--space-sm) var(--space-md); font-weight: var(--weight-strong); }
+.room .past h3::after { content: ""; flex: 1; border-top: 1px solid var(--border-control); }
+.room .past .line { padding-block: var(--space-xs); border-color: transparent; color: var(--text-secondary); opacity: 0.65; animation: arrive var(--motion-settle); }
+.room .past strong { font-weight: normal; }
+@keyframes arrive { from { opacity: 0; transform: translateY(calc(-1 * var(--space-lg))); } }
 
 .room .ghost, .room .editor { padding: var(--space-md) var(--space-lg); border-radius: var(--radius-medium); }
 .room .ghost { border: 1px dashed var(--border-control); color: var(--text-secondary); }

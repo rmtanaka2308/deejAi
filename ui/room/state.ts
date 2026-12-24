@@ -94,9 +94,10 @@ export type TransitionChoice = {
 export type RoomState = {
   /**
    * Missing while projects cannot be saved. Without a name, the project was never saved. `saving` lasts until the files
-   * are on the disk. `opens` means that the app can also open a project or start a new one.
+   * are on the disk. `asking` means that the project is about to go away, and the person has to say what to do with what
+   * is not saved. `opens` means that the app can also open a project or start a new one.
    */
-  project?: { name?: string, unsaved: boolean, saving?: boolean, opens?: boolean }
+  project?: { name?: string, unsaved: boolean, saving?: boolean, asking?: boolean, opens?: boolean }
   /** Why each action cannot happen now. A missing key means it can. */
   blocked: { play?: string, next?: string, undo?: string, redo?: string }
   /** The song that is playing, or that plays first. Missing while no song is ready. */
@@ -129,6 +130,7 @@ export type RoomState = {
 
 export type RoomAction =
   | { type: 'newProject' | 'openProject' | 'saveProject' | 'saveProjectAs' }
+  | { type: 'answerSaveQuestion', answer: 'save' | 'discard' | 'cancel' }
   | { type: 'undo' | 'redo' | 'play' | 'pause' | 'next' }
   /** Goes to a point of the song that plays. Another one may have started since the person pressed the bar. */
   | { type: 'seek', songId: string, seconds: number }

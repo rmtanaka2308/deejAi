@@ -13,10 +13,12 @@ class ProjectControl
     {
         // The name of the folder that the person chose. Absent while the project was never saved.
         std::optional<std::string> name;
-        // Closing now would lose something. False in a project that was never saved and where nobody did anything yet.
+        // Closing now would lose something. False in a project that was never saved and that has no song.
         bool unsaved = false;
         // The files are on their way to the disk.
         bool saving = false;
+        // The project is about to go away, and the person has to say what to do with what is not saved.
+        bool asking = false;
         bool operator==(const State &) const = default;
     };
     struct Saved
@@ -34,6 +36,13 @@ class ProjectControl
         bool operator==(const Saved &) const = default;
     };
     using Answer = std::function<void(const Saved &)>;
+    // What the person answers while State::asking. The project only stays with Cancel, or when it was not saved.
+    enum class Choice
+    {
+        Save,
+        Discard,
+        Cancel,
+    };
 
     virtual ~ProjectControl() = default;
     virtual State state() const = 0;
@@ -41,5 +50,8 @@ class ProjectControl
     // The first save of a project asks for a name and a place, as saveAs() always does.
     virtual void save(Answer done) = 0;
     virtual void saveAs(Answer done) = 0;
+    // Also answers exactly once, with how the save ended. Cancel is the same as giving up, and so is an answer to a
+    // question that is no longer there.
+    virtual void answerQuestion(Choice choice, Answer done) = 0;
 };
 } // namespace deejai

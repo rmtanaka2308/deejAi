@@ -444,11 +444,16 @@ export type SaveProjectAsRequest = {
   op: "saveProjectAs"
 }
 
+export type AnswerSaveQuestionRequest = {
+  op: "answerSaveQuestion"
+  answer: "save" | "discard" | "cancel"
+}
+
 export type ReadRoomRequest = {
   op: "readRoom"
 }
 
-export type Request = ExecuteRequest | ExecuteGroupRequest | BeginTransactionRequest | CommitTransactionRequest | UndoRequest | RedoRequest | ReadProjectRequest | StartJobRequest | ListJobsRequest | CancelJobRequest | PlayRequest | PauseRequest | StopRequest | SeekRequest | ReadTransportRequest | ReadAnalysisRequest | ReadSpectrumRequest | ChooseMediaFileRequest | ReadRoomRequest | RoomRequest | SaveProjectRequest | SaveProjectAsRequest
+export type Request = ExecuteRequest | ExecuteGroupRequest | BeginTransactionRequest | CommitTransactionRequest | UndoRequest | RedoRequest | ReadProjectRequest | StartJobRequest | ListJobsRequest | CancelJobRequest | PlayRequest | PauseRequest | StopRequest | SeekRequest | ReadTransportRequest | ReadAnalysisRequest | ReadSpectrumRequest | ChooseMediaFileRequest | ReadRoomRequest | RoomRequest | SaveProjectRequest | SaveProjectAsRequest | AnswerSaveQuestionRequest
 
 export type Mixer = {
   volumeDb: VolumeDb
@@ -787,6 +792,7 @@ export type RoomProject = {
   name?: string
   unsaved: boolean
   saving: boolean
+  asking?: true
 }
 
 export type RoomStatus = {

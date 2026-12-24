@@ -100,6 +100,11 @@ struct FakeProject final : ProjectControl
         calls.push_back("saveAs");
         done = std::move(answer);
     }
+    void answerQuestion(Choice choice, Answer answer) override
+    {
+        calls.push_back(choice == Choice::Save ? "answer save" : choice == Choice::Discard ? "answer discard" : "stay");
+        done = std::move(answer);
+    }
 };
 
 struct Session
@@ -448,9 +453,43 @@ TEST_CASE("The page knows the name of the project and hears how each save ended"
     CHECK_FALSE(session.bus.canUndo());
 }
 
+TEST_CASE("The page knows that the app asks before closing, and gives it the answer of the person", "[project]")
+{
+    using Outcome = ProjectControl::Saved::Outcome;
+    FakeRoom room;
+    FakeProject project;
+    Session session(&room);
+    session.services.project = &project;
+    const auto before = parse(encodeRoom(session.services))["revision"].number();
+    project.current = {"Fim de tarde", true, false, true};
+    const auto asking = parse(encodeRoom(session.services));
+    CHECK(asking["revision"].number() > before);
+    CHECK(encode(asking["project"]) == R"({"asking":true,"name":"Fim de tarde","saving":false,"unsaved":true})");
+
+    const auto answer = [&](const std::string &choice, const ProjectControl::Saved &saved) {
+        project.done = nullptr;
+        session.answers.clear();
+        session.send(R"({"op":"answerSaveQuestion","answer":")" + choice + R"("})");
+        REQUIRE(project.done);
+        REQUIRE(session.answers.empty());
+        project.done(saved);
+        REQUIRE(session.answers.size() == 1);
+        return session.answers[0];
+    };
+    CHECK(answer("save", {Outcome::Done, {}}).has("room"));
+    refused(answer("save", {Outcome::Failed, "Escolha outro lugar."}), "SaveFailed", "Escolha outro lugar.");
+    CHECK(answer("discard", {Outcome::Done, {}})["ok"].boolean());
+    CHECK(answer("cancel", {Outcome::GaveUp, {}})["cancelled"].boolean());
+    CHECK(project.calls == std::vector<std::string>{"answer save", "answer save", "answer discard", "stay"});
+    CHECK(session.ask(R"({"op":"answerSaveQuestion"})")["error"]["code"].str() == "MissingField");
+    CHECK(session.ask(R"({"op":"answerSaveQuestion","answer":"maybe"})")["error"]["code"].str() == "InvalidValue");
+    CHECK(project.calls.size() == 4);
+}
+
 TEST_CASE("A save that nobody can do is refused, and one that ends after the session closed goes nowhere", "[project]")
 {
-    for (const auto *op : {R"({"op":"saveProject"})", R"({"op":"saveProjectAs"})"})
+    for (const auto *op :
+         {R"({"op":"saveProject"})", R"({"op":"saveProjectAs"})", R"({"op":"answerSaveQuestion","answer":"save"})"})
     {
         FakeRoom room;
         FakeProject project;

@@ -3,6 +3,7 @@
 #include "ProjectControl.h"
 #include "ProjectSession.h"
 
+#include <cstdint>
 #include <filesystem>
 #include <functional>
 #include <memory>
@@ -27,19 +28,36 @@ class ProjectSaver final : public ProjectControl
     State state() const override;
     void save(Answer done) override;
     void saveAs(Answer done) override;
+    void answerQuestion(Choice choice, Answer done) override;
+
+    // Before the open project goes away, because the app closes or another project takes its place. Calls `go` once
+    // nothing would be lost: at once, after a save that is running, or after the person answered. Never when they stay.
+    // A new call takes the place of the one that still waits.
+    void leave(std::function<void()> go);
 
     // Notices what changed, and makes the automatic copy when its time comes. Call it a few times per second.
     void update();
 
   private:
+    // Reads the whole project only after it changed, because state() is called many times per second.
+    bool hasSongs() const;
     // What to call when the save ends. Empty when another one is still running, and then `done` already knows.
     ProjectSession::OperationCallback start(const Answer &done);
     static void refuse(const Answer &done);
+    // Saves again while something changed during the last save, because the person asked to keep everything.
+    void saveEverything(Answer done);
+    // Goes on with leave() when no save is running.
+    void settle();
 
     ProjectSession &session_;
     const ChooseFolder chooseFolder_;
     const std::function<void()> changed_;
-    bool choosing_ = false, saving_ = false;
+    bool choosing_ = false, saving_ = false, asking_ = false;
+    // What hasSongs() found, and in which revision. A new project starts at 0, without songs.
+    mutable bool hasSongs_ = false;
+    mutable std::uint64_t songsAt_ = 0;
+    // From leave(), until the project goes away or the person decides to stay.
+    std::function<void()> go_;
     // The last state that `changed` told about.
     State told_;
     // Dies with this object. An answer that arrives later checks it before touching anything.
