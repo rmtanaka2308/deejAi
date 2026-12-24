@@ -5,6 +5,7 @@
 #include "ProjectAnalyses.h"
 #include "ProjectStretches.h"
 #include "Room.h"
+#include "SessionFolder.h"
 #include "SongFiles.h"
 #include "WebPage.h"
 #include <cstdint>
@@ -91,6 +92,8 @@ class App : public juce::JUCEApplication, private juce::AsyncUpdater
     const PageFiles pageFiles;
     juce::ScopedMessageBox messageBox;
     ObserverToken observer = 0;
+    // Outlives everything that reads or writes in it.
+    std::unique_ptr<storage::SessionFolder> sessionFolder;
     std::unique_ptr<JobManager> jobs;
     // Goes away after the engine, which has their files open, and before the jobs. Missing without the engine.
     std::unique_ptr<media::ProjectStretches> stretches;

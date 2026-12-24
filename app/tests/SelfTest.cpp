@@ -95,6 +95,12 @@ class SelfTest final : public deejai::App, private juce::Timer
         }
         trace.start();
         startTimer(30000);
+        if (oldSong.create().failed())
+        {
+            std::cerr << "The folder of an old session was not written" << std::endl;
+            quit();
+            return;
+        }
         App::initialise(arguments);
         if (browser() != nullptr)
             trace.step("janela criada");
@@ -109,6 +115,11 @@ class SelfTest final : public deejai::App, private juce::Timer
         if (closedHalfway && (hasUnfinishedSong() || !toFile(projectDirectory()).deleteRecursively()))
         {
             std::cerr << "The app closed with files of the project still in use" << std::endl;
+            setApplicationReturnValue(1);
+        }
+        if (oldSong.exists())
+        {
+            std::cerr << "The app did not delete the folder of an old session" << std::endl;
             setApplicationReturnValue(1);
         }
         profile.remove();
@@ -241,7 +252,7 @@ class SelfTest final : public deejai::App, private juce::Timer
     // Goes away with the profile.
     std::filesystem::path projectDirectory() const override
     {
-        return toPath(profile.folder.getChildFile("project").getFullPathName());
+        return toPath(projects.getChildFile(bus.snapshot().id).getFullPathName());
     }
 
     // A test may not open the window of the system, so this song takes the place of the choice.
@@ -287,6 +298,9 @@ class SelfTest final : public deejai::App, private juce::Timer
 
     Trace trace;
     const deejai::TemporaryProfile profile{"deejAi-self-test"};
+    const juce::File projects = profile.folder.getChildFile("Projects");
+    // Left by a session that ended without saving.
+    const juce::File oldSong = projects.getChildFile(deejai::generateId() + "/media/song.wav");
     // A change may only reach the page after the answer to the request that caused it.
     bool inRequest = false, synchronousChange = false;
     bool closedHalfway = false;

@@ -119,6 +119,7 @@ void App::initialise(const juce::String &)
         reportMissingWebView();
         return;
     }
+    sessionFolder = std::make_unique<storage::SessionFolder>(projectDirectory());
     startJobManager();
     startPlayback();
     startStretches();
@@ -165,6 +166,7 @@ void App::shutdown()
     analyses.reset();
     // Waits for the running jobs to stop, so nothing can ask for another update afterwards.
     jobs.reset();
+    sessionFolder.reset();
     cancelPendingUpdate();
 }
 
@@ -256,7 +258,8 @@ JobManager::Preparation App::prepareSelfTestJob(const SelfTestJob &)
     return JobError{ErrorCode::JobUnavailable, "job.kind", "Only for the self-test"};
 }
 
-// Until the session UI opens saved projects, each untitled project owns a private directory.
+// Until the session UI opens saved projects, each untitled project owns a private directory, and the next time
+// the app opens it deletes this one (SessionFolder).
 std::filesystem::path App::projectDirectory() const
 {
     const auto root = juce::File::getSpecialLocation(juce::File::userApplicationDataDirectory)

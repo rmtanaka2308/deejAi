@@ -121,7 +121,16 @@ struct Session
                 return analyses->prepare(*analyze);
             if (const auto *stretch = std::get_if<StretchJob>(&request))
                 return stretches->prepare(*stretch);
-            return media::prepareImportJob(request, current, toPath(folder.getChildFile("project")));
+            auto prepared = media::prepareImportJob(request, current, toPath(folder.getChildFile("project")));
+            // Nobody hears a constant level, so its loudness says nothing about its volume.
+            if (auto *job = std::get_if<JobDefinition>(&prepared))
+                job->run = [read = std::move(job->run)](JobContext &context) {
+                    auto outcome = read(context);
+                    if (auto *done = std::get_if<JobSuccess>(&outcome))
+                        std::get<ImportResult>(done->result).gainDb = 0;
+                    return outcome;
+                };
+            return prepared;
         };
         options.onChange = [this](const JobStatus &status) {
             if (analyses)

@@ -77,6 +77,20 @@ Duas proteções diferentes evitam que uma pessoa perca o trabalho da outra (#43
 - Entre a última comparação e a troca do arquivo sobra um instante em que outro programa pode gravar sem ser percebido. A comparação é a última coisa feita antes de cada tentativa de troca, mas nem o Windows nem o Linux oferecem "troque só se ainda for igual".
 - A outra cópia só é notada por mudar o `projeto.json`. Em dois computadores, enquanto ela só fizer autosave, os backups dela contam no limite de 20.
 
+## Pasta de um projeto que ainda não foi salvo
+
+Enquanto a pessoa não salva, as músicas e os caches ficam em uma pasta provisória com o id do projeto no nome, dentro de `deejAi/Projects`. `SessionFolder` cria essa pasta e a mantém bloqueada, como a de um projeto aberto. Ela só recebe esse nome depois de bloqueada, para que outra janela do app nunca a confunda com uma antiga. Em uma thread própria, apaga as que sobraram de outras vezes em que o app abriu ([ADR 0010](../docs/adr/0010-fila-da-sala.md)).
+
+Um engano aqui apagaria algo da pessoa. Por isso, a pasta só é apagada se passar em tudo:
+
+- O nome é um UUID, e ela é uma pasta de verdade, não um link ou uma junção.
+- Ninguém a está usando. Em um disco que não sabe responder isso, ela fica.
+- Dentro dela só há `media/`, `stems/` e `cache/`. Um `projeto.json`, uma pasta `backups/` ou qualquer outra coisa faz a pasta ficar inteira.
+
+Um link ou uma junção dentro da pasta sai sem que nada mude no lugar para onde leva. O que não der para apagar fica para a próxima vez.
+
+**Limite:** o bloqueio não alcança outro computador. Se a pasta de dados da pessoa ficar em um servidor, como em algumas empresas, e o app estiver aberto em dois computadores, o segundo a abrir apaga as músicas que o primeiro copiou. Os arquivos originais não mudam. Isso acaba quando essas pastas saírem do Roaming (#100).
+
 ## Sessão, exclusividade, "Salvar como", links/junções e autosave
 
 - **Uma função de E/S por operação:** as versões síncronas e assíncronas de criar, abrir, recuperar backup, salvar e salvar como compartilham a mesma implementação de disco.

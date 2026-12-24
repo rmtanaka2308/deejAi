@@ -60,7 +60,7 @@ Regras dos blocos:
 
 ## Volume de cada música (`Loudness.h`)
 
-Duas músicas com o mesmo pico podem soar com volumes bem diferentes. Para que todas toquem na mesma altura, `LoudnessMeter` mede o volume como o ouvido percebe, em **LUFS**, e `gainToTarget` diz quantos dB pôr no volume fixo da faixa para chegar ao alvo de **−14 LUFS** (`kTargetLufs`). Quem aplica o ganho é a montagem da mixagem, não este módulo.
+Duas músicas com o mesmo pico podem soar com volumes bem diferentes. Para que todas toquem na mesma altura, `LoudnessMeter` mede o volume como o ouvido percebe, em **LUFS**, e `gainToTarget` diz quantos dB pôr no volume fixo da faixa para chegar ao alvo de **−14 LUFS** (`kTargetLufs`). A importação mede enquanto grava o WAV e devolve o ganho em `ImportResult::gainDb`. Quem o aplica é a Sala, ao montar a música ([ADR 0010](../docs/adr/0010-fila-da-sala.md)).
 
 A conta é a da norma [ITU-R BS.1770-4](https://www.itu.int/rec/R-REC-BS.1770-4-201510-S/en): um filtro dá menos peso aos graves e mais aos agudos, como o ouvido, e a música é medida em blocos de 400 ms, um a cada 100 ms. Ficam de fora os blocos em silêncio (−70 LUFS ou menos) e os que estão 10 LU ou mais abaixo da média, para que uma introdução baixa não mude o resultado. Os testes usam os sinais da EBU Tech 3341, com a tolerância dela (0,1 LU).
 

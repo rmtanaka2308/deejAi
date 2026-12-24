@@ -1,5 +1,6 @@
 #pragma once
 
+#include "Loudness.h"
 #include "PlatformFile.h"
 
 #include <cstddef>
@@ -26,6 +27,10 @@ class WavWriter
 
     bool open(const std::filesystem::path &targetPath, int sampleRate, int channels, std::uint64_t rf64ThresholdBytes,
               std::optional<std::uint64_t> failWriteAfterBytes, std::string &errorMessage);
+
+    // Call it right after open(), to know in the end how loud everything written is, silence included.
+    void measureLoudness();
+    Loudness loudness() const;
 
     bool writeInterleavedFrames(const float *interleavedSamples, std::size_t frameCount, std::string &errorMessage);
     bool writeSilenceFrames(std::int64_t frameCount, std::string &errorMessage);
@@ -59,6 +64,7 @@ class WavWriter
 
     AtomicTempFile file_;
     std::vector<std::uint8_t> writeBuffer_;
+    std::optional<LoudnessMeter> meter_;
     int sampleRate_ = 0;
     int channels_ = 0;
     std::int64_t framesWritten_ = 0;

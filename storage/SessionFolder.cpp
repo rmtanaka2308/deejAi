@@ -1,0 +1,93 @@
+#include "SessionFolder.h"
+
+#include "PathUtils.h"
+#include "StorageTypes.h"
+
+#include <algorithm>
+#include <optional>
+#include <system_error>
+#include <vector>
+
+namespace deejai::storage
+{
+namespace
+{
+// Empty if the folder could not be listed to the end.
+std::optional<std::vector<std::filesystem::path>> entriesOf(const std::filesystem::path &dir)
+{
+    std::vector<std::filesystem::path> entries;
+    std::error_code ec;
+    for (std::filesystem::directory_iterator it(toNativeLongPath(dir), ec), end; !ec && it != end; it.increment(ec))
+        entries.push_back(it->path());
+    if (ec)
+        return std::nullopt;
+    return entries;
+}
+
+// No projeto.json, which means that the person saved it, no backups/, which could recover it, and nothing that
+// came from anywhere else.
+bool holdsOnlyWorkFiles(const std::filesystem::path &dir)
+{
+    const auto entries = entriesOf(dir);
+    return entries && std::ranges::all_of(*entries, [](const std::filesystem::path &entry) {
+               const auto name = tryPathToUtf8(entry.filename());
+               return name == kMediaDirName || name == kStemsDirName || name == kCacheDirName;
+           });
+}
+
+std::shared_ptr<FolderLock> createAndLock(const std::filesystem::path &dir)
+{
+    // Another window may be cleaning up, and it looks only at folders named with an id. This one gets its name
+    // after the lock, which goes with it, so nobody ever takes it for an old one.
+    auto unnamed = dir;
+    unnamed += ".new";
+    std::error_code ec;
+    createDirectoriesLong(unnamed, ec);
+    auto lock = FolderLock::acquire(unnamed, nullptr).lock;
+    std::filesystem::rename(toNativeLongPath(unnamed), toNativeLongPath(dir), ec);
+    if (!ec)
+        return lock;
+    // Something that looks into new folders, such as an antivirus, can hold it for a moment.
+    removeFileLong(unnamed, ec);
+    createDirectoriesLong(dir, ec);
+    return FolderLock::acquire(dir, nullptr).lock;
+}
+} // namespace
+
+SessionFolder::SessionFolder(const std::filesystem::path &dir)
+    : lock_(createAndLock(dir)), cleaning_([this, root = dir.parent_path()] {
+          try
+          {
+              removeOldSessions(root, closing_);
+          }
+          catch (...)
+          {
+              // Whatever is left waits for the next time the app opens.
+          }
+      })
+{
+}
+
+SessionFolder::~SessionFolder()
+{
+    closing_ = true;
+    cleaning_.join();
+}
+
+void removeOldSessions(const std::filesystem::path &root, const std::atomic<bool> &closing)
+{
+    for (const auto &dir : entriesOf(root).value_or(std::vector<std::filesystem::path>{}))
+    {
+        if (closing)
+            return;
+        const auto name = tryPathToUtf8(dir.filename());
+        std::error_code ec;
+        if (!name || !isValidUuid(*name) || classifyEntryNoFollow(dir, ec) != EntryKind::Directory)
+            continue;
+        // Looks inside only with the lock, because the window that had it may have just saved the project.
+        const auto lock = FolderLock::acquire(dir, nullptr).lock;
+        if (lock != nullptr && holdsOnlyWorkFiles(dir))
+            removeAllLong(dir, ec);
+    }
+}
+} // namespace deejai::storage
