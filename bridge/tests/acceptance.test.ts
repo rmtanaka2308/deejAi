@@ -1651,6 +1651,14 @@ test('Sobras de uma queda somem na abertura seguinte, sem tocar no que esta em u
       writeFileSync(join(root, name, 'leia.txt'), 'meu')
     }
 
+    // What the other copy has just before it starts an agent: no process inside holds the folder yet.
+    const justCreated = sample.replace(`${crashed.child.pid}`, `${other.child.pid}`)
+    assert.notEqual(justCreated, sample)
+    cpSync(join(root, sample), join(root, justCreated), { recursive: true })
+    const marker = join(root, justCreated, 'deejai-bridge.json')
+    writeFileSync(marker, readFileSync(marker, 'utf8').replace(`${crashed.child.pid}`, `${other.child.pid}`))
+    inUse.push(justCreated)
+
     // Links are never followed: one inside a leftover, and one that passes for a leftover.
     const linked = join(outside, 'musicas')
     cpSync(join(root, sample), linked, { recursive: true })
@@ -1667,6 +1675,7 @@ test('Sobras de uma queda somem na abertura seguinte, sem tocar no que esta em u
     await next.exited
     for (const name of personal) assert.equal(readFileSync(join(root, name, 'leia.txt'), 'utf8'), 'meu')
     for (const name of inUse) assert.ok(existsSync(join(root, name)), `${name} esta em uso`)
+    assert.ok(existsSync(marker))
     assert.deepEqual(readdirSync(linked), linkedFiles)
     assert.ok(existsSync(join(root, linkName, 'leia.txt')))
     await other.request('ping', { op: 'ping' })
