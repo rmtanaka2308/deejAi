@@ -704,6 +704,10 @@ export type RoomSong = {
   bpm?: number
 }
 
+export type RoomSongReading = {
+  progress?: number
+}
+
 export type RoomQueuedSong = {
   id: string
   name: string
@@ -712,6 +716,13 @@ export type RoomQueuedSong = {
   bpm?: number
   ready: boolean
   blocked?: string
+  reading?: RoomSongReading
+}
+
+export type RoomReading = {
+  revision: Index
+  songId: string
+  progress: number
 }
 
 export type RoomMix = {
@@ -725,6 +736,7 @@ export type RoomPlayback = {
   state: TransportState
   song: RoomSong
   startSample: Index
+  endSample: Index
   mix?: RoomMix
 }
 
@@ -746,6 +758,7 @@ export type RoomStatus = {
   revision: Index
   blocked: RoomBlocked
   playback?: RoomPlayback
+  played?: Array<RoomSong>
   queue: Array<RoomQueuedSong>
   notices: Array<RoomNotice>
 }

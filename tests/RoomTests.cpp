@@ -765,9 +765,31 @@ TEST_CASE("The screen follows how much of a file was read, without a new state a
     REQUIRE(sala.changes == changes);
     REQUIRE(sala.room->state() == state);
 
+    // The same progress is not told again, and the one of another job says nothing about this file.
+    const auto other = sala.jobs->start({.run = [](JobContext &context) -> JobOutcome {
+        context.setProgress(0.1);
+        while (!context.cancelRequested())
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        return JobCancelled{};
+    }});
+    REQUIRE(sala.waitUntil([&] { return sala.jobs->list().back().progress == 0.1; }));
+    REQUIRE(sala.room->readingProgress() == 0.75);
+    REQUIRE(sala.steps == 4);
+    REQUIRE(sala.jobs->cancel(std::get<Id>(other)));
+
+    // A new state already has the progress, so it does not go apart too.
+    part = 0.8;
+    REQUIRE(sala.waitUntil([&] {
+        if (sala.room->readingProgress() == 0.8)
+            return true;
+        REQUIRE_FALSE(sala.room->move(sala.room->state().queue.back().song.id, first().song.id));
+        return false;
+    }));
+    REQUIRE(sala.steps == 4);
+
     // It never goes back, and it goes away with the song, which can play now.
     part = 1;
-    double last = 0.75;
+    double last = 0.8;
     REQUIRE(sala.waitUntil([&] {
         if (sala.room->state().playback)
             return true;
@@ -818,6 +840,7 @@ TEST_CASE("A song that is no longer heard joins the ones that played, and going 
         sala.hear();
     // It is still heard.
     shows({}, "a", {"c"});
+    REQUIRE(sala.room->state().playback->endSample == 8 * rate);
     sala.hearChange(0.5f, 0.2f, 4);
     shows({"a"}, "b", {"c"});
     // It cannot change any more, for the same reason as before.

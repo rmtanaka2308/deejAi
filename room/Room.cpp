@@ -111,7 +111,7 @@ struct Room::Impl
     JobManager &jobs;
     Transport &transport;
     const SongAnalyses &analyses;
-    const std::function<void()> changed;
+    const std::function<void()> changed, progressed;
 
     // By entry of the queue.
     std::map<Id, Memory> memory;
@@ -121,7 +121,11 @@ struct Room::Impl
     struct
     {
         Id entry, job;
+        // Absent until the job tells it, and for good when the file does not say its length.
+        std::optional<double> progress;
     } reading;
+    // What the screen knows of readingProgress(), either from the state or from `progressed`.
+    std::optional<double> toldProgress;
     // The revision and the number of settled songs for which follow() has nothing left to do.
     std::optional<std::pair<std::uint64_t, std::size_t>> followed;
     std::vector<Shown> notices;
@@ -142,8 +146,9 @@ struct Room::Impl
     std::optional<HistoryKey> historyKey;
     std::optional<std::string> undoBlocked, redoBlocked;
 
-    Impl(CommandBus &b, JobManager &j, Transport &t, const SongAnalyses &a, std::function<void()> c)
-        : bus(b), jobs(j), transport(t), analyses(a), changed(std::move(c))
+    Impl(CommandBus &b, JobManager &j, Transport &t, const SongAnalyses &a, std::function<void()> c,
+         std::function<void()> p)
+        : bus(b), jobs(j), transport(t), analyses(a), changed(std::move(c)), progressed(std::move(p))
     {
     }
 
@@ -521,7 +526,7 @@ struct Room::Impl
             const auto started = jobs.start(ImportJob{known.path}, true);
             if (const auto *job = std::get_if<Id>(&started))
             {
-                reading = {entry.id, *job};
+                reading = {entry.id, *job, {}};
                 return;
             }
             leaveOut(entry.id, std::get<JobError>(started));
@@ -538,7 +543,11 @@ struct Room::Impl
     void jobChanged(const JobStatus &status)
     {
         if (!status.finished())
+        {
+            if (status.id == reading.job)
+                reading.progress = status.progress;
             return;
+        }
         if (status.kind == JobKind::AnalyzeMedia)
         {
             facts.clear();
@@ -795,12 +804,24 @@ struct Room::Impl
 
         started = timeline();
         std::erase_if(started.songs, [now = moment().now](const PlacedSong &song) { return song.start > now; });
+        const auto told = std::exchange(toldProgress, readingProgress());
         if (auto now = state(); now != published)
         {
             published = std::move(now);
             if (changed)
                 changed();
         }
+        else if (toldProgress && toldProgress != told && progressed)
+            progressed();
+    }
+
+    bool isBeingRead(const Id &entry) const
+    {
+        return !reading.job.empty() && reading.entry == entry;
+    }
+    std::optional<double> readingProgress() const
+    {
+        return isQueued(reading.entry) ? reading.progress : std::nullopt;
     }
 
     Song describe(const PlacedSong &song) const
@@ -827,12 +848,18 @@ struct Room::Impl
             playback.state = waiting ? Transport::State::playing : transport.status().state;
             playback.song = describe(song);
             playback.startSample = song.start;
+            playback.endSample = song.end;
+            auto played = current;
             if (const auto end = changeEnd(mix, current, when.now))
             {
+                const auto &leaving = mix.songs[--played];
                 playback.mix = {playback.song, song.start, *end};
-                playback.song = describe(mix.songs[current - 1]);
-                playback.startSample = mix.songs[current - 1].start;
+                playback.song = describe(leaving);
+                playback.startSample = leaving.start;
+                playback.endSample = leaving.end;
             }
+            for (std::size_t i = 0; i < played; ++i)
+                now.played.push_back(describe(mix.songs[i]));
         }
         for (const auto &entry : upcoming(when))
         {
@@ -840,6 +867,7 @@ struct Room::Impl
             const auto song = std::ranges::find(mix.songs, entry.id, &PlacedSong::entryId);
             queued.ready = song != mix.songs.end();
             queued.song = queued.ready ? describe(*song) : Song{entry.id, stem(entry.fileName), {}, {}, {}};
+            queued.reading = isBeingRead(entry.id);
             if (const auto error = cannotChange(entry.id, when))
                 queued.blocked = error->message;
             now.queue.push_back(std::move(queued));
@@ -851,8 +879,8 @@ struct Room::Impl
 };
 
 Room::Room(CommandBus &bus, JobManager &jobs, Transport &transport, const SongAnalyses &analyses,
-           std::function<void()> changed, std::function<void()>)
-    : impl_(std::make_unique<Impl>(bus, jobs, transport, analyses, std::move(changed)))
+           std::function<void()> changed, std::function<void()> progressed)
+    : impl_(std::make_unique<Impl>(bus, jobs, transport, analyses, std::move(changed), std::move(progressed)))
 {
 }
 Room::~Room() = default;
@@ -951,9 +979,8 @@ State Room::state() const
 {
     return impl_->state();
 }
-// Not written yet: the acceptance tests come first.
 std::optional<double> Room::readingProgress() const
 {
-    return {};
+    return impl_->readingProgress();
 }
 } // namespace deejai::room
