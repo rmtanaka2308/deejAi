@@ -14,6 +14,14 @@
 // when to use them and sends the commands.
 namespace deejai::room
 {
+// A curve of the bass and the EQ that it moves. One is no use without the other.
+struct BassCurve
+{
+    Effect eq;
+    std::vector<AutomationPoint> points;
+    bool operator==(const BassCurve &) const = default;
+};
+
 // One song is one track with one clip (ADR 0009).
 struct PlacedSong
 {
@@ -28,6 +36,12 @@ struct PlacedSong
     std::int64_t fileSamples = 0;
     // Where it is heard, in samples of the project. The end is exclusive.
     std::int64_t start = 0, end = 0;
+    // What a transition writes besides the clip. The curves belong to the track, in beats of the project, so they only
+    // follow the song because whoever moves it takes them along.
+    std::vector<AutomationPoint> volume{};
+    std::optional<BassCurve> bass{};
+    // The record of the change into the next song.
+    std::optional<Transition> transition{};
     bool operator==(const PlacedSong &) const = default;
 };
 
@@ -71,6 +85,11 @@ void arrange(Timeline &timeline, std::size_t settled, const Moment &moment, cons
 // Cuts the last settled song short, so that the next one enters as soon as it can. Then the others follow it.
 void skipToNext(Timeline &timeline, std::size_t settled, const Moment &moment, const MusicEnd &musicEnd);
 
+// Gives the song the speed, the curves and the record of `other`, without taking it out of its place.
+void soundLike(PlacedSong &song, const PlacedSong &other);
+
 // What turns the project from one timeline into the other.
 std::vector<Command> commandsBetween(const Timeline &before, const Timeline &after);
+// The project as those commands leave it. No song of the project may be missing from the timeline.
+ProjectSnapshot withSongs(ProjectSnapshot project, const Timeline &timeline);
 } // namespace deejai::room

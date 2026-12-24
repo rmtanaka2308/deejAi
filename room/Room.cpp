@@ -45,6 +45,11 @@ bool contains(const List &list, const Value &value, Projection projection = {})
     return std::ranges::find(list, value, projection) != list.end();
 }
 
+const Id &clipId(const PlacedSong &song)
+{
+    return song.clip.id;
+}
+
 CommandError refused(std::string reason)
 {
     return {ErrorCode::InvalidTarget, std::move(reason)};
@@ -277,6 +282,9 @@ struct Room::Impl
         song.name = item.title.empty() ? stem(entry.fileName) : item.title;
         song.volumeDb = learned == read.end() ? 0 : learned->second.gainDb;
         song.fileSamples = item.durationSamples;
+        // The history may lead to before the song was put in the mix, and its curves came after that.
+        if (const auto now = std::ranges::find(timeline().songs, known.clipId, clipId); now != timeline().songs.end())
+            soundLike(song, *now);
         return song;
     }
 
@@ -288,6 +296,10 @@ struct Room::Impl
         const auto before = readTimeline(from);
         Plan plan{{}, {}, {before.sampleRate, before.bpm, heard.songs}, {}};
         plan.mix.songs.resize(keep);
+        // The app only chose their place. How they sound is what a command asked for, and the history takes it back.
+        for (auto &song : plan.mix.songs)
+            if (const auto was = std::ranges::find(before.songs, song.clip.id, clipId); was != before.songs.end())
+                soundLike(song, *was);
         std::vector<Id> order;
         for (const auto &entry : from.queue)
             order.push_back(entry.id);
@@ -321,7 +333,7 @@ struct Room::Impl
         std::vector<Command> links;
         for (const auto &song : plan.mix.songs)
         {
-            if (contains(before.songs, song.clip.id, [](const PlacedSong &old) { return old.clip.id; }))
+            if (contains(before.songs, song.clip.id, clipId))
                 continue;
             const auto &mediaId = song.clip.mediaId;
             if (const auto known = read.find(mediaId);
@@ -616,22 +628,7 @@ struct Room::Impl
         const auto &queue = project().queue;
         if (!std::ranges::equal(queue, plan.queue, {}, &QueueEntry::id, &QueueEntry::id))
             return false;
-        for (const auto &song : plan.mix.songs)
-        {
-            const auto track = std::ranges::find(proposed.tracks, song.trackId, &Track::id);
-            if (track == proposed.tracks.end())
-            {
-                proposed.tracks.push_back({song.trackId, song.name, {song.volumeDb}, {}, {song.clip}});
-                continue;
-            }
-            const auto clip = std::ranges::find(track->clips, song.clip.id, &Clip::id);
-            if (clip == track->clips.end())
-                return false;
-            // The plan never changes the speed.
-            const auto speed = clip->speed;
-            *clip = song.clip;
-            clip->speed = speed;
-        }
+        proposed = withSongs(std::move(proposed), plan.mix);
         proposed.queue = plan.queue;
         const auto seen = [this](ProjectSnapshot shown) {
             for (auto &entry : shown.queue)
@@ -641,6 +638,9 @@ struct Room::Impl
                 return known != read.end() && known->second.own;
             });
             std::ranges::sort(shown.tracks, {}, &Track::id);
+            for (auto &track : shown.tracks)
+                std::ranges::sort(track.automation, {}, &AutomationCurve::param);
+            std::ranges::sort(shown.transitions, {}, &Transition::id);
             return shown;
         };
         return seen(project()) == seen(std::move(proposed));
