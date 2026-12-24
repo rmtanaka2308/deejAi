@@ -1210,6 +1210,15 @@ std::optional<CommandError> Room::remove(const Id &song)
     return impl_->remove(song);
 }
 
+Held Room::held() const
+{
+    return {};
+}
+std::variant<std::vector<Command>, CommandError> Room::assemble(const std::vector<Command> &, const ProjectSnapshot &)
+{
+    return CommandError{ErrorCode::InternalError, "Not written yet"};
+}
+
 void Room::retryNotice(const Id &notice)
 {
     const auto shown = std::ranges::find(impl_->notices, notice, [](const auto &item) { return item.notice.id; });
