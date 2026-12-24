@@ -1,6 +1,6 @@
 # Contrato de comandos v1
 
-O arquivo `v1.schema.json` usa JSON Schema 2020-12. A raiz descreve um pedido. Em `$defs` ficam também `Response`, `ChangeEvent`, `Job` e `ProjectSnapshot`. O CMake embute o esquema no motor.
+O arquivo `v1.schema.json` usa JSON Schema 2020-12. A raiz descreve um pedido. Em `$defs` ficam também `Response`, `ChangeEvent`, `Job`, `RoomStatus` e `ProjectSnapshot`. O CMake embute o esquema no motor.
 
 Na thread de mensagens, `handleRequest` recebe o barramento da sessão e texto JSON em UTF-8. O WebView chama `projectRequest` e escuta `projectChanged`. Cada pedido admite até 1 MiB e profundidade 32, com a raiz no nível zero. Chaves repetidas, caracteres NUL e amostras fora do intervalo inteiro seguro do JavaScript são recusados.
 
@@ -243,11 +243,54 @@ O seletor abre para um lugar por vez. As duas importações podem correr juntas.
 
 Para recuperar uma recarga, a tela guarda em `history.state` o UUID do projeto, os trabalhos pendentes por lugar e os nomes de arquivo e avisos por mídia. Guarda só o nome, sem o caminho de origem. Enquanto espera a resposta de `startJob`, registra os trabalhos já conhecidos para identificar o novo na lista. A montagem espera o resultado e a mídia no retrato. Depois de cada grupo, a tela relê o projeto antes de montar a próxima música. Trabalhos já tratados não voltam à fila ao desfazer ou recarregar.
 
+## Sala
+
+O C++ monta a mixagem da Sala e manda o estado pronto para desenhar ([ADR 0010](../docs/adr/0010-fila-da-sala.md)). A tela não junta projeto, análises e trabalhos: mostra o que chega e pede as ações. **Por enquanto** o app ainda não liga a Sala e recusa estes pedidos com `Unavailable`.
+
+```json
+{"op":"room","action":{"kind":"moveSong","songId":"s4","afterId":"s3"}}
+```
+
+| `action.kind` | O que faz | Campos |
+| --- | --- | --- |
+| `play`, `pause` | Toca e pausa | |
+| `next` | Passa para a próxima música no próximo ponto bom, daqui a alguns segundos | |
+| `addSongs`, `addFolder` | Abre a escolha de músicas ou de uma pasta | |
+| `addDragged` | Recebe os arquivos que a pessoa está arrastando. A página não vê o caminho deles, então envia este pedido quando o arraste entra nela | |
+| `moveSong` | Muda uma música de lugar na fila | `songId` e `afterId`, a música que fica logo antes dela. Sem `afterId`, ela vira a próxima |
+| `removeSong` | Tira uma música da fila | `songId` |
+| `retryNotice`, `dismissNotice` | Tenta de novo o que o aviso conta, ou fecha o aviso | `noticeId` |
+
+`readRoom` devolve o estado em `room`. Toda ação aceita também o devolve, já mudado. O evento `roomChanged` leva o mesmo objeto inteiro a cada mudança. Neste exemplo, uma música dá lugar à outra:
+
+```json
+{"revision":12,
+ "blocked":{"next":"A troca já começou."},
+ "playback":{"state":"playing","song":{"id":"s1","name":"Maré","artist":"Nina Sul","seconds":237,"bpm":120.5},"startSample":0,
+   "mix":{"to":{"id":"s2","name":"Lume"},"type":"crossfade","startSample":11232000,"endSample":11376000}},
+ "queue":[
+   {"id":"s3","name":"Brisa","seconds":232,"ready":true,"blocked":"A troca para esta música já vai começar."},
+   {"id":"s4","name":"pulso.mp3","ready":false}],
+ "notices":[
+   {"id":"n1","tone":"error","text":"Farol.wav não abriu.","actions":["retry","dismiss"]},
+   {"id":"n2","tone":"warning","text":"3 músicas não couberam na fila.","actions":["dismiss"]}]}
+```
+
+- `id` é do lugar na fila, não do arquivo, que pode estar nela duas vezes. `seconds` e `bpm` faltam enquanto o app ainda não os conhece.
+- `playback` traz a música que toca, ou a primeira que vai tocar, e falta enquanto nenhuma está pronta. `mix` só existe durante uma troca. `queue` é o que vem depois: de `song` ou, durante a troca, de `mix.to`.
+- `blocked` diz por que `play`, `next`, `undo` ou `redo` não pode acontecer agora. Sem o motivo, pode. Desfazer e refazer são os pedidos `undo` e `redo` de sempre.
+- **Posição:** não vem no estado, que não muda enquanto a música anda. Leia `sample` com `readTransport`: a posição na música é (`sample` − `startSample`) ÷ `sampleRate`.
+- **Ordem de chegada:** a resposta de uma ação e o evento podem chegar trocados. `revision` cresce a cada mudança, inclusive de uma sessão para outra com o app aberto, então ignore um estado com número menor ou igual ao que você já tem. Ela não tem relação com a revisão do projeto.
+- **Recusas:** aqui `error.message` já vem pronta para a pessoa ler, em português, ao contrário das outras operações. `error.path` é `action`, e nada mudou.
+- **Escolher músicas:** a resposta só vem quando a pessoa termina, com `room`, com `cancelled: true` se ela desistiu ou com `NotFound` se não havia nenhuma música no que ela escolheu. Pode haver mais de um pedido esperando, como soltar músicas enquanto uma pasta grande ainda é lida, e cada um recebe a sua resposta. Depois disso as músicas são lidas uma de cada vez, e o que não abrir vira um aviso.
+
+Quem envia o evento usa `encodeRoom`. Com a página escondida não é preciso guardar nada: ao reaparecer, chame `encodeRoom` de novo e envie o estado daquele momento.
+
 ## Seletor de arquivos
 
 `{"op":"chooseMediaFile"}` abre o seletor nativo e só responde quando a pessoa escolhe ou desiste: com `path` (caminho absoluto em UTF-8, pronto para o trabalho `import_media`) ou com `cancelled: true`. Um segundo pedido com o seletor aberto, ou um app sem seletor, recebe `Unavailable`.
 
-Por isso a ponte tem uma versão de `handleRequest` que responde por função de retorno. Ela responde na hora a todos os outros pedidos. O estado do seletor fica no `BridgeServices` da sessão. Se a sessão acabar com o seletor aberto, a resposta atrasada é descartada sem tocar no barramento.
+Por isso a ponte tem uma versão de `handleRequest` que responde por função de retorno. Ela responde na hora a todos os outros pedidos, menos aos que escolhem músicas para a [Sala](#sala). O estado do seletor fica no `BridgeServices` da sessão. Se a sessão acabar com o seletor aberto, a resposta atrasada é descartada sem tocar no barramento.
 
 ## Como acrescentar um comando
 

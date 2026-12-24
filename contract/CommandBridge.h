@@ -33,7 +33,9 @@ struct BridgeServices
         Drag,
     };
     // Lets the person choose songs for the Sala and calls back once on the message thread, with absolute paths in
-    // UTF-8. An empty list says that there was no song in what they chose, and nullopt that they gave up.
+    // UTF-8. An empty list says that there was no song in what they chose, and nullopt that they gave up. It can be
+    // called again before it answers, because reading a folder takes time. Whoever installs it makes sure that only
+    // one window opens at a time, and may answer in any order.
     std::function<void(SongSource, std::function<void(std::optional<std::vector<std::string>>)>)> chooseSongs;
     // Decides about each undo and redo that comes from outside. Without one, they always happen.
     HistoryReview reviewHistory;
@@ -46,7 +48,7 @@ struct BridgeServices
     };
     RoomSent roomSent;
 
-    // Kept by the bridge. A late answer from the picker sees that the services are gone.
+    // Kept by the bridge. A late answer from a picker sees that the services are gone.
     struct PickerState
     {
         bool open = false;
@@ -62,8 +64,8 @@ struct BridgeServices
 // These functions run on the message thread, with the caller's existing bus. Without a manager, the
 // requests about jobs are refused with JobUnavailable. Transport and picker requests are refused too.
 std::string handleRequest(CommandBus &bus, std::string_view request, JobManager *jobs = nullptr);
-// Replies once, synchronously except while the file picker is open. If the services are destroyed
-// first, the picker's answer is dropped without touching the bus.
+// Replies once, synchronously except while the person chooses a file or songs. If the services are
+// destroyed first, the late answer is dropped without touching the bus.
 void handleRequest(CommandBus &bus, std::string_view request, BridgeServices &services,
                    std::function<void(std::string)> reply);
 // A session may cache its immutable project ID to avoid copying every clip on each drag.

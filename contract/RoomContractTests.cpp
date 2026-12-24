@@ -5,6 +5,7 @@
 #include <catch2/catch_test_macros.hpp>
 #include <memory>
 #include <optional>
+#include <stdexcept>
 #include <string>
 #include <utility>
 #include <vector>
@@ -236,9 +237,6 @@ TEST_CASE("Songs that the person chooses, finds in a folder or drops go to the q
             REQUIRE(session.answers.empty());
         };
         begin();
-        // Another one would race the first for the window.
-        refused(session.ask(action), "Unavailable", "Termine primeiro a escolha de músicas que está aberta.");
-        REQUIRE(opened.size() == 1);
         // The page may do anything else meanwhile.
         CHECK(session.ask(readRoom)["ok"].boolean());
         session.answers.clear();
@@ -262,6 +260,33 @@ TEST_CASE("Songs that the person chooses, finds in a folder or drops go to the q
         CHECK(session.answers.size() == 1);
         CHECK(room.calls.empty());
     }
+}
+
+TEST_CASE("Each choice of songs gets its own answer, in any order", "[room]")
+{
+    // Someone may drop more songs while a big folder is still being read.
+    FakeRoom room;
+    Session session(&room);
+    std::vector<std::function<void(Paths)>> waiting;
+    session.services.chooseSongs = [&](Source, auto done) { waiting.push_back(std::move(done)); };
+    std::vector<std::string> answers;
+    for (const auto *kind : {"addFolder", "addDragged", "addSongs"})
+        handleRequest(session.bus, request(R"({"kind":")" + std::string(kind) + R"("})"), session.services,
+                      [&answers, kind](const std::string &text) {
+                          INFO(text);
+                          const auto answer = parse(text);
+                          REQUIRE(answer["ok"].boolean());
+                          answers.push_back(kind + (answer.has("cancelled")
+                                                        ? std::string(" cancelled")
+                                                        : ": " + answer["room"]["notices"].array()[0]["text"].str()));
+                      });
+    REQUIRE(waiting.size() == 3);
+    REQUIRE(answers.empty());
+    waiting[1](Paths({"C:/dropped.mp3"}));
+    waiting[2](std::nullopt);
+    waiting[0](Paths({"C:/folder.mp3"}));
+    CHECK(answers == std::vector<std::string>{"addDragged: add C:/dropped.mp3", "addSongs cancelled",
+                                              "addFolder: add C:/folder.mp3"});
 }
 
 TEST_CASE("Songs chosen after the session closed go nowhere", "[room]")
@@ -294,6 +319,11 @@ TEST_CASE("Without a Sala, its requests are refused with a message ready to show
     // The Sala exists, but nothing here can open files.
     FakeRoom room;
     Session closed(&room);
-    refused(closed.ask(request(R"({"kind":"addSongs"})")), "Unavailable", "Não dá para escolher músicas agora.");
+    const std::string noChooser = "Não dá para escolher músicas agora.";
+    refused(closed.ask(request(R"({"kind":"addSongs"})")), "Unavailable", noChooser);
+    // What the system said would mean nothing to the person.
+    closed.services.chooseSongs = [](Source, auto) { throw std::runtime_error("0x80070005"); };
+    refused(closed.ask(request(R"({"kind":"addSongs"})")), "InternalError", noChooser);
+    CHECK(room.calls.empty());
 }
 } // namespace

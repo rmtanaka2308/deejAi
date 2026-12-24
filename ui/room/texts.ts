@@ -1,4 +1,4 @@
-import type { CurrentTransition, TransitionType } from './state'
+import type { Transition, TransitionType } from './state'
 
 /** `name` stands alone. `short` goes after the word "Transição" in the queue. In the order of the editor. */
 export const transitions: Record<TransitionType, { name: string, short: string, help: string }> = {
@@ -21,12 +21,12 @@ export const suggestionsOff = 'Sugestões desligadas. A fila continua em ordem a
 
 export const seconds = (count: number) => count + (count === 1 ? ' segundo' : ' segundos')
 
-export function longTransition(transition: CurrentTransition) {
+export function longTransition(transition: Transition) {
   const { name } = transitions[transition.type]
   return transition.seconds ? name + ' · ' + seconds(transition.seconds) : name
 }
 
-export function shortTransition(transition: CurrentTransition) {
+export function shortTransition(transition: Transition) {
   const { short } = transitions[transition.type]
   return transition.seconds ? short + ' · ' + transition.seconds + ' s' : short
 }

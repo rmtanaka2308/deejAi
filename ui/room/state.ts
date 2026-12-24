@@ -27,9 +27,6 @@ export type Song = {
   bpm?: number
 }
 
-/** The one going on, as part of `Playback`. Its beats are not on the screen, so they may be missing. */
-export type CurrentTransition = Omit<Transition, 'beats'> & Partial<Pick<Transition, 'beats'>>
-
 /** The id is of the place in the queue, so the same file can be there twice. */
 export type QueuedSong = Song & {
   /** Read, analysed and prepared: it can play as soon as its turn comes. */
@@ -51,7 +48,7 @@ export type Playback = {
   /** Loudness from 0 to 1 along the song, or along the transition during `mix`. Without it, a plain bar. */
   peaks?: number[]
   /** Present from the start to the end of a transition. `song` is on its way out and `to` on its way in. */
-  mix?: { to: Song, transition: CurrentTransition, elapsed: number, total: number }
+  mix?: { to: Song, transition: Transition, elapsed: number, total: number }
 }
 
 export type Notice = {
@@ -81,10 +78,9 @@ export type TransitionChoice = {
   blocked?: string
 }
 
-/** What is missing here is missing on the screen too, so a part appears as soon as the engine has it. */
 export type RoomState = {
-  /** Missing while projects cannot be opened or saved. Without a name, the project was never saved. */
-  project?: { name?: string, unsaved: boolean }
+  /** Without a name, the project was never saved. */
+  project: { name?: string, unsaved: boolean }
   /** Why each action cannot happen now. A missing key means it can. */
   blocked: { play?: string, next?: string, undo?: string, redo?: string }
   /** The song that is playing, or that plays first. Missing while no song is ready. */
@@ -92,12 +88,7 @@ export type RoomState = {
   /** What comes after `playback.song`, or after `playback.mix.to` during a transition, in order. */
   queue: QueuedSong[]
   notices: Notice[]
-  /** Missing while there are no suggestions, on or off. */
-  suggestionsOn?: boolean
-  /** The app chooses the order of the queue. */
-  automaticOrder?: boolean
-  /** Files are being dragged over the page. It stays until they are dropped or leave, also outside the page's sight. */
-  dropping?: boolean
+  suggestionsOn: boolean
   /** The next song the app proposes. It disappears as soon as it no longer holds. */
   suggestion?: Suggestion & { song: Song }
   /**
@@ -117,8 +108,6 @@ export type RoomAction =
   | { type: 'newProject' | 'openProject' | 'saveProject' | 'saveProjectAs' }
   | { type: 'undo' | 'redo' | 'play' | 'pause' | 'next' }
   | { type: 'addSongs' | 'addFolder' }
-  /** Files dragged from outside came in. Whoever handles it receives them, because the page cannot see their paths. */
-  | { type: 'addDragged' }
   /** The browser empties `data` when the call returns, so read it right away. */
   | { type: 'dropFiles', data: DataTransfer }
   /** `afterId` is the song that will be right before it. Without it, the song becomes the first. */

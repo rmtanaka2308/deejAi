@@ -160,28 +160,6 @@ it.each([1, 10, 100])('keeps whole names and all controls with %i songs', count 
   expect(css).not.toMatch(/ellipsis|line-clamp/)
 })
 
-it('hides each part that the state does not bring', () => {
-  const only = ({ blocked, playback, queue, notices }: RoomState): RoomState => ({ blocked, playback, queue, notices })
-  const page = show(only(playing.state))
-  for (const content of ['Sala', 'Desfazer', 'Refazer', 'Tocando agora', 'Fila · 3', 'Adicionar pasta…', 'Mover'])
-    expect(page.text).toContain(content)
-  expect(page.text).not.toMatch(/projeto|salv|sugest|ordem automática/i)
-  const nothing = show(only(empty.state)).text
-  expect(nothing).toContain('Arraste arquivos ou uma pasta para cá.')
-  expect(nothing).not.toMatch(/projeto|ordem/i)
-  // One part does not depend on another.
-  expect(show({ ...only(playing.state), automaticOrder: true }).text).toMatch(/Ordem automática(?!.*sugestões)/)
-})
-
-it('says that files are being dragged in, and is marked while the state says so', () => {
-  const page = show(playing.state)
-  expect(page.dragIn(['text/plain'])).toEqual([])
-  expect(page.dragIn(['Files'])).toEqual([{ type: 'addDragged' }])
-  const marked = /^<div class="[^"]*\bdropping\b/
-  expect(page.html).not.toMatch(marked)
-  expect(show({ ...playing.state, dropping: true }).html).toMatch(marked)
-})
-
 it('takes colors, spaces and sizes from the tokens only', () => {
   const used = [...css.matchAll(/var\((--[\w-]+)/g)].map(m => m[1])
   expect(used.length).toBeGreaterThan(20)
