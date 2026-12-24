@@ -337,6 +337,7 @@ it('asks the engine for what the screen asks', async () => {
     [{ type: 'dismissNotice', noticeId: 'n' }, { op: 'room', action: { kind: 'dismissNotice', noticeId: 'n' } }],
     [{ type: 'saveProject' }, { op: 'saveProject' }],
     [{ type: 'saveProjectAs' }, { op: 'saveProjectAs' }],
+    [{ type: 'answerSaveQuestion', answer: 'discard' }, { op: 'answerSaveQuestion', answer: 'discard' }],
     [{ type: 'undo' }, { op: 'undo' }],
     [{ type: 'redo' }, { op: 'redo' }],
   ]
@@ -456,6 +457,8 @@ it('shows why an action was refused, until the person dismisses it or does somet
     .toEqual(['Escolha outro lugar.'])
   expect(await texts({ type: 'saveProjectAs' }, Promise.resolve(failed('Unavailable', 'Não dá para salvar agora.'))))
     .toEqual(['Não dá para salvar agora.'])
+  expect(await texts({ type: 'answerSaveQuestion', answer: 'save' }, Promise.resolve(failed('SaveFailed', 'Escolha outro lugar.'))))
+    .toEqual(['Escolha outro lugar.'])
   expect(await texts({ type: 'play' }, Promise.reject(new Error('Lost'))))
     .toEqual(['Algo deu errado no deejAi. Tente de novo.'])
   // Giving up is not a refusal, and it takes the last one away.

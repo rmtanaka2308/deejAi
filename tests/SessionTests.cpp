@@ -1,5 +1,6 @@
 // Acceptance tests for F1-27, part 1: the session plays the project through the contract. Then those for F1-17, part 2:
-// the songs that play at another speed are prepared and heard by themselves. At last, those for saving (RF-01, #29).
+// the songs that play at another speed are prepared and heard by themselves. At last, those for saving (RF-01, #29)
+// and for closing without losing the mix (RNF-07, #214).
 #include "CommandBridge.h"
 #include "ImportJob.h"
 #include "Json.h"
@@ -285,9 +286,13 @@ struct Session
     // The answer comes later. Until then the app goes on, and `meanwhile` runs over and over.
     Json save(const char *op, const std::function<void()> &meanwhile = [] {})
     {
+        return save(Object{{"op", op}}, meanwhile);
+    }
+    Json save(const Object &request, const std::function<void()> &meanwhile)
+    {
         std::optional<Json> answer;
         copying = false;
-        handleRequest(bus, encode(Object{{"op", op}}), services, [&](const std::string &text) {
+        handleRequest(bus, encode(request), services, [&](const std::string &text) {
             INFO(text);
             REQUIRE_FALSE(answer);
             answer = parse(text);
@@ -1212,5 +1217,196 @@ TEST_CASE("A save that does not happen says why, and everything stays as it was"
     CHECK(session.saver->state() == ProjectState{"Minha versão", false, false});
     CHECK(file.loadFileAsString() == theirs);
     session.requireOpensAgain("Minha versão");
+}
+
+// The person closes the window. Counts how many times the app really went away.
+struct Closing : Session
+{
+    int closed = 0;
+
+    Closing()
+    {
+        openRoom();
+    }
+    void pressClose()
+    {
+        saver->leave([this] { ++closed; });
+    }
+    bool asking() const
+    {
+        return saver->state().asking;
+    }
+    Json answer(const char *choice, const std::function<void()> &meanwhile = [] {})
+    {
+        return save(Object{{"op", "answerSaveQuestion"}, {"answer", choice}}, meanwhile);
+    }
+    // The song goes into the queue at once, and its file is read later.
+    void add(const char *name)
+    {
+        const auto file = child("input").getChildFile(name);
+        writeConstantWav(file, levelA, rate);
+        room->add({file.getFullPathName().toStdString()});
+    }
+    void waitForSongs(std::size_t count)
+    {
+        REQUIRE(waitUntil([&] {
+            turn();
+            return bus.snapshot().tracks.size() == count;
+        }));
+    }
+};
+
+TEST_CASE("Closing only asks when something would be lost, and an empty mix is nothing to lose", "[close]")
+{
+    Closing session;
+    const auto asks = [&] {
+        const auto before = session.closed;
+        session.pressClose();
+        const bool asking = session.asking();
+        CHECK(session.closed == before + (asking ? 0 : 1));
+        if (asking)
+            session.answer("cancel");
+        CHECK_FALSE(session.asking());
+        return asking;
+    };
+    CHECK_FALSE(asks());
+
+    // Also before the file is read.
+    session.add("a.wav");
+    CHECK(asks());
+    session.waitForSongs(1);
+    CHECK(asks());
+    REQUIRE(session.ok(Object{{"op", "undo"}})["ok"].boolean());
+    session.waitForSongs(0);
+    CHECK(session.saver->state() == ProjectState{});
+    CHECK_FALSE(asks());
+
+    REQUIRE(session.ok(Object{{"op", "redo"}})["ok"].boolean());
+    session.waitForSongs(1);
+    CHECK(asks());
+    session.chosen = toPath(session.child("Fim de tarde"));
+    REQUIRE(session.save("saveProject")["ok"].boolean());
+    CHECK_FALSE(asks());
+    // The folder still has the song, so taking it out is a change like any other.
+    REQUIRE(session.ok(Object{{"op", "undo"}})["ok"].boolean());
+    session.waitForSongs(0);
+    CHECK(asks());
+}
+
+TEST_CASE("The app only closes after the answer, and it stays open when the mix was not saved", "[close]")
+{
+    Closing session;
+    session.add("a.wav");
+    session.waitForSongs(1);
+    session.finishJobs();
+    const auto before = session.filesIn("project");
+    const auto staysOpen = [&] {
+        session.turn();
+        CHECK_FALSE(session.asking());
+        CHECK(session.closed == 0);
+        CHECK(session.filesIn("project") == before);
+        CHECK(session.saver->state() == ProjectState{{}, true, false});
+    };
+    const auto press = [&] {
+        session.pressClose();
+        CHECK(session.closed == 0);
+        REQUIRE(session.asking());
+    };
+
+    // The page hears the question without asking, and later that it is gone. A second click on the X changes nothing.
+    press();
+    press();
+    session.turn();
+    const auto told = [&] { return session.roomEvents.back()["project"].has("asking"); };
+    CHECK(told());
+    CHECK(session.answer("cancel")["cancelled"].boolean());
+    staysOpen();
+    CHECK_FALSE(told());
+    // A late click finds no question.
+    CHECK(session.answer("discard")["cancelled"].boolean());
+    staysOpen();
+
+    SECTION("Without saving")
+    {
+        press();
+        CHECK(session.answer("discard")["ok"].boolean());
+        CHECK(session.closed == 1);
+        CHECK(session.asked == 0);
+        CHECK(session.filesIn("project") == before);
+    }
+    SECTION("Saving")
+    {
+        // The person gave up when the app asked where.
+        press();
+        CHECK(session.answer("save")["cancelled"].boolean());
+        CHECK(session.asked == 1);
+        staysOpen();
+
+        session.chosen = toPath(session.child("Fim de tarde"));
+        session.diskFull = true;
+        press();
+        const auto failed = session.answer("save");
+        INFO(encode(failed));
+        REQUIRE_FALSE(failed["ok"].boolean());
+        CHECK(failed["error"]["code"].str() == "SaveFailed");
+        CHECK(failed["error"]["message"].str() == "Não deu para salvar nesta pasta. Confira se há espaço no disco e se "
+                                                  "você pode gravar nela, ou escolha outro lugar.");
+        staysOpen();
+
+        session.diskFull = false;
+        session.holdCopy = true;
+        press();
+        const auto saved = session.answer("save", [&] {
+            // The question goes away at once, and the app is still there while it copies the songs.
+            CHECK_FALSE(session.asking());
+            CHECK(session.closed == 0);
+            if (!session.copying || !session.holdCopy)
+                return;
+            // Saving means keeping everything, also what changes in the meantime.
+            REQUIRE(session.bus.execute(SetVolumeCommand{"master", -3}).ok);
+            session.holdCopy = false;
+        });
+        INFO(encode(saved));
+        REQUIRE(saved["ok"].boolean());
+        CHECK(waitUntil([&] {
+            session.turn();
+            return session.closed == 1;
+        }));
+        session.requireOpensAgain("Fim de tarde");
+    }
+}
+
+TEST_CASE("Closing during a save waits for it, and only asks if something is still not saved", "[close]")
+{
+    enum class End
+    {
+        Whole,
+        ChangedMeanwhile,
+        Failed,
+    };
+    const auto end = GENERATE(End::Whole, End::ChangedMeanwhile, End::Failed);
+    CAPTURE(end);
+    Closing session;
+    session.add("a.wav");
+    session.waitForSongs(1);
+    session.chosen = toPath(session.child("Fim de tarde"));
+    session.diskFull = end == End::Failed;
+    session.holdCopy = true;
+    const auto saved = session.save("saveProject", [&] {
+        if (!session.copying || !session.holdCopy)
+            return;
+        session.pressClose();
+        CHECK_FALSE(session.asking());
+        CHECK(session.closed == 0);
+        if (end == End::ChangedMeanwhile)
+            REQUIRE(session.bus.execute(SetVolumeCommand{"master", -3}).ok);
+        session.holdCopy = false;
+    });
+    CHECK(saved["ok"].boolean() == (end != End::Failed));
+    session.turn();
+    CHECK(session.asking() == (end != End::Whole));
+    CHECK(session.closed == (end == End::Whole ? 1 : 0));
+    if (end == End::Whole)
+        session.requireOpensAgain("Fim de tarde");
 }
 } // namespace

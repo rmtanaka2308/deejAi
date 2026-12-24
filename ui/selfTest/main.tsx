@@ -4,6 +4,7 @@ import { createRoot } from 'react-dom/client'
 import { LiveRoom } from '../room/LiveRoom'
 import { Status } from '../Status'
 import { useConnection } from '../useConnection'
+import { testClosing } from './testClosing'
 import { testCommands } from './testCommands'
 import { testScreen } from './testScreen'
 import '../app.css'
@@ -32,7 +33,10 @@ function SelfTest() {
     const look = setInterval(() => {
       if (commandsOk && !document.body.innerText.includes('Comece com suas músicas')) return
       clearInterval(look)
-      window.__JUCE__.backend.emitEvent('interfaceReady', { version, status, commandsOk, screen })
+      const tell = (problems: string[]) =>
+        window.__JUCE__.backend.emitEvent('interfaceReady', { version, status, commandsOk, screen: problems })
+      if (commandsOk) testClosing().then(() => tell(screen), error => tell([...screen, `closing - stopped by ${error}`]))
+      else tell(screen)
     }, 20)
     return () => clearInterval(look)
   }, [commandsOk, screen])

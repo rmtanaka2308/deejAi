@@ -354,11 +354,19 @@ O C++ monta a mixagem da Sala e manda o estado pronto para desenhar ([ADR 0010](
 {"project":{"name":"Fim de tarde","unsaved":true,"saving":false}}
 ```
 
-- `name` é o nome da pasta, e falta enquanto o projeto nunca foi salvo. `unsaved` diz que fechar agora perderia algo: é falso em um projeto novo em que ninguém fez nada. `saving` dura até os arquivos estarem no disco.
+- `name` é o nome da pasta, e falta enquanto o projeto nunca foi salvo. `unsaved` diz que fechar agora perderia algo: é falso em um projeto que nunca foi salvo e não tem nenhuma música, mesmo que já tenha tido. `saving` dura até os arquivos estarem no disco.
 - A resposta só vem no fim, com `room`, com `cancelled: true` se a pessoa desistiu ou com `SaveFailed`. A mensagem já vem pronta para ela ler, em português, e nada mudou. Copiar as músicas leva tempo, e a página pode pedir qualquer outra coisa enquanto espera. Só um segundo salvamento é recusado.
 - Salvar não é edição: não muda a revisão do projeto nem entra no desfazer. O que muda durante o salvamento continua em `unsaved`.
 
-Quem salva é `ProjectControl` (`BridgeServices::project`). No app é o `ProjectSaver`, que também faz a cópia automática.
+Antes de fechar com algo não salvo, o app pergunta. Enquanto espera, `project` traz também `"asking":true`, e a página mostra a pergunta. A resposta é `{"op":"answerSaveQuestion","answer":"save"}`, com `save`, `discard` ou `cancel`:
+
+- **`save`** salva e fecha, e responde como `saveProject`. Se algo mudar durante o salvamento, o app salva de novo antes de fechar. Se a pessoa desistir de escolher o lugar ou se salvar falhar, o app continua aberto.
+- **`discard`** fecha sem salvar, e **`cancel`** fica, com `cancelled: true` na resposta.
+- A pergunta sai do estado assim que é respondida. Uma resposta atrasada, sem pergunta aberta, vale como `cancel`.
+
+Se a página não mostrar a pergunta, um segundo X abre a mesma pergunta em uma janela do sistema. Para saber se ela está na tela, o app procura `role="alertdialog"` na página.
+
+Quem salva é `ProjectControl` (`BridgeServices::project`). No app é o `ProjectSaver`, que também faz a cópia automática e decide quando perguntar (`leave`).
 
 Quem envia os eventos usa `encodeRoom` e `encodeRoomReading`, que devolve um texto vazio quando não há o que enviar. Com a página escondida não é preciso guardar nada: ao reaparecer, chame `encodeRoom` de novo e envie o estado daquele momento, que já traz o progresso.
 

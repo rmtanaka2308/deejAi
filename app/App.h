@@ -85,6 +85,13 @@ class App : public juce::JUCEApplication, private juce::AsyncUpdater
     virtual void chooseProjectFolder(const std::string &suggestedName,
                                      std::function<void(std::optional<std::filesystem::path>)> done);
     virtual JobManager::Preparation prepareSelfTestJob(const SelfTestJob &job);
+    // The question of the page before closing, in a window of the system, for when the page does not show it.
+    virtual void askOutsideThePage(std::function<void(ProjectControl::Choice)> done);
+    // Still finding out if the page shows the question.
+    bool lookingForQuestion() const
+    {
+        return questionLooks > 0;
+    }
 
     // Of the open project, until shutdown().
     CommandBus &bus() const;
@@ -97,11 +104,16 @@ class App : public juce::JUCEApplication, private juce::AsyncUpdater
     void startJobManager();
     void startRoom();
     void updateRoom();
+    // The X of the window, Alt+F4 and the taskbar. When Windows shuts down, JUCE calls systemRequestedQuit() instead,
+    // which closes without asking, because Windows does not wait for an answer.
+    void closePressed();
+    void lookForQuestion();
+    void warn(const char *title, const juce::String &message, std::function<void(int)> closed);
     void jobChanged(const JobStatus &status);
     void handleAsyncUpdate() override;
 
     const PageFiles pageFiles;
-    juce::ScopedMessageBox messageBox;
+    juce::ScopedMessageBox messageBox, questionBox;
     ObserverToken observer = 0;
     // Outlives everything that reads or writes in it.
     std::unique_ptr<storage::SessionFolder> sessionFolder;
@@ -121,6 +133,10 @@ class App : public juce::JUCEApplication, private juce::AsyncUpdater
     // Only how much of the file being read is done.
     bool roomProgressed = false;
     juce::TimedCallback roomClock{[this] { updateRoom(); }};
+    // The person has a question to answer, in the page or in `questionBox`.
+    bool questionOpen = false;
+    int questionLooks = 0;
+    juce::TimedCallback questionClock{[this] { lookForQuestion(); }};
     // Destroyed before the bus, so a late picker answer is dropped.
     BridgeServices services;
     std::unique_ptr<juce::FileChooser> chooser, folderChooser;

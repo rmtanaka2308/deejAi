@@ -846,6 +846,15 @@
       "required": ["op"],
       "additionalProperties": false
     },
+    "AnswerSaveQuestionRequest": {
+      "type": "object",
+      "properties": {
+        "op": { "const": "answerSaveQuestion" },
+        "answer": { "type": "string", "enum": ["save", "discard", "cancel"] }
+      },
+      "required": ["op", "answer"],
+      "additionalProperties": false
+    },
     "ReadRoomRequest": {
       "type": "object",
       "properties": {
@@ -877,7 +886,8 @@
         { "$ref": "#/$defs/ReadRoomRequest" },
         { "$ref": "#/$defs/RoomRequest" },
         { "$ref": "#/$defs/SaveProjectRequest" },
-        { "$ref": "#/$defs/SaveProjectAsRequest" }
+        { "$ref": "#/$defs/SaveProjectAsRequest" },
+        { "$ref": "#/$defs/AnswerSaveQuestionRequest" }
       ]
     },
     "Mixer": {
@@ -1553,7 +1563,8 @@
       "properties": {
         "name": { "type": "string" },
         "unsaved": { "type": "boolean" },
-        "saving": { "type": "boolean" }
+        "saving": { "type": "boolean" },
+        "asking": { "const": true }
       },
       "required": ["unsaved", "saving"],
       "additionalProperties": false
