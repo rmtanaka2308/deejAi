@@ -9,7 +9,7 @@ A Sala é toda em CSS próprio. As próximas telas (a pergunta ao fechar, o edit
 ## Decisão
 - Os componentes são copiados do shadcn/ui para `ui/components` e simplificados: fica só o que a tela usa. O comportamento (foco, teclado e leitor de tela) vem do Base UI, e o visual, do Tailwind.
 - **Base UI, e não Radix:** é o padrão do shadcn/ui desde julho de 2026. Com as regras de segurança da nossa página, o Radix teve um estilo bloqueado e, em um diálogo aberto sem botão próprio, não devolveu o foco ao fechar.
-- `ui/components/theme.css` é o único lugar que liga os nomes do shadcn/ui aos nossos [tokens](../design/tokens.css). O tema do Tailwind não entra, então uma classe fora dos tokens não desenha nada.
+- `ui/components/theme.css` é o único lugar que liga os nomes do shadcn/ui aos nossos [tokens](../design/tokens.css). O tema do Tailwind não entra: cores, espaços, letras, cantos e tempos só vêm dos tokens, e uma classe com outro valor não desenha nada ou é recusada pelo teste. São livres a posição, a ordem na pilha (`z-50`), a altura do conteúdo (`h-fit`) e a largura de texto em `ch`, que a Sala também usa.
 - A Sala fica isolada: o reset do Tailwind não entra, um reset pequeno vale só para o que tem `data-slot`, e só as classes escritas em `ui/components` são geradas.
 
 ### Como trazer o próximo componente

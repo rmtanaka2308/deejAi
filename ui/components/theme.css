@@ -2,7 +2,7 @@
    How it works and how to bring the next component: docs/adr/0011-shadcn-ui-nas-telas-novas.md. */
 @import "../../docs/design/tokens.css";
 @layer base, utilities;
-/* Without the reset and the theme of Tailwind: a class that is not below draws nothing. */
+/* Without the reset and the theme of Tailwind: a color, space, letter, corner or time that is not below draws nothing. */
 @import "tailwindcss/utilities.css" layer(utilities) source(none);
 @source "./*.tsx";
 

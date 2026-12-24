@@ -59,9 +59,14 @@ export async function testSaveQuestion() {
     check(said('aria-describedby') === 'Se não salvar, você perde o que mudou.', 'A reader does not hear the explanation')
     check(opener.closest('[aria-hidden=true], [inert]'), 'A reader still finds the Sala behind the question')
 
-    // The person sees where the focus is without having touched the keyboard.
-    const ring = getComputedStyle(button('Cancelar')!)
-    check(ring.outlineStyle === 'solid' && parseFloat(ring.outlineWidth) >= 2, 'The focus on Cancelar is not visible')
+    // Who opened it with the mouse also sees where the focus is, although :focus-visible does not hold for them.
+    const cancel = button('Cancelar')!
+    box.focus()
+    cancel.focus({ preventScroll: true, focusVisible: false } as FocusOptions)
+    const ring = getComputedStyle(cancel)
+    // A window behind the others, as in the CI of Linux, draws no focus: there :focus holds for nothing on the page.
+    if (document.hasFocus())
+      check(ring.outlineStyle === 'solid' && parseFloat(ring.outlineWidth) >= 2, 'The focus on Cancelar is not visible')
 
     // Nothing behind it answers to the mouse or to the keys.
     const corner = document.elementFromPoint(1, 1) as HTMLElement
@@ -84,7 +89,9 @@ export async function testSaveQuestion() {
     const sheets = [...document.styleSheets].flatMap(sheet => [...sheet.cssRules]).map(rule => rule.cssText).join('\n')
     const classes = [...document.querySelectorAll('[data-slot]')].flatMap(element => [...element.classList])
     check(classes.length, 'The question has no style')
-    for (const name of classes) check(sheets.includes('.' + CSS.escape(name)), 'No rule for the class ' + name)
+    // The name has to end there: .border-input is not a rule for border.
+    for (const name of classes)
+      check(sheets.split('.' + CSS.escape(name)).slice(1).some(rest => !/^[\w\\-]/.test(rest)), 'No rule for the class ' + name)
 
     const ways: [SaveAnswer, () => void][] = [
       ['cancel', () => press(document.activeElement!, 'Escape')],
