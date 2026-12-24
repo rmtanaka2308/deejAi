@@ -218,6 +218,25 @@ struct CommandBus::Impl
         return count;
     }
 
+    // Takes the trip one edit of the person further, with the automatic steps that came after it. Returns false when
+    // there is no other edit that way.
+    bool extend(Trip &trip, bool back) const
+    {
+        if (back)
+        {
+            // Here the automatic steps come first.
+            const auto automatic = automaticAtEnd(done, trip.back);
+            if (trip.back + automatic == done.size())
+                return false;
+            trip.back += automatic + 1;
+            return true;
+        }
+        if (trip.forward == undone.size())
+            return false;
+        trip.forward += 1 + automaticAtEnd(undone, trip.forward + 1);
+        return true;
+    }
+
     // These two move the project and leave the lists alone, so one takes the other back.
     void go(const Trip &trip)
     {
@@ -263,18 +282,37 @@ struct CommandBus::Impl
         return affectedIds;
     }
 
-    CommandResult travel(const Trip &trip, const HistoryReview &review)
+    CommandResult travel(bool back, const HistoryReview &review)
     {
+        const auto nothingLeft = [&] {
+            return CommandResult::failure(ErrorCode::OutOfRange, back ? "Nothing to undo" : "Nothing to redo",
+                                          revision);
+        };
+        Trip trip{back ? 0 : provisional, 0};
+        if (!extend(trip, back))
+        {
+            closeTransactionState();
+            return nothingLeft();
+        }
         HistoryDecision decision;
         if (review)
         {
             const auto current = schema::readSnapshot(root);
-            go(trip);
-            const auto proposed = schema::readSnapshot(root);
-            // The review runs on the project as it was, so a refusal or an exception needs no repair.
-            comeBack(trip);
-            CallbackGuard guard(*this);
-            decision = review(current, proposed);
+            for (;;)
+            {
+                go(trip);
+                const auto proposed = schema::readSnapshot(root);
+                // The review runs on the project as it was, so a refusal or an exception needs no repair.
+                comeBack(trip);
+                {
+                    CallbackGuard guard(*this);
+                    decision = review(current, proposed);
+                }
+                if (decision.refusal || !decision.skip)
+                    break;
+                if (!extend(trip, back))
+                    return nothingLeft();
+            }
         }
         if (decision.refusal)
             return CommandResult::failure(ErrorCode::HistoryRefused, std::move(*decision.refusal), revision);
@@ -496,12 +534,7 @@ CommandResult CommandBus::undo(const HistoryReview &review)
     if (impl_->notifying)
         return CommandResult::failure(ErrorCode::ReentrancyNotAllowed, "Cannot undo while notifying observers",
                                       impl_->revision);
-    if (!canUndo())
-    {
-        impl_->closeTransactionState();
-        return CommandResult::failure(ErrorCode::OutOfRange, "Nothing to undo", impl_->revision);
-    }
-    return impl_->travel({Impl::automaticAtEnd(impl_->done, 0) + 1, 0}, review);
+    return impl_->travel(true, review);
 }
 
 CommandResult CommandBus::redo(const HistoryReview &review)
@@ -509,12 +542,7 @@ CommandResult CommandBus::redo(const HistoryReview &review)
     if (impl_->notifying)
         return CommandResult::failure(ErrorCode::ReentrancyNotAllowed, "Cannot redo while notifying observers",
                                       impl_->revision);
-    if (!canRedo())
-    {
-        impl_->closeTransactionState();
-        return CommandResult::failure(ErrorCode::OutOfRange, "Nothing to redo", impl_->revision);
-    }
-    return impl_->travel({impl_->provisional, 1 + Impl::automaticAtEnd(impl_->undone, 1)}, review);
+    return impl_->travel(false, review);
 }
 
 int CommandBus::sampleRate() const
@@ -530,6 +558,11 @@ ProjectSnapshot CommandBus::snapshot() const
 std::optional<ProjectChanges> CommandBus::changes(std::size_t maxObjects) const
 {
     return impl_->notes.read(maxObjects);
+}
+
+bool CommandBus::onlyQueueChanged() const
+{
+    return impl_->notes.onlyQueue();
 }
 
 std::uint64_t CommandBus::revision() const noexcept

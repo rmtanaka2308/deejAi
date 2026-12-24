@@ -21,8 +21,13 @@ struct PlaybackSession::Impl
         : bus(session), manager(std::move(devices)), engine(std::move(resolve), 256, std::move(findStretched))
     {
         sync();
-        // Every change reaches the bus on the message thread, which is where the engine is updated.
-        observer = bus.addObserver([this](const ChangeEvent &) { sync(); });
+        // Every change reaches the bus on the message thread, which is where the engine is updated. The engine ignores
+        // the queue of the Sala, and going through the project for each song of a folder would add up. After a
+        // failure, any change is a new chance.
+        observer = bus.addObserver([this](const ChangeEvent &) {
+            if (!loaded || !bus.onlyQueueChanged())
+                sync();
+        });
     }
 
     ~Impl()
