@@ -523,9 +523,37 @@ TEST_CASE("An edit that only changes the queue of the Sala does not go through t
     REQUIRE(bus.undo().ok);
     REQUIRE(asked == before);
 
+    // The answer for the same project is another one now.
+    session.stretchedChanged();
+    REQUIRE(asked == before + 1);
     // The sound changes together with the queue.
     REQUIRE(bus.executeGroup("Both", {RemoveFromQueueCommand{b}, MoveClipCommand{clip, track, 4}}).ok);
-    REQUIRE(asked > before);
+    REQUIRE(asked == before + 2);
+}
+
+TEST_CASE("After the engine fails, any edit makes it try again, also one of the queue", "[session]")
+{
+    juce::ScopedJuceInitialiser_GUI gui;
+    CommandBus bus;
+    bool failing = false;
+    PlaybackSession session(
+        bus,
+        [&](const std::string &) {
+            if (failing)
+                throw std::runtime_error("The disk did not answer");
+            return fs::path{};
+        },
+        std::make_unique<TestManager>());
+    REQUIRE(session.status().outputReady);
+    failing = true;
+    REQUIRE(bus.execute(ImportMediaCommand{generateId(), "media/a.wav", "", rate}).ok);
+    REQUIRE_FALSE(session.status().outputReady);
+    REQUIRE(bus.execute(AddToQueueCommand{generateId(), "a.wav"}).ok);
+    REQUIRE_FALSE(session.status().outputReady);
+    failing = false;
+    REQUIRE(bus.execute(AddToQueueCommand{generateId(), "b.wav"}).ok);
+    REQUIRE(session.status().outputReady);
+    REQUIRE_FALSE(session.play());
 }
 
 TEST_CASE("Playing is refused as soon as the sound device stops by itself", "[session]")

@@ -99,6 +99,16 @@ HistoryReview addsOnTop(std::vector<Command> commands)
         return HistoryDecision{std::nullopt, commands};
     };
 }
+
+// Skips every result that is one of these projects, and answers `otherwise` for the others.
+HistoryReview skipsOver(std::vector<Steps> unseen, HistoryDecision otherwise = {})
+{
+    return [unseen, otherwise](const ProjectSnapshot &, const ProjectSnapshot &proposed) {
+        const bool skip = std::find(unseen.begin(), unseen.end(), stepsIn(proposed)) != unseen.end();
+        // What a skipped step would add on top must not reach the project.
+        return skip ? HistoryDecision{std::nullopt, {add("Skipped")}, true} : otherwise;
+    };
+}
 } // namespace
 
 TEST_CASE("Undo and redo carry the automatic steps along with the person's edit", "[command_bus][history]")
@@ -303,6 +313,109 @@ TEST_CASE("A review adds automatic commands to the same undo or redo", "[command
         s.refuses(false, ErrorCode::OutOfRange, broken);
         s.redoesTo({"P1", "P2"});
     }
+}
+
+TEST_CASE("Undo and redo go past the steps that show nothing", "[command_bus][history]")
+{
+    const Steps one{"P1", "A1"}, two{"P1", "A1", "P2", "A2"}, three{"P1", "A1", "P2", "A2", "P3", "A3"};
+    Session s;
+    s.person("P1");
+    s.automatic("A1");
+    s.person("P2");
+    s.automatic("A2");
+    s.person("P3");
+    s.automatic("A3");
+    const auto whole = s.bus.snapshot();
+
+    SECTION("In both directions, and the skipped step stays in the history")
+    {
+        s.undoesTo(one, skipsOver({two}));
+        CHECK(s.affected.size() == 4);
+        s.redoesTo(three, skipsOver({two}));
+        CHECK(s.affected.size() == 4);
+        CHECK(s.bus.snapshot() == whole);
+        s.undoesTo(two);
+        s.undoesTo(one);
+        s.redoesTo(two);
+        s.redoesTo(three);
+        s.undoesTo({}, skipsOver({two, one}));
+        s.redoesTo(three, skipsOver({two, one}));
+    }
+    SECTION("With automatic steps waiting for a redo")
+    {
+        s.undoesTo(two);
+        s.automatic("T1");
+        s.automatic("T2");
+        s.undoesTo({}, skipsOver({one}));
+        CHECK_FALSE(s.bus.canUndo());
+        s.automatic("T3");
+        s.redoesTo(two, skipsOver({one}));
+        s.automatic("T4");
+        s.redoesTo(three);
+        CHECK(s.bus.snapshot() == whole);
+    }
+    SECTION("Only the last answer counts")
+    {
+        const HistoryDecision onTop{std::nullopt, {add("C1")}};
+        s.undoesTo({"P1", "A1", "C1"}, skipsOver({two}, onTop));
+        s.redoesTo(three, skipsOver({two}));
+        s.undoesTo(one, skipsOver({two}));
+        s.redoesTo({"P1", "A1", "P2", "A2", "P3", "A3", "C1"}, skipsOver({two}, onTop));
+    }
+    SECTION("A refusal after a skip changes nothing")
+    {
+        s.undoesTo(two);
+        s.automatic("T1");
+        const HistoryDecision no{"No", {}};
+        s.refuses(true, ErrorCode::HistoryRefused, skipsOver({one}, no));
+        // It also wins over a skip in the same answer.
+        s.refuses(true, ErrorCode::HistoryRefused,
+                  [](const auto &, const auto &) { return HistoryDecision{"No", {}, true}; });
+        s.redoesTo(three);
+        s.undoesTo({}, skipsOver({two, one}));
+        s.automatic("T2");
+        s.refuses(false, ErrorCode::HistoryRefused, skipsOver({one, two}, no));
+        s.redoesTo(one);
+        s.redoesTo(two);
+        s.redoesTo(three);
+    }
+    SECTION("Commands that do not apply after a skip change nothing")
+    {
+        const HistoryDecision broken{std::nullopt, {SetProjectTempoCommand{-1.0}}};
+        s.refuses(true, ErrorCode::OutOfRange, skipsOver({two}, broken));
+        s.undoesTo(two);
+    }
+    SECTION("When every step shows nothing, there is nothing to undo or redo")
+    {
+        s.undoesTo(two);
+        s.automatic("T1");
+        ScopedTransaction drag(s.bus, "Drag");
+        const auto everything = skipsOver({{}, one, two, three});
+        s.refuses(true, ErrorCode::OutOfRange, everything);
+        CHECK(s.travel(true, everything).error->message == "Nothing to undo");
+        s.refuses(false, ErrorCode::OutOfRange, everything);
+        CHECK(s.travel(false, everything).error->message == "Nothing to redo");
+        CHECK(s.bus.hasActiveTransaction());
+        s.redoesTo(three);
+        CHECK_FALSE(s.bus.hasActiveTransaction());
+    }
+}
+
+TEST_CASE("A review sees the project as it is each time that it is asked", "[command_bus][history]")
+{
+    Session s;
+    s.person("P1");
+    s.person("P2");
+    s.person("P3");
+    std::vector<Steps> asked;
+    s.undoesTo({}, [&](const ProjectSnapshot &current, const ProjectSnapshot &proposed) {
+        CHECK(stepsIn(current) == Steps{"P1", "P2", "P3"});
+        CHECK(s.bus.snapshot() == current);
+        CHECK(s.bus.undo().error->code == ErrorCode::ReentrancyNotAllowed);
+        asked.push_back(stepsIn(proposed));
+        return HistoryDecision{std::nullopt, {}, !asked.back().empty()};
+    });
+    CHECK(asked == std::vector<Steps>{{"P1", "P2"}, {"P1"}, {}});
 }
 
 TEST_CASE("An automatic step never enters or splits an open drag", "[command_bus][history]")

@@ -204,3 +204,47 @@ TEST_CASE("A song leaves the queue with its clip, unless the Sala unlinks it fir
     CHECK(sala.queue() == std::vector{waiting, three});
     CHECK(sala.bus.snapshot().tracks.at(0).clips.at(0).id == second.clip);
 }
+
+TEST_CASE("The bus tells when an edit changed only the queue", "[command_bus][queue]")
+{
+    CommandBus bus;
+    CHECK_FALSE(bus.onlyQueueChanged());
+    const Reading song{generateId()};
+    const auto other = generateId();
+    const auto changesOnlyQueue = [&](const std::vector<Command> &commands) {
+        REQUIRE(bus.executeGroup("Edit", commands).ok);
+        const bool only = bus.onlyQueueChanged();
+        // Going back and forth changes the same things.
+        REQUIRE(bus.undo().ok);
+        CHECK(bus.onlyQueueChanged() == only);
+        REQUIRE(bus.redo().ok);
+        CHECK(bus.onlyQueueChanged() == only);
+        return only;
+    };
+    CHECK(changesOnlyQueue({AddToQueueCommand{song.entry, "a.mp3"}, AddToQueueCommand{other, "b.mp3"}}));
+    CHECK_FALSE(changesOnlyQueue({song.import()}));
+    CHECK_FALSE(changesOnlyQueue(song.mount()));
+    CHECK(changesOnlyQueue({LinkQueueEntryCommand{song.entry, song.media}}));
+    CHECK(changesOnlyQueue({LinkQueueEntryCommand{song.entry, song.media, song.clip}}));
+    CHECK(changesOnlyQueue({MoveInQueueCommand{other}}));
+    CHECK(changesOnlyQueue({SetQueueFixedCommand{other, false}}));
+
+    const Command queued = MoveInQueueCommand{other, song.entry};
+    CHECK_FALSE(changesOnlyQueue({queued, SetProjectTempoCommand{121}}));
+    CHECK_FALSE(changesOnlyQueue({SetVolumeCommand{song.track, -3}, MoveInQueueCommand{other}}));
+    CHECK_FALSE(changesOnlyQueue({queued, MoveClipCommand{song.clip, song.track, 4}}));
+    // What the review adds on top counts too.
+    REQUIRE(bus.execute(MoveInQueueCommand{other}).ok);
+    REQUIRE(bus.undo([&](const auto &, const auto &) {
+                   return HistoryDecision{std::nullopt, {SetVolumeCommand{song.track, -6}}};
+               })
+                .ok);
+    CHECK_FALSE(bus.onlyQueueChanged());
+
+    CHECK(changesOnlyQueue({RemoveFromQueueCommand{other}}));
+    // An edit given up erases the notes, so the bus no longer knows.
+    REQUIRE_FALSE(bus.execute(MoveInQueueCommand{other}).ok);
+    CHECK_FALSE(bus.onlyQueueChanged());
+    // The entry leaves with its track, which is heard.
+    CHECK_FALSE(changesOnlyQueue({RemoveTrackCommand{song.track}}));
+}

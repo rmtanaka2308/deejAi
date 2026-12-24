@@ -25,6 +25,8 @@ class ChangeNotes : private juce::ValueTree::Listener
     void finish();
 
     std::optional<ProjectChanges> read(std::size_t maxObjects) const;
+    // Looks only at what kind of object was noted, so it is cheap for any edit.
+    bool onlyQueue() const;
 
   private:
     void touch(const juce::ValueTree &node);

@@ -23,6 +23,8 @@ O que o app monta sozinho com a música tocando entra no histórico como passo a
 
 Quem instala `BridgeServices::reviewHistory` decide sobre cada `undo` e `redo` antes de ele valer. A função recebe o projeto como está e como ficaria. Ela pode acrescentar comandos automáticos ao mesmo passo ou recusar. Na recusa, nada muda, e a resposta traz `HistoryRefused` com o motivo em `message`.
 
+Ela também pode pular um passo que não mudaria nada para a pessoa, como a entrada de um arquivo que não abriu. O barramento segue então para a edição anterior ou, ao refazer, para a seguinte, e pergunta de novo. O passo pulado continua no histórico, e tudo sai em uma revisão só. Se todos os que restam forem pulados, a resposta é a mesma de quando não há o que desfazer ou refazer, e nada muda. `canUndo` e `canRedo` não consultam essa função, então ainda podem ser verdadeiros nesse caso.
+
 ## Automação
 
 Uma curva muda o volume ou o ganho de uma banda do EQ ao longo da música, na faixa ou no master, ao tocar e ao renderizar.

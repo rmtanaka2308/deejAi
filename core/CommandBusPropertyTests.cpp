@@ -886,7 +886,7 @@ TEST_CASE("Random automatic steps never cost the person an undo or a redo", "[co
         ProjectSnapshot before;
         ProjectSnapshot after;
     };
-    int travels = 0, assembledOverRedo = 0, refusals = 0, additions = 0;
+    int travels = 0, assembledOverRedo = 0, refusals = 0, additions = 0, skips = 0, skippedAll = 0;
 
     for (const std::uint64_t seed : {7ULL, 1984ULL, 20261223ULL, 271828ULL, 777777ULL})
     {
@@ -922,11 +922,18 @@ TEST_CASE("Random automatic steps never cost the person an undo or a redo", "[co
             return other.bus->snapshot();
         };
         const auto travel = [&](bool undo) {
-            const bool possible = undo ? done > 0 : done < edits.size();
-            const auto proposed = !possible ? current : undo ? edits[done - 1].before : edits[done].after;
+            const auto left = undo ? done : edits.size() - done;
+            const auto kind = rng() % 4;
+            const bool reviews = kind != 3;
+            // Now and then the review skips some steps, or all that are left.
+            const auto skipping = reviews && rng() % 4 == 0 ? 1 + static_cast<std::size_t>(rng() % 2) : 0;
+            const bool possible = left > skipping;
+            const auto resultOf = [&](std::size_t skipped) {
+                return undo ? edits[done - 1 - skipped].before : edits[done + skipped].after;
+            };
+            const auto proposed = possible ? resultOf(skipping) : current;
             auto expected = std::optional(proposed);
             HistoryDecision decision;
-            const auto kind = rng() % 4;
             if (kind == 0)
             {
                 decision.refusal = "No";
@@ -937,32 +944,33 @@ TEST_CASE("Random automatic steps never cost the person an undo or a redo", "[co
                 decision.automaticCommands = randomGroup();
                 expected = applied(proposed, decision.automaticCommands);
             }
-            bool reviewed = false;
+            std::size_t asked = 0;
             const HistoryReview review = [&](const ProjectSnapshot &from, const ProjectSnapshot &to) {
-                reviewed = true;
                 REQUIRE(from == current);
-                REQUIRE(to == proposed);
-                return decision;
+                REQUIRE(to == resultOf(asked));
+                return asked++ < skipping ? HistoryDecision{std::nullopt, {}, true} : decision;
             };
             const auto result =
-                undo ? bus.undo(kind == 3 ? HistoryReview{} : review) : bus.redo(kind == 3 ? HistoryReview{} : review);
-            REQUIRE(reviewed == (possible && kind != 3));
+                undo ? bus.undo(reviews ? review : HistoryReview{}) : bus.redo(reviews ? review : HistoryReview{});
+            REQUIRE(asked == (reviews ? std::min(left, skipping + 1) : 0));
             REQUIRE(result.ok == (possible && expected.has_value()));
             if (!result.ok)
             {
                 refusals += possible ? 1 : 0;
+                skippedAll += left > 0 && !possible ? 1 : 0;
                 return;
             }
+            skips += skipping > 0 ? 1 : 0;
             ++travels;
             additions += *expected != proposed ? 1 : 0;
             current = *expected;
-            done = undo ? done - 1 : done + 1;
+            done = undo ? done - 1 - skipping : done + 1 + skipping;
             // On the newest edit, what was added on top is behind that edit from now on.
             if (!undo && done == edits.size())
                 edits.back().after = current;
         };
 
-        for (int step = 0; step < 400; ++step)
+        for (int step = 0; step < 500; ++step)
         {
             INFO("step=" << step << " done=" << done << " edits=" << edits.size());
             const auto revision = bus.revision();
@@ -1048,4 +1056,6 @@ TEST_CASE("Random automatic steps never cost the person an undo or a redo", "[co
     CHECK(assembledOverRedo > 50);
     CHECK(refusals > 50);
     CHECK(additions > 20);
+    CHECK(skips > 20);
+    CHECK(skippedAll > 5);
 }
