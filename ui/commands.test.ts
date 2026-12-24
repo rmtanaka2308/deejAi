@@ -1,7 +1,7 @@
 import { afterEach, expect, it, vi } from 'vitest'
 import { createClient, errorMessage, newId } from './commands'
 import type {
-  ChangeEvent, Clip, Effect, Mixer, ProjectChanges, ProjectSnapshot, Request, Transition,
+  ChangeEvent, Clip, Effect, Mixer, ProjectChanges, ProjectSnapshot, QueueEntry, Request, Transition,
 } from './contract.generated'
 
 afterEach(() => vi.unstubAllGlobals())
@@ -17,6 +17,7 @@ const snapshot = (revision: number, id = 'A') => JSON.stringify({
 })
 const nothing: ProjectChanges = {
   removed: [], media: [], tracks: [], buses: [], effects: [], clips: [], curves: [], transitions: [],
+  queue: [],
 }
 const event = (revision: number, projectId = 'A', changes: ProjectChanges = { ...nothing, masterVolumeDb: 0 - revision }) =>
   ({ projectId, revision, affectedIds: ['master'], canUndo: true, canRedo: false, changes }) satisfies ChangeEvent
@@ -381,7 +382,7 @@ const mixer: Mixer = { volumeDb: 0, pan: 0, mute: false, solo: false, output: 'm
 it('applies the event documented in the contract', async () => {
   // The same text the engine sends in contract/ChangeEventTests.cpp.
   const changes = '{"buses":[],"clips":[{"index":0,"item":{"fadeInBeats":0,"fadeOutBeats":0,"id":"00000000-0000-4000-8000-000000000004","lengthSamples":96000,"mediaId":"00000000-0000-4000-8000-000000000001","sourceOffsetSamples":0,"startBeat":8},"trackId":"00000000-0000-4000-8000-000000000003"}],' +
-    '"curves":[{"param":"volumeDb","points":[],"targetId":"00000000-0000-4000-8000-000000000002"}],"effects":[],"masterVolumeDb":-3,"media":[],"removed":["00000000-0000-4000-8000-000000000005"],"tracks":[],"transitions":[]}'
+    '"curves":[{"param":"volumeDb","points":[],"targetId":"00000000-0000-4000-8000-000000000002"}],"effects":[],"masterVolumeDb":-3,"media":[],"queue":[],"removed":["00000000-0000-4000-8000-000000000005"],"tracks":[],"transitions":[]}'
   const id = (n: number) => '00000000-0000-4000-8000-00000000000' + n
   const clip: Clip = { id: id(4), mediaId: id(1), startBeat: 8, sourceOffsetSamples: 0, lengthSamples: 96000,
     fadeInBeats: 0, fadeOutBeats: 0 }
@@ -414,6 +415,7 @@ it('keeps every object that the event sends again without a change', async () =>
       automation: [{ param: 'volumeDb', points: [[0, 0], [8, -12]] }] }],
     buses: [{ id: 'b', name: 'B', mixer, effects: [] }],
     transitions: [{ fromClipId: 'c', id: 'x', lengthBeats: 0, toClipId: 'd', type: 'cut' }],
+    queue: [{ clipId: 'c', fileName: 'a.mp3', fixed: true, id: 'q', mediaId: 'm' }],
   }
   const { subscribe, send, receive, notify } = setup()
   send.mockResolvedValue(JSON.stringify({ ok: true, revision: 0, canUndo: false, canRedo: false, project: before }))
@@ -428,6 +430,7 @@ it('keeps every object that the event sends again without a change', async () =>
     clips: [{ trackId: 't', index: 0, item: track.clips[0] }],
     curves: [{ targetId: 't', ...track.automation![0] }],
     transitions: [{ index: 0, item: before.transitions![0] }],
+    queue: [{ index: 0, item: before.queue![0] }],
   })))
   expect(notify).toHaveBeenCalledTimes(2)
   expect(notify.mock.lastCall?.[0].project).toBe(first)
@@ -446,6 +449,20 @@ it('has a list of transitions only while there is one, like a reading', async ()
   client.hear(nothing, { ...before, transitions: [longer, second] })
   client.hear({ ...nothing, removed: ['x'] }, { ...before, transitions: [second] })
   client.hear({ ...nothing, removed: ['y'] }, before)
+})
+
+it('follows the queue without reading the project again', async () => {
+  const before = project(0)
+  const [a, b, c]: QueueEntry[] = ['a', 'b', 'c'].map(id => ({ id, fileName: id + '.mp3', fixed: false }))
+  const read: QueueEntry = { ...a, mediaId: 'm', clipId: 'clip' }, moved: QueueEntry = { ...c, fixed: true }
+  const client = await follow(before)
+  client.hear({ ...nothing, queue: [{ index: 0, item: a }] }, { ...before, queue: [a] })
+  client.hear({ ...nothing, queue: [{ index: 1, item: b }, { index: 2, item: c }] }, { ...before, queue: [a, b, c] })
+  client.hear({ ...nothing, queue: [{ index: 0, item: read }] }, { ...before, queue: [read, b, c] })
+  client.hear({ ...nothing, queue: [{ index: 1, item: moved }] }, { ...before, queue: [read, moved, b] })
+  client.hear({ ...nothing, removed: ['clip', 'a'] }, { ...before, queue: [moved, b] })
+  // As in a reading, an empty queue is left out.
+  client.hear({ ...nothing, removed: ['b', 'c'] }, before)
 })
 
 // Describes an edit as contract/README.md says, by comparing the project on both sides of it.
@@ -482,6 +499,7 @@ function describe(before: ProjectSnapshot, after: ProjectSnapshot): ProjectChang
       }).filter(({ changed }) => changed).map(({ changed: _, ...curve }) => curve)
     }),
     transitions: compare(before.transitions ?? [], after.transitions ?? []),
+    queue: compare(before.queue ?? [], after.queue ?? []),
     // A new list of the event stops compiling here. The random edits below have to cover it too.
   } satisfies Record<Exclude<keyof ProjectChanges, 'tempo' | 'masterVolumeDb'>, unknown>
   const present = new Set(changes.clips.map(({ item }) => item.id))
@@ -515,6 +533,7 @@ function* randomHistory(seed: number, steps: number): Generator<[ProjectSnapshot
     const clip = track && at(track.clips), effect = at(owner.effects)
     const clips = p.tracks.flatMap(track => track.clips), from = at(clips), to = at(clips)
     const transitions = p.transitions ?? [], transition = at(transitions)
+    const queue = p.queue ?? [], entry = at(queue)
     const edits = [
       () => insert(p.tracks, { id: id(), name: 'Faixa', mixer, effects: [], clips: [] }),
       () => insert(p.buses, { id: id(), name: 'Grupo', mixer, effects: [] }),
@@ -545,15 +564,24 @@ function* randomHistory(seed: number, steps: number): Generator<[ProjectSnapshot
         { id: id(), type: 'crossfade', fromClipId: from.id, toClipId: to.id, lengthBeats: 1 + below(16) }) },
       () => { if (transition) transition.lengthBeats = 1 + below(16) },
       () => take(transitions),
+      () => { queue.push({ id: id(), fileName: 'a.mp3', fixed: false }) },
+      () => { shuffle(queue); if (entry) entry.fixed = below(2) === 0 },
+      () => { if (entry && clip && !queue.some(({ clipId }) => clipId === clip.id))
+        Object.assign(entry, { mediaId: clip.mediaId, clipId: clip.id }) },
+      () => take(queue),
     ]
     const create = () => { if (track) insert(track.clips, { id: id(), mediaId: 'm', startBeat: below(64),
       sourceOffsetSamples: 0, lengthSamples: 96000, fadeInBeats: 0, fadeOutBeats: 0 }) }
     ;(edits[below(edits.length + 4)] ?? create)()
-    // As in the engine, a transition leaves with either of its clips and an empty list is left out.
+    // As in the engine, a transition leaves with either of its clips, a song of the queue leaves with its clip, and an
+    // empty list is left out.
     const present = new Set(p.tracks.flatMap(track => track.clips.map(({ id }) => id)))
     const left = transitions.filter(({ fromClipId, toClipId }) => present.has(fromClipId) && present.has(toClipId))
     if (left.length) p.transitions = left
     else delete p.transitions
+    const songs = queue.filter(({ clipId }) => clipId === undefined || present.has(clipId))
+    if (songs.length) p.queue = songs
+    else delete p.queue
   }
 
   const history = [project(0)]

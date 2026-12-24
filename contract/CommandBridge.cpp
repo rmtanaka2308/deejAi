@@ -156,6 +156,17 @@ Command decode(const Json &c)
                                         c["toClipId"].str(), c["lengthBeats"].number()};
     if (kind == "remove_transition_info")
         return RemoveTransitionInfoCommand{c["transitionId"].str()};
+    if (kind == "add_to_queue")
+        return AddToQueueCommand{c["id"].str(), c["fileName"].str()};
+    if (kind == "move_in_queue")
+        return MoveInQueueCommand{c["entryId"].str(), optionalId(c, "afterId"),
+                                  !c.has("fixed") || c["fixed"].boolean()};
+    if (kind == "remove_from_queue")
+        return RemoveFromQueueCommand{c["entryId"].str()};
+    if (kind == "link_queue_entry")
+        return LinkQueueEntryCommand{c["entryId"].str(), c["mediaId"].str(), optionalId(c, "clipId")};
+    if (kind == "set_queue_fixed")
+        return SetQueueFixedCommand{c["entryId"].str(), c["fixed"].boolean()};
     if (kind == "set_project_tempo")
         return SetProjectTempoCommand{c["bpm"].number()};
     if (kind == "set_time_signature")

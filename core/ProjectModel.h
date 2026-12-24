@@ -171,6 +171,25 @@ struct Transition
     bool operator==(const Transition &) const = default;
 };
 
+// A song of the Sala (ADR 0010), from the moment when the person chooses the file. The queue has all of them in the
+// order in which they play, also the ones already heard. Which one plays now comes from the playback position.
+struct QueueEntry
+{
+    // Of the place in the queue, because the same song can be there twice.
+    Id id;
+    // Never the folder: the project may be shared, and the folder says who made it.
+    std::string fileName;
+    // The person chose this place, so ordering the queue by itself leaves it there.
+    bool fixed = false;
+    // Absent until the file is read.
+    std::optional<Id> mediaId{};
+    // The part of the mix that plays it, always from the same media. Absent while the song is not in the mix. At most
+    // one entry has each clip.
+    std::optional<Id> clipId{};
+
+    bool operator==(const QueueEntry &) const = default;
+};
+
 struct ProjectSnapshot
 {
     int formatVersion = kFormatVersion;
@@ -183,6 +202,7 @@ struct ProjectSnapshot
     std::vector<Bus> buses;
     Master master{};
     std::vector<Transition> transitions{};
+    std::vector<QueueEntry> queue{};
 
     bool operator==(const ProjectSnapshot &) const = default;
 };

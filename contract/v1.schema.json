@@ -398,6 +398,57 @@
       "required": ["kind", "transitionId"],
       "additionalProperties": false
     },
+    "AddToQueueCommand": {
+      "type": "object",
+      "properties": {
+        "kind": { "const": "add_to_queue" },
+        "id": { "type": "string" },
+        "fileName": { "type": "string" }
+      },
+      "required": ["kind", "id", "fileName"],
+      "additionalProperties": false
+    },
+    "MoveInQueueCommand": {
+      "type": "object",
+      "properties": {
+        "kind": { "const": "move_in_queue" },
+        "entryId": { "type": "string" },
+        "afterId": { "type": "string" },
+        "fixed": { "type": "boolean" }
+      },
+      "required": ["kind", "entryId"],
+      "additionalProperties": false
+    },
+    "RemoveFromQueueCommand": {
+      "type": "object",
+      "properties": {
+        "kind": { "const": "remove_from_queue" },
+        "entryId": { "type": "string" }
+      },
+      "required": ["kind", "entryId"],
+      "additionalProperties": false
+    },
+    "LinkQueueEntryCommand": {
+      "type": "object",
+      "properties": {
+        "kind": { "const": "link_queue_entry" },
+        "entryId": { "type": "string" },
+        "mediaId": { "type": "string" },
+        "clipId": { "type": "string" }
+      },
+      "required": ["kind", "entryId", "mediaId"],
+      "additionalProperties": false
+    },
+    "SetQueueFixedCommand": {
+      "type": "object",
+      "properties": {
+        "kind": { "const": "set_queue_fixed" },
+        "entryId": { "type": "string" },
+        "fixed": { "type": "boolean" }
+      },
+      "required": ["kind", "entryId", "fixed"],
+      "additionalProperties": false
+    },
     "SetProjectTempoCommand": {
       "type": "object",
       "properties": {
@@ -448,6 +499,11 @@
         { "$ref": "#/$defs/ClearAutomationCommand" },
         { "$ref": "#/$defs/SetTransitionInfoCommand" },
         { "$ref": "#/$defs/RemoveTransitionInfoCommand" },
+        { "$ref": "#/$defs/AddToQueueCommand" },
+        { "$ref": "#/$defs/MoveInQueueCommand" },
+        { "$ref": "#/$defs/RemoveFromQueueCommand" },
+        { "$ref": "#/$defs/LinkQueueEntryCommand" },
+        { "$ref": "#/$defs/SetQueueFixedCommand" },
         { "$ref": "#/$defs/SetProjectTempoCommand" },
         { "$ref": "#/$defs/SetTimeSignatureCommand" }
       ]
@@ -926,6 +982,18 @@
       "required": ["id", "type", "fromClipId", "toClipId", "lengthBeats"],
       "additionalProperties": false
     },
+    "QueueEntry": {
+      "type": "object",
+      "properties": {
+        "id": { "type": "string" },
+        "fileName": { "type": "string" },
+        "fixed": { "type": "boolean" },
+        "mediaId": { "type": "string" },
+        "clipId": { "type": "string" }
+      },
+      "required": ["id", "fileName", "fixed"],
+      "additionalProperties": false
+    },
     "ProjectSnapshot": {
       "type": "object",
       "properties": {
@@ -950,6 +1018,10 @@
         "transitions": {
           "type": "array",
           "items": { "$ref": "#/$defs/Transition" }
+        },
+        "queue": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/QueueEntry" }
         }
       },
       "required": ["formatVersion", "id", "name", "sampleRate", "tempo", "media", "tracks", "buses", "master"],
@@ -1071,6 +1143,15 @@
       "required": ["index", "item"],
       "additionalProperties": false
     },
+    "ChangedQueueEntry": {
+      "type": "object",
+      "properties": {
+        "index": { "$ref": "#/$defs/Index" },
+        "item": { "$ref": "#/$defs/QueueEntry" }
+      },
+      "required": ["index", "item"],
+      "additionalProperties": false
+    },
     "ProjectChanges": {
       "type": "object",
       "properties": {
@@ -1107,9 +1188,13 @@
         "transitions": {
           "type": "array",
           "items": { "$ref": "#/$defs/ChangedTransition" }
+        },
+        "queue": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/ChangedQueueEntry" }
         }
       },
-      "required": ["removed", "media", "tracks", "buses", "effects", "clips", "curves", "transitions"],
+      "required": ["removed", "media", "tracks", "buses", "effects", "clips", "curves", "transitions", "queue"],
       "additionalProperties": false
     },
     "ChangeEvent": {

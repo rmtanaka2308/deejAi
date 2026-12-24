@@ -2,6 +2,7 @@
 #include "Json.h"
 #include "ProjectChanges.h"
 #include "ProjectModel.h"
+#include <optional>
 namespace deejai::wire
 {
 Json snapshot(const ProjectSnapshot &project);
@@ -11,4 +12,6 @@ ProjectSnapshot decodeSnapshot(const Json &value);
 const char *transitionTypeName(TransitionType type);
 // Takes a name that the schema already checked.
 TransitionType decodeTransitionType(const Json &value);
+// Nothing when the object does not have the field.
+std::optional<Id> optionalId(const Json &object, const char *field);
 } // namespace deejai::wire

@@ -529,7 +529,8 @@ TEST_CASE_METHOD(TransportFixture, "Resuming before the silenced block finishes 
     CHECK(engine.position().sample == sample + block - delay);
 }
 
-TEST_CASE_METHOD(TransportFixture, "Writing or removing a transition changes no sample and builds no graph", "[hosted]")
+TEST_CASE_METHOD(TransportFixture,
+                 "Writing or removing a transition or the queue changes no sample and builds no graph", "[hosted]")
 {
     const auto builds = std::make_shared<int>(0);
     auto *context = PlaybackTestAccess::get(engine).edit->getCurrentPlaybackContext();
@@ -545,8 +546,10 @@ TEST_CASE_METHOD(TransportFixture, "Writing or removing a transition changes no 
     const auto before = engine.render(2 * rate - 4000, 8000);
     const auto bare = project;
     project.transitions.push_back({generateId(), TransitionType::Crossfade, first, second, 12});
+    project.queue.push_back({generateId(), "b.wav", false, media, second});
     auto changed = project;
     changed.transitions.front().type = TransitionType::BassSwap;
+    changed.queue.insert(changed.queue.begin(), {generateId(), "a.wav", true, media, first});
     for (const auto &next : {project, changed, bare})
     {
         // Whatever the edit before asked for has already been built.
@@ -2268,6 +2271,7 @@ TEST_CASE_METHOD(Fixture, "Incremental edits and rebuilds agree after command se
     CommandBus bus;
     const auto a = generateId(), b = generateId(), x = generateId(), y = generateId();
     const auto fx = generateId(), fx2 = generateId(), tail = generateId(), transition = generateId();
+    const auto entry = generateId(), entry2 = generateId();
     std::set<std::string> covered;
     auto apply = [&] {
         const auto snapshot = bus.snapshot();
@@ -2323,13 +2327,19 @@ TEST_CASE_METHOD(Fixture, "Incremental edits and rebuilds agree after command se
     run(ReorderEffectCommand{a, fx, 1});
     run(RemoveEffectCommand{a, fx});
     run(SetTransitionInfoCommand{transition, TransitionType::Crossfade, first, second, 0.2});
+    run(AddToQueueCommand{entry, "one.wav"});
+    run(AddToQueueCommand{entry2, "two.wav"});
+    run(LinkQueueEntryCommand{entry, media, first});
+    run(MoveInQueueCommand{entry2});
+    run(SetQueueFixedCommand{entry, true});
+    run(RemoveFromQueueCommand{entry2});
     const auto mixed = engine.render(0, 24000);
     for (int channel = 0; channel < 2; ++channel)
         for (int i = 0; i < 24000; ++i)
             if (!(std::abs(dry[channel][i] - mixed[channel][i]) <= tolerance))
             {
                 CAPTURE(channel, i);
-                FAIL("Routing, pan, mute, solo, effects or a transition changed playback");
+                FAIL("Routing, pan, mute, solo, effects, a transition or the queue changed playback");
             }
     // The comparisons below cover playback without it again.
     run(RemoveTransitionInfoCommand{transition});

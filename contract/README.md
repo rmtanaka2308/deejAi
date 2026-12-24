@@ -86,6 +86,33 @@ O projeto guarda uma ficha para cada troca de música: que clipes ela liga, de q
 - Os outros comandos não mexem na ficha. Depois de mover, aparar ou mudar a velocidade ou o andamento, ela pode citar clipes que não se tocam mais. A cópia feita por `duplicate_clip` não ganha ficha.
 - No retrato, `transitions` só aparece quando há alguma ficha. O evento de mudança traz as fichas criadas ou mudadas em `changes.transitions` e as apagadas em `changes.removed`, inclusive as que saíram com a faixa.
 
+## Fila da Sala no projeto
+
+O projeto guarda em `queue` todas as músicas da Sala, na ordem em que tocam, inclusive as que já tocaram ([ADR 0010](../docs/adr/0010-fila-da-sala.md)). Uma música entra na fila quando a pessoa a escolhe, antes de o arquivo ser lido. Qual toca agora não fica guardado: sai da posição da reprodução. **Por enquanto** a Sala ainda não usa esta lista. Isso vem na segunda metade do PR 3 do ADR.
+
+```json
+{"op":"execute","command":{"kind":"move_in_queue","entryId":"5f0c2d7e-6a0b-4b0e-9a53-2f1d8c7b4e90","afterId":"c1b7a3de-0f42-4d0c-8f5e-7d3a9b6e2c14"}}
+```
+
+Cada entrada tem:
+
+| Campo | O que é |
+| --- | --- |
+| `id` | O lugar na fila, e não a música, porque a mesma música pode aparecer duas vezes |
+| `fileName` | O nome do arquivo, nunca a pasta. Um nome com `/` ou `\` é recusado com `InvalidValue` |
+| `fixed` | Se a pessoa escolheu este lugar. A ordem automática não mexe em uma música fixa |
+| `mediaId` | A mídia. Falta enquanto o arquivo não foi lido |
+| `clipId` | O clipe que toca a música. Falta enquanto ela não está na mixagem |
+
+- `add_to_queue` recebe `id` e `fileName` e põe a música no fim.
+- `move_in_queue` põe a entrada logo depois de `afterId` ou, sem ele, no começo. A música fica fixa, porque foi a pessoa que escolheu o lugar. Quem ordena a fila sozinho envia `"fixed":false`.
+- `set_queue_fixed` fixa ou solta a música sem tirá-la do lugar.
+- `link_queue_entry` liga a entrada a `mediaId` e, se vier, a `clipId`. O que não veio deixa de valer: sem `clipId`, a entrada fica sem clipe. Ligar de novo troca a ligação. O clipe precisa tocar essa mídia, e cada clipe é de uma entrada só. O contrário é recusado com `InvalidValue`.
+- `remove_from_queue` tira só a entrada. O clipe continua na mixagem.
+- Apagar o clipe, sozinho ou com a faixa, tira a entrada no mesmo passo. Se ela ficasse, a Sala montaria de novo o que a pessoa acabou de apagar. Para tirar uma música da mixagem e mantê-la na fila, envie antes `link_queue_entry` sem `clipId`, no mesmo grupo.
+- Ao dividir um clipe, a entrada fica com a parte esquerda. **Por enquanto**, apagar essa parte tira a música da fila, embora a direita continue tocando. Isso fica para quando o Estúdio existir.
+- No retrato, `queue` só aparece quando há alguma música. O evento de mudança traz em `changes.queue` só as entradas criadas, mudadas ou movidas, e em `changes.removed` as que saíram.
+
 ## O que mudou em cada evento
 
 Cada mudança do projeto gera um evento `projectChanged` com `projectId`, a nova `revision`, `canUndo`, `canRedo`, `affectedIds` e `changes`. `changes` leva o estado novo do que mudou desde a revisão anterior, para ninguém reler o projeto inteiro a cada movimento de um arraste. Um grupo, um desfazer ou um refazer é um evento só.
@@ -100,13 +127,13 @@ Neste exemplo, um clipe foi para o começo de outra faixa e voltou à velocidade
    "id":"00000000-0000-4000-8000-000000000004","mediaId":"00000000-0000-4000-8000-000000000001","startBeat":8,
    "sourceOffsetSamples":0,"lengthSamples":96000,"fadeInBeats":0,"fadeOutBeats":0}}],
  "curves":[{"targetId":"00000000-0000-4000-8000-000000000002","param":"volumeDb","points":[]}],
- "transitions":[]}
+ "transitions":[],"queue":[]}
 ```
 
 | Campo | O que traz |
 | --- | --- |
 | `removed` | Ids do que saiu do projeto. O que estava dentro de uma faixa ou de um barramento removido sai junto e não aparece aqui |
-| `media`, `tracks`, `buses`, `effects`, `clips`, `transitions` | Cada objeto novo, alterado ou que mudou de lugar: `item` é o objeto inteiro, e `index` é a posição dele na lista depois da mudança. `trackId` ou `targetId` (faixa, barramento ou `master`) diz de quem é a lista |
+| `media`, `tracks`, `buses`, `effects`, `clips`, `transitions`, `queue` | Cada objeto novo, alterado ou que mudou de lugar: `item` é o objeto inteiro, e `index` é a posição dele na lista depois da mudança. `trackId` ou `targetId` (faixa, barramento ou `master`) diz de quem é a lista |
 | `curves` | Cada curva de automação alterada, com todos os pontos. Sem pontos, a curva não existe mais |
 | `tempo`, `masterVolumeDb` | Só aparecem quando alguém os edita |
 
