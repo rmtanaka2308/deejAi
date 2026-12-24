@@ -717,7 +717,31 @@ std::optional<std::filesystem::file_time_type> lastWriteTimeLong(const std::file
 
 bool copyFileLong(const std::filesystem::path &from, const std::filesystem::path &to, std::error_code &ec)
 {
-    return std::filesystem::copy_file(toNativeLongPath(from), toNativeLongPath(to), std::filesystem::copy_options::none,
-                                      ec);
+    const auto copy = toNativeLongPath(to);
+    if (!std::filesystem::copy_file(toNativeLongPath(from), copy, std::filesystem::copy_options::none, ec))
+        return false;
+        // A copy that cannot be opened to write, because its source was read-only, is left for the system to finish.
+#if defined(_WIN32)
+    const HANDLE handle =
+        ::CreateFileW(copy.c_str(), GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr,
+                      OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (handle == INVALID_HANDLE_VALUE)
+        return true;
+    const AtExit close{[handle] { ::CloseHandle(handle); }};
+    if (!::FlushFileBuffers(handle))
+        ec.assign(static_cast<int>(::GetLastError()), std::system_category());
+#else
+    const int fd = ::open(copy.c_str(), O_WRONLY | O_CLOEXEC);
+    if (fd < 0)
+        return true;
+    const AtExit close{[fd] { ::close(fd); }};
+    while (::fsync(fd) != 0)
+        if (errno != EINTR)
+        {
+            ec.assign(errno, std::generic_category());
+            break;
+        }
+#endif
+    return !ec;
 }
 } // namespace deejai::storage

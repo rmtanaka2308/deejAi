@@ -109,6 +109,7 @@ class Session
     {
         folder = std::move(projectFolder);
         fs::create_directories(folder);
+        files = folder;
         auto next = std::make_unique<CommandBus>();
         analyses.reset();
         jobs->projectReplaced(*next);
@@ -217,6 +218,7 @@ class Session
     }
 
     fs::path folder;
+    ProjectFolder files{folder};
     fs::path model;
     std::unique_ptr<CommandBus> bus;
     std::ptrdiff_t mostAnalysesAtOnce = 0;
@@ -224,7 +226,7 @@ class Session
   private:
     void openAnalyses()
     {
-        analyses = std::make_unique<media::ProjectAnalyses>(*jobs, *bus, folder, model);
+        analyses = std::make_unique<media::ProjectAnalyses>(*jobs, *bus, files, model);
         services.analyses = analyses.get();
     }
 
@@ -429,6 +431,18 @@ TEST_CASE("Opening a project finds its analyses in the cache, and a changed file
     Session reopened(folder, beatModelPath(), &saved);
     CHECK(std::abs(reopened.settled(media, "ready")["summary"]["bpm"].number() - 140) < 1);
     CHECK(cachedFiles(folder) == 2);
+}
+
+TEST_CASE("After the project moves, a song that stayed behind is analyzed, and the result goes along", "[analysisJobs]")
+{
+    const ScopedTempDir temp("analysis_job_moved");
+    const auto moved = temp.path() / "saved";
+    Session session(temp.path() / "project");
+    session.files.moveTo(moved);
+    const auto media = session.import(writeSong(temp.path() / "song.wav", song(12, 120)));
+    session.settled(media, "ready");
+    CHECK(cachedFiles(moved) == 1);
+    CHECK(cachedFiles(session.folder) == 0);
 }
 
 TEST_CASE("Every song keeps its own analysis, even with more songs than the list of jobs remembers", "[analysisJobs]")

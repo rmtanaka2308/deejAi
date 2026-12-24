@@ -9,7 +9,9 @@ MeuProjeto/
   projeto.json        estado completo do projeto em UTF-8 indentado
   media/              arquivos de áudio importados (relativos ao projeto)
   stems/              stems gerados
-  cache/analise/      cache de análise (não copiado em "Salvar como")
+  cache/analise/      análises das músicas (vão junto em "Salvar como")
+  cache/espectro/     barras do visualizador (vão junto em "Salvar como")
+  cache/velocidade/   músicas preparadas em outra velocidade (não copiadas em "Salvar como")
   backups/            autosaves com data UTC (não copiados em "Salvar como")
 ```
 
@@ -90,6 +92,17 @@ Um engano aqui apagaria algo da pessoa. Por isso, a pasta só é apagada se pass
 
 Um link ou uma junção dentro da pasta sai sem que nada mude no lugar para onde leva. O que não der para apagar fica para a próxima vez.
 
+### O primeiro salvamento e as trocas de pasta
+
+`setUnsavedFolder()` diz à sessão qual é a pasta provisória. `files()` diz onde está cada arquivo do projeto, e quem lê ou grava mídia pergunta a ele em vez de guardar um caminho.
+
+- **Quem já estava em uma pasta continua sendo lido de lá**, mesmo depois de "Salvar como". Trocar o arquivo de uma música que toca corta o som por um instante. Só os arquivos novos vão para a pasta nova. Por isso a pasta provisória fica inteira até a próxima abertura do app.
+- **O primeiro salvamento leva só as músicas que o projeto usa.** As que saíram da fila e as que ainda estão sendo gravadas ficam para trás. Já o "Salvar como" de um projeto salvo leva tudo o que houver em `media/` e `stems/`, porque ali pode haver arquivos da pessoa.
+- **Música que chegou atrasada:** a que estava sendo lida durante o salvamento termina na pasta anterior. Salvar e a cópia automática a trazem antes de gravar o projeto. Se ela não couber no disco, salvar falha e nada muda; a cópia automática grava o resto assim mesmo.
+- **Ordem e disco:** cada música é gravada de verdade no disco antes do `projeto.json`, que é sempre o último. No Windows, a cópia usa a prioridade baixa de disco para não travar o app.
+- **Caches pequenos e demorados de refazer** (`kSavedCacheSubdirs`): são copiados depois do `projeto.json`, e uma falha ali não derruba o salvamento, porque só custa refazer.
+- **A pasta escolhida sumiu** (por exemplo, um pendrive retirado): salvar falha, e "Salvar como" funciona se todas as músicas ainda estiverem nas pastas anteriores.
+
 **Limite:** o bloqueio não alcança outro computador. Se a pasta de dados da pessoa ficar em um servidor, como em algumas empresas, e o app estiver aberto em dois computadores, o segundo a abrir apaga as músicas que o primeiro copiou. Os arquivos originais não mudam. Isso acaba quando essas pastas saírem do Roaming (#100).
 
 ## Sessão, exclusividade, "Salvar como", links/junções e autosave
@@ -109,7 +122,7 @@ Um link ou uma junção dentro da pasta sai sem que nada mude no lugar para onde
   - Links de arquivo cujo alvo canônico permanece dentro da pasta do projeto continuam aceitos.
   - Arquivos de nuvem como OneDrive (que também usam `FILE_ATTRIBUTE_REPARSE_POINT`, mas com tags `IO_REPARSE_TAG_CLOUD*` / `IO_REPARSE_TAG_ONEDRIVE`) são classificados pelo tipo real e **não** são recusados.
 - **Rollback seguro em criar e "Salvar como":** diretórios são criados um nível por vez; cada arquivo e pasta efetivamente criado é registrado e, em caso de erro, desfeito em ordem inversa (pastas só são removidas se vazias, nunca com `remove_all`), preservando qualquer arquivo de terceiros criado concorrentemente. O mesmo vale se a operação for interrompida por uma exceção ou se a publicação do `projeto.json` não puder ser confirmada. Um arquivo ou uma pasta que outro programa criou no destino faz a operação falhar com `TargetNotEmpty` e não é tocado. O rollback confere a identidade de cada arquivo (volume, índice, tamanho e datas) e compara o conteúdo com o original antes de apagar: se alguém o trocou ou editou, ele fica, mesmo com as datas restauradas. Limite conhecido: no NTFS, só o conteúdo principal é comparado. Um fluxo alternativo acrescentado por outro programa, mesmo durante a comparação, muda a data de mudança e por isso protege o arquivo, a não ser que o programa também restaure essa data. Recusar qualquer fluxo extra deixaria sobras de toda música baixada da internet, que já vem com um (`Zone.Identifier`).
-- **Origem ausente vs. mídia ausente:** se a pasta de origem sumir ou ficar inacessível antes de "Salvar como", a operação falha com `IoError`; mídias que já faltavam dentro de uma origem acessível continuam permitidas e informadas em `missingMedia()`.
+- **Origem ausente vs. mídia ausente:** se a pasta de origem sumir ou ficar inacessível antes de "Salvar como", a operação falha com `IoError`, a não ser que todas as músicas estejam nas pastas anteriores do projeto; mídias que já faltavam dentro de uma origem acessível continuam permitidas e informadas em `missingMedia()`.
 - **Autosave e recuperação segura:**
   - Grava em `backups/autosave-AAAAMMDD-HHMMSS-mmm.json` a cada 2 minutos somente se houve alteração desde o último salvamento ou autosave, sem tocar em `projeto.json` nem marcar o projeto como salvo.
   - A retenção de 20 backups nunca apaga o autosave recém-gravado (mesmo se existirem backups com data futura após ajuste de relógio) e só marca a revisão como protegida após confirmar que o arquivo permanece em disco.

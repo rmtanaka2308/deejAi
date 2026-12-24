@@ -9,6 +9,7 @@
 #include "Snapshot.h"
 #include "StorageTypes.h"
 
+#include <algorithm>
 #include <atomic>
 #include <catch2/catch_message.hpp>
 #include <catch2/catch_test_macros.hpp>
@@ -1185,13 +1186,15 @@ TEST_CASE("Save As copies media and stems only, rejects unsafe destinations, and
     writeRawFile(srcDir / "stems" / "vocals.wav", "vocals-data");
     writeRawFile(srcDir / "backups" / "autosave-20261219-120000-000.json", "{}");
     writeRawFile(srcDir / "cache" / "analise" / "abc.json", "{}");
+    writeRawFile(srcDir / "cache" / "velocidade" / "fast.wav", "fast");
 
     REQUIRE(session.bus().execute(ImportMediaCommand{generateId(), "media/kick.wav", "h1", 48000}).ok);
     REQUIRE(session.bus().execute(ImportMediaCommand{generateId(), "stems/vocals.wav", "h2", 48000}).ok);
     REQUIRE(session.bus().execute(ImportMediaCommand{generateId(), pathToUtf8(absAudio), "h3", 48000}).ok);
     REQUIRE(session.saveProject().ok);
 
-    SECTION("Happy path copies media/ and stems/, skips backups/ and cache/, preserves absolute paths")
+    SECTION(
+        "Happy path copies media/, stems/ and the analyses, skips backups/ and other caches, preserves absolute paths")
     {
         const auto dstDir = temp.path / "copied";
         REQUIRE(session.saveProjectAs(dstDir).ok);
@@ -1203,7 +1206,8 @@ TEST_CASE("Save As copies media and stems only, rejects unsafe destinations, and
         REQUIRE(readRawFile(dstDir / "media" / "sub" / "snare.wav") == "snare-data");
         REQUIRE(readRawFile(dstDir / "stems" / "vocals.wav") == "vocals-data");
         REQUIRE_FALSE(pathExistsLong(dstDir / "backups", ec));
-        REQUIRE_FALSE(pathExistsLong(dstDir / "cache", ec));
+        REQUIRE(readRawFile(dstDir / "cache" / "analise" / "abc.json") == "{}");
+        REQUIRE_FALSE(pathExistsLong(dstDir / "cache" / "velocidade", ec));
 
         // Original remains completely intact.
         REQUIRE(readRawFile(srcDir / "media" / "kick.wav") == "kick-data");
@@ -1331,6 +1335,156 @@ TEST_CASE("Save As copies media and stems only, rejects unsafe destinations, and
             REQUIRE(s.projectDirectory() == srcDir);
         }
     }
+}
+
+TEST_CASE("The first save brings the songs of the unsaved project, and the next ones bring what came late", "[storage]")
+{
+    TempDir temp;
+    const auto unsaved = temp.path / "unsaved", saved = temp.path / "saved", copy = temp.path / "copy";
+    const auto song = [](const std::filesystem::path &folder, const std::string &name) {
+        return folder / "media" / utf8ToPath(name);
+    };
+    const auto songs = [](const std::filesystem::path &folder) {
+        std::vector<std::string> names;
+        for (const auto &entry : std::filesystem::directory_iterator(folder / "media"))
+            names.push_back(pathToUtf8(entry.path().filename()));
+        std::ranges::sort(names);
+        return names;
+    };
+    FakeClock clock;
+    bool diskFull = false;
+    ProjectSession::Options options;
+    options.clock = clock.clock();
+    options.copyFileHook = [&](const std::filesystem::path &from, const std::filesystem::path &to) {
+        std::error_code ec;
+        // Like a full disk, it leaves a piece of the file behind.
+        if (diskFull)
+            writeRawFile(to, "so");
+        if (!diskFull && copyFileLong(from, to, ec))
+            return OperationResult::success();
+        return OperationResult::failure({StorageErrorCode::IoError, pathToUtf8(to), "No space"});
+    };
+    ProjectSession session(std::move(options));
+    session.setUnsavedFolder(unsaved);
+    const auto files = session.files();
+    const auto add = [&](const std::string &name) {
+        writeRawFile(song(unsaved, name), "sound of " + name);
+        REQUIRE(session.bus().execute(ImportMediaCommand{generateId(), "media/" + name, "hash", 48000}).ok);
+    };
+    add("a.wav");
+    // One that left the project, and one that is still being written.
+    const std::string unfinished = ".deejai-media-0123456789abcdef0123456789abcdef.tmp";
+    writeRawFile(song(unsaved, "removed.wav"), "sound");
+    // Two analyses, and something that cannot be copied as one. The songs matter more.
+    const auto analysis = [](const std::filesystem::path &folder, const std::string &name) {
+        return folder / "cache" / "analise" / name;
+    };
+    writeRawFile(analysis(unsaved, "a.json"), "beats of a");
+    writeRawFile(analysis(unsaved, "b.json") / "x", "?");
+    writeRawFile(analysis(unsaved, "c.json"), "beats of c");
+    writeRawFile(analysis(unsaved, unfinished), "be");
+    writeRawFile(unsaved / "cache" / "espectro" / "a.bin", "bars of a");
+    writeRawFile(song(unsaved, unfinished), "so");
+
+    CHECK(files.directory() == unsaved);
+    const auto first = session.saveProjectAs(saved);
+    INFO((first.error ? first.error->message : ""));
+    REQUIRE(first.ok);
+    CHECK(songs(saved) == std::vector<std::string>{"a.wav"});
+    CHECK(readRawFile(song(saved, "a.wav")) == "sound of a.wav");
+    CHECK(readRawFile(analysis(saved, "a.json")) == "beats of a");
+    CHECK(readRawFile(analysis(saved, "c.json")) == "beats of c");
+    std::error_code ec;
+    CHECK_FALSE(pathExistsLong(analysis(saved, unfinished), ec));
+    CHECK(readRawFile(saved / "cache" / "espectro" / "a.bin") == "bars of a");
+    CHECK(session.missingMedia().empty());
+    // It would go away with the folder of before.
+    const auto inside = session.saveProjectAs(unsaved / "media" / "copy");
+    REQUIRE_FALSE(inside.ok);
+    CHECK(inside.error->code == StorageErrorCode::DestinationInsideSource);
+    // New files go to the new folder. What may be playing stays where it is.
+    CHECK(files.directory() == saved);
+    CHECK(files.find("media/a.wav") == song(unsaved, "a.wav"));
+
+    // This one was being read during the save, so its file went to the folder of before.
+    add("late.wav");
+    CHECK(files.find("media/late.wav") == song(unsaved, "late.wav"));
+    const auto before = readRawFile(saved / "projeto.json");
+    diskFull = true;
+    const auto refused = session.saveProject();
+    REQUIRE_FALSE(refused.ok);
+    CHECK(refused.error->code == StorageErrorCode::IoError);
+    CHECK(readRawFile(saved / "projeto.json") == before);
+    CHECK(songs(saved) == std::vector<std::string>{"a.wav"});
+    CHECK(session.hasUnsavedChanges());
+    const auto autosave = [&] {
+        REQUIRE_FALSE(session.pollAutosave());
+        clock.advance(std::chrono::minutes(2));
+        REQUIRE(session.pollAutosave());
+        session.waitForPendingOperations();
+        CHECK_FALSE(session.lastAutosaveError());
+    };
+    SECTION("when the person saves")
+    {
+        diskFull = false;
+        REQUIRE(session.saveProject().ok);
+    }
+    SECTION("and the automatic copy too, or it would not open whole")
+    {
+        // Without the song it still protects the rest, and leaves no piece of the song behind.
+        autosave();
+        CHECK(songs(saved) == std::vector<std::string>{"a.wav"});
+        CHECK(listAutosaveFiles(saved / "backups").size() == 1);
+        diskFull = false;
+        REQUIRE(session.bus().execute(AddTrackCommand{generateId(), "Next"}).ok);
+        autosave();
+        CHECK(listAutosaveFiles(saved / "backups").size() == 2);
+    }
+    CHECK(songs(saved) == std::vector<std::string>{"a.wav", "late.wav"});
+    CHECK(readRawFile(song(saved, "late.wav")) == "sound of late.wav");
+
+    // From a folder of the person, everything goes along, except what the app itself is still writing.
+    writeRawFile(song(saved, "notes.txt"), "mine");
+    writeRawFile(song(saved, unfinished), "so");
+    REQUIRE(session.saveProjectAs(copy).ok);
+    CHECK(songs(copy) == std::vector<std::string>{"a.wav", "late.wav", "notes.txt"});
+    CHECK(files.directory() == copy);
+    CHECK(files.find("media/a.wav") == song(unsaved, "a.wav"));
+    CHECK(files.find("media/new.wav") == song(copy, "new.wav"));
+    removeAllLong(unsaved, ec);
+    CHECK(readRawFile(files.find("media/a.wav")) == "sound of a.wav");
+}
+
+TEST_CASE("A project folder that disappeared is not made again with only a part of the songs", "[storage]")
+{
+    TempDir temp;
+    const auto unsaved = temp.path / "unsaved", saved = temp.path / "saved";
+    ProjectSession::Options options;
+    options.simulateNoFolderLock = true;
+    ProjectSession session(std::move(options));
+    session.setUnsavedFolder(unsaved);
+    writeRawFile(unsaved / "media" / "a.wav", "sound");
+    REQUIRE(session.bus().execute(ImportMediaCommand{generateId(), "media/a.wav", "hash", 48000}).ok);
+    REQUIRE(session.saveProjectAs(saved).ok);
+    std::error_code ec;
+    removeAllLong(saved, ec);
+    REQUIRE_FALSE(ec);
+    const auto refused = session.saveProject();
+    REQUIRE_FALSE(refused.ok);
+    CHECK(refused.error->code == StorageErrorCode::IoError);
+    CHECK_FALSE(pathExistsLong(saved, ec));
+    // The songs are still in the folder of before, so the person can save it somewhere else.
+    REQUIRE(session.saveProjectAs(temp.path / "again").ok);
+    CHECK(session.missingMedia().empty());
+    CHECK(readRawFile(temp.path / "again" / "media" / "a.wav") == "sound");
+
+    // Not when one of them was only in the folder that disappeared.
+    writeRawFile(temp.path / "again" / "media" / "b.wav", "sound");
+    REQUIRE(session.bus().execute(ImportMediaCommand{generateId(), "media/b.wav", "hash", 48000}).ok);
+    removeAllLong(temp.path / "again", ec);
+    REQUIRE_FALSE(ec);
+    REQUIRE_FALSE(session.saveProjectAs(temp.path / "last").ok);
+    CHECK_FALSE(pathExistsLong(temp.path / "last", ec));
 }
 
 TEST_CASE("Opening a project with missing media succeeds and reports missing items", "[storage]")
