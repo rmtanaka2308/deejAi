@@ -32,6 +32,15 @@ export function windowsCmdShimError(agent: AgentKind): AgentError {
   }
 }
 
+export function agentOutdatedError(agent: AgentKind, minVersion: string): AgentError {
+  const name = agent === 'claude' ? 'Claude Code' : 'Codex'
+  return {
+    code: 'agent_outdated',
+    message: `O ${name} deste computador é uma versão antiga, que ainda não funciona com o deejAi.`,
+    hint: `Atualize o ${name} para a versão ${minVersion} ou mais nova e tente de novo.`,
+  }
+}
+
 export function isolationFailedError(agent: AgentKind): AgentError {
   const name = agent === 'claude' ? 'Claude Code' : 'Codex'
   return {

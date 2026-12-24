@@ -17,7 +17,10 @@ if (args.includes('--version') || args.includes('-v')) {
 const report = {
   argv: args,
   cwd: process.cwd(),
+  methods: [],
+  initializeParams: null,
   threadStartParams: null,
+  turnStartParams: null,
   approvals: [],
   framesWithJsonrpcHeader: 0,
 }
@@ -30,7 +33,9 @@ function flushReport() {
 
 flushReport()
 
-let threadConfig = null
+const variant = process.env.FAKE_CODEX_ISOLATION ?? 'ok'
+// thread/start fields marked #[experimental] in app-server-protocol/src/protocol/v2/thread.rs
+const EXPERIMENTAL_THREAD_FIELDS = ['environments', 'isolatedDynamicTools', 'dynamicTools']
 let activeSlowTurnId = null
 let turnCounter = 0
 const pendingApprovals = new Map()
@@ -68,38 +73,43 @@ function completeTurn(id, status, error = null) {
   })
 }
 
-function mcpToolCallItem(fields) {
-  return {
-    id: 'item_mcp_1',
-    type: 'mcpToolCall',
-    server: 'deejai',
+// The client runs its own tools: Codex asks with item/tool/call and reports a dynamicToolCall item.
+async function callTestTool(turnId, label) {
+  const base = {
+    id: `call_${turnId}`,
+    type: 'dynamicToolCall',
+    namespace: null,
     tool: 'ping_mix',
-    arguments: { label: 'from-codex' },
-    result: null,
-    error: null,
-    ...fields,
+    arguments: { label },
+    contentItems: null,
+    success: null,
+    durationMs: null,
   }
-}
-
-async function callTestTool() {
-  const server = threadConfig?.mcp_servers?.deejai
-  if (!server?.url) throw new Error('Missing deejai MCP server config in thread/start')
-  const headers = { 'content-type': 'application/json', ...(server.http_headers ?? {}) }
-  if (server.bearer_token && !headers.Authorization) {
-    headers.Authorization = `Bearer ${server.bearer_token}`
-  }
-  const response = await fetch(server.url, {
-    method: 'POST',
-    headers,
-    body: JSON.stringify({
-      jsonrpc: '2.0',
-      id: 1,
-      method: 'tools/call',
-      params: { name: 'ping_mix', arguments: { label: 'from-codex' } },
-    }),
+  send({
+    method: 'item/started',
+    params: { threadId: THREAD_ID, turnId, item: { ...base, status: 'inProgress' } },
   })
-  if (!response.ok) throw new Error(`MCP HTTP ${response.status}`)
-  return await response.json()
+  const reply = await requestBridgeApproval(`req_tool_${turnId}`, 'item/tool/call', {
+    turnId,
+    callId: base.id,
+    namespace: null,
+    tool: base.tool,
+    arguments: base.arguments,
+  })
+  const success = reply?.success === true
+  send({
+    method: 'item/completed',
+    params: {
+      threadId: THREAD_ID,
+      turnId,
+      item: {
+        ...base,
+        status: success ? 'completed' : 'failed',
+        contentItems: reply?.contentItems ?? null,
+        success,
+      },
+    },
+  })
 }
 
 const rl = createInterface({ input: process.stdin, crlfDelay: Infinity })
@@ -119,7 +129,10 @@ rl.on('line', line => {
     return
   }
 
+  if (msg.method) report.methods.push(msg.method)
+
   if (msg.method === 'initialize') {
+    report.initializeParams = msg.params ?? null
     send({ id: msg.id, result: { userAgent: 'fake-codex/0.99.0', codexHome: '/fake', platformFamily: 'unix', platformOs: 'linux' } })
     return
   }
@@ -142,10 +155,35 @@ rl.on('line', line => {
   }
 
   if (msg.method === 'thread/start') {
-    report.threadStartParams = msg.params ?? null
-    threadConfig = msg.params?.config ?? null
+    const params = msg.params ?? {}
+    report.threadStartParams = params
     flushReport()
-    send({ id: msg.id, result: { thread: { id: THREAD_ID, ephemeral: false } } })
+    const reject = message => send({ id: msg.id, error: { code: -32600, message } })
+    const experimental = EXPERIMENTAL_THREAD_FIELDS.find(field => field in params)
+    if (experimental && report.initializeParams?.capabilities?.experimentalApi !== true) {
+      reject(`thread/start.${experimental} requires experimentalApi capability`)
+      return
+    }
+    if (params.isolatedDynamicTools && !(params.baseInstructions && params.developerInstructions)) {
+      reject('isolated dynamic tools require explicit baseInstructions and developerInstructions')
+      return
+    }
+    // The field comes back only when it was applied; older servers ignore it.
+    const applied = {
+      ok: params.isolatedDynamicTools === true ? { isolatedDynamicTools: true } : {},
+      isolation_ignored: {},
+      isolation_unknown_format: { isolatedDynamicTools: 'true' },
+      personal_instructions: { isolatedDynamicTools: true },
+    }[variant]
+    send({
+      id: msg.id,
+      result: {
+        ...applied,
+        thread: { id: THREAD_ID, ephemeral: params.ephemeral === true },
+        instructionSources: variant === 'personal_instructions' ? ['/fake/AGENTS.md'] : [],
+        sandbox: { type: 'readOnly', networkAccess: false },
+      },
+    })
     return
   }
 
@@ -161,6 +199,8 @@ rl.on('line', line => {
 
   if (msg.method === 'turn/start') {
     turnCounter += 1
+    report.turnStartParams = msg.params ?? null
+    flushReport()
     const turnId = `turn_fake_${turnCounter}`
     send({ id: msg.id, result: { turn: { id: turnId, status: 'inProgress' } } })
 
@@ -187,6 +227,18 @@ rl.on('line', line => {
       return
     }
 
+    if (text.includes('[slow_tool]')) {
+      // Left running on purpose: only turn/interrupt ends this turn.
+      activeSlowTurnId = turnId
+      void callTestTool(turnId, 'lento')
+      return
+    }
+
+    if (mode === 'failed_tool' || mode === 'tool_error') {
+      void callTestTool(turnId, mode === 'failed_tool' ? 'falha' : 'erro').then(() => completeTurn(turnId, 'completed'))
+      return
+    }
+
     if (mode === 'isolation_probe') {
       void (async () => {
         await requestBridgeApproval('req_cmd_1', 'item/commandExecution/requestApproval', {
@@ -205,34 +257,17 @@ rl.on('line', line => {
       return
     }
 
-    if (mode === 'mcp_approval_probe') {
+    if (mode === 'request_probe') {
       void (async () => {
-        const elicitation = 'mcpServer/elicitation/request'
-        const approval = await requestBridgeApproval(
-          'req_mcp_ok',
-          elicitation,
-          toolApprovalParams(turnId, 'deejai', 'ping_mix'),
-        )
-        await requestBridgeApproval(
-          'req_mcp_other',
-          elicitation,
-          toolApprovalParams(turnId, 'outro_servidor', 'read_file'),
-        )
-        // A real question from the app's own server: nobody has answered it, so it cannot be accepted.
-        await requestBridgeApproval('req_form_1', elicitation, {
-          turnId,
-          serverName: 'deejai',
-          environmentId: null,
-          mode: 'form',
-          _meta: null,
-          message: 'Qual faixa?',
-          requestedSchema: { type: 'object', properties: { track: { type: 'string' } }, required: ['track'] },
-        })
-        // The tool-approval tag does not turn a form with fields into an approval.
-        await requestBridgeApproval('req_form_2', elicitation, {
-          ...toolApprovalParams(turnId, 'deejai', 'ping_mix'),
-          requestedSchema: { type: 'object', properties: { track: { type: 'string' } } },
-        })
+        // The bridge gives Codex no MCP server, so any of these comes from outside, even one that
+        // borrows the app's name.
+        for (const serverName of ['deejai', 'outro_servidor']) {
+          await requestBridgeApproval(
+            `req_mcp_${serverName}`,
+            'mcpServer/elicitation/request',
+            toolApprovalParams(turnId, serverName, 'read_file'),
+          )
+        }
         await requestBridgeApproval('req_perm_1', 'item/permissions/requestApproval', {
           turnId,
           itemId: 'item_perm_1',
@@ -242,34 +277,30 @@ rl.on('line', line => {
           reason: null,
           permissions: { network: { enabled: true }, fileSystem: null },
         })
-        // Legacy approvals still listed in the schema, plus a request that does not exist.
-        for (const method of ['execCommandApproval', 'applyPatchApproval', 'item/desconhecido/request']) {
+        await requestBridgeApproval('req_tool_other', 'item/tool/call', {
+          turnId,
+          callId: 'call_other',
+          namespace: null,
+          tool: 'read_file',
+          arguments: { path: 'projeto.json' },
+        })
+        // Legacy approvals still listed in the schema, a question for the person, and a request
+        // that does not exist.
+        for (const method of [
+          'execCommandApproval',
+          'applyPatchApproval',
+          'item/tool/requestUserInput',
+          'item/desconhecido/request',
+        ]) {
           await requestBridgeApproval(`req_${method}`, method, { turnId })
         }
-        // Like Codex, anything without a valid action counts as a refusal.
-        if (approval?.action === 'accept') await callTestTool()
         completeTurn(turnId, 'completed')
       })()
       return
     }
 
     void (async () => {
-      send({
-        method: 'item/started',
-        params: { threadId: THREAD_ID, turnId, item: mcpToolCallItem({ status: 'inProgress' }) },
-      })
-      const toolReply = await callTestTool()
-      send({
-        method: 'item/completed',
-        params: {
-          threadId: THREAD_ID,
-          turnId,
-          item: mcpToolCallItem({
-            status: 'completed',
-            result: { content: toolReply.result.content, structuredContent: null, _meta: null },
-          }),
-        },
-      })
+      await callTestTool(turnId, 'from-codex')
       for (const delta of ['Mixagem conferida ', 'pelo Codex.']) {
         send({
           method: 'item/agentMessage/delta',
