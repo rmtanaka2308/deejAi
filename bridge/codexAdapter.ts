@@ -429,6 +429,7 @@ export async function startCodexSession(options: BridgeSessionOptions): Promise<
   let activeTurnId: string | null = null
   let turnPending = false
   let waitingStops: Array<() => void> = []
+  const announcedTurns = new Set<unknown>()
   let turnText = ''
   let stopRequested = false
   let stoppedEmitted = false
@@ -484,6 +485,7 @@ export async function startCodexSession(options: BridgeSessionOptions): Promise<
 
       if (method === 'turn/started') {
         const { id } = (params.turn ?? {}) as { id?: unknown }
+        if (typeof id === 'string') announcedTurns.add(id)
         settleTurn(typeof id === 'string' ? id : null)
         return
       }
@@ -522,9 +524,11 @@ export async function startCodexSession(options: BridgeSessionOptions): Promise<
       }
 
       if (method === 'turn/completed') {
-        activeTurnId = null
-        cancelToolCalls()
         const turn = params.turn as { id?: string; status?: string; error?: { message?: string } } | undefined
+        // A turn can fail before turn/started, and the stop waiting for it needs an answer. The late end
+        // of a turn already announced says nothing about the one still pending.
+        if (!turnPending || !announcedTurns.has(turn?.id)) settleTurn(null)
+        cancelToolCalls()
         // Without an id, every later notification that has no turnId would look finished too.
         if (typeof turn?.id === 'string') {
           finishedTurns.add(turn.id)

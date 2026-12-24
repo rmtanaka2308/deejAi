@@ -38,6 +38,7 @@ const variant = process.env.FAKE_CODEX_ISOLATION ?? 'ok'
 const EXPERIMENTAL_THREAD_FIELDS = ['environments', 'isolatedDynamicTools', 'dynamicTools']
 let activeSlowTurnId = null
 let lateToolTurnId = null
+let lateEndTurnId = null
 let turnCounter = 0
 const pendingApprovals = new Map()
 const THREAD_ID = 'thr_fake_1'
@@ -211,6 +212,9 @@ rl.on('line', line => {
         .then(() => callTestTool(turnId, 'atrasada'))
       return
     }
+    // The reply to turn/interrupt and the end of the turn are two messages, so a new turn/start can
+    // reach Codex in between. Here the end waits for it.
+    if (turnId === lateEndTurnId) return
     completeTurn(turnId, 'interrupted')
     return
   }
@@ -223,7 +227,11 @@ rl.on('line', line => {
     const mode = process.env.FAKE_AGENT_MODE ?? 'tool'
     const text = String(msg.params?.input?.[0]?.text ?? '')
     const turn = { id: turnId, items: [], status: 'inProgress', error: null }
-    const reply = () => send({ id: msg.id, result: { turn } })
+    const reply = () => {
+      send({ id: msg.id, result: { turn } })
+      if (lateEndTurnId) completeTurn(lateEndTurnId, 'interrupted')
+      lateEndTurnId = null
+    }
     const announce = () => send({ method: 'turn/started', params: { threadId: THREAD_ID, turn } })
 
     if (text.includes('[gate_reply]') || text.includes('[gate_started]')) {
@@ -235,6 +243,11 @@ rl.on('line', line => {
         activeSlowTurnId = turnId
         announce()
       })()
+      return
+    }
+    if (text.includes('[fails_unannounced]')) {
+      reply()
+      void gateOpen().then(() => completeTurn(turnId, 'failed', { message: 'stream disconnected' }))
       return
     }
     reply()
@@ -257,6 +270,13 @@ rl.on('line', line => {
         method: 'item/agentMessage/delta',
         params: { threadId: THREAD_ID, turnId, delta: 'Pensando...' },
       })
+      return
+    }
+
+    if (text.includes('[late_end]')) {
+      activeSlowTurnId = turnId
+      lateEndTurnId = turnId
+      send({ method: 'item/agentMessage/delta', params: { threadId: THREAD_ID, turnId, delta: 'Pensando...' } })
       return
     }
 

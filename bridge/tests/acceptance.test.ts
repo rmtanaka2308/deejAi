@@ -1556,6 +1556,59 @@ for (const gate of ['[gate_reply]', '[gate_started]']) {
   })
 }
 
+test('codex: parar responde mesmo se a resposta falhar sem ter comecado', async () => {
+  const gateDir = makeTempDir('codex-gate')
+  const gateFile = join(gateDir, 'open')
+  const run = await startWithReport('codex', { FAKE_AGENT_GATE: gateFile })
+  try {
+    const session = await run.started
+    await session.sendPrompt('[fails_unannounced] oi')
+    let answered = 0
+    const stop = () => void session.interrupt().then(() => (answered += 1))
+    stop()
+    writeFileSync(gateFile, '')
+    await run.waitFor(e => e.type === 'error')
+    await waitUntil(() => answered === 1, 'the pending stop is answered')
+    stop()
+    await waitUntil(() => answered === 2, 'a stop with nothing running is answered')
+
+    const before = run.events.length
+    await session.sendPrompt('oi')
+    const next = await run.waitFor(e => run.events.indexOf(e) >= before && isTurnEnd(e))
+    assert.ok(next.type === 'turn_completed' && !next.interrupted, JSON.stringify(run.events))
+  } finally {
+    await run.close()
+    rmSync(gateDir, { recursive: true, force: true })
+  }
+})
+
+test('codex: o fim atrasado da resposta anterior nao desfaz a parada da nova', async () => {
+  const gateDir = makeTempDir('codex-gate')
+  const gateFile = join(gateDir, 'open')
+  const run = await startWithReport('codex', { FAKE_AGENT_GATE: gateFile })
+  try {
+    const session = await run.started
+    await session.sendPrompt('[late_end] oi')
+    await run.waitFor(e => e.type === 'text_delta')
+    await session.interrupt()
+    await session.sendPrompt('[gate_started] oi')
+    await run.waitFor(isTurnEnd)
+
+    // Only the first turn has ended; Codex has not announced the second one yet.
+    const stopping = session.interrupt()
+    writeFileSync(gateFile, '')
+    await stopping
+    await run.waitFor(() => run.events.filter(isTurnEnd).length === 2)
+    assert.ok(
+      run.events.filter(isTurnEnd).every(e => e.type === 'turn_completed' && e.interrupted),
+      JSON.stringify(run.events),
+    )
+  } finally {
+    await run.close()
+    rmSync(gateDir, { recursive: true, force: true })
+  }
+})
+
 test('claude: o token da sessao nao vai para arquivo nem para a linha de comando (RNF-09)', async () => {
   const run = await startWithReport('claude', {})
   try {
