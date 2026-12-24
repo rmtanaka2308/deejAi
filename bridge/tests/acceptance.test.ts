@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { spawn } from 'node:child_process'
-import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
+import { copyFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { createConnection } from 'node:net'
 import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
@@ -1569,6 +1569,12 @@ test('claude: o token da sessao nao vai para arquivo nem para a linha de comando
     const config = readFileSync(session.launchSpec.mcpConfigPath ?? '', 'utf8')
     assert.equal(config.includes(run.mcp.token), false, 'o token esta no arquivo de configuracao')
     assert.equal(JSON.stringify(run.report().argv).includes(run.mcp.token), false)
+
+    // Only the agent of this session has it: not the version check, nor the bridge, nor a later agent
+    // when the app itself was opened by one.
+    assert.equal(run.report().versionCheckSawSession, false)
+    assert.equal(Object.values(process.env).includes(run.mcp.token), false)
+    assert.deepEqual(buildChildEnv(undefined, { DEEJAI_SESSION: 'fake', Deejai_Session: 'fake' }), {})
   } finally {
     await run.close()
   }
@@ -1629,8 +1635,10 @@ test('Sobras de uma queda somem na abertura seguinte, sem tocar no que esta em u
     await waitUntil(() => existsSync(tree('crashed')) && readFileSync(tree('crashed'), 'utf8').endsWith('}'), 'the agent runs')
     crashed.child.kill('SIGKILL')
     await crashed.exited
-    const { agent } = JSON.parse(readFileSync(tree('crashed'), 'utf8')) as { agent: number }
-    await waitUntil(() => !isProcessAlive(agent), 'the agent is gone')
+    // In the app, the group of processes ends both of them together with the bridge.
+    const { agent, child } = JSON.parse(readFileSync(tree('crashed'), 'utf8')) as { agent: number; child: number }
+    process.kill(child, 'SIGKILL')
+    await waitUntil(() => !isProcessAlive(agent) && !isProcessAlive(child), 'the agent and its child are gone')
     const leftovers = readdirSync(root).filter(name => !inUse.includes(name))
     assert.ok(leftovers.length > 0, 'a queda precisa deixar uma sobra para o teste valer')
 
@@ -1643,6 +1651,15 @@ test('Sobras de uma queda somem na abertura seguinte, sem tocar no que esta em u
       writeFileSync(join(root, name, 'leia.txt'), 'meu')
     }
 
+    // Links are never followed: one inside a leftover, and one that passes for a leftover.
+    const linked = join(outside, 'musicas')
+    cpSync(join(root, sample), linked, { recursive: true })
+    writeFileSync(join(linked, 'leia.txt'), 'meu')
+    symlinkSync(linked, join(root, sample, 'atalho'), 'junction')
+    const linkName = sample.slice(0, -1) + (sample.endsWith('z') ? 'w' : 'z')
+    symlinkSync(linked, join(root, linkName), 'junction')
+    const linkedFiles = readdirSync(linked)
+
     const next = await open('next')
     await waitUntil(() => leftovers.every(name => !existsSync(join(root, name))), 'the leftovers are gone')
     // Once it has left, nothing else can be removed.
@@ -1650,6 +1667,8 @@ test('Sobras de uma queda somem na abertura seguinte, sem tocar no que esta em u
     await next.exited
     for (const name of personal) assert.equal(readFileSync(join(root, name, 'leia.txt'), 'utf8'), 'meu')
     for (const name of inUse) assert.ok(existsSync(join(root, name)), `${name} esta em uso`)
+    assert.deepEqual(readdirSync(linked), linkedFiles)
+    assert.ok(existsSync(join(root, linkName, 'leia.txt')))
     await other.request('ping', { op: 'ping' })
   } finally {
     for (const { child, exited } of copies) {

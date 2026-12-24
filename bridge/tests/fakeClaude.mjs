@@ -1,7 +1,7 @@
 // Speaks the stream-json format described in
 // https://code.claude.com/docs/en/headless and https://code.claude.com/docs/en/agent-sdk/typescript
 import { randomUUID } from 'node:crypto'
-import { readFileSync, writeFileSync } from 'node:fs'
+import { existsSync, readFileSync, writeFileSync } from 'node:fs'
 import { createInterface } from 'node:readline'
 import { startLingeringChild } from './lingeringChild.mjs'
 
@@ -14,6 +14,9 @@ function writeJsonLine(payload) {
 if (args.includes('--version') || args.includes('-v')) {
   if (process.env.FAKE_AGENT_VERSION === 'hang') {
     await new Promise(resolve => setTimeout(resolve, 20_000))
+  }
+  if (process.env.FAKE_AGENT_REPORT && process.env.DEEJAI_SESSION) {
+    writeFileSync(`${process.env.FAKE_AGENT_REPORT}.version-check`, '')
   }
   process.stdout.write(`${process.env.FAKE_AGENT_VERSION ?? '2.1.353 (Claude Code)'}\n`)
   process.exit(0)
@@ -61,6 +64,7 @@ if (process.env.FAKE_AGENT_REPORT) {
         argv: args,
         cwd: process.cwd(),
         mcpConfig,
+        versionCheckSawSession: existsSync(`${process.env.FAKE_AGENT_REPORT}.version-check`),
         envSnapshot: {
           CLAUDECODE: process.env.CLAUDECODE ?? null,
           CLAUDE_CODE_ENTRYPOINT: process.env.CLAUDE_CODE_ENTRYPOINT ?? null,

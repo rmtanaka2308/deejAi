@@ -11,8 +11,12 @@ declare const process: {
   readonly stderr: import('node:stream').Writable
   exit(code?: number): never
   kill(pid: number, signal?: string | number): boolean
+  // Missing on Windows.
+  getuid?(): number
   on(event: string, listener: (...args: unknown[]) => void): unknown
 }
+
+declare function setImmediate(callback: () => void): unknown
 
 declare class Buffer extends Uint8Array {
   static concat(list: readonly Uint8Array[]): Buffer
@@ -80,6 +84,9 @@ declare module 'node:fs' {
   export function copyFileSync(from: string, to: string): void
   export function existsSync(path: string): boolean
   export function realpathSync(path: string): string
+  export function lstatSync(path: string): { isDirectory(): boolean; readonly uid: number }
+  export function cpSync(from: string, to: string, options?: { recursive?: boolean }): void
+  export function symlinkSync(target: string, path: string, type?: 'dir' | 'file' | 'junction'): void
   export function readFileSync(path: string, encoding: 'utf8'): string
   export function writeFileSync(path: string, data: string, encoding?: 'utf8'): void
   export function mkdirSync(path: string, options?: { recursive?: boolean }): string | undefined
