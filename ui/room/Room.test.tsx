@@ -23,7 +23,7 @@ it.each([
     'Arraste arquivos ou uma pasta para cá. A Sala escolhe a ordem e mistura as músicas.',
     'Adicionar músicas…', 'Adicionar pasta…']],
   ['preparing', ['Preparando 2 de 4 músicas…',
-    'Estamos lendo os arquivos. Maré já pode tocar.', 'Tocar', 'Fila · 3', 'Preparando…']],
+    'Estamos lendo os arquivos. Maré já pode tocar.', 'Tocar', 'Fila · 3']],
   ['mixing', ['Trocando · faltam 6 segundos', 'Maré → Lume', 'Nina Sul → Caio Luz', 'Em andamento',
     'Troca de graves · 16 segundos', '00:10 / 00:16', 'Pausar', 'Fila · 2']],
   ['error', ['Retiramos Farol.wav da fila porque o arquivo não abriu. Maré continua tocando.',
@@ -129,6 +129,36 @@ it('plays and pauses with Space outside the controls', () => {
   expect(screenKey({ key: 'z', ctrlKey: true }, false, refused.state)).toBeUndefined()
 })
 
+it('offers the point of the song as a slider, which waits while the songs change', () => {
+  const sliders = (state: RoomState) => show(state).html.match(/<[^>]*role="slider"[^>]*>/g) ?? []
+  const waiting = 'Espere a troca terminar para avançar ou voltar.'
+  expect(sliders(playing.state)).toHaveLength(1)
+  // It ends 5 s before the song, or a jump to the end would skip the change or stop the music at once.
+  for (const part of ['aria-label="Ponto da música"', 'tabindex="0"', 'aria-valuemin="0"', 'aria-valuemax="235"',
+    'aria-valuenow="144"', 'aria-valuetext="2 minutos e 24 segundos de 4 minutos"'])
+    expect(sliders(playing.state)[0]).toContain(part)
+  expect(show(playing.state).text).not.toContain(waiting)
+  // During a change, and when it is about to start.
+  for (const { state } of [mixing, refused]) {
+    expect(sliders(state)[0]).toContain('aria-disabled="true"')
+    expect(show(state).text).toContain(waiting)
+  }
+  expect(sliders(preparing.state)).toEqual([])
+})
+
+it('shows how much of each song was read as a ring, without saying each step aloud', () => {
+  const [brisa, lume, pulso] = playing.state.queue
+  const reading = (progress: number): RoomState =>
+    ({ ...playing.state, queue: [brisa, { ...lume, ready: false, progress }, { ...pulso, ready: false }] })
+  const rings = (state: RoomState) => show(state).html.match(/(?<=aria-label=")Preparando[^"]*/g) ?? []
+  // The one that waits for its turn stays empty, and says nothing about how much is left.
+  expect(rings(reading(0.4))).toEqual(['Preparando, 40%', 'Preparando'])
+  expect(rings(reading(0))).toEqual(['Preparando, 0%', 'Preparando'])
+  expect(rings(playing.state)).toEqual([])
+  expect(show(reading(0.4)).text).not.toContain('Preparando')
+  expect(announcement(reading(0.4), reading(0.5))).toBe('')
+})
+
 it('says each change of state aloud, but not each second', () => {
   const { state } = playing
   const at = (change: Partial<NonNullable<RoomState['playback']>>, from: RoomState = state): RoomState =>
@@ -188,6 +218,8 @@ it('takes colors, spaces and sizes from the tokens only', () => {
   for (const name of new Set(used)) expect(tokens).toContain(name + ':')
   const rules = css.replace(/\/\*[^]*?\*\//g, '').replace(/@media[^{]+/g, '')
   expect(rules).not.toMatch(/#[\da-f]{3,8}\b|rgb|hsl|oklch/i)
+  // Being the last one says nothing about a song, so its row looks like the others.
+  expect(rules.match(/:(?:last|first|nth)-\w+/g) ?? []).toEqual([])
   // Lines may be 1, 2 or 4 px thick, as in the prototype. Everything else has a token.
   expect(rules.match(/(?<![\w-])(?!(?:1|2|4)px)[\d.]*[1-9][\d.]*(?:px|r?em)\b/g) ?? []).toEqual([])
 })

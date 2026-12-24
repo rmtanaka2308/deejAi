@@ -168,12 +168,15 @@ class SelfTest final : public deejai::App, private juce::Timer
         const auto *refusal = std::get_if<deejai::JobError>(&prepared);
         const bool refused = refusal != nullptr && refusal->code == deejai::ErrorCode::JobUnavailable;
         if (refused && static_cast<bool>(transport["ok"]) && !synchronousChange &&
-            static_cast<bool>(result["commandsOk"]) && result["version"].toString() == getApplicationVersion() &&
-            result["status"].toString() == readyMessage && placeFasterSong())
+            static_cast<bool>(result["commandsOk"]) && result["screen"].size() == 0 &&
+            result["version"].toString() == getApplicationVersion() && result["status"].toString() == readyMessage &&
+            placeFasterSong())
         {
             closeSoon.startTimer(10);
             return;
         }
+        if (result["screen"].size() > 0)
+            std::cerr << "Screen self-test failed: " << juce::JSON::toString(result["screen"]) << std::endl;
         std::cerr << "Command self-test failed at revision " << bus.revision()
                   << ", transaction active: " << bus.hasActiveTransaction() << std::endl;
         quit();

@@ -5,11 +5,13 @@ import { LiveRoom } from '../room/LiveRoom'
 import { Status } from '../Status'
 import { useConnection } from '../useConnection'
 import { testCommands } from './testCommands'
+import { testScreen } from './testScreen'
 import '../app.css'
 
 function SelfTest() {
   const { version, status, error } = useConnection()
   const [commandsOk, setCommandsOk] = useState<boolean>()
+  const [screen, setScreen] = useState<string[]>([])
 
   useEffect(() => {
     if (version) window.__JUCE__.backend.emitEvent('versionRead', {})
@@ -17,9 +19,10 @@ function SelfTest() {
 
   useEffect(() => {
     if (!version || !status) return
-    void testCommands().then(result => {
-      if (result === 'reload') window.location.reload()
-      else setCommandsOk(result)
+    void testCommands().then(async result => {
+      if (result === 'reload') return window.location.reload()
+      setScreen(result ? await testScreen() : [])
+      setCommandsOk(result)
     }).catch(() => setCommandsOk(false))
   }, [version, status])
 
@@ -29,10 +32,10 @@ function SelfTest() {
     const look = setInterval(() => {
       if (commandsOk && !document.body.innerText.includes('Comece com suas músicas')) return
       clearInterval(look)
-      window.__JUCE__.backend.emitEvent('interfaceReady', { version, status, commandsOk })
+      window.__JUCE__.backend.emitEvent('interfaceReady', { version, status, commandsOk, screen })
     }, 20)
     return () => clearInterval(look)
-  }, [commandsOk])
+  }, [commandsOk, screen])
 
   return <>
     <h1>deejAi</h1>
