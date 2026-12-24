@@ -520,7 +520,8 @@ Object roomObject(BridgeServices &services)
     return result;
 }
 // Errors about the Sala are shown to the person as they are, so they are in Portuguese.
-constexpr auto noRoom = "A Sala não está disponível agora.";
+// The only reason for the app to have no Sala.
+constexpr auto noRoom = "O motor de som não abriu. Reinicie o deejAi e tente de novo.";
 constexpr auto noSongChooser = "Não dá para escolher músicas agora.";
 Error unavailable(const char *message)
 {
@@ -674,6 +675,11 @@ std::string songsChosen(CommandBus &bus, BridgeServices &services, const std::op
     catch (const Error &e)
     {
         return failure(bus, e);
+    }
+    catch (const std::exception &)
+    {
+        // The person sees this message, so what the system said does not go in it.
+        return failure(bus, {codeName(ErrorCode::InternalError), "action", "Algo deu errado. Tente de novo."});
     }
 }
 void chooseSongs(CommandBus &bus, BridgeServices &services, BridgeServices::SongSource source,

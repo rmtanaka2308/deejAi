@@ -8,12 +8,12 @@
 #include "PlaybackSession.h"
 #include "ProjectAnalyses.h"
 #include "ProjectStretches.h"
+#include "Room.h"
 #include "TestDevice.h"
 #include <catch2/catch_message.hpp>
 #include <catch2/catch_test_macros.hpp>
 #include <chrono>
 #include <cmath>
-#include <fstream>
 #include <juce_audio_formats/juce_audio_formats.h>
 #include <numbers>
 
@@ -96,6 +96,9 @@ struct Session
     std::unique_ptr<media::ProjectAnalyses> analyses;
     std::unique_ptr<media::ProjectStretches> stretches;
     juce::TimedCallback stretchClock{[this] { stretches->update(playback->status().sample); }};
+    std::unique_ptr<room::Room> room;
+    // What the page receives without asking.
+    std::vector<Json> roomEvents;
     BridgeServices services;
 
     explicit Session(bool withDevice = true)
@@ -125,6 +128,8 @@ struct Session
                 analyses->jobChanged(status);
             if (stretches)
                 stretches->jobChanged(status);
+            if (room)
+                room->jobChanged(status);
         };
         jobs = std::make_unique<JobManager>(bus, std::move(options));
         const auto project = toPath(folder.getChildFile("project"));
@@ -158,9 +163,12 @@ struct Session
     void close()
     {
         stretchClock.stopTimer();
+        services.reviewHistory = nullptr;
+        services.room = nullptr;
         services.transport = nullptr;
         services.analyses = nullptr;
         services.jobs = nullptr;
+        room.reset();
         playback.reset();
         stretches.reset();
         analyses.reset();
@@ -169,6 +177,28 @@ struct Session
     juce::File speedCache() const
     {
         return folder.getChildFile("project/cache/velocidade");
+    }
+
+    void openRoom()
+    {
+        room = std::make_unique<room::Room>(bus, *jobs, *playback, *analyses, [this] {
+            auto now = parse(encodeRoom(services));
+            validate(now, definitions()["RoomStatus"]);
+            // Or the page would ignore it.
+            REQUIRE((roomEvents.empty() || now["revision"].number() > roomEvents.back()["revision"].number()));
+            roomEvents.push_back(std::move(now));
+        });
+        services.room = room.get();
+        services.reviewHistory = [this](const auto &current, const auto &proposed) {
+            return room->review(current, proposed);
+        };
+    }
+    // What the app does by itself between two requests.
+    void turn()
+    {
+        pump(1);
+        jobs->pump();
+        room->update();
     }
 
     Json send(const Object &request)
@@ -339,51 +369,6 @@ TEST_CASE("Two imported songs cross-fade with existing commands and the transpor
     REQUIRE(after["revision"].number() == revision);
     REQUIRE(after["canUndo"].boolean());
     REQUIRE_FALSE(after["canRedo"].boolean());
-}
-
-TEST_CASE("The screen builds an audible transition and replaces one song in one undo step", "[session]")
-{
-    Session session;
-    const auto a = session.import("a.wav", levelA, lengthA);
-    const auto b = session.import("b.wav", levelB, lengthB);
-    const auto replace = [&](const char *slot, const Id &media) {
-        const auto snapshot = session.folder.getChildFile("snapshot.json");
-        const auto project = session.ok(Object{{"op", "readProject"}})["project"];
-        REQUIRE(snapshot.replaceWithText(juce::String::fromUTF8(encode(project).c_str())));
-        juce::ChildProcess node;
-        const auto script = juce::File(__FILE__).getSiblingFile("arrange.mjs");
-        REQUIRE(node.start(juce::StringArray{"node", "--experimental-strip-types", script.getFullPathName(),
-                                             snapshot.getFullPathName(), slot, media},
-                           juce::ChildProcess::wantStdOut));
-        const auto commands = parse(node.readAllProcessOutput().toStdString());
-        REQUIRE_FALSE(commands.array().empty());
-        session.ok(Object{{"op", "executeGroup"}, {"label", "Passagem"}, {"commands", commands}});
-    };
-    replace("first", a);
-    replace("second", b);
-    const auto before = session.bus.snapshot();
-    REQUIRE(before.tracks.size() == 2);
-    for (const auto &track : before.tracks)
-        REQUIRE(track.clips.size() == 1);
-    session.transport(Object{{"op", "play"}});
-    REQUIRE(waitUntil([&] { return session.deliver().getMagnitude(0, block) > 0.01f; }));
-    for (int sample : {beat, startB + fade / 2, 5 * beat})
-        requireLevels(session, sample);
-    session.transport(Object{{"op", "stop"}});
-    replace("first", b);
-    const auto after = session.bus.snapshot();
-    REQUIRE(after.tracks.size() == 2);
-    for (const auto &track : after.tracks)
-    {
-        REQUIRE(track.clips.size() == 1);
-        REQUIRE(track.clips.front().mediaId == b);
-    }
-    REQUIRE(after.tracks[1].clips.front().id == before.tracks[1].clips.front().id);
-    REQUIRE(after.tracks[1].clips.front().startBeat == 3.0);
-    session.ok(Object{{"op", "undo"}});
-    REQUIRE(session.bus.snapshot() == before);
-    session.ok(Object{{"op", "redo"}});
-    REQUIRE(session.bus.snapshot() == after);
 }
 
 TEST_CASE("A file that does not open explains why and the session keeps answering", "[session]")
@@ -701,5 +686,94 @@ TEST_CASE_METHOD(TwoSpeeds, "Closing in the middle of a preparation leaves no fi
     CHECK_FALSE(halfWritten());
     // Windows refuses to delete an open file.
     CHECK(folder.getChildFile("project").deleteRecursively());
+}
+
+Object ask(const char *kind)
+{
+    return {{"op", "room"}, {"action", Object{{"kind", kind}}}};
+}
+
+// The whole way of a song in the app. Only the window that picks the files and the sound device are made up.
+TEST_CASE("Songs chosen on the page play one after the other, and the page follows without asking", "[sala]")
+{
+    Session session;
+    session.openRoom();
+    std::vector<std::string> files;
+    for (const auto &[name, level] : {std::pair{"a.wav", levelA}, std::pair{"b.wav", levelB}})
+    {
+        const auto file = session.folder.getChildFile("input").getChildFile(name);
+        writeConstantWav(file, level, 7 * rate);
+        files.push_back(file.getFullPathName().toStdString());
+    }
+    session.services.chooseSongs = [&](BridgeServices::SongSource, auto done) { done(files); };
+    bool playing = false;
+    // Waits for an event like this one. The app gets a turn every 85 ms of music, close to the 100 ms of real life.
+    const auto event = [&](const std::function<bool(const Json &)> &wanted) -> const Json & {
+        const bool came = waitUntil([&] {
+            for (int i = 0; playing && i < 16; ++i)
+                session.deliver();
+            session.turn();
+            return !session.roomEvents.empty() && wanted(session.roomEvents.back());
+        });
+        INFO((session.roomEvents.empty() ? "No event" : encode(session.roomEvents.back())));
+        REQUIRE(came);
+        return session.roomEvents.back();
+    };
+    const auto song = [](const Json &now) {
+        return now.has("playback") ? now["playback"]["song"]["name"].str() : std::string{};
+    };
+
+    REQUIRE(session.ok(Object{{"op", "readRoom"}})["room"]["blocked"].has("play"));
+    const auto chosen = session.ok(ask("addSongs"))["room"]["queue"].array();
+    REQUIRE(chosen.size() == 2);
+    REQUIRE_FALSE(chosen[0]["ready"].boolean());
+    event([&](const Json &now) {
+        return song(now) == "a" && now["queue"].array().size() == 1 && now["queue"].array()[0]["ready"].boolean();
+    });
+
+    playing = true;
+    REQUIRE(session.ok(ask("play"))["room"]["playback"]["state"].str() == "playing");
+    const auto mix = event([&](const Json &now) { return now.has("playback") && now["playback"].has("mix"); });
+    REQUIRE(song(mix) == "a");
+    REQUIRE(mix["playback"]["mix"]["to"]["name"].str() == "b");
+    const auto second = event([&](const Json &now) { return song(now) == "b"; });
+    REQUIRE(second["playback"]["startSample"].number() == 4 * rate);
+    const auto heard = session.deliver().findMinMax(0, 0, block);
+    REQUIRE(std::abs(heard.getStart() - levelB) < 0.02f);
+    REQUIRE(std::abs(heard.getEnd() - levelB) < 0.02f);
+    // A page that opens now gets the same state, and finds the position in the song: the change took 3 s.
+    REQUIRE(encode(session.ok(Object{{"op", "readRoom"}})["room"]) == encode(second));
+    const auto sample = session.transport(Object{{"op", "readTransport"}})["sample"].number();
+    REQUIRE(std::abs((sample - 4 * rate) / rate - 3) < 0.2);
+
+    // What was heard stays, and the refusal says the same as the button.
+    const auto refused = session.send(Object{{"op", "undo"}});
+    REQUIRE_FALSE(refused["ok"].boolean());
+    REQUIRE(refused["error"]["code"].str() == "HistoryRefused");
+    REQUIRE(refused["error"]["message"].str() == second["blocked"]["undo"].str());
+    session.ok(ask("pause"));
+    session.ok(Object{{"op", "undo"}});
+    REQUIRE(event([&](const Json &now) { return song(now) == "a"; })["queue"].array().empty());
+}
+
+TEST_CASE("Without a sound device the Sala says why it does not play, and plays when one appears", "[sala]")
+{
+    Session session(false);
+    session.openRoom();
+    const auto file = session.folder.getChildFile("input").getChildFile("a.wav");
+    writeConstantWav(file, levelA, lengthA);
+    session.room->add({file.getFullPathName().toStdString()});
+    REQUIRE(waitUntil([&] {
+        session.turn();
+        return session.room->state().playback.has_value();
+    }));
+
+    const auto refused = session.send(ask("play"));
+    REQUIRE(refused["error"]["code"].str() == "AudioUnavailable");
+    REQUIRE(refused["error"]["message"].str().starts_with("Nenhuma saída de som"));
+    session.devices->type->changeTo("A");
+    REQUIRE(waitUntil([&] { return session.transport(Object{{"op", "readTransport"}})["output"].str() == "ready"; }));
+    session.ok(ask("play"));
+    REQUIRE(waitUntil([&] { return session.deliver().getMagnitude(0, block) > 0.01f; }));
 }
 } // namespace

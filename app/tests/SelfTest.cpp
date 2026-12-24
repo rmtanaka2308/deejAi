@@ -7,6 +7,7 @@
 #include "BinaryData.h"
 #include "PlatformFile.h"
 #include "TemporaryProfile.h"
+#include "WavWriter.h"
 #include <iostream>
 #include <variant>
 
@@ -162,20 +163,30 @@ class SelfTest final : public deejai::App, private juce::Timer
 
     void publishChange(deejai::AppBrowser &target, std::uint64_t revision, const juce::String &text) override
     {
-        synchronousChange |= inRequest;
-        // The page must also receive a change made while it was hidden.
-        const bool hide = revision == 1;
-        if (hide)
-            target.setVisible(false);
-        App::publishChange(target, revision, text);
-        if (hide)
-            target.setVisible(true);
+        publish(target, [&] { App::publishChange(target, revision, text); });
     }
 
     void publishJob(deejai::AppBrowser &target, const std::string &id, const juce::String &text) override
     {
         synchronousChange |= inRequest;
         App::publishJob(target, id, text);
+    }
+
+    void publishRoom(deejai::AppBrowser &target) override
+    {
+        publish(target, [&] { App::publishRoom(target); });
+    }
+
+    // The page must also receive a change made while it was hidden.
+    template <class Send> void publish(deejai::AppBrowser &target, Send send)
+    {
+        synchronousChange |= inRequest;
+        const bool hide = bus.revision() == 1;
+        if (hide)
+            target.setVisible(false);
+        send();
+        if (hide)
+            target.setVisible(true);
     }
 
     deejai::JobManager::Preparation prepareSelfTestJob(const deejai::SelfTestJob &job) override
@@ -186,6 +197,29 @@ class SelfTest final : public deejai::App, private juce::Timer
     juce::File profileFolder() const override
     {
         return profile.folder;
+    }
+
+    // Goes away with the profile.
+    std::filesystem::path projectDirectory() const override
+    {
+        return toPath(profile.folder.getChildFile("project").getFullPathName());
+    }
+
+    // A test may not open the window of the system, so this song takes the place of the choice.
+    void chooseSongs(deejai::BridgeServices::SongSource,
+                     std::function<void(std::optional<std::vector<std::string>>)> done) override
+    {
+        const auto song = profile.folder.getChildFile(juce::String::fromUTF8("Maré.wav")).getFullPathName();
+        deejai::media::detail::WavWriter writer;
+        const std::vector<float> second(48000, 0.1f);
+        bool isLarge = false;
+        std::string error;
+        if (writer.open(toPath(song), 48000, 1, ~std::uint32_t{}, {}, error) &&
+            writer.writeInterleavedFrames(second.data(), second.size(), error) && writer.finalize(isLarge, error))
+            writer.publishNoOverwrite(toPath(song), error);
+        if (!error.empty())
+            std::cerr << "The song was not written: " << error << std::endl;
+        done(std::vector{song.toStdString()});
     }
 
     void reportMissingWebView() override
