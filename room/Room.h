@@ -16,8 +16,9 @@
 namespace deejai::room
 {
 // The Sala (RF-30): reads the files that the person adds, assembles the mix in the project with commands of the bus and
-// follows the playback. The project is the only place where the mix lives. Here stay only the files being read, the
-// notices and the playback point.
+// follows the playback. The project is the only place where the queue and the mix live, and the queue decides what
+// plays. Here stay only what the project does not keep: where each file is, what was learned by reading it, the notices
+// and the playback point.
 //
 // Message thread only. The bus, the jobs, the transport and the analyses must outlive it. Destroying it does not stop
 // the file being read: the job manager does that when it goes.
@@ -36,7 +37,8 @@ class Room final : public Control
     static constexpr std::size_t maxQueued = 100;
 
     State state() const override;
-    // The files are read one at a time, so that each undo takes out the last one.
+    // Each song enters the queue of the project at once, as a step of its own, so each undo takes out the last one. The
+    // files are read later, one at a time, in automatic steps.
     void add(const std::vector<std::string> &paths) override;
     std::optional<CommandError> play() override;
     std::optional<CommandError> pause() override;
@@ -46,7 +48,8 @@ class Room final : public Control
     void retryNotice(const Id &notice) override;
     void dismissNotice(const Id &notice) override;
 
-    // For BridgeServices::reviewHistory: while the music plays, what was already heard does not change.
+    // For BridgeServices::reviewHistory: while the music plays, what was already heard does not change. The songs whose
+    // reading came after the step stay read, and a step that would change nothing on the screen is skipped.
     HistoryDecision review(const ProjectSnapshot &current, const ProjectSnapshot &proposed) const;
 
     // For JobManager::Options::onChange.

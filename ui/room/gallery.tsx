@@ -1,4 +1,5 @@
 // Development page with every scene of the Sala: `npm run scenes`, or scenes.html?cena=mixing for a single one.
+// scenes.html?testar runs the tests of the screen that need a real page, the same ones of the self-test program.
 // It answers a few actions with made-up results, so the focus and the keys can be tried without the engine.
 // `npm run build` starts from index.html and never sees this file.
 import { StrictMode, useCallback, useReducer, useState } from 'react'
@@ -8,6 +9,7 @@ import { SaveQuestion } from '../components/SaveQuestion'
 import { Room } from './Room'
 import { preview } from './rules'
 import { choices, scenes } from './scenes'
+import { testScreen } from '../selfTest/testScreen'
 import type { Notice, RoomAction, RoomState, Transition } from './state'
 import { longTransition } from './texts'
 import './gallery.css'
@@ -50,6 +52,7 @@ function look(state: RoomState, action: RoomAction): Partial<RoomState> | undefi
   switch (action.type) {
     case 'play': case 'pause':
       return playback && { playback: { ...playback, state: action.type === 'play' ? 'playing' : 'paused' } }
+    case 'seek': return playback && { playback: { ...playback, position: action.seconds } }
     case 'dismissNotice': return { notices: notices.filter(n => n.id !== action.noticeId) }
     case 'cancelTransition': return { editor: undefined }
     case 'editTransition': {
@@ -84,7 +87,8 @@ function answer(demo: Demo, action: RoomAction | { type: 'open', scene: Scene })
     : { ...demo, state: { ...state, ...look(state, action) } }
 }
 
-const asked = new URLSearchParams(location.search).get('cena') ?? ''
+const search = new URLSearchParams(location.search)
+const asked = search.get('cena') ?? ''
 const first = Object.hasOwn(scenes, asked) ? asked as Scene : 'playing'
 
 function Gallery() {
@@ -116,4 +120,6 @@ function Gallery() {
   </>
 }
 
-createRoot(document.getElementById('root')!).render(<StrictMode><Gallery /></StrictMode>)
+const root = document.getElementById('root')!
+if (search.has('testar')) void testScreen().then(wrong => { root.innerText = wrong.join('\n') || 'Tudo certo.' })
+else createRoot(root).render(<StrictMode><Gallery /></StrictMode>)

@@ -76,6 +76,7 @@ struct Record
     JobStatus status;
     std::shared_ptr<Ticket> ticket;
     bool editsProject = false;
+    bool automatic = false;
     bool projectGone = false;
 };
 
@@ -256,7 +257,8 @@ struct JobManager::Impl
                 return fail(ErrorCode::InternalError, "The job returned commands without declaring it");
             try
             {
-                const auto applied = bus->executeGroup(success.label, success.commands);
+                const auto applied = record.automatic ? bus->executeAutomaticGroup(success.label, success.commands)
+                                                      : bus->executeGroup(success.label, success.commands);
                 if (applied.error)
                     return fail(applied.error->code, applied.error->message);
             }
@@ -439,7 +441,7 @@ JobManager::JobManager(CommandBus &bus, Options options) : impl_(std::make_uniqu
 
 JobManager::~JobManager() = default;
 
-JobManager::StartResult JobManager::start(const JobRequest &request)
+JobManager::StartResult JobManager::start(const JobRequest &request, bool automatic)
 {
     if (!impl_->options.prepare)
         return JobError{ErrorCode::JobUnavailable, "job.kind", "No job can be started here"};
@@ -450,7 +452,9 @@ JobManager::StartResult JobManager::start(const JobRequest &request)
             return std::move(*error);
         if (auto *id = std::get_if<Id>(&prepared))
             return std::move(*id);
-        return start(std::get<JobDefinition>(std::move(prepared)));
+        auto definition = std::get<JobDefinition>(std::move(prepared));
+        definition.automatic |= automatic;
+        return start(std::move(definition));
     }
     catch (const std::exception &e)
     {
@@ -472,6 +476,7 @@ JobManager::StartResult JobManager::start(JobDefinition definition)
     record.ticket = std::make_shared<Ticket>();
     record.status.subject = std::move(definition.subject);
     record.editsProject = definition.editsProject;
+    record.automatic = definition.automatic;
     const auto id = record.status.id;
     const auto ticket = record.ticket;
     impl_->records.push_back(std::move(record));

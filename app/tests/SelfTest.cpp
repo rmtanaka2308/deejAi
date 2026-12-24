@@ -151,6 +151,9 @@ class SelfTest final : public deejai::App, private juce::Timer
                 return files(path);
             })
             .withEventListener("versionRead", [this](const auto &) { trace.step("versao lida", page()); })
+            .withEventListener(
+                "screenTest",
+                [this](const juce::var &name) { trace.step("teste da tela: " + name.toString(), page()); })
             .withEventListener("interfaceReady", [this](const juce::var &result) { finish(result); });
     }
 
@@ -168,14 +171,20 @@ class SelfTest final : public deejai::App, private juce::Timer
         const auto *refusal = std::get_if<deejai::JobError>(&prepared);
         const bool refused = refusal != nullptr && refusal->code == deejai::ErrorCode::JobUnavailable;
         if (refused && static_cast<bool>(transport["ok"]) && !synchronousChange &&
-            static_cast<bool>(result["commandsOk"]) && result["version"].toString() == getApplicationVersion() &&
-            result["status"].toString() == readyMessage && placeFasterSong())
+            static_cast<bool>(result["commandsOk"]) && result["screen"].size() == 0 &&
+            result["version"].toString() == getApplicationVersion() && result["status"].toString() == readyMessage &&
+            placeFasterSong())
         {
             closeSoon.startTimer(10);
             return;
         }
-        std::cerr << "Command self-test failed at revision " << bus.revision()
-                  << ", transaction active: " << bus.hasActiveTransaction() << std::endl;
+        if (const auto *problems = result["screen"].getArray())
+            for (const auto &problem : *problems)
+                std::cerr << "Screen self-test failed (ui/selfTest/testScreen.tsx): " << problem.toString()
+                          << std::endl;
+        std::cerr << "Self-test failed. Commands ok: " << result["commandsOk"].toString()
+                  << ", revision: " << bus.revision() << ", transaction active: " << bus.hasActiveTransaction()
+                  << std::endl;
         quit();
     }
 
