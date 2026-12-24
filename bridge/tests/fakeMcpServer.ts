@@ -109,6 +109,11 @@ export async function startFakeMcpServer(
             sendJson(res, 200, { jsonrpc: '2.0', id: rpc.id, result: { content, isError: true } })
             return
           }
+          if (label === 'recusada') {
+            const content = [{ type: 'text', text: 'A pessoa recusou esta mudança.' }]
+            sendJson(res, 200, { jsonrpc: '2.0', id: rpc.id, result: { content, isError: true } })
+            return
+          }
           if (label === 'erro') {
             const error = { code: -32603, message: 'faixa não encontrada' }
             sendJson(res, 200, { jsonrpc: '2.0', id: rpc.id, error })

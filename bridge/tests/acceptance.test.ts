@@ -548,6 +548,42 @@ test('Ponte TCP: conexao sem token nao atrasa a saida depois do desligamento', a
   }
 })
 
+test('Ponte TCP: conexao com o app cortada no meio encerra o agente e nao deixa pasta', async () => {
+  const root = makeTempDir('conexao-cortada')
+  const child = spawn(process.execPath, [bridgeProcessScript, '--tcp'], {
+    stdio: ['ignore', 'pipe', 'ignore'],
+    windowsHide: true,
+    env: { ...process.env, TEMP: root, TMP: root, TMPDIR: root },
+  })
+  const exited = new Promise<number | null>(resolveExit => child.once('exit', code => resolveExit(code)))
+  try {
+    const ready = await new Promise<{ port: number; token: string }>(resolveReady => {
+      createInterface({ input: child.stdout!, crlfDelay: Infinity }).once('line', line => resolveReady(JSON.parse(line)))
+    })
+    const host = connectLines(ready.port)
+    host.send({ op: 'auth', token: ready.token })
+    assert.deepEqual(await host.nextLine(), { ok: true, authenticated: true })
+    host.send({
+      id: 'start',
+      op: 'start',
+      agent: 'claude',
+      mcp: { url: 'http://127.0.0.1:9/mcp', token: 'fake' },
+      options: { command: process.execPath, commandArgsPrefix: [fakeClaudeScript] },
+    })
+    assert.equal((await host.nextLine()).ok, true)
+    assert.equal(readdirSync(root).length, 1)
+
+    // What the bridge sees when the app crashes, or closes before reading everything.
+    host.socket.resetAndDestroy()
+    assert.equal(await exited, 0)
+    assert.deepEqual(readdirSync(root), [])
+  } finally {
+    if (child.exitCode === null) child.kill('SIGKILL')
+    await exited
+    rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
+  }
+})
+
 test('Codex: recusa todo pedido de fora e separa bloqueio de pedido desconhecido', async () => {
   const reportDir = makeTempDir('codex-mcp-approval')
   const reportFile = join(reportDir, 'report.json')
@@ -708,6 +744,25 @@ test('claude: parar no meio de uma ferramenta nao aparece como erro', async () =
     await session.interrupt()
     await waitFor(isTurnEnd)
     assert.deepEqual(events.filter(isTurnEnd), [{ type: 'turn_completed', text: '', interrupted: true }])
+    // What Claude Code writes in the place of the result is for the model, not for the person.
+    assert.equal(events.some(e => e.type === 'tool_result'), false)
+  })
+})
+
+test('claude: o resultado de uma ferramenta tem o mesmo formato quando ela da certo e quando falha', async () => {
+  await withClaudeSession({}, async (session, events, waitFor) => {
+    const resultOf = async (prompt: string) => {
+      const before = events.length
+      await session.sendPrompt(prompt)
+      await waitFor(e => events.indexOf(e) >= before && isTurnEnd(e))
+      const result = events.slice(before).find(e => e.type === 'tool_result')
+      assert.ok(result?.type === 'tool_result')
+      return { output: result.output, isError: result.isError }
+    }
+    const applied = JSON.stringify({ ok: true, applied: 'from-claude' })
+    assert.deepEqual(await resultOf('oi'), { output: [{ type: 'text', text: applied }], isError: false })
+    const refused = { output: [{ type: 'text', text: 'A pessoa recusou esta mudança.' }], isError: true }
+    assert.deepEqual(await resultOf('[refused-tool]'), refused)
   })
 })
 
