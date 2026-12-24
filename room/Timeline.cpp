@@ -60,7 +60,7 @@ Timeline readTimeline(const ProjectSnapshot &project)
     for (const auto &track : project.tracks)
         for (const auto &clip : track.clips)
         {
-            PlacedSong song{clip, track.id, track.name, {}, 0, 0, 0};
+            PlacedSong song{clip, track.id, track.name, {}, track.mixer.volumeDb, 0, 0, 0};
             if (const auto media = std::ranges::find(project.media, clip.mediaId, &MediaItem::id);
                 media != project.media.end())
             {
@@ -165,6 +165,8 @@ std::vector<Command> commandsBetween(const Timeline &before, const Timeline &aft
             commands.push_back(CreateClipCommand{clip.id, song.trackId, clip.mediaId, clip.startBeat,
                                                  clip.sourceOffsetSamples, clip.lengthSamples, clip.fadeInBeats,
                                                  clip.fadeOutBeats, clip.speed});
+            if (song.volumeDb != 0)
+                commands.push_back(SetVolumeCommand{song.trackId, song.volumeDb});
             continue;
         }
         const auto &was = old->clip;

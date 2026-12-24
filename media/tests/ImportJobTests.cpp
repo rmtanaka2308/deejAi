@@ -8,8 +8,10 @@
 #include <catch2/catch_test_macros.hpp>
 
 #include <chrono>
+#include <cmath>
 #include <fstream>
 #include <future>
+#include <numbers>
 #include <thread>
 
 namespace
@@ -108,6 +110,27 @@ TEST_CASE("Import adds one project WAV and preserves tags in a single undo step"
     REQUIRE(fs::exists(wav));
     session.bus.redo();
     REQUIRE(session.bus.snapshot() == after);
+}
+
+TEST_CASE("An import says the volume that makes each song as loud as the others", "[formats][import-job]")
+{
+    ScopedTempDir input{"import-loudness"};
+    const auto gainFor = [&](double peakDb, int channels) {
+        std::vector<float> tone;
+        for (int i = 0; i < 2 * 44100; ++i)
+            tone.insert(
+                tone.end(), static_cast<std::size_t>(channels),
+                static_cast<float>(std::pow(10, peakDb / 20) * std::sin(2 * std::numbers::pi * 1000 * i / 44100)));
+        const auto source = input.path() / (generateId() + ".flac");
+        encodeAudioWithFfmpeg(source, "flac", 44100, channels, tone);
+        const auto status = ImportSession{}.run(source);
+        REQUIRE(status.result);
+        return std::get<ImportResult>(*status.result).gainDb;
+    };
+    // EBU Tech 3341: the loudness of this tone in two equal channels is its peak. One channel plays as two.
+    CHECK(std::abs(gainFor(-24, 2) - 10) < 0.1);
+    CHECK(std::abs(gainFor(-4, 1) + 10) < 0.1);
+    CHECK(gainFor(-120, 2) == 0); // Silence has no loudness.
 }
 
 TEST_CASE("Unreadable media reports a warning without editing the project", "[errors][import-job]")

@@ -1,4 +1,5 @@
-// Acceptance tests for F1-27, part 1: the session plays the project through the contract.
+// Acceptance tests for F1-27, part 1: the session plays the project through the contract. Then those for F1-17, part 2:
+// the songs that play at another speed are prepared and heard by themselves.
 #include "CommandBridge.h"
 #include "ImportJob.h"
 #include "Json.h"
@@ -6,6 +7,7 @@
 #include "PlatformFile.h"
 #include "PlaybackSession.h"
 #include "ProjectAnalyses.h"
+#include "ProjectStretches.h"
 #include "Room.h"
 #include "TestDevice.h"
 #include <catch2/catch_message.hpp>
@@ -13,6 +15,7 @@
 #include <chrono>
 #include <cmath>
 #include <juce_audio_formats/juce_audio_formats.h>
+#include <numbers>
 
 namespace
 {
@@ -60,24 +63,30 @@ fs::path toPath(const juce::File &file)
     return media::detail::utf8ToPath(file.getFullPathName().toStdString());
 }
 
-// 16-bit PCM represents both levels exactly.
-void writeConstantWav(const juce::File &file, float level, int frames)
+void writeWav(const juce::File &file, const juce::AudioBuffer<float> &buffer)
 {
-    juce::AudioBuffer<float> buffer(2, frames);
-    for (int ch = 0; ch < 2; ++ch)
-        std::fill_n(buffer.getWritePointer(ch), frames, level);
     juce::WavAudioFormat format;
     std::unique_ptr<juce::OutputStream> stream(file.createOutputStream().release());
     REQUIRE(stream);
     auto writer = format.createWriterFor(
         stream, juce::AudioFormatWriterOptions{}.withSampleRate(rate).withNumChannels(2).withBitsPerSample(16));
     REQUIRE(writer);
-    REQUIRE(writer->writeFromAudioSampleBuffer(buffer, 0, frames));
+    REQUIRE(writer->writeFromAudioSampleBuffer(buffer, 0, buffer.getNumSamples()));
+}
+
+// 16-bit PCM represents both levels exactly.
+void writeConstantWav(const juce::File &file, float level, int frames)
+{
+    juce::AudioBuffer<float> buffer(2, frames);
+    for (int ch = 0; ch < 2; ++ch)
+        std::fill_n(buffer.getWritePointer(ch), frames, level);
+    writeWav(file, buffer);
 }
 
 struct Session
 {
     juce::ScopedJuceInitialiser_GUI gui;
+    // Two of these programs may run at the same time.
     juce::File folder = juce::File::getSpecialLocation(juce::File::tempDirectory)
                             .getChildFile("deejai-session-" + juce::Uuid().toString());
     CommandBus bus;
@@ -85,6 +94,8 @@ struct Session
     TestManager *devices = nullptr;
     std::unique_ptr<PlaybackSession> playback;
     std::unique_ptr<media::ProjectAnalyses> analyses;
+    std::unique_ptr<media::ProjectStretches> stretches;
+    juce::TimedCallback stretchClock{[this] { stretches->update(playback->status().sample); }};
     std::unique_ptr<room::Room> room;
     // What the page receives without asking.
     std::vector<Json> roomEvents;
@@ -94,15 +105,38 @@ struct Session
     {
         REQUIRE(folder.getChildFile("project").createDirectory());
         REQUIRE(folder.getChildFile("input").createDirectory());
+        open(withDevice);
+    }
+    ~Session()
+    {
+        close();
+        folder.deleteRecursively();
+    }
+
+    void open(bool withDevice = true)
+    {
         JobManager::Options options;
         options.prepare = [this](const JobRequest &request, const CommandBus &current) {
             if (const auto *analyze = std::get_if<AnalyzeJob>(&request))
                 return analyses->prepare(*analyze);
-            return media::prepareImportJob(request, current, toPath(folder.getChildFile("project")));
+            if (const auto *stretch = std::get_if<StretchJob>(&request))
+                return stretches->prepare(*stretch);
+            auto prepared = media::prepareImportJob(request, current, toPath(folder.getChildFile("project")));
+            // Nobody hears a constant level, so its loudness says nothing about its volume.
+            if (auto *job = std::get_if<JobDefinition>(&prepared))
+                job->run = [read = std::move(job->run)](JobContext &context) {
+                    auto outcome = read(context);
+                    if (auto *done = std::get_if<JobSuccess>(&outcome))
+                        std::get<ImportResult>(done->result).gainDb = 0;
+                    return outcome;
+                };
+            return prepared;
         };
         options.onChange = [this](const JobStatus &status) {
             if (analyses)
                 analyses->jobChanged(status);
+            if (stretches)
+                stretches->jobChanged(status);
             if (room)
                 room->jobChanged(status);
         };
@@ -110,6 +144,11 @@ struct Session
         const auto project = toPath(folder.getChildFile("project"));
         analyses = std::make_unique<media::ProjectAnalyses>(*jobs, bus, project, project / "missing.onnx");
         services.analyses = analyses.get();
+        media::ProjectStretches::Options stretching;
+        stretching.projectDirectory = project;
+        stretching.cacheDirectory = toPath(speedCache());
+        stretching.onChange = [this] { playback->stretchedChanged(); };
+        stretches = std::make_unique<media::ProjectStretches>(*jobs, bus, std::move(stretching));
         auto manager = std::make_unique<TestManager>();
         REQUIRE(manager->getAvailableDeviceTypes().size() == 1);
         if (!withDevice)
@@ -120,17 +159,33 @@ struct Session
             [this](const std::string &path) {
                 return toPath(folder.getChildFile("project")) / media::detail::utf8ToPath(path);
             },
-            std::move(manager));
+            std::move(manager),
+            [this](const Id &media, double speed) -> std::optional<StretchedFile> {
+                auto file = stretches->find(media, speed);
+                return file ? std::optional(StretchedFile{file->path, file}) : std::nullopt;
+            });
         services.jobs = jobs.get();
         services.transport = playback.get();
+        stretchClock.startTimerHz(4);
     }
-    ~Session()
+    // The order matters: the engine closes the files, their owner stops the preparations, and the jobs end.
+    void close()
     {
+        stretchClock.stopTimer();
+        services.reviewHistory = nullptr;
+        services.room = nullptr;
+        services.transport = nullptr;
+        services.analyses = nullptr;
+        services.jobs = nullptr;
         room.reset();
         playback.reset();
+        stretches.reset();
         analyses.reset();
         jobs.reset();
-        folder.deleteRecursively();
+    }
+    juce::File speedCache() const
+    {
+        return folder.getChildFile("project/cache/velocidade");
     }
 
     void openRoom()
@@ -217,6 +272,10 @@ struct Session
     {
         const auto file = folder.getChildFile("input").getChildFile(name);
         writeConstantWav(file, level, frames);
+        return import(file);
+    }
+    std::string import(const juce::File &file)
+    {
         const auto job = runImport(toPath(file));
         INFO(encode(job));
         REQUIRE(job["state"].str() == "done");
@@ -450,6 +509,192 @@ TEST_CASE("Playing is refused as soon as the sound device stops by itself", "[se
     REQUIRE(waitUntil([&] { return session.transport(Object{{"op", "readTransport"}})["output"].str() == "ready"; }));
     REQUIRE(session.transport(Object{{"op", "readTransport"}})["state"].str() == "stopped");
     REQUIRE(session.transport(Object{{"op", "play"}})["state"].str() == "playing");
+}
+
+juce::AudioBuffer<float> readWav(const juce::File &file)
+{
+    juce::WavAudioFormat format;
+    const std::unique_ptr<juce::AudioFormatReader> reader(
+        format.createReaderFor(file.createInputStream().release(), true));
+    REQUIRE(reader);
+    juce::AudioBuffer<float> audio(2, static_cast<int>(reader->lengthInSamples));
+    REQUIRE(reader->read(&audio, 0, audio.getNumSamples(), 0, true, true));
+    return audio;
+}
+
+// Two songs at the same time: one at its own speed, only on the left, and a faster one, only on the right. So whatever
+// happens to one of them shows by itself.
+struct TwoSpeeds : Session
+{
+    static constexpr double speed = 1.04;
+    static constexpr int seconds = 20, start = beat;
+    // Float gains and sums stay below this. One sample out of place changes these songs by up to 0.004.
+    static constexpr float tolerance = 0.00001f;
+    // It takes about a second. A busy machine may need much more.
+    static constexpr int preparationMs = 30000;
+    const Id current = song("current.wav", 0, 330), faster = song("faster.wav", 1, 440);
+    const juce::AudioBuffer<float> left = readWav(folder.getChildFile("project/media/" + current + ".wav"));
+    // What must be heard on the right, once the file is ready.
+    juce::AudioBuffer<float> right;
+    // The first sample of the project where the faster song was heard.
+    std::optional<std::int64_t> entry;
+
+    TwoSpeeds()
+    {
+        place(current, 0, 1, seconds * rate);
+        place(faster, start / beat, speed, seconds * rate);
+    }
+
+    Id song(const juce::String &name, int channel, double hz, int length = seconds)
+    {
+        juce::AudioBuffer<float> audio(2, length * rate);
+        audio.clear();
+        // Two tones without a common period, so that no two places are alike.
+        constexpr double turn = 2 * std::numbers::pi / rate;
+        for (int i = 0; i < audio.getNumSamples(); ++i)
+            audio.setSample(channel, i, float(0.07 * std::sin(turn * hz * i) + 0.03 * std::sin(turn * 47.57 * i)));
+        const auto file = folder.getChildFile("input").getChildFile(name);
+        writeWav(file, audio);
+        return import(file);
+    }
+    void place(const Id &media, double startBeat, double clipSpeed, int length)
+    {
+        const auto track = generateId();
+        ok(Object{{"op", "executeGroup"},
+                  {"label", "Clip"},
+                  {"commands", Array{Object{{"kind", "add_track"}, {"id", track}, {"name", "Song"}},
+                                     Object{{"kind", "create_clip"},
+                                            {"id", generateId()},
+                                            {"trackId", track},
+                                            {"mediaId", media},
+                                            {"startBeat", startBeat},
+                                            {"sourceOffsetSamples", 0},
+                                            {"lengthSamples", length},
+                                            {"fadeInBeats", 0.0},
+                                            {"fadeOutBeats", 0.0},
+                                            {"stretch", Object{{"speed", clipSpeed}}}}}}});
+    }
+
+    bool isHeard(const juce::AudioBuffer<float> &audio, int channel, std::int64_t first, int from,
+                 const juce::AudioBuffer<float> &file, std::int64_t fileStart) const
+    {
+        if (first + block - fileStart > file.getNumSamples())
+            FAIL("The song ended before the test did, at sample " << first);
+        for (int i = from; i < block; ++i)
+            if (std::abs(audio.getSample(channel, i) -
+                         file.getSample(channel, static_cast<int>(first + i - fileStart))) > tolerance)
+                return false;
+        return true;
+    }
+    // From one second on, where both songs already play.
+    void play()
+    {
+        entry.reset();
+        transport(Object{{"op", "seek"}, {"sample", rate}});
+        transport(Object{{"op", "play"}});
+        // Tracktion opens the files in another thread, and until then they are silent.
+        REQUIRE(waitUntil([&] {
+            const auto first = playback->status().sample;
+            return isHeard(deliver(), 0, first, 0, left, 0);
+        }));
+    }
+    // Compares every sample of a block. The faster song may enter in any of them, but then it stays.
+    void listen()
+    {
+        const auto first = playback->status().sample;
+        const auto audio = deliver();
+        CAPTURE(first);
+        REQUIRE(isHeard(audio, 0, first, 0, left, 0));
+        int silent = 0;
+        while (!entry && silent < block && std::abs(audio.getSample(1, silent)) <= tolerance)
+            ++silent;
+        if (silent == block)
+            return;
+        if (!entry)
+        {
+            entry = first + silent;
+            const auto file = stretches->find(faster, speed);
+            REQUIRE(file);
+            right = readWav(juce::File(juce::String::fromUTF8(media::detail::pathToUtf8(file->path).c_str())));
+        }
+        REQUIRE(isHeard(audio, 1, first, silent, right, start));
+    }
+    // As long as the message loop runs, the app prepares the song without anyone asking.
+    void listenUntilItEnters()
+    {
+        // No news of the jobs yet, so the song cannot be ready.
+        for (int i = 0; i < 20; ++i)
+        {
+            pump(1);
+            listen();
+        }
+        REQUIRE_FALSE(entry);
+        // The songs play at half the pace of a sound card, or slower, so they last longer than this wait.
+        REQUIRE(waitUntil(
+            [&] {
+                jobs->pump();
+                listen();
+                return entry.has_value();
+            },
+            preparationMs));
+        for (int i = 0; i < 50; ++i)
+        {
+            pump(1);
+            listen();
+        }
+    }
+    std::vector<float> hear(std::int64_t from)
+    {
+        transport(Object{{"op", "seek"}, {"sample", from}});
+        // The first block after a seek carries the 4 ms transition.
+        deliver();
+        std::vector<float> heard;
+        for (int i = 0; i < 20; ++i)
+        {
+            const auto audio = deliver();
+            for (int channel = 0; channel < 2; ++channel)
+                heard.insert(heard.end(), audio.getReadPointer(channel), audio.getReadPointer(channel) + block);
+        }
+        return heard;
+    }
+};
+
+TEST_CASE_METHOD(TwoSpeeds, "A song at another speed is silent until it is ready and enters without touching the other",
+                 "[prepared]")
+{
+    play();
+    listenUntilItEnters();
+}
+
+TEST_CASE_METHOD(TwoSpeeds, "A project opened without its cache sounds the same as before", "[prepared]")
+{
+    play();
+    listenUntilItEnters();
+    const auto before = hear(5 * rate);
+    close();
+    REQUIRE(speedCache().deleteRecursively());
+    open();
+    play();
+    listenUntilItEnters();
+    const auto after = hear(5 * rate);
+    REQUIRE(after.size() == before.size());
+    for (std::size_t i = 0; i < before.size(); ++i)
+        if (std::abs(after[i] - before[i]) > tolerance)
+            FAIL("Sample " << i << " was " << before[i] << " and is " << after[i]);
+}
+
+TEST_CASE_METHOD(TwoSpeeds, "Closing in the middle of a preparation leaves no file of the project open", "[prepared]")
+{
+    play();
+    listenUntilItEnters();
+    place(song("long.wav", 1, 550, 90), 60, 0.97, 90 * rate);
+    const auto halfWritten = [&] { return speedCache().getNumberOfChildFiles(juce::File::findFiles, "*.tmp") > 0; };
+    // It plays, but no block is asked for meanwhile, so the songs do not end.
+    REQUIRE(waitUntil(halfWritten, preparationMs));
+    close();
+    CHECK_FALSE(halfWritten());
+    // Windows refuses to delete an open file.
+    CHECK(folder.getChildFile("project").deleteRecursively());
 }
 
 Object ask(const char *kind)

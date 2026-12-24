@@ -1649,6 +1649,7 @@ DecodeResult decodeToWavWithHooks(const DecodeOptions &options, const DecodeHook
                     fatalError = DecodeError{DecodeErrorCode::WriteFailed, std::move(openOutErr)};
                     return false;
                 }
+                writer.measureLoudness();
 
                 const double maxDamageSec =
                     static_cast<double>(maxDamageSilenceSamples) / static_cast<double>(options.targetSampleRate);
@@ -2338,6 +2339,7 @@ DecodeResult decodeToWavWithHooks(const DecodeOptions &options, const DecodeHook
         info.sampleRate = options.targetSampleRate;
         info.channels = outputChannels;
         info.durationSamples = writer.framesWritten();
+        info.loudness = writer.loudness();
         info.sourceSampleRate = initialSourceRate;
         info.sourceChannels = initialSourceChannels;
         const char *canonicalCodec = avcodec_get_name(audioStream->codecpar->codec_id);

@@ -18,10 +18,15 @@ class PlaybackSession final : public Transport
 {
   public:
     // Uses the system's sound devices.
-    PlaybackSession(CommandBus &, PlaybackEngine::ResolvePath);
+    PlaybackSession(CommandBus &, PlaybackEngine::ResolvePath, PlaybackEngine::FindStretched = {});
     // Uses the given manager, for example a simulated device in tests.
-    PlaybackSession(CommandBus &, PlaybackEngine::ResolvePath, std::unique_ptr<juce::AudioDeviceManager>);
+    PlaybackSession(CommandBus &, PlaybackEngine::ResolvePath, std::unique_ptr<juce::AudioDeviceManager>,
+                    PlaybackEngine::FindStretched = {});
     ~PlaybackSession() override;
+
+    // Call it when FindStretched has other answers for the same project. Each new file takes the message thread for
+    // tens of milliseconds, so call it once for all that became ready together.
+    void stretchedChanged();
 
     std::optional<CommandError> play() override;
     std::optional<CommandError> pause() override;

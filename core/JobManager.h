@@ -37,6 +37,8 @@ struct ImportResult
 {
     Id mediaId;
     std::string warning;
+    // The volume for the track of this song, so that it is heard as loud as the others. The page does not get it.
+    double gainDb = 0;
     bool operator==(const ImportResult &) const = default;
 };
 
@@ -193,7 +195,8 @@ class JobManager
 {
   public:
     using StartResult = std::variant<Id, JobError>;
-    using Preparation = std::variant<JobDefinition, JobError>;
+    // The id is of a job in progress that already does what was asked.
+    using Preparation = std::variant<JobDefinition, JobError, Id>;
 
     struct Options
     {
