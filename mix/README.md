@@ -96,7 +96,23 @@ O corte seco cabe sempre, não tem duração e nunca é o que o app usa.
 - **Áudio que acaba antes da última batida:** o fade ou a descida termina junto com ele, menos de uma batida antes.
 - **O resultado já vem arredondado como o projeto guarda.** Montar de novo a partir dele não muda nada.
 
-Quem depois mover um desses clipes, ou mudar o andamento do projeto, precisa mover os pontos das curvas, porque eles são da faixa. Quem trocar a próxima música precisa antes tirar das curvas os pontos da troca antiga.
+- **Pode ser montada em cima de outra troca**, de outro tipo ou com outra música. O que a antiga deixou nas curvas sai sozinho, mas os clipes precisam vir com todo o áudio que pode tocar, como as duas funções abaixo os deixam. Com o clipe já cortado, a regra da metade pode mudar a troca.
+
+### Tirar uma troca sem montar outra
+
+Para quando a próxima música muda ou sai da fila. Quem usa também apaga a ficha da transição.
+
+| Função | A música volta a |
+| --- | --- |
+| `withoutExit(música, fimDaMúsica)` | Tocar até `fimDaMúsica`, sem fade nem descida, com os graves dela |
+| `withoutEntry(música, começoDaMúsica, batida, taxa, bpm)` | Tocar inteira a partir de `batida` do projeto, na velocidade original, sem fade nem subida. As curvas vão junto |
+
+`começoDaMúsica` e `fimDaMúsica` são amostras do original: 0 e o fim do arquivo ou, na Sala, o ponto em que começa o silêncio do fim.
+
+- **Pontos da pessoa:** os de fora da troca ficam todos. Os que a troca substituiu não voltam, porque ninguém os guardou.
+- **A troca é reconhecida pela forma dos 7 pontos.** Se alguém mexeu em um deles, ela é tratada como desenho da pessoa e fica na curva.
+
+Quem depois mover um desses clipes, ou mudar o andamento do projeto, precisa mover os pontos das curvas, porque eles são da faixa.
 
 **Limite conhecido: a Subida tem um momento quase sem grave.** A primeira some antes de os graves da segunda entrarem. Os dois ficam ao mesmo tempo 20 dB ou mais abaixo do normal por cerca de 0,4 batida da primeira na Subida de 2, 0,8 na de 4 e 1,8 na de 8. Se o áudio da primeira acaba antes da última batida, soma-se o que falta. É a receita que o dono do projeto aprovou ouvindo a de 4. As de 2 e de 8 ele ainda não ouviu.
 
