@@ -1,0 +1,50 @@
+/* shadcn/ui, for the new screens. The Sala has its own style sheet, and nothing here may reach it: see theme.test.ts.
+   How it works and how to bring the next component: docs/adr/0011-shadcn-ui-nas-telas-novas.md. */
+@import "../../docs/design/tokens.css";
+@layer base, utilities;
+/* Without the reset and the theme of Tailwind: a color, space, letter, corner or time that is not below draws nothing. */
+@import "tailwindcss/utilities.css" layer(utilities) source(none);
+@source "./*.tsx";
+
+/* The names of shadcn/ui, with our values. Its spaces count in steps of 4 px, so p-6 is our 24 px and p-5 does not exist. */
+@theme inline {
+  --color-background: var(--surface-base);
+  --color-popover: var(--surface-panel);
+  --color-secondary: var(--surface-raised);
+  --color-foreground: var(--text-primary);
+  --color-muted-foreground: var(--text-secondary);
+  --color-primary: var(--action);
+  --color-primary-foreground: var(--text-on-action);
+  --color-input: var(--border-control);
+  --spacing-0: 0px;
+  --spacing-1: var(--space-xs);
+  --spacing-2: var(--space-sm);
+  --spacing-3: var(--space-md);
+  --spacing-4: var(--space-lg);
+  --spacing-6: var(--space-xl);
+  --spacing-control: var(--height-control);
+  --radius-sm: var(--radius-small);
+  --radius-lg: var(--radius-medium);
+  --text-base: var(--size-body);
+  --text-lg: var(--size-title);
+  --font-sans: var(--font-body);
+  --font-weight-semibold: var(--weight-strong);
+}
+
+/* The reset and the focus ring, only on what carries the mark of shadcn/ui. */
+@layer base {
+  :is([data-slot], [data-slot] *) {
+    box-sizing: border-box;
+    margin: 0;
+    padding: 0;
+    border: 0 solid;
+    background: none;
+    color: inherit;
+    font: inherit;
+  }
+  /* In a dialog the focus arrives by itself, and :focus-visible hides the ring from who opened it with the mouse. */
+  :is([data-slot], [data-slot] *):focus-visible, [data-slot="alert-dialog-content"] :focus {
+    outline: 2px solid var(--focus);
+    outline-offset: 2px;
+  }
+}

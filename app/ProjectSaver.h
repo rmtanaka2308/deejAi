@@ -1,0 +1,48 @@
+#pragma once
+
+#include "ProjectControl.h"
+#include "ProjectSession.h"
+
+#include <filesystem>
+#include <functional>
+#include <memory>
+#include <optional>
+#include <string>
+
+namespace deejai
+{
+// Saves the open project where the person wants it, and makes the automatic copies (RF-01, RNF-07). Message thread
+// only. The session must outlive it, and the answers still due are dropped when it goes.
+class ProjectSaver final : public ProjectControl
+{
+  public:
+    // Asks the person for the name and the place of the project, in one path, and calls back once on the message
+    // thread. Nullopt says that they gave up. The first argument is the name to suggest, in UTF-8.
+    using ChooseFolder =
+        std::function<void(const std::string &, std::function<void(std::optional<std::filesystem::path>)>)>;
+
+    // `changed` says that state() is different. Only update() calls it, never the call that caused the change.
+    ProjectSaver(ProjectSession &session, ChooseFolder chooseFolder, std::function<void()> changed);
+
+    State state() const override;
+    void save(Answer done) override;
+    void saveAs(Answer done) override;
+
+    // Notices what changed, and makes the automatic copy when its time comes. Call it a few times per second.
+    void update();
+
+  private:
+    // What to call when the save ends. Empty when another one is still running, and then `done` already knows.
+    ProjectSession::OperationCallback start(const Answer &done);
+    static void refuse(const Answer &done);
+
+    ProjectSession &session_;
+    const ChooseFolder chooseFolder_;
+    const std::function<void()> changed_;
+    bool choosing_ = false, saving_ = false;
+    // The last state that `changed` told about.
+    State told_;
+    // Dies with this object. An answer that arrives later checks it before touching anything.
+    const std::shared_ptr<bool> alive_ = std::make_shared<bool>(true);
+};
+} // namespace deejai

@@ -17,7 +17,7 @@ if(BUILD_TESTING)
     # With the engine and the stretcher of the app, which the library itself does not know.
     add_executable(mix_sound_tests TransitionSoundTests.cpp)
     target_link_libraries(mix_sound_tests PRIVATE mix audio deejai_tracktion Catch2::Catch2WithMain)
-    foreach(case IN ITEMS close double crossfade distant distantEnd unsteady tempo)
+    foreach(case IN ITEMS close double crossfade distant distantEnd unsteady early tempo)
         add_test(NAME mix.sound.${case} COMMAND mix_sound_tests "[${case}]")
         set_tests_properties(mix.sound.${case} PROPERTIES TIMEOUT 120)
     endforeach()

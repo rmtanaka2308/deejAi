@@ -3,6 +3,7 @@
 #include "ClipTime.h"
 #include "Curves.h"
 #include "Passage.h"
+#include "Ruler.h"
 #include "TransitionChoices.h"
 
 #include <algorithm>
@@ -22,47 +23,6 @@ constexpr double kSameBeats = 0.001;
 // number the filter of the EQ comes closest to it: it lets less of a bass of 100 or 120 Hz through.
 constexpr double kBassHz = 180;
 
-// The project counts in beats, and everything here in its samples.
-struct Ruler
-{
-    int sampleRate;
-    double bpm;
-
-    double beatAt(double sample) const
-    {
-        return sample * bpm / (60.0 * sampleRate);
-    }
-    // On the grid of the project.
-    double beats(std::int64_t samples) const
-    {
-        return quantizeDouble(samplesToBeats(samples, sampleRate, bpm).value());
-    }
-    double sampleAt(double beat) const
-    {
-        return beat * (60.0 * sampleRate) / bpm;
-    }
-    std::int64_t start(const Clip &clip) const
-    {
-        return static_cast<std::int64_t>(startSample(clip.startBeat, sampleRate, bpm));
-    }
-    std::int64_t end(const Clip &clip) const
-    {
-        return start(clip) + heardRange(clip).length();
-    }
-    // Where a sample of the original sounds.
-    double heardAt(const Clip &clip, double source) const
-    {
-        return static_cast<double>(start(clip) - heardRange(clip).start) + source / clip.speed;
-    }
-};
-
-Ruler rulerOf(int sampleRate, double projectBpm)
-{
-    if (!(projectBpm >= kMinBpm && projectBpm <= kMaxBpm))
-        throw std::invalid_argument("The tempo is not one that a project accepts");
-    return {sampleRate, projectBpm};
-}
-
 // Changes the ends that meet, without any fade. The audio may stop before the last beat is over.
 void placeClips(Clip &out, Clip &in, const Passage &passage, std::int64_t outgoingFile, const Ruler &ruler)
 {
@@ -81,7 +41,7 @@ Curve follow(const Curve &curve, const Clip &before, const Clip &after, const Ru
     Curve moved;
     for (const auto &[beat, value] : curve)
     {
-        const double source = (ruler.sampleAt(beat) - ruler.heardAt(before, 0)) * before.speed;
+        const double source = ruler.sourceAt(before, ruler.sampleAt(beat));
         const double place = quantizeDouble(ruler.beatAt(ruler.heardAt(after, source)));
         // Two points almost together are a jump, and a faster song must not make them one.
         const double least = moved.empty() ? place : quantizeDouble(moved.back().beat + kDoubleQuantizationStep);
@@ -162,11 +122,12 @@ MixSong withoutEntry(MixSong song, std::int64_t musicStart, double startBeat, in
 }
 
 std::variant<BuiltTransition, std::string> buildTransition(const SongToMix &outgoing, const SongToMix &incoming,
-                                                           double projectBpm, const std::optional<TransitionWish> &wish)
+                                                           double projectBpm, const std::optional<TransitionWish> &wish,
+                                                           const std::optional<std::int64_t> &from)
 {
     const auto ruler = rulerOf(outgoing.analysis.sampleRate, projectBpm);
     const double speed = outgoing.song.clip.speed;
-    const auto choices = transitionChoices(outgoing, incoming);
+    const auto choices = transitionChoices(outgoing, incoming, projectBpm, from);
     const auto type = wish ? wish->type : choices.best;
     const bool cut = type == TransitionType::Cut;
     const auto &choice = choices.types.at(type);
@@ -186,6 +147,9 @@ std::variant<BuiltTransition, std::string> buildTransition(const SongToMix &outg
     auto passage = passageOf(duration->plan, speed);
     if (passage && cut)
     {
+        // Whoever asked for it early does not wait for the end of a passage.
+        if (from)
+            passage->end = passage->entry;
         passage->fall = passage->entry = passage->end;
         passage->full = static_cast<double>(passage->start);
     }
@@ -201,8 +165,17 @@ std::variant<BuiltTransition, std::string> buildTransition(const SongToMix &outg
     {
         in.speed = 1;
         if (!cut)
-            shared = std::min({static_cast<std::int64_t>(std::llround(kShortCrossfadeSeconds * ruler.sampleRate)),
-                               heardRange(out).length() / 2, heardRange(in).length() / 2});
+            shared = std::min<std::int64_t>(std::llround(kShortCrossfadeSeconds * ruler.sampleRate),
+                                            heardRange(in).length() / 2);
+        if (from)
+        {
+            const auto start = earliestExit(outgoing.song, ruler, *from);
+            const auto left = std::llround(ruler.sourceAt(out, static_cast<double>(start + shared)));
+            out.lengthSamples = std::clamp<std::int64_t>(left - out.sourceOffsetSamples, 1, out.lengthSamples);
+            shared = std::max<std::int64_t>(0, ruler.end(out) - start);
+        }
+        else
+            shared = std::min(shared, heardRange(out).length() / 2);
         in.startBeat = ruler.beats(ruler.end(out) - shared);
         const auto bpm = outgoing.analysis.beats.bpm;
         built.lengthBeats = Ruler{ruler.sampleRate, (bpm > 0 ? bpm : Tempo{}.bpm) * speed}.beats(shared);
@@ -212,11 +185,11 @@ std::variant<BuiltTransition, std::string> buildTransition(const SongToMix &outg
     const bool swap = passage && type == TransitionType::BassSwap;
     if (swap || (passage && type == TransitionType::Fade))
     {
-        const double from = ruler.beatAt(ruler.heardAt(in, passage->bassStart));
-        const double to = ruler.beatAt(ruler.heardAt(in, passage->bassFull));
-        enterBass(built.incoming, from, to);
+        const double start = ruler.beatAt(ruler.heardAt(in, passage->bassStart));
+        const double full = ruler.beatAt(ruler.heardAt(in, passage->bassFull));
+        enterBass(built.incoming, start, full);
         if (swap)
-            leaveBass(built.outgoing, from, to, ruler.beats(ruler.end(out)));
+            leaveBass(built.outgoing, start, full, ruler.beats(ruler.end(out)));
     }
     if (passage && type == TransitionType::Fade)
     {

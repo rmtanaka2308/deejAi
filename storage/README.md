@@ -99,7 +99,7 @@ Um link ou uma junção dentro da pasta sai sem que nada mude no lugar para onde
 - **Quem já estava em uma pasta continua sendo lido de lá**, mesmo depois de "Salvar como". Trocar o arquivo de uma música que toca corta o som por um instante. Só os arquivos novos vão para a pasta nova. Por isso a pasta provisória fica inteira até a próxima abertura do app.
 - **O primeiro salvamento leva só as músicas que o projeto usa.** As que saíram da fila e as que ainda estão sendo gravadas ficam para trás. Já o "Salvar como" de um projeto salvo leva tudo o que houver em `media/` e `stems/`, porque ali pode haver arquivos da pessoa.
 - **Música que chegou atrasada:** a que estava sendo lida durante o salvamento termina na pasta anterior. Salvar e a cópia automática a trazem antes de gravar o projeto. Se ela não couber no disco, salvar falha e nada muda; a cópia automática grava o resto assim mesmo.
-- **Ordem e disco:** cada música é gravada de verdade no disco antes do `projeto.json`, que é sempre o último. No Windows, a cópia usa a prioridade baixa de disco para não travar o app.
+- **Ordem e disco:** cada música é gravada de verdade no disco antes do `projeto.json`, que é sempre o último. A cópia usa a prioridade normal: com uma análise rodando em um computador de 4 núcleos, a prioridade baixa levava de 21 a 65 segundos por música, contra 1 a 3.
 - **Caches pequenos e demorados de refazer** (`kSavedCacheSubdirs`): são copiados depois do `projeto.json`, e uma falha ali não derruba o salvamento, porque só custa refazer.
 - **A pasta escolhida sumiu** (por exemplo, um pendrive retirado): salvar falha, e "Salvar como" funciona se todas as músicas ainda estiverem nas pastas anteriores.
 

@@ -335,6 +335,8 @@ it('asks the engine for what the screen asks', async () => {
     [{ type: 'removeSong', songId: 'a' }, { op: 'room', action: { kind: 'removeSong', songId: 'a' } }],
     [{ type: 'retryNotice', noticeId: 'n' }, { op: 'room', action: { kind: 'retryNotice', noticeId: 'n' } }],
     [{ type: 'dismissNotice', noticeId: 'n' }, { op: 'room', action: { kind: 'dismissNotice', noticeId: 'n' } }],
+    [{ type: 'saveProject' }, { op: 'saveProject' }],
+    [{ type: 'saveProjectAs' }, { op: 'saveProjectAs' }],
     [{ type: 'undo' }, { op: 'undo' }],
     [{ type: 'redo' }, { op: 'redo' }],
   ]
@@ -450,10 +452,37 @@ it('shows why an action was refused, until the person dismisses it or does somet
   // Any other message about undo is for programmers.
   expect(await texts({ type: 'undo' }, Promise.resolve(failed('GroupAlreadyActive', 'A transaction is open'))))
     .toEqual(['Termine a edição atual primeiro.'])
+  expect(await texts({ type: 'saveProject' }, Promise.resolve(failed('SaveFailed', 'Escolha outro lugar.'))))
+    .toEqual(['Escolha outro lugar.'])
+  expect(await texts({ type: 'saveProjectAs' }, Promise.resolve(failed('Unavailable', 'Não dá para salvar agora.'))))
+    .toEqual(['Não dá para salvar agora.'])
   expect(await texts({ type: 'play' }, Promise.reject(new Error('Lost'))))
     .toEqual(['Algo deu errado no deejAi. Tente de novo.'])
   // Giving up is not a refusal, and it takes the last one away.
   expect(await texts({ type: 'addFolder' }, Promise.resolve({ ...ok, cancelled: true }))).toEqual([])
+})
+
+it('shows the name of the project and what is not saved, and offers only what works', async () => {
+  const engine = openEngine(queued(1, 'a'))
+  const page = openPage(engine)
+  await pass()
+  const saving = ['Projeto', 'Salvar', 'Salvar como…']
+  const offered = () => show(page.state).buttons.map(({ name }) => name)
+    .filter(name => [...saving, 'Novo projeto', 'Abrir…'].includes(name))
+  expect(offered()).toEqual([])
+  const steps = [
+    [{ unsaved: false, saving: false }, 'Projeto novo '],
+    [{ unsaved: true, saving: false }, 'Projeto novo · Alterações sem salvar '],
+    [{ unsaved: true, saving: true }, 'Projeto novo · Salvando… '],
+    [{ name: 'Fim de tarde', unsaved: true, saving: false }, 'Fim de tarde · Alterações sem salvar '],
+    [{ name: 'Fim de tarde', unsaved: false, saving: false }, 'Fim de tarde '],
+  ] as const
+  for (const [index, [project, text]] of steps.entries()) {
+    engine.emit({ ...queued(index + 2, 'a'), project })
+    expect(page.state.project).toEqual(project)
+    expect(show(page.state).text).toContain('Salvar como… ' + text + 'Desfazer')
+    expect(offered()).toEqual(saving)
+  }
 })
 
 it('shows that files can be dropped until the engine says how every drag ended', async () => {

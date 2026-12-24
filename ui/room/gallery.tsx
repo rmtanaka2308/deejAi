@@ -4,6 +4,8 @@
 // `npm run build` starts from index.html and never sees this file.
 import { StrictMode, useCallback, useReducer, useState } from 'react'
 import { createRoot } from 'react-dom/client'
+import { Button } from '../components/Button'
+import { SaveQuestion } from '../components/SaveQuestion'
 import { Room } from './Room'
 import { preview } from './rules'
 import { choices, scenes } from './scenes'
@@ -92,6 +94,7 @@ const first = Object.hasOwn(scenes, asked) ? asked as Scene : 'playing'
 function Gallery() {
   const [scene, setScene] = useState<Scene>(first)
   const [last, setLast] = useState('')
+  const [asking, setAsking] = useState(first === 'closing')
   const [{ state }, send] = useReducer(answer, { state: scenes[first].state, past: [], future: [] })
   const act = useCallback((action: RoomAction) => {
     setLast(JSON.stringify(action))
@@ -102,12 +105,18 @@ function Gallery() {
       <label>Cena <select value={scene} onChange={event => {
         const next = event.target.value as Scene
         setScene(next)
+        setAsking(next === 'closing')
         send({ type: 'open', scene: next })
         history.replaceState(null, '', '?cena=' + next)
       }}>{Object.entries(scenes).map(([id, { title }]) => <option key={id} value={id}>{title}</option>)}</select></label>
+      {scene === 'closing' && <Button variant="outline" onClick={() => setAsking(true)}>Fechar o app</Button>}
       <span>Sem áudio. Último pedido: <output>{last || 'nenhum'}</output></span>
     </nav>
     <Room key={scene} state={state} act={act} />
+    <SaveQuestion open={asking} onAnswer={answer => {
+      setLast(answer)
+      setAsking(false)
+    }} />
   </>
 }
 
