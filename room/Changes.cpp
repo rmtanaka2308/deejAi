@@ -1,6 +1,7 @@
 #include "Changes.h"
 #include "ClipTime.h"
 #include "Curves.h"
+#include "Timeline.h"
 
 #include <algorithm>
 #include <variant>
@@ -56,6 +57,15 @@ const Changes::Change *Changes::find(const mix::MixSong &from, const mix::MixSon
         answers.erase(answers.begin());
     answers.push_back({from, to, outgoing, incoming, bpm, std::move(change)});
     return &answers.back().change;
+}
+
+void Changes::forgetAllBut(const Timeline &timeline)
+{
+    const auto isThere = [&](const Id &clip) {
+        return std::ranges::any_of(timeline.songs, [&](const PlacedSong &song) { return song.clip.id == clip; });
+    };
+    std::erase_if(answers_,
+                  [&](const auto &pair) { return !isThere(pair.first.first) || !isThere(pair.first.second); });
 }
 
 const Id &Changes::eqOf(const Id &clip)

@@ -1279,6 +1279,8 @@ export type RoomPlayback = {
   startSample: Index
   /** Where the song stops being heard, in samples of the project, not included. It can be before the end of the file. */
   endSample: Index
+  /** Where the change to the next song starts, in samples of the project. The same as endSample when there is no next song. */
+  changeSample: Index
   /** The change to the next song. Only while it happens. */
   mix?: RoomMix
 }

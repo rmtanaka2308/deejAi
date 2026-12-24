@@ -20,7 +20,7 @@ export function useSeek(playback: Playback | undefined, waits: boolean, act: (ac
   const songId = playback ? playback.song.id + (mix?.to.id ?? '') : ''
   const [now, end] = mix ? [mix.elapsed, mix.total] : [playback?.position ?? 0, playback?.length ?? playback?.song.seconds]
   const point = chosen?.songId === songId && !waits ? chosen.seconds : now
-  const last = lastPoint(end ?? 0)
+  const last = lastPoint(end ?? 0, playback?.change)
   if (told && told.songId !== songId) setTold({ songId, seconds: now })
 
   const latest = useRef({ songId, waits, act })

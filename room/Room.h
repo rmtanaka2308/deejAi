@@ -40,9 +40,10 @@ class Room final : public Control
 {
   public:
     // `changed` says that state() is different, and `progressed` that only readingProgress() is. Only update() calls
-    // them, one at most each time, never the call that caused the change.
+    // them, one at most each time, never the call that caused the change. Without `rhythm` every song plays at its own
+    // speed and the changes last 3 s.
     Room(CommandBus &bus, JobManager &jobs, Transport &transport, const SongAnalyses &analyses,
-         std::function<void()> changed, std::function<void()> progressed = {});
+         std::function<void()> changed, std::function<void()> progressed = {}, Rhythm rhythm = {});
     ~Room() override;
     Room(const Room &) = delete;
     Room &operator=(const Room &) = delete;

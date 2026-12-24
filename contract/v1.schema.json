@@ -1786,9 +1786,10 @@
         "song": { "$ref": "#/$defs/RoomSong", "description": "The song. During a change, it is the one that goes out." },
         "startSample": { "$ref": "#/$defs/Index", "description": "Where the song starts, in samples of the project." },
         "endSample": { "$ref": "#/$defs/Index", "description": "Where the song stops being heard, in samples of the project, not included. It can be before the end of the file." },
+        "changeSample": { "$ref": "#/$defs/Index", "description": "Where the change to the next song starts, in samples of the project. The same as endSample when there is no next song." },
         "mix": { "$ref": "#/$defs/RoomMix", "description": "The change to the next song. Only while it happens." }
       },
-      "required": ["state", "song", "startSample", "endSample"],
+      "required": ["state", "song", "startSample", "endSample", "changeSample"],
       "additionalProperties": false
     },
     "RoomNotice": {

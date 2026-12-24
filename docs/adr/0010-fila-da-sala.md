@@ -9,7 +9,7 @@ O que muda para quem usa:
 
 - Você escolhe várias músicas, uma pasta ou arrasta tudo para a janela. Elas entram na fila na hora, antes de o app terminar de ler cada uma.
 - Um arquivo que não abre sai da fila com um aviso que diz qual foi. As outras músicas continuam.
-- Uma música passa para a outra sem silêncio. Por enquanto a troca dura 3 segundos: uma abaixa enquanto a outra sobe, cada uma na velocidade original. A troca no ritmo do [ADR 0009](0009-transicao-entre-musicas.md) entra depois, no mesmo lugar.
+- Uma música passa para a outra sem silêncio, no ritmo, como diz o [ADR 0009](0009-transicao-entre-musicas.md). Quando não dá para alinhar as batidas, ou a música na nova velocidade não fica pronta a tempo, a troca dura 3 segundos: uma abaixa enquanto a outra sobe, cada uma na velocidade original.
 - Uma música gravada baixa e outra gravada alta tocam com o mesmo volume, desde a primeira.
 - O app escolhe a ordem e a refaz quando termina de analisar as músicas. A que você moveu fica onde você pôs.
 - Mudar o que vem depois não corta a música que está tocando.
@@ -44,7 +44,9 @@ Hoje o app toca duas músicas, e quem monta a troca é a interface. A Sala preci
 - Uma conta só compara a fila com o que está montado e envia a diferença. Ela não toca no que já foi ouvido nem no que começa em menos de 2 segundos.
 - A diferença vai junto com a edição da pessoa ou, se a causa foi uma análise ou leitura que terminou, como passo automático.
 - Ficam montadas até 10 músicas à frente, como no ADR 0009.
-- Uma função só monta “desta música para a próxima”. Hoje ela faz os 3 segundos; é ali que o módulo `mix/` entra.
+- Uma função só monta “desta música para a próxima” (`arrange`, em `room/Timeline.cpp`), com o que o módulo `mix/` responde. As respostas ficam guardadas, porque cada uma leva cerca de 1 ms. Em cada volta a Sala pede no máximo 5 novas, começando pelas músicas que tocam antes.
+- Se a próxima entra no ritmo é decidido 2,5 segundos antes da primeira das duas trocas possíveis. Até ali o projeto pede o arquivo na nova velocidade. Sem o arquivo nessa hora, fica a troca de 3 segundos, e nunca silêncio. Voltar na música abre a decisão de novo.
+- O que o app remonta sozinho é passo automático, e não acontece quando nada do que se ouve mudaria. Assim um projeto salvo não aparece como alterado à toa.
 
 **O estado chega pronto à tela.** O C++ envia o `RoomState` que a tela aprovada já usa, pelo evento `roomChanged`, e responde a `readRoom` quando a página recarrega. O evento leva o estado inteiro, e a página reaproveita os objetos que não mudaram, como já faz com o projeto, para não redesenhar a fila toda. A posição continua vindo de `readTransport`. As ações da tela viram uma operação `room`.
 

@@ -574,7 +574,8 @@ Object roomObject(BridgeServices &services)
         Object playing{{"state", transportState(playback->state)},
                        {"song", encodeSong(playback->song)},
                        {"startSample", playback->startSample},
-                       {"endSample", playback->endSample}};
+                       {"endSample", playback->endSample},
+                       {"changeSample", playback->changeSample}};
         if (const auto &mix = playback->mix)
             playing.emplace("mix", Object{{"to", encodeSong(mix->to)},
                                           {"type", transitionTypeName(mix->type)},

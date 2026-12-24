@@ -55,6 +55,9 @@ struct Playback
         bool operator==(const Mix &) const = default;
     };
     std::optional<Mix> mix;
+    // Where the change to the next song starts, or `endSample` without one. In a Fade it is before the next song
+    // enters, because this one falls first.
+    std::int64_t changeSample = 0;
     bool operator==(const Playback &) const = default;
 };
 

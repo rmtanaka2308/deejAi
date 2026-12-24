@@ -11,6 +11,8 @@
 
 namespace deejai::room
 {
+struct Timeline;
+
 // How each song leads into the next one on the beat. mix/ decides it, and the answers stay here: each one takes about
 // 1 ms, and most of them are still good after a change in the queue. Message thread only.
 class Changes
@@ -56,6 +58,8 @@ class Changes
     // `from` goes until the end of its music and `to` is bare. Absent without the analysis of both, or when there are
     // no more questions.
     const Change *find(const mix::MixSong &from, const mix::MixSong &to, int sampleRate, double bpm);
+    // The answers keep the analyses of their songs. When an undo brings a song back, it asks again.
+    void forgetAllBut(const Timeline &timeline);
 
     // The same ids each time, so that rebuilding a change that is already there changes nothing.
     const Id &eqOf(const Id &clip);
