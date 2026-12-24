@@ -11,6 +11,18 @@ namespace deejai::mix
 {
 namespace
 {
+// From beat 0 to beat 1. The Sala looks for them in every song each time that the queue changes.
+struct Shapes
+{
+    Curve rise = volumeRise(0, 1), fall = volumeFall(0, 1);
+    Curve bassRise = bassCurve(rise), bassFall = bassCurve(fall);
+};
+const Shapes &shapes()
+{
+    static const Shapes all;
+    return all;
+}
+
 // Where the curve has a rise or a fall of a transition, wherever the music took it to and at whatever level it was
 // built. `shape` goes from beat 0 to beat 1.
 Curve::const_iterator find(const Curve &curve, const Curve &shape)
@@ -77,14 +89,14 @@ Curve bassCurve(Curve shape)
 
 MixSong withoutEntryCurves(MixSong song)
 {
-    song.volume = without(std::move(song.volume), volumeRise(0, 1));
-    song.bass = without(std::move(song.bass), bassCurve(volumeRise(0, 1)));
+    song.volume = without(std::move(song.volume), shapes().rise);
+    song.bass = without(std::move(song.bass), shapes().bassRise);
     return song;
 }
 
 double entryEnd(const MixSong &song)
 {
-    const auto volumeShape = volumeRise(0, 1), bassShape = bassCurve(volumeShape);
+    const auto &volumeShape = shapes().rise, &bassShape = shapes().bassRise;
     const auto volume = find(song.volume, volumeShape), bass = find(song.bass, bassShape);
     const bool held = bass != song.bass.end();
     // In a bass swap the clip rises during half of the passage, and the other song plays for the whole of it.
@@ -96,10 +108,16 @@ double entryEnd(const MixSong &song)
     return end;
 }
 
+std::optional<double> fallStart(const MixSong &song)
+{
+    const auto fall = find(song.volume, shapes().fall);
+    return fall == song.volume.end() ? std::nullopt : std::optional(fall->beat);
+}
+
 MixSong withoutExitCurves(MixSong song)
 {
-    song.volume = without(std::move(song.volume), volumeFall(0, 1));
-    song.bass = without(std::move(song.bass), bassCurve(volumeFall(0, 1)));
+    song.volume = without(std::move(song.volume), shapes().fall);
+    song.bass = without(std::move(song.bass), shapes().bassFall);
     return song;
 }
 } // namespace deejai::mix
