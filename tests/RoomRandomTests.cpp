@@ -12,6 +12,7 @@
 #include <map>
 #include <random>
 #include <semaphore>
+#include <set>
 
 namespace
 {
@@ -100,20 +101,31 @@ struct Session
     int read = 0;
     std::unique_ptr<JobManager> jobs;
     std::unique_ptr<room::Room> room;
-    // The order of the songs after each thing that the person did, and where the history is in that list. Absent when
-    // the test could not see it.
-    std::vector<std::optional<Order>> steps{Order{}};
+    // The queue of the project after each thing that the person did, and where the history is in that list.
+    std::vector<Order> steps{Order{}};
     std::size_t step = 0;
+    // The songs that were in the mix when this action started.
+    Order mixedBefore;
+    // The first one was not read when the turn of the second one came, so the app let the second one pass.
+    std::set<std::pair<Id, Id>> passed;
+    int files = 0;
+    std::map<Id, std::string> reading;
+    std::set<std::string> opened;
     int undone = 0, refused = 0;
 
     explicit Session(unsigned seed) : random(seed)
     {
         JobManager::Options options;
         options.prepare = [this](const JobRequest &request, const CommandBus &) -> JobManager::Preparation {
-            const auto seconds = std::stoi(std::get<ImportJob>(request).path);
+            const auto path = std::get<ImportJob>(request).path;
+            // Undo and redo never read a file again.
+            CHECK_FALSE(opened.contains(path));
+            const auto seconds = std::stoi(path);
             JobDefinition job;
             job.kind = JobKind::ImportMedia;
             job.editsProject = true;
+            job.id = generateId();
+            reading[job.id] = path;
             job.run = [this, seconds](JobContext &context) -> JobOutcome {
                 while (!allowed.try_acquire_for(std::chrono::milliseconds(1)))
                     if (context.cancelRequested())
@@ -129,14 +141,19 @@ struct Session
         options.onChange = [this](const JobStatus &status) {
             if (!room)
                 return;
+            const auto before = order();
             room->jobChanged(status);
             read += status.finished();
-            if (status.state != JobState::Done)
+            if (status.state == JobState::Done)
+                opened.insert(reading.at(status.id));
+            if (status.state != JobState::Failed)
                 return;
-            // Taken out too late to stop the reading: the song came in and left, which are two things to undo.
-            if (order() == steps[step])
-                did(std::nullopt);
-            did(order());
+            // A file that does not open leaves the history too, or some undo would do nothing.
+            const auto after = order();
+            for (const auto &id : before)
+                if (std::ranges::find(after, id) == after.end())
+                    for (auto &songs : steps)
+                        std::erase(songs, id);
         };
         jobs = std::make_unique<JobManager>(bus, std::move(options));
         room = std::make_unique<room::Room>(bus, *jobs, clock, analyses, [] {});
@@ -155,18 +172,37 @@ struct Session
         return clock.now.sample + (playing() ? 2 * rate : 0);
     }
 
+    // The queue of the project, with the songs already heard.
     Order order() const
     {
-        std::vector<std::pair<double, Id>> songs;
+        Order ids;
+        for (const auto &entry : bus.snapshot().queue)
+            ids.push_back(entry.id);
+        return ids;
+    }
+    // Where each song starts in the mix, in the order in which they play.
+    std::vector<std::pair<std::int64_t, Id>> starts() const
+    {
+        std::vector<std::pair<std::int64_t, Id>> songs;
         const auto project = bus.snapshot();
         for (const auto &track : project.tracks)
-            songs.emplace_back(track.clips.at(0).startBeat, track.clips.at(0).id);
+        {
+            const auto &clip = track.clips.at(0);
+            const auto entry = std::ranges::find(project.queue, clip.id, &QueueEntry::clipId);
+            REQUIRE(entry != project.queue.end());
+            songs.emplace_back(std::int64_t(startSample(clip.startBeat, rate, bpm)), entry->id);
+        }
         std::ranges::sort(songs);
+        return songs;
+    }
+    Order mixed() const
+    {
         Order ids;
-        for (const auto &[beat, id] : songs)
+        for (const auto &[start, id] : starts())
             ids.push_back(id);
         return ids;
     }
+    // What the screen shows after the song that plays.
     Order queue() const
     {
         Order ids;
@@ -180,18 +216,70 @@ struct Session
     }
 
     // The person did something that undo takes back.
-    void did(std::optional<Order> after)
+    void did(Order after)
     {
         steps.resize(++step);
         steps.push_back(std::move(after));
+    }
+
+    // The same songs in the same order, except for the ones that were not read in time.
+    bool agrees(const Order &now, const Order &expected)
+    {
+        if (!std::ranges::is_permutation(now, expected))
+            return false;
+        const auto songs = starts();
+        std::vector<std::pair<Id, Id>> late;
+        const auto inMix = [&](const Id &id) {
+            return std::ranges::find(songs, id, &decltype(songs)::value_type::second);
+        };
+        for (std::size_t j = 1; j < expected.size(); ++j)
+            for (std::size_t i = 0; i < j; ++i)
+            {
+                const std::pair pair{expected[i], expected[j]};
+                if (std::ranges::find(now, pair.first) < std::ranges::find(now, pair.second) || passed.contains(pair))
+                    continue;
+                const bool wasRead =
+                    inMix(pair.first) != songs.end() && std::ranges::find(mixedBefore, pair.first) != mixedBefore.end();
+                const auto place = inMix(pair.second);
+                if (wasRead || place == songs.end() || place->first > editable())
+                    return false;
+                late.push_back(pair);
+            }
+        passed.insert(late.begin(), late.end());
+        return true;
     }
 
     void finishReading()
     {
         const int target = read + 1;
         allowed.release();
+        const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(10);
         while (read < target)
+        {
+            REQUIRE(std::chrono::steady_clock::now() < deadline);
             jobs->pump();
+            room->update();
+        }
+    }
+
+    void add(int count)
+    {
+        std::vector<std::string> paths;
+        for (int i = 0; i < count; ++i)
+            // Now and then a file that does not open, or one shorter than the change between songs.
+            paths.push_back(std::to_string(std::array{0, 1, 2, 5, 9, 20, 40, 60}[std::size_t(pick(8))]) + "-" +
+                            std::to_string(++files));
+        auto expected = order();
+        room->add(paths);
+        const auto after = order();
+        REQUIRE(after.size() == expected.size() + paths.size());
+        // One step for each song, in the project before it is read.
+        for (std::size_t i = expected.size(); i < after.size(); ++i)
+        {
+            expected.push_back(after[i]);
+            did(expected);
+        }
+        REQUIRE(after == expected);
     }
 
     void move()
@@ -232,28 +320,40 @@ struct Session
             return;
         std::erase(expected, song.song.id);
         REQUIRE(queue() == expected);
-        if (song.ready)
-            did(order());
+        did(order());
     }
 
     void travel(bool back)
     {
         const auto blocked = back ? room->state().blocked.undo : room->state().blocked.redo;
-        const auto before = bus.snapshot();
+        const auto project = bus.snapshot();
+        const auto before = order();
         const auto review = [&](const auto &current, const auto &proposed) { return room->review(current, proposed); };
         const auto result = back ? bus.undo(review) : bus.redo(review);
         INFO((back ? "undo, " : "redo, ") << blocked.value_or("free"));
         REQUIRE(result.ok == !blocked);
         if (!result.ok)
         {
-            REQUIRE(bus.snapshot() == before);
+            REQUIRE(bus.snapshot() == project);
+            // With the sound paused, the only reason is that there is nothing left to take back or to bring back.
+            if (!playing())
+                for (std::size_t i = 0; i < steps.size(); ++i)
+                    if (back ? i < step : i > step)
+                        REQUIRE(agrees(before, steps[i]));
             ++refused;
             return;
         }
-        step += back ? std::size_t(-1) : 1;
-        if (!steps.at(step))
-            steps[step] = order();
-        REQUIRE(order() == steps[step]);
+        const auto after = order();
+        // The person always sees something change. What was only about a file that did not open is skipped.
+        REQUIRE(after != before);
+        for (;;)
+        {
+            REQUIRE(step != (back ? 0 : steps.size() - 1));
+            step += back ? std::size_t(-1) : 1;
+            if (agrees(after, steps[step]))
+                break;
+            REQUIRE(agrees(before, steps[step]));
+        }
         ++undone;
     }
 
@@ -262,14 +362,9 @@ struct Session
         switch (pick(12))
         {
         case 0:
-        case 1: {
-            std::vector<std::string> files;
-            for (int i = pick(4); i >= 0; --i)
-                // Now and then a file that does not open, or one shorter than the change between songs.
-                files.push_back(std::to_string(std::array{0, 1, 2, 5, 9, 20, 40, 60}[std::size_t(pick(8))]));
-            room->add(files);
+        case 1:
+            add(pick(4) + 1);
             break;
-        }
         case 2:
         case 3:
             for (int i = pick(4); i >= 0 && isReading(); --i)
@@ -305,6 +400,25 @@ struct Session
             REQUIRE_FALSE(room->pause());
             break;
         }
+    }
+
+    // The project and the screen say the same thing: what was heard, what plays, and then what the queue shows.
+    void checkQueue() const
+    {
+        const auto songs = starts();
+        const auto state = room->state();
+        REQUIRE(state.playback.has_value() == !songs.empty());
+        Order seen;
+        for (const auto &[start, id] : songs)
+            if (seen.empty() || start <= clock.now.sample)
+                seen.push_back(id);
+        for (const auto &queued : state.queue)
+        {
+            const auto place = std::ranges::find(songs, queued.song.id, &decltype(songs)::value_type::second);
+            REQUIRE(queued.ready == (place != songs.end()));
+            seen.push_back(queued.song.id);
+        }
+        REQUIRE(seen == order());
     }
 
     // What will be heard has no hole and no cut: the songs always add up to one.
@@ -351,7 +465,10 @@ struct Session
             const auto now = clock.now;
             const auto safe = editable();
             const bool wasPlaying = playing();
+            mixedBefore = mixed();
+            INFO("action " << i);
             act();
+            checkQueue();
             const auto after = bus.snapshot();
             // While it plays, no edit touches what is heard or about to be heard. A song that arrives when the last one
             // is ending may only fill the silence after it.
@@ -359,7 +476,7 @@ struct Session
                 for (int k = 0; k < 20; ++k)
                 {
                     const auto sample = std::uniform_int_distribution<std::int64_t>(0, safe - 1)(random);
-                    INFO("action " << i << ", sample " << sample << ", now " << now.sample);
+                    INFO("sample " << sample << ", now " << now.sample);
                     const auto heard = levels(before, sample);
                     if (!heard.empty() || sample < now.sample)
                         REQUIRE(heard == levels(after, sample));
@@ -369,9 +486,8 @@ struct Session
                 clock.now.sample += std::uniform_int_distribution<std::int64_t>(0, pace)(random);
             room->update();
             checkFuture();
-            const auto songs = order();
-            REQUIRE((songs.empty() || room->state().playback));
-            REQUIRE(songs == steps.at(step));
+            checkQueue();
+            REQUIRE(agrees(order(), steps.at(step)));
         }
     }
 };
