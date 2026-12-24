@@ -650,6 +650,32 @@ std::optional<BridgeServices::SongSource> songSource(const Json &request)
            : kind == "addDragged" ? std::optional(Source::Drag)
                                   : std::nullopt;
 }
+// What the page hears after the person chooses. Without paths, they gave up.
+std::string songsChosen(CommandBus &bus, BridgeServices &services, const std::optional<std::vector<std::string>> &paths)
+{
+    try
+    {
+        auto response = state(bus);
+        if (!paths)
+            response.emplace("cancelled", true);
+        else if (services.room == nullptr)
+            throw unavailable(noRoom);
+        else if (paths->empty())
+            throw Error{codeName(ErrorCode::NotFound), "action",
+                        "Não encontramos nenhuma música no que você escolheu."};
+        else
+        {
+            services.room->add(*paths);
+            response.emplace("room", roomObject(services));
+        }
+        response.emplace("ok", true);
+        return encode(std::move(response));
+    }
+    catch (const Error &e)
+    {
+        return failure(bus, e);
+    }
+}
 void chooseSongs(CommandBus &bus, BridgeServices &services, BridgeServices::SongSource source,
                  std::function<void(std::string)> reply)
 {
@@ -660,39 +686,14 @@ void chooseSongs(CommandBus &bus, BridgeServices &services, BridgeServices::Song
     // Each request keeps its own answer, because others may wait at the same time. Empty once it was given.
     const auto pending = std::make_shared<std::function<void(std::string)>>(std::move(reply));
     const std::weak_ptr<BridgeServices::PickerState> session = services.picker;
+    const auto finish = [&bus, &services, session, pending](const std::optional<std::vector<std::string>> &paths) {
+        // Once the session is gone, the bus and the services may be gone too.
+        if (!session.expired() && *pending)
+            std::exchange(*pending, nullptr)(songsChosen(bus, services, paths));
+    };
     try
     {
-        services.chooseSongs(source,
-                             [&bus, &services, session, pending](std::optional<std::vector<std::string>> paths) {
-                                 // Once the session is gone, the bus and the services may be gone too.
-                                 if (session.expired() || !*pending)
-                                     return;
-                                 const auto send = std::exchange(*pending, nullptr);
-                                 std::string answer;
-                                 try
-                                 {
-                                     auto response = state(bus);
-                                     if (!paths)
-                                         response.emplace("cancelled", true);
-                                     else if (services.room == nullptr)
-                                         throw unavailable(noRoom);
-                                     else if (paths->empty())
-                                         throw Error{codeName(ErrorCode::NotFound), "action",
-                                                     "Não encontramos nenhuma música no que você escolheu."};
-                                     else
-                                     {
-                                         services.room->add(*paths);
-                                         response.emplace("room", roomObject(services));
-                                     }
-                                     response.emplace("ok", true);
-                                     answer = encode(std::move(response));
-                                 }
-                                 catch (const Error &e)
-                                 {
-                                     answer = failure(bus, e);
-                                 }
-                                 send(std::move(answer));
-                             });
+        services.chooseSongs(source, finish);
     }
     catch (const std::exception &)
     {
