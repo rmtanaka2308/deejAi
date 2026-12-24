@@ -16,7 +16,7 @@ const { playing, empty, preparing, mixing, error, refused } = scenes
 
 it.each([
   ['playing', ['Sala', 'Projeto', 'Fim de tarde', 'Desfazer', 'Refazer', 'Tocando agora', 'Maré',
-    'Nina Sul · 120 batidas por minuto', 'A seguir', 'Brisa · Lia Vale', 'Pausar', 'Próxima', '02:24 / 04:00',
+    'Nina Sul · 120 batidas por minuto', 'A seguir', 'Brisa · Lia Vale', 'Pausar', 'Próxima', '02:24', '04:00',
     'Fila · 3', 'Ordem automática', 'Adicionar músicas…', 'Adicionar pasta…',
     '01', 'Brisa', '03:52', 'Transição · suave · 8 s', '03', 'Pulso', '03:28', 'Remover']],
   ['empty', ['Projeto novo', 'Comece com suas músicas',
@@ -25,7 +25,7 @@ it.each([
   ['preparing', ['Preparando 2 de 4 músicas…',
     'Estamos lendo os arquivos. Maré já pode tocar.', 'Tocar', 'Fila · 3']],
   ['mixing', ['Trocando · faltam 6 segundos', 'Maré → Lume', 'Nina Sul → Caio Luz', 'Em andamento',
-    'Troca de graves · 16 segundos', '00:10 / 00:16', 'Pausar', 'Fila · 2']],
+    'Troca de graves · 16 segundos', '00:10', '00:16', 'Pausar', 'Fila · 2']],
   ['error', ['Retiramos Farol.wav da fila porque o arquivo não abriu. Maré continua tocando.',
     'Tentar de novo', 'Dispensar', 'Tocando agora']],
 ] as const)('shows the approved content of the scene: %s', (scene, contents) => {
