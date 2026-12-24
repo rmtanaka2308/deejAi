@@ -5,6 +5,7 @@ add_library(core
     CommandExecutor.cpp
     ChangeNotes.cpp
     CommandBus.cpp
+    DraftConflicts.cpp
     Draft.cpp
     JobManager.cpp
     ThreadPriority.cpp)
@@ -19,6 +20,7 @@ if(BUILD_TESTING)
         CommandBusTests.cpp
         CommandBusHistoryTests.cpp
         CommandBusPropertyTests.cpp
+        DraftConflictsTests.cpp
         DraftTests.cpp
         QueueTests.cpp
         JobManagerTests.cpp)
