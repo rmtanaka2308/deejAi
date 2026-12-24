@@ -5,7 +5,7 @@ Valem para qualquer agente (Claude, Codex, Antigravity) e para pessoas. O quê c
 ## Comandos
 
 - Só formatação e tipos: `scripts/check.sh --rapido` (Git Bash no Windows). Todas as checagens: `scripts/check.sh`, que só se usa quando a CI não vai compilar.
-- Só os testes de uma área, enquanto trabalha: `scripts/check.sh --so '^media\.'`. O filtro é uma expressão regular sobre o nome do teste (`core.`, `audio.`, `media.`, `contract.`, `storage.`, `bridge.`, `ui.`, `app.`, `session.`, `stretch.`, `mix.`, `tracktion.`, `build.`). Motor de áudio e correções do Tracktion: `'^(audio|session|tracktion|build)\.'`.
+- Só os testes de uma área, enquanto trabalha: `scripts/check.sh --so '^media\.'`. O filtro é uma expressão regular sobre o nome do teste (`core.`, `audio.`, `media.`, `contract.`, `storage.`, `bridge.`, `mcp.`, `ui.`, `app.`, `session.`, `stretch.`, `mix.`, `tracktion.`, `build.`). Motor de áudio e correções do Tracktion: `'^(audio|session|tracktion|build)\.'`.
 - Build e testes no Windows: `build.cmd debug` ou `build.cmd release`; com `abrir` no fim, abre o programa.
 - Linux: `cmake --preset linux-debug`, `cmake --build --preset linux-debug`, `ctest --preset linux-debug`.
 
