@@ -59,6 +59,10 @@ export async function testSaveQuestion() {
     check(said('aria-describedby') === 'Se não salvar, você perde o que mudou.', 'A reader does not hear the explanation')
     check(opener.closest('[aria-hidden=true], [inert]'), 'A reader still finds the Sala behind the question')
 
+    // The person sees where the focus is without having touched the keyboard.
+    const ring = getComputedStyle(button('Cancelar')!)
+    check(ring.outlineStyle === 'solid' && parseFloat(ring.outlineWidth) >= 2, 'The focus on Cancelar is not visible')
+
     // Nothing behind it answers to the mouse or to the keys.
     const corner = document.elementFromPoint(1, 1) as HTMLElement
     check(!host.contains(corner), 'The mouse still reaches the Sala')

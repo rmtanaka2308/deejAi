@@ -158,6 +158,7 @@ export const scenes = {
       queue: [{ ...queued(brisa), blocked: 'A troca para esta música já vai começar.' }, queued(lume), queued(pulso)],
     },
   },
+  closing: { title: 'Pergunta antes de fechar', state: { ...calm, project: { name: 'Fim de tarde', unsaved: true } } },
   first: { title: 'Primeira versão', state: first(calm) },
   firstEmpty: { title: 'Primeira versão · vazia', state: nothing },
   dropping: { title: 'Primeira versão · arrastando arquivos', state: { ...nothing, dropping: true } },
