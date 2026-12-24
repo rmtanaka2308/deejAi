@@ -102,6 +102,7 @@ Um link ou uma junção dentro da pasta sai sem que nada mude no lugar para onde
 - **Ordem e disco:** cada música é gravada de verdade no disco antes do `projeto.json`, que é sempre o último. A cópia usa a prioridade normal: com uma análise rodando em um computador de 4 núcleos, a prioridade baixa levava de 21 a 65 segundos por música, contra 1 a 3.
 - **Caches pequenos e demorados de refazer** (`kSavedCacheSubdirs`): são copiados depois do `projeto.json`, e uma falha ali não derruba o salvamento, porque só custa refazer.
 - **A pasta escolhida sumiu** (por exemplo, um pendrive retirado): salvar falha, e "Salvar como" funciona se todas as músicas ainda estiverem nas pastas anteriores.
+- **Caminho longo demais no Windows:** o armazenamento grava além de 260 letras, mas o motor de som não abre esses arquivos, e as músicas ficariam mudas. Por isso o app (`ProjectSaver`) recusa a pasta antes de criar qualquer coisa. A conta usa o maior caminho que o projeto pode criar ali, que é o de uma música em outra velocidade, ou o de uma música do projeto com nome ainda maior. Sem nomes assim, a pasta pode ter até 154 letras, contadas em unidades UTF-16. Salvar onde o projeto já está nunca é recusado por isso.
 
 **Limite:** o bloqueio não alcança outro computador. Se a pasta de dados da pessoa ficar em um servidor, como em algumas empresas, e o app estiver aberto em dois computadores, o segundo a abrir apaga as músicas que o primeiro copiou. Os arquivos originais não mudam. Isso acaba quando essas pastas saírem do Roaming (#100).
 

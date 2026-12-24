@@ -470,22 +470,23 @@ it('shows the name of the project and what is not saved, and offers only what wo
   const engine = openEngine(queued(1, 'a'))
   const page = openPage(engine)
   await pass()
-  const saving = ['Projeto', 'Salvar', 'Salvar como…']
-  const offered = () => show(page.state).buttons.map(({ name }) => name)
-    .filter(name => [...saving, 'Novo projeto', 'Abrir…'].includes(name))
+  const offered = () => show(page.state).names.filter(name => /projeto|salv/i.test(name))
   expect(offered()).toEqual([])
   const steps = [
-    [{ unsaved: false, saving: false }, 'Projeto novo '],
-    [{ unsaved: true, saving: false }, 'Projeto novo · Alterações sem salvar '],
-    [{ unsaved: true, saving: true }, 'Projeto novo · Salvando… '],
-    [{ name: 'Fim de tarde', unsaved: true, saving: false }, 'Fim de tarde · Alterações sem salvar '],
-    [{ name: 'Fim de tarde', unsaved: false, saving: false }, 'Fim de tarde '],
+    [{ unsaved: false, saving: false }, 'Projeto novo', 'Salvar'],
+    [{ unsaved: true, saving: false }, 'Projeto novo', 'Salvar · Alterações sem salvar'],
+    [{ unsaved: true, saving: true }, 'Projeto novo · Salvando…', 'Salvar · Alterações sem salvar'],
+    [{ name: 'Fim de tarde', unsaved: true, saving: false }, 'Fim de tarde', 'Salvar · Alterações sem salvar'],
+    [{ name: 'Fim de tarde', unsaved: false, saving: false }, 'Fim de tarde', 'Salvar'],
   ] as const
-  for (const [index, [project, text]] of steps.entries()) {
+  for (const [index, [project, text, save]] of steps.entries()) {
     engine.emit({ ...queued(index + 2, 'a'), project })
     expect(page.state.project).toEqual(project)
-    expect(show(page.state).text).toContain('Salvar como… ' + text + 'Desfazer')
-    expect(offered()).toEqual(saving)
+    // The name of the project, up to the player.
+    const { html } = show(page.state)
+    expect(html).toContain(`>${text}<`)
+    expect(html).not.toMatch(/>[^<]*Alterações sem salvar/)
+    expect(offered()).toEqual(['Projeto', 'Salvar como…', save])
   }
 })
 

@@ -48,6 +48,11 @@ if (process.env.FAKE_AGENT_REPORT) {
           CLAUDE_CODE_SESSION_ID: process.env.CLAUDE_CODE_SESSION_ID ?? null,
           CLAUDE_CONFIG_DIR: process.env.CLAUDE_CONFIG_DIR ?? null,
           CLAUDE_CODE_OAUTH_TOKEN: process.env.CLAUDE_CODE_OAUTH_TOKEN ?? null,
+          CLAUDE_CODE_DISABLE_ARTIFACT: process.env.CLAUDE_CODE_DISABLE_ARTIFACT ?? null,
+          CLAUDE_CODE_DISABLE_ATTACHMENTS: process.env.CLAUDE_CODE_DISABLE_ATTACHMENTS ?? null,
+          CLAUDE_CODE_DISABLE_AUTO_MEMORY: process.env.CLAUDE_CODE_DISABLE_AUTO_MEMORY ?? null,
+          CLAUDE_CODE_DISABLE_CLAUDE_MDS: process.env.CLAUDE_CODE_DISABLE_CLAUDE_MDS ?? null,
+          ENABLE_CLAUDEAI_MCP_SERVERS: process.env.ENABLE_CLAUDEAI_MCP_SERVERS ?? null,
         },
       },
       null,
@@ -58,7 +63,7 @@ if (process.env.FAKE_AGENT_REPORT) {
 }
 
 const sessionId = randomUUID()
-let initSent = false
+let initCount = 0
 // Set while a turn waits for an interrupt: the documented reason the loop would end with.
 let pendingAbortReason = null
 
@@ -67,17 +72,32 @@ function emit(message) {
 }
 
 function emitInit() {
-  if (initSent) return
-  initSent = true
+  initCount += 1
+  const variant = process.env.FAKE_CLAUDE_INIT ?? 'ok'
+  if (variant === 'missing' || variant === 'silent') return
+  if (variant === 'startup_events') {
+    // Documented as the only events that may precede init.
+    emit({ type: 'system', subtype: 'hook_started', hook_name: 'SessionStart:startup', hook_event: 'SessionStart' })
+  }
+  const leaked = variant !== 'later_turn' || initCount > 1
+  // EndConversation cannot be removed while another tool remains.
+  const tools = ['mcp__deejai__ping_mix', 'EndConversation']
+  if (leaked && (variant === 'extra_tool' || variant === 'later_turn')) tools.push('Read')
+  const servers = [{ name: 'deejai', status: 'connected' }]
+  if (variant === 'extra_server') servers.push({ name: 'claude.ai Drive', status: 'pending' })
   emit({
     type: 'system',
     subtype: 'init',
     claude_code_version: '2.1.353',
     cwd: process.cwd(),
-    tools: ['mcp__deejai__ping_mix'],
-    mcp_servers: [{ name: 'deejai', status: 'connected' }],
+    tools: variant === 'unknown_format' ? { count: 2 } : tools,
+    mcp_servers: servers,
     model: 'fake-model',
     permissionMode: 'dontAsk',
+    slash_commands: [],
+    skills: [],
+    plugins: [],
+    output_style: 'default',
     apiKeySource: 'none',
     capabilities: ['interrupt_receipt_v1'],
   })
@@ -173,6 +193,7 @@ rl.on('line', line => {
 
   if (msg.type !== 'user') return
   emitInit()
+  if (process.env.FAKE_CLAUDE_INIT === 'silent') return
 
   const mode = process.env.FAKE_AGENT_MODE ?? 'tool'
   const text = String(msg.message?.content ?? '')

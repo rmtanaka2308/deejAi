@@ -1,5 +1,6 @@
-import { useId, type ComponentProps } from 'react'
-import { Action } from './Action'
+import { Pause, Play, SkipBack, SkipForward } from 'lucide-react'
+import { useId } from 'react'
+import { IconButton } from './IconButton'
 import { seekWaits } from './rules'
 import { clock, longTransition, seconds } from './texts'
 import type { Playback, RoomAction, RoomState } from './state'
@@ -35,19 +36,6 @@ function Now({ playback, color }: { playback: Playback, color: ReturnType<typeof
   </>
 }
 
-const icons = {
-  play: 'M7 3.9c0-.9 1-1.5 1.8-1l12 7.9c.8.5.8 1.7 0 2.3l-12 7.9c-.8.5-1.8-.1-1.8-1z',
-  pause: 'M5.5 3.5h4.5v17H5.5zM14 3.5h4.5v17H14z',
-  back: 'M5 4.5h2.6v6.1L18 4.3c.7-.4 1.5 0 1.5.8v13.8c0 .8-.8 1.2-1.5.8L7.6 13.4v6.1H5z',
-  next: 'M19 4.5h-2.6v6.1L6 4.3c-.7-.4-1.5 0-1.5.8v13.8c0 .8.8 1.2 1.5.8l10.4-6.3v6.1H19z',
-}
-
-/** A button with only a drawing. The pointer and the focus show its name, or why it cannot be used now. */
-function IconAction({ name, icon, blocked, ...props }: ComponentProps<typeof Action> & { name: string, icon: keyof typeof icons }) {
-  return <Action className="icon" aria-label={name} data-tip={blocked ?? name} blocked={blocked} quiet {...props}>
-    <svg viewBox="0 0 24 24" aria-hidden="true"><path d={icons[icon]} /></svg></Action>
-}
-
 export function Player({ playback, queue, blocked, act }: Pick<RoomState, 'playback' | 'queue' | 'blocked'> & {
   act: (action: RoomAction) => void
 }) {
@@ -67,12 +55,12 @@ export function Player({ playback, queue, blocked, act }: Pick<RoomState, 'playb
     {/* The big one stays in the middle, also when it is alone. */}
     <div className="controls">
       {/* The song before this one comes with #211. */}
-      {started && <IconAction name="Voltar ao começo" icon="back" reasonId={waits && help}
+      {started && <IconButton name="Voltar ao começo" icon={SkipBack} reasonId={waits && help}
         blocked={waits ?? (started.state === 'stopped' ? 'Toque a música para poder voltar ao começo.' : undefined)}
         onClick={() => act({ type: 'seek', songId: started.song.id, seconds: 0 })} />}
-      <IconAction name={verb} icon={action} className="primary round" blocked={cannotPlay} reasonId={whyPlay}
+      <IconButton name={verb} icon={action === 'play' ? Play : Pause} className="primary round" blocked={cannotPlay} reasonId={whyPlay}
         onClick={() => act({ type: action })} />
-      {started && <IconAction name="Próxima" icon="next" blocked={blocked.next} onClick={() => act({ type: 'next' })} />}
+      {started && <IconButton name="Próxima" icon={SkipForward} blocked={blocked.next} onClick={() => act({ type: 'next' })} />}
     </div>
     {started && !mix && <div className="next">
       <small>A seguir</small>

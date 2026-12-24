@@ -2,6 +2,9 @@
 
 #include "PathUtils.h"
 
+#include <algorithm>
+#include <string_view>
+#include <system_error>
 #include <utility>
 
 namespace deejai
@@ -28,6 +31,35 @@ std::string explain(const StorageError &error)
                "outro lugar.";
     }
 }
+
+constexpr auto tooLong = "O caminho desta pasta é longo demais. Escolha um lugar mais curto.";
+
+#if defined(_WIN32)
+// The longest path that a project makes in its folder: a song at another speed, named in media/StretchCache.cpp. The
+// number at the end is only there when that name is taken. The [longPath] tests fail when the two no longer match.
+constexpr std::string_view longestFile = "/cache/velocidade/deejai-stretch-00000000000000000000000000000000-"
+                                         "00000000000000000000000000000000-99.wav";
+
+// Whether all that the project makes in this folder can be played. The storage goes beyond what Windows takes in an
+// ordinary path, but the sound engine does not, and the songs would be silent (#218).
+bool fits(const std::filesystem::path &folder, const ProjectSnapshot &project)
+{
+    constexpr std::size_t longestPath = 259; // MAX_PATH without the zero at the end. In UTF-16 units, as in native().
+    auto longest = longestFile.size();
+    // The app gives short names to the songs, but another program may have given longer ones.
+    for (const auto &song : project.media)
+        if (!storage::isStoredPathAbsolute(song.path))
+            longest = std::max(longest, 1 + storage::utf8ToPath(song.path).native().size());
+    std::error_code error; // The storage says what is wrong with a folder that has no absolute path.
+    const auto whole = storage::resolveAbsolutePath(folder, error);
+    return !whole || whole->native().size() + longest <= longestPath;
+}
+#else
+bool fits(const std::filesystem::path &, const ProjectSnapshot &)
+{
+    return true;
+}
+#endif
 } // namespace
 
 ProjectSaver::ProjectSaver(ProjectSession &session, ChooseFolder chooseFolder, std::function<void()> changed)
@@ -86,6 +118,11 @@ void ProjectSaver::saveAs(Answer done)
                       if (!folder)
                       {
                           done({Saved::Outcome::GaveUp, {}});
+                          settle();
+                      }
+                      else if (!fits(*folder, session_.bus().snapshot()))
+                      {
+                          done({Saved::Outcome::Failed, tooLong});
                           settle();
                       }
                       else if (auto finish = start(done))
