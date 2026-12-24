@@ -5,6 +5,7 @@
 #include "ImportJob.h"
 #include "Json.h"
 #include "MasterLimiter.h"
+#include "PathUtils.h"
 #include "PlatformFile.h"
 #include "PlaybackSession.h"
 #include "ProjectAnalyses.h"
@@ -100,9 +101,11 @@ struct Session
     std::atomic<bool> holdReading = false;
     // While `holdCopy` is true, a save waits at the next file that it copies, and `copying` says that it got there.
     std::atomic<bool> holdCopy = false, copying = false, diskFull = false;
+    // The longest path of the temporary files that the storage made, in UTF-16 units.
+    std::atomic<std::size_t> longestTemporary = 0;
     // How much the clock of the automatic copies is ahead.
     std::chrono::minutes later{0};
-    std::unique_ptr<ProjectSession> project = createProject();
+    std::unique_ptr<ProjectSession> project;
     CommandBus &bus = project->bus();
     // What the person answers when the app asks where to save, and how many times it asked.
     std::optional<fs::path> chosen;
@@ -120,7 +123,8 @@ struct Session
     bool roomChanged = false;
     BridgeServices services;
 
-    explicit Session(bool withDevice = true)
+    // Opens the project in `saved`, or starts with an empty one.
+    explicit Session(bool withDevice = true, const fs::path &saved = {}) : project(createProject(saved))
     {
         REQUIRE(folder.getChildFile("project").createDirectory());
         REQUIRE(folder.getChildFile("input").createDirectory());
@@ -131,24 +135,37 @@ struct Session
         holdReading = holdCopy = false;
         close();
         project.reset();
-        folder.deleteRecursively();
+        // Some tests leave paths here that are too long for juce::File.
+        std::error_code ignored;
+        storage::removeAllLong(toPath(folder), ignored);
     }
 
-    std::unique_ptr<ProjectSession> createProject()
+    std::unique_ptr<ProjectSession> createProject(const fs::path &saved)
     {
         ProjectSession::Options options;
+        options.atomicWriteOptions.faultHook = [this](storage::AtomicWriteStage, const fs::path &temporary) {
+            longestTemporary = std::max(longestTemporary.load(), temporary.u16string().size());
+            return std::nullopt;
+        };
         options.clock.steadyNow = [this] { return std::chrono::steady_clock::now() + later; };
         options.dispatcher = [](auto done) { juce::MessageManager::callAsync(std::move(done)); };
         options.copyFileHook = [this](const fs::path &from, const fs::path &to) {
             for (copying = true; holdCopy;)
                 std::this_thread::sleep_for(std::chrono::milliseconds(1));
             std::error_code error;
-            if (!diskFull && fs::copy_file(from, to, error))
+            if (!diskFull && storage::copyFileLong(from, to, error))
                 return OperationResult::success();
             return OperationResult::failure({StorageErrorCode::IoError, media::detail::pathToUtf8(to), "No space"});
         };
         auto created = std::make_unique<ProjectSession>(std::move(options));
         created->setUnsavedFolder(toPath(folder.getChildFile("project")));
+        if (!saved.empty())
+        {
+            const auto opened = created->openProject(saved);
+            INFO((opened.error ? opened.error->message : ""));
+            REQUIRE(opened.ok);
+            REQUIRE(opened.missingMedia.empty());
+        }
         return created;
     }
     void open(bool withDevice = true)
@@ -333,13 +350,26 @@ struct Session
         files.sort(false);
         return files;
     }
-    // Another day: the app was closed, and the folder from before the first save is gone.
-    void requireOpensAgain(const char *name)
+    // A folder that does not exist yet, and whose whole path has this many UTF-16 units. That is how Windows counts: a
+    // letter with an accent is one of them, and an emoji is two.
+    fs::path folderOf(std::size_t units) const
     {
-        const auto expected = bus.snapshot();
+        const auto shortest = toPath(folder) / fs::path(u8"Verão 🎧🎶");
+        const auto used = shortest.u16string().size();
+        REQUIRE(used < units);
+        return fs::path(shortest.u16string() + std::u16string(units - used, u'x'));
+    }
+    // The app was closed, and the folder from before the first save is gone.
+    void endDay()
+    {
         close();
         project.reset();
         REQUIRE(child("project").deleteRecursively());
+    }
+    void requireOpensAgain(const char *name)
+    {
+        const auto expected = bus.snapshot();
+        endDay();
         ProjectSession another;
         const auto opened = another.openProject(toPath(child(name)));
         INFO((opened.error ? opened.error->message : ""));
@@ -787,6 +817,11 @@ struct TwoSpeeds : Session
     {
         place(current, 0, 1, seconds * rate);
         place(faster, start / beat, speed, seconds * rate);
+    }
+    // Another day, with the same songs. Only what is in the folder `saved` is left.
+    TwoSpeeds(TwoSpeeds &before, const fs::path &saved)
+        : Session(true, (before.endDay(), saved)), current(before.current), faster(before.faster), left(before.left)
+    {
     }
 
     Id song(const juce::String &name, int channel, double hz, int length = seconds)
@@ -1322,6 +1357,168 @@ struct Closing : Session
         }));
     }
 };
+
+// The longest path that the sound engine opens on Windows, in UTF-16 units. The storage goes beyond it, so without a
+// check the project is saved and nobody hears it (#218).
+constexpr std::size_t longestPath = 259;
+// The longest name that a project makes in its folder: a song at another speed. The number at the end is only there
+// when that name is taken, and two digits are more than enough.
+const std::string longestFile =
+    "/cache/velocidade/deejai-stretch-" + std::string(32, '0') + "-" + std::string(32, '0') + "-99.wav";
+const std::size_t longestFolder = longestPath - longestFile.size();
+
+#if defined(_WIN32)
+// Why the app refuses these folders. When this test fails because the songs play, it no longer has to.
+TEST_CASE_METHOD(TwoSpeeds, "A project in a folder that is too long opens, but its songs are silent", "[longPath]")
+{
+    const auto ready = [&](TwoSpeeds &session) {
+        return waitUntil(
+            [&] {
+                session.jobs->pump();
+                return session.stretches->find(faster, speed) != nullptr;
+            },
+            preparationMs);
+    };
+    REQUIRE(ready(*this));
+    // One unit too many for the song at another speed, which has the longer name, or too many for both.
+    const bool onlyFaster = GENERATE(true, false);
+    const auto name = std::string("/cache/velocidade/") + stretches->find(faster, speed)->path.filename().string();
+    const auto target = folderOf(onlyFaster ? longestPath - name.size() + 1 : 230);
+    // Straight to the storage, which takes any folder.
+    REQUIRE(project->saveProjectAs(target).ok);
+    // Where the project already is, it can always be saved.
+    CHECK(save("saveProject")["ok"].boolean());
+    const auto expected = bus.snapshot();
+
+    TwoSpeeds another(*this, target);
+    CHECK(another.bus.snapshot() == expected);
+    REQUIRE(ready(another));
+    if (onlyFaster)
+    {
+        another.play();
+        CHECK_FALSE(waitUntil(
+            [&] {
+                another.listen();
+                return another.entry.has_value();
+            },
+            1500));
+        return;
+    }
+    another.transport(Object{{"op", "seek"}, {"sample", rate}});
+    another.transport(Object{{"op", "play"}});
+    CHECK_FALSE(waitUntil([&] { return another.deliver().getMagnitude(0, block) > 0; }, 1500));
+}
+
+// Saves in a folder that is too long, and checks that nothing happened.
+void requireTooLong(Session &session, const char *op, const fs::path &target)
+{
+    INFO(op << " in a folder of " << target.u16string().size());
+    const auto state = session.saver->state();
+    const auto files = session.project->files().directory();
+    const auto before = session.filesIn("project");
+    const bool existed = fs::exists(target);
+    session.chosen = target;
+    const auto answer = session.save(op);
+    INFO(encode(answer));
+    REQUIRE_FALSE(answer["ok"].boolean());
+    CHECK(answer["error"]["code"].str() == "SaveFailed");
+    CHECK(answer["error"]["message"].str() == "O caminho desta pasta é longo demais. Escolha um lugar mais curto.");
+    CHECK(session.saver->state() == state);
+    CHECK(session.project->files().directory() == files);
+    CHECK(session.filesIn("project") == before);
+    CHECK(fs::exists(target) == existed);
+    CHECK((!existed || fs::is_empty(target)));
+}
+
+TEST_CASE("A folder that is too long is refused before anything is made there", "[longPath]")
+{
+    Session session;
+    session.import("a.wav", levelA, rate);
+    session.finishJobs();
+    requireTooLong(session, "saveProject", session.folderOf(longestFolder + 1));
+    requireTooLong(session, "saveProjectAs", session.folderOf(230));
+    // The person may have made the folder, and it stays there.
+    REQUIRE(fs::create_directory(session.folderOf(longestFolder + 1)));
+    requireTooLong(session, "saveProject", session.folderOf(longestFolder + 1));
+    CHECK(session.saver->state() == ProjectState{{}, true, false});
+
+    session.chosen = toPath(session.child("Fim de tarde"));
+    REQUIRE(session.save("saveProject")["ok"].boolean());
+    REQUIRE(session.bus.execute(SetVolumeCommand{"master", -3}).ok);
+    requireTooLong(session, "saveProjectAs", session.folderOf(longestFolder + 1));
+    CHECK(session.saver->state() == ProjectState{"Fim de tarde", true, false});
+    REQUIRE(session.save("saveProject")["ok"].boolean());
+}
+
+TEST_CASE("The songs of a project count with the names that they have, but only for another folder", "[longPath]")
+{
+    Session session;
+    session.import("a.wav", levelA, rate);
+    session.finishJobs();
+    const auto here = session.folderOf(longestFolder);
+    session.chosen = here;
+    REQUIRE(session.save("saveProject")["ok"].boolean());
+
+    // The app never gives a name like this one, but another program can. The project can still be saved where it is.
+    const auto name = "media/" + std::string(130, 'n') + ".wav";
+    std::error_code error;
+    REQUIRE(storage::copyFileLong(toPath(session.child("input/a.wav")), here / name, error));
+    REQUIRE(session.bus.execute(ImportMediaCommand{generateId(), name, "", rate}).ok);
+    REQUIRE(session.save("saveProject")["ok"].boolean());
+
+    const auto longest = longestPath - name.size() - 1;
+    REQUIRE(longest < longestFolder);
+    requireTooLong(session, "saveProjectAs", session.folderOf(longest + 1));
+    session.chosen = session.folderOf(longest);
+    REQUIRE(session.save("saveProjectAs")["ok"].boolean());
+}
+
+TEST_CASE_METHOD(TwoSpeeds, "A folder at the limit takes all that a project makes there, and plays", "[longPath]")
+{
+    const auto target = folderOf(longestFolder);
+    chosen = target;
+    REQUIRE(save("saveProject")["ok"].boolean());
+
+    // Whatever comes later has to fit too, no matter what the file of the song was called.
+    const auto added =
+        song(juce::String::fromUTF8("Canção 🎧 ") + juce::String::repeatedString("n", 130) + ".wav", 1, 550);
+    place(added, 60, 0.97, seconds * rate);
+    later = std::chrono::minutes(2);
+    REQUIRE(waitUntil(
+        [&] {
+            jobs->pump();
+            saver->update();
+            return stretches->find(faster, speed) && stretches->find(added, 0.97) && fs::exists(target / "backups");
+        },
+        preparationMs));
+    REQUIRE(save("saveProject")["ok"].boolean());
+    CHECK(asked == 1);
+    finishJobs();
+
+    std::size_t longest = 0;
+    for (const auto &file : fs::recursive_directory_iterator(target))
+        longest = std::max(longest, file.path().u16string().size());
+    // No name was taken here, so none has the number.
+    CHECK(longest + std::string("-99").size() == longestPath);
+    CHECK(longestTemporary > target.u16string().size());
+    CHECK(longestTemporary <= longestPath);
+
+    TwoSpeeds another(*this, target);
+    another.play();
+    another.listenUntilItEnters();
+}
+#else
+TEST_CASE_METHOD(TwoSpeeds, "Only Windows refuses a folder that is too long", "[longPath]")
+{
+    const auto target = folderOf(230);
+    REQUIRE(target.u16string().size() > longestFolder);
+    chosen = target;
+    REQUIRE(save("saveProject")["ok"].boolean());
+    TwoSpeeds another(*this, target);
+    another.play();
+    another.listenUntilItEnters();
+}
+#endif
 
 TEST_CASE("Closing only asks when something would be lost, and an empty mix is nothing to lose", "[close]")
 {
