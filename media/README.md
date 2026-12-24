@@ -113,6 +113,7 @@ Qualquer outro arquivo é ignorado, a análise é refeita e ele é substituído.
 - **Uma por projeto:** crie depois de abrir e destrua antes de trocar de projeto e antes do `JobManager`. Destruir pede para as análises pararem, e nada delas chega ao projeto seguinte.
 - **Uma análise por vez**, porque cada uma chega a cerca de 813 MB. Ela roda como trabalho `background` do `JobManager`, e as importações continuam com as duas threads delas.
 - **Prioridade baixa:** a música pode estar tocando. A thread da análise tem prioridade abaixo do normal, e as do ONNX Runtime seguem a de quem chama. No Linux isso já acontece; no Windows, `BeatAnalysis.cpp` cria essas threads para copiar a prioridade.
+- **Pedir de novo a análise de uma música** cancela a anterior dela, que ninguém mais espera e que seguraria a única thread por segundos.
 - **Cancelar** a qualquer momento é seguro, porque o cache só recebe arquivos inteiros.
 
 ## Som por faixa, para as barras da Sala (`Spectrum.h` e `ProjectSpectra.h`)
