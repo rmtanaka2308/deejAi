@@ -11,7 +11,7 @@ if(BUILD_TESTING)
         COMMAND "${node_program}" --test "${CMAKE_CURRENT_SOURCE_DIR}/tests/acceptance.test.ts")
     set_tests_properties(bridge.acceptance PROPERTIES TIMEOUT 30)
     add_test(NAME bridge.errors
-        COMMAND "${NODE}" --test "${CMAKE_CURRENT_SOURCE_DIR}/tests/errors.test.ts")
+        COMMAND "${node_program}" --test "${CMAKE_CURRENT_SOURCE_DIR}/tests/errors.test.ts")
     set_tests_properties(bridge.errors PROPERTIES TIMEOUT 30)
 
     # Run by app.bridge, from a copy of the folder of the app.
