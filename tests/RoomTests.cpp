@@ -1527,6 +1527,17 @@ std::optional<room::SongSound> soundOf(const Sala &sala, const std::string &name
         return playback->mix->sound;
     return {};
 }
+double valueAt(const std::vector<room::SongSound::Point> &points, double sample)
+{
+    REQUIRE_FALSE(points.empty());
+    const auto next = std::ranges::find_if(points, [&](const auto &point) { return double(point.sample) > sample; });
+    if (next == points.begin())
+        return points.front().db;
+    const auto &from = next[-1];
+    return next == points.end()
+               ? from.db
+               : from.db + (next->db - from.db) * (sample - double(from.sample)) / double(next->sample - from.sample);
+}
 
 TEST_CASE("The page finds the sound that is heard in the file, after a jump, a cut and at another speed",
           "[room][bars]")
@@ -1625,6 +1636,55 @@ TEST_CASE("The page finds the sound that is heard in the file, after a jump, a c
         compare("b");
 }
 
+TEST_CASE("After a cut, the page knows which sample of the new file is heard, and how strong", "[room][bars]")
+{
+    Sala sala;
+    sala.gainDb = -6;
+    // The cut leaves out the silence at the start. After it comes a tone that keeps going up, so no other part of the
+    // file sounds the same.
+    constexpr int intro = 13 * rate / 10;
+    juce::AudioBuffer<float> file(2, int(sala.know("b.wav", 124, 48) * rate));
+    file.clear();
+    double turns = 0;
+    for (int n = intro; n < file.getNumSamples(); ++n)
+    {
+        for (int ch = 0; ch < 2; ++ch)
+            file.setSample(ch, n, 0.4f * float(std::sin(juce::MathConstants<double>::twoPi * turns)));
+        turns += (200 + 100 * seconds(n - intro)) / double(rate);
+    }
+    sala.add({sala.beat("a.wav", 0.5f, 120), sala.write("b.wav", file)}, 2);
+    sala.play();
+    for (int i = 0; i < rate / block; ++i)
+        sala.hear();
+
+    REQUIRE_FALSE(sala.room->next(SongChange::Cut));
+    // [cut] already looks at how one sound gives way to the other, which takes less than this.
+    for (int i = 0; i < rate / 10 / block; ++i)
+        sala.hear();
+    const auto sound = soundOf(sala, "b");
+    REQUIRE(sound);
+    REQUIRE_FALSE(sala.room->state().playback->mix);
+    REQUIRE(sound->mediaId == placed(sala)[1].clip.mediaId);
+    REQUIRE(std::abs(sound->sourceOffsetSamples - intro) <= rate / 100);
+    REQUIRE(sound->speed == 1);
+    REQUIRE_FALSE(sound->bass);
+    for (int i = 0; i < rate / block; ++i)
+    {
+        const auto first = sala.playback->status().sample;
+        const auto heard = sala.hear();
+        for (int n = 0; n < block; ++n)
+        {
+            const auto place = sound->sourceOffsetSamples + first + n - sound->startSample;
+            const auto wanted =
+                file.getSample(0, int(place)) * std::pow(10, valueAt(sound->volume, double(first + n)) / 20);
+            // The file has 16 bits, and the state rounds the volume.
+            if (std::abs(heard.getSample(0, n) - wanted) > 0.001)
+                FAIL("Sample " << place << " of the file is heard as " << heard.getSample(0, n) << " and not "
+                               << wanted);
+        }
+    }
+}
+
 TEST_CASE("During a change, the page knows how strong each song is heard, in the bass and in the rest", "[room][bars]")
 {
     struct Case
@@ -1665,17 +1725,6 @@ TEST_CASE("During a change, the page knows how strong each song is heard, in the
     REQUIRE(sala.waitUntil(
         [&] { return songs[1].clip.speed == 1 || sala.stretched(songs[1].clip.mediaId, songs[1].clip.speed); }));
 
-    const auto valueAt = [](const std::vector<room::SongSound::Point> &points, double sample) {
-        REQUIRE_FALSE(points.empty());
-        const auto next =
-            std::ranges::find_if(points, [&](const auto &point) { return double(point.sample) > sample; });
-        if (next == points.begin())
-            return points.front().db;
-        const auto &from = next[-1];
-        return next == points.end() ? from.db
-                                    : from.db + (next->db - from.db) * (sample - double(from.sample)) /
-                                                    double(next->sample - from.sample);
-    };
     // As the page does it, with the response of the EQ that audio/README.md tells.
     const auto gainAt = [&](const std::optional<room::SongSound> &sound, double sample, double hz) {
         if (!sound || sample < double(sound->startSample))
