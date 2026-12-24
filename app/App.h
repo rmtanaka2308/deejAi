@@ -3,6 +3,8 @@
 #include "CommandBridge.h"
 #include "PlaybackSession.h"
 #include "ProjectAnalyses.h"
+#include "Room.h"
+#include "SongFiles.h"
 #include "WebPage.h"
 #include <cstdint>
 #include <filesystem>
@@ -23,6 +25,7 @@ class AppBrowser final : public Browser
     // While the browser is hidden, these wait and go out when it shows again.
     void publish(const juce::String &text);
     void publishJob(const std::string &id, const juce::String &text);
+    void publishRoom();
 
     // JUCE restarts its promise ids on every page, so an answer must not outlive its page.
     int pageLoads = 0;
@@ -38,6 +41,7 @@ class AppBrowser final : public Browser
     BridgeServices &services;
     juce::String pendingChange;
     std::vector<std::pair<std::string, juce::String>> pendingJobs;
+    bool roomPending = false;
 };
 
 // The whole program, except for the page it embeds.
@@ -66,15 +70,19 @@ class App : public juce::JUCEApplication, private juce::AsyncUpdater
     virtual void answer(const std::string &request, std::function<void(const juce::String &)> done);
     virtual void publishChange(AppBrowser &target, std::uint64_t revision, const juce::String &text);
     virtual void publishJob(AppBrowser &target, const std::string &id, const juce::String &text);
+    virtual void publishRoom(AppBrowser &target);
+    virtual std::filesystem::path projectDirectory() const;
+    virtual void chooseSongs(BridgeServices::SongSource source,
+                             std::function<void(std::optional<std::vector<std::string>>)> done);
     virtual JobManager::Preparation prepareSelfTestJob(const SelfTestJob &job);
 
     CommandBus bus;
 
   private:
-    std::filesystem::path projectDirectory() const;
     void chooseMediaFile(std::function<void(std::optional<std::string>)> done);
     void startPlayback();
     void startJobManager();
+    void startRoom();
     void jobChanged(const JobStatus &status);
     void handleAsyncUpdate() override;
 
@@ -84,9 +92,13 @@ class App : public juce::JUCEApplication, private juce::AsyncUpdater
     std::unique_ptr<JobManager> jobs;
     std::unique_ptr<PlaybackSession> playback;
     std::unique_ptr<media::ProjectAnalyses> analyses;
+    // Missing when the sound engine did not start.
+    std::unique_ptr<deejai::room::Room> room;
+    juce::TimedCallback roomClock{[this] { room->update(); }};
     // Destroyed before the bus, so a late picker answer is dropped.
     BridgeServices services;
     std::unique_ptr<juce::FileChooser> chooser;
     std::unique_ptr<juce::DocumentWindow> window;
+    std::unique_ptr<SongFiles> songFiles;
 };
 } // namespace deejai

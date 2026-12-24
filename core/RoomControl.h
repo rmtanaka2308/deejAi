@@ -36,6 +36,7 @@ struct QueuedSong
 // The screen gets the position from Transport::status(), so the state does not change on every tick.
 struct Playback
 {
+    // Also `playing` while the sound waits for a file that is still being read.
     Transport::State state = Transport::State::stopped;
     Song song;
     // Sample of the project where the song starts.
@@ -99,6 +100,7 @@ class Control
     // An error means that nothing happened. Its message is ready to show.
     virtual std::optional<CommandError> play() = 0;
     virtual std::optional<CommandError> pause() = 0;
+    // Changes to the next song at the next good point, a few seconds from now.
     virtual std::optional<CommandError> next() = 0;
     // Without `after`, the song becomes the next one.
     virtual std::optional<CommandError> move(const Id &song, const std::optional<Id> &after) = 0;

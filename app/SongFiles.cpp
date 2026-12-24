@@ -1,6 +1,7 @@
 #include "SongFiles.h"
 
 #include <algorithm>
+#include <exception>
 #include <filesystem>
 #include <set>
 #include <utility>
@@ -45,6 +46,16 @@ bool isSystemFile(const juce::File &file)
 #else
     juce::ignoreUnused(file);
     return false;
+#endif
+}
+
+// Without going through UTF-8 on Windows, which accepts names that are not text.
+std::filesystem::path nativePath(const juce::File &file)
+{
+#if JUCE_WINDOWS
+    return file.getFullPathName().toWideCharPointer();
+#else
+    return file.getFullPathName().toRawUTF8();
 #endif
 }
 
@@ -102,7 +113,7 @@ class Search
     // Links can lead back to a folder already seen, so what counts is where they lead.
     bool isNew(const juce::File &folder)
     {
-        const std::filesystem::path path(reinterpret_cast<const char8_t *>(folder.getFullPathName().toRawUTF8()));
+        const auto path = nativePath(folder);
         std::error_code error;
         const auto real = std::filesystem::canonical(path, error);
         if (!error)
@@ -271,7 +282,16 @@ void SongFiles::search(std::vector<juce::File> chosen, std::size_t limit, Answer
     if (chosen.empty())
         return reply(std::move(answer), std::nullopt);
     searches.addJob([this, chosen = std::move(chosen), limit, answer = std::move(answer)] {
-        reply(answer, system.search(chosen, limit, [this] { return closing.load(); }));
+        FoundSongs found;
+        try
+        {
+            found = system.search(chosen, limit, [this] { return closing.load(); });
+        }
+        catch (const std::exception &)
+        {
+            // The pool would swallow it, and the page would wait forever.
+        }
+        reply(answer, std::move(found));
     });
 }
 

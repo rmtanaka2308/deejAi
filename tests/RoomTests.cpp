@@ -338,6 +338,29 @@ TEST_CASE("A file that does not open leaves the queue with a warning, and the ot
     REQUIRE(sala.room->state().notices.empty());
 }
 
+TEST_CASE("A file whose name is not text stays out with a warning, and the others play", "[room][broken]")
+{
+    Sala sala;
+    const auto good = sala.song("good.wav", 0.5f, 7);
+    // Half of an emoji, which Windows accepts. Some programs cut long names there.
+    const auto cut = sala.folder.getChildFile("Maré ").getFullPathName().toStdString() + "\xED\xA0\xBC";
+    sala.room->add({cut + ".wav", good});
+    REQUIRE(sala.waitUntil([&] { return sala.now() == "good"; }));
+    REQUIRE(sala.next().empty());
+    auto notices = sala.room->state().notices;
+    REQUIRE(notices.size() == 1);
+    REQUIRE(notices.front().text.starts_with("“Maré …” ficou de fora"));
+    // The same name would fail again.
+    REQUIRE_FALSE(notices.front().canRetry);
+
+    // One warning is enough for all the songs of a folder with such a name.
+    sala.room->add({cut + "/1.wav", cut + "/2.wav", cut + "/3.wav"});
+    notices = sala.room->state().notices;
+    REQUIRE(notices.size() == 2);
+    REQUIRE(notices.back().text.starts_with("“1.wav” e mais 2 ficaram de fora"));
+    REQUIRE(notices.back().text.find("pasta") != std::string::npos);
+}
+
 TEST_CASE("Changing what comes next never touches the song that plays", "[room][edit]")
 {
     Sala sala;
@@ -431,6 +454,25 @@ TEST_CASE("While the music plays, what was heard cannot be undone, and pausing f
     REQUIRE(sala.bus.undo(review).ok);
     REQUIRE_FALSE(sala.room->state().playback);
     REQUIRE(sala.next().empty());
+}
+
+TEST_CASE("Undoing during a paused change of songs goes on from the same point", "[room][heard]")
+{
+    Sala sala;
+    sala.add({sala.song("first.wav", 0.5f, 7), sala.song("second.wav", 0.3f, 7)}, 2);
+    sala.play();
+    REQUIRE(sala.waitUntil([&] {
+        sala.hear();
+        return sala.playback->status().sample > 5 * rate;
+    }));
+    REQUIRE_FALSE(sala.room->pause());
+    const auto paused = sala.playback->status().sample;
+
+    // The first song still had 2 s to go when the second one covered it.
+    REQUIRE(sala.undo().ok);
+    sala.turn();
+    REQUIRE(sala.now() == "first");
+    REQUIRE(sala.playback->status().sample == paused);
 }
 
 TEST_CASE("A song shorter than the change between songs is heard, without silence or a cut", "[room][short]")

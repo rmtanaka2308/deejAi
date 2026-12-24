@@ -22,6 +22,7 @@ struct FakeRoom final : room::Control
     room::State current;
     std::vector<std::string> calls;
     std::optional<CommandError> refusal;
+    bool broken = false;
 
     std::optional<CommandError> called(std::string call)
     {
@@ -37,6 +38,8 @@ struct FakeRoom final : room::Control
     }
     void add(const std::vector<std::string> &paths) override
     {
+        if (broken)
+            throw std::runtime_error("The disk is gone");
         std::string call = "add";
         for (const auto &path : paths)
             call += " " + path;
@@ -289,6 +292,15 @@ TEST_CASE("Each choice of songs gets its own answer, in any order", "[room]")
                                               "addFolder: add C:/folder.mp3"});
 }
 
+TEST_CASE("Songs that cannot go in still get an answer, in words for the person", "[room]")
+{
+    FakeRoom room;
+    room.broken = true;
+    Session session(&room);
+    session.services.chooseSongs = [](Source, auto done) { done(Paths({"C:/a.mp3"})); };
+    refused(session.ask(request(R"({"kind":"addSongs"})")), "InternalError", "Algo deu errado. Tente de novo.");
+}
+
 TEST_CASE("Songs chosen after the session closed go nowhere", "[room]")
 {
     auto room = std::make_unique<FakeRoom>();
@@ -308,7 +320,7 @@ TEST_CASE("Without a Sala, its requests are refused with a message ready to show
     Session session(nullptr);
     bool opened = false;
     session.services.chooseSongs = [&](Source, auto) { opened = true; };
-    const std::string message = "A Sala não está disponível agora.";
+    const std::string message = "O motor de som não abriu. Reinicie o deejAi e tente de novo.";
     refused(session.ask(readRoom), "Unavailable", message);
     for (const auto *action :
          {R"({"kind":"play"})", R"({"kind":"removeSong","songId":"a"})", R"({"kind":"addFolder"})"})
