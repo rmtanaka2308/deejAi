@@ -584,6 +584,123 @@ TEST_CASE("Undoing during a paused change of songs goes on from the same point",
     REQUIRE(sala.playback->status().sample == paused);
 }
 
+// What the app adds to the songs of the mix when it puts a transition between them.
+std::vector<Command> transitionSound(const ProjectSnapshot &project, const std::string &from, const std::string &to)
+{
+    const auto trackOf = [&](const std::string &name) {
+        return *std::ranges::find(project.tracks, name, &Track::name);
+    };
+    std::vector<Command> commands;
+    for (const auto &track : {trackOf(from), trackOf(to)})
+    {
+        const auto start = track.clips[0].startBeat;
+        const auto eq = generateId();
+        commands.push_back(AddEffectCommand{eq, track.id, "eq3", {}});
+        commands.push_back(AddAutomationPointsCommand{track.id, eq + ".lowGainDb", {{start, 0}, {start + 9, -6}}});
+        commands.push_back(AddAutomationPointsCommand{track.id, "volumeDb", {{start, 0}, {start + 4, -9}}});
+    }
+    commands.push_back(SetTransitionInfoCommand{generateId(), TransitionType::Crossfade, trackOf(from).clips[0].id,
+                                                trackOf(to).clips[0].id, 5});
+    return commands;
+}
+
+TEST_CASE("What a transition wrote in a song is heard the same after any change of the queue", "[room][keeps]")
+{
+    Sala sala;
+    // All that is heard, and the records.
+    const auto mix = [&] {
+        auto project = sala.bus.snapshot();
+        std::ranges::sort(project.tracks, {}, &Track::name);
+        for (auto &track : project.tracks)
+            std::ranges::sort(track.automation, {}, &AutomationCurve::param);
+        return std::pair(project.tracks, project.transitions);
+    };
+    // A song of 5 s starts every 2.5 s.
+    sala.add({sala.song("a.wav", 0.5f, 5), sala.song("b.wav", 0.4f, 5), sala.song("c.wav", 0.3f, 5)}, 3);
+    const auto plain = sala.bus.snapshot();
+    REQUIRE(sala.bus.executeAutomaticGroup("Transition", transitionSound(plain, "a", "b")).ok);
+    const auto three = mix();
+
+    // When the last song was added, none had been read. The two that stay sound as they did.
+    REQUIRE(sala.undo().ok);
+    const auto written = sala.bus.snapshot();
+    const auto two = mix();
+    auto expected = three;
+    expected.first.pop_back();
+    expected.first.back().clips[0].fadeOutBeats = 0;
+    REQUIRE(two == expected);
+    REQUIRE(sala.redo().ok);
+    REQUIRE(mix() == three);
+
+    // The second song goes 2.5 s later, and no longer follows the first one.
+    REQUIRE_FALSE(sala.room->move(sala.id("c"), std::nullopt));
+    REQUIRE(sala.next() == Names{"c", "b"});
+    REQUIRE(mix().second.empty());
+    const auto moved = sala.bus.snapshot();
+    REQUIRE(sala.undo().ok);
+    REQUIRE(mix() == three);
+    REQUIRE_FALSE(sala.room->remove(sala.id("c")));
+    REQUIRE(mix() == two);
+    REQUIRE(sala.undo().ok);
+    REQUIRE(mix() == three);
+
+    REQUIRE(sala.undo().ok);
+    REQUIRE(sala.undo().ok);
+    REQUIRE(sala.kept() == Names{"a.wav"});
+    const auto first = sala.bus.snapshot();
+
+    sala.room.reset();
+    sala.playback.reset();
+    PlaybackEngine engine(
+        [&](const std::string &file) { return sala.path("project") / media::detail::utf8ToPath(file); });
+    const auto render = [&](const ProjectSnapshot &project, double from) {
+        engine.apply(project);
+        return engine.render(std::int64_t(from * rate), 2 * rate)[0];
+    };
+    // The largest difference between the two.
+    const auto distance = [](const std::vector<float> &a, const std::vector<float> &b) {
+        double largest = 0;
+        for (std::size_t i = 0; i < a.size(); ++i)
+            largest = std::max(largest, double(std::abs(a[i] - b.at(i))));
+        return largest;
+    };
+    // While each song is heard alone.
+    const auto a = render(written, 0), b = render(written, 5.5);
+    REQUIRE(distance(a, render(plain, 0)) > 0.1);
+    REQUIRE(distance(b, std::vector<float>(b.size(), 0.4f)) > 0.1);
+    REQUIRE(distance(a, render(first, 0)) == 0);
+    REQUIRE(distance(b, render(moved, 8)) < 1e-4);
+}
+
+TEST_CASE("A file that does not open is nothing to undo, also when the others have a transition", "[room][keeps]")
+{
+    Sala sala;
+    const auto broken = sala.folder.getChildFile("broken.wav");
+    REQUIRE(broken.replaceWithText("Not a sound"));
+    sala.room->add({sala.song("a.wav", 0.5f, 5), sala.song("b.wav", 0.4f, 5), broken.getFullPathName().toStdString()});
+    REQUIRE(sala.waitUntil([&] { return sala.kept() == Names{"a.wav", "b.wav"} && sala.allReady(); }));
+    REQUIRE(sala.bus.executeAutomaticGroup("Transition", transitionSound(sala.bus.snapshot(), "a", "b")).ok);
+    REQUIRE(sala.undo().ok);
+    REQUIRE(sala.kept() == Names{"a.wav"});
+}
+
+TEST_CASE("How a song sounds is an edit of its own, also while it plays", "[room][keeps]")
+{
+    Sala sala;
+    sala.add({sala.song("a.wav", 0.5f, 10), sala.song("b.wav", 0.4f, 10)}, 2);
+    sala.play();
+    sala.hearOnly(0.5f, 1);
+    const auto before = sala.bus.snapshot();
+    const auto &track = std::ranges::find(before.tracks, "a", &Track::name)->id;
+    REQUIRE(sala.bus.execute(AddAutomationPointsCommand{track, "volumeDb", {{0, 0}, {20, -12}}}).ok);
+    const auto after = sala.bus.snapshot();
+    sala.turn();
+    REQUIRE(sala.undo().ok);
+    REQUIRE(sala.bus.snapshot() == before);
+    REQUIRE(sala.redo().ok);
+    REQUIRE(sala.bus.snapshot() == after);
+}
+
 TEST_CASE("A song shorter than the change between songs is heard, without silence or a cut", "[room][short]")
 {
     Sala sala;
