@@ -2,7 +2,6 @@
 
 #include "ImportJob.h"
 #include "PlatformFile.h"
-#include "SongFiles.h"
 #include "Version.h"
 #include <algorithm>
 #include <iostream>
@@ -22,7 +21,10 @@ class Window final : public juce::DocumentWindow
         setResizable(true, false);
         auto *browser = new AppBrowser(options, bus, services);
         setContentOwned(browser, false);
-        centreWithSize(640, 400);
+        // On a small screen, the window still leaves room for its title bar.
+        const auto *screen = juce::Desktop::getInstance().getDisplays().getPrimaryDisplay();
+        const auto most = screen != nullptr ? screen->userArea * 0.9f : juce::Rectangle<int>{1280, 720};
+        centreWithSize(std::min(1280, most.getWidth()), std::min(720, most.getHeight()));
         setVisible(true);
         browser->goToURL(Browser::getResourceProviderRoot());
     }
@@ -64,6 +66,13 @@ void AppBrowser::publishJob(const std::string &id, const juce::String &text)
         pending->second = text;
 }
 
+void AppBrowser::publishRoom()
+{
+    roomPending = !isVisible();
+    if (!roomPending)
+        emitEventIfBrowserIsVisible("roomChanged", juce::String::fromUTF8(encodeRoom(services).c_str()));
+}
+
 void AppBrowser::visibilityChanged()
 {
     Browser::visibilityChanged();
@@ -74,6 +83,8 @@ void AppBrowser::visibilityChanged()
     if (isVisible())
         for (const auto &[id, text] : std::exchange(pendingJobs, {}))
             publishJob(id, text);
+    if (isVisible() && roomPending)
+        publishRoom();
 }
 
 bool AppBrowser::pageAboutToLoad(const juce::String &url)
@@ -115,7 +126,10 @@ void App::initialise(const juce::String &)
     analyses = std::make_unique<media::ProjectAnalyses>(*jobs, bus, projectDirectory(), beatModelPath());
     services.analyses = analyses.get();
     services.chooseMediaFile = [this](auto done) { chooseMediaFile(std::move(done)); };
+    services.chooseSongs = [this](auto source, auto done) { chooseSongs(source, std::move(done)); };
+    startRoom();
     window = std::make_unique<Window>(options, bus, services);
+    songFiles = std::make_unique<SongFiles>(*browser());
     const juce::Component::SafePointer<AppBrowser> target(browser());
     observer = bus.addObserver([this, target, projectId = bus.snapshot().id](const ChangeEvent &event) {
         const auto text = juce::String::fromUTF8(encodeChange(bus, event, projectId).c_str());
@@ -130,14 +144,20 @@ void App::shutdown()
 {
     messageBox.close();
     bus.removeObserver(observer);
+    roomClock.stopTimer();
     chooser.reset();
+    songFiles.reset();
     window.reset();
     services.chooseMediaFile = nullptr;
+    services.chooseSongs = nullptr;
+    services.reviewHistory = nullptr;
+    services.room = nullptr;
     services.transport = nullptr;
     services.analyses = nullptr;
     services.jobs = nullptr;
     // An answer from a picker that is still closing finds no session.
     services.picker = std::make_shared<BridgeServices::PickerState>();
+    room.reset();
     playback.reset();
     analyses.reset();
     // Waits for the running jobs to stop, so nothing can ask for another update afterwards.
@@ -223,6 +243,11 @@ void App::publishJob(AppBrowser &target, const std::string &id, const juce::Stri
     target.publishJob(id, text);
 }
 
+void App::publishRoom(AppBrowser &target)
+{
+    target.publishRoom();
+}
+
 JobManager::Preparation App::prepareSelfTestJob(const SelfTestJob &)
 {
     return JobError{ErrorCode::JobUnavailable, "job.kind", "Only for the self-test"};
@@ -250,6 +275,28 @@ void App::chooseMediaFile(std::function<void(std::optional<std::string>)> done)
                              else
                                  done(file.getFullPathName().toStdString());
                          });
+}
+
+void App::chooseSongs(BridgeServices::SongSource source,
+                      std::function<void(std::optional<std::vector<std::string>>)> done)
+{
+    // One more than fits, so the Sala can tell that some were left out.
+    constexpr auto limit = room::Room::maxQueued + 1;
+    auto answer = [done = std::move(done)](std::optional<FoundSongs> found) {
+        done(found ? std::optional(std::move(found->paths)) : std::nullopt);
+    };
+    switch (source)
+    {
+    case BridgeServices::SongSource::Files:
+        songFiles->chooseFiles(limit, std::move(answer));
+        break;
+    case BridgeServices::SongSource::Folder:
+        songFiles->chooseFolder(limit, std::move(answer));
+        break;
+    case BridgeServices::SongSource::Drag:
+        songFiles->dragEntered(limit, std::move(answer));
+        break;
+    }
 }
 
 void App::startPlayback()
@@ -286,8 +333,26 @@ void App::startJobManager()
         jobChanged(status);
         if (analyses != nullptr)
             analyses->jobChanged(status);
+        // After the analyses, because it reads them.
+        if (room != nullptr)
+            room->jobChanged(status);
     };
     jobs = std::make_unique<JobManager>(bus, std::move(options));
+}
+
+void App::startRoom()
+{
+    if (playback == nullptr)
+        return;
+    room = std::make_unique<room::Room>(bus, *jobs, *playback, *analyses, [this] {
+        if (auto *target = browser())
+            publishRoom(*target);
+    });
+    services.room = room.get();
+    services.reviewHistory = [this](const ProjectSnapshot &current, const ProjectSnapshot &proposed) {
+        return room->review(current, proposed);
+    };
+    roomClock.startTimerHz(10);
 }
 
 void App::jobChanged(const JobStatus &status)

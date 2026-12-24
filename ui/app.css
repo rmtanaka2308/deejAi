@@ -4,57 +4,7 @@ body {
   font: var(--size-body)/1.5 var(--font-body);
   background: var(--surface-base);
   color: var(--text-primary);
-  margin: var(--space-md) auto;
-  padding: 0 var(--space-lg);
-  max-width: 44rem;
+  margin: 0;
 }
-main:has(.player) h1, .player h2, .player h3 { font-size: var(--size-title); margin: 0; }
-.player { display: grid; gap: var(--space-sm); }
-.player > :not(.song) { grid-column: 1 / -1; }
-.player p { margin: 0; }
-.song > :not(:first-child) { margin-top: var(--space-sm); }
-@media (min-width: 32rem) {
-  .player { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-}
-.song {
-  background: var(--surface-panel);
-  padding: var(--space-md);
-  border-radius: var(--radius-medium);
-  overflow-wrap: anywhere;
-}
-.clock { font: var(--size-display) var(--font-number); }
-.position { position: relative; }
-.position input { display: block; width: 100%; height: var(--height-control); margin: 0; accent-color: var(--action); }
-.position input:enabled { cursor: pointer; }
-.position input:focus-visible { outline: 3px solid var(--focus); outline-offset: 3px; }
-/* The middle of the 16px thumb never reaches the ends of the bar, so the mark keeps the same margin. */
-.fade { position: absolute; inset: auto 8px 2px; height: 5px; pointer-events: none; }
-.fade i { position: absolute; height: 100%; min-width: 3px; background: var(--track-peach); border-radius: 3px; }
-.fade-label::before {
-  content: "";
-  display: inline-block;
-  width: 16px;
-  height: 5px;
-  margin-right: var(--space-sm);
-  vertical-align: middle;
-  background: var(--track-peach);
-  border-radius: 3px;
-}
-.controls { display: flex; flex-wrap: wrap; gap: var(--space-sm); }
-.player button {
-  color: inherit;
-  font: inherit;
-  background: var(--surface-raised);
-  min-height: var(--height-control);
-  padding-inline: var(--space-md);
-  border: 1px solid var(--border-control);
-  border-radius: var(--radius-small);
-}
-.player button:enabled { cursor: pointer; }
-.player button:enabled:hover, .controls button:first-child:enabled {
-  background: var(--action);
-  color: var(--text-on-action);
-}
-.player button:disabled { color: var(--text-secondary); border-color: var(--border-divider); }
-.player button:focus-visible { outline: 3px solid var(--focus); outline-offset: 3px; }
-.player [role="alert"] { color: var(--warning); }
+/* The Sala fills the window. These are the few words while the page connects, or that say why it could not. */
+main > p { margin: var(--space-lg) var(--space-xl); }

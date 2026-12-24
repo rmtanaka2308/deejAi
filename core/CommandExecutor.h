@@ -1,6 +1,7 @@
 #pragma once
 
 #include "Commands.h"
+#include "Utf8.h"
 
 #include <functional>
 #include <juce_data_structures/juce_data_structures.h>
@@ -10,8 +11,6 @@
 
 namespace deejai::internal
 {
-// Returns true if text is valid UTF-8 and contains no NUL bytes (empty is valid).
-bool isValidUtf8Text(std::string_view text);
 struct ExecutionOutcome
 {
     bool ok = false;

@@ -8,9 +8,7 @@ App de DJ com IA para iniciantes, em três modos que usam o mesmo projeto:
 
 Nos três, você também pode pedir em texto, e a IA muda a mixagem.
 
-O projeto está em construção, e nenhum dos modos existe ainda. O primeiro será uma Sala simples, com o chat e ainda sem convidados. O [documento de engenharia](docs/engenharia.md) tem o plano.
-
-O esqueleto da fase 0 abre uma janela nativa e mostra a versão e o estado do motor.
+O projeto está em construção. A Sala já toca as suas músicas uma depois da outra, sem silêncio, com uma troca de 3 segundos. A troca no ritmo, o chat e os convidados vêm depois. Os outros dois modos ainda não existem. O [documento de engenharia](docs/engenharia.md) tem o plano.
 
 ## Base técnica
 
