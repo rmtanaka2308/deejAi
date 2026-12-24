@@ -1,5 +1,6 @@
 import { spawn, type ChildProcess } from 'node:child_process'
 import { createInterface } from 'node:readline'
+import { endAgent } from './agentProcess.ts'
 import {
   agentNotInstalledError,
   agentNotRespondingError,
@@ -13,11 +14,11 @@ import {
 import {
   assertLoopbackMcpTarget,
   buildChildEnv,
-  createIsolatedWorkspace,
   isSpawnEinval,
 } from './isolation.ts'
 import { createMcpClient } from './mcpClient.ts'
 import { isOutdated, MIN_VERSIONS, resolveAgentCommand, VERSION_CHECK_TIMEOUT_MS } from './program.ts'
+import { createSessionFolder } from './sessionFolder.ts'
 import type {
   AgentCommandOptions,
   AgentError,
@@ -233,20 +234,6 @@ async function initializeCodex(
   }
 }
 
-function waitForExit(child: ChildProcess, timeoutMs: number): Promise<void> {
-  if (child.exitCode !== null || child.signalCode !== null) return Promise.resolve()
-  return new Promise(resolvePromise => {
-    const timer = setTimeout(() => {
-      child.kill('SIGKILL')
-      resolvePromise()
-    }, timeoutMs)
-    child.once('exit', () => {
-      clearTimeout(timer)
-      resolvePromise()
-    })
-  })
-}
-
 export async function checkCodexStatus(options?: AgentCommandOptions): Promise<AgentStatus> {
   if (!options?.allowUnverifiedCodex) {
     return {
@@ -260,14 +247,14 @@ export async function checkCodexStatus(options?: AgentCommandOptions): Promise<A
   const childEnv = buildChildEnv(options.env)
   const program = resolveAgentCommand('codex', options, childEnv)
   if ('error' in program) return { agent: 'codex', available: false, loggedIn: false, error: program.error }
-  const workspace = createIsolatedWorkspace('codex-status')
+  const folder = createSessionFolder()
   const args = [...(options.commandArgsPrefix ?? []), 'app-server']
 
   try {
     let child: ChildProcess
     try {
       child = spawn(program.command, args, {
-        cwd: workspace.path,
+        cwd: folder.cwd,
         env: childEnv,
         stdio: ['pipe', 'pipe', 'pipe'],
         windowsHide: true,
@@ -356,11 +343,10 @@ export async function checkCodexStatus(options?: AgentCommandOptions): Promise<A
     } finally {
       clearTimeout(statusTimeout)
       rpc.failAll('Status check finished')
-      child.stdin?.end()
-      await waitForExit(child, 300)
+      await endAgent(child, 300)
     }
   } finally {
-    workspace.cleanup()
+    folder.remove()
   }
 }
 
@@ -378,18 +364,18 @@ export async function startCodexSession(options: BridgeSessionOptions): Promise<
     options.onEvent({ type: 'error', error: program.error })
     throw new Error(program.error.message)
   }
-  const workspace = createIsolatedWorkspace('codex', options.projectDir)
+  const folder = createSessionFolder(options.projectDir)
   const launchSpec = buildCodexLaunchSpec(options.mcp, {
     ...options,
     command: program.command,
-    cwd: workspace.path,
+    cwd: folder.cwd,
   })
 
   let cleaned = false
   const cleanup = () => {
     if (cleaned) return
     cleaned = true
-    workspace.cleanup()
+    folder.remove()
   }
 
   let child: ChildProcess
@@ -438,7 +424,12 @@ export async function startCodexSession(options: BridgeSessionOptions): Promise<
   })
 
   let threadId = ''
+  // Codex refuses turn/interrupt until it announces the turn with turn/started, even after replying to
+  // turn/start, so a stop asked for in between waits here.
   let activeTurnId: string | null = null
+  let turnPending = false
+  let waitingStops: Array<() => void> = []
+  const announcedTurns = new Set<unknown>()
   let turnText = ''
   let stopRequested = false
   let stoppedEmitted = false
@@ -448,6 +439,14 @@ export async function startCodexSession(options: BridgeSessionOptions): Promise<
   const finishedTurns = new Set<unknown>()
   // Turns that may not run tools any more. A stopped one can still be asking for them.
   const closedTurns = new Set<unknown>()
+
+  const settleTurn = (turnId: string | null) => {
+    activeTurnId = turnId
+    turnPending = false
+    if (turnId && waitingStops.length > 0) closedTurns.add(turnId)
+    for (const resume of waitingStops) resume()
+    waitingStops = []
+  }
 
   const cancelToolCalls = () => {
     for (const call of toolCalls) call.abort()
@@ -484,6 +483,13 @@ export async function startCodexSession(options: BridgeSessionOptions): Promise<
     (method, params) => {
       if (finishedTurns.has(params.turnId)) return
 
+      if (method === 'turn/started') {
+        const { id } = (params.turn ?? {}) as { id?: unknown }
+        if (typeof id === 'string') announcedTurns.add(id)
+        settleTurn(typeof id === 'string' ? id : null)
+        return
+      }
+
       if (method === 'item/started') {
         const item = params.item as Record<string, unknown> | undefined
         if (item?.type === 'dynamicToolCall' && typeof item.id === 'string' && typeof item.tool === 'string') {
@@ -518,9 +524,11 @@ export async function startCodexSession(options: BridgeSessionOptions): Promise<
       }
 
       if (method === 'turn/completed') {
-        activeTurnId = null
-        cancelToolCalls()
         const turn = params.turn as { id?: string; status?: string; error?: { message?: string } } | undefined
+        // A turn can fail before turn/started, and the stop waiting for it needs an answer. The late end
+        // of a turn already announced says nothing about the one still pending.
+        if (!turnPending || !announcedTurns.has(turn?.id)) settleTurn(null)
+        cancelToolCalls()
         // Without an id, every later notification that has no turnId would look finished too.
         if (typeof turn?.id === 'string') {
           finishedTurns.add(turn.id)
@@ -562,6 +570,7 @@ export async function startCodexSession(options: BridgeSessionOptions): Promise<
 
   child.once('close', (code: number | null) => {
     cancelToolCalls()
+    settleTurn(null)
     rpc.failAll('Codex process exited')
     cleanup()
     if (stopRequested) {
@@ -609,14 +618,17 @@ export async function startCodexSession(options: BridgeSessionOptions): Promise<
     launchSpec,
     async sendPrompt(prompt: string) {
       turnText = ''
-      const started = (await rpc.request('turn/start', {
-        threadId,
-        input: [{ type: 'text', text: prompt }],
-      })) as { turn?: { id?: string } }
-      const turnId = started?.turn?.id ?? null
-      activeTurnId = finishedTurns.has(turnId) ? null : turnId
+      settleTurn(null)
+      turnPending = true
+      try {
+        await rpc.request('turn/start', { threadId, input: [{ type: 'text', text: prompt }] })
+      } catch (error) {
+        settleTurn(null)
+        throw error
+      }
     },
     async interrupt() {
+      if (turnPending) await new Promise<void>(resume => waitingStops.push(resume))
       if (!activeTurnId) return
       closedTurns.add(activeTurnId)
       // Sent before the tool's reply, so that Codex does not go on answering with it.
@@ -628,10 +640,7 @@ export async function startCodexSession(options: BridgeSessionOptions): Promise<
       stopRequested = true
       cancelToolCalls()
       rpc.failAll('Stopped by request')
-      if (child.stdin && !child.stdin.destroyed) {
-        child.stdin.end()
-      }
-      await waitForExit(child, 500)
+      await endAgent(child)
       cleanup()
       emitStopped('requested')
     },
