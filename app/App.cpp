@@ -72,11 +72,6 @@ void AppBrowser::publishJob(const std::string &id, const juce::String &text)
         pending->second = text;
 }
 
-void AppBrowser::forgetChange()
-{
-    pendingChange.clear();
-}
-
 void AppBrowser::publishRoom()
 {
     roomPending = !isVisible();
@@ -172,15 +167,7 @@ void App::startProject()
     services.analyses = analyses.get();
     startRoom();
     projectAlive = std::make_shared<bool>(true);
-    observer = bus().addObserver([this, projectId = bus().snapshot().id](const ChangeEvent &event) {
-        const auto text = juce::String::fromUTF8(encodeChange(bus(), event, projectId).c_str());
-        juce::MessageManager::callAsync([this, alive = std::weak_ptr(projectAlive), revision = event.revision, text] {
-            if (alive.expired())
-                return;
-            if (auto *target = browser())
-                publishChange(*target, revision, text);
-        });
-    });
+    observer = bus().addObserver([this](const ChangeEvent &event) { projectChanged(event); });
 }
 
 // The order matters: the engine closes the files before their owners go.
@@ -207,8 +194,9 @@ void App::replaceProject(std::function<void()> change, std::function<void()> the
         change();
         jobs->projectReplaced(bus());
         startProject();
-        browser()->forgetChange();
         projectReplaced(bus(), services);
+        // Nothing was edited, but this says that the project is another one, and whoever follows it reads it again.
+        projectChanged({bus().revision(), {}});
         roomChanged = true;
         // The last thing here, because the app may close.
         then();
@@ -599,6 +587,17 @@ void App::askOutsideThePage(std::function<void(ProjectControl::Choice)> done)
         [done = std::move(done)](int code) {
             done(code == 1 ? Choice::Save : code == 2 ? Choice::Discard : Choice::Cancel);
         });
+}
+
+void App::projectChanged(const ChangeEvent &event)
+{
+    const auto text = juce::String::fromUTF8(encodeChange(bus(), event, session->projectId()).c_str());
+    juce::MessageManager::callAsync([this, alive = std::weak_ptr(projectAlive), revision = event.revision, text] {
+        if (alive.expired())
+            return;
+        if (auto *target = browser())
+            publishChange(*target, revision, text);
+    });
 }
 
 void App::jobChanged(const JobStatus &status)

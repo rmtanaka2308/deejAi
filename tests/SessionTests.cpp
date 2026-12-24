@@ -1865,6 +1865,8 @@ struct Changing : Closing
             const auto audio = deliver();
             all.insert(all.end(), audio.getReadPointer(0), audio.getReadPointer(0) + block);
         }
+        // A song at another speed is only kept ready until it plays, and whoever listens again needs it.
+        transport(Object{{"op", "seek"}, {"sample", 0}});
         return all;
     }
     // What the bars of the visualizer show for each song.
@@ -1911,6 +1913,9 @@ TEST_CASE("A saved mix opens over the one that plays, just as it was, also after
     // Tracktion opens the files in another thread, and until then they are silent.
     REQUIRE(waitUntil([&] {
         auto again = session.hearEverySecond();
+        for (auto second = again.begin(); second != again.end(); second += block)
+            if (std::all_of(second, second + block, [](float sample) { return std::abs(sample) < 0.01f; }))
+                return false;
         return std::exchange(sound, std::move(again)) == sound;
     }));
     const auto bars = session.spectra();

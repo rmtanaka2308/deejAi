@@ -48,6 +48,11 @@ std::string explainOpening(const StorageError &error)
     case StorageErrorCode::IoError:
     case StorageErrorCode::BusyOrLocked:
         return "Não deu para ler esta pasta.";
+    // Nothing is wrong with the folder. The session was busy with the open project.
+    case StorageErrorCode::OperationPending:
+    case StorageErrorCode::ReentrancyNotAllowed:
+    case StorageErrorCode::SessionChanged:
+        return "Não deu para abrir este projeto. Tente de novo.";
     default:
         return "O arquivo deste projeto está estragado.";
     }

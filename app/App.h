@@ -30,8 +30,6 @@ class AppBrowser final : public Browser
     void publish(const juce::String &text);
     void publishJob(const std::string &id, const juce::String &text);
     void publishRoom();
-    // Another project took the place of the open one. What the page did not hear about the old one no longer matters.
-    void forgetChange();
     // Lost while the browser is hidden, because the page reads the state when it shows again, and it tells this too.
     void publishRoomReading();
 
@@ -121,6 +119,7 @@ class App : public juce::JUCEApplication, private juce::AsyncUpdater
     void closePressed();
     void lookForQuestion();
     void warn(const char *title, const juce::String &message, std::function<void(int)> closed);
+    void projectChanged(const ChangeEvent &event);
     void jobChanged(const JobStatus &status);
     void handleAsyncUpdate() override;
 
