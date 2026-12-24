@@ -2,7 +2,7 @@
 // `role="tooltip"` marks what shows the name of a button. The mouse here is made of events, so :hover never holds.
 import { manySongs, scenes } from '../room/scenes'
 import type { RoomState } from '../room/state'
-import { open, pass, type Expect } from './openRoom'
+import { open, pass, soon, type Expect } from './openRoom'
 import { focusOn, pointer, press } from './testScreen'
 
 const project = { name: 'Fim de tarde', unsaved: false, opens: true }
@@ -62,7 +62,6 @@ export async function testIcons(expect: Expect) {
   const tips = () => [...document.querySelectorAll<HTMLElement>('[role="tooltip"]')]
     .filter(tip => words(tip) && tip.checkVisibility({ opacityProperty: true, visibilityProperty: true }))
   const shown = () => tips().map(words).join(' | ')
-  const soon = async (ok: () => boolean) => { for (let i = 0; i < 60 && !ok(); ++i) await pass(10) }
   let under: Element | undefined
   /** Takes the mouse, or a finger, to an element or out of everything. */
   function go(to?: Element, by = 'mouse') {
@@ -234,7 +233,7 @@ async function testList(expect: Expect, go: (to?: Element) => void, tips: () => 
   expect(drawn >= 99, 'the test counts the rows that are drawn', drawn)
   drawn = 0
   go(remove(1))
-  for (let i = 0; i < 60 && !tips().length; ++i) await pass(10)
+  await soon(() => tips().length > 0)
   expect(tips().length === 1 && drawn <= 2, 'the name of one button draws no other row', [tips().length, drawn])
   let list = row(0).parentElement!
   while (!/auto|scroll/.test(getComputedStyle(list).overflowY)) list = list.parentElement!
@@ -243,7 +242,7 @@ async function testList(expect: Expect, go: (to?: Element) => void, tips: () => 
   const away = tips().map(tip => Math.abs(tip.getBoundingClientRect().top - remove(1).getBoundingClientRect().bottom))
   expect(away.every(px => px <= 12), 'when the list scrolls, the name goes with its button or away', away)
   list.scrollTop = 600
-  for (let i = 0; i < 60 && tips().length; ++i) await pass(10)
+  await soon(() => !tips().length)
   expect(!tips().length, 'a button out of sight has no name on the screen', tips().length)
   go()
   list.scrollTop = 0
@@ -253,7 +252,7 @@ async function testList(expect: Expect, go: (to?: Element) => void, tips: () => 
   const last = hundred.queue.findIndex((_, i) => below(i) > 0)
   list.scrollTop += Math.ceil(below(last))
   go(remove(last))
-  for (let i = 0; i < 60 && !tips().length; ++i) await pass(10)
+  await soon(() => tips().length > 0)
   const wrong = tips()[0] ? problem(tips()[0], remove(last)) : 'nothing'
   expect(!wrong, 'at the end of the window, the name is whole and right by its button', wrong)
   go()

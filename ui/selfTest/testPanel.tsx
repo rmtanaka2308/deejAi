@@ -57,9 +57,9 @@ export async function testPanel(expect: Expect) {
   written({ playback }, 'Maré Nina Sul · 120 BPM A seguir Brisa · Lia Vale 02:24 04:00')
   written(scenes.mixing.state, 'Maré → Lume Nina Sul → Caio Luz 00:10 00:16')
   for (const waits of [button(screen.player, 'Voltar ao começo')!, screen.player.querySelector('[role="slider"]')!]) {
-    const tip = () => screen.place.querySelector<HTMLElement>('[role="tooltip"]')!.innerText
+    const tip = () => screen.place.querySelector<HTMLElement>('[role="tooltip"]:not([hidden])')?.innerText
     waits.dispatchEvent(new PointerEvent('pointerover', { bubbles: true }))
-    await soon(() => !!tip(), 1000)
+    await soon(() => !!tip())
     expect(tip() === 'Espere a troca terminar para avançar ou voltar.', 'the pointer shows why the bar and Voltar ao começo wait', tip())
     waits.dispatchEvent(new PointerEvent('pointerout', { bubbles: true }))
   }
