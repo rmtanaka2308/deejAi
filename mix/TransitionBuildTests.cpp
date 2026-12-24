@@ -11,6 +11,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <random>
 #include <stdexcept>
 #include <tuple>
 
@@ -108,10 +109,10 @@ TEST_CASE("Without a wish the best transition is built, and with one exactly wha
     is(built(from, unsteady, 120, TransitionWish{Crossfade, 6.2000001}), Crossfade, 6.2);
 
     // What transitionChoices does not offer is refused with the reason that it gives.
-    const auto choices = transitionChoices(a, far), short3 = transitionChoices(a, loose);
+    const auto choices = transitionChoices(from, distant), short3 = transitionChoices(from, unsteady);
     CHECK(refusal(from, distant, {Crossfade, 16}) == choices.types.at(Crossfade).blocked);
     CHECK(refusal(from, distant, {Fade, 16}) == choices.types.at(Fade).reason);
-    CHECK(refusal(from, to, {Fade, 4}) == transitionChoices(a, b).types.at(Fade).blocked);
+    CHECK(refusal(from, to, {Fade, 4}) == transitionChoices(from, to).types.at(Fade).blocked);
     CHECK(refusal(from, unsteady, {Crossfade, 8}) == short3.types.at(Crossfade).reason);
     CHECK(refusal(from, to, {Crossfade, 12}) == "Esta troca não tem essa duração.");
     CHECK(refusal(from, to, {Cut, 4}) == "Esta troca não tem essa duração.");
@@ -332,8 +333,19 @@ TEST_CASE("A passage takes at most half of each song", "[build]")
     // The short song would still be entering when it had to leave.
     const auto a = music("a", 124), brief = music("b", 124, "8A", Beat::Steady, 24);
     const bool leaves = GENERATE(true, false);
+    const std::string shortSong = leaves ? "A música atual é curta demais" : "A próxima música é curta demais";
     SongToMix from{leaves ? brief : a, whole(leaves ? brief : a)}, to{leaves ? a : brief, whole(leaves ? a : brief)};
-    from.song.bass = to.song.bass = {{20, 3}};
+    from.song.bass = to.song.bass = {{2, 3}};
+    const auto shorter = built(from, to);
+    CHECK((shorter.type == BassSwap && shorter.lengthBeats == 8));
+    CHECK(refusal(from, to, {Crossfade, 16}) == shortSong + " para uma troca mais longa.");
+    CHECK(built(from, to, 120, TransitionWish{Crossfade, 8}).lengthBeats == 8);
+
+    // Only 14 of its 24 beats play.
+    auto &clip = (leaves ? from : to).song.clip;
+    const auto rest = std::llround(beatSecond(10, 124) * rate);
+    clip.lengthSamples -= rest;
+    clip.sourceOffsetSamples = leaves ? rest : 0;
     const auto result = built(from, to);
     CHECK(result.type == Crossfade);
     CHECK(result.outgoing.bass == from.song.bass);
@@ -343,7 +355,64 @@ TEST_CASE("A passage takes at most half of each song", "[build]")
     CHECK(result.outgoing.clip.lengthSamples == from.song.clip.lengthSamples);
     CHECK(result.incoming.clip.sourceOffsetSamples == 0);
     CHECK(result.incoming.clip.lengthSamples == to.song.clip.lengthSamples);
-    CHECK(refusal(from, to, {Crossfade, 16}) == (leaves ? "A música atual é curta demais para esta troca."
-                                                        : "A próxima música é curta demais para esta troca."));
-    CHECK(built(from, to, 120, TransitionWish{Crossfade, 8}).lengthBeats == 8);
+    CHECK(refusal(from, to, {BassSwap, 8}) == shortSong + " para esta troca.");
+    CHECK(refusal(from, to, {Crossfade, 8}) == shortSong + " para uma troca mais longa.");
+}
+
+TEST_CASE("What transitionChoices offers can be built and nothing else, and the best is the same", "[build]")
+{
+    std::mt19937 random(70);
+    // Some songs are too short for the longest transitions, or play only a part.
+    const auto any = [&](const std::string &name) {
+        constexpr int counts[]{18, 30, 50, 96};
+        const double bpm = between(random, 80, 150);
+        const auto beat = random() % 12 == 0 ? Beat::None : Beat::Steady;
+        const auto key = anyKey(random);
+        return music(name, bpm, key, beat, counts[random() % 4]);
+    };
+    const auto partOf = [&](const media::AudioAnalysis &analysis, double startBeat) {
+        auto song = whole(analysis, startBeat);
+        song.clip.sourceOffsetSamples = random() % 2 * std::llround(between(random, 0, 0.6) * song.clip.lengthSamples);
+        song.clip.lengthSamples -= song.clip.sourceOffsetSamples;
+        song.clip.speed = quantizeDouble(between(random, 0.95, 1.05));
+        return song;
+    };
+    int offered = 0, refused = 0, tooLong = 0;
+    for (int run = 0; run < 120; ++run)
+    {
+        const auto a = any("a"), b = any("b");
+        const SongToMix out{a, partOf(a, 5)}, in{b, partOf(b, 0)};
+        CAPTURE(run, a.beats.bpm, b.beats.bpm, out.song.clip.speed);
+        const auto choices = transitionChoices(out, in);
+        const auto best = built(out, in);
+        CHECK(best.type == choices.best);
+        // The 3 seconds may be more than what is left of the songs.
+        const double usual = *choices.types.at(choices.best).usual;
+        CHECK((best.type == Crossfade ? best.lengthBeats < usual + 0.001 : best.lengthBeats == usual));
+
+        for (const auto type : {Crossfade, BassSwap, Fade})
+            for (const double beats : {2, 4, 8, 16, 32})
+            {
+                CAPTURE(static_cast<int>(type), beats);
+                const auto &durations = choices.types.at(type).durations;
+                const bool offers = std::ranges::find(durations, beats, &Duration::beats) != durations.end();
+                const auto result = buildTransition(out, in, 120, TransitionWish{type, beats});
+                const auto *made = std::get_if<BuiltTransition>(&result);
+                CHECK((made != nullptr) == offers);
+                (made ? offered : refused) += 1;
+                if (!made)
+                {
+                    tooLong += std::get<std::string>(result).find("curta demais") != std::string::npos;
+                    continue;
+                }
+                const auto &leaves = made->outgoing.clip, &enters = made->incoming.clip;
+                const double shared = endOf(leaves, 120) - startOf(enters, 120);
+                CHECK(made->type == type);
+                CHECK(made->lengthBeats == beats);
+                CHECK(2 * shared <= static_cast<double>(heardRange(enters).length()) + 1);
+                CHECK(2 * shared <= static_cast<double>(heardRange(leaves).length()) + 1);
+            }
+    }
+    CAPTURE(offered, refused, tooLong);
+    CHECK(std::min({offered, refused, tooLong}) >= 20);
 }
