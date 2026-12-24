@@ -1,14 +1,16 @@
 import { spawn, type ChildProcess } from 'node:child_process'
 import { createInterface } from 'node:readline'
 import { endAgent } from './agentProcess.ts'
+import { codexFailure, type CodexLimits } from './codexFailures.ts'
 import {
+  AgentFailure,
   agentNotInstalledError,
   agentNotRespondingError,
   agentOutdatedError,
-  classifyAgentErrorText,
   codexNotReleasedError,
+  failureError,
   isolationFailedError,
-  notLoggedInError,
+  retryingEvent,
   windowsCmdShimError,
 } from './errors.ts'
 import {
@@ -303,6 +305,7 @@ export async function checkCodexStatus(options?: AgentCommandOptions): Promise<A
       (id, method) => rpc.respond(id, refuseCodexServerRequest(method).reply),
     )
     let statusTimeout: ReturnType<typeof setTimeout> | undefined
+    let timedOut = false
     child.once('close', () => {
       clearTimeout(statusTimeout)
       rpc.failAll('Codex exited during status check')
@@ -315,6 +318,7 @@ export async function checkCodexStatus(options?: AgentCommandOptions): Promise<A
         return { agent: 'codex', available: false, loggedIn: false, error: refusal }
       }
       statusTimeout = setTimeout(() => {
+        timedOut = true
         rpc.failAll('Codex status check timed out')
         child.kill('SIGKILL')
       }, 5000)
@@ -331,14 +335,15 @@ export async function checkCodexStatus(options?: AgentCommandOptions): Promise<A
         agent: 'codex',
         available: true,
         loggedIn: false,
-        error: notLoggedInError('codex'),
+        error: failureError('codex', { cause: 'not_logged_in' }),
       }
     } catch {
+      // A question without an answer does not mean that the person has to sign in.
       return {
         agent: 'codex',
         available: true,
         loggedIn: false,
-        error: notLoggedInError('codex'),
+        error: timedOut ? agentNotRespondingError('codex') : failureError('codex', { cause: 'agent_error' }),
       }
     } finally {
       clearTimeout(statusTimeout)
@@ -354,7 +359,7 @@ export async function startCodexSession(options: BridgeSessionOptions): Promise<
   if (!options.allowUnverifiedCodex) {
     const err = codexNotReleasedError()
     options.onEvent({ type: 'error', error: err })
-    throw new Error(err.message)
+    throw new AgentFailure(err)
   }
 
   const mcp = createMcpClient(assertLoopbackMcpTarget(options.mcp))
@@ -362,7 +367,7 @@ export async function startCodexSession(options: BridgeSessionOptions): Promise<
   const program = resolveAgentCommand('codex', options, childEnv)
   if ('error' in program) {
     options.onEvent({ type: 'error', error: program.error })
-    throw new Error(program.error.message)
+    throw new AgentFailure(program.error)
   }
   const folder = createSessionFolder(options.projectDir)
   const launchSpec = buildCodexLaunchSpec(options.mcp, {
@@ -391,7 +396,7 @@ export async function startCodexSession(options: BridgeSessionOptions): Promise<
     if (isSpawnEinval(error)) {
       const agentErr = windowsCmdShimError('codex')
       options.onEvent({ type: 'error', error: agentErr })
-      throw new Error(agentErr.message)
+      throw new AgentFailure(agentErr)
     }
     throw error
   }
@@ -410,13 +415,13 @@ export async function startCodexSession(options: BridgeSessionOptions): Promise<
       if (err.code === 'EINVAL') {
         const agentErr = windowsCmdShimError('codex')
         options.onEvent({ type: 'error', error: agentErr })
-        rejectSpawn(new Error(agentErr.message))
+        rejectSpawn(new AgentFailure(agentErr))
         return
       }
       if (err.code === 'ENOENT') {
         const agentErr = agentNotInstalledError('codex')
         options.onEvent({ type: 'error', error: agentErr })
-        rejectSpawn(new Error(agentErr.message))
+        rejectSpawn(new AgentFailure(agentErr))
         return
       }
       rejectSpawn(err)
@@ -431,6 +436,8 @@ export async function startCodexSession(options: BridgeSessionOptions): Promise<
   let waitingStops: Array<() => void> = []
   const announcedTurns = new Set<unknown>()
   let turnText = ''
+  // The plan's limits as told in this turn.
+  let limits: CodexLimits | null = null
   let stopRequested = false
   let stoppedEmitted = false
   let offeredTools = new Set<string>()
@@ -490,6 +497,18 @@ export async function startCodexSession(options: BridgeSessionOptions): Promise<
         return
       }
 
+      if (method === 'account/rateLimits/updated') {
+        limits = (params.rateLimits ?? null) as CodexLimits | null
+        return
+      }
+
+      // Without willRetry the same error comes again in turn/completed, which is where it is reported.
+      if (method === 'error') {
+        const { codexErrorInfo } = (params.error ?? {}) as { codexErrorInfo?: unknown }
+        if (params.willRetry === true) options.onEvent(retryingEvent('codex', codexFailure(codexErrorInfo, limits)))
+        return
+      }
+
       if (method === 'item/started') {
         const item = params.item as Record<string, unknown> | undefined
         if (item?.type === 'dynamicToolCall' && typeof item.id === 'string' && typeof item.tool === 'string') {
@@ -524,22 +543,24 @@ export async function startCodexSession(options: BridgeSessionOptions): Promise<
       }
 
       if (method === 'turn/completed') {
-        const turn = params.turn as { id?: string; status?: string; error?: { message?: string } } | undefined
+        const turn = params.turn as { id?: string; status?: string; error?: { codexErrorInfo?: unknown } } | undefined
         // A turn can fail before turn/started, and the stop waiting for it needs an answer. The late end
-        // of a turn already announced says nothing about the one still pending.
-        if (!turnPending || !announcedTurns.has(turn?.id)) settleTurn(null)
-        cancelToolCalls()
+        // of an earlier turn says nothing about the current one, whether it is pending or running.
+        const isLate = announcedTurns.has(turn?.id) && turn?.id !== activeTurnId
+        if (!isLate) {
+          settleTurn(null)
+          cancelToolCalls()
+        }
         // Without an id, every later notification that has no turnId would look finished too.
         if (typeof turn?.id === 'string') {
           finishedTurns.add(turn.id)
           closedTurns.add(turn.id)
         }
         const status = turn?.status
-        const completedText = turnText
-        turnText = ''
+        const completedText = isLate ? '' : turnText
+        if (!isLate) turnText = ''
         if (status === 'failed') {
-          const message = turn?.error?.message ?? 'Codex turn failed'
-          options.onEvent({ type: 'error', error: classifyAgentErrorText('codex', message) })
+          options.onEvent({ type: 'error', error: failureError('codex', codexFailure(turn?.error?.codexErrorInfo, limits)) })
           return
         }
         options.onEvent({
@@ -582,7 +603,7 @@ export async function startCodexSession(options: BridgeSessionOptions): Promise<
 
   const refuse = (error: AgentError) => {
     options.onEvent({ type: 'error', error })
-    throw new Error(error.message)
+    throw new AgentFailure(error)
   }
 
   try {
@@ -618,23 +639,32 @@ export async function startCodexSession(options: BridgeSessionOptions): Promise<
     launchSpec,
     async sendPrompt(prompt: string) {
       turnText = ''
+      limits = null
       settleTurn(null)
       turnPending = true
       try {
         await rpc.request('turn/start', { threadId, input: [{ type: 'text', text: prompt }] })
-      } catch (error) {
+      } catch {
         settleTurn(null)
-        throw error
+        throw new AgentFailure(failureError('codex', { cause: 'agent_error' }))
       }
     },
     async interrupt() {
       if (turnPending) await new Promise<void>(resume => waitingStops.push(resume))
-      if (!activeTurnId) return
-      closedTurns.add(activeTurnId)
+      const turnId = activeTurnId
+      if (!turnId) return
+      closedTurns.add(turnId)
       // Sent before the tool's reply, so that Codex does not go on answering with it.
-      const interrupted = rpc.request('turn/interrupt', { threadId, turnId: activeTurnId })
+      const interrupted = rpc.request('turn/interrupt', { threadId, turnId })
       cancelToolCalls()
-      await interrupted
+      try {
+        await interrupted
+      } catch {
+        // Codex refuses when the turn has just ended by itself, and then there is nothing left to stop.
+        if (activeTurnId === turnId && !stopRequested) {
+          throw new AgentFailure(failureError('codex', { cause: 'agent_error' }))
+        }
+      }
     },
     async stop() {
       stopRequested = true

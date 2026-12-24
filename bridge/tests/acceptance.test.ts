@@ -17,7 +17,7 @@ import {
   type AgentKind,
   type BridgeEvent,
 } from '../index.ts'
-import { classifyAgentErrorText, outOfCreditError } from '../errors.ts'
+import { classifyAgentErrorText } from '../errors.ts'
 import { findAgentProgram } from '../program.ts'
 import { startFakeMcpServer } from './fakeMcpServer.ts'
 
@@ -770,9 +770,9 @@ test('claude: erro sem pedido de parada usa o campo errors, e nao o texto da res
 test('Textos de limite e login seguem as mensagens documentadas do Claude Code', () => {
   // https://code.claude.com/docs/en/errors
   const documented: Array<[string, string]> = [
-    ["You've hit your session limit · resets 3:45pm", 'out_of_credit'],
-    ["You've hit your weekly limit · resets Mon 12:00am", 'out_of_credit'],
-    ["You've hit your Opus limit · resets 3:45pm", 'out_of_credit'],
+    ["You've hit your session limit · resets 3:45pm", 'usage_limit_reached'],
+    ["You've hit your weekly limit · resets Mon 12:00am", 'usage_limit_reached'],
+    ["You've hit your Opus limit · resets 3:45pm", 'usage_limit_reached'],
     ["You've hit your org's monthly spend limit · visit https://claude.ai/admin-settings/usage to raise it", 'out_of_credit'],
     ['Credit balance is too low', 'out_of_credit'],
     // A server-side throttle, unrelated to the plan.
@@ -786,7 +786,8 @@ test('Textos de limite e login seguem as mensagens documentadas do Claude Code',
 })
 
 test('Aviso de limite do Claude explica o limite da assinatura, sem o credito separado que foi suspenso', () => {
-  const { hint } = outOfCreditError('claude')
+  const { code, hint } = classifyAgentErrorText('claude', "You've hit your session limit · resets 3:45pm")
+  assert.equal(code, 'usage_limit_reached')
   assert.doesNotMatch(hint, /program[aá]tico|saldo mensal/i)
   assert.match(hint, /assinatura/i)
   assert.match(hint, /\/usage/)
@@ -1695,9 +1696,10 @@ test('Sobras de uma queda somem na abertura seguinte, sem tocar no que esta em u
     const leftovers = readdirSync(root).filter(name => !inUse.includes(name))
     assert.ok(leftovers.length > 0, 'a queda precisa deixar uma sobra para o teste valer')
 
-    // Folders of the person: one with a similar name and one with the very shape of ours.
+    // Folders of the person: one with a similar name and one with the very shape of ours. The new names
+    // differ by a digit, because on Windows a name that differs only in letter case is the same name.
     const [sample] = leftovers
-    const lookalike = sample.slice(0, -1) + (sample.endsWith('x') ? 'y' : 'x')
+    const lookalike = sample.slice(0, -1) + (sample.endsWith('0') ? '1' : '0')
     const personal = ['deejai-bridge-notas', lookalike]
     for (const name of personal) {
       mkdirSync(join(root, name))
@@ -1717,7 +1719,7 @@ test('Sobras de uma queda somem na abertura seguinte, sem tocar no que esta em u
     cpSync(join(root, sample), linked, { recursive: true })
     writeFileSync(join(linked, 'leia.txt'), 'meu')
     symlinkSync(linked, join(root, sample, 'atalho'), 'junction')
-    const linkName = sample.slice(0, -1) + (sample.endsWith('z') ? 'w' : 'z')
+    const linkName = sample.slice(0, -1) + (sample.endsWith('2') ? '3' : '2')
     symlinkSync(linked, join(root, linkName), 'junction')
     const linkedFiles = readdirSync(linked)
 

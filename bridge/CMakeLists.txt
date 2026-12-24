@@ -9,6 +9,9 @@ if(BUILD_TESTING)
     add_test(NAME bridge.acceptance
         COMMAND "${NODE}" --test "${CMAKE_CURRENT_SOURCE_DIR}/tests/acceptance.test.ts")
     set_tests_properties(bridge.acceptance PROPERTIES TIMEOUT 30)
+    add_test(NAME bridge.errors
+        COMMAND "${NODE}" --test "${CMAKE_CURRENT_SOURCE_DIR}/tests/errors.test.ts")
+    set_tests_properties(bridge.errors PROPERTIES TIMEOUT 30)
 
     add_executable(bridge_host_tests
         tests/BridgeCrashTests.cpp

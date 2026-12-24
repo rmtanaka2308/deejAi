@@ -87,7 +87,7 @@ npm --prefix ui exec tsc -- --noEmit -p ui
 npm --prefix ui exec tsc -- --noEmit -p bridge
 
 step "Ponte de agentes (aceite)"
-node --test bridge/tests/acceptance.test.ts
+node --test bridge/tests/acceptance.test.ts bridge/tests/errors.test.ts
 
 if [ "$fast_only" = false ]; then
   step "Build e testes (debug)"

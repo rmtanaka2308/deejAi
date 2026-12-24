@@ -14,7 +14,13 @@ export type AgentErrorCode =
   | 'windows_cmd_unsupported'
   | 'windows_shell_missing'
   | 'not_logged_in'
+  | 'account_blocked'
+  // The plan's own limit, which comes back by itself; out_of_credit needs the person to act.
+  | 'usage_limit_reached'
   | 'out_of_credit'
+  | 'no_connection'
+  | 'service_unavailable'
+  | 'conversation_too_long'
   | 'isolation_rejected'
   | 'isolation_blocked'
   | 'bridge_crashed'
@@ -25,6 +31,8 @@ export type AgentError = {
   code: AgentErrorCode
   message: string
   hint: string
+  // When the plan's limit comes back, in ISO 8601 and UTC. Missing when the agent did not say.
+  resetsAt?: string
 }
 
 export type AgentStatus = {
@@ -43,6 +51,10 @@ export type BridgeEvent =
   | { type: 'unsupported_request'; method: string; reason: string }
   | { type: 'turn_completed'; text: string; interrupted?: boolean }
   | { type: 'error'; error: AgentError }
+  // The agent will try again by itself, so nothing has failed yet. The turn still ends as usual.
+  | { type: 'retrying'; cause: AgentErrorCode; message: string; resetsAt?: string }
+  // The plan's limit is close to its end. The answer goes on.
+  | { type: 'usage_warning'; message: string; resetsAt?: string }
   | { type: 'stopped'; reason: 'requested' | 'exited' | 'crashed' }
 
 export type LaunchSpec = {

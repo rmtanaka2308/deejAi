@@ -1,6 +1,7 @@
 import { randomBytes } from 'node:crypto'
 import { createServer, type Socket } from 'node:net'
 import { createInterface } from 'node:readline'
+import { AgentFailure, bridgeRequestFailedError, noConversationError } from './errors.ts'
 import { checkAgentStatus, startAgentSession } from './index.ts'
 import { removeLeftoverFolders } from './sessionFolder.ts'
 import type {
@@ -98,7 +99,7 @@ function createDispatcher(sendLine: (payload: Record<string, unknown>) => void, 
         return
       }
       if (req.op === 'prompt') {
-        if (!activeSession) throw new Error('Nenhuma sessão de agente está ativa.')
+        if (!activeSession) throw new AgentFailure(noConversationError())
         await activeSession.sendPrompt(req.text)
         sendLine({ id, ok: true })
         return
@@ -133,11 +134,7 @@ function createDispatcher(sendLine: (payload: Record<string, unknown>) => void, 
       sendLine({
         id,
         ok: false,
-        error: {
-          code: 'agent_error',
-          message: error instanceof Error ? error.message : String(error),
-          hint: 'Confira o agente escolhido e tente novamente.',
-        },
+        error: error instanceof AgentFailure ? error.agentError : bridgeRequestFailedError(),
       })
     }
   }
