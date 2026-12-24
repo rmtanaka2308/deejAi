@@ -495,6 +495,67 @@ TEST_CASE("A project the engine rejects refuses every control until the change i
     requireLevels(session, beat);
 }
 
+TEST_CASE("An edit that only changes the queue of the Sala does not go through the engine", "[session]")
+{
+    juce::ScopedJuceInitialiser_GUI gui;
+    CommandBus bus;
+    // The engine asks for the file of a song at another speed every time that it goes through the project.
+    int asked = 0;
+    PlaybackSession session(
+        bus, [](const std::string &) { return fs::path{}; }, std::make_unique<TestManager>(),
+        [&](const Id &, double) -> std::optional<StretchedFile> {
+            ++asked;
+            return std::nullopt;
+        });
+    const auto media = generateId(), track = generateId(), clip = generateId(), a = generateId(), b = generateId();
+    REQUIRE(
+        bus.executeGroup("Song", {ImportMediaCommand{media, "media/a.wav", "", 10 * rate}, AddTrackCommand{track, "A"},
+                                  CreateClipCommand{clip, track, media, 0, 0, 10 * rate, 0, 0, 1.25}})
+            .ok);
+    REQUIRE(asked > 0);
+
+    // With 50 songs in the mix, going through it takes several milliseconds, and a folder can bring 100 songs at once.
+    const auto before = asked;
+    for (const Command &command : {Command{AddToQueueCommand{a, "a.wav"}}, Command{AddToQueueCommand{b, "b.wav"}},
+                                   Command{LinkQueueEntryCommand{a, media, clip}}, Command{MoveInQueueCommand{b}},
+                                   Command{SetQueueFixedCommand{b, false}}, Command{RemoveFromQueueCommand{b}}})
+        REQUIRE(bus.execute(command).ok);
+    REQUIRE(bus.undo().ok);
+    REQUIRE(asked == before);
+
+    // The answer for the same project is another one now.
+    session.stretchedChanged();
+    REQUIRE(asked == before + 1);
+    // The sound changes together with the queue.
+    REQUIRE(bus.executeGroup("Both", {RemoveFromQueueCommand{b}, MoveClipCommand{clip, track, 4}}).ok);
+    REQUIRE(asked == before + 2);
+}
+
+TEST_CASE("After the engine fails, any edit makes it try again, also one of the queue", "[session]")
+{
+    juce::ScopedJuceInitialiser_GUI gui;
+    CommandBus bus;
+    bool failing = false;
+    PlaybackSession session(
+        bus,
+        [&](const std::string &) {
+            if (failing)
+                throw std::runtime_error("The disk did not answer");
+            return fs::path{};
+        },
+        std::make_unique<TestManager>());
+    REQUIRE(session.status().outputReady);
+    failing = true;
+    REQUIRE(bus.execute(ImportMediaCommand{generateId(), "media/a.wav", "", rate}).ok);
+    REQUIRE_FALSE(session.status().outputReady);
+    REQUIRE(bus.execute(AddToQueueCommand{generateId(), "a.wav"}).ok);
+    REQUIRE_FALSE(session.status().outputReady);
+    failing = false;
+    REQUIRE(bus.execute(AddToQueueCommand{generateId(), "b.wav"}).ok);
+    REQUIRE(session.status().outputReady);
+    REQUIRE_FALSE(session.play());
+}
+
 TEST_CASE("Playing is refused as soon as the sound device stops by itself", "[session]")
 {
     Session session;

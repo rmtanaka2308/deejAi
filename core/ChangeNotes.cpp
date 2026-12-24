@@ -165,6 +165,14 @@ std::optional<ProjectChanges> ChangeNotes::read(std::size_t maxObjects) const
     return reading.finish(tempo_);
 }
 
+bool ChangeNotes::onlyQueue() const
+{
+    const auto inQueue = [](const std::vector<juce::ValueTree> &nodes) {
+        return std::ranges::all_of(nodes, [](const juce::ValueTree &node) { return node.hasType(kQueueEntry); });
+    };
+    return finished_ && !untold_ && !tempo_ && inQueue(touched_) && inQueue(added_) && inQueue(removed_);
+}
+
 void ChangeNotes::touch(const juce::ValueTree &node)
 {
     // One command often sets several properties of the same object.

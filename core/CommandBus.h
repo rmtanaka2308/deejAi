@@ -15,13 +15,16 @@
 
 namespace deejai
 {
-// What a HistoryReview answers. A refusal wins over the commands.
+// What a HistoryReview answers. A refusal wins over the rest.
 struct HistoryDecision
 {
     // Why the undo or redo must not happen, in words for the person.
     std::optional<std::string> refusal;
     // Applied on top of the result, in the same step, as an automatic step.
     std::vector<Command> automaticCommands;
+    // The person would see nothing change, so the undo or redo also takes the next edit of the person, and the review
+    // is asked again about the result. The commands of this answer are not used.
+    bool skip = false;
 };
 
 // Decides about an undo or redo before it takes effect, from the project as it is and as it would be.
@@ -148,7 +151,8 @@ class CommandBus
     // One step is an edit of the person with the automatic steps that came after it. `review` is only
     // asked when there is a step to move. If it refuses, the call fails with HistoryRefused, its reason
     // as the message, and nothing changes: an open transaction stays open. The same if it throws, and
-    // the exception reaches the caller.
+    // the exception reaches the caller. It may skip steps, which stay in the history. If it skips all that
+    // are left, the call fails as if there were none, and nothing changes either.
     bool canUndo() const noexcept;
     bool canRedo() const noexcept;
     CommandResult undo(const HistoryReview &review = {});
@@ -166,6 +170,10 @@ class CommandBus
     // it. Returns nullopt, and the caller reads snapshot(), when there are more than `maxObjects` or when
     // an edit given up since then erased the notes. An observer always asks in time.
     std::optional<ProjectChanges> changes(std::size_t maxObjects) const;
+
+    // The last revision changed the queue of the Sala and nothing else, so the sound is the same. False when the bus
+    // cannot tell, for the reasons above.
+    bool onlyQueueChanged() const;
 
     ObserverToken addObserver(ChangeCallback callback);
     void removeObserver(ObserverToken token);
