@@ -85,7 +85,7 @@ O corte seco cabe sempre, não tem duração e nunca é o que o app usa.
 | --- | --- | --- |
 | Suave, alinhada | O clipe acaba no fim do bloco, com fade | Começa em um bloco dela, na velocidade da que sai, com fade |
 | Subida | O clipe acaba no fim do bloco, e a curva de volume desce | Começa em um bloco dela, na velocidade original, e a curva sobe |
-| Suave de 3 s | Só ganha o fade | Só ganha o fade, na velocidade original |
+| Suave de 3 s | O clipe fica como está, com fade | Entra 3 s antes de a outra acabar, na velocidade original, com fade |
 | Corte seco | Acaba onde a melhor troca acabaria | Entra nesse ponto. Se as velocidades são próximas, na da que sai |
 
 - **Troca de graves** é montada como troca suave da mesma duração, e a ficha diz `Crossfade`, até o EQ poder trocar os graves.
