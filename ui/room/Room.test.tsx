@@ -15,10 +15,10 @@ const { playing, empty, preparing, mixing, error, refused } = scenes
 // Part 1 of F1-10: playback and queue.
 
 it.each([
-  ['playing', ['Sala', 'Projeto', 'Fim de tarde', 'Desfazer', 'Refazer', 'Tocando agora', 'Maré',
+  ['playing', ['Sala', 'Fim de tarde', 'Tocando agora', 'Maré',
     'Nina Sul · 120 batidas por minuto', 'A seguir', 'Brisa · Lia Vale', 'Pausar', 'Próxima', '02:24 / 04:00',
-    'Fila · 3', 'Ordem automática', 'Adicionar músicas…', 'Adicionar pasta…',
-    '01', 'Brisa', '03:52', 'Transição · suave · 8 s', '03', 'Pulso', '03:28', 'Remover']],
+    'Fila · 3', 'Ordem automática',
+    '01', 'Brisa', '03:52', 'Transição · suave · 8 s', '03', 'Pulso', '03:28']],
   ['empty', ['Projeto novo', 'Comece com suas músicas',
     'Arraste arquivos ou uma pasta para cá. A Sala escolhe a ordem e mistura as músicas.',
     'Adicionar músicas…', 'Adicionar pasta…']],
@@ -40,13 +40,15 @@ it.each([
 it('asks for one action per control, and every control has a name', () => {
   const expected: [RoomState, string | RegExp, object][] = [
     [playing.state, 'Novo projeto', { type: 'newProject' }],
-    [playing.state, 'Abrir…', { type: 'openProject' }],
+    [playing.state, 'Abrir projeto', { type: 'openProject' }],
     [playing.state, 'Salvar', { type: 'saveProject' }],
     [playing.state, 'Salvar como…', { type: 'saveProjectAs' }],
     [playing.state, 'Desfazer', { type: 'undo' }],
     [playing.state, 'Refazer', { type: 'redo' }],
     [playing.state, 'Pausar', { type: 'pause' }],
     [playing.state, 'Próxima', { type: 'next' }],
+    [playing.state, 'Adicionar músicas', { type: 'addSongs' }],
+    [playing.state, 'Adicionar pasta', { type: 'addFolder' }],
     [playing.state, 'Remover Pulso', { type: 'removeSong', songId: 'pulso' }],
     [playing.state, /^Transição.*Brisa/, { type: 'editTransition', songId: 'brisa' }],
     [preparing.state, 'Tocar', { type: 'play' }],
@@ -66,7 +68,7 @@ it('asks for one action per control, and every control has a name', () => {
 it('highlights adding songs only while there is nothing else to do', () => {
   expect(show(empty.state).button('Adicionar músicas…').props.className).toBe('primary')
   expect(show(empty.state).button('Adicionar pasta…').props.className).toBeUndefined()
-  expect(show(playing.state).button('Adicionar músicas…').props.className).toBeUndefined()
+  expect(show(playing.state).button('Adicionar músicas').props.className ?? '').not.toContain('primary')
 })
 
 it('explains beside the control what cannot happen now, and asks for nothing', () => {
@@ -216,10 +218,10 @@ it.each([1, 10, 100])('keeps whole names and all controls with %i songs', count 
 it('hides each part that the state does not bring', () => {
   const { first, firstEmpty } = scenes
   const page = show(first.state)
-  for (const content of ['Sala', 'Desfazer', 'Refazer', 'Tocando agora', 'Fila · 3', 'Adicionar pasta…', 'Remover'])
-    expect(page.text).toContain(content)
-  expect(page.text).not.toMatch(/projeto|salv|sugest|ordem automática/i)
-  const nothing = show(firstEmpty.state).text
+  for (const content of ['Sala', 'Tocando agora', 'Fila · 3']) expect(page.text).toContain(content)
+  for (const name of ['Desfazer', 'Refazer', 'Adicionar pasta', 'Remover Brisa']) page.button(name)
+  expect([page.text, ...page.names].join()).not.toMatch(/projeto|salv|sugest|ordem automática/i)
+  const start = show(firstEmpty.state), nothing = [start.text, ...start.names].join()
   expect(nothing).toContain('Arraste arquivos ou uma pasta para cá. A Sala mistura as músicas.')
   expect(nothing).not.toMatch(/projeto|ordem/i)
   // One part does not depend on another.
@@ -247,10 +249,12 @@ it('takes colors, spaces and sizes from the tokens only', () => {
   expect(rules.match(/(?<![\w-])(?!(?:1|2|4)px)[\d.]*[1-9][\d.]*(?:px|r?em)\b/g) ?? []).toEqual([])
 })
 
-it('leaves the scenes out of the app', async () => {
+it('leaves the scenes and the icons nobody uses out of the app', async () => {
   const result = await build({ logLevel: 'silent', build: { write: false } })
   const files = [result].flat().flatMap(r => 'output' in r ? r.output : [])
   const bundle = files.map(f => f.type === 'chunk' ? f.code : String(f.source)).join('')
   expect(bundle).toContain('Comece com suas músicas')
   expect(bundle).not.toContain('Nina Sul')
+  // The library has thousands of icons, and each one carries its own name.
+  expect(['trash-2', 'alarm-clock-check'].filter(icon => bundle.includes(icon))).toEqual(['trash-2'])
 }, 60_000)
