@@ -1,11 +1,11 @@
-add_library(mix STATIC Passage.cpp QueueOrder.cpp Transition.cpp TransitionBuild.cpp TransitionChoices.cpp)
+add_library(mix STATIC Curves.cpp Passage.cpp QueueOrder.cpp Transition.cpp TransitionBuild.cpp TransitionChoices.cpp)
 target_include_directories(mix PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}")
 target_link_libraries(mix PUBLIC deejai_media)
 
 if(BUILD_TESTING)
     add_executable(mix_tests QueueOrderTests.cpp TransitionBuildTests.cpp TransitionChoicesTests.cpp
         TransitionTests.cpp)
-    target_link_libraries(mix_tests PRIVATE mix room deejai_juce_events_headless Catch2::Catch2WithMain)
+    target_link_libraries(mix_tests PRIVATE mix deejai_juce_events_headless Catch2::Catch2WithMain)
     add_test(NAME mix.transition COMMAND mix_tests "[transition]")
     add_test(NAME mix.queueOrder COMMAND mix_tests "[queueOrder]")
     add_test(NAME mix.transitionChoices COMMAND mix_tests "[transitionChoices]")

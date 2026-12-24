@@ -1,0 +1,91 @@
+#include "Curves.h"
+
+#include "Transition.h"
+
+#include <algorithm>
+#include <cmath>
+#include <span>
+#include <utility>
+
+namespace deejai::mix
+{
+namespace
+{
+// Where the curve has a rise or a fall of a transition, wherever the music took it to and at whatever level it was
+// built. `shape` goes from beat 0 to beat 1.
+Curve::iterator find(Curve &curve, const Curve &shape)
+{
+    // The points were rounded to the grid of the project.
+    constexpr double close = 1e-6;
+    const bool rises = shape.front().value < shape.back().value;
+    const double lowest = std::min(shape.front().value, shape.back().value);
+    for (auto first = curve.begin(); curve.end() - first >= std::ssize(shape); ++first)
+    {
+        const auto &last = first[std::ssize(shape) - 1];
+        const double start = first->beat, length = last.beat - start, level = rises ? last.value : first->value;
+        if (std::ranges::equal(shape, std::span(first, shape.size()), [&](const auto &expected, const auto &point) {
+                const double value = expected.value <= lowest ? lowest : std::max(lowest, expected.value + level);
+                return std::abs(point.beat - start - expected.beat * length) < close &&
+                       std::abs(point.value - value) < close;
+            }))
+            return first;
+    }
+    return curve.end();
+}
+
+Curve without(Curve curve, const Curve &shape)
+{
+    auto first = find(curve, shape);
+    if (first == curve.end())
+        return curve;
+    auto last = first + std::ssize(shape) - 1;
+    const bool rises = shape.front().value < shape.back().value;
+    const auto whole = rises ? *last : *first;
+    // A bass is held from the start of the clip, or until its end.
+    if (rises && first != curve.begin() && std::prev(first)->value == first->value)
+        --first;
+    if (!rises && std::next(last) != curve.end() && std::next(last)->value == last->value)
+        ++last;
+    const auto after = curve.erase(first, std::next(last));
+    // The end where the song is whole was on the curve of the person. It stays if the curve is another without it.
+    if (std::abs(levelAt(curve, whole.beat) - whole.value) > 1e-6)
+        curve.insert(after, whole);
+    return curve;
+}
+} // namespace
+
+double levelAt(const Curve &curve, double beat)
+{
+    if (curve.empty())
+        return 0;
+    const auto next = std::ranges::upper_bound(curve, beat, {}, &AutomationPoint::beat);
+    if (next == curve.begin())
+        return next->value;
+    const auto &last = *std::prev(next);
+    if (next == curve.end())
+        return last.value;
+    return std::lerp(last.value, next->value, (beat - last.beat) / (next->beat - last.beat));
+}
+
+Curve bassCurve(Curve shape)
+{
+    static const double held = findEffectParam(*findEffectType("eq3"), "lowGainDb")->minValue;
+    for (auto &point : shape)
+        point.value = std::max(held, point.value);
+    return shape;
+}
+
+MixSong withoutEntryCurves(MixSong song)
+{
+    song.volume = without(std::move(song.volume), volumeRise(0, 1));
+    song.bass = without(std::move(song.bass), bassCurve(volumeRise(0, 1)));
+    return song;
+}
+
+MixSong withoutExitCurves(MixSong song)
+{
+    song.volume = without(std::move(song.volume), volumeFall(0, 1));
+    song.bass = without(std::move(song.bass), bassCurve(volumeFall(0, 1)));
+    return song;
+}
+} // namespace deejai::mix
