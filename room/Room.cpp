@@ -1041,7 +1041,11 @@ std::optional<CommandError> Room::pause()
     impl_->stopWaiting();
     return std::nullopt;
 }
-std::optional<CommandError> Room::next()
+std::optional<CommandError> Room::playSong(const Id &, SongChange)
+{
+    return refused("Ainda não dá para tocar uma música da fila na hora.");
+}
+std::optional<CommandError> Room::next(SongChange)
 {
     const auto when = impl_->moment();
     if (const auto reason = impl_->cannotSkip(when))

@@ -59,7 +59,8 @@ class Room final : public Control
     void add(const std::vector<std::string> &paths) override;
     std::optional<CommandError> play() override;
     std::optional<CommandError> pause() override;
-    std::optional<CommandError> next() override;
+    std::optional<CommandError> next(SongChange change = SongChange::Transition) override;
+    std::optional<CommandError> playSong(const Id &song, SongChange change) override;
     std::optional<CommandError> move(const Id &song, const std::optional<Id> &after) override;
     std::optional<CommandError> remove(const Id &song) override;
     void retryNotice(const Id &notice) override;
