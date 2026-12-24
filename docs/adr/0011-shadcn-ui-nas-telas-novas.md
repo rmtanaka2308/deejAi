@@ -1,6 +1,6 @@
 # 0011. shadcn/ui nas telas novas
 
-- Estado: Proposta
+- Estado: Aceita
 - Data: 2026-12-24
 
 ## Contexto
