@@ -228,6 +228,11 @@ rl.on('line', line => {
           message: 'Qual faixa?',
           requestedSchema: { type: 'object', properties: { track: { type: 'string' } }, required: ['track'] },
         })
+        // The tool-approval tag does not turn a form with fields into an approval.
+        await requestBridgeApproval('req_form_2', elicitation, {
+          ...toolApprovalParams(turnId, 'deejai', 'ping_mix'),
+          requestedSchema: { type: 'object', properties: { track: { type: 'string' } } },
+        })
         await requestBridgeApproval('req_perm_1', 'item/permissions/requestApproval', {
           turnId,
           itemId: 'item_perm_1',

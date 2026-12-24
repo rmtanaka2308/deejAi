@@ -164,7 +164,7 @@ rl.on('line', line => {
       emitResult({
         subtype: 'error_during_execution',
         is_error: true,
-        terminal_reason: terminalReason,
+        ...(terminalReason === 'omitted' ? {} : { terminal_reason: terminalReason }),
         errors: ['Error: Request was aborted.'],
       })
     }
@@ -185,7 +185,7 @@ rl.on('line', line => {
     emitApiError("You've hit your session limit · resets 3:45pm", 'rate_limit', 429)
     return
   }
-  if (mode === 'execution_error') {
+  if (mode === 'execution_error' || text.includes('[error]')) {
     emitText('Vou conferir o billing e o credit da faixa.')
     emitResult({
       subtype: 'error_during_execution',
@@ -196,6 +196,12 @@ rl.on('line', line => {
   }
   if (mode === 'slow' || text.includes('[slow]')) {
     pendingAbortReason = 'aborted_streaming'
+    emitText('Pensando...')
+    return
+  }
+  if (text.includes('[slow-no-reason]')) {
+    // terminal_reason is optional in the documented type.
+    pendingAbortReason = 'omitted'
     emitText('Pensando...')
     return
   }

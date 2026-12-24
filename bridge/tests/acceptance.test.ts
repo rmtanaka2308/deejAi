@@ -613,18 +613,22 @@ test('Codex: aprova chamadas MCP do servidor deejai e recusa outros servidores e
       }>
       framesWithJsonrpcHeader: number
     }
-    assert.equal(report.approvals.length, 7)
-    const [ownTool, otherServer, ownForm, permissions, ...unsupported] = report.approvals
+    assert.equal(report.approvals.length, 8)
+    const [ownTool, otherServer, ownForm, taggedForm, permissions, ...unsupported] = report.approvals
 
     // Elicitation replies are {action, content}; the approval form is empty, so content is too.
     assert.equal(ownTool.decision?.action, 'accept')
     assert.deepEqual(ownTool.decision?.content, {})
+    // Codex offered to remember the approval; the bridge must not take it.
+    assert.doesNotMatch(JSON.stringify(ownTool.decision), /persist/)
     assert.equal(otherServer.params.serverName, 'outro_servidor')
     assert.equal(otherServer.decision?.action, 'decline')
     assert.equal(otherServer.decision?.content, null)
     // A question with required fields must not be accepted on the person's behalf.
-    assert.ok(['decline', 'cancel'].includes(ownForm.decision?.action ?? ''))
-    assert.equal(ownForm.decision?.content, null)
+    for (const form of [ownForm, taggedForm]) {
+      assert.equal(form.decision?.action, 'decline')
+      assert.equal(form.decision?.content, null)
+    }
 
     // A permission request is refused by granting an empty subset.
     assert.equal(permissions.method, 'item/permissions/requestApproval')
@@ -729,6 +733,37 @@ test('claude: parar e mandar outro pedido em seguida nao mostra erro nem marca o
     assert.ok(ends[0].type === 'turn_completed' && ends[0].interrupted === true, JSON.stringify(ends))
     assert.ok(ends[1].type === 'turn_completed' && !ends[1].interrupted, JSON.stringify(ends))
     assert.equal(ends[1].text, 'Mixagem conferida pelo Claude.')
+  })
+})
+
+test('claude: parada sem terminal_reason, que e opcional, tambem nao aparece como erro', async () => {
+  await withClaudeSession({}, async (session, events, waitFor) => {
+    await session.sendPrompt('[slow-no-reason]')
+    await waitFor(e => e.type === 'text_delta')
+    await session.interrupt()
+    await waitFor(isTurnEnd)
+    assert.deepEqual(events.filter(isTurnEnd), [
+      { type: 'turn_completed', text: 'Pensando...', interrupted: true },
+    ])
+  })
+})
+
+test('claude: parada que chega depois do fim nao afeta o pedido seguinte', async () => {
+  await withClaudeSession({}, async (session, events, waitFor) => {
+    const endCount = (count: number) => waitFor(() => events.filter(isTurnEnd).length === count)
+    await session.sendPrompt('Conferir a mixagem.')
+    await endCount(1)
+    await session.interrupt()
+    await session.sendPrompt('Conferir de novo.')
+    await endCount(2)
+    await session.interrupt()
+    await session.sendPrompt('[error]')
+    await endCount(3)
+
+    const [first, second, third] = events.filter(isTurnEnd)
+    assert.ok(first.type === 'turn_completed' && !first.interrupted)
+    assert.ok(second.type === 'turn_completed' && !second.interrupted)
+    assert.ok(third.type === 'error' && third.error.code === 'agent_error')
   })
 })
 

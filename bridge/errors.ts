@@ -60,7 +60,7 @@ export function outOfCreditError(agent: AgentKind): AgentError {
     return {
       code: 'out_of_credit',
       message: 'Acabou o crédito ou o limite de uso da sua conta do Claude Code.',
-      hint: 'Confira o saldo mensal de uso programático da sua assinatura Claude antes de tentar de novo.',
+      hint: 'O deejAi usa o mesmo limite da sua assinatura Claude. Abra o Claude Code e digite /usage para ver quando ele volta.',
     }
   }
   return {
@@ -71,16 +71,17 @@ export function outOfCreditError(agent: AgentKind): AgentError {
 }
 
 export function classifyAgentErrorText(agent: AgentKind, rawText: string): AgentError {
-  const text = rawText.toLowerCase()
+  // Claude Code uses this phrase for a server-side throttle that has nothing to do with the plan.
+  const text = rawText.toLowerCase().replace('not your usage limit', '')
   if (
-    /credit|insufficient_quota|usage limit|quota exceeded|out of credits|billing|rate.?limit|limit reached/.test(
+    /credit|insufficient_quota|usage limit|hit your .*(limit|budget)|quota exceeded|out of credits|billing|rate.?limit|limit reached/.test(
       text,
     )
   ) {
     return outOfCreditError(agent)
   }
   if (
-    /not logged in|login required|unauthenticated|unauthorized|auth login|codex login|sign in|authentication/.test(
+    /not logged in|login required|login expired|run \/login|failed to authenticate|unauthenticated|unauthorized|auth login|codex login|sign in|authentication/.test(
       text,
     )
   ) {

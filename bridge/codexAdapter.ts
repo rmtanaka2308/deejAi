@@ -23,46 +23,53 @@ import type {
   McpServerTarget,
 } from './types.ts'
 
-export const DEFAULT_CODEX_MCP_APPROVAL_METHODS = [
-  'item/mcpToolCall/requestApproval',
-  'mcpServer/elicitation/request',
-] as const
+const METHOD_NOT_FOUND = -32601
 
-const DENIED_CODEX_APPROVAL_METHODS = new Set([
-  'item/commandExecution/requestApproval',
-  'item/fileChange/requestApproval',
-  'item/permissions/requestApproval',
-  'execCommandApproval',
-  'applyPatchApproval',
-])
+type CodexReply = { result: Record<string, unknown> } | { error: { code: number; message: string } }
 
-function extractMcpServerName(params: Record<string, unknown>): string | undefined {
-  for (const key of ['server', 'serverName', 'mcpServer']) {
-    if (typeof params[key] === 'string' && params[key]) return params[key] as string
-  }
-  const item = params.item as Record<string, unknown> | undefined
-  if (item && typeof item.server === 'string' && item.server) return item.server
-  return undefined
+// Codex asks to run an MCP tool with an empty form tagged in _meta (openai/codex,
+// codex-rs/core/src/mcp_tool_call.rs). A form with fields is a real question that only the person
+// could answer, so it does not count as a tool approval even when it carries the tag.
+function isOwnToolApproval(params: Record<string, unknown>, allowedServerName: string): boolean {
+  const meta = params._meta as Record<string, unknown> | null | undefined
+  const schema = params.requestedSchema as { properties?: unknown; required?: unknown } | null | undefined
+  const properties = schema?.properties
+  return (
+    params.serverName === allowedServerName &&
+    params.mode === 'form' &&
+    meta?.codex_approval_kind === 'mcp_tool_call' &&
+    typeof properties === 'object' &&
+    properties !== null &&
+    Object.keys(properties).length === 0 &&
+    (!Array.isArray(schema?.required) || schema.required.length === 0)
+  )
 }
 
-export function decideCodexServerRequest(
+// Defense in depth (RNF-06): approves only the app's own MCP tools and refuses everything else.
+// Each request has its own reply shape: https://learn.chatgpt.com/docs/app-server
+function replyToCodexServerRequest(
   method: string,
   params: Record<string, unknown>,
   allowedServerName: string,
-  mcpApprovalMethods: readonly string[] = DEFAULT_CODEX_MCP_APPROVAL_METHODS,
-): { decision: 'accept' | 'decline'; blocked: boolean } {
-  if (DENIED_CODEX_APPROVAL_METHODS.has(method)) {
-    return { decision: 'decline', blocked: true }
+): { reply: CodexReply; blocked: boolean } {
+  switch (method) {
+    case 'mcpServer/elicitation/request':
+      // Never sends _meta.persist: a saved approval would outlive this check.
+      return isOwnToolApproval(params, allowedServerName)
+        ? { reply: { result: { action: 'accept', content: {} } }, blocked: false }
+        : { reply: { result: { action: 'decline', content: null } }, blocked: true }
+    case 'item/commandExecution/requestApproval':
+    case 'item/fileChange/requestApproval':
+      return { reply: { result: { decision: 'decline' } }, blocked: true }
+    case 'item/permissions/requestApproval':
+      // There is no "decline" here: refusing means granting nothing.
+      return { reply: { result: { permissions: {}, scope: 'turn' } }, blocked: true }
+    default:
+      return {
+        reply: { error: { code: METHOD_NOT_FOUND, message: `Unsupported request: ${method}` } },
+        blocked: true,
+      }
   }
-  if (mcpApprovalMethods.includes(method)) {
-    const server = extractMcpServerName(params)
-    if (server === allowedServerName) {
-      return { decision: 'accept', blocked: false }
-    }
-    return { decision: 'decline', blocked: true }
-  }
-  // Fail closed on any unrecognized approval/control request.
-  return { decision: 'decline', blocked: true }
 }
 
 export function buildCodexLaunchSpec(
@@ -177,6 +184,7 @@ function createJsonRpcClient(
     }
   })
 
+  // The app-server protocol omits the "jsonrpc" header on the wire.
   function sendRaw(payload: Record<string, unknown>) {
     if (!child.stdin || child.stdin.destroyed) {
       throw new Error('Codex app-server stdin is closed.')
@@ -189,7 +197,7 @@ function createJsonRpcClient(
     return new Promise((resolvePromise, rejectPromise) => {
       pending.set(String(id), { resolve: resolvePromise, reject: rejectPromise })
       try {
-        sendRaw({ jsonrpc: '2.0', id, method, params: params ?? {} })
+        sendRaw({ id, method, params: params ?? {} })
       } catch (err) {
         pending.delete(String(id))
         rejectPromise(err instanceof Error ? err : new Error(String(err)))
@@ -198,11 +206,11 @@ function createJsonRpcClient(
   }
 
   function notify(method: string, params?: Record<string, unknown>) {
-    sendRaw({ jsonrpc: '2.0', method, params: params ?? {} })
+    sendRaw({ method, params: params ?? {} })
   }
 
-  function respond(id: string | number, result: unknown) {
-    sendRaw({ jsonrpc: '2.0', id, result })
+  function respond(id: string | number, reply: CodexReply) {
+    sendRaw({ id, ...reply })
   }
 
   function failAll(reason: string) {
@@ -304,7 +312,8 @@ export async function checkCodexStatus(options?: AgentCommandOptions): Promise<A
     const rpc = createJsonRpcClient(
       child,
       () => {},
-      id => rpc.respond(id, { decision: 'decline' }),
+      // No tool may run during the probe, so no server is allowed.
+      (id, method, params) => rpc.respond(id, replyToCodexServerRequest(method, params, '').reply),
     )
     const statusTimeout = setTimeout(() => {
       rpc.failAll('Codex status check timed out')
@@ -322,7 +331,9 @@ export async function checkCodexStatus(options?: AgentCommandOptions): Promise<A
         account?: unknown
         requiresOpenaiAuth?: boolean
       } | null
-      if (account && account.account !== null && account.account !== undefined && account.requiresOpenaiAuth !== true) {
+      // requiresOpenaiAuth describes the active provider: true also for a signed-in account, and
+      // false when Codex can run without an OpenAI login.
+      if (account && (account.account || account.requiresOpenaiAuth === false)) {
         return { agent: 'codex', available: true, loggedIn: true }
       }
       return {
@@ -357,7 +368,6 @@ export async function startCodexSession(options: BridgeSessionOptions): Promise<
   }
 
   const allowedServerName = options.mcp.serverName ?? 'deejai'
-  const mcpApprovalMethods = options.codexMcpApprovalMethods ?? DEFAULT_CODEX_MCP_APPROVAL_METHODS
   const workspace = createIsolatedWorkspace('codex', options.projectDir)
   const launchSpec = buildCodexLaunchSpec(options.mcp, {
     ...options,
@@ -494,19 +504,13 @@ export async function startCodexSession(options: BridgeSessionOptions): Promise<
       }
     },
     (id, method, params) => {
-      // Defense in depth (RNF-06): block native shell/file/permissions and approve only deejai MCP tools.
-      const { decision, blocked } = decideCodexServerRequest(
-        method,
-        params,
-        allowedServerName,
-        mcpApprovalMethods,
-      )
-      rpc.respond(id, { decision })
+      const { reply, blocked } = replyToCodexServerRequest(method, params, allowedServerName)
+      rpc.respond(id, reply)
       if (blocked) {
         options.onEvent({
           type: 'isolation_blocked',
           tool: method,
-          reason: 'Acesso nativo a arquivos e terminal bloqueado pelo deejAi (RNF-06).',
+          reason: 'O deejAi só libera as próprias ferramentas e recusou este pedido do agente (RNF-06).',
         })
       }
     },
