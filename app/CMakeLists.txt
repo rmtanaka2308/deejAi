@@ -6,9 +6,13 @@ target_link_libraries(deejai_web_page PUBLIC deejai_juce_gui)
 add_library(deejai_song_files STATIC SongFiles.cpp)
 target_include_directories(deejai_song_files PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}")
 target_link_libraries(deejai_song_files PUBLIC deejai_juce_gui)
+# Without the window, so the session tests save like the app.
+add_library(deejai_project_saver STATIC ProjectSaver.cpp)
+target_include_directories(deejai_project_saver PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}")
+target_link_libraries(deejai_project_saver PUBLIC core storage)
 add_library(deejai_app_session STATIC App.cpp)
 target_link_libraries(deejai_app_session PUBLIC core contract storage room deejai_media audio deejai_web_page
-    deejai_song_files)
+    deejai_song_files deejai_project_saver)
 
 # The app looks for the model in its own folder. vcpkg puts onnxruntime.dll there too, because the app imports it.
 function(deejai_add_app target name source page)

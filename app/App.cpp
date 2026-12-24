@@ -305,6 +305,12 @@ void App::chooseSongs(BridgeServices::SongSource source,
     }
 }
 
+// Not written yet: the acceptance tests come first.
+void App::chooseProjectFolder(const std::string &, std::function<void(std::optional<std::filesystem::path>)> done)
+{
+    done(std::nullopt);
+}
+
 void App::startPlayback()
 {
     try
