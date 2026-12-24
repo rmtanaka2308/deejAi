@@ -158,6 +158,12 @@ class SelfTest final : public deejai::App, private juce::Timer
                 "screenTest",
                 [this](const juce::var &name) { trace.step("teste da tela: " + name.toString(), page()); })
             .withEventListener("pressClose", [this](const auto &) { closesWithoutAsking(); })
+            .withNativeFunction("pressCloseAgain",
+                                [this](const auto &, auto complete) {
+                                    closesWithoutAsking();
+                                    pageShowsQuestion = std::move(complete);
+                                    pressedAgain.startTimer(20);
+                                })
             .withEventListener("interfaceReady", [this](const juce::var &result) { finish(result); });
     }
 
@@ -177,9 +183,13 @@ class SelfTest final : public deejai::App, private juce::Timer
         if (refused && static_cast<bool>(transport["ok"]) && !synchronousChange &&
             static_cast<bool>(result["commandsOk"]) && result["screen"].size() == 0 &&
             result["version"].toString() == getApplicationVersion() && result["status"].toString() == readyMessage &&
-            placeFasterSong())
+            !closesWithoutAsking())
         {
-            closeSoon.startTimer(10);
+            // A page that does not show the question, like one that stopped. Without another way to ask, the test runs
+            // out of time, as the person would run out of patience.
+            trace.step("pergunta fora da pagina");
+            browser()->setVisible(false);
+            closesWithoutAsking();
             return;
         }
         if (const auto *problems = result["screen"].getArray())
@@ -190,6 +200,18 @@ class SelfTest final : public deejai::App, private juce::Timer
                   << ", revision: " << bus().revision() << ", transaction active: " << bus().hasActiveTransaction()
                   << std::endl;
         quit();
+    }
+
+    // A test may not open the window of the system, so this answers in its place.
+    void askOutsideThePage(std::function<void(deejai::ProjectControl::Choice)> done) override
+    {
+        askedOutside = true;
+        done(deejai::ProjectControl::Choice::Cancel);
+        browser()->setVisible(true);
+        if (placeFasterSong())
+            closeSoon.startTimer(10);
+        else
+            quit();
     }
 
     // What the X, Alt+F4 and the taskbar do in the end. The project has something that is not saved.
@@ -347,6 +369,14 @@ class SelfTest final : public deejai::App, private juce::Timer
     // A change may only reach the page after the answer to the request that caused it.
     bool inRequest = false, synchronousChange = false;
     bool closedHalfway = false;
+    bool askedOutside = false;
+    std::function<void(const juce::var &)> pageShowsQuestion;
+    juce::TimedCallback pressedAgain{[this] {
+        if (lookingForQuestion())
+            return;
+        pressedAgain.stopTimer();
+        pageShowsQuestion(!askedOutside);
+    }};
     juce::TimedCallback closeSoon{[this] {
         closedHalfway = hasUnfinishedSong();
         if (!closedHalfway)

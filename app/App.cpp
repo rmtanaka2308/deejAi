@@ -16,8 +16,9 @@ namespace
 class Window final : public juce::DocumentWindow
 {
   public:
-    Window(const Browser::Options &options, ProjectSession &session, BridgeServices &services)
-        : DocumentWindow("deejAi", juce::Colours::darkslategrey, allButtons)
+    Window(const Browser::Options &options, ProjectSession &session, BridgeServices &services,
+           std::function<void()> askToClose)
+        : DocumentWindow("deejAi", juce::Colours::darkslategrey, allButtons), closePressed(std::move(askToClose))
     {
         setUsingNativeTitleBar(true);
         setResizable(true, false);
@@ -33,8 +34,11 @@ class Window final : public juce::DocumentWindow
 
     void closeButtonPressed() override
     {
-        juce::JUCEApplication::getInstance()->systemRequestedQuit();
+        closePressed();
     }
+
+  private:
+    const std::function<void()> closePressed;
 };
 } // namespace
 
@@ -141,7 +145,7 @@ void App::initialise(const juce::String &)
     services.chooseMediaFile = [this](auto done) { chooseMediaFile(std::move(done)); };
     services.chooseSongs = [this](auto source, auto done) { chooseSongs(source, std::move(done)); };
     startRoom();
-    window = std::make_unique<Window>(options, *session, services);
+    window = std::make_unique<Window>(options, *session, services, [this] { closePressed(); });
     songFiles = std::make_unique<SongFiles>(*browser());
     const juce::Component::SafePointer<AppBrowser> target(browser());
     observer = bus().addObserver([this, target, projectId = bus().snapshot().id](const ChangeEvent &event) {
@@ -156,6 +160,8 @@ void App::initialise(const juce::String &)
 void App::shutdown()
 {
     messageBox.close();
+    questionBox.close();
+    questionClock.stopTimer();
     bus().removeObserver(observer);
     roomClock.stopTimer();
     stretchClock.stopTimer();
@@ -247,17 +253,22 @@ juce::File App::profileFolder() const
 #endif
 }
 
-void App::reportMissingWebView()
+void App::warn(const char *title, const juce::String &message, std::function<void(int)> closed)
 {
     messageBox =
         juce::NativeMessageBox::showScopedAsync(juce::MessageBoxOptions{}
                                                     .withIconType(juce::MessageBoxIconType::WarningIcon)
-                                                    .withTitle(juce::String::fromUTF8("Falta um componente do Windows"))
-                                                    .withMessage(missingWebViewMessage())
+                                                    .withTitle(juce::String::fromUTF8(title))
+                                                    .withMessage(message)
                                                     .withButton(juce::MessageBoxButtonOptions("OK", 0)
                                                                     .withRole(juce::MessageBoxButtonRole::cancel)
                                                                     .withPreferredAction()),
-                                                [](int) { quit(); });
+                                                std::move(closed));
+}
+
+void App::reportMissingWebView()
+{
+    warn("Falta um componente do Windows", missingWebViewMessage(), [](int) { quit(); });
 }
 
 void App::answer(const std::string &request, std::function<void(const juce::String &)> done)
@@ -440,11 +451,84 @@ void App::updateRoom()
     auto *target = browser();
     if (target == nullptr)
         return;
+    if (const bool asking = saver->state().asking; std::exchange(questionOpen, asking) != asking)
+    {
+        questionBox.close();
+        if (asking)
+        {
+            // The taskbar also closes a window that nobody sees.
+            window->setMinimised(false);
+            window->toFront(true);
+            // Or the keys would stay with the window, which ignores them, until someone clicks on the page.
+            target->setWantsKeyboardFocus(true);
+            target->grabKeyboardFocus();
+        }
+    }
     // The whole state already tells the progress. The small event alone would speak of a state the page does not have.
     if (changed)
         publishRoom(*target);
     else if (progressed)
         target->publishRoomReading();
+}
+
+void App::closePressed()
+{
+    // Without the Sala there is nothing to save.
+    if (saver == nullptr)
+        return quit();
+    // Whoever insists may be in front of a page that stopped, and without the question the app would never close.
+    if (saver->state().asking && questionLooks == 0)
+    {
+        questionLooks = 8;
+        questionClock.startTimerHz(4);
+    }
+    saver->leave([] { quit(); });
+}
+
+void App::lookForQuestion()
+{
+    const auto stop = [this] {
+        questionLooks = 0;
+        questionClock.stopTimer();
+    };
+    if (!saver->state().asking)
+        return stop();
+    if (--questionLooks > 0)
+        return browser()->evaluateJavascript(
+            "!!document.querySelector('[role=alertdialog]')",
+            [stop, target = juce::Component::SafePointer<AppBrowser>(browser())](const auto &found) {
+                const auto *shown = found.getResult();
+                if (target != nullptr && shown != nullptr && static_cast<bool>(*shown))
+                    stop();
+            });
+    stop();
+    askOutsideThePage([this](ProjectControl::Choice choice) {
+        saver->answerQuestion(choice, [this](const ProjectControl::Saved &saved) {
+            if (saved.outcome == ProjectControl::Saved::Outcome::Failed)
+                warn("A mixagem não foi salva", juce::String::fromUTF8(saved.message.c_str()), [](int) {});
+        });
+    });
+}
+
+void App::askOutsideThePage(std::function<void(ProjectControl::Choice)> done)
+{
+    using Role = juce::MessageBoxButtonRole;
+    using Choice = ProjectControl::Choice;
+    const auto button = [](const char *text, int code) {
+        return juce::MessageBoxButtonOptions(juce::String::fromUTF8(text), code);
+    };
+    // The same words as in ui/components/SaveQuestion.tsx.
+    questionBox = juce::NativeMessageBox::showScopedAsync(
+        juce::MessageBoxOptions{}
+            .withTitle("Salvar a mixagem?")
+            .withMessage(juce::String::fromUTF8("Se não salvar, você perde o que mudou."))
+            .withButton(button("Salvar", 1))
+            .withButton(button("Não salvar", 2))
+            .withButton(button("Cancelar", 0).withRole(Role::cancel).withPreferredAction())
+            .withAssociatedComponent(window.get()),
+        [done = std::move(done)](int code) {
+            done(code == 1 ? Choice::Save : code == 2 ? Choice::Discard : Choice::Cancel);
+        });
 }
 
 void App::jobChanged(const JobStatus &status)

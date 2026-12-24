@@ -563,6 +563,8 @@ Object roomObject(BridgeServices &services)
         Object known{{"unsaved", project->unsaved}, {"saving", project->saving}};
         if (project->name)
             known.emplace("name", *project->name);
+        if (project->asking)
+            known.emplace("asking", true);
         result.emplace("project", std::move(known));
     }
     if (!played.empty())
@@ -779,7 +781,7 @@ bool saveProject(CommandBus &bus, BridgeServices &services, const Json &request,
                  const std::function<void(std::string)> &reply)
 {
     const auto &op = request["op"].str();
-    if (op != "saveProject" && op != "saveProjectAs")
+    if (op != "saveProject" && op != "saveProjectAs" && op != "answerSaveQuestion")
         return false;
     if (services.project == nullptr)
         throw unavailable(noProject);
@@ -799,10 +801,19 @@ bool saveProject(CommandBus &bus, BridgeServices &services, const Json &request,
         response.emplace("ok", true);
         reply(encode(std::move(response)));
     };
+    using Choice = ProjectControl::Choice;
     if (op == "saveProject")
         services.project->save(std::move(done));
-    else
+    else if (op == "saveProjectAs")
         services.project->saveAs(std::move(done));
+    else
+    {
+        const auto &answer = request["answer"].str();
+        services.project->answerQuestion(answer == "save"      ? Choice::Save
+                                         : answer == "discard" ? Choice::Discard
+                                                               : Choice::Cancel,
+                                         std::move(done));
+    }
     return true;
 }
 } // namespace

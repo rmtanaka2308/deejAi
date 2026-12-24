@@ -13,7 +13,7 @@ class ProjectControl
     {
         // The name of the folder that the person chose. Absent while the project was never saved.
         std::optional<std::string> name;
-        // Closing now would lose something. False in a project that was never saved and where nobody did anything yet.
+        // Closing now would lose something. False in a project that was never saved and that has no song.
         bool unsaved = false;
         // The files are on their way to the disk.
         bool saving = false;

@@ -481,8 +481,8 @@ TEST_CASE("The page knows that the app asks before closing, and gives it the ans
     CHECK(answer("discard", {Outcome::Done, {}})["ok"].boolean());
     CHECK(answer("cancel", {Outcome::GaveUp, {}})["cancelled"].boolean());
     CHECK(project.calls == std::vector<std::string>{"answer save", "answer save", "answer discard", "stay"});
-    for (const auto *wrong : {R"({"op":"answerSaveQuestion"})", R"({"op":"answerSaveQuestion","answer":"maybe"})"})
-        CHECK(session.ask(wrong)["error"]["code"].str() == "InvalidRequest");
+    CHECK(session.ask(R"({"op":"answerSaveQuestion"})")["error"]["code"].str() == "MissingField");
+    CHECK(session.ask(R"({"op":"answerSaveQuestion","answer":"maybe"})")["error"]["code"].str() == "InvalidValue");
     CHECK(project.calls.size() == 4);
 }
 
