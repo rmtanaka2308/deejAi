@@ -38,7 +38,8 @@ set_tests_properties(session.sala session.stretched PROPERTIES TIMEOUT 60)
 add_test(NAME session.save COMMAND session_tests "[save]")
 add_test(NAME session.close COMMAND session_tests "[close]")
 add_test(NAME session.longPath COMMAND session_tests "[longPath]")
-set_tests_properties(session.save session.close session.longPath PROPERTIES TIMEOUT 120)
+add_test(NAME session.open COMMAND session_tests "[open]")
+set_tests_properties(session.save session.close session.longPath session.open PROPERTIES TIMEOUT 120)
 
 # The Sala on top of the same session: files from the disk in, sound of a simulated device out.
 add_executable(room_tests RoomTests.cpp RoomRandomTests.cpp RoomTimelineTests.cpp)

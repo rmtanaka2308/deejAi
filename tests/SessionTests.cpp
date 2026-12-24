@@ -1,6 +1,6 @@
 // Acceptance tests for F1-27, part 1: the session plays the project through the contract. Then those for F1-17, part 2:
-// the songs that play at another speed are prepared and heard by themselves. At last, those for saving (RF-01, #29)
-// and for closing without losing the mix (RNF-07, #214).
+// the songs that play at another speed are prepared and heard by themselves. At last, those for saving (RF-01, #29),
+// for closing without losing the mix (RNF-07, #214) and for changing projects (RF-01, #117).
 #include "CommandBridge.h"
 #include "ImportJob.h"
 #include "Json.h"
@@ -22,6 +22,7 @@
 #include <cmath>
 #include <juce_audio_formats/juce_audio_formats.h>
 #include <numbers>
+#include <optional>
 #include <thread>
 #include <utility>
 
@@ -99,6 +100,8 @@ struct Session
                             .getChildFile("deejai-session-" + juce::Uuid().toString());
     // While true, a file that was just read does not reach the project.
     std::atomic<bool> holdReading = false;
+    // The disk is so slow that a reading only notices later that nobody wants it anymore.
+    std::atomic<bool> slowDisk = false;
     // While `holdCopy` is true, a save waits at the next file that it copies, and `copying` says that it got there.
     std::atomic<bool> holdCopy = false, copying = false, diskFull = false;
     // The longest path of the temporary files that the storage made, in UTF-16 units.
@@ -106,7 +109,11 @@ struct Session
     // How much the clock of the automatic copies is ahead.
     std::chrono::minutes later{0};
     std::unique_ptr<ProjectSession> project;
-    CommandBus &bus = project->bus();
+    // What the person answers when the app asks which project to open.
+    std::optional<fs::path> toOpen;
+    // While `holdChoice` is true, the window where the person chooses it stays open, and `choice` answers.
+    bool holdChoice = false;
+    std::function<void(std::optional<fs::path>)> choice;
     // What the person answers when the app asks where to save, and how many times it asked.
     std::optional<fs::path> chosen;
     int asked = 0;
@@ -122,6 +129,10 @@ struct Session
     std::vector<Json> roomEvents;
     bool roomChanged = false;
     BridgeServices services;
+    // The left side of what the sound device received through listen(), and how much of it came before the last change
+    // of projects.
+    std::vector<float> heard;
+    std::size_t heardBefore = 0;
 
     // Opens the project in `saved`, or starts with an empty one.
     explicit Session(bool withDevice = true, const fs::path &saved = {}) : project(createProject(saved))
@@ -140,7 +151,11 @@ struct Session
         storage::removeAllLong(toPath(folder), ignored);
     }
 
-    std::unique_ptr<ProjectSession> createProject(const fs::path &saved)
+    CommandBus &bus() const
+    {
+        return project->bus();
+    }
+    std::unique_ptr<ProjectSession> createProject(const fs::path &saved = {})
     {
         ProjectSession::Options options;
         options.atomicWriteOptions.faultHook = [this](storage::AtomicWriteStage, const fs::path &temporary) {
@@ -176,7 +191,14 @@ struct Session
                 ++asked;
                 done(chosen);
             },
-            [this] { roomChanged = true; });
+            [this] { roomChanged = true; },
+            ProjectSaver::Change{[this](auto done) {
+                                     if (holdChoice)
+                                         choice = std::move(done);
+                                     else
+                                         done(toOpen);
+                                 },
+                                 [this](auto change, auto then) { replaceProject(change, then); }});
         services.project = saver.get();
         JobManager::Options options;
         options.prepare = [this](const JobRequest &request, const CommandBus &current) {
@@ -189,7 +211,7 @@ struct Session
             if (auto *job = std::get_if<JobDefinition>(&prepared))
                 job->run = [this, read = std::move(job->run)](JobContext &context) {
                     auto outcome = read(context);
-                    while (holdReading && !context.cancelRequested())
+                    while (holdReading && (slowDisk || !context.cancelRequested()))
                         std::this_thread::sleep_for(std::chrono::milliseconds(1));
                     if (auto *done = std::get_if<JobSuccess>(&outcome))
                         std::get<ImportResult>(done->result).gainDb = 0;
@@ -205,45 +227,79 @@ struct Session
             if (room)
                 room->jobChanged(status);
         };
-        jobs = std::make_unique<JobManager>(bus, std::move(options));
-        analyses = std::make_unique<media::ProjectAnalyses>(*jobs, bus, project->files(),
+        jobs = std::make_unique<JobManager>(bus(), std::move(options));
+        services.jobs = jobs.get();
+        startProject(withDevice);
+    }
+    // Everything that uses the open project.
+    void startProject(bool withDevice = true)
+    {
+        analyses = std::make_unique<media::ProjectAnalyses>(*jobs, bus(), project->files(),
                                                             toPath(folder.getChildFile("missing.onnx")));
         services.analyses = analyses.get();
         media::ProjectStretches::Options stretching;
         stretching.projectDirectory = project->files();
         stretching.onChange = [this] { playback->stretchedChanged(); };
-        stretches = std::make_unique<media::ProjectStretches>(*jobs, bus, std::move(stretching));
+        stretches = std::make_unique<media::ProjectStretches>(*jobs, bus(), std::move(stretching));
         auto manager = std::make_unique<TestManager>();
         REQUIRE(manager->getAvailableDeviceTypes().size() == 1);
         if (!withDevice)
             manager->type->current = {};
         devices = manager.get();
         playback = std::make_unique<PlaybackSession>(
-            bus, [this](const std::string &path) { return project->files().find(path); }, std::move(manager),
+            bus(), [this](const std::string &path) { return project->files().find(path); }, std::move(manager),
             [this](const Id &media, double speed) -> std::optional<StretchedFile> {
                 auto file = stretches->find(media, speed);
                 return file ? std::optional(StretchedFile{file->path, file}) : std::nullopt;
             });
-        services.jobs = jobs.get();
         services.transport = playback.get();
         stretchClock.startTimerHz(4);
     }
     // The order matters: the engine closes the files, their owner stops the preparations, and the jobs end.
-    void close()
+    void stopProject()
     {
         stretchClock.stopTimer();
         services.reviewHistory = nullptr;
         services.room = nullptr;
-        services.project = nullptr;
         services.transport = nullptr;
         services.analyses = nullptr;
-        services.jobs = nullptr;
         room.reset();
         playback.reset();
         stretches.reset();
         analyses.reset();
+    }
+    void close()
+    {
+        stopProject();
+        services.project = nullptr;
+        services.jobs = nullptr;
         jobs.reset();
         saver.reset();
+    }
+    // What the app does when the person changes projects. The jobs stay, because waiting for them would freeze it.
+    void replaceProject(const std::function<void()> &change, const std::function<void()> &then)
+    {
+        playback->fadeOut([this, change, then] {
+            heardBefore = heard.size();
+            stopProject();
+            change();
+            if (!project->projectDirectory())
+                project->setUnsavedFolder(toPath(child("another project")));
+            jobs->projectReplaced(bus());
+            startProject();
+            openRoom();
+            projectReplaced(bus(), services);
+            then();
+        });
+    }
+    // Another day, without what was never saved.
+    void startAgain()
+    {
+        endDay();
+        REQUIRE(child("project").createDirectory());
+        project = createProject();
+        open();
+        openRoom();
     }
     juce::File speedCache() const
     {
@@ -262,7 +318,7 @@ struct Session
     }
     void openRoom()
     {
-        room = std::make_unique<room::Room>(bus, *jobs, *playback, *analyses, [this] { roomChanged = true; });
+        room = std::make_unique<room::Room>(bus(), *jobs, *playback, *analyses, [this] { roomChanged = true; });
         services.room = room.get();
         services.reviewHistory = [this](const auto &current, const auto &proposed) {
             return room->review(current, proposed);
@@ -282,7 +338,7 @@ struct Session
     Json send(const Object &request)
     {
         std::optional<std::string> reply;
-        handleRequest(bus, encode(request), services, [&](std::string text) {
+        handleRequest(bus(), encode(request), services, [&](std::string text) {
             REQUIRE_FALSE(reply);
             reply = std::move(text);
         });
@@ -290,7 +346,7 @@ struct Session
         INFO(*reply);
         auto result = parse(*reply);
         validate(result, definitions()["Response"]);
-        REQUIRE(result["revision"].number() == bus.revision());
+        REQUIRE(result["revision"].number() == bus().revision());
         return result;
     }
     Json ok(const Object &request)
@@ -309,11 +365,12 @@ struct Session
     {
         std::optional<Json> answer;
         copying = false;
-        handleRequest(bus, encode(request), services, [&](const std::string &text) {
+        handleRequest(bus(), encode(request), services, [&](const std::string &text) {
             INFO(text);
             REQUIRE_FALSE(answer);
             answer = parse(text);
             validate(*answer, definitions()["Response"]);
+            CHECK((*answer)["revision"].number() == bus().revision());
         });
         REQUIRE(waitUntil(
             [&] {
@@ -322,8 +379,6 @@ struct Session
                 return answer.has_value();
             },
             30000));
-        INFO(encode(*answer));
-        CHECK((*answer)["revision"].number() == bus.revision());
         return *answer;
     }
     juce::File child(const char *name) const
@@ -368,7 +423,7 @@ struct Session
     }
     void requireOpensAgain(const char *name)
     {
-        const auto expected = bus.snapshot();
+        const auto expected = bus().snapshot();
         endDay();
         ProjectSession another;
         const auto opened = another.openProject(toPath(child(name)));
@@ -430,6 +485,11 @@ struct Session
     juce::AudioBuffer<float> deliver(int frames = block)
     {
         return devices->device().deliver(frames);
+    }
+    void listen()
+    {
+        const auto audio = deliver();
+        heard.insert(heard.end(), audio.getReadPointer(0), audio.getReadPointer(0) + block);
     }
 };
 
@@ -541,7 +601,7 @@ TEST_CASE("A file that does not open explains why and the session keeps answerin
         REQUIRE_FALSE(job["error"]["message"].str().empty());
     }
     REQUIRE(session.ok(Object{{"op", "readProject"}})["project"]["media"].array().empty());
-    REQUIRE_FALSE(session.bus.canUndo());
+    REQUIRE_FALSE(session.bus().canUndo());
     REQUIRE(session.transport(Object{{"op", "play"}})["state"].str() == "playing");
     REQUIRE(session.transport(Object{{"op", "stop"}})["state"].str() == "stopped");
 }
@@ -1074,10 +1134,11 @@ TEST_CASE_METHOD(TwoSpeeds, "Saving with the music playing is not heard, and the
                  "[save]")
 {
     const auto track = generateId(), entry = generateId();
-    REQUIRE(bus.executeGroup("Mix", {AddTrackCommand{track, "Silent"}, SetVolumeCommand{track, -7},
-                                     AddAutomationPointsCommand{track, "volumeDb", {{0, -3}, {8, -12}}},
-                                     AddToQueueCommand{entry, "current.wav"},
-                                     LinkQueueEntryCommand{entry, current, bus.snapshot().tracks[0].clips[0].id}})
+    REQUIRE(bus()
+                .executeGroup("Mix", {AddTrackCommand{track, "Silent"}, SetVolumeCommand{track, -7},
+                                      AddAutomationPointsCommand{track, "volumeDb", {{0, -3}, {8, -12}}},
+                                      AddToQueueCommand{entry, "current.wav"},
+                                      LinkQueueEntryCommand{entry, current, bus().snapshot().tracks[0].clips[0].id}})
                 .ok);
     play();
     listenUntilItEnters();
@@ -1132,7 +1193,7 @@ TEST_CASE("A song that is still being read when the project is saved also ends u
         writeConstantWav(file, level, 7 * rate);
         session.room->add({file.getFullPathName().toStdString()});
     };
-    const auto songs = [&] { return session.bus.snapshot().tracks.size(); };
+    const auto songs = [&] { return session.bus().snapshot().tracks.size(); };
     add("a.wav", levelA);
     REQUIRE(waitUntil([&] {
         session.turn();
@@ -1185,7 +1246,7 @@ TEST_CASE("Closing the app in the middle of a save waits for it, and the project
     session.chosen = toPath(session.child("Fim de tarde"));
     session.holdCopy = true;
     bool answered = false;
-    handleRequest(session.bus, encode(Object{{"op", "saveProjectAs"}}), session.services,
+    handleRequest(session.bus(), encode(Object{{"op", "saveProjectAs"}}), session.services,
                   [&](const std::string &) { answered = true; });
     REQUIRE(waitUntil([&] { return session.copying.load(); }));
     // The first song only gets to the disk when the app is already closing.
@@ -1222,7 +1283,7 @@ TEST_CASE("The app and the page know the name of the project and whether somethi
         // A second click does not start another save.
         CHECK(session.send(Object{{"op", "saveProject"}})["error"]["message"].str() ==
               "O projeto ainda está sendo salvo. Espere terminar.");
-        REQUIRE(session.bus.execute(SetVolumeCommand{"master", -3}).ok);
+        REQUIRE(session.bus().execute(SetVolumeCommand{"master", -3}).ok);
         session.holdCopy = false;
     });
     INFO(encode(saved));
@@ -1233,20 +1294,20 @@ TEST_CASE("The app and the page know the name of the project and whether somethi
 
     // The page follows without asking, and nothing of this can be undone.
     session.turn();
-    const auto steps = session.bus.revision();
+    const auto steps = session.bus().revision();
     REQUIRE(session.save("saveProject")["ok"].boolean());
     session.turn();
     REQUIRE_FALSE(session.roomEvents.empty());
     CHECK(encode(session.roomEvents.back()["project"]) == R"({"name":"Fim de tarde","saving":false,"unsaved":false})");
     CHECK(state() == ProjectState{"Fim de tarde", false, false});
     CHECK(session.asked == 1);
-    CHECK(session.bus.revision() == steps);
+    CHECK(session.bus().revision() == steps);
 
     // The automatic copy (RNF-07) does not count as saving.
     const auto copies = [&] {
         return session.child("Fim de tarde/backups").getNumberOfChildFiles(juce::File::findFiles, "autosave-*.json");
     };
-    REQUIRE(session.bus.execute(SetVolumeCommand{"master", -6}).ok);
+    REQUIRE(session.bus().execute(SetVolumeCommand{"master", -6}).ok);
     session.turn();
     session.later = std::chrono::minutes(1);
     session.turn();
@@ -1309,7 +1370,7 @@ TEST_CASE("A save that does not happen says why, and everything stays as it was"
     const auto file = session.child("Fim de tarde/projeto.json");
     REQUIRE(file.appendText(" "));
     const auto theirs = file.loadFileAsString();
-    REQUIRE(session.bus.execute(SetVolumeCommand{"master", -3}).ok);
+    REQUIRE(session.bus().execute(SetVolumeCommand{"master", -3}).ok);
     refused("saveProject", "O arquivo deste projeto foi mudado por outro programa ou em outro computador. Para não "
                            "apagar essa mudança, nada foi salvo. Use Salvar como… para guardar a sua versão em outra "
                            "pasta.");
@@ -1343,17 +1404,17 @@ struct Closing : Session
         return save(Object{{"op", "answerSaveQuestion"}, {"answer", choice}}, meanwhile);
     }
     // The song goes into the queue at once, and its file is read later.
-    void add(const char *name)
+    void add(const char *name, int frames = rate)
     {
         const auto file = child("input").getChildFile(name);
-        writeConstantWav(file, levelA, rate);
+        writeConstantWav(file, levelA, frames);
         room->add({file.getFullPathName().toStdString()});
     }
     void waitForSongs(std::size_t count)
     {
         REQUIRE(waitUntil([&] {
             turn();
-            return bus.snapshot().tracks.size() == count;
+            return bus().snapshot().tracks.size() == count;
         }));
     }
 };
@@ -1388,10 +1449,10 @@ TEST_CASE_METHOD(TwoSpeeds, "A project in a folder that is too long opens, but i
     REQUIRE(project->saveProjectAs(target).ok);
     // Where the project already is, it can always be saved.
     CHECK(save("saveProject")["ok"].boolean());
-    const auto expected = bus.snapshot();
+    const auto expected = bus().snapshot();
 
     TwoSpeeds another(*this, target);
-    CHECK(another.bus.snapshot() == expected);
+    CHECK(another.bus().snapshot() == expected);
     REQUIRE(ready(another));
     if (onlyFaster)
     {
@@ -1444,7 +1505,7 @@ TEST_CASE("A folder that is too long is refused before anything is made there", 
 
     session.chosen = toPath(session.child("Fim de tarde"));
     REQUIRE(session.save("saveProject")["ok"].boolean());
-    REQUIRE(session.bus.execute(SetVolumeCommand{"master", -3}).ok);
+    REQUIRE(session.bus().execute(SetVolumeCommand{"master", -3}).ok);
     requireTooLong(session, "saveProjectAs", session.folderOf(longestFolder + 1));
     CHECK(session.saver->state() == ProjectState{"Fim de tarde", true, false});
     REQUIRE(session.save("saveProject")["ok"].boolean());
@@ -1463,7 +1524,7 @@ TEST_CASE("The songs of a project count with the names that they have, but only 
     const auto name = "media/" + std::string(130, 'n') + ".wav";
     std::error_code error;
     REQUIRE(storage::copyFileLong(toPath(session.child("input/a.wav")), here / name, error));
-    REQUIRE(session.bus.execute(ImportMediaCommand{generateId(), name, "", rate}).ok);
+    REQUIRE(session.bus().execute(ImportMediaCommand{generateId(), name, "", rate}).ok);
     REQUIRE(session.save("saveProject")["ok"].boolean());
 
     const auto longest = longestPath - name.size() - 1;
@@ -1627,7 +1688,7 @@ TEST_CASE("The app only closes after the answer, and it stays open when the mix 
             if (!session.copying || !session.holdCopy)
                 return;
             // Saving means keeping everything, also what changes in the meantime.
-            REQUIRE(session.bus.execute(SetVolumeCommand{"master", -3}).ok);
+            REQUIRE(session.bus().execute(SetVolumeCommand{"master", -3}).ok);
             session.holdCopy = false;
         });
         INFO(encode(saved));
@@ -1663,7 +1724,7 @@ TEST_CASE("Closing during a save waits for it, and only asks if something is sti
         CHECK_FALSE(session.asking());
         CHECK(session.closed == 0);
         if (end == End::ChangedMeanwhile)
-            REQUIRE(session.bus.execute(SetVolumeCommand{"master", -3}).ok);
+            REQUIRE(session.bus().execute(SetVolumeCommand{"master", -3}).ok);
         session.holdCopy = false;
     });
     CHECK(saved["ok"].boolean() == (end != End::Failed));
@@ -1672,5 +1733,651 @@ TEST_CASE("Closing during a save waits for it, and only asks if something is sti
     CHECK(session.closed == (end == End::Whole ? 1 : 0));
     if (end == End::Whole)
         session.requireOpensAgain("Fim de tarde");
+}
+
+// Another project takes the place of the open one, in the same app and on the same page.
+struct Changing : Closing
+{
+    // How many times the app asked about what was not saved, during the last change().
+    int questions = 0;
+
+    // Asks for another project and answers the question, if it comes. The music goes on meanwhile.
+    Json change(const char *op, const char *choice = "cancel")
+    {
+        questions = 0;
+        return save(Object{{"op", op}}, [&] {
+            turn();
+            listen();
+            if (!asking())
+                return;
+            ++questions;
+            answer(choice, [&] { listen(); });
+        });
+    }
+    void turns(int count)
+    {
+        for (int i = 0; i < count; ++i)
+            turn();
+    }
+    // Plays from a second of the mix on, and leaves in `heard` only what comes afterwards.
+    void playFrom(int second)
+    {
+        transport(Object{{"op", "seek"}, {"sample", second * rate}});
+        ok(Object{{"op", "room"}, {"action", Object{{"kind", "play"}}}});
+        REQUIRE(waitUntil([&] {
+            turn();
+            return deliver().getMagnitude(0, block) > 0.01f;
+        }));
+        for (int i = 0; i < 4; ++i)
+            deliver();
+        heard.clear();
+    }
+    // At this level without a gap, until now and a little longer.
+    bool heardOnly(float level)
+    {
+        for (int i = 0; i < 20; ++i)
+            listen();
+        return std::ranges::all_of(heard, [&](float sample) { return std::abs(sample - level) < 0.01f; });
+    }
+    // A saved mix with one song, by somebody else.
+    void saveAnother(const char *name)
+    {
+        saveAnother(toPath(child(name)), generateId());
+    }
+    void saveAnother(const fs::path &target, const std::string &file)
+    {
+        ProjectSession other;
+        REQUIRE(other.createProject(target, {generateId()}).ok);
+        const auto media = generateId(), track = generateId(), clip = generateId(), entry = generateId();
+        const auto path = "media/" + file + ".wav";
+        writeConstantWav(child("input/b.wav"), levelB, 20 * rate);
+        std::error_code error;
+        REQUIRE(storage::copyFileLong(toPath(child("input/b.wav")), target / path, error));
+        REQUIRE(other.bus()
+                    .executeGroup("Song",
+                                  {ImportMediaCommand{media, path, std::string(64, '0'), 20 * rate},
+                                   AddTrackCommand{track, "b"}, CreateClipCommand{clip, track, media, 0, 0, 20 * rate},
+                                   AddToQueueCommand{entry, "b.wav"}, LinkQueueEntryCommand{entry, media, clip}})
+                    .ok);
+        REQUIRE(other.saveProject().ok);
+    }
+
+    using Answers = std::shared_ptr<std::vector<Json>>;
+    // Does not wait. The answers appear in the list, and there may never be more than one.
+    Answers request(const char *op)
+    {
+        auto answers = std::make_shared<std::vector<Json>>();
+        handleRequest(bus(), encode(Object{{"op", op}}), services,
+                      [answers](const std::string &text) { answers->push_back(parse(text)); });
+        return answers;
+    }
+    enum class Stage
+    {
+        Choosing,
+        Reading,
+        Asking,
+        FadingOut
+    };
+    // Goes this far in opening "Outra" over a mix that was never saved, which plays.
+    Answers openUntil(Stage stage)
+    {
+        saveAnother("Outra");
+        add("a.wav", 20 * rate);
+        waitForSongs(1);
+        finishJobs();
+        playFrom(1);
+        toOpen = toPath(child("Outra"));
+        holdChoice = stage == Stage::Choosing;
+        auto answers = request("openProject");
+        if (stage == Stage::Asking || stage == Stage::FadingOut)
+            REQUIRE(waitUntil([&] {
+                turn();
+                return asking();
+            }));
+        if (stage == Stage::FadingOut)
+            REQUIRE(answer("discard")["ok"].boolean());
+        REQUIRE(answers->empty());
+        return answers;
+    }
+
+    // For the mix of three songs, where each of them and each change between two are heard.
+    void addTones(std::initializer_list<double> tones)
+    {
+        for (const auto hz : tones)
+        {
+            juce::AudioBuffer<float> audio(2, 8 * rate);
+            for (int i = 0; i < audio.getNumSamples(); ++i)
+                for (int ch = 0; ch < 2; ++ch)
+                    audio.setSample(ch, i, float(0.1 * std::sin(2 * std::numbers::pi * hz * i / rate)));
+            const auto file = child("input").getChildFile(juce::String(hz) + ".wav");
+            writeWav(file, audio);
+            room->add({file.getFullPathName().toStdString()});
+        }
+    }
+    std::vector<float> hearEverySecond()
+    {
+        std::vector<float> all;
+        for (int second = 0; second < 18; ++second)
+        {
+            transport(Object{{"op", "seek"}, {"sample", second * rate}});
+            // The first block after a seek carries the 4 ms transition.
+            deliver();
+            const auto audio = deliver();
+            all.insert(all.end(), audio.getReadPointer(0), audio.getReadPointer(0) + block);
+        }
+        return all;
+    }
+    // What the bars of the visualizer show for each song.
+    std::string spectra()
+    {
+        Array all;
+        for (const auto &song : bus().snapshot().media)
+            REQUIRE(waitUntil([&] {
+                turn();
+                auto spectrum = ok(Object{{"op", "readSpectrum"},
+                                          {"mediaId", song.id},
+                                          {"range", Object{{"startSample", 0}, {"endSample", 8 * rate}}}})["spectrum"];
+                if (spectrum["state"].str() == "pending")
+                    return false;
+                REQUIRE(spectrum["state"].str() == "ready");
+                all.push_back(std::move(spectrum));
+                return true;
+            }));
+        return encode(all);
+    }
+};
+
+TEST_CASE("A saved mix opens over the one that plays, just as it was, also after its folder moved", "[open]")
+{
+    Changing session;
+    session.addTones({330, 440, 550});
+    session.waitForSongs(3);
+    // The second song plays faster, so its file has to be prepared.
+    const auto media = session.bus().snapshot().queue[1].mediaId.value();
+    const auto clip = session.bus().snapshot().queue[1].clipId.value();
+    REQUIRE(session.bus().execute(SetClipSpeedCommand{clip, 1.04}).ok);
+    REQUIRE(waitUntil(
+        [&] {
+            session.turn();
+            return session.stretches->find(media, 1.04) != nullptr;
+        },
+        30000));
+    session.finishJobs();
+    session.turns(5);
+    const auto mix = session.room->state();
+    REQUIRE(mix.queue.size() == 2);
+    session.playFrom(0);
+    std::vector<float> sound;
+    // Tracktion opens the files in another thread, and until then they are silent.
+    REQUIRE(waitUntil([&] {
+        auto again = session.hearEverySecond();
+        return std::exchange(sound, std::move(again)) == sound;
+    }));
+    const auto bars = session.spectra();
+    session.ok(Object{{"op", "stop"}});
+    session.chosen = toPath(session.child("Fim de tarde"));
+    REQUIRE(session.save("saveProject")["ok"].boolean());
+    const auto saved = session.bus().snapshot();
+
+    session.startAgain();
+    REQUIRE(session.child("Fim de tarde").moveFileTo(session.child("Praia")));
+    // The first song of this one already played, and the second one is playing.
+    session.add("a.wav", 20 * rate);
+    session.add("b.wav", 20 * rate);
+    session.waitForSongs(2);
+    session.playFrom(21);
+    session.turn();
+    REQUIRE(session.room->state().played.size() == 1);
+
+    session.toOpen = toPath(session.child("Praia"));
+    const auto opened = session.change("openProject", "discard");
+    INFO(encode(opened));
+    REQUIRE(opened["ok"].boolean());
+    session.turns(5);
+    CHECK(session.bus().snapshot() == saved);
+    CHECK(session.saver->state() == ProjectState{"Praia", false, false});
+    const auto now = session.room->state();
+    CHECK(now.playback == mix.playback);
+    CHECK(now.queue == mix.queue);
+    CHECK(now.played.empty());
+    CHECK(now.notices.empty());
+    // What was undone or done in the other mix stays there.
+    CHECK_FALSE(session.bus().canUndo());
+    CHECK_FALSE(session.bus().canRedo());
+    CHECK(now.blocked.undo.has_value());
+
+    CHECK(session.spectra() == bars);
+    session.playFrom(0);
+    CHECK(waitUntil(
+        [&] {
+            session.jobs->pump();
+            const auto again = session.hearEverySecond();
+            return std::ranges::equal(again, sound, [](float a, float b) { return std::abs(a - b) < 0.00001f; });
+        },
+        30000));
+
+    // The page ignores a revision of the same project that it already passed.
+    const auto last = session.bus().revision();
+    REQUIRE(session.change("newProject")["ok"].boolean());
+    REQUIRE(session.change("openProject")["ok"].boolean());
+    CHECK(session.bus().snapshot() == saved);
+    CHECK(session.bus().revision() > last);
+}
+
+TEST_CASE("The music fades out before the projects change, and the new one waits at its start", "[open]")
+{
+    const auto *op = GENERATE("newProject", "openProject");
+    CAPTURE(op);
+    Changing session;
+    session.saveAnother("Outra");
+    session.toOpen = toPath(session.child("Outra"));
+    session.add("a.wav", 20 * rate);
+    session.waitForSongs(1);
+    session.playFrom(1);
+    const auto changed = session.change(op, "discard");
+    INFO(encode(changed));
+    REQUIRE(changed["ok"].boolean());
+    for (int i = 0; i < 20; ++i)
+    {
+        session.turn();
+        session.listen();
+    }
+
+    const auto &heard = session.heard;
+    REQUIRE(std::abs(heard.front() - levelA) < 0.01f);
+    float step = 0;
+    for (std::size_t i = 1; i < heard.size(); ++i)
+        step = std::max(step, std::abs(heard[i] - heard[i - 1]));
+    // The song is a flat line, so a click is the only thing that could jump. The fade of 4 ms goes down 0.003 at a
+    // time.
+    CHECK(step < 0.01f);
+    // The device still has this much to play when it closes, and that is silence already.
+    const auto inside = static_cast<std::size_t>(session.devices->device().getOutputLatencyInSamples());
+    REQUIRE(session.heardBefore > inside);
+    CHECK(std::ranges::all_of(heard.begin() + std::ptrdiff_t(session.heardBefore - inside), heard.end(),
+                              [](float sample) { return sample == 0; }));
+
+    const auto status = session.transport(Object{{"op", "readTransport"}});
+    CHECK(status["state"].str() == "stopped");
+    CHECK(status["sample"].number() == 0);
+    CHECK(status["output"].str() == "ready");
+    // The page hears of it without asking, and nothing there is from before.
+    const auto &told = session.roomEvents.back();
+    INFO(encode(told));
+    CHECK(told["queue"].array().empty());
+    CHECK(told["notices"].array().empty());
+    CHECK_FALSE(told.has("played"));
+    if (std::string(op) == "newProject")
+    {
+        CHECK_FALSE(told.has("playback"));
+        CHECK_FALSE(told["project"].has("name"));
+        CHECK(session.bus().snapshot().media.empty());
+        return;
+    }
+    CHECK(told["playback"]["song"]["name"].str() == "b");
+    CHECK(told["playback"]["state"].str() == "stopped");
+    CHECK(told["project"]["name"].str() == "Outra");
+    session.playFrom(0);
+    CHECK(session.heardOnly(levelB));
+}
+
+TEST_CASE("A project that does not open says why, and the music goes on as if nobody had asked", "[open]")
+{
+    Changing session;
+    session.saveAnother("Outra");
+    const auto text = session.child("Outra/projeto.json").loadFileAsString();
+    session.add("a.wav", 60 * rate);
+    session.waitForSongs(1);
+    session.finishJobs();
+    session.chosen = toPath(session.child("Fim de tarde"));
+    REQUIRE(session.save("saveProject")["ok"].boolean());
+    // Not saved, but there is nothing to ask while no other project can take its place.
+    REQUIRE(session.bus().execute(AddTrackCommand{generateId(), "Voz"}).ok);
+    session.turn();
+    const auto project = session.bus().snapshot();
+    const auto screen = session.room->state();
+    session.playFrom(1);
+
+    const auto goesOn = [&] {
+        CHECK(session.questions == 0);
+        CHECK(session.heardOnly(levelA));
+        CHECK(session.transport(Object{{"op", "readTransport"}})["state"].str() == "playing");
+        CHECK(session.bus().snapshot() == project);
+        CHECK(session.bus().canUndo());
+        CHECK(session.saver->state() == ProjectState{"Fim de tarde", true, false});
+        CHECK(session.room->state().queue == screen.queue);
+        CHECK(session.room->state().notices.empty());
+        session.heard.clear();
+    };
+    const auto refused = [&](const char *name, const std::string &message) {
+        CAPTURE(name);
+        const auto files = session.filesIn(name);
+        session.toOpen = toPath(session.child(name));
+        const auto answer = session.change("openProject");
+        INFO(encode(answer));
+        REQUIRE_FALSE(answer["ok"].boolean());
+        CHECK(answer["error"]["code"].str() == "OpenFailed");
+        CHECK(answer["error"]["message"].str() == message);
+        CHECK(session.filesIn(name) == files);
+        goesOn();
+    };
+    const auto folder = [&](const char *name, const juce::String &content) {
+        REQUIRE(session.child(name).createDirectory());
+        REQUIRE(session.child(name).getChildFile("projeto.json").replaceWithText(content));
+        return name;
+    };
+
+    // The person gave up.
+    const auto gaveUp = session.change("openProject");
+    CHECK((gaveUp["ok"].boolean() && gaveUp["cancelled"].boolean()));
+    goesOn();
+
+    const std::string noProject = "Esta pasta não tem um projeto do deejAi.";
+    REQUIRE(session.child("Fotos/praia.txt").create());
+    refused("Fotos", noProject);
+    refused("Sumiu", noProject);
+
+    const std::string damaged = "O arquivo deste projeto está estragado.";
+    refused(folder("Vazio", ""), damaged);
+    refused(folder("Cortado", text.substring(0, text.length() / 2)), damaged);
+    refused(folder("De outro programa", "{\"formatVersion\":1,\"songs\":[]}"), damaged);
+
+    auto newer = parse(text.toStdString()).object();
+    newer["formatVersion"] = 99;
+    // Nobody can read a file that is a folder, just as when the disk is out of reach.
+    REQUIRE(session.child("Sem acesso/projeto.json").createDirectory());
+    refused("Sem acesso", "Não deu para ler esta pasta.");
+
+    refused(folder("Do futuro", juce::String::fromUTF8(encode(newer).c_str())),
+            "Este projeto é de uma versão mais nova. Atualize o deejAi.");
+
+    ProjectSession another;
+    REQUIRE(another.openProject(toPath(session.child("Outra"))).ok);
+    refused("Outra", "Este projeto está aberto em outra janela do deejAi.");
+    refused("Fim de tarde", "Este projeto já está aberto.");
+}
+
+TEST_CASE("What is not saved is asked about before the projects change, and staying changes nothing", "[open]")
+{
+    const auto *op = GENERATE("newProject", "openProject");
+    CAPTURE(op);
+    Changing session;
+    session.saveAnother("Outra");
+    session.toOpen = toPath(session.child("Outra"));
+    session.add("a.wav", 60 * rate);
+    session.waitForSongs(1);
+    session.finishJobs();
+    const auto project = session.bus().snapshot();
+    const auto files = session.filesIn("project");
+    session.playFrom(1);
+
+    // The second time, the person wants to save and then gives up on the place.
+    for (const auto *choice : {"cancel", "save"})
+    {
+        CAPTURE(choice);
+        const auto stayed = session.change(op, choice);
+        INFO(encode(stayed));
+        REQUIRE(stayed["ok"].boolean());
+        CHECK(stayed["cancelled"].boolean());
+        CHECK(session.questions == 1);
+        CHECK(session.heardOnly(levelA));
+        CHECK(session.transport(Object{{"op", "readTransport"}})["state"].str() == "playing");
+        CHECK(session.bus().snapshot() == project);
+        CHECK(session.saver->state() == ProjectState{{}, true, false});
+    }
+
+    const bool saves = GENERATE(true, false);
+    CAPTURE(saves);
+    session.chosen = toPath(session.child("Fim de tarde"));
+    const auto changed = session.change(op, saves ? "save" : "discard");
+    INFO(encode(changed));
+    REQUIRE(changed["ok"].boolean());
+    CHECK_FALSE(changed.has("cancelled"));
+    CHECK(session.questions == 1);
+    CHECK(session.bus().snapshot().id != project.id);
+    CHECK_FALSE(session.saver->state().unsaved);
+    // Deleting the songs from before the first save is up to SessionFolder, like when the app closes.
+    CHECK(session.filesIn("project") == files);
+    CHECK(session.child("Fim de tarde").exists() == saves);
+    if (saves)
+    {
+        ProjectSession another;
+        const auto opened = another.openProject(toPath(session.child("Fim de tarde")));
+        REQUIRE(opened.ok);
+        CHECK(opened.missingMedia.empty());
+        CHECK(another.bus().snapshot() == project);
+    }
+    // Now there is nothing to lose.
+    REQUIRE(session.change("newProject")["ok"].boolean());
+    CHECK(session.questions == 0);
+}
+
+TEST_CASE("Nothing that the old project had under way reaches the new one, and nobody waits for it", "[open]")
+{
+    const auto *op = GENERATE("newProject", "openProject");
+    CAPTURE(op);
+    Changing session;
+    session.saveAnother("Outra");
+    session.toOpen = toPath(session.child("Outra"));
+    session.add("a.wav");
+    session.waitForSongs(1);
+    session.chosen = toPath(session.child("Fim de tarde"));
+    REQUIRE(session.save("saveProject")["ok"].boolean());
+    const auto old = session.bus().snapshot().media[0].id;
+    // A song is being read, a folder is being searched, and the automatic copy is on its way.
+    session.holdReading = session.slowDisk = true;
+    session.add("late.wav");
+    std::function<void(std::optional<std::vector<std::string>>)> found;
+    session.services.chooseSongs = [&](BridgeServices::SongSource, auto done) { found = std::move(done); };
+    std::optional<Json> search;
+    handleRequest(session.bus(), encode(ask("addFolder")), session.services,
+                  [&](const std::string &text) { search = parse(text); });
+    REQUIRE(found);
+    session.turn();
+    REQUIRE(session.saver->state().unsaved);
+
+    const auto changed = session.change(op, "discard");
+    INFO(encode(changed));
+    REQUIRE(changed["ok"].boolean());
+    // The slow disk did not keep the person waiting.
+    CHECK(session.holdReading);
+    // The page would wait forever for the songs of the folder.
+    REQUIRE(search);
+    CHECK((*search)["cancelled"].boolean());
+
+    const auto project = session.bus().snapshot();
+    const auto state = session.saver->state();
+    const auto copies = session.filesIn("Fim de tarde/backups").size();
+    found(std::vector{session.child("input/a.wav").getFullPathName().toStdString()});
+    session.later = std::chrono::minutes(10);
+    session.holdReading = false;
+    session.finishJobs();
+    session.turns(20);
+    CHECK(session.bus().snapshot() == project);
+    CHECK(session.saver->state() == state);
+    CHECK_FALSE(session.bus().canUndo());
+    CHECK(session.room->state().notices.empty());
+    CHECK(session.filesIn("Fim de tarde/backups").size() == copies);
+    CHECK(session.filesIn("Outra/backups").isEmpty());
+    CHECK(session.send(Object{{"op", "readAnalysis"}, {"mediaId", old}})["error"]["code"].str() == "NotFound");
+}
+
+TEST_CASE("The projects change one at a time, and each request gets one answer", "[open]")
+{
+    using Stage = Changing::Stage;
+    const auto stage = GENERATE(Stage::Choosing, Stage::Reading, Stage::Asking, Stage::FadingOut);
+    CAPTURE(int(stage));
+    Changing session;
+    const auto first = session.openUntil(stage);
+    const auto project = session.bus().snapshot();
+    std::vector<Changing::Answers> others{session.request("newProject"), session.request("openProject")};
+    // The old mix is already on its way out, and there is nothing left to save.
+    if (stage == Stage::FadingOut)
+        others.push_back(session.request("saveProject"));
+    for (const auto &other : others)
+    {
+        REQUIRE(other->size() == 1);
+        CHECK((*other)[0]["cancelled"].boolean());
+    }
+    CHECK(session.asked == 0);
+    CHECK(session.bus().snapshot() == project);
+
+    if (stage == Stage::Choosing)
+        session.choice(session.toOpen);
+    REQUIRE(waitUntil([&] {
+        session.turn();
+        session.listen();
+        if (session.asking())
+            session.answer("discard");
+        return !first->empty();
+    }));
+    session.turns(20);
+    REQUIRE(first->size() == 1);
+    INFO(encode((*first)[0]));
+    CHECK((*first)[0]["ok"].boolean());
+    CHECK_FALSE((*first)[0].has("cancelled"));
+    for (const auto &other : others)
+        CHECK(other->size() == 1);
+    CHECK(session.saver->state() == ProjectState{"Outra", false, false});
+    // The next one is welcome.
+    session.holdChoice = false;
+    REQUIRE(session.change("newProject")["ok"].boolean());
+    CHECK(session.saver->state() == ProjectState{{}, false, false});
+}
+
+TEST_CASE("Closing the app takes the place of a change of projects, and still asks about the mix", "[open]")
+{
+    using Stage = Changing::Stage;
+    const auto stage = GENERATE(Stage::Choosing, Stage::Reading, Stage::Asking, Stage::FadingOut);
+    CAPTURE(int(stage));
+    Changing session;
+    const auto first = session.openUntil(stage);
+    const auto project = session.bus().snapshot();
+    session.pressClose();
+    // The window for choosing is still open, and has to be closed first.
+    if (stage == Stage::Choosing)
+        session.choice(session.toOpen);
+    if (stage == Stage::FadingOut)
+    {
+        // The person already let the old mix go, and the other one has nothing to lose.
+        REQUIRE(waitUntil([&] {
+            session.turn();
+            session.listen();
+            CHECK_FALSE(session.asking());
+            return session.closed > 0;
+        }));
+        CHECK(session.closed == 1);
+        REQUIRE(first->size() == 1);
+        CHECK((*first)[0]["ok"].boolean());
+        CHECK_FALSE((*first)[0].has("cancelled"));
+        return;
+    }
+    REQUIRE(waitUntil([&] {
+        session.turn();
+        return session.asking() && !first->empty();
+    }));
+    // What was still being read arrives, and nobody wants it anymore.
+    session.turns(20);
+    REQUIRE(first->size() == 1);
+    CHECK((*first)[0]["cancelled"].boolean());
+    CHECK(session.closed == 0);
+    CHECK(session.asking());
+    CHECK(session.bus().snapshot() == project);
+    session.chosen = toPath(session.child("Fim de tarde"));
+    REQUIRE(session.answer("save")["ok"].boolean());
+    CHECK(session.closed == 1);
+    session.requireOpensAgain("Fim de tarde");
+}
+
+TEST_CASE("The app can end in the middle of a change of projects, and the other project stays whole", "[open]")
+{
+    using Stage = Changing::Stage;
+    const auto stage = GENERATE(Stage::Choosing, Stage::Reading, Stage::Asking, Stage::FadingOut);
+    CAPTURE(int(stage));
+    Changing session;
+    const auto first = session.openUntil(stage);
+    const auto files = session.filesIn("Outra");
+    session.close();
+    // The window for choosing may only answer now.
+    if (session.choice)
+        session.choice(session.toOpen);
+    session.project.reset();
+    pump(50);
+    CHECK(first->empty());
+    CHECK(session.filesIn("Outra") == files);
+    ProjectSession another;
+    CHECK(another.openProject(*session.toOpen).ok);
+}
+
+TEST_CASE("Opening a project keeps the automatic copy that is newer than what was saved", "[open]")
+{
+    Changing session;
+    session.saveAnother("Outra");
+    // What is left when the app crashes before the person saves.
+    const auto copy = session.child("Outra/backups/autosave-20200101-000000-000.json");
+    const auto text = session.child("Outra/projeto.json").loadFileAsString().replace("\"b\"", "\"Mais nova\"");
+    REQUIRE(text.contains("Mais nova"));
+    REQUIRE(copy.create());
+    REQUIRE(copy.replaceWithText(text));
+    REQUIRE(copy.setLastModificationTime(juce::Time::getCurrentTime() + juce::RelativeTime::hours(1)));
+    session.toOpen = toPath(session.child("Outra"));
+    REQUIRE(session.change("openProject")["ok"].boolean());
+    CHECK(session.bus().snapshot().tracks[0].name == "b");
+    REQUIRE(session.project->newerBackup());
+    CHECK(session.project->newerBackup()->path == toPath(copy));
+    CHECK(session.filesIn("Outra/backups").size() == 1);
+
+    // Going on with the project does not touch it either.
+    REQUIRE(session.bus().execute(SetVolumeCommand{"master", -3}).ok);
+    session.turn();
+    session.later = std::chrono::minutes(10);
+    REQUIRE(waitUntil([&] {
+        session.turn();
+        return session.filesIn("Outra/backups").size() == 2;
+    }));
+    REQUIRE(session.save("saveProject")["ok"].boolean());
+    CHECK(copy.loadFileAsString() == text);
+}
+
+TEST_CASE("A project in a folder that is too long does not open on Windows, where nobody would hear it", "[longPath]")
+{
+#if defined(_WIN32)
+    constexpr bool refuses = true;
+#else
+    constexpr bool refuses = false;
+#endif
+    Changing session;
+    // The same count as when saving: with the names that the app gives, and with a longer one from another program.
+    const auto name = GENERATE(generateId(), std::string(130, 'n'));
+    const auto limit = std::min(longestFolder, longestPath - ("/media/" + name + ".wav").size());
+    const auto tooLong = session.folderOf(limit + 1), fits = session.folderOf(limit);
+    session.saveAnother(tooLong, name);
+    session.saveAnother(fits, name);
+    session.add("a.wav");
+    session.waitForSongs(1);
+    session.finishJobs();
+    const auto project = session.bus().snapshot();
+
+    session.toOpen = tooLong;
+    const auto answer = session.change("openProject", "discard");
+    INFO(encode(answer));
+    REQUIRE(answer["ok"].boolean() != refuses);
+    if (refuses)
+    {
+        CHECK(answer["error"]["code"].str() == "OpenFailed");
+        CHECK(answer["error"]["message"].str() ==
+              "O caminho desta pasta é longo demais. Mova a pasta para um lugar mais curto.");
+        CHECK(session.questions == 0);
+        CHECK(session.bus().snapshot() == project);
+        CHECK(session.saver->state() == ProjectState{{}, true, false});
+        // Nobody keeps it open.
+        CHECK(ProjectSession{}.openProject(tooLong).ok);
+    }
+
+    session.toOpen = fits;
+    REQUIRE(session.change("openProject", "discard")["ok"].boolean());
+    CHECK(session.project->projectDirectory() == fits);
+    session.playFrom(0);
+    CHECK(session.heardOnly(levelB));
 }
 } // namespace

@@ -39,6 +39,7 @@ const messages = {
   AnalysisUnavailable: 'A análise de músicas não está funcionando. Instale o deejAi de novo.',
   HistoryRefused: 'Não dá para desfazer ou refazer isso agora.',
   SaveFailed: 'Não deu para salvar. Tente de novo em outra pasta.',
+  OpenFailed: 'Não deu para abrir este projeto. Tente de novo.',
   Unavailable: 'Esta ação não está disponível agora.',
   InternalError: 'Algo deu errado no deejAi. Tente de novo.',
   InvalidJson: 'Não foi possível ler o pedido.',

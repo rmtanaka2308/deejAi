@@ -21,14 +21,25 @@ class ProjectSaver final : public ProjectControl
     // thread. Nullopt says that they gave up. The first argument is the name to suggest, in UTF-8.
     using ChooseFolder =
         std::function<void(const std::string &, std::function<void(std::optional<std::filesystem::path>)>)>;
+    // How another project takes the place of the open one. Whoever does not give these cannot change projects.
+    struct Change
+    {
+        // Asks for the folder of a saved project, and calls back like ChooseFolder.
+        std::function<void(std::function<void(std::optional<std::filesystem::path>)>)> chooseProject;
+        // Fades the music out, stops everything that uses the open project, calls the first function, which puts the
+        // other project in the session, starts everything again and calls the second one. It may return before that.
+        std::function<void(std::function<void()>, std::function<void()>)> replace;
+    };
 
     // `changed` says that state() is different. Only update() calls it, never the call that caused the change.
-    ProjectSaver(ProjectSession &session, ChooseFolder chooseFolder, std::function<void()> changed);
+    ProjectSaver(ProjectSession &session, ChooseFolder chooseFolder, std::function<void()> changed, Change change = {});
 
     State state() const override;
     void save(Answer done) override;
     void saveAs(Answer done) override;
     void answerQuestion(Choice choice, Answer done) override;
+    void newProject(Answer done) override;
+    void openProject(Answer done) override;
 
     // Before the open project goes away, because the app closes or another project takes its place. Calls `go` once
     // nothing would be lost: at once, after a save that is running, or after the person answered. Never when they stay.
@@ -52,6 +63,7 @@ class ProjectSaver final : public ProjectControl
     ProjectSession &session_;
     const ChooseFolder chooseFolder_;
     const std::function<void()> changed_;
+    const Change change_;
     bool choosing_ = false, saving_ = false, asking_ = false;
     // What hasSongs() found, and in which revision. A new project starts at 0, without songs.
     mutable bool hasSongs_ = false;

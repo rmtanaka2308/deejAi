@@ -1,6 +1,6 @@
 import { getNativeFunction } from '@juce-framework/webview'
 
-async function until(ok: () => unknown, problem: string) {
+export async function until(ok: () => unknown, problem: string) {
   for (let i = 0; !ok(); i++) {
     if (i === 100) throw new Error(problem)
     await new Promise(resolve => setTimeout(resolve, 20))

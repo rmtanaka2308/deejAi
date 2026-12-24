@@ -62,8 +62,10 @@ bool fits(const std::filesystem::path &, const ProjectSnapshot &)
 #endif
 } // namespace
 
-ProjectSaver::ProjectSaver(ProjectSession &session, ChooseFolder chooseFolder, std::function<void()> changed)
-    : session_(session), chooseFolder_(std::move(chooseFolder)), changed_(std::move(changed))
+ProjectSaver::ProjectSaver(ProjectSession &session, ChooseFolder chooseFolder, std::function<void()> changed,
+                           Change change)
+    : session_(session), chooseFolder_(std::move(chooseFolder)), changed_(std::move(changed)),
+      change_(std::move(change))
 {
 }
 
@@ -141,6 +143,17 @@ void ProjectSaver::answerQuestion(Choice choice, Answer done)
         return done({Saved::Outcome::GaveUp, {}});
     done({});
     go();
+}
+
+// To do (#117).
+void ProjectSaver::newProject(Answer done)
+{
+    done({Saved::Outcome::Failed, "Ainda não dá para trocar de projeto."});
+}
+
+void ProjectSaver::openProject(Answer done)
+{
+    done({Saved::Outcome::Failed, "Ainda não dá para trocar de projeto."});
 }
 
 void ProjectSaver::saveEverything(Answer done)

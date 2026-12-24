@@ -366,6 +366,12 @@ void App::chooseProjectFolder(const std::string &suggestedName,
                                });
 }
 
+// To do (#117).
+void App::chooseProjectToOpen(std::function<void(std::optional<std::filesystem::path>)> done)
+{
+    done(std::nullopt);
+}
+
 void App::startPlayback()
 {
     try

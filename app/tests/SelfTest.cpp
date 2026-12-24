@@ -113,6 +113,12 @@ class SelfTest final : public deejai::App, private juce::Timer
         closeSoon.stopTimer();
         const auto unsaved = toFile(projectDirectory());
         App::shutdown();
+        // The page left the first project for a new one, and later came back to it where it was saved.
+        if (closedHalfway && unsaved.exists())
+        {
+            std::cerr << "The songs from before the first save are still there" << std::endl;
+            setApplicationReturnValue(1);
+        }
         // Windows refuses to delete an open file, so nothing of the app may still be using one.
         if (closedHalfway &&
             (hasUnfinishedSong() || !opensAgain() || !savedProject.deleteRecursively() || !unsaved.deleteRecursively()))
@@ -324,6 +330,11 @@ class SelfTest final : public deejai::App, private juce::Timer
 
     void chooseProjectFolder(const std::string &,
                              std::function<void(std::optional<std::filesystem::path>)> done) override
+    {
+        done(toPath(savedProject.getFullPathName()));
+    }
+
+    void chooseProjectToOpen(std::function<void(std::optional<std::filesystem::path>)> done) override
     {
         done(toPath(savedProject.getFullPathName()));
     }

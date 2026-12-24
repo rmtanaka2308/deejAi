@@ -84,6 +84,8 @@ class App : public juce::JUCEApplication, private juce::AsyncUpdater
     // Asks for the name and the place of the project. Answers with the new folder, or nullopt when the person gives up.
     virtual void chooseProjectFolder(const std::string &suggestedName,
                                      std::function<void(std::optional<std::filesystem::path>)> done);
+    // Asks for the folder of a saved project. Nullopt when the person gives up.
+    virtual void chooseProjectToOpen(std::function<void(std::optional<std::filesystem::path>)> done);
     virtual JobManager::Preparation prepareSelfTestJob(const SelfTestJob &job);
     // The question of the page before closing, in a window of the system, for when the page does not show it.
     virtual void askOutsideThePage(std::function<void(ProjectControl::Choice)> done);

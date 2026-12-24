@@ -105,6 +105,16 @@ struct FakeProject final : ProjectControl
         calls.push_back(choice == Choice::Save ? "answer save" : choice == Choice::Discard ? "answer discard" : "stay");
         done = std::move(answer);
     }
+    void newProject(Answer answer) override
+    {
+        calls.push_back("newProject");
+        done = std::move(answer);
+    }
+    void openProject(Answer answer) override
+    {
+        calls.push_back("openProject");
+        done = std::move(answer);
+    }
 };
 
 struct Session
@@ -484,6 +494,37 @@ TEST_CASE("The page knows that the app asks before closing, and gives it the ans
     CHECK(session.ask(R"({"op":"answerSaveQuestion"})")["error"]["code"].str() == "MissingField");
     CHECK(session.ask(R"({"op":"answerSaveQuestion","answer":"maybe"})")["error"]["code"].str() == "InvalidValue");
     CHECK(project.calls.size() == 4);
+}
+
+TEST_CASE("The page asks for another project, and hears how it ended", "[project]")
+{
+    using Outcome = ProjectControl::Saved::Outcome;
+    FakeRoom room;
+    FakeProject project;
+    Session session(&room);
+    session.services.project = &project;
+    for (const std::string op : {"newProject", "openProject"})
+    {
+        INFO(op);
+        const auto finish = [&](const ProjectControl::Saved &saved) {
+            project.calls.clear();
+            session.answers.clear();
+            session.send(R"({"op":")" + op + R"("})");
+            REQUIRE(project.calls == std::vector{op});
+            // The person may still have to choose, and to answer what to do with what is not saved.
+            REQUIRE(session.answers.empty());
+            project.done(saved);
+            REQUIRE(session.answers.size() == 1);
+            return session.answers[0];
+        };
+        const auto done = finish({Outcome::Done, {}});
+        CHECK(done["ok"].boolean());
+        CHECK(done.has("room"));
+        CHECK_FALSE(done.has("cancelled"));
+        CHECK(finish({Outcome::GaveUp, {}})["cancelled"].boolean());
+        refused(finish({Outcome::Failed, "Este projeto já está aberto."}), "OpenFailed",
+                "Este projeto já está aberto.");
+    }
 }
 
 TEST_CASE("A save that nobody can do is refused, and one that ends after the session closed goes nowhere", "[project]")

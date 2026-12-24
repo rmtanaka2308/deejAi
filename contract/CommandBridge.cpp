@@ -776,23 +776,24 @@ void chooseSongs(CommandBus &bus, BridgeServices &services, BridgeServices::Song
             throw Error{codeName(ErrorCode::InternalError), "action", noSongChooser};
     }
 }
-// Returns false when the request is not about saving.
+// Returns false when the request is not about the project as something that the person keeps.
 bool saveProject(CommandBus &bus, BridgeServices &services, const Json &request,
                  const std::function<void(std::string)> &reply)
 {
     const auto &op = request["op"].str();
-    if (op != "saveProject" && op != "saveProjectAs" && op != "answerSaveQuestion")
+    const bool changes = op == "newProject" || op == "openProject";
+    if (!changes && op != "saveProject" && op != "saveProjectAs" && op != "answerSaveQuestion")
         return false;
     if (services.project == nullptr)
         throw unavailable(noProject);
     const std::weak_ptr<BridgeServices::PickerState> session = services.picker;
-    auto done = [&bus, &services, session, reply](const ProjectControl::Saved &saved) {
+    auto done = [&bus, &services, session, reply, changes](const ProjectControl::Saved &saved) {
         // Once the session is gone, the bus and the services may be gone too.
         if (session.expired())
             return;
         using Outcome = ProjectControl::Saved::Outcome;
         if (saved.outcome == Outcome::Failed)
-            return reply(failure(bus, {"SaveFailed", "op", saved.message}));
+            return reply(failure(bus, {changes ? "OpenFailed" : "SaveFailed", "op", saved.message}));
         auto response = state(bus);
         if (saved.outcome == Outcome::GaveUp)
             response.emplace("cancelled", true);
@@ -806,6 +807,10 @@ bool saveProject(CommandBus &bus, BridgeServices &services, const Json &request,
         services.project->save(std::move(done));
     else if (op == "saveProjectAs")
         services.project->saveAs(std::move(done));
+    else if (op == "newProject")
+        services.project->newProject(std::move(done));
+    else if (op == "openProject")
+        services.project->openProject(std::move(done));
     else
     {
         const auto &answer = request["answer"].str();
@@ -817,6 +822,11 @@ bool saveProject(CommandBus &bus, BridgeServices &services, const Json &request,
     return true;
 }
 } // namespace
+// To do (#117): nobody who waits gets an answer.
+void projectReplaced(CommandBus &, BridgeServices &services)
+{
+    services.picker = std::make_shared<BridgeServices::PickerState>();
+}
 std::string handleRequest(CommandBus &bus, std::string_view text, JobManager *jobs)
 {
     BridgeServices services;

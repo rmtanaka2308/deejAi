@@ -855,6 +855,22 @@
       "required": ["op", "answer"],
       "additionalProperties": false
     },
+    "NewProjectRequest": {
+      "type": "object",
+      "properties": {
+        "op": { "const": "newProject" }
+      },
+      "required": ["op"],
+      "additionalProperties": false
+    },
+    "OpenProjectRequest": {
+      "type": "object",
+      "properties": {
+        "op": { "const": "openProject" }
+      },
+      "required": ["op"],
+      "additionalProperties": false
+    },
     "ReadRoomRequest": {
       "type": "object",
       "properties": {
@@ -887,7 +903,9 @@
         { "$ref": "#/$defs/RoomRequest" },
         { "$ref": "#/$defs/SaveProjectRequest" },
         { "$ref": "#/$defs/SaveProjectAsRequest" },
-        { "$ref": "#/$defs/AnswerSaveQuestionRequest" }
+        { "$ref": "#/$defs/AnswerSaveQuestionRequest" },
+        { "$ref": "#/$defs/NewProjectRequest" },
+        { "$ref": "#/$defs/OpenProjectRequest" }
       ]
     },
     "Mixer": {
@@ -1090,6 +1108,7 @@
         "AnalysisUnavailable",
         "HistoryRefused",
         "SaveFailed",
+        "OpenFailed",
         "Unavailable",
         "InternalError",
         "InvalidJson",

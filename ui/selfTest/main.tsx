@@ -6,6 +6,7 @@ import { Status } from '../Status'
 import { useConnection } from '../useConnection'
 import { testClosing } from './testClosing'
 import { testCommands } from './testCommands'
+import { testProjects } from './testProjects'
 import { testScreen } from './testScreen'
 import '../app.css'
 
@@ -35,7 +36,8 @@ function SelfTest() {
       clearInterval(look)
       const tell = (problems: string[]) =>
         window.__JUCE__.backend.emitEvent('interfaceReady', { version, status, commandsOk, screen: problems })
-      if (commandsOk) testClosing().then(() => tell(screen), error => tell([...screen, `closing - stopped by ${error}`]))
+      if (commandsOk) testProjects().then(testClosing)
+        .then(() => tell(screen), error => tell([...screen, `projects - stopped by ${error}`]))
       else tell(screen)
     }, 20)
     return () => clearInterval(look)
