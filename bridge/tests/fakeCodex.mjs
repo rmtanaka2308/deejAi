@@ -44,10 +44,12 @@ let turnCounter = 0
 //   { refuse }           answers turn/start with this error
 //   { complete, error }  ends the turn with this status
 //   'wait_for_stop'      leaves the turn running until turn/interrupt
+//   'end_before_stop'    ends the turn right before turn/interrupt arrives, which is then refused
 //   'hold_end'           answers turn/interrupt but keeps the end of the turn for later
 //   'end_held'           sends the end that was kept
 const scriptedTurns = JSON.parse(process.env.FAKE_AGENT_TURNS ?? '[]')
 let heldTurnId = null
+let endingTurnId = null
 const pendingApprovals = new Map()
 const THREAD_ID = 'thr_fake_1'
 
@@ -93,6 +95,7 @@ function runScript(requestId, turnId, script) {
   send({ method: 'turn/started', params: { threadId: THREAD_ID, turn } })
   for (const step of script) {
     if (step === 'wait_for_stop') activeSlowTurnId = turnId
+    else if (step === 'end_before_stop') endingTurnId = turnId
     else if (step === 'hold_end') heldTurnId = turnId
     else if (step === 'end_held') completeTurn(heldTurnId, 'interrupted')
     else if (step.complete) completeTurn(turnId, step.complete, step.error)
@@ -225,6 +228,8 @@ rl.on('line', line => {
   }
 
   if (msg.method === 'turn/interrupt') {
+    if (endingTurnId) completeTurn(endingTurnId, 'completed')
+    endingTurnId = null
     // The id in the turn/start reply is not enough: the turn has to be running
     // (codex-rs/app-server/src/request_processors/turn_processor.rs, turn_interrupt_inner).
     if (!activeSlowTurnId || msg.params?.turnId !== activeSlowTurnId) {

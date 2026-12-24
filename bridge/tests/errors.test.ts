@@ -134,10 +134,10 @@ function claudeRetry(error: string, status: number | null, extra: object = {}): 
 }
 
 // A failed request ends as subtype "success" with is_error true.
-function claudeFailure(error: string | undefined, status: number | null, text = RAW_TEXT): Step[] {
+function claudeFailure(error: string | undefined, status: number | null, text = RAW_TEXT, reason = 'api_error'): Step[] {
   return [
     { type: 'assistant', message: { role: 'assistant', content: [{ type: 'text', text }] }, parent_tool_use_id: null, error },
-    { type: 'result', subtype: 'success', is_error: true, api_error_status: status, result: text, terminal_reason: 'api_error' },
+    { type: 'result', subtype: 'success', is_error: true, api_error_status: status, result: text, terminal_reason: reason },
   ]
 }
 
@@ -164,6 +164,7 @@ test('claude: cada causa vem do campo proprio, e nao do texto', async () => {
     ['so o status diz a causa', claudeFailure(undefined, 503), 'service_unavailable'],
     // A null status means that no attempt got a reply.
     ['sem internet', [claudeRetry('unknown', null), ...claudeFailure('unknown', null)], 'no_connection'],
+    ['conversa longa demais', claudeFailure('invalid_request', 400, RAW_TEXT, 'prompt_too_long'), 'conversation_too_long'],
     ['pedido invalido', claudeFailure('invalid_request', 400), 'agent_error'],
     ['valor que ainda nao existe', claudeFailure('something_new', null), 'agent_error'],
   ])
@@ -191,6 +192,34 @@ test('claude: limite do plano diz quando volta, e so quando o programa informa',
     const [events] = await converse('claude', [turn])
     assert.deepEqual(failure(events), { code: 'usage_limit_reached' }, name)
   }
+})
+
+test('claude: limite que ja voltou nao explica uma recusa nova', async () => {
+  const blocked = claudeFailure('rate_limit', 429)
+  const run = await open('claude', [
+    [claudeLimit({ status: 'rejected', resetsAt: RESET_SECONDS, rateLimitType: 'five_hour' }), ...blocked],
+    blocked,
+  ])
+  const realNow = Date.now
+  try {
+    await run.session.sendPrompt('oi')
+    await run.until(() => errorsIn(run.events).length === 1, 'the first refusal')
+    // Moves the clock to right after the reset, and lets it run from there.
+    const jump = RESET_SECONDS * 1000 + 1 - realNow()
+    Date.now = () => realNow() + jump
+    await run.session.sendPrompt('oi')
+    await run.until(() => errorsIn(run.events).length === 2, 'the second refusal')
+    assert.deepEqual(errorsIn(run.events).map(e => e.error.code), ['usage_limit_reached', 'service_unavailable'])
+  } finally {
+    Date.now = realNow
+    await run.close()
+  }
+})
+
+test('claude: conversa que o programa resume sozinho segue sem erro', async () => {
+  const [tooLong] = claudeFailure('invalid_request', 400)
+  const [events] = await converse('claude', [[tooLong, { type: 'system', subtype: 'compact_boundary' }, CLAUDE_ANSWER]])
+  assert.deepEqual(events.map(e => e.type), ['turn_completed'])
 })
 
 test('claude: plano que so continua com credito pede credito, sem prometer hora', async () => {
@@ -304,6 +333,7 @@ test('codex: cada causa vem do codexErrorInfo, e nao do texto', async () => {
     ['sem internet', codexFailure({ httpConnectionFailed: { httpStatusCode: null } }), 'no_connection'],
     ['conexao que nao abriu', codexFailure({ responseStreamConnectionFailed: { httpStatusCode: null } }), 'no_connection'],
     ['conexao que caiu', codexFailure({ responseStreamDisconnected: { httpStatusCode: null } }), 'no_connection'],
+    ['conversa longa demais', codexFailure('contextWindowExceeded'), 'conversation_too_long'],
     ['outro', codexFailure('other'), 'agent_error'],
     ['valor que ainda nao existe', codexFailure('somethingNew'), 'agent_error'],
     ['sem causa', codexFailure(null), 'agent_error'],
@@ -356,7 +386,8 @@ test('codex: tentativa que o programa vai repetir nao e falha, e diz a causa', a
 test('codex: fim atrasado de uma resposta nao atrapalha a parada da que esta em andamento', async () => {
   // Codex guards its own state against this order: "A late terminal event must preserve the newer turn's
   // requests" (codex-rs/app-server/src/bespoke_event_handling.rs).
-  const run = await open('codex', [['hold_end', 'wait_for_stop'], ['wait_for_stop', 'end_held']])
+  const answer = { method: 'item/agentMessage/delta', params: { delta: 'Pensando...' } }
+  const run = await open('codex', [['hold_end', 'wait_for_stop'], [answer, 'wait_for_stop', 'end_held']])
   try {
     await run.session.sendPrompt('oi')
     await run.session.interrupt()
@@ -364,7 +395,22 @@ test('codex: fim atrasado de uma resposta nao atrapalha a parada da que esta em 
     await run.until(() => run.events.some(isTurnEnd), 'the late end of the first turn')
     await run.session.interrupt()
     await run.until(() => run.events.filter(isTurnEnd).length === 2, 'the end of the second turn')
-    assert.ok(run.events.filter(isTurnEnd).every(e => e.type === 'turn_completed' && e.interrupted))
+    assert.deepEqual(
+      run.events.filter(isTurnEnd).map(e => e.type === 'turn_completed' && [e.interrupted, e.text]),
+      [[true, ''], [true, 'Pensando...']],
+    )
+  } finally {
+    await run.close()
+  }
+})
+
+test('codex: parada que chega junto com o fim da resposta nao vira erro', async () => {
+  // The turn ends while turn/interrupt is on its way, so Codex refuses it: there is nothing to stop.
+  const run = await open('codex', [['end_before_stop']])
+  try {
+    await run.session.sendPrompt('oi')
+    await run.session.interrupt()
+    assert.deepEqual(run.events.map(e => e.type), ['turn_completed'])
   } finally {
     await run.close()
   }

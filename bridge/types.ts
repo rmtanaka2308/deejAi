@@ -20,6 +20,7 @@ export type AgentErrorCode =
   | 'out_of_credit'
   | 'no_connection'
   | 'service_unavailable'
+  | 'conversation_too_long'
   | 'isolation_rejected'
   | 'isolation_blocked'
   | 'bridge_crashed'
