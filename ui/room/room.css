@@ -85,12 +85,15 @@
 
 /* The list scrolls between the player and the end of the window. In a short window, the page scrolls too. */
 .room .queue { flex: 1 0 auto; display: flex; flex-direction: column; gap: var(--space-sm); padding: var(--space-sm) var(--space-xl); }
-.room ol { flex: 1 0 0px; min-height: calc(2 * var(--height-track)); overflow: auto; list-style: none; padding: var(--space-xs); }
+.room ol { position: relative; flex: 1 0 0px; min-height: calc(2 * var(--height-track)); overflow: auto; list-style: none; padding: var(--space-xs); }
 .room .notices { display: grid; gap: var(--space-sm); padding: var(--space-xs); max-height: var(--height-dock-content); overflow: auto; }
-.room .line { padding: var(--space-sm) var(--space-sm) var(--space-sm) var(--space-md); border-top: 1px solid var(--border-divider); }
+/* A row slides when its place changes (useSlide.ts). */
+.room .line { transition: transform var(--motion-fast); user-select: none; padding: var(--space-sm) var(--space-sm) var(--space-sm) var(--space-md); border-top: 1px solid var(--border-divider); }
 .room .track { border-left: 4px solid var(--track-mint); }
 .room .track:last-child { border-left-color: var(--track-lilac); }
+.room .loose { cursor: grab; }
 .room .moving { background: var(--surface-raised); }
+.room .lifted { position: relative; z-index: 1; cursor: grabbing; }
 .room .grip { cursor: grab; touch-action: none; }
 .room .moving .grip { cursor: grabbing; border-color: var(--focus); }
 

@@ -19,17 +19,22 @@ export function AddSongs({ act, primary }: Act & { primary?: boolean }) {
   </>
 }
 
-function Row({ song, place, moving, editing, handlers, act }: Act & {
+/** Drawn again only when its own song or place changes, so moving one song does not draw 100. */
+const Row = memo(function Row({ song, place, moving, lifted, editing, handlers, act }: Act & {
   song: QueuedSong, place: number
-  /** How to move it, only while it is being moved. */
+  /** How to move it with the keys, only while it is being moved. */
   moving?: string
+  /** It is under the pointer. */
+  lifted: boolean
   /** Its transition is open in the editor. */
   editing: boolean
-  handlers: ReturnType<ReturnType<typeof useMove>['handlers']>
+  handlers: ReturnType<typeof useMove>['handlers']
 }) {
   const help = useId()
   const { id, name, artist, transition, blocked } = song
-  return <li className={'row line track' + (moving ? ' moving' : '')} data-song={id}>
+  const move = blocked ? undefined : handlers(song)
+  const look = lifted ? ' moving lifted' : moving ? ' moving' : ''
+  return <li className={'row line track' + (move ? ' loose' : '') + look} data-song={id} {...move?.row}>
     <span className="number">{String(place).padStart(2, '0')}</span>
     <div className="grow name"><strong>{name}</strong>{artist && ' · ' + artist}
       {song.fixed && <small> · Posição fixa</small>}
@@ -42,12 +47,12 @@ function Row({ song, place, moving, editing, handlers, act }: Act & {
       : <Action blocked={blocked} reasonId={help} aria-label={`Transição · ${shortTransition(transition)}, para ${name}`}
         aria-expanded={editing} onClick={() => act(editing ? { type: 'cancelTransition' } : { type: 'editTransition', songId: id })}>
         Transição · {shortTransition(transition)}</Action>}
-    <Action className="grip" blocked={blocked} reasonId={help} aria-label={'Mover ' + name} aria-pressed={!!moving}
-      aria-describedby={moving ? help : undefined} {...(blocked ? undefined : handlers)}><span aria-hidden="true">⠿ </span>Mover</Action>
+    <Action className="grip" blocked={blocked} reasonId={help} aria-label={'Mover ' + name} aria-pressed={!!moving || lifted}
+      aria-describedby={moving ? help : undefined} {...move?.button}><span aria-hidden="true">⠿ </span>Mover</Action>
     <Action blocked={blocked} reasonId={help} aria-label={'Remover ' + name} data-remove=""
       onClick={() => act({ type: 'removeSong', songId: id })}>Remover</Action>
   </li>
-}
+})
 
 /** Drawn again only when the queue changes, not on every tick of the playback. */
 export const Queue = memo(function Queue({
@@ -58,7 +63,7 @@ export const Queue = memo(function Queue({
   counting: boolean
   say: (text: string) => void
 }) {
-  const { list, moving, keys, songs, answer, handlers } = useMove(queue, act, say, suggestion)
+  const { list, moving, lifted, keys, songs, answer, handlers } = useMove(queue, act, say, suggestion)
   const ready = queue.filter(s => s.ready).length
   const edited = editor && queue.find(s => s.id === editor.songId)
   const help = 'Use ↑ e ↓. Enter confirma' + (keys ? ', Tab aceita a sugestão e Esc a dispensa.' : ' e Esc cancela.')
@@ -85,8 +90,10 @@ export const Queue = memo(function Queue({
     </Suggestion>}
     {editor && edited && <Editor key={editor.songId} editor={editor} song={edited} act={act} say={say} />}
     {!queue.length && <p className="soft">A fila está vazia. Adicione músicas para a mixagem continuar.</p>}
-    <ol ref={list}>{songs.map((song, index) =>
-      <Row key={song.id} song={song} place={index + 1} moving={moving?.songId === song.id ? help : undefined}
-        editing={editor?.songId === song.id} handlers={handlers(song)} act={act} />)}</ol>
+    <ol ref={list}>{songs.map((song, index) => {
+      const mine = moving?.songId === song.id
+      return <Row key={song.id} song={song} place={index + 1} moving={mine && !lifted ? help : undefined}
+        lifted={mine && lifted} editing={editor?.songId === song.id} handlers={handlers} act={act} />
+    })}</ol>
   </section>
 })
