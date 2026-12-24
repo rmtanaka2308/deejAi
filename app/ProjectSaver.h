@@ -27,6 +27,12 @@ class ProjectSaver final : public ProjectControl
     State state() const override;
     void save(Answer done) override;
     void saveAs(Answer done) override;
+    void answerQuestion(Choice choice, Answer done) override;
+
+    // Before the open project goes away, because the app closes or another project takes its place. Calls `go` once
+    // nothing would be lost: at once, after a save that is running, or after the person answered. Never when they stay.
+    // A new call takes the place of the one that still waits.
+    void leave(std::function<void()> go);
 
     // Notices what changed, and makes the automatic copy when its time comes. Call it a few times per second.
     void update();

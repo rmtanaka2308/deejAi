@@ -157,6 +157,7 @@ class SelfTest final : public deejai::App, private juce::Timer
             .withEventListener(
                 "screenTest",
                 [this](const juce::var &name) { trace.step("teste da tela: " + name.toString(), page()); })
+            .withEventListener("pressClose", [this](const auto &) { closesWithoutAsking(); })
             .withEventListener("interfaceReady", [this](const juce::var &result) { finish(result); });
     }
 
@@ -189,6 +190,21 @@ class SelfTest final : public deejai::App, private juce::Timer
                   << ", revision: " << bus().revision() << ", transaction active: " << bus().hasActiveTransaction()
                   << std::endl;
         quit();
+    }
+
+    // What the X, Alt+F4 and the taskbar do in the end. The project has something that is not saved.
+    bool closesWithoutAsking()
+    {
+        browser()->findParentComponentOfClass<juce::DocumentWindow>()->closeButtonPressed();
+        const bool closed = isClosing();
+        if (closed)
+            std::cerr << "The app closed without asking about what is not saved" << std::endl;
+        return closed;
+    }
+
+    static bool isClosing()
+    {
+        return juce::MessageManager::getInstance()->hasStopMessageBeenSent();
     }
 
     // At last, the app closes while it prepares a song at another speed. The song is long, or it would be ready first.
@@ -337,8 +353,12 @@ class SelfTest final : public deejai::App, private juce::Timer
             return;
         closeSoon.stopTimer();
         trace.step("fechando durante um preparo");
-        setApplicationReturnValue(0);
-        quit();
+        if (closesWithoutAsking())
+            return;
+        // Windows is shutting down, and JUCE says it like this. It cannot wait for the answer of the person.
+        systemRequestedQuit();
+        if (isClosing())
+            setApplicationReturnValue(0);
     }};
 };
 } // namespace

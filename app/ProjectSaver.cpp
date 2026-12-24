@@ -77,6 +77,16 @@ void ProjectSaver::saveAs(Answer done)
                   });
 }
 
+void ProjectSaver::answerQuestion(Choice, Answer done)
+{
+    done({Saved::Outcome::GaveUp, {}});
+}
+
+void ProjectSaver::leave(std::function<void()> go)
+{
+    go();
+}
+
 ProjectSession::OperationCallback ProjectSaver::start(const Answer &done)
 {
     if (saving_)
