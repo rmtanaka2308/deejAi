@@ -36,7 +36,7 @@ type Moves = {
 }
 
 /** Takes a song by its row and carries it anywhere on the screen. `float` is what is drawn over the page. */
-export function useDrag(list: RefObject<HTMLOListElement | null>, { start, free, open, end }: Moves) {
+export function useDrag(list: RefObject<HTMLElement | null>, { start, free, open, end }: Moves) {
   const [held, setHeld] = useState<Held>()
   const float = useRef<HTMLDivElement>(null)
   const hand = useRef<Hand>(undefined)
@@ -71,10 +71,12 @@ export function useDrag(list: RefObject<HTMLOListElement | null>, { start, free,
     return () => { gone = true }
   }, [held])
 
-  /** From the top of the list to the end of the section, so the margins around the rows also count. */
+  /** Where the songs that played start on the screen, right below the queue. Nothing can be left from there on. */
+  const queueEnd = () => list.current!.querySelector('.past')?.getBoundingClientRect().top ?? Infinity
+  /** From the top of the list to the end of the section or of the queue, so the margins around the rows also count. */
   function over({ x, y }: Hand) {
     const { left, right, bottom } = list.current!.closest('section')!.getBoundingClientRect()
-    return x >= left && x < right && y >= list.current!.getBoundingClientRect().top && y < bottom
+    return x >= left && x < right && y >= list.current!.getBoundingClientRect().top && y < Math.min(bottom, queueEnd())
   }
 
   /** Finds where the song would enter. It takes the place of another when it covers half of it. */
@@ -83,8 +85,8 @@ export function useDrag(list: RefObject<HTMLOListElement | null>, { start, free,
     if (!row) return
     carry()
     const y = now.top + now.down - list.current!.getBoundingClientRect().top + list.current!.scrollTop
-    const place = [...list.current!.children].filter(other => {
-      const { offsetTop, offsetHeight } = other as HTMLElement
+    const place = [...list.current!.querySelectorAll<HTMLElement>('[data-song]')].filter(other => {
+      const { offsetTop, offsetHeight } = other
       return other !== row && offsetTop + offsetHeight / 2 < (offsetTop < row.offsetTop ? y : y + now.height)
     }).length
     const refused = !open(now.song, over(now) ? place : undefined)
@@ -106,7 +108,9 @@ export function useDrag(list: RefObject<HTMLOListElement | null>, { start, free,
       if (!now.taken || !over(now)) return
       const { top, bottom } = list.current!.getBoundingClientRect(), edge = (bottom - top) / 8
       const speed = now.y < top + edge ? -1 : now.y > bottom - edge ? 1 : 0
-      if (speed) list.current!.scrollTop += speed * edge / 4
+      // The end of the queue stops half a row below the pointer, so the song can still be left there.
+      const left = Math.max(0, queueEnd() - now.y - now.height / 2)
+      if (speed) list.current!.scrollTop += Math.min(speed * edge / 4, left)
     }, 40)
     const now: Hand = hand.current = {
       song, left, top, width, height, home, x, y, right: 0, down: 0, taken: false, refused: false,

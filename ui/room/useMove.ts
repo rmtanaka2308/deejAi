@@ -14,7 +14,8 @@ export function useMove(
   const [touched, setTouched] = useState(false)
   /** A move that the engine has not answered. The song stays there, or it would go back for an instant. */
   const [sent, setSent] = useState<{ move: Move, order: string }>()
-  const list = useRef<HTMLOListElement>(null)
+  /** What scrolls: the rows of the queue and, below them, the songs that played. */
+  const list = useRef<HTMLDivElement>(null)
   // Any new order is the answer, also an undo that brings the old one back later.
   const waiting = sent?.order === orderOf(known)
   if (sent && !waiting) setSent(undefined)

@@ -2,6 +2,7 @@ import { memo, useId } from 'react'
 import { Action } from './Action'
 import { Editor } from './Editor'
 import { Notices } from './Notices'
+import { Played } from './Played'
 import { Ring } from './Ring'
 import { clock, longTransition, shortTransition, suggestionsOff, transitions } from './texts'
 import type { QueuedSong, RoomAction, RoomState } from './state'
@@ -64,8 +65,8 @@ const Row = memo(function Row({ space, hint, handlers, ...cells }: Cells & {
 
 /** Drawn again only when the queue changes, not on every tick of the playback. */
 export const Queue = memo(function Queue({
-  queue, notices, automaticOrder, suggestionsOn, suggestion, editor, canUndo, counting, act, say,
-}: Act & Pick<RoomState, 'queue' | 'notices' | 'automaticOrder' | 'suggestionsOn' | 'suggestion' | 'editor'> & {
+  queue, played, notices, automaticOrder, suggestionsOn, suggestion, editor, canUndo, counting, act, say,
+}: Act & Pick<RoomState, 'queue' | 'played' | 'notices' | 'automaticOrder' | 'suggestionsOn' | 'suggestion' | 'editor'> & {
   canUndo: boolean
   /** The player panel does not show how many songs are ready, so the queue does. */
   counting: boolean
@@ -99,14 +100,17 @@ export const Queue = memo(function Queue({
     </Suggestion>}
     {editor && edited && <Editor key={editor.songId} editor={editor} song={edited} act={act} say={say} />}
     {!queue.length && <p className="soft">A fila está vazia. Adicione músicas para a mixagem continuar.</p>}
-    <ol ref={list} onContextMenu={event => {
-      // Holding a finger takes the song.
-      if ((event.nativeEvent as PointerEvent).pointerType === 'touch') event.preventDefault()
-    }}>{songs.map((song, index) => {
-      const space = held?.song.id === song.id
-      return <Row key={song.id} song={song} place={index + 1} moving={moving?.songId === song.id && !space ? help : undefined}
-        space={space} hint={hint} editing={editor?.songId === song.id} handlers={handlers} act={act} />
-    })}</ol>
+    <div className="songs" ref={list}>
+      <ol onContextMenu={event => {
+        // Holding a finger takes the song.
+        if ((event.nativeEvent as PointerEvent).pointerType === 'touch') event.preventDefault()
+      }}>{songs.map((song, index) => {
+        const space = held?.song.id === song.id
+        return <Row key={song.id} song={song} place={index + 1} moving={moving?.songId === song.id && !space ? help : undefined}
+          space={space} hint={hint} editing={editor?.songId === song.id} handlers={handlers} act={act} />
+      })}</ol>
+      {!!played?.length && <Played songs={played} />}
+    </div>
     <p id={hint} hidden>Enter para mover.</p>
     {/* Covers the page, so nothing under the song answers to the mouse and the cursor is the same everywhere. */}
     {held && <div className={'hand' + (held.landing ? ' landing' : held.refused ? ' refused' : '')} aria-hidden="true"
