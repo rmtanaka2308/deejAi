@@ -771,6 +771,7 @@ export type RoomPlayback = {
   song: RoomSong
   startSample: Index
   endSample: Index
+  changeSample: Index
   mix?: RoomMix
 }
 

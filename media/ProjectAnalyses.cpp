@@ -196,6 +196,12 @@ void ProjectAnalyses::jobChanged(const JobStatus &status)
     song.found.reset();
 }
 
+std::shared_ptr<const AudioAnalysis> ProjectAnalyses::find(const Id &mediaId) const
+{
+    const auto it = songs_.find(mediaId);
+    return it == songs_.end() ? nullptr : it->second.analysis;
+}
+
 SongAnalyses::Status ProjectAnalyses::read(const Id &mediaId, const std::optional<Range> &range) const
 {
     Status status;

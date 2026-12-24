@@ -322,7 +322,7 @@ O C++ monta a mixagem da Sala e manda o estado pronto para desenhar ([ADR 0010](
 ```json
 {"revision":12,
  "blocked":{"next":"A troca já começou."},
- "playback":{"state":"playing","song":{"id":"s1","name":"Maré","artist":"Nina Sul","seconds":237,"bpm":120.5},"startSample":9456000,"endSample":20832000,
+ "playback":{"state":"playing","song":{"id":"s1","name":"Maré","artist":"Nina Sul","seconds":237,"bpm":120.5},"startSample":9456000,"endSample":20832000,"changeSample":20688000,
    "mix":{"to":{"id":"s2","name":"Lume"},"type":"crossfade","startSample":20688000,"endSample":20832000}},
  "played":[{"id":"s0","name":"Cais","seconds":200}],
  "queue":[
@@ -337,6 +337,7 @@ O C++ monta a mixagem da Sala e manda o estado pronto para desenhar ([ADR 0010](
 - `id` é do lugar na fila, não do arquivo, que pode estar nela duas vezes. `seconds` e `bpm` faltam enquanto o app ainda não os conhece.
 - `playback` traz a música que toca, ou a primeira que vai tocar, e falta enquanto nenhuma está pronta. `mix` só existe durante uma troca. `queue` é o que vem depois: de `song` ou, durante a troca, de `mix.to`.
 - `startSample` e `endSample` de `playback` dizem onde a música começa e onde ela deixa de ser ouvida, em amostras do projeto. O fim não faz parte dela e pode vir antes do fim do arquivo, porque a música seguinte cobre o resto. A barra da música vai só até aí. Depois de “Próxima” o fim chega mais cedo, e pular para antes do ponto em que ela foi pedida devolve o fim de antes.
+- `changeSample` diz onde começa a troca para a música seguinte, ou é igual a `endSample` quando não há outra. Em uma troca no ritmo, isso pode ser 8 segundos ou mais antes do fim. Em uma subida (`fade`), a música atual começa a baixar antes de a próxima entrar, e `changeSample` é o começo da descida. Durante a troca, é igual a `mix.startSample`. A barra não deixa pular para os 2 segundos antes dele, porque ali a troca já não pode mudar.
 - `played` traz as músicas que vieram antes de `playback.song`, na ordem em que tocaram: a última da lista é a mais recente. Falta enquanto nenhuma tocou. Durante a troca, a que está saindo ainda não entra.
 - `reading` só aparece na música cujo arquivo está sendo lido agora, uma por vez. `progress` vai de 0 a 1 e falta (`"reading":{}`) enquanto não dá para saber quanto falta. Com `ready: false` e sem `reading`, a música espera a vez.
 - `blocked` diz por que `play`, `next`, `undo` ou `redo` não pode acontecer agora. Sem o motivo, pode. Desfazer e refazer são os pedidos `undo` e `redo` de sempre.

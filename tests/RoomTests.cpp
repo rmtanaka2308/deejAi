@@ -108,6 +108,9 @@ struct Sala
         std::shared_ptr<const media::AudioAnalysis> analysis;
     };
     std::map<std::string, Tune> tunes;
+    // The file of each media. Only one is read at a time.
+    std::map<Id, std::string> files;
+    std::string reading;
     std::unique_ptr<media::ProjectStretches> stretches;
     bool knowsBeat = true, filesArrive = true;
 
@@ -119,6 +122,8 @@ struct Sala
         options.prepare = [this, project](const JobRequest &request, const CommandBus &current) {
             if (const auto *analyze = std::get_if<AnalyzeJob>(&request))
                 return analyses->prepare(*analyze);
+            if (const auto *import = std::get_if<ImportJob>(&request))
+                reading = juce::File(juce::String::fromUTF8(import->path.c_str())).getFileName().toStdString();
             auto prepared = media::prepareImportJob(request, current, project);
             if (auto *job = std::get_if<JobDefinition>(&prepared))
                 job->run = [this, read = std::move(job->run)](JobContext &context) -> JobOutcome {
@@ -134,6 +139,9 @@ struct Sala
             return prepared;
         };
         options.onChange = [this](const JobStatus &status) {
+            if (status.result)
+                if (const auto *imported = std::get_if<ImportResult>(&*status.result))
+                    files[imported->mediaId] = reading;
             // Closing cancels the analyses that are still open, which is announced too.
             if (analyses)
                 analyses->jobChanged(status);
@@ -163,9 +171,8 @@ struct Sala
             bus, *jobs, *playback, knowsEnergy ? static_cast<const SongAnalyses &>(*energy) : *analyses,
             [this] { ++changes; }, [this] { ++steps; },
             room::Rhythm{[this](const Id &mediaId) -> std::shared_ptr<const media::AudioAnalysis> {
-                             const auto queue = bus.snapshot().queue;
-                             const auto entry = std::ranges::find(queue, mediaId, &QueueEntry::mediaId);
-                             const auto tune = entry == queue.end() ? tunes.end() : tunes.find(entry->fileName);
+                             const auto file = files.find(mediaId);
+                             const auto tune = file == files.end() ? tunes.end() : tunes.find(file->second);
                              return knowsBeat && tune != tunes.end() ? tune->second.analysis : nullptr;
                          },
                          [this](const Id &mediaId, double speed) { return stretched(mediaId, speed) != nullptr; }});
@@ -980,6 +987,78 @@ TEST_CASE("Undo does not touch the song that plays, even if the app changed it a
     check({"c", "d"});
     REQUIRE(sala.redo().ok);
     check({"d", "c"});
+}
+
+TEST_CASE("Back in the song, the change on the beat comes again if there is time for its file", "[room][returns]")
+{
+    Sala sala;
+    sala.filesArrive = false;
+    sala.add({sala.beat("a.wav", 0.5f, 120), sala.beat("b.wav", 0.4f, 124)}, 2);
+    const auto planned = placed(sala);
+    const auto change = seconds(planned[1].start);
+    REQUIRE(planned[1].clip.speed != 1);
+    sala.play();
+    // The change would start in less than 2 s, and its file is not there.
+    sala.seek(change - 1.8);
+    sala.hearOnly(0.5f, 0.2);
+    const auto decided = placed(sala);
+    REQUIRE(decided[1].clip.speed == 1);
+    REQUIRE(decided[0].end - decided[1].start == crossfade);
+    sala.filesArrive = true;
+
+    SECTION("with time")
+    {
+        sala.seek(change - 6);
+        sala.hearOnly(0.5f, 1);
+        REQUIRE(placed(sala) == planned);
+        REQUIRE(sala.waitUntil([&] { return sala.stretched(planned[1].clip.mediaId, planned[1].clip.speed); }));
+        sala.hearOnly(0.5f, 4);
+        REQUIRE(placed(sala) == planned);
+    }
+    SECTION("without time")
+    {
+        const auto revision = sala.bus.revision();
+        sala.seek(change - 2.3);
+        sala.hearOnly(0.5f, 6);
+        REQUIRE(sala.bus.revision() == revision);
+        REQUIRE(sala.hearChange(0.5f, 0.4f, 6) > 0);
+    }
+    SECTION("and Next does not wait for it")
+    {
+        sala.seek(change - 6);
+        sala.hearOnly(0.5f, 1);
+        REQUIRE_FALSE(sala.room->next());
+        const auto next = placed(sala)[1];
+        REQUIRE(next.clip.speed == 1);
+        REQUIRE(next.clip.sourceOffsetSamples == 0);
+        REQUIRE_FALSE(next.bass);
+        REQUIRE(sala.hearChange(0.5f, 0.4f, 6) > 4);
+        REQUIRE(placed(sala)[1] == next);
+    }
+}
+
+TEST_CASE("Undo after Next brings back the whole change that was there before", "[room][returns]")
+{
+    Sala sala;
+    // The first one still sounds a little after its last beat, and the change on the beat leaves that out.
+    sala.add({sala.song("a.wav", 0.5f, sala.know("a.wav", 120, 48) + 0.4), sala.beat("b.wav", 0.4f, 124),
+              sala.beat("far.wav", 0.35f, 90)},
+             3);
+    const auto planned = placed(sala);
+    REQUIRE(planned[0].clip.lengthSamples < planned[0].fileSamples - rate / 4);
+    REQUIRE_FALSE(sala.room->move(sala.id("far"), std::nullopt));
+    // With this one the change starts later, so Next is pressed after the start of the other.
+    REQUIRE(placed(sala)[1].start > planned[1].start + 4 * rate);
+    sala.play();
+    sala.seek(seconds(planned[1].start) + 1);
+    REQUIRE_FALSE(sala.room->next());
+    REQUIRE(sala.hearChange(0.5f, 0.35f, 6) > 4);
+    REQUIRE_FALSE(sala.room->pause());
+    // The playback goes back to where the other song enters, before the point where Next was pressed.
+    REQUIRE(sala.undo().ok);
+    for (int i = 0; i < 5; ++i)
+        sala.turn();
+    REQUIRE(placed(sala) == planned);
 }
 
 TEST_CASE("The screen knows where each change starts, also when a song falls before the next one enters",

@@ -59,6 +59,8 @@ export type Playback = {
    * Próxima ends a song sooner. Missing until the engine tells the position, and then the bar takes the whole file.
    */
   length?: number
+  /** Where the change to the next song starts, in seconds since the start of this one. Without a next one, its end. */
+  change?: number
   /** Present from the start to the end of a transition. `song` is on its way out and `to` on its way in. */
   mix?: { to: Song, transition: CurrentTransition, elapsed: number, total: number }
 }

@@ -1528,9 +1528,10 @@
         "song": { "$ref": "#/$defs/RoomSong" },
         "startSample": { "$ref": "#/$defs/Index" },
         "endSample": { "$ref": "#/$defs/Index" },
+        "changeSample": { "$ref": "#/$defs/Index" },
         "mix": { "$ref": "#/$defs/RoomMix" }
       },
-      "required": ["state", "song", "startSample", "endSample"],
+      "required": ["state", "song", "startSample", "endSample", "changeSample"],
       "additionalProperties": false
     },
     "RoomNotice": {

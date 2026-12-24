@@ -27,8 +27,11 @@ export function screenKey(key: Key, onControl: boolean, { blocked, playback }: R
 export const seekWaits = ({ playback, queue }: { playback?: { mix?: object }, queue: { blocked?: string }[] }) =>
   !!playback?.mix || !!queue[0]?.blocked
 
-/** How far a jump goes. The rest is left so that the change is heard, and the last song does not stop at once. */
-export const lastPoint = (seconds: number) => Math.max(0, seconds - 5)
+/**
+ * How far a jump goes. The rest is left so that the change is heard, and the last song does not stop at once. A change
+ * on the beat starts sooner, and in the 2 seconds before any change nothing can be different.
+ */
+export const lastPoint = (seconds: number, change = seconds) => Math.max(0, Math.min(seconds - 5, change - 2))
 
 /** The point a key asks for, in seconds. Near the end of the song, going forward does nothing. */
 export function seekKey({ key, ctrlKey, altKey, metaKey }: Key, now: number, last: number) {

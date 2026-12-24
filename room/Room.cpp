@@ -1,4 +1,5 @@
 #include "Room.h"
+#include "Changes.h"
 #include "Timeline.h"
 #include "Utf8.h"
 
@@ -22,6 +23,11 @@ constexpr auto kNextIsBeingRead = "A próxima música ainda está sendo lida.";
 // The windows of the analysis have half a second, so the real end is up to that much earlier. By then the next song
 // already covers it. mix/QueueOrder.cpp uses the same level for silence.
 constexpr double kSilenceDbfs = -60;
+
+// How many changes mix/ builds in one go. Each takes about 1 ms, and nothing may hold the window for more than 10. When
+// the first of 100 songs changes, the speed of all the others may change too, and then the rest waits for the next
+// updates.
+constexpr int kBuiltAtOnce = 5;
 
 std::filesystem::path toPath(const std::string &utf8)
 {
@@ -74,6 +80,8 @@ struct Room::Impl
         std::vector<Id> passedBy{};
         // Where Next was pressed, in samples since the start of the song. It was cut short from then on.
         std::optional<std::int64_t> skippedAt{};
+        // The ones that the app gave it. Any other came from a command.
+        std::vector<double> speeds{1};
     };
     struct Read
     {
@@ -100,8 +108,11 @@ struct Room::Impl
         // What the commands lead to.
         std::vector<QueueEntry> queue;
         Timeline mix;
+        // The songs from this one on are where the app wants them.
+        std::size_t kept = 0;
         // Songs that were not read in time, each with one that goes ahead of it.
         std::vector<std::pair<Id, Id>> late;
+        std::optional<NextChange> next;
         // More changes than the times of the songs.
         bool structural = false;
     };
@@ -139,8 +150,12 @@ struct Room::Impl
     // The sound stopped only because the next file is still being read, so it comes back by itself.
     bool waiting = false;
     Id waitingNotice;
-    // An analysis ended, and the end of some song may be known now.
+    // An analysis ended, and the end or the beat of some song may be known now.
     bool analysesChanged = false;
+    // Some changes on the beat were left for the next update.
+    bool unfinished = false;
+    // What was decided about the next change of songs.
+    std::optional<NextChange> next;
     // The songs that had started at the last update, to notice when an undo takes one of them out.
     Timeline started;
     State published;
@@ -150,12 +165,14 @@ struct Room::Impl
     mutable std::optional<std::uint64_t> projectRevision;
     mutable ProjectSnapshot snapshot;
     mutable Timeline mixNow;
+    Changes changes;
     std::optional<HistoryKey> historyKey;
     std::optional<std::string> undoBlocked, redoBlocked;
 
     Impl(CommandBus &b, JobManager &j, Transport &t, const SongAnalyses &a, std::function<void()> c,
-         std::function<void()> p)
-        : bus(b), jobs(j), transport(t), analyses(a), changed(std::move(c)), progressed(std::move(p))
+         std::function<void()> p, Rhythm r)
+        : bus(b), jobs(j), transport(t), analyses(a), changed(std::move(c)), progressed(std::move(p)),
+          changes(std::move(r))
     {
     }
 
@@ -217,17 +234,21 @@ struct Room::Impl
     // The song that is heard, or the one coming in during a change. Only for a timeline with songs.
     static std::size_t currentIndex(const Timeline &timeline, std::int64_t now)
     {
-        const auto next = std::ranges::upper_bound(timeline.songs, now, {}, &PlacedSong::start);
-        return next == timeline.songs.begin() ? 0 : static_cast<std::size_t>(next - timeline.songs.begin()) - 1;
+        return std::max<std::size_t>(songsUntil(timeline, now), 1) - 1;
     }
-    // The end of the change that brought this song in, or nothing if it is over. In the last thirtieth, the song that
-    // leaves is 30 dB below its level, and for the person the next one already plays alone.
+    static TransitionType typeOf(const PlacedSong &leaving)
+    {
+        return leaving.transition ? leaving.transition->type : TransitionType::Crossfade;
+    }
+    // The end of the change that brought this song in, or nothing if it is over. In the last thirtieth of a crossfade,
+    // the song that leaves is 30 dB below its level, and for the person the next one already plays alone.
     static std::optional<std::int64_t> changeEnd(const Timeline &timeline, std::size_t index, std::int64_t now)
     {
         if (index == 0)
             return {};
-        const auto start = timeline.songs[index].start, end = timeline.songs[index - 1].end;
-        const auto shown = end - (end - start) / 30;
+        const auto &leaving = timeline.songs[index - 1];
+        const auto start = timeline.songs[index].start, end = leaving.end;
+        const auto shown = typeOf(leaving) == TransitionType::Crossfade ? end - (end - start) / 30 : end;
         return now < shown ? std::optional(shown) : std::nullopt;
     }
 
@@ -284,22 +305,46 @@ struct Room::Impl
         song.fileSamples = item.durationSamples;
         // The history may lead to before the song was put in the mix, and its curves came after that.
         if (const auto now = std::ranges::find(timeline().songs, known.clipId, clipId); now != timeline().songs.end())
+        {
+            song.clip = now->clip;
             soundLike(song, *now);
+        }
         return song;
     }
 
+    // Whether only the app made the two sound different. Then no step of the person is behind it.
+    bool onlyAppChanged(const PlacedSong &a, const PlacedSong &b)
+    {
+        const auto &speeds = memory[a.entryId].speeds;
+        return changes.enabled() && contains(speeds, a.clip.speed) && contains(speeds, b.clip.speed) &&
+               sameBesidesChanges(a, b, timeline());
+    }
+
+    Guide guideFor(const Timeline &before, const PlacedSong *lastSettled, const Moment &when)
+    {
+        return {changes.enabled() ? &changes : nullptr, &before,
+                lastSettled && memory[lastSettled->entryId].skippedAt && !isBackBeforeSkip(*lastSettled, when)};
+    }
+
     // The one place that compares the queue with the mix. The first `keep` songs of `heard` stay as they are, and all
-    // the others follow them in the order of `queue`, which has the entries of `from`.
+    // the others follow them in the order of `queue`, which has the entries of `from`. `built` is how many changes on
+    // the beat may be built.
     Plan bring(const ProjectSnapshot &from, std::vector<QueueEntry> queue, const Timeline &heard, std::size_t keep,
-               const Moment &when)
+               const Moment &when, int built = kBuiltAtOnce)
     {
         const auto before = readTimeline(from);
-        Plan plan{{}, {}, {before.sampleRate, before.bpm, heard.songs}, {}};
+        Plan plan{{}, {}, {before.sampleRate, before.bpm, heard.songs}, keep, {}, {}};
         plan.mix.songs.resize(keep);
-        // The app only chose their place. How they sound is what a command asked for, and the history takes it back.
+        // The app only chose their place and their changes. The rest of how they sound is what a command asked for, and
+        // the history takes it back.
         for (auto &song : plan.mix.songs)
             if (const auto was = std::ranges::find(before.songs, song.clip.id, clipId); was != before.songs.end())
-                soundLike(song, *was);
+            {
+                if (!onlyAppChanged(song, *was))
+                    soundLike(song, *was);
+                else if (&song == &plan.mix.songs.back())
+                    song.transition = was->transition;
+            }
         std::vector<Id> order;
         for (const auto &entry : from.queue)
             order.push_back(entry.id);
@@ -317,7 +362,9 @@ struct Room::Impl
             }
             return false;
         });
-        arrange(plan.mix, keep, when, musicEnd());
+        changes.allow(built);
+        plan.next = arrange(plan.mix, keep, when, musicEnd(),
+                            guideFor(before, keep > 0 ? &heard.songs[keep - 1] : nullptr, when));
         // A song whose turn came goes ahead of the ones that were not read in time.
         for (std::size_t i = 0, settled = std::max(keep, settledSongs(plan.mix, moment())); i < settled; ++i)
         {
@@ -367,11 +414,19 @@ struct Room::Impl
         return plan;
     }
 
-    void remember(const std::vector<std::pair<Id, Id>> &late)
+    // The project is now, or is about to be, like the plan says.
+    void remember(const Plan &plan)
     {
-        for (const auto &[song, ahead] : late)
+        for (const auto &[song, ahead] : plan.late)
             if (auto &passed = memory[song].passedBy; !contains(passed, ahead))
                 passed.push_back(ahead);
+        for (auto i = plan.kept; i < plan.mix.songs.size(); ++i)
+        {
+            const auto &song = plan.mix.songs[i];
+            if (auto &speeds = memory[song.entryId].speeds; !contains(speeds, song.clip.speed))
+                speeds.push_back(song.clip.speed);
+        }
+        unfinished = changes.unfinished();
     }
 
     // The playback jumped back to before the point where Next was pressed, so the song goes on to its own end again.
@@ -386,32 +441,60 @@ struct Room::Impl
     bool follow()
     {
         const auto when = moment();
-        const auto settled = settledSongs(timeline(), when);
+        const auto settled = settledToFollow(when);
         const auto isBack = [&](const PlacedSong &song) { return isBackBeforeSkip(song, when); };
-        const bool wentBack = std::ranges::any_of(timeline().songs, isBack);
-        if (!wentBack && !analysesChanged && followed == std::pair(bus.revision(), settled))
+        // Changes that were already decided may have time again.
+        const bool wentBack = (followed && settled < followed->second) || std::ranges::any_of(timeline().songs, isBack);
+        const bool decided = !next || next->onBeat == next->canBeOnBeat(changes, when, timeline().sampleRate);
+        if (!wentBack && !analysesChanged && !unfinished && decided && followed == std::pair(bus.revision(), settled))
             return true;
         for (const auto &entry : project().queue)
             if (auto &known = memory[entry.id];
                 !entry.mediaId && known.mediaId.empty() && known.path.empty() && !std::exchange(known.gone, true))
                 show(Notice::Tone::Error, "Retiramos " + entry.fileName +
                                               " da fila porque não sabemos onde está o arquivo. Adicione de novo.");
-        // A song that was cut short stays like that in arrange(), unless it gets its length back here.
+        // A song that was cut short stays like that in arrange(), unless it gets its length back here. If the song
+        // after it already entered, an undo has changed how they meet, and that end is the right one.
         auto heard = timeline();
-        for (auto &song : heard.songs)
-            if (isBack(song))
-                song.clip.lengthSamples = song.fileSamples;
+        if (settled > 0 && isBack(heard.songs[settled - 1]))
+            heard.songs[settled - 1].clip.lengthSamples = heard.songs[settled - 1].fileSamples;
         const auto plan = bring(project(), project().queue, heard, settled, when);
-        if ((plan.structural || analysesChanged || wentBack) && !plan.commands.empty() &&
+        // What cannot wait for the changes that are still to be built.
+        const bool now = plan.structural || wentBack || (plan.next && plan.next->onBeat != isNextOnBeat(settled));
+        const bool later = analysesChanged || unfinished;
+        // A record alone would only make the project look different from the saved one.
+        const bool isHeard = std::ranges::any_of(plan.commands, [](const Command &command) {
+            return !std::holds_alternative<SetTransitionInfoCommand>(command) &&
+                   !std::holds_alternative<RemoveTransitionInfoCommand>(command);
+        });
+        if ((now || (later && !changes.unfinished())) && isHeard &&
             !bus.executeAutomaticGroup("Montar a mixagem", plan.commands).ok)
             return false;
         for (const auto &song : heard.songs)
             if (isBack(song))
                 memory[song.entryId].skippedAt.reset();
-        remember(plan.late);
+        remember(plan);
+        next = plan.next;
         analysesChanged = false;
-        followed = {bus.revision(), settledSongs(timeline(), when)};
+        followed = {bus.revision(), settledToFollow(when)};
         return true;
+    }
+    // The songs that follow() leaves where they are. When the next one is about to enter and its file is not ready, a
+    // change of plans is better than silence.
+    std::size_t settledToFollow(const Moment &when) const
+    {
+        const auto &songs = timeline().songs;
+        const auto settled = settledSongs(timeline(), when);
+        if (!changes.enabled() || settled < 2 || changeStart(timeline(), settled - 1) <= when.now)
+            return settled;
+        const auto &clip = songs[settled - 1].clip;
+        return changes.canPlay(clip.mediaId, clip.speed) ? settled : settled - 1;
+    }
+    // Whether the project has the change after this many songs on the beat.
+    bool isNextOnBeat(std::size_t settled) const
+    {
+        const auto &songs = timeline().songs;
+        return settled > 0 && settled < songs.size() && isOnBeat(songs[settled - 1].transition);
     }
 
     // Edits of the person.
@@ -424,7 +507,7 @@ struct Room::Impl
         plan.commands.insert(plan.commands.begin(), std::move(first));
         if (const auto result = bus.executeGroup(label, plan.commands); !result.ok)
             return CommandError{result.error->code, "Não foi possível mudar a fila agora. Tente de novo."};
-        remember(plan.late);
+        remember(plan);
         return {};
     }
 
@@ -640,6 +723,8 @@ struct Room::Impl
             std::ranges::sort(shown.tracks, {}, &Track::id);
             for (auto &track : shown.tracks)
                 std::ranges::sort(track.automation, {}, &AutomationCurve::param);
+            if (changes.enabled())
+                std::erase_if(shown.transitions, std::not_fn(isOnBeat));
             std::ranges::sort(shown.transitions, {}, &Transition::id);
             return shown;
         };
@@ -648,7 +733,8 @@ struct Room::Impl
 
     // What to do about an undo or a redo that leads from the project of now to `proposed`. `verb` ends the sentence for
     // the button that was pressed.
-    HistoryDecision decide(const ProjectSnapshot &proposed, const std::string &verb, Plan &plan)
+    HistoryDecision decide(const ProjectSnapshot &proposed, const std::string &verb, Plan &plan,
+                           int built = kBuiltAtOnce)
     {
         auto when = moment();
         const auto &mix = timeline();
@@ -676,7 +762,7 @@ struct Room::Impl
             // With the sound paused, even a song that was heard can leave. The playback then goes back to that point.
             when = {};
         }
-        plan = bring(proposed, queue, mix, kept, when);
+        plan = bring(proposed, queue, mix, kept, when, built);
         decision.automaticCommands = plan.commands;
         decision.skip = looksTheSame(proposed, plan);
         return decision;
@@ -687,7 +773,7 @@ struct Room::Impl
         Plan plan;
         auto decision = decide(proposed, "desfazer.", plan);
         if (!decision.refusal && !decision.skip)
-            remember(plan.late);
+            remember(plan);
         return decision;
     }
 
@@ -704,7 +790,8 @@ struct Room::Impl
             blocked = "Nada para " + verb;
             return [this, &blocked, verb](const ProjectSnapshot &, const ProjectSnapshot &proposed) {
                 Plan plan;
-                auto decision = decide(proposed, verb, plan);
+                // The changes of the mix of now are already built, and any other mix looks different anyway.
+                auto decision = decide(proposed, verb, plan, 0);
                 if (!decision.skip)
                     blocked = std::exchange(decision.refusal, "Only looking");
                 return decision;
@@ -863,16 +950,21 @@ struct Room::Impl
         {
             const auto current = currentIndex(mix, when.now);
             const auto &song = mix.songs[current];
+            const auto startOf = [&](std::size_t index) {
+                return index < mix.songs.size() ? changeStart(mix, index) : mix.songs.back().end;
+            };
             auto &playback = now.playback.emplace();
             playback.state = waiting ? Transport::State::playing : transport.status().state;
             playback.song = describe(song);
             playback.startSample = song.start;
             playback.endSample = song.end;
+            playback.changeSample = startOf(current + 1);
             auto played = current;
             if (const auto end = changeEnd(mix, current, when.now))
             {
                 const auto &leaving = mix.songs[--played];
-                playback.mix = {playback.song, song.start, *end};
+                playback.changeSample = startOf(current);
+                playback.mix = {playback.song, playback.changeSample, *end, typeOf(leaving)};
                 playback.song = describe(leaving);
                 playback.startSample = leaving.start;
                 playback.endSample = leaving.end;
@@ -898,8 +990,9 @@ struct Room::Impl
 };
 
 Room::Room(CommandBus &bus, JobManager &jobs, Transport &transport, const SongAnalyses &analyses,
-           std::function<void()> changed, std::function<void()> progressed, Rhythm)
-    : impl_(std::make_unique<Impl>(bus, jobs, transport, analyses, std::move(changed), std::move(progressed)))
+           std::function<void()> changed, std::function<void()> progressed, Rhythm rhythm)
+    : impl_(std::make_unique<Impl>(bus, jobs, transport, analyses, std::move(changed), std::move(progressed),
+                                   std::move(rhythm)))
 {
 }
 Room::~Room() = default;
@@ -954,12 +1047,16 @@ std::optional<CommandError> Room::next()
         return refused(*reason);
     auto next = impl_->timeline();
     const auto settled = settledSongs(next, when);
-    skipToNext(next, settled, when, impl_->musicEnd());
+    auto guide = impl_->guideFor(impl_->timeline(), nullptr, when);
+    guide.skipped = true;
+    impl_->changes.allow(kBuiltAtOnce);
+    skipToNext(next, settled, when, impl_->musicEnd(), guide);
     // Not an edit: undo takes back the last thing that the person did to the queue, and this was already heard.
     if (!impl_->bus.executeAutomaticGroup("Ir para a próxima", commandsBetween(impl_->timeline(), next)).ok)
         return CommandError{ErrorCode::InternalError, "Não foi possível trocar de música agora. Tente de novo."};
     const auto &song = next.songs[settled - 1];
     impl_->memory[song.entryId].skippedAt = when.now - song.start;
+    impl_->unfinished = impl_->changes.unfinished();
     return std::nullopt;
 }
 std::optional<CommandError> Room::move(const Id &song, const std::optional<Id> &after)
