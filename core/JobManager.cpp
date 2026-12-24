@@ -448,6 +448,8 @@ JobManager::StartResult JobManager::start(const JobRequest &request)
         auto prepared = impl_->options.prepare(request, *impl_->bus);
         if (auto *error = std::get_if<JobError>(&prepared))
             return std::move(*error);
+        if (auto *id = std::get_if<Id>(&prepared))
+            return std::move(*id);
         return start(std::get<JobDefinition>(std::move(prepared)));
     }
     catch (const std::exception &e)
@@ -478,7 +480,8 @@ JobManager::StartResult JobManager::start(JobDefinition definition)
         auto &queue = impl_->queueOf(!definition.background ? Lane::Normal
                                      : definition.urgent    ? Lane::Urgent
                                                             : Lane::Background);
-        // The automatic jobs are always the last ones of the queue, so only they can be overtaken.
+        // What someone asked for goes ahead of what the app started by itself. After a runFirst() that may be ahead of
+        // an older request too, until the next runFirst().
         const auto place = definition.automatic ? queue.end() : std::ranges::find(queue, true, &QueuedJob::automatic);
         queue.insert(place, QueuedJob{id, ticket, std::move(definition.run), definition.automatic});
     }

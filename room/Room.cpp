@@ -1,5 +1,6 @@
 #include "Room.h"
 #include "Timeline.h"
+#include "Utf8.h"
 
 #include <algorithm>
 #include <filesystem>
@@ -380,10 +381,10 @@ struct Room::Impl
     }
 
     // The import is the step of the person, and this one goes with it when it is undone.
-    void place(const File &file, const Id &mediaId)
+    void place(const File &file, const ImportResult &imported)
     {
         const auto snapshot = bus.snapshot();
-        const auto media = std::ranges::find(snapshot.media, mediaId, &MediaItem::id);
+        const auto media = std::ranges::find(snapshot.media, imported.mediaId, &MediaItem::id);
         if (media == snapshot.media.end())
             return;
         const auto when = moment();
@@ -391,9 +392,10 @@ struct Room::Impl
         auto next = timeline();
         PlacedSong song;
         song.clip.id = file.id;
-        song.clip.mediaId = mediaId;
+        song.clip.mediaId = media->id;
         song.trackId = generateId();
         song.name = media->title.empty() ? file.name() : media->title;
+        song.volumeDb = imported.gainDb;
         song.fileSamples = media->durationSamples;
         const auto index = placeOf(file, next, settled);
         next.songs.insert(next.songs.begin() + static_cast<std::ptrdiff_t>(index), std::move(song));
@@ -421,7 +423,7 @@ struct Room::Impl
         files.erase(read);
         if (const auto *imported = status.result ? std::get_if<ImportResult>(&*status.result) : nullptr)
         {
-            place(file, imported->mediaId);
+            place(file, *imported);
             follow(order);
             // Too late to stop reading it. Taking it out now is the step that the person can undo.
             if (file.unwanted)
@@ -555,8 +557,8 @@ struct Room::Impl
         return transport.play();
     }
 
-    // With the sound paused, an undo may take out what was heard. The playback goes to the first song that is
-    // different.
+    // With the sound paused, an undo may take out what was heard. The playback goes back to the first song that is
+    // different, and never forward.
     void followHistory()
     {
         const auto &mix = timeline();
@@ -571,8 +573,8 @@ struct Room::Impl
         }
         const auto same = sameStart(started, mix, started.songs.size());
         auto place = std::min(status.sample, mix.songs.back().end);
-        if (same < started.songs.size())
-            place = same < mix.songs.size() ? mix.songs[same].start : mix.songs.back().end;
+        if (same < started.songs.size() && same < mix.songs.size())
+            place = std::min(place, mix.songs[same].start);
         if (place != status.sample)
             transport.seek(place);
     }
@@ -679,8 +681,27 @@ void Room::add(const std::vector<std::string> &paths)
 {
     const auto queued = impl_->queue(impl_->moment()).size();
     const auto fit = std::min(paths.size(), maxQueued - std::min(maxQueued, queued));
+    std::vector<std::string> unreadable;
     for (std::size_t i = 0; i < fit; ++i)
-        impl_->files.push_back({generateId(), paths[i]});
+        // Windows accepts names with half of an emoji, which no other part of the app can open or show.
+        if (internal::isValidUtf8Text(paths[i]))
+            impl_->files.push_back({generateId(), paths[i]});
+        else
+            unreadable.push_back(paths[i]);
+    if (!unreadable.empty())
+    {
+        auto name = unreadable.front().substr(unreadable.front().find_last_of("/\\") + 1);
+        // What comes before the symbol is enough to recognize the file.
+        const bool cut = !internal::isValidUtf8Text(name);
+        while (!internal::isValidUtf8Text(name))
+            name.pop_back();
+        const auto others = unreadable.size() - 1;
+        impl_->show(Notice::Tone::Error,
+                    "“" + name + (cut ? "…”" : "”") +
+                        (others == 0 ? " ficou" : " e mais " + std::to_string(others) + " ficaram") +
+                        " de fora porque o nome do arquivo ou da pasta tem um símbolo que não dá para ler. Mude o " +
+                        "nome e adicione de novo.");
+    }
     // Without how many: the search in a folder stops at the limit, so the number would be wrong.
     if (fit < paths.size())
         impl_->show(Notice::Tone::Warning, "Por enquanto, a fila aceita até " + std::to_string(maxQueued) +

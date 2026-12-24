@@ -60,7 +60,7 @@ Regras dos blocos:
 
 ## Volume de cada música (`Loudness.h`)
 
-Duas músicas com o mesmo pico podem soar com volumes bem diferentes. Para que todas toquem na mesma altura, `LoudnessMeter` mede o volume como o ouvido percebe, em **LUFS**, e `gainToTarget` diz quantos dB pôr no volume fixo da faixa para chegar ao alvo de **−14 LUFS** (`kTargetLufs`). Quem aplica o ganho é a montagem da mixagem, não este módulo.
+Duas músicas com o mesmo pico podem soar com volumes bem diferentes. Para que todas toquem na mesma altura, `LoudnessMeter` mede o volume como o ouvido percebe, em **LUFS**, e `gainToTarget` diz quantos dB pôr no volume fixo da faixa para chegar ao alvo de **−14 LUFS** (`kTargetLufs`). A importação mede enquanto grava o WAV e devolve o ganho em `ImportResult::gainDb`. Quem o aplica é a Sala, ao montar a música ([ADR 0010](../docs/adr/0010-fila-da-sala.md)).
 
 A conta é a da norma [ITU-R BS.1770-4](https://www.itu.int/rec/R-REC-BS.1770-4-201510-S/en): um filtro dá menos peso aos graves e mais aos agudos, como o ouvido, e a música é medida em blocos de 400 ms, um a cada 100 ms. Ficam de fora os blocos em silêncio (−70 LUFS ou menos) e os que estão 10 LU ou mais abaixo da média, para que uma introdução baixa não mude o resultado. Os testes usam os sinais da EBU Tech 3341, com a tolerância dela (0,1 LU).
 
@@ -192,7 +192,7 @@ A pasta deve ser só deste cache. Ela pode ser apagada a qualquer momento: o que
 
 ## Preparo das músicas em outra velocidade (`ProjectStretches.h`)
 
-`ProjectStretches` cuida das músicas em outra velocidade de um projeto aberto. Ele lê no projeto quais músicas e velocidades os clipes têm, prepara as que tocam antes e segura os arquivos até elas serem ouvidas. Não escolhe músicas nem velocidades: isso é de `mix/`. **Ainda não está ligado ao app nem ao motor**, o que vem na segunda parte da #69.
+`ProjectStretches` cuida das músicas em outra velocidade de um projeto aberto. Ele lê no projeto quais músicas e velocidades os clipes têm, prepara as que tocam antes e segura os arquivos até elas serem ouvidas. Não escolhe músicas nem velocidades: isso é de `mix/`. No app, `App` o liga ao motor: `find` responde ao `FindStretched`, e `onChange` chama `PlaybackSession::stretchedChanged`.
 
 **Como usar.** Crie um por projeto, depois de abrir. Destrua antes de trocar de projeto e antes do `JobManager`, mas depois do motor que usa `find`. O destrutor pede para os preparos pararem e não espera por eles.
 
@@ -208,6 +208,7 @@ A pasta deve ser só deste cache. Ela pode ser apagada a qualquer momento: o que
 
 - Uma velocidade só é preparada quando dois `update` seguidos a encontram no projeto. Assim, arrastar a velocidade não começa um preparo por movimento.
 - O preparo que não serve mais a nenhum clipe a ser ouvido é cancelado e não deixa restos. O que já está em andamento e ainda serve termina, mesmo que outras músicas passem à frente. A nova próxima espera por ele, cerca de 4 s em uma música de 4 minutos.
+- Pedir uma música que já está na fila ou em andamento devolve o mesmo trabalho, sem recomeçar.
 - A música que falhou, ou que alguém cancelou, só é tentada de novo a pedido (`stretch_media`, no [contrato](../contract/README.md#músicas-em-outra-velocidade)), quando sai do projeto e volta, ou ao reabrir.
 - Um arquivo apagado por fora é refeito sozinho. Cada `update` confere um dos arquivos seguros. Um arquivo que foi alterado, e não apagado, só é percebido no próximo preparo.
 

@@ -20,6 +20,8 @@ struct PlacedSong
     Clip clip;
     Id trackId;
     std::string name, artist;
+    // Of the track. Every song comes in with the volume that makes it as loud as the others (RF-05).
+    double volumeDb = 0;
     // Of the whole file, even if the clip ends before it.
     std::int64_t fileSamples = 0;
     // Where it is heard, in samples of the project. The end is exclusive.

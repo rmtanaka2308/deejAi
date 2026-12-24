@@ -1,5 +1,7 @@
 #pragma once
 
+#include "Loudness.h"
+
 #include <cstdint>
 #include <filesystem>
 #include <functional>
@@ -56,6 +58,8 @@ struct DecodedMediaInfo
     int sampleRate = 0;
     int channels = 0;
     std::int64_t durationSamples = 0;
+    // Of the whole WAV.
+    Loudness loudness;
 
     int sourceSampleRate = 0;
     int sourceChannels = 0;

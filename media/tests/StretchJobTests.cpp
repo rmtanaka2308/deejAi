@@ -693,6 +693,38 @@ TEST_CASE("A song that cannot be prepared says why once, and the others go on", 
     }
 }
 
+TEST_CASE("Asking for a song that is already on its way answers with the same preparation", "[stretchJobs]")
+{
+    const ScopedTempDir temp("stretch_jobs_again");
+    Session session(temp.path() / "project");
+    session.pauseHalfway = true;
+    const std::vector songs{session.place(session.addSong(300), 0, 1.1).song,
+                            session.place(session.addSong(400), 2, 1.1).song};
+    session.waitHalfWritten();
+    REQUIRE(session.preparations.size() == 2);
+    const auto first = session.preparations[0]["id"].str(), second = session.preparations[1]["id"].str();
+    const auto ask = [&](const Song &song) { return session.ok(Session::stretchRequest(song))["jobId"].str(); };
+    // The first one is running and the second one waits for it.
+    CHECK(ask(songs[0]) == first);
+    CHECK(ask(songs[1]) == second);
+    session.look(5);
+    REQUIRE(session.preparations.size() == 2);
+    CHECK(session.preparations[0]["state"].str() == "running");
+    CHECK(session.preparations[0]["cancellable"].boolean());
+    CHECK(session.preparations[1]["state"].str() == "queued");
+
+    // One that was told to stop does not count, even before it stops.
+    session.ok({{"op", "cancelJob"}, {"jobId", first}});
+    CHECK(session.preparations[0]["state"].str() == "running");
+    const auto again = ask(songs[0]);
+    CHECK(again != first);
+    CHECK(ask(songs[0]) == again);
+    session.pauseHalfway = false;
+    session.waitReady({songs[0], songs[1]});
+    REQUIRE(session.preparations.size() == 3);
+    CHECK(session.preparations[0]["state"].str() == "cancelled");
+}
+
 TEST_CASE("Replacing or closing the project stops its preparations and mixes nothing up", "[stretchJobs]")
 {
     const ScopedTempDir temp("stretch_jobs_close");

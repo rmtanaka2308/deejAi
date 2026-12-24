@@ -29,6 +29,8 @@ No teste com seno de 125 Hz, pico de 0,5 e salto entre fases opostas, o maior de
 
 A `PlaybackSession` liga o motor ao barramento: aplica uma cópia do projeto a cada mudança, sempre na thread de mensagens, e abre a saída padrão com o `AudioOutput`. Ela implementa o `Transport` de `core/`, que a ponte do contrato usa para tocar, pausar, parar, saltar e ler o estado. Sem placa de som, recusa tocar e informa `outputReady` falso até uma placa aparecer. Se o motor rejeitar um retrato, ela fecha a saída, como o motor pede, e a reabre quando um retrato seguinte for aceito. O projeto não pode ser trocado enquanto a sessão existir.
 
+Ela repassa ao motor a função `FindStretched`, das [músicas em outra velocidade](#músicas-em-outra-velocidade). Quando essa função tiver respostas novas para o mesmo projeto, chame `stretchedChanged()`, uma vez para todos os arquivos que ficaram prontos juntos.
+
 ## Mídia
 
 O resolvedor entrega um caminho absoluto. A conversão para o JUCE usa UTF-8. WAV ausente, ilegível ou fora da taxa do projeto deixa em silêncio só os clipes afetados. Consulte `mediaStatus(id)`.

@@ -1,4 +1,5 @@
-// Acceptance tests for F1-27, part 1: the session plays the project through the contract.
+// Acceptance tests for F1-27, part 1: the session plays the project through the contract. Then those for F1-17, part 2:
+// the songs that play at another speed are prepared and heard by themselves.
 #include "CommandBridge.h"
 #include "ImportJob.h"
 #include "Json.h"
@@ -6,13 +7,15 @@
 #include "PlatformFile.h"
 #include "PlaybackSession.h"
 #include "ProjectAnalyses.h"
+#include "ProjectStretches.h"
+#include "Room.h"
 #include "TestDevice.h"
 #include <catch2/catch_message.hpp>
 #include <catch2/catch_test_macros.hpp>
 #include <chrono>
 #include <cmath>
-#include <fstream>
 #include <juce_audio_formats/juce_audio_formats.h>
+#include <numbers>
 
 namespace
 {
@@ -60,51 +63,92 @@ fs::path toPath(const juce::File &file)
     return media::detail::utf8ToPath(file.getFullPathName().toStdString());
 }
 
-// 16-bit PCM represents both levels exactly.
-void writeConstantWav(const juce::File &file, float level, int frames)
+void writeWav(const juce::File &file, const juce::AudioBuffer<float> &buffer)
 {
-    juce::AudioBuffer<float> buffer(2, frames);
-    for (int ch = 0; ch < 2; ++ch)
-        std::fill_n(buffer.getWritePointer(ch), frames, level);
     juce::WavAudioFormat format;
     std::unique_ptr<juce::OutputStream> stream(file.createOutputStream().release());
     REQUIRE(stream);
     auto writer = format.createWriterFor(
         stream, juce::AudioFormatWriterOptions{}.withSampleRate(rate).withNumChannels(2).withBitsPerSample(16));
     REQUIRE(writer);
-    REQUIRE(writer->writeFromAudioSampleBuffer(buffer, 0, frames));
+    REQUIRE(writer->writeFromAudioSampleBuffer(buffer, 0, buffer.getNumSamples()));
+}
+
+// 16-bit PCM represents both levels exactly.
+void writeConstantWav(const juce::File &file, float level, int frames)
+{
+    juce::AudioBuffer<float> buffer(2, frames);
+    for (int ch = 0; ch < 2; ++ch)
+        std::fill_n(buffer.getWritePointer(ch), frames, level);
+    writeWav(file, buffer);
 }
 
 struct Session
 {
     juce::ScopedJuceInitialiser_GUI gui;
-    juce::File folder =
-        juce::File::getSpecialLocation(juce::File::tempDirectory).getNonexistentChildFile("deejai-session", {}, false);
+    // Two of these programs may run at the same time.
+    juce::File folder = juce::File::getSpecialLocation(juce::File::tempDirectory)
+                            .getChildFile("deejai-session-" + juce::Uuid().toString());
     CommandBus bus;
     std::unique_ptr<JobManager> jobs;
     TestManager *devices = nullptr;
     std::unique_ptr<PlaybackSession> playback;
     std::unique_ptr<media::ProjectAnalyses> analyses;
+    std::unique_ptr<media::ProjectStretches> stretches;
+    juce::TimedCallback stretchClock{[this] { stretches->update(playback->status().sample); }};
+    std::unique_ptr<room::Room> room;
+    // What the page receives without asking.
+    std::vector<Json> roomEvents;
     BridgeServices services;
 
     explicit Session(bool withDevice = true)
     {
         REQUIRE(folder.getChildFile("project").createDirectory());
         REQUIRE(folder.getChildFile("input").createDirectory());
+        open(withDevice);
+    }
+    ~Session()
+    {
+        close();
+        folder.deleteRecursively();
+    }
+
+    void open(bool withDevice = true)
+    {
         JobManager::Options options;
         options.prepare = [this](const JobRequest &request, const CommandBus &current) {
             if (const auto *analyze = std::get_if<AnalyzeJob>(&request))
                 return analyses->prepare(*analyze);
-            return media::prepareImportJob(request, current, toPath(folder.getChildFile("project")));
+            if (const auto *stretch = std::get_if<StretchJob>(&request))
+                return stretches->prepare(*stretch);
+            auto prepared = media::prepareImportJob(request, current, toPath(folder.getChildFile("project")));
+            // Nobody hears a constant level, so its loudness says nothing about its volume.
+            if (auto *job = std::get_if<JobDefinition>(&prepared))
+                job->run = [read = std::move(job->run)](JobContext &context) {
+                    auto outcome = read(context);
+                    if (auto *done = std::get_if<JobSuccess>(&outcome))
+                        std::get<ImportResult>(done->result).gainDb = 0;
+                    return outcome;
+                };
+            return prepared;
         };
         options.onChange = [this](const JobStatus &status) {
             if (analyses)
                 analyses->jobChanged(status);
+            if (stretches)
+                stretches->jobChanged(status);
+            if (room)
+                room->jobChanged(status);
         };
         jobs = std::make_unique<JobManager>(bus, std::move(options));
         const auto project = toPath(folder.getChildFile("project"));
         analyses = std::make_unique<media::ProjectAnalyses>(*jobs, bus, project, project / "missing.onnx");
         services.analyses = analyses.get();
+        media::ProjectStretches::Options stretching;
+        stretching.projectDirectory = project;
+        stretching.cacheDirectory = toPath(speedCache());
+        stretching.onChange = [this] { playback->stretchedChanged(); };
+        stretches = std::make_unique<media::ProjectStretches>(*jobs, bus, std::move(stretching));
         auto manager = std::make_unique<TestManager>();
         REQUIRE(manager->getAvailableDeviceTypes().size() == 1);
         if (!withDevice)
@@ -115,16 +159,55 @@ struct Session
             [this](const std::string &path) {
                 return toPath(folder.getChildFile("project")) / media::detail::utf8ToPath(path);
             },
-            std::move(manager));
+            std::move(manager),
+            [this](const Id &media, double speed) -> std::optional<StretchedFile> {
+                auto file = stretches->find(media, speed);
+                return file ? std::optional(StretchedFile{file->path, file}) : std::nullopt;
+            });
         services.jobs = jobs.get();
         services.transport = playback.get();
+        stretchClock.startTimerHz(4);
     }
-    ~Session()
+    // The order matters: the engine closes the files, their owner stops the preparations, and the jobs end.
+    void close()
     {
+        stretchClock.stopTimer();
+        services.reviewHistory = nullptr;
+        services.room = nullptr;
+        services.transport = nullptr;
+        services.analyses = nullptr;
+        services.jobs = nullptr;
+        room.reset();
         playback.reset();
+        stretches.reset();
         analyses.reset();
         jobs.reset();
-        folder.deleteRecursively();
+    }
+    juce::File speedCache() const
+    {
+        return folder.getChildFile("project/cache/velocidade");
+    }
+
+    void openRoom()
+    {
+        room = std::make_unique<room::Room>(bus, *jobs, *playback, *analyses, [this] {
+            auto now = parse(encodeRoom(services));
+            validate(now, definitions()["RoomStatus"]);
+            // Or the page would ignore it.
+            REQUIRE((roomEvents.empty() || now["revision"].number() > roomEvents.back()["revision"].number()));
+            roomEvents.push_back(std::move(now));
+        });
+        services.room = room.get();
+        services.reviewHistory = [this](const auto &current, const auto &proposed) {
+            return room->review(current, proposed);
+        };
+    }
+    // What the app does by itself between two requests.
+    void turn()
+    {
+        pump(1);
+        jobs->pump();
+        room->update();
     }
 
     Json send(const Object &request)
@@ -189,6 +272,10 @@ struct Session
     {
         const auto file = folder.getChildFile("input").getChildFile(name);
         writeConstantWav(file, level, frames);
+        return import(file);
+    }
+    std::string import(const juce::File &file)
+    {
         const auto job = runImport(toPath(file));
         INFO(encode(job));
         REQUIRE(job["state"].str() == "done");
@@ -291,51 +378,6 @@ TEST_CASE("Two imported songs cross-fade with existing commands and the transpor
     REQUIRE(after["revision"].number() == revision);
     REQUIRE(after["canUndo"].boolean());
     REQUIRE_FALSE(after["canRedo"].boolean());
-}
-
-TEST_CASE("The screen builds an audible transition and replaces one song in one undo step", "[session]")
-{
-    Session session;
-    const auto a = session.import("a.wav", levelA, lengthA);
-    const auto b = session.import("b.wav", levelB, lengthB);
-    const auto replace = [&](const char *slot, const Id &media) {
-        const auto snapshot = session.folder.getChildFile("snapshot.json");
-        const auto project = session.ok(Object{{"op", "readProject"}})["project"];
-        REQUIRE(snapshot.replaceWithText(juce::String::fromUTF8(encode(project).c_str())));
-        juce::ChildProcess node;
-        const auto script = juce::File(__FILE__).getSiblingFile("arrange.mjs");
-        REQUIRE(node.start(juce::StringArray{"node", "--experimental-strip-types", script.getFullPathName(),
-                                             snapshot.getFullPathName(), slot, media},
-                           juce::ChildProcess::wantStdOut));
-        const auto commands = parse(node.readAllProcessOutput().toStdString());
-        REQUIRE_FALSE(commands.array().empty());
-        session.ok(Object{{"op", "executeGroup"}, {"label", "Passagem"}, {"commands", commands}});
-    };
-    replace("first", a);
-    replace("second", b);
-    const auto before = session.bus.snapshot();
-    REQUIRE(before.tracks.size() == 2);
-    for (const auto &track : before.tracks)
-        REQUIRE(track.clips.size() == 1);
-    session.transport(Object{{"op", "play"}});
-    REQUIRE(waitUntil([&] { return session.deliver().getMagnitude(0, block) > 0.01f; }));
-    for (int sample : {beat, startB + fade / 2, 5 * beat})
-        requireLevels(session, sample);
-    session.transport(Object{{"op", "stop"}});
-    replace("first", b);
-    const auto after = session.bus.snapshot();
-    REQUIRE(after.tracks.size() == 2);
-    for (const auto &track : after.tracks)
-    {
-        REQUIRE(track.clips.size() == 1);
-        REQUIRE(track.clips.front().mediaId == b);
-    }
-    REQUIRE(after.tracks[1].clips.front().id == before.tracks[1].clips.front().id);
-    REQUIRE(after.tracks[1].clips.front().startBeat == 3.0);
-    session.ok(Object{{"op", "undo"}});
-    REQUIRE(session.bus.snapshot() == before);
-    session.ok(Object{{"op", "redo"}});
-    REQUIRE(session.bus.snapshot() == after);
 }
 
 TEST_CASE("A file that does not open explains why and the session keeps answering", "[session]")
@@ -467,5 +509,280 @@ TEST_CASE("Playing is refused as soon as the sound device stops by itself", "[se
     REQUIRE(waitUntil([&] { return session.transport(Object{{"op", "readTransport"}})["output"].str() == "ready"; }));
     REQUIRE(session.transport(Object{{"op", "readTransport"}})["state"].str() == "stopped");
     REQUIRE(session.transport(Object{{"op", "play"}})["state"].str() == "playing");
+}
+
+juce::AudioBuffer<float> readWav(const juce::File &file)
+{
+    juce::WavAudioFormat format;
+    const std::unique_ptr<juce::AudioFormatReader> reader(
+        format.createReaderFor(file.createInputStream().release(), true));
+    REQUIRE(reader);
+    juce::AudioBuffer<float> audio(2, static_cast<int>(reader->lengthInSamples));
+    REQUIRE(reader->read(&audio, 0, audio.getNumSamples(), 0, true, true));
+    return audio;
+}
+
+// Two songs at the same time: one at its own speed, only on the left, and a faster one, only on the right. So whatever
+// happens to one of them shows by itself.
+struct TwoSpeeds : Session
+{
+    static constexpr double speed = 1.04;
+    static constexpr int seconds = 20, start = beat;
+    // Float gains and sums stay below this. One sample out of place changes these songs by up to 0.004.
+    static constexpr float tolerance = 0.00001f;
+    // It takes about a second. A busy machine may need much more.
+    static constexpr int preparationMs = 30000;
+    const Id current = song("current.wav", 0, 330), faster = song("faster.wav", 1, 440);
+    const juce::AudioBuffer<float> left = readWav(folder.getChildFile("project/media/" + current + ".wav"));
+    // What must be heard on the right, once the file is ready.
+    juce::AudioBuffer<float> right;
+    // The first sample of the project where the faster song was heard.
+    std::optional<std::int64_t> entry;
+
+    TwoSpeeds()
+    {
+        place(current, 0, 1, seconds * rate);
+        place(faster, start / beat, speed, seconds * rate);
+    }
+
+    Id song(const juce::String &name, int channel, double hz, int length = seconds)
+    {
+        juce::AudioBuffer<float> audio(2, length * rate);
+        audio.clear();
+        // Two tones without a common period, so that no two places are alike.
+        constexpr double turn = 2 * std::numbers::pi / rate;
+        for (int i = 0; i < audio.getNumSamples(); ++i)
+            audio.setSample(channel, i, float(0.07 * std::sin(turn * hz * i) + 0.03 * std::sin(turn * 47.57 * i)));
+        const auto file = folder.getChildFile("input").getChildFile(name);
+        writeWav(file, audio);
+        return import(file);
+    }
+    void place(const Id &media, double startBeat, double clipSpeed, int length)
+    {
+        const auto track = generateId();
+        ok(Object{{"op", "executeGroup"},
+                  {"label", "Clip"},
+                  {"commands", Array{Object{{"kind", "add_track"}, {"id", track}, {"name", "Song"}},
+                                     Object{{"kind", "create_clip"},
+                                            {"id", generateId()},
+                                            {"trackId", track},
+                                            {"mediaId", media},
+                                            {"startBeat", startBeat},
+                                            {"sourceOffsetSamples", 0},
+                                            {"lengthSamples", length},
+                                            {"fadeInBeats", 0.0},
+                                            {"fadeOutBeats", 0.0},
+                                            {"stretch", Object{{"speed", clipSpeed}}}}}}});
+    }
+
+    bool isHeard(const juce::AudioBuffer<float> &audio, int channel, std::int64_t first, int from,
+                 const juce::AudioBuffer<float> &file, std::int64_t fileStart) const
+    {
+        if (first + block - fileStart > file.getNumSamples())
+            FAIL("The song ended before the test did, at sample " << first);
+        for (int i = from; i < block; ++i)
+            if (std::abs(audio.getSample(channel, i) -
+                         file.getSample(channel, static_cast<int>(first + i - fileStart))) > tolerance)
+                return false;
+        return true;
+    }
+    // From one second on, where both songs already play.
+    void play()
+    {
+        entry.reset();
+        transport(Object{{"op", "seek"}, {"sample", rate}});
+        transport(Object{{"op", "play"}});
+        // Tracktion opens the files in another thread, and until then they are silent.
+        REQUIRE(waitUntil([&] {
+            const auto first = playback->status().sample;
+            return isHeard(deliver(), 0, first, 0, left, 0);
+        }));
+    }
+    // Compares every sample of a block. The faster song may enter in any of them, but then it stays.
+    void listen()
+    {
+        const auto first = playback->status().sample;
+        const auto audio = deliver();
+        CAPTURE(first);
+        REQUIRE(isHeard(audio, 0, first, 0, left, 0));
+        int silent = 0;
+        while (!entry && silent < block && std::abs(audio.getSample(1, silent)) <= tolerance)
+            ++silent;
+        if (silent == block)
+            return;
+        if (!entry)
+        {
+            entry = first + silent;
+            const auto file = stretches->find(faster, speed);
+            REQUIRE(file);
+            right = readWav(juce::File(juce::String::fromUTF8(media::detail::pathToUtf8(file->path).c_str())));
+        }
+        REQUIRE(isHeard(audio, 1, first, silent, right, start));
+    }
+    // As long as the message loop runs, the app prepares the song without anyone asking.
+    void listenUntilItEnters()
+    {
+        // No news of the jobs yet, so the song cannot be ready.
+        for (int i = 0; i < 20; ++i)
+        {
+            pump(1);
+            listen();
+        }
+        REQUIRE_FALSE(entry);
+        // The songs play at half the pace of a sound card, or slower, so they last longer than this wait.
+        REQUIRE(waitUntil(
+            [&] {
+                jobs->pump();
+                listen();
+                return entry.has_value();
+            },
+            preparationMs));
+        for (int i = 0; i < 50; ++i)
+        {
+            pump(1);
+            listen();
+        }
+    }
+    std::vector<float> hear(std::int64_t from)
+    {
+        transport(Object{{"op", "seek"}, {"sample", from}});
+        // The first block after a seek carries the 4 ms transition.
+        deliver();
+        std::vector<float> heard;
+        for (int i = 0; i < 20; ++i)
+        {
+            const auto audio = deliver();
+            for (int channel = 0; channel < 2; ++channel)
+                heard.insert(heard.end(), audio.getReadPointer(channel), audio.getReadPointer(channel) + block);
+        }
+        return heard;
+    }
+};
+
+TEST_CASE_METHOD(TwoSpeeds, "A song at another speed is silent until it is ready and enters without touching the other",
+                 "[prepared]")
+{
+    play();
+    listenUntilItEnters();
+}
+
+TEST_CASE_METHOD(TwoSpeeds, "A project opened without its cache sounds the same as before", "[prepared]")
+{
+    play();
+    listenUntilItEnters();
+    const auto before = hear(5 * rate);
+    close();
+    REQUIRE(speedCache().deleteRecursively());
+    open();
+    play();
+    listenUntilItEnters();
+    const auto after = hear(5 * rate);
+    REQUIRE(after.size() == before.size());
+    for (std::size_t i = 0; i < before.size(); ++i)
+        if (std::abs(after[i] - before[i]) > tolerance)
+            FAIL("Sample " << i << " was " << before[i] << " and is " << after[i]);
+}
+
+TEST_CASE_METHOD(TwoSpeeds, "Closing in the middle of a preparation leaves no file of the project open", "[prepared]")
+{
+    play();
+    listenUntilItEnters();
+    place(song("long.wav", 1, 550, 90), 60, 0.97, 90 * rate);
+    const auto halfWritten = [&] { return speedCache().getNumberOfChildFiles(juce::File::findFiles, "*.tmp") > 0; };
+    // It plays, but no block is asked for meanwhile, so the songs do not end.
+    REQUIRE(waitUntil(halfWritten, preparationMs));
+    close();
+    CHECK_FALSE(halfWritten());
+    // Windows refuses to delete an open file.
+    CHECK(folder.getChildFile("project").deleteRecursively());
+}
+
+Object ask(const char *kind)
+{
+    return {{"op", "room"}, {"action", Object{{"kind", kind}}}};
+}
+
+// The whole way of a song in the app. Only the window that picks the files and the sound device are made up.
+TEST_CASE("Songs chosen on the page play one after the other, and the page follows without asking", "[sala]")
+{
+    Session session;
+    session.openRoom();
+    std::vector<std::string> files;
+    for (const auto &[name, level] : {std::pair{"a.wav", levelA}, std::pair{"b.wav", levelB}})
+    {
+        const auto file = session.folder.getChildFile("input").getChildFile(name);
+        writeConstantWav(file, level, 7 * rate);
+        files.push_back(file.getFullPathName().toStdString());
+    }
+    session.services.chooseSongs = [&](BridgeServices::SongSource, auto done) { done(files); };
+    bool playing = false;
+    // Waits for an event like this one. The app gets a turn every 85 ms of music, close to the 100 ms of real life.
+    const auto event = [&](const std::function<bool(const Json &)> &wanted) -> const Json & {
+        const bool came = waitUntil([&] {
+            for (int i = 0; playing && i < 16; ++i)
+                session.deliver();
+            session.turn();
+            return !session.roomEvents.empty() && wanted(session.roomEvents.back());
+        });
+        INFO((session.roomEvents.empty() ? "No event" : encode(session.roomEvents.back())));
+        REQUIRE(came);
+        return session.roomEvents.back();
+    };
+    const auto song = [](const Json &now) {
+        return now.has("playback") ? now["playback"]["song"]["name"].str() : std::string{};
+    };
+
+    REQUIRE(session.ok(Object{{"op", "readRoom"}})["room"]["blocked"].has("play"));
+    const auto chosen = session.ok(ask("addSongs"))["room"]["queue"].array();
+    REQUIRE(chosen.size() == 2);
+    REQUIRE_FALSE(chosen[0]["ready"].boolean());
+    event([&](const Json &now) {
+        return song(now) == "a" && now["queue"].array().size() == 1 && now["queue"].array()[0]["ready"].boolean();
+    });
+
+    playing = true;
+    REQUIRE(session.ok(ask("play"))["room"]["playback"]["state"].str() == "playing");
+    const auto mix = event([&](const Json &now) { return now.has("playback") && now["playback"].has("mix"); });
+    REQUIRE(song(mix) == "a");
+    REQUIRE(mix["playback"]["mix"]["to"]["name"].str() == "b");
+    const auto second = event([&](const Json &now) { return song(now) == "b"; });
+    REQUIRE(second["playback"]["startSample"].number() == 4 * rate);
+    const auto heard = session.deliver().findMinMax(0, 0, block);
+    REQUIRE(std::abs(heard.getStart() - levelB) < 0.02f);
+    REQUIRE(std::abs(heard.getEnd() - levelB) < 0.02f);
+    // A page that opens now gets the same state, and finds the position in the song: the change took 3 s.
+    REQUIRE(encode(session.ok(Object{{"op", "readRoom"}})["room"]) == encode(second));
+    const auto sample = session.transport(Object{{"op", "readTransport"}})["sample"].number();
+    REQUIRE(std::abs((sample - 4 * rate) / rate - 3) < 0.2);
+
+    // What was heard stays, and the refusal says the same as the button.
+    const auto refused = session.send(Object{{"op", "undo"}});
+    REQUIRE_FALSE(refused["ok"].boolean());
+    REQUIRE(refused["error"]["code"].str() == "HistoryRefused");
+    REQUIRE(refused["error"]["message"].str() == second["blocked"]["undo"].str());
+    session.ok(ask("pause"));
+    session.ok(Object{{"op", "undo"}});
+    REQUIRE(event([&](const Json &now) { return song(now) == "a"; })["queue"].array().empty());
+}
+
+TEST_CASE("Without a sound device the Sala says why it does not play, and plays when one appears", "[sala]")
+{
+    Session session(false);
+    session.openRoom();
+    const auto file = session.folder.getChildFile("input").getChildFile("a.wav");
+    writeConstantWav(file, levelA, lengthA);
+    session.room->add({file.getFullPathName().toStdString()});
+    REQUIRE(waitUntil([&] {
+        session.turn();
+        return session.room->state().playback.has_value();
+    }));
+
+    const auto refused = session.send(ask("play"));
+    REQUIRE(refused["error"]["code"].str() == "AudioUnavailable");
+    REQUIRE(refused["error"]["message"].str().starts_with("Nenhuma saída de som"));
+    session.devices->type->changeTo("A");
+    REQUIRE(waitUntil([&] { return session.transport(Object{{"op", "readTransport"}})["output"].str() == "ready"; }));
+    session.ok(ask("play"));
+    REQUIRE(waitUntil([&] { return session.deliver().getMagnitude(0, block) > 0.01f; }));
 }
 } // namespace

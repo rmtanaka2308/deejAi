@@ -55,7 +55,7 @@ Um clipe pode tocar mais rápido ou mais devagar que o original, sem mudar o tom
 - `sourceOffsetSamples` e `lengthSamples` continuam em amostras do original. O clipe é ouvido por `lengthSamples` ÷ `speed`, e é nesse tempo que os fades precisam caber.
 - `set_clip_speed` não muda o início, o trecho nem os fades guardados. Se o clipe ficar mais curto que os fades, eles são reduzidos ao tocar, como ao aparar. Os outros comandos não mudam a velocidade, e `split_clip` e `duplicate_clip` a copiam.
 - `split_clip` corta na amostra do original mais próxima do ponto pedido, a no máximo duas amostras dele. As duas partes ficam emendadas, sem perder nem repetir som. Um corte que deixaria uma parte sem som é recusado com `OutOfRange`.
-- O clipe com velocidade diferente de 1 toca um arquivo já esticado. **Por enquanto** ele fica em silêncio no app, até a #69 preparar esses arquivos.
+- O clipe com velocidade diferente de 1 toca um arquivo que o app prepara sozinho e fica em silêncio até lá. Veja [Músicas em outra velocidade](#músicas-em-outra-velocidade).
 
 A conta de onde um clipe começa e termina fica em `core/ClipTime.h`. Quem precisar dela usa `heardRange`.
 
@@ -206,7 +206,7 @@ Para tentar de novo, ou depois de trocar o arquivo no projeto, use `{"op":"start
 
 ## Músicas em outra velocidade
 
-Um clipe com velocidade diferente de 1 toca de um arquivo preparado antes, e fica em silêncio enquanto ele não está pronto. O preparo começa sozinho, pela música que toca antes, e não muda a revisão nem entra no desfazer. **Por enquanto** o app ainda não o faz e recusa `stretch_media` com `JobUnavailable`: isso vem na segunda parte da #69.
+Um clipe com velocidade diferente de 1 toca de um arquivo preparado antes, e fica em silêncio enquanto ele não está pronto. O preparo começa sozinho, pela música que toca antes, e não muda a revisão nem entra no desfazer. Quando ele termina, a música entra no lugar certo, também com o som tocando. Sem o motor de som, o app não prepara nada e recusa `stretch_media` com `JobUnavailable`.
 
 Cada preparo é um trabalho `stretch_media`. Para saber o que está na fila, quanto falta e o que falhou, acompanhe `jobChanged` ou `listJobs` e use `subject` para achar a música:
 
@@ -216,7 +216,7 @@ Cada preparo é um trabalho `stretch_media`. Para saber o que está na fila, qua
 
 - `cancelled` nem sempre veio da pessoa: o app cancela o preparo quando a velocidade muda, a música sai do projeto ou já foi ouvida.
 - Em `failed`, `error` traz `MediaUnreadable` (o áudio da música sumiu, está cortado ou mudou durante o preparo) ou `MediaWriteFailed` (não deu para guardar, em geral por falta de espaço). O resto da mixagem continua.
-- O app não repete sozinho o que falhou ou foi cancelado pela pessoa. Para tentar de novo, use `{"op":"startJob","job":{"kind":"stretch_media","mediaId":"…","speed":0.963480963}}`, com os valores de `subject`. Se nenhum clipe toca a música nessa velocidade, a resposta é `NotFound`.
+- O app não repete sozinho o que falhou ou foi cancelado pela pessoa. Para tentar de novo, use `{"op":"startJob","job":{"kind":"stretch_media","mediaId":"…","speed":0.963480963}}`, com os valores de `subject`. Se o preparo já está na fila ou em andamento, a resposta traz o `jobId` dele. Se nenhum clipe toca a música nessa velocidade, a resposta é `NotFound`.
 - Uma música que já foi ouvida pode ser preparada de novo quando a posição volta. O trabalho aparece outra vez, com outro id.
 
 ## Transporte
@@ -235,17 +235,9 @@ Tocar, pausar, parar e saltar não mudam o projeto: não passam pelo barramento 
 
 Para montar uma passagem entre duas músicas bastam os comandos de sempre: duas faixas, um clipe em cada uma e `set_clip_fades` para o fim do primeiro e o começo do segundo. O início do clipe é em batidas e a duração em amostras. Clipes sobrepostos se somam.
 
-### Tela provisória da fase 1
-
-A tela reserva os nomes “Primeira música” e “Segunda música” para encontrar as faixas no retrato, independentemente da ordem de criação. Os comandos usam seus UUIDs. A passagem dura oito segundos para dar tempo de ouvir a troca. O limite é metade da música mais curta, arredondada para baixo em amostras, para preservar um trecho de cada música sozinha. “Ouvir a passagem” começa três segundos antes da sobreposição ou no início, se faltar tempo. A barra de posição salta para qualquer ponto das duas músicas. Enquanto a pessoa a move, a música continua, e o `seek` só vai 150 ms depois do último movimento, para não picotar o som. Uma marca colorida sob a barra mostra onde uma música passa para a outra. Ao fim, a tela para e volta ao início.
-
-O seletor abre para um lugar por vez. As duas importações podem correr juntas. Enquanto uma troca está em andamento, a montagem anterior continua tocando. Falha ou cancelamento da importação a preserva. Após o sucesso, a tela para a reprodução, monta em um único grupo e espera a pessoa tocar de novo. Desfazer restaura a montagem anterior. A importação da mídia tem seu próprio passo de desfazer.
-
-Para recuperar uma recarga, a tela guarda em `history.state` o UUID do projeto, os trabalhos pendentes por lugar e os nomes de arquivo e avisos por mídia. Guarda só o nome, sem o caminho de origem. Enquanto espera a resposta de `startJob`, registra os trabalhos já conhecidos para identificar o novo na lista. A montagem espera o resultado e a mídia no retrato. Depois de cada grupo, a tela relê o projeto antes de montar a próxima música. Trabalhos já tratados não voltam à fila ao desfazer ou recarregar.
-
 ## Sala
 
-O C++ monta a mixagem da Sala e manda o estado pronto para desenhar ([ADR 0010](../docs/adr/0010-fila-da-sala.md)). A tela não junta projeto, análises e trabalhos: mostra o que chega e pede as ações. **Por enquanto** o app ainda não liga a Sala e recusa estes pedidos com `Unavailable`.
+O C++ monta a mixagem da Sala e manda o estado pronto para desenhar ([ADR 0010](../docs/adr/0010-fila-da-sala.md)). A tela não junta projeto, análises e trabalhos: mostra o que chega e pede as ações. Sem motor de som o app não tem Sala, e estes pedidos são recusados com `Unavailable`.
 
 ```json
 {"op":"room","action":{"kind":"moveSong","songId":"s4","afterId":"s3"}}
@@ -281,7 +273,7 @@ O C++ monta a mixagem da Sala e manda o estado pronto para desenhar ([ADR 0010](
 - `blocked` diz por que `play`, `next`, `undo` ou `redo` não pode acontecer agora. Sem o motivo, pode. Desfazer e refazer são os pedidos `undo` e `redo` de sempre.
 - **Posição:** não vem no estado, que não muda enquanto a música anda. Leia `sample` com `readTransport`: a posição na música é (`sample` − `startSample`) ÷ `sampleRate`.
 - **Ordem de chegada:** a resposta de uma ação e o evento podem chegar trocados. `revision` cresce a cada mudança, inclusive de uma sessão para outra com o app aberto, então ignore um estado com número menor ou igual ao que você já tem. Ela não tem relação com a revisão do projeto.
-- **Recusas:** aqui `error.message` já vem pronta para a pessoa ler, em português, ao contrário das outras operações. `error.path` é `action`, e nada mudou.
+- **Recusas:** aqui `error.message` já vem pronta para a pessoa ler, em português, ao contrário das outras operações. `error.path` é `action`, e nada mudou. Um pedido fora do formato é a exceção: a mensagem dele é para quem programa.
 - **Escolher músicas:** a resposta só vem quando a pessoa termina, com `room`, com `cancelled: true` se ela desistiu ou com `NotFound` se não havia nenhuma música no que ela escolheu. Pode haver mais de um pedido esperando, como soltar músicas enquanto uma pasta grande ainda é lida, e cada um recebe a sua resposta. Depois disso as músicas são lidas uma de cada vez, e o que não abrir vira um aviso.
 
 Quem envia o evento usa `encodeRoom`. Com a página escondida não é preciso guardar nada: ao reaparecer, chame `encodeRoom` de novo e envie o estado daquele momento.

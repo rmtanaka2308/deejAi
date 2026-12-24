@@ -2,11 +2,13 @@
 // out. Each song is a constant level, so the level says which song is heard and any gap or cut shows.
 #include "ImportJob.h"
 #include "KeyEnergyAnalysis.h"
+#include "Loudness.h"
 #include "PlatformFile.h"
 #include "PlaybackSession.h"
 #include "ProjectAnalyses.h"
 #include "Room.h"
 #include "TestDevice.h"
+#include <array>
 #include <atomic>
 #include <catch2/catch_message.hpp>
 #include <catch2/catch_test_macros.hpp>
@@ -85,6 +87,8 @@ struct Sala
     std::unique_ptr<room::Room> room;
     // While true, no file finishes being read.
     std::atomic<bool> hold = false;
+    // Nobody hears a constant level, so its loudness says nothing about its volume.
+    std::atomic<bool> constantLevels = true;
 
     explicit Sala(bool knowsEnergy = false)
     {
@@ -99,7 +103,10 @@ struct Sala
                 job->run = [this, read = std::move(job->run)](JobContext &context) -> JobOutcome {
                     while (hold && !context.cancelRequested())
                         std::this_thread::sleep_for(std::chrono::milliseconds(1));
-                    return read(context);
+                    auto outcome = read(context);
+                    if (auto *done = std::get_if<JobSuccess>(&outcome); done && constantLevels)
+                        std::get<ImportResult>(done->result).gainDb = 0;
+                    return outcome;
                 };
             return prepared;
         };
@@ -138,18 +145,31 @@ struct Sala
     // Returns the absolute path, as a file picker would.
     std::string song(const juce::String &name, float level, double seconds, double silentSeconds = 0)
     {
-        const auto file = folder.getChildFile(name);
-        const int frames = int((seconds + silentSeconds) * rate);
-        juce::AudioBuffer<float> buffer(2, frames);
+        juce::AudioBuffer<float> buffer(2, int((seconds + silentSeconds) * rate));
         buffer.clear();
         for (int ch = 0; ch < 2; ++ch)
             std::fill_n(buffer.getWritePointer(ch), int(seconds * rate), level);
+        return write(name, buffer);
+    }
+    std::string tone(const juce::String &name, double peakDb, double seconds)
+    {
+        juce::AudioBuffer<float> buffer(2, int(seconds * rate));
+        for (int n = 0; n < buffer.getNumSamples(); ++n)
+            for (int ch = 0; ch < 2; ++ch)
+                buffer.setSample(ch, n,
+                                 juce::Decibels::decibelsToGain(float(peakDb)) *
+                                     float(std::sin(juce::MathConstants<double>::twoPi * 1000 * n / rate)));
+        return write(name, buffer);
+    }
+    std::string write(const juce::String &name, const juce::AudioBuffer<float> &buffer) const
+    {
+        const auto file = folder.getChildFile(name);
         std::unique_ptr<juce::OutputStream> stream(file.createOutputStream().release());
         REQUIRE(stream);
         auto writer = juce::WavAudioFormat{}.createWriterFor(
             stream, juce::AudioFormatWriterOptions{}.withSampleRate(rate).withNumChannels(2).withBitsPerSample(16));
         REQUIRE(writer);
-        REQUIRE(writer->writeFromAudioSampleBuffer(buffer, 0, frames));
+        REQUIRE(writer->writeFromAudioSampleBuffer(buffer, 0, buffer.getNumSamples()));
         return file.getFullPathName().toStdString();
     }
 
@@ -308,6 +328,32 @@ TEST_CASE("Ten files become one mix, in the order they were chosen, without sile
     REQUIRE(sala.next().empty());
 }
 
+TEST_CASE("Songs recorded at different levels are heard equally loud, from the first one", "[room][volume]")
+{
+    Sala sala;
+    sala.constantLevels = false;
+    sala.add({sala.tone("quiet.wav", -24, 8), sala.tone("loud.wav", -4, 8)}, 2);
+    sala.play();
+    const auto loudnessFor = [&](double seconds) {
+        media::LoudnessMeter meter(rate, 2);
+        for (int i = 0; i < int(seconds * rate / block); ++i)
+        {
+            const auto heard = sala.hear();
+            for (int n = 0; n < block; ++n)
+                meter.add(std::array{heard.getSample(0, n), heard.getSample(1, n)});
+        }
+        return meter.result().integratedLufs.value_or(-100);
+    };
+    // One plays alone up to 5 s, and the other from 8 s.
+    const auto quiet = loudnessFor(4);
+    loudnessFor(4.5);
+    const auto loud = loudnessFor(4);
+    CAPTURE(quiet, loud);
+    CHECK(sala.now() == "loud");
+    CHECK(std::abs(quiet - media::kTargetLufs) < 1);
+    CHECK(std::abs(loud - media::kTargetLufs) < 1);
+}
+
 TEST_CASE("A file that does not open leaves the queue with a warning, and the others play", "[room][broken]")
 {
     Sala sala;
@@ -336,6 +382,29 @@ TEST_CASE("A file that does not open leaves the queue with a warning, and the ot
     sala.room->retryNotice(notices.front().id);
     REQUIRE(sala.waitUntil([&] { return sala.next() == Names{"broken"} && sala.room->state().queue.front().ready; }));
     REQUIRE(sala.room->state().notices.empty());
+}
+
+TEST_CASE("A file whose name is not text stays out with a warning, and the others play", "[room][broken]")
+{
+    Sala sala;
+    const auto good = sala.song("good.wav", 0.5f, 7);
+    // Half of an emoji, which Windows accepts. Some programs cut long names there.
+    const auto cut = sala.folder.getChildFile("Maré ").getFullPathName().toStdString() + "\xED\xA0\xBC";
+    sala.room->add({cut + ".wav", good});
+    REQUIRE(sala.waitUntil([&] { return sala.now() == "good"; }));
+    REQUIRE(sala.next().empty());
+    auto notices = sala.room->state().notices;
+    REQUIRE(notices.size() == 1);
+    REQUIRE(notices.front().text.starts_with("“Maré …” ficou de fora"));
+    // The same name would fail again.
+    REQUIRE_FALSE(notices.front().canRetry);
+
+    // One warning is enough for all the songs of a folder with such a name.
+    sala.room->add({cut + "/1.wav", cut + "/2.wav", cut + "/3.wav"});
+    notices = sala.room->state().notices;
+    REQUIRE(notices.size() == 2);
+    REQUIRE(notices.back().text.starts_with("“1.wav” e mais 2 ficaram de fora"));
+    REQUIRE(notices.back().text.find("pasta") != std::string::npos);
 }
 
 TEST_CASE("Changing what comes next never touches the song that plays", "[room][edit]")
@@ -431,6 +500,25 @@ TEST_CASE("While the music plays, what was heard cannot be undone, and pausing f
     REQUIRE(sala.bus.undo(review).ok);
     REQUIRE_FALSE(sala.room->state().playback);
     REQUIRE(sala.next().empty());
+}
+
+TEST_CASE("Undoing during a paused change of songs goes on from the same point", "[room][heard]")
+{
+    Sala sala;
+    sala.add({sala.song("first.wav", 0.5f, 7), sala.song("second.wav", 0.3f, 7)}, 2);
+    sala.play();
+    REQUIRE(sala.waitUntil([&] {
+        sala.hear();
+        return sala.playback->status().sample > 5 * rate;
+    }));
+    REQUIRE_FALSE(sala.room->pause());
+    const auto paused = sala.playback->status().sample;
+
+    // The first song still had 2 s to go when the second one covered it.
+    REQUIRE(sala.undo().ok);
+    sala.turn();
+    REQUIRE(sala.now() == "first");
+    REQUIRE(sala.playback->status().sample == paused);
 }
 
 TEST_CASE("A song shorter than the change between songs is heard, without silence or a cut", "[room][short]")

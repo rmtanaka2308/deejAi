@@ -66,7 +66,7 @@ ProjectStretches::~ProjectStretches()
 void ProjectStretches::cancel(Entry &entry)
 {
     entry.found.reset();
-    entry.running = false;
+    entry.running = entry.stopping = false;
     if (const auto id = std::exchange(entry.jobId, {}); !id.empty())
         jobs_.cancel(id);
 }
@@ -220,7 +220,12 @@ JobManager::Preparation ProjectStretches::prepare(const StretchJob &request)
     // The grid of the model, in case the speed was written by hand.
     const Song song{request.mediaId, quantizeDouble(request.speed)};
     if (const auto it = songs_.find(song); it != songs_.end())
-        return define(song, it->second, false);
+    {
+        auto &entry = it->second;
+        if (!entry.jobId.empty() && !entry.stopping)
+            return entry.jobId;
+        return define(song, entry, false);
+    }
     const auto project = bus_.snapshot();
     if (std::ranges::find(project.media, song.first, &MediaItem::id) == project.media.end())
         return JobError{ErrorCode::NotFound, "job.mediaId", "Esta música não está no projeto."};
@@ -236,6 +241,7 @@ void ProjectStretches::jobChanged(const JobStatus &status)
         return;
     auto &entry = it->second;
     entry.running = status.state == JobState::Running;
+    entry.stopping = !status.cancellable;
     if (!status.finished())
         return;
     entry.jobId.clear();

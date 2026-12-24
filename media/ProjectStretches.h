@@ -58,7 +58,7 @@ class ProjectStretches final
     std::shared_ptr<const CachedStretch> find(const Id &mediaId, double speed) const;
 
     // For JobManager::Options. Someone asking is the only way to try again a song that failed or was cancelled, while
-    // it stays in the project.
+    // it stays in the project. For a song that is already on its way, the answer is the job that prepares it.
     JobManager::Preparation prepare(const StretchJob &request);
     void jobChanged(const JobStatus &status);
 
@@ -78,6 +78,8 @@ class ProjectStretches final
         // The preparation that is not finished. Its job writes to `found` before it ends.
         Id jobId;
         bool running = false;
+        // Someone cancelled it, and it did not stop yet.
+        bool stopping = false;
         std::shared_ptr<File> found;
         // What find() answers.
         File file;
