@@ -2,6 +2,7 @@
 
 // What transitionChoices and buildTransition have to agree on. Only for them.
 #include "MixSong.h"
+#include "Ruler.h"
 #include "Transition.h"
 
 #include <cstdint>
@@ -28,6 +29,10 @@ struct Passage
 std::optional<Passage> passageOf(const TransitionPlan &plan, double outgoingSpeed);
 
 // A passage takes at most half of what each song plays, or a song would still be entering when it has to leave. Says
-// which one is too short for this passage, if any.
-std::optional<Song> tooShort(const Passage &passage, const SongToMix &outgoing, const SongToMix &incoming);
+// which one is too short for this passage, if any. A song that the person asked to leave may have played for less,
+// because earliestExit already waits for it to enter.
+std::optional<Song> tooShort(const Passage &passage, const SongToMix &outgoing, const SongToMix &incoming, bool asked);
+
+// The first sample of the project where a song may start to leave when it is asked to at `from`.
+std::int64_t earliestExit(const MixSong &song, const Ruler &ruler, std::int64_t from);
 } // namespace deejai::mix

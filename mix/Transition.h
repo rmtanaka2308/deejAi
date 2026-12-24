@@ -16,6 +16,12 @@ inline constexpr double kMinSpeed = 0.94;
 inline constexpr double kMaxSpeed = 1.06;
 inline constexpr double kMaxBeatErrorMs = 35;
 
+// How a song leaves when the person asks for the next one, in beats of it. The project owner decided on 2026-12-24 that
+// a short wait is worth more than a whole phrase (ADR 0009).
+inline constexpr int kEarlyGrid = 4; // It starts on one of these: 4 for any bar, 8 for the start of a block.
+inline constexpr int kEarlyBeats = 8;
+inline constexpr int kEarlyFadeBeats = 4;
+
 struct TransitionOptions
 {
     // Size of the blocks that the transition uses, in beats of each song: 8, 16 or 32. Songs that play together do so
@@ -119,6 +125,15 @@ using TransitionPlan = std::variant<AlignedTransition, FadeTransition, Refusal>;
 // of range or when the songs were analyzed at different rates.
 TransitionPlan planTransition(const media::AudioAnalysis &outgoing, const media::AudioAnalysis &incoming,
                               const TransitionOptions &options = {}, double outgoingSpeed = 1);
+
+// The same passage as in `usual`, but on the first place of the grid of kEarlyGrid where the outgoing song would start
+// to change at or after `from`, in samples of its original. A Refusal when that is more than one step of the grid away.
+// The number of beats is the one of `usual`: TransitionOptions::beats, or sharedBeats in a FadeTransition. The incoming
+// song enters where it did, at the first of `speeds` that keeps the beats within kMaxBeatErrorMs. A FadeTransition
+// keeps its own speed.
+TransitionPlan planEarlier(const TransitionPlan &usual, const media::AudioAnalysis &outgoing,
+                           const media::AudioAnalysis &incoming, double from, std::span<const double> speeds,
+                           double outgoingSpeed = 1);
 
 // A rise from silence to 0 dB, as points for a volume curve of the project. The gain follows sine squared, which is
 // flat at both ends. The curve of the project is straight in dB between points, so this uses the fewest points that

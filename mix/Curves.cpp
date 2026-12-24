@@ -13,7 +13,7 @@ namespace
 {
 // Where the curve has a rise or a fall of a transition, wherever the music took it to and at whatever level it was
 // built. `shape` goes from beat 0 to beat 1.
-Curve::iterator find(Curve &curve, const Curve &shape)
+Curve::const_iterator find(const Curve &curve, const Curve &shape)
 {
     // The points were rounded to the grid of the project.
     constexpr double close = 1e-6;
@@ -80,6 +80,20 @@ MixSong withoutEntryCurves(MixSong song)
     song.volume = without(std::move(song.volume), volumeRise(0, 1));
     song.bass = without(std::move(song.bass), bassCurve(volumeRise(0, 1)));
     return song;
+}
+
+double entryEnd(const MixSong &song)
+{
+    const auto volumeShape = volumeRise(0, 1), bassShape = bassCurve(volumeShape);
+    const auto volume = find(song.volume, volumeShape), bass = find(song.bass, bassShape);
+    const bool held = bass != song.bass.end();
+    // In a bass swap the clip rises during half of the passage, and the other song plays for the whole of it.
+    double end = song.clip.startBeat + song.clip.fadeInBeats * (held ? 2 : 1);
+    if (volume != song.volume.end())
+        end = std::max(end, volume[std::ssize(volumeShape) - 1].beat);
+    if (held)
+        end = std::max(end, bass[std::ssize(bassShape) - 1].beat);
+    return end;
 }
 
 MixSong withoutExitCurves(MixSong song)
