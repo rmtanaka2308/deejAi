@@ -8,7 +8,10 @@
 #include <algorithm>
 #include <atomic>
 #include <charconv>
+#include <condition_variable>
+#include <cstdint>
 #include <list>
+#include <mutex>
 #include <optional>
 #include <random>
 #include <string_view>
@@ -36,6 +39,12 @@ constexpr auto kPath = "/mcp";
 // Each one is a thread, for a moment. The agent uses one or two at a time.
 constexpr std::size_t kMaxConnections = 16;
 constexpr int kPollMs = 25;
+
+constexpr auto kNoRequest = "Nenhum pedido está aberto. Só dá para usar as ferramentas durante um pedido.";
+constexpr auto kRequestOver = "O pedido já terminou, e nada foi feito.";
+constexpr auto kTooLate = "O app demorou para responder, e nada foi feito. Tente de novo.";
+constexpr auto kClosing = "O app está fechando.";
+constexpr auto kFailed = "Algo deu errado no app.";
 
 // From the system, because juce::Uuid and juce::Random can be guessed.
 std::string randomToken()
@@ -67,10 +76,41 @@ Json failure(const Json &id, int code, const std::string &message)
 {
     return Object{{"jsonrpc", "2.0"}, {"id", id}, {"error", Object{{"code", code}, {"message", message}}}};
 }
+
+Json content(const ToolResult &result)
+{
+    return Object{{"content", Array{Object{{"type", "text"}, {"text", result.text}}}}, {"isError", result.isError}};
+}
 } // namespace
 
 struct Server::Impl
 {
+    struct Call
+    {
+        enum class Stage
+        {
+            Waiting,
+            Running,
+            Answered,
+            // Nobody waits for it any more, so it does not start.
+            GivenUp,
+        };
+        Stage stage = Stage::Waiting;
+        std::uint64_t request = 0;
+        ToolResult result{};
+    };
+    // Lives longer than the server, in what the message thread did not run yet.
+    struct Shared
+    {
+        std::vector<Tool> tools;
+        std::mutex mutex;
+        std::condition_variable changed;
+        // All of these, and every Call, under the mutex.
+        bool closing = false;
+        // 0 without one.
+        std::uint64_t request = 0;
+        std::uint64_t requests = 0;
+    };
     struct Visit
     {
         std::unique_ptr<juce::StreamingSocket> socket{};
@@ -80,18 +120,30 @@ struct Server::Impl
 
     Options options;
     std::string token = randomToken(), url{};
-    std::atomic<bool> closing{false};
+    std::shared_ptr<Shared> shared = std::make_shared<Shared>();
     juce::StreamingSocket listener;
     std::thread listening;
 
     explicit Impl(Options o) : options(std::move(o))
     {
+        shared->tools = std::move(options.tools);
     }
     ~Impl()
     {
-        closing = true;
+        {
+            const std::lock_guard lock(shared->mutex);
+            shared->closing = true;
+        }
+        // First the calls that wait for the message thread, because it may be the one that waits here.
+        shared->changed.notify_all();
         if (listening.joinable())
             listening.join();
+    }
+
+    bool closing() const
+    {
+        const std::lock_guard lock(shared->mutex);
+        return shared->closing;
     }
 
     bool listen()
@@ -114,7 +166,7 @@ struct Server::Impl
             visit.thread.join();
             return true;
         };
-        while (!closing)
+        while (!closing())
         {
             visits.remove_if(isOver);
             const bool full = visits.size() >= kMaxConnections;
@@ -156,7 +208,7 @@ struct Server::Impl
         sigaddset(&signals, SIGPIPE);
         pthread_sigmask(SIG_BLOCK, &signals, nullptr);
 #endif
-        Connection connection(socket, options.transfer, [this] { return closing.load(); });
+        Connection connection(socket, options.transfer, [this] { return closing(); });
         const auto head = connection.readHead();
         std::size_t size = 0;
         if (const int refusal = head ? refuse(*head, size) : connection.status(); refusal != 0)
@@ -229,12 +281,82 @@ struct Server::Impl
         if (method == "tools/list")
         {
             Array tools;
-            for (const auto &tool : options.tools)
+            for (const auto &tool : shared->tools)
                 tools.push_back(
                     Object{{"name", tool.name}, {"description", tool.description}, {"inputSchema", tool.input}});
             return success(Object{{"tools", std::move(tools)}});
         }
-        return {200, failure(id, -32601, "Unknown method")};
+        if (method != "tools/call")
+            return {200, failure(id, -32601, "Unknown method")};
+
+        const auto params = message.has("params") ? message["params"] : Json{};
+        const auto tool = std::ranges::find_if(shared->tools, [&](const Tool &known) {
+            return params.has("name") && params["name"].is<std::string>() && params["name"].str() == known.name;
+        });
+        if (tool == shared->tools.end())
+            return {200, failure(id, -32602, "Unknown tool")};
+        auto arguments = params.has("arguments") ? params["arguments"] : Json(Object{});
+        try
+        {
+            wire::validate(arguments, tool->input);
+        }
+        catch (const wire::Error &error)
+        {
+            const auto where = error.path.empty() ? "" : error.path + ": ";
+            return success(content({where + error.message + " (" + error.code + ")", true}));
+        }
+        return success(content(call(*tool, std::move(arguments))));
+    }
+
+    // Hands the call to the message thread, and waits.
+    ToolResult call(const Tool &tool, Json arguments)
+    {
+        using Stage = Call::Stage;
+        const auto call = std::make_shared<Call>();
+        {
+            const std::lock_guard lock(shared->mutex);
+            if (shared->request == 0)
+                return {kNoRequest, true};
+            call->request = shared->request;
+        }
+        options.post([shared = shared, call, &tool, arguments = std::move(arguments)] {
+            const auto finish = [&](ToolResult result) {
+                {
+                    const std::lock_guard lock(shared->mutex);
+                    call->result = std::move(result);
+                    call->stage = Stage::Answered;
+                }
+                shared->changed.notify_all();
+            };
+            bool current = false;
+            {
+                const std::lock_guard lock(shared->mutex);
+                if (shared->closing || call->stage != Stage::Waiting)
+                    return;
+                call->stage = Stage::Running;
+                current = call->request == shared->request;
+            }
+            if (!current)
+                return finish({kRequestOver, true});
+            try
+            {
+                finish(tool.run(arguments));
+            }
+            catch (...)
+            {
+                finish({kFailed, true});
+            }
+        });
+        std::unique_lock lock(shared->mutex);
+        // Once it runs, only its end says what happened.
+        const bool started = shared->changed.wait_for(lock, options.toolWait,
+                                                      [&] { return shared->closing || call->stage != Stage::Waiting; });
+        if (started)
+            shared->changed.wait(lock, [&] { return shared->closing || call->stage == Stage::Answered; });
+        if (call->stage == Stage::Answered)
+            return call->result;
+        call->stage = Stage::GivenUp;
+        return {started ? kClosing : kTooLate, true};
     }
 };
 
@@ -260,8 +382,12 @@ const std::string &Server::token() const
 
 void Server::openRequest()
 {
+    const std::lock_guard lock(impl_->shared->mutex);
+    impl_->shared->request = ++impl_->shared->requests;
 }
 void Server::closeRequest()
 {
+    const std::lock_guard lock(impl_->shared->mutex);
+    impl_->shared->request = 0;
 }
 } // namespace deejai::mcp
