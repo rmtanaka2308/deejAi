@@ -13,6 +13,9 @@ struct PlaybackSession::Impl
     PlaybackEngine engine;
     std::unique_ptr<AudioOutput> output;
     ObserverToken observer = 0;
+    // From fadeOut() on, nothing plays again.
+    bool leaving = false;
+    std::unique_ptr<juce::TimedCallback> fading;
     // False after the engine rejected a snapshot, until a later one loads.
     bool loaded = false;
 
@@ -78,6 +81,26 @@ void PlaybackSession::stretchedChanged()
     impl->sync();
 }
 
+void PlaybackSession::fadeOut(std::function<void()> done)
+{
+    impl->leaving = true;
+    impl->engine.pause();
+    if (impl->output == nullptr || !impl->output->isOpen())
+        return done();
+    impl->output->listenForSilence();
+    const auto start = juce::Time::getMillisecondCounter();
+    impl->fading = std::make_unique<juce::TimedCallback>([this, start, done = std::move(done)] {
+        // The output is gone if the engine failed meanwhile.
+        if (impl->output != nullptr && !impl->output->isSilent() && juce::Time::getMillisecondCounter() - start < 1000)
+            return;
+        impl->fading->stopTimer();
+        // It may destroy this function too.
+        const auto last = done;
+        last();
+    });
+    impl->fading->startTimer(5);
+}
+
 static CommandError notLoaded()
 {
     return {ErrorCode::InternalError,
@@ -85,6 +108,8 @@ static CommandError notLoaded()
 }
 std::optional<CommandError> PlaybackSession::play()
 {
+    if (impl->leaving)
+        return CommandError{ErrorCode::SessionChanged, "O projeto está sendo trocado."};
     if (!impl->loaded)
         return notLoaded();
     if (impl->output == nullptr || !impl->output->isOpen())

@@ -477,6 +477,22 @@ TEST_CASE("An analysis that someone asks for goes ahead of the automatic ones", 
     CHECK(session.analysis(shortSong)["state"].str() == "pending");
 }
 
+TEST_CASE("Analyzing a song again stops the analysis that it already had", "[analysisJobs]")
+{
+    const ScopedTempDir temp("analysis_job_again");
+    Session session(temp.path() / "project");
+    const auto media = session.import(writeSong(temp.path() / "song.wav", song(30, 120)));
+    const auto first = session.analysis(media)["jobId"].str();
+    session.waitUntil([&] { return session.job(first)["state"].str() == "running"; });
+    const auto second = session.start(analyze(media));
+    const auto third = session.start(analyze(media));
+    // Neither the one that runs nor the one that waits keeps the only thread from the last one.
+    REQUIRE(session.finish(first)["state"].str() == "cancelled");
+    REQUIRE(session.finish(second)["state"].str() == "cancelled");
+    CHECK(session.analysis(media)["jobId"].str() == third);
+    CHECK(session.analysis(media)["state"].str() == "pending");
+}
+
 TEST_CASE("An analysis that fails says why and leaves the song in the project", "[analysisJobs]")
 {
     const ScopedTempDir temp("analysis_job_failure");

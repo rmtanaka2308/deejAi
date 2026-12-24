@@ -61,6 +61,8 @@ enum class StorageErrorCode
     ReentrancyNotAllowed,
     // The folder is open in another copy of the app, or in another session of this one.
     ProjectInUse,
+    // The folder is the one of the project that this same session has open.
+    AlreadyOpen,
     // projeto.json is not the one this session last read or wrote.
     ProjectChangedOnDisk,
 };

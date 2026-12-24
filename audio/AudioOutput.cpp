@@ -12,6 +12,10 @@ struct AudioOutput::Impl final : juce::AudioIODeviceCallback, juce::ChangeListen
     static_assert(std::atomic<int>::is_always_lock_free);
     std::atomic<bool> ready{false};
     std::atomic<int> latency{0};
+    // The message thread asks for a new count, and only the audio thread counts: the frames without any sound that the
+    // device received since then, up to a minute.
+    std::atomic<bool> countAgain{false};
+    std::atomic<int> silentFrames{0};
     bool attached = false;
     juce::String defaultName;
 
@@ -181,8 +185,36 @@ struct AudioOutput::Impl final : juce::AudioIODeviceCallback, juce::ChangeListen
             std::memmove(input[ch], input[ch] + used, sizeof(float) * queued);
     }
 
+    // While there is sound it only looks at the last frame.
+    void countSilence(float *const *out, int channels, int frames) noexcept
+    {
+        const auto isSilent = [&](int frame) {
+            for (int ch = 0; ch < channels; ++ch)
+                if (out[ch] && out[ch][frame] != 0)
+                    return false;
+            return true;
+        };
+        int silent = 0;
+        while (silent < frames && isSilent(frames - 1 - silent))
+            ++silent;
+        const int before = silent == frames ? silentFrames.load() : 0;
+        silentFrames.store(std::min(before + silent, 60 * 192000));
+    }
+
     void audioDeviceIOCallbackWithContext(const float *const *, int, float *const *out, int channels, int frames,
                                           const juce::AudioIODeviceCallbackContext &) noexcept override
+    {
+        // At the start, so that no sound from before the request comes after the count.
+        if (countAgain.load())
+        {
+            silentFrames.store(0);
+            countAgain.store(false);
+        }
+        fill(out, channels, frames);
+        countSilence(out, channels, frames);
+    }
+
+    void fill(float *const *out, int channels, int frames) noexcept
     {
         const bool active = ready.load() && channels > 0;
         for (int ch = active ? 2 : 0; ch < channels; ++ch)
@@ -217,6 +249,16 @@ AudioOutput::~AudioOutput() = default;
 bool AudioOutput::openDefault()
 {
     return impl->refresh(true);
+}
+void AudioOutput::listenForSilence()
+{
+    impl->countAgain.store(true);
+}
+bool AudioOutput::isSilent() const
+{
+    auto *device = isOpen() ? impl->manager.getCurrentAudioDevice() : nullptr;
+    // What the device received is only heard after its latency.
+    return !device || (!impl->countAgain.load() && impl->silentFrames.load() >= device->getOutputLatencyInSamples());
 }
 bool AudioOutput::isOpen() const
 {
