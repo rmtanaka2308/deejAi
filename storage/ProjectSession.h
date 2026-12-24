@@ -70,6 +70,16 @@ class ProjectSession
 
     using OperationCallback = std::function<void(OperationResult)>;
     using OpenCallback = std::function<void(OpenResult)>;
+    // A project that was read and checked, and that can take the place of the open one. While this lives its folder
+    // counts as open, so no other copy of the app changes it.
+    struct Loaded;
+    struct LoadResult
+    {
+        // Null when there is an error.
+        std::shared_ptr<Loaded> project;
+        std::optional<StorageError> error;
+    };
+    using LoadCallback = std::function<void(LoadResult)>;
 
     ProjectSession();
     explicit ProjectSession(Options options);
@@ -114,6 +124,18 @@ class ProjectSession
                             OperationCallback callback = {});
     void openProjectAsync(const std::filesystem::path &projectDir, OpenCallback callback = {});
     void openBackupAsync(const std::filesystem::path &backupPath, OpenCallback callback = {});
+
+    // Opening in two steps, for whoever has to stop using bus() in between. During the first one the open project goes
+    // on: it may change, and be saved. Nothing in the other folder changes. Besides what openProject() can say, the
+    // folder may be the open one (AlreadyOpen), and one without a project is an InvalidPath.
+    void loadProjectAsync(const std::filesystem::path &projectDir, LoadCallback callback);
+    // The second step happens at once, and what was not saved is lost. bus() is destroyed, so nobody may still refer to
+    // it. Fails only while notifying observers or while another operation that switches projects or folders is pending,
+    // and then nothing changed. Each loaded project serves once.
+    OperationResult replaceProject(Loaded &project);
+    // The same with an empty project that was never saved, which still needs a setUnsavedFolder().
+    OperationResult startNewProject();
+
     void saveProjectAsync(OperationCallback callback = {}, ExternalChangePolicy policy = ExternalChangePolicy::Refuse);
     void saveProjectAsAsync(const std::filesystem::path &targetDir, OperationCallback callback = {});
 

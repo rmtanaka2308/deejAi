@@ -56,7 +56,7 @@ Este arquivo, no repositório, é a versão oficial do documento; toda mudança 
 | Emendar trechos | Detecta BPM, batidas, tom e blocos de 8, 16 ou 32 batidas. Ajusta o tempo sem mudar o tom e avisa se os tons combinam. Uso por arrastar ou por pedido em texto. |
 | Entrada de arquivos | Qualquer áudio ou vídeo que o FFmpeg abra. |
 | Spotify | Só para importar playlists e ler gosto. Nunca como fonte de áudio. |
-| Modo sala: papéis | O **criador** põe, remove e muda a ordem das músicas. Os **ouvintes** sugerem músicas e votam. Uma sugestão só entra na fila se o criador aceitar. Vem logo depois do MVP, em uma versão simples e sem Spotify (23/12/2026). |
+| Modo sala: papéis | O **criador** põe, remove e muda a ordem das músicas. Os **ouvintes** sugerem músicas e votam. Uma sugestão só entra na fila se o criador aceitar. Vem depois do Estúdio e dos stems, em uma versão simples e sem Spotify (24/12/2026). |
 | Modo sala: gosto | Cada pessoa conecta o Spotify e o app lê as músicas e artistas mais ouvidos. |
 | Modo sala: gêneros | MusicBrainz como base. |
 | Modo sala: votação | Mais votos vence. Empate segue a ordem de chegada (FIFO). |
@@ -243,7 +243,7 @@ No Codex, a ponte usa `initialize`, `thread/start` e `turn/start` para mandar o 
 
 - A Anthropic permite que o usuário entre com a própria assinatura no binário oficial do Claude Code, sem modificação. O app não pode coletar, guardar ou repassar tokens de login do Claude ([termos do Claude Code](https://code.claude.com/docs/en/legal-and-compliance)).
 - Os termos também dizem que quem constrói produtos com o Agent SDK deve usar chave de API. Como o projeto é pessoal e roda a conta do próprio dono do projeto, a opção mais segura é chamar o binário `claude` direto (sugestão; ver Decisões em aberto).
-- Segundo a [VentureBeat](https://venturebeat.com/technology/anthropic-reinstates-openclaw-and-third-party-agent-usage-on-claude-subscriptions-with-a-catch), desde junho de 2026 o uso programático (`claude -p`, SDK, ferramentas de terceiros) consome um crédito mensal separado do plano (US$ 20 no Pro, US$ 100 no Max 5x). Vale conferir esse saldo na conta antes de usar muito.
+- O uso pelo app gasta o limite normal da assinatura. O crédito mensal separado para uso programático, anunciado para junho de 2026, foi suspenso: com login de assinatura, `claude -p`, SDK e apps de terceiros continuam no limite do plano ([ajuda da Anthropic](https://support.claude.com/en/articles/15036540-use-the-claude-agent-sdk-with-your-claude-plan), conferida em 24/12/2026). Quando o limite acaba, `/usage` no Claude Code mostra quando ele volta.
 
 **Ferramentas MCP do estúdio (primeira lista, sugestão)**
 
@@ -348,7 +348,7 @@ O app calcula as sugestões sozinho, sem Claude nem Codex, como as outras sugest
 2. **Conferência com stems, só nos melhores pares**, porque separar é lento: a música da voz tem voz clara e contínua; a da base tem trechos longos sem voz; as frases das duas têm o mesmo tamanho em blocos de 16 ou 32 batidas.
 3. **Lista com nota e motivo**, por exemplo “voz de X sobre a base de Y: velocidade quase igual, tom combina subindo 1 semitom”, com uma prévia de 20 a 30 s preparada antes de tocar.
 
-Os votos (RF-33) podem guardar os mashups que funcionaram, como já guardam as combinações de músicas.
+Quando os votos chegarem (RF-33, fase 2), eles podem guardar os mashups que funcionaram, como farão com as combinações de músicas.
 
 ## Sala simples (MVP)
 
@@ -485,7 +485,7 @@ Dois decks para mixar na hora, pensados para quem nunca mixou (RF-34 a RF-38).
 
 ## Sala com ouvintes
 
-Logo depois do MVP, em uma versão simples, por QR code e sem Spotify (RF-41).
+Depois do Estúdio e dos stems, em uma versão simples, por QR code e sem Spotify (RF-41).
 
 | O que pode | Criador | Ouvinte |
 | --- | --- | --- |
@@ -600,16 +600,16 @@ No modo sala, o loopback não serve para o celular do convidado: fora dele o Spo
 
 ## Fases e MVP
 
-O MVP é a **Sala simples com chat**, no fim da fase 1: a pessoa coloca músicas, o app mixa sozinho e ela muda a mixagem por texto. Plano refeito em 20/12/2026, quando o dono do projeto decidiu que o app deve ser mais de DJ. Cada fase só começa quando o critério de saída da anterior passa. O dono do projeto decidiu que o chat é essencial nos três modos; dividir a fase 1 em 1A e 1B, com o chat logo depois de a Sala tocar sozinha, é sugestão.
+O MVP é a **Sala simples com chat**, no fim da fase 1: a pessoa coloca músicas, o app mixa sozinho e ela muda a mixagem por texto. Plano refeito em 20/12/2026, quando o dono do projeto decidiu que o app deve ser mais de DJ. A lista está na ordem em que as fases são feitas, e cada uma só começa quando o critério de saída da anterior passa. Em 24/12/2026, o dono do projeto pôs o Estúdio e os stems (3A e 3B) logo depois do MVP, antes da Sala com ouvintes (1C) e do Ao vivo (2). Os números não mudaram, porque issues e outros documentos os citam. O dono do projeto decidiu que o chat é essencial nos três modos; dividir a fase 1 em 1A e 1B, com o chat logo depois de a Sala tocar sozinha, é sugestão.
 
 1. **Fase 0, fundação:** concluída em 19/12/2026.
 2. **Fase 1, Sala simples com chat (MVP).** As tarefas estão em [plano-fases-0-e-1.md](plano-fases-0-e-1.md).
    - **1A, tocar sozinho:** RF-01, RF-02, RF-07, RF-30, RF-31, RF-39 e a parte da fase 1 dos outros requisitos, sem votos. Saída: o dono do projeto coloca 10 músicas dele, ouve até o fim e nenhuma transição soa errada.
    - **1B, chat:** RF-09 a RF-12 e RF-29, para a Sala. Saída: com a música tocando, pedir “deixa essa virada mais longa e troca a terceira música por algo mais pesado” no Claude Code e no Codex, ouvir a mudança sem o som parar e desfazer com um passo.
-3. **Fase 1C, Sala com ouvintes:** RF-41, logo depois do MVP. Saída: duas pessoas entram pelo celular, sugerem e votam; o criador aceita uma sugestão e recusa outra, e só a aceita entra na fila, sem o som parar.
-4. **Fase 2, Ao vivo:** RF-34 a RF-38, mais os votos de quem usa o app (RF-32 e RF-33), com filtro, delay, busca na biblioteca e o chat neste modo. Começa pelo teste de risco da velocidade na hora. Saída: o criador, sem nunca ter mixado, assume no meio da Sala, faz três trocas na batida, pede uma quarta à IA e devolve o comando, sem o som parar.
-5. **Fase 3A, Estúdio:** RF-08, RF-19, citar trechos no chat e a parte da 3A dos outros requisitos. Saída: abrir uma mixagem da Sala, alongar uma transição, emendar o refrão de uma música no verso de outra à mão e por texto, desfazer, salvar e exportar um WAV igual ao que tocou.
-6. **Fase 3B, stems:** RF-21, a troca por stems e a sugestão de mashups (RF-40). Saída: o app sugere um par, e a voz de uma música toca sobre a batida de outra, no tempo e no tom.
+3. **Fase 3A, Estúdio:** RF-08, RF-19, citar trechos no chat e a parte da 3A dos outros requisitos. Saída: abrir uma mixagem da Sala, alongar uma transição, emendar o refrão de uma música no verso de outra à mão e por texto, desfazer, salvar e exportar um WAV igual ao que tocou.
+4. **Fase 3B, stems:** RF-21, a troca por stems e a sugestão de mashups (RF-40). Saída: o app sugere um par, e a voz de uma música toca sobre a batida de outra, no tempo e no tom.
+5. **Fase 1C, Sala com ouvintes:** RF-41. Saída: duas pessoas entram pelo celular, sugerem e votam; o criador aceita uma sugestão e recusa outra, e só a aceita entra na fila, sem o som parar.
+6. **Fase 2, Ao vivo:** RF-34 a RF-38, mais os votos de quem usa o app (RF-32 e RF-33), com filtro, delay, busca na biblioteca e o chat neste modo. Começa pelo teste de risco da velocidade na hora. Saída: o criador, sem nunca ter mixado, assume no meio da Sala, faz três trocas na batida, pede uma quarta à IA e devolve o comando, sem o som parar.
 7. **Fase 4, Sala completa:** RF-22, RF-24 a RF-28, e RF-32 e RF-33 com ouvintes. Saída: 3 pessoas numa sala, votos mudando o tema, o app trocando de música no fim de um bloco, o criador assumindo e devolvendo, e a sala seguinte usando o que o grupo aprovou.
 8. **Fase 5, extras:** RF-14 e RF-15. Saída: escrever uma melodia no piano roll, tocá-la com um instrumento e com um plugin VST3, e exportar.
 
@@ -707,7 +707,7 @@ Cada pasta nasce quando a fase dela começa.
 - [T3 Code, análise técnica de Flavio Copes](https://flaviocopes.com/t3-code)
 - [Codex App Server, documentação](https://learn.chatgpt.com/docs/app-server)
 - [Claude Code, termos e autenticação](https://code.claude.com/docs/en/legal-and-compliance)
-- [VentureBeat sobre o crédito de uso programático](https://venturebeat.com/technology/anthropic-reinstates-openclaw-and-third-party-agent-usage-on-claude-subscriptions-with-a-catch)
+- [Anthropic: uso do Agent SDK e do `claude -p` com a assinatura](https://support.claude.com/en/articles/15036540-use-the-claude-agent-sdk-with-your-claude-plan) (conferida em 24/12/2026)
 - [Spotify: mudanças de novembro de 2024](https://developer.spotify.com/blog/2024-11-27-changes-to-the-web-api)
 - [Spotify: changelog de fevereiro de 2026](https://developer.spotify.com/documentation/web-api/references/changes/february-2026)
 - [Spotify: changelog de dezembro de 2026](https://developer.spotify.com/documentation/web-api/references/changes/december-2026)

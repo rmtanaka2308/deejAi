@@ -123,7 +123,7 @@ it('shows what the engine sent, with the position in seconds', async () => {
     },
   })
   const screen = show(page.state).text
-  for (const content of ['Maré → Lume', 'Troca suave · 3 segundos', '00:01 / 00:03', 'A troca já começou.', 'Tentar de novo'])
+  for (const content of ['Maré → Lume', 'Troca suave · 3 segundos', '00:01', '00:03', 'A troca já começou.', 'Tentar de novo'])
     expect(screen).toContain(content)
 
   engine.emit({ ...sent, revision: 2, playback: { ...sent.playback!, mix: { ...sent.playback!.mix!, type: 'bassSwap' } } })
@@ -359,7 +359,7 @@ it('tells how much of the song is heard, which silence at the end of a file and 
   sooner.playback!.endSample = 16 * rate
   engine.emit(sooner)
   expect(page.state.playback).toMatchObject({ position: 2, length: 6, song: { seconds: 100 } })
-  expect(show(page.state).text).toContain('00:02 / 00:06')
+  for (const time of ['00:02', '00:06']) expect(show(page.state).text).toContain(time)
 })
 
 it('jumps inside the song that plays, and only in it', async () => {

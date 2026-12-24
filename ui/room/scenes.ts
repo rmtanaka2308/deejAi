@@ -13,12 +13,11 @@ const farol: Song = { id: 'farol', name: 'Farol', artist: 'Trio Norte', seconds:
 
 const queued = (song: Song): QueuedSong =>
   ({ ...song, ready: true, transition: { type: 'crossfade', beats: 16, seconds: 8 } })
-const peaks = Array.from({ length: 240 }, (_, i) => (4 + Math.abs(Math.sin(i * 0.14) * 18) + (i * 37 % 23)) / 44)
 
 const playing: RoomState = {
   project: { name: 'Fim de tarde', unsaved: false, opens: true },
   blocked: {},
-  playback: { state: 'playing', song: mare, position: 144, peaks },
+  playback: { state: 'playing', song: mare, position: 144 },
   queue: [brisa, lume, pulso].map(queued),
   notices: [],
   suggestionsOn: true,
@@ -61,7 +60,7 @@ const apart: TransitionChoice = { durations: [], blocked: 'As velocidades são d
 /** Only what the engine sends in the first version (PR 2b of ADR 0010). */
 const first = ({ blocked, playback, queue, notices }: RoomState): RoomState => ({
   blocked, notices,
-  playback: playback && { ...playback, peaks: undefined },
+  playback,
   queue: queue.map(({ transition: _, ...song }) => song),
 })
 const nothing = first({ ...calm, playback: undefined, queue: [] })
@@ -108,7 +107,7 @@ export const scenes = {
     state: {
       ...calm,
       playback: {
-        state: 'playing', song: mare, position: 230, peaks,
+        state: 'playing', song: mare, position: 230,
         // It ends a little before 16 s, when the song that leaves can no longer be heard.
         mix: { to: lume, transition: { type: 'bassSwap', beats: 32, seconds: 16 }, elapsed: 10, total: 15.5 },
       },

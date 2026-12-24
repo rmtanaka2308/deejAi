@@ -1,63 +1,18 @@
 // Tries the Sala screen in a real page, where things have a place, a focus and animations. The self-test program runs it
 // in the window of the app, and scenes.html?testar in any browser. The engine here is false: it only does what is asked.
-import { useEffect, useLayoutEffect } from 'react'
-import { flushSync } from 'react-dom'
-import { createRoot } from 'react-dom/client'
-import { Room } from '../room/Room'
-import { preview } from '../room/rules'
 import { manySongs, scenes } from '../room/scenes'
 import type { QueuedSong, RoomAction, RoomState } from '../room/state'
 import { clock } from '../room/texts'
+import { open, pass, type Expect } from './openRoom'
+import { testColors, testPanel } from './testPanel'
 import { testPlayed } from './testPlayed'
 import { testSaveQuestion } from './testSaveQuestion'
 
-/** `what` says what should happen, and `got` what happened instead. Someone reads both in a log, without the screen. */
-export type Expect = (ok: boolean, what: string, got: unknown) => void
 export type Point = { x: number, y: number }
 
-export const pass = (ms: number) => new Promise(done => setTimeout(done, ms))
 const near = (value: number | undefined, wanted: number) => value !== undefined && Math.abs(value - wanted) <= 1
 /** The engine below takes 10 ms to put a moved song in its place. */
 const answered = () => pass(25)
-
-/**
- * What a person does while React draws: `drawn` when the page has just changed, and `settled` after the effects that
- * React leaves for later. A slow computer opens this gap by itself, sometimes.
- */
-type Meanwhile = { drawn?: () => void, settled?: () => void }
-function Meanwhile({ drawn, settled }: Meanwhile) {
-  useLayoutEffect(() => { drawn?.() }, [drawn])
-  useEffect(() => { settled?.() }, [settled])
-  return null
-}
-
-export function open(first: RoomState) {
-  let state = first
-  const place = document.body.appendChild(document.createElement('div'))
-  // As in the app, where the Sala is all there is in the window. The page of the self-test has a few words over it.
-  Object.assign(place.style, { position: 'fixed', inset: '0' })
-  const root = createRoot(place)
-  const actions: RoomAction[] = []
-  function act(action: RoomAction) {
-    actions.push(action)
-    const { playback } = state
-    if (action.type === 'seek' && playback) show({ playback: { ...playback, position: action.seconds } })
-    if (action.type === 'moveSong') setTimeout(() => show({ queue: preview(state.queue, action).songs }), 10)
-  }
-  function show(change: Partial<RoomState>, meanwhile?: Meanwhile) {
-    state = { ...state, ...change }
-    // After the Sala, because the effects run in this order.
-    flushSync(() => root.render(<><Room state={state} act={act} /><Meanwhile {...meanwhile} /></>))
-  }
-  show({})
-  return {
-    place, show,
-    get state() { return state },
-    /** What was asked since the last time. */
-    asked: () => actions.splice(0),
-    close() { root.unmount(); place.remove() },
-  }
-}
 
 let pressed: Element | undefined
 const pointers = { mouse: 1, pen: 2, touch: 3 }
@@ -584,7 +539,9 @@ export async function testScreen(started: (name: string) => void = () => {}) {
       // An element loses the focus by what the tests do, and the window by what the person does.
       if (event.isTrusted && (type !== 'blur' || event.target === window)) event.stopImmediatePropagation()
     }, { capture: true, signal: listening.signal })
-  const tests = { bar: testBar, drag: testDrag, ring: testRing, played: testPlayed, question: testSaveQuestion }
+  const tests = {
+    bar: testBar, drag: testDrag, ring: testRing, played: testPlayed, question: testSaveQuestion, panel: testPanel, colors: testColors,
+  }
   for (const [name, test] of Object.entries(tests)) {
     started(name)
     try {

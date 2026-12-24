@@ -24,7 +24,7 @@ function words(node: any): string {
   return node?.props && !node.props['aria-hidden'] ? words(node.props.children) : ''
 }
 
-/** Visible text, with a single space between pieces. */
+/** All the text, with a single space between pieces. Some of it is only for who hears the screen. */
 export const text = (html: string) => html.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').replace(/ ([.,:])/g, '$1').trim()
 
 export function show(state: RoomState) {
@@ -38,9 +38,16 @@ export function show(state: RoomState) {
     expect(found, 'buttons called ' + name + ' among: ' + buttons.map(b => b.name).join(' | ')).toHaveLength(1)
     return found[0]
   }
+  // What a person sees, without the words that only a screen reader finds.
+  const player = html.split('aria-label="Reprodução">')[1]?.split('</section>')[0] ?? ''
   const page = made.find(({ props }) => /^room\b/.test(props.className))!.props
+  const described = (id?: string) => id ? text(html.split(`id="${id}"`)[1]?.replace(/^[^>]*>/, '').split('</')[0] ?? '') : ''
   return {
     html, text: text(html), buttons, button,
+    /** Everything a screen reader says, with the names of the buttons that have only a drawing. */
+    heard: [text(html), ...buttons.map(({ name }) => name)].join(' '),
+    /** The words of the player that are on the screen. */
+    player: text(player.replace(/<(\w+)[^>]*class="spoken"[^>]*>[^<]*<\/\1>/g, '')),
     /** The actions asked for when something with these types comes in over the page. */
     dragIn(types: string[]) {
       actions.length = 0
@@ -55,8 +62,12 @@ export function show(state: RoomState) {
     },
     /** The text a control points to as its explanation. */
     explanation(name: string | RegExp) {
-      const id = button(name).props['aria-describedby']
-      return id ? text(html.split(`id="${id}"`)[1]?.replace(/^[^>]*>/, '').split('</')[0] ?? '') : ''
+      return described(button(name).props['aria-describedby'])
+    },
+    /** The bar where the person chooses a point of the song, and the text it points to. */
+    get slider() {
+      const props = made.find(({ props }) => props.role === 'slider')?.props
+      return props && { props, explanation: described(props['aria-describedby']) }
     },
   }
 }
