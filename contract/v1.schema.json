@@ -1064,6 +1064,184 @@
       "required": ["op"],
       "additionalProperties": false
     },
+    "ChatAgentKind": { "type": "string", "enum": ["claude", "codex"], "description": "A program of the person that brings the AI: Claude Code or Codex." },
+    "ChatWords": {
+      "type": "object",
+      "description": "Text of the person, between two mentions.",
+      "properties": {
+        "kind": { "const": "text" },
+        "text": { "type": "string", "description": "The text, with its spaces and line breaks." }
+      },
+      "required": ["kind", "text"],
+      "additionalProperties": false
+    },
+    "ChatSongMention": {
+      "type": "object",
+      "description": "A song that the person mentions.",
+      "properties": {
+        "kind": { "const": "song" },
+        "id": { "type": "string", "description": "The song. Id of a place in the queue, as in RoomStatus." },
+        "name": { "type": "string", "description": "What the person saw when writing. The id is what counts." }
+      },
+      "required": ["kind", "id", "name"],
+      "additionalProperties": false
+    },
+    "ChatTransitionMention": {
+      "type": "object",
+      "description": "The change from one song to the one right after it, that the person mentions.",
+      "properties": {
+        "kind": { "const": "transition" },
+        "fromId": { "type": "string", "description": "The song that goes out. Id of a place in the queue, as in RoomStatus." },
+        "toId": { "type": "string", "description": "The song that comes in. Id of a place in the queue, as in RoomStatus." },
+        "name": { "type": "string", "description": "What the person saw when writing. The id is what counts." }
+      },
+      "required": ["kind", "fromId", "toId", "name"],
+      "additionalProperties": false
+    },
+    "ChatPiece": {
+      "description": "A part of a request to the AI. All the parts in order are the whole text.",
+      "oneOf": [
+        { "$ref": "#/$defs/ChatWords" },
+        { "$ref": "#/$defs/ChatSongMention" },
+        { "$ref": "#/$defs/ChatTransitionMention" }
+      ]
+    },
+    "ChatChooseAgent": {
+      "type": "object",
+      "description": "Chooses who gets the requests, and starts a new conversation.",
+      "properties": {
+        "kind": { "const": "chooseAgent" },
+        "agent": { "$ref": "#/$defs/ChatAgentKind", "description": "The agent." }
+      },
+      "required": ["kind", "agent"],
+      "additionalProperties": false
+    },
+    "ChatCheckAgents": {
+      "type": "object",
+      "description": "Looks again whether the agents are installed and connected.",
+      "properties": {
+        "kind": { "const": "checkAgents" }
+      },
+      "required": ["kind"],
+      "additionalProperties": false
+    },
+    "ChatSetAskFirst": {
+      "type": "object",
+      "description": "Chooses whether each request waits for the person before it changes the project. It counts from the next request on.",
+      "properties": {
+        "kind": { "const": "setAskFirst" },
+        "on": { "type": "boolean", "description": "True to ask first, and false to apply at once." }
+      },
+      "required": ["kind", "on"],
+      "additionalProperties": false
+    },
+    "ChatSend": {
+      "type": "object",
+      "description": "Sends a request to the AI. Fails when `blocked` says why, and then nothing was sent.",
+      "properties": {
+        "kind": { "const": "send" },
+        "request": {
+          "type": "array",
+          "description": "What the person wrote.",
+          "items": { "$ref": "#/$defs/ChatPiece" }
+        }
+      },
+      "required": ["kind", "request"],
+      "additionalProperties": false
+    },
+    "ChatSendAgain": {
+      "type": "object",
+      "description": "Sends the same request again, on the project as it is now. Only after `conflict` or `failed`.",
+      "properties": {
+        "kind": { "const": "sendAgain" },
+        "turnId": { "type": "string", "description": "Id of the request, as in `turns`." }
+      },
+      "required": ["kind", "turnId"],
+      "additionalProperties": false
+    },
+    "ChatStop": {
+      "type": "object",
+      "description": "Stops a request and drops what did not enter the project yet.",
+      "properties": {
+        "kind": { "const": "stop" },
+        "turnId": { "type": "string", "description": "Id of the request, as in `turns`." }
+      },
+      "required": ["kind", "turnId"],
+      "additionalProperties": false
+    },
+    "ChatAccept": {
+      "type": "object",
+      "description": "Puts a proposal in the project. Fails when it is not the current one.",
+      "properties": {
+        "kind": { "const": "accept" },
+        "proposalId": { "type": "string", "description": "Id of the proposal that the person saw." }
+      },
+      "required": ["kind", "proposalId"],
+      "additionalProperties": false
+    },
+    "ChatDecline": {
+      "type": "object",
+      "description": "Drops a proposal, or a change that did not enter because of a conflict.",
+      "properties": {
+        "kind": { "const": "decline" },
+        "turnId": { "type": "string", "description": "Id of the request, as in `turns`." }
+      },
+      "required": ["kind", "turnId"],
+      "additionalProperties": false
+    },
+    "ChatUndo": {
+      "type": "object",
+      "description": "Undoes all the edits of a request at once. Fails when `undoBlocked` says why.",
+      "properties": {
+        "kind": { "const": "undo" },
+        "turnId": { "type": "string", "description": "Id of the request, as in `turns`." }
+      },
+      "required": ["kind", "turnId"],
+      "additionalProperties": false
+    },
+    "ChatNewConversation": {
+      "type": "object",
+      "description": "Stops what is going on and forgets the conversation. The project stays as it is.",
+      "properties": {
+        "kind": { "const": "newConversation" }
+      },
+      "required": ["kind"],
+      "additionalProperties": false
+    },
+    "ChatOperation": {
+      "description": "What the person can do in the chat with the AI.",
+      "oneOf": [
+        { "$ref": "#/$defs/ChatChooseAgent" },
+        { "$ref": "#/$defs/ChatCheckAgents" },
+        { "$ref": "#/$defs/ChatSetAskFirst" },
+        { "$ref": "#/$defs/ChatSend" },
+        { "$ref": "#/$defs/ChatSendAgain" },
+        { "$ref": "#/$defs/ChatStop" },
+        { "$ref": "#/$defs/ChatAccept" },
+        { "$ref": "#/$defs/ChatDecline" },
+        { "$ref": "#/$defs/ChatUndo" },
+        { "$ref": "#/$defs/ChatNewConversation" }
+      ]
+    },
+    "ChatRequest": {
+      "type": "object",
+      "description": "Does something in the chat and answers with its new state.",
+      "properties": {
+        "op": { "const": "chat" },
+        "action": { "$ref": "#/$defs/ChatOperation", "description": "What to do." }
+      },
+      "required": ["op", "action"],
+      "additionalProperties": false
+    },
+    "ReadChatRequest": {
+      "type": "object",
+      "description": "Reads the whole state of the chat.",
+      "properties": {
+        "op": { "const": "readChat" }
+      },
+      "required": ["op"],
+      "additionalProperties": false
+    },
     "ReadRoomRequest": {
       "type": "object",
       "description": "Reads the whole state of the Sala.",
@@ -1096,6 +1274,8 @@
         { "$ref": "#/$defs/ChooseMediaFileRequest" },
         { "$ref": "#/$defs/ReadRoomRequest" },
         { "$ref": "#/$defs/RoomRequest" },
+        { "$ref": "#/$defs/ReadChatRequest" },
+        { "$ref": "#/$defs/ChatRequest" },
         { "$ref": "#/$defs/SaveProjectRequest" },
         { "$ref": "#/$defs/SaveProjectAsRequest" },
         { "$ref": "#/$defs/AnswerSaveQuestionRequest" },
@@ -1931,6 +2111,118 @@
       "required": ["revision", "blocked", "queue", "notices"],
       "additionalProperties": false
     },
+    "ChatProblemAction": { "type": "string", "enum": ["sendAgain", "checkAgents", "switchAgent", "newConversation"], "description": "What the person can do about a problem. `switchAgent` opens the choice of agent." },
+    "ChatProblem": {
+      "type": "object",
+      "description": "What went wrong and what the person can do about it.",
+      "properties": {
+        "text": { "type": "string", "description": "What happened, in Portuguese." },
+        "hint": { "type": "string", "description": "What to do, in Portuguese. Absent when there is nothing to say." },
+        "resetsAt": { "type": "string", "description": "When the limit of the plan comes back, in ISO 8601 and UTC. Absent when the agent did not say." },
+        "actions": {
+          "type": "array",
+          "description": "The buttons to show.",
+          "items": { "$ref": "#/$defs/ChatProblemAction" }
+        }
+      },
+      "required": ["text", "actions"],
+      "additionalProperties": false
+    },
+    "ChatWarning": {
+      "type": "object",
+      "description": "Something to know while nothing failed.",
+      "properties": {
+        "text": { "type": "string", "description": "What to show, in Portuguese." },
+        "resetsAt": { "type": "string", "description": "When the limit of the plan comes back, in ISO 8601 and UTC. Absent when the agent did not say." }
+      },
+      "required": ["text"],
+      "additionalProperties": false
+    },
+    "ChatAgent": {
+      "type": "object",
+      "description": "An agent, and whether it can be used.",
+      "properties": {
+        "agent": { "$ref": "#/$defs/ChatAgentKind", "description": "Which one." },
+        "ready": { "type": "boolean", "description": "Whether it is installed and connected to the account of the person." },
+        "problem": { "$ref": "#/$defs/ChatProblem", "description": "Why it cannot be used. Absent when it can, and while it is being checked." }
+      },
+      "required": ["agent", "ready"],
+      "additionalProperties": false
+    },
+    "ChatChange": {
+      "type": "object",
+      "description": "One line of what a request changes.",
+      "properties": {
+        "what": { "type": "string", "description": "What changes, as the name of a song, or the whole line when there is no before and after. In Portuguese." },
+        "before": { "type": "string", "description": "How it was, in Portuguese." },
+        "after": { "type": "string", "description": "How it is after the request, in Portuguese." }
+      },
+      "required": ["what"],
+      "additionalProperties": false
+    },
+    "ChatTurnState": { "type": "string", "enum": ["working", "proposed", "done", "undone", "stopped", "declined", "conflict", "failed"], "description": "Where a request is. `working`: the AI works, or the result waits to enter. `proposed`: it waits for the person. `done`: it ended well, maybe only with an answer. `undone`: the person undid it. `stopped` and `declined`: the person did not want it. `conflict`: it did not enter, because the person changed the same things. `failed`: something else kept it from ending." },
+    "ChatTurn": {
+      "type": "object",
+      "description": "A request to the AI and all that came out of it.",
+      "properties": {
+        "id": { "type": "string", "description": "Id of the request." },
+        "request": {
+          "type": "array",
+          "description": "What the person wrote.",
+          "items": { "$ref": "#/$defs/ChatPiece" }
+        },
+        "state": { "$ref": "#/$defs/ChatTurnState", "description": "Where it is." },
+        "answer": { "type": "string", "description": "What the AI wrote so far. It is plain text, never HTML. Between two states, it grows with ChatText." },
+        "activity": { "type": "string", "description": "What the AI is doing now, in Portuguese. Only while `working`." },
+        "retrying": { "$ref": "#/$defs/ChatWarning", "description": "Present while the agent tries again by itself. It may take as long as the person lets it." },
+        "proposalId": { "type": "string", "description": "Id of this version of the proposal, for `accept`. Only while `proposed`." },
+        "question": { "type": "string", "description": "Why it asks, when it is not only because of `askFirst`. In Portuguese." },
+        "changes": {
+          "type": "array",
+          "description": "What it would change, while `proposed` and `conflict`. What it changed, when `done` and `undone`. In the other states, what stayed in spite of them.",
+          "items": { "$ref": "#/$defs/ChatChange" }
+        },
+        "heard": { "type": "string", "description": "When the person hears the change, in Portuguese." },
+        "undoBlocked": { "type": "string", "description": "Why the request cannot be undone now, in Portuguese. Absent when it can." },
+        "problem": { "$ref": "#/$defs/ChatProblem", "description": "What went wrong, always there in `conflict` and `failed`." }
+      },
+      "required": ["id", "request", "state", "answer", "changes"],
+      "additionalProperties": false
+    },
+    "ChatStatus": {
+      "type": "object",
+      "description": "Everything that the chat with the AI shows.",
+      "properties": {
+        "revision": { "$ref": "#/$defs/Index", "description": "Grows with each change of this state, also with each ChatText. It has nothing to do with the revision of the project." },
+        "agents": {
+          "type": "array",
+          "description": "The agents that the app knows, always in the same order.",
+          "items": { "$ref": "#/$defs/ChatAgent" }
+        },
+        "agent": { "$ref": "#/$defs/ChatAgentKind", "description": "Who gets the requests. Absent until the person chooses." },
+        "askFirst": { "type": "boolean", "description": "Whether each request waits for the person before it changes the project." },
+        "blocked": { "type": "string", "description": "Why nothing can be sent now, in Portuguese. Absent when it can." },
+        "warning": { "$ref": "#/$defs/ChatWarning", "description": "Present while the limit of the plan is close to its end." },
+        "turns": {
+          "type": "array",
+          "description": "The conversation, from the first request to the last.",
+          "items": { "$ref": "#/$defs/ChatTurn" }
+        }
+      },
+      "required": ["revision", "agents", "askFirst", "turns"],
+      "additionalProperties": false
+    },
+    "ChatText": {
+      "type": "object",
+      "description": "A piece of what the AI is writing, sent without the rest of the conversation.",
+      "properties": {
+        "revision": { "$ref": "#/$defs/Index", "description": "Revision of the chat with this piece. It only fits the state right before it: with any other, read the chat again." },
+        "turnId": { "type": "string", "description": "Id of the request that it answers." },
+        "text": { "type": "string", "description": "What to add to the end of `answer`." }
+      },
+      "required": ["revision", "turnId", "text"],
+      "additionalProperties": false
+    },
     "Success": {
       "type": "object",
       "description": "The request was accepted. Besides the first fields, it only brings what was asked for.",
@@ -1951,6 +2243,7 @@
         "analysis": { "$ref": "#/$defs/SongAnalysis", "description": "The analysis, for `readAnalysis`." },
         "spectrum": { "$ref": "#/$defs/SongSpectrum", "description": "The levels, for `readSpectrum`." },
         "room": { "$ref": "#/$defs/RoomStatus", "description": "The new state of the Sala, for the requests of the Sala and for saving." },
+        "chat": { "$ref": "#/$defs/ChatStatus", "description": "The new state of the chat, for the requests of the chat." },
         "path": { "type": "string", "description": "Absolute path of the file that the person chose, for `chooseMediaFile`." },
         "cancelled": { "const": true, "description": "Present when the person gave up, so nothing changed." }
       },

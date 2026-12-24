@@ -1,6 +1,6 @@
 # Contrato de comandos v1
 
-O arquivo `v1.schema.json` usa JSON Schema 2020-12. A raiz descreve um pedido. Em `$defs` ficam também `Response`, `ChangeEvent`, `Job`, `RoomStatus`, `RoomReading` e `ProjectSnapshot`. O CMake embute o esquema no motor.
+O arquivo `v1.schema.json` usa JSON Schema 2020-12. A raiz descreve um pedido. Em `$defs` ficam também `Response`, `ChangeEvent`, `Job`, `RoomStatus`, `RoomReading`, `ChatStatus`, `ChatText` e `ProjectSnapshot`. O CMake embute o esquema no motor.
 
 Na thread de mensagens, `handleRequest` recebe o barramento da sessão e texto JSON em UTF-8. O WebView chama `projectRequest` e escuta `projectChanged`. Cada pedido admite até 1 MiB e profundidade 32, com a raiz no nível zero. Chaves repetidas, caracteres NUL e amostras fora do intervalo inteiro seguro do JavaScript são recusados.
 
@@ -414,6 +414,55 @@ Se a página não mostrar a pergunta, um segundo X abre a mesma pergunta em uma 
 Quem salva e troca é `ProjectControl` (`BridgeServices::project`). No app é o `ProjectSaver`, que também faz a cópia automática e decide quando perguntar (`leave`). Depois de uma troca, quem monta o projeto novo chama `projectReplaced`, para a ponte responder a quem ainda esperava.
 
 Quem envia os eventos usa `encodeRoom` e `encodeRoomReading`, que devolve um texto vazio quando não há o que enviar. Com a página escondida não é preciso guardar nada: ao reaparecer, chame `encodeRoom` de novo e envie o estado daquele momento, que já traz o progresso.
+
+## Chat com a IA
+
+Como na Sala, o C++ manda o estado pronto para desenhar, e a página só mostra e pede. Quem o implementa é `chat::Control` ([core/ChatControl.h](../core/ChatControl.h)), em `BridgeServices::chat`. Sem ele, estes pedidos são recusados com `Unavailable`, e a tela não mostra chat nenhum.
+
+```json
+{"op":"chat","action":{"kind":"send","request":[{"kind":"text","text":"Troca "},{"kind":"song","id":"s4","name":"Pulso"},{"kind":"text","text":" por algo mais pesado"}]}}
+```
+
+| `action.kind` | O que faz | Campos |
+| --- | --- | --- |
+| `chooseAgent` | Escolhe quem recebe os pedidos e começa uma conversa nova | `agent`: `claude` ou `codex` |
+| `checkAgents` | Confere de novo se os agentes estão instalados e conectados | |
+| `setAskFirst` | Aprovar antes (`true`) ou aplicar direto (`false`), a partir do próximo pedido | `on` |
+| `send` | Envia um pedido | `request`, em partes: texto, música (`id`) ou troca (`fromId` e `toId`). Os ids são de lugares na fila, e são eles que contam. `name` é só o que a pessoa viu |
+| `sendAgain` | Repete um pedido em `conflict` ou `failed`, sobre o projeto de agora | `turnId` |
+| `stop` | Para e descarta o que ainda não entrou no projeto | `turnId` |
+| `accept` | Aplica a proposta. É recusado se ela já não for a atual | `proposalId` |
+| `decline` | Descarta a proposta ou o pedido em conflito | `turnId` |
+| `undo` | Desfaz todas as edições do pedido de uma vez | `turnId` |
+| `newConversation` | Para o que estiver em andamento e esquece a conversa. O projeto continua como está | |
+
+`readChat` devolve o estado em `chat`, e toda ação aceita também. Neste exemplo, um pedido terminou e outro espera a pessoa:
+
+```json
+{"revision":31,"agent":"claude","askFirst":true,"blocked":"Responda à proposta antes de pedir outra coisa.",
+ "agents":[{"agent":"claude","ready":true},
+   {"agent":"codex","ready":false,"problem":{"text":"O Codex não está instalado.","hint":"Instale o Codex e verifique de novo.","actions":["checkAgents"]}}],
+ "warning":{"text":"O limite de uso do seu plano do Claude está perto do fim.","resetsAt":"2026-12-24T21:30:00Z"},
+ "turns":[
+   {"id":"t1","request":[{"kind":"text","text":"Sobe "},{"kind":"song","id":"s4","name":"Pulso"}],"state":"done","answer":"Feito.",
+    "changes":[{"what":"Pulso","before":"3º lugar","after":"2º lugar"}],"heard":"Você vai ouvir na próxima troca.","undoBlocked":"Você mudou outra coisa depois."},
+   {"id":"t2","request":[{"kind":"text","text":"Alonga "},{"kind":"transition","fromId":"s1","toId":"s2","name":"Maré → Lume"}],"state":"proposed","answer":"",
+    "proposalId":"p1","question":"A troca já começou. Vale para a próxima?","changes":[{"what":"Passa para a próxima música"}]}]}
+```
+
+- **Agente:** com `ready: false` e sem `problem`, ainda está sendo conferido. `agent` falta até a pessoa escolher.
+- **Situação do pedido:** está em `state`, e cada valor é explicado em `ChatTurnState`. `proposed` também acontece sem “aprovar antes”, quando algo precisa ser confirmado, e `question` diz por quê.
+- **Conflito:** um pedido em `conflict` não bloqueia o próximo. Se a pessoa enviar outro, ele é descartado junto e passa a `declined`. Já uma proposta aberta bloqueia, com o motivo em `blocked`.
+- **O que mudou:** `changes` traz o que mudaria (`proposed`, `conflict`) ou o que mudou (`done`, `undone`). Nos outros estados, traz o que ficou apesar de parar, recusar ou falhar. Vazio, nada ficou.
+- **Desfazer o pedido:** `undo` só vale enquanto o pedido for o último passo do projeto. Depois de qualquer outra edição, ele é recusado, e `undoBlocked` traz o motivo.
+- **Problemas:** `text` e `hint` são os textos da ponte dos agentes, e `actions`, os botões. Um projeto trocado no meio do pedido é um `failed`.
+- **Hora do limite:** `resetsAt` vem em UTC, como a ponte informou, e a página mostra no fuso da pessoa. Falta quando o agente não disse. Ninguém inventa a hora.
+- **Texto da IA:** é sempre texto, nunca HTML. Os textos do app já vêm em português.
+- **Texto aos poucos:** enquanto a IA escreve, o evento `chatText` traz só o pedaço novo: `{"revision":32,"turnId":"t2","text":" Vou"}`. Ele só vale sobre a `revision` imediatamente anterior. Ignore um número menor ou igual ao que você tem e, se faltar algum no meio, peça `readChat`. Qualquer outra mudança chega inteira em `chatChanged`.
+- **Página que recarregou ou estava escondida:** pede `readChat` e recebe tudo, com o texto até ali.
+- **Quem envia os eventos** chama `encodeChat`, que escolhe entre os dois e não devolve nada quando nada mudou. Chame no máximo vinte vezes por segundo e só com a página visível. Ao reaparecer, uma chamada basta.
+- **Recusas:** `error.message` já vem pronta para a pessoa ler, e nada mudou.
+- **O que a página não vê:** quem implementa guarda o agente e “aprovar antes” para a próxima vez que o app abrir, mas não a conversa. Desfazer ou refazer pelo alto da tela também leva o pedido de `done` a `undone` e de volta.
 
 ## Seletor de arquivos
 
