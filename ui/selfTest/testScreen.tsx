@@ -532,14 +532,16 @@ async function testRing(expect: Expect) {
   screen.close()
 }
 
-/** The self-test program asks for one half at a time, because a slow machine could not finish both in time. */
-const halves = {
+/** The self-test program asks for one part at a time, because a slow machine could not finish them all in time. */
+const parts = {
   queue: { bar: testBar, drag: testDrag, ring: testRing, icons: testIcons, played: testPlayed, question: testSaveQuestion },
-  player: { panel: testPanel, colors: testColors, bars: testBars, change: testChange, passage: testPassage, reading: testReading },
+  player: { panel: testPanel, colors: testColors, bars: testBars, reading: testReading },
+  change: { change: testChange, passage: testPassage },
 }
+export type ScreenPart = keyof typeof parts
 
 /** What went wrong, one text for each problem. `started` hears the name of each test, to know where the time goes. */
-export async function testScreen(started: (name: string) => void = () => {}, half?: keyof typeof halves) {
+export async function testScreen(started: (name: string) => void = () => {}, part?: ScreenPart) {
   const wrong: string[] = []
   // Someone may be using the computer, with the mouse over this window. Only what the tests do counts.
   const listening = new AbortController()
@@ -549,7 +551,7 @@ export async function testScreen(started: (name: string) => void = () => {}, hal
       // An element loses the focus by what the tests do, and the window by what the person does.
       if (event.isTrusted && (type !== 'blur' || event.target === window)) event.stopImmediatePropagation()
     }, { capture: true, signal: listening.signal })
-  const tests = half ? halves[half] : { ...halves.queue, ...halves.player }
+  const tests = part ? parts[part] : { ...parts.queue, ...parts.player, ...parts.change }
   for (const [name, test] of Object.entries(tests)) {
     started(name)
     try {
