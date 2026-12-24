@@ -16,9 +16,16 @@ struct MixSong
 {
     Clip clip;
     std::vector<AutomationPoint> volume;
+    // The "<effect id>.lowGainDb" curve of the bassEq of the track. Empty when it has none, and then the track needs no
+    // such effect.
+    std::vector<AutomationPoint> bass{};
 
     bool operator==(const MixSong &) const = default;
 };
+
+// The effect that a track needs when its song has a bass curve, with every parameter as the project stores it. Whoever
+// puts it in the project makes the id.
+Effect bassEq(Id id);
 
 struct SongToMix
 {

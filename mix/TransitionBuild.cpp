@@ -6,6 +6,7 @@
 #include <algorithm>
 #include <cmath>
 #include <stdexcept>
+#include <utility>
 
 namespace deejai::mix
 {
@@ -152,6 +153,12 @@ Curve withPassage(const Curve &curve, Curve passage, double level)
     return passage;
 }
 } // namespace
+
+// Only what the tests need to compile: they come first.
+Effect bassEq(Id id)
+{
+    return {std::move(id), "eq3", {}};
+}
 
 std::variant<BuiltTransition, std::string> buildTransition(const SongToMix &outgoing, const SongToMix &incoming,
                                                            double projectBpm, const std::optional<TransitionWish> &wish)
