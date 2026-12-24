@@ -114,6 +114,28 @@ export async function testPlayed(expect: Expect) {
   expect(asked === JSON.stringify([{ type: 'moveSong', songId: songs[2].id, afterId: 'more' }]),
     'a song still goes to the end of the queue, right above the line', asked)
 
+  // A long queue scrolls by itself while a song waits near the lower edge, and stops where the queue ends.
+  const many = Array.from({ length: 30 }, (_, i) => queued({ id: 'many-' + i, name: 'Garoa ' + i }))
+  screen.show({ queue: [queued(songs[2]), ...many] })
+  let scroller = row(2)!.parentElement!
+  while (!/auto|scroll/.test(getComputedStyle(scroller).overflowY)) scroller = scroller.parentElement!
+  const edge = { x: middle(2).x, y: scroller.getBoundingClientRect().bottom - 12 }
+  const toLine = () => row(0)!.closest('section')!.getBoundingClientRect().top - edge.y
+  pointer('pointerdown', middle(2))
+  pointer('pointermove', edge)
+  // Most of the way at once, to be quick.
+  scroller.scrollTop += toLine() - 100
+  for (let last = -1; last !== scroller.scrollTop;) {
+    last = scroller.scrollTop
+    await pass(100)
+  }
+  expect(toLine() >= 10 && toLine() <= 40, 'the list stops with the end of the queue right below the mouse, 10 to 40 px away', toLine())
+  pointer('pointerup', edge)
+  await pass(50)
+  const end = JSON.stringify(screen.asked())
+  expect(end === JSON.stringify([{ type: 'moveSong', songId: songs[2].id, afterId: 'many-29' }]),
+    'letting go there leaves the song at the end of the queue', end)
+
   // The song that just played comes in with a short animation, which moves nothing else on the page.
   motion(true)
   screen.show(during(0, true))

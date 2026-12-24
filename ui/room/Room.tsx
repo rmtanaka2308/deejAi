@@ -9,7 +9,7 @@ import './room.css'
 
 /** The whole Sala screen. Keep `act` the same function between renders, or a long queue is drawn on every tick. */
 export function Room({ state, act }: { state: RoomState, act: (action: RoomAction) => void }) {
-  const { project, blocked, playback, queue, notices, suggestionsOn, automaticOrder, dropping, editor } = state
+  const { project, blocked, playback, played, queue, notices, suggestionsOn, automaticOrder, dropping, editor } = state
   const [spoken, setSpoken] = useState('')
   // Readers skip a text equal to the last one, so a repeated one gains an invisible difference.
   const say = useCallback((text: string) => setSpoken(last => last === text ? text + '\u00a0' : text), [])
@@ -50,8 +50,8 @@ export function Room({ state, act }: { state: RoomState, act: (action: RoomActio
       <div className="row"><AddSongs act={act} primary /></div>
     </section> : <>
       <Player playback={playback} queue={queue} blocked={blocked} act={act} />
-      <Queue queue={queue} notices={notices} canUndo={canUndo} counting={!!playback && playback.state !== 'stopped'}
-        automaticOrder={automaticOrder}
+      <Queue queue={queue} played={played} notices={notices} canUndo={canUndo}
+        counting={!!playback && playback.state !== 'stopped'} automaticOrder={automaticOrder}
         suggestionsOn={suggestionsOn} suggestion={queueSuggestion(state)} editor={editor} act={act} say={say} />
     </>}
     <p className="spoken" role="status">{spoken}</p>
