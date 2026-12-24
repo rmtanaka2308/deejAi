@@ -1,5 +1,7 @@
 #include "Timeline.h"
+#include "Changes.h"
 #include "ClipTime.h"
+#include "Curves.h"
 
 #include <algorithm>
 #include <cmath>
@@ -11,6 +13,9 @@ namespace
 {
 // ADR 0009: the slowest edit measured while playing took 0.8 s to be heard.
 constexpr double kEditSeconds = 2;
+// Whether the next song enters on the beat is decided a little before that, because the Sala only looks at the time
+// about ten times per second.
+constexpr double kDecideSeconds = kEditSeconds + 0.5;
 // Late enough to lose at most the first instant of a song, which is better than two more seconds of silence.
 constexpr double kUrgentSeconds = 0.5;
 // ADR 0009, for songs without a reliable beat.
@@ -75,19 +80,112 @@ void setLength(PlacedSong &song, std::int64_t length)
     song.end = song.start + heardRange(song.clip).length();
 }
 
-std::int64_t musicLength(const PlacedSong &song, const MusicEnd &musicEnd)
+// The first sample after the music.
+std::int64_t musicStop(const PlacedSong &song, const MusicEnd &musicEnd)
 {
     const auto end = std::min(musicEnd(song).value_or(song.fileSamples), song.fileSamples);
-    return std::max<std::int64_t>(1, end - song.clip.sourceOffsetSamples);
+    return std::max(song.clip.sourceOffsetSamples + 1, end);
+}
+std::int64_t musicLength(const PlacedSong &song, const MusicEnd &musicEnd)
+{
+    return musicStop(song, musicEnd) - song.clip.sourceOffsetSamples;
 }
 
-// How long two songs in a row sound together. This is the one place that decides how a song leads into the next, so
-// the aligned transitions of mix/ come in here (#70). Half of each song at most, so that a short one is also heard
-// alone and never overlaps two others at once.
+// How long two songs in a row sound together when they do not change on the beat. Half of each song at most, so that a
+// short one is also heard alone and never overlaps two others at once.
 std::int64_t sharedSamples(const Timeline &timeline, const PlacedSong &from, const PlacedSong &to)
 {
     return std::min({samples(kCrossfadeSeconds, timeline.sampleRate), heardRange(from.clip).length() / 2,
                      heardRange(to.clip).length() / 2});
+}
+
+void shift(std::vector<AutomationPoint> &points, double byBeats)
+{
+    for (auto &point : points)
+        point.beat = quantizeDouble(point.beat + byBeats);
+}
+// For mix/ every song starts at beat 0, so the same question is always the same, wherever the songs are.
+mix::MixSong fromItsStart(const PlacedSong &song)
+{
+    mix::MixSong own{song.clip, song.volume, song.bass ? song.bass->points : std::vector<AutomationPoint>{}};
+    shift(own.volume, -song.clip.startBeat);
+    shift(own.bass, -song.clip.startBeat);
+    own.clip.startBeat = 0;
+    return own;
+}
+// The other way round. The song stays in its place.
+void giveSound(PlacedSong &song, mix::MixSong own)
+{
+    own.clip.startBeat = song.clip.startBeat;
+    shift(own.volume, own.clip.startBeat);
+    shift(own.bass, own.clip.startBeat);
+    song.clip = std::move(own.clip);
+    song.volume = std::move(own.volume);
+    // The EQ waits for the next curve even when this one is empty.
+    if (song.bass)
+        song.bass->points = std::move(own.bass);
+    song.end = song.start + heardRange(song.clip).length();
+}
+
+// The whole music at its own speed, at the start of the project, without what the changes wrote.
+void playAlone(const Timeline &timeline, PlacedSong &song, std::int64_t musicEnd)
+{
+    auto own =
+        mix::withoutEntry(mix::withoutExit(fromItsStart(song), musicEnd), 0, 0, timeline.sampleRate, timeline.bpm);
+    song.start = 0;
+    song.clip.startBeat = 0;
+    giveSound(song, std::move(own));
+}
+
+// Two songs in a row that change on the beat, each in its place.
+struct Pair
+{
+    PlacedSong from, to;
+    std::int64_t changeStart = 0;
+};
+// `from` is where it stays, whole until the end of its music, and `to` is alone.
+std::optional<Pair> onBeat(const Timeline &timeline, const PlacedSong &from, const PlacedSong &to,
+                           const Changes::Change &change, Changes &changes)
+{
+    const Transition record{changes.recordOf(from.clip.id, to.clip.id), change.type, from.clip.id, to.clip.id,
+                            change.lengthBeats};
+    if (!isOnBeat(record))
+        return {};
+    Pair pair{from, to, from.start + change.start};
+    const auto give = [&](PlacedSong &song, const mix::MixSong &own) {
+        if (!own.bass.empty() && !song.bass)
+            song.bass = {mix::bassEq(changes.eqOf(song.clip.id)), {}};
+        giveSound(song, own);
+    };
+    give(pair.from, change.from);
+    give(pair.to, change.to);
+    pair.from.transition = record;
+    setStart(timeline, pair.to, from.start + change.entry);
+    return pair;
+}
+// The change that the project already had between them, for when nobody knows a better one.
+std::optional<Pair> asBefore(const Timeline &timeline, const PlacedSong &from, const PlacedSong &to,
+                             const Timeline &before)
+{
+    const auto wasFrom = findClip(before, from.clip.id), wasTo = findClip(before, to.clip.id);
+    if (wasFrom == before.songs.end() || wasTo == before.songs.end() || !wasFrom->transition ||
+        wasFrom->transition->toClipId != to.clip.id)
+        return {};
+    // It only fits a song that enters in the same way.
+    const auto was = fromItsStart(*wasFrom);
+    if (mix::withoutExit(was, from.clip.sourceOffsetSamples + from.clip.lengthSamples) != fromItsStart(from))
+        return {};
+    const auto moved = from.start - wasFrom->start;
+    Pair pair{from, to, moved + changeStart(before, std::size_t(wasTo - before.songs.begin()))};
+    const auto give = [](PlacedSong &song, const PlacedSong &other, const mix::MixSong &own) {
+        song.bass = other.bass;
+        giveSound(song, own);
+    };
+    give(pair.from, *wasFrom, was);
+    give(pair.to, *wasTo, mix::withoutExit(fromItsStart(*wasTo), to.clip.lengthSamples));
+    pair.from.transition = wasFrom->transition;
+    setStart(timeline, pair.to, wasTo->start + moved);
+    return pair;
 }
 } // namespace
 
@@ -135,10 +233,35 @@ Moment momentAt(std::int64_t now, bool playing, int sampleRate)
     return {now, editable, editable, now + samples(kUrgentSeconds, sampleRate)};
 }
 
+bool isOnBeat(const std::optional<Transition> &record)
+{
+    return record && (record->type == TransitionType::BassSwap || record->type == TransitionType::Fade);
+}
+
+std::int64_t changeStart(const Timeline &timeline, std::size_t index)
+{
+    const auto &to = timeline.songs.at(index);
+    if (index == 0)
+        return to.start;
+    const auto &from = timeline.songs[index - 1];
+    if (!from.transition || from.transition->type != TransitionType::Fade)
+        return to.start;
+    const auto fall = mix::fallStart({from.clip, from.volume});
+    return fall ? std::min(to.start, static_cast<std::int64_t>(startSample(*fall, timeline.sampleRate, timeline.bpm)))
+                : to.start;
+}
+
+std::size_t songsUntil(const Timeline &timeline, std::int64_t sample)
+{
+    const auto &songs = timeline.songs;
+    const auto next = std::ranges::upper_bound(songs, sample, {}, &PlacedSong::start);
+    const auto count = static_cast<std::size_t>(next - songs.begin());
+    return next != songs.end() && changeStart(timeline, count) <= sample ? count + 1 : count;
+}
+
 std::size_t settledSongs(const Timeline &timeline, const Moment &moment)
 {
-    const auto next = std::ranges::upper_bound(timeline.songs, moment.editable, {}, &PlacedSong::start);
-    return static_cast<std::size_t>(next - timeline.songs.begin());
+    return songsUntil(timeline, moment.editable);
 }
 
 std::size_t sameStart(const Timeline &a, const Timeline &b, std::size_t limit)
@@ -150,11 +273,23 @@ std::size_t sameStart(const Timeline &a, const Timeline &b, std::size_t limit)
     return count;
 }
 
-void arrange(Timeline &timeline, std::size_t settled, const Moment &moment, const MusicEnd &musicEnd)
+bool NextChange::canBeOnBeat(const Changes &changes, const Moment &moment, int sampleRate) const
+{
+    return start >= moment.entry &&
+           (changes.canPlay(mediaId, speed) || sooner > moment.now + samples(kDecideSeconds, sampleRate));
+}
+
+std::optional<NextChange> arrange(Timeline &timeline, std::size_t settled, const Moment &moment,
+                                  const MusicEnd &musicEnd, const Guide &guide)
 {
     auto &songs = timeline.songs;
+    auto *const changes = guide.changes;
+    std::optional<NextChange> next;
     for (auto i = settled; i < songs.size(); ++i)
-        setLength(songs[i], musicLength(songs[i], musicEnd));
+        if (changes)
+            playAlone(timeline, songs[i], musicStop(songs[i], musicEnd));
+        else
+            setLength(songs[i], musicLength(songs[i], musicEnd));
     if (settled == 0 && !songs.empty())
     {
         setStart(timeline, songs.front(), 0);
@@ -165,10 +300,16 @@ void arrange(Timeline &timeline, std::size_t settled, const Moment &moment, cons
         auto &song = songs[settled - 1];
         const auto whole = musicLength(song, musicEnd);
         // A song that was cut short for the next one stays like that, unless there is no next one any more.
-        const auto length = settled == songs.size() ? whole : std::min(whole, song.clip.lengthSamples);
+        const bool cut = guide.skipped && settled < songs.size();
+        const auto length = cut ? std::min(whole, song.clip.lengthSamples) : whole;
         // In the middle of the silence at its end, there is nothing left to cut.
         if (song.start + heardRange(song.clip.sourceOffsetSamples, length, song.clip.speed).length() > moment.editable)
-            setLength(song, length);
+        {
+            if (changes)
+                giveSound(song, mix::withoutExit(fromItsStart(song), song.clip.sourceOffsetSamples + length));
+            else
+                setLength(song, length);
+        }
     }
 
     for (auto i = std::max<std::size_t>(settled, 1); i < songs.size(); ++i)
@@ -176,6 +317,27 @@ void arrange(Timeline &timeline, std::size_t settled, const Moment &moment, cons
         auto &from = songs[i - 1];
         auto &to = songs[i];
         auto start = from.end - sharedSamples(timeline, from, to);
+        const auto *change =
+            changes ? changes->find(fromItsStart(from), fromItsStart(to), timeline.sampleRate, timeline.bpm) : nullptr;
+        auto pair = change                    ? onBeat(timeline, from, to, *change, *changes)
+                    : changes && guide.before ? asBefore(timeline, from, to, *guide.before)
+                                              : std::nullopt;
+        if (pair && i == settled)
+        {
+            const NextChange chosen{to.clip.mediaId, pair->to.clip.speed, pair->changeStart,
+                                    std::min(pair->changeStart, start)};
+            const bool fits = !guide.skipped && chosen.canBeOnBeat(*changes, moment, timeline.sampleRate);
+            if (!guide.skipped)
+                next = chosen, next->onBeat = fits;
+            if (!fits)
+                pair.reset();
+        }
+        if (pair)
+        {
+            from = std::move(pair->from);
+            to = std::move(pair->to);
+            continue;
+        }
         if (i == settled)
         {
             start = std::max(start, moment.entry);
@@ -185,6 +347,12 @@ void arrange(Timeline &timeline, std::size_t settled, const Moment &moment, cons
         const auto shared = std::max<std::int64_t>(0, from.end - start);
         setStart(timeline, to, start);
         from.clip.fadeOutBeats = to.clip.fadeInBeats = beats(timeline, shared);
+        if (change)
+            from.transition = {changes->recordOf(from.clip.id, to.clip.id),
+                               shared > 0 ? TransitionType::Crossfade : TransitionType::Cut, from.clip.id, to.clip.id,
+                               quantizeDouble(double(shared) / change->beatSamples)};
+        else if (changes && isOnBeat(from.transition))
+            from.transition.reset();
     }
     if (!songs.empty() && (settled < songs.size() || songs.back().end > moment.editable))
         songs.back().clip.fadeOutBeats = 0;
@@ -193,14 +361,24 @@ void arrange(Timeline &timeline, std::size_t settled, const Moment &moment, cons
         if (auto &record = songs[i].transition;
             record && (i + 1 == songs.size() || songs[i + 1].clip.id != record->toClipId))
             record.reset();
+    for (auto &song : songs)
+        if (song.bass && song.bass->points.empty())
+            song.bass.reset();
+    return next;
 }
 
-void skipToNext(Timeline &timeline, std::size_t settled, const Moment &moment, const MusicEnd &musicEnd)
+void skipToNext(Timeline &timeline, std::size_t settled, const Moment &moment, const MusicEnd &musicEnd,
+                const Guide &guide)
 {
-    auto &song = timeline.songs.at(settled - 1);
-    const auto heard = moment.entry - song.start + sharedSamples(timeline, song, timeline.songs.at(settled));
+    auto &song = timeline.songs.at(settled - 1), &next = timeline.songs.at(settled);
+    if (guide.changes)
+    {
+        giveSound(song, mix::withoutExit(fromItsStart(song), musicStop(song, musicEnd)));
+        playAlone(timeline, next, musicStop(next, musicEnd));
+    }
+    const auto heard = moment.entry - song.start + sharedSamples(timeline, song, next);
     setLength(song, std::min(song.clip.lengthSamples, sourceSample(heard, song.clip.speed)));
-    arrange(timeline, settled, moment, musicEnd);
+    arrange(timeline, settled, moment, musicEnd, guide);
 }
 
 void soundLike(PlacedSong &song, const PlacedSong &other)
@@ -212,6 +390,22 @@ void soundLike(PlacedSong &song, const PlacedSong &other)
     song.transition = std::move(source.transition);
     song.clip.speed = other.clip.speed;
     setLength(song, song.clip.lengthSamples);
+}
+
+bool sameBesidesChanges(const PlacedSong &a, const PlacedSong &b, const Timeline &timeline)
+{
+    if (a.bass && b.bass && (a.bass->eq.type != b.bass->eq.type || a.bass->eq.params != b.bass->eq.params))
+        return false;
+    // A curve that went to another speed and back is on the grid of the project, but not always on the same place.
+    const auto close = [](const AutomationPoint &x, const AutomationPoint &y) {
+        return std::abs(x.beat - y.beat) < 1e-6 && std::abs(x.value - y.value) < 1e-6;
+    };
+    const auto alone = [&](PlacedSong song) {
+        playAlone(timeline, song, song.fileSamples);
+        return fromItsStart(song);
+    };
+    const auto first = alone(a), second = alone(b);
+    return std::ranges::equal(first.volume, second.volume, close) && std::ranges::equal(first.bass, second.bass, close);
 }
 
 namespace

@@ -13,8 +13,22 @@
 #include <string>
 #include <vector>
 
+namespace deejai::media
+{
+struct AudioAnalysis;
+}
+
 namespace deejai::room
 {
+// What a change on the beat needs to know (ADR 0009). Both answer from memory, on the message thread.
+struct Rhythm
+{
+    // The whole analysis of a song. Nothing until it is ready.
+    std::function<std::shared_ptr<const media::AudioAnalysis>(const Id &mediaId)> analysis;
+    // Whether the song can already be heard at a speed other than 1. Until then it would be silent.
+    std::function<bool(const Id &mediaId, double speed)> canPlay;
+};
+
 // The Sala (RF-30): reads the files that the person adds, assembles the mix in the project with commands of the bus and
 // follows the playback. The project is the only place where the queue and the mix live, and the queue decides what
 // plays. Here stay only what the project does not keep: where each file is, what was learned by reading it, the notices
