@@ -27,6 +27,26 @@ endfunction()
 
 deejai_add_app(deejai_app deejAi Main.cpp ui_assets)
 
+# Node and the bridge go beside the app, where bridge/BundledBridge.cpp looks for them. Apart from linking the
+# app, so that changing only the bridge also arrives there, and Node is copied only when its version changes.
+file(GLOB bridge_files CONFIGURE_DEPENDS "${PROJECT_SOURCE_DIR}/bridge/*.ts" "${PROJECT_SOURCE_DIR}/bridge/package.json")
+list(FILTER bridge_files EXCLUDE REGEX "\\.d\\.ts$")
+set(app_folder "${CMAKE_CURRENT_BINARY_DIR}/deejai_app_artefacts/$<CONFIG>")
+cmake_path(GET node_program FILENAME node_name)
+add_custom_command(OUTPUT "${app_folder}/node/${node_name}"
+    COMMAND "${CMAKE_COMMAND}" -E make_directory "${app_folder}/node"
+    COMMAND "${CMAKE_COMMAND}" -E copy "${node_program}" "${node_folder}/LICENSE" "${app_folder}/node"
+    DEPENDS "${node_program}" VERBATIM)
+# From scratch, so that a file that left the bridge also leaves the app.
+add_custom_command(OUTPUT "${app_folder}/bridge/process.ts"
+    COMMAND "${CMAKE_COMMAND}" -E rm -rf "${app_folder}/bridge"
+    COMMAND "${CMAKE_COMMAND}" -E make_directory "${app_folder}/bridge"
+    COMMAND "${CMAKE_COMMAND}" -E copy ${bridge_files} "${app_folder}/bridge"
+    COMMAND "${CMAKE_COMMAND}" -E touch "${app_folder}/bridge/process.ts"
+    DEPENDS ${bridge_files} VERBATIM)
+add_custom_target(deejai_app_bridge DEPENDS "${app_folder}/node/${node_name}" "${app_folder}/bridge/process.ts")
+add_dependencies(deejai_app deejai_app_bridge)
+
 if(BUILD_TESTING)
     add_executable(song_files_tests tests/SongFilesTests.cpp)
     target_link_libraries(song_files_tests PRIVATE deejai_song_files Catch2::Catch2WithMain)

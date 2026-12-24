@@ -6,9 +6,9 @@ target_include_directories(bridge_host PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}")
 target_link_libraries(bridge_host PUBLIC deejai_juce_base)
 
 if(BUILD_TESTING)
-    find_program(NODE node REQUIRED)
+    # With the Node that goes with the app, not the one of this computer.
     add_test(NAME bridge.acceptance
-        COMMAND "${NODE}" --test "${CMAKE_CURRENT_SOURCE_DIR}/tests/acceptance.test.ts")
+        COMMAND "${node_program}" --test "${CMAKE_CURRENT_SOURCE_DIR}/tests/acceptance.test.ts")
     set_tests_properties(bridge.acceptance PROPERTIES TIMEOUT 30)
     add_test(NAME bridge.errors
         COMMAND "${NODE}" --test "${CMAKE_CURRENT_SOURCE_DIR}/tests/errors.test.ts")
@@ -27,7 +27,7 @@ if(BUILD_TESTING)
         deejai_tracktion
         Catch2::Catch2WithMain)
     target_compile_definitions(bridge_host_tests PRIVATE
-        NODE_EXECUTABLE_PATH="${NODE}"
+        NODE_EXECUTABLE_PATH="${node_program}"
         BRIDGE_PROCESS_SCRIPT_PATH="${CMAKE_CURRENT_SOURCE_DIR}/process.ts"
         STUCK_BRIDGE_SCRIPT_PATH="${CMAKE_CURRENT_SOURCE_DIR}/tests/fakeStuckBridge.mjs"
         PAUSED_BRIDGE_SCRIPT_PATH="${CMAKE_CURRENT_SOURCE_DIR}/tests/fakePausedBridge.mjs"
