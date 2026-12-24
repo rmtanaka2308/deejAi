@@ -1,50 +1,18 @@
 // Tries the Sala screen in a real page, where things have a place, a focus and animations. The self-test program runs it
 // in the window of the app, and scenes.html?testar in any browser. The engine here is false: it only does what is asked.
-import { flushSync } from 'react-dom'
-import { createRoot } from 'react-dom/client'
-import { Room } from '../room/Room'
-import { preview } from '../room/rules'
 import { manySongs, scenes } from '../room/scenes'
 import type { QueuedSong, RoomAction, RoomState } from '../room/state'
 import { clock } from '../room/texts'
+import { open, pass, soon, type Expect } from './openRoom'
+import { testColors, testPanel } from './testPanel'
 import { testPlayed } from './testPlayed'
 import { testSaveQuestion } from './testSaveQuestion'
 
-/** `what` says what should happen, and `got` what happened instead. Someone reads both in a log, without the screen. */
-export type Expect = (ok: boolean, what: string, got: unknown) => void
 export type Point = { x: number, y: number }
 
-export const pass = (ms: number) => new Promise(done => setTimeout(done, ms))
 const near = (value: number | undefined, wanted: number) => value !== undefined && Math.abs(value - wanted) <= 1
 /** The engine below takes 10 ms to put a moved song in its place. */
 const answered = () => pass(25)
-
-export function open(first: RoomState) {
-  let state = first
-  const place = document.body.appendChild(document.createElement('div'))
-  // As in the app, where the Sala is all there is in the window. The page of the self-test has a few words over it.
-  Object.assign(place.style, { position: 'fixed', inset: '0' })
-  const root = createRoot(place)
-  const actions: RoomAction[] = []
-  function act(action: RoomAction) {
-    actions.push(action)
-    const { playback } = state
-    if (action.type === 'seek' && playback) show({ playback: { ...playback, position: action.seconds } })
-    if (action.type === 'moveSong') setTimeout(() => show({ queue: preview(state.queue, action).songs }), 10)
-  }
-  function show(change: Partial<RoomState>) {
-    state = { ...state, ...change }
-    flushSync(() => root.render(<Room state={state} act={act} />))
-  }
-  show({})
-  return {
-    place, show,
-    get state() { return state },
-    /** What was asked since the last time. */
-    asked: () => actions.splice(0),
-    close() { root.unmount(); place.remove() },
-  }
-}
 
 let pressed: Element | undefined
 const pointers = { mouse: 1, pen: 2, touch: 3 }
@@ -152,6 +120,11 @@ async function testBar(expect: Expect) {
   screen.show({ playback: { ...playback(), song: { ...song, id: 'other' } } })
   pointer('pointerup', at(0.5))
   jumps(undefined, 'when another song starts during a drag')
+  screen.show({ playback: { ...playback(), song } })
+  pointer('pointerdown', at(0.5))
+  screen.show({ playback: { ...playback(), song: { ...song, id: 'other' } } },
+    { drawn: () => pointer('pointerup', at(0.5)) })
+  jumps(undefined, 'letting the mouse go as soon as another song is on the screen')
 
   screen.show({ playback: { state: 'playing', song, position: 60 } })
   bar.focus()
@@ -206,7 +179,6 @@ async function testDrag(expect: Expect) {
   const player = { x: innerWidth * 0.6, y: middle(screen.place.querySelector('[aria-label="Reprodução"] h2')!).y }
   const covered = ({ x, y }: Point) => !document.elementFromPoint(x, y)?.closest('header, .room-header')
 
-  const soon = async (ok: () => boolean) => { for (let i = 0; i < 50 && !ok(); ++i) await pass(10) }
   function misplaced(wanted: (number | undefined)[], gap: number) {
     const now = ids.map(name)
     return now.every((is, i) => wanted[i] === undefined
@@ -215,8 +187,8 @@ async function testDrag(expect: Expect) {
   }
   /** Each number is the row where a song is seen. The one in the hand has none. */
   async function placed(wanted: (number | undefined)[], when: string, { atOnce = false } = {}) {
-    if (atOnce) await pass(20)
-    else await soon(() => !misplaced(wanted, 1))
+    // At once, nothing may slide on the way. The wait ends when something does, with the songs out of their places.
+    await soon(() => !misplaced(wanted, 1) || atOnce && slides().length > 0)
     const wrong = misplaced(wanted, 1)
     expect(!wrong, `${when}, the songs are at rows ${wanted.map(row => row ?? 'any').join(', ')}`, wrong)
   }
@@ -323,9 +295,20 @@ async function testDrag(expect: Expect) {
   drop()
   await lands('letting go over the player')
   await rest('after letting go over the player')
+  take(at(0))
+  go(at(1, 200))
+  drop()
+  await pass(20)
+  take(at(3))
+  go(header)
+  await pass(50)
+  await inHand(ids[3], 'the header, taken while another one still slides to its place')
+  drop()
+  await drops(ids[0], 1, 'letting go right before taking another song')
 
   // With less motion, everything is in its place at once.
   motion(false)
+  await soon(() => !slides().length)
   take(at(0))
   go(at(1, 100))
   await placed([undefined, 0, 2, 3], 'with less motion and the first song over the second row', { atOnce: true })
@@ -396,6 +379,12 @@ async function testDrag(expect: Expect) {
     await placed([undefined, 0, 2, 3], `with the song taken by a still ${by} over the second row`)
     drop({ by })
     await drops(ids[0], 1, `letting go a song taken by a still ${by}`)
+    // Something else of the queue is drawn during the last step.
+    calm = screen.place.innerHTML
+    take(at(0), { by })
+    await soon(() => screen.place.innerHTML !== calm)
+    screen.show({ notices: [] }, { drawn: () => go(at(1, 60), { by }), settled: () => drop({ by }) })
+    await drops(ids[0], 1, `letting go with the ${by} while the page is drawn`)
   }
   take(at(0), { by: 'touch' })
   go(at(1), { by: 'touch' })
@@ -439,7 +428,9 @@ async function testDrag(expect: Expect) {
   drop()
   await answered()
   asks([], 'when the only song starts to play during its drag')
-  expect(!covered(header) && screen.place.innerText.includes('A fila está vazia'),
+  const goesOn = () => !covered(header) && screen.place.innerText.includes('A fila está vazia')
+  await soon(goesOn)
+  expect(goesOn(),
     'the screen goes on when the only song starts to play during its drag', screen.place.innerText || 'an empty page')
   screen.show(manySongs(4))
   await rest('after all that')
@@ -550,7 +541,9 @@ export async function testScreen(started: (name: string) => void = () => {}) {
       // An element loses the focus by what the tests do, and the window by what the person does.
       if (event.isTrusted && (type !== 'blur' || event.target === window)) event.stopImmediatePropagation()
     }, { capture: true, signal: listening.signal })
-  const tests = { bar: testBar, drag: testDrag, ring: testRing, played: testPlayed, question: testSaveQuestion }
+  const tests = {
+    bar: testBar, drag: testDrag, ring: testRing, played: testPlayed, question: testSaveQuestion, panel: testPanel, colors: testColors,
+  }
   for (const [name, test] of Object.entries(tests)) {
     started(name)
     try {

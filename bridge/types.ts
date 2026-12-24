@@ -55,8 +55,6 @@ export type AgentCommandOptions = {
   env?: Record<string, string | undefined>
   // Codex stays locked until the manual PC isolation check passes.
   allowUnverifiedCodex?: boolean
-  // Configurable JSON-RPC server request methods used by Codex to request approval for deejai MCP tools.
-  codexMcpApprovalMethods?: string[]
 }
 
 export type BridgeSessionOptions = AgentCommandOptions & {
