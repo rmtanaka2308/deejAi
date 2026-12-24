@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type KeyboardEvent, type PointerEvent } from 'react'
+import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent, type PointerEvent } from 'react'
 import { holdPointer } from './holdPointer'
 import { lastPoint, seekKey } from './rules'
 import type { Playback, RoomAction } from './state'
@@ -24,7 +24,8 @@ export function useSeek(playback: Playback | undefined, waits: boolean, act: (ac
   if (told && told.songId !== songId) setTold({ songId, seconds: now })
 
   const latest = useRef({ songId, waits, act })
-  useEffect(() => { latest.current = { songId, waits, act } })
+  // Together with the page, or for a moment go() would still know the song from before.
+  useLayoutEffect(() => { latest.current = { songId, waits, act } })
   useEffect(() => () => stopDrag.current?.(), [])
 
   /** Another song, or a change of songs, may have started since the person pressed the bar. */

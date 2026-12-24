@@ -66,7 +66,8 @@ export function useDrag(list: RefObject<HTMLElement | null>, { start, free, open
         if (!running.length || gone) break
         await Promise.allSettled(running.map(animation => animation.finished))
       }
-      if (!gone) setHeld(undefined)
+      // Another song may already be in the hand.
+      if (!gone) setHeld(now => now === held ? undefined : now)
     })()
     return () => { gone = true }
   }, [held])

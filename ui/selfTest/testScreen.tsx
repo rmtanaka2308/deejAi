@@ -1,5 +1,6 @@
 // Tries the Sala screen in a real page, where things have a place, a focus and animations. The self-test program runs it
 // in the window of the app, and scenes.html?testar in any browser. The engine here is false: it only does what is asked.
+import { useEffect, useLayoutEffect } from 'react'
 import { flushSync } from 'react-dom'
 import { createRoot } from 'react-dom/client'
 import { Room } from '../room/Room'
@@ -19,6 +20,17 @@ const near = (value: number | undefined, wanted: number) => value !== undefined 
 /** The engine below takes 10 ms to put a moved song in its place. */
 const answered = () => pass(25)
 
+/**
+ * What a person does while React draws: `drawn` when the page has just changed, and `settled` after the effects that
+ * React leaves for later. A slow computer opens this gap by itself, sometimes.
+ */
+type Meanwhile = { drawn?: () => void, settled?: () => void }
+function Meanwhile({ drawn, settled }: Meanwhile) {
+  useLayoutEffect(() => { drawn?.() }, [drawn])
+  useEffect(() => { settled?.() }, [settled])
+  return null
+}
+
 export function open(first: RoomState) {
   let state = first
   const place = document.body.appendChild(document.createElement('div'))
@@ -32,9 +44,10 @@ export function open(first: RoomState) {
     if (action.type === 'seek' && playback) show({ playback: { ...playback, position: action.seconds } })
     if (action.type === 'moveSong') setTimeout(() => show({ queue: preview(state.queue, action).songs }), 10)
   }
-  function show(change: Partial<RoomState>) {
+  function show(change: Partial<RoomState>, meanwhile?: Meanwhile) {
     state = { ...state, ...change }
-    flushSync(() => root.render(<Room state={state} act={act} />))
+    // After the Sala, because the effects run in this order.
+    flushSync(() => root.render(<><Room state={state} act={act} /><Meanwhile {...meanwhile} /></>))
   }
   show({})
   return {
@@ -152,6 +165,11 @@ async function testBar(expect: Expect) {
   screen.show({ playback: { ...playback(), song: { ...song, id: 'other' } } })
   pointer('pointerup', at(0.5))
   jumps(undefined, 'when another song starts during a drag')
+  screen.show({ playback: { ...playback(), song } })
+  pointer('pointerdown', at(0.5))
+  screen.show({ playback: { ...playback(), song: { ...song, id: 'other' } } },
+    { drawn: () => pointer('pointerup', at(0.5)) })
+  jumps(undefined, 'letting the mouse go as soon as another song is on the screen')
 
   screen.show({ playback: { state: 'playing', song, position: 60 } })
   bar.focus()
@@ -323,6 +341,16 @@ async function testDrag(expect: Expect) {
   drop()
   await lands('letting go over the player')
   await rest('after letting go over the player')
+  take(at(0))
+  go(at(1, 200))
+  drop()
+  await pass(20)
+  take(at(3))
+  go(header)
+  await pass(50)
+  await inHand(ids[3], 'the header, taken while another one still slides to its place')
+  drop()
+  await drops(ids[0], 1, 'letting go right before taking another song')
 
   // With less motion, everything is in its place at once.
   motion(false)
@@ -396,6 +424,12 @@ async function testDrag(expect: Expect) {
     await placed([undefined, 0, 2, 3], `with the song taken by a still ${by} over the second row`)
     drop({ by })
     await drops(ids[0], 1, `letting go a song taken by a still ${by}`)
+    // Something else of the queue is drawn during the last step.
+    calm = screen.place.innerHTML
+    take(at(0), { by })
+    await soon(() => screen.place.innerHTML !== calm)
+    screen.show({ notices: [] }, { drawn: () => go(at(1, 60), { by }), settled: () => drop({ by }) })
+    await drops(ids[0], 1, `letting go with the ${by} while the page is drawn`)
   }
   take(at(0), { by: 'touch' })
   go(at(1), { by: 'touch' })
