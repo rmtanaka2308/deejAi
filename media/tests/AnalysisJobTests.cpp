@@ -626,7 +626,7 @@ TEST_CASE("A tone lights its own bar, and silence lights none", "[spectrum]")
                 if (distance > 0)
                     CHECK(step[bar] < step[static_cast<std::size_t>(own)]);
                 // The lowest bars are so narrow that a tone also reaches the ones beside its own. A correct measure
-                // leaves 43 dB to the rest, and the screen shows about 45.
+                // leaves 43 dB to the rest.
                 if (distance > 1)
                     CHECK(step[bar] <= step[static_cast<std::size_t>(own)] - 40);
             }
