@@ -3,6 +3,8 @@ import { randomUUID } from 'node:crypto'
 import { createInterface } from 'node:readline'
 import {
   agentNotInstalledError,
+  agentNotRespondingError,
+  agentOutdatedError,
   classifyAgentErrorText,
   isolationFailedError,
   notLoggedInError,
@@ -13,11 +15,12 @@ import {
   buildChildEnv,
   createIsolatedWorkspace,
   isSpawnEinval,
-  isWindowsBatchShim,
   writeEphemeralMcpConfig,
 } from './isolation.ts'
+import { isOutdated, MIN_VERSIONS, resolveAgentCommand, VERSION_CHECK_TIMEOUT_MS } from './program.ts'
 import type {
   AgentCommandOptions,
+  AgentError,
   AgentSession,
   AgentStatus,
   BridgeSessionOptions,
@@ -121,12 +124,21 @@ export function buildClaudeLaunchSpec(
   }
 }
 
+type CommandResult = {
+  code: number | null
+  stdout: string
+  stderr: string
+  enoent?: boolean
+  einval?: boolean
+  timedOut?: boolean
+}
+
 function runCommandOutput(
   command: string,
   args: string[],
   env: Record<string, string | undefined>,
   timeoutMs = 5000,
-): Promise<{ code: number | null; stdout: string; stderr: string; enoent: boolean; einval: boolean }> {
+): Promise<CommandResult> {
   return new Promise(resolvePromise => {
     let child: ChildProcess
     try {
@@ -149,13 +161,7 @@ function runCommandOutput(
     let stdout = ''
     let stderr = ''
     let settled = false
-    const finish = (result: {
-      code: number | null
-      stdout: string
-      stderr: string
-      enoent: boolean
-      einval: boolean
-    }) => {
+    const finish = (result: CommandResult) => {
       if (settled) return
       settled = true
       clearTimeout(timer)
@@ -163,7 +169,7 @@ function runCommandOutput(
     }
     const timer = setTimeout(() => {
       child.kill('SIGKILL')
-      finish({ code: null, stdout, stderr, enoent: false, einval: false })
+      finish({ code: null, stdout, stderr, timedOut: true })
     }, timeoutMs)
 
     child.stdout?.setEncoding('utf8')
@@ -184,41 +190,40 @@ function runCommandOutput(
       })
     })
     child.once('close', (code: number | null) => {
-      finish({ code, stdout, stderr, enoent: false, einval: false })
+      finish({ code, stdout, stderr })
     })
   })
 }
 
-export async function checkClaudeStatus(options?: AgentCommandOptions): Promise<AgentStatus> {
-  const command = options?.command ?? 'claude'
-  const childEnv = buildChildEnv(options?.env)
-  if (isWindowsBatchShim(command, childEnv)) {
-    return {
-      agent: 'claude',
-      available: false,
-      loggedIn: false,
-      error: windowsCmdShimError('claude'),
-    }
+// Finds the program and checks its version first, because an old one fails on the options the bridge
+// needs with a message that says nothing to the person.
+async function prepareClaude(
+  options: AgentCommandOptions | undefined,
+  env: Record<string, string | undefined>,
+): Promise<{ command: string } | { error: AgentError }> {
+  const program = resolveAgentCommand('claude', options, env)
+  if ('error' in program) return program
+  const result = await runCommandOutput(
+    program.command,
+    [...(options?.commandArgsPrefix ?? []), '--version'],
+    env,
+    options?.versionCheckTimeoutMs ?? VERSION_CHECK_TIMEOUT_MS,
+  )
+  if (result.einval) return { error: windowsCmdShimError('claude') }
+  if (result.enoent) return { error: agentNotInstalledError('claude') }
+  if (result.timedOut) return { error: agentNotRespondingError('claude') }
+  if (isOutdated('claude', result.stdout.trim())) {
+    return { error: agentOutdatedError('claude', MIN_VERSIONS.claude) }
   }
-  const args = [...(options?.commandArgsPrefix ?? []), 'auth', 'status', '--json']
-  const result = await runCommandOutput(command, args, childEnv)
+  return program
+}
 
-  if (result.einval) {
-    return {
-      agent: 'claude',
-      available: false,
-      loggedIn: false,
-      error: windowsCmdShimError('claude'),
-    }
-  }
-  if (result.enoent) {
-    return {
-      agent: 'claude',
-      available: false,
-      loggedIn: false,
-      error: agentNotInstalledError('claude'),
-    }
-  }
+export async function checkClaudeStatus(options?: AgentCommandOptions): Promise<AgentStatus> {
+  const childEnv = buildChildEnv(options?.env)
+  const program = await prepareClaude(options, childEnv)
+  if ('error' in program) return { agent: 'claude', available: false, loggedIn: false, error: program.error }
+  const args = [...(options?.commandArgsPrefix ?? []), 'auth', 'status', '--json']
+  const result = await runCommandOutput(program.command, args, childEnv)
 
   try {
     const parsed = JSON.parse(result.stdout.trim()) as { loggedIn?: boolean; authenticated?: boolean }
@@ -253,11 +258,18 @@ function waitForExit(child: ChildProcess, timeoutMs: number): Promise<void> {
 
 export async function startClaudeSession(options: BridgeSessionOptions): Promise<AgentSession> {
   const { serverName } = assertLoopbackMcpTarget(options.mcp)
+  const childEnv = buildClaudeSessionEnv(options.env)
+  const program = await prepareClaude(options, childEnv)
+  if ('error' in program) {
+    options.onEvent({ type: 'error', error: program.error })
+    throw new Error(program.error.message)
+  }
   const mcpConfig = buildClaudeMcpConfig(options.mcp)
   const workspace = createIsolatedWorkspace('claude', options.projectDir)
   const mcpFile = writeEphemeralMcpConfig(mcpConfig)
   const launchSpec = buildClaudeLaunchSpec(options.mcp, {
     ...options,
+    command: program.command,
     cwd: workspace.path,
     mcpConfigPath: mcpFile.path,
   })
@@ -268,14 +280,6 @@ export async function startClaudeSession(options: BridgeSessionOptions): Promise
     cleaned = true
     mcpFile.cleanup()
     workspace.cleanup()
-  }
-
-  const childEnv = buildClaudeSessionEnv(options.env)
-  if (isWindowsBatchShim(launchSpec.command, childEnv)) {
-    cleanup()
-    const err = windowsCmdShimError('claude')
-    options.onEvent({ type: 'error', error: err })
-    throw new Error(err.message)
   }
 
   let child: ChildProcess

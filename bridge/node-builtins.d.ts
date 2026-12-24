@@ -2,6 +2,7 @@
 declare const process: {
   readonly execPath: string
   readonly platform: string
+  readonly arch: string
   readonly pid: number
   readonly argv: string[]
   readonly env: Record<string, string | undefined>
@@ -73,7 +74,12 @@ declare module 'node:crypto' {
 }
 
 declare module 'node:fs' {
+  export function openSync(path: string, flags: string): number
+  export function readSync(fd: number, buffer: Uint8Array, offset: number, length: number, position: number): number
+  export function closeSync(fd: number): void
+  export function copyFileSync(from: string, to: string): void
   export function existsSync(path: string): boolean
+  export function realpathSync(path: string): string
   export function readFileSync(path: string, encoding: 'utf8'): string
   export function writeFileSync(path: string, data: string, encoding?: 'utf8'): void
   export function mkdirSync(path: string, options?: { recursive?: boolean }): string | undefined
@@ -117,6 +123,10 @@ declare module 'node:http' {
   ): Server
 }
 
+declare module 'node:module' {
+  export function createRequire(from: string): { resolve(id: string): string }
+}
+
 declare module 'node:net' {
   import type { EventEmitter } from 'node:events'
   import type { Readable, Writable } from 'node:stream'
@@ -148,6 +158,7 @@ declare module 'node:os' {
 
 declare module 'node:path' {
   export function dirname(p: string): string
+  export function isAbsolute(p: string): boolean
   export function join(...paths: string[]): string
   export function resolve(...paths: string[]): string
 }

@@ -12,8 +12,17 @@ function writeJsonLine(payload) {
 }
 
 if (args.includes('--version') || args.includes('-v')) {
-  process.stdout.write('2.1.353 (Fake Claude Code)\n')
+  if (process.env.FAKE_AGENT_VERSION === 'hang') {
+    await new Promise(resolve => setTimeout(resolve, 20_000))
+  }
+  process.stdout.write(`${process.env.FAKE_AGENT_VERSION ?? '2.1.353 (Claude Code)'}\n`)
   process.exit(0)
+}
+
+if (process.env.FAKE_AGENT_MODE === 'no_shell') {
+  // https://code.claude.com/docs/en/troubleshoot-install
+  process.stderr.write('Claude Code on Windows requires either Git for Windows (for bash) or PowerShell\n')
+  process.exit(1)
 }
 
 if (args[0] === 'auth' && args[1] === 'status') {

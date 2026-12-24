@@ -2,6 +2,7 @@ import { spawn, type ChildProcess } from 'node:child_process'
 import { createInterface } from 'node:readline'
 import {
   agentNotInstalledError,
+  agentNotRespondingError,
   agentOutdatedError,
   classifyAgentErrorText,
   codexNotReleasedError,
@@ -14,9 +15,9 @@ import {
   buildChildEnv,
   createIsolatedWorkspace,
   isSpawnEinval,
-  isWindowsBatchShim,
 } from './isolation.ts'
 import { createMcpClient } from './mcpClient.ts'
+import { isOutdated, MIN_VERSIONS, resolveAgentCommand, VERSION_CHECK_TIMEOUT_MS } from './program.ts'
 import type {
   AgentCommandOptions,
   AgentError,
@@ -28,7 +29,6 @@ import type {
 } from './types.ts'
 
 const METHOD_NOT_FOUND = -32601
-const CODEX_MIN_VERSION = '0.180.0'
 
 type CodexReply = { result: Record<string, unknown> } | { error: { code: number; message: string } }
 
@@ -79,19 +79,9 @@ function toolReply(content: Array<Record<string, unknown>>, success: boolean): C
   return { result: { contentItems, success } }
 }
 
-// userAgent starts with "<client>/<version> " (codex-rs/login/src/auth/default_client.rs). An unknown
-// format passes, because thread/start still has to confirm the isolation.
-function isOutdated(userAgent: unknown): boolean {
-  const version = /^[^/]+\/(\d+)\.(\d+)\./.exec(String(userAgent))
-  if (!version) return false
-  const [minMajor, minMinor] = CODEX_MIN_VERSION.split('.').map(Number)
-  const [major, minor] = [Number(version[1]), Number(version[2])]
-  return major < minMajor || (major === minMajor && minor < minMinor)
-}
-
 // Codex repeats isolatedDynamicTools only when it was applied; versions without it ignore the field.
 function isolationError(started: Record<string, unknown> | null): AgentError | null {
-  if (!started?.isolatedDynamicTools) return agentOutdatedError('codex', CODEX_MIN_VERSION)
+  if (!started?.isolatedDynamicTools) return agentOutdatedError('codex', MIN_VERSIONS.codex)
   const sources = started.instructionSources
   const isolated = started.isolatedDynamicTools === true && Array.isArray(sources) && sources.length === 0
   return isolated ? null : isolationFailedError('codex')
@@ -217,6 +207,32 @@ function createJsonRpcClient(
   return { request, notify, respond, failAll }
 }
 
+// Codex says its version when it starts, so it needs no separate run to check it. userAgent begins with
+// "<client>/<version> " (openai/codex, codex-rs/login/src/auth/default_client.rs).
+async function initializeCodex(
+  rpc: ReturnType<typeof createJsonRpcClient>,
+  capabilities: Record<string, unknown>,
+  timeoutMs = VERSION_CHECK_TIMEOUT_MS,
+): Promise<AgentError | null> {
+  let timer: ReturnType<typeof setTimeout> | undefined
+  const timeout = new Promise<null>(resolveTimeout => {
+    timer = setTimeout(() => resolveTimeout(null), timeoutMs)
+  })
+  const request = rpc.request('initialize', { clientInfo: { name: 'deejai', version: '0.1.0' }, capabilities })
+  // The caller closes the process after a timeout, which rejects this request with nobody waiting.
+  request.catch(() => {})
+  try {
+    const reply = (await Promise.race([request, timeout])) as { userAgent?: unknown } | null
+    if (!reply) return agentNotRespondingError('codex')
+    const version = /^[^/]+\/(\S+)/.exec(String(reply.userAgent))?.[1]
+    if (isOutdated('codex', version)) return agentOutdatedError('codex', MIN_VERSIONS.codex)
+    rpc.notify('initialized', {})
+    return null
+  } finally {
+    clearTimeout(timer)
+  }
+}
+
 function waitForExit(child: ChildProcess, timeoutMs: number): Promise<void> {
   if (child.exitCode !== null || child.signalCode !== null) return Promise.resolve()
   return new Promise(resolvePromise => {
@@ -241,24 +257,16 @@ export async function checkCodexStatus(options?: AgentCommandOptions): Promise<A
     }
   }
 
-  const workspace = createIsolatedWorkspace('codex-status')
-  const command = options.command ?? 'codex'
   const childEnv = buildChildEnv(options.env)
-  if (isWindowsBatchShim(command, childEnv)) {
-    workspace.cleanup()
-    return {
-      agent: 'codex',
-      available: false,
-      loggedIn: false,
-      error: windowsCmdShimError('codex'),
-    }
-  }
+  const program = resolveAgentCommand('codex', options, childEnv)
+  if ('error' in program) return { agent: 'codex', available: false, loggedIn: false, error: program.error }
+  const workspace = createIsolatedWorkspace('codex-status')
   const args = [...(options.commandArgsPrefix ?? []), 'app-server']
 
   try {
     let child: ChildProcess
     try {
-      child = spawn(command, args, {
+      child = spawn(program.command, args, {
         cwd: workspace.path,
         env: childEnv,
         stdio: ['pipe', 'pipe', 'pipe'],
@@ -307,18 +315,22 @@ export async function checkCodexStatus(options?: AgentCommandOptions): Promise<A
       () => {},
       (id, method) => rpc.respond(id, refuseCodexServerRequest(method).reply),
     )
-    const statusTimeout = setTimeout(() => {
-      rpc.failAll('Codex status check timed out')
-      child.kill('SIGKILL')
-    }, 5000)
+    let statusTimeout: ReturnType<typeof setTimeout> | undefined
     child.once('close', () => {
       clearTimeout(statusTimeout)
       rpc.failAll('Codex exited during status check')
     })
 
     try {
-      await rpc.request('initialize', { clientInfo: { name: 'deejai', version: '0.1.0' } })
-      rpc.notify('initialized', {})
+      const refusal = await initializeCodex(rpc, {}, options.versionCheckTimeoutMs)
+      if (refusal) {
+        child.kill('SIGKILL')
+        return { agent: 'codex', available: false, loggedIn: false, error: refusal }
+      }
+      statusTimeout = setTimeout(() => {
+        rpc.failAll('Codex status check timed out')
+        child.kill('SIGKILL')
+      }, 5000)
       const account = (await rpc.request('account/read', {})) as {
         account?: unknown
         requiresOpenaiAuth?: boolean
@@ -360,9 +372,16 @@ export async function startCodexSession(options: BridgeSessionOptions): Promise<
   }
 
   const mcp = createMcpClient(assertLoopbackMcpTarget(options.mcp))
+  const childEnv = buildChildEnv(options.env)
+  const program = resolveAgentCommand('codex', options, childEnv)
+  if ('error' in program) {
+    options.onEvent({ type: 'error', error: program.error })
+    throw new Error(program.error.message)
+  }
   const workspace = createIsolatedWorkspace('codex', options.projectDir)
   const launchSpec = buildCodexLaunchSpec(options.mcp, {
     ...options,
+    command: program.command,
     cwd: workspace.path,
   })
 
@@ -371,14 +390,6 @@ export async function startCodexSession(options: BridgeSessionOptions): Promise<
     if (cleaned) return
     cleaned = true
     workspace.cleanup()
-  }
-
-  const childEnv = buildChildEnv(options.env)
-  if (isWindowsBatchShim(launchSpec.command, childEnv)) {
-    cleanup()
-    const agentErr = windowsCmdShimError('codex')
-    options.onEvent({ type: 'error', error: agentErr })
-    throw new Error(agentErr.message)
   }
 
   let child: ChildProcess
@@ -566,12 +577,8 @@ export async function startCodexSession(options: BridgeSessionOptions): Promise<
   }
 
   try {
-    const initialized = (await rpc.request('initialize', {
-      clientInfo: { name: 'deejai', version: '0.1.0' },
-      capabilities: { experimentalApi: true },
-    })) as { userAgent?: unknown } | null
-    if (isOutdated(initialized?.userAgent)) refuse(agentOutdatedError('codex', CODEX_MIN_VERSION))
-    rpc.notify('initialized', {})
+    const startError = await initializeCodex(rpc, { experimentalApi: true }, options.versionCheckTimeoutMs)
+    if (startError) refuse(startError)
     const tools = await mcp.listTools()
     offeredTools = new Set(tools.map(tool => tool.name))
     const started = (await rpc.request('thread/start', {

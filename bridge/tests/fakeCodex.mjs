@@ -138,6 +138,7 @@ rl.on('line', line => {
 
   if (msg.method === 'initialize') {
     report.initializeParams = msg.params ?? null
+    if (variant === 'hang') return
     send({ id: msg.id, result: { userAgent: `deejai/${variant === 'old_version' ? '0.179.0' : '0.180.0'} (Linux 6; x86_64) fake (deejai; 0.1.0)`, codexHome: '/fake', platformFamily: 'unix', platformOs: 'linux' } })
     return
   }
