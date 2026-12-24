@@ -33,7 +33,6 @@ function Cells({ song, place, moving, editing, help, act }: Cells & { help?: str
   return <>
     <span className="number">{String(place).padStart(2, '0')}</span>
     <div className="grow name"><strong>{name}</strong>{artist && ' · ' + artist}
-      {song.fixed && <small> · Posição fixa</small>}
       {/* Under the name, so the buttons do not move away from the pointer. */}
       {(blocked || moving) && <small className="below" id={help}>{blocked ?? moving}</small>}
     </div>
