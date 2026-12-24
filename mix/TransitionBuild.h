@@ -38,6 +38,17 @@ struct BuiltTransition
 // Only the end of the outgoing song and the whole place of the incoming one change. A curve goes along with the music
 // that it was drawn on, and only the points inside the passage are replaced.
 //
+// With `from` the outgoing song leaves early, for a person who asks for the next one. It is a sample of the project as
+// it is heard, like room::Moment::entry, and not of a file. Nothing of the outgoing song changes before it, and the
+// passage starts on the next bar. A song that is still entering finishes that first. The best transition is of the
+// usual type, but shorter: 8 beats together, or 4 in a Fade. The usual one stays when it already starts on that bar.
+// When no bar serves, the short crossfade starts right at `from`. The incoming song keeps the speed of its clip when
+// the beats allow it, because that file is ready.
+//
+// The transition that the songs already have must start after `from`, or it would be taken back and come a bar later.
+// Whoever calls refuses to skip when the outgoing song would already be falling at `from`. In a Fade it starts to fall
+// 1 or 2 beats before the next one enters. Building again takes the same `from`: without it the song plays to its end.
+//
 // In a BassSwap and in a Fade only one bass plays at a time. The bass of the incoming song is held from its start, and
 // in a BassSwap the one of the outgoing song is held until its end.
 //
@@ -53,7 +64,8 @@ struct BuiltTransition
 // the tempo is not one that a project accepts.
 std::variant<BuiltTransition, std::string> buildTransition(const SongToMix &outgoing, const SongToMix &incoming,
                                                            double projectBpm,
-                                                           const std::optional<TransitionWish> &wish = {});
+                                                           const std::optional<TransitionWish> &wish = {},
+                                                           const std::optional<std::int64_t> &from = {});
 
 // Pure functions: a song without the transition that it left by, or entered by, when no other takes its place. Whoever
 // calls them also removes the record of the transition.

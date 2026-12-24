@@ -4,6 +4,7 @@
 #include "ProjectModel.h"
 #include "Transition.h"
 
+#include <cstdint>
 #include <map>
 #include <optional>
 #include <string>
@@ -22,7 +23,8 @@ struct Duration
     // The whole passage as it is heard, from the first change in the outgoing song to the incoming one alone. Rounded,
     // because it is only for reading.
     int seconds = 0;
-    // What planTransition answers for this duration, ready to be built. A Refusal only in the short crossfade.
+    // What planTransition or planEarlier answers for this duration, ready to be built. A Refusal only in the short
+    // crossfade.
     TransitionPlan plan;
 };
 
@@ -50,7 +52,10 @@ struct TransitionChoices
 };
 
 // Pure function: what fits between two songs as they are in the project, and what fits best. It offers what
-// buildTransition accepts and nothing else. A passage takes at most half of what each song plays: songs too short for
-// the usual duration get a shorter one and, without any, the short crossfade. Throws when planTransition does.
-TransitionChoices transitionChoices(const SongToMix &outgoing, const SongToMix &incoming);
+// buildTransition accepts with the same arguments, and nothing else. A passage takes at most half of what each song
+// plays: songs too short for the usual duration get a shorter one and, without any, the short crossfade. With `from`,
+// which is explained there, this is only about the incoming song. Throws when planTransition does and, with `from`,
+// when the tempo is not one that a project accepts.
+TransitionChoices transitionChoices(const SongToMix &outgoing, const SongToMix &incoming, double projectBpm,
+                                    const std::optional<std::int64_t> &from = {});
 } // namespace deejai::mix

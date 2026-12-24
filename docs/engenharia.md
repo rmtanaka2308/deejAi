@@ -374,7 +374,7 @@ A música que a pessoa arrasta fica onde ela pôs, e o app reorganiza só as out
 | Velocidade distante | Subida |
 | Batida duvidosa | Troca curta, sem alinhar |
 
-**“Próxima”** troca no próximo ponto bom, em poucos compassos, e não no meio de uma frase.
+**“Próxima”** troca no próximo compasso, com uma troca de 8 batidas ou a Subida de 4, mesmo que corte uma frase. O dono do projeto decidiu em 24/12/2026 que a espera curta vale mais. Já a troca automática, no fim da música, continua sem cortar frase, porque começa no início de um bloco.
 
 **A mixagem é um projeto (RF-37).** A Sala monta faixas, clipes e automação com os mesmos comandos do Estúdio, sempre um pouco à frente do que toca. Assim, o que tocou pode ser salvo e aberto depois. O ADR da tarefa F1-18 define como isso convive com o desfazer e com o salvamento automático, e como separar o que já tocou do que só foi preparado.
 

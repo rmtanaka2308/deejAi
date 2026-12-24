@@ -1,5 +1,7 @@
 #include "Passage.h"
 
+#include "Curves.h"
+
 #include <algorithm>
 #include <cmath>
 
@@ -33,17 +35,22 @@ std::optional<Passage> passageOf(const TransitionPlan &plan, double outgoingSpee
                    .bassFull = incomingAt(together->beats / 2.0 + 0.5)};
 }
 
-std::optional<Song> tooShort(const Passage &passage, const SongToMix &outgoing, const SongToMix &incoming)
+std::optional<Song> tooShort(const Passage &passage, const SongToMix &outgoing, const SongToMix &incoming, bool asked)
 {
     const auto &out = outgoing.song.clip, &in = incoming.song.clip;
     // The audio may stop before the last beat is over.
     const auto end =
         static_cast<double>(std::min<std::int64_t>(std::llround(passage.end), outgoing.analysis.durationSamples));
-    if (2 * (end - passage.fall) > end - static_cast<double>(out.sourceOffsetSamples))
+    if (!asked && 2 * (end - passage.fall) > end - static_cast<double>(out.sourceOffsetSamples))
         return Song::Outgoing;
     const auto start = static_cast<double>(passage.start);
     if (2 * (passage.full - start) > static_cast<double>(in.sourceOffsetSamples + in.lengthSamples) - start)
         return Song::Incoming;
     return {};
+}
+
+std::int64_t earliestExit(const MixSong &song, const Ruler &ruler, std::int64_t from)
+{
+    return std::max<std::int64_t>(from, std::llround(ruler.sampleAt(entryEnd(song))));
 }
 } // namespace deejai::mix

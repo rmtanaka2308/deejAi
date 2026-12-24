@@ -54,7 +54,7 @@ A saída e a entrada contam nas batidas da primeira, e a subida nas da mais ráp
 
 ## O que cabe entre duas músicas (`TransitionChoices.h`)
 
-`transitionChoices(saindo, entrando)` recebe de cada música a análise e o clipe como está no projeto, e diz o que a pessoa pode escolher ao abrir uma transição, no formato que a tela espera (`TransitionChoice`, em `ui/room/state.ts`), e o que o app usa quando ninguém escolhe (`best`). Serve sozinha: quem monta a transição pega o tipo e a duração daqui, e cada duração já traz o plano de `planTransition`.
+`transitionChoices(saindo, entrando, bpm, ponto)` recebe de cada música a análise e o clipe como está no projeto, e diz o que a pessoa pode escolher ao abrir uma transição, no formato que a tela espera (`TransitionChoice`, em `ui/room/state.ts`), e o que o app usa quando ninguém escolhe (`best`). Serve sozinha: quem monta a transição pega o tipo e a duração daqui, e cada duração já traz o plano de `planTransition`.
 
 | Como as músicas se encontram | O que cabe | O que o app usa |
 | --- | --- | --- |
@@ -65,7 +65,7 @@ A saída e a entrada contam nas batidas da primeira, e a subida nas da mais ráp
 O corte seco cabe sempre, não tem duração e nunca é o que o app usa.
 
 - **Só oferece o que a montagem aceita.** A conta chama `planTransition` com blocos de 8, 16 e 32. O de 16 decide como as músicas se encontram. Se ele não cabe, decide o de 32 e, por último, o de 8.
-- **No máximo metade de cada música.** Uma troca não passa da metade do que cada uma toca, senão a música ainda estaria entrando na hora de sair. As durações maiores somem, e o motivo diz qual música é curta. Se nenhuma sobra, o app usa a troca de 3 s.
+- **No máximo metade de cada música.** Uma troca não passa da metade do que cada uma toca, senão a música ainda estaria entrando na hora de sair. No botão “Próxima”, isso vale só para a que entra (veja abaixo). As durações maiores somem, e o motivo diz qual música é curta. Se nenhuma sobra, o app usa a troca de 3 s.
 - **Duração usual (`usual`):** a da tabela. Se ela não cabe, a maior que seja menor que ela. Se só há maiores, a menor delas.
 - **Batidas (`beats`)** contam na música que sai, como na ficha da transição. As da troca de 3 s dependem da velocidade e quase nunca são um número inteiro: 6,2 a 124 BPM.
 - **Segundos (`seconds`)** são da passagem inteira como se ouve, arredondados, e só servem para ler. Na Subida, vão até a primeira acabar e a segunda estar inteira, já com os graves.
@@ -79,7 +79,7 @@ O corte seco cabe sempre, não tem duração e nunca é o que o app usa.
 
 ## Como as duas ficam no projeto (`TransitionBuild.h`)
 
-`buildTransition(saindo, entrando, bpm, escolha)` recebe de cada música a análise, o clipe e as curvas da faixa (volume e graves), e devolve o clipe e as curvas como devem ficar, mais o tipo e a duração da ficha. Sem escolha, monta a melhor de `transitionChoices`. Se a escolha não cabe, devolve o motivo. Não gera comandos: quem usa compara antes e depois e envia a diferença.
+`buildTransition(saindo, entrando, bpm, escolha, ponto)` recebe de cada música a análise, o clipe e as curvas da faixa (volume e graves), e devolve o clipe e as curvas como devem ficar, mais o tipo e a duração da ficha. Sem escolha, monta a melhor de `transitionChoices`. Se a escolha não cabe, devolve o motivo. Não gera comandos: quem usa compara antes e depois e envia a diferença.
 
 | Troca | Na que sai | Na que entra |
 | --- | --- | --- |
@@ -100,6 +100,30 @@ O corte seco cabe sempre, não tem duração e nunca é o que o app usa.
 Quem depois mover um desses clipes, ou mudar o andamento do projeto, precisa mover os pontos das curvas, porque eles são da faixa.
 
 **Limite conhecido: a Subida tem um momento quase sem grave.** A primeira some antes de os graves da segunda entrarem. Os dois ficam ao mesmo tempo 20 dB ou mais abaixo do normal por cerca de 0,4 batida da primeira na Subida de 2, 0,8 na de 4 e 1,8 na de 8. Se o áudio da primeira acaba antes da última batida, soma-se o que falta. É a receita que o dono do projeto aprovou ouvindo a de 4. As de 2 e de 8 ele ainda não ouviu.
+
+### Sair antes do fim: o botão “Próxima”
+
+Com `ponto`, a música que sai não espera o fim dela. O ponto é uma amostra do projeto como se ouve, a mesma unidade de `Moment::entry`, da Sala. Vale igual em `transitionChoices` e em `buildTransition`.
+
+- **Sai no próximo compasso**, mesmo que corte uma frase, por decisão do dono do projeto de 24/12/2026. A troca é do tipo de sempre, com 8 batidas juntas ou a Subida de 4. Os números estão em `kEarlyGrid`, `kEarlyBeats` e `kEarlyFadeBeats`, no `Transition.h`. Com `kEarlyGrid` em 8, sairia só no início de um bloco. Quem acha o lugar é `planEarlier`.
+- **Nada muda antes do ponto:** nem volume, nem graves, nem o fim do clipe.
+- **Se a troca de sempre já é a próxima**, ela fica como está, com a duração dela.
+- **Sem compasso firme logo adiante,** a troca de 3 s começa no ponto. Também é assim quando não dá para alinhar.
+- **Metade de cada música:** aqui a regra vale só para a que entra. A que sai pode ter tocado pouco, mas termina de entrar antes de sair, para as duas trocas não se cruzarem.
+- **A próxima mantém a velocidade que o clipe dela já tem**, se as batidas ficarem a até 35 ms. Assim o arquivo esticado que está pronto serve. Senão, usa a velocidade da troca de sempre.
+
+Dois cuidados de quem usa:
+
+- **Recusar “Próxima” se, no ponto, a música atual já estaria baixando.** Senão a troca que está para começar é desfeita e vem um compasso depois. Na Subida, a atual começa a baixar 1 ou 2 batidas antes de a próxima entrar.
+- **Guardar o ponto.** Montar de novo com o mesmo ponto dá a mesma troca. Sem ele, a música volta a tocar até o fim.
+
+Quanto se espera no pior caso, do ponto até a troca começar e até a próxima ficar sozinha (a Sala soma 2 s). Se a atual ainda está entrando, soma-se o que falta para ela terminar.
+
+| BPM da que sai | A troca começa | A próxima fica sozinha |
+| --- | --- | --- |
+| 90 | 2,7 s | 8,0 s |
+| 124 | 1,9 s | 5,8 s |
+| 174 | 1,4 s | 4,1 s |
 
 ### Tirar uma troca sem montar outra
 

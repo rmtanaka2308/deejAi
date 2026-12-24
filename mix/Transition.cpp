@@ -87,9 +87,96 @@ Beats findBeats(const AudioAnalysis &song, int count, bool last)
     return found;
 }
 
+// Every stretch of count beats that starts between two samples on the grid of kEarlyGrid, is made of whole blocks and
+// is still playing.
+std::vector<Beats> stretchesBetween(const AudioAnalysis &song, int count, double from, double until)
+{
+    std::vector<Beats> found;
+    const auto &blocks = song.grid.blocks8;
+    const auto &marks = song.beats.beats;
+    for (std::size_t first = 0; first < blocks.size(); ++first)
+        for (int skipped = 0; skipped < 8; skipped += kEarlyGrid)
+        {
+            const auto start = std::ranges::lower_bound(marks, blocks[first].startSample) + skipped;
+            const auto last = first + static_cast<std::size_t>((skipped + count - 1) / 8);
+            bool whole =
+                last < blocks.size() && static_cast<double>(*start) >= from && static_cast<double>(*start) <= until;
+            for (auto block = first; whole && block < last; ++block)
+                whole = blocks[block].endSample == blocks[block + 1].startSample;
+            if (!whole)
+                continue;
+            const Beats beats(start, static_cast<std::size_t>(count));
+            if (isPlaying(song, beats, marks.end() - start > count ? start[count] : song.durationSamples))
+                found.push_back(beats);
+        }
+    return found;
+}
+
 bool playsTogether(double speed)
 {
     return speed >= kMinSpeed && speed <= kMaxSpeed;
+}
+
+// Beats of the incoming song for each one of the outgoing song as it is heard: 1/2, 1 or 2.
+double beatRatio(double heardPeriod, double incomingPeriod)
+{
+    return std::exp2(std::clamp(std::round(std::log2(heardPeriod / incomingPeriod)), -1.0, 1.0));
+}
+
+// The songs together at this speed. One may have twice the beats of the other.
+TransitionPlan lineUp(Beats leaving, Beats entering, double speed, double outgoingSpeed, double rate)
+{
+    const auto out = fitBeats(leaving), in = fitBeats(entering);
+    const std::size_t outgoingStep = leaving.size() > entering.size() ? 2 : 1,
+                      incomingStep = leaving.size() < entering.size() ? 2 : 1, pairs = leaving.size() / outgoingStep;
+    // The lines meet in the middle, where a speed that is not quite theirs does the least harm.
+    const double middle = static_cast<double>(pairs - 1) / 2;
+    const double outgoingMiddle = out.start + middle * static_cast<double>(outgoingStep) * out.period;
+    const double incomingMiddle = in.start + middle * static_cast<double>(incomingStep) * in.period;
+    const auto heardAt = [&](std::int64_t sample) {
+        return outgoingMiddle + (static_cast<double>(sample) - incomingMiddle) / speed * outgoingSpeed;
+    };
+    double worst = 0;
+    for (std::size_t i = 0; i < pairs; ++i)
+        worst = std::max(
+            worst, std::abs(static_cast<double>(leaving[i * outgoingStep]) - heardAt(entering[i * incomingStep])));
+    const double worstMs = worst * 1000 / rate / outgoingSpeed;
+    if (worstMs > kMaxBeatErrorMs)
+        return Refusal{RefusalReason::BeatsApart, {}, worstMs};
+    return AlignedTransition{.beats = static_cast<int>(leaving.size()),
+                             .outgoingStart = leaving.front(),
+                             .incomingStart = entering.front(),
+                             .incomingSpeed = speed,
+                             .entrySample = heardAt(entering.front()),
+                             .beatSamples = out.period,
+                             .outgoingBpm = 60 * rate / out.period,
+                             .incomingBpm = 60 * rate / in.period,
+                             .worstBeatErrorMs = worstMs};
+}
+
+// How many beats the outgoing song falls for before the other one enters.
+int beatsBefore(int shared)
+{
+    return std::max(1, shared / 4);
+}
+
+// The outgoing song is over at `end`, in samples of it.
+FadeTransition riseUntil(double end, double outgoingPeriod, int shared, std::int64_t incomingStart,
+                         double incomingPeriod, double outgoingSpeed, double rate)
+{
+    const double heardPeriod = outgoingPeriod / outgoingSpeed, entry = end - shared * outgoingPeriod;
+    const auto start = static_cast<double>(incomingStart);
+    const double over = start + shared * heardPeriod;
+    return {.outgoingFadeStart = entry - beatsBefore(shared) * outgoingPeriod,
+            .outgoingEnd = end,
+            .entrySample = entry,
+            .incomingStart = incomingStart,
+            .incomingFull = start + 1.5 * shared * std::min(heardPeriod, incomingPeriod),
+            .bassStart = over - heardPeriod / 2,
+            .bassFull = over + heardPeriod / 2,
+            .outgoingBpm = 60 * rate / outgoingPeriod,
+            .incomingBpm = 60 * rate / incomingPeriod,
+            .neededSpeed = beatRatio(heardPeriod, incomingPeriod) * incomingPeriod / heardPeriod};
 }
 } // namespace
 
@@ -116,8 +203,8 @@ TransitionPlan planTransition(const AudioAnalysis &outgoing, const AudioAnalysis
     const int beats = options.beats;
     if (beats != 8 && beats != 16 && beats != 32)
         throw std::invalid_argument("A transition has 8, 16 or 32 beats");
-    const int shared = options.sharedBeats, before = std::max(1, shared / 4);
-    if ((shared != 2 && shared != 4 && shared != 8) || before + shared > beats)
+    const int shared = options.sharedBeats;
+    if ((shared != 2 && shared != 4 && shared != 8) || beatsBefore(shared) + shared > beats)
         throw std::invalid_argument("Two songs share 2, 4 or 8 beats, and the fall must fit in the block");
     if (!std::isfinite(outgoingSpeed) || outgoingSpeed <= 0)
         throw std::invalid_argument("The speed of the outgoing song must be positive");
@@ -139,8 +226,7 @@ TransitionPlan planTransition(const AudioAnalysis &outgoing, const AudioAnalysis
     auto in = fitBeats(entering);
     // A beat of the outgoing song as it is heard.
     const double heardPeriod = out.period / outgoingSpeed;
-    // Beats of the incoming song for each beat of the outgoing one: 1/2, 1 or 2.
-    const double ratio = std::exp2(std::clamp(std::round(std::log2(heardPeriod / in.period)), -1.0, 1.0));
+    const double ratio = beatRatio(heardPeriod, in.period);
     double speed = ratio * in.period / heardPeriod;
     if (playsTogether(speed) && ratio != 1)
     {
@@ -152,44 +238,53 @@ TransitionPlan planTransition(const AudioAnalysis &outgoing, const AudioAnalysis
     }
 
     const double rate = outgoing.sampleRate;
-    const double outgoingBpm = 60 * rate / out.period, incomingBpm = 60 * rate / in.period;
     if (!playsTogether(speed))
-    {
-        const double end = out.start + beats * out.period, entry = end - shared * out.period;
-        const auto start = static_cast<double>(entering.front());
-        const double over = start + shared * heardPeriod;
-        return FadeTransition{.outgoingFadeStart = entry - before * out.period,
-                              .outgoingEnd = end,
-                              .entrySample = entry,
-                              .incomingStart = entering.front(),
-                              .incomingFull = start + 1.5 * shared * std::min(heardPeriod, in.period),
-                              .bassStart = over - heardPeriod / 2,
-                              .bassFull = over + heardPeriod / 2,
-                              .outgoingBpm = outgoingBpm,
-                              .incomingBpm = incomingBpm,
-                              .neededSpeed = speed};
-    }
+        return riseUntil(out.start + beats * out.period, out.period, shared, entering.front(), in.period, outgoingSpeed,
+                         rate);
+    return lineUp(leaving, entering, speed, outgoingSpeed, rate);
+}
 
-    const auto heardAt = [&](std::int64_t sample) {
-        return out.start + (static_cast<double>(sample) - in.start) / speed * outgoingSpeed;
-    };
-    const std::size_t outgoingStep = ratio < 1 ? 2 : 1, incomingStep = ratio > 1 ? 2 : 1;
-    double worst = 0;
-    for (std::size_t i = 0; i * outgoingStep < leaving.size(); ++i)
-        worst = std::max(
-            worst, std::abs(static_cast<double>(leaving[i * outgoingStep]) - heardAt(entering[i * incomingStep])));
-    const double worstMs = worst * 1000 / rate / outgoingSpeed;
-    if (worstMs > kMaxBeatErrorMs)
-        return Refusal{RefusalReason::BeatsApart, {}, worstMs};
-    return AlignedTransition{.beats = beats,
-                             .outgoingStart = leaving.front(),
-                             .incomingStart = entering.front(),
-                             .incomingSpeed = speed,
-                             .entrySample = heardAt(entering.front()),
-                             .beatSamples = out.period,
-                             .outgoingBpm = outgoingBpm,
-                             .incomingBpm = incomingBpm,
-                             .worstBeatErrorMs = worstMs};
+TransitionPlan planEarlier(const TransitionPlan &usual, const AudioAnalysis &outgoing, const AudioAnalysis &incoming,
+                           double from, std::span<const double> speeds, double outgoingSpeed)
+{
+    const double rate = outgoing.sampleRate;
+    const auto *together = std::get_if<AlignedTransition>(&usual);
+    const auto *fade = std::get_if<FadeTransition>(&usual);
+    if (!together && !fade)
+        return usual;
+    const double period = 60 * rate / (together ? together->outgoingBpm : fade->outgoingBpm);
+    const double incomingPeriod = 60 * rate / (together ? together->incomingBpm : fade->incomingBpm);
+    const int shared = fade ? static_cast<int>(std::lround((fade->outgoingEnd - fade->entrySample) / period)) : 0;
+    // A song rises on the last beats of whole blocks.
+    const int beats = together ? together->beats : shared + beatsBefore(shared) <= 8 ? 8 : 16;
+    const double late = fade ? (beats - shared - beatsBefore(shared)) * period : 0;
+    // The mark of a beat may be a little before or after the line. The half beat is for a bar that is longer than
+    // usual.
+    const double first = from - period, last = from + (kEarlyGrid + 1) * period;
+    const auto serves = [&](double start) { return start >= from && start < from + (kEarlyGrid + 0.5) * period; };
+    for (const auto leaving : stretchesBetween(outgoing, beats, first - late, last - late))
+    {
+        if (fade)
+        {
+            const auto line = fitBeats(leaving);
+            const auto plan = riseUntil(line.start + beats * line.period, line.period, shared, fade->incomingStart,
+                                        incomingPeriod, outgoingSpeed, rate);
+            if (serves(plan.outgoingFadeStart))
+                return plan;
+            continue;
+        }
+        const auto count = static_cast<std::size_t>(beats * beatRatio(period / outgoingSpeed, incomingPeriod));
+        const Beats entering(std::ranges::lower_bound(incoming.beats.beats, together->incomingStart), count);
+        for (const double speed : speeds)
+        {
+            if (!playsTogether(speed))
+                continue;
+            const auto plan = lineUp(leaving, entering, speed, outgoingSpeed, rate);
+            if (const auto *aligned = std::get_if<AlignedTransition>(&plan); aligned && serves(aligned->entrySample))
+                return plan;
+        }
+    }
+    return Refusal{RefusalReason::NoWholeBlock, Song::Outgoing, {}};
 }
 
 std::vector<AutomationPoint> volumeRise(double startBeat, double endBeat)
