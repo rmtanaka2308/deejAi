@@ -1157,6 +1157,66 @@ test('codex: parar cancela a ferramenta em andamento e o resultado atrasado nao 
   }
 })
 
+test('codex: ferramenta pedida depois de parar e recusada sem chegar ao deejAi', async () => {
+  const run = await startWithReport('codex', {})
+  try {
+    const session = await run.started
+    await session.sendPrompt('[late_tool] oi')
+    await run.waitFor(e => e.type === 'text_delta')
+    await session.interrupt()
+    await run.waitFor(e => e.type === 'turn_completed')
+    const before = run.events.length
+    await session.sendPrompt('oi')
+    await run.waitFor(e => run.events.indexOf(e) >= before && e.type === 'turn_completed')
+
+    assert.deepEqual(run.mcp.calls.map(call => call.arguments.label), ['from-codex'])
+    const replies = run.report().approvals.map((a: { decision?: { success?: boolean } }) => a.decision?.success)
+    assert.deepEqual(replies, [false, false, true])
+    // The person stopped it; the agent did nothing wrong.
+    assert.equal(run.events.some(e => e.type === 'isolation_blocked' || e.type === 'error'), false)
+  } finally {
+    await run.close()
+  }
+})
+
+test('codex: ferramenta pedida depois de encerrar a sessao nao chega ao deejAi', async () => {
+  const run = await startWithReport('codex', {})
+  try {
+    const session = await run.started
+    await session.sendPrompt('[late_tool] oi')
+    await run.waitFor(e => e.type === 'text_delta')
+    await session.stop()
+    assert.equal(run.mcp.calls.length, 0)
+  } finally {
+    await run.close()
+  }
+})
+
+test('codex: fim de resposta sem id nao prende a conversa seguinte', async () => {
+  const run = await startWithReport('codex', {})
+  try {
+    const session = await run.started
+    for (const [index, prompt] of ['[no_turn_id] oi', 'oi'].entries()) {
+      await session.sendPrompt(prompt)
+      await run.waitFor(() => run.events.filter(e => e.type === 'turn_completed').length > index)
+    }
+  } finally {
+    await run.close()
+  }
+})
+
+test('Codex antigo e recusado pela versao, antes de abrir a conversa', async () => {
+  // thread/start would already start the person's own MCP servers.
+  const run = await startWithReport('codex', { FAKE_CODEX_ISOLATION: 'old_version' })
+  try {
+    await assert.rejects(run.started)
+    assert.deepEqual(run.events.flatMap(e => (e.type === 'error' ? [e.error.code] : [])), ['agent_outdated'])
+    assert.equal(run.report().threadStartParams, null)
+  } finally {
+    await run.close()
+  }
+})
+
 test('buildChildEnv: nao apaga as variaveis que escolhem o login da pessoa por nuvem ou certificado', () => {
   // https://code.claude.com/docs/en/env-vars
   const login = {

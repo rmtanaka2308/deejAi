@@ -37,6 +37,7 @@ const variant = process.env.FAKE_CODEX_ISOLATION ?? 'ok'
 // thread/start fields marked #[experimental] in app-server-protocol/src/protocol/v2/thread.rs
 const EXPERIMENTAL_THREAD_FIELDS = ['environments', 'isolatedDynamicTools', 'dynamicTools']
 let activeSlowTurnId = null
+let lateToolTurnId = null
 let turnCounter = 0
 const pendingApprovals = new Map()
 const THREAD_ID = 'thr_fake_1'
@@ -133,7 +134,7 @@ rl.on('line', line => {
 
   if (msg.method === 'initialize') {
     report.initializeParams = msg.params ?? null
-    send({ id: msg.id, result: { userAgent: 'fake-codex/0.99.0', codexHome: '/fake', platformFamily: 'unix', platformOs: 'linux' } })
+    send({ id: msg.id, result: { userAgent: `deejai/${variant === 'old_version' ? '0.179.0' : '0.180.0'} (Linux 6; x86_64) fake (deejai; 0.1.0)`, codexHome: '/fake', platformFamily: 'unix', platformOs: 'linux' } })
     return
   }
 
@@ -192,6 +193,14 @@ rl.on('line', line => {
     if (activeSlowTurnId) {
       const turnId = activeSlowTurnId
       activeSlowTurnId = null
+      if (turnId === lateToolTurnId) {
+        // Codex can have more tools in line when the stop arrives, and may even ask after the end.
+        lateToolTurnId = null
+        void callTestTool(turnId, 'atrasada')
+          .then(() => completeTurn(turnId, 'interrupted'))
+          .then(() => callTestTool(turnId, 'atrasada'))
+        return
+      }
       completeTurn(turnId, 'interrupted')
     }
     return
@@ -224,6 +233,18 @@ rl.on('line', line => {
         method: 'item/agentMessage/delta',
         params: { threadId: THREAD_ID, turnId, delta: 'Pensando...' },
       })
+      return
+    }
+
+    if (text.includes('[late_tool]')) {
+      activeSlowTurnId = turnId
+      lateToolTurnId = turnId
+      send({ method: 'item/agentMessage/delta', params: { threadId: THREAD_ID, turnId, delta: 'Pensando...' } })
+      return
+    }
+
+    if (text.includes('[no_turn_id]')) {
+      completeTurn(undefined, 'completed')
       return
     }
 
@@ -316,4 +337,7 @@ rl.on('line', line => {
       })
     })
   }
+})
+rl.on('close', () => {
+  if (lateToolTurnId) void callTestTool(lateToolTurnId, 'atrasada')
 })

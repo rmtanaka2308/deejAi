@@ -79,6 +79,16 @@ function toolReply(content: Array<Record<string, unknown>>, success: boolean): C
   return { result: { contentItems, success } }
 }
 
+// userAgent starts with "<client>/<version> " (codex-rs/login/src/auth/default_client.rs). An unknown
+// format passes, because thread/start still has to confirm the isolation.
+function isOutdated(userAgent: unknown): boolean {
+  const version = /^[^/]+\/(\d+)\.(\d+)\./.exec(String(userAgent))
+  if (!version) return false
+  const [minMajor, minMinor] = CODEX_MIN_VERSION.split('.').map(Number)
+  const [major, minor] = [Number(version[1]), Number(version[2])]
+  return major < minMajor || (major === minMajor && minor < minMinor)
+}
+
 // Codex repeats isolatedDynamicTools only when it was applied; versions without it ignore the field.
 function isolationError(started: Record<string, unknown> | null): AgentError | null {
   if (!started?.isolatedDynamicTools) return agentOutdatedError('codex', CODEX_MIN_VERSION)
@@ -425,6 +435,8 @@ export async function startCodexSession(options: BridgeSessionOptions): Promise<
   const toolCalls = new Set<AbortController>()
   // Codex may still report on a turn after it ends; none of that belongs to the next one.
   const finishedTurns = new Set<unknown>()
+  // Turns that may not run tools any more. A stopped one can still be asking for them.
+  const closedTurns = new Set<unknown>()
 
   const cancelToolCalls = () => {
     for (const call of toolCalls) call.abort()
@@ -498,7 +510,11 @@ export async function startCodexSession(options: BridgeSessionOptions): Promise<
         activeTurnId = null
         cancelToolCalls()
         const turn = params.turn as { id?: string; status?: string; error?: { message?: string } } | undefined
-        finishedTurns.add(turn?.id)
+        // Without an id, every later notification that has no turnId would look finished too.
+        if (typeof turn?.id === 'string') {
+          finishedTurns.add(turn.id)
+          closedTurns.add(turn.id)
+        }
         const status = turn?.status
         const completedText = turnText
         turnText = ''
@@ -515,6 +531,11 @@ export async function startCodexSession(options: BridgeSessionOptions): Promise<
       }
     },
     (id, method, params) => {
+      if (method === 'item/tool/call' && (stopRequested || closedTurns.has(params.turnId))) {
+        // After stop() the input is already closed, so there is nobody to answer.
+        if (!stopRequested) rpc.respond(id, toolReply([{ type: 'text', text: 'Stopped by the user.' }], false))
+        return
+      }
       if (method === 'item/tool/call' && !params.namespace && offeredTools.has(String(params.tool))) {
         void runTool(id, String(params.tool), params.arguments)
         return
@@ -539,11 +560,17 @@ export async function startCodexSession(options: BridgeSessionOptions): Promise<
     emitStopped(code === 0 ? 'exited' : 'crashed')
   })
 
+  const refuse = (error: AgentError) => {
+    options.onEvent({ type: 'error', error })
+    throw new Error(error.message)
+  }
+
   try {
-    await rpc.request('initialize', {
+    const initialized = (await rpc.request('initialize', {
       clientInfo: { name: 'deejai', version: '0.1.0' },
       capabilities: { experimentalApi: true },
-    })
+    })) as { userAgent?: unknown } | null
+    if (isOutdated(initialized?.userAgent)) refuse(agentOutdatedError('codex', CODEX_MIN_VERSION))
     rpc.notify('initialized', {})
     const tools = await mcp.listTools()
     offeredTools = new Set(tools.map(tool => tool.name))
@@ -557,10 +584,7 @@ export async function startCodexSession(options: BridgeSessionOptions): Promise<
       })),
     })) as (Record<string, unknown> & { thread?: { id?: string } }) | null
     const refusal = isolationError(started)
-    if (refusal) {
-      options.onEvent({ type: 'error', error: refusal })
-      throw new Error(refusal.message)
-    }
+    if (refusal) refuse(refusal)
     threadId = started?.thread?.id ?? ''
     if (!threadId) {
       throw new Error('Codex app-server did not return a thread id.')
@@ -587,6 +611,7 @@ export async function startCodexSession(options: BridgeSessionOptions): Promise<
     },
     async interrupt() {
       if (!activeTurnId) return
+      closedTurns.add(activeTurnId)
       // Sent before the tool's reply, so that Codex does not go on answering with it.
       const interrupted = rpc.request('turn/interrupt', { threadId, turnId: activeTurnId })
       cancelToolCalls()
