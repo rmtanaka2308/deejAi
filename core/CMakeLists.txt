@@ -6,6 +6,7 @@ add_library(core
     ChangeNotes.cpp
     CommandBus.cpp
     DraftConflicts.cpp
+    Draft.cpp
     JobManager.cpp
     ThreadPriority.cpp)
 target_include_directories(core PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}")
@@ -20,6 +21,7 @@ if(BUILD_TESTING)
         CommandBusHistoryTests.cpp
         CommandBusPropertyTests.cpp
         DraftConflictsTests.cpp
+        DraftTests.cpp
         QueueTests.cpp
         JobManagerTests.cpp)
     target_link_libraries(core_tests PRIVATE core deejai_juce_events_headless Catch2::Catch2WithMain)

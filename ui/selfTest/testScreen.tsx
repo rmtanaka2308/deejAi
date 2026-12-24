@@ -4,6 +4,7 @@ import { manySongs, scenes } from '../room/scenes'
 import type { QueuedSong, RoomAction, RoomState } from '../room/state'
 import { clock } from '../room/texts'
 import { open, pass, soon, type Expect } from './openRoom'
+import { testIcons } from './testIcons'
 import { testColors, testPanel } from './testPanel'
 import { testPlayed } from './testPlayed'
 import { testSaveQuestion } from './testSaveQuestion'
@@ -37,7 +38,7 @@ export function pointer(
   both?.dispatchEvent(new MouseEvent('click', { ...where, detail: 1 }))
 }
 /** The browser does this right after a pointerdown, and what had the focus loses it. */
-function focusOn(next: HTMLElement | null, options?: FocusOptions) {
+export function focusOn(next: HTMLElement | null, options?: FocusOptions) {
   const last = document.activeElement as HTMLElement
   if (last === (next ?? document.body)) return
   if (next) next.focus(options)
@@ -46,7 +47,7 @@ function focusOn(next: HTMLElement | null, options?: FocusOptions) {
   if (!document.hasFocus()) last.dispatchEvent(new FocusEvent('focusout', { bubbles: true }))
 }
 const leaveWindow = () => dispatchEvent(new FocusEvent('blur'))
-const press = (key: string) =>
+export const press = (key: string) =>
   (document.activeElement ?? document.body).dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true }))
 
 async function testBar(expect: Expect) {
@@ -535,14 +536,15 @@ export async function testScreen(started: (name: string) => void = () => {}) {
   const wrong: string[] = []
   // Someone may be using the computer, with the mouse over this window. Only what the tests do counts.
   const listening = new AbortController()
-  for (const type of ['pointermove', 'pointerdown', 'pointerup', 'pointercancel', 'mousemove', 'mousedown', 'mouseup',
-    'click', 'wheel', 'keydown', 'blur'])
+  for (const type of ['pointermove', 'pointerdown', 'pointerup', 'pointercancel', 'pointerover', 'pointerout', 'mousemove',
+    'mousedown', 'mouseup', 'mouseover', 'mouseout', 'click', 'wheel', 'keydown', 'blur'])
     addEventListener(type, event => {
       // An element loses the focus by what the tests do, and the window by what the person does.
       if (event.isTrusted && (type !== 'blur' || event.target === window)) event.stopImmediatePropagation()
     }, { capture: true, signal: listening.signal })
   const tests = {
-    bar: testBar, drag: testDrag, ring: testRing, played: testPlayed, question: testSaveQuestion, panel: testPanel, colors: testColors,
+    bar: testBar, drag: testDrag, ring: testRing, icons: testIcons, played: testPlayed, question: testSaveQuestion, panel: testPanel,
+    colors: testColors,
   }
   for (const [name, test] of Object.entries(tests)) {
     started(name)

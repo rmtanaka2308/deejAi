@@ -38,16 +38,20 @@ export function show(state: RoomState) {
     expect(found, 'buttons called ' + name + ' among: ' + buttons.map(b => b.name).join(' | ')).toHaveLength(1)
     return found[0]
   }
+  const names = (html.replace(/<(\w+)[^>]*aria-hidden="true"[^]*?<\/\1>/g, '').match(/<button[^]*?<\/button>/g) ?? [])
+    .map(button => /^[^>]*aria-label="([^"]*)"/.exec(button)?.[1] ?? text(button))
   // What a person sees, without the words that only a screen reader finds.
   const player = html.split('aria-label="Reprodução">')[1]?.split('</section>')[0] ?? ''
   const page = made.find(({ props }) => /^room\b/.test(props.className))!.props
   const described = (id?: string) => id ? text(html.split(`id="${id}"`)[1]?.replace(/^[^>]*>/, '').split('</')[0] ?? '') : ''
   return {
     html, text: text(html), buttons, button,
+    /** What the buttons are called, in the order of the page. */
+    names,
     /** Everything a screen reader says, with the names of the buttons that have only a drawing. */
     heard: [text(html), ...buttons.map(({ name }) => name)].join(' '),
     /** The words of the player that are on the screen. */
-    player: text(player.replace(/<(\w+)[^>]*class="spoken"[^>]*>[^<]*<\/\1>/g, '')),
+    player: text(player.replace(/<(\w+)[^>]*(?:class="spoken"|hidden="")[^>]*>[^<]*<\/\1>/g, '')),
     /** The actions asked for when something with these types comes in over the page. */
     dragIn(types: string[]) {
       actions.length = 0

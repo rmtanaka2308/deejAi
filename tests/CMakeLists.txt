@@ -37,11 +37,12 @@ add_test(NAME session.stretched COMMAND session_tests "[stretched]")
 set_tests_properties(session.sala session.stretched PROPERTIES TIMEOUT 60)
 add_test(NAME session.save COMMAND session_tests "[save]")
 add_test(NAME session.close COMMAND session_tests "[close]")
-set_tests_properties(session.save session.close PROPERTIES TIMEOUT 120)
+add_test(NAME session.longPath COMMAND session_tests "[longPath]")
+set_tests_properties(session.save session.close session.longPath PROPERTIES TIMEOUT 120)
 
 # The Sala on top of the same session: files from the disk in, sound of a simulated device out.
 add_executable(room_tests RoomTests.cpp RoomRandomTests.cpp RoomTimelineTests.cpp)
-target_link_libraries(room_tests PRIVATE room deejai_media audio deejai_tracktion Catch2::Catch2WithMain)
+target_link_libraries(room_tests PRIVATE room mix deejai_media audio deejai_tracktion Catch2::Catch2WithMain)
 # One test for each case, because they play whole songs and the whole set takes long.
 foreach(case IN ITEMS ten volume broken edit next heard short soon tail order again unread reading played jump
              project limit end wait timeline keeps random)

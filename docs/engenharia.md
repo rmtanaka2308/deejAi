@@ -228,16 +228,18 @@ O exemplo abaixo mostra um projeto completo, com campos que ainda não existem, 
 
 ## Integração com a IA: Claude Code e Codex via MCP
 
-O app não fala com nenhuma API de modelo. Ele inicia o Claude Code ou o Codex já instalados no PC, logados pelo próprio usuário, e entrega a eles as ferramentas do estúdio por MCP. É o mesmo modelo do [T3 Code](https://flaviocopes.com/t3-code): um servidor local inicia a ferramenta de cada fornecedor e traduz o protocolo dela para uma interface única.
+O app não fala com nenhuma API de modelo. Ele inicia o Claude Code ou o Codex já instalados no PC, logados pelo próprio usuário, e entrega a eles as ferramentas do estúdio, que ficam em um servidor MCP local. É o mesmo modelo do [T3 Code](https://flaviocopes.com/t3-code): um servidor local inicia a ferramenta de cada fornecedor e traduz o protocolo dela para uma interface única.
 
 **Como cada agente é iniciado**
 
 | Agente | Como a ponte conversa | Login | Como recebe as ferramentas |
 | --- | --- | --- | --- |
 | Claude Code | Binário `claude` oficial, sem modificação, em modo stream-json; ou Claude Agent SDK em TypeScript, que é o que o T3 Code usa | `claude auth login`, feito pelo usuário no fluxo da Anthropic | Arquivo de configuração MCP passado na inicialização, apontando para o servidor local do estúdio |
-| Codex | `codex app-server`: JSON-RPC 2.0 por stdio, uma mensagem JSON por linha ([documentação](https://learn.chatgpt.com/docs/app-server)) | `codex login` ou “Sign in with ChatGPT” | Configuração de servidores MCP do Codex (métodos `config/*` do app-server) |
+| Codex | `codex app-server`: JSON-RPC 2.0 por stdio, uma mensagem JSON por linha ([documentação](https://learn.chatgpt.com/docs/app-server)) | `codex login` ou “Sign in with ChatGPT” | A ponte lê a lista no servidor MCP do estúdio e a entrega em `thread/start` (`dynamicTools`). O Codex pede cada uso à ponte (`item/tool/call`), que chama o servidor. Ele não recebe o endereço nem o token do estúdio |
 
 No Codex, a ponte usa `initialize`, `thread/start` e `turn/start` para mandar o pedido, `turn/interrupt` para parar, e recebe `item/agentMessage/delta`, `item/started`, `item/completed` e `turn/completed` para mostrar o progresso no chat.
+
+A conversa do Codex começa com `isolatedDynamicTools`, que deixa de fora as instruções, os servidores MCP e todas as ferramentas próprias dele. É uma opção experimental, conferida no Codex 0.180.0. A resposta confirma quando ela foi aplicada; sem essa confirmação, a ponte não abre a conversa e pede para atualizar o Codex. Limite conhecido: os hooks impostos por quem administra o computador continuam rodando.
 
 **Regras de uso das assinaturas (verificado em 19/12/2026)**
 

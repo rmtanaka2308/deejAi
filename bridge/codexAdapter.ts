@@ -2,8 +2,10 @@ import { spawn, type ChildProcess } from 'node:child_process'
 import { createInterface } from 'node:readline'
 import {
   agentNotInstalledError,
+  agentOutdatedError,
   classifyAgentErrorText,
   codexNotReleasedError,
+  isolationFailedError,
   notLoggedInError,
   windowsCmdShimError,
 } from './errors.ts'
@@ -14,8 +16,10 @@ import {
   isSpawnEinval,
   isWindowsBatchShim,
 } from './isolation.ts'
+import { createMcpClient } from './mcpClient.ts'
 import type {
   AgentCommandOptions,
+  AgentError,
   AgentSession,
   AgentStatus,
   BridgeSessionOptions,
@@ -24,109 +28,98 @@ import type {
 } from './types.ts'
 
 const METHOD_NOT_FOUND = -32601
+const CODEX_MIN_VERSION = '0.180.0'
 
 type CodexReply = { result: Record<string, unknown> } | { error: { code: number; message: string } }
 
-// Codex asks to run an MCP tool with an empty form tagged in _meta (openai/codex,
-// codex-rs/core/src/mcp_tool_call.rs). A form with fields is a real question that only the person
-// could answer, so it does not count as a tool approval even when it carries the tag.
-function isOwnToolApproval(params: Record<string, unknown>, allowedServerName: string): boolean {
-  const meta = params._meta as Record<string, unknown> | null | undefined
-  const schema = params.requestedSchema as { properties?: unknown; required?: unknown } | null | undefined
-  const properties = schema?.properties
-  return (
-    params.serverName === allowedServerName &&
-    params.mode === 'form' &&
-    meta?.codex_approval_kind === 'mcp_tool_call' &&
-    typeof properties === 'object' &&
-    properties !== null &&
-    Object.keys(properties).length === 0 &&
-    (!Array.isArray(schema?.required) || schema.required.length === 0)
-  )
+// Replaces the instructions Codex would load from the person's computer.
+const BASE_INSTRUCTIONS =
+  'You are the music assistant inside deejAi, a desktop app for mixing music. You can only act through the tools provided.'
+const DEVELOPER_INSTRUCTIONS =
+  'Answer in Brazilian Portuguese, in plain words, for someone who has never produced music.'
+
+const REASONS = {
+  isolation_blocked: 'O deejAi só libera as próprias ferramentas e recusou este pedido do agente.',
+  unsupported_request: 'O Codex fez um pedido que o deejAi ainda não atende. A conversa continua normalmente.',
 }
 
-// Defense in depth (RNF-06): approves only the app's own MCP tools and refuses everything else.
-// Each request has its own reply shape: https://learn.chatgpt.com/docs/app-server
-function replyToCodexServerRequest(
-  method: string,
-  params: Record<string, unknown>,
-  allowedServerName: string,
-): { reply: CodexReply; blocked: boolean } {
+// Defense in depth (RNF-06): an isolated thread has nothing to ask permission for, so everything is
+// refused. Each request has its own reply shape: https://learn.chatgpt.com/docs/app-server
+function refuseCodexServerRequest(method: string): { reply: CodexReply; event: keyof typeof REASONS } {
+  const event = 'isolation_blocked'
   switch (method) {
     case 'mcpServer/elicitation/request':
-      // Never sends _meta.persist: a saved approval would outlive this check.
-      return isOwnToolApproval(params, allowedServerName)
-        ? { reply: { result: { action: 'accept', content: {} } }, blocked: false }
-        : { reply: { result: { action: 'decline', content: null } }, blocked: true }
+      return { reply: { result: { action: 'decline', content: null } }, event }
     case 'item/commandExecution/requestApproval':
     case 'item/fileChange/requestApproval':
-      return { reply: { result: { decision: 'decline' } }, blocked: true }
+      return { reply: { result: { decision: 'decline' } }, event }
     case 'item/permissions/requestApproval':
       // There is no "decline" here: refusing means granting nothing.
-      return { reply: { result: { permissions: {}, scope: 'turn' } }, blocked: true }
-    default:
+      return { reply: { result: { permissions: {}, scope: 'turn' } }, event }
+    case 'item/tool/call':
+      return { reply: toolReply([{ type: 'text', text: 'Unknown tool.' }], false), event }
+    default: {
+      const legacyApproval = method === 'execCommandApproval' || method === 'applyPatchApproval'
       return {
         reply: { error: { code: METHOD_NOT_FOUND, message: `Unsupported request: ${method}` } },
-        blocked: true,
+        event: legacyApproval ? event : 'unsupported_request',
       }
+    }
   }
+}
+
+function toolReply(content: Array<Record<string, unknown>>, success: boolean): CodexReply {
+  const contentItems = content.map(item => {
+    if (item.type === 'text') return { type: 'inputText', text: String(item.text) }
+    if (item.type === 'image') {
+      return { type: 'inputImage', imageUrl: `data:${item.mimeType};base64,${item.data}` }
+    }
+    return { type: 'inputText', text: JSON.stringify(item) }
+  })
+  return { result: { contentItems, success } }
+}
+
+// userAgent starts with "<client>/<version> " (codex-rs/login/src/auth/default_client.rs). An unknown
+// format passes, because thread/start still has to confirm the isolation.
+function isOutdated(userAgent: unknown): boolean {
+  const version = /^[^/]+\/(\d+)\.(\d+)\./.exec(String(userAgent))
+  if (!version) return false
+  const [minMajor, minMinor] = CODEX_MIN_VERSION.split('.').map(Number)
+  const [major, minor] = [Number(version[1]), Number(version[2])]
+  return major < minMajor || (major === minMajor && minor < minMinor)
+}
+
+// Codex repeats isolatedDynamicTools only when it was applied; versions without it ignore the field.
+function isolationError(started: Record<string, unknown> | null): AgentError | null {
+  if (!started?.isolatedDynamicTools) return agentOutdatedError('codex', CODEX_MIN_VERSION)
+  const sources = started.instructionSources
+  const isolated = started.isolatedDynamicTools === true && Array.isArray(sources) && sources.length === 0
+  return isolated ? null : isolationFailedError('codex')
 }
 
 export function buildCodexLaunchSpec(
   mcp: McpServerTarget,
   options?: AgentCommandOptions & { cwd?: string },
 ): LaunchSpec {
-  const target = assertLoopbackMcpTarget(mcp)
+  assertLoopbackMcpTarget(mcp)
   const cwd = options?.cwd ?? ''
   return {
     agent: 'codex',
     command: options?.command ?? 'codex',
-    args: [
-      ...(options?.commandArgsPrefix ?? []),
-      '-c',
-      'features.shell_tool=false',
-      '-c',
-      'features.unified_exec=false',
-      '-c',
-      'features.apply_patch_freeform=false',
-      '-c',
-      'features.web_search_request=false',
-      '-c',
-      'sandbox_mode="read-only"',
-      '-c',
-      'approval_policy="on-request"',
-      'app-server',
-    ],
+    args: [...(options?.commandArgsPrefix ?? []), 'app-server'],
     cwd,
+    // isolatedDynamicTools leaves out the person's instructions and MCP servers and every built-in
+    // tool, so the only tools are the ones in dynamicTools, which the bridge runs itself:
+    // https://github.com/openai/codex/blob/rust-v0.180.0/codex-rs/app-server/README.md
     threadStartParams: {
       cwd,
       sandbox: 'read-only',
       approvalPolicy: 'on-request',
-      sandboxPolicy: {
-        type: 'readOnly',
-        networkAccess: false,
-        access: {
-          type: 'restricted',
-          includePlatformDefaults: false,
-          readableRoots: [],
-        },
-      },
-      config: {
-        mcp_servers: {
-          [target.serverName]: {
-            url: target.url,
-            http_headers: {
-              Authorization: `Bearer ${target.token}`,
-            },
-          },
-        },
-        features: {
-          shell_tool: false,
-          unified_exec: false,
-          apply_patch_freeform: false,
-          web_search_request: false,
-        },
-      },
+      ephemeral: true,
+      environments: [],
+      isolatedDynamicTools: true,
+      baseInstructions: BASE_INSTRUCTIONS,
+      developerInstructions: DEVELOPER_INSTRUCTIONS,
     },
   }
 }
@@ -312,8 +305,7 @@ export async function checkCodexStatus(options?: AgentCommandOptions): Promise<A
     const rpc = createJsonRpcClient(
       child,
       () => {},
-      // No tool may run during the probe, so no server is allowed.
-      (id, method, params) => rpc.respond(id, replyToCodexServerRequest(method, params, '').reply),
+      (id, method) => rpc.respond(id, refuseCodexServerRequest(method).reply),
     )
     const statusTimeout = setTimeout(() => {
       rpc.failAll('Codex status check timed out')
@@ -367,7 +359,7 @@ export async function startCodexSession(options: BridgeSessionOptions): Promise<
     throw new Error(err.message)
   }
 
-  const allowedServerName = options.mcp.serverName ?? 'deejai'
+  const mcp = createMcpClient(assertLoopbackMcpTarget(options.mcp))
   const workspace = createIsolatedWorkspace('codex', options.projectDir)
   const launchSpec = buildCodexLaunchSpec(options.mcp, {
     ...options,
@@ -439,6 +431,32 @@ export async function startCodexSession(options: BridgeSessionOptions): Promise<
   let turnText = ''
   let stopRequested = false
   let stoppedEmitted = false
+  let offeredTools = new Set<string>()
+  const toolCalls = new Set<AbortController>()
+  // Codex may still report on a turn after it ends; none of that belongs to the next one.
+  const finishedTurns = new Set<unknown>()
+  // Turns that may not run tools any more. A stopped one can still be asking for them.
+  const closedTurns = new Set<unknown>()
+
+  const cancelToolCalls = () => {
+    for (const call of toolCalls) call.abort()
+    toolCalls.clear()
+  }
+
+  const runTool = async (id: string | number, tool: string, args: unknown) => {
+    const call = new AbortController()
+    toolCalls.add(call)
+    let reply: CodexReply
+    try {
+      const { content, isError } = await mcp.callTool(tool, args, call.signal)
+      reply = toolReply(content, !isError)
+    } catch (error) {
+      const text = error instanceof Error ? error.message : String(error)
+      reply = toolReply([{ type: 'text', text }], false)
+    }
+    toolCalls.delete(call)
+    if (child.stdin && !child.stdin.destroyed) rpc.respond(id, reply)
+  }
 
   const emitStopped = (reason: 'requested' | 'exited' | 'crashed') => {
     if (stoppedEmitted) return
@@ -453,9 +471,11 @@ export async function startCodexSession(options: BridgeSessionOptions): Promise<
   const rpc = createJsonRpcClient(
     child,
     (method, params) => {
+      if (finishedTurns.has(params.turnId)) return
+
       if (method === 'item/started') {
         const item = params.item as Record<string, unknown> | undefined
-        if (item?.type === 'mcpToolCall' && typeof item.id === 'string' && typeof item.tool === 'string') {
+        if (item?.type === 'dynamicToolCall' && typeof item.id === 'string' && typeof item.tool === 'string') {
           options.onEvent({
             type: 'tool_call',
             id: item.id,
@@ -468,12 +488,13 @@ export async function startCodexSession(options: BridgeSessionOptions): Promise<
 
       if (method === 'item/completed') {
         const item = params.item as Record<string, unknown> | undefined
-        if (item?.type === 'mcpToolCall' && typeof item.id === 'string' && typeof item.tool === 'string') {
+        if (item?.type === 'dynamicToolCall' && typeof item.id === 'string' && typeof item.tool === 'string') {
           options.onEvent({
             type: 'tool_result',
             id: item.id,
             name: item.tool,
-            output: item.result,
+            output: item.contentItems,
+            isError: item.success !== true,
           })
         }
         return
@@ -487,7 +508,13 @@ export async function startCodexSession(options: BridgeSessionOptions): Promise<
 
       if (method === 'turn/completed') {
         activeTurnId = null
-        const turn = params.turn as { status?: string; error?: { message?: string } } | undefined
+        cancelToolCalls()
+        const turn = params.turn as { id?: string; status?: string; error?: { message?: string } } | undefined
+        // Without an id, every later notification that has no turnId would look finished too.
+        if (typeof turn?.id === 'string') {
+          finishedTurns.add(turn.id)
+          closedTurns.add(turn.id)
+        }
         const status = turn?.status
         const completedText = turnText
         turnText = ''
@@ -504,19 +531,26 @@ export async function startCodexSession(options: BridgeSessionOptions): Promise<
       }
     },
     (id, method, params) => {
-      const { reply, blocked } = replyToCodexServerRequest(method, params, allowedServerName)
-      rpc.respond(id, reply)
-      if (blocked) {
-        options.onEvent({
-          type: 'isolation_blocked',
-          tool: method,
-          reason: 'O deejAi só libera as próprias ferramentas e recusou este pedido do agente (RNF-06).',
-        })
+      if (method === 'item/tool/call' && (stopRequested || closedTurns.has(params.turnId))) {
+        // After stop() the input is already closed, so there is nobody to answer.
+        if (!stopRequested) rpc.respond(id, toolReply([{ type: 'text', text: 'Stopped by the user.' }], false))
+        return
       }
+      if (method === 'item/tool/call' && !params.namespace && offeredTools.has(String(params.tool))) {
+        void runTool(id, String(params.tool), params.arguments)
+        return
+      }
+      const { reply, event } = refuseCodexServerRequest(method)
+      rpc.respond(id, reply)
+      const reason = REASONS[event]
+      options.onEvent(
+        event === 'isolation_blocked' ? { type: event, tool: method, reason } : { type: event, method, reason },
+      )
     },
   )
 
   child.once('close', (code: number | null) => {
+    cancelToolCalls()
     rpc.failAll('Codex process exited')
     cleanup()
     if (stopRequested) {
@@ -526,13 +560,31 @@ export async function startCodexSession(options: BridgeSessionOptions): Promise<
     emitStopped(code === 0 ? 'exited' : 'crashed')
   })
 
+  const refuse = (error: AgentError) => {
+    options.onEvent({ type: 'error', error })
+    throw new Error(error.message)
+  }
+
   try {
-    await rpc.request('initialize', { clientInfo: { name: 'deejai', version: '0.1.0' } })
+    const initialized = (await rpc.request('initialize', {
+      clientInfo: { name: 'deejai', version: '0.1.0' },
+      capabilities: { experimentalApi: true },
+    })) as { userAgent?: unknown } | null
+    if (isOutdated(initialized?.userAgent)) refuse(agentOutdatedError('codex', CODEX_MIN_VERSION))
     rpc.notify('initialized', {})
-    const started = (await rpc.request(
-      'thread/start',
-      launchSpec.threadStartParams,
-    )) as { thread?: { id?: string } }
+    const tools = await mcp.listTools()
+    offeredTools = new Set(tools.map(tool => tool.name))
+    const started = (await rpc.request('thread/start', {
+      ...launchSpec.threadStartParams,
+      dynamicTools: tools.map(({ name, description, inputSchema }) => ({
+        type: 'function',
+        name,
+        description: description ?? '',
+        inputSchema,
+      })),
+    })) as (Record<string, unknown> & { thread?: { id?: string } }) | null
+    const refusal = isolationError(started)
+    if (refusal) refuse(refusal)
     threadId = started?.thread?.id ?? ''
     if (!threadId) {
       throw new Error('Codex app-server did not return a thread id.')
@@ -554,14 +606,20 @@ export async function startCodexSession(options: BridgeSessionOptions): Promise<
         threadId,
         input: [{ type: 'text', text: prompt }],
       })) as { turn?: { id?: string } }
-      activeTurnId = started?.turn?.id ?? null
+      const turnId = started?.turn?.id ?? null
+      activeTurnId = finishedTurns.has(turnId) ? null : turnId
     },
     async interrupt() {
       if (!activeTurnId) return
-      await rpc.request('turn/interrupt', { threadId, turnId: activeTurnId })
+      closedTurns.add(activeTurnId)
+      // Sent before the tool's reply, so that Codex does not go on answering with it.
+      const interrupted = rpc.request('turn/interrupt', { threadId, turnId: activeTurnId })
+      cancelToolCalls()
+      await interrupted
     },
     async stop() {
       stopRequested = true
+      cancelToolCalls()
       rpc.failAll('Stopped by request')
       if (child.stdin && !child.stdin.destroyed) {
         child.stdin.end()
