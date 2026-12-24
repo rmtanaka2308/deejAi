@@ -88,6 +88,7 @@ Depois do ajuste, o app confere as batidas marcadas. Se alguma ficar a mais de 3
 - A próxima entra no começo de um bloco dela, em cima de uma batida da atual, 1 batida depois do começo da saída. Ela sobe por 6 batidas.
 - As duas curvas de volume são seno ao quadrado, sem quina no começo nem no fim.
 - A próxima sobe sem os graves (abaixo de uns 170 Hz). Eles entram ao longo de 1 batida da atual, em volta do ponto em que ela acaba.
+  - **Nota do PR 8:** no EQ do motor o corte é 180 Hz, o que mais se aproxima do trecho aprovado. Com 170 Hz, um grave de 100 Hz só cairia 37 dB, contra 40 dB assim.
 - As 6 batidas da subida contam na música mais rápida das duas, seja ela a atual ou a próxima. Contadas em uma próxima mais lenta, deixariam um buraco: de 140 para 80 BPM, o volume somado cairia 13,5 dB no meio da passagem, contra 7,7 dB assim.
 
 A duração se escolhe pelas batidas da atual em que as duas soam juntas:
@@ -155,16 +156,16 @@ Duas músicas, de 124 e 128,7 BPM, a 48 kHz. Ids encurtados, e campos no valor p
   "tempo": { "bpm": 124.0, "timeSignature": [4, 4] },
   "tracks": [
     { "id": "ta", "name": "Música A",
-      "effects": [{ "id": "ea", "type": "eq3", "params": { "lowGainDb": 0 } }],
+      "effects": [{ "id": "ea", "type": "eq3", "params": { "lowFreqHz": 180 } }],
       "clips": [{ "id": "ca", "mediaId": "ma", "startBeat": 3.0,
         "sourceOffsetSamples": 0, "lengthSamples": 8570323, "fadeOutBeats": 8 }],
-      "automation": [{ "param": "ea.lowGainDb", "points": [[363.5, 0], [364.5, -24]] }] },
+      "automation": [{ "param": "ea.lowGainDb", "points": [[363.5, 0], [364.5, -48]] }] },
     { "id": "tb", "name": "Música B",
-      "effects": [{ "id": "eb", "type": "eq3", "params": { "lowGainDb": 0 } }],
+      "effects": [{ "id": "eb", "type": "eq3", "params": { "lowFreqHz": 180 } }],
       "clips": [{ "id": "cb", "mediaId": "mb", "startBeat": 356.0,
         "sourceOffsetSamples": 31200, "lengthSamples": 10048800, "fadeInBeats": 8,
         "stretch": { "speed": 0.963480963 } }],
-      "automation": [{ "param": "eb.lowGainDb", "points": [[363.5, -24], [364.5, 0]] }] }
+      "automation": [{ "param": "eb.lowGainDb", "points": [[363.5, -48], [364.5, 0]] }] }
   ],
   "transitions": [
     { "id": "x1", "type": "bassSwap", "fromClipId": "ca", "toClipId": "cb", "lengthBeats": 16 }
@@ -172,7 +173,7 @@ Duas músicas, de 124 e 128,7 BPM, a 48 kHz. Ids encurtados, e campos no valor p
 }
 ```
 
-B toca a 124 ÷ 128,7 = 0,963 da velocidade original. A transição vai da batida 356 à 372, e os graves trocam na 364. Uma terceira música, de 90 BPM, entraria com a Subida, 4 batidas antes do fim de um bloco de B, e `"changes": [[800, 90]]` em `tempo`.
+B toca a 124 ÷ 128,7 = 0,963 da velocidade original. A transição vai da batida 356 à 372, e os graves trocam na 364. Das curvas do grave, o exemplo só mostra as pontas: entre elas há mais 5 pontos, na forma da Subida. Uma terceira música, de 90 BPM, entraria com a Subida, 4 batidas antes do fim de um bloco de B, e `"changes": [[800, 90]]` em `tempo`.
 
 A montagem envia um grupo, “Emendar Música A e Música B”, nesta ordem:
 
@@ -238,6 +239,7 @@ O PR 2 atualiza o documento nestes pontos:
 
 - **O programa de escuta não entra na `main`**, porque sairia no PR 6. Ele fica no branch `feat/f1-18-programa-de-escuta`, registra o arquivo esticado como uma mídia comum e renderiza com o motor de hoje. Só as contas de `mix/` e os testes delas ficam.
 - **Enquanto não houver curva de EQ**, a Subida usa as mesmas curvas de volume, sem segurar os graves.
+- **O PR 8 veio antes do 7 e do resto do 6** (tipo, duração e deslocamento), para a primeira versão do app já soar com um grave só de cada vez. Ele não depende das marcas de andamento.
 - **Em paralelo:** 1 e 3 (o 3 só depois do aceite), e mais tarde 4, 5 e 6. O 2 e o 3 mexem nos mesmos arquivos de `core/` e `contract/`, então não andam juntos.
 - **Necessário para o MVP:** todos. Se o prazo apertar, o primeiro a esperar é o 8, com crossfade no lugar da troca de graves e a Subida sem segurar os graves. Como o RF-20 a pede na fase 1, essa escolha cabe ao dono do projeto.
 - **Pode ficar para depois, sem mudar o formato salvo:** avisar sobre ajustes feitos à mão, que só o Estúdio (3A) permite; oferecer “refazer esta transição” quando a análise mudar; escolher um BPM no meio do grupo para caber mais músicas (F1-19); levar as músicas junto quando a pessoa muda o BPM (3A).

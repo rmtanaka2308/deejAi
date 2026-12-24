@@ -79,22 +79,26 @@ O corte seco cabe sempre, não tem duração e nunca é o que o app usa.
 
 ## Como as duas ficam no projeto (`TransitionBuild.h`)
 
-`buildTransition(saindo, entrando, bpm, escolha)` recebe de cada música a análise, o clipe e a curva de volume da faixa, e devolve o clipe e a curva como devem ficar, mais o tipo e a duração da ficha. Sem escolha, monta a melhor de `transitionChoices`. Se a escolha não cabe, devolve o motivo. Não gera comandos: quem usa compara antes e depois e envia a diferença.
+`buildTransition(saindo, entrando, bpm, escolha)` recebe de cada música a análise, o clipe e as curvas da faixa (volume e graves), e devolve o clipe e as curvas como devem ficar, mais o tipo e a duração da ficha. Sem escolha, monta a melhor de `transitionChoices`. Se a escolha não cabe, devolve o motivo. Não gera comandos: quem usa compara antes e depois e envia a diferença.
 
 | Troca | Na que sai | Na que entra |
 | --- | --- | --- |
+| De graves | O clipe acaba no fim do bloco, com fade na segunda metade da troca, já sem os graves | Começa em um bloco dela, na velocidade da que sai, com fade na primeira metade, ainda sem os graves |
 | Suave, alinhada | O clipe acaba no fim do bloco, com fade | Começa em um bloco dela, na velocidade da que sai, com fade |
-| Subida | O clipe acaba no fim do bloco, e a curva de volume desce | Começa em um bloco dela, na velocidade original, e a curva sobe |
+| Subida | O clipe acaba no fim do bloco, e a curva de volume desce | Começa em um bloco dela, na velocidade original, e a curva sobe. Os graves só entram quando a outra acaba |
 | Suave de 3 s | O clipe fica como está, com fade | Entra 3 s antes de a outra acabar, na velocidade original, com fade |
 | Corte seco | Acaba onde a melhor troca acabaria | Entra nesse ponto. Se as velocidades são próximas, na da que sai |
 
-- **Troca de graves** é montada como troca suave da mesma duração, e a ficha diz `Crossfade`, até o EQ poder trocar os graves.
+- **Graves (`bass`):** é a curva `<id do efeito>.lowGainDb` da faixa. Se ela não está vazia, a faixa precisa do EQ que `bassEq(id)` descreve, com corte em 180 Hz. Quem usa escolhe o id e cria o efeito. O grave preso fica em −48 dB, o mínimo do EQ.
+- **Os graves trocam de música ao longo de 1 batida da que sai.** As duas curvas são seno ao quadrado, a forma aprovada para a Subida, em 7 pontos. No meio, os dois graves somados ficam uns 3,5 dB mais baixos. Com retas em dB, seriam 21 dB, um furo.
 - **No máximo metade de cada música.** Se a melhor troca passa disso, monta a de 3 s, que também respeita a metade. Se a pessoa escolheu, recusa e diz qual música é curta.
-- **Curva da pessoa:** vai junto com a música, e só os pontos dentro da troca são substituídos. A troca parte do volume que a curva tinha ali. O volume fixo da faixa não entra na conta.
+- **Curvas da pessoa:** vão junto com a música, e só os pontos dentro da troca são substituídos. A troca parte do nível que a curva tinha ali. O volume fixo da faixa não entra na conta.
 - **Áudio que acaba antes da última batida:** o fade ou a descida termina junto com ele, menos de uma batida antes.
 - **O resultado já vem arredondado como o projeto guarda.** Montar de novo a partir dele não muda nada.
 
-Quem depois mover um desses clipes, ou mudar o andamento do projeto, precisa mover os pontos da curva, porque eles são da faixa. Quem trocar a próxima música precisa antes tirar da curva os pontos da troca antiga.
+Quem depois mover um desses clipes, ou mudar o andamento do projeto, precisa mover os pontos das curvas, porque eles são da faixa. Quem trocar a próxima música precisa antes tirar das curvas os pontos da troca antiga.
+
+**Limite conhecido: a Subida tem um momento quase sem grave.** A primeira some antes de os graves da segunda entrarem. Os dois ficam ao mesmo tempo 20 dB ou mais abaixo do normal por cerca de 0,4 batida da primeira na Subida de 2, 0,8 na de 4 e 1,8 na de 8. Se o áudio da primeira acaba antes da última batida, soma-se o que falta. É a receita que o dono do projeto aprovou ouvindo a de 4. As de 2 e de 8 ele ainda não ouviu.
 
 ## Ordem da fila (`QueueOrder.h`)
 
@@ -150,4 +154,4 @@ Os custos são milésimos inteiros. Assim a soma é exata, ordens igualmente boa
 
 ## Testes
 
-`scripts/check.sh --so '^mix\.'`. Os testes da transição montam grades de batidas à mão e comparam o plano com os andamentos exatos, sem rodar o modelo. Os do que cabe entre duas músicas comparam as escolhas com `planTransition` em 200 pares aleatórios e conferem os segundos pela tabela do ADR 0009. Os da montagem passam o resultado pelo barramento e comparam a troca de 3 s com a da Sala. Os de som (`mix.sound.*`) geram músicas com um pulso em cada batida, renderizam pelo motor e pelo esticador do app e medem o lugar e o volume dos pulsos, buracos e estalos. Os da ordem descrevem as músicas por velocidade, tom e energia, conferem cada regra e usam filas aleatórias, iguais em toda máquina. Um deles compara a ordem com o que `planTransition` faria. O de desempenho só roda em Release.
+`scripts/check.sh --so '^mix\.'`. Os testes da transição montam grades de batidas à mão e comparam o plano com os andamentos exatos, sem rodar o modelo. Os do que cabe entre duas músicas comparam as escolhas com `planTransition` em 200 pares aleatórios e conferem os segundos pela tabela do ADR 0009. Os da montagem passam o resultado pelo barramento e comparam a troca de 3 s com a da Sala. Os de som (`mix.sound.*`) geram músicas com um grave, uma voz e um pulso em cada batida, renderizam pelo motor e pelo esticador do app e medem o lugar e o volume dos pulsos, o grave de cada música, buracos e estalos. Os da ordem descrevem as músicas por velocidade, tom e energia, conferem cada regra e usam filas aleatórias, iguais em toda máquina. Um deles compara a ordem com o que `planTransition` faria. O de desempenho só roda em Release.

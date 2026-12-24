@@ -47,7 +47,7 @@ struct BuiltTransition
     // The two songs as they have to be. The values are on the grid of the project, so a song that is already like this
     // compares equal.
     MixSong outgoing, incoming;
-    // For the record of the transition. It says what plays, so a bass swap is a Crossfade until the bass can swap.
+    // For the record of the transition. It says what plays: songs too short for the best one get a Crossfade.
     TransitionType type = TransitionType::Cut;
     double lengthBeats = 0;
 };
@@ -56,9 +56,12 @@ struct BuiltTransition
 // the best transition of transitionChoices. The other result is why the wish does not fit, in Portuguese, ready to
 // show.
 //
-// Only the end of the outgoing song and the whole place of the incoming one change. A volume curve goes along with the
-// music that it was drawn on, and only the points inside the passage are replaced. A passage takes at most half of each
-// song: without a wish, songs too short for the best one get the short crossfade.
+// Only the end of the outgoing song and the whole place of the incoming one change. A curve goes along with the music
+// that it was drawn on, and only the points inside the passage are replaced. A passage takes at most half of each song:
+// without a wish, songs too short for the best one get the short crossfade.
+//
+// In a BassSwap and in a Fade only one bass plays at a time. The bass of the incoming song is held from its start, and
+// in a BassSwap the one of the outgoing song is held until its end.
 //
 // The curves are in beats of the project and belong to the track, not to the clip. Whoever moves one of these clips
 // afterwards, or changes the tempo of the project, also has to move its points. Whoever replaces a transition by one
