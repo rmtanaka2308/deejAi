@@ -21,6 +21,15 @@ enum class Beat
     None,
 };
 
+// Where a beat of music() really is, in seconds.
+inline double beatSecond(int number, double bpm, Beat beat = Beat::Steady)
+{
+    const double late = beat == Beat::Uneven && number % 4 == 2 ? 0.06
+                        : beat == Beat::None && number % 2 == 1 ? 0.2
+                                                                : 0;
+    return 0.24 + number * 60 / bpm + late;
+}
+
 // Beats in steps of 20 ms, like the model marks them, on the real grid. With key "" the analysis found none.
 inline media::AudioAnalysis music(const std::string &name, double bpm, std::string_view key = "8A",
                                   Beat beat = Beat::Steady, int count = 96)
@@ -29,8 +38,7 @@ inline media::AudioAnalysis music(const std::string &name, double bpm, std::stri
     media::AudioAnalysis song{.audioSha256 = name, .sampleRate = rate};
     for (int i = 0; i < count; ++i)
     {
-        const double late = beat == Beat::Uneven && i % 4 == 2 ? 0.06 : beat == Beat::None && i % 2 == 1 ? 0.2 : 0;
-        song.beats.beats.push_back(std::llround((0.24 + i * 60 / bpm + late) * 50) * (rate / 50));
+        song.beats.beats.push_back(std::llround(beatSecond(i, bpm, beat) * 50) * (rate / 50));
         if (i % 4 == 0)
             song.beats.downbeats.push_back(song.beats.beats.back());
     }
