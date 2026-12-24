@@ -5,6 +5,7 @@ import { LiveRoom } from '../room/LiveRoom'
 import { Status } from '../Status'
 import { useConnection } from '../useConnection'
 import { testCommands } from './testCommands'
+import { testSaveQuestion } from './testSaveQuestion'
 import '../app.css'
 
 function SelfTest() {
@@ -17,9 +18,10 @@ function SelfTest() {
 
   useEffect(() => {
     if (!version || !status) return
-    void testCommands().then(result => {
-      if (result === 'reload') window.location.reload()
-      else setCommandsOk(result)
+    void testCommands().then(async result => {
+      if (result === 'reload') return window.location.reload()
+      if (result) await testSaveQuestion()
+      setCommandsOk(result)
     }).catch(() => setCommandsOk(false))
   }, [version, status])
 
