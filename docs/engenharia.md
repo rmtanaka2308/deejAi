@@ -243,7 +243,7 @@ No Codex, a ponte usa `initialize`, `thread/start` e `turn/start` para mandar o 
 
 - A Anthropic permite que o usuário entre com a própria assinatura no binário oficial do Claude Code, sem modificação. O app não pode coletar, guardar ou repassar tokens de login do Claude ([termos do Claude Code](https://code.claude.com/docs/en/legal-and-compliance)).
 - Os termos também dizem que quem constrói produtos com o Agent SDK deve usar chave de API. Como o projeto é pessoal e roda a conta do próprio dono do projeto, a opção mais segura é chamar o binário `claude` direto (sugestão; ver Decisões em aberto).
-- Segundo a [VentureBeat](https://venturebeat.com/technology/anthropic-reinstates-openclaw-and-third-party-agent-usage-on-claude-subscriptions-with-a-catch), desde junho de 2026 o uso programático (`claude -p`, SDK, ferramentas de terceiros) consome um crédito mensal separado do plano (US$ 20 no Pro, US$ 100 no Max 5x). Vale conferir esse saldo na conta antes de usar muito.
+- O uso pelo app gasta o limite normal da assinatura. O crédito mensal separado para uso programático, anunciado para junho de 2026, foi suspenso: com login de assinatura, `claude -p`, SDK e apps de terceiros continuam no limite do plano ([ajuda da Anthropic](https://support.claude.com/en/articles/15036540-use-the-claude-agent-sdk-with-your-claude-plan), conferida em 24/12/2026). Quando o limite acaba, `/usage` no Claude Code mostra quando ele volta.
 
 **Ferramentas MCP do estúdio (primeira lista, sugestão)**
 
@@ -707,7 +707,7 @@ Cada pasta nasce quando a fase dela começa.
 - [T3 Code, análise técnica de Flavio Copes](https://flaviocopes.com/t3-code)
 - [Codex App Server, documentação](https://learn.chatgpt.com/docs/app-server)
 - [Claude Code, termos e autenticação](https://code.claude.com/docs/en/legal-and-compliance)
-- [VentureBeat sobre o crédito de uso programático](https://venturebeat.com/technology/anthropic-reinstates-openclaw-and-third-party-agent-usage-on-claude-subscriptions-with-a-catch)
+- [Anthropic: uso do Agent SDK e do `claude -p` com a assinatura](https://support.claude.com/en/articles/15036540-use-the-claude-agent-sdk-with-your-claude-plan) (conferida em 24/12/2026)
 - [Spotify: mudanças de novembro de 2024](https://developer.spotify.com/blog/2024-11-27-changes-to-the-web-api)
 - [Spotify: changelog de fevereiro de 2026](https://developer.spotify.com/documentation/web-api/references/changes/february-2026)
 - [Spotify: changelog de dezembro de 2026](https://developer.spotify.com/documentation/web-api/references/changes/december-2026)

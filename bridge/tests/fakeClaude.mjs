@@ -1,3 +1,6 @@
+// Speaks the stream-json format described in
+// https://code.claude.com/docs/en/headless and https://code.claude.com/docs/en/agent-sdk/typescript
+import { randomUUID } from 'node:crypto'
 import { readFileSync, writeFileSync } from 'node:fs'
 import { createInterface } from 'node:readline'
 
@@ -54,7 +57,75 @@ if (process.env.FAKE_AGENT_REPORT) {
   )
 }
 
-let slowPending = false
+const sessionId = randomUUID()
+let initSent = false
+// Set while a turn waits for an interrupt: the documented reason the loop would end with.
+let pendingAbortReason = null
+
+function emit(message) {
+  writeJsonLine({ ...message, uuid: randomUUID(), session_id: sessionId })
+}
+
+function emitInit() {
+  if (initSent) return
+  initSent = true
+  emit({
+    type: 'system',
+    subtype: 'init',
+    claude_code_version: '2.1.353',
+    cwd: process.cwd(),
+    tools: ['mcp__deejai__ping_mix'],
+    mcp_servers: [{ name: 'deejai', status: 'connected' }],
+    model: 'fake-model',
+    permissionMode: 'dontAsk',
+    apiKeySource: 'none',
+    capabilities: ['interrupt_receipt_v1'],
+  })
+}
+
+function emitText(text) {
+  emit({
+    type: 'stream_event',
+    event: { type: 'content_block_delta', index: 0, delta: { type: 'text_delta', text } },
+    parent_tool_use_id: null,
+  })
+}
+
+function emitAssistant(content, extra = {}) {
+  emit({
+    type: 'assistant',
+    message: { type: 'message', role: 'assistant', content },
+    parent_tool_use_id: null,
+    ...extra,
+  })
+}
+
+function emitResult(fields) {
+  emit({
+    type: 'result',
+    duration_ms: 1,
+    duration_api_ms: 1,
+    num_turns: 1,
+    stop_reason: null,
+    total_cost_usd: 0,
+    usage: {},
+    modelUsage: {},
+    permission_denials: [],
+    ...fields,
+  })
+}
+
+// API failures (login, quota) end as subtype "success" with is_error true and the error text in result.
+function emitApiError(text, error, status) {
+  emitAssistant([{ type: 'text', text }], { error })
+  emitResult({
+    subtype: 'success',
+    is_error: true,
+    api_error_status: status,
+    result: text,
+    terminal_reason: 'api_error',
+  })
+}
 
 async function callTestTool() {
   const server = mcpConfig?.mcpServers?.deejai
@@ -80,97 +151,95 @@ rl.on('line', line => {
   if (!trimmed) return
   const msg = JSON.parse(trimmed)
 
-  if (
-    msg.type === 'interrupt' ||
-    (msg.type === 'control_request' && msg.request?.subtype === 'interrupt')
-  ) {
-    if (msg.request_id) {
-      writeJsonLine({
-        type: 'control_response',
-        response: { subtype: 'success', request_id: msg.request_id },
-      })
-    }
-    if (slowPending) {
-      slowPending = false
-      writeJsonLine({
-        type: 'result',
-        subtype: 'interrupted',
-        is_error: false,
-        result: 'Interrompido a pedido.',
+  if (msg.type === 'control_request' && msg.request?.subtype === 'interrupt') {
+    writeJsonLine({
+      type: 'control_response',
+      response: { subtype: 'success', request_id: msg.request_id, response: { still_queued: [] } },
+    })
+    if (pendingAbortReason) {
+      const terminalReason = pendingAbortReason
+      pendingAbortReason = null
+      // An interrupted turn has no "interrupted" subtype: it ends as an error whose terminal_reason
+      // is aborted_*, and error results carry `errors` instead of `result`.
+      emitResult({
+        subtype: 'error_during_execution',
+        is_error: true,
+        ...(terminalReason === 'omitted' ? {} : { terminal_reason: terminalReason }),
+        errors: ['Error: Request was aborted.'],
       })
     }
     return
   }
 
   if (msg.type !== 'user') return
+  emitInit()
 
   const mode = process.env.FAKE_AGENT_MODE ?? 'tool'
   const text = String(msg.message?.content ?? '')
   if (mode === 'not_logged_in') {
-    writeJsonLine({
-      type: 'result',
-      subtype: 'error',
-      is_error: true,
-      result: 'Not logged in. Please run `claude auth login`.',
-    })
+    emitApiError('Not logged in · Please run /login', 'authentication_failed', null)
     return
   }
   if (mode === 'out_of_credit') {
-    writeJsonLine({
-      type: 'result',
-      subtype: 'error',
+    emit({ type: 'rate_limit_event', rate_limit_info: { status: 'rejected' } })
+    emitApiError("You've hit your session limit · resets 3:45pm", 'rate_limit', 429)
+    return
+  }
+  if (mode === 'execution_error' || text.includes('[error]')) {
+    emitText('Vou conferir o billing e o credit da faixa.')
+    emitResult({
+      subtype: 'error_during_execution',
       is_error: true,
-      result: 'Credit balance is too low to continue.',
+      errors: ['Error: something broke while running the turn'],
     })
     return
   }
   if (mode === 'slow' || text.includes('[slow]')) {
-    slowPending = true
-    writeJsonLine({
-      type: 'stream_event',
-      event: { type: 'content_block_delta', delta: { type: 'text_delta', text: 'Pensando...' } },
-    })
+    pendingAbortReason = 'aborted_streaming'
+    emitText('Pensando...')
+    return
+  }
+  if (text.includes('[slow-no-reason]')) {
+    // terminal_reason is optional in the documented type.
+    pendingAbortReason = 'omitted'
+    emitText('Pensando...')
+    return
+  }
+  if (text.includes('[slow-tool]')) {
+    pendingAbortReason = 'aborted_tools'
+    emitAssistant([{ type: 'tool_use', id: 'toolu_fake_slow', name: 'mcp__deejai__ping_mix', input: {} }])
     return
   }
 
   void (async () => {
     const toolId = 'toolu_fake_1'
-    writeJsonLine({
-      type: 'assistant',
-      message: {
-        role: 'assistant',
-        content: [{ type: 'tool_use', id: toolId, name: 'mcp__deejai__ping_mix', input: { label: 'from-claude' } }],
-      },
-    })
+    emitAssistant([
+      { type: 'tool_use', id: toolId, name: 'mcp__deejai__ping_mix', input: { label: 'from-claude' } },
+    ])
     const toolReply = await callTestTool()
-    const toolText = toolReply.result?.content?.[0]?.text ?? '{}'
-    writeJsonLine({
+    emit({
       type: 'user',
       message: {
         role: 'user',
-        content: [{ type: 'tool_result', tool_use_id: toolId, content: toolText }],
+        content: [{ type: 'tool_result', tool_use_id: toolId, content: toolReply.result?.content ?? [] }],
       },
+      parent_tool_use_id: null,
     })
-    writeJsonLine({
-      type: 'stream_event',
-      event: { type: 'content_block_delta', delta: { type: 'text_delta', text: 'Mixagem conferida ' } },
-    })
-    writeJsonLine({
-      type: 'stream_event',
-      event: { type: 'content_block_delta', delta: { type: 'text_delta', text: 'pelo Claude.' } },
-    })
-    writeJsonLine({
-      type: 'result',
+    emitText('Mixagem conferida ')
+    emitText('pelo Claude.')
+    emitAssistant([{ type: 'text', text: 'Mixagem conferida pelo Claude.' }])
+    emitResult({
       subtype: 'success',
       is_error: false,
       result: 'Mixagem conferida pelo Claude.',
+      stop_reason: 'end_turn',
+      terminal_reason: 'completed',
     })
   })().catch(error => {
-    writeJsonLine({
-      type: 'result',
-      subtype: 'error',
+    emitResult({
+      subtype: 'error_during_execution',
       is_error: true,
-      result: String(error?.message ?? error),
+      errors: [String(error?.message ?? error)],
     })
   })
 })

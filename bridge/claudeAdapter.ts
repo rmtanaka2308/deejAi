@@ -364,13 +364,20 @@ export async function startClaudeSession(options: BridgeSessionOptions): Promise
     }
 
     if (msg.type === 'result') {
-      const isError = Boolean(msg.is_error)
       const resultText = typeof msg.result === 'string' ? msg.result : turnText
-      const interrupted = msg.subtype === 'interrupted' || interruptRequested
+      // A stopped turn ends with terminal_reason aborted_*, possibly with is_error true. The field is
+      // optional, so the person's request decides only when it is missing; otherwise a stop that
+      // arrives after the turn ended would hide how that turn really finished.
+      const interrupted =
+        typeof msg.terminal_reason === 'string'
+          ? msg.terminal_reason.startsWith('aborted_')
+          : interruptRequested
       turnText = ''
       interruptRequested = false
-      if (isError) {
-        options.onEvent({ type: 'error', error: classifyAgentErrorText('claude', resultText) })
+      if (msg.is_error && !interrupted) {
+        // error_* results describe the failure in `errors`; the partial answer says nothing about it.
+        const errorText = Array.isArray(msg.errors) ? msg.errors.join('\n') : String(msg.result ?? '')
+        options.onEvent({ type: 'error', error: classifyAgentErrorText('claude', errorText) })
       } else {
         options.onEvent({ type: 'turn_completed', text: resultText, interrupted })
       }
