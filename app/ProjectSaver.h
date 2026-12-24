@@ -43,8 +43,8 @@ class ProjectSaver final : public ProjectControl
 
     // Before the open project goes away, because the app closes or another project takes its place. Calls `go` once
     // nothing would be lost: at once, after a save that is running, or after the person answered. Never when they stay.
-    // A new call takes the place of the one that still waits. `stay` is called when either of these happens.
-    void leave(std::function<void()> go, std::function<void()> stay = {});
+    // A new call takes the place of the one that still waits. `stayed` is called when either of these happens.
+    void leave(std::function<void()> go, std::function<void()> stayed = {});
 
     // Notices what changed, and makes the automatic copy when its time comes. Call it a few times per second.
     void update();
@@ -74,7 +74,8 @@ class ProjectSaver final : public ProjectControl
     // From a request for another project until its answer, and from when the open one is given up until the other one
     // is in its place.
     bool changing_ = false, replacing_ = false;
-    // What hasSongs() found, and in which revision. A new project starts at 0, without songs.
+    // What hasSongs() found, and in which revision. The app starts at 0, without songs, and the revision never goes
+    // back, not even when the projects change.
     mutable bool hasSongs_ = false;
     mutable std::uint64_t songsAt_ = 0;
     // From leave(), until the project goes away or the person decides to stay.

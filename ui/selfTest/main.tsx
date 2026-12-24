@@ -4,9 +4,9 @@ import { createRoot } from 'react-dom/client'
 import { LiveRoom } from '../room/LiveRoom'
 import { Status } from '../Status'
 import { useConnection } from '../useConnection'
+import { testProjects } from './testProjects'
 import { testClosing } from './testClosing'
 import { testCommands } from './testCommands'
-import { testProjects } from './testProjects'
 import { testScreen } from './testScreen'
 import '../app.css'
 
@@ -37,7 +37,7 @@ function SelfTest() {
       const tell = (problems: string[]) =>
         window.__JUCE__.backend.emitEvent('interfaceReady', { version, status, commandsOk, screen: problems })
       if (commandsOk) testProjects().then(testClosing)
-        .then(() => tell(screen), error => tell([...screen, `projects - stopped by ${error}`]))
+        .then(() => tell(screen), error => tell([...screen, `projects or closing - stopped by ${error}`]))
       else tell(screen)
     }, 20)
     return () => clearInterval(look)
