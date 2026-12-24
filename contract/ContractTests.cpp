@@ -1269,6 +1269,9 @@ TEST_CASE("A session without analyses refuses to read them")
     CommandBus bus;
     rejected(bus, R"({"op":"readAnalysis","mediaId":"a"})", "Unavailable", "op");
     rejected(bus, R"({"op":"readAnalysis"})", "MissingField", "mediaId");
+    rejected(bus, R"({"op":"readSpectrum","mediaId":"a","range":{"startSample":0,"endSample":1}})", "Unavailable",
+             "op");
+    rejected(bus, R"({"op":"readSpectrum","mediaId":"a"})", "MissingField", "range");
 }
 
 TEST_CASE("Transport requests reach the session without touching the project")

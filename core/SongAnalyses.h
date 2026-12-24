@@ -68,8 +68,27 @@ class SongAnalyses
         // Only when ready and asked for.
         std::optional<Detail> detail;
     };
+    // How strong the song is in each bar of the Sala over time (RF-30). It does not wait for the rest.
+    struct Spectrum
+    {
+        // Never Failed: without the levels the song plays the same, and the bars just stay still.
+        State state = State::None;
+        // The others only have something when it is ready. Step n is the sound around n / stepsPerSecond seconds.
+        int stepsPerSecond = 0;
+        std::int64_t firstStep = 0;
+        // Bar b goes from edge b to edge b + 1, from the lowest sounds to the highest.
+        std::vector<int> edgesHz;
+        // One level for each bar, step after step, in units of unitDb above silence.
+        double unitDb = 0;
+        std::vector<std::uint8_t> levels;
+    };
 
     virtual ~SongAnalyses() = default;
     virtual Status read(const Id &mediaId, const std::optional<Range> &range) const = 0;
+    // The steps inside the range. Reading a song that has no levels yet is what asks for them.
+    virtual Spectrum readSpectrum(const Id & /*mediaId*/, const Range & /*range*/)
+    {
+        return {};
+    }
 };
 } // namespace deejai

@@ -110,7 +110,7 @@ SongAnalyses::Summary detail::summarize(const AudioAnalysis &analysis)
 
 ProjectAnalyses::ProjectAnalyses(JobManager &jobs, const CommandBus &bus, const ProjectFolder &files,
                                  std::filesystem::path modelPath)
-    : jobs_(jobs), bus_(bus), files_(files), modelPath_(std::move(modelPath))
+    : jobs_(jobs), bus_(bus), files_(files), modelPath_(std::move(modelPath)), spectra_(jobs, bus, files)
 {
     const auto project = bus_.snapshot();
     for (const auto &media : project.media)
@@ -120,6 +120,7 @@ ProjectAnalyses::ProjectAnalyses(JobManager &jobs, const CommandBus &bus, const 
 ProjectAnalyses::~ProjectAnalyses()
 {
     // Cancelling announces the change, which may come back to jobChanged().
+    spectra_.stop();
     for (const auto &[mediaId, song] : std::exchange(songs_, {}))
         if (!song.jobId.empty())
             jobs_.cancel(song.jobId);
@@ -168,6 +169,7 @@ void ProjectAnalyses::jobChanged(const JobStatus &status)
 {
     if (!status.finished())
         return;
+    spectra_.jobChanged(status);
     if (const auto *imported = status.result ? std::get_if<ImportResult>(&*status.result) : nullptr)
     {
         const auto project = bus_.snapshot();
@@ -215,5 +217,10 @@ SongAnalyses::Status ProjectAnalyses::read(const Id &mediaId, const std::optiona
         status.error = song.error;
     }
     return status;
+}
+
+SongAnalyses::Spectrum ProjectAnalyses::readSpectrum(const Id &mediaId, const Range &range)
+{
+    return spectra_.read(mediaId, range);
 }
 } // namespace deejai::media

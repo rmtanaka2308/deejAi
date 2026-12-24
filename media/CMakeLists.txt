@@ -20,7 +20,9 @@ add_library(deejai_media STATIC
     WavWriter.cpp
     MediaImporter.cpp
     ProjectAnalyses.cpp
-    ProjectStretches.cpp)
+    ProjectSpectra.cpp
+    ProjectStretches.cpp
+    Spectrum.cpp)
 
 target_include_directories(deejai_media PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}")
 target_include_directories(deejai_media PRIVATE ${FFMPEG_INCLUDE_DIRS} ${ONNXRUNTIME_INCLUDE_DIR})
@@ -77,6 +79,7 @@ if(BUILD_TESTING)
     add_test(NAME media.beatGrid COMMAND media_tests "[beatGrid]")
     add_test(NAME media.analysis COMMAND media_tests "[analysis]")
     add_test(NAME media.analysisJobs COMMAND media_tests "[analysisJobs]")
+    add_test(NAME media.spectrum COMMAND media_tests "[spectrum]")
     if(CMAKE_BUILD_TYPE STREQUAL "Release")
         # A process of its own, because it compares the memory peak of the whole process.
         add_test(NAME media.analysisPerformance COMMAND media_tests "[analysisPerformance]")

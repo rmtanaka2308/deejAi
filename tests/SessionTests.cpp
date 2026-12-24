@@ -11,6 +11,7 @@
 #include "ProjectStretches.h"
 #include "Room.h"
 #include "TestDevice.h"
+#include <algorithm>
 #include <atomic>
 #include <catch2/catch_message.hpp>
 #include <catch2/catch_test_macros.hpp>
@@ -306,6 +307,17 @@ struct Session
     juce::File child(const char *name) const
     {
         return folder.getChildFile(juce::String::fromUTF8(name));
+    }
+    // Each song that enters is also measured by itself, which leaves a file in the project. Afterwards nothing writes
+    // there without being asked.
+    void finishJobs()
+    {
+        REQUIRE(waitUntil(
+            [&] {
+                jobs->pump();
+                return std::ranges::all_of(jobs->list(), &JobStatus::finished);
+            },
+            30000));
     }
     // Every file inside, in alphabetical order.
     juce::StringArray filesIn(const char *name) const
@@ -962,6 +974,7 @@ TEST_CASE_METHOD(TwoSpeeds, "Saving with the music playing is not heard, and the
                 .ok);
     play();
     listenUntilItEnters();
+    finishJobs();
     const auto before = filesIn("project");
     chosen = toPath(child("Fim de tarde"));
     holdCopy = true;
@@ -1145,6 +1158,7 @@ TEST_CASE("A save that does not happen says why, and everything stays as it was"
     Session session;
     session.openRoom();
     session.import("a.wav", levelA, rate);
+    session.finishJobs();
     const auto before = session.filesIn("project");
     const auto refused = [&](const char *op, const std::string &message) {
         const auto state = session.saver->state();
