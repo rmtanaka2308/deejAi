@@ -11,13 +11,13 @@ import {
   buildAgentLaunchSpec,
   buildChildEnv,
   checkAgentStatus,
-  decideCodexServerRequest,
   isAgentReleased,
   isWindowsBatchShim,
   startAgentSession,
   type AgentKind,
   type BridgeEvent,
 } from '../index.ts'
+import { classifyAgentErrorText, outOfCreditError } from '../errors.ts'
 import { startFakeMcpServer } from './fakeMcpServer.ts'
 
 const here = dirname(fileURLToPath(import.meta.url))
@@ -570,25 +570,6 @@ test('Ponte TCP: conexao sem token nao atrasa a saida depois do desligamento', a
 })
 
 test('Codex: aprova chamadas MCP do servidor deejai e recusa outros servidores e shell/arquivo', async () => {
-  assert.deepEqual(
-    decideCodexServerRequest('execCommandApproval', { command: 'dir' }, 'deejai'),
-    { decision: 'decline', blocked: true },
-  )
-  assert.deepEqual(
-    decideCodexServerRequest('applyPatchApproval', { path: 'projeto.json' }, 'deejai'),
-    { decision: 'decline', blocked: true },
-  )
-  assert.deepEqual(
-    decideCodexServerRequest('item/permissions/requestApproval', {}, 'deejai'),
-    { decision: 'decline', blocked: true },
-  )
-  assert.deepEqual(
-    decideCodexServerRequest('custom/mcp/requestApproval', { server: 'deejai' }, 'deejai', [
-      'custom/mcp/requestApproval',
-    ]),
-    { decision: 'accept', blocked: false },
-  )
-
   const reportDir = makeTempDir('codex-mcp-approval')
   const reportFile = join(reportDir, 'report.json')
   const mcp = await startFakeMcpServer()
@@ -606,9 +587,7 @@ test('Codex: aprova chamadas MCP do servidor deejai e recusa outros servidores e
       ...fakeAgentOptions('codex', {
         FAKE_AGENT_REPORT: reportFile,
         FAKE_AGENT_MODE: 'mcp_approval_probe',
-        FAKE_CODEX_MCP_METHOD: 'custom/mcp/requestApproval',
       }),
-      codexMcpApprovalMethods: ['custom/mcp/requestApproval'],
     })
 
     try {
@@ -626,22 +605,166 @@ test('Codex: aprova chamadas MCP do servidor deejai e recusa outros servidores e
     }
 
     const report = JSON.parse(readFileSync(reportFile, 'utf8')) as {
-      approvals: Array<{ method: string; params: { server?: string }; decision: { decision?: string } }>
+      approvals: Array<{
+        method: string
+        params: { serverName?: string }
+        decision?: { action?: string; content?: unknown; permissions?: unknown; scope?: string }
+        error?: { code?: number; message?: string }
+      }>
+      framesWithJsonrpcHeader: number
     }
-    assert.equal(report.approvals.length, 3)
-    assert.equal(report.approvals[0].params.server, 'deejai')
-    assert.equal(report.approvals[0].decision.decision, 'accept')
-    assert.equal(report.approvals[1].params.server, 'outro_servidor')
-    assert.equal(report.approvals[1].decision.decision, 'decline')
-    assert.equal(report.approvals[2].method, 'item/permissions/requestApproval')
-    assert.equal(report.approvals[2].decision.decision, 'decline')
+    assert.equal(report.approvals.length, 7)
+    const [ownTool, otherServer, ownForm, permissions, ...unsupported] = report.approvals
+
+    // Elicitation replies are {action, content}; the approval form is empty, so content is too.
+    assert.equal(ownTool.decision?.action, 'accept')
+    assert.deepEqual(ownTool.decision?.content, {})
+    assert.equal(otherServer.params.serverName, 'outro_servidor')
+    assert.equal(otherServer.decision?.action, 'decline')
+    assert.equal(otherServer.decision?.content, null)
+    // A question with required fields must not be accepted on the person's behalf.
+    assert.ok(['decline', 'cancel'].includes(ownForm.decision?.action ?? ''))
+    assert.equal(ownForm.decision?.content, null)
+
+    // A permission request is refused by granting an empty subset.
+    assert.equal(permissions.method, 'item/permissions/requestApproval')
+    assert.deepEqual(permissions.decision?.permissions, {})
+    assert.notEqual(permissions.decision?.scope, 'session')
+
+    // Requests the bridge does not implement, legacy approvals included, are refused with a
+    // JSON-RPC error: each one has its own result shape, and none may be approved.
+    assert.equal(unsupported.length, 3)
+    for (const request of unsupported) {
+      assert.equal(request.decision, undefined, request.method)
+      assert.equal(request.error?.code, -32601, request.method)
+    }
+
     assert.equal(mcp.calls.length, 1)
     assert.equal(mcp.calls[0].name, 'ping_mix')
-    assert.equal(events.filter(e => e.type === 'isolation_blocked').length, 2)
+    const blocked = events.filter(e => e.type === 'isolation_blocked').map(e => e.tool)
+    assert.ok(blocked.includes('mcpServer/elicitation/request'))
+    assert.ok(blocked.includes('item/permissions/requestApproval'))
+
+    // The documentation omits the "jsonrpc" header on the wire.
+    assert.equal(report.framesWithJsonrpcHeader, 0)
   } finally {
     await mcp.close()
     rmSync(reportDir, { recursive: true, force: true })
   }
+})
+
+test('Codex: account/read mostra login pela conta, e nao por requiresOpenaiAuth', async () => {
+  const loggedInByAuth: Record<string, boolean> = {
+    chatgpt: true,
+    api_key: true,
+    // The active provider does not need an OpenAI login.
+    other_provider: true,
+    logged_out: false,
+  }
+  for (const [auth, loggedIn] of Object.entries(loggedInByAuth)) {
+    const status = await checkAgentStatus('codex', fakeAgentOptions('codex', { FAKE_AGENT_AUTH: auth }))
+    assert.equal(status.available, true, auth)
+    assert.equal(status.loggedIn, loggedIn, auth)
+    assert.equal(status.error?.code, loggedIn ? undefined : 'not_logged_in', auth)
+  }
+})
+
+async function withClaudeSession(
+  env: Record<string, string>,
+  run: (
+    session: Awaited<ReturnType<typeof startAgentSession>>,
+    events: BridgeEvent[],
+    waitFor: (predicate: (event: BridgeEvent) => boolean) => Promise<BridgeEvent>,
+  ) => Promise<void>,
+) {
+  const mcp = await startFakeMcpServer()
+  const events: BridgeEvent[] = []
+  const listeners = new Set<() => void>()
+  try {
+    const session = await startAgentSession({
+      agent: 'claude',
+      mcp: { url: mcp.url, token: mcp.token },
+      onEvent: e => {
+        events.push(e)
+        listeners.forEach(fn => fn())
+      },
+      ...fakeAgentOptions('claude', env),
+    })
+    try {
+      await run(session, events, predicate =>
+        waitForEvent(events, predicate, fn => {
+          listeners.add(fn)
+          return () => listeners.delete(fn)
+        }),
+      )
+    } finally {
+      await session.stop()
+    }
+  } finally {
+    await mcp.close()
+  }
+}
+
+const isTurnEnd = (e: BridgeEvent) => e.type === 'turn_completed' || e.type === 'error'
+
+test('claude: parar no meio de uma ferramenta nao aparece como erro', async () => {
+  await withClaudeSession({}, async (session, events, waitFor) => {
+    await session.sendPrompt('[slow-tool]')
+    await waitFor(e => e.type === 'tool_call')
+    await session.interrupt()
+    await waitFor(isTurnEnd)
+    assert.deepEqual(events.filter(isTurnEnd), [{ type: 'turn_completed', text: '', interrupted: true }])
+  })
+})
+
+test('claude: parar e mandar outro pedido em seguida nao mostra erro nem marca o novo como parado', async () => {
+  await withClaudeSession({}, async (session, events, waitFor) => {
+    await session.sendPrompt('[slow] Faca uma tarefa longa.')
+    await waitFor(e => e.type === 'text_delta')
+    await session.interrupt()
+    // Sent before the interrupted turn reports its end.
+    await session.sendPrompt('Conferir a mixagem.')
+    await waitFor(() => events.filter(isTurnEnd).length === 2)
+    const ends = events.filter(isTurnEnd)
+    assert.ok(ends[0].type === 'turn_completed' && ends[0].interrupted === true, JSON.stringify(ends))
+    assert.ok(ends[1].type === 'turn_completed' && !ends[1].interrupted, JSON.stringify(ends))
+    assert.equal(ends[1].text, 'Mixagem conferida pelo Claude.')
+  })
+})
+
+test('claude: erro sem pedido de parada usa o campo errors, e nao o texto da resposta', async () => {
+  // The partial answer talks about billing; only the documented `errors` field describes the failure.
+  await withClaudeSession({ FAKE_AGENT_MODE: 'execution_error' }, async (session, _events, waitFor) => {
+    await session.sendPrompt('oi')
+    const end = await waitFor(isTurnEnd)
+    assert.ok(end.type === 'error')
+    assert.equal(end.error.code, 'agent_error')
+  })
+})
+
+test('Textos de limite e login seguem as mensagens documentadas do Claude Code', () => {
+  // https://code.claude.com/docs/en/errors
+  const documented: Array<[string, string]> = [
+    ["You've hit your session limit · resets 3:45pm", 'out_of_credit'],
+    ["You've hit your weekly limit · resets Mon 12:00am", 'out_of_credit'],
+    ["You've hit your Opus limit · resets 3:45pm", 'out_of_credit'],
+    ["You've hit your org's monthly spend limit · visit https://claude.ai/admin-settings/usage to raise it", 'out_of_credit'],
+    ['Credit balance is too low', 'out_of_credit'],
+    // A server-side throttle, unrelated to the plan.
+    ['API Error: Server is temporarily limiting requests (not your usage limit)', 'agent_error'],
+    ['Not logged in · Please run /login', 'not_logged_in'],
+    ['Login expired · Please run /login', 'not_logged_in'],
+    ['Failed to authenticate: OAuth session expired and could not be refreshed', 'not_logged_in'],
+  ]
+  const actual = documented.map(([text]) => [text, classifyAgentErrorText('claude', text).code])
+  assert.deepEqual(actual, documented)
+})
+
+test('Aviso de limite do Claude explica o limite da assinatura, sem o credito separado que foi suspenso', () => {
+  const { hint } = outOfCreditError('claude')
+  assert.doesNotMatch(hint, /program[aá]tico|saldo mensal/i)
+  assert.match(hint, /assinatura/i)
+  assert.match(hint, /\/usage/)
 })
 
 test('Windows .cmd: devolve erro claro em portugues sem rodar por shell', async () => {
