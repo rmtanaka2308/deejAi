@@ -335,6 +335,8 @@ it('asks the engine for what the screen asks', async () => {
     [{ type: 'removeSong', songId: 'a' }, { op: 'room', action: { kind: 'removeSong', songId: 'a' } }],
     [{ type: 'retryNotice', noticeId: 'n' }, { op: 'room', action: { kind: 'retryNotice', noticeId: 'n' } }],
     [{ type: 'dismissNotice', noticeId: 'n' }, { op: 'room', action: { kind: 'dismissNotice', noticeId: 'n' } }],
+    [{ type: 'newProject' }, { op: 'newProject' }],
+    [{ type: 'openProject' }, { op: 'openProject' }],
     [{ type: 'saveProject' }, { op: 'saveProject' }],
     [{ type: 'saveProjectAs' }, { op: 'saveProjectAs' }],
     [{ type: 'answerSaveQuestion', answer: 'discard' }, { op: 'answerSaveQuestion', answer: 'discard' }],
@@ -458,6 +460,8 @@ it('shows why an action was refused, until the person dismisses it or does somet
     .toEqual(['Escolha outro lugar.'])
   expect(await texts({ type: 'saveProjectAs' }, Promise.resolve(failed('Unavailable', 'Não dá para salvar agora.'))))
     .toEqual(['Não dá para salvar agora.'])
+  expect(await texts({ type: 'openProject' }, Promise.resolve(failed('OpenFailed', 'Este projeto já está aberto.'))))
+    .toEqual(['Este projeto já está aberto.'])
   expect(await texts({ type: 'answerSaveQuestion', answer: 'save' }, Promise.resolve(failed('SaveFailed', 'Escolha outro lugar.'))))
     .toEqual(['Escolha outro lugar.'])
   expect(await texts({ type: 'play' }, Promise.reject(new Error('Lost'))))
@@ -486,7 +490,7 @@ it('shows the name of the project and what is not saved, and offers only what wo
     const { html } = show(page.state)
     expect(html).toContain(`>${text}<`)
     expect(html).not.toMatch(/>[^<]*Alterações sem salvar/)
-    expect(offered()).toEqual(['Projeto', 'Salvar como…', save])
+    expect(offered()).toEqual(['Projeto', 'Novo projeto', 'Salvar como…', 'Abrir projeto', save])
   }
 })
 

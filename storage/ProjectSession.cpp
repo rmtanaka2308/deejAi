@@ -1935,6 +1935,11 @@ OperationResult ProjectSession::replaceProject(Loaded &project)
     return can;
 }
 
+const ProjectSnapshot &ProjectSession::snapshotOf(const Loaded &project)
+{
+    return project.payload.validated.value().snapshot();
+}
+
 OperationResult ProjectSession::startNewProject()
 {
     auto can = impl_->canReplace();

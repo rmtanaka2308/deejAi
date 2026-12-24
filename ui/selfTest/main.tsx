@@ -4,6 +4,7 @@ import { createRoot } from 'react-dom/client'
 import { LiveRoom } from '../room/LiveRoom'
 import { Status } from '../Status'
 import { useConnection } from '../useConnection'
+import { testProjects } from './testProjects'
 import { testClosing } from './testClosing'
 import { testCommands } from './testCommands'
 import { testScreen, type ScreenPart } from './testScreen'
@@ -36,7 +37,8 @@ function SelfTest() {
       clearInterval(look)
       const tell = (problems: string[]) =>
         window.__JUCE__.backend.emitEvent('interfaceReady', { version, status, commandsOk, screen: problems })
-      if (commandsOk) testClosing().then(() => tell(screen), error => tell([...screen, `closing - stopped by ${error}`]))
+      if (commandsOk) testProjects().then(testClosing)
+        .then(() => tell(screen), error => tell([...screen, `projects or closing - stopped by ${error}`]))
       else tell(screen)
     }, 20)
     return () => clearInterval(look)

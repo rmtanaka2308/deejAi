@@ -84,6 +84,8 @@ class App : public juce::JUCEApplication, private juce::AsyncUpdater
     // Asks for the name and the place of the project. Answers with the new folder, or nullopt when the person gives up.
     virtual void chooseProjectFolder(const std::string &suggestedName,
                                      std::function<void(std::optional<std::filesystem::path>)> done);
+    // Asks for the folder of a saved project. Nullopt when the person gives up.
+    virtual void chooseProjectToOpen(std::function<void(std::optional<std::filesystem::path>)> done);
     virtual JobManager::Preparation prepareSelfTestJob(const SelfTestJob &job);
     // The question of the page before closing, in a window of the system, for when the page does not show it.
     virtual void askOutsideThePage(std::function<void(ProjectControl::Choice)> done);
@@ -99,6 +101,14 @@ class App : public juce::JUCEApplication, private juce::AsyncUpdater
   private:
     static std::unique_ptr<ProjectSession> createSession();
     void chooseMediaFile(std::function<void(std::optional<std::string>)> done);
+    void chooseFolder(const char *title, const juce::File &start, const char *filter, int flags,
+                      std::function<void(std::optional<std::filesystem::path>)> done);
+    // Where the open project was saved, or the music of the person.
+    juce::File projectsFolder() const;
+    // Everything that uses the open project. The jobs, the window and the page stay from one project to the next.
+    void startProject();
+    void stopProject();
+    void replaceProject(std::function<void()> change, std::function<void()> then);
     void startPlayback();
     void startStretches();
     void startJobManager();
@@ -109,12 +119,15 @@ class App : public juce::JUCEApplication, private juce::AsyncUpdater
     void closePressed();
     void lookForQuestion();
     void warn(const char *title, const juce::String &message, std::function<void(int)> closed);
+    void projectChanged(const ChangeEvent &event);
     void jobChanged(const JobStatus &status);
     void handleAsyncUpdate() override;
 
     const PageFiles pageFiles;
     juce::ScopedMessageBox messageBox, questionBox;
     ObserverToken observer = 0;
+    // Dies with the open project, and with it the news about it that did not reach the page yet.
+    std::shared_ptr<bool> projectAlive;
     // Outlives everything that reads or writes in it.
     std::unique_ptr<storage::SessionFolder> sessionFolder;
     // The open project. When it goes, it waits for a save that is still running.
