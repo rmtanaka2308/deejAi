@@ -182,7 +182,7 @@ Uma operação longa, como importar ou exportar, é um trabalho ([ADR 0006](../d
 - `cancelJob` é só um pedido. Cancelar um trabalho que já terminou, ou que já não pode parar, responde `ok` e não muda nada.
 - O evento `jobChanged` leva sempre o trabalho inteiro. Todo trabalho termina uma única vez, em `done`, `failed` ou `cancelled`.
 
-`subject`, quando vem, diz em que música o trabalho mexe (`mediaId`) e em que velocidade (`speed`), desde a fila e também na falha. Por enquanto só `stretch_media` o preenche.
+`subject`, quando vem, diz em que música o trabalho mexe (`mediaId`) e em que velocidade (`speed`), desde a fila e também na falha. Por enquanto só `stretch_media` e `measure_media` o preenchem, e só o primeiro traz `speed`.
 
 `revision` cresce a cada mudança de qualquer trabalho. Ela não tem relação com a revisão do projeto. Ignore um evento com revisão menor ou igual à que você já tem desse trabalho. `cancellable` fica falso quando o cancelamento já foi pedido ou não teria mais efeito.
 
@@ -194,7 +194,7 @@ Para importar, envie `{"op":"startJob","job":{"kind":"import_media","path":"C:/M
 
 A mídia guarda o caminho relativo do WAV, o hash do original e, quando disponíveis, `title` e `artist`. Projetos antigos podem omitir esses campos. Desfazer mantém o WAV para permitir refazer.
 
-O tipo `analyze_media` está em [Análise das músicas](#análise-das-músicas), e `stretch_media`, em [Músicas em outra velocidade](#músicas-em-outra-velocidade).
+O tipo `analyze_media` está em [Análise das músicas](#análise-das-músicas), e `stretch_media`, em [Músicas em outra velocidade](#músicas-em-outra-velocidade). `measure_media` aparece na lista, mas ninguém o pede: o app o começa sozinho, para as [barras](#som-por-faixa-para-as-barras).
 
 O tipo `self_test` só existe para testar o caminho completo. No uso normal, o app o recusa com `JobUnavailable`.
 
@@ -238,6 +238,35 @@ Batidas, primeiros tempos, blocos e energia são centenas de números, então s�
 `detail` traz tudo o que **começa** no intervalo, sem contar o fim. Cada bloco é `[início, fim]` e cada ponto de energia é `[início, dBFS]`, um a cada 500 ms.
 
 Para tentar de novo, ou depois de trocar o arquivo no projeto, use `{"op":"startJob","job":{"kind":"analyze_media","mediaId":"…"}}`. O arquivo é conferido de novo, e o pedido passa na frente das análises que o app começou sozinho. Trocar o arquivo sem pedir só é percebido quando o projeto abre de novo. Cancelar mantém o que já se sabia da música.
+
+## Som por faixa, para as barras
+
+`readSpectrum` traz a força do som de uma música em cada barra da Sala (RF-30), para um intervalo em amostras do WAV importado:
+
+```json
+{"op":"readSpectrum","mediaId":"9a184892-70c3-4f95-a4e2-90568331e077","range":{"startSample":0,"endSample":1440000}}
+```
+
+A resposta traz `spectrum`, com `state`:
+
+| `state` | Significa |
+| --- | --- |
+| `ready` | Pronta, com os campos abaixo |
+| `pending` | A caminho. Peça de novo daqui a pouco, no máximo uma vez por segundo |
+| `none` | Não deu para medir. A música toca igual, e não adianta insistir |
+
+```json
+{"mediaId":"9a184892-70c3-4f95-a4e2-90568331e077","state":"ready","stepsPerSecond":30,"firstStep":0,
+ "edgesHz":[30,48,67,"…",16000],"unitDb":0.3,"levels":"<base64>"}
+```
+
+- `levels` tem um byte para cada barra, da mais grave à mais aguda, passo depois de passo. O byte vezes `unitDb` dá os dB acima do silêncio.
+- A barra `b` vai de `edgesHz[b]` a `edgesHz[b + 1]`. Não conte com um número fixo de barras: ele é o tamanho de `edgesHz` menos 1.
+- O passo `n` é o som em volta do segundo `n / stepsPerSecond` do arquivo. `firstStep` é o primeiro da resposta. Vêm os passos que caem dentro do intervalo, sem contar o fim, então pedaços vizinhos se encaixam. Depois do fim da música, `levels` vem vazio.
+- Peça uns 30 s por vez, cerca de 58 KB. A posição é a do **arquivo original**: em um clipe com outra velocidade, quem desenha converte a posição que está tocando.
+- Volume, fades, graves presos e velocidade não entram na medida.
+
+O primeiro pedido de uma música que ainda não tem a medida é o que a começa, à frente das outras que esperavam. Nada disso muda a revisão nem entra no desfazer.
 
 ## Músicas em outra velocidade
 

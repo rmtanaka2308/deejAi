@@ -1,4 +1,4 @@
-// Acceptance tests for F1-16, part 3B, and for the bars of the Sala (RF-39): the project's songs are analyzed in the
+// Acceptance tests for F1-16, part 3B, and for the bars of the Sala (RF-30): the project's songs are analyzed in the
 // background and read by the contract.
 // Except for assembling the session, they only use requests and answers in JSON.
 #include "AudioAnalysis.h"
@@ -250,6 +250,19 @@ class Session
     {
         waitUntil([&] { return finished(job(jobId)); });
         return job(jobId);
+    }
+
+    // Keeps one thread busy until the job is cancelled or the session ends. The analyses have only one.
+    Id hold(bool background)
+    {
+        JobDefinition job;
+        job.background = background;
+        job.run = [](JobContext &context) -> JobOutcome {
+            while (!context.cancelRequested())
+                std::this_thread::sleep_for(std::chrono::milliseconds(1));
+            return JobCancelled{};
+        };
+        return std::get<Id>(jobs->start(std::move(job)));
     }
 
     Id import(const fs::path &source)
@@ -706,13 +719,11 @@ TEST_CASE("The levels of a song do not wait for its analysis, and come in pieces
 {
     const ScopedTempDir temp("spectrum_import");
     Session session(temp.path() / "project");
-    const auto before = session.import(writeSong(temp.path() / "long.wav", song(120, 120)));
+    session.hold(true); // No analysis starts until the end of the test.
     const auto media = session.import(writeSong(temp.path() / "song.wav", song(20, 120)));
     const auto project = session.bus->snapshot();
     const auto revision = session.bus->revision();
     const auto whole = session.spectrum(media, 0, 20 * rate);
-    // Not even the analysis of the song before this one had time to finish.
-    CHECK(session.analysis(before)["state"].str() == "pending");
     CHECK(session.analysis(media)["state"].str() == "pending");
 
     CHECK(whole.firstStep == 0);
@@ -735,6 +746,77 @@ TEST_CASE("The levels of a song do not wait for its analysis, and come in pieces
     session.refused(readSpectrum(media), "NotFound", "mediaId");
     session.ok({{"op", "redo"}});
     CHECK(session.spectrum(media).steps == whole.steps);
+}
+
+TEST_CASE("Opening a project measures nothing until someone reads, and the last song read goes first", "[spectrum]")
+{
+    const ScopedTempDir temp("spectrum_open");
+    const auto folder = temp.path() / "project", cache = folder / "cache" / "espectro";
+    const auto noModel = temp.path() / "missing.onnx";
+    std::vector<Id> songs;
+    ProjectSnapshot saved;
+    {
+        Session session(folder, noModel);
+        for (const float level : {0.1f, 0.2f, 0.3f})
+        {
+            const auto file = temp.path() / (std::to_string(level) + ".wav");
+            songs.push_back(session.import(writeSong(file, std::vector<float>(rate, level))));
+            session.spectrum(songs.back());
+        }
+        saved = session.bus->snapshot();
+    }
+    fs::remove_all(cache);
+    // A project may come from another program, and must not choose where files are written.
+    saved.media[1].hash = "sha256:../../../outside";
+    Session session(folder, noModel, &saved);
+    const auto measured = [&] {
+        std::vector<Id> result;
+        const auto jobs = session.ok({{"op", "listJobs"}})["jobs"];
+        for (const auto &job : jobs.array())
+            if (job["kind"].str() == "measure_media")
+                result.push_back(job["subject"]["mediaId"].str());
+        return result;
+    };
+    // By now, all that opening started is over.
+    for (const auto &song : songs)
+        session.settled(song, "failed");
+    CHECK(measured().empty());
+    CHECK_FALSE(fs::exists(cache));
+
+    // The first one starts at once, and the others wait for it.
+    for (const auto &song : songs)
+        CHECK(session.ok(readSpectrum(song))["spectrum"]["state"].str() == "pending");
+    for (const auto &song : songs)
+        CHECK(session.spectrum(song).steps.size() == 30);
+    CHECK(measured() == std::vector{songs[0], songs[2], songs[1]});
+    CHECK(std::distance(fs::directory_iterator(cache), {}) == 2);
+    CHECK_FALSE(fs::exists(temp.path() / "outside-48000.bin"));
+}
+
+TEST_CASE("Levels that someone reads do not wait for the imports in the queue", "[spectrum]")
+{
+    const ScopedTempDir temp("spectrum_queue");
+    const auto folder = temp.path() / "project";
+    Id media;
+    ProjectSnapshot saved;
+    {
+        Session session(folder);
+        media = session.import(writeSong(temp.path() / "tone.wav", std::vector<float>(rate, 0.25f)));
+        saved = session.bus->snapshot();
+    }
+    Session session(folder, beatModelPath(), &saved);
+    // They stand for imports that take forever: one in each thread and two that wait.
+    std::vector<Id> imports;
+    for (int i = 0; i < 4; ++i)
+        imports.push_back(session.hold(false));
+    session.waitUntil([&] {
+        return session.job(imports[0])["state"].str() == "running" &&
+               session.job(imports[1])["state"].str() == "running";
+    });
+    CHECK(session.ok(readSpectrum(media))["spectrum"]["state"].str() == "pending");
+    session.cancel(imports[0]);
+    CHECK(session.spectrum(media).steps.size() == 30);
+    CHECK_FALSE(finished(session.job(imports[3])));
 }
 
 TEST_CASE("A project without the levels, or with damaged ones, gets them again by itself", "[spectrum]")

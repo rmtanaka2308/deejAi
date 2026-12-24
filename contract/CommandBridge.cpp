@@ -3,6 +3,7 @@
 #include "Snapshot.h"
 #include <algorithm>
 #include <cstdint>
+#include <juce_core/juce_core.h>
 #include <memory>
 #include <stdexcept>
 #include <utility>
@@ -240,6 +241,8 @@ const char *kindName(JobKind kind)
         return "analyze_media";
     case JobKind::StretchMedia:
         return "stretch_media";
+    case JobKind::MeasureMedia:
+        return "measure_media";
     case JobKind::SelfTest:
         return "self_test";
     }
@@ -260,6 +263,10 @@ Json encodeResult(const JobResult &result)
         Json operator()(const StretchJobResult &r) const
         {
             return Object{{"kind", "stretch_media"}, {"mediaId", r.mediaId}, {"speed", r.speed}};
+        }
+        Json operator()(const MeasureJobResult &r) const
+        {
+            return Object{{"kind", "measure_media"}, {"mediaId", r.mediaId}};
         }
         Json operator()(const SelfTestResult &r) const
         {
@@ -427,10 +434,25 @@ Json encodeDetail(const SongAnalyses::Detail &detail)
                   {"blocks8", pairs(detail.blocks8)},   {"blocks16", pairs(detail.blocks16)},
                   {"blocks32", pairs(detail.blocks32)}, {"energy", pairs(detail.energy)}};
 }
-// Returns false when the request is not about analyses.
-bool dispatchAnalysis(const CommandBus &bus, const SongAnalyses *analyses, const Json &request, Object &response)
+Json encodeSpectrum(const Id &mediaId, const SongAnalyses::Spectrum &spectrum)
 {
-    if (request["op"].str() != "readAnalysis")
+    Object result{{"mediaId", mediaId}, {"state", analysisState(spectrum.state)}};
+    if (spectrum.state == SongAnalyses::State::Ready)
+    {
+        result.emplace("stepsPerSecond", spectrum.stepsPerSecond);
+        result.emplace("firstStep", spectrum.firstStep);
+        result.emplace("edgesHz", Array(spectrum.edgesHz.begin(), spectrum.edgesHz.end()));
+        result.emplace("unitDb", spectrum.unitDb);
+        // Thousands of small numbers: as a list they would take over twice as much, and longer to read.
+        result.emplace("levels", juce::Base64::toBase64(spectrum.levels.data(), spectrum.levels.size()).toStdString());
+    }
+    return result;
+}
+// Returns false when the request is not about analyses.
+bool dispatchAnalysis(const CommandBus &bus, SongAnalyses *analyses, const Json &request, Object &response)
+{
+    const auto &op = request["op"].str();
+    if (op != "readAnalysis" && op != "readSpectrum")
         return false;
     if (analyses == nullptr)
         throw Error{"Unavailable", "op", "Analyses are not available here"};
@@ -445,6 +467,11 @@ bool dispatchAnalysis(const CommandBus &bus, const SongAnalyses *analyses, const
                                     static_cast<std::int64_t>(request["range"]["endSample"].number())};
         if (range->startSample >= range->endSample)
             throw Error{codeName(ErrorCode::InvalidValue), "range", "The range must end after it starts"};
+    }
+    if (op == "readSpectrum")
+    {
+        response.emplace("spectrum", encodeSpectrum(mediaId, analyses->readSpectrum(mediaId, *range)));
+        return true;
     }
     const auto status = analyses->read(mediaId, range);
     Object analysis{{"mediaId", mediaId}, {"state", analysisState(status.state)}};

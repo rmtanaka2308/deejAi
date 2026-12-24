@@ -2,6 +2,7 @@
 
 #include "AudioAnalysis.h"
 #include "JobManager.h"
+#include "ProjectSpectra.h"
 #include "SongAnalyses.h"
 
 #include <filesystem>
@@ -33,6 +34,7 @@ class ProjectAnalyses final : public SongAnalyses
     void jobChanged(const JobStatus &status);
 
     Status read(const Id &mediaId, const std::optional<Range> &range) const override;
+    Spectrum readSpectrum(const Id &mediaId, const Range &range) override;
 
   private:
     struct Song
@@ -52,6 +54,7 @@ class ProjectAnalyses final : public SongAnalyses
     const std::filesystem::path projectDirectory_;
     const std::filesystem::path modelPath_;
     std::map<Id, Song> songs_;
+    ProjectSpectra spectra_;
 };
 
 namespace detail

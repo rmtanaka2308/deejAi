@@ -712,6 +712,16 @@
       "required": ["op", "mediaId"],
       "additionalProperties": false
     },
+    "ReadSpectrumRequest": {
+      "type": "object",
+      "properties": {
+        "op": { "const": "readSpectrum" },
+        "mediaId": { "type": "string" },
+        "range": { "$ref": "#/$defs/SampleRange" }
+      },
+      "required": ["op", "mediaId", "range"],
+      "additionalProperties": false
+    },
     "RoomPlay": {
       "type": "object",
       "properties": {
@@ -846,6 +856,7 @@
         { "$ref": "#/$defs/SeekRequest" },
         { "$ref": "#/$defs/ReadTransportRequest" },
         { "$ref": "#/$defs/ReadAnalysisRequest" },
+        { "$ref": "#/$defs/ReadSpectrumRequest" },
         { "$ref": "#/$defs/ChooseMediaFileRequest" },
         { "$ref": "#/$defs/ReadRoomRequest" },
         { "$ref": "#/$defs/RoomRequest" }
@@ -1215,7 +1226,7 @@
     },
     "JobKind": {
       "type": "string",
-      "enum": ["self_test", "import_media", "analyze_media", "stretch_media"]
+      "enum": ["self_test", "import_media", "analyze_media", "stretch_media", "measure_media"]
     },
     "JobState": {
       "type": "string",
@@ -1259,12 +1270,22 @@
       "required": ["kind", "mediaId", "speed"],
       "additionalProperties": false
     },
+    "MeasureJobResult": {
+      "type": "object",
+      "properties": {
+        "kind": { "const": "measure_media" },
+        "mediaId": { "type": "string" }
+      },
+      "required": ["kind", "mediaId"],
+      "additionalProperties": false
+    },
     "JobResult": {
       "oneOf": [
         { "$ref": "#/$defs/SelfTestResult" },
         { "$ref": "#/$defs/ImportResult" },
         { "$ref": "#/$defs/AnalyzeJobResult" },
-        { "$ref": "#/$defs/StretchJobResult" }
+        { "$ref": "#/$defs/StretchJobResult" },
+        { "$ref": "#/$defs/MeasureJobResult" }
       ]
     },
     "JobSubject": {
@@ -1398,6 +1419,23 @@
       "required": ["mediaId", "state"],
       "additionalProperties": false
     },
+    "SongSpectrum": {
+      "type": "object",
+      "properties": {
+        "mediaId": { "type": "string" },
+        "state": { "type": "string", "enum": ["none", "pending", "ready"] },
+        "stepsPerSecond": { "type": "number" },
+        "firstStep": { "$ref": "#/$defs/Index" },
+        "edgesHz": {
+          "type": "array",
+          "items": { "type": "number" }
+        },
+        "unitDb": { "type": "number" },
+        "levels": { "type": "string" }
+      },
+      "required": ["mediaId", "state"],
+      "additionalProperties": false
+    },
     "RoomSong": {
       "type": "object",
       "properties": {
@@ -1505,6 +1543,7 @@
         "jobsRevision": { "$ref": "#/$defs/Index" },
         "transport": { "$ref": "#/$defs/TransportStatus" },
         "analysis": { "$ref": "#/$defs/SongAnalysis" },
+        "spectrum": { "$ref": "#/$defs/SongSpectrum" },
         "room": { "$ref": "#/$defs/RoomStatus" },
         "path": { "type": "string" },
         "cancelled": { "const": true }
