@@ -1,6 +1,8 @@
+import { createLucideIcon, FolderPlus, Trash2 } from 'lucide-react'
 import { memo, useId } from 'react'
 import { Action } from './Action'
 import { Editor } from './Editor'
+import { IconButton } from './IconButton'
 import { Notices } from './Notices'
 import { Played } from './Played'
 import { Ring } from './Ring'
@@ -12,10 +14,15 @@ import { useMove } from './useMove'
 
 type Act = { act: (action: RoomAction) => void }
 
-/** `primary` when adding songs is the only thing left to do. */
-export function AddSongs({ act, primary }: Act & { primary?: boolean }) {
+/** The library has no note with a plus, so this one follows its lines. */
+const MusicPlus = createLucideIcon('music-plus', [
+  ['circle', { cx: '6.5', cy: '17.5', r: '3', key: 'head' }], ['path', { d: 'M9.5 17.5V4l6 2.6M18 11v7M14.5 14.5h7', key: 'rest' }],
+])
+
+/** Written, because adding songs is the only thing left to do in the empty screen. */
+export function AddSongs({ act }: Act) {
   return <>
-    <button type="button" className={primary ? 'primary' : undefined} onClick={() => act({ type: 'addSongs' })}>
+    <button type="button" className="primary" onClick={() => act({ type: 'addSongs' })}>
       <span aria-hidden="true">+ </span>Adicionar músicas…</button>
     <button type="button" onClick={() => act({ type: 'addFolder' })}>Adicionar pasta…</button>
   </>
@@ -32,19 +39,19 @@ type Cells = Act & {
 function Cells({ song, place, moving, editing, help, act }: Cells & { help?: string }) {
   const { id, name, artist, transition, blocked } = song
   return <>
+    {/* The button that plays this song enters here (#247). */}
     <span className="number">{String(place).padStart(2, '0')}</span>
     <div className="grow name"><strong>{name}</strong>{artist && ' · ' + artist}
       {/* Under the name, so the buttons do not move away from the pointer. */}
       {(blocked || moving) && <small className="below" id={help}>{blocked ?? moving}</small>}
     </div>
-    {song.seconds !== undefined && <span className="number accent">{clock(song.seconds)}</span>}
     {!song.ready ? <Ring reading={song.reading} />
-      : !transition ? <span className="soft">Transição automática</span>
-      : <Action blocked={blocked} reasonId={help} aria-label={`Transição · ${shortTransition(transition)}, para ${name}`}
+      : transition && <Action blocked={blocked} reasonId={help} aria-label={`Transição · ${shortTransition(transition)}, para ${name}`}
         aria-expanded={editing} onClick={() => act(editing ? { type: 'cancelTransition' } : { type: 'editTransition', songId: id })}>
         Transição · {shortTransition(transition)}</Action>}
-    <Action blocked={blocked} reasonId={help} aria-label={'Remover ' + name} data-remove=""
-      onClick={() => act({ type: 'removeSong', songId: id })}>Remover</Action>
+    {song.seconds !== undefined && <span className="number accent">{clock(song.seconds)}</span>}
+    <IconButton icon={Trash2} name={'Remover ' + name} tip="Remover" className="remove" blocked={blocked} reasonId={help} data-remove=""
+      onClick={() => act({ type: 'removeSong', songId: id })} />
   </>
 }
 
@@ -88,7 +95,10 @@ export const Queue = memo(function Queue({
         {suggestionsOn !== undefined && <button type="button"
           onClick={() => act({ type: 'setSuggestions', on: !suggestionsOn })}>
           {suggestionsOn ? 'Desligar' : 'Ativar'} sugestões</button>}
-        <AddSongs act={act} />
+        <div className="icons">
+          <IconButton icon={MusicPlus} name="Adicionar músicas" onClick={() => act({ type: 'addSongs' })} />
+          <IconButton icon={FolderPlus} name="Adicionar pasta" onClick={() => act({ type: 'addFolder' })} />
+        </div>
       </div>
     </div>
     <Notices notices={notices} canUndo={canUndo} act={act} />

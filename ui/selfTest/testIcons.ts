@@ -218,6 +218,9 @@ async function testList(expect: Expect, go: (to?: Element) => void, tips: () => 
   await pass(100)
   const away = tips().map(tip => Math.abs(tip.getBoundingClientRect().top - remove(1).getBoundingClientRect().bottom))
   expect(away.every(px => px <= 12), 'when the list scrolls, the name goes with its button or away', away)
+  list.scrollTop = 600
+  for (let i = 0; i < 60 && tips().length; ++i) await pass(10)
+  expect(!tips().length, 'a button out of sight has no name on the screen', tips().length)
   go()
   list.scrollTop = 0
 
