@@ -20,6 +20,8 @@ const answered = () => pass(25)
 function open(first: RoomState) {
   let state = first
   const place = document.body.appendChild(document.createElement('div'))
+  // As in the app, where the Sala is all there is in the window. The page of the self-test has a few words over it.
+  Object.assign(place.style, { position: 'fixed', inset: '0' })
   const root = createRoot(place)
   const actions: RoomAction[] = []
   function act(action: RoomAction) {
@@ -55,7 +57,8 @@ function pointer(
     isPrimary: true, button: type === 'pointermove' ? -1 : 0, buttons: Number(held) }))
   if (type === 'pointerdown') {
     pressed = at
-    focusOn(at.closest<HTMLElement>('button, [tabindex]'))
+    // A click does not scroll the page to show the whole element, as the keys do.
+    focusOn(at.closest<HTMLElement>('button, [tabindex]'), { preventScroll: true })
   }
   if (type !== 'pointerup') return
   // The browser clicks on what holds both ends.
@@ -64,10 +67,10 @@ function pointer(
   both?.dispatchEvent(new MouseEvent('click', { ...where, detail: 1 }))
 }
 /** The browser does this right after a pointerdown, and what had the focus loses it. */
-function focusOn(next: HTMLElement | null) {
+function focusOn(next: HTMLElement | null, options?: FocusOptions) {
   const last = document.activeElement as HTMLElement
   if (last === (next ?? document.body)) return
-  if (next) next.focus()
+  if (next) next.focus(options)
   else last.blur()
   // A window behind the others, as in the CI, moves the focus without telling the page.
   if (!document.hasFocus()) last.dispatchEvent(new FocusEvent('focusout', { bubbles: true }))
@@ -85,7 +88,8 @@ async function testBar(expect: Expect) {
     return screen.close()
   }
   const { left, width, top, height } = bar.getBoundingClientRect()
-  const at = (part: number) => ({ x: left + width * part, y: top + height / 2 })
+  // In the middle of a second. At its start, the smallest rounding of the width would show the one before.
+  const at = (part: number) => ({ x: left + width * (part + 0.5 / 240), y: top + height / 2 })
   const playback = () => screen.state.playback!
   function shows(seconds: number, when: string) {
     // The first time in the player, wherever it is. The second one is the length of the song.
@@ -435,8 +439,10 @@ async function testDrag(expect: Expect) {
   // A long list may be far from where the song came from. Leaving it by mistake does not lose the place.
   screen.show(manySongs(40))
   const list = screen.place.querySelector('ol')!, scrolled = () => Math.round(list.scrollTop)
-  take(at(0))
-  go(at(1))
+  // In a narrow window the words over a long list take one more line, so its first row is lower.
+  const top = name(ids[0])
+  take(top)
+  go({ x, y: top.y + step })
   await inHand(ids[0], 'the list')
   list.scrollTop = 400
   await pass(20)
