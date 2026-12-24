@@ -57,7 +57,8 @@ struct BuiltTransition
 // afterwards, or changes the tempo of the project, also has to move its points. Whoever replaces a transition by one
 // with another song has to remove the points of the old one first.
 //
-// The project must have the sample rate of the analyses. Throws std::invalid_argument when planTransition does.
+// The project must have the sample rate of the analyses. Throws std::invalid_argument when planTransition does or when
+// the tempo is not one that a project accepts.
 std::variant<BuiltTransition, std::string> buildTransition(const SongToMix &outgoing, const SongToMix &incoming,
                                                            double projectBpm,
                                                            const std::optional<TransitionWish> &wish = {});

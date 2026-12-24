@@ -11,6 +11,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <stdexcept>
 #include <tuple>
 
 namespace
@@ -21,6 +22,9 @@ using namespace deejai::mix::test;
 using enum TransitionType;
 
 constexpr int rate = 48000;
+// The analysis marks the beats in steps of 20 ms, so each mark is up to 10 ms from its beat and two are up to 20 ms
+// off.
+constexpr double markStep = 0.02 * rate;
 
 // The whole file at the start of the project, or wherever the queue left it.
 MixSong whole(const media::AudioAnalysis &analysis, double startBeat = 0)
@@ -77,7 +81,7 @@ TEST_CASE("Without a wish the best transition is built, and with one exactly wha
         CHECK(std::abs(result.lengthBeats - beats) < 0.001);
         // Both songs sound for that many beats of the first one.
         const double shared = endOf(result.outgoing.clip, 120) - startOf(result.incoming.clip, 120);
-        CHECK(std::abs(shared - beats * 60 * rate / 124) < 0.02 * rate);
+        CHECK(std::abs(shared - beats * 60 * rate / 124) < markStep);
     };
     // A bass swap still sounds, and is recorded, as a crossfade.
     is(built(from, to), Crossfade, 16);
@@ -100,7 +104,10 @@ TEST_CASE("Without a wish the best transition is built, and with one exactly wha
     CHECK(refusal(from, distant, {Fade, 16}) == choices.types.at(Fade).reason);
     CHECK(refusal(from, to, {Fade, 4}) == transitionChoices(a, b).types.at(Fade).blocked);
     CHECK(refusal(from, unsteady, {Crossfade, 8}) == short3.types.at(Crossfade).reason);
-    CHECK(refusal(from, to, {Crossfade, 12}) == "Esta passagem não tem essa duração.");
+    CHECK(refusal(from, to, {Crossfade, 12}) == "Esta troca não tem essa duração.");
+    CHECK(refusal(from, to, {Cut, 4}) == "Esta troca não tem essa duração.");
+    for (const double bpm : {0.0, kMinBpm / 2, 2 * kMaxBpm})
+        CHECK_THROWS_AS(buildTransition(from, to, bpm), std::invalid_argument);
 }
 
 TEST_CASE("In a cut the next song enters on the beat where the block of the first one ends", "[build]")
@@ -116,9 +123,9 @@ TEST_CASE("In a cut the next song enters on the beat where the block of the firs
     CHECK(result.lengthBeats == 0);
     CHECK((out.fadeOutBeats == 0 && in.fadeInBeats == 0));
     CHECK(std::abs(in.speed - speed) < 0.004);
-    CHECK(std::abs(startOf(in, 120) - endOf(out, 120)) < 0.02 * rate);
-    CHECK(std::abs(startOf(in, 120) - beatSecond(96, 124) * rate) < 0.02 * rate);
-    CHECK(std::abs(in.sourceOffsetSamples - (beat == Beat::Steady ? beatSecond(0, bpm) * rate : 0)) < 0.011 * rate);
+    CHECK(std::abs(startOf(in, 120) - endOf(out, 120)) < markStep);
+    CHECK(std::abs(startOf(in, 120) - beatSecond(96, 124) * rate) < markStep);
+    CHECK(std::abs(in.sourceOffsetSamples - (beat == Beat::Steady ? beatSecond(0, bpm) * rate : 0)) <= markStep / 2);
 }
 
 TEST_CASE("Songs without a reliable beat get the same numbers as the Sala uses today", "[build]")
@@ -132,7 +139,8 @@ TEST_CASE("Songs without a reliable beat get the same numbers as the Sala uses t
     for (const double seconds : {first, second})
     {
         const auto samples = std::llround(seconds * rate);
-        timeline.songs.push_back({{generateId(), generateId(), 0, samples}, {}, {}, {}, samples, 0, samples});
+        timeline.songs.push_back(
+            {.clip = {generateId(), generateId(), 0, samples}, .fileSamples = samples, .end = samples});
     }
     // The first file ends in silence, which the Sala skips.
     room::arrange(timeline, 0, room::momentAt(0, false, rate), [&](const auto &song) -> std::optional<std::int64_t> {
@@ -142,7 +150,9 @@ TEST_CASE("Songs without a reliable beat get the same numbers as the Sala uses t
     REQUIRE(in.fadeInBeats > 0);
     auto from = out, to = in;
     from.fadeOutBeats = to.fadeInBeats = 0;
+    // Where another transition left it.
     to.startBeat = 7;
+    to.speed = 1.05;
     const auto result = built({nobodyKnows, {from, {}}}, {nobodyKnows, {to, {}}}, bpm);
     CHECK(result.outgoing.clip == out);
     CHECK(result.incoming.clip == in);
@@ -170,7 +180,7 @@ TEST_CASE("The project takes the result as it is, and building it again changes 
         {{generateId(), generateId(), quantizeDouble(1.7 * toBeats), a.durationSamples - 9000, 9000},
          {{5 * toBeats, -3}, {20 * toBeats, -6}}},
         {{generateId(), generateId(), quantizeDouble(3 * toBeats), b.durationSamples},
-         {{10 * toBeats, -9}, {28 * toBeats, -2}, {33 * toBeats, -4}}}};
+         {{1 * toBeats, -20}, {10 * toBeats, -9}, {28 * toBeats, -2}, {33 * toBeats, -4}}}};
     songs[0].clip.speed = quantizeDouble(120.0 / 126);
     for (auto &song : songs)
     {
@@ -216,7 +226,7 @@ TEST_CASE("The project takes the result as it is, and building it again changes 
     // Outside of the passage the curves of the person stay on the same music, even in the song that moved.
     for (double second = 0.5; second < 36; second += 0.5)
         CHECK(std::abs(levelAt(result.outgoing, second * rate, bpm) - levelAt(songs[0], second * rate, bpm)) < 0.001);
-    for (double second = 12; second < 45; second += 0.5)
+    for (double second = 4; second < 45; second += 0.5)
         CHECK(std::abs(levelAt(result.incoming, second * rate, bpm) - levelAt(songs[1], second * rate, bpm)) < 0.001);
 }
 
@@ -230,7 +240,11 @@ TEST_CASE("A passage takes at most half of each song", "[build]")
     const auto result = built(from, to);
     CHECK(result.type == Crossfade);
     CHECK(std::abs(endOf(result.outgoing.clip, 120) - startOf(result.incoming.clip, 120) - 3 * rate) <= 1);
-    CHECK(refusal(from, to, {Crossfade, 16}) == (leaves ? "A música atual é curta demais para esta passagem."
-                                                        : "A próxima música é curta demais para esta passagem."));
+    // Nothing is left of the transition that did not fit.
+    CHECK(result.outgoing.clip.lengthSamples == from.song.clip.lengthSamples);
+    CHECK(result.incoming.clip.sourceOffsetSamples == 0);
+    CHECK(result.incoming.clip.lengthSamples == to.song.clip.lengthSamples);
+    CHECK(refusal(from, to, {Crossfade, 16}) == (leaves ? "A música atual é curta demais para esta troca."
+                                                        : "A próxima música é curta demais para esta troca."));
     CHECK(built(from, to, 120, TransitionWish{Crossfade, 8}).lengthBeats == 8);
 }

@@ -38,7 +38,7 @@ struct TestSong
     double bpm;
     Beat beat = Beat::Steady;
     double speed = 1;
-    // A whole number of blocks of 16, so the first song leaves on its last beat.
+    // In the first song, a whole number of blocks of 16, so that it leaves on its last beat.
     int beats = 48;
 };
 
@@ -172,14 +172,14 @@ struct Mix
     }
 
     // Everything through the bus, in one group, like the Sala.
-    void build(double bpm)
+    void build(double bpm, const std::optional<TransitionWish> &wish = {})
     {
         const double speed = quantizeDouble(songs[0].speed);
         const auto lengthOf = [&](int song) { return analyses[song].durationSamples; };
         const Clip first{
             clips[0], media[0], firstStart * bpm / (60.0 * rate), lengthOf(0) - firstOffset, firstOffset, 0, 0, speed};
         const Clip second{clips[1], media[1], 0, lengthOf(1)};
-        const auto result = buildTransition({analyses[0], {first, {}}}, {analyses[1], {second, {}}}, bpm);
+        const auto result = buildTransition({analyses[0], {first, {}}}, {analyses[1], {second, {}}}, bpm, wish);
         if (const auto *why = std::get_if<std::string>(&result))
             FAIL("Refused: " << *why);
         built = std::get<BuiltTransition>(result);
@@ -235,7 +235,7 @@ struct Mix
         for (std::size_t i = 0; i < audio.size(); ++i)
             worst = std::max(worst, std::abs(double(audio[i]) - heard[song].at(inFile + i)));
         CAPTURE(song, from, audio.size());
-        CHECK(worst < 0.0001);
+        CHECK(worst < 0.0001); // -80 dB, for the rounding of floats and of the grid of the project
     }
 
     // The quietest 50 ms, in dB from the tone of one song alone.
@@ -306,18 +306,25 @@ Pulse pulseNear(const Around &around, int song, double place)
     return best;
 }
 
+// Two straight fades of different tones add up to 3 dB less in the middle. The rest is for the 50 ms windows.
+constexpr double crossfadeDb = -3.5;
+// By the curves, the approved passage dips up to 7.7 dB (ADR 0009). The rest is for the 0.5 dB of the points and the
+// windows.
+constexpr double fadeDb = -8.5;
+
 // Both songs keep the beat together, at the speed at which the first one sounds, while one takes the place of the
 // other.
-void checkTogether(const TestSong &first, const TestSong &second)
+void checkTogether(const TestSong &first, const TestSong &second, int beats = 16)
 {
     CAPTURE(first.bpm, first.speed, second.bpm);
     Mix mix(first, second);
-    mix.build(124);
-    constexpr int beats = 16;
+    // 16 is what the app uses when nobody chooses.
+    mix.build(124,
+              beats == 16 ? std::nullopt : std::optional(TransitionWish{TransitionType::Crossfade, double(beats)}));
     CHECK(mix.built.type == TransitionType::Crossfade);
     CHECK(mix.built.lengthBeats == beats);
     const int start = first.beats - beats;
-    const auto around = mix.checkPassage(mix.firstBeat(start), mix.firstBeat(first.beats), -3.5);
+    const auto around = mix.checkPassage(mix.firstBeat(start), mix.firstBeat(first.beats), crossfadeDb);
 
     const auto choices = transitionChoices(mix.analyses[0], mix.analyses[1], quantizeDouble(first.speed));
     const auto &offered = choices.types.at(TransitionType::BassSwap).durations;
@@ -333,15 +340,17 @@ void checkTogether(const TestSong &first, const TestSong &second)
     const double wholeA = pulseNear(around, 0, mix.firstBeat(start - 1)).strength;
     const double wholeB = pulseNear(around, 1, secondBeat(beats + std::max(1.0, 1 / ratio))).strength;
     double worst = 0;
-    for (const int beat : {2, 8, 14}) // Even, because a second song at half the speed has no other beats.
+    for (const int beat :
+         {2, beats / 2, beats - 2}) // Even, because a second song at half the speed has no other beats.
     {
         const auto a = pulseNear(around, 0, mix.firstBeat(start + beat)), b = pulseNear(around, 1, secondBeat(beat));
         CAPTURE(beat, a.strength / wholeA, b.strength / wholeB);
         // The stretcher may be 1 ms off, the limit of #70.
         CHECK(std::abs(a.place - mix.firstBeat(start + beat)) < 0.001 * rate);
         CHECK(std::abs(b.place - secondBeat(beat)) < 0.001 * rate);
-        CHECK(std::abs(a.strength / wholeA - (1 - beat / 16.0)) < 0.04);
-        CHECK(std::abs(b.strength / wholeB - beat / 16.0) < 0.04);
+        // A place 20 ms off, the step of the marks, changes the volume by up to 0.003, and so does the stretcher.
+        CHECK(std::abs(a.strength / wholeA - (1 - double(beat) / beats)) < 0.01);
+        CHECK(std::abs(b.strength / wholeB - double(beat) / beats) < 0.01);
         worst = std::max(worst, std::abs(a.place - b.place) * 1000 / rate);
     }
     CAPTURE(worst, plan.worstBeatErrorMs);
@@ -361,9 +370,10 @@ void checkFade(const TestSong &first, const TestSong &second, double cutSeconds 
     const double entry = mix.firstBeat(first.beats - 4), rise = 6 * std::min(beatA, beatB);
     // The fall ends in silence even when the audio ends first.
     const double fall = 5 * beatA - cutSeconds * rate;
-    const auto around = mix.checkPassage(entry - beatA, entry + rise, -8.5);
+    const auto around = mix.checkPassage(entry - beatA, entry + rise, fadeDb);
 
-    // The recipe that the project owner approved, sine squared. The curve may be 0.5 dB away from it.
+    // The recipe that the project owner approved, sine squared. The curve may be 0.5 dB away from it, which is a
+    // factor of 0.06.
     const auto recipe = [](double progress) { return std::pow(std::sin(progress * std::numbers::pi / 2), 2); };
     const auto after = std::ceil(rise / beatB);
     const double wholeA = pulseNear(around, 0, entry - 2 * beatA).strength;
@@ -384,19 +394,19 @@ TEST_CASE("Songs of close speeds keep their beats together through the passage",
 {
     SECTION("Close speeds")
     {
-        checkTogether({124}, {128.7});
+        checkTogether({124}, {128.7, Beat::Steady, 1, 36});
     }
     SECTION("Twice the speed")
     {
-        checkTogether({70}, {140, Beat::Steady, 1, 80});
+        checkTogether({70, Beat::Steady, 1, 32}, {140, Beat::Steady, 1, 36}, 8);
     }
     SECTION("Half the speed")
     {
-        checkTogether({140}, {70});
+        checkTogether({140}, {70, Beat::Steady, 1, 24});
     }
     SECTION("A first song that already plays slower: at their own speeds these two would not fit")
     {
-        checkTogether({126, Beat::Steady, 120.0 / 126}, {114});
+        checkTogether({126, Beat::Steady, 120.0 / 126}, {114, Beat::Steady, 1, 36});
     }
 }
 
@@ -430,7 +440,7 @@ TEST_CASE("A song without a reliable beat crosses with the other for 3 seconds",
     CHECK(std::abs(mix.built.lengthBeats - 6) < 0.001);
     CHECK(mix.built.incoming.clip.speed == 1);
     const double end = mix.firstBeat(first.beats);
-    mix.checkPassage(end - 3 * rate, end, -3.5);
+    mix.checkPassage(end - 3 * rate, end, crossfadeDb);
 }
 
 TEST_CASE("The tempo of the project does not change the sound", "[tempo]")
