@@ -2340,6 +2340,7 @@ DecodeResult decodeToWavWithHooks(const DecodeOptions &options, const DecodeHook
         info.channels = outputChannels;
         info.durationSamples = writer.framesWritten();
         info.loudness = writer.loudness();
+        info.firstSoundSample = writer.firstSound().value_or(0);
         info.sourceSampleRate = initialSourceRate;
         info.sourceChannels = initialSourceChannels;
         const char *canonicalCodec = avcodec_get_name(audioStream->codecpar->codec_id);

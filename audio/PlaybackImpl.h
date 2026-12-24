@@ -76,6 +76,8 @@ struct PlaybackEngine::Impl
     Id project;
     Tempo tempo;
     bool rebuild = false;
+    // The graph that plays may still be the one from before the last edit.
+    bool isGraphLate = false;
     std::optional<std::vector<MediaItem>> media;
     std::map<Id, Source> sources;
     std::map<juce::File, FileState> files;
@@ -93,6 +95,7 @@ struct PlaybackEngine::Impl
     std::map<SongAtSpeed, Source> planStretched(const ProjectSnapshot &) const;
     void commitStretched(std::map<SongAtSpeed, Source> &&);
     void map(const juce::File &);
+    void buildGraphFor(std::int64_t sample);
     const Source &sourceOf(const Clip &) const;
     bool mayBeRead(const juce::File &, std::int64_t ahead) const;
     void notePlaces();

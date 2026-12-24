@@ -78,7 +78,7 @@ JobOutcome runImport(JobContext &context, const std::filesystem::path &source, c
     const auto &info = *decoded.info;
     ImportMediaCommand command{id,         relative,   "sha256:" + info.sourceSha256, info.durationSamples,
                                info.title, info.artist};
-    ImportResult result{id, {}, gainToTarget(info.loudness)};
+    ImportResult result{id, {}, gainToTarget(info.loudness), info.firstSoundSample};
     if (info.warningCount > 0 || info.truncated)
         result.warning = "O arquivo está danificado. Alguns trechos podem estar em silêncio ou faltar no final.";
     return JobSuccess{std::move(result), "Importar áudio", {std::move(command)}};
