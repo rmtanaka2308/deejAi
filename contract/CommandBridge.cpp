@@ -498,6 +498,23 @@ Json encodeSong(const room::Song &song)
         result.emplace("bpm", *song.bpm);
     return result;
 }
+Json encodeSound(const room::SongSound &sound)
+{
+    const auto points = [](const std::vector<room::SongSound::Point> &from) {
+        Array result;
+        for (const auto &[sample, db] : from)
+            result.push_back(Array{sample, db});
+        return result;
+    };
+    Object result{{"mediaId", sound.mediaId},
+                  {"startSample", sound.startSample},
+                  {"sourceOffsetSamples", sound.sourceOffsetSamples},
+                  {"speed", sound.speed},
+                  {"volume", points(sound.volume)}};
+    if (sound.bass)
+        result.emplace("bass", Object{{"belowHz", sound.bass->belowHz}, {"points", points(sound.bass->points)}});
+    return result;
+}
 const char *toneName(room::Notice::Tone tone)
 {
     switch (tone)
@@ -576,11 +593,13 @@ Object roomObject(BridgeServices &services)
                        {"startSample", playback->startSample},
                        {"endSample", playback->endSample},
                        {"changeSample", playback->changeSample}};
+        playing.emplace("sound", encodeSound(playback->sound));
         if (const auto &mix = playback->mix)
             playing.emplace("mix", Object{{"to", encodeSong(mix->to)},
                                           {"type", transitionTypeName(mix->type)},
                                           {"startSample", mix->startSample},
-                                          {"endSample", mix->endSample}});
+                                          {"endSample", mix->endSample},
+                                          {"sound", encodeSound(mix->sound)}});
         result.emplace("playback", std::move(playing));
     }
     return result;

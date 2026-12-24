@@ -1,5 +1,6 @@
 #include "Room.h"
 #include "Changes.h"
+#include "SongSound.h"
 #include "Timeline.h"
 #include "Utf8.h"
 
@@ -960,15 +961,17 @@ struct Room::Impl
             playback.startSample = song.start;
             playback.endSample = song.end;
             playback.changeSample = startOf(current + 1);
+            playback.sound = soundOf(song, mix);
             auto played = current;
             if (const auto end = changeEnd(mix, current, when.now))
             {
                 const auto &leaving = mix.songs[--played];
                 playback.changeSample = startOf(current);
-                playback.mix = {playback.song, playback.changeSample, *end, typeOf(leaving)};
+                playback.mix = {playback.song, playback.changeSample, *end, typeOf(leaving), playback.sound};
                 playback.song = describe(leaving);
                 playback.startSample = leaving.start;
                 playback.endSample = leaving.end;
+                playback.sound = soundOf(leaving, mix);
             }
             for (std::size_t i = 0; i < played; ++i)
                 now.played.push_back(describe(mix.songs[i]));

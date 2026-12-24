@@ -343,7 +343,10 @@ O C++ monta a mixagem da Sala e manda o estado pronto para desenhar ([ADR 0010](
 {"revision":12,
  "blocked":{"next":"A troca já começou."},
  "playback":{"state":"playing","song":{"id":"s1","name":"Maré","artist":"Nina Sul","seconds":237,"bpm":120.5},"startSample":9456000,"endSample":20832000,"changeSample":20688000,
-   "mix":{"to":{"id":"s2","name":"Lume"},"type":"crossfade","startSample":20688000,"endSample":20832000}},
+   "sound":{"mediaId":"m1","startSample":9456000,"sourceOffsetSamples":48000,"speed":1,"volume":[[20688000,-3.5],[20832000,-120]]},
+   "mix":{"to":{"id":"s2","name":"Lume"},"type":"crossfade","startSample":20688000,"endSample":20832000,
+     "sound":{"mediaId":"m2","startSample":20700000,"sourceOffsetSamples":96000,"speed":0.963,"volume":[[20700000,-120],[20832000,-6.25]],
+       "bass":{"belowHz":180,"points":[[20750000,-48],[20774000,0]]}}}},
  "played":[{"id":"s0","name":"Cais","seconds":200}],
  "queue":[
    {"id":"s3","name":"Brisa","seconds":232,"ready":true,"blocked":"A troca para esta música já vai começar."},
@@ -358,6 +361,7 @@ O C++ monta a mixagem da Sala e manda o estado pronto para desenhar ([ADR 0010](
 - `playback` traz a música que toca, ou a primeira que vai tocar, e falta enquanto nenhuma está pronta. `mix` só existe durante uma troca. `queue` é o que vem depois: de `song` ou, durante a troca, de `mix.to`.
 - `startSample` e `endSample` de `playback` dizem onde a música começa e onde ela deixa de ser ouvida, em amostras do projeto. O fim não faz parte dela e pode vir antes do fim do arquivo, porque a música seguinte cobre o resto. A barra da música vai só até aí. Depois de “Próxima” o fim chega mais cedo, e pular para antes do ponto em que ela foi pedida devolve o fim de antes.
 - `changeSample` diz onde começa a troca para a música seguinte, ou é igual a `endSample` quando não há outra. Em uma troca no ritmo, isso pode ser 8 segundos ou mais antes do fim. Em uma subida (`fade`), a música atual começa a baixar antes de a próxima entrar, e `changeSample` é o começo da descida. Durante a troca, é igual a `mix.startSample`. A barra não deixa pular para os 2 segundos antes dele, porque ali a troca já não pode mudar.
+- `sound` diz o que se ouve de cada uma das duas, para desenhar junto com o som: que parte do arquivo e com que força. Veja [O que se ouve de cada música](#o-que-se-ouve-de-cada-música).
 - `played` traz as músicas que vieram antes de `playback.song`, na ordem em que tocaram: a última da lista é a mais recente. Falta enquanto nenhuma tocou. Durante a troca, a que está saindo ainda não entra.
 - `reading` só aparece na música cujo arquivo está sendo lido agora, uma por vez. `progress` vai de 0 a 1 e falta (`"reading":{}`) enquanto não dá para saber quanto falta. Com `ready: false` e sem `reading`, a música espera a vez.
 - `blocked` diz por que `play`, `next`, `undo` ou `redo` não pode acontecer agora. Sem o motivo, pode. Desfazer e refazer são os pedidos `undo` e `redo` de sempre.
@@ -366,6 +370,16 @@ O C++ monta a mixagem da Sala e manda o estado pronto para desenhar ([ADR 0010](
 - **Ordem de chegada:** a resposta de uma ação e o evento podem chegar trocados. `revision` cresce a cada mudança, inclusive de uma sessão para outra com o app aberto, então ignore um estado com número menor ou igual ao que você já tem. Ela não tem relação com a revisão do projeto.
 - **Recusas:** aqui `error.message` já vem pronta para a pessoa ler, em português, ao contrário das outras operações. `error.path` é `action`, e nada mudou. Um pedido fora do formato é a exceção: a mensagem dele é para quem programa.
 - **Escolher músicas:** a resposta só vem quando a pessoa termina, com `room`, com `cancelled: true` se ela desistiu ou com `NotFound` se não havia nenhuma música no que ela escolheu. Pode haver mais de um pedido esperando, como soltar músicas enquanto uma pasta grande ainda é lida, e cada um recebe a sua resposta. Depois disso as músicas são lidas uma de cada vez, e o que não abrir vira um aviso.
+
+### O que se ouve de cada música
+
+`playback.sound` é da música que toca, e `mix.sound`, da que entra. As outras da fila não têm, então o estado não cresce com ela.
+
+- **Ponto do arquivo:** na amostra `s` do projeto, soa a amostra `sourceOffsetSamples` + (`s` − `startSample`) × `speed` do arquivo original. É com ela que se pergunta a força de cada barra em [`readSpectrum`](#som-por-faixa-para-as-barras). Antes de `startSample` a música é silêncio. Use o de `sound`, e não `mix.startSample`: em uma subida (`fade`), a troca começa antes de a segunda música entrar.
+- **`volume`:** pontos `[amostra do projeto, dB]` com tudo o que muda o volume da música junto: o volume da faixa, os fades do clipe e a curva. Entre dois pontos é uma reta em dB. Antes do primeiro e depois do último, vale o valor deles, e no fim da música ele é −120 dB, silêncio. Um fade é uma reta no ganho, e não em dB, então vira alguns pontos que ficam a até 0,5 dB dele.
+- **`bass`:** só existe quando uma troca segura os graves da música. São pontos como os de `volume`, com o ganho do que está abaixo de `belowHz`. Com `g` sendo esse ganho e `w` a frequência dividida por `belowHz`, o som em uma frequência é multiplicado por √((g² + w¹⁶) ÷ (1 + w¹⁶)), a resposta do [EQ do motor](../audio/README.md).
+
+Tudo sai do projeto, uma vez por mudança, e nada é medido enquanto a música toca. `session.room.bars` compara o que o estado diz com o som que sai do dispositivo. Se a forma do fade, da curva ou do EQ mudar no motor, esse teste falha.
 
 ### Salvar o projeto
 
