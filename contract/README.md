@@ -1,6 +1,6 @@
 # Contrato de comandos v1
 
-O arquivo `v1.schema.json` usa JSON Schema 2020-12. A raiz descreve um pedido. Em `$defs` ficam também `Response`, `ChangeEvent`, `Job`, `RoomStatus` e `ProjectSnapshot`. O CMake embute o esquema no motor.
+O arquivo `v1.schema.json` usa JSON Schema 2020-12. A raiz descreve um pedido. Em `$defs` ficam também `Response`, `ChangeEvent`, `Job`, `RoomStatus`, `RoomReading` e `ProjectSnapshot`. O CMake embute o esquema no motor.
 
 Na thread de mensagens, `handleRequest` recebe o barramento da sessão e texto JSON em UTF-8. O WebView chama `projectRequest` e escuta `projectChanged`. Cada pedido admite até 1 MiB e profundidade 32, com a raiz no nível zero. Chaves repetidas, caracteres NUL e amostras fora do intervalo inteiro seguro do JavaScript são recusados.
 
@@ -288,16 +288,18 @@ O C++ monta a mixagem da Sala e manda o estado pronto para desenhar ([ADR 0010](
 | `removeSong` | Tira uma música da fila | `songId` |
 | `retryNotice`, `dismissNotice` | Tenta de novo o que o aviso conta, ou fecha o aviso | `noticeId` |
 
-`readRoom` devolve o estado em `room`. Toda ação aceita também o devolve, já mudado. O evento `roomChanged` leva o mesmo objeto inteiro a cada mudança. Neste exemplo, uma música dá lugar à outra:
+`readRoom` devolve o estado em `room`. Toda ação aceita também o devolve, já mudado. O evento `roomChanged` leva o mesmo objeto inteiro a cada mudança. Neste exemplo, uma música já tocou, outra dá lugar à seguinte e uma quarta está sendo lida:
 
 ```json
 {"revision":12,
  "blocked":{"next":"A troca já começou."},
- "playback":{"state":"playing","song":{"id":"s1","name":"Maré","artist":"Nina Sul","seconds":237,"bpm":120.5},"startSample":0,
-   "mix":{"to":{"id":"s2","name":"Lume"},"type":"crossfade","startSample":11232000,"endSample":11376000}},
+ "playback":{"state":"playing","song":{"id":"s1","name":"Maré","artist":"Nina Sul","seconds":237,"bpm":120.5},"startSample":9456000,"endSample":20832000,
+   "mix":{"to":{"id":"s2","name":"Lume"},"type":"crossfade","startSample":20688000,"endSample":20832000}},
+ "played":[{"id":"s0","name":"Cais","seconds":200}],
  "queue":[
    {"id":"s3","name":"Brisa","seconds":232,"ready":true,"blocked":"A troca para esta música já vai começar."},
-   {"id":"s4","name":"pulso.mp3","ready":false}],
+   {"id":"s4","name":"pulso.mp3","ready":false,"reading":{"progress":0.42}},
+   {"id":"s5","name":"farol.wav","ready":false}],
  "notices":[
    {"id":"n1","tone":"error","text":"Farol.wav não abriu.","actions":["retry","dismiss"]},
    {"id":"n2","tone":"warning","text":"3 músicas não couberam na fila.","actions":["dismiss"]}]}
@@ -305,13 +307,17 @@ O C++ monta a mixagem da Sala e manda o estado pronto para desenhar ([ADR 0010](
 
 - `id` é do lugar na fila, não do arquivo, que pode estar nela duas vezes. `seconds` e `bpm` faltam enquanto o app ainda não os conhece.
 - `playback` traz a música que toca, ou a primeira que vai tocar, e falta enquanto nenhuma está pronta. `mix` só existe durante uma troca. `queue` é o que vem depois: de `song` ou, durante a troca, de `mix.to`.
+- `startSample` e `endSample` de `playback` dizem onde a música começa e onde ela deixa de ser ouvida, em amostras do projeto. O fim não faz parte dela e pode vir antes do fim do arquivo, porque a música seguinte cobre o resto.
+- `played` traz as músicas que vieram antes de `playback.song`, na ordem em que tocaram: a última da lista é a mais recente. Falta enquanto nenhuma tocou. Durante a troca, a que está saindo ainda não entra.
+- `reading` só aparece na música cujo arquivo está sendo lido agora, uma por vez. `progress` vai de 0 a 1 e falta (`"reading":{}`) enquanto não dá para saber quanto falta. Com `ready: false` e sem `reading`, a música espera a vez.
 - `blocked` diz por que `play`, `next`, `undo` ou `redo` não pode acontecer agora. Sem o motivo, pode. Desfazer e refazer são os pedidos `undo` e `redo` de sempre.
 - **Posição:** não vem no estado, que não muda enquanto a música anda. Leia `sample` com `readTransport`: a posição na música é (`sample` − `startSample`) ÷ `sampleRate`.
+- **Progresso da leitura:** entre um estado e outro, ele chega no evento `roomReading`, no máximo dez vezes por segundo: `{"revision":12,"songId":"s4","progress":0.43}`. Ele é pequeno porque a fila pode ter cem músicas. Troque só o `progress` daquela música, e só se `revision` for a do estado que você tem. Se não for, ignore: o próximo vem logo.
 - **Ordem de chegada:** a resposta de uma ação e o evento podem chegar trocados. `revision` cresce a cada mudança, inclusive de uma sessão para outra com o app aberto, então ignore um estado com número menor ou igual ao que você já tem. Ela não tem relação com a revisão do projeto.
 - **Recusas:** aqui `error.message` já vem pronta para a pessoa ler, em português, ao contrário das outras operações. `error.path` é `action`, e nada mudou. Um pedido fora do formato é a exceção: a mensagem dele é para quem programa.
 - **Escolher músicas:** a resposta só vem quando a pessoa termina, com `room`, com `cancelled: true` se ela desistiu ou com `NotFound` se não havia nenhuma música no que ela escolheu. Pode haver mais de um pedido esperando, como soltar músicas enquanto uma pasta grande ainda é lida, e cada um recebe a sua resposta. Depois disso as músicas são lidas uma de cada vez, e o que não abrir vira um aviso.
 
-Quem envia o evento usa `encodeRoom`. Com a página escondida não é preciso guardar nada: ao reaparecer, chame `encodeRoom` de novo e envie o estado daquele momento.
+Quem envia os eventos usa `encodeRoom` e `encodeRoomReading`, que devolve um texto vazio quando não há o que enviar. Com a página escondida não é preciso guardar nada: ao reaparecer, chame `encodeRoom` de novo e envie o estado daquele momento, que já traz o progresso.
 
 ## Seletor de arquivos
 

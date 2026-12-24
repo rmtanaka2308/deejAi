@@ -445,9 +445,31 @@ struct Session
         const auto state = room->state();
         REQUIRE(state.playback.has_value() == !songs.empty());
         Order seen;
-        for (const auto &[start, id] : songs)
-            if (seen.empty() || start <= clock.now.sample)
-                seen.push_back(id);
+        for (const auto &song : state.played)
+            seen.push_back(song.id);
+        if (state.playback)
+        {
+            seen.push_back(state.playback->song.id);
+            if (state.playback->mix)
+                seen.push_back(state.playback->mix->to.id);
+        }
+        // The queue has the songs that did not start, except for the first one before Play.
+        const auto started = std::ranges::count_if(
+            songs, [&](const auto &song) { return song.first <= clock.now.sample || song == songs.front(); });
+        REQUIRE(seen.size() == std::size_t(started));
+        // What already played is not heard any more, but for the last instants of its change.
+        const auto project = bus.snapshot();
+        const auto heard = levels(project, clock.now.sample);
+        for (std::size_t i = 0; i < state.played.size(); ++i)
+            if (const auto level = heard.find(*project.queue.at(i).clipId); level != heard.end())
+                REQUIRE(level->second < 0.04);
+
+        // Only the song whose file is open is being read.
+        const auto files = jobs->list();
+        for (const auto &queued : state.queue)
+            REQUIRE(queued.reading == std::ranges::any_of(files, [&](const JobStatus &job) {
+                        return !job.finished() && reading.at(job.id) == queued.song.name;
+                    }));
         for (const auto &queued : state.queue)
         {
             const auto place = std::ranges::find(songs, queued.song.id, &decltype(songs)::value_type::second);

@@ -2,6 +2,7 @@
 #include "Json.h"
 #include "Snapshot.h"
 #include <algorithm>
+#include <cmath>
 #include <cstdint>
 #include <memory>
 #include <stdexcept>
@@ -483,6 +484,12 @@ const char *toneName(room::Notice::Tone tone)
     }
     throw std::logic_error("Unmapped notice tone");
 }
+// A ring cannot show more than one part in a hundred.
+std::optional<double> readingProgress(const BridgeServices &services)
+{
+    const auto progress = services.room->readingProgress();
+    return progress ? std::optional(std::round(*progress * 100) / 100) : std::nullopt;
+}
 Object roomObject(BridgeServices &services)
 {
     // Shared by all sessions: a page that stays open must see it grow from one to the next.
@@ -498,13 +505,18 @@ Object roomObject(BridgeServices &services)
                                          std::pair{"undo", &sent.blocked.undo}, std::pair{"redo", &sent.blocked.redo}})
         if (*reason)
             blocked.emplace(action, **reason);
-    Array queue, notices;
+    Array played, queue, notices;
+    for (const auto &song : sent.played)
+        played.push_back(encodeSong(song));
+    const auto progress = readingProgress(services);
     for (const auto &queued : sent.queue)
     {
         auto song = encodeSong(queued.song).object();
         song.emplace("ready", queued.ready);
         if (queued.blocked)
             song.emplace("blocked", *queued.blocked);
+        if (queued.reading)
+            song.emplace("reading", progress ? Object{{"progress", *progress}} : Object{});
         queue.push_back(std::move(song));
     }
     for (const auto &notice : sent.notices)
@@ -516,11 +528,14 @@ Object roomObject(BridgeServices &services)
                   {"blocked", std::move(blocked)},
                   {"queue", std::move(queue)},
                   {"notices", std::move(notices)}};
+    if (!played.empty())
+        result.emplace("played", std::move(played));
     if (const auto &playback = sent.playback)
     {
         Object playing{{"state", transportState(playback->state)},
                        {"song", encodeSong(playback->song)},
-                       {"startSample", playback->startSample}};
+                       {"startSample", playback->startSample},
+                       {"endSample", playback->endSample}};
         if (const auto &mix = playback->mix)
             playing.emplace("mix", Object{{"to", encodeSong(mix->to)},
                                           {"type", transitionTypeName(mix->type)},
@@ -784,5 +799,14 @@ std::string encodeJob(const JobStatus &status)
 std::string encodeRoom(BridgeServices &services)
 {
     return wire::encode(roomObject(services));
+}
+std::string encodeRoomReading(BridgeServices &services)
+{
+    const auto &[sent, revision] = services.roomSent;
+    const auto song = std::ranges::find(sent.queue, true, &room::QueuedSong::reading);
+    const auto progress = readingProgress(services);
+    if (song == sent.queue.end() || !progress)
+        return {};
+    return wire::encode(Object{{"revision", revision}, {"songId", song->song.id}, {"progress", *progress}});
 }
 } // namespace deejai
