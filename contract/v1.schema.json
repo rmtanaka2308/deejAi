@@ -5,49 +5,58 @@
   "$defs": {
     "Samples": {
       "type": "integer",
+      "description": "A position or an amount of audio, in samples.",
       "minimum": -9007199254740991,
       "maximum": 9007199254740991
     },
     "Index": {
       "type": "integer",
+      "description": "A whole number from 0.",
       "minimum": 0,
       "maximum": 9007199254740991
     },
     "VolumeDb": {
       "type": "number",
+      "description": "Volume in dB: 0 keeps the sound as it is, and -120 is silence.",
       "minimum": -120,
       "maximum": 12
     },
     "Pan": {
       "type": "number",
+      "description": "Stereo position, from -1 (left) to 1 (right). Stored, but not heard yet.",
       "minimum": -1,
       "maximum": 1
     },
     "Bpm": {
       "type": "number",
+      "description": "Tempo in BPM (beats per minute).",
       "minimum": 20,
       "maximum": 300
     },
     "ClipSpeed": {
       "type": "number",
+      "description": "How many times faster than the original a clip plays, at the same pitch. 1 is the original speed.",
       "minimum": 0.6666666666666666,
       "maximum": 1.5
     },
     "ClipStretch": {
       "type": "object",
+      "description": "How a clip is stretched in time, without changing its pitch.",
       "properties": {
-        "speed": { "$ref": "#/$defs/ClipSpeed" }
+        "speed": { "$ref": "#/$defs/ClipSpeed", "description": "How many times faster than the original it plays, at the same pitch, from 2/3 to 3/2." }
       },
       "required": ["speed"],
       "additionalProperties": false
     },
     "Numerator": {
       "type": "integer",
+      "description": "Beats in each bar: the upper number of the time signature.",
       "minimum": 1,
       "maximum": 32
     },
     "Denominator": {
       "type": "integer",
+      "description": "Note that counts as one beat: the lower number of the time signature.",
       "enum": [
         1,
         2,
@@ -59,10 +68,98 @@
     },
     "Params": {
       "type": "object",
+      "description": "Values of effect parameters, by name. EffectTypes lists the names, units and limits of each effect.",
       "additionalProperties": { "type": "number" }
+    },
+    "EffectTypes": {
+      "type": "object",
+      "description": "The effects, by the name to use in `type`, and the parameters of each one. `default` is the value of a parameter that `add_effect` leaves out, and `acceptsCurve` says whether automation can change it.",
+      "properties": {
+        "eq3": {
+          "type": "object",
+          "description": "Three-band equalizer: changes the volume of the low, middle and high sounds.",
+          "properties": {
+            "lowGainDb": { "type": "number", "unit": "dB", "minimum": -48, "maximum": 24, "default": 0, "acceptsCurve": true, "description": "Gain of the low sounds, in dB." },
+            "midGainDb": { "type": "number", "unit": "dB", "minimum": -24, "maximum": 24, "default": 0, "acceptsCurve": true, "description": "Gain of the middle sounds, in dB." },
+            "highGainDb": { "type": "number", "unit": "dB", "minimum": -24, "maximum": 24, "default": 0, "acceptsCurve": true, "description": "Gain of the high sounds, in dB." },
+            "lowFreqHz": { "type": "number", "unit": "Hz", "minimum": 20, "maximum": 1000, "default": 200, "acceptsCurve": false, "description": "Where the low sounds end and the middle ones start, in Hz." },
+            "highFreqHz": { "type": "number", "unit": "Hz", "minimum": 1000, "maximum": 20000, "default": 4000, "acceptsCurve": false, "description": "Where the middle sounds end and the high ones start, in Hz." }
+          },
+          "required": [],
+          "additionalProperties": false
+        },
+        "compressor": {
+          "type": "object",
+          "description": "Compressor: turns down the loudest parts, for a more even volume. Stored, but not heard yet.",
+          "properties": {
+            "thresholdDb": { "type": "number", "unit": "dB", "minimum": -60, "maximum": 0, "default": -18, "acceptsCurve": false, "description": "Level where it starts to turn the sound down, in dB." },
+            "ratio": { "type": "number", "minimum": 1, "maximum": 20, "default": 4, "acceptsCurve": false, "description": "How strongly it turns down what goes over the threshold: 4 means 4 to 1." },
+            "attackMs": { "type": "number", "unit": "ms", "minimum": 0.1, "maximum": 500, "default": 10, "acceptsCurve": false, "description": "How long it takes to turn the sound down, in ms." },
+            "releaseMs": { "type": "number", "unit": "ms", "minimum": 5, "maximum": 2000, "default": 100, "acceptsCurve": false, "description": "How long it takes to let the sound back, in ms." },
+            "makeupGainDb": { "type": "number", "unit": "dB", "minimum": -24, "maximum": 24, "default": 0, "acceptsCurve": false, "description": "Gain after the compression, in dB." }
+          },
+          "required": [],
+          "additionalProperties": false
+        },
+        "reverb": {
+          "type": "object",
+          "description": "Reverb: makes the sound seem to be in a room. Stored, but not heard yet.",
+          "properties": {
+            "roomSize": { "type": "number", "minimum": 0, "maximum": 1, "default": 0.5, "acceptsCurve": false, "description": "Size of the room, from 0 (small) to 1 (large)." },
+            "damping": { "type": "number", "minimum": 0, "maximum": 1, "default": 0.5, "acceptsCurve": false, "description": "How much the room absorbs the high sounds, from 0 (little) to 1 (a lot)." },
+            "wetMix": { "type": "number", "minimum": 0, "maximum": 1, "default": 0.25, "acceptsCurve": false, "description": "How much of the processed sound goes into the mix, from 0 (none) to 1 (all)." }
+          },
+          "required": [],
+          "additionalProperties": false
+        },
+        "delay": {
+          "type": "object",
+          "description": "Delay: repeats the sound as an echo. Stored, but not heard yet.",
+          "properties": {
+            "timeMs": { "type": "number", "unit": "ms", "minimum": 1, "maximum": 2000, "default": 250, "acceptsCurve": false, "description": "Time between repetitions, in ms." },
+            "feedback": { "type": "number", "minimum": 0, "maximum": 0.95, "default": 0.35, "acceptsCurve": false, "description": "How much of each repetition goes into the next one. A higher value makes the echo last longer." },
+            "wetMix": { "type": "number", "minimum": 0, "maximum": 1, "default": 0.25, "acceptsCurve": false, "description": "How much of the processed sound goes into the mix, from 0 (none) to 1 (all)." }
+          },
+          "required": [],
+          "additionalProperties": false
+        },
+        "highpass": {
+          "type": "object",
+          "description": "High-pass filter: takes out the sounds below the cutoff. Stored, but not heard yet.",
+          "properties": {
+            "cutoffHz": { "type": "number", "unit": "Hz", "minimum": 20, "maximum": 20000, "default": 80, "acceptsCurve": false, "description": "Frequency below which it takes the sound out, in Hz." },
+            "q": { "type": "number", "minimum": 0.1, "maximum": 10, "default": 0.707, "acceptsCurve": false, "description": "Quality factor: how sharp the filter is around the cutoff." }
+          },
+          "required": [],
+          "additionalProperties": false
+        },
+        "lowpass": {
+          "type": "object",
+          "description": "Low-pass filter: takes out the sounds above the cutoff. Stored, but not heard yet.",
+          "properties": {
+            "cutoffHz": { "type": "number", "unit": "Hz", "minimum": 20, "maximum": 20000, "default": 12000, "acceptsCurve": false, "description": "Frequency above which it takes the sound out, in Hz." },
+            "q": { "type": "number", "minimum": 0.1, "maximum": 10, "default": 0.707, "acceptsCurve": false, "description": "Quality factor: how sharp the filter is around the cutoff." }
+          },
+          "required": [],
+          "additionalProperties": false
+        },
+        "limiter": {
+          "type": "object",
+          "description": "Limiter: keeps the sound from going over a ceiling. Stored, but not heard yet. The master already has a limiter of its own, which does not use this one.",
+          "properties": {
+            "ceilingDb": { "type": "number", "unit": "dB", "minimum": -24, "maximum": 0, "default": -1, "acceptsCurve": false, "description": "Highest level that it lets through, in dB." },
+            "releaseMs": { "type": "number", "unit": "ms", "minimum": 5, "maximum": 1000, "default": 50, "acceptsCurve": false, "description": "How long it takes to let the sound back after a peak, in ms." }
+          },
+          "required": [],
+          "additionalProperties": false
+        }
+      },
+      "required": ["eq3", "compressor", "reverb", "delay", "highpass", "lowpass", "limiter"],
+      "additionalProperties": false
     },
     "AutomationPoint": {
       "type": "array",
+      "description": "A point of a curve: [beat of the project, value in dB].",
       "prefixItems": [
         { "type": "number" },
         { "type": "number" }
@@ -72,294 +169,323 @@
     },
     "AutomationCurve": {
       "type": "object",
+      "description": "How a parameter changes along the project, in straight lines between points. It adds in dB to the fixed value.",
       "properties": {
-        "param": { "type": "string" },
+        "param": { "type": "string", "description": "`volumeDb`, or `<effect id>.<parameter>` for a parameter that accepts a curve, such as `lowGainDb` of an `eq3`, on the same channel." },
         "points": {
           "type": "array",
+          "description": "All the points, in order of beat.",
           "items": { "$ref": "#/$defs/AutomationPoint" }
         }
       },
       "required": ["param", "points"],
       "additionalProperties": false
     },
-    "TransitionType": { "type": "string", "enum": ["cut", "fade", "crossfade", "bassSwap"] },
+    "TransitionType": { "type": "string", "enum": ["cut", "fade", "crossfade", "bassSwap"], "description": "How a song gives way to the next: `cut` changes at once, `fade` is a short passage between distant tempos, `crossfade` crosses the volumes and `bassSwap` also swaps the bass midway." },
     "AddTrackCommand": {
       "type": "object",
+      "description": "Adds an empty track after the others, at 0 dB.",
       "properties": {
         "kind": { "const": "add_track" },
-        "id": { "type": "string" },
-        "name": { "type": "string" }
+        "id": { "type": "string", "description": "New id: a lowercase UUID that the project does not have yet." },
+        "name": { "type": "string", "description": "Name of the track. It cannot be empty." }
       },
       "required": ["kind", "id", "name"],
       "additionalProperties": false
     },
     "RemoveTrackCommand": {
       "type": "object",
+      "description": "Removes a track with its clips, and with the transitions and queue entries of those clips.",
       "properties": {
         "kind": { "const": "remove_track" },
-        "trackId": { "type": "string" }
+        "trackId": { "type": "string", "description": "Id of the track to remove." }
       },
       "required": ["kind", "trackId"],
       "additionalProperties": false
     },
     "RenameTrackCommand": {
       "type": "object",
+      "description": "Renames a track.",
       "properties": {
         "kind": { "const": "rename_track" },
-        "trackId": { "type": "string" },
-        "name": { "type": "string" }
+        "trackId": { "type": "string", "description": "Id of the track to rename." },
+        "name": { "type": "string", "description": "New name. It cannot be empty." }
       },
       "required": ["kind", "trackId", "name"],
       "additionalProperties": false
     },
     "ReorderTrackCommand": {
       "type": "object",
+      "description": "Moves a track to another place in the list.",
       "properties": {
         "kind": { "const": "reorder_track" },
-        "trackId": { "type": "string" },
-        "newIndex": { "$ref": "#/$defs/Index" }
+        "trackId": { "type": "string", "description": "Id of the track to move." },
+        "newIndex": { "$ref": "#/$defs/Index", "description": "Final position in the list of tracks, from 0. It must be below the number of tracks." }
       },
       "required": ["kind", "trackId", "newIndex"],
       "additionalProperties": false
     },
     "ImportMediaCommand": {
       "type": "object",
+      "description": "Registers in the project an audio file that is already in its folder. To import a file from the computer, start an `import_media` job instead.",
       "properties": {
         "kind": { "const": "import_media" },
-        "id": { "type": "string" },
-        "path": { "type": "string" },
-        "hash": { "type": "string" },
-        "title": { "type": "string" },
-        "artist": { "type": "string" },
-        "durationSamples": { "$ref": "#/$defs/Samples" }
+        "id": { "type": "string", "description": "New id: a lowercase UUID that the project does not have yet." },
+        "path": { "type": "string", "description": "Path of the audio file, relative to the project folder." },
+        "hash": { "type": "string", "description": "Hash of the original file, as `sha256:` and the hexadecimal digest. It can be empty." },
+        "title": { "type": "string", "description": "Title of the song, when known." },
+        "artist": { "type": "string", "description": "Artist of the song, when known." },
+        "durationSamples": { "$ref": "#/$defs/Samples", "description": "Length of the audio file in samples. It must be more than 0." }
       },
       "required": ["kind", "id", "path", "hash", "durationSamples"],
       "additionalProperties": false
     },
     "CreateClipCommand": {
       "type": "object",
+      "description": "Puts a stretch of a media on a track. Fails when the stretch goes past the end of the file or the fades do not fit in the clip.",
       "properties": {
         "kind": { "const": "create_clip" },
-        "id": { "type": "string" },
-        "trackId": { "type": "string" },
-        "mediaId": { "type": "string" },
-        "startBeat": { "type": "number" },
-        "sourceOffsetSamples": { "$ref": "#/$defs/Samples" },
-        "lengthSamples": { "$ref": "#/$defs/Samples" },
-        "fadeInBeats": { "type": "number" },
-        "fadeOutBeats": { "type": "number" },
-        "stretch": { "$ref": "#/$defs/ClipStretch" }
+        "id": { "type": "string", "description": "New id: a lowercase UUID that the project does not have yet." },
+        "trackId": { "type": "string", "description": "Id of the track that gets the clip." },
+        "mediaId": { "type": "string", "description": "Id of the media to play." },
+        "startBeat": { "type": "number", "description": "Where the clip starts in the project, in beats from 0." },
+        "sourceOffsetSamples": { "$ref": "#/$defs/Samples", "description": "Where the clip starts reading its media, in samples from the start of the file." },
+        "lengthSamples": { "$ref": "#/$defs/Samples", "description": "How much of the media the clip uses, in samples of the file. It is heard for this divided by the speed." },
+        "fadeInBeats": { "type": "number", "description": "Length of the fade in, in beats, from 0." },
+        "fadeOutBeats": { "type": "number", "description": "Length of the fade out, in beats, from 0." },
+        "stretch": { "$ref": "#/$defs/ClipStretch", "description": "Speed of the clip. Without it, the clip plays at the original speed." }
       },
       "required": ["kind", "id", "trackId", "mediaId", "startBeat", "sourceOffsetSamples", "lengthSamples", "fadeInBeats", "fadeOutBeats"],
       "additionalProperties": false
     },
     "MoveClipCommand": {
       "type": "object",
+      "description": "Moves a clip in time, to another track, or both. Clips that overlap play together.",
       "properties": {
         "kind": { "const": "move_clip" },
-        "clipId": { "type": "string" },
-        "targetTrackId": { "type": "string" },
-        "startBeat": { "type": "number" }
+        "clipId": { "type": "string", "description": "Id of the clip to move." },
+        "targetTrackId": { "type": "string", "description": "Id of the track that gets the clip. It can be the one where it already is." },
+        "startBeat": { "type": "number", "description": "Where the clip starts in the project, in beats from 0." }
       },
       "required": ["kind", "clipId", "targetTrackId", "startBeat"],
       "additionalProperties": false
     },
     "SplitClipCommand": {
       "type": "object",
+      "description": "Divides a clip in two that play on without a gap. Fails when the cut is not inside the clip.",
       "properties": {
         "kind": { "const": "split_clip" },
-        "clipId": { "type": "string" },
-        "rightClipId": { "type": "string" },
-        "splitBeat": { "type": "number" }
+        "clipId": { "type": "string", "description": "Id of the clip to divide. The left part keeps it." },
+        "rightClipId": { "type": "string", "description": "New id for the right part: a lowercase UUID that the project does not have yet." },
+        "splitBeat": { "type": "number", "description": "Where to cut, in beats of the project. The cut lands on the nearest sample." }
       },
       "required": ["kind", "clipId", "rightClipId", "splitBeat"],
       "additionalProperties": false
     },
     "TrimClipCommand": {
       "type": "object",
+      "description": "Changes where a clip starts and which stretch of its media it plays. Fails when the stretch goes past the end of the file.",
       "properties": {
         "kind": { "const": "trim_clip" },
-        "clipId": { "type": "string" },
-        "startBeat": { "type": "number" },
-        "sourceOffsetSamples": { "$ref": "#/$defs/Samples" },
-        "lengthSamples": { "$ref": "#/$defs/Samples" }
+        "clipId": { "type": "string", "description": "Id of the clip to trim." },
+        "startBeat": { "type": "number", "description": "Where the clip starts in the project, in beats from 0." },
+        "sourceOffsetSamples": { "$ref": "#/$defs/Samples", "description": "Where the clip starts reading its media, in samples from the start of the file." },
+        "lengthSamples": { "$ref": "#/$defs/Samples", "description": "How much of the media the clip uses, in samples of the file. It is heard for this divided by the speed." }
       },
       "required": ["kind", "clipId", "startBeat", "sourceOffsetSamples", "lengthSamples"],
       "additionalProperties": false
     },
     "DuplicateClipCommand": {
       "type": "object",
+      "description": "Copies a clip with its fades and speed. The copy gets no transition.",
       "properties": {
         "kind": { "const": "duplicate_clip" },
-        "clipId": { "type": "string" },
-        "newClipId": { "type": "string" },
-        "startBeat": { "type": "number" },
-        "targetTrackId": { "type": "string" }
+        "clipId": { "type": "string", "description": "Id of the clip to copy." },
+        "newClipId": { "type": "string", "description": "New id for the copy: a lowercase UUID that the project does not have yet." },
+        "startBeat": { "type": "number", "description": "Where the copy starts in the project, in beats from 0." },
+        "targetTrackId": { "type": "string", "description": "Id of the track that gets the copy. Without it, the copy stays on the track of the original." }
       },
       "required": ["kind", "clipId", "newClipId", "startBeat"],
       "additionalProperties": false
     },
     "DeleteClipCommand": {
       "type": "object",
+      "description": "Deletes a clip, with the transitions that join it and its entry in the queue. The media stays in the project.",
       "properties": {
         "kind": { "const": "delete_clip" },
-        "clipId": { "type": "string" }
+        "clipId": { "type": "string", "description": "Id of the clip to delete." }
       },
       "required": ["kind", "clipId"],
       "additionalProperties": false
     },
     "SetClipFadesCommand": {
       "type": "object",
+      "description": "Sets both fades of a clip. Fails when together they are longer than the clip is heard.",
       "properties": {
         "kind": { "const": "set_clip_fades" },
-        "clipId": { "type": "string" },
-        "fadeInBeats": { "type": "number" },
-        "fadeOutBeats": { "type": "number" }
+        "clipId": { "type": "string", "description": "Id of the clip." },
+        "fadeInBeats": { "type": "number", "description": "Length of the fade in, in beats, from 0." },
+        "fadeOutBeats": { "type": "number", "description": "Length of the fade out, in beats, from 0." }
       },
       "required": ["kind", "clipId", "fadeInBeats", "fadeOutBeats"],
       "additionalProperties": false
     },
     "SetClipSpeedCommand": {
       "type": "object",
+      "description": "Makes a clip play faster or slower without changing its pitch. The clip is silent until the app prepares the audio at that speed.",
       "properties": {
         "kind": { "const": "set_clip_speed" },
-        "clipId": { "type": "string" },
-        "speed": { "$ref": "#/$defs/ClipSpeed" }
+        "clipId": { "type": "string", "description": "Id of the clip." },
+        "speed": { "$ref": "#/$defs/ClipSpeed", "description": "How many times faster than the original it plays, at the same pitch, from 2/3 to 3/2." }
       },
       "required": ["kind", "clipId", "speed"],
       "additionalProperties": false
     },
     "SetVolumeCommand": {
       "type": "object",
+      "description": "Sets the fixed volume of a track, bus or master. A volume curve adds to it.",
       "properties": {
         "kind": { "const": "set_volume" },
-        "targetId": { "type": "string" },
-        "volumeDb": { "$ref": "#/$defs/VolumeDb" }
+        "targetId": { "type": "string", "description": "Id of a track or bus, or `master`. On a bus: Stored, but not heard yet." },
+        "volumeDb": { "$ref": "#/$defs/VolumeDb", "description": "Volume in dB, from -120 (silence) to 12." }
       },
       "required": ["kind", "targetId", "volumeDb"],
       "additionalProperties": false
     },
     "SetPanCommand": {
       "type": "object",
+      "description": "Sets the stereo position of a track or bus. Fails on the master. Stored, but not heard yet.",
       "properties": {
         "kind": { "const": "set_pan" },
-        "targetId": { "type": "string" },
-        "pan": { "$ref": "#/$defs/Pan" }
+        "targetId": { "type": "string", "description": "Id of a track or bus." },
+        "pan": { "$ref": "#/$defs/Pan", "description": "Stereo position, from -1 (left) to 1 (right)." }
       },
       "required": ["kind", "targetId", "pan"],
       "additionalProperties": false
     },
     "SetMuteCommand": {
       "type": "object",
+      "description": "Mutes a track or bus, or takes the mute off. Fails on the master. Stored, but not heard yet.",
       "properties": {
         "kind": { "const": "set_mute" },
-        "targetId": { "type": "string" },
-        "mute": { "type": "boolean" }
+        "targetId": { "type": "string", "description": "Id of a track or bus." },
+        "mute": { "type": "boolean", "description": "True to mute, false to take the mute off." }
       },
       "required": ["kind", "targetId", "mute"],
       "additionalProperties": false
     },
     "SetSoloCommand": {
       "type": "object",
+      "description": "Puts a track or bus in solo, or takes it out. Fails on the master. Stored, but not heard yet.",
       "properties": {
         "kind": { "const": "set_solo" },
-        "targetId": { "type": "string" },
-        "solo": { "type": "boolean" }
+        "targetId": { "type": "string", "description": "Id of a track or bus." },
+        "solo": { "type": "boolean", "description": "True for solo, false to take it off." }
       },
       "required": ["kind", "targetId", "solo"],
       "additionalProperties": false
     },
     "AddBusCommand": {
       "type": "object",
+      "description": "Adds a bus, a channel that groups tracks and other buses, at 0 dB and routed to the master. Stored, but not heard yet.",
       "properties": {
         "kind": { "const": "add_bus" },
-        "id": { "type": "string" },
-        "name": { "type": "string" }
+        "id": { "type": "string", "description": "New id: a lowercase UUID that the project does not have yet." },
+        "name": { "type": "string", "description": "Name of the bus. It cannot be empty." }
       },
       "required": ["kind", "id", "name"],
       "additionalProperties": false
     },
     "RemoveBusCommand": {
       "type": "object",
+      "description": "Removes a bus. What was routed to it goes to the master.",
       "properties": {
         "kind": { "const": "remove_bus" },
-        "busId": { "type": "string" }
+        "busId": { "type": "string", "description": "Id of the bus to remove." }
       },
       "required": ["kind", "busId"],
       "additionalProperties": false
     },
     "RouteTrackCommand": {
       "type": "object",
+      "description": "Sends a track to a bus or to the master. Stored, but not heard yet.",
       "properties": {
         "kind": { "const": "route_track" },
-        "trackId": { "type": "string" },
-        "outputId": { "type": "string" }
+        "trackId": { "type": "string", "description": "Id of the track." },
+        "outputId": { "type": "string", "description": "Id of the bus that gets the track, or `master`." }
       },
       "required": ["kind", "trackId", "outputId"],
       "additionalProperties": false
     },
     "RouteBusCommand": {
       "type": "object",
+      "description": "Sends a bus to another bus or to the master. Fails when the sound would come back to the same bus. Stored, but not heard yet.",
       "properties": {
         "kind": { "const": "route_bus" },
-        "busId": { "type": "string" },
-        "outputId": { "type": "string" }
+        "busId": { "type": "string", "description": "Id of the bus." },
+        "outputId": { "type": "string", "description": "Id of the other bus, or `master`." }
       },
       "required": ["kind", "busId", "outputId"],
       "additionalProperties": false
     },
     "AddEffectCommand": {
       "type": "object",
+      "description": "Adds an effect at the end of the chain of a track, bus or master. EffectTypes lists the types and says which ones are heard.",
       "properties": {
         "kind": { "const": "add_effect" },
-        "id": { "type": "string" },
-        "targetId": { "type": "string" },
-        "type": { "type": "string" },
-        "params": { "$ref": "#/$defs/Params" }
+        "id": { "type": "string", "description": "New id: a lowercase UUID that the project does not have yet." },
+        "targetId": { "type": "string", "description": "Id of a track or bus, or `master`. On a bus: Stored, but not heard yet." },
+        "type": { "type": "string", "description": "One of the names in EffectTypes, such as `eq3`." },
+        "params": { "$ref": "#/$defs/Params", "description": "Values by parameter name. The ones left out start at their default." }
       },
       "required": ["kind", "id", "targetId", "type", "params"],
       "additionalProperties": false
     },
     "RemoveEffectCommand": {
       "type": "object",
+      "description": "Removes an effect and its automation curves.",
       "properties": {
         "kind": { "const": "remove_effect" },
-        "targetId": { "type": "string" },
-        "effectId": { "type": "string" }
+        "targetId": { "type": "string", "description": "Id of a track or bus, or `master`. It must be the one that has the effect." },
+        "effectId": { "type": "string", "description": "Id of the effect to remove." }
       },
       "required": ["kind", "targetId", "effectId"],
       "additionalProperties": false
     },
     "ReorderEffectCommand": {
       "type": "object",
+      "description": "Moves an effect to another place in its chain. Stored, but not heard yet.",
       "properties": {
         "kind": { "const": "reorder_effect" },
-        "targetId": { "type": "string" },
-        "effectId": { "type": "string" },
-        "newIndex": { "$ref": "#/$defs/Index" }
+        "targetId": { "type": "string", "description": "Id of a track or bus, or `master`. It must be the one that has the effect." },
+        "effectId": { "type": "string", "description": "Id of the effect to move." },
+        "newIndex": { "$ref": "#/$defs/Index", "description": "Final position in the chain, from 0. It must be below the number of effects." }
       },
       "required": ["kind", "targetId", "effectId", "newIndex"],
       "additionalProperties": false
     },
     "SetEffectParamsCommand": {
       "type": "object",
+      "description": "Changes some parameters of an effect and keeps the others. Fails without any parameter, or with one that the effect does not have.",
       "properties": {
         "kind": { "const": "set_effect_params" },
-        "targetId": { "type": "string" },
-        "effectId": { "type": "string" },
-        "params": { "$ref": "#/$defs/Params" }
+        "targetId": { "type": "string", "description": "Id of a track or bus, or `master`. It must be the one that has the effect." },
+        "effectId": { "type": "string", "description": "Id of the effect." },
+        "params": { "$ref": "#/$defs/Params", "description": "New values by parameter name, at least one." }
       },
       "required": ["kind", "targetId", "effectId", "params"],
       "additionalProperties": false
     },
     "AddAutomationPointsCommand": {
       "type": "object",
+      "description": "Adds points to the curve of a parameter, or changes the value on beats that already have one. Fails on a bus and on parameters that do not accept a curve.",
       "properties": {
         "kind": { "const": "add_automation_points" },
-        "targetId": { "type": "string" },
-        "param": { "type": "string" },
+        "targetId": { "type": "string", "description": "Id of a track, or `master`." },
+        "param": { "type": "string", "description": "`volumeDb`, or `<effect id>.<parameter>` for a parameter that accepts a curve, such as `lowGainDb` of an `eq3`, on the same channel." },
         "points": {
           "type": "array",
+          "description": "At least one point, in any order, without repeating a beat.",
           "items": { "$ref": "#/$defs/AutomationPoint" }
         }
       },
@@ -368,107 +494,118 @@
     },
     "ClearAutomationCommand": {
       "type": "object",
+      "description": "Removes the whole curve of a parameter, which goes back to its fixed value.",
       "properties": {
         "kind": { "const": "clear_automation" },
-        "targetId": { "type": "string" },
-        "param": { "type": "string" }
+        "targetId": { "type": "string", "description": "Id of a track, or `master`." },
+        "param": { "type": "string", "description": "`volumeDb`, or `<effect id>.<parameter>` for a parameter that accepts a curve, such as `lowGainDb` of an `eq3`, on the same channel." }
       },
       "required": ["kind", "targetId", "param"],
       "additionalProperties": false
     },
     "SetTransitionInfoCommand": {
       "type": "object",
+      "description": "Writes down how two clips are joined, or changes that record. It does not change the sound, which comes from clips, fades and curves.",
       "properties": {
         "kind": { "const": "set_transition_info" },
-        "id": { "type": "string" },
-        "type": { "$ref": "#/$defs/TransitionType" },
-        "fromClipId": { "type": "string" },
-        "toClipId": { "type": "string" },
-        "lengthBeats": { "type": "number" }
+        "id": { "type": "string", "description": "Id of the transition to change, or a new lowercase UUID to create one." },
+        "type": { "$ref": "#/$defs/TransitionType", "description": "How the first clip gives way to the second." },
+        "fromClipId": { "type": "string", "description": "Id of the clip that goes out. A clip goes out through one transition at most." },
+        "toClipId": { "type": "string", "description": "Id of the clip that comes in. A clip comes in through one transition at most." },
+        "lengthBeats": { "type": "number", "description": "For how many beats of the outgoing song both sound: 0 in a `cut`; 2, 4 or 8 in a `fade`; more than 0 in the others." }
       },
       "required": ["kind", "id", "type", "fromClipId", "toClipId", "lengthBeats"],
       "additionalProperties": false
     },
     "RemoveTransitionInfoCommand": {
       "type": "object",
+      "description": "Removes the record of a transition. The sound stays the same.",
       "properties": {
         "kind": { "const": "remove_transition_info" },
-        "transitionId": { "type": "string" }
+        "transitionId": { "type": "string", "description": "Id of the transition to remove." }
       },
       "required": ["kind", "transitionId"],
       "additionalProperties": false
     },
     "AddToQueueCommand": {
       "type": "object",
+      "description": "Puts a song at the end of the queue. Send it in the same group as `link_queue_entry`, because an entry without media leaves the queue.",
       "properties": {
         "kind": { "const": "add_to_queue" },
-        "id": { "type": "string" },
-        "fileName": { "type": "string" }
+        "id": { "type": "string", "description": "New id: a lowercase UUID that the project does not have yet." },
+        "fileName": { "type": "string", "description": "Name of the file, without any folder." }
       },
       "required": ["kind", "id", "fileName"],
       "additionalProperties": false
     },
     "MoveInQueueCommand": {
       "type": "object",
+      "description": "Moves a song to another place in the queue.",
       "properties": {
         "kind": { "const": "move_in_queue" },
-        "entryId": { "type": "string" },
-        "afterId": { "type": "string" },
-        "fixed": { "type": "boolean" }
+        "entryId": { "type": "string", "description": "Id of the queue entry to move." },
+        "afterId": { "type": "string", "description": "Id of the entry that will be right before it. Without it, the song becomes the first of the queue." },
+        "fixed": { "type": "boolean", "description": "Whether automatic ordering must leave the song there. Without it, it is true." }
       },
       "required": ["kind", "entryId"],
       "additionalProperties": false
     },
     "RemoveFromQueueCommand": {
       "type": "object",
+      "description": "Takes a song out of the queue. Its clip stays in the mix.",
       "properties": {
         "kind": { "const": "remove_from_queue" },
-        "entryId": { "type": "string" }
+        "entryId": { "type": "string", "description": "Id of the queue entry to remove." }
       },
       "required": ["kind", "entryId"],
       "additionalProperties": false
     },
     "LinkQueueEntryCommand": {
       "type": "object",
+      "description": "Says which media and which clip belong to a song of the queue, in place of the ones before.",
       "properties": {
         "kind": { "const": "link_queue_entry" },
-        "entryId": { "type": "string" },
-        "mediaId": { "type": "string" },
-        "clipId": { "type": "string" }
+        "entryId": { "type": "string", "description": "Id of the queue entry." },
+        "mediaId": { "type": "string", "description": "Id of the media of the song." },
+        "clipId": { "type": "string", "description": "Id of the clip that plays the song. It must play this media and belong to no other entry. Without it, the entry has no clip." }
       },
       "required": ["kind", "entryId", "mediaId"],
       "additionalProperties": false
     },
     "SetQueueFixedCommand": {
       "type": "object",
+      "description": "Holds a song in its place of the queue, or lets automatic ordering move it.",
       "properties": {
         "kind": { "const": "set_queue_fixed" },
-        "entryId": { "type": "string" },
-        "fixed": { "type": "boolean" }
+        "entryId": { "type": "string", "description": "Id of the queue entry." },
+        "fixed": { "type": "boolean", "description": "True to hold the song in its place." }
       },
       "required": ["kind", "entryId", "fixed"],
       "additionalProperties": false
     },
     "SetProjectTempoCommand": {
       "type": "object",
+      "description": "Sets the tempo of the project. Clips stay on their beats and keep their own speed, so gaps or overlaps may appear.",
       "properties": {
         "kind": { "const": "set_project_tempo" },
-        "bpm": { "$ref": "#/$defs/Bpm" }
+        "bpm": { "$ref": "#/$defs/Bpm", "description": "Tempo in BPM, from 20 to 300." }
       },
       "required": ["kind", "bpm"],
       "additionalProperties": false
     },
     "SetTimeSignatureCommand": {
       "type": "object",
+      "description": "Sets how beats are grouped in bars. It does not move clips or change the sound.",
       "properties": {
         "kind": { "const": "set_time_signature" },
-        "numerator": { "$ref": "#/$defs/Numerator" },
-        "denominator": { "$ref": "#/$defs/Denominator" }
+        "numerator": { "$ref": "#/$defs/Numerator", "description": "Beats in each bar, from 1 to 32." },
+        "denominator": { "$ref": "#/$defs/Denominator", "description": "Note that counts as one beat, such as 4 for a quarter note." }
       },
       "required": ["kind", "numerator", "denominator"],
       "additionalProperties": false
     },
     "Command": {
+      "description": "An edit of the project. Each one can be undone.",
       "oneOf": [
         { "$ref": "#/$defs/AddTrackCommand" },
         { "$ref": "#/$defs/RemoveTrackCommand" },
@@ -510,20 +647,23 @@
     },
     "ExecuteRequest": {
       "type": "object",
+      "description": "Runs one command, as one undo step.",
       "properties": {
         "op": { "const": "execute" },
-        "command": { "$ref": "#/$defs/Command" }
+        "command": { "$ref": "#/$defs/Command", "description": "The command to run." }
       },
       "required": ["op", "command"],
       "additionalProperties": false
     },
     "ExecuteGroupRequest": {
       "type": "object",
+      "description": "Runs several commands as one undo step. If any of them fails, none takes effect.",
       "properties": {
         "op": { "const": "executeGroup" },
-        "label": { "type": "string" },
+        "label": { "type": "string", "description": "Text that names this undo step. It can be empty." },
         "commands": {
           "type": "array",
+          "description": "At least one command, in the order to run.",
           "items": { "$ref": "#/$defs/Command" }
         }
       },
@@ -532,15 +672,17 @@
     },
     "BeginTransactionRequest": {
       "type": "object",
+      "description": "Opens a drag: every command until `commitTransaction` goes into the same undo step. Fails when one is already open.",
       "properties": {
         "op": { "const": "beginTransaction" },
-        "label": { "type": "string" }
+        "label": { "type": "string", "description": "Text that names this undo step. It can be empty." }
       },
       "required": ["op", "label"],
       "additionalProperties": false
     },
     "CommitTransactionRequest": {
       "type": "object",
+      "description": "Closes the drag that `beginTransaction` opened. Fails when none is open.",
       "properties": {
         "op": { "const": "commitTransaction" }
       },
@@ -549,6 +691,7 @@
     },
     "UndoRequest": {
       "type": "object",
+      "description": "Undoes the last edit. Fails when there is nothing to undo and, while playing, when that edit was already heard or is about to be.",
       "properties": {
         "op": { "const": "undo" }
       },
@@ -557,6 +700,7 @@
     },
     "RedoRequest": {
       "type": "object",
+      "description": "Does again the last edit that was undone. Fails when there is nothing to redo, and may be refused while playing.",
       "properties": {
         "op": { "const": "redo" }
       },
@@ -565,6 +709,7 @@
     },
     "ReadProjectRequest": {
       "type": "object",
+      "description": "Reads the whole project.",
       "properties": {
         "op": { "const": "readProject" }
       },
@@ -573,44 +718,49 @@
     },
     "ImportJob": {
       "type": "object",
+      "description": "Brings an audio or video file into the project, converted to WAV. It creates no track or clip.",
       "properties": {
         "kind": { "const": "import_media" },
-        "path": { "type": "string" }
+        "path": { "type": "string", "description": "Absolute path of the file in the computer." }
       },
       "required": ["kind", "path"],
       "additionalProperties": false
     },
     "SelfTestJob": {
       "type": "object",
+      "description": "Does nothing useful: it only tests how jobs run, and the app refuses it in normal use.",
       "properties": {
         "kind": { "const": "self_test" },
-        "steps": { "type": "integer", "minimum": 1, "maximum": 1000 },
-        "stepMs": { "type": "integer", "minimum": 0, "maximum": 100 },
-        "fail": { "type": "boolean" }
+        "steps": { "type": "integer", "minimum": 1, "maximum": 1000, "description": "How many steps to run." },
+        "stepMs": { "type": "integer", "minimum": 0, "maximum": 100, "description": "How long each step waits, in ms." },
+        "fail": { "type": "boolean", "description": "Whether to fail at the end." }
       },
       "required": ["kind", "steps", "stepMs", "fail"],
       "additionalProperties": false
     },
     "AnalyzeJob": {
       "type": "object",
+      "description": "Analyzes a song again: beats, tempo, key and energy. The app already does it after each import.",
       "properties": {
         "kind": { "const": "analyze_media" },
-        "mediaId": { "type": "string" }
+        "mediaId": { "type": "string", "description": "Id of the media to analyze." }
       },
       "required": ["kind", "mediaId"],
       "additionalProperties": false
     },
     "StretchJob": {
       "type": "object",
+      "description": "Tries again to prepare a song at another speed, after it failed or was cancelled. Fails when no clip plays the song at that speed.",
       "properties": {
         "kind": { "const": "stretch_media" },
-        "mediaId": { "type": "string" },
-        "speed": { "type": "number" }
+        "mediaId": { "type": "string", "description": "Id of the media to prepare." },
+        "speed": { "type": "number", "description": "Speed of the clip that needs it, in times faster than the original." }
       },
       "required": ["kind", "mediaId", "speed"],
       "additionalProperties": false
     },
     "JobRequest": {
+      "description": "A long operation to start.",
       "oneOf": [
         { "$ref": "#/$defs/SelfTestJob" },
         { "$ref": "#/$defs/ImportJob" },
@@ -620,15 +770,17 @@
     },
     "StartJobRequest": {
       "type": "object",
+      "description": "Starts a long operation and answers at once with its `jobId`.",
       "properties": {
         "op": { "const": "startJob" },
-        "job": { "$ref": "#/$defs/JobRequest" }
+        "job": { "$ref": "#/$defs/JobRequest", "description": "What to do." }
       },
       "required": ["op", "job"],
       "additionalProperties": false
     },
     "ListJobsRequest": {
       "type": "object",
+      "description": "Lists the active jobs and the last 50 that ended.",
       "properties": {
         "op": { "const": "listJobs" }
       },
@@ -637,15 +789,17 @@
     },
     "CancelJobRequest": {
       "type": "object",
+      "description": "Asks a job to stop. On a job that already ended, it changes nothing.",
       "properties": {
         "op": { "const": "cancelJob" },
-        "jobId": { "type": "string" }
+        "jobId": { "type": "string", "description": "Id of the job to cancel." }
       },
       "required": ["op", "jobId"],
       "additionalProperties": false
     },
     "PlayRequest": {
       "type": "object",
+      "description": "Plays from the current position. Fails without a sound output.",
       "properties": {
         "op": { "const": "play" }
       },
@@ -654,6 +808,7 @@
     },
     "PauseRequest": {
       "type": "object",
+      "description": "Pauses and keeps the position.",
       "properties": {
         "op": { "const": "pause" }
       },
@@ -662,6 +817,7 @@
     },
     "StopRequest": {
       "type": "object",
+      "description": "Stops and goes back to the start of the project.",
       "properties": {
         "op": { "const": "stop" }
       },
@@ -670,15 +826,17 @@
     },
     "SeekRequest": {
       "type": "object",
+      "description": "Moves the playback position, and goes on playing if it was playing.",
       "properties": {
         "op": { "const": "seek" },
-        "sample": { "$ref": "#/$defs/Index" }
+        "sample": { "$ref": "#/$defs/Index", "description": "New position, in samples of the project from its start." }
       },
       "required": ["op", "sample"],
       "additionalProperties": false
     },
     "ReadTransportRequest": {
       "type": "object",
+      "description": "Reads the playback state and position.",
       "properties": {
         "op": { "const": "readTransport" }
       },
@@ -687,6 +845,7 @@
     },
     "ChooseMediaFileRequest": {
       "type": "object",
+      "description": "Opens the file window of the system. It answers when the person chooses a file, with `path`, or gives up, with `cancelled`.",
       "properties": {
         "op": { "const": "chooseMediaFile" }
       },
@@ -695,35 +854,39 @@
     },
     "SampleRange": {
       "type": "object",
+      "description": "A stretch of a media, which must end after it starts.",
       "properties": {
-        "startSample": { "$ref": "#/$defs/Index" },
-        "endSample": { "$ref": "#/$defs/Index" }
+        "startSample": { "$ref": "#/$defs/Index", "description": "First sample, counted from the start of the imported file." },
+        "endSample": { "$ref": "#/$defs/Index", "description": "First sample after the stretch." }
       },
       "required": ["startSample", "endSample"],
       "additionalProperties": false
     },
     "ReadAnalysisRequest": {
       "type": "object",
+      "description": "Reads what the app found out about a song, such as tempo and key.",
       "properties": {
         "op": { "const": "readAnalysis" },
-        "mediaId": { "type": "string" },
-        "range": { "$ref": "#/$defs/SampleRange" }
+        "mediaId": { "type": "string", "description": "Id of the media." },
+        "range": { "$ref": "#/$defs/SampleRange", "description": "Asks also for the beats, blocks and energy that start in this stretch." }
       },
       "required": ["op", "mediaId"],
       "additionalProperties": false
     },
     "ReadSpectrumRequest": {
       "type": "object",
+      "description": "Reads how loud a song is in each frequency band along the time. The first request for a song starts the measure.",
       "properties": {
         "op": { "const": "readSpectrum" },
-        "mediaId": { "type": "string" },
-        "range": { "$ref": "#/$defs/SampleRange" }
+        "mediaId": { "type": "string", "description": "Id of the media." },
+        "range": { "$ref": "#/$defs/SampleRange", "description": "Stretch to read. About 30 seconds at a time is a good size." }
       },
       "required": ["op", "mediaId", "range"],
       "additionalProperties": false
     },
     "RoomPlay": {
       "type": "object",
+      "description": "Plays the queue.",
       "properties": {
         "kind": { "const": "play" }
       },
@@ -732,6 +895,7 @@
     },
     "RoomPause": {
       "type": "object",
+      "description": "Pauses the queue.",
       "properties": {
         "kind": { "const": "pause" }
       },
@@ -740,6 +904,7 @@
     },
     "RoomNext": {
       "type": "object",
+      "description": "Changes to the next song at the next good point, a few seconds from now.",
       "properties": {
         "kind": { "const": "next" }
       },
@@ -748,6 +913,7 @@
     },
     "RoomAddSongs": {
       "type": "object",
+      "description": "Opens a window for the person to choose songs for the queue.",
       "properties": {
         "kind": { "const": "addSongs" }
       },
@@ -756,6 +922,7 @@
     },
     "RoomAddFolder": {
       "type": "object",
+      "description": "Opens a window for the person to choose a folder of songs for the queue.",
       "properties": {
         "kind": { "const": "addFolder" }
       },
@@ -764,6 +931,7 @@
     },
     "RoomAddDragged": {
       "type": "object",
+      "description": "Adds to the queue the files that the person is dragging over the window.",
       "properties": {
         "kind": { "const": "addDragged" }
       },
@@ -772,42 +940,47 @@
     },
     "RoomMoveSong": {
       "type": "object",
+      "description": "Moves a song in the queue. Fails when the song already started or is about to.",
       "properties": {
         "kind": { "const": "moveSong" },
-        "songId": { "type": "string" },
-        "afterId": { "type": "string" }
+        "songId": { "type": "string", "description": "Id of the place in the queue, not of the file, which can be there twice." },
+        "afterId": { "type": "string", "description": "Id of the song that will be right before it. Without it, the song becomes the next one." }
       },
       "required": ["kind", "songId"],
       "additionalProperties": false
     },
     "RoomRemoveSong": {
       "type": "object",
+      "description": "Takes a song out of the queue and of the mix. Fails when the song already started or is about to.",
       "properties": {
         "kind": { "const": "removeSong" },
-        "songId": { "type": "string" }
+        "songId": { "type": "string", "description": "Id of the place in the queue, not of the file, which can be there twice." }
       },
       "required": ["kind", "songId"],
       "additionalProperties": false
     },
     "RoomRetryNotice": {
       "type": "object",
+      "description": "Tries again what a notice says that went wrong.",
       "properties": {
         "kind": { "const": "retryNotice" },
-        "noticeId": { "type": "string" }
+        "noticeId": { "type": "string", "description": "Id of the notice." }
       },
       "required": ["kind", "noticeId"],
       "additionalProperties": false
     },
     "RoomDismissNotice": {
       "type": "object",
+      "description": "Closes a notice.",
       "properties": {
         "kind": { "const": "dismissNotice" },
-        "noticeId": { "type": "string" }
+        "noticeId": { "type": "string", "description": "Id of the notice." }
       },
       "required": ["kind", "noticeId"],
       "additionalProperties": false
     },
     "RoomOperation": {
+      "description": "What the person can do in the Sala, the mode that plays a queue of songs by itself.",
       "oneOf": [
         { "$ref": "#/$defs/RoomPlay" },
         { "$ref": "#/$defs/RoomPause" },
@@ -823,15 +996,17 @@
     },
     "RoomRequest": {
       "type": "object",
+      "description": "Does something in the Sala and answers with its new state.",
       "properties": {
         "op": { "const": "room" },
-        "action": { "$ref": "#/$defs/RoomOperation" }
+        "action": { "$ref": "#/$defs/RoomOperation", "description": "What to do." }
       },
       "required": ["op", "action"],
       "additionalProperties": false
     },
     "SaveProjectRequest": {
       "type": "object",
+      "description": "Saves the project where it already is, or asks the person for a place the first time. It answers when the files are on the disk.",
       "properties": {
         "op": { "const": "saveProject" }
       },
@@ -840,6 +1015,7 @@
     },
     "SaveProjectAsRequest": {
       "type": "object",
+      "description": "Asks the person for a name and a place, and saves the project there.",
       "properties": {
         "op": { "const": "saveProjectAs" }
       },
@@ -848,15 +1024,17 @@
     },
     "AnswerSaveQuestionRequest": {
       "type": "object",
+      "description": "Answers the question that the app asks before closing with changes that are not saved.",
       "properties": {
         "op": { "const": "answerSaveQuestion" },
-        "answer": { "type": "string", "enum": ["save", "discard", "cancel"] }
+        "answer": { "type": "string", "enum": ["save", "discard", "cancel"], "description": "`save` saves and closes, `discard` closes without saving, and `cancel` keeps the app open." }
       },
       "required": ["op", "answer"],
       "additionalProperties": false
     },
     "ReadRoomRequest": {
       "type": "object",
+      "description": "Reads the whole state of the Sala.",
       "properties": {
         "op": { "const": "readRoom" }
       },
@@ -864,6 +1042,7 @@
       "additionalProperties": false
     },
     "Request": {
+      "description": "Anything that the interface can ask of the engine.",
       "oneOf": [
         { "$ref": "#/$defs/ExecuteRequest" },
         { "$ref": "#/$defs/ExecuteGroupRequest" },
@@ -892,62 +1071,68 @@
     },
     "Mixer": {
       "type": "object",
+      "description": "Mixer settings of a track or bus.",
       "properties": {
-        "volumeDb": { "$ref": "#/$defs/VolumeDb" },
-        "pan": { "$ref": "#/$defs/Pan" },
-        "mute": { "type": "boolean" },
-        "solo": { "type": "boolean" },
-        "output": { "type": "string" }
+        "volumeDb": { "$ref": "#/$defs/VolumeDb", "description": "Fixed volume in dB." },
+        "pan": { "$ref": "#/$defs/Pan", "description": "Stereo position, from -1 (left) to 1 (right). Stored, but not heard yet." },
+        "mute": { "type": "boolean", "description": "Whether it is muted. Stored, but not heard yet." },
+        "solo": { "type": "boolean", "description": "Whether it is in solo. Stored, but not heard yet." },
+        "output": { "type": "string", "description": "Id of the bus where it goes, or `master`. Stored, but not heard yet." }
       },
       "required": ["volumeDb", "pan", "mute", "solo", "output"],
       "additionalProperties": false
     },
     "Effect": {
       "type": "object",
+      "description": "An effect in the chain of a track, bus or master.",
       "properties": {
-        "id": { "type": "string" },
-        "type": { "type": "string" },
-        "params": { "$ref": "#/$defs/Params" }
+        "id": { "type": "string", "description": "Id of the effect." },
+        "type": { "type": "string", "description": "Its name in EffectTypes." },
+        "params": { "$ref": "#/$defs/Params", "description": "Current values by parameter name." }
       },
       "required": ["id", "type", "params"],
       "additionalProperties": false
     },
     "MediaItem": {
       "type": "object",
+      "description": "An audio file of the project.",
       "properties": {
-        "id": { "type": "string" },
-        "path": { "type": "string" },
-        "hash": { "type": "string" },
-        "title": { "type": "string" },
-        "artist": { "type": "string" },
-        "durationSamples": { "$ref": "#/$defs/Samples" }
+        "id": { "type": "string", "description": "Id of the media." },
+        "path": { "type": "string", "description": "Path of the audio file, relative to the project folder." },
+        "hash": { "type": "string", "description": "Hash of the original file, as `sha256:` and the hexadecimal digest." },
+        "title": { "type": "string", "description": "Title of the song, when known." },
+        "artist": { "type": "string", "description": "Artist of the song, when known." },
+        "durationSamples": { "$ref": "#/$defs/Samples", "description": "Length of the audio file in samples." }
       },
       "required": ["id", "path", "hash", "durationSamples"],
       "additionalProperties": false
     },
     "Clip": {
       "type": "object",
+      "description": "A stretch of a media that plays on a track.",
       "properties": {
-        "id": { "type": "string" },
-        "mediaId": { "type": "string" },
-        "startBeat": { "type": "number" },
-        "sourceOffsetSamples": { "$ref": "#/$defs/Samples" },
-        "lengthSamples": { "$ref": "#/$defs/Samples" },
-        "fadeInBeats": { "type": "number" },
-        "fadeOutBeats": { "type": "number" },
-        "stretch": { "$ref": "#/$defs/ClipStretch" }
+        "id": { "type": "string", "description": "Id of the clip." },
+        "mediaId": { "type": "string", "description": "Id of the media that it plays." },
+        "startBeat": { "type": "number", "description": "Where the clip starts in the project, in beats from 0." },
+        "sourceOffsetSamples": { "$ref": "#/$defs/Samples", "description": "Where the clip starts reading its media, in samples from the start of the file." },
+        "lengthSamples": { "$ref": "#/$defs/Samples", "description": "How much of the media the clip uses, in samples of the file. It is heard for this divided by the speed." },
+        "fadeInBeats": { "type": "number", "description": "Length of the fade in, in beats. It is shortened when the fades do not fit in the clip." },
+        "fadeOutBeats": { "type": "number", "description": "Length of the fade out, in beats. It is shortened when the fades do not fit in the clip." },
+        "stretch": { "$ref": "#/$defs/ClipStretch", "description": "Speed of the clip. Absent at the original speed." }
       },
       "required": ["id", "mediaId", "startBeat", "sourceOffsetSamples", "lengthSamples", "fadeInBeats", "fadeOutBeats"],
       "additionalProperties": false
     },
     "Bus": {
       "type": "object",
+      "description": "A channel that groups tracks and other buses. Stored, but not heard yet.",
       "properties": {
-        "id": { "type": "string" },
-        "name": { "type": "string" },
-        "mixer": { "$ref": "#/$defs/Mixer" },
+        "id": { "type": "string", "description": "Id of the bus." },
+        "name": { "type": "string", "description": "Name of the bus." },
+        "mixer": { "$ref": "#/$defs/Mixer", "description": "Volume, pan, mute, solo and output of the bus." },
         "effects": {
           "type": "array",
+          "description": "Effects of the bus, in the order of the chain.",
           "items": { "$ref": "#/$defs/Effect" }
         }
       },
@@ -956,20 +1141,24 @@
     },
     "Track": {
       "type": "object",
+      "description": "A channel with clips.",
       "properties": {
-        "id": { "type": "string" },
-        "name": { "type": "string" },
-        "mixer": { "$ref": "#/$defs/Mixer" },
+        "id": { "type": "string", "description": "Id of the track." },
+        "name": { "type": "string", "description": "Name of the track." },
+        "mixer": { "$ref": "#/$defs/Mixer", "description": "Volume, pan, mute, solo and output of the track." },
         "effects": {
           "type": "array",
+          "description": "Effects of the track, in the order of the chain.",
           "items": { "$ref": "#/$defs/Effect" }
         },
         "clips": {
           "type": "array",
+          "description": "Clips of the track. Their order in the list is not the order in which they play.",
           "items": { "$ref": "#/$defs/Clip" }
         },
         "automation": {
           "type": "array",
+          "description": "Automation curves of the track, in alphabetical order of `param`. Absent without curves.",
           "items": { "$ref": "#/$defs/AutomationCurve" }
         }
       },
@@ -978,14 +1167,17 @@
     },
     "Master": {
       "type": "object",
+      "description": "The channel that gets the sound of all the others.",
       "properties": {
-        "volumeDb": { "$ref": "#/$defs/VolumeDb" },
+        "volumeDb": { "$ref": "#/$defs/VolumeDb", "description": "Fixed volume in dB." },
         "effects": {
           "type": "array",
+          "description": "Effects of the master, in the order of the chain.",
           "items": { "$ref": "#/$defs/Effect" }
         },
         "automation": {
           "type": "array",
+          "description": "Automation curves of the master, in alphabetical order of `param`. Absent without curves.",
           "items": { "$ref": "#/$defs/AutomationCurve" }
         }
       },
@@ -994,10 +1186,12 @@
     },
     "Tempo": {
       "type": "object",
+      "description": "Tempo and time signature of the whole project.",
       "properties": {
-        "bpm": { "$ref": "#/$defs/Bpm" },
+        "bpm": { "$ref": "#/$defs/Bpm", "description": "Tempo in BPM." },
         "timeSignature": {
           "type": "array",
+          "description": "Time signature: [beats in each bar, note that counts as one beat].",
           "prefixItems": [
             { "$ref": "#/$defs/Numerator" },
             { "$ref": "#/$defs/Denominator" }
@@ -1011,55 +1205,63 @@
     },
     "Transition": {
       "type": "object",
+      "description": "A record of how two clips are joined. The sound comes from clips, fades and curves, not from here.",
       "properties": {
-        "id": { "type": "string" },
-        "type": { "$ref": "#/$defs/TransitionType" },
-        "fromClipId": { "type": "string" },
-        "toClipId": { "type": "string" },
-        "lengthBeats": { "type": "number" }
+        "id": { "type": "string", "description": "Id of the transition." },
+        "type": { "$ref": "#/$defs/TransitionType", "description": "How the first clip gives way to the second." },
+        "fromClipId": { "type": "string", "description": "Id of the clip that goes out." },
+        "toClipId": { "type": "string", "description": "Id of the clip that comes in." },
+        "lengthBeats": { "type": "number", "description": "For how many beats of the outgoing song both sound: 0 in a `cut`; 2, 4 or 8 in a `fade`; more than 0 in the others." }
       },
       "required": ["id", "type", "fromClipId", "toClipId", "lengthBeats"],
       "additionalProperties": false
     },
     "QueueEntry": {
       "type": "object",
+      "description": "A place in the queue of the Sala. The songs that already played stay there.",
       "properties": {
-        "id": { "type": "string" },
-        "fileName": { "type": "string" },
-        "fixed": { "type": "boolean" },
-        "mediaId": { "type": "string" },
-        "clipId": { "type": "string" }
+        "id": { "type": "string", "description": "Id of the place in the queue, not of the song, which can be there twice." },
+        "fileName": { "type": "string", "description": "Name of the file, without any folder." },
+        "fixed": { "type": "boolean", "description": "Whether the person chose this place, so automatic ordering leaves the song there." },
+        "mediaId": { "type": "string", "description": "Id of the media of the song. Absent until the file is read." },
+        "clipId": { "type": "string", "description": "Id of the clip that plays the song. Absent while it is not in the mix." }
       },
       "required": ["id", "fileName", "fixed"],
       "additionalProperties": false
     },
     "ProjectSnapshot": {
       "type": "object",
+      "description": "The whole project.",
       "properties": {
-        "formatVersion": { "$ref": "#/$defs/Index" },
-        "id": { "type": "string" },
-        "name": { "type": "string" },
-        "sampleRate": { "$ref": "#/$defs/Index" },
-        "tempo": { "$ref": "#/$defs/Tempo" },
+        "formatVersion": { "$ref": "#/$defs/Index", "description": "Version of the project format." },
+        "id": { "type": "string", "description": "Id of the project." },
+        "name": { "type": "string", "description": "Name kept in the project." },
+        "sampleRate": { "$ref": "#/$defs/Index", "description": "Sample rate of the project, in Hz." },
+        "tempo": { "$ref": "#/$defs/Tempo", "description": "Tempo and time signature." },
         "media": {
           "type": "array",
+          "description": "Audio files of the project.",
           "items": { "$ref": "#/$defs/MediaItem" }
         },
         "tracks": {
           "type": "array",
+          "description": "Tracks, in order.",
           "items": { "$ref": "#/$defs/Track" }
         },
         "buses": {
           "type": "array",
+          "description": "Buses. Stored, but not heard yet.",
           "items": { "$ref": "#/$defs/Bus" }
         },
-        "master": { "$ref": "#/$defs/Master" },
+        "master": { "$ref": "#/$defs/Master", "description": "The master channel." },
         "transitions": {
           "type": "array",
+          "description": "Records of the transitions. Absent without any.",
           "items": { "$ref": "#/$defs/Transition" }
         },
         "queue": {
           "type": "array",
+          "description": "Songs of the Sala, in the order in which they play, also the ones already heard. Absent without any.",
           "items": { "$ref": "#/$defs/QueueEntry" }
         }
       },
@@ -1068,6 +1270,7 @@
     },
     "ErrorCode": {
       "type": "string",
+      "description": "Why something was refused or failed, for a program to check.",
       "enum": [
         "InvalidId",
         "DuplicateId",
@@ -1105,69 +1308,77 @@
     },
     "CommandError": {
       "type": "object",
+      "description": "Why something was refused or failed.",
       "properties": {
-        "code": { "$ref": "#/$defs/ErrorCode" },
-        "path": { "type": "string" },
-        "message": { "type": "string" }
+        "code": { "$ref": "#/$defs/ErrorCode", "description": "The kind of error." },
+        "path": { "type": "string", "description": "Field of the request with the problem, such as `command.volumeDb`, or `$` for the whole request." },
+        "message": { "type": "string", "description": "Explanation in words. In the Sala and when saving, it is in Portuguese and ready to show." }
       },
       "required": ["code", "path", "message"],
       "additionalProperties": false
     },
     "Channel": {
       "type": "object",
+      "description": "A track or bus without what it contains.",
       "properties": {
-        "id": { "type": "string" },
-        "name": { "type": "string" },
-        "mixer": { "$ref": "#/$defs/Mixer" }
+        "id": { "type": "string", "description": "Id of the track or bus." },
+        "name": { "type": "string", "description": "Name of the track or bus." },
+        "mixer": { "$ref": "#/$defs/Mixer", "description": "Volume, pan, mute, solo and output." }
       },
       "required": ["id", "name", "mixer"],
       "additionalProperties": false
     },
     "ChangedMedia": {
       "type": "object",
+      "description": "A media that is new, changed or moved.",
       "properties": {
-        "index": { "$ref": "#/$defs/Index" },
-        "item": { "$ref": "#/$defs/MediaItem" }
+        "index": { "$ref": "#/$defs/Index", "description": "Position in its list after the change, from 0." },
+        "item": { "$ref": "#/$defs/MediaItem", "description": "The whole media." }
       },
       "required": ["index", "item"],
       "additionalProperties": false
     },
     "ChangedChannel": {
       "type": "object",
+      "description": "A track or bus that is new, changed or moved.",
       "properties": {
-        "index": { "$ref": "#/$defs/Index" },
-        "item": { "$ref": "#/$defs/Channel" }
+        "index": { "$ref": "#/$defs/Index", "description": "Position in its list after the change, from 0." },
+        "item": { "$ref": "#/$defs/Channel", "description": "The track or bus, without what it contains." }
       },
       "required": ["index", "item"],
       "additionalProperties": false
     },
     "ChangedEffect": {
       "type": "object",
+      "description": "An effect that is new, changed or moved.",
       "properties": {
-        "targetId": { "type": "string" },
-        "index": { "$ref": "#/$defs/Index" },
-        "item": { "$ref": "#/$defs/Effect" }
+        "targetId": { "type": "string", "description": "Id of the track or bus that has the effect, or `master`." },
+        "index": { "$ref": "#/$defs/Index", "description": "Position in its list after the change, from 0." },
+        "item": { "$ref": "#/$defs/Effect", "description": "The whole effect." }
       },
       "required": ["targetId", "index", "item"],
       "additionalProperties": false
     },
     "ChangedClip": {
       "type": "object",
+      "description": "A clip that is new, changed or moved.",
       "properties": {
-        "trackId": { "type": "string" },
-        "index": { "$ref": "#/$defs/Index" },
-        "item": { "$ref": "#/$defs/Clip" }
+        "trackId": { "type": "string", "description": "Id of the track that has the clip." },
+        "index": { "$ref": "#/$defs/Index", "description": "Position in its list after the change, from 0." },
+        "item": { "$ref": "#/$defs/Clip", "description": "The whole clip." }
       },
       "required": ["trackId", "index", "item"],
       "additionalProperties": false
     },
     "ChangedCurve": {
       "type": "object",
+      "description": "An automation curve that changed.",
       "properties": {
-        "targetId": { "type": "string" },
-        "param": { "type": "string" },
+        "targetId": { "type": "string", "description": "Id of the track that has the curve, or `master`." },
+        "param": { "type": "string", "description": "`volumeDb`, or `<effect id>.<parameter>` for a parameter that accepts a curve, such as `lowGainDb` of an `eq3`, on the same channel." },
         "points": {
           "type": "array",
+          "description": "All the points, in order of beat. Empty when the curve is gone.",
           "items": { "$ref": "#/$defs/AutomationPoint" }
         }
       },
@@ -1176,61 +1387,73 @@
     },
     "ChangedTransition": {
       "type": "object",
+      "description": "A transition that is new, changed or moved.",
       "properties": {
-        "index": { "$ref": "#/$defs/Index" },
-        "item": { "$ref": "#/$defs/Transition" }
+        "index": { "$ref": "#/$defs/Index", "description": "Position in its list after the change, from 0." },
+        "item": { "$ref": "#/$defs/Transition", "description": "The whole transition." }
       },
       "required": ["index", "item"],
       "additionalProperties": false
     },
     "ChangedQueueEntry": {
       "type": "object",
+      "description": "A queue entry that is new, changed or moved.",
       "properties": {
-        "index": { "$ref": "#/$defs/Index" },
-        "item": { "$ref": "#/$defs/QueueEntry" }
+        "index": { "$ref": "#/$defs/Index", "description": "Position in its list after the change, from 0." },
+        "item": { "$ref": "#/$defs/QueueEntry", "description": "The whole queue entry." }
       },
       "required": ["index", "item"],
       "additionalProperties": false
     },
     "ProjectChanges": {
       "type": "object",
+      "description": "What changed since the revision right before. Take out `removed` first, and then put each item in its place.",
       "properties": {
         "removed": {
           "type": "array",
+          "description": "Ids of what left the project. What was inside a removed track or bus leaves with it and is not listed.",
           "items": { "type": "string" }
         },
-        "tempo": { "$ref": "#/$defs/Tempo" },
-        "masterVolumeDb": { "$ref": "#/$defs/VolumeDb" },
+        "tempo": { "$ref": "#/$defs/Tempo", "description": "New tempo and time signature. Absent when they did not change." },
+        "masterVolumeDb": { "$ref": "#/$defs/VolumeDb", "description": "New fixed volume of the master in dB. Absent when it did not change." },
         "media": {
           "type": "array",
+          "description": "Media that changed.",
           "items": { "$ref": "#/$defs/ChangedMedia" }
         },
         "tracks": {
           "type": "array",
+          "description": "Tracks that changed, without what they contain.",
           "items": { "$ref": "#/$defs/ChangedChannel" }
         },
         "buses": {
           "type": "array",
+          "description": "Buses that changed, without what they contain.",
           "items": { "$ref": "#/$defs/ChangedChannel" }
         },
         "effects": {
           "type": "array",
+          "description": "Effects that changed.",
           "items": { "$ref": "#/$defs/ChangedEffect" }
         },
         "clips": {
           "type": "array",
+          "description": "Clips that changed.",
           "items": { "$ref": "#/$defs/ChangedClip" }
         },
         "curves": {
           "type": "array",
+          "description": "Automation curves that changed.",
           "items": { "$ref": "#/$defs/ChangedCurve" }
         },
         "transitions": {
           "type": "array",
+          "description": "Transitions that changed.",
           "items": { "$ref": "#/$defs/ChangedTransition" }
         },
         "queue": {
           "type": "array",
+          "description": "Queue entries that changed.",
           "items": { "$ref": "#/$defs/ChangedQueueEntry" }
         }
       },
@@ -1239,76 +1462,86 @@
     },
     "ChangeEvent": {
       "type": "object",
+      "description": "Tells that the project changed. A group, an undo or a redo is a single event.",
       "properties": {
-        "projectId": { "type": "string" },
-        "revision": { "$ref": "#/$defs/Index" },
-        "canUndo": { "type": "boolean" },
-        "canRedo": { "type": "boolean" },
+        "projectId": { "type": "string", "description": "Id of the project." },
+        "revision": { "$ref": "#/$defs/Index", "description": "Number of this state of the project. It grows by 1 with each change." },
+        "canUndo": { "type": "boolean", "description": "Whether there is an edit to undo." },
+        "canRedo": { "type": "boolean", "description": "Whether there is an edit to redo." },
         "affectedIds": {
           "type": "array",
+          "description": "Ids of what the edit touched. `master` stands for the master.",
           "items": { "type": "string" }
         },
-        "changes": { "$ref": "#/$defs/ProjectChanges" }
+        "changes": { "$ref": "#/$defs/ProjectChanges", "description": "What changed. Absent when it would be too long: then read the project again." }
       },
       "required": ["projectId", "revision", "canUndo", "canRedo", "affectedIds"],
       "additionalProperties": false
     },
     "JobKind": {
       "type": "string",
+      "description": "What a job does. The app starts `measure_media` by itself, and nobody can ask for it.",
       "enum": ["self_test", "import_media", "analyze_media", "stretch_media", "measure_media"]
     },
     "JobState": {
       "type": "string",
+      "description": "Where a job is. It ends once, as `done`, `failed` or `cancelled`.",
       "enum": ["queued", "running", "done", "failed", "cancelled"]
     },
     "ImportResult": {
       "type": "object",
+      "description": "What an import brought.",
       "properties": {
         "kind": { "const": "import_media" },
-        "mediaId": { "type": "string" },
-        "warning": { "type": "string" }
+        "mediaId": { "type": "string", "description": "Id of the new media in the project." },
+        "warning": { "type": "string", "description": "Warning in Portuguese for the person, when only part of the audio could be read. Empty without one." }
       },
       "required": ["kind", "mediaId", "warning"],
       "additionalProperties": false
     },
     "SelfTestResult": {
       "type": "object",
+      "description": "What a self-test did.",
       "properties": {
         "kind": { "const": "self_test" },
-        "steps": { "$ref": "#/$defs/Index" }
+        "steps": { "$ref": "#/$defs/Index", "description": "How many steps it ran." }
       },
       "required": ["kind", "steps"],
       "additionalProperties": false
     },
     "AnalyzeJobResult": {
       "type": "object",
+      "description": "What was analyzed. Read the analysis with `readAnalysis`.",
       "properties": {
         "kind": { "const": "analyze_media" },
-        "mediaId": { "type": "string" }
+        "mediaId": { "type": "string", "description": "Id of the media." }
       },
       "required": ["kind", "mediaId"],
       "additionalProperties": false
     },
     "StretchJobResult": {
       "type": "object",
+      "description": "What was prepared to play at another speed.",
       "properties": {
         "kind": { "const": "stretch_media" },
-        "mediaId": { "type": "string" },
-        "speed": { "type": "number" }
+        "mediaId": { "type": "string", "description": "Id of the media." },
+        "speed": { "type": "number", "description": "Speed that was prepared, in times faster than the original." }
       },
       "required": ["kind", "mediaId", "speed"],
       "additionalProperties": false
     },
     "MeasureJobResult": {
       "type": "object",
+      "description": "What was measured for the bars of the Sala. Read it with `readSpectrum`.",
       "properties": {
         "kind": { "const": "measure_media" },
-        "mediaId": { "type": "string" }
+        "mediaId": { "type": "string", "description": "Id of the media." }
       },
       "required": ["kind", "mediaId"],
       "additionalProperties": false
     },
     "JobResult": {
+      "description": "What a job brought when it ended well.",
       "oneOf": [
         { "$ref": "#/$defs/SelfTestResult" },
         { "$ref": "#/$defs/ImportResult" },
@@ -1319,75 +1552,83 @@
     },
     "JobSubject": {
       "type": "object",
+      "description": "The song that a job works on.",
       "properties": {
-        "mediaId": { "type": "string" },
-        "speed": { "type": "number" }
+        "mediaId": { "type": "string", "description": "Id of the media." },
+        "speed": { "type": "number", "description": "Speed that is being prepared, in times faster than the original. Only in `stretch_media`." }
       },
       "required": ["mediaId"],
       "additionalProperties": false
     },
     "Job": {
       "type": "object",
+      "description": "A long operation, such as an import.",
       "properties": {
-        "id": { "type": "string" },
-        "revision": { "$ref": "#/$defs/Index" },
-        "kind": { "$ref": "#/$defs/JobKind" },
-        "subject": { "$ref": "#/$defs/JobSubject" },
-        "state": { "$ref": "#/$defs/JobState" },
-        "cancellable": { "type": "boolean" },
-        "progress": { "type": "number", "minimum": 0, "maximum": 1 },
-        "result": { "$ref": "#/$defs/JobResult" },
-        "error": { "$ref": "#/$defs/CommandError" }
+        "id": { "type": "string", "description": "Id of the job." },
+        "revision": { "$ref": "#/$defs/Index", "description": "Grows with each change of any job. It has nothing to do with the revision of the project." },
+        "kind": { "$ref": "#/$defs/JobKind", "description": "What the job does." },
+        "subject": { "$ref": "#/$defs/JobSubject", "description": "The song that it works on. Only in `stretch_media` and `measure_media`." },
+        "state": { "$ref": "#/$defs/JobState", "description": "Where the job is." },
+        "cancellable": { "type": "boolean", "description": "Whether cancelling still has an effect." },
+        "progress": { "type": "number", "minimum": 0, "maximum": 1, "description": "How much is done, from 0 to 1. Absent while unknown." },
+        "result": { "$ref": "#/$defs/JobResult", "description": "What it brought. Only in `done`." },
+        "error": { "$ref": "#/$defs/CommandError", "description": "Why it failed. Only in `failed`." }
       },
       "required": ["id", "revision", "kind", "state", "cancellable"],
       "additionalProperties": false
     },
     "TransportState": {
       "type": "string",
+      "description": "Whether the project is playing.",
       "enum": ["stopped", "playing", "paused"]
     },
     "TransportStatus": {
       "type": "object",
+      "description": "State of the playback.",
       "properties": {
-        "state": { "$ref": "#/$defs/TransportState" },
-        "sample": { "$ref": "#/$defs/Index" },
-        "sampleRate": { "$ref": "#/$defs/Index" },
-        "output": { "type": "string", "enum": ["ready", "unavailable"] }
+        "state": { "$ref": "#/$defs/TransportState", "description": "Whether it is playing." },
+        "sample": { "$ref": "#/$defs/Index", "description": "Next sample to play, counted from the start of the project." },
+        "sampleRate": { "$ref": "#/$defs/Index", "description": "Sample rate of the project, in Hz." },
+        "output": { "type": "string", "enum": ["ready", "unavailable"], "description": "Whether there is a sound output. Without one, `play` fails." }
       },
       "required": ["state", "sample", "sampleRate", "output"],
       "additionalProperties": false
     },
     "SongKey": {
       "type": "object",
+      "description": "Musical key of a song.",
       "properties": {
-        "tonic": { "type": "string", "enum": ["C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B"] },
-        "mode": { "type": "string", "enum": ["major", "minor"] },
-        "camelot": { "type": "string" },
+        "tonic": { "type": "string", "enum": ["C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B"], "description": "Main note of the key." },
+        "mode": { "type": "string", "enum": ["major", "minor"], "description": "Whether the key is major or minor." },
+        "camelot": { "type": "string", "description": "The key in the Camelot wheel, such as `8A`." },
         "matches": {
           "type": "array",
+          "description": "Camelot codes of the keys that mix well with this one, itself included.",
           "items": { "type": "string" }
         },
-        "agreement": { "type": "number", "minimum": 0, "maximum": 1 }
+        "agreement": { "type": "number", "minimum": 0, "maximum": 1, "description": "How much of the song confirms the key, from 0 to 1. Absent in songs too short to compare." }
       },
       "required": ["tonic", "mode", "camelot", "matches"],
       "additionalProperties": false
     },
     "AnalysisSummary": {
       "type": "object",
+      "description": "What the app found out about a whole song.",
       "properties": {
-        "sampleRate": { "$ref": "#/$defs/Index" },
-        "durationSamples": { "$ref": "#/$defs/Index" },
-        "bpm": { "type": "number", "minimum": 0 },
-        "beatsPerBar": { "$ref": "#/$defs/Index" },
-        "beatPattern": { "type": "string", "enum": ["steady", "tempo_changes", "long_gap", "no_clear_beat"] },
-        "steadyShare": { "type": "number", "minimum": 0, "maximum": 1 },
-        "key": { "$ref": "#/$defs/SongKey" }
+        "sampleRate": { "$ref": "#/$defs/Index", "description": "Sample rate of the imported file, in Hz." },
+        "durationSamples": { "$ref": "#/$defs/Index", "description": "Length of the imported file in samples." },
+        "bpm": { "type": "number", "minimum": 0, "description": "Tempo of the song in BPM, at its original speed. Absent without a beat to measure." },
+        "beatsPerBar": { "$ref": "#/$defs/Index", "description": "How many beats each bar has. Absent when it is not clear." },
+        "beatPattern": { "type": "string", "enum": ["steady", "tempo_changes", "long_gap", "no_clear_beat"], "description": "How far to trust the beat: `steady`, `tempo_changes`, `long_gap` (steady, with a long stretch out of it) or `no_clear_beat`." },
+        "steadyShare": { "type": "number", "minimum": 0, "maximum": 1, "description": "How much of the song keeps the main tempo, from 0 to 1." },
+        "key": { "$ref": "#/$defs/SongKey", "description": "Musical key. Absent when none was found." }
       },
       "required": ["sampleRate", "durationSamples", "beatPattern", "steadyShare"],
       "additionalProperties": false
     },
     "BeatBlock": {
       "type": "array",
+      "description": "A block of beats: [first sample, first sample after it], in the imported file.",
       "prefixItems": [
         { "$ref": "#/$defs/Index" },
         { "$ref": "#/$defs/Index" }
@@ -1397,6 +1638,7 @@
     },
     "EnergyPoint": {
       "type": "array",
+      "description": "Energy of a window of 500 ms: [first sample in the imported file, RMS level in dBFS].",
       "prefixItems": [
         { "$ref": "#/$defs/Index" },
         { "type": "number" }
@@ -1406,29 +1648,36 @@
     },
     "AnalysisDetail": {
       "type": "object",
+      "description": "What starts inside the stretch that was asked for. Positions are in samples of the imported file.",
       "properties": {
         "beats": {
           "type": "array",
+          "description": "Position of each beat, in samples.",
           "items": { "$ref": "#/$defs/Index" }
         },
         "downbeats": {
           "type": "array",
+          "description": "Position of the first beat of each bar, in samples.",
           "items": { "$ref": "#/$defs/Index" }
         },
         "blocks8": {
           "type": "array",
+          "description": "Blocks of 8 beats. Empty unless the song has 4 beats in each bar.",
           "items": { "$ref": "#/$defs/BeatBlock" }
         },
         "blocks16": {
           "type": "array",
+          "description": "Blocks of 16 beats. Empty unless the song has 4 beats in each bar.",
           "items": { "$ref": "#/$defs/BeatBlock" }
         },
         "blocks32": {
           "type": "array",
+          "description": "Blocks of 32 beats. Empty unless the song has 4 beats in each bar.",
           "items": { "$ref": "#/$defs/BeatBlock" }
         },
         "energy": {
           "type": "array",
+          "description": "Energy along the time, one point for each 500 ms.",
           "items": { "$ref": "#/$defs/EnergyPoint" }
         }
       },
@@ -1437,111 +1686,122 @@
     },
     "SongAnalysis": {
       "type": "object",
+      "description": "The analysis of a song and how far it is.",
       "properties": {
-        "mediaId": { "type": "string" },
-        "state": { "type": "string", "enum": ["none", "pending", "ready", "failed"] },
-        "jobId": { "type": "string" },
-        "error": { "$ref": "#/$defs/CommandError" },
-        "summary": { "$ref": "#/$defs/AnalysisSummary" },
-        "detail": { "$ref": "#/$defs/AnalysisDetail" }
+        "mediaId": { "type": "string", "description": "Id of the media." },
+        "state": { "type": "string", "enum": ["none", "pending", "ready", "failed"], "description": "`pending` is on its way, and `none` was cancelled or never started." },
+        "jobId": { "type": "string", "description": "Id of the job to follow or cancel. Only in `pending`." },
+        "error": { "$ref": "#/$defs/CommandError", "description": "Why it failed. Only in `failed`." },
+        "summary": { "$ref": "#/$defs/AnalysisSummary", "description": "What was found out about the whole song. Only in `ready`." },
+        "detail": { "$ref": "#/$defs/AnalysisDetail", "description": "Beats, blocks and energy of the stretch. Only in `ready`, when the request has `range`." }
       },
       "required": ["mediaId", "state"],
       "additionalProperties": false
     },
     "SongSpectrum": {
       "type": "object",
+      "description": "How loud the original file of a song is in each frequency band along the time.",
       "properties": {
-        "mediaId": { "type": "string" },
-        "state": { "type": "string", "enum": ["none", "pending", "ready"] },
-        "stepsPerSecond": { "type": "number" },
-        "firstStep": { "$ref": "#/$defs/Index" },
+        "mediaId": { "type": "string", "description": "Id of the media." },
+        "state": { "type": "string", "enum": ["none", "pending", "ready"], "description": "`pending` is on its way, and `none` could not be measured. The other fields only come in `ready`." },
+        "stepsPerSecond": { "type": "number", "description": "How many steps each second of the song has." },
+        "firstStep": { "$ref": "#/$defs/Index", "description": "Number of the first step in the answer. Step n is the sound around second n / `stepsPerSecond` of the file." },
         "edgesHz": {
           "type": "array",
+          "description": "Edges of the bands, in Hz. Band b goes from edge b to edge b + 1.",
           "items": { "type": "number" }
         },
-        "unitDb": { "type": "number" },
-        "levels": { "type": "string" }
+        "unitDb": { "type": "number", "description": "How many dB each unit of `levels` is worth." },
+        "levels": { "type": "string", "description": "One byte for each band, from low to high, step after step, in base64. The byte times `unitDb` is the level above silence." }
       },
       "required": ["mediaId", "state"],
       "additionalProperties": false
     },
     "RoomSong": {
       "type": "object",
+      "description": "A song in the Sala.",
       "properties": {
-        "id": { "type": "string" },
-        "name": { "type": "string" },
-        "artist": { "type": "string" },
-        "seconds": { "type": "number", "minimum": 0 },
-        "bpm": { "type": "number", "minimum": 0 }
+        "id": { "type": "string", "description": "Id of the place in the queue, not of the file, which can be there twice." },
+        "name": { "type": "string", "description": "Title of the song, or its file name without a title." },
+        "artist": { "type": "string", "description": "Artist of the song, when known." },
+        "seconds": { "type": "number", "minimum": 0, "description": "Length of the song in seconds. Absent until the file is read." },
+        "bpm": { "type": "number", "minimum": 0, "description": "Tempo of the song in BPM. Absent while unknown or without a clear beat." }
       },
       "required": ["id", "name"],
       "additionalProperties": false
     },
     "RoomSongReading": {
       "type": "object",
+      "description": "Present while the file of the song is being read. The app reads one at a time.",
       "properties": {
-        "progress": { "type": "number", "minimum": 0, "maximum": 1 }
+        "progress": { "type": "number", "minimum": 0, "maximum": 1, "description": "How much was read, from 0 to 1. Absent while unknown." }
       },
       "required": [],
       "additionalProperties": false
     },
     "RoomQueuedSong": {
       "type": "object",
+      "description": "A song that is still to come.",
       "properties": {
-        "id": { "type": "string" },
-        "name": { "type": "string" },
-        "artist": { "type": "string" },
-        "seconds": { "type": "number", "minimum": 0 },
-        "bpm": { "type": "number", "minimum": 0 },
-        "ready": { "type": "boolean" },
-        "blocked": { "type": "string" },
-        "reading": { "$ref": "#/$defs/RoomSongReading" }
+        "id": { "type": "string", "description": "Id of the place in the queue, not of the file, which can be there twice." },
+        "name": { "type": "string", "description": "Title of the song, or its file name without a title." },
+        "artist": { "type": "string", "description": "Artist of the song, when known." },
+        "seconds": { "type": "number", "minimum": 0, "description": "Length of the song in seconds. Absent until the file is read." },
+        "bpm": { "type": "number", "minimum": 0, "description": "Tempo of the song in BPM. Absent while unknown or without a clear beat." },
+        "ready": { "type": "boolean", "description": "Whether it can play as soon as its turn comes." },
+        "blocked": { "type": "string", "description": "Why it cannot be moved or removed now, in Portuguese for the person. Absent when it can." },
+        "reading": { "$ref": "#/$defs/RoomSongReading", "description": "Present while its file is being read." }
       },
       "required": ["id", "name", "ready"],
       "additionalProperties": false
     },
     "RoomReading": {
       "type": "object",
+      "description": "How much of a file was read, sent between two states of the Sala.",
       "properties": {
-        "revision": { "$ref": "#/$defs/Index" },
-        "songId": { "type": "string" },
-        "progress": { "type": "number", "minimum": 0, "maximum": 1 }
+        "revision": { "$ref": "#/$defs/Index", "description": "Revision of the state of the Sala that this belongs to. Ignore it for any other state." },
+        "songId": { "type": "string", "description": "Id of the song that is being read." },
+        "progress": { "type": "number", "minimum": 0, "maximum": 1, "description": "How much was read, from 0 to 1." }
       },
       "required": ["revision", "songId", "progress"],
       "additionalProperties": false
     },
     "RoomMix": {
       "type": "object",
+      "description": "The change of songs that is happening now.",
       "properties": {
-        "to": { "$ref": "#/$defs/RoomSong" },
-        "type": { "$ref": "#/$defs/TransitionType" },
-        "startSample": { "$ref": "#/$defs/Index" },
-        "endSample": { "$ref": "#/$defs/Index" }
+        "to": { "$ref": "#/$defs/RoomSong", "description": "The song that comes in." },
+        "type": { "$ref": "#/$defs/TransitionType", "description": "How one song gives way to the other." },
+        "startSample": { "$ref": "#/$defs/Index", "description": "Where the change starts, in samples of the project." },
+        "endSample": { "$ref": "#/$defs/Index", "description": "Where the change ends, in samples of the project, not included." }
       },
       "required": ["to", "type", "startSample", "endSample"],
       "additionalProperties": false
     },
     "RoomPlayback": {
       "type": "object",
+      "description": "The song that plays, or the first that will play.",
       "properties": {
-        "state": { "$ref": "#/$defs/TransportState" },
-        "song": { "$ref": "#/$defs/RoomSong" },
-        "startSample": { "$ref": "#/$defs/Index" },
-        "endSample": { "$ref": "#/$defs/Index" },
-        "changeSample": { "$ref": "#/$defs/Index" },
-        "mix": { "$ref": "#/$defs/RoomMix" }
+        "state": { "$ref": "#/$defs/TransportState", "description": "Whether it is playing." },
+        "song": { "$ref": "#/$defs/RoomSong", "description": "The song. During a change, it is the one that goes out." },
+        "startSample": { "$ref": "#/$defs/Index", "description": "Where the song starts, in samples of the project." },
+        "endSample": { "$ref": "#/$defs/Index", "description": "Where the song stops being heard, in samples of the project, not included. It can be before the end of the file." },
+        "changeSample": { "$ref": "#/$defs/Index", "description": "Where the change to the next song starts, in samples of the project. The same as endSample when there is no next song." },
+        "mix": { "$ref": "#/$defs/RoomMix", "description": "The change to the next song. Only while it happens." }
       },
       "required": ["state", "song", "startSample", "endSample", "changeSample"],
       "additionalProperties": false
     },
     "RoomNotice": {
       "type": "object",
+      "description": "A notice for the person.",
       "properties": {
-        "id": { "type": "string" },
-        "tone": { "type": "string", "enum": ["info", "warning", "error"] },
-        "text": { "type": "string" },
+        "id": { "type": "string", "description": "Id of the notice." },
+        "tone": { "type": "string", "enum": ["info", "warning", "error"], "description": "How serious it is." },
+        "text": { "type": "string", "description": "What to show, in Portuguese." },
         "actions": {
           "type": "array",
+          "description": "What the person can do about it.",
           "items": { "type": "string", "enum": ["retry", "dismiss"] }
         }
       },
@@ -1550,43 +1810,49 @@
     },
     "RoomBlocked": {
       "type": "object",
+      "description": "Why each action cannot happen now. Without a reason, it can.",
       "properties": {
-        "play": { "type": "string" },
-        "next": { "type": "string" },
-        "undo": { "type": "string" },
-        "redo": { "type": "string" }
+        "play": { "type": "string", "description": "Why it cannot play now, in Portuguese for the person. Absent when it can." },
+        "next": { "type": "string", "description": "Why it cannot change to the next song now, in Portuguese for the person. Absent when it can." },
+        "undo": { "type": "string", "description": "Why it cannot undo now, in Portuguese for the person. Absent when it can." },
+        "redo": { "type": "string", "description": "Why it cannot redo now, in Portuguese for the person. Absent when it can." }
       },
       "required": [],
       "additionalProperties": false
     },
     "RoomProject": {
       "type": "object",
+      "description": "Whether the project is saved.",
       "properties": {
-        "name": { "type": "string" },
-        "unsaved": { "type": "boolean" },
-        "saving": { "type": "boolean" },
-        "asking": { "const": true }
+        "name": { "type": "string", "description": "Name of the project folder. Absent while it was never saved." },
+        "unsaved": { "type": "boolean", "description": "Whether closing now would lose something." },
+        "saving": { "type": "boolean", "description": "Whether the files are being written now." },
+        "asking": { "const": true, "description": "Present while the app waits for `answerSaveQuestion` before closing." }
       },
       "required": ["unsaved", "saving"],
       "additionalProperties": false
     },
     "RoomStatus": {
       "type": "object",
+      "description": "Everything that the screen of the Sala shows. The playback position is not here: read it with `readTransport`.",
       "properties": {
-        "revision": { "$ref": "#/$defs/Index" },
-        "project": { "$ref": "#/$defs/RoomProject" },
-        "blocked": { "$ref": "#/$defs/RoomBlocked" },
-        "playback": { "$ref": "#/$defs/RoomPlayback" },
+        "revision": { "$ref": "#/$defs/Index", "description": "Grows with each change of this state. It has nothing to do with the revision of the project." },
+        "project": { "$ref": "#/$defs/RoomProject", "description": "Name of the project and whether it is saved. Absent when the app cannot save." },
+        "blocked": { "$ref": "#/$defs/RoomBlocked", "description": "What cannot happen now, and why." },
+        "playback": { "$ref": "#/$defs/RoomPlayback", "description": "What is playing. Absent while no song is ready." },
         "played": {
           "type": "array",
+          "description": "Songs that played before this one, the latest at the end. Absent without any.",
           "items": { "$ref": "#/$defs/RoomSong" }
         },
         "queue": {
           "type": "array",
+          "description": "Songs that are still to come, in order.",
           "items": { "$ref": "#/$defs/RoomQueuedSong" }
         },
         "notices": {
           "type": "array",
+          "description": "Notices for the person.",
           "items": { "$ref": "#/$defs/RoomNotice" }
         }
       },
@@ -1595,41 +1861,45 @@
     },
     "Success": {
       "type": "object",
+      "description": "The request was accepted. Besides the first fields, it only brings what was asked for.",
       "properties": {
         "ok": { "const": true },
-        "revision": { "$ref": "#/$defs/Index" },
-        "canUndo": { "type": "boolean" },
-        "canRedo": { "type": "boolean" },
-        "project": { "$ref": "#/$defs/ProjectSnapshot" },
-        "jobId": { "type": "string" },
+        "revision": { "$ref": "#/$defs/Index", "description": "Number of the current state of the project. It grows by 1 with each change." },
+        "canUndo": { "type": "boolean", "description": "Whether there is an edit to undo." },
+        "canRedo": { "type": "boolean", "description": "Whether there is an edit to redo." },
+        "project": { "$ref": "#/$defs/ProjectSnapshot", "description": "The whole project, for `readProject`." },
+        "jobId": { "type": "string", "description": "Id of the job that started, for `startJob`." },
         "jobs": {
           "type": "array",
+          "description": "Active jobs and the last 50 that ended, for `listJobs`.",
           "items": { "$ref": "#/$defs/Job" }
         },
-        "jobsRevision": { "$ref": "#/$defs/Index" },
-        "transport": { "$ref": "#/$defs/TransportStatus" },
-        "analysis": { "$ref": "#/$defs/SongAnalysis" },
-        "spectrum": { "$ref": "#/$defs/SongSpectrum" },
-        "room": { "$ref": "#/$defs/RoomStatus" },
-        "path": { "type": "string" },
-        "cancelled": { "const": true }
+        "jobsRevision": { "$ref": "#/$defs/Index", "description": "Revision of the list of jobs, for `listJobs`." },
+        "transport": { "$ref": "#/$defs/TransportStatus", "description": "State of the playback, for the playback requests." },
+        "analysis": { "$ref": "#/$defs/SongAnalysis", "description": "The analysis, for `readAnalysis`." },
+        "spectrum": { "$ref": "#/$defs/SongSpectrum", "description": "The levels, for `readSpectrum`." },
+        "room": { "$ref": "#/$defs/RoomStatus", "description": "The new state of the Sala, for the requests of the Sala and for saving." },
+        "path": { "type": "string", "description": "Absolute path of the file that the person chose, for `chooseMediaFile`." },
+        "cancelled": { "const": true, "description": "Present when the person gave up, so nothing changed." }
       },
       "required": ["ok", "revision", "canUndo", "canRedo"],
       "additionalProperties": false
     },
     "Failure": {
       "type": "object",
+      "description": "The request was refused, and the project did not change.",
       "properties": {
         "ok": { "const": false },
-        "revision": { "$ref": "#/$defs/Index" },
-        "canUndo": { "type": "boolean" },
-        "canRedo": { "type": "boolean" },
-        "error": { "$ref": "#/$defs/CommandError" }
+        "revision": { "$ref": "#/$defs/Index", "description": "Number of the current state of the project." },
+        "canUndo": { "type": "boolean", "description": "Whether there is an edit to undo." },
+        "canRedo": { "type": "boolean", "description": "Whether there is an edit to redo." },
+        "error": { "$ref": "#/$defs/CommandError", "description": "Why it was refused." }
       },
       "required": ["ok", "revision", "canUndo", "canRedo", "error"],
       "additionalProperties": false
     },
     "Response": {
+      "description": "The answer to a request.",
       "oneOf": [
         { "$ref": "#/$defs/Success" },
         { "$ref": "#/$defs/Failure" }
