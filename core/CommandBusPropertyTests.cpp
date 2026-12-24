@@ -123,7 +123,8 @@ void assertModelInvariants(const ProjectSnapshot &snap)
         mediaDurations.emplace(m.id, m.durationSamples);
     }
 
-    std::unordered_set<Id> clipIds, leaving, entering;
+    std::unordered_set<Id> clipIds, leaving, entering, queuedClips;
+    std::unordered_map<Id, Id> mediaOfClip;
     std::unordered_set<Id> busIds;
     for (const auto &b : snap.buses)
     {
@@ -187,6 +188,7 @@ void assertModelInvariants(const ProjectSnapshot &snap)
         {
             checkUniqueUuid(c.id);
             clipIds.insert(c.id);
+            mediaOfClip.emplace(c.id, c.mediaId);
             REQUIRE(mediaDurations.contains(c.mediaId));
             const auto dur = mediaDurations.at(c.mediaId);
             REQUIRE(std::isfinite(c.startBeat));
@@ -218,6 +220,18 @@ void assertModelInvariants(const ProjectSnapshot &snap)
         REQUIRE((t.type == TransitionType::Cut    ? beats == 0
                  : t.type == TransitionType::Fade ? beats == 2 || beats == 4 || beats == 8
                                                   : beats > 0));
+    }
+
+    for (const auto &entry : snap.queue)
+    {
+        checkUniqueUuid(entry.id);
+        REQUIRE_FALSE(entry.fileName.empty());
+        REQUIRE((!entry.mediaId || mediaDurations.contains(*entry.mediaId)));
+        if (!entry.clipId)
+            continue;
+        REQUIRE(mediaOfClip.contains(*entry.clipId));
+        REQUIRE(entry.mediaId == mediaOfClip.at(*entry.clipId));
+        REQUIRE(queuedClips.insert(*entry.clipId).second);
     }
 
     REQUIRE(std::isfinite(snap.master.volumeDb));
@@ -306,7 +320,7 @@ std::vector<Command> randomEqGroup(std::mt19937_64 &rng, std::uint64_t seed, std
 
 Command randomCommand(std::mt19937_64 &rng, std::uint64_t seed, std::uint64_t &idCounter, const ProjectSnapshot &snap)
 {
-    std::uniform_int_distribution<int> opDist(0, 38);
+    std::uniform_int_distribution<int> opDist(0, 47);
     const int op = opDist(rng);
     const auto nextId = [&]() { return deterministicUuid(seed, idCounter); };
 
@@ -410,8 +424,15 @@ Command randomCommand(std::mt19937_64 &rng, std::uint64_t seed, std::uint64_t &i
         std::uniform_int_distribution<std::size_t> d(0, clips.size() - 1);
         return clips[d(rng)];
     };
-    // Mostly one that a transition joins, because few clips are.
+    // Sometimes the id of something else, which must be refused.
+    const auto pickEntry = [&]() -> Id {
+        return snap.queue.empty() || rng() % 12 == 0 ? pickClip() : snap.queue[rng() % snap.queue.size()].id;
+    };
+    // Mostly one that a transition joins or that is in the queue, because few clips are.
     const auto pickClipToChange = [&]() -> Id {
+        if (!snap.queue.empty() && rng() % 3 == 0)
+            if (const auto &clipId = snap.queue[rng() % snap.queue.size()].clipId)
+                return *clipId;
         if (snap.transitions.empty() || rng() % 5 == 0)
             return pickClip();
         const auto &transition = snap.transitions[rng() % snap.transitions.size()];
@@ -654,6 +675,31 @@ Command randomCommand(std::mt19937_64 &rng, std::uint64_t seed, std::uint64_t &i
     case 37:
         return RemoveTransitionInfoCommand{
             snap.transitions.empty() ? nextId() : snap.transitions[rng() % snap.transitions.size()].id};
+    case 38:
+    case 39: {
+        const char *const names[] = {"a.mp3", "Música.wav", "a.mp3", "folder/a.mp3", ""};
+        return AddToQueueCommand{nextId(), names[rng() % std::size(names)]};
+    }
+    case 40:
+        return MoveInQueueCommand{pickEntry(), rng() % 4 == 0 ? std::nullopt : std::optional(pickEntry()),
+                                  rng() % 3 != 0};
+    case 41:
+        return RemoveFromQueueCommand{pickEntry()};
+    case 42:
+        return SetQueueFixedCommand{pickEntry(), rng() % 2 == 0};
+    case 43:
+    case 44:
+    case 45:
+    case 46: {
+        // Mostly with the media that the clip plays. The clip may already belong to another entry.
+        const auto clipId = pickClip();
+        auto mediaId = pickMedia();
+        for (const auto &track : snap.tracks)
+            for (const auto &clip : track.clips)
+                if (clip.id == clipId && rng() % 6 != 0)
+                    mediaId = clip.mediaId;
+        return LinkQueueEntryCommand{pickEntry(), mediaId, rng() % 5 == 0 ? std::nullopt : std::optional(clipId)};
+    }
     default:
         // Near-zero volume perturbation around 0.0 or 0.1.
         return SetVolumeCommand{std::string(kMasterOutputId), (rng() % 2 == 0) ? 1e-16 : std::nextafter(0.1, 1.0)};
@@ -665,6 +711,7 @@ TEST_CASE("Randomized command sequences round-trip through undo and redo", "[com
 {
     constexpr std::uint64_t kSeeds[] = {42ULL, 1337ULL, 20261219ULL, 99999ULL, 314159ULL};
     int curvesRemovedWithEffect = 0, transitionsRemovedWithClip = 0, transitionsDivided = 0;
+    int entriesRemovedWithClip = 0, entriesMoved = 0;
 
     for (const auto seed : kSeeds)
     {
@@ -782,7 +829,12 @@ TEST_CASE("Randomized command sequences round-trip through undo and redo", "[com
                         curvesRemovedWithEffect += hasCurve(before, removal->effectId) ? 1 : 0;
                     if (std::holds_alternative<DeleteClipCommand>(cmd) ||
                         std::holds_alternative<RemoveTrackCommand>(cmd))
+                    {
                         transitionsRemovedWithClip += before.transitions != after.transitions ? 1 : 0;
+                        entriesRemovedWithClip += before.queue != after.queue ? 1 : 0;
+                    }
+                    if (std::holds_alternative<MoveInQueueCommand>(cmd))
+                        entriesMoved += before.queue != after.queue ? 1 : 0;
                     if (std::holds_alternative<SplitClipCommand>(cmd))
                         transitionsDivided += before.transitions != after.transitions ? 1 : 0;
                     recordRevision(revBefore, res.revision, after);
@@ -821,6 +873,8 @@ TEST_CASE("Randomized command sequences round-trip through undo and redo", "[com
     CHECK(curvesRemovedWithEffect > 10);
     CHECK(transitionsRemovedWithClip > 5);
     CHECK(transitionsDivided > 2);
+    CHECK(entriesRemovedWithClip > 5);
+    CHECK(entriesMoved > 10);
 }
 
 // The reference is two projects per edit of the person: the one right before it, which undo must give

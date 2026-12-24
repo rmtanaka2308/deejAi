@@ -17,6 +17,7 @@ if(BUILD_TESTING)
         CommandBusTests.cpp
         CommandBusHistoryTests.cpp
         CommandBusPropertyTests.cpp
+        QueueTests.cpp
         JobManagerTests.cpp)
     target_link_libraries(core_tests PRIVATE core deejai_juce_events_headless Catch2::Catch2WithMain)
     target_compile_definitions(core_tests PRIVATE EXPECTED_VERSION="${PROJECT_VERSION}")

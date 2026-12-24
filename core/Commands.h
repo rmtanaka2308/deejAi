@@ -303,6 +303,45 @@ struct RemoveTransitionInfoCommand
     Id transitionId;
 };
 
+// Queue commands. They only write the queue: QueueEntry says what it means. Removing the clip of an entry, alone or
+// with its track, removes the entry, because that takes the song out of the mix.
+struct AddToQueueCommand
+{
+    // Goes to the end, still without its media.
+    Id id;
+    std::string fileName;
+};
+
+struct MoveInQueueCommand
+{
+    Id entryId;
+    // Without it, the entry becomes the first one.
+    std::optional<Id> afterId = std::nullopt;
+    // A place that the person chose is theirs. Whoever orders the queue by itself sends false.
+    bool fixed = true;
+};
+
+struct RemoveFromQueueCommand
+{
+    // Its clip stays in the mix.
+    Id entryId;
+};
+
+struct LinkQueueEntryCommand
+{
+    Id entryId;
+    Id mediaId;
+    // Without it, the entry has no clip. That is how a song leaves the mix and stays in the queue: first this, and then
+    // the clip can go.
+    std::optional<Id> clipId = std::nullopt;
+};
+
+struct SetQueueFixedCommand
+{
+    Id entryId;
+    bool fixed = false;
+};
+
 // Tempo commands
 struct SetProjectTempoCommand
 {
@@ -322,7 +361,8 @@ using Command =
                  SetMuteCommand, SetSoloCommand, AddBusCommand, RemoveBusCommand, RouteTrackCommand, RouteBusCommand,
                  AddEffectCommand, RemoveEffectCommand, ReorderEffectCommand, SetEffectParamsCommand,
                  AddAutomationPointsCommand, ClearAutomationCommand, SetTransitionInfoCommand,
-                 RemoveTransitionInfoCommand, SetProjectTempoCommand, SetTimeSignatureCommand>;
+                 RemoveTransitionInfoCommand, AddToQueueCommand, MoveInQueueCommand, RemoveFromQueueCommand,
+                 LinkQueueEntryCommand, SetQueueFixedCommand, SetProjectTempoCommand, SetTimeSignatureCommand>;
 
 inline std::string_view commandName(const Command &command) noexcept
 {
@@ -387,6 +427,16 @@ inline std::string_view commandName(const Command &command) noexcept
                 return "set_transition_info";
             else if constexpr (std::is_same_v<T, RemoveTransitionInfoCommand>)
                 return "remove_transition_info";
+            else if constexpr (std::is_same_v<T, AddToQueueCommand>)
+                return "add_to_queue";
+            else if constexpr (std::is_same_v<T, MoveInQueueCommand>)
+                return "move_in_queue";
+            else if constexpr (std::is_same_v<T, RemoveFromQueueCommand>)
+                return "remove_from_queue";
+            else if constexpr (std::is_same_v<T, LinkQueueEntryCommand>)
+                return "link_queue_entry";
+            else if constexpr (std::is_same_v<T, SetQueueFixedCommand>)
+                return "set_queue_fixed";
             else if constexpr (std::is_same_v<T, SetProjectTempoCommand>)
                 return "set_project_tempo";
             else if constexpr (std::is_same_v<T, SetTimeSignatureCommand>)

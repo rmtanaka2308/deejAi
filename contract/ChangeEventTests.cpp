@@ -10,6 +10,7 @@
 #include <set>
 #include <stdexcept>
 #include <string>
+#include <string_view>
 #include <utility>
 #include <variant>
 #include <vector>
@@ -70,7 +71,7 @@ void apply(Json &project, const Json &changes)
     for (const auto &id : changes["removed"].array())
         removed.insert(id.str());
     taken = removed;
-    for (const auto *key : {"media", "tracks", "buses", "effects", "clips", "transitions"})
+    for (const auto *key : {"media", "tracks", "buses", "effects", "clips", "transitions", "queue"})
         for (const auto &arrival : changes[key].array())
             taken.insert(arrival["item"]["id"].str());
 
@@ -107,10 +108,13 @@ void apply(Json &project, const Json &changes)
             placeCurves(channel, changes["curves"].array(), id);
         }
     }
-    root.try_emplace("transitions", Array{});
-    place(list(project, "transitions"), taken, changes["transitions"].array());
-    if (project["transitions"].array().empty())
-        root.erase("transitions");
+    for (const auto *key : {"transitions", "queue"})
+    {
+        root.try_emplace(key, Array{});
+        place(list(project, key), taken, changes[key].array());
+        if (project[key].array().empty())
+            root.erase(key);
+    }
     place(list(root["master"], "effects"), taken, changes["effects"].array(), "targetId", "master");
     placeCurves(root["master"], changes["curves"].array(), "master");
 }
@@ -232,10 +236,10 @@ struct Randomizer
         const auto db = -static_cast<double>(below(48));
         // The kinds after the last one create, because removals would soon leave
         // little to edit.
-        switch (below(std::variant_size_v<Command> + 10))
+        switch (below(std::variant_size_v<Command> + 13))
         {
         case 0:
-        case 29:
+        case 33:
             return AddTrackCommand{id, "Faixa"};
         case 1:
             return RemoveTrackCommand{track};
@@ -276,8 +280,8 @@ struct Randomizer
         case 19:
             return RouteBusCommand{bus, output};
         case 20:
-        case 30:
-        case 31:
+        case 34:
+        case 35:
             return AddEffectCommand{id, target, below(2) == 0 ? "eq3" : "delay", {}};
         case 21:
             return RemoveEffectCommand{owner, effect.id};
@@ -286,7 +290,7 @@ struct Randomizer
         case 23:
             return SetEffectParamsCommand{owner, effect.id, {{effect.type == "eq3" ? "lowGainDb" : "timeMs", 1 - db}}};
         case 24:
-        case 32:
+        case 36:
             return AddAutomationPointsCommand{automated, param, {{beat(), db}}};
         case 25: {
             const auto [channelId, name] = curves.empty() ? std::pair(automated, param) : curves[below(curves.size())];
@@ -298,9 +302,24 @@ struct Randomizer
             return SetTimeSignatureCommand{1 + static_cast<int>(below(8)), 4};
         case 28:
             return RemoveTransitionInfoCommand{one(project.transitions)};
-        case 33:
-        case 34:
-        case 35: {
+        case 29:
+            return MoveInQueueCommand{one(project.queue), one(project.queue), below(2) == 0};
+        case 30:
+            return RemoveFromQueueCommand{one(project.queue)};
+        case 31:
+            return SetQueueFixedCommand{one(project.queue), below(2) == 0};
+        case 32:
+        case 37:
+        case 38:
+            return LinkQueueEntryCommand{one(project.queue), clip.mediaId,
+                                         below(4) == 0 ? std::nullopt : std::optional(clip.id)};
+        case 39:
+        case 40:
+        case 41:
+            return AddToQueueCommand{id, "a.mp3"};
+        case 42:
+        case 43:
+        case 44: {
             const bool changes = !project.transitions.empty() && below(3) == 0;
             const auto type = below(2) == 0 ? TransitionType::Crossfade : TransitionType::BassSwap;
             return SetTransitionInfoCommand{changes ? one(project.transitions) : id, type, clip.id, one(clips), 1 - db};
@@ -386,7 +405,9 @@ TEST_CASE("The events alone rebuild the project after any sequence of edits", "[
                 break;
             }
             default:
-                execute(random.command(bus.snapshot()));
+                // Another try when the project refuses the command, so that the rare kinds also get their turn.
+                for (int tries = 0; tries < 4 && changed() == 0; ++tries)
+                    execute(random.command(bus.snapshot()));
                 break;
             }
             REQUIRE(listener.heard + 1 == static_cast<int>(bus.revision()));
@@ -394,6 +415,7 @@ TEST_CASE("The events alone rebuild the project after any sequence of edits", "[
         }
     }
     // A new command only passes here after it joins the sequence.
+    CAPTURE(covered);
     CHECK(covered.size() == std::variant_size_v<Command>);
     CHECK(undone > 50);
     CHECK(redone > 10);
@@ -432,9 +454,50 @@ TEST_CASE("Dragging one of 2,000 clips sends that clip and nothing else", "[chan
         REQUIRE(bus.execute(MoveClipCommand{clip.id, project.tracks[track].id, 9000.0 + listener.heard}).ok);
         CHECK(listener.bytes < 1000);
         CHECK(listener.count("clips") == 1);
-        for (const auto *key : {"removed", "media", "tracks", "buses", "effects", "curves", "transitions"})
+        for (const auto *key : {"removed", "media", "tracks", "buses", "effects", "curves", "transitions", "queue"})
             CHECK(listener.count(key) == 0);
     }
+}
+
+TEST_CASE("Changing one of 100 songs in the queue sends that song and nothing else", "[change_event][queue]")
+{
+    auto project = projectWith(1);
+    for (int i = 0; i < 100; ++i)
+        project.queue.push_back({generateId(), "Música " + std::to_string(i) + ".mp3"});
+    const auto created = CommandBus::fromSnapshot(project);
+    REQUIRE(created);
+    auto &bus = *created.bus;
+    // It also checks that the event is enough to follow the queue without a new reading.
+    Listener listener(bus);
+    const auto &song = project.queue[70].id;
+    const auto &clip = project.tracks[0].clips[0];
+    const auto only = [&](const char *changed, std::size_t count) {
+        CHECK(listener.bytes < 1000);
+        for (const auto *key :
+             {"removed", "media", "tracks", "buses", "effects", "clips", "curves", "transitions", "queue"})
+        {
+            CAPTURE(key);
+            CHECK(listener.count(key) == (std::string_view(key) == changed ? count : 0));
+        }
+    };
+    const std::vector<Command> edits{MoveInQueueCommand{song}, MoveInQueueCommand{song, project.queue[99].id},
+                                     SetQueueFixedCommand{song, false},
+                                     LinkQueueEntryCommand{song, clip.mediaId, clip.id}};
+    for (const auto &command : edits)
+    {
+        CAPTURE(commandName(command));
+        REQUIRE(bus.execute(command).ok);
+        only("queue", 1);
+        REQUIRE(bus.undo().ok);
+        only("queue", 1);
+        REQUIRE(bus.redo().ok);
+        only("queue", 1);
+    }
+    // The song leaves with its clip. The ones after it move up, and nobody needs to be told.
+    REQUIRE(bus.execute(DeleteClipCommand{clip.id}).ok);
+    only("removed", 2);
+    REQUIRE(bus.execute(RemoveFromQueueCommand{project.queue[0].id}).ok);
+    only("removed", 1);
 }
 
 TEST_CASE("The documented event is the one the engine sends", "[change_event]")
@@ -442,7 +505,7 @@ TEST_CASE("The documented event is the one the engine sends", "[change_event]")
     // The same text is applied by the interface in ui/commands.test.ts and shown in contract/README.md.
     const auto expected =
         R"({"buses":[],"clips":[{"index":0,"item":{"fadeInBeats":0,"fadeOutBeats":0,"id":"00000000-0000-4000-8000-000000000004","lengthSamples":96000,"mediaId":"00000000-0000-4000-8000-000000000001","sourceOffsetSamples":0,"startBeat":8},"trackId":"00000000-0000-4000-8000-000000000003"}],)"
-        R"("curves":[{"param":"volumeDb","points":[],"targetId":"00000000-0000-4000-8000-000000000002"}],"effects":[],"masterVolumeDb":-3,"media":[],"removed":["00000000-0000-4000-8000-000000000005"],"tracks":[],"transitions":[]})";
+        R"("curves":[{"param":"volumeDb","points":[],"targetId":"00000000-0000-4000-8000-000000000002"}],"effects":[],"masterVolumeDb":-3,"media":[],"queue":[],"removed":["00000000-0000-4000-8000-000000000005"],"tracks":[],"transitions":[]})";
     const auto media = numbered(1), first = numbered(2), second = numbered(3), clip = numbered(4), other = numbered(5);
     CommandBus bus;
     REQUIRE(bus.executeGroup("Setup", {ImportMediaCommand{media, "a.wav", "abc", 480000}, AddTrackCommand{first, "A"},
@@ -521,7 +584,7 @@ TEST_CASE("What an edit that was given up touched stays out of the next event", 
         REQUIRE(bus.redo().ok);
     CHECK(
         listener.changes() ==
-        R"({"buses":[],"clips":[],"curves":[],"effects":[],"media":[],"removed":[],"tempo":{"bpm":90,"timeSignature":[4,4]},"tracks":[],"transitions":[]})");
+        R"({"buses":[],"clips":[],"curves":[],"effects":[],"media":[],"queue":[],"removed":[],"tempo":{"bpm":90,"timeSignature":[4,4]},"tracks":[],"transitions":[]})");
 }
 
 TEST_CASE("An edit too big or that JSON cannot carry asks for a new reading", "[change_event]")

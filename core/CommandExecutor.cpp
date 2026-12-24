@@ -1573,6 +1573,16 @@ ExecutionOutcome execute(juce::ValueTree &root, juce::UndoManager *um, const Rem
     return ExecutionOutcome::mutated({cmd.transitionId});
 }
 
+// Only enough to compile the acceptance tests of the queue. The code comes after they are approved.
+template <class T>
+    requires(std::is_same_v<T, AddToQueueCommand> || std::is_same_v<T, MoveInQueueCommand> ||
+             std::is_same_v<T, RemoveFromQueueCommand> || std::is_same_v<T, LinkQueueEntryCommand> ||
+             std::is_same_v<T, SetQueueFixedCommand>)
+ExecutionOutcome execute(juce::ValueTree &, juce::UndoManager *, const T &, const BeforeMutate &)
+{
+    return ExecutionOutcome::failure(ErrorCode::InternalError, "The queue is not written yet");
+}
+
 ExecutionOutcome execute(juce::ValueTree &root, juce::UndoManager *um, const SetProjectTempoCommand &cmd,
                          const BeforeMutate &beforeMutate)
 {

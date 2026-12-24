@@ -21,7 +21,8 @@ function share<T extends object>(old: T, next: T): T {
  */
 export function applyChanges(project: ProjectSnapshot, changes: ProjectChanges): ProjectSnapshot {
   const {
-    removed: removedIds, tempo, masterVolumeDb, media, tracks, buses, effects, clips, curves, transitions, ...unknown
+    removed: removedIds, tempo, masterVolumeDb, media, tracks, buses, effects, clips, curves, transitions, queue,
+    ...unknown
   } = changes
   // A new field of the event stops compiling here, and would otherwise be ignored without a word. Name it above and
   // apply it below: a list of the project goes through `place`, like `media`, and its ids into `taken`.

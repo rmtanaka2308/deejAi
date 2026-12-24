@@ -651,6 +651,99 @@ TEST_CASE("Transitions survive saving, reopening and recovering a backup, and a 
     CHECK(readRawFile(file) == bare);
 }
 
+TEST_CASE("The queue survives saving and reopening, and a broken one is refused with the entry in the message",
+          "[storage]")
+{
+    TempDir temp;
+    const auto dir = temp.path / "queue";
+    const auto file = dir / utf8ToPath(kProjectFileName);
+    ProjectSession session;
+    REQUIRE(session.createProject(dir, {generateId(), "Queue", 48000, 124.0, {4, 4}}).ok);
+    const auto media = generateId(), track = generateId(), clip = generateId();
+    REQUIRE(session.bus().execute(ImportMediaCommand{media, "media/a.wav", "sha256:a", 480000}).ok);
+    REQUIRE(session.bus().execute(AddTrackCommand{track, "A"}).ok);
+    REQUIRE(session.bus().execute(CreateClipCommand{clip, track, media, 0, 0, 480000}).ok);
+    REQUIRE(session.saveProject().ok);
+    const auto bare = readRawFile(file);
+    CHECK_FALSE(wire::parse(bare).has("queue"));
+
+    // The song that plays, the same one again, still out of the mix, and one whose file was not read yet.
+    const wire::Object playing{
+        {"id", generateId()}, {"fileName", "Maré.mp3"}, {"fixed", false}, {"mediaId", media}, {"clipId", clip}};
+    const wire::Object again{{"id", generateId()}, {"fileName", "Maré.mp3"}, {"fixed", true}, {"mediaId", media}};
+    const wire::Object unread{{"id", generateId()}, {"fileName", "Farol.wav"}, {"fixed", false}};
+    for (const auto &entry : {unread, playing, again})
+        requireAccepted(session.bus(),
+                        {{"kind", "add_to_queue"}, {"id", entry.at("id")}, {"fileName", entry.at("fileName")}});
+    requireAccepted(
+        session.bus(),
+        {{"kind", "link_queue_entry"}, {"entryId", playing.at("id")}, {"mediaId", media}, {"clipId", clip}});
+    requireAccepted(session.bus(), {{"kind", "link_queue_entry"}, {"entryId", again.at("id")}, {"mediaId", media}});
+    requireAccepted(
+        session.bus(),
+        {{"kind", "move_in_queue"}, {"entryId", unread.at("id")}, {"afterId", again.at("id")}, {"fixed", false}});
+    requireAccepted(session.bus(), {{"kind", "set_queue_fixed"}, {"entryId", again.at("id")}, {"fixed", true}});
+    const auto saved = session.bus().snapshot();
+    REQUIRE(session.saveProject().ok);
+    const auto text = readRawFile(file);
+    const auto written = wire::parse(text);
+    CHECK(written["formatVersion"].number() == 1);
+    CHECK(wire::encode(written["queue"]) == wire::encode(wire::Array{playing, again, unread}));
+
+    // Without the queue, the file is the one from before it existed.
+    for (const auto &entry : {playing, again, unread})
+        requireAccepted(session.bus(), {{"kind", "remove_from_queue"}, {"entryId", entry.at("id")}});
+    REQUIRE(session.saveProject().ok);
+    CHECK(readRawFile(file) == bare);
+
+    writeRawFile(file, text);
+    REQUIRE(session.openProject(dir).ok);
+    CHECK(session.bus().snapshot() == saved);
+
+    const auto open = [&](wire::Array queue) {
+        auto project = written.object();
+        project["queue"] = std::move(queue);
+        writeRawFile(file, wire::encodePretty(project));
+        const auto result = session.openProject(dir);
+        INFO(wire::encode(project["queue"]));
+        REQUIRE_FALSE(result.ok);
+        CHECK(session.bus().snapshot() == saved);
+        return *result.error;
+    };
+    const auto with = [&](const char *field, wire::Json value) {
+        auto entry = playing;
+        entry[field] = std::move(value);
+        return entry;
+    };
+    auto incomplete = playing;
+    incomplete.erase("fileName");
+    for (const auto &[entry, code, field] :
+         {std::tuple{incomplete, StorageErrorCode::SchemaViolation, "fileName"},
+          std::tuple{with("fixed", 1), StorageErrorCode::SchemaViolation, "fixed"},
+          std::tuple{with("folder", "C:/"), StorageErrorCode::UnknownField, "folder"}})
+    {
+        const auto error = open({unread, entry});
+        CHECK(error.code == code);
+        CHECK(error.path == std::string("queue[1].") + field);
+    }
+    auto without = playing, twin = unread;
+    without.erase("mediaId");
+    twin["id"] = playing.at("id");
+    auto sameClip = playing;
+    sameClip["id"] = again.at("id");
+    for (const auto &queue :
+         {wire::Array{unread, with("id", "song")}, wire::Array{unread, with("id", track)}, wire::Array{playing, twin},
+          wire::Array{unread, with("fileName", "Músicas/a.mp3")}, wire::Array{unread, with("mediaId", generateId())},
+          wire::Array{unread, with("clipId", generateId())}, wire::Array{unread, without},
+          wire::Array{playing, sameClip}})
+    {
+        const auto error = open(queue);
+        CHECK(error.code == StorageErrorCode::ModelValidationFailed);
+        INFO(error.message);
+        CHECK(error.message.find("Queue entry " + queue.back()["id"].str()) != std::string::npos);
+    }
+}
+
 TEST_CASE("A v1 project without clip speeds opens the same and a broken speed is refused", "[storage]")
 {
     TempDir temp;

@@ -779,10 +779,59 @@ TEST_CASE("The change event carries the transitions that an edit touched", "[tra
     CHECK(removed() == std::set{mix.tracks[0], mix.first});
 }
 
+TEST_CASE("An invalid queue command is refused, says which field is wrong and changes nothing", "[queue]")
+{
+    CommandBus bus;
+    const auto media = generateId(), other = generateId(), track = generateId(), clip = generateId(),
+               taken = generateId(), a = generateId(), b = generateId(), unknown = generateId();
+    REQUIRE(bus.executeGroup("Setup",
+                             {ImportMediaCommand{media, "a.wav", "", 480000}, ImportMediaCommand{other, "b.wav", "", 1},
+                              AddTrackCommand{track, "Song"}, CreateClipCommand{clip, track, media, 0, 0, 480000},
+                              CreateClipCommand{taken, track, media, 40, 0, 480000}, AddToQueueCommand{a, "a.mp3"},
+                              AddToQueueCommand{b, "b.mp3"}, LinkQueueEntryCommand{b, media, taken}})
+                .ok);
+    const auto refuse = [&](const char *kind, Object fields, const char *code, const std::string &path) {
+        fields.emplace("kind", kind);
+        CAPTURE(encode(fields));
+        rejected(bus, execute(fields), code, path);
+    };
+
+    const auto fileName = "a.mp3";
+    refuse("add_to_queue", {{"id", "song"}, {"fileName", fileName}}, "InvalidId", "command.id");
+    for (const auto &id : {a, clip, media})
+        refuse("add_to_queue", {{"id", id}, {"fileName", fileName}}, "DuplicateId", "command.id");
+    refuse("add_track", {{"id", a}, {"name", "Song"}}, "DuplicateId", "command");
+    // The folder would tell who made the project.
+    for (const auto *name : {"", "  ", "C:\\Músicas\\a.mp3", "Músicas/a.mp3"})
+        refuse("add_to_queue", {{"id", unknown}, {"fileName", name}}, "InvalidValue", "command.fileName");
+
+    // Only entries have a place in the queue.
+    for (const auto &[id, code] :
+         {std::pair{Id("song"), "InvalidId"}, std::pair{unknown, "NotFound"}, std::pair{clip, "NotFound"}})
+    {
+        refuse("move_in_queue", {{"entryId", id}}, code, "command.entryId");
+        refuse("move_in_queue", {{"entryId", a}, {"afterId", id}}, code, "command.afterId");
+        refuse("remove_from_queue", {{"entryId", id}}, code, "command.entryId");
+        refuse("set_queue_fixed", {{"entryId", id}, {"fixed", true}}, code, "command.entryId");
+        refuse("link_queue_entry", {{"entryId", id}, {"mediaId", media}}, code, "command.entryId");
+        refuse("link_queue_entry", {{"entryId", a}, {"mediaId", id}}, code, "command.mediaId");
+    }
+    refuse("move_in_queue", {{"entryId", a}, {"afterId", a}}, "InvalidValue", "command.afterId");
+
+    const auto link = [&](const Id &mediaId, const Id &clipId) {
+        return Object{{"entryId", a}, {"mediaId", mediaId}, {"clipId", clipId}};
+    };
+    refuse("link_queue_entry", link(media, "clip"), "InvalidId", "command.clipId");
+    refuse("link_queue_entry", link(media, track), "NotFound", "command.clipId");
+    refuse("link_queue_entry", link(other, clip), "InvalidValue", "command.clipId");
+    // One clip is one place in the queue, even when the song is there twice.
+    refuse("link_queue_entry", link(media, taken), "InvalidValue", "command.clipId");
+}
+
 TEST_CASE("Every wire edit matches the typed edit, including undo and redo")
 {
     auto a = generateId(), b = generateId(), media = generateId(), clip = generateId(), copy = generateId(),
-         right = generateId(), entry = generateId(), exit = generateId();
+         right = generateId(), entry = generateId(), exit = generateId(), song = generateId(), other = generateId();
     auto bus1 = generateId(), bus2 = generateId(), fx = generateId(), second = generateId();
     auto sameTrackCopy = generateId();
     constexpr std::int64_t maxSamples = 9007199254740991LL;
@@ -830,6 +879,14 @@ TEST_CASE("Every wire edit matches the typed edit, including undo and redo")
          {{"id", exit}, {"type", "cut"}, {"fromClipId", clip}, {"toClipId", sameTrackCopy}, {"lengthBeats", 0}}},
         {SplitClipCommand{clip, right, 4.25}, {{"clipId", clip}, {"rightClipId", right}, {"splitBeat", 4.25}}},
         {RemoveTransitionInfoCommand{entry}, {{"transitionId", entry}}},
+        {AddToQueueCommand{song, "Música.mp3"}, {{"id", song}, {"fileName", "Música.mp3"}}},
+        {AddToQueueCommand{other, "a.wav"}, {{"id", other}, {"fileName", "a.wav"}}},
+        {LinkQueueEntryCommand{song, media}, {{"entryId", song}, {"mediaId", media}}},
+        {LinkQueueEntryCommand{song, media, copy}, {{"entryId", song}, {"mediaId", media}, {"clipId", copy}}},
+        {MoveInQueueCommand{song, other}, {{"entryId", song}, {"afterId", other}}},
+        {MoveInQueueCommand{song, std::nullopt, false}, {{"entryId", song}, {"fixed", false}}},
+        {SetQueueFixedCommand{other, true}, {{"entryId", other}, {"fixed", true}}},
+        {RemoveFromQueueCommand{other}, {{"entryId", other}}},
         {DeleteClipCommand{right}, {{"clipId", right}}},
         {SetVolumeCommand{a, -4.75}, {{"targetId", a}, {"volumeDb", -4.75}}},
         {SetPanCommand{a, 0.75}, {{"targetId", a}, {"pan", 0.75}}},
@@ -860,6 +917,10 @@ TEST_CASE("Every wire edit matches the typed edit, including undo and redo")
 
     CommandBus bus;
     auto direct = CommandBus::create({bus.snapshot().id});
+    const std::set<std::pair<std::string, std::string>> optional{{"duplicate_clip", "targetTrackId"},
+                                                                 {"link_queue_entry", "clipId"},
+                                                                 {"move_in_queue", "afterId"},
+                                                                 {"move_in_queue", "fixed"}};
     std::set<std::string> covered;
     for (auto &[typed, fields] : steps)
     {
@@ -877,7 +938,7 @@ TEST_CASE("Every wire edit matches the typed edit, including undo and redo")
             invalid = command;
             invalid[key] = Json{};
             rejected(bus, execute(invalid), "WrongType", "command." + key);
-            if (name == "duplicate_clip" && key == "targetTrackId")
+            if (optional.contains({name, key}))
                 continue;
             invalid.erase(key);
             rejected(bus, execute(invalid), "MissingField", "command." + key);

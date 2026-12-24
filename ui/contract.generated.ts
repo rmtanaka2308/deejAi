@@ -227,6 +227,37 @@ export type RemoveTransitionInfoCommand = {
   transitionId: string
 }
 
+export type AddToQueueCommand = {
+  kind: "add_to_queue"
+  id: string
+  fileName: string
+}
+
+export type MoveInQueueCommand = {
+  kind: "move_in_queue"
+  entryId: string
+  afterId?: string
+  fixed?: boolean
+}
+
+export type RemoveFromQueueCommand = {
+  kind: "remove_from_queue"
+  entryId: string
+}
+
+export type LinkQueueEntryCommand = {
+  kind: "link_queue_entry"
+  entryId: string
+  mediaId: string
+  clipId?: string
+}
+
+export type SetQueueFixedCommand = {
+  kind: "set_queue_fixed"
+  entryId: string
+  fixed: boolean
+}
+
 export type SetProjectTempoCommand = {
   kind: "set_project_tempo"
   bpm: Bpm
@@ -238,7 +269,7 @@ export type SetTimeSignatureCommand = {
   denominator: Denominator
 }
 
-export type Command = AddTrackCommand | RemoveTrackCommand | RenameTrackCommand | ReorderTrackCommand | ImportMediaCommand | CreateClipCommand | MoveClipCommand | SplitClipCommand | TrimClipCommand | DuplicateClipCommand | DeleteClipCommand | SetClipFadesCommand | SetClipSpeedCommand | SetVolumeCommand | SetPanCommand | SetMuteCommand | SetSoloCommand | AddBusCommand | RemoveBusCommand | RouteTrackCommand | RouteBusCommand | AddEffectCommand | RemoveEffectCommand | ReorderEffectCommand | SetEffectParamsCommand | AddAutomationPointsCommand | ClearAutomationCommand | SetTransitionInfoCommand | RemoveTransitionInfoCommand | SetProjectTempoCommand | SetTimeSignatureCommand
+export type Command = AddTrackCommand | RemoveTrackCommand | RenameTrackCommand | ReorderTrackCommand | ImportMediaCommand | CreateClipCommand | MoveClipCommand | SplitClipCommand | TrimClipCommand | DuplicateClipCommand | DeleteClipCommand | SetClipFadesCommand | SetClipSpeedCommand | SetVolumeCommand | SetPanCommand | SetMuteCommand | SetSoloCommand | AddBusCommand | RemoveBusCommand | RouteTrackCommand | RouteBusCommand | AddEffectCommand | RemoveEffectCommand | ReorderEffectCommand | SetEffectParamsCommand | AddAutomationPointsCommand | ClearAutomationCommand | SetTransitionInfoCommand | RemoveTransitionInfoCommand | AddToQueueCommand | MoveInQueueCommand | RemoveFromQueueCommand | LinkQueueEntryCommand | SetQueueFixedCommand | SetProjectTempoCommand | SetTimeSignatureCommand
 
 export type ExecuteRequest = {
   op: "execute"
@@ -474,6 +505,14 @@ export type Transition = {
   lengthBeats: number
 }
 
+export type QueueEntry = {
+  id: string
+  fileName: string
+  fixed: boolean
+  mediaId?: string
+  clipId?: string
+}
+
 export type ProjectSnapshot = {
   formatVersion: Index
   id: string
@@ -485,6 +524,7 @@ export type ProjectSnapshot = {
   buses: Array<Bus>
   master: Master
   transitions?: Array<Transition>
+  queue?: Array<QueueEntry>
 }
 
 export type ErrorCode = "InvalidId" | "DuplicateId" | "NotFound" | "InvalidValue" | "OutOfRange" | "Overflow" | "InvalidTarget" | "CircularRoute" | "EmptyGroup" | "GroupAlreadyActive" | "NoActiveGroup" | "ReentrancyNotAllowed" | "SessionChanged" | "JobUnavailable" | "MediaUnreadable" | "MediaWriteFailed" | "AudioUnavailable" | "AudioEngineUnavailable" | "AnalysisUnavailable" | "HistoryRefused" | "Unavailable" | "InternalError" | "InvalidJson" | "InvalidUtf8" | "TooLarge" | "TooDeep" | "MissingField" | "UnknownField" | "WrongType" | "UnknownOperation" | "UnknownCommand"
@@ -534,6 +574,11 @@ export type ChangedTransition = {
   item: Transition
 }
 
+export type ChangedQueueEntry = {
+  index: Index
+  item: QueueEntry
+}
+
 export type ProjectChanges = {
   removed: Array<string>
   tempo?: Tempo
@@ -545,6 +590,7 @@ export type ProjectChanges = {
   clips: Array<ChangedClip>
   curves: Array<ChangedCurve>
   transitions: Array<ChangedTransition>
+  queue: Array<ChangedQueueEntry>
 }
 
 export type ChangeEvent = {

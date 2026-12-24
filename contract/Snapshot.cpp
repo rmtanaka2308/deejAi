@@ -249,7 +249,9 @@ Json changes(const ProjectChanges &c)
              {"effects", placed(c.effects, "targetId")},
              {"clips", placed(c.clips, "trackId")},
              {"curves", std::move(curves)},
-             {"transitions", placed(c.transitions)}};
+             {"transitions", placed(c.transitions)},
+             // Empty until the code of the queue is written.
+             {"queue", Array{}}};
     if (c.tempo)
         o.emplace("tempo", item(*c.tempo));
     if (c.masterVolumeDb)
