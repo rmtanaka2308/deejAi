@@ -37,6 +37,8 @@ struct ImportResult
 {
     Id mediaId;
     std::string warning;
+    // The volume for the track of this song, so that it is heard as loud as the others. The page does not get it.
+    double gainDb = 0;
     bool operator==(const ImportResult &) const = default;
 };
 

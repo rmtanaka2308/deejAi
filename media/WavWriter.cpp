@@ -78,6 +78,16 @@ bool WavWriter::open(const std::filesystem::path &targetPath, int sampleRate, in
     return true;
 }
 
+void WavWriter::measureLoudness()
+{
+    meter_.emplace(sampleRate_, channels_);
+}
+
+Loudness WavWriter::loudness() const
+{
+    return meter_ ? meter_->result() : Loudness{};
+}
+
 bool WavWriter::writeInterleavedFrames(const float *interleavedSamples, std::size_t frameCount,
                                        std::string &errorMessage)
 {
@@ -95,6 +105,9 @@ bool WavWriter::writeInterleavedFrames(const float *interleavedSamples, std::siz
         errorMessage = "Frame count overflow while writing WAV data";
         return false;
     }
+
+    if (meter_)
+        meter_->add({interleavedSamples, frameCount * static_cast<std::size_t>(channels_)});
 
     const std::size_t totalBytes = frameCount * bytesPerFrame;
     const auto *src = reinterpret_cast<const std::uint8_t *>(interleavedSamples);
@@ -193,6 +206,7 @@ void WavWriter::discard() noexcept
 {
     file_.discard();
     writeBuffer_.clear();
+    meter_.reset();
     sampleRate_ = 0;
     channels_ = 0;
     framesWritten_ = 0;

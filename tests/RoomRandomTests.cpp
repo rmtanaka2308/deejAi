@@ -82,6 +82,12 @@ std::map<Id, double> levels(const ProjectSnapshot &project, std::int64_t sample)
     return result;
 }
 
+// Any number that tells the songs apart, and that a track accepts.
+double gainOf(std::int64_t seconds)
+{
+    return -double(seconds);
+}
+
 struct Session
 {
     using Order = std::vector<Id>;
@@ -115,7 +121,8 @@ struct Session
                 if (seconds == 0)
                     return JobError{ErrorCode::MediaUnreadable, "job.path", "No"};
                 const auto id = generateId();
-                return JobSuccess{ImportResult{id, {}}, "Import", {ImportMediaCommand{id, id, {}, seconds * rate}}};
+                return JobSuccess{
+                    ImportResult{id, {}, gainOf(seconds)}, "Import", {ImportMediaCommand{id, id, {}, seconds * rate}}};
             };
             return job;
         };
@@ -311,6 +318,9 @@ struct Session
         {
             const auto start = std::int64_t(startSample(track.clips[0].startBeat, rate, bpm));
             places.emplace_back(start, start + heardRange(track.clips[0]).length());
+            // The volume comes and goes with the song.
+            const auto media = std::ranges::find(project.media, track.clips[0].mediaId, &MediaItem::id);
+            REQUIRE(track.mixer.volumeDb == gainOf(media->durationSamples / rate));
         }
         std::ranges::sort(places);
         for (const auto &[start, stop] : places)

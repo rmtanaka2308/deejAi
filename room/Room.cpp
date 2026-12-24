@@ -381,10 +381,10 @@ struct Room::Impl
     }
 
     // The import is the step of the person, and this one goes with it when it is undone.
-    void place(const File &file, const Id &mediaId)
+    void place(const File &file, const ImportResult &imported)
     {
         const auto snapshot = bus.snapshot();
-        const auto media = std::ranges::find(snapshot.media, mediaId, &MediaItem::id);
+        const auto media = std::ranges::find(snapshot.media, imported.mediaId, &MediaItem::id);
         if (media == snapshot.media.end())
             return;
         const auto when = moment();
@@ -392,9 +392,10 @@ struct Room::Impl
         auto next = timeline();
         PlacedSong song;
         song.clip.id = file.id;
-        song.clip.mediaId = mediaId;
+        song.clip.mediaId = media->id;
         song.trackId = generateId();
         song.name = media->title.empty() ? file.name() : media->title;
+        song.volumeDb = imported.gainDb;
         song.fileSamples = media->durationSamples;
         const auto index = placeOf(file, next, settled);
         next.songs.insert(next.songs.begin() + static_cast<std::ptrdiff_t>(index), std::move(song));
@@ -422,7 +423,7 @@ struct Room::Impl
         files.erase(read);
         if (const auto *imported = status.result ? std::get_if<ImportResult>(&*status.result) : nullptr)
         {
-            place(file, imported->mediaId);
+            place(file, *imported);
             follow(order);
             // Too late to stop reading it. Taking it out now is the step that the person can undo.
             if (file.unwanted)
