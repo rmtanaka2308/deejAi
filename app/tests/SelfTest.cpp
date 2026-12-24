@@ -18,6 +18,11 @@ std::filesystem::path toPath(const juce::String &path)
     return deejai::media::detail::utf8ToPath(path.toStdString());
 }
 
+juce::File toFile(const std::filesystem::path &path)
+{
+    return juce::File(juce::String::fromUTF8(deejai::media::detail::pathToUtf8(path).c_str()));
+}
+
 // Says how far the test went, so a timeout on another machine can be explained.
 class Trace
 {
@@ -104,7 +109,14 @@ class SelfTest final : public deejai::App, private juce::Timer
     void shutdown() override
     {
         stopTimer();
+        closeSoon.stopTimer();
         App::shutdown();
+        // Windows refuses to delete an open file, so nothing of the app may still be using one.
+        if (closedHalfway && (hasUnfinishedSong() || !toFile(projectDirectory()).deleteRecursively()))
+        {
+            std::cerr << "The app closed with files of the project still in use" << std::endl;
+            setApplicationReturnValue(1);
+        }
         if (oldSong.exists())
         {
             std::cerr << "The app did not delete the folder of an old session" << std::endl;
@@ -157,12 +169,39 @@ class SelfTest final : public deejai::App, private juce::Timer
         const bool refused = refusal != nullptr && refusal->code == deejai::ErrorCode::JobUnavailable;
         if (refused && static_cast<bool>(transport["ok"]) && !synchronousChange &&
             static_cast<bool>(result["commandsOk"]) && result["version"].toString() == getApplicationVersion() &&
-            result["status"].toString() == readyMessage)
-            setApplicationReturnValue(0);
-        else
-            std::cerr << "Command self-test failed at revision " << bus.revision()
-                      << ", transaction active: " << bus.hasActiveTransaction() << std::endl;
+            result["status"].toString() == readyMessage && placeFasterSong())
+        {
+            closeSoon.startTimer(10);
+            return;
+        }
+        std::cerr << "Command self-test failed at revision " << bus.revision()
+                  << ", transaction active: " << bus.hasActiveTransaction() << std::endl;
         quit();
+    }
+
+    // At last, the app closes while it prepares a song at another speed. The song is long, or it would be ready first.
+    bool placeFasterSong()
+    {
+        constexpr int seconds = 90;
+        const auto name = deejai::generateId(), track = deejai::generateId();
+        const auto file = toFile(projectDirectory()).getChildFile("media/" + name + ".wav");
+        return file.getParentDirectory().createDirectory().wasOk() && writeSong(file, seconds) &&
+               bus.executeGroup("Song", {deejai::ImportMediaCommand{name, "media/" + name + ".wav",
+                                                                    std::string(64, '0'), seconds * 48000},
+                                         deejai::AddTrackCommand{track, "Song"},
+                                         deejai::CreateClipCommand{.id = deejai::generateId(),
+                                                                   .trackId = track,
+                                                                   .mediaId = name,
+                                                                   .lengthSamples = seconds * 48000,
+                                                                   .speed = 1.04}})
+                   .ok;
+    }
+
+    bool hasUnfinishedSong() const
+    {
+        return toFile(projectDirectory())
+                   .getChildFile("cache/velocidade")
+                   .getNumberOfChildFiles(juce::File::findFiles, "*.tmp") > 0;
     }
 
     void answer(const std::string &request, std::function<void(const juce::String &)> done) override
@@ -220,17 +259,24 @@ class SelfTest final : public deejai::App, private juce::Timer
     void chooseSongs(deejai::BridgeServices::SongSource,
                      std::function<void(std::optional<std::vector<std::string>>)> done) override
     {
-        const auto song = profile.folder.getChildFile(juce::String::fromUTF8("Maré.wav")).getFullPathName();
+        const auto song = profile.folder.getChildFile(juce::String::fromUTF8("Maré.wav"));
+        writeSong(song, 1);
+        done(std::vector{song.getFullPathName().toStdString()});
+    }
+
+    static bool writeSong(const juce::File &file, int seconds)
+    {
+        const auto path = toPath(file.getFullPathName());
         deejai::media::detail::WavWriter writer;
-        const std::vector<float> second(48000, 0.1f);
+        const std::vector<float> samples(static_cast<std::size_t>(seconds) * 48000, 0.1f);
         bool isLarge = false;
         std::string error;
-        if (writer.open(toPath(song), 48000, 1, ~std::uint32_t{}, {}, error) &&
-            writer.writeInterleavedFrames(second.data(), second.size(), error) && writer.finalize(isLarge, error))
-            writer.publishNoOverwrite(toPath(song), error);
+        if (writer.open(path, 48000, 1, ~std::uint32_t{}, {}, error) &&
+            writer.writeInterleavedFrames(samples.data(), samples.size(), error) && writer.finalize(isLarge, error))
+            writer.publishNoOverwrite(path, error);
         if (!error.empty())
             std::cerr << "The song was not written: " << error << std::endl;
-        done(std::vector{song.toStdString()});
+        return error.empty();
     }
 
     void reportMissingWebView() override
@@ -257,6 +303,16 @@ class SelfTest final : public deejai::App, private juce::Timer
     const juce::File oldSong = projects.getChildFile(deejai::generateId() + "/media/song.wav");
     // A change may only reach the page after the answer to the request that caused it.
     bool inRequest = false, synchronousChange = false;
+    bool closedHalfway = false;
+    juce::TimedCallback closeSoon{[this] {
+        closedHalfway = hasUnfinishedSong();
+        if (!closedHalfway)
+            return;
+        closeSoon.stopTimer();
+        trace.step("fechando durante um preparo");
+        setApplicationReturnValue(0);
+        quit();
+    }};
 };
 } // namespace
 

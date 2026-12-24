@@ -122,6 +122,7 @@ void App::initialise(const juce::String &)
     sessionFolder = std::make_unique<storage::SessionFolder>(projectDirectory());
     startJobManager();
     startPlayback();
+    startStretches();
     services.jobs = jobs.get();
     services.transport = playback.get();
     analyses = std::make_unique<media::ProjectAnalyses>(*jobs, bus, projectDirectory(), beatModelPath());
@@ -146,6 +147,7 @@ void App::shutdown()
     messageBox.close();
     bus.removeObserver(observer);
     roomClock.stopTimer();
+    stretchClock.stopTimer();
     chooser.reset();
     songFiles.reset();
     window.reset();
@@ -160,6 +162,7 @@ void App::shutdown()
     services.picker = std::make_shared<BridgeServices::PickerState>();
     room.reset();
     playback.reset();
+    stretches.reset();
     analyses.reset();
     // Waits for the running jobs to stop, so nothing can ask for another update afterwards.
     jobs.reset();
@@ -306,9 +309,15 @@ void App::startPlayback()
 {
     try
     {
-        playback = std::make_unique<PlaybackSession>(bus, [directory = projectDirectory()](const std::string &path) {
-            return directory / media::detail::utf8ToPath(path);
-        });
+        playback = std::make_unique<PlaybackSession>(
+            bus,
+            [directory = projectDirectory()](const std::string &path) {
+                return directory / media::detail::utf8ToPath(path);
+            },
+            [this](const Id &mediaId, double speed) -> std::optional<StretchedFile> {
+                const auto file = stretches != nullptr ? stretches->find(mediaId, speed) : nullptr;
+                return file != nullptr ? std::optional(StretchedFile{file->path, file}) : std::nullopt;
+            });
     }
     catch (const std::exception &e)
     {
@@ -316,6 +325,19 @@ void App::startPlayback()
         // and the bridge answers transport requests with AudioEngineUnavailable.
         std::cerr << "Playback is unavailable: " << e.what() << std::endl;
     }
+}
+
+// The songs at another speed get ready by themselves, a little before they are heard.
+void App::startStretches()
+{
+    if (playback == nullptr)
+        return;
+    media::ProjectStretches::Options options;
+    options.projectDirectory = projectDirectory();
+    options.cacheDirectory = options.projectDirectory / "cache" / "velocidade";
+    options.onChange = [this] { playback->stretchedChanged(); };
+    stretches = std::make_unique<media::ProjectStretches>(*jobs, bus, std::move(options));
+    stretchClock.startTimerHz(4);
 }
 
 void App::startJobManager()
@@ -327,6 +349,8 @@ void App::startJobManager()
             return media::prepareImportJob(request, current, directory);
         if (const auto *analyze = std::get_if<AnalyzeJob>(&request); analyze && analyses)
             return analyses->prepare(*analyze);
+        if (const auto *stretch = std::get_if<StretchJob>(&request); stretch && stretches)
+            return stretches->prepare(*stretch);
         if (const auto *test = std::get_if<SelfTestJob>(&request))
             return prepareSelfTestJob(*test);
         return JobError{ErrorCode::JobUnavailable, "job.kind", "Not offered by this session"};
@@ -336,6 +360,8 @@ void App::startJobManager()
         jobChanged(status);
         if (analyses != nullptr)
             analyses->jobChanged(status);
+        if (stretches != nullptr)
+            stretches->jobChanged(status);
         // After the analyses, because it reads them.
         if (room != nullptr)
             room->jobChanged(status);

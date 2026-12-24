@@ -3,6 +3,7 @@
 #include "CommandBridge.h"
 #include "PlaybackSession.h"
 #include "ProjectAnalyses.h"
+#include "ProjectStretches.h"
 #include "Room.h"
 #include "SessionFolder.h"
 #include "SongFiles.h"
@@ -82,6 +83,7 @@ class App : public juce::JUCEApplication, private juce::AsyncUpdater
   private:
     void chooseMediaFile(std::function<void(std::optional<std::string>)> done);
     void startPlayback();
+    void startStretches();
     void startJobManager();
     void startRoom();
     void jobChanged(const JobStatus &status);
@@ -93,7 +95,10 @@ class App : public juce::JUCEApplication, private juce::AsyncUpdater
     // Outlives everything that reads or writes in it.
     std::unique_ptr<storage::SessionFolder> sessionFolder;
     std::unique_ptr<JobManager> jobs;
+    // Goes away after the engine, which has their files open, and before the jobs. Missing without the engine.
+    std::unique_ptr<media::ProjectStretches> stretches;
     std::unique_ptr<PlaybackSession> playback;
+    juce::TimedCallback stretchClock{[this] { stretches->update(playback->status().sample); }};
     std::unique_ptr<media::ProjectAnalyses> analyses;
     // Missing when the sound engine did not start.
     std::unique_ptr<deejai::room::Room> room;

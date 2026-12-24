@@ -16,8 +16,9 @@ struct PlaybackSession::Impl
     // False after the engine rejected a snapshot, until a later one loads.
     bool loaded = false;
 
-    Impl(CommandBus &session, PlaybackEngine::ResolvePath resolve, std::unique_ptr<juce::AudioDeviceManager> devices)
-        : bus(session), manager(std::move(devices)), engine(std::move(resolve))
+    Impl(CommandBus &session, PlaybackEngine::ResolvePath resolve, std::unique_ptr<juce::AudioDeviceManager> devices,
+         PlaybackEngine::FindStretched findStretched)
+        : bus(session), manager(std::move(devices)), engine(std::move(resolve), 256, std::move(findStretched))
     {
         sync();
         // Every change reaches the bus on the message thread, which is where the engine is updated.
@@ -54,16 +55,23 @@ struct PlaybackSession::Impl
     }
 };
 
-PlaybackSession::PlaybackSession(CommandBus &bus, PlaybackEngine::ResolvePath resolve)
-    : PlaybackSession(bus, std::move(resolve), std::make_unique<juce::AudioDeviceManager>())
+PlaybackSession::PlaybackSession(CommandBus &bus, PlaybackEngine::ResolvePath resolve,
+                                 PlaybackEngine::FindStretched findStretched)
+    : PlaybackSession(bus, std::move(resolve), std::make_unique<juce::AudioDeviceManager>(), std::move(findStretched))
 {
 }
 PlaybackSession::PlaybackSession(CommandBus &bus, PlaybackEngine::ResolvePath resolve,
-                                 std::unique_ptr<juce::AudioDeviceManager> manager)
-    : impl(std::make_unique<Impl>(bus, std::move(resolve), std::move(manager)))
+                                 std::unique_ptr<juce::AudioDeviceManager> manager,
+                                 PlaybackEngine::FindStretched findStretched)
+    : impl(std::make_unique<Impl>(bus, std::move(resolve), std::move(manager), std::move(findStretched)))
 {
 }
 PlaybackSession::~PlaybackSession() = default;
+
+void PlaybackSession::stretchedChanged()
+{
+    impl->sync();
+}
 
 static CommandError notLoaded()
 {
