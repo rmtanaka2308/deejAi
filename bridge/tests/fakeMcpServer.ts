@@ -89,6 +89,17 @@ export async function startFakeMcpServer(
         calls.push({ name, arguments: args })
         if (name === 'ping_mix') {
           const label = String(args.label ?? '')
+          // MCP reports a tool failure in the result, and a protocol failure as an RPC error.
+          if (label === 'falha') {
+            const content = [{ type: 'text', text: 'faixa não encontrada' }]
+            sendJson(res, 200, { jsonrpc: '2.0', id: rpc.id, result: { content, isError: true } })
+            return
+          }
+          if (label === 'erro') {
+            const error = { code: -32603, message: 'faixa não encontrada' }
+            sendJson(res, 200, { jsonrpc: '2.0', id: rpc.id, error })
+            return
+          }
           onCommand?.(label)
           sendJson(res, 200, {
             jsonrpc: '2.0',

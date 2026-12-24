@@ -260,7 +260,6 @@ test('Isolamento (RNF-06): Codex restringe sandbox/ferramentas e recusa aprovaco
       threadStartParams: {
         cwd?: string
         approvalPolicy?: string
-        config?: { mcp_servers?: Record<string, { url?: string }> }
       }
       approvals: Array<{ method: string; decision: { decision?: string } }>
     }
@@ -269,8 +268,6 @@ test('Isolamento (RNF-06): Codex restringe sandbox/ferramentas e recusa aprovaco
     assert.equal(existsSync(join(report.cwd, 'projeto.json')), false)
 
     assert.equal(report.threadStartParams.approvalPolicy, 'on-request')
-    assert.deepEqual(Object.keys(report.threadStartParams.config?.mcp_servers ?? {}), ['deejai'])
-    assert.equal(report.threadStartParams.config?.mcp_servers?.deejai?.url, mcp.url)
 
     assert.equal(report.approvals.length, 2)
     for (const approval of report.approvals) {
@@ -550,7 +547,7 @@ test('Ponte TCP: conexao sem token nao atrasa a saida depois do desligamento', a
   }
 })
 
-test('Codex: aprova chamadas MCP do servidor deejai e recusa outros servidores e shell/arquivo', async () => {
+test('Codex: recusa todo pedido de fora e separa bloqueio de pedido desconhecido', async () => {
   const reportDir = makeTempDir('codex-mcp-approval')
   const reportFile = join(reportDir, 'report.json')
   const mcp = await startFakeMcpServer()
@@ -567,7 +564,7 @@ test('Codex: aprova chamadas MCP do servidor deejai e recusa outros servidores e
       },
       ...fakeAgentOptions('codex', {
         FAKE_AGENT_REPORT: reportFile,
-        FAKE_AGENT_MODE: 'mcp_approval_probe',
+        FAKE_AGENT_MODE: 'request_probe',
       }),
     })
 
@@ -588,27 +585,17 @@ test('Codex: aprova chamadas MCP do servidor deejai e recusa outros servidores e
     const report = JSON.parse(readFileSync(reportFile, 'utf8')) as {
       approvals: Array<{
         method: string
-        params: { serverName?: string }
-        decision?: { action?: string; content?: unknown; permissions?: unknown; scope?: string }
+        decision?: { action?: string; content?: unknown; permissions?: unknown; scope?: string; success?: boolean }
         error?: { code?: number; message?: string }
       }>
       framesWithJsonrpcHeader: number
     }
     assert.equal(report.approvals.length, 8)
-    const [ownTool, otherServer, ownForm, taggedForm, permissions, ...unsupported] = report.approvals
+    const [ownName, otherServer, permissions, otherTool, ...unsupported] = report.approvals
 
-    // Elicitation replies are {action, content}; the approval form is empty, so content is too.
-    assert.equal(ownTool.decision?.action, 'accept')
-    assert.deepEqual(ownTool.decision?.content, {})
-    // Codex offered to remember the approval; the bridge must not take it.
-    assert.doesNotMatch(JSON.stringify(ownTool.decision), /persist/)
-    assert.equal(otherServer.params.serverName, 'outro_servidor')
-    assert.equal(otherServer.decision?.action, 'decline')
-    assert.equal(otherServer.decision?.content, null)
-    // A question with required fields must not be accepted on the person's behalf.
-    for (const form of [ownForm, taggedForm]) {
-      assert.equal(form.decision?.action, 'decline')
-      assert.equal(form.decision?.content, null)
+    for (const elicitation of [ownName, otherServer]) {
+      assert.equal(elicitation.decision?.action, 'decline')
+      assert.equal(elicitation.decision?.content, null)
     }
 
     // A permission request is refused by granting an empty subset.
@@ -616,29 +603,32 @@ test('Codex: aprova chamadas MCP do servidor deejai e recusa outros servidores e
     assert.deepEqual(permissions.decision?.permissions, {})
     assert.notEqual(permissions.decision?.scope, 'session')
 
+    // A tool the app did not offer never reaches its MCP server.
+    assert.equal(otherTool.method, 'item/tool/call')
+    assert.equal(otherTool.decision?.success, false)
+    assert.equal(mcp.calls.length, 0)
+
     // Requests the bridge does not implement, legacy approvals included, are refused with a
     // JSON-RPC error: each one has its own result shape, and none may be approved.
-    assert.equal(unsupported.length, 3)
+    assert.equal(unsupported.length, 4)
     for (const request of unsupported) {
       assert.equal(request.decision, undefined, request.method)
       assert.equal(request.error?.code, -32601, request.method)
     }
 
-    assert.equal(mcp.calls.length, 1)
-    assert.equal(mcp.calls[0].name, 'ping_mix')
-    const blocked = events.filter(e => e.type === 'isolation_blocked').map(e => e.tool)
-    assert.ok(blocked.includes('mcpServer/elicitation/request'))
-    assert.ok(blocked.includes('item/permissions/requestApproval'))
     // Reaching for files, commands or another server is a block; a request the bridge simply does
     // not know, or a question it cannot answer, is not.
+    const blocked = events.filter(e => e.type === 'isolation_blocked').map(e => e.tool)
     assert.deepEqual(blocked, [
       'mcpServer/elicitation/request',
+      'mcpServer/elicitation/request',
       'item/permissions/requestApproval',
+      'item/tool/call',
       'execCommandApproval',
       'applyPatchApproval',
     ])
     const unknown = events.filter(e => (e.type as string) === 'unsupported_request')
-    assert.equal(unknown.length, 3)
+    assert.equal(unknown.length, 2)
     for (const event of unknown) {
       const { reason } = event as unknown as { reason: string }
       assert.ok(reason.length > 0)
@@ -1011,48 +1001,36 @@ test('Isolamento (RNF-06): configuracao completa que o Codex recebe', async () =
     const session = await run.started
     await session.sendPrompt('oi')
     await run.waitFor(e => e.type === 'turn_completed')
-    const { argv, cwd, initializeParams, threadStartParams, turnStartParams } = run.report()
+    const { argv, methods, initializeParams, threadStartParams, turnStartParams } = run.report()
+    assert.deepEqual(argv, ['app-server'])
+    // Neither config/read, whose reply can hold the person's keys, nor mcpServerStatus/list, which
+    // starts the person's own servers to describe them.
+    assert.deepEqual(methods, ['initialize', 'initialized', 'thread/start', 'turn/start'])
+    assert.deepEqual(initializeParams.capabilities, { experimentalApi: true })
 
-    const disabledFeatures = [
-      'apps', 'browser_use', 'browser_use_external', 'code_mode', 'computer_use', 'goals', 'hooks',
-      'image_generation', 'in_app_browser', 'memories', 'multi_agent', 'multi_agent_v2', 'plugins',
-      'remote_plugin', 'shell_tool', 'skill_mcp_dependency_install', 'standalone_web_search',
-      'tool_suggest', 'unified_exec', 'view_image',
-    ]
-    // App-server flags cover what starts before the thread. sandbox_mode must stay out: when any
-    // layer sets it, Codex drops permission profiles (https://learn.chatgpt.com/docs/permissions).
-    const flags = argv.filter((arg: string) => arg !== '-c' && arg !== 'app-server')
-    assert.deepEqual(
-      flags.toSorted(),
-      [...disabledFeatures.map(name => `features.${name}=false`), 'web_search="disabled"'].toSorted(),
-    )
-
-    // permissions and environments are experimental fields.
-    assert.equal(initializeParams.capabilities?.experimentalApi, true)
-
-    const { config, ...thread } = threadStartParams
-    // No sandbox (cannot be combined with permissions) and no sandboxPolicy (a turn/start field).
+    const { baseInstructions, developerInstructions, ...thread } = threadStartParams
+    assert.ok(baseInstructions.length > 0 && developerInstructions.length > 0)
+    // sandbox is the thread/start field; sandboxPolicy exists only in turn/start.
     assert.deepEqual(thread, {
       cwd: session.launchSpec.cwd,
+      sandbox: 'read-only',
       approvalPolicy: 'on-request',
       ephemeral: true,
-      permissions: 'deejai',
       environments: [],
+      isolatedDynamicTools: true,
+      dynamicTools: [
+        {
+          type: 'function',
+          name: 'ping_mix',
+          description: 'Ferramenta de teste da mixagem.',
+          inputSchema: { type: 'object', properties: { label: { type: 'string' } }, required: ['label'] },
+        },
+      ],
     })
-    assert.deepEqual(config, {
-      web_search: 'disabled',
-      project_doc_max_bytes: 0,
-      skills: { include_instructions: false, bundled: { enabled: false } },
-      memories: { use_memories: false, generate_memories: false },
-      permissions: { deejai: { filesystem: { ':root': 'deny' }, network: { enabled: false } } },
-      features: Object.fromEntries(disabledFeatures.map(name => [name, false])),
-      mcp_servers: {
-        deejai: { url: run.mcp.url, http_headers: { Authorization: `Bearer ${run.mcp.token}` } },
-      },
-    })
-    assert.notEqual(cwd, process.cwd())
+    // The bridge calls the app itself, so Codex never holds the app's token.
+    assert.equal(JSON.stringify(run.report()).includes(run.mcp.token), false)
 
-    // sandboxPolicy is valid here, but it would replace the profile for this and later turns.
+    // sandboxPolicy is valid here, but it would replace the thread's sandbox for later turns too.
     assert.deepEqual(Object.keys(turnStartParams).toSorted(), ['input', 'threadId'])
   } finally {
     await run.close()
@@ -1104,14 +1082,7 @@ test('Isolamento (RNF-06): eventos de inicio documentados antes do system/init n
   }
 })
 
-for (const variant of [
-  'extra_server',
-  'config_unreadable',
-  'profile_ignored',
-  'personal_instructions',
-  'status_unsupported',
-  'status_unknown_format',
-]) {
+for (const variant of ['isolation_ignored', 'isolation_unknown_format', 'personal_instructions']) {
   test(`Isolamento (RNF-06): Codex com "${variant}" nao abre a sessao`, async () => {
     const run = await startWithReport('codex', { FAKE_CODEX_ISOLATION: variant })
     try {
@@ -1124,32 +1095,23 @@ for (const variant of [
   })
 }
 
-test('Isolamento (RNF-06, RNF-09): servidor MCP pessoal do Codex e desligado sem expor o segredo dele', async () => {
-  const run = await startWithReport('codex', { FAKE_CODEX_ISOLATION: 'personal_server' })
-  try {
-    const session = await run.started
-    await session.sendPrompt('oi')
-    await run.waitFor(e => e.type === 'turn_completed')
-    assert.deepEqual(run.report().threadStartParams.config.mcp_servers.pessoal, { enabled: false })
-    const seen = JSON.stringify([run.events, session.launchSpec, run.report()])
-    assert.doesNotMatch(seen, /segredo-da-pessoa/)
-  } finally {
-    await run.close()
-  }
-})
-
-test('codex: ferramenta que termina em failed aparece como erro', async () => {
-  const run = await startWithReport('codex', { FAKE_AGENT_MODE: 'failed_tool' })
-  try {
-    await (await run.started).sendPrompt('oi')
-    const result = await run.waitFor(e => e.type === 'tool_result')
-    assert.ok(result.type === 'tool_result')
-    assert.equal(result.isError, true)
-    assert.match(JSON.stringify(result.output), /faixa não encontrada/)
-  } finally {
-    await run.close()
-  }
-})
+for (const mode of ['failed_tool', 'tool_error']) {
+  test(`codex: ferramenta que falha aparece como erro (${mode})`, async () => {
+    const run = await startWithReport('codex', { FAKE_AGENT_MODE: mode })
+    try {
+      await (await run.started).sendPrompt('oi')
+      const result = await run.waitFor(e => e.type === 'tool_result')
+      assert.ok(result.type === 'tool_result')
+      assert.equal(result.isError, true)
+      assert.match(JSON.stringify(result.output), /faixa não encontrada/)
+      const [call] = run.report().approvals
+      assert.equal(call.decision?.success, false)
+      assert.match(JSON.stringify(call.decision?.contentItems), /faixa não encontrada/)
+    } finally {
+      await run.close()
+    }
+  })
+}
 
 test('buildChildEnv: nao apaga as variaveis que escolhem o login da pessoa por nuvem ou certificado', () => {
   // https://code.claude.com/docs/en/env-vars
@@ -1160,6 +1122,7 @@ test('buildChildEnv: nao apaga as variaveis que escolhem o login da pessoa por n
     CLAUDE_CODE_USE_MANTLE: '1',
     CLAUDE_CODE_USE_ANTHROPIC_AWS: '1',
     CLAUDE_CODE_USE_ANTHROPIC_GOOGLE_CLOUD: '1',
+    CLAUDE_CODE_CERT_STORE: 'system',
     CLAUDE_CODE_CLIENT_CERT: '/fake/cert.pem',
     CLAUDE_CODE_CLIENT_KEY: '/fake/key.pem',
     CLAUDE_CODE_CLIENT_KEY_PASSPHRASE: 'fake',
@@ -1167,7 +1130,13 @@ test('buildChildEnv: nao apaga as variaveis que escolhem o login da pessoa por n
     CLAUDE_CODE_GOOGLE_CREDENTIAL_HOSTS: 'example.com',
     CLAUDE_CODE_SKIP_AWS_CRED_CACHE: '1',
   }
-  const cleaned = buildChildEnv(undefined, { ...login, CLAUDE_CODE_USE_POWERSHELL_TOOL: '1' })
+  const cleaned = buildChildEnv(undefined, {
+    ...login,
+    CLAUDE_CODE_USE_POWERSHELL_TOOL: '1',
+    // Belongs to the session that started the app, not to the person's login.
+    CLAUDE_CODE_MESSAGING_TOKEN: 'fake',
+  })
   assert.deepEqual(Object.fromEntries(Object.keys(login).map(key => [key, cleaned[key]])), login)
   assert.equal(cleaned.CLAUDE_CODE_USE_POWERSHELL_TOOL, undefined)
+  assert.equal(cleaned.CLAUDE_CODE_MESSAGING_TOKEN, undefined)
 })
