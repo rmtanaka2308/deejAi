@@ -138,6 +138,11 @@ it('offers the point of the song as a slider, which waits while the songs change
     'aria-valuenow="144"', 'aria-valuetext="2 minutos e 24 segundos de 4 minutos"'])
     expect(sliders(playing.state)[0]).toContain(part)
   expect(show(playing.state).text).not.toContain(waiting)
+  // The next song covers the rest of the file, so a point there would belong to it.
+  const sooner = { ...playing.state, playback: { ...playing.state.playback!, length: 150 } }
+  for (const part of ['aria-valuemax="145"', 'aria-valuetext="2 minutos e 24 segundos de 2 minutos e 30 segundos"'])
+    expect(sliders(sooner)[0]).toContain(part)
+  expect(show(sooner).text).toContain('02:24 / 02:30')
   // During a change, and when it is about to start.
   for (const { state } of [mixing, refused]) {
     expect(sliders(state)[0]).toContain('aria-disabled="true"')

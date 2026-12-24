@@ -209,6 +209,18 @@ struct Sala
                    std::ranges::all_of(state.queue, &room::QueuedSong::ready);
         }));
     }
+    // What the bar of the song does: straight to the engine, and the Sala only notices afterwards.
+    void seek(double seconds)
+    {
+        REQUIRE_FALSE(playback->seek(std::int64_t(seconds * rate)));
+        // The engine leaves one point and enters the other with a short fade.
+        for (int i = 0; i < 12; ++i)
+            hear();
+    }
+    double position() const
+    {
+        return double(playback->status().sample) / rate;
+    }
     void play()
     {
         REQUIRE_FALSE(room->play());
@@ -823,12 +835,6 @@ TEST_CASE("A song that is no longer heard joins the ones that played, and going 
         REQUIRE(sala.now() == now);
         REQUIRE(sala.next() == next);
     };
-    const auto seek = [&](double seconds) {
-        REQUIRE_FALSE(sala.playback->seek(std::int64_t(seconds * rate)));
-        // The engine leaves one point and enters the other with a short fade.
-        for (int i = 0; i < 12; ++i)
-            sala.hear();
-    };
     const auto playToTheEnd = [&] {
         while (sala.playback->status().state == Transport::State::playing)
             sala.hear();
@@ -850,10 +856,10 @@ TEST_CASE("A song that is no longer heard joins the ones that played, and going 
         REQUIRE(error->message == "Esta música já começou a tocar.");
     }
 
-    seek(1);
+    sala.seek(1);
     shows({}, "a", {"b", "c"});
     // The songs start at 0, 5 and 10 s.
-    seek(14);
+    sala.seek(14);
     shows({"a", "b"}, "c", {});
     playToTheEnd();
     shows({"a", "b"}, "c", {});
@@ -862,7 +868,7 @@ TEST_CASE("A song that is no longer heard joins the ones that played, and going 
     shows({}, "a", {"b", "c"});
 
     // In the middle of the second one, each undo takes out the last song.
-    seek(8.5);
+    sala.seek(8.5);
     REQUIRE_FALSE(sala.room->pause());
     REQUIRE(sala.undo().ok);
     shows({"a"}, "b", {});
@@ -872,6 +878,141 @@ TEST_CASE("A song that is no longer heard joins the ones that played, and going 
     REQUIRE(sala.undo().ok);
     sala.turn();
     shows({}, "a", {});
+}
+
+TEST_CASE("A jump inside the song keeps the sound, the order and the whole change", "[room][jump]")
+{
+    Sala sala;
+    sala.add({sala.song("a.wav", 0.5f, 30), sala.song("b.wav", 0.2f, 10), sala.song("c.wav", 0.35f, 10)}, 3);
+    sala.play();
+    sala.hearOnly(0.5f, 1);
+    // Forward, back, to the start, and to 1 s before the change, which leaves less than the 2 s that an edit needs.
+    for (const auto target : {20.0, 3.0, 0.0, 26.0})
+    {
+        CAPTURE(target);
+        sala.seek(target);
+        sala.hearOnly(0.5f, 0.5);
+        REQUIRE(sala.now() == "a");
+        REQUIRE(sala.next() == Names{"b", "c"});
+        REQUIRE(std::abs(sala.position() - target - 0.5) < 0.2);
+    }
+    REQUIRE(sala.hearChange(0.5f, 0.2f, 6) > 2.5);
+    REQUIRE(sala.now() == "b");
+    REQUIRE(sala.next() == Names{"c"});
+
+    // Back to the start of the song that just came in: the change that brought it is heard again.
+    sala.seek(27);
+    REQUIRE(sala.room->state().playback->mix);
+    REQUIRE(sala.hearChange(0.5f, 0.2f, 4) > 2);
+    REQUIRE(sala.next() == Names{"c"});
+}
+
+TEST_CASE("A jump with the sound paused or before Play waits there", "[room][jump]")
+{
+    Sala sala;
+    sala.add({sala.song("a.wav", 0.5f, 30), sala.song("b.wav", 0.2f, 10)}, 2);
+    auto state = Transport::State::stopped;
+    SECTION("before the first Play")
+    {
+    }
+    SECTION("paused")
+    {
+        sala.play();
+        sala.hearOnly(0.5f, 1);
+        REQUIRE_FALSE(sala.room->pause());
+        state = Transport::State::paused;
+        sala.seek(20);
+    }
+    sala.seek(12);
+    for (int i = 0; i < 100; ++i)
+        REQUIRE(sala.hear().getMagnitude(0, block) < tolerance);
+    REQUIRE(sala.playback->status().state == state);
+    REQUIRE(sala.position() == 12);
+    REQUIRE(sala.now() == "a");
+    REQUIRE(sala.next() == Names{"b"});
+    sala.play();
+    sala.hearOnly(0.5f, 1);
+    REQUIRE(std::abs(sala.position() - 13) < 0.3);
+}
+
+TEST_CASE("A jump near the end of the last song never leaves the Sala stuck", "[room][jump]")
+{
+    Sala sala;
+    sala.add({sala.song("a.wav", 0.5f, 10)}, 1);
+    SECTION("the person goes back while the next one is still being read")
+    {
+        sala.hold = true;
+        sala.room->add({sala.song("b.wav", 0.2f, 8)});
+        sala.play();
+        sala.seek(9.5);
+        REQUIRE(sala.waitUntil([&] { return sala.hear().getMagnitude(0, block) < tolerance; }));
+        REQUIRE(sala.waitUntil([&] { return !sala.room->state().notices.empty(); }));
+        sala.seek(2);
+        REQUIRE(sala.waitUntil([&] { return sala.hear().getMagnitude(0, block) > 0.5f - tolerance; }));
+        sala.hearOnly(0.5f, 1);
+        REQUIRE(sala.room->state().notices.empty());
+        sala.hold = false;
+        REQUIRE(sala.waitUntil([&] { return sala.room->state().queue.front().ready; }));
+        sala.hearChange(0.5f, 0.2f, 10);
+    }
+    SECTION("nothing comes after it")
+    {
+        sala.play();
+        sala.seek(10);
+        REQUIRE(sala.waitUntil([&] { return sala.playback->status().state != Transport::State::playing; }));
+        REQUIRE(sala.now() == "a");
+        // Back from the end, Play goes on from the chosen point and not from the first song.
+        sala.seek(4);
+        sala.play();
+        sala.hearOnly(0.5f, 1);
+        REQUIRE(sala.position() > 4.5);
+    }
+}
+
+TEST_CASE("Going back to before Next was pressed gives the song its end again", "[room][jump]")
+{
+    Sala sala;
+    sala.add({sala.song("a.wav", 0.5f, 30), sala.song("b.wav", 0.2f, 10), sala.song("c.wav", 0.35f, 10)}, 3);
+    sala.play();
+    sala.hearOnly(0.5f, 1);
+    const auto pressed = sala.position();
+    REQUIRE_FALSE(sala.room->next());
+    const auto end = [&] { return double(sala.room->state().playback->endSample) / rate; };
+    const auto cut = end();
+    REQUIRE(cut < pressed + 6);
+    SECTION("with the sound playing")
+    {
+        sala.seek(0);
+    }
+    SECTION("with the sound paused")
+    {
+        REQUIRE_FALSE(sala.room->pause());
+        // Up to there, the next song is still wanted.
+        for (const auto later : {1.5, 0.1})
+        {
+            sala.seek(pressed + later);
+            REQUIRE(end() == cut);
+        }
+        sala.seek(pressed - 0.1);
+        REQUIRE(end() == 30);
+        sala.play();
+    }
+    REQUIRE(end() == 30);
+    REQUIRE(sala.now() == "a");
+    REQUIRE(sala.next() == Names{"b", "c"});
+    // Past the point where the change would be.
+    sala.hearOnly(0.5f, 8);
+
+    // The button works again, and so does the way back. Undo is about the queue, so it knows nothing of this.
+    REQUIRE_FALSE(sala.room->next());
+    REQUIRE(end() < sala.position() + 6);
+    sala.seek(3);
+    REQUIRE(end() == 30);
+    REQUIRE(sala.undo().ok);
+    REQUIRE(sala.next() == Names{"b"});
+    REQUIRE(end() == 30);
+    sala.seek(26);
+    REQUIRE(sala.hearChange(0.5f, 0.2f, 6) > 2.5);
 }
 
 TEST_CASE("The queue has a limit, and a warning says that the other songs were left out", "[room][limit]")

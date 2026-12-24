@@ -39,8 +39,8 @@ set_tests_properties(session.sala session.stretched PROPERTIES TIMEOUT 60)
 add_executable(room_tests RoomTests.cpp RoomRandomTests.cpp)
 target_link_libraries(room_tests PRIVATE room deejai_media audio deejai_tracktion Catch2::Catch2WithMain)
 # One test for each case, because they play whole songs and the whole set takes long.
-foreach(case IN ITEMS ten volume broken edit next heard short soon tail order again unread reading played project
-             limit end wait random)
+foreach(case IN ITEMS ten volume broken edit next heard short soon tail order again unread reading played jump
+             project limit end wait random)
     add_test(NAME session.room.${case} COMMAND room_tests "[${case}]")
     set_tests_properties(session.room.${case} PROPERTIES TIMEOUT 120)
 endforeach()
