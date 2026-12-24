@@ -26,7 +26,13 @@ export async function soon(ok: () => boolean, ms = 3000) {
   for (const end = performance.now() + ms; !ok() && performance.now() < end;) await pass(10)
 }
 
-export function open(first: RoomState) {
+/** Waits until the page was drawn so many times, however long it takes. */
+export async function frames(count: number) {
+  while (count--) await new Promise(requestAnimationFrame)
+}
+
+/** `levels` gives the strength of each bar of a song now, in dB above silence, or nothing while it is on its way. */
+export function open(first: RoomState, levels?: (songId: string) => Float32Array | undefined) {
   let state = first
   const place = document.body.appendChild(document.createElement('div'))
   // As in the app, where the Sala is all there is in the window. The page of the self-test has a few words over it.
@@ -42,7 +48,7 @@ export function open(first: RoomState) {
   function show(change: Partial<RoomState>, meanwhile?: Meanwhile) {
     state = { ...state, ...change }
     // After the Sala, because the effects run in this order.
-    flushSync(() => root.render(<><Room state={state} act={act} /><Meanwhile {...meanwhile} /></>))
+    flushSync(() => root.render(<><Room state={state} act={act} levels={levels} /><Meanwhile {...meanwhile} /></>))
   }
   show({})
   return {

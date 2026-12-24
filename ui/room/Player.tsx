@@ -1,5 +1,6 @@
 import { Pause, Play, SkipBack, SkipForward } from 'lucide-react'
-import { useId } from 'react'
+import { useEffect, useId, useRef } from 'react'
+import { createBars, type Scene } from './bars'
 import { IconButton } from './IconButton'
 import { seekWaits } from './rules'
 import { clock, longTransition, seconds } from './texts'
@@ -36,8 +37,19 @@ function Now({ playback, color }: { playback: Playback, color: ReturnType<typeof
   </>
 }
 
-export function Player({ playback, queue, blocked, act }: Pick<RoomState, 'playback' | 'queue' | 'blocked'> & {
-  act: (action: RoomAction) => void
+/** The sound of the songs behind the words. The drawing asks for the levels by itself, so nothing else changes in the page. */
+function Bars(scene: Scene) {
+  const canvas = useRef<HTMLCanvasElement>(null), bars = useRef<ReturnType<typeof createBars>>(undefined)
+  useEffect(() => {
+    const made = bars.current = createBars(canvas.current!)
+    return () => made.stop()
+  }, [])
+  useEffect(() => bars.current!.show(scene))
+  return <canvas ref={canvas} aria-hidden="true" />
+}
+
+export function Player({ playback, queue, blocked, levels, act }: Pick<RoomState, 'playback' | 'queue' | 'blocked'> & {
+  levels?: Scene['levels'], act: (action: RoomAction) => void
 }) {
   const started = playback && (playback.state !== 'stopped' || queue.every(s => s.ready)) ? playback : undefined
   const mix = started?.mix, next = queue[0]
@@ -47,7 +59,10 @@ export function Player({ playback, queue, blocked, act }: Pick<RoomState, 'playb
   const color = songColors([playback?.song, playback?.mix?.to, ...queue].filter(song => !!song))
   const [verb, action] = playback?.state === 'playing' ? ['Pausar', 'pause'] as const : ['Tocar', 'play'] as const
   const cannotPlay = action === 'play' ? blocked.play : undefined
+  const sound = ({ id }: { id: string }) => ({ id, color: color({ id }) })
   return <section className="panel player" aria-label="Reprodução">
+    {started && levels && <Bars levels={levels} playing={started.state === 'playing'}
+      song={sound(started.song)} next={mix && sound(mix.to)} part={end ? Math.min(1, point / end) : 0} />}
     <div className="now">
       {started ? <Now playback={started} color={color} /> : <Preparing playback={playback} queue={queue} />}
       {cannotPlay && <small className="below" id={whyPlay}>{cannotPlay}</small>}
