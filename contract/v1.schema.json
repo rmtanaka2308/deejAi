@@ -1766,6 +1766,40 @@
       "required": ["revision", "songId", "progress"],
       "additionalProperties": false
     },
+    "RoomSoundPoint": {
+      "type": "array",
+      "description": "A point of what is heard: [sample of the project, value in dB]. From one point to the next it is a straight line, and the values of the first and of the last one hold.",
+      "prefixItems": [
+        { "$ref": "#/$defs/Index" },
+        { "type": "number" }
+      ],
+      "minItems": 2,
+      "maxItems": 2
+    },
+    "RoomBass": {
+      "type": "object",
+      "description": "How strong the low sounds of a song are heard, besides its volume.",
+      "properties": {
+        "belowHz": { "type": "number", "minimum": 0, "description": "Only the sounds below this frequency change, in Hz." },
+        "points": { "type": "array", "items": { "$ref": "#/$defs/RoomSoundPoint" }, "description": "The gain of these sounds, in order of sample. Never empty." }
+      },
+      "required": ["belowHz", "points"],
+      "additionalProperties": false
+    },
+    "RoomSound": {
+      "type": "object",
+      "description": "What is heard of a song, to draw along with the sound: which part of its file, and how strong.",
+      "properties": {
+        "mediaId": { "type": "string", "description": "The file, as `readSpectrum` takes it." },
+        "startSample": { "$ref": "#/$defs/Index", "description": "Where the song starts, in samples of the project. During a change it can be after the start of the change." },
+        "sourceOffsetSamples": { "$ref": "#/$defs/Index", "description": "The point of the original file where the song starts, in samples." },
+        "speed": { "$ref": "#/$defs/ClipSpeed", "description": "How many times faster than the original the song goes through its file." },
+        "volume": { "type": "array", "items": { "$ref": "#/$defs/RoomSoundPoint" }, "description": "The volume of the song, in order of sample: the one of its track, the fades and the curve together. Never empty. -120 dB is silence." },
+        "bass": { "$ref": "#/$defs/RoomBass", "description": "Only when a change holds the low sounds of the song." }
+      },
+      "required": ["mediaId", "startSample", "sourceOffsetSamples", "speed", "volume"],
+      "additionalProperties": false
+    },
     "RoomMix": {
       "type": "object",
       "description": "The change of songs that is happening now.",
@@ -1773,7 +1807,8 @@
         "to": { "$ref": "#/$defs/RoomSong", "description": "The song that comes in." },
         "type": { "$ref": "#/$defs/TransitionType", "description": "How one song gives way to the other." },
         "startSample": { "$ref": "#/$defs/Index", "description": "Where the change starts, in samples of the project." },
-        "endSample": { "$ref": "#/$defs/Index", "description": "Where the change ends, in samples of the project, not included." }
+        "endSample": { "$ref": "#/$defs/Index", "description": "Where the change ends, in samples of the project, not included." },
+        "sound": { "$ref": "#/$defs/RoomSound", "description": "What is heard of the song that comes in." }
       },
       "required": ["to", "type", "startSample", "endSample"],
       "additionalProperties": false
@@ -1787,7 +1822,8 @@
         "startSample": { "$ref": "#/$defs/Index", "description": "Where the song starts, in samples of the project." },
         "endSample": { "$ref": "#/$defs/Index", "description": "Where the song stops being heard, in samples of the project, not included. It can be before the end of the file." },
         "changeSample": { "$ref": "#/$defs/Index", "description": "Where the change to the next song starts, in samples of the project. The same as endSample when there is no next song." },
-        "mix": { "$ref": "#/$defs/RoomMix", "description": "The change to the next song. Only while it happens." }
+        "mix": { "$ref": "#/$defs/RoomMix", "description": "The change to the next song. Only while it happens." },
+        "sound": { "$ref": "#/$defs/RoomSound", "description": "What is heard of the song." }
       },
       "required": ["state", "song", "startSample", "endSample", "changeSample"],
       "additionalProperties": false

@@ -1257,6 +1257,33 @@ export type RoomReading = {
   progress: number
 }
 
+/** A point of what is heard: [sample of the project, value in dB]. From one point to the next it is a straight line, and the values of the first and of the last one hold. */
+export type RoomSoundPoint = [Index, number]
+
+/** How strong the low sounds of a song are heard, besides its volume. */
+export type RoomBass = {
+  /** Only the sounds below this frequency change, in Hz. */
+  belowHz: number
+  /** The gain of these sounds, in order of sample. Never empty. */
+  points: Array<RoomSoundPoint>
+}
+
+/** What is heard of a song, to draw along with the sound: which part of its file, and how strong. */
+export type RoomSound = {
+  /** The file, as `readSpectrum` takes it. */
+  mediaId: string
+  /** Where the song starts, in samples of the project. During a change it can be after the start of the change. */
+  startSample: Index
+  /** The point of the original file where the song starts, in samples. */
+  sourceOffsetSamples: Index
+  /** How many times faster than the original the song goes through its file. */
+  speed: ClipSpeed
+  /** The volume of the song, in order of sample: the one of its track, the fades and the curve together. Never empty. -120 dB is silence. */
+  volume: Array<RoomSoundPoint>
+  /** Only when a change holds the low sounds of the song. */
+  bass?: RoomBass
+}
+
 /** The change of songs that is happening now. */
 export type RoomMix = {
   /** The song that comes in. */
@@ -1267,6 +1294,8 @@ export type RoomMix = {
   startSample: Index
   /** Where the change ends, in samples of the project, not included. */
   endSample: Index
+  /** What is heard of the song that comes in. */
+  sound?: RoomSound
 }
 
 /** The song that plays, or the first that will play. */
@@ -1283,6 +1312,8 @@ export type RoomPlayback = {
   changeSample: Index
   /** The change to the next song. Only while it happens. */
   mix?: RoomMix
+  /** What is heard of the song. */
+  sound?: RoomSound
 }
 
 /** A notice for the person. */

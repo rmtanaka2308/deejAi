@@ -10,7 +10,7 @@ const sound = (from: number, to: number, level = loud) => Float32Array.from({ le
 const everything = sound(0, 48), silence = sound(0, 0)
 
 /** What is drawn behind the words now. Every measure goes from 0 to 1, along the width or the height of the panel. */
-function picture({ player }: Screen) {
+export function picture({ player }: Pick<Screen, 'player'>) {
   const canvas = player.querySelector('canvas'), { width = 1, height = 1 } = canvas ?? {}
   const data = canvas?.getContext('2d')?.getImageData(0, 0, width, height).data ?? new Uint8ClampedArray(4)
   const alpha = (x: number, y: number) => data[(y * width + x) * 4 + 3]
@@ -78,7 +78,7 @@ async function settled(look: () => ReturnType<typeof picture>) {
 }
 
 /** Counts how many times the page asks to draw again while something happens. */
-async function framesDuring(what: () => Promise<unknown>) {
+export async function framesDuring(what: () => Promise<unknown>) {
   const real = window.requestAnimationFrame
   let count = 0
   window.requestAnimationFrame = then => { ++count; return real.call(window, then) }

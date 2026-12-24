@@ -2,6 +2,7 @@
 //   --self-test                            opens the page and goes all the way through commands, jobs and a reload
 //   --self-test-player                     the same, with the tests of the player instead of the ones of the queue
 //   --self-test-change                     the same, with the tests of the bars during a change
+//   --self-test-sound                      the same, with songs that play, on a device that nobody hears
 //   --self-test-analysis <wav> <cache>     analyses a file without opening a window
 #include "App.h"
 #include "AudioAnalysis.h"
@@ -9,9 +10,11 @@
 #include "BinaryData.h"
 #include "PlatformFile.h"
 #include "ProjectSession.h"
+#include "SilentDevice.h"
 #include "TemporaryProfile.h"
 #include "WavWriter.h"
 #include <iostream>
+#include <numbers>
 #include <variant>
 
 namespace
@@ -90,10 +93,10 @@ class SelfTest final : public deejai::App, private juce::Timer
             return;
         }
         setApplicationReturnValue(1);
-        const juce::StringArray parts{"--self-test", "--self-test-player", "--self-test-change"};
+        const juce::StringArray parts{"--self-test", "--self-test-player", "--self-test-change", "--self-test-sound"};
         if (words.size() != 1 || !parts.contains(words[0]))
         {
-            std::cerr << "Uso: --self-test[-player|-change] ou --self-test-analysis <wav> <cache>" << std::endl;
+            std::cerr << "Uso: --self-test[-player|-change|-sound] ou --self-test-analysis <wav> <cache>" << std::endl;
             quit();
             return;
         }
@@ -147,10 +150,26 @@ class SelfTest final : public deejai::App, private juce::Timer
         return result.cached;
     }
 
+    // Which tests of the screen the page runs. Without a name, the ones of the queue.
+    juce::String testedPart() const
+    {
+        return getCommandLineParameterArray()[0].fromFirstOccurrenceOf("--self-test-", false, false);
+    }
+
+    // The computer of the test may have no sound device, or somebody listening to it.
+    std::unique_ptr<deejai::PlaybackSession> openPlayback(deejai::PlaybackEngine::ResolvePath resolve,
+                                                          deejai::PlaybackEngine::FindStretched findStretched) override
+    {
+        if (testedPart() != "sound")
+            return App::openPlayback(std::move(resolve), std::move(findStretched));
+        return std::make_unique<deejai::PlaybackSession>(
+            bus(), std::move(resolve), std::make_unique<deejai::SilentDevices>(), std::move(findStretched));
+    }
+
     deejai::Browser::Options browserOptions() override
     {
         const auto options = App::browserOptions();
-        const auto part = getCommandLineParameterArray()[0].fromFirstOccurrenceOf("--self-test-", false, false);
+        const auto part = testedPart();
         return options.withInitialisationData("screenTests", part.isEmpty() ? "queue" : part)
             .withResourceProvider([this, files = options.getResourceProvider()](const juce::String &path) {
                 if (path == "/")
@@ -317,10 +336,19 @@ class SelfTest final : public deejai::App, private juce::Timer
         return toPath(projects.getChildFile(bus().snapshot().id).getFullPathName());
     }
 
-    // A test may not open the window of the system, so this song takes the place of the choice.
-    void chooseSongs(deejai::BridgeServices::SongSource,
+    // A test may not open the window of the system, so these songs take the place of the choice. The ones of the folder
+    // are for ui/selfTest/testSound.ts: one goes from the lowest sounds to the highest, and the other is in the middle.
+    void chooseSongs(deejai::BridgeServices::SongSource source,
                      std::function<void(std::optional<std::vector<std::string>>)> done) override
     {
+        if (source == deejai::BridgeServices::SongSource::Folder)
+        {
+            const auto rises = profile.folder.getChildFile("Sobe.wav"),
+                       middle = profile.folder.getChildFile("Meio.wav");
+            writeSong(rises, 10, [](double second) { return tone(second < 4 ? 60 : 9000, second); });
+            writeSong(middle, 8, [](double second) { return tone(700, second); });
+            return done(std::vector{rises.getFullPathName().toStdString(), middle.getFullPathName().toStdString()});
+        }
         const auto song = profile.folder.getChildFile(juce::String::fromUTF8("Maré.wav"));
         writeSong(song, 1);
         done(std::vector{song.getFullPathName().toStdString()});
@@ -332,11 +360,19 @@ class SelfTest final : public deejai::App, private juce::Timer
         done(toPath(savedProject.getFullPathName()));
     }
 
-    static bool writeSong(const juce::File &file, int seconds)
+    static float tone(double hz, double second)
+    {
+        return 0.25f * static_cast<float>(std::sin(2 * std::numbers::pi * hz * second));
+    }
+
+    // Without a sound, it is a constant level.
+    static bool writeSong(const juce::File &file, int seconds, const std::function<float(double)> &sound = {})
     {
         const auto path = toPath(file.getFullPathName());
         deejai::media::detail::WavWriter writer;
-        const std::vector<float> samples(static_cast<std::size_t>(seconds) * 48000, 0.1f);
+        std::vector<float> samples(static_cast<std::size_t>(seconds) * 48000, 0.1f);
+        for (std::size_t i = 0; sound && i < samples.size(); ++i)
+            samples[i] = sound(static_cast<double>(i) / 48000);
         bool isLarge = false;
         std::string error;
         if (writer.open(path, 48000, 1, ~std::uint32_t{}, {}, error) &&

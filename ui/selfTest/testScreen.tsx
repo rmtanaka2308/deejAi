@@ -9,6 +9,7 @@ import { testIcons } from './testIcons'
 import { testColors, testPanel } from './testPanel'
 import { testPlayed } from './testPlayed'
 import { testSaveQuestion } from './testSaveQuestion'
+import { testSound } from './testSound'
 
 export type Point = { x: number, y: number }
 
@@ -537,6 +538,8 @@ const parts = {
   queue: { bar: testBar, drag: testDrag, ring: testRing, icons: testIcons, played: testPlayed, question: testSaveQuestion },
   player: { panel: testPanel, colors: testColors, bars: testBars, reading: testReading },
   change: { change: testChange, passage: testPassage },
+  // Only with the engine of the program.
+  sound: { sound: testSound },
 }
 export type ScreenPart = keyof typeof parts
 

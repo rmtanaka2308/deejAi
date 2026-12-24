@@ -243,5 +243,10 @@ export function createRoom(transport: Transport) {
       stops.forEach(stop => stop())
     }
   }
-  return { subscribe, state: () => state, act: (action: RoomAction) => void act(action) }
+  /**
+   * How strong a song is heard now in each bar, in dB above silence. It changes all the time, so it is not in the state:
+   * whoever draws asks for it. It gives nothing in a pause, and while the levels are on their way.
+   */
+  const levels = (_songId: string): Float32Array | undefined => undefined
+  return { subscribe, state: () => state, levels, act: (action: RoomAction) => void act(action) }
 }

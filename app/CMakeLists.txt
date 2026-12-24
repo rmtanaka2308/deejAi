@@ -37,11 +37,14 @@ if(BUILD_TESTING)
 
     # The same app, with a page that tests it.
     deejai_add_app(deejai_self_test deejAi-self-test tests/SelfTest.cpp ui_self_test_assets)
-    # In three parts, because a slow machine could not test the whole screen in time.
+    # For a sound device that nobody hears.
+    target_link_libraries(deejai_self_test PRIVATE deejai_tracktion)
+    # In parts, because a slow machine could not test the whole screen in time.
     add_test(NAME app.webview COMMAND deejai_self_test --self-test)
     add_test(NAME app.webviewPlayer COMMAND deejai_self_test --self-test-player)
     add_test(NAME app.webviewChange COMMAND deejai_self_test --self-test-change)
-    set_tests_properties(app.webview app.webviewPlayer app.webviewChange PROPERTIES TIMEOUT 45)
+    add_test(NAME app.webviewSound COMMAND deejai_self_test --self-test-sound)
+    set_tests_properties(app.webview app.webviewPlayer app.webviewChange app.webviewSound PROPERTIES TIMEOUT 45)
     add_test(NAME app.analysis COMMAND "${NODE}" "${CMAKE_CURRENT_SOURCE_DIR}/tests/analysis.test.mjs"
         "$<TARGET_FILE:deejai_self_test>" "${beat_model}")
     set_tests_properties(app.analysis PROPERTIES TIMEOUT 150)

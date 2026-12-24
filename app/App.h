@@ -72,6 +72,9 @@ class App : public juce::JUCEApplication, private juce::AsyncUpdater
     virtual Browser::Options browserOptions();
     virtual juce::File profileFolder() const;
     virtual void reportMissingWebView();
+    // On the sound devices of the system. Throws when the engine cannot start.
+    virtual std::unique_ptr<PlaybackSession> openPlayback(PlaybackEngine::ResolvePath resolve,
+                                                          PlaybackEngine::FindStretched findStretched);
     // Answers one request of the page. The answer may arrive later, while the file picker is open.
     virtual void answer(const std::string &request, std::function<void(const juce::String &)> done);
     virtual void publishChange(AppBrowser &target, std::uint64_t revision, const juce::String &text);

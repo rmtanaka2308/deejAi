@@ -160,7 +160,10 @@ TEST_CASE("The page gets the whole state of the Sala, by asking and by the event
     // The same text is read by the interface in ui/room/connection.test.ts and shown in contract/README.md.
     const std::string expected =
         R"({"blocked":{"next":"A troca já começou."},"notices":[{"actions":["retry","dismiss"],"id":"n1","text":"Farol.wav não abriu.","tone":"error"},{"actions":["dismiss"],"id":"n2","text":"3 músicas não couberam na fila.","tone":"warning"}],)"
-        R"("playback":{"changeSample":20688000,"endSample":20832000,"mix":{"endSample":20832000,"startSample":20688000,"to":{"id":"s2","name":"Lume"},"type":"crossfade"},"song":{"artist":"Nina Sul","bpm":120.5,"id":"s1","name":"Maré","seconds":237},"startSample":9456000,"state":"playing"},)"
+        R"("playback":{"changeSample":20688000,"endSample":20832000,"mix":{"endSample":20832000,)"
+        R"("sound":{"bass":{"belowHz":180,"points":[[20750000,-48],[20774000,0]]},"mediaId":"m2","sourceOffsetSamples":96000,"speed":0.963,"startSample":20700000,"volume":[[20700000,-120],[20832000,-6.25]]},)"
+        R"("startSample":20688000,"to":{"id":"s2","name":"Lume"},"type":"crossfade"},"song":{"artist":"Nina Sul","bpm":120.5,"id":"s1","name":"Maré","seconds":237},)"
+        R"("sound":{"mediaId":"m1","sourceOffsetSamples":48000,"speed":1,"startSample":9456000,"volume":[[20688000,-3.5],[20832000,-120]]},"startSample":9456000,"state":"playing"},)"
         R"("played":[{"id":"s0","name":"Cais","seconds":200}],)"
         R"("queue":[{"blocked":"A troca para esta música já vai começar.","id":"s3","name":"Brisa","ready":true,"seconds":232},{"id":"s4","name":"pulso.mp3","reading":{"progress":0.42},"ready":false},{"id":"s5","name":"farol.wav","ready":false}]})";
     FakeRoom room;
@@ -172,6 +175,16 @@ TEST_CASE("The page gets the whole state of the Sala, by asking and by the event
     room.current.playback = {Transport::State::playing, {"s1", "Maré", "Nina Sul", 237, 120.5}, 9456000, 20832000, {}};
     room.current.playback->mix = {{"s2", "Lume", {}, {}, {}}, 20688000, 20832000};
     room.current.playback->changeSample = 20688000;
+    room.current.playback->sound = {"m1", 9456000, 48000, 1, {{20688000, -3.5}, {20832000, -120}}, {}};
+    // The song that comes in starts a little after the change, as in a Fade.
+    room.current.playback->mix->sound = {
+        "m2",
+        20700000,
+        96000,
+        0.963,
+        {{20700000, -120}, {20832000, -6.25}},
+        room::SongSound::Bass{180, {{20750000, -48}, {20774000, 0}}},
+    };
     room.current.played = {{"s0", "Cais", {}, 200, {}}};
     room.current.queue = {{{"s3", "Brisa", {}, 232, {}}, true, "A troca para esta música já vai começar."},
                           {{"s4", "pulso.mp3", {}, {}, {}}, false, {}, true},

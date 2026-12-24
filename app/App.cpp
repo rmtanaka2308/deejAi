@@ -366,16 +366,22 @@ void App::chooseProjectFolder(const std::string &suggestedName,
                                });
 }
 
+std::unique_ptr<PlaybackSession> App::openPlayback(PlaybackEngine::ResolvePath resolve,
+                                                   PlaybackEngine::FindStretched findStretched)
+{
+    return std::make_unique<PlaybackSession>(bus(), std::move(resolve), std::move(findStretched));
+}
+
 void App::startPlayback()
 {
     try
     {
-        playback = std::make_unique<PlaybackSession>(
-            bus(), [files = session->files()](const std::string &path) { return files.find(path); },
-            [this](const Id &mediaId, double speed) -> std::optional<StretchedFile> {
-                const auto file = stretches != nullptr ? stretches->find(mediaId, speed) : nullptr;
-                return file != nullptr ? std::optional(StretchedFile{file->path, file}) : std::nullopt;
-            });
+        playback =
+            openPlayback([files = session->files()](const std::string &path) { return files.find(path); },
+                         [this](const Id &mediaId, double speed) -> std::optional<StretchedFile> {
+                             const auto file = stretches != nullptr ? stretches->find(mediaId, speed) : nullptr;
+                             return file != nullptr ? std::optional(StretchedFile{file->path, file}) : std::nullopt;
+                         });
     }
     catch (const std::exception &e)
     {

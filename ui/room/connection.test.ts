@@ -1,7 +1,7 @@
 // Acceptance tests for the piece between the engine and the Sala screen, with a false engine.
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import type { Transport } from '../commands'
-import type { CommandError, Request, Response, RoomReading, RoomStatus } from '../contract.generated'
+import type { CommandError, Request, Response, RoomReading, RoomSound, RoomStatus } from '../contract.generated'
 import { createRoom } from './connection'
 import type { RoomAction, RoomState } from './state'
 import { show } from './testing'
@@ -84,7 +84,7 @@ function openPage(engine: Engine) {
   const room = createRoom(engine.transport)
   const close = room.subscribe(() => {})
   return {
-    close, act: room.act,
+    close, act: room.act, levels: room.levels,
     get state(): RoomState {
       const state = room.state()
       expect(state, 'the state of the Sala').toBeDefined()
@@ -105,7 +105,10 @@ const playing = (revision: number, state: 'stopped' | 'playing' | 'paused' = 'pl
 it('shows what the engine sent, with the position in seconds', async () => {
   // The same text the engine sends in contract/RoomContractTests.cpp.
   const text = '{"blocked":{"next":"A troca já começou."},"notices":[{"actions":["retry","dismiss"],"id":"n1","text":"Farol.wav não abriu.","tone":"error"},{"actions":["dismiss"],"id":"n2","text":"3 músicas não couberam na fila.","tone":"warning"}],' +
-    '"playback":{"changeSample":20688000,"endSample":20832000,"mix":{"endSample":20832000,"startSample":20688000,"to":{"id":"s2","name":"Lume"},"type":"crossfade"},"song":{"artist":"Nina Sul","bpm":120.5,"id":"s1","name":"Maré","seconds":237},"startSample":9456000,"state":"playing"},' +
+    '"playback":{"changeSample":20688000,"endSample":20832000,"mix":{"endSample":20832000,' +
+    '"sound":{"bass":{"belowHz":180,"points":[[20750000,-48],[20774000,0]]},"mediaId":"m2","sourceOffsetSamples":96000,"speed":0.963,"startSample":20700000,"volume":[[20700000,-120],[20832000,-6.25]]},' +
+    '"startSample":20688000,"to":{"id":"s2","name":"Lume"},"type":"crossfade"},"song":{"artist":"Nina Sul","bpm":120.5,"id":"s1","name":"Maré","seconds":237},' +
+    '"sound":{"mediaId":"m1","sourceOffsetSamples":48000,"speed":1,"startSample":9456000,"volume":[[20688000,-3.5],[20832000,-120]]},"startSample":9456000,"state":"playing"},' +
     '"played":[{"id":"s0","name":"Cais","seconds":200}],' +
     '"queue":[{"blocked":"A troca para esta música já vai começar.","id":"s3","name":"Brisa","ready":true,"seconds":232},{"id":"s4","name":"pulso.mp3","reading":{"progress":0.42},"ready":false},{"id":"s5","name":"farol.wav","ready":false}]}'
   const sent: RoomStatus = { revision: 1, ...JSON.parse(text) }
@@ -555,4 +558,187 @@ it('recovers after a reload, a hidden page, a broken event and an engine without
   await pass(1000)
   expect(engine.asked).toEqual([])
   expect(engine.listeners.size).toBe(0)
+})
+
+// The bars that move with the sound. The false engine measures five of them, 30 times a second.
+const edgesHz = [40, 90, 160, 200, 1000, 8000], unitDb = 0.3, steps = 30, turn = 200
+/** The lowest bar rises at each step and starts again after 200, so it tells the place. The others are above it. */
+const byte = (step: number, bar: number) => 40 + step % turn + 3 * bar
+const flat = (db: number): RoomSound['volume'] => [[0, db]]
+const at = (seconds: number) => Math.round(seconds * rate)
+
+/** An engine that plays by itself, and measures the songs when `spectrum` is ready. */
+function playEngine(playback: Partial<NonNullable<RoomStatus['playback']>>, from: number) {
+  const engine = openEngine({ ...playing(1), playback: { ...playing(1).playback!, ...playback } })
+  const started = performance.now()
+  const sample = () => Math.round((from + (performance.now() - started) / 1000) * rate)
+  const heard = { spectrum: 'ready' as 'ready' | 'pending' | 'none', transport: 'playing' as 'playing' | 'paused', ranges: [] as string[] }
+  engine.answer = async request => {
+    if (request.op === 'readTransport')
+      return { ...ok, transport: { state: heard.transport, sample: sample(), sampleRate: rate, output: 'ready' } }
+    if (request.op !== 'readSpectrum') return undefined as unknown as Response
+    const { mediaId, range } = request
+    heard.ranges.push(`${mediaId} ${range.startSample / rate}`)
+    if (heard.spectrum !== 'ready') return { ...ok, spectrum: { mediaId, state: heard.spectrum } }
+    const firstStep = Math.ceil(range.startSample / rate * steps), count = Math.ceil(range.endSample / rate * steps) - firstStep
+    const levels = Array.from({ length: count * 5 }, (_, i) => String.fromCharCode(byte(firstStep + Math.floor(i / 5), i % 5)))
+    return { ...ok, spectrum: { mediaId, state: 'ready', stepsPerSecond: steps, firstStep, edgesHz, unitDb, levels: btoa(levels.join('')) } }
+  }
+  return { engine, heard, seconds: () => sample() / rate }
+}
+/** The place in the file that the levels come from, in seconds. It starts again every 200 steps. */
+const placeOf = (levels: Float32Array | undefined) => levels && (levels[0] / unitDb - 40) / steps
+const near = (levels: Float32Array | undefined, seconds: number, when: string) => {
+  expect(placeOf(levels), when).toBeDefined()
+  expect(Math.abs(placeOf(levels)! - seconds % (turn / steps)), `${when}: ${placeOf(levels)} of ${seconds % (turn / steps)}`).toBeLessThan(0.004)
+}
+
+it('gives the bars the point of the file that is heard, between two readings, after a jump and at another speed', async () => {
+  // Enters 40 s into its file, 4% slower.
+  const sound = { mediaId: 'm', startSample: at(10), sourceOffsetSamples: at(40), speed: 0.96, volume: flat(0) }
+  const { engine, seconds } = playEngine({ sound }, 30)
+  const file = () => 40 + (seconds() - 10) * 0.96
+  const page = openPage(engine)
+  await pass(5)
+  page.levels('s')
+  await pass(1)
+  for (let frame = 0; frame < 25; ++frame) {
+    near(page.levels('s'), file(), `frame ${frame}`)
+    await pass(16)
+  }
+  expect(page.levels('another'), 'a song that is not heard').toBeUndefined()
+
+  // The bars do not wait for the engine to answer, and never show the old place.
+  const answer = deferred(), usual = engine.answer
+  engine.answer = request => request.op === 'seek' ? answer.promise : usual(request)
+  page.act({ type: 'seek', songId: 's', seconds: 60.5 })
+  page.levels('s')
+  await pass(1)
+  near(page.levels('s'), 40 + 60.5 * 0.96, 'after the jump')
+  answer.resolve({ ...ok, transport: { state: 'playing', sample: at(70.5), sampleRate: rate, output: 'ready' } })
+})
+
+it('gives each song of a change what is heard of it, with the volume and the bass that the engine tells', async () => {
+  const leaves = { mediaId: 'm', startSample: 0, sourceOffsetSamples: 0, speed: 1,
+    volume: [[at(100), -2], [at(104), -8], [at(106), -120]] as RoomSound['volume'],
+    bass: { belowHz: 180, points: [[at(101), 0], [at(102), -48]] as RoomSound['volume'] } }
+  // It only starts 2 s after the change does.
+  const comes = { mediaId: 'n', startSample: at(102), sourceOffsetSamples: at(1), speed: 1,
+    volume: [[at(102), -120], [at(102.5), -20], [at(105), -4]] as RoomSound['volume'] }
+  const { engine, seconds } = playEngine({ startSample: 0, changeSample: at(100), endSample: at(106), sound: leaves,
+    mix: { to: { id: 'a', name: 'a' }, type: 'fade', startSample: at(100), endSample: at(106), sound: comes } }, 99.9)
+  const page = openPage(engine)
+  await pass(5)
+  for (const id of ['s', 'a']) page.levels(id)
+  await pass(1)
+
+  const valueAt = (points: RoomSound['volume'], second: number) => {
+    const next = points.findIndex(([sample]) => sample > second * rate)
+    if (next <= 0) return points.at(next)![1]
+    const [[from, low], [to, high]] = points.slice(next - 1, next + 1)
+    return low + (high - low) * (second * rate - from) / (to - from)
+  }
+  /** What the EQ does to the middle of a bar, as audio/README.md tells. */
+  const eq = (db: number, bar: number) => {
+    const slope = (Math.sqrt(edgesHz[bar] * edgesHz[bar + 1]) / 180) ** 16
+    return 10 * Math.log10((10 ** (db / 10) + slope) / (1 + slope))
+  }
+  for (const [id, sound] of [['s', leaves], ['a', comes]] as const) expect(sound.volume.length, id).toBeGreaterThan(1)
+  for (let i = 0; i < 28; ++i) {
+    const now = seconds()
+    for (const [id, sound] of [['s', leaves], ['a', comes]] as const) {
+      const levels = page.levels(id), started = now * rate >= sound.startSample
+      const step = ((now * rate - sound.startSample + sound.sourceOffsetSamples) / rate) * steps
+      // Between two steps the level is between theirs, and here the lowest one starts again.
+      if (started && step % turn > turn - 1) continue
+      for (let bar = 0; bar < 5; ++bar) {
+        const held = 'bass' in sound ? eq(valueAt(sound.bass.points, now), bar) : 0
+        const wanted = started ? Math.max(0, unitDb * (40 + step % turn + 3 * bar) + valueAt(sound.volume, now) + held) : 0
+        const got = levels?.[bar] ?? 0
+        expect(Math.abs(got - wanted), `${id}, bar ${bar}, at ${now} s: ${got} of ${wanted} dB`).toBeLessThan(0.3)
+      }
+    }
+    await pass(230)
+  }
+})
+
+it('has nothing for the bars in a pause, while the sound waits for a file and with the page hidden', async () => {
+  const sound = { mediaId: 'm', startSample: at(10), sourceOffsetSamples: 0, speed: 1, volume: flat(0) }
+  const { engine, heard } = playEngine({ sound }, 30)
+  const page = openPage(engine)
+  const listen = async () => {
+    await pass(60)
+    page.levels('s')
+    await pass(1)
+    return page.levels('s')
+  }
+  expect(await listen()).toBeDefined()
+  // The Sala still says that it plays, because it goes on by itself when the file arrives.
+  heard.transport = 'paused'
+  expect(await listen(), 'while the sound waits').toBeUndefined()
+  heard.transport = 'playing'
+  expect(await listen(), 'when it goes on').toBeDefined()
+  engine.emit({ ...engine.room, revision: 2, playback: { ...engine.room.playback!, state: 'paused' } })
+  expect(await listen(), 'in a pause').toBeUndefined()
+  engine.emit({ ...engine.room, revision: 3, playback: { ...engine.room.playback!, state: 'playing' } })
+  expect(await listen(), 'after the pause').toBeDefined()
+
+  look('hidden')
+  await pass(100)
+  const asked = engine.asked.length
+  await pass(5000)
+  expect(engine.asked.length, 'requests with the page hidden').toBe(asked)
+  // Without news of the engine nobody knows where the sound is.
+  expect(page.levels('s'), 'with the page hidden').toBeUndefined()
+  look('visible')
+  expect(await listen(), 'when the page is seen again').toBeDefined()
+})
+
+it('plays the same without bars while a song has no levels, and shows them when they arrive', async () => {
+  const sound = { mediaId: 'm', startSample: at(10), sourceOffsetSamples: 0, speed: 1, volume: flat(0) }
+  const { engine, heard } = playEngine({ sound }, 30)
+  heard.spectrum = 'pending'
+  const page = openPage(engine)
+  const draw = async (seconds: number) => {
+    for (let i = 0; i < seconds * 60; ++i) {
+      page.levels('s')
+      await pass(1000 / 60)
+    }
+  }
+  await draw(5)
+  expect(page.levels('s')).toBeUndefined()
+  expect(page.state.playback).toMatchObject({ state: 'playing' })
+  expect(page.state.playback!.position).toBeGreaterThan(24.8)
+  expect(page.state.notices).toEqual(playing(1).notices)
+  expect(heard.ranges.length, 'requests in 5 s').toBeGreaterThan(2)
+  expect(heard.ranges.length, 'requests in 5 s').toBeLessThanOrEqual(7)
+  heard.spectrum = 'ready'
+  await draw(1.5)
+  expect(page.levels('s')).toBeDefined()
+
+  // The next song cannot be measured, and asking again would not help.
+  heard.spectrum = 'none'
+  heard.ranges = []
+  engine.emit({ ...engine.room, revision: 2, playback: { ...engine.room.playback!, song: { id: 'a', name: 'a' }, sound: { ...sound, mediaId: 'n' } } })
+  for (let i = 0; i < 300; ++i) {
+    expect(page.levels('a')).toBeUndefined()
+    await pass(1000 / 60)
+  }
+  expect(heard.ranges).toEqual(['n 0'])
+})
+
+it('reads each part of a song only once, whatever changes in the Sala', async () => {
+  const sound = { mediaId: 'm', startSample: 0, sourceOffsetSamples: 0, speed: 1, volume: flat(0) }
+  const { engine, heard } = playEngine({ startSample: 0, sound }, 0)
+  const page = openPage(engine)
+  await pass(5)
+  for (let i = 0; i < 100 * 60; ++i) {
+    page.levels('s')
+    // The queue changes, and so does the end of the song.
+    if (i % 600 === 0) engine.emit({ ...engine.room, revision: 2 + i,
+      playback: { ...engine.room.playback!, endSample: at(110) + i, sound: { ...sound, volume: [[0, 0], [at(110) + i, -120]] } } })
+    await pass(1000 / 60)
+  }
+  expect(page.levels('s')).toBeDefined()
+  expect(heard.ranges).toEqual(['m 0', 'm 30', 'm 60', 'm 90'])
 })
