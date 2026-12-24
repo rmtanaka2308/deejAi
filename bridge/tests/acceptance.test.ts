@@ -1696,9 +1696,10 @@ test('Sobras de uma queda somem na abertura seguinte, sem tocar no que esta em u
     const leftovers = readdirSync(root).filter(name => !inUse.includes(name))
     assert.ok(leftovers.length > 0, 'a queda precisa deixar uma sobra para o teste valer')
 
-    // Folders of the person: one with a similar name and one with the very shape of ours.
+    // Folders of the person: one with a similar name and one with the very shape of ours. The new names
+    // differ by a digit, because on Windows a name that differs only in letter case is the same name.
     const [sample] = leftovers
-    const lookalike = sample.slice(0, -1) + (sample.endsWith('x') ? 'y' : 'x')
+    const lookalike = sample.slice(0, -1) + (sample.endsWith('0') ? '1' : '0')
     const personal = ['deejai-bridge-notas', lookalike]
     for (const name of personal) {
       mkdirSync(join(root, name))
@@ -1718,7 +1719,7 @@ test('Sobras de uma queda somem na abertura seguinte, sem tocar no que esta em u
     cpSync(join(root, sample), linked, { recursive: true })
     writeFileSync(join(linked, 'leia.txt'), 'meu')
     symlinkSync(linked, join(root, sample, 'atalho'), 'junction')
-    const linkName = sample.slice(0, -1) + (sample.endsWith('z') ? 'w' : 'z')
+    const linkName = sample.slice(0, -1) + (sample.endsWith('2') ? '3' : '2')
     symlinkSync(linked, join(root, linkName), 'junction')
     const linkedFiles = readdirSync(linked)
 
