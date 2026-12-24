@@ -1,4 +1,5 @@
 import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent, type MouseEvent, type PointerEvent } from 'react'
+import { holdPointer } from './holdPointer'
 import { editKey, moveKey, moveTo, preview, startMove, type Key, type Move } from './rules'
 import type { QueuedSong, RoomAction, Suggestion } from './state'
 import { useSlide } from './useSlide'
@@ -105,12 +106,18 @@ export function useMove(
     if (moving?.afterId !== next.afterId || moving?.songId !== songId) change(next)
   }
 
+  // The songs may have changed places under a pointer that is still.
+  useEffect(() => { follow() }, [known])
+
   function lift(event: PointerEvent, songId: string) {
     const target = event.target as Element
     const grip = target.closest('.grip')
     // A finger on the row scrolls the list, so it only drags by the button.
     if (event.button !== 0 || !grip && (target.closest('button') || event.pointerType === 'touch')) return
-    drag.current?.stop()
+    // One pointer at a time.
+    if (drag.current) return
+    // A move with the arrows ends here. On the button of the same song, the click confirms it.
+    if (!grip || latest.current.moving?.songId !== songId) press({ key: 'Escape' })
     dragged.current = false
     const row = event.currentTarget as HTMLElement, { clientY } = event
     // The list scrolls by itself while the pointer waits near its edge.
@@ -136,18 +143,17 @@ export function useMove(
     const end = (key: string) => () => {
       if (!dragged.current || !press({ key })) drag.current?.stop()
     }
-    // On the window, because the row leaves the page for a moment when it changes place.
-    addEventListener('pointermove', ({ clientY: now, buttons }) => {
-      // The button was let go where the page cannot see it: another window or a system menu.
-      if (!buttons) return end('Escape')()
-      if (!drag.current || !dragged.current && Math.abs(now - clientY) < 4) return
-      dragged.current = true
-      drag.current.now = now
-      follow()
-    }, listening)
+    holdPointer(event, listening, {
+      move({ clientY: now }) {
+        if (!drag.current || !dragged.current && Math.abs(now - clientY) < 4) return
+        dragged.current = true
+        drag.current.now = now
+        follow()
+      },
+      drop: end('Enter'),
+      cancel: end('Escape'),
+    })
     list.current!.addEventListener('scroll', follow, listening)
-    addEventListener('pointerup', end('Enter'), listening)
-    addEventListener('pointercancel', end('Escape'), listening)
     addEventListener('keydown', event => {
       if (event.key !== 'Escape' || !dragged.current) return
       event.preventDefault()
@@ -179,7 +185,8 @@ export function useMove(
         else if (!press(event)) return
         event.preventDefault()
       },
-      onBlur() { press({ key: 'Escape' }) },
+      // During a drag, the focus may leave because another pointer pressed something.
+      onBlur() { if (!drag.current) press({ key: 'Escape' }) },
     },
   }))
 

@@ -44,19 +44,38 @@ function open(first: RoomState) {
 }
 
 let pressed: Element | undefined
-/** Without `held` in a move, the button was let go where the page could not see it: another window or a system menu. */
-function pointer(type: 'pointerdown' | 'pointermove' | 'pointerup', { x, y }: Point, held = type !== 'pointerup') {
+/**
+ * Without `held` in a move, the button was let go where the page could not see it: another window or a system menu.
+ * The pen is another pointer, that may be used while the mouse holds something.
+ */
+function pointer(
+  type: 'pointerdown' | 'pointermove' | 'pointerup', { x, y }: Point,
+  { held = type !== 'pointerup', pen = false } = {},
+) {
   const at = document.elementFromPoint(x, y) ?? document.body
   const where = { bubbles: true, cancelable: true, clientX: x, clientY: y }
-  at.dispatchEvent(new PointerEvent(type, { ...where, pointerId: 1, pointerType: 'mouse', isPrimary: true,
-    button: type === 'pointermove' ? -1 : 0, buttons: Number(held) }))
-  if (type === 'pointerdown') pressed = at
+  at.dispatchEvent(new PointerEvent(type, { ...where, pointerId: pen ? 2 : 1, pointerType: pen ? 'pen' : 'mouse',
+    isPrimary: true, button: type === 'pointermove' ? -1 : 0, buttons: Number(held) }))
+  if (type === 'pointerdown') {
+    pressed = at
+    focusOn(at.closest<HTMLElement>('button, [tabindex]'))
+  }
   if (type !== 'pointerup') return
   // The browser clicks on what holds both ends.
   let both = pressed
   while (both && !both.contains(at)) both = both.parentElement ?? undefined
   both?.dispatchEvent(new MouseEvent('click', { ...where, detail: 1 }))
 }
+/** The browser does this right after a pointerdown, and what had the focus loses it. */
+function focusOn(next: HTMLElement | null) {
+  const last = document.activeElement as HTMLElement
+  if (last === (next ?? document.body)) return
+  if (next) next.focus()
+  else last.blur()
+  // A window behind the others, as in the CI, moves the focus without telling the page.
+  if (!document.hasFocus()) last.dispatchEvent(new FocusEvent('focusout', { bubbles: true }))
+}
+const leaveWindow = () => dispatchEvent(new FocusEvent('blur'))
 const press = (key: string) =>
   (document.activeElement ?? document.body).dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true }))
 
@@ -105,11 +124,26 @@ async function testBar(expect: Expect) {
   pointer('pointerup', at(0.5))
   jumps(undefined, 'after Esc during a drag')
   pointer('pointerdown', at(0.5))
-  pointer('pointermove', at(0.75), false)
+  pointer('pointermove', at(0.75), { held: false })
   await pass(20)
   shows(24, 'with the button let go outside the window')
   pointer('pointerup', at(0.75))
   jumps(undefined, 'after the button was let go outside the window')
+  pointer('pointerdown', at(0.5))
+  leaveWindow()
+  await pass(20)
+  shows(24, 'when the window loses the focus during a drag')
+  pointer('pointerup', at(0.5))
+  jumps(undefined, 'after the window lost the focus during a drag')
+  pointer('pointerdown', at(0.5))
+  pointer('pointerdown', at(0.25), { pen: true })
+  pointer('pointermove', at(0.3), { pen: true })
+  await pass(20)
+  shows(120, 'with the mouse held at 50% and a pen on the bar')
+  pointer('pointerup', at(0.3), { pen: true })
+  jumps(undefined, 'letting go a pen while the mouse is held')
+  pointer('pointerup', at(0.5))
+  jumps(120, 'letting the mouse go at 50% after the pen')
   pointer('pointerdown', at(0.5))
   const { song } = playback()
   screen.show({ playback: { ...playback(), song: { ...song, id: 'other' } } })
@@ -225,10 +259,71 @@ async function testDrag(expect: Expect) {
   }
   pointer('pointerdown', name)
   pointer('pointermove', down(name, step))
-  pointer('pointermove', down(name, step * 2), false)
+  pointer('pointermove', down(name, step * 2), { held: false })
   await answered()
   nothing('after the button was let go outside the window')
   pointer('pointerup', down(name, step * 2))
+  pointer('pointerdown', name)
+  pointer('pointermove', down(name, step))
+  leaveWindow()
+  pointer('pointermove', down(name, step * 2))
+  await answered()
+  nothing('after the window lost the focus during a drag')
+  pointer('pointerup', down(name, step * 2))
+
+  const grip = (id: string) => middle(row(id).querySelector('.grip')!)
+  async function drops(songId: string, afterId: string | undefined, when: string) {
+    asks([{ type: 'moveSong', songId, afterId }], when)
+    await answered()
+    screen.show(manySongs(4))
+    nothing('after an undo of ' + when)
+  }
+  // Pressing the mouse takes the focus from the button, and that also ends the move with the arrows.
+  for (const [i, by, after] of [[0, step, 1], [1, -step, undefined]] as const) {
+    pointer('pointerdown', grip(ids[0]))
+    pointer('pointerup', grip(ids[0]))
+    const start = middle(row(ids[i]).querySelector('strong')!)
+    pointer('pointerdown', start)
+    pointer('pointermove', down(start, by))
+    pointer('pointerup', down(start, by))
+    await drops(ids[i], after && ids[after], `dragging song ${i + 1} right after a click on the Mover button of song 1`)
+  }
+  for (const place of [grip(ids[0]), name]) {
+    pointer('pointerdown', place)
+    pointer('pointerup', place)
+  }
+  await answered()
+  nothing('after a click on Mover and another on the name')
+  pointer('pointerdown', grip(ids[0]))
+  pointer('pointerup', grip(ids[0]))
+  press('ArrowDown')
+  await pass(20)
+  pointer('pointerdown', grip(ids[0]))
+  pointer('pointerup', grip(ids[0]))
+  await drops(ids[0], ids[1], 'clicking Mover again after an arrow')
+
+  const first = grip(ids[0]), last = grip(ids[3])
+  pointer('pointerdown', first)
+  pointer('pointermove', down(first, step))
+  await pass(20)
+  pointer('pointerdown', last, { pen: true })
+  pointer('pointermove', down(last, -step), { pen: true })
+  await pass(20)
+  placed([1, 0, 2, 3], 'with the first song held 1 row below and a pen on another Mover button', 2)
+  pointer('pointerup', last, { pen: true })
+  asks([], 'letting go a pen while the mouse holds a song')
+  pointer('pointerup', down(first, step))
+  await drops(ids[0], ids[1], 'letting the mouse go after the pen')
+
+  // The first song starts to play, so the others go up while the pointer stays where the second one was.
+  const second = middle(row(ids[1]).querySelector('strong')!)
+  pointer('pointerdown', second)
+  pointer('pointermove', down(second, 6))
+  await pass(20)
+  screen.show({ queue: screen.state.queue.slice(1) })
+  pointer('pointerup', down(second, 6))
+  await drops(ids[1], ids[2], 'letting go without moving the mouse after the song above left the queue')
+
   const remove = middle(row(ids[0]).querySelector('[data-remove]')!)
   pointer('pointerdown', remove)
   pointer('pointermove', down(remove, step))

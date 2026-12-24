@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState, type KeyboardEvent, type PointerEvent } from 'react'
+import { holdPointer } from './holdPointer'
 import { lastPoint, seekKey } from './rules'
 import type { Playback, RoomAction } from './state'
 import { longTime } from './texts'
@@ -35,8 +36,7 @@ export function useSeek(playback: Playback | undefined, waits: boolean, act: (ac
   }
 
   function onPointerDown(event: PointerEvent) {
-    if (event.button !== 0 || waits || !end) return
-    stopDrag.current?.()
+    if (event.button !== 0 || waits || !end || stopDrag.current) return
     const bar = event.currentTarget
     const under = ({ clientX }: { clientX: number }): Point => {
       const { left, width } = bar.getBoundingClientRect()
@@ -49,11 +49,11 @@ export function useSeek(playback: Playback | undefined, waits: boolean, act: (ac
       setChosen(undefined)
     }
     setChosen(under(event))
-    // On the window, because the pointer may leave the bar.
-    // Without a button, it was let go where the page cannot see it: another window or a system menu.
-    addEventListener('pointermove', event => event.buttons ? setChosen(under(event)) : stop(), listening)
-    addEventListener('pointerup', event => { stop(); go(under(event)) }, listening)
-    addEventListener('pointercancel', stop, listening)
+    holdPointer(event, listening, {
+      move: event => setChosen(under(event)),
+      drop(event) { stop(); go(under(event)) },
+      cancel: stop,
+    })
     addEventListener('keydown', event => {
       if (event.key !== 'Escape') return
       event.preventDefault()
