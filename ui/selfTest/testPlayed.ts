@@ -1,7 +1,8 @@
 // The songs that already played, at the end of the list (#213). Part of testScreen.tsx, for the same real page.
 import { scenes } from '../room/scenes'
 import type { QueuedSong, RoomState, Song } from '../room/state'
-import { open, pass, pointer, type Expect, type Point } from './testScreen'
+import { open, pass, type Expect } from './openRoom'
+import { pointer, type Point } from './testScreen'
 
 const { playback, ...rest } = scenes.first.state
 const songs: Song[] = [playback!.song, ...rest.queue]
