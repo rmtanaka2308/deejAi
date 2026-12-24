@@ -1,13 +1,17 @@
 // Acceptance tests for the first Sala that plays: files from the disk go in, and the sound of a simulated device comes
 // out. Each song is a constant level, so the level says which song is heard and any gap or cut shows.
+#include "ClipTime.h"
 #include "ImportJob.h"
 #include "KeyEnergyAnalysis.h"
 #include "Loudness.h"
 #include "PlatformFile.h"
 #include "PlaybackSession.h"
 #include "ProjectAnalyses.h"
+#include "ProjectStretches.h"
 #include "Room.h"
 #include "TestDevice.h"
+#include "TestMusic.h"
+#include "Timeline.h"
 #include <array>
 #include <atomic>
 #include <catch2/catch_message.hpp>
@@ -95,6 +99,17 @@ struct Sala
     std::function<void(JobContext &)> beforeReading;
     // How many times the page would get a new state, or only the progress of a reading.
     int changes = 0, steps = 0;
+    // The beat of the songs made by beat(), by name. The Sala only hears of it while `knowsBeat`, and of a file at
+    // another speed while `filesArrive`. Without the file, the engine plays silence.
+    struct Tune
+    {
+        double bpm;
+        mix::test::Beat beat;
+        std::shared_ptr<const media::AudioAnalysis> analysis;
+    };
+    std::map<std::string, Tune> tunes;
+    std::unique_ptr<media::ProjectStretches> stretches;
+    bool knowsBeat = true, filesArrive = true;
 
     explicit Sala(bool knowsEnergy = false)
     {
@@ -122,6 +137,8 @@ struct Sala
             // Closing cancels the analyses that are still open, which is announced too.
             if (analyses)
                 analyses->jobChanged(status);
+            if (stretches)
+                stretches->jobChanged(status);
             if (room)
                 room->jobChanged(status);
         };
@@ -132,16 +149,32 @@ struct Sala
         devices = manager.get();
         playback = std::make_unique<PlaybackSession>(
             bus, [project](const std::string &file) { return project / media::detail::utf8ToPath(file); },
-            std::move(manager));
+            std::move(manager),
+            [this](const Id &mediaId, double speed) -> std::optional<StretchedFile> {
+                const auto file = stretched(mediaId, speed);
+                return file ? std::optional(StretchedFile{file->path, file}) : std::nullopt;
+            });
+        media::ProjectStretches::Options preparing;
+        preparing.projectDirectory = project;
+        preparing.onChange = [this] { playback->stretchedChanged(); };
+        stretches = std::make_unique<media::ProjectStretches>(*jobs, bus, std::move(preparing));
         energy = std::make_unique<EnergyOnly>(bus, project);
         room = std::make_unique<room::Room>(
             bus, *jobs, *playback, knowsEnergy ? static_cast<const SongAnalyses &>(*energy) : *analyses,
-            [this] { ++changes; }, [this] { ++steps; });
+            [this] { ++changes; }, [this] { ++steps; },
+            room::Rhythm{[this](const Id &mediaId) -> std::shared_ptr<const media::AudioAnalysis> {
+                             const auto queue = bus.snapshot().queue;
+                             const auto entry = std::ranges::find(queue, mediaId, &QueueEntry::mediaId);
+                             const auto tune = entry == queue.end() ? tunes.end() : tunes.find(entry->fileName);
+                             return knowsBeat && tune != tunes.end() ? tune->second.analysis : nullptr;
+                         },
+                         [this](const Id &mediaId, double speed) { return stretched(mediaId, speed) != nullptr; }});
     }
     ~Sala()
     {
         room.reset();
         playback.reset();
+        stretches.reset();
         analyses.reset();
         jobs.reset();
         folder.deleteRecursively();
@@ -160,14 +193,32 @@ struct Sala
             std::fill_n(buffer.getWritePointer(ch), int(seconds * rate), level);
         return write(name, buffer);
     }
-    std::string tone(const juce::String &name, double peakDb, double seconds)
+    // A constant level that the app takes for music. How a change on the beat sounds is for mix/.
+    std::string beat(const std::string &name, float level, double bpm, int beats = 48,
+                     mix::test::Beat kind = mix::test::Beat::Steady)
+    {
+        return song(name, level, know(name, bpm, beats, kind));
+    }
+    // Returns how long the music has to be, in seconds.
+    double know(const std::string &name, double bpm, int beats, mix::test::Beat kind = mix::test::Beat::Steady)
+    {
+        const auto analysis =
+            std::make_shared<const media::AudioAnalysis>(mix::test::music(name, bpm, "8A", kind, beats));
+        tunes[name] = {bpm, kind, analysis};
+        return double(analysis->durationSamples) / rate;
+    }
+    std::shared_ptr<const media::CachedStretch> stretched(const Id &mediaId, double speed) const
+    {
+        return filesArrive && stretches ? stretches->find(mediaId, speed) : nullptr;
+    }
+    std::string tone(const juce::String &name, double peakDb, double seconds, double pitch = 1000)
     {
         juce::AudioBuffer<float> buffer(2, int(seconds * rate));
         for (int n = 0; n < buffer.getNumSamples(); ++n)
             for (int ch = 0; ch < 2; ++ch)
                 buffer.setSample(ch, n,
                                  juce::Decibels::decibelsToGain(float(peakDb)) *
-                                     float(std::sin(juce::MathConstants<double>::twoPi * 1000 * n / rate)));
+                                     float(std::sin(juce::MathConstants<double>::twoPi * pitch * n / rate)));
         return write(name, buffer);
     }
     std::string write(const juce::String &name, const juce::AudioBuffer<float> &buffer) const
@@ -186,6 +237,7 @@ struct Sala
     {
         juce::MessageManager::getInstance()->runDispatchLoopUntil(1);
         jobs->pump();
+        stretches->update(playback->status().sample);
         room->update();
     }
     template <class Condition> bool waitUntil(Condition &&condition)
@@ -699,6 +751,266 @@ TEST_CASE("How a song sounds is an edit of its own, also while it plays", "[room
     REQUIRE(sala.bus.snapshot() == before);
     REQUIRE(sala.redo().ok);
     REQUIRE(sala.bus.snapshot() == after);
+}
+
+// The songs of the mix, in the order in which they play.
+std::vector<room::PlacedSong> placed(const Sala &sala)
+{
+    return room::readTimeline(sala.bus.snapshot()).songs;
+}
+double seconds(std::int64_t samples)
+{
+    return double(samples) / rate;
+}
+// How far a point of the project is from the nearest beat of a song that is playing there, in seconds.
+double offBeat(const Sala &sala, const room::PlacedSong &song, double place)
+{
+    const auto &tune = sala.tunes.at(song.name + ".wav");
+    const auto start = seconds(song.start - heardRange(song.clip).start);
+    double nearest = 1e9;
+    for (int i = 0; i < 200; ++i)
+        nearest = std::min(nearest,
+                           std::abs(start + mix::test::beatSecond(i, tune.bpm, tune.beat) / song.clip.speed - place));
+    return nearest;
+}
+// The worst beat of the song that enters, while both sound.
+double worstBeat(const Sala &sala, const room::PlacedSong &from, const room::PlacedSong &to)
+{
+    const auto &tune = sala.tunes.at(to.name + ".wav");
+    const auto start = seconds(to.start - heardRange(to.clip).start);
+    double worst = 0;
+    int heard = 0;
+    for (int i = 0; i < 200; ++i)
+        if (const auto place = start + mix::test::beatSecond(i, tune.bpm, tune.beat) / to.clip.speed;
+            place >= seconds(to.start) && place < seconds(from.end))
+        {
+            worst = std::max(worst, offBeat(sala, from, place));
+            ++heard;
+        }
+    REQUIRE(heard > 1);
+    return worst;
+}
+// ADR 0009: farther than this, two beats are heard as two.
+constexpr double sameBeat = 0.035;
+
+TEST_CASE("At the end of a song the next one enters on its beat, or in 3 s when the beats do not fit", "[room][rhythm]")
+{
+    Sala sala;
+    sala.add({sala.beat("one.wav", 0.5f, 120), sala.beat("two.wav", 0.4f, 124), sala.beat("three.wav", 0.3f, 118),
+              sala.beat("far.wav", 0.35f, 90), sala.beat("loose.wav", 0.45f, 120, 48, mix::test::Beat::None)},
+             5);
+    const auto songs = placed(sala);
+    REQUIRE(songs.size() == 5);
+    REQUIRE(songs[0].clip.speed == 1);
+
+    // Close speeds: 16 beats together, with the next song at the speed of the one that plays.
+    for (std::size_t i = 0; i < 2; ++i)
+    {
+        INFO("after " << songs[i].name);
+        const auto &from = songs[i], &to = songs[i + 1];
+        REQUIRE(to.clip.speed != 1);
+        REQUIRE(std::abs(to.clip.speed - 1) < 0.06);
+        REQUIRE(worstBeat(sala, from, to) < sameBeat);
+        const auto beat = 60 / sala.tunes.at(from.name + ".wav").bpm / from.clip.speed;
+        REQUIRE(std::abs(seconds(from.end - to.start) - 16 * beat) < 0.05);
+        REQUIRE(from.transition);
+        REQUIRE(from.transition->type == TransitionType::BassSwap);
+        REQUIRE(from.transition->toClipId == to.clip.id);
+        REQUIRE(from.transition->lengthBeats == 16);
+        // Only one bass at a time.
+        REQUIRE(from.bass);
+        REQUIRE(to.bass);
+        // A song is heard to its end: what is left out is less than a block of 16.
+        REQUIRE(seconds(from.fileSamples - from.clip.sourceOffsetSamples - from.clip.lengthSamples) < 16 * beat);
+    }
+
+    // Too far apart: the next one rises at its own speed while this one falls, from a beat on.
+    REQUIRE(songs[3].clip.speed == 1);
+    REQUIRE(songs[2].transition);
+    REQUIRE(songs[2].transition->type == TransitionType::Fade);
+    REQUIRE(songs[2].transition->lengthBeats == 4);
+    REQUIRE(offBeat(sala, songs[2], seconds(songs[3].start)) < sameBeat);
+    REQUIRE_FALSE(songs[2].volume.empty());
+    REQUIRE_FALSE(songs[3].volume.empty());
+
+    // Without a beat to follow: the 3 s of always.
+    REQUIRE(songs[4].clip.speed == 1);
+    REQUIRE(songs[3].end - songs[4].start == crossfade);
+    REQUIRE(songs[3].transition);
+    REQUIRE(songs[3].transition->type == TransitionType::Crossfade);
+    REQUIRE_FALSE(songs[4].transition);
+}
+
+TEST_CASE("The next song is heard at the speed of the one that plays, without a hole", "[room][ready]")
+{
+    Sala sala;
+    // High enough for the EQ of the change to leave them alone.
+    sala.add({sala.tone("a.wav", -12, sala.know("a.wav", 120, 48), 3000),
+              sala.tone("b.wav", -12, sala.know("b.wav", 124, 48), 4000)},
+             2);
+    const auto songs = placed(sala);
+    REQUIRE(songs[1].clip.speed != 1);
+    REQUIRE(sala.waitUntil([&] { return sala.stretched(songs[1].clip.mediaId, songs[1].clip.speed); }));
+    sala.play();
+    sala.seek(seconds(songs[1].start) - 3);
+    const auto whole = 0.25f / std::sqrt(2.f);
+    float quietest = 1;
+    while (sala.position() < seconds(songs[0].end) + 0.5)
+        quietest = std::min(quietest, sala.hear().getRMSLevel(0, 0, block));
+    // Half of each in the middle of the change.
+    REQUIRE(quietest > whole / 2);
+    // The file arrived in time, so nothing was changed on the way.
+    REQUIRE(placed(sala) == songs);
+    for (int i = 0; i < 200; ++i)
+        REQUIRE(std::abs(sala.hear().getRMSLevel(0, 0, block) - whole) < 0.02f);
+}
+
+TEST_CASE("Without the file at the other speed the songs change in 3 s, and never in silence", "[room][unready]")
+{
+    enum class Late
+    {
+        Never,
+        File,
+        Analysis
+    };
+    struct Case
+    {
+        double from, to;
+        int beats;
+        Late late;
+    };
+    // In the second one the change on the beat is shorter than 3 s, so the 3 s have to start sooner than it.
+    const auto [from, to, beats, late] = GENERATE(Case{120, 124, 48, Late::Never}, Case{170, 174, 24, Late::Never},
+                                                  Case{120, 124, 48, Late::File}, Case{120, 124, 48, Late::Analysis});
+    INFO(from << " to " << to << " BPM, " << int(late));
+    Sala sala;
+    sala.filesArrive = false;
+    sala.knowsBeat = late != Late::Analysis;
+    sala.add({sala.beat("a.wav", 0.5f, from, beats), sala.beat("b.wav", 0.4f, to, beats)}, 2);
+    const auto planned = placed(sala);
+    // While there is time, the project asks for the file.
+    REQUIRE((planned[1].clip.speed != 1) == sala.knowsBeat);
+
+    // From here on, one of the two changes would start in less than 2 s, and nothing changes that close.
+    const auto onBeat = late == Late::Analysis ? 16.24 : seconds(planned[1].start);
+    const auto last = std::min(onBeat, seconds(planned[0].fileSamples) - 3) - 2;
+    sala.play();
+    sala.seek(last - 0.8);
+    sala.hearOnly(0.5f, 1);
+    REQUIRE(sala.position() > last);
+    REQUIRE(sala.position() < last + 0.4);
+    const auto decided = placed(sala);
+    REQUIRE(decided[1].clip.speed == 1);
+    REQUIRE(decided[0].end - decided[1].start == crossfade);
+    REQUIRE(decided[0].end == decided[0].fileSamples);
+    for (const auto &song : decided)
+    {
+        REQUIRE(song.volume.empty());
+        REQUIRE_FALSE(song.bass);
+    }
+
+    // Too late for this change.
+    sala.knowsBeat = true;
+    if (late != Late::Never)
+    {
+        sala.filesArrive = true;
+        sala.playback->stretchedChanged();
+        JobStatus analyzed;
+        analyzed.kind = JobKind::AnalyzeMedia;
+        analyzed.state = JobState::Done;
+        sala.room->jobChanged(analyzed);
+    }
+    sala.hearChange(0.5f, 0.4f, 12);
+    REQUIRE(sala.now() == "b");
+    sala.hearOnly(0.4f, 1);
+    REQUIRE(placed(sala)[0] == decided[0]);
+    REQUIRE(placed(sala)[1].start == decided[1].start);
+    REQUIRE(placed(sala)[1].clip.speed == 1);
+}
+
+TEST_CASE("Undo does not touch the song that plays, even if the app changed it after that step", "[room][travels]")
+{
+    Sala sala;
+    sala.knowsBeat = false;
+    sala.add({sala.beat("a.wav", 0.5f, 120), sala.beat("b.wav", 0.4f, 124), sala.beat("c.wav", 0.3f, 118),
+              sala.beat("d.wav", 0.35f, 122)},
+             4);
+    REQUIRE_FALSE(sala.room->move(sala.id("d"), sala.id("b")));
+    REQUIRE(sala.next() == Names{"b", "d", "c"});
+    // Only now the app learns the beat, and rebuilds every change by itself.
+    sala.knowsBeat = true;
+    JobStatus analyzed;
+    analyzed.kind = JobKind::AnalyzeMedia;
+    analyzed.state = JobState::Done;
+    sala.room->jobChanged(analyzed);
+    REQUIRE(sala.waitUntil([&] {
+        const auto song = placed(sala)[1];
+        return song.clip.speed != 1 && sala.stretched(song.clip.mediaId, song.clip.speed);
+    }));
+    sala.play();
+    sala.seek(seconds(placed(sala)[0].end) + 1);
+    sala.hearOnly(0.4f, 0.5);
+    const auto before = placed(sala);
+    // Everything of the song that plays but its end, which follows the next one.
+    const auto check = [&](const Names &next) {
+        REQUIRE(sala.next() == next);
+        const auto after = placed(sala);
+        REQUIRE(after[0] == before[0]);
+        REQUIRE(after[1].start == before[1].start);
+        REQUIRE(after[1].clip.speed == before[1].clip.speed);
+        REQUIRE(after[1].clip.sourceOffsetSamples == before[1].clip.sourceOffsetSamples);
+        REQUIRE(after[1].clip.fadeInBeats == before[1].clip.fadeInBeats);
+        REQUIRE(after[1].bass);
+        REQUIRE(after[1].bass->eq == before[1].bass->eq);
+        const auto entry = [&](const room::PlacedSong &song) {
+            auto points = song.bass->points;
+            std::erase_if(points, [&](const AutomationPoint &point) {
+                return startSample(point.beat, rate, sala.bus.snapshot().tempo.bpm) > sala.position() * rate;
+            });
+            return points;
+        };
+        REQUIRE_FALSE(entry(before[1]).empty());
+        REQUIRE(entry(after[1]) == entry(before[1]));
+        // What comes next follows the beat too.
+        for (std::size_t i = 1; i < 3; ++i)
+            REQUIRE(worstBeat(sala, after[i], after[i + 1]) < sameBeat);
+        sala.hearOnly(0.4f, 0.5);
+    };
+    REQUIRE(sala.undo().ok);
+    check({"c", "d"});
+    REQUIRE(sala.redo().ok);
+    check({"d", "c"});
+}
+
+TEST_CASE("The screen knows where each change starts, also when a song falls before the next one enters",
+          "[room][leaves]")
+{
+    Sala sala;
+    sala.add({sala.beat("a.wav", 0.5f, 120), sala.beat("b.wav", 0.4f, 124), sala.beat("far.wav", 0.35f, 90)}, 3);
+    const auto songs = placed(sala);
+    const auto at = [&](std::int64_t sample) {
+        sala.seek(seconds(sample));
+        return *sala.room->state().playback;
+    };
+    const auto first = at(rate), second = at(songs[0].end + rate), last = at(songs[1].end + rate);
+    REQUIRE(first.changeSample == songs[1].start);
+    // One beat of the second song, as it is heard.
+    const auto beat = 60 / 124.0 / songs[1].clip.speed;
+    REQUIRE(std::abs(seconds(songs[2].start - second.changeSample) - beat) < 0.03);
+    REQUIRE(last.changeSample == last.endSample);
+    // As long as the songs are heard at their speeds.
+    REQUIRE(second.startSample == songs[1].start);
+    REQUIRE(second.endSample == songs[1].start + heardRange(songs[1].clip).length());
+
+    REQUIRE_FALSE(at(second.changeSample - rate / 50).mix);
+    const auto falling = at(second.changeSample + rate / 50);
+    REQUIRE(falling.song.name == "b");
+    REQUIRE(falling.mix);
+    REQUIRE(falling.mix->to.name == "far");
+    REQUIRE(falling.mix->type == TransitionType::Fade);
+    REQUIRE(falling.mix->startSample == second.changeSample);
+    REQUIRE(falling.mix->endSample == second.endSample);
+    REQUIRE(at(songs[1].start + rate).mix.value().type == TransitionType::BassSwap);
 }
 
 TEST_CASE("A song shorter than the change between songs is heard, without silence or a cut", "[room][short]")

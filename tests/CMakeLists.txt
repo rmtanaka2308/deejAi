@@ -44,7 +44,8 @@ add_executable(room_tests RoomTests.cpp RoomRandomTests.cpp RoomTimelineTests.cp
 target_link_libraries(room_tests PRIVATE room mix deejai_media audio deejai_tracktion Catch2::Catch2WithMain)
 # One test for each case, because they play whole songs and the whole set takes long.
 foreach(case IN ITEMS ten volume broken edit next heard short soon tail order again unread reading played jump
-             project limit end wait timeline keeps random)
+             project limit end wait timeline keeps rhythm unready ready
+             travels leaves random)
     add_test(NAME session.room.${case} COMMAND room_tests "[${case}]")
     set_tests_properties(session.room.${case} PROPERTIES TIMEOUT 120)
 endforeach()
