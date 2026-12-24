@@ -1,5 +1,6 @@
 add_library(bridge_host STATIC
     BridgeProcess.cpp
+    BundledBridge.cpp
     ProcessTree.cpp)
 target_include_directories(bridge_host PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}")
 target_link_libraries(bridge_host PUBLIC deejai_juce_base)
@@ -12,6 +13,10 @@ if(BUILD_TESTING)
     add_test(NAME bridge.errors
         COMMAND "${NODE}" --test "${CMAKE_CURRENT_SOURCE_DIR}/tests/errors.test.ts")
     set_tests_properties(bridge.errors PROPERTIES TIMEOUT 30)
+
+    # Run by app.bridge, from a copy of the folder of the app.
+    add_executable(bundled_bridge_probe tests/BundledBridgeProbe.cpp)
+    target_link_libraries(bundled_bridge_probe PRIVATE bridge_host deejai_juce_events_headless)
 
     add_executable(bridge_host_tests
         tests/BridgeCrashTests.cpp

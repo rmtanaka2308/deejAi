@@ -56,4 +56,8 @@ if(BUILD_TESTING)
         "$<TARGET_FILE:deejai_self_test>" "$<TARGET_PROPERTY:ui_self_test_assets,DEEJAI_BUNDLE>"
         "$<TARGET_FILE:deejai_benchmark>" "$<TARGET_PROPERTY:ui_benchmark_assets,DEEJAI_BUNDLE>")
     set_tests_properties(app.shipped PROPERTIES TIMEOUT 60)
+    add_test(NAME app.bridge COMMAND "${NODE}" "${CMAKE_CURRENT_SOURCE_DIR}/tests/bundledBridge.test.mjs"
+        "$<TARGET_FILE:deejai_app>" "$<TARGET_FILE:bundled_bridge_probe>" "${PROJECT_SOURCE_DIR}/bridge"
+        "${PROJECT_SOURCE_DIR}/THIRD_PARTY.md")
+    set_tests_properties(app.bridge PROPERTIES TIMEOUT 60)
 endif()

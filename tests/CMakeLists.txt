@@ -8,6 +8,10 @@ endforeach()
 add_test(NAME build.tracktion_isolation
     COMMAND "${CMAKE_COMMAND}" --build "${CMAKE_BINARY_DIR}" --config "$<CONFIG>" --target tracktion_isolation)
 
+add_test(NAME build.node COMMAND "${NODE}" "${CMAKE_CURRENT_SOURCE_DIR}/nodeDownload.test.mjs"
+    "${CMAKE_COMMAND}" "${PROJECT_SOURCE_DIR}/cmake/Node.cmake")
+set_tests_properties(build.node PROPERTIES TIMEOUT 60)
+
 if(CMAKE_GENERATOR STREQUAL "Ninja")
     get_property(directories DIRECTORY "${PROJECT_SOURCE_DIR}" PROPERTY SUBDIRECTORIES)
     foreach(directory IN LISTS directories)
