@@ -1,4 +1,4 @@
-add_library(mix STATIC QueueOrder.cpp Transition.cpp TransitionBuild.cpp TransitionChoices.cpp)
+add_library(mix STATIC Passage.cpp QueueOrder.cpp Transition.cpp TransitionBuild.cpp TransitionChoices.cpp)
 target_include_directories(mix PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}")
 target_link_libraries(mix PUBLIC deejai_media)
 

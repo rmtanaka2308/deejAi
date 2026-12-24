@@ -1,5 +1,7 @@
 #include "TransitionChoices.h"
 
+#include "Passage.h"
+
 #include <algorithm>
 #include <cmath>
 #include <utility>
@@ -8,11 +10,14 @@ namespace deejai::mix
 {
 namespace
 {
-using media::AudioAnalysis;
-
 std::string songToBlame(const Refusal &refusal)
 {
     return refusal.song == Song::Incoming ? "a próxima música" : "a música atual";
+}
+
+std::string isTooShort(Song song)
+{
+    return std::string(song == Song::Outgoing ? "A música atual" : "A próxima música") + " é curta demais";
 }
 
 // Why the songs do not meet this way.
@@ -68,14 +73,36 @@ void setUsual(TransitionChoice &choice, double wanted)
         if (!choice.usual || duration.beats <= wanted)
             choice.usual = duration.beats;
 }
+
+// Takes out the durations that are too long for one of the songs, and says which one.
+std::optional<Song> dropLongOnes(TransitionChoice &choice, const SongToMix &outgoing, const SongToMix &incoming)
+{
+    std::optional<Song> brief;
+    std::erase_if(choice.durations, [&](const Duration &duration) {
+        const auto song = tooShort(*passageOf(duration.plan, outgoing.song.clip.speed), outgoing, incoming);
+        brief = song ? song : brief;
+        return song.has_value();
+    });
+    if (!brief)
+        return {};
+    if (choice.durations.empty())
+    {
+        choice.reason.reset();
+        choice.blocked = isTooShort(*brief) + " para esta troca.";
+    }
+    else
+        choice.reason = isTooShort(*brief) + " para uma troca mais longa.";
+    return brief;
+}
 } // namespace
 
-TransitionChoices transitionChoices(const AudioAnalysis &outgoing, const AudioAnalysis &incoming, double outgoingSpeed)
+TransitionChoices transitionChoices(const SongToMix &outgoing, const SongToMix &incoming)
 {
-    const double rate = outgoing.sampleRate;
+    const auto &out = outgoing.analysis, &in = incoming.analysis;
+    const double rate = out.sampleRate, outgoingSpeed = outgoing.song.clip.speed;
     std::map<int, TransitionPlan> plans; // By the size of the blocks.
     for (const int beats : {8, 16, 32})
-        plans.emplace(beats, planTransition(outgoing, incoming, {.beats = beats}, outgoingSpeed));
+        plans.emplace(beats, planTransition(out, in, {.beats = beats}, outgoingSpeed));
     // The blocks that ADR 0009 uses say how the songs meet, and the others only count when those do not fit. Near the
     // limit of 6% they may disagree, because each size measures the speed on other beats.
     int block = 0, fadeBlock = 0;
@@ -88,7 +115,7 @@ TransitionChoices transitionChoices(const AudioAnalysis &outgoing, const AudioAn
             fadeBlock = beats;
     }
 
-    const auto &keyOut = outgoing.keyEnergy.key, &keyIn = incoming.keyEnergy.key;
+    const auto &keyOut = out.keyEnergy.key, &keyIn = in.keyEnergy.key;
     const bool keysKnown = keyOut && keyIn, keysMatch = keysKnown && media::keysCompatible(*keyOut, *keyIn);
 
     TransitionChoice together;
@@ -97,7 +124,6 @@ TransitionChoices transitionChoices(const AudioAnalysis &outgoing, const AudioAn
             together.durations.push_back({static_cast<double>(beats), secondsOf(*aligned, rate, outgoingSpeed), plan});
         else
             together.reason = whyNotLonger(plan, "Em outras durações, as batidas das duas se desencontrariam.");
-    setUsual(together, keysMatch ? 16 : 8);
     if (together.durations.empty())
     {
         together.reason.reset();
@@ -112,32 +138,41 @@ TransitionChoices transitionChoices(const AudioAnalysis &outgoing, const AudioAn
             // The fall of the longest one does not fit in a block of 8.
             if (shared == fadeBlock)
                 continue;
-            const auto plan = planTransition(outgoing, incoming, {fadeBlock, shared}, outgoingSpeed);
+            const auto plan = planTransition(out, in, {fadeBlock, shared}, outgoingSpeed);
             const int seconds = secondsOf(std::get<FadeTransition>(plan), rate, outgoingSpeed);
             fade.durations.push_back({static_cast<double>(shared), seconds, plan});
         }
-        setUsual(fade, 4);
         fade.reason = fadeBlock > 8 ? "Uma subida mais longa deixaria o som baixo por tempo demais."
                                     : whyNotLonger(plans.at(16), "Uma subida mais longa não cabe entre estas músicas.");
     }
     else
         fade.blocked = together.blocked.value_or("As velocidades são parecidas, e as duas já tocam no mesmo ritmo.");
+    const auto briefTogether = dropLongOnes(together, outgoing, incoming),
+               briefFade = dropLongOnes(fade, outgoing, incoming);
+    setUsual(together, keysMatch ? 16 : 8);
+    setUsual(fade, 4);
 
     TransitionChoices choices;
     auto crossfade = together;
-    if (block == 0)
+    const bool rises = block > 0 && std::holds_alternative<FadeTransition>(plans.at(block));
+    if (block == 0 || (rises ? fade : together).durations.empty())
     {
+        // The songs do not line up, or not in the music that plays.
+        const auto brief = rises ? briefFade : briefTogether;
         // Without a single beat marked, they are counted as in a new project.
-        const double bpm = outgoing.beats.bpm > 0 ? outgoing.beats.bpm : Tempo{}.bpm;
+        const double bpm = out.beats.bpm > 0 ? out.beats.bpm : Tempo{}.bpm;
         const double beats = kShortCrossfadeSeconds * bpm * outgoingSpeed / 60;
         const int seconds = static_cast<int>(std::lround(kShortCrossfadeSeconds));
-        crossfade = {.durations = {{beats, seconds, plans.at(8)}},
-                     .usual = beats,
-                     .reason = "Sem alinhar as batidas, uma troca mais longa soaria fora do ritmo."};
+        crossfade = {
+            .durations = {{beats, seconds, brief ? Refusal{RefusalReason::NoWholeBlock, *brief, {}} : plans.at(8)}},
+            .usual = beats,
+            .reason = brief ? isTooShort(*brief) + " para uma troca mais longa."
+                            : "Sem alinhar as batidas, uma troca mais longa soaria fora do ritmo."};
         choices.best = TransitionType::Crossfade;
-        choices.reason = "Não dá para alinhar as batidas, e uma troca curta disfarça isso.";
+        choices.reason = brief ? isTooShort(*brief) + " para uma troca no ritmo."
+                               : "Não dá para alinhar as batidas, e uma troca curta disfarça isso.";
     }
-    else if (std::holds_alternative<FadeTransition>(plans.at(block)))
+    else if (rises)
     {
         choices.best = TransitionType::Fade;
         choices.reason = "As velocidades são distantes. A atual some enquanto a próxima vem subindo.";
