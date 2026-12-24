@@ -5,6 +5,7 @@
 
 extern "C"
 {
+#include <libavutil/mem.h>
 #include <libavutil/tx.h>
 }
 
@@ -45,11 +46,11 @@ class Bars
             size_ *= 2;
         AVTXContext *context = nullptr;
         constexpr float scale = 1;
-        if (av_tx_init(&context, &transform_, AV_TX_FLOAT_FFT, 0, size_, &scale, AV_TX_UNALIGNED) < 0)
+        if (av_tx_init(&context, &transform_, AV_TX_FLOAT_FFT, 0, size_, &scale, 0) < 0)
             throw std::bad_alloc();
         context_.reset(context);
-        input_.resize(static_cast<std::size_t>(size_));
-        output_.resize(static_cast<std::size_t>(size_));
+        input_ = bins(size_);
+        output_ = bins(size_);
 
         double energy = 0;
         for (int i = 0; i < size_; ++i)
@@ -88,11 +89,11 @@ class Bars
     {
         // Both channels in a single transform, one in each part of a complex number. Opposite channels do not cancel.
         const auto *window = window_.data();
-        auto *input = input_.data();
+        auto *input = input_.get();
         for (int i = 0; i < size_; ++i, interleaved += channels_)
             input[i] = {interleaved[0] * window[i], channels_ == 2 ? interleaved[1] * window[i] : 0.0f};
-        transform_(context_.get(), output_.data(), input, sizeof(AVComplexFloat));
-        const auto *bins = output_.data();
+        transform_(context_.get(), output_.get(), input, sizeof(AVComplexFloat));
+        const auto *output = output_.get();
         const auto power = [](AVComplexFloat bin) { return bin.re * bin.re + bin.im * bin.im; };
         for (const auto &band : bands_)
         {
@@ -100,7 +101,7 @@ class Bars
             int bin = band.first;
             for (const float weight : band.weights)
             {
-                sum += weight * (power(bins[bin]) + power(bins[size_ - bin]));
+                sum += weight * (power(output[bin]) + power(output[size_ - bin]));
                 ++bin;
             }
             const double units = (10 * std::log10(std::max(sum, 1e-9f)) - floorDb) / kSpectrumUnitDb;
@@ -115,7 +116,22 @@ class Bars
         {
             av_tx_uninit(&context);
         }
+        void operator()(AVComplexFloat *memory) const noexcept
+        {
+            av_free(memory);
+        }
     };
+    using Bins = std::unique_ptr<AVComplexFloat[], Release>;
+
+    // Aligned as the fast transforms of FFmpeg need, which take half the time of the others.
+    static Bins bins(int count)
+    {
+        Bins memory(static_cast<AVComplexFloat *>(av_calloc(static_cast<std::size_t>(count), sizeof(AVComplexFloat))));
+        if (!memory)
+            throw std::bad_alloc();
+        return memory;
+    }
+
     struct Band
     {
         int first = 0;
@@ -127,7 +143,7 @@ class Bars
     std::unique_ptr<AVTXContext, Release> context_;
     av_tx_fn transform_ = nullptr;
     std::vector<float> window_;
-    std::vector<AVComplexFloat> input_, output_;
+    Bins input_, output_;
     std::array<Band, kSpectrumBars> bands_;
 };
 
