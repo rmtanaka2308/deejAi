@@ -654,10 +654,24 @@ export type RoomPause = {
   kind: "pause"
 }
 
-/** Changes to the next song at the next good point, a few seconds from now. */
+/** Changes to the next song. With the sound paused, it comes back. */
 export type RoomNext = {
   kind: "next"
+  /** How to change songs. Without it, `transition`. */
+  change?: RoomSongChange
 }
+
+/** Plays a song of the queue right now. It goes to the front, and the ones that were before it come right after. Fails when `playBlocked` of the song says why. */
+export type RoomPlaySong = {
+  kind: "playSong"
+  /** Id of the place in the queue, not of the file, which can be there twice. */
+  songId: string
+  /** How to change songs. Before the first song plays, the two are the same. */
+  change: RoomSongChange
+}
+
+/** How the song that plays gives way: `cut` stops it at once and starts the other at its first sound, and `transition` plays both together from the next bar on, a few seconds from now. */
+export type RoomSongChange = "cut" | "transition"
 
 /** Opens a window for the person to choose songs for the queue. */
 export type RoomAddSongs = {
@@ -705,7 +719,7 @@ export type RoomDismissNotice = {
 }
 
 /** What the person can do in the Sala, the mode that plays a queue of songs by itself. */
-export type RoomOperation = RoomPlay | RoomPause | RoomNext | RoomAddSongs | RoomAddFolder | RoomAddDragged | RoomMoveSong | RoomRemoveSong | RoomRetryNotice | RoomDismissNotice
+export type RoomOperation = RoomPlay | RoomPause | RoomNext | RoomPlaySong | RoomAddSongs | RoomAddFolder | RoomAddDragged | RoomMoveSong | RoomRemoveSong | RoomRetryNotice | RoomDismissNotice
 
 /** Does something in the Sala and answers with its new state. */
 export type RoomRequest = {
@@ -1243,6 +1257,8 @@ export type RoomQueuedSong = {
   ready: boolean
   /** Why it cannot be moved or removed now, in Portuguese for the person. Absent when it can. */
   blocked?: string
+  /** Why `playSong` cannot play it now, in Portuguese for the person. Absent when it can. */
+  playBlocked?: string
   /** Present while its file is being read. */
   reading?: RoomSongReading
 }

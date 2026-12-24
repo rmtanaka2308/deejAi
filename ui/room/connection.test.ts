@@ -107,7 +107,7 @@ it('shows what the engine sent, with the position in seconds', async () => {
   const text = '{"blocked":{"next":"A troca já começou."},"notices":[{"actions":["retry","dismiss"],"id":"n1","text":"Farol.wav não abriu.","tone":"error"},{"actions":["dismiss"],"id":"n2","text":"3 músicas não couberam na fila.","tone":"warning"}],' +
     '"playback":{"changeSample":20688000,"endSample":20832000,"mix":{"endSample":20832000,"startSample":20688000,"to":{"id":"s2","name":"Lume"},"type":"crossfade"},"song":{"artist":"Nina Sul","bpm":120.5,"id":"s1","name":"Maré","seconds":237},"startSample":9456000,"state":"playing"},' +
     '"played":[{"id":"s0","name":"Cais","seconds":200}],' +
-    '"queue":[{"blocked":"A troca para esta música já vai começar.","id":"s3","name":"Brisa","ready":true,"seconds":232},{"id":"s4","name":"pulso.mp3","reading":{"progress":0.42},"ready":false},{"id":"s5","name":"farol.wav","ready":false}]}'
+    '"queue":[{"blocked":"A troca para esta música já vai começar.","id":"s3","name":"Brisa","playBlocked":"A troca já começou.","ready":true,"seconds":232},{"id":"s4","name":"pulso.mp3","playBlocked":"Esta música ainda está sendo lida.","reading":{"progress":0.42},"ready":false},{"id":"s5","name":"farol.wav","playBlocked":"Esta música ainda está sendo lida.","ready":false}]}'
   const sent: RoomStatus = { revision: 1, ...JSON.parse(text) }
   const engine = openEngine(sent)
   engine.sample = 20736000

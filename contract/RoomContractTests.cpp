@@ -166,7 +166,7 @@ TEST_CASE("The page gets the whole state of the Sala, by asking and by the event
         R"({"blocked":{"next":"A troca já começou."},"notices":[{"actions":["retry","dismiss"],"id":"n1","text":"Farol.wav não abriu.","tone":"error"},{"actions":["dismiss"],"id":"n2","text":"3 músicas não couberam na fila.","tone":"warning"}],)"
         R"("playback":{"changeSample":20688000,"endSample":20832000,"mix":{"endSample":20832000,"startSample":20688000,"to":{"id":"s2","name":"Lume"},"type":"crossfade"},"song":{"artist":"Nina Sul","bpm":120.5,"id":"s1","name":"Maré","seconds":237},"startSample":9456000,"state":"playing"},)"
         R"("played":[{"id":"s0","name":"Cais","seconds":200}],)"
-        R"("queue":[{"blocked":"A troca para esta música já vai começar.","id":"s3","name":"Brisa","ready":true,"seconds":232},{"id":"s4","name":"pulso.mp3","reading":{"progress":0.42},"ready":false},{"id":"s5","name":"farol.wav","ready":false}]})";
+        R"("queue":[{"blocked":"A troca para esta música já vai começar.","id":"s3","name":"Brisa","playBlocked":"A troca já começou.","ready":true,"seconds":232},{"id":"s4","name":"pulso.mp3","playBlocked":"Esta música ainda está sendo lida.","reading":{"progress":0.42},"ready":false},{"id":"s5","name":"farol.wav","playBlocked":"Esta música ainda está sendo lida.","ready":false}]})";
     FakeRoom room;
     Session session(&room);
     CHECK(withoutRevision(session.ask(readRoom)["room"]) == R"({"blocked":{},"notices":[],"queue":[]})");
@@ -180,6 +180,8 @@ TEST_CASE("The page gets the whole state of the Sala, by asking and by the event
     room.current.queue = {{{"s3", "Brisa", {}, 232, {}}, true, "A troca para esta música já vai começar."},
                           {{"s4", "pulso.mp3", {}, {}, {}}, false, {}, true},
                           {{"s5", "farol.wav", {}, {}, {}}, false}};
+    room.current.queue[0].playBlocked = "A troca já começou.";
+    room.current.queue[1].playBlocked = room.current.queue[2].playBlocked = "Esta música ainda está sendo lida.";
     room.progress = 0.4237;
     room.current.notices = {{"n1", Tone::Error, "Farol.wav não abriu.", true},
                             {"n2", Tone::Warning, "3 músicas não couberam na fila.", false}};

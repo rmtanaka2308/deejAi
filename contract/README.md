@@ -330,7 +330,8 @@ O C++ monta a mixagem da Sala e manda o estado pronto para desenhar ([ADR 0010](
 | `action.kind` | O que faz | Campos |
 | --- | --- | --- |
 | `play`, `pause` | Toca e pausa | |
-| `next` | Passa para a próxima música no próximo ponto bom, daqui a alguns segundos | |
+| `next` | Passa para a próxima música. Com o som pausado, ele volta | `change`: `cut` ou `transition`. Sem ele, `transition` |
+| `playSong` | Toca uma música da fila agora. Ela vai para a frente, e as que estavam antes ficam logo depois | `songId` e `change` |
 | `addSongs`, `addFolder` | Abre a escolha de músicas ou de uma pasta | |
 | `addDragged` | Recebe os arquivos que a pessoa está arrastando. A página não vê o caminho deles, então envia este pedido quando o arraste entra nela | |
 | `moveSong` | Muda uma música de lugar na fila | `songId` e `afterId`, a música que fica logo antes dela. Sem `afterId`, ela vira a próxima |
@@ -346,9 +347,9 @@ O C++ monta a mixagem da Sala e manda o estado pronto para desenhar ([ADR 0010](
    "mix":{"to":{"id":"s2","name":"Lume"},"type":"crossfade","startSample":20688000,"endSample":20832000}},
  "played":[{"id":"s0","name":"Cais","seconds":200}],
  "queue":[
-   {"id":"s3","name":"Brisa","seconds":232,"ready":true,"blocked":"A troca para esta música já vai começar."},
-   {"id":"s4","name":"pulso.mp3","ready":false,"reading":{"progress":0.42}},
-   {"id":"s5","name":"farol.wav","ready":false}],
+   {"id":"s3","name":"Brisa","seconds":232,"ready":true,"blocked":"A troca para esta música já vai começar.","playBlocked":"A troca já começou."},
+   {"id":"s4","name":"pulso.mp3","ready":false,"playBlocked":"Esta música ainda está sendo lida.","reading":{"progress":0.42}},
+   {"id":"s5","name":"farol.wav","ready":false,"playBlocked":"Esta música ainda está sendo lida."}],
  "notices":[
    {"id":"n1","tone":"error","text":"Farol.wav não abriu.","actions":["retry","dismiss"]},
    {"id":"n2","tone":"warning","text":"3 músicas não couberam na fila.","actions":["dismiss"]}]}
@@ -360,6 +361,8 @@ O C++ monta a mixagem da Sala e manda o estado pronto para desenhar ([ADR 0010](
 - `changeSample` diz onde começa a troca para a música seguinte, ou é igual a `endSample` quando não há outra. Em uma troca no ritmo, isso pode ser 8 segundos ou mais antes do fim. Em uma subida (`fade`), a música atual começa a baixar antes de a próxima entrar, e `changeSample` é o começo da descida. Durante a troca, é igual a `mix.startSample`. A barra não deixa pular para os 2 segundos antes dele, porque ali a troca já não pode mudar.
 - `played` traz as músicas que vieram antes de `playback.song`, na ordem em que tocaram: a última da lista é a mais recente. Falta enquanto nenhuma tocou. Durante a troca, a que está saindo ainda não entra.
 - `reading` só aparece na música cujo arquivo está sendo lido agora, uma por vez. `progress` vai de 0 a 1 e falta (`"reading":{}`) enquanto não dá para saber quanto falta. Com `ready: false` e sem `reading`, a música espera a vez.
+- **Como trocar:** com `cut`, a música atual para na hora e a outra começa do primeiro som dela, na velocidade original. Com `transition`, as duas tocam juntas a partir do próximo compasso, daqui a 2 a 4 segundos. Sem batida confiável, ou sem o arquivo na velocidade certa a tempo, a troca é a de 3 segundos. Antes de a primeira música tocar, as duas formas começam a escolhida na hora.
+- `playBlocked` diz por que `playSong` não pode tocar aquela música agora, nas duas formas. O `blocked` da música é outra coisa: fala de mudar de lugar e de tirar da fila. Tocar uma música do meio é um passo do desfazer. Tocar a que já é a próxima é o mesmo que `next`, e não entra no desfazer.
 - `blocked` diz por que `play`, `next`, `undo` ou `redo` não pode acontecer agora. Sem o motivo, pode. Desfazer e refazer são os pedidos `undo` e `redo` de sempre.
 - **Posição:** não vem no estado, que não muda enquanto a música anda. Leia `sample` com `readTransport`: a posição na música é (`sample` − `startSample`) ÷ `sampleRate`.
 - **Progresso da leitura:** entre um estado e outro, ele chega no evento `roomReading`, no máximo dez vezes por segundo: `{"revision":12,"songId":"s4","progress":0.43}`. Ele é pequeno porque a fila pode ter cem músicas. Troque só o `progress` daquela música, e só se `revision` for a do estado que você tem. Se não for, ignore: o próximo vem logo. A página escondida perde esses eventos. Ao reaparecer, ela pede `readRoom` e, se o estado vier com o mesmo número, aproveita só o progresso dele. O anel nunca volta para trás.
