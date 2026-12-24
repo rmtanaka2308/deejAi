@@ -241,6 +241,8 @@ No Codex, a ponte usa `initialize`, `thread/start` e `turn/start` para mandar o 
 
 A conversa do Codex começa com `isolatedDynamicTools`, que deixa de fora as instruções, os servidores MCP e todas as ferramentas próprias dele. É uma opção experimental, conferida no Codex 0.180.0. A resposta confirma quando ela foi aplicada; sem essa confirmação, a ponte não abre a conversa e pede para atualizar o Codex. Limite conhecido: os hooks impostos por quem administra o computador continuam rodando.
 
+Quando a IA não consegue responder, a ponte tira a causa dos campos próprios de cada programa: `error`, `api_error_status`, `terminal_reason` e `rate_limit_event` no Claude Code, `codexErrorInfo` e `account/rateLimits/updated` no Codex. O texto deles só é lido quando não há campo nenhum, e nunca chega ao app, porque pode levar conta ou caminho do computador. Causa que a ponte não conhece aparece como não reconhecida. Além de `error`, há dois eventos que não encerram a resposta: `retrying`, quando o programa vai tentar de novo sozinho, e `usage_warning`, quando o limite do plano está perto do fim (só o Claude Code avisa). A hora em que o limite volta vai em `resetsAt`, em UTC, só quando o programa informa. Sem internet, o Codex tenta para sempre e não falha: `retrying` é o único aviso.
+
 **Regras de uso das assinaturas (verificado em 19/12/2026)**
 
 - A Anthropic permite que o usuário entre com a própria assinatura no binário oficial do Claude Code, sem modificação. O app não pode coletar, guardar ou repassar tokens de login do Claude ([termos do Claude Code](https://code.claude.com/docs/en/legal-and-compliance)).

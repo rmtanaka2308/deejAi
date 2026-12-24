@@ -1,4 +1,4 @@
-import type { AgentError, AgentKind } from './types.ts'
+import type { AgentError, AgentKind, BridgeEvent } from './types.ts'
 
 export function agentNotInstalledError(agent: AgentKind): AgentError {
   if (agent === 'claude') {
@@ -75,39 +75,145 @@ export function bridgeCrashedError(): AgentError {
   }
 }
 
-export function notLoggedInError(agent: AgentKind): AgentError {
-  if (agent === 'claude') {
-    return {
-      code: 'not_logged_in',
-      message: 'Você ainda não entrou na sua conta do Claude Code.',
-      hint: 'Abra o terminal, rode "claude auth login" para entrar na sua assinatura e tente de novo.',
-    }
-  }
+export function noConversationError(): AgentError {
   return {
-    code: 'not_logged_in',
-    message: 'Você ainda não entrou na sua conta do Codex.',
-    hint: 'Abra o terminal, rode "codex login" (ou entre com ChatGPT) e tente de novo.',
+    code: 'agent_error',
+    message: 'Nenhuma conversa com a IA está aberta.',
+    hint: 'Comece uma conversa nova e envie o pedido de novo.',
   }
 }
 
-export function outOfCreditError(agent: AgentKind): AgentError {
-  if (agent === 'claude') {
-    return {
-      code: 'out_of_credit',
-      message: 'Acabou o crédito ou o limite de uso da sua conta do Claude Code.',
-      hint: 'O deejAi usa o mesmo limite da sua assinatura Claude. Abra o Claude Code e digite /usage para ver quando ele volta.',
-    }
-  }
+export function bridgeRequestFailedError(): AgentError {
   return {
-    code: 'out_of_credit',
-    message: 'Acabou o crédito ou o limite de uso da sua conta do Codex.',
-    hint: 'Confira o limite da sua conta OpenAI/ChatGPT antes de tentar de novo.',
+    code: 'agent_error',
+    message: 'O deejAi não conseguiu falar com a IA.',
+    hint: 'Tente de novo. Se continuar, feche e abra o deejAi.',
   }
 }
 
+type FailureText = { message: string; hint: string }
+
+// Why an agent could not answer. What each one means to the person is here; which field of each program
+// leads to it is in claudeFailures.ts and codexFailures.ts.
+const FAILURE_TEXTS = {
+  claude: {
+    not_logged_in: {
+      message: 'Você não está conectado à sua conta do Claude.',
+      hint: loginHint('claude auth login'),
+    },
+    account_blocked: {
+      message: 'A sua conta do Claude não pode usar o Claude Code agora.',
+      hint: 'Entrar de novo não resolve. Veja o motivo em claude.ai ou fale com quem cuida da conta.',
+    },
+    usage_limit_reached: {
+      message: 'O limite de uso do seu plano do Claude acabou por enquanto.',
+      hint: 'Ele volta sozinho. O deejAi usa o limite da sua assinatura; para acompanhar, abra o Claude Code e digite /usage.',
+    },
+    out_of_credit: {
+      message: 'Falta crédito na sua conta do Claude, ou há um problema no pagamento.',
+      hint: 'Esperar não resolve. Confira o pagamento na sua conta do Claude ou fale com quem cuida dela.',
+    },
+    ...sharedTexts('Claude Code', 'Claude'),
+  },
+  codex: {
+    not_logged_in: {
+      message: 'Você não está conectado à sua conta do Codex.',
+      hint: loginHint('codex login'),
+    },
+    account_blocked: {
+      message: 'A sua conta não pode usar o Codex agora.',
+      hint: 'Entrar de novo não resolve. Veja o motivo em chatgpt.com ou fale com quem cuida da conta.',
+    },
+    usage_limit_reached: {
+      message: 'O limite de uso do seu plano do Codex acabou por enquanto.',
+      hint: 'Ele volta sozinho. O deejAi usa o limite da sua conta; acompanhe em chatgpt.com/settings/usage.',
+    },
+    // Codex has one value for no credit, a plan without Codex and a limit it gives no details about.
+    out_of_credit: {
+      message: 'A sua conta do Codex está sem crédito ou sem limite de uso.',
+      hint: 'Veja o plano e o uso em chatgpt.com/settings/usage. Se a conta é de uma empresa, fale com quem cuida dela.',
+    },
+    ...sharedTexts('Codex', 'Codex'),
+  },
+}
+
+function loginHint(command: string) {
+  return `Abra o Terminal do computador, digite "${command}", aperte Enter e siga a página que abrir no navegador.`
+}
+
+function sharedTexts(program: string, service: string) {
+  return {
+    no_connection: {
+      message: `O ${program} não conseguiu falar com o serviço pela internet.`,
+      hint: 'Confira sua conexão e envie o pedido de novo.',
+    },
+    service_unavailable: {
+      message: `O serviço do ${service} está sobrecarregado ou fora do ar.`,
+      hint: 'Costuma passar em alguns minutos. Espere um pouco e envie o pedido de novo.',
+    },
+    conversation_too_long: {
+      message: `Esta conversa ficou longa demais para o ${service}.`,
+      hint: 'Comece uma conversa nova. O seu projeto continua como está.',
+    },
+    agent_error: {
+      message: `O ${program} parou por um motivo que o deejAi não reconheceu.`,
+      hint: `Envie o pedido de novo. Se continuar, veja se o ${program} está atualizado.`,
+    },
+  }
+}
+
+export type FailureCause = keyof (typeof FAILURE_TEXTS)['claude']
+export type Failure = { cause: FailureCause; resetsAt?: string }
+
+export function failureError(agent: AgentKind, { cause, resetsAt }: Failure): AgentError {
+  const { message, hint }: FailureText = FAILURE_TEXTS[agent][cause]
+  return { code: cause, message, hint, ...(resetsAt && { resetsAt }) }
+}
+
+export function retryingEvent(agent: AgentKind, { cause, resetsAt }: Failure): BridgeEvent {
+  const again = `O ${agent === 'claude' ? 'Claude Code' : 'Codex'} está tentando de novo sozinho.`
+  // The text of an unknown cause says that the agent stopped, and it has not.
+  const message = cause === 'agent_error' ? again : `${FAILURE_TEXTS[agent][cause].message} ${again}`
+  return { type: 'retrying', cause, message, ...(resetsAt && { resetsAt }) }
+}
+
+// Only Claude Code warns; Codex gives a percentage and no warning.
+export function usageWarningEvent(resetsAt?: string): BridgeEvent {
+  const message = 'O limite de uso do seu plano do Claude está perto do fim.'
+  return { type: 'usage_warning', message, ...(resetsAt && { resetsAt }) }
+}
+
+export function causeFromHttpStatus(status: unknown): FailureCause {
+  if (status === 401) return 'not_logged_in'
+  if (status === 402) return 'out_of_credit'
+  if (typeof status === 'number' && (status === 429 || status >= 500)) return 'service_unavailable'
+  return 'agent_error'
+}
+
+// Both agents give the reset in Unix seconds. One that has passed says nothing about when to come back.
+export function resetTime(seconds: unknown): string | undefined {
+  if (typeof seconds !== 'number' || !(seconds * 1000 > Date.now())) return undefined
+  const date = new Date(seconds * 1000)
+  return Number.isNaN(date.getTime()) ? undefined : date.toISOString()
+}
+
+// Carries what the person should read. The text of any other error stays inside the bridge, because it
+// may have an account, a path or a token in it.
+export class AgentFailure extends Error {
+  readonly agentError: AgentError
+
+  constructor(agentError: AgentError) {
+    super(agentError.message)
+    this.agentError = agentError
+  }
+}
+
+// The last resort, for when Claude Code gives no field at all. The messages are the documented ones:
+// https://code.claude.com/docs/en/errors and https://code.claude.com/docs/en/troubleshoot-install
 export function classifyAgentErrorText(agent: AgentKind, rawText: string): AgentError {
-  // https://code.claude.com/docs/en/troubleshoot-install
   if (/requires either git for windows/i.test(rawText)) return windowsShellMissingError()
+  // One word names a plan limit, such as session, weekly or Opus. Spend limits have longer names.
+  if (/hit your [\w-]+ limit/i.test(rawText)) return failureError(agent, { cause: 'usage_limit_reached' })
   // Claude Code uses this phrase for a server-side throttle that has nothing to do with the plan.
   const text = rawText.toLowerCase().replace('not your usage limit', '')
   if (
@@ -115,21 +221,14 @@ export function classifyAgentErrorText(agent: AgentKind, rawText: string): Agent
       text,
     )
   ) {
-    return outOfCreditError(agent)
+    return failureError(agent, { cause: 'out_of_credit' })
   }
   if (
     /not logged in|login required|login expired|run \/login|failed to authenticate|unauthenticated|unauthorized|auth login|codex login|sign in|authentication/.test(
       text,
     )
   ) {
-    return notLoggedInError(agent)
+    return failureError(agent, { cause: 'not_logged_in' })
   }
-  return {
-    code: 'agent_error',
-    message:
-      agent === 'claude'
-        ? 'O Claude Code encontrou um erro ao responder.'
-        : 'O Codex encontrou um erro ao responder.',
-    hint: 'Tente enviar o pedido novamente. Se continuar, confira a conexão e a conta do agente.',
-  }
+  return failureError(agent, { cause: 'agent_error' })
 }

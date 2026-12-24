@@ -269,12 +269,15 @@ test('claude: tentativa que o programa vai repetir nao e falha, e diz a causa', 
   assert.ok(events.every(e => e.type !== 'retrying' || e.message.length > 0))
 })
 
-test('claude: o que uma resposta tentou nao explica a falha da seguinte', async () => {
-  const [, second] = await converse('claude', [
+test('claude: conexao que voltou nao explica uma falha depois dela', async () => {
+  const answered: Step = { type: 'assistant', message: { role: 'assistant', content: [] }, parent_tool_use_id: null }
+  const [, nextTurn, sameTurn] = await converse('claude', [
     [claudeRetry('unknown', null), CLAUDE_ANSWER],
-    claudeFailure('something_new', null),
+    claudeFailure('unknown', null),
+    [claudeRetry('unknown', null), answered, ...claudeFailure('unknown', null)],
   ])
-  assert.deepEqual(failure(second), { code: 'agent_error' })
+  assert.deepEqual(failure(nextTurn), { code: 'agent_error' })
+  assert.deepEqual(failure(sameTurn), { code: 'agent_error' })
 })
 
 // ---------------------------------------------------------------------- Codex

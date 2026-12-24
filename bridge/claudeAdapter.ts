@@ -2,13 +2,17 @@ import { spawn, type ChildProcess } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
 import { createInterface } from 'node:readline'
 import { endAgent } from './agentProcess.ts'
+import { createClaudeFailures } from './claudeFailures.ts'
 import {
+  AgentFailure,
   agentNotInstalledError,
   agentNotRespondingError,
   agentOutdatedError,
   classifyAgentErrorText,
+  failureError,
   isolationFailedError,
-  notLoggedInError,
+  retryingEvent,
+  usageWarningEvent,
   windowsCmdShimError,
 } from './errors.ts'
 import {
@@ -226,21 +230,16 @@ export async function checkClaudeStatus(options?: AgentCommandOptions): Promise<
   const args = [...(options?.commandArgsPrefix ?? []), 'auth', 'status', '--json']
   const result = await runCommandOutput(program.command, args, childEnv)
 
+  let error = result.timedOut ? agentNotRespondingError('claude') : failureError('claude', { cause: 'agent_error' })
   try {
     const parsed = JSON.parse(result.stdout.trim()) as { loggedIn?: boolean; authenticated?: boolean }
-    if (parsed.loggedIn === true || parsed.authenticated === true) {
-      return { agent: 'claude', available: true, loggedIn: true }
-    }
+    const loggedIn = parsed.loggedIn ?? parsed.authenticated
+    if (loggedIn === true) return { agent: 'claude', available: true, loggedIn: true }
+    if (loggedIn === false) error = failureError('claude', { cause: 'not_logged_in' })
   } catch {
-    // Non-JSON output is treated as not logged in below.
+    // An answer the bridge cannot read does not mean that the person has to sign in.
   }
-
-  return {
-    agent: 'claude',
-    available: true,
-    loggedIn: false,
-    error: notLoggedInError('claude'),
-  }
+  return { agent: 'claude', available: true, loggedIn: false, error }
 }
 
 export async function startClaudeSession(options: BridgeSessionOptions): Promise<AgentSession> {
@@ -249,7 +248,7 @@ export async function startClaudeSession(options: BridgeSessionOptions): Promise
   const program = await prepareClaude(options, childEnv)
   if ('error' in program) {
     options.onEvent({ type: 'error', error: program.error })
-    throw new Error(program.error.message)
+    throw new AgentFailure(program.error)
   }
   const folder = createSessionFolder(options.projectDir)
   const launchSpec = buildClaudeLaunchSpec(options.mcp, {
@@ -280,7 +279,7 @@ export async function startClaudeSession(options: BridgeSessionOptions): Promise
     if (isSpawnEinval(error)) {
       const agentErr = windowsCmdShimError('claude')
       options.onEvent({ type: 'error', error: agentErr })
-      throw new Error(agentErr.message)
+      throw new AgentFailure(agentErr)
     }
     throw error
   }
@@ -299,13 +298,13 @@ export async function startClaudeSession(options: BridgeSessionOptions): Promise
       if (err.code === 'EINVAL') {
         const agentErr = windowsCmdShimError('claude')
         options.onEvent({ type: 'error', error: agentErr })
-        rejectSpawn(new Error(agentErr.message))
+        rejectSpawn(new AgentFailure(agentErr))
         return
       }
       if (err.code === 'ENOENT') {
         const agentErr = agentNotInstalledError('claude')
         options.onEvent({ type: 'error', error: agentErr })
-        rejectSpawn(new Error(agentErr.message))
+        rejectSpawn(new AgentFailure(agentErr))
         return
       }
       rejectSpawn(err)
@@ -314,6 +313,7 @@ export async function startClaudeSession(options: BridgeSessionOptions): Promise
     child.once('error', onError)
   })
 
+  const failures = createClaudeFailures()
   const toolNamesById = new Map<string, string>()
   let turnText = ''
   let interruptRequested = false
@@ -374,6 +374,17 @@ export async function startClaudeSession(options: BridgeSessionOptions): Promise
       return
     }
 
+    if (msg.type === 'rate_limit_event') {
+      const warning = failures.onRateLimit(msg)
+      if (warning) options.onEvent(usageWarningEvent(warning.resetsAt))
+      return
+    }
+
+    if (msg.type === 'system' && msg.subtype === 'api_retry') {
+      options.onEvent(retryingEvent('claude', failures.onRetry(msg)))
+      return
+    }
+
     if (msg.type === 'stream_event') {
       const event = msg.event as {
         type?: string
@@ -387,6 +398,7 @@ export async function startClaudeSession(options: BridgeSessionOptions): Promise
     }
 
     if (msg.type === 'assistant') {
+      failures.onAssistant(msg)
       const content = (msg.message as { content?: Array<Record<string, unknown>> } | undefined)?.content
       if (Array.isArray(content)) {
         for (const block of content) {
@@ -434,9 +446,7 @@ export async function startClaudeSession(options: BridgeSessionOptions): Promise
       turnText = ''
       interruptRequested = false
       if (msg.is_error && !interrupted) {
-        // error_* results describe the failure in `errors`; the partial answer says nothing about it.
-        const errorText = Array.isArray(msg.errors) ? msg.errors.join('\n') : String(msg.result ?? '')
-        options.onEvent({ type: 'error', error: classifyAgentErrorText('claude', errorText) })
+        options.onEvent({ type: 'error', error: failures.onFailedResult(msg) })
       } else {
         options.onEvent({ type: 'turn_completed', text: resultText, interrupted })
       }
@@ -466,8 +476,9 @@ export async function startClaudeSession(options: BridgeSessionOptions): Promise
     launchSpec,
     async sendPrompt(prompt: string) {
       if (isolationRefused || !child.stdin || child.stdin.destroyed) {
-        throw new Error('Claude session is not accepting input.')
+        throw new AgentFailure(failureError('claude', { cause: 'agent_error' }))
       }
+      failures.startTurn()
       turnText = ''
       interruptRequested = false
       if (!isolationConfirmed && isolationTimer === undefined) {
