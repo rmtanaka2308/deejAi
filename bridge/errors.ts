@@ -41,6 +41,23 @@ export function agentOutdatedError(agent: AgentKind, minVersion: string): AgentE
   }
 }
 
+export function agentNotRespondingError(agent: AgentKind): AgentError {
+  const name = agent === 'claude' ? 'Claude Code' : 'Codex'
+  return {
+    code: 'agent_not_responding',
+    message: `O ${name} demorou demais para responder.`,
+    hint: 'Tente de novo. Logo depois de instalar ou atualizar, o antivírus pode segurar o programa por alguns segundos.',
+  }
+}
+
+export function windowsShellMissingError(): AgentError {
+  return {
+    code: 'windows_shell_missing',
+    message: 'O Claude Code precisa do Git para Windows ou do PowerShell, e não encontrou nenhum dos dois.',
+    hint: 'Instale o Git para Windows (git-scm.com), abra o deejAi de novo e tente outra vez.',
+  }
+}
+
 export function isolationFailedError(agent: AgentKind): AgentError {
   const name = agent === 'claude' ? 'Claude Code' : 'Codex'
   return {
@@ -89,6 +106,8 @@ export function outOfCreditError(agent: AgentKind): AgentError {
 }
 
 export function classifyAgentErrorText(agent: AgentKind, rawText: string): AgentError {
+  // https://code.claude.com/docs/en/troubleshoot-install
+  if (/requires either git for windows/i.test(rawText)) return windowsShellMissingError()
   // Claude Code uses this phrase for a server-side throttle that has nothing to do with the plan.
   const text = rawText.toLowerCase().replace('not your usage limit', '')
   if (
