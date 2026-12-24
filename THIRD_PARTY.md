@@ -18,6 +18,7 @@ O deejAi usa a opção AGPLv3 do JUCE e do pacote oficial da ponte. O CMake conf
 | @types/react | 19.2.2 | MIT | [Pacote publicado](https://www.npmjs.com/package/@types/react/v/19.2.2) |
 | @types/react-dom | 19.2.2 | MIT | [Pacote publicado](https://www.npmjs.com/package/@types/react-dom/v/19.2.2) |
 | @vitejs/plugin-react | 5.1.1 | MIT | [Pacote publicado](https://www.npmjs.com/package/@vitejs/plugin-react/v/5.1.1) |
+| lucide-react | 1.96.0 | ISC. Os ícones que vieram do Feather, como a lixeira, são MIT (os dois textos estão no `LICENSE` do pacote) | [Pacote publicado](https://www.npmjs.com/package/lucide-react/v/1.96.0) |
 | react | 19.2.7 | MIT | [Pacote publicado](https://www.npmjs.com/package/react/v/19.2.7) |
 | react-dom | 19.2.7 | MIT | [Pacote publicado](https://www.npmjs.com/package/react-dom/v/19.2.7) |
 | shadcn/ui (código copiado em `ui/components`) | commit `b37b8de86abf8da35698ac8a0249118959330ed6` | MIT | [Repositório oficial](https://github.com/shadcn-ui/ui/tree/b37b8de86abf8da35698ac8a0249118959330ed6), [licença](ui/components/LICENSE) |
@@ -80,7 +81,7 @@ Compilado pelo vcpkg em modo manifesto ([vcpkg.json](vcpkg.json), baseline `9818
 
 O npm verifica a integridade dos pacotes pelo [arquivo de bloqueio](ui/package-lock.json). A relação inclui pacotes opcionais para outras plataformas. Cada pacote publicado contém seus avisos de licença.
 
-- **Vão dentro do app:** `@juce-framework/webview`, `react`, `react-dom` e, com eles, `scheduler`. Com o diálogo das telas novas, também `@base-ui/react`, `@base-ui/utils`, `@floating-ui/utils` e `use-sync-external-store`. Do Tailwind vai só o CSS que ele gera.
+- **Vão dentro do app:** `@juce-framework/webview`, `react`, `react-dom` e, com eles, `scheduler`. Da `lucide-react`, só os ícones usados. Com o diálogo das telas novas, também `@base-ui/react`, `@base-ui/utils`, `@floating-ui/utils` e `use-sync-external-store`. Do Tailwind vai só o CSS que ele gera.
 - **Podem ir com os próximos componentes:** `@babel/runtime`, `@floating-ui/core`, `@floating-ui/dom`, `@floating-ui/react-dom` e `reselect`, que o Base UI traz e o diálogo não usa.
 - **Só compilam ou testam a interface:** todos os outros. Entre eles, o `lightningcss` é MPL-2.0 e não vai no app.
 
