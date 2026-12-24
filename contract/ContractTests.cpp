@@ -8,6 +8,7 @@
 #include <catch2/generators/catch_generators.hpp>
 #include <chrono>
 #include <cmath>
+#include <iterator>
 #include <memory>
 #include <random>
 #include <set>
@@ -989,6 +990,86 @@ TEST_CASE("The schema covers the entire bus and uses its limits")
     }
     for (int n = 0; n <= 128; ++n)
         REQUIRE(allowed.contains(n) == isValidTimeSignatureDenominator(n));
+}
+
+// One entry for each effect and one for each of its parameters, with all that a screen needs to draw the control.
+std::set<std::string> engineEffects()
+{
+    // The engine tells the unit only by the end of the name. Any other parameter has no unit.
+    const std::pair<const char *, const char *> units[] = {{"Db", "dB"}, {"Hz", "Hz"}, {"Ms", "ms"}};
+    std::set<std::string> entries;
+    for (const auto &effect : effectTypes())
+    {
+        const std::string type(effect.type);
+        entries.insert(type);
+        for (const auto &param : effect.params)
+        {
+            Object data{{"type", "number"},
+                        {"minimum", param.minValue},
+                        {"maximum", param.maxValue},
+                        {"default", param.defaultValue},
+                        {"acceptsCurve", param.acceptsCurve}};
+            for (const auto &[ending, unit] : units)
+                if (param.name.ends_with(ending))
+                    data.emplace("unit", unit);
+            entries.insert(type + "." + std::string(param.name) + " " + encode(data));
+        }
+    }
+    return entries;
+}
+std::set<std::string> contractEffects()
+{
+    std::set<std::string> entries;
+    if (!definitions().has("EffectTypes"))
+        return entries;
+    for (const auto &[type, effect] : definitions()["EffectTypes"]["properties"].object())
+    {
+        entries.insert(type);
+        for (const auto &[name, param] : effect["properties"].object())
+        {
+            // Everything but the text must match, so a misspelled keyword does not go unnoticed.
+            auto data = param.object();
+            data.erase("description");
+            entries.insert(type + "." + name + " " + encode(data));
+        }
+    }
+    return entries;
+}
+TEST_CASE("The contract lists the effects of the engine, no more and no less", "[effect_types]")
+{
+    const auto engine = engineEffects(), contract = contractEffects();
+    std::vector<std::string> missing, unknown;
+    std::set_difference(engine.begin(), engine.end(), contract.begin(), contract.end(), std::back_inserter(missing));
+    std::set_difference(contract.begin(), contract.end(), engine.begin(), engine.end(), std::back_inserter(unknown));
+    CHECK(missing == std::vector<std::string>{});
+    CHECK(unknown == std::vector<std::string>{});
+}
+
+TEST_CASE("The engine, and not the schema, still refuses an invalid effect", "[effect_types]")
+{
+    CommandBus bus;
+    const auto eq = generateId();
+    REQUIRE(bus.execute(AddEffectCommand{eq, "master", "eq3", {}}).ok);
+    const auto add = [](const std::string &id, const char *type, Object params) {
+        return execute({{"kind", "add_effect"},
+                        {"id", id},
+                        {"targetId", "master"},
+                        {"type", type},
+                        {"params", std::move(params)}});
+    };
+    const auto set = [&](Object params) {
+        return execute(
+            {{"kind", "set_effect_params"}, {"targetId", "master"}, {"effectId", eq}, {"params", std::move(params)}});
+    };
+    rejected(bus, add(generateId(), "chorus", {}), "InvalidValue", "command");
+    // With two errors, the id still comes first.
+    rejected(bus, add("x", "chorus", {}), "InvalidId", "command");
+    rejected(bus, add(eq, "eq3", {{"lowGainDb", 25}}), "DuplicateId", "command");
+    rejected(bus, add(generateId(), "eq3", {{"wetMix", 0}}), "InvalidValue", "command");
+    rejected(bus, add(generateId(), "eq3", {{"lowGainDb", 25}}), "OutOfRange", "command");
+    rejected(bus, set({{"wetMix", 0}}), "InvalidValue", "command");
+    rejected(bus, set({{"lowGainDb", 25}}), "OutOfRange", "command");
+    rejected(bus, set({}), "InvalidValue", "command.params");
 }
 
 TEST_CASE("A project populated outside the bridge cannot silently lose sample precision")
