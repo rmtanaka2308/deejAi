@@ -516,7 +516,7 @@ struct Session
         const auto before = order();
         const auto mix = room::readTimeline(project).songs;
         const auto now = clock.now.sample;
-        const bool wasPlaying = playing();
+        const bool wasPlaying = playing(), couldRedo = bus.canRedo();
         const auto id = byName ? state.queue[place].song.id : Id{};
         const auto error = byName ? room->playSong(id, how) : room->next(how);
         INFO((byName ? "by name" : "next")
@@ -542,6 +542,8 @@ struct Session
         }
         // The songs that were not read in time let the next ones pass.
         REQUIRE(agrees(order(), expected, changes()));
+        // Next is not an edit, so what was undone can still come again.
+        REQUIRE(bus.canRedo() == (couldRedo && !isStep));
         if (isStep)
         {
             did(order());
@@ -567,6 +569,10 @@ struct Session
         REQUIRE(entering.clip.speed == 1);
         REQUIRE(entering.clip.sourceOffsetSamples == firstSoundOf(entering.fileSamples / rate));
         REQUIRE(levels(bus.snapshot(), entering.start) == std::map<Id, double>{{entering.clip.id, 1}});
+        // The song after it changes with it like with any other, however short it is.
+        if (const auto next = songs.begin() + (&entering - songs.data()) + 1; next != songs.end() && !onBeat)
+            REQUIRE(entering.end - next->start == std::min<std::int64_t>({3 * rate, (entering.end - entering.start) / 2,
+                                                                          (next->end - next->start) / 2}));
         // Until the jump, the song that plays goes on as it was.
         REQUIRE(entering.start - now < rate / 2);
         for (int i = 0; i < 5 && wasPlaying; ++i)

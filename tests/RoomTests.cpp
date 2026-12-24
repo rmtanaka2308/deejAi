@@ -1337,6 +1337,23 @@ TEST_CASE("Two clicks change songs once, on the next bar, with the beats togethe
     REQUIRE(sala.undo().ok == (from != From::Queue));
 }
 
+TEST_CASE("When the song leaves the queue before its bar, only Next takes the one after it instead", "[room][bar]")
+{
+    const bool byName = GENERATE(true, false);
+    INFO((byName ? "chosen" : "Next"));
+    Sala sala;
+    sala.add({sala.beat("a.wav", 0.5f, 120, 96), sala.beat("b.wav", 0.2f, 120), sala.beat("c.wav", 0.35f, 120)}, 3);
+    sala.play();
+    sala.seek(11);
+    const auto end = placed(sala)[0].end;
+    REQUIRE_FALSE((byName ? sala.room->playSong(sala.id("c"), SongChange::Transition) : sala.room->next()));
+    REQUIRE(placed(sala)[0].end < end);
+    REQUIRE_FALSE(sala.room->remove(sala.id(byName ? "c" : "b")));
+    REQUIRE(sala.next() == Names{byName ? "b" : "c"});
+    // Nobody asked for the other one, so the song that plays goes on to its own end.
+    REQUIRE((placed(sala)[0].end == end) == byName);
+}
+
 TEST_CASE("Without a beat, or without the file at the other speed, two clicks change songs in 3 s", "[room][bar]")
 {
     const bool knowsBeat = GENERATE(false, true);
@@ -2057,7 +2074,9 @@ TEST_CASE("Moving and taking out a song before it is read can be undone", "[room
 TEST_CASE("A song that is not read in time stays behind the next one, until the person moves them", "[room][unread]")
 {
     // It is in the queue all the time, or comes back when the next one already plays.
-    const bool comesBack = GENERATE(false, true);
+    const auto [comesBack, isPlayed] =
+        GENERATE(std::pair{false, false}, std::pair{true, false}, std::pair{false, true});
+    INFO((comesBack ? "comes back" : "in the queue") << (isPlayed ? ", played" : ", moved"));
     const std::string late = comesBack ? "late.wav" : "late.wav*";
     Sala sala;
     sala.add({sala.song("a.wav", 0.5f, 6), sala.song("next.wav", 0.35f, 20)}, 2);
@@ -2083,11 +2102,13 @@ TEST_CASE("A song that is not read in time stays behind the next one, until the 
     REQUIRE(sala.kept() == Names{"a.wav", "next.wav", late});
     sala.hearOnly(0.35f, 0.5);
 
-    // From the start again, the last word is of the person.
+    // Back in the first song, the last word is of the person.
     REQUIRE_FALSE(sala.room->pause());
-    REQUIRE_FALSE(sala.playback->seek(0));
+    REQUIRE_FALSE(sala.playback->seek(rate));
     sala.turn();
-    if (comesBack)
+    if (isPlayed)
+        REQUIRE_FALSE(sala.room->playSong(sala.id("late"), SongChange::Transition));
+    else if (comesBack)
         REQUIRE_FALSE(sala.room->move(sala.id("next"), sala.id("late")));
     else
         REQUIRE_FALSE(sala.room->move(sala.id("late"), std::nullopt));
