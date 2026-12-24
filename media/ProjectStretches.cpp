@@ -88,7 +88,7 @@ void ProjectStretches::readProject()
             if (clip.speed == 1.0 || media == project.media.end())
                 continue;
             auto &entry = songs_[{clip.mediaId, clip.speed}];
-            entry.wav = options_.projectDirectory / detail::utf8ToPath(media->path);
+            entry.wav = options_.projectDirectory.find(media->path);
             const auto frames = heardRange(0, media->durationSamples, clip.speed).end;
             entry.bytes = kHeaderBytes + static_cast<std::uint64_t>(frames) * 2 * sizeof(float);
             // The project accepts any beat, even one that no integer can count in samples.
@@ -141,10 +141,12 @@ JobDefinition ProjectStretches::define(const Song &song, Entry &entry, bool auto
     job.id = entry.jobId = generateId();
     entry.found = std::make_shared<File>();
     entry.gaveUp = false;
+    const auto cache = options_.cacheDirectory.empty() ? options_.projectDirectory.directory() / "cache" / "velocidade"
+                                                       : options_.cacheDirectory;
     // It may outlive this object, so it only has copies. The file goes from hand to hand without a moment in which
     // nobody has it, or the cache could delete it.
-    job.run = [song, found = entry.found, wav = entry.wav, rate = sampleRate_, cache = options_.cacheDirectory,
-               limit = options_.maxCacheBytes, stretch = options_.stretch](JobContext &context) -> JobOutcome {
+    job.run = [song, found = entry.found, wav = entry.wav, rate = sampleRate_, cache, limit = options_.maxCacheBytes,
+               stretch = options_.stretch](JobContext &context) -> JobOutcome {
         StretchCacheOptions request;
         request.sourcePath = wav;
         request.cacheDirectory = cache;
