@@ -98,6 +98,8 @@ export type RoomState = {
   blocked: { play?: string, next?: string, undo?: string, redo?: string }
   /** The song that is playing, or that plays first. Missing while no song is ready. */
   playback?: Playback
+  /** The songs that already played, from the first to the last one heard. Missing while there are none. */
+  played?: Song[]
   /** What comes after `playback.song`, or after `playback.mix.to` during a transition, in order. */
   queue: QueuedSong[]
   notices: Notice[]

@@ -30,6 +30,8 @@ class AppBrowser final : public Browser
     void publish(const juce::String &text);
     void publishJob(const std::string &id, const juce::String &text);
     void publishRoom();
+    // Lost while the browser is hidden, because the state that goes out when it shows again tells it too.
+    void publishRoomReading();
 
     // JUCE restarts its promise ids on every page, so an answer must not outlive its page.
     int pageLoads = 0;
@@ -116,6 +118,8 @@ class App : public juce::JUCEApplication, private juce::AsyncUpdater
     std::unique_ptr<deejai::room::Room> room;
     // The page has something new to show, in the Sala or in the project.
     bool roomChanged = false;
+    // Only how much of the file being read is done.
+    bool roomProgressed = false;
     juce::TimedCallback roomClock{[this] { updateRoom(); }};
     // Destroyed before the bus, so a late picker answer is dropped.
     BridgeServices services;

@@ -1,5 +1,7 @@
 import { createClient, errorMessage, type Transport } from '../commands'
-import type { ErrorCode, Request, Response, RoomOperation, RoomStatus, TransportStatus } from '../contract.generated'
+import type {
+  ErrorCode, Request, Response, RoomOperation, RoomReading, RoomStatus, TransportStatus,
+} from '../contract.generated'
 import { seekWaits } from './rules'
 import type { Notice, Playback, RoomAction, RoomState } from './state'
 
@@ -76,11 +78,12 @@ export function createRoom(transport: Transport) {
 
   function draw() {
     if (!active || !status && !refusal) return
-    const { project, blocked, playback, queue, notices }: Omit<RoomStatus, 'revision'> =
+    const { project, blocked, playback, played, queue, notices }: Omit<RoomStatus, 'revision'> =
       status ?? { blocked: {}, queue: [], notices: [] }
     const next: RoomState = { blocked, queue, notices: refusal ? [...notices, refusal] : notices }
     if (project) next.project = project
     if (playback) next.playback = place(playback, sound)
+    if (played) next.played = played
     if (drags) next.dropping = true
     const last = state
     state = reuse(state, next)
@@ -99,6 +102,15 @@ export function createRoom(transport: Transport) {
       status = reuse(status, next)
       follow()
     }
+    draw()
+  }
+
+  /** The ring of the song being read. It tells of one state only, and with any other the next one comes soon. */
+  function advance({ revision, songId, progress }: RoomReading) {
+    if (status?.revision !== revision) return
+    const queue = status.queue.map(song =>
+      song.id === songId && song.reading ? { ...song, reading: { progress } } : song)
+    status = { ...status, queue }
     draw()
   }
 
@@ -194,9 +206,14 @@ export function createRoom(transport: Transport) {
   function subscribe(listener: () => void) {
     active = true
     notify = listener
-    const stop = transport.listen('roomChanged', text => {
-      try { receive(parse(text)) } catch { void read() }
-    })
+    const stops = [
+      transport.listen('roomChanged', text => {
+        try { receive(parse(text)) } catch { void read() }
+      }),
+      transport.listen('roomReading', text => {
+        try { advance(JSON.parse(text)) } catch { /* The next one may work. */ }
+      }),
+    ]
     const shown = () => {
       if (visible()) void read()
       follow()
@@ -208,7 +225,7 @@ export function createRoom(transport: Transport) {
       active = false
       clearTimeout(timer)
       document.removeEventListener('visibilitychange', shown)
-      stop()
+      stops.forEach(stop => stop())
     }
   }
   return { subscribe, state: () => state, act: (action: RoomAction) => void act(action) }

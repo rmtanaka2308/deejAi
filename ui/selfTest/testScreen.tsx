@@ -3,6 +3,7 @@
 import { flushSync } from 'react-dom'
 import { createRoot } from 'react-dom/client'
 import { Room } from '../room/Room'
+import { preview } from '../room/rules'
 import { manySongs, scenes } from '../room/scenes'
 import type { RoomAction, RoomState } from '../room/state'
 import { clock } from '../room/texts'
@@ -13,6 +14,9 @@ type Point = { x: number, y: number }
 
 const pass = (ms: number) => new Promise(done => setTimeout(done, ms))
 const near = (value: number | undefined, wanted: number) => value !== undefined && Math.abs(value - wanted) <= 1
+/** The engine below takes 30 ms to put a moved song in its place. */
+const answered = () => pass(60)
+const settled = () => Promise.race([pass(1000), Promise.allSettled(document.getAnimations().map(a => a.finished))])
 
 function open(first: RoomState) {
   let state = first
@@ -23,6 +27,7 @@ function open(first: RoomState) {
     actions.push(action)
     const { playback } = state
     if (action.type === 'seek' && playback) show({ playback: { ...playback, position: action.seconds } })
+    if (action.type === 'moveSong') setTimeout(() => show({ queue: preview(state.queue, action).songs }), 30)
   }
   function show(change: Partial<RoomState>) {
     state = { ...state, ...change }
@@ -38,11 +43,39 @@ function open(first: RoomState) {
   }
 }
 
-function pointer(type: 'pointerdown' | 'pointermove' | 'pointerup', { x, y }: Point) {
+let pressed: Element | undefined
+/**
+ * Without `held` in a move, the button was let go where the page could not see it: another window or a system menu.
+ * The pen is another pointer, that may be used while the mouse holds something.
+ */
+function pointer(
+  type: 'pointerdown' | 'pointermove' | 'pointerup', { x, y }: Point,
+  { held = type !== 'pointerup', pen = false } = {},
+) {
   const at = document.elementFromPoint(x, y) ?? document.body
-  at.dispatchEvent(new PointerEvent(type, { bubbles: true, cancelable: true, clientX: x, clientY: y, pointerId: 1,
-    pointerType: 'mouse', isPrimary: true, button: type === 'pointermove' ? -1 : 0, buttons: type === 'pointerup' ? 0 : 1 }))
+  const where = { bubbles: true, cancelable: true, clientX: x, clientY: y }
+  at.dispatchEvent(new PointerEvent(type, { ...where, pointerId: pen ? 2 : 1, pointerType: pen ? 'pen' : 'mouse',
+    isPrimary: true, button: type === 'pointermove' ? -1 : 0, buttons: Number(held) }))
+  if (type === 'pointerdown') {
+    pressed = at
+    focusOn(at.closest<HTMLElement>('button, [tabindex]'))
+  }
+  if (type !== 'pointerup') return
+  // The browser clicks on what holds both ends.
+  let both = pressed
+  while (both && !both.contains(at)) both = both.parentElement ?? undefined
+  both?.dispatchEvent(new MouseEvent('click', { ...where, detail: 1 }))
 }
+/** The browser does this right after a pointerdown, and what had the focus loses it. */
+function focusOn(next: HTMLElement | null) {
+  const last = document.activeElement as HTMLElement
+  if (last === (next ?? document.body)) return
+  if (next) next.focus()
+  else last.blur()
+  // A window behind the others, as in the CI, moves the focus without telling the page.
+  if (!document.hasFocus()) last.dispatchEvent(new FocusEvent('focusout', { bubbles: true }))
+}
+const leaveWindow = () => dispatchEvent(new FocusEvent('blur'))
 const press = (key: string) =>
   (document.activeElement ?? document.body).dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true }))
 
@@ -91,6 +124,27 @@ async function testBar(expect: Expect) {
   pointer('pointerup', at(0.5))
   jumps(undefined, 'after Esc during a drag')
   pointer('pointerdown', at(0.5))
+  pointer('pointermove', at(0.75), { held: false })
+  await pass(20)
+  shows(24, 'with the button let go outside the window')
+  pointer('pointerup', at(0.75))
+  jumps(undefined, 'after the button was let go outside the window')
+  pointer('pointerdown', at(0.5))
+  leaveWindow()
+  await pass(20)
+  shows(24, 'when the window loses the focus during a drag')
+  pointer('pointerup', at(0.5))
+  jumps(undefined, 'after the window lost the focus during a drag')
+  pointer('pointerdown', at(0.5))
+  pointer('pointerdown', at(0.25), { pen: true })
+  pointer('pointermove', at(0.3), { pen: true })
+  await pass(20)
+  shows(120, 'with the mouse held at 50% and a pen on the bar')
+  pointer('pointerup', at(0.3), { pen: true })
+  jumps(undefined, 'letting go a pen while the mouse is held')
+  pointer('pointerup', at(0.5))
+  jumps(120, 'letting the mouse go at 50% after the pen')
+  pointer('pointerdown', at(0.5))
   const { song } = playback()
   screen.show({ playback: { ...playback(), song: { ...song, id: 'other' } } })
   pointer('pointerup', at(0.5))
@@ -115,6 +169,183 @@ async function testBar(expect: Expect) {
   pointer('pointerup', at(0.5))
   press('ArrowRight')
   jumps(undefined, 'clicking and pressing ArrowRight on the bar while the songs change')
+  screen.close()
+}
+
+async function testDrag(expect: Expect) {
+  const screen = open(manySongs(4))
+  const ids = screen.state.queue.map(({ id }) => id)
+  const row = (id: string) => screen.place.querySelector(`li[data-song="${id}"]`)!
+  const top = (id: string) => row(id).getBoundingClientRect().top
+  const places = ids.map(top), step = places[1] - places[0]
+  const middle = (element: Element) => {
+    const { left, width, top, height } = element.getBoundingClientRect()
+    return { x: left + width / 2, y: top + height / 2 }
+  }
+  const down = ({ x, y }: Point, by: number) => ({ x, y: y + by })
+  /** Each number is where a song is, counted in rows from the first place. */
+  function placed(wanted: number[], when: string, gap = 1) {
+    const now = ids.map(top)
+    expect(now.every((y, i) => Math.abs(y - places[0] - wanted[i] * step) <= gap), `${when}, the songs are at rows ${wanted.join(', ')}`,
+      now.map(y => ((y - places[0]) / step).toFixed(2)).join(', '))
+  }
+  function asks(wanted: RoomAction[], when: string) {
+    const asked = JSON.stringify(screen.asked())
+    expect(asked === JSON.stringify(wanted), `${when}, the screen asks for ${JSON.stringify(wanted)}`, asked)
+  }
+  function nothing(when: string) {
+    placed([0, 1, 2, 3], when)
+    asks([], when)
+    const held = screen.place.querySelectorAll('[aria-pressed="true"]').length
+    expect(!held, `${when}, no song is being moved`, held)
+  }
+  // In a real page these come from the system, which some machines of the CI set to less motion.
+  const motion = (value: string) => document.documentElement.style.setProperty('--motion-fast', value)
+
+  const name = middle(row(ids[0]).querySelector('strong')!)
+  pointer('pointerdown', name)
+  pointer('pointerup', name)
+  await answered()
+  nothing('after a click on the name of a song')
+
+  motion('140ms ease-out')
+  pointer('pointerdown', name)
+  let far = 0
+  for (let by = 6; by < step * 2; by += 6) {
+    pointer('pointermove', down(name, by))
+    await pass(5)
+    far = Math.max(far, Math.abs(top(ids[0]) - places[0] - by))
+  }
+  expect(far <= 2, 'the row follows the pointer, at most 2 px away', far + ' px away')
+  const moving = document.getAnimations().map(({ effect }) => ({
+    ms: Number(effect!.getComputedTiming().endTime),
+    changes: [...new Set((effect as KeyframeEffect).getKeyframes().flatMap(({ offset, computedOffset, easing, composite, ...changed }) =>
+      Object.keys(changed)))].join(),
+  }))
+  expect(moving.length > 0 && moving.every(({ ms, changes }) => ms <= 200 && changes === 'transform'),
+    'the other rows slide, in at most 200 ms and only by transform', moving)
+  pointer('pointermove', down(name, step * 2))
+  await settled()
+  placed([2, 0, 1, 3], 'with the first song held 2 rows below', 2)
+  pointer('pointerup', down(name, step * 2))
+  await pass(10)
+  const order = [...ids].sort((a, b) => top(a) - top(b))
+  const wanted = [ids[1], ids[2], ids[0], ids[3]]
+  expect(order.join() === wanted.join(), `before the engine answers, the order is already ${wanted.join()}`, order.join())
+  await answered()
+  await settled()
+  placed([2, 0, 1, 3], 'after letting go')
+  asks([{ type: 'moveSong', songId: ids[0], afterId: ids[2] }], 'letting go')
+
+  // With less motion, everything is in its place at once. The number and the empty space also hold the row.
+  motion('0s')
+  screen.show(manySongs(4))
+  placed([0, 1, 2, 3], 'after an undo right after the move')
+  const { left, right } = row(ids[0]).getBoundingClientRect()
+  for (const [part, x] of [['the edge', left + 2], ['the number', middle(row(ids[0]).querySelector('.number')!).x],
+    ['the empty space', (left + right) / 2]] as const) {
+    const start = { x, y: name.y }
+    pointer('pointerdown', start)
+    pointer('pointermove', down(start, 6))
+    pointer('pointermove', down(start, step))
+    await pass(20)
+    placed([1, 0, 2, 3], `with less motion, holding the first song by ${part} 1 row below`, 2)
+    const running = document.getAnimations().length
+    expect(!running, 'with less motion, nothing slides', running + ' animations')
+    press('Escape')
+    pointer('pointerup', down(start, step))
+    await answered()
+    nothing('after Esc during a drag')
+  }
+  pointer('pointerdown', name)
+  pointer('pointermove', down(name, step))
+  pointer('pointermove', down(name, step * 2), { held: false })
+  await answered()
+  nothing('after the button was let go outside the window')
+  pointer('pointerup', down(name, step * 2))
+  pointer('pointerdown', name)
+  pointer('pointermove', down(name, step))
+  leaveWindow()
+  pointer('pointermove', down(name, step * 2))
+  await answered()
+  nothing('after the window lost the focus during a drag')
+  pointer('pointerup', down(name, step * 2))
+
+  const grip = (id: string) => middle(row(id).querySelector('.grip')!)
+  async function drops(songId: string, afterId: string | undefined, when: string) {
+    asks([{ type: 'moveSong', songId, afterId }], when)
+    await answered()
+    screen.show(manySongs(4))
+    nothing('after an undo of ' + when)
+  }
+  // Pressing the mouse takes the focus from the button, and that also ends the move with the arrows.
+  for (const [i, by, after] of [[0, step, 1], [1, -step, undefined]] as const) {
+    pointer('pointerdown', grip(ids[0]))
+    pointer('pointerup', grip(ids[0]))
+    const start = middle(row(ids[i]).querySelector('strong')!)
+    pointer('pointerdown', start)
+    pointer('pointermove', down(start, by))
+    pointer('pointerup', down(start, by))
+    await drops(ids[i], after && ids[after], `dragging song ${i + 1} right after a click on the Mover button of song 1`)
+  }
+  for (const place of [grip(ids[0]), name]) {
+    pointer('pointerdown', place)
+    pointer('pointerup', place)
+  }
+  await answered()
+  nothing('after a click on Mover and another on the name')
+  pointer('pointerdown', grip(ids[0]))
+  pointer('pointerup', grip(ids[0]))
+  press('ArrowDown')
+  await pass(20)
+  pointer('pointerdown', grip(ids[0]))
+  pointer('pointerup', grip(ids[0]))
+  await drops(ids[0], ids[1], 'clicking Mover again after an arrow')
+
+  const first = grip(ids[0]), last = grip(ids[3])
+  pointer('pointerdown', first)
+  pointer('pointermove', down(first, step))
+  await pass(20)
+  pointer('pointerdown', last, { pen: true })
+  pointer('pointermove', down(last, -step), { pen: true })
+  await pass(20)
+  placed([1, 0, 2, 3], 'with the first song held 1 row below and a pen on another Mover button', 2)
+  pointer('pointerup', last, { pen: true })
+  asks([], 'letting go a pen while the mouse holds a song')
+  pointer('pointerup', down(first, step))
+  await drops(ids[0], ids[1], 'letting the mouse go after the pen')
+
+  // The first song starts to play, so the others go up while the pointer stays where the second one was.
+  const second = middle(row(ids[1]).querySelector('strong')!)
+  pointer('pointerdown', second)
+  pointer('pointermove', down(second, 6))
+  await pass(20)
+  screen.show({ queue: screen.state.queue.slice(1) })
+  pointer('pointerup', down(second, 6))
+  await drops(ids[1], ids[2], 'letting go without moving the mouse after the song above left the queue')
+
+  const remove = middle(row(ids[0]).querySelector('[data-remove]')!)
+  pointer('pointerdown', remove)
+  pointer('pointermove', down(remove, step))
+  nothing('dragging the Remover button')
+  pointer('pointerup', down(remove, step))
+  screen.show({ queue: screen.state.queue.map((song, i) => i ? song : { ...song, blocked: 'A troca já vai começar.' }) })
+  const blocked = middle(row(ids[0]).querySelector('strong')!), was = ids.map(top).join()
+  pointer('pointerdown', blocked)
+  pointer('pointermove', down(blocked, step))
+  expect(ids.map(top).join() === was, `dragging a blocked song leaves the rows at ${was}`, ids.map(top).join())
+  pointer('pointerup', down(blocked, step))
+  asks([], 'dragging a blocked song')
+
+  screen.show(manySongs(1))
+  pointer('pointerdown', name)
+  pointer('pointermove', down(name, step))
+  screen.show({ queue: [] })
+  pointer('pointerup', down(name, step))
+  asks([], 'when the only song starts to play during its drag')
+  const words = screen.place.innerText
+  expect(words.includes('A fila está vazia'), 'the screen goes on when the only song starts to play during its drag', words || 'an empty page')
+  document.documentElement.style.removeProperty('--motion-fast')
   screen.close()
 }
 
@@ -155,7 +386,7 @@ async function testRing(expect: Expect) {
 /** What went wrong, one text for each problem. `started` hears the name of each test, to know where the time goes. */
 export async function testScreen(started: (name: string) => void = () => {}) {
   const wrong: string[] = []
-  for (const [name, test] of Object.entries({ bar: testBar, ring: testRing })) {
+  for (const [name, test] of Object.entries({ bar: testBar, drag: testDrag, ring: testRing })) {
     started(name)
     try {
       await test((ok, what, got) => {

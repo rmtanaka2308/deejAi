@@ -75,6 +75,14 @@ void AppBrowser::publishRoom()
         emitEventIfBrowserIsVisible("roomChanged", juce::String::fromUTF8(encodeRoom(services).c_str()));
 }
 
+void AppBrowser::publishRoomReading()
+{
+    if (!isVisible())
+        return;
+    if (const auto text = encodeRoomReading(services); !text.empty())
+        emitEventIfBrowserIsVisible("roomReading", juce::String::fromUTF8(text.c_str()));
+}
+
 void AppBrowser::visibilityChanged()
 {
     Browser::visibilityChanged();
@@ -410,7 +418,8 @@ void App::startRoom()
 {
     if (playback == nullptr)
         return;
-    room = std::make_unique<room::Room>(bus(), *jobs, *playback, *analyses, [this] { roomChanged = true; });
+    room = std::make_unique<room::Room>(
+        bus(), *jobs, *playback, *analyses, [this] { roomChanged = true; }, [this] { roomProgressed = true; });
     services.room = room.get();
     saver = std::make_unique<ProjectSaver>(
         *session, [this](const std::string &name, auto done) { chooseProjectFolder(name, std::move(done)); },
@@ -427,9 +436,15 @@ void App::updateRoom()
 {
     room->update();
     saver->update();
-    if (std::exchange(roomChanged, false))
-        if (auto *target = browser())
-            publishRoom(*target);
+    const bool changed = std::exchange(roomChanged, false), progressed = std::exchange(roomProgressed, false);
+    auto *target = browser();
+    if (target == nullptr)
+        return;
+    // The whole state already tells the progress. The small event alone would speak of a state the page does not have.
+    if (changed)
+        publishRoom(*target);
+    else if (progressed)
+        target->publishRoomReading();
 }
 
 void App::jobChanged(const JobStatus &status)

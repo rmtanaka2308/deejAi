@@ -1429,6 +1429,14 @@
       "required": ["id", "name"],
       "additionalProperties": false
     },
+    "RoomSongReading": {
+      "type": "object",
+      "properties": {
+        "progress": { "type": "number", "minimum": 0, "maximum": 1 }
+      },
+      "required": [],
+      "additionalProperties": false
+    },
     "RoomQueuedSong": {
       "type": "object",
       "properties": {
@@ -1438,9 +1446,20 @@
         "seconds": { "type": "number", "minimum": 0 },
         "bpm": { "type": "number", "minimum": 0 },
         "ready": { "type": "boolean" },
-        "blocked": { "type": "string" }
+        "blocked": { "type": "string" },
+        "reading": { "$ref": "#/$defs/RoomSongReading" }
       },
       "required": ["id", "name", "ready"],
+      "additionalProperties": false
+    },
+    "RoomReading": {
+      "type": "object",
+      "properties": {
+        "revision": { "$ref": "#/$defs/Index" },
+        "songId": { "type": "string" },
+        "progress": { "type": "number", "minimum": 0, "maximum": 1 }
+      },
+      "required": ["revision", "songId", "progress"],
       "additionalProperties": false
     },
     "RoomMix": {
@@ -1460,9 +1479,10 @@
         "state": { "$ref": "#/$defs/TransportState" },
         "song": { "$ref": "#/$defs/RoomSong" },
         "startSample": { "$ref": "#/$defs/Index" },
+        "endSample": { "$ref": "#/$defs/Index" },
         "mix": { "$ref": "#/$defs/RoomMix" }
       },
-      "required": ["state", "song", "startSample"],
+      "required": ["state", "song", "startSample", "endSample"],
       "additionalProperties": false
     },
     "RoomNotice": {
@@ -1507,6 +1527,10 @@
         "project": { "$ref": "#/$defs/RoomProject" },
         "blocked": { "$ref": "#/$defs/RoomBlocked" },
         "playback": { "$ref": "#/$defs/RoomPlayback" },
+        "played": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/RoomSong" }
+        },
         "queue": {
           "type": "array",
           "items": { "$ref": "#/$defs/RoomQueuedSong" }
