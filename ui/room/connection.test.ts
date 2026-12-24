@@ -99,11 +99,12 @@ const playing = (revision: number, state: 'stopped' | 'playing' | 'paused' = 'pl
 it('shows what the engine sent, with the position in seconds', async () => {
   // The same text the engine sends in contract/RoomContractTests.cpp.
   const text = '{"blocked":{"next":"A troca já começou."},"notices":[{"actions":["retry","dismiss"],"id":"n1","text":"Farol.wav não abriu.","tone":"error"},{"actions":["dismiss"],"id":"n2","text":"3 músicas não couberam na fila.","tone":"warning"}],' +
-    '"playback":{"mix":{"endSample":11376000,"startSample":11232000,"to":{"id":"s2","name":"Lume"},"type":"crossfade"},"song":{"artist":"Nina Sul","bpm":120.5,"id":"s1","name":"Maré","seconds":237},"startSample":0,"state":"playing"},' +
-    '"queue":[{"blocked":"A troca para esta música já vai começar.","id":"s3","name":"Brisa","ready":true,"seconds":232},{"id":"s4","name":"pulso.mp3","ready":false}]}'
+    '"playback":{"endSample":20832000,"mix":{"endSample":20832000,"startSample":20688000,"to":{"id":"s2","name":"Lume"},"type":"crossfade"},"song":{"artist":"Nina Sul","bpm":120.5,"id":"s1","name":"Maré","seconds":237},"startSample":9456000,"state":"playing"},' +
+    '"played":[{"id":"s0","name":"Cais","seconds":200}],' +
+    '"queue":[{"blocked":"A troca para esta música já vai começar.","id":"s3","name":"Brisa","ready":true,"seconds":232},{"id":"s4","name":"pulso.mp3","reading":{"progress":0.42},"ready":false},{"id":"s5","name":"farol.wav","ready":false}]}'
   const sent: RoomStatus = { revision: 1, ...JSON.parse(text) }
   const engine = openEngine(sent)
-  engine.sample = 11280000
+  engine.sample = 20736000
   const page = openPage(engine)
   await pass()
   const { blocked, queue, notices } = sent

@@ -25,9 +25,10 @@ namespace deejai::room
 class Room final : public Control
 {
   public:
-    // `changed` says that state() is different. Only update() calls it, never the call that caused the change.
+    // `changed` says that state() is different, and `progressed` that only readingProgress() is. Only update() calls
+    // them, one at most each time, never the call that caused the change.
     Room(CommandBus &bus, JobManager &jobs, Transport &transport, const SongAnalyses &analyses,
-         std::function<void()> changed);
+         std::function<void()> changed, std::function<void()> progressed = {});
     ~Room() override;
     Room(const Room &) = delete;
     Room &operator=(const Room &) = delete;
@@ -37,6 +38,7 @@ class Room final : public Control
     static constexpr std::size_t maxQueued = 100;
 
     State state() const override;
+    std::optional<double> readingProgress() const override;
     // Each song enters the queue of the project at once, as a step of its own, so each undo takes out the last one. The
     // files are read later, one at a time, in automatic steps.
     void add(const std::vector<std::string> &paths) override;

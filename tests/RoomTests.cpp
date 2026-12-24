@@ -91,6 +91,10 @@ struct Sala
     // Nobody hears a constant level, so its loudness says nothing about its volume. This is what the reading finds.
     std::atomic<bool> constantLevels = true;
     std::atomic<double> gainDb = 0;
+    // Runs before each file is read, in the thread of the reading.
+    std::function<void(JobContext &)> beforeReading;
+    // How many times the page would get a new state, or only the progress of a reading.
+    int changes = 0, steps = 0;
 
     explicit Sala(bool knowsEnergy = false)
     {
@@ -105,6 +109,8 @@ struct Sala
                 job->run = [this, read = std::move(job->run)](JobContext &context) -> JobOutcome {
                     while (hold && !context.cancelRequested())
                         std::this_thread::sleep_for(std::chrono::milliseconds(1));
+                    if (beforeReading)
+                        beforeReading(context);
                     auto outcome = read(context);
                     if (auto *done = std::get_if<JobSuccess>(&outcome); done && constantLevels)
                         std::get<ImportResult>(done->result).gainDb = gainDb;
@@ -129,7 +135,8 @@ struct Sala
             std::move(manager));
         energy = std::make_unique<EnergyOnly>(bus, project);
         room = std::make_unique<room::Room>(
-            bus, *jobs, *playback, knowsEnergy ? static_cast<const SongAnalyses &>(*energy) : *analyses, [] {});
+            bus, *jobs, *playback, knowsEnergy ? static_cast<const SongAnalyses &>(*energy) : *analyses,
+            [this] { ++changes; }, [this] { ++steps; });
     }
     ~Sala()
     {
@@ -266,6 +273,13 @@ struct Sala
         std::vector<std::string> names;
         for (const auto &queued : room->state().queue)
             names.push_back(queued.song.name);
+        return names;
+    }
+    std::vector<std::string> played() const
+    {
+        std::vector<std::string> names;
+        for (const auto &song : room->state().played)
+            names.push_back(song.name);
         return names;
     }
     Id id(const std::string &name) const
@@ -480,7 +494,10 @@ TEST_CASE("Next changes songs in a few seconds, without silence, and only once",
     sala.play();
     sala.hearOnly(0.5f, 1);
 
+    REQUIRE(sala.room->state().playback->endSample == 30 * rate);
     REQUIRE_FALSE(sala.room->next());
+    // The song now ends with the change, so the bar has less to offer. See below for the 5 s.
+    REQUIRE(sala.room->state().playback->endSample < 7 * rate);
     // It says why the button cannot be used until the change is over.
     const auto reason = sala.room->state().blocked.next;
     REQUIRE(reason);
@@ -641,6 +658,10 @@ TEST_CASE("The change happens before the silence at the end of a file", "[room][
     Sala sala(true);
     sala.add({sala.song("a.wav", 0.5f, 7, 4), sala.song("b.wav", 0.3f, 8)}, 2);
     REQUIRE(sala.waitUntil([&] { return std::ranges::all_of(sala.jobs->list(), &JobStatus::finished); }));
+    // The file has 11 s, and the bar must not offer the ones that nobody hears.
+    REQUIRE(sala.room->state().playback->song.seconds == 11);
+    REQUIRE(sala.room->state().playback->startSample == 0);
+    REQUIRE(sala.room->state().playback->endSample == 7 * rate);
     sala.play();
     // The level never falls below the one of the next song, and the next song is alone when the silence would start.
     const auto seconds = sala.hearChange(0.5f, 0.3f, 8);
@@ -706,6 +727,125 @@ TEST_CASE("Each undo takes out the last song that came in, read or not", "[room]
     REQUIRE(sala.next() == Names{"b", "c"});
     sala.hearOnly(0.5f, 0.5);
     sala.hearChange(0.5f, 0.2f, 13);
+}
+
+TEST_CASE("The screen follows how much of a file was read, without a new state at each step", "[room][reading]")
+{
+    Sala sala;
+    // How much of the file was read. Negative while the file does not tell its length.
+    std::atomic<double> part = -1;
+    sala.beforeReading = [&](JobContext &context) {
+        for (double now = part; now < 1 && !context.cancelRequested(); now = part)
+        {
+            if (now >= 0)
+                context.setProgress(now);
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+        part = -1;
+    };
+    const auto first = [&] { return sala.room->state().queue.front(); };
+    const auto readUpTo = [&](double now) {
+        part = now;
+        REQUIRE(sala.waitUntil([&] { return sala.room->readingProgress() == now; }));
+        REQUIRE(first().reading);
+    };
+    sala.room->add(std::vector<std::string>(100, sala.song("a.wav", 0.5f, 8)));
+    sala.turn();
+    const auto state = sala.room->state();
+    REQUIRE(state.queue.size() == 100);
+    REQUIRE(state.queue.front().reading);
+    REQUIRE(std::ranges::count(state.queue, true, &room::QueuedSong::reading) == 1);
+    REQUIRE_FALSE(sala.room->readingProgress());
+
+    const auto changes = sala.changes;
+    REQUIRE(sala.steps == 0);
+    for (const auto now : {0.0, 0.25, 0.5, 0.75})
+        readUpTo(now);
+    REQUIRE(sala.steps == 4);
+    REQUIRE(sala.changes == changes);
+    REQUIRE(sala.room->state() == state);
+
+    // It never goes back, and it goes away with the song, which can play now.
+    part = 1;
+    double last = 0.75;
+    REQUIRE(sala.waitUntil([&] {
+        if (sala.room->state().playback)
+            return true;
+        const auto now = sala.room->readingProgress();
+        REQUIRE(now);
+        REQUIRE(*now >= last);
+        last = *now;
+        return false;
+    }));
+    // The next one starts from nothing.
+    REQUIRE(first().reading);
+    REQUIRE_FALSE(sala.room->readingProgress());
+
+    // So does the one after a song that the person takes out in the middle of the reading.
+    readUpTo(0.5);
+    const auto taken = first().song.id;
+    REQUIRE_FALSE(sala.room->remove(taken));
+    REQUIRE_FALSE(sala.room->readingProgress());
+    REQUIRE(sala.waitUntil([&] { return first().reading; }));
+    REQUIRE_FALSE(sala.room->readingProgress());
+}
+
+TEST_CASE("A song that is no longer heard joins the ones that played, and going back brings it back", "[room][played]")
+{
+    Sala sala;
+    sala.add({sala.song("a.wav", 0.5f, 8), sala.song("b.wav", 0.2f, 8), sala.song("c.wav", 0.35f, 8)}, 3);
+    const auto a = sala.room->state().playback->song.id;
+    const auto shows = [&](const Names &played, const std::string &now, const Names &next) {
+        CAPTURE(sala.played(), sala.now(), sala.next());
+        REQUIRE(sala.played() == played);
+        REQUIRE(sala.now() == now);
+        REQUIRE(sala.next() == next);
+    };
+    const auto seek = [&](double seconds) {
+        REQUIRE_FALSE(sala.playback->seek(std::int64_t(seconds * rate)));
+        // The engine leaves one point and enters the other with a short fade.
+        for (int i = 0; i < 12; ++i)
+            sala.hear();
+    };
+    const auto playToTheEnd = [&] {
+        while (sala.playback->status().state == Transport::State::playing)
+            sala.hear();
+    };
+    shows({}, "a", {"b", "c"});
+    sala.play();
+    shows({}, "a", {"b", "c"});
+    while (!sala.room->state().playback->mix)
+        sala.hear();
+    // It is still heard.
+    shows({}, "a", {"c"});
+    sala.hearChange(0.5f, 0.2f, 4);
+    shows({"a"}, "b", {"c"});
+    // It cannot change any more, for the same reason as before.
+    for (const auto &error : {sala.room->move(a, std::nullopt), sala.room->remove(a)})
+    {
+        REQUIRE(error);
+        REQUIRE(error->message == "Esta música já começou a tocar.");
+    }
+
+    seek(1);
+    shows({}, "a", {"b", "c"});
+    // The songs start at 0, 5 and 10 s.
+    seek(14);
+    shows({"a", "b"}, "c", {});
+    playToTheEnd();
+    shows({"a", "b"}, "c", {});
+    // From the start again.
+    sala.play();
+    shows({}, "a", {"b", "c"});
+
+    seek(14);
+    playToTheEnd();
+    REQUIRE(sala.undo().ok);
+    sala.turn();
+    shows({"a"}, "b", {});
+    REQUIRE(sala.redo().ok);
+    sala.turn();
+    shows({"a"}, "b", {"c"});
 }
 
 TEST_CASE("The queue has a limit, and a warning says that the other songs were left out", "[room][limit]")

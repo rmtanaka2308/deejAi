@@ -851,7 +851,7 @@ struct Room::Impl
 };
 
 Room::Room(CommandBus &bus, JobManager &jobs, Transport &transport, const SongAnalyses &analyses,
-           std::function<void()> changed)
+           std::function<void()> changed, std::function<void()>)
     : impl_(std::make_unique<Impl>(bus, jobs, transport, analyses, std::move(changed)))
 {
 }
@@ -950,5 +950,10 @@ void Room::update()
 State Room::state() const
 {
     return impl_->state();
+}
+// Not written yet: the acceptance tests come first.
+std::optional<double> Room::readingProgress() const
+{
+    return {};
 }
 } // namespace deejai::room

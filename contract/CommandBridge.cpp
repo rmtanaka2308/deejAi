@@ -785,4 +785,9 @@ std::string encodeRoom(BridgeServices &services)
 {
     return wire::encode(roomObject(services));
 }
+// Not written yet: the acceptance tests come first.
+std::string encodeRoomReading(BridgeServices &)
+{
+    return {};
+}
 } // namespace deejai
