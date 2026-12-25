@@ -545,6 +545,17 @@ CommandResult CommandBus::redo(const HistoryReview &review)
     return impl_->travel(false, review);
 }
 
+// Stubs: the acceptance tests in CommandBusHistoryTests.cpp say what these two must answer.
+std::optional<Id> CommandBus::lastEdit() const
+{
+    return std::nullopt;
+}
+
+bool CommandBus::isDone(const Id &) const noexcept
+{
+    return false;
+}
+
 int CommandBus::sampleRate() const
 {
     return static_cast<int>(impl_->root[schema::kSampleRate]);

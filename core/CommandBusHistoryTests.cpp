@@ -53,6 +53,27 @@ struct Session
     {
         REQUIRE(bus.executeAutomaticGroup("Montagem", {add(step)}).ok);
     }
+    // The id of the edit that was just made.
+    Id lastEdit() const
+    {
+        const auto edit = bus.lastEdit();
+        REQUIRE(edit.has_value());
+        return *edit;
+    }
+    Id edit(const std::string &step)
+    {
+        person(step);
+        return lastEdit();
+    }
+    // `done` in the order of the edits, so its last one is the last edit of the person.
+    void checkEdits(const std::vector<Id> &done, const std::vector<Id> &notDone) const
+    {
+        CHECK(bus.lastEdit() == (done.empty() ? std::nullopt : std::optional<Id>(done.back())));
+        for (const auto &id : done)
+            CHECK(bus.isDone(id));
+        for (const auto &id : notDone)
+            CHECK_FALSE(bus.isDone(id));
+    }
     CommandResult travel(bool undo, const HistoryReview &review = {})
     {
         heard.clear();
@@ -444,4 +465,164 @@ TEST_CASE("An automatic step never enters or splits an open drag", "[command_bus
     CHECK(s.bus.snapshot() == before);
     REQUIRE(s.bus.redo().ok);
     CHECK(s.bus.snapshot() == after);
+}
+
+TEST_CASE("The last edit is a step of the person, never an automatic one", "[command_bus][history][edit_id]")
+{
+    Session s;
+    s.checkEdits({}, {generateId()});
+    s.automatic("A1");
+    s.checkEdits({}, {});
+
+    const auto single = s.edit("P1");
+    s.automatic("A2");
+    s.checkEdits({single}, {});
+
+    REQUIRE(s.bus.executeGroup("Group", {add("P2"), add("P3")}).ok);
+    const auto group = s.lastEdit();
+    s.automatic("A3");
+    s.checkEdits({single, group}, {});
+
+    // What changes nothing is not an edit.
+    const auto revision = s.bus.revision();
+    CHECK_FALSE(s.bus.execute(SetProjectTempoCommand{-1.0}).ok);
+    CHECK(s.bus.execute(SetProjectTempoCommand{s.bus.snapshot().tempo.bpm}).ok);
+    REQUIRE(s.bus.revision() == revision);
+    s.checkEdits({single, group}, {});
+
+    // A drag is one edit, from its first change on.
+    REQUIRE(s.bus.beginTransaction("Drag").ok);
+    s.checkEdits({single, group}, {});
+    REQUIRE(s.bus.execute(SetProjectTempoCommand{121.0}).ok);
+    const auto drag = s.lastEdit();
+    REQUIRE(s.bus.execute(SetProjectTempoCommand{122.0}).ok);
+    REQUIRE(s.bus.commitTransaction().ok);
+    s.automatic("A4");
+    s.checkEdits({single, group, drag}, {});
+
+    CHECK(single != group);
+    CHECK(group != drag);
+    CHECK(single != drag);
+
+    // An id kept from another project must not match an edit of this one.
+    Session other;
+    const auto elsewhere = other.edit("P1");
+    CHECK(elsewhere != single);
+    other.checkEdits({elsewhere}, {single, group, drag});
+}
+
+TEST_CASE("Undo and redo switch whether an edit is done", "[command_bus][history][edit_id]")
+{
+    Session s;
+    const auto first = s.edit("P1");
+    s.automatic("A1");
+    const auto second = s.edit("P2");
+    s.automatic("A2");
+
+    // Who listens to the project already reads the new answers.
+    std::vector<std::optional<Id>> lastHeard;
+    std::vector<bool> secondHeard;
+    s.bus.addObserver([&](const ChangeEvent &) {
+        lastHeard.push_back(s.bus.lastEdit());
+        secondHeard.push_back(s.bus.isDone(second));
+    });
+
+    // The same ids come back every time.
+    for (int round = 0; round < 2; ++round)
+    {
+        CAPTURE(round);
+        s.undoesTo({"P1", "A1"});
+        s.checkEdits({first}, {second});
+        s.undoesTo({});
+        s.checkEdits({}, {first, second});
+        s.redoesTo({"P1", "A1"});
+        s.checkEdits({first}, {second});
+        s.redoesTo({"P1", "A1", "P2", "A2"});
+        s.checkEdits({first, second}, {});
+    }
+    const std::vector<std::optional<Id>> lastInRound{first, std::nullopt, first, second};
+    auto expectedLast = lastInRound;
+    expectedLast.insert(expectedLast.end(), lastInRound.begin(), lastInRound.end());
+    CHECK(lastHeard == expectedLast);
+    CHECK(secondHeard == std::vector<bool>{false, false, false, true, false, false, false, true});
+
+    // Neither what the review adds nor what is assembled while a redo waits is an edit.
+    s.undoesTo({"P1", "A1", "C1"}, addsOnTop({add("C1")}));
+    s.automatic("T1");
+    s.checkEdits({first}, {second});
+    s.redoesTo({"P1", "A1", "P2", "A2", "C2"}, addsOnTop({add("C2")}));
+    s.checkEdits({first, second}, {});
+}
+
+TEST_CASE("A new edit discards the redo and what was undone stays not done", "[command_bus][history][edit_id]")
+{
+    Session s;
+    const auto first = s.edit("P1");
+    const auto second = s.edit("P2");
+    const auto third = s.edit("P3");
+    s.undoesTo({"P1", "P2"});
+    s.undoesTo({"P1"});
+    s.automatic("T1");
+    REQUIRE(s.bus.canRedo());
+    s.checkEdits({first}, {second, third});
+
+    const auto fresh = s.edit("P4");
+    CHECK_FALSE(s.bus.canRedo());
+    CHECK(fresh != second);
+    CHECK(fresh != third);
+    s.checkEdits({first, fresh}, {second, third});
+
+    s.refuses(false, ErrorCode::OutOfRange);
+    s.undoesTo({"P1", "T1"});
+    s.checkEdits({first}, {second, third, fresh});
+    s.redoesTo({"P1", "T1", "P4"});
+    s.checkEdits({first, fresh}, {second, third});
+}
+
+TEST_CASE("Undo and redo that go past steps update every one of them", "[command_bus][history][edit_id]")
+{
+    const Steps one{"P1", "A1"}, two{"P1", "A1", "P2", "A2"}, three{"P1", "A1", "P2", "A2", "P3", "A3"};
+    Session s;
+    const auto first = s.edit("P1");
+    s.automatic("A1");
+    const auto second = s.edit("P2");
+    s.automatic("A2");
+    const auto third = s.edit("P3");
+    s.automatic("A3");
+
+    SECTION("When it takes effect")
+    {
+        s.undoesTo(one, skipsOver({two}));
+        s.checkEdits({first}, {second, third});
+        s.redoesTo(three, skipsOver({two}));
+        s.checkEdits({first, second, third}, {});
+        s.undoesTo({}, skipsOver({two, one}));
+        s.checkEdits({}, {first, second, third});
+        s.redoesTo(three, skipsOver({one, two}));
+        s.checkEdits({first, second, third}, {});
+    }
+    SECTION("Not when it is refused, does not apply or finds nothing to show")
+    {
+        const HistoryDecision no{"No", {}}, broken{std::nullopt, {SetProjectTempoCommand{-1.0}}};
+        const auto changesNothing = [&](bool undo, const std::vector<Id> &done, const std::vector<Id> &notDone) {
+            CAPTURE(undo);
+            int asked = 0;
+            s.refuses(undo, ErrorCode::HistoryRefused,
+                      [&](const ProjectSnapshot &current, const ProjectSnapshot &proposed) {
+                          // While the review decides, the edits also read as before the call.
+                          ++asked;
+                          s.checkEdits(done, notDone);
+                          return skipsOver({two}, no)(current, proposed);
+                      });
+            CHECK(asked == 2);
+            s.checkEdits(done, notDone);
+            s.refuses(undo, ErrorCode::OutOfRange, skipsOver({two}, broken));
+            s.checkEdits(done, notDone);
+            s.refuses(undo, ErrorCode::OutOfRange, skipsOver({{}, one, two, three}));
+            s.checkEdits(done, notDone);
+        };
+        changesNothing(true, {first, second, third}, {});
+        s.undoesTo(one, skipsOver({two}));
+        changesNothing(false, {first}, {second, third});
+    }
 }
