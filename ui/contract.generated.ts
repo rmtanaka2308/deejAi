@@ -1490,6 +1490,8 @@ export type RoomProject = {
   saving: boolean
   /** Present while the app waits for `answerSaveQuestion` before closing. */
   asking?: true
+  /** Why the automatic copies fail now and what to do, in Portuguese for the person. Absent while they work. */
+  copyProblem?: string
 }
 
 /** Everything that the screen of the Sala shows. The playback position is not here: read it with `readTransport`. */

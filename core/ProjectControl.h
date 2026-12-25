@@ -19,6 +19,9 @@ class ProjectControl
         bool saving = false;
         // The project is about to go away, and the person has to say what to do with what is not saved.
         bool asking = false;
+        // Why the person is not protected by the automatic copies now, and what to do, in Portuguese and ready to show.
+        // From the first copy that fails until the project is safe on the disk again. Absent while all goes well.
+        std::optional<std::string> copyProblem = std::nullopt;
         bool operator==(const State &) const = default;
     };
     struct Saved

@@ -521,6 +521,32 @@ TEST_CASE("The page knows the name of the project and hears how each save ended"
     CHECK_FALSE(session.bus.canUndo());
 }
 
+TEST_CASE("The page knows that the automatic copies fail, until they work again", "[project]")
+{
+    FakeRoom room;
+    FakeProject project;
+    Session session(&room);
+    session.services.project = &project;
+    const auto read = [&] {
+        auto now = parse(encodeRoom(session.services));
+        validate(now, definitions()["RoomStatus"]);
+        return now;
+    };
+    project.current = {"Fim de tarde", true, false};
+    const auto before = read();
+    project.current.copyProblem = "Confira o disco.";
+    const auto failing = read();
+    CHECK(failing["revision"].number() > before["revision"].number());
+    CHECK(encode(failing["project"]) ==
+          R"({"copyProblem":"Confira o disco.","name":"Fim de tarde","saving":false,"unsaved":true})");
+    // The same problem is not news.
+    CHECK(read()["revision"].number() == failing["revision"].number());
+    project.current.copyProblem.reset();
+    const auto after = read();
+    CHECK(after["revision"].number() > failing["revision"].number());
+    CHECK(encode(after["project"]) == encode(before["project"]));
+}
+
 TEST_CASE("The page knows that the app asks before closing, and gives it the answer of the person", "[project]")
 {
     using Outcome = ProjectControl::Saved::Outcome;

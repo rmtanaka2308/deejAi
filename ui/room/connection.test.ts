@@ -3,6 +3,7 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import type { Transport } from '../commands'
 import type { CommandError, Request, Response, RoomReading, RoomSound, RoomStatus } from '../contract.generated'
 import { createRoom } from './connection'
+import { announcement } from './rules'
 import type { RoomAction, RoomState } from './state'
 import { show } from './testing'
 
@@ -519,6 +520,30 @@ it('shows the name of the project and what is not saved, and offers only what wo
     expect(html).toContain(`>${text}<`)
     expect(html).not.toMatch(/>[^<]*Alterações sem salvar/)
     expect(offered()).toEqual(['Projeto', 'Novo projeto', 'Salvar como…', 'Abrir projeto', save])
+  }
+})
+
+it('warns that the automatic copies fail, also with an empty queue, until the engine says that they work', async () => {
+  const engine = openEngine(queued(1))
+  const page = openPage(engine)
+  await pass()
+  const project = { name: 'Fim de tarde', unsaved: true, saving: false }
+  const copyProblem = 'A cópia automática falhou. Use Salvar como…'
+  let revision = 1
+  for (const songs of [[], ['a']]) {
+    engine.emit({ ...queued(++revision, ...songs), project })
+    const before = page.state
+    engine.emit({ ...queued(++revision, ...songs), project: { ...project, copyProblem } })
+    const failing = page.state
+    // Once on the screen, and as a warning.
+    expect(show(failing).html.split(copyProblem)).toHaveLength(2)
+    expect(show(failing).html).toMatch(new RegExp(`class="[^"]*\\bwarning\\b[^"]*"(?:(?!</div>).)*${copyProblem}`))
+    // Aloud too, but not again with each change that comes while they still fail.
+    expect(announcement(before, failing)).toBe(copyProblem)
+    engine.emit({ ...queued(++revision, ...songs), project: { ...project, unsaved: false, copyProblem } })
+    expect(announcement(failing, page.state)).toBe('')
+    engine.emit({ ...queued(++revision, ...songs), project })
+    expect(show(page.state).html).not.toContain(copyProblem)
   }
 })
 
