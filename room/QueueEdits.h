@@ -18,7 +18,9 @@ namespace deejai::room
 inline constexpr std::size_t kMaxQueued = 100;
 
 inline constexpr auto kChangeIsNear = "A troca para esta música já vai começar.";
+inline constexpr auto kAlreadyPlayed = "Esta música já começou a tocar.";
 inline constexpr auto kNotInQueue = "Esta música não está mais na fila.";
+inline constexpr auto kNotInProject = "Esta música não está no projeto.";
 
 // What the playback keeps in its place. It always comes from the project, also for the queue of a draft.
 struct Held
@@ -39,6 +41,10 @@ struct Held
 };
 // How many songs of the queue did not start yet.
 std::size_t songsToCome(const std::vector<QueueEntry> &queue, const Held &held);
+
+// The name of the file that the person chose, without any folder. It is only in the queue, so for a song that left it
+// this is the closest that the project still knows.
+std::string fileNameOf(const ProjectSnapshot &project, const MediaItem &media);
 
 // The commands that do it, which are none when the song already is there, or why it cannot be done.
 using QueueEdit = std::variant<std::vector<Command>, CommandError>;

@@ -474,17 +474,7 @@ bool dispatchAnalysis(const CommandBus &bus, SongAnalyses *analyses, const Json 
         response.emplace("spectrum", encodeSpectrum(mediaId, analyses->readSpectrum(mediaId, *range)));
         return true;
     }
-    const auto status = analyses->read(mediaId, range);
-    Object analysis{{"mediaId", mediaId}, {"state", analysisState(status.state)}};
-    if (status.jobId)
-        analysis.emplace("jobId", *status.jobId);
-    if (status.error)
-        analysis.emplace("error", encodeError(codeName(status.error->code), status.error->path, status.error->message));
-    if (status.summary)
-        analysis.emplace("summary", encodeSummary(*status.summary));
-    if (status.detail)
-        analysis.emplace("detail", encodeDetail(*status.detail));
-    response.emplace("analysis", std::move(analysis));
+    response.emplace("analysis", encodeAnalysis(mediaId, analyses->read(mediaId, range)));
     return true;
 }
 Json encodeSong(const room::Song &song)
@@ -926,6 +916,19 @@ std::string encodeChange(const CommandBus &bus, const ChangeEvent &event, std::s
         }
     }
     return wire::encode(std::move(change));
+}
+wire::Json encodeAnalysis(const Id &mediaId, const SongAnalyses::Status &status)
+{
+    Object analysis{{"mediaId", mediaId}, {"state", analysisState(status.state)}};
+    if (status.jobId)
+        analysis.emplace("jobId", *status.jobId);
+    if (status.error)
+        analysis.emplace("error", encodeError(codeName(status.error->code), status.error->path, status.error->message));
+    if (status.summary)
+        analysis.emplace("summary", encodeSummary(*status.summary));
+    if (status.detail)
+        analysis.emplace("detail", encodeDetail(*status.detail));
+    return analysis;
 }
 std::string encodeJob(const JobStatus &status)
 {

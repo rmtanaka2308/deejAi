@@ -16,7 +16,6 @@ namespace deejai::room
 {
 namespace
 {
-constexpr auto kAlreadyPlayed = "Esta música já começou a tocar.";
 constexpr auto kNextIsBeingRead = "A próxima música ainda está sendo lida.";
 constexpr auto kSongIsBeingRead = "Esta música ainda está sendo lida.";
 

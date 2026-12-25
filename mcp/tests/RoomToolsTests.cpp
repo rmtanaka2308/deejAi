@@ -535,6 +535,15 @@ TEST_CASE("What happens at once waits for the request to enter, and goes in the 
         CHECK(sala.now() == "a");
         CHECK(sala.room->state().blocked.next == "A troca começa em instantes.");
     }
+    SECTION("Also when the AI chooses the song")
+    {
+        sala.use("play");
+        sala.use("play_song", {{"songId", sala.id("c")}});
+        CHECK_FALSE(sala.apply().error);
+        CHECK(sala.now() == "a");
+        CHECK(sala.room->state().queue.front().song.name == "c");
+        CHECK(sala.room->state().blocked.next == "A troca começa em instantes.");
+    }
     SECTION("A song that this request put in the queue")
     {
         const auto added = sala.use("add_to_queue", {{"mediaId", sala.media("b")}})["songId"].str();
