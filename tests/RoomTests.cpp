@@ -2648,6 +2648,61 @@ TEST_CASE("After a song passed one that was not read, redo brings back only the 
     REQUIRE(sala.kept() == passed);
 }
 
+// Seed 85 of the random sequences.
+TEST_CASE("A redo that would only skip the silence before a song is nothing to redo", "[room][history]")
+{
+    Sala sala;
+    juce::AudioBuffer<float> audio(2, 8 * rate);
+    audio.clear();
+    for (int ch = 0; ch < 2; ++ch)
+        std::fill_n(audio.getWritePointer(ch, rate), 7 * rate, 0.2f);
+    sala.add({sala.song("a.wav", 0.5f, 12), sala.write("b.wav", audio)}, 2);
+    REQUIRE_FALSE(sala.room->playSong(sala.id("b"), SongChange::Cut));
+    REQUIRE_FALSE(sala.room->pause());
+    REQUIRE(sala.kept() == Names{"b.wav*", "a.wav"});
+    const auto chosen = sala.bus.snapshot().queue;
+    REQUIRE(sala.undo().ok);
+    sala.turn();
+    REQUIRE(sala.kept() == Names{"a.wav", "b.wav"});
+    // Nobody heard "a" yet, so "b" may still go before it.
+    REQUIRE(sala.position() == 0);
+    REQUIRE(sala.redo().ok);
+    REQUIRE(sala.bus.snapshot().queue == chosen);
+    REQUIRE(sala.undo().ok);
+    sala.turn();
+
+    sala.play();
+    sala.hearOnly(0.5f, 1);
+    // Now "b" can only come after it, where it already is.
+    const auto before = sala.bus.snapshot();
+    REQUIRE(sala.room->state().blocked.redo);
+    REQUIRE_FALSE(sala.redo().ok);
+    REQUIRE(sala.bus.snapshot() == before);
+    REQUIRE_FALSE(sala.room->pause());
+    REQUIRE(sala.room->state().blocked.redo);
+    REQUIRE_FALSE(sala.redo().ok);
+}
+
+TEST_CASE("A song that comes back too late for its place plays right after the one that is heard", "[room][history]")
+{
+    Sala sala;
+    sala.add({sala.song("a.wav", 0.5f, 6), sala.song("b.wav", 0.35f, 7), sala.song("c.wav", 0.2f, 15),
+              sala.song("d.wav", 0.3f, 7)},
+             4);
+    const bool moved = GENERATE(false, true);
+    INFO((moved ? "moved" : "removed"));
+    REQUIRE_FALSE((moved ? sala.room->move(sala.id("b"), sala.id("d")) : sala.room->remove(sala.id("b"))));
+    sala.play();
+    sala.hearChange(0.5f, 0.2f, 7);
+    const auto without = sala.kept();
+    REQUIRE(sala.undo().ok);
+    REQUIRE(sala.kept() == Names{"a.wav", "c.wav", "b.wav", "d.wav"});
+    sala.hearOnly(0.2f, 0.5);
+    REQUIRE(sala.redo().ok);
+    REQUIRE(sala.kept() == without);
+    sala.hearOnly(0.2f, 0.5);
+}
+
 TEST_CASE("A file that did not open leaves no undo that does nothing", "[room][broken]")
 {
     Sala sala;

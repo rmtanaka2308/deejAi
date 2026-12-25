@@ -120,6 +120,9 @@ std::optional<NextChange> arrange(Timeline &timeline, std::size_t settled, const
 std::int64_t cutTo(Timeline &timeline, std::size_t index, std::int64_t now, bool playing, std::int64_t firstSound,
                    const MusicEnd &musicEnd);
 
+// Makes the song enter from this sample of its file on, with the same end. What somebody drew on it goes along with the
+// music.
+void enterFrom(const Timeline &timeline, PlacedSong &song, std::int64_t offset);
 // Gives the song the speed, the curves and the record of `other`, without taking it out of its place.
 void soundLike(PlacedSong &song, const PlacedSong &other);
 // Whether two versions of a song only differ in what a change on the beat writes, besides the speed.
