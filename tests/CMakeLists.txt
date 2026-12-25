@@ -8,6 +8,10 @@ endforeach()
 add_test(NAME build.tracktion_isolation
     COMMAND "${CMAKE_COMMAND}" --build "${CMAKE_BINARY_DIR}" --config "$<CONFIG>" --target tracktion_isolation)
 
+add_test(NAME build.node COMMAND "${NODE}" "${CMAKE_CURRENT_SOURCE_DIR}/nodeDownload.test.mjs"
+    "${CMAKE_COMMAND}" "${PROJECT_SOURCE_DIR}/cmake/Node.cmake")
+set_tests_properties(build.node PROPERTIES TIMEOUT 60)
+
 if(CMAKE_GENERATOR STREQUAL "Ninja")
     get_property(directories DIRECTORY "${PROJECT_SOURCE_DIR}" PROPERTY SUBDIRECTORIES)
     foreach(directory IN LISTS directories)
@@ -46,9 +50,9 @@ set_tests_properties(session.save session.close session.longPath session.open PR
 add_executable(room_tests RoomTests.cpp RoomRandomTests.cpp RoomTimelineTests.cpp)
 target_link_libraries(room_tests PRIVATE room mix deejai_media audio deejai_tracktion Catch2::Catch2WithMain)
 # One test for each case, because they play whole songs and the whole set takes long.
-foreach(case IN ITEMS ten volume broken edit next heard short soon tail order again unread reading played jump
+foreach(case IN ITEMS bars ten volume broken edit next heard short soon tail order again unread reading played jump
              project limit end wait timeline keeps rhythm unready ready
-             travels leaves returns cut pick bar held random randomBeat)
+             travels leaves returns cut pick bar held request refusal history random randomBeat)
     add_test(NAME session.room.${case} COMMAND room_tests "[${case}]")
     set_tests_properties(session.room.${case} PROPERTIES TIMEOUT 120)
 endforeach()

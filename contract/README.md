@@ -1,6 +1,6 @@
 # Contrato de comandos v1
 
-O arquivo `v1.schema.json` usa JSON Schema 2020-12. A raiz descreve um pedido. Em `$defs` ficam também `Response`, `ChangeEvent`, `Job`, `RoomStatus`, `RoomReading` e `ProjectSnapshot`. O CMake embute o esquema no motor.
+O arquivo `v1.schema.json` usa JSON Schema 2020-12. A raiz descreve um pedido. Em `$defs` ficam também `Response`, `ChangeEvent`, `Job`, `RoomStatus`, `RoomReading`, `ChatStatus`, `ChatText` e `ProjectSnapshot`. O CMake embute o esquema no motor.
 
 Na thread de mensagens, `handleRequest` recebe o barramento da sessão e texto JSON em UTF-8. O WebView chama `projectRequest` e escuta `projectChanged`. Cada pedido admite até 1 MiB e profundidade 32, com a raiz no nível zero. Chaves repetidas, caracteres NUL e amostras fora do intervalo inteiro seguro do JavaScript são recusados.
 
@@ -344,7 +344,10 @@ O C++ monta a mixagem da Sala e manda o estado pronto para desenhar ([ADR 0010](
 {"revision":12,
  "blocked":{"next":"A troca já começou."},
  "playback":{"state":"playing","song":{"id":"s1","name":"Maré","artist":"Nina Sul","seconds":237,"bpm":120.5},"startSample":9456000,"endSample":20832000,"changeSample":20688000,
-   "mix":{"to":{"id":"s2","name":"Lume"},"type":"crossfade","startSample":20688000,"endSample":20832000}},
+   "sound":{"mediaId":"m1","startSample":9456000,"sourceOffsetSamples":48000,"speed":1,"volume":[[20688000,-3.5],[20832000,-120]]},
+   "mix":{"to":{"id":"s2","name":"Lume"},"type":"crossfade","startSample":20688000,"endSample":20832000,
+     "sound":{"mediaId":"m2","startSample":20700000,"sourceOffsetSamples":96000,"speed":0.963,"volume":[[20700000,-120],[20832000,-6.25]],
+       "bass":{"belowHz":180,"points":[[20750000,-48],[20774000,0]]}}}},
  "played":[{"id":"s0","name":"Cais","seconds":200}],
  "queue":[
    {"id":"s3","name":"Brisa","seconds":232,"ready":true,"blocked":"A troca para esta música já vai começar.","playBlocked":"A troca já começou."},
@@ -359,6 +362,7 @@ O C++ monta a mixagem da Sala e manda o estado pronto para desenhar ([ADR 0010](
 - `playback` traz a música que toca, ou a primeira que vai tocar, e falta enquanto nenhuma está pronta. `mix` só existe durante uma troca. `queue` é o que vem depois: de `song` ou, durante a troca, de `mix.to`.
 - `startSample` e `endSample` de `playback` dizem onde a música começa e onde ela deixa de ser ouvida, em amostras do projeto. O fim não faz parte dela e pode vir antes do fim do arquivo, porque a música seguinte cobre o resto. A barra da música vai só até aí. Depois de “Próxima” o fim chega mais cedo, e pular para antes do ponto em que ela foi pedida devolve o fim de antes.
 - `changeSample` diz onde começa a troca para a música seguinte, ou é igual a `endSample` quando não há outra. Em uma troca no ritmo, isso pode ser 8 segundos ou mais antes do fim. Em uma subida (`fade`), a música atual começa a baixar antes de a próxima entrar, e `changeSample` é o começo da descida. Durante a troca, é igual a `mix.startSample`. A barra não deixa pular para os 2 segundos antes dele, porque ali a troca já não pode mudar.
+- `sound` diz o que se ouve de cada uma das duas, para desenhar junto com o som: que parte do arquivo e com que força. Veja [O que se ouve de cada música](#o-que-se-ouve-de-cada-música).
 - `played` traz as músicas que vieram antes de `playback.song`, na ordem em que tocaram: a última da lista é a mais recente. Falta enquanto nenhuma tocou. Durante a troca, a que está saindo ainda não entra.
 - `reading` só aparece na música cujo arquivo está sendo lido agora, uma por vez. `progress` vai de 0 a 1 e falta (`"reading":{}`) enquanto não dá para saber quanto falta. Com `ready: false` e sem `reading`, a música espera a vez.
 - **Como trocar:** com `cut`, a música atual para na hora e a outra começa do primeiro som dela, na velocidade original. Com `transition`, as duas tocam juntas a partir do próximo compasso, daqui a 2 a 4 segundos. Sem batida confiável, ou sem o arquivo na velocidade certa a tempo, a troca é a de 3 segundos. Antes de a primeira música tocar, as duas formas começam a escolhida na hora.
@@ -369,6 +373,16 @@ O C++ monta a mixagem da Sala e manda o estado pronto para desenhar ([ADR 0010](
 - **Ordem de chegada:** a resposta de uma ação e o evento podem chegar trocados. `revision` cresce a cada mudança, inclusive de uma sessão para outra com o app aberto, então ignore um estado com número menor ou igual ao que você já tem. Ela não tem relação com a revisão do projeto.
 - **Recusas:** aqui `error.message` já vem pronta para a pessoa ler, em português, ao contrário das outras operações. `error.path` é `action`, e nada mudou. Um pedido fora do formato é a exceção: a mensagem dele é para quem programa.
 - **Escolher músicas:** a resposta só vem quando a pessoa termina, com `room`, com `cancelled: true` se ela desistiu ou com `NotFound` se não havia nenhuma música no que ela escolheu. Pode haver mais de um pedido esperando, como soltar músicas enquanto uma pasta grande ainda é lida, e cada um recebe a sua resposta. Depois disso as músicas são lidas uma de cada vez, e o que não abrir vira um aviso.
+
+### O que se ouve de cada música
+
+`playback.sound` é da música que toca, e `mix.sound`, da que entra. As outras da fila não têm, então o estado não cresce com ela.
+
+- **Ponto do arquivo:** na amostra `s` do projeto, soa a amostra `sourceOffsetSamples` + (`s` − `startSample`) × `speed` do arquivo original. É com ela que se pergunta a força de cada barra em [`readSpectrum`](#som-por-faixa-para-as-barras). Antes de `startSample` a música é silêncio. Use o de `sound`, e não `mix.startSample`: em uma subida (`fade`), a troca começa antes de a segunda música entrar.
+- **`volume`:** pontos `[amostra do projeto, dB]` com tudo o que muda o volume da música junto: o volume da faixa, os fades do clipe e a curva. Entre dois pontos é uma reta em dB. Antes do primeiro e depois do último, vale o valor deles, e no fim da música ele é −120 dB, silêncio. Um fade é uma reta no ganho, e não em dB, então vira alguns pontos que ficam a até 0,5 dB dele.
+- **`bass`:** só existe quando uma troca segura os graves da música. São pontos como os de `volume`, com o ganho do que está abaixo de `belowHz`. Com `g` sendo esse ganho e `w` a frequência dividida por `belowHz`, o som em uma frequência é multiplicado por √((g² + w¹⁶) ÷ (1 + w¹⁶)), a resposta do [EQ do motor](../audio/README.md).
+
+Tudo sai do projeto, uma vez por mudança, e nada é medido enquanto a música toca. `session.room.bars` compara o que o estado diz com o som que sai do dispositivo. Se a forma do fade, da curva ou do EQ mudar no motor, esse teste falha.
 
 ### Salvar e trocar de projeto
 
@@ -400,6 +414,55 @@ Se a página não mostrar a pergunta, um segundo X abre a mesma pergunta em uma 
 Quem salva e troca é `ProjectControl` (`BridgeServices::project`). No app é o `ProjectSaver`, que também faz a cópia automática e decide quando perguntar (`leave`). Depois de uma troca, quem monta o projeto novo chama `projectReplaced`, para a ponte responder a quem ainda esperava.
 
 Quem envia os eventos usa `encodeRoom` e `encodeRoomReading`, que devolve um texto vazio quando não há o que enviar. Com a página escondida não é preciso guardar nada: ao reaparecer, chame `encodeRoom` de novo e envie o estado daquele momento, que já traz o progresso.
+
+## Chat com a IA
+
+Como na Sala, o C++ manda o estado pronto para desenhar, e a página só mostra e pede. Quem o implementa é `chat::Control` ([core/ChatControl.h](../core/ChatControl.h)), em `BridgeServices::chat`. Sem ele, estes pedidos são recusados com `Unavailable`, e a tela não mostra chat nenhum.
+
+```json
+{"op":"chat","action":{"kind":"send","request":[{"kind":"text","text":"Troca "},{"kind":"song","id":"s4","name":"Pulso"},{"kind":"text","text":" por algo mais pesado"}]}}
+```
+
+| `action.kind` | O que faz | Campos |
+| --- | --- | --- |
+| `chooseAgent` | Escolhe quem recebe os pedidos e começa uma conversa nova | `agent`: `claude` ou `codex` |
+| `checkAgents` | Confere de novo se os agentes estão instalados e conectados | |
+| `setAskFirst` | Aprovar antes (`true`) ou aplicar direto (`false`), a partir do próximo pedido | `on` |
+| `send` | Envia um pedido | `request`, em partes: texto, música (`id`) ou troca (`fromId` e `toId`). Os ids são de lugares na fila, e são eles que contam. `name` é só o que a pessoa viu |
+| `sendAgain` | Repete um pedido em `conflict` ou `failed`, sobre o projeto de agora | `turnId` |
+| `stop` | Para e descarta o que ainda não entrou no projeto | `turnId` |
+| `accept` | Aplica a proposta. É recusado se ela já não for a atual | `proposalId` |
+| `decline` | Descarta a proposta ou o pedido em conflito | `turnId` |
+| `undo` | Desfaz todas as edições do pedido de uma vez | `turnId` |
+| `newConversation` | Para o que estiver em andamento e esquece a conversa. O projeto continua como está | |
+
+`readChat` devolve o estado em `chat`, e toda ação aceita também. Neste exemplo, um pedido terminou e outro espera a pessoa:
+
+```json
+{"revision":31,"agent":"claude","askFirst":true,"blocked":"Responda à proposta antes de pedir outra coisa.",
+ "agents":[{"agent":"claude","ready":true},
+   {"agent":"codex","ready":false,"problem":{"text":"O Codex não está instalado.","hint":"Instale o Codex e verifique de novo.","actions":["checkAgents"]}}],
+ "warning":{"text":"O limite de uso do seu plano do Claude está perto do fim.","resetsAt":"2026-12-24T21:30:00Z"},
+ "turns":[
+   {"id":"t1","request":[{"kind":"text","text":"Sobe "},{"kind":"song","id":"s4","name":"Pulso"}],"state":"done","answer":"Feito.",
+    "changes":[{"what":"Pulso","before":"3º lugar","after":"2º lugar"}],"heard":"Você vai ouvir na próxima troca.","undoBlocked":"Você mudou outra coisa depois."},
+   {"id":"t2","request":[{"kind":"text","text":"Alonga "},{"kind":"transition","fromId":"s1","toId":"s2","name":"Maré → Lume"}],"state":"proposed","answer":"",
+    "proposalId":"p1","question":"A troca já começou. Vale para a próxima?","changes":[{"what":"Passa para a próxima música"}]}]}
+```
+
+- **Agente:** com `ready: false` e sem `problem`, ainda está sendo conferido. `agent` falta até a pessoa escolher.
+- **Situação do pedido:** está em `state`, e cada valor é explicado em `ChatTurnState`. `proposed` também acontece sem “aprovar antes”, quando algo precisa ser confirmado, e `question` diz por quê.
+- **Conflito:** um pedido em `conflict` não bloqueia o próximo. Se a pessoa enviar outro, ele é descartado junto e passa a `declined`. Já uma proposta aberta bloqueia, com o motivo em `blocked`.
+- **O que mudou:** `changes` traz o que mudaria (`proposed`, `conflict`) ou o que mudou (`done`, `undone`). Nos outros estados, traz o que ficou apesar de parar, recusar ou falhar. Vazio, nada ficou.
+- **Desfazer o pedido:** `undo` só vale enquanto o pedido for o último passo do projeto. Depois de qualquer outra edição, ele é recusado, e `undoBlocked` traz o motivo.
+- **Problemas:** `text` e `hint` são os textos da ponte dos agentes, e `actions`, os botões. Um projeto trocado no meio do pedido é um `failed`.
+- **Hora do limite:** `resetsAt` vem em UTC, como a ponte informou, e a página mostra no fuso da pessoa. Falta quando o agente não disse. Ninguém inventa a hora.
+- **Texto da IA:** é sempre texto, nunca HTML. Os textos do app já vêm em português.
+- **Texto aos poucos:** enquanto a IA escreve, o evento `chatText` traz só o pedaço novo: `{"revision":32,"turnId":"t2","text":" Vou"}`. Ele só vale sobre a `revision` imediatamente anterior. Ignore um número menor ou igual ao que você tem e, se faltar algum no meio, peça `readChat`. Qualquer outra mudança chega inteira em `chatChanged`.
+- **Página que recarregou ou estava escondida:** pede `readChat` e recebe tudo, com o texto até ali.
+- **Quem envia os eventos** chama `encodeChat`, que escolhe entre os dois e não devolve nada quando nada mudou. Chame no máximo vinte vezes por segundo e só com a página visível. Ao reaparecer, uma chamada basta.
+- **Recusas:** `error.message` já vem pronta para a pessoa ler, e nada mudou.
+- **O que a página não vê:** quem implementa guarda o agente e “aprovar antes” para a próxima vez que o app abrir, mas não a conversa. Desfazer ou refazer pelo alto da tela também leva o pedido de `done` a `undone` e de volta.
 
 ## Seletor de arquivos
 

@@ -1,6 +1,7 @@
 // Acceptance tests for the first Sala that plays: files from the disk go in, and the sound of a simulated device comes
 // out. Each song is a constant level, so the level says which song is heard and any gap or cut shows.
 #include "ClipTime.h"
+#include "DraftSession.h"
 #include "ImportJob.h"
 #include "KeyEnergyAnalysis.h"
 #include "Loudness.h"
@@ -21,6 +22,7 @@
 #include <cmath>
 #include <juce_audio_formats/juce_audio_formats.h>
 #include <map>
+#include <span>
 #include <thread>
 #include <utility>
 #include <vector>
@@ -1516,6 +1518,279 @@ TEST_CASE("The change happens before the silence at the end of a file", "[room][
     REQUIRE(seconds < 7.1);
 }
 
+// What the page needs to draw the bars of a song, while the screen shows it.
+std::optional<room::SongSound> soundOf(const Sala &sala, const std::string &name)
+{
+    const auto playback = sala.room->state().playback;
+    if (playback && playback->song.name == name)
+        return playback->sound;
+    if (playback && playback->mix && playback->mix->to.name == name)
+        return playback->mix->sound;
+    return {};
+}
+double valueAt(const std::vector<room::SongSound::Point> &points, double sample)
+{
+    REQUIRE_FALSE(points.empty());
+    const auto next = std::ranges::find_if(points, [&](const auto &point) { return double(point.sample) > sample; });
+    if (next == points.begin())
+        return points.front().db;
+    const auto &from = next[-1];
+    return next == points.end()
+               ? from.db
+               : from.db + (next->db - from.db) * (sample - double(from.sample)) / double(next->sample - from.sample);
+}
+
+TEST_CASE("The page finds the sound that is heard in the file, after a jump, a cut and at another speed",
+          "[room][bars]")
+{
+    Sala sala;
+    // Each half second of a file has its own tone, which says how far into it the sound is. The EQ of a change does not
+    // reach any of them.
+    constexpr std::array pitches{500, 1000, 700, 2000, 1400, 4000, 2800};
+    const auto pitchAt = [&](double second) { return pitches[std::size_t(second * 2) % pitches.size()]; };
+    const auto song = [&](const std::string &name, double bpm) {
+        juce::AudioBuffer<float> buffer(2, int(sala.know(name, bpm, 48) * rate));
+        double turns = 0;
+        for (int n = 0; n < buffer.getNumSamples(); ++n)
+        {
+            for (int ch = 0; ch < 2; ++ch)
+                buffer.setSample(ch, n, 0.25f * float(std::sin(juce::MathConstants<double>::twoPi * turns)));
+            turns += pitchAt(seconds(n)) / double(rate);
+        }
+        return sala.write(name, buffer);
+    };
+    sala.add({song("a.wav", 120), song("b.wav", 124), song("c.wav", 122)}, 3);
+    const auto songs = placed(sala);
+    // The second one starts after the beginning of its file, and faster or slower than it was recorded.
+    REQUIRE(songs[1].clip.speed != 1);
+    REQUIRE(songs[1].clip.sourceOffsetSamples > 0);
+    REQUIRE(sala.waitUntil([&] { return sala.stretched(songs[1].clip.mediaId, songs[1].clip.speed); }));
+
+    // What comes out of the device is in the file at the point that the state tells, and the bar of that tone is the
+    // highest one there.
+    const auto compare = [&](const std::string &name) {
+        for (int tries = 0; tries < 200; ++tries)
+        {
+            constexpr int window = 8 * block;
+            const auto sound = soundOf(sala, name);
+            REQUIRE(sound);
+            REQUIRE(sound->mediaId == std::ranges::find(songs, name, &room::PlacedSong::name)->clip.mediaId);
+            const auto middle = sala.playback->status().sample + window / 2;
+            const auto place =
+                std::int64_t(double(sound->sourceOffsetSamples) + double(middle - sound->startSample) * sound->speed);
+            int crossings = 0;
+            float last = 0;
+            for (int i = 0; i < window / block; ++i)
+            {
+                const auto heard = sala.hear();
+                for (int n = 0; n < block; ++n)
+                {
+                    crossings += last < 0 && heard.getSample(0, n) >= 0;
+                    last = heard.getSample(0, n);
+                }
+            }
+            // Away from where one tone gives way to the next one, which also is less exact at another speed.
+            if (const auto part = std::fmod(seconds(place), 0.5); part < 0.15 || part > 0.35)
+                continue;
+            const auto pitch = pitchAt(seconds(place));
+            INFO(name << " at " << seconds(place) << " s of the file, " << pitch << " Hz");
+            // One turn more or less.
+            REQUIRE(std::abs(double(crossings) * rate / window - pitch) < 1.5 * rate / window);
+
+            SongAnalyses::Spectrum bars;
+            REQUIRE(sala.waitUntil([&] {
+                bars = sala.analyses->readSpectrum(sound->mediaId, {place, place + rate / 10});
+                return bars.state != SongAnalyses::State::Pending;
+            }));
+            REQUIRE(bars.state == SongAnalyses::State::Ready);
+            const auto step = std::span(bars.levels).first(bars.edgesHz.size() - 1);
+            const auto highest = std::ranges::max_element(step) - step.begin();
+            REQUIRE(bars.edgesHz.at(std::size_t(highest)) <= pitch);
+            REQUIRE(bars.edgesHz.at(std::size_t(highest) + 1) > pitch);
+            return;
+        }
+        FAIL("The sound never got to the middle of a tone");
+    };
+
+    sala.play();
+    for (int i = 0; i < 3; ++i)
+        compare("a");
+    sala.seek(7.6);
+    for (int i = 0; i < 3; ++i)
+        compare("a");
+    sala.seek(seconds(songs[0].end) + 0.5);
+    for (int i = 0; i < 4; ++i)
+        compare("b");
+    sala.seek(2.3);
+    compare("a");
+
+    // Cut short by Next, and then the song after it.
+    REQUIRE_FALSE(sala.room->next());
+    REQUIRE(sala.waitUntil([&] {
+        const auto next = placed(sala)[1].clip;
+        return next.speed == 1 || sala.stretched(next.mediaId, next.speed);
+    }));
+    for (int i = 0; i < 12 * rate / block && (sala.now() != "b" || sala.room->state().playback->mix); ++i)
+        sala.hear();
+    REQUIRE(sala.now() == "b");
+    for (int i = 0; i < 4; ++i)
+        compare("b");
+}
+
+TEST_CASE("After a cut, the page knows which sample of the new file is heard, and how strong", "[room][bars]")
+{
+    Sala sala;
+    sala.gainDb = -6;
+    // The cut leaves out the silence at the start. After it comes a tone that keeps going up, so no other part of the
+    // file sounds the same.
+    constexpr int intro = 13 * rate / 10;
+    juce::AudioBuffer<float> file(2, int(sala.know("b.wav", 124, 48) * rate));
+    file.clear();
+    double turns = 0;
+    for (int n = intro; n < file.getNumSamples(); ++n)
+    {
+        for (int ch = 0; ch < 2; ++ch)
+            file.setSample(ch, n, 0.4f * float(std::sin(juce::MathConstants<double>::twoPi * turns)));
+        turns += (200 + 100 * seconds(n - intro)) / double(rate);
+    }
+    sala.add({sala.beat("a.wav", 0.5f, 120), sala.write("b.wav", file)}, 2);
+    sala.play();
+    for (int i = 0; i < rate / block; ++i)
+        sala.hear();
+
+    REQUIRE_FALSE(sala.room->next(SongChange::Cut));
+    // [cut] already looks at how one sound gives way to the other, which takes less than this.
+    for (int i = 0; i < rate / 10 / block; ++i)
+        sala.hear();
+    const auto sound = soundOf(sala, "b");
+    REQUIRE(sound);
+    REQUIRE_FALSE(sala.room->state().playback->mix);
+    REQUIRE(sound->mediaId == placed(sala)[1].clip.mediaId);
+    REQUIRE(std::abs(sound->sourceOffsetSamples - intro) <= rate / 100);
+    REQUIRE(sound->speed == 1);
+    REQUIRE_FALSE(sound->bass);
+    for (int i = 0; i < rate / block; ++i)
+    {
+        const auto first = sala.playback->status().sample;
+        const auto heard = sala.hear();
+        for (int n = 0; n < block; ++n)
+        {
+            const auto place = sound->sourceOffsetSamples + first + n - sound->startSample;
+            const auto wanted =
+                file.getSample(0, int(place)) * std::pow(10, valueAt(sound->volume, double(first + n)) / 20);
+            // The file has 16 bits, and the state rounds the volume.
+            if (std::abs(heard.getSample(0, n) - wanted) > 0.001)
+                FAIL("Sample " << place << " of the file is heard as " << heard.getSample(0, n) << " and not "
+                               << wanted);
+        }
+    }
+}
+
+TEST_CASE("During a change, the page knows how strong each song is heard, in the bass and in the rest", "[room][bars]")
+{
+    struct Case
+    {
+        TransitionType type;
+        double bpm;
+        mix::test::Beat beat;
+    };
+    const auto change = GENERATE(Case{TransitionType::BassSwap, 124, mix::test::Beat::Steady},
+                                 Case{TransitionType::Fade, 90, mix::test::Beat::Steady},
+                                 Case{TransitionType::Crossfade, 120, mix::test::Beat::None});
+    INFO("change of type " << int(change.type));
+    Sala sala;
+    // Of the track, which the state tells together with the rest.
+    sala.gainDb = -6;
+    // Each song has a low tone, one where the EQ of a change starts to hold and a high one. All have whole turns in
+    // what is measured at once, so they do not mix.
+    constexpr int window = 4096;
+    constexpr double tones[2][3]{{5.0 * rate / window, 15.0 * rate / window, 1500},
+                                 {9.0 * rate / window, 17.0 * rate / window, 3000}};
+    constexpr double level = 0.2;
+    const auto song = [&](const std::string &name, double bpm, mix::test::Beat beat, int which) {
+        juce::AudioBuffer<float> buffer(2, int(sala.know(name, bpm, 48, beat) * rate));
+        for (int n = 0; n < buffer.getNumSamples(); ++n)
+            for (int ch = 0; ch < 2; ++ch)
+            {
+                double sum = 0;
+                for (const auto hz : tones[which])
+                    sum += std::sin(juce::MathConstants<double>::twoPi * n / rate * hz);
+                buffer.setSample(ch, n, float(level * sum));
+            }
+        return sala.write(name, buffer);
+    };
+    sala.add({song("a.wav", 120, mix::test::Beat::Steady, 0), song("b.wav", change.bpm, change.beat, 1)}, 2);
+    const auto songs = placed(sala);
+    REQUIRE(songs[0].transition);
+    REQUIRE(songs[0].transition->type == change.type);
+    REQUIRE(sala.waitUntil(
+        [&] { return songs[1].clip.speed == 1 || sala.stretched(songs[1].clip.mediaId, songs[1].clip.speed); }));
+
+    // As the page does it, with the response of the EQ that audio/README.md tells.
+    const auto gainAt = [&](const std::optional<room::SongSound> &sound, double sample, double hz) {
+        if (!sound || sample < double(sound->startSample))
+            return 0.0;
+        auto gain = std::pow(10, valueAt(sound->volume, sample) / 20);
+        if (sound->bass)
+        {
+            const auto held = std::pow(10, valueAt(sound->bass->points, sample) / 10);
+            const auto slope = std::pow(hz / sound->bass->belowHz, 16);
+            gain *= std::sqrt((held + slope) / (1 + slope));
+        }
+        return gain;
+    };
+
+    sala.play();
+    sala.seek(seconds(sala.room->state().playback->changeSample) - 0.5);
+    double strongest = 0;
+    while (sala.position() < seconds(songs[0].end) + 0.5)
+    {
+        const auto first = double(sala.playback->status().sample);
+        std::array told{soundOf(sala, "a"), soundOf(sala, "b")};
+        std::array<double, window> heard{};
+        for (int i = 0; i < window / block; ++i)
+        {
+            const auto part = sala.hear();
+            for (int n = 0; n < block; ++n)
+                heard[std::size_t(i * block + n)] = part.getSample(0, n);
+        }
+        // The change may have started in the meantime.
+        if (!told[1])
+            told[1] = soundOf(sala, "b");
+        // In a Fade the change starts before this song does.
+        if (told[1])
+            REQUIRE(told[1]->startSample == songs[1].start);
+        for (std::size_t which = 0; which < 2; ++which)
+            for (const auto hz : tones[which])
+            {
+                double real = 0, imaginary = 0, expected = 0, sum = 0;
+                for (int n = 0; n < window; ++n)
+                {
+                    const auto turn = juce::MathConstants<double>::twoPi * n / window;
+                    const auto weight = 1 - std::cos(turn);
+                    const auto sample = heard[std::size_t(n)] * weight;
+                    real += sample * std::cos(turn * hz * window / rate);
+                    imaginary += sample * std::sin(turn * hz * window / rate);
+                    sum += weight;
+                    expected += weight * gainAt(told[which], first + n, hz);
+                }
+                const auto inDb = [](double gain) { return 20 * std::log10(gain + 1e-6); };
+                const auto got = inDb(2 * std::hypot(real, imaginary) / sum / level), wanted = inDb(expected / sum);
+                INFO(songs[which].name << ", " << hz << " Hz, at " << seconds(std::int64_t(first)) << " s: " << got
+                                       << " dB heard, and " << wanted << " dB told");
+                strongest = std::max(strongest, expected / sum);
+                // A few points of a fade are up to 0.5 dB away from it, and a song at another speed is less exact. The
+                // bars are 38 dB tall, so this is less than a twentieth of them.
+                if (wanted > -36)
+                    REQUIRE(std::abs(got - wanted) < 1.5);
+                else
+                    REQUIRE(got < -30);
+            }
+    }
+    // The songs were heard, and at the volume of their track.
+    REQUIRE(std::abs(20 * std::log10(strongest) + 6) < 0.5);
+}
+
 TEST_CASE("Each undo takes out the last song that came in, read or not", "[room][order]")
 {
     Sala sala;
@@ -2117,6 +2392,317 @@ TEST_CASE("A song that is not read in time stays behind the next one, until the 
     REQUIRE(sala.next() == Names{"late", "next"});
 }
 
+// Puts the queue in this order in an automatic step, as the app will do when it orders the songs by itself. A song that
+// the person moved must already be in its place, because the app never moves it.
+void orderByItself(Sala &sala, const Names &wanted)
+{
+    auto queue = sala.bus.snapshot().queue;
+    REQUIRE(queue.size() == wanted.size());
+    std::vector<Command> moves;
+    for (std::size_t i = 0; i < wanted.size(); ++i)
+    {
+        const auto place = queue.begin() + std::ptrdiff_t(i);
+        const auto song = std::ranges::find(place, queue.end(), wanted[i] + ".wav", &QueueEntry::fileName);
+        REQUIRE(song != queue.end());
+        if (song == place)
+            continue;
+        const auto after = i == 0 ? std::nullopt : std::optional(queue[i - 1].id);
+        moves.push_back(MoveInQueueCommand{song->id, after, song->fixed});
+        std::rotate(place, song, song + 1);
+    }
+    REQUIRE(sala.bus.executeAutomaticGroup("Order", moves).ok);
+    // The mix follows the queue.
+    sala.turn();
+    REQUIRE(sala.bus.snapshot().queue == queue);
+}
+
+TEST_CASE("After the app orders ten songs, undo takes out only the tenth", "[room][history]")
+{
+    const bool playing = GENERATE(false, true);
+    INFO((playing ? "playing" : "before Play"));
+    Sala sala;
+    std::vector files{sala.song("a.wav", 0.5f, 20), sala.song("b.wav", 0.35f, 4)};
+    for (const auto *name : {"c", "d", "e", "f", "g"})
+        files.push_back(sala.song(juce::String(name) + ".wav", 0.35f, 4));
+    files.push_back(sala.song("h.wav", 0.2f, 7));
+    files.push_back(sala.song("i.wav", 0.35f, 4));
+    files.push_back(sala.song("j.wav", 0.35f, 4));
+    sala.add(files, 10);
+    if (playing)
+    {
+        sala.play();
+        sala.hearOnly(0.5f, 0.5);
+    }
+    orderByItself(sala, {"a", "h", "c", "j", "e", "b", "i", "d", "g", "f"});
+    const auto ordered = sala.bus.snapshot().queue;
+
+    REQUIRE(sala.undo().ok);
+    REQUIRE(sala.now() == "a");
+    REQUIRE(sala.next() == Names{"h", "c", "e", "b", "i", "d", "g", "f"});
+    REQUIRE(sala.allReady());
+    REQUIRE(sala.redo().ok);
+    REQUIRE(sala.bus.snapshot().queue == ordered);
+
+    // One song for each step, also when the app ordered them after the step.
+    REQUIRE(sala.undo().ok);
+    REQUIRE(sala.undo().ok);
+    REQUIRE(sala.next() == Names{"h", "c", "e", "b", "d", "g", "f"});
+    if (!playing)
+        return;
+    // The song that plays does not notice, and the next one is the one on the screen.
+    sala.hearOnly(0.5f, 0.5);
+    sala.seek(15);
+    sala.hearChange(0.5f, 0.2f, 6);
+    REQUIRE(sala.now() == "h");
+}
+
+TEST_CASE("Undoing a move puts the song back where it was, for the app to order again", "[room][history]")
+{
+    const bool playing = GENERATE(false, true);
+    INFO((playing ? "playing" : "before Play"));
+    Sala sala;
+    std::vector files{sala.song("a.wav", 0.5f, 20)};
+    for (const auto *name : {"b", "c", "d", "e", "f"})
+        files.push_back(sala.song(juce::String(name) + ".wav", 0.35f, 7));
+    sala.add(files, 6);
+    orderByItself(sala, {"a", "e", "c", "d", "b", "f"});
+    if (playing)
+    {
+        sala.play();
+        sala.hearOnly(0.5f, 0.5);
+    }
+    REQUIRE_FALSE(sala.room->move(sala.id("d"), std::nullopt));
+    REQUIRE(sala.kept() == Names{"a.wav", "d.wav*", "e.wav", "c.wav", "b.wav", "f.wav"});
+
+    // Without anything from the app in between.
+    REQUIRE(sala.undo().ok);
+    REQUIRE(sala.kept() == Names{"a.wav", "e.wav", "c.wav", "d.wav", "b.wav", "f.wav"});
+    REQUIRE(sala.redo().ok);
+    REQUIRE(sala.kept() == Names{"a.wav", "d.wav*", "e.wav", "c.wav", "b.wav", "f.wav"});
+
+    orderByItself(sala, {"a", "d", "f", "b", "c", "e"});
+    const auto ordered = sala.bus.snapshot().queue;
+    REQUIRE(sala.undo().ok);
+    // Its place is how many songs come before it. The others stay as the screen shows them.
+    REQUIRE(sala.kept() == Names{"a.wav", "f.wav", "b.wav", "d.wav", "c.wav", "e.wav"});
+    REQUIRE(sala.redo().ok);
+    REQUIRE(sala.bus.snapshot().queue == ordered);
+    if (playing)
+        sala.hearOnly(0.5f, 0.5);
+}
+
+TEST_CASE("Undoing a removal puts the song back where it was", "[room][history]")
+{
+    const bool playing = GENERATE(false, true);
+    INFO((playing ? "playing" : "before Play"));
+    Sala sala;
+    std::vector files{sala.song("a.wav", 0.5f, 20)};
+    for (const auto *name : {"b", "c", "d", "e", "f"})
+        files.push_back(sala.song(juce::String(name) + ".wav", 0.35f, 7));
+    sala.add(files, 6);
+    Names removed, ordered, back;
+    std::string song;
+    SECTION("a loose one")
+    {
+        song = "c";
+        removed = {"a.wav", "b.wav", "d.wav", "e.wav", "f.wav"};
+        ordered = {"a", "f", "e", "b", "d"};
+        back = {"a.wav", "f.wav", "c.wav", "e.wav", "b.wav", "d.wav"};
+    }
+    SECTION("one that the person had put there")
+    {
+        REQUIRE(sala.bus.execute(SetQueueFixedCommand{sala.id("c"), true}).ok);
+        song = "c";
+        removed = {"a.wav", "b.wav", "d.wav", "e.wav", "f.wav"};
+        ordered = {"a", "f", "e", "b", "d"};
+        back = {"a.wav", "f.wav", "c.wav*", "e.wav", "b.wav", "d.wav"};
+    }
+    SECTION("one before a song that the person had put in its place")
+    {
+        // "d" goes up with the removal, and down again with the undo.
+        REQUIRE(sala.bus.execute(SetQueueFixedCommand{sala.id("d"), true}).ok);
+        song = "b";
+        removed = {"a.wav", "c.wav", "d.wav*", "e.wav", "f.wav"};
+        ordered = {"a", "f", "d", "e", "c"};
+        back = {"a.wav", "b.wav", "f.wav", "d.wav*", "e.wav", "c.wav"};
+    }
+    if (playing)
+    {
+        sala.play();
+        sala.hearOnly(0.5f, 0.5);
+    }
+    REQUIRE_FALSE(sala.room->remove(sala.id(song)));
+    REQUIRE(sala.kept() == removed);
+    orderByItself(sala, ordered);
+    const auto without = sala.bus.snapshot().queue;
+    REQUIRE(sala.undo().ok);
+    REQUIRE(sala.kept() == back);
+    REQUIRE(sala.allReady());
+    REQUIRE(sala.redo().ok);
+    REQUIRE(sala.bus.snapshot().queue == without);
+    if (playing)
+        sala.hearOnly(0.5f, 0.5);
+}
+
+// "late" is still being read and comes right after the song that plays. The ones after it are ready, except for "z",
+// the last one that the person added.
+void addWithLate(Sala &sala, const std::vector<std::string> &ready)
+{
+    sala.add(ready, ready.size());
+    // The end of an analysis would also make the app look at the queue.
+    REQUIRE(sala.waitUntil([&] { return sala.nothingRuns(); }));
+    sala.hold = true;
+    sala.room->add({sala.song("late.wav", 0.3f, 7)});
+    REQUIRE(sala.bus.execute(MoveInQueueCommand{sala.id("late"), sala.bus.snapshot().queue.front().id, false}).ok);
+    sala.room->add({sala.song("z.wav", 0.3f, 7)});
+}
+void hearUntilKept(Sala &sala, const Names &wanted, double limitSeconds)
+{
+    for (int i = 0; sala.kept() != wanted; ++i)
+    {
+        REQUIRE(i < int(limitSeconds * rate / block));
+        sala.hear();
+    }
+}
+
+// Sequence 2715 of issue #257.
+TEST_CASE("After a song passes one that was not read, undo takes back only the last move", "[room][history]")
+{
+    const bool paused = GENERATE(false, true);
+    INFO((paused ? "paused in the next song" : "just before the next song"));
+    Sala sala;
+    addWithLate(sala, {sala.song("a.wav", 0.5f, 8), sala.song("d.wav", 0.35f, 7), sala.song("c.wav", 0.2f, 12)});
+    REQUIRE_FALSE(sala.room->move(sala.id("d"), sala.id("c")));
+    REQUIRE(sala.kept() == Names{"a.wav", "late.wav", "c.wav", "d.wav*", "z.wav"});
+    sala.play();
+    const Names passed{"a.wav", "c.wav", "late.wav", "d.wav*", "z.wav"};
+    hearUntilKept(sala, passed, 6);
+    if (paused)
+    {
+        sala.hearChange(0.5f, 0.2f, 6);
+        REQUIRE(sala.now() == "c");
+        REQUIRE_FALSE(sala.room->pause());
+    }
+
+    REQUIRE(sala.undo().ok);
+    // Two songs come before "d" again, "c" stays where it is heard, and "z" stays in the queue.
+    REQUIRE(sala.kept() == Names{"a.wav", "c.wav", "d.wav", "late.wav", "z.wav"});
+    REQUIRE(sala.redo().ok);
+    REQUIRE(sala.kept() == passed);
+    if (!paused)
+        sala.hearChange(0.5f, 0.2f, 6);
+    REQUIRE(sala.now() == "c");
+}
+
+// Sequence 2560 of issue #257. The song passes at once, which is right, and the undo is still of one step.
+TEST_CASE("A move that makes the next song enter at once can be undone alone", "[room][history]")
+{
+    Sala sala;
+    // The change to a song of 4 s has 2 s, and the one to "c" has 3 s, so it starts 1 s earlier.
+    addWithLate(sala, {sala.song("a.wav", 0.5f, 10), sala.song("short.wav", 0.35f, 4), sala.song("c.wav", 0.2f, 12)});
+    sala.play();
+    REQUIRE(sala.waitUntil([&] {
+        sala.hear();
+        return sala.position() > 5.5;
+    }));
+    REQUIRE(sala.position() < 5.9);
+    REQUIRE(sala.kept() == Names{"a.wav", "late.wav", "short.wav", "c.wav", "z.wav"});
+    REQUIRE_FALSE(sala.room->move(sala.id("short"), sala.id("c")));
+    const Names passed{"a.wav", "c.wav", "late.wav", "short.wav*", "z.wav"};
+    REQUIRE(sala.kept() == passed);
+
+    REQUIRE(sala.undo().ok);
+    REQUIRE(sala.kept() == Names{"a.wav", "c.wav", "short.wav", "late.wav", "z.wav"});
+    REQUIRE(sala.redo().ok);
+    REQUIRE(sala.kept() == passed);
+    sala.hearChange(0.5f, 0.2f, 6);
+    REQUIRE(sala.now() == "c");
+}
+
+// Sequence 1366 of issue #257: the same with redo, when all the files are read and the sound is paused.
+TEST_CASE("After a song passed one that was not read, redo brings back only the next step", "[room][history]")
+{
+    Sala sala;
+    addWithLate(sala, {sala.song("a.wav", 0.5f, 8), sala.song("c.wav", 0.2f, 12), sala.song("d.wav", 0.35f, 7)});
+    REQUIRE_FALSE(sala.room->move(sala.id("d"), sala.id("late")));
+    REQUIRE_FALSE(sala.room->remove(sala.id("z")));
+    REQUIRE(sala.kept() == Names{"a.wav", "late.wav", "d.wav*", "c.wav"});
+    REQUIRE(sala.undo().ok);
+    REQUIRE(sala.undo().ok);
+    REQUIRE(sala.kept() == Names{"a.wav", "late.wav", "c.wav", "d.wav", "z.wav"});
+    sala.play();
+    const Names passed{"a.wav", "c.wav", "late.wav", "d.wav", "z.wav"};
+    hearUntilKept(sala, passed, 6);
+    REQUIRE_FALSE(sala.room->pause());
+    REQUIRE_FALSE(sala.playback->seek(rate));
+    sala.hold = false;
+    REQUIRE(sala.waitUntil([&] { return sala.allReady() && sala.nothingRuns(); }));
+    REQUIRE(sala.kept() == passed);
+
+    REQUIRE(sala.redo().ok);
+    REQUIRE(sala.kept() == Names{"a.wav", "c.wav", "d.wav*", "late.wav", "z.wav"});
+    REQUIRE(sala.redo().ok);
+    REQUIRE(sala.kept() == Names{"a.wav", "c.wav", "d.wav*", "late.wav"});
+    REQUIRE(sala.undo().ok);
+    REQUIRE(sala.undo().ok);
+    REQUIRE(sala.kept() == passed);
+}
+
+// Seed 85 of the random sequences.
+TEST_CASE("A redo that would only skip the silence before a song is nothing to redo", "[room][history]")
+{
+    Sala sala;
+    juce::AudioBuffer<float> audio(2, 8 * rate);
+    audio.clear();
+    for (int ch = 0; ch < 2; ++ch)
+        std::fill_n(audio.getWritePointer(ch, rate), 7 * rate, 0.2f);
+    sala.add({sala.song("a.wav", 0.5f, 12), sala.write("b.wav", audio)}, 2);
+    REQUIRE_FALSE(sala.room->playSong(sala.id("b"), SongChange::Cut));
+    REQUIRE_FALSE(sala.room->pause());
+    REQUIRE(sala.kept() == Names{"b.wav*", "a.wav"});
+    const auto chosen = sala.bus.snapshot().queue;
+    REQUIRE(sala.undo().ok);
+    sala.turn();
+    REQUIRE(sala.kept() == Names{"a.wav", "b.wav"});
+    // Nobody heard "a" yet, so "b" may still go before it.
+    REQUIRE(sala.position() == 0);
+    REQUIRE(sala.redo().ok);
+    REQUIRE(sala.bus.snapshot().queue == chosen);
+    REQUIRE(sala.undo().ok);
+    sala.turn();
+
+    sala.play();
+    sala.hearOnly(0.5f, 1);
+    // Now "b" can only come after it, where it already is.
+    const auto before = sala.bus.snapshot();
+    REQUIRE(sala.room->state().blocked.redo);
+    REQUIRE_FALSE(sala.redo().ok);
+    REQUIRE(sala.bus.snapshot() == before);
+    REQUIRE_FALSE(sala.room->pause());
+    REQUIRE(sala.room->state().blocked.redo);
+    REQUIRE_FALSE(sala.redo().ok);
+}
+
+TEST_CASE("A song that comes back too late for its place plays right after the one that is heard", "[room][history]")
+{
+    Sala sala;
+    sala.add({sala.song("a.wav", 0.5f, 6), sala.song("b.wav", 0.35f, 7), sala.song("c.wav", 0.2f, 15),
+              sala.song("d.wav", 0.3f, 7)},
+             4);
+    const bool moved = GENERATE(false, true);
+    INFO((moved ? "moved" : "removed"));
+    REQUIRE_FALSE((moved ? sala.room->move(sala.id("b"), sala.id("d")) : sala.room->remove(sala.id("b"))));
+    sala.play();
+    sala.hearChange(0.5f, 0.2f, 7);
+    const auto without = sala.kept();
+    REQUIRE(sala.undo().ok);
+    REQUIRE(sala.kept() == Names{"a.wav", "c.wav", "b.wav", "d.wav"});
+    sala.hearOnly(0.2f, 0.5);
+    REQUIRE(sala.redo().ok);
+    REQUIRE(sala.kept() == without);
+    sala.hearOnly(0.2f, 0.5);
+}
+
 TEST_CASE("A file that did not open leaves no undo that does nothing", "[room][broken]")
 {
     Sala sala;
@@ -2223,6 +2809,330 @@ TEST_CASE("A song whose file nobody knows leaves the queue with a warning", "[ro
     REQUIRE(sala.redo().ok);
     REQUIRE(sala.kept() == Names{"a.wav"});
     REQUIRE(sala.room->state().notices == notices);
+}
+
+// A request to the AI, the way its tools will edit the queue: on a draft, by the rules of the Sala.
+struct Request
+{
+    Sala &sala;
+    DraftSession drafts{sala.bus, [this](const std::vector<Command> &commands, const ProjectSnapshot &after) {
+                            return sala.room->assemble(commands, after);
+                        }};
+    Id id = drafts.open("Pedido").value();
+
+    Draft &draft()
+    {
+        return *drafts.find(id);
+    }
+    // The first one with this name.
+    Id song(const std::string &name)
+    {
+        for (const auto &entry : draft().snapshot().queue)
+            if (entry.fileName == name + ".wav")
+                return entry.id;
+        FAIL("Not in the draft: " << name);
+        return {};
+    }
+    std::optional<CommandError> edit(room::QueueEdit edited)
+    {
+        if (auto *error = std::get_if<CommandError>(&edited))
+            return std::move(*error);
+        if (const auto &commands = std::get<std::vector<Command>>(edited); !commands.empty())
+            REQUIRE(draft().executeGroup("A tool", commands).ok);
+        return {};
+    }
+    // Without `after`, it becomes the next one.
+    std::optional<CommandError> move(const std::string &name, const std::optional<Id> &after = {})
+    {
+        return edit(room::moveSong(draft().snapshot().queue, sala.room->held(), song(name), after));
+    }
+    std::optional<CommandError> remove(const std::string &name)
+    {
+        return edit(room::removeSong(draft().snapshot().queue, sala.room->held(), song(name)));
+    }
+    // Once more, from the file that the project has.
+    std::optional<CommandError> put(const std::string &name, const std::optional<Id> &after = {})
+    {
+        const auto project = draft().snapshot();
+        const auto entry = std::ranges::find(project.queue, song(name), &QueueEntry::id);
+        return edit(room::putSong(project, sala.room->held(), entry->mediaId.value(), after));
+    }
+    DraftSession::Answer apply()
+    {
+        DraftSession::Answer answer;
+        drafts.apply(id, [&](const auto &given) { answer = given; });
+        return answer;
+    }
+};
+using Outcome = DraftSession::Outcome;
+
+TEST_CASE("What the AI did to the queue enters in one step, and the song that plays does not notice", "[room][request]")
+{
+    const bool paused = GENERATE(false, true);
+    INFO((paused ? "paused" : "playing"));
+    Sala sala;
+    sala.add({sala.song("a.wav", 0.5f, 30), sala.song("b.wav", 0.2f, 7), sala.song("c.wav", 0.35f, 7),
+              sala.song("d.wav", 0.25f, 7), sala.song("e.wav", 0.3f, 7)},
+             5);
+    sala.play();
+    sala.hearOnly(0.5f, 1);
+    if (paused)
+        REQUIRE_FALSE(sala.room->pause());
+    const auto goesOn = [&] {
+        if (!paused)
+            sala.hearOnly(0.5f, 0.5);
+    };
+    const Names before{"a.wav", "b.wav", "c.wav", "d.wav", "e.wav"};
+    // As when the person moves a song, its place is fixed.
+    const Names after{"a.wav", "d.wav*", "c.wav*", "c.wav", "e.wav", "a.wav"};
+
+    Request request{sala};
+    REQUIRE_FALSE(request.move("d"));
+    REQUIRE_FALSE(request.remove("b"));
+    REQUIRE_FALSE(request.put("c", request.song("d")));
+    REQUIRE_FALSE(request.put("a"));
+    goesOn();
+    REQUIRE(sala.kept() == before);
+
+    REQUIRE(request.apply().outcome == Outcome::Applied);
+    REQUIRE(sala.kept() == after);
+    REQUIRE(sala.next() == Names{"d", "c", "c", "e", "a"});
+    REQUIRE(sala.allReady());
+    goesOn();
+    REQUIRE(sala.undo().ok);
+    REQUIRE(sala.kept() == before);
+    REQUIRE(sala.next() == Names{"b", "c", "d", "e"});
+    REQUIRE(sala.allReady());
+    goesOn();
+    REQUIRE(sala.redo().ok);
+    REQUIRE(sala.kept() == after);
+    goesOn();
+
+    if (paused)
+        sala.play();
+    sala.seek(25);
+    sala.hearChange(0.5f, 0.25f, 8);
+    REQUIRE(sala.now() == "d");
+}
+
+TEST_CASE("The AI and the person lead to the same mix with the same edits", "[room][request]")
+{
+    Sala sala;
+    sala.add({sala.beat("a.wav", 0.5f, 120), sala.beat("b.wav", 0.2f, 124), sala.beat("c.wav", 0.35f, 118),
+              sala.beat("d.wav", 0.25f, 122), sala.beat("e.wav", 0.3f, 126)},
+             5);
+    // The app goes on with the changes on the beat after each edit.
+    const auto settled = [&] {
+        int quiet = 0;
+        REQUIRE(sala.waitUntil([&, last = sala.bus.revision()]() mutable {
+            quiet = sala.nothingRuns() && sala.bus.revision() == last ? quiet + 1 : 0;
+            last = sala.bus.revision();
+            return quiet > 20;
+        }));
+        return sala.bus.snapshot();
+    };
+    const auto before = settled();
+
+    Request request{sala};
+    REQUIRE_FALSE(request.move("e"));
+    REQUIRE_FALSE(request.move("b", request.song("c")));
+    REQUIRE_FALSE(request.remove("d"));
+    REQUIRE(request.apply().outcome == Outcome::Applied);
+    const auto byAi = settled();
+    REQUIRE(sala.undo().ok);
+    REQUIRE(settled() == before);
+
+    REQUIRE_FALSE(sala.room->move(sala.id("e"), std::nullopt));
+    REQUIRE_FALSE(sala.room->move(sala.id("b"), sala.id("c")));
+    REQUIRE_FALSE(sala.room->remove(sala.id("d")));
+    REQUIRE(settled() == byAi);
+    REQUIRE(sala.next() == Names{"e", "c", "b"});
+}
+
+TEST_CASE("When a song of the request starts first, nothing enters and the person knows why", "[room][refusal]")
+{
+    constexpr auto isNear = "A troca para esta música já vai começar.", hasStarted = "Esta música já começou a tocar.";
+    struct Case
+    {
+        const char *what;
+        // Where the music is when the request ends. The change from "a" to "b" goes from 7 s to 10 s.
+        double seconds;
+        // The request takes "b" out, or puts "d" before it.
+        bool removes;
+        const char *why;
+    };
+    const auto [what, seconds, removes, why] =
+        GENERATE(Case{"about to leave", 5.5, true, isNear}, Case{"about to lose its turn", 5.5, false, isNear},
+                 Case{"coming in", 8, true, isNear}, Case{"already plays", 10.5, true, hasStarted},
+                 Case{"already plays, and another one would come before it", 10.5, false, hasStarted});
+    INFO(what);
+    Sala sala;
+    sala.add({sala.song("a.wav", 0.5f, 10), sala.song("b.wav", 0.2f, 12), sala.song("c.wav", 0.35f, 8),
+              sala.song("d.wav", 0.25f, 8)},
+             4);
+    const auto a = sala.room->state().playback->song.id, b = sala.id("b");
+    sala.play();
+    sala.hearOnly(0.5f, 1);
+    Request request{sala};
+    const auto refused = removes ? request.remove("b") : request.move("d");
+    REQUIRE_FALSE(refused);
+    // This one could still enter.
+    REQUIRE_FALSE(request.remove("c"));
+    sala.seek(seconds);
+
+    const auto before = sala.bus.snapshot();
+    const auto revision = sala.bus.revision();
+    const auto answer = request.apply();
+    REQUIRE(answer.outcome == Outcome::Refused);
+    REQUIRE(answer.error->message == std::string("O pedido não entrou por causa de “b”. ") + why);
+    REQUIRE(sala.bus.snapshot() == before);
+    REQUIRE(sala.bus.revision() == revision);
+    REQUIRE(request.drafts.discard(request.id));
+
+    // From now on the AI hears the same as the person who clicks.
+    Request later{sala};
+    for (const auto &song : {a, b})
+    {
+        const auto queue = later.draft().snapshot().queue;
+        const auto removed = later.edit(room::removeSong(queue, sala.room->held(), song));
+        const auto moved = later.edit(room::moveSong(queue, sala.room->held(), song, later.song("c")));
+        REQUIRE(removed);
+        REQUIRE(moved);
+        REQUIRE(removed->message == sala.room->remove(song)->message);
+        REQUIRE(moved->message == sala.room->move(song, sala.id("c"))->message);
+    }
+    if (seconds > 10)
+        sala.hearOnly(0.2f, 1);
+    else
+        sala.hearChange(0.5f, 0.2f, 6);
+    REQUIRE(sala.now() == "b");
+    REQUIRE(sala.next() == Names{"c", "d"});
+}
+
+TEST_CASE("A clip that the app moved during the request does not keep the AI from taking the song out",
+          "[room][request]")
+{
+    Sala sala;
+    sala.add({sala.song("a.wav", 0.5f, 20), sala.song("b.wav", 0.2f, 7)}, 2);
+    sala.hold = true;
+    sala.room->add({sala.song("late.wav", 0.35f, 7)});
+    REQUIRE_FALSE(sala.room->move(sala.id("late"), std::nullopt));
+    sala.play();
+    const auto startOf = [&](const std::string &name) -> std::optional<double> {
+        const auto tracks = sala.bus.snapshot().tracks;
+        const auto track = std::ranges::find(tracks, name, &Track::name);
+        return track == tracks.end() ? std::nullopt : std::optional(track->clips.front().startBeat);
+    };
+    const auto before = startOf("b");
+
+    Request request{sala};
+    REQUIRE_FALSE(request.remove("b"));
+    // The track stays in the draft, or the clip that the app moves would be in dispute.
+    const auto commands = request.draft().commands();
+    REQUIRE(commands.size() == 1);
+    REQUIRE(std::holds_alternative<RemoveFromQueueCommand>(commands.front()));
+    // Now it enters the mix before "b".
+    sala.hold = false;
+    REQUIRE(sala.waitUntil([&] { return sala.allReady(); }));
+    const auto moved = startOf("b");
+    REQUIRE(moved > before);
+
+    const auto answer = request.apply();
+    REQUIRE(answer.outcome == Outcome::Applied);
+    REQUIRE(sala.next() == Names{"late"});
+    REQUIRE_FALSE(startOf("b"));
+    sala.hearOnly(0.5f, 0.5);
+    REQUIRE(sala.undo().ok);
+    REQUIRE(sala.next() == Names{"late", "b"});
+    REQUIRE(startOf("b") == moved);
+    sala.hearOnly(0.5f, 0.5);
+}
+
+TEST_CASE("A song that the AI takes out further on leaves no hole in the mix", "[room][request]")
+{
+    Sala sala;
+    sala.add({sala.song("a.wav", 0.5f, 10), sala.song("b.wav", 0.2f, 10), sala.song("c.wav", 0.35f, 10),
+              sala.song("d.wav", 0.25f, 10)},
+             4);
+    sala.play();
+    Request request{sala};
+    REQUIRE_FALSE(request.remove("c"));
+    REQUIRE(request.apply().outcome == Outcome::Applied);
+    // Before the app gets a turn to fix anything.
+    const auto songs = room::readTimeline(sala.bus.snapshot()).songs;
+    REQUIRE(songs.size() == 3);
+    REQUIRE(songs.back().name == "d");
+    REQUIRE(songs.back().start == songs[1].end - crossfade);
+    sala.seek(15);
+    sala.hearChange(0.2f, 0.25f, 4);
+}
+
+TEST_CASE("The place that the AI chose stays, also for a song that once was not read in time", "[room][request]")
+{
+    Sala sala;
+    sala.add({sala.song("a.wav", 0.5f, 6), sala.song("next.wav", 0.35f, 20)}, 2);
+    REQUIRE(sala.waitUntil([&] { return sala.nothingRuns(); }));
+    sala.hold = true;
+    sala.room->add({sala.song("late.wav", 0.2f, 5)});
+    REQUIRE_FALSE(sala.room->move(sala.id("late"), std::nullopt));
+    sala.play();
+    sala.hearChange(0.5f, 0.35f, 7);
+    REQUIRE(sala.kept() == Names{"a.wav", "next.wav", "late.wav*"});
+    sala.hold = false;
+    REQUIRE(sala.waitUntil([&] { return sala.allReady(); }));
+    // Back in the first song, "late" has time again.
+    REQUIRE_FALSE(sala.room->pause());
+    REQUIRE_FALSE(sala.playback->seek(rate));
+    sala.turn();
+
+    Request request{sala};
+    REQUIRE_FALSE(request.move("late"));
+    REQUIRE(request.apply().outcome == Outcome::Applied);
+    REQUIRE(sala.next() == Names{"late", "next"});
+    // An undo looks again at which songs passed ahead.
+    sala.room->add({sala.song("c.wav", 0.25f, 5)});
+    REQUIRE(sala.undo().ok);
+    REQUIRE(sala.next() == Names{"late", "next"});
+}
+
+TEST_CASE("In a project that was opened again, a song that the AI puts once more is as loud as before",
+          "[room][request]")
+{
+    Sala sala;
+    sala.gainDb = -6;
+    sala.add({sala.song("a.wav", 0.5f, 7)}, 1);
+    // Another one, which did not read any file.
+    sala.room = std::make_unique<room::Room>(sala.bus, *sala.jobs, *sala.playback, *sala.analyses, [] {});
+    Request request{sala};
+    REQUIRE_FALSE(request.put("a"));
+    REQUIRE(request.apply().outcome == Outcome::Applied);
+    REQUIRE(sala.next() == Names{"a"});
+    const auto tracks = sala.bus.snapshot().tracks;
+    REQUIRE(tracks.size() == 2);
+    for (const auto &track : tracks)
+        REQUIRE(track.mixer.volumeDb == -6);
+}
+
+TEST_CASE("The limit of the queue also holds for the AI", "[room][request]")
+{
+    Sala sala;
+    const auto file = sala.song("a.wav", 0.5f, 7);
+    sala.add({file}, 1);
+    sala.hold = true;
+    sala.room->add(std::vector(room::Room::maxQueued - 1, file));
+    Request request{sala};
+    REQUIRE_FALSE(request.put("a"));
+    const auto full = request.put("a");
+    REQUIRE(full);
+    REQUIRE(full->message == "Por enquanto, a fila aceita até 100 músicas.");
+
+    // The person took the last place.
+    sala.room->add({file});
+    const auto before = sala.bus.snapshot();
+    const auto answer = request.apply();
+    REQUIRE(answer.outcome == Outcome::Refused);
+    REQUIRE(answer.error->message == "O pedido não entrou porque, por enquanto, a fila aceita até 100 músicas.");
+    REQUIRE(sala.bus.snapshot() == before);
 }
 
 // By hand and in Release, because the numbers depend on the machine: room_tests "[time]"

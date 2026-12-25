@@ -160,6 +160,10 @@ function emitAssistant(content, extra = {}) {
   })
 }
 
+function emitUser(content) {
+  emit({ type: 'user', message: { role: 'user', content }, parent_tool_use_id: null })
+}
+
 function emitResult(fields) {
   emit({
     type: 'result',
@@ -187,7 +191,7 @@ function emitApiError(text, error, status) {
   })
 }
 
-async function callTestTool() {
+async function callTestTool(label) {
   const server = mcpConfig?.mcpServers?.deejai
   if (!server?.url) throw new Error('Missing deejai MCP server config')
   const headers = { 'content-type': 'application/json', ...(server.headers ?? {}) }
@@ -198,7 +202,7 @@ async function callTestTool() {
       jsonrpc: '2.0',
       id: 1,
       method: 'tools/call',
-      params: { name: 'ping_mix', arguments: { label: 'from-claude' } },
+      params: { name: 'ping_mix', arguments: { label } },
     }),
   })
   if (!response.ok) throw new Error(`MCP HTTP ${response.status}`)
@@ -224,6 +228,16 @@ rl.on('line', line => {
     if (pendingAbortReason) {
       const terminalReason = pendingAbortReason
       pendingAbortReason = null
+      if (terminalReason === 'aborted_tools') {
+        // Written by Claude Code itself, for the model to read (seen in 2.1.357).
+        emitUser([{
+          type: 'tool_result',
+          tool_use_id: 'toolu_fake_slow',
+          content: "The user doesn't want to proceed with this tool use. The tool use was rejected.",
+          is_error: true,
+        }])
+        emitUser([{ type: 'text', text: '[Request interrupted by user for tool use]' }])
+      }
       // An interrupted turn has no "interrupted" subtype: it ends as an error whose terminal_reason
       // is aborted_*, and error results carry `errors` instead of `result`.
       emitResult({
@@ -287,18 +301,17 @@ rl.on('line', line => {
 
   void (async () => {
     const toolId = 'toolu_fake_1'
+    const label = text.includes('[refused-tool]') ? 'recusada' : 'from-claude'
     emitAssistant([
-      { type: 'tool_use', id: toolId, name: 'mcp__deejai__ping_mix', input: { label: 'from-claude' } },
+      { type: 'tool_use', id: toolId, name: 'mcp__deejai__ping_mix', input: { label } },
     ])
-    const toolReply = await callTestTool()
-    emit({
-      type: 'user',
-      message: {
-        role: 'user',
-        content: [{ type: 'tool_result', tool_use_id: toolId, content: toolReply.result?.content ?? [] }],
-      },
-      parent_tool_use_id: null,
-    })
+    const { content = [], isError } = (await callTestTool(label)).result ?? {}
+    // The real one gives the content as it came, but only its text when the tool failed (seen in 2.1.357).
+    emitUser([
+      isError
+        ? { type: 'tool_result', content: content.map(part => part.text).join('\n'), is_error: true, tool_use_id: toolId }
+        : { type: 'tool_result', tool_use_id: toolId, content },
+    ])
     emitText('Mixagem conferida ')
     emitText('pelo Claude.')
     emitAssistant([{ type: 'text', text: 'Mixagem conferida pelo Claude.' }])

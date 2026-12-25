@@ -1,7 +1,7 @@
 // Acceptance tests for the piece between the engine and the Sala screen, with a false engine.
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import type { Transport } from '../commands'
-import type { CommandError, Request, Response, RoomReading, RoomStatus } from '../contract.generated'
+import type { CommandError, Request, Response, RoomReading, RoomSound, RoomStatus } from '../contract.generated'
 import { createRoom } from './connection'
 import type { RoomAction, RoomState } from './state'
 import { show } from './testing'
@@ -96,16 +96,22 @@ function openPage(engine: Engine) {
 const song = (id: string) => ({ id, name: id, ready: true })
 const queued = (revision: number, ...ids: string[]): RoomStatus =>
   ({ revision, blocked: {}, queue: ids.map(song), notices: [] })
+/** A song that plays from the start of its file, always as loud. */
+const sound: RoomSound = { mediaId: 'm', startSample: 0, sourceOffsetSamples: 0, speed: 1, volume: [[0, 0]] }
 const playing = (revision: number, state: 'stopped' | 'playing' | 'paused' = 'playing'): RoomStatus => ({
   ...queued(revision, 'a', 'b', 'c'), blocked: { undo: 'Este trecho já tocou.' },
-  playback: { state, song: { id: 's', name: 'Maré', seconds: 100 }, startSample: 10 * rate, endSample: 110 * rate, changeSample: 107 * rate },
+  playback: { state, song: { id: 's', name: 'Maré', seconds: 100 }, startSample: 10 * rate, endSample: 110 * rate, changeSample: 107 * rate,
+    sound: { ...sound, startSample: 10 * rate } },
   notices: [{ id: 'n', tone: 'info', text: 'Esperando a música.', actions: ['dismiss'] }],
 })
 
 it('shows what the engine sent, with the position in seconds', async () => {
   // The same text the engine sends in contract/RoomContractTests.cpp.
   const text = '{"blocked":{"next":"A troca já começou."},"notices":[{"actions":["retry","dismiss"],"id":"n1","text":"Farol.wav não abriu.","tone":"error"},{"actions":["dismiss"],"id":"n2","text":"3 músicas não couberam na fila.","tone":"warning"}],' +
-    '"playback":{"changeSample":20688000,"endSample":20832000,"mix":{"endSample":20832000,"startSample":20688000,"to":{"id":"s2","name":"Lume"},"type":"crossfade"},"song":{"artist":"Nina Sul","bpm":120.5,"id":"s1","name":"Maré","seconds":237},"startSample":9456000,"state":"playing"},' +
+    '"playback":{"changeSample":20688000,"endSample":20832000,"mix":{"endSample":20832000,' +
+    '"sound":{"bass":{"belowHz":180,"points":[[20750000,-48],[20774000,0]]},"mediaId":"m2","sourceOffsetSamples":96000,"speed":0.963,"startSample":20700000,"volume":[[20700000,-120],[20832000,-6.25]]},' +
+    '"startSample":20688000,"to":{"id":"s2","name":"Lume"},"type":"crossfade"},"song":{"artist":"Nina Sul","bpm":120.5,"id":"s1","name":"Maré","seconds":237},' +
+    '"sound":{"mediaId":"m1","sourceOffsetSamples":48000,"speed":1,"startSample":9456000,"volume":[[20688000,-3.5],[20832000,-120]]},"startSample":9456000,"state":"playing"},' +
     '"played":[{"id":"s0","name":"Cais","seconds":200}],' +
     '"queue":[{"blocked":"A troca para esta música já vai começar.","id":"s3","name":"Brisa","playBlocked":"A troca já começou.","ready":true,"seconds":232},{"id":"s4","name":"pulso.mp3","playBlocked":"Esta música ainda está sendo lida.","reading":{"progress":0.42},"ready":false},{"id":"s5","name":"farol.wav","playBlocked":"Esta música ainda está sendo lida.","ready":false}]}'
   const sent: RoomStatus = { revision: 1, ...JSON.parse(text) }
@@ -149,7 +155,7 @@ it('never goes back to an older state, whichever way it comes', async () => {
 
   // The answer to an action does not wait for the event.
   engine.answer = request => request.op === 'room' ? Promise.resolve({ ...ok, room: queued(7, 'seven') }) : undefined
-  page.act({ type: 'next' })
+  page.act({ type: 'next', change: 'cut' })
   await pass()
   expect(shown()).toEqual(['seven'])
   engine.emit(queued(6, 'six'))
@@ -275,7 +281,7 @@ it('does not show the old position in the song that starts over, nor stops when 
   const slow = deferred()
   engine.answer = request => request.op === 'readTransport' ? slow.promise : undefined
   engine.emit({ ...playing(2), playback: {
-    state: 'playing', song: { id: 'first', name: 'Lume', seconds: 100 }, startSample: 0, endSample: 100 * rate, changeSample: 97 * rate } })
+    state: 'playing', song: { id: 'first', name: 'Lume', seconds: 100 }, startSample: 0, endSample: 100 * rate, changeSample: 97 * rate, sound } })
   expect(room.state()!.playback!.position).toBe(0)
 
   engine.answer = () => undefined
@@ -328,8 +334,12 @@ it('asks the engine for what the screen asks', async () => {
   const page = openPage(engine)
   await pass()
   const cases: [RoomAction, Request][] = [
-    ...(['play', 'pause', 'next', 'addSongs', 'addFolder', 'addDragged'] as const)
+    ...(['play', 'pause', 'addSongs', 'addFolder', 'addDragged'] as const)
       .map((type): [RoomAction, Request] => [{ type }, { op: 'room', action: { kind: type } }]),
+    ...(['cut', 'transition'] as const).flatMap((change): [RoomAction, Request][] => [
+      [{ type: 'next', change }, { op: 'room', action: { kind: 'next', change } }],
+      [{ type: 'playSong', songId: 'b', change }, { op: 'room', action: { kind: 'playSong', songId: 'b', change } }],
+    ]),
     [{ type: 'moveSong', songId: 'a', afterId: 'b' }, { op: 'room', action: { kind: 'moveSong', songId: 'a', afterId: 'b' } }],
     [{ type: 'moveSong', songId: 'b' }, { op: 'room', action: { kind: 'moveSong', songId: 'b' } }],
     [{ type: 'removeSong', songId: 'a' }, { op: 'room', action: { kind: 'removeSong', songId: 'a' } }],
@@ -397,7 +407,7 @@ it('jumps inside the song that plays, and only in it', async () => {
   expect(await jump(5, 'a')).toEqual([])
   const { playback, ...rest } = playing(3)
   engine.emit({ ...rest, playback: { ...playback!,
-    mix: { to: { id: 'a', name: 'a' }, type: 'crossfade', startSample: 107 * rate, endSample: 110 * rate } } })
+    mix: { to: { id: 'a', name: 'a' }, type: 'crossfade', startSample: 107 * rate, endSample: 110 * rate, sound } } })
   expect(await jump(5)).toEqual([])
 
   engine.emit(playing(4))
@@ -440,7 +450,7 @@ it('shows why an action was refused, until the person dismisses it or does somet
     engine.answer = () => undefined
     return page.state.notices.filter(notice => !own.includes(notice))
   }
-  const [notice, ...others] = await refuse({ type: 'next' },
+  const [notice, ...others] = await refuse({ type: 'next', change: 'cut' },
     Promise.resolve(failed('InvalidTarget', 'A troca para esta música já vai começar.')))
   expect(others).toEqual([])
   expect(notice).toMatchObject({ tone: 'warning', text: 'A troca para esta música já vai começar.', actions: ['dismiss'] })

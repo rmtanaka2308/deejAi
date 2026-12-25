@@ -395,9 +395,7 @@ std::int64_t cutTo(Timeline &timeline, std::size_t index, std::int64_t now, bool
     auto &song = timeline.songs.at(index);
     const auto stop = musicStop(song, musicEnd);
     playAlone(timeline, song, stop);
-    song.clip.sourceOffsetSamples = std::clamp<std::int64_t>(firstSound, 0, stop - 1);
-    // What somebody drew on it goes along with the music.
-    moveCurves(song, -beats(timeline, song.clip.sourceOffsetSamples));
+    enterFrom(timeline, song, std::clamp<std::int64_t>(firstSound, 0, stop - 1));
     setLength(song, stop - song.clip.sourceOffsetSamples);
 
     auto start = playing ? now + samples(kCutSeconds, timeline.sampleRate) : now;
@@ -423,6 +421,14 @@ std::int64_t cutTo(Timeline &timeline, std::size_t index, std::int64_t now, bool
     }
     setStart(timeline, song, start);
     return start;
+}
+
+void enterFrom(const Timeline &timeline, PlacedSong &song, std::int64_t offset)
+{
+    const auto later = offset - song.clip.sourceOffsetSamples;
+    moveCurves(song, -beats(timeline, std::llround(double(later) / song.clip.speed)));
+    song.clip.sourceOffsetSamples = offset;
+    setLength(song, song.clip.lengthSamples - later);
 }
 
 void soundLike(PlacedSong &song, const PlacedSong &other)

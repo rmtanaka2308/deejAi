@@ -130,7 +130,11 @@ struct Session
     std::unique_ptr<room::Room> room;
     // The queue of the project after each thing that the person did, and where the history is in that list.
     std::vector<Order> steps{Order{}};
+    // The song that each of them moved, if any.
+    std::vector<Id> movedBy{Id{}};
     std::size_t step = 0;
+    // The songs whose file did not open.
+    std::set<Id> broken;
     // The songs that were in the mix when this action started.
     Order mixedBefore;
     // The first one was not read when the turn of the second one came, so the app let the second one pass.
@@ -227,8 +231,11 @@ struct Session
             const auto after = order();
             for (const auto &id : before)
                 if (std::ranges::find(after, id) == after.end())
+                {
+                    broken.insert(id);
                     for (auto &songs : steps)
                         std::erase(songs, id);
+                }
         };
         jobs = std::make_unique<JobManager>(bus, std::move(options));
         room = std::make_unique<room::Room>(bus, *jobs, clock, analyses, [] {}, std::function<void()>{}, rhythm());
@@ -314,10 +321,62 @@ struct Session
     }
 
     // The person did something that undo takes back.
-    void did(Order after)
+    void did(Order after, const Id &moved = {})
     {
         steps.resize(++step);
         steps.push_back(std::move(after));
+        movedBy.resize(step);
+        movedBy.push_back(moved);
+    }
+
+    // Where the history leads when the person did `moved` on the way: these songs, the ones that come back and the ones
+    // with a place of their own go to the place of the history, and all the others stay as they are on the screen.
+    Order expectedAfter(const std::vector<QueueEntry> &history, const Order &shown, const std::set<Id> &moved,
+                        const Order &settled) const
+    {
+        const auto has = [](const Order &songs, const Id &id) { return std::ranges::find(songs, id) != songs.end(); };
+        Order all, front;
+        std::set<Id> placed;
+        for (const auto &entry : history)
+            if (!broken.contains(entry.id))
+            {
+                all.push_back(entry.id);
+                if (entry.fixed || moved.contains(entry.id) || !has(shown, entry.id))
+                    placed.insert(entry.id);
+            }
+        // One that the person moved also stays where it is heard when only the ones that it passed, because they were
+        // not read, are on its other side.
+        const auto isElsewhere = [&](const Id &id) {
+            const auto isBefore = [&](const Order &songs, const Id &other) {
+                return std::ranges::find(songs, other) < std::ranges::find(songs, id);
+            };
+            return std::ranges::any_of(all, [&](const Id &other) {
+                return has(shown, other) && !passed.contains({other, id}) &&
+                       isBefore(all, other) != isBefore(shown, other);
+            });
+        };
+        for (const auto &id : settled)
+            if (has(all, id) && (!moved.contains(id) || !isElsewhere(id)))
+                front.push_back(id);
+        // Every place of the history has its song or is free, and the free ones are filled in the order of the screen.
+        std::vector<Id> places(all.size());
+        std::ranges::copy(front, places.begin());
+        for (std::size_t i = 0; i < all.size(); ++i)
+            if (placed.contains(all[i]) && !has(front, all[i]))
+            {
+                auto place = std::max(i, front.size());
+                while (!places[place].empty())
+                    ++place;
+                places[place] = all[i];
+            }
+        auto place = places.begin();
+        for (const auto &id : shown)
+            if (has(all, id) && !has(places, id))
+            {
+                place = std::find(place, places.end(), Id{});
+                *place = id;
+            }
+        return places;
     }
 
     using Starts = std::vector<std::pair<std::int64_t, Id>>;
@@ -434,7 +493,7 @@ struct Session
         // A song in the new place may have to enter so soon that the ones that were not read let it pass.
         REQUIRE(agrees(order(), expected, changes()));
         if (order() != before)
-            did(order());
+            did(order(), song.song.id);
     }
 
     void remove()
@@ -458,8 +517,25 @@ struct Session
         const auto blocked = back ? room->state().blocked.undo : room->state().blocked.redo;
         const auto project = bus.snapshot();
         const auto before = order();
-        const auto songs = changes();
-        const auto review = [&](const auto &current, const auto &proposed) { return room->review(current, proposed); };
+        const auto mix = room::readTimeline(project);
+        Order settled;
+        for (std::size_t i = 0; i < room::settledSongs(mix, room::momentAt(clock.now.sample, playing(), rate)); ++i)
+            // Paused at its start, nobody heard it yet.
+            if (playing() || clock.now.sample > mix.songs[i].start)
+                settled.push_back(mix.songs[i].entryId);
+        // Where each step on the way leads.
+        std::vector<Order> expected;
+        std::set<Id> moved;
+        auto to = step;
+        const auto review = [&](const auto &current, const auto &proposed) {
+            REQUIRE(to != (back ? 0 : steps.size() - 1));
+            if (const auto &song = movedBy[back ? to : to + 1]; !song.empty())
+                moved.insert(song);
+            to += back ? std::size_t(-1) : 1;
+            expected.push_back(expectedAfter(proposed.queue, before, moved, settled));
+            REQUIRE(std::ranges::is_permutation(expected.back(), steps[to]));
+            return room->review(current, proposed);
+        };
         const auto result = back ? bus.undo(review) : bus.redo(review);
         INFO((back ? "undo, " : "redo, ") << blocked.value_or("free"));
         REQUIRE(result.ok == !blocked);
@@ -468,23 +544,22 @@ struct Session
             REQUIRE(bus.snapshot() == project);
             // With the sound paused, the only reason is that there is nothing left to take back or to bring back.
             if (!playing())
-                for (std::size_t i = 0; i < steps.size(); ++i)
-                    if (back ? i < step : i > step)
-                        REQUIRE(agrees(before, steps[i], songs));
+            {
+                REQUIRE(to == (back ? 0 : steps.size() - 1));
+                for (const auto &songs : expected)
+                    REQUIRE(songs == before);
+            }
             ++refused;
             return;
         }
         const auto after = order();
         // The person always sees something change. What was only about a file that did not open is skipped.
         REQUIRE(after != before);
-        for (;;)
-        {
-            REQUIRE(step != (back ? 0 : steps.size() - 1));
-            step += back ? std::size_t(-1) : 1;
-            if (agrees(after, steps[step], changes()))
-                break;
-            REQUIRE(agrees(before, steps[step], songs));
-        }
+        for (std::size_t i = 0; i + 1 < expected.size(); ++i)
+            REQUIRE(expected[i] == before);
+        REQUIRE(agrees(after, expected.back(), changes()));
+        step = to;
+        steps[step] = after;
         ++undone;
     }
 
@@ -546,7 +621,7 @@ struct Session
         REQUIRE(bus.canRedo() == (couldRedo && !isStep));
         if (isStep)
         {
-            did(order());
+            did(order(), wanted);
             ++chosen;
         }
         if (!isFirst)

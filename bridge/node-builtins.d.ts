@@ -142,6 +142,7 @@ declare module 'node:net' {
     readonly destroyed: boolean
     end(chunk?: string | Uint8Array): this
     destroy(): this
+    resetAndDestroy(): this
   }
 
   export interface AddressInfo {

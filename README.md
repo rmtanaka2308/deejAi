@@ -21,7 +21,7 @@ O modelo e o barramento ficam em `core/`. O contrato de comandos fica em `contra
 
 ## Compilar, testar e abrir no Windows
 
-Use o Windows 11 x64 com Visual Studio 2022 Build Tools, a carga de trabalho **Desenvolvimento para desktop com C++** (MSVC v143 e Windows SDK) e o Microsoft Edge WebView2 Runtime Evergreen. O CMake baixa o SDK do WebView2, JUCE e Tracktion Engine, e o vcpkg compila o Catch2 e as bibliotecas de áudio. Tenha Git, CMake 3.25 ou mais recente, Ninja e Node.js 22.12 ou mais recente com npm no PATH. A primeira compilação precisa de internet. Prefira um caminho curto para o clone.
+Use o Windows 11 x64 com Visual Studio 2022 Build Tools, a carga de trabalho **Desenvolvimento para desktop com C++** (MSVC v143 e Windows SDK) e o Microsoft Edge WebView2 Runtime Evergreen. O CMake baixa o SDK do WebView2, JUCE, Tracktion Engine e o Node.js que vai dentro do app, e o vcpkg compila o Catch2 e as bibliotecas de áudio. Tenha Git, CMake 3.25 ou mais recente, Ninja e Node.js 22.12 ou mais recente com npm no PATH. A primeira compilação precisa de internet. Prefira um caminho curto para o clone.
 
 Na raiz do clone, execute no PowerShell:
 
