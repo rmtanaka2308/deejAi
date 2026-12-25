@@ -1,0 +1,360 @@
+// Acceptance tests for the chat with the AI in the contract (RF-09, RF-11, RF-12, RF-29), with a false chat in place of
+// the agents.
+#include "CommandBridge.h"
+#include "Json.h"
+#include <catch2/catch_message.hpp>
+#include <catch2/catch_test_macros.hpp>
+#include <optional>
+#include <string>
+#include <utility>
+#include <variant>
+#include <vector>
+
+namespace
+{
+using namespace deejai;
+using namespace deejai::wire;
+using Turn = chat::Turn;
+using Action = chat::Problem::Action;
+
+struct FakeChat final : chat::Control
+{
+    chat::State current;
+    std::vector<std::string> calls;
+    std::optional<CommandError> refusal;
+
+    std::optional<CommandError> called(std::string call)
+    {
+        calls.push_back(std::move(call));
+        // As in the app, the new state can be read as soon as the call returns.
+        if (!refusal)
+            current.blocked = calls.back();
+        return refusal;
+    }
+    chat::State state() const override
+    {
+        return current;
+    }
+    std::optional<CommandError> chooseAgent(chat::Agent agent) override
+    {
+        return called(agent == chat::Agent::Claude ? "choose claude" : "choose codex");
+    }
+    void checkAgents() override
+    {
+        called("check");
+    }
+    void setAskFirst(bool on) override
+    {
+        called(on ? "ask first" : "apply at once");
+    }
+    std::optional<CommandError> send(const std::vector<chat::Piece> &request) override
+    {
+        std::string call = "send";
+        for (const auto &piece : request)
+        {
+            if (const auto *words = std::get_if<chat::Words>(&piece))
+                call += " [" + words->text + "]";
+            else if (const auto *song = std::get_if<chat::SongMention>(&piece))
+                call += " song " + song->id + "=" + song->name;
+            else if (const auto *change = std::get_if<chat::TransitionMention>(&piece))
+                call += " transition " + change->from + ">" + change->to + "=" + change->name;
+        }
+        return called(call);
+    }
+    std::optional<CommandError> sendAgain(const Id &turn) override
+    {
+        return called("again " + turn);
+    }
+    std::optional<CommandError> stop(const Id &turn) override
+    {
+        return called("stop " + turn);
+    }
+    std::optional<CommandError> accept(const Id &proposal) override
+    {
+        return called("accept " + proposal);
+    }
+    std::optional<CommandError> decline(const Id &turn) override
+    {
+        return called("decline " + turn);
+    }
+    std::optional<CommandError> undo(const Id &turn) override
+    {
+        return called("undo " + turn);
+    }
+    void newConversation() override
+    {
+        called("new");
+    }
+};
+
+struct Session
+{
+    CommandBus bus;
+    BridgeServices services;
+
+    explicit Session(FakeChat *chat)
+    {
+        services.chat = chat;
+    }
+    Json ask(const std::string &request)
+    {
+        Json answer;
+        handleRequest(bus, request, services, [&](const std::string &text) {
+            INFO(text);
+            answer = parse(text);
+            validate(answer, definitions()["Response"]);
+        });
+        return answer;
+    }
+    // The whole state, as a page that has just opened gets it.
+    Json read()
+    {
+        const auto answer = ask(R"({"op":"readChat"})");
+        INFO(encode(answer));
+        REQUIRE(answer["ok"].boolean());
+        return answer["chat"];
+    }
+    // What the page hears by itself, checked against the contract.
+    std::pair<std::string, Json> hear()
+    {
+        const auto event = encodeChat(services);
+        REQUIRE(event);
+        auto text = parse(event->text);
+        validate(text, definitions()[event->name == "chatText" ? "ChatText" : "ChatStatus"]);
+        return {event->name, std::move(text)};
+    }
+};
+
+std::string request(const std::string &action)
+{
+    return R"({"op":"chat","action":)" + action + "}";
+}
+// The number changes from one run to the other.
+std::string withoutRevision(const Json &chat)
+{
+    auto fields = chat.object();
+    REQUIRE(fields.erase("revision") == 1);
+    return encode(std::move(fields));
+}
+Turn working(const Id &id, std::string answer = {})
+{
+    Turn turn{.id = id, .request = {chat::Words{"Oi"}}};
+    turn.answer = std::move(answer);
+    return turn;
+}
+
+TEST_CASE("The page gets the whole state of the chat, by asking and by the event", "[chat]")
+{
+    // The same state is shown in contract/README.md.
+    const std::string expected =
+        R"({"agent":"claude","agents":[{"agent":"claude","ready":true},{"agent":"codex","problem":{"actions":["checkAgents"],"hint":"Instale o Codex e verifique de novo.","text":"O Codex não está instalado."},"ready":false}],"askFirst":true,"blocked":"Responda à proposta antes de pedir outra coisa.",)"
+        R"("turns":[{"answer":"Feito.","changes":[{"after":"2º lugar","before":"3º lugar","what":"Pulso"}],"heard":"Você vai ouvir na próxima troca.","id":"t1","request":[{"kind":"text","text":"Sobe "},{"id":"s4","kind":"song","name":"Pulso"}],"state":"done","undoBlocked":"Você mudou outra coisa depois."},)"
+        R"({"answer":"","changes":[{"what":"Passa para a próxima música"}],"id":"t2","proposalId":"p1","question":"A troca já começou. Vale para a próxima?","request":[{"kind":"text","text":"Alonga "},{"fromId":"s1","kind":"transition","name":"Maré → Lume","toId":"s2"}],"state":"proposed"}],)"
+        R"("warning":{"resetsAt":"2026-12-24T21:30:00Z","text":"O limite de uso do seu plano do Claude está perto do fim."}})";
+    FakeChat fake;
+    Session session(&fake);
+    CHECK(withoutRevision(session.read()) == R"({"agents":[],"askFirst":false,"turns":[]})");
+
+    auto &now = fake.current;
+    now.agents = {
+        {chat::Agent::Claude, true},
+        {chat::Agent::Codex, false,
+         chat::Problem{
+             "O Codex não está instalado.", "Instale o Codex e verifique de novo.", {}, {Action::CheckAgents}}}};
+    now.agent = chat::Agent::Claude;
+    now.askFirst = true;
+    now.blocked = "Responda à proposta antes de pedir outra coisa.";
+    now.warning = chat::Warning{"O limite de uso do seu plano do Claude está perto do fim.", "2026-12-24T21:30:00Z"};
+    Turn done{
+        .id = "t1", .request = {chat::Words{"Sobe "}, chat::SongMention{"s4", "Pulso"}}, .state = Turn::State::Done};
+    done.answer = "Feito.";
+    done.changes = {{"Pulso", "3º lugar", "2º lugar"}};
+    done.heard = "Você vai ouvir na próxima troca.";
+    done.undoBlocked = "Você mudou outra coisa depois.";
+    Turn late{.id = "t2",
+              .request = {chat::Words{"Alonga "}, chat::TransitionMention{"s1", "s2", "Maré → Lume"}},
+              .state = Turn::State::Proposed};
+    late.proposal = "p1";
+    late.question = "A troca já começou. Vale para a próxima?";
+    late.changes = {{"Passa para a próxima música", {}, {}}};
+    now.turns = {done, late};
+
+    const auto [name, event] = session.hear();
+    CHECK(name == "chatChanged");
+    CHECK(withoutRevision(event) == expected);
+    const auto asked = session.read();
+    CHECK(withoutRevision(asked) == expected);
+    CHECK(encode(asked["revision"]) == encode(event["revision"]));
+}
+
+TEST_CASE("The page tells every state of a request and what to do about each problem", "[chat]")
+{
+    FakeChat fake;
+    Session session(&fake);
+    using State = Turn::State;
+    for (const auto &[state, name] : {std::pair{State::Working, "working"}, std::pair{State::Proposed, "proposed"},
+                                      std::pair{State::Done, "done"}, std::pair{State::Undone, "undone"},
+                                      std::pair{State::Stopped, "stopped"}, std::pair{State::Declined, "declined"},
+                                      std::pair{State::Conflict, "conflict"}, std::pair{State::Failed, "failed"}})
+    {
+        auto turn = working("t");
+        turn.state = state;
+        fake.current.turns = {turn};
+        CHECK(session.read()["turns"].array()[0]["state"].str() == name);
+    }
+
+    auto turn = working("t");
+    turn.activity = "Conferindo a fila";
+    turn.retrying = chat::Warning{"O Claude Code está tentando de novo sozinho.", {}};
+    turn.problem =
+        chat::Problem{"Não deu.",
+                      {},
+                      "2026-12-24T21:30:00Z",
+                      {Action::SendAgain, Action::CheckAgents, Action::SwitchAgent, Action::NewConversation}};
+    fake.current.turns = {turn};
+    const auto sent = session.read()["turns"].array()[0];
+    CHECK(sent["activity"].str() == "Conferindo a fila");
+    CHECK(encode(sent["retrying"]) == R"({"text":"O Claude Code está tentando de novo sozinho."})");
+    CHECK(
+        encode(sent["problem"]) ==
+        R"({"actions":["sendAgain","checkAgents","switchAgent","newConversation"],"resetsAt":"2026-12-24T21:30:00Z","text":"Não deu."})");
+}
+
+TEST_CASE("The text of the AI arrives in pieces, without the conversation again", "[chat]")
+{
+    FakeChat fake;
+    Session session(&fake);
+    for (int i = 0; i < 200; ++i)
+    {
+        auto old = working(generateId(), std::string(500, 'a'));
+        old.state = Turn::State::Done;
+        fake.current.turns.push_back(old);
+    }
+    fake.current.turns.push_back(working("t"));
+    auto revision = session.hear().second["revision"].number();
+    CHECK_FALSE(encodeChat(session.services));
+
+    // An accented letter takes more than one byte, and it still arrives whole.
+    for (const std::string piece : {"Maré ", "já ", "está ", "na fila."})
+    {
+        fake.current.turns.back().answer += piece;
+        const auto [name, event] = session.hear();
+        CHECK(name == "chatText");
+        CHECK(event["turnId"].str() == "t");
+        CHECK(event["text"].str() == piece);
+        // Each piece only fits the state right before it, so the page notices when one is missing.
+        CHECK(event["revision"].number() == ++revision);
+        CHECK(encode(event).size() < 100);
+        CHECK_FALSE(encodeChat(session.services));
+    }
+    // A page that opens in the middle gets all of it, and the next piece fits what it got.
+    fake.current.turns.back().answer += " Vou";
+    const auto opened = session.read();
+    CHECK(opened["turns"].array().back()["answer"].str() == "Maré já está na fila. Vou");
+    CHECK_FALSE(encodeChat(session.services));
+    fake.current.turns.back().answer += " mudar.";
+    const auto [name, event] = session.hear();
+    CHECK(name == "chatText");
+    CHECK(event["text"].str() == " mudar.");
+    CHECK(event["revision"].number() == opened["revision"].number() + 1);
+
+    // What is not only more text goes whole: another state with the last words, and an answer that was written again.
+    fake.current.turns.back().answer += " Pronto.";
+    fake.current.turns.back().state = Turn::State::Done;
+    CHECK(session.hear().first == "chatChanged");
+    fake.current.turns.back().answer = "Outra coisa.";
+    CHECK(session.hear().first == "chatChanged");
+    fake.current.turns.clear();
+    CHECK(session.hear().first == "chatChanged");
+
+    // The page stays open when another session starts.
+    const auto last = session.read()["revision"].number();
+    FakeChat other;
+    Session next(&other);
+    CHECK(next.read()["revision"].number() > last);
+}
+
+TEST_CASE("Each request reaches the chat once and brings the new state, or the reason of the refusal", "[chat]")
+{
+    FakeChat fake;
+    Session session(&fake);
+    const auto check = [&](const std::string &action, const std::string &call) {
+        INFO(action);
+        fake.calls.clear();
+        const auto answer = session.ask(request(action));
+        INFO(encode(answer));
+        REQUIRE(answer["ok"].boolean());
+        CHECK(fake.calls == std::vector{call});
+        CHECK(answer["chat"]["blocked"].str() == call);
+    };
+    const std::vector<std::pair<std::string, std::string>> refusable{
+        {R"({"kind":"chooseAgent","agent":"claude"})", "choose claude"},
+        {R"({"kind":"chooseAgent","agent":"codex"})", "choose codex"},
+        {R"({"kind":"send","request":[{"kind":"text","text":"Troca "},{"kind":"song","id":"s3","name":"Pulso"},)"
+         R"({"kind":"text","text":" e\nalonga "},{"kind":"transition","fromId":"s1","toId":"s2","name":"Maré → Lume"}]})",
+         "send [Troca ] song s3=Pulso [ e\nalonga ] transition s1>s2=Maré → Lume"},
+        {R"({"kind":"sendAgain","turnId":"t"})", "again t"},
+        {R"({"kind":"stop","turnId":"t"})", "stop t"},
+        {R"({"kind":"accept","proposalId":"p"})", "accept p"},
+        {R"({"kind":"decline","turnId":"t"})", "decline t"},
+        {R"({"kind":"undo","turnId":"t"})", "undo t"},
+    };
+    for (const auto &[action, call] : refusable)
+        check(action, call);
+    check(R"({"kind":"checkAgents"})", "check");
+    check(R"({"kind":"setAskFirst","on":true})", "ask first");
+    check(R"({"kind":"setAskFirst","on":false})", "apply at once");
+    check(R"({"kind":"newConversation"})", "new");
+
+    fake.refusal = CommandError{ErrorCode::NotFound, "Esta proposta já mudou. Confira a nova."};
+    for (const auto &[action, call] : refusable)
+    {
+        INFO(action);
+        const auto answer = session.ask(request(action));
+        REQUIRE_FALSE(answer["ok"].boolean());
+        CHECK(answer["error"]["code"].str() == "NotFound");
+        CHECK(answer["error"]["message"].str() == fake.refusal->message);
+    }
+
+    // A mention without its id never leaves the page.
+    fake.calls.clear();
+    const auto nameless = session.ask(request(R"({"kind":"send","request":[{"kind":"song","name":"Pulso"}]})"));
+    REQUIRE_FALSE(nameless["ok"].boolean());
+    CHECK(nameless["error"]["path"].str() == "action.request[0].id");
+    CHECK(fake.calls.empty());
+    CHECK(session.bus.revision() == 0);
+}
+
+TEST_CASE("A request in conflict comes with its problem and does not hold the next one", "[chat]")
+{
+    FakeChat fake;
+    Session session(&fake);
+    auto turn = working("t");
+    turn.state = Turn::State::Conflict;
+    turn.changes = {{"Pulso", "3º lugar", "2º lugar"}};
+    turn.problem = chat::Problem{"Você mudou Pulso enquanto a IA trabalhava.", {}, {}, {Action::SendAgain}};
+    fake.current.turns = {turn};
+    const auto now = session.read();
+    CHECK_FALSE(now.object().contains("blocked"));
+    const auto sent = now["turns"].array()[0];
+    CHECK(sent["changes"].array().size() == 1);
+    CHECK(encode(sent["problem"]) ==
+          R"({"actions":["sendAgain"],"text":"Você mudou Pulso enquanto a IA trabalhava."})");
+    // The bridge does not judge: whoever implements the chat turns the old one into Declined.
+    REQUIRE(
+        session.ask(request(R"({"kind":"send","request":[{"kind":"text","text":"Outra coisa"}]})"))["ok"].boolean());
+    CHECK(fake.calls == std::vector<std::string>{"send [Outra coisa]"});
+}
+
+TEST_CASE("Without a chat, the page hears that there is none and the rest works", "[chat]")
+{
+    Session session(nullptr);
+    for (const std::string text : {std::string(R"({"op":"readChat"})"), request(R"({"kind":"newConversation"})")})
+    {
+        const auto answer = session.ask(text);
+        REQUIRE_FALSE(answer["ok"].boolean());
+        CHECK(answer["error"]["code"].str() == "Unavailable");
+    }
+    CHECK(session.ask(R"({"op":"readProject"})")["ok"].boolean());
+}
+} // namespace

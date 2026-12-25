@@ -3,6 +3,7 @@
 import { manySongs, scenes } from '../room/scenes'
 import type { RoomState } from '../room/state'
 import { open, pass, soon, type Expect } from './openRoom'
+import { next, playNow } from './testPlayNow'
 import { focusOn, pointer, press } from './testScreen'
 
 const project = { name: 'Fim de tarde', unsaved: false }
@@ -39,7 +40,7 @@ export async function testIcons(expect: Expect) {
   screen.show(calm)
 
   const all = ['Projeto', 'Abrir projeto', 'Salvar', 'Desfazer', 'Refazer', 'Adicionar músicas', 'Adicionar pasta',
-    'Remover Brisa', 'Remover Lume', 'Remover Pulso']
+    ...['Brisa', 'Lume', 'Pulso'].flatMap(song => [playNow(song), 'Remover ' + song])]
   const drawn = [header, queue].flatMap(buttons).filter(button => {
     const { width, height } = button.getBoundingClientRect(), picture = button.querySelector('svg')?.getBoundingClientRect()
     return !words(button) && width >= 34 && height >= 34 && picture && picture.width >= 16 && picture.height >= 16
@@ -100,9 +101,9 @@ export async function testIcons(expect: Expect) {
     await soon(() => !tips().length)
     expect(!tips().length, `${when}, no name is left on the screen`, shown())
   }
-  const tipOf = (name: string) => name.replace(/^(Remover) .*/, '$1')
+  const tipOf = (name: string) => name.replace(/^(Remover) .*/, '$1').replace(/^Tocar .* agora/, 'Tocar agora')
 
-  for (const name of [...all, 'Voltar ao começo', 'Pausar', 'Próxima']) {
+  for (const name of [...all, 'Voltar ao começo', 'Pausar', next]) {
     arrive(button(name))
     await tells(name, tipOf(name), 'with the keyboard')
   }

@@ -194,6 +194,9 @@ function startLoopbackTcpWorker() {
       }
     }
     const rl = createInterface({ input: socket, crlfDelay: Infinity })
+    // Reports the errors of the socket again. With nobody listening, a cut connection would end the bridge
+    // on the spot, before the cleanup below.
+    rl.on('error', () => {})
     const handleLine = createDispatcher(sendLine, () => {
       rl.close()
       socket.end()

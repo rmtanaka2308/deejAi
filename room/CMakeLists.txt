@@ -1,3 +1,3 @@
-add_library(room STATIC Changes.cpp Room.cpp SongSound.cpp Timeline.cpp)
+add_library(room STATIC Changes.cpp QueueEdits.cpp Room.cpp SongSound.cpp Timeline.cpp)
 target_include_directories(room PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}")
 target_link_libraries(room PUBLIC core PRIVATE mix)

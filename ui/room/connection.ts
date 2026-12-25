@@ -55,7 +55,7 @@ function toRequest(action: RoomAction): Request | undefined {
     case 'undo': case 'redo': case 'newProject': case 'openProject': case 'saveProject': case 'saveProjectAs':
       return { op: action.type }
     case 'answerSaveQuestion': return { op: action.type, answer: action.answer }
-    case 'play': case 'pause': case 'next': case 'addSongs': case 'addFolder': case 'addDragged':
+    case 'play': case 'pause': case 'next': case 'playSong': case 'addSongs': case 'addFolder': case 'addDragged':
     case 'moveSong': case 'removeSong': case 'retryNotice': case 'dismissNotice': {
       const { type, ...rest } = action
       return { op: 'room', action: { kind: type, ...rest } as RoomOperation }

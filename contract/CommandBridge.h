@@ -1,6 +1,8 @@
 #pragma once
+#include "ChatControl.h"
 #include "CommandBus.h"
 #include "JobManager.h"
+#include "Json.h"
 #include "ProjectControl.h"
 #include "RoomControl.h"
 #include "SongAnalyses.h"
@@ -24,6 +26,8 @@ struct BridgeServices
     SongAnalyses *analyses = nullptr;
     deejai::room::Control *room = nullptr;
     ProjectControl *project = nullptr;
+    // Without one, the page shows no chat.
+    chat::Control *chat = nullptr;
     // Opens the native file picker and calls back once on the message thread, with the
     // chosen absolute path in UTF-8 or nullopt when cancelled.
     std::function<void(std::function<void(std::optional<std::string>)>)> chooseMediaFile;
@@ -50,6 +54,14 @@ struct BridgeServices
         std::uint64_t revision = 0;
     };
     RoomSent roomSent;
+
+    // Kept by the bridge: the last state of the chat that left, and its number.
+    struct ChatSent
+    {
+        chat::State state;
+        std::uint64_t revision = 0;
+    };
+    ChatSent chatSent;
 
     using Reply = std::function<void(std::string)>;
     // Kept by the bridge. A late answer from a picker sees that the services are gone.
@@ -83,6 +95,8 @@ void projectReplaced(CommandBus &bus, BridgeServices &services);
 // A session may cache its immutable project ID to avoid copying every clip on each drag.
 std::string encodeChange(const CommandBus &bus, const ChangeEvent &event, std::string_view projectId = {});
 std::string encodeJob(const JobStatus &status);
+// A `SongAnalysis`, also for the tools of the AI.
+wire::Json encodeAnalysis(const Id &mediaId, const SongAnalyses::Status &status);
 // The `roomChanged` event, with the whole state of `services.room`, which must exist, and of the project. A state equal
 // to the last one keeps its number, so the page ignores it. The numbers grow for as long as the app runs, also from one
 // session to the next, because the page may stay open.
@@ -90,4 +104,17 @@ std::string encodeRoom(BridgeServices &services);
 // The `roomReading` event: how much of the file being read is done, for the state that left last. It goes apart because
 // it changes many times per second, and the state can have a hundred songs. Empty when there is nothing to say.
 std::string encodeRoomReading(BridgeServices &services);
+
+struct PageEvent
+{
+    // `chatChanged` or `chatText`.
+    std::string name;
+    std::string text;
+};
+// The smallest event that tells the page what changed in `services.chat`, which must exist, since the last one or the
+// last answer. A piece of the text of the AI goes alone, in `chatText`, because it comes many times per second and the
+// conversation can be long. Anything else is the whole state, in `chatChanged`. Nothing when nothing changed. Call it
+// at most twenty times per second, and only for a page that can hear it: one that was hidden gets all it missed at
+// once.
+std::optional<PageEvent> encodeChat(BridgeServices &services);
 } // namespace deejai

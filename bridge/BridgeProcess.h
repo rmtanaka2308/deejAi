@@ -1,5 +1,6 @@
 #pragma once
 
+#include <cstddef>
 #include <functional>
 #include <memory>
 #include <optional>
@@ -23,6 +24,9 @@ struct BridgeProcessConfig
     // on the message thread, which also draws the screen, and about a second is how long an app can stay
     // still before it looks stuck. A bridge usually leaves in well under a tenth of that.
     int stopTimeoutMs = 1000;
+    // How long the bridge may go without taking anything from what waits to be sent before it counts as
+    // crashed. It reads all the time, even while the agent works, so a healthy one never gets near this.
+    int stalledTimeoutMs = 10000;
 };
 
 // Hosts the TypeScript agent bridge in a separate OS process, outside the real-time audio thread.
@@ -45,8 +49,8 @@ class BridgeProcess
     // Starts the bridge process and waits until its local loopback channel is authenticated.
     // From the monitor thread (for example a crash callback without a MessageManager), start() and
     // restart() return false immediately, while stop() requests a stop and defers cleanup.
-    // Returns false if it cannot open. When the system refuses to tie the bridge to the app, the reason
-    // also arrives as an error event and stays in lastCrash().
+    // Returns false if it cannot open. When a file is missing or the system refuses to tie the bridge to the
+    // app, the reason also arrives as an error event and stays in lastCrash().
     bool start();
     // Stops any existing process and starts a fresh bridge process.
     bool restart();
@@ -54,7 +58,15 @@ class BridgeProcess
     // on in the background, so the object may be destroyed right away.
     void stop();
 
-    // Sends one newline-delimited JSON request to the bridge worker.
+    // The most that may wait for the bridge to read. The largest request is a prompt, and the longest text
+    // the agents accept, about a million tokens, takes some 4 MB. This holds twice that.
+    static constexpr std::size_t maxWaitingBytes = 8 * 1024 * 1024;
+
+    // Queues one newline-delimited JSON request and returns at once, whatever the bridge is doing. Lines
+    // arrive whole and in order.
+    // Returns false if the line was refused: the bridge is not running or, while isRunning(), what already
+    // waits leaves no room for it. If an accepted line cannot be handed over, the crash callback and event
+    // follow, unless stop() discarded it. Only the reply of the bridge tells that it read the line.
     bool sendLine(const std::string &jsonLine);
 
     bool isRunning() const noexcept;

@@ -1,7 +1,7 @@
 import { expect, it } from 'vitest'
 import { scenes } from './scenes'
 import type { RoomState } from './state'
-import { show } from './testing'
+import { next, playNow, show } from './testing'
 
 // The buttons drawn as icons (#243). How their names show up is in selfTest/testIcons.ts, which needs a real page.
 
@@ -11,8 +11,9 @@ const calm: RoomState = { ...scenes.first.state, project }
 const names = (state: RoomState) => show(state).names
 
 it('has only the buttons that work, in the order of the approved design', () => {
-  const player = ['Voltar ao começo', 'Pausar', 'Próxima']
-  const queue = ['Adicionar músicas', 'Adicionar pasta', 'Remover Brisa', 'Remover Lume', 'Remover Pulso']
+  const player = ['Voltar ao começo', 'Pausar', next]
+  const queue = ['Adicionar músicas', 'Adicionar pasta',
+    ...['Brisa', 'Lume', 'Pulso'].flatMap(song => [playNow(song), 'Remover ' + song])]
   expect(names(calm))
     .toEqual(['Projeto', 'Novo projeto', 'Salvar como…', 'Abrir projeto', 'Salvar', 'Desfazer', 'Refazer', ...player, ...queue])
   expect(names({ ...calm, project: undefined })).toEqual(['Desfazer', 'Refazer', ...player, ...queue])
