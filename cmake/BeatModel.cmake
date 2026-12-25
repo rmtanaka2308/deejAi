@@ -13,8 +13,8 @@ else()
     if(deejai_downloads)
         deejai_cached_download(beat_source "${beat_source}" ${beat_hash} beat_this_final0.onnx)
         file(COPY_FILE "${beat_source}" "${beat_model}" ONLY_IF_DIFFERENT)
-        return()
+    else()
+        file(DOWNLOAD "${beat_source}"
+            "${beat_model}" EXPECTED_HASH "SHA256=${beat_hash}" TLS_VERIFY ON)
     endif()
-    file(DOWNLOAD "${beat_source}"
-        "${beat_model}" EXPECTED_HASH "SHA256=${beat_hash}" TLS_VERIFY ON)
 endif()
