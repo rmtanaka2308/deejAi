@@ -1,6 +1,8 @@
 // Acceptance tests for F1-27, part 1: the session plays the project through the contract. Then those for F1-17, part 2:
 // the songs that play at another speed are prepared and heard by themselves. At last, those for saving (RF-01, #29),
-// for closing without losing the mix (RNF-07, #214) and for changing projects (RF-01, #117).
+// for closing without losing the mix (RNF-07, #214) and for changing projects (RF-01, #117), also with a mix on the
+// beat (#70).
+#include "AnalysisCache.h"
 #include "CommandBridge.h"
 #include "ImportJob.h"
 #include "Json.h"
@@ -12,7 +14,10 @@
 #include "ProjectSaver.h"
 #include "ProjectStretches.h"
 #include "Room.h"
+#include "Sha256.h"
 #include "TestDevice.h"
+#include "TestMusic.h"
+#include "Timeline.h"
 #include <algorithm>
 #include <atomic>
 #include <catch2/catch_message.hpp>
@@ -21,6 +26,7 @@
 #include <chrono>
 #include <cmath>
 #include <juce_audio_formats/juce_audio_formats.h>
+#include <map>
 #include <numbers>
 #include <optional>
 #include <thread>
@@ -70,6 +76,11 @@ template <class Pred> bool waitUntil(Pred &&pred, int timeoutMs = 10000)
 fs::path toPath(const juce::File &file)
 {
     return media::detail::utf8ToPath(file.getFullPathName().toStdString());
+}
+
+juce::File toFile(const fs::path &path)
+{
+    return juce::File(juce::String::fromUTF8(media::detail::pathToUtf8(path).c_str()));
 }
 
 void writeWav(const juce::File &file, const juce::AudioBuffer<float> &buffer)
@@ -129,6 +140,11 @@ struct Session
     std::unique_ptr<media::ProjectStretches> stretches;
     juce::TimedCallback stretchClock{[this] { stretches->update(playback->status().sample); }};
     std::unique_ptr<room::Room> room;
+    // Whether the next Sala changes songs on the beat, like the one of the app.
+    bool followsBeat = false;
+    // What the analysis finds in each of these files, by name, because the tests have no model. It goes to the cache of
+    // the project, where the app looks first, also when the project is opened again.
+    std::map<std::string, media::AudioAnalysis> tunes;
     // What the page receives without asking.
     std::vector<Json> roomEvents;
     bool roomChanged = false;
@@ -216,11 +232,20 @@ struct Session
                 return analyses->prepare(*analyze);
             if (const auto *stretch = std::get_if<StretchJob>(&request))
                 return stretches->prepare(*stretch);
-            auto prepared = media::prepareImportJob(request, current, project->files().directory());
+            const auto directory = project->files().directory();
+            auto prepared = media::prepareImportJob(request, current, directory);
+            std::optional<media::AudioAnalysis> tune;
+            if (const auto *import = std::get_if<ImportJob>(&request))
+                if (const auto known =
+                        tunes.find(media::detail::pathToUtf8(media::detail::utf8ToPath(import->path).filename()));
+                    known != tunes.end())
+                    tune = known->second;
             // Nobody hears a constant level, so its loudness says nothing about its volume.
             if (auto *job = std::get_if<JobDefinition>(&prepared))
-                job->run = [this, read = std::move(job->run)](JobContext &context) {
+                job->run = [this, directory, tune, read = std::move(job->run)](JobContext &context) {
                     auto outcome = read(context);
+                    if (const auto *done = std::get_if<JobSuccess>(&outcome); done && tune)
+                        keepAnalysis(directory, std::get<ImportResult>(done->result).mediaId, *tune);
                     while (holdReading && (slowDisk || !context.cancelRequested()))
                         std::this_thread::sleep_for(std::chrono::milliseconds(1));
                     if (auto *done = std::get_if<JobSuccess>(&outcome))
@@ -240,6 +265,16 @@ struct Session
         jobs = std::make_unique<JobManager>(bus(), std::move(options));
         services.jobs = jobs.get();
         startProject(withDevice);
+    }
+    // Runs on the thread of the job. If it fails, the analysis fails too, and the test notices.
+    static void keepAnalysis(const fs::path &directory, const Id &media, media::AudioAnalysis analysis)
+    {
+        juce::MemoryBlock wav;
+        toFile(directory / "media" / (media + ".wav")).loadFileAsData(wav);
+        media::detail::Sha256 hash;
+        hash.update(wav.getData(), wav.getSize());
+        analysis.audioSha256 = hash.hexDigest();
+        media::detail::saveAnalysis(directory / "cache" / "analise", analysis, {});
     }
     // Everything that uses the open project.
     void startProject(bool withDevice = true)
@@ -328,7 +363,13 @@ struct Session
     }
     void openRoom()
     {
-        room = std::make_unique<room::Room>(bus(), *jobs, *playback, *analyses, [this] { roomChanged = true; });
+        room::Rhythm rhythm;
+        if (followsBeat)
+            rhythm = {[this](const Id &media) { return analyses->find(media); },
+                      [this](const Id &media, double speed) { return stretches->find(media, speed) != nullptr; }};
+        room = std::make_unique<room::Room>(
+            bus(), *jobs, *playback, *analyses, [this] { roomChanged = true; }, std::function<void()>{},
+            std::move(rhythm));
         services.room = room.get();
         services.reviewHistory = [this](const auto &current, const auto &proposed) {
             return room->review(current, proposed);
@@ -2527,5 +2568,213 @@ TEST_CASE("A project in a folder that is too long does not open on Windows, wher
     CHECK(session.project->projectDirectory() == fits);
     session.playFrom(0);
     CHECK(session.heardOnly(levelB));
+}
+
+// A Sala that changes songs on the beat, as in the app (#70).
+struct OnBeat : Changing
+{
+    using Sound = PlaybackEngine::StereoBuffer;
+
+    OnBeat()
+    {
+        followsBeat = true;
+        openRoom();
+    }
+    // Two tones without a common period, so that no two places are alike. The low one shows the bass of each change.
+    void addMusic(const std::string &name, double bpm, int beats, double hz)
+    {
+        const auto &tune = tunes[name + ".wav"] = mix::test::music(name, bpm, "8A", mix::test::Beat::Steady, beats);
+        juce::AudioBuffer<float> audio(2, int(tune.durationSamples));
+        constexpr double turn = 2 * std::numbers::pi / rate;
+        for (int i = 0; i < audio.getNumSamples(); ++i)
+            for (int ch = 0; ch < 2; ++ch)
+                audio.setSample(ch, i, float(0.07 * std::sin(turn * hz * i) + 0.03 * std::sin(turn * 47.57 * i)));
+        const auto file = child("input").getChildFile(name + ".wav");
+        writeWav(file, audio);
+        room->add({file.getFullPathName().toStdString()});
+    }
+    std::vector<room::PlacedSong> songs() const
+    {
+        return room::readTimeline(bus().snapshot()).songs;
+    }
+    // Until every analysis ended, every file at another speed is ready and the app has nothing else to do by itself.
+    void settle(std::size_t count)
+    {
+        REQUIRE(waitUntil(
+            [&] {
+                turn();
+                const auto all = songs();
+                return all.size() == count && std::ranges::all_of(all, [&](const room::PlacedSong &song) {
+                           return analyses->find(song.clip.mediaId) &&
+                                  (song.clip.speed == 1 || stretches->find(song.clip.mediaId, song.clip.speed));
+                       });
+            },
+            60000));
+        finishJobs();
+        turns(20);
+    }
+    // One line for each song, to read when a test fails.
+    std::string mix() const
+    {
+        std::string text;
+        for (const auto &song : songs())
+        {
+            text += song.name + ": " + std::to_string(double(song.start) / rate) + " s to " +
+                    std::to_string(double(song.end) / rate) + " s, speed " + std::to_string(song.clip.speed);
+            if (song.transition)
+                text += ", change " + std::to_string(int(song.transition->type)) + " in " +
+                        std::to_string(song.transition->lengthBeats) + " beats";
+            text += "\n";
+        }
+        return text;
+    }
+    // The whole mix, without moving the playback: going back to before a Next takes it back.
+    Sound sound() const
+    {
+        PlaybackEngine engine([this](const std::string &path) { return project->files().find(path); }, block,
+                              [this](const Id &media, double speed) -> std::optional<StretchedFile> {
+                                  auto file = stretches->find(media, speed);
+                                  return file ? std::optional(StretchedFile{file->path, file}) : std::nullopt;
+                              });
+        engine.apply(bus().snapshot());
+        for (const auto &file : engine.stretched())
+            REQUIRE(file.status == MediaStatus::ready);
+        return engine.render(0, int(songs().back().end));
+    }
+    // Another day, without the files at another speed. `recover` is what the person answers about a newer copy.
+    void openAgain(const char *name, bool recover = false)
+    {
+        endDay();
+        const auto cache = child(name).getChildFile("cache/velocidade");
+        cache.deleteRecursively();
+        REQUIRE_FALSE(cache.exists());
+        REQUIRE(child("project").createDirectory());
+        project = createProject(toPath(child(name)));
+        REQUIRE(project->newerBackup().has_value() == recover);
+        if (recover)
+        {
+            const auto opened = project->openBackup(fs::path(project->newerBackup()->path));
+            INFO((opened.error ? opened.error->message : ""));
+            REQUIRE(opened.ok);
+            REQUIRE(opened.missingMedia.empty());
+        }
+        open();
+        openRoom();
+        for (const auto &song : songs())
+        {
+            REQUIRE_FALSE(analyses->find(song.clip.mediaId));
+            REQUIRE_FALSE(stretches->find(song.clip.mediaId, song.clip.speed));
+        }
+    }
+};
+
+// Every sample. The curves and speeds are saved exactly and the same input is stretched to the same samples, so only
+// the float sums of the engine may differ, by much less than this. One sample out of place changes these songs by up to
+// 0.004.
+void requireSame(const OnBeat::Sound &now, const OnBeat::Sound &before)
+{
+    for (std::size_t ch = 0; ch < 2; ++ch)
+    {
+        REQUIRE(now[ch].size() == before[ch].size());
+        for (std::size_t i = 0; i < now[ch].size(); ++i)
+            if (std::abs(now[ch][i] - before[ch][i]) > 0.00001f)
+                FAIL("Sample " << i << " of channel " << ch << " was " << before[ch][i] << " and is " << now[ch][i]);
+    }
+}
+
+TEST_CASE("A mix at two speeds is the same after it is saved, opened without its cache and recovered from a copy",
+          "[rhythm]")
+{
+    OnBeat session;
+    session.addMusic("one", 120, 32, 330);
+    session.addMusic("two", 124, 32, 440);
+    session.addMusic("far", 90, 16, 550);
+    session.settle(3);
+    const auto songs = session.songs();
+    INFO(session.mix());
+    REQUIRE(songs[0].transition);
+    REQUIRE(songs[0].transition->type == TransitionType::BassSwap);
+    REQUIRE(songs[1].clip.speed != 1);
+    REQUIRE(songs[1].transition);
+    REQUIRE(songs[1].transition->type == TransitionType::Fade);
+    REQUIRE(songs[2].clip.speed == 1);
+
+    session.chosen = toPath(session.child("Fim de tarde"));
+    REQUIRE(session.save("saveProject")["ok"].boolean());
+    const auto saved = session.bus().snapshot();
+    const auto savedSound = session.sound();
+    session.openAgain("Fim de tarde");
+    session.settle(3);
+    CHECK(session.bus().snapshot() == saved);
+    CHECK_FALSE(session.project->hasUnsavedChanges());
+    requireSame(session.sound(), savedSound);
+
+    // The app ends before the person saves this, and only the automatic copy has it.
+    REQUIRE(session.bus().execute(SetVolumeCommand{songs[1].trackId, -6}).ok);
+    makeBackup(session);
+    const auto copied = session.bus().snapshot();
+    const auto copiedSound = session.sound();
+    session.openAgain("Fim de tarde", true);
+    session.settle(3);
+    CHECK(session.bus().snapshot() == copied);
+    CHECK(session.bus().snapshot() != saved);
+    requireSame(session.sound(), copiedSound);
+}
+
+// ADR 0009, part 4: a saved mix does not change by itself.
+TEST_CASE("A song that gave way sooner still does when the saved mix is opened again", "[gaveWay]")
+{
+    enum class Asked
+    {
+        Next,
+        NextAtOnce,
+        SongAtOnce
+    };
+    const auto asked = GENERATE(Asked::Next, Asked::NextAtOnce, Asked::SongAtOnce);
+    INFO((asked == Asked::Next         ? "Next, on the bar"
+          : asked == Asked::NextAtOnce ? "Next, with a cut"
+                                       : "A song of the queue, with a cut"));
+    OnBeat session;
+    session.addMusic("one", 120, 48, 330);
+    session.addMusic("two", 124, 32, 440);
+    session.addMusic("three", 118, 32, 550);
+    session.settle(3);
+    const auto whole = session.songs()[0].end;
+    session.playFrom(5);
+    const auto third = session.songs()[2].entryId;
+    REQUIRE_FALSE((asked == Asked::SongAtOnce ? session.room->playSong(third, room::SongChange::Cut)
+                                              : session.room->next(asked == Asked::Next ? room::SongChange::Transition
+                                                                                        : room::SongChange::Cut)));
+    // Until the other song plays alone.
+    const std::string entered = asked == Asked::SongAtOnce ? "three" : "two";
+    REQUIRE(waitUntil(
+        [&] {
+            for (int i = 0; i < 4; ++i)
+                session.deliver();
+            session.turn();
+            const auto playing = session.room->state().playback;
+            return playing && playing->song.name == entered && !playing->mix;
+        },
+        30000));
+    REQUIRE_FALSE(session.room->pause());
+    session.settle(3);
+    REQUIRE(session.songs()[0].end < 14 * rate);
+    REQUIRE(whole > 20 * rate);
+
+    session.chosen = toPath(session.child("Fim de tarde"));
+    REQUIRE(session.save("saveProject")["ok"].boolean());
+    const auto saved = session.bus().snapshot();
+    const auto mix = session.mix();
+    const auto sound = session.sound();
+    session.openAgain("Fim de tarde");
+    // Before any analysis ends.
+    session.room->update();
+    CHECK(session.mix() == mix);
+    CHECK(session.bus().snapshot() == saved);
+    session.settle(3);
+    CHECK(session.mix() == mix);
+    CHECK(session.bus().snapshot() == saved);
+    CHECK_FALSE(session.project->hasUnsavedChanges());
+    requireSame(session.sound(), sound);
 }
 } // namespace

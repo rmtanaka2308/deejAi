@@ -31,7 +31,7 @@ endif()
 
 # The session as the app assembles it: bridge, import jobs and playback on a simulated device.
 add_executable(session_tests SessionTests.cpp StretchedSongTests.cpp)
-target_link_libraries(session_tests PRIVATE contract room deejai_media audio deejai_project_saver deejai_tracktion
+target_link_libraries(session_tests PRIVATE contract room mix deejai_media audio deejai_project_saver deejai_tracktion
     Catch2::Catch2WithMain)
 add_test(NAME session.acceptance COMMAND session_tests "[session]")
 set_tests_properties(session.acceptance PROPERTIES TIMEOUT 90)
@@ -45,7 +45,11 @@ add_test(NAME session.backup COMMAND session_tests "[backup]")
 add_test(NAME session.close COMMAND session_tests "[close]")
 add_test(NAME session.longPath COMMAND session_tests "[longPath]")
 add_test(NAME session.open COMMAND session_tests "[open]")
+add_test(NAME session.rhythm COMMAND session_tests "[rhythm]")
+add_test(NAME session.gaveWay COMMAND session_tests "[gaveWay]")
 set_tests_properties(session.save session.backup session.close session.longPath session.open PROPERTIES TIMEOUT 120)
+# They render whole mixes, which takes long in Debug.
+set_tests_properties(session.rhythm session.gaveWay PROPERTIES TIMEOUT 300)
 
 # The Sala on top of the same session: files from the disk in, sound of a simulated device out.
 add_executable(room_tests RoomTests.cpp RoomRandomTests.cpp RoomTimelineTests.cpp)
