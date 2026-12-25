@@ -1,12 +1,14 @@
 import { Pause, Play, SkipBack, SkipForward } from 'lucide-react'
 import { useEffect, useId, useRef } from 'react'
 import { createBars, type Scene } from './bars'
+import { ChangeButton } from './ChangeButton'
 import { IconButton } from './IconButton'
 import { seekWaits } from './rules'
 import { clock, longTransition, seconds } from './texts'
 import type { Playback, RoomAction, RoomState } from './state'
 import { songColors } from './songColors'
 import { useSeek } from './useSeek'
+import type { SongPress } from './useSongChange'
 
 function status({ state, mix }: Playback) {
   if (mix) return (state === 'paused' ? 'Troca em pausa' : 'Trocando') + ' · faltam ' +
@@ -18,7 +20,7 @@ function Preparing({ playback, queue }: Pick<RoomState, 'playback' | 'queue'>) {
   const songs = playback ? 1 : 0
   return <>
     <h2 className="title">Preparando {queue.filter(s => s.ready).length + songs} de {queue.length + songs} músicas…</h2>
-    {/* Back to the approved text about the beat when the songs change in time with it (PR 6 of ADR 0010). */}
+    {/* The approved text was about the beat, but a song is ready when its file is read, and its beat is found later. */}
     <p className="spoken">Estamos lendo os arquivos.{playback && ` ${playback.song.name} já pode tocar.`}</p>
   </>
 }
@@ -48,8 +50,11 @@ function Bars(scene: Scene) {
   return <canvas ref={canvas} aria-hidden="true" />
 }
 
-export function Player({ playback, queue, blocked, levels, act }: Pick<RoomState, 'playback' | 'queue' | 'blocked'> & {
+export function Player({ playback, queue, blocked, levels, coming, change, act }: Pick<RoomState, 'playback' | 'queue' | 'blocked'> & {
   levels?: Scene['levels'], act: (action: RoomAction) => void
+  /** The change to the next song is about to start. */
+  coming: boolean
+  change: (press: SongPress) => void
 }) {
   const started = playback && (playback.state !== 'stopped' || queue.every(s => s.ready)) ? playback : undefined
   const mix = started?.mix, next = queue[0]
@@ -75,7 +80,7 @@ export function Player({ playback, queue, blocked, levels, act }: Pick<RoomState
         onClick={() => act({ type: 'seek', songId: started.song.id, seconds: 0 })} />}
       <IconButton name={verb} icon={action === 'play' ? Play : Pause} className="primary round" blocked={cannotPlay} reasonId={whyPlay}
         onClick={() => act({ type: action })} />
-      {started && <IconButton name="Próxima" icon={SkipForward} blocked={blocked.next} onClick={() => act({ type: 'next', change: 'transition' })} />}
+      {started && <ChangeButton name="Próxima" icon={SkipForward} blocked={blocked.next} coming={coming} change={change} />}
     </div>
     {started && !mix && <div className="next">
       <small>A seguir</small>

@@ -4,9 +4,10 @@ import { Header } from './Header'
 import { Notices } from './Notices'
 import { Player } from './Player'
 import { AddSongs, Queue } from './Queue'
-import { announcement, queueSuggestion, screenKey } from './rules'
+import { announcement, changeIsComing, queueSuggestion, screenKey } from './rules'
 import type { RoomAction, RoomState } from './state'
 import { Tip } from './Tip'
+import { useSongChange } from './useSongChange'
 import './room.css'
 
 /**
@@ -18,6 +19,9 @@ export function Room({ state, act, levels }: { state: RoomState, act: (action: R
   const [spoken, setSpoken] = useState('')
   // Readers skip a text equal to the last one, so a repeated one gains an invisible difference.
   const say = useCallback((text: string) => setSpoken(last => last === text ? text + '\u00a0' : text), [])
+
+  const change = useSongChange(state, act, say)
+  const coming = changeIsComing(state)
 
   const before = useRef(state)
   useEffect(() => {
@@ -54,10 +58,11 @@ export function Room({ state, act, levels }: { state: RoomState, act: (action: R
       <p>Arraste arquivos ou uma pasta para cá. A Sala {automaticOrder && 'escolhe a ordem e '}mistura as músicas.</p>
       <div className="row"><AddSongs act={act} /></div>
     </section> : <>
-      <Player playback={playback} queue={queue} blocked={blocked} levels={levels} act={act} />
+      <Player playback={playback} queue={queue} blocked={blocked} levels={levels} coming={coming} change={change} act={act} />
       <Queue queue={queue} played={played} notices={notices} canUndo={canUndo}
         counting={!!playback && playback.state !== 'stopped'} automaticOrder={automaticOrder}
-        suggestionsOn={suggestionsOn} suggestion={queueSuggestion(state)} editor={editor} act={act} say={say} />
+        suggestionsOn={suggestionsOn} suggestion={queueSuggestion(state)} editor={editor}
+        coming={coming} change={change} act={act} say={say} />
     </>}
     <p className="spoken" role="status">{spoken}</p>
     <Tip />
