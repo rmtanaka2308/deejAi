@@ -39,7 +39,7 @@ run_build_and_tests() {
       cmake --preset linux-debug
       local tests=(ctest --preset linux-debug)
       if [ -n "${DEEJAI_TEST_FILTER:-}" ]; then
-        cmake -DBUILD_DIR="$PWD/out/ld" "-DFILTER=$DEEJAI_TEST_FILTER" -P cmake/BuildForTests.cmake
+        cmake -DBUILD_DIR="$PWD/out/ld" -P cmake/BuildForTests.cmake
         tests+=(--no-tests=error -R "$DEEJAI_TEST_FILTER")
       else
         cmake --build --preset linux-debug --parallel 4

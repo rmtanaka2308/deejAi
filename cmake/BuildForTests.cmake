@@ -1,10 +1,16 @@
 # Builds only the programs the chosen tests run, for scripts/check.sh --so.
-# Usage: cmake -DBUILD_DIR=<configured folder> -DFILTER=<regex on test names> -P BuildForTests.cmake
+# Usage: cmake -DBUILD_DIR=<configured folder> -P BuildForTests.cmake
+# The regex on test names comes from the DEEJAI_TEST_FILTER environment variable. As an argument, one ending in a
+# backslash would escape its closing quote on Windows, swallow the -P and configure the project in the source folder.
 #
 # It reads the CTestTestfile.cmake files instead of asking ctest, because ctest hides the command of a test whose
 # program does not exist yet. When a test does not say what it needs, everything is built, as before.
 cmake_minimum_required(VERSION 3.25)
 cmake_path(SET build_dir NORMALIZE "${BUILD_DIR}")
+set(FILTER "$ENV{DEEJAI_TEST_FILTER}")
+if(FILTER STREQUAL "")
+    message(FATAL_ERROR "DEEJAI_TEST_FILTER está vazia")
+endif()
 
 set(found 0)
 set(everything FALSE)
@@ -28,8 +34,8 @@ macro(add_test test_name test_command)
             list(APPEND needed "${program}")
         elseif("${test_name}" STREQUAL "ui.bridge")
             list(APPEND needed ui/stamps/types)
-        elseif(NOT "${test_name}" MATCHES "^(bridge[.]acceptance|build[.]juce_unique)$")
-            # The two above use only the source or the build rules.
+        elseif(NOT "${test_name}" MATCHES "^(bridge[.](acceptance|errors)|contract[.](generated|generator)|build[.]juce_unique)$")
+            # The ones above use only the source or the build rules.
             message(STATUS "${test_name} não diz do que precisa; compilando tudo.")
             set(everything TRUE)
         endif()

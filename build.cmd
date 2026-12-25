@@ -32,7 +32,7 @@ set "preset=windows-%config%"
 cmake --preset %preset% || exit /b 1
 rem scripts/check.sh --so sets this to build and run only some tests. A filter that matches nothing is an error.
 if defined DEEJAI_TEST_FILTER (
-    cmake -DBUILD_DIR="%~dp0out\w%config:~0,1%" "-DFILTER=%DEEJAI_TEST_FILTER%" -P cmake\BuildForTests.cmake || exit /b 1
+    cmake -DBUILD_DIR="%~dp0out\w%config:~0,1%" -P cmake\BuildForTests.cmake || exit /b 1
     echo PARCIAL: DEEJAI_TEST_FILTER esta definida, so parte dos testes vai rodar.
     ctest --preset %preset% --no-tests=error -R "%DEEJAI_TEST_FILTER%" || exit /b 1
 ) else (
