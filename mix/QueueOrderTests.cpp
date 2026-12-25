@@ -1,8 +1,10 @@
-// Acceptance tests of the order of the queue (F1-19). Songs are described by speed, Camelot key and energy, and the
-// expected orders follow from the rules in QueueOrder.h.
+// Acceptance tests of the order of the queue (F1-19) and of the next song to suggest (F1-26). Songs are described by
+// speed, Camelot key and energy, and the expected orders follow from the rules in QueueOrder.h.
 #include "QueueOrder.h"
 
+#include "TestMusic.h"
 #include "Transition.h"
+#include "TransitionChoices.h"
 
 #include <catch2/catch_test_macros.hpp>
 #include <catch2/matchers/catch_matchers_floating_point.hpp>
@@ -150,6 +152,89 @@ Queue randomQueue(std::mt19937 &random, int size)
         queue.songs.push_back(next);
     }
     return queue;
+}
+
+// The queue after the person accepts a suggestion: that song goes to the front and the others keep their order.
+Queue withNext(Queue queue, std::string_view id)
+{
+    const auto next = std::ranges::find(queue.songs, id, &QueuedSong::id);
+    REQUIRE(next != queue.songs.end());
+    std::rotate(queue.songs.begin(), next, next + 1);
+    return queue;
+}
+
+// What the queue costs exactly as it is, worked out again from the table of weights in mix/README.md. What the person
+// already sees does not count.
+double costOf(const Queue &queue)
+{
+    const OrderWeights weights;
+    const auto drop = [&](double db) {
+        const double beyond = std::max(0.0, db - weights.sharpDropDb);
+        return std::min(weights.maxDrop,
+                        weights.dropPerDb * (std::max(0.0, db) + (weights.sharpDropFactor - 1) * beyond));
+    };
+    const auto *before = queue.playing && queue.playing->traits ? &*queue.playing->traits : nullptr;
+    double weakest = before ? before->energyDbfs : 0;
+    for (const auto &next : queue.songs)
+        weakest = std::min(weakest, next.traits ? next.traits->energyDbfs : 0);
+    auto group = before ? before->bpm : std::nullopt;
+    if (group && queue.playing->groupBpm)
+        group = queue.playing->groupBpm;
+
+    double cost = 0;
+    for (std::size_t place = 0; place < queue.songs.size(); ++place)
+    {
+        const auto *next = queue.songs[place].traits ? &*queue.songs[place].traits : nullptr;
+        const auto bpm = next ? next->bpm : std::nullopt;
+        // How far it is from the speed of the group, in octaves. Half and double count as equal.
+        double octaves = group && bpm ? std::log2(*group / *bpm) : 0;
+        octaves -= std::round(octaves);
+        const double speed = std::exp2(octaves);
+        bool together = false;
+        if (place == 0 && !queue.playing)
+            cost += next ? drop(next->energyDbfs - weakest) : weights.groupChange;
+        else if (!before || !next)
+            cost += weights.groupChange;
+        else
+        {
+            const double key = !before->key || !next->key                                ? weights.keyUnknown
+                               : deejai::media::keysCompatible(*before->key, *next->key) ? 0
+                                                                                         : weights.keyClash;
+            cost += drop(before->energyDbfs - next->energyDbfs);
+            const bool beats = before->bpm && bpm;
+            together = beats && speed >= 0.94 && speed <= 1.06 && std::abs(std::log(*before->bpm / *bpm)) < std::log(3);
+            if (together)
+                cost += key + weights.stretch * std::pow((speed - 1) / 0.06, 2);
+            else
+                cost += weights.groupChange + (beats ? 0 : key);
+        }
+        if (!together)
+        {
+            cost += weights.speedJump * std::abs(octaves) / 0.5;
+            group = bpm;
+        }
+        // The closest time that the same music played before, with the song that plays right before the queue.
+        for (int others = 0; next && others < weights.repeatGap && others <= static_cast<int>(place); ++others)
+        {
+            const auto distance = static_cast<std::size_t>(others) + 1;
+            const auto &earlier = distance <= place ? queue.songs[place - distance].traits
+                                  : queue.playing   ? queue.playing->traits
+                                                    : std::nullopt;
+            if (earlier && earlier->audioSha256 == next->audioSha256)
+            {
+                cost += weights.repeat * (1 - static_cast<double>(others) / weights.repeatGap);
+                break;
+            }
+        }
+        before = next;
+    }
+    return cost;
+}
+
+std::string suggested(const Queue &queue, const OrderWeights &weights = {})
+{
+    const auto next = suggestNext(queue, weights);
+    return next ? next->id : "nothing";
 }
 } // namespace
 
@@ -505,6 +590,148 @@ TEST_CASE("The description of a music comes from its analysis", "[queueOrder]")
     CHECK_FALSE(traits.bpm);
 }
 
+TEST_CASE("The next song to suggest is close in speed and matches in key, and says why", "[queueOrder]")
+{
+    const auto next =
+        suggestNext({playing(124), {song("far", 90), song("clash", 125, "3B"), song("match", 126, "9A", -11)}});
+    REQUIRE(next);
+    CHECK(next->id == "match");
+    CHECK(next->reason.place == Place::Chosen);
+    CHECK(next->reason.meeting == Meeting::Together);
+    CHECK_THAT(next->reason.speed.value_or(0), WithinAbs(124.0 / 126, 1e-9));
+    CHECK(next->reason.key == KeyMatch::Compatible);
+    CHECK_THAT(next->reason.energyChangeDb.value_or(0), WithinAbs(1, 1e-9));
+
+    // Speed comes before key, and the reason does not hide that the keys clash.
+    const auto clash = suggestNext({playing(120), {song("far", 90), song("clash", 120, "2A")}});
+    REQUIRE(clash);
+    CHECK(clash->id == "clash");
+    CHECK(clash->reason.meeting == Meeting::Together);
+    CHECK(clash->reason.key == KeyMatch::Clashing);
+
+    // The song that plays is of 104 BPM, but its group is at 100. The limit counts from the group.
+    Queue grouped{playing(104), {song("a", 109), song("b", 95)}};
+    grouped.playing->groupBpm = 100;
+    const auto inGroup = suggestNext(grouped);
+    REQUIRE(inGroup);
+    CHECK(inGroup->id == "b");
+    CHECK_THAT(inGroup->reason.speed.value_or(0), WithinAbs(100.0 / 95, 1e-9));
+}
+
+TEST_CASE("Nothing is suggested without a good reason", "[queueOrder]")
+{
+    // Already good.
+    CHECK(suggested({playing(120), {song("a", 120, "8A"), song("b", 120, "9A"), song("c", 120, "10A")}}) == "nothing");
+    // A new queue would play b first, but a gain of 1.5 is not worth bothering the person.
+    const Queue drops{playing(120), {song("a", 120, "8A", -20), song("b", 120, "8A", -16)}};
+    CHECK(orderOf(drops) == "b a");
+    CHECK(suggested(drops) == "nothing");
+
+    // With b in between, no keys clash (15), but the energy falls from b to a: by 4 dB (4.5) or by 5 dB (6).
+    const auto bridge = [](double energy) {
+        return Queue{playing(120), {song("a", 120, "10A"), song("b", 120, "9A", energy)}};
+    };
+    CHECK(suggested(bridge(-8)) == "b");
+    CHECK(suggested(bridge(-7)) == "nothing");
+    // The limit is the weight, and a gain equal to it is enough. What the person already sees does not change it.
+    CHECK(suggested(bridge(-7), {.moveCost = 9}) == "b");
+    CHECK(suggested(bridge(-7), {.moveCost = 9.001}) == "nothing");
+    auto seen = bridge(-8);
+    seen.seen = 2;
+    CHECK(suggested(seen) == "b");
+
+    // A song that was not analyzed is never the one, and does not stop another from being suggested.
+    const QueuedSong waiting{"waiting", {}, false};
+    CHECK(suggested({playing(120), {song("far", 90), waiting}}) == "nothing");
+    CHECK(suggested({playing(120), {waiting, waiting}}) == "nothing");
+    CHECK(suggested({playing(120), {song("far", 90), waiting, song("near", 120)}}) == "near");
+    // Nor is one that has to stay where it is.
+    CHECK(suggested({playing(120), {song("far", 90), song("near", 120)}}) == "near");
+    CHECK(suggested({playing(120), {song("far", 90), song("near", 120, "8A", -12, true)}}) == "nothing");
+
+    // Nothing to choose from.
+    CHECK(suggested({}) == "nothing");
+    CHECK(suggested({playing(120), {}}) == "nothing");
+    CHECK(suggested({playing(120), {song("far", 90)}}) == "nothing");
+}
+
+TEST_CASE("Accepting a suggestion always makes the queue at least moveCost better", "[queueOrder]")
+{
+    // The app adds whole thousandths and costOf does not. That is at most 0.0015 for each of the 20 songs, in each of
+    // the two queues that are compared.
+    constexpr double tolerance = 0.1;
+    const double worthIt = OrderWeights{}.moveCost;
+    std::mt19937 random(73);
+    int some = 0, none = 0;
+    for (int run = 0; run < 120; ++run)
+    {
+        auto queue = randomQueue(random, run % 20 + 1);
+        if (queue.playing && queue.playing->traits->bpm && run % 3 == 0)
+            queue.playing->groupBpm = *queue.playing->traits->bpm * between(random, 0.95, 1.05);
+        // As the songs arrived, and as the app would leave them, when there is seldom something to suggest.
+        for (const bool inOrder : {false, true})
+        {
+            CAPTURE(run, inOrder);
+            const auto now = inOrder ? ordered(queue) : queue;
+            const double cost = costOf(now);
+            double best = 0;
+            for (const auto &song : now.songs)
+                if (song.traits && !song.pinned)
+                    best = std::max(best, cost - costOf(withNext(now, song.id)));
+            const auto next = suggestNext(now);
+            ++(next ? some : none);
+            CAPTURE(best);
+            if (!next)
+            {
+                CHECK(best < worthIt + tolerance);
+                continue;
+            }
+            CAPTURE(next->id);
+            const auto accepted = withNext(now, next->id);
+            CHECK(next->id != now.songs.front().id);
+            CHECK(accepted.songs.front().traits);
+            CHECK_FALSE(accepted.songs.front().pinned);
+            const double gain = cost - costOf(accepted);
+            CHECK(gain >= worthIt - tolerance);
+            // And no other song would be better.
+            CHECK(gain >= best - tolerance);
+        }
+    }
+    // Both answers have to be common, or this proves little.
+    CHECK(some >= 60);
+    CHECK(none >= 60);
+}
+
+TEST_CASE("The same queue always gets the same suggestion", "[queueOrder]")
+{
+    // Equally good: the one that is closer to the front.
+    CHECK(suggested({playing(120), {song("a", 120, "10A"), song("c", 120, "9A"), song("b", 120, "9A")}}) == "c");
+
+    std::mt19937 random(26);
+    int some = 0;
+    for (int run = 0; run < 50; ++run)
+    {
+        CAPTURE(run);
+        const auto queue = randomQueue(random, 30);
+        const auto first = suggestNext(queue);
+        // Another queue in between, because nothing may be left from one call to the next.
+        suggestNext(randomQueue(random, 10));
+        const auto copy = queue;
+        const auto second = suggestNext(copy);
+        REQUIRE(first.has_value() == second.has_value());
+        if (!first)
+            continue;
+        ++some;
+        CHECK(first->id == second->id);
+        CHECK(first->reason.place == second->reason.place);
+        CHECK(first->reason.meeting == second->reason.meeting);
+        CHECK(first->reason.speed == second->reason.speed);
+        CHECK(first->reason.key == second->reason.key);
+        CHECK(first->reason.energyChangeDb == second->reason.energyChangeDb);
+    }
+    CHECK(some >= 25);
+}
+
 TEST_CASE("Two hundred songs are ordered in less than 100 ms", "[queueOrderPerformance]")
 {
     for (const unsigned seed : {1U, 2U, 3U})
@@ -521,6 +748,48 @@ TEST_CASE("Two hundred songs are ordered in less than 100 ms", "[queueOrderPerfo
             best = std::min(best, time.count());
         }
         CAPTURE(seed);
+        CHECK(best < 100);
+    }
+}
+
+// Like the test above, CTest only has this one in Release, because the limit is for the app that people use. Debug is
+// many times slower and has no limit.
+TEST_CASE("Suggesting the next of two hundred songs, with its transition, takes less than 100 ms",
+          "[queueOrderPerformance]")
+{
+    // Songs of 4 minutes.
+    const auto analyzed = [](const std::string &id, double bpm, std::string_view key) {
+        return test::music(id, bpm, key, test::Beat::Steady, static_cast<int>(bpm * 4));
+    };
+    const auto whole = [](const AudioAnalysis &analysis) {
+        return SongToMix{analysis, {{.lengthSamples = analysis.durationSamples}, {}}};
+    };
+    const auto current = analyzed("playing", 124, "8A");
+    for (const unsigned seed : {1U, 2U, 3U})
+    {
+        CAPTURE(seed);
+        std::mt19937 random(seed);
+        auto queue = randomQueue(random, 200);
+        queue.playing = PlayingSong{describeSong(current), {}};
+        // Outside of the time: the app already has the analysis of every song.
+        const auto expected = suggestNext(queue);
+        REQUIRE(expected);
+        const auto &traits = *std::ranges::find(queue.songs, expected->id, &QueuedSong::id)->traits;
+        REQUIRE(traits.bpm);
+        const auto incoming =
+            analyzed(expected->id, *traits.bpm, traits.key ? deejai::media::camelot(*traits.key) : "");
+        // The best of three, because other programs also use the machine.
+        double best = 1e9;
+        for (int run = 0; run < 3; ++run)
+        {
+            const auto start = std::chrono::steady_clock::now();
+            const auto next = suggestNext(queue);
+            const auto choices = transitionChoices(whole(current), whole(incoming), 120);
+            const std::chrono::duration<double, std::milli> time = std::chrono::steady_clock::now() - start;
+            REQUIRE(next);
+            REQUIRE(choices.types.size() == 4);
+            best = std::min(best, time.count());
+        }
         CHECK(best < 100);
     }
 }
