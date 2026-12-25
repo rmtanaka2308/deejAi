@@ -2,6 +2,7 @@
 
 #include "CommandBridge.h"
 #include "PlaybackSession.h"
+#include "Preferences.h"
 #include "ProjectAnalyses.h"
 #include "ProjectSaver.h"
 #include "ProjectSession.h"
@@ -71,6 +72,8 @@ class App : public juce::JUCEApplication, private juce::AsyncUpdater
     // The self-test (tests/SelfTest.cpp) runs this same class and changes only what is virtual here.
     virtual Browser::Options browserOptions();
     virtual juce::File profileFolder() const;
+    // What the person chose for the app itself, such as the volume.
+    virtual juce::File preferencesFile() const;
     virtual void reportMissingWebView();
     // Answers one request of the page. The answer may arrive later, while the file picker is open.
     virtual void answer(const std::string &request, std::function<void(const juce::String &)> done);
@@ -137,6 +140,8 @@ class App : public juce::JUCEApplication, private juce::AsyncUpdater
     // Goes away after the engine, which has their files open, and before the jobs. Missing without the engine.
     std::unique_ptr<media::ProjectStretches> stretches;
     std::unique_ptr<PlaybackSession> playback;
+    // Of the app, so it stays from one project to the next.
+    std::unique_ptr<Preferences> preferences;
     juce::TimedCallback stretchClock{[this] { stretches->update(playback->status().sample); }};
     std::unique_ptr<media::ProjectAnalyses> analyses;
     // Missing when the sound engine did not start.

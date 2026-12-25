@@ -10,6 +10,7 @@ struct AudioOutput::Impl final : juce::AudioIODeviceCallback, juce::ChangeListen
     juce::AudioDeviceManager &manager;
     static_assert(std::atomic<bool>::is_always_lock_free);
     static_assert(std::atomic<int>::is_always_lock_free);
+    static_assert(std::atomic<float>::is_always_lock_free);
     std::atomic<bool> ready{false};
     std::atomic<int> latency{0};
     // The message thread asks for a new count, and only the audio thread counts: the frames without any sound that the
@@ -18,6 +19,14 @@ struct AudioOutput::Impl final : juce::AudioIODeviceCallback, juce::ChangeListen
     std::atomic<int> silentFrames{0};
     bool attached = false;
     juce::String defaultName;
+
+    // The message thread only says where the volume goes. The way there belongs to the audio thread, except that
+    // refresh() prepares it while there are no callbacks.
+    std::atomic<float> wantedGain{1};
+    float gain = 1, targetGain = 1, gainStep = 0;
+    int rampFrames = 1, rampLeft = 0;
+    // Nothing was heard from this device yet, so there is no jump to smooth.
+    bool firstCallback = true;
 
     // Tracktion runs at the project rate. Retain any input not consumed by
     // JUCE across device callbacks, including callbacks shorter than one block.
@@ -113,6 +122,8 @@ struct AudioOutput::Impl final : juce::AudioIODeviceCallback, juce::ChangeListen
         remainder = 0;
         for (auto &channel : converter)
             channel.reset();
+        rampFrames = std::max(1, juce::roundToInt(deviceRate * 0.02));
+        firstCallback = true;
         engine.prepare();
         ready.store(true);
         device->start(this);
@@ -211,7 +222,37 @@ struct AudioOutput::Impl final : juce::AudioIODeviceCallback, juce::ChangeListen
             countAgain.store(false);
         }
         fill(out, channels, frames);
+        applyGain(out, channels, frames);
         countSilence(out, channels, frames);
+    }
+
+    void applyGain(float *const *out, int channels, int frames) noexcept
+    {
+        const float wanted = wantedGain.load();
+        if (firstCallback)
+        {
+            firstCallback = false;
+            gain = targetGain = wanted;
+            rampLeft = 0;
+        }
+        else if (wanted != targetGain)
+        {
+            targetGain = wanted;
+            rampLeft = rampFrames;
+            gainStep = (targetGain - gain) / static_cast<float>(rampFrames);
+        }
+        // At full volume the sound stays as it came.
+        if (rampLeft == 0 && gain == 1)
+            return;
+        for (int i = 0; i < frames; ++i)
+        {
+            // The last step is the target itself. The sum of the steps would end near it, and near zero is not silence.
+            if (rampLeft > 0)
+                gain = --rampLeft == 0 ? targetGain : gain + gainStep;
+            for (int ch = 0; ch < channels; ++ch)
+                if (out[ch])
+                    out[ch][i] *= gain;
+        }
     }
 
     void fill(float *const *out, int channels, int frames) noexcept
@@ -259,6 +300,11 @@ bool AudioOutput::isSilent() const
     auto *device = isOpen() ? impl->manager.getCurrentAudioDevice() : nullptr;
     // What the device received is only heard after its latency.
     return !device || (!impl->countAgain.load() && impl->silentFrames.load() >= device->getOutputLatencyInSamples());
+}
+void AudioOutput::setGain(float gain)
+{
+    // Anything that is not a number is silence, never noise.
+    impl->wantedGain.store(gain > 0 ? std::min(gain, 1.0f) : 0.0f);
 }
 bool AudioOutput::isOpen() const
 {

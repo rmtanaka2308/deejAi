@@ -24,6 +24,9 @@ class AudioOutput
     // until it says yes: from there on, closing the device cuts no sound. Without a device it is silent at once.
     void listenForSilence();
     bool isSilent() const;
+    // The volume of this output, linear, from 0 (silence) to 1 (the sound of the project, untouched), which is also how
+    // it starts. The sound gets there in about 20 ms. Without a device, the next one starts there at once.
+    void setGain(float gain);
 
   private:
     struct Impl;
