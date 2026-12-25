@@ -4,10 +4,6 @@ Cada decisão técnica difícil de reverter tem um arquivo `NNNN-titulo-curto.md
 
 Uma decisão aceita não é reescrita. Se mudar, um registro novo a substitui e o antigo aponta para ele.
 
-## Aguardando aceite
-
-- [0012. Pedido da IA com a música tocando](0012-pedido-da-ia-com-musica-tocando.md)
-
 ## Modelo
 
 ```markdown

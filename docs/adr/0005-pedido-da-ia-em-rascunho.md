@@ -2,7 +2,7 @@
 
 - Estado: Aceita
 - Data: 2026-12-19
-- Com a música tocando: ver o [ADR 0012](0012-pedido-da-ia-com-musica-tocando.md) (proposta)
+- Com a música tocando: ver o [ADR 0012](0012-pedido-da-ia-com-musica-tocando.md)
 
 ## Contexto
 A RF-12 pede que as mudanças da IA fiquem em um passo de desfazer por pedido, com ou sem aprovação antes. Um pedido leva segundos ou minutos, e a pessoa pode editar enquanto isso.

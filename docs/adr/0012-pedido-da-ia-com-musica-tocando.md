@@ -1,13 +1,13 @@
 # 0012. Pedido da IA com a música tocando
 
-- Estado: Proposta
+- Estado: Aceita
 - Data: 2026-12-24
 
 Completa o [ADR 0005](0005-pedido-da-ia-em-rascunho.md), que continua valendo: o pedido trabalha em um rascunho e entra no projeto como um passo só de desfazer.
 
 ## Perguntas para o dono do projeto
 
-As respostas do dono do projeto estão registradas abaixo. Em 25/12/2026, ele pediu que o prazo da proposta dependa do tempo que falta da música, em vez de ser fixo. **Falta confirmar a conta sugerida em [Prazo da proposta](#prazo-da-proposta) e dar o aceite final**; só então o estado passa para Aceita.
+As respostas do dono do projeto estão registradas abaixo. Em 25/12/2026, ele pediu que o prazo da proposta dependa do tempo que falta da música, em vez de ser fixo. No mesmo dia, aprovou a conta de [Prazo da proposta](#prazo-da-proposta) e aceitou este registro.
 
 | Pergunta | Opções | Resposta | Decisões |
 | --- | --- | --- | --- |
@@ -37,7 +37,7 @@ Pela letra do ADR 0005, parte disso vira conflito sem a pessoa ter mexido em nad
 
 ### Prazo da proposta
 
-Conta sugerida, a confirmar pelo dono do projeto:
+Conta aprovada pelo dono do projeto:
 
 > prazo = tempo até a próxima troca − 30 s, com mínimo de 20 s e máximo de 120 s
 
@@ -89,4 +89,3 @@ Tomadas em 2026-12-24, no plano da #77, e já incluídas acima quando mudam o co
 - Os conflitos causados pela Sala e o pulo no desfazer foram deduzidos do código, sem executar. A implementação começa por testes que os provem.
 - A prévia da proposta precisa ser refeita quando a fila muda. O custo não foi medido.
 - Só o ouvido confirma que uma mudança pedida perto de uma troca entra sem estalo nem salto.
-- O código da #77 só começa depois do aceite deste registro.
