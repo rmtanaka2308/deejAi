@@ -19,6 +19,9 @@ inline constexpr std::string_view kProjectFileName = "projeto.json";
 inline constexpr std::string_view kMediaDirName = "media";
 inline constexpr std::string_view kStemsDirName = "stems";
 inline constexpr std::string_view kBackupsDirName = "backups";
+// File inside `backups/` that records the filename of an autosave the user
+// explicitly declined (e.g., by choosing "Don't save").
+inline constexpr std::string_view kDeclinedAutosaveFileName = "declined.txt";
 inline constexpr std::string_view kCacheDirName = "cache";
 inline constexpr std::string_view kAnalysisCacheSubdir = "analise";
 // The caches that go along when the project is saved: small, and slow to make again.

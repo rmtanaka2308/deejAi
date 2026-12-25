@@ -67,6 +67,11 @@ bool isOwnedTempFileName(std::string_view fileName, std::string_view targetFileN
 //   .autosave-YYYYMMDD-HHMMSS-mmm.json.deejai-<32 lowercase hex>.tmp
 bool isOwnedAutosaveTempFileName(std::string_view fileName);
 
+// Returns true iff `fileName` matches the temporary filename pattern used when
+// copying media files atomically:
+//   .deejai-media-<32 lowercase hex>.tmp
+bool isOwnedMediaTempFileName(std::string_view fileName);
+
 // Removes abandoned deejAi temporary files matching `isOwnedTempFileName` in `dir`
 // whose age is at least `minAge` (preventing deletion of another writer's active
 // temp file during the Swap stage). Never deletes user files, dirs, or symlinks.
@@ -77,6 +82,13 @@ void cleanupAbandonedTempFiles(const std::filesystem::path &dir, std::string_vie
 // in `backupsDir`. Refuses to follow `backupsDir` if it is a symlink or junction.
 void cleanupAbandonedAutosaveTempFiles(const std::filesystem::path &backupsDir,
                                        std::chrono::seconds minAge = kDefaultTempCleanupMinAge);
+
+// Removes abandoned deejAi media temporary files matching
+// `isOwnedMediaTempFileName` in `dir` whose age is at least `minAge`.
+// Never deletes user files, dirs, or symlinks. Refuses to follow `dir` if it
+// is a symlink or junction.
+void cleanupAbandonedMediaTempFiles(const std::filesystem::path &dir,
+                                    std::chrono::seconds minAge = kDefaultTempCleanupMinAge);
 
 // Atomically writes `content` to `targetPath`:
 //   1. Creates a uniquely named temporary file in the same directory.
@@ -95,6 +107,14 @@ void cleanupAbandonedAutosaveTempFiles(const std::filesystem::path &backupsDir,
 // so callers can distinguish "not swapped" from "swapped without dir fsync".
 OperationResult atomicWriteFile(const std::filesystem::path &targetPath, std::string_view content,
                                 const AtomicWriteOptions &options = {});
+
+// Atomically copies `sourcePath` to `targetPath` via `.deejai-media-<32 hex>.tmp`
+// in `targetPath.parent_path()`, flushing and verifying the temporary file before
+// publishing it with the same retry and replace-mode semantics as atomicWriteFile().
+// On any failure before swap, removes the temporary file and never leaves a
+// truncated file at `targetPath`.
+OperationResult atomicCopyFile(const std::filesystem::path &sourcePath, const std::filesystem::path &targetPath,
+                               const AtomicWriteOptions &options = {});
 
 // Reads a regular file into memory, enforcing `maxBytes` before and during reading.
 ReadFileResult readFileBounded(const std::filesystem::path &path, std::uint64_t maxBytes);
