@@ -518,4 +518,10 @@ std::vector<OrderedSong> orderQueue(const Queue &queue, const OrderWeights &weig
 {
     return Search(queue, weights).run();
 }
+
+// Only the boundary, for the acceptance tests of #73.
+std::optional<NextSuggestion> suggestNext(const Queue &, const OrderWeights &)
+{
+    return std::nullopt;
+}
 } // namespace deejai::mix
