@@ -32,7 +32,7 @@ struct BridgeAgentLinkConfig
 };
 
 // Talks to the agents through the bridge. Opens it at the first status() or start(), and again at the next one after
-// it is lost, never by itself.
+// it is lost, never by itself. It must not be destroyed inside one of its callbacks.
 class BridgeAgentLink final : public AgentLink
 {
   public:
