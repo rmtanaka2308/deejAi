@@ -102,14 +102,17 @@ O cabeçalho e os botões da fila também mudaram depois desse desenho e agora s
 
 ### Assistente IA · RF-09, RF-11, RF-12 e RF-29
 
+O rodapé do Assistente IA usa estilo de terminal (CLI): fundo escuro neutro, tipografia monoespaçada, divisórias finas de 1 px, destaque em terracota/coral, campo de entrada com prefixo `>` entre linhas horizontais e barra discreta de estado embaixo com o modo ativo e atalhos.
+
 | Estado | Comportamento na implementação |
 | --- | --- |
-| Recolhido | Preservar pedido e proposta e indicar pendências na barra. Reabrir pelo botão. Esc recolhe após fechar a busca. |
+| Recolhido | Faixa discreta no rodapé. Com pendência (pensando, proposta ou erro), mostra só a pendência com ponto em destaque; sem pendência, mostra o agente e o modo (em janela estreita, só o agente). Reabrir pelo botão; Esc fecha primeiro a lista de `@` e depois o chat. |
 | Configurar | Escolher Codex ou Claude Code e conferir instalação e acesso para o escolhido. Orientar instalação ou entrada no próprio agente, depois verificar de novo. Sem crédito ou conexão, explicar a causa e oferecer trocar de agente. A Sala continua disponível. |
-| Primeiro pedido | Avisar o que vai ao serviço antes de Enviar. @ busca músicas e transições da fila pelo nome. Usar as teclas da lista de citações acima e vincular por UUID. Na Sala não há seleção de trechos. |
-| Pensando | Mostrar o pedido e o andamento sem interromper o som. Parar pedido descarta mudanças pendentes e informa o que já aconteceu. |
-| Aprovar antes | Mostrar antes e depois, quando entra e ações Aceitar e Recusar. Recusar descarta o rascunho. Se a troca começou, oferecer a próxima e aguardar confirmação. |
-| Aplicar direto | Padrão proposto. Mostrar o que mudou e quando será ouvido. Desfazer pedido reverte todas as edições juntas em ambos os modos. Ações imediatas como Próxima só acontecem na aplicação e não voltam atrás. |
+| Primeiro pedido | Quadro fino em terracota avisa o que vai ao serviço (e que o áudio fica no computador) antes de enviar. `@` busca músicas e transições da fila sem acento, vincula por UUID, vira texto se o nome for alterado à mão e bloqueia o envio com botão de remover se o item sair da fila. Na Sala não há seleção de trechos. |
+| Pensando | Mostra o pedido com prefixo `>` e o indicador girando logo ao enviar, sem interromper o som. Quando o agente tenta de novo sozinho (ex.: sem internet), o aviso substitui o andamento sem empilhar linhas. Parar pedido cancela mudanças pendentes e informa o que já ficou. |
+| Aprovar antes | Quadro com borda fina em terracota mostrando antes → depois, quando será ouvido e ações Aceitar e Recusar. Recusar descarta o rascunho. Se a troca começou, oferece a próxima e aguarda confirmação. |
+| Aplicar direto | Padrão proposto. Mostra o que mudou com barra lateral fina e quando será ouvido. Botão de ícone Desfazer pedido reverte todas as edições juntas em ambos os modos (ou explica na dica quando outra edição posterior impede desfazer sozinho). Ações imediatas como Próxima não voltam atrás. |
+| Limite e aviso | Aviso de uso alto aparece discreto acima do campo enquanto a resposta continua. Quando o limite esgota, mostra o horário de renovação no fuso da pessoa somente quando o agente informa esse dado, sem inventar hora. |
 
 ### Contraste da Sala
 

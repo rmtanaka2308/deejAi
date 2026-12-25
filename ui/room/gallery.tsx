@@ -1,20 +1,27 @@
 // Development page with every scene of the Sala: `npm run scenes`, or scenes.html?cena=mixing for a single one.
-// scenes.html?testar runs the tests of the screen that need a real page, the same ones of the self-test program.
+// scenes.html?testar runs the tests of the screen that need a real page, the same ones of the self-test program, and
+// scenes.html?testar=chat only one of its parts.
 // It answers a few actions with made-up results, so the focus and the keys can be tried without the engine.
 // `npm run build` starts from index.html and never sees this file.
 import { StrictMode, useCallback, useReducer, useState } from 'react'
 import { createRoot } from 'react-dom/client'
+import { answerChat } from '../chat/demo'
+import { chatScenes } from '../chat/scenes'
+import type { ChatState } from '../chat/state'
 import { Button } from '../components/Button'
+import { ChatDock } from '../components/ChatDock'
 import { SaveQuestion } from '../components/SaveQuestion'
+import type { ChatOperation } from '../contract.generated'
 import { Room } from './Room'
 import { preview } from './rules'
 import { choices, scenes } from './scenes'
-import { testScreen } from '../selfTest/testScreen'
+import { testScreen, type ScreenPart } from '../selfTest/testScreen'
 import type { Notice, RoomAction, RoomState, Transition } from './state'
 import { longTransition } from './texts'
 import './gallery.css'
 
 type Scene = keyof typeof scenes
+type ChatScene = keyof typeof chatScenes
 type Demo = { state: RoomState, past: RoomState[], future: RoomState[] }
 
 const offered = scenes.editing.state.editor.suggestion
@@ -72,10 +79,10 @@ function look(state: RoomState, action: RoomAction): Partial<RoomState> | undefi
   }
 }
 
-function answer(demo: Demo, action: RoomAction | { type: 'open', scene: Scene }): Demo {
+function answer(demo: Demo, action: RoomAction | { type: 'open', state: RoomState }): Demo {
   const { state, past, future } = demo
   const { playback } = state
-  if (action.type === 'open') return { state: scenes[action.scene].state, past: [], future: [] }
+  if (action.type === 'open') return { state: action.state, past: [], future: [] }
   // Undoing an edit leaves the music as it is.
   if (action.type === 'undo' && past.length)
     return { state: { ...past[0], playback }, past: past.slice(1), future: [state, ...future] }
@@ -88,31 +95,43 @@ function answer(demo: Demo, action: RoomAction | { type: 'open', scene: Scene })
 }
 
 const search = new URLSearchParams(location.search)
-const asked = search.get('cena') ?? ''
-const first = Object.hasOwn(scenes, asked) ? asked as Scene : 'playing'
+/** The scenes of the chat are over the Sala that plays, and their names in the address start with `chat-`. */
+const chatOf = (id: string) => id.startsWith('chat-') && Object.hasOwn(chatScenes, id.slice(5))
+  ? chatScenes[id.slice(5) as ChatScene].chat as ChatState : undefined
+const roomOf = (id: string) => scenes[Object.hasOwn(scenes, id) ? id as Scene : 'playing'].state as RoomState
+const first = search.get('cena') ?? 'playing'
+const all = [...Object.entries(scenes), ...Object.entries(chatScenes).map(([id, scene]) => ['chat-' + id, scene] as const)]
 
 function Gallery() {
-  const [scene, setScene] = useState<Scene>(first)
+  const [scene, setScene] = useState(first)
   const [last, setLast] = useState('')
   const [asking, setAsking] = useState(first === 'closing')
-  const [{ state }, send] = useReducer(answer, { state: scenes[first].state, past: [], future: [] })
+  const [{ state }, send] = useReducer(answer, { state: roomOf(first), past: [], future: [] })
+  const [chat, setChat] = useState(chatOf(first))
   const act = useCallback((action: RoomAction) => {
     setLast(JSON.stringify(action))
     send(action)
   }, [])
+  const talk = useCallback(async (action: ChatOperation) => {
+    setLast(JSON.stringify(action))
+    setChat(chat => chat && answerChat(chat, action))
+    if (action.kind === 'send' || action.kind === 'sendAgain')
+      setTimeout(() => setChat(chat => chat && answerChat(chat, { kind: 'finish' })), 3000)
+    return true
+  }, [])
   return <>
     <nav className="scenes">
-      <label>Cena <select value={scene} onChange={event => {
-        const next = event.target.value as Scene
+      <label>Cena <select value={scene} onChange={({ target: { value: next } }) => {
         setScene(next)
         setAsking(next === 'closing')
-        send({ type: 'open', scene: next })
+        send({ type: 'open', state: roomOf(next) })
+        setChat(chatOf(next))
         history.replaceState(null, '', '?cena=' + next)
-      }}>{Object.entries(scenes).map(([id, { title }]) => <option key={id} value={id}>{title}</option>)}</select></label>
+      }}>{all.map(([id, { title }]) => <option key={id} value={id}>{title}</option>)}</select></label>
       {scene === 'closing' && <Button variant="outline" onClick={() => setAsking(true)}>Fechar o app</Button>}
       <span>Sem áudio. Último pedido: <output>{last || 'nenhum'}</output></span>
     </nav>
-    <Room key={scene} state={state} act={act} />
+    <ChatDock key={scene} chat={chat} act={talk} room={state} opened><Room state={state} act={act} /></ChatDock>
     <SaveQuestion open={asking} onAnswer={answer => {
       setLast(answer)
       setAsking(false)
@@ -121,5 +140,5 @@ function Gallery() {
 }
 
 const root = document.getElementById('root')!
-if (search.has('testar')) void testScreen().then(wrong => { root.innerText = wrong.join('\n') || 'Tudo certo.' })
+if (search.has('testar')) void testScreen(undefined, search.get('testar') as ScreenPart || undefined).then(wrong => { root.innerText = wrong.join('\n') || 'Tudo certo.' })
 else createRoot(root).render(<StrictMode><Gallery /></StrictMode>)
