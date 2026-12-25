@@ -587,6 +587,12 @@ bool BridgeProcess::start()
     return impl_->start();
 }
 
+// Not implemented yet: it still holds the caller and answers inside the call.
+void BridgeProcess::open(std::function<void(bool)> done)
+{
+    done(impl_->start());
+}
+
 bool BridgeProcess::restart()
 {
     if (impl_->isMonitorThread())
@@ -598,6 +604,11 @@ bool BridgeProcess::restart()
 void BridgeProcess::stop()
 {
     impl_->stop();
+}
+
+// Not implemented yet.
+void BridgeProcess::giveUp()
+{
 }
 
 bool BridgeProcess::sendLine(const std::string &jsonLine)
