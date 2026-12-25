@@ -19,6 +19,7 @@
 #include <semaphore>
 #include <set>
 #include <thread>
+#include <tuple>
 
 namespace
 {
@@ -163,7 +164,7 @@ struct Session
     bool knowsBeat = true;
     std::map<Id, Tune> tunes;
     std::set<std::pair<Id, double>> ready;
-    int aligned = 0, faded = 0, entered = 0;
+    int aligned = 0, faded = 0, entered = 0, fallen = 0;
     // The app also chooses the order of the queue. Each calculation ends after any time, and by then the queue may be
     // another one.
     const bool ordersQueue;
@@ -840,9 +841,34 @@ struct Session
         }
     }
 
-    // What will be heard has no hole and no cut: the songs always add up to one.
-    void checkFuture()
+    // Where a song falls alone because no other one was read in time: from the start of the fall to the end of the
+    // song, even if a file arrived and the next one already enters over it.
+    std::vector<std::pair<std::int64_t, std::int64_t>> checkFalls(bool isUpdated)
     {
+        std::vector<std::pair<std::int64_t, std::int64_t>> falls;
+        const auto songs = room::readTimeline(bus.snapshot()).songs;
+        for (std::size_t i = 0; i < songs.size(); ++i)
+        {
+            const auto &[clip, start, end] = std::tie(songs[i].clip, songs[i].start, songs[i].end);
+            const bool isLast = i + 1 == songs.size();
+            const auto length = effectiveFades(clip, rate, bpm).outSamples;
+            const auto usual = std::min<std::int64_t>(3 * rate, (end - start) / 2);
+            // While nothing about its end is decided, the last song falls if others are being read, and only then.
+            if (isUpdated && isLast && end - usual > editable())
+                REQUIRE(std::abs(length - (isReading() ? usual : 0)) <= 1);
+            if (length == 0 || (!isLast && songs[i + 1].start <= end - length + 1))
+                continue;
+            REQUIRE(length <= usual + 1);
+            falls.emplace_back(end - length, end);
+            ++fallen;
+        }
+        return falls;
+    }
+
+    // What will be heard has no hole and no cut: the songs always add up to one, but for a song that falls alone.
+    void checkFuture(bool isUpdated)
+    {
+        const auto falls = checkFalls(isUpdated);
         const auto project = bus.snapshot();
         std::int64_t end = 0, from = editable();
         std::int64_t before = 0;
@@ -870,7 +896,10 @@ struct Session
             for (const auto &[id, level] : levels(project, sample))
                 sum += level;
             INFO("sample " << sample << " of " << end);
-            if (!onBeat)
+            if (std::ranges::any_of(falls,
+                                    [&](const auto &fall) { return sample >= fall.first && sample < fall.second; }))
+                REQUIRE(sum < 1.001);
+            else if (!onBeat)
                 REQUIRE(std::abs(sum - 1) < 0.001);
             else
                 // A Fade goes down a little in the middle.
@@ -1015,7 +1044,7 @@ struct Session
                     if (!heard.empty() || sample < now.sample)
                         REQUIRE(heard == levels(after, sample));
                 }
-            checkFuture();
+            checkFuture(false);
             const auto time = playing() ? std::uniform_int_distribution<std::int64_t>(0, pace)(random) : 0;
             if (onBeat)
             {
@@ -1027,7 +1056,7 @@ struct Session
             update();
             if (onBeat && pick(3) == 0)
                 checkRest();
-            checkFuture();
+            checkFuture(true);
             checkQueue();
             checkEnds();
             REQUIRE(agrees(order(), steps.at(step), changes()));
@@ -1039,7 +1068,7 @@ struct Session
         for (int i = 0; i < 4; ++i)
         {
             listen(15 * rate);
-            checkFuture();
+            checkFuture(true);
             checkEnds();
         }
     }
@@ -1047,7 +1076,7 @@ struct Session
 
 TEST_CASE("Nothing that a person does cuts the sound, and each undo takes back one thing", "[random]")
 {
-    int undone = 0, refused = 0, jumps = 0, cuts = 0, chosen = 0;
+    int undone = 0, refused = 0, jumps = 0, cuts = 0, chosen = 0, fallen = 0;
     // To look for rarer cases by hand, start from another number.
     const auto first = juce::SystemStats::getEnvironmentVariable("DEEJAI_ROOM_SEED", "1").getIntValue();
     for (auto seed = unsigned(first); seed < unsigned(first) + 40; ++seed)
@@ -1060,14 +1089,16 @@ TEST_CASE("Nothing that a person does cuts the sound, and each undo takes back o
         jumps += session.jumps;
         cuts += session.cuts;
         chosen += session.chosen;
+        fallen += session.fallen;
     }
-    INFO(undone << " " << refused << " " << jumps << " " << cuts << " " << chosen);
+    INFO(undone << " " << refused << " " << jumps << " " << cuts << " " << chosen << " " << fallen);
     // The sequences really go through the history and along the songs.
     REQUIRE(undone > 100);
     REQUIRE(refused > 20);
     REQUIRE(jumps > 100);
     REQUIRE(cuts > 20);
     REQUIRE(chosen > 10);
+    REQUIRE(fallen > 100);
 }
 
 TEST_CASE("The same with changes on the beat, whose analyses and files come at any time", "[randomBeat]")

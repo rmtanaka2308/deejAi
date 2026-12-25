@@ -132,6 +132,8 @@ struct Room::Impl
         std::optional<NextChange> next;
         // More changes than the times of the songs.
         bool structural = false;
+        // Some song of the queue was not read yet.
+        bool isMoreComing = false;
     };
     // What the answers about the history depend on, besides the history.
     struct HistoryKey
@@ -166,7 +168,12 @@ struct Room::Impl
     std::vector<Shown> notices;
     // The sound stopped only because the next file is still being read, so it comes back by itself.
     bool waiting = false;
+    // Says that, from when the last song starts to fall. Empty when there is nothing to say.
     Id waitingNotice;
+    // The app made the last song fall at its end, because the others were not read.
+    bool lastFalls = false;
+    // Whether at the last look it was too late to change how the last song ends.
+    bool wasEndDecided = false;
     // An analysis ended, and the end or the beat of some song may be known now.
     bool analysesChanged = false;
     // Some changes on the beat were left for the next update.
@@ -406,11 +413,14 @@ struct Room::Impl
                 std::erase(order, entry.id);
                 return true;
             }
+            else
+                plan.isMoreComing = true;
             return false;
         });
         changes.allow(built);
         plan.next = arrange(plan.mix, keep, when, musicEnd(),
-                            {changes.enabled() ? &changes : nullptr, &before, exitOf(plan.mix, keep, when)});
+                            {changes.enabled() ? &changes : nullptr, &before, exitOf(plan.mix, keep, when),
+                             plan.isMoreComing, isFalling(heard, keep, when)});
         // A song whose turn came goes ahead of the ones that were not read in time.
         for (std::size_t i = 0, settled = std::max(keep, settledSongs(plan.mix, moment())); i < settled; ++i)
         {
@@ -474,6 +484,8 @@ struct Room::Impl
             if (auto &speeds = memory[song.entryId].speeds; !contains(speeds, song.clip.speed))
                 speeds.push_back(song.clip.speed);
         }
+        lastFalls =
+            !plan.mix.songs.empty() && plan.mix.songs.back().clip.fadeOutBeats > 0 && (plan.isMoreComing || lastFalls);
         unfinished = changes.unfinished();
         changes.forgetAllBut(plan.mix);
     }
@@ -494,8 +506,12 @@ struct Room::Impl
         const auto when = moment();
         const auto settled = settledToFollow(when);
         const auto isBack = [&](const PlacedSong &song) { return isBackBeforeSkip(song, when); };
+        const bool isDecided = isEndDecided(settled, when);
+        const bool isBeforeEnd =
+            std::exchange(wasEndDecided, isDecided) && !isDecided && followed && settled <= followed->second;
         // Changes that were already decided may have time again.
-        const bool wentBack = (followed && settled < followed->second) || std::ranges::any_of(timeline().songs, isBack);
+        const bool wentBack =
+            (followed && settled < followed->second) || isBeforeEnd || std::ranges::any_of(timeline().songs, isBack);
         const bool decided = !next || next->onBeat == next->canBeOnBeat(changes, when, timeline().sampleRate);
         if (!wentBack && !analysesChanged && !(isUpdate && unfinished) && decided &&
             followed == std::pair(bus.revision(), settled))
@@ -507,7 +523,8 @@ struct Room::Impl
                                               " da fila porque não sabemos onde está o arquivo. Adicione de novo.");
         const auto plan = bring(project(), project().queue, timeline(), settled, when);
         // What cannot wait for the changes that are still to be built.
-        const bool now = plan.structural || wentBack || (plan.next && plan.next->onBeat != isNextOnBeat(settled));
+        const bool now = plan.structural || wentBack || isEndOther(plan) ||
+                         (plan.next && plan.next->onBeat != isNextOnBeat(settled));
         const bool later = analysesChanged || unfinished;
         // A record alone would only make the project look different from the saved one.
         const bool isHeard = std::ranges::any_of(plan.commands, [](const Command &command) {
@@ -524,6 +541,7 @@ struct Room::Impl
         next = plan.next;
         analysesChanged = false;
         followed = {bus.revision(), settledToFollow(when)};
+        wasEndDecided = isEndDecided(followed->second, when);
         return true;
     }
     // The songs that follow() leaves where they are. When the next one is about to enter and its file is not ready, a
@@ -536,6 +554,20 @@ struct Room::Impl
             return settled;
         const auto &clip = songs[settled - 1].clip;
         return changes.canPlay(clip.mediaId, clip.speed) ? settled : settled - 1;
+    }
+    // Whether the last song that is ready already falls, or ends too soon for that. A jump back gives it time again.
+    bool isEndDecided(std::size_t settled, const Moment &when) const
+    {
+        const auto &songs = timeline().songs;
+        return isFalling(timeline(), settled, when) ||
+               (settled > 0 && settled == songs.size() && songs.back().end <= when.editable);
+    }
+    // Whether the last song has to start or stop falling at its end. A fade that a command gave it is not of the app.
+    bool isEndOther(const Plan &plan) const
+    {
+        const auto &songs = timeline().songs;
+        return (plan.isMoreComing || lastFalls) && !songs.empty() && !plan.mix.songs.empty() &&
+               songs.back().clip.fadeOutBeats != plan.mix.songs.back().clip.fadeOutBeats;
     }
     // Whether the project has the change after this many songs on the beat.
     bool isNextOnBeat(std::size_t settled) const
@@ -1249,16 +1281,27 @@ struct Room::Impl
 
     void wait()
     {
-        if (waiting)
-            return;
         waiting = true;
-        show(Notice::Tone::Info, std::string(kNextIsBeingRead) + " O som volta sozinho.");
-        waitingNotice = notices.back().notice.id;
+        tellWaiting();
     }
     void stopWaiting()
     {
         waiting = false;
-        hide(waitingNotice);
+        tellWaiting();
+    }
+    // The volume that falls already needs the reason. Once the person closes the notice, it stays closed.
+    void tellWaiting()
+    {
+        const auto &mix = timeline();
+        const bool falls =
+            playing() && isReading() && !mix.songs.empty() && moment().now >= fadeOutStart(mix, mix.songs.back());
+        if (!waiting && !falls)
+            hide(std::exchange(waitingNotice, {}));
+        else if (waitingNotice.empty())
+        {
+            show(Notice::Tone::Info, std::string(kNextIsBeingRead) + " O som volta sozinho.");
+            waitingNotice = notices.back().notice.id;
+        }
     }
 
     std::optional<CommandError> play()
@@ -1330,6 +1373,7 @@ struct Room::Impl
         }
         else if (waiting && (songs.empty() || !isReading()))
             stopWaiting();
+        tellWaiting();
 
         started = timeline();
         std::erase_if(started.songs, [now = moment().now](const PlacedSong &song) { return song.start > now; });

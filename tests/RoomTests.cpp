@@ -2448,6 +2448,44 @@ TEST_CASE("With no other song ready, the one that plays falls for 3 s, and the s
     sala.hearOnly(0.2f, 1);
 }
 
+TEST_CASE("The reason is on the screen from when the song starts to fall, and a jump back ends the fall",
+          "[room][wait]")
+{
+    Sala sala;
+    sala.add({sala.song("a.wav", 0.5f, 8)}, 1);
+    sala.hold = true;
+    sala.room->add({sala.song("b.wav", 0.2f, 8)});
+    sala.play();
+    sala.hearOnly(0.5f, 4.9 - sala.position());
+    REQUIRE(sala.room->state().notices.empty());
+    const auto hearUntil = [&](double place) {
+        while (sala.position() < place)
+            sala.hear();
+    };
+    hearUntil(5.2);
+    REQUIRE(sala.room->state().notices.size() == 1);
+    REQUIRE(sala.room->state().notices.front().tone == room::Notice::Tone::Info);
+
+    sala.seek(3);
+    REQUIRE(sala.room->state().notices.empty());
+    sala.hearOnly(0.5f, 1);
+    // It comes again with the fall. Once the person closes it, it stays closed.
+    hearUntil(5.2);
+    REQUIRE(sala.room->state().notices.size() == 1);
+    sala.room->dismissNotice(sala.room->state().notices.front().id);
+    hearUntil(6);
+    REQUIRE(sala.room->state().notices.empty());
+
+    // Even from the very end, where nothing could change any more, the song falls again.
+    hearUntil(7.9);
+    sala.seek(3);
+    sala.hearOnly(0.5f, 1);
+    hearUntil(6.5);
+    const auto heard = sala.hear();
+    REQUIRE(heard.getMagnitude(0, block) < 0.3f);
+    REQUIRE(heard.getMagnitude(0, block) > 0.2f);
+}
+
 TEST_CASE("The last song is heard whole when no other one is coming", "[room][wait]")
 {
     enum class Other

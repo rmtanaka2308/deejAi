@@ -393,12 +393,14 @@ Já a troca automática, no fim da música, continua sem cortar frase, porque co
 
 **A mixagem é um projeto (RF-37).** A Sala monta faixas, clipes e automação com os mesmos comandos do Estúdio, sempre um pouco à frente do que toca. Assim, o que tocou pode ser salvo e aberto depois. O ADR da tarefa F1-18 define como isso convive com o desfazer e com o salvamento automático, e como separar o que já tocou do que só foi preparado.
 
-**Quando a próxima não está pronta (sugestão).** Em ordem, o app:
+**Quando a próxima não está pronta (sugestão).** São quatro saídas:
 
-1. adia a troca, um bloco por vez, enquanto a atual tiver blocos;
-2. usa outra música já preparada;
-3. toca a próxima sem preparo, na velocidade original, com fade;
-4. se nenhuma outra puder tocar, termina a atual com uma saída suave e avisa.
+1. **Esperar até o fim da atual.** A troca automática já começa no último bloco, então não há bloco para adiar.
+2. **Se a próxima ainda não foi lida,** toca outra que já esteja pronta. A atrasada vem logo depois dela.
+3. **Se a próxima foi lida, mas o ajuste de velocidade não ficou pronto,** toca ela mesma, na velocidade original, com troca de 3 s, mesmo que outra esteja pronta (decisão do dono do projeto na #71).
+4. **Se nenhuma outra puder tocar,** a atual baixa até o silêncio nos últimos 3 s, com um aviso desde o começo da queda, e o som volta sozinho quando o arquivo chega. Se ele chegar durante a queda, ela continua e a próxima entra por cima. Em música com menos de 6 s, a queda dura metade dela.
+
+Sem nenhuma música sendo lida, a última da fila toca inteira.
 
 O silêncio só é aceito no quarto caso.
 
