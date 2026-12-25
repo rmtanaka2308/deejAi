@@ -626,3 +626,25 @@ TEST_CASE("Undo and redo that go past steps update every one of them", "[command
         changesNothing(false, {first}, {second, third});
     }
 }
+
+TEST_CASE("Undoing an open drag gives its edit up, and the next drag is another edit",
+          "[command_bus][history][edit_id]")
+{
+    Session s;
+    const auto first = s.edit("P1");
+    const auto drag = [&](double bpm) {
+        REQUIRE(s.bus.beginTransaction("Drag").ok);
+        REQUIRE(s.bus.execute(SetProjectTempoCommand{bpm}).ok);
+        return s.lastEdit();
+    };
+    const auto givenUp = drag(121.0);
+    s.checkEdits({first, givenUp}, {});
+    REQUIRE(s.bus.undo().ok);
+    CHECK_FALSE(s.bus.hasActiveTransaction());
+    s.checkEdits({first}, {givenUp});
+
+    const auto next = drag(122.0);
+    REQUIRE(s.bus.commitTransaction().ok);
+    CHECK(next != givenUp);
+    s.checkEdits({first, next}, {givenUp});
+}

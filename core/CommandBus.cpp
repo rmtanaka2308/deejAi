@@ -4,6 +4,7 @@
 #include "CommandExecutor.h"
 #include "ValueTreeSchema.h"
 
+#include <algorithm>
 #include <atomic>
 #include <limits>
 #include <utility>
@@ -29,6 +30,8 @@ struct CommandBus::Impl
         std::unique_ptr<juce::UndoManager> actions;
         std::vector<Id> affectedIds;
         bool automatic = false;
+        // Only an edit of the person has one, given when it enters the history.
+        Id editId{};
 
         void undo()
         {
@@ -137,6 +140,7 @@ struct CommandBus::Impl
     {
         if (!step.automatic)
         {
+            step.editId = generateId();
             undone.clear();
             provisional = 0;
         }
@@ -545,15 +549,19 @@ CommandResult CommandBus::redo(const HistoryReview &review)
     return impl_->travel(false, review);
 }
 
-// Stubs: the acceptance tests in CommandBusHistoryTests.cpp say what these two must answer.
 std::optional<Id> CommandBus::lastEdit() const
 {
-    return std::nullopt;
+    const auto &done = impl_->done;
+    const auto automatic = Impl::automaticAtEnd(done, 0);
+    if (automatic == done.size())
+        return std::nullopt;
+    return done[done.size() - 1 - automatic].editId;
 }
 
-bool CommandBus::isDone(const Id &) const noexcept
+bool CommandBus::isDone(const Id &edit) const noexcept
 {
-    return false;
+    return std::any_of(impl_->done.begin(), impl_->done.end(),
+                       [&](const Impl::Step &step) { return !step.automatic && step.editId == edit; });
 }
 
 int CommandBus::sampleRate() const
