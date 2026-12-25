@@ -4,8 +4,8 @@
 #
 #   scripts/check.sh           fast checks, then build and tests (debug)
 #   scripts/check.sh --rapido  fast checks only (formatting, generated types, TypeScript)
-#   scripts/check.sh --so <regex>  while working: build and run only the tests whose name matches
-#                              (e.g. '^media\.'). It does not replace the full run before a pull request.
+#   scripts/check.sh --so <regex>  while working: run only the tests whose name matches (e.g. '^media\.'),
+#                              building only the programs they use. It does not replace the full run before a pull request.
 #
 # A check that cannot run here is reported as PULADO at the end, never silently ignored.
 set -euo pipefail
@@ -37,9 +37,13 @@ run_build_and_tests() {
     MINGW* | MSYS* | CYGWIN*) cmd //c "$(cygpath -w "$PWD/build.cmd")" debug ;;
     Linux)
       cmake --preset linux-debug
-      cmake --build --preset linux-debug --parallel 4
       local tests=(ctest --preset linux-debug)
-      [ -z "${DEEJAI_TEST_FILTER:-}" ] || tests+=(--no-tests=error -R "$DEEJAI_TEST_FILTER")
+      if [ -n "${DEEJAI_TEST_FILTER:-}" ]; then
+        cmake -DBUILD_DIR="$PWD/out/ld" -P cmake/BuildForTests.cmake
+        tests+=(--no-tests=error -R "$DEEJAI_TEST_FILTER")
+      else
+        cmake --build --preset linux-debug --parallel 4
+      fi
       if command -v xvfb-run >/dev/null 2>&1 && [ -z "${DISPLAY:-}" ]; then
         xvfb-run -a "${tests[@]}"
       else
