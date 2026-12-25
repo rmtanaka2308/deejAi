@@ -205,8 +205,8 @@ test('Isolamento (RNF-06): Claude Code libera apenas MCP do app, sem arquivo nem
     }
   } finally {
     await mcp.close()
-    rmSync(projectDir, { recursive: true, force: true })
-    rmSync(reportDir, { recursive: true, force: true })
+    rmSync(projectDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
+    rmSync(reportDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
   }
 })
 
@@ -277,8 +277,8 @@ test('Isolamento (RNF-06): Codex restringe sandbox/ferramentas e recusa aprovaco
     assert.equal(events.filter(e => e.type === 'isolation_blocked').length, 2)
   } finally {
     await mcp.close()
-    rmSync(projectDir, { recursive: true, force: true })
-    rmSync(reportDir, { recursive: true, force: true })
+    rmSync(projectDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
+    rmSync(reportDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
   }
 })
 
@@ -679,7 +679,7 @@ test('Codex: recusa todo pedido de fora e separa bloqueio de pedido desconhecido
     assert.equal(report.framesWithJsonrpcHeader, 0)
   } finally {
     await mcp.close()
-    rmSync(reportDir, { recursive: true, force: true })
+    rmSync(reportDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
   }
 })
 
@@ -892,8 +892,8 @@ test('Windows .cmd: devolve erro claro em portugues sem rodar por shell', async 
       }
     }
   } finally {
-    rmSync(shimDir, { recursive: true, force: true })
-    rmSync(exeDir, { recursive: true, force: true })
+    rmSync(shimDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
+    rmSync(exeDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
   }
 })
 
@@ -967,7 +967,7 @@ test('buildChildEnv: remove variaveis de sessao ativa do Claude Code sem remover
     if (prevOAuth === undefined) delete process.env.CLAUDE_CODE_OAUTH_TOKEN
     else process.env.CLAUDE_CODE_OAUTH_TOKEN = prevOAuth
     await mcp.close()
-    rmSync(reportDir, { recursive: true, force: true })
+    rmSync(reportDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
   }
 })
 
@@ -1001,7 +1001,7 @@ async function startWithReport(agent: AgentKind, env: Record<string, string>, ex
     async close() {
       await started.then(session => session.stop()).catch(() => {})
       await mcp.close()
-      rmSync(reportDir, { recursive: true, force: true })
+      rmSync(reportDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
     },
   }
 }
@@ -1425,7 +1425,7 @@ test('Windows: acha o programa de verdade por tras dos atalhos do npm e do pnpm,
       assert.equal(found.error, undefined, name)
       assert.equal(realpathSync(found.command ?? ''), realpathSync(join(root, exe)), name)
     } finally {
-      rmSync(root, { recursive: true, force: true })
+      rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
     }
   }
 })
@@ -1455,7 +1455,7 @@ test('Windows: atalho que aponta para algo inesperado e recusado', async () => {
       const next = findProgram('claude', `${root};${join(root, 'boa')}`)
       assert.equal(next.command, join(root, 'boa', 'claude.exe'), name)
     } finally {
-      rmSync(root, { recursive: true, force: true })
+      rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
     }
   }
   // pnpm launchers do leave their folder, so what counts is the package name and a real program.
@@ -1470,7 +1470,7 @@ test('Windows: atalho que aponta para algo inesperado e recusado', async () => {
     writeFiles(root, { [`longe/${CLAUDE}/package.json`]: manifest('outro') })
     assert.equal(search().error?.code, 'windows_cmd_unsupported')
   } finally {
-    rmSync(root, { recursive: true, force: true })
+    rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
   }
   // A relative entry would run whatever sits in the current folder.
   assert.equal(findProgram('claude', '.;bin;').error?.code, 'agent_not_installed')
@@ -1493,7 +1493,7 @@ test('claude: conversa usando o programa achado no PATH, sem rodar o atalho', as
     assert.equal(existsSync(marker), false)
   } finally {
     await run.close()
-    rmSync(root, { recursive: true, force: true })
+    rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
   }
 })
 
@@ -1607,7 +1607,7 @@ for (const gate of ['[gate_reply]', '[gate_started]']) {
       assert.ok(next.type === 'turn_completed' && !next.interrupted, JSON.stringify(run.events))
     } finally {
       await run.close()
-      rmSync(gateDir, { recursive: true, force: true })
+      rmSync(gateDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
     }
   })
 }
@@ -1634,7 +1634,7 @@ test('codex: parar responde mesmo se a resposta falhar sem ter comecado', async 
     assert.ok(next.type === 'turn_completed' && !next.interrupted, JSON.stringify(run.events))
   } finally {
     await run.close()
-    rmSync(gateDir, { recursive: true, force: true })
+    rmSync(gateDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
   }
 })
 
@@ -1661,7 +1661,7 @@ test('codex: o fim atrasado da resposta anterior nao desfaz a parada da nova', a
     )
   } finally {
     await run.close()
-    rmSync(gateDir, { recursive: true, force: true })
+    rmSync(gateDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
   }
 })
 
