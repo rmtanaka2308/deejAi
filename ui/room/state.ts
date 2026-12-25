@@ -118,6 +118,11 @@ export type RoomState = {
   suggestionsOn?: boolean
   /** The app chooses the order of the queue. */
   automaticOrder?: boolean
+  /**
+   * How loud the person hears the app, from -120 (silence) to 0 dB. It belongs to this computer, not to the project.
+   * Muted keeps the volume to come back to. Missing while the app cannot change it.
+   */
+  output?: { volumeDb: number, muted: boolean }
   /** Files are being dragged over the page. It stays until they are dropped or leave, also outside the page's sight. */
   dropping?: boolean
   /** The next song the app proposes. It disappears as soon as it no longer holds. */
@@ -144,6 +149,7 @@ export type RoomAction =
   | { type: 'playSong', songId: string, change: SongChange }
   /** Goes to a point of the song that plays. Another one may have started since the person pressed the bar. */
   | { type: 'seek', songId: string, seconds: number }
+  | { type: 'setOutputVolume', volumeDb: number, muted: boolean }
   | { type: 'addSongs' | 'addFolder' }
   /** Files dragged from outside came in. Whoever handles it receives them, because the page cannot see their paths. */
   | { type: 'addDragged' }

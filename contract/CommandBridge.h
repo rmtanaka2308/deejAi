@@ -17,6 +17,14 @@
 
 namespace deejai
 {
+// How loud the person hears the app, from kMinVolumeDb (silence) to 0 dB. Muted keeps the volume to come back to.
+struct OutputVolume
+{
+    double volumeDb = 0;
+    bool muted = false;
+
+    bool operator==(const OutputVolume &) const = default;
+};
 // What the session offers besides the bus. A missing service refuses its requests.
 // One per session, on the message thread, destroyed before the bus.
 struct BridgeServices
@@ -43,6 +51,10 @@ struct BridgeServices
     // called again before it answers, because reading a folder takes time. Whoever installs it makes sure that only
     // one window opens at a time, and may answer in any order.
     std::function<void(SongSource, std::function<void(std::optional<std::vector<std::string>>)>)> chooseSongs;
+    // The volume of the app. It belongs to this computer: the project, its undo and its revision never see it. Without
+    // these, the page shows no volume.
+    std::function<OutputVolume()> outputVolume;
+    std::function<void(const OutputVolume &)> setOutputVolume;
     // Decides about each undo and redo that comes from outside. Without one, they always happen.
     HistoryReview reviewHistory;
 
