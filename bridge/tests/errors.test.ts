@@ -163,7 +163,7 @@ test('claude: cada causa vem do campo proprio, e nao do texto', async () => {
     ['muitos pedidos, sem relacao com o plano', claudeFailure('rate_limit', 429), 'service_unavailable'],
     ['so o status diz a causa', claudeFailure(undefined, 503), 'service_unavailable'],
     // A null status means that no attempt got a reply.
-    ['sem internet', [claudeRetry('unknown', null), ...claudeFailure('unknown', null)], 'no_connection'],
+    ['sem internet', [claudeRetry('unknown', null), ...claudeFailure('server_error', null)], 'no_connection'],
     ['conversa longa demais', claudeFailure('invalid_request', 400, RAW_TEXT, 'prompt_too_long'), 'conversation_too_long'],
     ['pedido invalido', claudeFailure('invalid_request', 400), 'agent_error'],
     ['valor que ainda nao existe', claudeFailure('something_new', null), 'agent_error'],

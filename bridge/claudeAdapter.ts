@@ -421,11 +421,14 @@ export async function startClaudeSession(options: BridgeSessionOptions): Promise
       if (Array.isArray(content)) {
         for (const block of content) {
           if (block.type === 'tool_result' && typeof block.tool_use_id === 'string') {
+            // After a stop, Claude Code writes a result of its own, for the model to read.
+            if (interruptRequested && block.is_error) continue
             options.onEvent({
               type: 'tool_result',
               id: block.tool_use_id,
               name: toolNamesById.get(block.tool_use_id) ?? 'unknown',
-              output: block.content,
+              // When the tool failed, only its text comes.
+              output: typeof block.content === 'string' ? [{ type: 'text', text: block.content }] : block.content,
               isError: Boolean(block.is_error),
             })
           }
