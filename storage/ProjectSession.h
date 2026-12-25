@@ -136,6 +136,8 @@ class ProjectSession
     void loadProjectAsync(const std::filesystem::path &projectDir, LoadCallback callback);
     // What was read. Only until it takes the place of the open one.
     static const ProjectSnapshot &snapshotOf(const Loaded &project, OpenVersion version = OpenVersion::Saved);
+    // Last write time of projeto.json captured while loading `project`, if available.
+    static const std::optional<std::filesystem::file_time_type> &savedLastWriteTimeOf(const Loaded &project);
     // The newest valid autosave found alongside `project`, if any.
     static const std::optional<BackupInfo> &newerBackupOf(const Loaded &project);
     // The second step happens at once, and what was not saved is lost. bus() is destroyed, so nobody may still refer to

@@ -419,7 +419,7 @@ std::vector<MissingMedia> scanMissingMedia(const std::filesystem::path &projectD
         {
             const auto resolved = utf8ToPath(item.path);
             std::error_code ec;
-            if (!isRegularFileLong(resolved, ec) || ec)
+            if (!isRegularFileLong(resolved, ec) || ec || !canOpenFileForReadLong(resolved))
                 missing.push_back(MissingMedia{item.id, item.path, resolved});
             continue;
         }
@@ -434,7 +434,7 @@ std::vector<MissingMedia> scanMissingMedia(const std::filesystem::path &projectD
         const auto resolved = (projectDir / utf8ToPath(item.path)).lexically_normal();
         std::error_code ec;
         const bool exists = isRegularFileLong(resolved, ec) && !ec;
-        if (!exists || !isPathWithinDirectory(resolved, projectDir))
+        if (!exists || !isPathWithinDirectory(resolved, projectDir) || !canOpenFileForReadLong(resolved))
             missing.push_back(MissingMedia{item.id, item.path, resolved});
     }
     return missing;
@@ -460,7 +460,8 @@ using CopyFileHook = std::function<OperationResult(const std::filesystem::path &
 
 // The app expects nothing at `to`, so anything already there belongs to another program.
 OperationResult copyFileSafe(const std::filesystem::path &from, const std::filesystem::path &to,
-                             CreationTracker &tracker, const CopyFileHook &copyFileHook)
+                             CreationTracker &tracker, const AtomicWriteOptions &atomicOpts,
+                             const CopyFileHook &copyFileHook)
 {
     std::error_code ec;
     if (classifyEntryNoFollow(to, ec) != EntryKind::NotFound)
@@ -477,14 +478,11 @@ OperationResult copyFileSafe(const std::filesystem::path &from, const std::files
     }
     else
     {
-        std::error_code copyEc;
-        if (!copyFileLong(from, to, copyEc) || copyEc)
-        {
-            createdByOther = copyEc == std::errc::file_exists;
-            copied = OperationResult::failure(
-                {StorageErrorCode::IoError, pathToUtf8(to),
-                 "Failed to copy project asset: " + (copyEc ? copyEc.message() : "unknown error")});
-        }
+        AtomicWriteOptions mediaOpts = atomicOpts;
+        mediaOpts.replaceMode = ReplaceMode::FailIfExists;
+        mediaOpts.confirmReplace = {};
+        copied = atomicCopyFile(from, to, mediaOpts);
+        createdByOther = copied.error.has_value() && copied.error->code == StorageErrorCode::TargetNotEmpty;
     }
 
     std::error_code existsEc;
@@ -497,13 +495,12 @@ OperationResult copyFileSafe(const std::filesystem::path &from, const std::files
 // What the app is still writing, or stopped writing halfway. It gets its real name when it is whole.
 bool isUnfinishedFile(const std::filesystem::path &fileName)
 {
-    static const std::regex pattern("\\.deejai-media-[0-9a-f]{32}\\.tmp");
-    return std::regex_match(tryPathToUtf8(fileName).value_or(""), pattern);
+    return isOwnedMediaTempFileName(tryPathToUtf8(fileName).value_or(""));
 }
 
 OperationResult copySubtreeSafe(const std::filesystem::path &srcDir, const std::filesystem::path &dstDir,
                                 const std::filesystem::path &sourceRoot, CreationTracker &tracker,
-                                const CopyFileHook &copyFileHook)
+                                const AtomicWriteOptions &atomicOpts, const CopyFileHook &copyFileHook)
 {
     std::error_code ec;
     const auto rootKind = classifyEntryNoFollow(srcDir, ec);
@@ -571,12 +568,12 @@ OperationResult copySubtreeSafe(const std::filesystem::path &srcDir, const std::
         {
             if (auto own = tracker.createOwnDir(childDst); !own)
                 return own;
-            if (auto sub = copySubtreeSafe(childSrc, childDst, sourceRoot, tracker, copyFileHook); !sub)
+            if (auto sub = copySubtreeSafe(childSrc, childDst, sourceRoot, tracker, atomicOpts, copyFileHook); !sub)
                 return sub;
         }
         else if (kind == EntryKind::RegularFile || kind == EntryKind::FileSymlink)
         {
-            if (auto copied = copyFileSafe(childSrc, childDst, tracker, copyFileHook); !copied)
+            if (auto copied = copyFileSafe(childSrc, childDst, tracker, atomicOpts, copyFileHook); !copied)
                 return copied;
         }
     }
@@ -593,7 +590,8 @@ OperationResult copySubtreeSafe(const std::filesystem::path &srcDir, const std::
 // is every song on the first save, and later only those that were still being read when the project moved. One that is
 // nowhere stays missing.
 OperationResult bringSongs(const std::filesystem::path &projectDir, const std::vector<std::filesystem::path> &places,
-                           const ProjectSnapshot &snap, CreationTracker &tracker, const CopyFileHook &copyFileHook)
+                           const ProjectSnapshot &snap, CreationTracker &tracker, const AtomicWriteOptions &atomicOpts,
+                           const CopyFileHook &copyFileHook)
 {
     for (const auto &item : snap.media)
     {
@@ -619,7 +617,7 @@ OperationResult bringSongs(const std::filesystem::path &projectDir, const std::v
         }
         if (auto created = tracker.createDirChain(target.parent_path()); !created)
             return created;
-        if (auto copied = copyFileSafe(*place / name, target, tracker, copyFileHook); !copied)
+        if (auto copied = copyFileSafe(*place / name, target, tracker, atomicOpts, copyFileHook); !copied)
             return copied;
     }
     return OperationResult::success();
@@ -734,8 +732,11 @@ struct LoadedProjectPayload
     bool ok = false;
     std::optional<StorageError> error;
     std::optional<CommandBus::ValidatedSnapshot> validated;
+    std::optional<std::filesystem::file_time_type> savedLastWriteTime;
     std::vector<MissingMedia> missingMedia;
     std::optional<BackupInfo> newerBackup;
+    std::optional<ValidatedBackup> validatedNewerBackup;
+    std::vector<MissingMedia> newerBackupMissingMedia;
 };
 
 // `binding` is null for a backup: the session keeps the folder it already has, and what it knows of projeto.json.
@@ -852,11 +853,23 @@ LoadedProjectPayload loadProjectFromDisk(const std::filesystem::path &projectDir
 
         out.missingMedia = scanMissingMedia(projectDir, validated.validated->snapshot());
         if (scanBackups)
-            out.newerBackup = findNewerBackup(projectDir);
+        {
+            std::error_code tsEc;
+            out.savedLastWriteTime = lastWriteTimeLong(jsonFilePath, tsEc);
+            out.validatedNewerBackup = findValidNewerBackup(projectDir, validated.validated->snapshot());
+            if (out.validatedNewerBackup.has_value())
+            {
+                out.newerBackup = out.validatedNewerBackup->info;
+                out.newerBackupMissingMedia =
+                    scanMissingMedia(projectDir, out.validatedNewerBackup->validated.snapshot());
+            }
+        }
         if (cleanAbandonedTemps)
         {
             cleanupAbandonedTempFiles(projectDir, kProjectFileName, minTempAge);
             cleanupAbandonedAutosaveTempFiles(projectDir / utf8ToPath(kBackupsDirName), minTempAge);
+            cleanupAbandonedMediaTempFiles(projectDir / utf8ToPath(kMediaDirName), minTempAge);
+            cleanupAbandonedMediaTempFiles(projectDir / utf8ToPath(kStemsDirName), minTempAge);
         }
 
         if (binding != nullptr)
@@ -897,7 +910,7 @@ OperationResult saveProjectOnDisk(const std::filesystem::path &targetDir,
             return locked;
 
         CreationTracker tracker;
-        if (auto brought = bringSongs(targetDir, places, snap, tracker, copyHook); !brought)
+        if (auto brought = bringSongs(targetDir, places, snap, tracker, atomicOpts, copyHook); !brought)
             return brought;
 
         const auto projectFile = targetDir / utf8ToPath(kProjectFileName);
@@ -917,7 +930,12 @@ OperationResult saveProjectOnDisk(const std::filesystem::path &targetDir,
         }
         auto written = atomicWriteFile(projectFile, serialized.jsonText, atomicOpts);
         if (written)
+        {
             cleanupAbandonedTempFiles(targetDir, kProjectFileName, minTempAge);
+            cleanupAbandonedMediaTempFiles(targetDir / utf8ToPath(kMediaDirName), minTempAge);
+            cleanupAbandonedMediaTempFiles(targetDir / utf8ToPath(kStemsDirName), minTempAge);
+            clearDeclinedAutosave(targetDir / utf8ToPath(kBackupsDirName));
+        }
         else if (written.error->code == StorageErrorCode::TargetNotEmpty)
             return OperationResult::failure(changedOnDisk(projectFile));
         // Without the folder sync the file is not guaranteed to survive a power cut, but it is already ours.
@@ -1014,21 +1032,21 @@ SaveAsIoOutput saveProjectAsOnDisk(const std::filesystem::path &targetDir,
         // folder of a project that was never saved also has the songs that left it, and those stay behind.
         if (sourceDir.has_value() && !sourceGone)
         {
-            if (auto r =
-                    copySubtreeSafe(*sourceDir / utf8ToPath(kMediaDirName), dstMedia, *sourceDir, tracker, copyHook);
+            if (auto r = copySubtreeSafe(*sourceDir / utf8ToPath(kMediaDirName), dstMedia, *sourceDir, tracker,
+                                         atomicOpts, copyHook);
                 !r)
             {
                 return {std::move(r), {}};
             }
-            if (auto r =
-                    copySubtreeSafe(*sourceDir / utf8ToPath(kStemsDirName), dstStems, *sourceDir, tracker, copyHook);
+            if (auto r = copySubtreeSafe(*sourceDir / utf8ToPath(kStemsDirName), dstStems, *sourceDir, tracker,
+                                         atomicOpts, copyHook);
                 !r)
             {
                 return {std::move(r), {}};
             }
         }
 
-        if (auto brought = bringSongs(targetDir, places, snap, tracker, copyHook); !brought)
+        if (auto brought = bringSongs(targetDir, places, snap, tracker, atomicOpts, copyHook); !brought)
             return {std::move(brought), {}};
 
         // Everything that can fail runs before publishing.
@@ -1112,7 +1130,7 @@ OperationResult writeAutosaveOnDisk(const std::filesystem::path &projectDir, con
 
         // A song that does not fit on the disk is no reason to lose all the rest, and saving tells about it. No piece
         // of it stays, or saving would take it for the whole song.
-        if (CreationTracker tracker; bringSongs(projectDir, places, snap, tracker, copyHook))
+        if (CreationTracker tracker; bringSongs(projectDir, places, snap, tracker, atomicOpts, copyHook))
             tracker.commit();
 
         if (beforeWrite)
@@ -1416,13 +1434,15 @@ struct ProjectSession::Impl
 
     // Puts another project in the place of the open one. Without a folder, it was never saved.
     void replace(CommandBus::ValidatedSnapshot project, std::optional<std::filesystem::path> dir, BoundFolder folder,
-                 std::vector<MissingMedia> missing, std::optional<BackupInfo> backup)
+                 std::vector<MissingMedia> missing, std::optional<BackupInfo> backup, bool markUnsaved = false)
     {
         auto newBus = CommandBus::fromValidatedSnapshot(std::move(project), nextReplacementRevision());
-        const auto saved = dir ? std::optional(newBus->revision()) : std::nullopt;
+        const auto rev = newBus->revision();
+        const auto saved = (dir && !markUnsaved) ? std::optional(rev) : std::nullopt;
+        const auto autosaved = dir ? std::optional(rev) : std::nullopt;
         // What is still being written of the old project ends in its own folder, which stays locked until then.
         folders = std::make_shared<FolderBinding>(FolderBinding{folders->canLock, std::move(folder), {}});
-        installNewBus(std::move(newBus), std::move(dir), saved, saved, std::move(missing), std::move(backup));
+        installNewBus(std::move(newBus), std::move(dir), saved, autosaved, std::move(missing), std::move(backup));
     }
 
     // Static helper so worker-thread lambdas never capture ProjectSession* or
@@ -1924,24 +1944,42 @@ void ProjectSession::loadProjectAsync(const std::filesystem::path &projectDir, L
 
 OperationResult ProjectSession::replaceProject(Loaded &project, OpenVersion version)
 {
-    if (version == OpenVersion::NewerBackup)
-        return OperationResult::failure({StorageErrorCode::IoError, pathToUtf8(project.dir),
-                                         "Opening newer backup via replaceProject is not "
-                                         "implemented yet"});
     auto &payload = project.payload;
     if (!payload.validated)
         return OperationResult::failure(
             {StorageErrorCode::SessionChanged, pathToUtf8(project.dir), "This project already took its place"});
+    if (version == OpenVersion::NewerBackup && !payload.validatedNewerBackup.has_value())
+        return OperationResult::failure(
+            {StorageErrorCode::InvalidPath, pathToUtf8(project.dir), "No valid newer backup was loaded"});
     auto can = impl_->canReplace();
-    if (can)
-        impl_->replace(std::move(*std::exchange(payload.validated, std::nullopt)), project.dir,
-                       std::move(project.folder), std::move(payload.missingMedia), std::move(payload.newerBackup));
+    if (!can)
+        return can;
+
+    auto savedValidated = std::exchange(payload.validated, std::nullopt);
+    auto backupValidated = std::exchange(payload.validatedNewerBackup, std::nullopt);
+    if (version == OpenVersion::NewerBackup)
+    {
+        impl_->replace(std::move(backupValidated->validated), project.dir, std::move(project.folder),
+                       std::move(payload.newerBackupMissingMedia), std::nullopt, true);
+    }
+    else
+    {
+        impl_->replace(std::move(*savedValidated), project.dir, std::move(project.folder),
+                       std::move(payload.missingMedia), std::move(payload.newerBackup), false);
+    }
     return can;
 }
 
-const ProjectSnapshot &ProjectSession::snapshotOf(const Loaded &project, OpenVersion /*version*/)
+const ProjectSnapshot &ProjectSession::snapshotOf(const Loaded &project, OpenVersion version)
 {
+    if (version == OpenVersion::NewerBackup && project.payload.validatedNewerBackup.has_value())
+        return project.payload.validatedNewerBackup->validated.snapshot();
     return project.payload.validated.value().snapshot();
+}
+
+const std::optional<std::filesystem::file_time_type> &ProjectSession::savedLastWriteTimeOf(const Loaded &project)
+{
+    return project.payload.savedLastWriteTime;
 }
 
 const std::optional<BackupInfo> &ProjectSession::newerBackupOf(const Loaded &project)

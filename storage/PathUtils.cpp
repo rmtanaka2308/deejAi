@@ -520,6 +520,42 @@ bool isRegularFileLong(const std::filesystem::path &path, std::error_code &ec)
     return std::filesystem::is_regular_file(toNativeLongPath(path), ec);
 }
 
+bool canOpenFileForReadLong(const std::filesystem::path &path) noexcept
+{
+    if (path.empty())
+        return false;
+    try
+    {
+        const auto longPath = toNativeLongPath(path);
+#if defined(_WIN32)
+        const HANDLE handle =
+            ::CreateFileW(longPath.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                          nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+        if (handle == INVALID_HANDLE_VALUE)
+            return false;
+        BY_HANDLE_FILE_INFORMATION info{};
+        const bool ok =
+            ::GetFileInformationByHandle(handle, &info) != 0 && (info.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) == 0;
+        ::CloseHandle(handle);
+        return ok;
+#else
+        const int fd = ::open(longPath.c_str(), O_RDONLY | O_NONBLOCK | O_CLOEXEC);
+        if (fd < 0)
+            return false;
+        struct stat st
+        {
+        };
+        const bool ok = ::fstat(fd, &st) == 0 && S_ISREG(st.st_mode);
+        ::close(fd);
+        return ok;
+#endif
+    }
+    catch (...)
+    {
+        return false;
+    }
+}
+
 bool isSymlinkLong(const std::filesystem::path &path, std::error_code &ec)
 {
     return std::filesystem::is_symlink(toNativeLongPath(path), ec);

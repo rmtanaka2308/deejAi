@@ -657,3 +657,25 @@ TEST_CASE("loadProjectAsync validates newer backup and replaceProject opens the 
         CHECK(pathExistsLong(validBackup, ec));
     }
 }
+
+TEST_CASE("savedLastWriteTimeOf reports the projeto.json timestamp captured during loadProjectAsync",
+          "[storage][recovery-base][autosave-validation]")
+{
+    TempDir temp;
+    const auto dir = temp.path / "proj-saved-mtime";
+    {
+        ProjectSession creator;
+        REQUIRE(creator.createProject(dir, {generateId(), "Timestamped", 48000, 120.0, {4, 4}}).ok);
+    }
+
+    const auto savedFile = dir / utf8ToPath(kProjectFileName);
+    std::error_code ec;
+    const auto expectedTime = std::filesystem::last_write_time(toNativeLongPath(savedFile), ec);
+    REQUIRE_FALSE(ec);
+
+    ProjectSession opener;
+    auto loaded = loadProjectSync(opener, dir);
+    REQUIRE(loaded.project != nullptr);
+    REQUIRE(ProjectSession::savedLastWriteTimeOf(*loaded.project).has_value());
+    CHECK(*ProjectSession::savedLastWriteTimeOf(*loaded.project) == expectedTime);
+}

@@ -1,6 +1,8 @@
 #include "Autosave.h"
 
+#include "AtomicFile.h"
 #include "PathUtils.h"
+#include "ProjectCodec.h"
 
 #include <algorithm>
 #include <cstdio>
@@ -175,24 +177,145 @@ std::optional<BackupInfo> findNewerBackup(const std::filesystem::path &projectDi
     return newest;
 }
 
-OperationResult writeDeclinedAutosave(const std::filesystem::path &backupsDir, std::string_view /*autosaveFileName*/)
+OperationResult writeDeclinedAutosave(const std::filesystem::path &backupsDir, std::string_view autosaveFileName)
 {
-    return OperationResult::failure(
-        {StorageErrorCode::IoError, pathToUtf8(backupsDir), "writeDeclinedAutosave is not implemented yet"});
+    if (!isAutosaveFileName(autosaveFileName))
+    {
+        return OperationResult::failure(
+            {StorageErrorCode::InvalidPath, std::string(autosaveFileName), "Invalid autosave filename"});
+    }
+
+    std::error_code ec;
+    const auto kind = classifyEntryNoFollow(backupsDir, ec);
+    if (kind == EntryKind::DirectorySymlinkOrJunction || kind == EntryKind::FileSymlink)
+    {
+        return OperationResult::failure(
+            {StorageErrorCode::PathEscapesProject, pathToUtf8(backupsDir), "backups/ cannot be a symlink or junction"});
+    }
+    if (kind == EntryKind::Error)
+    {
+        return OperationResult::failure(
+            {StorageErrorCode::IoError, pathToUtf8(backupsDir), "Failed to access backups/: " + ec.message()});
+    }
+    if (kind == EntryKind::NotFound)
+    {
+        std::error_code mkEc;
+        if (!createDirectorySingleLong(backupsDir, mkEc) && mkEc)
+        {
+            return OperationResult::failure({StorageErrorCode::IoError, pathToUtf8(backupsDir),
+                                             "Failed to create backups directory: " + mkEc.message()});
+        }
+    }
+    else if (kind != EntryKind::Directory)
+    {
+        return OperationResult::failure(
+            {StorageErrorCode::IoError, pathToUtf8(backupsDir), "backups path exists and is not a directory"});
+    }
+
+    const auto markerPath = backupsDir / utf8ToPath(kDeclinedAutosaveFileName);
+    const auto markerKind = classifyEntryNoFollow(markerPath, ec);
+    if (markerKind == EntryKind::FileSymlink || markerKind == EntryKind::DirectorySymlinkOrJunction)
+    {
+        return OperationResult::failure({StorageErrorCode::PathEscapesProject, pathToUtf8(markerPath),
+                                         "Declined autosave marker cannot be a symlink or junction"});
+    }
+
+    AtomicWriteOptions opts;
+    opts.replaceMode = ReplaceMode::ReplaceExisting;
+    return atomicWriteFile(markerPath, std::string(autosaveFileName) + "\n", opts);
 }
 
-std::optional<std::string> readDeclinedAutosave(const std::filesystem::path & /*backupsDir*/)
+std::optional<std::string> readDeclinedAutosave(const std::filesystem::path &backupsDir)
 {
-    return std::nullopt;
+    std::error_code ec;
+    if (classifyEntryNoFollow(backupsDir, ec) != EntryKind::Directory || ec)
+        return std::nullopt;
+
+    const auto markerPath = backupsDir / utf8ToPath(kDeclinedAutosaveFileName);
+    if (classifyEntryNoFollow(markerPath, ec) != EntryKind::RegularFile || ec)
+        return std::nullopt;
+
+    constexpr std::uint64_t kMaxMarkerBytes = 256;
+    const auto readRes = readFileBounded(markerPath, kMaxMarkerBytes);
+    if (!readRes)
+        return std::nullopt;
+
+    std::string trimmed = readRes.content;
+    while (!trimmed.empty() &&
+           (trimmed.back() == '\n' || trimmed.back() == '\r' || trimmed.back() == ' ' || trimmed.back() == '\t'))
+    {
+        trimmed.pop_back();
+    }
+    if (!isAutosaveFileName(trimmed))
+        return std::nullopt;
+    return trimmed;
 }
 
-void clearDeclinedAutosave(const std::filesystem::path & /*backupsDir*/)
+void clearDeclinedAutosave(const std::filesystem::path &backupsDir)
 {
+    std::error_code ec;
+    if (classifyEntryNoFollow(backupsDir, ec) != EntryKind::Directory || ec)
+        return;
+
+    const auto markerPath = backupsDir / utf8ToPath(kDeclinedAutosaveFileName);
+    if (classifyEntryNoFollow(markerPath, ec) != EntryKind::RegularFile || ec)
+        return;
+
+    removeFileLong(markerPath, ec);
 }
 
-std::optional<ValidatedBackup> findValidNewerBackup(const std::filesystem::path & /*projectDir*/,
-                                                    const ProjectSnapshot & /*savedSnapshot*/)
+std::optional<ValidatedBackup> findValidNewerBackup(const std::filesystem::path &projectDir,
+                                                    const ProjectSnapshot &savedSnapshot)
 {
+    const auto projectFile = projectDir / utf8ToPath(kProjectFileName);
+    std::error_code ec;
+    const auto projectTime = lastWriteTimeLong(projectFile, ec);
+    if (!projectTime.has_value())
+        return std::nullopt;
+
+    const auto backupsDir = projectDir / utf8ToPath(kBackupsDirName);
+    if (classifyEntryNoFollow(backupsDir, ec) != EntryKind::Directory || ec)
+        return std::nullopt;
+
+    const auto declined = readDeclinedAutosave(backupsDir);
+    auto candidates = listAutosaveFiles(backupsDir);
+    std::erase_if(candidates, [&](const BackupInfo &backup) {
+        if (backup.lastWriteTime <= *projectTime)
+            return true;
+        if (declined.has_value() && backup.fileName <= *declined)
+            return true;
+        return false;
+    });
+
+    // Evaluate newest first: highest lastWriteTime, breaking ties by filename.
+    std::sort(candidates.begin(), candidates.end(), [](const BackupInfo &a, const BackupInfo &b) {
+        if (a.lastWriteTime != b.lastWriteTime)
+            return a.lastWriteTime > b.lastWriteTime;
+        return a.fileName > b.fileName;
+    });
+
+    for (const auto &candidate : candidates)
+    {
+        const auto readRes = readFileBounded(candidate.path, kMaxProjectFileBytes);
+        if (!readRes)
+            continue;
+
+        auto decoded = deserializeProject(readRes.content);
+        if (!decoded)
+            continue;
+
+        if (decoded.snapshot.id != savedSnapshot.id)
+            continue;
+
+        if (decoded.snapshot == savedSnapshot)
+            continue;
+
+        auto validated = CommandBus::validateSnapshotForLoad(std::move(decoded.snapshot));
+        if (!validated || !validated.validated.has_value())
+            continue;
+
+        return ValidatedBackup{candidate, std::move(*validated.validated)};
+    }
     return std::nullopt;
 }
 } // namespace deejai::storage
