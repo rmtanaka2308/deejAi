@@ -1,5 +1,6 @@
 #include "Timeline.h"
 #include "Changes.h"
+#include "ClipFades.h"
 #include "ClipTime.h"
 #include "Curves.h"
 
@@ -271,6 +272,25 @@ std::size_t settledSongs(const Timeline &timeline, const Moment &moment)
     return songsUntil(timeline, moment.editable);
 }
 
+std::int64_t fadeOutStart(const Timeline &timeline, const PlacedSong &song)
+{
+    return song.end - effectiveFades(song.clip, timeline.sampleRate, timeline.bpm).outSamples;
+}
+
+bool isFalling(const Timeline &timeline, std::size_t settled, const Moment &moment)
+{
+    if (settled == 0 || settled > timeline.songs.size())
+        return false;
+    const auto &song = timeline.songs[settled - 1];
+    if (song.clip.fadeOutBeats <= 0)
+        return false;
+    const auto start = fadeOutStart(timeline, song);
+    if (start > moment.editable)
+        return false;
+    // In a change of songs, the other one enters where this one starts to fall. The rounding may move it by a sample.
+    return settled == timeline.songs.size() || timeline.songs[settled].start > start + 1;
+}
+
 std::size_t sameStart(const Timeline &a, const Timeline &b, std::size_t limit)
 {
     const auto end = std::min({limit, a.songs.size(), b.songs.size()});
@@ -292,7 +312,7 @@ std::optional<NextChange> arrange(Timeline &timeline, std::size_t settled, const
     auto &songs = timeline.songs;
     auto *const changes = guide.changes;
     std::optional<NextChange> next;
-    const auto leaves = settled > 0 && settled < songs.size() ? guide.leaves : std::nullopt;
+    const auto leaves = settled > 0 && settled < songs.size() && !guide.isFalling ? guide.leaves : std::nullopt;
     // There is no time for a file at another speed, so the ones that are ready come first.
     const auto speed = leaves && changes && changes->canPlay(songs[settled].clip.mediaId, songs[settled].clip.speed)
                            ? songs[settled].clip.speed
@@ -307,7 +327,7 @@ std::optional<NextChange> arrange(Timeline &timeline, std::size_t settled, const
         setStart(timeline, songs.front(), 0);
         songs.front().clip.fadeInBeats = 0;
     }
-    else if (settled > 0 && songs[settled - 1].end > moment.now)
+    else if (settled > 0 && !guide.isFalling && songs[settled - 1].end > moment.now)
     {
         auto &song = songs[settled - 1];
         const auto length = musicLength(song, musicEnd);
@@ -326,6 +346,7 @@ std::optional<NextChange> arrange(Timeline &timeline, std::size_t settled, const
         auto &from = songs[i - 1];
         auto &to = songs[i];
         const auto exit = i == settled ? leaves : std::nullopt;
+        const bool falls = i == settled && guide.isFalling;
         const auto shortest = sharedSamples(timeline, from, to);
         auto start = exit ? std::min(*exit, from.end - shortest) : from.end - shortest;
         const Changes::Change *change = nullptr;
@@ -344,7 +365,7 @@ std::optional<NextChange> arrange(Timeline &timeline, std::size_t settled, const
         if (pair && i == settled)
         {
             next = {to.clip.mediaId, pair->to.clip.speed, pair->changeStart, std::min(pair->changeStart, start)};
-            next->onBeat = next->canBeOnBeat(*changes, moment, timeline.sampleRate);
+            next->onBeat = !falls && next->canBeOnBeat(*changes, moment, timeline.sampleRate);
             if (!next->onBeat)
                 pair.reset();
         }
@@ -368,7 +389,9 @@ std::optional<NextChange> arrange(Timeline &timeline, std::size_t settled, const
         }
         const auto shared = std::max<std::int64_t>(0, from.end - start);
         setStart(timeline, to, start);
-        from.clip.fadeOutBeats = to.clip.fadeInBeats = beats(timeline, shared);
+        to.clip.fadeInBeats = beats(timeline, shared);
+        if (!falls)
+            from.clip.fadeOutBeats = to.clip.fadeInBeats;
         if (change)
             from.transition = {changes->recordOf(from.clip.id, to.clip.id),
                                shared > 0 ? TransitionType::Crossfade : TransitionType::Cut, from.clip.id, to.clip.id,
@@ -376,8 +399,17 @@ std::optional<NextChange> arrange(Timeline &timeline, std::size_t settled, const
         else if (changes && isOnBeat(from.transition))
             from.transition.reset();
     }
-    if (!songs.empty() && (settled < songs.size() || songs.back().end > moment.editable))
-        songs.back().clip.fadeOutBeats = 0;
+    if (const bool isLastSettled = settled >= songs.size();
+        !songs.empty() && (!isLastSettled || (!guide.isFalling && songs.back().end > moment.editable)))
+    {
+        auto &last = songs.back();
+        std::int64_t fall = 0;
+        if (guide.isMoreComing)
+            fall = std::min(samples(kCrossfadeSeconds, timeline.sampleRate), heardRange(last.clip).length() / 2);
+        if (isLastSettled)
+            fall = std::min(fall, last.end - moment.editable);
+        last.clip.fadeOutBeats = beats(timeline, fall);
+    }
     // The record of two songs that no longer follow each other is about a change that nobody will hear.
     for (std::size_t i = 0; i < songs.size(); ++i)
         if (auto &record = songs[i].transition;

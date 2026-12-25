@@ -130,6 +130,7 @@ Uma mixagem salva não muda sozinha, porque tudo o que ela usa para tocar está 
   - As trocas seguintes são montadas de novo a partir dela, no ritmo.
 - **O que já tocou não muda.** A regra é da Sala (`mix/`), não do barramento, porque no Estúdio a pessoa edita qualquer ponto.
 - **Se a próxima não está pronta**, porque falta ler, analisar ou esticar, o app adia a entrada, um bloco por vez, enquanto a atual tiver blocos (pergunta 3). Depois valem as três saídas de `engenharia.md`: outra música pronta, a próxima na velocidade original com fade, ou uma saída suave com aviso.
+  - **Nota de 25/12/2026 (#71):** a troca automática já sai no último bloco, então não há bloco para adiar. As saídas são quatro e estão em “Quando a próxima não está pronta”, em [engenharia.md](../engenharia.md).
 - **Arquivos abertos:** o motor só solta um arquivo com o som parado. Hoje, tirar da lista uma mídia em uso interrompe a música atual: de 9 a 15 ms em 11 de 12 vezes, e 164 ms em uma.
   - **Nota do PR 4:** o motor agora também solta arquivos com o som tocando, alguns segundos depois de a música sair do projeto. Tirar da lista uma mídia que não está soando não interrompe mais a atual. A música que já tocou continua no projeto e segura o arquivo dela.
 

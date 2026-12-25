@@ -80,6 +80,11 @@ std::int64_t changeStart(const Timeline &timeline, std::size_t index);
 std::size_t songsUntil(const Timeline &timeline, std::int64_t sample);
 // Songs from the first one that started, or is about to. Their order can no longer change.
 std::size_t settledSongs(const Timeline &timeline, const Moment &moment);
+// Where the fade at the end of a song starts, or its end when there is none.
+std::int64_t fadeOutStart(const Timeline &timeline, const PlacedSong &song);
+// Whether the last settled song already falls alone, or is about to, because no other one was ready. Then the fall goes
+// on to its end: the volume that is heard cannot come back up when a file arrives.
+bool isFalling(const Timeline &timeline, std::size_t settled, const Moment &moment);
 // How many songs, from the first, are the same in the two.
 std::size_t sameStart(const Timeline &a, const Timeline &b, std::size_t limit);
 
@@ -96,6 +101,10 @@ struct Guide
     // The person asked for the next song, so the last settled one gives way from this sample of the project on: on the
     // next bar, or right there in 3 s.
     std::optional<std::int64_t> leaves{};
+    // Some song is still being read, so the last one that is ready falls in 3 s instead of stopping at once.
+    bool isMoreComing = false;
+    // What isFalling() said of the mix before this.
+    bool isFalling = false;
 };
 // The change into the first song that is not settled, when it can be on the beat.
 struct NextChange

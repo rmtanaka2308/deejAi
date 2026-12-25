@@ -23,6 +23,7 @@
 #include <cmath>
 #include <juce_audio_formats/juce_audio_formats.h>
 #include <map>
+#include <random>
 #include <set>
 #include <span>
 #include <thread>
@@ -2341,6 +2342,334 @@ TEST_CASE("The app stops waiting for a file when an undo takes out all the other
     // The screen had no Pause button any more, so nothing starts by itself.
     REQUIRE(sala.room->state().playback->state != Transport::State::playing);
     REQUIRE(sala.room->state().notices.empty());
+}
+
+// The next song is not ready in time (RF-31, #71): another one that is ready plays instead of it, and only when there
+// is none may the sound stop, after the song that plays falls for 3 s.
+TEST_CASE("A song that is ready plays instead of one that is not read until the end, without silence", "[room][unread]")
+{
+    Sala sala;
+    sala.add({sala.song("a.wav", 0.5f, 8), sala.song("ready.wav", 0.2f, 9)}, 2);
+    // The end of an analysis would also make the app look at the queue.
+    REQUIRE(sala.waitUntil([&] { return sala.nothingRuns(); }));
+    sala.hold = true;
+    sala.room->add({sala.song("late.wav", 0.35f, 8)});
+    REQUIRE_FALSE(sala.room->move(sala.id("late"), std::nullopt));
+    REQUIRE(sala.next() == Names{"late", "ready"});
+
+    sala.play();
+    // The usual change of 3 s, which ends with the first song.
+    const auto change = sala.hearChange(0.5f, 0.2f, 9);
+    REQUIRE(change > 7);
+    REQUIRE(change < 8.1);
+    REQUIRE(sala.now() == "ready");
+    REQUIRE(sala.next() == Names{"late"});
+    // Nothing went wrong for the person.
+    REQUIRE(sala.room->state().notices.empty());
+
+    // The late one plays right after it.
+    sala.hold = false;
+    REQUIRE(sala.waitUntil([&] { return sala.allReady(); }));
+    sala.hearChange(0.2f, 0.35f, 9);
+    REQUIRE(sala.now() == "late");
+}
+
+// The project owner decided it in #71: what plays is what the screen promised.
+TEST_CASE("Without the file at the other speed the next song still plays, and not one that is ready", "[room][unready]")
+{
+    Sala sala;
+    sala.filesArrive = false;
+    // The last one has the speed of the first, so it needs no other file.
+    sala.add({sala.beat("a.wav", 0.5f, 120), sala.beat("b.wav", 0.4f, 124), sala.beat("ready.wav", 0.2f, 120)}, 3);
+    const auto planned = placed(sala);
+    REQUIRE(planned[1].name == "b");
+    REQUIRE(planned[1].clip.speed != 1);
+    sala.play();
+    sala.seek(seconds(planned[1].start) - 3);
+    sala.hearChange(0.5f, 0.4f, 12);
+    REQUIRE(sala.now() == "b");
+    REQUIRE(sala.next() == Names{"ready"});
+    REQUIRE(sala.kept() == Names{"a.wav", "b.wav", "ready.wav"});
+    const auto songs = placed(sala);
+    REQUIRE(songs[1].clip.speed == 1);
+    REQUIRE(songs[0].end - songs[1].start == crossfade);
+    sala.hearOnly(0.4f, 1);
+}
+
+TEST_CASE("With no other song ready, the one that plays falls for 3 s, and the sound comes back by itself",
+          "[room][wait]")
+{
+    Sala sala;
+    constexpr int end = 8 * rate, fall = end - crossfade;
+    sala.add({sala.song("a.wav", 0.5f, 8)}, 1);
+    sala.hold = true;
+    sala.room->add({sala.song("b.wav", 0.2f, 8)});
+    sala.play();
+
+    float last = 0.5f, steepest = 0, halfway = 0;
+    while (sala.playback->status().state == Transport::State::playing)
+    {
+        // The position is the next sample to be heard.
+        const auto first = sala.playback->status().sample;
+        REQUIRE(first < end + rate / 10);
+        const auto heard = sala.hear();
+        for (int n = 0; n < block; ++n)
+        {
+            const auto place = first + n;
+            const auto level = heard.getSample(0, n);
+            INFO(seconds(place) << " s: " << level << " after " << last);
+            if (place < fall && std::abs(level - 0.5f) > tolerance)
+                FAIL("The song falls too soon");
+            if (level > last + tolerance / 10)
+                FAIL("The song rises again");
+            steepest = std::max(steepest, last - level);
+            if (place == fall + crossfade / 2)
+                halfway = level;
+            last = level;
+        }
+    }
+    INFO("halfway " << halfway << ", steepest " << steepest);
+    // No matter the shape of the curve, it uses the 3 s and has no step.
+    CHECK(halfway > 0.1f);
+    CHECK(halfway < 0.4f);
+    CHECK(steepest < tolerance / 10);
+
+    // The app says why, and still waits.
+    REQUIRE(sala.room->state().notices.size() == 1);
+    REQUIRE(sala.room->state().notices.front().tone == room::Notice::Tone::Info);
+    REQUIRE(sala.room->state().playback->state == Transport::State::playing);
+    REQUIRE(sala.next() == Names{"b"});
+    sala.hearOnly(0, 0.5);
+
+    sala.hold = false;
+    REQUIRE(sala.waitUntil([&] { return sala.hear().getMagnitude(0, block) > 0.2f - tolerance; }));
+    REQUIRE(sala.now() == "b");
+    REQUIRE(sala.room->state().notices.empty());
+    sala.hearOnly(0.2f, 1);
+}
+
+TEST_CASE("The reason is on the screen from when the song starts to fall, and a jump back ends the fall",
+          "[room][wait]")
+{
+    Sala sala;
+    sala.add({sala.song("a.wav", 0.5f, 8)}, 1);
+    sala.hold = true;
+    sala.room->add({sala.song("b.wav", 0.2f, 8)});
+    sala.play();
+    sala.hearOnly(0.5f, 4.9 - sala.position());
+    REQUIRE(sala.room->state().notices.empty());
+    const auto hearUntil = [&](double place) {
+        while (sala.position() < place)
+            sala.hear();
+    };
+    hearUntil(5.2);
+    REQUIRE(sala.room->state().notices.size() == 1);
+    REQUIRE(sala.room->state().notices.front().tone == room::Notice::Tone::Info);
+
+    sala.seek(3);
+    REQUIRE(sala.room->state().notices.empty());
+    sala.hearOnly(0.5f, 1);
+    // It comes again with the fall. Once the person closes it, it stays closed.
+    hearUntil(5.2);
+    REQUIRE(sala.room->state().notices.size() == 1);
+    sala.room->dismissNotice(sala.room->state().notices.front().id);
+    hearUntil(6);
+    REQUIRE(sala.room->state().notices.empty());
+
+    // Even from the very end, where nothing could change any more, the song falls again.
+    hearUntil(7.9);
+    sala.seek(3);
+    sala.hearOnly(0.5f, 1);
+    hearUntil(6.5);
+    const auto heard = sala.hear();
+    REQUIRE(heard.getMagnitude(0, block) < 0.3f);
+    REQUIRE(heard.getMagnitude(0, block) > 0.2f);
+}
+
+TEST_CASE("The last song is heard whole when no other one is coming", "[room][wait]")
+{
+    enum class Other
+    {
+        None,
+        Removed,
+        Broken
+    };
+    const auto other = GENERATE(Other::None, Other::Removed, Other::Broken);
+    INFO("case " << int(other));
+    Sala sala;
+    sala.add({sala.song("a.wav", 0.5f, 8)}, 1);
+    const auto broken = sala.folder.getChildFile("b.wav");
+    REQUIRE(broken.replaceWithText("not audio"));
+    sala.hold = true;
+    if (other != Other::None)
+        sala.room->add({broken.getFullPathName().toStdString()});
+    sala.play();
+    sala.hearOnly(0.5f, 1);
+    if (other == Other::Removed)
+        REQUIRE_FALSE(sala.room->remove(sala.id("b")));
+    sala.hold = false;
+    REQUIRE(sala.waitUntil([&] { return sala.next().empty(); }));
+    sala.hearOnly(0.5f, 7.95 - sala.position());
+}
+
+TEST_CASE("When the file arrives while the song falls, the next one enters without a crack", "[room][wait]")
+{
+    // In seconds after the fall starts. The first one arrives in time for the usual change, the second one when the
+    // fall can no longer be changed, and the last one too late to share any of it.
+    const auto arrival = GENERATE(-3.0, -1.0, 0.5, 1.2, 2.2);
+    INFO("arrives at " << arrival << " s of the fall");
+    Sala sala;
+    // The average of a few whole turns of the second song is zero, so what is left is the level of the first one.
+    constexpr float level = 0.5f, peak = 0.2f;
+    constexpr int turn = rate / 500, window = 10 * turn;
+    juce::AudioBuffer<float> audio(2, 8 * rate);
+    for (int n = 0; n < audio.getNumSamples(); ++n)
+        for (int ch = 0; ch < 2; ++ch)
+            audio.setSample(ch, n, peak * float(std::sin(juce::MathConstants<double>::twoPi * (n % turn) / turn)));
+    sala.add({sala.song("a.wav", level, 8)}, 1);
+    sala.hold = true;
+    sala.room->add({sala.write("b.wav", audio)});
+    sala.play();
+
+    std::vector<float> heard;
+    const auto hearUntil = [&](double place) {
+        while (sala.position() < place)
+        {
+            REQUIRE(sala.playback->status().state == Transport::State::playing);
+            const auto part = record(sala, double(block) / rate);
+            heard.insert(heard.end(), part.begin(), part.end());
+        }
+    };
+    hearUntil(5 + arrival);
+    sala.hold = false;
+    REQUIRE(sala.waitUntil([&] { return placed(sala).size() == 2; }));
+    hearUntil(10);
+
+    // Neither a step nor a hole. Nothing here is steeper than the sine and the fall together.
+    CHECK(largestStep(heard, level) < 1.2f * peak * juce::MathConstants<float>::twoPi / float(turn));
+    // Once the first song starts to fall it never comes back up, and it never drops at once either. An even fall loses
+    // 0.0033 in each window. A window with only a part of a turn is up to 0.0064 off.
+    float lowest = level;
+    int quiet = 0, longestQuiet = 0;
+    for (std::size_t from = 0; from + window <= heard.size(); from += window)
+    {
+        const std::span part(heard.data() + from, window);
+        float sum = 0, loudest = 0;
+        for (const auto sample : part)
+        {
+            sum += sample;
+            loudest = std::max(loudest, std::abs(sample));
+        }
+        const auto now = sum / window;
+        INFO(double(from) / rate << " s of the recording: " << now << " after " << lowest);
+        REQUIRE(now < lowest + tolerance);
+        REQUIRE(now > lowest - 1.5f * tolerance);
+        lowest = std::min(lowest, now);
+        quiet = loudest < tolerance ? quiet + window : 0;
+        longestQuiet = std::max(longestQuiet, quiet);
+    }
+    CHECK(longestQuiet < rate / 10);
+    REQUIRE(sala.now() == "b");
+    REQUIRE(sala.next().empty());
+    REQUIRE(sala.room->state().notices.empty());
+    const auto alone = std::span(heard).last(rate);
+    REQUIRE(std::abs(*std::ranges::max_element(alone) - peak) < tolerance);
+}
+
+TEST_CASE("With ten songs that take any time to be read, silence only comes when no other one is ready",
+          "[room][randomLate]")
+{
+    // In each of these there are silences and songs that pass others.
+    const auto seed = GENERATE(2u, 8u);
+    INFO("seed " << seed);
+    std::mt19937 random(seed);
+    // How many files may be read, and how many the app started to read. They have to outlive the Sala.
+    std::atomic<int> allowed = 0, opened = 0;
+    Sala sala;
+    sala.beforeReading = [&](JobContext &context) {
+        const int mine = opened++;
+        while (allowed <= mine && !context.cancelRequested())
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    };
+    // In seconds of the simulated sound card, so the speed of the computer does not matter. Always the same ones, in
+    // any order, because std::shuffle is not the same everywhere.
+    std::vector<double> delays{0.5, 0.5, 0.5, 1, 1, 7, 9, 11, 13};
+    for (auto i = delays.size(); i > 1; --i)
+        std::swap(delays[i - 1], delays[random() % i]);
+    std::vector<std::string> files;
+    for (int i = 0; i < 10; ++i)
+        files.push_back(sala.song("song " + juce::String(i) + ".wav", 0.2f + 0.03f * float(i), 6 + int(random() % 2)));
+    sala.room->add(files);
+
+    const auto allowNext = [&] {
+        const auto wanted = ++allowed;
+        REQUIRE(sala.waitUntil([&] {
+            const auto queue = sala.bus.snapshot().queue;
+            return std::ranges::count_if(queue, [](const QueueEntry &entry) { return entry.clipId.has_value(); }) ==
+                   wanted;
+        }));
+    };
+    allowNext();
+    sala.play();
+
+    auto queue = sala.kept();
+    float last = 0;
+    double sinceRead = 0, sinceReady = 0;
+    int silences = 0, passed = 0;
+    bool silent = false;
+    for (double heardSeconds = 0;; heardSeconds += seconds(block))
+    {
+        REQUIRE(heardSeconds < 150);
+        if (allowed < 10 && sinceRead >= delays[std::size_t(allowed - 1)])
+        {
+            allowNext();
+            sinceRead = 0;
+            // The person wants the one that is read now to be the next, sometimes with others already waiting.
+            const auto state = sala.room->state();
+            const auto reading = std::ranges::find_if(state.queue, &room::QueuedSong::reading);
+            if (reading != state.queue.end() && random() % 2)
+                // Too close to a change it is refused, and that is fine.
+                (void)sala.room->move(reading->song.id, std::nullopt);
+            queue = sala.kept();
+        }
+        const auto audio = sala.hear();
+        sinceRead += seconds(block);
+        const auto state = sala.room->state();
+        const bool isReady = std::ranges::any_of(state.queue, &room::QueuedSong::ready);
+        sinceReady = isReady ? sinceReady + seconds(block) : 0;
+        // Only the app does this alone, when a song goes ahead of one that was not read.
+        if (sala.kept() != queue)
+        {
+            ++passed;
+            queue = sala.kept();
+        }
+
+        const bool isOver = allowed == 10 && state.queue.empty();
+        const bool wasSilent = std::exchange(silent, audio.getMagnitude(0, block) < tolerance);
+        if (isOver && silent && state.playback->state != Transport::State::playing)
+            break;
+        INFO(heardSeconds << " s, " << state.playback->song.name << ", " << allowed << " read, one of them ready for "
+                          << sinceReady << " s");
+        if (silent)
+        {
+            silences += !wasSilent && !isOver;
+            // A file that arrives after the fall, or at its end, needs a moment to get to the sound.
+            REQUIRE(sinceReady < 1);
+        }
+        for (int n = 0; n < block; ++n)
+        {
+            const auto level = audio.getSample(0, n);
+            // A song may start at once after silence, and the last one of all ends as it was recorded.
+            if (last > tolerance && !isOver && std::abs(level - last) > tolerance / 10)
+                FAIL("A step from " << last << " to " << level);
+            last = level;
+        }
+    }
+    INFO(silences << " silences, " << passed << " songs passed");
+    // All of them were heard, and both things happened.
+    REQUIRE(sala.played().size() == 9);
+    CHECK(silences > 0);
+    CHECK(passed > 0);
 }
 
 TEST_CASE("With ten songs read, undo takes out one, and nothing is read or analyzed again", "[room][again]")
