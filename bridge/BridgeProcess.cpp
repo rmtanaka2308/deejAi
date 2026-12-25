@@ -38,6 +38,15 @@ BridgeCrashInfo makeNotContainedInfo()
     };
 }
 
+BridgeCrashInfo makeMissingInfo(const juce::File &file)
+{
+    return BridgeCrashInfo{
+        "bridge_missing",
+        "O chat com a IA não abriu, porque falta uma parte do deejAi: " + file.getFileName().toStdString() + ".",
+        "Instale o deejAi de novo. O resto do app funciona normalmente.",
+    };
+}
+
 std::string encodeErrorEvent(const BridgeCrashInfo &info)
 {
     auto *err = new juce::DynamicObject();
@@ -192,6 +201,15 @@ struct BridgeProcess::Impl final : private juce::Thread
 
         if (config.nodeExecutable.empty() || config.scriptPath.empty())
             return false;
+        for (const auto &path : {config.nodeExecutable, config.scriptPath})
+        {
+            const juce::File file(juce::String::fromUTF8(path.c_str()));
+            if (!file.existsAsFile())
+            {
+                reportNotOpened(makeMissingInfo(file));
+                return false;
+            }
+        }
 
         juce::StringArray args;
 #if JUCE_LINUX
@@ -227,6 +245,15 @@ struct BridgeProcess::Impl final : private juce::Thread
         return true;
     }
 
+    void reportNotOpened(const BridgeCrashInfo &info)
+    {
+        {
+            std::lock_guard<std::mutex> lock(stateMutex);
+            crashInfo = info;
+        }
+        dispatchEvent(encodeErrorEvent(info));
+    }
+
     // Waits for the bridge, ties it to the app and proves to it who is connecting. The bridge only takes
     // requests after that, so it cannot start an agent before it is tied.
     std::unique_ptr<juce::StreamingSocket> openChannel()
@@ -245,12 +272,7 @@ struct BridgeProcess::Impl final : private juce::Thread
 
         if (!tree.adopt(static_cast<int>(parsed["pid"])))
         {
-            const BridgeCrashInfo info = makeNotContainedInfo();
-            {
-                std::lock_guard<std::mutex> lock(stateMutex);
-                crashInfo = info;
-            }
-            dispatchEvent(encodeErrorEvent(info));
+            reportNotOpened(makeNotContainedInfo());
             return nullptr;
         }
 

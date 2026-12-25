@@ -474,17 +474,7 @@ bool dispatchAnalysis(const CommandBus &bus, SongAnalyses *analyses, const Json 
         response.emplace("spectrum", encodeSpectrum(mediaId, analyses->readSpectrum(mediaId, *range)));
         return true;
     }
-    const auto status = analyses->read(mediaId, range);
-    Object analysis{{"mediaId", mediaId}, {"state", analysisState(status.state)}};
-    if (status.jobId)
-        analysis.emplace("jobId", *status.jobId);
-    if (status.error)
-        analysis.emplace("error", encodeError(codeName(status.error->code), status.error->path, status.error->message));
-    if (status.summary)
-        analysis.emplace("summary", encodeSummary(*status.summary));
-    if (status.detail)
-        analysis.emplace("detail", encodeDetail(*status.detail));
-    response.emplace("analysis", std::move(analysis));
+    response.emplace("analysis", encodeAnalysis(mediaId, analyses->read(mediaId, range)));
     return true;
 }
 Json encodeSong(const room::Song &song)
@@ -611,6 +601,7 @@ Object roomObject(BridgeServices &services)
 constexpr auto noRoom = "O motor de som não abriu. Reinicie o deejAi e tente de novo.";
 constexpr auto noSongChooser = "Não dá para escolher músicas agora.";
 constexpr auto noProject = "Não dá para salvar agora.";
+constexpr auto noChat = "O chat com a IA não está disponível agora.";
 Error unavailable(const char *message)
 {
     return {"Unavailable", "action", message};
@@ -656,6 +647,224 @@ bool dispatchRoom(BridgeServices &services, const Json &request, Object &respons
     response.emplace("room", roomObject(services));
     return true;
 }
+const char *agentName(chat::Agent agent)
+{
+    switch (agent)
+    {
+    case chat::Agent::Claude:
+        return "claude";
+    case chat::Agent::Codex:
+        return "codex";
+    }
+    throw std::logic_error("Unmapped agent");
+}
+const char *problemAction(chat::Problem::Action action)
+{
+    using Action = chat::Problem::Action;
+    switch (action)
+    {
+    case Action::SendAgain:
+        return "sendAgain";
+    case Action::CheckAgents:
+        return "checkAgents";
+    case Action::SwitchAgent:
+        return "switchAgent";
+    case Action::NewConversation:
+        return "newConversation";
+    }
+    throw std::logic_error("Unmapped problem action");
+}
+const char *turnState(chat::Turn::State state)
+{
+    using State = chat::Turn::State;
+    switch (state)
+    {
+    case State::Working:
+        return "working";
+    case State::Proposed:
+        return "proposed";
+    case State::Done:
+        return "done";
+    case State::Undone:
+        return "undone";
+    case State::Stopped:
+        return "stopped";
+    case State::Declined:
+        return "declined";
+    case State::Conflict:
+        return "conflict";
+    case State::Failed:
+        return "failed";
+    }
+    throw std::logic_error("Unmapped state of a request");
+}
+// The contract leaves out what is empty.
+void addText(Object &object, const char *field, const std::string &text)
+{
+    if (!text.empty())
+        object.emplace(field, text);
+}
+Json encodeWarning(const chat::Warning &warning)
+{
+    Object result{{"text", warning.text}};
+    addText(result, "resetsAt", warning.resetsAt);
+    return result;
+}
+Json encodeProblem(const chat::Problem &problem)
+{
+    Array actions;
+    for (const auto action : problem.actions)
+        actions.push_back(problemAction(action));
+    Object result{{"text", problem.text}, {"actions", std::move(actions)}};
+    addText(result, "hint", problem.hint);
+    addText(result, "resetsAt", problem.resetsAt);
+    return result;
+}
+Json encodePiece(const chat::Piece &piece)
+{
+    if (const auto *song = std::get_if<chat::SongMention>(&piece))
+        return Object{{"kind", "song"}, {"id", song->id}, {"name", song->name}};
+    if (const auto *change = std::get_if<chat::TransitionMention>(&piece))
+        return Object{{"kind", "transition"}, {"fromId", change->from}, {"toId", change->to}, {"name", change->name}};
+    return Object{{"kind", "text"}, {"text", std::get<chat::Words>(piece).text}};
+}
+chat::Piece decodePiece(const Json &piece)
+{
+    const auto &kind = piece["kind"].str();
+    if (kind == "song")
+        return chat::SongMention{piece["id"].str(), piece["name"].str()};
+    if (kind == "transition")
+        return chat::TransitionMention{piece["fromId"].str(), piece["toId"].str(), piece["name"].str()};
+    if (kind == "text")
+        return chat::Words{piece["text"].str()};
+    throw std::logic_error("Missing part of a request to the AI");
+}
+Json encodeTurn(const chat::Turn &turn)
+{
+    Array request, changes;
+    for (const auto &piece : turn.request)
+        request.push_back(encodePiece(piece));
+    for (const auto &change : turn.changes)
+    {
+        Object line{{"what", change.what}};
+        addText(line, "before", change.before);
+        addText(line, "after", change.after);
+        changes.push_back(std::move(line));
+    }
+    Object result{{"id", turn.id},
+                  {"request", std::move(request)},
+                  {"state", turnState(turn.state)},
+                  {"answer", turn.answer},
+                  {"changes", std::move(changes)}};
+    addText(result, "activity", turn.activity);
+    addText(result, "proposalId", turn.proposal);
+    addText(result, "question", turn.question);
+    addText(result, "heard", turn.heard);
+    if (turn.retrying)
+        result.emplace("retrying", encodeWarning(*turn.retrying));
+    if (turn.undoBlocked)
+        result.emplace("undoBlocked", *turn.undoBlocked);
+    if (turn.problem)
+        result.emplace("problem", encodeProblem(*turn.problem));
+    return result;
+}
+Json chatObject(const BridgeServices::ChatSent &sent)
+{
+    const auto &[state, revision] = sent;
+    Array agents, turns;
+    for (const auto &status : state.agents)
+    {
+        Object agent{{"agent", agentName(status.agent)}, {"ready", status.ready}};
+        if (status.problem)
+            agent.emplace("problem", encodeProblem(*status.problem));
+        agents.push_back(std::move(agent));
+    }
+    for (const auto &turn : state.turns)
+        turns.push_back(encodeTurn(turn));
+    Object result{{"revision", revision},
+                  {"agents", std::move(agents)},
+                  {"askFirst", state.askFirst},
+                  {"turns", std::move(turns)}};
+    if (state.agent)
+        result.emplace("agent", agentName(*state.agent));
+    if (state.blocked)
+        result.emplace("blocked", *state.blocked);
+    if (state.warning)
+        result.emplace("warning", encodeWarning(*state.warning));
+    return result;
+}
+// Keeps the state that is about to leave, with a new number if it changed. Returns whether it did.
+bool keepChat(BridgeServices &services, chat::State now)
+{
+    // Shared by all sessions, as in roomObject.
+    static std::uint64_t revisions = 0;
+    auto &[sent, revision] = services.chatSent;
+    if (revision != 0 && now == sent)
+        return false;
+    sent = std::move(now);
+    revision = ++revisions;
+    return true;
+}
+// What the AI wrote in the last request since the state that left, when that is all that changed.
+std::optional<std::string> newText(const chat::State &sent, const chat::State &now)
+{
+    if (sent.turns.empty() || now.turns.size() != sent.turns.size())
+        return std::nullopt;
+    const auto &before = sent.turns.back().answer;
+    const auto &after = now.turns.back().answer;
+    if (after.size() <= before.size() || !after.starts_with(before))
+        return std::nullopt;
+    auto same = now;
+    same.turns.back().answer = before;
+    return same == sent ? std::optional(after.substr(before.size())) : std::nullopt;
+}
+std::optional<CommandError> actOnChat(chat::Control &chat, const Json &action)
+{
+    const auto &kind = action["kind"].str();
+    if (kind == "chooseAgent")
+        return chat.chooseAgent(action["agent"].str() == "claude" ? chat::Agent::Claude : chat::Agent::Codex);
+    if (kind == "send")
+    {
+        std::vector<chat::Piece> request;
+        for (const auto &piece : action["request"].array())
+            request.push_back(decodePiece(piece));
+        return chat.send(request);
+    }
+    if (kind == "sendAgain")
+        return chat.sendAgain(action["turnId"].str());
+    if (kind == "stop")
+        return chat.stop(action["turnId"].str());
+    if (kind == "accept")
+        return chat.accept(action["proposalId"].str());
+    if (kind == "decline")
+        return chat.decline(action["turnId"].str());
+    if (kind == "undo")
+        return chat.undo(action["turnId"].str());
+    if (kind == "checkAgents")
+        chat.checkAgents();
+    else if (kind == "setAskFirst")
+        chat.setAskFirst(action["on"].boolean());
+    else if (kind == "newConversation")
+        chat.newConversation();
+    else
+        throw std::logic_error("Missing chat handler");
+    return std::nullopt;
+}
+// Returns false when the request is not about the chat.
+bool dispatchChat(BridgeServices &services, const Json &request, Object &response)
+{
+    const auto &op = request["op"].str();
+    if (op != "readChat" && op != "chat")
+        return false;
+    if (services.chat == nullptr)
+        throw unavailable(noChat);
+    if (op == "chat")
+        if (const auto error = actOnChat(*services.chat, request["action"]))
+            throw Error{codeName(error->code), "action", error->message};
+    keepChat(services, services.chat->state());
+    response.emplace("chat", chatObject(services.chatSent));
+    return true;
+}
 Json parseRequest(std::string_view text)
 {
     if (text.size() > 1024 * 1024)
@@ -675,7 +884,8 @@ std::string respond(CommandBus &bus, const Json &request, BridgeServices &servic
 {
     Object fields;
     if (!dispatchJob(services.jobs, request, fields) && !dispatchTransport(services.transport, request, fields) &&
-        !dispatchAnalysis(bus, services.analyses, request, fields) && !dispatchRoom(services, request, fields))
+        !dispatchAnalysis(bus, services.analyses, request, fields) && !dispatchRoom(services, request, fields) &&
+        !dispatchChat(services, request, fields))
     {
         auto result = dispatch(bus, request, services.reviewHistory);
         if (services.jobs != nullptr && !bus.hasActiveTransaction())
@@ -927,6 +1137,19 @@ std::string encodeChange(const CommandBus &bus, const ChangeEvent &event, std::s
     }
     return wire::encode(std::move(change));
 }
+wire::Json encodeAnalysis(const Id &mediaId, const SongAnalyses::Status &status)
+{
+    Object analysis{{"mediaId", mediaId}, {"state", analysisState(status.state)}};
+    if (status.jobId)
+        analysis.emplace("jobId", *status.jobId);
+    if (status.error)
+        analysis.emplace("error", encodeError(codeName(status.error->code), status.error->path, status.error->message));
+    if (status.summary)
+        analysis.emplace("summary", encodeSummary(*status.summary));
+    if (status.detail)
+        analysis.emplace("detail", encodeDetail(*status.detail));
+    return analysis;
+}
 std::string encodeJob(const JobStatus &status)
 {
     return wire::encode(jobObject(status));
@@ -944,5 +1167,17 @@ std::string encodeRoomReading(BridgeServices &services)
         return {};
     return wire::encode(
         Object{{"revision", services.roomSent.revision}, {"songId", song->song.id}, {"progress", *progress}});
+}
+std::optional<PageEvent> encodeChat(BridgeServices &services)
+{
+    auto now = services.chat->state();
+    const auto text = newText(services.chatSent.state, now);
+    if (!keepChat(services, std::move(now)))
+        return std::nullopt;
+    const auto &[sent, revision] = services.chatSent;
+    if (!text)
+        return PageEvent{"chatChanged", wire::encode(chatObject(services.chatSent))};
+    return PageEvent{"chatText",
+                     wire::encode(Object{{"revision", revision}, {"turnId", sent.turns.back().id}, {"text", *text}})};
 }
 } // namespace deejai

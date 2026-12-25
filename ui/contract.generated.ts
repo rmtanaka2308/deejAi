@@ -755,13 +755,127 @@ export type OpenProjectRequest = {
   op: "openProject"
 }
 
+/** A program of the person that brings the AI: Claude Code or Codex. */
+export type ChatAgentKind = "claude" | "codex"
+
+/** Text of the person, between two mentions. */
+export type ChatWords = {
+  kind: "text"
+  /** The text, with its spaces and line breaks. */
+  text: string
+}
+
+/** A song that the person mentions. */
+export type ChatSongMention = {
+  kind: "song"
+  /** The song. Id of a place in the queue, as in RoomStatus. */
+  id: string
+  /** What the person saw when writing. The id is what counts. */
+  name: string
+}
+
+/** The change from one song to the one right after it, that the person mentions. */
+export type ChatTransitionMention = {
+  kind: "transition"
+  /** The song that goes out. Id of a place in the queue, as in RoomStatus. */
+  fromId: string
+  /** The song that comes in. Id of a place in the queue, as in RoomStatus. */
+  toId: string
+  /** What the person saw when writing. The id is what counts. */
+  name: string
+}
+
+/** A part of a request to the AI. All the parts in order are the whole text. */
+export type ChatPiece = ChatWords | ChatSongMention | ChatTransitionMention
+
+/** Chooses who gets the requests, and starts a new conversation. */
+export type ChatChooseAgent = {
+  kind: "chooseAgent"
+  /** The agent. */
+  agent: ChatAgentKind
+}
+
+/** Looks again whether the agents are installed and connected. */
+export type ChatCheckAgents = {
+  kind: "checkAgents"
+}
+
+/** Chooses whether each request waits for the person before it changes the project. It counts from the next request on. */
+export type ChatSetAskFirst = {
+  kind: "setAskFirst"
+  /** True to ask first, and false to apply at once. */
+  on: boolean
+}
+
+/** Sends a request to the AI. Fails when `blocked` says why, and then nothing was sent. */
+export type ChatSend = {
+  kind: "send"
+  /** What the person wrote. */
+  request: Array<ChatPiece>
+}
+
+/** Sends the same request again, on the project as it is now. Only after `conflict` or `failed`. */
+export type ChatSendAgain = {
+  kind: "sendAgain"
+  /** Id of the request, as in `turns`. */
+  turnId: string
+}
+
+/** Stops a request and drops what did not enter the project yet. */
+export type ChatStop = {
+  kind: "stop"
+  /** Id of the request, as in `turns`. */
+  turnId: string
+}
+
+/** Puts a proposal in the project. Fails when it is not the current one. */
+export type ChatAccept = {
+  kind: "accept"
+  /** Id of the proposal that the person saw. */
+  proposalId: string
+}
+
+/** Drops a proposal, or a change that did not enter because of a conflict. */
+export type ChatDecline = {
+  kind: "decline"
+  /** Id of the request, as in `turns`. */
+  turnId: string
+}
+
+/** Undoes all the edits of a request at once. Fails when `undoBlocked` says why. */
+export type ChatUndo = {
+  kind: "undo"
+  /** Id of the request, as in `turns`. */
+  turnId: string
+}
+
+/** Stops what is going on and forgets the conversation. The project stays as it is. */
+export type ChatNewConversation = {
+  kind: "newConversation"
+}
+
+/** What the person can do in the chat with the AI. */
+export type ChatOperation = ChatChooseAgent | ChatCheckAgents | ChatSetAskFirst | ChatSend | ChatSendAgain | ChatStop | ChatAccept | ChatDecline | ChatUndo | ChatNewConversation
+
+/** Does something in the chat and answers with its new state. */
+export type ChatRequest = {
+  op: "chat"
+  /** What to do. */
+  action: ChatOperation
+}
+
+/** Reads the whole state of the chat. */
+export type ReadChatRequest = {
+  op: "readChat"
+}
+
 /** Reads the whole state of the Sala. */
 export type ReadRoomRequest = {
   op: "readRoom"
 }
 
 /** Anything that the interface can ask of the engine. */
-export type Request = ExecuteRequest | ExecuteGroupRequest | BeginTransactionRequest | CommitTransactionRequest | UndoRequest | RedoRequest | ReadProjectRequest | StartJobRequest | ListJobsRequest | CancelJobRequest | PlayRequest | PauseRequest | StopRequest | SeekRequest | ReadTransportRequest | ReadAnalysisRequest | ReadSpectrumRequest | ChooseMediaFileRequest | ReadRoomRequest | RoomRequest | SaveProjectRequest | SaveProjectAsRequest | AnswerSaveQuestionRequest | NewProjectRequest | OpenProjectRequest
+export type Request = ExecuteRequest | ExecuteGroupRequest | BeginTransactionRequest | CommitTransactionRequest | UndoRequest | RedoRequest | ReadProjectRequest | StartJobRequest | ListJobsRequest | CancelJobRequest | PlayRequest | PauseRequest | StopRequest | SeekRequest | ReadTransportRequest | ReadAnalysisRequest | ReadSpectrumRequest | ChooseMediaFileRequest | ReadRoomRequest | RoomRequest | ReadChatRequest | ChatRequest | SaveProjectRequest | SaveProjectAsRequest | AnswerSaveQuestionRequest | NewProjectRequest | OpenProjectRequest
 
 /** Mixer settings of a track or bus. */
 export type Mixer = {
@@ -1396,6 +1510,108 @@ export type RoomStatus = {
   notices: Array<RoomNotice>
 }
 
+/** What the person can do about a problem. `switchAgent` opens the choice of agent. */
+export type ChatProblemAction = "sendAgain" | "checkAgents" | "switchAgent" | "newConversation"
+
+/** What went wrong and what the person can do about it. */
+export type ChatProblem = {
+  /** What happened, in Portuguese. */
+  text: string
+  /** What to do, in Portuguese. Absent when there is nothing to say. */
+  hint?: string
+  /** When the limit of the plan comes back, in ISO 8601 and UTC. Absent when the agent did not say. */
+  resetsAt?: string
+  /** The buttons to show. */
+  actions: Array<ChatProblemAction>
+}
+
+/** Something to know while nothing failed. */
+export type ChatWarning = {
+  /** What to show, in Portuguese. */
+  text: string
+  /** When the limit of the plan comes back, in ISO 8601 and UTC. Absent when the agent did not say. */
+  resetsAt?: string
+}
+
+/** An agent, and whether it can be used. */
+export type ChatAgent = {
+  /** Which one. */
+  agent: ChatAgentKind
+  /** Whether it is installed and connected to the account of the person. */
+  ready: boolean
+  /** Why it cannot be used. Absent when it can, and while it is being checked. */
+  problem?: ChatProblem
+}
+
+/** One line of what a request changes. */
+export type ChatChange = {
+  /** What changes, as the name of a song, or the whole line when there is no before and after. In Portuguese. */
+  what: string
+  /** How it was, in Portuguese. */
+  before?: string
+  /** How it is after the request, in Portuguese. */
+  after?: string
+}
+
+/** Where a request is. `working`: the AI works, or the result waits to enter. `proposed`: it waits for the person. `done`: it ended well, maybe only with an answer. `undone`: the person undid it. `stopped` and `declined`: the person did not want it. `conflict`: it did not enter, because the person changed the same things. `failed`: something else kept it from ending. */
+export type ChatTurnState = "working" | "proposed" | "done" | "undone" | "stopped" | "declined" | "conflict" | "failed"
+
+/** A request to the AI and all that came out of it. */
+export type ChatTurn = {
+  /** Id of the request. */
+  id: string
+  /** What the person wrote. */
+  request: Array<ChatPiece>
+  /** Where it is. */
+  state: ChatTurnState
+  /** What the AI wrote so far. It is plain text, never HTML. Between two states, it grows with ChatText. */
+  answer: string
+  /** What the AI is doing now, in Portuguese. Only while `working`. */
+  activity?: string
+  /** Present while the agent tries again by itself. It may take as long as the person lets it. */
+  retrying?: ChatWarning
+  /** Id of this version of the proposal, for `accept`. Only while `proposed`. */
+  proposalId?: string
+  /** Why it asks, when it is not only because of `askFirst`. In Portuguese. */
+  question?: string
+  /** What it would change, while `proposed` and `conflict`. What it changed, when `done` and `undone`. In the other states, what stayed in spite of them. */
+  changes: Array<ChatChange>
+  /** When the person hears the change, in Portuguese. */
+  heard?: string
+  /** Why the request cannot be undone now, in Portuguese. Absent when it can. */
+  undoBlocked?: string
+  /** What went wrong, always there in `conflict` and `failed`. */
+  problem?: ChatProblem
+}
+
+/** Everything that the chat with the AI shows. */
+export type ChatStatus = {
+  /** Grows with each change of this state, also with each ChatText. It has nothing to do with the revision of the project. */
+  revision: Index
+  /** The agents that the app knows, always in the same order. */
+  agents: Array<ChatAgent>
+  /** Who gets the requests. Absent until the person chooses. */
+  agent?: ChatAgentKind
+  /** Whether each request waits for the person before it changes the project. */
+  askFirst: boolean
+  /** Why nothing can be sent now, in Portuguese. Absent when it can. */
+  blocked?: string
+  /** Present while the limit of the plan is close to its end. */
+  warning?: ChatWarning
+  /** The conversation, from the first request to the last. */
+  turns: Array<ChatTurn>
+}
+
+/** A piece of what the AI is writing, sent without the rest of the conversation. */
+export type ChatText = {
+  /** Revision of the chat with this piece. It only fits the state right before it: with any other, read the chat again. */
+  revision: Index
+  /** Id of the request that it answers. */
+  turnId: string
+  /** What to add to the end of `answer`. */
+  text: string
+}
+
 /** The request was accepted. Besides the first fields, it only brings what was asked for. */
 export type Success = {
   ok: true
@@ -1421,6 +1637,8 @@ export type Success = {
   spectrum?: SongSpectrum
   /** The new state of the Sala, for the requests of the Sala and for saving. */
   room?: RoomStatus
+  /** The new state of the chat, for the requests of the chat. */
+  chat?: ChatStatus
   /** Absolute path of the file that the person chose, for `chooseMediaFile`. */
   path?: string
   /** Present when the person gave up, so nothing changed. */

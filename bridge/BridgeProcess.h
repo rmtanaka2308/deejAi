@@ -49,8 +49,8 @@ class BridgeProcess
     // Starts the bridge process and waits until its local loopback channel is authenticated.
     // From the monitor thread (for example a crash callback without a MessageManager), start() and
     // restart() return false immediately, while stop() requests a stop and defers cleanup.
-    // Returns false if it cannot open. When the system refuses to tie the bridge to the app, the reason
-    // also arrives as an error event and stays in lastCrash().
+    // Returns false if it cannot open. When a file is missing or the system refuses to tie the bridge to the
+    // app, the reason also arrives as an error event and stays in lastCrash().
     bool start();
     // Stops any existing process and starts a fresh bridge process.
     bool restart();

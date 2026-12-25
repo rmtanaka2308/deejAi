@@ -28,6 +28,13 @@ export const seekWaits = ({ playback, queue }: { playback?: { mix?: object }, qu
   !!playback?.mix || !!queue[0]?.blocked
 
 /**
+ * The songs change in a few seconds. A transition that was asked for waits for the next bar, up to 4.7 s in slow songs
+ * (ADR 0009), and who asked for it still hears the other song.
+ */
+export const changeIsComing = ({ playback, queue }: Pick<RoomState, 'playback' | 'queue'>) =>
+  !!queue[0]?.ready && playback?.change !== undefined && !playback.mix && playback.change - playback.position <= 5
+
+/**
  * How far a jump goes. The rest is left so that the change is heard, and the last song does not stop at once. A change
  * on the beat starts sooner, and in the 2 seconds before any change nothing can be different.
  */

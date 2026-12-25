@@ -1,0 +1,183 @@
+#pragma once
+#include "Commands.h"
+#include "ProjectModel.h"
+#include <optional>
+#include <string>
+#include <variant>
+#include <vector>
+
+namespace deejai::chat
+{
+// What the chat with the AI shows, ready to draw (RF-09, RF-11, RF-12, RF-29). It is ChatStatus in the contract. Every
+// text is for the person, in plain Portuguese, except what the person and the AI wrote. A `resetsAt` is in ISO 8601 and
+// UTC, exactly as the bridge of the agents told it, and empty when the agent did not say.
+
+enum class Agent
+{
+    Claude,
+    Codex,
+};
+
+// What went wrong and what the person can do about it.
+struct Problem
+{
+    enum class Action
+    {
+        // Sends the same request again, on the project as it is now.
+        SendAgain,
+        CheckAgents,
+        SwitchAgent,
+        NewConversation,
+    };
+    std::string text;
+    std::string hint;
+    // When the limit of the plan comes back.
+    std::string resetsAt;
+    std::vector<Action> actions;
+    bool operator==(const Problem &) const = default;
+};
+
+// Nothing failed yet.
+struct Warning
+{
+    std::string text;
+    std::string resetsAt;
+    bool operator==(const Warning &) const = default;
+};
+
+struct AgentStatus
+{
+    Agent agent = Agent::Claude;
+    // Installed and connected to the account of the person. Without it and without a problem, it is being checked.
+    bool ready = false;
+    std::optional<Problem> problem{};
+    bool operator==(const AgentStatus &) const = default;
+};
+
+// What the person wrote, cut where something is mentioned. The ids are of places in the queue, as in room::Song, and
+// they are what counts. The name is only what the person saw when writing.
+struct Words
+{
+    std::string text;
+    bool operator==(const Words &) const = default;
+};
+struct SongMention
+{
+    Id id;
+    std::string name;
+    bool operator==(const SongMention &) const = default;
+};
+// The change from one song to the one right after it.
+struct TransitionMention
+{
+    Id from, to;
+    std::string name;
+    bool operator==(const TransitionMention &) const = default;
+};
+using Piece = std::variant<Words, SongMention, TransitionMention>;
+
+// One line of what a request changes, as "Pulso", "3º lugar" and "2º lugar". Without before and after, `what` says it
+// all.
+struct Change
+{
+    std::string what, before, after;
+    bool operator==(const Change &) const = default;
+};
+
+// A request and all that came out of it.
+struct Turn
+{
+    enum class State
+    {
+        // From the moment it is sent, also while the agent tries again by itself and while the result waits to enter.
+        Working,
+        // Waits for the person to accept or decline. It also happens without `askFirst`, when `question` says why.
+        Proposed,
+        // It ended well, maybe only with an answer.
+        Done,
+        // It entered the project, and then the person undid it.
+        Undone,
+        Stopped,
+        Declined,
+        // It did not enter, because the person changed the same things. It can be sent again or declined, and it blocks
+        // nothing: another request declines it.
+        Conflict,
+        // Nothing entered. Also when the project was replaced in the middle.
+        Failed,
+    };
+    Id id;
+    std::vector<Piece> request;
+    State state = State::Working;
+    // What the AI wrote so far. Text only, never HTML.
+    std::string answer;
+    // What it is doing now, as "Conferindo a fila". Only while it works.
+    std::string activity;
+    // The agent is trying again by itself, for as long as it takes. Only while it works.
+    std::optional<Warning> retrying{};
+    // Of this version of the proposal. An answer to an older one is refused. Only while it waits for the person.
+    Id proposal;
+    // As "A troca já começou. Quer alongar a próxima, de Lume para Brisa?".
+    std::string question;
+    // What it would change, while Proposed and Conflict. What it changed, when Done and Undone. In the other states,
+    // what stayed in spite of them.
+    std::vector<Change> changes;
+    // When the person hears it, as "Você vai ouvir na próxima troca.".
+    std::string heard;
+    // Why undo() is refused now. It only matters when Done with changes.
+    std::optional<std::string> undoBlocked{};
+    // Always there in Conflict and Failed.
+    std::optional<Problem> problem{};
+    bool operator==(const Turn &) const = default;
+};
+
+struct State
+{
+    // In the order to show, always the same.
+    std::vector<AgentStatus> agents;
+    // The one that gets the requests. Absent until the person chooses.
+    std::optional<Agent> agent{};
+    // Each request waits for the person before it changes the project.
+    bool askFirst = false;
+    // Why send() is refused now. Absent when it can happen.
+    std::optional<std::string> blocked{};
+    // The limit of the plan is close to its end.
+    std::optional<Warning> warning{};
+    // The conversation, from the first to the last. It lives as long as the app is open.
+    std::vector<Turn> turns;
+    bool operator==(const State &) const = default;
+};
+
+// What the page can ask of the chat. An error means that nothing happened, and its message is ready to show. The sound
+// never waits for any of it. Message thread only.
+//
+// The page cannot see these, so whoever implements it makes sure that:
+// - the chosen agent and `askFirst` are still there the next time that the app opens, and the conversation is not;
+// - undoing or doing again from the top of the screen also takes the request from Done to Undone and back.
+class Control
+{
+  public:
+    virtual ~Control() = default;
+    virtual State state() const = 0;
+
+    // Starts a new conversation, because an agent does not know what was said to the other.
+    virtual std::optional<CommandError> chooseAgent(Agent agent) = 0;
+    // Looks again whether the agents are installed and connected.
+    virtual void checkAgents() = 0;
+    // Counts from the next request on.
+    virtual void setAskFirst(bool on) = 0;
+
+    // One request at a time. One in Conflict does not count: it becomes Declined.
+    virtual std::optional<CommandError> send(const std::vector<Piece> &request) = 0;
+    // After Conflict or Failed.
+    virtual std::optional<CommandError> sendAgain(const Id &turn) = 0;
+    // Drops what did not enter the project yet.
+    virtual std::optional<CommandError> stop(const Id &turn) = 0;
+    virtual std::optional<CommandError> accept(const Id &proposal) = 0;
+    virtual std::optional<CommandError> decline(const Id &turn) = 0;
+    // Takes back all the edits of the request at once. Only while they are the last step of the project: after any
+    // other edit it is refused, and `undoBlocked` says why.
+    virtual std::optional<CommandError> undo(const Id &turn) = 0;
+    // Stops what is going on and forgets the conversation. The project stays as it is.
+    virtual void newConversation() = 0;
+};
+} // namespace deejai::chat

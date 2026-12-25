@@ -2,6 +2,7 @@
 
 #include "CommandBus.h"
 #include "JobManager.h"
+#include "QueueEdits.h"
 #include "RoomControl.h"
 #include "SongAnalyses.h"
 #include "Transport.h"
@@ -11,6 +12,7 @@
 #include <memory>
 #include <optional>
 #include <string>
+#include <variant>
 #include <vector>
 
 namespace deejai::media
@@ -48,9 +50,7 @@ class Room final : public Control
     Room(const Room &) = delete;
     Room &operator=(const Room &) = delete;
 
-    // Songs that fit in the queue. Each one takes about 92 MB of disk for 4 minutes, so a big folder could fill it.
-    // Provisional: the long queue comes later (PR 5 of ADR 0010).
-    static constexpr std::size_t maxQueued = 100;
+    static constexpr std::size_t maxQueued = kMaxQueued;
 
     State state() const override;
     std::optional<double> readingProgress() const override;
@@ -65,6 +65,14 @@ class Room final : public Control
     std::optional<CommandError> remove(const Id &song) override;
     void retryNotice(const Id &notice) override;
     void dismissNotice(const Id &notice) override;
+
+    // For the tools of the AI: what they cannot touch in the queue of a draft.
+    Held held() const;
+    // For DraftSession::Assembly: a request that only has commands of QueueEdits, and all that enters with it so that
+    // the mix follows the queue. It looks at the playback again, because a song may have started during the request.
+    // One change that no longer fits refuses the whole request.
+    std::variant<std::vector<Command>, CommandError> assemble(const std::vector<Command> &commands,
+                                                              const ProjectSnapshot &after);
 
     // For BridgeServices::reviewHistory: while the music plays, what was already heard does not change. The songs whose
     // reading came after the step stay read, and a step that would change nothing on the screen is skipped.

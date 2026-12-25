@@ -20,9 +20,11 @@ export function useKeptFocus(queue: QueuedSong[]) {
     const place = (songs: QueuedSong[]) => songs.findIndex(s => s.id === id)
     // The row of the same song, or the one that took its place.
     const row = ref.current?.querySelectorAll<HTMLElement>('li[data-song]')[place(queue) < 0 ? Math.min(place(last), queue.length - 1) : place(queue)]
+    // The same kind of control. The one that plays never takes the place of another, or the next Enter would change songs.
+    const kind = ['[data-remove]', '[data-play]'].find(kind => gone.matches(kind)) ?? '[aria-expanded]'
     const next = id === undefined ? ref.current?.querySelector<HTMLElement>('select, li[data-song]')
       : gone.matches('li') ? row
-      : row?.querySelector<HTMLElement>(gone.hasAttribute('data-remove') ? '[data-remove]' : 'button')
+      : row?.querySelector<HTMLElement>(kind) ?? row
     ;(next ?? ref.current?.querySelector<HTMLElement>('h2'))?.focus()
   })
   return {
