@@ -92,7 +92,8 @@ function createDispatcher(sendLine: (payload: Record<string, unknown>) => void, 
           projectDir: req.projectDir,
           ...req.options,
           onEvent: (event: BridgeEvent) => {
-            sendLine({ event })
+            // Tells an event that comes late from those of the next conversation.
+            sendLine({ session: id, event })
           },
         })
         sendLine({ id, ok: true, agent: activeSession.agent })
