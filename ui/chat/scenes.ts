@@ -1,0 +1,156 @@
+// Every situation of the chat with the AI as data, for the tests and for the scene page (scenes.html).
+// The first ones are in docs/design/sala.html. The songs are the ones of ui/room/scenes.ts.
+// The app never imports this file.
+import type { ChatAgent, ChatPiece, ChatTurn } from '../contract.generated'
+import type { ChatState } from './state'
+
+const claude: ChatAgent = { agent: 'claude', ready: true }
+const codex: ChatAgent = { agent: 'codex', ready: true }
+const ready: ChatState = { agents: [claude, codex], agent: 'claude', askFirst: false, turns: [] }
+
+const request: ChatPiece[] = [
+  { kind: 'text', text: 'Alongue a troca ' },
+  { kind: 'transition', fromId: 'mare', toId: 'brisa', name: 'Maré → Brisa' },
+  { kind: 'text', text: ' e coloque ' },
+  { kind: 'song', id: 'pulso', name: 'Pulso' },
+  { kind: 'text', text: ' em segundo.' },
+]
+const changes = [
+  { what: 'Troca Maré → Brisa', before: '16 segundos', after: '24 segundos' },
+  { what: 'Pulso', before: '3º lugar', after: '2º lugar' },
+]
+const turn = (state: ChatTurn['state'], rest: Partial<ChatTurn> = {}): ChatTurn =>
+  ({ id: 'turn', request, state, answer: '', changes: [], ...rest })
+const talk = (last: ChatTurn, rest: Partial<ChatState> = {}): ChatState => ({ ...ready, turns: [last], ...rest })
+
+const busy = 'Espere a IA terminar ou pare o pedido.'
+const waiting = 'Aceite ou recuse a proposta antes de pedir outra coisa.'
+/** Three hours and a half after noon in São Paulo, on the day of the tests. */
+const later = '2026-12-24T18:30:00Z'
+
+const working = talk(turn('working', { activity: 'Conferindo a fila', answer: 'Vou olhar a fila primeiro.' }), { blocked: busy })
+const done = turn('done', {
+  changes, heard: 'Você vai ouvir na próxima troca.', answer: 'Alonguei a troca e subi Pulso.',
+})
+
+export const chatScenes = {
+  choosing: {
+    title: 'Chat · escolher o agente',
+    chat: {
+      ...ready, agent: undefined, blocked: 'Escolha um agente para conversar.',
+      agents: [{ ...claude, ready: false }, codex],
+    },
+  },
+  missing: {
+    title: 'Chat · nenhum agente pronto',
+    chat: {
+      ...ready, agent: 'codex', blocked: 'Conecte o Codex para conversar.',
+      agents: [
+        { agent: 'claude', ready: false, problem: {
+          text: 'O Claude Code não está instalado.', actions: ['checkAgents'],
+          hint: 'Instale pelo site claude.com/claude-code e verifique de novo.' } },
+        { agent: 'codex', ready: false, problem: {
+          text: 'Você não está conectado à sua conta do Codex.', actions: ['checkAgents'],
+          hint: 'Abra o Terminal do computador, digite "codex login", aperte Enter e siga a página que abrir no navegador.' } },
+      ],
+    },
+  },
+  first: { title: 'Chat · primeiro pedido', chat: ready },
+  working: { title: 'Chat · pensando', chat: working },
+  retrying: {
+    title: 'Chat · tentando de novo sozinho',
+    chat: talk(turn('working', { retrying: {
+      text: 'O Codex não conseguiu falar com o serviço pela internet. O Codex está tentando de novo sozinho.' } }),
+    { agent: 'codex', blocked: busy }),
+  },
+  proposed: {
+    title: 'Chat · esperando aprovação',
+    chat: talk(turn('proposed', {
+      proposalId: 'proposal', changes, heard: 'Vale a partir da próxima troca.', answer: 'Dá para fazer as duas coisas.',
+    }), { askFirst: true, blocked: waiting }),
+  },
+  late: {
+    title: 'Chat · a troca já começou',
+    chat: talk(turn('proposed', {
+      proposalId: 'later', question: 'A troca já começou. Quer alongar a próxima, de Lume para Brisa?',
+      changes: [{ what: 'Troca Lume → Brisa', before: '8 segundos', after: '16 segundos' }],
+    }), { blocked: waiting }),
+  },
+  done: { title: 'Chat · mudança feita', chat: talk(done) },
+  doneLongAgo: {
+    title: 'Chat · mudança que não dá mais para desfazer sozinha',
+    chat: talk({ ...done, undoBlocked: 'Você mudou outra coisa depois. Use Desfazer no alto da tela.' }),
+  },
+  answered: {
+    title: 'Chat · só uma resposta',
+    chat: talk(turn('done', {
+      request: [{ kind: 'text', text: 'Qual é a próxima?' }], answer: 'É Brisa, de Lia Vale.\nEla entra em um minuto e meio.',
+    })),
+  },
+  undone: { title: 'Chat · pedido desfeito', chat: talk({ ...done, state: 'undone' }) },
+  stopped: { title: 'Chat · pedido parado', chat: talk(turn('stopped')) },
+  stoppedLate: {
+    title: 'Chat · pedido parado, com algo que ficou',
+    chat: talk(turn('stopped', { changes: [{ what: 'A próxima música já tinha entrado' }] })),
+  },
+  declined: { title: 'Chat · proposta recusada', chat: talk(turn('declined'), { askFirst: true }) },
+  conflict: {
+    title: 'Chat · você mexeu na mesma coisa',
+    chat: talk(turn('conflict', { changes, problem: {
+      text: 'Você mudou Pulso enquanto a IA trabalhava, então o pedido não entrou.',
+      hint: 'A sua mudança continua valendo.', actions: ['sendAgain'],
+    } })),
+  },
+  warning: {
+    title: 'Chat · limite do plano perto do fim',
+    chat: talk(done, { warning: { text: 'O limite de uso do seu plano do Claude está perto do fim.', resetsAt: later } }),
+  },
+  limit: {
+    title: 'Chat · limite do plano esgotado',
+    chat: talk(turn('failed', { problem: {
+      text: 'O limite de uso do seu plano do Claude acabou por enquanto.', resetsAt: later,
+      hint: 'Ele volta sozinho.', actions: ['switchAgent'],
+    } })),
+  },
+  limitWithoutTime: {
+    title: 'Chat · limite esgotado, sem saber a hora',
+    chat: talk(turn('failed', { problem: {
+      text: 'O limite de uso do seu plano do Codex acabou por enquanto.', hint: 'Ele volta sozinho.', actions: ['switchAgent'],
+    } }), { agent: 'codex' }),
+  },
+  offline: {
+    title: 'Chat · sem internet',
+    chat: talk(turn('failed', { problem: {
+      text: 'O Claude Code não conseguiu falar com o serviço pela internet.',
+      hint: 'Confira sua conexão e envie o pedido de novo.', actions: ['sendAgain'],
+    } })),
+  },
+  tooLong: {
+    title: 'Chat · conversa longa demais',
+    chat: talk(turn('failed', { problem: {
+      text: 'Esta conversa ficou longa demais para o Claude.',
+      hint: 'Comece uma conversa nova. O seu projeto continua como está.', actions: ['newConversation'],
+    } }), { blocked: 'Comece uma conversa nova para continuar.' }),
+  },
+  replaced: {
+    title: 'Chat · projeto trocado no meio do pedido',
+    chat: talk(turn('failed', { problem: {
+      text: 'Você abriu outro projeto antes de o pedido terminar, então nada mudou.', actions: [],
+    } })),
+  },
+  refused: {
+    title: 'Chat · ação recusada',
+    chat: { ...working, refusal: 'Este pedido já terminou.' },
+  },
+  long: {
+    title: 'Chat · conversa e nomes longos',
+    chat: {
+      ...ready,
+      turns: Array.from({ length: 30 }, (_, i): ChatTurn => ({
+        ...done, id: 'turn-' + i, answer: Array(12).fill('Uma resposta comprida, com um link https://exemplo.invalid/' + 'a'.repeat(80)).join(' '),
+        request: [{ kind: 'song', id: 'pulso', name: 'Pulso'.repeat(30) }],
+        changes: Array.from({ length: 12 }, (_, j) => ({ what: 'Música '.repeat(10) + j, before: `${j + 9}º lugar`, after: `${j + 1}º lugar` })),
+      })),
+    },
+  },
+} satisfies Record<string, { title: string, chat: ChatState }>

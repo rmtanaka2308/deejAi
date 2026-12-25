@@ -1,0 +1,293 @@
+// The chat with the AI over the Sala, in a real page: the keys, the focus and what fits in the window. Part of
+// testScreen.tsx. The engine is false: it keeps what was asked, and the test says what comes back.
+import { flushSync } from 'react-dom'
+import { createRoot } from 'react-dom/client'
+import { chatScenes } from '../chat/scenes'
+import type { ChatState } from '../chat/state'
+import { ChatDock } from '../components/ChatDock'
+import type { ChatOperation, ChatPiece } from '../contract.generated'
+import { Room } from '../room/Room'
+import { manySongs, scenes } from '../room/scenes'
+import type { RoomAction, RoomState } from '../room/state'
+import { button, soon, type Expect } from './openRoom'
+import { focusOn, press } from './testScreen'
+
+const { first, working, proposed, done } = chatScenes
+const song = (id: string, name: string): ChatPiece => ({ kind: 'song', id, name })
+const text = (text: string): ChatPiece => ({ kind: 'text', text })
+
+function openChat(chat: ChatState, room: RoomState = scenes.playing.state, width = '') {
+  const place = document.body.appendChild(document.createElement('div'))
+  Object.assign(place.style, { position: 'fixed', inset: '0', width })
+  const root = createRoot(place)
+  const asked: ChatOperation[] = [], played: RoomAction[] = []
+  let accepts = true
+  const act = async (action: ChatOperation) => { asked.push(action); return accepts }
+  const play = (action: RoomAction) => { played.push(action) }
+  function show(change: Partial<ChatState>, sala: Partial<RoomState> = {}) {
+    // A whole situation leaves nothing of the last one, as the reason why nothing could be sent.
+    chat = 'agents' in change ? change as ChatState : { ...chat, ...change }
+    room = { ...room, ...sala }
+    flushSync(() => root.render(<ChatDock chat={chat} act={act} room={room}><Room state={room} act={play} /></ChatDock>))
+  }
+  show({})
+  const screen = {
+    place, show,
+    get chat() {
+      const found = place.querySelector<HTMLElement>('section[aria-label="Assistente IA"]')
+      if (!found) throw new Error('There is no chat under the Sala')
+      return found
+    },
+    /** The button that opens and closes the chat. */
+    get opener() { return button(screen.chat, 'Assistente IA')! },
+    get isOpen() { return screen.opener.ariaExpanded === 'true' },
+    get field() { return screen.chat.querySelector('textarea')! },
+    get options() {
+      return [...screen.chat.querySelectorAll('[role="listbox"] [role="option"]')].map(({ textContent }) => textContent!.trim())
+    },
+    /** What a screen reader was told. */
+    get said() { return [...place.querySelectorAll('[role="status"]')].map(({ textContent }) => textContent).join(' ') },
+    /** What was asked of the chat since the last time. */
+    asked: () => asked.splice(0),
+    /** The same of the Sala. */
+    played: () => played.splice(0),
+    refuse(on: boolean) { accepts = !on },
+    /** As Enter does on a button that has the focus. */
+    use(name: string) {
+      const found = button(screen.chat, name)
+      if (!found) throw new Error(`There is no button ${name} in: ${screen.chat.innerText}`)
+      focusOn(found)
+      flushSync(() => found.click())
+    },
+    /** As the browser does with each letter, where the cursor is. */
+    type(words: string) {
+      const { field } = screen
+      for (const letter of words) {
+        flushSync(() => press(letter))
+        field.setRangeText(letter, field.selectionStart, field.selectionEnd, 'end')
+        flushSync(() => field.dispatchEvent(new InputEvent('input', { bubbles: true, data: letter, inputType: 'insertText' })))
+      }
+    },
+    key(key: string) { flushSync(() => press(key)) },
+    async open() {
+      if (!screen.isOpen) flushSync(() => screen.opener.click())
+      await soon(() => document.activeElement === screen.field)
+      if (document.activeElement !== screen.field) throw new Error('The focus did not go to the field')
+    },
+    close() { root.unmount(); place.remove() },
+  }
+  return screen
+}
+type Screen = ReturnType<typeof openChat>
+const same = (one: unknown, other: unknown) => JSON.stringify(one) === JSON.stringify(other)
+
+async function testAsking(expect: Expect) {
+  const screen = openChat(first.chat)
+  expect(!screen.isOpen && !screen.chat.querySelector('textarea')?.checkVisibility(), 'the chat starts closed', screen.chat.innerText)
+  const dataTransfer = new DataTransfer()
+  dataTransfer.items.add(new File([], 'musica.wav'))
+  const over = new DragEvent('dragover', { bubbles: true, cancelable: true, dataTransfer })
+  screen.chat.dispatchEvent(over)
+  expect(over.defaultPrevented, 'a file dropped on the chat does not take the app away', 'it does')
+  await screen.open()
+  expect(/áudio/i.test(screen.chat.innerText), 'before the first request, the chat says what goes to the AI', screen.chat.innerText)
+  screen.key('Enter')
+  screen.type('   ')
+  screen.key('Enter')
+  expect(!screen.asked().length, 'an empty request is not sent', 'something')
+  screen.field.setSelectionRange(0, 3)
+
+  screen.type('Troca @pul')
+  expect(same(screen.options.length, 1) && screen.options[0].includes('Pulso'), '@pul finds only the song Pulso', screen.options)
+  expect(screen.field.ariaExpanded === 'true' && !!screen.field.getAttribute('aria-activedescendant'),
+    'a reader hears that the field has a list and which one is chosen', screen.field.outerHTML)
+  screen.key('Enter')
+  screen.type('por algo mais pesado')
+  expect(screen.field.value === 'Troca @Pulso por algo mais pesado', 'the name stays in the text with the focus after it', screen.field.value)
+  expect(!screen.played().length, 'the spaces in the field do not play or pause', 'they do')
+  screen.field.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', shiftKey: true, bubbles: true }))
+  expect(!screen.asked().length, 'Shift+Enter does not send', 'it does')
+  // This Enter only accepts an accent or a word that the keyboard suggests.
+  flushSync(() => screen.field.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', isComposing: true, bubbles: true })))
+  expect(!screen.asked().length, 'Enter in the middle of an accent does not send', 'it does')
+
+  screen.refuse(true)
+  screen.key('Enter')
+  await soon(() => false, 50)
+  expect(screen.field.value.includes('@Pulso'), 'a request that was refused stays in the field', screen.field.value)
+  screen.asked()
+  screen.refuse(false)
+  screen.key('Enter')
+  const [sent] = screen.asked()
+  expect(same(sent, { kind: 'send', request: [text('Troca '), song('pulso', 'Pulso'), text(' por algo mais pesado')] }),
+    'Enter sends the text with the id of the song', sent)
+  await soon(() => !screen.field.value)
+  expect(!screen.field.value && document.activeElement === screen.field, 'after sending, the field is empty and has the focus', screen.field.value)
+
+  screen.type('Depois @')
+  expect(screen.options.length >= 7, '@ alone lists the songs and the changes between them', screen.options)
+  screen.key('Escape')
+  expect(!screen.options.length && screen.isOpen, 'Esc closes only the list', screen.isOpen ? 'the list stayed' : 'the chat closed')
+  screen.key('Escape')
+  await soon(() => document.activeElement === screen.opener)
+  expect(!screen.isOpen && document.activeElement === screen.opener, 'another Esc closes the chat and the focus goes to its button',
+    document.activeElement?.outerHTML)
+  await screen.open()
+  expect(screen.field.value === 'Depois @', 'the text is still there after closing and opening', screen.field.value)
+  screen.close()
+}
+
+async function testAnswers(expect: Expect) {
+  const screen = openChat(first.chat)
+  await screen.open()
+  /** With the focus on nothing, the next Space would go to the Sala. */
+  async function keeps(when: string) {
+    await soon(() => screen.chat.contains(document.activeElement))
+    expect(screen.chat.contains(document.activeElement), `${when}, the focus stays in the chat`, document.activeElement?.outerHTML)
+  }
+  async function use(name: string, wanted: ChatOperation, then: ChatState) {
+    screen.use(name)
+    const asked = screen.asked()
+    expect(same(asked, [wanted]), `${name} asks for ${JSON.stringify(wanted)}`, asked)
+    screen.show(then)
+    await keeps('after ' + name)
+  }
+  screen.show(working.chat)
+  const heard = screen.said
+  const [turn] = working.chat.turns
+  screen.show({ turns: [{ ...turn, answer: turn.answer + ' Agora vou' }] })
+  expect(screen.said === heard, 'a reader does not hear each piece of the answer', screen.said)
+  await use('Parar pedido', { kind: 'stop', turnId: 'turn' }, chatScenes.stopped.chat)
+  screen.show(proposed.chat)
+  await soon(() => /2º lugar/.test(screen.said))
+  expect(/2º lugar/.test(screen.said), 'a reader hears the proposal', screen.said)
+  await use('Recusar', { kind: 'decline', turnId: 'turn' }, chatScenes.declined.chat)
+  screen.show(proposed.chat)
+  await use('Aceitar', { kind: 'accept', proposalId: 'proposal' }, done.chat)
+  await soon(() => /Mudança feita/.test(screen.said))
+  expect(/Mudança feita/.test(screen.said), 'a reader hears that the change was made', screen.said)
+  await use('Desfazer pedido', { kind: 'undo', turnId: 'turn' }, chatScenes.undone.chat)
+
+  // What did not enter is in the way of nothing.
+  screen.show(chatScenes.conflict.chat)
+  screen.field.focus()
+  screen.type('Outra coisa')
+  screen.key('Enter')
+  const [other] = screen.asked()
+  expect(other?.kind === 'send', 'after a conflict, another request can be sent', other)
+  await soon(() => !screen.field.value)
+
+  screen.show(proposed.chat)
+  screen.field.focus()
+  screen.type('E depois')
+  screen.key('Enter')
+  expect(!screen.asked().length && screen.field.value === 'E depois', 'while a proposal waits, a new request stays in the field', screen.field.value)
+  screen.key('Escape')
+  expect(!screen.isOpen && /1 proposta/.test(screen.chat.innerText), 'the closed chat tells that a proposal waits', screen.chat.innerText)
+
+  screen.show(first.chat)
+  await screen.open()
+  const settings = (name: string, value: string) => {
+    const choice = [...screen.chat.querySelectorAll('select')].find(({ labels }) => labels![0]?.innerText.includes(name))
+    if (!choice) return expect(false, `there is a choice of ${name}`, screen.chat.innerText)
+    choice.value = [...choice.options].find(({ text }) => text === value)?.value ?? ''
+    choice.dispatchEvent(new Event('change', { bubbles: true }))
+  }
+  screen.use('Configurar')
+  settings('Agente', 'Codex')
+  settings('Mudanças', 'Aprovar antes')
+  const asked = screen.asked()
+  expect(same(asked, [{ kind: 'chooseAgent', agent: 'codex' }, { kind: 'setAskFirst', on: true }]), 'the settings ask for Codex and to approve first', asked)
+  screen.close()
+}
+
+async function testMentions(expect: Expect) {
+  const queue = scenes.playing.state.queue.slice(0, 2)
+  const twin = { ...queue[1], id: 'twin' }
+  const screen = openChat(first.chat, { ...scenes.playing.state, queue: [...queue, twin] })
+  await screen.open()
+  function mention(search: string, option: number) {
+    screen.type('@' + search)
+    for (let i = 0; i < option; ++i) screen.key('ArrowDown')
+    screen.key('Enter')
+  }
+  function sends(wanted: ChatPiece[], when: string) {
+    screen.key('Enter')
+    const asked = screen.asked()
+    expect(same(asked, [{ kind: 'send', request: wanted }]), when, asked)
+  }
+  const change: ChatPiece = { kind: 'transition', fromId: 'mare', toId: 'brisa', name: 'Maré → Brisa' }
+
+  // The two songs have the same name, and only the id tells them apart.
+  screen.type('Tira ')
+  mention('lume', 1)
+  sends([text('Tira '), song('twin', 'Lume')], 'the second song with the same name goes with its own id')
+  await soon(() => !screen.field.value)
+  mention('maré → bri', 0)
+  sends([change], 'a change of songs goes with the ids of both')
+  await soon(() => !screen.field.value)
+
+  // Text before a mention moves it, and a change inside it makes it plain text.
+  mention('brisa', 0)
+  screen.field.setSelectionRange(0, 0)
+  screen.type('Sobe ')
+  sends([text('Sobe '), song('brisa', 'Brisa')], 'a mention keeps its song when text enters before it')
+  await soon(() => !screen.field.value)
+  mention('brisa', 0)
+  screen.field.setSelectionRange(3, 3)
+  screen.type('x')
+  screen.field.setSelectionRange(screen.field.value.length, screen.field.value.length)
+  screen.key('Escape')
+  if (!screen.isOpen) await screen.open()
+  screen.key('Enter')
+  const [broken] = screen.asked()
+  expect(broken?.kind === 'send' && broken.request.every(({ kind }) => kind === 'text'), 'a name that was changed by hand is only text', broken)
+  await soon(() => !screen.field.value)
+
+  // The song leaves the queue before the request leaves the field.
+  mention('brisa', 0)
+  mention('maré → bri', 0)
+  screen.show({}, { queue: [queue[1], twin] })
+  const gone = () => (screen.chat.innerText.match(/saiu da fila|não existe mais/gi) ?? []).length
+  expect(gone() === 2, 'the song that left and its change of songs are marked', screen.chat.innerText)
+  screen.key('Enter')
+  expect(!screen.asked().length, 'a request with a song that left is not sent', 'it is')
+  await soon(() => /indisponíve/i.test(screen.said))
+  expect(/indisponíve/i.test(screen.said), 'a reader hears why it was not sent', screen.said)
+  screen.use('Remover Brisa')
+  screen.use('Remover Maré → Brisa')
+  expect(!screen.field.value.includes('Brisa') && document.activeElement === screen.field, 'removing takes the name out of the text',
+    screen.field.value)
+  // A song that already played is still in the project.
+  mention('maré', 0)
+  screen.show({}, { played: [scenes.playing.state.playback!.song], playback: { ...scenes.playing.state.playback!, song: queue[1] }, queue: [twin] })
+  expect(!gone(), 'a song that played while the person was writing can still be mentioned', screen.chat.innerText)
+  screen.close()
+}
+
+async function testNarrow(expect: Expect) {
+  for (const width of ['', '320px'])
+    for (const [name, { chat }] of Object.entries(chatScenes) as [string, { chat: ChatState }][]) {
+      const screen: Screen = openChat(chat, manySongs(100), width)
+      flushSync(() => screen.opener.click())
+      await soon(() => screen.isOpen)
+      const at = `${name}, ${width || 'whole window'}`
+      const { left, right } = screen.place.getBoundingClientRect(), { top, bottom } = screen.chat.getBoundingClientRect()
+      const cut = [...screen.chat.querySelectorAll('*')].filter(element => element.checkVisibility() && !element.closest('[role="status"]'))
+        .filter(element => {
+          const box = element.getBoundingClientRect()
+          return box.left < left - 1 || box.right > right + 1 || element.scrollWidth > element.clientWidth + 1 && element.clientWidth > 0
+        })
+      expect(!cut.length, `${at}: nothing in the chat is cut`, cut.map(({ outerHTML }) => outerHTML.slice(0, 120)))
+      expect(bottom <= innerHeight + 1, `${at}: the chat ends inside the window`, bottom)
+      const field = screen.chat.querySelector('textarea')
+      if (field) expect(field.getBoundingClientRect().bottom <= innerHeight + 1, `${at}: the field is in sight`, field.getBoundingClientRect().bottom)
+      const songs = screen.place.querySelector('.songs')!
+      expect(screen.place.querySelector('.room')!.getBoundingClientRect().bottom <= top + 1, `${at}: the chat is under the Sala`, top)
+      songs.scrollTop = 200
+      expect(songs.clientHeight >= 100 && songs.scrollTop === 200, `${at}: the queue still scrolls`, `${songs.clientHeight} px, at ${songs.scrollTop}`)
+      screen.close()
+    }
+}
+
+export const testChat = { asking: testAsking, answers: testAnswers, mentions: testMentions, narrow: testNarrow }

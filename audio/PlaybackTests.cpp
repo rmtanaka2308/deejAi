@@ -2032,6 +2032,59 @@ TEST_CASE_METHOD(Fixture, "Replacing an active file preserves a pending seek pos
     engine.stop();
 }
 
+// Tracktion drops a file that nobody has read for 2 s, and a busy machine can take that long to change the graph
+// (#277).
+TEST_CASE_METHOD(Fixture, "A replaced file that plays has no silent block after a slow change", "[limiter]")
+{
+    writeWave(file.getFile(), 0.125f);
+    engine.apply(project);
+    engine.prepare();
+    auto &host = PlaybackTestAccess::get(engine);
+    REQUIRE(waitUntil([&] {
+        auto *context = host.edit->getCurrentPlaybackContext();
+        return context && context->isPlaybackGraphAllocated();
+    }));
+    engine.seek(rate);
+    engine.play();
+    float left[block]{}, right[block]{};
+    REQUIRE(waitUntil([&] {
+        engine.process(left, right);
+        return std::abs(left[block - 1] - 0.125f) <= 0.001f;
+    }));
+
+    juce::TemporaryFile old(".wav"), replacement(".wav");
+    writeWave(replacement.getFile(), 0.25f);
+    REQUIRE(file.getFile().moveFileTo(old.getFile()));
+    REQUIRE(replacement.getFile().moveFileTo(file.getFile()));
+
+    // Stops the message thread once, after the file was opened again and before the new graph asks for it.
+    struct SlowClip : juce::ValueTree::Listener
+    {
+        int delays = 0;
+        void valueTreeChildAdded(juce::ValueTree &, juce::ValueTree &child) override
+        {
+            // The file is dropped at most 2 s after it has gone 2 s without a read.
+            if (child.hasType(te::IDs::AUDIOCLIP) && delays++ == 0)
+                std::this_thread::sleep_for(std::chrono::milliseconds(4500));
+        }
+    } slowClip;
+    host.edit->state.addListener(&slowClip);
+    engine.apply(project, {media});
+    host.edit->state.removeListener(&slowClip);
+    REQUIRE(slowClip.delays == 1);
+
+    // One digit for each block: 1 if it has sound. No pause, so that Tracktion has no time to open the file again.
+    std::string audible;
+    for (int i = 0; i < 12; ++i)
+    {
+        engine.process(left, right);
+        audible += std::ranges::any_of(left, [](float sample) { return std::abs(sample) > 0.1f; }) ? '1' : '0';
+    }
+    CHECK(audible == "111111111111");
+    CHECK(std::abs(left[block - 1] - 0.25f) <= 0.001f);
+    engine.stop();
+}
+
 TEST_CASE_METHOD(Fixture, "A failed media resolution is recoverable on the next apply", "[media]")
 {
     writeWave(file.getFile());

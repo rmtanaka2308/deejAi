@@ -800,8 +800,7 @@ TEST_CASE("Leaving a project that plays only calls back when nothing is left to 
         std::vector<float> heard;
         session.playback->fadeOut([&] {
             // As the app does, while the device goes on.
-            session.services.transport = nullptr;
-            session.playback.reset();
+            session.stopProject();
             left = true;
         });
         CHECK_FALSE(left);
@@ -815,6 +814,8 @@ TEST_CASE("Leaving a project that plays only calls back when nothing is left to 
             heard.insert(heard.end(), audio.getReadPointer(0), audio.getReadPointer(0) + block);
             return false;
         }));
+        // Long enough for any clock of the closed project to fire.
+        pump(600);
         REQUIRE(heard.size() > static_cast<std::size_t>(latency));
         CHECK(std::abs(heard.front() - levelA) < 0.01f);
         float step = 0;
