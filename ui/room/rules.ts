@@ -1,5 +1,5 @@
 // What the keys do and what is said aloud, apart from the components so it can be tested without a browser.
-import type { Duration, Playback, QueuedSong, RoomAction, RoomState, Suggestion, Transition, TransitionType } from './state'
+import type { Duration, Notice, Playback, QueuedSong, RoomAction, RoomState, Suggestion, Transition, TransitionType } from './state'
 import { longTransition, suggestionsOff } from './texts'
 
 type Editor = NonNullable<RoomState['editor']>
@@ -146,10 +146,15 @@ function sound(playback?: Playback) {
   return mix ? `Trocando de ${song.name} para ${mix.to.name}.` : `Tocando ${song.name}.`
 }
 
+/** All the notices on the screen. The one about the automatic copies has no button, because it goes away by itself. */
+export const allNotices = (notices: Notice[], copyProblem?: string): Notice[] =>
+  copyProblem ? [{ id: 'copyProblem', tone: 'warning', text: copyProblem }, ...notices] : notices
+
 /** What a screen reader says when the state changes. Empty when there is nothing worth saying. */
 export function announcement(before: RoomState, after: RoomState): string {
   if (before === after) return ''
-  const said = after.notices.filter(n => !before.notices.some(b => b.id === n.id && b.text === n.text)).map(n => n.text)
+  const [old, shown] = [before, after].map(s => allNotices(s.notices, s.project?.copyProblem))
+  const said = shown.filter(n => !old.some(b => b.id === n.id && b.text === n.text)).map(n => n.text)
   const now = sound(after.playback)
   if (now && now !== sound(before.playback)) said.push(now)
   if (!before.playback && after.playback?.state === 'stopped') said.push(`${after.playback.song.name} já pode tocar.`)

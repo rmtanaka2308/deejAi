@@ -18,6 +18,8 @@ struct PlaybackSession::Impl
     std::unique_ptr<juce::TimedCallback> fading;
     // False after the engine rejected a snapshot, until a later one loads.
     bool loaded = false;
+    // Of the app, for this output and for the next ones.
+    float gain = 1;
 
     Impl(CommandBus &session, PlaybackEngine::ResolvePath resolve, std::unique_ptr<juce::AudioDeviceManager> devices,
          PlaybackEngine::FindStretched findStretched)
@@ -57,6 +59,7 @@ struct PlaybackSession::Impl
         if (output == nullptr)
         {
             output = std::make_unique<AudioOutput>(engine, *manager);
+            output->setGain(gain);
             // Without a device, the output keeps retrying and status() reports it.
             output->openDefault();
         }
@@ -99,6 +102,14 @@ void PlaybackSession::fadeOut(std::function<void()> done)
         last();
     });
     impl->fading->startTimer(5);
+}
+
+void PlaybackSession::setVolume(double volumeDb, bool muted)
+{
+    impl->gain =
+        muted ? 0.0f : juce::Decibels::decibelsToGain(static_cast<float>(volumeDb), static_cast<float>(kMinVolumeDb));
+    if (impl->output != nullptr)
+        impl->output->setGain(impl->gain);
 }
 
 static CommandError notLoaded()

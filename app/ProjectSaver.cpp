@@ -58,6 +58,9 @@ std::string explainOpening(const StorageError &error)
     }
 }
 
+// The same for every cause, because the next steps are the same.
+constexpr auto copyProblem = "A cópia automática falhou. Confira se há espaço no disco e se a pasta do projeto ainda "
+                             "está no lugar, ou use Salvar como… para guardar o projeto em outra pasta.";
 constexpr auto tooLong = "O caminho desta pasta é longo demais. Escolha um lugar mais curto.";
 constexpr auto tooLongToOpen = "O caminho desta pasta é longo demais. Mova a pasta para um lugar mais curto.";
 
@@ -94,6 +97,11 @@ ProjectSaver::ProjectSaver(ProjectSession &session, ChooseFolder chooseFolder, s
     : session_(session), chooseFolder_(std::move(chooseFolder)), changed_(std::move(changed)),
       change_(std::move(change))
 {
+    session_.setAutosaveCallback([this, alive = std::weak_ptr(alive_)](const AutosaveEvent &copy) {
+        // A save may have finished just before this copy, and then nothing is at risk.
+        if (!alive.expired())
+            copyFailed_ = !copy.ok && session_.hasUnsavedChanges();
+    });
 }
 
 ProjectControl::State ProjectSaver::state() const
@@ -108,6 +116,10 @@ ProjectControl::State ProjectSaver::state() const
         now.unsaved = hasSongs();
     now.saving = saving_;
     now.asking = asking_;
+    // The session forgets the error when another project takes the place of this one, even if a copy of the old one
+    // only fails later.
+    if (copyFailed_ && session_.lastAutosaveError())
+        now.copyProblem = copyProblem;
     return now;
 }
 
@@ -302,7 +314,10 @@ ProjectSession::OperationCallback ProjectSaver::start(const Answer &done)
             return;
         saving_ = false;
         if (result)
+        {
+            copyFailed_ = false;
             done({});
+        }
         else
             done({Saved::Outcome::Failed, explain(result.error.value_or(StorageError{}))});
         settle();

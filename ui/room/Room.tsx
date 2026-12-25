@@ -1,10 +1,10 @@
-import { useCallback, useEffect, useRef, useState, type DragEvent } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState, type DragEvent } from 'react'
 import type { Scene } from './bars'
 import { Header } from './Header'
 import { Notices } from './Notices'
 import { Player } from './Player'
 import { AddSongs, Queue } from './Queue'
-import { announcement, changeIsComing, queueSuggestion, screenKey } from './rules'
+import { allNotices, announcement, changeIsComing, queueSuggestion, screenKey } from './rules'
 import type { RoomAction, RoomState } from './state'
 import { Tip } from './Tip'
 import { useSongChange } from './useSongChange'
@@ -15,7 +15,9 @@ import './room.css'
  * `levels` gives how strong a song is now. Without it, the player has no bars.
  */
 export function Room({ state, act, levels }: { state: RoomState, act: (action: RoomAction) => void, levels?: Scene['levels'] }) {
-  const { project, blocked, playback, played, queue, notices, suggestionsOn, automaticOrder, dropping, editor } = state
+  const { project, blocked, playback, played, queue, suggestionsOn, automaticOrder, dropping, editor } = state
+  // The same list while nothing in it changes, or the queue is drawn on every tick.
+  const notices = useMemo(() => allNotices(state.notices, project?.copyProblem), [state.notices, project?.copyProblem])
   const [spoken, setSpoken] = useState('')
   // Readers skip a text equal to the last one, so a repeated one gains an invisible difference.
   const say = useCallback((text: string) => setSpoken(last => last === text ? text + '\u00a0' : text), [])

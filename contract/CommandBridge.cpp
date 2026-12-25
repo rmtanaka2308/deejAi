@@ -574,10 +574,14 @@ Object roomObject(BridgeServices &services)
             known.emplace("name", *project->name);
         if (project->asking)
             known.emplace("asking", true);
+        if (project->copyProblem)
+            known.emplace("copyProblem", *project->copyProblem);
         result.emplace("project", std::move(known));
     }
     if (!played.empty())
         result.emplace("played", std::move(played));
+    if (sent.automaticOrder)
+        result.emplace("automaticOrder", true);
     if (const auto &playback = sent.playback)
     {
         Object playing{{"state", transportState(playback->state)},

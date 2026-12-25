@@ -62,6 +62,8 @@ bool isPathWithinDirectory(const std::filesystem::path &resolvedFile, const std:
 bool pathExistsLong(const std::filesystem::path &path, std::error_code &ec);
 bool isDirectoryLong(const std::filesystem::path &path, std::error_code &ec);
 bool isRegularFileLong(const std::filesystem::path &path, std::error_code &ec);
+// Returns true iff `path` exists as a regular file and can actually be opened for reading.
+bool canOpenFileForReadLong(const std::filesystem::path &path) noexcept;
 bool isSymlinkLong(const std::filesystem::path &path, std::error_code &ec);
 bool isDirectoryEmptyLong(const std::filesystem::path &dir, std::error_code &ec);
 bool createDirectorySingleLong(const std::filesystem::path &dir, std::error_code &ec);

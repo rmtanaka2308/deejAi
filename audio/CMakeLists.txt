@@ -18,4 +18,12 @@ if(BUILD_TESTING)
     endforeach()
     # Alone, because they already use most of their time limit without sharing the processor.
     set_tests_properties(audio.syncSequences audio.limiter PROPERTIES RUN_SERIAL TRUE)
+
+    add_executable(audio_output_tests AudioOutputTests.cpp ../probes/Observe.cpp)
+    target_include_directories(audio_output_tests PRIVATE ../probes)
+    target_link_libraries(audio_output_tests PRIVATE audio deejai_tracktion Catch2::Catch2WithMain)
+    foreach(suite IN ITEMS outputVolume sessionVolume)
+        add_test(NAME audio.${suite} COMMAND audio_output_tests "[${suite}]")
+        set_tests_properties(audio.${suite} PROPERTIES TIMEOUT 60)
+    endforeach()
 endif()
