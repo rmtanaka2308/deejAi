@@ -102,9 +102,9 @@ export type RoomState = {
   /**
    * Missing while projects cannot be saved or opened. Without a name, the project was never saved. `saving` lasts until
    * the files are on the disk. `asking` means that the project is about to go away, and the person has to say what to do
-   * with what is not saved.
+   * with what is not saved. `copyProblem` says that the automatic copies fail and what to do, and it goes away by itself.
    */
-  project?: { name?: string, unsaved: boolean, saving?: boolean, asking?: boolean }
+  project?: { name?: string, unsaved: boolean, saving?: boolean, asking?: boolean, copyProblem?: string }
   /** Why each action cannot happen now. A missing key means it can. */
   blocked: { play?: string, next?: string, undo?: string, redo?: string }
   /** The song that is playing, or that plays first. Missing while no song is ready. */

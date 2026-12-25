@@ -4,8 +4,8 @@
 #
 #   scripts/check.sh           fast checks, then build and tests (debug)
 #   scripts/check.sh --rapido  fast checks only (formatting, generated types, TypeScript)
-#   scripts/check.sh --so <regex>  while working: build and run only the tests whose name matches
-#                              (e.g. '^media\.'). It does not replace the full run before a pull request.
+#   scripts/check.sh --so <regex>  while working: run only the tests whose name matches (e.g. '^media\.'),
+#                              building only the programs they use. It does not replace the full run before a pull request.
 #
 # A check that cannot run here is reported as PULADO at the end, never silently ignored.
 set -euo pipefail
@@ -37,9 +37,13 @@ run_build_and_tests() {
     MINGW* | MSYS* | CYGWIN*) cmd //c "$(cygpath -w "$PWD/build.cmd")" debug ;;
     Linux)
       cmake --preset linux-debug
-      cmake --build --preset linux-debug --parallel 4
       local tests=(ctest --preset linux-debug)
-      [ -z "${DEEJAI_TEST_FILTER:-}" ] || tests+=(--no-tests=error -R "$DEEJAI_TEST_FILTER")
+      if [ -n "${DEEJAI_TEST_FILTER:-}" ]; then
+        cmake -DBUILD_DIR="$PWD/out/ld" -P cmake/BuildForTests.cmake
+        tests+=(--no-tests=error -R "$DEEJAI_TEST_FILTER")
+      else
+        cmake --build --preset linux-debug --parallel 4
+      fi
       if command -v xvfb-run >/dev/null 2>&1 && [ -z "${DISPLAY:-}" ]; then
         xvfb-run -a "${tests[@]}"
       else
@@ -58,36 +62,76 @@ if [ -n "${DEEJAI_TEST_FILTER:-}" ]; then
   exit 0
 fi
 
-step "Formatação C++ (clang-format-18)"
-# CI pins version 18 because other versions format differently.
-if command -v clang-format-18 >/dev/null 2>&1; then
+check_cpp_format() {
   mapfile -d '' cpp_files < <(git ls-files -z '*.h' '*.hpp' '*.hh' '*.c' '*.cc' '*.cpp' '*.cxx')
   # An empty list would make clang-format read stdin and pass.
-  [ "${#cpp_files[@]}" -gt 0 ] || { echo "Nenhum arquivo C++ encontrado." >&2; exit 1; }
+  [ "${#cpp_files[@]}" -gt 0 ] || { echo "Nenhum arquivo C++ encontrado." >&2; return 1; }
   clang-format-18 --dry-run --Werror --style=file "${cpp_files[@]}"
+}
+
+check_contract() {
+  node contract/generate.mjs --check && node --test contract/generate.test.mjs
+}
+
+# These checks only read the repository, so they run at the same time and the wait is the slowest one, not the sum.
+# Each writes to its own file, printed whole and in order, and all of them finish before a failure stops the script.
+logs=$(mktemp -d)
+# Stopping the script stops the checks too, instead of leaving them running with nobody reading.
+trap 'kill $(jobs -p) 2>/dev/null || true; rm -rf "$logs" || true' EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
+names=()
+pids=()
+failed=()
+
+start() {
+  local name="$1"
+  shift
+  "$@" >"$logs/${#names[@]}" 2>&1 &
+  pids[${#names[@]}]=$!
+  names+=("$name")
+}
+
+# Waits for the checks started so far and prints them.
+collect() {
+  local i result
+  for i in "${!pids[@]}"; do
+    result=0
+    wait "${pids[$i]}" || result=$?
+    step "${names[$i]}"
+    cat "$logs/$i"
+    [ "$result" -eq 0 ] || failed+=("${names[$i]} (saiu com $result)")
+    unset "pids[$i]"
+  done
+}
+
+# Reinstall when the manifest changed after the last install, so tsc never checks stale packages.
+if [ ! -f ui/node_modules/.package-lock.json ] || [ ui/package.json -nt ui/node_modules/.package-lock.json ] \
+  || [ ui/package-lock.json -nt ui/node_modules/.package-lock.json ]; then
+  step "Pacotes da interface"
+  npm --prefix ui ci --no-audit --no-fund
+fi
+
+# CI pins version 18 because other versions format differently.
+if command -v clang-format-18 >/dev/null 2>&1; then
+  start "Formatação C++ (clang-format-18)" check_cpp_format
 else
   echo "clang-format-18 não encontrado."
   skipped+=("formatação C++ (a CI confere)")
 fi
-
-step "Tipos gerados dos comandos"
-node contract/generate.mjs --check
-node --test contract/generate.test.mjs
-
-step "Limpeza do cache do vcpkg"
-bash scripts/prune-vcpkg-cache.test.sh
-
-step "TypeScript"
-# Reinstall when the manifest changed after the last install, so tsc never checks stale packages.
-if [ ! -f ui/node_modules/.package-lock.json ] || [ ui/package.json -nt ui/node_modules/.package-lock.json ] \
-  || [ ui/package-lock.json -nt ui/node_modules/.package-lock.json ]; then
-  npm --prefix ui ci --no-audit --no-fund
+start "Tipos gerados dos comandos" check_contract
+start "Limpeza do cache do vcpkg" bash scripts/prune-vcpkg-cache.test.sh
+start "TypeScript da interface" npm --prefix ui exec tsc -- --noEmit -p ui
+start "TypeScript da ponte" npm --prefix ui exec tsc -- --noEmit -p bridge
+collect
+# Alone, because its tests have time limits and the checks above would take the processor from them.
+start "Ponte de agentes (aceite)" node --test bridge/tests/acceptance.test.ts bridge/tests/errors.test.ts
+collect
+if [ "${#failed[@]}" -gt 0 ]; then
+  printf '\n== Resultado ==\n'
+  printf 'FALHOU: %s\n' "${failed[@]}"
+  exit 1
 fi
-npm --prefix ui exec tsc -- --noEmit -p ui
-npm --prefix ui exec tsc -- --noEmit -p bridge
-
-step "Ponte de agentes (aceite)"
-node --test bridge/tests/acceptance.test.ts bridge/tests/errors.test.ts
 
 if [ "$fast_only" = false ]; then
   step "Build e testes (debug)"

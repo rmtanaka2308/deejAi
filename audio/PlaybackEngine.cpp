@@ -44,6 +44,11 @@ struct Behaviour final : te::EngineBehaviour
     {
         return false;
     }
+    // A beat of the project is always a quarter note, whatever the time signature (ClipTime.h).
+    bool lengthOfOneBeatDependsOnTimeSignature() override
+    {
+        return false;
+    }
     ClipDefaults getClipDefaults() override
     {
         return {.useProxyFile = false};
@@ -217,19 +222,21 @@ PlaybackEngine::Impl::MediaPlan PlaybackEngine::Impl::planMedia(const ProjectSna
     return plan;
 }
 
-void PlaybackEngine::Impl::map(const juce::File &file)
+te::AudioFileCache::Reader::Ptr PlaybackEngine::Impl::map(const juce::File &file)
 {
     auto &manager = engine.getAudioFileManager();
     te::AudioFile audio(engine, file);
     manager.validateFile(audio, true);
     // CachedFile::info only refreshes when a new mapped reader is created.
     // Force a 1-sample read so WaveNode sees the new rate, channels, length and format immediately.
-    if (auto reader = manager.cache.createReader(audio))
+    auto reader = manager.cache.createReader(audio);
+    if (reader)
     {
         juce::AudioBuffer<float> probe(1, 1);
         reader->setReadPosition(0);
         reader->readSamples(1, probe, te::ChannelConfiguration::mono(), 0, te::ChannelConfiguration::mono(), 5000);
     }
+    return reader;
 }
 
 // Tracktion waits for the next turn of the message thread to build the graph of an edit, and opens the files of the new
@@ -249,16 +256,18 @@ void PlaybackEngine::Impl::buildGraphFor(std::int64_t sample)
     control.ensureContextAllocated(true);
 }
 
-void PlaybackEngine::Impl::commitMedia(MediaPlan &&plan, const ProjectSnapshot &snapshot, bool closeRemoved)
+PlaybackEngine::Impl::OpenReaders PlaybackEngine::Impl::commitMedia(MediaPlan &&plan, const ProjectSnapshot &snapshot,
+                                                                    bool closeRemoved)
 {
+    OpenReaders readers;
     if (plan.unchanged)
-        return;
+        return readers;
     auto &manager = engine.getAudioFileManager();
     for (const auto &file : plan.invalidated)
     {
         manager.releaseFile(te::AudioFile(engine, file));
         if (plan.next.at(file).status == MediaStatus::ready)
-            map(file);
+            readers.push_back(map(file));
     }
     // While a graph has the file, Tracktion would only open it again. closeUnused() takes care of it later.
     if (closeRemoved)
@@ -267,6 +276,7 @@ void PlaybackEngine::Impl::commitMedia(MediaPlan &&plan, const ProjectSnapshot &
     sources = std::move(plan.nextSources);
     files = std::move(plan.next);
     media = snapshot.media;
+    return readers;
 }
 
 std::map<PlaybackEngine::Impl::SongAtSpeed, PlaybackEngine::Impl::Source> PlaybackEngine::Impl::planStretched(
@@ -387,7 +397,7 @@ void PlaybackEngine::Impl::closeUnused()
         edit->restartPlayback();
 }
 
-void PlaybackEngine::Impl::updateClip(const Clip &model, const Id &trackId, bool tempoChanged)
+void PlaybackEngine::Impl::updateClip(const Clip &model, const Id &trackId, bool bpmChanged)
 {
     auto &source = sourceOf(model);
     auto &track = *tracks.at(trackId);
@@ -404,7 +414,7 @@ void PlaybackEngine::Impl::updateClip(const Clip &model, const Id &trackId, bool
         throw std::runtime_error("Cannot move clip");
     if (wave)
         it->second.track = trackId;
-    if (wave && !tempoChanged && it->second.model == model)
+    if (wave && !bpmChanged && it->second.model == model)
         return;
 
     const auto seconds = [this](std::int64_t n) { return te::TimeDuration::fromSeconds(double(n) / rate); };
@@ -447,8 +457,9 @@ void PlaybackEngine::Impl::sync(const ProjectSnapshot &snapshot)
 {
     PlaybackGain::publish(edit->getMasterPluginList(), snapshot.master.volumeDb, snapshot.master.effects,
                           snapshot.master.automation, rate);
-    const bool changed = tempo != snapshot.tempo;
-    if (changed)
+    // The time signature only groups beats into bars. It moves neither the clips nor what is playing.
+    const bool bpmChanged = tempo.bpm != snapshot.tempo.bpm;
+    if (tempo != snapshot.tempo)
     {
         tempo = snapshot.tempo;
         auto &sequence = edit->tempoSequence;
@@ -459,7 +470,8 @@ void PlaybackEngine::Impl::sync(const ProjectSnapshot &snapshot)
         // Tracktion applies the change on the next message or query. Query now, so that a render or a seek
         // right after this call already finds the curves at the new tempo.
         sequence.getBpmAt({});
-        transport.tempoChanged();
+        if (bpmChanged)
+            transport.tempoChanged();
     }
     std::set<Id> wantedTracks, wantedClips;
     te::AudioTrack *previous = nullptr;
@@ -490,7 +502,7 @@ void PlaybackEngine::Impl::sync(const ProjectSnapshot &snapshot)
             if (sourceOf(clip).status != MediaStatus::ready)
                 continue;
             wantedClips.insert(clip.id);
-            updateClip(clip, model.id, changed);
+            updateClip(clip, model.id, bpmChanged);
         }
     }
     // A surviving clip can move out of a track deleted in the same group.
@@ -559,6 +571,9 @@ void PlaybackEngine::apply(const ProjectSnapshot &snapshot, const std::vector<Id
     if (noGraph)
         for (auto &[file, state] : impl->opened)
             state.played.reset();
+    // Alive until the new graph has readers of its own. On a busy machine, that can take longer than Tracktion keeps a
+    // file without any, and the song would come back with silent blocks (#277).
+    Impl::OpenReaders reopened;
     if (!plan.unchanged)
     {
         std::erase_if(impl->clips, [&](auto &pair) {
@@ -569,7 +584,7 @@ void PlaybackEngine::apply(const ProjectSnapshot &snapshot, const std::vector<Id
             pair.second.wave->removeFromParent();
             return true;
         });
-        impl->commitMedia(std::move(plan), snapshot, noGraph);
+        reopened = impl->commitMedia(std::move(plan), snapshot, noGraph);
     }
     impl->commitStretched(std::move(stretched));
     impl->sync(snapshot);

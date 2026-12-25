@@ -91,10 +91,13 @@ struct PlaybackEngine::Impl
     ~Impl();
     void open(const ProjectSnapshot &);
     MediaPlan planMedia(const ProjectSnapshot &, const std::vector<Id> &);
-    void commitMedia(MediaPlan &&, const ProjectSnapshot &, bool closeRemoved);
+    // Tracktion closes a file that nobody has read for 2 s, unless one of its readers is alive.
+    using OpenReaders = std::vector<tracktion::AudioFileCache::Reader::Ptr>;
+    // Returns the readers of the files that it opened again. Hold them until the new graph has its own.
+    [[nodiscard]] OpenReaders commitMedia(MediaPlan &&, const ProjectSnapshot &, bool closeRemoved);
     std::map<SongAtSpeed, Source> planStretched(const ProjectSnapshot &) const;
     void commitStretched(std::map<SongAtSpeed, Source> &&);
-    void map(const juce::File &);
+    tracktion::AudioFileCache::Reader::Ptr map(const juce::File &);
     void buildGraphFor(std::int64_t sample);
     const Source &sourceOf(const Clip &) const;
     bool mayBeRead(const juce::File &, std::int64_t ahead) const;

@@ -10,9 +10,13 @@ target_link_libraries(deejai_song_files PUBLIC deejai_juce_gui)
 add_library(deejai_project_saver STATIC ProjectSaver.cpp)
 target_include_directories(deejai_project_saver PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}")
 target_link_libraries(deejai_project_saver PUBLIC core storage)
+# Alone, so its tests do not open the window.
+add_library(deejai_preferences STATIC Preferences.cpp)
+target_include_directories(deejai_preferences PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}")
+target_link_libraries(deejai_preferences PUBLIC deejai_juce_base PRIVATE core)
 add_library(deejai_app_session STATIC App.cpp)
 target_link_libraries(deejai_app_session PUBLIC core contract storage room deejai_media audio deejai_web_page
-    deejai_song_files deejai_project_saver)
+    deejai_song_files deejai_project_saver deejai_preferences)
 
 # The app looks for the model in its own folder. vcpkg puts onnxruntime.dll there too, because the app imports it.
 function(deejai_add_app target name source page)
@@ -27,6 +31,26 @@ endfunction()
 
 deejai_add_app(deejai_app deejAi Main.cpp ui_assets)
 
+# Node and the bridge go beside the app, where bridge/BundledBridge.cpp looks for them. Apart from linking the
+# app, so that changing only the bridge also arrives there, and Node is copied only when its version changes.
+file(GLOB bridge_files CONFIGURE_DEPENDS "${PROJECT_SOURCE_DIR}/bridge/*.ts" "${PROJECT_SOURCE_DIR}/bridge/package.json")
+list(FILTER bridge_files EXCLUDE REGEX "\\.d\\.ts$")
+set(app_folder "${CMAKE_CURRENT_BINARY_DIR}/deejai_app_artefacts/$<CONFIG>")
+cmake_path(GET node_program FILENAME node_name)
+add_custom_command(OUTPUT "${app_folder}/node/${node_name}"
+    COMMAND "${CMAKE_COMMAND}" -E make_directory "${app_folder}/node"
+    COMMAND "${CMAKE_COMMAND}" -E copy "${node_program}" "${node_folder}/LICENSE" "${app_folder}/node"
+    DEPENDS "${node_program}" VERBATIM)
+# From scratch, so that a file that left the bridge also leaves the app.
+add_custom_command(OUTPUT "${app_folder}/bridge/process.ts"
+    COMMAND "${CMAKE_COMMAND}" -E rm -rf "${app_folder}/bridge"
+    COMMAND "${CMAKE_COMMAND}" -E make_directory "${app_folder}/bridge"
+    COMMAND "${CMAKE_COMMAND}" -E copy ${bridge_files} "${app_folder}/bridge"
+    COMMAND "${CMAKE_COMMAND}" -E touch "${app_folder}/bridge/process.ts"
+    DEPENDS ${bridge_files} VERBATIM)
+add_custom_target(deejai_app_bridge DEPENDS "${app_folder}/node/${node_name}" "${app_folder}/bridge/process.ts")
+add_dependencies(deejai_app deejai_app_bridge)
+
 if(BUILD_TESTING)
     add_executable(song_files_tests tests/SongFilesTests.cpp)
     target_link_libraries(song_files_tests PRIVATE deejai_song_files Catch2::Catch2WithMain)
@@ -35,13 +59,19 @@ if(BUILD_TESTING)
     add_test(NAME app.songDrag COMMAND song_files_tests "[songDrag]")
     set_tests_properties(app.songFiles app.songDrag PROPERTIES TIMEOUT 60)
 
+    add_executable(preferences_tests tests/PreferencesTests.cpp)
+    target_link_libraries(preferences_tests PRIVATE deejai_preferences audio deejai_tracktion Catch2::Catch2WithMain)
+    add_test(NAME app.preferences COMMAND preferences_tests)
+    set_tests_properties(app.preferences PROPERTIES TIMEOUT 60)
+
     # The same app, with a page that tests it.
     deejai_add_app(deejai_self_test deejAi-self-test tests/SelfTest.cpp ui_self_test_assets)
-    # In three parts, because a slow machine could not test the whole screen in time.
+    # In four parts, because a slow machine could not test the whole screen in time.
     add_test(NAME app.webview COMMAND deejai_self_test --self-test)
     add_test(NAME app.webviewPlayer COMMAND deejai_self_test --self-test-player)
     add_test(NAME app.webviewChange COMMAND deejai_self_test --self-test-change)
-    set_tests_properties(app.webview app.webviewPlayer app.webviewChange PROPERTIES TIMEOUT 45)
+    add_test(NAME app.webviewChat COMMAND deejai_self_test --self-test-chat)
+    set_tests_properties(app.webview app.webviewPlayer app.webviewChange app.webviewChat PROPERTIES TIMEOUT 45)
     add_test(NAME app.analysis COMMAND "${NODE}" "${CMAKE_CURRENT_SOURCE_DIR}/tests/analysis.test.mjs"
         "$<TARGET_FILE:deejai_self_test>" "${beat_model}")
     set_tests_properties(app.analysis PROPERTIES TIMEOUT 150)
@@ -56,4 +86,8 @@ if(BUILD_TESTING)
         "$<TARGET_FILE:deejai_self_test>" "$<TARGET_PROPERTY:ui_self_test_assets,DEEJAI_BUNDLE>"
         "$<TARGET_FILE:deejai_benchmark>" "$<TARGET_PROPERTY:ui_benchmark_assets,DEEJAI_BUNDLE>")
     set_tests_properties(app.shipped PROPERTIES TIMEOUT 60)
+    add_test(NAME app.bridge COMMAND "${NODE}" "${CMAKE_CURRENT_SOURCE_DIR}/tests/bundledBridge.test.mjs"
+        "$<TARGET_FILE:deejai_app>" "$<TARGET_FILE:bundled_bridge_probe>" "${PROJECT_SOURCE_DIR}/bridge"
+        "${PROJECT_SOURCE_DIR}/THIRD_PARTY.md")
+    set_tests_properties(app.bridge PROPERTIES TIMEOUT 60)
 endif()

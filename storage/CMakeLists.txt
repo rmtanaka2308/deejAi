@@ -22,11 +22,14 @@ if(BUILD_TESTING)
         StorageTests.cpp
         CrashRecoveryTests.cpp
         ProjectInUseTests.cpp
+        RecoveryBaseTests.cpp
         RegressionTests.cpp
         SessionFolderTests.cpp)
     target_link_libraries(storage_tests PRIVATE storage deejai_juce_events_headless Catch2::Catch2WithMain)
     target_compile_definitions(storage_tests PRIVATE
         STORAGE_CRASH_WRITER_PATH="$<TARGET_FILE:storage_crash_writer>"
         STORAGE_PROJECT_HOLDER_PATH="$<TARGET_FILE:storage_project_holder>")
+    # Only their paths reach the tests, so nothing else says they must be built too.
+    add_dependencies(storage_tests storage_crash_writer storage_project_holder)
     add_test(NAME storage.persistence COMMAND storage_tests)
 endif()

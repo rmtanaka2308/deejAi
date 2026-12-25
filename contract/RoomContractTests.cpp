@@ -221,6 +221,26 @@ TEST_CASE("The page gets the whole state of the Sala, by asking and by the event
     }
 }
 
+TEST_CASE("The page knows that the app chooses the order of the queue, and nothing about the fixed songs", "[room]")
+{
+    // ui/room/connection.test.ts reads the same text.
+    FakeRoom room;
+    Session session(&room);
+    room.current.queue = {{{"s1", "Maré", {}, 237, {}}, true}};
+    const auto before = session.ask(readRoom)["room"]["revision"].number();
+    room.current.automaticOrder = true;
+    const auto event = parse(encodeRoom(session.services));
+    validate(event, definitions()["RoomStatus"]);
+    CHECK(event["revision"].number() > before);
+    // The person sees no mark on the songs that they moved.
+    const std::string expected =
+        R"({"automaticOrder":true,"blocked":{},"notices":[],"queue":[{"id":"s1","name":"Maré","ready":true,"seconds":237}]})";
+    CHECK(withoutRevision(event) == expected);
+    CHECK(withoutRevision(session.ask(readRoom)["room"]) == expected);
+    room.current.automaticOrder = false;
+    CHECK_FALSE(session.ask(readRoom)["room"].has("automaticOrder"));
+}
+
 TEST_CASE("The page knows why a song of the queue cannot play right now", "[room]")
 {
     FakeRoom room;
@@ -499,6 +519,32 @@ TEST_CASE("The page knows the name of the project and hears how each save ended"
     // Saving is not an edit.
     CHECK(session.bus.revision() == 0);
     CHECK_FALSE(session.bus.canUndo());
+}
+
+TEST_CASE("The page knows that the automatic copies fail, until they work again", "[project]")
+{
+    FakeRoom room;
+    FakeProject project;
+    Session session(&room);
+    session.services.project = &project;
+    const auto read = [&] {
+        auto now = parse(encodeRoom(session.services));
+        validate(now, definitions()["RoomStatus"]);
+        return now;
+    };
+    project.current = {"Fim de tarde", true, false};
+    const auto before = read();
+    project.current.copyProblem = "Confira o disco.";
+    const auto failing = read();
+    CHECK(failing["revision"].number() > before["revision"].number());
+    CHECK(encode(failing["project"]) ==
+          R"({"copyProblem":"Confira o disco.","name":"Fim de tarde","saving":false,"unsaved":true})");
+    // The same problem is not news.
+    CHECK(read()["revision"].number() == failing["revision"].number());
+    project.current.copyProblem.reset();
+    const auto after = read();
+    CHECK(after["revision"].number() > failing["revision"].number());
+    CHECK(encode(after["project"]) == encode(before["project"]));
 }
 
 TEST_CASE("The page knows that the app asks before closing, and gives it the answer of the person", "[project]")

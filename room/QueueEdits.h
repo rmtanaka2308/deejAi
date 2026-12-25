@@ -4,6 +4,7 @@
 #include "ProjectModel.h"
 
 #include <cstddef>
+#include <functional>
 #include <optional>
 #include <string>
 #include <variant>
@@ -18,7 +19,9 @@ namespace deejai::room
 inline constexpr std::size_t kMaxQueued = 100;
 
 inline constexpr auto kChangeIsNear = "A troca para esta música já vai começar.";
+inline constexpr auto kAlreadyPlayed = "Esta música já começou a tocar.";
 inline constexpr auto kNotInQueue = "Esta música não está mais na fila.";
+inline constexpr auto kNotInProject = "Esta música não está no projeto.";
 
 // What the playback keeps in its place. It always comes from the project, also for the queue of a draft.
 struct Held
@@ -40,6 +43,10 @@ struct Held
 // How many songs of the queue did not start yet.
 std::size_t songsToCome(const std::vector<QueueEntry> &queue, const Held &held);
 
+// The name of the file that the person chose, without any folder. It is only in the queue, so for a song that left it
+// this is the closest that the project still knows.
+std::string fileNameOf(const ProjectSnapshot &project, const MediaItem &media);
+
 // The commands that do it, which are none when the song already is there, or why it cannot be done.
 using QueueEdit = std::variant<std::vector<Command>, CommandError>;
 
@@ -52,4 +59,13 @@ QueueEdit moveSong(const std::vector<QueueEntry> &queue, const Held &held, const
 // Only out of the queue. The Sala takes it out of the mix when this enters the project, so a clip that it moved in the
 // meantime is no conflict with the request.
 QueueEdit removeSong(const std::vector<QueueEntry> &queue, const Held &held, const Id &song);
+
+// Whether `ahead` went ahead of `late` because its turn came before the other one was read.
+using WentAhead = std::function<bool(const Id &late, const Id &ahead)>;
+// The queue after an undo or a redo that leads from `shown` to `history`. Only what the person did goes back: a song
+// that comes back, one that they put in its place and one that is no longer theirs go to their place in `history`,
+// which is how many songs come before it. The others stay in the order of `shown`. Nothing enters before the `settled`
+// songs, unless the history moves one of these.
+std::vector<QueueEntry> queueAfterHistory(const std::vector<QueueEntry> &history, const std::vector<QueueEntry> &shown,
+                                          const std::vector<Id> &settled, const WentAhead &wentAhead);
 } // namespace deejai::room

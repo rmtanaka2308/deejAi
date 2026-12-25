@@ -13,4 +13,4 @@ body { margin: 0; }
   font: var(--size-small) var(--font-body);
 }
 .scenes select { font: inherit; }
-.scenes + .room { height: calc(100dvh - var(--height-dock-bar)); }
+.scenes + div { height: calc(100dvh - var(--height-dock-bar)); }

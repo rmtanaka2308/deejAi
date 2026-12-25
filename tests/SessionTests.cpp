@@ -104,6 +104,10 @@ struct Session
     std::atomic<bool> slowDisk = false;
     // While `holdCopy` is true, a save waits at the next file that it copies, and `copying` says that it got there.
     std::atomic<bool> holdCopy = false, copying = false, diskFull = false;
+    // While `failBackup` is true, each automatic copy waits for `holdCopy` like a save and then fails. Saving still
+    // works.
+    std::atomic<bool> failBackup = false;
+    std::atomic<int> failedBackups = 0;
     // The longest path of the temporary files that the storage made, in UTF-16 units.
     std::atomic<std::size_t> longestTemporary = 0;
     // How much the clock of the automatic copies is ahead.
@@ -158,9 +162,15 @@ struct Session
     std::unique_ptr<ProjectSession> createProject(const fs::path &saved = {})
     {
         ProjectSession::Options options;
-        options.atomicWriteOptions.faultHook = [this](storage::AtomicWriteStage, const fs::path &temporary) {
+        options.atomicWriteOptions.faultHook = [this](storage::AtomicWriteStage,
+                                                      const fs::path &temporary) -> std::optional<StorageError> {
             longestTemporary = std::max(longestTemporary.load(), temporary.u16string().size());
-            return std::nullopt;
+            if (!failBackup || !temporary.filename().u8string().starts_with(u8".autosave-"))
+                return std::nullopt;
+            for (copying = true; holdCopy;)
+                std::this_thread::sleep_for(std::chrono::milliseconds(1));
+            ++failedBackups;
+            return StorageError{StorageErrorCode::IoError, media::detail::pathToUtf8(temporary), "No space"};
         };
         options.clock.steadyNow = [this] { return std::chrono::steady_clock::now() + later; };
         options.dispatcher = [](auto done) { juce::MessageManager::callAsync(std::move(done)); };
@@ -800,8 +810,7 @@ TEST_CASE("Leaving a project that plays only calls back when nothing is left to 
         std::vector<float> heard;
         session.playback->fadeOut([&] {
             // As the app does, while the device goes on.
-            session.services.transport = nullptr;
-            session.playback.reset();
+            session.stopProject();
             left = true;
         });
         CHECK_FALSE(left);
@@ -815,6 +824,8 @@ TEST_CASE("Leaving a project that plays only calls back when nothing is left to 
             heard.insert(heard.end(), audio.getReadPointer(0), audio.getReadPointer(0) + block);
             return false;
         }));
+        // Long enough for any clock of the closed project to fire.
+        pump(600);
         REQUIRE(heard.size() > static_cast<std::size_t>(latency));
         CHECK(std::abs(heard.front() - levelA) < 0.01f);
         float step = 0;
@@ -1319,6 +1330,138 @@ TEST_CASE("The app and the page know the name of the project and whether somethi
         return copies() == 1;
     }));
     CHECK(state().unsaved);
+}
+
+// What the person reads while the automatic copies fail (#217).
+const std::string copyProblem =
+    "A cópia automática falhou. Confira se há espaço no disco e se a pasta do projeto ainda "
+    "está no lugar, ou use Salvar como… para guardar o projeto em outra pasta.";
+
+// The time of the next automatic copy comes, and the app hears how it ended.
+void makeBackup(Session &session)
+{
+    const auto copies = [&] {
+        return session.failedBackups +
+               session.child("Fim de tarde/backups").getNumberOfChildFiles(juce::File::findFiles, "autosave-*.json");
+    };
+    const auto before = copies();
+    session.later += std::chrono::minutes(2);
+    REQUIRE(waitUntil([&] {
+        session.turn();
+        return copies() > before;
+    }));
+    // The file is there a little before the answer.
+    session.project->waitForPendingOperations();
+    for (int i = 0; i < 10; ++i)
+        session.turn();
+}
+
+void saveWithOneSong(Session &session)
+{
+    session.openRoom();
+    session.import("a.wav", levelA, rate);
+    session.finishJobs();
+    session.chosen = toPath(session.child("Fim de tarde"));
+    REQUIRE(session.save("saveProjectAs")["ok"].boolean());
+    REQUIRE(session.bus().execute(SetVolumeCommand{"master", -3}).ok);
+    session.turn();
+}
+
+TEST_CASE("The first automatic copy that fails warns, the next ones say nothing new, and one that works ends it",
+          "[backup]")
+{
+    Session session;
+    saveWithOneSong(session);
+    const auto shown = [&] {
+        REQUIRE_FALSE(session.roomEvents.empty());
+        const auto &project = session.roomEvents.back()["project"];
+        return project.has("copyProblem") ? project["copyProblem"].str() : std::string{};
+    };
+    REQUIRE(shown().empty());
+
+    session.failBackup = true;
+    makeBackup(session);
+    REQUIRE(session.failedBackups == 1);
+    CHECK(session.saver->state() == ProjectState{"Fim de tarde", true, false, false, copyProblem});
+    // Without asking.
+    CHECK(shown() == copyProblem);
+
+    const auto told = session.roomEvents.size();
+    for (int i = 0; i < 3; ++i)
+        makeBackup(session);
+    REQUIRE(session.failedBackups == 4);
+    CHECK(session.roomEvents.size() == told);
+    CHECK(shown() == copyProblem);
+
+    session.failBackup = false;
+    makeBackup(session);
+    CHECK(session.saver->state() == ProjectState{"Fim de tarde", true, false});
+    CHECK(session.roomEvents.size() == told + 1);
+    CHECK(shown().empty());
+
+    // It is news again after all went well.
+    session.failBackup = true;
+    REQUIRE(session.bus().execute(SetVolumeCommand{"master", -6}).ok);
+    makeBackup(session);
+    CHECK(shown() == copyProblem);
+}
+
+TEST_CASE("Saving ends the warning about the automatic copies, because nothing is left to copy", "[backup]")
+{
+    const std::string op = GENERATE("saveProject", "saveProjectAs");
+    CAPTURE(op);
+    Session session;
+    saveWithOneSong(session);
+    session.failBackup = true;
+    makeBackup(session);
+    CHECK(session.saver->state().copyProblem == copyProblem);
+    session.chosen = toPath(session.child("Outro lugar"));
+    REQUIRE(session.save(op.c_str())["ok"].boolean());
+    session.turn();
+    CHECK_FALSE(session.saver->state().unsaved);
+    CHECK_FALSE(session.saver->state().copyProblem);
+    CHECK_FALSE(session.roomEvents.back()["project"].has("copyProblem"));
+    // The next edit still has time until its copy, so the old problem does not come back with it.
+    REQUIRE(session.bus().execute(SetVolumeCommand{"master", -6}).ok);
+    session.turn();
+    CHECK_FALSE(session.saver->state().copyProblem);
+}
+
+TEST_CASE_METHOD(TwoSpeeds, "The music and the app go on while an automatic copy hangs and fails", "[backup]")
+{
+    play();
+    listenUntilItEnters();
+    finishJobs();
+    chosen = toPath(child("Fim de tarde"));
+    REQUIRE(save("saveProjectAs", [&] { listen(); })["ok"].boolean());
+    // An edit that nobody hears.
+    REQUIRE(bus().execute(AddToQueueCommand{generateId(), "later.wav"}).ok);
+
+    copying = false;
+    failBackup = holdCopy = true;
+    later += std::chrono::minutes(2);
+    // Compares every sample. The disk only answers after this loop, so an app that waited for it would never leave.
+    const auto goOn = [&] {
+        pump(1);
+        saver->update();
+        listen();
+        CHECK(ok(Object{{"op", "readTransport"}})["transport"]["state"].str() == "playing");
+    };
+    REQUIRE(waitUntil([&] {
+        goOn();
+        return copying.load();
+    }));
+    for (int i = 0; i < 20; ++i)
+        goOn();
+    REQUIRE(failedBackups == 0);
+    holdCopy = false;
+    REQUIRE(waitUntil([&] {
+        goOn();
+        return failedBackups == 1;
+    }));
+    for (int i = 0; i < 50; ++i)
+        goOn();
+    CHECK(saver->state().copyProblem == copyProblem);
 }
 
 TEST_CASE("A save that does not happen says why, and everything stays as it was", "[save]")

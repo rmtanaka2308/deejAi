@@ -2,6 +2,7 @@
 //   --self-test                            opens the page and goes all the way through commands, jobs and a reload
 //   --self-test-player                     the same, with the tests of the player instead of the ones of the queue
 //   --self-test-change                     the same, with the tests of the bars during a change
+//   --self-test-chat                       the same, with the tests of the chat with the AI
 //   --self-test-analysis <wav> <cache>     analyses a file without opening a window
 #include "App.h"
 #include "AudioAnalysis.h"
@@ -90,10 +91,10 @@ class SelfTest final : public deejai::App, private juce::Timer
             return;
         }
         setApplicationReturnValue(1);
-        const juce::StringArray parts{"--self-test", "--self-test-player", "--self-test-change"};
+        const juce::StringArray parts{"--self-test", "--self-test-player", "--self-test-change", "--self-test-chat"};
         if (words.size() != 1 || !parts.contains(words[0]))
         {
-            std::cerr << "Uso: --self-test[-player|-change] ou --self-test-analysis <wav> <cache>" << std::endl;
+            std::cerr << "Uso: --self-test[-player|-change|-chat] ou --self-test-analysis <wav> <cache>" << std::endl;
             quit();
             return;
         }
@@ -315,6 +316,12 @@ class SelfTest final : public deejai::App, private juce::Timer
     juce::File profileFolder() const override
     {
         return profile.folder;
+    }
+
+    // Never the one of the person who runs the test.
+    juce::File preferencesFile() const override
+    {
+        return profile.folder.getChildFile("preferences.xml");
     }
 
     // Goes away with the profile.

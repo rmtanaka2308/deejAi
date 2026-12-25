@@ -128,13 +128,22 @@ class ProjectSession
     // Opening in two steps, for whoever has to stop using bus() in between. During the first one the open project goes
     // on: it may change, and be saved. Nothing in the other folder changes. Besides what openProject() can say, the
     // folder may be the open one (AlreadyOpen), and one without a project is an InvalidPath.
+    enum class OpenVersion
+    {
+        Saved,
+        NewerBackup,
+    };
     void loadProjectAsync(const std::filesystem::path &projectDir, LoadCallback callback);
     // What was read. Only until it takes the place of the open one.
-    static const ProjectSnapshot &snapshotOf(const Loaded &project);
+    static const ProjectSnapshot &snapshotOf(const Loaded &project, OpenVersion version = OpenVersion::Saved);
+    // Last write time of projeto.json captured while loading `project`, if available.
+    static const std::optional<std::filesystem::file_time_type> &savedLastWriteTimeOf(const Loaded &project);
+    // The newest valid autosave found alongside `project`, if any.
+    static const std::optional<BackupInfo> &newerBackupOf(const Loaded &project);
     // The second step happens at once, and what was not saved is lost. bus() is destroyed, so nobody may still refer to
     // it. Fails only while notifying observers or while another operation that switches projects or folders is pending,
     // and then nothing changed. Each loaded project serves once.
-    OperationResult replaceProject(Loaded &project);
+    OperationResult replaceProject(Loaded &project, OpenVersion version = OpenVersion::Saved);
     // The same with an empty project that was never saved, which still needs a setUnsavedFolder().
     OperationResult startNewProject();
 

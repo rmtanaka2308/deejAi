@@ -256,7 +256,7 @@ As ferramentas se dividem em três tipos. As de **edição** são comandos do ba
 | Grupo | Ferramentas |
 | --- | --- |
 | Leitura | `get_project`, `list_tracks`, `get_track`, `get_clip`, `list_media`, `get_analysis`, `get_mix_report` |
-| Sala | `get_queue`, `add_to_queue`, `move_in_queue`, `remove_from_queue`, `set_transition`, `play_next`. Votar, apagar o que foi aprendido e aceitar sugestões são só da pessoa (sugestão) |
+| Sala | `get_queue`, `add_to_queue`, `move_in_queue`, `remove_from_queue`, `set_transition`, `play_next`, `play_song`. As duas últimas aceitam `change`, opcional: `cut` troca na hora e `transition`, o padrão, toca as duas músicas juntas por um tempo. Votar, apagar o que foi aprendido e aceitar sugestões são só da pessoa (sugestão) |
 | Arranjo | `import_media`, `add_track`, `remove_track`, `create_clip`, `move_clip`, `split_clip`, `trim_clip`, `duplicate_clip`, `delete_clip`, `set_clip_fades`, `set_clip_speed` |
 | Mixer | `set_volume`, `set_pan`, `set_mute`, `set_solo`, `route_track`, `add_bus` |
 | Efeitos | `add_effect`, `remove_effect`, `set_effect_params`, `list_effect_types` |
@@ -266,6 +266,8 @@ As ferramentas se dividem em três tipos. As de **edição** são comandos do ba
 | Sessão | `create_project`, `open_project`, `save_project`, `save_project_as`, `play`, `play_region`, `pause`, `stop`, `set_loop`, `set_metronome`, `set_snap`, `export`, `undo`, `redo` |
 
 `set_transition` e `sync_clip_to_tempo` não são um comando cada: calculam e enviam um grupo de comandos, que desfaz de uma vez ([ADR 0009](adr/0009-transicao-entre-musicas.md)). `set_transition_info` e `remove_transition_info` são comandos que só gravam a ficha da transição e ficam fora da lista de ferramentas. `link_queue_entry` também fica fora: só o app liga uma entrada da fila à mídia e ao clipe dela.
+
+Na Sala, o que acontece na hora (`play`, `pause`, `play_next` e `play_song`) espera o pedido entrar no projeto e então roda na ordem em que a IA pediu, até a primeira ação que não puder acontecer. `play_song` muda a ordem da fila, como o clique da pessoa, e por isso cria um segundo passo no desfazer, depois do passo do pedido.
 
 A IA não ouve o áudio. Para ela mixar, `get_mix_report` devolve números: loudness (LUFS) por faixa e no master, picos, energia por banda de frequência e conflitos de grave entre faixas (sugestão).
 
@@ -282,6 +284,7 @@ A IA não ouve o áudio. Para ela mixar, `get_mix_report` devolve números: loud
 
 - O agente roda sem as ferramentas nativas de arquivo e terminal, só com as do app. É o que garante a RNF-06, e a F1-23 testa isso nos dois agentes.
 - O servidor MCP escuta só em 127.0.0.1, com um token gerado a cada sessão.
+- O Node e a ponte vão na pasta do app, em `node/` e `bridge/`, e o app só usa esses. Quem instala não precisa ter o Node. A versão é fixa e conferida por hash na compilação, e a ponte vai em TypeScript, que o Node roda direto.
 - Quando o app para a ponte, quando ela cai e quando o app cai, o agente e o que ele iniciou terminam junto. No Windows quem garante é o sistema (Job Object). No Linux é o grupo de processos da ponte, com dois limites: o app e a ponte caírem no mesmo instante, e um processo que mude de grupo por conta própria.
 - Cada pedido no chat trabalha em um rascunho do projeto e entra no fim como um grupo no desfazer, com o nome do pedido, para desfazer tudo de uma vez ([ADR 0005](adr/0005-pedido-da-ia-em-rascunho.md)).
 

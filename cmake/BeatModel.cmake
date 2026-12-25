@@ -9,7 +9,12 @@ if(DEEJAI_BEAT_MODEL)
     endif()
     configure_file("${DEEJAI_BEAT_MODEL}" "${beat_model}" COPYONLY)
 else()
-    file(DOWNLOAD
-        "https://github.com/rmtanaka2308/deejAi/releases/download/modelo-beat-this-final0-v1/beat_this_final0.onnx"
-        "${beat_model}" EXPECTED_HASH "SHA256=${beat_hash}" TLS_VERIFY ON)
+    set(beat_source "https://github.com/rmtanaka2308/deejAi/releases/download/modelo-beat-this-final0-v1/beat_this_final0.onnx")
+    if(deejai_downloads)
+        deejai_cached_download(beat_source "${beat_source}" ${beat_hash} beat_this_final0.onnx)
+        file(COPY_FILE "${beat_source}" "${beat_model}" ONLY_IF_DIFFERENT)
+    else()
+        file(DOWNLOAD "${beat_source}"
+            "${beat_model}" EXPECTED_HASH "SHA256=${beat_hash}" TLS_VERIFY ON)
+    endif()
 endif()

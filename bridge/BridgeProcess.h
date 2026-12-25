@@ -27,6 +27,11 @@ struct BridgeProcessConfig
     // How long the bridge may go without taking anything from what waits to be sent before it counts as
     // crashed. It reads all the time, even while the agent works, so a healthy one never gets near this.
     int stalledTimeoutMs = 10000;
+    // How long the bridge may say nothing, with nothing waiting to be sent, before the monitor asks whether
+    // it is still there.
+    int silenceBeforePingMs = 5000;
+    // How long it then has to say anything at all before it counts as crashed.
+    int pingReplyTimeoutMs = 10000;
 };
 
 // Hosts the TypeScript agent bridge in a separate OS process, outside the real-time audio thread.
@@ -49,14 +54,22 @@ class BridgeProcess
     // Starts the bridge process and waits until its local loopback channel is authenticated.
     // From the monitor thread (for example a crash callback without a MessageManager), start() and
     // restart() return false immediately, while stop() requests a stop and defers cleanup.
-    // Returns false if it cannot open. When the system refuses to tie the bridge to the app, the reason
-    // also arrives as an error event and stays in lastCrash().
+    // Returns false if it cannot open. The reason also arrives as an error event and stays in lastCrash().
+    // The app uses open(), because this holds the caller for seconds.
     bool start();
+    // Does what start() does without holding the caller, which must be the message thread. Calls done once,
+    // on the message thread and never inside this call, or not at all if this object is destroyed first.
+    // After done(false), lastCrash() tells why, and stays empty if stop() or giveUp() was called meanwhile.
+    // A bridge that does not open is not a crash: onCrash() is not called.
+    // From here on, nothing from the previous bridge arrives anymore, not even that it crashed.
+    void open(std::function<void(bool)> done);
     // Stops any existing process and starts a fresh bridge process.
     bool restart();
     // Returns with the bridge and everything it started ended, or being ended by the system. Nothing goes
     // on in the background, so the object may be destroyed right away.
     void stop();
+    // Asks for the same end as stop() and returns at once: the monitor thread does the waiting.
+    void giveUp();
 
     // The most that may wait for the bridge to read. The largest request is a prompt, and the longest text
     // the agents accept, about a million tokens, takes some 4 MB. This holds twice that.

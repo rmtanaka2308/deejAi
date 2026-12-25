@@ -125,6 +125,8 @@ struct State
     // What comes after `playback->song`, or after `playback->mix->to` during a transition.
     std::vector<QueuedSong> queue;
     std::vector<Notice> notices;
+    // The app chooses the order of the queue.
+    bool automaticOrder = false;
     bool operator==(const State &) const = default;
 };
 

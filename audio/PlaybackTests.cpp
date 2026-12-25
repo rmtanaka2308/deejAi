@@ -186,6 +186,29 @@ TEST_CASE_METHOD(TransportFixture, "Pause cannot rewind past the most recent see
     CHECK(engine.position().sample == 2 * rate);
 }
 
+TEST_CASE_METHOD(TransportFixture, "A time signature change does not let pause rewind past the most recent seek",
+                 "[sync]")
+{
+    // 3/4 keeps the denominator, so only the forgotten seek can move the pause. 6/8 changes the denominator too.
+    const auto signature = GENERATE(TimeSignature{3, 4}, TimeSignature{6, 8});
+    const int framesAfter = GENERATE(0, 64);
+    CAPTURE(signature.numerator, signature.denominator, framesAfter);
+    FakeOutput device{317};
+    device.deliver(engine, block);
+    engine.seek(2 * rate);
+    device.deliver(engine, 64);
+    project.tempo.timeSignature = signature;
+    engine.apply(project);
+    // Together the callbacks are still shorter than the latency: nothing after the seek was heard yet.
+    if (framesAfter > 0)
+        device.deliver(engine, framesAfter);
+    engine.pause();
+    CHECK(engine.position().sample == 2 * rate);
+    device.deliver(engine, block);
+    CHECK(engine.position().state == PlaybackEngine::State::paused);
+    CHECK(engine.position().sample == 2 * rate);
+}
+
 TEST_CASE_METHOD(TransportFixture, "A one-sample callback preserves an attack at a seek", "[hosted][blocks]")
 {
     FakeOutput device;
@@ -1449,6 +1472,62 @@ TEST_CASE_METHOD(LevelFixture, "A tempo change during playback keeps the curve o
         REQUIRE(sample == 0);
 }
 
+TEST_CASE_METHOD(LevelFixture, "A time signature change during playback keeps the sample that is playing", "[sync]")
+{
+    using Change = std::pair<TimeSignature, TimeSignature>;
+    const auto [from, to] = GENERATE(Change{{4, 4}, {6, 8}}, Change{{6, 8}, {3, 4}}, Change{{4, 4}, {7, 16}});
+    CAPTURE(from.numerator, from.denominator, to.numerator, to.denominator);
+    const auto setSignature = [&](TimeSignature signature) {
+        REQUIRE(bus->execute(SetTimeSignatureCommand{signature.numerator, signature.denominator}).ok);
+        engine.apply(bus->snapshot());
+    };
+    // 24 dB per beat of 24000 samples. In the stretch played here, one sample changes the level by more than
+    // 0.000005, over twice the tolerance, so every output sample tells its own position.
+    setCurve({wire::Array{2.9, 0}, wire::Array{3.9, -24}});
+    setSignature(from);
+    pump(5);
+    constexpr std::int64_t start = 72000;
+    playFrom(start);
+    setSignature(to);
+    CHECK(engine.position().sample == start);
+    // The first block comes before any message is handled, the others after.
+    for (int n = 0; n < 20; ++n)
+    {
+        const auto audio = process(block);
+        CAPTURE(n);
+        CHECK(engine.position().sample == start + (n + 1) * block);
+        for (int i = 0; i < block; ++i)
+        {
+            CAPTURE(i);
+            const double beat = double(start + n * block + i) / 24000;
+            REQUIRE(std::abs(audio[i] - 0.125 * gain(-24 * (beat - 2.9))) <= tolerance);
+        }
+        pump(5);
+    }
+}
+
+TEST_CASE_METHOD(LevelFixture, "Changing tempo and time signature together keeps the beat that is playing", "[sync]")
+{
+    const auto signature = GENERATE(TimeSignature{3, 4}, TimeSignature{6, 8});
+    CAPTURE(signature.numerator, signature.denominator);
+    // Sound only around beat 3, which is playing. At 180 BPM the old sample would be beat 4.5, in silence.
+    setCurve({wire::Array{2.9, -120}, wire::Array{2.91, 0}, wire::Array{4, 0}, wire::Array{4.1, -120}});
+    playFrom(3 * 24000);
+    REQUIRE(bus->execute(SetProjectTempoCommand{180}).ok);
+    REQUIRE(bus->execute(SetTimeSignatureCommand{signature.numerator, signature.denominator}).ok);
+    engine.apply(bus->snapshot());
+    for (int n = 0; n < 20; ++n)
+    {
+        const auto audio = process(block);
+        CAPTURE(n);
+        // Beat 3 is sample 48000 now. What the limiter still held was counted at the old tempo, so allow its delay.
+        CHECK(std::abs(engine.position().sample - (3 * 16000 + (n + 1) * block)) <= delay);
+        for (float sample : audio)
+            REQUIRE(std::abs(sample - 0.125f) <= tolerance);
+        pump(5);
+    }
+}
+
 TEST_CASE_METHOD(Fixture, "A curve stays on its beat after two days of music", "[volume]")
 {
     // The timeline ends at 48 hours. A position that gathered rounding errors would be far off by then.
@@ -2029,6 +2108,59 @@ TEST_CASE_METHOD(Fixture, "Replacing an active file preserves a pending seek pos
         return std::abs(left[block - 1] - 0.25f) <= 0.001f && std::abs(right[block - 1] - 0.25f) <= 0.001f;
     }));
     CHECK(ctx->getPosition().inSeconds() >= 4.0);
+    engine.stop();
+}
+
+// Tracktion drops a file that nobody has read for 2 s, and a busy machine can take that long to change the graph
+// (#277).
+TEST_CASE_METHOD(Fixture, "A replaced file that plays has no silent block after a slow change", "[limiter]")
+{
+    writeWave(file.getFile(), 0.125f);
+    engine.apply(project);
+    engine.prepare();
+    auto &host = PlaybackTestAccess::get(engine);
+    REQUIRE(waitUntil([&] {
+        auto *context = host.edit->getCurrentPlaybackContext();
+        return context && context->isPlaybackGraphAllocated();
+    }));
+    engine.seek(rate);
+    engine.play();
+    float left[block]{}, right[block]{};
+    REQUIRE(waitUntil([&] {
+        engine.process(left, right);
+        return std::abs(left[block - 1] - 0.125f) <= 0.001f;
+    }));
+
+    juce::TemporaryFile old(".wav"), replacement(".wav");
+    writeWave(replacement.getFile(), 0.25f);
+    REQUIRE(file.getFile().moveFileTo(old.getFile()));
+    REQUIRE(replacement.getFile().moveFileTo(file.getFile()));
+
+    // Stops the message thread once, after the file was opened again and before the new graph asks for it.
+    struct SlowClip : juce::ValueTree::Listener
+    {
+        int delays = 0;
+        void valueTreeChildAdded(juce::ValueTree &, juce::ValueTree &child) override
+        {
+            // The file is dropped at most 2 s after it has gone 2 s without a read.
+            if (child.hasType(te::IDs::AUDIOCLIP) && delays++ == 0)
+                std::this_thread::sleep_for(std::chrono::milliseconds(4500));
+        }
+    } slowClip;
+    host.edit->state.addListener(&slowClip);
+    engine.apply(project, {media});
+    host.edit->state.removeListener(&slowClip);
+    REQUIRE(slowClip.delays == 1);
+
+    // One digit for each block: 1 if it has sound. No pause, so that Tracktion has no time to open the file again.
+    std::string audible;
+    for (int i = 0; i < 12; ++i)
+    {
+        engine.process(left, right);
+        audible += std::ranges::any_of(left, [](float sample) { return std::abs(sample) > 0.1f; }) ? '1' : '0';
+    }
+    CHECK(audible == "111111111111");
+    CHECK(std::abs(left[block - 1] - 0.25f) <= 0.001f);
     engine.stop();
 }
 

@@ -74,6 +74,8 @@ class ProjectSaver final : public ProjectControl
     // From a request for another project until its answer, and from when the open one is given up until the other one
     // is in its place.
     bool changing_ = false, replacing_ = false;
+    // The last automatic copy failed, and nothing was saved after it.
+    bool copyFailed_ = false;
     // What hasSongs() found, and in which revision. The app starts at 0, without songs, and the revision never goes
     // back, not even when the projects change.
     mutable bool hasSongs_ = false;

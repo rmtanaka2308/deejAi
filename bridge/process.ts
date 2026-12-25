@@ -92,7 +92,8 @@ function createDispatcher(sendLine: (payload: Record<string, unknown>) => void, 
           projectDir: req.projectDir,
           ...req.options,
           onEvent: (event: BridgeEvent) => {
-            sendLine({ event })
+            // Tells an event that comes late from those of the next conversation.
+            sendLine({ session: id, event })
           },
         })
         sendLine({ id, ok: true, agent: activeSession.agent })
@@ -194,6 +195,9 @@ function startLoopbackTcpWorker() {
       }
     }
     const rl = createInterface({ input: socket, crlfDelay: Infinity })
+    // Reports the errors of the socket again. With nobody listening, a cut connection would end the bridge
+    // on the spot, before the cleanup below.
+    rl.on('error', () => {})
     const handleLine = createDispatcher(sendLine, () => {
       rl.close()
       socket.end()
