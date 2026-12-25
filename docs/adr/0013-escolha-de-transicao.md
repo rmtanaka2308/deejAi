@@ -1,18 +1,18 @@
 # 0013. Onde guardar a transição que a pessoa escolheu
 
-- Estado: Proposta
+- Estado: Aceita
 - Data: 2026-12-25
 
 Completa os ADRs [0009](0009-transicao-entre-musicas.md) (como a transição soa e é gravada) e [0010](0010-fila-da-sala.md) (onde vive a fila), que continuam valendo.
 
-## Perguntas para o dono do projeto
+## Respostas do dono do projeto
 
-O estado só passa para Aceita depois das duas respostas. O texto abaixo supõe a opção (a) nas duas.
+Em 25/12/2026, o dono do projeto escolheu a opção (a) nas duas perguntas e aceitou este registro.
 
 | Pergunta | Opções |
 | --- | --- |
-| 1. Você escolheu a transição de A para B, e outra música entrou no meio. O que acontece com a escolha? | **(a) Fica guardada para esse par e volta se A e B se juntarem de novo (recomendada)**; (b) segue a música que entra: vale para B, venha ela depois de quem vier; (c) some |
-| 2. Escolher uma transição prende as duas músicas na ordem automática? | **(a) Sim: a ordem automática não separa as duas (recomendada)**; (b) não: ela pode separá-las, e a escolha deixa de valer enquanto estiverem longe |
+| 1. Você escolheu a transição de A para B, e outra música entrou no meio. O que acontece com a escolha? | **(a) Fica guardada para esse par e volta se A e B se juntarem de novo (escolhida)**; (b) segue a música que entra: vale para B, venha ela depois de quem vier; (c) some |
+| 2. Escolher uma transição prende as duas músicas na ordem automática? | **(a) Sim: a ordem automática não separa as duas (escolhida)**; (b) não: ela pode separá-las, e a escolha deixa de valer enquanto estiverem longe |
 
 - **Por que (a) na 1:** a transição foi escolhida ouvindo aquelas duas músicas. Em (b), ela pode não caber ou soar mal com outra. Em (c), mover uma música por engano apaga a escolha, e trazê-la de volta à mão não a recupera.
 - **Por que (a) na 2:** em (b), o app poderia anular sozinho algo que a pessoa acabou de escolher.
@@ -95,7 +95,7 @@ Decisões técnicas do orquestrador:
 
 | PR | Entrega | Espera por |
 | --- | --- | --- |
-| T1 | O campo na fila: modelo, comando, contrato do projeto e salvamento | Aceite deste registro |
+| T1 | O campo na fila: modelo, comando, contrato do projeto e salvamento | Nada: este registro foi aceito |
 | T2 | A Sala monta a escolha (`room/Changes` e `room/Timeline`), com o crossfade no ritmo e o corte seco | T1 e #300 |
 | T3 | Ação, opções, estado do editor, desfazer e recusas em `room/Room` | T2 |
 | T4 | Contrato da Sala, `ui/room/connection.ts` e autoteste | T3 |

@@ -4,10 +4,6 @@ Cada decisão técnica difícil de reverter tem um arquivo `NNNN-titulo-curto.md
 
 Uma decisão aceita não é reescrita. Se mudar, um registro novo a substitui e o antigo aponta para ele.
 
-## Aguardando aceite
-
-- [0013. Onde guardar a transição que a pessoa escolheu](0013-escolha-de-transicao.md)
-
 ## Modelo
 
 ```markdown
