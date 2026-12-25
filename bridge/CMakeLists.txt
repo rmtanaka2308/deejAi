@@ -25,10 +25,12 @@ if(BUILD_TESTING)
         NODE_EXECUTABLE_PATH="${NODE}"
         BRIDGE_PROCESS_SCRIPT_PATH="${CMAKE_CURRENT_SOURCE_DIR}/process.ts"
         STUCK_BRIDGE_SCRIPT_PATH="${CMAKE_CURRENT_SOURCE_DIR}/tests/fakeStuckBridge.mjs"
+        PAUSED_BRIDGE_SCRIPT_PATH="${CMAKE_CURRENT_SOURCE_DIR}/tests/fakePausedBridge.mjs"
         FAKE_AGENT_SCRIPT_PATH="${CMAKE_CURRENT_SOURCE_DIR}/tests/fakeClaude.mjs")
-    add_test(NAME bridge.crash COMMAND bridge_host_tests "~[shutdown]")
+    add_test(NAME bridge.crash COMMAND bridge_host_tests "~[shutdown]~[send]")
     add_test(NAME bridge.shutdown COMMAND bridge_host_tests "[shutdown]")
-    set_tests_properties(bridge.crash PROPERTIES TIMEOUT 30)
+    add_test(NAME bridge.send COMMAND bridge_host_tests "[send]")
+    set_tests_properties(bridge.crash bridge.send PROPERTIES TIMEOUT 30)
     # Opens several Node processes, one app at a time.
     set_tests_properties(bridge.shutdown PROPERTIES TIMEOUT 60)
 endif()
