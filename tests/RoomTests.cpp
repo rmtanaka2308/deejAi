@@ -145,9 +145,10 @@ struct Sala
                                                                 : State::Ready;
             if (status.state == State::Ready)
             {
-                status.summary.emplace();
-                status.summary->sampleRate = analysis->sampleRate;
-                status.summary->durationSamples = analysis->durationSamples;
+                Summary summary;
+                summary.sampleRate = analysis->sampleRate;
+                summary.durationSamples = analysis->durationSamples;
+                status.summary = std::move(summary);
             }
             return status;
         }
