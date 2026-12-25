@@ -24,8 +24,9 @@ std::optional<CommandError> cannotChange(const std::vector<QueueEntry> &queue, c
         return CommandError{ErrorCode::InvalidTarget, *why};
     return find(queue, song) == queue.end() ? std::optional(notInQueue()) : std::nullopt;
 }
+} // namespace
 
-// The name of the file that the person chose is only in the queue, and the file of the project has an id for a name.
+// The file of the project has an id for a name, so that one comes last.
 std::string fileNameOf(const ProjectSnapshot &project, const MediaItem &media)
 {
     const auto entry = std::ranges::find(project.queue, media.id, &QueueEntry::mediaId);
@@ -46,7 +47,6 @@ std::string fileNameOf(const ProjectSnapshot &project, const MediaItem &media)
     std::ranges::replace(name, '\\', '_');
     return name + ".wav";
 }
-} // namespace
 
 const std::string *Held::whyNot(const Id &song) const
 {
@@ -66,7 +66,7 @@ QueueEdit putSong(const ProjectSnapshot &project, const Held &held, const Id &me
 {
     const auto media = std::ranges::find(project.media, mediaId, &MediaItem::id);
     if (media == project.media.end())
-        return CommandError{ErrorCode::NotFound, "Esta música não está no projeto."};
+        return CommandError{ErrorCode::NotFound, kNotInProject};
     if (songsToCome(project.queue, held) >= kMaxQueued)
         return CommandError{ErrorCode::InvalidTarget,
                             "Por enquanto, a fila aceita até " + std::to_string(kMaxQueued) + " músicas."};

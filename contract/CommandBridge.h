@@ -2,6 +2,7 @@
 #include "ChatControl.h"
 #include "CommandBus.h"
 #include "JobManager.h"
+#include "Json.h"
 #include "ProjectControl.h"
 #include "RoomControl.h"
 #include "SongAnalyses.h"
@@ -94,6 +95,8 @@ void projectReplaced(CommandBus &bus, BridgeServices &services);
 // A session may cache its immutable project ID to avoid copying every clip on each drag.
 std::string encodeChange(const CommandBus &bus, const ChangeEvent &event, std::string_view projectId = {});
 std::string encodeJob(const JobStatus &status);
+// A `SongAnalysis`, also for the tools of the AI.
+wire::Json encodeAnalysis(const Id &mediaId, const SongAnalyses::Status &status);
 // The `roomChanged` event, with the whole state of `services.room`, which must exist, and of the project. A state equal
 // to the last one keeps its number, so the page ignores it. The numbers grow for as long as the app runs, also from one
 // session to the next, because the page may stay open.
