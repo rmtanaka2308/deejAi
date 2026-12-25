@@ -63,6 +63,7 @@ class Search
   public:
     Search(const Queue &queue, const OrderWeights &weights);
     std::vector<OrderedSong> run();
+    std::optional<NextSuggestion> suggest();
 
   private:
     using Songs = std::vector<std::size_t>;
@@ -83,6 +84,7 @@ class Search
     void measure(const Songs &order, Order &result, std::span<const std::size_t> hidden = {}) const;
     Cost splice(const Order &start, const Order &end, std::size_t from, std::size_t to, Cost bound) const;
     void set(const Songs &order);
+    Cost setExactly(const Songs &songs);
     bool move(std::size_t from, std::size_t length);
     bool turn(std::size_t from);
     void improve(int sweeps);
@@ -306,6 +308,15 @@ void Search::set(const Songs &order)
     total = current.cost[count] + repeatCost(current.songs) + (fromArrival ? moveCost(free) : 0);
 }
 
+// The whole queue exactly in this order, pinned and waiting songs included. Returns its cost, without what the person
+// already sees.
+Cost Search::setExactly(const Songs &songs)
+{
+    current.songs = songs;
+    measure({}, current);
+    return current.cost[count] + repeatCost(current.songs);
+}
+
 // Moves the songs of free[from, from + length) together to where the queue costs the least.
 bool Search::move(std::size_t from, std::size_t length)
 {
@@ -457,6 +468,36 @@ std::vector<OrderedSong> Search::run()
     return result();
 }
 
+std::optional<NextSuggestion> Search::suggest()
+{
+    Songs best;
+    for (std::size_t song = 0; song < count; ++song)
+        best.push_back(song);
+    const auto now = best;
+    // One unit above, because a gain of exactly moveCost is enough.
+    auto bestCost = setExactly(now) - units(weights.moveCost) + 1;
+    bool found = false;
+    for (std::size_t song = 1; song < count; ++song)
+    {
+        if (!traits[song] || queue.songs[song].pinned)
+            continue;
+        auto songs = now;
+        const auto from = songs.begin() + static_cast<std::ptrdiff_t>(song);
+        std::rotate(songs.begin(), from, from + 1);
+        if (const auto cost = setExactly(songs); cost < bestCost)
+        {
+            best = std::move(songs);
+            bestCost = cost;
+            found = true;
+        }
+    }
+    if (!found)
+        return std::nullopt;
+    setExactly(best);
+    auto next = result().front();
+    return NextSuggestion{std::move(next.id), next.reason};
+}
+
 std::vector<OrderedSong> Search::result() const
 {
     std::vector<OrderedSong> order;
@@ -519,9 +560,8 @@ std::vector<OrderedSong> orderQueue(const Queue &queue, const OrderWeights &weig
     return Search(queue, weights).run();
 }
 
-// Only the boundary, for the acceptance tests of #73.
-std::optional<NextSuggestion> suggestNext(const Queue &, const OrderWeights &)
+std::optional<NextSuggestion> suggestNext(const Queue &queue, const OrderWeights &weights)
 {
-    return std::nullopt;
+    return Search(queue, weights).suggest();
 }
 } // namespace deejai::mix
