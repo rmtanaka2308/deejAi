@@ -143,4 +143,18 @@ struct OrderedSong
 // Pure function. A pinned song keeps its index in queue.songs, and the others take the places that are left. Songs that
 // fit equally well stay in the order of arrival, and a queue that is already in order comes back the same.
 std::vector<OrderedSong> orderQueue(const Queue &queue, const OrderWeights &weights = {});
+
+struct NextSuggestion
+{
+    // Of the entry in the queue.
+    std::string id;
+    // How it would follow the song that plays.
+    OrderReason reason;
+};
+
+// Pure function: the song that is worth playing next, when the person arranges the queue by hand (RF-39). It only moves
+// that song to the front, and the others stay in the order given. The whole queue has to cost at least moveCost less,
+// whatever `seen` says. Between equal costs, the song that is already closer to the front. A song without traits or
+// pinned is never suggested, so whoever calls pins the ones that playback holds. Absent when nothing is worth it.
+std::optional<NextSuggestion> suggestNext(const Queue &queue, const OrderWeights &weights = {});
 } // namespace deejai::mix

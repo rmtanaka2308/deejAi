@@ -147,6 +147,17 @@ Para quando a próxima música muda ou sai da fila. Quem usa também apaga a fic
 - **Música sem análise** espera no fim da fila. Sem batida confiável, fica fora dos grupos.
 - **`seen`** diz quantas músicas, a partir da primeira, a pessoa já vê nessa ordem. Uma delas só sai do lugar se a troca valer a pena. Uma fila já ordenada volta igual.
 
+### A próxima música para sugerir
+
+`suggestNext(fila, pesos)` é para quem arruma a fila à mão (RF-39). Devolve a música que mais vale a pena tocar a seguir, com o motivo, ou nada. Não usa a primeira de `orderQueue`, porque aquela só é boa junto com o resto da ordem nova. Aqui a conta põe cada música na frente, mantém as outras na ordem em que estão e compara o custo da fila inteira.
+
+- **Só sugere se o ganho for de pelo menos 10** (`moveCost`). Em empate, fica a que já está mais perto da frente. `seen` não influi.
+- **Nunca sugere** música sem análise nem fixada. A conta não sabe quais músicas a reprodução já prendeu: quem chama marca essas com `pinned`.
+- **Uma música fixada recua um lugar** quando a sugerida vem de trás dela.
+- **Sem nada tocando,** pode sugerir a música que abre a fila.
+
+A Sala ainda não usa esta conta. Votos ficam para a fase 2.
+
 ### Pesos
 
 A ordem escolhida é a de menor custo somado. **Os números são sugestão, a acertar ouvindo**, e ficam todos em `OrderWeights`.
@@ -193,4 +204,4 @@ Os custos são milésimos inteiros. Assim a soma é exata, ordens igualmente boa
 
 ## Testes
 
-`scripts/check.sh --so '^mix\.'`. Os testes da transição montam grades de batidas à mão e comparam o plano com os andamentos exatos, sem rodar o modelo. Os do que cabe entre duas músicas comparam as escolhas com `planTransition` em 200 pares aleatórios e conferem os segundos pela tabela do ADR 0009. Os da montagem passam o resultado pelo barramento e comparam a troca de 3 s com a da Sala. Os de som (`mix.sound.*`) geram músicas com um grave, uma voz e um pulso em cada batida, renderizam pelo motor e pelo esticador do app e medem o lugar e o volume dos pulsos, o grave de cada música, buracos e estalos. Os da ordem descrevem as músicas por velocidade, tom e energia, conferem cada regra e usam filas aleatórias, iguais em toda máquina. Um deles compara a ordem com o que `planTransition` faria. O de desempenho só roda em Release.
+`scripts/check.sh --so '^mix\.'`. Os testes da transição montam grades de batidas à mão e comparam o plano com os andamentos exatos, sem rodar o modelo. Os do que cabe entre duas músicas comparam as escolhas com `planTransition` em 200 pares aleatórios e conferem os segundos pela tabela do ADR 0009. Os da montagem passam o resultado pelo barramento e comparam a troca de 3 s com a da Sala. Os de som (`mix.sound.*`) geram músicas com um grave, uma voz e um pulso em cada batida, renderizam pelo motor e pelo esticador do app e medem o lugar e o volume dos pulsos, o grave de cada música, buracos e estalos. Os da ordem descrevem as músicas por velocidade, tom e energia, conferem cada regra e usam filas aleatórias, iguais em toda máquina. Um deles compara a ordem com o que `planTransition` faria. Os da sugestão refazem o custo da fila pela tabela de pesos e conferem que aceitar sempre melhora a fila em pelo menos 10. Os de desempenho só rodam em Release.

@@ -20,6 +20,7 @@ if(BUILD_TESTING)
 
     add_executable(bridge_host_tests
         tests/BridgeCrashTests.cpp
+        tests/BridgeOpenTests.cpp
         tests/BridgeShutdownTests.cpp)
     target_link_libraries(bridge_host_tests PRIVATE
         bridge_host
@@ -30,14 +31,17 @@ if(BUILD_TESTING)
         NODE_EXECUTABLE_PATH="${node_program}"
         BRIDGE_PROCESS_SCRIPT_PATH="${CMAKE_CURRENT_SOURCE_DIR}/process.ts"
         STUCK_BRIDGE_SCRIPT_PATH="${CMAKE_CURRENT_SOURCE_DIR}/tests/fakeStuckBridge.mjs"
+        SILENT_BRIDGE_SCRIPT_PATH="${CMAKE_CURRENT_SOURCE_DIR}/tests/fakeSilentBridge.mjs"
         PAUSED_BRIDGE_SCRIPT_PATH="${CMAKE_CURRENT_SOURCE_DIR}/tests/fakePausedBridge.mjs"
         FAKE_AGENT_SCRIPT_PATH="${CMAKE_CURRENT_SOURCE_DIR}/tests/fakeClaude.mjs")
-    add_test(NAME bridge.crash COMMAND bridge_host_tests "~[shutdown]~[send]")
+    add_test(NAME bridge.crash COMMAND bridge_host_tests "~[shutdown]~[send]~[open]~[ping]")
+    add_test(NAME bridge.open COMMAND bridge_host_tests "[open]")
+    add_test(NAME bridge.ping COMMAND bridge_host_tests "[ping]")
     add_test(NAME bridge.shutdown COMMAND bridge_host_tests "[shutdown]")
     add_test(NAME bridge.send COMMAND bridge_host_tests "[send]")
-    set_tests_properties(bridge.crash bridge.send PROPERTIES TIMEOUT 30)
-    # bridge.shutdown opens several Node processes, one app at a time.
-    set_tests_properties(bridge.shutdown PROPERTIES TIMEOUT 60)
-    # Alone, because they measure how long the app takes to answer or leave.
-    set_tests_properties(bridge.acceptance bridge.crash bridge.shutdown bridge.send PROPERTIES RUN_SERIAL TRUE)
+    set_tests_properties(bridge.crash bridge.ping bridge.send PROPERTIES TIMEOUT 30)
+    # Open several Node processes, one app at a time.
+    set_tests_properties(bridge.open bridge.shutdown PROPERTIES TIMEOUT 60)
+    # Alone, because they measure how long the app takes to answer, open, ping, or leave.
+    set_tests_properties(bridge.acceptance bridge.crash bridge.open bridge.ping bridge.shutdown bridge.send PROPERTIES RUN_SERIAL TRUE)
 endif()
