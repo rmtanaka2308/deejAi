@@ -72,31 +72,33 @@ check_contract() {
 # These checks only read the repository, so they run at the same time and the wait is the slowest one, not the sum.
 # Each writes to its own file, printed whole and in order, and all of them finish before a failure stops the script.
 logs=$(mktemp -d)
-trap 'rm -rf "$logs"' EXIT
+# Stopping the script stops the checks too, instead of leaving them running with nobody reading.
+trap 'kill $(jobs -p) 2>/dev/null || true; rm -rf "$logs" || true' EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
 names=()
 pids=()
+failed=()
 
 start() {
   local name="$1"
   shift
   "$@" >"$logs/${#names[@]}" 2>&1 &
-  pids+=("$!")
+  pids[${#names[@]}]=$!
   names+=("$name")
 }
 
-finish() {
-  local failed=() i
-  for i in "${!names[@]}"; do
-    local result=0
+# Waits for the checks started so far and prints them.
+collect() {
+  local i result
+  for i in "${!pids[@]}"; do
+    result=0
     wait "${pids[$i]}" || result=$?
     step "${names[$i]}"
     cat "$logs/$i"
     [ "$result" -eq 0 ] || failed+=("${names[$i]} (saiu com $result)")
+    unset "pids[$i]"
   done
-  [ "${#failed[@]}" -eq 0 ] && return
-  printf '\n== Resultado ==\n'
-  printf 'FALHOU: %s\n' "${failed[@]}"
-  exit 1
 }
 
 # Reinstall when the manifest changed after the last install, so tsc never checks stale packages.
@@ -117,8 +119,15 @@ start "Tipos gerados dos comandos" check_contract
 start "Limpeza do cache do vcpkg" bash scripts/prune-vcpkg-cache.test.sh
 start "TypeScript da interface" npm --prefix ui exec tsc -- --noEmit -p ui
 start "TypeScript da ponte" npm --prefix ui exec tsc -- --noEmit -p bridge
-start "Ponte de agentes (aceite)" node --test bridge/tests/acceptance.test.ts
-finish
+collect
+# Alone, because its tests have time limits and the checks above would take the processor from them.
+start "Ponte de agentes (aceite)" node --test bridge/tests/acceptance.test.ts bridge/tests/errors.test.ts
+collect
+if [ "${#failed[@]}" -gt 0 ]; then
+  printf '\n== Resultado ==\n'
+  printf 'FALHOU: %s\n' "${failed[@]}"
+  exit 1
+fi
 
 if [ "$fast_only" = false ]; then
   step "Build e testes (debug)"
