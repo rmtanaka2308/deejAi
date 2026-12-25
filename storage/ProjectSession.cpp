@@ -1922,8 +1922,12 @@ void ProjectSession::loadProjectAsync(const std::filesystem::path &projectDir, L
     });
 }
 
-OperationResult ProjectSession::replaceProject(Loaded &project)
+OperationResult ProjectSession::replaceProject(Loaded &project, OpenVersion version)
 {
+    if (version == OpenVersion::NewerBackup)
+        return OperationResult::failure({StorageErrorCode::IoError, pathToUtf8(project.dir),
+                                         "Opening newer backup via replaceProject is not "
+                                         "implemented yet"});
     auto &payload = project.payload;
     if (!payload.validated)
         return OperationResult::failure(
@@ -1935,9 +1939,14 @@ OperationResult ProjectSession::replaceProject(Loaded &project)
     return can;
 }
 
-const ProjectSnapshot &ProjectSession::snapshotOf(const Loaded &project)
+const ProjectSnapshot &ProjectSession::snapshotOf(const Loaded &project, OpenVersion /*version*/)
 {
     return project.payload.validated.value().snapshot();
+}
+
+const std::optional<BackupInfo> &ProjectSession::newerBackupOf(const Loaded &project)
+{
+    return project.payload.newerBackup;
 }
 
 OperationResult ProjectSession::startNewProject()

@@ -174,4 +174,25 @@ std::optional<BackupInfo> findNewerBackup(const std::filesystem::path &projectDi
     }
     return newest;
 }
+
+OperationResult writeDeclinedAutosave(const std::filesystem::path &backupsDir, std::string_view /*autosaveFileName*/)
+{
+    return OperationResult::failure(
+        {StorageErrorCode::IoError, pathToUtf8(backupsDir), "writeDeclinedAutosave is not implemented yet"});
+}
+
+std::optional<std::string> readDeclinedAutosave(const std::filesystem::path & /*backupsDir*/)
+{
+    return std::nullopt;
+}
+
+void clearDeclinedAutosave(const std::filesystem::path & /*backupsDir*/)
+{
+}
+
+std::optional<ValidatedBackup> findValidNewerBackup(const std::filesystem::path & /*projectDir*/,
+                                                    const ProjectSnapshot & /*savedSnapshot*/)
+{
+    return std::nullopt;
+}
 } // namespace deejai::storage

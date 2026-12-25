@@ -204,6 +204,11 @@ bool isOwnedAutosaveTempFileName(std::string_view fileName)
     return isAutosaveFileName(targetName);
 }
 
+bool isOwnedMediaTempFileName(std::string_view /*fileName*/)
+{
+    return false;
+}
+
 void cleanupAbandonedTempFiles(const std::filesystem::path &dir, std::string_view targetFileName,
                                std::chrono::seconds minAge)
 {
@@ -218,6 +223,10 @@ void cleanupAbandonedAutosaveTempFiles(const std::filesystem::path &backupsDir, 
         return;
     cleanupMatchingTempFiles(backupsDir, minAge,
                              [](std::string_view name) { return isOwnedAutosaveTempFileName(name); });
+}
+
+void cleanupAbandonedMediaTempFiles(const std::filesystem::path & /*dir*/, std::chrono::seconds /*minAge*/)
+{
 }
 
 OperationResult atomicWriteFile(const std::filesystem::path &targetPath, std::string_view content,
@@ -648,6 +657,13 @@ OperationResult atomicWriteFile(const std::filesystem::path &targetPath, std::st
 
     return OperationResult::success();
 #endif
+}
+
+OperationResult atomicCopyFile(const std::filesystem::path & /*sourcePath*/, const std::filesystem::path &targetPath,
+                               const AtomicWriteOptions & /*options*/)
+{
+    return OperationResult::failure(
+        {StorageErrorCode::IoError, pathToUtf8(targetPath), "atomicCopyFile is not implemented yet"});
 }
 
 ReadFileResult readFileBounded(const std::filesystem::path &path, std::uint64_t maxBytes)
