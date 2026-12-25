@@ -1,6 +1,6 @@
 # Bootstraps vcpkg at a pinned commit inside the build tree (out/vcpkg) and
-# chains into vcpkg's CMake toolchain. Nothing is installed outside out/ or
-# the vcpkg binary cache.
+# chains into vcpkg's CMake toolchain. Nothing is installed outside out/,
+# the vcpkg binary cache or the download cache (DownloadCache.cmake).
 
 set(_deejai_vcpkg_commit "9818f30a97c7d9a6e00fc86708cd065773d16ec8")
 set(_deejai_vcpkg_repo "https://github.com/microsoft/vcpkg.git")
@@ -17,6 +17,11 @@ else()
 endif()
 
 set(ENV{VCPKG_DISABLE_METRICS} "1")
+
+include("${CMAKE_CURRENT_LIST_DIR}/DownloadCache.cmake")
+if(deejai_downloads AND NOT DEFINED ENV{VCPKG_DOWNLOADS})
+    set(ENV{VCPKG_DOWNLOADS} "${deejai_downloads}/vcpkg")
+endif()
 
 set(_deejai_needs_bootstrap TRUE)
 if(EXISTS "${_deejai_vcpkg_stamp}" AND EXISTS "${_deejai_vcpkg_toolchain}" AND EXISTS "${_deejai_vcpkg_exe}")

@@ -12,8 +12,11 @@ set(_tracktion_sub_dir "${FETCHCONTENT_BASE_DIR}/tracktion-subbuild")
 # Keep _deps/tracktion-src pristine so patches can be added, changed or removed cleanly
 # and CI caches always store the unmodified upstream source.
 # Full-argument FetchContent_Populate avoids CMP0169 while skipping add_subdirectory on the unpatched tree.
+deejai_cached_download(_tracktion_url
+    "https://codeload.github.com/Tracktion/tracktion_engine/zip/${DEEJAI_TRACKTION_COMMIT}"
+    "${DEEJAI_TRACKTION_SHA256}" tracktion.zip)
 FetchContent_Populate(tracktion
-    URL "https://codeload.github.com/Tracktion/tracktion_engine/zip/${DEEJAI_TRACKTION_COMMIT}"
+    URL "${_tracktion_url}"
     URL_HASH "SHA256=${DEEJAI_TRACKTION_SHA256}"
     DOWNLOAD_EXTRACT_TIMESTAMP TRUE
     SOURCE_DIR "${_tracktion_src_dir}"
