@@ -44,6 +44,11 @@ struct Behaviour final : te::EngineBehaviour
     {
         return false;
     }
+    // A beat of the project is always a quarter note, whatever the time signature (ClipTime.h).
+    bool lengthOfOneBeatDependsOnTimeSignature() override
+    {
+        return false;
+    }
     ClipDefaults getClipDefaults() override
     {
         return {.useProxyFile = false};
@@ -392,7 +397,7 @@ void PlaybackEngine::Impl::closeUnused()
         edit->restartPlayback();
 }
 
-void PlaybackEngine::Impl::updateClip(const Clip &model, const Id &trackId, bool tempoChanged)
+void PlaybackEngine::Impl::updateClip(const Clip &model, const Id &trackId, bool bpmChanged)
 {
     auto &source = sourceOf(model);
     auto &track = *tracks.at(trackId);
@@ -409,7 +414,7 @@ void PlaybackEngine::Impl::updateClip(const Clip &model, const Id &trackId, bool
         throw std::runtime_error("Cannot move clip");
     if (wave)
         it->second.track = trackId;
-    if (wave && !tempoChanged && it->second.model == model)
+    if (wave && !bpmChanged && it->second.model == model)
         return;
 
     const auto seconds = [this](std::int64_t n) { return te::TimeDuration::fromSeconds(double(n) / rate); };
@@ -452,8 +457,9 @@ void PlaybackEngine::Impl::sync(const ProjectSnapshot &snapshot)
 {
     PlaybackGain::publish(edit->getMasterPluginList(), snapshot.master.volumeDb, snapshot.master.effects,
                           snapshot.master.automation, rate);
-    const bool changed = tempo != snapshot.tempo;
-    if (changed)
+    // The time signature only groups beats into bars. It moves neither the clips nor what is playing.
+    const bool bpmChanged = tempo.bpm != snapshot.tempo.bpm;
+    if (tempo != snapshot.tempo)
     {
         tempo = snapshot.tempo;
         auto &sequence = edit->tempoSequence;
@@ -464,7 +470,8 @@ void PlaybackEngine::Impl::sync(const ProjectSnapshot &snapshot)
         // Tracktion applies the change on the next message or query. Query now, so that a render or a seek
         // right after this call already finds the curves at the new tempo.
         sequence.getBpmAt({});
-        transport.tempoChanged();
+        if (bpmChanged)
+            transport.tempoChanged();
     }
     std::set<Id> wantedTracks, wantedClips;
     te::AudioTrack *previous = nullptr;
@@ -495,7 +502,7 @@ void PlaybackEngine::Impl::sync(const ProjectSnapshot &snapshot)
             if (sourceOf(clip).status != MediaStatus::ready)
                 continue;
             wantedClips.insert(clip.id);
-            updateClip(clip, model.id, changed);
+            updateClip(clip, model.id, bpmChanged);
         }
     }
     // A surviving clip can move out of a track deleted in the same group.
