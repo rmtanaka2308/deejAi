@@ -71,7 +71,9 @@ if(BUILD_TESTING)
     add_test(NAME app.webviewPlayer COMMAND deejai_self_test --self-test-player)
     add_test(NAME app.webviewChange COMMAND deejai_self_test --self-test-change)
     add_test(NAME app.webviewChat COMMAND deejai_self_test --self-test-chat)
-    set_tests_properties(app.webview app.webviewPlayer app.webviewChange app.webviewChat PROPERTIES TIMEOUT 45)
+    add_test(NAME app.order COMMAND deejai_self_test --self-test-order)
+    set_tests_properties(app.webview app.webviewPlayer app.webviewChange app.webviewChat app.order
+        PROPERTIES TIMEOUT 45)
     add_test(NAME app.analysis COMMAND "${NODE}" "${CMAKE_CURRENT_SOURCE_DIR}/tests/analysis.test.mjs"
         "$<TARGET_FILE:deejai_self_test>" "${beat_model}")
     set_tests_properties(app.analysis PROPERTIES TIMEOUT 150)

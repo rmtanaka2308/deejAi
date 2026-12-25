@@ -144,6 +144,9 @@ class App : public juce::JUCEApplication, private juce::AsyncUpdater
     std::unique_ptr<Preferences> preferences;
     juce::TimedCallback stretchClock{[this] { stretches->update(playback->status().sample); }};
     std::unique_ptr<media::ProjectAnalyses> analyses;
+    // Chooses the order of the queue (room::Ordering). Of the app, so changing projects does not wait for it. It does
+    // not go through the jobs, which are of the person to follow, and an analysis there could hold it for long.
+    std::unique_ptr<juce::ThreadPool> ordering;
     // Missing when the sound engine did not start.
     std::unique_ptr<deejai::room::Room> room;
     // The page has something new to show, in the Sala or in the project.

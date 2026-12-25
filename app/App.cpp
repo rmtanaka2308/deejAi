@@ -3,6 +3,7 @@
 #include "ImportJob.h"
 #include "PathUtils.h"
 #include "PlatformFile.h"
+#include "ThreadPriority.h"
 #include "Version.h"
 #include <algorithm>
 #include <iostream>
@@ -134,6 +135,8 @@ void App::initialise(const juce::String &)
         return;
     }
     preferences = std::make_unique<Preferences>(preferencesFile());
+    ordering = std::make_unique<juce::ThreadPool>(
+        juce::ThreadPoolOptions{}.withThreadName("Queue order").withNumberOfThreads(1));
     startJobManager();
     services.jobs = jobs.get();
     services.chooseMediaFile = [this](auto done) { chooseMediaFile(std::move(done)); };
@@ -227,6 +230,9 @@ void App::shutdown()
     // An answer from a picker that is still closing finds no session.
     services.picker = std::make_shared<BridgeServices::PickerState>();
     stopProject();
+    // Waits for an order that is still being chosen. It only has its own copy of the queue, and nobody reads the
+    // answer.
+    ordering.reset();
     // Saves the last change, if it is still waiting.
     preferences.reset();
     // Waits for the running jobs to stop, so nothing can ask for another update afterwards.
@@ -505,7 +511,13 @@ void App::startRoom()
     room = std::make_unique<room::Room>(
         bus(), *jobs, *playback, *analyses, [this] { roomChanged = true; }, [this] { roomProgressed = true; },
         room::Rhythm{[this](const Id &mediaId) { return analyses->find(mediaId); },
-                     [this](const Id &mediaId, double speed) { return stretches->find(mediaId, speed) != nullptr; }});
+                     [this](const Id &mediaId, double speed) { return stretches->find(mediaId, speed) != nullptr; }},
+        room::Ordering{[this](std::function<void()> work) {
+            ordering->addJob([work = std::move(work)] {
+                lowerThreadPriority();
+                work();
+            });
+        }});
     services.room = room.get();
     services.reviewHistory = [this](const ProjectSnapshot &current, const ProjectSnapshot &proposed) {
         return room->review(current, proposed);
