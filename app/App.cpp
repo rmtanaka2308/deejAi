@@ -133,6 +133,7 @@ void App::initialise(const juce::String &)
         reportMissingWebView();
         return;
     }
+    preferences = std::make_unique<Preferences>(preferencesFile());
     startJobManager();
     services.jobs = jobs.get();
     services.chooseMediaFile = [this](auto done) { chooseMediaFile(std::move(done)); };
@@ -182,6 +183,9 @@ void App::stopProject()
     services.transport = nullptr;
     services.analyses = nullptr;
     room.reset();
+    // Missing when the app closes without having opened a project.
+    if (preferences != nullptr)
+        preferences->applyVolumeTo({});
     playback.reset();
     stretches.reset();
     analyses.reset();
@@ -223,6 +227,8 @@ void App::shutdown()
     // An answer from a picker that is still closing finds no session.
     services.picker = std::make_shared<BridgeServices::PickerState>();
     stopProject();
+    // Saves the last change, if it is still waiting.
+    preferences.reset();
     // Waits for the running jobs to stop, so nothing can ask for another update afterwards.
     jobs.reset();
     saver.reset();
@@ -442,6 +448,7 @@ void App::startPlayback()
                 const auto file = stretches != nullptr ? stretches->find(mediaId, speed) : nullptr;
                 return file != nullptr ? std::optional(StretchedFile{file->path, file}) : std::nullopt;
             });
+        preferences->applyVolumeTo([this](double volumeDb, bool muted) { playback->setVolume(volumeDb, muted); });
     }
     catch (const std::exception &e)
     {

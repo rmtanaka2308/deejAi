@@ -13,7 +13,7 @@ target_link_libraries(deejai_project_saver PUBLIC core storage)
 # Alone, so its tests do not open the window.
 add_library(deejai_preferences STATIC Preferences.cpp)
 target_include_directories(deejai_preferences PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}")
-target_link_libraries(deejai_preferences PUBLIC deejai_juce_base)
+target_link_libraries(deejai_preferences PUBLIC deejai_juce_base PRIVATE core)
 add_library(deejai_app_session STATIC App.cpp)
 target_link_libraries(deejai_app_session PUBLIC core contract storage room deejai_media audio deejai_web_page
     deejai_song_files deejai_project_saver deejai_preferences)

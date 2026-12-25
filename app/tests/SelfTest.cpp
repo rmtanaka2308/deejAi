@@ -317,6 +317,12 @@ class SelfTest final : public deejai::App, private juce::Timer
         return profile.folder;
     }
 
+    // Never the one of the person who runs the test.
+    juce::File preferencesFile() const override
+    {
+        return profile.folder.getChildFile("preferences.xml");
+    }
+
     // Goes away with the profile.
     std::filesystem::path projectDirectory() const override
     {

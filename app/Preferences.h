@@ -23,5 +23,11 @@ class Preferences
 
     // Calls it now and after every change, until another one takes its place. An empty one only stops the calls.
     void applyVolumeTo(ApplyVolume apply);
+
+  private:
+    void applyVolume() const;
+
+    juce::PropertiesFile properties;
+    ApplyVolume apply;
 };
 } // namespace deejai

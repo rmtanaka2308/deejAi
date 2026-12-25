@@ -2,6 +2,7 @@
 
 #include "CommandBridge.h"
 #include "PlaybackSession.h"
+#include "Preferences.h"
 #include "ProjectAnalyses.h"
 #include "ProjectSaver.h"
 #include "ProjectSession.h"
@@ -139,6 +140,8 @@ class App : public juce::JUCEApplication, private juce::AsyncUpdater
     // Goes away after the engine, which has their files open, and before the jobs. Missing without the engine.
     std::unique_ptr<media::ProjectStretches> stretches;
     std::unique_ptr<PlaybackSession> playback;
+    // Of the app, so it stays from one project to the next.
+    std::unique_ptr<Preferences> preferences;
     juce::TimedCallback stretchClock{[this] { stretches->update(playback->status().sample); }};
     std::unique_ptr<media::ProjectAnalyses> analyses;
     // Missing when the sound engine did not start.
