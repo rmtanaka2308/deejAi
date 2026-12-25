@@ -11,6 +11,7 @@
 #include <mutex>
 #include <optional>
 #include <utility>
+#include <vector>
 
 #if !JUCE_WINDOWS
 #include <sys/socket.h>
@@ -20,6 +21,15 @@ namespace deejai
 {
 namespace
 {
+using Clock = std::chrono::steady_clock;
+
+// How often a wait looks at whether the app gave up on it.
+constexpr int kStopCheckMs = 25;
+// The monitor never takes this long between two turns, unless the computer was suspended.
+constexpr auto kSuspendedAfter = std::chrono::seconds(1);
+// Tells the pings of the monitor from those of the app.
+constexpr const char *kMonitorPingId = "deejai-monitor-ping";
+
 BridgeCrashInfo makeCrashInfo()
 {
     return BridgeCrashInfo{
@@ -35,6 +45,15 @@ BridgeCrashInfo makeNotContainedInfo()
         "bridge_not_contained",
         "O chat com a IA não abriu, porque o sistema não deixou o deejAi garantir que ele feche junto com o app.",
         "Feche o deejAi, abra de novo e tente outra vez. O resto do app funciona normalmente.",
+    };
+}
+
+BridgeCrashInfo makeNotOpenedInfo()
+{
+    return BridgeCrashInfo{
+        "bridge_not_opened",
+        "O chat com a IA não abriu, porque a parte do deejAi que conversa com ela não respondeu.",
+        "Tente outra vez. Se continuar, feche o deejAi e abra de novo. O resto do app funciona normalmente.",
     };
 }
 
@@ -60,14 +79,15 @@ std::string encodeErrorEvent(const BridgeCrashInfo &info)
     return juce::JSON::toString(juce::var(root), true).toStdString();
 }
 
-bool readSocketLine(juce::StreamingSocket &socket, std::string &outLine, int timeoutMs)
+bool readSocketLine(juce::StreamingSocket &socket, std::string &outLine, int timeoutMs,
+                    const std::atomic<bool> &stopRequested)
 {
     outLine.clear();
     const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(timeoutMs);
     char ch = 0;
-    while (std::chrono::steady_clock::now() < deadline)
+    while (!stopRequested.load() && std::chrono::steady_clock::now() < deadline)
     {
-        const int ready = socket.waitUntilReady(true, 25);
+        const int ready = socket.waitUntilReady(true, kStopCheckMs);
         if (ready < 0)
             return false;
         if (ready == 0)
@@ -81,6 +101,28 @@ bool readSocketLine(juce::StreamingSocket &socket, std::string &outLine, int tim
             outLine.push_back(ch);
     }
     return false;
+}
+
+std::unique_ptr<juce::StreamingSocket> connectToBridge(int port, int timeoutMs, const std::atomic<bool> &stopRequested)
+{
+    const auto deadline = Clock::now() + std::chrono::milliseconds(timeoutMs);
+    while (!stopRequested.load() && Clock::now() < deadline)
+    {
+        // The system itself takes a connection from this computer, at once, so a short wait is enough. One
+        // that is left behind never proves the token, and the bridge ignores it.
+        auto socket = std::make_unique<juce::StreamingSocket>();
+        if (socket->connect("127.0.0.1", port, kStopCheckMs))
+            return socket;
+        juce::Thread::sleep(5);
+    }
+    return nullptr;
+}
+
+bool isMonitorPong(const std::string &line)
+{
+    // Almost no line has the id, so almost none is parsed twice.
+    return line.find(kMonitorPingId) != std::string::npos &&
+           juce::JSON::parse(juce::String::fromUTF8(line.c_str()))["id"].toString() == kMonitorPingId;
 }
 
 // Writes what fits right now, without ever waiting. Returns 0 or less if nothing fits or the bridge is
@@ -116,10 +158,13 @@ class ReadyLineReader final : public juce::Thread
     {
     }
 
-    bool waitForLine(std::string &outLine, int timeoutMs)
+    bool waitForLine(std::string &outLine, int timeoutMs, const std::atomic<bool> &stopRequested)
     {
         startThread();
-        const bool gotLine = done_.wait(timeoutMs);
+        const auto deadline = Clock::now() + std::chrono::milliseconds(timeoutMs);
+        bool gotLine = false;
+        while (!gotLine && !stopRequested.load() && Clock::now() < deadline)
+            gotLine = done_.wait(kStopCheckMs);
         if (!gotLine)
         {
             // Killing the unresponsive child closes its stdout pipe and unblocks readProcessOutput.
@@ -161,6 +206,8 @@ class ReadyLineReader final : public juce::Thread
 
 struct BridgeProcess::Impl final : private juce::Thread
 {
+    using OpenCallback = std::function<void(bool)>;
+
     explicit Impl(BridgeProcessConfig cfg) : juce::Thread("deejAiBridgeMonitor"), config(std::move(cfg))
     {
     }
@@ -181,24 +228,82 @@ struct BridgeProcess::Impl final : private juce::Thread
     {
         if (isMonitorThread())
             return false;
-
-        if (stopDeferred.load())
-            finishStop();
-
         if (running.load())
             return true;
-
-        // Clean up any finished monitor thread from a previous crash before starting again.
+        // A bridge that crashed, that the app gave up on or that open() was opening.
         if (isThreadRunning())
-            stopThread(2000);
+            stop();
 
-        stopRequested.store(false);
-        stopDeferred.store(false);
+        {
+            std::lock_guard<std::mutex> lock(lifecycleMutex);
+            stopRequested.store(false);
+            bridgeMark = ++*currentMark;
+        }
+        if (!openBridge())
+            return false;
+        {
+            std::lock_guard<std::mutex> lock(lifecycleMutex);
+            running.store(true);
+            monitorBusy = true;
+        }
+        startThread();
+        return true;
+    }
+
+    void open(OpenCallback done)
+    {
+        bool alreadyOpen = false;
+        {
+            std::lock_guard<std::mutex> lock(lifecycleMutex);
+            alreadyOpen = running.load();
+            if (!alreadyOpen)
+            {
+                waitingToOpen.push_back(std::move(done));
+                // Another call is already opening it, and one answer serves both.
+                if (waitingToOpen.size() > 1)
+                    return;
+                ++*currentMark;
+                openRequested = true;
+                // If the monitor still ends the previous bridge, it opens this one right after.
+                if (monitorBusy)
+                    return;
+                // It has nothing left to do but return.
+                waitForThreadToExit(-1);
+                monitorBusy = true;
+                startThread();
+            }
+        }
+        if (alreadyOpen)
+            answer(std::move(done), true, currentMark->load());
+    }
+
+    // Opens the bridge in the thread that calls it. Returns false after reporting why, unless it was asked to
+    // stop, which is not a problem to report.
+    bool openBridge()
+    {
+        dropBridge();
         {
             std::lock_guard<std::mutex> lock(stateMutex);
             crashInfo.reset();
         }
 
+        BridgeCrashInfo problem = makeNotOpenedInfo();
+        auto sock = startProcess(problem) ? openChannel(problem) : nullptr;
+        if (sock == nullptr)
+        {
+            tree.end();
+            dropBridge();
+            if (!stopRequested.load())
+                reportNotOpened(problem);
+            return false;
+        }
+        std::lock_guard<std::mutex> lock(ioMutex);
+        socket = std::move(sock);
+        return true;
+    }
+
+    bool startProcess(BridgeCrashInfo &problem)
+    {
         if (config.nodeExecutable.empty() || config.scriptPath.empty())
             return false;
         for (const auto &path : {config.nodeExecutable, config.scriptPath})
@@ -206,7 +311,7 @@ struct BridgeProcess::Impl final : private juce::Thread
             const juce::File file(juce::String::fromUTF8(path.c_str()));
             if (!file.existsAsFile())
             {
-                reportNotOpened(makeMissingInfo(file));
+                problem = makeMissingInfo(file);
                 return false;
             }
         }
@@ -220,29 +325,17 @@ struct BridgeProcess::Impl final : private juce::Thread
         args.add(juce::String::fromUTF8(config.scriptPath.c_str()));
         args.add("--tcp");
 
-        child = std::make_unique<juce::ChildProcess>();
-        if (!child->start(args, juce::ChildProcess::wantStdOut))
+        auto process = std::make_unique<juce::ChildProcess>();
+        // Set before looking at stopRequested, so that finishStop() either sees it or nothing is created.
+        creatingProcess.store(true);
+        const bool started = !stopRequested.load() && process->start(args, juce::ChildProcess::wantStdOut);
         {
-            child.reset();
-            return false;
+            std::lock_guard<std::mutex> lock(childMutex);
+            if (started)
+                child = std::move(process);
         }
-
-        auto sock = openChannel();
-        if (sock == nullptr)
-        {
-            tree.end();
-            child->kill();
-            child.reset();
-            return false;
-        }
-
-        {
-            std::lock_guard<std::mutex> lock(ioMutex);
-            socket = std::move(sock);
-            running.store(true);
-        }
-        startThread();
-        return true;
+        creatingProcess.store(false);
+        return started;
     }
 
     void reportNotOpened(const BridgeCrashInfo &info)
@@ -256,11 +349,11 @@ struct BridgeProcess::Impl final : private juce::Thread
 
     // Waits for the bridge, ties it to the app and proves to it who is connecting. The bridge only takes
     // requests after that, so it cannot start an agent before it is tied.
-    std::unique_ptr<juce::StreamingSocket> openChannel()
+    std::unique_ptr<juce::StreamingSocket> openChannel(BridgeCrashInfo &problem)
     {
         std::string readyLine;
         ReadyLineReader reader(*child);
-        if (!reader.waitForLine(readyLine, config.startupTimeoutMs))
+        if (!reader.waitForLine(readyLine, config.startupTimeoutMs, stopRequested))
             return nullptr;
 
         const auto parsed = juce::JSON::parse(juce::String::fromUTF8(readyLine.c_str()));
@@ -272,12 +365,12 @@ struct BridgeProcess::Impl final : private juce::Thread
 
         if (!tree.adopt(static_cast<int>(parsed["pid"])))
         {
-            reportNotOpened(makeNotContainedInfo());
+            problem = makeNotContainedInfo();
             return nullptr;
         }
 
-        auto sock = std::make_unique<juce::StreamingSocket>();
-        if (!sock->connect("127.0.0.1", port, 2000))
+        auto sock = connectToBridge(port, 2000, stopRequested);
+        if (sock == nullptr)
             return nullptr;
         limitSystemBuffer(*sock);
 
@@ -289,7 +382,7 @@ struct BridgeProcess::Impl final : private juce::Thread
             return nullptr;
 
         std::string authReply;
-        if (!readSocketLine(*sock, authReply, 2000))
+        if (!readSocketLine(*sock, authReply, 2000, stopRequested))
             return nullptr;
         const auto authParsed = juce::JSON::parse(juce::String::fromUTF8(authReply.c_str()));
         if (!static_cast<bool>(authParsed["ok"]) || !static_cast<bool>(authParsed["authenticated"]))
@@ -299,29 +392,42 @@ struct BridgeProcess::Impl final : private juce::Thread
 
     void stop()
     {
-        stopRequested.store(true);
-        {
-            std::lock_guard<std::mutex> lock(ioMutex);
-            if (socket != nullptr)
-            {
-                const std::string shutdownLine = "{\"op\":\"shutdown\"}\n";
-                // Not in the middle of another line. Closing is enough for the bridge to leave.
-                if (outbox.empty())
-                    writeWithoutWaiting(*socket, shutdownLine.data(), static_cast<int>(shutdownLine.size()));
-                // The bridge only leaves once this side has closed too.
-                socket->close();
-            }
-            outbox.clear();
-        }
-        signalThreadShouldExit();
+        giveUp();
+        // From a callback on the monitor thread: it ends the bridge as soon as the callback returns.
+        if (!isMonitorThread())
+            finishStop();
+    }
 
-        if (isMonitorThread())
+    void giveUp()
+    {
+        std::vector<OpenCallback> unanswered;
+        const int mark = currentMark->load();
         {
-            stopDeferred.store(true);
-            return;
+            std::lock_guard<std::mutex> lock(lifecycleMutex);
+            stopRequested.store(true);
+            running.store(false);
+            openRequested = false;
+            ++*currentMark;
+            unanswered.swap(waitingToOpen);
         }
+        for (auto &done : unanswered)
+            answer(std::move(done), false, mark);
+    }
 
-        finishStop();
+    // Asks the bridge to leave. Only the monitor thread does it, because it is the one using the socket.
+    void askBridgeToLeave()
+    {
+        std::lock_guard<std::mutex> lock(ioMutex);
+        if (socket != nullptr)
+        {
+            const std::string shutdownLine = "{\"op\":\"shutdown\"}\n";
+            // Not in the middle of another line. Closing is enough for the bridge to leave.
+            if (outbox.empty())
+                writeWithoutWaiting(*socket, shutdownLine.data(), static_cast<int>(shutdownLine.size()));
+            // The bridge only leaves once this side has closed too.
+            socket->close();
+        }
+        outbox.clear();
     }
 
     // Only the monitor thread writes to the bridge, so that no caller depends on it reading.
@@ -369,26 +475,31 @@ struct BridgeProcess::Impl final : private juce::Thread
 
     void finishStop()
     {
+        // Ending the thread by force in the middle of this could leave behind a process that nobody knows.
+        while (creatingProcess.load())
+            waitForThreadToExit(kStopCheckMs);
         // The monitor waits for the bridge and ends it, so that nothing goes on after this. The extra time
         // is for a callback that is still running on it.
         if (isThreadRunning())
             stopThread(config.stopTimeoutMs + 2000);
 
+        dropBridge();
+        std::lock_guard<std::mutex> lock(lifecycleMutex);
+        monitorBusy = false;
+    }
+
+    // Lets go of what is left of a bridge that ended or did not open.
+    void dropBridge()
+    {
         {
             std::lock_guard<std::mutex> lock(ioMutex);
             socket.reset();
+            outbox.clear();
         }
-        {
-            std::lock_guard<std::mutex> lock(childMutex);
-            if (child != nullptr)
-            {
-                if (child->isRunning())
-                    child->kill();
-                child.reset();
-            }
-        }
-        running.store(false);
-        stopDeferred.store(false);
+        std::lock_guard<std::mutex> lock(childMutex);
+        if (child != nullptr && child->isRunning())
+            child->kill();
+        child.reset();
     }
 
     void killForTest()
@@ -406,9 +517,57 @@ struct BridgeProcess::Impl final : private juce::Thread
 
     void run() override
     {
+        // start() leaves the bridge open; open() leaves that to this thread.
+        if (!takeOpening(false) || openAndAnswer())
+            serveBridge();
+        while (takeOpening(true))
+            if (openAndAnswer())
+                serveBridge();
+    }
+
+    // Whether open() asked for a bridge. If not, and this was the last thing to do, the next open() needs a
+    // new thread.
+    bool takeOpening(bool isLast)
+    {
+        std::lock_guard<std::mutex> lock(lifecycleMutex);
+        if (!openRequested)
+        {
+            if (isLast)
+                monitorBusy = false;
+            return false;
+        }
+        openRequested = false;
+        stopRequested.store(false);
+        bridgeMark = currentMark->load();
+        return true;
+    }
+
+    // Returns true if there is a bridge to serve, even if only to end it.
+    bool openAndAnswer()
+    {
+        const bool ok = openBridge();
+        std::vector<OpenCallback> callbacks;
+        {
+            std::lock_guard<std::mutex> lock(lifecycleMutex);
+            // Who asked to stop has already answered, and who waits now waits for the next bridge.
+            if (stopRequested.load())
+                return ok;
+            running.store(ok);
+            callbacks.swap(waitingToOpen);
+        }
+        for (auto &done : callbacks)
+            answer(std::move(done), ok, bridgeMark);
+        return ok;
+    }
+
+    void serveBridge()
+    {
         exchangeLines();
         if (stopRequested.load())
+        {
+            askBridgeToLeave();
             waitForBridgeToLeave();
+        }
         tree.end();
 
         {
@@ -438,13 +597,16 @@ struct BridgeProcess::Impl final : private juce::Thread
             juce::Thread::sleep(5);
     }
 
-    // Returns when the bridge has to end: it left, it takes nothing for too long, or stop() was called.
+    // Returns when the bridge has to end: it left, it takes or says nothing for too long, or it was asked to.
     void exchangeLines()
     {
         std::string buffer;
         char chunk[512];
-        std::optional<std::chrono::steady_clock::time_point> stalledSince;
-        while (!threadShouldExit() && !stopRequested.load())
+        std::optional<Clock::time_point> stalledSince;
+        std::optional<Clock::time_point> pingedAt;
+        auto quietSince = Clock::now();
+        auto lastTurn = quietSince;
+        while (!stopRequested.load())
         {
             juce::StreamingSocket *sock = nullptr;
             {
@@ -454,13 +616,23 @@ struct BridgeProcess::Impl final : private juce::Thread
             if (sock == nullptr)
                 break;
 
+            const auto turn = Clock::now();
+            if (turn - lastTurn > kSuspendedAfter)
+            {
+                // The bridge was suspended too and had no chance to do anything, so every count starts again.
+                quietSince = turn;
+                if (pingedAt.has_value())
+                    pingedAt = turn;
+                stalledSince.reset();
+            }
+            lastTurn = turn;
+
             const Sending sending = sendWaiting();
             if (sending != Sending::noRoom)
                 stalledSince.reset();
             else if (!stalledSince.has_value())
-                stalledSince = std::chrono::steady_clock::now();
-            else if (std::chrono::steady_clock::now() - *stalledSince >
-                     std::chrono::milliseconds(config.stalledTimeoutMs))
+                stalledSince = turn;
+            else if (turn - *stalledSince > std::chrono::milliseconds(config.stalledTimeoutMs))
                 break;
 
             // The socket cannot wait to read and to write at the same time, so this is also how long a new
@@ -473,6 +645,26 @@ struct BridgeProcess::Impl final : private juce::Thread
             {
                 if (!isChildRunning())
                     break;
+                // Suspended during the wait: the next turn starts the counts again.
+                const auto now = Clock::now();
+                if (now - lastTurn > kSuspendedAfter)
+                    continue;
+                if (sending == Sending::noRoom)
+                {
+                    // It cannot see a ping behind what waits. Until it does, only the limit above applies.
+                    quietSince = now;
+                    if (pingedAt.has_value())
+                        pingedAt = now;
+                }
+                else if (pingedAt.has_value())
+                {
+                    if (now - *pingedAt > std::chrono::milliseconds(config.pingReplyTimeoutMs))
+                        break;
+                }
+                else if (now - quietSince > std::chrono::milliseconds(config.silenceBeforePingMs) && queuePing())
+                {
+                    pingedAt = now;
+                }
                 continue;
             }
             const int n = sock->read(chunk, static_cast<int>(sizeof(chunk)), false);
@@ -489,10 +681,35 @@ struct BridgeProcess::Impl final : private juce::Thread
                 if (!line.empty() && line.back() == '\r')
                     line.pop_back();
                 buffer.erase(0, newline + 1);
-                if (!line.empty())
+                if (!line.empty() && !isMonitorPong(line))
                     dispatchEvent(std::move(line));
             }
+            // Anything it says shows that it is there.
+            pingedAt.reset();
+            quietSince = Clock::now();
         }
+    }
+
+    bool queuePing()
+    {
+        std::lock_guard<std::mutex> lock(ioMutex);
+        if (!outbox.empty())
+            return false;
+        outbox = std::string(R"({"op":"ping","id":")") + kMonitorPingId + "\"}\n";
+        return true;
+    }
+
+    // On the message thread, unless there is none. A bridge that was stopped meanwhile did not open.
+    void answer(OpenCallback done, bool ok, int mark)
+    {
+        auto invoke = [token = alive, current = currentMark, done = std::move(done), ok, mark] {
+            if (token->load() && done)
+                done(ok && current->load() == mark);
+        };
+        if (juce::MessageManager::getInstanceWithoutCreating() != nullptr)
+            juce::MessageManager::callAsync(std::move(invoke));
+        else
+            invoke();
     }
 
     void dispatchEvent(std::string line)
@@ -504,18 +721,15 @@ struct BridgeProcess::Impl final : private juce::Thread
         }
         if (!cb)
             return;
-        auto token = alive;
+        auto invoke = [token = alive, current = currentMark, mark = bridgeMark, cb = std::move(cb),
+                       line = std::move(line)] {
+            if (token->load() && current->load() == mark)
+                cb(line);
+        };
         if (juce::MessageManager::getInstanceWithoutCreating() != nullptr)
-        {
-            juce::MessageManager::callAsync([token = std::move(token), cb = std::move(cb), line = std::move(line)] {
-                if (token->load())
-                    cb(line);
-            });
-        }
-        else if (token->load())
-        {
-            cb(line);
-        }
+            juce::MessageManager::callAsync(std::move(invoke));
+        else
+            invoke();
     }
 
     void dispatchCrash(const BridgeCrashInfo &info)
@@ -529,9 +743,9 @@ struct BridgeProcess::Impl final : private juce::Thread
         }
         const std::string eventJson = encodeErrorEvent(info);
         auto token = alive;
-        auto invoke = [token = std::move(token), crashCb = std::move(crashCb), eventCb = std::move(eventCb),
-                       message = info.message, eventJson]() mutable {
-            if (!token->load())
+        auto invoke = [token = std::move(token), current = currentMark, mark = bridgeMark, crashCb = std::move(crashCb),
+                       eventCb = std::move(eventCb), message = info.message, eventJson]() mutable {
+            if (!token->load() || current->load() != mark)
                 return;
             if (eventCb)
                 eventCb(eventJson);
@@ -548,7 +762,20 @@ struct BridgeProcess::Impl final : private juce::Thread
     std::shared_ptr<std::atomic<bool>> alive = std::make_shared<std::atomic<bool>>(true);
     std::atomic<bool> running{false};
     std::atomic<bool> stopRequested{false};
-    std::atomic<bool> stopDeferred{false};
+    std::atomic<bool> creatingProcess{false};
+
+    // Which bridge a line, a crash or an answer comes from. The number changes when the app opens or stops
+    // one, so that what is still on its way from the previous bridge is dropped.
+    std::shared_ptr<std::atomic<int>> currentMark = std::make_shared<std::atomic<int>>(0);
+    // Of the bridge that the monitor serves. Only used by the thread that opens and serves it.
+    int bridgeMark = 0;
+
+    // Guards the three below and every change of stopRequested. Taken before the other locks, and never held
+    // while a callback runs.
+    std::mutex lifecycleMutex;
+    bool monitorBusy = false;
+    bool openRequested = false;
+    std::vector<OpenCallback> waitingToOpen;
 
     std::mutex ioMutex;
     std::unique_ptr<juce::StreamingSocket> socket;
@@ -587,6 +814,11 @@ bool BridgeProcess::start()
     return impl_->start();
 }
 
+void BridgeProcess::open(std::function<void(bool)> done)
+{
+    impl_->open(std::move(done));
+}
+
 bool BridgeProcess::restart()
 {
     if (impl_->isMonitorThread())
@@ -598,6 +830,11 @@ bool BridgeProcess::restart()
 void BridgeProcess::stop()
 {
     impl_->stop();
+}
+
+void BridgeProcess::giveUp()
+{
+    impl_->giveUp();
 }
 
 bool BridgeProcess::sendLine(const std::string &jsonLine)
