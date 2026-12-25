@@ -21,6 +21,7 @@
 #include <cmath>
 #include <juce_audio_formats/juce_audio_formats.h>
 #include <map>
+#include <span>
 #include <thread>
 #include <utility>
 #include <vector>
@@ -1514,6 +1515,230 @@ TEST_CASE("The change happens before the silence at the end of a file", "[room][
     const auto seconds = sala.hearChange(0.5f, 0.3f, 8);
     REQUIRE(seconds > 6);
     REQUIRE(seconds < 7.1);
+}
+
+// What the page needs to draw the bars of a song, while the screen shows it.
+std::optional<room::SongSound> soundOf(const Sala &sala, const std::string &name)
+{
+    const auto playback = sala.room->state().playback;
+    if (playback && playback->song.name == name)
+        return playback->sound;
+    if (playback && playback->mix && playback->mix->to.name == name)
+        return playback->mix->sound;
+    return {};
+}
+
+TEST_CASE("The page finds the sound that is heard in the file, after a jump, a cut and at another speed",
+          "[room][bars]")
+{
+    Sala sala;
+    // Each half second of a file has its own tone, which says how far into it the sound is. The EQ of a change does not
+    // reach any of them.
+    constexpr std::array pitches{500, 1000, 700, 2000, 1400, 4000, 2800};
+    const auto pitchAt = [&](double second) { return pitches[std::size_t(second * 2) % pitches.size()]; };
+    const auto song = [&](const std::string &name, double bpm) {
+        juce::AudioBuffer<float> buffer(2, int(sala.know(name, bpm, 48) * rate));
+        double turns = 0;
+        for (int n = 0; n < buffer.getNumSamples(); ++n)
+        {
+            for (int ch = 0; ch < 2; ++ch)
+                buffer.setSample(ch, n, 0.25f * float(std::sin(juce::MathConstants<double>::twoPi * turns)));
+            turns += pitchAt(seconds(n)) / double(rate);
+        }
+        return sala.write(name, buffer);
+    };
+    sala.add({song("a.wav", 120), song("b.wav", 124), song("c.wav", 122)}, 3);
+    const auto songs = placed(sala);
+    // The second one starts after the beginning of its file, and faster or slower than it was recorded.
+    REQUIRE(songs[1].clip.speed != 1);
+    REQUIRE(songs[1].clip.sourceOffsetSamples > 0);
+    REQUIRE(sala.waitUntil([&] { return sala.stretched(songs[1].clip.mediaId, songs[1].clip.speed); }));
+
+    // What comes out of the device is in the file at the point that the state tells, and the bar of that tone is the
+    // highest one there.
+    const auto compare = [&](const std::string &name) {
+        for (int tries = 0; tries < 200; ++tries)
+        {
+            constexpr int window = 8 * block;
+            const auto sound = soundOf(sala, name);
+            REQUIRE(sound);
+            REQUIRE(sound->mediaId == std::ranges::find(songs, name, &room::PlacedSong::name)->clip.mediaId);
+            const auto middle = sala.playback->status().sample + window / 2;
+            const auto place =
+                std::int64_t(double(sound->sourceOffsetSamples) + double(middle - sound->startSample) * sound->speed);
+            int crossings = 0;
+            float last = 0;
+            for (int i = 0; i < window / block; ++i)
+            {
+                const auto heard = sala.hear();
+                for (int n = 0; n < block; ++n)
+                {
+                    crossings += last < 0 && heard.getSample(0, n) >= 0;
+                    last = heard.getSample(0, n);
+                }
+            }
+            // Away from where one tone gives way to the next one, which also is less exact at another speed.
+            if (const auto part = std::fmod(seconds(place), 0.5); part < 0.15 || part > 0.35)
+                continue;
+            const auto pitch = pitchAt(seconds(place));
+            INFO(name << " at " << seconds(place) << " s of the file, " << pitch << " Hz");
+            // One turn more or less.
+            REQUIRE(std::abs(double(crossings) * rate / window - pitch) < 1.5 * rate / window);
+
+            SongAnalyses::Spectrum bars;
+            REQUIRE(sala.waitUntil([&] {
+                bars = sala.analyses->readSpectrum(sound->mediaId, {place, place + rate / 10});
+                return bars.state != SongAnalyses::State::Pending;
+            }));
+            REQUIRE(bars.state == SongAnalyses::State::Ready);
+            const auto step = std::span(bars.levels).first(bars.edgesHz.size() - 1);
+            const auto highest = std::ranges::max_element(step) - step.begin();
+            REQUIRE(bars.edgesHz.at(std::size_t(highest)) <= pitch);
+            REQUIRE(bars.edgesHz.at(std::size_t(highest) + 1) > pitch);
+            return;
+        }
+        FAIL("The sound never got to the middle of a tone");
+    };
+
+    sala.play();
+    for (int i = 0; i < 3; ++i)
+        compare("a");
+    sala.seek(7.6);
+    for (int i = 0; i < 3; ++i)
+        compare("a");
+    sala.seek(seconds(songs[0].end) + 0.5);
+    for (int i = 0; i < 4; ++i)
+        compare("b");
+    sala.seek(2.3);
+    compare("a");
+
+    // Cut short by Next, and then the song after it.
+    REQUIRE_FALSE(sala.room->next());
+    REQUIRE(sala.waitUntil([&] {
+        const auto next = placed(sala)[1].clip;
+        return next.speed == 1 || sala.stretched(next.mediaId, next.speed);
+    }));
+    for (int i = 0; i < 12 * rate / block && (sala.now() != "b" || sala.room->state().playback->mix); ++i)
+        sala.hear();
+    REQUIRE(sala.now() == "b");
+    for (int i = 0; i < 4; ++i)
+        compare("b");
+}
+
+TEST_CASE("During a change, the page knows how strong each song is heard, in the bass and in the rest", "[room][bars]")
+{
+    struct Case
+    {
+        TransitionType type;
+        double bpm;
+        mix::test::Beat beat;
+    };
+    const auto change = GENERATE(Case{TransitionType::BassSwap, 124, mix::test::Beat::Steady},
+                                 Case{TransitionType::Fade, 90, mix::test::Beat::Steady},
+                                 Case{TransitionType::Crossfade, 120, mix::test::Beat::None});
+    INFO("change of type " << int(change.type));
+    Sala sala;
+    // Of the track, which the state tells together with the rest.
+    sala.gainDb = -6;
+    // Each song has a low tone, one where the EQ of a change starts to hold and a high one. All have whole turns in
+    // what is measured at once, so they do not mix.
+    constexpr int window = 4096;
+    constexpr double tones[2][3]{{5.0 * rate / window, 15.0 * rate / window, 1500},
+                                 {9.0 * rate / window, 17.0 * rate / window, 3000}};
+    constexpr double level = 0.2;
+    const auto song = [&](const std::string &name, double bpm, mix::test::Beat beat, int which) {
+        juce::AudioBuffer<float> buffer(2, int(sala.know(name, bpm, 48, beat) * rate));
+        for (int n = 0; n < buffer.getNumSamples(); ++n)
+            for (int ch = 0; ch < 2; ++ch)
+            {
+                double sum = 0;
+                for (const auto hz : tones[which])
+                    sum += std::sin(juce::MathConstants<double>::twoPi * n / rate * hz);
+                buffer.setSample(ch, n, float(level * sum));
+            }
+        return sala.write(name, buffer);
+    };
+    sala.add({song("a.wav", 120, mix::test::Beat::Steady, 0), song("b.wav", change.bpm, change.beat, 1)}, 2);
+    const auto songs = placed(sala);
+    REQUIRE(songs[0].transition);
+    REQUIRE(songs[0].transition->type == change.type);
+    REQUIRE(sala.waitUntil(
+        [&] { return songs[1].clip.speed == 1 || sala.stretched(songs[1].clip.mediaId, songs[1].clip.speed); }));
+
+    const auto valueAt = [](const std::vector<room::SongSound::Point> &points, double sample) {
+        REQUIRE_FALSE(points.empty());
+        const auto next =
+            std::ranges::find_if(points, [&](const auto &point) { return double(point.sample) > sample; });
+        if (next == points.begin())
+            return points.front().db;
+        const auto &from = next[-1];
+        return next == points.end() ? from.db
+                                    : from.db + (next->db - from.db) * (sample - double(from.sample)) /
+                                                    double(next->sample - from.sample);
+    };
+    // As the page does it, with the response of the EQ that audio/README.md tells.
+    const auto gainAt = [&](const std::optional<room::SongSound> &sound, double sample, double hz) {
+        if (!sound || sample < double(sound->startSample))
+            return 0.0;
+        auto gain = std::pow(10, valueAt(sound->volume, sample) / 20);
+        if (sound->bass)
+        {
+            const auto held = std::pow(10, valueAt(sound->bass->points, sample) / 10);
+            const auto slope = std::pow(hz / sound->bass->belowHz, 16);
+            gain *= std::sqrt((held + slope) / (1 + slope));
+        }
+        return gain;
+    };
+
+    sala.play();
+    sala.seek(seconds(sala.room->state().playback->changeSample) - 0.5);
+    double strongest = 0;
+    while (sala.position() < seconds(songs[0].end) + 0.5)
+    {
+        const auto first = double(sala.playback->status().sample);
+        std::array told{soundOf(sala, "a"), soundOf(sala, "b")};
+        std::array<double, window> heard{};
+        for (int i = 0; i < window / block; ++i)
+        {
+            const auto part = sala.hear();
+            for (int n = 0; n < block; ++n)
+                heard[std::size_t(i * block + n)] = part.getSample(0, n);
+        }
+        // The change may have started in the meantime.
+        if (!told[1])
+            told[1] = soundOf(sala, "b");
+        // In a Fade the change starts before this song does.
+        if (told[1])
+            REQUIRE(told[1]->startSample == songs[1].start);
+        for (std::size_t which = 0; which < 2; ++which)
+            for (const auto hz : tones[which])
+            {
+                double real = 0, imaginary = 0, expected = 0, sum = 0;
+                for (int n = 0; n < window; ++n)
+                {
+                    const auto turn = juce::MathConstants<double>::twoPi * n / window;
+                    const auto weight = 1 - std::cos(turn);
+                    const auto sample = heard[std::size_t(n)] * weight;
+                    real += sample * std::cos(turn * hz * window / rate);
+                    imaginary += sample * std::sin(turn * hz * window / rate);
+                    sum += weight;
+                    expected += weight * gainAt(told[which], first + n, hz);
+                }
+                const auto inDb = [](double gain) { return 20 * std::log10(gain + 1e-6); };
+                const auto got = inDb(2 * std::hypot(real, imaginary) / sum / level), wanted = inDb(expected / sum);
+                INFO(songs[which].name << ", " << hz << " Hz, at " << seconds(std::int64_t(first)) << " s: " << got
+                                       << " dB heard, and " << wanted << " dB told");
+                strongest = std::max(strongest, expected / sum);
+                // A few points of a fade are up to 0.5 dB away from it, and a song at another speed is less exact. The
+                // bars are 38 dB tall, so this is less than a twentieth of them.
+                if (wanted > -36)
+                    REQUIRE(std::abs(got - wanted) < 1.5);
+                else
+                    REQUIRE(got < -30);
+            }
+    }
+    // The songs were heard, and at the volume of their track.
+    REQUIRE(std::abs(20 * std::log10(strongest) + 6) < 0.5);
 }
 
 TEST_CASE("Each undo takes out the last song that came in, read or not", "[room][order]")

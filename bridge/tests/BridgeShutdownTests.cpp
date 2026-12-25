@@ -5,10 +5,12 @@
 #include <juce_core/juce_core.h>
 #include <juce_events/juce_events.h>
 
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <functional>
 #include <memory>
+#include <mutex>
 #include <string>
 #include <utility>
 #include <vector>
@@ -308,5 +310,152 @@ TEST_CASE("An app that crashes takes the bridge, the agent and what it started",
     REQUIRE(app.kill());
     REQUIRE(waitUntil([&] { return !app.isRunning(); }));
     checkNothingIsLeft(scene, tree);
+}
+
+// The app side of a bridge that stops reading right after it opens.
+class PausedBridge
+{
+  public:
+    explicit PausedBridge(int stalledTimeoutMs = BridgeProcessConfig{}.stalledTimeoutMs)
+        : bridge(makeConfig(stalledTimeoutMs))
+    {
+        bridge.onCrash([this](const std::string &) { crashReported.store(true); });
+        bridge.onEvent([this](const std::string &line) { readEvent(line); });
+        REQUIRE(bridge.start());
+        REQUIRE(waitUntil([this] { return pid_.load() > 0; }));
+        process = std::make_unique<OwnProcess>(pid_.load());
+        REQUIRE(process->isAlive());
+    }
+    ~PausedBridge()
+    {
+        bridge.stop();
+        resume_.deleteFile();
+    }
+
+    void startReading() const
+    {
+        REQUIRE(resume_.create().wasOk());
+    }
+
+    // The ids in the order they arrived, with a mark on the lines that did not arrive whole.
+    std::string received()
+    {
+        const std::lock_guard<std::mutex> lock(mutex_);
+        return received_;
+    }
+
+  private:
+    static BridgeProcessConfig makeConfig(int stalledTimeoutMs)
+    {
+        BridgeProcessConfig config{NODE_EXECUTABLE_PATH, PAUSED_BRIDGE_SCRIPT_PATH};
+        config.stalledTimeoutMs = stalledTimeoutMs;
+        return config;
+    }
+
+    void readEvent(const std::string &line)
+    {
+        const auto event = juce::JSON::parse(juce::String::fromUTF8(line.c_str()));
+        if (event.hasProperty("pid"))
+            pid_.store(static_cast<int>(event["pid"]));
+        if (!event.hasProperty("received"))
+            return;
+        const std::lock_guard<std::mutex> lock(mutex_);
+        received_ += event["received"].toString().toStdString() + (static_cast<bool>(event["whole"]) ? " " : "! ");
+    }
+
+    juce::File resume_ = juce::File::getSpecialLocation(juce::File::tempDirectory)
+                             .getChildFile("deejai-resume-" + juce::Uuid().toDashedString());
+    ScopedEnvironment environment_{"FAKE_BRIDGE_RESUME", resume_.getFullPathName()};
+    std::atomic<int> pid_{0};
+    std::mutex mutex_;
+    std::string received_;
+
+  public:
+    std::atomic<bool> crashReported{false};
+    BridgeProcess bridge;
+    std::unique_ptr<OwnProcess> process;
+};
+
+constexpr std::size_t kMegabyte = 1024 * 1024;
+
+std::string numberedLine(int id, std::size_t size)
+{
+    return "{\"id\":" + std::to_string(id) + ",\"size\":" + std::to_string(size) + ",\"text\":\"" +
+           std::string(size, static_cast<char>('a' + id)) + "\"}";
+}
+
+TEST_CASE("A bridge that stopped reading never holds who sends, nor the app when it stops", "[bridge][send]")
+{
+    PausedBridge paused;
+    const auto line = numberedLine(0, kMegabyte);
+    std::size_t accepted = 0;
+    double slowestMs = 0.0;
+    bool refused = false;
+    // Far beyond the limit, only to end if nothing is ever refused.
+    while (!refused && accepted < 4 * BridgeProcess::maxWaitingBytes)
+    {
+        const auto begin = std::chrono::steady_clock::now();
+        refused = !paused.bridge.sendLine(line);
+        const std::chrono::duration<double, std::milli> elapsed = std::chrono::steady_clock::now() - begin;
+        slowestMs = std::max(slowestMs, elapsed.count());
+        if (!refused)
+            accepted += line.size();
+    }
+
+    CHECK(slowestMs < kBusyMachineMs);
+    CHECK(refused);
+    // The whole limit is usable. The system also holds some of it, much less than the limit.
+    CHECK(accepted + line.size() >= BridgeProcess::maxWaitingBytes);
+    CHECK(accepted < 2 * BridgeProcess::maxWaitingBytes);
+    // Refusing a line is not a crash: the bridge may still go on.
+    CHECK(paused.bridge.isRunning());
+
+    CHECK(millisecondsToStop(paused.bridge) < kStopLimitMs + kBusyMachineMs);
+    CHECK_FALSE(paused.bridge.isRunning());
+    CHECK_FALSE(paused.bridge.sendLine(line));
+    CHECK(waitUntil([&] { return !paused.process->isAlive(); }));
+}
+
+TEST_CASE("Lines sent while the bridge was not reading arrive whole and in order", "[bridge][send]")
+{
+    PausedBridge paused;
+    // Small lines between lines larger than what the system holds.
+    const std::vector<std::size_t> sizes{10, 3 * kMegabyte, 20, kMegabyte / 2, 0, 2 * kMegabyte, 30};
+    std::string expected;
+    for (std::size_t id = 0; id < sizes.size(); ++id)
+    {
+        CAPTURE(id);
+        CHECK(paused.bridge.sendLine(numberedLine(static_cast<int>(id), sizes[id])));
+        expected += std::to_string(id) + " ";
+    }
+    // Refused whole: it must not leave a piece in the way of the next one.
+    CHECK_FALSE(paused.bridge.sendLine(std::string(BridgeProcess::maxWaitingBytes, 'x')));
+    CHECK(paused.received().empty());
+
+    paused.startReading();
+    waitUntil([&] { return paused.received().size() >= expected.size(); });
+    CHECK(paused.received() == expected);
+
+    CHECK(paused.bridge.sendLine(numberedLine(7, 5)));
+    CHECK(waitUntil([&] { return paused.received() == expected + "7 "; }));
+}
+
+TEST_CASE("Who sent is told when the bridge never takes the line", "[bridge][send]")
+{
+    const bool killed = GENERATE(false, true);
+    CAPTURE(killed);
+    // Short only where the test waits for it.
+    PausedBridge paused{killed ? BridgeProcessConfig{}.stalledTimeoutMs : 300};
+    REQUIRE(paused.bridge.sendLine(numberedLine(0, 3 * kMegabyte)));
+    REQUIRE(paused.bridge.sendLine(numberedLine(1, kMegabyte)));
+    if (killed)
+        paused.bridge.killForTest();
+
+    CHECK(waitUntil([&] { return paused.crashReported.load(); }));
+    REQUIRE(paused.bridge.lastCrash().has_value());
+    CHECK(paused.bridge.lastCrash()->code == "bridge_crashed");
+    CHECK_FALSE(paused.bridge.isRunning());
+    CHECK_FALSE(paused.bridge.sendLine("{}"));
+    CHECK(waitUntil([&] { return !paused.process->isAlive(); }));
 }
 } // namespace

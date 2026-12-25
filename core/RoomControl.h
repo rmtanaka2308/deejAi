@@ -37,6 +37,34 @@ struct QueuedSong
     bool operator==(const QueuedSong &) const = default;
 };
 
+// What is heard of a song, for whatever is drawn along with the sound: which part of its file, and how strong.
+struct SongSound
+{
+    // From one point to the next it is a straight line in dB, and the values of the first and of the last one hold.
+    struct Point
+    {
+        std::int64_t sample = 0;
+        double db = 0;
+        bool operator==(const Point &) const = default;
+    };
+    // Only the sounds below this frequency, as the EQ holds them.
+    struct Bass
+    {
+        double belowHz = 0;
+        std::vector<Point> points;
+        bool operator==(const Bass &) const = default;
+    };
+    Id mediaId;
+    // The song starts here in the project, at `sourceOffsetSamples` of the original file, and goes through that file
+    // `speed` times faster than the original.
+    std::int64_t startSample = 0, sourceOffsetSamples = 0;
+    double speed = 1;
+    // All that changes the volume of the song together: the one of its track, the fades of the clip and the curve.
+    std::vector<Point> volume{};
+    std::optional<Bass> bass{};
+    bool operator==(const SongSound &) const = default;
+};
+
 // The screen gets the position from Transport::status(), so the state does not change on every tick.
 struct Playback
 {
@@ -54,12 +82,16 @@ struct Playback
         std::int64_t startSample = 0, endSample = 0;
         // The only one that the Sala does so far.
         TransitionType type = TransitionType::Crossfade;
+        // Of `to`, which can start after the change does.
+        SongSound sound{};
         bool operator==(const Mix &) const = default;
     };
     std::optional<Mix> mix;
     // Where the change to the next song starts, or `endSample` without one. In a Fade it is before the next song
     // enters, because this one falls first.
     std::int64_t changeSample = 0;
+    // Of `song`.
+    SongSound sound{};
     bool operator==(const Playback &) const = default;
 };
 
