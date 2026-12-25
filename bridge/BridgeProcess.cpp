@@ -88,6 +88,18 @@ int writeWithoutWaiting(juce::StreamingSocket &socket, const char *data, int siz
 #endif
 }
 
+// What the system holds has left the outbox, so a bridge that stopped reading would go unnoticed until it
+// fills. JUCE makes that space grow to 8 MB on recent Linux, enough to hide the largest request. Its
+// SocketOptions cannot be used here: that constructor does not start the sockets on Windows.
+void limitSystemBuffer([[maybe_unused]] juce::StreamingSocket &socket)
+{
+#if !JUCE_WINDOWS
+    // The size that Windows already uses. Linux doubles it.
+    const int bytes = 64 * 1024;
+    ::setsockopt(socket.getRawSocketHandle(), SOL_SOCKET, SO_SNDBUF, &bytes, sizeof(bytes));
+#endif
+}
+
 class ReadyLineReader final : public juce::Thread
 {
   public:
@@ -245,6 +257,7 @@ struct BridgeProcess::Impl final : private juce::Thread
         auto sock = std::make_unique<juce::StreamingSocket>();
         if (!sock->connect("127.0.0.1", port, 2000))
             return nullptr;
+        limitSystemBuffer(*sock);
 
         auto *authObj = new juce::DynamicObject();
         authObj->setProperty("op", "auth");
