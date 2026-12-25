@@ -101,6 +101,11 @@ void PlaybackSession::fadeOut(std::function<void()> done)
     impl->fading->startTimer(5);
 }
 
+void PlaybackSession::setVolume(double, bool)
+{
+    // Not implemented yet (#284).
+}
+
 static CommandError notLoaded()
 {
     return {ErrorCode::InternalError,

@@ -260,6 +260,10 @@ bool AudioOutput::isSilent() const
     // What the device received is only heard after its latency.
     return !device || (!impl->countAgain.load() && impl->silentFrames.load() >= device->getOutputLatencyInSamples());
 }
+void AudioOutput::setGain(float)
+{
+    // Not implemented yet (#284).
+}
 bool AudioOutput::isOpen() const
 {
     // A driver may stop on its own thread. ready falls at once, attached only on the next refresh.

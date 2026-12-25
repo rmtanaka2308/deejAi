@@ -293,6 +293,12 @@ juce::File App::profileFolder() const
 #endif
 }
 
+juce::File App::preferencesFile() const
+{
+    return juce::File::getSpecialLocation(juce::File::userApplicationDataDirectory)
+        .getChildFile("deejAi/preferences.xml");
+}
+
 void App::warn(const char *title, const juce::String &message, std::function<void(int)> closed)
 {
     messageBox =

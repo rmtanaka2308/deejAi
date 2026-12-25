@@ -34,6 +34,10 @@ class PlaybackSession final : public Transport
     // object.
     void fadeOut(std::function<void()> done);
 
+    // How loud the person hears it, from kMinVolumeDb (silence) to 0 dB. It belongs to the app: the project, its undo
+    // and what it renders stay the same. It lasts as long as this object, whatever happens to the engine or the device.
+    void setVolume(double volumeDb, bool muted);
+
     std::optional<CommandError> play() override;
     std::optional<CommandError> pause() override;
     std::optional<CommandError> stop() override;

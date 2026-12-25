@@ -71,6 +71,8 @@ class App : public juce::JUCEApplication, private juce::AsyncUpdater
     // The self-test (tests/SelfTest.cpp) runs this same class and changes only what is virtual here.
     virtual Browser::Options browserOptions();
     virtual juce::File profileFolder() const;
+    // What the person chose for the app itself, such as the volume.
+    virtual juce::File preferencesFile() const;
     virtual void reportMissingWebView();
     // Answers one request of the page. The answer may arrive later, while the file picker is open.
     virtual void answer(const std::string &request, std::function<void(const juce::String &)> done);

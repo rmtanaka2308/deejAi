@@ -10,9 +10,13 @@ target_link_libraries(deejai_song_files PUBLIC deejai_juce_gui)
 add_library(deejai_project_saver STATIC ProjectSaver.cpp)
 target_include_directories(deejai_project_saver PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}")
 target_link_libraries(deejai_project_saver PUBLIC core storage)
+# Alone, so its tests do not open the window.
+add_library(deejai_preferences STATIC Preferences.cpp)
+target_include_directories(deejai_preferences PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}")
+target_link_libraries(deejai_preferences PUBLIC deejai_juce_base)
 add_library(deejai_app_session STATIC App.cpp)
 target_link_libraries(deejai_app_session PUBLIC core contract storage room deejai_media audio deejai_web_page
-    deejai_song_files deejai_project_saver)
+    deejai_song_files deejai_project_saver deejai_preferences)
 
 # The app looks for the model in its own folder. vcpkg puts onnxruntime.dll there too, because the app imports it.
 function(deejai_add_app target name source page)
@@ -54,6 +58,11 @@ if(BUILD_TESTING)
     add_test(NAME app.songFiles COMMAND song_files_tests "[songFiles]")
     add_test(NAME app.songDrag COMMAND song_files_tests "[songDrag]")
     set_tests_properties(app.songFiles app.songDrag PROPERTIES TIMEOUT 60)
+
+    add_executable(preferences_tests tests/PreferencesTests.cpp)
+    target_link_libraries(preferences_tests PRIVATE deejai_preferences audio deejai_tracktion Catch2::Catch2WithMain)
+    add_test(NAME app.preferences COMMAND preferences_tests)
+    set_tests_properties(app.preferences PROPERTIES TIMEOUT 60)
 
     # The same app, with a page that tests it.
     deejai_add_app(deejai_self_test deejAi-self-test tests/SelfTest.cpp ui_self_test_assets)
