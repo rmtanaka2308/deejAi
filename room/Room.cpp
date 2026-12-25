@@ -16,9 +16,7 @@ namespace deejai::room
 {
 namespace
 {
-constexpr auto kChangeIsNear = "A troca para esta música já vai começar.";
 constexpr auto kAlreadyPlayed = "Esta música já começou a tocar.";
-constexpr auto kNotInQueue = "Esta música não está mais na fila.";
 constexpr auto kNextIsBeingRead = "A próxima música ainda está sendo lida.";
 constexpr auto kSongIsBeingRead = "Esta música ainda está sendo lida.";
 
@@ -285,6 +283,17 @@ struct Room::Impl
 
     // Bringing the queue and the mix together.
 
+    // For a song that was read before the project was opened again, when only its other places in the mix still say how
+    // loud it is. The project of now may have one that an edit takes out of `from`.
+    double volumeOf(const Id &mediaId, const ProjectSnapshot &from) const
+    {
+        for (const auto *tracks : {&from.tracks, &project().tracks})
+            for (const auto &track : *tracks)
+                if (contains(track.clips, mediaId, &Clip::mediaId))
+                    return track.mixer.volumeDb;
+        return 0;
+    }
+
     // Absent while the file of the entry was not read. `mix` is the one of `from`.
     std::optional<PlacedSong> songOf(const QueueEntry &entry, const ProjectSnapshot &from, const Timeline &mix)
     {
@@ -312,7 +321,7 @@ struct Room::Impl
         song.clip.mediaId = mediaId;
         song.trackId = known.trackId;
         song.name = item.title.empty() ? stem(entry.fileName) : item.title;
-        song.volumeDb = learned == read.end() ? 0 : learned->second.gainDb;
+        song.volumeDb = learned == read.end() ? volumeOf(mediaId, from) : learned->second.gainDb;
         song.fileSamples = item.durationSamples;
         // The history may lead to before the song was put in the mix, and its curves came after that.
         if (const auto now = std::ranges::find(timeline().songs, known.clipId, clipId); now != timeline().songs.end())
@@ -508,17 +517,99 @@ struct Room::Impl
 
     // Edits of the person.
 
-    // `first` is what the person did, and `after` is the project with it.
-    std::optional<CommandError> edit(std::string_view label, Command first, const ProjectSnapshot &after)
+    // What the playback keeps in its place at this moment.
+    Held held(const Moment &when) const
     {
-        const auto when = moment();
+        const auto &mix = timeline();
+        Held held;
+        if (mix.songs.empty())
+            return held;
+        const auto current = currentIndex(mix, when.now);
+        held.started = current + 1;
+        for (std::size_t i = 0; i < std::max(held.started, settledSongs(mix, when)); ++i)
+        {
+            const bool isNear = i > current || (i == current && changeEnd(mix, i, when.now));
+            held.songs.push_back({mix.songs[i].entryId, isNear ? kChangeIsNear : kAlreadyPlayed});
+        }
+        return held;
+    }
+
+    // All that enters the project in one step so that the mix follows these edits of the queue, which come first.
+    // `after` is the project with them.
+    Plan planWith(std::vector<Command> edits, ProjectSnapshot after, const Moment &when)
+    {
+        // A song that leaves the queue takes its part of the mix along.
+        std::erase_if(edits, [&](Command &edit) {
+            const auto *removed = std::get_if<RemoveFromQueueCommand>(&edit);
+            if (!removed)
+                return false;
+            const auto placed = std::ranges::find(timeline().songs, removed->entryId, &PlacedSong::entryId);
+            if (placed == timeline().songs.end())
+                return false;
+            edit = RemoveTrackCommand{placed->trackId};
+            // Without the track, another song that was on it already took this one out.
+            return std::erase_if(after.tracks, [&](const Track &track) { return track.id == placed->trackId; }) == 0;
+        });
         auto plan = bring(after, after.queue, timeline(), settledSongs(timeline(), when), when);
-        plan.commands.insert(plan.commands.begin(), std::move(first));
+        plan.commands.insert(plan.commands.begin(), edits.begin(), edits.end());
+        return plan;
+    }
+    // The edits are in the project, or are about to be.
+    void rememberEdits(const std::vector<Command> &edits, const Plan &plan)
+    {
+        for (const auto &edit : edits)
+            if (const auto *moved = std::get_if<MoveInQueueCommand>(&edit))
+                isWantedThere(moved->entryId);
+        remember(plan);
+    }
+
+    // `after` is the project with `edits`.
+    std::optional<CommandError> edit(std::string_view label, const std::vector<Command> &edits,
+                                     const ProjectSnapshot &after, const Moment &when)
+    {
+        const auto plan = planWith(edits, after, when);
         if (const auto result = bus.executeGroup(label, plan.commands); !result.ok)
             return CommandError{result.error->code, "Não foi possível mudar a fila agora. Tente de novo."};
-        remember(plan);
+        rememberEdits(edits, plan);
         return {};
     }
+
+    // The song that the playback holds and that a queue took out or put after another one.
+    const PlacedSong *disturbed(const std::vector<QueueEntry> &queue, const Held &held) const
+    {
+        const auto &before = project().queue;
+        for (const auto &song : held.songs)
+        {
+            const auto was = std::ranges::find(before, song.id, &QueueEntry::id);
+            const auto place = std::ranges::find(queue, song.id, &QueueEntry::id);
+            const auto wasAhead = [&](const QueueEntry &other) {
+                return std::ranges::find(before.begin(), was, other.id, &QueueEntry::id) != was;
+            };
+            if (place == queue.end() || !std::all_of(queue.begin(), place, wasAhead))
+                return &*std::ranges::find(timeline().songs, song.id, &PlacedSong::entryId);
+        }
+        return nullptr;
+    }
+
+    // The project must not change here, because `after` was made from the one of now. So there is no follow(), and the
+    // file that nobody wants any more stops being read at the next update.
+    std::variant<std::vector<Command>, CommandError> assemble(const std::vector<Command> &edits,
+                                                              const ProjectSnapshot &after)
+    {
+        const auto when = moment();
+        const auto now = held(when);
+        if (const auto *song = disturbed(after.queue, now))
+            return refused("O pedido não entrou por causa de “" + song->name + "”. " + *now.whyNot(song->entryId));
+        // A queue that already was too long may still get shorter, or change its order.
+        if (const auto count = songsToCome(after.queue, now);
+            count > kMaxQueued && count > songsToCome(project().queue, now))
+            return refused("O pedido não entrou porque, por enquanto, a fila aceita até " + std::to_string(kMaxQueued) +
+                           " músicas.");
+        auto plan = planWith(edits, after, when);
+        rememberEdits(edits, plan);
+        return std::move(plan.commands);
+    }
+
     // Puts the song right after another one, or first in the queue, because the person wants it there.
     static void place(std::vector<QueueEntry> &queue, const Id &song, const std::optional<Id> &after)
     {
@@ -537,63 +628,31 @@ struct Room::Impl
             std::erase(known.passedBy, song);
     }
 
-    // Why a song cannot be moved or removed. Nothing for the ones that can.
-    std::optional<CommandError> cannotChange(const Id &id, const Moment &when) const
-    {
-        const auto &songs = timeline().songs;
-        const auto song = std::ranges::find(songs, id, &PlacedSong::entryId);
-        if (song == songs.end())
-            return isQueued(id) ? std::nullopt : std::optional(CommandError{ErrorCode::NotFound, kNotInQueue});
-        const auto index = static_cast<std::size_t>(song - songs.begin()), current = currentIndex(timeline(), when.now);
-        if (index > current)
-            return index < settledSongs(timeline(), when) ? std::optional(refused(kChangeIsNear)) : std::nullopt;
-        return refused(index == current && changeEnd(timeline(), index, when.now) ? kChangeIsNear : kAlreadyPlayed);
-    }
-
     std::optional<CommandError> move(const Id &song, const std::optional<Id> &after)
     {
         follow();
         const auto when = moment();
-        if (auto error = cannotChange(song, when))
-            return error;
-        if (after && !isQueued(*after))
-            return CommandError{ErrorCode::NotFound, kNotInQueue};
-        const auto &mix = timeline();
         auto next = project();
-        const auto indexOf = [&](const Id &id) { return std::ranges::find(next.queue, id, &QueueEntry::id); };
-        const auto shown = upcoming(when);
-        // Without a song that is still to come, it goes right after the one that plays.
-        auto before = after && contains(shown, *after, &QueueEntry::id) ? after : std::nullopt;
-        if (!before && !mix.songs.empty())
-            before = mix.songs[currentIndex(mix, when.now)].entryId;
-        const auto from = indexOf(song), to = before ? indexOf(*before) + 1 : next.queue.begin();
-        // It is already there.
-        if (to == from || to == from + 1)
+        const auto moved = moveSong(next.queue, held(when), song, after);
+        if (const auto *error = std::get_if<CommandError>(&moved))
+            return *error;
+        const auto &commands = std::get<std::vector<Command>>(moved);
+        if (commands.empty())
             return {};
-        if (const auto settled = settledSongs(mix, when); settled > 0 && to <= indexOf(mix.songs[settled - 1].entryId))
-            return refused(kChangeIsNear);
-        place(next.queue, song, before);
-        if (auto error = edit("Mudar a ordem da fila", MoveInQueueCommand{song, before}, next))
-            return error;
-        isWantedThere(song);
-        return {};
+        place(next.queue, song, std::get<MoveInQueueCommand>(commands.front()).afterId);
+        return edit("Mudar a ordem da fila", commands, next, when);
     }
 
     std::optional<CommandError> remove(const Id &song)
     {
         follow();
-        if (auto error = cannotChange(song, moment()))
-            return error;
-        Command first = RemoveFromQueueCommand{song};
+        const auto when = moment();
         auto next = project();
+        const auto removed = removeSong(next.queue, held(when), song);
+        if (const auto *error = std::get_if<CommandError>(&removed))
+            return *error;
         std::erase_if(next.queue, [&](const QueueEntry &entry) { return entry.id == song; });
-        if (const auto placed = std::ranges::find(timeline().songs, song, &PlacedSong::entryId);
-            placed != timeline().songs.end())
-        {
-            first = RemoveTrackCommand{placed->trackId};
-            std::erase_if(next.tracks, [&](const Track &track) { return track.id == placed->trackId; });
-        }
-        if (auto error = edit("Tirar da fila", std::move(first), next))
+        if (auto error = edit("Tirar da fila", std::get<std::vector<Command>>(removed), next, when))
             return error;
         stopReading();
         return {};
@@ -1123,6 +1182,7 @@ struct Room::Impl
                 now.played.push_back(describe(mix.songs[i]));
         }
         const auto leaving = cannotLeave(when);
+        const auto untouchable = held(when);
         for (const auto &entry : upcoming(when))
         {
             QueuedSong queued;
@@ -1130,8 +1190,8 @@ struct Room::Impl
             queued.ready = song != mix.songs.end();
             queued.song = queued.ready ? describe(*song) : Song{entry.id, stem(entry.fileName), {}, {}, {}};
             queued.reading = isBeingRead(entry.id);
-            if (const auto error = cannotChange(entry.id, when))
-                queued.blocked = error->message;
+            if (const auto *why = untouchable.whyNot(entry.id))
+                queued.blocked = *why;
             if (const auto error = cannotPlaySong(entry.id, when, leaving))
                 queued.playBlocked = error->message;
             now.queue.push_back(std::move(queued));
@@ -1212,11 +1272,12 @@ std::optional<CommandError> Room::remove(const Id &song)
 
 Held Room::held() const
 {
-    return {};
+    return impl_->held(impl_->moment());
 }
-std::variant<std::vector<Command>, CommandError> Room::assemble(const std::vector<Command> &, const ProjectSnapshot &)
+std::variant<std::vector<Command>, CommandError> Room::assemble(const std::vector<Command> &commands,
+                                                                const ProjectSnapshot &after)
 {
-    return CommandError{ErrorCode::InternalError, "Not written yet"};
+    return impl_->assemble(commands, after);
 }
 
 void Room::retryNotice(const Id &notice)

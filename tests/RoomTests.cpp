@@ -2688,6 +2688,25 @@ TEST_CASE("A clip that the app moved during the request does not keep the AI fro
     sala.hearOnly(0.5f, 0.5);
 }
 
+TEST_CASE("A song that the AI takes out further on leaves no hole in the mix", "[room][request]")
+{
+    Sala sala;
+    sala.add({sala.song("a.wav", 0.5f, 10), sala.song("b.wav", 0.2f, 10), sala.song("c.wav", 0.35f, 10),
+              sala.song("d.wav", 0.25f, 10)},
+             4);
+    sala.play();
+    Request request{sala};
+    REQUIRE_FALSE(request.remove("c"));
+    REQUIRE(request.apply().outcome == Outcome::Applied);
+    // Before the app gets a turn to fix anything.
+    const auto songs = room::readTimeline(sala.bus.snapshot()).songs;
+    REQUIRE(songs.size() == 3);
+    REQUIRE(songs.back().name == "d");
+    REQUIRE(songs.back().start == songs[1].end - crossfade);
+    sala.seek(15);
+    sala.hearChange(0.2f, 0.25f, 4);
+}
+
 TEST_CASE("The place that the AI chose stays, also for a song that once was not read in time", "[room][request]")
 {
     Sala sala;

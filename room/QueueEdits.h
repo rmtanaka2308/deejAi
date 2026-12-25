@@ -17,6 +17,9 @@ namespace deejai::room
 // fill it. Provisional: the long queue comes later (PR 5 of ADR 0010).
 inline constexpr std::size_t kMaxQueued = 100;
 
+inline constexpr auto kChangeIsNear = "A troca para esta música já vai começar.";
+inline constexpr auto kNotInQueue = "Esta música não está mais na fila.";
+
 // What the playback keeps in its place. It always comes from the project, also for the queue of a draft.
 struct Held
 {
@@ -30,7 +33,12 @@ struct Held
     std::vector<Song> songs;
     // How many of them already started. The last of these is the one that is heard.
     std::size_t started = 0;
+
+    // Null for a song that may change.
+    const std::string *whyNot(const Id &song) const;
 };
+// How many songs of the queue did not start yet.
+std::size_t songsToCome(const std::vector<QueueEntry> &queue, const Held &held);
 
 // The commands that do it, which are none when the song already is there, or why it cannot be done.
 using QueueEdit = std::variant<std::vector<Command>, CommandError>;
