@@ -1742,8 +1742,10 @@ test('Sobras de uma queda somem na abertura seguinte, sem tocar no que esta em u
     // The helpers the fake agents left behind, each started by this test.
     for (const name of ['other', 'crashed']) {
       if (!existsSync(tree(name))) continue
-      const { child } = JSON.parse(readFileSync(tree(name), 'utf8')) as { child: number }
+      const { agent, child } = JSON.parse(readFileSync(tree(name), 'utf8')) as { agent: number; child: number }
       if (isProcessAlive(child)) process.kill(child, 'SIGKILL')
+      // Windows does not remove a folder while a process is still inside it.
+      await waitUntil(() => !isProcessAlive(agent) && !isProcessAlive(child), `the processes of ${name} are gone`)
     }
     rmSync(outside, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
   }
