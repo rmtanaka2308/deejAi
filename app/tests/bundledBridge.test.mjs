@@ -4,7 +4,7 @@
 import { after, test } from 'node:test'
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
-import { copyFileSync, cpSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, symlinkSync }
+import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, symlinkSync }
   from 'node:fs'
 import { tmpdir } from 'node:os'
 import { basename, dirname, join } from 'node:path'
@@ -13,11 +13,21 @@ const [app, probe, bridgeSource, thirdParty] = process.argv.slice(2)
 const windows = process.platform === 'win32'
 const nodeName = windows ? 'node.exe' : 'node'
 
+// Not cpSync: on Windows, the one in Node 22 writes to a wrong folder when the path has accents
+// (nodejs/node#58768).
+function copyDir(from, to) {
+  mkdirSync(to, { recursive: true })
+  for (const entry of readdirSync(from, { withFileTypes: true })) {
+    const copy = entry.isDirectory() ? copyDir : copyFileSync
+    copy(join(from, entry.name), join(to, entry.name))
+  }
+}
+
 // Spaces and accents, as in the folder of many people.
 const outside = mkdtempSync(join(tmpdir(), 'deejAi em outra máquina '))
 after(() => rmSync(outside, { recursive: true, force: true, maxRetries: 20, retryDelay: 100 }))
 const folder = join(outside, 'app')
-for (const part of ['node', 'bridge']) cpSync(join(dirname(app), part), join(folder, part), { recursive: true })
+for (const part of ['node', 'bridge']) copyDir(join(dirname(app), part), join(folder, part))
 const program = join(folder, basename(probe))
 copyFileSync(probe, program)
 
