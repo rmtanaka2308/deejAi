@@ -98,6 +98,8 @@ if(BUILD_TESTING)
     add_test(NAME media.formats COMMAND media_tests "[formats]")
     add_test(NAME media.errors COMMAND media_tests "[errors]")
     add_test(NAME media.robustness COMMAND media_tests "[robustness]")
+    # Alone, because it checks that a cancellation answers within 100 ms.
+    set_tests_properties(media.robustness PROPERTIES RUN_SERIAL TRUE)
     # First, because it is by far the longest and would otherwise finish alone.
     set_tests_properties(media.analysis PROPERTIES COST 1000)
     # The beat model starts four threads by itself (BeatAnalysis.cpp), so these run with no other test.

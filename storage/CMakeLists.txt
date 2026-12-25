@@ -29,4 +29,6 @@ if(BUILD_TESTING)
         STORAGE_CRASH_WRITER_PATH="$<TARGET_FILE:storage_crash_writer>"
         STORAGE_PROJECT_HOLDER_PATH="$<TARGET_FILE:storage_project_holder>")
     add_test(NAME storage.persistence COMMAND storage_tests)
+    # Alone, because it checks that 800 buses are validated in under 150 ms.
+    set_tests_properties(storage.persistence PROPERTIES RUN_SERIAL TRUE)
 endif()

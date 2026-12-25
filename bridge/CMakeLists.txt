@@ -38,6 +38,6 @@ if(BUILD_TESTING)
     set_tests_properties(bridge.crash bridge.send PROPERTIES TIMEOUT 30)
     # bridge.shutdown opens several Node processes, one app at a time.
     set_tests_properties(bridge.shutdown PROPERTIES TIMEOUT 60)
-    # Alone, because they measure how long the app waits.
-    set_tests_properties(bridge.shutdown bridge.send PROPERTIES RUN_SERIAL TRUE)
+    # Alone, because they measure how long the app takes to answer or leave.
+    set_tests_properties(bridge.acceptance bridge.crash bridge.shutdown bridge.send PROPERTIES RUN_SERIAL TRUE)
 endif()

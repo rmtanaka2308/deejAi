@@ -1581,6 +1581,21 @@ async function waitUntil(condition: () => boolean, what: string, limitMs = 5000)
   }
 }
 
+// Windows can keep a folder busy for a moment after the last process inside it ends.
+// Try again from the event loop, which also works where rmSync's own retries do not.
+async function removeFolder(path: string) {
+  const deadline = Date.now() + 5000
+  for (;;) {
+    try {
+      rmSync(path, { recursive: true, force: true })
+      return
+    } catch (error) {
+      if (Date.now() > deadline) throw error
+      await new Promise(done => setTimeout(done, 10))
+    }
+  }
+}
+
 for (const gate of ['[gate_reply]', '[gate_started]']) {
   // The app-server refuses turn/interrupt until it announces the turn, even after replying to turn/start:
   // https://github.com/openai/codex/blob/rust-v0.180.0/codex-rs/app-server/src/request_processors/turn_processor.rs
@@ -1802,7 +1817,7 @@ test('Sobras de uma queda somem na abertura seguinte, sem tocar no que esta em u
       // Windows does not remove a folder while a process is still inside it.
       await waitUntil(() => !isProcessAlive(agent) && !isProcessAlive(child), `the processes of ${name} are gone`)
     }
-    rmSync(outside, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
+    await removeFolder(outside)
   }
 })
 
