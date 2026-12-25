@@ -62,6 +62,7 @@ struct ProbeResult
     bool audioPriorityRequested = false;
     bool audioPriorityActive = false;
     BlockSummary summary;
+    std::uint64_t missedPeriods = 0;
     // From the start of the callback to the end of the record, so the meter itself is counted too.
     Counts audioCounts;
     Counts workerCounts;
@@ -74,5 +75,6 @@ struct ProbeResult
 ProbeResult runProbe(const ProbeOptions &options);
 
 // --variant A..E [--blocks n] [--tracks n] [--workers n] [--block-size n]. Writes one JSON object.
+// Without --workers, as many as the app has on this machine.
 // 0: measured. 2: bad arguments. 3: the run was not valid.
 int runProbeCommand(const std::vector<std::string> &arguments, std::ostream &out);

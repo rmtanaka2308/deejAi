@@ -20,13 +20,14 @@ target_link_libraries(tracktion_patch_tests PRIVATE deejai_tracktion Catch2::Cat
 add_test(NAME tracktion.patches COMMAND tracktion_patch_tests)
 
 # Named "audio." so the filter for the audio engine in AGENTS.md also runs it.
-set(DEEJAI_BLOCK_PROBE_SOURCES BlockMeter.cpp BlockProbe.cpp Observe.cpp PacedDevice.cpp)
+set(DEEJAI_BLOCK_PROBE_SOURCES BlockMeter.cpp BlockProbe.cpp Observe.cpp PacedDevice.cpp ThreadCpu.cpp)
 add_executable(block_probe BlockProbeMain.cpp ${DEEJAI_BLOCK_PROBE_SOURCES})
 target_link_libraries(block_probe PRIVATE deejai_tracktion)
 
 add_executable(block_probe_tests BlockProbeTests.cpp ${DEEJAI_BLOCK_PROBE_SOURCES})
 target_link_libraries(block_probe_tests PRIVATE deejai_tracktion Catch2::Catch2WithMain)
 add_test(NAME audio.block_probe COMMAND block_probe_tests)
+set_tests_properties(audio.block_probe PROPERTIES TIMEOUT 120)
 
 if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
     set(DEEJAI_PROBE_WRAPS

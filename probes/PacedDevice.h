@@ -14,6 +14,8 @@ struct PacedDeviceOptions
     bool audioPriority = true;
     // Only a test changes it, to see the device run without MMCSS.
     std::wstring priorityLibrary = L"avrt.dll";
+    // Runs when the block is due, before its start is noted. The block meter uses it to cause a late start.
+    std::function<void()> beforeStart;
 };
 
 struct BlockTiming
