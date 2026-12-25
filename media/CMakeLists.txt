@@ -86,6 +86,9 @@ if(BUILD_TESTING)
         add_test(NAME media.keyEnergyPerformance COMMAND media_tests "[keyEnergyPerformance]")
         add_test(NAME media.beatPerformance COMMAND media_tests "[beatPerformance]")
         add_test(NAME media.stretchPerformance COMMAND media_tests "[stretchPerformance]")
+        # Alone, because they measure time.
+        set_tests_properties(media.analysisPerformance media.keyEnergyPerformance media.beatPerformance
+            media.stretchPerformance PROPERTIES RUN_SERIAL TRUE)
     endif()
     add_test(NAME media.stretch COMMAND media_tests "[stretch]")
     add_test(NAME media.stretchCache COMMAND media_tests "[stretchCache]")
@@ -95,5 +98,14 @@ if(BUILD_TESTING)
     add_test(NAME media.formats COMMAND media_tests "[formats]")
     add_test(NAME media.errors COMMAND media_tests "[errors]")
     add_test(NAME media.robustness COMMAND media_tests "[robustness]")
+    # Alone, because it checks that a cancellation answers within 100 ms.
+    set_tests_properties(media.robustness PROPERTIES RUN_SERIAL TRUE)
+    # First, because it is by far the longest and would otherwise finish alone.
+    set_tests_properties(media.analysis PROPERTIES COST 1000)
+    # The beat model starts four threads by itself (BeatAnalysis.cpp), so these run with no other test.
+    set_tests_properties(media.beats media.analysisJobs PROPERTIES PROCESSORS 4)
+    # These wait, with a deadline, for jobs on low-priority threads, which Windows barely runs while other tests keep
+    # every core busy.
+    set_tests_properties(media.spectrum media.stretchJobs PROPERTIES PROCESSORS 4)
     set_tests_properties(media.formats media.errors media.robustness PROPERTIES TIMEOUT 60)
 endif()

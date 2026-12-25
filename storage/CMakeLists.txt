@@ -32,4 +32,6 @@ if(BUILD_TESTING)
     # Only their paths reach the tests, so nothing else says they must be built too.
     add_dependencies(storage_tests storage_crash_writer storage_project_holder)
     add_test(NAME storage.persistence COMMAND storage_tests)
+    # Alone, because it checks that 800 buses are validated in under 150 ms.
+    set_tests_properties(storage.persistence PROPERTIES RUN_SERIAL TRUE)
 endif()

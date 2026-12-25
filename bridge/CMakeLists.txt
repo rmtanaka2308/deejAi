@@ -55,4 +55,7 @@ if(BUILD_TESTING)
     # Open several Node processes, one app at a time.
     set_tests_properties(bridge.open bridge.shutdown bridge.link bridge.link_order
         bridge.link_limits bridge.link_loss PROPERTIES TIMEOUT 60)
+    # Alone, because they measure how long the app takes to answer, open, ping, or leave.
+    set_tests_properties(bridge.acceptance bridge.crash bridge.open bridge.ping bridge.shutdown bridge.send
+        bridge.link bridge.link_order bridge.link_limits bridge.link_loss PROPERTIES RUN_SERIAL TRUE)
 endif()

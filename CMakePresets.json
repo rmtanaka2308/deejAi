@@ -92,6 +92,9 @@
       "configurePreset": "windows-debug",
       "output": {
         "outputOnFailure": true
+      },
+      "execution": {
+        "jobs": 3
       }
     },
     {
@@ -99,6 +102,9 @@
       "configurePreset": "windows-release",
       "output": {
         "outputOnFailure": true
+      },
+      "execution": {
+        "jobs": 3
       }
     },
     {
@@ -106,6 +112,9 @@
       "configurePreset": "linux-debug",
       "output": {
         "outputOnFailure": true
+      },
+      "execution": {
+        "jobs": 3
       }
     },
     {
@@ -113,6 +122,9 @@
       "configurePreset": "linux-release",
       "output": {
         "outputOnFailure": true
+      },
+      "execution": {
+        "jobs": 3
       }
     }
   ]

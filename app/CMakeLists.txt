@@ -71,10 +71,12 @@ if(BUILD_TESTING)
     add_test(NAME app.webviewPlayer COMMAND deejai_self_test --self-test-player)
     add_test(NAME app.webviewChange COMMAND deejai_self_test --self-test-change)
     add_test(NAME app.webviewChat COMMAND deejai_self_test --self-test-chat)
-    set_tests_properties(app.webview app.webviewPlayer app.webviewChange app.webviewChat PROPERTIES TIMEOUT 45)
+    # Alone, because they open a real window and other programs would slow its page down.
+    set_tests_properties(app.webview app.webviewPlayer app.webviewChange app.webviewChat PROPERTIES TIMEOUT 45 RUN_SERIAL TRUE)
     add_test(NAME app.analysis COMMAND "${NODE}" "${CMAKE_CURRENT_SOURCE_DIR}/tests/analysis.test.mjs"
         "$<TARGET_FILE:deejai_self_test>" "${beat_model}")
-    set_tests_properties(app.analysis PROPERTIES TIMEOUT 150)
+    # Runs the beat model, which starts four threads by itself.
+    set_tests_properties(app.analysis PROPERTIES TIMEOUT 150 PROCESSORS 4)
 
     # Measures the interface alone, so it does not link the engine.
     juce_add_gui_app(deejai_benchmark PRODUCT_NAME deejAi-benchmark NEEDS_WEB_BROWSER TRUE NEEDS_WEBVIEW2 TRUE)
