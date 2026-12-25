@@ -4,6 +4,7 @@ import { manySongs, scenes } from '../room/scenes'
 import type { QueuedSong, RoomAction, RoomState } from '../room/state'
 import { clock } from '../room/texts'
 import { open, pass, soon, type Expect } from './openRoom'
+import { testChat } from './testChat'
 import { testBars, testChange, testPassage, testReading } from './testBars'
 import { testIcons } from './testIcons'
 import { testColors, testPanel } from './testPanel'
@@ -538,6 +539,7 @@ const parts = {
   queue: { bar: testBar, drag: testDrag, ring: testRing, icons: testIcons, played: testPlayed, question: testSaveQuestion },
   player: { panel: testPanel, colors: testColors, bars: testBars, reading: testReading },
   change: { change: testChange, passage: testPassage, playNow: testPlayNow },
+  chat: testChat,
 }
 export type ScreenPart = keyof typeof parts
 
@@ -552,7 +554,7 @@ export async function testScreen(started: (name: string) => void = () => {}, par
       // An element loses the focus by what the tests do, and the window by what the person does.
       if (event.isTrusted && (type !== 'blur' || event.target === window)) event.stopImmediatePropagation()
     }, { capture: true, signal: listening.signal })
-  const tests = part ? parts[part] : { ...parts.queue, ...parts.player, ...parts.change }
+  const tests = part ? parts[part] : { ...parts.queue, ...parts.player, ...parts.change, ...parts.chat }
   for (const [name, test] of Object.entries(tests)) {
     started(name)
     try {
