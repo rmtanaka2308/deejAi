@@ -15,7 +15,7 @@ O histórico de dezembro de 2026 mostrou mais de 5 horas de comandos de menos de
 
 - Build, teste ou espera de mais de um minuto vai em segundo plano e sozinho. Nunca junte um comando desses, em primeiro plano, com leituras, `git` ou `gh` na mesma leva de chamadas.
 - Enquanto ele roda, adiante o que não depende dele. Se nada sobrar, termine a vez e espere o aviso do seu programa, em vez de repetir `sleep` e olhar o log. Para a CI, use o acompanhamento de pull request.
-- Grave a saída completa em um arquivo e mostre só o fim e as falhas. Assim não é preciso rodar de novo para ler o que faltou.
+- Grave a saída completa em um arquivo fora do repositório (na pasta temporária) e mostre só o fim e as falhas. Assim não é preciso rodar de novo para ler o que faltou.
 - Não meça tempo enquanto outro build roda no mesmo PC: o número sai errado.
 
 ## Papéis
