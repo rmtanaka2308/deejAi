@@ -85,8 +85,10 @@ async function testNarrow(expect: Expect) {
   const frame = document.body.appendChild(document.createElement('iframe'))
   Object.assign(frame.style, { position: 'fixed', inset: '0', width: '400px', height: '700px', border: '0' })
   const page = frame.contentDocument!
-  page.head.appendChild(page.createElement('style')).textContent =
-    [...document.styleSheets].flatMap(sheet => [...sheet.cssRules]).map(rule => rule.cssText).join('\n')
+  // The page of the app refuses a <style>, also in here (Content-Security-Policy in index.html).
+  const styles = new (frame.contentWindow as Window & typeof globalThis).CSSStyleSheet()
+  styles.replaceSync([...document.styleSheets].flatMap(sheet => [...sheet.cssRules]).map(rule => rule.cssText).join('\n'))
+  page.adoptedStyleSheets = [styles]
   page.documentElement.style.cssText = document.documentElement.style.cssText
   page.body.style.margin = '0'
   const root = createRoot(page.body.appendChild(page.createElement('div')))
