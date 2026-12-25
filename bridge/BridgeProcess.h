@@ -54,11 +54,14 @@ class BridgeProcess
     // Starts the bridge process and waits until its local loopback channel is authenticated.
     // From the monitor thread (for example a crash callback without a MessageManager), start() and
     // restart() return false immediately, while stop() requests a stop and defers cleanup.
-    // Returns false if it cannot open. When a file is missing or the system refuses to tie the bridge to the
-    // app, the reason also arrives as an error event and stays in lastCrash().
+    // Returns false if it cannot open. The reason also arrives as an error event and stays in lastCrash().
+    // The app uses open(), because this holds the caller for seconds.
     bool start();
     // Does what start() does without holding the caller, which must be the message thread. Calls done once,
-    // on the message thread and never inside this call. After done(false), lastCrash() tells why.
+    // on the message thread and never inside this call, or not at all if this object is destroyed first.
+    // After done(false), lastCrash() tells why, and stays empty if stop() or giveUp() was called meanwhile.
+    // A bridge that does not open is not a crash: onCrash() is not called.
+    // From here on, nothing from the previous bridge arrives anymore, not even that it crashed.
     void open(std::function<void(bool)> done);
     // Stops any existing process and starts a fresh bridge process.
     bool restart();
