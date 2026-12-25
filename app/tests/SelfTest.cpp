@@ -3,6 +3,7 @@
 //   --self-test-player                     the same, with the tests of the player instead of the ones of the queue
 //   --self-test-change                     the same, with the tests of the bars during a change
 //   --self-test-chat                       the same, with the tests of the chat with the AI
+//   --self-test-order                      no page: the app orders the songs, saves, and opens the project again
 //   --self-test-analysis <wav> <cache>     analyses a file without opening a window
 #include "App.h"
 #include "AudioAnalysis.h"
@@ -12,6 +13,7 @@
 #include "ProjectSession.h"
 #include "TemporaryProfile.h"
 #include "WavWriter.h"
+#include <cmath>
 #include <iostream>
 #include <variant>
 
@@ -91,10 +93,12 @@ class SelfTest final : public deejai::App, private juce::Timer
             return;
         }
         setApplicationReturnValue(1);
-        const juce::StringArray parts{"--self-test", "--self-test-player", "--self-test-change", "--self-test-chat"};
+        const juce::StringArray parts{"--self-test", "--self-test-player", "--self-test-change", "--self-test-chat",
+                                      "--self-test-order"};
         if (words.size() != 1 || !parts.contains(words[0]))
         {
-            std::cerr << "Uso: --self-test[-player|-change|-chat] ou --self-test-analysis <wav> <cache>" << std::endl;
+            std::cerr << "Uso: --self-test[-player|-change|-chat|-order] ou --self-test-analysis <wav> <cache>"
+                      << std::endl;
             quit();
             return;
         }
@@ -107,14 +111,21 @@ class SelfTest final : public deejai::App, private juce::Timer
             return;
         }
         App::initialise(arguments);
-        if (browser() != nullptr)
-            trace.step("janela criada");
+        if (browser() == nullptr)
+            return;
+        trace.step("janela criada");
+        if (!testsOrder())
+            return;
+        nextStep = [this] { orders(); };
+        orderClock.startTimer(20);
+        ask(R"({"op":"room","action":{"kind":"addSongs"}})");
     }
 
     void shutdown() override
     {
         stopTimer();
         closeSoon.stopTimer();
+        orderClock.stopTimer();
         const auto unsaved = toFile(projectDirectory());
         App::shutdown();
         // The page left the first project for a new one, and later came back to it where it was saved.
@@ -157,6 +168,12 @@ class SelfTest final : public deejai::App, private juce::Timer
     deejai::Browser::Options browserOptions() override
     {
         const auto options = App::browserOptions();
+        // A blank page, because the one of the self-test would send its own commands.
+        if (testsOrder())
+            return options.withResourceProvider(
+                [](const juce::String &) -> std::optional<juce::WebBrowserComponent::Resource> {
+                    return std::nullopt;
+                });
         const auto part = getCommandLineParameterArray()[0].fromFirstOccurrenceOf("--self-test-", false, false);
         return options.withInitialisationData("screenTests", part.isEmpty() ? "queue" : part)
             .withResourceProvider([this, files = options.getResourceProvider()](const juce::String &path) {
@@ -176,6 +193,143 @@ class SelfTest final : public deejai::App, private juce::Timer
                                     pressedAgain.startTimer(20);
                                 })
             .withEventListener("interfaceReady", [this](const juce::var &result) { finish(result); });
+    }
+
+    static bool testsOrder()
+    {
+        return getCommandLineParameterArray()[0] == "--self-test-order";
+    }
+
+    // What the page would send. An answer that is not what a person expects ends the test.
+    void ask(const juce::String &request)
+    {
+        App::answer(request.toStdString(), [this, request](const juce::String &reply) {
+            if (!static_cast<bool>(juce::JSON::parse(reply)["ok"]))
+                failOrder(request + " -> " + reply);
+        });
+    }
+
+    void failOrder(const juce::String &what)
+    {
+        std::cerr << "Order self-test failed: " << what << std::endl;
+        orderClock.stopTimer();
+        quit();
+    }
+
+    // The same state that the page receives.
+    juce::var readRoom()
+    {
+        juce::var room;
+        App::answer(R"({"op":"readRoom"})",
+                    [&room](const juce::String &reply) { room = juce::JSON::parse(reply)["room"]; });
+        if (!static_cast<bool>(room["automaticOrder"]))
+            failOrder("the page does not hear that the app orders the queue: " + juce::JSON::toString(room, true));
+        return room;
+    }
+
+    // The songs that can already be heard, from the first.
+    static juce::String songsOf(const juce::var &room)
+    {
+        juce::StringArray names{room["playback"]["song"]["name"].toString()};
+        if (const auto *queue = room["queue"].getArray())
+            for (const auto &song : *queue)
+                if (static_cast<bool>(song["ready"]))
+                    names.add(song["name"].toString());
+        return names.joinIntoString(" ").trim();
+    }
+
+    // Each step runs again until it says what comes next.
+
+    // They arrive from the loudest to the quietest, and the app prefers the energy to rise.
+    void orders()
+    {
+        if (songsOf(readRoom()) != "Calma Media Forte")
+            return;
+        trace.step("fila ordenada");
+        // An order that the app would not choose, in places that nobody fixed.
+        const auto queue = bus().snapshot().queue;
+        if (!bus().execute(deejai::MoveInQueueCommand{queue.back().id, queue.front().id, false}).ok)
+            failOrder("the queue did not change");
+        nextStep = [this] { saves(); };
+    }
+
+    void saves()
+    {
+        if (songsOf(readRoom()) != "Calma Forte Media")
+            return;
+        // The Sala only moves the clips in its next update, because this change of the queue did not go through it.
+        nextStep = [this, revision = bus().revision(), until = juce::Time::getMillisecondCounter() + 500] {
+            savesWhenStill(revision, until);
+        };
+    }
+
+    void savesWhenStill(std::uint64_t revision, juce::uint32 until)
+    {
+        if (bus().revision() != revision)
+        {
+            nextStep = [this] { saves(); };
+            return;
+        }
+        if (juce::Time::getMillisecondCounter() < until)
+            return;
+        ask(R"({"op":"saveProject"})");
+        nextStep = [this] { leaves(); };
+    }
+
+    void leaves()
+    {
+        const auto project = readRoom()["project"];
+        if (!project.hasProperty("name") || static_cast<bool>(project["unsaved"]) ||
+            static_cast<bool>(project["saving"]))
+            return;
+        trace.step("projeto salvo");
+        ask(R"({"op":"newProject"})");
+        nextStep = [this] { opens(); };
+    }
+
+    void opens()
+    {
+        if (readRoom()["project"].hasProperty("name") || !bus().snapshot().queue.empty())
+            return;
+        ask(R"({"op":"openProject"})");
+        nextStep = [this] { knowsSongs(); };
+    }
+
+    // Before the analyses the app could not order anything.
+    void knowsSongs()
+    {
+        const auto media = bus().snapshot().media;
+        if (media.size() != 3 || songsOf(readRoom()) != "Calma Forte Media")
+            return;
+        for (const auto &song : media)
+        {
+            juce::var analysis;
+            App::answer(R"({"op":"readAnalysis","mediaId":")" + song.id + R"("})",
+                        [&](const juce::String &reply) { analysis = juce::JSON::parse(reply)["analysis"]; });
+            if (analysis["state"].toString() != "ready")
+                return;
+        }
+        trace.step("projeto aberto e analisado");
+        nextStep = [this, revision = bus().revision(), until = juce::Time::getMillisecondCounter() + 1500] {
+            staysAsSaved(revision, until);
+        };
+    }
+
+    // Long enough for many updates of the Sala.
+    void staysAsSaved(std::uint64_t revision, juce::uint32 until)
+    {
+        const auto room = readRoom();
+        if (songsOf(room) != "Calma Forte Media" || static_cast<bool>(room["project"]["unsaved"]) ||
+            bus().revision() != revision)
+        {
+            failOrder("opening the project changed it: " + juce::JSON::toString(room, true));
+            return;
+        }
+        if (juce::Time::getMillisecondCounter() < until)
+            return;
+        orderClock.stopTimer();
+        setApplicationReturnValue(0);
+        systemRequestedQuit();
     }
 
     void finish(const juce::var &result)
@@ -334,6 +488,19 @@ class SelfTest final : public deejai::App, private juce::Timer
     void chooseSongs(deejai::BridgeServices::SongSource,
                      std::function<void(std::optional<std::vector<std::string>>)> done) override
     {
+        if (testsOrder())
+        {
+            std::vector<std::string> songs;
+            for (const auto &[name, level] :
+                 {std::pair{"Forte", 0.8f}, std::pair{"Media", 0.1f}, std::pair{"Calma", 0.05f}})
+            {
+                const auto song = profile.folder.getChildFile(juce::String(name) + ".wav");
+                writeSamples(song, tone(level));
+                songs.push_back(song.getFullPathName().toStdString());
+            }
+            done(std::move(songs));
+            return;
+        }
         const auto song = profile.folder.getChildFile(juce::String::fromUTF8("Maré.wav"));
         writeSong(song, 1);
         done(std::vector{song.getFullPathName().toStdString()});
@@ -352,9 +519,21 @@ class SelfTest final : public deejai::App, private juce::Timer
 
     static bool writeSong(const juce::File &file, int seconds)
     {
+        return writeSamples(file, std::vector<float>(static_cast<std::size_t>(seconds) * 48000, 0.1f));
+    }
+
+    static std::vector<float> tone(float level)
+    {
+        std::vector<float> samples(std::size_t{4} * 48000);
+        for (std::size_t i = 0; i < samples.size(); ++i)
+            samples[i] = level * std::sin(static_cast<float>(i % 480) * juce::MathConstants<float>::twoPi / 120);
+        return samples;
+    }
+
+    static bool writeSamples(const juce::File &file, const std::vector<float> &samples)
+    {
         const auto path = toPath(file.getFullPathName());
         deejai::media::detail::WavWriter writer;
-        const std::vector<float> samples(static_cast<std::size_t>(seconds) * 48000, 0.1f);
         bool isLarge = false;
         std::string error;
         if (writer.open(path, 48000, 1, ~std::uint32_t{}, {}, error) &&
@@ -391,6 +570,13 @@ class SelfTest final : public deejai::App, private juce::Timer
     // A change may only reach the page after the answer to the request that caused it.
     bool inRequest = false, synchronousChange = false;
     bool closedHalfway = false;
+    // Of --self-test-order.
+    std::function<void()> nextStep;
+    juce::TimedCallback orderClock{[this] {
+        // A step may put the next one in its place.
+        const auto step = nextStep;
+        step();
+    }};
     bool askedOutside = false;
     std::function<void(const juce::var &)> pageShowsQuestion;
     juce::TimedCallback pressedAgain{[this] {
