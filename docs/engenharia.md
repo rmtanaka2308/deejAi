@@ -436,11 +436,11 @@ A pessoa pede em texto e a IA aplica a mudança com os mesmos comandos dos botõ
 | Ao vivo | “O que combina com essa?”, “prepara um loop no refrão do deck B”, “faz a troca por mim” |
 | Estúdio | “Emenda o refrão da A no verso da B”, “corta os 8 primeiros compassos” |
 
-**Com a música tocando (proposta, a confirmar no ADR da F1-24)**
+**Com a música tocando (proposta no [ADR 0012](adr/0012-pedido-da-ia-com-musica-tocando.md), aguardando aceite do dono do projeto)**
 
 - O som nunca espera a IA. Uma resposta leva segundos, então a mudança entra no próximo ponto em que ela couber, e o chat diz quando.
 - O que já tocou não muda. Se a transição citada já começou, a IA avisa e oferece valer para a próxima.
-- A Sala muda o projeto enquanto a IA trabalha. O [ADR 0005](adr/0005-pedido-da-ia-em-rascunho.md) foi escrito para o projeto parado, e recusar todo conflito pode atrapalhar aqui. A tarefa F1-24 começa por um ADR sobre isso.
+- A Sala muda o projeto enquanto a IA trabalha. O [ADR 0005](adr/0005-pedido-da-ia-em-rascunho.md) foi escrito para o projeto parado. O ADR 0012 propõe que o que o app faz sozinho não conte como conflito e que o pedido entre inteiro ou não entre.
 - Na Sala e no Ao vivo, o padrão é aplicar direto, com desfazer à mão. No Estúdio, o padrão é propor antes (sugestão). Nos três, a pessoa pode trocar o padrão.
 - Cancelar ou recusar descarta as edições que ainda não foram aplicadas. Ações que agem na hora, como tocar ou pular para a próxima, esperam a aplicação do pedido e não são desfeitas. Um trabalho que já passou do ponto sem volta termina, e o chat conta o que ficou (sugestão).
 
