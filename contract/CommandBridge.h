@@ -58,11 +58,12 @@ struct BridgeServices
     // Decides about each undo and redo that comes from outside. Without one, they always happen.
     HistoryReview reviewHistory;
 
-    // Kept by the bridge: the last state of the Sala and of the project that left, and its number.
+    // Kept by the bridge: the last state of the Sala, of the project and of the volume that left, and its number.
     struct RoomSent
     {
         deejai::room::State state;
         std::optional<ProjectControl::State> project;
+        std::optional<OutputVolume> output;
         std::uint64_t revision = 0;
     };
     RoomSent roomSent;

@@ -50,6 +50,14 @@ export function seekKey({ key, ctrlKey, altKey, metaKey }: Key, now: number, las
   if (key === 'ArrowRight' || key === 'ArrowUp') return Math.min(last, now + 5)
 }
 
+const silence = -120
+/**
+ * The volume of a place of the slider, from 0 to 100. The sound follows the cube of the place, because with a straight
+ * line almost all the change that the ear hears would be in the first part.
+ */
+export const volumeAt = (place: number) => place <= 0 ? silence : 60 * Math.log10(place / 100)
+export const volumePlace = (volumeDb: number) => volumeDb <= silence ? 0 : Math.round(100 * 10 ** (volumeDb / 60))
+
 /** The queue as it would be after the move, and the 1-based place of the song in it. */
 export function preview(queue: QueuedSong[], { songId, afterId }: Move) {
   const songs = queue.filter(s => s.id !== songId)

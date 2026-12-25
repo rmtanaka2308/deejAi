@@ -7,6 +7,7 @@ import { seekWaits } from './rules'
 import { clock, longTransition, seconds } from './texts'
 import type { Playback, RoomAction, RoomState } from './state'
 import { songColors } from './songColors'
+import { Volume } from './Volume'
 import { useSeek } from './useSeek'
 import type { SongPress } from './useSongChange'
 
@@ -50,7 +51,7 @@ function Bars(scene: Scene) {
   return <canvas ref={canvas} aria-hidden="true" />
 }
 
-export function Player({ playback, queue, blocked, levels, coming, change, act }: Pick<RoomState, 'playback' | 'queue' | 'blocked'> & {
+export function Player({ playback, queue, blocked, output, levels, coming, change, act }: Pick<RoomState, 'playback' | 'queue' | 'blocked' | 'output'> & {
   levels?: Scene['levels'], act: (action: RoomAction) => void
   /** The change to the next song is about to start. */
   coming: boolean
@@ -95,6 +96,7 @@ export function Player({ playback, queue, blocked, levels, coming, change, act }
       </div>
       {/* The length that who hears the screen gets in words. */}
       {end !== undefined && <span className="number">{clock(mix?.transition.seconds ?? end)}</span>}
+      {output && <Volume output={output} act={act} />}
       {waits && <span className="spoken" id={help}>{waits}</span>}
     </div>}
   </section>

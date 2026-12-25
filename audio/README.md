@@ -35,6 +35,8 @@ Ela repassa ao motor a função `FindStretched`, das [músicas em outra velocida
 
 Para trocar de projeto com o app aberto, chame `fadeOut()` e só destrua a sessão no retorno. Fechar a placa no meio do som corta a onda e dá um estalo. A pausa desce o som em 4 ms, mas a placa ainda guarda o que já recebeu. Por isso o `AudioOutput` conta, na thread de áudio, quantas amostras de silêncio entregou desde o pedido, e o retorno vem quando elas cobrem a latência da placa. A conta usa só números atômicos, e com som ela para na última amostra de cada bloco. Se a placa parar de pedir som, o retorno vem depois de 1 segundo. Sem placa, vem na hora. Depois de `fadeOut()`, tocar é recusado.
 
+`setVolume(volumeDb, muted)` muda o quanto a pessoa ouve o app, de −120 dB (silêncio exato) a 0 dB (o som do projeto como ele é). Não é o volume da faixa nem o do master: o ganho age na saída, depois do limitador, então não muda o projeto, o desfazer nem o que `render` devolve. Mudo é silêncio, e quem chama guarda o volume para voltar. Chame na thread de mensagens. O valor chega à thread de áudio por um atômico, e ela vai até ele em uma rampa de cerca de 20 ms, sem estalo. A sessão guarda o valor e o reaplica quando a saída é refeita. Uma sessão nova começa em 0 dB: o app passa o volume das preferências a cada projeto que abre (`Preferences::applyVolumeTo`).
+
 ## Mídia
 
 O resolvedor entrega um caminho absoluto. A conversão para o JUCE usa UTF-8. WAV ausente, ilegível ou fora da taxa do projeto deixa em silêncio só os clipes afetados. Consulte `mediaStatus(id)`.

@@ -44,7 +44,9 @@ export function Tip() {
         const { left, width, top, bottom } = of.getBoundingClientRect(), { offsetWidth, offsetHeight, style } = box
         const x = Math.min(left + (width - offsetWidth) / 2, document.documentElement.clientWidth - offsetWidth - gap)
         style.left = Math.max(gap, x) + 'px'
-        style.top = (bottom + gap + offsetHeight > innerHeight ? top - gap - offsetHeight : bottom + gap) + 'px'
+        // Below the volume is the slider that it opened, in a narrow window.
+        const above = 'tipAbove' in of.dataset || bottom + gap + offsetHeight > innerHeight
+        style.top = (above ? top - gap - offsetHeight : bottom + gap) + 'px'
       }
       frame = requestAnimationFrame(follow)
     }

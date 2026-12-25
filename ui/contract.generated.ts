@@ -9,6 +9,9 @@ export type Index = number
 /** Volume in dB: 0 keeps the sound as it is, and -120 is silence. */
 export type VolumeDb = number
 
+/** Volume of the app in dB: 0 is the sound of the project as it is, and -120 is silence. */
+export type OutputVolumeDb = number
+
 /** Stereo position, from -1 (left) to 1 (right). Stored, but not heard yet. */
 export type Pan = number
 
@@ -728,6 +731,15 @@ export type RoomRequest = {
   action: RoomOperation
 }
 
+/** Changes how loud the person hears the app, and answers with the new state of the Sala. It belongs to this computer: the project, its revision and its undo stay the same. */
+export type SetOutputVolumeRequest = {
+  op: "setOutputVolume"
+  /** The volume in dB, also the one to come back to while muted. */
+  volumeDb: OutputVolumeDb
+  /** Whether the app makes no sound. */
+  muted: boolean
+}
+
 /** Saves the project where it already is, or asks the person for a place the first time. It answers when the files are on the disk. */
 export type SaveProjectRequest = {
   op: "saveProject"
@@ -875,7 +887,7 @@ export type ReadRoomRequest = {
 }
 
 /** Anything that the interface can ask of the engine. */
-export type Request = ExecuteRequest | ExecuteGroupRequest | BeginTransactionRequest | CommitTransactionRequest | UndoRequest | RedoRequest | ReadProjectRequest | StartJobRequest | ListJobsRequest | CancelJobRequest | PlayRequest | PauseRequest | StopRequest | SeekRequest | ReadTransportRequest | ReadAnalysisRequest | ReadSpectrumRequest | ChooseMediaFileRequest | ReadRoomRequest | RoomRequest | ReadChatRequest | ChatRequest | SaveProjectRequest | SaveProjectAsRequest | AnswerSaveQuestionRequest | NewProjectRequest | OpenProjectRequest
+export type Request = ExecuteRequest | ExecuteGroupRequest | BeginTransactionRequest | CommitTransactionRequest | UndoRequest | RedoRequest | ReadProjectRequest | StartJobRequest | ListJobsRequest | CancelJobRequest | PlayRequest | PauseRequest | StopRequest | SeekRequest | ReadTransportRequest | ReadAnalysisRequest | ReadSpectrumRequest | ChooseMediaFileRequest | ReadRoomRequest | RoomRequest | SetOutputVolumeRequest | ReadChatRequest | ChatRequest | SaveProjectRequest | SaveProjectAsRequest | AnswerSaveQuestionRequest | NewProjectRequest | OpenProjectRequest
 
 /** Mixer settings of a track or bus. */
 export type Mixer = {
@@ -1494,6 +1506,14 @@ export type RoomProject = {
   copyProblem?: string
 }
 
+/** How loud the person hears the app. It belongs to this computer, not to the project. */
+export type RoomOutput = {
+  /** The volume in dB, also the one to come back to while muted. */
+  volumeDb: OutputVolumeDb
+  /** Whether the app makes no sound. */
+  muted: boolean
+}
+
 /** Everything that the screen of the Sala shows. The playback position is not here: read it with `readTransport`. */
 export type RoomStatus = {
   /** Grows with each change of this state. It has nothing to do with the revision of the project. */
@@ -1510,6 +1530,8 @@ export type RoomStatus = {
   queue: Array<RoomQueuedSong>
   /** Notices for the person. */
   notices: Array<RoomNotice>
+  /** Volume of the app. Absent when the app cannot change it. */
+  output?: RoomOutput
   /** Whether the app chooses the order of the queue. Absent when it does not. */
   automaticOrder?: boolean
 }
