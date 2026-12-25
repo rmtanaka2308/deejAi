@@ -57,11 +57,12 @@ if(BUILD_TESTING)
 
     # The same app, with a page that tests it.
     deejai_add_app(deejai_self_test deejAi-self-test tests/SelfTest.cpp ui_self_test_assets)
-    # In three parts, because a slow machine could not test the whole screen in time.
+    # In four parts, because a slow machine could not test the whole screen in time.
     add_test(NAME app.webview COMMAND deejai_self_test --self-test)
     add_test(NAME app.webviewPlayer COMMAND deejai_self_test --self-test-player)
     add_test(NAME app.webviewChange COMMAND deejai_self_test --self-test-change)
-    set_tests_properties(app.webview app.webviewPlayer app.webviewChange PROPERTIES TIMEOUT 45)
+    add_test(NAME app.webviewChat COMMAND deejai_self_test --self-test-chat)
+    set_tests_properties(app.webview app.webviewPlayer app.webviewChange app.webviewChat PROPERTIES TIMEOUT 45)
     add_test(NAME app.analysis COMMAND "${NODE}" "${CMAKE_CURRENT_SOURCE_DIR}/tests/analysis.test.mjs"
         "$<TARGET_FILE:deejai_self_test>" "${beat_model}")
     set_tests_properties(app.analysis PROPERTIES TIMEOUT 150)
