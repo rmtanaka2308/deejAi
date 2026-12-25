@@ -16,6 +16,17 @@
   --color-primary: var(--action);
   --color-primary-foreground: var(--text-on-action);
   --color-input: var(--border-control);
+  --color-border: var(--border-divider);
+  --color-destructive: var(--danger);
+  --color-warning: var(--warning);
+  --color-success: var(--success);
+  /* Terminal CLI palette for the AI chat dock, derived from the design tokens so contrast and token rules stay intact. */
+  --color-cli: color-mix(in srgb, color-mix(in srgb, var(--surface-base) 92%, var(--track-peach)) 72%, black);
+  --color-cli-surface: color-mix(in srgb, color-mix(in srgb, var(--surface-panel) 90%, var(--track-peach)) 76%, black);
+  --color-cli-accent: color-mix(in srgb, color-mix(in srgb, var(--track-peach) 68%, var(--danger)) 88%, black);
+  --color-cli-border: color-mix(in srgb, var(--track-peach) 36%, var(--border-divider));
+  --color-cli-line: color-mix(in srgb, var(--text-secondary) 24%, var(--surface-base));
+  --color-cli-muted: color-mix(in srgb, var(--text-secondary) 78%, var(--surface-base));
   --spacing-0: 0px;
   --spacing-1: var(--space-xs);
   --spacing-2: var(--space-sm);
@@ -23,11 +34,15 @@
   --spacing-4: var(--space-lg);
   --spacing-6: var(--space-xl);
   --spacing-control: var(--height-control);
+  --spacing-dock-bar: var(--height-dock-bar);
+  --spacing-dock-content: var(--height-dock-content);
   --radius-sm: var(--radius-small);
   --radius-lg: var(--radius-medium);
+  --text-sm: var(--size-small);
   --text-base: var(--size-body);
   --text-lg: var(--size-title);
   --font-sans: var(--font-body);
+  --font-mono: var(--font-number);
   --font-weight-semibold: var(--weight-strong);
 }
 
