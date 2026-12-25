@@ -158,6 +158,15 @@ class CommandBus
     CommandResult undo(const HistoryReview &review = {});
     CommandResult redo(const HistoryReview &review = {});
 
+    // Which edit of the person an undo would take back now, or nullopt when there is none. Automatic steps never
+    // count. The id is a UUID that the edit keeps through undo and redo, and an open transaction has one from its
+    // first change. It lives only as long as this bus: the history is not saved with the project.
+    std::optional<Id> lastEdit() const;
+
+    // Whether that edit is in the project now. False after an undo, also when the undo only went past it, and for
+    // an id this bus does not know, such as an edit whose redo was discarded.
+    bool isDone(const Id &edit) const noexcept;
+
     // Returns an immutable value snapshot of the current project state.
     ProjectSnapshot snapshot() const;
     int sampleRate() const;
