@@ -27,6 +27,26 @@ endfunction()
 
 deejai_add_app(deejai_app deejAi Main.cpp ui_assets)
 
+# Node and the bridge go beside the app, where bridge/BundledBridge.cpp looks for them. Apart from linking the
+# app, so that changing only the bridge also arrives there, and Node is copied only when its version changes.
+file(GLOB bridge_files CONFIGURE_DEPENDS "${PROJECT_SOURCE_DIR}/bridge/*.ts" "${PROJECT_SOURCE_DIR}/bridge/package.json")
+list(FILTER bridge_files EXCLUDE REGEX "\\.d\\.ts$")
+set(app_folder "${CMAKE_CURRENT_BINARY_DIR}/deejai_app_artefacts/$<CONFIG>")
+cmake_path(GET node_program FILENAME node_name)
+add_custom_command(OUTPUT "${app_folder}/node/${node_name}"
+    COMMAND "${CMAKE_COMMAND}" -E make_directory "${app_folder}/node"
+    COMMAND "${CMAKE_COMMAND}" -E copy "${node_program}" "${node_folder}/LICENSE" "${app_folder}/node"
+    DEPENDS "${node_program}" VERBATIM)
+# From scratch, so that a file that left the bridge also leaves the app.
+add_custom_command(OUTPUT "${app_folder}/bridge/process.ts"
+    COMMAND "${CMAKE_COMMAND}" -E rm -rf "${app_folder}/bridge"
+    COMMAND "${CMAKE_COMMAND}" -E make_directory "${app_folder}/bridge"
+    COMMAND "${CMAKE_COMMAND}" -E copy ${bridge_files} "${app_folder}/bridge"
+    COMMAND "${CMAKE_COMMAND}" -E touch "${app_folder}/bridge/process.ts"
+    DEPENDS ${bridge_files} VERBATIM)
+add_custom_target(deejai_app_bridge DEPENDS "${app_folder}/node/${node_name}" "${app_folder}/bridge/process.ts")
+add_dependencies(deejai_app deejai_app_bridge)
+
 if(BUILD_TESTING)
     add_executable(song_files_tests tests/SongFilesTests.cpp)
     target_link_libraries(song_files_tests PRIVATE deejai_song_files Catch2::Catch2WithMain)
@@ -56,4 +76,8 @@ if(BUILD_TESTING)
         "$<TARGET_FILE:deejai_self_test>" "$<TARGET_PROPERTY:ui_self_test_assets,DEEJAI_BUNDLE>"
         "$<TARGET_FILE:deejai_benchmark>" "$<TARGET_PROPERTY:ui_benchmark_assets,DEEJAI_BUNDLE>")
     set_tests_properties(app.shipped PROPERTIES TIMEOUT 60)
+    add_test(NAME app.bridge COMMAND "${NODE}" "${CMAKE_CURRENT_SOURCE_DIR}/tests/bundledBridge.test.mjs"
+        "$<TARGET_FILE:deejai_app>" "$<TARGET_FILE:bundled_bridge_probe>" "${PROJECT_SOURCE_DIR}/bridge"
+        "${PROJECT_SOURCE_DIR}/THIRD_PARTY.md")
+    set_tests_properties(app.bridge PROPERTIES TIMEOUT 60)
 endif()
