@@ -31,6 +31,15 @@ struct Rhythm
     std::function<bool(const Id &mediaId, double speed)> canPlay;
 };
 
+// What the automatic order of the queue needs (RF-31). It also needs a Rhythm, for the analyses.
+struct Ordering
+{
+    // Runs the work once, outside the message thread, because choosing the order of a long queue holds it for too long.
+    // The work has its own copy of the queue, so it may still run after the Sala is gone. The Sala only looks at the
+    // result in update(), and drops it when the queue changed meanwhile.
+    std::function<void(std::function<void()> work)> inBackground;
+};
+
 // The Sala (RF-30): reads the files that the person adds, assembles the mix in the project with commands of the bus and
 // follows the playback. The project is the only place where the queue and the mix live, and the queue decides what
 // plays. Here stay only what the project does not keep: where each file is, what was learned by reading it, the notices
@@ -43,9 +52,10 @@ class Room final : public Control
   public:
     // `changed` says that state() is different, and `progressed` that only readingProgress() is. Only update() calls
     // them, one at most each time, never the call that caused the change. Without `rhythm` every song plays at its own
-    // speed and the changes last 3 s.
+    // speed and the changes last 3 s. Without `ordering` the songs stay in the order in which they arrived.
     Room(CommandBus &bus, JobManager &jobs, Transport &transport, const SongAnalyses &analyses,
-         std::function<void()> changed, std::function<void()> progressed = {}, Rhythm rhythm = {});
+         std::function<void()> changed, std::function<void()> progressed = {}, Rhythm rhythm = {},
+         Ordering ordering = {});
     ~Room() override;
     Room(const Room &) = delete;
     Room &operator=(const Room &) = delete;

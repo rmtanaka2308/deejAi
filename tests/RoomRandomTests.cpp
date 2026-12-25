@@ -59,11 +59,17 @@ struct Clock final : Transport
     }
 };
 
-struct NoAnalyses final : SongAnalyses
+struct Analyses final : SongAnalyses
 {
-    Status read(const Id &, const std::optional<Range> &) const override
+    // Without it, nothing is known about any song.
+    std::function<State(const Id &)> stateOf;
+
+    Status read(const Id &mediaId, const std::optional<Range> &) const override
     {
-        return {};
+        Status status;
+        if (stateOf)
+            status.state = stateOf(mediaId);
+        return status;
     }
 };
 
@@ -120,7 +126,7 @@ struct Session
     std::mt19937 random;
     CommandBus bus;
     Clock clock;
-    NoAnalyses analyses;
+    Analyses analyses;
     std::counting_semaphore<> allowed{0};
     int read = 0;
     // Files read to the end, and how many of them the app knows about.
@@ -158,6 +164,11 @@ struct Session
     std::map<Id, Tune> tunes;
     std::set<std::pair<Id, double>> ready;
     int aligned = 0, faded = 0, entered = 0;
+    // The app also chooses the order of the queue. Each calculation ends after any time, and by then the queue may be
+    // another one.
+    const bool ordersQueue;
+    std::vector<std::function<void()>> calculations;
+    int arranged = 0;
 
     // Without a model there is no real analysis, so only the length of the file is right in both.
     Tune compose(std::int64_t seconds)
@@ -177,6 +188,52 @@ struct Session
         return {[this](const Id &id) { return knowsBeat && tunes.at(id).known ? tunes.at(id).analysis : nullptr; },
                 [this](const Id &id, double speed) { return ready.contains({id, speed}); }};
     }
+    room::Ordering ordering()
+    {
+        if (!ordersQueue)
+            return {};
+        return {[this](std::function<void()> work) { calculations.push_back(std::move(work)); }};
+    }
+    // The Sala looks at the playback. After a calculation ends, this may give the queue another order.
+    void update()
+    {
+        if (calculations.empty() || pick(3) == 0)
+        {
+            room->update();
+            return;
+        }
+        for (const auto &work : std::exchange(calculations, {}))
+            work();
+        const auto before = bus.snapshot();
+        const auto mix = room::readTimeline(before);
+        const bool allRead = !isReading();
+        room->update();
+        const auto after = bus.snapshot();
+        if (std::ranges::equal(before.queue, after.queue, {}, &QueueEntry::id, &QueueEntry::id))
+            return;
+        REQUIRE(std::ranges::is_permutation(before.queue, after.queue, {}, &QueueEntry::id, &QueueEntry::id));
+        // Only a song that was not read in time may still give its place to the next one.
+        if (allRead)
+        {
+            for (std::size_t i = 0; i < before.queue.size(); ++i)
+                if (before.queue[i].fixed)
+                    REQUIRE(after.queue[i].id == before.queue[i].id);
+            if (playing())
+            {
+                const auto now = clock.now.sample;
+                auto kept = room::settledSongs(mix, room::momentAt(now, true, rate));
+                // The next song stays in the last 30 s before its change, but for the time that a calculation takes.
+                if (const auto next = room::songsUntil(mix, now);
+                    next < mix.songs.size() && room::changeStart(mix, next) - now < 29 * rate)
+                    kept = std::max(kept, next + 1);
+                for (std::size_t i = 0; i < kept; ++i)
+                    REQUIRE(after.queue[i].id == before.queue[i].id);
+            }
+        }
+        // It is not a step of the person, but it is what they see now.
+        steps[step] = order();
+        ++arranged;
+    }
     void analyzed()
     {
         JobStatus done;
@@ -185,8 +242,17 @@ struct Session
         room->jobChanged(done);
     }
 
-    explicit Session(unsigned seed, bool rhythmic = false) : random(seed), onBeat(rhythmic)
+    // The order needs the analyses, so it only comes with the changes on the beat.
+    explicit Session(unsigned seed, bool rhythmic = false, bool automaticOrder = false)
+        : random(seed), onBeat(rhythmic), ordersQueue(automaticOrder)
     {
+        if (ordersQueue)
+            analyses.stateOf = [this](const Id &id) {
+                const auto tune = tunes.find(id);
+                return tune == tunes.end()  ? SongAnalyses::State::None
+                       : tune->second.known ? SongAnalyses::State::Ready
+                                            : SongAnalyses::State::Pending;
+            };
         JobManager::Options options;
         options.prepare = [this](const JobRequest &request, const CommandBus &) -> JobManager::Preparation {
             const auto path = std::get<ImportJob>(request).path;
@@ -238,7 +304,8 @@ struct Session
                 }
         };
         jobs = std::make_unique<JobManager>(bus, std::move(options));
-        room = std::make_unique<room::Room>(bus, *jobs, clock, analyses, [] {}, std::function<void()>{}, rhythm());
+        room = std::make_unique<room::Room>(
+            bus, *jobs, clock, analyses, [] {}, std::function<void()>{}, rhythm(), ordering());
     }
     void readAll(int count, const std::string &seconds)
     {
@@ -425,7 +492,7 @@ struct Session
         {
             REQUIRE(std::chrono::steady_clock::now() < deadline);
             jobs->pump();
-            room->update();
+            update();
         }
     }
 
@@ -437,7 +504,7 @@ struct Session
         {
             REQUIRE(std::chrono::steady_clock::now() < deadline);
             jobs->pump();
-            room->update();
+            update();
         }
         if (ended == told)
             allowed.release();
@@ -581,7 +648,7 @@ struct Session
     // Next, or any song of the queue, at once or on the next bar.
     void change()
     {
-        room->update();
+        update();
         const auto state = room->state();
         const bool byName = pick(2) && !state.queue.empty();
         const auto how = pick(2) ? room::SongChange::Cut : room::SongChange::Transition;
@@ -700,7 +767,7 @@ struct Session
             REQUIRE(room->play().has_value() == blocked.has_value());
             // From the start again, a song that had arrived too late has time to enter without a hole.
             if (clock.now.sample < now)
-                room->update();
+                update();
             break;
         }
         case 11:
@@ -827,7 +894,7 @@ struct Session
             }
             if (pick(4) == 0)
                 prepare();
-            room->update();
+            update();
         }
     }
     // One more file at another speed, or one more analysis.
@@ -850,12 +917,12 @@ struct Session
     // in a new Sala, which remembers nothing.
     void checkRest()
     {
-        const auto rest = [&](room::Room &sala) {
+        const auto rest = [&](const std::function<void()> &look) {
             auto last = bus.revision();
             for (int still = 0, i = 0; still < 12; ++i)
             {
                 REQUIRE(i < 60);
-                sala.update();
+                look();
                 still = std::exchange(last, bus.revision()) == bus.revision() ? still + 1 : 0;
             }
         };
@@ -863,20 +930,24 @@ struct Session
             return;
         while (isReading())
             finishReading();
-        rest(*room);
+        rest([&] { update(); });
         const auto revision = bus.revision();
         checkBeats();
         analyzed();
-        rest(*room);
+        rest([&] { update(); });
         REQUIRE(bus.revision() == revision);
         if (!skipped.empty())
             return;
-        room::Room other(bus, *jobs, clock, analyses, [] {}, std::function<void()>{}, rhythm());
+        room::Room other(bus, *jobs, clock, analyses, [] {}, std::function<void()>{}, rhythm(), ordering());
         JobStatus done;
         done.kind = JobKind::AnalyzeMedia;
         done.state = JobState::Done;
         other.jobChanged(done);
-        rest(other);
+        rest([&] {
+            for (const auto &work : std::exchange(calculations, {}))
+                work();
+            other.update();
+        });
         REQUIRE(bus.revision() == revision);
     }
     // While two songs play together, their beats do too. mix/ measures them where the analysis marks them, in steps of
@@ -953,7 +1024,7 @@ struct Session
             }
             else
                 clock.now.sample += time;
-            room->update();
+            update();
             if (onBeat && pick(3) == 0)
                 checkRest();
             checkFuture();
@@ -1018,6 +1089,25 @@ TEST_CASE("The same with changes on the beat, whose analyses and files come at a
     REQUIRE(undone > 5);
     REQUIRE(aligned > 10);
     REQUIRE(faded > 0);
+    REQUIRE(entered > 0);
+}
+
+TEST_CASE("The same with the app choosing the order of the queue", "[randomOrder]")
+{
+    int undone = 0, arranged = 0, entered = 0;
+    const auto first = juce::SystemStats::getEnvironmentVariable("DEEJAI_ROOM_SEED", "1").getIntValue();
+    for (auto seed = unsigned(first); seed < unsigned(first) + 4; ++seed)
+    {
+        INFO("seed " << seed);
+        Session session(seed, true, true);
+        session.run(40);
+        undone += session.undone;
+        arranged += session.arranged;
+        entered += session.entered;
+    }
+    INFO(undone << " " << arranged << " " << entered);
+    REQUIRE(undone > 5);
+    REQUIRE(arranged > 5);
     REQUIRE(entered > 0);
 }
 
@@ -1143,5 +1233,32 @@ TEST_CASE("Planning 50 or 100 songs on the beat never holds the window for long"
     const auto same = follow();
     WARN(count << " songs. All at once: " << first << " ms in the longest update. Move: " << asking << ", then "
                << moved << ". Undo: " << undoing << ", then " << undone << ". Nothing new: " << same << ".");
+}
+
+TEST_CASE("Choosing the order of 100 songs never holds the window for long", "[.][time]")
+{
+    using Clock = std::chrono::steady_clock;
+    Session session(1, true, true);
+    session.readAll(100, "240");
+    for (auto &[id, tune] : session.tunes)
+        tune.known = true;
+    const auto arrival = session.order();
+    const auto held = [](auto &&action) {
+        const auto from = Clock::now();
+        action();
+        return std::chrono::duration<double, std::milli>(Clock::now() - from).count();
+    };
+    session.analyzed();
+    double calculating = 0, updating = 0;
+    for (int i = 0; i < 60; ++i)
+    {
+        // In the app this part is not in the message thread.
+        for (const auto &work : std::exchange(session.calculations, {}))
+            calculating = std::max(calculating, held(work));
+        updating = std::max(updating, held([&] { session.room->update(); }));
+    }
+    WARN("Calculation: " << calculating << " ms, outside the message thread. Longest update: " << updating << " ms.");
+    REQUIRE(session.order() != arrival);
+    CHECK(updating < 200);
 }
 } // namespace

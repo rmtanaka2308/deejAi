@@ -578,6 +578,8 @@ Object roomObject(BridgeServices &services)
     }
     if (!played.empty())
         result.emplace("played", std::move(played));
+    if (sent.automaticOrder)
+        result.emplace("automaticOrder", true);
     if (const auto &playback = sent.playback)
     {
         Object playing{{"state", transportState(playback->state)},

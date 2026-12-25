@@ -1508,6 +1508,8 @@ export type RoomStatus = {
   queue: Array<RoomQueuedSong>
   /** Notices for the person. */
   notices: Array<RoomNotice>
+  /** Whether the app chooses the order of the queue. Absent when it does not. */
+  automaticOrder?: boolean
 }
 
 /** What the person can do about a problem. `switchAgent` opens the choice of agent. */

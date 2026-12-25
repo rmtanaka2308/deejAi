@@ -221,6 +221,26 @@ TEST_CASE("The page gets the whole state of the Sala, by asking and by the event
     }
 }
 
+TEST_CASE("The page knows that the app chooses the order of the queue, and nothing about the fixed songs", "[room]")
+{
+    // ui/room/connection.test.ts reads the same text.
+    FakeRoom room;
+    Session session(&room);
+    room.current.queue = {{{"s1", "Maré", {}, 237, {}}, true}};
+    const auto before = session.ask(readRoom)["room"]["revision"].number();
+    room.current.automaticOrder = true;
+    const auto event = parse(encodeRoom(session.services));
+    validate(event, definitions()["RoomStatus"]);
+    CHECK(event["revision"].number() > before);
+    // The person sees no mark on the songs that they moved.
+    const std::string expected =
+        R"({"automaticOrder":true,"blocked":{},"notices":[],"queue":[{"id":"s1","name":"Maré","ready":true,"seconds":237}]})";
+    CHECK(withoutRevision(event) == expected);
+    CHECK(withoutRevision(session.ask(readRoom)["room"]) == expected);
+    room.current.automaticOrder = false;
+    CHECK_FALSE(session.ask(readRoom)["room"].has("automaticOrder"));
+}
+
 TEST_CASE("The page knows why a song of the queue cannot play right now", "[room]")
 {
     FakeRoom room;

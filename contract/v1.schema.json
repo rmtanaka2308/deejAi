@@ -2106,7 +2106,8 @@
           "type": "array",
           "description": "Notices for the person.",
           "items": { "$ref": "#/$defs/RoomNotice" }
-        }
+        },
+        "automaticOrder": { "type": "boolean", "description": "Whether the app chooses the order of the queue. Absent when it does not." }
       },
       "required": ["revision", "blocked", "queue", "notices"],
       "additionalProperties": false
