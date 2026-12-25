@@ -37,6 +37,7 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
         -Wl,--wrap=realloc
         -Wl,--wrap=posix_memalign)
     target_link_options(playback_tests PRIVATE ${DEEJAI_PROBE_WRAPS})
+    target_link_options(audio_output_tests PRIVATE ${DEEJAI_PROBE_WRAPS})
     target_link_options(audio_probe PRIVATE ${DEEJAI_PROBE_WRAPS})
     target_link_options(tracktion_probe PRIVATE ${DEEJAI_PROBE_WRAPS})
     target_link_options(load_probe PRIVATE ${DEEJAI_PROBE_WRAPS})
