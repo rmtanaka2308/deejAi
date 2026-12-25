@@ -1,6 +1,7 @@
-import { createLucideIcon, FolderPlus, Trash2 } from 'lucide-react'
+import { createLucideIcon, FolderPlus, Play, Trash2 } from 'lucide-react'
 import { memo, useId } from 'react'
 import { Action } from './Action'
+import { ChangeButton } from './ChangeButton'
 import { Editor } from './Editor'
 import { IconButton } from './IconButton'
 import { Notices } from './Notices'
@@ -11,6 +12,7 @@ import type { QueuedSong, RoomAction, RoomState } from './state'
 import { Suggestion } from './Suggestion'
 import { useKeptFocus } from './useKeptFocus'
 import { useMove } from './useMove'
+import type { SongPress } from './useSongChange'
 
 type Act = { act: (action: RoomAction) => void }
 
@@ -34,12 +36,16 @@ type Cells = Act & {
   moving?: string
   /** Its transition is open in the editor. */
   editing: boolean
+  /** The change to this song is about to start. */
+  coming?: boolean
+  change: (press: SongPress) => void
 }
 
-function Cells({ song, place, moving, editing, help, act }: Cells & { help?: string }) {
+function Cells({ song, place, moving, editing, coming, help, change, act }: Cells & { help?: string }) {
   const { id, name, artist, transition, blocked } = song
   return <>
-    {/* The button that plays this song enters here (#247). */}
+    <ChangeButton icon={Play} name={`Tocar ${name} agora`} tip="Tocar agora" className="play" blocked={song.playBlocked}
+      songId={id} coming={coming} change={change} data-play="" />
     <span className="number">{String(place).padStart(2, '0')}</span>
     <div className="grow name"><strong>{name}</strong>{artist && ' · ' + artist}
       {/* Under the name, so the buttons do not move away from the pointer. */}
@@ -72,11 +78,14 @@ const Row = memo(function Row({ space, hint, handlers, ...cells }: Cells & {
 
 /** Drawn again only when the queue changes, not on every tick of the playback. */
 export const Queue = memo(function Queue({
-  queue, played, notices, automaticOrder, suggestionsOn, suggestion, editor, canUndo, counting, act, say,
+  queue, played, notices, automaticOrder, suggestionsOn, suggestion, editor, canUndo, counting, coming, change, act, say,
 }: Act & Pick<RoomState, 'queue' | 'played' | 'notices' | 'automaticOrder' | 'suggestionsOn' | 'suggestion' | 'editor'> & {
   canUndo: boolean
   /** The player panel does not show how many songs are ready, so the queue does. */
   counting: boolean
+  /** The change to the first song is about to start. */
+  coming: boolean
+  change: (press: SongPress) => void
   say: (text: string) => void
 }) {
   const { list, moving, held, float, keys, songs, answer, handlers } = useMove(queue, act, say, suggestion)
@@ -117,7 +126,8 @@ export const Queue = memo(function Queue({
       }}>{songs.map((song, index) => {
         const space = held?.song.id === song.id
         return <Row key={song.id} song={song} place={index + 1} moving={moving?.songId === song.id && !space ? help : undefined}
-          space={space} hint={hint} editing={editor?.songId === song.id} handlers={handlers} act={act} />
+          space={space} hint={hint} editing={editor?.songId === song.id}
+          coming={coming && song.id === queue[0].id} handlers={handlers} change={change} act={act} />
       })}</ol>
       {!!played?.length && <Played songs={played} />}
     </div>
@@ -126,7 +136,7 @@ export const Queue = memo(function Queue({
     {held && <div className={'hand' + (held.landing ? ' landing' : held.refused ? ' refused' : '')} aria-hidden="true"
       onWheel={event => { list.current!.scrollTop += event.deltaY }}>
       <div key={held.key} ref={float} inert className="row line" style={{ width: held.width, height: held.height }}>
-        <Cells song={songs.find(s => s.id === held.song.id) ?? held.song} act={act} editing={editor?.songId === held.song.id}
+        <Cells song={songs.find(s => s.id === held.song.id) ?? held.song} change={change} act={act} editing={editor?.songId === held.song.id}
           place={(songs.findIndex(s => s.id === held.song.id) + 1) || 1} />
       </div>
     </div>}

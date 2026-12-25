@@ -52,6 +52,11 @@
 .room .icons { display: flex; gap: var(--space-xs); }
 .room .remove:not([aria-disabled]) { color: var(--text-secondary); }
 .room .remove:not([aria-disabled]):hover { color: var(--danger); border-color: var(--danger); }
+/* The buttons that change songs (ChangeButton.tsx). The colors stay still, so less motion shows the same. */
+.room .play svg { fill: currentColor; }
+/* Also while blocked, because the last 2 seconds before a change always are. */
+.room .icon.coming { color: var(--action); }
+.room .waiting:not([aria-disabled]) { color: var(--action); background: var(--surface-raised); border-color: var(--action); }
 .room .dot { position: absolute; top: 4px; right: 4px; width: var(--space-sm); height: var(--space-sm); border-radius: 50%; background: var(--warning); outline: 2px solid var(--surface-panel); }
 /* The name of a button that has only a picture, or why something cannot happen now (Tip.tsx). */
 .room .tip {

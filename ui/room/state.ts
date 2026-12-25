@@ -46,7 +46,12 @@ export type QueuedSong = Song & {
   transition?: Transition
   /** Why this song cannot be moved, removed or have its transition changed right now. */
   blocked?: string
+  /** Why this song cannot play right now. */
+  playBlocked?: string
 }
+
+/** `cut` starts the other song at once, and `transition` plays both together from the next bar on. */
+export type SongChange = 'cut' | 'transition'
 
 export type Playback = {
   /** `stopped` means it has not started yet. */
@@ -133,7 +138,10 @@ export type RoomState = {
 export type RoomAction =
   | { type: 'newProject' | 'openProject' | 'saveProject' | 'saveProjectAs' }
   | { type: 'answerSaveQuestion', answer: 'save' | 'discard' | 'cancel' }
-  | { type: 'undo' | 'redo' | 'play' | 'pause' | 'next' }
+  | { type: 'undo' | 'redo' | 'play' | 'pause' }
+  | { type: 'next', change: SongChange }
+  /** Any song of the queue. It goes to the front, and the ones that were before it come right after. */
+  | { type: 'playSong', songId: string, change: SongChange }
   /** Goes to a point of the song that plays. Another one may have started since the person pressed the bar. */
   | { type: 'seek', songId: string, seconds: number }
   | { type: 'addSongs' | 'addFolder' }

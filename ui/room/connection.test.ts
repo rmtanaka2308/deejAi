@@ -155,7 +155,7 @@ it('never goes back to an older state, whichever way it comes', async () => {
 
   // The answer to an action does not wait for the event.
   engine.answer = request => request.op === 'room' ? Promise.resolve({ ...ok, room: queued(7, 'seven') }) : undefined
-  page.act({ type: 'next' })
+  page.act({ type: 'next', change: 'cut' })
   await pass()
   expect(shown()).toEqual(['seven'])
   engine.emit(queued(6, 'six'))
@@ -334,8 +334,12 @@ it('asks the engine for what the screen asks', async () => {
   const page = openPage(engine)
   await pass()
   const cases: [RoomAction, Request][] = [
-    ...(['play', 'pause', 'next', 'addSongs', 'addFolder', 'addDragged'] as const)
+    ...(['play', 'pause', 'addSongs', 'addFolder', 'addDragged'] as const)
       .map((type): [RoomAction, Request] => [{ type }, { op: 'room', action: { kind: type } }]),
+    ...(['cut', 'transition'] as const).flatMap((change): [RoomAction, Request][] => [
+      [{ type: 'next', change }, { op: 'room', action: { kind: 'next', change } }],
+      [{ type: 'playSong', songId: 'b', change }, { op: 'room', action: { kind: 'playSong', songId: 'b', change } }],
+    ]),
     [{ type: 'moveSong', songId: 'a', afterId: 'b' }, { op: 'room', action: { kind: 'moveSong', songId: 'a', afterId: 'b' } }],
     [{ type: 'moveSong', songId: 'b' }, { op: 'room', action: { kind: 'moveSong', songId: 'b' } }],
     [{ type: 'removeSong', songId: 'a' }, { op: 'room', action: { kind: 'removeSong', songId: 'a' } }],
@@ -446,7 +450,7 @@ it('shows why an action was refused, until the person dismisses it or does somet
     engine.answer = () => undefined
     return page.state.notices.filter(notice => !own.includes(notice))
   }
-  const [notice, ...others] = await refuse({ type: 'next' },
+  const [notice, ...others] = await refuse({ type: 'next', change: 'cut' },
     Promise.resolve(failed('InvalidTarget', 'A troca para esta música já vai começar.')))
   expect(others).toEqual([])
   expect(notice).toMatchObject({ tone: 'warning', text: 'A troca para esta música já vai começar.', actions: ['dismiss'] })
