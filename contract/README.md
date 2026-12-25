@@ -395,6 +395,7 @@ Tudo sai do projeto, uma vez por mudança, e nada é medido enquanto a música t
 - `name` é o nome da pasta, e falta enquanto o projeto nunca foi salvo. `unsaved` diz que fechar agora perderia algo: é falso em um projeto que nunca foi salvo e não tem nenhuma música, mesmo que já tenha tido. `saving` dura até os arquivos estarem no disco.
 - A resposta só vem no fim, com `room`, com `cancelled: true` se a pessoa desistiu ou com `SaveFailed`. A mensagem já vem pronta para ela ler, em português, e nada mudou. Copiar as músicas leva tempo, e a página pode pedir qualquer outra coisa enquanto espera. Só um segundo salvamento é recusado.
 - Salvar não é edição: não muda a revisão do projeto nem entra no desfazer. O que muda durante o salvamento continua em `unsaved`.
+- `copyProblem` só aparece enquanto a cópia automática falha. O texto já vem pronto para a pessoa ler, em português, e diz o que fazer. Ele chega sem a página pedir, na primeira falha, e as seguintes não mudam o estado. Sai sozinho quando uma cópia dá certo ou quando o projeto é salvo, então a página não oferece um botão para dispensar.
 
 `{"op":"newProject"}` põe um projeto vazio no lugar do aberto, e `{"op":"openProject"}` pergunta antes a pasta de um projeto salvo:
 
