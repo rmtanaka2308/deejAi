@@ -2079,7 +2079,8 @@
         "name": { "type": "string", "description": "Name of the project folder. Absent while it was never saved." },
         "unsaved": { "type": "boolean", "description": "Whether closing now would lose something." },
         "saving": { "type": "boolean", "description": "Whether the files are being written now." },
-        "asking": { "const": true, "description": "Present while the app waits for `answerSaveQuestion` before closing." }
+        "asking": { "const": true, "description": "Present while the app waits for `answerSaveQuestion` before closing." },
+        "copyProblem": { "type": "string", "description": "Why the automatic copies fail now and what to do, in Portuguese for the person. Absent while they work." }
       },
       "required": ["unsaved", "saving"],
       "additionalProperties": false
