@@ -12,6 +12,8 @@ if(BUILD_TESTING)
     add_test(NAME mix.build COMMAND mix_tests "[build]")
     if(CMAKE_BUILD_TYPE STREQUAL "Release")
         add_test(NAME mix.queueOrderPerformance COMMAND mix_tests "[queueOrderPerformance]")
+        # Alone, because it measures time.
+        set_tests_properties(mix.queueOrderPerformance PROPERTIES RUN_SERIAL TRUE)
     endif()
 
     # With the engine and the stretcher of the app, which the library itself does not know.

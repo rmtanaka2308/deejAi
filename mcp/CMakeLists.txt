@@ -12,4 +12,6 @@ if(BUILD_TESTING)
     add_test(NAME mcp.server COMMAND mcp_tests "[mcp]")
     add_test(NAME mcp.room COMMAND mcp_tests "[tools]")
     set_tests_properties(mcp.server mcp.room PROPERTIES TIMEOUT 120)
+    # Alone, because it checks that each tool answers within 50 ms.
+    set_tests_properties(mcp.room PROPERTIES RUN_SERIAL TRUE)
 endif()
