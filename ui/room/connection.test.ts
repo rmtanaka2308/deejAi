@@ -140,6 +140,24 @@ it('shows what the engine sent, with the position in seconds', async () => {
   expect(page.state).not.toHaveProperty('played')
 })
 
+it('says that the app chooses the order, without any mark on the songs, and only while the engine says so', async () => {
+  // The same text the engine sends in contract/RoomContractTests.cpp.
+  const text = '{"automaticOrder":true,"blocked":{},"notices":[],"queue":[{"id":"s1","name":"Maré","ready":true,"seconds":237}]}'
+  const engine = openEngine({ revision: 1, ...JSON.parse(text) })
+  const page = openPage(engine)
+  await pass()
+  expect(page.state).toEqual({
+    automaticOrder: true, blocked: {}, notices: [], queue: [{ id: 's1', name: 'Maré', ready: true, seconds: 237 }],
+  })
+  const shown = show(page.state)
+  expect(shown.text).toContain('Ordem automática')
+  expect(shown.heard).not.toMatch(/fix[ao]|pres[ao]|solt/i)
+
+  engine.emit(queued(2, 's1'))
+  expect(page.state).not.toHaveProperty('automaticOrder')
+  expect(show(page.state).text).not.toContain('Ordem automática')
+})
+
 it('never goes back to an older state, whichever way it comes', async () => {
   const engine = openEngine(queued(1))
   const late = deferred()
