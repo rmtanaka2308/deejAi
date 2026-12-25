@@ -24,6 +24,24 @@ std::optional<CommandError> cannotChange(const std::vector<QueueEntry> &queue, c
         return CommandError{ErrorCode::InvalidTarget, *why};
     return find(queue, song) == queue.end() ? std::optional(notInQueue()) : std::nullopt;
 }
+
+// Whether the history puts a song of both queues in another place, not counting what others did around it: the ones
+// that came, left or were moved, and the ones that it passed because they were not read.
+bool isMoved(const QueueEntry &then, const std::vector<QueueEntry> &history, const QueueEntry &now,
+             const std::vector<QueueEntry> &shown, const WentAhead &wentAhead)
+{
+    // The app orders the loose ones, and never by the history.
+    if (!then.fixed && !now.fixed)
+        return false;
+    const auto place = [&](const std::vector<QueueEntry> &queue, const std::vector<QueueEntry> &other) {
+        return std::count_if(queue.begin(), find(queue, now.id), [&](const QueueEntry &before) {
+            const auto same = find(other, before.id);
+            const bool wasMovedItself = then.fixed == now.fixed && same != other.end() && same->fixed != before.fixed;
+            return same != other.end() && !wasMovedItself && !wentAhead(before.id, now.id);
+        });
+    };
+    return place(history, shown) != place(shown, history);
+}
 } // namespace
 
 // The file of the project has an id for a name, so that one comes last.
@@ -122,5 +140,35 @@ QueueEdit removeSong(const std::vector<QueueEntry> &queue, const Held &held, con
     if (auto error = cannotChange(queue, held, song))
         return *std::move(error);
     return std::vector<Command>{RemoveFromQueueCommand{song}};
+}
+
+std::vector<QueueEntry> queueAfterHistory(const std::vector<QueueEntry> &history, const std::vector<QueueEntry> &shown,
+                                          const std::vector<Id> &settled, const WentAhead &wentAhead)
+{
+    std::vector<QueueEntry> queue;
+    for (const auto &id : settled)
+        if (const auto then = find(history, id), now = find(shown, id);
+            then != history.end() && now != shown.end() && !isMoved(*then, history, *now, shown, wentAhead))
+            queue.push_back(*then);
+    const auto front = queue.size();
+    const auto stays = queue;
+    const auto isPlaced = [&](const QueueEntry &then) {
+        const auto now = find(shown, then.id);
+        return now == shown.end() || now->fixed || then.fixed;
+    };
+    for (const auto &now : shown)
+        if (const auto then = find(history, now.id);
+            then != history.end() && find(stays, now.id) == stays.end() && !isPlaced(*then))
+            queue.push_back(*then);
+    // In the order of the history, so each one already has before it all that it will have.
+    auto free = front;
+    for (std::size_t i = 0; i < history.size(); ++i)
+        if (find(stays, history[i].id) == stays.end() && isPlaced(history[i]))
+        {
+            const auto place = std::min(std::max(i, free), queue.size());
+            queue.insert(queue.begin() + std::ptrdiff_t(place), history[i]);
+            free = place + 1;
+        }
+    return queue;
 }
 } // namespace deejai::room

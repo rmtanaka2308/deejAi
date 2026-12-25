@@ -129,7 +129,7 @@ struct Room::Impl
     {
         std::uint64_t revision = 0;
         bool playing = false;
-        std::size_t settled = 0, current = 0;
+        std::size_t settled = 0, staying = 0, current = 0;
         bool operator==(const HistoryKey &) const = default;
     };
 
@@ -769,15 +769,32 @@ struct Room::Impl
 
     // Undo and redo.
 
-    // Songs that went ahead of one that was still being read stay ahead, even if the undo takes back the step where the
-    // app did that.
-    void letPass(std::vector<QueueEntry> &queue) const
+    // The songs before which an undo or a redo puts no other. Nobody heard the one at the start of which the playback
+    // waits, so another one may still take its place.
+    std::size_t stayingSongs(const Moment &when) const
     {
-        for (auto song = queue.begin(); song != queue.end(); ++song)
-            if (const auto known = memory.find(song->id); known != memory.end())
-                song = std::stable_partition(song, queue.end(), [&](const QueueEntry &other) {
-                    return contains(known->second.passedBy, other.id);
-                });
+        const auto count = settledSongs(timeline(), when);
+        const bool isUnheard = count > 0 && !playing() && when.now <= timeline().songs[count - 1].start;
+        return isUnheard ? count - 1 : count;
+    }
+
+    // The queue of `proposed`, but for what the app did since. See queueAfterHistory().
+    std::vector<QueueEntry> queueOf(const ProjectSnapshot &proposed, const Moment &when)
+    {
+        auto history = proposed.queue;
+        // The files that did not open leave right after this, so they take no place.
+        const auto gone =
+            std::ranges::stable_partition(history, [this](const QueueEntry &entry) { return !memory[entry.id].gone; });
+        const std::vector<QueueEntry> leaving(gone.begin(), gone.end());
+        history.erase(gone.begin(), gone.end());
+        std::vector<Id> settled;
+        for (std::size_t i = 0; i < stayingSongs(when); ++i)
+            settled.push_back(timeline().songs[i].entryId);
+        auto queue = queueAfterHistory(history, project().queue, settled, [this](const Id &late, const Id &ahead) {
+            return contains(memory[late].passedBy, ahead);
+        });
+        queue.insert(queue.end(), leaving.begin(), leaving.end());
+        return queue;
     }
 
     // Whether the person would see no change from the project of now, although the history goes to `proposed` and then
@@ -807,6 +824,28 @@ struct Room::Impl
         return seen(project()) == seen(std::move(proposed));
     }
 
+    // After a cut a song enters from its first sound, and not from the silence before it. The app chose that, so alone
+    // it is nothing to undo. This is `proposed` with the songs entering as they do now, or nothing if they already do.
+    std::optional<ProjectSnapshot> withEntriesOfNow(const ProjectSnapshot &proposed, Timeline mix) const
+    {
+        bool isOther = false;
+        for (auto &song : mix.songs)
+        {
+            const auto now = std::ranges::find(timeline().songs, song.clip.id, clipId);
+            const auto known = read.find(song.clip.mediaId);
+            if (now == timeline().songs.end() || known == read.end())
+                continue;
+            const auto from = song.clip.sourceOffsetSamples, to = now->clip.sourceOffsetSamples;
+            const auto first = known->second.firstSoundSample;
+            const auto isByApp = [&](std::int64_t offset) { return offset == 0 || offset == first; };
+            if (from == to || !isByApp(from) || !isByApp(to))
+                continue;
+            enterFrom(mix, song, to);
+            isOther = true;
+        }
+        return isOther ? std::optional(withSongs(proposed, mix)) : std::nullopt;
+    }
+
     // What to do about an undo or a redo that leads from the project of now to `proposed`. `verb` ends the sentence for
     // the button that was pressed.
     HistoryDecision decide(const ProjectSnapshot &proposed, const std::string &verb, Plan &plan,
@@ -814,8 +853,7 @@ struct Room::Impl
     {
         auto when = moment();
         const auto &mix = timeline();
-        auto queue = proposed.queue;
-        letPass(queue);
+        const auto queue = queueOf(proposed, when);
         const auto proposedMix = readTimeline(proposed);
         Timeline to;
         for (const auto &entry : queue)
@@ -853,6 +891,13 @@ struct Room::Impl
             else if (i + 1 == kept)
                 song.transition = was->transition;
         }
+        if (const auto alike = withEntriesOfNow(proposed, proposedMix))
+        {
+            plan = bring(*alike, queue, heard, kept, when, built);
+            decision.skip = looksTheSame(*alike, plan);
+            if (decision.skip)
+                return decision;
+        }
         plan = bring(proposed, queue, heard, kept, when, built);
         decision.automaticCommands = plan.commands;
         decision.skip = looksTheSame(proposed, plan);
@@ -872,7 +917,7 @@ struct Room::Impl
     void lookAtHistory(const Moment &when)
     {
         const auto &mix = timeline();
-        const HistoryKey key{bus.revision(), playing(), settledSongs(mix, when),
+        const HistoryKey key{bus.revision(), playing(), settledSongs(mix, when), stayingSongs(when),
                              mix.songs.empty() ? 0 : currentIndex(mix, when.now)};
         if (historyKey == key || bus.isNotifying())
             return;
