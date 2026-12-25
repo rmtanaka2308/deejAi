@@ -31,7 +31,7 @@ struct Rhythm
     std::function<bool(const Id &mediaId, double speed)> canPlay;
 };
 
-// What the automatic order of the queue needs (RF-31). It also takes the analyses of the Rhythm.
+// What the automatic order of the queue needs (RF-31). It also needs a Rhythm, for the analyses.
 struct Ordering
 {
     // Runs the work once, outside the message thread, because choosing the order of a long queue holds it for too long.

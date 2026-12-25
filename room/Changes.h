@@ -40,6 +40,11 @@ class Changes
     {
         return rhythm_.analysis && rhythm_.canPlay;
     }
+    // Null until it is ready.
+    std::shared_ptr<const media::AudioAnalysis> analysisOf(const Id &mediaId) const
+    {
+        return rhythm_.analysis ? rhythm_.analysis(mediaId) : nullptr;
+    }
     bool canPlay(const Id &mediaId, double speed) const
     {
         return speed == 1 || rhythm_.canPlay(mediaId, speed);

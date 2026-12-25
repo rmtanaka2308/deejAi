@@ -86,12 +86,13 @@ export function createRoom(transport: Transport) {
 
   function draw() {
     if (!active || !status && !refusal) return
-    const { project, blocked, playback, played, queue, notices }: Omit<RoomStatus, 'revision'> =
+    const { project, blocked, playback, played, queue, notices, automaticOrder }: Omit<RoomStatus, 'revision'> =
       status ?? { blocked: {}, queue: [], notices: [] }
     const next: RoomState = { blocked, queue, notices: refusal ? [...notices, refusal] : notices }
     if (project) next.project = project
     if (playback) next.playback = place(playback, sampleRate, sound)
     if (played) next.played = played
+    if (automaticOrder) next.automaticOrder = true
     if (drags) next.dropping = true
     const last = state
     state = reuse(state, next)
