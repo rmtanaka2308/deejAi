@@ -1,0 +1,453 @@
+// Acceptance tests of changing the transition between two songs of the queue by hand (RF-39, RF-20, ADR 0013): what the
+// editor offers, what applying it does to the project and what is refused. RoomChoiceTests.cpp is about how the mix
+// follows a choice that the project already has.
+#include "ChoiceDesk.h"
+#include "QueueEdits.h"
+#include <algorithm>
+#include <catch2/catch_message.hpp>
+#include <catch2/catch_test_macros.hpp>
+#include <catch2/generators/catch_generators.hpp>
+#include <chrono>
+#include <cmath>
+#include <map>
+#include <optional>
+#include <string>
+#include <thread>
+#include <utility>
+#include <vector>
+
+namespace
+{
+using namespace deejai;
+using namespace deejai::choice;
+using room::SongChange;
+using enum TransitionType;
+using Error = std::optional<CommandError>;
+
+// What the person reads.
+constexpr auto closed = "A fila mudou enquanto você escolhia. Abra a transição de novo.";
+constexpr auto isBeingRead = "Esta música ainda está sendo lida.";
+constexpr auto beforeIsBeingRead = "A música antes desta ainda está sendo lida.";
+constexpr auto isBeingAnalyzed = "Esta música ainda está sendo analisada.";
+constexpr auto beforeIsBeingAnalyzed = "A música antes desta ainda está sendo analisada.";
+constexpr auto tooLateForLonger = "Já não dá tempo para uma troca mais longa.";
+constexpr auto isStarting = "A troca começa em instantes.";
+constexpr auto apart = "As velocidades são distantes, e as batidas brigariam.";
+
+std::string textOf(const Error &error)
+{
+    return error ? error->message : "accepted";
+}
+
+std::vector<double> beatsOf(const room::TransitionEditor &editor, TransitionType type)
+{
+    std::vector<double> beats;
+    for (const auto &duration : editor.choices.at(type).durations)
+        beats.push_back(duration.beats);
+    return beats;
+}
+
+// The editor that is on the screen, after checking what the page takes for granted.
+room::TransitionEditor shown(const Desk &desk, const std::string &from, const std::string &to)
+{
+    const auto editor = desk.room->state().editor;
+    REQUIRE(editor);
+    CHECK_FALSE(editor->id.empty());
+    CHECK(editor->song == desk.entry(to).id);
+    CHECK(editor->from == from);
+    REQUIRE(editor->choices.size() == 4);
+    for (const auto &[type, choice] : editor->choices)
+    {
+        INFO("type " << int(type));
+        CHECK(choice.durations.empty() == (type == Cut || choice.blocked.has_value()));
+        CHECK(choice.usual.has_value() == !choice.durations.empty());
+    }
+    // The page compares the beats to know whether the person changed anything, so they are not rounded.
+    if (editor->transition.type == Cut)
+        CHECK(editor->transition.beats == 0);
+    else
+    {
+        const auto beats = beatsOf(*editor, editor->transition.type);
+        CHECK(std::ranges::find(beats, editor->transition.beats) != beats.end());
+    }
+    return *editor;
+}
+room::TransitionEditor open(Desk &desk, const std::string &from, const std::string &to)
+{
+    CHECK(textOf(desk.room->editTransition(desk.entry(to).id)) == "accepted");
+    return shown(desk, from, to);
+}
+
+// The row of a song in the queue of the screen.
+room::QueuedSong rowOf(const Desk &desk, const std::string &name)
+{
+    const auto queue = desk.room->state().queue;
+    const auto row = std::ranges::find(queue, name, [](const auto &queued) { return queued.song.name; });
+    REQUIRE(row != queue.end());
+    return *row;
+}
+
+// Asks for it, and checks that the refusal changes nothing.
+void refuse(Desk &desk, const std::string &reason, const room::TransitionEditor &editor, TransitionType type,
+            double beats)
+{
+    const auto revision = desk.bus.revision();
+    CHECK(textOf(desk.room->applyTransition(editor.id, type, beats)) == reason);
+    CHECK(desk.bus.revision() == revision);
+}
+
+TEST_CASE("The editor offers what fits between the two songs, and applying each one is one step of undo", "[editor]")
+{
+    struct Case
+    {
+        double to;
+        Beat beat;
+        std::map<TransitionType, std::vector<double>> offered;
+    };
+    // By ADR 0009: on the beat, a rise between distant speeds, and 3 s when there is no beat. 16 beats of 128 BPM are
+    // 7.5 s, so whoever rounds them in two ways shows two numbers.
+    const auto [to, beat, offered] =
+        GENERATE(Case{132, Beat::Steady, {{Crossfade, {8, 16, 32}}, {BassSwap, {8, 16, 32}}, {Fade, {}}, {Cut, {}}}},
+                 Case{96, Beat::Steady, {{Crossfade, {}}, {BassSwap, {}}, {Fade, {2, 4, 8}}, {Cut, {}}}},
+                 Case{128, Beat::None, {{Crossfade, {6.4}}, {BassSwap, {}}, {Fade, {}}, {Cut, {}}}});
+    INFO("into " << to << " BPM");
+    Desk desk;
+    desk.add("a", 128);
+    desk.add("b", to, 96, beat);
+    const auto queue = desk.queue();
+    const auto mix = desk.songs();
+    const auto first = open(desk, "a", "b");
+    CHECK(rowOf(desk, "b").transition == first.transition);
+
+    std::vector<std::pair<Record, double>> all{{Record{Cut, 0}, 0}};
+    for (const auto &[type, beats] : offered)
+    {
+        INFO("type " << int(type));
+        const auto &choice = first.choices.at(type);
+        REQUIRE(choice.durations.size() == beats.size());
+        CHECK(choice.blocked.has_value() == (type != Cut && beats.empty()));
+        for (std::size_t i = 0; i < beats.size(); ++i)
+        {
+            CHECK(std::abs(choice.durations[i].beats - beats[i]) < 0.001);
+            all.push_back({{type, choice.durations[i].beats}, choice.durations[i].seconds});
+        }
+        if (choice.blocked)
+            refuse(desk, *choice.blocked, first, type, 8);
+    }
+    for (const auto &[asked, seconds] : all)
+    {
+        if (asked == Record{first.transition.type, first.transition.beats})
+            continue;
+        INFO("asked for type " << int(asked.type) << ", " << asked.beats << " beats");
+        const auto editor = open(desk, "a", "b");
+        REQUIRE(textOf(desk.room->applyTransition(editor.id, asked.type, asked.beats)) == "accepted");
+        // At once, without waiting for the next look of the app.
+        CHECK_FALSE(desk.room->state().editor);
+        REQUIRE(changeInto(desk, "b") == std::optional(asked));
+        CHECK(desk.entry("b").chosenTransition == ChosenTransition{asked.type, asked.beats, desk.entry("a").id});
+        CHECK(rowOf(desk, "b").transition == room::ShownTransition{asked.type, asked.beats, seconds});
+        const auto after = room::readTimeline(desk.bus.snapshot());
+        const auto heard = double(after.songs[0].end - room::changeStart(after, 1)) / rate;
+        // A rise goes on after the first song ends, until the bass of the other one is whole.
+        if (asked.type != Fade)
+            CHECK(std::abs(heard - seconds) <= 0.51);
+        desk.turns();
+        const auto applied = desk.queue();
+        const auto appliedMix = desk.songs();
+
+        REQUIRE(desk.undo());
+        desk.turns();
+        CHECK(desk.queue() == queue);
+        CHECK(desk.songs() == mix);
+        REQUIRE(desk.redo());
+        desk.turns();
+        CHECK(desk.queue() == applied);
+        CHECK(desk.songs() == appliedMix);
+        REQUIRE(desk.undo());
+        desk.turns();
+    }
+}
+
+TEST_CASE("Applying what is already there, or giving up, closes the editor and leaves nothing to undo", "[editor]")
+{
+    struct Case
+    {
+        Beat beat;
+        std::optional<Record> chosen;
+        Record there;
+    };
+    // The last choice does not fit between these songs, so the one of the app plays. 3 s of 123 BPM are 6.15 beats.
+    const auto [beat, chosen, there] =
+        GENERATE(Case{Beat::Steady, {}, {BassSwap, 16}}, Case{Beat::Steady, Record{Cut, 0}, {Cut, 0}},
+                 Case{Beat::None, {}, {Crossfade, 6.15}}, Case{Beat::None, Record{Crossfade, 6.15}, {Crossfade, 6.15}},
+                 Case{Beat::Steady, Record{Fade, 4}, {BassSwap, 16}});
+    const bool apply = GENERATE(true, false);
+    INFO((apply ? "apply, " : "cancel, ") << (chosen ? "chosen before" : "automatic"));
+    Desk desk;
+    desk.add("a", 123);
+    desk.add("b", 124, 96, beat);
+    if (chosen)
+        desk.choose("b", chosen->type, chosen->beats);
+    desk.turns();
+    const auto revision = desk.bus.revision();
+    const auto editor = open(desk, "a", "b");
+    CHECK(editor.transition.type == there.type);
+    CHECK(std::abs(editor.transition.beats - there.beats) < 0.001);
+    if (apply)
+        CHECK(textOf(desk.room->applyTransition(editor.id, editor.transition.type, editor.transition.beats)) ==
+              "accepted");
+    else
+        desk.room->cancelTransition();
+    CHECK_FALSE(desk.room->state().editor);
+    desk.turns();
+    CHECK(desk.bus.revision() == revision);
+}
+
+TEST_CASE("The editor closes when its two songs are no longer one after the other", "[editor]")
+{
+    Desk desk;
+    for (const auto &[name, bpm] : {std::pair{"a", 120.0}, std::pair{"b", 124.0}, std::pair{"c", 118.0},
+                                    std::pair{"d", 122.0}, std::pair{"e", 121.0}})
+        desk.add(name, bpm);
+    const auto id = [&](const std::string &name) { return desk.entry(name).id; };
+    // The two songs go to another place together, and it is still the same change.
+    const auto old = open(desk, "b", "c");
+    REQUIRE_FALSE(desk.room->move(id("d"), id("a")));
+    REQUIRE(desk.order() == "a d b c e");
+    CHECK(shown(desk, "b", "c").id == old.id);
+
+    SECTION("Another song comes between them")
+    {
+        REQUIRE_FALSE(desk.room->move(id("e"), id("b")));
+    }
+    SECTION("The one that enters is moved away")
+    {
+        REQUIRE_FALSE(desk.room->move(id("c"), id("a")));
+    }
+    SECTION("The one that leaves is taken out")
+    {
+        REQUIRE_FALSE(desk.room->remove(id("b")));
+    }
+    SECTION("The one that enters is taken out")
+    {
+        REQUIRE_FALSE(desk.room->remove(id("c")));
+    }
+    SECTION("An undo takes one of them out")
+    {
+        // The files entered one by one, and "d" was moved after all of them.
+        for (int i = 0; i < 4; ++i)
+            REQUIRE(desk.undo());
+        REQUIRE(desk.order() == "a b");
+    }
+    SECTION("Another project is open")
+    {
+        desk.openRoom();
+    }
+    // Before the next look of the app, because the page may answer to what it had on the screen.
+    refuse(desk, closed, old, Crossfade, 8);
+    CHECK_FALSE(desk.room->state().editor);
+    desk.turns();
+    refuse(desk, closed, old, Crossfade, 8);
+    for (const auto &entry : desk.queue())
+        CHECK_FALSE(entry.chosenTransition);
+}
+
+TEST_CASE("What stopped fitting is refused with the reason, and the open editor shows what fits now", "[editor]")
+{
+    Desk desk;
+    desk.add("a", 120);
+    desk.add("b", 124);
+    desk.playAt(5 * rate);
+    const auto old = open(desk, "a", "b");
+    REQUIRE(beatsOf(old, BassSwap) == std::vector<double>{8, 16, 32});
+
+    SECTION("There is no more time for the longest one")
+    {
+        // "a" ends at 48 s, so the change with 32 beats would start at 32 s and the one with 16 starts at 40 s.
+        desk.playAt(35 * rate);
+        const auto now = shown(desk, "a", "b");
+        CHECK(now.id == old.id);
+        CHECK(now.transition == old.transition);
+        for (const auto type : {Crossfade, BassSwap})
+        {
+            CHECK(beatsOf(now, type) == std::vector<double>{8, 16});
+            CHECK(now.choices.at(type).reason == std::optional<std::string>(tooLateForLonger));
+            refuse(desk, tooLateForLonger, old, type, 32);
+        }
+        CHECK(desk.room->state().editor);
+        REQUIRE(textOf(desk.room->applyTransition(old.id, BassSwap, 8)) == "accepted");
+        CHECK(changeInto(desk, "b") == std::optional(Record{BassSwap, 8}));
+    }
+    SECTION("The app learned that the speeds are far apart")
+    {
+        desk.tunes.at("b") = {90, analysisOf("b", 90, 72, Beat::Steady)};
+        desk.learn();
+        const auto now = shown(desk, "a", "b");
+        CHECK(now.id == old.id);
+        CHECK(now.transition.type == Fade);
+        CHECK(now.choices.at(BassSwap).blocked == std::optional<std::string>(apart));
+        refuse(desk, apart, old, BassSwap, 8);
+        CHECK(desk.room->state().editor);
+        REQUIRE(textOf(desk.room->applyTransition(old.id, Fade, 2)) == "accepted");
+        CHECK(changeInto(desk, "b") == std::optional(Record{Fade, 2}));
+    }
+}
+
+TEST_CASE("Right before the change it is too late, and the editor closes when the next song enters", "[editor]")
+{
+    Desk desk;
+    desk.add("a", 120);
+    desk.add("b", 124);
+    desk.add("c", 118);
+    desk.playAt(5 * rate);
+    const auto editor = open(desk, "a", "b");
+    const auto songs = desk.songs();
+    desk.playAt(songs[1].start - rate);
+    // The screen explains it in the open editor, with the reason of the row.
+    CHECK(shown(desk, "a", "b").id == editor.id);
+    CHECK(rowOf(desk, "b").blocked == std::optional<std::string>(room::kChangeIsNear));
+    refuse(desk, room::kChangeIsNear, editor, Crossfade, 8);
+    desk.room->cancelTransition();
+    CHECK(textOf(desk.room->editTransition(desk.entry("b").id)) == room::kChangeIsNear);
+    CHECK_FALSE(desk.room->state().editor);
+    // The next one still can.
+    const auto next = open(desk, "b", "c");
+
+    desk.playAt(songs[1].start + rate);
+    CHECK(textOf(desk.room->editTransition(desk.entry("b").id)) == room::kAlreadyPlayed);
+    CHECK(shown(desk, "b", "c").id == next.id);
+    desk.playAt(songs[2].start + rate);
+    CHECK_FALSE(desk.room->state().editor);
+    refuse(desk, closed, next, Crossfade, 8);
+    CHECK(desk.songs() == songs);
+}
+
+TEST_CASE("The transition of a song that the app does not know yet cannot be changed", "[editor]")
+{
+    Desk desk;
+    const auto why = [&](const std::string &name) { return textOf(desk.room->editTransition(desk.entry(name).id)); };
+    SECTION("It was not read")
+    {
+        desk.add("a", 120);
+        desk.add("b", 124);
+        desk.holdFiles = true;
+        desk.tunes["x"] = {122, analysisOf("x", 122, 96, Beat::Steady)};
+        desk.room->add({"x"});
+        CHECK(why("x") == isBeingRead);
+        REQUIRE_FALSE(desk.room->move(desk.entry("x").id, desk.entry("a").id));
+        CHECK(why("b") == beforeIsBeingRead);
+        CHECK_FALSE(desk.room->state().editor);
+        // What the mix has is the change from "a", which is not the song right before it.
+        CHECK_FALSE(rowOf(desk, "b").transition);
+
+        desk.holdFiles = false;
+        const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(30);
+        while (desk.songs().size() < 3 && std::chrono::steady_clock::now() < deadline)
+        {
+            desk.jobs->pump();
+            desk.turns(1);
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+        desk.turns();
+        open(desk, "a", "x");
+        open(desk, "x", "b");
+    }
+    SECTION("It was not analyzed")
+    {
+        desk.add("a", 120);
+        desk.add("b", 124, 96, Beat::Steady, false);
+        desk.add("c", 118);
+        CHECK(why("b") == isBeingAnalyzed);
+        CHECK(why("c") == beforeIsBeingAnalyzed);
+        CHECK_FALSE(desk.room->state().editor);
+        desk.learn({"b"});
+        open(desk, "a", "b");
+        open(desk, "b", "c");
+    }
+    SECTION("It is not in the queue")
+    {
+        desk.add("a", 120);
+        CHECK(textOf(desk.room->editTransition(generateId())) == room::kNotInQueue);
+    }
+}
+
+TEST_CASE("Next with two clicks makes its short change, whatever was chosen in the editor", "[editor]")
+{
+    Desk desk;
+    desk.add("a", 120);
+    desk.add("b", 124);
+    desk.add("c", 118);
+    desk.playAt(5 * rate);
+    REQUIRE(textOf(desk.room->applyTransition(open(desk, "a", "b").id, Crossfade, 32)) == "accepted");
+    const auto choice = desk.entry("b").chosenTransition;
+    desk.playAt(11 * rate);
+    const auto editor = open(desk, "a", "b");
+    CHECK(editor.transition.type == Crossfade);
+    CHECK(editor.transition.beats == 32);
+    REQUIRE_FALSE(desk.room->next(SongChange::Transition));
+    // Until the next bar the first song still plays alone, but the change is no longer the one of the editor.
+    refuse(desk, isStarting, editor, Crossfade, 8);
+    CHECK(textOf(desk.room->editTransition(desk.entry("b").id)) == isStarting);
+    desk.turns();
+    CHECK(changeInto(desk, "b") == std::optional(Record{BassSwap, 8}));
+    CHECK(desk.songs()[0].end < 20 * rate);
+    CHECK(desk.entry("b").chosenTransition == choice);
+}
+
+TEST_CASE("The app does not order the queue while the editor is open, nor comes between the two after it", "[editor]")
+{
+    const bool apply = GENERATE(true, false);
+    INFO((apply ? "apply" : "cancel"));
+    Desk desk(true);
+    desk.add("a", 120, 160);
+    desk.add("far", 90);
+    const auto editor = open(desk, "a", "far");
+    // It has the speed of the first one, so the place that the app gives it is right after that one.
+    desk.add("near", 121);
+    CHECK(desk.order() == "a far near");
+    CHECK(shown(desk, "a", "far").id == editor.id);
+    if (apply)
+        REQUIRE(textOf(desk.room->applyTransition(editor.id, Fade, 2)) == "accepted");
+    else
+        desk.room->cancelTransition();
+    desk.turns();
+    CHECK(desk.order() == (apply ? "a far near" : "a near far"));
+}
+
+// #367.
+TEST_CASE("The suggestion of the next song shows the transition that was chosen for the two", "[editor]")
+{
+    Desk desk;
+    desk.add("p", 120);
+    desk.add("far", 90);
+    desk.add("a", 120, 160);
+    desk.add("near", 121);
+    desk.choose("near", Crossfade, 8);
+    desk.turns();
+    REQUIRE_FALSE(desk.room->move(desk.entry("a").id, desk.entry("p").id));
+    desk.turns();
+    REQUIRE(desk.order() == "p a far near");
+    desk.playAt(desk.songs()[0].end + 5 * rate);
+    const auto suggestion = desk.room->state().suggestion;
+    REQUIRE(suggestion);
+    REQUIRE(suggestion->song.name == "near");
+    CHECK(suggestion->transition.type == Crossfade);
+    CHECK(suggestion->transition.beats == 8);
+
+    SECTION("Accepted, that is the one that plays")
+    {
+        REQUIRE_FALSE(desk.room->acceptSuggestion(suggestion->id));
+        CHECK(changeInto(desk, "near") == std::optional(Record{Crossfade, 8}));
+    }
+    SECTION("Without the choice, the same suggestion shows the one of the app")
+    {
+        REQUIRE(desk.bus.execute(SetChosenTransitionCommand{desk.entry("near").id}).ok);
+        desk.turns();
+        const auto now = desk.room->state().suggestion;
+        REQUIRE(now);
+        CHECK(now->id == suggestion->id);
+        CHECK(now->transition.type == BassSwap);
+        CHECK(now->transition.beats == 16);
+    }
+}
+} // namespace
