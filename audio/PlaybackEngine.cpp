@@ -109,6 +109,49 @@ PlaybackEngine::Impl::Workspace::~Workspace()
     folder.deleteRecursively();
 }
 
+struct PlaybackEngine::Impl::PoolCloser::ExitJob final : juce::ThreadPoolJob
+{
+    ExitJob() : ThreadPoolJob("Exit")
+    {
+    }
+    JobStatus runJob() override
+    {
+        // The pool checks this flag before taking another job, so each job gets a different worker.
+        worker = juce::Thread::getCurrentThread();
+        worker->signalThreadShouldExit();
+        return jobHasFinished;
+    }
+    juce::Thread *worker = nullptr;
+};
+
+PlaybackEngine::Impl::PoolCloser::PoolCloser(te::Engine &engine)
+    : jobs(engine.getBackgroundJobs()), exits(jobs.getPool().getNumThreads())
+{
+}
+
+PlaybackEngine::Impl::PoolCloser::~PoolCloser()
+{
+    // Cancel first: Tracktion jobs waiting for the message thread can then return.
+    jobs.stopAndDeleteAllRunningJobs();
+    auto &pool = jobs.getPool();
+    for (auto &job : exits)
+        pool.addJob(&job, false);
+
+    // A worker may have failed to start. Don't wait for each unclaimed job in turn.
+    for (auto &job : exits)
+        if (!pool.waitForJobToFinish(&job, 5000))
+            break;
+
+    for (auto &job : exits)
+    {
+        // Cancel unclaimed jobs and let any runJob already in progress finish writing worker.
+        pool.removeJob(&job, false, -1);
+        // JUCE's pool destructor kills a worker after 500 ms, possibly inside the Windows loader lock (#327).
+        if (job.worker)
+            job.worker->waitForThreadToExit();
+    }
+}
+
 PlaybackEngine::Impl::Impl(ResolvePath fn, int size, FindStretched finder)
     : resolve(std::move(fn)), findStretched(std::move(finder)), block(size),
       engine(std::make_unique<Settings>(workspace.folder), nullptr, std::make_unique<Behaviour>(transport)),

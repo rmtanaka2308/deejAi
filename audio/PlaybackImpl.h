@@ -68,6 +68,15 @@ struct PlaybackEngine::Impl
     std::map<SongAtSpeed, Source> stretched;
     std::map<juce::File, OpenFile> opened;
     tracktion::Engine engine;
+    // Destroyed after the edit and before the engine, which owns the pool and its threads.
+    struct PoolCloser
+    {
+        struct ExitJob;
+        tracktion::BackgroundJobManager &jobs;
+        std::vector<ExitJob> exits;
+        explicit PoolCloser(tracktion::Engine &);
+        ~PoolCloser();
+    } poolCloser{engine};
     tracktion::HostedAudioDeviceInterface &hosted;
     juce::MidiBuffer midi;
     MasterLimiter limiter;

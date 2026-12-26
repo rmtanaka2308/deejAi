@@ -2584,6 +2584,31 @@ TEST_CASE_METHOD(Fixture, "Incremental edits and rebuilds agree after command se
     CHECK(covered.size() == std::variant_size_v<Command>);
 }
 
+TEST_CASE("Closing the engine lets a slow pool thread finish exiting", "[lifetime]")
+{
+    juce::WaitableEvent started;
+    auto fixture = std::make_unique<TransportFixture>();
+    auto &pool = PlaybackTestAccess::get(fixture->engine).engine.getBackgroundJobs().getPool();
+    pool.addJob([&] {
+        // On Windows, killing a thread during TLS cleanup can strand the loader lock (#327).
+        struct SlowExit
+        {
+            ~SlowExit()
+            {
+                std::this_thread::sleep_for(std::chrono::milliseconds(1500));
+            }
+        };
+        [[maybe_unused]] thread_local SlowExit slowExit;
+        started.signal();
+        // Closing on the message thread must cancel a job waiting for that same thread.
+        te::callBlockingCatching([] {});
+    });
+    REQUIRE(started.wait(5000));
+    const auto start = std::chrono::steady_clock::now();
+    fixture.reset();
+    CHECK(std::chrono::steady_clock::now() - start < std::chrono::seconds(10));
+}
+
 TEST_CASE("Switching and closing projects releases edits, engines and workspaces", "[lifetime]")
 {
     juce::ScopedJuceInitialiser_GUI gui;
