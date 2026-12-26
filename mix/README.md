@@ -156,7 +156,7 @@ Para quando a próxima música muda ou sai da fila. Quem usa também apaga a fic
 - **Uma música fixada recua um lugar** quando a sugerida vem de trás dela.
 - **Sem nada tocando,** pode sugerir a música que abre a fila.
 
-A Sala ainda não usa esta conta. Votos ficam para a fase 2.
+A Sala usa esta conta em `room/Suggestions.*`, só para a próxima música. Votos ficam para a fase 2.
 
 ### Pesos
 

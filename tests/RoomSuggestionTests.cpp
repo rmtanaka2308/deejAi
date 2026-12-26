@@ -584,6 +584,7 @@ TEST_CASE("Undoing an accepted suggestion dismisses it", "[suggestions]")
     sala.settle();
     REQUIRE(sala.best() == "alike");
     CHECK(sala.suggested() == nothing);
+    REQUIRE(sala.undo().ok);
 
     sala.goTo(1, 20);
     sala.settle();
