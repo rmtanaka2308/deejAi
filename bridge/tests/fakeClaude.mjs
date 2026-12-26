@@ -3,6 +3,7 @@
 import { randomUUID } from 'node:crypto'
 import { existsSync, readFileSync, writeFileSync } from 'node:fs'
 import { createInterface } from 'node:readline'
+import { answerAlone, answerCheck, hasLogin } from './fakeCheckAnswers.mjs'
 import { startLingeringChild } from './lingeringChild.mjs'
 
 const args = process.argv.slice(2)
@@ -33,13 +34,20 @@ if (args[0] === 'auth' && args[1] === 'status') {
     process.stdout.write('Unexpected failure\n')
     process.exit(2)
   }
-  const loggedOut = process.env.FAKE_AGENT_AUTH === 'logged_out'
+  const byFolder = process.env.FAKE_AGENT_AUTH === 'by_folder'
+  const loggedOut = process.env.FAKE_AGENT_AUTH === 'logged_out' || (byFolder && !hasLogin(process.env.CLAUDE_CONFIG_DIR))
   writeJsonLine(
     loggedOut
       ? { loggedIn: false, authMethod: 'none' }
       : { loggedIn: true, authMethod: 'claude.ai' },
   )
   process.exit(loggedOut ? 1 : 0)
+}
+
+// One prompt from the command line, without the bridge.
+if (args[0] === '-p') {
+  process.stdout.write(`${answerAlone(args.at(-1), 'CLAUDE.md')}\n`)
+  process.exit(0)
 }
 
 // ${VAR} is replaced by the variable's value, or by nothing when its name is a credential's, such as
@@ -265,6 +273,22 @@ rl.on('line', line => {
 
   const mode = process.env.FAKE_AGENT_MODE ?? 'tool'
   const text = String(msg.message?.content ?? '')
+  if (mode === 'check' || mode === 'check_unisolated') {
+    void (async () => {
+      const { label, pieces, waits, tool } = answerCheck(text, mode === 'check_unisolated')
+      const id = randomUUID()
+      if (label) {
+        emitAssistant([{ type: 'tool_use', id, name: 'mcp__deejai__ping_mix', input: { label } }])
+        const { content, isError } = (await callTestTool(label)).result
+        emitUser([{ type: 'tool_result', tool_use_id: id, content, is_error: isError }])
+      }
+      if (tool) emitAssistant([{ type: 'tool_use', id, name: tool.claude, input: {} }])
+      if (waits) pendingAbortReason = 'aborted_streaming'
+      pieces.forEach(emitText)
+      if (!waits) emitResult({ subtype: 'success', is_error: false, result: pieces.join(''), terminal_reason: 'completed' })
+    })()
+    return
+  }
   if (mode === 'not_logged_in') {
     emitApiError('Not logged in · Please run /login', 'authentication_failed', null)
     return
