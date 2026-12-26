@@ -342,6 +342,14 @@ struct SetQueueFixedCommand
     bool fixed = false;
 };
 
+struct SetChosenTransitionCommand
+{
+    // The song that comes in.
+    Id entryId;
+    // Its `previousEntryId` must be right before the entry. Without it, the app goes back to choosing.
+    std::optional<ChosenTransition> chosenTransition = std::nullopt;
+};
+
 // Tempo commands
 struct SetProjectTempoCommand
 {
@@ -354,15 +362,14 @@ struct SetTimeSignatureCommand
     int denominator = 4;
 };
 
-using Command =
-    std::variant<AddTrackCommand, RemoveTrackCommand, RenameTrackCommand, ReorderTrackCommand, ImportMediaCommand,
-                 CreateClipCommand, MoveClipCommand, SplitClipCommand, TrimClipCommand, DuplicateClipCommand,
-                 DeleteClipCommand, SetClipFadesCommand, SetClipSpeedCommand, SetVolumeCommand, SetPanCommand,
-                 SetMuteCommand, SetSoloCommand, AddBusCommand, RemoveBusCommand, RouteTrackCommand, RouteBusCommand,
-                 AddEffectCommand, RemoveEffectCommand, ReorderEffectCommand, SetEffectParamsCommand,
-                 AddAutomationPointsCommand, ClearAutomationCommand, SetTransitionInfoCommand,
-                 RemoveTransitionInfoCommand, AddToQueueCommand, MoveInQueueCommand, RemoveFromQueueCommand,
-                 LinkQueueEntryCommand, SetQueueFixedCommand, SetProjectTempoCommand, SetTimeSignatureCommand>;
+using Command = std::variant<
+    AddTrackCommand, RemoveTrackCommand, RenameTrackCommand, ReorderTrackCommand, ImportMediaCommand, CreateClipCommand,
+    MoveClipCommand, SplitClipCommand, TrimClipCommand, DuplicateClipCommand, DeleteClipCommand, SetClipFadesCommand,
+    SetClipSpeedCommand, SetVolumeCommand, SetPanCommand, SetMuteCommand, SetSoloCommand, AddBusCommand,
+    RemoveBusCommand, RouteTrackCommand, RouteBusCommand, AddEffectCommand, RemoveEffectCommand, ReorderEffectCommand,
+    SetEffectParamsCommand, AddAutomationPointsCommand, ClearAutomationCommand, SetTransitionInfoCommand,
+    RemoveTransitionInfoCommand, AddToQueueCommand, MoveInQueueCommand, RemoveFromQueueCommand, LinkQueueEntryCommand,
+    SetQueueFixedCommand, SetChosenTransitionCommand, SetProjectTempoCommand, SetTimeSignatureCommand>;
 
 inline std::string_view commandName(const Command &command) noexcept
 {
@@ -437,6 +444,8 @@ inline std::string_view commandName(const Command &command) noexcept
                 return "link_queue_entry";
             else if constexpr (std::is_same_v<T, SetQueueFixedCommand>)
                 return "set_queue_fixed";
+            else if constexpr (std::is_same_v<T, SetChosenTransitionCommand>)
+                return "set_chosen_transition";
             else if constexpr (std::is_same_v<T, SetProjectTempoCommand>)
                 return "set_project_tempo";
             else if constexpr (std::is_same_v<T, SetTimeSignatureCommand>)

@@ -131,12 +131,15 @@ Cada entrada tem:
 | `fixed` | Se a pessoa escolheu este lugar. A ordem automática não mexe em uma música fixa |
 | `mediaId` | A mídia. Falta enquanto o arquivo não foi lido |
 | `clipId` | O clipe que toca a música. Falta enquanto ela não está na mixagem |
+| `chosenTransition` | A transição que a pessoa escolheu para a entrada desta música: `type`, `beats` e `previousEntryId`. Falta enquanto o app escolhe sozinho |
 
 - `add_to_queue` recebe `id` e `fileName` e põe a música no fim.
 - `move_in_queue` põe a entrada logo depois de `afterId` ou, sem ele, no começo. A música fica fixa, porque foi a pessoa que escolheu o lugar. Quem ordena a fila sozinho envia `"fixed":false`.
 - `set_queue_fixed` fixa ou solta a música sem tirá-la do lugar.
 - `link_queue_entry` liga a entrada a `mediaId` e, se vier, a `clipId`. O que não veio deixa de valer: sem `clipId`, a entrada fica sem clipe. Ligar de novo troca a ligação. O clipe precisa tocar essa mídia, e cada clipe é de uma entrada só. O contrário é recusado com `InvalidValue`.
 - `remove_from_queue` tira só a entrada. O clipe continua na mixagem.
+- `set_chosen_transition` guarda a escolha em `entryId`, a música que entra, ou a troca ([ADR 0013](../docs/adr/0013-escolha-de-transicao.md)). Sem `chosenTransition`, apaga a escolha. `beats` segue as regras de `lengthBeats` da ficha, e `previousEntryId` precisa ser a entrada logo antes. O contrário é recusado com `InvalidValue`. **Por enquanto**, a Sala ainda não usa a escolha ao montar a mixagem.
+- Se as duas músicas se separarem, a escolha fica guardada e volta a valer quando elas se juntarem. Tirar da fila a música de `previousEntryId` apaga no mesmo passo as escolhas feitas para ela, e as entradas que as perderam vêm em `changes.queue`.
 - Apagar o clipe, sozinho ou com a faixa, tira a entrada no mesmo passo. Se ela ficasse, a Sala montaria de novo o que a pessoa acabou de apagar. Para trocar o clipe de uma música e mantê-la na fila, envie antes `link_queue_entry` sem `clipId`, no mesmo grupo. A Sala monta de novo a entrada que continuar sem clipe.
 - Ao dividir um clipe, a entrada fica com a parte esquerda. **Por enquanto**, apagar essa parte tira a música da fila, embora a direita continue tocando. Isso fica para quando o Estúdio existir.
 - No retrato, `queue` só aparece quando há alguma música. O evento de mudança traz em `changes.queue` só as entradas criadas, mudadas ou movidas, e em `changes.removed` as que saíram.

@@ -14,4 +14,6 @@ const char *transitionTypeName(TransitionType type);
 TransitionType decodeTransitionType(const Json &value);
 // Nothing when the object does not have the field.
 std::optional<Id> optionalId(const Json &object, const char *field);
+// The `chosenTransition` of a queue entry or of a command, which may be absent.
+std::optional<ChosenTransition> decodeChosenTransition(const Json &object);
 } // namespace deejai::wire

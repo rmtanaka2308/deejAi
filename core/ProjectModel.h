@@ -171,6 +171,19 @@ struct Transition
     bool operator==(const Transition &) const = default;
 };
 
+// The transition that the person chose for two songs in a row (ADR 0013). It only counts while the entry right before
+// is `previousEntryId`. Otherwise it waits, in case the two songs meet again.
+struct ChosenTransition
+{
+    TransitionType type = TransitionType::Cut;
+    // For how many beats of the outgoing song both sound, with the rules of Transition::lengthBeats.
+    double beats = 0.0;
+    // Always another entry of the queue.
+    Id previousEntryId;
+
+    bool operator==(const ChosenTransition &) const = default;
+};
+
 // A song of the Sala (ADR 0010), from the moment when the person chooses the file. The queue has all of them in the
 // order in which they play, also the ones already heard. Which one plays now comes from the playback position.
 struct QueueEntry
@@ -186,6 +199,8 @@ struct QueueEntry
     // The part of the mix that plays it, always from the same media. Absent while the song is not in the mix. At most
     // one entry has each clip.
     std::optional<Id> clipId{};
+    // How this song comes in. Absent while the app chooses.
+    std::optional<ChosenTransition> chosenTransition{};
 
     bool operator==(const QueueEntry &) const = default;
 };

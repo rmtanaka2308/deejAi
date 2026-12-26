@@ -471,6 +471,15 @@ export type SetQueueFixedCommand = {
   fixed: boolean
 }
 
+/** Keeps the transition that the person chose into a song of the queue, in place of the one before. It does not change the mix. */
+export type SetChosenTransitionCommand = {
+  kind: "set_chosen_transition"
+  /** Id of the queue entry of the song that comes in. */
+  entryId: string
+  /** The choice. Its `previousEntryId` must be right before the entry. Without it, the choice is erased and the app chooses again. */
+  chosenTransition?: ChosenTransition
+}
+
 /** Sets the tempo of the project. Clips stay on their beats and keep their own speed, so gaps or overlaps may appear. */
 export type SetProjectTempoCommand = {
   kind: "set_project_tempo"
@@ -488,7 +497,7 @@ export type SetTimeSignatureCommand = {
 }
 
 /** An edit of the project. Each one can be undone. */
-export type Command = AddTrackCommand | RemoveTrackCommand | RenameTrackCommand | ReorderTrackCommand | ImportMediaCommand | CreateClipCommand | MoveClipCommand | SplitClipCommand | TrimClipCommand | DuplicateClipCommand | DeleteClipCommand | SetClipFadesCommand | SetClipSpeedCommand | SetVolumeCommand | SetPanCommand | SetMuteCommand | SetSoloCommand | AddBusCommand | RemoveBusCommand | RouteTrackCommand | RouteBusCommand | AddEffectCommand | RemoveEffectCommand | ReorderEffectCommand | SetEffectParamsCommand | AddAutomationPointsCommand | ClearAutomationCommand | SetTransitionInfoCommand | RemoveTransitionInfoCommand | AddToQueueCommand | MoveInQueueCommand | RemoveFromQueueCommand | LinkQueueEntryCommand | SetQueueFixedCommand | SetProjectTempoCommand | SetTimeSignatureCommand
+export type Command = AddTrackCommand | RemoveTrackCommand | RenameTrackCommand | ReorderTrackCommand | ImportMediaCommand | CreateClipCommand | MoveClipCommand | SplitClipCommand | TrimClipCommand | DuplicateClipCommand | DeleteClipCommand | SetClipFadesCommand | SetClipSpeedCommand | SetVolumeCommand | SetPanCommand | SetMuteCommand | SetSoloCommand | AddBusCommand | RemoveBusCommand | RouteTrackCommand | RouteBusCommand | AddEffectCommand | RemoveEffectCommand | ReorderEffectCommand | SetEffectParamsCommand | AddAutomationPointsCommand | ClearAutomationCommand | SetTransitionInfoCommand | RemoveTransitionInfoCommand | AddToQueueCommand | MoveInQueueCommand | RemoveFromQueueCommand | LinkQueueEntryCommand | SetQueueFixedCommand | SetChosenTransitionCommand | SetProjectTempoCommand | SetTimeSignatureCommand
 
 /** Runs one command, as one undo step. */
 export type ExecuteRequest = {
@@ -1021,6 +1030,16 @@ export type Transition = {
   lengthBeats: number
 }
 
+/** The transition that the person chose for two songs in a row of the queue. It only counts while the two are together. */
+export type ChosenTransition = {
+  /** How the first song gives way to the second. */
+  type: TransitionType
+  /** For how many beats of the outgoing song both sound: 0 in a `cut`; 2, 4 or 8 in a `fade`; more than 0 in the others. */
+  beats: number
+  /** Id of the queue entry of the song that goes out. */
+  previousEntryId: string
+}
+
 /** A place in the queue of the Sala. The songs that already played stay there. */
 export type QueueEntry = {
   /** Id of the place in the queue, not of the song, which can be there twice. */
@@ -1033,6 +1052,8 @@ export type QueueEntry = {
   mediaId?: string
   /** Id of the clip that plays the song. Absent while it is not in the mix. */
   clipId?: string
+  /** How this song comes in. Absent while the app chooses. */
+  chosenTransition?: ChosenTransition
 }
 
 /** The whole project. */

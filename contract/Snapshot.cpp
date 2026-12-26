@@ -149,6 +149,10 @@ Object item(const QueueEntry &q)
         entry.emplace("mediaId", *q.mediaId);
     if (q.clipId)
         entry.emplace("clipId", *q.clipId);
+    if (const auto &choice = q.chosenTransition)
+        entry.emplace("chosenTransition", Object{{"type", transitionTypeName(choice->type)},
+                                                 {"beats", choice->beats},
+                                                 {"previousEntryId", choice->previousEntryId}});
     return entry;
 }
 Object item(const Tempo &t)
@@ -246,6 +250,15 @@ TransitionType decodeTransitionType(const Json &value)
 std::optional<Id> optionalId(const Json &object, const char *field)
 {
     return object.has(field) ? std::optional(object[field].str()) : std::nullopt;
+}
+
+std::optional<ChosenTransition> decodeChosenTransition(const Json &object)
+{
+    if (!object.has("chosenTransition"))
+        return std::nullopt;
+    const auto &choice = object["chosenTransition"];
+    return ChosenTransition{decodeTransitionType(choice["type"]), choice["beats"].number(),
+                            choice["previousEntryId"].str()};
 }
 
 Json changes(const ProjectChanges &c)
@@ -350,7 +363,7 @@ ProjectSnapshot decodeSnapshot(const Json &value)
     if (value.has("queue"))
         for (const auto &q : value["queue"].array())
             p.queue.push_back({q["id"].str(), q["fileName"].str(), q["fixed"].boolean(), optionalId(q, "mediaId"),
-                               optionalId(q, "clipId")});
+                               optionalId(q, "clipId"), decodeChosenTransition(q)});
 
     return p;
 }

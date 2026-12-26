@@ -501,24 +501,25 @@ bool validateClipFades(double fadeInBeats, double fadeOutBeats, const HeardRange
     return true;
 }
 
-std::optional<CommandError> validateTransitionLength(TransitionType type, double lengthBeats)
+// `field` starts the message, because the contract finds there which field is wrong.
+std::optional<CommandError> validateTransitionLength(TransitionType type, double lengthBeats,
+                                                     const std::string &field = "lengthBeats")
 {
-    const auto fail = [](const char *message) { return CommandError{ErrorCode::InvalidValue, message}; };
+    const auto fail = [&](const char *problem) { return CommandError{ErrorCode::InvalidValue, field + problem}; };
     if (!std::isfinite(lengthBeats))
-        return fail("lengthBeats must be a finite number");
+        return fail(" must be a finite number");
     // What counts is the value that would be stored.
     const auto beats = quantizeDouble(lengthBeats);
     switch (type)
     {
     case TransitionType::Cut:
-        return beats == 0.0 ? std::nullopt : std::optional(fail("lengthBeats must be 0 in a cut"));
+        return beats == 0.0 ? std::nullopt : std::optional(fail(" must be 0 in a cut"));
     case TransitionType::Fade:
-        return beats == 2.0 || beats == 4.0 || beats == 8.0
-                   ? std::nullopt
-                   : std::optional(fail("lengthBeats must be 2, 4 or 8 in a fade"));
+        return beats == 2.0 || beats == 4.0 || beats == 8.0 ? std::nullopt
+                                                            : std::optional(fail(" must be 2, 4 or 8 in a fade"));
     case TransitionType::Crossfade:
     case TransitionType::BassSwap:
-        return beats > 0.0 ? std::nullopt : std::optional(fail("lengthBeats must be greater than 0"));
+        return beats > 0.0 ? std::nullopt : std::optional(fail(" must be greater than 0"));
     }
     return CommandError{ErrorCode::InvalidValue, "type is unknown"};
 }
@@ -650,6 +651,22 @@ std::optional<CommandError> validateQueueLink(const std::optional<Id> &mediaId, 
     return std::nullopt;
 }
 
+// Everything but whether the two entries are neighbours, because a saved choice may be waiting for that. `isQueued`
+// takes the id of an entry. Every message starts with the field of the command.
+template <class IsQueued>
+std::optional<CommandError> validateChosenTransition(const Id &entryId, const ChosenTransition &choice,
+                                                     IsQueued isQueued)
+{
+    if (!isValidUuid(choice.previousEntryId))
+        return CommandError{ErrorCode::InvalidId,
+                            "chosenTransition needs a canonical lowercase UUID in previousEntryId"};
+    if (!isQueued(choice.previousEntryId))
+        return CommandError{ErrorCode::NotFound, "chosenTransition has a previousEntryId that is not in the queue"};
+    if (choice.previousEntryId == entryId)
+        return CommandError{ErrorCode::InvalidValue, "chosenTransition needs another entry in previousEntryId"};
+    return validateTransitionLength(choice.type, choice.beats, "chosenTransition beats");
+}
+
 struct QueuePlace
 {
     juce::ValueTree entry;
@@ -668,14 +685,28 @@ QueuePlace findQueueEntry(const juce::ValueTree &root, const Id &id, const std::
     return place;
 }
 
+// Call it after the entry left. No choice may be for an entry that the queue does not have (ADR 0013). More than one
+// song may have a choice for the same entry, because a choice waits while the two are apart.
+void clearChoicesFor(const juce::ValueTree &root, juce::UndoManager *um, const Id &previousEntryId,
+                     std::vector<Id> &affectedIds)
+{
+    for (auto entry : root.getChildWithName(kQueue))
+        if (readOptionalId(entry, kPreviousEntryId) == previousEntryId)
+        {
+            writeChosenTransition(entry, std::nullopt, um);
+            affectedIds.push_back(toStdString(entry[kId]));
+        }
+}
+
 // Without its clip, the song is no longer in the mix, so it leaves the queue too. Otherwise the Sala would put back
 // what the person has just deleted. Takes the entries of the clips that `isLeaving` accepts, by id, in the same undo
-// step, and adds them to `affectedIds`.
+// step, and adds them to `affectedIds`, with the ones that lose the transition chosen for them.
 template <class IsLeaving>
 void removeQueueEntries(const juce::ValueTree &root, juce::UndoManager *um, IsLeaving isLeaving,
                         std::vector<Id> &affectedIds)
 {
     auto queue = root.getChildWithName(kQueue);
+    std::vector<Id> gone;
     for (int i = queue.getNumChildren(); --i >= 0;)
     {
         const auto entry = readQueueEntry(queue.getChild(i));
@@ -683,7 +714,10 @@ void removeQueueEntries(const juce::ValueTree &root, juce::UndoManager *um, IsLe
             continue;
         queue.removeChild(i, um);
         affectedIds.push_back(entry.id);
+        gone.push_back(entry.id);
     }
+    for (const auto &id : gone)
+        clearChoicesFor(root, um, id, affectedIds);
 }
 
 bool createsBusCycle(const juce::ValueTree &buses, const Id &sourceBusId, const Id &destinationId)
@@ -1695,7 +1729,9 @@ ExecutionOutcome execute(juce::ValueTree &root, juce::UndoManager *um, const Rem
 
     notifyMutate(beforeMutate);
     root.getChildWithName(kQueue).removeChild(place.index, um);
-    return ExecutionOutcome::mutated({cmd.entryId});
+    std::vector<Id> affectedIds{cmd.entryId};
+    clearChoicesFor(root, um, cmd.entryId, affectedIds);
+    return ExecutionOutcome::mutated(std::move(affectedIds));
 }
 
 ExecutionOutcome execute(juce::ValueTree &root, juce::UndoManager *um, const LinkQueueEntryCommand &cmd,
@@ -1733,6 +1769,32 @@ ExecutionOutcome execute(juce::ValueTree &root, juce::UndoManager *um, const Set
 
     notifyMutate(beforeMutate);
     entry.setProperty(kFixed, cmd.fixed, um);
+    return ExecutionOutcome::mutated({cmd.entryId});
+}
+
+ExecutionOutcome execute(juce::ValueTree &root, juce::UndoManager *um, const SetChosenTransitionCommand &cmd,
+                         const BeforeMutate &beforeMutate)
+{
+    auto place = findQueueEntry(root, cmd.entryId, "entryId");
+    auto choice = cmd.chosenTransition;
+    if (!place.error && choice)
+    {
+        choice->beats = quantizeDouble(choice->beats);
+        const auto queue = root.getChildWithName(kQueue);
+        place.error = validateChosenTransition(cmd.entryId, *choice,
+                                               [&](const Id &id) { return findChildById(queue, id).isValid(); });
+        // Without an entry before, the id read here is empty.
+        if (!place.error && toStdString(queue.getChild(place.index - 1)[kId]) != choice->previousEntryId)
+            place.error = CommandError{ErrorCode::InvalidValue,
+                                       "chosenTransition needs the entry right before this one in previousEntryId"};
+    }
+    if (place.error)
+        return ExecutionOutcome::failure(place.error->code, std::move(place.error->message));
+    if (readChosenTransition(place.entry) == choice)
+        return ExecutionOutcome::noOp();
+
+    notifyMutate(beforeMutate);
+    writeChosenTransition(place.entry, choice, um);
     return ExecutionOutcome::mutated({cmd.entryId});
 }
 
@@ -2017,7 +2079,10 @@ std::optional<CommandError> validateProjectSnapshot(const ProjectSnapshot &snaps
             return CommandError{err->code, "Transition " + transition.id + ": " + err->message};
     }
 
-    std::unordered_set<std::string_view> queuedClips;
+    // A choice may be for an entry that is further ahead in the queue.
+    std::unordered_set<std::string_view> queued, queuedClips;
+    for (const auto &entry : snapshot.queue)
+        queued.insert(entry.id);
     for (const auto &entry : snapshot.queue)
     {
         auto err = registerUniqueId(entry.id, "id");
@@ -2031,6 +2096,9 @@ std::optional<CommandError> validateProjectSnapshot(const ProjectSnapshot &snaps
                     return clip == mediaOfClip.end() ? std::nullopt : std::optional<Id>(clip->second);
                 },
                 [&](const Id &clipId) { return !queuedClips.insert(clipId).second; });
+        if (!err && entry.chosenTransition)
+            err = validateChosenTransition(entry.id, *entry.chosenTransition,
+                                           [&](const Id &id) { return queued.contains(id); });
         if (err)
             return CommandError{err->code, "Queue entry " + entry.id + ": " + err->message};
     }

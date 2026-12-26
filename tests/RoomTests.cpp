@@ -3892,6 +3892,33 @@ TEST_CASE("A file that does not open leaves the queue during a request that name
     }
 }
 
+TEST_CASE("A transition chosen for a file that does not open leaves with it, and is no conflict", "[room][refusal]")
+{
+    Sala sala;
+    const auto broken = sala.folder.getChildFile("broken.wav");
+    REQUIRE(broken.replaceWithText("not audio"));
+    sala.add({sala.song("a.wav", 0.5f, 20), sala.song("b.wav", 0.2f, 7), sala.song("c.wav", 0.35f, 7)}, 3);
+    sala.hold = true;
+    sala.room->add({broken.getFullPathName().toStdString()});
+    REQUIRE_FALSE(sala.room->move(sala.id("broken"), std::nullopt));
+    REQUIRE(sala.bus
+                .execute(SetChosenTransitionCommand{sala.id("b"),
+                                                    ChosenTransition{TransitionType::Fade, 4, sala.id("broken")}})
+                .ok);
+    sala.play();
+    Request request{sala, fitOf(sala)};
+    REQUIRE_FALSE(request.remove("broken"));
+    REQUIRE_FALSE(request.move("b", request.song("c")));
+    sala.hold = false;
+    REQUIRE(sala.waitUntil([&] { return sala.next() == Names{"b", "c"}; }));
+    REQUIRE_FALSE(sala.bus.snapshot().queue.at(1).chosenTransition);
+
+    const auto answer = request.apply();
+    CHECK(answer.conflicts.empty());
+    REQUIRE(answer.outcome == Outcome::Applied);
+    REQUIRE(sala.next() == Names{"c", "b"});
+}
+
 TEST_CASE("When one song of a request already started, the person may still have the rest", "[room][refusal]")
 {
     Sala sala;

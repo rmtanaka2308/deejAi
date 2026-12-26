@@ -829,6 +829,78 @@ TEST_CASE("An invalid queue command is refused, says which field is wrong and ch
     refuse("link_queue_entry", link(media, taken), "InvalidValue", "command.clipId");
 }
 
+TEST_CASE("A chosen transition goes through the contract, and an invalid one says which field is wrong",
+          "[queue][choice]")
+{
+    CommandBus bus;
+    const auto a = generateId(), b = generateId(), c = generateId();
+    REQUIRE(bus.executeGroup("Setup", {AddToQueueCommand{a, "a.mp3"}, AddToQueueCommand{b, "b.mp3"},
+                                       AddToQueueCommand{c, "c.mp3"}})
+                .ok);
+    std::string text;
+    bus.addObserver([&](const ChangeEvent &change) { text = encodeChange(bus, change); });
+    // What the last event says about the queue, and the entry in a new reading of the project.
+    const auto told = [&] {
+        const auto event = parse(text);
+        INFO(text);
+        validate(event, definitions()["ChangeEvent"]);
+        return encode(event["changes"]["queue"]);
+    };
+    const auto read = [&](std::size_t index) {
+        const auto project = success(bus, R"({"op":"readProject"})")["project"];
+        validate(project, definitions()["ProjectSnapshot"]);
+        return encode(project["queue"].array().at(index));
+    };
+    const auto choose = [&](const Id &entry, Json type, Json beats, const Id &previous) {
+        return Object{{"kind", "set_chosen_transition"},
+                      {"entryId", entry},
+                      {"chosenTransition",
+                       Object{{"type", std::move(type)}, {"beats", std::move(beats)}, {"previousEntryId", previous}}}};
+    };
+    const Object plain{{"id", b}, {"fileName", "b.mp3"}, {"fixed", false}};
+    for (const auto &[type, beats] :
+         {std::pair{"bassSwap", 32.0}, std::pair{"crossfade", 6.2}, std::pair{"fade", 8.0}, std::pair{"cut", 0.0}})
+    {
+        auto entry = plain;
+        entry.emplace("chosenTransition", Object{{"type", type}, {"beats", beats}, {"previousEntryId", a}});
+        success(bus, execute(choose(b, type, beats, a)));
+        CHECK(read(1) == encode(entry));
+        CHECK(told() == encode(Array{Object{{"index", 1}, {"item", entry}}}));
+    }
+
+    const std::string field = "command.chosenTransition";
+    const auto refuse = [&](const Object &command, const char *code, const std::string &path) {
+        CAPTURE(encode(command));
+        rejected(bus, execute(command), code, path);
+    };
+    refuse(choose("song", "cut", 0, a), "InvalidId", "command.entryId");
+    refuse(choose(generateId(), "cut", 0, a), "NotFound", "command.entryId");
+    // The model only says that the choice is wrong. The shape of it is checked field by field.
+    refuse(choose(b, "cut", 0, "song"), "InvalidId", field);
+    refuse(choose(b, "cut", 0, generateId()), "NotFound", field);
+    refuse(choose(b, "cut", 0, b), "InvalidValue", field);
+    refuse(choose(c, "cut", 0, a), "InvalidValue", field);
+    refuse(choose(b, "cut", 4, a), "InvalidValue", field);
+    refuse(choose(b, "fade", 3, a), "InvalidValue", field);
+    refuse(choose(b, 1, 0, a), "WrongType", field + ".type");
+    refuse(choose(b, "cut", "0", a), "WrongType", field + ".beats");
+    for (const auto *key : {"type", "beats", "previousEntryId"})
+    {
+        auto command = choose(b, "cut", 0, a);
+        auto choice = command["chosenTransition"].object();
+        choice.erase(key);
+        command["chosenTransition"] = choice;
+        refuse(command, "MissingField", field + "." + key);
+    }
+
+    // The song that leaves is in `removed`, and the one that lost its choice arrives without it.
+    success(bus, execute({{"kind", "remove_from_queue"}, {"entryId", a}}));
+    CHECK(told() == encode(Array{Object{{"index", 0}, {"item", plain}}}));
+    success(bus, R"({"op":"undo"})");
+    success(bus, execute({{"kind", "set_chosen_transition"}, {"entryId", b}}));
+    CHECK(read(1) == encode(plain));
+}
+
 TEST_CASE("Every wire edit matches the typed edit, including undo and redo")
 {
     auto a = generateId(), b = generateId(), media = generateId(), clip = generateId(), copy = generateId(),
@@ -885,6 +957,10 @@ TEST_CASE("Every wire edit matches the typed edit, including undo and redo")
         {LinkQueueEntryCommand{song, media}, {{"entryId", song}, {"mediaId", media}}},
         {LinkQueueEntryCommand{song, media, copy}, {{"entryId", song}, {"mediaId", media}, {"clipId", copy}}},
         {MoveInQueueCommand{song, other}, {{"entryId", song}, {"afterId", other}}},
+        {SetChosenTransitionCommand{song, ChosenTransition{TransitionType::Crossfade, 16.5, other}},
+         {{"entryId", song},
+          {"chosenTransition", Object{{"type", "crossfade"}, {"beats", 16.5}, {"previousEntryId", other}}}}},
+        {SetChosenTransitionCommand{song}, {{"entryId", song}}},
         {MoveInQueueCommand{song, std::nullopt, false}, {{"entryId", song}, {"fixed", false}}},
         {SetQueueFixedCommand{other, true}, {{"entryId", other}, {"fixed", true}}},
         {RemoveFromQueueCommand{other}, {{"entryId", other}}},
@@ -921,7 +997,8 @@ TEST_CASE("Every wire edit matches the typed edit, including undo and redo")
     const std::set<std::pair<std::string, std::string>> optional{{"duplicate_clip", "targetTrackId"},
                                                                  {"link_queue_entry", "clipId"},
                                                                  {"move_in_queue", "afterId"},
-                                                                 {"move_in_queue", "fixed"}};
+                                                                 {"move_in_queue", "fixed"},
+                                                                 {"set_chosen_transition", "chosenTransition"}};
     std::set<std::string> covered;
     for (auto &[typed, fields] : steps)
     {

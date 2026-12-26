@@ -236,7 +236,7 @@ struct Randomizer
         const auto db = -static_cast<double>(below(48));
         // The kinds after the last one create, because removals would soon leave
         // little to edit.
-        switch (below(std::variant_size_v<Command> + 13))
+        switch (below(std::variant_size_v<Command> + 14))
         {
         case 0:
         case 33:
@@ -307,6 +307,7 @@ struct Randomizer
         case 30:
             return RemoveFromQueueCommand{one(project.queue)};
         case 31:
+        case 46:
             return SetQueueFixedCommand{one(project.queue), below(2) == 0};
         case 32:
         case 37:
@@ -323,6 +324,15 @@ struct Randomizer
             const bool changes = !project.transitions.empty() && below(3) == 0;
             const auto type = below(2) == 0 ? TransitionType::Crossfade : TransitionType::BassSwap;
             return SetTransitionInfoCommand{changes ? one(project.transitions) : id, type, clip.id, one(clips), 1 - db};
+        }
+        case 45: {
+            // Mostly a pair that is together, because the project refuses any other.
+            if (project.queue.size() < 2 || below(4) == 0)
+                return SetChosenTransitionCommand{one(project.queue)};
+            const auto place = 1 + below(project.queue.size() - 1);
+            return SetChosenTransitionCommand{
+                project.queue[place].id,
+                ChosenTransition{TransitionType::BassSwap, 1 - db, project.queue[place - 1].id}};
         }
         default:
             return CreateClipCommand{id, track, one(project.media), beat(), 0, 96000, 0, 0};
