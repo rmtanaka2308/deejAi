@@ -157,6 +157,24 @@ jobs:
             out/${{ matrix.dir }}/sdk
           key: windows-${{ matrix.config }}-cmake-deps-${{ hashFiles('cmake/Dependencies.cmake', 'CMakePresets.json', 'third_party/tracktion/CMakeLists.txt') }}
 
+      # JUCE and Tracktion already compiled: most of the build time, and they only change with the files in
+      # the key. Our own objects are never here, so our code is always compiled. There are no restore-keys, and
+      # Ninja still compares dates, commands and headers with its own records, so a doubt means compiling again.
+      - name: Restore compiled JUCE and Tracktion
+        id: libraries-cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            out/${{ matrix.dir }}/.ninja_log
+            out/${{ matrix.dir }}/.ninja_deps
+            out/${{ matrix.dir }}/CMakeFiles/deejai_juce_*.dir
+            out/${{ matrix.dir }}/deejai_juce_*.lib
+            out/${{ matrix.dir }}/third_party/tracktion/CMakeFiles/deejai_tracktion.dir
+            out/${{ matrix.dir }}/third_party/tracktion/deejai_tracktion.lib
+            out/${{ matrix.dir }}/tracktion_patched
+            out/${{ matrix.dir }}/tracktion_patched.stamp
+          key: windows-${{ matrix.config }}-libraries-${{ steps.vcpkg-path.outputs.image }}-${{ hashFiles('CMakeLists.txt', 'CMakePresets.json', 'build.cmd', 'cmake/**', 'third_party/**', 'vcpkg.json') }}
+
       - name: Ensure WebView2 Runtime is installed
         shell: pwsh
         run: |
@@ -210,6 +228,22 @@ jobs:
             !out/${{ matrix.dir }}/_deps/*-build
             out/${{ matrix.dir }}/sdk
           key: ${{ steps.cmake-deps-cache.outputs.cache-primary-key }}
+
+      # Only a job that compiled all of them saves them.
+      - name: Save compiled JUCE and Tracktion
+        if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/develop' && steps.libraries-cache.outputs.cache-hit != 'true' && hashFiles(format('out/{0}/third_party/tracktion/deejai_tracktion.lib', matrix.dir)) != '' }}
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            out/${{ matrix.dir }}/.ninja_log
+            out/${{ matrix.dir }}/.ninja_deps
+            out/${{ matrix.dir }}/CMakeFiles/deejai_juce_*.dir
+            out/${{ matrix.dir }}/deejai_juce_*.lib
+            out/${{ matrix.dir }}/third_party/tracktion/CMakeFiles/deejai_tracktion.dir
+            out/${{ matrix.dir }}/third_party/tracktion/deejai_tracktion.lib
+            out/${{ matrix.dir }}/tracktion_patched
+            out/${{ matrix.dir }}/tracktion_patched.stamp
+          key: ${{ steps.libraries-cache.outputs.cache-primary-key }}
 
       # These two run even after a failed test or a cancelled run, or the next run would build FFmpeg again.
       # CMake writes build.ninja last, so its presence means every vcpkg package was installed.
@@ -283,6 +317,9 @@ jobs:
           echo "VCPKG_DEFAULT_BINARY_CACHE=$cache_dir" >> "$GITHUB_ENV"
           # Set by the runner image. A new image may bring a new compiler, which changes every package.
           echo "image=${ImageVersion:-unknown}" >> "$GITHUB_OUTPUT"
+          # The compiled libraries also include headers from apt, whose dates Ninja cannot trust. Only the packages
+          # with headers and the compiler count, because the others are updated often and change nothing here.
+          echo "packages=$(dpkg-query -W '*-dev' 'clang*' | sha256sum | cut -c1-16)" >> "$GITHUB_OUTPUT"
 
       # An older cache is safe to start from: vcpkg only reuses a package whose hash of sources, port,
       # options and compiler matches, and builds the others.
@@ -306,6 +343,24 @@ jobs:
             out/ld/_deps
             !out/ld/_deps/*-build
           key: linux-debug-cmake-deps-${{ hashFiles('cmake/Dependencies.cmake', 'CMakePresets.json', 'third_party/tracktion/CMakeLists.txt') }}
+
+      # JUCE and Tracktion already compiled: most of the build time, and they only change with the files in
+      # the key. Our own objects are never here, so our code is always compiled. There are no restore-keys, and
+      # Ninja still compares dates, commands and headers with its own records, so a doubt means compiling again.
+      - name: Restore compiled JUCE and Tracktion
+        id: libraries-cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            out/ld/.ninja_log
+            out/ld/.ninja_deps
+            out/ld/CMakeFiles/deejai_juce_*.dir
+            out/ld/libdeejai_juce_*.a
+            out/ld/third_party/tracktion/CMakeFiles/deejai_tracktion.dir
+            out/ld/third_party/tracktion/libdeejai_tracktion.a
+            out/ld/tracktion_patched
+            out/ld/tracktion_patched.stamp
+          key: linux-debug-libraries-${{ steps.vcpkg-path.outputs.image }}-${{ steps.vcpkg-path.outputs.packages }}-${{ hashFiles('CMakeLists.txt', 'CMakePresets.json', 'build.cmd', 'cmake/**', 'third_party/**', 'vcpkg.json') }}
 
       - name: Configure
         shell: bash
@@ -339,6 +394,22 @@ jobs:
       - name: Build
         shell: bash
         run: cmake --build --preset linux-debug --parallel 4
+
+      # Only a job that compiled all of them saves them.
+      - name: Save compiled JUCE and Tracktion
+        if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/develop' && steps.libraries-cache.outputs.cache-hit != 'true' && hashFiles('out/ld/third_party/tracktion/libdeejai_tracktion.a') != '' }}
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            out/ld/.ninja_log
+            out/ld/.ninja_deps
+            out/ld/CMakeFiles/deejai_juce_*.dir
+            out/ld/libdeejai_juce_*.a
+            out/ld/third_party/tracktion/CMakeFiles/deejai_tracktion.dir
+            out/ld/third_party/tracktion/libdeejai_tracktion.a
+            out/ld/tracktion_patched
+            out/ld/tracktion_patched.stamp
+          key: ${{ steps.libraries-cache.outputs.cache-primary-key }}
 
       - name: Test
         shell: bash
