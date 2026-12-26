@@ -121,6 +121,7 @@ else
 fi
 start "Tipos gerados dos comandos" check_contract
 start "Limpeza do cache do vcpkg" bash scripts/prune-vcpkg-cache.test.sh
+start "Promoção para a main" bash scripts/promote-main.test.sh
 start "TypeScript da interface" npm --prefix ui exec tsc -- --noEmit -p ui
 start "TypeScript da ponte" npm --prefix ui exec tsc -- --noEmit -p bridge
 collect
