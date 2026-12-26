@@ -21,6 +21,7 @@
 #include <catch2/generators/catch_generators.hpp>
 #include <chrono>
 #include <cmath>
+#include <cstddef>
 #include <juce_audio_formats/juce_audio_formats.h>
 #include <map>
 #include <random>
@@ -517,7 +518,7 @@ struct Sala
     {
         return std::ranges::all_of(jobs->list(), &JobStatus::finished);
     }
-    auto started(JobKind kind) const
+    std::ptrdiff_t started(JobKind kind) const
     {
         const auto all = jobs->list();
         return std::ranges::count(all, kind, &JobStatus::kind);
