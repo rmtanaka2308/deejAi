@@ -3,6 +3,7 @@
 #include "ProjectModel.h"
 #include "Transport.h"
 #include <cstdint>
+#include <map>
 #include <optional>
 #include <string>
 #include <vector>
@@ -24,6 +25,17 @@ struct Song
     bool operator==(const Song &) const = default;
 };
 
+// How one song leads into the next one. The project has another Transition, which is a record.
+struct ShownTransition
+{
+    TransitionType type = TransitionType::Crossfade;
+    // Of the song that leaves, while both sound together. 0 in a Cut.
+    double beats = 0;
+    // The whole passage. Rounded, because it is only for reading.
+    double seconds = 0;
+    bool operator==(const ShownTransition &) const = default;
+};
+
 struct QueuedSong
 {
     Song song;
@@ -34,6 +46,8 @@ struct QueuedSong
     bool reading = false;
     // Why it cannot play right now, in any of the two ways. `blocked` is about moving and removing it.
     std::optional<std::string> playBlocked{};
+    // How the song right before it in the queue leads into it. Absent while one of the two is not in the mix.
+    std::optional<ShownTransition> transition{};
     bool operator==(const QueuedSong &) const = default;
 };
 
@@ -114,22 +128,45 @@ struct Notice
 // person accepts it.
 struct Suggestion
 {
-    // In here because the project has another Transition, which is a record.
-    struct Transition
-    {
-        TransitionType type = TransitionType::Crossfade;
-        // Of the song that plays, while both sound together.
-        double beats = 0;
-        // The whole passage. Rounded, because it is only for reading.
-        double seconds = 0;
-        bool operator==(const Transition &) const = default;
-    };
+    using Transition = ShownTransition;
     // Of the suggestion, and not of the song. It stays the same while the suggestion does.
     Id id;
     Song song;
     Transition transition;
     std::string reason;
     bool operator==(const Suggestion &) const = default;
+};
+
+// The transition into a song of the queue, while the person changes it (ADR 0013).
+struct TransitionEditor
+{
+    // What fits between the two songs, as in TransitionChoice of ui/room/state.ts.
+    struct Choice
+    {
+        struct Duration
+        {
+            double beats = 0, seconds = 0;
+            bool operator==(const Duration &) const = default;
+        };
+        // From the shortest to the longest. Empty for a Cut and for a blocked type.
+        std::vector<Duration> durations;
+        // The beats of the duration that this type starts with. Absent only when there are no durations.
+        std::optional<double> usual;
+        // Why there is no longer or shorter one, and why this type cannot be used.
+        std::optional<std::string> reason, blocked;
+        bool operator==(const Choice &) const = default;
+    };
+    // Of this opening, and so of these two songs. It stays the same when what fits between them changes.
+    Id id;
+    // The one that enters.
+    Id song;
+    // The name of the one that leaves.
+    std::string from;
+    // What plays if nobody changes anything. Its beats are exactly the ones of a duration in `choices`.
+    ShownTransition transition;
+    // Always the four types.
+    std::map<TransitionType, Choice> choices;
+    bool operator==(const TransitionEditor &) const = default;
 };
 
 struct State
@@ -153,6 +190,8 @@ struct State
     bool suggestionsOn = true;
     // Absent as soon as it no longer holds.
     std::optional<Suggestion> suggestion{};
+    // Absent as soon as its two songs are no longer one after the other, or the change between them starts.
+    std::optional<TransitionEditor> editor{};
     bool operator==(const State &) const = default;
 };
 

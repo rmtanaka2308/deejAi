@@ -101,6 +101,17 @@ class Room final : public Control
     void dismissSuggestion(const Id &suggestion) override;
     void setSuggestions(bool on) override;
 
+    // The transition into a song of the queue, changed by hand (RF-39, ADR 0013). They join Control when the page can
+    // ask for them. Until the rest of #29 (T3) is done, they only refuse.
+    //
+    // Opens State::editor for this song and the one right before it, in the place of the one that was open. While it is
+    // open, the app does not change the order of the queue by itself.
+    std::optional<CommandError> editTransition(const Id &song);
+    void cancelTransition();
+    // Both together, in one step of undo, and closes the editor. The transition that is already there is no step. An
+    // editor that is no longer open and a duration that no longer fits are refused.
+    std::optional<CommandError> applyTransition(const Id &editor, TransitionType type, double beats);
+
     // For the tools of the AI: what they cannot touch in the queue of a draft.
     Held held() const;
     // For DraftSession::Assembly: a request that only has commands of QueueEdits, and all that enters with it so that

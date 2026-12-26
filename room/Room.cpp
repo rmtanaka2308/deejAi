@@ -1864,6 +1864,18 @@ void Room::setSuggestions(bool on)
     impl_->suggestions.turn(on);
 }
 
+std::optional<CommandError> Room::editTransition(const Id &)
+{
+    return refused("Ainda não dá para mudar a transição.");
+}
+void Room::cancelTransition()
+{
+}
+std::optional<CommandError> Room::applyTransition(const Id &, TransitionType, double)
+{
+    return refused("Ainda não dá para mudar a transição.");
+}
+
 HistoryDecision Room::review(const ProjectSnapshot &, const ProjectSnapshot &proposed) const
 {
     return impl_->review(proposed);
