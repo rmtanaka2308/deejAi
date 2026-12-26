@@ -2893,6 +2893,44 @@ TEST_CASE("Discarding a session only declines copies written in that session and
     CHECK(session.bus().snapshot() == versions.copy);
 }
 
+TEST_CASE("Discarding an opened copy also declines older copies on disk", "[open][version]")
+{
+    Changing session;
+    const auto versions = session.saveAnotherWithNewerCopy("Outra");
+    const auto backupsDir = session.child("Outra/backups");
+    const auto savedTime = versions.savedFile.getLastModificationTime();
+
+    const auto c1File = backupsDir.getChildFile("autosave-20261220-100000-000.json");
+    const auto c2File = backupsDir.getChildFile("autosave-20261220-100100-000.json");
+    const auto c3File = backupsDir.getChildFile("autosave-20261220-100200-000.json");
+    REQUIRE(versions.copyFile.deleteFile());
+    REQUIRE(c1File.create());
+    REQUIRE(c2File.create());
+    REQUIRE(c3File.create());
+    REQUIRE(c1File.replaceWithText(versions.copyText, false, false, "\n"));
+    REQUIRE(c2File.replaceWithText(versions.copyText, false, false, "\n"));
+    REQUIRE(c3File.replaceWithText(versions.copyText, false, false, "\n"));
+    REQUIRE(c1File.setLastModificationTime(savedTime + juce::RelativeTime::minutes(1)));
+    REQUIRE(c2File.setLastModificationTime(savedTime + juce::RelativeTime::minutes(2)));
+    REQUIRE(c3File.setLastModificationTime(savedTime + juce::RelativeTime::minutes(3)));
+
+    session.toOpen = toPath(session.child("Outra"));
+
+    // Open C3 and discard without saving.
+    const auto opening = session.openUntilOffer();
+    session.chooseVersion("copy");
+    REQUIRE(session.endOf(opening)["ok"].boolean());
+    REQUIRE(session.change("newProject", "discard")["ok"].boolean());
+    session.project->waitForPendingOperations();
+
+    // Next open must not offer C2 or C1; it opens the saved version directly.
+    const auto reopened = session.request("openProject");
+    REQUIRE(session.endOf(reopened)["ok"].boolean());
+    CHECK_FALSE(session.saver->state().offer.has_value());
+    CHECK(session.bus().snapshot() == versions.saved);
+    CHECK(session.saver->state() == ProjectState{"Outra", false, false});
+}
+
 TEST_CASE("Declining copies does not touch another project placed at the same path", "[open][version]")
 {
     Changing session;

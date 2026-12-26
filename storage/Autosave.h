@@ -45,9 +45,10 @@ std::optional<BackupInfo> findNewerBackup(const std::filesystem::path &projectDi
 
 // Merges `autosaveFileNames` into the declined autosave set in `backupsDir` so
 // opening the project skips those exact autosaves without hiding other ones.
-// Keeps valid filenames already present in the marker, deduplicated and sorted.
-// Fails if `backupsDir` or the marker is a symlink/junction or if any name is
-// not a valid autosave filename.
+// Prunes the merged set to valid filenames that still exist as regular files
+// (not symlinks) in `backupsDir`, deduplicated and sorted (removing the marker
+// if none remain). Fails if `backupsDir` or the marker is a symlink/junction or
+// if any name is not a valid autosave filename.
 OperationResult declineAutosaves(const std::filesystem::path &backupsDir,
                                  const std::vector<std::string> &autosaveFileNames);
 

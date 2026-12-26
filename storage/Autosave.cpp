@@ -204,15 +204,8 @@ OperationResult declineAutosaves(const std::filesystem::path &backupsDir,
             {StorageErrorCode::IoError, pathToUtf8(backupsDir), "Failed to access backups/: " + ec.message()});
     }
     if (kind == EntryKind::NotFound)
-    {
-        std::error_code mkEc;
-        if (!createDirectorySingleLong(backupsDir, mkEc) && mkEc)
-        {
-            return OperationResult::failure({StorageErrorCode::IoError, pathToUtf8(backupsDir),
-                                             "Failed to create backups directory: " + mkEc.message()});
-        }
-    }
-    else if (kind != EntryKind::Directory)
+        return OperationResult::success();
+    if (kind != EntryKind::Directory)
     {
         return OperationResult::failure(
             {StorageErrorCode::IoError, pathToUtf8(backupsDir), "backups path exists and is not a directory"});
@@ -230,6 +223,16 @@ OperationResult declineAutosaves(const std::filesystem::path &backupsDir,
     merged.insert(merged.end(), autosaveFileNames.begin(), autosaveFileNames.end());
     std::sort(merged.begin(), merged.end());
     merged.erase(std::unique(merged.begin(), merged.end()), merged.end());
+    std::erase_if(merged, [&](const std::string &name) {
+        std::error_code entryEc;
+        return classifyEntryNoFollow(backupsDir / utf8ToPath(name), entryEc) != EntryKind::RegularFile || entryEc;
+    });
+
+    if (merged.empty())
+    {
+        clearDeclinedAutosave(backupsDir);
+        return OperationResult::success();
+    }
 
     std::string content;
     for (const auto &name : merged)

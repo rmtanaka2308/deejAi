@@ -737,7 +737,25 @@ struct LoadedProjectPayload
     std::optional<BackupInfo> newerBackup;
     std::optional<ValidatedBackup> validatedNewerBackup;
     std::vector<MissingMedia> newerBackupMissingMedia;
+    std::vector<std::string> newerBackupOlderCopies;
+    std::vector<std::string> openedBackupOlderCopies;
 };
+
+std::vector<std::string> findOlderBackups(const std::filesystem::path &backupsDir, const BackupInfo &reference,
+                                          const std::optional<std::filesystem::file_time_type> &savedLastWriteTime)
+{
+    std::vector<std::string> older;
+    for (const auto &backup : listAutosaveFiles(backupsDir))
+    {
+        if (savedLastWriteTime.has_value() && backup.lastWriteTime <= *savedLastWriteTime)
+            continue;
+        const bool isOlder = backup.lastWriteTime < reference.lastWriteTime ||
+                             (backup.lastWriteTime == reference.lastWriteTime && backup.fileName < reference.fileName);
+        if (isOlder)
+            older.push_back(backup.fileName);
+    }
+    return older;
+}
 
 // `binding` is null for a backup: the session keeps the folder it already has, and what it knows of projeto.json.
 LoadedProjectPayload loadProjectFromDisk(const std::filesystem::path &projectDir,
@@ -862,6 +880,22 @@ LoadedProjectPayload loadProjectFromDisk(const std::filesystem::path &projectDir
                 out.newerBackup = out.validatedNewerBackup->info;
                 out.newerBackupMissingMedia =
                     scanMissingMedia(projectDir, out.validatedNewerBackup->validated.snapshot());
+                out.newerBackupOlderCopies = findOlderBackups(projectDir / utf8ToPath(kBackupsDirName),
+                                                              out.validatedNewerBackup->info, out.savedLastWriteTime);
+            }
+        }
+        if (requireBackupConstraints)
+        {
+            std::error_code tsEc;
+            const auto backupTime = lastWriteTimeLong(jsonFilePath, tsEc);
+            const auto maybeName = tryPathToUtf8(jsonFilePath.filename());
+            if (backupTime.has_value() && maybeName.has_value())
+            {
+                std::error_code projEc;
+                const auto projectTime = lastWriteTimeLong(projectDir / utf8ToPath(kProjectFileName), projEc);
+                const BackupInfo openedInfo{jsonFilePath, *maybeName, *backupTime};
+                out.openedBackupOlderCopies =
+                    findOlderBackups(projectDir / utf8ToPath(kBackupsDirName), openedInfo, projectTime);
             }
         }
         if (cleanAbandonedTemps)
@@ -1260,10 +1294,12 @@ struct ProjectSession::Impl
     struct SessionCopy
     {
         std::string fileName;
+        std::uint64_t revision = 0;
         std::shared_ptr<bool> written;
     };
-    // Copies written or opened in this session. Earlier copies passed over to open the saved version are not here, so
-    // they continue to be offered until the user saves. `written` is set on the FIFO I/O worker thread.
+    // Copies written in this session, plus any opened backup and older backups superseded by it. Earlier copies passed
+    // over to open the saved version are not here, so they continue to be offered until the user saves. `written` is
+    // set on the FIFO I/O worker thread.
     std::vector<SessionCopy> ownCopies;
     bool exclusiveOpInFlight = false;
     bool autosaveInFlight = false;
@@ -1589,7 +1625,12 @@ struct ProjectSession::Impl
         installNewBus(std::move(newBus), targetDir, newSavedRev, rev, std::move(payload.missingMedia),
                       std::move(payload.newerBackup));
         if (markUnsaved && !openedBackupName.empty())
-            ownCopies.push_back({std::move(openedBackupName), std::make_shared<bool>(true)});
+        {
+            auto written = std::make_shared<bool>(true);
+            ownCopies.push_back({std::move(openedBackupName), rev, written});
+            for (auto &olderName : payload.openedBackupOlderCopies)
+                ownCopies.push_back({std::move(olderName), rev, written});
+        }
         res.ok = true;
         return res;
     }
@@ -1603,7 +1644,7 @@ struct ProjectSession::Impl
                 savedRevision = capturedRev;
             if (!lastAutosavedRevision.has_value() || capturedRev > *lastAutosavedRevision)
                 lastAutosavedRevision = capturedRev;
-            ownCopies.clear();
+            std::erase_if(ownCopies, [capturedRev](const SessionCopy &copy) { return copy.revision <= capturedRev; });
             newerBackup.reset();
             if (!hasUnsavedChanges())
                 dirtySince.reset();
@@ -2016,9 +2057,14 @@ OperationResult ProjectSession::replaceProject(Loaded &project, OpenVersion vers
     if (version == OpenVersion::NewerBackup)
     {
         auto backupName = std::move(backupValidated->info.fileName);
+        auto olderCopies = std::move(payload.newerBackupOlderCopies);
         impl_->replace(std::move(backupValidated->validated), project.dir, std::move(project.folder),
                        std::move(payload.newerBackupMissingMedia), std::nullopt, true);
-        impl_->ownCopies.push_back({std::move(backupName), std::make_shared<bool>(true)});
+        const auto rev = impl_->bus->revision();
+        auto written = std::make_shared<bool>(true);
+        impl_->ownCopies.push_back({std::move(backupName), rev, written});
+        for (auto &olderName : olderCopies)
+            impl_->ownCopies.push_back({std::move(olderName), rev, written});
     }
     else
     {
@@ -2359,7 +2405,7 @@ bool ProjectSession::pollAutosave()
 
     auto written = std::make_shared<bool>(false);
     impl_->autosaveInFlight = true;
-    impl_->ownCopies.push_back({fileName, written});
+    impl_->ownCopies.push_back({fileName, capturedRev, written});
     // Advance reference time so a failure retries after the next interval rather
     // than spinning tightly on every poll.
     impl_->dirtySince = nowSteady;
