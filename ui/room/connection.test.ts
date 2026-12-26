@@ -547,6 +547,82 @@ it('warns that the automatic copies fail, also with an empty queue, until the en
   }
 })
 
+const tide = { name: 'Fim de tarde', unsaved: false, saving: false }
+/** Songs whose file was not found when the project opened, in the text that the engine sends. */
+const without = (revision: number, missing: string[], ...songs: string[]): RoomStatus =>
+  JSON.parse(JSON.stringify({ ...queued(revision, ...songs), project: { ...tide, missing } }))
+const lost = {
+  one: 'Não encontramos o arquivo da música “Aurora”. Ela fica em silêncio, e as outras tocam normalmente. ' +
+    'Se você mudou algo na pasta do projeto, coloque de volta e abra o projeto de novo. Se não, adicione a música outra vez.',
+  two: 'Não encontramos o arquivo de 2 músicas: “Aurora” e “Maré alta”. Elas ficam em silêncio, e as outras tocam normalmente. ' +
+    'Se você mudou algo na pasta do projeto, coloque de volta e abra o projeto de novo. Se não, adicione as músicas outra vez.',
+  four: 'Não encontramos o arquivo de 4 músicas: “Aurora”, “Maré alta”, “Cais” e “Lume”. Elas ficam em silêncio, e as outras tocam ' +
+    'normalmente. Se você mudou algo na pasta do projeto, coloque de volta e abra o projeto de novo. Se não, adicione as músicas outra vez.',
+}
+
+it.each([
+  ['one song', ['Aurora'], lost.one],
+  ['two songs', ['Aurora', 'Maré alta'], lost.two],
+  ['four songs', ['Aurora', 'Maré alta', 'Cais', 'Lume'], lost.four],
+])('warns which songs have no file and what to do, with %s', async (_, missing, warning) => {
+  const engine = openEngine(queued(1))
+  const page = openPage(engine)
+  await pass()
+  let revision = 1
+  // Also when nothing is left in the queue.
+  for (const songs of [[], ['a']]) {
+    engine.emit({ ...queued(++revision, ...songs), project: tide })
+    const before = page.state
+    engine.emit(without(++revision, missing, ...songs))
+    const opened = page.state
+    // Once on the screen, as a warning, and beside the button that takes it away.
+    const { html, names } = show(opened)
+    expect(html).toContain(warning)
+    expect(html.split(warning)).toHaveLength(2)
+    expect(html).toMatch(new RegExp(`class="[^"]*\\bwarning\\b[^"]*"(?:(?!</div>).)*${warning}(?:(?!</div>).)*Dispensar`))
+    expect(names.filter(name => name === 'Dispensar')).toHaveLength(1)
+    // The project opened as it was saved.
+    expect(names).toContain('Salvar')
+    // Aloud too, but not again with each change that comes while it is there.
+    expect(announcement(before, opened)).toBe(warning)
+    engine.emit(without(++revision, missing, ...songs, 'z'))
+    expect(announcement(opened, page.state)).not.toContain(warning)
+    // The files are back, and the project opened again.
+    engine.emit({ ...queued(++revision, ...songs), project: tide })
+    expect(show(page.state).html).not.toContain('Não encontramos')
+  }
+})
+
+it('takes the warning about songs without a file away when the engine hears that the person dismissed it', async () => {
+  const engine = openEngine(without(1, ['Aurora', 'Maré alta'], 'a'))
+  const page = openPage(engine)
+  await pass()
+  const dismiss = async (answer?: Response) => {
+    const actions = show(page.state).click('Dispensar')
+    expect(actions).toHaveLength(1)
+    engine.asked.length = 0
+    engine.answer = () => Promise.resolve(answer ?? { ...ok, room: engine.room })
+    actions.forEach(page.act)
+    await pass()
+    engine.answer = () => undefined
+    // The project keeps it, not the Sala.
+    expect(engine.asked).toEqual([{ op: 'dismissMissingSongs' }])
+  }
+  await dismiss(failed('Unavailable', 'Agora não.'))
+  // It did not go away, and the person has to know.
+  expect(show(page.state).html).toContain(lost.two)
+  expect(page.state.notices).toHaveLength(1)
+  page.act({ type: 'dismissNotice', noticeId: page.state.notices[0].id })
+  await pass()
+
+  engine.room = { ...queued(2, 'a'), project: tide }
+  await dismiss()
+  expect(show(page.state).html).not.toContain('Não encontramos')
+  // Another project has its own.
+  engine.emit(without(3, ['Aurora'], 'a'))
+  expect(show(page.state).html).toContain(lost.one)
+})
+
 const output = (revision: number, volumeDb: number, muted = false): RoomStatus =>
   JSON.parse(JSON.stringify({ ...playing(revision), output: { volumeDb, muted } }))
 

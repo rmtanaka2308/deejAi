@@ -2,6 +2,7 @@
 #include <functional>
 #include <optional>
 #include <string>
+#include <vector>
 
 namespace deejai
 {
@@ -22,6 +23,9 @@ class ProjectControl
         // Why the person is not protected by the automatic copies now, and what to do, in Portuguese and ready to show.
         // From the first copy that fails until the project is safe on the disk again. Absent while all goes well.
         std::optional<std::string> copyProblem = std::nullopt;
+        // The songs whose file was not there, or could not be read, when the project opened: the title, or the name of
+        // the file when there is no title. Empty when all were fine, and after dismissMissing().
+        std::vector<std::string> missing{};
         bool operator==(const State &) const = default;
     };
     struct Saved
@@ -62,5 +66,9 @@ class ProjectControl
     // After GaveUp, which is also how staying ends, and after Failed, this one goes on as if nobody had asked.
     virtual void newProject(Answer done) = 0;
     virtual void openProject(Answer done) = 0;
+    // The person read about State::missing. Nothing in the project changes.
+    virtual void dismissMissing()
+    {
+    }
 };
 } // namespace deejai
