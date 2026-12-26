@@ -93,6 +93,8 @@ struct Chat::Impl
     Time deadline{};
     std::optional<Id> heardThen{};
     std::optional<Seen> seen{};
+    // Where the last draft started, for the names of the songs that the person took out since then.
+    ProjectSnapshot origin{};
 
     // While the rest of a conflict waits for the end of a drag.
     std::optional<room::OrderHold> restWaits{};
@@ -134,14 +136,17 @@ struct Chat::Impl
 
     Turn &become(TurnState state)
     {
-        auto &entry = entries.back();
+        restWaits.reset();
+        return become(entries.back(), state);
+    }
+    static Turn &become(Entry &entry, TurnState state)
+    {
         auto &turn = entry.turn;
         turn = {.id = std::move(turn.id),
                 .request = std::move(turn.request),
                 .state = state,
                 .answer = std::move(turn.answer)};
         entry.rest.reset();
-        restWaits.reset();
         return turn;
     }
     void drop()
@@ -183,7 +188,7 @@ struct Chat::Impl
         if (answer.started.empty())
         {
             turn.changes = entry.preview.changes;
-            problem.text = conflictText(answer.conflicts, {&now});
+            problem.text = conflictText(answer.conflicts, {&now, &origin});
             problem.hint = "O projeto continua como está.";
         }
         else
@@ -193,9 +198,11 @@ struct Chat::Impl
             // What the person changed is in the way of the rest too.
             const auto rest =
                 answer.conflicts.empty() ? previewOf(now, answer.rest, project->services.room.held()) : std::nullopt;
-            if (rest && !rest->changes.empty())
+            // What the request wanted at first has the started songs, and another conflict must not show them again.
+            entry.preview = rest.value_or(Preview{});
+            if (!entry.preview.changes.empty())
             {
-                turn.changes = rest->changes;
+                turn.changes = entry.preview.changes;
                 entry.rest = Rest{std::move(answer.rest), std::move(now)};
                 problem.actions.push_back(Action::ApplyRest);
             }
@@ -223,6 +230,8 @@ struct Chat::Impl
         auto &entry = entries.back();
         const auto answer = project->request->rehearse();
         entry.preview = previewFor(answer);
+        if (const auto *draft = project->request->draft())
+            origin = draft->origin();
         const bool hasNothing = answer.outcome == Outcome::NothingChanged && project->services.tools.pending().empty();
         if (!entry.askFirst || hasNothing)
         {
@@ -359,7 +368,8 @@ struct Chat::Impl
                 restWaits = project->services.room.holdOrder();
             return;
         }
-        const auto id = drafts.open(kLabel, std::move(rest.from));
+        origin = std::move(rest.from);
+        const auto id = drafts.open(kLabel, origin);
         if (!id)
             return fail(didNotEnter());
         if (!drafts.find(*id)->executeGroup(kLabel, rest.commands).ok)
@@ -461,7 +471,8 @@ void Chat::detach()
         if (entry.edit)
         {
             entry.edit.reset();
-            entry.turn.undoBlocked = "Este pedido foi em outro projeto.";
+            if (entry.turn.state == TurnState::Done)
+                entry.turn.undoBlocked = "Este pedido foi em outro projeto.";
         }
     impl_->skipped.reset();
     impl_->project.reset();
@@ -469,8 +480,12 @@ void Chat::detach()
 
 void Chat::agentSaid(const agent::Event &event)
 {
+    // It is about the plan of the person, and not about any request.
     if (const auto *usage = std::get_if<agent::UsageWarning>(&event))
+    {
         impl_->warning = Warning{usage->message, usage->resetsAt};
+        return;
+    }
     if (!impl_->project)
         return;
     auto &request = *impl_->project->request;
@@ -540,13 +555,18 @@ std::optional<CommandError> Chat::send(const std::vector<Piece> &request)
     auto text = promptOf(request);
     if (text.find_first_not_of(" \t\r\n") == std::string::npos)
         return CommandError{ErrorCode::InvalidValue, "Escreva o que você quer pedir."};
-    // It may be of a turn that this is about to move.
+    // Already the last one when the request starts, because it may end before start() returns. `request` may be of a
+    // turn that this moves, so nothing uses it afterwards.
     Impl::Entry entry{.turn = {.id = generateId(), .request = request}, .askFirst = impl_->askFirst};
-    if (auto error = impl_->project->request->start(kLabel, std::move(text)))
-        return error;
-    if (impl_->lastIs(TurnState::Conflict))
-        impl_->become(TurnState::Declined);
     impl_->entries.push_back(std::move(entry));
+    if (auto error = impl_->project->request->start(kLabel, std::move(text)))
+    {
+        impl_->entries.pop_back();
+        return error;
+    }
+    if (const auto count = impl_->entries.size(); count > 1)
+        if (auto &before = impl_->entries[count - 2]; before.turn.state == TurnState::Conflict)
+            Impl::become(before, TurnState::Declined);
     return {};
 }
 

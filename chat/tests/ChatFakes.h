@@ -4,6 +4,8 @@
 #include "SongAnalyses.h"
 #include "Transport.h"
 
+#include <optional>
+#include <string>
 #include <utility>
 #include <vector>
 
@@ -57,6 +59,8 @@ struct Agent final : agent::AgentLink
 {
     Names texts;
     std::vector<Done> accepting, interrupting;
+    // Refuses each text before prompt() returns. The real one never does, but nothing may break if it did.
+    std::optional<agent::Error> refusesAtOnce{};
 
     void onEvent(EventCallback) override
     {
@@ -70,6 +74,8 @@ struct Agent final : agent::AgentLink
     void prompt(const std::string &text, Done done) override
     {
         texts.push_back(text);
+        if (refusesAtOnce)
+            return done(refusesAtOnce);
         accepting.push_back(std::move(done));
     }
     void interrupt(Done done) override

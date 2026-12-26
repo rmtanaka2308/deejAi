@@ -435,12 +435,25 @@ TEST_CASE_METHOD(Conversation, "The rest waits out a drag and never undoes what 
                  "[chat]")
 {
     const bool changed = GENERATE(false, true);
+    // The song starts before the answer of the AI, or while the proposal that has it waits for the person.
+    const bool proposed = GENERATE(false, true);
+    CAPTURE(changed, proposed);
     REQUIRE_FALSE(room.play());
-    begin(false);
+    begin(proposed);
     use("remove_from_queue", b);
     use("move_in_queue", d);
-    nextSong();
-    finish();
+    if (proposed)
+    {
+        finish();
+        REQUIRE(turn().changes.size() == 2);
+        nextSong();
+        client.tick();
+    }
+    else
+    {
+        nextSong();
+        finish();
+    }
     const auto conflict = turn();
     REQUIRE(conflict.state == State::Conflict);
     REQUIRE(conflict.changes == Changes{{"Céu", "2º lugar", "1º lugar"}});
@@ -459,6 +472,11 @@ TEST_CASE_METHOD(Conversation, "The rest waits out a drag and never undoes what 
     {
         CHECK(turn().state == State::Conflict);
         CHECK(turn().problem->actions == std::vector{Action::SendAgain});
+        // Only what was left to apply, without the song that had already started.
+        CHECK(turn().changes == conflict.changes);
+        // By the name on the screen, also for a song that is no longer in the queue.
+        CHECK(turn().problem->text.find("“Céu”") != std::string::npos);
+        CHECK(turn().problem->text.find("Céu.wav") == std::string::npos);
         CHECK(bus.snapshot() == before);
     }
     else
@@ -469,4 +487,83 @@ TEST_CASE_METHOD(Conversation, "The rest waits out a drag and never undoes what 
     }
     CHECK(agent.texts.size() == 1);
     checkFree();
+}
+
+TEST_CASE_METHOD(Conversation, "A text refused before the call returns fails its own turn and no other", "[chat]")
+{
+    const bool hasEarlier = GENERATE(true, false);
+    if (hasEarlier)
+    {
+        begin(false);
+        finish();
+        REQUIRE(turn().state == State::Done);
+    }
+    agent.refusesAtOnce = noConnection;
+    REQUIRE_FALSE(client.send({chat::Words{"Outro pedido"}}));
+    const auto turns = client.state().turns;
+    REQUIRE(turns.size() == (hasEarlier ? 2 : 1));
+    CHECK(turns.back().state == State::Failed);
+    REQUIRE(turns.back().problem);
+    CHECK(turns.back().problem->text == noConnection.message);
+    if (hasEarlier)
+    {
+        CHECK(turns.front().state == State::Done);
+        CHECK_FALSE(turns.front().problem);
+    }
+    CHECK_FALSE(client.state().blocked);
+    CHECK(drafts.canOpen() == DraftSession::Opening::Free);
+}
+
+TEST_CASE_METHOD(Conversation, "A text that cannot be sent leaves the conflict as it was", "[chat]")
+{
+    REQUIRE_FALSE(room.play());
+    begin(false);
+    use("remove_from_queue", b);
+    use("remove_from_queue", c);
+    nextSong();
+    finish();
+    const auto conflict = turn();
+    REQUIRE(conflict.state == State::Conflict);
+    // Something else holds the only draft.
+    const auto other = drafts.open("Outro");
+    REQUIRE(other);
+    CHECK(client.send({chat::Words{"Outro pedido"}}));
+    CHECK(turn() == conflict);
+    REQUIRE(drafts.discard(*other));
+    REQUIRE_FALSE(client.send({chat::Words{"Outro pedido"}}));
+    REQUIRE(client.state().turns.size() == 2);
+    CHECK(client.state().turns.front().state == State::Declined);
+    CHECK(client.state().turns.back().state == State::Working);
+}
+
+TEST_CASE_METHOD(Conversation, "After another project opens, only what is still done says why it stays", "[chat]")
+{
+    const bool undone = GENERATE(false, true);
+    begin(false);
+    use("remove_from_queue", d);
+    finish();
+    const auto id = turn().id;
+    if (undone)
+        REQUIRE_FALSE(client.undo(id));
+    client.detach();
+    CHECK(turn().state == (undone ? State::Undone : State::Done));
+    CHECK(turn().undoBlocked.has_value() == !undone);
+    CHECK(client.undo(id));
+}
+
+TEST_CASE_METHOD(Conversation, "A warning about the plan does not touch what the request is doing", "[chat]")
+{
+    const bool retries = GENERATE(false, true);
+    begin();
+    if (retries)
+        client.agentSaid(agent::Retrying{agent::ErrorCode::NoConnection, "Tentando de novo.", ""});
+    else
+        client.agentSaid(agent::ToolCall{"1", "get_queue"});
+    const auto before = turn();
+    REQUIRE(before.retrying.has_value() == retries);
+    REQUIRE(before.activity.empty() == retries);
+    client.agentSaid(agent::UsageWarning{"Perto do limite.", ""});
+    CHECK(turn() == before);
+    REQUIRE(client.state().warning);
+    CHECK(client.state().warning->text == "Perto do limite.");
 }
