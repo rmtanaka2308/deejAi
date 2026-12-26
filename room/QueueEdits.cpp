@@ -161,11 +161,20 @@ DraftFit refit(const std::vector<Command> &commands, const ProjectSnapshot &curr
         std::size_t place;
     };
     std::vector<Pulled> pulled;
-    std::vector<Id> added, asked;
+    std::vector<Id> asked;
+    // The songs that the request takes out and that already left. One that the request itself put in the queue is not
+    // there yet, so it does not count.
+    std::vector<Id> gone;
+    for (const auto &command : commands)
+        if (const auto *removal = std::get_if<RemoveFromQueueCommand>(&command);
+            removal && find(current.queue, removal->entryId) == current.queue.end() &&
+            std::ranges::none_of(commands, [&](const Command &other) {
+                const auto *addition = std::get_if<AddToQueueCommand>(&other);
+                return addition && addition->id == removal->entryId;
+            }))
+            gone.push_back(removal->entryId);
     for (auto command : commands)
     {
-        if (const auto *addition = std::get_if<AddToQueueCommand>(&command))
-            added.push_back(addition->id);
         auto *move = std::get_if<MoveInQueueCommand>(&command);
         const auto *removal = std::get_if<RemoveFromQueueCommand>(&command);
         if (move || removal)
@@ -176,9 +185,8 @@ DraftFit refit(const std::vector<Command> &commands, const ProjectSnapshot &curr
                 asked.push_back(song);
                 continue;
             }
-            // One that the request itself put in the queue is not there yet.
-            if (removal && find(current.queue, song) == current.queue.end() &&
-                std::ranges::find(added, song) == added.end())
+            // Where it was before it left does not matter. Another song that was put after it still conflicts.
+            if (std::ranges::find(gone, song) != gone.end())
                 continue;
             std::erase_if(pulled, [&](const Pulled &other) { return other.song == song; });
         }

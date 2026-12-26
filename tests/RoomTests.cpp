@@ -3639,14 +3639,30 @@ TEST_CASE("A request to the queue is adjusted to the songs that can no longer ch
         {"it took the first one back out", 2, {Move{d, a}, Remove{d}, Move{e, b}}, "d after b, no d, e after b", {}},
         {"the place is further on", 2, {Move{e, c}}, "e after c", {}},
         {"both took out the same song", 1, {Remove{gone}, Move{d, a}}, "d after a", {}},
+        {"it moved the song that left, and then took it out", 1, {Move{gone, a}, Remove{gone}}, "", {}},
+        {"no other song goes after the one that left",
+         2,
+         {Move{gone, std::nullopt}, Move{d, a}, Remove{gone}},
+         "d after b",
+         {}},
         // These have to conflict, so they stay.
         {"it moved a song that left", 1, {Move{gone, a}}, "gone after a", {}},
         {"it used a song that left", 1, {Move{d, gone}}, "d after gone", {}},
+        {"it used a song that left, and then took it out",
+         1,
+         {Move{gone, a}, Move{d, gone}, Remove{gone}},
+         "d after gone",
+         {}},
         // Without the last command, the song would stay in the queue.
         {"it took back its own song",
          1,
          {AddToQueueCommand{added, "added.wav"}, Remove{added}},
          "add_to_queue, no added",
+         {}},
+        {"it moved its own song and took it back",
+         1,
+         {AddToQueueCommand{added, "added.wav"}, Move{added, a}, Remove{added}},
+         "add_to_queue, added after a, no added",
          {}},
         {"it takes out a song that started", 2, {Remove{b}, Move{d, a}, Remove{c}}, "d after b, no c", {b}},
         {"all its songs started", 2, {Move{b, c}, Remove{a}, Remove{b}}, "", {a, b}},
@@ -3825,6 +3841,40 @@ TEST_CASE("A file that does not open leaves the queue during a request that name
         fails();
         REQUIRE(request.apply().outcome == Outcome::Applied);
         REQUIRE(sala.next() == Names{"c", "b"});
+    }
+    SECTION("the AI moved it and then took it out")
+    {
+        REQUIRE_FALSE(request.move("broken"));
+        REQUIRE_FALSE(request.remove("broken"));
+        REQUIRE(request.draft().commands().size() == 2);
+        fails();
+        const auto revision = sala.bus.revision();
+        REQUIRE(request.apply().outcome == Outcome::NothingChanged);
+        REQUIRE(sala.bus.revision() == revision);
+    }
+    SECTION("the AI moved it, did something else and then took it out")
+    {
+        REQUIRE_FALSE(request.move("broken"));
+        REQUIRE_FALSE(request.move("c"));
+        REQUIRE_FALSE(request.remove("broken"));
+        REQUIRE(request.draft().commands().size() == 3);
+        fails();
+        REQUIRE(request.apply().outcome == Outcome::Applied);
+        REQUIRE(sala.next() == Names{"c", "b"});
+    }
+    SECTION("the AI put another one after it and then took it out")
+    {
+        REQUIRE_FALSE(request.move("broken"));
+        REQUIRE_FALSE(request.move("c", id));
+        REQUIRE_FALSE(request.remove("broken"));
+        REQUIRE(request.draft().commands().size() == 3);
+        fails();
+        const auto before = sala.bus.snapshot();
+        const auto answer = request.apply();
+        REQUIRE(answer.outcome == Outcome::Conflict);
+        REQUIRE(answer.conflicts.size() == 1);
+        REQUIRE(answer.conflicts.front().id == id);
+        REQUIRE(sala.bus.snapshot() == before);
     }
     SECTION("the AI needs it")
     {
