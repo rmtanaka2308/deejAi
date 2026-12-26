@@ -114,7 +114,7 @@ it('shows what the engine sent, with the position in seconds', async () => {
     '"startSample":20688000,"to":{"id":"s2","name":"Lume"},"type":"crossfade"},"song":{"artist":"Nina Sul","bpm":120.5,"id":"s1","name":"Maré","seconds":237},' +
     '"sound":{"mediaId":"m1","sourceOffsetSamples":48000,"speed":1,"startSample":9456000,"volume":[[20688000,-3.5],[20832000,-120]]},"startSample":9456000,"state":"playing"},' +
     '"played":[{"id":"s0","name":"Cais","seconds":200}],' +
-    '"queue":[{"blocked":"A troca para esta música já vai começar.","id":"s3","name":"Brisa","playBlocked":"A troca já começou.","ready":true,"seconds":232},{"id":"s4","name":"pulso.mp3","playBlocked":"Esta música ainda está sendo lida.","reading":{"progress":0.42},"ready":false},{"id":"s5","name":"farol.wav","playBlocked":"Esta música ainda está sendo lida.","ready":false}]}'
+    '"queue":[{"blocked":"A troca para esta música já vai começar.","id":"s3","name":"Brisa","playBlocked":"A troca já começou.","ready":true,"seconds":232},{"id":"s4","name":"pulso.mp3","playBlocked":"Esta música ainda está sendo lida.","reading":{"progress":0.42},"ready":false},{"id":"s5","name":"farol.wav","playBlocked":"Esta música ainda está sendo lida.","ready":false}],"suggestionsOn":true}'
   const sent: RoomStatus = { revision: 1, ...JSON.parse(text) }
   const engine = openEngine(sent)
   engine.sample = 20736000
@@ -123,7 +123,7 @@ it('shows what the engine sent, with the position in seconds', async () => {
   const { blocked, played, queue, notices } = sent
   expect(played).toHaveLength(1)
   expect(page.state).toEqual({
-    blocked, played, queue, notices,
+    blocked, played, queue, notices, suggestionsOn: true,
     playback: {
       state: 'playing', song: sent.playback!.song, position: 235, length: 237, change: 234,
       mix: { to: { id: 's2', name: 'Lume' }, transition: { type: 'crossfade', seconds: 3 }, elapsed: 1, total: 3 },
@@ -143,12 +143,13 @@ it('shows what the engine sent, with the position in seconds', async () => {
 
 it('says that the app chooses the order, without any mark on the songs, and only while the engine says so', async () => {
   // The same text the engine sends in contract/RoomContractTests.cpp.
-  const text = '{"automaticOrder":true,"blocked":{},"notices":[],"queue":[{"id":"s1","name":"Maré","ready":true,"seconds":237}]}'
+  const text = '{"automaticOrder":true,"blocked":{},"notices":[],"queue":[{"id":"s1","name":"Maré","ready":true,"seconds":237}],"suggestionsOn":true}'
   const engine = openEngine({ revision: 1, ...JSON.parse(text) })
   const page = openPage(engine)
   await pass()
   expect(page.state).toEqual({
     automaticOrder: true, blocked: {}, notices: [], queue: [{ id: 's1', name: 'Maré', ready: true, seconds: 237 }],
+    suggestionsOn: true,
   })
   const shown = show(page.state)
   expect(shown.text).toContain('Ordem automática')
@@ -157,6 +158,81 @@ it('says that the app chooses the order, without any mark on the songs, and only
   engine.emit(queued(2, 's1'))
   expect(page.state).not.toHaveProperty('automaticOrder')
   expect(show(page.state).text).not.toContain('Ordem automática')
+})
+
+// The same text the engine sends in contract/RoomContractTests.cpp.
+const suggesting = (revision: number): RoomStatus => ({ revision, ...JSON.parse(
+  '{"blocked":{},"notices":[],"queue":[{"id":"s2","name":"Brisa","ready":true,"seconds":232},{"artist":"Caio Luz","id":"s3","name":"Lume","ready":true,"seconds":252}],' +
+  '"suggestion":{"id":"g1","reason":"Mesma velocidade.","song":{"artist":"Caio Luz","id":"s3","name":"Lume","seconds":252},"transition":{"beats":32,"seconds":16,"type":"bassSwap"}},"suggestionsOn":true}') })
+const suggestionCard = 'Sugestão para a próxima'
+
+it('shows the suggestion that the engine sent, with its reason, until the engine takes it away', async () => {
+  const engine = openEngine(suggesting(1))
+  const page = openPage(engine)
+  await pass()
+  const { suggestion } = page.state
+  expect(suggestion).toEqual(suggesting(1).suggestion)
+  const shown = show(page.state)
+  for (const content of [suggestionCard, 'Lume · Caio Luz', 'Mesma velocidade.', 'Troca de graves · 16 segundos'])
+    expect(shown.text).toContain(content)
+  for (const name of ['Aceitar', 'Dispensar', 'Desligar sugestões']) shown.button(name)
+
+  // The same one in another state is the same object, and nobody hears it twice.
+  const before = page.state
+  engine.emit({ ...suggesting(2), blocked: { redo: 'Nada para refazer.' } })
+  expect(page.state).not.toBe(before)
+  expect(page.state.suggestion).toBe(suggestion)
+  expect(announcement(before, page.state)).not.toContain('Lume')
+
+  engine.emit({ ...queued(3, 's2', 's3'), suggestionsOn: true })
+  expect(page.state).not.toHaveProperty('suggestion')
+  expect(show(page.state).text).not.toContain(suggestionCard)
+
+  engine.emit({ ...queued(4, 's2', 's3'), suggestionsOn: false })
+  expect(page.state.suggestionsOn).toBe(false)
+  expect(show(page.state).click('Ativar sugestões')).toEqual([{ type: 'setSuggestions', on: true }])
+})
+
+it('answers a suggestion only once, however many times the person clicks while the engine thinks', async () => {
+  const engine = openEngine(suggesting(1))
+  const page = openPage(engine)
+  await pass()
+  engine.asked.length = 0
+  const late = deferred()
+  engine.answer = request => request.op === 'room' ? late.promise : undefined
+  for (const name of ['Aceitar', 'Aceitar', 'Dispensar']) show(page.state).click(name).forEach(page.act)
+  await pass()
+  // A second request would be refused, and a warning would say that the accepted suggestion no longer holds.
+  expect(engine.asked).toEqual([{ op: 'room', action: { kind: 'acceptSuggestion', suggestionId: 'g1' } }])
+  late.resolve({ ...ok, room: { ...queued(2, 's3', 's2'), suggestionsOn: true } })
+  await pass()
+  expect(page.state.queue.map(({ id }) => id)).toEqual(['s3', 's2'])
+  expect(page.state).not.toHaveProperty('suggestion')
+  expect(page.state.notices).toEqual([])
+})
+
+it('says that the suggestion no longer holds, and the rest of the screen stays as it was', async () => {
+  const engine = openEngine(suggesting(1))
+  const page = openPage(engine)
+  await pass()
+  const before = page.state
+  engine.answer = request => request.op === 'room' ?
+    Promise.resolve(failed('InvalidTarget', 'Esta sugestão não vale mais.')) : undefined
+  show(before).click('Aceitar').forEach(page.act)
+  await pass()
+  expect(page.state.notices).toMatchObject([{ tone: 'warning', text: 'Esta sugestão não vale mais.', actions: ['dismiss'] }])
+  expect(page.state.queue).toBe(before.queue)
+  expect(announcement(before, page.state)).toContain('Esta sugestão não vale mais.')
+
+  // The refusal ends the wait, so the person can still answer while the card is there.
+  engine.answer = () => undefined
+  engine.asked.length = 0
+  engine.room = { ...queued(2, 's2', 's3'), suggestionsOn: true }
+  page.act({ type: 'dismissSuggestion', suggestionId: 'g1' })
+  await pass()
+  expect(engine.asked).toEqual([{ op: 'room', action: { kind: 'dismissSuggestion', suggestionId: 'g1' } }])
+  expect(page.state).not.toHaveProperty('suggestion')
+  expect(page.state.notices).toEqual([])
 })
 
 it('never goes back to an older state, whichever way it comes', async () => {
@@ -364,6 +440,10 @@ it('asks the engine for what the screen asks', async () => {
     [{ type: 'removeSong', songId: 'a' }, { op: 'room', action: { kind: 'removeSong', songId: 'a' } }],
     [{ type: 'retryNotice', noticeId: 'n' }, { op: 'room', action: { kind: 'retryNotice', noticeId: 'n' } }],
     [{ type: 'dismissNotice', noticeId: 'n' }, { op: 'room', action: { kind: 'dismissNotice', noticeId: 'n' } }],
+    [{ type: 'acceptSuggestion', suggestionId: 'g' }, { op: 'room', action: { kind: 'acceptSuggestion', suggestionId: 'g' } }],
+    [{ type: 'dismissSuggestion', suggestionId: 'g' }, { op: 'room', action: { kind: 'dismissSuggestion', suggestionId: 'g' } }],
+    ...([false, true]).map((on): [RoomAction, Request] =>
+      [{ type: 'setSuggestions', on }, { op: 'room', action: { kind: 'setSuggestions', on } }]),
     [{ type: 'newProject' }, { op: 'newProject' }],
     [{ type: 'openProject' }, { op: 'openProject' }],
     [{ type: 'saveProject' }, { op: 'saveProject' }],
@@ -727,11 +807,11 @@ const output = (revision: number, volumeDb: number, muted = false): RoomStatus =
 
 it('shows the volume that the engine keeps, and asks for another one outside the actions of the Sala', async () => {
   // The same text the engine sends in contract/RoomContractTests.cpp.
-  const text = '{"blocked":{},"notices":[],"output":{"muted":false,"volumeDb":-5.81},"queue":[]}'
+  const text = '{"blocked":{},"notices":[],"output":{"muted":false,"volumeDb":-5.81},"queue":[],"suggestionsOn":true}'
   const engine = openEngine({ revision: 1, ...JSON.parse(text) })
   const page = openPage(engine)
   await pass()
-  expect(page.state).toEqual({ blocked: {}, notices: [], output: { muted: false, volumeDb: -5.81 }, queue: [] })
+  expect(page.state).toEqual({ blocked: {}, notices: [], output: { muted: false, volumeDb: -5.81 }, queue: [], suggestionsOn: true })
   engine.asked.length = 0
   page.act({ type: 'setOutputVolume', volumeDb: -18.06, muted: true })
   await pass()
