@@ -1814,6 +1814,10 @@ std::optional<CommandError> Room::remove(const Id &song)
 {
     return impl_->remove(song);
 }
+std::optional<CommandError> Room::requeueSong(const Id &, const std::optional<Id> &)
+{
+    return refused("Ainda não dá para colocar a música na fila de novo.");
+}
 
 Held Room::held() const
 {

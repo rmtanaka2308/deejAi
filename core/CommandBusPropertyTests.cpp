@@ -228,8 +228,23 @@ void assertModelInvariants(const ProjectSnapshot &snap)
     }
 
     std::unordered_set<Id> entryIds;
+    std::unordered_map<Id, Id> replaced;
     for (const auto &entry : snap.queue)
+    {
         entryIds.insert(entry.id);
+        if (entry.replacesEntryId)
+            replaced.emplace(entry.id, *entry.replacesEntryId);
+    }
+    std::unordered_set<Id> replacedOnce;
+    for (const auto &[id, old] : replaced)
+    {
+        REQUIRE(entryIds.contains(old));
+        REQUIRE(replacedOnce.insert(old).second);
+        // Following the songs back always ends.
+        std::size_t steps = 0;
+        for (auto at = replaced.find(id); at != replaced.end(); at = replaced.find(at->second))
+            REQUIRE(++steps <= replaced.size());
+    }
     for (const auto &entry : snap.queue)
     {
         checkUniqueUuid(entry.id);
@@ -691,7 +706,10 @@ Command randomCommand(std::mt19937_64 &rng, std::uint64_t seed, std::uint64_t &i
     case 38:
     case 39: {
         const char *const names[] = {"a.mp3", "Música.wav", "a.mp3", "folder/a.mp3", ""};
-        return AddToQueueCommand{nextId(), names[rng() % std::size(names)]};
+        const auto id = nextId();
+        const auto name = names[rng() % std::size(names)];
+        // Some replace a song that the queue does not have, or one that was already replaced.
+        return AddToQueueCommand{id, name, rng() % 2 == 0 ? std::optional(pickEntry()) : std::nullopt};
     }
     case 40:
         return MoveInQueueCommand{pickEntry(), rng() % 4 == 0 ? std::nullopt : std::optional(pickEntry()),
@@ -844,6 +862,7 @@ Objects objectsOf(const ProjectSnapshot &project)
             asText(entry.fileName, entry.fixed, entry.mediaId.value_or("none"), entry.clipId.value_or("none"));
         if (const auto &choice = entry.chosenTransition)
             text += asText(static_cast<int>(choice->type), choice->beats, choice->previousEntryId);
+        text += asText(entry.replacesEntryId.value_or("none"));
     }
     return all;
 }
@@ -1036,6 +1055,7 @@ TEST_CASE("Randomized command sequences round-trip through undo and redo", "[com
     constexpr std::uint64_t kSeeds[] = {42ULL, 1337ULL, 20261219ULL, 99999ULL, 314159ULL};
     int curvesRemovedWithEffect = 0, transitionsRemovedWithClip = 0, transitionsDivided = 0;
     int entriesRemovedWithClip = 0, entriesMoved = 0, choicesMade = 0, choicesRemovedWithSong = 0;
+    int entriesReplaced = 0, replacedRemoved = 0;
 
     for (const auto seed : kSeeds)
     {
@@ -1161,6 +1181,13 @@ TEST_CASE("Randomized command sequences round-trip through undo and redo", "[com
                     }
                     if (std::holds_alternative<MoveInQueueCommand>(cmd))
                         entriesMoved += before.queue != after.queue ? 1 : 0;
+                    if (const auto *addition = std::get_if<AddToQueueCommand>(&cmd))
+                        entriesReplaced += after.queue.back().id == addition->id && after.queue.back().replacesEntryId;
+                    if (const auto *removal = std::get_if<RemoveFromQueueCommand>(&cmd))
+                        replacedRemoved +=
+                            std::any_of(before.queue.begin(), before.queue.end(), [&](const QueueEntry &entry) {
+                                return entry.replacesEntryId == removal->entryId;
+                            });
                     if (std::holds_alternative<SetChosenTransitionCommand>(cmd))
                         choicesMade += before.queue != after.queue ? 1 : 0;
                     if (const auto *removal = std::get_if<RemoveFromQueueCommand>(&cmd))
@@ -1211,6 +1238,8 @@ TEST_CASE("Randomized command sequences round-trip through undo and redo", "[com
     CHECK(entriesMoved > 10);
     CHECK(choicesMade > 10);
     CHECK(choicesRemovedWithSong > 5);
+    CHECK(entriesReplaced > 5);
+    CHECK(replacedRemoved > 0);
 }
 
 // The reference is two projects per edit of the person: the one right before it, which undo must give

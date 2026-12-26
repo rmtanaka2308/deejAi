@@ -483,6 +483,92 @@ TEST_CASE("What the AI does to the queue enters in one step, and one undo takes 
     CHECK(sala.bus.snapshot() == before);
 }
 
+TEST_CASE("The AI puts a song that already played back in the queue, as the person does", "[tools][requeue]")
+{
+    Sala sala({"a", "b", "c", "d"});
+    // "b" plays alone.
+    sala.playAt(10.5);
+    const auto before = sala.bus.snapshot();
+    const auto a = sala.id("a");
+    const auto played = [&] {
+        Names shown;
+        for (const auto &song : sala.room->state().played)
+            shown.push_back(song.name);
+        return shown;
+    };
+    const bool atEnd = GENERATE(true, false);
+    INFO((atEnd ? "at the end" : "after c"));
+    const Names after = atEnd ? Names{"c", "d", "a"} : Names{"c", "a", "d"};
+    sala.ask();
+    CHECK(names(sala.use("get_queue")["played"]) == Names{"a"});
+    const auto added =
+        sala.use("add_to_queue", atEnd ? Object{{"songId", a}} : Object{{"songId", a}, {"afterId", sala.id("c")}});
+    CHECK(added["songId"].str() != a);
+    CHECK(names(added["played"]) == Names{});
+    CHECK(added["current"]["name"].str() == "b");
+    CHECK(names(added["next"]) == after);
+    CHECK(sala.changes() == std::vector<chat::Change>{{"a", "nova na fila", atEnd ? "3º lugar" : "2º lugar"}});
+    // One thing for the AI to take back.
+    CHECK(names(sala.use("undo")["played"]) == Names{"a"});
+    CHECK(sala.refusal("undo") == "Nada para desfazer.");
+    CHECK(names(sala.use("redo")["played"]) == Names{});
+    CHECK(sala.bus.snapshot() == before);
+
+    REQUIRE(sala.apply().answer.outcome == Outcome::Applied);
+    CHECK(played() == Names{});
+    const auto byAi = sala.order();
+    CHECK(byAi == (atEnd ? Names{"a", "b", "c", "d", "a"} : Names{"a", "b", "c", "a", "d"}));
+    REQUIRE(sala.undo().ok);
+    CHECK(sala.bus.snapshot() == before);
+    CHECK(played() == Names{"a"});
+
+    REQUIRE_FALSE(sala.room->requeueSong(a, atEnd ? std::nullopt : std::optional(sala.id("c"))));
+    CHECK(sala.order() == byAi);
+    CHECK(played() == Names{});
+}
+
+TEST_CASE("When the person puts the same song back during the request, it is a conflict", "[tools][requeue]")
+{
+    Sala sala({"a", "b", "c"});
+    sala.playAt(10.5);
+    const auto a = sala.id("a");
+    sala.ask();
+    sala.use("add_to_queue", {{"songId", a}});
+    REQUIRE_FALSE(sala.room->requeueSong(a));
+    const auto before = sala.bus.snapshot();
+    const auto answer = sala.apply().answer;
+    REQUIRE(answer.outcome == Outcome::Conflict);
+    REQUIRE(answer.conflicts.size() == 1);
+    CHECK(answer.conflicts[0].kind == ConflictKind::QueueEntry);
+    CHECK(answer.conflicts[0].name == "a.wav");
+    CHECK(sala.bus.snapshot() == before);
+}
+
+TEST_CASE("Adding to the queue takes a song that played or one of the project, and never both", "[tools][requeue]")
+{
+    Sala sala({"a", "b", "c"});
+    sala.playAt(10.5);
+    const auto before = sala.bus.snapshot();
+    const auto a = sala.id("a");
+    constexpr auto kOne = "Informe só um: songId, de uma música que já tocou, ou mediaId, de uma música do projeto.";
+    constexpr auto kNotOver = "Só dá para colocar de novo na fila uma música que já terminou de tocar.";
+    sala.ask();
+    CHECK(sala.refusal("add_to_queue", {{"songId", a}, {"mediaId", sala.media("a")}}) == kOne);
+    CHECK(sala.refusal("add_to_queue") == kOne);
+    CHECK(sala.refusal("add_to_queue", {{"afterId", sala.id("c")}}) == kOne);
+    // The one that plays, one that is still to come, and an id of the other kind.
+    CHECK(sala.refusal("add_to_queue", {{"songId", sala.id("b")}}) == kNotOver);
+    CHECK(sala.refusal("add_to_queue", {{"songId", sala.id("c")}}) == kNotOver);
+    CHECK(sala.refusal("add_to_queue", {{"songId", sala.media("a")}}) == kNotInQueue);
+    CHECK(sala.refusal("undo") == "Nada para desfazer.");
+    // Once is enough, also inside the request.
+    sala.use("add_to_queue", {{"songId", a}});
+    CHECK(sala.refusal("add_to_queue", {{"songId", a}}) == "Esta música já voltou para a fila.");
+    // The same song may still enter once more by its media.
+    CHECK(names(sala.use("add_to_queue", {{"mediaId", sala.media("a")}})["next"]) == Names{"c", "a", "a"});
+    CHECK(sala.bus.snapshot() == before);
+}
+
 TEST_CASE("The AI and the person who clicks in the Sala lead to the same project", "[tools][apply]")
 {
     Sala sala({"a", "b", "c", "d", "e"});

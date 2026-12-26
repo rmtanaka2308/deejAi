@@ -310,6 +310,8 @@ struct AddToQueueCommand
     // Goes to the end, still without its media.
     Id id;
     std::string fileName;
+    // See QueueEntry. The executor still ignores it (#285).
+    std::optional<Id> replacesEntryId = std::nullopt;
 };
 
 struct MoveInQueueCommand
