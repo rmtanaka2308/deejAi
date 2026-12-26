@@ -1,4 +1,4 @@
-# Builds only the programs the chosen tests run, for scripts/check.sh --so.
+# Builds only the programs the chosen tests run, for scripts/check.sh --so and for the jobs of CI.
 # Usage: cmake -DBUILD_DIR=<configured folder> -P BuildForTests.cmake
 # The regex on test names comes from the DEEJAI_TEST_FILTER environment variable. As an argument, one ending in a
 # backslash would escape its closing quote on Windows, swallow the -P and configure the project in the source folder.
