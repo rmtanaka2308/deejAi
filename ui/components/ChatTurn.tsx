@@ -1,4 +1,4 @@
-import { ArrowRight, Ban, Check, LoaderCircle, MessageCircleQuestionMark, TriangleAlert, Undo2, type LucideIcon } from 'lucide-react'
+import { ArrowRight, Ban, Check, Clock, LoaderCircle, MessageCircleQuestionMark, TriangleAlert, Undo2, type LucideIcon } from 'lucide-react'
 import { memo } from 'react'
 import type { ChatAct } from '../chat/state'
 import { outcome, pieceText } from '../chat/texts'
@@ -16,6 +16,7 @@ const looks: Record<Turn['state'], [LucideIcon, string]> = {
   undone: [Undo2, 'text-cli-muted'],
   stopped: [Ban, 'text-cli-muted'],
   declined: [Ban, 'text-cli-muted'],
+  expired: [Clock, 'text-cli-muted'],
   conflict: [TriangleAlert, 'text-warning'],
   failed: [TriangleAlert, 'text-destructive'],
 }
@@ -28,7 +29,7 @@ export function ChatLine({ icon: Icon, look, children }: { icon: LucideIcon, loo
 }
 
 const names: Record<ChatProblemAction, string> = {
-  sendAgain: 'Enviar de novo', checkAgents: 'Verificar de novo', switchAgent: 'Trocar de agente', newConversation: 'Conversa nova',
+  sendAgain: 'Enviar de novo', applyRest: 'Aplicar o resto', checkAgents: 'Verificar de novo', switchAgent: 'Trocar de agente', newConversation: 'Conversa nova',
 }
 
 /**
@@ -42,7 +43,7 @@ export const ChatTurn = memo(function ChatTurn({ turn, last, act, onSwitch }: {
   const [icon, look] = state === 'working' && retrying ? [TriangleAlert, 'text-warning'] : looks[state]
   const told = outcome(turn)
   const solve: Record<ChatProblemAction, ChatOperation | undefined> = {
-    sendAgain: { kind: 'sendAgain', turnId }, checkAgents: { kind: 'checkAgents' }, switchAgent: undefined,
+    sendAgain: { kind: 'sendAgain', turnId }, applyRest: undefined, checkAgents: { kind: 'checkAgents' }, switchAgent: undefined,
     newConversation: { kind: 'newConversation' },
   }
   const hasFoot = state === 'proposed' || state === 'done' && changes.length > 0 || last && !!problem?.actions.length

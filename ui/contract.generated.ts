@@ -838,6 +838,13 @@ export type ChatSendAgain = {
   turnId: string
 }
 
+/** Puts in the project what can still change of a request in `conflict`, without asking the AI. Only when `actions` offers it. */
+export type ChatApplyRest = {
+  kind: "applyRest"
+  /** Id of the request, as in `turns`. */
+  turnId: string
+}
+
 /** Stops a request and drops what did not enter the project yet. */
 export type ChatStop = {
   kind: "stop"
@@ -872,7 +879,7 @@ export type ChatNewConversation = {
 }
 
 /** What the person can do in the chat with the AI. */
-export type ChatOperation = ChatChooseAgent | ChatCheckAgents | ChatSetAskFirst | ChatSend | ChatSendAgain | ChatStop | ChatAccept | ChatDecline | ChatUndo | ChatNewConversation
+export type ChatOperation = ChatChooseAgent | ChatCheckAgents | ChatSetAskFirst | ChatSend | ChatSendAgain | ChatApplyRest | ChatStop | ChatAccept | ChatDecline | ChatUndo | ChatNewConversation
 
 /** Does something in the chat and answers with its new state. */
 export type ChatRequest = {
@@ -1545,8 +1552,8 @@ export type RoomStatus = {
   automaticOrder?: boolean
 }
 
-/** What the person can do about a problem. `switchAgent` opens the choice of agent. */
-export type ChatProblemAction = "sendAgain" | "checkAgents" | "switchAgent" | "newConversation"
+/** What the person can do about a problem. `applyRest` puts in the project only what can still change. `switchAgent` opens the choice of agent. */
+export type ChatProblemAction = "sendAgain" | "applyRest" | "checkAgents" | "switchAgent" | "newConversation"
 
 /** What went wrong and what the person can do about it. */
 export type ChatProblem = {
@@ -1588,8 +1595,16 @@ export type ChatChange = {
   after?: string
 }
 
-/** Where a request is. `working`: the AI works, or the result waits to enter. `proposed`: it waits for the person. `done`: it ended well, maybe only with an answer. `undone`: the person undid it. `stopped` and `declined`: the person did not want it. `conflict`: it did not enter, because the person changed the same things. `failed`: something else kept it from ending. */
-export type ChatTurnState = "working" | "proposed" | "done" | "undone" | "stopped" | "declined" | "conflict" | "failed"
+/** Where a request is. `working`: the AI works, or the result waits to enter. `proposed`: it waits for the person. `done`: it ended well, maybe only with an answer. `undone`: the person undid it. `stopped` and `declined`: the person did not want it. `expired`: nobody answered the proposal in time, and nothing entered. `conflict`: it did not enter, because the person changed the same things or a song in `started` already began. `failed`: something else kept it from ending. */
+export type ChatTurnState = "working" | "proposed" | "done" | "undone" | "stopped" | "declined" | "expired" | "conflict" | "failed"
+
+/** A song that already started or is about to, so a request can no longer change it. */
+export type ChatStartedSong = {
+  /** Id of its place in the queue. Two songs may have the same name. */
+  id: string
+  /** Name of the song. */
+  name: string
+}
 
 /** A request to the AI and all that came out of it. */
 export type ChatTurn = {
@@ -1607,10 +1622,16 @@ export type ChatTurn = {
   retrying?: ChatWarning
   /** Id of this version of the proposal, for `accept`. Only while `proposed`. */
   proposalId?: string
+  /** Seconds left to answer the proposal, counted by the app. Only while `proposed`. */
+  timeLeft?: number
+  /** Whether the music moved on while the proposal waited. Only when `expired`. */
+  movedOn?: boolean
   /** Why it asks, when it is not only because of `askFirst`. In Portuguese. */
   question?: string
   /** What it would change, while `proposed` and `conflict`. What it changed, when `done` and `undone`. In the other states, what stayed in spite of them. */
   changes: Array<ChatChange>
+  /** The songs that kept it from entering, in the order to show. Only in `conflict`, and absent when the cause was another. */
+  started?: Array<ChatStartedSong>
   /** When the person hears the change, in Portuguese. */
   heard?: string
   /** Why the request cannot be undone now, in Portuguese. Absent when it can. */

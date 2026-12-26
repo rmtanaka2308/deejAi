@@ -17,6 +17,11 @@ export function resetText(at?: string, now = new Date()) {
   return `Renova ${day}${reset.getHours() === 1 ? 'à' : 'às'} ${time}.`
 }
 
+/** The time left to answer, as "1:20" and "59 s". */
+export const timeText = (_seconds: number) => ''
+/** The same for who hears the screen, as "1 minuto e 20 segundos". */
+export const timeSpoken = (_seconds: number) => ''
+
 type Told = { text: string, resetsAt?: string, hint?: string }
 const whole = ({ text, resetsAt, hint }: Told) => [text, resetText(resetsAt), hint].filter(Boolean).join(' ')
 

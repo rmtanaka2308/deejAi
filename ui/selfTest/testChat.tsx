@@ -201,6 +201,99 @@ async function testAnswers(expect: Expect) {
   screen.close()
 }
 
+/** The time to answer a proposal, and what is left of a request when songs already started (#77). */
+async function testDeadline(expect: Expect) {
+  const [turn] = proposed.chat.turns, long = chatScenes.long.chat.turns.slice(0, 3)
+  const left = (timeLeft: number): Partial<ChatState> => ({ turns: [...long, { ...turn, timeLeft }] })
+  const screen = openChat({ ...proposed.chat, ...left(80) })
+  /** The time that is on the screen, wherever it is, and its color. */
+  function time(written: string) {
+    const found = [...screen.chat.querySelectorAll<HTMLElement>('[role="timer"], [role="timer"] *')]
+      .filter(element => element.textContent === written && element.checkVisibility()).at(-1)
+    const probe = screen.chat.appendChild(document.createElement('i'))
+    probe.style.color = 'var(--warning)'
+    const warning = getComputedStyle(probe).color
+    probe.remove()
+    return { there: !!found, warns: !!found && getComputedStyle(found).color === warning }
+  }
+  const hourglass = () => [...screen.chat.querySelectorAll('.lucide-hourglass')].some(icon => icon.checkVisibility())
+  const looks = (written: string, warns: boolean, where: string) => {
+    const now = { ...time(written), hourglass: hourglass() }
+    expect(same(now, { there: true, warns, hourglass: warns }),
+      `${where} shows ${written} ${warns ? 'with the color of a warning and the hourglass' : 'calmly'}`, now)
+  }
+  looks('1:20', false, 'the bar of the closed chat')
+  screen.show(left(10))
+  looks('10 s', true, 'the bar of the closed chat')
+  screen.show(left(80))
+  await screen.open()
+  looks('1:20', false, 'the open chat')
+
+  // Each second changes only the number: not the buttons, the focus, what was scrolled or what a reader hears.
+  /** As Tab does. A window behind the others gives the focus without telling the page. */
+  function reach(name: string) {
+    const found = button(screen.chat, name)!
+    focusOn(found)
+    if (!document.hasFocus()) found.dispatchEvent(new FocusEvent('focusin', { bubbles: true }))
+  }
+  const accept = () => button(screen.chat, 'Aceitar')!, talk = screen.chat.querySelector<HTMLElement>('[aria-label="Conversa"]')!
+  reach('Aceitar')
+  talk.scrollTop = 0
+  talk.dispatchEvent(new Event('scroll'))
+  const place = () => { const { left, top } = accept().getBoundingClientRect(); return [left, top].map(Math.round) }
+  const before = { place: place(), said: screen.said }
+  for (const [seconds, written] of [[79, '1:19'], [59, '59 s'], [11, '11 s'], [10, '10 s'], [9, '9 s'], [1, '1 s']] as const) {
+    screen.show(left(seconds))
+    looks(written, seconds <= 10, 'the open chat')
+    expect(same(place(), before.place), `with ${written} left, the buttons do not move`, [before.place, place()])
+    expect(document.activeElement === accept(), `with ${written} left, the focus stays in Aceitar`, document.activeElement?.outerHTML)
+    expect(talk.scrollTop === 0, `with ${written} left, the conversation stays where the person was reading`, talk.scrollTop)
+    if (seconds > 10) expect(screen.said === before.said, `with ${written} left, a reader hears nothing`, screen.said)
+  }
+  expect(!screen.asked().length, 'the page never answers by itself', 'it did')
+
+  const inField = (when: string) =>
+    expect(document.activeElement === screen.field, `${when}, the focus goes to the field`, document.activeElement?.outerHTML.slice(0, 120))
+  screen.show(chatScenes.expired.chat)
+  await soon(() => document.activeElement === screen.field)
+  inField('when the proposal in focus expires')
+  screen.show(proposed.chat)
+  screen.key('Escape')
+  screen.show(chatScenes.expired.chat)
+  await soon(() => false, 50)
+  expect(!screen.isOpen && !/proposta/.test(screen.chat.innerText), 'a proposal that expires leaves the closed chat closed, with nothing waiting',
+    screen.chat.innerText)
+
+  await screen.open()
+  screen.show(proposed.chat)
+  reach('Recusar')
+  screen.show(chatScenes.started.chat)
+  await soon(() => document.activeElement === screen.field)
+  inField('when a conflict takes the place of the proposal in focus')
+  screen.show(proposed.chat)
+  screen.type('Depois')
+  screen.show(chatScenes.started.chat)
+  inField('when a conflict comes while the person writes')
+  expect(screen.field.value === 'Depois', 'a conflict does not touch what the person writes', screen.field.value)
+
+  const buttons = [...screen.chat.querySelectorAll<HTMLElement>('[data-slot="chat-turn"] button')]
+  expect(same(buttons.map(({ innerText }) => innerText.trim()), ['Aplicar o resto', 'Enviar de novo']),
+    'a conflict with something left has two buttons, in this order', buttons.map(({ innerText }) => innerText))
+  expect(buttons.every(found => found.getBoundingClientRect().height >= 34), 'they are at least 34 px high',
+    buttons.map(found => found.getBoundingClientRect().height))
+  expect(!screen.asked().length, 'nothing of a conflict happens by itself', 'something did')
+  for (const [name, kind] of [['Aplicar o resto', 'applyRest'], ['Enviar de novo', 'sendAgain']] as const) {
+    if (!button(screen.chat, name)) { expect(false, `there is a button ${name}`, screen.chat.innerText); continue }
+    screen.use(name)
+    const asked = screen.asked()
+    expect(same(asked, [{ kind, turnId: 'turn' }]), `${name} asks once for ${kind} of this request`, asked)
+  }
+  screen.show(done.chat)
+  await soon(() => document.activeElement === screen.field)
+  inField('after the button of a conflict leaves')
+  screen.close()
+}
+
 async function testMentions(expect: Expect) {
   const queue = scenes.playing.state.queue.slice(0, 2)
   const twin = { ...queue[1], id: 'twin' }
@@ -290,4 +383,4 @@ async function testNarrow(expect: Expect) {
     }
 }
 
-export const testChat = { asking: testAsking, answers: testAnswers, mentions: testMentions, narrow: testNarrow }
+export const testChat = { asking: testAsking, answers: testAnswers, deadline: testDeadline, mentions: testMentions, narrow: testNarrow }
