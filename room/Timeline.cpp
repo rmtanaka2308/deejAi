@@ -151,14 +151,38 @@ struct Pair
     PlacedSong from, to;
     std::int64_t changeStart = 0;
 };
+// One right after the other. The song that is cut ends with a short fade, and the other one starts at `start`.
+void meetInCut(const Timeline &timeline, PlacedSong &from, PlacedSong &to, std::int64_t start)
+{
+    const auto heard = heardRange(from.clip).length();
+    const auto fade = std::min(samples(kCutFadeSeconds, timeline.sampleRate), heard / 2);
+    from.clip.fadeInBeats = std::min(from.clip.fadeInBeats, beats(timeline, heard - fade));
+    from.clip.fadeOutBeats = beats(timeline, fade);
+    setStart(timeline, to, start);
+}
+// The cut of `pair` without the file of the song that enters, which then plays at its own speed from the same place on.
+// When it is too late for that point, the song that leaves goes on for a little longer.
+void cutAtOwnSpeed(const Timeline &timeline, Pair &pair, const PlacedSong &from, const PlacedSong &to,
+                   const Moment &moment)
+{
+    auto &leaving = pair.from;
+    const auto offset = pair.to.clip.sourceOffsetSamples;
+    pair.to = to;
+    enterFrom(timeline, pair.to, offset);
+    if (leaving.end < moment.entry)
+        setLength(leaving, std::clamp<std::int64_t>(sourceSample(moment.entry - leaving.start, leaving.clip.speed), 1,
+                                                    from.clip.lengthSamples));
+    meetInCut(timeline, leaving, pair.to,
+              leaving.end < moment.entry ? std::max(leaving.end, moment.urgent) : leaving.end);
+}
 // `from` is where it stays, whole until the end of its music, and `to` is alone.
 std::optional<Pair> onBeat(const Timeline &timeline, const PlacedSong &from, const PlacedSong &to,
                            const Changes::Change &change, Changes &changes)
 {
+    if (!change.onBeat && change.type != TransitionType::Cut)
+        return {};
     const Transition record{changes.recordOf(from.clip.id, to.clip.id), change.type, from.clip.id, to.clip.id,
                             change.lengthBeats};
-    if (!isOnBeat(record))
-        return {};
     Pair pair{from, to, from.start + change.start};
     const auto give = [&](PlacedSong &song, const mix::MixSong &own) {
         if (!own.bass.empty() && !song.bass)
@@ -168,7 +192,14 @@ std::optional<Pair> onBeat(const Timeline &timeline, const PlacedSong &from, con
     give(pair.from, change.from);
     give(pair.to, change.to);
     pair.from.transition = record;
-    setStart(timeline, pair.to, from.start + change.entry);
+    // The music may stop before its last beat is over, and a cut leaves no silence there.
+    if (change.type == TransitionType::Cut)
+    {
+        meetInCut(timeline, pair.from, pair.to, pair.from.end);
+        pair.changeStart = pair.to.start;
+    }
+    else
+        setStart(timeline, pair.to, from.start + change.entry);
     return pair;
 }
 // The change that the project already had between them, for when nobody knows a better one.
@@ -194,6 +225,14 @@ std::optional<Pair> asBefore(const Timeline &timeline, const PlacedSong &from, c
     pair.from.transition = wasFrom->transition;
     setStart(timeline, pair.to, wasTo->start + moved);
     return pair;
+}
+// Whether the project before this had the change into this song on the beat.
+bool wasOnBeat(const Timeline *before, const PlacedSong &to)
+{
+    if (!before)
+        return false;
+    const auto was = findClip(*before, to.clip.id);
+    return was != before->songs.end() && isOnBeat(*before, std::size_t(was - before->songs.begin()));
 }
 } // namespace
 
@@ -246,6 +285,20 @@ bool isOnBeat(const std::optional<Transition> &record)
     return record && (record->type == TransitionType::BassSwap || record->type == TransitionType::Fade);
 }
 
+bool isOnBeat(const Timeline &timeline, std::size_t index)
+{
+    if (index == 0 || index >= timeline.songs.size())
+        return false;
+    const auto &from = timeline.songs[index - 1], &to = timeline.songs[index];
+    if (!from.transition || from.transition->toClipId != to.clip.id)
+        return false;
+    // Without the beats a song plays at its own speed, and for no more than 3 s with the other. A chosen crossfade
+    // between songs of the same speed may be that short too, but it needs no file, so nothing depends on the answer.
+    return isOnBeat(from.transition) || to.clip.speed != 1 ||
+           (from.transition->type == TransitionType::Crossfade &&
+            from.end - to.start > samples(kCrossfadeSeconds, timeline.sampleRate) + 1);
+}
+
 std::int64_t changeStart(const Timeline &timeline, std::size_t index)
 {
     const auto &to = timeline.songs.at(index);
@@ -282,7 +335,9 @@ bool isFalling(const Timeline &timeline, std::size_t settled, const Moment &mome
     if (settled == 0 || settled > timeline.songs.size())
         return false;
     const auto &song = timeline.songs[settled - 1];
-    if (song.clip.fadeOutBeats <= 0)
+    // The place in beats may round the fade of a cut by a sample.
+    if (effectiveFades(song.clip, timeline.sampleRate, timeline.bpm).outSamples <=
+        samples(kCutFadeSeconds, timeline.sampleRate) + 1)
         return false;
     const auto start = fadeOutStart(timeline, song);
     if (start > moment.editable)
@@ -352,21 +407,29 @@ std::optional<NextChange> arrange(Timeline &timeline, std::size_t settled, const
         const Changes::Change *change = nullptr;
         if (changes)
         {
+            std::optional<mix::TransitionWish> wish;
+            if (const auto chosen = guide.choice && !exit ? guide.choice(from, to) : std::nullopt)
+                wish = {chosen->type, chosen->beats};
             auto entering = fromItsStart(to);
             // What somebody drew on the song belongs to its own speed.
             if (exit && entering.volume.empty() && entering.bass.empty())
                 entering.clip.speed = speed;
             change = changes->find(fromItsStart(from), entering, timeline.sampleRate, timeline.bpm,
-                                   exit ? std::optional(*exit - from.start) : std::nullopt);
+                                   exit ? std::optional(*exit - from.start) : std::nullopt, wish);
         }
         auto pair = change                             ? onBeat(timeline, from, to, *change, *changes)
                     : changes && guide.before && !exit ? asBefore(timeline, from, to, *guide.before)
                                                        : std::nullopt;
         if (pair && i == settled)
         {
-            next = {to.clip.mediaId, pair->to.clip.speed, pair->changeStart, std::min(pair->changeStart, start)};
+            const bool isCut = pair->from.transition && pair->from.transition->type == TransitionType::Cut;
+            // A cut stays where it is without the file.
+            next = {to.clip.mediaId, pair->to.clip.speed, pair->changeStart,
+                    isCut ? pair->changeStart : std::min(pair->changeStart, start)};
             next->onBeat = !falls && next->canBeOnBeat(*changes, moment, timeline.sampleRate);
-            if (!next->onBeat)
+            if (!next->onBeat && isCut && !falls)
+                cutAtOwnSpeed(timeline, *pair, from, to, moment);
+            else if (!next->onBeat)
                 pair.reset();
         }
         if (pair)
@@ -396,7 +459,8 @@ std::optional<NextChange> arrange(Timeline &timeline, std::size_t settled, const
             from.transition = {changes->recordOf(from.clip.id, to.clip.id),
                                shared > 0 ? TransitionType::Crossfade : TransitionType::Cut, from.clip.id, to.clip.id,
                                quantizeDouble(double(shared) / change->beatSamples)};
-        else if (changes && isOnBeat(from.transition))
+        else if (changes && from.transition &&
+                 (from.transition->type != TransitionType::Crossfade || wasOnBeat(guide.before, to)))
             from.transition.reset();
     }
     if (const bool isLastSettled = settled >= songs.size();

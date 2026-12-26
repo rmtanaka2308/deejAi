@@ -28,6 +28,8 @@ class Changes
         std::int64_t entry = 0, start = 0;
         TransitionType type = TransitionType::Crossfade;
         double lengthBeats = 0;
+        // Not the one of 3 s.
+        bool onBeat = false;
         // Of `from`, as it is heard.
         double beatSamples = 0;
     };
@@ -63,9 +65,11 @@ class Changes
     }
     // `from` goes until the end of its music and `to` is bare. Absent without the analysis of both, or when there are
     // no more questions. With `leaves`, the first song gives way on the next bar after that sample since its start.
-    // Then `to` has a speed whose file may be ready, and mix/ keeps it if it can.
+    // Then `to` has a speed whose file may be ready, and mix/ keeps it if it can. A wish that does not fit gives the
+    // change of the app, which is another question.
     const Change *find(const mix::MixSong &from, const mix::MixSong &to, int sampleRate, double bpm,
-                       const std::optional<std::int64_t> &leaves = {});
+                       const std::optional<std::int64_t> &leaves = {},
+                       const std::optional<mix::TransitionWish> &wish = {});
     // The answers keep the analyses of their songs. When an undo brings a song back, it asks again.
     void forgetAllBut(const Timeline &timeline);
 
@@ -79,9 +83,11 @@ class Changes
     {
         mix::MixSong from, to;
         std::optional<std::int64_t> leaves;
+        std::optional<mix::TransitionWish> wish;
         Analysis outgoing, incoming;
         double bpm = 0;
-        Change change;
+        // Absent when the wish does not fit.
+        std::optional<Change> change;
     };
 
     Rhythm rhythm_;
