@@ -12,6 +12,7 @@
 #include <chrono>
 #include <filesystem>
 #include <fstream>
+#include <future>
 #include <optional>
 #include <string>
 #include <thread>
@@ -535,7 +536,7 @@ TEST_CASE("findValidNewerBackup skips corrupted, foreign-project, and content-id
     CHECK_FALSE(findValidNewerBackup(dir, savedSnap).has_value());
 }
 
-TEST_CASE("Declined autosave marker is persisted in backups/ and suppresses declined or older backups",
+TEST_CASE("Declined autosave marker is persisted in backups/ and suppresses only declined backups",
           "[storage][recovery-base][autosave-validation]")
 {
     TempDir temp;
@@ -685,4 +686,227 @@ TEST_CASE("savedLastWriteTimeOf reports the projeto.json timestamp captured duri
     REQUIRE(loaded.project != nullptr);
     REQUIRE(ProjectSession::savedLastWriteTimeOf(*loaded.project).has_value());
     CHECK(*ProjectSession::savedLastWriteTimeOf(*loaded.project) == expectedTime);
+}
+
+TEST_CASE("declineAutosaves prunes removed backups so declined.txt stays bounded across many sessions",
+          "[storage][recovery-base][autosave-validation]")
+{
+    TempDir temp;
+    const auto dir = temp.path / "proj-declined-pruning";
+    const auto projectId = generateId();
+    ProjectSnapshot savedSnap;
+    ProjectSnapshot changedSnap;
+
+    {
+        ProjectSession creator;
+        REQUIRE(creator.createProject(dir, {projectId, "Prune Declined", 48000, 120.0, {4, 4}}).ok);
+        savedSnap = creator.bus().snapshot();
+
+        REQUIRE(creator.bus().execute(AddTrackCommand{generateId(), "Edited"}).ok);
+        changedSnap = creator.bus().snapshot();
+    }
+
+    const auto savedFile = dir / utf8ToPath(kProjectFileName);
+    std::error_code ec;
+    const auto baseTime = std::filesystem::last_write_time(toNativeLongPath(savedFile), ec);
+    REQUIRE_FALSE(ec);
+
+    const auto backupsDir = dir / utf8ToPath(kBackupsDirName);
+    const auto markerPath = backupsDir / utf8ToPath(kDeclinedAutosaveFileName);
+    const std::string changedJson = serializeOrRequire(changedSnap);
+    const auto startSys = SystemTimePoint{} + std::chrono::hours(24 * 365 * 56);
+
+    std::string latestName;
+    for (int i = 0; i < 130; ++i)
+    {
+        latestName = formatAutosaveFileName(startSys + std::chrono::seconds(i));
+        writeBackupWithTime(backupsDir / latestName, changedJson, baseTime + std::chrono::seconds(i + 1));
+        pruneAutosaves(backupsDir, kMaxAutosaveFiles, latestName);
+        REQUIRE(writeDeclinedAutosave(backupsDir, latestName).ok);
+
+        const auto markerSize = std::filesystem::file_size(toNativeLongPath(markerPath), ec);
+        REQUIRE_FALSE(ec);
+        REQUIRE(markerSize < 4096);
+    }
+
+    const auto declined = readDeclinedAutosaves(backupsDir);
+    CHECK(declined.size() == kMaxAutosaveFiles);
+    CHECK(std::binary_search(declined.begin(), declined.end(), latestName));
+    CHECK_FALSE(findValidNewerBackup(dir, savedSnap).has_value());
+
+    // Invalid filenames are still rejected before touching backups/declined.txt.
+    const auto invalidRes = writeDeclinedAutosave(backupsDir, "not-an-autosave.json");
+    CHECK_FALSE(invalidRes.ok);
+    REQUIRE(invalidRes.error.has_value());
+    CHECK(invalidRes.error->code == StorageErrorCode::InvalidPath);
+
+    // Once all backups are gone from disk, declining prunes the marker away.
+    for (const auto &backup : listAutosaveFiles(backupsDir))
+    {
+        removeFileLong(backup.path, ec);
+        REQUIRE_FALSE(ec);
+    }
+    REQUIRE(declineAutosaves(backupsDir, {latestName}).ok);
+    CHECK_FALSE(pathExistsLong(markerPath, ec));
+    CHECK(readDeclinedAutosaves(backupsDir).empty());
+}
+
+TEST_CASE("Discarding an opened backup also declines older backups on disk",
+          "[storage][recovery-base][autosave-validation]")
+{
+    TempDir temp;
+    const auto dir = temp.path / "proj-decline-older";
+    const auto projectId = generateId();
+    ProjectSnapshot savedSnap;
+    ProjectSnapshot v1Snap;
+    ProjectSnapshot v2Snap;
+    ProjectSnapshot v3Snap;
+
+    {
+        ProjectSession creator;
+        REQUIRE(creator.createProject(dir, {projectId, "Older Backups", 48000, 120.0, {4, 4}}).ok);
+        savedSnap = creator.bus().snapshot();
+
+        REQUIRE(creator.bus().execute(AddTrackCommand{generateId(), "V1"}).ok);
+        v1Snap = creator.bus().snapshot();
+        REQUIRE(creator.bus().execute(AddTrackCommand{generateId(), "V2"}).ok);
+        v2Snap = creator.bus().snapshot();
+        REQUIRE(creator.bus().execute(AddTrackCommand{generateId(), "V3"}).ok);
+        v3Snap = creator.bus().snapshot();
+    }
+
+    const auto savedFile = dir / utf8ToPath(kProjectFileName);
+    std::error_code ec;
+    const auto baseTime = std::filesystem::last_write_time(toNativeLongPath(savedFile), ec);
+    REQUIRE_FALSE(ec);
+
+    const auto backupsDir = dir / utf8ToPath(kBackupsDirName);
+    const std::string c1 = "autosave-20261220-100000-000.json";
+    const std::string c2 = "autosave-20261220-100100-000.json";
+    const std::string c3 = "autosave-20261220-100200-000.json";
+
+    writeBackupWithTime(backupsDir / c1, serializeOrRequire(v1Snap), baseTime + std::chrono::minutes(1));
+    writeBackupWithTime(backupsDir / c2, serializeOrRequire(v2Snap), baseTime + std::chrono::minutes(2));
+    writeBackupWithTime(backupsDir / c3, serializeOrRequire(v3Snap), baseTime + std::chrono::minutes(3));
+
+    SECTION("replaceProject with NewerBackup declines C3 and older C1, C2 on discard")
+    {
+        {
+            ProjectSession opener;
+            auto loaded = loadProjectSync(opener, dir);
+            REQUIRE(loaded.project != nullptr);
+            REQUIRE(ProjectSession::newerBackupOf(*loaded.project).has_value());
+            CHECK(ProjectSession::newerBackupOf(*loaded.project)->fileName == c3);
+
+            REQUIRE(opener.replaceProject(*loaded.project, ProjectSession::OpenVersion::NewerBackup).ok);
+            CHECK(opener.hasUnsavedChanges());
+            opener.declineCopies();
+            opener.waitForPendingOperations();
+        }
+
+        CHECK(readDeclinedAutosaves(backupsDir) == std::vector<std::string>{c1, c2, c3});
+        CHECK_FALSE(findValidNewerBackup(dir, savedSnap).has_value());
+    }
+
+    SECTION("openBackup and openBackupAsync decline opened copy and older copies without hiding newer ones")
+    {
+        {
+            ProjectSession opener;
+            REQUIRE(opener.openProject(dir).ok);
+            REQUIRE(opener.openBackup(backupsDir / c2).ok);
+            CHECK(opener.hasUnsavedChanges());
+            opener.declineCopies();
+            opener.waitForPendingOperations();
+        }
+
+        CHECK(readDeclinedAutosaves(backupsDir) == std::vector<std::string>{c1, c2});
+        const auto remaining = findValidNewerBackup(dir, savedSnap);
+        REQUIRE(remaining.has_value());
+        CHECK(remaining->info.fileName == c3);
+
+        {
+            ProjectSession opener;
+            REQUIRE(opener.openProject(dir).ok);
+            std::optional<OpenResult> asyncRes;
+            opener.openBackupAsync(backupsDir / c3, [&](OpenResult r) { asyncRes = std::move(r); });
+            opener.waitForPendingOperations();
+            REQUIRE(asyncRes.has_value());
+            REQUIRE(asyncRes->ok);
+            opener.declineCopies();
+            opener.waitForPendingOperations();
+        }
+
+        CHECK(readDeclinedAutosaves(backupsDir) == std::vector<std::string>{c1, c2, c3});
+        CHECK_FALSE(findValidNewerBackup(dir, savedSnap).has_value());
+    }
+}
+
+TEST_CASE("Autosave enqueued for a later revision during an in-flight save is still declined on discard",
+          "[storage][recovery-base][autosave-validation]")
+{
+    TempDir temp;
+    const auto dir = temp.path / "proj-save-race-autosave";
+    const auto backupsDir = dir / utf8ToPath(kBackupsDirName);
+
+    auto steadyNow = std::make_shared<std::atomic<std::int64_t>>(0);
+    auto systemNow = std::make_shared<std::atomic<std::int64_t>>(
+        std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::hours(24 * 365 * 56)).count());
+
+    auto pauseNextSave = std::make_shared<std::atomic<bool>>(false);
+    auto saveEntered = std::make_shared<std::promise<void>>();
+    auto releaseSave = std::make_shared<std::promise<void>>();
+    auto releaseFuture = releaseSave->get_future().share();
+
+    ProjectSession::Options opts;
+    opts.autosaveInterval = std::chrono::minutes(2);
+    opts.clock.steadyNow = [steadyNow] { return SteadyTimePoint{std::chrono::milliseconds(steadyNow->load())}; };
+    opts.clock.systemNow = [systemNow] { return SystemTimePoint{std::chrono::milliseconds(systemNow->load())}; };
+    opts.beforeWriteHook = [pauseNextSave, saveEntered, releaseFuture](const std::filesystem::path &targetPath) {
+        if (targetPath.filename() == utf8ToPath(kProjectFileName) && pauseNextSave->exchange(false))
+        {
+            saveEntered->set_value();
+            releaseFuture.wait();
+        }
+    };
+
+    ProjectSession session(std::move(opts));
+    REQUIRE(session.createProject(dir, {generateId(), "Save Race", 48000, 120.0, {4, 4}}).ok);
+    REQUIRE(session.bus().execute(AddTrackCommand{generateId(), "SavedEdit"}).ok);
+    const auto savedSnap = session.bus().snapshot();
+
+    pauseNextSave->store(true);
+    std::optional<OperationResult> saveRes;
+    session.saveProjectAsync([&](OperationResult r) { saveRes = std::move(r); });
+
+    // Wait until the background save has captured rev R1 and is in flight on the worker thread.
+    saveEntered->get_future().wait();
+
+    // Edit again (rev R2 > R1) and enqueue an autosave before the save finishes.
+    REQUIRE(session.bus().execute(AddTrackCommand{generateId(), "LaterUnsavedEdit"}).ok);
+    steadyNow->fetch_add(std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::minutes(3)).count());
+    REQUIRE(session.pollAutosave());
+
+    // Let the save finish, followed FIFO by the autosave for rev R2.
+    releaseSave->set_value();
+    session.waitForPendingOperations();
+
+    REQUIRE(saveRes.has_value());
+    REQUIRE(saveRes->ok);
+    CHECK(session.hasUnsavedChanges());
+
+    const auto backups = listAutosaveFiles(backupsDir);
+    REQUIRE(backups.size() == 1);
+
+    // Ensure strict mtime ordering regardless of filesystem timestamp granularity.
+    std::error_code ec;
+    const auto savedTime = std::filesystem::last_write_time(toNativeLongPath(dir / utf8ToPath(kProjectFileName)), ec);
+    REQUIRE_FALSE(ec);
+    std::filesystem::last_write_time(toNativeLongPath(backups[0].path), savedTime + std::chrono::minutes(1), ec);
+    REQUIRE_FALSE(ec);
+
+    session.declineCopies();
+    session.waitForPendingOperations();
+
+    CHECK(readDeclinedAutosaves(backupsDir) == std::vector<std::string>{backups[0].fileName});
+    CHECK_FALSE(findValidNewerBackup(dir, savedSnap).has_value());
 }

@@ -117,7 +117,7 @@ Um link ou uma junção dentro da pasta sai sem que nada mude no lugar para onde
   - A outra pasta fica em uso enquanto o projeto lido existir, mesmo que a pessoa ainda não tenha respondido. Desistir é só descartá-lo.
   - Uma gravação do projeto anterior que ainda esteja em andamento termina na pasta dele, que só fica livre depois disso.
   - Um backup mais novo que o `projeto.json` continua em `backups/`, e `newerBackup()` o informa.
-  - Quando um projeto com algo não salvo sai (`replaceProject()`, `startNewProject()` ou, ao fechar, `declineCopies()`), o nome da última cópia dele vai para `backups/declined.txt`, e ela não é mais oferecida. Só conta a cópia que foi aberta ou feita nesta sessão: a que a pessoa deixou de lado ao abrir a versão salva continua sendo oferecida até ela salvar. Salvar apaga essa marca.
+  - Quando um projeto com algo não salvo sai (`replaceProject()`, `startNewProject()` ou, ao fechar, `declineCopies()`), os nomes das cópias desta sessão — as gravadas nela e, quando uma cópia foi aberta, ela e as mais antigas que ela — entram em `backups/declined.txt` (sempre podado aos arquivos que ainda existem em `backups/`), e essas cópias não são mais oferecidas. A cópia que a pessoa deixou de lado ao abrir a versão salva continua sendo oferecida até ela salvar. Salvar apaga essa marca.
 - **Edições concorrentes:**
   - Editar enquanto uma criação, abertura ou recuperação de backup assíncrona está pendente faz o retorno falhar com `SessionChanged`, preservando o projeto editado (no caso de criar, a pasta já gravada no disco permanece intacta e a mensagem informa isso).
   - Editar durante "Salvar como" é permitido e mantém `hasUnsavedChanges() == true`.
