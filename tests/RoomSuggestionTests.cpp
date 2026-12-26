@@ -101,6 +101,9 @@ struct Sala
     std::set<std::string> pending;
     std::unique_ptr<JobManager> jobs;
     std::unique_ptr<room::Room> room;
+    // What the Sala asked to run outside the message thread. It only waits here while `holdOrder`.
+    std::vector<std::function<void()>> calculations;
+    bool holdOrder = false;
     // How many times the page would get a new state.
     int changes = 0;
 
@@ -143,7 +146,12 @@ struct Sala
     {
         room::Ordering ordering;
         if (ordersQueue)
-            ordering.inBackground = [](const std::function<void()> &work) { work(); };
+            ordering.inBackground = [this](std::function<void()> work) {
+                if (holdOrder)
+                    calculations.push_back(std::move(work));
+                else
+                    work();
+            };
         room = std::make_unique<room::Room>(
             bus, *jobs, clock, known, [this] { ++changes; }, std::function<void()>{},
             room::Rhythm{[this](const Id &mediaId) { return analysisOf(mediaId); },
@@ -555,6 +563,94 @@ TEST_CASE("Turned off nothing is suggested, and it only lasts until the app clos
     CHECK(sala.suggested() == "near");
     CHECK(sala.bus.revision() == revision);
     CHECK(sala.bus.snapshot() == before);
+}
+
+TEST_CASE("Undoing an accepted suggestion dismisses it", "[suggestions]")
+{
+    Sala sala(example());
+    sala.clock.play();
+    sala.goTo(0, 5);
+    sala.settle();
+    const auto first = sala.suggestion("near");
+    REQUIRE_FALSE(sala.room->acceptSuggestion(first.id));
+    sala.settle();
+    REQUIRE(sala.undo().ok);
+    REQUIRE(sala.order() == "playing far near slow alike");
+    REQUIRE(sala.best() == "near");
+    CHECK(sala.suggested() == nothing);
+    refuse(sala, first.id);
+    // Not even another one that is worth it.
+    REQUIRE_FALSE(sala.room->remove(sala.id("near")));
+    sala.settle();
+    REQUIRE(sala.best() == "alike");
+    CHECK(sala.suggested() == nothing);
+
+    sala.goTo(1, 20);
+    sala.settle();
+    REQUIRE(sala.best() == "slow");
+    CHECK(sala.suggested() == "slow");
+}
+
+TEST_CASE("Taking an accepted song out of the queue is not to undo it", "[suggestions]")
+{
+    Sala sala(example());
+    sala.clock.play();
+    sala.goTo(0, 5);
+    sala.settle();
+    REQUIRE_FALSE(sala.room->acceptSuggestion(sala.suggestion("near").id));
+    REQUIRE_FALSE(sala.room->remove(sala.id("near")));
+    sala.settle();
+    REQUIRE(sala.best() == "alike");
+    CHECK(sala.suggested() == "alike");
+}
+
+TEST_CASE("While the app calculates its order nothing is suggested", "[suggestions]")
+{
+    auto songs = example();
+    Sala sala({songs.front()}, true);
+    sala.clock.play();
+    sala.goTo(0, 5);
+    songs.erase(songs.begin());
+    sala.add(songs);
+    REQUIRE_FALSE(sala.room->move(sala.id("far"), std::nullopt));
+    sala.settle();
+    sala.goTo(1, 20);
+    sala.settle();
+    REQUIRE(sala.order() == "playing far* near alike slow");
+    const auto old = sala.suggestion("slow");
+
+    sala.holdOrder = true;
+    sala.add({{"new", 120}});
+    REQUIRE(sala.calculations.size() == 1);
+    REQUIRE(sala.best() == "slow");
+    CHECK(sala.suggested() == nothing);
+    refuse(sala, old.id);
+
+    sala.holdOrder = false;
+    for (const auto &work : std::exchange(sala.calculations, {}))
+        work();
+    sala.settle();
+    CHECK(sala.suggested() == sala.best());
+}
+
+TEST_CASE("Turning the suggestions off and on does not bring back a dismissed one", "[suggestions]")
+{
+    Sala sala(example());
+    sala.clock.play();
+    sala.goTo(0, 5);
+    sala.settle();
+    sala.room->dismissSuggestion(sala.suggestion("near").id);
+    sala.room->setSuggestions(false);
+    sala.settle();
+    sala.room->setSuggestions(true);
+    sala.settle();
+    REQUIRE(sala.best() == "near");
+    CHECK(sala.suggested() == nothing);
+
+    sala.goTo(1, 20);
+    sala.settle();
+    REQUIRE(sala.best() == "slow");
+    CHECK(sala.suggested() == "slow");
 }
 
 TEST_CASE("Only songs that were analyzed are suggested, and only after one that was", "[suggestions]")
