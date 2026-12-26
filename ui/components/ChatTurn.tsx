@@ -29,8 +29,8 @@ export function ChatLine({ icon: Icon, look, children }: { icon: LucideIcon, loo
 }
 
 /**
- * The time to answer that came from the app. A reader can look for it, and never hears it by itself. In a `row`, it keeps
- * the place of the hourglass and of the longest time, so what comes after it never moves.
+ * A reader can look up the time without hearing each tick. Both the bar and the proposal keep room for the hourglass
+ * and the longest time so nothing shifts during the countdown.
  */
 export function TimeLeft({ seconds, row = false }: { seconds: number, row?: boolean }) {
   const short = isShort(seconds)
@@ -38,8 +38,8 @@ export function TimeLeft({ seconds, row = false }: { seconds: number, row?: bool
     className="inline-flex items-center gap-1 whitespace-nowrap text-foreground">
     {row && <span className="text-sm">Tempo para responder</span>}
     <span className={'inline-flex items-center gap-1 [&_svg]:size-4 ' + (short ? 'text-warning' : '')}>
-      {(row || short) && <span className="inline-flex size-4">{short && <Hourglass />}</span>}
-      <span className={'text-right font-mono text-base font-semibold ' + (row ? 'min-w-[4ch]' : '')}>{timeText(seconds)}</span>
+      <span className="inline-flex size-4">{short && <Hourglass />}</span>
+      <span className="w-[4ch] text-right font-mono text-base font-semibold">{timeText(seconds)}</span>
     </span>
   </span>
 }

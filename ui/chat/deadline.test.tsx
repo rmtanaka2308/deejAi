@@ -1,7 +1,9 @@
 // Acceptance tests for the time to answer a proposal, the expired one and the request that can enter only in part (#77).
 // Here is what is written and what a reader hears. Clicks, focus and colors need a page: selfTest/testChat.tsx.
+import { act, StrictMode } from 'react'
+import { createRoot } from 'react-dom/client'
 import { renderToStaticMarkup } from 'react-dom/server'
-import { expect, it } from 'vitest'
+import { expect, it, vi } from 'vitest'
 import { ChatDock } from '../components/ChatDock'
 import type { ChatTurn } from '../contract.generated'
 import { scenes } from '../room/scenes'
@@ -39,6 +41,53 @@ function show(chat: ChatState, opened = true) {
 /** Everything a reader hears while the chat goes through these states. */
 const heard = (...states: ChatState[]) =>
   states.slice(1).map((state, i) => chatAnnouncement(states[i], state)).filter(Boolean)
+
+/** Static markup skips effects. Mount the dock with just enough of a page to record writes to its live region. */
+function announcements(...states: ChatState[]) {
+  const words: string[] = []
+  const events = { addEventListener() {}, removeEventListener() {} }
+  function element(tagName: string) {
+    let status = false
+    return {
+      ...events, nodeType: 1, tagName, ownerDocument: page, style: {},
+      appendChild() {}, removeChild() {}, removeAttribute() {},
+      setAttribute(name: string, value: string) { if (name === 'role' && value === 'status') status = true },
+      set textContent(value: string) { if (status && value) words.push(value) },
+    }
+  }
+  const page = {
+    ...events, nodeType: 9, activeElement: null, createElement: element, createTextNode: (nodeValue: string) => ({ nodeValue }),
+    createElementNS: (_: string, tag: string) => element(tag),
+  }
+  vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
+  vi.stubGlobal('Element', class {})
+  vi.stubGlobal('window', { HTMLIFrameElement: class {}, Element, ...events })
+  vi.stubGlobal('document', page)
+  const root = createRoot(element('DIV') as unknown as Element)
+  try {
+    for (const chat of states) act(() => root.render(<StrictMode>
+      <ChatDock chat={chat} act={async () => true} room={scenes.playing.state}>{null}</ChatDock>
+    </StrictMode>))
+    return words
+  } finally {
+    act(() => root.unmount())
+    vi.unstubAllGlobals()
+  }
+}
+
+it('announces a proposal already in its last seconds on mount only once', () => {
+  expect(announcements(left(8), left(7))).toEqual([expect.stringContaining('Você tem 8 segundos para responder.')])
+})
+
+it('announces songs that already started on mount only once', () => {
+  expect(announcements(started.chat, { ...started.chat })).toEqual([
+    expect.stringContaining('Nada foi aplicado. Já começaram ou estão prestes a tocar: Lume, Lume.'),
+  ])
+})
+
+it('does not announce an idle chat or old answers on mount', () => {
+  for (const chat of [chatScenes.first.chat, chatScenes.answered.chat]) expect(announcements(chat)).toEqual([])
+})
 
 it.each([
   [120, '2:00', '2 minutos'], [80, '1:20', '1 minuto e 20 segundos'], [61, '1:01', '1 minuto e 1 segundo'],
@@ -114,6 +163,13 @@ it('keeps the answer of an expired proposal', () => expect(show(expired.chat).te
 
 const free = 'Aplicar o resto não usa sua cota.', paid = 'Enviar de novo refaz o pedido na IA e usa sua cota.'
 const tooLate = 'Já começaram ou estão prestes a tocar'
+
+it('allows more height only for the current conflict with songs that started', () => {
+  const old = { ...started.chat, turns: [...started.chat.turns, { ...chatScenes.answered.chat.turns[0], id: 'later' }] }
+  const normalHeight = /aria-label="Conversa"[^>]*max-h-dock-content/
+  for (const chat of [proposed.chat, conflict.chat, old]) expect(show(chat).seen).toMatch(normalHeight)
+  for (const chat of [started.chat, allStarted.chat]) expect(show(chat).seen).not.toMatch(normalHeight)
+})
 
 it('offers what can still change of a request, and says what each choice costs', () => {
   const page = show(started.chat)

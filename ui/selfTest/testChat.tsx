@@ -223,8 +223,13 @@ async function testDeadline(expect: Expect) {
       `${where} shows ${written} ${warns ? 'with the color of a warning and the hourglass' : 'calmly'}`, now)
   }
   looks('1:20', false, 'the bar of the closed chat')
+  const barWidth = () => screen.chat.querySelector('strong [role="timer"]')!.getBoundingClientRect().width
+  const width = barWidth()
   screen.show(left(10))
   looks('10 s', true, 'the bar of the closed chat')
+  expect(barWidth() === width, 'the hourglass does not widen the timer in the bar', [width, barWidth()])
+  screen.show(left(9))
+  expect(barWidth() === width, 'one digit does not narrow the timer in the bar', [width, barWidth()])
   screen.show(left(80))
   await screen.open()
   looks('1:20', false, 'the open chat')
@@ -375,6 +380,14 @@ async function testNarrow(expect: Expect) {
       expect(bottom <= innerHeight + 1, `${at}: the chat ends inside the window`, bottom)
       const field = screen.chat.querySelector('textarea')
       if (field) expect(field.getBoundingClientRect().bottom <= innerHeight + 1, `${at}: the field is in sight`, field.getBoundingClientRect().bottom)
+      if (name === 'started' || name === 'allStarted') {
+        const talk = screen.chat.querySelector('[aria-label="Conversa"]')!
+        const box = talk.getBoundingClientRect()
+        const notice = talk.querySelector('[data-slot="chat-line"]')!.getBoundingClientRect()
+        const last = [...talk.querySelectorAll('button')].at(-1)!.getBoundingClientRect()
+        expect(notice.top >= box.top - 1 && last.bottom <= box.bottom + 1,
+          `${at}: the whole warning from Nada foi aplicado to the last button is in sight`, [box.top, notice.top, last.bottom, box.bottom])
+      }
       const songs = screen.place.querySelector('.songs')!
       expect(screen.place.querySelector('.room')!.getBoundingClientRect().bottom <= top + 1, `${at}: the chat is under the Sala`, top)
       songs.scrollTop = 200
