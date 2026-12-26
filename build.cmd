@@ -30,14 +30,20 @@ if not defined vsdir (
 call "%vsdir%\Common7\Tools\VsDevCmd.bat" -arch=x64 -host_arch=x64 || exit /b 1
 set "preset=windows-%config%"
 cmake --preset %preset% || exit /b 1
-rem scripts/check.sh --so sets this to build and run only some tests. A filter that matches nothing is an error.
+rem scripts/check.sh --so and CI set this to build and run only some tests. A filter that matches nothing is an error.
 if defined DEEJAI_TEST_FILTER (
     cmake -DBUILD_DIR="%~dp0out\w%config:~0,1%" -P cmake\BuildForTests.cmake || exit /b 1
     echo PARCIAL: DEEJAI_TEST_FILTER esta definida, so parte dos testes vai rodar.
     ctest --preset %preset% --no-tests=error -R "%DEEJAI_TEST_FILTER%" || exit /b 1
 ) else (
     cmake --build --preset %preset% --parallel 4 || exit /b 1
-    ctest --preset %preset% || exit /b 1
+    rem In CI, the tests left out here run in other jobs.
+    if defined DEEJAI_TEST_EXCLUDE (
+        echo PARCIAL: DEEJAI_TEST_EXCLUDE esta definida, so parte dos testes vai rodar.
+        ctest --preset %preset% --no-tests=error -E "%DEEJAI_TEST_EXCLUDE%" || exit /b 1
+    ) else (
+        ctest --preset %preset% || exit /b 1
+    )
 )
 if /i not "%~2"=="abrir" exit /b 0
 set "app=out\w%config:~0,1%\app\deejai_app_artefacts\%config%\deejAi.exe"

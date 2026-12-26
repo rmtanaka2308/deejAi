@@ -95,8 +95,11 @@ jobs:
           clang-format-18 --version | grep -q 'version 18\.'
           scripts/check.sh --rapido
 
+  # The tests take longer than the build, so each configuration runs them in parallel jobs, each one building only
+  # what its tests use. scripts/ci-tests.sh says which tests are in each group, and `rest` builds and runs the others.
+  # The groups with little to do share a job, because GitHub runs at most 20 jobs at a time for this account.
   windows:
-    name: windows (${{ matrix.config }})
+    name: windows (${{ matrix.config }}, ${{ matrix.tests }})
     needs: changes
     if: ${{ !cancelled() && needs.changes.outputs.code != 'false' }}
     runs-on: windows-2025
@@ -105,10 +108,13 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - config: debug
-            dir: wd
-          - config: release
-            dir: wr
+          - { config: debug, dir: wd, tests: room }
+          - { config: debug, dir: wd, tests: media }
+          - { config: debug, dir: wd, tests: audio }
+          - { config: debug, dir: wd, tests: rest }
+          - { config: release, dir: wr, tests: room media }
+          - { config: release, dir: wr, tests: audio }
+          - { config: release, dir: wr, tests: rest }
     steps:
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -211,6 +217,10 @@ jobs:
           }
           Write-Host "WebView2 Runtime instalado: $version"
 
+      - name: Choose the tests of this job
+        shell: bash
+        run: scripts/ci-tests.sh ${{ matrix.tests }} >> "$GITHUB_ENV"
+
       - name: Build and test
         shell: cmd
         env:
@@ -218,9 +228,10 @@ jobs:
         run: build.cmd %BUILD_CONFIG%
 
       # build.cmd configures, builds and tests in one step, so the dependencies are complete only when
-      # the step succeeds. A failed build must not save a partial cache.
+      # the step succeeds. A failed build must not save a partial cache. One job for each configuration saves,
+      # because the others would only repeat it.
       - name: Save CMake dependencies cache
-        if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/develop' && steps.cmake-deps-cache.outputs.cache-hit != 'true' }}
+        if: ${{ matrix.tests == 'rest' && github.event_name == 'push' && github.ref == 'refs/heads/develop' && steps.cmake-deps-cache.outputs.cache-hit != 'true' }}
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
@@ -249,7 +260,7 @@ jobs:
       # CMake writes build.ninja last, so its presence means every vcpkg package was installed.
       - name: Keep only the vcpkg packages in use
         id: vcpkg-packages
-        if: ${{ always() && steps.vcpkg-cache.outputs.cache-hit != 'true' && hashFiles(format('out/{0}/build.ninja', matrix.dir)) != '' }}
+        if: ${{ always() && matrix.tests == 'rest' && steps.vcpkg-cache.outputs.cache-hit != 'true' && hashFiles(format('out/{0}/build.ninja', matrix.dir)) != '' }}
         shell: bash
         env:
           INSTALLED: out/${{ matrix.dir }}/vcpkg_installed
@@ -263,11 +274,18 @@ jobs:
           key: ${{ steps.vcpkg-cache.outputs.cache-primary-key }}
 
   linux:
-    name: linux (debug)
+    name: linux (debug, ${{ matrix.tests }})
     needs: changes
     if: ${{ !cancelled() && needs.changes.outputs.code != 'false' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { config: linux, tests: room media }
+          - { config: linux, tests: audio }
+          - { config: linux, tests: rest }
     steps:
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -368,7 +386,7 @@ jobs:
       # Configure downloads the dependencies, so the cache is complete here even if a later build or
       # test fails.
       - name: Save CMake dependencies cache
-        if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/develop' && steps.cmake-deps-cache.outputs.cache-hit != 'true' }}
+        if: ${{ matrix.tests == 'rest' && github.event_name == 'push' && github.ref == 'refs/heads/develop' && steps.cmake-deps-cache.outputs.cache-hit != 'true' }}
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
@@ -379,7 +397,7 @@ jobs:
       # Saved before the build, so a failed test does not make the next run build FFmpeg again.
       - name: Keep only the vcpkg packages in use
         id: vcpkg-packages
-        if: ${{ steps.vcpkg-cache.outputs.cache-hit != 'true' }}
+        if: ${{ matrix.tests == 'rest' && steps.vcpkg-cache.outputs.cache-hit != 'true' }}
         shell: bash
         run: scripts/prune-vcpkg-cache.sh out/ld/vcpkg_installed "$VCPKG_DEFAULT_BINARY_CACHE" >> "$GITHUB_OUTPUT"
 
@@ -390,9 +408,18 @@ jobs:
           path: ${{ env.VCPKG_DEFAULT_BINARY_CACHE }}
           key: ${{ steps.vcpkg-cache.outputs.cache-primary-key }}
 
+      - name: Choose the tests of this job
+        shell: bash
+        run: scripts/ci-tests.sh ${{ matrix.tests }} >> "$GITHUB_ENV"
+
       - name: Build
         shell: bash
-        run: cmake --build --preset linux-debug --parallel 4
+        run: |
+          if [ -n "${DEEJAI_TEST_FILTER:-}" ]; then
+            cmake -DBUILD_DIR="$PWD/out/ld" -P cmake/BuildForTests.cmake
+          else
+            cmake --build --preset linux-debug --parallel 4
+          fi
 
       # Only a job that compiled all of them saves them.
       - name: Save compiled JUCE and Tracktion
@@ -412,7 +439,13 @@ jobs:
 
       - name: Test
         shell: bash
-        run: xvfb-run -a ctest --preset linux-debug
+        run: |
+          if [ -n "${DEEJAI_TEST_FILTER:-}" ]; then
+            tests=(-R "$DEEJAI_TEST_FILTER")
+          else
+            tests=(-E "$DEEJAI_TEST_EXCLUDE")
+          fi
+          xvfb-run -a ctest --preset linux-debug --no-tests=error "${tests[@]}"
 
   ci:
     name: ci
