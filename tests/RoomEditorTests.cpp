@@ -428,6 +428,43 @@ TEST_CASE("Next with two clicks makes its short change, whatever was chosen in t
     CHECK(desk.entry("b").chosenTransition == choice);
 }
 
+TEST_CASE("Going back with the editor open, it offers again what has time now", "[editor]")
+{
+    Desk desk;
+    desk.add("a", 120);
+    desk.add("b", 124);
+    desk.playAt(5 * rate);
+    const auto editor = open(desk, "a", "b");
+    const auto isWhole = [&] {
+        const auto now = shown(desk, "a", "b");
+        CHECK(now.id == editor.id);
+        CHECK(now.choices == editor.choices);
+        CHECK(now.transition == editor.transition);
+    };
+    SECTION("After there was no time for the longest one")
+    {
+        desk.playAt(35 * rate);
+        REQUIRE(beatsOf(shown(desk, "a", "b"), BassSwap) == std::vector<double>{8, 16});
+        // At once, without waiting for the next look of the app.
+        REQUIRE_FALSE(desk.room->previous());
+        REQUIRE(desk.clock.now.sample == 0);
+        isWhole();
+    }
+    SECTION("After Next was asked for")
+    {
+        desk.playAt(11 * rate);
+        REQUIRE_FALSE(desk.room->next(SongChange::Transition));
+        refuse(desk, isStarting, editor, BassSwap, 32);
+        REQUIRE_FALSE(desk.room->previous());
+        REQUIRE(desk.clock.now.sample == 0);
+        isWhole();
+    }
+    REQUIRE(textOf(desk.room->applyTransition(editor.id, BassSwap, 32)) == "accepted");
+    CHECK(changeInto(desk, "b") == std::optional(Record{BassSwap, 32}));
+    desk.turns();
+    CHECK(changeInto(desk, "b") == std::optional(Record{BassSwap, 32}));
+}
+
 TEST_CASE("The app does not order the queue while the editor is open, nor comes between the two after it", "[editor]")
 {
     const bool apply = GENERATE(true, false);
