@@ -14,7 +14,9 @@ struct SoakFault
         none,
         silence,
         blockDelay,
-        allocation // one new and one delete on the audio thread
+        allocation, // one new and one delete on the audio thread
+        nonFinite,
+        peakExceeded
     };
 
     Kind kind = Kind::none;
@@ -33,7 +35,9 @@ struct SoakOptions
     // play about 34 of them.
     int songBeats = 448;
     double silenceThresholdDb = -60.0;
-    double maxContinuousSilenceMs = 500.0;
+    double maxContinuousSilenceMs = 20.0;
+    // Interval between periodic resource snapshots on the message thread (<= 0 disables periodic sampling).
+    double resourceSampleIntervalSeconds = 60.0;
     // End of queue is the only place where continuous silence is allowed.
     bool endOfQueue = false;
     // True for real exit runs; CI tests that do not inject delay set false to avoid shared-VM scheduling flakes.
@@ -49,6 +53,12 @@ struct ResourceSnapshot
     std::uint64_t threads = 0;
 };
 
+struct ResourceSample
+{
+    double elapsedSeconds = 0.0;
+    ResourceSnapshot snapshot;
+};
+
 struct SoakResult
 {
     bool completed = false;
@@ -59,10 +69,14 @@ struct SoakResult
     std::uint64_t blocksOverDeadline = 0;
     bool silenceDetected = false;
     double longestSilenceMs = 0.0;
+    std::int64_t nonFiniteBlock = -1;
+    std::int64_t peakExceededBlock = -1;
     std::uint64_t songsStarted = 0;
     std::uint64_t transitionsPlayed = 0;
+    std::vector<std::string> errorNotices;
     ResourceSnapshot initialResources;
     ResourceSnapshot finalResources;
+    std::vector<ResourceSample> resourceSamples;
     BlockSummary summary;
     // Measured around the audio callback without using getXRunCount().
     Counts audioCounts;

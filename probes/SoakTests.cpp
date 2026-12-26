@@ -22,7 +22,7 @@ SoakOptions shortOptions()
     options.durationSeconds = shortSeconds;
     options.songBeats = 16; // about 8 s, so the tests stay fast
     options.silenceThresholdDb = -60.0;
-    options.maxContinuousSilenceMs = 500.0;
+    options.maxContinuousSilenceMs = 20.0;
     return options;
 }
 
@@ -42,6 +42,8 @@ TEST_CASE("Short soak run writes a JSON summary with the required fields")
 {
     // The real run uses songs as long as real ones, of 3 minutes or more.
     CHECK(SoakOptions{}.songBeats >= 360);
+    CHECK(SoakOptions{}.maxContinuousSilenceMs == Catch::Approx(20.0));
+    CHECK(SoakOptions{}.resourceSampleIntervalSeconds == Catch::Approx(60.0));
 
     juce::ScopedJuceInitialiser_GUI init;
     std::ostringstream out;
@@ -65,6 +67,11 @@ TEST_CASE("Short soak run writes a JSON summary with the required fields")
     CHECK_FALSE(static_cast<bool>(json["silence_detected"]));
     CHECK(json.hasProperty("longest_silence_ms"));
     CHECK(static_cast<double>(json["silence_threshold_db"]) == Catch::Approx(-60.0));
+    CHECK(static_cast<double>(json["max_continuous_silence_ms"]) == Catch::Approx(20.0));
+    CHECK(static_cast<juce::int64>(json["non_finite_block"]) == -1);
+    CHECK(static_cast<juce::int64>(json["peak_exceeded_block"]) == -1);
+    REQUIRE(json["error_notices"].isArray());
+    CHECK(json["error_notices"].getArray()->isEmpty());
     CHECK(static_cast<juce::int64>(json["songs_started"]) >= 1);
     CHECK(static_cast<juce::int64>(json["transitions_played"]) >= 1);
 
@@ -77,6 +84,7 @@ TEST_CASE("Short soak run writes a JSON summary with the required fields")
     REQUIRE(resources.isObject());
     checkResourceSnapshot(resources["initial"]);
     checkResourceSnapshot(resources["final"]);
+    REQUIRE(resources["samples"].isArray());
 }
 
 TEST_CASE("Continuous silence below -60 dBFS fails the soak result")
@@ -84,7 +92,7 @@ TEST_CASE("Continuous silence below -60 dBFS fails the soak result")
     juce::ScopedJuceInitialiser_GUI init;
     auto options = shortOptions();
     options.failOnDeadline = false;
-    // 120 blocks of 256 samples at 48 kHz is 640 ms, above the 500 ms limit.
+    // 120 blocks of 256 samples at 48 kHz is 640 ms, above the 20 ms limit.
     options.fault = {SoakFault::Kind::silence, 10, 120, 0.0};
 
     SECTION("silence outside the end of the queue is detected and fails")
@@ -111,6 +119,104 @@ TEST_CASE("Continuous silence below -60 dBFS fails the soak result")
         const auto result = runSoak(options);
         REQUIRE(result.completed);
         CHECK(result.passed);
+    }
+
+    SECTION("a 21 ms silence gap exceeds the 20 ms default threshold")
+    {
+        // 4 blocks of 256 samples at 48 kHz is ~21.33 ms, just above the 20 ms default limit.
+        options.fault = {SoakFault::Kind::silence, 10, 4, 0.0};
+        options.endOfQueue = false;
+        const auto result = runSoak(options);
+        REQUIRE(result.completed);
+        CHECK(result.silenceDetected);
+        CHECK(result.longestSilenceMs >= 20.0);
+        CHECK_FALSE(result.passed);
+    }
+}
+
+TEST_CASE("Non-finite samples, peaks above 1.05, and error notices fail the soak result")
+{
+    juce::ScopedJuceInitialiser_GUI init;
+
+    SECTION("non-finite sample is detected on the audio thread and serialized")
+    {
+        auto options = shortOptions();
+        options.failOnDeadline = false;
+        options.fault = {SoakFault::Kind::nonFinite, 10, 0, 0.0};
+        const auto result = runSoak(options);
+        REQUIRE(result.completed);
+        CHECK(result.nonFiniteBlock >= 10);
+        CHECK_FALSE(result.passed);
+
+        std::ostringstream out;
+        writeSoakJson(out, options, result);
+        const auto json = juce::JSON::parse(juce::String(out.str()));
+        REQUIRE(json.isObject());
+        CHECK(static_cast<juce::int64>(json["non_finite_block"]) == result.nonFiniteBlock);
+        CHECK_FALSE(static_cast<bool>(json["passed"]));
+    }
+
+    SECTION("peak above 1.05 is detected on the audio thread and serialized")
+    {
+        auto options = shortOptions();
+        options.failOnDeadline = false;
+        options.fault = {SoakFault::Kind::peakExceeded, 10, 0, 0.0};
+        const auto result = runSoak(options);
+        REQUIRE(result.completed);
+        CHECK(result.peakExceededBlock >= 10);
+        CHECK_FALSE(result.passed);
+
+        std::ostringstream out;
+        writeSoakJson(out, options, result);
+        const auto json = juce::JSON::parse(juce::String(out.str()));
+        REQUIRE(json.isObject());
+        CHECK(static_cast<juce::int64>(json["peak_exceeded_block"]) == result.peakExceededBlock);
+        CHECK_FALSE(static_cast<bool>(json["passed"]));
+    }
+
+    SECTION("error notices are serialized in JSON")
+    {
+        SoakOptions options = shortOptions();
+        SoakResult result;
+        result.completed = true;
+        result.errorNotices = {"import failed"};
+        std::ostringstream out;
+        writeSoakJson(out, options, result);
+        const auto json = juce::JSON::parse(juce::String(out.str()));
+        REQUIRE(json.isObject());
+        REQUIRE(json["error_notices"].isArray());
+        REQUIRE(json["error_notices"].getArray()->size() == 1);
+        CHECK(json["error_notices"].getArray()->getReference(0).toString() == "import failed");
+    }
+}
+
+TEST_CASE("Periodic resource samples are collected and serialized")
+{
+    juce::ScopedJuceInitialiser_GUI init;
+    auto options = shortOptions();
+    options.failOnDeadline = false;
+    options.resourceSampleIntervalSeconds = 0.5;
+    options.durationSeconds = 1.6;
+
+    const auto result = runSoak(options);
+    REQUIRE(result.completed);
+    CHECK(result.resourceSamples.size() >= 2);
+
+    std::ostringstream out;
+    writeSoakJson(out, options, result);
+    INFO(out.str());
+    const auto json = juce::JSON::parse(juce::String(out.str()));
+    REQUIRE(json.isObject());
+    const auto resources = json["resources"];
+    REQUIRE(resources.isObject());
+    const auto samples = resources["samples"];
+    REQUIRE(samples.isArray());
+    REQUIRE(samples.getArray()->size() == static_cast<int>(result.resourceSamples.size()));
+    for (const auto &entry : *samples.getArray())
+    {
+        checkResourceSnapshot(entry);
+        CHECK(entry.hasProperty("elapsed_seconds"));
+        CHECK(static_cast<double>(entry["elapsed_seconds"]) > 0.0);
     }
 }
 
