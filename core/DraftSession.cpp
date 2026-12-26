@@ -6,8 +6,14 @@
 
 namespace deejai
 {
-DraftSession::DraftSession(CommandBus &bus, Assembly assemble) : bus_(&bus), assemble_(std::move(assemble))
+DraftSession::DraftSession(CommandBus &bus, Assembly assemble, Fit fit)
+    : bus_(&bus), assemble_(std::move(assemble)), fit_(std::move(fit))
 {
+}
+
+DraftSession::Opening DraftSession::canOpen() const
+{
+    return request_ ? Opening::Taken : Opening::Free;
 }
 
 std::optional<Id> DraftSession::open(std::string label)

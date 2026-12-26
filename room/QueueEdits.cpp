@@ -142,6 +142,11 @@ QueueEdit removeSong(const std::vector<QueueEntry> &queue, const Held &held, con
     return std::vector<Command>{RemoveFromQueueCommand{song}};
 }
 
+DraftFit refit(const std::vector<Command> &commands, const ProjectSnapshot & /*current*/, const Held & /*held*/)
+{
+    return {commands};
+}
+
 std::vector<QueueEntry> queueAfterHistory(const std::vector<QueueEntry> &history, const std::vector<QueueEntry> &shown,
                                           const std::vector<Id> &settled, const WentAhead &wentAhead)
 {

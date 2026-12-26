@@ -28,7 +28,8 @@ class DraftSession
         Applied,
         // The project already is as the request would leave it, so there is no step.
         NothingChanged,
-        // The person changed the same things, or what the request needs. `conflicts` says which.
+        // The person changed the same things, or what the request needs, and `conflicts` says which. Or some of its
+        // songs already started, and `started` says which.
         Conflict,
         // `error` says why.
         Refused,
@@ -41,6 +42,10 @@ class DraftSession
         Outcome outcome = Outcome::Gone;
         std::vector<DraftConflict> conflicts;
         std::optional<CommandError> error;
+        // As in DraftFit. The person may still want the `rest`, which only enters with another request. When there are
+        // `conflicts`, they are in its way too.
+        std::vector<Id> started{};
+        std::vector<Command> rest{};
     };
     using Done = std::function<void(const Answer &)>;
 
@@ -50,11 +55,23 @@ class DraftSession
     using Assembly = std::function<std::variant<std::vector<Command>, CommandError>(
         const std::vector<Command> &commands, const ProjectSnapshot &after)>;
 
-    // Without an assembly, the commands of the AI enter as they are.
-    explicit DraftSession(CommandBus &bus, Assembly assemble = {});
+    // Adjusts what the AI asked for to `current`, the project where it is about to enter. Asked before anything else.
+    using Fit = std::function<DraftFit(const std::vector<Command> &commands, const ProjectSnapshot &current)>;
 
-    // `label` names the undo step. Returns the id of the request, never used again, or nothing while another one is
-    // open.
+    // Without an assembly, the commands of the AI enter as they are. Without a fit, nothing in them is adjusted.
+    explicit DraftSession(CommandBus &bus, Assembly assemble = {}, Fit fit = {});
+
+    enum class Opening
+    {
+        Free,
+        // The person drags something, or the bus is telling the app of a change. Trying again later is enough.
+        Busy,
+        // There already is a request, which has to end first. It wins over Busy.
+        Taken,
+    };
+    Opening canOpen() const;
+    // `label` names the undo step. Returns the id of the request, never used again, or nothing unless canOpen() is
+    // Free: in the middle of a drag, the draft would start from a value that the person did not choose.
     std::optional<Id> open(std::string label);
     // Where the tools of the AI act. Null when the request is gone, and from apply() on, because the person accepted
     // the draft as it was. Valid until the next call that is not const.
@@ -89,6 +106,7 @@ class DraftSession
 
     CommandBus *bus_;
     Assembly assemble_;
+    Fit fit_;
     std::optional<Request> request_;
 };
 } // namespace deejai

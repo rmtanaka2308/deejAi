@@ -373,7 +373,8 @@ class Comparison
 } // namespace
 
 std::vector<DraftConflict> findDraftConflicts(const ProjectSnapshot &origin, const ProjectSnapshot &current,
-                                              const ProjectSnapshot &draft, const std::vector<Command> &commands)
+                                              const ProjectSnapshot &draft, const std::vector<Command> &commands,
+                                              const std::vector<Id> & /*held*/)
 {
     return Comparison(origin, current, draft, commands).conflicts();
 }

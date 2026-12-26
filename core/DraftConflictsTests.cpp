@@ -56,7 +56,8 @@ struct Request
     std::unique_ptr<CommandBus> draft;
     Commands commands;
 
-    Request()
+    // `before` is what else the project already has, one step for each command.
+    explicit Request(const Commands &before = {})
     {
         personDoes(drums.mount(0));
         personDoes(bass.mount(16));
@@ -67,6 +68,7 @@ struct Request
                     SetTransitionInfoCommand{transition, TransitionType::Crossfade, drums.clip, bass.clip, 4}});
         // The last edit before the request, for the person to undo.
         personDoes({ImportMediaCommand{strings, "media/strings.wav", "", 480000, "Strings"}});
+        personDoes(before);
         origin = project.snapshot();
         draft = CommandBus::fromSnapshot(origin).bus;
         REQUIRE(draft);
@@ -85,9 +87,10 @@ struct Request
             commands.push_back(edit);
         }
     }
-    Conflicts conflicts() const
+    // `held` are the songs that the Sala keeps in their place.
+    Conflicts conflicts(const std::vector<Id> &held = {}) const
     {
-        return findDraftConflicts(origin, project.snapshot(), draft->snapshot(), commands);
+        return findDraftConflicts(origin, project.snapshot(), draft->snapshot(), commands, held);
     }
 };
 } // namespace
@@ -340,4 +343,105 @@ TEST_CASE("Both sides may reorder a list while the two orders fit together", "[d
         request.personDoes({RemoveEffectCommand{drums.track, request.compressor}});
         CHECK(request.conflicts() == Conflicts{{ConflictKind::EffectOrder, drums.track, "Drums"}});
     }
+}
+
+// ADR 0012, decision 3. The Sala does this while it reads files and keeps only some of the songs in the mix.
+TEST_CASE("What the app links to a song by itself is no conflict with the AI moving it or taking it out", "[draft]")
+{
+    const bool removes = GENERATE(false, true);
+    CAPTURE(removes);
+    const Song late{"Late", "Late"};
+    const auto asks = [&](Request &request, const Id &song) {
+        request.aiDoes(
+            {removes ? Command{RemoveFromQueueCommand{song}} : Command{MoveInQueueCommand{song, request.drums.entry}}});
+    };
+    const auto appDoes = [](Request &request, const Commands &commands) {
+        REQUIRE(request.project.executeAutomaticGroup("Montagem", commands).ok);
+    };
+    // All that mount() does after the song is in the queue.
+    const auto mounted = late.mount(48);
+    const Commands read(mounted.begin() + 1, mounted.end());
+
+    SECTION("the file was read")
+    {
+        Request request{{mounted.front()}};
+        asks(request, late.entry);
+        appDoes(request, read);
+        CHECK(request.conflicts().empty());
+    }
+    SECTION("the song entered the mix")
+    {
+        Request request{{mounted[0], mounted[1], LinkQueueEntryCommand{late.entry, late.media}}};
+        asks(request, late.entry);
+        appDoes(request, {mounted[2], mounted[3], mounted[4]});
+        CHECK(request.conflicts().empty());
+    }
+    SECTION("the song left the mix")
+    {
+        Request request{mounted};
+        asks(request, late.entry);
+        appDoes(request, {LinkQueueEntryCommand{late.entry, late.media}, RemoveTrackCommand{late.track}});
+        CHECK(request.conflicts().empty());
+    }
+    SECTION("the song has another clip")
+    {
+        Request request{mounted};
+        asks(request, late.entry);
+        const auto clip = generateId();
+        appDoes(request, {CreateClipCommand{clip, late.track, late.media, 64, 0, 480000},
+                          LinkQueueEntryCommand{late.entry, late.media, clip}, DeleteClipCommand{late.clip}});
+        CHECK(request.conflicts().empty());
+    }
+
+    // The song is no longer the one that the AI read about.
+    const Conflicts expected{{ConflictKind::QueueEntry, late.entry, "Late.mp3"}};
+    SECTION("the entry has another media")
+    {
+        Request request{mounted};
+        asks(request, late.entry);
+        appDoes(request, {LinkQueueEntryCommand{late.entry, request.strings}});
+        CHECK(request.conflicts() == expected);
+    }
+    SECTION("the entry lost its media")
+    {
+        Request request{mounted};
+        asks(request, late.entry);
+        // The last command of mount() is the link.
+        REQUIRE(request.project.undo().ok);
+        CHECK(request.conflicts() == expected);
+    }
+}
+
+TEST_CASE("A song that passed one that was not read is no conflict with the order of the AI", "[draft]")
+{
+    const Song strings{"Strings", ""};
+    Request request{strings.mount(48)};
+    // "Bass" was not read in time, so "Vocals" plays after "Drums".
+    const auto &drums = request.drums, &bass = request.bass, &vocals = request.vocals;
+    request.aiDoes({MoveInQueueCommand{strings.entry, bass.entry}});
+    REQUIRE(
+        request.project.executeAutomaticGroup("Montagem", {MoveInQueueCommand{vocals.entry, drums.entry, false}}).ok);
+    CHECK(request.conflicts({drums.entry, vocals.entry}).empty());
+    // Only what plays is excused.
+    CHECK(request.conflicts() == Conflicts{{ConflictKind::QueueOrder, request.origin.id, ""}});
+}
+
+TEST_CASE("The AI and the person moving the same song conflict, whatever is playing", "[draft]")
+{
+    const Song strings{"Strings", ""};
+    Request request{strings.mount(48)};
+    const auto &drums = request.drums, &bass = request.bass;
+    const Command next = MoveInQueueCommand{strings.entry, drums.entry},
+                  later = MoveInQueueCommand{strings.entry, bass.entry};
+    SECTION("the AI puts it before the place that the person chose")
+    {
+        request.personDoes({later});
+        request.aiDoes({next});
+    }
+    SECTION("the AI puts it after the place that the person chose")
+    {
+        request.personDoes({next});
+        request.aiDoes({later});
+    }
+    CHECK_FALSE(request.conflicts({drums.entry}).empty());
 }
