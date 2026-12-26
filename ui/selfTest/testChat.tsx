@@ -12,7 +12,7 @@ import type { RoomAction, RoomState } from '../room/state'
 import { button, soon, type Expect } from './openRoom'
 import { focusOn, press } from './testScreen'
 
-const { first, working, proposed, done } = chatScenes
+const { first, notOpened, working, proposed, done } = chatScenes
 const song = (id: string, name: string): ChatPiece => ({ kind: 'song', id, name })
 const text = (text: string): ChatPiece => ({ kind: 'text', text })
 
@@ -363,12 +363,56 @@ async function testMentions(expect: Expect) {
   screen.close()
 }
 
+async function testNotOpened(expect: Expect) {
+  const why = notOpened.chat.failed
+  const screen = openChat(notOpened.chat)
+  expect(screen.chat.innerText.includes(why), 'the reason is on the screen without opening anything', screen.chat.innerText)
+  const reached = [...screen.chat.querySelectorAll<HTMLElement>('*')].filter(({ tabIndex }) => tabIndex >= 0)
+  expect(!reached.length, 'nothing in it takes the focus', reached.map(({ outerHTML }) => outerHTML))
+  const [name, line] = [...screen.chat.firstElementChild!.children].map(part => part.getBoundingClientRect())
+  if (innerWidth >= 1280) expect(line.left >= name.right && line.height < 2 * name.height, 'in a wide window, the name and the reason are in one line', [name, line])
+  // In a narrow one, the reason goes under the name.
+  screen.place.style.width = '480px'
+  const [above, under] = [...screen.chat.firstElementChild!.children].map(part => part.getBoundingClientRect())
+  expect(under.top >= above.bottom - 1, 'in a narrow window, the reason is under the name', [above, under])
+  screen.place.style.width = ''
+
+  // The Sala has its own place for what a reader hears, still empty.
+  await soon(() => screen.said.trim() === why)
+  expect(screen.said.trim() === why, 'a reader hears the reason', screen.said)
+  let again = 0
+  const watch = new MutationObserver(() => { again++ })
+  watch.observe(screen.chat, { characterData: true, childList: true, subtree: true })
+  screen.show({ turns: [] })
+  screen.show({}, { queue: scenes.playing.state.queue.slice(1) })
+  await soon(() => false, 50)
+  watch.disconnect()
+  expect(!again, 'a reader hears it only once', again)
+
+  const dataTransfer = new DataTransfer()
+  dataTransfer.items.add(new File([], 'musica.wav'))
+  const over = new DragEvent('dragover', { bubbles: true, cancelable: true, dataTransfer })
+  screen.chat.dispatchEvent(over)
+  expect(over.defaultPrevented, 'a file dropped on it does not take the app away', 'it does')
+
+  // The Sala has the keys as before, and the next project may have a chat.
+  focusOn(null)
+  screen.key(' ')
+  const played = screen.played()
+  expect(same(played, [{ type: 'pause' }]), 'Space still pauses the music', played)
+  screen.show(first.chat)
+  await screen.open()
+  screen.close()
+}
+
 async function testNarrow(expect: Expect) {
   for (const width of ['', '320px'])
     for (const [name, { chat }] of Object.entries(chatScenes) as [string, { chat: ChatState }][]) {
       const screen: Screen = openChat(chat, manySongs(100), width)
-      flushSync(() => screen.opener.click())
-      await soon(() => screen.isOpen)
+      if (!chat.failed) {
+        flushSync(() => screen.opener.click())
+        await soon(() => screen.isOpen)
+      }
       const at = `${name}, ${width || 'whole window'}`
       const { left, right } = screen.place.getBoundingClientRect(), { top, bottom } = screen.chat.getBoundingClientRect()
       const cut = [...screen.chat.querySelectorAll('*')].filter(element => element.checkVisibility() && !element.closest('[role="status"]'))
@@ -396,4 +440,6 @@ async function testNarrow(expect: Expect) {
     }
 }
 
-export const testChat = { asking: testAsking, answers: testAnswers, deadline: testDeadline, mentions: testMentions, narrow: testNarrow }
+export const testChat = {
+  asking: testAsking, answers: testAnswers, deadline: testDeadline, mentions: testMentions, notOpened: testNotOpened, narrow: testNarrow,
+}

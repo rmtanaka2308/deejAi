@@ -866,6 +866,8 @@ Json chatObject(const BridgeServices::ChatSent &sent)
         result.emplace("blocked", *state.blocked);
     if (state.warning)
         result.emplace("warning", encodeWarning(*state.warning));
+    if (state.failed)
+        result.emplace("failed", *state.failed);
     return result;
 }
 // Keeps the state that is about to leave, with a new number if it changed. Returns whether it did.
@@ -936,8 +938,12 @@ bool dispatchChat(BridgeServices &services, const Json &request, Object &respons
     if (services.chat == nullptr)
         throw unavailable(noChat);
     if (op == "chat")
+    {
+        if (services.chat->state().failed)
+            throw unavailable(noChat);
         if (const auto error = actOnChat(*services.chat, request["action"]))
             throw Error{codeName(error->code), "action", error->message};
+    }
     keepChat(services, services.chat->state());
     response.emplace("chat", chatObject(services.chatSent));
     return true;

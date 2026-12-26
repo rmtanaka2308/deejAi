@@ -164,6 +164,8 @@ struct State
     std::optional<Warning> warning{};
     // The conversation, from the first to the last. It lives as long as the app is open.
     std::vector<Turn> turns;
+    // Why the chat did not open for this project. Then nothing else here matters, and nothing can be asked of it.
+    std::optional<std::string> failed{};
     bool operator==(const State &) const = default;
 };
 

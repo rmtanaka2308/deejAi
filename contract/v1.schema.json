@@ -2400,7 +2400,8 @@
           "type": "array",
           "description": "The conversation, from the first request to the last.",
           "items": { "$ref": "#/$defs/ChatTurn" }
-        }
+        },
+        "failed": { "type": "string", "description": "Why the chat did not open for this project, in Portuguese. Then nothing else here matters, and every action is refused. Absent when it opened." }
       },
       "required": ["revision", "agents", "askFirst", "turns"],
       "additionalProperties": false

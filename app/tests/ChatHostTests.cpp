@@ -86,6 +86,8 @@ struct Desk
     std::vector<chat::Preferences> saved;
     std::vector<PageEvent> heard;
     bool pageListens = true;
+    // Whether the system lets the server of the tools listen.
+    bool portOpens = true;
     // Of the host, and gone with it.
     chat::test::Agent *agent = nullptr;
     std::unique_ptr<Sala> sala;
@@ -103,7 +105,11 @@ struct Desk
                                         .save = [this](const chat::Preferences &changed) { saved.push_back(changed); },
                                         .post = [this](std::function<void()> job) { messages.post(std::move(job)); },
                                         .pageListens = [this] { return pageListens; },
-                                        .publish = [this](const PageEvent &event) { heard.push_back(event); }});
+                                        .publish = [this](const PageEvent &event) { heard.push_back(event); },
+                                        .serve =
+                                            [this](mcp::Server::Options options) {
+                                                return portOpens ? mcp::Server::start(std::move(options)) : nullptr;
+                                            }});
     }
 
     // In the order of App::replaceProject.
@@ -232,6 +238,69 @@ TEST_CASE("The page has a chat while a project is open", "[chat_host]")
     desk.close();
     CHECK(desk.services.chat == nullptr);
     CHECK_FALSE(desk.ask(R"({"op":"readChat"})")["ok"].boolean());
+}
+
+TEST_CASE("When the port of the tools does not open, the page says it and the rest of the app works", "[chat_host]")
+{
+    const std::string why = "O chat não abriu, mas a música continua. Quando puder, feche o deejAi e abra de novo.";
+    Desk desk;
+    desk.portOpens = false;
+    desk.open();
+    desk.tick();
+    CHECK(desk.lastEvent("chatChanged")["failed"].str() == why);
+    // The same for a page that has just loaded, and only once.
+    CHECK(desk.chat()["failed"].str() == why);
+    desk.heard.clear();
+    for (int i = 0; i < 5; ++i)
+        desk.tick();
+    CHECK(desk.heard.empty());
+
+    // Nothing reaches the agent, and what the person chose stays as it was.
+    for (const std::string action :
+         {R"({"kind":"send","request":[{"kind":"text","text":"Oi"}]})", R"({"kind":"setAskFirst","on":true})",
+          R"({"kind":"chooseAgent","agent":"codex"})", R"({"kind":"checkAgents"})"})
+    {
+        INFO(action);
+        const auto answer = desk.ask(R"({"op":"chat","action":)" + action + "}");
+        REQUIRE_FALSE(answer["ok"].boolean());
+        CHECK(answer["error"]["code"].str() == "Unavailable");
+    }
+    CHECK(desk.agent->starts.empty());
+    CHECK(desk.saved.empty());
+
+    // The Sala goes on.
+    CHECK(desk.ask(R"({"op":"readProject"})")["ok"].boolean());
+    CHECK(desk.sala->bus.execute(RemoveFromQueueCommand{desk.sala->songs[3]}).ok);
+    desk.sala->room.update();
+    CHECK(desk.sala->queue() == Names{"Sol", "Lua", "Mar"});
+
+    // The next project tries again.
+    desk.portOpens = true;
+    desk.open();
+    desk.agent->settle();
+    desk.tick();
+    CHECK_FALSE(desk.lastEvent("chatChanged").object().contains("failed"));
+    desk.send();
+    desk.agent->say(agent::TurnCompleted{"Pronto."});
+    desk.tick();
+    CHECK(desk.stateOfLast() == "done");
+}
+
+TEST_CASE("A project whose chat does not open drops the request of the one before", "[chat_host]")
+{
+    Desk desk;
+    desk.work();
+    desk.portOpens = false;
+    desk.open();
+    CHECK(desk.chat().object().contains("failed"));
+    CHECK(desk.stateOfLast() == "failed");
+    // Late words of the agent change nothing.
+    desk.agent->say(agent::TurnCompleted{"Pronto."});
+    desk.tick();
+    CHECK(desk.stateOfLast() == "failed");
+    CHECK(desk.sala->queue() == asBefore);
+    desk.close();
+    CHECK(desk.services.chat == nullptr);
 }
 
 TEST_CASE("What the AI does with the tools enters the project as one step, and the page hears of it", "[chat_host]")

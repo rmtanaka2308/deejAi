@@ -114,6 +114,7 @@ struct Chat::Impl
     // The requests that the next text tells about.
     std::vector<Id> telling{};
     std::optional<Warning> warning{};
+    std::optional<std::string> failed{};
 
     // Of the proposal.
     Time deadline{};
@@ -600,8 +601,14 @@ void Chat::attach(AiRequest::Services services, CommandBus &bus, const Transport
         checkAgents();
 }
 
+void Chat::couldNotOpen(std::string why)
+{
+    detach();
+    impl_->failed = std::move(why);
+}
 void Chat::detach()
 {
+    impl_->failed.reset();
     if (!impl_->project)
         return;
     if (impl_->lastIs(TurnState::Working) || impl_->lastIs(TurnState::Proposed) || impl_->lastIs(TurnState::Conflict))
@@ -678,6 +685,7 @@ State Chat::state() const
                 .warning = impl_->warning};
     for (const auto &entry : impl_->entries)
         state.turns.push_back(entry.turn);
+    state.failed = impl_->failed;
     if (impl_->lastIs(TurnState::Proposed))
     {
         const auto left = std::chrono::ceil<std::chrono::seconds>(impl_->deadline - impl_->clock());

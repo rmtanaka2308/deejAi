@@ -1753,6 +1753,8 @@ export type ChatStatus = {
   warning?: ChatWarning
   /** The conversation, from the first request to the last. */
   turns: Array<ChatTurn>
+  /** Why the chat did not open for this project, in Portuguese. Then nothing else here matters, and every action is refused. Absent when it opened. */
+  failed?: string
 }
 
 /** A piece of what the AI is writing, sent without the rest of the conversation. */

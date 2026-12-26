@@ -1,5 +1,5 @@
 import { ChevronDown, ChevronUp, Info, SlidersHorizontal, SquarePen, Terminal, TriangleAlert } from 'lucide-react'
-import { memo, useCallback, useId, useLayoutEffect, useMemo, useRef, useState, type DragEvent, type KeyboardEvent, type ReactNode, type SyntheticEvent } from 'react'
+import { memo, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type DragEvent, type KeyboardEvent, type ReactNode, type SyntheticEvent } from 'react'
 import { flushSync } from 'react-dom'
 import { options as mentionable, type Option } from '../chat/draft'
 import type { ChatAct, ChatState } from '../chat/state'
@@ -14,7 +14,7 @@ import './theme.css'
 
 /**
  * The Sala, in `children`, with the chat in a footer under it. Without a chat, only the Sala. `room` tells what can be
- * mentioned. `opened` is how it starts: in the app, closed.
+ * mentioned. `opened` is how it starts: in the app, closed. A chat that did not open leaves only the reason there.
  */
 export function ChatDock({ chat, act, room: { playback, played, queue }, opened = false, children }: {
   chat?: ChatState, act: ChatAct, room: RoomState, opened?: boolean, children: ReactNode
@@ -26,8 +26,31 @@ export function ChatDock({ chat, act, room: { playback, played, queue }, opened 
   // It has no data-slot, because the reset of theme.css would reach the Sala.
   return <div className="flex h-dvh flex-col">
     {children}
-    <Chat chat={chat} options={options} act={act} opened={opened} day={new Date().toDateString()} />
+    {chat.failed ? <NotOpened why={chat.failed} />
+      : <Chat chat={chat} options={options} act={act} opened={opened} day={new Date().toDateString()} />}
   </div>
+}
+
+/** Only the Sala takes files. Here the browser would leave the app to open them. */
+function onDragOver(event: DragEvent) {
+  if (!event.dataTransfer.types.includes('Files')) return
+  event.preventDefault()
+  event.dataTransfer.dropEffect = 'none'
+}
+
+/** There is nothing to do with it here, so nothing in it takes the focus. */
+function NotOpened({ why }: { why: string }) {
+  const [spoken, say] = useState('')
+  // Readers tell what changes in a place that is already on the page.
+  useEffect(() => say(why), [why])
+  return <section data-slot="chat" aria-label="Assistente IA" onDragOver={onDragOver}
+    className="relative shrink-0 border-t border-cli-line bg-cli font-mono text-base text-foreground">
+    <div className="mx-auto flex min-h-dock-bar max-w-[106ch] flex-wrap items-center gap-x-6 px-4 py-1 max-[760px]:px-3">
+      <span className="flex items-center gap-2 text-sm font-semibold text-cli-muted [&_svg]:size-4"><Terminal />Assistente IA</span>
+      <ChatLine icon={TriangleAlert} look="text-sm text-warning">{why}</ChatLine>
+    </div>
+    <p role="status" className="sr-only">{spoken}</p>
+  </section>
 }
 
 /** The Sala draws many times per second, and the chat only when something in it changes. */
@@ -62,12 +85,6 @@ const Chat = memo(function Chat({ chat, options, act, opened, day }: {
     if (event.key !== 'Escape' || event.defaultPrevented || !open) return
     event.preventDefault()
     show(false)
-  }
-  /** Only the Sala takes files. Here the browser would leave the app to open them. */
-  function onDragOver(event: DragEvent) {
-    if (!event.dataTransfer.types.includes('Files')) return
-    event.preventDefault()
-    event.dataTransfer.dropEffect = 'none'
   }
   const last = turns.at(-1)
   const timeLeft = last?.state === 'proposed' ? last.timeLeft : undefined

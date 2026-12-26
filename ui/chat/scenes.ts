@@ -56,6 +56,10 @@ export const chatScenes = {
     },
   },
   first: { title: 'Chat · primeiro pedido', chat: ready },
+  notOpened: {
+    title: 'Chat · não abriu',
+    chat: { ...ready, failed: 'O chat não abriu, mas a música continua. Quando puder, feche o deejAi e abra de novo.' },
+  },
   working: { title: 'Chat · pensando', chat: working },
   retrying: {
     title: 'Chat · tentando de novo sozinho',
