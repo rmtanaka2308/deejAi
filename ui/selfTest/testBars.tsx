@@ -1,6 +1,11 @@
+import { createRoot } from 'react-dom/client'
+import type { Transport } from '../commands'
+import type { Request, RoomStatus } from '../contract.generated'
+import { LiveRoom } from '../room/LiveRoom'
 import { scenes } from '../room/scenes'
 import type { Playback, RoomState, TransitionType } from '../room/state'
 import { apart, frames, motion, open, pass, rgb, songColor, soon, withText, type Expect } from './openRoom'
+import { pointer } from './testScreen'
 
 type Screen = ReturnType<typeof open>
 
@@ -462,6 +467,92 @@ export async function testReading(expect: Expect) {
     expect(colors.size >= 4, 'the texts are read over at least 4 colors', [...colors])
   } finally {
     Math.random = random
+    motion()
+  }
+}
+
+/** LiveRoom in a real page: bars come from readSpectrum and move when jumping on the progress bar (#206). */
+export async function testLiveBars(expect: Expect) {
+  motion(true)
+  const rate = 48000, stepsPerSecond = 30, unitDb = 0.5, bars = 48
+  const edgesHz = Array.from({ length: bars + 1 }, (_, i) => 30 * (16000 / 30) ** (i / bars))
+  const ok = { ok: true, revision: 0, canUndo: false, canRedo: false } as const
+  const song = { id: 'live-1', name: 'Maré', artist: 'Nina Sul', seconds: 120, bpm: 120 }
+  const room: RoomStatus = {
+    revision: 1, blocked: {}, notices: [], queue: [],
+    playback: {
+      state: 'playing', song, startSample: 0, endSample: 120 * rate, changeSample: 120 * rate,
+      sound: { mediaId: 'live-m1', startSample: 0, sourceOffsetSamples: 0, speed: 1, volume: [[0, 0]] },
+    },
+  }
+  let sample = 10 * rate
+  let spectrumCalls = 0
+  const transport: Transport = {
+    async send(text) {
+      const request: Request = JSON.parse(text)
+      if (request.op === 'readChat')
+        return JSON.stringify({ ...ok, chat: { revision: 1, agents: [], askFirst: false, turns: [] } })
+      if (request.op === 'readRoom') return JSON.stringify({ ...ok, room })
+      if (request.op === 'readTransport')
+        return JSON.stringify({ ...ok, transport: { state: 'playing', sample, sampleRate: rate, output: 'ready' } })
+      if (request.op === 'seek') {
+        sample = request.sample
+        return JSON.stringify({ ...ok, transport: { state: 'playing', sample, sampleRate: rate, output: 'ready' } })
+      }
+      if (request.op === 'readSpectrum') {
+        ++spectrumCalls
+        const { startSample, endSample } = request.range
+        const firstStep = Math.ceil(startSample / rate * stepsPerSecond)
+        const bytes: number[] = []
+        // First half (0..60 s): low sounds only; second half (60..120 s): high sounds only.
+        for (let step = firstStep; step < 120 * stepsPerSecond && step / stepsPerSecond * rate < endSample; ++step) {
+          const sec = step / stepsPerSecond
+          for (let bar = 0; bar < bars; ++bar) bytes.push((sec < 60 ? bar < 12 : bar >= 36) ? Math.round(60 / unitDb) : 0)
+        }
+        return JSON.stringify({
+          ...ok,
+          spectrum: {
+            mediaId: request.mediaId, state: 'ready', stepsPerSecond, firstStep, edgesHz, unitDb,
+            levels: btoa(bytes.map(b => String.fromCharCode(b)).join('')),
+          },
+        })
+      }
+      return JSON.stringify(ok)
+    },
+    listen: () => () => {},
+  }
+
+  const place = document.body.appendChild(document.createElement('div'))
+  Object.assign(place.style, { position: 'fixed', inset: '0' })
+  const root = createRoot(place)
+  try {
+    root.render(<LiveRoom transport={transport} />)
+    const player = () => place.querySelector<HTMLElement>('[aria-label="Reprodução"]')
+    await soon(() => !!player()?.querySelector('canvas'))
+    const panel = player()
+    const look = () => picture({ player: panel! } as Screen)
+    if (!panel || !look().canvas) {
+      expect(false, 'LiveRoom renders the bars canvas in the player', panel ? 'no canvas' : 'no player')
+      return
+    }
+    await soon(() => look().floor(0, 0.25) > 0.4)
+    expect(spectrumCalls > 0, 'LiveRoom reads levels from readSpectrum', spectrumCalls)
+    expect(look().floor(0, 0.25) > 0.4 && look().floor(0.75, 1) < 0.05,
+      'before jumping, low sounds light up the bars on the left only', [look().floor(0, 0.25), look().floor(0.75, 1)])
+
+    const bar = panel.querySelector<HTMLElement>('[role="slider"]')!
+    const { left, width, top, height } = bar.getBoundingClientRect()
+    const target = { x: left + width * 0.75, y: top + height / 2 }
+    pointer('pointerdown', target)
+    pointer('pointerup', target)
+
+    await soon(() => look().floor(0.75, 1) > 0.4 && look().floor(0, 0.25) < 0.05)
+    expect(look().floor(0.75, 1) > 0.4 && look().floor(0, 0.25) < 0.05,
+      'after jumping to the second half, high sounds light up the bars on the right only',
+      [look().floor(0, 0.25), look().floor(0.75, 1)])
+  } finally {
+    root.unmount()
+    place.remove()
     motion()
   }
 }
