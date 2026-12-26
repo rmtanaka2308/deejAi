@@ -312,13 +312,16 @@ class Comparison
                 found({transition.id}, transition);
         });
         using Link = std::optional<Id>;
+        // compare() keeps references to the fields.
+        static const std::optional<ChosenTransition> kNoChoice;
         compare<std::string, bool, Link, Link, std::optional<ChosenTransition>>(
             ConflictKind::QueueEntry, [&](const auto &project, auto found) {
                 for (const auto &entry : project.queue)
                 {
                     const auto &linked = isLinkedByApp(entry) ? *find(origin_.queue, entry.id) : entry;
+                    const bool hasLostChoice = &project == &origin_ && isChoiceGoneOnBothSides(entry);
                     found({entry.id}, entry.fileName, entry.fixed, linked.mediaId, linked.clipId,
-                          entry.chosenTransition);
+                          hasLostChoice ? kNoChoice : entry.chosenTransition);
                 }
             });
     }
@@ -336,6 +339,14 @@ class Comparison
                    *ai = find(draft_.queue, entry.id);
         return before != nullptr && now != nullptr && sameLink(entry, *now) &&
                (ai == nullptr || sameLink(*ai, *before)) && (!before->mediaId || before->mediaId == now->mediaId);
+    }
+
+    // Whether the song that the choice of the origin was made for left the queue on both sides. The choice left with it
+    // (ADR 0013), so losing it is an edit of neither side. When the AI kept that song, the loss still counts.
+    bool isChoiceGoneOnBothSides(const QueueEntry &entry) const
+    {
+        return entry.chosenTransition && find(current_.queue, entry.chosenTransition->previousEntryId) == nullptr &&
+               find(draft_.queue, entry.chosenTransition->previousEntryId) == nullptr;
     }
 
     // Every command was valid in the draft, so something that the person did is in the way of this one. The best answer

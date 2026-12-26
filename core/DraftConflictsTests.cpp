@@ -516,3 +516,61 @@ TEST_CASE("The transition chosen for a song conflicts like any other edit of its
         CHECK_FALSE(request.conflicts().empty());
     }
 }
+
+// Taking a song out also takes the choice made for the pair, so that alone is no edit of the song that came after it.
+TEST_CASE("A choice that left with the song it came from conflicts only when the AI kept that song", "[draft]")
+{
+    Request request;
+    const auto &drums = request.drums, &bass = request.bass, &vocals = request.vocals;
+    request.personDoes(
+        {SetChosenTransitionCommand{vocals.entry, ChosenTransition{TransitionType::Fade, 4, bass.entry}}});
+    request.origin = request.project.snapshot();
+    request.draft = CommandBus::fromSnapshot(request.origin).bus;
+    REQUIRE(request.draft);
+    const Command takeOut = RemoveFromQueueCommand{bass.entry}, clear = SetChosenTransitionCommand{vocals.entry},
+                  toStart = MoveInQueueCommand{vocals.entry};
+    const Conflicts onVocals{{ConflictKind::QueueEntry, vocals.entry, "Vocals.mp3"}};
+    // As the Sala does before it compares: the song is already out, so taking it out again is left out.
+    const auto dropTakeOut = [&] {
+        std::erase_if(request.commands,
+                      [](const Command &command) { return std::holds_alternative<RemoveFromQueueCommand>(command); });
+    };
+
+    SECTION("both took it out, and the AI moved the song that came after it")
+    {
+        request.aiDoes({takeOut, toStart});
+        request.personDoes({takeOut});
+        dropTakeOut();
+        CHECK(request.conflicts().empty());
+        REQUIRE(request.project.executeGroup("AI", request.commands).ok);
+        CHECK(request.project.snapshot().queue == request.draft->snapshot().queue);
+    }
+    SECTION("both took it out, and the person then chose another transition")
+    {
+        const bool moves = GENERATE(false, true);
+        CAPTURE(moves);
+        request.aiDoes({takeOut});
+        if (moves)
+            request.aiDoes({toStart});
+        request.personDoes(
+            {takeOut, SetChosenTransitionCommand{vocals.entry, ChosenTransition{TransitionType::Cut, 0, drums.entry}}});
+        dropTakeOut();
+        CHECK(request.conflicts() == (moves ? onVocals : Conflicts{}));
+    }
+    SECTION("the person only cleared the choice")
+    {
+        const bool takesOut = GENERATE(false, true);
+        CAPTURE(takesOut);
+        if (takesOut)
+            request.aiDoes({takeOut});
+        request.aiDoes({toStart});
+        request.personDoes({clear});
+        CHECK(request.conflicts() == onVocals);
+    }
+    SECTION("only the person took it out")
+    {
+        request.aiDoes({toStart});
+        request.personDoes({takeOut});
+        CHECK(request.conflicts() == onVocals);
+    }
+}
