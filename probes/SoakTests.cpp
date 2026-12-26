@@ -188,6 +188,34 @@ TEST_CASE("Non-finite samples, peaks above 1.05, and error notices fail the soak
         REQUIRE(json["error_notices"].getArray()->size() == 1);
         CHECK(json["error_notices"].getArray()->getReference(0).toString() == "import failed");
     }
+
+    SECTION("error notice from Room fails the soak result and is serialized")
+    {
+        auto options = shortOptions();
+        options.failOnDeadline = false;
+        options.fault.kind = SoakFault::Kind::errorNotice;
+        const auto result = runSoak(options);
+        REQUIRE(result.completed);
+        CHECK_FALSE(result.silenceDetected);
+        CHECK(result.nonFiniteBlock == -1);
+        CHECK(result.peakExceededBlock == -1);
+        CHECK(result.audioCounts.totalAllocations() == 0);
+        CHECK(result.audioCounts.frees == 0);
+        REQUIRE_FALSE(result.errorNotices.empty());
+        CHECK(result.errorNotices.front().find("soak-broken.mp3") != std::string::npos);
+        CHECK_FALSE(result.passed);
+
+        std::ostringstream out;
+        writeSoakJson(out, options, result);
+        INFO(out.str());
+        const auto json = juce::JSON::parse(juce::String(out.str()));
+        REQUIRE(json.isObject());
+        CHECK_FALSE(static_cast<bool>(json["passed"]));
+        REQUIRE(json["error_notices"].isArray());
+        REQUIRE(json["error_notices"].getArray()->size() == static_cast<int>(result.errorNotices.size()));
+        CHECK(json["error_notices"].getArray()->getReference(0).toString() ==
+              juce::String::fromUTF8(result.errorNotices.front().c_str()));
+    }
 }
 
 TEST_CASE("Periodic resource samples are collected and serialized")
@@ -195,8 +223,8 @@ TEST_CASE("Periodic resource samples are collected and serialized")
     juce::ScopedJuceInitialiser_GUI init;
     auto options = shortOptions();
     options.failOnDeadline = false;
-    options.resourceSampleIntervalSeconds = 0.5;
-    options.durationSeconds = 1.6;
+    options.resourceSampleIntervalSeconds = 0.25;
+    options.durationSeconds = 2.0;
 
     const auto result = runSoak(options);
     REQUIRE(result.completed);
@@ -212,11 +240,14 @@ TEST_CASE("Periodic resource samples are collected and serialized")
     const auto samples = resources["samples"];
     REQUIRE(samples.isArray());
     REQUIRE(samples.getArray()->size() == static_cast<int>(result.resourceSamples.size()));
+    double previousElapsed = 0.0;
     for (const auto &entry : *samples.getArray())
     {
         checkResourceSnapshot(entry);
         CHECK(entry.hasProperty("elapsed_seconds"));
-        CHECK(static_cast<double>(entry["elapsed_seconds"]) > 0.0);
+        const double elapsed = static_cast<double>(entry["elapsed_seconds"]);
+        CHECK(elapsed > previousElapsed);
+        previousElapsed = elapsed;
     }
 }
 

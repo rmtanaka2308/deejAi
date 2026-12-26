@@ -589,6 +589,15 @@ SoakResult runSoak(const SoakOptions &options)
         fileNameToSong[wavFile.getFileName().toStdString()] = i;
     }
 
+    std::string brokenSongPath;
+    if (options.fault.kind == SoakFault::Kind::errorNotice)
+    {
+        const juce::File brokenFile = tempRoot.getChildFile("soak-broken.mp3");
+        if (!brokenFile.replaceWithText("not audio"))
+            return result;
+        brokenSongPath = brokenFile.getFullPathName().toStdString();
+    }
+
     SoakAudioState audioState(options);
     CommandBus bus;
     SoakAnalyses analyses;
@@ -736,8 +745,15 @@ SoakResult runSoak(const SoakOptions &options)
         }
     };
 
-    auto nextResourceSample = start + std::chrono::duration<double>(options.resourceSampleIntervalSeconds);
+    const auto resourceSampleInterval =
+        options.resourceSampleIntervalSeconds > 0.0 && std::isfinite(options.resourceSampleIntervalSeconds)
+            ? std::chrono::duration_cast<Clock::duration>(
+                  std::chrono::duration<double>(options.resourceSampleIntervalSeconds))
+            : Clock::duration::zero();
+    auto nextResourceSample = start + resourceSampleInterval;
     trackRoomState();
+    if (!brokenSongPath.empty())
+        sala->add({brokenSongPath});
     while (Clock::now() < targetEnd)
     {
         pumpMessages(20);
@@ -745,10 +761,13 @@ SoakResult runSoak(const SoakOptions &options)
         sala->update();
         trackRoomState();
         const auto now = Clock::now();
-        if (options.resourceSampleIntervalSeconds > 0.0 && now >= nextResourceSample)
+        if (resourceSampleInterval > Clock::duration::zero() && now >= nextResourceSample)
         {
             result.resourceSamples.push_back({msBetween(start, now) / 1000.0, captureResources()});
-            nextResourceSample = now + std::chrono::duration<double>(options.resourceSampleIntervalSeconds);
+            // Advance along the fixed grid from start so loop stalls do not accumulate drift over 2 hours
+            // or record duplicate samples at the same instant.
+            const auto steps = (now - nextResourceSample) / resourceSampleInterval + 1;
+            nextResourceSample += resourceSampleInterval * steps;
         }
         // Ensure even short runs exercise a real transition through Room.
         if (!requestedTransition && transitionsPlayed == 0 && songsStarted >= 1 && msBetween(start, now) >= 250.0)

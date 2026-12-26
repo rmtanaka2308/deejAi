@@ -16,7 +16,8 @@ struct SoakFault
         blockDelay,
         allocation, // one new and one delete on the audio thread
         nonFinite,
-        peakExceeded
+        peakExceeded,
+        errorNotice // queues an unreadable file on the message thread
     };
 
     Kind kind = Kind::none;
