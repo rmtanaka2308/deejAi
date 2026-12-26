@@ -30,6 +30,9 @@ constexpr auto isBeingRead = "Esta música ainda está sendo lida.";
 constexpr auto beforeIsBeingRead = "A música antes desta ainda está sendo lida.";
 constexpr auto isBeingAnalyzed = "Esta música ainda está sendo analisada.";
 constexpr auto beforeIsBeingAnalyzed = "A música antes desta ainda está sendo analisada.";
+constexpr auto wasNotAnalyzed = "Não conseguimos analisar esta música, então não dá para mudar a transição para ela.";
+constexpr auto beforeWasNotAnalyzed =
+    "Não conseguimos analisar a música antes desta, então não dá para mudar esta transição.";
 constexpr auto tooLateForLonger = "Já não dá tempo para uma troca mais longa.";
 constexpr auto isStarting = "A troca começa em instantes.";
 constexpr auto apart = "As velocidades são distantes, e as batidas brigariam.";
@@ -364,6 +367,17 @@ TEST_CASE("The transition of a song that the app does not know yet cannot be cha
         open(desk, "a", "b");
         open(desk, "b", "c");
     }
+    SECTION("Its analysis failed")
+    {
+        desk.add("a", 120);
+        desk.add("b", 124, 96, Beat::Steady, false);
+        desk.add("c", 118);
+        desk.tunes.at("b").failed = true;
+        desk.learn();
+        CHECK(why("b") == wasNotAnalyzed);
+        CHECK(why("c") == beforeWasNotAnalyzed);
+        CHECK_FALSE(desk.room->state().editor);
+    }
     SECTION("It is not in the queue")
     {
         desk.add("a", 120);
@@ -412,6 +426,58 @@ TEST_CASE("The app does not order the queue while the editor is open, nor comes 
         desk.room->cancelTransition();
     desk.turns();
     CHECK(desk.order() == (apply ? "a far near" : "a near far"));
+}
+
+TEST_CASE("The person can let the app order the queue while the editor is open", "[editor]")
+{
+    Desk desk(true);
+    desk.add("a", 120, 160);
+    desk.add("far", 90);
+    const auto turn = [&](bool on) {
+        const auto revision = desk.bus.revision();
+        desk.room->setOrderWaits(on);
+        CHECK(desk.room->state().orderWaitsForEditor == on);
+        // It is no edit, so there is nothing to undo.
+        CHECK(desk.bus.revision() == revision);
+    };
+    CHECK(desk.room->state().orderWaitsForEditor);
+
+    SECTION("Off, the new order closes the editor of the songs that it separates")
+    {
+        turn(false);
+        const auto editor = open(desk, "a", "far");
+        desk.add("near", 121);
+        CHECK(desk.order() == "a near far");
+        CHECK_FALSE(desk.room->state().editor);
+        refuse(desk, closed, editor, Fade, 2);
+    }
+    SECTION("Off with the editor open, the order that waited comes at once")
+    {
+        open(desk, "a", "far");
+        desk.add("near", 121);
+        REQUIRE(desk.order() == "a far near");
+        turn(false);
+        // One look to ask for the order and another to use it.
+        desk.turns(2);
+        CHECK(desk.order() == "a near far");
+        CHECK_FALSE(desk.room->state().editor);
+    }
+    SECTION("On again with the editor open, the order waits, even one that was being chosen")
+    {
+        const auto editor = open(desk, "a", "far");
+        turn(false);
+        desk.holdOrder = true;
+        desk.add("near", 121);
+        REQUIRE(desk.calculations.size() == 1);
+        turn(true);
+        desk.holdOrder = false;
+        desk.turns();
+        CHECK(desk.order() == "a far near");
+        CHECK(shown(desk, "a", "far").id == editor.id);
+        desk.room->cancelTransition();
+        desk.turns();
+        CHECK(desk.order() == "a near far");
+    }
 }
 
 // #367.

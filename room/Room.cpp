@@ -1871,6 +1871,9 @@ std::optional<CommandError> Room::editTransition(const Id &)
 void Room::cancelTransition()
 {
 }
+void Room::setOrderWaits(bool)
+{
+}
 std::optional<CommandError> Room::applyTransition(const Id &, TransitionType, double)
 {
     return refused("Ainda não dá para mudar a transição.");

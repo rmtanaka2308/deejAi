@@ -192,6 +192,9 @@ struct State
     std::optional<Suggestion> suggestion{};
     // Absent as soon as its two songs are no longer one after the other, or the change between them starts.
     std::optional<TransitionEditor> editor{};
+    // While the editor is open, the app does not change the order of the queue. The person can turn that off until the
+    // app closes, and then the editor closes when the order separates its songs.
+    bool orderWaitsForEditor = true;
     bool operator==(const State &) const = default;
 };
 

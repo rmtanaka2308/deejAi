@@ -89,6 +89,8 @@ struct Tune
     std::shared_ptr<const media::AudioAnalysis> analysis;
     // The analysis ended.
     bool known = true;
+    // It ended without an answer.
+    bool failed = false;
 };
 inline std::shared_ptr<const media::AudioAnalysis> analysisOf(const std::string &name, double bpm, int beats, Beat beat,
                                                               std::int64_t tail = 2 * rate / 5)
@@ -131,7 +133,10 @@ struct Desk
         {
             Status status;
             if (const auto name = desk.names.find(mediaId); name != desk.names.end())
-                status.state = desk.tunes.at(name->second).known ? State::Ready : State::Pending;
+            {
+                const auto &tune = desk.tunes.at(name->second);
+                status.state = tune.failed ? State::Failed : tune.known ? State::Ready : State::Pending;
+            }
             return status;
         }
     } analyses{*this};
