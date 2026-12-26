@@ -371,8 +371,8 @@ describe('LiveRoom bars wired to real spectrum (#206)', () => {
     expect(maxBarHeight(drawn, 0, 0.25)).toBeLessThan(0.05)
 
     // 3. During a change: both songs drawn (s1 leaving at ceiling, s2 coming in at floor).
-    // Place s1 in its low-frequency region (10 s) with bass cut (-48 dB below 180 Hz), and s2 loud on highs.
-    engine.setSample(10 * rate)
+    // Place s1 in its low-frequency region (14 s, halfway through the 8..20 s change) with bass cut (-48 dB below 180 Hz), and s2 loud on highs.
+    engine.setSample(14 * rate)
     await act(async () => {
       engine.emit({
         ...base, revision: 2,
