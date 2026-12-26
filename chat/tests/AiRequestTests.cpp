@@ -467,6 +467,77 @@ TEST_CASE("What comes late from a request that was stopped reaches neither the p
     REQUIRE(desk.endings.size() == 2);
 }
 
+TEST_CASE("A request that waits for the turn that was stopped goes on when that turn cannot say more", "[ai_request]")
+{
+    Desk desk;
+    const auto before = desk.bus.snapshot();
+    const std::string how = GENERATE("stopped too", "session ended", "another conversation");
+    INFO(how);
+    // Without an answer the agent may still have the text, so this turn also has to end.
+    const bool isSilent = GENERATE(false, true);
+    INFO((isSilent ? "no answer to the text" : "stopped"));
+    REQUIRE_FALSE(desk.request->start("Pedido", "Tira a última"));
+    if (isSilent)
+        desk.agent.accepting[0](agent::Error{agent::ErrorCode::AgentNotResponding, "A IA demorou demais.", "", ""});
+    else
+        REQUIRE(desk.request->stop());
+    REQUIRE(desk.endings.size() == 1);
+    REQUIRE(desk.endings[0].how == (isSilent ? How::Failed : How::Stopped));
+    REQUIRE(desk.agent.interrupting.size() == 1);
+    desk.checkIdle();
+    REQUIRE_FALSE(desk.request->start("Outro", "Tira a do meio"));
+    desk.turn();
+    REQUIRE(desk.request->phase() == Phase::Waiting);
+
+    if (how == "stopped too")
+    {
+        REQUIRE(desk.request->stop());
+        REQUIRE(desk.endings.size() == 2);
+        REQUIRE(desk.endings[1].how == How::Stopped);
+        desk.checkIdle();
+        REQUIRE_FALSE(desk.endTurn(true));
+        desk.turn();
+        REQUIRE(desk.agent.texts.size() == 1);
+        REQUIRE(desk.agent.interrupting.size() == 1);
+        REQUIRE(desk.bus.snapshot() == before);
+        return;
+    }
+    if (how == "session ended")
+        REQUIRE_FALSE(desk.request->agentSaid(agent::SessionEnded{agent::SessionEnded::Reason::Exited}));
+    else
+        desk.request->conversationOpened();
+    REQUIRE(desk.agent.texts.size() == 1);
+    // Late, but before the text of the new request.
+    REQUIRE_FALSE(desk.request->agentSaid(agent::Failed{noConnection}));
+    desk.turn();
+    REQUIRE(desk.request->phase() == Phase::Working);
+    REQUIRE(desk.agent.texts.back() == "Tira a do meio");
+    // The answers of before are of another turn.
+    desk.agent.accepting[0](noConnection);
+    desk.agent.interrupting[0](noConnection);
+    REQUIRE(desk.request->phase() == Phase::Working);
+    desk.remove("b");
+    REQUIRE(desk.endTurn());
+    REQUIRE(desk.order() == Names{"a", "c"});
+}
+
+TEST_CASE("Another conversation ends the request that the agent was working on", "[ai_request]")
+{
+    Desk desk;
+    const auto before = desk.bus.snapshot();
+    desk.begin();
+    desk.remove("c");
+    desk.request->conversationOpened();
+    REQUIRE(desk.endings.size() == 1);
+    REQUIRE(desk.endings[0].how == How::Failed);
+    REQUIRE(desk.endings[0].agentError);
+    // There is nobody left to stop.
+    REQUIRE(desk.agent.interrupting.empty());
+    REQUIRE(desk.bus.snapshot() == before);
+    desk.checkIdle();
+    desk.begin("De novo");
+}
+
 TEST_CASE("When the agent fails, nothing enters, the reason stays and the person can ask again", "[ai_request]")
 {
     Desk desk;

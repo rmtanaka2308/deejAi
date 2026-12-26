@@ -49,6 +49,7 @@ class AiRequest
         {
             // `error` is there when what had to happen at once did not. The edits stay.
             Applied,
+            // The same, without edits.
             NothingChanged,
             // `answer` says why, and has the `rest`.
             Conflict,
@@ -86,6 +87,10 @@ class AiRequest
     // For AgentLink::onEvent. False when the event is not of the request that is working, and then nobody should show
     // it: it came late, from one that was stopped.
     bool agentSaid(const agent::Event &event);
+
+    // Call it when AgentLink::start() worked. Nothing more comes from the conversation before, so a request that waits
+    // for it goes on at the next update(), and one that the agent was working on fails.
+    void conversationOpened();
 
     Phase phase() const;
     // What the request would change. Null before it opens and from accept() on.

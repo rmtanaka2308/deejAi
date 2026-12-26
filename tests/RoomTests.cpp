@@ -4055,6 +4055,23 @@ TEST_CASE("The person moves songs while the order is held, and they stay there a
     REQUIRE(sala.orders == Names{exampleArrival, moved, order});
 }
 
+TEST_CASE("While the order is held, a song that is ready still passes one that was not read", "[room][arrangeHold]")
+{
+    Sala sala(false, true);
+    sala.add({sala.music("a", 120, "8A", -12, 16), sala.music("next", 120)}, 2);
+    REQUIRE(sala.settled() == "a next");
+    const auto hold = sala.room->holdOrder();
+    sala.hold = true;
+    sala.room->add({sala.music("late", 120)});
+    REQUIRE_FALSE(sala.room->move(sala.id("late"), std::nullopt));
+    REQUIRE(sala.settled() == "a late* next");
+    sala.play();
+    for (int i = 0; i < 12 * rate / block && sala.now() != "next"; ++i)
+        sala.hear();
+    REQUIRE(sala.now() == "next");
+    REQUIRE(sala.order() == "a next late*");
+}
+
 TEST_CASE("A song that the person moved keeps how many songs come before it", "[room][arrangeEdit]")
 {
     Sala sala(false, true);

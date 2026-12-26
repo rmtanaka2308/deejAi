@@ -204,6 +204,8 @@ struct Room::Impl
     };
     const Ordering ordering;
     std::shared_ptr<Calculation> calculation;
+    // Each OrderHold has a copy.
+    const std::shared_ptr<const void> orderHeld = std::make_shared<int>();
 
     // Read again only when they change.
     mutable std::map<Id, Facts> facts;
@@ -677,6 +679,12 @@ struct Room::Impl
     {
         if (!choosesOrder() || bus.hasActiveTransaction())
             return;
+        if (orderHeld.use_count() > 1)
+        {
+            // Its answer would come first after the hold, and then another one with what was learned during it.
+            calculation.reset();
+            return;
+        }
         const auto when = moment();
         const auto kept = keptByOrder(when);
         if (calculation && !takeOrder(kept.songs, when))
@@ -1615,10 +1623,9 @@ std::optional<CommandError> Room::playSongFromRequest(const Id &song, SongChange
     return impl_->playSong(song, change, true);
 }
 
-// Holds nothing yet: the behavior comes after the acceptance tests are approved.
 OrderHold Room::holdOrder()
 {
-    return {};
+    return OrderHold(impl_->orderHeld);
 }
 
 void Room::retryNotice(const Id &notice)
