@@ -231,7 +231,7 @@ jobs:
 
       # Only a job that compiled all of them saves them.
       - name: Save compiled JUCE and Tracktion
-        if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/develop' && steps.libraries-cache.outputs.cache-hit != 'true' && hashFiles(format('out/{0}/third_party/tracktion/deejai_tracktion.lib', matrix.dir)) != '' }}
+        if: ${{ steps.libraries-cache.outputs.cache-hit != 'true' && hashFiles(format('out/{0}/third_party/tracktion/deejai_tracktion.lib', matrix.dir)) != '' }}
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
@@ -396,7 +396,7 @@ jobs:
 
       # Only a job that compiled all of them saves them.
       - name: Save compiled JUCE and Tracktion
-        if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/develop' && steps.libraries-cache.outputs.cache-hit != 'true' && hashFiles('out/ld/third_party/tracktion/libdeejai_tracktion.a') != '' }}
+        if: ${{ steps.libraries-cache.outputs.cache-hit != 'true' && hashFiles('out/ld/third_party/tracktion/libdeejai_tracktion.a') != '' }}
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
