@@ -1,6 +1,5 @@
 // RF-12, ADR 0012. The playhead and the deadline advance independently, without waiting for wall time.
-#include "Chat.h"
-#include "ChatFakes.h"
+#include "ChatConversation.h"
 #include "TestMusic.h"
 
 #include <catch2/catch_message.hpp>
@@ -19,108 +18,6 @@ using State = chat::Turn::State;
 using Action = chat::Problem::Action;
 using Changes = std::vector<chat::Change>;
 using Started = std::vector<chat::StartedSong>;
-
-struct Conversation
-{
-    CommandBus bus;
-    JobManager jobs{bus, {}};
-    Playhead playhead;
-    NoAnalyses analyses;
-    Agent agent;
-    int orders = 0, assemblies = 0;
-    bool refuse = false;
-    std::shared_ptr<const media::AudioAnalysis> beat;
-    room::Room room{bus,
-                    jobs,
-                    playhead,
-                    analyses,
-                    [] {},
-                    [] {},
-                    {[this](const Id &) { return beat; }, [](const Id &, double) { return true; }},
-                    {[this](auto work) {
-                        ++orders;
-                        work();
-                    }}};
-    DraftSession drafts{
-        bus,
-        [this](const auto &commands, const auto &after) -> std::variant<std::vector<Command>, CommandError> {
-            ++assemblies;
-            if (refuse)
-                return CommandError{ErrorCode::InvalidTarget, "A fila está cheia."};
-            return room.assemble(commands, after);
-        },
-        [this](const auto &commands, const auto &now) { return room::refit(commands, now, room.held()); }};
-    mcp::RoomTools tools{{drafts, room, analyses}};
-    std::chrono::steady_clock::time_point now{};
-    chat::Chat client{[this] { return now; }};
-    const Id a = generateId(), b = generateId(), c = generateId(), d = generateId();
-
-    Conversation()
-    {
-        for (const auto &[id, name] : {std::pair{a, "Sol"}, {b, "Lua"}, {c, "Mar"}, {d, "Céu"}})
-        {
-            const auto media = generateId();
-            REQUIRE(bus.executeGroup(
-                           "Import",
-                           {ImportMediaCommand{media, "media/" + media + ".wav", "hash-" + media, 200 * rate, name},
-                            AddToQueueCommand{id, std::string(name) + ".wav"}, LinkQueueEntryCommand{id, media}})
-                        .ok);
-        }
-        room.update();
-        REQUIRE(room.state().playback);
-        REQUIRE(room.state().queue.size() == 3);
-        client.attach({drafts, tools, room, agent, [] {}, [] {}}, bus, playhead);
-    }
-
-    chat::Turn turn() const
-    {
-        const auto state = client.state();
-        REQUIRE(state.turns.size() == 1);
-        return state.turns.front();
-    }
-    void begin(bool ask = true)
-    {
-        client.setAskFirst(ask);
-        const auto error = client.send({chat::Words{"Ajusta a fila"}});
-        INFO((error ? error->message : ""));
-        REQUIRE_FALSE(error);
-        REQUIRE(turn().state == State::Working);
-        REQUIRE(agent.accepting.size() == 1);
-        agent.accepting.front()({});
-    }
-    void use(const std::string &name, const Id &song = {})
-    {
-        for (const auto &tool : tools.tools())
-            if (tool.name == name)
-            {
-                const auto result = tool.run(song.empty() ? wire::Object{} : wire::Object{{"songId", song}});
-                INFO(result.text);
-                REQUIRE_FALSE(result.isError);
-                return;
-            }
-        FAIL("No such tool: " << name);
-    }
-    void finish()
-    {
-        client.agentSaid(agent::TurnCompleted{"Pronto."});
-    }
-    void advance(std::chrono::milliseconds elapsed)
-    {
-        now += elapsed;
-        client.tick();
-    }
-    void nextSong()
-    {
-        playhead.now.sample = room.state().playback->endSample + rate;
-        room.update();
-    }
-    void checkFree()
-    {
-        CHECK(drafts.canOpen() == DraftSession::Opening::Free);
-        CHECK(tools.pending().empty());
-        CHECK_FALSE(turn().timeLeft);
-    }
-};
 } // namespace
 
 TEST_CASE_METHOD(Conversation, "The preview uses the current queue without assembling it, then waits out a drag",
@@ -500,6 +397,7 @@ TEST_CASE_METHOD(Conversation, "A text refused before the call returns fails its
     }
     agent.refusesAtOnce = noConnection;
     REQUIRE_FALSE(client.send({chat::Words{"Outro pedido"}}));
+    agent.settle();
     const auto turns = client.state().turns;
     REQUIRE(turns.size() == (hasEarlier ? 2 : 1));
     CHECK(turns.back().state == State::Failed);

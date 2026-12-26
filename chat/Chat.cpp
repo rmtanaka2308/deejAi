@@ -443,12 +443,12 @@ struct Chat::Impl
     }
 };
 
-Chat::Chat(Clock clock) : impl_(std::make_unique<Impl>(Impl{std::move(clock)}))
+Chat::Chat(Clock clock, Preferences, SavePreferences) : impl_(std::make_unique<Impl>(Impl{std::move(clock)}))
 {
 }
 Chat::~Chat() = default;
 
-void Chat::attach(AiRequest::Services services, CommandBus &bus, const Transport &transport)
+void Chat::attach(AiRequest::Services services, CommandBus &bus, const Transport &transport, agent::McpTarget)
 {
     detach();
     auto *impl = impl_.get();
