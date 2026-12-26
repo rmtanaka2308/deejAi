@@ -5,8 +5,8 @@ Vale para quem revisa um pull request: Claude, Codex ou Antigravity. Quem escrev
 ## Antes de ler o código
 
 - Leia a issue e os critérios de aceite. O pull request é julgado contra eles e contra [docs/engenharia.md](docs/engenharia.md).
-- Não aprove com base no relato do autor. A prova de que tudo passa é a CI verde no commit revisado; se ela ainda estiver rodando, revise e diga que a aprovação depende dela.
-- Rode você mesmo os testes da área alterada (`scripts/check.sh --so`) e o que for preciso para provar um achado. Rode `scripts/check.sh` completo só se a CI pulou a compilação de código.
+- Não aprove com base no relato do autor. No pull request, a CI verde no commit revisado prova só a formatação e os tipos (`format`). A prova de que a área compila e passa nos testes vem da execução local (`scripts/check.sh --so`) do autor e da sua. A suíte completa roda na `develop` depois de integrar ou, em mudança crítica (como `audio/` e `third_party/`), no próprio pull request com a etiqueta `com-build`. Se a CI ainda estiver rodando, revise e diga que a aprovação depende dela.
+- Rode você mesmo os testes da área alterada (`scripts/check.sh --so`) e o que for preciso para provar um achado. Não rode `scripts/check.sh` completo no PC: se a mudança pede a suíte inteira antes de integrar, peça a etiqueta `com-build`.
 - Quando a tarefa exigir testes de aceite (passo 3 do `AGENTS.md`), confira se são os que Claude aprovou antes do código. Se mudaram, o autor precisa explicar por quê.
 
 ## O que impede a integração
