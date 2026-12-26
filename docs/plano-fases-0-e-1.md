@@ -72,7 +72,7 @@ As tarefas que já tinham número o mantêm, com o escopo que a Sala precisa.
 
 **Foi para a fase 2 (decisão do dono do projeto, 21/12/2026):** F1-20, os 👍 e 👎 de quem usa o app, com a memória do que funcionou. Se uma escolha da Sala não agradar, a pessoa muda à mão.
 
-**Depois do MVP (decisão do dono do projeto, 24/12/2026):** primeiro o Estúdio e os stems (fases 3A e 3B), depois a Sala com ouvintes (RF-41, fase 1C). Os ouvintes sugerem músicas e votam pelo celular, e o criador aceita ou recusa. Nenhuma tarefa da fase 1 muda por causa dela.
+**Depois do MVP (decisão do dono do projeto, 24/12/2026; ordem entre 3B e 3A definida em 25/12/2026):** primeiro os stems e a sugestão de mashups (fase 3B), depois o Estúdio (fase 3A), e então a Sala com ouvintes (RF-41, fase 1C). Os ouvintes sugerem músicas e votam pelo celular, e o criador aceita ou recusa. Nenhuma tarefa da fase 1 muda por causa dela.
 
 **Foram para a fase 3A:** F1-9 (exportação), F1-11 (linha do tempo editável), F1-12 (mixer e efeitos na interface), o resto de F1-6 (loop, metrônomo, compasso), de F1-7 (pan, mudo, solo, barramentos, medidores) e de F1-8 (compressor, reverb). A prova de 32 faixas com 4 efeitos (RNF-03), que estava na F1-13, também vai, porque é do Estúdio. A correção à mão de BPM, primeiro tempo e tom fica para a fase 2. O que já existe no modelo e nos comandos continua lá.
 
