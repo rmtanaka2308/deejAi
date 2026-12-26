@@ -1072,6 +1072,17 @@
       "required": ["op"],
       "additionalProperties": false
     },
+    "AnswerProjectOfferRequest": {
+      "type": "object",
+      "description": "Says which version of the project to open, while `offer` is in `project`. `openProject` answers at the end, with how it went. An answer to an offer that is no longer there changes nothing, and comes back with `cancelled`.",
+      "properties": {
+        "op": { "const": "answerProjectOffer" },
+        "id": { "type": "string", "description": "The `id` of the offer." },
+        "answer": { "type": "string", "enum": ["copy", "saved", "cancel"], "description": "`copy` opens the automatic copy, `saved` opens the saved version, and `cancel` keeps the open project. No version is deleted." }
+      },
+      "required": ["op", "id", "answer"],
+      "additionalProperties": false
+    },
     "NewProjectRequest": {
       "type": "object",
       "description": "Puts a new, empty project in place of the open one. With changes that are not saved, the app asks about them first.",
@@ -1308,7 +1319,8 @@
         { "$ref": "#/$defs/AnswerSaveQuestionRequest" },
         { "$ref": "#/$defs/DismissMissingSongsRequest" },
         { "$ref": "#/$defs/NewProjectRequest" },
-        { "$ref": "#/$defs/OpenProjectRequest" }
+        { "$ref": "#/$defs/OpenProjectRequest" },
+        { "$ref": "#/$defs/AnswerProjectOfferRequest" }
       ]
     },
     "Mixer": {
@@ -2114,9 +2126,23 @@
           "description": "Names of the songs whose file was not there, or could not be read, when the project opened. Absent when all were fine, and after `dismissMissingSongs`.",
           "items": { "type": "string" }
         },
-        "allMissing": { "const": true, "description": "Present when `missing` has every song of the project." }
+        "allMissing": { "const": true, "description": "Present when `missing` has every song of the project." },
+        "offer": { "$ref": "#/$defs/ProjectOffer", "description": "Present while `openProject` waits for `answerProjectOffer`. Never together with `asking`." }
       },
       "required": ["unsaved", "saving"],
+      "additionalProperties": false
+    },
+    "ProjectOffer": {
+      "type": "object",
+      "description": "The project that the person asked to open has an automatic copy newer than what was saved, and the person chooses one.",
+      "properties": {
+        "id": { "type": "string", "description": "Another one for each question. The answer carries it back." },
+        "kind": { "const": "version" },
+        "name": { "type": "string", "description": "Name of the folder of the project to open, not of the open one." },
+        "copiedAt": { "type": "string", "description": "When the automatic copy was made, in ISO 8601 and UTC, such as 2026-12-26T00:40:00Z." },
+        "savedAt": { "type": "string", "description": "When the project was saved, like `copiedAt`." }
+      },
+      "required": ["id", "kind", "name", "copiedAt", "savedAt"],
       "additionalProperties": false
     },
     "RoomOutput": {

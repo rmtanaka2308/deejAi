@@ -762,6 +762,15 @@ export type DismissMissingSongsRequest = {
   op: "dismissMissingSongs"
 }
 
+/** Says which version of the project to open, while `offer` is in `project`. `openProject` answers at the end, with how it went. An answer to an offer that is no longer there changes nothing, and comes back with `cancelled`. */
+export type AnswerProjectOfferRequest = {
+  op: "answerProjectOffer"
+  /** The `id` of the offer. */
+  id: string
+  /** `copy` opens the automatic copy, `saved` opens the saved version, and `cancel` keeps the open project. No version is deleted. */
+  answer: "copy" | "saved" | "cancel"
+}
+
 /** Puts a new, empty project in place of the open one. With changes that are not saved, the app asks about them first. */
 export type NewProjectRequest = {
   op: "newProject"
@@ -892,7 +901,7 @@ export type ReadRoomRequest = {
 }
 
 /** Anything that the interface can ask of the engine. */
-export type Request = ExecuteRequest | ExecuteGroupRequest | BeginTransactionRequest | CommitTransactionRequest | UndoRequest | RedoRequest | ReadProjectRequest | StartJobRequest | ListJobsRequest | CancelJobRequest | PlayRequest | PauseRequest | StopRequest | SeekRequest | ReadTransportRequest | ReadAnalysisRequest | ReadSpectrumRequest | ChooseMediaFileRequest | ReadRoomRequest | RoomRequest | SetOutputVolumeRequest | ReadChatRequest | ChatRequest | SaveProjectRequest | SaveProjectAsRequest | AnswerSaveQuestionRequest | DismissMissingSongsRequest | NewProjectRequest | OpenProjectRequest
+export type Request = ExecuteRequest | ExecuteGroupRequest | BeginTransactionRequest | CommitTransactionRequest | UndoRequest | RedoRequest | ReadProjectRequest | StartJobRequest | ListJobsRequest | CancelJobRequest | PlayRequest | PauseRequest | StopRequest | SeekRequest | ReadTransportRequest | ReadAnalysisRequest | ReadSpectrumRequest | ChooseMediaFileRequest | ReadRoomRequest | RoomRequest | SetOutputVolumeRequest | ReadChatRequest | ChatRequest | SaveProjectRequest | SaveProjectAsRequest | AnswerSaveQuestionRequest | DismissMissingSongsRequest | NewProjectRequest | OpenProjectRequest | AnswerProjectOfferRequest
 
 /** Mixer settings of a track or bus. */
 export type Mixer = {
@@ -1513,6 +1522,21 @@ export type RoomProject = {
   missing?: Array<string>
   /** Present when `missing` has every song of the project. */
   allMissing?: true
+  /** Present while `openProject` waits for `answerProjectOffer`. Never together with `asking`. */
+  offer?: ProjectOffer
+}
+
+/** The project that the person asked to open has an automatic copy newer than what was saved, and the person chooses one. */
+export type ProjectOffer = {
+  /** Another one for each question. The answer carries it back. */
+  id: string
+  kind: "version"
+  /** Name of the folder of the project to open, not of the open one. */
+  name: string
+  /** When the automatic copy was made, in ISO 8601 and UTC, such as 2026-12-26T00:40:00Z. */
+  copiedAt: string
+  /** When the project was saved, like `copiedAt`. */
+  savedAt: string
 }
 
 /** How loud the person hears the app. It belongs to this computer, not to the project. */

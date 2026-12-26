@@ -11,6 +11,7 @@ import { testColors, testPanel } from './testPanel'
 import { testPlayed } from './testPlayed'
 import { testPlayNow } from './testPlayNow'
 import { testSaveQuestion } from './testSaveQuestion'
+import { testVersionQuestion } from './testVersionQuestion'
 import { testVolume } from './testVolume'
 
 export type Point = { x: number, y: number }
@@ -537,7 +538,10 @@ async function testRing(expect: Expect) {
 
 /** The self-test program asks for one part at a time, because a slow machine could not finish them all in time. */
 const parts = {
-  queue: { bar: testBar, drag: testDrag, ring: testRing, icons: testIcons, played: testPlayed, question: testSaveQuestion },
+  queue: {
+    bar: testBar, drag: testDrag, ring: testRing, icons: testIcons, played: testPlayed, question: testSaveQuestion,
+    version: testVersionQuestion,
+  },
   player: { panel: testPanel, volume: testVolume, colors: testColors, bars: testBars, reading: testReading },
   change: { change: testChange, passage: testPassage, playNow: testPlayNow },
   chat: testChat,

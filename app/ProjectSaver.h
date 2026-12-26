@@ -41,6 +41,7 @@ class ProjectSaver final : public ProjectControl
     void answerQuestion(Choice choice, Answer done) override;
     void newProject(Answer done) override;
     void openProject(Answer done) override;
+    bool answerOffer(const std::string &id, Version version) override;
     void dismissMissing() override;
 
     // Before the open project goes away, because the app closes or another project takes its place. Calls `go` once

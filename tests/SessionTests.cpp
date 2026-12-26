@@ -2024,6 +2024,73 @@ struct Changing : Closing
         return answers;
     }
 
+    struct Versions
+    {
+        ProjectSnapshot saved, copy;
+        juce::File savedFile, copyFile;
+        juce::String savedText, copyText;
+    };
+    // A mix by somebody else, saved two hours ago, with a copy from an hour later that sounds at half the volume.
+    Versions saveAnotherWithNewerCopy(const char *name)
+    {
+        saveAnother(name);
+        Versions made;
+        made.savedFile = child(name).getChildFile("projeto.json");
+        made.copyFile = child(name).getChildFile("backups/autosave-20261226-004000-000.json");
+        made.savedText = made.savedFile.loadFileAsString();
+        {
+            ProjectSession other;
+            REQUIRE(other.openProject(toPath(child(name))).ok);
+            made.saved = other.bus().snapshot();
+            REQUIRE(other.bus().execute(SetVolumeCommand{"master", 20 * std::log10(0.5)}).ok);
+            made.copy = other.bus().snapshot();
+            REQUIRE(other.saveProject().ok);
+        }
+        made.copyText = made.savedFile.loadFileAsString();
+        REQUIRE(made.copyFile.create());
+        REQUIRE(made.copyFile.replaceWithText(made.copyText, false, false, "\n"));
+        REQUIRE(made.savedFile.replaceWithText(made.savedText, false, false, "\n"));
+        const auto now = juce::Time::getCurrentTime();
+        REQUIRE(made.savedFile.setLastModificationTime(now - juce::RelativeTime::hours(2)));
+        REQUIRE(made.copyFile.setLastModificationTime(now - juce::RelativeTime::hours(1)));
+        return made;
+    }
+    // Asks to open the project in `toOpen`, lets the open mix go without saving, and stops at the choice of a version.
+    Answers openUntilOffer()
+    {
+        auto answers = request("openProject");
+        REQUIRE(waitUntil([&] {
+            turn();
+            listen();
+            if (asking())
+            {
+                // One question at a time, and this one comes first.
+                CHECK_FALSE(saver->state().offer);
+                REQUIRE(answer("discard")["ok"].boolean());
+            }
+            return saver->state().offer || !answers->empty();
+        }));
+        INFO("openProject ended without offering the automatic copy: " << (answers->empty() ? ""
+                                                                                            : encode((*answers)[0])));
+        REQUIRE(saver->state().offer);
+        CHECK(answers->empty());
+        return answers;
+    }
+    Json chooseVersion(const std::string &version)
+    {
+        return ok(Object{{"op", "answerProjectOffer"}, {"id", saver->state().offer.value().id}, {"answer", version}});
+    }
+    Json endOf(const Answers &answers)
+    {
+        REQUIRE(waitUntil([&] {
+            turn();
+            listen();
+            return !answers->empty();
+        }));
+        REQUIRE(answers->size() == 1);
+        return (*answers)[0];
+    }
+
     // For the mix of three songs, where each of them and each change between two are heard.
     void addTones(std::initializer_list<double> tones)
     {
@@ -2510,7 +2577,9 @@ TEST_CASE("Opening a project keeps the automatic copy that is newer than what wa
     REQUIRE(copy.replaceWithText(text, false, false, "\n"));
     REQUIRE(copy.setLastModificationTime(juce::Time::getCurrentTime() + juce::RelativeTime::hours(1)));
     session.toOpen = toPath(session.child("Outra"));
-    REQUIRE(session.change("openProject")["ok"].boolean());
+    const auto opened = session.openUntilOffer();
+    session.chooseVersion("saved");
+    REQUIRE(session.endOf(opened)["ok"].boolean());
     CHECK(session.bus().snapshot().tracks[0].name == "b");
     REQUIRE(session.project->newerBackup());
     CHECK(session.project->newerBackup()->path == toPath(copy));
@@ -2526,6 +2595,178 @@ TEST_CASE("Opening a project keeps the automatic copy that is newer than what wa
     }));
     REQUIRE(session.save("saveProject")["ok"].boolean());
     CHECK(copy.loadFileAsString() == text);
+}
+
+TEST_CASE("The person opens the automatic copy or the saved version, and loses neither", "[open][version]")
+{
+    const std::string chosen = GENERATE("copy", "saved");
+    CAPTURE(chosen);
+    Changing session;
+    const auto versions = session.saveAnotherWithNewerCopy("Outra");
+    const auto files = session.filesIn("Outra");
+    session.add("a.wav", 60 * rate);
+    session.waitForSongs(1);
+    session.finishJobs();
+    session.playFrom(1);
+    const auto mix = session.bus().snapshot();
+    session.toOpen = toPath(session.child("Outra"));
+
+    const auto opening = session.openUntilOffer();
+    // The page hears of it without asking, and the mix goes on as if nobody had asked.
+    session.turn();
+    CHECK(session.roomEvents.back()["project"].has("offer"));
+    CHECK(session.heardOnly(levelA));
+    CHECK(session.bus().snapshot() == mix);
+    const auto offering = session.saver->state();
+    CHECK_FALSE(offering.name.has_value());
+    CHECK(offering.unsaved);
+    CHECK_FALSE(offering.asking);
+    CHECK(offering.offer->name == "Outra");
+    const auto isTimeOf = [](const std::string &text, const juce::File &file) {
+        INFO(text);
+        CHECK(juce::String(text).endsWith("Z"));
+        const auto apart = juce::Time::fromISO8601(juce::String(text)) - file.getLastModificationTime();
+        // The text has no milliseconds.
+        CHECK(std::abs(apart.inSeconds()) <= 1);
+    };
+    isTimeOf(offering.offer->copiedAt, versions.copyFile);
+    isTimeOf(offering.offer->savedAt, versions.savedFile);
+    CHECK(session.filesIn("Outra") == files);
+
+    session.chooseVersion(chosen);
+    // The second click of a double click.
+    CHECK(session.ok(Object{{"op", "answerProjectOffer"}, {"id", offering.offer->id}, {"answer", "cancel"}})
+              .has("cancelled"));
+    const auto opened = session.endOf(opening);
+    INFO(encode(opened));
+    REQUIRE(opened["ok"].boolean());
+    CHECK_FALSE(opened.has("cancelled"));
+    session.turns(5);
+    const bool isCopy = chosen == "copy";
+    CHECK(session.bus().snapshot() == (isCopy ? versions.copy : versions.saved));
+    // The copy is not saved yet, and the saved version is.
+    CHECK(session.saver->state() == ProjectState{"Outra", isCopy, false});
+    // Both are still on the disk.
+    CHECK(versions.savedFile.loadFileAsString() == versions.savedText);
+    CHECK(versions.copyFile.loadFileAsString() == versions.copyText);
+    // The first mix faded out without a click, as in any other change of projects.
+    float step = 0;
+    for (std::size_t i = 1; i < session.heard.size(); ++i)
+        step = std::max(step, std::abs(session.heard[i] - session.heard[i - 1]));
+    CHECK(step < 0.01f);
+    session.playFrom(0);
+    CHECK(session.heardOnly(isCopy ? levelB / 2 : levelB));
+    session.ok(Object{{"op", "stop"}});
+
+    if (!isCopy)
+    {
+        // Until the person saves, the copy is still newer, so the app asks again.
+        REQUIRE(session.change("newProject")["ok"].boolean());
+        const auto again = session.openUntilOffer();
+        CHECK(session.saver->state().offer->id != offering.offer->id);
+        session.chooseVersion("saved");
+        REQUIRE(session.endOf(again)["ok"].boolean());
+        REQUIRE(session.bus().execute(AddTrackCommand{generateId(), "Voz"}).ok);
+    }
+    REQUIRE(session.save("saveProject")["ok"].boolean());
+    const auto kept = session.bus().snapshot();
+    REQUIRE(session.change("newProject")["ok"].boolean());
+    const auto reopened = session.request("openProject");
+    REQUIRE(session.endOf(reopened)["ok"].boolean());
+    CHECK(session.bus().snapshot() == kept);
+    CHECK(session.saver->state() == ProjectState{"Outra", false, false});
+}
+
+TEST_CASE("Giving up on the choice of a version keeps the open mix, also what the person said not to save",
+          "[open][version]")
+{
+    Changing session;
+    session.saveAnotherWithNewerCopy("Outra");
+    session.add("a.wav", 60 * rate);
+    session.waitForSongs(1);
+    session.finishJobs();
+    session.chosen = toPath(session.child("Fim de tarde"));
+    REQUIRE(session.save("saveProject")["ok"].boolean());
+    REQUIRE(session.bus().execute(AddTrackCommand{generateId(), "Voz"}).ok);
+    makeBackup(session);
+    const auto mix = session.bus().snapshot();
+    const auto mine = session.filesIn("Fim de tarde"), others = session.filesIn("Outra");
+    session.playFrom(1);
+    session.toOpen = toPath(session.child("Outra"));
+
+    const auto goesOn = [&] {
+        CHECK_FALSE(session.saver->state().offer);
+        CHECK(session.heardOnly(levelA));
+        CHECK(session.transport(Object{{"op", "readTransport"}})["state"].str() == "playing");
+        CHECK(session.bus().snapshot() == mix);
+        CHECK(session.bus().canUndo());
+        // The mix did not go away. If the app crashed now, its copy would have to be offered.
+        CHECK(session.saver->state().unsaved);
+        CHECK(session.filesIn("Fim de tarde") == mine);
+        CHECK(session.filesIn("Outra") == others);
+    };
+    const auto opening = session.openUntilOffer();
+    session.chooseVersion("cancel");
+    CHECK(session.endOf(opening).has("cancelled"));
+    goesOn();
+    // The other folder is free again.
+    CHECK(ProjectSession().openProject(*session.toOpen).ok);
+
+    // Closing the app takes the place of the choice, which does not count as an answer, and asks about the mix again.
+    const auto closing = session.openUntilOffer();
+    session.pressClose();
+    CHECK(session.endOf(closing).has("cancelled"));
+    CHECK(session.asking());
+    CHECK(session.closed == 0);
+    CHECK(session.answer("cancel")["cancelled"].boolean());
+    goesOn();
+}
+
+TEST_CASE("The copy of a mix is offered after a crash, but not after the person said not to save it", "[open][version]")
+{
+    enum class End
+    {
+        Crash,
+        Closed,
+        Changed
+    };
+    const auto end = GENERATE(End::Crash, End::Closed, End::Changed);
+    CAPTURE(int(end));
+    Changing session;
+    session.add("a.wav");
+    session.waitForSongs(1);
+    session.finishJobs();
+    session.toOpen = session.chosen = toPath(session.child("Fim de tarde"));
+    REQUIRE(session.save("saveProject")["ok"].boolean());
+    const auto saved = session.bus().snapshot();
+    REQUIRE(session.bus().execute(AddTrackCommand{generateId(), "Voz"}).ok);
+    makeBackup(session);
+    const auto copied = session.bus().snapshot();
+    if (end == End::Closed)
+    {
+        session.pressClose();
+        REQUIRE(session.answer("discard")["ok"].boolean());
+        REQUIRE(session.closed == 1);
+    }
+    if (end == End::Changed)
+        REQUIRE(session.change("newProject", "discard")["ok"].boolean());
+    else
+        session.startAgain();
+
+    if (end == End::Crash)
+    {
+        const auto opening = session.openUntilOffer();
+        session.chooseVersion("copy");
+        REQUIRE(session.endOf(opening)["ok"].boolean());
+        CHECK(session.bus().snapshot() == copied);
+        CHECK(session.saver->state().unsaved);
+        return;
+    }
+    const auto opening = session.request("openProject");
+    REQUIRE(session.endOf(opening)["ok"].boolean());
+    CHECK(session.bus().snapshot() == saved);
+    CHECK(session.saver->state() == ProjectState{"Fim de tarde", false, false});
+    CHECK(session.child("Fim de tarde/backups").getNumberOfChildFiles(juce::File::findFiles, "autosave-*.json") == 1);
 }
 
 TEST_CASE("A project in a folder that is too long does not open on Windows, where nobody would hear it", "[longPath]")

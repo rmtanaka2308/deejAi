@@ -279,6 +279,12 @@ void ProjectSaver::openProject(Answer done)
     });
 }
 
+// Nothing is offered yet (#241).
+bool ProjectSaver::answerOffer(const std::string &, Version)
+{
+    return false;
+}
+
 void ProjectSaver::changeTo(std::function<OperationResult()> next, Answer done)
 {
     const auto stayed = [this, done] {

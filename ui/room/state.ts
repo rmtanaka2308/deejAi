@@ -104,11 +104,13 @@ export type RoomState = {
    * the files are on the disk. `asking` means that the project is about to go away, and the person has to say what to do
    * with what is not saved. `copyProblem` says that the automatic copies fail and what to do, and it goes away by itself.
    * `missing` has the names of the songs whose file was not found when the project opened, until the person dismisses the
-   * notice, and `allMissing` means that they are all the songs of the project.
+   * notice, and `allMissing` means that they are all the songs of the project. `offer` means that the project to open has
+   * an automatic copy newer than what was saved, and the person has to choose. Its times are in ISO 8601 and UTC.
    */
   project?: {
     name?: string, unsaved: boolean, saving?: boolean, asking?: boolean, copyProblem?: string
     missing?: string[], allMissing?: boolean
+    offer?: { id: string, kind: 'version', name: string, copiedAt: string, savedAt: string }
   }
   /** Why each action cannot happen now. A missing key means it can. */
   blocked: { play?: string, next?: string, undo?: string, redo?: string }
@@ -148,6 +150,8 @@ export type RoomState = {
 export type RoomAction =
   | { type: 'newProject' | 'openProject' | 'saveProject' | 'saveProjectAs' }
   | { type: 'answerSaveQuestion', answer: 'save' | 'discard' | 'cancel' }
+  /** Which version of the project to open. The id is the one of `project.offer`. */
+  | { type: 'answerProjectOffer', id: string, answer: 'copy' | 'saved' | 'cancel' }
   | { type: 'undo' | 'redo' | 'play' | 'pause' }
   | { type: 'next', change: SongChange }
   /** Any song of the queue. It goes to the front, and the ones that were before it come right after. */
