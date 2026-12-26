@@ -31,10 +31,14 @@ set_tests_properties(audio.block_probe PROPERTIES TIMEOUT 120)
 
 set(DEEJAI_SOAK_SOURCES BlockMeter.cpp Observe.cpp PacedDevice.cpp SoakRunner.cpp ThreadCpu.cpp)
 add_executable(deejai_soak SoakMain.cpp ${DEEJAI_SOAK_SOURCES})
-target_link_libraries(deejai_soak PRIVATE deejai_tracktion)
+target_link_libraries(deejai_soak PRIVATE room mix deejai_media audio deejai_tracktion)
 
 add_executable(deejai_soak_tests SoakTests.cpp ${DEEJAI_SOAK_SOURCES})
-target_link_libraries(deejai_soak_tests PRIVATE deejai_tracktion Catch2::Catch2WithMain)
+target_link_libraries(deejai_soak_tests PRIVATE room mix deejai_media audio deejai_tracktion Catch2::Catch2WithMain)
+if(WIN32)
+    target_link_libraries(deejai_soak PRIVATE psapi)
+    target_link_libraries(deejai_soak_tests PRIVATE psapi)
+endif()
 add_test(NAME audio.soak COMMAND deejai_soak_tests)
 set_tests_properties(audio.soak PROPERTIES TIMEOUT 120)
 

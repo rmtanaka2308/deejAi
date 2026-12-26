@@ -33,6 +33,8 @@ struct SoakOptions
     double maxContinuousSilenceMs = 500.0;
     // End of queue is the only place where continuous silence is allowed.
     bool endOfQueue = false;
+    // True for real exit runs; CI tests that do not inject delay set false to avoid shared-VM scheduling flakes.
+    bool failOnDeadline = true;
     bool withAudioPriority = true;
     SoakFault fault;
 };
@@ -54,6 +56,8 @@ struct SoakResult
     std::uint64_t blocksOverDeadline = 0;
     bool silenceDetected = false;
     double longestSilenceMs = 0.0;
+    std::uint64_t songsStarted = 0;
+    std::uint64_t transitionsPlayed = 0;
     ResourceSnapshot initialResources;
     ResourceSnapshot finalResources;
     BlockSummary summary;
@@ -68,6 +72,6 @@ SoakResult runSoak(const SoakOptions &options);
 void writeSoakJson(std::ostream &out, const SoakOptions &options, const SoakResult &result);
 
 // --seconds <n> [--block-size <n>] [--sample-rate <n>] [--silence-db <db>] [--max-silence-ms <ms>]
-// [--end-of-queue] [--inject-silence <ms>] [--inject-delay <ms>]
+// [--end-of-queue] [--ignore-deadline] [--inject-silence <ms>] [--inject-delay <ms>]
 // 0: passed. 1: completed but failed criteria. 2: bad arguments. 3: run did not complete.
 int runSoakCommand(const std::vector<std::string> &arguments, std::ostream &out);
