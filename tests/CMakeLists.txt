@@ -47,7 +47,9 @@ add_test(NAME session.longPath COMMAND session_tests "[longPath]")
 add_test(NAME session.open COMMAND session_tests "[open]")
 add_test(NAME session.rhythm COMMAND session_tests "[rhythm]")
 add_test(NAME session.gaveWay COMMAND session_tests "[gaveWay]")
-set_tests_properties(session.save session.backup session.close session.longPath session.open PROPERTIES TIMEOUT 120)
+add_test(NAME session.reopened COMMAND session_tests "[reopened]")
+set_tests_properties(session.save session.backup session.close session.longPath session.open session.reopened
+    PROPERTIES TIMEOUT 120)
 # They render whole mixes, which takes long in Debug.
 set_tests_properties(session.rhythm session.gaveWay PROPERTIES TIMEOUT 300)
 

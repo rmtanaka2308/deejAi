@@ -2777,4 +2777,65 @@ TEST_CASE("A song that gave way sooner still does when the saved mix is opened a
     CHECK_FALSE(session.project->hasUnsavedChanges());
     requireSame(session.sound(), sound);
 }
+
+TEST_CASE("In a mix that was opened again, only what the person changes is put together again", "[reopened]")
+{
+    OnBeat session;
+    session.addMusic("one", 120, 48, 330);
+    session.addMusic("two", 124, 32, 440);
+    session.addMusic("three", 118, 32, 550);
+    session.settle(3);
+    const auto whole = session.songs()[0].end;
+    session.playFrom(5);
+    REQUIRE_FALSE(session.room->next(room::SongChange::Cut));
+    REQUIRE_FALSE(session.room->pause());
+    session.settle(3);
+    const auto cut = session.songs();
+    REQUIRE(cut[0].end < 7 * rate);
+    REQUIRE(whole > 20 * rate);
+    session.chosen = toPath(session.child("Fim de tarde"));
+    REQUIRE(session.save("saveProject")["ok"].boolean());
+    session.openAgain("Fim de tarde");
+
+    SECTION("A song that comes in, and its undo, leave the others as they were")
+    {
+        session.addMusic("four", 120, 32, 660);
+        session.settle(4);
+        const auto more = session.songs();
+        CHECK(more[0] == cut[0]);
+        CHECK(more[1] == cut[1]);
+        CHECK(more[2].clip.speed == cut[2].clip.speed);
+        CHECK(more[2].start == cut[2].start);
+        CHECK(room::isOnBeat(more[2].transition));
+        REQUIRE(session.room->state().blocked.undo == std::nullopt);
+        REQUIRE(session.bus()
+                    .undo([&](const auto &now, const auto &proposed) { return session.room->review(now, proposed); })
+                    .ok);
+        session.settle(3);
+        CHECK(session.songs()[0] == cut[0]);
+        CHECK(session.songs()[1] == cut[1]);
+    }
+    SECTION("Taking out the song after the cut gives the one before it its end again")
+    {
+        session.settle(3);
+        REQUIRE_FALSE(session.room->remove(cut[1].entryId));
+        session.settle(2);
+        CHECK(session.songs()[0].end == whole);
+        CHECK(room::isOnBeat(session.songs()[0].transition));
+    }
+    SECTION("Going back to before a new Next takes back only that one")
+    {
+        session.settle(3);
+        session.playFrom(int(cut[1].start / rate) + 2);
+        REQUIRE_FALSE(session.room->next(room::SongChange::Transition));
+        session.turns(5);
+        REQUIRE(session.songs()[1].end < cut[1].end);
+        REQUIRE_FALSE(session.room->pause());
+        session.playFrom(0);
+        REQUIRE_FALSE(session.room->pause());
+        session.settle(3);
+        CHECK(session.songs()[0] == cut[0]);
+        CHECK(session.songs()[1].end == cut[1].end);
+    }
+}
 } // namespace

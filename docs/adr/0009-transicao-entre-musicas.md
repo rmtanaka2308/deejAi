@@ -115,6 +115,8 @@ Na curta, a saída leva 3 batidas, e não 2,5, para a próxima ainda entrar em c
 ### 4. Se a análise mudar
 Uma mixagem salva não muda sozinha, porque tudo o que ela usa para tocar está no projeto. Análise nova ou correção à mão só vale para a próxima montagem. Sem o cache da análise, a mixagem toca, e só mudar uma transição espera a música ser analisada de novo.
 
+- **Nota de 25/12/2026 (#70):** a Sala também não refaz a mixagem reaberta quando as análises terminam. As trocas ficam como foram salvas, também as de “Próxima” e os cortes, e o projeto não aparece como alterado. Ela só monta de novo a partir do ponto em que a fila muda ou em que a pessoa pede outra troca. A exceção é a próxima música cujo arquivo na outra velocidade não ficou pronto a tempo: ela entra sem ele, para não haver silêncio.
+
 ### 5. Mudar enquanto toca
 - **Preparo:** as duas próximas músicas são esticadas antes. Uma troca passa a nova para a frente.
 - **Até quando:** até 2 s antes de a transição começar (sugestão; a troca mais lenta medida levou 0,8 s). Depois disso ela termina como está, e a mudança vale para a seguinte. Desfazer e refazer têm o mesmo limite.
@@ -251,6 +253,7 @@ O PR 2 atualiza o documento nestes pontos:
 - **O programa de escuta não entra na `main`**, porque sairia no PR 6. Ele fica no branch `feat/f1-18-programa-de-escuta`, registra o arquivo esticado como uma mídia comum e renderiza com o motor de hoje. Só as contas de `mix/` e os testes delas ficam.
 - **Enquanto não houver curva de EQ**, a Subida usa as mesmas curvas de volume, sem segurar os graves.
 - **O PR 8 veio antes do 7 e do resto do 6** (tipo, duração e deslocamento), para a primeira versão do app já soar com um grave só de cada vez. Ele não depende das marcas de andamento.
+- **Nota de 25/12/2026 (#70):** o dono do projeto passou as marcas de andamento (`tempo.changes`, do PR 7) para a fase 3A. Só a grade e o BPM do projeto, no Estúdio, precisam delas: na Sala, cada clipe já guarda a própria velocidade e o ponto de entrada. O resto do PR 7 fica na fase 1: a Subida entre velocidades, salvar, reabrir sem cache e recuperar.
 - **Em paralelo:** 1 e 3 (o 3 só depois do aceite), e mais tarde 4, 5 e 6. O 2 e o 3 mexem nos mesmos arquivos de `core/` e `contract/`, então não andam juntos.
 - **Necessário para o MVP:** todos. Se o prazo apertar, o primeiro a esperar é o 8, com crossfade no lugar da troca de graves e a Subida sem segurar os graves. Como o RF-20 a pede na fase 1, essa escolha cabe ao dono do projeto.
 - **Pode ficar para depois, sem mudar o formato salvo:** avisar sobre ajustes feitos à mão, que só o Estúdio (3A) permite; oferecer “refazer esta transição” quando a análise mudar; escolher um BPM no meio do grupo para caber mais músicas (F1-19); levar as músicas junto quando a pessoa muda o BPM (3A).
