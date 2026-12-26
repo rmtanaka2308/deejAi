@@ -75,6 +75,8 @@ set_tests_properties(session.draft PROPERTIES TIMEOUT 60)
 # Simulated long-run (soak) tests for the Sala (RNF-01, RNF-13, #32).
 add_executable(soak_session_tests SoakSessionTests.cpp)
 target_link_libraries(soak_session_tests PRIVATE room mix deejai_media audio deejai_tracktion Catch2::Catch2WithMain)
-add_test(NAME session.soak_short COMMAND soak_session_tests "[soak_short]")
-# 10 min of 256-sample Tracktion callbacks takes ~189 s locally in Debug (~3.2x real time); give CI headroom.
-set_tests_properties(session.soak_short PROPERTIES TIMEOUT 420)
+# 10 min of music take 17 s in Release and more than 200 s in Debug, which made the CI some 6 min longer.
+if(NOT CMAKE_BUILD_TYPE STREQUAL "Debug")
+    add_test(NAME session.soak_short COMMAND soak_session_tests "[soak_short]")
+    set_tests_properties(session.soak_short PROPERTIES TIMEOUT 420)
+endif()
