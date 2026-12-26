@@ -1,0 +1,27 @@
+#pragma once
+
+#include "ChatControl.h"
+#include "Commands.h"
+#include "ProjectModel.h"
+#include "QueueEdits.h"
+
+#include <string>
+#include <vector>
+
+// What a request to the AI does to the queue of the Sala, in words for the person (RF-12). Pure functions. The texts
+// have the names of the songs and their places, and never an id or where a file is.
+namespace deejai::room
+{
+// The title that the file says, or else its name without the extension, as on the screen. `media` is null for a song
+// that was not read.
+std::string shownName(const MediaItem *media, const std::string &fileName);
+
+// One line for each song that `commands` moved, took out or added, in the order in which they first touched it. Nothing
+// for a song that ended where it was, or that only gave way to another. `before` and `after` are the project without
+// and with the commands. The places are the ones of the screen: the first is the next song to play.
+std::vector<chat::Change> queueChanges(const ProjectSnapshot &before, const ProjectSnapshot &after,
+                                       const std::vector<Command> &commands, const Held &held);
+
+// When the person hears the first difference, as "Você vai ouvir na próxima troca.". Empty when the queue is the same.
+std::string whenHeard(const ProjectSnapshot &before, const ProjectSnapshot &after, const Held &held);
+} // namespace deejai::room

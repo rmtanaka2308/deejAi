@@ -1,6 +1,7 @@
 #include "RoomTools.h"
 
 #include "CommandBridge.h"
+#include "QueueChanges.h"
 #include "QueueEdits.h"
 
 #include <algorithm>
@@ -84,29 +85,52 @@ bool isQueued(const ProjectSnapshot &project, const Id &song)
 {
     return std::ranges::find(project.queue, song, &QueueEntry::id) != project.queue.end();
 }
-// Without the extension, as on the screen.
-std::string shownName(const std::string &fileName)
-{
-    const auto dot = fileName.rfind('.');
-    return dot == 0 ? fileName : fileName.substr(0, dot);
-}
 } // namespace
 
 struct RoomTools::Impl
 {
-    using Action = std::function<std::optional<CommandError>()>;
+    // What waits for the request to enter the project.
+    struct Action
+    {
+        // Grows with each one, so that `redo` puts it back in the order of the AI.
+        std::size_t turn;
+        // For the person.
+        std::string text;
+        // Whether the edits of the request made a step in the project.
+        std::function<std::optional<CommandError>(bool hasStep)> run;
+    };
+    // One thing for `undo` to take back. Playing a song is both an edit and an action. The draft has no step for a song
+    // that already was in its place.
+    struct Step
+    {
+        bool inDraft = true;
+        std::optional<Action> action{};
+    };
 
     Services services;
     Id request{};
-    // What waits for the request to enter the project.
     std::vector<Action> actions{};
+    std::size_t turns = 0;
+    std::vector<Step> done{}, undone{};
+
+    void forget()
+    {
+        actions.clear();
+        done.clear();
+        undone.clear();
+    }
+    void keep(Step step)
+    {
+        done.push_back(std::move(step));
+        undone.clear();
+    }
 
     // Only what the agent can use: never where a file is, nor its hash (RNF-06).
     void describe(Object &song, const ProjectSnapshot &project, const MediaItem &media,
                   const std::string &fileName) const
     {
         song["mediaId"] = media.id;
-        song["name"] = media.title.empty() ? shownName(fileName) : media.title;
+        song["name"] = room::shownName(&media, fileName);
         if (!media.artist.empty())
             song["artist"] = media.artist;
         song["seconds"] = double(media.durationSamples) / project.sampleRate;
@@ -124,7 +148,8 @@ struct RoomTools::Impl
         for (const auto &entry : project.queue)
         {
             const auto *media = entry.mediaId ? findMedia(project, *entry.mediaId) : nullptr;
-            Object song{{"id", entry.id}, {"name", shownName(entry.fileName)}, {"ready", media != nullptr}};
+            Object song{
+                {"id", entry.id}, {"name", room::shownName(media, entry.fileName)}, {"ready", media != nullptr}};
             if (media)
                 describe(song, project, *media, entry.fileName);
             if (const auto *why = held.whyNot(entry.id))
@@ -174,8 +199,12 @@ struct RoomTools::Impl
             return refusal(error->message);
         const auto &commands = std::get<std::vector<Command>>(edit);
         // The song may already be there, and the bus refuses a group without commands.
-        if (!commands.empty() && !draft.executeGroup(label, commands).ok)
-            return refusal(kNotNow);
+        if (!commands.empty())
+        {
+            if (!draft.executeGroup(label, commands).ok)
+                return refusal(kNotNow);
+            keep({});
+        }
         if (!song)
             song = std::get<AddToQueueCommand>(commands.front()).id;
         auto queue = queueOf(draft);
@@ -183,21 +212,76 @@ struct RoomTools::Impl
         return answer(queue);
     }
 
-    ToolResult later(Action action)
+    ToolResult undo(Draft &draft)
     {
-        actions.push_back(std::move(action));
+        if (done.empty())
+            return refusal("Nada para desfazer.");
+        if (done.back().inDraft && !draft.undo().ok)
+            return refusal(kNotNow);
+        if (const auto &action = done.back().action)
+            std::erase_if(actions, [&](const Action &other) { return other.turn == action->turn; });
+        undone.push_back(std::move(done.back()));
+        done.pop_back();
+        return answer(queueOf(draft));
+    }
+    ToolResult redo(Draft &draft)
+    {
+        if (undone.empty())
+            return refusal("Nada para refazer.");
+        if (undone.back().inDraft && !draft.redo().ok)
+            return refusal(kNotNow);
+        if (const auto &action = undone.back().action)
+            actions.insert(std::ranges::upper_bound(actions, action->turn, {}, &Action::turn), *action);
+        done.push_back(std::move(undone.back()));
+        undone.pop_back();
+        return answer(queueOf(draft));
+    }
+
+    Action &wait(std::string text, std::function<std::optional<CommandError>(bool)> run)
+    {
+        return actions.emplace_back(Action{turns++, std::move(text), std::move(run)});
+    }
+    static ToolResult waiting()
+    {
         return answer(Object{{"happens", "when the request ends and its changes enter the project"}});
     }
 
-    ToolResult playSong(const Draft &draft, const Id &song, SongChange change)
+    // The song also goes to the front in the draft, so that the person sees it there and undoes it with the rest.
+    ToolResult playSong(Draft &draft, const Id &song, SongChange change)
     {
-        if (!isQueued(draft.snapshot(), song))
+        const auto project = draft.snapshot();
+        const auto entry = std::ranges::find(project.queue, song, &QueueEntry::id);
+        if (entry == project.queue.end())
             return refusal(room::kNotInQueue);
         const auto held = services.room.held();
         const auto end = held.songs.begin() + std::ptrdiff_t(held.started);
         if (std::ranges::find(held.songs.begin(), end, song, &Held::Song::id) != end)
             return refusal(room::kAlreadyPlayed);
-        return later([this, song, change] { return services.room.playSong(song, change); });
+
+        // The playback may be about to start other songs, and it can only go right after them. One of these stays.
+        std::vector<Command> commands;
+        if (!held.whyNot(song))
+        {
+            std::optional<Id> last;
+            for (const auto &other : held.songs)
+                if (isQueued(project, other.id))
+                    last = other.id;
+            const auto moved = room::moveSong(project.queue, held, song, last);
+            if (const auto *error = std::get_if<CommandError>(&moved))
+                return refusal(error->message);
+            commands = std::get<std::vector<Command>>(moved);
+        }
+        if (!commands.empty() && !draft.executeGroup("Tocar uma música da fila", commands).ok)
+            return refusal(kNotNow);
+        const auto *media = entry->mediaId ? findMedia(project, *entry->mediaId) : nullptr;
+        const auto &action =
+            wait("Tocar “" + room::shownName(media, entry->fileName) + "”", [this, song, change](bool hasStep) {
+                // The song may have to move again, as when it goes before a first one that nobody heard. Without a step
+                // to go along with, it is an edit like the click of the person.
+                return hasStep ? services.room.playSongFromRequest(song, change) : services.room.playSong(song, change);
+            });
+        keep({!commands.empty(), action});
+        return waiting();
     }
 
     // A tool that only runs while the request has a draft.
@@ -225,7 +309,8 @@ std::vector<Tool> RoomTools::tools()
     const std::string queue = " Answers with the queue as this request leaves it.";
     const std::string waits =
         " Happens only when the request ends and enters the project, in the order of the calls. If one of them cannot "
-        "happen then, the ones after it do not happen either. `undo` does not take it back.";
+        "happen then, the ones after it do not happen either.";
+    const std::string stays = " `undo` does not take it back.";
 
     std::vector<Tool> tools;
     tools.push_back(impl->tool(
@@ -284,40 +369,35 @@ std::vector<Tool> RoomTools::tools()
                                "Takes back the last change that this request made to the queue. It never reaches what "
                                "was there before the request." +
                                    queue,
-                               nothing, [impl](Draft &draft, const Json &) {
-                                   if (!draft.canUndo())
-                                       return refusal("Nada para desfazer.");
-                                   return draft.undo().ok ? answer(impl->queueOf(draft)) : refusal(kNotNow);
-                               }));
+                               nothing, [impl](Draft &draft, const Json &) { return impl->undo(draft); }));
     tools.push_back(impl->tool("redo", "Does again the last change that `undo` took back." + queue, nothing,
-                               [impl](Draft &draft, const Json &) {
-                                   if (!draft.canRedo())
-                                       return refusal("Nada para refazer.");
-                                   return draft.redo().ok ? answer(impl->queueOf(draft)) : refusal(kNotNow);
-                               }));
+                               [impl](Draft &draft, const Json &) { return impl->redo(draft); }));
 
-    tools.push_back(impl->tool("play", "Plays the queue." + waits, inputOf("RoomPlay"), [impl](Draft &, const Json &) {
-        return impl->later([impl] { return impl->services.room.play(); });
-    }));
     tools.push_back(
-        impl->tool("pause", "Pauses the queue." + waits, inputOf("RoomPause"), [impl](Draft &, const Json &) {
-            return impl->later([impl] { return impl->services.room.pause(); });
+        impl->tool("play", "Plays the queue." + waits + stays, inputOf("RoomPlay"), [impl](Draft &, const Json &) {
+            impl->wait("Tocar", [impl](bool) { return impl->services.room.play(); });
+            return impl->waiting();
+        }));
+    tools.push_back(
+        impl->tool("pause", "Pauses the queue." + waits + stays, inputOf("RoomPause"), [impl](Draft &, const Json &) {
+            impl->wait("Pausar", [impl](bool) { return impl->services.room.pause(); });
+            return impl->waiting();
         }));
     tools.push_back(impl->tool("play_next",
                                "Changes to the next song. With the sound paused, it comes back. Something must have "
                                "played before. Without `change`, `transition`." +
-                                   waits,
+                                   waits + stays,
                                inputOf("RoomNext"), [impl](Draft &, const Json &arguments) {
-                                   return impl->later([impl, change = changeIn(arguments)] {
+                                   impl->wait("Ir para a próxima", [impl, change = changeIn(arguments)](bool) {
                                        return impl->services.room.next(change);
                                    });
+                                   return impl->waiting();
                                }));
-    // It moves the song in the queue of the project when it happens, as the click of the person does. So it makes an
-    // undo step of its own, after the one of the request.
     tools.push_back(impl->tool("play_song",
                                "Plays a song of the queue. It goes to the front, and the ones that were before it come "
                                "right after. Without `change`, `transition`." +
-                                   waits,
+                                   waits +
+                                   " `undo` takes back all of it: the song does not play, and returns to its place.",
                                inputOf("RoomPlaySong"), [impl](Draft &draft, const Json &arguments) {
                                    return impl->playSong(draft, idIn(arguments, "songId"), changeIn(arguments));
                                }));
@@ -327,7 +407,7 @@ std::vector<Tool> RoomTools::tools()
 void RoomTools::begin(const Id &request)
 {
     impl_->request = request;
-    impl_->actions.clear();
+    impl_->forget();
 }
 
 std::optional<CommandError> RoomTools::end(DraftSession::Outcome outcome)
@@ -336,11 +416,20 @@ std::optional<CommandError> RoomTools::end(DraftSession::Outcome outcome)
     if (outcome == Outcome::Conflict || outcome == Outcome::Refused)
         return {};
     const auto actions = std::exchange(impl_->actions, {});
+    impl_->forget();
     if (outcome == Outcome::Gone)
         return {};
     for (const auto &action : actions)
-        if (auto error = action())
+        if (auto error = action.run(outcome == Outcome::Applied))
             return error;
     return {};
+}
+
+std::vector<std::string> RoomTools::pending() const
+{
+    std::vector<std::string> texts;
+    for (const auto &action : impl_->actions)
+        texts.push_back(action.text);
+    return texts;
 }
 } // namespace deejai::mcp
