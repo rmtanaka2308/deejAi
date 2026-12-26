@@ -267,7 +267,7 @@ As ferramentas se dividem em três tipos. As de **edição** são comandos do ba
 
 `set_transition` e `sync_clip_to_tempo` não são um comando cada: calculam e enviam um grupo de comandos, que desfaz de uma vez ([ADR 0009](adr/0009-transicao-entre-musicas.md)). `set_transition_info` e `remove_transition_info` são comandos que só gravam a ficha da transição e ficam fora da lista de ferramentas. `link_queue_entry` também fica fora: só o app liga uma entrada da fila à mídia e ao clipe dela.
 
-Na Sala, o que acontece na hora (`play`, `pause`, `play_next` e `play_song`) espera o pedido entrar no projeto e então roda na ordem em que a IA pediu, até a primeira ação que não puder acontecer. `play_song` muda a ordem da fila, como o clique da pessoa, e por isso cria um segundo passo no desfazer, depois do passo do pedido.
+Na Sala, o que acontece na hora (`play`, `pause`, `play_next` e `play_song`) espera o pedido entrar no projeto e então roda na ordem em que a IA pediu, até a primeira ação que não puder acontecer. `play_song` também move a música no rascunho, e por isso entra no mesmo passo do pedido ([ADR 0012](adr/0012-pedido-da-ia-com-musica-tocando.md)).
 
 A IA não ouve o áudio. Para ela mixar, `get_mix_report` devolve números: loudness (LUFS) por faixa e no master, picos, energia por banda de frequência e conflitos de grave entre faixas (sugestão).
 
