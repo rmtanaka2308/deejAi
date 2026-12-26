@@ -324,6 +324,15 @@ struct Randomizer
             const auto type = below(2) == 0 ? TransitionType::Crossfade : TransitionType::BassSwap;
             return SetTransitionInfoCommand{changes ? one(project.transitions) : id, type, clip.id, one(clips), 1 - db};
         }
+        case 45: {
+            // Mostly a pair that is together, because the project refuses any other.
+            if (project.queue.size() < 2 || below(4) == 0)
+                return SetChosenTransitionCommand{one(project.queue)};
+            const auto place = 1 + below(project.queue.size() - 1);
+            return SetChosenTransitionCommand{
+                project.queue[place].id,
+                ChosenTransition{TransitionType::BassSwap, 1 - db, project.queue[place - 1].id}};
+        }
         default:
             return CreateClipCommand{id, track, one(project.media), beat(), 0, 96000, 0, 0};
         }

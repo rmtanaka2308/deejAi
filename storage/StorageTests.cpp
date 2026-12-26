@@ -745,6 +745,117 @@ TEST_CASE("The queue survives saving and reopening, and a broken one is refused 
     }
 }
 
+TEST_CASE("A queue without chosen transitions opens the same and is saved without the field", "[storage]")
+{
+    TempDir temp;
+    const auto dir = temp.path / "automatic";
+    const auto file = dir / utf8ToPath(kProjectFileName);
+    ProjectSession session;
+    REQUIRE(session.createProject(dir, {generateId(), "Automatic", 48000, 124.0, {4, 4}}).ok);
+    for (const auto *name : {"a.mp3", "b.mp3"})
+        REQUIRE(session.bus().execute(AddToQueueCommand{generateId(), name}).ok);
+    const auto saved = session.bus().snapshot();
+    REQUIRE(session.saveProject().ok);
+    const auto text = readRawFile(file);
+    CHECK(text.find("chosenTransition") == std::string::npos);
+    REQUIRE(session.openProject(dir).ok);
+    CHECK(session.bus().snapshot() == saved);
+    REQUIRE(session.saveProject().ok);
+    CHECK(readRawFile(file) == text);
+}
+
+TEST_CASE("Chosen transitions survive saving and reopening, and a broken one is refused with the entry in the message",
+          "[storage]")
+{
+    TempDir temp;
+    const auto dir = temp.path / "choices";
+    const auto file = dir / utf8ToPath(kProjectFileName);
+    ProjectSession session;
+    REQUIRE(session.createProject(dir, {generateId(), "Choices", 48000, 124.0, {4, 4}}).ok);
+    const auto a = generateId(), b = generateId(), c = generateId();
+    for (const auto &[id, name] : {std::pair{a, "a.mp3"}, std::pair{b, "b.mp3"}, std::pair{c, "c.mp3"}})
+        REQUIRE(session.bus().execute(AddToQueueCommand{id, name}).ok);
+    REQUIRE(session.saveProject().ok);
+    const auto bare = readRawFile(file);
+
+    // 3 seconds at 124 BPM. The other pair is apart when the project is saved, so its choice is waiting.
+    const wire::Object together{{"type", "crossfade"}, {"beats", 6.2}, {"previousEntryId", a}},
+        apart{{"type", "bassSwap"}, {"beats", 32}, {"previousEntryId", b}};
+    requireAccepted(session.bus(), {{"kind", "set_chosen_transition"}, {"entryId", c}, {"chosenTransition", apart}});
+    requireAccepted(session.bus(), {{"kind", "move_in_queue"}, {"entryId", c}, {"fixed", false}});
+    requireAccepted(session.bus(), {{"kind", "set_chosen_transition"}, {"entryId", b}, {"chosenTransition", together}});
+    const auto saved = session.bus().snapshot();
+    REQUIRE(session.saveProject().ok);
+    const auto text = readRawFile(file);
+    const auto written = wire::parse(text);
+    CHECK(written["formatVersion"].number() == 1);
+    const auto entry = [](const Id &id, const char *name, const wire::Object &choice) {
+        return wire::Object{{"id", id}, {"fileName", name}, {"fixed", false}, {"chosenTransition", choice}};
+    };
+    const wire::Object first{{"id", a}, {"fileName", "a.mp3"}, {"fixed", false}};
+    CHECK(wire::encode(written["queue"]) ==
+          wire::encode(wire::Array{entry(c, "c.mp3", apart), first, entry(b, "b.mp3", together)}));
+
+    REQUIRE(session.openProject(dir).ok);
+    CHECK(session.bus().snapshot() == saved);
+    REQUIRE(session.saveProject().ok);
+    CHECK(readRawFile(file) == text);
+
+    const auto open = [&](const wire::Object &choice) {
+        auto project = written.object();
+        project["queue"] = wire::Array{first, entry(b, "b.mp3", choice)};
+        writeRawFile(file, wire::encodePretty(project));
+        const auto result = session.openProject(dir);
+        INFO(wire::encode(choice));
+        REQUIRE_FALSE(result.ok);
+        CHECK(session.bus().snapshot() == saved);
+        return *result.error;
+    };
+    const auto with = [&](const char *field, wire::Json value) {
+        auto choice = together;
+        choice[field] = std::move(value);
+        return choice;
+    };
+    auto incomplete = together;
+    incomplete.erase("beats");
+    for (const auto &[choice, code, field] :
+         {std::tuple{with("type", "filter"), StorageErrorCode::SchemaViolation, "type"},
+          std::tuple{with("beats", "4"), StorageErrorCode::SchemaViolation, "beats"},
+          std::tuple{incomplete, StorageErrorCode::SchemaViolation, "beats"},
+          std::tuple{with("clipId", a), StorageErrorCode::UnknownField, "clipId"}})
+    {
+        const auto error = open(choice);
+        CHECK(error.code == code);
+        CHECK(error.path == std::string("queue[1].chosenTransition.") + field);
+    }
+    for (const auto &choice : {with("type", "cut"), with("beats", 0), with("previousEntryId", "song"),
+                               with("previousEntryId", generateId()), with("previousEntryId", b)})
+    {
+        const auto error = open(choice);
+        CHECK(error.code == StorageErrorCode::ModelValidationFailed);
+        INFO(error.message);
+        CHECK(error.message.find("Queue entry " + b) != std::string::npos);
+    }
+
+    // The command bus never lets this one in, so writing the file is the last place to refuse it.
+    auto broken = saved;
+    REQUIRE(broken.queue.at(2).chosenTransition);
+    broken.queue[2].chosenTransition->beats = std::numeric_limits<double>::quiet_NaN();
+    const auto unwritten = serializeProject(broken);
+    REQUIRE_FALSE(unwritten.ok);
+    CHECK(unwritten.error->code == StorageErrorCode::UnrepresentableValue);
+    CHECK(unwritten.error->path == "queue[2].chosenTransition.beats");
+
+    // Without the choices, the file is the one from before they existed.
+    writeRawFile(file, text);
+    REQUIRE(session.openProject(dir).ok);
+    for (const auto &id : {b, c})
+        requireAccepted(session.bus(), {{"kind", "set_chosen_transition"}, {"entryId", id}});
+    requireAccepted(session.bus(), {{"kind", "move_in_queue"}, {"entryId", c}, {"afterId", b}, {"fixed", false}});
+    REQUIRE(session.saveProject().ok);
+    CHECK(readRawFile(file) == bare);
+}
+
 TEST_CASE("A v1 project without clip speeds opens the same and a broken speed is refused", "[storage]")
 {
     TempDir temp;

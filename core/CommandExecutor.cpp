@@ -1736,6 +1736,13 @@ ExecutionOutcome execute(juce::ValueTree &root, juce::UndoManager *um, const Set
     return ExecutionOutcome::mutated({cmd.entryId});
 }
 
+// Placeholder until the acceptance tests are approved (#29, T1).
+ExecutionOutcome execute(juce::ValueTree &, juce::UndoManager *, const SetChosenTransitionCommand &,
+                         const BeforeMutate &)
+{
+    return ExecutionOutcome::failure(ErrorCode::InvalidValue, "set_chosen_transition is not implemented yet");
+}
+
 ExecutionOutcome execute(juce::ValueTree &root, juce::UndoManager *um, const SetProjectTempoCommand &cmd,
                          const BeforeMutate &beforeMutate)
 {

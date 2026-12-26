@@ -445,3 +445,58 @@ TEST_CASE("The AI and the person moving the same song conflict, whatever is play
     }
     CHECK_FALSE(request.conflicts({drums.entry}).empty());
 }
+
+// ADR 0013: the choice is part of the queue entry of the song that comes in.
+TEST_CASE("The transition chosen for a song conflicts like any other edit of its place in the queue", "[draft]")
+{
+    Request request;
+    const auto &drums = request.drums, &bass = request.bass, &vocals = request.vocals;
+    const auto choose = [&](TransitionType type, double beats) -> Command {
+        return SetChosenTransitionCommand{bass.entry, ChosenTransition{type, beats, drums.entry}};
+    };
+    const Conflicts onBass{{ConflictKind::QueueEntry, bass.entry, "Bass.mp3"}};
+
+    SECTION("the two sides chose differently")
+    {
+        request.personDoes({choose(TransitionType::BassSwap, 32)});
+        request.aiDoes({choose(TransitionType::BassSwap, 16)});
+        CHECK(request.conflicts() == onBass);
+    }
+    SECTION("the two sides chose the same")
+    {
+        request.personDoes({choose(TransitionType::BassSwap, 32)});
+        request.aiDoes({choose(TransitionType::BassSwap, 32)});
+        CHECK(request.conflicts().empty());
+    }
+    SECTION("the person chose, and the AI moved the song")
+    {
+        request.personDoes({choose(TransitionType::Fade, 4)});
+        request.aiDoes({MoveInQueueCommand{bass.entry, vocals.entry}});
+        CHECK(request.conflicts() == onBass);
+    }
+    SECTION("the person chose for one song, and the AI for another")
+    {
+        request.personDoes({choose(TransitionType::Fade, 4)});
+        request.aiDoes(
+            {SetChosenTransitionCommand{vocals.entry, ChosenTransition{TransitionType::Cut, 0, bass.entry}}});
+        CHECK(request.conflicts().empty());
+    }
+    SECTION("the AI took out the other song, and the choice of the person would go with it")
+    {
+        request.personDoes({choose(TransitionType::Fade, 4)});
+        request.aiDoes({RemoveFromQueueCommand{drums.entry}});
+        CHECK(request.conflicts() == onBass);
+    }
+    SECTION("the person took out the song that the AI chose to come from")
+    {
+        request.aiDoes({choose(TransitionType::Fade, 4)});
+        request.personDoes({RemoveFromQueueCommand{drums.entry}});
+        CHECK(request.conflicts() == Conflicts{{ConflictKind::QueueEntry, drums.entry, "Drums.mp3"}});
+    }
+    SECTION("the person put a song between the two that the AI chose for")
+    {
+        request.aiDoes({choose(TransitionType::Fade, 4)});
+        request.personDoes({MoveInQueueCommand{vocals.entry, drums.entry}});
+        CHECK_FALSE(request.conflicts().empty());
+    }
+}
