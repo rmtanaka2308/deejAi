@@ -355,7 +355,7 @@ TEST_CASE("A second click goes back to a song that was cut, and it is heard whol
 }
 
 TEST_CASE("In the middle of a change, Previous plays the song that leaves from its start, with the mix after it",
-          "[previous]")
+          "[previousChange]")
 {
     wholeMix();
     Sala sala;
@@ -375,7 +375,7 @@ TEST_CASE("In the middle of a change, Previous plays the song that leaves from i
     CHECK(sala.mix() == plannedMix);
 }
 
-TEST_CASE("Previous gives up the change that Next asked for and that did not start yet", "[previous]")
+TEST_CASE("Previous gives up the change that Next asked for and that did not start yet", "[previousChange]")
 {
     wholeMix();
     Sala sala;
@@ -396,7 +396,7 @@ TEST_CASE("Previous gives up the change that Next asked for and that did not sta
     CHECK(sala.mix() == plannedMix);
 }
 
-TEST_CASE("During a drag Previous still jumps, and the mix is put together again after it", "[previous]")
+TEST_CASE("During a drag Previous still jumps, and the mix is put together again after it", "[previousChange]")
 {
     Sala sala;
     const auto plannedMix = sala.mix();

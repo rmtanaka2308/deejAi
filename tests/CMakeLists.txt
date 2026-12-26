@@ -88,7 +88,7 @@ endif()
 add_executable(room_previous_tests RoomPreviousTests.cpp)
 target_link_libraries(room_previous_tests PRIVATE room mix deejai_media audio deejai_tracktion Catch2::Catch2WithMain)
 # Apart, because each one renders the whole mix to compare with it, which takes long in Debug.
-foreach(case IN ITEMS previous previousPaused)
+foreach(case IN ITEMS previous previousChange previousPaused)
     add_test(NAME session.room.${case} COMMAND room_previous_tests "[${case}]")
     set_tests_properties(session.room.${case} PROPERTIES TIMEOUT 120)
 endforeach()
