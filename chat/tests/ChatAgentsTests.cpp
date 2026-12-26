@@ -10,6 +10,7 @@
 #include <chrono>
 #include <optional>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace
@@ -69,6 +70,8 @@ struct Talk : Conversation
             REQUIRE_FALSE(client.stop(turn().id));
             client.agentSaid(agent::TurnCompleted{"", true});
         }
+        else if (state == State::Failed)
+            client.agentSaid(agent::Failed{noConnection});
         else if (state != State::Working)
             finish();
         if (state == State::Declined)
@@ -157,6 +160,20 @@ TEST_CASE_METHOD(Talk, "An agent that is not ready says why, blocks the requests
     CHECK(agent.texts.size() == 1);
 }
 
+TEST_CASE_METHOD(Talk, "An answer to an earlier check does not count", "[chat_agents]")
+{
+    client.checkAgents();
+    const auto earlier = std::exchange(agent.questions, {});
+    agent.claude = notReady(Kind::Claude, Code::NotLoggedIn);
+    client.checkAgents();
+    agent.settle();
+    const auto known = client.state().agents;
+    REQUIRE(known.front().problem);
+    for (const auto &[kind, done] : earlier)
+        done({kind, true, true, {}});
+    CHECK(client.state().agents == known);
+}
+
 // 3. The chosen agent and its conversation
 
 TEST_CASE("Nothing is sent until the person chooses an agent", "[chat_agents]")
@@ -236,6 +253,23 @@ TEST_CASE_METHOD(Talk, "A request dropped while the conversation opens never rea
     REQUIRE(agent.texts.size() == 1);
     CHECK(agent.texts.back().ends_with("Outra coisa"));
     CHECK(agent.readers.back() == (switches ? Kind::Codex : Kind::Claude));
+}
+
+TEST_CASE_METHOD(Talk, "A request that waits when the conversation ends goes to another one", "[chat_agents]")
+{
+    begin(false);
+    REQUIRE_FALSE(client.stop(turn().id));
+    // The agent has not ended the one before yet.
+    ask("Outro pedido");
+    REQUIRE(agent.texts.size() == 1);
+    agent.crash();
+    agent.settle();
+    client.tick();
+    CHECK(agent.starts.size() == 2);
+    REQUIRE(agent.texts.size() == 2);
+    CHECK(agent.texts.back().ends_with("Outro pedido"));
+    CHECK(agent.readers.back() == Kind::Claude);
+    CHECK(last().state == State::Working);
 }
 
 TEST_CASE_METHOD(Talk, "A conversation that does not open fails the request with the reason", "[chat_agents]")
@@ -410,7 +444,8 @@ TEST_CASE_METHOD(Talk, "An agent that lost its account in the middle is not read
 
 TEST_CASE_METHOD(Talk, "The next request tells once that the changes before are not in the project", "[chat_agents]")
 {
-    const auto state = GENERATE(State::Stopped, State::Declined, State::Expired, State::Undone, State::Conflict);
+    const auto state =
+        GENERATE(State::Stopped, State::Declined, State::Expired, State::Undone, State::Conflict, State::Failed);
     CAPTURE(int(state));
     reach(state);
     // A conflict becomes declined with this one.

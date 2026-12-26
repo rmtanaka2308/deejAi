@@ -25,7 +25,8 @@ struct Preferences
 // The conversation with the AI (RF-12, ADR 0012): what became of each request, the proposals with their deadlines, the
 // conflicts and the way back. The request itself is of AiRequest.
 //
-// Choosing and checking the agents, starting another conversation and the preferences are not done yet (#77).
+// The conversation with the agent opens with the first request and again after it ended, never by itself, so that an
+// agent that always crashes does not open forever.
 //
 // Message thread only.
 class Chat final : public Control
@@ -41,10 +42,10 @@ class Chat final : public Control
     ~Chat() override;
 
     // The open project. All of it must stay alive until detach(). `tools` is where the agent finds the tools of this
-    // project, and no other project has the same.
+    // project, and no other project has the same. The first time, it also checks the agents.
     void attach(AiRequest::Services services, CommandBus &bus, const Transport &transport, agent::McpTarget tools);
     // Call it before the project is replaced or closed. What did not enter it fails, and nothing of it can be undone or
-    // applied from here any more. The conversation stays.
+    // applied from here any more. What was said stays, but the agent forgets it, because its conversation ends.
     void detach();
     // For AgentLink::onEvent.
     void agentSaid(const agent::Event &event);

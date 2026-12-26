@@ -36,6 +36,9 @@ std::string conflictText(const std::vector<DraftConflict> &conflicts,
 
 // The text that the agent gets. What is mentioned goes with its id, because two songs can have the same name.
 std::string promptOf(const std::vector<Piece> &request);
+// Goes before the next text for the agent, which only knows what it did, so that it does not count on these changes.
+// They are of requests that did not enter the project or left it. Empty without any.
+std::string noteAbout(const std::vector<const Turn *> &gone);
 
 // How long the person has to answer a proposal that appears now, by how far the next change of songs is.
 std::chrono::milliseconds timeToAnswer(const ProjectSnapshot &project, const Transport::Status &playback);

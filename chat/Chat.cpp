@@ -1,5 +1,6 @@
 #include "Chat.h"
 
+#include "Agents.h"
 #include "Preview.h"
 
 #include <algorithm>
@@ -59,13 +60,33 @@ struct Chat::Impl
         std::optional<Rest> rest{};
         // The step that it made in the open project.
         std::optional<Id> edit{};
+        // The agent got it in the conversation that is open.
+        bool isKnown = false;
+        // The agent also knows that the changes are not in the project.
+        bool isKnownGone = false;
     };
     struct Project
     {
         AiRequest::Services services;
         CommandBus &bus;
         const Transport &transport;
+        agent::McpTarget tools;
         std::unique_ptr<AiRequest> request{};
+    };
+    // The conversation of the open project with the chosen agent.
+    struct Session
+    {
+        enum class Phase
+        {
+            Closed,
+            Opening,
+            Open,
+        };
+        Phase phase = Phase::Closed;
+        // It is gone when nobody waits for the answer to AgentLink::start() any more.
+        std::shared_ptr<int> opening{};
+        // The agent takes no more requests in it.
+        bool isTooLong = false;
     };
     // What a preview depends on, besides the draft.
     struct Seen
@@ -86,7 +107,12 @@ struct Chat::Impl
     Clock clock;
     std::unique_ptr<Project> project{};
     std::vector<Entry> entries{};
-    bool askFirst = false;
+    Preferences preferences{};
+    SavePreferences save{};
+    Agents agents{};
+    Session session{};
+    // The requests that the next text tells about.
+    std::vector<Id> telling{};
     std::optional<Warning> warning{};
 
     // Of the proposal.
@@ -120,9 +146,102 @@ struct Chat::Impl
             return "Espere a IA terminar ou pare o pedido.";
         if (lastIs(TurnState::Proposed))
             return "Aceite ou recuse a proposta antes de pedir outra coisa.";
+        if (!preferences.agent)
+            return "Escolha um agente para conversar.";
+        const auto &status = agents.of(*preferences.agent);
+        if (status.problem)
+            return "O " + nameOf(status.agent) + " não está pronto para conversar.";
+        if (!status.ready)
+            return "Espere o deejAi verificar o " + nameOf(status.agent) + ".";
+        if (session.isTooLong)
+            return "Comece uma conversa nova para continuar.";
         if (const auto failure = project->request->stopFailure())
             return failure->message;
         return {};
+    }
+
+    void keep()
+    {
+        if (save)
+            save(preferences);
+    }
+
+    // The conversation with the agent.
+
+    void openSession()
+    {
+        session = {.phase = Session::Phase::Opening, .opening = std::make_shared<int>()};
+        project->services.agent.start(
+            kindOf(*preferences.agent), project->tools,
+            [this, asked = std::weak_ptr(session.opening)](const std::optional<agent::Error> &error) {
+                if (!asked.expired())
+                    opened(error);
+            });
+    }
+    void opened(const std::optional<agent::Error> &error)
+    {
+        if (error)
+        {
+            session = {};
+            project->request->conversationNotOpened(*error);
+            return;
+        }
+        session = {.phase = Session::Phase::Open};
+        project->request->conversationOpened();
+        updateRequest();
+    }
+    // It ended by itself, or because of closeSession(). The next one knows nothing of what was said.
+    void sessionEnded()
+    {
+        session = {};
+        for (auto &entry : entries)
+            entry.isKnown = entry.isKnownGone = false;
+        project->request->conversationClosed();
+    }
+    void closeSession()
+    {
+        if (!project || session.phase == Session::Phase::Closed)
+            return;
+        sessionEnded();
+        project->services.agent.stop([](const std::optional<agent::Error> &) {});
+    }
+
+    void updateRequest()
+    {
+        project->request->update();
+        followRequest();
+    }
+    // Call it after what may hand the text to the agent.
+    void followRequest()
+    {
+        if (project->request->phase() != AiRequest::Phase::Working)
+            return;
+        entries.back().isKnown = true;
+        for (const auto &id : std::exchange(telling, {}))
+            if (auto *entry = find(id))
+                entry->isKnownGone = true;
+    }
+
+    // The ones that the agent still counts on, although their changes are not in the project.
+    std::vector<Entry *> goneUnknown()
+    {
+        std::vector<Entry *> gone;
+        for (auto &entry : entries)
+            if (entry.turn.state == TurnState::Done)
+                entry.isKnownGone = false;
+            else if (entry.isKnown && !entry.isKnownGone)
+                gone.push_back(&entry);
+        return gone;
+    }
+
+    // Drops what is going on, and also what was said.
+    void forgetTalk()
+    {
+        if (project)
+            drop();
+        restWaits.reset();
+        entries.clear();
+        closeSession();
     }
 
     // The song that is heard, or that plays first.
@@ -334,10 +453,24 @@ struct Chat::Impl
             return conflict(ending.answer);
         case How::Failed:
             if (const auto &error = ending.agentError)
-                return fail({error->message, error->hint, error->resetsAt, {Action::SendAgain}});
+                return agentFailed(*error);
             return fail(ending.error.value_or(didNotEnter()));
         case How::Stopped:
             become(TurnState::Stopped);
+        }
+    }
+
+    void agentFailed(const agent::Error &error)
+    {
+        const auto chosen = *preferences.agent;
+        fail(failureOf(error, agents.of(otherThan(chosen)).ready));
+        if (error.code == agent::ErrorCode::ConversationTooLong)
+            session.isTooLong = true;
+        if (needsPerson(error.code))
+        {
+            agents.lost(chosen, error);
+            // The program that is open may not notice what the person does about it.
+            closeSession();
         }
     }
 
@@ -404,8 +537,10 @@ struct Chat::Impl
     {
         const auto &bus = project->bus;
         const auto last = bus.lastEdit();
-        for (auto &[turn, asked, preview, rest, edit] : entries)
+        for (auto &entry : entries)
         {
+            auto &turn = entry.turn;
+            const auto &edit = entry.edit;
             if (!edit)
                 continue;
             turn.state = bus.isDone(*edit) ? TurnState::Done : TurnState::Undone;
@@ -443,19 +578,26 @@ struct Chat::Impl
     }
 };
 
-Chat::Chat(Clock clock, Preferences, SavePreferences) : impl_(std::make_unique<Impl>(Impl{std::move(clock)}))
+Chat::Chat(Clock clock, Preferences preferences, SavePreferences save)
+    : impl_(std::make_unique<Impl>(Impl{std::move(clock)}))
 {
+    impl_->preferences = std::move(preferences);
+    impl_->save = std::move(save);
 }
 Chat::~Chat() = default;
 
-void Chat::attach(AiRequest::Services services, CommandBus &bus, const Transport &transport, agent::McpTarget)
+void Chat::attach(AiRequest::Services services, CommandBus &bus, const Transport &transport, agent::McpTarget tools)
 {
     detach();
     auto *impl = impl_.get();
-    impl->project = std::make_unique<Impl::Project>(Impl::Project{services, bus, transport});
+    impl->project = std::make_unique<Impl::Project>(Impl::Project{services, bus, transport, std::move(tools)});
     impl->project->request = std::make_unique<AiRequest>(
         std::move(services), AiRequest::Callbacks{[impl] { impl->proposed(); },
                                                   [impl](const AiRequest::Ending &ending) { impl->ended(ending); }});
+    impl->project->request->conversationClosed();
+    // What is already known did not change with the project.
+    if (impl->agents.isChecking())
+        checkAgents();
 }
 
 void Chat::detach()
@@ -475,6 +617,7 @@ void Chat::detach()
                 entry.turn.undoBlocked = "Este pedido foi em outro projeto.";
         }
     impl_->skipped.reset();
+    impl_->closeSession();
     impl_->project.reset();
 }
 
@@ -504,6 +647,13 @@ void Chat::agentSaid(const agent::Event &event)
             turn.answer = completed->text;
     }
     request.agentSaid(event);
+    // While another one opens, the end of the one before says nothing.
+    if (std::holds_alternative<agent::SessionEnded>(event) && impl_->session.phase == Impl::Session::Phase::Open)
+    {
+        impl_->sessionEnded();
+        if (request.phase() == AiRequest::Phase::Waiting)
+            impl_->openSession();
+    }
 }
 
 void Chat::tick()
@@ -513,7 +663,7 @@ void Chat::tick()
     if (impl_->restWaits)
         if (auto rest = std::exchange(impl_->entries.back().rest, std::nullopt))
             impl_->enterRest(*std::move(rest));
-    impl_->project->request->update();
+    impl_->updateRequest();
     if (impl_->lastIs(TurnState::Proposed) && !impl_->expire())
         impl_->review();
     impl_->followHistory();
@@ -521,7 +671,11 @@ void Chat::tick()
 
 State Chat::state() const
 {
-    State state{.askFirst = impl_->askFirst, .blocked = impl_->blocked(), .warning = impl_->warning};
+    State state{.agents = impl_->agents.all(),
+                .agent = impl_->preferences.agent,
+                .askFirst = impl_->preferences.askFirst,
+                .blocked = impl_->blocked(),
+                .warning = impl_->warning};
     for (const auto &entry : impl_->entries)
         state.turns.push_back(entry.turn);
     if (impl_->lastIs(TurnState::Proposed))
@@ -533,19 +687,30 @@ State Chat::state() const
     return state;
 }
 
-std::optional<CommandError> Chat::chooseAgent(Agent)
+std::optional<CommandError> Chat::chooseAgent(Agent agent)
 {
-    return notNow("Ainda não dá para escolher o agente.");
+    if (impl_->preferences.agent == agent)
+        return {};
+    impl_->forgetTalk();
+    // It was about the plan of the other one.
+    impl_->warning.reset();
+    impl_->preferences.agent = agent;
+    impl_->keep();
+    return {};
 }
 void Chat::checkAgents()
 {
+    if (impl_->project)
+        impl_->agents.check(impl_->project->services.agent);
 }
 void Chat::newConversation()
 {
+    impl_->forgetTalk();
 }
 void Chat::setAskFirst(bool on)
 {
-    impl_->askFirst = on;
+    if (std::exchange(impl_->preferences.askFirst, on) != on)
+        impl_->keep();
 }
 
 std::optional<CommandError> Chat::send(const std::vector<Piece> &request)
@@ -555,15 +720,29 @@ std::optional<CommandError> Chat::send(const std::vector<Piece> &request)
     auto text = promptOf(request);
     if (text.find_first_not_of(" \t\r\n") == std::string::npos)
         return CommandError{ErrorCode::InvalidValue, "Escreva o que você quer pedir."};
+    // The person may have undone something since the last tick().
+    impl_->followHistory();
+    impl_->telling.clear();
+    std::vector<const Turn *> gone;
+    for (const auto *entry : impl_->goneUnknown())
+    {
+        impl_->telling.push_back(entry->turn.id);
+        gone.push_back(&entry->turn);
+    }
+    text = noteAbout(gone) + text;
     // Already the last one when the request starts, because it may end before start() returns. `request` may be of a
     // turn that this moves, so nothing uses it afterwards.
-    Impl::Entry entry{.turn = {.id = generateId(), .request = request}, .askFirst = impl_->askFirst};
+    Impl::Entry entry{.turn = {.id = generateId(), .request = request}, .askFirst = impl_->preferences.askFirst};
     impl_->entries.push_back(std::move(entry));
     if (auto error = impl_->project->request->start(kLabel, std::move(text)))
     {
         impl_->entries.pop_back();
         return error;
     }
+    impl_->followRequest();
+    if (impl_->project->request->phase() == AiRequest::Phase::Waiting &&
+        impl_->session.phase == Impl::Session::Phase::Closed)
+        impl_->openSession();
     if (const auto count = impl_->entries.size(); count > 1)
         if (auto &before = impl_->entries[count - 2]; before.turn.state == TurnState::Conflict)
             Impl::become(before, TurnState::Declined);
