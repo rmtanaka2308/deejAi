@@ -1,6 +1,7 @@
 #pragma once
 
 #include "Commands.h"
+#include "DraftConflicts.h"
 #include "ProjectModel.h"
 
 #include <cstddef>
@@ -59,6 +60,12 @@ QueueEdit moveSong(const std::vector<QueueEntry> &queue, const Held &held, const
 // Only out of the queue. The Sala takes it out of the mix when this enters the project, so a clip that it moved in the
 // meantime is no conflict with the request.
 QueueEdit removeSong(const std::vector<QueueEntry> &queue, const Held &held, const Id &song);
+
+// For DraftSession::Fit: a request that only has commands of QueueEdits, adjusted to the queue of now (ADR 0012). A
+// song that would enter before the last one of `held` goes right after it, and several of them keep the order that they
+// had in the draft. Taking out a song that already left is nothing to do. What the request does to a song of `held`
+// stays out, and the answer says which songs these are.
+DraftFit refit(const std::vector<Command> &commands, const ProjectSnapshot &current, const Held &held);
 
 // Whether `ahead` went ahead of `late` because its turn came before the other one was read.
 using WentAhead = std::function<bool(const Id &late, const Id &ahead)>;

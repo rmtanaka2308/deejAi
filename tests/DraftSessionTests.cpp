@@ -26,6 +26,11 @@ std::ostream &operator<<(std::ostream &out, const DraftConflict &conflict)
 {
     return out << "kind " << static_cast<int>(conflict.kind) << " '" << conflict.name << "' " << conflict.id;
 }
+std::ostream &operator<<(std::ostream &out, DraftSession::Opening opening)
+{
+    constexpr const char *names[]{"Free", "Busy", "Taken"};
+    return out << names[static_cast<int>(opening)];
+}
 std::ostream &operator<<(std::ostream &out, DraftSession::Outcome outcome)
 {
     constexpr const char *names[]{"Applied", "NothingChanged", "Conflict", "Refused", "Gone"};
@@ -93,10 +98,15 @@ struct Desk
         ProjectSnapshot after;
     };
     std::vector<Asked> asked;
+    // What the Sala would adjust in the request. Without it, nothing.
+    DraftSession::Fit fit;
     std::vector<Answer> answers;
-    DraftSession drafts{session.bus(), [this](const Commands &commands, const ProjectSnapshot &after) {
-                            return assemble(commands, after);
-                        }};
+    DraftSession drafts{
+        session.bus(),
+        [this](const Commands &commands, const ProjectSnapshot &after) { return assemble(commands, after); },
+        [this](const Commands &commands, const ProjectSnapshot &current) {
+            return fit ? fit(commands, current) : DraftFit{commands};
+        }};
 
     Desk()
     {
@@ -527,10 +537,130 @@ TEST_CASE("Whoever gets the answer may already open the next request or discard 
         CHECK(answer.conflicts.size() == (expected == Outcome::Conflict ? 1 : 0));
     });
     if (expected == Outcome::Gone)
+    {
         CHECK(desk.drafts.discard(id));
+        // The person still drags, so the next request has to wait too (ADR 0012).
+        CHECK_FALSE(next);
+        desk.person("commitTransaction");
+        next = desk.drafts.open("Outro pedido");
+    }
     CHECK(answered == 1);
     REQUIRE(next);
     CHECK(desk.drafts.find(*next) != nullptr);
     desk.drafts.update();
     CHECK(answered == 1);
+}
+
+// ADR 0012, decision 6.
+TEST_CASE("A request only opens after the drag, from where the person left things", "[draft]")
+{
+    using Opening = DraftSession::Opening;
+    Desk desk;
+    CHECK(desk.drafts.canOpen() == Opening::Free);
+    desk.startsDrag();
+    desk.moves(desk.bass, 20);
+    CHECK(desk.drafts.canOpen() == Opening::Busy);
+    CHECK_FALSE(desk.drafts.open("Pedido"));
+    desk.moves(desk.bass, 24);
+    desk.person("commitTransaction");
+    CHECK(desk.drafts.canOpen() == Opening::Free);
+
+    // The refused one left nothing behind.
+    const auto id = desk.drafts.open("Pedido");
+    REQUIRE(id);
+    CHECK(startOf(desk.drafts.find(*id)->origin(), desk.bass) == 24);
+    CHECK(desk.drafts.canOpen() == Opening::Taken);
+    desk.startsDrag();
+    CHECK(desk.drafts.canOpen() == Opening::Taken);
+    desk.person("commitTransaction");
+
+    // Not a conflict with the drag that already ended.
+    desk.ai(*id, {SetClipFadesCommand{desk.bass.clip, 2, 2}});
+    CHECK(desk.outcome(*id) == Outcome::Applied);
+    CHECK(startOf(desk.project(), desk.bass) == 24);
+}
+
+TEST_CASE("A request does not open while the app hears of a change", "[draft]")
+{
+    Desk desk;
+    std::optional<Id> opened;
+    auto seen = DraftSession::Opening::Free;
+    const auto token = desk.session.bus().addObserver([&](const ChangeEvent &) {
+        seen = desk.drafts.canOpen();
+        opened = desk.drafts.open("Pedido");
+    });
+    desk.setsVolume(desk.bass.track, -3);
+    desk.session.bus().removeObserver(token);
+    CHECK(seen == DraftSession::Opening::Busy);
+    CHECK_FALSE(opened);
+}
+
+// ADR 0012, decisions 4 and 5. What the Sala adjusts is in the tests of the Sala.
+TEST_CASE("A request enters as it was adjusted to the project of now", "[draft]")
+{
+    Desk desk;
+    const auto id = desk.opens();
+    desk.ai(id, {MoveInQueueCommand{desk.vocals.entry, std::nullopt}});
+    desk.setsVolume(desk.drums.track, -3);
+    ProjectSnapshot given;
+    desk.fit = [&](const Commands &commands, const ProjectSnapshot &current) {
+        CHECK(commands.size() == 1);
+        given = current;
+        return DraftFit{{MoveInQueueCommand{desk.vocals.entry, desk.drums.entry}}, {}, {desk.drums.entry}};
+    };
+    const auto before = desk.project();
+    REQUIRE(desk.outcome(id) == Outcome::Applied);
+    CHECK(given == before);
+    CHECK(desk.project().queue[0].id == desk.drums.entry);
+    CHECK(desk.project().queue[1].id == desk.vocals.entry);
+    // The mix is made for what enters.
+    REQUIRE(desk.asked.size() == 1);
+    CHECK(desk.asked[0].after.queue == desk.project().queue);
+}
+
+TEST_CASE("When some songs of a request already started, nothing enters until the person asks for the rest", "[draft]")
+{
+    Desk desk;
+    const auto id = desk.opens();
+    desk.ai(id, {RemoveFromQueueCommand{desk.drums.entry}, RemoveFromQueueCommand{desk.vocals.entry}});
+    desk.fit = [&](const Commands &, const ProjectSnapshot &) {
+        return DraftFit{{RemoveFromQueueCommand{desk.vocals.entry}}, {desk.drums.entry}, {desk.drums.entry}};
+    };
+    desk.undoesAnEdit();
+    const auto before = desk.look();
+
+    REQUIRE(desk.outcome(id) == Outcome::Conflict);
+    const auto answer = desk.answers.back();
+    CHECK(answer.started == std::vector{desk.drums.entry});
+    // The rest has nothing in its way.
+    CHECK(answer.conflicts.empty());
+    REQUIRE(answer.rest.size() == 1);
+    CHECK(std::get<RemoveFromQueueCommand>(answer.rest.front()).entryId == desk.vocals.entry);
+    CHECK(desk.look() == before);
+    CHECK(desk.asked.empty());
+    CHECK(desk.drafts.discard(id));
+
+    desk.fit = {};
+    const auto rest = desk.opens();
+    desk.ai(rest, answer.rest);
+    CHECK(desk.outcome(rest) == Outcome::Applied);
+    CHECK(desk.project().queue.size() == 2);
+    desk.person("undo");
+    CHECK(desk.project() == before.project);
+}
+
+TEST_CASE("When all the songs of a request already started, there is no rest to ask for", "[draft]")
+{
+    Desk desk;
+    const auto id = desk.opens();
+    desk.ai(id, {RemoveFromQueueCommand{desk.drums.entry}});
+    desk.fit = [&](const Commands &, const ProjectSnapshot &) {
+        return DraftFit{{}, {desk.drums.entry}, {desk.drums.entry}};
+    };
+    const auto before = desk.look();
+    REQUIRE(desk.outcome(id) == Outcome::Conflict);
+    CHECK(desk.answers.back().started == std::vector{desk.drums.entry});
+    CHECK(desk.answers.back().conflicts.empty());
+    CHECK(desk.answers.back().rest.empty());
+    CHECK(desk.look() == before);
 }

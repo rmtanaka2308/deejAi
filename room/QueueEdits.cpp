@@ -142,6 +142,69 @@ QueueEdit removeSong(const std::vector<QueueEntry> &queue, const Held &held, con
     return std::vector<Command>{RemoveFromQueueCommand{song}};
 }
 
+DraftFit refit(const std::vector<Command> &commands, const ProjectSnapshot &current, const Held &held)
+{
+    DraftFit fit;
+    std::optional<Id> last;
+    for (const auto &song : held.songs)
+    {
+        fit.held.push_back(song.id);
+        if (find(current.queue, song.id) != current.queue.end())
+            last = song.id;
+    }
+    // The songs that go right after the last held one, in their order, each with the place of what it was asked to
+    // follow: 0 for the start of the queue, and then the held songs. Without this, the one asked last would pass the
+    // others.
+    struct Pulled
+    {
+        Id song;
+        std::size_t place;
+    };
+    std::vector<Pulled> pulled;
+    std::vector<Id> added, asked;
+    for (auto command : commands)
+    {
+        if (const auto *addition = std::get_if<AddToQueueCommand>(&command))
+            added.push_back(addition->id);
+        auto *move = std::get_if<MoveInQueueCommand>(&command);
+        const auto *removal = std::get_if<RemoveFromQueueCommand>(&command);
+        if (move || removal)
+        {
+            const auto &song = move ? move->entryId : removal->entryId;
+            if (held.whyNot(song))
+            {
+                asked.push_back(song);
+                continue;
+            }
+            // One that the request itself put in the queue is not there yet.
+            if (removal && find(current.queue, song) == current.queue.end() &&
+                std::ranges::find(added, song) == added.end())
+                continue;
+            std::erase_if(pulled, [&](const Pulled &other) { return other.song == song; });
+        }
+        if (move && last)
+        {
+            // The held songs come first in the queue, so only these places are before the last one.
+            if (!move->afterId || held.whyNot(*move->afterId))
+            {
+                const auto place =
+                    move->afterId ? std::size_t(std::ranges::find(fit.held, *move->afterId) - fit.held.begin()) + 1 : 0;
+                // Two songs asked after the same one: the later request is the closest to it, as in the draft.
+                const auto to = std::ranges::find_if(pulled, [&](const Pulled &other) { return other.place >= place; });
+                move->afterId = to == pulled.begin() ? last : std::prev(to)->song;
+                pulled.insert(to, Pulled{move->entryId, place});
+            }
+            else if (const auto before = std::ranges::find(pulled, *move->afterId, &Pulled::song);
+                     before != pulled.end())
+                pulled.insert(before + 1, Pulled{move->entryId, before->place});
+        }
+        fit.commands.push_back(std::move(command));
+    }
+    std::ranges::copy_if(fit.held, std::back_inserter(fit.started),
+                         [&](const Id &song) { return std::ranges::find(asked, song) != asked.end(); });
+    return fit;
+}
+
 std::vector<QueueEntry> queueAfterHistory(const std::vector<QueueEntry> &history, const std::vector<QueueEntry> &shown,
                                           const std::vector<Id> &settled, const WentAhead &wentAhead)
 {

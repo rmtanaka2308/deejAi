@@ -41,12 +41,29 @@ struct DraftConflict
     bool operator==(const DraftConflict &) const = default;
 };
 
+// What is left of a request to the AI after what played and what the app did by itself since it was opened (ADR 0012).
+struct DraftFit
+{
+    // What can still enter, without what the request wanted to do to the `started` songs.
+    std::vector<Command> commands{};
+    // The entries of the queue that the request moves or takes out, but that can no longer change. Each one once, in
+    // the order of the queue.
+    std::vector<Id> started{};
+    // All the entries of the queue that can no longer change. The app may have put them ahead of others by itself, so
+    // their place is no conflict.
+    std::vector<Id> held{};
+};
+
 // Whether a request to the AI still fits a project that the person went on editing (ADR 0005). `commands` turned
 // `origin` into `draft`, and would now be applied to `current`. They are repeated here on a copy, because only the
 // result shows what they would take with them. When the answer is empty, they are valid and every change of both sides
 // is in the result. Otherwise it says what is in the way, each object once.
 //
 // Undoing and doing again, or two sides that do the same, is no conflict: only the values count.
+//
+// Nor is what the app does by itself in `current`: linking a queue entry that had no media, or changing only its clip,
+// and the place of the `held` entries of the queue.
 std::vector<DraftConflict> findDraftConflicts(const ProjectSnapshot &origin, const ProjectSnapshot &current,
-                                              const ProjectSnapshot &draft, const std::vector<Command> &commands);
+                                              const ProjectSnapshot &draft, const std::vector<Command> &commands,
+                                              const std::vector<Id> &held = {});
 } // namespace deejai

@@ -142,21 +142,30 @@ std::vector<Id> idsIn(const Command &command)
     return ids;
 }
 
-// Whether the pairs that `side` put in another order are still in that order in `result`. A new item counts as added at
-// the end, which is where the commands put it before moving it.
-template <class Item>
-bool keepsOrder(const std::vector<Item> &origin, const std::vector<Item> &side, const std::vector<Item> &result)
+bool contains(const std::vector<Id> &ids, const Id &id)
 {
-    const auto placesIn = [](const std::vector<Item> &items) {
-        std::unordered_map<std::string_view, std::size_t> places;
-        for (const auto &item : items)
-            places.emplace(item.id, places.size());
-        return places;
-    };
+    return std::ranges::find(ids, id) != ids.end();
+}
+
+using Places = std::unordered_map<std::string_view, std::size_t>;
+template <class Item> Places placesIn(const std::vector<Item> &items)
+{
+    Places places;
+    for (const auto &item : items)
+        places.emplace(item.id, places.size());
+    return places;
+}
+
+// Whether the pairs that `side` put in another order are still in that order in `result`. A new item counts as added at
+// the end, which is where the commands put it before moving it. The `held` ones are in no pair.
+template <class Item>
+bool keepsOrder(const std::vector<Item> &origin, const std::vector<Item> &side, const std::vector<Item> &result,
+                const std::vector<Id> &held = {})
+{
     const auto before = placesIn(origin), after = placesIn(result);
     std::vector<std::pair<std::size_t, std::size_t>> moves;
     for (const auto &item : side)
-        if (const auto kept = after.find(item.id); kept != after.end())
+        if (const auto kept = after.find(item.id); kept != after.end() && !contains(held, item.id))
         {
             const auto old = before.find(item.id);
             moves.emplace_back(old == before.end() ? origin.size() : old->second, kept->second);
@@ -172,8 +181,8 @@ class Comparison
 {
   public:
     Comparison(const ProjectSnapshot &origin, const ProjectSnapshot &current, const ProjectSnapshot &draft,
-               const std::vector<Command> &commands)
-        : origin_(origin), current_(current), draft_(draft)
+               const std::vector<Command> &commands, const std::vector<Id> &held)
+        : origin_(origin), current_(current), draft_(draft), commands_(commands), held_(held)
     {
         // As the bus rehearses a group, but keeping which command was refused.
         auto root = schema::createProjectTreeFromSnapshot(current);
@@ -299,10 +308,29 @@ class Comparison
             for (const auto &transition : project.transitions)
                 found({transition.id}, transition);
         });
-        compare<QueueEntry>(ConflictKind::QueueEntry, [](const auto &project, auto found) {
+        using Link = std::optional<Id>;
+        compare<std::string, bool, Link, Link>(ConflictKind::QueueEntry, [&](const auto &project, auto found) {
             for (const auto &entry : project.queue)
-                found({entry.id}, entry);
+            {
+                const auto &linked = isLinkedByApp(entry) ? *find(origin_.queue, entry.id) : entry;
+                found({entry.id}, entry.fileName, entry.fixed, linked.mediaId, linked.clipId);
+            }
         });
+    }
+
+    static bool sameLink(const QueueEntry &a, const QueueEntry &b)
+    {
+        return a.mediaId == b.mediaId && a.clipId == b.clipId;
+    }
+    // Whether the entry has the link of the current project, and all that is new in it is what the Sala does by itself:
+    // the media of a song that had none, or another clip of the same media. A link that the AI changed too is no longer
+    // only of the app.
+    bool isLinkedByApp(const QueueEntry &entry) const
+    {
+        const auto *before = find(origin_.queue, entry.id), *now = find(current_.queue, entry.id),
+                   *ai = find(draft_.queue, entry.id);
+        return before != nullptr && now != nullptr && sameLink(entry, *now) &&
+               (ai == nullptr || sameLink(*ai, *before)) && (!before->mediaId || before->mediaId == now->mediaId);
     }
 
     // Every command was valid in the draft, so something that the person did is in the way of this one. The best answer
@@ -356,11 +384,52 @@ class Comparison
                 report(ConflictKind::EffectOrder, channel);
         });
 
-        if (!fits(&ProjectSnapshot::queue))
+        if (!keepsOrder(origin_.queue, current_.queue, result_->queue, held_) ||
+            !keepsOrder(origin_.queue, draft_.queue, result_->queue, held_) || takesOverPlace())
             report(ConflictKind::QueueOrder, current_.id);
     }
 
+    // Whether the AI moved a song away from the place that the person chose for it. The two orders may still fit, when
+    // both moved it to the same side, but the choice of the person would be lost.
+    bool takesOverPlace() const
+    {
+        std::vector<Id> moved;
+        for (const auto &command : commands_)
+            if (const auto *move = std::get_if<MoveInQueueCommand>(&command))
+                moved.push_back(move->entryId);
+        if (moved.empty())
+            return false;
+        const auto before = placesIn(origin_.queue), now = placesIn(current_.queue), after = placesIn(result_->queue);
+        const auto isNewlyFixed = [&](const QueueEntry &entry) {
+            return entry.fixed && !origin_.queue[before.at(entry.id)].fixed;
+        };
+        // The songs that both projects of the person have, and that stay.
+        std::vector<const QueueEntry *> songs;
+        for (const auto &entry : current_.queue)
+            if (before.contains(entry.id) && after.contains(entry.id) && !contains(held_, entry.id))
+                songs.push_back(&entry);
+        return std::ranges::any_of(songs, [&](const QueueEntry *song) {
+            // Whoever orders the queue by itself never moves a fixed one, and the person always fixes what they move.
+            if (!song->fixed || !contains(moved, song->id))
+                return false;
+            const auto isAhead = [&](const Places &places, const QueueEntry *other) {
+                return places.at(other->id) < places.at(song->id);
+            };
+            bool byPerson = false, isElsewhere = false;
+            for (const auto *other : songs)
+            {
+                // When only the other one became fixed, it is the one that the person moved.
+                byPerson |=
+                    isAhead(before, other) != isAhead(now, other) && (isNewlyFixed(*song) || !isNewlyFixed(*other));
+                isElsewhere |= isAhead(now, other) != isAhead(after, other) && !contains(moved, other->id);
+            }
+            return byPerson && isElsewhere;
+        });
+    }
+
     const ProjectSnapshot &origin_, &current_, &draft_;
+    const std::vector<Command> &commands_;
+    const std::vector<Id> &held_;
     std::optional<ProjectSnapshot> result_;
     // Without a result, because a command is no longer valid. These are the ids in it.
     bool refused_ = false;
@@ -373,8 +442,9 @@ class Comparison
 } // namespace
 
 std::vector<DraftConflict> findDraftConflicts(const ProjectSnapshot &origin, const ProjectSnapshot &current,
-                                              const ProjectSnapshot &draft, const std::vector<Command> &commands)
+                                              const ProjectSnapshot &draft, const std::vector<Command> &commands,
+                                              const std::vector<Id> &held)
 {
-    return Comparison(origin, current, draft, commands).conflicts();
+    return Comparison(origin, current, draft, commands, held).conflicts();
 }
 } // namespace deejai

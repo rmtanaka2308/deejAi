@@ -3253,9 +3253,13 @@ TEST_CASE("A song whose file nobody knows leaves the queue with a warning", "[ro
 struct Request
 {
     Sala &sala;
-    DraftSession drafts{sala.bus, [this](const std::vector<Command> &commands, const ProjectSnapshot &after) {
+    // Without it, only assemble() protects what plays.
+    DraftSession::Fit fit{};
+    DraftSession drafts{sala.bus,
+                        [this](const std::vector<Command> &commands, const ProjectSnapshot &after) {
                             return sala.room->assemble(commands, after);
-                        }};
+                        },
+                        fit};
     Id id = drafts.open("Pedido").value();
 
     Draft &draft()
@@ -3571,6 +3575,306 @@ TEST_CASE("The limit of the queue also holds for the AI", "[room][request]")
     REQUIRE(answer.outcome == Outcome::Refused);
     REQUIRE(answer.error->message == "O pedido não entrou porque, por enquanto, a fila aceita até 100 músicas.");
     REQUIRE(sala.bus.snapshot() == before);
+}
+
+// From here on the requests are adjusted to what the Sala did meanwhile (ADR 0012, decisions 3 to 5).
+DraftSession::Fit fitOf(Sala &sala)
+{
+    return [&sala](const std::vector<Command> &commands, const ProjectSnapshot &current) {
+        return room::refit(commands, current, sala.room->held());
+    };
+}
+
+// The commands of QueueEdits in one line, with the names of the songs.
+std::string said(const std::vector<Command> &commands, const std::map<Id, std::string> &names)
+{
+    std::string line;
+    for (const auto &command : commands)
+    {
+        line += line.empty() ? "" : ", ";
+        if (const auto *move = std::get_if<MoveInQueueCommand>(&command))
+            line += names.at(move->entryId) + " after " + (move->afterId ? names.at(*move->afterId) : "nothing");
+        else if (const auto *removal = std::get_if<RemoveFromQueueCommand>(&command))
+            line += "no " + names.at(removal->entryId);
+        else
+            line += commandName(command);
+    }
+    return line;
+}
+
+TEST_CASE("A request to the queue is adjusted to the songs that can no longer change", "[room][request]")
+{
+    const Id a = generateId(), b = generateId(), c = generateId(), d = generateId(), e = generateId();
+    // Already left the queue, and only exists in the request.
+    const Id gone = generateId(), added = generateId();
+    const std::map<Id, std::string> names{{a, "a"}, {b, "b"},       {c, "c"},        {d, "d"},
+                                          {e, "e"}, {gone, "gone"}, {added, "added"}};
+    ProjectSnapshot current;
+    for (const auto &id : {a, b, c, d, e})
+        current.queue.push_back({id, names.at(id) + ".wav"});
+    using Move = MoveInQueueCommand;
+    using Remove = RemoveFromQueueCommand;
+    struct Case
+    {
+        const char *what;
+        // How many songs, from the first, are held.
+        std::size_t held;
+        std::vector<Command> asked;
+        std::string left;
+        std::vector<Id> started;
+    };
+    const std::vector<Case> cases{
+        {"nothing played", 0, {Move{d, std::nullopt}, Remove{b}}, "d after nothing, no b", {}},
+        {"the song before it still plays", 1, {Move{d, a}}, "d after a", {}},
+        {"the next song started", 2, {Move{d, a}}, "d after b", {}},
+        {"it was asked before Play", 2, {Move{d, std::nullopt}}, "d after b", {}},
+        {"another song is about to start", 3, {Move{d, a}, Move{e, b}}, "d after c, e after d", {}},
+        {"the later place was asked first", 2, {Move{e, b}, Move{d, a}}, "e after b, d after b", {}},
+        {"both were asked after the same song", 2, {Move{d, a}, Move{e, a}}, "d after b, e after b", {}},
+        {"another one follows the first",
+         2,
+         {Move{d, a}, Move{c, d}, Move{e, b}},
+         "d after b, c after d, e after c",
+         {}},
+        {"it took the first one back out", 2, {Move{d, a}, Remove{d}, Move{e, b}}, "d after b, no d, e after b", {}},
+        {"the place is further on", 2, {Move{e, c}}, "e after c", {}},
+        {"both took out the same song", 1, {Remove{gone}, Move{d, a}}, "d after a", {}},
+        // These have to conflict, so they stay.
+        {"it moved a song that left", 1, {Move{gone, a}}, "gone after a", {}},
+        {"it used a song that left", 1, {Move{d, gone}}, "d after gone", {}},
+        // Without the last command, the song would stay in the queue.
+        {"it took back its own song",
+         1,
+         {AddToQueueCommand{added, "added.wav"}, Remove{added}},
+         "add_to_queue, no added",
+         {}},
+        {"it takes out a song that started", 2, {Remove{b}, Move{d, a}, Remove{c}}, "d after b, no c", {b}},
+        {"all its songs started", 2, {Move{b, c}, Remove{a}, Remove{b}}, "", {a, b}},
+    };
+    for (const auto &[what, count, asked, left, started] : cases)
+    {
+        INFO(what);
+        room::Held held;
+        for (std::size_t i = 0; i < count; ++i)
+            held.songs.push_back({current.queue[i].id, room::kAlreadyPlayed});
+        // The last one is only about to start.
+        held.started = count == 3 ? 2 : count;
+        const auto fit = room::refit(asked, current, held);
+        CHECK(said(fit.commands, names) == left);
+        CHECK(fit.started == started);
+        std::vector<Id> kept;
+        for (const auto &song : held.songs)
+            kept.push_back(song.id);
+        CHECK(fit.held == kept);
+    }
+}
+
+TEST_CASE("The AI moves or takes out a song whose file is read meanwhile", "[room][request]")
+{
+    const bool removes = GENERATE(false, true);
+    INFO((removes ? "takes out" : "moves"));
+    Sala sala;
+    sala.add({sala.song("a.wav", 0.5f, 20), sala.song("b.wav", 0.2f, 7)}, 2);
+    sala.hold = true;
+    sala.room->add({sala.song("late.wav", 0.35f, 7)});
+    sala.play();
+    Request request{sala, fitOf(sala)};
+    REQUIRE_FALSE((removes ? request.remove("late") : request.move("late")));
+    sala.hold = false;
+    REQUIRE(sala.waitUntil([&] { return sala.allReady(); }));
+
+    REQUIRE(request.apply().outcome == Outcome::Applied);
+    // It is still read, so it can play.
+    REQUIRE(sala.allReady());
+    REQUIRE(sala.kept() == (removes ? Names{"a.wav", "b.wav"} : Names{"a.wav", "late.wav*", "b.wav"}));
+    sala.hearOnly(0.5f, 0.5);
+    REQUIRE(sala.undo().ok);
+    REQUIRE(sala.kept() == Names{"a.wav", "b.wav", "late.wav"});
+    REQUIRE(sala.allReady());
+    sala.hearOnly(0.5f, 0.5);
+}
+
+TEST_CASE("A song passes one that was not read during a request, and the request still enters", "[room][unread]")
+{
+    Sala sala;
+    sala.add({sala.song("a.wav", 0.5f, 6), sala.song("next.wav", 0.35f, 20), sala.song("d.wav", 0.25f, 7)}, 3);
+    sala.hold = true;
+    sala.room->add({sala.song("late.wav", 0.2f, 5)});
+    REQUIRE_FALSE(sala.room->move(sala.id("late"), std::nullopt));
+    sala.play();
+    Request request{sala, fitOf(sala)};
+    REQUIRE_FALSE(request.move("d", request.song("late")));
+    sala.hearChange(0.5f, 0.35f, 7);
+    REQUIRE(sala.kept() == Names{"a.wav", "next.wav", "late.wav*", "d.wav"});
+
+    REQUIRE(request.apply().outcome == Outcome::Applied);
+    REQUIRE(sala.kept() == Names{"a.wav", "next.wav", "late.wav*", "d.wav*"});
+    REQUIRE(sala.now() == "next");
+    sala.hearOnly(0.35f, 0.5);
+}
+
+TEST_CASE("A song asked to be the next one is the next one of when the request enters", "[room][soon]")
+{
+    // The change from "a" to "b" goes from 7 s to 10 s: about to start, and already alone.
+    const auto seconds = GENERATE(5.5, 10.5);
+    CAPTURE(seconds);
+    Sala sala;
+    sala.add({sala.song("a.wav", 0.5f, 10), sala.song("b.wav", 0.2f, 12), sala.song("c.wav", 0.35f, 8),
+              sala.song("d.wav", 0.25f, 8)},
+             4);
+    sala.play();
+    sala.hearOnly(0.5f, 1);
+    Request request{sala, fitOf(sala)};
+    REQUIRE_FALSE(request.move("d"));
+    sala.seek(seconds);
+
+    REQUIRE(request.apply().outcome == Outcome::Applied);
+    REQUIRE(sala.kept() == Names{"a.wav", "b.wav", "d.wav*", "c.wav"});
+    if (seconds > 10)
+        sala.hearOnly(0.2f, 1);
+    else
+        sala.hearChange(0.5f, 0.2f, 6);
+    REQUIRE(sala.now() == "b");
+}
+
+TEST_CASE("Songs asked after two songs that already started keep the order that the AI gave them", "[room][soon]")
+{
+    const bool adds = GENERATE(false, true);
+    INFO((adds ? "new in the queue" : "already in the queue"));
+    Sala sala;
+    std::vector<std::string> files{sala.song("a.wav", 0.5f, 10), sala.song("b.wav", 0.2f, 12),
+                                   sala.song("c.wav", 0.35f, 8)};
+    if (!adds)
+        for (const auto &file : {sala.song("x.wav", 0.25f, 8), sala.song("y.wav", 0.3f, 8)})
+            files.push_back(file);
+    sala.add(files, files.size());
+    sala.play();
+    Request request{sala, fitOf(sala)};
+    const auto a = request.song("a"), b = request.song("b");
+    if (adds)
+    {
+        // Once more, from the files that the project has.
+        REQUIRE_FALSE(request.put("a", a));
+        REQUIRE_FALSE(request.put("c", b));
+    }
+    else
+    {
+        REQUIRE_FALSE(request.move("x", a));
+        REQUIRE_FALSE(request.move("y", b));
+    }
+    // "b" already plays alone.
+    sala.seek(10.5);
+
+    REQUIRE(request.apply().outcome == Outcome::Applied);
+    REQUIRE(sala.kept() == (adds ? Names{"a.wav", "b.wav", "a.wav*", "c.wav*", "c.wav"}
+                                 : Names{"a.wav", "b.wav", "x.wav*", "y.wav*", "c.wav"}));
+    REQUIRE(sala.now() == "b");
+    sala.hearOnly(0.2f, 0.5);
+}
+
+TEST_CASE("When the person moved the same song as the AI, it stays where the person put it", "[room][refusal]")
+{
+    const bool aiIsNext = GENERATE(false, true);
+    INFO("the AI wants it " << (aiIsNext ? "before" : "after") << " the place that the person chose");
+    Sala sala;
+    sala.add({sala.song("a.wav", 0.5f, 20), sala.song("b.wav", 0.2f, 7), sala.song("c.wav", 0.35f, 7),
+              sala.song("d.wav", 0.25f, 7)},
+             4);
+    sala.play();
+    Request request{sala, fitOf(sala)};
+    const auto afterB = sala.id("b");
+    REQUIRE_FALSE(request.move("d", aiIsNext ? std::nullopt : std::optional(afterB)));
+    REQUIRE_FALSE(sala.room->move(sala.id("d"), aiIsNext ? std::optional(afterB) : std::nullopt));
+    const auto before = sala.bus.snapshot();
+
+    const auto answer = request.apply();
+    REQUIRE(answer.outcome == Outcome::Conflict);
+    REQUIRE_FALSE(answer.conflicts.empty());
+    REQUIRE(answer.started.empty());
+    REQUIRE(sala.bus.snapshot() == before);
+    sala.hearOnly(0.5f, 0.5);
+}
+
+TEST_CASE("A file that does not open leaves the queue during a request that names it", "[room][refusal]")
+{
+    Sala sala;
+    const auto broken = sala.folder.getChildFile("broken.wav");
+    REQUIRE(broken.replaceWithText("not audio"));
+    sala.add({sala.song("a.wav", 0.5f, 20), sala.song("b.wav", 0.2f, 7), sala.song("c.wav", 0.35f, 7)}, 3);
+    sala.hold = true;
+    sala.room->add({broken.getFullPathName().toStdString()});
+    sala.play();
+    Request request{sala, fitOf(sala)};
+    const auto id = request.song("broken");
+    const auto fails = [&] {
+        sala.hold = false;
+        REQUIRE(sala.waitUntil([&] { return sala.next() == Names{"b", "c"}; }));
+    };
+    SECTION("the AI only took it out too")
+    {
+        REQUIRE_FALSE(request.remove("broken"));
+        fails();
+        const auto revision = sala.bus.revision();
+        REQUIRE(request.apply().outcome == Outcome::NothingChanged);
+        REQUIRE(sala.bus.revision() == revision);
+    }
+    SECTION("the AI took it out and did something else")
+    {
+        REQUIRE_FALSE(request.remove("broken"));
+        REQUIRE_FALSE(request.move("c"));
+        fails();
+        REQUIRE(request.apply().outcome == Outcome::Applied);
+        REQUIRE(sala.next() == Names{"c", "b"});
+    }
+    SECTION("the AI needs it")
+    {
+        const bool moves = GENERATE(false, true);
+        INFO((moves ? "moved it" : "put another one after it"));
+        REQUIRE_FALSE((moves ? request.move("broken") : request.move("b", id)));
+        fails();
+        const auto before = sala.bus.snapshot();
+        const auto answer = request.apply();
+        REQUIRE(answer.outcome == Outcome::Conflict);
+        REQUIRE(answer.conflicts.size() == 1);
+        // What is in the way is the file that left, not the song that the AI wanted after it.
+        REQUIRE(answer.conflicts.front().id == id);
+        REQUIRE(sala.bus.snapshot() == before);
+    }
+}
+
+TEST_CASE("When one song of a request already started, the person may still have the rest", "[room][refusal]")
+{
+    Sala sala;
+    sala.add({sala.song("a.wav", 0.5f, 10), sala.song("b.wav", 0.2f, 12), sala.song("c.wav", 0.35f, 8),
+              sala.song("d.wav", 0.25f, 8), sala.song("e.wav", 0.3f, 8)},
+             5);
+    const auto b = sala.id("b");
+    sala.play();
+    sala.hearOnly(0.5f, 1);
+    Request request{sala, fitOf(sala)};
+    REQUIRE_FALSE(request.remove("b"));
+    REQUIRE_FALSE(request.move("d"));
+    REQUIRE_FALSE(request.remove("c"));
+    sala.seek(10.5);
+
+    const auto before = sala.bus.snapshot();
+    const auto answer = request.apply();
+    REQUIRE(answer.outcome == Outcome::Conflict);
+    REQUIRE(answer.started == std::vector{b});
+    REQUIRE(answer.conflicts.empty());
+    REQUIRE(sala.bus.snapshot() == before);
+    REQUIRE(request.drafts.discard(request.id));
+    sala.hearOnly(0.2f, 0.5);
+    REQUIRE(sala.bus.snapshot().queue == before.queue);
+
+    // The person asked for the rest.
+    Request rest{sala, fitOf(sala)};
+    REQUIRE(rest.draft().executeGroup("The rest", answer.rest).ok);
+    REQUIRE(rest.apply().outcome == Outcome::Applied);
+    REQUIRE(sala.kept() == Names{"a.wav", "b.wav", "d.wav*", "e.wav"});
+    sala.hearOnly(0.2f, 0.5);
+    REQUIRE(sala.undo().ok);
+    REQUIRE(sala.bus.snapshot().queue == before.queue);
 }
 
 // From here on the app chooses the order (F1-19, RF-31). mix/QueueOrderTests.cpp says why each order is the best one.
