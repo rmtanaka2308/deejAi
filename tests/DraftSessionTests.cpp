@@ -664,3 +664,46 @@ TEST_CASE("When all the songs of a request already started, there is no rest to 
     CHECK(desk.answers.back().rest.empty());
     CHECK(desk.look() == before);
 }
+
+TEST_CASE("A rehearsal says what would enter, changes nothing and never asks for the mix", "[draft]")
+{
+    Desk desk;
+    const auto id = desk.opens();
+    desk.ai(id, {RemoveFromQueueCommand{desk.vocals.entry}});
+    auto before = desk.look();
+    const auto answer = desk.drafts.rehearse(id);
+    CHECK(answer.outcome == Outcome::Applied);
+    REQUIRE(answer.rest.size() == 1);
+    CHECK(std::get<RemoveFromQueueCommand>(answer.rest.front()).entryId == desk.vocals.entry);
+    CHECK(desk.drafts.rehearse(id, {desk.bass.entry}).outcome == Outcome::Applied);
+    CHECK(desk.look() == before);
+
+    desk.person(
+        Object{{"op", "execute"}, {"command", Object{{"kind", "remove_from_queue"}, {"entryId", desk.vocals.entry}}}});
+    before = desk.look();
+    CHECK(desk.drafts.rehearse(id).outcome == Outcome::Conflict);
+    CHECK(desk.look() == before);
+    CHECK(desk.asked.empty());
+    CHECK(desk.drafts.discard(id));
+    CHECK(desk.drafts.rehearse(id).outcome == Outcome::Gone);
+}
+
+TEST_CASE("A request that starts from an earlier copy conflicts with what the person did since then", "[draft]")
+{
+    Desk desk;
+    const auto from = desk.project();
+    desk.setsVolume(desk.drums.track, -3);
+    const auto before = desk.look();
+    const auto open = [&](const Id &track) {
+        const auto id = desk.drafts.open("Pedido", from);
+        REQUIRE(id);
+        desk.ai(*id, {SetVolumeCommand{track, -6}});
+        return *id;
+    };
+    const auto taken = open(desk.drums.track);
+    CHECK(desk.outcome(taken) == Outcome::Conflict);
+    CHECK(desk.look() == before);
+    CHECK(desk.drafts.discard(taken));
+    CHECK(desk.outcome(open(desk.bass.track)) == Outcome::Applied);
+    CHECK(volumeOf(desk.project(), desk.drums) == -3);
+}

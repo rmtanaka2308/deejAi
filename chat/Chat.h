@@ -1,0 +1,58 @@
+#pragma once
+
+#include "AiRequest.h"
+#include "ChatControl.h"
+#include "CommandBus.h"
+#include "Transport.h"
+
+#include <chrono>
+#include <functional>
+#include <memory>
+#include <optional>
+#include <vector>
+
+namespace deejai::chat
+{
+// The conversation with the AI (RF-12, ADR 0012): what became of each request, the proposals with their deadlines, the
+// conflicts and the way back. The request itself is of AiRequest.
+//
+// Choosing and checking the agents and starting another conversation are not here yet (#77).
+//
+// Message thread only.
+class Chat final : public Control
+{
+  public:
+    // It must never go back, as the one of the system does.
+    using Clock = std::function<std::chrono::steady_clock::time_point()>;
+
+    explicit Chat(Clock clock);
+    ~Chat() override;
+
+    // The open project. All of it must stay alive until detach().
+    void attach(AiRequest::Services services, CommandBus &bus, const Transport &transport);
+    // Call it before the project is replaced or closed. What did not enter it fails, and nothing of it can be undone or
+    // applied from here any more. The conversation stays.
+    void detach();
+    // For AgentLink::onEvent.
+    void agentSaid(const agent::Event &event);
+    // Call it about ten times per second. It also updates the AiRequest.
+    void tick();
+
+    State state() const override;
+    std::optional<CommandError> chooseAgent(Agent agent) override;
+    void checkAgents() override;
+    void setAskFirst(bool on) override;
+    std::optional<CommandError> send(const std::vector<Piece> &request) override;
+    std::optional<CommandError> sendAgain(const Id &turn) override;
+    std::optional<CommandError> applyRest(const Id &turn) override;
+    std::optional<CommandError> stop(const Id &turn) override;
+    std::optional<CommandError> accept(const Id &proposal) override;
+    std::optional<CommandError> decline(const Id &turn) override;
+    std::optional<CommandError> undo(const Id &turn) override;
+    void newConversation() override;
+
+  private:
+    struct Impl;
+    std::unique_ptr<Impl> impl_;
+};
+} // namespace deejai::chat
