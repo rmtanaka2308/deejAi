@@ -648,3 +648,19 @@ TEST_CASE("When some songs of a request already started, nothing enters until th
     desk.person("undo");
     CHECK(desk.project() == before.project);
 }
+
+TEST_CASE("When all the songs of a request already started, there is no rest to ask for", "[draft]")
+{
+    Desk desk;
+    const auto id = desk.opens();
+    desk.ai(id, {RemoveFromQueueCommand{desk.drums.entry}});
+    desk.fit = [&](const Commands &, const ProjectSnapshot &) {
+        return DraftFit{{}, {desk.drums.entry}, {desk.drums.entry}};
+    };
+    const auto before = desk.look();
+    REQUIRE(desk.outcome(id) == Outcome::Conflict);
+    CHECK(desk.answers.back().started == std::vector{desk.drums.entry});
+    CHECK(desk.answers.back().conflicts.empty());
+    CHECK(desk.answers.back().rest.empty());
+    CHECK(desk.look() == before);
+}

@@ -2,10 +2,23 @@
 
 #include "CommandBus.h"
 
+#include <algorithm>
 #include <utility>
 
 namespace deejai
 {
+namespace
+{
+// Whether the command moves one of these songs or takes it out of the queue.
+bool changesOneOf(const std::vector<Id> &songs, const Command &command)
+{
+    const auto *move = std::get_if<MoveInQueueCommand>(&command);
+    const auto *removal = std::get_if<RemoveFromQueueCommand>(&command);
+    return (move != nullptr && std::ranges::find(songs, move->entryId) != songs.end()) ||
+           (removal != nullptr && std::ranges::find(songs, removal->entryId) != songs.end());
+}
+} // namespace
+
 DraftSession::DraftSession(CommandBus &bus, Assembly assemble, Fit fit)
     : bus_(&bus), assemble_(std::move(assemble)), fit_(std::move(fit))
 {
@@ -13,12 +26,14 @@ DraftSession::DraftSession(CommandBus &bus, Assembly assemble, Fit fit)
 
 DraftSession::Opening DraftSession::canOpen() const
 {
-    return request_ ? Opening::Taken : Opening::Free;
+    if (request_)
+        return Opening::Taken;
+    return bus_->hasActiveTransaction() || bus_->isNotifying() ? Opening::Busy : Opening::Free;
 }
 
 std::optional<Id> DraftSession::open(std::string label)
 {
-    if (request_)
+    if (canOpen() != Opening::Free)
         return std::nullopt;
     auto created = Draft::open(bus_->snapshot(), bus_->revision());
     if (!created)
@@ -76,8 +91,30 @@ DraftSession::Answer DraftSession::enter(const Request &request)
         return {Outcome::NothingChanged, {}, {}};
     auto commands = draft.commands();
     const auto current = bus_->snapshot();
-    if (auto conflicts = findDraftConflicts(draft.origin(), current, draft.snapshot(), commands); !conflicts.empty())
+    auto fit = fit_ ? fit_(commands, current) : DraftFit{commands};
+    auto wanted = draft.snapshot();
+    if (!fit.started.empty())
+    {
+        // What the AI wanted without these songs, or leaving them alone would look like a conflict.
+        std::erase_if(commands, [&](const Command &command) { return changesOneOf(fit.started, command); });
+        auto rest = Draft::open(draft.origin(), draft.originRevision());
+        if (!rest)
+            return {Outcome::Refused, {}, std::move(rest.error)};
+        // A group cannot be empty.
+        if (!commands.empty())
+            if (auto result = rest.draft->executeGroup(request.label, commands); !result.ok)
+                return {Outcome::Refused, {}, std::move(result.error)};
+        wanted = rest.draft->snapshot();
+    }
+    commands = std::move(fit.commands);
+    auto conflicts = findDraftConflicts(draft.origin(), current, wanted, commands, fit.held);
+    if (!fit.started.empty())
+        return {Outcome::Conflict, std::move(conflicts), {}, std::move(fit.started), std::move(commands)};
+    if (!conflicts.empty())
         return {Outcome::Conflict, std::move(conflicts), {}};
+    // The app already did all of it.
+    if (commands.empty())
+        return {Outcome::NothingChanged, {}, {}};
 
     // The bus would also make a step of commands that cancel each other out, and here the person may have done the
     // same.

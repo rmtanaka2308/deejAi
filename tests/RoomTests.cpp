@@ -3686,7 +3686,7 @@ TEST_CASE("The AI moves or takes out a song whose file is read meanwhile", "[roo
     sala.hearOnly(0.5f, 0.5);
 }
 
-TEST_CASE("A song passes one that was not read during a request, and the request still enters", "[room][request]")
+TEST_CASE("A song passes one that was not read during a request, and the request still enters", "[room][unread]")
 {
     Sala sala;
     sala.add({sala.song("a.wav", 0.5f, 6), sala.song("next.wav", 0.35f, 20), sala.song("d.wav", 0.25f, 7)}, 3);
@@ -3705,7 +3705,7 @@ TEST_CASE("A song passes one that was not read during a request, and the request
     sala.hearOnly(0.35f, 0.5);
 }
 
-TEST_CASE("A song asked to be the next one is the next one of when the request enters", "[room][request]")
+TEST_CASE("A song asked to be the next one is the next one of when the request enters", "[room][soon]")
 {
     // The change from "a" to "b" goes from 7 s to 10 s: about to start, and already alone.
     const auto seconds = GENERATE(5.5, 10.5);

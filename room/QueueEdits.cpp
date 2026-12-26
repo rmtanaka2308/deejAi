@@ -142,9 +142,44 @@ QueueEdit removeSong(const std::vector<QueueEntry> &queue, const Held &held, con
     return std::vector<Command>{RemoveFromQueueCommand{song}};
 }
 
-DraftFit refit(const std::vector<Command> &commands, const ProjectSnapshot & /*current*/, const Held & /*held*/)
+DraftFit refit(const std::vector<Command> &commands, const ProjectSnapshot &current, const Held &held)
 {
-    return {commands};
+    DraftFit fit;
+    std::optional<Id> last;
+    for (const auto &song : held.songs)
+    {
+        fit.held.push_back(song.id);
+        if (find(current.queue, song.id) != current.queue.end())
+            last = song.id;
+    }
+    std::vector<Id> added, asked;
+    for (auto command : commands)
+    {
+        if (const auto *addition = std::get_if<AddToQueueCommand>(&command))
+            added.push_back(addition->id);
+        auto *move = std::get_if<MoveInQueueCommand>(&command);
+        const auto *removal = std::get_if<RemoveFromQueueCommand>(&command);
+        if (move || removal)
+        {
+            const auto &song = move ? move->entryId : removal->entryId;
+            if (held.whyNot(song))
+            {
+                asked.push_back(song);
+                continue;
+            }
+            // One that the request itself put in the queue is not there yet.
+            if (removal && find(current.queue, song) == current.queue.end() &&
+                std::ranges::find(added, song) == added.end())
+                continue;
+        }
+        // The held songs come first in the queue, so only these places are before the last one.
+        if (move && last && (!move->afterId || held.whyNot(*move->afterId)))
+            move->afterId = last;
+        fit.commands.push_back(std::move(command));
+    }
+    std::ranges::copy_if(fit.held, std::back_inserter(fit.started),
+                         [&](const Id &song) { return std::ranges::find(asked, song) != asked.end(); });
+    return fit;
 }
 
 std::vector<QueueEntry> queueAfterHistory(const std::vector<QueueEntry> &history, const std::vector<QueueEntry> &shown,
