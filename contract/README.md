@@ -446,6 +446,7 @@ Como na Sala, o C++ manda o estado pronto para desenhar, e a página só mostra 
 | `setAskFirst` | Aprovar antes (`true`) ou aplicar direto (`false`), a partir do próximo pedido | `on` |
 | `send` | Envia um pedido | `request`, em partes: texto, música (`id`) ou troca (`fromId` e `toId`). Os ids são de lugares na fila, e são eles que contam. `name` é só o que a pessoa viu |
 | `sendAgain` | Repete um pedido em `conflict` ou `failed`, sobre o projeto de agora | `turnId` |
+| `applyRest` | Aplica o que ainda pode mudar de um pedido em `conflict`, sem chamar a IA. Só quando `problem.actions` traz `applyRest`. Pode terminar em conflito de novo | `turnId` |
 | `stop` | Para e descarta o que ainda não entrou no projeto | `turnId` |
 | `accept` | Aplica a proposta. É recusado se ela já não for a atual | `proposalId` |
 | `decline` | Descarta a proposta ou o pedido em conflito | `turnId` |
@@ -469,6 +470,9 @@ Como na Sala, o C++ manda o estado pronto para desenhar, e a página só mostra 
 - **Agente:** com `ready: false` e sem `problem`, ainda está sendo conferido. `agent` falta até a pessoa escolher.
 - **Situação do pedido:** está em `state`, e cada valor é explicado em `ChatTurnState`. `proposed` também acontece sem “aprovar antes”, quando algo precisa ser confirmado, e `question` diz por quê.
 - **Conflito:** um pedido em `conflict` não bloqueia o próximo. Se a pessoa enviar outro, ele é descartado junto e passa a `declined`. Já uma proposta aberta bloqueia, com o motivo em `blocked`.
+- **Prazo para responder:** `timeLeft` traz os segundos que faltam, só em `proposed`. Quem implementa o chat conta o prazo e o envia de 1 a 120, sempre inteiro e arredondado para cima: com 0,2 s restantes, vai 1. O 0 é recusado pelo esquema, porque nesse ponto o pedido já é `expired`. A página só mostra o número: não conta nem decide que venceu.
+- **Proposta expirada:** em `expired`, nada entrou e `changes` vem vazio. `movedOn` só existe nesse estado e diz se a música avançou durante a espera, para a página escolher a explicação.
+- **Músicas que já começaram:** `started` só existe em `conflict` e lista, na ordem de mostrar, as músicas que o pedido não pode mais mudar. O `id` separa duas de mesmo nome. Se ainda dá para aplicar uma parte, `problem.actions` traz `applyRest`, e `changes` traz só essa parte. O resto em si fica no C++. Sem `started`, a causa foi outra, como uma mudança da pessoa.
 - **O que mudou:** `changes` traz o que mudaria (`proposed`, `conflict`) ou o que mudou (`done`, `undone`). Nos outros estados, traz o que ficou apesar de parar, recusar ou falhar. Vazio, nada ficou.
 - **Desfazer o pedido:** `undo` só vale enquanto o pedido for o último passo do projeto. Depois de qualquer outra edição, ele é recusado, e `undoBlocked` traz o motivo.
 - **Problemas:** `text` e `hint` são os textos da ponte dos agentes, e `actions`, os botões. Um projeto trocado no meio do pedido é um `failed`.

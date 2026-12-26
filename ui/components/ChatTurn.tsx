@@ -1,7 +1,7 @@
-import { ArrowRight, Ban, Check, Clock, LoaderCircle, MessageCircleQuestionMark, TriangleAlert, Undo2, type LucideIcon } from 'lucide-react'
-import { memo } from 'react'
+import { ArrowRight, Ban, Check, Clock, Hourglass, LoaderCircle, MessageCircleQuestionMark, TriangleAlert, Undo2, type LucideIcon } from 'lucide-react'
+import { memo, useId, type ReactNode } from 'react'
 import type { ChatAct } from '../chat/state'
-import { outcome, pieceText } from '../chat/texts'
+import { conflictTexts, isShort, outcome, pieceText, timeSpoken, timeText } from '../chat/texts'
 import type { ChatOperation, ChatProblemAction, ChatTurn as Turn } from '../contract.generated'
 import { Button } from './Button'
 import { IconButton } from './IconButton'
@@ -28,8 +28,28 @@ export function ChatLine({ icon: Icon, look, children }: { icon: LucideIcon, loo
   </p>
 }
 
+/**
+ * The time to answer that came from the app. A reader can look for it, and never hears it by itself. In a `row`, it keeps
+ * the place of the hourglass and of the longest time, so what comes after it never moves.
+ */
+export function TimeLeft({ seconds, row = false }: { seconds: number, row?: boolean }) {
+  const short = isShort(seconds)
+  return <span role="timer" aria-live="off" aria-label={`Tempo para responder, ${timeSpoken(seconds)}`}
+    className="inline-flex items-center gap-1 whitespace-nowrap text-foreground">
+    {row && <span className="text-sm">Tempo para responder</span>}
+    <span className={'inline-flex items-center gap-1 [&_svg]:size-4 ' + (short ? 'text-warning' : '')}>
+      {(row || short) && <span className="inline-flex size-4">{short && <Hourglass />}</span>}
+      <span className={'text-right font-mono text-base font-semibold ' + (row ? 'min-w-[4ch]' : '')}>{timeText(seconds)}</span>
+    </span>
+  </span>
+}
+
 const names: Record<ChatProblemAction, string> = {
   sendAgain: 'Enviar de novo', applyRest: 'Aplicar o resto', checkAgents: 'Verificar de novo', switchAgent: 'Trocar de agente', newConversation: 'Conversa nova',
+}
+
+function Titled({ id, title, children }: { id: string, title: string, children: ReactNode }) {
+  return <div className="flex flex-col gap-1 pl-6"><p id={id} className="text-sm font-semibold">{title}</p>{children}</div>
 }
 
 /**
@@ -39,16 +59,20 @@ const names: Record<ChatProblemAction, string> = {
 export const ChatTurn = memo(function ChatTurn({ turn, last, act, onSwitch }: {
   turn: Turn, last: boolean, day: string, act: ChatAct, onSwitch: () => void
 }) {
-  const { id: turnId, request, state, answer, changes, heard, proposalId, undoBlocked, problem, retrying } = turn
+  const { id: turnId, request, state, answer, changes, heard, proposalId, undoBlocked, problem, retrying, timeLeft } = turn
+  const id = useId()
   const [icon, look] = state === 'working' && retrying ? [TriangleAlert, 'text-warning'] : looks[state]
   const told = outcome(turn)
   const solve: Record<ChatProblemAction, ChatOperation | undefined> = {
-    sendAgain: { kind: 'sendAgain', turnId }, applyRest: undefined, checkAgents: { kind: 'checkAgents' }, switchAgent: undefined,
+    sendAgain: { kind: 'sendAgain', turnId }, applyRest: { kind: 'applyRest', turnId }, checkAgents: { kind: 'checkAgents' }, switchAgent: undefined,
     newConversation: { kind: 'newConversation' },
   }
   const hasFoot = state === 'proposed' || state === 'done' && changes.length > 0 || last && !!problem?.actions.length
-  const decline = { kind: 'decline', turnId } as const
-  const list = state !== 'undone' && changes.length > 0 && <ul aria-label="Mudanças"
+  const started = state === 'conflict' && turn.started?.length ? turn.started : undefined
+  const canApply = !!problem?.actions.includes('applyRest')
+  // What applies without the AI comes first, whatever the order they came in.
+  const actions = [...problem?.actions ?? []].sort((a, b) => Number(b === 'applyRest') - Number(a === 'applyRest'))
+  const list = state !== 'undone' && state !== 'expired' && changes.length > 0 && <ul {...started ? { 'aria-labelledby': id + 'rest' } : { 'aria-label': 'Mudanças' }}
     className={'flex list-none flex-col gap-1 ' + (state === 'proposed' ? '' : 'ml-2 border-l border-cli-line pl-3')}>
     {changes.map(({ what, before, after }, i) => <li key={i} className="flex flex-wrap items-center gap-x-2">
       <span className="min-w-0 wrap-anywhere">{what}</span>
@@ -58,20 +82,25 @@ export const ChatTurn = memo(function ChatTurn({ turn, last, act, onSwitch }: {
     </li>)}
   </ul>
   const foot = hasFoot && <div className={'flex flex-wrap items-center gap-2 ' + (state === 'proposed' ? '' : 'pl-6')}>
+    {started && <p className="text-sm text-cli-muted wrap-anywhere">
+      {canApply && <><span id={id + 'applyRest'}>{conflictTexts.applyRest}</span>{' '}</>}
+      <span id={id + 'sendAgain'}>{conflictTexts.sendAgain}</span>
+    </p>}
     {heard && state !== 'undone' && <span className="min-w-0 text-sm text-cli-muted wrap-anywhere">{heard}</span>}
-    <div className="flex flex-wrap gap-2">
+    {state === 'proposed' && timeLeft !== undefined && <TimeLeft seconds={timeLeft} row />}
+    <div className={'flex flex-wrap gap-2 ' + (started ? 'w-full max-[360px]:flex-col' : '')}>
       {state === 'proposed' && proposalId && <>
         <Button variant="cli" onClick={() => act({ kind: 'accept', proposalId })}>Aceitar</Button>
-        <Button variant="cliOutline" onClick={() => act(decline)}>Recusar</Button>
+        <Button variant="cliOutline" onClick={() => act({ kind: 'decline', turnId })}>Recusar</Button>
       </>}
       {state === 'done' && changes.length > 0 && <IconButton icon={Undo2} name="Desfazer pedido" variant="cliOutline" blocked={undoBlocked}
         onClick={() => act({ kind: 'undo', turnId })} />}
-      {last && problem?.actions.map(action => <Button key={action} variant="cliOutline" onClick={() => {
+      {last && actions.map(action => <Button key={action} variant={action === 'applyRest' ? 'cli' : 'cliOutline'}
+        aria-describedby={started && (action === 'applyRest' || action === 'sendAgain') ? id + action : undefined} onClick={() => {
         const operation = solve[action]
         if (operation) void act(operation)
         else onSwitch()
-      }}>{state === 'conflict' && action === 'sendAgain' ? 'Refazer pedido' : names[action]}</Button>)}
-      {last && state === 'conflict' && <Button variant="cliOutline" onClick={() => act(decline)}>Descartar</Button>}
+      }}>{names[action]}</Button>)}
     </div>
   </div>
   return <article data-slot="chat-turn" className="flex flex-col gap-1">
@@ -88,6 +117,15 @@ export const ChatTurn = memo(function ChatTurn({ turn, last, act, onSwitch }: {
     {state === 'proposed' ? <div className="flex flex-col gap-2 rounded-sm border border-cli-border bg-cli-surface px-3 py-2">
       {told && <ChatLine icon={icon} look={look}>{told}</ChatLine>}
       {list}
+      {foot}
+    </div> : started ? <div className="flex flex-col gap-2">
+      <ChatLine icon={icon} look={look}>{told!}</ChatLine>
+      <Titled id={id + 'started'} title={conflictTexts.started}>
+        <ul aria-labelledby={id + 'started'} className="ml-2 flex list-none flex-col gap-1 border-l border-cli-line pl-3">
+          {started.map(({ id, name }) => <li key={id} className="wrap-anywhere">{name}</li>)}
+        </ul>
+      </Titled>
+      {canApply ? <Titled id={id + 'rest'} title={conflictTexts.rest}>{list}</Titled> : <p className="pl-6">{conflictTexts.nothing}</p>}
       {foot}
     </div> : <>
       {told && <ChatLine icon={icon} look={look}>{told}</ChatLine>}

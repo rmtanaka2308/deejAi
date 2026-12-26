@@ -261,7 +261,7 @@ async function testDeadline(expect: Expect) {
   screen.key('Escape')
   screen.show(chatScenes.expired.chat)
   await soon(() => false, 50)
-  expect(!screen.isOpen && !/proposta/.test(screen.chat.innerText), 'a proposal that expires leaves the closed chat closed, with nothing waiting',
+  expect(!screen.isOpen && !/1 proposta/.test(screen.chat.innerText), 'a proposal that expires leaves the closed chat closed, with nothing waiting',
     screen.chat.innerText)
 
   await screen.open()

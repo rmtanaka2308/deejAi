@@ -8,7 +8,7 @@ import type { RoomState } from '../room/state'
 import { Button } from './Button'
 import { ChatField } from './ChatField'
 import { ChatSettings, ChatSetup } from './ChatSetup'
-import { ChatLine, ChatTurn } from './ChatTurn'
+import { ChatLine, ChatTurn, TimeLeft } from './ChatTurn'
 import { IconButton } from './IconButton'
 import './theme.css'
 
@@ -69,6 +69,7 @@ const Chat = memo(function Chat({ chat, options, act, opened, day }: {
     event.preventDefault()
     event.dataTransfer.dropEffect = 'none'
   }
+  const timeLeft = turns.at(-1)?.state === 'proposed' ? turns.at(-1)?.timeLeft : undefined
   const waiting = !open && pending(chat)
   const waitingTone = turns.at(-1)?.state === 'conflict' || turns.at(-1)?.state === 'failed' ? 'text-warning' : 'text-cli-accent'
   const offersNew = turns.at(-1)?.problem?.actions.includes('newConversation')
@@ -80,7 +81,8 @@ const Chat = memo(function Chat({ chat, options, act, opened, day }: {
           <Terminal className="text-cli-accent" />Assistente IA
           {open ? <ChevronDown className="text-cli-muted" /> : <ChevronUp className="text-cli-muted" />}</Button>
         {waiting ? <strong className={'flex min-w-0 items-center gap-2 text-sm font-semibold wrap-anywhere ' + waitingTone}>
-          <span aria-hidden="true">●</span>{waiting}</strong>
+          <span aria-hidden="true">●</span>{waiting}{timeLeft !== undefined && ' ·'}
+          {timeLeft !== undefined && <TimeLeft seconds={timeLeft} />}</strong>
           : agent && <span className={'min-w-0 text-sm text-cli-muted wrap-anywhere ' + (open ? 'flex-1' : '')}>
             {agentNames[agent]}
             {!open && <span className="max-[540px]:hidden"> · {askFirst ? 'Aprovar antes' : 'Aplicar direto'}</span>}</span>}

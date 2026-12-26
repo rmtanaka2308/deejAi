@@ -697,6 +697,8 @@ const char *problemAction(chat::Problem::Action action)
     {
     case Action::SendAgain:
         return "sendAgain";
+    case Action::ApplyRest:
+        return "applyRest";
     case Action::CheckAgents:
         return "checkAgents";
     case Action::SwitchAgent:
@@ -723,6 +725,8 @@ const char *turnState(chat::Turn::State state)
         return "stopped";
     case State::Declined:
         return "declined";
+    case State::Expired:
+        return "expired";
     case State::Conflict:
         return "conflict";
     case State::Failed:
@@ -790,6 +794,19 @@ Json encodeTurn(const chat::Turn &turn)
                   {"changes", std::move(changes)}};
     addText(result, "activity", turn.activity);
     addText(result, "proposalId", turn.proposal);
+    // Each of these belongs to one state, even if the chat did not clean it.
+    using State = chat::Turn::State;
+    if (turn.state == State::Proposed && turn.timeLeft)
+        result.emplace("timeLeft", *turn.timeLeft);
+    if (turn.state == State::Expired)
+        result.emplace("movedOn", turn.movedOn);
+    if (turn.state == State::Conflict && !turn.started.empty())
+    {
+        Array started;
+        for (const auto &song : turn.started)
+            started.push_back(Object{{"id", song.id}, {"name", song.name}});
+        result.emplace("started", std::move(started));
+    }
     addText(result, "question", turn.question);
     addText(result, "heard", turn.heard);
     if (turn.retrying)
@@ -864,6 +881,8 @@ std::optional<CommandError> actOnChat(chat::Control &chat, const Json &action)
     }
     if (kind == "sendAgain")
         return chat.sendAgain(action["turnId"].str());
+    if (kind == "applyRest")
+        return chat.applyRest(action["turnId"].str());
     if (kind == "stop")
         return chat.stop(action["turnId"].str());
     if (kind == "accept")
