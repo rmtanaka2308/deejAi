@@ -1,5 +1,6 @@
 #pragma once
 
+#include "Chat.h"
 #include <functional>
 #include <juce_data_structures/juce_data_structures.h>
 
@@ -20,6 +21,11 @@ class Preferences
     // Each one keeps the other. They reach the file a little after the last change, or when this is destroyed.
     void setVolumeDb(double volumeDb);
     void setMuted(bool muted);
+
+    // An agent that this version does not know is as if the person had not chosen.
+    chat::Preferences chat() const;
+    // It never touches the volume, and reaches the file like it.
+    void setChat(const chat::Preferences &chosen);
 
     // Calls it now and after every change, until another one takes its place. An empty one only stops the calls.
     void applyVolumeTo(ApplyVolume apply);
