@@ -325,8 +325,8 @@ std::vector<Command> randomEqGroup(std::mt19937_64 &rng, std::uint64_t seed, std
 
 Command randomCommand(std::mt19937_64 &rng, std::uint64_t seed, std::uint64_t &idCounter, const ProjectSnapshot &snap)
 {
-    std::uniform_int_distribution<int> opDist(0, 47);
-    const int op = opDist(rng);
+    // Not std::uniform_int_distribution, which gives other numbers in each standard library.
+    const auto op = rng() % 48;
     const auto nextId = [&]() { return deterministicUuid(seed, idCounter); };
 
     const auto perturbNear = [&](double base, double minVal, double maxVal) {
@@ -362,20 +362,17 @@ Command randomCommand(std::mt19937_64 &rng, std::uint64_t seed, std::uint64_t &i
     const auto pickTrack = [&]() -> Id {
         if (snap.tracks.empty())
             return nextId();
-        std::uniform_int_distribution<std::size_t> d(0, snap.tracks.size() - 1);
-        return snap.tracks[d(rng)].id;
+        return snap.tracks[rng() % snap.tracks.size()].id;
     };
     const auto pickBus = [&]() -> Id {
         if (snap.buses.empty())
             return nextId();
-        std::uniform_int_distribution<std::size_t> d(0, snap.buses.size() - 1);
-        return snap.buses[d(rng)].id;
+        return snap.buses[rng() % snap.buses.size()].id;
     };
     const auto pickMedia = [&]() -> Id {
         if (snap.media.empty())
             return nextId();
-        std::uniform_int_distribution<std::size_t> d(0, snap.media.size() - 1);
-        return snap.media[d(rng)].id;
+        return snap.media[rng() % snap.media.size()].id;
     };
     const auto pickEffectOwner = [&]() -> Id {
         std::vector<Id> owners{std::string(kMasterOutputId)};
@@ -383,8 +380,7 @@ Command randomCommand(std::mt19937_64 &rng, std::uint64_t seed, std::uint64_t &i
             owners.push_back(t.id);
         for (const auto &b : snap.buses)
             owners.push_back(b.id);
-        std::uniform_int_distribution<std::size_t> d(0, owners.size() - 1);
-        return owners[d(rng)];
+        return owners[rng() % owners.size()];
     };
     // The effect is sometimes of another channel or not an EQ, and must then be refused.
     const auto randomParam = [&](const Id &targetId) -> std::string {
@@ -419,15 +415,13 @@ Command randomCommand(std::mt19937_64 &rng, std::uint64_t seed, std::uint64_t &i
             ch.push_back(b.id);
         if (ch.empty())
             return nextId();
-        std::uniform_int_distribution<std::size_t> d(0, ch.size() - 1);
-        return ch[d(rng)];
+        return ch[rng() % ch.size()];
     };
     const auto clips = collectAllClipIds(snap);
     const auto pickClip = [&]() -> Id {
         if (clips.empty())
             return nextId();
-        std::uniform_int_distribution<std::size_t> d(0, clips.size() - 1);
-        return clips[d(rng)];
+        return clips[rng() % clips.size()];
     };
     // Sometimes the id of something else, which must be refused.
     const auto pickEntry = [&]() -> Id {
@@ -709,6 +703,46 @@ Command randomCommand(std::mt19937_64 &rng, std::uint64_t seed, std::uint64_t &i
         // Near-zero volume perturbation around 0.0 or 0.1.
         return SetVolumeCommand{std::string(kMasterOutputId), (rng() % 2 == 0) ? 1e-16 : std::nextafter(0.1, 1.0)};
     }
+}
+
+// Commands whose effect goes beyond the object that they name, or that need two entries in the queue. Random ones
+// seldom find such an object. Nothing when the project has none.
+std::optional<Command> commandThatReachesFurther(std::mt19937_64 &rng, std::uint64_t seed, std::uint64_t &idCounter,
+                                                 const ProjectSnapshot &snap)
+{
+    std::vector<Command> found;
+    switch (rng() % 4)
+    {
+    case 0:
+        for (const auto &[owner, id] : collectAllEffects(snap))
+            if (hasCurve(snap, id))
+                found.emplace_back(RemoveEffectCommand{owner, id});
+        break;
+    case 1:
+        for (const auto &entry : snap.queue)
+            if (entry.clipId)
+                found.emplace_back(DeleteClipCommand{*entry.clipId});
+        for (const auto &transition : snap.transitions)
+            found.emplace_back(DeleteClipCommand{transition.toClipId});
+        break;
+    case 2:
+        for (const auto &transition : snap.transitions)
+            for (const auto &track : snap.tracks)
+                for (const auto &clip : track.clips)
+                    if (clip.id == transition.fromClipId)
+                        if (const auto beats =
+                                samplesToBeats(heardRange(clip).length(), snap.sampleRate, snap.tempo.bpm))
+                            found.emplace_back(SplitClipCommand{clip.id, deterministicUuid(seed, idCounter),
+                                                                clip.startBeat + *beats * 0.5});
+        break;
+    default:
+        for (std::size_t i = 1; i < snap.queue.size(); ++i)
+            found.emplace_back(MoveInQueueCommand{snap.queue[i - 1].id, snap.queue[i].id});
+        if (found.empty())
+            return AddToQueueCommand{deterministicUuid(seed, idCounter), "a.mp3"};
+        break;
+    }
+    return found.empty() ? std::nullopt : std::optional(found[rng() % found.size()]);
 }
 
 // The reference for two sides that edit at the same time: the project as a plain list of objects, each one a text. The
@@ -1058,7 +1092,9 @@ TEST_CASE("Randomized command sequences round-trip through undo and redo", "[com
             {
                 const auto revBefore = bus.revision();
                 const bool hadRedo = bus.canRedo();
-                const auto cmd = randomCommand(rng, seed, idCounter, before);
+                const auto further =
+                    rng() % 6 == 0 ? commandThatReachesFurther(rng, seed, idCounter, before) : std::nullopt;
+                const auto cmd = further ? *further : randomCommand(rng, seed, idCounter, before);
                 const auto res = bus.execute(cmd);
                 const auto after = bus.snapshot();
                 if (!res.ok)
@@ -1214,7 +1250,7 @@ TEST_CASE("Random automatic steps never cost the person an undo or a redo", "[co
                 edits.back().after = current;
         };
 
-        for (int step = 0; step < 500; ++step)
+        for (int step = 0; step < 750; ++step)
         {
             INFO("step=" << step << " done=" << done << " edits=" << edits.size());
             const auto revision = bus.revision();
@@ -1420,26 +1456,91 @@ TEST_CASE("Random edits of the person and of a request either conflict or are al
                 if (ai.bus->execute(command).ok && ai.bus->revision() != revision)
                     commands.push_back(command);
             };
-            for (auto left = 1 + rng() % 4; left > 0; --left)
-                ask(randomEdit(*ai.bus, aiKind));
-            const auto master = origin.master.volumeDb;
-            const bool cameBack = rng() % 4 == 0;
-            // Leaves no trace in the draft, but applying it takes back what the person did to the same volume.
-            if (cameBack)
-                for (const auto change : {-1.0, 0.0})
-                    ask(SetVolumeCommand{Id{kMasterOutputId}, master + change});
-
-            for (auto left = 1 + rng() % 4; left > 0; --left)
+            // Random edits seldom meet in these ways, so in some rounds each side does only what it takes.
+            std::vector<Command> meeting;
+            const auto scene = rng() % 16;
+            if (const auto &queue = origin.queue; scene < 2 && queue.size() > 2)
             {
-                const auto kind = rng() % 6;
-                if (kind > 1)
-                    (void)bus.execute(randomEdit(bus, personKind));
-                else if (bus.undo().ok && kind == 1)
-                    REQUIRE(bus.redo().ok);
+                // Three places, in their order.
+                const auto count = queue.size();
+                const auto i = rng() % (count - 2), j = i + 1 + rng() % (count - 2 - i),
+                           k = j + 1 + rng() % (count - 1 - j);
+                const auto justBefore = [&](std::size_t place) {
+                    return place == 0 ? std::nullopt : std::optional(queue[place - 1].id);
+                };
+                // The app brings a song to the front, where the held ones are, and the AI puts another one before the
+                // place that it had.
+                if (scene == 0)
+                    meeting = {MoveInQueueCommand{queue[j].id, std::nullopt, queue[j].fixed},
+                               MoveInQueueCommand{queue[k].id, justBefore(j)}};
+                // Both move the same song to the same side, and the AI moves it further.
+                else if (rng() % 2 == 0)
+                    meeting = {MoveInQueueCommand{queue[k].id, justBefore(j)},
+                               MoveInQueueCommand{queue[k].id, justBefore(i)}};
+                else
+                    meeting = {MoveInQueueCommand{queue[i].id, queue[j].id},
+                               MoveInQueueCommand{queue[i].id, queue[k].id}};
             }
+            else if (scene < 5 && !queue.empty())
+            {
+                // The app links a song that the AI moves, links or takes out. First which of the four changes it is,
+                // because few songs may have some of them.
+                const auto change = rng() % 4;
+                std::vector<LinkQueueEntryCommand> choices;
+                for (const auto &entry : queue)
+                {
+                    const bool isRead = entry.mediaId.has_value(), isInMix = entry.clipId.has_value();
+                    if (change == 3 && isInMix)
+                        choices.push_back({entry.id, *entry.mediaId});
+                    if (change == 3 || isRead != (change > 0) || isInMix != (change > 1))
+                        continue;
+                    for (const auto &track : origin.tracks)
+                        for (const auto &clip : track.clips)
+                            if ((!isRead || clip.mediaId == *entry.mediaId) &&
+                                std::none_of(queue.begin(), queue.end(),
+                                             [&](const QueueEntry &other) { return other.clipId == clip.id; }))
+                                choices.push_back({entry.id, clip.mediaId, clip.id});
+                }
+                if (!choices.empty())
+                {
+                    const auto link = choices[rng() % choices.size()];
+                    shared = link.entryId;
+                    meeting = {link, randomEdit(*ai.bus, std::array{2, 2, 6, 7}[rng() % 4])};
+                }
+            }
+            else if (const auto clips = collectAllClipIds(origin); scene == 5 && !clips.empty())
+                // The person changes the tempo, and the AI something that is placed in beats.
+                meeting = {SetProjectTempoCommand{origin.tempo.bpm < 120 ? 140.0 : 90.0},
+                           MoveClipCommand{clips[rng() % clips.size()], origin.tracks[rng() % origin.tracks.size()].id,
+                                           100.0 + static_cast<double>(rng() % 64)}};
+            if (!meeting.empty())
+            {
+                (void)bus.execute(meeting[0]);
+                ask(meeting[1]);
+            }
+            else
+            {
+                for (auto left = 1 + rng() % 4; left > 0; --left)
+                    ask(randomEdit(*ai.bus, aiKind));
+                const auto master = origin.master.volumeDb;
+                const bool cameBack = rng() % 4 == 0;
+                // Leaves no trace in the draft, but applying it takes back what the person did to the same volume.
+                if (cameBack)
+                    for (const auto change : {-1.0, 0.0})
+                        ask(SetVolumeCommand{Id{kMasterOutputId}, master + change});
 
-            if (cameBack && rng() % 2 == 0)
-                (void)bus.execute(SetVolumeCommand{Id{kMasterOutputId}, master - 3});
+                for (auto left = 1 + rng() % 4; left > 0; --left)
+                {
+                    const auto kind = rng() % 6;
+                    if (kind > 1)
+                        (void)bus.execute(randomEdit(bus, personKind));
+                    else if (bus.undo().ok && kind == 1)
+                        REQUIRE(bus.redo().ok);
+                }
+
+                if (cameBack && rng() % 2 == 0)
+                    (void)bus.execute(SetVolumeCommand{Id{kMasterOutputId}, master - 3});
+            }
 
             const auto current = bus.snapshot(), draft = ai.bus->snapshot();
             const auto applied = CommandBus::fromSnapshot(current);
