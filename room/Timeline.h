@@ -76,6 +76,8 @@ Moment momentAt(std::int64_t now, bool playing, int sampleRate);
 
 // Whether two songs change on the beat. The record of any other change says nothing that is heard.
 bool isOnBeat(const std::optional<Transition> &record);
+// The same for the change into a song of a mix, where a Crossfade may be one that the person chose or the one of 3 s.
+bool isOnBeat(const Timeline &timeline, std::size_t index);
 // Where the song before this one starts to leave. In a Fade it falls before this one enters.
 std::int64_t changeStart(const Timeline &timeline, std::size_t index);
 // How many songs are heard up to this sample, with the one whose change already started.
@@ -85,7 +87,7 @@ std::size_t settledSongs(const Timeline &timeline, const Moment &moment);
 // Where the fade at the end of a song starts, or its end when there is none.
 std::int64_t fadeOutStart(const Timeline &timeline, const PlacedSong &song);
 // Whether the last settled song already falls alone, or is about to, because no other one was ready. Then the fall goes
-// on to its end: the volume that is heard cannot come back up when a file arrives.
+// on to its end: the volume that is heard cannot come back up when a file arrives. The short fade of a cut is no fall.
 bool isFalling(const Timeline &timeline, std::size_t settled, const Moment &moment);
 // How many songs, from the first, are the same in the two.
 std::size_t sameStart(const Timeline &a, const Timeline &b, std::size_t limit);
@@ -93,6 +95,8 @@ std::size_t sameStart(const Timeline &a, const Timeline &b, std::size_t limit);
 // Where the music of a song ends, in samples of its file. Absent while nobody knows, and then it is the end of the
 // file.
 using MusicEnd = std::function<std::optional<std::int64_t>(const PlacedSong &)>;
+// The transition that the person chose between two songs in a row of the mix (ADR 0013). Absent while the app chooses.
+using ChoiceOf = std::function<std::optional<ChosenTransition>(const PlacedSong &from, const PlacedSong &to)>;
 
 // For changes on the beat. Without `changes`, every song keeps its speed and its curves, and the changes last 3 s.
 struct Guide
@@ -107,6 +111,9 @@ struct Guide
     bool isMoreComing = false;
     // What isFalling() said of the mix before this.
     bool isFalling = false;
+    // Without it the app chooses every change. The song that leaves early never asks: its change must come soon, and
+    // the choice was made for the end of the song.
+    ChoiceOf choice{};
 };
 // The change into the first song that is not settled, when it can be on the beat.
 struct NextChange

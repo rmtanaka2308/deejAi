@@ -13,10 +13,14 @@ target_link_libraries(deejai_project_saver PUBLIC core storage)
 # Alone, so its tests do not open the window.
 add_library(deejai_preferences STATIC Preferences.cpp)
 target_include_directories(deejai_preferences PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}")
-target_link_libraries(deejai_preferences PUBLIC deejai_juce_base PRIVATE core)
+target_link_libraries(deejai_preferences PUBLIC chat deejai_juce_base PRIVATE core)
+# Without the window nor a real agent, so its tests need neither.
+add_library(deejai_chat_host STATIC ChatHost.cpp)
+target_include_directories(deejai_chat_host PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}")
+target_link_libraries(deejai_chat_host PUBLIC bridge_host chat contract core mcp room)
 add_library(deejai_app_session STATIC App.cpp)
 target_link_libraries(deejai_app_session PUBLIC core contract storage room deejai_media audio deejai_web_page
-    deejai_song_files deejai_project_saver deejai_preferences)
+    deejai_song_files deejai_project_saver deejai_preferences deejai_chat_host)
 
 # The app looks for the model in its own folder. vcpkg puts onnxruntime.dll there too, because the app imports it.
 function(deejai_add_app target name source page)
@@ -63,6 +67,15 @@ if(BUILD_TESTING)
     target_link_libraries(preferences_tests PRIVATE deejai_preferences audio deejai_tracktion Catch2::Catch2WithMain)
     add_test(NAME app.preferences COMMAND preferences_tests)
     set_tests_properties(app.preferences PROPERTIES TIMEOUT 60)
+
+    add_executable(chat_host_tests tests/ChatHostTests.cpp)
+    # The false agent of the tests of the chat, and the client of the ones of the server.
+    target_include_directories(chat_host_tests PRIVATE "${PROJECT_SOURCE_DIR}/chat/tests"
+        "${PROJECT_SOURCE_DIR}/mcp/tests")
+    target_link_libraries(chat_host_tests PRIVATE deejai_chat_host mix deejai_juce_events_headless
+        Catch2::Catch2WithMain)
+    add_test(NAME app.chat COMMAND chat_host_tests "[chat_host]")
+    set_tests_properties(app.chat PROPERTIES TIMEOUT 60)
 
     # The same app, with a page that tests it.
     deejai_add_app(deejai_self_test deejAi-self-test tests/SelfTest.cpp ui_self_test_assets)

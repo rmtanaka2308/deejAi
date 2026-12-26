@@ -16,7 +16,11 @@
 #include "WavWriter.h"
 #include <algorithm>
 #include <cmath>
+#include <functional>
 #include <iostream>
+#include <memory>
+#include <string>
+#include <utility>
 #include <variant>
 
 namespace
@@ -76,6 +80,62 @@ class Trace
     double startedAt = 0, lastAt = 0;
     juce::String lastStep = "inicio";
     int commandPage = -1, jobPage = -1;
+};
+
+// In the place of the agent of the person, who pays for the real one. It is always ready and answers any text.
+class FalseAgent final : public deejai::agent::AgentLink
+{
+  public:
+    void onEvent(EventCallback callback) override
+    {
+        tell = std::move(callback);
+    }
+    void status(deejai::agent::AgentKind kind, StatusDone done) override
+    {
+        later([kind, done = std::move(done)] { done({kind, true, true, {}}); });
+    }
+    void start(deejai::agent::AgentKind, const deejai::agent::McpTarget &, Done done) override
+    {
+        later([this, done = std::move(done)] {
+            open = true;
+            done({});
+        });
+    }
+    void prompt(const std::string &, Done done) override
+    {
+        const auto answer = "Resposta " + std::to_string(++answers);
+        later([done = std::move(done)] { done({}); });
+        later([this, answer] { tell(deejai::agent::TextDelta{answer}); });
+        later([this] { tell(deejai::agent::TextDelta{" do agente falso."}); });
+        later([this, answer] { tell(deejai::agent::TurnCompleted{answer + " do agente falso."}); });
+    }
+    void interrupt(Done done) override
+    {
+        later([done = std::move(done)] { done({}); });
+    }
+    void stop(Done done) override
+    {
+        later([this, done = std::move(done)] {
+            if (std::exchange(open, false))
+                tell(deejai::agent::SessionEnded{});
+            done({});
+        });
+    }
+
+  private:
+    // Never before the call returns, and never after this is gone, as the real one.
+    void later(std::function<void()> work) const
+    {
+        juce::MessageManager::callAsync([work = std::move(work), here = std::weak_ptr(alive)] {
+            if (!here.expired())
+                work();
+        });
+    }
+
+    const std::shared_ptr<bool> alive = std::make_shared<bool>(true);
+    EventCallback tell = [](const deejai::agent::Event &) {};
+    bool open = false;
+    int answers = 0;
 };
 
 class SelfTest final : public deejai::App, private juce::Timer
@@ -590,6 +650,11 @@ class SelfTest final : public deejai::App, private juce::Timer
     juce::File profileFolder() const override
     {
         return profile.folder;
+    }
+
+    std::unique_ptr<deejai::agent::AgentLink> createAgentLink() override
+    {
+        return std::make_unique<FalseAgent>();
     }
 
     // Never the one of the person who runs the test.

@@ -1,5 +1,7 @@
 #pragma once
 
+#include "AgentLink.h"
+#include "ChatHost.h"
 #include "CommandBridge.h"
 #include "PlaybackSession.h"
 #include "Preferences.h"
@@ -75,6 +77,8 @@ class App : public juce::JUCEApplication, private juce::AsyncUpdater
     // What the person chose for the app itself, such as the volume.
     virtual juce::File preferencesFile() const;
     virtual void reportMissingWebView();
+    // Who the chat with the AI talks to. Without one, the page shows no chat.
+    virtual std::unique_ptr<agent::AgentLink> createAgentLink();
     // Answers one request of the page. The answer may arrive later, while the file picker is open.
     virtual void answer(const std::string &request, std::function<void(const juce::String &)> done);
     virtual void publishChange(AppBrowser &target, std::uint64_t revision, const juce::String &text);
@@ -116,6 +120,7 @@ class App : public juce::JUCEApplication, private juce::AsyncUpdater
     void startStretches();
     void startJobManager();
     void startRoom();
+    void startChat();
     void updateRoom();
     // The X of the window, Alt+F4 and the taskbar. When Windows shuts down, JUCE calls systemRequestedQuit() instead,
     // which closes without asking, because Windows does not wait for an answer.
@@ -160,6 +165,8 @@ class App : public juce::JUCEApplication, private juce::AsyncUpdater
     juce::TimedCallback questionClock{[this] { lookForQuestion(); }};
     // Destroyed before the bus, so a late picker answer is dropped.
     BridgeServices services;
+    // Of the app, so what was said stays from one project to the next. It leaves each project before the Sala does.
+    std::unique_ptr<ChatHost> chat;
     std::unique_ptr<juce::FileChooser> chooser, folderChooser;
     std::unique_ptr<juce::DocumentWindow> window;
     std::unique_ptr<SongFiles> songFiles;

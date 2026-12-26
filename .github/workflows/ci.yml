@@ -56,6 +56,8 @@ jobs:
             echo "code=false" | tee -a "$GITHUB_OUTPUT"
             exit 0
           fi
+          # shellcheck source=scripts/ci-doc-paths.sh
+          source scripts/ci-doc-paths.sh
           # HEAD^1 is the base branch on a pull request's merge commit, and the previous develop on a squash merge.
           base=$(git rev-parse HEAD^1)
           code=false
@@ -68,12 +70,12 @@ jobs:
           git diff --name-only --no-renames -z "$base" HEAD > "$RUNNER_TEMP/changed"
           test -s "$RUNNER_TEMP/changed" || code=true
           while IFS= read -r -d '' file; do
-            case "$file" in
-              # The interface imports files from docs/ (design tokens), so a folder alone proves nothing.
-              # Only these formats, which no code reads, count as documentation.
-              *.md | docs/*.html | docs/*.json) docs=$((docs + 1)) ;;
-              *) others=$((others + 1)); code=true ;;
-            esac
+            if is_doc_path "$file"; then
+              docs=$((docs + 1))
+            else
+              others=$((others + 1))
+              code=true
+            fi
           done < "$RUNNER_TEMP/changed"
           # Never print file names: the runner could read one as a workflow command.
           echo "documents: $docs, other files: $others"
