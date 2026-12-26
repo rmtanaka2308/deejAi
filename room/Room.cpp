@@ -182,6 +182,12 @@ struct Room::Impl
     std::optional<NextChange> next;
     // The songs that had started at the last update, to notice when an undo takes one of them out.
     Timeline started;
+    // The first songs of the mix that was opened. Nobody here knows why each of them gives way where it does, so they
+    // stay as they were saved (ADR 0009, part 4), wherever the playback is. The end of the last one still follows the
+    // song after it. It gets shorter when the person, or a file that is not ready in time, changes one of them.
+    Timeline opened;
+    // Nothing was planned since then.
+    bool isAsOpened = true;
     State published;
 
     // The automatic order. The last calculation asked for, whose answer comes from another thread.
@@ -216,6 +222,10 @@ struct Room::Impl
         // A mix that is opened keeps its order.
         for (const auto &entry : project().queue)
             memory[entry.id].seen = memory[entry.id].arranged = true;
+        opened = timeline();
+        for (const auto &song : opened.songs)
+            if (auto &speeds = memory[song.entryId].speeds; !contains(speeds, song.clip.speed))
+                speeds.push_back(song.clip.speed);
     }
 
     // What there is now.
@@ -302,6 +312,35 @@ struct Room::Impl
     bool isQueued(const Id &entry) const
     {
         return contains(project().queue, entry, &QueueEntry::id);
+    }
+
+    // Its file did not open, or nobody knows where it is, so it only leaves the queue.
+    bool isLost(const QueueEntry &entry) const
+    {
+        const auto known = memory.find(entry.id);
+        if (known == memory.end())
+            return !entry.mediaId;
+        return known->second.gone || (!entry.mediaId && known->second.mediaId.empty() && known->second.path.empty());
+    }
+    // How many songs of the mix that was opened stay as they are with this queue.
+    std::size_t openedSongs(const std::vector<QueueEntry> &queue) const
+    {
+        const auto &songs = timeline().songs;
+        const auto limit = sameStart(opened, timeline(), opened.songs.size());
+        std::size_t count = 0;
+        for (const auto &entry : queue)
+        {
+            if (count < limit && entry.id == songs[count].entryId)
+                ++count;
+            else if (!isLost(entry))
+                break;
+        }
+        return count;
+    }
+    void keepOpened(std::size_t count)
+    {
+        if (count < opened.songs.size())
+            opened.songs.resize(count);
     }
 
     // Everything after the song that is heard, in the order in which it will play.
@@ -473,6 +512,8 @@ struct Room::Impl
     // The project is now, or is about to be, like the plan says.
     void remember(const Plan &plan)
     {
+        keepOpened(plan.kept);
+        isAsOpened = false;
         if (plan.kept > 0 && !exitOf(plan.mix, plan.kept, plan.when))
             memory[plan.mix.songs[plan.kept - 1].entryId].skip.reset();
         for (const auto &[song, ahead] : plan.late)
@@ -505,6 +546,12 @@ struct Room::Impl
     {
         const auto when = moment();
         const auto settled = settledToFollow(when);
+        // Not even the end of the last song, which an analysis would write again.
+        if (isAsOpened && !isReading() && settled == timeline().songs.size())
+        {
+            analysesChanged = false;
+            return true;
+        }
         const auto isBack = [&](const PlacedSong &song) { return isBackBeforeSkip(song, when); };
         const bool isDecided = isEndDecided(settled, when);
         const bool isBeforeEnd =
@@ -517,8 +564,7 @@ struct Room::Impl
             followed == std::pair(bus.revision(), settled))
             return true;
         for (const auto &entry : project().queue)
-            if (auto &known = memory[entry.id];
-                !entry.mediaId && known.mediaId.empty() && known.path.empty() && !std::exchange(known.gone, true))
+            if (isLost(entry) && !std::exchange(memory[entry.id].gone, true))
                 show(Notice::Tone::Error, "Retiramos " + entry.fileName +
                                               " da fila porque não sabemos onde está o arquivo. Adicione de novo.");
         const auto plan = bring(project(), project().queue, timeline(), settled, when);
@@ -550,10 +596,24 @@ struct Room::Impl
     {
         const auto &songs = timeline().songs;
         const auto settled = settledSongs(timeline(), when);
-        if (!changes.enabled() || settled < 2 || changeStart(timeline(), settled - 1) <= when.now)
-            return settled;
-        const auto &clip = songs[settled - 1].clip;
-        return changes.canPlay(clip.mediaId, clip.speed) ? settled : settled - 1;
+        const auto kept = std::max(settled, openedSongs(project().queue));
+        if (!changes.enabled())
+            return kept;
+        const auto isReady = [&](const PlacedSong &song) {
+            return changes.canPlay(song.clip.mediaId, song.clip.speed);
+        };
+        if (settled >= 2 && changeStart(timeline(), settled - 1) > when.now && !isReady(songs[settled - 1]))
+            return settled - 1;
+        // While it is paused, the file still has time.
+        if (settled < kept && playing())
+        {
+            const auto &clip = songs[settled].clip;
+            const auto start = changeStart(timeline(), settled);
+            const NextChange coming{clip.mediaId, clip.speed, start, start};
+            if (!coming.canBeOnBeat(changes, when, timeline().sampleRate))
+                return settled;
+        }
+        return kept;
     }
     // Whether the last song that is ready already falls, or ends too soon for that. A jump back gives it time again.
     bool isEndDecided(std::size_t settled, const Moment &when) const
@@ -700,7 +760,8 @@ struct Room::Impl
                 return std::ranges::find(asked->queue.begin(), end, song.entryId, &QueueEntry::id) != end;
             };
             // Some of the songs that stay may not be in the mix yet.
-            const auto mixed = std::size_t(std::ranges::count_if(timeline().songs, isKept));
+            const auto mixed =
+                std::max(std::size_t(std::ranges::count_if(timeline().songs, isKept)), openedSongs(queue));
             const auto plan = bring(project(), std::move(queue), timeline(), mixed, when);
             if (!bus.executeAutomaticGroup("Ordenar a fila", plan.commands).ok)
                 return true;
@@ -752,7 +813,8 @@ struct Room::Impl
             // Without the track, another song that was on it already took this one out.
             return std::erase_if(after.tracks, [&](const Track &track) { return track.id == placed->trackId; }) == 0;
         });
-        auto plan = bring(after, after.queue, timeline(), settledSongs(timeline(), when), when);
+        const auto keep = std::max(settledSongs(timeline(), when), openedSongs(after.queue));
+        auto plan = bring(after, after.queue, timeline(), keep, when);
         plan.commands.insert(plan.commands.begin(), edits.begin(), edits.end());
         return plan;
     }
@@ -1066,7 +1128,7 @@ struct Room::Impl
         // Only the person changes which songs play and their order. The times that the app chose are put back below,
         // and what was heard stays as it was.
         const auto settled = settledSongs(mix, when);
-        const auto kept = sameStart(mix, to, settled);
+        const auto kept = sameStart(mix, to, std::max(settled, openedSongs(queue)));
         HistoryDecision decision;
         if (kept < settled)
         {
@@ -1263,6 +1325,8 @@ struct Room::Impl
         if (moving)
             isWantedThere(song);
         remember(plan);
+        // This change is of now, so going back to before it gives the song its end again.
+        keepOpened(entering);
         // With the sound paused, this makes the engine have the edit before it plays.
         if (how == SongChange::Cut || !wasPlaying)
             if (auto error = transport.seek(start))
