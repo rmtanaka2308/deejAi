@@ -21,6 +21,7 @@
 #include <catch2/generators/catch_generators.hpp>
 #include <chrono>
 #include <cmath>
+#include <cstddef>
 #include <juce_audio_formats/juce_audio_formats.h>
 #include <map>
 #include <random>
@@ -105,6 +106,8 @@ struct Sala
     std::atomic<double> gainDb = 0;
     // Runs before each file is read, in the thread of the reading.
     std::function<void(JobContext &)> beforeReading;
+    // How many files the thread of the reading is done with.
+    std::atomic<int> filesRead = 0;
     // How many times the page would get a new state, or only the progress of a reading.
     int changes = 0, steps = 0;
     // The beat of the songs made by beat(), by name. The Sala only hears of it while `knowsBeat`, and of a file at
@@ -180,6 +183,7 @@ struct Sala
                     auto outcome = read(context);
                     if (auto *done = std::get_if<JobSuccess>(&outcome); done && constantLevels)
                         std::get<ImportResult>(done->result).gainDb = gainDb;
+                    ++filesRead;
                     return outcome;
                 };
             return prepared;
@@ -372,6 +376,19 @@ struct Sala
         }
         return true;
     }
+    // Waits for the file that is being read, if any, without a turn of the app and without a sample of sound. Reading
+    // takes real time, and the device here plays as fast as the machine renders.
+    bool waitForReading() const
+    {
+        const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(30);
+        while (filesRead < started(JobKind::ImportMedia))
+        {
+            if (std::chrono::steady_clock::now() >= deadline)
+                return false;
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+        return true;
+    }
     // Adds the files and waits until all of them can play.
     void add(const std::vector<std::string> &files, std::size_t expected)
     {
@@ -501,7 +518,7 @@ struct Sala
     {
         return std::ranges::all_of(jobs->list(), &JobStatus::finished);
     }
-    auto started(JobKind kind) const
+    std::ptrdiff_t started(JobKind kind) const
     {
         const auto all = jobs->list();
         return std::ranges::count(all, kind, &JobStatus::kind);
@@ -4219,8 +4236,12 @@ TEST_CASE("The order changes without touching a sample of the song that plays, a
         const auto more = record(sala, seconds);
         heard.insert(heard.end(), more.begin(), more.end());
     };
+    // The files are read and the order changes while the song plays, but a slow reading does not use up the song.
     for (int i = 0; i < 100 && sala.order() != "a near far"; ++i)
+    {
         listen(0.1);
+        REQUIRE(sala.waitForReading());
+    }
     REQUIRE(sala.order() == "a near far");
     // The engine finishes the edit after the call.
     listen(2);
