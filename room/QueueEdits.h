@@ -62,8 +62,9 @@ QueueEdit moveSong(const std::vector<QueueEntry> &queue, const Held &held, const
 QueueEdit removeSong(const std::vector<QueueEntry> &queue, const Held &held, const Id &song);
 
 // For DraftSession::Fit: a request that only has commands of QueueEdits, adjusted to the queue of now (ADR 0012). A
-// song that would enter before the last one of `held` goes right after it. Taking out a song that already left is
-// nothing to do. What the request does to a song of `held` stays out, and the answer says which songs these are.
+// song that would enter before the last one of `held` goes right after it, and several of them keep the order that they
+// had in the draft. Taking out a song that already left is nothing to do. What the request does to a song of `held`
+// stays out, and the answer says which songs these are.
 DraftFit refit(const std::vector<Command> &commands, const ProjectSnapshot &current, const Held &held);
 
 // Whether `ahead` went ahead of `late` because its turn came before the other one was read.

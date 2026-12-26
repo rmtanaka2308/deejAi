@@ -3628,7 +3628,15 @@ TEST_CASE("A request to the queue is adjusted to the songs that can no longer ch
         {"the song before it still plays", 1, {Move{d, a}}, "d after a", {}},
         {"the next song started", 2, {Move{d, a}}, "d after b", {}},
         {"it was asked before Play", 2, {Move{d, std::nullopt}}, "d after b", {}},
-        {"another song is about to start", 3, {Move{d, a}, Move{e, b}}, "d after c, e after c", {}},
+        {"another song is about to start", 3, {Move{d, a}, Move{e, b}}, "d after c, e after d", {}},
+        {"the later place was asked first", 2, {Move{e, b}, Move{d, a}}, "e after b, d after b", {}},
+        {"both were asked after the same song", 2, {Move{d, a}, Move{e, a}}, "d after b, e after b", {}},
+        {"another one follows the first",
+         2,
+         {Move{d, a}, Move{c, d}, Move{e, b}},
+         "d after b, c after d, e after c",
+         {}},
+        {"it took the first one back out", 2, {Move{d, a}, Remove{d}, Move{e, b}}, "d after b, no d, e after b", {}},
         {"the place is further on", 2, {Move{e, c}}, "e after c", {}},
         {"both took out the same song", 1, {Remove{gone}, Move{d, a}}, "d after a", {}},
         // These have to conflict, so they stay.
@@ -3727,6 +3735,41 @@ TEST_CASE("A song asked to be the next one is the next one of when the request e
     else
         sala.hearChange(0.5f, 0.2f, 6);
     REQUIRE(sala.now() == "b");
+}
+
+TEST_CASE("Songs asked after two songs that already started keep the order that the AI gave them", "[room][soon]")
+{
+    const bool adds = GENERATE(false, true);
+    INFO((adds ? "new in the queue" : "already in the queue"));
+    Sala sala;
+    std::vector<std::string> files{sala.song("a.wav", 0.5f, 10), sala.song("b.wav", 0.2f, 12),
+                                   sala.song("c.wav", 0.35f, 8)};
+    if (!adds)
+        for (const auto &file : {sala.song("x.wav", 0.25f, 8), sala.song("y.wav", 0.3f, 8)})
+            files.push_back(file);
+    sala.add(files, files.size());
+    sala.play();
+    Request request{sala, fitOf(sala)};
+    const auto a = request.song("a"), b = request.song("b");
+    if (adds)
+    {
+        // Once more, from the files that the project has.
+        REQUIRE_FALSE(request.put("a", a));
+        REQUIRE_FALSE(request.put("c", b));
+    }
+    else
+    {
+        REQUIRE_FALSE(request.move("x", a));
+        REQUIRE_FALSE(request.move("y", b));
+    }
+    // "b" already plays alone.
+    sala.seek(10.5);
+
+    REQUIRE(request.apply().outcome == Outcome::Applied);
+    REQUIRE(sala.kept() == (adds ? Names{"a.wav", "b.wav", "a.wav*", "c.wav*", "c.wav"}
+                                 : Names{"a.wav", "b.wav", "x.wav*", "y.wav*", "c.wav"}));
+    REQUIRE(sala.now() == "b");
+    sala.hearOnly(0.2f, 0.5);
 }
 
 TEST_CASE("When the person moved the same song as the AI, it stays where the person put it", "[room][refusal]")

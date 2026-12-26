@@ -152,6 +152,15 @@ DraftFit refit(const std::vector<Command> &commands, const ProjectSnapshot &curr
         if (find(current.queue, song.id) != current.queue.end())
             last = song.id;
     }
+    // The songs that go right after the last held one, in their order, each with the place of what it was asked to
+    // follow: 0 for the start of the queue, and then the held songs. Without this, the one asked last would pass the
+    // others.
+    struct Pulled
+    {
+        Id song;
+        std::size_t place;
+    };
+    std::vector<Pulled> pulled;
     std::vector<Id> added, asked;
     for (auto command : commands)
     {
@@ -171,10 +180,24 @@ DraftFit refit(const std::vector<Command> &commands, const ProjectSnapshot &curr
             if (removal && find(current.queue, song) == current.queue.end() &&
                 std::ranges::find(added, song) == added.end())
                 continue;
+            std::erase_if(pulled, [&](const Pulled &other) { return other.song == song; });
         }
-        // The held songs come first in the queue, so only these places are before the last one.
-        if (move && last && (!move->afterId || held.whyNot(*move->afterId)))
-            move->afterId = last;
+        if (move && last)
+        {
+            // The held songs come first in the queue, so only these places are before the last one.
+            if (!move->afterId || held.whyNot(*move->afterId))
+            {
+                const auto place =
+                    move->afterId ? std::size_t(std::ranges::find(fit.held, *move->afterId) - fit.held.begin()) + 1 : 0;
+                // Two songs asked after the same one: the later request is the closest to it, as in the draft.
+                const auto to = std::ranges::find_if(pulled, [&](const Pulled &other) { return other.place >= place; });
+                move->afterId = to == pulled.begin() ? last : std::prev(to)->song;
+                pulled.insert(to, Pulled{move->entryId, place});
+            }
+            else if (const auto before = std::ranges::find(pulled, *move->afterId, &Pulled::song);
+                     before != pulled.end())
+                pulled.insert(before + 1, Pulled{move->entryId, before->place});
+        }
         fit.commands.push_back(std::move(command));
     }
     std::ranges::copy_if(fit.held, std::back_inserter(fit.started),
