@@ -29,6 +29,19 @@ target_link_libraries(block_probe_tests PRIVATE deejai_tracktion Catch2::Catch2W
 add_test(NAME audio.block_probe COMMAND block_probe_tests)
 set_tests_properties(audio.block_probe PROPERTIES TIMEOUT 120)
 
+set(DEEJAI_SOAK_SOURCES BlockMeter.cpp Observe.cpp PacedDevice.cpp SoakRunner.cpp ThreadCpu.cpp)
+add_executable(deejai_soak SoakMain.cpp ${DEEJAI_SOAK_SOURCES})
+target_link_libraries(deejai_soak PRIVATE room mix deejai_media audio deejai_tracktion)
+
+add_executable(deejai_soak_tests SoakTests.cpp ${DEEJAI_SOAK_SOURCES})
+target_link_libraries(deejai_soak_tests PRIVATE room mix deejai_media audio deejai_tracktion Catch2::Catch2WithMain)
+if(WIN32)
+    target_link_libraries(deejai_soak PRIVATE psapi)
+    target_link_libraries(deejai_soak_tests PRIVATE psapi)
+endif()
+add_test(NAME audio.soak COMMAND deejai_soak_tests)
+set_tests_properties(audio.soak PROPERTIES TIMEOUT 120)
+
 if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
     set(DEEJAI_PROBE_WRAPS
         -Wl,--wrap=pthread_mutex_lock
@@ -54,4 +67,6 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
     target_link_options(stretch_probe PRIVATE ${DEEJAI_PROBE_WRAPS})
     target_link_options(block_probe PRIVATE ${DEEJAI_PROBE_WRAPS})
     target_link_options(block_probe_tests PRIVATE ${DEEJAI_PROBE_WRAPS})
+    target_link_options(deejai_soak PRIVATE ${DEEJAI_PROBE_WRAPS})
+    target_link_options(deejai_soak_tests PRIVATE ${DEEJAI_PROBE_WRAPS})
 endif()
