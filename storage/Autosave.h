@@ -43,13 +43,27 @@ void pruneAutosaves(const std::filesystem::path &backupsDir, std::size_t maxKeep
 // Refuses to follow `backups/` if it is a symlink or junction.
 std::optional<BackupInfo> findNewerBackup(const std::filesystem::path &projectDir);
 
-// Records `autosaveFileName` as declined in `backupsDir` so opening the project
-// does not offer that autosave (or older ones). Fails if `backupsDir` is a
-// symlink/junction or if `autosaveFileName` is not a valid autosave filename.
+// Merges `autosaveFileNames` into the declined autosave set in `backupsDir` so
+// opening the project skips those exact autosaves without hiding other ones.
+// Keeps valid filenames already present in the marker, deduplicated and sorted.
+// Fails if `backupsDir` or the marker is a symlink/junction or if any name is
+// not a valid autosave filename.
+OperationResult declineAutosaves(const std::filesystem::path &backupsDir,
+                                 const std::vector<std::string> &autosaveFileNames);
+
+// Records `autosaveFileName` as declined in `backupsDir` by merging it into the
+// existing set. Fails if `backupsDir` is a symlink/junction or if
+// `autosaveFileName` is not a valid autosave filename.
 OperationResult writeDeclinedAutosave(const std::filesystem::path &backupsDir, std::string_view autosaveFileName);
 
-// Reads the declined autosave filename from `backupsDir`, or std::nullopt if
-// absent, invalid, unreadable, or if `backupsDir` is a symlink or junction.
+// Reads all valid declined autosave filenames from `backupsDir`, deduplicated
+// and sorted ascending. Returns empty if absent, unreadable, or if `backupsDir`
+// is a symlink or junction.
+std::vector<std::string> readDeclinedAutosaves(const std::filesystem::path &backupsDir);
+
+// Reads the newest declined autosave filename from `backupsDir`, or
+// std::nullopt if absent, invalid, unreadable, or if `backupsDir` is a symlink
+// or junction.
 std::optional<std::string> readDeclinedAutosave(const std::filesystem::path &backupsDir);
 
 // Removes the declined autosave marker from `backupsDir`, if present.

@@ -57,6 +57,7 @@ function toRequest(action: RoomAction): Request | undefined {
     case 'undo': case 'redo': case 'newProject': case 'openProject': case 'saveProject': case 'saveProjectAs':
       return { op: action.type }
     case 'answerSaveQuestion': return { op: action.type, answer: action.answer }
+    case 'answerProjectOffer': return { op: action.type, id: action.id, answer: action.answer }
     case 'play': case 'pause': case 'next': case 'playSong': case 'addSongs': case 'addFolder': case 'addDragged':
     case 'moveSong': case 'removeSong': case 'retryNotice': case 'dismissNotice': {
       const { type, ...rest } = action
@@ -239,8 +240,8 @@ export function createRoom(transport: Transport) {
     else if (!response.ok) {
       const { code, message } = response.error
       // Only these messages are ready to show. The others are for programmers.
-      const ready = ['room', 'newProject', 'openProject', 'saveProject', 'saveProjectAs', 'answerSaveQuestion', 'dismissMissingSongs']
-        .includes(request.op) || code === 'HistoryRefused'
+      const ready = ['room', 'newProject', 'openProject', 'saveProject', 'saveProjectAs', 'answerSaveQuestion', 'answerProjectOffer',
+        'dismissMissingSongs'].includes(request.op) || code === 'HistoryRefused'
       refuse(code, ready ? message : undefined)
     } else {
       receive(response.room)

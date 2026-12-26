@@ -5,7 +5,7 @@ import type { CommandError, Request, Response, RoomReading, RoomSound, RoomStatu
 import { createRoom } from './connection'
 import { announcement } from './rules'
 import type { RoomAction, RoomState } from './state'
-import { show } from './testing'
+import { askVersion, show } from './testing'
 
 const rate = 48000
 const ok = { ok: true, revision: 0, canUndo: false, canRedo: false } as const
@@ -635,6 +635,91 @@ it('takes the warning about songs without a file away when the engine hears that
   // Another project has its own.
   engine.emit(without(3, ['Aurora'], 'a'))
   expect(show(page.state).html).toContain(lost.one)
+})
+
+/** The open project while another one waits for the choice of a version, in the text of contract/RoomContractTests.cpp. */
+const offering = (revision: number, change: object = {}): RoomStatus => {
+  const project = JSON.parse('{"name":"Fim de tarde","offer":{"copiedAt":"2026-12-26T00:40:00Z","id":"o1","kind":"version",' +
+    '"name":"Praia","savedAt":"2026-12-24T22:05:00Z"},"saving":false,"unsaved":false}')
+  return { ...queued(revision, 'a'), project: { ...project, offer: { ...project.offer, ...change } } }
+}
+/** A time on the clock of the person, as the engine writes it. */
+const at = (day: number, hour: number, minute: number) => new Date(2026, 11, day, hour, minute).toISOString().replace('.000', '')
+const choices = ['Abrir a cópia', 'Abrir a versão salva', 'Cancelar']
+
+it.each([
+  ['today and yesterday', at(25, 21, 40), at(24, 19, 5), 'hoje às 21:40', 'ontem às 19:05'],
+  ['either side of midnight', at(25, 0, 2), at(24, 23, 58), 'hoje às 00:02', 'ontem às 23:58'],
+  ['days ago', at(23, 23, 59), at(3, 8, 5), '23/12/2026 às 23:59', '03/12/2026 às 08:05'],
+])('asks which version to open and says when each one is from, with times of %s', async (_, copiedAt, savedAt, copied, saved) => {
+  vi.setSystemTime(new Date(2026, 11, 25, 22, 0))
+  const engine = openEngine({ ...queued(1, 'a'), project: tide })
+  const page = openPage(engine)
+  await pass()
+  expect(askVersion(page.state.project).title).toBe('')
+  engine.emit(offering(2, { copiedAt, savedAt }))
+  const question = askVersion(page.state.project)
+  expect(question.title).toBe('Qual versão você quer abrir?')
+  // A screen reader says all of it when the question opens.
+  expect(question.description).toBe('“Praia” tem uma cópia automática mais nova que a versão salva. ' +
+    `Cópia automática: ${copied} Versão salva: ${saved} Nenhuma das duas será apagada agora.`)
+  expect(question.names).toEqual(choices)
+  // The Sala behind it is still the open project.
+  expect(show(page.state).html).toContain('>Fim de tarde<')
+  // One question at a time, and the one about what is not saved comes first.
+  expect(askVersion({ ...page.state.project!, asking: true }).title).toBe('')
+})
+
+it('tells the engine which version the person chose, and Esc is the same as Cancelar', async () => {
+  const engine = openEngine(offering(1))
+  const page = openPage(engine)
+  await pass()
+  let revision = 1
+  for (const [choose, answer] of [
+    [() => askVersion(page.state.project).click('Abrir a cópia'), 'copy'],
+    [() => askVersion(page.state.project).click('Abrir a versão salva'), 'saved'],
+    [() => askVersion(page.state.project).click('Cancelar'), 'cancel'],
+    [() => askVersion(page.state.project).escape(), 'cancel'],
+  ] as const) {
+    const id = 'o' + ++revision
+    engine.emit(offering(revision, { id }))
+    const actions = choose()
+    expect(actions).toHaveLength(1)
+    engine.asked.length = 0
+    engine.room = { ...queued(++revision, 'a'), project: tide }
+    engine.answer = () => Promise.resolve({ ...ok, room: engine.room })
+    actions.forEach(page.act)
+    await pass()
+    engine.answer = () => undefined
+    expect(engine.asked).toEqual([{ op: 'answerProjectOffer', id, answer }])
+    // The answer already takes the question away.
+    expect(askVersion(page.state.project).title).toBe('')
+    expect(page.state.notices).toEqual([])
+  }
+})
+
+it('says why the choice of a version was refused, and asks again until the engine takes the question away', async () => {
+  const engine = openEngine(offering(1))
+  const page = openPage(engine)
+  await pass()
+  for (const [answer, message] of [
+    [() => Promise.resolve(failed('Unavailable', 'Não dá para abrir projetos agora.')), 'Não dá para abrir projetos agora.'],
+    [() => Promise.reject(new Error('Lost')), 'Algo deu errado no deejAi. Tente de novo.'],
+  ] as const) {
+    engine.answer = answer
+    askVersion(page.state.project).click('Abrir a cópia').forEach(page.act)
+    await pass()
+    engine.answer = () => undefined
+    expect(page.state.notices.map(({ text }) => text)).toEqual([message])
+    expect(askVersion(page.state.project).names).toEqual(choices)
+  }
+  // Another project was opened, and later one more is asked for.
+  engine.emit({ ...queued(2, 'b'), project: { ...tide, name: 'Praia' } })
+  expect(askVersion(page.state.project).title).toBe('')
+  engine.emit(offering(3, { id: 'o2', name: 'Serra' }))
+  const next = askVersion(page.state.project)
+  expect(next.description).toContain('“Serra” tem')
+  expect(next.click('Abrir a versão salva')).toEqual([{ type: 'answerProjectOffer', id: 'o2', answer: 'saved' }])
 })
 
 const output = (revision: number, volumeDb: number, muted = false): RoomStatus =>
