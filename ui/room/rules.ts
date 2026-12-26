@@ -154,14 +154,34 @@ function sound(playback?: Playback) {
   return mix ? `Trocando de ${song.name} para ${mix.to.name}.` : `Tocando ${song.name}.`
 }
 
+const list = new Intl.ListFormat('pt-BR')
+
+function missingText(missing: string[], allMissing?: boolean) {
+  const names = list.format(missing.map(name => `“${name}”`)), one = missing.length === 1
+  return [
+    `Não encontramos o arquivo ${one ? 'da música' : `de ${missing.length} músicas:`} ${names}.`,
+    `${one ? 'Ela fica' : 'Elas ficam'} em silêncio${allMissing ? '' : ', e as outras tocam normalmente'}.`,
+    'Se você mudou algo na pasta do projeto, coloque de volta e abra o projeto de novo.',
+    `Se não, adicione ${one ? 'a música' : 'as músicas'} outra vez.`,
+  ].join(' ')
+}
+
+/** The notice about the songs without a file. The Sala gives other ids to its own notices. */
+export const missingNotice = 'missing'
+
 /** All the notices on the screen. The one about the automatic copies has no button, because it goes away by itself. */
-export const allNotices = (notices: Notice[], copyProblem?: string): Notice[] =>
-  copyProblem ? [{ id: 'copyProblem', tone: 'warning', text: copyProblem }, ...notices] : notices
+export function allNotices(notices: Notice[], { copyProblem, missing, allMissing }: Partial<NonNullable<RoomState['project']>> = {}): Notice[] {
+  const own: Notice[] = []
+  if (copyProblem) own.push({ id: 'copyProblem', tone: 'warning', text: copyProblem })
+  if (missing?.length)
+    own.push({ id: missingNotice, tone: 'warning', text: missingText(missing, allMissing), actions: ['dismiss'] })
+  return own.length ? [...own, ...notices] : notices
+}
 
 /** What a screen reader says when the state changes. Empty when there is nothing worth saying. */
 export function announcement(before: RoomState, after: RoomState): string {
   if (before === after) return ''
-  const [old, shown] = [before, after].map(s => allNotices(s.notices, s.project?.copyProblem))
+  const [old, shown] = [before, after].map(s => allNotices(s.notices, s.project))
   const said = shown.filter(n => !old.some(b => b.id === n.id && b.text === n.text)).map(n => n.text)
   const now = sound(after.playback)
   if (now && now !== sound(before.playback)) said.push(now)

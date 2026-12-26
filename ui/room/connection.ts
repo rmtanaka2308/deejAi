@@ -2,7 +2,7 @@ import { createClient, errorMessage, type Transport } from '../commands'
 import type {
   ErrorCode, Request, Response, RoomOperation, RoomReading, RoomStatus, TransportStatus,
 } from '../contract.generated'
-import { seekWaits } from './rules'
+import { missingNotice, seekWaits } from './rules'
 import type { Notice, Playback, RoomAction, RoomState } from './state'
 
 type Sound = Pick<TransportStatus, 'sample' | 'sampleRate'>
@@ -51,6 +51,8 @@ function parse(text: string): RoomStatus {
 
 /** What the screen can ask today. The other actions belong to parts that it still hides. */
 function toRequest(action: RoomAction): Request | undefined {
+  // The project keeps this one, not the Sala.
+  if (action.type === 'dismissNotice' && action.noticeId === missingNotice) return { op: 'dismissMissingSongs' }
   switch (action.type) {
     case 'undo': case 'redo': case 'newProject': case 'openProject': case 'saveProject': case 'saveProjectAs':
       return { op: action.type }
@@ -237,7 +239,7 @@ export function createRoom(transport: Transport) {
     else if (!response.ok) {
       const { code, message } = response.error
       // Only these messages are ready to show. The others are for programmers.
-      const ready = ['room', 'newProject', 'openProject', 'saveProject', 'saveProjectAs', 'answerSaveQuestion']
+      const ready = ['room', 'newProject', 'openProject', 'saveProject', 'saveProjectAs', 'answerSaveQuestion', 'dismissMissingSongs']
         .includes(request.op) || code === 'HistoryRefused'
       refuse(code, ready ? message : undefined)
     } else {

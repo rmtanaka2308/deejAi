@@ -1063,6 +1063,15 @@
       "required": ["op", "answer"],
       "additionalProperties": false
     },
+    "DismissMissingSongsRequest": {
+      "type": "object",
+      "description": "Takes away the warning about the songs without a file (`missing` in `project`). Nothing in the project changes, and it comes back when the project opens again without them.",
+      "properties": {
+        "op": { "const": "dismissMissingSongs" }
+      },
+      "required": ["op"],
+      "additionalProperties": false
+    },
     "NewProjectRequest": {
       "type": "object",
       "description": "Puts a new, empty project in place of the open one. With changes that are not saved, the app asks about them first.",
@@ -1297,6 +1306,7 @@
         { "$ref": "#/$defs/SaveProjectRequest" },
         { "$ref": "#/$defs/SaveProjectAsRequest" },
         { "$ref": "#/$defs/AnswerSaveQuestionRequest" },
+        { "$ref": "#/$defs/DismissMissingSongsRequest" },
         { "$ref": "#/$defs/NewProjectRequest" },
         { "$ref": "#/$defs/OpenProjectRequest" }
       ]
@@ -2098,7 +2108,13 @@
         "unsaved": { "type": "boolean", "description": "Whether closing now would lose something." },
         "saving": { "type": "boolean", "description": "Whether the files are being written now." },
         "asking": { "const": true, "description": "Present while the app waits for `answerSaveQuestion` before closing." },
-        "copyProblem": { "type": "string", "description": "Why the automatic copies fail now and what to do, in Portuguese for the person. Absent while they work." }
+        "copyProblem": { "type": "string", "description": "Why the automatic copies fail now and what to do, in Portuguese for the person. Absent while they work." },
+        "missing": {
+          "type": "array",
+          "description": "Names of the songs whose file was not there, or could not be read, when the project opened. Absent when all were fine, and after `dismissMissingSongs`.",
+          "items": { "type": "string" }
+        },
+        "allMissing": { "const": true, "description": "Present when `missing` has every song of the project." }
       },
       "required": ["unsaved", "saving"],
       "additionalProperties": false

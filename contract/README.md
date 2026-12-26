@@ -410,6 +410,7 @@ Tudo sai do projeto, uma vez por mudança, e nada é medido enquanto a música t
 - A resposta só vem no fim, com `room`, com `cancelled: true` se a pessoa desistiu ou com `SaveFailed`. A mensagem já vem pronta para ela ler, em português, e nada mudou. Copiar as músicas leva tempo, e a página pode pedir qualquer outra coisa enquanto espera. Só um segundo salvamento é recusado.
 - Salvar não é edição: não muda a revisão do projeto nem entra no desfazer. O que muda durante o salvamento continua em `unsaved`.
 - `copyProblem` só aparece enquanto a cópia automática falha. O texto já vem pronto para a pessoa ler, em português, e diz o que fazer. Ele chega sem a página pedir, na primeira falha, e as seguintes não mudam o estado. Sai sozinho quando uma cópia dá certo ou quando o projeto é salvo, então a página não oferece um botão para dispensar.
+- `missing` traz os nomes das músicas cujo arquivo faltava ou não abria quando o projeto foi aberto, como `["Aurora","Maré alta"]`: o título ou, sem ele, o nome original do arquivo, sem a extensão. O projeto abre mesmo assim, sem contar como alterado e sem perder a música, que fica em silêncio. `allMissing` só aparece, como `true`, quando faltam todas. Uma música que a pessoa já tirou da mixagem não entra na lista. `{"op":"dismissMissingSongs"}` tira o aviso e responde com `room`. Ele volta se o projeto for aberto de novo ainda sem os arquivos.
 
 `{"op":"newProject"}` põe um projeto vazio no lugar do aberto, e `{"op":"openProject"}` pergunta antes a pasta de um projeto salvo:
 

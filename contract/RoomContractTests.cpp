@@ -119,6 +119,12 @@ struct FakeProject final : ProjectControl
         calls.push_back("openProject");
         done = std::move(answer);
     }
+    void dismissMissing() override
+    {
+        calls.push_back("dismissMissing");
+        current.missing.clear();
+        current.allMissing = false;
+    }
 };
 
 struct Session
@@ -672,6 +678,69 @@ TEST_CASE("The page knows that the automatic copies fail, until they work again"
     const auto after = read();
     CHECK(after["revision"].number() > failing["revision"].number());
     CHECK(encode(after["project"]) == encode(before["project"]));
+}
+
+TEST_CASE("The page knows which songs have no file, until a project opens with all of them", "[project][missing]")
+{
+    FakeRoom room;
+    FakeProject project;
+    Session session(&room);
+    session.services.project = &project;
+    const auto read = [&] {
+        auto now = parse(encodeRoom(session.services));
+        validate(now, definitions()["RoomStatus"]);
+        return now;
+    };
+    project.current = {"Fim de tarde", false, false};
+    const auto whole = read();
+    CHECK_FALSE(whole["project"].has("missing"));
+    project.current.missing = {"Aurora", "Maré alta"};
+    const auto opened = read();
+    CHECK(opened["revision"].number() > whole["revision"].number());
+    // ui/room/connection.test.ts reads the same text. The project is not marked as changed.
+    CHECK(encode(opened["project"]) ==
+          R"({"missing":["Aurora","Maré alta"],"name":"Fim de tarde","saving":false,"unsaved":false})");
+    // The same songs are not news.
+    CHECK(read()["revision"].number() == opened["revision"].number());
+    project.current.allMissing = true;
+    CHECK(encode(read()["project"]) == R"({"allMissing":true,"missing":["Aurora","Maré alta"],"name":"Fim de tarde",)"
+                                       R"("saving":false,"unsaved":false})");
+    project.current.allMissing = false;
+    project.current.missing.clear();
+    const auto after = read();
+    CHECK(after["revision"].number() > opened["revision"].number());
+    CHECK(encode(after["project"]) == encode(whole["project"]));
+}
+
+TEST_CASE("The person dismisses the warning about the songs without a file, and the project stays as it was",
+          "[project][missing]")
+{
+    constexpr auto dismiss = R"({"op":"dismissMissingSongs"})";
+    FakeRoom room;
+    FakeProject project;
+    Session session(&room);
+    // Something to undo and something to redo, for the answer to leave alone.
+    for (const auto *name : {"One", "Two"})
+        REQUIRE(session.bus.execute(AddTrackCommand{generateId(), name}).ok);
+    REQUIRE(session.bus.undo().ok);
+    const auto revision = session.bus.revision();
+    const auto before = session.bus.snapshot();
+    CHECK(session.ask(dismiss)["error"]["code"].str() == "Unavailable");
+
+    session.services.project = &project;
+    project.current = {"Fim de tarde", false, false};
+    project.current.missing = {"Aurora", "Maré alta"};
+    const auto answer = session.ask(dismiss);
+    CHECK(project.calls == std::vector<std::string>{"dismissMissing"});
+    // It is about the project, so the Sala does not hear of it.
+    CHECK(room.calls.empty());
+    CHECK(session.bus.revision() == revision);
+    CHECK(session.bus.snapshot() == before);
+    CHECK(session.bus.canUndo());
+    CHECK(session.bus.canRedo());
+    // The answer already brings the new state.
+    REQUIRE(answer["ok"].boolean());
+    CHECK(encode(answer["room"]["project"]) == R"({"name":"Fim de tarde","saving":false,"unsaved":false})");
 }
 
 TEST_CASE("The page knows that the app asks before closing, and gives it the answer of the person", "[project]")

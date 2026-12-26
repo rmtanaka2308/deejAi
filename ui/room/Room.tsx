@@ -17,7 +17,9 @@ import './room.css'
 export function Room({ state, act, levels }: { state: RoomState, act: (action: RoomAction) => void, levels?: Scene['levels'] }) {
   const { project, blocked, output, playback, played, queue, suggestionsOn, automaticOrder, dropping, editor } = state
   // The same list while nothing in it changes, or the queue is drawn on every tick.
-  const notices = useMemo(() => allNotices(state.notices, project?.copyProblem), [state.notices, project?.copyProblem])
+  const { copyProblem, missing, allMissing } = project ?? {}
+  const notices = useMemo(() => allNotices(state.notices, { copyProblem, missing, allMissing }),
+    [state.notices, copyProblem, missing, allMissing])
   const [spoken, setSpoken] = useState('')
   // Readers skip a text equal to the last one, so a repeated one gains an invisible difference.
   const say = useCallback((text: string) => setSpoken(last => last === text ? text + '\u00a0' : text), [])

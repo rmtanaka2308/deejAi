@@ -3,7 +3,8 @@
 //   --self-test-player                     the same, with the tests of the player instead of the ones of the queue
 //   --self-test-change                     the same, with the tests of the bars during a change
 //   --self-test-chat                       the same, with the tests of the chat with the AI
-//   --self-test-order                      no page: the app orders the songs, saves, and opens the project again
+//   --self-test-order                      no page: the app orders the songs, saves, and opens the project again,
+//                                          also without the files of some songs
 //   --self-test-analysis <wav> <cache>     analyses a file without opening a window
 #include "App.h"
 #include "AudioAnalysis.h"
@@ -13,6 +14,7 @@
 #include "ProjectSession.h"
 #include "TemporaryProfile.h"
 #include "WavWriter.h"
+#include <algorithm>
 #include <cmath>
 #include <iostream>
 #include <variant>
@@ -327,9 +329,127 @@ class SelfTest final : public deejai::App, private juce::Timer
         }
         if (juce::Time::getMillisecondCounter() < until)
             return;
-        orderClock.stopTimer();
-        setApplicationReturnValue(0);
-        systemRequestedQuit();
+        // The songs without a file have their own time. CTest still stops the whole test.
+        startTimer(30000);
+        // Or the test would be heard.
+        ask(R"({"op":"setOutputVolume","volumeDb":0,"muted":true})");
+        reopensWithout({"Media"}, [this] {
+            playsTheOthers([this] {
+                dismisses();
+                reopensWithout({}, [this] { reopensWithout({"Calma", "Forte", "Media"}, [this] { forgets(); }); });
+            });
+        });
+    }
+
+    // Closes the project, takes the files of these songs away or puts all back, opens it, and checks what the person
+    // sees (#242).
+    void reopensWithout(const juce::StringArray &lost, std::function<void()> then)
+    {
+        const auto project = bus().snapshot();
+        ask(R"({"op":"newProject"})");
+        nextStep = [this, lost, project, then = std::move(then)] {
+            if (readRoom()["project"].hasProperty("name") || !bus().snapshot().queue.empty())
+                return;
+            for (const auto &entry : project.queue)
+            {
+                const auto name =
+                    juce::String::fromUTF8(entry.fileName.c_str()).upToLastOccurrenceOf(".", false, false);
+                const auto media = std::ranges::find(project.media, *entry.mediaId, &deejai::MediaItem::id);
+                const auto file = savedProject.getChildFile(juce::String::fromUTF8(media->path.c_str()));
+                const auto away = profile.folder.getChildFile("away-" + file.getFileName());
+                const bool isLost = lost.contains(name);
+                if (isLost != away.exists() && !(isLost ? file.moveFileTo(away) : away.moveFileTo(file)))
+                    return failOrder("the file of " + name + " did not move");
+            }
+            ask(R"({"op":"openProject"})");
+            nextStep = [this, lost, project, then] {
+                if (!readRoom()["project"].hasProperty("name"))
+                    return;
+                nextStep = [this, lost, project, then, until = juce::Time::getMillisecondCounter() + 700] {
+                    opensAsSaved(lost, project, until, then);
+                };
+            };
+        };
+    }
+
+    void opensAsSaved(const juce::StringArray &lost, const deejai::ProjectSnapshot &saved, juce::uint32 until,
+                      const std::function<void()> &then)
+    {
+        const auto room = readRoom();
+        const auto &project = room["project"];
+        juce::StringArray missing;
+        if (const auto *names = project["missing"].getArray())
+            for (const auto &name : *names)
+                missing.add(name.toString());
+        missing.sort(false);
+        if (missing != lost || static_cast<bool>(project["allMissing"]) != (lost.size() == int(saved.queue.size())))
+            return failOrder("without the files of [" + lost.joinIntoString(", ") +
+                             "] the page hears: " + juce::JSON::toString(project, true));
+        const auto now = bus().snapshot();
+        if (static_cast<bool>(project["unsaved"]) || now.media != saved.media || now.queue != saved.queue)
+            return failOrder("opening without a file changed the project: " + juce::JSON::toString(room, true));
+        // Long enough for the Sala to change it, if it would.
+        if (juce::Time::getMillisecondCounter() < until)
+            return;
+        trace.step("projeto aberto sem " + juce::String(lost.size()) + " arquivo(s)");
+        then();
+    }
+
+    juce::var readTransport()
+    {
+        juce::var transport;
+        App::answer(R"({"op":"readTransport"})",
+                    [&transport](const juce::String &reply) { transport = juce::JSON::parse(reply)["transport"]; });
+        return transport;
+    }
+
+    void playsTheOthers(std::function<void()> then)
+    {
+        // A CI machine may have no sound device, and then nothing plays.
+        if (readTransport()["output"].toString() != "ready")
+            return then();
+        ask(R"({"op":"room","action":{"kind":"play"}})");
+        nextStep = [this, then = std::move(then)] {
+            const auto transport = readTransport();
+            if (transport["state"].toString() != "playing" || static_cast<juce::int64>(transport["sample"]) < 4800)
+                return;
+            trace.step("as outras tocam");
+            ask(R"({"op":"room","action":{"kind":"pause"}})");
+            then();
+        };
+    }
+
+    void dismisses()
+    {
+        ask(R"({"op":"dismissMissingSongs"})");
+        const auto project = readRoom()["project"];
+        if (project.hasProperty("missing") || static_cast<bool>(project["unsaved"]))
+            failOrder("the warning did not go away: " + juce::JSON::toString(project, true));
+    }
+
+    // Its media stays in the project after the person takes the song out. Without this, following the advice to add the
+    // song again would not end the warning.
+    void forgets()
+    {
+        ask(R"({"op":"room","action":{"kind":"removeSong","songId":")" + bus().snapshot().queue.back().id + R"("}})");
+        nextStep = [this] {
+            if (bus().snapshot().queue.size() != 2)
+                return;
+            ask(R"({"op":"saveProject"})");
+            nextStep = [this] {
+                const auto project = readRoom()["project"];
+                if (static_cast<bool>(project["unsaved"]) || static_cast<bool>(project["saving"]))
+                    return;
+                // The file of the song that left does not come back.
+                reopensWithout({}, [this] {
+                    if (bus().snapshot().media.size() != 3)
+                        return failOrder("the project lost the media of the song that left");
+                    orderClock.stopTimer();
+                    setApplicationReturnValue(0);
+                    systemRequestedQuit();
+                });
+            };
+        };
     }
 
     void finish(const juce::var &result)

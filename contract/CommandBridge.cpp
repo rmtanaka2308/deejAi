@@ -578,6 +578,10 @@ Object roomObject(BridgeServices &services)
             known.emplace("asking", true);
         if (project->copyProblem)
             known.emplace("copyProblem", *project->copyProblem);
+        if (!project->missing.empty())
+            known.emplace("missing", Array(project->missing.begin(), project->missing.end()));
+        if (project->allMissing)
+            known.emplace("allMissing", true);
         result.emplace("project", std::move(known));
     }
     if (output)
@@ -610,10 +614,23 @@ constexpr auto noRoom = "O motor de som não abriu. Reinicie o deejAi e tente de
 constexpr auto noSongChooser = "Não dá para escolher músicas agora.";
 constexpr auto noVolume = "Não dá para mudar o volume agora.";
 constexpr auto noProject = "Não dá para salvar agora.";
+constexpr auto noWarning = "Não dá para dispensar o aviso agora.";
 constexpr auto noChat = "O chat com a IA não está disponível agora.";
 Error unavailable(const char *message)
 {
     return {"Unavailable", "action", message};
+}
+// Returns false when the request is not this one. Nothing in the project changes, so there is nothing to wait for.
+bool dismissMissing(BridgeServices &services, const Json &request, Object &response)
+{
+    if (request["op"].str() != "dismissMissingSongs")
+        return false;
+    if (services.project == nullptr)
+        throw unavailable(noWarning);
+    services.project->dismissMissing();
+    if (services.room != nullptr)
+        response.emplace("room", roomObject(services));
+    return true;
 }
 // Returns false when the request is not about the Sala.
 bool dispatchRoom(BridgeServices &services, const Json &request, Object &response)
@@ -900,7 +917,7 @@ std::string respond(CommandBus &bus, const Json &request, BridgeServices &servic
     Object fields;
     if (!dispatchJob(services.jobs, request, fields) && !dispatchTransport(services.transport, request, fields) &&
         !dispatchAnalysis(bus, services.analyses, request, fields) && !dispatchRoom(services, request, fields) &&
-        !dispatchChat(services, request, fields))
+        !dispatchChat(services, request, fields) && !dismissMissing(services, request, fields))
     {
         auto result = dispatch(bus, request, services.reviewHistory);
         if (services.jobs != nullptr && !bus.hasActiveTransaction())

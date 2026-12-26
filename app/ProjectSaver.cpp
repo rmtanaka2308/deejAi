@@ -4,6 +4,7 @@
 
 #include <algorithm>
 #include <memory>
+#include <set>
 #include <string_view>
 #include <system_error>
 #include <utility>
@@ -56,6 +57,20 @@ std::string explainOpening(const StorageError &error)
     default:
         return "O arquivo deste projeto está estragado.";
     }
+}
+
+std::string stem(const std::string &fileName)
+{
+    return storage::pathToUtf8(storage::utf8ToPath(fileName).stem());
+}
+
+// As the Sala shows it. The file in the project has an id for a name, so that one comes last.
+std::string nameOf(const MediaItem &song, const std::vector<QueueEntry> &queue)
+{
+    if (!song.title.empty())
+        return song.title;
+    const auto entry = std::ranges::find(queue, song.id, &QueueEntry::mediaId);
+    return stem(entry == queue.end() ? song.path : entry->fileName);
 }
 
 // The same for every cause, because the next steps are the same.
@@ -120,7 +135,36 @@ ProjectControl::State ProjectSaver::state() const
     // only fails later.
     if (copyFailed_ && session_.lastAutosaveError())
         now.copyProblem = copyProblem;
+    now.missing = missing_;
+    now.allMissing = allMissing_;
     return now;
+}
+
+void ProjectSaver::findMissing()
+{
+    dismissMissing();
+    const auto &lost = session_.missingMedia();
+    if (lost.empty())
+        return;
+    const auto project = session_.bus().snapshot();
+    // A song that the person took out leaves its media in the project, and nobody hears that one.
+    std::set<Id> used;
+    for (const auto &entry : project.queue)
+        if (entry.mediaId)
+            used.insert(*entry.mediaId);
+    for (const auto &track : project.tracks)
+        for (const auto &clip : track.clips)
+            used.insert(clip.mediaId);
+    for (const auto &song : project.media)
+        if (used.contains(song.id) && std::ranges::find(lost, song.id, &MissingMedia::mediaId) != lost.end())
+            missing_.push_back(nameOf(song, project.queue));
+    allMissing_ = !missing_.empty() && missing_.size() == used.size();
+}
+
+void ProjectSaver::dismissMissing()
+{
+    missing_.clear();
+    allMissing_ = false;
 }
 
 bool ProjectSaver::hasSongs() const
@@ -247,17 +291,22 @@ void ProjectSaver::changeTo(std::function<OperationResult()> next, Answer done)
         [this, next = std::move(next), done] {
             replacing_ = true;
             const auto result = std::make_shared<OperationResult>();
-            change_.replace([next, result] { *result = next(); },
-                            [this, alive = std::weak_ptr(alive_), result, done] {
-                                if (alive.expired())
-                                    return;
-                                changing_ = replacing_ = false;
-                                if (*result)
-                                    done({});
-                                else
-                                    done({Saved::Outcome::Failed, explainOpening(*result->error)});
-                                settle();
-                            });
+            change_.replace(
+                [this, next, result] {
+                    *result = next();
+                    if (*result)
+                        findMissing();
+                },
+                [this, alive = std::weak_ptr(alive_), result, done] {
+                    if (alive.expired())
+                        return;
+                    changing_ = replacing_ = false;
+                    if (*result)
+                        done({});
+                    else
+                        done({Saved::Outcome::Failed, explainOpening(*result->error)});
+                    settle();
+                });
         },
         stayed);
 }
