@@ -1462,38 +1462,38 @@ struct ProjectSession::Impl
         auto copies = std::exchange(ownCopies, {});
         // Runs FIFO after any in-flight autosave write, and verifies the folder still belongs to this project before
         // touching backups/declined.txt. If anything fails, the copies stay offered and nothing is lost.
-        worker.enqueue([folders = folders, targetDir = *projectDir, expectedId = currentProjectId,
-                        copies = std::move(copies)] {
-            try
-            {
-                std::vector<std::string> toDecline;
-                toDecline.reserve(copies.size());
-                for (const auto &copy : copies)
+        worker.enqueue(
+            [folders = folders, targetDir = *projectDir, expectedId = currentProjectId, copies = std::move(copies)] {
+                try
                 {
-                    if (copy.written && *copy.written)
-                        toDecline.push_back(copy.fileName);
+                    std::vector<std::string> toDecline;
+                    toDecline.reserve(copies.size());
+                    for (const auto &copy : copies)
+                    {
+                        if (copy.written && *copy.written)
+                            toDecline.push_back(copy.fileName);
+                    }
+                    if (toDecline.empty())
+                        return;
+
+                    std::shared_ptr<FolderLock> lock;
+                    if (!lockFolder(targetDir, *folders, lock))
+                        return;
+
+                    const auto onDisk = readFileBounded(targetDir / utf8ToPath(kProjectFileName), kMaxProjectFileBytes);
+                    if (!onDisk)
+                        return;
+
+                    auto decoded = deserializeProject(onDisk.content);
+                    if (!decoded || decoded.snapshot.id != expectedId)
+                        return;
+
+                    (void)declineAutosaves(targetDir / utf8ToPath(kBackupsDirName), toDecline);
                 }
-                if (toDecline.empty())
-                    return;
-
-                std::shared_ptr<FolderLock> lock;
-                if (!lockFolder(targetDir, *folders, lock))
-                    return;
-
-                const auto onDisk = readFileBounded(targetDir / utf8ToPath(kProjectFileName), kMaxProjectFileBytes);
-                if (!onDisk)
-                    return;
-
-                auto decoded = deserializeProject(onDisk.content);
-                if (!decoded || decoded.snapshot.id != expectedId)
-                    return;
-
-                (void)declineAutosaves(targetDir / utf8ToPath(kBackupsDirName), toDecline);
-            }
-            catch (...)
-            {
-            }
-        });
+                catch (...)
+                {
+                }
+            });
     }
 
     // Static helper so worker-thread lambdas never capture ProjectSession* or

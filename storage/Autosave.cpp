@@ -187,8 +187,7 @@ OperationResult declineAutosaves(const std::filesystem::path &backupsDir,
     {
         if (!isAutosaveFileName(name))
         {
-            return OperationResult::failure(
-                {StorageErrorCode::InvalidPath, name, "Invalid autosave filename"});
+            return OperationResult::failure({StorageErrorCode::InvalidPath, name, "Invalid autosave filename"});
         }
     }
 

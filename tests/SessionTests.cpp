@@ -1382,9 +1382,8 @@ const std::string copyProblem =
 void makeBackupIn(Session &session, const char *folder)
 {
     const auto copies = [&] {
-        return session.failedBackups +
-               session.child(folder).getChildFile("backups").getNumberOfChildFiles(juce::File::findFiles,
-                                                                                   "autosave-*.json");
+        return session.failedBackups + session.child(folder).getChildFile("backups").getNumberOfChildFiles(
+                                           juce::File::findFiles, "autosave-*.json");
     };
     const auto before = copies();
     session.later += std::chrono::minutes(2);
@@ -2850,8 +2849,7 @@ TEST_CASE("The copy of a mix is offered after a crash, but not after the person 
     CHECK(session.child("Fim de tarde/backups").getNumberOfChildFiles(juce::File::findFiles, "autosave-*.json") == 1);
 }
 
-TEST_CASE("Discarding a session only declines copies written in that session and keeps earlier ones",
-          "[open][version]")
+TEST_CASE("Discarding a session only declines copies written in that session and keeps earlier ones", "[open][version]")
 {
     const bool failSecondCopy = GENERATE(false, true);
     CAPTURE(failSecondCopy);
