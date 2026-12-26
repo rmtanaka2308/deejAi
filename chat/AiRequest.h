@@ -1,0 +1,98 @@
+#pragma once
+
+#include "AgentLink.h"
+#include "Commands.h"
+#include "DraftSession.h"
+#include "Room.h"
+#include "RoomTools.h"
+
+#include <functional>
+#include <memory>
+#include <optional>
+#include <string>
+
+namespace deejai::chat
+{
+// Takes one request to the AI at a time from the text to the project (RF-10, RF-12, ADR 0012): waits until the draft
+// can open, hands the text to the agent, lets its tools change the draft, and puts the result in the project as one
+// undo step. However it ends, the draft is gone and the automatic order of the queue is free again.
+//
+// Message thread only. What it uses must outlive it, and the conversation with the agent must already be open.
+// Destroying it drops the request without telling anybody, and nothing that it asked for calls it afterwards.
+class AiRequest
+{
+  public:
+    struct Services
+    {
+        DraftSession &drafts;
+        mcp::RoomTools &tools;
+        room::Room &room;
+        agent::AgentLink &agent;
+        // openRequest() and closeRequest() of the mcp::Server that has the tools.
+        std::function<void()> openTools, closeTools;
+    };
+    enum class Phase
+    {
+        Idle,
+        // For the end of a drag, or for the agent to finish the answer that was stopped before.
+        Waiting,
+        // The agent has the text, and its tools work.
+        Working,
+        // The turn ended, and the draft waits for accept() or stop().
+        Proposed,
+        // Accepted, waits for the end of a drag.
+        Entering,
+    };
+    struct Ending
+    {
+        enum class How
+        {
+            // `error` is there when what had to happen at once did not. The edits stay.
+            Applied,
+            NothingChanged,
+            // `answer` says why, and has the `rest`.
+            Conflict,
+            // Nothing entered. The reason is in `agentError` when it is of the agent, and in `error` otherwise.
+            Failed,
+            Stopped,
+        };
+        How how = How::Failed;
+        DraftSession::Answer answer{};
+        std::optional<agent::Error> agentError{};
+        std::optional<CommandError> error{};
+    };
+    // Both may call this object again, but not destroy it.
+    struct Callbacks
+    {
+        // The turn ended: draft() can be read, and accept() called at once when the person is not asked first.
+        std::function<void()> proposed;
+        // Exactly once for each start() that worked. Another one may start from here.
+        std::function<void(const Ending &)> ended;
+    };
+
+    AiRequest(Services services, Callbacks callbacks);
+    ~AiRequest();
+    AiRequest(const AiRequest &) = delete;
+    AiRequest &operator=(const AiRequest &) = delete;
+
+    // `label` names the undo step. An error means that nothing happened, as when there already is a request.
+    std::optional<CommandError> start(std::string label, std::string text);
+    // Only while Proposed.
+    std::optional<CommandError> accept();
+    // Drops the request, unless it already entered the project. False without one.
+    bool stop();
+    // Call it about ten times per second. It also updates the DraftSession.
+    void update();
+    // For AgentLink::onEvent. False when the event is not of the request that is working, and then nobody should show
+    // it: it came late, from one that was stopped.
+    bool agentSaid(const agent::Event &event);
+
+    Phase phase() const;
+    // What the request would change. Null before it opens and from accept() on.
+    const Draft *draft() const;
+
+  private:
+    struct Impl;
+    std::unique_ptr<Impl> impl_;
+};
+} // namespace deejai::chat

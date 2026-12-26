@@ -1615,6 +1615,12 @@ std::optional<CommandError> Room::playSongFromRequest(const Id &song, SongChange
     return impl_->playSong(song, change, true);
 }
 
+// Holds nothing yet: the behavior comes after the acceptance tests are approved.
+OrderHold Room::holdOrder()
+{
+    return {};
+}
+
 void Room::retryNotice(const Id &notice)
 {
     const auto shown = std::ranges::find(impl_->notices, notice, [](const auto &item) { return item.notice.id; });
