@@ -23,6 +23,21 @@ function copyDir(from, to) {
   }
 }
 
+// On Windows the system takes a moment to release the handle of a program that just ran.
+function renameWhenFree(from, to) {
+  const pause = new Int32Array(new SharedArrayBuffer(4))
+  for (let attempt = 1; ; attempt++) {
+    try {
+      renameSync(from, to)
+      return
+    } catch (error) {
+      const waiting = error.code === 'EPERM' || error.code === 'EBUSY' || error.code === 'EACCES'
+      if (!waiting || attempt === 20) throw error
+      Atomics.wait(pause, 0, 0, 100)
+    }
+  }
+}
+
 // Spaces and accents, as in the folder of many people.
 const outside = mkdtempSync(join(tmpdir(), 'deejAi em outra máquina '))
 after(() => rmSync(outside, { recursive: true, force: true, maxRetries: 20, retryDelay: 100 }))
@@ -54,7 +69,7 @@ test('a copy of the app opens the bridge on a computer without Node', () => {
 // This computer has both elsewhere, in the PATH and in the source folder, and the app must not use them.
 for (const [part, file] of [['node', nodeName], ['bridge', 'process.ts']]) {
   test(`without its own ${part}, the app says that ${file} is missing`, () => {
-    renameSync(join(folder, part), join(folder, `${part}-away`))
+    renameWhenFree(join(folder, part), join(folder, `${part}-away`))
     try {
       const { error } = open()
       assert.equal(error?.code, 'bridge_missing')
@@ -62,7 +77,7 @@ for (const [part, file] of [['node', nodeName], ['bridge', 'process.ts']]) {
       assert.ok(!error.message.includes(outside), 'the message shows a folder of the person')
       assert.notEqual(error.hint, '')
     } finally {
-      renameSync(join(folder, `${part}-away`), join(folder, part))
+      renameWhenFree(join(folder, `${part}-away`), join(folder, part))
     }
   })
 }
