@@ -227,10 +227,24 @@ void assertModelInvariants(const ProjectSnapshot &snap)
                                                   : beats > 0));
     }
 
+    std::unordered_set<Id> entryIds;
+    for (const auto &entry : snap.queue)
+        entryIds.insert(entry.id);
     for (const auto &entry : snap.queue)
     {
         checkUniqueUuid(entry.id);
         REQUIRE_FALSE(entry.fileName.empty());
+        // The songs of a choice may be apart, but none of them may be gone (ADR 0013).
+        if (const auto &choice = entry.chosenTransition)
+        {
+            REQUIRE(entryIds.contains(choice->previousEntryId));
+            REQUIRE(choice->previousEntryId != entry.id);
+            REQUIRE(choice->beats == quantizeDouble(choice->beats));
+            REQUIRE((choice->type == TransitionType::Cut ? choice->beats == 0
+                     : choice->type == TransitionType::Fade
+                         ? choice->beats == 2 || choice->beats == 4 || choice->beats == 8
+                         : choice->beats > 0));
+        }
         REQUIRE((!entry.mediaId || mediaDurations.contains(*entry.mediaId)));
         if (!entry.clipId)
             continue;
@@ -326,7 +340,7 @@ std::vector<Command> randomEqGroup(std::mt19937_64 &rng, std::uint64_t seed, std
 Command randomCommand(std::mt19937_64 &rng, std::uint64_t seed, std::uint64_t &idCounter, const ProjectSnapshot &snap)
 {
     // Not std::uniform_int_distribution, which gives other numbers in each standard library.
-    const auto op = rng() % 48;
+    const auto op = rng() % 51;
     const auto nextId = [&]() { return deterministicUuid(seed, idCounter); };
 
     const auto perturbNear = [&](double base, double minVal, double maxVal) {
@@ -699,6 +713,22 @@ Command randomCommand(std::mt19937_64 &rng, std::uint64_t seed, std::uint64_t &i
                     mediaId = clip.mediaId;
         return LinkQueueEntryCommand{pickEntry(), mediaId, rng() % 5 == 0 ? std::nullopt : std::optional(clipId)};
     }
+    case 47:
+    case 48:
+    case 49: {
+        // Mostly for the entry right before. Some name another one, or have a length that the type refuses.
+        if (snap.queue.size() < 2 || rng() % 5 == 0)
+            return SetChosenTransitionCommand{pickEntry()};
+        const auto place = 1 + rng() % (snap.queue.size() - 1);
+        const auto type = static_cast<TransitionType>(rng() % 4);
+        const double valid = type == TransitionType::Cut    ? 0.0
+                             : type == TransitionType::Fade ? static_cast<double>(2 << rng() % 3)
+                                                            : static_cast<double>(1 + rng() % 48) / 3;
+        const double others[] = {0, 3, -4, 1e-10, 8 + 1e-10, std::numeric_limits<double>::infinity()};
+        return SetChosenTransitionCommand{
+            snap.queue[place].id, ChosenTransition{type, rng() % 6 == 0 ? others[rng() % std::size(others)] : valid,
+                                                   rng() % 6 == 0 ? pickEntry() : snap.queue[place - 1].id}};
+    }
     default:
         // Near-zero volume perturbation around 0.0 or 0.1.
         return SetVolumeCommand{std::string(kMasterOutputId), (rng() % 2 == 0) ? 1e-16 : std::nextafter(0.1, 1.0)};
@@ -711,7 +741,7 @@ std::optional<Command> commandThatReachesFurther(std::mt19937_64 &rng, std::uint
                                                  const ProjectSnapshot &snap)
 {
     std::vector<Command> found;
-    switch (rng() % 4)
+    switch (rng() % 5)
     {
     case 0:
         for (const auto &[owner, id] : collectAllEffects(snap))
@@ -734,6 +764,11 @@ std::optional<Command> commandThatReachesFurther(std::mt19937_64 &rng, std::uint
                                 samplesToBeats(heardRange(clip).length(), snap.sampleRate, snap.tempo.bpm))
                             found.emplace_back(SplitClipCommand{clip.id, deterministicUuid(seed, idCounter),
                                                                 clip.startBeat + *beats * 0.5});
+        break;
+    case 3:
+        for (const auto &entry : snap.queue)
+            if (entry.chosenTransition)
+                found.emplace_back(RemoveFromQueueCommand{entry.chosenTransition->previousEntryId});
         break;
     default:
         for (std::size_t i = 1; i < snap.queue.size(); ++i)
@@ -804,8 +839,12 @@ Objects objectsOf(const ProjectSnapshot &project)
         all["transition " + transition.id] = asText(static_cast<int>(transition.type), transition.fromClipId,
                                                     transition.toClipId, transition.lengthBeats);
     for (const auto &entry : project.queue)
-        all["entry " + entry.id] =
+    {
+        auto &text = all["entry " + entry.id] =
             asText(entry.fileName, entry.fixed, entry.mediaId.value_or("none"), entry.clipId.value_or("none"));
+        if (const auto &choice = entry.chosenTransition)
+            text += asText(static_cast<int>(choice->type), choice->beats, choice->previousEntryId);
+    }
     return all;
 }
 
@@ -945,7 +984,14 @@ Clash clashOf(const ProjectSnapshot &origin, const ProjectSnapshot &current, con
                         if (other.id == entry.id && linkOf(other) == link)
                             std::tie(other.mediaId, other.clipId) = linkOf(entry);
         }
-    auto before = objectsOf(origin), person = objectsOf(edited), ai = objectsOf(draft);
+    // A choice leaves with the song that it was made for. When both sides took that song out, nobody edited the choice.
+    auto start = origin;
+    for (auto &entry : start.queue)
+        if (const auto &choice = entry.chosenTransition; choice &&
+                                                         entryIn(current, choice->previousEntryId) == nullptr &&
+                                                         entryIn(draft, choice->previousEntryId) == nullptr)
+            entry.chosenTransition.reset();
+    auto before = objectsOf(start), person = objectsOf(edited), ai = objectsOf(draft);
     auto after = merged ? objectsOf(*merged) : Objects{};
     std::unordered_set<std::string> keys;
     for (const auto *objects : {&before, &person, &ai, &after})
@@ -989,7 +1035,7 @@ TEST_CASE("Randomized command sequences round-trip through undo and redo", "[com
 {
     constexpr std::uint64_t kSeeds[] = {42ULL, 1337ULL, 20261219ULL, 99999ULL, 314159ULL};
     int curvesRemovedWithEffect = 0, transitionsRemovedWithClip = 0, transitionsDivided = 0;
-    int entriesRemovedWithClip = 0, entriesMoved = 0;
+    int entriesRemovedWithClip = 0, entriesMoved = 0, choicesMade = 0, choicesRemovedWithSong = 0;
 
     for (const auto seed : kSeeds)
     {
@@ -1115,6 +1161,14 @@ TEST_CASE("Randomized command sequences round-trip through undo and redo", "[com
                     }
                     if (std::holds_alternative<MoveInQueueCommand>(cmd))
                         entriesMoved += before.queue != after.queue ? 1 : 0;
+                    if (std::holds_alternative<SetChosenTransitionCommand>(cmd))
+                        choicesMade += before.queue != after.queue ? 1 : 0;
+                    if (const auto *removal = std::get_if<RemoveFromQueueCommand>(&cmd))
+                        choicesRemovedWithSong +=
+                            std::any_of(before.queue.begin(), before.queue.end(), [&](const QueueEntry &entry) {
+                                return entry.chosenTransition &&
+                                       entry.chosenTransition->previousEntryId == removal->entryId;
+                            });
                     if (std::holds_alternative<SplitClipCommand>(cmd))
                         transitionsDivided += before.transitions != after.transitions ? 1 : 0;
                     recordRevision(revBefore, res.revision, after);
@@ -1155,6 +1209,8 @@ TEST_CASE("Randomized command sequences round-trip through undo and redo", "[com
     CHECK(transitionsDivided > 2);
     CHECK(entriesRemovedWithClip > 5);
     CHECK(entriesMoved > 10);
+    CHECK(choicesMade > 10);
+    CHECK(choicesRemovedWithSong > 5);
 }
 
 // The reference is two projects per edit of the person: the one right before it, which undo must give
