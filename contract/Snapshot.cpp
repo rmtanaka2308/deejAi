@@ -226,6 +226,8 @@ Json snapshot(const ProjectSnapshot &p)
                    {"master", std::move(master)}};
     if (!p.transitions.empty())
         project.emplace("transitions", items(p.transitions));
+    if (p.queueShuffle)
+        project.emplace("queueShuffle", true);
     if (!p.queue.empty())
         project.emplace("queue", items(p.queue));
     return project;
@@ -280,6 +282,8 @@ Json changes(const ProjectChanges &c)
              {"curves", std::move(curves)},
              {"transitions", placed(c.transitions)},
              {"queue", placed(c.queue)}};
+    if (c.queueShuffle)
+        o.emplace("queueShuffle", *c.queueShuffle);
     if (c.tempo)
         o.emplace("tempo", item(*c.tempo));
     if (c.masterVolumeDb)
@@ -360,6 +364,8 @@ ProjectSnapshot decodeSnapshot(const Json &value)
         for (const auto &t : value["transitions"].array())
             p.transitions.push_back({t["id"].str(), decodeTransitionType(t["type"]), t["fromClipId"].str(),
                                      t["toClipId"].str(), t["lengthBeats"].number()});
+    if (value.has("queueShuffle"))
+        p.queueShuffle = value["queueShuffle"].boolean();
     if (value.has("queue"))
         for (const auto &q : value["queue"].array())
             p.queue.push_back({q["id"].str(), q["fileName"].str(), q["fixed"].boolean(), optionalId(q, "mediaId"),

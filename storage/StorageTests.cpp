@@ -685,6 +685,7 @@ TEST_CASE("Shuffle is optional in version one and only accepts booleans", "[stor
     REQUIRE(session.createProject(dir, {generateId(), "Shuffle", 48000, 124.0, {4, 4}}).ok);
     REQUIRE(session.saveProject().ok);
     auto project = wire::parse(readRawFile(file)).object();
+    CHECK_FALSE(project.contains("queueShuffle"));
     project.erase("queueShuffle");
     const auto before = session.bus().snapshot();
 

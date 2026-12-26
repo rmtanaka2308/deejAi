@@ -270,6 +270,16 @@ TEST_CASE("What ends up equal is no conflict", "[draft]")
     CHECK(request.conflicts().empty());
 }
 
+TEST_CASE("A draft that switches shuffle back cannot overwrite the person's choice", "[draft]")
+{
+    Request request;
+    request.aiDoes({SetQueueShuffleCommand{true}});
+    request.personDoes({SetQueueShuffleCommand{true}});
+    CHECK(request.conflicts().empty());
+    request.aiDoes({SetQueueShuffleCommand{false}});
+    CHECK(request.conflicts() == Conflicts{{ConflictKind::QueueShuffle, request.origin.id, ""}});
+}
+
 // The AI worked out its beats from the BPM that it read.
 TEST_CASE("A new BPM of the person conflicts with clips, curves and transitions of the AI", "[draft]")
 {

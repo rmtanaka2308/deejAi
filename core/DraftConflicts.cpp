@@ -56,6 +56,7 @@ std::optional<std::string> nameIn(const ProjectSnapshot &project, ConflictKind k
     std::optional<std::string> name;
     switch (kind)
     {
+    case ConflictKind::QueueShuffle:
     case ConflictKind::Tempo:
     case ConflictKind::Master:
     case ConflictKind::TrackOrder:
@@ -273,6 +274,8 @@ class Comparison
 
     void compareObjects()
     {
+        compare<bool>(ConflictKind::QueueShuffle,
+                      [](const auto &project, auto found) { found({project.id}, project.queueShuffle); });
         compare<Tempo>(ConflictKind::Tempo,
                        [](const auto &project, auto found) { found({project.id}, project.tempo); });
         compare<double>(ConflictKind::Master,

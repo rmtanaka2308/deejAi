@@ -167,6 +167,8 @@ Command decode(const Json &c)
         return RemoveFromQueueCommand{c["entryId"].str()};
     if (kind == "link_queue_entry")
         return LinkQueueEntryCommand{c["entryId"].str(), c["mediaId"].str(), optionalId(c, "clipId")};
+    if (kind == "set_queue_shuffle")
+        return SetQueueShuffleCommand{c["enabled"].boolean()};
     if (kind == "set_queue_fixed")
         return SetQueueFixedCommand{c["entryId"].str(), c["fixed"].boolean()};
     if (kind == "set_chosen_transition")

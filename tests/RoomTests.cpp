@@ -4022,6 +4022,16 @@ TEST_CASE("The queue of the project becomes the question that mix/ answers", "[r
     CHECK(room::queueToOrder(queue, 3, 1, {}, traitsOf).seen == 0);
 }
 
+TEST_CASE("Storing the shuffle setting alone leaves automatic ordering active", "[room][arrange]")
+{
+    Sala sala(false, true);
+    REQUIRE(sala.bus.execute(SetQueueShuffleCommand{true}).ok);
+    sala.add(exampleSongs(sala), 10);
+    REQUIRE(sala.settled() == exampleOrder);
+    CHECK(sala.bus.snapshot().queueShuffle);
+    CHECK(sala.room->state().automaticOrder);
+}
+
 TEST_CASE("Before Play the songs get their order once, when the last analysis ends", "[room][arrange]")
 {
     const bool slowly = GENERATE(false, true);

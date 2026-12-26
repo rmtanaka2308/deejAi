@@ -42,6 +42,14 @@ TEST_CASE("A seed fixes the order across platforms and queue sizes", "[shuffle]"
     CHECK(result != full);
     CHECK(result == shuffleOrder(full, 0, 42));
     CHECK(std::ranges::is_permutation(result, full));
+
+    for (auto &entry : full)
+        entry.fileName = "same";
+    full.back().fileName = "other";
+    const auto crowded = shuffleOrder(full, 0, 42);
+    REQUIRE(std::ranges::is_permutation(crowded, full));
+    CHECK(crowded.front().fileName == "same");
+    CHECK(crowded.back().fileName == "same");
 }
 
 TEST_CASE("Played songs, current, imminent, fixed and both sides of a chosen transition stay put", "[shuffle]")
@@ -55,6 +63,10 @@ TEST_CASE("Played songs, current, imminent, fixed and both sides of a chosen tra
     expected[5] = queue[8];
     expected[8] = queue[3];
     CHECK(shuffleOrder(queue, 3, 42) == expected);
+
+    auto apart = songs("abcdef");
+    apart[2].chosenTransition = ChosenTransition{TransitionType::Cut, 0, apart[5].id};
+    CHECK(namesOf(shuffleOrder(apart, 0, 42)) == "dbfcea");
 }
 
 TEST_CASE("A repeated song is separated when possible without sacrificing entries or pins", "[shuffle]")
@@ -91,5 +103,13 @@ TEST_CASE("A new song takes a random free place without reordering the other fre
     // The three available places are before b, before f and at the end.
     CHECK(insertShuffled(queue, 1, incoming, 42) == expected);
     CHECK(namesOf(insertShuffled(queue, 1, incoming, 1)) == "abcdefx");
-    CHECK(namesOf(insertShuffled(songs("abc"), 1, songs("c").front(), 1)) == "acbc");
+    auto partlyRead = songs("abc");
+    partlyRead.back().mediaId = generateId();
+    auto another = songs("c").front();
+    CHECK(namesOf(insertShuffled(partlyRead, 1, another, 1)) == "acbc");
+    another.mediaId = generateId();
+    CHECK(namesOf(insertShuffled(partlyRead, 1, another, 1)) == "abcc");
+    another.fileName = "d";
+    another.mediaId = partlyRead.back().mediaId;
+    CHECK(namesOf(insertShuffled(partlyRead, 1, another, 1)) == "adbc");
 }

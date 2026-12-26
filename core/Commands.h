@@ -336,6 +336,11 @@ struct LinkQueueEntryCommand
     std::optional<Id> clipId = std::nullopt;
 };
 
+struct SetQueueShuffleCommand
+{
+    bool enabled = false;
+};
+
 struct SetQueueFixedCommand
 {
     Id entryId;
@@ -362,14 +367,16 @@ struct SetTimeSignatureCommand
     int denominator = 4;
 };
 
-using Command = std::variant<
-    AddTrackCommand, RemoveTrackCommand, RenameTrackCommand, ReorderTrackCommand, ImportMediaCommand, CreateClipCommand,
-    MoveClipCommand, SplitClipCommand, TrimClipCommand, DuplicateClipCommand, DeleteClipCommand, SetClipFadesCommand,
-    SetClipSpeedCommand, SetVolumeCommand, SetPanCommand, SetMuteCommand, SetSoloCommand, AddBusCommand,
-    RemoveBusCommand, RouteTrackCommand, RouteBusCommand, AddEffectCommand, RemoveEffectCommand, ReorderEffectCommand,
-    SetEffectParamsCommand, AddAutomationPointsCommand, ClearAutomationCommand, SetTransitionInfoCommand,
-    RemoveTransitionInfoCommand, AddToQueueCommand, MoveInQueueCommand, RemoveFromQueueCommand, LinkQueueEntryCommand,
-    SetQueueFixedCommand, SetChosenTransitionCommand, SetProjectTempoCommand, SetTimeSignatureCommand>;
+using Command =
+    std::variant<AddTrackCommand, RemoveTrackCommand, RenameTrackCommand, ReorderTrackCommand, ImportMediaCommand,
+                 CreateClipCommand, MoveClipCommand, SplitClipCommand, TrimClipCommand, DuplicateClipCommand,
+                 DeleteClipCommand, SetClipFadesCommand, SetClipSpeedCommand, SetVolumeCommand, SetPanCommand,
+                 SetMuteCommand, SetSoloCommand, AddBusCommand, RemoveBusCommand, RouteTrackCommand, RouteBusCommand,
+                 AddEffectCommand, RemoveEffectCommand, ReorderEffectCommand, SetEffectParamsCommand,
+                 AddAutomationPointsCommand, ClearAutomationCommand, SetTransitionInfoCommand,
+                 RemoveTransitionInfoCommand, AddToQueueCommand, MoveInQueueCommand, RemoveFromQueueCommand,
+                 LinkQueueEntryCommand, SetQueueShuffleCommand, SetQueueFixedCommand, SetChosenTransitionCommand,
+                 SetProjectTempoCommand, SetTimeSignatureCommand>;
 
 inline std::string_view commandName(const Command &command) noexcept
 {
@@ -442,6 +449,8 @@ inline std::string_view commandName(const Command &command) noexcept
                 return "remove_from_queue";
             else if constexpr (std::is_same_v<T, LinkQueueEntryCommand>)
                 return "link_queue_entry";
+            else if constexpr (std::is_same_v<T, SetQueueShuffleCommand>)
+                return "set_queue_shuffle";
             else if constexpr (std::is_same_v<T, SetQueueFixedCommand>)
                 return "set_queue_fixed";
             else if constexpr (std::is_same_v<T, SetChosenTransitionCommand>)

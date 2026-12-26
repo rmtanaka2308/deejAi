@@ -252,7 +252,7 @@ TEST_CASE("A request enters as one step, apart from what the person did meanwhil
 
     desk.ai(id, {RenameTrackCommand{desk.bass.track, "Low end"}, SetVolumeCommand{desk.bass.track, -6}});
     desk.setsVolume(desk.drums.track, -3);
-    desk.ai(id, {MoveInQueueCommand{desk.vocals.entry, desk.drums.entry}});
+    desk.ai(id, {SetQueueShuffleCommand{true}, MoveInQueueCommand{desk.vocals.entry, desk.drums.entry}});
     const auto edited = desk.look();
     CHECK(edited.news == 1);
 
@@ -262,6 +262,7 @@ TEST_CASE("A request enters as one step, apart from what the person did meanwhil
     CHECK(volumeOf(applied, desk.bass) == -6);
     CHECK(trackOf(applied, desk.bass).name == "Low end");
     CHECK(applied.queue[1].id == desk.vocals.entry);
+    CHECK(applied.queueShuffle);
     CHECK(desk.news == edited.news + 1);
 
     desk.person("undo");

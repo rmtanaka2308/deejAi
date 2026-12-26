@@ -41,6 +41,7 @@ class ChangeNotes : private juce::ValueTree::Listener
     std::vector<juce::ValueTree> added_;
     std::vector<juce::ValueTree> removed_;
     bool tempo_ = false;
+    bool queueShuffle_ = false;
     // Something changed that ProjectChanges has no way to tell.
     bool untold_ = false;
     bool finished_ = false;

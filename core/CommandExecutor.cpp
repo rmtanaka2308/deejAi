@@ -1758,6 +1758,17 @@ ExecutionOutcome execute(juce::ValueTree &root, juce::UndoManager *um, const Lin
     return ExecutionOutcome::mutated({cmd.entryId});
 }
 
+ExecutionOutcome execute(juce::ValueTree &root, juce::UndoManager *um, const SetQueueShuffleCommand &cmd,
+                         const BeforeMutate &beforeMutate)
+{
+    if (static_cast<bool>(root[kQueueShuffle]) == cmd.enabled)
+        return ExecutionOutcome::noOp();
+
+    notifyMutate(beforeMutate);
+    root.setProperty(kQueueShuffle, cmd.enabled, um);
+    return ExecutionOutcome::mutated({toStdString(root[kId])});
+}
+
 ExecutionOutcome execute(juce::ValueTree &root, juce::UndoManager *um, const SetQueueFixedCommand &cmd,
                          const BeforeMutate &beforeMutate)
 {

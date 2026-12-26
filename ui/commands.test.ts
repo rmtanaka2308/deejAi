@@ -456,6 +456,8 @@ it('follows the queue without reading the project again', async () => {
   const [a, b, c]: QueueEntry[] = ['a', 'b', 'c'].map(id => ({ id, fileName: id + '.mp3', fixed: false }))
   const read: QueueEntry = { ...a, mediaId: 'm', clipId: 'clip' }, moved: QueueEntry = { ...c, fixed: true }
   const client = await follow(before)
+  client.hear({ ...nothing, queueShuffle: true }, { ...before, queueShuffle: true })
+  client.hear({ ...nothing, queueShuffle: false }, before)
   client.hear({ ...nothing, queue: [{ index: 0, item: a }] }, { ...before, queue: [a] })
   client.hear({ ...nothing, queue: [{ index: 1, item: b }, { index: 2, item: c }] }, { ...before, queue: [a, b, c] })
   client.hear({ ...nothing, queue: [{ index: 0, item: read }] }, { ...before, queue: [read, b, c] })
@@ -501,10 +503,11 @@ function describe(before: ProjectSnapshot, after: ProjectSnapshot): ProjectChang
     transitions: compare(before.transitions ?? [], after.transitions ?? []),
     queue: compare(before.queue ?? [], after.queue ?? []),
     // A new list of the event stops compiling here. The random edits below have to cover it too.
-  } satisfies Record<Exclude<keyof ProjectChanges, 'tempo' | 'masterVolumeDb'>, unknown>
+  } satisfies Record<Exclude<keyof ProjectChanges, 'tempo' | 'masterVolumeDb' | 'queueShuffle'>, unknown>
   const present = new Set(changes.clips.map(({ item }) => item.id))
   changes.removed = removed.filter(id => !present.has(id))
   if (!same(before.tempo, after.tempo)) changes.tempo = after.tempo
+  if (before.queueShuffle !== after.queueShuffle) changes.queueShuffle = after.queueShuffle ?? false
   if (before.master.volumeDb !== after.master.volumeDb) changes.masterVolumeDb = after.master.volumeDb
   return changes
 }

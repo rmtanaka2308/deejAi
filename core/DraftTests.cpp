@@ -234,8 +234,10 @@ TEST_CASE("Repeating what is left of a random draft gives the same project", "[d
         // Few values, so that edits often change nothing or cancel out.
         const auto randomCommand = [&]() -> Command {
             const auto &track = tracks[rng() % tracks.size()];
-            switch (rng() % 3)
+            switch (rng() % 4)
             {
+            case 2:
+                return SetQueueShuffleCommand{rng() % 2 == 0};
             case 0:
                 return SetVolumeCommand{track, rng() % 2 == 0 ? 0.0 : -6.0};
             case 1:

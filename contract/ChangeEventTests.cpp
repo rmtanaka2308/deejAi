@@ -76,6 +76,13 @@ void apply(Json &project, const Json &changes)
             taken.insert(arrival["item"]["id"].str());
 
     auto &root = std::get<Object>(project.value);
+    if (changes.has("queueShuffle"))
+    {
+        if (changes["queueShuffle"].boolean())
+            root["queueShuffle"] = true;
+        else
+            root.erase("queueShuffle");
+    }
     if (changes.has("tempo"))
         root["tempo"] = changes["tempo"];
     if (changes.has("masterVolumeDb"))
@@ -325,6 +332,8 @@ struct Randomizer
             const auto type = below(2) == 0 ? TransitionType::Crossfade : TransitionType::BassSwap;
             return SetTransitionInfoCommand{changes ? one(project.transitions) : id, type, clip.id, one(clips), 1 - db};
         }
+        case 47:
+            return SetQueueShuffleCommand{!project.queueShuffle};
         case 45: {
             // Mostly a pair that is together, because the project refuses any other.
             if (project.queue.size() < 2 || below(4) == 0)

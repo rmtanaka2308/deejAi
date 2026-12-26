@@ -962,6 +962,7 @@ TEST_CASE("Every wire edit matches the typed edit, including undo and redo")
           {"chosenTransition", Object{{"type", "crossfade"}, {"beats", 16.5}, {"previousEntryId", other}}}}},
         {SetChosenTransitionCommand{song}, {{"entryId", song}}},
         {MoveInQueueCommand{song, std::nullopt, false}, {{"entryId", song}, {"fixed", false}}},
+        {SetQueueShuffleCommand{true}, {{"enabled", true}}},
         {SetQueueFixedCommand{other, true}, {{"entryId", other}, {"fixed", true}}},
         {RemoveFromQueueCommand{other}, {{"entryId", other}}},
         {DeleteClipCommand{right}, {{"clipId", right}}},
