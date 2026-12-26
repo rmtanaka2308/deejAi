@@ -1,0 +1,10 @@
+add_library(chat STATIC AiRequest.cpp)
+target_include_directories(chat PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}")
+target_link_libraries(chat PUBLIC bridge_host core mcp room)
+
+if(BUILD_TESTING)
+    add_executable(chat_tests tests/AiRequestTests.cpp)
+    target_link_libraries(chat_tests PRIVATE chat mix deejai_juce_events_headless Catch2::Catch2WithMain)
+    add_test(NAME session.ai_request COMMAND chat_tests "[ai_request]")
+    set_tests_properties(session.ai_request PROPERTIES TIMEOUT 60)
+endif()

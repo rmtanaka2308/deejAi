@@ -65,6 +65,10 @@ struct FakeChat final : chat::Control
     {
         return called("again " + turn);
     }
+    std::optional<CommandError> applyRest(const Id &turn) override
+    {
+        return called("rest " + turn);
+    }
     std::optional<CommandError> stop(const Id &turn) override
     {
         return called("stop " + turn);
@@ -192,10 +196,11 @@ TEST_CASE("The page tells every state of a request and what to do about each pro
     FakeChat fake;
     Session session(&fake);
     using State = Turn::State;
-    for (const auto &[state, name] : {std::pair{State::Working, "working"}, std::pair{State::Proposed, "proposed"},
-                                      std::pair{State::Done, "done"}, std::pair{State::Undone, "undone"},
-                                      std::pair{State::Stopped, "stopped"}, std::pair{State::Declined, "declined"},
-                                      std::pair{State::Conflict, "conflict"}, std::pair{State::Failed, "failed"}})
+    for (const auto &[state, name] :
+         {std::pair{State::Working, "working"}, std::pair{State::Proposed, "proposed"}, std::pair{State::Done, "done"},
+          std::pair{State::Undone, "undone"}, std::pair{State::Stopped, "stopped"},
+          std::pair{State::Declined, "declined"}, std::pair{State::Expired, "expired"},
+          std::pair{State::Conflict, "conflict"}, std::pair{State::Failed, "failed"}})
     {
         auto turn = working("t");
         turn.state = state;
@@ -294,6 +299,7 @@ TEST_CASE("Each request reaches the chat once and brings the new state, or the r
          R"({"kind":"text","text":" e\nalonga "},{"kind":"transition","fromId":"s1","toId":"s2","name":"Maré → Lume"}]})",
          "send [Troca ] song s3=Pulso [ e\nalonga ] transition s1>s2=Maré → Lume"},
         {R"({"kind":"sendAgain","turnId":"t"})", "again t"},
+        {R"({"kind":"applyRest","turnId":"t"})", "rest t"},
         {R"({"kind":"stop","turnId":"t"})", "stop t"},
         {R"({"kind":"accept","proposalId":"p"})", "accept p"},
         {R"({"kind":"decline","turnId":"t"})", "decline t"},
@@ -316,8 +322,19 @@ TEST_CASE("Each request reaches the chat once and brings the new state, or the r
         CHECK(answer["error"]["message"].str() == fake.refusal->message);
     }
 
-    // A mention without its id never leaves the page.
+    // Without a good id, the rest of a request never reaches the chat.
     fake.calls.clear();
+    for (const auto &[action, code] : {std::pair{R"({"kind":"applyRest"})", "MissingField"},
+                                       std::pair{R"({"kind":"applyRest","turnId":7})", "WrongType"},
+                                       std::pair{R"({"kind":"applyRest","turnId":"t","rest":[]})", "UnknownField"}})
+    {
+        INFO(action);
+        const auto answer = session.ask(request(action));
+        REQUIRE_FALSE(answer["ok"].boolean());
+        CHECK(answer["error"]["code"].str() == code);
+    }
+
+    // A mention without its id never leaves the page.
     const auto nameless = session.ask(request(R"({"kind":"send","request":[{"kind":"song","name":"Pulso"}]})"));
     REQUIRE_FALSE(nameless["ok"].boolean());
     CHECK(nameless["error"]["path"].str() == "action.request[0].id");
@@ -344,6 +361,91 @@ TEST_CASE("A request in conflict comes with its problem and does not hold the ne
     REQUIRE(
         session.ask(request(R"({"kind":"send","request":[{"kind":"text","text":"Outra coisa"}]})"))["ok"].boolean());
     CHECK(fake.calls == std::vector<std::string>{"send [Outra coisa]"});
+}
+
+TEST_CASE("The time left, the expired proposal and the songs that started reach the page", "[chat]")
+{
+    FakeChat fake;
+    Session session(&fake);
+    using State = Turn::State;
+    auto turn = working("t");
+    turn.state = State::Proposed;
+    turn.proposal = "p";
+    turn.timeLeft = 80;
+    fake.current.turns = {turn};
+    CHECK(session.hear().second["turns"].array()[0]["timeLeft"].number() == 80);
+    // Each second is news, and it goes whole, because it is not text of the AI.
+    fake.current.turns[0].timeLeft = 79;
+    const auto [name, event] = session.hear();
+    CHECK(name == "chatChanged");
+    CHECK(event["turns"].array()[0]["timeLeft"].number() == 79);
+    CHECK_FALSE(encodeChat(session.services));
+
+    turn.state = State::Conflict;
+    turn.timeLeft.reset();
+    turn.started = {{"s2", "Lume"}, {"s7", "Lume"}};
+    turn.problem = chat::Problem{"Nada foi aplicado.", {}, {}, {Action::ApplyRest, Action::SendAgain}};
+    fake.current.turns = {turn};
+    const auto conflict = session.hear().second["turns"].array()[0];
+    // In the order they came, and two songs with the same name are still two.
+    CHECK(encode(conflict["started"]) == R"([{"id":"s2","name":"Lume"},{"id":"s7","name":"Lume"}])");
+    CHECK(encode(conflict["problem"]["actions"]) == R"(["applyRest","sendAgain"])");
+
+    turn.started.clear();
+    turn.problem.reset();
+    turn.state = State::Expired;
+    for (const bool moved : {true, false})
+    {
+        turn.movedOn = moved;
+        fake.current.turns = {turn};
+        const auto expired = session.hear().second["turns"].array()[0];
+        CHECK(expired["state"].str() == "expired");
+        CHECK(expired["movedOn"].boolean() == moved);
+    }
+
+    // Each one belongs to one state, even if the chat forgets to clean it.
+    turn.timeLeft = 5;
+    turn.started = {{"s2", "Lume"}};
+    turn.movedOn = true;
+    for (const auto state : {State::Working, State::Proposed, State::Done, State::Undone, State::Stopped,
+                             State::Declined, State::Expired, State::Conflict, State::Failed})
+    {
+        turn.state = state;
+        fake.current.turns = {turn};
+        const auto sent = session.read()["turns"].array()[0];
+        INFO(encode(sent));
+        CHECK(sent.has("timeLeft") == (state == State::Proposed));
+        CHECK(sent.has("started") == (state == State::Conflict));
+        CHECK(sent.has("movedOn") == (state == State::Expired));
+    }
+}
+
+TEST_CASE("The contract refuses a time or a started song that is wrong", "[chat]")
+{
+    const auto refusal = [](const std::string &field) -> std::string {
+        const auto turn = parse(R"({"id":"t","request":[],"state":"proposed","answer":"","changes":[],)" + field + "}");
+        try
+        {
+            validate(turn, definitions()["ChatTurn"]);
+        }
+        catch (const Error &error)
+        {
+            return error.code + " " + error.path;
+        }
+        return {};
+    };
+    CHECK(refusal(R"("timeLeft":1)").empty());
+    CHECK(refusal(R"("timeLeft":120)").empty());
+    CHECK(refusal(R"("timeLeft":0)") == "OutOfRange timeLeft");
+    CHECK(refusal(R"("timeLeft":121)") == "OutOfRange timeLeft");
+    CHECK(refusal(R"("timeLeft":9.5)") == "WrongType timeLeft");
+    CHECK(refusal(R"("timeLeft":"9")") == "WrongType timeLeft");
+    CHECK(refusal(R"("started":[{"id":"s2","name":"Lume"}])").empty());
+    CHECK(refusal(R"("started":[{"name":"Lume"}])") == "MissingField started[0].id");
+    CHECK(refusal(R"("started":[{"id":"s2"}])") == "MissingField started[0].name");
+    CHECK(refusal(R"("started":["Lume"])") == "WrongType started[0]");
+    // What is left to apply stays in the engine.
+    CHECK(refusal(R"("rest":[])") == "UnknownField rest");
 }
 
 TEST_CASE("Without a chat, the page hears that there is none and the rest works", "[chat]")

@@ -131,12 +131,15 @@ Cada entrada tem:
 | `fixed` | Se a pessoa escolheu este lugar. A ordem automática não mexe em uma música fixa |
 | `mediaId` | A mídia. Falta enquanto o arquivo não foi lido |
 | `clipId` | O clipe que toca a música. Falta enquanto ela não está na mixagem |
+| `chosenTransition` | A transição que a pessoa escolheu para a entrada desta música: `type`, `beats` e `previousEntryId`. Falta enquanto o app escolhe sozinho |
 
 - `add_to_queue` recebe `id` e `fileName` e põe a música no fim.
 - `move_in_queue` põe a entrada logo depois de `afterId` ou, sem ele, no começo. A música fica fixa, porque foi a pessoa que escolheu o lugar. Quem ordena a fila sozinho envia `"fixed":false`.
 - `set_queue_fixed` fixa ou solta a música sem tirá-la do lugar.
 - `link_queue_entry` liga a entrada a `mediaId` e, se vier, a `clipId`. O que não veio deixa de valer: sem `clipId`, a entrada fica sem clipe. Ligar de novo troca a ligação. O clipe precisa tocar essa mídia, e cada clipe é de uma entrada só. O contrário é recusado com `InvalidValue`.
 - `remove_from_queue` tira só a entrada. O clipe continua na mixagem.
+- `set_chosen_transition` guarda a escolha em `entryId`, a música que entra, ou a troca ([ADR 0013](../docs/adr/0013-escolha-de-transicao.md)). Sem `chosenTransition`, apaga a escolha. `beats` segue as regras de `lengthBeats` da ficha, e `previousEntryId` precisa ser a entrada logo antes. O contrário é recusado com `InvalidValue`. **Por enquanto**, a Sala ainda não usa a escolha ao montar a mixagem.
+- Se as duas músicas se separarem, a escolha fica guardada e volta a valer quando elas se juntarem. Tirar da fila a música de `previousEntryId` apaga no mesmo passo as escolhas feitas para ela, e as entradas que as perderam vêm em `changes.queue`.
 - Apagar o clipe, sozinho ou com a faixa, tira a entrada no mesmo passo. Se ela ficasse, a Sala montaria de novo o que a pessoa acabou de apagar. Para trocar o clipe de uma música e mantê-la na fila, envie antes `link_queue_entry` sem `clipId`, no mesmo grupo. A Sala monta de novo a entrada que continuar sem clipe.
 - Ao dividir um clipe, a entrada fica com a parte esquerda. **Por enquanto**, apagar essa parte tira a música da fila, embora a direita continue tocando. Isso fica para quando o Estúdio existir.
 - No retrato, `queue` só aparece quando há alguma música. O evento de mudança traz em `changes.queue` só as entradas criadas, mudadas ou movidas, e em `changes.removed` as que saíram.
@@ -448,6 +451,7 @@ Como na Sala, o C++ manda o estado pronto para desenhar, e a página só mostra 
 | `setAskFirst` | Aprovar antes (`true`) ou aplicar direto (`false`), a partir do próximo pedido | `on` |
 | `send` | Envia um pedido | `request`, em partes: texto, música (`id`) ou troca (`fromId` e `toId`). Os ids são de lugares na fila, e são eles que contam. `name` é só o que a pessoa viu |
 | `sendAgain` | Repete um pedido em `conflict` ou `failed`, sobre o projeto de agora | `turnId` |
+| `applyRest` | Aplica o que ainda pode mudar de um pedido em `conflict`, sem chamar a IA. Só quando `problem.actions` traz `applyRest`. Pode terminar em conflito de novo | `turnId` |
 | `stop` | Para e descarta o que ainda não entrou no projeto | `turnId` |
 | `accept` | Aplica a proposta. É recusado se ela já não for a atual | `proposalId` |
 | `decline` | Descarta a proposta ou o pedido em conflito | `turnId` |
@@ -471,6 +475,9 @@ Como na Sala, o C++ manda o estado pronto para desenhar, e a página só mostra 
 - **Agente:** com `ready: false` e sem `problem`, ainda está sendo conferido. `agent` falta até a pessoa escolher.
 - **Situação do pedido:** está em `state`, e cada valor é explicado em `ChatTurnState`. `proposed` também acontece sem “aprovar antes”, quando algo precisa ser confirmado, e `question` diz por quê.
 - **Conflito:** um pedido em `conflict` não bloqueia o próximo. Se a pessoa enviar outro, ele é descartado junto e passa a `declined`. Já uma proposta aberta bloqueia, com o motivo em `blocked`.
+- **Prazo para responder:** `timeLeft` traz os segundos que faltam, só em `proposed`. Quem implementa o chat conta o prazo e o envia de 1 a 120, sempre inteiro e arredondado para cima: com 0,2 s restantes, vai 1. O 0 é recusado pelo esquema, porque nesse ponto o pedido já é `expired`. A página só mostra o número: não conta nem decide que venceu.
+- **Proposta expirada:** em `expired`, nada entrou e `changes` vem vazio. `movedOn` só existe nesse estado e diz se a música avançou durante a espera, para a página escolher a explicação.
+- **Músicas que já começaram:** `started` só existe em `conflict` e lista, na ordem de mostrar, as músicas que o pedido não pode mais mudar. O `id` separa duas de mesmo nome. Se ainda dá para aplicar uma parte, `problem.actions` traz `applyRest`, e `changes` traz só essa parte. O resto em si fica no C++. Sem `started`, a causa foi outra, como uma mudança da pessoa.
 - **O que mudou:** `changes` traz o que mudaria (`proposed`, `conflict`) ou o que mudou (`done`, `undone`). Nos outros estados, traz o que ficou apesar de parar, recusar ou falhar. Vazio, nada ficou.
 - **Desfazer o pedido:** `undo` só vale enquanto o pedido for o último passo do projeto. Depois de qualquer outra edição, ele é recusado, e `undoBlocked` traz o motivo.
 - **Problemas:** `text` e `hint` são os textos da ponte dos agentes, e `actions`, os botões. Um projeto trocado no meio do pedido é um `failed`.

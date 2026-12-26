@@ -12,6 +12,7 @@
 #include <memory>
 #include <optional>
 #include <string>
+#include <utility>
 #include <variant>
 #include <vector>
 
@@ -38,6 +39,26 @@ struct Ordering
     // The work has its own copy of the queue, so it may still run after the Sala is gone. The Sala only looks at the
     // result in update(), and drops it when the queue changed meanwhile.
     std::function<void(std::function<void()> work)> inBackground;
+};
+
+// While one of these exists, the app does not change the order of the queue by itself (ADR 0012). Everything else goes
+// on: the person still moves songs, and a song that is ready still passes one that was not read. When the last one
+// goes, the next update() orders the queue once, with all that was learned meanwhile. It may outlive the Room.
+class [[nodiscard]] OrderHold
+{
+  public:
+    OrderHold() = default;
+    OrderHold(OrderHold &&) noexcept = default;
+    OrderHold &operator=(OrderHold &&) noexcept = default;
+    OrderHold(const OrderHold &) = delete;
+    OrderHold &operator=(const OrderHold &) = delete;
+
+  private:
+    friend class Room;
+    explicit OrderHold(std::shared_ptr<const void> held) : held_(std::move(held))
+    {
+    }
+    std::shared_ptr<const void> held_;
 };
 
 // The Sala (RF-30): reads the files that the person adds, assembles the mix in the project with commands of the bus and
@@ -89,6 +110,9 @@ class Room final : public Control
     // The same as playSong(), for a request to the AI that has just entered the project. The place of the song goes
     // along with the step of the request, so that one undo takes back all of it.
     std::optional<CommandError> playSongFromRequest(const Id &song, SongChange change);
+
+    // For a request to the AI, from when it is sent until it ends or the person answers.
+    OrderHold holdOrder();
 
     // For BridgeServices::reviewHistory: while the music plays, what was already heard does not change. The songs whose
     // reading came after the step stay read, and a step that would change nothing on the screen is skipped.

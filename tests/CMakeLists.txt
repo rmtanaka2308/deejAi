@@ -2,7 +2,7 @@
 add_library(tracktion_isolation OBJECT EXCLUDE_FROM_ALL TracktionIsolation.cpp)
 foreach(target IN ITEMS core contract storage deejai_media bridge_host deejai_app deejai_project_saver core_tests
                         contract_tests storage_tests storage_crash_writer audio_tests media_tests mix mix_tests room mcp
-                        mcp_tests)
+                        mcp_tests chat chat_tests)
     target_include_directories(tracktion_isolation PRIVATE "$<TARGET_PROPERTY:${target},INCLUDE_DIRECTORIES>")
 endforeach()
 add_test(NAME build.tracktion_isolation
@@ -60,7 +60,7 @@ target_link_libraries(room_tests PRIVATE room mix deejai_media audio deejai_trac
 foreach(case IN ITEMS bars ten volume broken edit next heard short soon tail order again unread reading played jump
              project limit end wait timeline keeps rhythm unready ready
              travels leaves returns cut pick bar held request refusal history random randomBeat
-             arrange arrangeEdit arrangeSound randomOrder randomLate suggestions)
+             arrange arrangeEdit arrangeHold arrangeSound randomOrder randomLate suggestions)
     add_test(NAME session.room.${case} COMMAND room_tests "[${case}]")
     set_tests_properties(session.room.${case} PROPERTIES TIMEOUT 120)
 endforeach()

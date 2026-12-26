@@ -8,7 +8,7 @@ import type { RoomState } from '../room/state'
 import { Button } from './Button'
 import { ChatField } from './ChatField'
 import { ChatSettings, ChatSetup } from './ChatSetup'
-import { ChatLine, ChatTurn } from './ChatTurn'
+import { ChatLine, ChatTurn, TimeLeft } from './ChatTurn'
 import { IconButton } from './IconButton'
 import './theme.css'
 
@@ -69,9 +69,12 @@ const Chat = memo(function Chat({ chat, options, act, opened, day }: {
     event.preventDefault()
     event.dataTransfer.dropEffect = 'none'
   }
+  const last = turns.at(-1)
+  const timeLeft = last?.state === 'proposed' ? last.timeLeft : undefined
+  const started = last?.state === 'conflict' && last.started?.length
   const waiting = !open && pending(chat)
-  const waitingTone = turns.at(-1)?.state === 'conflict' || turns.at(-1)?.state === 'failed' ? 'text-warning' : 'text-cli-accent'
-  const offersNew = turns.at(-1)?.problem?.actions.includes('newConversation')
+  const waitingTone = last?.state === 'conflict' || last?.state === 'failed' ? 'text-warning' : 'text-cli-accent'
+  const offersNew = last?.problem?.actions.includes('newConversation')
   return <section data-slot="chat" aria-label="Assistente IA" onKeyDown={onKeyDown} onDragOver={onDragOver} {...useKeptFocus(enter)}
     className="relative shrink-0 border-t border-cli-line bg-cli font-mono text-base text-foreground">
     <div className={open ? 'border-b border-cli-line' : undefined}>
@@ -80,7 +83,8 @@ const Chat = memo(function Chat({ chat, options, act, opened, day }: {
           <Terminal className="text-cli-accent" />Assistente IA
           {open ? <ChevronDown className="text-cli-muted" /> : <ChevronUp className="text-cli-muted" />}</Button>
         {waiting ? <strong className={'flex min-w-0 items-center gap-2 text-sm font-semibold wrap-anywhere ' + waitingTone}>
-          <span aria-hidden="true">●</span>{waiting}</strong>
+          <span aria-hidden="true">●</span>{waiting}{timeLeft !== undefined && ' ·'}
+          {timeLeft !== undefined && <TimeLeft seconds={timeLeft} />}</strong>
           : agent && <span className={'min-w-0 text-sm text-cli-muted wrap-anywhere ' + (open ? 'flex-1' : '')}>
             {agentNames[agent]}
             {!open && <span className="max-[540px]:hidden"> · {askFirst ? 'Aprovar antes' : 'Aplicar direto'}</span>}</span>}
@@ -94,8 +98,8 @@ const Chat = memo(function Chat({ chat, options, act, opened, day }: {
       {settings && <ChatSettings ref={agentChoice} chat={chat} act={act} />}
       <div className="mx-auto flex max-w-[96ch] flex-col">
         <div {...talk} role="group" aria-label="Conversa" tabIndex={turns.length ? 0 : undefined}
-          className="flex max-h-dock-content flex-col gap-2 overflow-y-auto px-4 py-2 max-[760px]:px-3">
-          {turns.map(turn => <ChatTurn key={turn.id} turn={turn} last={turn === turns.at(-1)} day={day} act={act} onSwitch={switchAgent} />)}
+          className={'flex flex-col gap-2 overflow-y-auto px-4 py-2 max-[760px]:px-3 ' + (started ? 'max-h-[60dvh]' : 'max-h-dock-content')}>
+          {turns.map(turn => <ChatTurn key={turn.id} turn={turn} last={turn === last} day={day} act={act} onSwitch={switchAgent} />)}
           {!ready ? <ChatSetup chat={chat} act={act} /> : !turns.length && <div className="flex flex-col gap-1 rounded-sm border border-cli-border bg-cli-surface px-3 py-2">
             <span className="text-sm font-semibold text-cli-accent">{agentNames[agent!]}</span>
             <ChatLine icon={Info} look="text-cli-muted">
@@ -121,9 +125,13 @@ function useAnnouncement(chat: ChatState) {
   const [spoken, setSpoken] = useState('')
   // Readers skip a text equal to the last one, so a repeated one gains an invisible difference.
   const say = useCallback((text: string) => setSpoken(last => last === text ? text + '\u00a0' : text), [])
-  const before = useRef(chat)
+  const before = useRef<ChatState | null>(null)
   useLayoutEffect(() => {
-    const text = chatAnnouncement(before.current, chat)
+    // On mount only a pending choice is new, not the history or the agent connection.
+    const last = chat.turns.at(-1)
+    const choice = last?.state === 'proposed' || last?.state === 'conflict' && last.started?.length
+    const previous = before.current ?? (choice ? { ...chat, turns: chat.turns.slice(0, -1) } : chat)
+    const text = chatAnnouncement(previous, chat)
     before.current = chat
     if (text) say(text)
   }, [chat, say])

@@ -471,6 +471,15 @@ export type SetQueueFixedCommand = {
   fixed: boolean
 }
 
+/** Keeps the transition that the person chose into a song of the queue, in place of the one before. It does not change the mix. */
+export type SetChosenTransitionCommand = {
+  kind: "set_chosen_transition"
+  /** Id of the queue entry of the song that comes in. */
+  entryId: string
+  /** The choice. Its `previousEntryId` must be right before the entry. Without it, the choice is erased and the app chooses again. */
+  chosenTransition?: ChosenTransition
+}
+
 /** Sets the tempo of the project. Clips stay on their beats and keep their own speed, so gaps or overlaps may appear. */
 export type SetProjectTempoCommand = {
   kind: "set_project_tempo"
@@ -488,7 +497,7 @@ export type SetTimeSignatureCommand = {
 }
 
 /** An edit of the project. Each one can be undone. */
-export type Command = AddTrackCommand | RemoveTrackCommand | RenameTrackCommand | ReorderTrackCommand | ImportMediaCommand | CreateClipCommand | MoveClipCommand | SplitClipCommand | TrimClipCommand | DuplicateClipCommand | DeleteClipCommand | SetClipFadesCommand | SetClipSpeedCommand | SetVolumeCommand | SetPanCommand | SetMuteCommand | SetSoloCommand | AddBusCommand | RemoveBusCommand | RouteTrackCommand | RouteBusCommand | AddEffectCommand | RemoveEffectCommand | ReorderEffectCommand | SetEffectParamsCommand | AddAutomationPointsCommand | ClearAutomationCommand | SetTransitionInfoCommand | RemoveTransitionInfoCommand | AddToQueueCommand | MoveInQueueCommand | RemoveFromQueueCommand | LinkQueueEntryCommand | SetQueueFixedCommand | SetProjectTempoCommand | SetTimeSignatureCommand
+export type Command = AddTrackCommand | RemoveTrackCommand | RenameTrackCommand | ReorderTrackCommand | ImportMediaCommand | CreateClipCommand | MoveClipCommand | SplitClipCommand | TrimClipCommand | DuplicateClipCommand | DeleteClipCommand | SetClipFadesCommand | SetClipSpeedCommand | SetVolumeCommand | SetPanCommand | SetMuteCommand | SetSoloCommand | AddBusCommand | RemoveBusCommand | RouteTrackCommand | RouteBusCommand | AddEffectCommand | RemoveEffectCommand | ReorderEffectCommand | SetEffectParamsCommand | AddAutomationPointsCommand | ClearAutomationCommand | SetTransitionInfoCommand | RemoveTransitionInfoCommand | AddToQueueCommand | MoveInQueueCommand | RemoveFromQueueCommand | LinkQueueEntryCommand | SetQueueFixedCommand | SetChosenTransitionCommand | SetProjectTempoCommand | SetTimeSignatureCommand
 
 /** Runs one command, as one undo step. */
 export type ExecuteRequest = {
@@ -838,6 +847,13 @@ export type ChatSendAgain = {
   turnId: string
 }
 
+/** Puts in the project what can still change of a request in `conflict`, without asking the AI. Only when `actions` offers it. */
+export type ChatApplyRest = {
+  kind: "applyRest"
+  /** Id of the request, as in `turns`. */
+  turnId: string
+}
+
 /** Stops a request and drops what did not enter the project yet. */
 export type ChatStop = {
   kind: "stop"
@@ -872,7 +888,7 @@ export type ChatNewConversation = {
 }
 
 /** What the person can do in the chat with the AI. */
-export type ChatOperation = ChatChooseAgent | ChatCheckAgents | ChatSetAskFirst | ChatSend | ChatSendAgain | ChatStop | ChatAccept | ChatDecline | ChatUndo | ChatNewConversation
+export type ChatOperation = ChatChooseAgent | ChatCheckAgents | ChatSetAskFirst | ChatSend | ChatSendAgain | ChatApplyRest | ChatStop | ChatAccept | ChatDecline | ChatUndo | ChatNewConversation
 
 /** Does something in the chat and answers with its new state. */
 export type ChatRequest = {
@@ -1014,6 +1030,16 @@ export type Transition = {
   lengthBeats: number
 }
 
+/** The transition that the person chose for two songs in a row of the queue. It only counts while the two are together. */
+export type ChosenTransition = {
+  /** How the first song gives way to the second. */
+  type: TransitionType
+  /** For how many beats of the outgoing song both sound: 0 in a `cut`; 2, 4 or 8 in a `fade`; more than 0 in the others. */
+  beats: number
+  /** Id of the queue entry of the song that goes out. */
+  previousEntryId: string
+}
+
 /** A place in the queue of the Sala. The songs that already played stay there. */
 export type QueueEntry = {
   /** Id of the place in the queue, not of the song, which can be there twice. */
@@ -1026,6 +1052,8 @@ export type QueueEntry = {
   mediaId?: string
   /** Id of the clip that plays the song. Absent while it is not in the mix. */
   clipId?: string
+  /** How this song comes in. Absent while the app chooses. */
+  chosenTransition?: ChosenTransition
 }
 
 /** The whole project. */
@@ -1545,8 +1573,8 @@ export type RoomStatus = {
   automaticOrder?: boolean
 }
 
-/** What the person can do about a problem. `switchAgent` opens the choice of agent. */
-export type ChatProblemAction = "sendAgain" | "checkAgents" | "switchAgent" | "newConversation"
+/** What the person can do about a problem. `applyRest` puts in the project only what can still change. `switchAgent` opens the choice of agent. */
+export type ChatProblemAction = "sendAgain" | "applyRest" | "checkAgents" | "switchAgent" | "newConversation"
 
 /** What went wrong and what the person can do about it. */
 export type ChatProblem = {
@@ -1588,8 +1616,16 @@ export type ChatChange = {
   after?: string
 }
 
-/** Where a request is. `working`: the AI works, or the result waits to enter. `proposed`: it waits for the person. `done`: it ended well, maybe only with an answer. `undone`: the person undid it. `stopped` and `declined`: the person did not want it. `conflict`: it did not enter, because the person changed the same things. `failed`: something else kept it from ending. */
-export type ChatTurnState = "working" | "proposed" | "done" | "undone" | "stopped" | "declined" | "conflict" | "failed"
+/** Where a request is. `working`: the AI works, or the result waits to enter. `proposed`: it waits for the person. `done`: it ended well, maybe only with an answer. `undone`: the person undid it. `stopped` and `declined`: the person did not want it. `expired`: nobody answered the proposal in time, and nothing entered. `conflict`: it did not enter, because the person changed the same things or a song in `started` already began. `failed`: something else kept it from ending. */
+export type ChatTurnState = "working" | "proposed" | "done" | "undone" | "stopped" | "declined" | "expired" | "conflict" | "failed"
+
+/** A song that already started or is about to, so a request can no longer change it. */
+export type ChatStartedSong = {
+  /** Id of its place in the queue. Two songs may have the same name. */
+  id: string
+  /** Name of the song. */
+  name: string
+}
 
 /** A request to the AI and all that came out of it. */
 export type ChatTurn = {
@@ -1607,10 +1643,16 @@ export type ChatTurn = {
   retrying?: ChatWarning
   /** Id of this version of the proposal, for `accept`. Only while `proposed`. */
   proposalId?: string
+  /** Seconds left to answer the proposal, counted by the app. Only while `proposed`. */
+  timeLeft?: number
+  /** Whether the music moved on while the proposal waited. Only when `expired`. */
+  movedOn?: boolean
   /** Why it asks, when it is not only because of `askFirst`. In Portuguese. */
   question?: string
   /** What it would change, while `proposed` and `conflict`. What it changed, when `done` and `undone`. In the other states, what stayed in spite of them. */
   changes: Array<ChatChange>
+  /** The songs that kept it from entering, in the order to show. Only in `conflict`, and absent when the cause was another. */
+  started?: Array<ChatStartedSong>
   /** When the person hears the change, in Portuguese. */
   heard?: string
   /** Why the request cannot be undone now, in Portuguese. Absent when it can. */

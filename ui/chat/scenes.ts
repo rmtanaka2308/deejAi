@@ -66,15 +66,29 @@ export const chatScenes = {
   proposed: {
     title: 'Chat · esperando aprovação',
     chat: talk(turn('proposed', {
-      proposalId: 'proposal', changes, heard: 'Vale a partir da próxima troca.', answer: 'Dá para fazer as duas coisas.',
+      proposalId: 'proposal', timeLeft: 80, changes, heard: 'Vale a partir da próxima troca.', answer: 'Dá para fazer as duas coisas.',
     }), { askFirst: true, blocked: waiting }),
   },
   late: {
     title: 'Chat · a troca já começou',
     chat: talk(turn('proposed', {
-      proposalId: 'later', question: 'A troca já começou. Quer alongar a próxima, de Lume para Brisa?',
+      proposalId: 'later', timeLeft: 20, question: 'A troca já começou. Quer alongar a próxima, de Lume para Brisa?',
       changes: [{ what: 'Troca Lume → Brisa', before: '8 segundos', after: '16 segundos' }],
     }), { blocked: waiting }),
+  },
+  lastSeconds: {
+    title: 'Chat · últimos 10 segundos para responder',
+    chat: talk(turn('proposed', {
+      proposalId: 'proposal', timeLeft: 10, changes, heard: 'Vale a partir da próxima troca.', answer: 'Dá para fazer as duas coisas.',
+    }), { askFirst: true, blocked: waiting }),
+  },
+  expired: {
+    title: 'Chat · proposta expirada',
+    chat: talk(turn('expired', { movedOn: true, answer: 'Dá para fazer as duas coisas.' }), { askFirst: true }),
+  },
+  expiredInPause: {
+    title: 'Chat · proposta expirada, sem a música avançar',
+    chat: talk(turn('expired', { movedOn: false }), { askFirst: true }),
   },
   done: { title: 'Chat · mudança feita', chat: talk(done) },
   doneLongAgo: {
@@ -100,6 +114,20 @@ export const chatScenes = {
       text: 'Você mudou Pulso enquanto a IA trabalhava, então o pedido não entrou.',
       hint: 'A sua mudança continua valendo.', actions: ['sendAgain'],
     } })),
+  },
+  started: {
+    title: 'Chat · parte do pedido já começou',
+    chat: talk(turn('conflict', {
+      started: [{ id: 'lume', name: 'Lume' }, { id: 'lume-2', name: 'Lume' }],
+      changes: [{ what: 'Maré', before: '4ª posição', after: '2ª posição' }],
+      problem: { text: 'Nada foi aplicado.', actions: ['applyRest', 'sendAgain'] },
+    })),
+  },
+  allStarted: {
+    title: 'Chat · tudo o que o pedido mudaria já começou',
+    chat: talk(turn('conflict', {
+      started: [{ id: 'lume', name: 'Lume' }], problem: { text: 'Nada foi aplicado.', actions: ['sendAgain'] },
+    })),
   },
   warning: {
     title: 'Chat · limite do plano perto do fim',

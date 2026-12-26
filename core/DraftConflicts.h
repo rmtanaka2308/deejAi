@@ -62,7 +62,8 @@ struct DraftFit
 // Undoing and doing again, or two sides that do the same, is no conflict: only the values count.
 //
 // Nor is what the app does by itself in `current`: linking a queue entry that had no media, or changing only its clip,
-// and the place of the `held` entries of the queue.
+// and the place of the `held` entries of the queue. Nor is losing the transition chosen for a pair whose first song
+// left the queue on both sides.
 std::vector<DraftConflict> findDraftConflicts(const ProjectSnapshot &origin, const ProjectSnapshot &current,
                                               const ProjectSnapshot &draft, const std::vector<Command> &commands,
                                               const std::vector<Id> &held = {});

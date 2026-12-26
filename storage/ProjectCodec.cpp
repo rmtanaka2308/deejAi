@@ -131,6 +131,15 @@ std::optional<StorageError> checkRepresentableInJson(const ProjectSnapshot &snap
                                 "Non-finite lengthBeats cannot be represented in JSON"};
     }
 
+    for (std::size_t i = 0; i < snapshot.queue.size(); ++i)
+    {
+        const auto &choice = snapshot.queue[i].chosenTransition;
+        if (choice && !std::isfinite(choice->beats))
+            return StorageError{StorageErrorCode::UnrepresentableValue,
+                                "queue[" + std::to_string(i) + "].chosenTransition.beats",
+                                "Non-finite beats cannot be represented in JSON"};
+    }
+
     return std::nullopt;
 }
 
