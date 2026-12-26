@@ -80,6 +80,12 @@ export function manySongs(count: number, long = false): RoomState {
   }
 }
 
+/** A day before today and a time on the clock of the person, as the engine writes it. */
+function daysAgo(days: number, hour: number, minute: number) {
+  const now = new Date()
+  return new Date(now.getFullYear(), now.getMonth(), now.getDate() - days, hour, minute).toISOString()
+}
+
 export const scenes = {
   playing: { title: 'Tocando com sugestão', state: playing },
   empty: {
@@ -172,6 +178,11 @@ export const scenes = {
   missing: {
     title: 'Músicas sem arquivo',
     state: { ...calm, project: { name: 'Fim de tarde', unsaved: false, missing: ['Aurora', 'Maré alta'] } },
+  },
+  version: {
+    title: 'Escolha entre a cópia automática e a versão salva',
+    state: { ...calm, project: { name: 'Fim de tarde', unsaved: false,
+      offer: { id: 'o1', kind: 'version', name: 'Praia', copiedAt: daysAgo(0, 21, 40), savedAt: daysAgo(1, 19, 5) } } },
   },
   closing: { title: 'Pergunta antes de fechar', state: { ...calm, project: { name: 'Fim de tarde', unsaved: true } } },
   first: { title: 'Primeira versão', state: first(calm) },

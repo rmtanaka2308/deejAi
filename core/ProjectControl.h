@@ -10,6 +10,17 @@ namespace deejai
 class ProjectControl
 {
   public:
+    // The project that the person asked to open has an automatic copy that is newer than what was saved (#241).
+    struct Offer
+    {
+        // Another one for each question, so a late answer never decides about the next project.
+        std::string id;
+        // The name of the folder of that project. The open one is still in State::name.
+        std::string name;
+        // When each version was written, in ISO 8601 and UTC, down to the second: 2026-12-26T00:40:00Z.
+        std::string copiedAt, savedAt;
+        bool operator==(const Offer &) const = default;
+    };
     struct State
     {
         // The name of the folder that the person chose. Absent while the project was never saved.
@@ -28,6 +39,8 @@ class ProjectControl
         std::vector<std::string> missing{};
         // `missing` has every song of the project, so there is nothing to hear.
         bool allMissing = false;
+        // openProject() waits for the person to choose a version. Never together with `asking`, which comes first.
+        std::optional<Offer> offer = std::nullopt;
         bool operator==(const State &) const = default;
     };
     struct Saved
@@ -53,6 +66,14 @@ class ProjectControl
         Cancel,
     };
 
+    // What the person answers while State::offer is there. Cancel keeps the open project.
+    enum class Version
+    {
+        Copy,
+        Saved,
+        Cancel,
+    };
+
     virtual ~ProjectControl() = default;
     virtual State state() const = 0;
     // Both answer exactly once. The project goes on playing and changing meanwhile, and what changes counts as unsaved.
@@ -68,6 +89,9 @@ class ProjectControl
     // After GaveUp, which is also how staying ends, and after Failed, this one goes on as if nobody had asked.
     virtual void newProject(Answer done) = 0;
     virtual void openProject(Answer done) = 0;
+    // Says which version openProject() opens, and that one tells how it ended. No file of either version is deleted.
+    // False when the offer with this id is no longer there, and then nothing changed.
+    virtual bool answerOffer(const std::string &id, Version version) = 0;
     // The person read about State::missing. Nothing in the project changes.
     virtual void dismissMissing() = 0;
 };

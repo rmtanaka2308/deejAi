@@ -1003,6 +1003,26 @@ TEST_CASE("The app orders the queue without coming between two songs with a chos
     CHECK(arranged(true) == "a far near");
 }
 
+TEST_CASE("No song is suggested between two songs with a chosen transition", "[room][choice]")
+{
+    Desk desk;
+    desk.add("a", 120, 160);
+    desk.add("far", 90);
+    desk.add("near", 121);
+    desk.playAt(5 * rate);
+    const auto suggested = [&] {
+        const auto suggestion = desk.room->state().suggestion;
+        return suggestion ? suggestion->song.name : "nothing";
+    };
+    REQUIRE(suggested() == "near");
+    desk.choose("far", Fade, 2);
+    desk.turns();
+    CHECK(suggested() == "nothing");
+    REQUIRE(desk.bus.execute(SetChosenTransitionCommand{desk.entry("far").id}).ok);
+    desk.turns();
+    CHECK(suggested() == "near");
+}
+
 TEST_CASE("An order that was being chosen when the choice changed is dropped", "[room][choice]")
 {
     Desk desk(true);

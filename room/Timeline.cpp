@@ -485,6 +485,13 @@ std::optional<NextChange> arrange(Timeline &timeline, std::size_t settled, const
     return next;
 }
 
+std::pair<mix::MixSong, mix::MixSong> forChange(const Timeline &timeline, const PlacedSong &from, PlacedSong to,
+                                                const MusicEnd &musicEnd)
+{
+    playAlone(timeline, to, musicStop(to, musicEnd));
+    return {mix::withoutExit(fromItsStart(from), musicStop(from, musicEnd)), fromItsStart(to)};
+}
+
 std::int64_t cutTo(Timeline &timeline, std::size_t index, std::int64_t now, bool playing, std::int64_t firstSound,
                    const MusicEnd &musicEnd)
 {

@@ -1,0 +1,638 @@
+#include "Chat.h"
+
+#include "Preview.h"
+
+#include <algorithm>
+#include <cstdint>
+#include <iterator>
+#include <string>
+#include <utility>
+#include <variant>
+
+namespace deejai::chat
+{
+namespace
+{
+using Outcome = DraftSession::Outcome;
+using TurnState = Turn::State;
+using Action = Problem::Action;
+using Time = std::chrono::steady_clock::time_point;
+
+constexpr auto kLabel = "Pedido à IA";
+constexpr auto kIsOver = "Este pedido já terminou.";
+constexpr auto kOtherEdit = "Você mudou outra coisa depois. Use Desfazer no alto da tela.";
+constexpr auto kNothingToSee = "O app já voltou essa mudança, então não há o que desfazer aqui.";
+
+CommandError notNow(std::string why)
+{
+    return {ErrorCode::InvalidTarget, std::move(why)};
+}
+CommandError didNotEnter()
+{
+    return {ErrorCode::InternalError, "Não foi possível aplicar o resto. Envie o pedido de novo."};
+}
+
+std::string activityOf(const std::string &tool)
+{
+    if (tool == "get_queue")
+        return "Conferindo a fila";
+    if (tool == "list_media" || tool == "get_analysis")
+        return "Conferindo as músicas";
+    return "Preparando as mudanças";
+}
+} // namespace
+
+struct Chat::Impl
+{
+    // What a conflict left to apply, and the project where it was worked out.
+    struct Rest
+    {
+        std::vector<Command> commands;
+        ProjectSnapshot from;
+    };
+    // A request with what the page does not see. Only the last one can be Working, Proposed or in Conflict.
+    struct Entry
+    {
+        Turn turn;
+        bool askFirst = false;
+        Preview preview{};
+        std::optional<Rest> rest{};
+        // The step that it made in the open project.
+        std::optional<Id> edit{};
+    };
+    struct Project
+    {
+        AiRequest::Services services;
+        CommandBus &bus;
+        const Transport &transport;
+        std::unique_ptr<AiRequest> request{};
+    };
+    // What a preview depends on, besides the draft.
+    struct Seen
+    {
+        std::uint64_t revision = 0;
+        std::size_t started = 0;
+        std::vector<Id> held{};
+        bool operator==(const Seen &) const = default;
+    };
+    // An undo that the Sala would skip, which is only known by trying.
+    struct Skipped
+    {
+        Id edit;
+        std::uint64_t revision = 0;
+        bool operator==(const Skipped &) const = default;
+    };
+
+    Clock clock;
+    std::unique_ptr<Project> project{};
+    std::vector<Entry> entries{};
+    bool askFirst = false;
+    std::optional<Warning> warning{};
+
+    // Of the proposal.
+    Time deadline{};
+    std::optional<Id> heardThen{};
+    std::optional<Seen> seen{};
+    // Where the last draft started, for the names of the songs that the person took out since then.
+    ProjectSnapshot origin{};
+
+    // While the rest of a conflict waits for the end of a drag.
+    std::optional<room::OrderHold> restWaits{};
+    std::optional<Skipped> skipped{};
+    // The request is being dropped by this class, which already knows how it ends.
+    bool isDropping = false;
+
+    Entry *find(const Id &turn)
+    {
+        const auto found = std::ranges::find(entries, turn, [](const Entry &entry) { return entry.turn.id; });
+        return found == entries.end() ? nullptr : &*found;
+    }
+    bool lastIs(TurnState state) const
+    {
+        return !entries.empty() && entries.back().turn.state == state;
+    }
+
+    std::optional<std::string> blocked() const
+    {
+        if (!project)
+            return "Abra um projeto para conversar.";
+        if (lastIs(TurnState::Working))
+            return "Espere a IA terminar ou pare o pedido.";
+        if (lastIs(TurnState::Proposed))
+            return "Aceite ou recuse a proposta antes de pedir outra coisa.";
+        if (const auto failure = project->request->stopFailure())
+            return failure->message;
+        return {};
+    }
+
+    // The song that is heard, or that plays first.
+    std::optional<Id> heardSong() const
+    {
+        const auto held = project->services.room.held();
+        return held.started > 0 ? std::optional(held.songs[held.started - 1].id) : std::nullopt;
+    }
+
+    // How a turn ends or waits. Each one starts from a turn that only has what was said.
+
+    Turn &become(TurnState state)
+    {
+        restWaits.reset();
+        return become(entries.back(), state);
+    }
+    static Turn &become(Entry &entry, TurnState state)
+    {
+        auto &turn = entry.turn;
+        turn = {.id = std::move(turn.id),
+                .request = std::move(turn.request),
+                .state = state,
+                .answer = std::move(turn.answer)};
+        entry.rest.reset();
+        return turn;
+    }
+    void drop()
+    {
+        isDropping = true;
+        project->request->stop();
+        isDropping = false;
+    }
+    void fail(Problem problem)
+    {
+        become(TurnState::Failed).problem = std::move(problem);
+    }
+    void fail(const CommandError &error)
+    {
+        fail({.text = error.message, .actions = {Action::SendAgain}});
+    }
+
+    void finish(bool madeStep)
+    {
+        auto &entry = entries.back();
+        auto &turn = become(TurnState::Done);
+        if (!madeStep)
+            return;
+        entry.edit = project->bus.lastEdit();
+        turn.changes = entry.preview.changes;
+        turn.heard = entry.preview.heard;
+        // Playing a song moved it, which the draft did not foresee.
+        if (turn.changes.empty())
+            turn.changes.push_back({.what = "A ordem da fila mudou"});
+    }
+
+    // The request must already be gone.
+    void conflict(DraftSession::Answer answer)
+    {
+        auto &entry = entries.back();
+        auto &turn = become(TurnState::Conflict);
+        auto now = project->bus.snapshot();
+        auto &problem = turn.problem.emplace();
+        if (answer.started.empty())
+        {
+            turn.changes = entry.preview.changes;
+            problem.text = conflictText(answer.conflicts, {&now, &origin});
+            problem.hint = "O projeto continua como está.";
+        }
+        else
+        {
+            turn.started = startedSongs(now, answer.started);
+            problem.text = "Nada foi aplicado.";
+            // What the person changed is in the way of the rest too.
+            const auto rest =
+                answer.conflicts.empty() ? previewOf(now, answer.rest, project->services.room.held()) : std::nullopt;
+            // What the request wanted at first has the started songs, and another conflict must not show them again.
+            entry.preview = rest.value_or(Preview{});
+            if (!entry.preview.changes.empty())
+            {
+                turn.changes = entry.preview.changes;
+                entry.rest = Rest{std::move(answer.rest), std::move(now)};
+                problem.actions.push_back(Action::ApplyRest);
+            }
+        }
+        problem.actions.push_back(Action::SendAgain);
+    }
+
+    // The proposal.
+
+    Preview previewFor(const DraftSession::Answer &answer) const
+    {
+        const auto held = project->services.room.held();
+        if (answer.outcome == Outcome::Applied)
+            if (auto preview = previewOf(project->bus.snapshot(), answer.rest, held))
+                return *std::move(preview);
+        // What the AI wanted, for when it cannot enter.
+        const auto *draft = project->request->draft();
+        if (!draft || answer.outcome == Outcome::NothingChanged)
+            return {};
+        return previewOf(draft->origin(), draft->commands(), held).value_or(Preview{});
+    }
+
+    void proposed()
+    {
+        auto &entry = entries.back();
+        const auto answer = project->request->rehearse();
+        entry.preview = previewFor(answer);
+        if (const auto *draft = project->request->draft())
+            origin = draft->origin();
+        const bool hasNothing = answer.outcome == Outcome::NothingChanged && project->services.tools.pending().empty();
+        if (!entry.askFirst || hasNothing)
+        {
+            project->request->accept();
+            return;
+        }
+        become(TurnState::Proposed);
+        // Only once, so that the number on the screen never jumps.
+        deadline = clock() + timeToAnswer(project->bus.snapshot(), project->transport.status());
+        heardThen = heardSong();
+        seen.reset();
+        show();
+        review();
+    }
+
+    // Another version of the proposal.
+    void show()
+    {
+        auto &entry = entries.back();
+        entry.turn.proposal = generateId();
+        entry.turn.changes = entry.preview.changes;
+        for (auto &action : project->services.tools.pending())
+            entry.turn.changes.push_back({.what = std::move(action)});
+        entry.turn.heard = entry.preview.heard;
+    }
+
+    // Looks at the proposal again when the queue or the playback changed.
+    void review()
+    {
+        // In the middle of a drag, the values are not what the person will choose.
+        if (project->bus.hasActiveTransaction())
+            return;
+        Seen now{.revision = project->bus.revision()};
+        const auto held = project->services.room.held();
+        now.started = held.started;
+        std::ranges::transform(held.songs, std::back_inserter(now.held), &room::Held::Song::id);
+        if (seen == now)
+            return;
+        seen = std::move(now);
+
+        const auto answer = project->request->rehearse();
+        switch (answer.outcome)
+        {
+        case Outcome::Conflict:
+            drop();
+            return conflict(answer);
+        case Outcome::Refused:
+            drop();
+            return fail(answer.error.value_or(didNotEnter()));
+        case Outcome::Gone:
+            // The next update() of the request says so.
+            return;
+        case Outcome::NothingChanged:
+            // The person already did the same, so there is nothing left to ask.
+            if (project->services.tools.pending().empty())
+            {
+                become(TurnState::Working);
+                project->request->accept();
+                return;
+            }
+            break;
+        case Outcome::Applied:
+            break;
+        }
+        auto preview = previewFor(answer);
+        auto &entry = entries.back();
+        if (preview == entry.preview)
+            return;
+        entry.preview = std::move(preview);
+        show();
+    }
+
+    // True when it was too late.
+    bool expire()
+    {
+        if (clock() < deadline)
+            return false;
+        drop();
+        become(TurnState::Expired).movedOn = heardSong() != heardThen;
+        return true;
+    }
+
+    void ended(const AiRequest::Ending &ending)
+    {
+        using How = AiRequest::Ending::How;
+        if (isDropping)
+            return;
+        switch (ending.how)
+        {
+        case How::Applied:
+        case How::NothingChanged:
+            // Nothing entered and nothing happened, so there is nothing to lose by trying again.
+            if (ending.how == How::NothingChanged && ending.error && ending.happened.empty())
+                return fail(*ending.error);
+            finish(ending.how == How::Applied);
+            if (ending.couldNot)
+                tellFailure(ending);
+            return;
+        case How::Conflict:
+            return conflict(ending.answer);
+        case How::Failed:
+            if (const auto &error = ending.agentError)
+                return fail({error->message, error->hint, error->resetsAt, {Action::SendAgain}});
+            return fail(ending.error.value_or(didNotEnter()));
+        case How::Stopped:
+            become(TurnState::Stopped);
+        }
+    }
+
+    // The edits stayed, so sending it again would repeat them. The answer tells what is missing.
+    void tellFailure(const AiRequest::Ending &ending)
+    {
+        std::string told;
+        for (const auto &action : ending.happened)
+            told += (told.empty() ? "Já aconteceu: " : ", ") + action;
+        if (!told.empty())
+            told += ". ";
+        told += "Não foi possível: " + *ending.couldNot + ".";
+        if (ending.error)
+            told += " " + ending.error->message;
+        auto &answer = entries.back().turn.answer;
+        answer += (answer.empty() ? "" : "\n\n") + told;
+    }
+
+    // Does nothing yet during a drag.
+    void enterRest(Rest rest)
+    {
+        auto &drafts = project->services.drafts;
+        auto &entry = entries.back();
+        if (drafts.canOpen() == DraftSession::Opening::Busy)
+        {
+            entry.rest = std::move(rest);
+            if (!restWaits)
+                restWaits = project->services.room.holdOrder();
+            return;
+        }
+        origin = std::move(rest.from);
+        const auto id = drafts.open(kLabel, origin);
+        if (!id)
+            return fail(didNotEnter());
+        if (!drafts.find(*id)->executeGroup(kLabel, rest.commands).ok)
+        {
+            drafts.discard(*id);
+            return fail(didNotEnter());
+        }
+        if (const auto answer = drafts.rehearse(*id); answer.outcome == Outcome::Applied)
+            entry.preview = previewOf(project->bus.snapshot(), answer.rest, project->services.room.held())
+                                .value_or(std::move(entry.preview));
+        // Without a drag, it answers before it returns.
+        DraftSession::Answer answer;
+        drafts.apply(*id, [&answer](const DraftSession::Answer &given) { answer = given; });
+        drafts.discard(*id);
+        switch (answer.outcome)
+        {
+        case Outcome::Applied:
+        case Outcome::NothingChanged:
+            return finish(answer.outcome == Outcome::Applied);
+        case Outcome::Conflict:
+            return conflict(std::move(answer));
+        case Outcome::Refused:
+        case Outcome::Gone:
+            return fail(answer.error.value_or(didNotEnter()));
+        }
+    }
+
+    // The way back.
+
+    // The project may have been undone or done again from anywhere.
+    void followHistory()
+    {
+        const auto &bus = project->bus;
+        const auto last = bus.lastEdit();
+        for (auto &[turn, asked, preview, rest, edit] : entries)
+        {
+            if (!edit)
+                continue;
+            turn.state = bus.isDone(*edit) ? TurnState::Done : TurnState::Undone;
+            turn.undoBlocked.reset();
+            if (turn.state == TurnState::Undone)
+                continue;
+            if (edit != last)
+                turn.undoBlocked = kOtherEdit;
+            else if (skipped == Skipped{*edit, bus.revision()})
+                turn.undoBlocked = kNothingToSee;
+            else
+                turn.undoBlocked = project->services.room.state().blocked.undo;
+        }
+    }
+
+    std::optional<CommandError> undo(const Entry &entry)
+    {
+        followHistory();
+        if (entry.turn.state != TurnState::Done || !entry.edit)
+            return notNow("Este pedido não tem o que desfazer.");
+        if (entry.turn.undoBlocked)
+            return CommandError{ErrorCode::HistoryRefused, *entry.turn.undoBlocked};
+        const auto result = project->bus.undo([&](const ProjectSnapshot &current, const ProjectSnapshot &proposed) {
+            auto decision = project->services.room.review(current, proposed);
+            // The bus would go on to the edit before this one, which is not of the request.
+            if (decision.skip && !decision.refusal)
+            {
+                skipped = Skipped{*entry.edit, project->bus.revision()};
+                decision = {.refusal = kNothingToSee};
+            }
+            return decision;
+        });
+        followHistory();
+        return result.error;
+    }
+};
+
+Chat::Chat(Clock clock) : impl_(std::make_unique<Impl>(Impl{std::move(clock)}))
+{
+}
+Chat::~Chat() = default;
+
+void Chat::attach(AiRequest::Services services, CommandBus &bus, const Transport &transport)
+{
+    detach();
+    auto *impl = impl_.get();
+    impl->project = std::make_unique<Impl::Project>(Impl::Project{services, bus, transport});
+    impl->project->request = std::make_unique<AiRequest>(
+        std::move(services), AiRequest::Callbacks{[impl] { impl->proposed(); },
+                                                  [impl](const AiRequest::Ending &ending) { impl->ended(ending); }});
+}
+
+void Chat::detach()
+{
+    if (!impl_->project)
+        return;
+    if (impl_->lastIs(TurnState::Working) || impl_->lastIs(TurnState::Proposed) || impl_->lastIs(TurnState::Conflict))
+    {
+        impl_->drop();
+        impl_->fail(Problem{.text = "Você abriu outro projeto antes de o pedido terminar, então nada mudou."});
+    }
+    for (auto &entry : impl_->entries)
+        if (entry.edit)
+        {
+            entry.edit.reset();
+            if (entry.turn.state == TurnState::Done)
+                entry.turn.undoBlocked = "Este pedido foi em outro projeto.";
+        }
+    impl_->skipped.reset();
+    impl_->project.reset();
+}
+
+void Chat::agentSaid(const agent::Event &event)
+{
+    // It is about the plan of the person, and not about any request.
+    if (const auto *usage = std::get_if<agent::UsageWarning>(&event))
+    {
+        impl_->warning = Warning{usage->message, usage->resetsAt};
+        return;
+    }
+    if (!impl_->project)
+        return;
+    auto &request = *impl_->project->request;
+    // Anything else came late, from a request that was stopped.
+    if (request.phase() == AiRequest::Phase::Working)
+    {
+        auto &turn = impl_->entries.back().turn;
+        const auto *retrying = std::get_if<agent::Retrying>(&event);
+        turn.retrying = retrying ? std::optional(Warning{retrying->message, retrying->resetsAt}) : std::nullopt;
+        const auto *tool = std::get_if<agent::ToolCall>(&event);
+        turn.activity = tool ? activityOf(tool->name) : "";
+        if (const auto *delta = std::get_if<agent::TextDelta>(&event))
+            turn.answer += delta->text;
+        // It may have only the end of what was already written.
+        if (const auto *completed = std::get_if<agent::TurnCompleted>(&event); completed && turn.answer.empty())
+            turn.answer = completed->text;
+    }
+    request.agentSaid(event);
+}
+
+void Chat::tick()
+{
+    if (!impl_->project)
+        return;
+    if (impl_->restWaits)
+        if (auto rest = std::exchange(impl_->entries.back().rest, std::nullopt))
+            impl_->enterRest(*std::move(rest));
+    impl_->project->request->update();
+    if (impl_->lastIs(TurnState::Proposed) && !impl_->expire())
+        impl_->review();
+    impl_->followHistory();
+}
+
+State Chat::state() const
+{
+    State state{.askFirst = impl_->askFirst, .blocked = impl_->blocked(), .warning = impl_->warning};
+    for (const auto &entry : impl_->entries)
+        state.turns.push_back(entry.turn);
+    if (impl_->lastIs(TurnState::Proposed))
+    {
+        const auto left = std::chrono::ceil<std::chrono::seconds>(impl_->deadline - impl_->clock());
+        // The proposal lasts until the next tick().
+        state.turns.back().timeLeft = std::max(1, int(left.count()));
+    }
+    return state;
+}
+
+std::optional<CommandError> Chat::chooseAgent(Agent)
+{
+    return notNow("Ainda não dá para escolher o agente.");
+}
+void Chat::checkAgents()
+{
+}
+void Chat::newConversation()
+{
+}
+void Chat::setAskFirst(bool on)
+{
+    impl_->askFirst = on;
+}
+
+std::optional<CommandError> Chat::send(const std::vector<Piece> &request)
+{
+    if (auto why = impl_->blocked())
+        return notNow(*std::move(why));
+    auto text = promptOf(request);
+    if (text.find_first_not_of(" \t\r\n") == std::string::npos)
+        return CommandError{ErrorCode::InvalidValue, "Escreva o que você quer pedir."};
+    // Already the last one when the request starts, because it may end before start() returns. `request` may be of a
+    // turn that this moves, so nothing uses it afterwards.
+    Impl::Entry entry{.turn = {.id = generateId(), .request = request}, .askFirst = impl_->askFirst};
+    impl_->entries.push_back(std::move(entry));
+    if (auto error = impl_->project->request->start(kLabel, std::move(text)))
+    {
+        impl_->entries.pop_back();
+        return error;
+    }
+    if (const auto count = impl_->entries.size(); count > 1)
+        if (auto &before = impl_->entries[count - 2]; before.turn.state == TurnState::Conflict)
+            Impl::become(before, TurnState::Declined);
+    return {};
+}
+
+std::optional<CommandError> Chat::sendAgain(const Id &turn)
+{
+    const auto *entry = impl_->find(turn);
+    if (!entry || !entry->turn.problem ||
+        std::ranges::find(entry->turn.problem->actions, Action::SendAgain) == entry->turn.problem->actions.end())
+        return notNow("Não dá para enviar este pedido de novo.");
+    return send(entry->turn.request);
+}
+
+std::optional<CommandError> Chat::applyRest(const Id &turn)
+{
+    auto *entry = impl_->find(turn);
+    if (!impl_->project || !entry || entry->turn.state != TurnState::Conflict || !entry->rest)
+        return notNow("Não sobrou nada deste pedido para aplicar.");
+    auto rest = *std::exchange(entry->rest, std::nullopt);
+    impl_->become(TurnState::Working);
+    impl_->enterRest(std::move(rest));
+    impl_->followHistory();
+    return {};
+}
+
+std::optional<CommandError> Chat::stop(const Id &turn)
+{
+    const auto *entry = impl_->find(turn);
+    if (!entry || (entry->turn.state != TurnState::Working && entry->turn.state != TurnState::Proposed))
+        return notNow(kIsOver);
+    impl_->drop();
+    impl_->become(TurnState::Stopped);
+    return {};
+}
+
+std::optional<CommandError> Chat::accept(const Id &proposal)
+{
+    const auto isCurrent = [&] {
+        return impl_->lastIs(TurnState::Proposed) && impl_->entries.back().turn.proposal == proposal;
+    };
+    if (!isCurrent() || impl_->expire())
+        return notNow("Esta proposta não vale mais.");
+    impl_->review();
+    if (!isCurrent())
+        return impl_->lastIs(TurnState::Proposed) ? std::optional(notNow("A proposta mudou. Confira antes de aceitar."))
+                                                  : std::nullopt;
+    impl_->become(TurnState::Working);
+    auto error = impl_->project->request->accept();
+    impl_->followHistory();
+    return error;
+}
+
+std::optional<CommandError> Chat::decline(const Id &turn)
+{
+    const auto *entry = impl_->find(turn);
+    if (!entry || (entry->turn.state != TurnState::Proposed && entry->turn.state != TurnState::Conflict))
+        return notNow(kIsOver);
+    impl_->drop();
+    impl_->become(TurnState::Declined);
+    return {};
+}
+
+std::optional<CommandError> Chat::undo(const Id &turn)
+{
+    const auto *entry = impl_->find(turn);
+    if (!impl_->project || !entry)
+        return notNow("Este pedido não tem o que desfazer.");
+    return impl_->undo(*entry);
+}
+} // namespace deejai::chat

@@ -2,6 +2,7 @@ import { useState, useSyncExternalStore } from 'react'
 import { createChat } from '../chat/connection'
 import { ChatDock } from '../components/ChatDock'
 import { SaveQuestion } from '../components/SaveQuestion'
+import { VersionQuestion } from '../components/VersionQuestion'
 import { nativeTransport } from '../commandTransport'
 import { createRoom } from './connection'
 import { Room } from './Room'
@@ -15,5 +16,6 @@ export function LiveRoom() {
   return state && <>
     <ChatDock chat={talk} act={chat.act} room={state}><Room state={state} act={room.act} /></ChatDock>
     <SaveQuestion open={!!state.project?.asking} onAnswer={answer => room.act({ type: 'answerSaveQuestion', answer })} />
+    <VersionQuestion project={state.project} act={room.act} />
   </>
 }

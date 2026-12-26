@@ -107,6 +107,8 @@ class AiRequest
     Phase phase() const;
     // What the request would change. Null before it opens and from accept() on.
     const Draft *draft() const;
+    // What accept() would lead to now, as DraftSession::rehearse(). Gone unless Proposed.
+    DraftSession::Answer rehearse() const;
 
   private:
     struct Impl;

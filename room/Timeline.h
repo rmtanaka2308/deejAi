@@ -1,6 +1,7 @@
 #pragma once
 
 #include "Commands.h"
+#include "MixSong.h"
 #include "ProjectModel.h"
 
 #include <cstddef>
@@ -8,6 +9,7 @@
 #include <functional>
 #include <optional>
 #include <string>
+#include <utility>
 #include <vector>
 
 // The mix of the Sala as a list of songs, and the only rules about where each one goes. Pure functions: Room decides
@@ -131,6 +133,10 @@ struct NextChange
 // end of the last one follows the song after it.
 std::optional<NextChange> arrange(Timeline &timeline, std::size_t settled, const Moment &moment,
                                   const MusicEnd &musicEnd, const Guide &guide = {});
+// These two songs as arrange() asks mix/ about a change between them at the end of the first one, each at the start of
+// the project.
+std::pair<mix::MixSong, mix::MixSong> forChange(const Timeline &timeline, const PlacedSong &from, PlacedSong to,
+                                                const MusicEnd &musicEnd);
 // Where the playback has to jump to for this song to start now, at the sample `firstSound` of its file and at its own
 // speed. The one before it stops there. The songs after it stay where they are, so arrange() has to put them after it.
 std::int64_t cutTo(Timeline &timeline, std::size_t index, std::int64_t now, bool playing, std::int64_t firstSound,
