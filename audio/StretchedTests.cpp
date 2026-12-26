@@ -689,6 +689,45 @@ bool isOpen(const juce::File &file)
 #endif
 }
 
+// Returning from a stretched speed to 1.0 after Tracktion closed the original file (#315).
+TEST_CASE_METHOD(Songs, "Returning from stretched speed to 1.0 leaves no gap", "[stretchedLive]")
+{
+    const bool insideApply = GENERATE(true, false);
+    CAPTURE(insideApply);
+    const auto song = addSong(16);
+    const auto original = folder.getChildFile(project.media[0].path);
+    addClip({generateId(), song, 0, 16 * rate, 0, 0, 0, 0.97});
+    stretch(song, 0.97);
+    PlaybackEngine engine(resolve, block, find);
+    start(engine, rate);
+    const auto before = project;
+    // Let Tracktion's AudioFileCache close the unused original file before switching back to 1.0.
+    auto &cache = PlaybackTestAccess::get(engine).engine.getAudioFileManager().cache;
+    const tracktion::AudioFile originalAudio(PlaybackTestAccess::get(engine).engine, original);
+    REQUIRE(waitUntil([&] { return !cache.hasMappedReader(originalAudio, 0) && !isOpen(original); }, 10000));
+
+    SoundCard card(engine);
+    card.wait(20);
+    project.tracks[0].clips.front().speed = 1.0;
+    if (insideApply)
+    {
+        SlowClip slow(engine);
+        engine.apply(project);
+        REQUIRE(slow.delays == 1);
+    }
+    else
+    {
+        engine.apply(project);
+        std::this_thread::sleep_for(SlowClip::delay);
+    }
+    card.wait(60);
+    card.stop();
+    const auto change = card.follow(0, [&](auto i) { return mix(before, i); });
+    CHECK(change > 20 * block);
+    CHECK(change < card.heard.size() - 20 * block);
+    CHECK(card.follow(change, [&](auto i) { return mix(project, i); }) == card.heard.size());
+}
+
 // Stands for the pin of the cache, which can only delete a file that nobody uses.
 struct PinnedSongs : Songs
 {

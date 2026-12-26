@@ -340,6 +340,32 @@ PlaybackEngine::Impl::OpenReaders PlaybackEngine::Impl::commitStretched(std::map
     return readers;
 }
 
+PlaybackEngine::Impl::OpenReaders PlaybackEngine::Impl::holdOriginals(const ProjectSnapshot &snapshot)
+{
+    std::set<juce::File> originals;
+    for (const auto &track : snapshot.tracks)
+        for (const auto &clip : track.clips)
+        {
+            if (clip.speed != 1.0)
+                continue;
+            const auto &source = sources.at(clip.mediaId);
+            if (source.status == MediaStatus::ready)
+                originals.insert(source.file);
+        }
+    OpenReaders readers;
+    auto &cache = engine.getAudioFileManager().cache;
+    for (const auto &file : originals)
+    {
+        // Held before asking, or Tracktion could close the file right after the answer.
+        const te::AudioFile audio(engine, file);
+        readers.push_back(cache.createReader(audio));
+        // Before any clip has it, so that a change under the cursor leaves no gap.
+        if (!cache.hasMappedReader(audio, 0))
+            map(file);
+    }
+    return readers;
+}
+
 const PlaybackEngine::Impl::Source &PlaybackEngine::Impl::sourceOf(const Clip &clip) const
 {
     return clip.speed == 1.0 ? sources.at(clip.mediaId) : stretched.at({clip.mediaId, clip.speed});
@@ -610,6 +636,7 @@ void PlaybackEngine::apply(const ProjectSnapshot &snapshot, const std::vector<Id
         hold(impl->commitMedia(std::move(plan), snapshot, noGraph));
     }
     hold(impl->commitStretched(std::move(stretched)));
+    hold(impl->holdOriginals(snapshot));
     impl->sync(snapshot);
     if (wasContextActive)
     {
