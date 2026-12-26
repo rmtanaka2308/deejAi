@@ -1185,6 +1185,16 @@
       "required": ["kind", "turnId"],
       "additionalProperties": false
     },
+    "ChatApplyRest": {
+      "type": "object",
+      "description": "Puts in the project what can still change of a request in `conflict`, without asking the AI. Only when `actions` offers it.",
+      "properties": {
+        "kind": { "const": "applyRest" },
+        "turnId": { "type": "string", "description": "Id of the request, as in `turns`." }
+      },
+      "required": ["kind", "turnId"],
+      "additionalProperties": false
+    },
     "ChatStop": {
       "type": "object",
       "description": "Stops a request and drops what did not enter the project yet.",
@@ -1242,6 +1252,7 @@
         { "$ref": "#/$defs/ChatSetAskFirst" },
         { "$ref": "#/$defs/ChatSend" },
         { "$ref": "#/$defs/ChatSendAgain" },
+        { "$ref": "#/$defs/ChatApplyRest" },
         { "$ref": "#/$defs/ChatStop" },
         { "$ref": "#/$defs/ChatAccept" },
         { "$ref": "#/$defs/ChatDecline" },
@@ -2158,7 +2169,7 @@
       "required": ["revision", "blocked", "queue", "notices"],
       "additionalProperties": false
     },
-    "ChatProblemAction": { "type": "string", "enum": ["sendAgain", "checkAgents", "switchAgent", "newConversation"], "description": "What the person can do about a problem. `switchAgent` opens the choice of agent." },
+    "ChatProblemAction": { "type": "string", "enum": ["sendAgain", "applyRest", "checkAgents", "switchAgent", "newConversation"], "description": "What the person can do about a problem. `applyRest` puts in the project only what can still change. `switchAgent` opens the choice of agent." },
     "ChatProblem": {
       "type": "object",
       "description": "What went wrong and what the person can do about it.",
@@ -2207,7 +2218,17 @@
       "required": ["what"],
       "additionalProperties": false
     },
-    "ChatTurnState": { "type": "string", "enum": ["working", "proposed", "done", "undone", "stopped", "declined", "conflict", "failed"], "description": "Where a request is. `working`: the AI works, or the result waits to enter. `proposed`: it waits for the person. `done`: it ended well, maybe only with an answer. `undone`: the person undid it. `stopped` and `declined`: the person did not want it. `conflict`: it did not enter, because the person changed the same things. `failed`: something else kept it from ending." },
+    "ChatTurnState": { "type": "string", "enum": ["working", "proposed", "done", "undone", "stopped", "declined", "expired", "conflict", "failed"], "description": "Where a request is. `working`: the AI works, or the result waits to enter. `proposed`: it waits for the person. `done`: it ended well, maybe only with an answer. `undone`: the person undid it. `stopped` and `declined`: the person did not want it. `expired`: nobody answered the proposal in time, and nothing entered. `conflict`: it did not enter, because the person changed the same things or a song in `started` already began. `failed`: something else kept it from ending." },
+    "ChatStartedSong": {
+      "type": "object",
+      "description": "A song that already started or is about to, so a request can no longer change it.",
+      "properties": {
+        "id": { "type": "string", "description": "Id of its place in the queue. Two songs may have the same name." },
+        "name": { "type": "string", "description": "Name of the song." }
+      },
+      "required": ["id", "name"],
+      "additionalProperties": false
+    },
     "ChatTurn": {
       "type": "object",
       "description": "A request to the AI and all that came out of it.",
@@ -2223,11 +2244,18 @@
         "activity": { "type": "string", "description": "What the AI is doing now, in Portuguese. Only while `working`." },
         "retrying": { "$ref": "#/$defs/ChatWarning", "description": "Present while the agent tries again by itself. It may take as long as the person lets it." },
         "proposalId": { "type": "string", "description": "Id of this version of the proposal, for `accept`. Only while `proposed`." },
+        "timeLeft": { "type": "integer", "minimum": 1, "maximum": 120, "description": "Seconds left to answer the proposal, counted by the app. Only while `proposed`." },
+        "movedOn": { "type": "boolean", "description": "Whether the music moved on while the proposal waited. Only when `expired`." },
         "question": { "type": "string", "description": "Why it asks, when it is not only because of `askFirst`. In Portuguese." },
         "changes": {
           "type": "array",
           "description": "What it would change, while `proposed` and `conflict`. What it changed, when `done` and `undone`. In the other states, what stayed in spite of them.",
           "items": { "$ref": "#/$defs/ChatChange" }
+        },
+        "started": {
+          "type": "array",
+          "description": "The songs that kept it from entering, in the order to show. Only in `conflict`, and absent when the cause was another.",
+          "items": { "$ref": "#/$defs/ChatStartedSong" }
         },
         "heard": { "type": "string", "description": "When the person hears the change, in Portuguese." },
         "undoBlocked": { "type": "string", "description": "Why the request cannot be undone now, in Portuguese. Absent when it can." },

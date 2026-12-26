@@ -25,6 +25,8 @@ struct Problem
     {
         // Sends the same request again, on the project as it is now.
         SendAgain,
+        // Puts in the project what can still change, without asking the AI.
+        ApplyRest,
         CheckAgents,
         SwitchAgent,
         NewConversation,
@@ -84,6 +86,15 @@ struct Change
     bool operator==(const Change &) const = default;
 };
 
+// A song that a request would move or take out, but that already started or is about to. The id is of its place in the
+// queue, because two songs can have the same name.
+struct StartedSong
+{
+    Id id;
+    std::string name;
+    bool operator==(const StartedSong &) const = default;
+};
+
 // A request and all that came out of it.
 struct Turn
 {
@@ -99,8 +110,10 @@ struct Turn
         Undone,
         Stopped,
         Declined,
-        // It did not enter, because the person changed the same things. It can be sent again or declined, and it blocks
-        // nothing: another request declines it.
+        // Nobody answered the proposal in time. Nothing entered.
+        Expired,
+        // It did not enter, because the person changed the same things or a song already started. It can be sent again
+        // or declined, and it blocks nothing: another request declines it.
         Conflict,
         // Nothing entered. Also when the project was replaced in the middle.
         Failed,
@@ -116,11 +129,18 @@ struct Turn
     std::optional<Warning> retrying{};
     // Of this version of the proposal. An answer to an older one is refused. Only while it waits for the person.
     Id proposal;
+    // Whole seconds left to answer, rounded up, so the last one is 1. Whoever implements the chat counts them. Only
+    // while Proposed.
+    std::optional<int> timeLeft{};
+    // The music moved on while the proposal waited, so the page can say so. Only when Expired.
+    bool movedOn = false;
     // As "A troca já começou. Quer alongar a próxima, de Lume para Brisa?".
     std::string question;
     // What it would change, while Proposed and Conflict. What it changed, when Done and Undone. In the other states,
     // what stayed in spite of them.
     std::vector<Change> changes;
+    // Why it did not enter, in the order to show. Only in Conflict, and empty when the cause was another.
+    std::vector<StartedSong> started;
     // When the person hears it, as "Você vai ouvir na próxima troca.".
     std::string heard;
     // Why undo() is refused now. It only matters when Done with changes.
@@ -170,6 +190,8 @@ class Control
     virtual std::optional<CommandError> send(const std::vector<Piece> &request) = 0;
     // After Conflict or Failed.
     virtual std::optional<CommandError> sendAgain(const Id &turn) = 0;
+    // After a Conflict that offers ApplyRest. It never calls the AI, enters as one step, and can end in Conflict again.
+    virtual std::optional<CommandError> applyRest(const Id &turn) = 0;
     // Drops what did not enter the project yet.
     virtual std::optional<CommandError> stop(const Id &turn) = 0;
     virtual std::optional<CommandError> accept(const Id &proposal) = 0;
