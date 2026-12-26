@@ -110,6 +110,28 @@ struct Notice
     bool operator==(const Notice &) const = default;
 };
 
+// The next song that the app proposes to whoever arranges the queue by hand (RF-39). The project only changes when the
+// person accepts it.
+struct Suggestion
+{
+    // In here because the project has another Transition, which is a record.
+    struct Transition
+    {
+        TransitionType type = TransitionType::Crossfade;
+        // Of the song that plays, while both sound together.
+        double beats = 0;
+        // The whole passage. Rounded, because it is only for reading.
+        double seconds = 0;
+        bool operator==(const Transition &) const = default;
+    };
+    // Of the suggestion, and not of the song. It stays the same while the suggestion does.
+    Id id;
+    Song song;
+    Transition transition;
+    std::string reason;
+    bool operator==(const Suggestion &) const = default;
+};
+
 struct State
 {
     struct Blocked
@@ -127,6 +149,10 @@ struct State
     std::vector<Notice> notices;
     // The app chooses the order of the queue.
     bool automaticOrder = false;
+    // The person can turn them off until the app closes. Nothing of this goes to the project.
+    bool suggestionsOn = true;
+    // Absent as soon as it no longer holds.
+    std::optional<Suggestion> suggestion{};
     bool operator==(const State &) const = default;
 };
 
@@ -165,5 +191,10 @@ class Control
     virtual std::optional<CommandError> remove(const Id &song) = 0;
     virtual void retryNotice(const Id &notice) = 0;
     virtual void dismissNotice(const Id &notice) = 0;
+    // The song becomes the next one, as with move(). A suggestion that no longer holds is refused.
+    virtual std::optional<CommandError> acceptSuggestion(const Id &suggestion) = 0;
+    // No other one comes until the next song starts. Nothing happens with the id of an older one.
+    virtual void dismissSuggestion(const Id &suggestion) = 0;
+    virtual void setSuggestions(bool on) = 0;
 };
 } // namespace deejai::room

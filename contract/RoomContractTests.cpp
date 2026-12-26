@@ -82,6 +82,18 @@ struct FakeRoom final : room::Control
     {
         called("dismiss " + notice);
     }
+    std::optional<CommandError> acceptSuggestion(const Id &suggestion) override
+    {
+        return called("accept " + suggestion);
+    }
+    void dismissSuggestion(const Id &suggestion) override
+    {
+        called("dismissSuggestion " + suggestion);
+    }
+    void setSuggestions(bool on) override
+    {
+        called(on ? "suggestions on" : "suggestions off");
+    }
 };
 
 struct FakeProject final : ProjectControl

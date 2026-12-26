@@ -2,7 +2,9 @@
 #include "AutoOrder.h"
 #include "Changes.h"
 #include "SongSound.h"
+#include "Suggestions.h"
 #include "Timeline.h"
+#include "TransitionChoices.h"
 #include "Utf8.h"
 
 #include <algorithm>
@@ -21,6 +23,7 @@ namespace
 {
 constexpr auto kNextIsBeingRead = "A próxima música ainda está sendo lida.";
 constexpr auto kSongIsBeingRead = "Esta música ainda está sendo lida.";
+constexpr auto kNoLongerHolds = "Esta sugestão não vale mais.";
 
 // The windows of the analysis have half a second, so the real end is up to that much earlier. By then the next song
 // already covers it. mix/QueueOrder.cpp uses the same level for silence.
@@ -206,6 +209,7 @@ struct Room::Impl
     std::shared_ptr<Calculation> calculation;
     // Each OrderHold has a copy.
     const std::shared_ptr<const void> orderHeld = std::make_shared<int>();
+    Suggestions suggestions;
 
     // Read again only when they change.
     mutable std::map<Id, Facts> facts;
@@ -708,29 +712,37 @@ struct Room::Impl
             askOrder(kept.songs, std::move(known));
     }
 
-    void askOrder(std::size_t keep, std::set<Id> known)
+    TraitsOf traits() const
     {
-        const auto &queue = project().queue;
-        const auto traitsOf = [this](const Id &mediaId) {
+        return [this](const Id &mediaId) {
             const auto analysis = changes.analysisOf(mediaId);
             return analysis ? std::optional(mix::describeSong(*analysis)) : std::nullopt;
         };
+    }
+    // Of the group that this song plays in. Absent when it plays at its own speed.
+    std::optional<double> groupBpmOf(const Id &entry) const
+    {
+        const auto song = std::ranges::find(timeline().songs, entry, &PlacedSong::entryId);
+        if (song == timeline().songs.end() || song->clip.speed == 1)
+            return {};
+        const auto known = traits()(song->clip.mediaId);
+        return known && known->bpm ? std::optional(*known->bpm * song->clip.speed) : std::nullopt;
+    }
+
+    void askOrder(std::size_t keep, std::set<Id> known)
+    {
+        const auto &queue = project().queue;
         // New songs go to the end, so anything before the last one that was seen was seen too.
         auto seen = queue.size();
         while (seen > 0 && !memory[queue[seen - 1].id].seen)
             --seen;
-        std::optional<double> groupBpm;
-        if (keep > 0)
-            if (const auto last = std::ranges::find(timeline().songs, queue[keep - 1].id, &PlacedSong::entryId);
-                last != timeline().songs.end() && last->clip.speed != 1)
-                if (const auto traits = traitsOf(last->clip.mediaId); traits && traits->bpm)
-                    groupBpm = *traits->bpm * last->clip.speed;
+        const auto groupBpm = keep > 0 ? groupBpmOf(queue[keep - 1].id) : std::nullopt;
 
         calculation = std::make_shared<Calculation>();
         calculation->queue = queue;
         calculation->keep = keep;
         calculation->known = std::move(known);
-        ordering.inBackground([asked = calculation, question = queueToOrder(queue, keep, seen, groupBpm, traitsOf)] {
+        ordering.inBackground([asked = calculation, question = queueToOrder(queue, keep, seen, groupBpm, traits())] {
             auto order = mix::orderQueue(question);
             const std::scoped_lock lock(asked->mutex);
             asked->order = std::move(order);
@@ -780,6 +792,84 @@ struct Room::Impl
             song.arranged = song.arranged || asked->known.contains(entry.id);
         }
         return true;
+    }
+
+    // The suggestion of the next song (RF-39).
+
+    // What may show at this moment, or null. It asks mix/ again only when the answer may be another one.
+    const Suggestions::Proposal *suggestionNow(const Moment &when)
+    {
+        const auto &mix = timeline();
+        // The order that the app is choosing may already put that song there.
+        if (!suggestions.areOn() || calculation || mix.songs.empty())
+            return nullptr;
+        const auto current = currentIndex(mix, when.now);
+        const auto &playing = mix.songs[current];
+        const auto &queue = project().queue;
+        suggestions.look(playing.entryId, queue);
+        const auto keep = std::size_t(std::ranges::find(queue, playing.entryId, &QueueEntry::id) - queue.begin()) + 1;
+        if (suggestions.isSilent(playing.entryId) || keep >= queue.size() || queue[keep].fixed)
+            return nullptr;
+        // Later there may be no time to prepare another song.
+        if (current + 1 >= mix.songs.size() ||
+            double(changeStart(mix, current + 1) - when.now) <= kNextStays * mix.sampleRate)
+            return nullptr;
+
+        Suggestions::Question question{playing.entryId,
+                                       changes.analysisOf(playing.clip.mediaId) != nullptr,
+                                       playing.clip.speed,
+                                       playing.clip.sourceOffsetSamples,
+                                       {}};
+        for (auto i = keep; i < queue.size(); ++i)
+        {
+            const auto song = std::ranges::find(mix.songs, queue[i].id, &PlacedSong::entryId);
+            const bool isKnown = song != mix.songs.end() && changes.analysisOf(song->clip.mediaId);
+            question.queue.push_back({queue[i].id, queue[i].fixed, isKnown});
+        }
+        if (!suggestions.isAnswered(question))
+        {
+            auto proposal = propose(playing, keep);
+            suggestions.answer(std::move(question), std::move(proposal));
+        }
+        const auto &proposal = suggestions.proposal();
+        return proposal ? &*proposal : nullptr;
+    }
+
+    // `playing` is the last of the first `keep` songs of the queue.
+    std::optional<Suggestions::Proposal> propose(const PlacedSong &playing, std::size_t keep) const
+    {
+        const auto &mix = timeline();
+        const auto outgoing = changes.analysisOf(playing.clip.mediaId);
+        if (!outgoing || outgoing->sampleRate != mix.sampleRate)
+            return {};
+        const auto best =
+            mix::suggestNext(queueToOrder(project().queue, keep, keep, groupBpmOf(playing.entryId), traits()));
+        if (!best)
+            return {};
+        const auto song = std::ranges::find(mix.songs, best->id, &PlacedSong::entryId);
+        const auto incoming = song == mix.songs.end() ? nullptr : changes.analysisOf(song->clip.mediaId);
+        if (!incoming || incoming->sampleRate != mix.sampleRate)
+            return {};
+        // What buildTransition() uses when nobody chooses, which is what plays after the person accepts.
+        const auto [from, to] = forChange(mix, playing, *song, musicEnd());
+        const auto choices = mix::transitionChoices({*outgoing, from}, {*incoming, to}, mix.bpm);
+        const auto &choice = choices.types.at(choices.best);
+        const auto &usual = *std::ranges::find(choice.durations, choice.usual.value(), &mix::Duration::beats);
+        return Suggestions::Proposal{
+            best->id, {choices.best, usual.beats, double(usual.seconds)}, suggestionReason(best->reason)};
+    }
+
+    std::optional<CommandError> acceptSuggestion(const Id &id)
+    {
+        // The page may answer to one that it had on the screen a moment ago.
+        const auto *proposal = suggestionNow(moment());
+        if (!proposal || proposal->id != id)
+            return refused(kNoLongerHolds);
+        const auto accepted = *proposal;
+        if (auto error = move(accepted.song, std::nullopt))
+            return error;
+        suggestions.accept(accepted);
+        return {};
     }
 
     // Edits of the person.
@@ -1530,6 +1620,11 @@ struct Room::Impl
                 queued.playBlocked = error->message;
             now.queue.push_back(std::move(queued));
         }
+        now.suggestionsOn = suggestions.areOn();
+        if (const auto *proposal = suggestionNow(when))
+            now.suggestion = {proposal->id,
+                              describe(*std::ranges::find(mix.songs, proposal->song, &PlacedSong::entryId)),
+                              proposal->transition, proposal->reason};
         for (const auto &shown : notices)
             now.notices.push_back(shown.notice);
         return now;
@@ -1639,6 +1734,18 @@ void Room::retryNotice(const Id &notice)
 void Room::dismissNotice(const Id &notice)
 {
     impl_->hide(notice);
+}
+std::optional<CommandError> Room::acceptSuggestion(const Id &suggestion)
+{
+    return impl_->acceptSuggestion(suggestion);
+}
+void Room::dismissSuggestion(const Id &suggestion)
+{
+    impl_->suggestions.dismiss(suggestion);
+}
+void Room::setSuggestions(bool on)
+{
+    impl_->suggestions.turn(on);
 }
 
 HistoryDecision Room::review(const ProjectSnapshot &, const ProjectSnapshot &proposed) const
