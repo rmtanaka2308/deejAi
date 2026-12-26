@@ -127,3 +127,15 @@ it('finds the place in the file of a song that is cut at the start and plays at 
   await settle()
   check(spectrum.at(fileSample(song, 110 * rate)), 49.6 * stepsPerSecond)
 })
+
+it('retries a piece whose request never answers instead of leaving it blank forever', async () => {
+  vi.useFakeTimers()
+  const { send, spectrum } = setup()
+  send.mockReturnValueOnce(new Promise(() => {}))
+  expect(spectrum.at(0)).toBeUndefined()
+  await vi.advanceTimersByTimeAsync(15_000)
+  expect(spectrum.at(0)).toBeUndefined()
+  await settle()
+  expect(send).toHaveBeenCalledTimes(2)
+  check(spectrum.at(0), 0)
+})

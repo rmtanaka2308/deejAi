@@ -1,5 +1,6 @@
 import { useState, useSyncExternalStore } from 'react'
 import { createChat } from '../chat/connection'
+import type { Transport } from '../commands'
 import { ChatDock } from '../components/ChatDock'
 import { SaveQuestion } from '../components/SaveQuestion'
 import { VersionQuestion } from '../components/VersionQuestion'
@@ -8,9 +9,9 @@ import { createRoom } from './connection'
 import { Room } from './Room'
 
 /** The Sala screen with the engine behind it. It draws nothing until the engine answers for the first time. */
-export function LiveRoom() {
-  const [room] = useState(() => createRoom(nativeTransport))
-  const [chat] = useState(() => createChat(nativeTransport))
+export function LiveRoom({ transport = nativeTransport }: { transport?: Transport } = {}) {
+  const [room] = useState(() => createRoom(transport))
+  const [chat] = useState(() => createChat(transport))
   const state = useSyncExternalStore(room.subscribe, room.state)
   const talk = useSyncExternalStore(chat.subscribe, chat.state)
   return state && <>

@@ -5,7 +5,7 @@ import type { QueuedSong, RoomAction, RoomState } from '../room/state'
 import { clock } from '../room/texts'
 import { open, pass, soon, type Expect } from './openRoom'
 import { testChat } from './testChat'
-import { testBars, testChange, testPassage, testReading } from './testBars'
+import { testBars, testChange, testLiveBars, testPassage, testReading } from './testBars'
 import { testIcons } from './testIcons'
 import { testColors, testPanel } from './testPanel'
 import { testPlayed } from './testPlayed'
@@ -543,7 +543,7 @@ const parts = {
     bar: testBar, drag: testDrag, ring: testRing, icons: testIcons, played: testPlayed, question: testSaveQuestion,
     version: testVersionQuestion, suggestion: testSuggestion,
   },
-  player: { panel: testPanel, volume: testVolume, colors: testColors, bars: testBars, reading: testReading },
+  player: { panel: testPanel, volume: testVolume, colors: testColors, bars: testBars, liveBars: testLiveBars, reading: testReading },
   change: { change: testChange, passage: testPassage, playNow: testPlayNow },
   chat: testChat,
 }
