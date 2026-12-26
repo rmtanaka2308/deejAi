@@ -21,6 +21,7 @@
 #include <juce_audio_devices/juce_audio_devices.h>
 #include <juce_core/juce_core.h>
 #include <juce_events/juce_events.h>
+#include <limits>
 #include <map>
 #include <memory>
 #include <numbers>
@@ -56,6 +57,7 @@ constexpr int kMaxSongBeats = 960;
 constexpr std::array<double, kSongCount> kSongFrequencies{220.0, 330.0, 440.0};
 constexpr std::array<const char *, kSongCount> kSongNames{"soak-song-1", "soak-song-2", "soak-song-3"};
 constexpr float kSongAmplitude = 0.125f; // ~ -18 dBFS, safely above -60 dBFS and below clipping.
+constexpr float kSafePeak = 1.05f;
 
 double msBetween(Clock::time_point a, Clock::time_point b) noexcept
 {
@@ -184,6 +186,9 @@ struct SoakAudioState
     std::atomic<bool> silenceDetected{false};
     std::atomic<double> worstBlockMs{0.0};
     std::atomic<std::uint64_t> blocksOverDeadline{0};
+    std::atomic<std::int64_t> nonFiniteBlock{-1};
+    std::atomic<std::int64_t> peakExceededBlock{-1};
+    std::atomic<bool> faultInjected{false};
 
     SoakAudioState(const SoakOptions &opts)
         : options(opts), periodMs(1000.0 * opts.blockSize / opts.sampleRate),
@@ -293,14 +298,33 @@ class SoakAudioDevice final : public juce::AudioIODevice
                 {
                     audio.clear();
                 }
+                else if (recording && state.options.fault.kind == SoakFault::Kind::nonFinite &&
+                         blockIndex >= state.options.fault.afterBlocks &&
+                         !state.faultInjected.exchange(true, std::memory_order_relaxed))
+                {
+                    audio.setSample(0, 0, std::numeric_limits<float>::quiet_NaN());
+                }
+                else if (recording && state.options.fault.kind == SoakFault::Kind::peakExceeded &&
+                         blockIndex >= state.options.fault.afterBlocks &&
+                         !state.faultInjected.exchange(true, std::memory_order_relaxed))
+                {
+                    audio.setSample(0, 0, kSafePeak + 0.1f);
+                }
 
                 float peak = 0.0f;
+                bool hasNonFinite = false;
                 for (int ch = 0; ch < 2; ++ch)
                 {
                     const float *data = audio.getReadPointer(ch);
                     for (int i = 0; i < frames; ++i)
                     {
-                        const float sample = data[i] < 0.0f ? -data[i] : data[i];
+                        const float raw = data[i];
+                        if (!std::isfinite(raw))
+                        {
+                            hasNonFinite = true;
+                            continue;
+                        }
+                        const float sample = raw < 0.0f ? -raw : raw;
                         if (sample > peak)
                             peak = sample;
                     }
@@ -311,6 +335,18 @@ class SoakAudioDevice final : public juce::AudioIODevice
 
                 if (recording)
                 {
+                    if (hasNonFinite)
+                    {
+                        std::int64_t expected = -1;
+                        state.nonFiniteBlock.compare_exchange_strong(expected, static_cast<std::int64_t>(blockIndex),
+                                                                     std::memory_order_relaxed);
+                    }
+                    if (peak > kSafePeak)
+                    {
+                        std::int64_t expected = -1;
+                        state.peakExceededBlock.compare_exchange_strong(expected, static_cast<std::int64_t>(blockIndex),
+                                                                        std::memory_order_relaxed);
+                    }
                     const double lateMs = msBetween(timing.due, timing.start);
                     const double durationMs = msBetween(timing.start, end);
                     const double totalMs = lateMs + durationMs;
@@ -553,6 +589,15 @@ SoakResult runSoak(const SoakOptions &options)
         fileNameToSong[wavFile.getFileName().toStdString()] = i;
     }
 
+    std::string brokenSongPath;
+    if (options.fault.kind == SoakFault::Kind::errorNotice)
+    {
+        const juce::File brokenFile = tempRoot.getChildFile("soak-broken.mp3");
+        if (!brokenFile.replaceWithText("not audio"))
+            return result;
+        brokenSongPath = brokenFile.getFullPathName().toStdString();
+    }
+
     SoakAudioState audioState(options);
     CommandBus bus;
     SoakAnalyses analyses;
@@ -668,6 +713,15 @@ SoakResult runSoak(const SoakOptions &options)
 
     auto trackRoomState = [&] {
         const auto state = sala->state();
+        for (const auto &notice : state.notices)
+        {
+            if (notice.tone == room::Notice::Tone::Error &&
+                std::find(result.errorNotices.begin(), result.errorNotices.end(), notice.text) ==
+                    result.errorNotices.end())
+            {
+                result.errorNotices.push_back(notice.text);
+            }
+        }
         if (state.playback)
         {
             if (state.playback->song.id != currentSongId)
@@ -691,16 +745,32 @@ SoakResult runSoak(const SoakOptions &options)
         }
     };
 
+    const auto resourceSampleInterval =
+        options.resourceSampleIntervalSeconds > 0.0 && std::isfinite(options.resourceSampleIntervalSeconds)
+            ? std::chrono::duration_cast<Clock::duration>(
+                  std::chrono::duration<double>(options.resourceSampleIntervalSeconds))
+            : Clock::duration::zero();
+    auto nextResourceSample = start + resourceSampleInterval;
     trackRoomState();
+    if (!brokenSongPath.empty())
+        sala->add({brokenSongPath});
     while (Clock::now() < targetEnd)
     {
         pumpMessages(20);
         jobs.pump();
         sala->update();
         trackRoomState();
+        const auto now = Clock::now();
+        if (resourceSampleInterval > Clock::duration::zero() && now >= nextResourceSample)
+        {
+            result.resourceSamples.push_back({msBetween(start, now) / 1000.0, captureResources()});
+            // Advance along the fixed grid from start so loop stalls do not accumulate drift over 2 hours
+            // or record duplicate samples at the same instant.
+            const auto steps = (now - nextResourceSample) / resourceSampleInterval + 1;
+            nextResourceSample += resourceSampleInterval * steps;
+        }
         // Ensure even short runs exercise a real transition through Room.
-        if (!requestedTransition && transitionsPlayed == 0 && songsStarted >= 1 &&
-            msBetween(start, Clock::now()) >= 250.0)
+        if (!requestedTransition && transitionsPlayed == 0 && songsStarted >= 1 && msBetween(start, now) >= 250.0)
         {
             const auto state = sala->state();
             if (!state.blocked.next && !state.queue.empty())
@@ -727,15 +797,21 @@ SoakResult runSoak(const SoakOptions &options)
     result.blocksOverDeadline = audioState.blocksOverDeadline.load(std::memory_order_relaxed);
     result.silenceDetected = audioState.silenceDetected.load(std::memory_order_relaxed);
     result.longestSilenceMs = audioState.longestSilenceMs.load(std::memory_order_relaxed);
+    result.nonFiniteBlock = audioState.nonFiniteBlock.load(std::memory_order_relaxed);
+    result.peakExceededBlock = audioState.peakExceededBlock.load(std::memory_order_relaxed);
     result.audioCounts = audioState.counts;
     result.completed = result.summary.blocks > 0;
 
     const bool silenceFailure = result.silenceDetected && !options.endOfQueue;
     const bool deadlineFailure = options.failOnDeadline && result.blocksOverDeadline > 0;
+    const bool nonFiniteFailure = result.nonFiniteBlock >= 0;
+    const bool peakFailure = result.peakExceededBlock >= 0;
+    const bool errorNoticeFailure = !result.errorNotices.empty();
     // Tracktion's own internal locks are the documented exception in AGENTS.md rule 1 (ADR 0003);
     // allocations and frees on the audio thread remain strictly forbidden (RNF-02).
     const bool audioThreadFailure = result.audioCounts.totalAllocations() > 0 || result.audioCounts.frees > 0;
-    result.passed = result.completed && !silenceFailure && !deadlineFailure && !audioThreadFailure;
+    result.passed = result.completed && !silenceFailure && !deadlineFailure && !audioThreadFailure &&
+                    !nonFiniteFailure && !peakFailure && !errorNoticeFailure;
     return result;
 }
 
@@ -755,8 +831,15 @@ void writeSoakJson(std::ostream &out, const SoakOptions &options, const SoakResu
     root->setProperty("silence_threshold_db", options.silenceThresholdDb);
     root->setProperty("max_continuous_silence_ms", options.maxContinuousSilenceMs);
     root->setProperty("end_of_queue", options.endOfQueue);
+    root->setProperty("non_finite_block", static_cast<juce::int64>(result.nonFiniteBlock));
+    root->setProperty("peak_exceeded_block", static_cast<juce::int64>(result.peakExceededBlock));
     root->setProperty("songs_started", static_cast<juce::int64>(result.songsStarted));
     root->setProperty("transitions_played", static_cast<juce::int64>(result.transitionsPlayed));
+
+    juce::Array<juce::var> noticesArray;
+    for (const auto &text : result.errorNotices)
+        noticesArray.add(juce::String::fromUTF8(text.c_str()));
+    root->setProperty("error_notices", juce::var(noticesArray));
 
     auto *audio = new juce::DynamicObject();
     audio->setProperty("allocations", static_cast<juce::int64>(result.audioCounts.totalAllocations()));
@@ -774,6 +857,17 @@ void writeSoakJson(std::ostream &out, const SoakOptions &options, const SoakResu
     auto *resources = new juce::DynamicObject();
     resources->setProperty("initial", makeSnapshot(result.initialResources));
     resources->setProperty("final", makeSnapshot(result.finalResources));
+    juce::Array<juce::var> samplesArray;
+    for (const auto &sample : result.resourceSamples)
+    {
+        auto *obj = new juce::DynamicObject();
+        obj->setProperty("elapsed_seconds", sample.elapsedSeconds);
+        obj->setProperty("memory_bytes", static_cast<juce::int64>(sample.snapshot.memoryBytes));
+        obj->setProperty("handles", static_cast<juce::int64>(sample.snapshot.handles));
+        obj->setProperty("threads", static_cast<juce::int64>(sample.snapshot.threads));
+        samplesArray.add(juce::var(obj));
+    }
+    resources->setProperty("samples", juce::var(samplesArray));
     root->setProperty("resources", juce::var(resources));
 
     out << juce::JSON::toString(juce::var(root), false).toStdString() << '\n';
