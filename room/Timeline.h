@@ -80,6 +80,8 @@ bool isOnBeat(const std::optional<Transition> &record);
 bool isOnBeat(const Timeline &timeline, std::size_t index);
 // Where the song before this one starts to leave. In a Fade it falls before this one enters.
 std::int64_t changeStart(const Timeline &timeline, std::size_t index);
+// From there until this song plays alone. In a Fade its bass comes back after the other one is over.
+double changeSeconds(const Timeline &timeline, std::size_t index);
 // How many songs are heard up to this sample, with the one whose change already started.
 std::size_t songsUntil(const Timeline &timeline, std::int64_t sample);
 // Songs from the first one that started, or is about to. Their order can no longer change.

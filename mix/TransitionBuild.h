@@ -33,6 +33,8 @@ struct BuiltTransition
     double lengthBeats = 0;
     // The songs meet on their beats. A Crossfade may also be the short one, which follows no beat.
     bool onBeat = false;
+    // The whole passage, as the Duration of transitionChoices says it. 0 in a Cut.
+    int seconds = 0;
 };
 
 // Pure function: how two songs in a row must be in the project for one to lead into the other. Without a wish it is

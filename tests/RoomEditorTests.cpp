@@ -13,6 +13,7 @@
 #include <optional>
 #include <string>
 #include <thread>
+#include <tuple>
 #include <utility>
 #include <vector>
 
@@ -204,6 +205,25 @@ TEST_CASE("Applying what is already there, or giving up, closes the editor and l
     CHECK_FALSE(desk.room->state().editor);
     desk.turns();
     CHECK(desk.bus.revision() == revision);
+}
+
+TEST_CASE("In a project that is opened again, the queue shows the same transitions", "[editor]")
+{
+    const auto [to, type, beats] =
+        GENERATE(std::tuple{96.0, Fade, 8.0}, std::tuple{132.0, BassSwap, 16.0}, std::tuple{132.0, Cut, 0.0});
+    INFO("into " << to << " BPM");
+    Desk desk;
+    desk.add("a", 128);
+    desk.add("b", to);
+    desk.choose("b", type, beats);
+    desk.turns();
+    const auto before = rowOf(desk, "b").transition;
+    REQUIRE(before);
+    REQUIRE(before->type == type);
+    desk.openRoom();
+    desk.turns();
+    CHECK(rowOf(desk, "b").transition == before);
+    CHECK(open(desk, "a", "b").transition == before);
 }
 
 TEST_CASE("The editor closes when its two songs are no longer one after the other", "[editor]")

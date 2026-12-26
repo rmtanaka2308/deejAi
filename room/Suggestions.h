@@ -28,6 +28,8 @@ class Suggestions
             bool fixed = false;
             // It was read and analyzed.
             bool known = false;
+            // The transition that the person chose for it, maybe after the song that plays.
+            std::optional<ChosenTransition> choice{};
             bool operator==(const Entry &) const = default;
         };
         // The entry of the queue that plays, which is also the place that the person answers about.

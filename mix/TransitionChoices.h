@@ -41,6 +41,11 @@ struct TransitionChoice
     std::optional<std::string> blocked;
 };
 
+// The duration with these beats, but for what the number loses on its way to the screen and back. Null without one.
+const Duration *findDuration(const TransitionChoice &choice, double beats);
+// Where the outgoing song starts to change, in samples of its original. Absent in the short crossfade.
+std::optional<double> fallOf(const Duration &duration, double outgoingSpeed);
+
 struct TransitionChoices
 {
     // Always the four types.
