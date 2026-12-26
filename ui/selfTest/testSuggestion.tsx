@@ -51,7 +51,10 @@ export async function testSuggestion(expect: Expect) {
   // By the keyboard, the focus must not be lost with the button.
   for (const [name, after] of [['Aceitar', accepted], ['Dispensar', { suggestion: undefined }]] as const) {
     const { screen, focused } = await start()
-    focusOn(button(screen.place, name)!)
+    const answer = button(screen.place, name)!
+    focusOn(answer)
+    // A window behind the others, as in the CI, does not tell the page.
+    if (!document.hasFocus()) answer.dispatchEvent(new FocusEvent('focusin', { bubbles: true }))
     screen.show(after)
     await pass(20)
     expect(focused() === 'the queue', `after ${name}, the focus stays in the queue`, focused())
