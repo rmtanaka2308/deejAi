@@ -3,6 +3,7 @@
 #include "AgentLink.h"
 #include "Chat.h"
 #include "CommandBridge.h"
+#include "Room.h"
 
 #include <functional>
 #include <memory>
@@ -54,7 +55,13 @@ class ChatHost
     void tick();
 
   private:
+    struct Tools;
+
     BridgeServices &services_;
     Options options_;
+    chat::Chat chat_;
+    // Only calls the chat while it exists, so it goes first.
+    std::unique_ptr<agent::AgentLink> agent_;
+    std::unique_ptr<Tools> tools_;
 };
 } // namespace deejai

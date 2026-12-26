@@ -1,11 +1,14 @@
 #include "App.h"
 
+#include "BridgeAgentLink.h"
+#include "BundledBridge.h"
 #include "ImportJob.h"
 #include "PathUtils.h"
 #include "PlatformFile.h"
 #include "ThreadPriority.h"
 #include "Version.h"
 #include <algorithm>
+#include <chrono>
 #include <iostream>
 #include <utility>
 #include <variant>
@@ -147,6 +150,7 @@ void App::initialise(const juce::String &)
         preferences->setVolumeDb(volume.volumeDb);
         preferences->setMuted(volume.muted);
     };
+    startChat();
     startProject();
     if (room != nullptr)
         saver = std::make_unique<ProjectSaver>(
@@ -176,6 +180,8 @@ void App::startProject()
     analyses = std::make_unique<media::ProjectAnalyses>(*jobs, bus(), session->files(), beatModelPath());
     services.analyses = analyses.get();
     startRoom();
+    if (chat != nullptr && room != nullptr)
+        chat->open({bus(), *room, *playback, *analyses});
     projectAlive = std::make_shared<bool>(true);
     observer = bus().addObserver([this](const ChangeEvent &event) { projectChanged(event); });
 }
@@ -187,6 +193,8 @@ void App::stopProject()
     projectAlive.reset();
     roomClock.stopTimer();
     stretchClock.stopTimer();
+    if (chat != nullptr)
+        chat->close();
     services.reviewHistory = nullptr;
     services.room = nullptr;
     services.transport = nullptr;
@@ -238,6 +246,8 @@ void App::shutdown()
     // An answer from a picker that is still closing finds no session.
     services.picker = std::make_shared<BridgeServices::PickerState>();
     stopProject();
+    // Ends the program of the agent too.
+    chat.reset();
     // Waits for an order that is still being chosen. It only has its own copy of the queue, and nobody reads the
     // answer.
     ordering.reset();
@@ -337,10 +347,9 @@ void App::reportMissingWebView()
     warn("Falta um componente do Windows", missingWebViewMessage(), [](int) { quit(); });
 }
 
-// Not used yet: only what the acceptance tests need to compile (#77).
 std::unique_ptr<agent::AgentLink> App::createAgentLink()
 {
-    return nullptr;
+    return std::make_unique<agent::BridgeAgentLink>(agent::BridgeAgentLinkConfig{.bridge = bundledBridge()});
 }
 
 void App::answer(const std::string &request, std::function<void(const juce::String &)> done)
@@ -539,10 +548,32 @@ void App::startRoom()
     roomClock.startTimerHz(10);
 }
 
+void App::startChat()
+{
+    auto agent = createAgentLink();
+    if (agent == nullptr)
+        return;
+    chat = std::make_unique<ChatHost>(
+        services,
+        ChatHost::Options{.agent = std::move(agent),
+                          .clock = [] { return std::chrono::steady_clock::now(); },
+                          .preferences = preferences->chat(),
+                          .save = [this](const chat::Preferences &chosen) { preferences->setChat(chosen); },
+                          .post = [](std::function<void()> work) { juce::MessageManager::callAsync(std::move(work)); },
+                          .pageListens = [this] { return browser() != nullptr && browser()->isVisible(); },
+                          .publish =
+                              [this](const PageEvent &event) {
+                                  browser()->emitEventIfBrowserIsVisible(juce::Identifier(event.name),
+                                                                         juce::String::fromUTF8(event.text.c_str()));
+                              }});
+}
+
 // The Sala and the project often change together, and the page hears of both at once.
 void App::updateRoom()
 {
     room->update();
+    if (chat != nullptr)
+        chat->tick();
     saver->update();
     const bool changed = std::exchange(roomChanged, false), progressed = std::exchange(roomProgressed, false);
     auto *target = browser();

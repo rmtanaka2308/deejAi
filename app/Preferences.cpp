@@ -9,7 +9,8 @@ namespace deejai
 {
 namespace
 {
-constexpr auto volumeKey = "volumeDb", mutedKey = "muted";
+constexpr auto volumeKey = "volumeDb", mutedKey = "muted", agentKey = "chatAgent", askFirstKey = "chatAskFirst",
+               claudeName = "claude", codexName = "codex";
 
 juce::PropertiesFile::Options fileOptions()
 {
@@ -48,14 +49,24 @@ void Preferences::setMuted(bool muted)
     applyVolume();
 }
 
-// Not kept yet: only what the acceptance tests need to compile (#77).
 chat::Preferences Preferences::chat() const
 {
-    return {};
+    const auto saved = properties.getValue(agentKey);
+    chat::Preferences chosen{.askFirst = properties.getBoolValue(askFirstKey)};
+    if (saved == claudeName)
+        chosen.agent = chat::Agent::Claude;
+    else if (saved == codexName)
+        chosen.agent = chat::Agent::Codex;
+    return chosen;
 }
 
-void Preferences::setChat(const chat::Preferences &)
+void Preferences::setChat(const chat::Preferences &chosen)
 {
+    if (chosen.agent)
+        properties.setValue(agentKey, *chosen.agent == chat::Agent::Claude ? claudeName : codexName);
+    else
+        properties.removeValue(agentKey);
+    properties.setValue(askFirstKey, chosen.askFirst);
 }
 
 void Preferences::applyVolumeTo(ApplyVolume next)
