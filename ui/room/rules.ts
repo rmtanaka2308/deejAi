@@ -186,10 +186,19 @@ export function announcement(before: RoomState, after: RoomState): string {
   const now = sound(after.playback)
   if (now && now !== sound(before.playback)) said.push(now)
   if (!before.playback && after.playback?.state === 'stopped') said.push(`${after.playback.song.name} já pode tocar.`)
-  if (before.suggestionsOn !== after.suggestionsOn) said.push(after.suggestionsOn ? 'Sugestões ativadas.' : suggestionsOff)
-  const next = queueSuggestion(after)
-  if (next && next.id !== queueSuggestion(before)?.id)
+  // Without a state from the engine yet, nobody turned them on.
+  const turned = before.suggestionsOn !== undefined && before.suggestionsOn !== after.suggestionsOn
+  if (turned) said.push(after.suggestionsOn ? 'Sugestões ativadas.' : suggestionsOff)
+  const last = queueSuggestion(before), next = queueSuggestion(after)
+  if (next && next.id !== last?.id)
     said.push(`Sugestão para a próxima: ${next.song.name}. ${next.reason} ${longTransition(next.transition)}.`)
+  // An open editor only hides it.
+  if (last && !after.suggestion && !turned) {
+    const [first] = before.queue
+    // The song also gets there when the one before it starts to play, and then nobody accepted anything.
+    const accepted = after.queue[0]?.id === last.song.id && first.id !== last.song.id && after.queue.some(s => s.id === first.id)
+    said.push(accepted ? `${last.song.name} ficou em primeiro.` : 'Sugestão retirada.')
+  }
   const { songId, suggestion } = after.editor ?? {}
   if (suggestion && suggestion.id !== before.editor?.suggestion?.id)
     said.push(`Sugestão: ${longTransition(suggestion.transition)}. ${suggestion.reason}`,

@@ -730,8 +730,29 @@ export type RoomDismissNotice = {
   noticeId: string
 }
 
+/** Makes the suggested song the next one, as one undo step. Fails when the suggestion no longer holds. */
+export type RoomAcceptSuggestion = {
+  kind: "acceptSuggestion"
+  /** Id of the suggestion, not of its song. */
+  suggestionId: string
+}
+
+/** Takes the suggestion away, and no other one comes until the next song starts. Does nothing with the id of an older one. */
+export type RoomDismissSuggestion = {
+  kind: "dismissSuggestion"
+  /** Id of the suggestion, not of its song. */
+  suggestionId: string
+}
+
+/** Turns the suggestions on or off until the app closes. They start on. */
+export type RoomSetSuggestions = {
+  kind: "setSuggestions"
+  /** Whether the app suggests songs. */
+  on: boolean
+}
+
 /** What the person can do in the Sala, the mode that plays a queue of songs by itself. */
-export type RoomOperation = RoomPlay | RoomPause | RoomNext | RoomPlaySong | RoomAddSongs | RoomAddFolder | RoomAddDragged | RoomMoveSong | RoomRemoveSong | RoomRetryNotice | RoomDismissNotice
+export type RoomOperation = RoomPlay | RoomPause | RoomNext | RoomPlaySong | RoomAddSongs | RoomAddFolder | RoomAddDragged | RoomMoveSong | RoomRemoveSong | RoomRetryNotice | RoomDismissNotice | RoomAcceptSuggestion | RoomDismissSuggestion | RoomSetSuggestions
 
 /** Does something in the Sala and answers with its new state. */
 export type RoomRequest = {
@@ -1575,6 +1596,28 @@ export type RoomOutput = {
   muted: boolean
 }
 
+/** How the song that plays would give way to the suggested one. It is only for reading. */
+export type RoomSuggestedTransition = {
+  /** How one song gives way to the other. */
+  type: TransitionType
+  /** How long both sound together, in beats of the song that plays. */
+  beats: number
+  /** Length of the whole passage in seconds, rounded. */
+  seconds: number
+}
+
+/** The next song that the app proposes. Nothing changes until the person accepts it. */
+export type RoomSuggestion = {
+  /** Id of the suggestion, not of its song. It stays the same while the suggestion does. */
+  id: string
+  /** The song, which is already in the queue. */
+  song: RoomSong
+  /** How the song that plays would give way to it. */
+  transition: RoomSuggestedTransition
+  /** Why it fits, in Portuguese for the person. */
+  reason: string
+}
+
 /** Everything that the screen of the Sala shows. The playback position is not here: read it with `readTransport`. */
 export type RoomStatus = {
   /** Grows with each change of this state. It has nothing to do with the revision of the project. */
@@ -1595,6 +1638,10 @@ export type RoomStatus = {
   output?: RoomOutput
   /** Whether the app chooses the order of the queue. Absent when it does not. */
   automaticOrder?: boolean
+  /** Whether the app suggests the next song. The person can turn it off. */
+  suggestionsOn?: boolean
+  /** The next song that the app proposes. Absent as soon as it no longer holds. */
+  suggestion?: RoomSuggestion
 }
 
 /** What the person can do about a problem. `applyRest` puts in the project only what can still change. `switchAgent` opens the choice of agent. */

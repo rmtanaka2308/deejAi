@@ -328,6 +328,9 @@ TEST_CASE("Everything that the person can do in the Sala has a tool, or a reason
         {"addDragged", {"", "Needs files that the person is dragging."}},
         {"retryNotice", {"", "Needs the path of the file, which only the Sala knows."}},
         {"dismissNotice", {"", "Does not change the queue, and the notice is for the person to read."}},
+        {"acceptSuggestion", {"", "The suggestion is for who arranges the queue by hand. The AI has move_in_queue."}},
+        {"dismissSuggestion", {"", "The suggestion is for the person to answer."}},
+        {"setSuggestions", {"", "Only the person chooses whether to see suggestions."}},
     };
     Sala sala({});
     std::map<std::string, Json> tools;
@@ -337,6 +340,7 @@ TEST_CASE("Everything that the person can do in the Sala has a tool, or a reason
         INFO(name);
         CHECK(kTools.contains(name));
         CHECK_FALSE(tool["description"].str().empty());
+        CHECK(name.find("suggest") == std::string::npos);
         // The agent does not have the contract, so a reference to it would mean nothing.
         CHECK(wire::encode(tool).find("$ref") == std::string::npos);
         tools[name] = tool["inputSchema"];

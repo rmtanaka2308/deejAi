@@ -60,6 +60,20 @@ it('accepts, dismisses and turns suggestions off and on by button', () => {
   expect(announcement(editing.state, withEditor({ suggestion: undefined }))).toBe('Sugestão retirada.')
 })
 
+it('says what became of the suggestion to who does not see the card go away', () => {
+  const { suggestion, ...rest } = playing.state
+  const [brisa, lume, pulso] = rest.queue
+  // The engine sends no notice about it. The scenes of the design have one.
+  expect(announcement(playing.state, { ...rest, queue: [lume, brisa, pulso] })).toBe('Lume ficou em primeiro.')
+  // Dismissed, or no longer true.
+  expect(announcement(playing.state, rest)).toBe('Sugestão retirada.')
+  // Turning them off already says it.
+  expect(announcement(playing.state, { ...rest, suggestionsOn: false })).not.toContain('retirada')
+  // Another one took its place.
+  const other = { ...playing.state, suggestion: { ...suggestion!, id: 'other', song: pulso } }
+  expect(announcement(playing.state, other)).toMatch(/^Sugestão para a próxima: Pulso\./)
+})
+
 it('uses Tab and Esc for the suggestion only while editing and until the first change by hand', () => {
   const [tab, escape] = [{ key: 'Tab' }, { key: 'Escape' }]
   // The same rule while a song is being moved and in the editor.

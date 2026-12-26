@@ -1010,6 +1010,36 @@
       "required": ["kind", "noticeId"],
       "additionalProperties": false
     },
+    "RoomAcceptSuggestion": {
+      "type": "object",
+      "description": "Makes the suggested song the next one, as one undo step. Fails when the suggestion no longer holds.",
+      "properties": {
+        "kind": { "const": "acceptSuggestion" },
+        "suggestionId": { "type": "string", "description": "Id of the suggestion, not of its song." }
+      },
+      "required": ["kind", "suggestionId"],
+      "additionalProperties": false
+    },
+    "RoomDismissSuggestion": {
+      "type": "object",
+      "description": "Takes the suggestion away, and no other one comes until the next song starts. Does nothing with the id of an older one.",
+      "properties": {
+        "kind": { "const": "dismissSuggestion" },
+        "suggestionId": { "type": "string", "description": "Id of the suggestion, not of its song." }
+      },
+      "required": ["kind", "suggestionId"],
+      "additionalProperties": false
+    },
+    "RoomSetSuggestions": {
+      "type": "object",
+      "description": "Turns the suggestions on or off until the app closes. They start on.",
+      "properties": {
+        "kind": { "const": "setSuggestions" },
+        "on": { "type": "boolean", "description": "Whether the app suggests songs." }
+      },
+      "required": ["kind", "on"],
+      "additionalProperties": false
+    },
     "RoomOperation": {
       "description": "What the person can do in the Sala, the mode that plays a queue of songs by itself.",
       "oneOf": [
@@ -1023,7 +1053,10 @@
         { "$ref": "#/$defs/RoomMoveSong" },
         { "$ref": "#/$defs/RoomRemoveSong" },
         { "$ref": "#/$defs/RoomRetryNotice" },
-        { "$ref": "#/$defs/RoomDismissNotice" }
+        { "$ref": "#/$defs/RoomDismissNotice" },
+        { "$ref": "#/$defs/RoomAcceptSuggestion" },
+        { "$ref": "#/$defs/RoomDismissSuggestion" },
+        { "$ref": "#/$defs/RoomSetSuggestions" }
       ]
     },
     "RoomRequest": {
@@ -2190,6 +2223,29 @@
       "required": ["volumeDb", "muted"],
       "additionalProperties": false
     },
+    "RoomSuggestedTransition": {
+      "type": "object",
+      "description": "How the song that plays would give way to the suggested one. It is only for reading.",
+      "properties": {
+        "type": { "$ref": "#/$defs/TransitionType", "description": "How one song gives way to the other." },
+        "beats": { "type": "number", "minimum": 0, "description": "How long both sound together, in beats of the song that plays." },
+        "seconds": { "type": "number", "minimum": 0, "description": "Length of the whole passage in seconds, rounded." }
+      },
+      "required": ["type", "beats", "seconds"],
+      "additionalProperties": false
+    },
+    "RoomSuggestion": {
+      "type": "object",
+      "description": "The next song that the app proposes. Nothing changes until the person accepts it.",
+      "properties": {
+        "id": { "type": "string", "description": "Id of the suggestion, not of its song. It stays the same while the suggestion does." },
+        "song": { "$ref": "#/$defs/RoomSong", "description": "The song, which is already in the queue." },
+        "transition": { "$ref": "#/$defs/RoomSuggestedTransition", "description": "How the song that plays would give way to it." },
+        "reason": { "type": "string", "description": "Why it fits, in Portuguese for the person." }
+      },
+      "required": ["id", "song", "transition", "reason"],
+      "additionalProperties": false
+    },
     "RoomStatus": {
       "type": "object",
       "description": "Everything that the screen of the Sala shows. The playback position is not here: read it with `readTransport`.",
@@ -2214,7 +2270,9 @@
           "items": { "$ref": "#/$defs/RoomNotice" }
         },
         "output": { "$ref": "#/$defs/RoomOutput", "description": "Volume of the app. Absent when the app cannot change it." },
-        "automaticOrder": { "type": "boolean", "description": "Whether the app chooses the order of the queue. Absent when it does not." }
+        "automaticOrder": { "type": "boolean", "description": "Whether the app chooses the order of the queue. Absent when it does not." },
+        "suggestionsOn": { "type": "boolean", "description": "Whether the app suggests the next song. The person can turn it off." },
+        "suggestion": { "$ref": "#/$defs/RoomSuggestion", "description": "The next song that the app proposes. Absent as soon as it no longer holds." }
       },
       "required": ["revision", "blocked", "queue", "notices"],
       "additionalProperties": false

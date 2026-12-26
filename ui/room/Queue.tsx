@@ -11,6 +11,7 @@ import { clock, longTransition, shortTransition, suggestionsOff, transitions } f
 import type { QueuedSong, RoomAction, RoomState } from './state'
 import { Suggestion } from './Suggestion'
 import { useKeptFocus } from './useKeptFocus'
+import { useLateClick } from './useLateClick'
 import { useMove } from './useMove'
 import type { SongPress } from './useSongChange'
 
@@ -94,8 +95,9 @@ export const Queue = memo(function Queue({
   const edited = editor && queue.find(s => s.id === editor.songId)
   const help = 'Use ↑ e ↓. Enter confirma' + (keys ? ', Tab aceita a sugestão e Esc a dispensa.' : ' e Esc cancela.')
   const keptFocus = useKeptFocus(queue)
+  const lateClick = useLateClick()
 
-  return <section className="queue" aria-label="Fila" {...keptFocus}>
+  return <section className="queue" aria-label="Fila" {...keptFocus} {...lateClick}>
     <div className="row">
       <h2 className="title" tabIndex={-1}>Fila · {queue.length}</h2>
       <span className="soft">{[automaticOrder && 'Ordem automática',
