@@ -394,3 +394,79 @@ TEST_CASE_METHOD(Conversation, "Changing projects drops both active work and a p
     CHECK(bus.snapshot() == before);
     checkFree();
 }
+
+TEST_CASE_METHOD(Conversation, "A proposal follows what the person does to the queue while it waits", "[chat]")
+{
+    begin();
+    const bool moves = GENERATE(false, true);
+    use(moves ? "move_in_queue" : "remove_from_queue", d);
+    finish();
+    const auto old = turn();
+    REQUIRE(old.state == State::Proposed);
+    advance(5s);
+    REQUIRE(turn().proposal == old.proposal);
+    if (moves)
+    {
+        REQUIRE_FALSE(room.remove(d));
+        client.tick();
+        CHECK(turn().state == State::Conflict);
+        CHECK(turn().changes == old.changes);
+        CHECK(turn().problem->actions == std::vector{Action::SendAgain});
+    }
+    else
+    {
+        REQUIRE_FALSE(room.remove(b));
+        // Also without a tick() since then.
+        CHECK(client.accept(old.proposal));
+        CHECK(turn().state == State::Proposed);
+        CHECK(turn().proposal != old.proposal);
+        CHECK(turn().changes == Changes{{"Céu", "2º lugar", "fora da fila"}});
+        CHECK(turn().timeLeft == 115);
+        // The person does the same by hand, so nothing is left to answer.
+        REQUIRE_FALSE(room.remove(d));
+        client.tick();
+        CHECK(turn().state == State::Done);
+        CHECK(turn().changes.empty());
+    }
+    checkFree();
+}
+
+TEST_CASE_METHOD(Conversation, "The rest waits out a drag and never undoes what the person did after the conflict",
+                 "[chat]")
+{
+    const bool changed = GENERATE(false, true);
+    REQUIRE_FALSE(room.play());
+    begin(false);
+    use("remove_from_queue", b);
+    use("move_in_queue", d);
+    nextSong();
+    finish();
+    const auto conflict = turn();
+    REQUIRE(conflict.state == State::Conflict);
+    REQUIRE(conflict.changes == Changes{{"Céu", "2º lugar", "1º lugar"}});
+    if (changed)
+        REQUIRE_FALSE(room.remove(d));
+    const auto before = bus.snapshot();
+    REQUIRE(bus.beginTransaction("Drag").ok);
+    REQUIRE_FALSE(client.applyRest(conflict.id));
+    client.tick();
+    CHECK(turn().state == State::Working);
+    CHECK(client.send({chat::Words{"Outra coisa"}}));
+    CHECK(bus.snapshot() == before);
+    REQUIRE(bus.commitTransaction().ok);
+    client.tick();
+    if (changed)
+    {
+        CHECK(turn().state == State::Conflict);
+        CHECK(turn().problem->actions == std::vector{Action::SendAgain});
+        CHECK(bus.snapshot() == before);
+    }
+    else
+    {
+        CHECK(turn().state == State::Done);
+        CHECK(turn().changes == conflict.changes);
+        CHECK(bus.snapshot().queue.at(2).id == d);
+    }
+    CHECK(agent.texts.size() == 1);
+    checkFree();
+}

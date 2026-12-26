@@ -72,10 +72,17 @@ class DraftSession
     Opening canOpen() const;
     // `label` names the undo step. Returns the id of the request, never used again, or nothing unless canOpen() is
     // Free: in the middle of a drag, the draft would start from a value that the person did not choose.
-    std::optional<Id> open(std::string label);
+    //
+    // With `from`, the draft starts from that copy of this project, taken before. What the person changed since then
+    // may conflict with the request, as if it had been open all along.
+    std::optional<Id> open(std::string label, std::optional<ProjectSnapshot> from = std::nullopt);
     // Where the tools of the AI act. Null when the request is gone, and from apply() on, because the person accepted
     // the draft as it was. Valid until the next call that is not const.
     Draft *find(const Id &id);
+
+    // What apply() would answer now, without asking the assembly, which may still refuse. Changes nothing. With
+    // Applied, `rest` has the commands that would enter. Gone when find() would be null.
+    Answer rehearse(const Id &id, std::vector<Id> played = {}) const;
 
     // Answers exactly once, unless this is destroyed first. `done` may already open or discard a request. While the
     // person drags something, the answer waits for update(). After Conflict and Refused the request stays open, to be
@@ -109,10 +116,18 @@ class DraftSession
         std::vector<Id> played{};
     };
 
+    // What rehearse() answers, with the project as the request would leave it when that is Applied.
+    struct Rehearsal
+    {
+        Answer answer{};
+        ProjectSnapshot after{};
+    };
+    Rehearsal rehearse(const Request &request, const std::vector<Id> &played) const;
     // Changes nothing unless the answer is Applied.
     Answer enter(const Request &request);
     // What is in the way of the songs that the request plays. `commands` are the ones of the draft.
     std::variant<std::vector<DraftConflict>, CommandError> conflictsOfPlaying(const Request &request,
+                                                                              const std::vector<Id> &played,
                                                                               std::vector<Command> commands,
                                                                               const ProjectSnapshot &current) const;
 

@@ -287,4 +287,10 @@ const Draft *AiRequest::draft() const
 {
     return impl_->id ? impl_->services.drafts.find(*impl_->id) : nullptr;
 }
+DraftSession::Answer AiRequest::rehearse() const
+{
+    if (impl_->phase != Phase::Proposed)
+        return {};
+    return impl_->services.drafts.rehearse(*impl_->id, impl_->services.tools.played());
+}
 } // namespace deejai::chat

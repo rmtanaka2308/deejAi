@@ -1,4 +1,4 @@
-add_library(chat STATIC AiRequest.cpp)
+add_library(chat STATIC AiRequest.cpp Chat.cpp Preview.cpp)
 target_include_directories(chat PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}")
 target_link_libraries(chat PUBLIC bridge_host core mcp room)
 
