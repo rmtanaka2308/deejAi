@@ -83,6 +83,9 @@ class Room final : public Control
     // One change that no longer fits refuses the whole request.
     std::variant<std::vector<Command>, CommandError> assemble(const std::vector<Command> &commands,
                                                               const ProjectSnapshot &after);
+    // The same as playSong(), for a request to the AI that has just entered the project. The place of the song goes
+    // along with the step of the request, so that one undo takes back all of it.
+    std::optional<CommandError> playSongFromRequest(const Id &song, SongChange change);
 
     // For BridgeServices::reviewHistory: while the music plays, what was already heard does not change. The songs whose
     // reading came after the step stay read, and a step that would change nothing on the screen is skipped.

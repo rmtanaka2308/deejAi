@@ -852,7 +852,15 @@ TEST_CASE("Playing a song is part of the only step of the request", "[tools][now
         CHECK_FALSE(ending.error);
         CHECK(sala.playhead.now.state == State::playing);
         CHECK(sala.now() == "c");
+        // Nobody heard the first one, so it is still to come.
+        CHECK(sala.order() == Names{"c", "a", "b", "e"});
         isTheOnlyStep(ending);
+        // And one redo brings all of it.
+        REQUIRE(
+            sala.bus
+                .redo([&](const auto &current, const auto &proposed) { return sala.room->review(current, proposed); })
+                .ok);
+        CHECK(sala.order() == Names{"c", "a", "b", "e"});
     }
     SECTION("The AI takes it back whole, and does it again")
     {

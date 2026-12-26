@@ -1256,7 +1256,9 @@ struct Room::Impl
         return changeTo(timeline().songs[entering].entryId, how, entering, when);
     }
 
-    std::optional<CommandError> playSong(const Id &song, SongChange how)
+    // With `inCurrentStep`, the new place of the song belongs to the last step of the person, and is not one of its
+    // own.
+    std::optional<CommandError> playSong(const Id &song, SongChange how, bool inCurrentStep = false)
     {
         follow();
         const auto when = moment();
@@ -1270,13 +1272,15 @@ struct Room::Impl
             return changeTo(song, how, current + 1, when);
         const auto entering = isUnheard ? current : current + 1;
         const auto after = entering > 0 ? std::optional(songs[entering - 1].entryId) : std::nullopt;
-        return changeTo(song, isUnheard ? SongChange::Cut : how, entering, when, MoveInQueueCommand{song, after});
+        return changeTo(song, isUnheard ? SongChange::Cut : how, entering, when, MoveInQueueCommand{song, after},
+                        inCurrentStep);
     }
 
     // Makes `song` the one at the place `entering` of the mix, and leads the playback there. `moving` is what the
     // person did to the queue, if anything.
     std::optional<CommandError> changeTo(const Id song, SongChange how, std::size_t entering, const Moment &when,
-                                         const std::optional<MoveInQueueCommand> &moving = {})
+                                         const std::optional<MoveInQueueCommand> &moving = {},
+                                         bool inCurrentStep = false)
     {
         // It says why there is no sound, before anything changes.
         const bool wasPlaying = playing();
@@ -1314,8 +1318,9 @@ struct Room::Impl
             plan.commands.insert(plan.commands.begin(), *moving);
         // Without commands, the change that was coming already starts on that bar.
         if (!plan.commands.empty())
-            if (const auto result = moving ? bus.executeGroup("Tocar uma música da fila", plan.commands)
-                                           : bus.executeAutomaticGroup("Ir para a próxima", plan.commands);
+            if (const auto result = moving && !inCurrentStep
+                                        ? bus.executeGroup("Tocar uma música da fila", plan.commands)
+                                        : bus.executeAutomaticGroup("Ir para a próxima", plan.commands);
                 !result.ok)
             {
                 if (leaving)
@@ -1603,6 +1608,11 @@ std::variant<std::vector<Command>, CommandError> Room::assemble(const std::vecto
                                                                 const ProjectSnapshot &after)
 {
     return impl_->assemble(commands, after);
+}
+
+std::optional<CommandError> Room::playSongFromRequest(const Id &song, SongChange change)
+{
+    return impl_->playSong(song, change, true);
 }
 
 void Room::retryNotice(const Id &notice)
