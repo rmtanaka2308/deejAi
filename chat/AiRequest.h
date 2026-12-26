@@ -10,6 +10,7 @@
 #include <memory>
 #include <optional>
 #include <string>
+#include <vector>
 
 namespace deejai::chat
 {
@@ -47,9 +48,10 @@ class AiRequest
     {
         enum class How
         {
-            // `error` is there when what had to happen at once did not. The edits stay.
+            // The project has one more undo step, with the edits and the new place of a song that was asked to play.
+            // `error` is there when what had to happen at once did not. The step stays.
             Applied,
-            // The same, without edits.
+            // The same, without a step.
             NothingChanged,
             // `answer` says why, and has the `rest`.
             Conflict,
@@ -58,9 +60,13 @@ class AiRequest
             Stopped,
         };
         How how = How::Failed;
+        // Of the draft alone: playing a song may still have made the step when this says NothingChanged.
         DraftSession::Answer answer{};
         std::optional<agent::Error> agentError{};
         std::optional<CommandError> error{};
+        // What happened at once, in order, and what could not and ended it, in the words of RoomTools::pending().
+        std::vector<std::string> happened{};
+        std::optional<std::string> couldNot{};
     };
     // Both may call this object again, but not destroy it.
     struct Callbacks
@@ -76,7 +82,8 @@ class AiRequest
     AiRequest(const AiRequest &) = delete;
     AiRequest &operator=(const AiRequest &) = delete;
 
-    // `label` names the undo step. An error means that nothing happened, as when there already is a request.
+    // `label` names the undo step. An error means that nothing happened, as when there already is a request
+    // or a stopFailure().
     std::optional<CommandError> start(std::string label, std::string text);
     // Only while Proposed.
     std::optional<CommandError> accept();
@@ -91,6 +98,11 @@ class AiRequest
     // Call it when AgentLink::start() worked. Nothing more comes from the conversation before, so a request that waits
     // for it goes on at the next update(), and one that the agent was working on fails.
     void conversationOpened();
+
+    // Why the agent did not stop a request that was dropped. It may still be working on it, so a request that waited
+    // for that fails with this error, and none can start until the turn ends, which may never happen, or until another
+    // conversation opens.
+    std::optional<agent::Error> stopFailure() const;
 
     Phase phase() const;
     // What the request would change. Null before it opens and from accept() on.

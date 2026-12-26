@@ -680,11 +680,7 @@ struct Room::Impl
         if (!choosesOrder() || bus.hasActiveTransaction())
             return;
         if (orderHeld.use_count() > 1)
-        {
-            // Its answer would come first after the hold, and then another one with what was learned during it.
-            calculation.reset();
             return;
-        }
         const auto when = moment();
         const auto kept = keptByOrder(when);
         if (calculation && !takeOrder(kept.songs, when))
@@ -1625,6 +1621,9 @@ std::optional<CommandError> Room::playSongFromRequest(const Id &song, SongChange
 
 OrderHold Room::holdOrder()
 {
+    // Now, and not at the next update(), which does nothing during a drag: its answer would come first after the hold,
+    // and then another one with what was learned during it.
+    impl_->calculation.reset();
     return OrderHold(impl_->orderHeld);
 }
 

@@ -189,7 +189,7 @@ struct Sala
         drafts->apply(request, [&](const auto &answer) {
             ending.answer = answer;
             ending.step = bus.lastEdit();
-            ending.error = tools->end(answer.outcome);
+            ending.error = tools->end(answer.outcome).error;
         });
         return ending;
     }
@@ -780,11 +780,11 @@ TEST_CASE("The person reads what will happen at once, in the order of the AI", "
 
     SECTION("A request that did not enter still has it, and discarding it takes it away")
     {
-        CHECK_FALSE(sala.tools->end(Outcome::Refused));
-        CHECK_FALSE(sala.tools->end(Outcome::Conflict));
+        CHECK_FALSE(sala.tools->end(Outcome::Refused).error);
+        CHECK_FALSE(sala.tools->end(Outcome::Conflict).error);
         CHECK(sala.tools->pending() == asked);
         REQUIRE(sala.drafts->discard(sala.request));
-        CHECK_FALSE(sala.tools->end(Outcome::Gone));
+        CHECK_FALSE(sala.tools->end(Outcome::Gone).error);
         CHECK(sala.tools->pending().empty());
     }
     SECTION("The next request starts without it")
@@ -913,7 +913,7 @@ TEST_CASE("Without an open request no tool does anything", "[tools][refusal]")
     sala.use("play");
     REQUIRE(sala.drafts->discard(sala.request));
     allRefuse("O pedido já terminou, e nada foi feito.");
-    CHECK_FALSE(sala.tools->end(Outcome::Gone));
+    CHECK_FALSE(sala.tools->end(Outcome::Gone).error);
     CHECK(sala.bus.snapshot() == before);
     CHECK(sala.playhead.now.state == State::stopped);
 }

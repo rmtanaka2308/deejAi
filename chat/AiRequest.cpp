@@ -56,6 +56,14 @@ struct AiRequest::Impl
     // The agent has not ended this turn yet. It may be of a request that was stopped, and then the next one waits,
     // because the events do not say which turn they are of.
     std::shared_ptr<Token> turn{};
+    // Why the agent did not stop that turn. Until it ends, no other text can go to the agent.
+    std::optional<agent::Error> stopFailure{};
+
+    void forgetTurn()
+    {
+        turn.reset();
+        stopFailure.reset();
+    }
 
     void closeTools()
     {
@@ -69,7 +77,10 @@ struct AiRequest::Impl
         entering.reset();
         closeTools();
         if (phase == Phase::Working && turn)
-            services.agent.interrupt([](const auto &) {});
+            services.agent.interrupt([this, asked = std::weak_ptr(turn)](const std::optional<agent::Error> &error) {
+                if (error && !asked.expired())
+                    notStopped(*error);
+            });
         if (const auto draft = std::exchange(id, std::nullopt))
         {
             services.drafts.discard(*draft);
@@ -116,13 +127,21 @@ struct AiRequest::Impl
         return {};
     }
 
+    // The turn may go on for as long as it wants, so nobody waits for it.
+    void notStopped(const agent::Error &error)
+    {
+        stopFailure = error;
+        if (phase == Phase::Waiting)
+            fail(error);
+    }
+
     // The agent did not take the text of the turn.
     void refused(const agent::Error &error)
     {
         // Without an answer nobody knows, and the turn may still go on.
         const bool mayGoOn = error.code == agent::ErrorCode::AgentNotResponding;
         if (!mayGoOn)
-            turn.reset();
+            forgetTurn();
         if (phase == Phase::Working)
             fail(error);
     }
@@ -140,14 +159,18 @@ struct AiRequest::Impl
 
     void entered(const DraftSession::Answer &answer)
     {
-        Ending ending{.answer = answer, .error = services.tools.end(answer.outcome)};
+        auto now = services.tools.end(answer.outcome);
+        Ending ending{.answer = answer,
+                      .error = std::move(now.error),
+                      .happened = std::move(now.happened),
+                      .couldNot = std::move(now.couldNot)};
         switch (answer.outcome)
         {
         case Outcome::Applied:
             ending.how = Ending::How::Applied;
             break;
         case Outcome::NothingChanged:
-            ending.how = Ending::How::NothingChanged;
+            ending.how = now.madeStep ? Ending::How::Applied : Ending::How::NothingChanged;
             break;
         case Outcome::Conflict:
             ending.how = Ending::How::Conflict;
@@ -176,6 +199,8 @@ std::optional<CommandError> AiRequest::start(std::string label, std::string text
 {
     if (impl_->phase != Phase::Idle || impl_->services.drafts.canOpen() == DraftSession::Opening::Taken)
         return alreadyAsked();
+    if (impl_->stopFailure)
+        return CommandError{ErrorCode::InternalError, impl_->stopFailure->message};
     impl_->phase = Phase::Waiting;
     impl_->label = std::move(label);
     impl_->text = std::move(text);
@@ -193,10 +218,12 @@ std::optional<CommandError> AiRequest::accept()
     impl_->phase = Phase::Entering;
     impl_->entering = std::make_shared<Impl::Token>();
     impl_->services.drafts.apply(
-        *impl_->id, [impl = impl_.get(), waiting = std::weak_ptr(impl_->entering)](const DraftSession::Answer &answer) {
+        *impl_->id,
+        [impl = impl_.get(), waiting = std::weak_ptr(impl_->entering)](const DraftSession::Answer &answer) {
             if (!waiting.expired())
                 impl->entered(answer);
-        });
+        },
+        impl_->services.tools.played());
     return {};
 }
 
@@ -228,7 +255,7 @@ bool AiRequest::agentSaid(const agent::Event &event)
     const auto *failed = std::get_if<agent::Failed>(&event);
     const bool isOver = std::holds_alternative<agent::SessionEnded>(event);
     if (completed || failed || isOver)
-        impl_->turn.reset();
+        impl_->forgetTurn();
     if (impl_->phase != Phase::Working)
         return false;
     if (completed)
@@ -242,9 +269,14 @@ bool AiRequest::agentSaid(const agent::Event &event)
 
 void AiRequest::conversationOpened()
 {
-    impl_->turn.reset();
+    impl_->forgetTurn();
     if (impl_->phase == Phase::Working)
         impl_->fail(conversationEnded());
+}
+
+std::optional<agent::Error> AiRequest::stopFailure() const
+{
+    return impl_->stopFailure;
 }
 
 AiRequest::Phase AiRequest::phase() const

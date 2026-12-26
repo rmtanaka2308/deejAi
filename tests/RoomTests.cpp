@@ -4055,6 +4055,34 @@ TEST_CASE("The person moves songs while the order is held, and they stay there a
     REQUIRE(sala.orders == Names{exampleArrival, moved, order});
 }
 
+TEST_CASE("An order that was being chosen before the hold never comes after it, not even during a drag",
+          "[room][arrangeHold]")
+{
+    Sala sala(false, true);
+    sala.add({sala.music("a", 120, "8A", -12, longSong)}, 1);
+    sala.play();
+    sala.pending.insert("late.wav");
+    sala.add({sala.music("far", 90), sala.music("near", 122), sala.music("late", 121)}, 4);
+    sala.seek(sala.position() + sala.untilChange() - 33);
+    // Near the change, the order is asked for without the analysis that is missing.
+    sala.holdOrder = true;
+    for (int i = 0; i < 4 * rate / block && sala.calculations.empty(); ++i)
+        sala.hear();
+    REQUIRE(sala.calculations.size() == 1);
+    REQUIRE(sala.untilChange() > 28);
+    REQUIRE(sala.bus.beginTransaction("Arrastar").ok);
+    {
+        const auto hold = sala.room->holdOrder();
+        sala.learn("late");
+        sala.settle();
+    }
+    sala.holdOrder = false;
+    sala.settle();
+    REQUIRE(sala.bus.commitTransaction().ok);
+    REQUIRE(sala.settled() == "a near late far");
+    REQUIRE(sala.orders == Names{"a", "a far near late", "a near late far"});
+}
+
 TEST_CASE("While the order is held, a song that is ready still passes one that was not read", "[room][arrangeHold]")
 {
     Sala sala(false, true);

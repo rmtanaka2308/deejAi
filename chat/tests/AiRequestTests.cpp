@@ -307,6 +307,119 @@ TEST_CASE("When something cannot happen at once, the edits stay and the reason i
     desk.checkIdle();
 }
 
+TEST_CASE("Playing a song that already is the next one does not undo what the person did with it", "[ai_request]")
+{
+    Desk desk;
+    desk.asksFirst = true;
+    desk.begin();
+    // The draft has nothing to move.
+    REQUIRE_FALSE(desk.use("play_song", {{"songId", desk.id("b")}}).isError);
+    const bool hasEdit = GENERATE(false, true);
+    INFO((hasEdit ? "with an edit" : "alone"));
+    if (hasEdit)
+    {
+        const auto media = desk.bus.snapshot().queue.front().mediaId.value();
+        REQUIRE_FALSE(desk.use("add_to_queue", {{"mediaId", media}}).isError);
+    }
+    REQUIRE(desk.endTurn());
+    const bool isRemoved = GENERATE(false, true);
+    INFO((isRemoved ? "removed" : "moved"));
+    if (isRemoved)
+        REQUIRE_FALSE(desk.room->remove(desk.id("b")));
+    else
+        REQUIRE_FALSE(desk.room->move(desk.id("b"), desk.id("c")));
+    const auto before = desk.bus.snapshot();
+    const auto step = desk.bus.lastEdit();
+
+    REQUIRE_FALSE(desk.request->accept());
+    REQUIRE(desk.endings.size() == 1);
+    CHECK(desk.endings[0].how == How::Conflict);
+    REQUIRE(desk.endings[0].answer.conflicts.size() == 1);
+    CHECK(desk.endings[0].answer.conflicts[0].kind ==
+          (isRemoved ? ConflictKind::QueueEntry : ConflictKind::QueueOrder));
+    CHECK(desk.bus.snapshot() == before);
+    CHECK(desk.bus.lastEdit() == step);
+    CHECK(desk.playhead.now.state == Transport::State::stopped);
+    desk.checkIdle();
+}
+
+TEST_CASE("When only playing a song changes the queue, the request says so and has one step", "[ai_request]")
+{
+    Desk desk;
+    desk.asksFirst = true;
+    const bool playsTwo = GENERATE(false, true);
+    INFO((playsTwo ? "two songs, moved by the person as the AI did" : "the first one, that nobody heard"));
+    desk.begin();
+    if (playsTwo)
+        REQUIRE_FALSE(desk.use("play_song", {{"songId", desk.id("c")}, {"change", "cut"}}).isError);
+    REQUIRE_FALSE(desk.use("play_song", {{"songId", desk.id("b")}, {"change", "cut"}}).isError);
+    REQUIRE(desk.endTurn());
+    if (playsTwo)
+    {
+        REQUIRE_FALSE(desk.room->move(desk.id("c"), desk.id("a")));
+        REQUIRE_FALSE(desk.room->move(desk.id("b"), desk.id("a")));
+    }
+    const auto before = desk.bus.snapshot().queue;
+    const auto step = desk.bus.lastEdit();
+
+    REQUIRE_FALSE(desk.request->accept());
+    REQUIRE(desk.endings.size() == 1);
+    CHECK_FALSE(desk.endings[0].error);
+    CHECK(desk.endings[0].how == How::Applied);
+    CHECK(desk.playhead.now.state == Transport::State::playing);
+    CHECK(desk.order() == (playsTwo ? Names{"c", "b", "a"} : Names{"b", "a", "c"}));
+    CHECK(desk.bus.lastEdit() != step);
+    desk.checkIdle();
+
+    REQUIRE_FALSE(desk.room->pause());
+    REQUIRE(desk.bus.undo().ok);
+    CHECK(desk.bus.lastEdit() == step);
+    CHECK(desk.bus.snapshot().queue == before);
+}
+
+TEST_CASE("Going to the next song by its name is no step when nothing moves", "[ai_request]")
+{
+    Desk desk;
+    REQUIRE_FALSE(desk.room->play());
+    desk.playhead.now.sample = rate;
+    desk.turn();
+    const auto step = desk.bus.lastEdit();
+    desk.begin();
+    REQUIRE_FALSE(desk.use("play_song", {{"songId", desk.id("b")}, {"change", "cut"}}).isError);
+    REQUIRE(desk.endTurn());
+    REQUIRE(desk.endings.size() == 1);
+    CHECK(desk.endings[0].how == How::NothingChanged);
+    CHECK_FALSE(desk.endings[0].error);
+    CHECK(desk.room->state().playback->song.id == desk.id("b"));
+    CHECK(desk.order() == Names{"a", "b", "c"});
+    CHECK(desk.bus.lastEdit() == step);
+}
+
+TEST_CASE("The end tells what happened at once, in order, and what could not", "[ai_request]")
+{
+    Desk desk;
+    const bool hasNext = GENERATE(false, true);
+    INFO((hasNext ? "all of it happens" : "the second one cannot"));
+    desk.begin();
+    if (!hasNext)
+    {
+        desk.remove("b");
+        desk.remove("c");
+    }
+    for (const auto *tool : {"play", "play_next", "pause"})
+        REQUIRE_FALSE(desk.use(tool).isError);
+    const auto asked = desk.tools->pending();
+    REQUIRE(asked.size() == 3);
+    REQUIRE(desk.endTurn());
+    REQUIRE(desk.endings.size() == 1);
+    const auto &ending = desk.endings[0];
+    CHECK(ending.how == (hasNext ? How::NothingChanged : How::Applied));
+    CHECK(ending.error.has_value() == !hasNext);
+    CHECK(ending.happened == (hasNext ? asked : Names{asked[0]}));
+    CHECK(ending.couldNot == (hasNext ? std::nullopt : std::optional(asked[1])));
+    CHECK(desk.playhead.now.state == (hasNext ? Transport::State::paused : Transport::State::playing));
+}
+
 TEST_CASE("A request waits for the end of a drag, both to open and to enter", "[ai_request]")
 {
     Desk desk;
@@ -519,6 +632,65 @@ TEST_CASE("A request that waits for the turn that was stopped goes on when that 
     desk.remove("b");
     REQUIRE(desk.endTurn());
     REQUIRE(desk.order() == Names{"a", "c"});
+}
+
+TEST_CASE("When the agent does not stop, no request waits for it forever, and the reason is told", "[ai_request]")
+{
+    Desk desk;
+    const agent::Error silent{agent::ErrorCode::AgentNotResponding, "A IA demorou demais.", "Tente de novo.", ""};
+    const bool isWaiting = GENERATE(true, false);
+    INFO((isWaiting ? "a request waits" : "asked after it"));
+    desk.begin();
+    REQUIRE(desk.request->stop());
+    CHECK_FALSE(desk.request->stopFailure());
+    if (isWaiting)
+    {
+        REQUIRE_FALSE(desk.request->start("Outro", "Tira a do meio"));
+        desk.learn();
+        desk.turn();
+        REQUIRE(desk.request->phase() == Phase::Waiting);
+        REQUIRE(desk.ordersAsked == 0);
+    }
+    desk.agent.interrupting[0](silent);
+    desk.turn();
+    CHECK(desk.request->stopFailure() == silent);
+    if (isWaiting)
+    {
+        REQUIRE(desk.endings.size() == 2);
+        CHECK(desk.endings[1].how == How::Failed);
+        CHECK(desk.endings[1].agentError == silent);
+        // The queue is free again.
+        CHECK(desk.ordersAsked == 1);
+    }
+    desk.checkIdle();
+
+    // The turn may still go on, so the agent gets no other text.
+    const auto endings = desk.endings.size();
+    REQUIRE_FALSE(desk.request->agentSaid(agent::TextDelta{"Tirei"}));
+    const auto refused = desk.request->start("Outro", "Tira a do meio");
+    REQUIRE(refused);
+    CHECK(refused->message == silent.message);
+    desk.turn();
+    desk.checkIdle();
+    CHECK(desk.agent.texts.size() == 1);
+    CHECK(desk.endings.size() == endings);
+
+    const std::string end =
+        GENERATE("the turn ends late", "the text is refused late", "the session ends", "another conversation");
+    INFO(end);
+    if (end == "the turn ends late")
+        REQUIRE_FALSE(desk.endTurn(true));
+    else if (end == "the text is refused late")
+        desk.agent.accepting[0](noConnection);
+    else if (end == "the session ends")
+        REQUIRE_FALSE(desk.request->agentSaid(agent::SessionEnded{agent::SessionEnded::Reason::Exited}));
+    else
+        desk.request->conversationOpened();
+    CHECK_FALSE(desk.request->stopFailure());
+    desk.begin("De novo");
+    desk.remove("c");
+    REQUIRE(desk.endTurn());
+    CHECK(desk.endings.back().how == How::Applied);
 }
 
 TEST_CASE("Another conversation ends the request that the agent was working on", "[ai_request]")
