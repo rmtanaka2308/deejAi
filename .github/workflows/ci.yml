@@ -2,26 +2,28 @@ name: CI
 
 on:
   pull_request:
-    # labeled and unlabeled rerun the checks when the `sem-build` label is added or removed.
+    # labeled and unlabeled rerun the checks when the `com-build` label is added or removed.
     types: [opened, synchronize, reopened, labeled, unlabeled]
   push:
     # main only receives commits that already passed here (scripts/promote-main.sh), so it runs nothing.
     branches:
       - develop
+  # Full build and tests of any branch, on demand.
+  workflow_dispatch:
 
 permissions:
   contents: read
 
-# A new commit cancels the previous run of its pull request. Each commit on develop has its own group:
-# sharing one would queue the runs and drop a waiting one when the next merge arrives.
+# A new commit cancels the previous run of its pull request. Each commit on develop has its own group, so
+# `format` runs for all of them; only the build jobs below replace the older ones still running there.
 concurrency:
   group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.sha }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
-  # Only skips the build when every changed file is documentation, or when the project owner put the
-  # `sem-build` label on the pull request (only in the run the label itself starts). Anything uncertain builds.
-  # Develop applies the same documentation rule after a merge, but ignores the label.
+  # Decides whether the build jobs run. A pull request builds only with the `com-build` label; develop builds
+  # after every merge, and workflow_dispatch always builds. On develop and on labeled pull requests, the build
+  # is skipped when every changed file is documentation. Anything uncertain builds.
   changes:
     name: changes
     runs-on: ubuntu-24.04
@@ -41,10 +43,19 @@ jobs:
         env:
           # Updating a pull request also sends `before` (its previous head), which says nothing about develop.
           PUSH_BEFORE: ${{ github.event_name == 'push' && github.event.before || '' }}
-          # Only the run started by adding the label skips. A later commit (synchronize) builds even if the
-          # label is still there, so the skip never covers code pushed after the decision.
-          SKIP_BUILD_LABEL: ${{ github.event_name == 'pull_request' && github.event.action == 'labeled' && github.event.label.name == 'sem-build' }}
+          EVENT_NAME: ${{ github.event_name }}
+          HAS_BUILD_LABEL: ${{ contains(github.event.pull_request.labels.*.name, 'com-build') }}
         run: |
+          if [ "$EVENT_NAME" = "workflow_dispatch" ]; then
+            echo "Manual run: building everything."
+            echo "code=true" | tee -a "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          if [ "$EVENT_NAME" = "pull_request" ] && [ "$HAS_BUILD_LABEL" != "true" ]; then
+            echo "Pull request without com-build label: running format only; full build and tests run on develop."
+            echo "code=false" | tee -a "$GITHUB_OUTPUT"
+            exit 0
+          fi
           # HEAD^1 is the base branch on a pull request's merge commit, and the previous develop on a squash merge.
           base=$(git rev-parse HEAD^1)
           code=false
@@ -66,10 +77,6 @@ jobs:
           done < "$RUNNER_TEMP/changed"
           # Never print file names: the runner could read one as a workflow command.
           echo "documents: $docs, other files: $others"
-          if [ "$SKIP_BUILD_LABEL" = "true" ] && [ "$code" = "true" ]; then
-            echo "Label sem-build: skipping the build on this pull request; develop builds after the merge."
-            code=false
-          fi
           echo "code=$code" | tee -a "$GITHUB_OUTPUT"
 
   format:
@@ -101,6 +108,11 @@ jobs:
     if: ${{ !cancelled() && needs.changes.outputs.code != 'false' }}
     runs-on: windows-2025
     timeout-minutes: 45
+    # A newer build of the same branch replaces this one. The group is on the job, not on the workflow, so a
+    # push with only documentation, which skips this job, does not cancel the build of earlier code.
+    concurrency:
+      group: ${{ github.workflow }}-windows-${{ matrix.config }}-${{ github.event.pull_request.number || github.ref }}
+      cancel-in-progress: true
     strategy:
       fail-fast: false
       matrix:
@@ -234,6 +246,10 @@ jobs:
     if: ${{ !cancelled() && needs.changes.outputs.code != 'false' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 45
+    # Same reason as in the windows job.
+    concurrency:
+      group: ${{ github.workflow }}-linux-debug-${{ github.event.pull_request.number || github.ref }}
+      cancel-in-progress: true
     steps:
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
