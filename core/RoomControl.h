@@ -184,6 +184,13 @@ class Control
     virtual std::optional<CommandError> pause() = 0;
     // Changes to the next song. With the sound paused, it comes back.
     virtual std::optional<CommandError> next(SongChange change = SongChange::Transition) = 0;
+    // Back to where a song starts, playing or paused: the one on its way out during a change, the one that plays after
+    // its first 3 s, and before that the one that played before it. The first song only goes back to its own start. It
+    // is not an edit, so the queue, undo and redo stay as they are. Until #211 is done, it does nothing.
+    virtual std::optional<CommandError> previous()
+    {
+        return {};
+    }
     // The same with any song of the queue. It goes to the front, and the ones that were before it come right after.
     virtual std::optional<CommandError> playSong(const Id &song, SongChange change) = 0;
     // Without `after`, the song becomes the next one.
