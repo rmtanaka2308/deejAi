@@ -103,8 +103,13 @@ export type RoomState = {
    * Missing while projects cannot be saved or opened. Without a name, the project was never saved. `saving` lasts until
    * the files are on the disk. `asking` means that the project is about to go away, and the person has to say what to do
    * with what is not saved. `copyProblem` says that the automatic copies fail and what to do, and it goes away by itself.
+   * `missing` has the names of the songs whose file was not found when the project opened, until the person dismisses the
+   * notice, and `allMissing` means that they are all the songs of the project.
    */
-  project?: { name?: string, unsaved: boolean, saving?: boolean, asking?: boolean, copyProblem?: string }
+  project?: {
+    name?: string, unsaved: boolean, saving?: boolean, asking?: boolean, copyProblem?: string
+    missing?: string[], allMissing?: boolean
+  }
   /** Why each action cannot happen now. A missing key means it can. */
   blocked: { play?: string, next?: string, undo?: string, redo?: string }
   /** The song that is playing, or that plays first. Missing while no song is ready. */

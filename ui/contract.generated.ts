@@ -757,6 +757,11 @@ export type AnswerSaveQuestionRequest = {
   answer: "save" | "discard" | "cancel"
 }
 
+/** Takes away the warning about the songs without a file (`missing` in `project`). Nothing in the project changes, and it comes back when the project opens again without them. */
+export type DismissMissingSongsRequest = {
+  op: "dismissMissingSongs"
+}
+
 /** Puts a new, empty project in place of the open one. With changes that are not saved, the app asks about them first. */
 export type NewProjectRequest = {
   op: "newProject"
@@ -887,7 +892,7 @@ export type ReadRoomRequest = {
 }
 
 /** Anything that the interface can ask of the engine. */
-export type Request = ExecuteRequest | ExecuteGroupRequest | BeginTransactionRequest | CommitTransactionRequest | UndoRequest | RedoRequest | ReadProjectRequest | StartJobRequest | ListJobsRequest | CancelJobRequest | PlayRequest | PauseRequest | StopRequest | SeekRequest | ReadTransportRequest | ReadAnalysisRequest | ReadSpectrumRequest | ChooseMediaFileRequest | ReadRoomRequest | RoomRequest | SetOutputVolumeRequest | ReadChatRequest | ChatRequest | SaveProjectRequest | SaveProjectAsRequest | AnswerSaveQuestionRequest | NewProjectRequest | OpenProjectRequest
+export type Request = ExecuteRequest | ExecuteGroupRequest | BeginTransactionRequest | CommitTransactionRequest | UndoRequest | RedoRequest | ReadProjectRequest | StartJobRequest | ListJobsRequest | CancelJobRequest | PlayRequest | PauseRequest | StopRequest | SeekRequest | ReadTransportRequest | ReadAnalysisRequest | ReadSpectrumRequest | ChooseMediaFileRequest | ReadRoomRequest | RoomRequest | SetOutputVolumeRequest | ReadChatRequest | ChatRequest | SaveProjectRequest | SaveProjectAsRequest | AnswerSaveQuestionRequest | DismissMissingSongsRequest | NewProjectRequest | OpenProjectRequest
 
 /** Mixer settings of a track or bus. */
 export type Mixer = {
@@ -1504,6 +1509,10 @@ export type RoomProject = {
   asking?: true
   /** Why the automatic copies fail now and what to do, in Portuguese for the person. Absent while they work. */
   copyProblem?: string
+  /** Names of the songs whose file was not there, or could not be read, when the project opened. Absent when all were fine, and after `dismissMissingSongs`. */
+  missing?: Array<string>
+  /** Present when `missing` has every song of the project. */
+  allMissing?: true
 }
 
 /** How loud the person hears the app. It belongs to this computer, not to the project. */

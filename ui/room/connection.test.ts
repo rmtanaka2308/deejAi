@@ -549,7 +549,7 @@ it('warns that the automatic copies fail, also with an empty queue, until the en
 
 const tide = { name: 'Fim de tarde', unsaved: false, saving: false }
 /** Songs whose file was not found when the project opened, in the text that the engine sends. */
-const without = (revision: number, missing: string[], ...songs: string[]): RoomStatus =>
+const without = (revision: number, missing: readonly string[], ...songs: string[]): RoomStatus =>
   JSON.parse(JSON.stringify({ ...queued(revision, ...songs), project: { ...tide, missing } }))
 const lost = {
   one: 'Não encontramos o arquivo da música “Aurora”. Ela fica em silêncio, e as outras tocam normalmente. ' +
@@ -590,6 +590,20 @@ it.each([
     // The files are back, and the project opened again.
     engine.emit({ ...queued(++revision, ...songs), project: tide })
     expect(show(page.state).html).not.toContain('Não encontramos')
+  }
+})
+
+it('does not say that the others play when no song has its file', async () => {
+  const engine = openEngine(queued(1))
+  const page = openPage(engine)
+  await pass()
+  for (const [index, [missing, text]] of ([
+    [['Aurora'], lost.one.replace(', e as outras tocam normalmente', '')],
+    [['Aurora', 'Maré alta'], lost.two.replace(', e as outras tocam normalmente', '')],
+  ] as const).entries()) {
+    engine.emit({ ...queued(index + 2, 'a'), project: { ...tide, missing: [...missing], allMissing: true } })
+    expect(text).toMatch(/ em silêncio\. Se você/)
+    expect(show(page.state).html).toContain(text)
   }
 })
 

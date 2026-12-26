@@ -26,6 +26,8 @@ class ProjectControl
         // The songs whose file was not there, or could not be read, when the project opened: the title, or the name of
         // the file when there is no title. Empty when all were fine, and after dismissMissing().
         std::vector<std::string> missing{};
+        // `missing` has every song of the project, so there is nothing to hear.
+        bool allMissing = false;
         bool operator==(const State &) const = default;
     };
     struct Saved
@@ -67,8 +69,6 @@ class ProjectControl
     virtual void newProject(Answer done) = 0;
     virtual void openProject(Answer done) = 0;
     // The person read about State::missing. Nothing in the project changes.
-    virtual void dismissMissing()
-    {
-    }
+    virtual void dismissMissing() = 0;
 };
 } // namespace deejai

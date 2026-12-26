@@ -123,6 +123,7 @@ struct FakeProject final : ProjectControl
     {
         calls.push_back("dismissMissing");
         current.missing.clear();
+        current.allMissing = false;
     }
 };
 
@@ -701,6 +702,10 @@ TEST_CASE("The page knows which songs have no file, until a project opens with a
           R"({"missing":["Aurora","Maré alta"],"name":"Fim de tarde","saving":false,"unsaved":false})");
     // The same songs are not news.
     CHECK(read()["revision"].number() == opened["revision"].number());
+    project.current.allMissing = true;
+    CHECK(encode(read()["project"]) == R"({"allMissing":true,"missing":["Aurora","Maré alta"],"name":"Fim de tarde",)"
+                                       R"("saving":false,"unsaved":false})");
+    project.current.allMissing = false;
     project.current.missing.clear();
     const auto after = read();
     CHECK(after["revision"].number() > opened["revision"].number());

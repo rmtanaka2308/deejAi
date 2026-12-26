@@ -9,6 +9,7 @@
 #include <memory>
 #include <optional>
 #include <string>
+#include <vector>
 
 namespace deejai
 {
@@ -40,6 +41,7 @@ class ProjectSaver final : public ProjectControl
     void answerQuestion(Choice choice, Answer done) override;
     void newProject(Answer done) override;
     void openProject(Answer done) override;
+    void dismissMissing() override;
 
     // Before the open project goes away, because the app closes or another project takes its place. Calls `go` once
     // nothing would be lost: at once, after a save that is running, or after the person answered. Never when they stay.
@@ -63,6 +65,8 @@ class ProjectSaver final : public ProjectControl
     void stay();
     // Whether the person has to finish something else before the projects can change.
     bool isBusy() const;
+    // Learns which songs of the project that just opened have no file.
+    void findMissing();
     // Puts the other project in the session with `next`, once nothing of the open one would be lost.
     void changeTo(std::function<OperationResult()> next, Answer done);
 
@@ -76,6 +80,9 @@ class ProjectSaver final : public ProjectControl
     bool changing_ = false, replacing_ = false;
     // The last automatic copy failed, and nothing was saved after it.
     bool copyFailed_ = false;
+    // Of State. They stay as they were when the project opened, until the person dismisses them.
+    std::vector<std::string> missing_;
+    bool allMissing_ = false;
     // What hasSongs() found, and in which revision. The app starts at 0, without songs, and the revision never goes
     // back, not even when the projects change.
     mutable bool hasSongs_ = false;
