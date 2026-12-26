@@ -395,9 +395,17 @@ void ProjectSaver::leave(std::function<void()> go, std::function<void()> stayed)
 
 void ProjectSaver::letGo(std::function<void()> go, std::function<void()> stayed)
 {
-    stay();
     go_ = std::move(go);
-    stay_ = std::move(stayed);
+    auto previous = std::exchange(stay_, std::move(stayed));
+    offer_.reset();
+    choose_ = {};
+    if (previous)
+    {
+        const auto alive = std::weak_ptr(alive_);
+        previous();
+        if (alive.expired())
+            return;
+    }
     settle();
 }
 

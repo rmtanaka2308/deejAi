@@ -1379,11 +1379,12 @@ const std::string copyProblem =
     "está no lugar, ou use Salvar como… para guardar o projeto em outra pasta.";
 
 // The time of the next automatic copy comes, and the app hears how it ended.
-void makeBackup(Session &session)
+void makeBackupIn(Session &session, const char *folder)
 {
     const auto copies = [&] {
         return session.failedBackups +
-               session.child("Fim de tarde/backups").getNumberOfChildFiles(juce::File::findFiles, "autosave-*.json");
+               session.child(folder).getChildFile("backups").getNumberOfChildFiles(juce::File::findFiles,
+                                                                                   "autosave-*.json");
     };
     const auto before = copies();
     session.later += std::chrono::minutes(2);
@@ -1395,6 +1396,11 @@ void makeBackup(Session &session)
     session.project->waitForPendingOperations();
     for (int i = 0; i < 10; ++i)
         session.turn();
+}
+
+void makeBackup(Session &session)
+{
+    makeBackupIn(session, "Fim de tarde");
 }
 
 void saveWithOneSong(Session &session)
@@ -2842,6 +2848,114 @@ TEST_CASE("The copy of a mix is offered after a crash, but not after the person 
     CHECK(session.bus().snapshot() == saved);
     CHECK(session.saver->state() == ProjectState{"Fim de tarde", false, false});
     CHECK(session.child("Fim de tarde/backups").getNumberOfChildFiles(juce::File::findFiles, "autosave-*.json") == 1);
+}
+
+TEST_CASE("Discarding a session only declines copies written in that session and keeps earlier ones",
+          "[open][version]")
+{
+    const bool failSecondCopy = GENERATE(false, true);
+    CAPTURE(failSecondCopy);
+    Changing session;
+    const auto versions = session.saveAnotherWithNewerCopy("Outra");
+    session.toOpen = toPath(session.child("Outra"));
+
+    const auto opening = session.openUntilOffer();
+    session.chooseVersion("saved");
+    REQUIRE(session.endOf(opening)["ok"].boolean());
+    REQUIRE(session.bus().snapshot() == versions.saved);
+
+    REQUIRE(session.bus().execute(AddTrackCommand{generateId(), "Nova"}).ok);
+    if (failSecondCopy)
+    {
+        session.failBackup = true;
+        makeBackupIn(session, "Outra");
+        REQUIRE(session.failedBackups == 1);
+        session.failBackup = false;
+    }
+    else
+    {
+        makeBackupIn(session, "Outra");
+    }
+
+    const auto copyCountBeforeLeave =
+        session.child("Outra/backups").getNumberOfChildFiles(juce::File::findFiles, "autosave-*.json");
+    CHECK(copyCountBeforeLeave == (failSecondCopy ? 1 : 2));
+
+    REQUIRE(session.change("newProject", "discard")["ok"].boolean());
+    session.project->waitForPendingOperations();
+
+    // C1 from the previous session must still be offered; C2 (if written) must not.
+    const auto reopened = session.openUntilOffer();
+    REQUIRE(session.saver->state().offer);
+    CHECK(session.saver->state().offer->name == "Outra");
+    const auto offeredCopyTime = juce::Time::fromISO8601(juce::String(session.saver->state().offer->copiedAt));
+    CHECK(std::abs((offeredCopyTime - versions.copyFile.getLastModificationTime()).inSeconds()) <= 1);
+    session.chooseVersion("copy");
+    REQUIRE(session.endOf(reopened)["ok"].boolean());
+    CHECK(session.bus().snapshot() == versions.copy);
+}
+
+TEST_CASE("Declining copies does not touch another project placed at the same path", "[open][version]")
+{
+    Changing session;
+    session.add("a.wav");
+    session.waitForSongs(1);
+    session.finishJobs();
+    const auto projectDir = session.child("Fim de tarde");
+    const auto movedDir = session.child("Fim de tarde antigo");
+    session.toOpen = session.chosen = toPath(projectDir);
+    REQUIRE(session.save("saveProject")["ok"].boolean());
+    REQUIRE(session.bus().execute(AddTrackCommand{generateId(), "Voz"}).ok);
+    makeBackup(session);
+
+    // Move the open project folder aside and put a different project at the original path.
+    REQUIRE(projectDir.moveFileTo(movedDir));
+    {
+        ProjectSession other;
+        REQUIRE(other.createProject(toPath(projectDir), {generateId(), "Outro", 48000, 120.0, {4, 4}}).ok);
+    }
+    const auto foreignDeclined = projectDir.getChildFile("backups/declined.txt");
+    CHECK_FALSE(foreignDeclined.existsAsFile());
+
+    session.project->declineCopies();
+    session.project->waitForPendingOperations();
+
+    CHECK_FALSE(foreignDeclined.existsAsFile());
+}
+
+TEST_CASE("Saving or saving as clears tracked session copies", "[open][version]")
+{
+    const bool useSaveAs = GENERATE(false, true);
+    CAPTURE(useSaveAs);
+    Changing session;
+    session.add("a.wav");
+    session.waitForSongs(1);
+    session.finishJobs();
+    const auto originalDir = session.child("Fim de tarde");
+    session.chosen = toPath(originalDir);
+    REQUIRE(session.save("saveProject")["ok"].boolean());
+
+    REQUIRE(session.bus().execute(AddTrackCommand{generateId(), "Voz"}).ok);
+    makeBackup(session);
+
+    const auto activeDir = useSaveAs ? session.child("Copia salva") : originalDir;
+    if (useSaveAs)
+    {
+        session.chosen = toPath(activeDir);
+        REQUIRE(session.save("saveProjectAs")["ok"].boolean());
+    }
+    else
+    {
+        REQUIRE(session.save("saveProject")["ok"].boolean());
+    }
+
+    // Make another unsaved edit with no new autosave, then discard and check declined.txt was not written.
+    REQUIRE(session.bus().execute(AddTrackCommand{generateId(), "Depois"}).ok);
+    session.project->declineCopies();
+    session.project->waitForPendingOperations();
+
+    CHECK_FALSE(activeDir.getChildFile("backups/declined.txt").existsAsFile());
+    CHECK_FALSE(originalDir.getChildFile("backups/declined.txt").existsAsFile());
 }
 
 TEST_CASE("A project in a folder that is too long does not open on Windows, where nobody would hear it", "[longPath]")

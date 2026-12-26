@@ -574,12 +574,19 @@ TEST_CASE("Declined autosave marker is persisted in backups/ and suppresses decl
 
     CHECK_FALSE(readDeclinedAutosave(backupsDir).has_value());
 
-    // Declining name2 suppresses both name2 and the older name1 from the discarded session.
+    // Declining only name2 suppresses name2 while preserving the earlier name1.
     REQUIRE(writeDeclinedAutosave(backupsDir, name2).ok);
-    CHECK(readDeclinedAutosave(backupsDir) == name2);
+    const auto afterDecliningName2 = findValidNewerBackup(dir, savedSnap);
+    REQUIRE(afterDecliningName2.has_value());
+    CHECK(afterDecliningName2->info.fileName == name1);
+    CHECK(afterDecliningName2->validated.snapshot() == v1Snap);
+
+    // Declining name1 merges with the existing marker so both name1 and name2 are hidden.
+    REQUIRE(declineAutosaves(backupsDir, {name1, name1}).ok);
+    CHECK(readDeclinedAutosaves(backupsDir) == std::vector<std::string>{name1, name2});
     CHECK_FALSE(findValidNewerBackup(dir, savedSnap).has_value());
 
-    // A newer valid autosave created after the declined one IS offered.
+    // A newer valid autosave created after the declined ones IS offered.
     writeBackupWithTime(backupsDir / name3, serializeOrRequire(v3Snap), baseTime + std::chrono::minutes(3));
     const auto afterNewer = findValidNewerBackup(dir, savedSnap);
     REQUIRE(afterNewer.has_value());

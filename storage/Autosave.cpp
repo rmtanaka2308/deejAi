@@ -177,12 +177,19 @@ std::optional<BackupInfo> findNewerBackup(const std::filesystem::path &projectDi
     return newest;
 }
 
-OperationResult writeDeclinedAutosave(const std::filesystem::path &backupsDir, std::string_view autosaveFileName)
+OperationResult declineAutosaves(const std::filesystem::path &backupsDir,
+                                 const std::vector<std::string> &autosaveFileNames)
 {
-    if (!isAutosaveFileName(autosaveFileName))
+    if (autosaveFileNames.empty())
+        return OperationResult::success();
+
+    for (const auto &name : autosaveFileNames)
     {
-        return OperationResult::failure(
-            {StorageErrorCode::InvalidPath, std::string(autosaveFileName), "Invalid autosave filename"});
+        if (!isAutosaveFileName(name))
+        {
+            return OperationResult::failure(
+                {StorageErrorCode::InvalidPath, name, "Invalid autosave filename"});
+        }
     }
 
     std::error_code ec;
@@ -220,35 +227,72 @@ OperationResult writeDeclinedAutosave(const std::filesystem::path &backupsDir, s
                                          "Declined autosave marker cannot be a symlink or junction"});
     }
 
+    auto merged = readDeclinedAutosaves(backupsDir);
+    merged.insert(merged.end(), autosaveFileNames.begin(), autosaveFileNames.end());
+    std::sort(merged.begin(), merged.end());
+    merged.erase(std::unique(merged.begin(), merged.end()), merged.end());
+
+    std::string content;
+    for (const auto &name : merged)
+    {
+        content.append(name);
+        content.push_back('\n');
+    }
+
     AtomicWriteOptions opts;
     opts.replaceMode = ReplaceMode::ReplaceExisting;
-    return atomicWriteFile(markerPath, std::string(autosaveFileName) + "\n", opts);
+    return atomicWriteFile(markerPath, content, opts);
+}
+
+OperationResult writeDeclinedAutosave(const std::filesystem::path &backupsDir, std::string_view autosaveFileName)
+{
+    return declineAutosaves(backupsDir, {std::string(autosaveFileName)});
+}
+
+std::vector<std::string> readDeclinedAutosaves(const std::filesystem::path &backupsDir)
+{
+    std::error_code ec;
+    if (classifyEntryNoFollow(backupsDir, ec) != EntryKind::Directory || ec)
+        return {};
+
+    const auto markerPath = backupsDir / utf8ToPath(kDeclinedAutosaveFileName);
+    if (classifyEntryNoFollow(markerPath, ec) != EntryKind::RegularFile || ec)
+        return {};
+
+    constexpr std::uint64_t kMaxMarkerBytes = 4096;
+    const auto readRes = readFileBounded(markerPath, kMaxMarkerBytes);
+    if (!readRes)
+        return {};
+
+    std::vector<std::string> names;
+    std::size_t pos = 0;
+    while (pos < readRes.content.size())
+    {
+        const std::size_t nl = readRes.content.find('\n', pos);
+        const std::size_t end = (nl == std::string::npos) ? readRes.content.size() : nl;
+        std::string_view line(readRes.content.data() + pos, end - pos);
+        while (!line.empty() && (line.front() == '\r' || line.front() == ' ' || line.front() == '\t'))
+            line.remove_prefix(1);
+        while (!line.empty() && (line.back() == '\r' || line.back() == ' ' || line.back() == '\t'))
+            line.remove_suffix(1);
+        if (isAutosaveFileName(line))
+            names.emplace_back(line);
+        if (nl == std::string::npos)
+            break;
+        pos = nl + 1;
+    }
+
+    std::sort(names.begin(), names.end());
+    names.erase(std::unique(names.begin(), names.end()), names.end());
+    return names;
 }
 
 std::optional<std::string> readDeclinedAutosave(const std::filesystem::path &backupsDir)
 {
-    std::error_code ec;
-    if (classifyEntryNoFollow(backupsDir, ec) != EntryKind::Directory || ec)
+    auto names = readDeclinedAutosaves(backupsDir);
+    if (names.empty())
         return std::nullopt;
-
-    const auto markerPath = backupsDir / utf8ToPath(kDeclinedAutosaveFileName);
-    if (classifyEntryNoFollow(markerPath, ec) != EntryKind::RegularFile || ec)
-        return std::nullopt;
-
-    constexpr std::uint64_t kMaxMarkerBytes = 256;
-    const auto readRes = readFileBounded(markerPath, kMaxMarkerBytes);
-    if (!readRes)
-        return std::nullopt;
-
-    std::string trimmed = readRes.content;
-    while (!trimmed.empty() &&
-           (trimmed.back() == '\n' || trimmed.back() == '\r' || trimmed.back() == ' ' || trimmed.back() == '\t'))
-    {
-        trimmed.pop_back();
-    }
-    if (!isAutosaveFileName(trimmed))
-        return std::nullopt;
-    return trimmed;
+    return names.back();
 }
 
 void clearDeclinedAutosave(const std::filesystem::path &backupsDir)
@@ -277,12 +321,12 @@ std::optional<ValidatedBackup> findValidNewerBackup(const std::filesystem::path 
     if (classifyEntryNoFollow(backupsDir, ec) != EntryKind::Directory || ec)
         return std::nullopt;
 
-    const auto declined = readDeclinedAutosave(backupsDir);
+    const auto declined = readDeclinedAutosaves(backupsDir);
     auto candidates = listAutosaveFiles(backupsDir);
     std::erase_if(candidates, [&](const BackupInfo &backup) {
         if (backup.lastWriteTime <= *projectTime)
             return true;
-        if (declined.has_value() && backup.fileName <= *declined)
+        if (std::binary_search(declined.begin(), declined.end(), backup.fileName))
             return true;
         return false;
     });
