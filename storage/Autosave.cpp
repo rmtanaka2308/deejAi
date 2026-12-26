@@ -633,6 +633,9 @@ OperationResult deleteRecoverableMix(const std::filesystem::path &sessionDir)
             {StorageErrorCode::IoError, pathToUtf8(sessionDir), "Failed to inspect session folder: " + ec.message()});
     }
 
+    // Delete backups first so a crash mid-deletion never leaves a mix without its songs in the recovery list.
+    clearUnsavedBackupsDir(sessionDir);
+
     if (!removeAllLong(sessionDir, ec) && ec)
     {
         return OperationResult::failure(

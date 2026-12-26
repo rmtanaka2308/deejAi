@@ -101,6 +101,8 @@ class ProjectSession
 
     // Where the songs of a project that was never saved are. Its first save copies from there.
     // `lock` lets the session reuse the FolderLock already held by SessionFolder for unsaved autosaves (#236).
+    // Without a lock, the session does not write automatic copies in the unsaved folder (neither in pollAutosave()
+    // nor in flushUnsavedAutosave()).
     void setUnsavedFolder(const std::filesystem::path &directory, std::shared_ptr<storage::FolderLock> lock = {});
     // Writes a final autosave in the unsaved folder on app shutdown when there are unsaved changes (#236).
     OperationResult flushUnsavedAutosave();

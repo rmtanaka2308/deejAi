@@ -556,3 +556,39 @@ TEST_CASE("A recovered unsaved mix continues autosaving in the same folder", "[s
     REQUIRE(reopened.recoverUnsavedMix(found[0].directory).ok);
     CHECK(reopened.bus().snapshot().tempo.bpm == 134.0);
 }
+
+TEST_CASE("Unsaved folder without a lock does not autosave, flush, or report errors", "[storage][unsavedRecovery]")
+{
+    TempDir temp;
+    const auto sessionsRoot = temp.path / "Projects";
+    auto steady = SteadyTimePoint{};
+    auto wall = SystemTimePoint{std::chrono::seconds{1798300000}};
+
+    ProjectSession::Options opts;
+    opts.clock.steadyNow = [&] { return steady; };
+    opts.clock.systemNow = [&] { return wall; };
+
+    ProjectSession session(std::move(opts));
+    const auto sessionDir = sessionsRoot / utf8ToPath(session.projectId());
+    SessionFolder folder(sessionDir);
+    // Deliberately omit folder.lock(): without the lock, the session must not try to autosave into the folder.
+    session.setUnsavedFolder(sessionDir);
+
+    writeDummyMedia(sessionDir);
+    addSongToBus(session.bus(), "Aurora.wav");
+
+    CHECK_FALSE(session.pollAutosave());
+    steady += kDefaultAutosaveInterval;
+    wall += kDefaultAutosaveInterval;
+    CHECK_FALSE(session.pollAutosave());
+    session.waitForPendingOperations();
+
+    CHECK_FALSE(session.lastAutosaveError().has_value());
+    CHECK_FALSE(std::filesystem::exists(sessionDir / utf8ToPath(kBackupsDirName)));
+
+    REQUIRE(session.flushUnsavedAutosave().ok);
+    session.waitForPendingOperations();
+
+    CHECK_FALSE(session.lastAutosaveError().has_value());
+    CHECK_FALSE(std::filesystem::exists(sessionDir / utf8ToPath(kBackupsDirName)));
+}
