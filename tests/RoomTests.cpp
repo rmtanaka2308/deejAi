@@ -4032,6 +4032,124 @@ TEST_CASE("The order is chosen outside the message thread, and dropped if the qu
         std::thread(work).join();
 }
 
+TEST_CASE("While a request to the AI holds the order, no analysis changes it, and after it the songs get it once",
+          "[room][arrangeHold]")
+{
+    // The order was already being chosen when the request came, or the last analysis ends during it.
+    const bool alreadyAsked = GENERATE(false, true);
+    INFO((alreadyAsked ? "already asked" : "learned meanwhile"));
+    Sala sala(false, true);
+    const auto files = exampleSongs(sala);
+    if (alreadyAsked)
+        sala.holdOrder = true;
+    else
+        sala.pending.insert("J.wav");
+    sala.add(files, 10);
+    REQUIRE(sala.settled() == exampleArrival);
+    REQUIRE(sala.calculations.size() == (alreadyAsked ? 1 : 0));
+    {
+        const auto hold = sala.room->holdOrder();
+        sala.settle();
+        if (alreadyAsked)
+            sala.holdOrder = false;
+        else
+            sala.learn("J");
+        REQUIRE(sala.settled() == exampleArrival);
+    }
+    REQUIRE(sala.settled() == exampleOrder);
+    REQUIRE(sala.orders == Names{exampleArrival, exampleOrder});
+}
+
+TEST_CASE("The order waits for the last one that holds it", "[room][arrangeHold]")
+{
+    Sala sala(false, true);
+    const auto files = exampleSongs(sala);
+    sala.pending.insert("J.wav");
+    sala.add(files, 10);
+    std::optional first = sala.room->holdOrder(), second = sala.room->holdOrder();
+    sala.learn("J");
+    REQUIRE(sala.settled() == exampleArrival);
+    const bool firstGoesFirst = GENERATE(true, false);
+    (firstGoesFirst ? first : second).reset();
+    REQUIRE(sala.settled() == exampleArrival);
+    // Handing it over is not letting go.
+    auto &left = firstGoesFirst ? second : first;
+    std::optional moved = std::move(*left);
+    left.reset();
+    REQUIRE(sala.settled() == exampleArrival);
+    moved.reset();
+    REQUIRE(sala.settled() == exampleOrder);
+    REQUIRE(sala.orders == Names{exampleArrival, exampleOrder});
+
+    // It may outlive the Sala.
+    const auto last = sala.room->holdOrder();
+    sala.room.reset();
+}
+
+TEST_CASE("The person moves songs while the order is held, and they stay there after it", "[room][arrangeHold]")
+{
+    Sala sala(false, true);
+    const auto files = exampleSongs(sala);
+    sala.pending.insert("J.wav");
+    sala.add(files, 10);
+    std::optional hold = sala.room->holdOrder();
+    REQUIRE_FALSE(sala.room->move(sala.id("E"), std::nullopt));
+    const std::string moved = "A E* B C D F G H I J";
+    REQUIRE(sala.order() == moved);
+    sala.learn("J");
+    REQUIRE(sala.settled() == moved);
+    hold.reset();
+    const auto order = sala.settled();
+    REQUIRE(order != moved);
+    REQUIRE(order.substr(1, 4) == " E* ");
+    REQUIRE(sala.orders == Names{exampleArrival, moved, order});
+}
+
+TEST_CASE("An order that was being chosen before the hold never comes after it, not even during a drag",
+          "[room][arrangeHold]")
+{
+    Sala sala(false, true);
+    sala.add({sala.music("a", 120, "8A", -12, longSong)}, 1);
+    sala.play();
+    sala.pending.insert("late.wav");
+    sala.add({sala.music("far", 90), sala.music("near", 122), sala.music("late", 121)}, 4);
+    sala.seek(sala.position() + sala.untilChange() - 33);
+    // Near the change, the order is asked for without the analysis that is missing.
+    sala.holdOrder = true;
+    for (int i = 0; i < 4 * rate / block && sala.calculations.empty(); ++i)
+        sala.hear();
+    REQUIRE(sala.calculations.size() == 1);
+    REQUIRE(sala.untilChange() > 28);
+    REQUIRE(sala.bus.beginTransaction("Arrastar").ok);
+    {
+        const auto hold = sala.room->holdOrder();
+        sala.learn("late");
+        sala.settle();
+    }
+    sala.holdOrder = false;
+    sala.settle();
+    REQUIRE(sala.bus.commitTransaction().ok);
+    REQUIRE(sala.settled() == "a near late far");
+    REQUIRE(sala.orders == Names{"a", "a far near late", "a near late far"});
+}
+
+TEST_CASE("While the order is held, a song that is ready still passes one that was not read", "[room][arrangeHold]")
+{
+    Sala sala(false, true);
+    sala.add({sala.music("a", 120, "8A", -12, 16), sala.music("next", 120)}, 2);
+    REQUIRE(sala.settled() == "a next");
+    const auto hold = sala.room->holdOrder();
+    sala.hold = true;
+    sala.room->add({sala.music("late", 120)});
+    REQUIRE_FALSE(sala.room->move(sala.id("late"), std::nullopt));
+    REQUIRE(sala.settled() == "a late* next");
+    sala.play();
+    for (int i = 0; i < 12 * rate / block && sala.now() != "next"; ++i)
+        sala.hear();
+    REQUIRE(sala.now() == "next");
+    REQUIRE(sala.order() == "a next late*");
+}
+
 TEST_CASE("A song that the person moved keeps how many songs come before it", "[room][arrangeEdit]")
 {
     Sala sala(false, true);

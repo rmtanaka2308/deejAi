@@ -3,6 +3,7 @@
 #include "CommandBus.h"
 
 #include <algorithm>
+#include <iterator>
 #include <utility>
 
 namespace deejai
@@ -47,7 +48,7 @@ Draft *DraftSession::find(const Id &id)
     return request_ && request_->id == id && !request_->accepted ? request_->draft.get() : nullptr;
 }
 
-void DraftSession::apply(const Id &id, Done done)
+void DraftSession::apply(const Id &id, Done done, std::vector<Id> played)
 {
     if (!request_ || request_->id != id)
         return done({});
@@ -57,6 +58,7 @@ void DraftSession::apply(const Id &id, Done done)
                      CommandError{ErrorCode::GroupAlreadyActive, "The request is already waiting to be applied"}});
     request_->accepted = true;
     request_->done = std::move(done);
+    request_->played = std::move(played);
     update();
 }
 
@@ -83,14 +85,43 @@ void DraftSession::update()
     done(answer);
 }
 
+std::variant<std::vector<DraftConflict>, CommandError> DraftSession::conflictsOfPlaying(
+    const Request &request, std::vector<Command> commands, const ProjectSnapshot &current) const
+{
+    const auto &draft = *request.draft;
+    const auto queue = draft.snapshot().queue;
+    for (const auto &song : request.played)
+        if (std::ranges::find(queue, song, &QueueEntry::id) != queue.end())
+            commands.push_back(MoveInQueueCommand{song, std::nullopt});
+    if (commands.empty())
+        return std::vector<DraftConflict>{};
+    // Only to compare: the playback itself moves them, when they play.
+    auto wanted = Draft::open(draft.origin(), draft.originRevision());
+    if (!wanted)
+        return *std::move(wanted.error);
+    if (auto result = wanted.draft->executeGroup(request.label, commands); !result.ok)
+        return *std::move(result.error);
+    const auto fit = fit_ ? fit_(commands, current) : DraftFit{commands};
+    return findDraftConflicts(draft.origin(), current, wanted.draft->snapshot(), fit.commands, fit.held);
+}
+
 DraftSession::Answer DraftSession::enter(const Request &request)
 {
     const auto &draft = *request.draft;
-    // Before the conflicts: what the AI took back is in nobody's way.
-    if (!draft.changed())
-        return {Outcome::NothingChanged, {}, {}};
-    auto commands = draft.commands();
     const auto current = bus_->snapshot();
+    // Before the conflicts: what the AI took back is in nobody's way.
+    const bool isChanged = draft.changed();
+    auto commands = isChanged ? draft.commands() : std::vector<Command>{};
+    std::vector<DraftConflict> ofPlaying;
+    if (!request.played.empty())
+    {
+        auto found = conflictsOfPlaying(request, commands, current);
+        if (auto *error = std::get_if<CommandError>(&found))
+            return {Outcome::Refused, {}, std::move(*error)};
+        ofPlaying = std::get<std::vector<DraftConflict>>(std::move(found));
+    }
+    if (!isChanged)
+        return {ofPlaying.empty() ? Outcome::NothingChanged : Outcome::Conflict, std::move(ofPlaying), {}};
     auto fit = fit_ ? fit_(commands, current) : DraftFit{commands};
     auto wanted = draft.snapshot();
     if (!fit.started.empty())
@@ -110,6 +141,9 @@ DraftSession::Answer DraftSession::enter(const Request &request)
     auto conflicts = findDraftConflicts(draft.origin(), current, wanted, commands, fit.held);
     if (!fit.started.empty())
         return {Outcome::Conflict, std::move(conflicts), {}, std::move(fit.started), std::move(commands)};
+    std::ranges::copy_if(ofPlaying, std::back_inserter(conflicts), [&](const DraftConflict &other) {
+        return std::ranges::find(conflicts, other) == conflicts.end();
+    });
     if (!conflicts.empty())
         return {Outcome::Conflict, std::move(conflicts), {}};
     // The app already did all of it.
@@ -135,6 +169,11 @@ DraftSession::Answer DraftSession::enter(const Request &request)
     }
     auto result = bus_->executeGroup(request.label, commands);
     return {result.ok ? Outcome::Applied : Outcome::Refused, {}, std::move(result.error)};
+}
+
+std::optional<Id> DraftSession::lastEdit() const
+{
+    return bus_->lastEdit();
 }
 
 void DraftSession::projectReplaced(CommandBus &bus)

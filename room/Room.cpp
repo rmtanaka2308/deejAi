@@ -204,6 +204,8 @@ struct Room::Impl
     };
     const Ordering ordering;
     std::shared_ptr<Calculation> calculation;
+    // Each OrderHold has a copy.
+    const std::shared_ptr<const void> orderHeld = std::make_shared<int>();
 
     // Read again only when they change.
     mutable std::map<Id, Facts> facts;
@@ -676,6 +678,8 @@ struct Room::Impl
     void chooseOrder()
     {
         if (!choosesOrder() || bus.hasActiveTransaction())
+            return;
+        if (orderHeld.use_count() > 1)
             return;
         const auto when = moment();
         const auto kept = keptByOrder(when);
@@ -1613,6 +1617,14 @@ std::variant<std::vector<Command>, CommandError> Room::assemble(const std::vecto
 std::optional<CommandError> Room::playSongFromRequest(const Id &song, SongChange change)
 {
     return impl_->playSong(song, change, true);
+}
+
+OrderHold Room::holdOrder()
+{
+    // Now, and not at the next update(), which does nothing during a drag: its answer would come first after the hold,
+    // and then another one with what was learned during it.
+    impl_->calculation.reset();
+    return OrderHold(impl_->orderHeld);
 }
 
 void Room::retryNotice(const Id &notice)
