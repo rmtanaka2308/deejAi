@@ -3,6 +3,7 @@
 #include "DraftConflicts.h"
 
 #include <algorithm>
+#include <array>
 #include <catch2/catch_test_macros.hpp>
 #include <cmath>
 #include <cstdio>
@@ -14,6 +15,7 @@
 #include <sstream>
 #include <string>
 #include <string_view>
+#include <tuple>
 #include <unordered_map>
 #include <unordered_set>
 #include <utility>
@@ -811,6 +813,76 @@ bool keepsOrder(Lists origin, const Lists &side, Lists result)
     return true;
 }
 
+const QueueEntry *entryIn(const ProjectSnapshot &project, const Id &id)
+{
+    const auto found = std::find_if(project.queue.begin(), project.queue.end(),
+                                    [&](const QueueEntry &entry) { return entry.id == id; });
+    return found == project.queue.end() ? nullptr : &*found;
+}
+
+using Link = std::pair<std::optional<Id>, std::optional<Id>>;
+Link linkOf(const QueueEntry &entry)
+{
+    return {entry.mediaId, entry.clipId};
+}
+
+// What happened to the link of a song while the request was open, when it is something that the app does by itself:
+// linking the file that was read, and putting the same song in the mix, taking it out or giving it another clip.
+// Empty for any other change, and when the AI changed the link too.
+std::string linkedByApp(const QueueEntry &before, const ProjectSnapshot &current, const ProjectSnapshot &draft)
+{
+    const auto *now = entryIn(current, before.id), *ai = entryIn(draft, before.id);
+    if (now == nullptr || linkOf(*now) == linkOf(before) || (ai != nullptr && linkOf(*ai) != linkOf(before)))
+        return "";
+    if (!before.mediaId)
+        return "read";
+    if (now->mediaId != before.mediaId)
+        return "";
+    return !before.clipId ? "clip filled" : !now->clipId ? "clip cleared" : "clip changed";
+}
+
+// Whether a song that the person put in its place was moved out of there by the AI, even if both moved it to the same
+// side. It takes two pairs: one that the person turned around by moving this song, and one that the request turned
+// around again without having moved the other song of it.
+bool takesOverPlace(const ProjectSnapshot &origin, const ProjectSnapshot &current, const ProjectSnapshot &result,
+                    const std::vector<Command> &commands, const std::vector<Id> &held)
+{
+    const auto isMoved = [&](const Id &id) {
+        return std::any_of(commands.begin(), commands.end(), [&](const Command &command) {
+            const auto *move = std::get_if<MoveInQueueCommand>(&command);
+            return move != nullptr && move->entryId == id;
+        });
+    };
+    const auto counts = [&](const Id &id) {
+        return entryIn(origin, id) != nullptr && entryIn(result, id) != nullptr &&
+               std::find(held.begin(), held.end(), id) == held.end();
+    };
+    // Both are in the queue, and a later entry has a higher address.
+    const auto turned = [](const ProjectSnapshot &from, const ProjectSnapshot &to, const Id &a, const Id &b) {
+        return (entryIn(from, a) < entryIn(from, b)) != (entryIn(to, a) < entryIn(to, b));
+    };
+    for (const auto &song : current.queue)
+    {
+        // The app never moves a fixed song, and what the person moves becomes fixed.
+        if (!song.fixed || !isMoved(song.id) || !counts(song.id))
+            continue;
+        const bool justFixed = !entryIn(origin, song.id)->fixed;
+        bool byPerson = false, again = false;
+        for (const auto &other : current.queue)
+        {
+            if (!counts(other.id))
+                continue;
+            // If only the other one was fixed meanwhile, the person moved that one.
+            const bool otherWasMoved = !justFixed && other.fixed && !entryIn(origin, other.id)->fixed;
+            byPerson = byPerson || (!otherWasMoved && turned(origin, current, song.id, other.id));
+            again = again || (!isMoved(other.id) && turned(current, result, song.id, other.id));
+        }
+        if (byPerson && again)
+            return true;
+    }
+    return false;
+}
+
 struct Clash
 {
     // Empty when the edits of both sides fit together.
@@ -819,13 +891,28 @@ struct Clash
     std::vector<std::string> both;
 };
 
-// `result` is the project after the request, or nothing when a command of it is no longer valid.
+// `result` is the project after the request, or nothing when a command of it is no longer valid. The playback keeps the
+// `held` songs in their place, so their order is not a choice of any side.
 Clash clashOf(const ProjectSnapshot &origin, const ProjectSnapshot &current, const ProjectSnapshot &draft,
-              const std::optional<ProjectSnapshot> &result)
+              const std::optional<ProjectSnapshot> &result, const std::vector<Command> &commands,
+              const std::vector<Id> &held)
 {
     Clash clash;
-    auto before = objectsOf(origin), person = objectsOf(current), ai = objectsOf(draft);
-    auto after = result ? objectsOf(*result) : Objects{};
+    // What the app linked by itself is an edit of nobody, so for the objects it did not happen.
+    auto edited = current;
+    auto merged = result;
+    for (const auto &entry : origin.queue)
+        if (!linkedByApp(entry, current, draft).empty())
+        {
+            const auto link = linkOf(*entryIn(current, entry.id));
+            for (auto *project : {&edited, merged ? &*merged : nullptr})
+                if (project != nullptr)
+                    for (auto &other : project->queue)
+                        if (other.id == entry.id && linkOf(other) == link)
+                            std::tie(other.mediaId, other.clipId) = linkOf(entry);
+        }
+    auto before = objectsOf(origin), person = objectsOf(edited), ai = objectsOf(draft);
+    auto after = merged ? objectsOf(*merged) : Objects{};
     std::unordered_set<std::string> keys;
     for (const auto *objects : {&before, &person, &ai, &after})
         for (const auto &[key, text] : *objects)
@@ -851,9 +938,14 @@ Clash clashOf(const ProjectSnapshot &origin, const ProjectSnapshot &current, con
     because(!result, "invalid");
     if (result)
     {
-        const auto lists = listsOf(origin), merged = listsOf(*result);
+        const auto lists = listsOf(origin), final = listsOf(*result);
+        auto ofPerson = listsOf(current), ofAi = listsOf(draft);
+        for (auto *side : {&ofPerson, &ofAi})
+            std::erase_if((*side)["queue"],
+                          [&](const Id &id) { return std::find(held.begin(), held.end(), id) != held.end(); });
         because(lost, "lost");
-        because(!keepsOrder(lists, listsOf(current), merged) || !keepsOrder(lists, listsOf(draft), merged), "order");
+        because(!keepsOrder(lists, ofPerson, final) || !keepsOrder(lists, ofAi, final), "order");
+        because(takesOverPlace(origin, current, *result, commands, held), "place");
     }
     return clash;
 }
@@ -1215,6 +1307,9 @@ TEST_CASE("Random automatic steps never cost the person an undo or a redo", "[co
 TEST_CASE("Random edits of the person and of a request either conflict or are all in the result", "[draft]")
 {
     std::map<std::string, int> outcomes;
+    // The changes of the app to a song that the AI moved or took out, in the requests that still enter.
+    std::map<std::string, int> links;
+    int freedByHeld = 0, linkedByBoth = 0;
     for (const std::uint64_t seed : {11ULL, 2001ULL, 20261225ULL, 161803ULL})
     {
         INFO("seed=" << seed);
@@ -1234,20 +1329,35 @@ TEST_CASE("Random edits of the person and of a request either conflict or are al
                           AddEffectCommand{newId(), track, "eq3", {}}, AddEffectCommand{newId(), track, "delay", {}},
                           AddEffectCommand{newId(), track, "limiter", {}}, AddToQueueCommand{entry, "x.mp3"},
                           LinkQueueEntryCommand{entry, media, clip}});
+            // For the app to give the song another clip.
+            songs.push_back(CreateClipCommand{newId(), track, media, beat + 64, 0, 480000});
         }
+        // One that was not read yet, and one that is not in the mix yet.
+        const auto far = newId(), farMedia = newId(), farTrack = newId();
+        songs.insert(songs.end(),
+                     {AddToQueueCommand{newId(), "late.mp3"}, AddToQueueCommand{far, "far.mp3"},
+                      ImportMediaCommand{farMedia, "media/far.wav", "", 480000}, AddTrackCommand{farTrack, "Far"},
+                      CreateClipCommand{newId(), farTrack, farMedia, 48, 0, 480000},
+                      LinkQueueEntryCommand{far, farMedia}});
         REQUIRE(first.executeGroup("Songs", songs).ok);
         const auto small = first.snapshot();
 
-        for (int round = 0; round < 90; ++round)
+        for (int round = 0; round < 180; ++round)
         {
             INFO("round=" << round);
             const auto person = CommandBus::fromSnapshot(small);
             REQUIRE(person);
             auto &bus = *person.bus;
+            // The song that both sides want to change, when there is one.
+            std::optional<Id> shared;
             // Any edit, or one of the few that the other side is probably doing too. Otherwise they would seldom meet.
             const auto randomEdit = [&](const CommandBus &project, std::uint64_t kind) -> Command {
                 const auto now = project.snapshot();
                 const auto pick = [&](const auto &items) { return items[rng() % items.size()]; };
+                const auto pickSong = [&] {
+                    const auto *entry = shared && rng() % 4 != 0 ? entryIn(now, *shared) : nullptr;
+                    return entry != nullptr ? *entry : pick(now.queue);
+                };
                 if (kind == 0 && !now.tracks.empty())
                     return ReorderTrackCommand{pick(now.tracks).id, rng() % now.tracks.size()};
                 if (kind == 1 && !now.tracks.empty() && !now.tracks.front().effects.empty())
@@ -1257,9 +1367,30 @@ TEST_CASE("Random edits of the person and of a request either conflict or are al
                 }
                 if (kind == 2 && !now.queue.empty())
                 {
-                    const auto entry = pick(now.queue);
-                    return MoveInQueueCommand{entry.id, pick(now.queue).id, entry.fixed};
+                    // Mostly fixed, as whoever chooses a place does. The app keeps it as it was.
+                    const auto entry = pickSong();
+                    return MoveInQueueCommand{entry.id, pick(now.queue).id, entry.fixed || rng() % 4 != 0};
                 }
+                if (kind == 6 && !now.queue.empty())
+                {
+                    // What the app does by itself: only the clip changes, unless the song was not read yet.
+                    const auto entry = pickSong();
+                    std::vector<std::pair<Id, Id>> clips;
+                    for (const auto &track : now.tracks)
+                        for (const auto &clip : track.clips)
+                            if (!entry.mediaId || clip.mediaId == *entry.mediaId)
+                                clips.emplace_back(clip.mediaId, clip.id);
+                    if (entry.mediaId && (clips.empty() || rng() % 3 == 0))
+                        return LinkQueueEntryCommand{entry.id, *entry.mediaId};
+                    if (!clips.empty())
+                    {
+                        const auto [media, clip] = pick(clips);
+                        return LinkQueueEntryCommand{entry.id, media,
+                                                     rng() % 4 == 0 ? std::nullopt : std::optional(clip)};
+                    }
+                }
+                if (kind == 7 && !now.queue.empty())
+                    return RemoveFromQueueCommand{pickSong().id};
                 if (kind == 3 && !now.tracks.empty())
                     return RemoveTrackCommand{pick(now.tracks).id};
                 if ((kind == 4 || kind == 5) && rng() % 2 == 0)
@@ -1271,8 +1402,16 @@ TEST_CASE("Random edits of the person and of a request either conflict or are al
             for (int step = 0; step < 4; ++step)
                 (void)bus.execute(randomCommand(rng, seed, idCounter, bus.snapshot()));
 
-            const auto personKind = rng() % 8, aiKind = rng() % 2 == 0 ? personKind : rng() % 8;
+            auto personKind = rng() % 10, aiKind = rng() % 2 == 0 ? personKind : rng() % 10;
+            // In half of the rounds both sides are at the queue, as in the Sala.
+            if (rng() % 2 == 0)
+            {
+                personKind = rng() % 2 == 0 ? 2 : 6;
+                aiKind = std::array{2, 2, 6, 7}[rng() % 4];
+            }
             const auto origin = bus.snapshot();
+            if (!origin.queue.empty() && rng() % 2 == 0)
+                shared = origin.queue[rng() % origin.queue.size()].id;
             const auto ai = CommandBus::fromSnapshot(origin);
             REQUIRE(ai);
             std::vector<Command> commands;
@@ -1305,14 +1444,36 @@ TEST_CASE("Random edits of the person and of a request either conflict or are al
             const auto current = bus.snapshot(), draft = ai.bus->snapshot();
             const auto applied = CommandBus::fromSnapshot(current);
             const bool valid = commands.empty() || applied.bus->executeGroup("Request", commands).ok;
-            const auto clash =
-                clashOf(origin, current, draft, valid ? std::optional(applied.bus->snapshot()) : std::nullopt);
-            const auto conflicts = findDraftConflicts(origin, current, draft, commands);
+            const auto result = valid ? std::optional(applied.bus->snapshot()) : std::nullopt;
+            // The songs that already played are the first ones of the queue.
+            std::vector<Id> held;
+            if (rng() % 2 == 0)
+                for (std::size_t i = 0, count = 1 + rng() % 2; i < std::min(count, current.queue.size()); ++i)
+                    held.push_back(current.queue[i].id);
+            const auto clash = clashOf(origin, current, draft, result, commands, held);
+            const auto conflicts = findDraftConflicts(origin, current, draft, commands, held);
             INFO("reasons=" << Catch::StringMaker<std::vector<std::string>>::convert(clash.reasons));
             REQUIRE(conflicts.empty() == clash.reasons.empty());
             // Only a reason that comes alone shows that nothing else covers for it.
             if (clash.reasons.size() < 2)
                 ++outcomes[clash.reasons.empty() ? "together" : clash.reasons.front()];
+
+            if (clash.reasons.empty() && !clashOf(origin, current, draft, result, commands, {}).reasons.empty())
+                ++freedByHeld;
+            for (const auto &entry : origin.queue)
+            {
+                const auto *now = entryIn(current, entry.id), *wanted = entryIn(draft, entry.id);
+                const bool isAsked = std::any_of(commands.begin(), commands.end(), [&](const Command &command) {
+                    const auto *move = std::get_if<MoveInQueueCommand>(&command);
+                    return wanted == nullptr || (move != nullptr && move->entryId == entry.id);
+                });
+                if (const auto change = linkedByApp(entry, current, draft);
+                    !change.empty() && isAsked && clash.reasons.empty())
+                    ++links[change];
+                if (now != nullptr && wanted != nullptr && linkOf(*now) != linkOf(entry) &&
+                    linkOf(*wanted) != linkOf(entry) && linkOf(*now) != linkOf(*wanted))
+                    ++linkedByBoth;
+            }
 
             // Whatever both sides changed is named, and by something that a person can read.
             for (const auto &key : clash.both)
@@ -1339,4 +1500,11 @@ TEST_CASE("Random edits of the person and of a request either conflict or are al
     CHECK(outcomes["lost"] > 5);
     CHECK(outcomes["tempo"] > 2);
     CHECK(outcomes["order"] > 2);
+    CHECK(outcomes["place"] > 2);
+    CHECK(freedByHeld > 2);
+    CHECK(linkedByBoth > 2);
+    CHECK(links["read"] > 2);
+    CHECK(links["clip filled"] > 2);
+    CHECK(links["clip changed"] > 2);
+    CHECK(links["clip cleared"] > 2);
 }
