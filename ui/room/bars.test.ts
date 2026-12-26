@@ -222,23 +222,29 @@ describe('bars entry and exit transitions (#206)', () => {
     expect(firstBar, 'first frame must draw the leaving song').toBeDefined()
     expect(secondBar, 'second frame must draw the leaving song').toBeDefined()
 
-    // On the first frame after entering a change, the leaving song must still be rising from the floor,
+    // On the first frames after entering a change, the leaving song must still be rising from the floor,
     // not snapped directly to the ceiling (y === 0).
     expect(firstBar!.y).toBeGreaterThan(height * 0.25)
-    expect(firstBar!.y + firstBar!.h).toBeGreaterThan(height * 0.75)
+    expect(secondBar!.y).toBeGreaterThan(height * 0.25)
+    expect(secondBar!.y + secondBar!.h).toBeGreaterThan(height * 0.75)
 
-    // And subsequent frames continue lifting smoothly towards the ceiling.
-    let previous = firstBar!
+    // And subsequent frames continue lifting smoothly towards the ceiling (measured by the lift factor
+    // y / (height - h) === 1 - hanging, independent of the 30 ms audio attack from zero).
+    const liftFactor = (bar: DrawnBar) => (height - bar.h > 1 ? bar.y / (height - bar.h) : 1)
+    let previous = liftFactor(firstBar!)
     let maxJump = 0
+    let lastBar = secondBar!
     for (let i = 0; i < fps; ++i) {
       const frame = h.step()
       const current = h.mainBar(frame, '--song-a')!
       expect(current).toBeDefined()
-      maxJump = Math.max(maxJump, Math.abs(current.y - previous.y) / height)
-      previous = current
+      const factor = liftFactor(current)
+      maxJump = Math.max(maxJump, Math.abs(factor - previous))
+      previous = factor
+      lastBar = current
     }
     expect(maxJump).toBeLessThan(0.05)
-    expect(previous.y).toBeLessThanOrEqual(1)
+    expect(lastBar.y).toBeLessThanOrEqual(1)
     h.stop()
   })
 

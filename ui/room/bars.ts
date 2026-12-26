@@ -177,7 +177,7 @@ export function createBars(canvas: HTMLCanvasElement) {
         // With less motion nothing moves in a change either, so each song has half.
         const share = sharing ? shares(still ? 0.5 : now.part)[i] : 1, leaving = sharing && !i
         const known = old.findIndex(voice => voice.sound.id === (cut ?? sound.id))
-        const [voice] = known < 0 ? [{ size: [], mark: [], speed: [], lift: Number(leaving), space: share }] : old.splice(known, 1)
+        const [voice] = known < 0 ? [{ size: [], mark: [], speed: [], lift: still ? Number(leaving) : 0, space: share }] : old.splice(known, 1)
         return { ...voice, sound, share, leaving }
       })
       if (!still) voices.push(...old.map(voice => ({ ...voice, share: 0 })))
