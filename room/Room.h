@@ -75,6 +75,9 @@ class Room final : public Control
     std::optional<CommandError> remove(const Id &song) override;
     void retryNotice(const Id &notice) override;
     void dismissNotice(const Id &notice) override;
+    std::optional<CommandError> acceptSuggestion(const Id &suggestion) override;
+    void dismissSuggestion(const Id &suggestion) override;
+    void setSuggestions(bool on) override;
 
     // For the tools of the AI: what they cannot touch in the queue of a draft.
     Held held() const;

@@ -1628,6 +1628,17 @@ void Room::dismissNotice(const Id &notice)
 {
     impl_->hide(notice);
 }
+// Not done yet: the acceptance tests come first.
+std::optional<CommandError> Room::acceptSuggestion(const Id &)
+{
+    return {};
+}
+void Room::dismissSuggestion(const Id &)
+{
+}
+void Room::setSuggestions(bool)
+{
+}
 
 HistoryDecision Room::review(const ProjectSnapshot &, const ProjectSnapshot &proposed) const
 {
