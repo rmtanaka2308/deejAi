@@ -1,5 +1,6 @@
 #pragma once
 
+#include "AgentLink.h"
 #include "CommandBridge.h"
 #include "PlaybackSession.h"
 #include "Preferences.h"
@@ -75,6 +76,8 @@ class App : public juce::JUCEApplication, private juce::AsyncUpdater
     // What the person chose for the app itself, such as the volume.
     virtual juce::File preferencesFile() const;
     virtual void reportMissingWebView();
+    // Who the chat with the AI talks to. Without one, the page shows no chat.
+    virtual std::unique_ptr<agent::AgentLink> createAgentLink();
     // Answers one request of the page. The answer may arrive later, while the file picker is open.
     virtual void answer(const std::string &request, std::function<void(const juce::String &)> done);
     virtual void publishChange(AppBrowser &target, std::uint64_t revision, const juce::String &text);

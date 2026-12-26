@@ -104,6 +104,11 @@ struct Agent final : agent::AgentLink
                 answer();
         }
     }
+    // To whoever listens to it.
+    void say(const agent::Event &event)
+    {
+        tell(event);
+    }
     // The program of the agent is gone.
     void crash()
     {

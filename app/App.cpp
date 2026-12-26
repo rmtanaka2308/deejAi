@@ -337,6 +337,12 @@ void App::reportMissingWebView()
     warn("Falta um componente do Windows", missingWebViewMessage(), [](int) { quit(); });
 }
 
+// Not used yet: only what the acceptance tests need to compile (#77).
+std::unique_ptr<agent::AgentLink> App::createAgentLink()
+{
+    return nullptr;
+}
+
 void App::answer(const std::string &request, std::function<void(const juce::String &)> done)
 {
     handleRequest(bus(), request, services,

@@ -48,6 +48,16 @@ void Preferences::setMuted(bool muted)
     applyVolume();
 }
 
+// Not kept yet: only what the acceptance tests need to compile (#77).
+chat::Preferences Preferences::chat() const
+{
+    return {};
+}
+
+void Preferences::setChat(const chat::Preferences &)
+{
+}
+
 void Preferences::applyVolumeTo(ApplyVolume next)
 {
     apply = std::move(next);
