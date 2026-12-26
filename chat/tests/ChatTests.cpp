@@ -1,0 +1,396 @@
+// RF-12, ADR 0012. The playhead and the deadline advance independently, without waiting for wall time.
+#include "Chat.h"
+#include "ChatFakes.h"
+#include "TestMusic.h"
+
+#include <catch2/catch_message.hpp>
+#include <catch2/catch_test_macros.hpp>
+#include <catch2/generators/catch_generators.hpp>
+
+#include <algorithm>
+#include <chrono>
+
+namespace
+{
+using namespace deejai;
+using namespace deejai::chat::test;
+using namespace std::chrono_literals;
+using State = chat::Turn::State;
+using Action = chat::Problem::Action;
+using Changes = std::vector<chat::Change>;
+using Started = std::vector<chat::StartedSong>;
+
+struct Conversation
+{
+    CommandBus bus;
+    JobManager jobs{bus, {}};
+    Playhead playhead;
+    NoAnalyses analyses;
+    Agent agent;
+    int orders = 0, assemblies = 0;
+    bool refuse = false;
+    std::shared_ptr<const media::AudioAnalysis> beat;
+    room::Room room{bus,
+                    jobs,
+                    playhead,
+                    analyses,
+                    [] {},
+                    [] {},
+                    {[this](const Id &) { return beat; }, [](const Id &, double) { return true; }},
+                    {[this](auto work) {
+                        ++orders;
+                        work();
+                    }}};
+    DraftSession drafts{
+        bus,
+        [this](const auto &commands, const auto &after) -> std::variant<std::vector<Command>, CommandError> {
+            ++assemblies;
+            if (refuse)
+                return CommandError{ErrorCode::InvalidTarget, "A fila está cheia."};
+            return room.assemble(commands, after);
+        },
+        [this](const auto &commands, const auto &now) { return room::refit(commands, now, room.held()); }};
+    mcp::RoomTools tools{{drafts, room, analyses}};
+    std::chrono::steady_clock::time_point now{};
+    chat::Chat client{[this] { return now; }};
+    const Id a = generateId(), b = generateId(), c = generateId(), d = generateId();
+
+    Conversation()
+    {
+        for (const auto &[id, name] : {std::pair{a, "Sol"}, {b, "Lua"}, {c, "Mar"}, {d, "Céu"}})
+        {
+            const auto media = generateId();
+            REQUIRE(bus.executeGroup(
+                           "Import",
+                           {ImportMediaCommand{media, "media/" + media + ".wav", "hash-" + media, 200 * rate, name},
+                            AddToQueueCommand{id, std::string(name) + ".wav"}, LinkQueueEntryCommand{id, media}})
+                        .ok);
+        }
+        room.update();
+        REQUIRE(room.state().playback);
+        REQUIRE(room.state().queue.size() == 3);
+        client.attach({drafts, tools, room, agent, [] {}, [] {}}, bus, playhead);
+    }
+
+    chat::Turn turn() const
+    {
+        const auto state = client.state();
+        REQUIRE(state.turns.size() == 1);
+        return state.turns.front();
+    }
+    void begin(bool ask = true)
+    {
+        client.setAskFirst(ask);
+        const auto error = client.send({chat::Words{"Ajusta a fila"}});
+        INFO((error ? error->message : ""));
+        REQUIRE_FALSE(error);
+        REQUIRE(turn().state == State::Working);
+        REQUIRE(agent.accepting.size() == 1);
+        agent.accepting.front()({});
+    }
+    void use(const std::string &name, const Id &song = {})
+    {
+        for (const auto &tool : tools.tools())
+            if (tool.name == name)
+            {
+                const auto result = tool.run(song.empty() ? wire::Object{} : wire::Object{{"songId", song}});
+                INFO(result.text);
+                REQUIRE_FALSE(result.isError);
+                return;
+            }
+        FAIL("No such tool: " << name);
+    }
+    void finish()
+    {
+        client.agentSaid(agent::TurnCompleted{"Pronto."});
+    }
+    void advance(std::chrono::milliseconds elapsed)
+    {
+        now += elapsed;
+        client.tick();
+    }
+    void nextSong()
+    {
+        playhead.now.sample = room.state().playback->endSample + rate;
+        room.update();
+    }
+    void checkFree()
+    {
+        CHECK(drafts.canOpen() == DraftSession::Opening::Free);
+        CHECK(tools.pending().empty());
+        CHECK_FALSE(turn().timeLeft);
+    }
+};
+} // namespace
+
+TEST_CASE_METHOD(Conversation, "The preview uses the current queue without assembling it, then waits out a drag",
+                 "[chat]")
+{
+    begin();
+    use("remove_from_queue", d);
+    REQUIRE_FALSE(room.remove(b));
+    const auto before = bus.snapshot();
+    finish();
+    const auto offer = turn();
+    REQUIRE(offer.state == State::Proposed);
+    CHECK(offer.changes == Changes{{"Céu", "2º lugar", "fora da fila"}});
+    CHECK(offer.heard == "Você vai ouvir daqui a 2 trocas.");
+    CHECK(offer.timeLeft == 120);
+    CHECK(assemblies == 0);
+    REQUIRE_FALSE(offer.proposal.empty());
+    advance(119999ms);
+    REQUIRE(turn().timeLeft == 1);
+    REQUIRE(bus.beginTransaction("Drag").ok);
+    REQUIRE_FALSE(client.accept(offer.proposal));
+    advance(3min);
+    CHECK(turn().state == State::Working);
+    CHECK_FALSE(turn().timeLeft);
+    CHECK(bus.snapshot() == before);
+    REQUIRE(bus.commitTransaction().ok);
+    client.tick();
+    CHECK(turn().state == State::Done);
+    CHECK(turn().changes == offer.changes);
+    CHECK(assemblies == 1);
+    CHECK(bus.snapshot().queue.size() == 2);
+    checkFree();
+}
+
+TEST_CASE_METHOD(Conversation, "Only the monotonic clock expires the proposal and releases automatic ordering",
+                 "[chat]")
+{
+    const int left = GENERATE(40, 90, 180);
+    const int seconds = left == 40 ? 20 : left == 90 ? 60 : 120;
+    CAPTURE(left);
+    REQUIRE_FALSE(room.play());
+    begin();
+    use("remove_from_queue", d);
+    advance(3min);
+    playhead.now.sample = room.state().playback->changeSample - left * rate;
+    finish();
+    const auto offer = turn();
+    REQUIRE(offer.timeLeft == seconds);
+    REQUIRE_FALSE(room.pause());
+    advance(1500ms);
+    CHECK(turn().timeLeft == seconds - 1);
+    REQUIRE_FALSE(room.play());
+    if (left == 40)
+        nextSong();
+    else
+        playhead.now.sample = 0;
+    beat = std::make_shared<media::AudioAnalysis>(mix::test::music(a, 120));
+    room.update();
+    CHECK(orders == 0);
+    const auto before = bus.snapshot();
+    advance(std::chrono::seconds(seconds) - 1501ms);
+    CHECK(turn().timeLeft == 1);
+    advance(1ms);
+    CHECK(turn().state == State::Expired);
+    CHECK(turn().movedOn == (left == 40));
+    CHECK(client.accept(offer.proposal));
+    CHECK(bus.snapshot() == before);
+    checkFree();
+    room.update();
+    CHECK(orders == 1);
+}
+
+TEST_CASE_METHOD(Conversation, "Stopping, declining and failures discard edits and queued playback", "[chat]")
+{
+    const auto end = GENERATE(State::Stopped, State::Declined, State::Failed);
+    refuse = end == State::Failed && GENERATE(false, true);
+    CAPTURE(end, refuse);
+    const auto before = bus.snapshot();
+    begin(!refuse);
+    use("remove_from_queue", c);
+    use("play");
+    if (end == State::Stopped)
+        REQUIRE_FALSE(client.stop(turn().id));
+    else if (end == State::Failed && !refuse)
+        client.agentSaid(agent::Failed{noConnection});
+    else
+    {
+        finish();
+        if (end == State::Declined)
+            REQUIRE_FALSE(client.decline(turn().id));
+    }
+    CHECK(turn().state == end);
+    CHECK(bus.snapshot() == before);
+    CHECK(playhead.now.state == Transport::State::stopped);
+    checkFree();
+}
+
+TEST_CASE_METHOD(Conversation, "A started song leaves only the remaining edits to apply together or conflict again",
+                 "[chat]")
+{
+    const bool movedAgain = GENERATE(false, true);
+    REQUIRE_FALSE(room.play());
+    begin(false);
+    for (const auto &song : {b, c, d})
+        use("remove_from_queue", song);
+    nextSong();
+    const auto before = bus.snapshot();
+    const auto previous = bus.lastEdit();
+    finish();
+    const auto conflict = turn();
+    REQUIRE(conflict.state == State::Conflict);
+    CHECK(conflict.started == Started{{b, "Lua"}});
+    CHECK(conflict.changes == Changes{{"Mar", "1º lugar", "fora da fila"}, {"Céu", "2º lugar", "fora da fila"}});
+    REQUIRE(conflict.problem);
+    CHECK(std::ranges::is_permutation(conflict.problem->actions, std::vector{Action::ApplyRest, Action::SendAgain}));
+    CHECK(bus.snapshot() == before);
+    checkFree();
+    if (movedAgain)
+        nextSong();
+    const auto current = bus.snapshot();
+    REQUIRE_FALSE(client.applyRest(conflict.id));
+    if (movedAgain)
+    {
+        REQUIRE(turn().state == State::Conflict);
+        CHECK(turn().started == Started{{c, "Mar"}});
+        CHECK(turn().changes == Changes{{"Céu", "1º lugar", "fora da fila"}});
+        CHECK(bus.snapshot() == current);
+    }
+    else
+    {
+        REQUIRE(turn().state == State::Done);
+        CHECK(turn().changes == conflict.changes);
+        REQUIRE(bus.snapshot().queue.size() == 2);
+        CHECK(bus.snapshot().queue.back().id == b);
+        REQUIRE_FALSE(client.undo(conflict.id));
+        CHECK(bus.snapshot().queue == before.queue);
+        CHECK(bus.lastEdit() == previous);
+    }
+    CHECK(agent.texts.size() == 1);
+    checkFree();
+}
+
+TEST_CASE_METHOD(Conversation, "With no remainder a conflict offers only a new request", "[chat]")
+{
+    const bool started = GENERATE(true, false);
+    REQUIRE_FALSE(room.play());
+    begin(false);
+    if (started)
+    {
+        use("remove_from_queue", b);
+        nextSong();
+    }
+    else
+    {
+        use("move_in_queue", c);
+        REQUIRE_FALSE(room.remove(c));
+    }
+    const auto before = bus.snapshot();
+    finish();
+    const auto conflict = turn();
+    REQUIRE(conflict.state == State::Conflict);
+    CHECK(conflict.started == (started ? Started{{b, "Lua"}} : Started{}));
+    REQUIRE(conflict.problem);
+    CHECK(conflict.problem->actions == std::vector{Action::SendAgain});
+    CHECK(client.applyRest(conflict.id));
+    CHECK(bus.snapshot() == before);
+    checkFree();
+}
+
+TEST_CASE_METHOD(Conversation, "A playback failure reports what happened without offering to repeat an edit", "[chat]")
+{
+    const bool edited = GENERATE(false, true);
+    const auto previous = bus.lastEdit();
+    begin(false);
+    if (edited)
+    {
+        for (const auto &song : {b, c, d})
+            use("remove_from_queue", song);
+        use("play");
+    }
+    use("play_next");
+    const auto pending = tools.pending();
+    finish();
+    const auto result = turn();
+    if (edited)
+    {
+        REQUIRE(result.state == State::Done);
+        REQUIRE(pending.size() == 2);
+        CHECK(result.answer.starts_with("Pronto.\n\n"));
+        CHECK(result.answer.find(pending.front()) != std::string::npos);
+        CHECK(result.answer.find(pending.back()) != std::string::npos);
+        CHECK(result.answer.find("Não há outra música na fila.") != std::string::npos);
+        CHECK_FALSE(result.problem);
+        CHECK(client.sendAgain(result.id));
+        CHECK(agent.texts.size() == 1);
+        CHECK(bus.snapshot().queue.size() == 1);
+        REQUIRE_FALSE(client.undo(result.id));
+        CHECK(playhead.now.state == Transport::State::playing);
+    }
+    else
+    {
+        CHECK(result.state == State::Failed);
+        REQUIRE(result.problem);
+        CHECK_FALSE(result.problem->text.empty());
+    }
+    CHECK(bus.lastEdit() == previous);
+    checkFree();
+}
+
+TEST_CASE_METHOD(Conversation, "Chat follows undo and redo but never crosses another edit", "[chat]")
+{
+    const bool skip = GENERATE(false, true);
+    const auto before = bus.snapshot();
+    begin(false);
+    use("move_in_queue", c);
+    finish();
+    REQUIRE(turn().state == State::Done);
+    const auto id = turn().id;
+    const auto edit = bus.lastEdit();
+    REQUIRE(bus.snapshot().queue.at(1).id == c);
+    if (skip)
+    {
+        // Automatic ordering returned the song to its old place. A normal undo would reach the previous edit.
+        REQUIRE(bus.executeAutomaticGroup("Order", {MoveInQueueCommand{c, b, false}}).ok);
+        room.update();
+        REQUIRE(room.review(bus.snapshot(), before).skip);
+        REQUIRE(bus.lastEdit() == edit);
+    }
+    else
+    {
+        REQUIRE(bus.undo().ok);
+        client.tick();
+        CHECK(turn().state == State::Undone);
+        REQUIRE(bus.redo().ok);
+        client.tick();
+        CHECK(turn().state == State::Done);
+        CHECK_FALSE(turn().undoBlocked);
+        REQUIRE_FALSE(room.remove(d));
+        REQUIRE(bus.lastEdit() != edit);
+    }
+    client.tick();
+    const auto revision = bus.revision();
+    REQUIRE(client.undo(id));
+    CHECK(turn().undoBlocked);
+    CHECK(turn().state == State::Done);
+    CHECK(bus.revision() == revision);
+}
+
+TEST_CASE_METHOD(Conversation, "Changing projects drops both active work and a pending remainder without retry",
+                 "[chat]")
+{
+    const bool conflict = GENERATE(false, true);
+    REQUIRE_FALSE(room.play());
+    begin(false);
+    use("remove_from_queue", b);
+    use("remove_from_queue", c);
+    if (conflict)
+    {
+        nextSong();
+        finish();
+        REQUIRE(turn().state == State::Conflict);
+    }
+    const auto before = bus.snapshot();
+    client.detach();
+    const auto failed = turn();
+    REQUIRE(failed.state == State::Failed);
+    REQUIRE(failed.problem);
+    CHECK(failed.problem->actions.empty());
+    CHECK(client.sendAgain(failed.id));
+    CHECK(client.applyRest(failed.id));
+    CHECK(bus.snapshot() == before);
+    checkFree();
+}

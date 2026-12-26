@@ -2,6 +2,7 @@
 // Sala, the draft and the tools are the real ones. The agent, the clock of the music and the files are simulated, and
 // nothing here opens a connection or a process.
 #include "AiRequest.h"
+#include "ChatFakes.h"
 #include "JobManager.h"
 #include "TestMusic.h"
 
@@ -18,79 +19,9 @@
 namespace
 {
 using namespace deejai;
-using Names = std::vector<std::string>;
+using namespace deejai::chat::test;
 using Phase = chat::AiRequest::Phase;
 using How = chat::AiRequest::Ending::How;
-
-constexpr int rate = 48000;
-const agent::Error noConnection{agent::ErrorCode::NoConnection, "Sem internet.", "Confira a conexão.", ""};
-
-struct Playhead final : Transport
-{
-    Status now{State::stopped, 0, rate, true};
-
-    std::optional<CommandError> play() override
-    {
-        now.state = State::playing;
-        return {};
-    }
-    std::optional<CommandError> pause() override
-    {
-        now.state = State::paused;
-        return {};
-    }
-    std::optional<CommandError> stop() override
-    {
-        now = {State::stopped, 0, rate, true};
-        return {};
-    }
-    std::optional<CommandError> seek(std::int64_t sample) override
-    {
-        now.sample = sample;
-        return {};
-    }
-    Status status() const override
-    {
-        return now;
-    }
-};
-
-struct NoAnalyses final : SongAnalyses
-{
-    Status read(const Id &, const std::optional<Range> &) const override
-    {
-        return {};
-    }
-};
-
-// Keeps what it is asked for. The test answers, at the moment that it wants, also after the request is gone.
-struct Agent final : agent::AgentLink
-{
-    Names texts;
-    std::vector<Done> accepting, interrupting;
-
-    void onEvent(EventCallback) override
-    {
-    }
-    void status(agent::AgentKind, StatusDone) override
-    {
-    }
-    void start(agent::AgentKind, const agent::McpTarget &, Done) override
-    {
-    }
-    void prompt(const std::string &text, Done done) override
-    {
-        texts.push_back(text);
-        accepting.push_back(std::move(done));
-    }
-    void interrupt(Done done) override
-    {
-        interrupting.push_back(std::move(done));
-    }
-    void stop(Done) override
-    {
-    }
-};
 
 struct Desk
 {
