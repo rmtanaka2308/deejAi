@@ -141,6 +141,12 @@ void App::initialise(const juce::String &)
     services.jobs = jobs.get();
     services.chooseMediaFile = [this](auto done) { chooseMediaFile(std::move(done)); };
     services.chooseSongs = [this](auto source, auto done) { chooseSongs(source, std::move(done)); };
+    // They speak to the preferences, which stay from one project to the next and tell the engine that is open.
+    services.outputVolume = [this] { return OutputVolume{preferences->volumeDb(), preferences->muted()}; };
+    services.setOutputVolume = [this](const OutputVolume &volume) {
+        preferences->setVolumeDb(volume.volumeDb);
+        preferences->setMuted(volume.muted);
+    };
     startProject();
     if (room != nullptr)
         saver = std::make_unique<ProjectSaver>(
@@ -225,6 +231,8 @@ void App::shutdown()
     window.reset();
     services.chooseMediaFile = nullptr;
     services.chooseSongs = nullptr;
+    services.outputVolume = nullptr;
+    services.setOutputVolume = nullptr;
     services.project = nullptr;
     services.jobs = nullptr;
     // An answer from a picker that is still closing finds no session.

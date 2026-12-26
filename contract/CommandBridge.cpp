@@ -528,13 +528,15 @@ Object roomObject(BridgeServices &services)
 {
     // Shared by all sessions: a page that stays open must see it grow from one to the next.
     static std::uint64_t revisions = 0;
-    auto &[sent, project, revision] = services.roomSent;
+    auto &[sent, project, output, revision] = services.roomSent;
     auto now = services.room->state();
     auto projectNow = services.project != nullptr ? std::optional(services.project->state()) : std::nullopt;
-    if (revision == 0 || now != sent || projectNow != project)
+    const auto outputNow = services.outputVolume ? std::optional(services.outputVolume()) : std::nullopt;
+    if (revision == 0 || now != sent || projectNow != project || outputNow != output)
     {
         sent = std::move(now);
         project = std::move(projectNow);
+        output = outputNow;
         revision = ++revisions;
     }
     Object blocked;
@@ -578,6 +580,8 @@ Object roomObject(BridgeServices &services)
             known.emplace("copyProblem", *project->copyProblem);
         result.emplace("project", std::move(known));
     }
+    if (output)
+        result.emplace("output", Object{{"volumeDb", output->volumeDb}, {"muted", output->muted}});
     if (!played.empty())
         result.emplace("played", std::move(played));
     if (sent.automaticOrder)
@@ -604,6 +608,7 @@ Object roomObject(BridgeServices &services)
 // The only reason for the app to have no Sala.
 constexpr auto noRoom = "O motor de som não abriu. Reinicie o deejAi e tente de novo.";
 constexpr auto noSongChooser = "Não dá para escolher músicas agora.";
+constexpr auto noVolume = "Não dá para mudar o volume agora.";
 constexpr auto noProject = "Não dá para salvar agora.";
 constexpr auto noChat = "O chat com a IA não está disponível agora.";
 Error unavailable(const char *message)
@@ -614,10 +619,16 @@ Error unavailable(const char *message)
 bool dispatchRoom(BridgeServices &services, const Json &request, Object &response)
 {
     const auto &op = request["op"].str();
-    if (op != "readRoom" && op != "room")
+    if (op != "readRoom" && op != "room" && op != "setOutputVolume")
         return false;
     if (services.room == nullptr)
         throw unavailable(noRoom);
+    if (op == "setOutputVolume")
+    {
+        if (!services.setOutputVolume)
+            throw unavailable(noVolume);
+        services.setOutputVolume({request["volumeDb"].number(), request["muted"].boolean()});
+    }
     auto &room = *services.room;
     if (op == "room")
     {

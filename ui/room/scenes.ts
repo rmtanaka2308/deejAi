@@ -1,5 +1,6 @@
 // The scenes of docs/design/sala.html as data, for the tests and for the scene page (scenes.html).
 // The app never imports this file.
+import { volumeAt } from './rules'
 import type { QueuedSong, RoomState, Song, Transition, TransitionChoice, TransitionType } from './state'
 
 const mare: Song = { id: 'mare', name: 'Maré', artist: 'Nina Sul', seconds: 240, bpm: 120 }
@@ -176,6 +177,8 @@ export const scenes = {
     title: 'Primeira versão · a última tocando',
     state: { ...first(calm), blocked: { next: 'Não há outra música na fila.' }, queue: [], played: [cais, vento, farol] },
   },
+  volume: { title: 'Volume em 80%', state: { ...first(calm), output: { volumeDb: volumeAt(80), muted: false } } },
+  muted: { title: 'Volume no mudo', state: { ...first(calm), output: { volumeDb: volumeAt(80), muted: true } } },
   dropping: { title: 'Primeira versão · arrastando arquivos', state: { ...nothing, dropping: true } },
   many: { title: 'Fila com 100 músicas', state: manySongs(100) },
   long: { title: 'Nomes muito longos', state: manySongs(10, true) },

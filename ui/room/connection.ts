@@ -83,16 +83,20 @@ export function createRoom(transport: Transport) {
   let refusals = 0
   /** Drags without an answer. A second one may come while the songs of the first are still being found. */
   let drags = 0
+  /** The volume that the person chose last, until the engine answers about it. A drag chooses many. */
+  let volume: RoomState['output']
+  let sendingVolume = false
 
   function draw() {
     if (!active || !status && !refusal) return
-    const { project, blocked, playback, played, queue, notices, automaticOrder }: Omit<RoomStatus, 'revision'> =
+    const { project, blocked, playback, played, queue, notices, automaticOrder, output }: Omit<RoomStatus, 'revision'> =
       status ?? { blocked: {}, queue: [], notices: [] }
     const next: RoomState = { blocked, queue, notices: refusal ? [...notices, refusal] : notices }
     if (project) next.project = project
     if (playback) next.playback = place(playback, sampleRate, sound)
     if (played) next.played = played
     if (automaticOrder) next.automaticOrder = true
+    if (output) next.output = volume ?? output
     if (drags) next.dropping = true
     const last = state
     state = reuse(state, next)
@@ -192,8 +196,29 @@ export function createRoom(transport: Transport) {
     draw()
   }
 
+  /** One request at a time: the places that a drag passes by while the engine answers are never sent. */
+  async function setVolume({ volumeDb, muted }: Extract<RoomAction, { type: 'setOutputVolume' }>) {
+    volume = { volumeDb, muted }
+    refusal = undefined
+    draw()
+    if (sendingVolume) return
+    sendingVolume = true
+    while (volume) {
+      const asked: RoomState['output'] = volume
+      let response: Response | undefined
+      try { response = await client.ask({ op: 'setOutputVolume', ...asked }) } catch { /* Told below. */ }
+      if (response?.ok) receive(response.room)
+      if (volume !== asked) continue
+      volume = undefined
+      if (response?.ok) draw()
+      else refuse(response?.error.code ?? 'InternalError', response?.error.message)
+    }
+    sendingVolume = false
+  }
+
   async function act(action: RoomAction) {
     if (action.type === 'seek') return seek(action)
+    if (action.type === 'setOutputVolume') return setVolume(action)
     if (action.type === 'dismissNotice' && action.noticeId === refusal?.id) {
       refusal = undefined
       draw()

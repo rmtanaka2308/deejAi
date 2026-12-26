@@ -472,6 +472,133 @@ TEST_CASE("Without a Sala, its requests are refused with a message ready to show
     CHECK(room.calls.empty());
 }
 
+// The volume of the app, as the app keeps it outside the project (#284).
+struct FakeOutput
+{
+    OutputVolume volume{-5.81, false};
+    int changes = 0;
+
+    explicit FakeOutput(BridgeServices &services)
+    {
+        services.outputVolume = [this] { return volume; };
+        services.setOutputVolume = [this](const OutputVolume &wanted) {
+            volume = wanted;
+            ++changes;
+        };
+    }
+};
+std::string outputRequest(const std::string &fields)
+{
+    return R"({"op":"setOutputVolume",)" + fields + "}";
+}
+
+TEST_CASE("The person changes the volume of the app, and the project never hears of it", "[output]")
+{
+    FakeRoom room;
+    Session session(&room);
+    // Without the service there is nothing to show, and the page hides the control.
+    CHECK_FALSE(session.ask(readRoom)["room"].has("output"));
+    FakeOutput output(session.services);
+    const auto first = session.ask(readRoom)["room"];
+    REQUIRE(first.has("output"));
+    // ui/room/connection.test.ts reads the same text.
+    CHECK(withoutRevision(first) ==
+          R"({"blocked":{},"notices":[],"output":{"muted":false,"volumeDb":-5.81},"queue":[]})");
+
+    // Something to undo, something to redo and an open edit, for the volume to leave alone.
+    for (const auto *name : {"One", "Two"})
+        REQUIRE(session.bus.execute(AddTrackCommand{generateId(), name}).ok);
+    REQUIRE(session.bus.undo().ok);
+    const auto revision = session.bus.revision();
+    const auto before = session.bus.snapshot();
+    const auto same = [&] {
+        return session.bus.revision() == revision && session.bus.canUndo() && session.bus.canRedo() &&
+               session.bus.snapshot() == before;
+    };
+    REQUIRE(same());
+    for (const auto &[fields, wanted] : {std::pair{R"("volumeDb":-18.06,"muted":false)", OutputVolume{-18.06, false}},
+                                         std::pair{R"("volumeDb":-18.06,"muted":true)", OutputVolume{-18.06, true}},
+                                         std::pair{R"("volumeDb":0,"muted":false)", OutputVolume{0, false}},
+                                         std::pair{R"("volumeDb":-120,"muted":false)", OutputVolume{-120, false}}})
+    {
+        INFO(fields);
+        const auto answer = session.ask(outputRequest(fields));
+        REQUIRE(answer["ok"].boolean());
+        CHECK(output.volume == wanted);
+        // The answer already brings the new state, as after any action of the Sala.
+        const auto &shown = answer["room"]["output"];
+        CHECK(shown["volumeDb"].number() == wanted.volumeDb);
+        CHECK(shown["muted"].boolean() == wanted.muted);
+        CHECK(same());
+    }
+    CHECK(output.changes == 4);
+    CHECK(room.calls.empty());
+}
+
+TEST_CASE("The number of the state grows when the volume of the app changes, and only then", "[output]")
+{
+    FakeRoom room;
+    Session session(&room);
+    FakeOutput output(session.services);
+    const auto event = [&] {
+        const auto state = parse(encodeRoom(session.services));
+        validate(state, definitions()["RoomStatus"]);
+        return state["revision"].number();
+    };
+    auto last = event();
+    CHECK(event() == last);
+    for (const auto &volume : {OutputVolume{-12, false}, OutputVolume{-12, true}, OutputVolume{-12, false}})
+    {
+        output.volume = volume;
+        const auto now = event();
+        CHECK(now > last);
+        CHECK(event() == now);
+        last = now;
+    }
+    const auto answer = session.ask(outputRequest(R"("volumeDb":-12,"muted":false)"));
+    REQUIRE(answer["ok"].boolean());
+    CHECK(answer["room"]["revision"].number() == last);
+}
+
+TEST_CASE("A volume that is not a number from silence to 0 dB is refused, and the one before stays", "[output]")
+{
+    FakeRoom room;
+    Session session(&room);
+    FakeOutput output(session.services);
+    for (const auto &[fields, code] : {
+             std::pair{R"("volumeDb":NaN,"muted":false)", "InvalidJson"},
+             std::pair{R"("volumeDb":-Infinity,"muted":false)", "InvalidJson"},
+             std::pair{R"("volumeDb":-1e999,"muted":false)", "InvalidJson"},
+             std::pair{R"("volumeDb":"NaN","muted":false)", "WrongType"},
+             std::pair{R"("volumeDb":"-6","muted":false)", "WrongType"},
+             std::pair{R"("volumeDb":null,"muted":false)", "WrongType"},
+             std::pair{R"("volumeDb":-6,"muted":0)", "WrongType"},
+             std::pair{R"("volumeDb":0.01,"muted":false)", "OutOfRange"},
+             std::pair{R"("volumeDb":-120.5,"muted":false)", "OutOfRange"},
+             std::pair{R"("volumeDb":-6)", "MissingField"},
+             std::pair{R"("muted":true)", "MissingField"},
+         })
+    {
+        INFO(fields);
+        const auto answer = session.ask(outputRequest(fields));
+        CHECK_FALSE(answer["ok"].boolean());
+        CHECK(answer["error"]["code"].str() == code);
+    }
+    // The AI has a tool for each action of the Sala, and this is not one of them.
+    CHECK(session.ask(request(R"({"kind":"setOutputVolume","volumeDb":-6,"muted":false})"))["error"]["code"].str() ==
+          "UnknownCommand");
+    CHECK(output.changes == 0);
+    CHECK(output.volume == OutputVolume{-5.81, false});
+
+    const auto valid = outputRequest(R"("volumeDb":-6,"muted":false)");
+    Session without(&room);
+    refused(without.ask(valid), "Unavailable", "Não dá para mudar o volume agora.");
+    Session silent(nullptr);
+    FakeOutput unheard(silent.services);
+    refused(silent.ask(valid), "Unavailable", "O motor de som não abriu. Reinicie o deejAi e tente de novo.");
+    CHECK(unheard.changes == 0);
+}
+
 TEST_CASE("The page knows the name of the project and hears how each save ended", "[project]")
 {
     using Outcome = ProjectControl::Saved::Outcome;

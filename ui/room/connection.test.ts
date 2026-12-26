@@ -547,6 +547,50 @@ it('warns that the automatic copies fail, also with an empty queue, until the en
   }
 })
 
+const output = (revision: number, volumeDb: number, muted = false): RoomStatus =>
+  JSON.parse(JSON.stringify({ ...playing(revision), output: { volumeDb, muted } }))
+
+it('shows the volume that the engine keeps, and asks for another one outside the actions of the Sala', async () => {
+  // The same text the engine sends in contract/RoomContractTests.cpp.
+  const text = '{"blocked":{},"notices":[],"output":{"muted":false,"volumeDb":-5.81},"queue":[]}'
+  const engine = openEngine({ revision: 1, ...JSON.parse(text) })
+  const page = openPage(engine)
+  await pass()
+  expect(page.state).toEqual({ blocked: {}, notices: [], output: { muted: false, volumeDb: -5.81 }, queue: [] })
+  engine.asked.length = 0
+  page.act({ type: 'setOutputVolume', volumeDb: -18.06, muted: true })
+  await pass()
+  expect(engine.asked).toEqual([{ op: 'setOutputVolume', volumeDb: -18.06, muted: true }])
+  engine.emit(queued(2))
+  expect(page.state).not.toHaveProperty('output')
+})
+
+it('keeps the volume under the finger while the answers are late, and goes back when the engine refuses it', async () => {
+  const engine = openEngine(output(1, 0))
+  const page = openPage(engine)
+  await pass()
+  const answers = [deferred(), deferred(), deferred()], waiting = [...answers]
+  engine.answer = request => (request.op as string) === 'setOutputVolume' ? waiting.shift()!.promise : undefined
+  page.act({ type: 'setOutputVolume', volumeDb: -6, muted: false })
+  page.act({ type: 'setOutputVolume', volumeDb: -12, muted: false })
+  expect(page.state.output).toEqual({ volumeDb: -12, muted: false })
+  // About the first place, when the person is already in the second.
+  answers[0].resolve({ ...ok, room: output(2, -6) })
+  await pass()
+  expect(page.state.output).toEqual({ volumeDb: -12, muted: false })
+  answers[1].resolve({ ...ok, room: output(3, -12) })
+  await pass()
+  expect(page.state.output).toEqual({ volumeDb: -12, muted: false })
+
+  const own = page.state.notices
+  page.act({ type: 'setOutputVolume', volumeDb: -20, muted: false })
+  answers[2].resolve(failed('Unavailable', 'Não dá para mudar o volume agora.'))
+  await pass()
+  expect(page.state.output).toEqual({ volumeDb: -12, muted: false })
+  expect(page.state.notices.filter(notice => !own.includes(notice)).map(({ text }) => text))
+    .toEqual(['Não dá para mudar o volume agora.'])
+})
+
 it('shows that files can be dropped until the engine says how every drag ended', async () => {
   const engine = openEngine(queued(1))
   const page = openPage(engine)

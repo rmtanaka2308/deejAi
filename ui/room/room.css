@@ -141,6 +141,29 @@
   outline: 2px solid var(--surface-panel);
 }
 
+/* The volume of the app (Volume.tsx). Open, it is a pill around the icon, the slider and the number. */
+.room .edge { width: 1px; height: var(--space-xl); background: var(--border-divider); }
+.room .volume { display: flex; align-items: center; padding: 1px; border: 1px solid transparent; border-radius: var(--space-xl); }
+.room .level { display: flex; align-items: center; gap: var(--space-md); padding: 0 var(--space-md) 0 var(--space-sm); animation: appear var(--motion-fast); }
+.room .level > svg { display: none; width: calc(var(--space-lg) + var(--space-xs)); }
+.room .level .number { min-width: 4ch; text-align: right; font-size: var(--size-small); cursor: pointer; }
+/* Still there for the keys and for a screen reader. */
+.room .volume:not(.opened) .level { position: absolute; width: 1px; height: 1px; padding: 0; overflow: hidden; opacity: 0; pointer-events: none; }
+.room .volume.opened { background: var(--surface-raised); border-color: var(--action); }
+.room .volume.opened.muted { border-color: var(--border-divider); }
+.room .volume.muted :is(svg, .number) { color: var(--text-secondary); }
+.room .track { position: relative; display: flex; align-items: center; width: calc(4 * var(--space-xl)); height: var(--space-xl); }
+.room .track::before, .room .fill { content: ""; position: absolute; left: 0; height: 4px; border-radius: 2px; background: var(--border-divider); }
+.room .track::before { right: 0; }
+.room .fill { background: var(--action); }
+.room .muted .fill { display: none; }
+.room .mark { position: absolute; width: 2px; height: var(--space-md); margin-left: -1px; background: var(--border-control); }
+.room .track input { appearance: none; position: relative; width: 100%; height: 100%; margin: 0; background: none; cursor: pointer; }
+.room .track input::-webkit-slider-thumb { appearance: none; width: var(--space-md); height: var(--space-md); border-radius: 50%; background: var(--action); outline: 2px solid var(--surface-raised); }
+.room .muted input::-webkit-slider-thumb { background: var(--text-secondary); }
+.room .track input:focus-visible { outline: none; }
+.room .track input:focus-visible::-webkit-slider-thumb { box-shadow: 0 0 0 4px var(--focus); }
+
 /* The list scrolls between the player and the end of the window. In a short window, the page scrolls too. */
 .room .queue { flex: 1 0 auto; display: flex; flex-direction: column; gap: var(--space-sm); padding: var(--space-sm) var(--space-xl); }
 .room .songs { overflow-anchor: none; position: relative; flex: 1 0 0px; min-height: calc(2 * var(--height-track)); overflow: auto; padding: var(--space-xs); }
@@ -190,6 +213,14 @@
 @media (max-width: 760px) {
   .room-header, .room .queue { padding: var(--space-sm) var(--space-md); }
   .room .player { grid-template: "now next" "controls controls" "progress progress" / 1fr 1fr; margin: var(--space-md); padding: var(--space-md); }
+  /* The open slider gets a line of its own, and the icon that opened it stays where it was. */
+  .room .progress { flex-wrap: wrap; gap: var(--space-sm); }
+  .room .volume { display: contents; }
+  .room .volume.opened > .icon { background: var(--surface-raised); border-color: var(--action); }
+  .room .volume.opened .level { flex-basis: 100%; height: var(--height-control); background: var(--surface-raised); border: 1px solid var(--action); border-radius: var(--space-xl); padding-left: var(--space-md); }
+  .room .volume.opened.muted :is(.level, .icon) { border-color: var(--border-divider); }
+  .room .level > svg { display: block; flex: none; }
+  .room .track { flex: 1; }
   /* The name of the project may be long, so it gets a line of its own. */
   .room-header .name { order: 1; flex-basis: 100%; }
 }

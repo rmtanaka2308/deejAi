@@ -365,6 +365,7 @@ O C++ monta a mixagem da Sala e manda o estado pronto para desenhar ([ADR 0010](
 - `sound` diz o que se ouve de cada uma das duas, para desenhar junto com o som: que parte do arquivo e com que força. Veja [O que se ouve de cada música](#o-que-se-ouve-de-cada-música).
 - `played` traz as músicas que vieram antes de `playback.song`, na ordem em que tocaram: a última da lista é a mais recente. Falta enquanto nenhuma tocou. Durante a troca, a que está saindo ainda não entra.
 - `automaticOrder` vem como `true` quando o app escolhe a ordem da fila, e a tela mostra “Ordem automática” ao lado do título dela. Sem ele, as músicas ficam na ordem em que chegaram. A música que a pessoa mudou de lugar fica onde foi posta, mas o estado não diz quais são, porque a tela não mostra nenhum sinal nelas.
+- `output` traz o volume do app, como em `{"output":{"volumeDb":-5.81,"muted":false}}`, e falta quando o app não sabe mudá-lo. Veja [Volume do app](#volume-do-app).
 - `reading` só aparece na música cujo arquivo está sendo lido agora, uma por vez. `progress` vai de 0 a 1 e falta (`"reading":{}`) enquanto não dá para saber quanto falta. Com `ready: false` e sem `reading`, a música espera a vez.
 - **Como trocar:** com `cut`, a música atual para na hora e a outra começa do primeiro som dela, na velocidade original. Com `transition`, as duas tocam juntas a partir do próximo compasso, daqui a 2 a 4 segundos. Sem batida confiável, ou sem o arquivo na velocidade certa a tempo, a troca é a de 3 segundos. Antes de a primeira música tocar, as duas formas começam a escolhida na hora.
 - `playBlocked` diz por que `playSong` não pode tocar aquela música agora, nas duas formas. O `blocked` da música é outra coisa: fala de mudar de lugar e de tirar da fila. Tocar uma música do meio é um passo do desfazer. Tocar a que já é a próxima é o mesmo que `next`, e não entra no desfazer.
@@ -374,6 +375,18 @@ O C++ monta a mixagem da Sala e manda o estado pronto para desenhar ([ADR 0010](
 - **Ordem de chegada:** a resposta de uma ação e o evento podem chegar trocados. `revision` cresce a cada mudança, inclusive de uma sessão para outra com o app aberto, então ignore um estado com número menor ou igual ao que você já tem. Ela não tem relação com a revisão do projeto.
 - **Recusas:** aqui `error.message` já vem pronta para a pessoa ler, em português, ao contrário das outras operações. `error.path` é `action`, e nada mudou. Um pedido fora do formato é a exceção: a mensagem dele é para quem programa.
 - **Escolher músicas:** a resposta só vem quando a pessoa termina, com `room`, com `cancelled: true` se ela desistiu ou com `NotFound` se não havia nenhuma música no que ela escolheu. Pode haver mais de um pedido esperando, como soltar músicas enquanto uma pasta grande ainda é lida, e cada um recebe a sua resposta. Depois disso as músicas são lidas uma de cada vez, e o que não abrir vira um aviso.
+
+### Volume do app
+
+```json
+{"op":"setOutputVolume","volumeDb":-18.06,"muted":false}
+```
+
+- É o quanto a pessoa ouve neste computador, guardado nas preferências do app. Não muda o projeto, a revisão nem o desfazer, e continua ao trocar de projeto. O volume da mixagem é outra coisa: `set_volume`.
+- Os dois campos são obrigatórios. `volumeDb` vai de −120 (silêncio) a 0 dB. Fora disso, ou sem ser número, o pedido é recusado e nada muda. Com `muted`, `volumeDb` é o volume para onde voltar.
+- A resposta traz `room`, com o novo `output`. Em um arraste, espere a resposta antes de enviar o próximo e pule os valores do meio.
+- Fica fora de `RoomOperation`, de propósito: cada ação de lá vira uma ferramenta da IA, e o volume do computador é só da pessoa.
+- Sem motor de som ou sem as preferências, a recusa é `Unavailable`, com a mensagem pronta para a pessoa.
 
 ### O que se ouve de cada música
 

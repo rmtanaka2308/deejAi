@@ -15,7 +15,7 @@ import './room.css'
  * `levels` gives how strong a song is now. Without it, the player has no bars.
  */
 export function Room({ state, act, levels }: { state: RoomState, act: (action: RoomAction) => void, levels?: Scene['levels'] }) {
-  const { project, blocked, playback, played, queue, suggestionsOn, automaticOrder, dropping, editor } = state
+  const { project, blocked, output, playback, played, queue, suggestionsOn, automaticOrder, dropping, editor } = state
   // The same list while nothing in it changes, or the queue is drawn on every tick.
   const notices = useMemo(() => allNotices(state.notices, project?.copyProblem), [state.notices, project?.copyProblem])
   const [spoken, setSpoken] = useState('')
@@ -35,8 +35,8 @@ export function Room({ state, act, levels }: { state: RoomState, act: (action: R
   useEffect(() => {
     function onKeyDown(event: KeyboardEvent) {
       const target = event.target instanceof Element ? event.target : document.body
-      if (event.defaultPrevented || target.closest('input, textarea, [contenteditable]')) return
-      const action = screenKey(event, !!target.closest('button, a, select, summary'), state)
+      if (event.defaultPrevented || target.closest('input:not([type="range"]), textarea, [contenteditable]')) return
+      const action = screenKey(event, !!target.closest('button, a, select, summary, input'), state)
       if (!action) return
       event.preventDefault()
       act(action)
@@ -60,7 +60,7 @@ export function Room({ state, act, levels }: { state: RoomState, act: (action: R
       <p>Arraste arquivos ou uma pasta para cá. A Sala {automaticOrder && 'escolhe a ordem e '}mistura as músicas.</p>
       <div className="row"><AddSongs act={act} /></div>
     </section> : <>
-      <Player playback={playback} queue={queue} blocked={blocked} levels={levels} coming={coming} change={change} act={act} />
+      <Player playback={playback} queue={queue} blocked={blocked} output={output} levels={levels} coming={coming} change={change} act={act} />
       <Queue queue={queue} played={played} notices={notices} canUndo={canUndo}
         counting={!!playback && playback.state !== 'stopped'} automaticOrder={automaticOrder}
         suggestionsOn={suggestionsOn} suggestion={queueSuggestion(state)} editor={editor}

@@ -21,6 +21,12 @@
       "minimum": -120,
       "maximum": 12
     },
+    "OutputVolumeDb": {
+      "type": "number",
+      "description": "Volume of the app in dB: 0 is the sound of the project as it is, and -120 is silence.",
+      "minimum": -120,
+      "maximum": 0
+    },
     "Pan": {
       "type": "number",
       "description": "Stereo position, from -1 (left) to 1 (right). Stored, but not heard yet.",
@@ -1018,6 +1024,17 @@
       "required": ["op", "action"],
       "additionalProperties": false
     },
+    "SetOutputVolumeRequest": {
+      "type": "object",
+      "description": "Changes how loud the person hears the app, and answers with the new state of the Sala. It belongs to this computer: the project, its revision and its undo stay the same.",
+      "properties": {
+        "op": { "const": "setOutputVolume" },
+        "volumeDb": { "$ref": "#/$defs/OutputVolumeDb", "description": "The volume in dB, also the one to come back to while muted." },
+        "muted": { "type": "boolean", "description": "Whether the app makes no sound." }
+      },
+      "required": ["op", "volumeDb", "muted"],
+      "additionalProperties": false
+    },
     "SaveProjectRequest": {
       "type": "object",
       "description": "Saves the project where it already is, or asks the person for a place the first time. It answers when the files are on the disk.",
@@ -1274,6 +1291,7 @@
         { "$ref": "#/$defs/ChooseMediaFileRequest" },
         { "$ref": "#/$defs/ReadRoomRequest" },
         { "$ref": "#/$defs/RoomRequest" },
+        { "$ref": "#/$defs/SetOutputVolumeRequest" },
         { "$ref": "#/$defs/ReadChatRequest" },
         { "$ref": "#/$defs/ChatRequest" },
         { "$ref": "#/$defs/SaveProjectRequest" },
@@ -2085,6 +2103,16 @@
       "required": ["unsaved", "saving"],
       "additionalProperties": false
     },
+    "RoomOutput": {
+      "type": "object",
+      "description": "How loud the person hears the app. It belongs to this computer, not to the project.",
+      "properties": {
+        "volumeDb": { "$ref": "#/$defs/OutputVolumeDb", "description": "The volume in dB, also the one to come back to while muted." },
+        "muted": { "type": "boolean", "description": "Whether the app makes no sound." }
+      },
+      "required": ["volumeDb", "muted"],
+      "additionalProperties": false
+    },
     "RoomStatus": {
       "type": "object",
       "description": "Everything that the screen of the Sala shows. The playback position is not here: read it with `readTransport`.",
@@ -2108,6 +2136,7 @@
           "description": "Notices for the person.",
           "items": { "$ref": "#/$defs/RoomNotice" }
         },
+        "output": { "$ref": "#/$defs/RoomOutput", "description": "Volume of the app. Absent when the app cannot change it." },
         "automaticOrder": { "type": "boolean", "description": "Whether the app chooses the order of the queue. Absent when it does not." }
       },
       "required": ["revision", "blocked", "queue", "notices"],

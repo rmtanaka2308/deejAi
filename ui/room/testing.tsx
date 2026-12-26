@@ -76,6 +76,16 @@ export function show(state: RoomState) {
     explanation(name: string | RegExp) {
       return described(button(name).props['aria-describedby'])
     },
+    /** The control of the volume: what it tells, and moving it to a place from 0 to 100. */
+    get volume() {
+      const props = made.find(({ type, props }) => type === 'input' && props.type === 'range')?.props
+      return props && { props, move(place: number) {
+        actions.length = 0
+        const target = { value: String(place), valueAsNumber: place }
+        props.onChange({ target, currentTarget: target })
+        return [...actions]
+      } }
+    },
     /** The bar where the person chooses a point of the song, and the text it points to. */
     get slider() {
       const props = made.find(({ props }) => props.role === 'slider')?.props

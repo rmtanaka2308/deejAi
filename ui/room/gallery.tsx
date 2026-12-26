@@ -60,6 +60,7 @@ function look(state: RoomState, action: RoomAction): Partial<RoomState> | undefi
     case 'play': case 'pause':
       return playback && { playback: { ...playback, state: action.type === 'play' ? 'playing' : 'paused' } }
     case 'seek': return playback && { playback: { ...playback, position: action.seconds } }
+    case 'setOutputVolume': return { output: { volumeDb: action.volumeDb, muted: action.muted } }
     case 'dismissNotice': return { notices: notices.filter(n => n.id !== action.noticeId) }
     case 'cancelTransition': return { editor: undefined }
     case 'editTransition': {

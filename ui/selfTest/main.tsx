@@ -8,6 +8,7 @@ import { testProjects } from './testProjects'
 import { testClosing } from './testClosing'
 import { testCommands } from './testCommands'
 import { testScreen, type ScreenPart } from './testScreen'
+import { testAppVolume } from './testVolume'
 import '../app.css'
 
 function SelfTest() {
@@ -37,8 +38,16 @@ function SelfTest() {
       clearInterval(look)
       const tell = (problems: string[]) =>
         window.__JUCE__.backend.emitEvent('interfaceReady', { version, status, commandsOk, screen: problems })
-      if (commandsOk) testProjects().then(testClosing)
-        .then(() => tell(screen), error => tell([...screen, `projects or closing - stopped by ${error}`]))
+      const projects = async () => {
+        const { screenTests: [part] } = window.__JUCE__.initialisationData as unknown as { screenTests: [ScreenPart] }
+        const volume = part === 'player' ? await testAppVolume() : undefined
+        await testProjects()
+        const lost = await volume?.inTheNextProject()
+        await testClosing()
+        return [...screen, ...volume?.wrong ?? [], ...lost ?? []]
+      }
+      if (commandsOk) projects()
+        .then(tell, error => tell([...screen, `projects or closing - stopped by ${error}`]))
       else tell(screen)
     }, 20)
     return () => clearInterval(look)
