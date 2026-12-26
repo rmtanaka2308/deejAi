@@ -9,6 +9,7 @@
 - Em tarefa de código com comportamento novo, peça primeiro os testes de aceite e aprove-os antes do código (passo 3 do fluxo no `AGENTS.md`).
 - Delegue conforme a tabela de papéis do `AGENTS.md`. Na dúvida entre Codex e Antigravity, escolha o Antigravity para poupar o Codex. Se a cota do Codex acabar, a tarefa de código passa para o Antigravity ou para o Opus 5.6; avise o dono do projeto. O design continua com o Codex 6.3. Se faltar cota a um revisor, siga o `AGENTS.md`. Em qualquer outro caso de agente indisponível, avise o dono do projeto em vez de trocar por conta própria.
 - Use uma worktree por tarefa de código.
+- No Windows, instrua toda tarefa delegada a usar `D:\deejAi-build\` para builds, logs, temporários e caches, e a nunca deixar `out/` acumulado em worktrees no `C:`.
 - Antes de delegar, estime o tamanho e divida o que ficar difícil de revisar (referência de 800 linhas no `AGENTS.md`).
 - Ao começar uma tarefa grande, deixe o estado anotado e sugira ao dono do projeto uma conversa nova, sem parar a fila por isso.
 - Antes de integrar, leia o diff e confira a CI verde no último commit. O relato do agente não basta. Rode `scripts/check.sh` você mesmo só se a CI pulou a compilação de código.
