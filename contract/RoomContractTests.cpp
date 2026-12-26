@@ -119,6 +119,14 @@ struct FakeProject final : ProjectControl
         calls.push_back("openProject");
         done = std::move(answer);
     }
+    bool answerOffer(const std::string &id, Version version) override
+    {
+        calls.push_back((version == Version::Copy ? "copy " : version == Version::Saved ? "saved " : "cancel ") + id);
+        if (!current.offer || current.offer->id != id)
+            return false;
+        current.offer.reset();
+        return true;
+    }
     void dismissMissing() override
     {
         calls.push_back("dismissMissing");
@@ -774,6 +782,89 @@ TEST_CASE("The page knows that the app asks before closing, and gives it the ans
     CHECK(session.ask(R"({"op":"answerSaveQuestion"})")["error"]["code"].str() == "MissingField");
     CHECK(session.ask(R"({"op":"answerSaveQuestion","answer":"maybe"})")["error"]["code"].str() == "InvalidValue");
     CHECK(project.calls.size() == 4);
+}
+
+const ProjectControl::Offer offered{"o1", "Praia", "2026-12-26T00:40:00Z", "2026-12-24T22:05:00Z"};
+
+TEST_CASE("The page knows that the project to open has a newer copy, and the open one stays as it was",
+          "[project][version]")
+{
+    FakeRoom room;
+    FakeProject project;
+    Session session(&room);
+    session.services.project = &project;
+    const auto read = [&] {
+        auto now = parse(encodeRoom(session.services));
+        validate(now, definitions()["RoomStatus"]);
+        return now;
+    };
+    project.current = {"Fim de tarde", false, false};
+    const auto before = read();
+    CHECK_FALSE(before["project"].has("offer"));
+    project.current.offer = offered;
+    const auto asking = read();
+    CHECK(asking["revision"].number() > before["revision"].number());
+    // ui/room/connection.test.ts reads the same text. The name and `unsaved` are still those of the open project.
+    CHECK(encode(asking["project"]) ==
+          R"({"name":"Fim de tarde","offer":{"copiedAt":"2026-12-26T00:40:00Z","id":"o1","kind":"version",)"
+          R"("name":"Praia","savedAt":"2026-12-24T22:05:00Z"},"saving":false,"unsaved":false})");
+    // The same offer is not news, but the one of another project is.
+    CHECK(read()["revision"].number() == asking["revision"].number());
+    project.current.offer->id = "o2";
+    CHECK(read()["revision"].number() > asking["revision"].number());
+    project.current.offer.reset();
+    CHECK(encode(read()["project"]) == encode(before["project"]));
+}
+
+TEST_CASE("The person chooses which version to open, and the open project does not change by it", "[project][version]")
+{
+    const auto request = [](const std::string &answer, const std::string &id = "o1") {
+        return R"({"op":"answerProjectOffer","id":")" + id + R"(","answer":")" + answer + R"("})";
+    };
+    FakeRoom room;
+    FakeProject project;
+    Session session(&room);
+    // Something to undo and something to redo, for the answer to leave alone.
+    for (const auto *name : {"One", "Two"})
+        REQUIRE(session.bus.execute(AddTrackCommand{generateId(), name}).ok);
+    REQUIRE(session.bus.undo().ok);
+    const auto revision = session.bus.revision();
+    const auto before = session.bus.snapshot();
+    refused(session.ask(request("copy")), "Unavailable", "Não dá para abrir projetos agora.");
+
+    session.services.project = &project;
+    project.current = {"Fim de tarde", false, false};
+    for (const std::string answer : {"copy", "saved", "cancel"})
+    {
+        INFO(answer);
+        project.calls.clear();
+        project.current.offer = offered;
+        const auto response = session.ask(request(answer));
+        CHECK(project.calls == std::vector{answer + " o1"});
+        // The question leaves the page at once. How the opening ended is in the answer to openProject.
+        REQUIRE(response["ok"].boolean());
+        CHECK_FALSE(response.has("cancelled"));
+        CHECK(encode(response["room"]["project"]) == R"({"name":"Fim de tarde","saving":false,"unsaved":false})");
+    }
+
+    // A second click arrives after another project was offered, and decides nothing about it.
+    project.current.offer = offered;
+    project.current.offer->id = "o2";
+    const auto late = session.ask(request("copy"));
+    REQUIRE(late["ok"].boolean());
+    CHECK(late["cancelled"].boolean());
+    CHECK(project.current.offer.has_value());
+
+    project.calls.clear();
+    CHECK(session.ask(request("maybe"))["error"]["code"].str() == "InvalidValue");
+    CHECK(session.ask(R"({"op":"answerProjectOffer","answer":"copy"})")["error"]["code"].str() == "MissingField");
+    CHECK(session.ask(R"({"op":"answerProjectOffer","id":"o2"})")["error"]["code"].str() == "MissingField");
+    CHECK(project.calls.empty());
+    CHECK(room.calls.empty());
+    CHECK(session.bus.revision() == revision);
+    CHECK(session.bus.snapshot() == before);
+    CHECK(session.bus.canUndo());
+    CHECK(session.bus.canRedo());
 }
 
 TEST_CASE("The page asks for another project, and hears how it ended", "[project]")
