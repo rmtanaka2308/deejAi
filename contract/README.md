@@ -425,6 +425,18 @@ Antes de fechar ou de trocar de projeto com algo não salvo, o app pergunta. Enq
 - **`discard`** segue sem salvar, e **`cancel`** fica, com `cancelled: true` na resposta.
 - A pergunta sai do estado assim que é respondida. Uma resposta atrasada, sem pergunta aberta, vale como `cancel`.
 
+Se o projeto a abrir tem uma cópia automática mais nova que a versão salva, `openProject` espera a pessoa escolher, sempre depois da pergunta de salvar e com a música ainda tocando. Enquanto isso, `project` traz `offer`:
+
+```json
+{"offer":{"id":"…","kind":"version","name":"Praia","copiedAt":"2026-12-26T00:40:00Z","savedAt":"2026-12-24T22:05:00Z"}}
+```
+
+- `name` é o projeto que vai abrir. O `name` de fora ainda é o do aberto. As datas são em UTC, e a página as mostra no fuso da pessoa.
+- A resposta é `{"op":"answerProjectOffer","id":"…","answer":"copy"}`, com `copy`, `saved` ou `cancel`. Ela volta na hora, com `room`, e a resposta do `openProject` diz como a abertura terminou. Com um `id` que já não vale, nada muda e volta `cancelled: true`, para um clique duplo não decidir sobre outro projeto.
+- **`copy`** abre a cópia como alteração não salva. **`saved`** abre a versão salva, e a pergunta volta na próxima abertura até a pessoa salvar. Nenhum arquivo é apagado. A cópia já foi lida e conferida antes da pergunta, então ela abre mesmo que o arquivo suma até o clique.
+- Se algo mudar no projeto aberto durante a escolha, a pergunta de salvar volta antes da troca. Fechar o app toma o lugar da escolha.
+- Uma cópia estragada ou de outro projeto não é oferecida. A de uma mixagem que a pessoa não quis salvar também não, mas só depois que essa mixagem sai de fato: se ela cancelar a escolha, a cópia ainda vale.
+
 Se a página não mostrar a pergunta, um segundo X abre a mesma pergunta em uma janela do sistema. Para saber se ela está na tela, o app procura `role="alertdialog"` na página.
 
 Quem salva e troca é `ProjectControl` (`BridgeServices::project`). No app é o `ProjectSaver`, que também faz a cópia automática e decide quando perguntar (`leave`). Depois de uma troca, quem monta o projeto novo chama `projectReplaced`, para a ponte responder a quem ainda esperava.

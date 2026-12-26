@@ -2677,6 +2677,81 @@ TEST_CASE("The person opens the automatic copy or the saved version, and loses n
     CHECK(session.saver->state() == ProjectState{"Outra", false, false});
 }
 
+TEST_CASE("Without a good copy that is newer, the saved version opens and nobody asks", "[open][version]")
+{
+    const bool isDamaged = GENERATE(true, false);
+    CAPTURE(isDamaged);
+    Changing session;
+    const auto versions = session.saveAnotherWithNewerCopy("Outra");
+    if (isDamaged)
+    {
+        const auto when = versions.copyFile.getLastModificationTime();
+        REQUIRE(versions.copyFile.replaceWithText(versions.copyText.substring(0, 200), false, false, "\n"));
+        REQUIRE(versions.copyFile.setLastModificationTime(when));
+    }
+    else
+        REQUIRE(versions.copyFile.setLastModificationTime(versions.savedFile.getLastModificationTime() -
+                                                          juce::RelativeTime::hours(1)));
+    const auto files = session.filesIn("Outra");
+    const auto text = versions.copyFile.loadFileAsString();
+    session.toOpen = toPath(session.child("Outra"));
+    const auto opened = session.endOf(session.request("openProject"));
+    INFO(encode(opened));
+    REQUIRE(opened["ok"].boolean());
+    CHECK(session.bus().snapshot() == versions.saved);
+    CHECK(session.saver->state() == ProjectState{"Outra", false, false});
+    CHECK(session.filesIn("Outra") == files);
+    CHECK(versions.copyFile.loadFileAsString() == text);
+}
+
+TEST_CASE("The copy that was offered opens even if its file is lost before the click", "[open][version]")
+{
+    const bool isDeleted = GENERATE(true, false);
+    CAPTURE(isDeleted);
+    Changing session;
+    const auto versions = session.saveAnotherWithNewerCopy("Outra");
+    session.add("a.wav", 60 * rate);
+    session.waitForSongs(1);
+    session.finishJobs();
+    session.playFrom(1);
+    const auto mix = session.bus().snapshot();
+    session.toOpen = toPath(session.child("Outra"));
+    const auto opening = session.openUntilOffer();
+    REQUIRE((isDeleted ? versions.copyFile.deleteFile() : versions.copyFile.replaceWithText("{")));
+    const auto files = session.filesIn("Outra");
+    CHECK(session.heardOnly(levelA));
+    CHECK(session.bus().snapshot() == mix);
+
+    // The app already read and checked it, so the person gets what they chose instead of a refusal.
+    session.chooseVersion("copy");
+    REQUIRE(session.endOf(opening)["ok"].boolean());
+    CHECK(session.bus().snapshot() == versions.copy);
+    CHECK(session.saver->state() == ProjectState{"Outra", true, false});
+    CHECK(session.filesIn("Outra") == files);
+    CHECK(versions.savedFile.loadFileAsString() == versions.savedText);
+    REQUIRE(session.save("saveProject")["ok"].boolean());
+    session.requireOpensAgain("Outra");
+}
+
+TEST_CASE("What changes while the person chooses a version is asked about before the projects change",
+          "[open][version]")
+{
+    Changing session;
+    const auto versions = session.saveAnotherWithNewerCopy("Outra");
+    session.add("a.wav");
+    session.waitForSongs(1);
+    session.finishJobs();
+    session.toOpen = toPath(session.child("Outra"));
+    const auto opening = session.openUntilOffer();
+    REQUIRE(session.bus().execute(AddTrackCommand{generateId(), "Voz"}).ok);
+    session.chooseVersion("copy");
+    CHECK(opening->empty());
+    REQUIRE(session.asking());
+    REQUIRE(session.answer("discard")["ok"].boolean());
+    REQUIRE(session.endOf(opening)["ok"].boolean());
+    CHECK(session.bus().snapshot() == versions.copy);
+}
+
 TEST_CASE("Giving up on the choice of a version keeps the open mix, also what the person said not to save",
           "[open][version]")
 {

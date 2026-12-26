@@ -142,10 +142,14 @@ class ProjectSession
     static const std::optional<BackupInfo> &newerBackupOf(const Loaded &project);
     // The second step happens at once, and what was not saved is lost. bus() is destroyed, so nobody may still refer to
     // it. Fails only while notifying observers or while another operation that switches projects or folders is pending,
-    // and then nothing changed. Each loaded project serves once.
+    // and then nothing changed. Each loaded project serves once. The copies of what is lost are declined, as in
+    // declineCopies().
     OperationResult replaceProject(Loaded &project, OpenVersion version = OpenVersion::Saved);
     // The same with an empty project that was never saved, which still needs a setUnsavedFolder().
     OperationResult startNewProject();
+    // The person let go of what is not saved, so its automatic copies are not offered when the project opens again.
+    // They stay on the disk. Does nothing when all is saved. Whoever closes the app calls this first.
+    void declineCopies();
 
     void saveProjectAsync(OperationCallback callback = {}, ExternalChangePolicy policy = ExternalChangePolicy::Refuse);
     void saveProjectAsAsync(const std::filesystem::path &targetDir, OperationCallback callback = {});

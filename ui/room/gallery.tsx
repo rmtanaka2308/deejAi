@@ -11,6 +11,7 @@ import type { ChatState } from '../chat/state'
 import { Button } from '../components/Button'
 import { ChatDock } from '../components/ChatDock'
 import { SaveQuestion } from '../components/SaveQuestion'
+import { VersionQuestion } from '../components/VersionQuestion'
 import type { ChatOperation } from '../contract.generated'
 import { Room } from './Room'
 import { preview } from './rules'
@@ -62,6 +63,7 @@ function look(state: RoomState, action: RoomAction): Partial<RoomState> | undefi
     case 'seek': return playback && { playback: { ...playback, position: action.seconds } }
     case 'setOutputVolume': return { output: { volumeDb: action.volumeDb, muted: action.muted } }
     case 'dismissNotice': return { notices: notices.filter(n => n.id !== action.noticeId) }
+    case 'answerProjectOffer': return { project: state.project && { ...state.project, offer: undefined } }
     case 'cancelTransition': return { editor: undefined }
     case 'editTransition': {
       const place = queue.findIndex(s => s.id === action.songId)
@@ -137,6 +139,7 @@ function Gallery() {
       setLast(answer)
       setAsking(false)
     }} />
+    <VersionQuestion project={state.project} act={act} />
   </>
 }
 

@@ -1257,6 +1257,9 @@ struct ProjectSession::Impl
     std::optional<std::uint64_t> lastAutosavedRevision;
     std::optional<SteadyTimePoint> dirtySince;
     std::optional<SystemTimePoint> lastAutosaveTimestamp;
+    // The newest copy with something of what is open: the one that was opened, or the last one that was made. Not one
+    // that the person passed over to open the saved version, because that one is offered until they save.
+    std::optional<std::string> ownCopy;
     bool exclusiveOpInFlight = false;
     bool autosaveInFlight = false;
 
@@ -1414,6 +1417,7 @@ struct ProjectSession::Impl
         lastAutosavedRevision = newAutosavedRevision;
         dirtySince.reset();
         lastAutosaveError.reset();
+        ownCopy.reset();
         missingMedia = std::move(newMissingMedia);
         newerBackup = std::move(newNewerBackup);
 
@@ -1440,9 +1444,27 @@ struct ProjectSession::Impl
         const auto rev = newBus->revision();
         const auto saved = (dir && !markUnsaved) ? std::optional(rev) : std::nullopt;
         const auto autosaved = dir ? std::optional(rev) : std::nullopt;
+        declineCopies();
         // What is still being written of the old project ends in its own folder, which stays locked until then.
         folders = std::make_shared<FolderBinding>(FolderBinding{folders->canLock, std::move(folder), {}});
         installNewBus(std::move(newBus), std::move(dir), saved, autosaved, std::move(missing), std::move(backup));
+    }
+
+    void declineCopies()
+    {
+        if (!projectDir || !ownCopy || savedRevision == bus->revision())
+            return;
+        // After a copy that is still being written, and before anybody opens this folder again. If it fails, the copy
+        // is offered once more, and nothing is lost.
+        worker.enqueue([folders = folders, backupsDir = *projectDir / utf8ToPath(kBackupsDirName), copy = *ownCopy] {
+            try
+            {
+                (void)writeDeclinedAutosave(backupsDir, copy);
+            }
+            catch (...)
+            {
+            }
+        });
     }
 
     // Static helper so worker-thread lambdas never capture ProjectSession* or
@@ -1961,6 +1983,7 @@ OperationResult ProjectSession::replaceProject(Loaded &project, OpenVersion vers
     {
         impl_->replace(std::move(backupValidated->validated), project.dir, std::move(project.folder),
                        std::move(payload.newerBackupMissingMedia), std::nullopt, true);
+        impl_->ownCopy = std::move(backupValidated->info.fileName);
     }
     else
     {
@@ -1994,6 +2017,11 @@ OperationResult ProjectSession::startNewProject()
         impl_->replace(CommandBus::validateSnapshotForLoad(CommandBus().snapshot()).validated.value(), std::nullopt, {},
                        {}, std::nullopt);
     return can;
+}
+
+void ProjectSession::declineCopies()
+{
+    impl_->declineCopies();
 }
 
 void ProjectSession::openBackupAsync(const std::filesystem::path &backupPath, OpenCallback callback)
@@ -2294,6 +2322,7 @@ bool ProjectSession::pollAutosave()
     auto dispatcher = impl_->options.dispatcher;
 
     impl_->autosaveInFlight = true;
+    impl_->ownCopy = fileName;
     // Advance reference time so a failure retries after the next interval rather
     // than spinning tightly on every poll.
     impl_->dirtySince = nowSteady;

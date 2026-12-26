@@ -582,6 +582,12 @@ Object roomObject(BridgeServices &services)
             known.emplace("missing", Array(project->missing.begin(), project->missing.end()));
         if (project->allMissing)
             known.emplace("allMissing", true);
+        if (const auto &offer = project->offer)
+            known.emplace("offer", Object{{"id", offer->id},
+                                          {"kind", "version"},
+                                          {"name", offer->name},
+                                          {"copiedAt", offer->copiedAt},
+                                          {"savedAt", offer->savedAt}});
         result.emplace("project", std::move(known));
     }
     if (output)
@@ -614,6 +620,7 @@ constexpr auto noRoom = "O motor de som não abriu. Reinicie o deejAi e tente de
 constexpr auto noSongChooser = "Não dá para escolher músicas agora.";
 constexpr auto noVolume = "Não dá para mudar o volume agora.";
 constexpr auto noProject = "Não dá para salvar agora.";
+constexpr auto noOpening = "Não dá para abrir projetos agora.";
 constexpr auto noWarning = "Não dá para dispensar o aviso agora.";
 constexpr auto noChat = "O chat com a IA não está disponível agora.";
 Error unavailable(const char *message)
@@ -1052,6 +1059,30 @@ void chooseSongs(CommandBus &bus, BridgeServices &services, BridgeServices::Song
             throw Error{codeName(ErrorCode::InternalError), "action", noSongChooser};
     }
 }
+// Returns false when the request is not this one. How the opening ended is in the answer to openProject.
+bool answerOffer(CommandBus &bus, BridgeServices &services, const Json &request,
+                 const std::function<void(std::string)> &reply)
+{
+    if (request["op"].str() != "answerProjectOffer")
+        return false;
+    if (services.project == nullptr)
+        throw unavailable(noOpening);
+    services.picker->bus = &bus;
+    using Version = ProjectControl::Version;
+    const auto &answer = request["answer"].str();
+    const bool answered = services.project->answerOffer(request["id"].str(), answer == "copy"    ? Version::Copy
+                                                                             : answer == "saved" ? Version::Saved
+                                                                                                 : Version::Cancel);
+    // With the music stopped, the other project is already there and `bus` is gone.
+    auto response = state(*services.picker->bus);
+    if (!answered)
+        response.emplace("cancelled", true);
+    else if (services.room != nullptr)
+        response.emplace("room", roomObject(services));
+    response.emplace("ok", true);
+    reply(encode(std::move(response)));
+    return true;
+}
 // Returns false when the request is not about the project as something that the person keeps.
 bool saveProject(CommandBus &bus, BridgeServices &services, const Json &request,
                  const std::function<void(std::string)> &reply)
@@ -1132,7 +1163,7 @@ void handleRequest(CommandBus &bus, std::string_view text, BridgeServices &servi
             openPicker(bus, services, reply);
             return;
         }
-        if (saveProject(bus, services, request, reply))
+        if (answerOffer(bus, services, request, reply) || saveProject(bus, services, request, reply))
             return;
         if (const auto source = songSource(request))
         {
