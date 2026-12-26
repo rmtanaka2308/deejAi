@@ -124,6 +124,7 @@ start "Limpeza do cache do vcpkg" bash scripts/prune-vcpkg-cache.test.sh
 start "Divisão dos testes na CI" bash scripts/ci-tests.test.sh
 start "TypeScript da interface" npm --prefix ui exec tsc -- --noEmit -p ui
 start "TypeScript da ponte" npm --prefix ui exec tsc -- --noEmit -p bridge
+start "Reuso da CI na develop" bash scripts/ci-tested-tree.test.sh
 collect
 # Alone, because its tests have time limits and the checks above would take the processor from them.
 start "Ponte de agentes (aceite)" node --test bridge/tests/acceptance.test.ts bridge/tests/errors.test.ts

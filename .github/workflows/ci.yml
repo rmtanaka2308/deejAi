@@ -21,12 +21,17 @@ concurrency:
 jobs:
   # Only skips the build when every changed file is documentation, or when the project owner put the
   # `sem-build` label on the pull request (only in the run the label itself starts). Anything uncertain builds.
-  # Develop applies the same documentation rule after a merge, but ignores the label.
+  # Develop applies the same documentation rule after a merge, but ignores the label. It also skips when the pull
+  # request already passed with exactly these files (scripts/ci-tested-tree.sh).
   changes:
     name: changes
     runs-on: ubuntu-24.04
     timeout-minutes: 5
+    permissions:
+      contents: read
+      actions: read
     outputs:
+      tree: ${{ steps.detect.outputs.tree }}
       code: ${{ steps.detect.outputs.code }}
     steps:
       - name: Checkout repository
@@ -39,6 +44,7 @@ jobs:
         id: detect
         shell: bash
         env:
+          GH_TOKEN: ${{ github.token }}
           # Updating a pull request also sends `before` (its previous head), which says nothing about develop.
           PUSH_BEFORE: ${{ github.event_name == 'push' && github.event.before || '' }}
           # Only the run started by adding the label skips. A later commit (synchronize) builds even if the
@@ -70,7 +76,13 @@ jobs:
             echo "Label sem-build: skipping the build on this pull request; develop builds after the merge."
             code=false
           fi
+          # Only when the push has a single commit, because `base` is the commit before that one.
+          if [ "$code" = "true" ] && [ -n "$PUSH_BEFORE" ] && [ "$PUSH_BEFORE" = "$base" ] \
+            && [ "$(scripts/ci-tested-tree.sh "$base")" = "tested=true" ]; then
+            code=false
+          fi
           echo "code=$code" | tee -a "$GITHUB_OUTPUT"
+          echo "tree=$(git rev-parse 'HEAD^{tree}')" >> "$GITHUB_OUTPUT"
 
   format:
     name: format
@@ -478,3 +490,20 @@ jobs:
           if [ "$CODE" = "false" ]; then expected=skipped; fi
           test "$WINDOWS_RESULT" = "$expected"
           test "$LINUX_RESULT" = "$expected"
+
+      # Only here, after the checks above, so its existence means that everything passed.
+      - name: Record the tested files
+        if: ${{ github.event_name == 'pull_request' && needs.changes.outputs.code == 'true' }}
+        shell: bash
+        run: echo "$GITHUB_SHA" > "$RUNNER_TEMP/tested-tree"
+
+      - name: Save the record of the tested files
+        if: ${{ github.event_name == 'pull_request' && needs.changes.outputs.code == 'true' }}
+        # Without it, develop only runs everything again.
+        continue-on-error: true
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: tested-tree-${{ needs.changes.outputs.tree }}
+          path: ${{ runner.temp }}/tested-tree
+          retention-days: 14
+          overwrite: true
