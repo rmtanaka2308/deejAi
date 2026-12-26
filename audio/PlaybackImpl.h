@@ -103,6 +103,8 @@ struct PlaybackEngine::Impl
     std::map<SongAtSpeed, Source> planStretched(const ProjectSnapshot &) const;
     // Returns the readers of all the files that are ready.
     [[nodiscard]] OpenReaders commitStretched(std::map<SongAtSpeed, Source> &&);
+    // Returns the readers of the original files used by clips at speed 1.0.
+    [[nodiscard]] OpenReaders holdOriginals(const ProjectSnapshot &);
     tracktion::AudioFileCache::Reader::Ptr map(const juce::File &);
     void buildGraphFor(std::int64_t sample);
     const Source &sourceOf(const Clip &) const;
