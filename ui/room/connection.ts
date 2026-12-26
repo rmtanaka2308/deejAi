@@ -59,7 +59,8 @@ function toRequest(action: RoomAction): Request | undefined {
     case 'answerSaveQuestion': return { op: action.type, answer: action.answer }
     case 'answerProjectOffer': return { op: action.type, id: action.id, answer: action.answer }
     case 'play': case 'pause': case 'next': case 'playSong': case 'addSongs': case 'addFolder': case 'addDragged':
-    case 'moveSong': case 'removeSong': case 'retryNotice': case 'dismissNotice': {
+    case 'moveSong': case 'removeSong': case 'retryNotice': case 'dismissNotice':
+    case 'acceptSuggestion': case 'dismissSuggestion': case 'setSuggestions': {
       const { type, ...rest } = action
       return { op: 'room', action: { kind: type, ...rest } as RoomOperation }
     }
@@ -89,16 +90,21 @@ export function createRoom(transport: Transport) {
   /** The volume that the person chose last, until the engine answers about it. A drag chooses many. */
   let volume: RoomState['output']
   let sendingVolume = false
+  /** The suggestion that the person answered, until the engine does. A second answer would be refused for nothing. */
+  let answering: string | undefined
 
   function draw() {
     if (!active || !status && !refusal) return
-    const { project, blocked, playback, played, queue, notices, automaticOrder, output }: Omit<RoomStatus, 'revision'> =
-      status ?? { blocked: {}, queue: [], notices: [] }
+    const {
+      project, blocked, playback, played, queue, notices, automaticOrder, suggestionsOn, suggestion, output,
+    }: Omit<RoomStatus, 'revision'> = status ?? { blocked: {}, queue: [], notices: [] }
     const next: RoomState = { blocked, queue, notices: refusal ? [...notices, refusal] : notices }
     if (project) next.project = project
     if (playback) next.playback = place(playback, sampleRate, sound)
     if (played) next.played = played
     if (automaticOrder) next.automaticOrder = true
+    if (suggestionsOn !== undefined) next.suggestionsOn = suggestionsOn
+    if (suggestion) next.suggestion = suggestion
     if (output) next.output = volume ?? output
     if (drags) next.dropping = true
     const last = state
@@ -229,6 +235,11 @@ export function createRoom(transport: Transport) {
     }
     const request = toRequest(action)
     if (!request) return
+    const answer = action.type === 'acceptSuggestion' || action.type === 'dismissSuggestion' ? action.suggestionId : undefined
+    if (answer !== undefined) {
+      if (answer === answering) return
+      answering = answer
+    }
     const drag = Number(action.type === 'addDragged')
     drags += drag
     refusal = undefined
@@ -236,6 +247,7 @@ export function createRoom(transport: Transport) {
     let response: Response | undefined
     try { response = await client.ask(request) } catch { /* Told below. */ }
     drags -= drag
+    if (answer === answering) answering = undefined
     if (!response) refuse('InternalError')
     else if (!response.ok) {
       const { code, message } = response.error

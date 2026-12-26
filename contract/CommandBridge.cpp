@@ -598,6 +598,15 @@ Object roomObject(BridgeServices &services)
         result.emplace("played", std::move(played));
     if (sent.automaticOrder)
         result.emplace("automaticOrder", true);
+    result.emplace("suggestionsOn", sent.suggestionsOn);
+    if (const auto &suggestion = sent.suggestion)
+        result.emplace("suggestion",
+                       Object{{"id", suggestion->id},
+                              {"song", encodeSong(suggestion->song)},
+                              {"transition", Object{{"type", transitionTypeName(suggestion->transition.type)},
+                                                    {"beats", suggestion->transition.beats},
+                                                    {"seconds", suggestion->transition.seconds}}},
+                              {"reason", suggestion->reason}});
     if (const auto &playback = sent.playback)
     {
         Object playing{{"state", transportState(playback->state)},
@@ -680,6 +689,12 @@ bool dispatchRoom(BridgeServices &services, const Json &request, Object &respons
             room.retryNotice(action["noticeId"].str());
         else if (kind == "dismissNotice")
             room.dismissNotice(action["noticeId"].str());
+        else if (kind == "acceptSuggestion")
+            error = room.acceptSuggestion(action["suggestionId"].str());
+        else if (kind == "dismissSuggestion")
+            room.dismissSuggestion(action["suggestionId"].str());
+        else if (kind == "setSuggestions")
+            room.setSuggestions(action["on"].boolean());
         else
             throw std::logic_error("Missing room handler");
         if (error)

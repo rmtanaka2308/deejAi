@@ -342,6 +342,9 @@ O C++ monta a mixagem da Sala e manda o estado pronto para desenhar ([ADR 0010](
 | `moveSong` | Muda uma música de lugar na fila | `songId` e `afterId`, a música que fica logo antes dela. Sem `afterId`, ela vira a próxima |
 | `removeSong` | Tira uma música da fila | `songId` |
 | `retryNotice`, `dismissNotice` | Tenta de novo o que o aviso conta, ou fecha o aviso | `noticeId` |
+| `acceptSuggestion` | A música sugerida vira a próxima, em um passo do desfazer | `suggestionId` |
+| `dismissSuggestion` | Tira a sugestão. Não vem outra até a próxima música começar | `suggestionId` |
+| `setSuggestions` | Liga ou desliga as sugestões até fechar o app | `on` |
 
 `readRoom` devolve o estado em `room`. Toda ação aceita também o devolve, já mudado. O evento `roomChanged` leva o mesmo objeto inteiro a cada mudança. Neste exemplo, uma música já tocou, outra dá lugar à seguinte e uma quarta está sendo lida:
 
@@ -360,7 +363,8 @@ O C++ monta a mixagem da Sala e manda o estado pronto para desenhar ([ADR 0010](
    {"id":"s5","name":"farol.wav","ready":false,"playBlocked":"Esta música ainda está sendo lida."}],
  "notices":[
    {"id":"n1","tone":"error","text":"Farol.wav não abriu.","actions":["retry","dismiss"]},
-   {"id":"n2","tone":"warning","text":"3 músicas não couberam na fila.","actions":["dismiss"]}]}
+   {"id":"n2","tone":"warning","text":"3 músicas não couberam na fila.","actions":["dismiss"]}],
+ "suggestionsOn":true}
 ```
 
 - `id` é do lugar na fila, não do arquivo, que pode estar nela duas vezes. `seconds` e `bpm` faltam enquanto o app ainda não os conhece.
@@ -370,6 +374,8 @@ O C++ monta a mixagem da Sala e manda o estado pronto para desenhar ([ADR 0010](
 - `sound` diz o que se ouve de cada uma das duas, para desenhar junto com o som: que parte do arquivo e com que força. Veja [O que se ouve de cada música](#o-que-se-ouve-de-cada-música).
 - `played` traz as músicas que vieram antes de `playback.song`, na ordem em que tocaram: a última da lista é a mais recente. Falta enquanto nenhuma tocou. Durante a troca, a que está saindo ainda não entra.
 - `automaticOrder` vem como `true` quando o app escolhe a ordem da fila, e a tela mostra “Ordem automática” ao lado do título dela. Sem ele, as músicas ficam na ordem em que chegaram. A música que a pessoa mudou de lugar fica onde foi posta, mas o estado não diz quais são, porque a tela não mostra nenhum sinal nelas.
+- `suggestionsOn` diz se o app sugere a próxima música a quem arruma a fila à mão. Começa ligado, e desligar vale até fechar o app.
+- `suggestion` é essa sugestão, e falta assim que deixa de valer: `{"id":"g1","song":{"id":"s3","name":"Lume"},"transition":{"type":"bassSwap","beats":32,"seconds":16},"reason":"Mesma velocidade."}`. `id` é da sugestão, e não da música, que já está na fila. `transition` é só para ler: `beats` conta as batidas em que as duas soam juntas, e `seconds`, a passagem inteira. Nada muda no projeto até a pessoa aceitar. Aceitar uma que já venceu é recusado com “Esta sugestão não vale mais.”, e dispensar uma antiga não faz nada. As três ações são só da pessoa: a IA não tem ferramenta para elas.
 - `output` traz o volume do app, como em `{"output":{"volumeDb":-5.81,"muted":false}}`, e falta quando o app não sabe mudá-lo. Veja [Volume do app](#volume-do-app).
 - `reading` só aparece na música cujo arquivo está sendo lido agora, uma por vez. `progress` vai de 0 a 1 e falta (`"reading":{}`) enquanto não dá para saber quanto falta. Com `ready: false` e sem `reading`, a música espera a vez.
 - **Como trocar:** com `cut`, a música atual para na hora e a outra começa do primeiro som dela, na velocidade original. Com `transition`, as duas tocam juntas a partir do próximo compasso, daqui a 2 a 4 segundos. Sem batida confiável, ou sem o arquivo na velocidade certa a tempo, a troca é a de 3 segundos. Antes de a primeira música tocar, as duas formas começam a escolhida na hora.
