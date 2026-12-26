@@ -14,7 +14,7 @@ cd "$(dirname "$0")/.."
 
 fast_only=false
 # Read by build.cmd. Cleared first so a leftover value never shrinks a full run.
-unset DEEJAI_TEST_FILTER
+unset DEEJAI_TEST_FILTER DEEJAI_TEST_EXCLUDE
 case "${1:-}" in
   "") ;;
   --so)
@@ -121,6 +121,7 @@ else
 fi
 start "Tipos gerados dos comandos" check_contract
 start "Limpeza do cache do vcpkg" bash scripts/prune-vcpkg-cache.test.sh
+start "Divisão dos testes na CI" bash scripts/ci-tests.test.sh
 start "TypeScript da interface" npm --prefix ui exec tsc -- --noEmit -p ui
 start "TypeScript da ponte" npm --prefix ui exec tsc -- --noEmit -p bridge
 collect
