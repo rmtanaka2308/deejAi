@@ -678,6 +678,8 @@ bool dispatchRoom(BridgeServices &services, const Json &request, Object &respons
             error = room.pause();
         else if (kind == "next")
             error = room.next(change);
+        else if (kind == "previous")
+            error = room.previous();
         else if (kind == "playSong")
             error = room.playSong(action["songId"].str(), change);
         else if (kind == "moveSong")

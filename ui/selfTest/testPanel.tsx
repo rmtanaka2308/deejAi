@@ -40,13 +40,15 @@ export async function testPanel(expect: Expect) {
   for (const name of ['Aleatório', 'Repetir'])
     expect(!button(screen.player, name), `there is no ${name} button before it works`, 'one')
 
-  // Going back to the start, and what is written then.
-  screen.asked()
-  button(screen.player, 'Voltar ao começo')!.click()
-  await pass(0)
-  const asked = screen.asked()
-  expect(asked.length === 1 && asked[0].type === 'seek' && asked[0].seconds === 0 && !!withText(screen.player, '00:00'),
-    'Voltar ao começo goes to the start of the song', asked)
+  // Going back, also while the songs change. The engine chooses the song.
+  for (const [when, state] of [['while a song plays', { playback }], ['during a change', scenes.mixing.state]] as const) {
+    screen.show(state)
+    screen.asked()
+    button(screen.player, 'Voltar ao começo')!.click()
+    await pass(0)
+    const asked = screen.asked()
+    expect(asked.length === 1 && asked[0].type === 'previous', `${when}, Voltar ao começo asks to go back`, asked)
+  }
   function written(state: Partial<RoomState>, wanted: string) {
     screen.show(state)
     const words = document.createTreeWalker(screen.player, NodeFilter.SHOW_TEXT), found = []
@@ -56,12 +58,15 @@ export async function testPanel(expect: Expect) {
   }
   written({ playback }, 'Maré Nina Sul · 120 BPM A seguir Brisa · Lia Vale 02:24 04:00')
   written(scenes.mixing.state, 'Maré → Lume Nina Sul → Caio Luz 00:10 00:16')
-  for (const waits of [button(screen.player, 'Voltar ao começo')!, screen.player.querySelector('[role="slider"]')!]) {
+  for (const [what, element, wanted] of [
+    ['what Voltar ao começo is, because it does not wait', button(screen.player, 'Voltar ao começo')!, 'Voltar ao começo'],
+    ['why the bar waits', screen.player.querySelector('[role="slider"]')!, 'Espere a troca terminar para avançar ou voltar.'],
+  ] as const) {
     const tip = () => screen.place.querySelector<HTMLElement>('[role="tooltip"]:not([hidden])')?.innerText
-    waits.dispatchEvent(new PointerEvent('pointerover', { bubbles: true }))
+    element.dispatchEvent(new PointerEvent('pointerover', { bubbles: true }))
     await soon(() => !!tip())
-    expect(tip() === 'Espere a troca terminar para avançar ou voltar.', 'the pointer shows why the bar and Voltar ao começo wait', tip())
-    waits.dispatchEvent(new PointerEvent('pointerout', { bubbles: true }))
+    expect(tip() === wanted, `during a change, the pointer shows ${what}`, tip())
+    element.dispatchEvent(new PointerEvent('pointerout', { bubbles: true }))
   }
   screen.close()
 }

@@ -75,10 +75,9 @@ export function Player({ playback, queue, blocked, output, levels, coming, chang
     </div>
     {/* The big one stays in the middle, also when it is alone. */}
     <div className="controls">
-      {/* The song before this one comes with #211. */}
-      {started && <IconButton name="Voltar ao começo" icon={SkipBack} reasonId={waits && help}
-        blocked={waits ?? (started.state === 'stopped' ? 'Toque a música para poder voltar ao começo.' : undefined)}
-        onClick={() => act({ type: 'seek', songId: started.song.id, seconds: 0 })} />}
+      {started && <IconButton name="Voltar ao começo" icon={SkipBack}
+        blocked={started.state === 'stopped' ? 'Toque a música para poder voltar ao começo.' : undefined}
+        onClick={() => act({ type: 'previous' })} />}
       <IconButton name={verb} icon={action === 'play' ? Play : Pause} className="primary round" blocked={cannotPlay} reasonId={whyPlay}
         onClick={() => act({ type: action })} />
       {started && <ChangeButton name="Próxima" icon={SkipForward} blocked={blocked.next} coming={coming} change={change} />}

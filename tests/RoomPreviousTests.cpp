@@ -381,8 +381,13 @@ TEST_CASE("Previous gives up the change that Next asked for and that did not sta
     Sala sala;
     const auto planned = sala.placed();
     const auto plannedMix = sala.mix();
+    // With the sound paused at the very start, there is nothing before the point where Next is pressed.
+    const bool atStart = GENERATE(false, true);
+    INFO("at the start: " << atStart);
     sala.play();
-    sala.seek(rate);
+    if (atStart)
+        sala.pause();
+    sala.seek(atStart ? 0 : rate);
     REQUIRE_FALSE(sala.room->next(SongChange::Transition));
     REQUIRE(sala.placed()[0].end < planned[0].end);
 
