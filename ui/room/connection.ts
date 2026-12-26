@@ -58,7 +58,7 @@ function toRequest(action: RoomAction): Request | undefined {
       return { op: action.type }
     case 'answerSaveQuestion': return { op: action.type, answer: action.answer }
     case 'answerProjectOffer': return { op: action.type, id: action.id, answer: action.answer }
-    case 'play': case 'pause': case 'next': case 'playSong': case 'addSongs': case 'addFolder': case 'addDragged':
+    case 'play': case 'pause': case 'next': case 'previous': case 'playSong': case 'addSongs': case 'addFolder': case 'addDragged':
     case 'moveSong': case 'removeSong': case 'retryNotice': case 'dismissNotice':
     case 'acceptSuggestion': case 'dismissSuggestion': case 'setSuggestions': {
       const { type, ...rest } = action
@@ -256,7 +256,11 @@ export function createRoom(transport: Transport) {
         'dismissMissingSongs'].includes(request.op) || code === 'HistoryRefused'
       refuse(code, ready ? message : undefined)
     } else {
+      // A jump that the engine chose. It may be inside the same song, with the sound paused, and then nothing in the new
+      // state says that the position is another one.
+      if (action.type === 'previous') ++jumps
       receive(response.room)
+      if (action.type === 'previous') follow()
       draw()
     }
   }

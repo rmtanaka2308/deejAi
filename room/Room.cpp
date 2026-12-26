@@ -38,6 +38,9 @@ constexpr int kBuiltAtOnce = 5;
 // while (RF-31). The order is asked for a little sooner, so that it comes before that.
 constexpr double kNextStays = 30, kLastOrder = 31;
 
+// Up to this long after the start of a song, in seconds, Previous goes to the one before it. So a second click does.
+constexpr double kStillPrevious = 3;
+
 std::filesystem::path toPath(const std::string &utf8)
 {
     return std::u8string(utf8.begin(), utf8.end());
@@ -595,9 +598,11 @@ struct Room::Impl
     // automatic step. It fails during a drag, and then the next update tries again.
     // Only an update goes on with the changes left for later, so a request that is refused leaves the project as it
     // was.
-    bool follow(bool isUpdate = false)
+    // With `target`, the mix is the one for a jump to there that comes right after this.
+    bool follow(bool isUpdate = false, const std::optional<std::int64_t> &target = {})
     {
-        const auto when = moment();
+        // Nothing after the jump was heard yet, so all of it can change, as with the sound paused.
+        const auto when = target ? momentAt(*target, false, timeline().sampleRate) : moment();
         const auto settled = settledToFollow(when);
         // Not even the end of the last song, which an analysis would write again.
         if (isAsOpened && !isReading() && settled == timeline().songs.size())
@@ -1436,6 +1441,27 @@ struct Room::Impl
         return changeTo(timeline().songs[entering].entryId, how, entering, when);
     }
 
+    std::optional<CommandError> previous()
+    {
+        follow();
+        if (const auto reason = cannotPlay())
+            return refused(*reason);
+        const auto &mix = timeline();
+        const auto now = moment().now;
+        auto index = currentIndex(mix, now);
+        if (index > 0 && (changeEnd(mix, index, now) ||
+                          now - mix.songs[index].start <= std::llround(kStillPrevious * mix.sampleRate)))
+            --index;
+        const auto start = mix.songs[index].start;
+        // Next may have been pressed right at the start, and this is still before it.
+        if (auto &skip = memory[mix.songs[index].entryId].skip)
+            skip->at = std::max<std::int64_t>(skip->at, 1);
+        // A song that was cut gets its end again before the jump, because it may have been too short to do it after.
+        // During a drag this fails, and the next update tries again.
+        follow(false, start);
+        return transport.seek(start);
+    }
+
     // With `inCurrentStep`, the new place of the song belongs to the last step of the person, and is not one of its
     // own.
     std::optional<CommandError> playSong(const Id &song, SongChange how, bool inCurrentStep = false)
@@ -1771,6 +1797,10 @@ std::optional<CommandError> Room::pause()
 std::optional<CommandError> Room::next(SongChange change)
 {
     return impl_->skip(change);
+}
+std::optional<CommandError> Room::previous()
+{
+    return impl_->previous();
 }
 std::optional<CommandError> Room::playSong(const Id &song, SongChange change)
 {

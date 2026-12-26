@@ -516,6 +516,42 @@ it('jumps inside the song that plays, and only in it', async () => {
   expect(page.state.notices.map(({ text }) => text)).toContain('O motor de som não abriu. Reinicie o deejAi e tente de novo.')
 })
 
+it('goes back to a song also in a pause and while the songs change, and the bar follows', async () => {
+  const { playback, ...rest } = playing(1, 'paused')
+  // The song that leaves started at 10 s of the mix, and the change at 107 s.
+  const engine = openEngine({ ...rest, playback: { ...playback!,
+    mix: { to: { id: 'a', name: 'a' }, type: 'crossfade', startSample: 107 * rate, endSample: 110 * rate, sound } } })
+  engine.sample = 108 * rate
+  const page = openPage(engine)
+  await pass()
+  expect(page.state.playback!.position).toBe(98)
+  engine.answer = request => {
+    if (request.op !== 'room') return
+    engine.sample = 10 * rate
+    engine.room = playing(2, 'paused')
+    return undefined
+  }
+  engine.asked.length = 0
+  page.act({ type: 'previous' })
+  await pass()
+  expect(engine.asked[0]).toEqual({ op: 'room', action: { kind: 'previous' } })
+  expect(page.state.playback!.mix).toBeUndefined()
+  expect(page.state.playback!.position).toBe(0)
+
+  // At another point of the same song only the position changes, and the Sala has no new state to tell.
+  engine.sample = 15 * rate
+  engine.emit(playing(3, 'paused'))
+  await pass()
+  expect(page.state.playback!.position).toBe(5)
+  engine.answer = request => {
+    if (request.op === 'room') engine.sample = 10 * rate
+    return undefined
+  }
+  page.act({ type: 'previous' })
+  await pass()
+  expect(page.state.playback!.position).toBe(0)
+})
+
 it('shows the chosen point at once, and goes back when the engine refuses the jump', async () => {
   const engine = openEngine(playing(1))
   engine.sample = 12 * rate

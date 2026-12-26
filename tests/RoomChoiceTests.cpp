@@ -813,6 +813,35 @@ TEST_CASE("Next does not wait for the chosen transition, which is back before th
     CHECK(chosen.entry("b").chosenTransition == choice);
 }
 
+TEST_CASE("Previous after a cut brings back the chosen transition with the end of the song", "[room][choice]")
+{
+    Desk desk;
+    desk.add("a", 120);
+    desk.add("b", 124);
+    desk.add("c", 118);
+    desk.choose("b", Crossfade, 8);
+    desk.turns();
+    const auto planned = desk.songs();
+    const auto choice = desk.entry("b").chosenTransition;
+    REQUIRE(choice);
+    REQUIRE(changeInto(desk, "b") == std::optional(Record{Crossfade, 8}));
+    desk.playAt(5 * rate);
+    REQUIRE_FALSE(desk.room->next(SongChange::Cut));
+    REQUIRE(desk.songs()[0].end < 6 * rate);
+    desk.playAt(desk.songs()[1].start + rate);
+    CHECK(desk.entry("b").chosenTransition == choice);
+
+    REQUIRE_FALSE(desk.room->previous());
+    INFO(desk.mix());
+    CHECK(desk.clock.now.sample == 0);
+    CHECK(desk.clock.now.state == Transport::State::playing);
+    // Before the app looks at it again.
+    CHECK(desk.songs() == planned);
+    desk.turns();
+    CHECK(desk.songs() == planned);
+    CHECK(desk.entry("b").chosenTransition == choice);
+}
+
 TEST_CASE("One undo takes back the choice and the mix with it, and redo brings both again", "[room][choice]")
 {
     // What was chosen before, if anything, and what the person does now.

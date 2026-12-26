@@ -673,6 +673,11 @@ export type RoomNext = {
   change?: RoomSongChange
 }
 
+/** Goes back to the start of a song, playing or paused: the one that leaves during a change of songs, the one that plays after its first 3 seconds, and before that the one that played before it. */
+export type RoomPrevious = {
+  kind: "previous"
+}
+
 /** Plays a song of the queue right now. It goes to the front, and the ones that were before it come right after. Fails when `playBlocked` of the song says why. */
 export type RoomPlaySong = {
   kind: "playSong"
@@ -752,7 +757,7 @@ export type RoomSetSuggestions = {
 }
 
 /** What the person can do in the Sala, the mode that plays a queue of songs by itself. */
-export type RoomOperation = RoomPlay | RoomPause | RoomNext | RoomPlaySong | RoomAddSongs | RoomAddFolder | RoomAddDragged | RoomMoveSong | RoomRemoveSong | RoomRetryNotice | RoomDismissNotice | RoomAcceptSuggestion | RoomDismissSuggestion | RoomSetSuggestions
+export type RoomOperation = RoomPlay | RoomPause | RoomNext | RoomPrevious | RoomPlaySong | RoomAddSongs | RoomAddFolder | RoomAddDragged | RoomMoveSong | RoomRemoveSong | RoomRetryNotice | RoomDismissNotice | RoomAcceptSuggestion | RoomDismissSuggestion | RoomSetSuggestions
 
 /** Does something in the Sala and answers with its new state. */
 export type RoomRequest = {

@@ -397,6 +397,16 @@ std::vector<Tool> RoomTools::tools()
                                    });
                                    return impl->waiting();
                                }));
+    tools.push_back(impl->tool("play_previous",
+                               "Goes back to the start of a song, playing or paused: the one that leaves during a "
+                               "change, the one that plays after its first 3 s, and before that the one that played "
+                               "before it." +
+                                   waits + stays,
+                               inputOf("RoomPrevious"), [impl](Draft &, const Json &) {
+                                   impl->wait("Voltar ao começo",
+                                              [impl](bool) { return impl->services.room.previous(); });
+                                   return impl->waiting();
+                               }));
     tools.push_back(impl->tool("play_song",
                                "Plays a song of the queue. It goes to the front, and the ones that were before it come "
                                "right after. Without `change`, `transition`." +

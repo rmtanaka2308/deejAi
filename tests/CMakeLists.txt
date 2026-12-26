@@ -83,3 +83,12 @@ if(NOT CMAKE_BUILD_TYPE STREQUAL "Debug")
     add_test(NAME session.soak_short COMMAND soak_session_tests "[soak_short]")
     set_tests_properties(session.soak_short PROPERTIES TIMEOUT 420)
 endif()
+
+# Going back to the song before (#211). With the real engine, as room_tests.
+add_executable(room_previous_tests RoomPreviousTests.cpp)
+target_link_libraries(room_previous_tests PRIVATE room mix deejai_media audio deejai_tracktion Catch2::Catch2WithMain)
+# Apart, because each one renders the whole mix to compare with it, which takes long in Debug.
+foreach(case IN ITEMS previous previousChange previousPaused)
+    add_test(NAME session.room.${case} COMMAND room_previous_tests "[${case}]")
+    set_tests_properties(session.room.${case} PROPERTIES TIMEOUT 120)
+endforeach()

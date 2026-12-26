@@ -930,6 +930,15 @@
       "required": ["kind"],
       "additionalProperties": false
     },
+    "RoomPrevious": {
+      "type": "object",
+      "description": "Goes back to the start of a song, playing or paused: the one that leaves during a change of songs, the one that plays after its first 3 seconds, and before that the one that played before it.",
+      "properties": {
+        "kind": { "const": "previous" }
+      },
+      "required": ["kind"],
+      "additionalProperties": false
+    },
     "RoomPlaySong": {
       "type": "object",
       "description": "Plays a song of the queue right now. It goes to the front, and the ones that were before it come right after. Fails when `playBlocked` of the song says why.",
@@ -1046,6 +1055,7 @@
         { "$ref": "#/$defs/RoomPlay" },
         { "$ref": "#/$defs/RoomPause" },
         { "$ref": "#/$defs/RoomNext" },
+        { "$ref": "#/$defs/RoomPrevious" },
         { "$ref": "#/$defs/RoomPlaySong" },
         { "$ref": "#/$defs/RoomAddSongs" },
         { "$ref": "#/$defs/RoomAddFolder" },
