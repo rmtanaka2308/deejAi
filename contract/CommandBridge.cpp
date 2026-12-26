@@ -169,6 +169,8 @@ Command decode(const Json &c)
         return LinkQueueEntryCommand{c["entryId"].str(), c["mediaId"].str(), optionalId(c, "clipId")};
     if (kind == "set_queue_fixed")
         return SetQueueFixedCommand{c["entryId"].str(), c["fixed"].boolean()};
+    if (kind == "set_chosen_transition")
+        return SetChosenTransitionCommand{c["entryId"].str(), decodeChosenTransition(c)};
     if (kind == "set_project_tempo")
         return SetProjectTempoCommand{c["bpm"].number()};
     if (kind == "set_time_signature")

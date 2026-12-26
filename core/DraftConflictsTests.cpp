@@ -474,6 +474,22 @@ TEST_CASE("The transition chosen for a song conflicts like any other edit of its
         request.aiDoes({MoveInQueueCommand{bass.entry, vocals.entry}});
         CHECK(request.conflicts() == onBass);
     }
+    // Only the order changes, so both edits fit and the choice waits for the two songs to meet again.
+    SECTION("the person chose, and the AI moved the song, which already had its place fixed")
+    {
+        request.personDoes({SetQueueFixedCommand{bass.entry, true}});
+        request.origin = request.project.snapshot();
+        request.draft = CommandBus::fromSnapshot(request.origin).bus;
+        REQUIRE(request.draft);
+
+        request.personDoes({choose(TransitionType::Fade, 4)});
+        request.aiDoes({MoveInQueueCommand{bass.entry, vocals.entry}});
+        CHECK(request.conflicts().empty());
+        REQUIRE(request.project.executeGroup("AI", request.commands).ok);
+        const auto queue = request.project.snapshot().queue;
+        CHECK(queue.at(2).id == bass.entry);
+        CHECK(queue[2].chosenTransition == ChosenTransition{TransitionType::Fade, 4, drums.entry});
+    }
     SECTION("the person chose for one song, and the AI for another")
     {
         request.personDoes({choose(TransitionType::Fade, 4)});

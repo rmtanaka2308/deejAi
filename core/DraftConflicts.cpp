@@ -133,6 +133,9 @@ std::vector<Id> idsIn(const Command &command)
                 add(cmd.entryId);
             if constexpr (requires { cmd.afterId; })
                 add(cmd.afterId);
+            if constexpr (requires { cmd.chosenTransition; })
+                if (cmd.chosenTransition)
+                    add(cmd.chosenTransition->previousEntryId);
             // "<effect id>.<parameter>" when the curve is of an effect.
             if constexpr (requires { cmd.param; })
                 if (const auto dot = cmd.param.find('.'); dot != std::string::npos)
@@ -309,13 +312,15 @@ class Comparison
                 found({transition.id}, transition);
         });
         using Link = std::optional<Id>;
-        compare<std::string, bool, Link, Link>(ConflictKind::QueueEntry, [&](const auto &project, auto found) {
-            for (const auto &entry : project.queue)
-            {
-                const auto &linked = isLinkedByApp(entry) ? *find(origin_.queue, entry.id) : entry;
-                found({entry.id}, entry.fileName, entry.fixed, linked.mediaId, linked.clipId);
-            }
-        });
+        compare<std::string, bool, Link, Link, std::optional<ChosenTransition>>(
+            ConflictKind::QueueEntry, [&](const auto &project, auto found) {
+                for (const auto &entry : project.queue)
+                {
+                    const auto &linked = isLinkedByApp(entry) ? *find(origin_.queue, entry.id) : entry;
+                    found({entry.id}, entry.fileName, entry.fixed, linked.mediaId, linked.clipId,
+                          entry.chosenTransition);
+                }
+            });
     }
 
     static bool sameLink(const QueueEntry &a, const QueueEntry &b)

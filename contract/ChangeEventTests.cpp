@@ -236,7 +236,7 @@ struct Randomizer
         const auto db = -static_cast<double>(below(48));
         // The kinds after the last one create, because removals would soon leave
         // little to edit.
-        switch (below(std::variant_size_v<Command> + 13))
+        switch (below(std::variant_size_v<Command> + 14))
         {
         case 0:
         case 33:
@@ -307,6 +307,7 @@ struct Randomizer
         case 30:
             return RemoveFromQueueCommand{one(project.queue)};
         case 31:
+        case 46:
             return SetQueueFixedCommand{one(project.queue), below(2) == 0};
         case 32:
         case 37:
