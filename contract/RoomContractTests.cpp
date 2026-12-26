@@ -62,6 +62,10 @@ struct FakeRoom final : room::Control
     {
         return called(change == room::SongChange::Cut ? "next cut" : "next");
     }
+    std::optional<CommandError> previous() override
+    {
+        return called("previous");
+    }
     std::optional<CommandError> playSong(const Id &song, room::SongChange change) override
     {
         return called("playSong " + song + (change == room::SongChange::Cut ? " cut" : ""));
@@ -413,6 +417,7 @@ TEST_CASE("Each request reaches the Sala once and brings the new state, or the r
         {R"({"kind":"next"})", "next"},
         {R"({"kind":"next","change":"transition"})", "next"},
         {R"({"kind":"next","change":"cut"})", "next cut"},
+        {R"({"kind":"previous"})", "previous"},
         {R"({"kind":"playSong","songId":"a","change":"transition"})", "playSong a"},
         {R"({"kind":"playSong","songId":"a","change":"cut"})", "playSong a cut"},
         {R"({"kind":"moveSong","songId":"a","afterId":"b"})", "move a after b"},

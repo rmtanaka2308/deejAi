@@ -154,6 +154,8 @@ export type RoomAction =
   | { type: 'answerProjectOffer', id: string, answer: 'copy' | 'saved' | 'cancel' }
   | { type: 'undo' | 'redo' | 'play' | 'pause' }
   | { type: 'next', change: SongChange }
+  /** Back to the start of this song, or to the one before it. The engine chooses, because only it knows the exact moment. */
+  | { type: 'previous' }
   /** Any song of the queue. It goes to the front, and the ones that were before it come right after. */
   | { type: 'playSong', songId: string, change: SongChange }
   /** Goes to a point of the song that plays. Another one may have started since the person pressed the bar. */

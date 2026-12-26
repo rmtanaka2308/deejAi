@@ -65,8 +65,7 @@ it('shows under the pointer the name of each button of the player, or why it wai
   const waiting = 'Espere a troca terminar para avançar ou voltar.'
   const during: RoomState = { ...mixing.state, blocked: { next: 'A troca já começou.' } }
   const cases: [RoomState, string, string][] = [
-    [refused.state, next, 'A troca começa em instantes.'], [refused.state, 'Voltar ao começo', waiting],
-    [during, next, 'A troca já começou.'], [during, 'Voltar ao começo', waiting],
+    [refused.state, next, 'A troca começa em instantes.'], [during, next, 'A troca já começou.'],
   ]
   for (const [state, name, reason] of cases) {
     expect(tip(state, name)).toBe(reason)
@@ -77,19 +76,22 @@ it('shows under the pointer the name of each button of the player, or why it wai
   expect(show(playing.state).slider!.props['data-tip']).toBeUndefined()
 })
 
-it('goes back to the start of the song that plays, when the bar could go there too', () => {
+it('goes back to the start of the song, or to the one before it, also while the songs change', () => {
   const back = 'Voltar ao começo', { playback } = playing.state
   const at = (change: Partial<RoomState['playback']>): RoomState => ({ ...playing.state, playback: { ...playback!, ...change } })
-  const start = { type: 'seek', songId: 'mare', seconds: 0 }
-  expect(show(playing.state).click(back)).toEqual([start])
+  // Which one it is, the engine chooses.
+  const previous = { type: 'previous' }
+  for (const state of [playing.state, mixing.state, refused.state]) {
+    expect(show(state).button(back).props['data-tip']).toBe(back)
+    expect(show(state).click(back)).toEqual([previous])
+  }
   // The engine refuses Próxima in a pause and in the last song, and neither matters here.
   for (const next of ['Toque a música para poder ir para a próxima.', 'Não há outra música na fila.'])
-    expect(show({ ...at({ state: 'paused' }), blocked: { next } }).click(back)).toEqual([start])
-  for (const state of [mixing.state, refused.state, at({ state: 'stopped', position: 0 })]) {
-    expect(show(state).button(back).props).toMatchObject({ 'aria-disabled': true })
-    expect(show(state).click(back)).toEqual([])
-  }
-  expect(show(at({ state: 'stopped', position: 0 })).explanation(back)).toBe('Toque a música para poder voltar ao começo.')
+    expect(show({ ...at({ state: 'paused' }), blocked: { next } }).click(back)).toEqual([previous])
+  const stopped = show(at({ state: 'stopped', position: 0 }))
+  expect(stopped.button(back).props).toMatchObject({ 'aria-disabled': true })
+  expect(stopped.click(back)).toEqual([])
+  expect(stopped.explanation(back)).toBe('Toque a música para poder voltar ao começo.')
   // As Próxima, it is only there with a song in the player.
   for (const name of [back, 'Próxima']) expect(show(preparing.state).heard).not.toContain(name)
 })
