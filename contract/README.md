@@ -286,6 +286,8 @@ A resposta traz `spectrum`, com `state`:
 - Peça uns 30 s por vez, cerca de 58 KB. A posição é a do **arquivo original**: em um clipe com outra velocidade, quem desenha converte a posição que está tocando.
 - Volume, fades, graves presos e velocidade não entram na medida.
 
+Na página, `createSpectrum(client, mediaId, sampleRate)`, em `ui/spectrum.ts`, cuida disso. A cada desenho, `at(amostra)` devolve os dB de cada barra naquele ponto, ou nada enquanto eles não chegam. Ela lê 30 s por vez, 10 s antes de precisar, e não pede de novo o que já tem. A amostra é a do arquivo original: `fileSample(clipe, amostra)` a calcula a partir da posição no projeto, do começo do clipe e da velocidade dele. Antes do começo do clipe a música é silêncio, então quem desenha não usa essa conta ali.
+
 O primeiro pedido de uma música que ainda não tem a medida é o que a começa, à frente das outras que esperavam. Nada disso muda a revisão nem entra no desfazer.
 
 ## Músicas em outra velocidade
