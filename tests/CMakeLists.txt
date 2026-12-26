@@ -86,5 +86,8 @@ endif()
 # Going back to the song before (#211). With the real engine, as room_tests.
 add_executable(room_previous_tests RoomPreviousTests.cpp)
 target_link_libraries(room_previous_tests PRIVATE room mix deejai_media audio deejai_tracktion Catch2::Catch2WithMain)
-add_test(NAME session.room.previous COMMAND room_previous_tests)
-set_tests_properties(session.room.previous PROPERTIES TIMEOUT 120)
+# Apart, because each one renders the whole mix to compare with it, which takes long in Debug.
+foreach(case IN ITEMS previous previousPaused)
+    add_test(NAME session.room.${case} COMMAND room_previous_tests "[${case}]")
+    set_tests_properties(session.room.${case} PROPERTIES TIMEOUT 120)
+endforeach()

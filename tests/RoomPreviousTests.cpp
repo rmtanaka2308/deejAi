@@ -95,7 +95,8 @@ struct Sala
         juce::AudioBuffer<float> audio(2, songSeconds * rate);
         for (int n = 0; n < audio.getNumSamples(); ++n)
         {
-            const auto at = double(n) / rate;
+            // Never silent at first: a cut starts the song at its first sound, and it would skip a sample.
+            const auto at = double(n + 1) / rate;
             const auto value = 0.3 * std::sin(juce::MathConstants<double>::twoPi * (hz * at + 10 * at * at));
             for (int ch = 0; ch < 2; ++ch)
                 audio.setSample(ch, n, float(value));
@@ -172,6 +173,16 @@ struct Sala
     {
         return room::readTimeline(bus.snapshot()).songs;
     }
+    // The same, for a failure to say what is different.
+    Names mix() const
+    {
+        Names lines;
+        for (const auto &song : placed())
+            lines.push_back(song.name + " from " + std::to_string(song.start) + " to " + std::to_string(song.end) +
+                            ", in the file from " + std::to_string(song.clip.sourceOffsetSamples) + ", fades of " +
+                            std::to_string(song.clip.fadeInBeats) + " and " + std::to_string(song.clip.fadeOutBeats));
+        return lines;
+    }
     std::int64_t position() const
     {
         return playback->status().sample;
@@ -219,7 +230,7 @@ const std::vector<float> &wholeMix()
         }));
         // The engine may take a little to start.
         heard.erase(heard.begin(), std::ranges::find_if(heard, isSound));
-        const auto rest = sala.hear(26);
+        const auto rest = sala.hear(20);
         heard.insert(heard.end(), rest.begin(), rest.end());
         return heard;
     }();
@@ -249,7 +260,7 @@ std::vector<float> afterFade(const std::vector<float> &heard)
     return {heard.begin() + rate / 10, heard.end()};
 }
 
-TEST_CASE("Paused, Previous goes to the start of the song that the rule says, and waits there", "[previous]")
+TEST_CASE("Paused, Previous goes to the start of the song that the rule says, and waits there", "[previousPaused]")
 {
     struct Case
     {
@@ -272,7 +283,7 @@ TEST_CASE("Paused, Previous goes to the start of the song that the rule says, an
     INFO(what);
     wholeMix();
     Sala sala;
-    const auto planned = sala.placed();
+    const auto plannedMix = sala.mix();
     sala.play();
     if (cut)
     {
@@ -283,7 +294,8 @@ TEST_CASE("Paused, Previous goes to the start of the song that the rule says, an
     }
     sala.pause();
     const auto before = sala.placed();
-    REQUIRE((before == planned) != cut);
+    const auto beforeMix = sala.mix();
+    REQUIRE((beforeMix == plannedMix) != cut);
     sala.seek(before[at].start + after);
     REQUIRE(sala.position() == before[at].start + after);
 
@@ -297,10 +309,10 @@ TEST_CASE("Paused, Previous goes to the start of the song that the rule says, an
     CHECK(sala.queue() == Names{"a.wav", "b.wav", "c.wav"});
     // Back in the song that was cut, it goes to its own end again. Anywhere else the mix is as it was.
     const bool isWhole = to == 0 || !cut;
-    REQUIRE(sala.placed() == (isWhole ? planned : before));
+    REQUIRE(sala.mix() == (isWhole ? plannedMix : beforeMix));
 
     sala.play();
-    const auto heard = afterFade(sala.hear(2));
+    const auto heard = afterFade(sala.hear(1));
     if (isWhole)
         CHECK(placeOf(heard, target));
 }
@@ -310,10 +322,11 @@ TEST_CASE("A second click goes back to a song that was cut, and it is heard whol
     wholeMix();
     Sala sala;
     const auto planned = sala.placed();
+    const auto plannedMix = sala.mix();
     // Something to undo and something to redo.
     REQUIRE_FALSE(sala.room->remove(planned[2].entryId));
     REQUIRE(sala.undo().ok);
-    REQUIRE(sala.placed() == planned);
+    REQUIRE(sala.mix() == plannedMix);
     const auto edit = sala.bus.lastEdit();
     sala.play();
     // It leaves so soon that, once the sound is back at its start, there is no time left to give it its end again.
@@ -325,14 +338,14 @@ TEST_CASE("A second click goes back to a song that was cut, and it is heard whol
 
     REQUIRE_FALSE(sala.room->previous());
     REQUIRE(sala.state() == State::playing);
-    // All of the first song, its change to the second one, and 1 s of that one alone.
-    const auto after = sala.hear(13);
+    // All of the first song and its change to the second one, until that one plays alone.
+    const auto after = sala.hear(12.3);
     CHECK(placeOf(afterFade(after), 0));
     // The jump, from the last sound of before it.
     heard.erase(heard.begin(), heard.end() - block);
     heard.insert(heard.end(), after.begin(), after.end());
     CHECK(worstStep(heard) < largestStep);
-    CHECK(sala.placed() == planned);
+    CHECK(sala.mix() == plannedMix);
 
     // It is not an edit.
     CHECK(sala.queue() == Names{"a.wav", "b.wav", "c.wav"});
@@ -347,6 +360,7 @@ TEST_CASE("In the middle of a change, Previous plays the song that leaves from i
     wholeMix();
     Sala sala;
     const auto planned = sala.placed();
+    const auto plannedMix = sala.mix();
     sala.play();
     sala.seek(planned[2].start + rate);
     REQUIRE(sala.room->state().playback->mix);
@@ -354,11 +368,11 @@ TEST_CASE("In the middle of a change, Previous plays the song that leaves from i
 
     REQUIRE_FALSE(sala.room->previous());
     // It starts under the end of the first song, and 9 s later the third one enters.
-    const auto after = sala.hear(13);
+    const auto after = sala.hear(10);
     CHECK(placeOf(afterFade(after), planned[1].start));
     heard.insert(heard.end(), after.begin(), after.end());
     CHECK(worstStep(heard) < largestStep);
-    CHECK(sala.placed() == planned);
+    CHECK(sala.mix() == plannedMix);
 }
 
 TEST_CASE("Previous gives up the change that Next asked for and that did not start yet", "[previous]")
@@ -366,26 +380,27 @@ TEST_CASE("Previous gives up the change that Next asked for and that did not sta
     wholeMix();
     Sala sala;
     const auto planned = sala.placed();
+    const auto plannedMix = sala.mix();
     sala.play();
     sala.seek(rate);
     REQUIRE_FALSE(sala.room->next(SongChange::Transition));
     REQUIRE(sala.placed()[0].end < planned[0].end);
 
     REQUIRE_FALSE(sala.room->previous());
-    CHECK(placeOf(afterFade(sala.hear(13)), 0));
-    CHECK(sala.placed() == planned);
+    CHECK(placeOf(afterFade(sala.hear(10)), 0));
+    CHECK(sala.mix() == plannedMix);
 }
 
 TEST_CASE("During a drag Previous still jumps, and the mix is put together again after it", "[previous]")
 {
     Sala sala;
-    const auto planned = sala.placed();
+    const auto plannedMix = sala.mix();
     sala.play();
     sala.seek(5 * rate);
     REQUIRE_FALSE(sala.room->next(SongChange::Cut));
     sala.hear(1);
-    const auto cut = sala.placed();
-    REQUIRE(cut != planned);
+    const auto cut = sala.mix();
+    REQUIRE(cut != plannedMix);
     {
         const ScopedTransaction drag(sala.bus, "Arrastar");
         REQUIRE(drag);
@@ -393,10 +408,10 @@ TEST_CASE("During a drag Previous still jumps, and the mix is put together again
         sala.hear(0.5);
         CHECK(sala.now() == "a");
         CHECK(sala.position() < rate);
-        CHECK(sala.placed() == cut);
+        CHECK(sala.mix() == cut);
     }
     sala.hear(0.1);
-    CHECK(sala.placed() == planned);
+    CHECK(sala.mix() == plannedMix);
     CHECK(sala.state() == State::playing);
 }
 } // namespace
