@@ -364,4 +364,15 @@ std::optional<ValidatedBackup> findValidNewerBackup(const std::filesystem::path 
     }
     return std::nullopt;
 }
+
+std::vector<RecoverableMix> findRecoverableMixes(const std::filesystem::path &)
+{
+    return {};
+}
+
+OperationResult deleteRecoverableMix(const std::filesystem::path &sessionDir)
+{
+    return OperationResult::failure(
+        {StorageErrorCode::IoError, pathToUtf8(sessionDir), "Unsaved recovery deletion not implemented"});
+}
 } // namespace deejai::storage

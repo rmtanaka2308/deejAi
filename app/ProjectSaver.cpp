@@ -341,6 +341,22 @@ bool ProjectSaver::answerOffer(const std::string &id, Version version)
     return true;
 }
 
+void ProjectSaver::checkRecovery(const std::filesystem::path &)
+{
+}
+
+std::optional<ProjectSaver::RecoveryOffer> ProjectSaver::recoveryOffer() const
+{
+    return std::nullopt;
+}
+
+bool ProjectSaver::answerRecovery(const std::string &, RecoveryChoice, Answer done)
+{
+    if (done)
+        done({Saved::Outcome::GaveUp, {}});
+    return false;
+}
+
 std::function<void()> ProjectSaver::stayAfter(Answer done)
 {
     return [this, done = std::move(done)] {

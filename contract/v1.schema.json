@@ -1133,7 +1133,7 @@
       "properties": {
         "op": { "const": "answerProjectOffer" },
         "id": { "type": "string", "description": "The `id` of the offer." },
-        "answer": { "type": "string", "enum": ["copy", "saved", "cancel"], "description": "`copy` opens the automatic copy, `saved` opens the saved version, and `cancel` keeps the open project. No version is deleted." }
+        "answer": { "type": "string", "enum": ["copy", "saved", "cancel", "recover", "delete", "later"], "description": "For a version offer: `copy`, `saved`, or `cancel`. For a recovery offer: `recover`, `delete`, or `later`." }
       },
       "required": ["op", "id", "answer"],
       "additionalProperties": false
@@ -2210,7 +2210,7 @@
       "required": ["unsaved", "saving"],
       "additionalProperties": false
     },
-    "ProjectOffer": {
+    "VersionOffer": {
       "type": "object",
       "description": "The project that the person asked to open has an automatic copy newer than what was saved, and the person chooses one.",
       "properties": {
@@ -2222,6 +2222,25 @@
       },
       "required": ["id", "kind", "name", "copiedAt", "savedAt"],
       "additionalProperties": false
+    },
+    "RecoveryOffer": {
+      "type": "object",
+      "description": "An unsaved mix left behind when the app closed unexpectedly, offered on the next open.",
+      "properties": {
+        "id": { "type": "string", "description": "Another one for each question. The answer carries it back." },
+        "kind": { "const": "recovery" },
+        "songCount": { "type": "integer", "minimum": 1, "description": "How many songs are in the recoverable mix." },
+        "copiedAt": { "type": "string", "description": "When the automatic copy was made, in ISO 8601 and UTC, such as 2026-12-26T00:40:00Z." }
+      },
+      "required": ["id", "kind", "songCount", "copiedAt"],
+      "additionalProperties": false
+    },
+    "ProjectOffer": {
+      "description": "A question about a project to open or recover. The person answers with `answerProjectOffer`.",
+      "oneOf": [
+        { "$ref": "#/$defs/VersionOffer" },
+        { "$ref": "#/$defs/RecoveryOffer" }
+      ]
     },
     "RoomOutput": {
       "type": "object",

@@ -77,6 +77,12 @@ if(BUILD_TESTING)
     add_test(NAME app.chat COMMAND chat_host_tests "[chat_host]")
     set_tests_properties(app.chat PROPERTIES TIMEOUT 60)
 
+    add_executable(recovery_saver_tests tests/RecoverySaverTests.cpp)
+    target_link_libraries(recovery_saver_tests PRIVATE deejai_project_saver deejai_juce_events_headless
+        Catch2::Catch2WithMain)
+    add_test(NAME app.recovery COMMAND recovery_saver_tests "[recovery]")
+    set_tests_properties(app.recovery PROPERTIES TIMEOUT 60)
+
     # The same app, with a page that tests it.
     deejai_add_app(deejai_self_test deejAi-self-test tests/SelfTest.cpp ui_self_test_assets)
     # In four parts, because a slow machine could not test the whole screen in time.

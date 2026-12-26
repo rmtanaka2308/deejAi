@@ -10,6 +10,7 @@ import { testIcons } from './testIcons'
 import { testColors, testPanel } from './testPanel'
 import { testPlayed } from './testPlayed'
 import { testPlayNow } from './testPlayNow'
+import { testRecoveryQuestion } from './testRecoveryQuestion'
 import { testSaveQuestion } from './testSaveQuestion'
 import { testSuggestion } from './testSuggestion'
 import { testVersionQuestion } from './testVersionQuestion'
@@ -541,7 +542,7 @@ async function testRing(expect: Expect) {
 const parts = {
   queue: {
     bar: testBar, drag: testDrag, ring: testRing, icons: testIcons, played: testPlayed, question: testSaveQuestion,
-    version: testVersionQuestion, suggestion: testSuggestion,
+    recovery: testRecoveryQuestion, version: testVersionQuestion, suggestion: testSuggestion,
   },
   player: { panel: testPanel, volume: testVolume, colors: testColors, bars: testBars, reading: testReading },
   change: { change: testChange, passage: testPassage, playNow: testPlayNow },

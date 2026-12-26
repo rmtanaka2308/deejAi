@@ -1708,9 +1708,24 @@ const Id &ProjectSession::projectId() const noexcept
     return impl_->currentProjectId;
 }
 
-void ProjectSession::setUnsavedFolder(const std::filesystem::path &directory)
+void ProjectSession::setUnsavedFolder(const std::filesystem::path &directory, std::shared_ptr<storage::FolderLock>)
 {
     impl_->files = ProjectFolder(directory);
+}
+
+OperationResult ProjectSession::flushUnsavedAutosave()
+{
+    return OperationResult::failure(
+        {StorageErrorCode::NoProjectDirectory, {}, "Unsaved autosave flush not implemented"});
+}
+
+OpenResult ProjectSession::recoverUnsavedMix(const std::filesystem::path &sessionDir)
+{
+    return OpenResult{
+        false,
+        StorageError{StorageErrorCode::IoError, pathToUtf8(sessionDir), "Unsaved mix recovery not implemented"},
+        {},
+        std::nullopt};
 }
 
 const ProjectFolder &ProjectSession::files() const noexcept

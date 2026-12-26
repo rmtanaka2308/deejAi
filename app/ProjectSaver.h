@@ -44,6 +44,28 @@ class ProjectSaver final : public ProjectControl
     bool answerOffer(const std::string &id, Version version) override;
     void dismissMissing() override;
 
+    // Offer to recover an unsaved mix left behind by an unexpected close (#236).
+    struct RecoveryOffer
+    {
+        std::string id;
+        std::size_t songCount = 0;
+        // When the automatic copy was written, in ISO 8601 and UTC, down to the second.
+        std::string copiedAt;
+        bool operator==(const RecoveryOffer &) const = default;
+    };
+    enum class RecoveryChoice
+    {
+        Recover,
+        Delete,
+        Later,
+    };
+
+    // Scans `sessionsRoot` for recoverable unsaved mixes and prepares the first offer, if any.
+    void checkRecovery(const std::filesystem::path &sessionsRoot);
+    std::optional<RecoveryOffer> recoveryOffer() const;
+    // Handles Recuperar, Apagar, or Agora não for the current recovery offer. Returns false if `id` does not match.
+    bool answerRecovery(const std::string &id, RecoveryChoice choice, Answer done = {});
+
     // Before the open project goes away, because the app closes or another project takes its place. Calls `go` once
     // nothing would be lost: at once, after a save that is running, or after the person answered. Never when they stay.
     // A new call takes the place of the one that still waits. `stayed` is called when either of these happens.
