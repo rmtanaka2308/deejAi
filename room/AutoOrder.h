@@ -18,6 +18,7 @@ using TraitsOf = std::function<std::optional<mix::SongTraits>(const Id &mediaId)
 // same question. The first `keep` songs can no longer change, and the last of them is the one that the others follow,
 // at `groupBpm` when it does not play at its own speed. The person already sees the first `seen` songs in this order,
 // counted from the start of the queue, and the others just arrived.
+// The two songs of a chosen transition stay where they are, like the ones that the person moved (ADR 0013).
 mix::Queue queueToOrder(const std::vector<QueueEntry> &queue, std::size_t keep, std::size_t seen,
                         const std::optional<double> &groupBpm, const TraitsOf &traitsOf);
 } // namespace deejai::room

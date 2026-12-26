@@ -19,6 +19,8 @@ struct TransitionWish
 {
     TransitionType type = TransitionType::Cut;
     double beats = 0;
+
+    bool operator==(const TransitionWish &) const = default;
 };
 
 struct BuiltTransition
@@ -29,6 +31,8 @@ struct BuiltTransition
     // For the record of the transition. It says what plays.
     TransitionType type = TransitionType::Cut;
     double lengthBeats = 0;
+    // The songs meet on their beats. A Crossfade may also be the short one, which follows no beat.
+    bool onBeat = false;
 };
 
 // Pure function: how two songs in a row must be in the project for one to lead into the other. Without a wish it is

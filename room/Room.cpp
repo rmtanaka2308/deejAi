@@ -117,6 +117,8 @@ struct Room::Impl
         std::optional<double> bpm;
         std::optional<std::int64_t> musicEnd;
     };
+    // The transitions that the person chose, by the entry that comes in.
+    using Choices = std::map<Id, ChosenTransition>;
     // How the queue and the mix of a project come together again.
     struct Plan
     {
@@ -134,6 +136,10 @@ struct Room::Impl
         bool structural = false;
         // Some song of the queue was not read yet.
         bool isMoreComing = false;
+        // The transitions that the person chose in that queue.
+        Choices choices{};
+        // The mix is again the one that was opened, up to this many songs.
+        std::size_t reopened = 0;
     };
     // What the answers about the history depend on, besides the history.
     struct HistoryKey
@@ -186,6 +192,11 @@ struct Room::Impl
     // stay as they were saved (ADR 0009, part 4), wherever the playback is. The end of the last one still follows the
     // song after it. It gets shorter when the person, or a file that is not ready in time, changes one of them.
     Timeline opened;
+    // All of it, for when an undo leads back there, and the choices that it had.
+    Timeline saved;
+    Choices savedChoices;
+    // The ones that the mix of now follows.
+    Choices followedChoices;
     // Nothing was planned since then.
     bool isAsOpened = true;
     State published;
@@ -224,7 +235,8 @@ struct Room::Impl
         // A mix that is opened keeps its order.
         for (const auto &entry : project().queue)
             memory[entry.id].seen = memory[entry.id].arranged = true;
-        opened = timeline();
+        opened = saved = timeline();
+        savedChoices = followedChoices = choicesOf(project().queue);
         for (const auto &song : opened.songs)
             if (auto &speeds = memory[song.entryId].speeds; !contains(speeds, song.clip.speed))
                 speeds.push_back(song.clip.speed);
@@ -324,16 +336,43 @@ struct Room::Impl
             return !entry.mediaId;
         return known->second.gone || (!entry.mediaId && known->second.mediaId.empty() && known->second.path.empty());
     }
-    // How many songs of the mix that was opened stay as they are with this queue.
+    static Choices choicesOf(const std::vector<QueueEntry> &queue)
+    {
+        Choices choices;
+        for (const auto &entry : queue)
+            if (entry.chosenTransition)
+                choices.emplace(entry.id, *entry.chosenTransition);
+        return choices;
+    }
+    // The choice for these two songs in a row. One that was made after another song only waits (ADR 0013).
+    static std::optional<ChosenTransition> choiceBetween(const Choices &choices, const Id &from, const Id &to)
+    {
+        const auto choice = choices.find(to);
+        return choice != choices.end() && choice->second.previousEntryId == from ? std::optional(choice->second)
+                                                                                 : std::nullopt;
+    }
+    // How many songs of the mix that was opened stay as they are with this queue. The person may have chosen another
+    // transition into the next one.
     std::size_t openedSongs(const std::vector<QueueEntry> &queue) const
     {
         const auto &songs = timeline().songs;
         const auto limit = sameStart(opened, timeline(), opened.songs.size());
+        const auto choices = choicesOf(queue);
+        const auto isChosenAsSaved = [&](std::size_t index) {
+            if (index == 0)
+                return true;
+            const auto &from = songs[index - 1].entryId, &to = songs[index].entryId;
+            return choiceBetween(choices, from, to) == choiceBetween(savedChoices, from, to);
+        };
         std::size_t count = 0;
         for (const auto &entry : queue)
         {
             if (count < limit && entry.id == songs[count].entryId)
+            {
+                if (!isChosenAsSaved(count))
+                    break;
                 ++count;
+            }
             else if (!isLost(entry))
                 break;
         }
@@ -439,6 +478,7 @@ struct Room::Impl
         const auto before = readTimeline(from);
         Plan plan{{}, {}, {before.sampleRate, before.bpm, heard.songs}, keep, when, {}, {}};
         plan.mix.songs.resize(keep);
+        plan.choices = choicesOf(queue);
         std::vector<Id> order;
         for (const auto &entry : from.queue)
             order.push_back(entry.id);
@@ -459,9 +499,12 @@ struct Room::Impl
             return false;
         });
         changes.allow(built);
-        plan.next = arrange(plan.mix, keep, when, musicEnd(),
-                            {changes.enabled() ? &changes : nullptr, &before, exitOf(plan.mix, keep, when),
-                             plan.isMoreComing, isFalling(heard, keep, when)});
+        plan.next =
+            arrange(plan.mix, keep, when, musicEnd(),
+                    {changes.enabled() ? &changes : nullptr, &before, exitOf(plan.mix, keep, when), plan.isMoreComing,
+                     isFalling(heard, keep, when), [&](const PlacedSong &before, const PlacedSong &after) {
+                         return choiceBetween(plan.choices, before.entryId, after.entryId);
+                     }});
         // A song whose turn came goes ahead of the ones that were not read in time.
         for (std::size_t i = 0, settled = std::max(keep, settledSongs(plan.mix, moment())); i < settled; ++i)
         {
@@ -514,7 +557,11 @@ struct Room::Impl
     // The project is now, or is about to be, like the plan says.
     void remember(const Plan &plan)
     {
-        keepOpened(plan.kept);
+        if (plan.reopened > 0)
+            opened.songs.assign(saved.songs.begin(), saved.songs.begin() + std::ptrdiff_t(plan.reopened));
+        else
+            keepOpened(plan.kept);
+        followedChoices = plan.choices;
         isAsOpened = false;
         if (plan.kept > 0 && !exitOf(plan.mix, plan.kept, plan.when))
             memory[plan.mix.songs[plan.kept - 1].entryId].skip.reset();
@@ -571,7 +618,7 @@ struct Room::Impl
                                               " da fila porque não sabemos onde está o arquivo. Adicione de novo.");
         const auto plan = bring(project(), project().queue, timeline(), settled, when);
         // What cannot wait for the changes that are still to be built.
-        const bool now = plan.structural || wentBack || isEndOther(plan) ||
+        const bool now = plan.structural || wentBack || isEndOther(plan) || plan.choices != followedChoices ||
                          (plan.next && plan.next->onBeat != isNextOnBeat(settled));
         const bool later = analysesChanged || unfinished;
         // A record alone would only make the project look different from the saved one.
@@ -634,8 +681,7 @@ struct Room::Impl
     // Whether the project has the change after this many songs on the beat.
     bool isNextOnBeat(std::size_t settled) const
     {
-        const auto &songs = timeline().songs;
-        return settled > 0 && settled < songs.size() && isOnBeat(songs[settled - 1].transition);
+        return isOnBeat(timeline(), settled);
     }
 
     // The automatic order (RF-31).
@@ -750,7 +796,7 @@ struct Room::Impl
         const auto asked = std::exchange(calculation, nullptr);
         // For another queue, or with another song playing, the answer may be another one.
         if (keep != asked->keep || !std::ranges::equal(project().queue, asked->queue, [](const auto &a, const auto &b) {
-                return a.id == b.id && a.fixed == b.fixed;
+                return a.id == b.id && a.fixed == b.fixed && a.chosenTransition == b.chosenTransition;
             }))
             return true;
 
@@ -1086,7 +1132,7 @@ struct Room::Impl
             for (auto &track : shown.tracks)
                 std::ranges::sort(track.automation, {}, &AutomationCurve::param);
             if (changes.enabled())
-                std::erase_if(shown.transitions, std::not_fn(isOnBeat));
+                std::erase_if(shown.transitions, [](const Transition &record) { return !isOnBeat(record); });
             std::ranges::sort(shown.transitions, {}, &Transition::id);
             return shown;
         };
@@ -1115,6 +1161,38 @@ struct Room::Impl
         return isOther ? std::optional(withSongs(proposed, mix)) : std::nullopt;
     }
 
+    // How many songs of the mix that was opened come back whole with an undo or a redo. Nobody knows why each of them
+    // gave way where it did, so it cannot be built again. What the playback holds must be the same in the two mixes.
+    std::size_t songsAsSaved(const std::vector<QueueEntry> &queue, const Timeline &mix, std::size_t settled,
+                             const Moment &when) const
+    {
+        const auto choices = choicesOf(queue);
+        const auto &songs = saved.songs;
+        const auto end = std::min({songs.size(), mix.songs.size(), queue.size()});
+        std::size_t count = 0;
+        while (count < end && mix.songs[count] == songs[count] && queue[count].id == songs[count].entryId &&
+               (count == 0 || choiceBetween(choices, songs[count - 1].entryId, songs[count].entryId) ==
+                                  choiceBetween(savedChoices, songs[count - 1].entryId, songs[count].entryId)))
+            ++count;
+        if (count < settled)
+            return 0;
+        for (std::size_t i = 0; i < settled; ++i)
+        {
+            auto now = timeline().songs[i];
+            const auto &then = songs[i];
+            // Only the end of the last one may be another, and only if it is still to come.
+            if (i + 1 == settled && std::min(fadeOutStart(timeline(), now), fadeOutStart(saved, then)) > when.editable)
+            {
+                if (now.start != then.start || now.clip.sourceOffsetSamples != then.clip.sourceOffsetSamples ||
+                    now.clip.speed != then.clip.speed || now.clip.fadeInBeats != then.clip.fadeInBeats)
+                    return 0;
+            }
+            else if (now != then)
+                return 0;
+        }
+        return count;
+    }
+
     // What to do about an undo or a redo that leads from the project of now to `proposed`. `verb` ends the sentence for
     // the button that was pressed.
     HistoryDecision decide(const ProjectSnapshot &proposed, const std::string &verb, Plan &plan,
@@ -1132,7 +1210,7 @@ struct Room::Impl
         // Only the person changes which songs play and their order. The times that the app chose are put back below,
         // and what was heard stays as it was.
         const auto settled = settledSongs(mix, when);
-        const auto kept = sameStart(mix, to, std::max(settled, openedSongs(queue)));
+        auto kept = sameStart(mix, to, std::max(settled, openedSongs(queue)));
         HistoryDecision decision;
         if (kept < settled)
         {
@@ -1160,6 +1238,13 @@ struct Room::Impl
             else if (i + 1 == kept)
                 song.transition = was->transition;
         }
+        const auto whole = kept < settled ? 0 : songsAsSaved(queue, proposedMix, settled, when);
+        const bool isReopened = whole > kept;
+        if (isReopened)
+        {
+            kept = whole;
+            heard = proposedMix;
+        }
         if (const auto alike = withEntriesOfNow(proposed, proposedMix))
         {
             plan = bring(*alike, queue, heard, kept, when, built);
@@ -1168,6 +1253,7 @@ struct Room::Impl
                 return decision;
         }
         plan = bring(proposed, queue, heard, kept, when, built);
+        plan.reopened = isReopened ? kept : 0;
         decision.automaticCommands = plan.commands;
         decision.skip = looksTheSame(proposed, plan);
         return decision;

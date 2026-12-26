@@ -10,9 +10,11 @@
 #include "Timeline.h"
 #include "TransitionBuild.h"
 #include <algorithm>
+#include <atomic>
 #include <catch2/catch_message.hpp>
 #include <catch2/catch_test_macros.hpp>
 #include <catch2/generators/catch_generators.hpp>
+#include <chrono>
 #include <cmath>
 #include <filesystem>
 #include <fstream>
@@ -23,6 +25,7 @@
 #include <memory>
 #include <numbers>
 #include <string>
+#include <thread>
 #include <tuple>
 #include <utility>
 #include <vector>
@@ -104,11 +107,12 @@ struct Tune
     // The analysis ended.
     bool known = true;
 };
-std::shared_ptr<const media::AudioAnalysis> analysisOf(const std::string &name, double bpm, int beats, Beat beat)
+std::shared_ptr<const media::AudioAnalysis> analysisOf(const std::string &name, double bpm, int beats, Beat beat,
+                                                       std::int64_t tail = 2 * rate / 5)
 {
     auto analysis = mix::test::music(name, bpm, "8A", beat, beats);
     // It still sounds a little after its last beat, as most songs do.
-    analysis.durationSamples += 2 * rate / 5;
+    analysis.durationSamples += tail;
     return std::make_shared<const media::AudioAnalysis>(std::move(analysis));
 }
 
@@ -122,6 +126,9 @@ struct Desk
     std::map<Id, std::string> names;
     // Whether the files at another speed are ready. Without one, the song would be silent.
     bool filesArrive = true;
+
+    // While true, no file finishes being read.
+    std::atomic<bool> holdFiles = false;
 
     const bool ordersQueue;
     // The orders that the app is still choosing. While `holdOrder`, none ends.
@@ -150,13 +157,13 @@ struct Desk
 
     explicit Desk(bool automaticOrder = false)
         : own(std::make_unique<CommandBus>()), bus(*own), ordersQueue(automaticOrder),
-          jobs(std::make_unique<JobManager>(bus, JobManager::Options{}))
+          jobs(std::make_unique<JobManager>(bus, readingFiles()))
     {
         openRoom();
     }
     // On a project that was opened.
     Desk(CommandBus &opened, std::map<std::string, Tune> known)
-        : bus(opened), ordersQueue(false), jobs(std::make_unique<JobManager>(bus, JobManager::Options{}))
+        : bus(opened), ordersQueue(false), jobs(std::make_unique<JobManager>(bus, readingFiles()))
     {
         tunes = std::move(known);
         for (const auto &media : bus.snapshot().media)
@@ -181,10 +188,40 @@ struct Desk
             std::move(ordering));
     }
 
-    // One step of the person, as each file that they add is.
-    void add(const std::string &name, double bpm, int beats = 96, Beat beat = Beat::Steady, bool known = true)
+    // Each file is only its name, and what is in it is already in `tunes`.
+    JobManager::Options readingFiles()
     {
-        tunes[name] = {bpm, analysisOf(name, bpm, beats, beat), known};
+        JobManager::Options options;
+        options.prepare = [this](const JobRequest &request, const CommandBus &) -> JobManager::Preparation {
+            const auto name = std::get<ImportJob>(request).path;
+            const auto media = generateId();
+            names[media] = name;
+            JobDefinition job;
+            job.kind = JobKind::ImportMedia;
+            job.editsProject = true;
+            job.run = [this, name, media,
+                       length = tunes.at(name).analysis->durationSamples](JobContext &context) -> JobOutcome {
+                while (holdFiles && !context.cancelRequested())
+                    std::this_thread::sleep_for(std::chrono::milliseconds(1));
+                if (!context.enterFinalStage())
+                    return JobCancelled{};
+                return JobSuccess{ImportResult{media},
+                                  "Import",
+                                  {ImportMediaCommand{media, "media/" + name + ".wav", {}, length, name}}};
+            };
+            return job;
+        };
+        options.onChange = [this](const JobStatus &status) {
+            if (room)
+                room->jobChanged(status);
+        };
+        return options;
+    }
+    // One step of the person, as each file that they add is.
+    void add(const std::string &name, double bpm, int beats = 96, Beat beat = Beat::Steady, bool known = true,
+             std::int64_t tail = 2 * rate / 5)
+    {
+        tunes[name] = {bpm, analysisOf(name, bpm, beats, beat, tail), known};
         const auto media = generateId(), entry = generateId();
         names[media] = name;
         REQUIRE(bus.executeGroup("Add",
@@ -522,6 +559,57 @@ TEST_CASE("A song between the two gets the transition of the app, and the choice
         CHECK(changeInto(desk, "x") == automatic);
 }
 
+TEST_CASE("A song that was not read yet does not come between the two, and the choice counts until it does",
+          "[room][choice]")
+{
+    Desk desk;
+    desk.add("a", 120);
+    desk.add("b", 124);
+    desk.choose("b", Crossfade, 8);
+    desk.turns();
+    const auto choice = desk.entry("b").chosenTransition;
+    desk.holdFiles = true;
+    desk.tunes["x"] = {122, analysisOf("x", 122, 96, Beat::Steady)};
+    desk.room->add({"x"});
+    REQUIRE_FALSE(desk.room->move(desk.queue().back().id, desk.entry("a").id));
+    desk.turns();
+    REQUIRE(desk.order() == "a x b");
+    REQUIRE(desk.songs().size() == 2);
+    // What is heard now is still "b" right after "a".
+    CHECK(changeInto(desk, "b") == std::optional(Record{Crossfade, 8}));
+    CHECK(desk.entry("b").chosenTransition == choice);
+
+    desk.holdFiles = false;
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(30);
+    while (desk.songs().size() < 3 && std::chrono::steady_clock::now() < deadline)
+    {
+        desk.jobs->pump();
+        desk.turns(1);
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+    desk.turns();
+    INFO(desk.mix());
+    REQUIRE(desk.order() == "a x b");
+    CHECK(changeInto(desk, "x") == automatic);
+    CHECK(changeInto(desk, "b") == automatic);
+    CHECK(desk.entry("b").chosenTransition == choice);
+}
+
+TEST_CASE("A cut leaves no silence when the music stops before its last beat is over", "[room][choice]")
+{
+    Desk desk;
+    // 5 ms before.
+    desk.add("a", 120, 96, Beat::Steady, true, -rate / 200);
+    desk.add("b", 124);
+    desk.choose("b", Cut, 0);
+    desk.turns();
+    const auto songs = desk.songs();
+    INFO(desk.mix());
+    REQUIRE(changeInto(desk, "b") == std::optional(Record{Cut, 0}));
+    CHECK(songs[0].end == songs[0].fileSamples);
+    CHECK(std::abs(songs[1].start - songs[0].end) <= 1);
+}
+
 TEST_CASE("Without the file at the other speed a chosen crossfade takes 3 s, and stays chosen", "[room][choice]")
 {
     Desk desk;
@@ -548,7 +636,9 @@ TEST_CASE("Without the file at the other speed a chosen crossfade takes 3 s, and
     CHECK(std::abs(decided[0].transition->lengthBeats - 6) < 0.01);
     CHECK(desk.entry("b").chosenTransition == choice);
 
-    // Too late for this change, so nothing else moves.
+    // Less than 2 s before, it is too late for this change, so nothing else moves when the file arrives.
+    desk.playAt(planned[1].start - 3 * rate / 2);
+    CHECK(desk.songs() == decided);
     desk.filesArrive = true;
     const auto revision = desk.bus.revision();
     desk.learn();

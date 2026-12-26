@@ -145,6 +145,7 @@ std::variant<BuiltTransition, std::string> buildTransition(const SongToMix &outg
     auto &out = built.outgoing.clip, &in = built.incoming.clip;
     out.fadeOutBeats = in.fadeInBeats = 0;
     auto passage = passageOf(duration->plan, speed);
+    built.onBeat = passage.has_value();
     if (passage && cut)
     {
         // Whoever asked for it early does not wait for the end of a passage.
