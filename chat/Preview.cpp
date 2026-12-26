@@ -38,6 +38,37 @@ struct PieceText
         return "“" + change.name + "” (songId " + change.from + " → songId " + change.to + ")";
     }
 };
+
+std::string reasonOf(Turn::State state)
+{
+    switch (state)
+    {
+    case Turn::State::Stopped:
+        return "a pessoa parou";
+    case Turn::State::Declined:
+        return "a pessoa recusou";
+    case Turn::State::Expired:
+        return "o prazo da proposta acabou";
+    case Turn::State::Undone:
+        return "a pessoa desfez";
+    default:
+        return "não deu para aplicar";
+    }
+}
+
+// Enough for the agent to know which request it is.
+std::string startOf(std::string text)
+{
+    constexpr std::size_t longest = 80;
+    if (text.size() <= longest)
+        return text;
+    auto end = longest;
+    // Never in the middle of a character.
+    while (end > 0 && (static_cast<unsigned char>(text[end]) & 0xC0) == 0x80)
+        --end;
+    text.resize(end);
+    return text + "…";
+}
 } // namespace
 
 std::optional<Preview> previewOf(const ProjectSnapshot &project, const std::vector<Command> &commands,
@@ -90,6 +121,16 @@ std::string promptOf(const std::vector<Piece> &request)
     for (const auto &piece : request)
         text += std::visit(PieceText{}, piece);
     return text;
+}
+
+std::string noteAbout(const std::vector<const Turn *> &gone)
+{
+    if (gone.empty())
+        return {};
+    std::string note = "[Nota do deejAi: as mudanças destes pedidos não estão no projeto: ";
+    for (std::size_t i = 0; i < gone.size(); ++i)
+        note += (i == 0 ? "“" : "; “") + startOf(promptOf(gone[i]->request)) + "” (" + reasonOf(gone[i]->state) + ")";
+    return note + ". Confira a fila antes de mudar algo.]\n\n";
 }
 
 std::chrono::milliseconds timeToAnswer(const ProjectSnapshot &project, const Transport::Status &playback)

@@ -18,7 +18,8 @@ namespace deejai::chat
 // can open, hands the text to the agent, lets its tools change the draft, and puts the result in the project as one
 // undo step. However it ends, the draft is gone and the automatic order of the queue is free again.
 //
-// Message thread only. What it uses must outlive it, and the conversation with the agent must already be open.
+// Message thread only. What it uses must outlive it. The conversation with the agent counts as open until
+// conversationClosed().
 // Destroying it drops the request without telling anybody, and nothing that it asked for calls it afterwards.
 class AiRequest
 {
@@ -35,7 +36,8 @@ class AiRequest
     enum class Phase
     {
         Idle,
-        // For the end of a drag, or for the agent to finish the answer that was stopped before.
+        // For the end of a drag, for the conversation to open, or for the agent to finish the answer that was stopped
+        // before.
         Waiting,
         // The agent has the text, and its tools work.
         Working,
@@ -98,6 +100,11 @@ class AiRequest
     // Call it when AgentLink::start() worked. Nothing more comes from the conversation before, so a request that waits
     // for it goes on at the next update(), and one that the agent was working on fails.
     void conversationOpened();
+    // The conversation ended, or was left. A request that the agent was working on fails, and one that waits goes on
+    // only after conversationOpened().
+    void conversationClosed();
+    // Call it when AgentLink::start() did not work. A request that waits for the conversation fails with this error.
+    void conversationNotOpened(const agent::Error &error);
 
     // Why the agent did not stop a request that was dropped. It may still be working on it, so a request that waited
     // for that fails with this error, and none can start until the turn ends, which may never happen, or until another

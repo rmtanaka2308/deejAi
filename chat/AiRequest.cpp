@@ -31,8 +31,8 @@ agent::Error stoppedByItself()
 }
 agent::Error conversationEnded()
 {
-    return {agent::ErrorCode::AgentError, "A conversa com a IA terminou antes do pedido.",
-            "Comece uma conversa nova e envie o pedido de novo.", ""};
+    return {agent::ErrorCode::AgentError, "A conversa com a IA terminou antes do pedido.", "Envie o pedido de novo.",
+            ""};
 }
 } // namespace
 
@@ -52,6 +52,7 @@ struct AiRequest::Impl
     std::optional<Id> id{};
     room::OrderHold hold{};
     bool toolsAreOpen = false;
+    bool conversationIsClosed = false;
     std::shared_ptr<Token> entering{};
     // The agent has not ended this turn yet. It may be of a request that was stopped, and then the next one waits,
     // because the events do not say which turn they are of.
@@ -106,7 +107,7 @@ struct AiRequest::Impl
     // While Waiting. Does nothing when it still has to wait.
     std::optional<CommandError> open()
     {
-        if (turn)
+        if (turn || conversationIsClosed)
             return {};
         const auto opening = services.drafts.canOpen();
         if (opening == DraftSession::Opening::Busy)
@@ -269,9 +270,22 @@ bool AiRequest::agentSaid(const agent::Event &event)
 
 void AiRequest::conversationOpened()
 {
+    impl_->conversationIsClosed = false;
     impl_->forgetTurn();
     if (impl_->phase == Phase::Working)
         impl_->fail(conversationEnded());
+}
+void AiRequest::conversationClosed()
+{
+    impl_->conversationIsClosed = true;
+    impl_->forgetTurn();
+    if (impl_->phase == Phase::Working)
+        impl_->fail(conversationEnded());
+}
+void AiRequest::conversationNotOpened(const agent::Error &error)
+{
+    if (impl_->phase == Phase::Waiting)
+        impl_->fail(error);
 }
 
 std::optional<agent::Error> AiRequest::stopFailure() const
