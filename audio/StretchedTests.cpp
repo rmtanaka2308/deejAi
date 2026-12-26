@@ -1,8 +1,10 @@
 // Clips at another speed. They play a file stretched beforehand, and whoever uses the engine says where it is.
 #include "CommandBus.h"
 #include "PlaybackFixture.h"
+#include <atomic>
 #include <catch2/catch_test_macros.hpp>
 #include <catch2/generators/catch_generators.hpp>
+#include <chrono>
 #include <fstream>
 #include <numbers>
 #include <random>
@@ -965,5 +967,176 @@ TEST_CASE_METHOD(PinnedSongs, "The engine rebuilds the graph by itself only when
     engine.reset();
     checkReleases();
     pump(1000);
+}
+
+// Opens the files of an engine as a slow disk would, or does something else in place of opening them.
+struct SlowFormat final : juce::WavAudioFormat
+{
+    std::function<bool(const juce::File &)> beforeOpening;
+    explicit SlowFormat(std::function<bool(const juce::File &)> action) : beforeOpening(std::move(action))
+    {
+    }
+    using WavAudioFormat::createMemoryMappedReader;
+    juce::MemoryMappedAudioFormatReader *createMemoryMappedReader(const juce::File &file) override
+    {
+        return beforeOpening(file) ? WavAudioFormat::createMemoryMappedReader(file) : nullptr;
+    }
+    // Before the first file, because Tracktion remembers the format of each one.
+    static void install(PlaybackEngine &engine, std::function<bool(const juce::File &)> action)
+    {
+        auto &formats = PlaybackTestAccess::get(engine).engine.getAudioFileFormatManager().readFormatManager;
+        formats.clearFormats();
+        formats.registerFormat(new SlowFormat(std::move(action)), true);
+    }
+};
+
+// Files deleted by another program while the engine still counts on them (#329).
+struct GoneSongs : Songs
+{
+    static auto &cacheOf(PlaybackEngine &engine)
+    {
+        return PlaybackTestAccess::get(engine).engine.getAudioFileManager().cache;
+    }
+    static void waitUntilClosed(PlaybackEngine &engine, const juce::File &file)
+    {
+        const tracktion::AudioFile audio(PlaybackTestAccess::get(engine).engine, file);
+        REQUIRE(waitUntil([&] { return !cacheOf(engine).hasMappedReader(audio, 0) && !isOpen(file); }, 20000));
+    }
+    // Tracktion records every read that gave up waiting for a file. Looking at that record, and not at a clock, tells
+    // that the edit did not wait even on a busy machine.
+    void editWithoutWaiting(PlaybackEngine &engine)
+    {
+        cacheOf(engine).hasCacheMissed(true);
+        const auto before = std::chrono::steady_clock::now();
+        engine.apply(project);
+        const auto took =
+            std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - before);
+        CAPTURE(took.count());
+        CHECK_FALSE(cacheOf(engine).hasCacheMissed(true));
+    }
+};
+
+TEST_CASE_METHOD(GoneSongs, "An original deleted after it was closed does not hold an edit", "[goneFile]")
+{
+    const bool playing = GENERATE(false, true);
+    CAPTURE(playing);
+    const auto song = addSong(8), other = addSong(8);
+    const auto original = folder.getChildFile(project.media[0].path), away = newFile();
+    addClip({generateId(), song, 0, 7 * rate, 0, 0, 0, 0.97});
+    addClip({generateId(), other, 0, 7 * rate});
+    stretch(song, 0.97);
+    PlaybackEngine engine(resolve, block, find);
+    if (playing)
+        start(engine, rate);
+    else
+        engine.apply(project);
+    waitUntilClosed(engine, original);
+    REQUIRE(original.copyFileTo(away));
+    REQUIRE(original.deleteFile());
+
+    project.tracks[0].clips.front().speed = 1;
+    editWithoutWaiting(engine);
+    CHECK(engine.mediaStatus(song) == MediaStatus::missing);
+    CHECK(engine.mediaStatus(other) == MediaStatus::ready);
+    project.tracks[0].clips.front().startBeat = 0.5;
+    editWithoutWaiting(engine);
+    CHECK(engine.mediaStatus(song) == MediaStatus::missing);
+    engine.stop();
+    // Only the song without a file is silent.
+    const auto whole = project;
+    project.tracks.erase(project.tracks.begin());
+    checkRender(engine, 0, rate);
+    project = whole;
+
+    REQUIRE(away.moveFileTo(original));
+    project.tracks[0].clips.front().startBeat = 0.25;
+    editWithoutWaiting(engine);
+    CHECK(engine.mediaStatus(song) == MediaStatus::ready);
+    checkRender(engine, 0, rate);
+}
+
+// A stretched file is only counted on while a clip has it, and the graph of that clip keeps it open. So this takes the
+// graph down, as Tracktion does by itself in some changes, for long enough to close the file.
+TEST_CASE_METHOD(GoneSongs, "A stretched file deleted after it was closed does not hold an edit", "[goneFile]")
+{
+    const auto song = addSong(2), other = addSong(2);
+    addClip({generateId(), song, 0, rate, 0, 0, 0, 0.97});
+    addClip({generateId(), other, 0, rate, 0, 0, 0, 1.04});
+    const auto file = stretch(song, 0.97), away = newFile();
+    stretch(other, 1.04);
+    PlaybackEngine engine(resolve, block, find);
+    engine.apply(project);
+    // After the engine let go of its own readers.
+    pump(1000);
+    PlaybackTestAccess::get(engine).edit->getTransport().freePlaybackContext();
+    waitUntilClosed(engine, file);
+    REQUIRE(file.copyFileTo(away));
+    REQUIRE(file.deleteFile());
+
+    for (const double beat : {0.5, 0.75})
+    {
+        project.tracks[0].clips.front().startBeat = beat;
+        editWithoutWaiting(engine);
+        CHECK(status(engine) == Status{{{song, 0.97}, MediaStatus::missing}, {{other, 1.04}, MediaStatus::ready}});
+    }
+    CHECK(engine.mediaStatus(song) == MediaStatus::ready);
+    const auto whole = project;
+    project.tracks.erase(project.tracks.begin());
+    checkRender(engine, 0, rate);
+    project = whole;
+
+    REQUIRE(away.moveFileTo(file));
+    project.tracks[0].clips.front().startBeat = 0.25;
+    editWithoutWaiting(engine);
+    CHECK(status(engine)[{song, 0.97}] == MediaStatus::ready);
+    checkRender(engine, 0, rate);
+}
+
+TEST_CASE_METHOD(GoneSongs, "A file that is slow to open is waited for, not refused", "[goneFile]")
+{
+    const auto song = addSong(2);
+    addClip({generateId(), song, 0, rate, 0, 0, 0, 0.97});
+    stretch(song, 0.97);
+    const auto original = folder.getChildFile(project.media[0].path);
+    std::atomic<int> opened = 0;
+    PlaybackEngine engine(resolve, block, find);
+    SlowFormat::install(engine, [&](const juce::File &) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(700));
+        ++opened;
+        return true;
+    });
+    engine.apply(project);
+    waitUntilClosed(engine, original);
+    opened = 0;
+    project.tracks[0].clips.front().speed = 1;
+    engine.apply(project);
+    // Open when apply() returns, so that the graph never finds it closed.
+    CHECK(opened > 0);
+    const tracktion::AudioFile audio(PlaybackTestAccess::get(engine).engine, original);
+    CHECK(cacheOf(engine).hasMappedReader(audio, 0));
+    CHECK(engine.mediaStatus(song) == MediaStatus::ready);
+    checkRender(engine, 0, rate);
+}
+
+TEST_CASE_METHOD(GoneSongs, "A file deleted while the engine opens it ends the wait", "[goneFile]")
+{
+    const auto song = addSong(2);
+    addClip({generateId(), song, 0, rate, 0, 0, 0, 0.97});
+    stretch(song, 0.97);
+    const auto original = folder.getChildFile(project.media[0].path);
+    std::atomic<bool> deleting = false;
+    PlaybackEngine engine(resolve, block, find);
+    SlowFormat::install(engine, [&](const juce::File &file) { return !(deleting && file.deleteFile()); });
+    engine.apply(project);
+    waitUntilClosed(engine, original);
+    deleting = true;
+    project.tracks[0].clips.front().speed = 1;
+    const auto before = std::chrono::steady_clock::now();
+    engine.apply(project);
+    // Here a short wait is right, so only the clock tells. Giving up on a file takes 5 s, and the rest of this
+    // edit takes milliseconds, which leaves 4 s for a busy machine.
+    CHECK(std::chrono::steady_clock::now() - before < std::chrono::seconds(4));
+    CHECK_FALSE(original.exists());
+    CHECK(engine.mediaStatus(song) == MediaStatus::missing);
 }
 } // namespace
