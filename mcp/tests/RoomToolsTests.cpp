@@ -1,6 +1,8 @@
-// Acceptance tests for the tools of the Sala (RF-10, RF-12, RF-30, RNF-05, RNF-06): the calls come through the real
-// server, and act on the real Sala. Only the clock of the music, the files and their analyses are simulated.
+// Acceptance tests for the tools of the Sala and for what the person reads about them (RF-07, RF-10, RF-12, RF-30,
+// RNF-05, RNF-06): the calls come through the real server, and act on the real Sala. Only the clock of the music, the
+// files and their analyses are simulated.
 #include "JobManager.h"
+#include "QueueChanges.h"
 #include "RoomTools.h"
 #include "TestClient.h"
 
@@ -177,6 +179,8 @@ struct Sala
         DraftSession::Answer answer;
         // From what had to happen at once.
         std::optional<CommandError> error;
+        // The last undo step of the person, from right after the edits of the request entered.
+        std::optional<Id> step;
     };
     Ending apply()
     {
@@ -184,6 +188,7 @@ struct Sala
         Ending ending;
         drafts->apply(request, [&](const auto &answer) {
             ending.answer = answer;
+            ending.step = bus.lastEdit();
             ending.error = tools->end(answer.outcome);
         });
         return ending;
@@ -235,6 +240,19 @@ struct Sala
     std::string refusal(const std::string &tool, Object arguments = {})
     {
         return call(tool, std::move(arguments), true).str();
+    }
+
+    // What the person reads about the request.
+
+    std::vector<chat::Change> changes() const
+    {
+        const auto &draft = *drafts->find(request);
+        return room::queueChanges(draft.origin(), draft.snapshot(), draft.commands(), room->held());
+    }
+    std::string heard() const
+    {
+        const auto &draft = *drafts->find(request);
+        return room::whenHeard(draft.origin(), draft.snapshot(), room->held());
     }
 
     // The project of the person.
@@ -685,6 +703,174 @@ TEST_CASE("A call that is wrong, or that the Sala does not allow, says why and c
     CHECK(sala.apply().answer.outcome == Outcome::NothingChanged);
     CHECK(sala.bus.snapshot() == before);
     CHECK(sala.playhead.now.state == State::playing);
+}
+
+TEST_CASE("The person reads what the request does to the queue, with names and places", "[tools][words]")
+{
+    using Changes = std::vector<chat::Change>;
+    Sala sala({"a", "b", "tagged", "d", "e"});
+    // "b" plays, so the next song is "tagged", in the first place, as on the screen.
+    sala.playAt(10.5);
+    sala.hold = true;
+    sala.add({"late"});
+    sala.ask();
+    CHECK(sala.changes().empty());
+    CHECK(sala.heard().empty());
+
+    SECTION("Moving, taking out and adding, in the order of the AI")
+    {
+        sala.use("move_in_queue", {{"songId", sala.id("e")}});
+        sala.use("remove_from_queue", {{"songId", sala.id("d")}});
+        sala.use("add_to_queue", {{"mediaId", sala.media("a")}, {"afterId", sala.id("tagged")}});
+        // Also a song that is still being read.
+        sala.use("move_in_queue", {{"songId", sala.id("late")}, {"afterId", sala.id("e")}});
+        const auto queue = sala.use("get_queue")["next"];
+        REQUIRE(names(queue) == Names{"e", "late", "Título", "a"});
+        sala.use("move_in_queue", {{"songId", sala.id("tagged")}, {"afterId", queue.array().at(3)["id"].str()}});
+
+        // The whole texts, so there is no room in them for an id or for a folder.
+        const auto changes = sala.changes();
+        CHECK(changes == Changes{{"e", "3º lugar", "1º lugar"},
+                                 {"d", "2º lugar", "fora da fila"},
+                                 {"a", "nova na fila", "3º lugar"},
+                                 {"late", "4º lugar", "2º lugar"},
+                                 {"Título", "1º lugar", "4º lugar"}});
+        CHECK(sala.heard() == "Você vai ouvir na próxima troca.");
+    }
+    SECTION("Not the songs that only gave way")
+    {
+        sala.use("move_in_queue", {{"songId", sala.id("e")}, {"afterId", sala.id("tagged")}});
+        CHECK(sala.changes() == Changes{{"e", "3º lugar", "2º lugar"}});
+        CHECK(sala.heard() == "Você vai ouvir daqui a 2 trocas.");
+    }
+    SECTION("Twice the same song is one change, from where it was to where it ends")
+    {
+        sala.use("move_in_queue", {{"songId", sala.id("e")}, {"afterId", sala.id("tagged")}});
+        sala.use("move_in_queue", {{"songId", sala.id("e")}});
+        CHECK(sala.changes() == Changes{{"e", "3º lugar", "1º lugar"}});
+    }
+    SECTION("Nothing about what the AI took back")
+    {
+        sala.use("move_in_queue", {{"songId", sala.id("e")}});
+        sala.use("move_in_queue", {{"songId", sala.id("e")}, {"afterId", sala.id("d")}});
+        sala.use("remove_from_queue", {{"songId", sala.id("d")}});
+        sala.use("undo");
+        const auto added = sala.use("add_to_queue", {{"mediaId", sala.media("a")}})["songId"].str();
+        sala.use("remove_from_queue", {{"songId", added}});
+        CHECK(sala.changes().empty());
+        CHECK(sala.heard().empty());
+    }
+}
+
+TEST_CASE("The person reads what will happen at once, in the order of the AI", "[tools][now][words]")
+{
+    Sala sala({"a", "b", "tagged", "d"});
+    sala.playAt(1);
+    sala.ask();
+    CHECK(sala.tools->pending().empty());
+    sala.use("pause");
+    // Neither what only changes the queue, nor what was refused.
+    sala.use("remove_from_queue", {{"songId", sala.id("b")}});
+    sala.refusal("play_song", {{"songId", sala.id("a")}});
+    sala.use("play");
+    sala.use("play_song", {{"songId", sala.id("tagged")}});
+    sala.use("play_next");
+    const Names asked{"Pausar", "Tocar", "Tocar “Título”", "Ir para a próxima"};
+    CHECK(sala.tools->pending() == asked);
+
+    SECTION("A request that did not enter still has it, and discarding it takes it away")
+    {
+        CHECK_FALSE(sala.tools->end(Outcome::Refused));
+        CHECK_FALSE(sala.tools->end(Outcome::Conflict));
+        CHECK(sala.tools->pending() == asked);
+        REQUIRE(sala.drafts->discard(sala.request));
+        CHECK_FALSE(sala.tools->end(Outcome::Gone));
+        CHECK(sala.tools->pending().empty());
+    }
+    SECTION("The next request starts without it")
+    {
+        REQUIRE(sala.drafts->discard(sala.request));
+        sala.ask();
+        CHECK(sala.tools->pending().empty());
+        sala.use("play");
+        CHECK(sala.tools->pending() == Names{"Tocar"});
+        // After it happens there is nothing left to happen.
+        CHECK_FALSE(sala.apply().error);
+        CHECK(sala.tools->pending().empty());
+    }
+}
+
+TEST_CASE("Playing a song is part of the only step of the request", "[tools][now][step]")
+{
+    const Names before{"a", "b", "c", "d", "e"};
+    Sala sala(before);
+    const auto isTheOnlyStep = [&](const Sala::Ending &ending) {
+        // The button that undoes the request only works while this is the last step (ADR 0012).
+        CHECK(sala.bus.lastEdit() == ending.step);
+        // Because the Sala does not take back what is heard, the music stops first.
+        REQUIRE_FALSE(sala.room->pause());
+        REQUIRE(sala.undo().ok);
+        CHECK(sala.order() == before);
+    };
+
+    SECTION("While another one plays")
+    {
+        sala.playAt(1);
+        sala.ask();
+        sala.use("remove_from_queue", {{"songId", sala.id("d")}});
+        sala.use("play_song", {{"songId", sala.id("e")}, {"change", "cut"}});
+        // The rest of the request already counts on it.
+        CHECK(names(sala.use("get_queue")["next"]) == Names{"e", "b", "c"});
+        const auto ending = sala.apply();
+        REQUIRE(ending.answer.outcome == Outcome::Applied);
+        CHECK_FALSE(ending.error);
+        CHECK(sala.now() == "e");
+        CHECK(sala.order() == Names{"a", "e", "b", "c"});
+        isTheOnlyStep(ending);
+    }
+    SECTION("Also when the AI changes the queue after it")
+    {
+        sala.playAt(1);
+        sala.ask();
+        sala.use("play_song", {{"songId", sala.id("c")}, {"change", "cut"}});
+        // It becomes the next one after the song that will play.
+        sala.use("move_in_queue", {{"songId", sala.id("e")}});
+        const auto ending = sala.apply();
+        REQUIRE(ending.answer.outcome == Outcome::Applied);
+        CHECK_FALSE(ending.error);
+        CHECK(sala.now() == "c");
+        CHECK(sala.order() == Names{"a", "c", "e", "b", "d"});
+        isTheOnlyStep(ending);
+    }
+    SECTION("With the first song stopped, before anyone heard it")
+    {
+        sala.ask();
+        sala.use("remove_from_queue", {{"songId", sala.id("d")}});
+        sala.use("play_song", {{"songId", sala.id("c")}});
+        const auto ending = sala.apply();
+        REQUIRE(ending.answer.outcome == Outcome::Applied);
+        CHECK_FALSE(ending.error);
+        CHECK(sala.playhead.now.state == State::playing);
+        CHECK(sala.now() == "c");
+        isTheOnlyStep(ending);
+    }
+    SECTION("The AI takes it back whole, and does it again")
+    {
+        sala.playAt(1);
+        sala.ask();
+        sala.use("remove_from_queue", {{"songId", sala.id("d")}});
+        sala.use("play_song", {{"songId", sala.id("c")}, {"change", "cut"}});
+        CHECK(names(sala.use("undo")["next"]) == Names{"b", "c", "e"});
+        CHECK(sala.tools->pending().empty());
+        CHECK(names(sala.use("redo")["next"]) == Names{"c", "b", "e"});
+        CHECK(sala.tools->pending() == Names{"Tocar “c”"});
+        sala.use("undo");
+        const auto ending = sala.apply();
+        REQUIRE(ending.answer.outcome == Outcome::Applied);
+        CHECK_FALSE(ending.error);
+        CHECK(sala.now() == "a");
+        isTheOnlyStep(ending);
+    }
 }
 
 TEST_CASE("Without an open request no tool does anything", "[tools][refusal]")

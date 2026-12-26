@@ -343,4 +343,10 @@ std::optional<CommandError> RoomTools::end(DraftSession::Outcome outcome)
             return error;
     return {};
 }
+
+// Only declared for the acceptance tests (#77). The words come after these are approved.
+std::vector<std::string> RoomTools::pending() const
+{
+    return {};
+}
 } // namespace deejai::mcp
