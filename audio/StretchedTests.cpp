@@ -1016,7 +1016,7 @@ struct GoneSongs : Songs
     }
 };
 
-TEST_CASE_METHOD(GoneSongs, "An original deleted after it was closed does not hold an edit", "[goneFile]")
+TEST_CASE_METHOD(GoneSongs, "An original deleted after it was closed does not hold an edit", "[goneOriginal]")
 {
     const bool playing = GENERATE(false, true);
     CAPTURE(playing);
