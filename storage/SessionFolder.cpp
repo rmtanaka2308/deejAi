@@ -74,6 +74,11 @@ SessionFolder::~SessionFolder()
     cleaning_.join();
 }
 
+const std::shared_ptr<FolderLock> &SessionFolder::lock() const noexcept
+{
+    return lock_;
+}
+
 void removeOldSessions(const std::filesystem::path &root, const std::atomic<bool> &closing)
 {
     for (const auto &dir : entriesOf(root).value_or(std::vector<std::filesystem::path>{}))

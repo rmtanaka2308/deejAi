@@ -2,6 +2,7 @@
 
 #include "AtomicFile.h"
 #include "CommandBus.h"
+#include "FolderLock.h"
 #include "ProjectFolder.h"
 #include "StorageTypes.h"
 
@@ -99,7 +100,12 @@ class ProjectSession
     const Id &projectId() const noexcept;
 
     // Where the songs of a project that was never saved are. Its first save copies from there.
-    void setUnsavedFolder(const std::filesystem::path &directory);
+    // `lock` lets the session reuse the FolderLock already held by SessionFolder for unsaved autosaves (#236).
+    void setUnsavedFolder(const std::filesystem::path &directory, std::shared_ptr<storage::FolderLock> lock = {});
+    // Writes a final autosave in the unsaved folder on app shutdown when there are unsaved changes (#236).
+    OperationResult flushUnsavedAutosave();
+    // Recovers an unsaved mix from `sessionDir`, keeping the folder locked and leaving files untouched on failure.
+    OpenResult recoverUnsavedMix(const std::filesystem::path &sessionDir);
     // Where each file of the project is, also while it was never saved. Follows saveProjectAs().
     const ProjectFolder &files() const noexcept;
 

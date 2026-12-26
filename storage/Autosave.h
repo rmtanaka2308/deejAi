@@ -78,4 +78,20 @@ void clearDeclinedAutosave(const std::filesystem::path &backupsDir);
 // Refuses to follow `backups/` if it is a symlink or junction.
 std::optional<ValidatedBackup> findValidNewerBackup(const std::filesystem::path &projectDir,
                                                     const ProjectSnapshot &savedSnapshot);
+
+struct RecoverableMix
+{
+    std::filesystem::path directory;
+    Id projectId;
+    BackupInfo newestBackup;
+    std::size_t songCount = 0;
+};
+
+// Scans `sessionsRoot` for unsaved session folders with a valid autosave containing at least one song,
+// skipping folders that are locked (in use), saved (projeto.json), empty, or symlinks/junctions.
+// Ordered newest-first without relying solely on file modification times.
+std::vector<RecoverableMix> findRecoverableMixes(const std::filesystem::path &sessionsRoot);
+
+// Deletes an unlocked unsaved session folder after verifying it has no projeto.json and is not a link.
+OperationResult deleteRecoverableMix(const std::filesystem::path &sessionDir);
 } // namespace deejai::storage

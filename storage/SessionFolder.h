@@ -21,6 +21,9 @@ class SessionFolder
     SessionFolder(const SessionFolder &) = delete;
     SessionFolder &operator=(const SessionFolder &) = delete;
 
+    // The lock held on this folder, so ProjectSession can reuse it for unsaved autosaves (#236).
+    const std::shared_ptr<FolderLock> &lock() const noexcept;
+
   private:
     const std::shared_ptr<FolderLock> lock_;
     std::atomic<bool> closing_ = false;
