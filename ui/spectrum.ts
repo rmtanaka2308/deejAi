@@ -6,7 +6,10 @@ type Piece = { firstStep: number; stepsPerSecond: number; unitDb: number; bars: 
 /** Where a song is in the project, with the numbers of its clip. The start is in samples of the project. */
 export type SongPlace = { startSample: number; sourceOffsetSamples: number; speed: number }
 
-/** The sample of the original file that is heard at a sample of the project. The levels are measured on that file. */
+/**
+ * The sample of the original file that is heard at a sample of the project. The levels are measured on that file.
+ * Before `startSample` the song is silent, but this may still find a part of the file that was cut: draw nothing there.
+ */
 export const fileSample = ({ startSample, sourceOffsetSamples, speed }: SongPlace, sample: number) =>
   sourceOffsetSamples + (sample - startSample) * speed
 

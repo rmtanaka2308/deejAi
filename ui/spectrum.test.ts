@@ -4,7 +4,8 @@ import { createSpectrum, fileSample } from './spectrum'
 
 afterEach(() => void vi.useRealTimers())
 
-const stepsPerSecond = 30, bars = 48, unitDb = 0.3, seconds = 240
+// Not the numbers of the real engine, so that the page has to use the ones of the answer.
+const stepsPerSecond = 20, bars = 48, unitDb = 0.5, seconds = 240
 const edgesHz = Array.from({ length: bars + 1 }, (_, i) => 30 + i * 100)
 /** The invented level of a bar, which is different in every bar and changes all the time. */
 const byte = (step: number, bar: number) => 100 + bar + Math.round(60 * Math.sin(step / 9))
@@ -43,7 +44,7 @@ it('plays four minutes with few requests and never runs out of levels', async ()
   expect(spectrum.at(0)).toBeUndefined()
   await settle()
   for (let frame = 0; frame < seconds * 60 - 60; ++frame) {
-    // Sixty drawings per second, half of them between two steps. An answer has a second to arrive.
+    // Sixty drawings per second, most of them between two steps. An answer has a second to arrive.
     const step = frame / 60 * stepsPerSecond
     const got = spectrum.at(step / stepsPerSecond * rate)
     if (frame % 7 === 0 || !got) check(got, step)
@@ -101,7 +102,7 @@ it('stops asking for a song that cannot be measured', async () => {
 })
 
 it('counts in the rate of the project, from the start of the song to its end', async () => {
-  const { spectrum } = setup(44100)
+  const { send, spectrum } = setup(44100)
   spectrum.at(200 * 44100)
   await settle()
   check(spectrum.at(200 * 44100), 200 * stepsPerSecond)
@@ -111,7 +112,9 @@ it('counts in the rate of the project, from the start of the song to its end', a
   spectrum.at(seconds * 44100)
   await settle()
   expect(spectrum.at(seconds * 44100)).toBeUndefined()
+  const requests = send.mock.calls.length
   expect(spectrum.at(-1)).toBeUndefined()
+  expect(send).toHaveBeenCalledTimes(requests)
 })
 
 it('finds the place in the file of a song that is cut at the start and plays at another speed', async () => {
