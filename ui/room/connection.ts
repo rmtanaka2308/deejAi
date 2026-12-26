@@ -3,6 +3,7 @@ import type {
   ErrorCode, Request, Response, RoomOperation, RoomReading, RoomStatus, TransportStatus,
 } from '../contract.generated'
 import { missingNotice, seekWaits } from './rules'
+import { createRoomLevels } from './sound'
 import type { Notice, Playback, RoomAction, RoomState } from './state'
 
 type Sound = Pick<TransportStatus, 'sample' | 'sampleRate'>
@@ -73,6 +74,7 @@ function toRequest(action: RoomAction): Request | undefined {
  */
 export function createRoom(transport: Transport) {
   const client = createClient(transport)
+  const songLevels = createRoomLevels(client)
   let active = false, reading = false, polling = false
   let status: RoomStatus | undefined
   let sound: Sound | undefined
@@ -118,10 +120,18 @@ export function createRoom(transport: Transport) {
     if (refusal?.id === 'reading') refusal = undefined
     // The answer to an action and the event may come in any order.
     if (!status || next.revision > status.revision) {
-      // Back to an earlier song, or to the start: until the next reading, the last one would put the sound after it.
-      const back = (next.playback?.startSample ?? 0) < (status?.playback?.startSample ?? 0)
-      if (back || next.playback?.state === 'stopped' && status?.playback?.state !== 'stopped') sound = undefined
+      const prev = status?.playback, cur = next.playback
+      // Back to an earlier song, switching to another song/project, or stopping: until the next transport reading,
+      // the old sample would belong to another song or position.
+      const back = (cur?.startSample ?? 0) < (prev?.startSample ?? 0)
+      const switched = !!prev && (!cur || (cur.song.id !== prev.song.id && cur.song.id !== prev.mix?.to.id) ||
+        (cur.song.id === prev.song.id && cur.sound.mediaId !== prev.sound.mediaId))
+      if (back || switched || cur?.state === 'stopped' && prev?.state !== 'stopped') {
+        sound = undefined
+        ++jumps
+      }
       status = reuse(status, next)
+      songLevels.sync(status.playback, sampleRate)
       follow()
     } else {
       // A page that was hidden lost the events of the reading, and the state only gets another number when more changes.
@@ -286,9 +296,11 @@ export function createRoom(transport: Transport) {
     return () => {
       active = false
       clearTimeout(timer)
+      songLevels.clear()
       document.removeEventListener('visibilitychange', shown)
       stops.forEach(stop => stop())
     }
   }
-  return { subscribe, state: () => state, act: (action: RoomAction) => void act(action) }
+  const levels = (songId: string) => songLevels.levels(status?.playback, sound?.sample, sampleRate, songId)
+  return { subscribe, state: () => state, act: (action: RoomAction) => void act(action), levels }
 }

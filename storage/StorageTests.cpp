@@ -1728,11 +1728,15 @@ TEST_CASE("Autosave obeys 2-minute interval, 20-file retention, newer backup rec
     REQUIRE(isRegularFileLong(dir / "backups" / "manual-notes.txt", ec));
     REQUIRE(isRegularFileLong(dir / "backups" / "autosave-custom.json", ec));
 
-    // Ensure the newest backup has a strictly newer filesystem timestamp than projeto.json.
+    // Ensure the newest backup has a strictly newer filesystem timestamp than projeto.json and every other backup. On a
+    // busy machine the writes above take long enough for the others to be well ahead of projeto.json.
     const auto newestBackupPath = backups.back().path;
     const auto projTime = lastWriteTimeLong(dir / utf8ToPath(kProjectFileName), ec);
     REQUIRE(projTime.has_value());
-    std::filesystem::last_write_time(toNativeLongPath(newestBackupPath), *projTime + std::chrono::seconds(5), ec);
+    auto latestTime = *projTime;
+    for (const auto &backup : backups)
+        latestTime = std::max(latestTime, backup.lastWriteTime);
+    std::filesystem::last_write_time(toNativeLongPath(newestBackupPath), latestTime + std::chrono::seconds(5), ec);
     REQUIRE_FALSE(ec);
 
     // Reopening reports the newer backup without auto-recovering it.

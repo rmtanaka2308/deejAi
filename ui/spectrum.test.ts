@@ -127,3 +127,34 @@ it('finds the place in the file of a song that is cut at the start and plays at 
   await settle()
   check(spectrum.at(fileSample(song, 110 * rate)), 49.6 * stepsPerSecond)
 })
+
+it('retries a piece whose request never answers instead of leaving it blank forever', async () => {
+  vi.useFakeTimers()
+  const { send, spectrum } = setup()
+  let resolveLate!: (value: string) => void
+  send.mockReturnValueOnce(new Promise(resolve => { resolveLate = resolve }))
+  expect(spectrum.at(0)).toBeUndefined()
+  // Before the timeout, asking again does not spawn a second concurrent request.
+  await vi.advanceTimersByTimeAsync(2000)
+  expect(spectrum.at(0)).toBeUndefined()
+  expect(send).toHaveBeenCalledTimes(1)
+
+  await vi.advanceTimersByTimeAsync(15_000)
+  expect(spectrum.at(0)).toBeUndefined()
+  await settle()
+  expect(send).toHaveBeenCalledTimes(2)
+  check(spectrum.at(0), 0)
+
+  // A late ready response for another piece that arrived after timeout is still used.
+  let resolveSecond!: (value: string) => void
+  send.mockReturnValueOnce(new Promise(resolve => { resolveSecond = resolve }))
+  send.mockReturnValueOnce(new Promise(() => {}))
+  expect(spectrum.at(60 * rate)).toBeUndefined()
+  await vi.advanceTimersByTimeAsync(15_000)
+  expect(spectrum.at(60 * rate)).toBeUndefined()
+  const realAnswer = await setup().send(JSON.stringify({ op: 'readSpectrum', mediaId: 'a', range: { startSample: 60 * rate, endSample: 90 * rate } }))
+  resolveSecond(realAnswer)
+  await settle()
+  check(spectrum.at(60 * rate), 60 * stepsPerSecond)
+  resolveLate('')
+})
