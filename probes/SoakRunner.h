@@ -29,6 +29,9 @@ struct SoakOptions
     int blockSize = 256;
     // Full exit run for phase 1 is 2 hours (7,200 s).
     double durationSeconds = 7200.0;
+    // Beats of each synthetic song at 120 BPM, from 16 to 960. 448 is about 3 min 44 s, like a real song, so 2 hours
+    // play about 34 of them.
+    int songBeats = 448;
     double silenceThresholdDb = -60.0;
     double maxContinuousSilenceMs = 500.0;
     // End of queue is the only place where continuous silence is allowed.
@@ -72,6 +75,6 @@ SoakResult runSoak(const SoakOptions &options);
 void writeSoakJson(std::ostream &out, const SoakOptions &options, const SoakResult &result);
 
 // --seconds <n> [--block-size <n>] [--sample-rate <n>] [--silence-db <db>] [--max-silence-ms <ms>]
-// [--end-of-queue] [--ignore-deadline] [--inject-silence <ms>] [--inject-delay <ms>]
+// [--song-beats <n>] [--end-of-queue] [--ignore-deadline] [--inject-silence <ms>] [--inject-delay <ms>]
 // 0: passed. 1: completed but failed criteria. 2: bad arguments. 3: run did not complete.
 int runSoakCommand(const std::vector<std::string> &arguments, std::ostream &out);

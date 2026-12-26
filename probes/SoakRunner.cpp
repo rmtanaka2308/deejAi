@@ -35,6 +35,7 @@
 #define WIN32_LEAN_AND_MEAN
 #endif
 #include <windows.h>
+
 #include <psapi.h>
 #include <tlhelp32.h>
 #else
@@ -50,7 +51,8 @@ using Clock = std::chrono::steady_clock;
 
 constexpr int kSongCount = 3;
 constexpr double kSongBpm = 120.0;
-constexpr int kSongBeats = 16; // ~8.24 s per synthetic song
+constexpr int kMinSongBeats = 16;
+constexpr int kMaxSongBeats = 960;
 constexpr std::array<double, kSongCount> kSongFrequencies{220.0, 330.0, 440.0};
 constexpr std::array<const char *, kSongCount> kSongNames{"soak-song-1", "soak-song-2", "soak-song-3"};
 constexpr float kSongAmplitude = 0.125f; // ~ -18 dBFS, safely above -60 dBFS and below clipping.
@@ -121,31 +123,47 @@ ResourceSnapshot captureResources() noexcept
     return snap;
 }
 
+// Written in blocks, because a song of a few minutes has tens of megabytes.
 bool writeToneWav(const juce::File &file, int sampleRate, std::int64_t frames, double frequencyHz)
 {
-    juce::MemoryOutputStream wav;
+    // FileOutputStream appends to a file that already exists.
+    if (!file.deleteFile())
+        return false;
+    juce::FileOutputStream wav(file);
+    if (!wav.openedOk())
+        return false;
     const auto dataBytes = static_cast<std::uint32_t>(frames * 2 * 2); // stereo 16-bit PCM
-    wav.write("RIFF", 4);
-    wav.writeInt(static_cast<int>(36 + dataBytes));
-    wav.write("WAVEfmt ", 8);
-    wav.writeInt(16);
-    wav.writeShort(1); // PCM
-    wav.writeShort(2); // stereo
-    wav.writeInt(sampleRate);
-    wav.writeInt(sampleRate * 4);
-    wav.writeShort(4);
-    wav.writeShort(16);
-    wav.write("data", 4);
-    wav.writeInt(static_cast<int>(dataBytes));
+    bool written = wav.write("RIFF", 4);
+    written = written && wav.writeInt(static_cast<int>(36 + dataBytes));
+    written = written && wav.write("WAVEfmt ", 8);
+    written = written && wav.writeInt(16);
+    written = written && wav.writeShort(1); // PCM
+    written = written && wav.writeShort(2); // stereo
+    written = written && wav.writeInt(sampleRate);
+    written = written && wav.writeInt(sampleRate * 4);
+    written = written && wav.writeShort(4);
+    written = written && wav.writeShort(16);
+    written = written && wav.write("data", 4);
+    written = written && wav.writeInt(static_cast<int>(dataBytes));
+
+    constexpr std::int64_t blockFrames = 4096;
+    std::array<std::uint16_t, blockFrames * 2> block{};
     const double twoPiOverRate = 2.0 * std::numbers::pi * frequencyHz / static_cast<double>(sampleRate);
-    for (std::int64_t i = 0; i < frames; ++i)
+    for (std::int64_t first = 0; written && first < frames; first += blockFrames)
     {
-        const auto sample =
-            static_cast<std::int16_t>(std::lround(32767.0 * kSongAmplitude * std::sin(twoPiOverRate * i)));
-        wav.writeShort(sample);
-        wav.writeShort(sample);
+        const auto count = static_cast<std::size_t>(std::min<std::int64_t>(blockFrames, frames - first));
+        for (std::size_t i = 0; i < count; ++i)
+        {
+            const double phase = twoPiOverRate * static_cast<double>(first + static_cast<std::int64_t>(i));
+            const auto sample = static_cast<std::int16_t>(std::lround(32767.0 * kSongAmplitude * std::sin(phase)));
+            const auto littleEndian = juce::ByteOrder::swapIfBigEndian(static_cast<std::uint16_t>(sample));
+            block[2 * i] = littleEndian;
+            block[2 * i + 1] = littleEndian;
+        }
+        written = wav.write(block.data(), count * 2 * sizeof(std::uint16_t));
     }
-    return file.replaceWithData(wav.getData(), wav.getDataSize());
+    wav.flush();
+    return written && wav.getStatus().wasOk();
 }
 
 struct SoakAudioState
@@ -177,8 +195,7 @@ struct SoakAudioState
 class SoakAudioDevice final : public juce::AudioIODevice
 {
   public:
-    SoakAudioDevice(const juce::String &name, SoakAudioState &shared)
-        : AudioIODevice(name, "Soak"), state(shared)
+    SoakAudioDevice(const juce::String &name, SoakAudioState &shared) : AudioIODevice(name, "Soak"), state(shared)
     {
         activeOutputs.setRange(0, 2, true);
     }
@@ -468,8 +485,7 @@ void pumpMessages(int ms)
     juce::MessageManager::getInstance()->runDispatchLoopUntil(ms);
 }
 
-template <typename Predicate>
-bool pumpUntil(double timeoutMs, Predicate &&done)
+template <typename Predicate> bool pumpUntil(double timeoutMs, Predicate &&done)
 {
     const auto limit = Clock::now() + std::chrono::duration<double, std::milli>(timeoutMs);
     while (!done())
@@ -511,10 +527,11 @@ SoakResult runSoak(const SoakOptions &options)
     initObserver();
     SoakResult result;
     result.periodMs = 1000.0 * options.blockSize / options.sampleRate;
-    result.initialResources = captureResources();
+    if (options.songBeats < kMinSongBeats || options.songBeats > kMaxSongBeats)
+        return result;
 
-    const juce::File tempRoot =
-        juce::File::getSpecialLocation(juce::File::tempDirectory).getChildFile("deejai-soak-" + juce::Uuid().toString());
+    const juce::File tempRoot = juce::File::getSpecialLocation(juce::File::tempDirectory)
+                                    .getChildFile("deejai-soak-" + juce::Uuid().toString());
     TempFolderGuard guard{tempRoot};
     const juce::File projectDir = tempRoot.getChildFile("project");
     if (!projectDir.createDirectory())
@@ -527,7 +544,7 @@ SoakResult runSoak(const SoakOptions &options)
     for (std::size_t i = 0; i < kSongCount; ++i)
     {
         auto analysis = std::make_shared<media::AudioAnalysis>(
-            mix::test::music(kSongNames[i], kSongBpm, "8A", mix::test::Beat::Steady, kSongBeats));
+            mix::test::music(kSongNames[i], kSongBpm, "8A", mix::test::Beat::Steady, options.songBeats));
         songAnalyses[i] = analysis;
         const juce::File wavFile = tempRoot.getChildFile(juce::String(kSongNames[i]) + ".wav");
         if (!writeToneWav(wavFile, options.sampleRate, analysis->durationSamples, kSongFrequencies[i]))
@@ -542,6 +559,8 @@ SoakResult runSoak(const SoakOptions &options)
     std::map<Id, std::size_t> mediaToSong;
     std::string activeImportFile;
 
+    // The Sala uses the playback, so it is declared later to be destroyed first.
+    std::unique_ptr<PlaybackSession> playback;
     std::unique_ptr<room::Room> sala;
     JobManager::Options jobOptions;
     jobOptions.prepare = [&](const JobRequest &request, const CommandBus &current) {
@@ -568,7 +587,7 @@ SoakResult runSoak(const SoakOptions &options)
     JobManager jobs(bus, std::move(jobOptions));
 
     auto manager = std::make_unique<SoakDeviceManager>(audioState);
-    PlaybackSession playback(
+    playback = std::make_unique<PlaybackSession>(
         bus, [projectPath](const std::string &file) { return projectPath / media::detail::utf8ToPath(file); },
         std::move(manager));
 
@@ -579,7 +598,7 @@ SoakResult runSoak(const SoakOptions &options)
     };
     rhythm.canPlay = [](const Id &, double speed) { return std::abs(speed - 1.0) < 1e-6; };
 
-    sala = std::make_unique<room::Room>(bus, jobs, playback, analyses, [] {}, [] {}, std::move(rhythm));
+    sala = std::make_unique<room::Room>(bus, jobs, *playback, analyses, [] {}, [] {}, std::move(rhythm));
 
     // Seed the queue with all three synthetic songs and wait until the Sala has imported them.
     std::size_t nextSongIndex = 0;
@@ -633,6 +652,9 @@ SoakResult runSoak(const SoakOptions &options)
         sala.reset();
         return result;
     }
+
+    // Taken with the Sala and the engine already running, so the final one compares like with like.
+    result.initialResources = captureResources();
 
     const auto start = Clock::now();
     const auto targetEnd = start + std::chrono::duration<double>(options.durationSeconds);
@@ -691,11 +713,14 @@ SoakResult runSoak(const SoakOptions &options)
 
     audioState.finished.store(true, std::memory_order_release);
     const auto finish = Clock::now();
+    result.finalResources = captureResources();
     result.durationSeconds = msBetween(start, finish) / 1000.0;
     result.songsStarted = songsStarted;
     result.transitionsPlayed = transitionsPlayed;
 
+    // Stops and joins the audio thread, which writes everything read below.
     sala.reset();
+    playback.reset();
 
     result.summary = audioState.meter.summary();
     result.worstBlockMs = audioState.worstBlockMs.load(std::memory_order_relaxed);
@@ -703,7 +728,6 @@ SoakResult runSoak(const SoakOptions &options)
     result.silenceDetected = audioState.silenceDetected.load(std::memory_order_relaxed);
     result.longestSilenceMs = audioState.longestSilenceMs.load(std::memory_order_relaxed);
     result.audioCounts = audioState.counts;
-    result.finalResources = captureResources();
     result.completed = result.summary.blocks > 0;
 
     const bool silenceFailure = result.silenceDetected && !options.endOfQueue;
@@ -774,6 +798,8 @@ int runSoakCommand(const std::vector<std::string> &arguments, std::ostream &out)
             valid = parseInt(arguments[++i], 32, 4096, options.blockSize);
         else if (arg == "--sample-rate")
             valid = parseInt(arguments[++i], 8000, 192000, options.sampleRate);
+        else if (arg == "--song-beats")
+            valid = parseInt(arguments[++i], kMinSongBeats, kMaxSongBeats, options.songBeats);
         else if (arg == "--silence-db")
             valid = parseDouble(arguments[++i], -120.0, 0.0, options.silenceThresholdDb);
         else if (arg == "--max-silence-ms")

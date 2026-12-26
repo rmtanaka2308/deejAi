@@ -20,6 +20,7 @@ SoakOptions shortOptions()
     options.sampleRate = 48000;
     options.blockSize = 256;
     options.durationSeconds = shortSeconds;
+    options.songBeats = 16; // about 8 s, so the tests stay fast
     options.silenceThresholdDb = -60.0;
     options.maxContinuousSilenceMs = 500.0;
     return options;
@@ -32,18 +33,21 @@ void checkResourceSnapshot(const juce::var &snapshot)
     {
         CAPTURE(field);
         REQUIRE(snapshot.hasProperty(field));
-        CHECK(static_cast<std::int64_t>(snapshot[field]) > 0);
+        CHECK(static_cast<juce::int64>(snapshot[field]) > 0);
     }
 }
 } // namespace
 
 TEST_CASE("Short soak run writes a JSON summary with the required fields")
 {
+    // The real run uses songs as long as real ones, of 3 minutes or more.
+    CHECK(SoakOptions{}.songBeats >= 360);
+
     juce::ScopedJuceInitialiser_GUI init;
     std::ostringstream out;
     // Ignore isolated deadline spikes on shared CI VMs; Test 3 exercises failOnDeadline = true explicitly.
     // Run long enough at 120 BPM for the bar-aligned transition triggered by Room::next(Transition) to begin.
-    const int exitCode = runSoakCommand({"--seconds", "5.0", "--ignore-deadline"}, out);
+    const int exitCode = runSoakCommand({"--seconds", "5.0", "--song-beats", "16", "--ignore-deadline"}, out);
     INFO(out.str());
     REQUIRE(exitCode == 0);
 
@@ -56,13 +60,13 @@ TEST_CASE("Short soak run writes a JSON summary with the required fields")
     CHECK(json.hasProperty("worst_block_ms"));
     CHECK(static_cast<double>(json["worst_block_ms"]) >= 0.0);
     CHECK(json.hasProperty("blocks_over_deadline"));
-    CHECK(static_cast<std::int64_t>(json["blocks_over_deadline"]) >= 0);
+    CHECK(static_cast<juce::int64>(json["blocks_over_deadline"]) >= 0);
     CHECK(json["silence_detected"].isBool());
     CHECK_FALSE(static_cast<bool>(json["silence_detected"]));
     CHECK(json.hasProperty("longest_silence_ms"));
     CHECK(static_cast<double>(json["silence_threshold_db"]) == Catch::Approx(-60.0));
-    CHECK(static_cast<std::int64_t>(json["songs_started"]) >= 1);
-    CHECK(static_cast<std::int64_t>(json["transitions_played"]) >= 1);
+    CHECK(static_cast<juce::int64>(json["songs_started"]) >= 1);
+    CHECK(static_cast<juce::int64>(json["transitions_played"]) >= 1);
 
     // getXRunCount() returns -1 when only output is open, so the summary must not rely on it.
     CHECK_FALSE(json.hasProperty("xruns"));
@@ -129,19 +133,19 @@ TEST_CASE("Injected block delay over the deadline is counted in the summary")
     INFO(out.str());
     const auto json = juce::JSON::parse(juce::String(out.str()));
     REQUIRE(json.isObject());
-    CHECK(static_cast<std::int64_t>(json["blocks_over_deadline"]) >= 1);
+    CHECK(static_cast<juce::int64>(json["blocks_over_deadline"]) >= 1);
     CHECK(static_cast<double>(json["worst_block_ms"]) >= seenDelayMs);
     CHECK_FALSE(static_cast<bool>(json["passed"]));
 }
 
-TEST_CASE("Soak audio thread never allocates or locks")
+TEST_CASE("Soak audio thread never allocates or frees")
 {
     REQUIRE(runControls().allRequiredPassed());
     juce::ScopedJuceInitialiser_GUI init;
     auto options = shortOptions();
     options.failOnDeadline = false;
 
-    SECTION("a healthy run has zero allocations, frees and locks")
+    SECTION("a healthy run has zero allocations and frees")
     {
         const auto result = runSoak(options);
         REQUIRE(result.completed);
