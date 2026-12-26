@@ -8,6 +8,7 @@
 #include "Utf8.h"
 
 #include <algorithm>
+#include <cmath>
 #include <filesystem>
 #include <functional>
 #include <iterator>
