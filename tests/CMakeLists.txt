@@ -96,7 +96,7 @@ endforeach()
 # A song that played goes back to the queue (#285). The clock is simulated, and the engine renders what is heard.
 add_executable(room_requeue_tests RoomRequeueTests.cpp)
 target_link_libraries(room_requeue_tests PRIVATE room mix storage audio deejai_tracktion Catch2::Catch2WithMain)
-foreach(case IN ITEMS requeueSound requeueQueue requeueSaved)
+foreach(case IN ITEMS requeueEnd requeueAfter requeueQueue requeueSaved)
     add_test(NAME session.room.${case} COMMAND room_requeue_tests "[${case}]")
     set_tests_properties(session.room.${case} PROPERTIES TIMEOUT 120)
 endforeach()

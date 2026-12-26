@@ -9,7 +9,6 @@
 #include <algorithm>
 #include <catch2/catch_message.hpp>
 #include <catch2/catch_test_macros.hpp>
-#include <catch2/generators/catch_generators.hpp>
 #include <cmath>
 #include <cstdint>
 #include <filesystem>
@@ -348,11 +347,8 @@ float weakest(const Sound &heard)
     return result;
 }
 
-TEST_CASE("A song that played is heard again without a hole, and what was already heard stays the same",
-          "[requeueSound]")
+void checkSound(bool atEnd)
 {
-    const bool atEnd = GENERATE(true, false);
-    INFO((atEnd ? "at the end" : "after c"));
     Sala sala("abcd");
     sala.playAt(kInB);
     REQUIRE(sala.screen() == "a | b | c d");
@@ -385,6 +381,18 @@ TEST_CASE("A song that played is heard again without a hole, and what was alread
     // Where it plays alone, it is the song as it was heard the first time. Only the rounding of the engine differs.
     constexpr std::int64_t from = 4 * rate, to = 8 * rate;
     CHECK(distance(part(heard, song.start + from, song.start + to), part(before, from, to)) < 1e-4f);
+}
+
+// Apart, because each one renders the whole mix, which takes long in Debug.
+TEST_CASE("At the end, a song that played is heard again without a hole, and what was already heard stays the same",
+          "[requeueEnd]")
+{
+    checkSound(true);
+}
+TEST_CASE("After a chosen song, one that played is heard again without a hole, and what was heard stays the same",
+          "[requeueAfter]")
+{
+    checkSound(false);
 }
 
 TEST_CASE("Undo and taking out the new one bring the old one back to the songs that played", "[requeueQueue]")
