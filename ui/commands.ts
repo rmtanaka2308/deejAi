@@ -315,6 +315,8 @@ export function createClient(transport: Transport) {
     // Beats, blocks and energy only come for a range.
     readAnalysis: (mediaId: string, range?: SampleRange) =>
       send({ op: 'readAnalysis', mediaId, ...(range && { range }) }),
+    // To draw them, use createSpectrum(), which asks for little and only once.
+    readSpectrum: (mediaId: string, range: SampleRange) => send({ op: 'readSpectrum', mediaId, range }),
     subscribeJobs,
     execute: (command: Command) => send({ op: 'execute', command }),
     group: (label: string, commands: Command[]) => send({ op: 'executeGroup', label, commands }),
