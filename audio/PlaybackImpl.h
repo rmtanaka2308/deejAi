@@ -83,6 +83,11 @@ struct PlaybackEngine::Impl
     std::map<juce::File, FileState> files;
     std::map<Id, tracktion::AudioTrack::Ptr> tracks;
     std::map<Id, Instance> clips;
+    // Tracktion closes a file that nobody has read for 2 s, unless one of its readers is alive.
+    using OpenReaders = std::vector<tracktion::AudioFileCache::Reader::Ptr>;
+    // From the last edit until its graph has readers of its own. On a busy machine, that can take longer than the 2 s,
+    // and a song would have silent blocks (#277, #308). After the engine, so that they go before it.
+    OpenReaders held;
     // Runs after an edit, until no file waits to be closed. The last member, so that it stops before all the others go.
     int closerTicks = 0;
     juce::TimedCallback closer{[this] { closeUnused(); }};
@@ -91,12 +96,13 @@ struct PlaybackEngine::Impl
     ~Impl();
     void open(const ProjectSnapshot &);
     MediaPlan planMedia(const ProjectSnapshot &, const std::vector<Id> &);
-    // Tracktion closes a file that nobody has read for 2 s, unless one of its readers is alive.
-    using OpenReaders = std::vector<tracktion::AudioFileCache::Reader::Ptr>;
-    // Returns the readers of the files that it opened again. Hold them until the new graph has its own.
+    // The readers of the files that the clips play now, without the ones that the plan replaces or removes.
+    [[nodiscard]] OpenReaders holdPlayed(const MediaPlan &);
+    // Returns the readers of the files that it opened again.
     [[nodiscard]] OpenReaders commitMedia(MediaPlan &&, const ProjectSnapshot &, bool closeRemoved);
     std::map<SongAtSpeed, Source> planStretched(const ProjectSnapshot &) const;
-    void commitStretched(std::map<SongAtSpeed, Source> &&);
+    // Returns the readers of all the files that are ready.
+    [[nodiscard]] OpenReaders commitStretched(std::map<SongAtSpeed, Source> &&);
     tracktion::AudioFileCache::Reader::Ptr map(const juce::File &);
     void buildGraphFor(std::int64_t sample);
     const Source &sourceOf(const Clip &) const;

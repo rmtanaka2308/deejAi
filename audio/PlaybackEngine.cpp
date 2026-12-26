@@ -256,6 +256,18 @@ void PlaybackEngine::Impl::buildGraphFor(std::int64_t sample)
     control.ensureContextAllocated(true);
 }
 
+PlaybackEngine::Impl::OpenReaders PlaybackEngine::Impl::holdPlayed(const MediaPlan &plan)
+{
+    std::set<juce::File> played;
+    for (const auto &[id, instance] : clips)
+        if (!plan.invalidated.contains(instance.file) && !plan.removed.contains(instance.file))
+            played.insert(instance.file);
+    OpenReaders readers;
+    for (const auto &file : played)
+        readers.push_back(engine.getAudioFileManager().cache.createReader(te::AudioFile(engine, file)));
+    return readers;
+}
+
 PlaybackEngine::Impl::OpenReaders PlaybackEngine::Impl::commitMedia(MediaPlan &&plan, const ProjectSnapshot &snapshot,
                                                                     bool closeRemoved)
 {
@@ -306,10 +318,11 @@ std::map<PlaybackEngine::Impl::SongAtSpeed, PlaybackEngine::Impl::Source> Playba
     return plan;
 }
 
-void PlaybackEngine::Impl::commitStretched(std::map<SongAtSpeed, Source> &&plan)
+PlaybackEngine::Impl::OpenReaders PlaybackEngine::Impl::commitStretched(std::map<SongAtSpeed, Source> &&plan)
 {
+    OpenReaders readers;
     stretched = std::move(plan);
-    const auto &cache = engine.getAudioFileManager().cache;
+    auto &cache = engine.getAudioFileManager().cache;
     for (const auto &[song, source] : stretched)
         if (source.status == MediaStatus::ready)
         {
@@ -317,10 +330,14 @@ void PlaybackEngine::Impl::commitStretched(std::map<SongAtSpeed, Source> &&plan)
             // An answer without it does not take back the copy of a file that is still open.
             if (source.inUse)
                 open.inUse = source.inUse;
+            // Held before asking, or Tracktion could close the file right after the answer.
+            const te::AudioFile audio(engine, source.file);
+            readers.push_back(cache.createReader(audio));
             // Before any clip has it, so that a change under the cursor leaves no gap.
-            if (!cache.hasMappedReader(te::AudioFile(engine, source.file), 0))
+            if (!cache.hasMappedReader(audio, 0))
                 map(source.file);
         }
+    return readers;
 }
 
 const PlaybackEngine::Impl::Source &PlaybackEngine::Impl::sourceOf(const Clip &clip) const
@@ -369,6 +386,7 @@ void PlaybackEngine::Impl::closeUnused()
 {
     // Tracktion built the graph of the last edit milliseconds after it, so only the places of now count.
     isGraphLate = false;
+    held.clear();
     for (auto &[file, state] : opened)
         state.played.reset();
     notePlaces();
@@ -562,18 +580,23 @@ void PlaybackEngine::apply(const ProjectSnapshot &snapshot, const std::vector<Id
     const bool wasPlaying = wasContextActive && transport.isPlaying();
     if (wasPlaying)
         impl->transport.suspendForMediaChange();
+    Impl::OpenReaders readers;
+    const auto hold = [&](Impl::OpenReaders &&more) {
+        readers.insert(readers.end(), std::make_move_iterator(more.begin()), std::make_move_iterator(more.end()));
+    };
     if (wasContextActive)
+    {
+        // The graph takes its readers with it, also those of the songs that do not change.
+        hold(impl->holdPlayed(plan));
         // Synchronously unregisters the context (DeviceManager::contextLock) and destroys
         // the node graph (LockFreeMultiThreadedNodePlayer::clearNode), so no audio thread
         // reads any CachedFile while the cache is updated below.
         transport.freePlaybackContext();
+    }
     const bool noGraph = !transport.isPlayContextActive();
     if (noGraph)
         for (auto &[file, state] : impl->opened)
             state.played.reset();
-    // Alive until the new graph has readers of its own. On a busy machine, that can take longer than Tracktion keeps a
-    // file without any, and the song would come back with silent blocks (#277).
-    Impl::OpenReaders reopened;
     if (!plan.unchanged)
     {
         std::erase_if(impl->clips, [&](auto &pair) {
@@ -584,9 +607,9 @@ void PlaybackEngine::apply(const ProjectSnapshot &snapshot, const std::vector<Id
             pair.second.wave->removeFromParent();
             return true;
         });
-        reopened = impl->commitMedia(std::move(plan), snapshot, noGraph);
+        hold(impl->commitMedia(std::move(plan), snapshot, noGraph));
     }
-    impl->commitStretched(std::move(stretched));
+    hold(impl->commitStretched(std::move(stretched)));
     impl->sync(snapshot);
     if (wasContextActive)
     {
@@ -601,6 +624,8 @@ void PlaybackEngine::apply(const ProjectSnapshot &snapshot, const std::vector<Id
             transport.play(false);
         }
     }
+    // Without an interruption, Tracktion only builds the new graph after this returns. closeUnused() lets go of them.
+    impl->held = std::move(readers);
     impl->rebuild = false;
     impl->isGraphLate = true;
 }

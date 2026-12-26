@@ -584,6 +584,98 @@ TEST_CASE_METHOD(Songs, "Changing the speed of the song that is playing leaves n
     CHECK(card.follow(change, [&](auto i) { return mix(project, i); }) == card.heard.size());
 }
 
+// Stops the message thread once, when a clip is made again, for longer than Tracktion keeps a file that nobody reads.
+struct SlowClip : juce::ValueTree::Listener
+{
+    // The file is dropped at most 2 s after it has gone 2 s without a read.
+    static constexpr std::chrono::milliseconds delay{4500};
+    juce::ValueTree state;
+    int delays = 0;
+    explicit SlowClip(PlaybackEngine &engine) : state(PlaybackTestAccess::get(engine).edit->state)
+    {
+        state.addListener(this);
+    }
+    ~SlowClip() override
+    {
+        state.removeListener(this);
+    }
+    void valueTreeChildAdded(juce::ValueTree &, juce::ValueTree &child) override
+    {
+        if (child.hasType(tracktion::IDs::AUDIOCLIP) && delays++ == 0)
+            std::this_thread::sleep_for(delay);
+    }
+};
+
+// Replacing one song takes the graph down, and with it the readers of the others (#308).
+TEST_CASE_METHOD(Songs, "A slow replacement of one song leaves no silent block in the other", "[slowGraph]")
+{
+    const double speed = GENERATE(1.0, 0.97);
+    CAPTURE(speed);
+    const auto replaced = addSong(8), other = addSong(8);
+    addClip({generateId(), replaced, 0, 8 * rate});
+    addClip({generateId(), other, 0, 8 * rate, 0, 0, 0, speed});
+    if (speed != 1)
+        stretch(other, speed);
+    PlaybackEngine engine(resolve, block, find);
+    start(engine, rate);
+
+    const auto file = folder.getChildFile(project.media[0].path);
+    REQUIRE(file.moveFileTo(newFile()));
+    songs.at(replaced) = 2;
+    writeFile(file, 8 * rate, [](std::int64_t i) { return songAt(2, double(i)); });
+    {
+        SlowClip slow(engine);
+        engine.apply(project, {replaced});
+        REQUIRE(slow.delays == 1);
+    }
+
+    // One digit for each block: 1 if it ends with both songs. No pause, so that Tracktion has no time to open a file.
+    std::string whole;
+    for (int i = 0; i < 12; ++i)
+    {
+        float left[block], right[block];
+        const auto next = engine.position().sample;
+        engine.process(left, right);
+        whole += std::abs(left[block - 1] - mix(project, next + block - 1)) <= tolerance ? '1' : '0';
+    }
+    // The sound is still fading in at the end of the first block.
+    CHECK(whole.substr(1) == "11111111111");
+}
+
+// Here the old graph plays on, and the next one is only built after apply() returns.
+TEST_CASE_METHOD(Songs, "A slow change of speed leaves no gap", "[slowGraph]")
+{
+    const bool insideApply = GENERATE(true, false);
+    CAPTURE(insideApply);
+    const auto song = addSong(14);
+    addClip({generateId(), song, 0, 14 * rate, 0, 0, 0, 0.97});
+    stretch(song, 0.97);
+    stretch(song, 1.04);
+    PlaybackEngine engine(resolve, block, find);
+    start(engine, rate);
+    const auto before = project;
+    SoundCard card(engine);
+    card.wait(20);
+    project.tracks[0].clips.front().speed = 1.04;
+    if (insideApply)
+    {
+        SlowClip slow(engine);
+        engine.apply(project);
+        REQUIRE(slow.delays == 1);
+    }
+    else
+    {
+        engine.apply(project);
+        std::this_thread::sleep_for(SlowClip::delay);
+    }
+    card.wait(60);
+    card.stop();
+    const auto change = card.follow(0, [&](auto i) { return mix(before, i); });
+    CHECK(change > 20 * block);
+    CHECK(change < card.heard.size() - 20 * block);
+    CHECK(card.follow(change, [&](auto i) { return mix(project, i); }) == card.heard.size());
+}
+
 // Asks the system, and not the engine, whether this process has a file open.
 bool isOpen(const juce::File &file)
 {
