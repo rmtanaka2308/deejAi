@@ -14,6 +14,8 @@ namespace deejai::agent
 struct AgentLinkTimeouts
 {
     int statusMs = 20000;
+    // Longer than the limit of the bridge itself, which then says that there is no list.
+    int modelsMs = 30000;
     int startMs = 30000;
     // Only for the agent to accept the text.
     int promptMs = 15000;
@@ -41,8 +43,9 @@ class BridgeAgentLink final : public AgentLink
 
     void onEvent(EventCallback callback) override;
     void status(AgentKind kind, StatusDone done) override;
+    void models(AgentKind kind, ModelsDone done) override;
     void start(AgentKind kind, const McpTarget &target, Done done) override;
-    void prompt(const std::string &text, Done done) override;
+    void prompt(const std::string &text, const ModelChoice &choice, Done done) override;
     void interrupt(Done done) override;
     void stop(Done done) override;
 

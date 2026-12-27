@@ -203,6 +203,24 @@ rl.on('line', line => {
     return
   }
 
+  // https://learn.chatgpt.com/docs/app-server#list-models-modellist
+  if (msg.method === 'model/list') {
+    if (process.env.FAKE_CODEX_MODELS === 'error') {
+      send({ id: msg.id, error: { code: -32600, message: 'modelProviderNotConfigured' } })
+      return
+    }
+    const model = (id, displayName, efforts, extra = {}) => ({
+      id, model: id, displayName, hidden: false, isDefault: false, defaultReasoningEffort: 'medium',
+      supportedReasoningEfforts: efforts.map(reasoningEffort => ({ reasoningEffort, description: '' })), ...extra,
+    })
+    send({ id: msg.id, result: { nextCursor: null, data: [
+      model('gpt-6.1-sol', 'GPT-6.1 Sol', ['low', 'medium', 'high', 'ultra'], { isDefault: true }),
+      model('gpt-5.5', 'GPT-5.5', ['low', 'medium'], { upgrade: 'gpt-6.1-sol' }),
+      model('gpt-oculto', 'Oculto', ['low'], { hidden: true }),
+    ] } })
+    return
+  }
+
   if (msg.method === 'thread/start') {
     const params = msg.params ?? {}
     report.threadStartParams = params
@@ -228,6 +246,9 @@ rl.on('line', line => {
       id: msg.id,
       result: {
         ...applied,
+        // What the person has in the settings of Codex, which may not be the one that the list calls the default.
+        model: 'gpt-da-pessoa',
+        reasoningEffort: 'high',
         thread: { id: THREAD_ID, ephemeral: params.ephemeral === true },
         instructionSources: variant === 'personal_instructions' ? ['/fake/AGENTS.md'] : [],
         sandbox: { type: 'readOnly', networkAccess: false },
@@ -266,6 +287,7 @@ rl.on('line', line => {
   if (msg.method === 'turn/start') {
     turnCounter += 1
     report.turnStartParams = msg.params ?? null
+    report.turns = [...(report.turns ?? []), msg.params ?? null]
     flushReport()
     const turnId = `turn_fake_${turnCounter}`
     const script = scriptedTurns.shift()

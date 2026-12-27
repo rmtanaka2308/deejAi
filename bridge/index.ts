@@ -3,14 +3,17 @@ import {
   checkClaudeStatus,
   startClaudeSession,
 } from './claudeAdapter.ts'
+import { listClaudeModels } from './claudeModels.ts'
 import {
   buildCodexLaunchSpec,
   checkCodexStatus,
+  listCodexModels,
   startCodexSession,
 } from './codexAdapter.ts'
 import type {
   AgentCommandOptions,
   AgentKind,
+  AgentModel,
   AgentSession,
   AgentStatus,
   BridgeSessionOptions,
@@ -32,6 +35,15 @@ export async function checkAgentStatus(
 ): Promise<AgentStatus> {
   if (agent === 'claude') return checkClaudeStatus(options)
   return checkCodexStatus(options)
+}
+
+// The models that the agent offers, without a prompt. Empty when it does not say, for whatever reason: it never fails.
+export async function listAgentModels(agent: AgentKind, options?: AgentCommandOptions): Promise<AgentModel[]> {
+  try {
+    return await (agent === 'claude' ? listClaudeModels(options) : listCodexModels(options))
+  } catch {
+    return []
+  }
 }
 
 export function buildAgentLaunchSpec(

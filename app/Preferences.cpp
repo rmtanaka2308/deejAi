@@ -2,6 +2,7 @@
 
 #include "ProjectModel.h"
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <utility>
 
@@ -12,6 +13,48 @@ namespace
 constexpr auto volumeKey = "volumeDb", mutedKey = "muted", agentKey = "chatAgent", askFirstKey = "chatAskFirst",
                claudeName = "claude", codexName = "codex", orderWaitsKey = "queueWaitsForEditor",
                placeKey = "chatPlace", heightKey = "chatHeight", widthKey = "chatWidth", sideName = "side";
+
+// Where the choice of each agent is kept.
+struct ModelKeys
+{
+    const char *id, *name, *effort;
+};
+constexpr ModelKeys claudeKeys{"chatClaudeModel", "chatClaudeModelName", "chatClaudeEffort"},
+    codexKeys{"chatCodexModel", "chatCodexModelName", "chatCodexEffort"};
+constexpr std::array<std::pair<const char *, chat::Effort>, 5> efforts{{
+    {"low", chat::Effort::Low},
+    {"medium", chat::Effort::Medium},
+    {"high", chat::Effort::High},
+    {"xhigh", chat::Effort::VeryHigh},
+    {"max", chat::Effort::Max},
+}};
+
+chat::Preferences::Choice readChoice(const juce::PropertiesFile &properties, const ModelKeys &keys)
+{
+    chat::Preferences::Choice choice;
+    if (const auto id = properties.getValue(keys.id); id.isNotEmpty())
+        choice.model = chat::ChosenModel{id.toStdString(), properties.getValue(keys.name, id).toStdString()};
+    // A level that this version does not know is as none.
+    const auto saved = properties.getValue(keys.effort);
+    for (const auto &[name, effort] : efforts)
+        if (saved == name)
+            choice.effort = effort;
+    return choice;
+}
+
+void writeChoice(juce::PropertiesFile &properties, const ModelKeys &keys, const chat::Preferences::Choice &choice)
+{
+    for (const auto *key : {keys.id, keys.name, keys.effort})
+        properties.removeValue(key);
+    if (choice.model)
+    {
+        properties.setValue(keys.id, juce::String::fromUTF8(choice.model->id.c_str()));
+        properties.setValue(keys.name, juce::String::fromUTF8(choice.model->name.c_str()));
+    }
+    for (const auto &[name, effort] : efforts)
+        if (choice.effort == effort)
+            properties.setValue(keys.effort, name);
+}
 
 juce::PropertiesFile::Options fileOptions()
 {
@@ -53,7 +96,9 @@ void Preferences::setMuted(bool muted)
 chat::Preferences Preferences::chat() const
 {
     const auto saved = properties.getValue(agentKey);
-    chat::Preferences chosen{.askFirst = properties.getBoolValue(askFirstKey)};
+    chat::Preferences chosen{.askFirst = properties.getBoolValue(askFirstKey),
+                             .claude = readChoice(properties, claudeKeys),
+                             .codex = readChoice(properties, codexKeys)};
     if (saved == claudeName)
         chosen.agent = chat::Agent::Claude;
     else if (saved == codexName)
@@ -68,6 +113,8 @@ void Preferences::setChat(const chat::Preferences &chosen)
     else
         properties.removeValue(agentKey);
     properties.setValue(askFirstKey, chosen.askFirst);
+    writeChoice(properties, claudeKeys, chosen.claude);
+    writeChoice(properties, codexKeys, chosen.codex);
 }
 
 ChatLayout Preferences::chatLayout() const

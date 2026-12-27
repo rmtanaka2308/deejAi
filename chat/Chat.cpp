@@ -1,6 +1,7 @@
 #include "Chat.h"
 
 #include "Agents.h"
+#include "ModelChoices.h"
 #include "Preview.h"
 
 #include <algorithm>
@@ -139,6 +140,15 @@ struct Chat::Impl
         return !entries.empty() && entries.back().turn.state == state;
     }
 
+    Preferences::Choice &choiceOf(Agent agent)
+    {
+        return agent == Agent::Claude ? preferences.claude : preferences.codex;
+    }
+    AgentStatus statusOf(Agent agent) const
+    {
+        return withChoice(agents.of(agent), agent == Agent::Claude ? preferences.claude : preferences.codex);
+    }
+
     std::optional<std::string> blocked() const
     {
         if (!project)
@@ -149,11 +159,13 @@ struct Chat::Impl
             return "Aceite ou recuse a proposta antes de pedir outra coisa.";
         if (!preferences.agent)
             return "Escolha um agente para conversar.";
-        const auto &status = agents.of(*preferences.agent);
+        const auto status = statusOf(*preferences.agent);
         if (status.problem)
             return "O " + nameOf(status.agent) + " não está pronto para conversar.";
         if (!status.ready)
             return "Espere o deejAi verificar o " + nameOf(status.agent) + ".";
+        if (status.modelProblem)
+            return "O modelo " + status.model->name + " não está mais disponível. Escolha outro para continuar.";
         if (session.isTooLong)
             return "Comece uma conversa nova para continuar.";
         if (const auto failure = project->request->stopFailure())
@@ -243,6 +255,14 @@ struct Chat::Impl
         restWaits.reset();
         entries.clear();
         closeSession();
+    }
+
+    void switchTo(Agent agent)
+    {
+        forgetTalk();
+        // It was about the plan of the other one.
+        warning.reset();
+        preferences.agent = agent;
     }
 
     // The song that is heard, or that plays first.
@@ -678,11 +698,12 @@ void Chat::tick()
 
 State Chat::state() const
 {
-    State state{.agents = impl_->agents.all(),
-                .agent = impl_->preferences.agent,
+    State state{.agent = impl_->preferences.agent,
                 .askFirst = impl_->preferences.askFirst,
                 .blocked = impl_->blocked(),
                 .warning = impl_->warning};
+    for (const auto &status : impl_->agents.all())
+        state.agents.push_back(impl_->statusOf(status.agent));
     for (const auto &entry : impl_->entries)
         state.turns.push_back(entry.turn);
     state.failed = impl_->failed;
@@ -699,11 +720,22 @@ std::optional<CommandError> Chat::chooseAgent(Agent agent)
 {
     if (impl_->preferences.agent == agent)
         return {};
-    impl_->forgetTalk();
-    // It was about the plan of the other one.
-    impl_->warning.reset();
-    impl_->preferences.agent = agent;
+    impl_->switchTo(agent);
     impl_->keep();
+    return {};
+}
+std::optional<CommandError> Chat::chooseModel(Agent agent, const std::optional<std::string> &model,
+                                              std::optional<Effort> effort)
+{
+    auto chosen = choose(impl_->agents.of(agent), model, effort);
+    if (auto *error = std::get_if<CommandError>(&chosen))
+        return std::move(*error);
+    const auto before = impl_->preferences;
+    if (before.agent != agent)
+        impl_->switchTo(agent);
+    impl_->choiceOf(agent) = std::get<Preferences::Choice>(std::move(chosen));
+    if (impl_->preferences != before)
+        impl_->keep();
     return {};
 }
 void Chat::checkAgents()
@@ -742,7 +774,8 @@ std::optional<CommandError> Chat::send(const std::vector<Piece> &request)
     // turn that this moves, so nothing uses it afterwards.
     Impl::Entry entry{.turn = {.id = generateId(), .request = request}, .askFirst = impl_->preferences.askFirst};
     impl_->entries.push_back(std::move(entry));
-    if (auto error = impl_->project->request->start(kLabel, std::move(text)))
+    if (auto error = impl_->project->request->start(kLabel, std::move(text),
+                                                    requestOf(impl_->statusOf(*impl_->preferences.agent))))
     {
         impl_->entries.pop_back();
         return error;
