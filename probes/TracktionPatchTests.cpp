@@ -1,19 +1,38 @@
 // Deterministic regression tests for the patches of third_party/tracktion/patches, without real-time deadlines.
 // 0001 uses a SmartThumbnail spy to observe AudioFileManager::releaseFile() directly.
 // 0003 makes a block arrive in the middle of a change of graph.
+// 0004 verifies that AudioFileManager creates its thumbnail cache and thread only on demand.
 #include <algorithm>
 #include <array>
 #include <catch2/catch_test_macros.hpp>
 #include <catch2/generators/catch_generators.hpp>
 #include <chrono>
 #include <cmath>
+#include <cstdint>
+#include <filesystem>
+#include <fstream>
 #include <functional>
 #include <memory>
+#include <mutex>
 #include <numbers>
+#include <set>
 #include <stdexcept>
+#include <string>
+#include <thread>
 #include <tracktion_engine/tracktion_engine.h>
 #include <tracktion_graph/tracktion_graph.h>
 #include <utility>
+#if defined(_WIN32)
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#include <windows.h>
+
+#include <tlhelp32.h>
+#endif
 
 namespace te = tracktion;
 
@@ -503,4 +522,124 @@ TEST_CASE("A block that arrives while the graph changes is not lost", "[tracktio
         CHECK(allEqual(nextBlock(), float(change + 1)));
     }
     player.clearNode();
+}
+
+namespace
+{
+#if defined(_WIN32)
+std::set<std::uintptr_t> currentProcessThreadIds()
+{
+    std::set<std::uintptr_t> ids;
+    const DWORD self = ::GetCurrentProcessId();
+    const HANDLE snapshot = ::CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD, 0);
+    if (snapshot == INVALID_HANDLE_VALUE)
+        return ids;
+    THREADENTRY32 entry{};
+    entry.dwSize = sizeof(entry);
+    if (::Thread32First(snapshot, &entry))
+    {
+        do
+        {
+            if (entry.th32OwnerProcessID == self)
+                ids.insert(static_cast<std::uintptr_t>(entry.th32ThreadID));
+        } while (::Thread32Next(snapshot, &entry));
+    }
+    ::CloseHandle(snapshot);
+    return ids;
+}
+#else
+std::set<std::string> currentProcessThreadNames()
+{
+    std::set<std::string> names;
+    std::error_code ec;
+    for (const auto &entry : std::filesystem::directory_iterator("/proc/self/task", ec))
+    {
+        std::ifstream file(entry.path() / "comm");
+        std::string name;
+        if (std::getline(file, name))
+            names.insert(std::move(name));
+    }
+    return names;
+}
+#endif
+} // namespace
+
+TEST_CASE("Creating the engine does not start the thumbnail cache thread until requested", "[tracktion][patch0004]")
+{
+    juce::ScopedJuceInitialiser_GUI juceInit;
+    const auto folder = juce::File::getSpecialLocation(juce::File::tempDirectory)
+                            .getChildFile("deejai_tracktion_patch0004_" + juce::Uuid().toDashedString());
+    REQUIRE(folder.createDirectory());
+    const auto wavFile = folder.getChildFile("tone.wav");
+    writeToneWav(wavFile, 1, 220.0);
+
+    {
+        te::Engine engine(std::make_unique<TestStorage>(folder), nullptr, std::make_unique<TestBehaviour>());
+        auto &manager = engine.getAudioFileManager();
+        const te::AudioFile source(engine, wavFile);
+        manager.forceFileUpdate(source);
+        manager.checkFileForChanges(source);
+
+#if defined(_WIN32)
+        const auto before = currentProcessThreadIds();
+#else
+        // Give any thread started during Engine construction time to publish its OS name.
+        std::this_thread::sleep_for(std::chrono::milliseconds(20));
+        const auto before = currentProcessThreadNames();
+#endif
+
+        juce::AudioThumbnailCache *fromWorker = nullptr;
+        juce::AudioThumbnailCache *fromMessage = nullptr;
+        std::thread worker([&] { fromWorker = &manager.getAudioThumbnailCache(); });
+        fromMessage = &manager.getAudioThumbnailCache();
+        worker.join();
+
+        REQUIRE(fromMessage != nullptr);
+        REQUIRE(fromWorker == fromMessage);
+        auto &thumbThread = fromMessage->getTimeSliceThread();
+        REQUIRE(thumbThread.isThreadRunning());
+#if defined(_WIN32)
+        const auto thumbTid = reinterpret_cast<std::uintptr_t>(thumbThread.getThreadId());
+        REQUIRE(thumbTid != 0);
+        CHECK_FALSE(before.contains(thumbTid));
+#else
+        const auto thumbName = thumbThread.getThreadName().substring(0, 15).toStdString();
+        CHECK_FALSE(before.contains(thumbName));
+#endif
+    }
+
+    folder.deleteRecursively();
+}
+
+TEST_CASE("Creating and destroying the engine repeatedly never kills a thread by force", "[tracktion][patch0004]")
+{
+    juce::ScopedJuceInitialiser_GUI juceInit;
+    struct KillLogger final : juce::Logger
+    {
+        std::mutex mutex;
+        int forcedKills = 0;
+        void logMessage(const juce::String &message) override
+        {
+            if (message.containsIgnoreCase("killing thread by force"))
+            {
+                const std::scoped_lock lock(mutex);
+                ++forcedKills;
+            }
+        }
+    } logger;
+
+    juce::Logger::setCurrentLogger(&logger);
+    const auto folder = juce::File::getSpecialLocation(juce::File::tempDirectory)
+                            .getChildFile("deejai_tracktion_patch0004_loop_" + juce::Uuid().toDashedString());
+    REQUIRE(folder.createDirectory());
+
+    for (int i = 0; i < 5; ++i)
+    {
+        te::Engine engine(std::make_unique<TestStorage>(folder), nullptr, std::make_unique<TestBehaviour>());
+        juce::MessageManager::getInstance()->runDispatchLoopUntil(1);
+    }
+
+    juce::Logger::setCurrentLogger(nullptr);
+    folder.deleteRecursively();
+    CHECK(logger.forcedKills == 0);
 }
