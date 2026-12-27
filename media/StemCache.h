@@ -61,6 +61,9 @@ enum class StemErrorCode
     // It gave up, or what it wrote does not have the length, rate or channels of the song.
     SeparatorFailed,
     WriteFailed,
+    // The separator cannot use the disk of the cache.
+    UnsupportedDisk,
+    NoMemory,
     InternalError,
 };
 
