@@ -297,6 +297,8 @@ TEST_CASE("Marks stay in order and inside the audio", "[beatAttacks]")
         CHECK(moveToAttacks({}, audio.samples, 48000).empty());
         CHECK(moveToAttacks(marks, {}, 48000) == marks);
         CHECK(moveToAttacks(marks, std::vector<float>(10 * 48000), 48000) == marks);
+        const Marks together(20, 48000);
+        CHECK(moveToAttacks(together, audio.samples, 48000) == together);
     }
 }
 

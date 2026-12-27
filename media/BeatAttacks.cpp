@@ -209,7 +209,8 @@ double median(std::vector<double> values)
     return (values[(values.size() - 1) / 2] + values[values.size() / 2]) / 2;
 }
 
-// The number of the beat of each mark, counted from any of them. The model may skip some beats.
+// The number of the beat of each mark, counted from any of them. The model may skip some beats. All zero when the marks
+// are at the same place, which leaves no beat to count by.
 std::vector<double> beatNumbers(std::span<const double> marks)
 {
     std::vector<double> intervals;
@@ -226,7 +227,7 @@ std::vector<double> beatNumbers(std::span<const double> marks)
         }
     // The mark that leaves the others closest to whole beats, because any of them may be an extra one between two
     // beats.
-    std::vector<double> best;
+    std::vector<double> best(marks.size());
     double least = std::numeric_limits<double>::infinity();
     for (const double from : marks)
     {
