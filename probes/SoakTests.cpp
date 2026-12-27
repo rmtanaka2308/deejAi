@@ -107,8 +107,8 @@ TEST_CASE("A 30 ms gap during the first transition is located in the report", "[
     REQUIRE(failure.isObject());
     CHECK(static_cast<juce::int64>(failure["block"]) == 520);
     CHECK(static_cast<double>(failure["seconds"]) == Catch::Approx(2.6));
-    CHECK(failure["song"].toString().isNotEmpty());
-    CHECK(failure["transition_to"].toString().isNotEmpty());
+    CHECK(failure["song"].toString() == "soak-song-1");
+    CHECK(failure["transition_to"].toString() == "soak-song-2");
 }
 
 TEST_CASE("A growing working set fails the soak but warm-up and temporary peaks do not", "[longRun]")
@@ -204,7 +204,9 @@ TEST_CASE("Non-finite samples, peaks above 1.05, and error notices fail the soak
         const auto json = juce::JSON::parse(juce::String(out.str()));
         REQUIRE(json.isObject());
         CHECK(static_cast<juce::int64>(json["non_finite_block"]) == result.nonFiniteBlock);
-        CHECK(json["first_non_finite"]["song"].toString().isNotEmpty());
+        CHECK(json["first_non_finite"]["song"].toString() == "soak-song-1");
+        CHECK(static_cast<double>(json["first_non_finite"]["seconds"]) == Catch::Approx(10 * 256.0 / 48000));
+        CHECK_FALSE(json["first_non_finite"].hasProperty("transition_to"));
         CHECK(static_cast<juce::int64>(json["first_non_finite"]["block"]) == result.nonFiniteBlock);
         CHECK_FALSE(static_cast<bool>(json["passed"]));
     }
@@ -224,7 +226,9 @@ TEST_CASE("Non-finite samples, peaks above 1.05, and error notices fail the soak
         const auto json = juce::JSON::parse(juce::String(out.str()));
         REQUIRE(json.isObject());
         CHECK(static_cast<juce::int64>(json["peak_exceeded_block"]) == result.peakExceededBlock);
-        CHECK(json["first_peak"]["song"].toString().isNotEmpty());
+        CHECK(json["first_peak"]["song"].toString() == "soak-song-1");
+        CHECK(static_cast<double>(json["first_peak"]["seconds"]) == Catch::Approx(10 * 256.0 / 48000));
+        CHECK_FALSE(json["first_peak"].hasProperty("transition_to"));
         CHECK(static_cast<juce::int64>(json["first_peak"]["block"]) == result.peakExceededBlock);
         CHECK_FALSE(static_cast<bool>(json["passed"]));
     }
