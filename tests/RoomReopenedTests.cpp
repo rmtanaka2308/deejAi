@@ -10,6 +10,7 @@
 #include <catch2/catch_test_macros.hpp>
 #include <catch2/generators/catch_generators.hpp>
 #include <chrono>
+#include <cmath>
 #include <cstdint>
 #include <cstdlib>
 #include <random>
@@ -156,6 +157,70 @@ TEST_CASE("In a mix that was opened again, a song still gives way where Next was
     CHECK(desk.songs() == saved);
 }
 
+// The person may go back to any point around that change, more than once, and the file may come at any time.
+TEST_CASE("In a mix that was opened again, going back around a change whose file is late never leaves silence",
+          "[room][reopenedBack]")
+{
+    enum class File
+    {
+        Never,
+        BeforeTheChange,
+        DuringTheChange
+    };
+    const auto file = GENERATE(File::Never, File::BeforeTheChange, File::DuringTheChange);
+    // What is heard before the person goes back, in seconds from the change that was saved. After a jump to so close to
+    // it, the app gives up on the file later than when the music got there by itself.
+    const auto [first, from] = GENERATE(std::pair{-1.5, -1.4}, std::pair{-3.0, 1.0});
+    Desk desk;
+    desk.add("a", 120);
+    desk.add("b", 124);
+    desk.add("c", 118);
+    nextDuringFirst(desk, SongChange::Transition);
+    const auto saved = openAgain(desk);
+    REQUIRE(saved[1].clip.speed != 1);
+    const auto at = [&](double seconds) { return saved[1].start + std::llround(seconds * rate); };
+    const auto arrival = at(file == File::BeforeTheChange ? -2.3 : 0.5);
+
+    for (int step = -25; step <= 5; ++step)
+    {
+        const auto back = step / 5.0;
+        INFO("file " << int(file) << ", from " << first << " to " << from << " s back to " << back << " s");
+        const auto listen = [&](double begin, double end, bool comes) {
+            for (auto now = at(begin); now < at(end); now += rate / 10)
+            {
+                desk.filesArrive = comes && file != File::Never && now >= arrival;
+                desk.clock.now.sample = now;
+                desk.turns(1);
+                const auto songs = desk.songs();
+                const auto start = room::changeStart({rate, 120, songs}, 1);
+                // Either the next song has sound, or there is still time to give up on its file.
+                const bool isSafe =
+                    songs[1].clip.speed == 1 || desk.filesArrive || (now < start && start - now > 5 * rate / 2);
+                if (!isSafe || songs[1].start > songs[0].end || songs[2].start > songs[1].end)
+                {
+                    INFO(desk.mix());
+                    FAIL("At " << double(now - saved[1].start) / rate << " s");
+                }
+            }
+        };
+        REQUIRE_FALSE(desk.room->play());
+        listen(first, from, false);
+        listen(back, from, false);
+        listen(back, 4, true);
+        const auto songs = desk.songs();
+        INFO(desk.mix());
+        // The first song still gives way there, or as soon as an edit is heard after a jump to later than that. With
+        // the file, the change may wait for the next bar, which is 2 s long.
+        CHECK(songs[1].start >= saved[1].start - rate / 10);
+        CHECK(songs[1].start <= std::max(saved[1].start, at(back + 2)) + 21 * rate / 10);
+
+        // As saved again, for the next point.
+        desk.filesArrive = true;
+        desk.playAt(0);
+        CHECK(desk.songs() == saved);
+    }
+}
+
 TEST_CASE("In a mix that was opened again, nothing changes while it plays when the files are ready",
           "[room][reopenedLate]")
 {
@@ -256,5 +321,58 @@ TEST_CASE("In a mix that was opened again, the person may still turn shuffle on 
     // The app groups the songs of about the same speed again.
     const auto far = desk.order().find("far"), slow = desk.order().find("slow");
     CHECK((slow == far + 4 || far == slow + 5));
+}
+
+TEST_CASE("In a mix that was opened again, a new song may go anywhere after the person turned shuffle on",
+          "[room][reopenedOrder]")
+{
+    Desk desk(true);
+    desk.holdOrder = true;
+    for (const auto &[name, bpm] : {std::pair{"a", 120.0}, std::pair{"far", 90.0}, std::pair{"c", 122.0}})
+        desk.add(name, bpm);
+    openAgain(desk);
+    desk.holdOrder = false;
+    REQUIRE_FALSE(desk.room->setShuffle(true));
+    desk.turns();
+    std::mt19937_64 draws{Desk::randomSeed};
+    draws();
+    const auto addNew = [&] {
+        desk.tunes["x"] = {121, analysisOf("x", 121, 96, Beat::Steady)};
+        desk.room->add({"x"});
+        const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(30);
+        while (desk.songs().size() < 4 && std::chrono::steady_clock::now() < deadline)
+        {
+            desk.jobs->pump();
+            desk.turns(1);
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+        REQUIRE(desk.songs().size() == 4);
+    };
+    const auto lineOf = [](const std::vector<QueueEntry> &queue) {
+        std::string line;
+        for (const auto &entry : queue)
+            line += (line.empty() ? "" : " ") + entry.fileName.substr(0, entry.fileName.find('.'));
+        return line;
+    };
+    bool isElsewhere = false;
+    for (int i = 0; i < 6; ++i)
+    {
+        const auto expected =
+            lineOf(room::insertShuffled(desk.queue(), 0, QueueEntry{generateId(), "x", false, {}, {}}, draws()));
+        addNew();
+        CHECK(desk.order() == expected);
+        isElsewhere = isElsewhere || !desk.order().ends_with(" x");
+        REQUIRE(desk.undo());
+        desk.turns();
+    }
+    CHECK(isElsewhere);
+
+    // Without the shuffle, the songs are again as they were saved, and stay before the new ones.
+    REQUIRE(desk.undo());
+    desk.turns();
+    REQUIRE(desk.order() == "a far c");
+    addNew();
+    desk.turns();
+    CHECK(desk.order() == "a far c x");
 }
 } // namespace

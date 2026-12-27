@@ -119,6 +119,9 @@ struct Room::Impl
                 // Since the start of the song, as `at`.
                 std::int64_t changeAt = 0;
                 std::size_t songs = 0;
+                // What the next song needs for the change that was saved.
+                Id mediaId{};
+                double speed = 1;
             };
             std::optional<Saved> saved{};
         };
@@ -127,9 +130,6 @@ struct Room::Impl
         std::vector<double> speeds{1};
         // The person already saw it in the order that the app chose, and what its analysis says was used for that.
         bool seen = false, arranged = false;
-        // It came with the mix that was opened, whose order the person already accepted. Until they turn shuffle off,
-        // which asks for another one.
-        bool fromSaved = false;
         // Saved when the song leaves the mix because of the window limit, so that ids, curves and volume return with
         // it.
         std::optional<PlacedSong> unmounted{};
@@ -242,6 +242,10 @@ struct Room::Impl
     // All of it, for when an undo leads back there, and the choices that it had.
     Timeline saved;
     Choices savedChoices;
+    std::vector<QueueEntry> savedQueue;
+    bool savedShuffle = false;
+    // The person did not ask for another order of all the songs, by turning shuffle on or off.
+    bool hasSavedOrder = true;
     // The ones that the mix of now follows.
     Choices followedChoices;
     // Nothing was planned since then.
@@ -301,7 +305,9 @@ struct Room::Impl
     {
         // A mix that is opened keeps its order.
         for (const auto &entry : project().queue)
-            memory[entry.id].seen = memory[entry.id].arranged = memory[entry.id].fromSaved = true;
+            memory[entry.id].seen = memory[entry.id].arranged = true;
+        savedQueue = project().queue;
+        savedShuffle = project().queueShuffle;
         opened = saved = timeline();
         savedChoices = followedChoices = choicesOf(project().queue);
         for (const auto &song : opened.songs)
@@ -817,7 +823,16 @@ struct Room::Impl
     bool isBackBeforeSkip(const PlacedSong &song, const Moment &when) const
     {
         const auto known = memory.find(song.entryId);
-        return known != memory.end() && known->second.skip && when.now < song.start + known->second.skip->at;
+        if (known == memory.end() || !known->second.skip || when.now >= song.start + known->second.skip->at)
+            return false;
+        const auto &late = known->second.skip->saved;
+        if (!late)
+            return true;
+        // What was saved only comes back if its file is ready or may still come. Otherwise the next song would be
+        // silent.
+        const auto start = song.start + late->changeAt;
+        const NextChange change{late->mediaId, late->speed, start, start};
+        return change.canBeOnBeat(changes, when, timeline().sampleRate);
     }
 
     // After anything changes, puts in the mix what can be there and takes out of the queue what cannot come, in an
@@ -890,8 +905,10 @@ struct Room::Impl
         // A cut stays where it is by itself.
         if (song.transition && song.transition->type == TransitionType::Cut)
             return false;
-        memory[song.entryId].skip = {when.now - song.start, timeline().songs[settled].entryId,
-                                     Memory::Skip::Saved{changeStart(timeline(), settled) - song.start, count}};
+        const auto &next = timeline().songs[settled];
+        memory[song.entryId].skip = {when.now - song.start, next.entryId,
+                                     Memory::Skip::Saved{changeStart(timeline(), settled) - song.start, count,
+                                                         next.clip.mediaId, next.clip.speed}};
         return true;
     }
     // How many songs are again as saved, because the playback went back to before leaveAsSaved(). The file may still
@@ -992,9 +1009,9 @@ struct Room::Impl
     {
         auto kept = keptByOrder(when);
         const auto &queue = project().queue;
-        if (kept.songs == 0)
+        if (kept.songs == 0 && hasSavedOrder)
             for (std::size_t i = 0; i < queue.size(); ++i)
-                if (const auto known = memory.find(queue[i].id); known != memory.end() && known->second.fromSaved)
+                if (contains(savedQueue, queue[i].id, &QueueEntry::id))
                     kept.songs = i + 1;
         return kept;
     }
@@ -1178,10 +1195,11 @@ struct Room::Impl
     void shuffleChanged(bool on, const std::vector<QueueEntry> &queue)
     {
         calculation.reset();
+        hasSavedOrder = false;
         // The next updates order all of them again, as if they had just arrived.
         if (!on)
             for (const auto &entry : queue)
-                memory[entry.id].seen = memory[entry.id].arranged = memory[entry.id].fromSaved = false;
+                memory[entry.id].seen = memory[entry.id].arranged = false;
     }
 
     // The queue with one more song, in a drawn place among the ones that are still to come.
@@ -2146,12 +2164,31 @@ struct Room::Impl
         return decision;
     }
 
+    // Whether the songs that were saved, among these, still follow each other as they did.
+    bool isInSavedOrder(const std::vector<QueueEntry> &queue) const
+    {
+        auto place = savedQueue.begin();
+        for (const auto &entry : queue)
+            if (contains(savedQueue, entry.id, &QueueEntry::id))
+            {
+                place = std::find_if(place, savedQueue.end(), [&](const QueueEntry &e) { return e.id == entry.id; });
+                if (place == savedQueue.end())
+                    return false;
+            }
+        return true;
+    }
+
     HistoryDecision review(const ProjectSnapshot &proposed)
     {
         Plan plan;
         auto decision = decide(proposed, "desfazer.", plan);
         if (!decision.refusal && !decision.skip)
+        {
+            // An undo of the shuffle brings the saved order back.
+            if (proposed.queueShuffle != project().queueShuffle)
+                hasSavedOrder = proposed.queueShuffle == savedShuffle && isInSavedOrder(plan.queue);
             remember(plan);
+        }
         return decision;
     }
 
