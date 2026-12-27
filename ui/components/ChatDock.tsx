@@ -1,8 +1,9 @@
 import { ChevronDown, ChevronUp, Info, PanelBottom, PanelRight, SlidersHorizontal, SquarePen, Terminal, TriangleAlert } from 'lucide-react'
-import { memo, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type DragEvent, type KeyboardEvent, type ReactNode } from 'react'
+import { memo, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type DragEvent, type KeyboardEvent, type ReactNode, type RefObject } from 'react'
 import { flushSync } from 'react-dom'
 import { options as mentionable, type Option } from '../chat/draft'
 import { fitsBeside, sizeIn, type Area } from '../chat/layout'
+import { SettingsButton } from '../chat/setup'
 import type { ChatAct, ChatState } from '../chat/state'
 import { agentNames, chatAnnouncement, pending, problemText } from '../chat/texts'
 import type { ChatAgentKind, ChatLayout, ChatProblemAction } from '../contract.generated'
@@ -10,16 +11,18 @@ import type { RoomState } from '../room/state'
 import { Button } from './Button'
 import { ChatEdge } from './ChatEdge'
 import { ChatField } from './ChatField'
-import { ChatSettings, ChatSetup } from './ChatSetup'
+import { ChatInvitation, ChatSettings } from './ChatSetup'
 import { ChatLine, ChatTurn, TimeLeft } from './ChatTurn'
 import { IconButton } from './IconButton'
 import { ChatModels } from './ChatModels'
 import { useKeptFocus } from './useKeptFocus'
+import { SetupWindow, useSetup, type Setup } from './SetupWindow'
 import './theme.css'
 
 /**
  * The Sala, in `children`, with the chat under it or beside it. Without a chat, only the Sala. `room` tells what can be
  * mentioned. `opened` is how it starts: in the app, closed. A chat that did not open leaves only the reason there.
+ * The settings are here too, because only the chat has something to set, and the Sala has their button.
  */
 export function ChatDock({ chat, act, room: { playback, played, queue }, opened = false, children }: {
   chat?: ChatState, act: ChatAct, room: RoomState, opened?: boolean, children: ReactNode
@@ -27,19 +30,34 @@ export function ChatDock({ chat, act, room: { playback, played, queue }, opened 
   const song = playback?.song, to = playback?.mix?.to, stopped = playback?.state === 'stopped'
   // The position of the song changes all the time, and nothing here depends on it.
   const options = useMemo(() => mentionable({ playback, played, queue }), [song, to, stopped, played, queue])
-  if (!chat) return children
-  return <Dock chat={chat} options={options} act={act} opened={opened}>{children}</Dock>
+  const [open, setOpen] = useState(opened)
+  /** Where the focus goes when the window closes: the gear that opened it, or what the person was writing. */
+  const place = useRef<HTMLDivElement>(null), fromGear = useRef(false)
+  const setup = useSetup(chat, act, () => {
+    fromGear.current = false
+    setOpen(true)
+  })
+  const { view: { settings }, openSettings } = setup
+  if (settings) fromGear.current = true
+  else if (setup.view.guide) fromGear.current = false
+  const button = useMemo(() => ({ isOpen: settings, open: openSettings }), [settings, openSettings])
+  return <SettingsButton value={button}>
+    {chat ? <Dock ref={place} chat={chat} options={options} act={act} open={open} setOpen={setOpen} setup={setup}>{children}</Dock> : children}
+    <SetupWindow setup={setup} agents={chat?.agents ?? []} returnTo={() => {
+      const field = place.current?.querySelector<HTMLElement>('[data-slot="chat"] textarea')
+      return !fromGear.current && field?.checkVisibility() ? field : document.querySelector<HTMLElement>('[data-settings]')
+    }} />
+  </SettingsButton>
 }
 
 /** The same elements in both places, so moving the chat loses nothing of it or of the Sala. */
-function Dock({ chat, options, act, opened, children }: {
-  chat: ChatState, options: Option[], act: ChatAct, opened: boolean, children: ReactNode
+function Dock({ chat, options, act, open, setOpen, setup, children, ref: dock }: {
+  chat: ChatState, options: Option[], act: ChatAct, open: boolean, setOpen: (open: boolean) => void, setup: Setup, children: ReactNode
+  ref: RefObject<HTMLDivElement | null>
 }) {
-  const [open, setOpen] = useState(opened)
   /** From here on the page knows it best, and the app only keeps it for the next time. */
   const [layout, setLayout] = useState<ChatLayout>(chat.layout ?? { place: 'bottom' })
   const [area, setArea] = useState<Area>({ width: 0, height: 0 })
-  const dock = useRef<HTMLDivElement>(null)
   useLayoutEffect(() => {
     const measure = () => setArea({ width: dock.current!.clientWidth, height: dock.current!.clientHeight })
     const watch = new ResizeObserver(measure)
@@ -51,13 +69,17 @@ function Dock({ chat, options, act, opened, children }: {
     setLayout(next)
     void act({ kind: 'setLayout', layout: next })
   }, [act])
+  /** Always the same function, or the chat would be drawn with the Sala. */
+  const now = useRef(setup)
+  now.current = setup
+  const connect = useCallback(() => now.current.connect(), [])
   const beside = open && !chat.failed && layout.place === 'side' && fitsBeside(area)
   // It has no data-slot, because the reset of theme.css would reach the Sala.
   return <div ref={dock} className={'flex h-dvh ' + (beside ? 'flex-row' : 'flex-col')}>
     {children}
     {chat.failed ? <NotOpened why={chat.failed} />
       : <Chat chat={chat} options={options} act={act} day={new Date().toDateString()} open={open} setOpen={setOpen}
-        beside={beside} area={area} layout={layout} keep={keep} />}
+        beside={beside} area={area} layout={layout} keep={keep} verifying={setup.unsure} connect={connect} openGuide={setup.openGuide} giveUp={setup.giveUp} />}
   </div>
 }
 
@@ -84,9 +106,11 @@ function NotOpened({ why }: { why: string }) {
 }
 
 /** The Sala draws many times per second, and the chat only when something in it changes. */
-const Chat = memo(function Chat({ chat, options, act, day, open, setOpen, beside, area, layout, keep }: {
+const Chat = memo(function Chat({ chat, options, act, day, open, setOpen, beside, area, layout, keep, verifying, connect, openGuide, giveUp }: {
   chat: ChatState, options: Option[], act: ChatAct, day: string, open: boolean, setOpen: (open: boolean) => void
   beside: boolean, area: Area, layout: ChatLayout, keep: (layout: ChatLayout) => void
+  /** The app does not know yet whether the AI is ready. `connect` waits for that, and then helps with what is missing. */
+  verifying: boolean, connect: () => void, openGuide: (agent: ChatAgentKind) => void, giveUp: () => void
 }) {
   const { agents, agent, askFirst, blocked, refusal, warning, turns } = chat
   const [settings, setSettings] = useState(false)
@@ -108,6 +132,8 @@ const Chat = memo(function Chat({ chat, options, act, day, open, setOpen, beside
       setSettings(false)
       setListed(undefined)
     })
+    // Who closes it is not waiting for the AI any more.
+    if (!next) giveUp()
     if (next) enter()
     else opener.current!.focus()
   }
@@ -163,8 +189,8 @@ const Chat = memo(function Chat({ chat, options, act, day, open, setOpen, beside
       <div className="mx-auto flex w-full max-w-[96ch] flex-auto flex-col">
         <div {...talk} role="group" aria-label="Conversa" tabIndex={turns.length ? 0 : undefined}
           className={'flex flex-col gap-2 overflow-y-auto px-4 py-2 max-[760px]:px-3 ' + (started && !beside ? 'max-h-[60dvh] flex-auto' : 'min-h-0 flex-1 basis-0')}>
-          {turns.map(turn => <ChatTurn key={turn.id} turn={turn} last={turn === last} day={day} act={act} onChoose={onChoose} />)}
-          {!ready ? <ChatSetup chat={chat} act={act} /> : !turns.length && <div className="flex flex-col gap-1 rounded-sm border border-cli-border bg-cli-surface px-3 py-2">
+          {turns.map(turn => <ChatTurn key={turn.id} turn={turn} last={turn === last} day={day} act={act} onChoose={onChoose} onEnter={connect} />)}
+          {!ready ? <ChatInvitation verifying={verifying} onConnect={connect} /> : !turns.length && <div className="flex flex-col gap-1 rounded-sm border border-cli-border bg-cli-surface px-3 py-2">
             <span className="text-sm font-semibold text-cli-accent">{agentNames[agent!]}</span>
             <ChatLine icon={Info} look="text-cli-muted">
               {`Ao enviar, o ${agentNames[agent!]} recebe nomes das músicas, análise, fila e transições. O áudio fica no computador.`}</ChatLine>
@@ -179,10 +205,13 @@ const Chat = memo(function Chat({ chat, options, act, day, open, setOpen, beside
           {(refusal ?? (!gone && tried === blocked && blocked)) && <ChatLine icon={TriangleAlert} look="text-warning">{refusal ?? blocked!}</ChatLine>}
         </div>}
       </div>
-      {agent && <ChatField chat={chat} options={options} act={act} onBlocked={reason => {
+      <ChatField chat={chat} options={options} act={act} onNotReady={ready ? undefined : () => {
+        if (verifying) say('Verificando…')
+        connect()
+      }} onBlocked={reason => {
         setTried(reason)
         say(reason)
-      }}><ChatModels chat={chat} act={act} listed={listed} setListed={setListed} say={say} /></ChatField>}
+      }}><ChatModels chat={chat} act={act} listed={listed} setListed={setListed} say={say} openGuide={openGuide} /></ChatField>
     </div>
     <p role="status" className="sr-only">{spoken}</p>
   </section>
