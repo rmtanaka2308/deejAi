@@ -1,4 +1,4 @@
-import { closeSync, existsSync, openSync, readFileSync, readSync, realpathSync } from 'node:fs'
+import { accessSync, closeSync, constants, existsSync, openSync, readFileSync, readSync, realpathSync, statSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import { dirname, isAbsolute, join } from 'node:path'
 import { agentNotInstalledError, windowsCmdShimError } from './errors.ts'
@@ -103,13 +103,38 @@ function followLauncher(agent: AgentKind, launcher: string): string | undefined 
   return undefined
 }
 
+function isExecutable(path: string): boolean {
+  try {
+    accessSync(path, constants.X_OK)
+    return statSync(path).isFile()
+  } catch {
+    return false
+  }
+}
+
+// An app opened from the menu may not have ~/.local/bin in its PATH, and both installers use it. The full path is
+// what runs, so that a relative entry of the PATH never runs whatever sits in the current folder.
+function findOnUnix(agent: AgentKind, env: Record<string, string | undefined>): { command: string } | { error: AgentError } {
+  const folders = [...(env.PATH ?? '').split(':'), join(env.HOME ?? '', '.local', 'bin')]
+  const program = folders.filter(isAbsolute).map(folder => join(folder, agent)).find(isExecutable)
+  return program ? { command: program } : { error: agentNotInstalledError(agent) }
+}
+
+// Where the installer of each agent puts it. The PATH that the app got when it opened does not have a folder created
+// later.
+function installerFolder(agent: AgentKind, env: Record<string, string | undefined>): string | undefined {
+  const base = agent === 'claude' ? env.USERPROFILE : env.LOCALAPPDATA
+  if (!base || !isAbsolute(base)) return undefined
+  return agent === 'claude' ? join(base, '.local', 'bin') : join(base, 'Programs', 'OpenAI', 'Codex', 'bin')
+}
+
 // WinGet needs nothing special: it puts an .exe in a folder of the PATH.
 export function findAgentProgram(
   agent: AgentKind,
   env: Record<string, string | undefined>,
   platform: string = process.platform,
 ): { command: string } | { error: AgentError } {
-  if (platform !== 'win32') return { command: agent }
+  if (platform !== 'win32') return findOnUnix(agent, env)
   const pathKey = 'PATH' in env ? 'PATH' : Object.keys(env).find(key => key.toUpperCase() === 'PATH')
   let refused = false
   for (const entry of (env[pathKey ?? ''] ?? '').split(';')) {
@@ -123,11 +148,9 @@ export function findAgentProgram(
     if (program) return { command: program }
     refused ||= [exe, launcher, join(dir, `${agent}.bat`)].some(existsSync)
   }
-  const profile = env.USERPROFILE
-  if (agent === 'claude' && profile && isAbsolute(profile)) {
-    const exe = join(profile, '.local', 'bin', 'claude.exe')
-    if (isWindowsProgram(exe)) return { command: exe }
-  }
+  const folder = installerFolder(agent, env)
+  const installed = folder && join(folder, `${agent}.exe`)
+  if (installed && isWindowsProgram(installed)) return { command: installed }
   return { error: refused ? windowsCmdShimError(agent) : agentNotInstalledError(agent) }
 }
 

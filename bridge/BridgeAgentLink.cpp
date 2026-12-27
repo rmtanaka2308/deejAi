@@ -57,7 +57,7 @@ ErrorCode codeOf(const std::string &name)
 {
     const auto found =
         std::find_if(kErrorCodes.begin(), kErrorCodes.end(), [&](const auto &known) { return name == known.first; });
-    return found == kErrorCodes.end() ? ErrorCode::AgentError : found->second;
+    return found == kErrorCodes.end() ? ErrorCode::Unknown : found->second;
 }
 
 Error errorOf(const juce::var &error)

@@ -515,4 +515,77 @@ TEST_CASE("Without a chat, the page hears that there is none and the rest works"
     }
     CHECK(session.ask(R"({"op":"readProject"})")["ok"].boolean());
 }
+
+TEST_CASE("A problem carries its cause code and the chat carries the system, without guessing from text",
+          "[chat][setup]")
+{
+    FakeChat fake;
+    Session session(&fake);
+    using Code = chat::Problem::Code;
+    const std::vector<std::pair<Code, std::string>> codes{
+        {Code::AgentNotInstalled, "agent_not_installed"},
+        {Code::AgentNotReleased, "agent_not_released"},
+        {Code::AgentOutdated, "agent_outdated"},
+        {Code::AgentNotResponding, "agent_not_responding"},
+        {Code::WindowsCmdUnsupported, "windows_cmd_unsupported"},
+        {Code::WindowsShellMissing, "windows_shell_missing"},
+        {Code::NotLoggedIn, "not_logged_in"},
+        {Code::AccountBlocked, "account_blocked"},
+        {Code::UsageLimitReached, "usage_limit_reached"},
+        {Code::OutOfCredit, "out_of_credit"},
+        {Code::NoConnection, "no_connection"},
+        {Code::ServiceUnavailable, "service_unavailable"},
+        {Code::ConversationTooLong, "conversation_too_long"},
+        {Code::IsolationRejected, "isolation_rejected"},
+        {Code::IsolationBlocked, "isolation_blocked"},
+        {Code::BridgeCrashed, "bridge_crashed"},
+        {Code::BridgeNotContained, "bridge_not_contained"},
+        {Code::BridgeNotOpened, "bridge_not_opened"},
+        {Code::BridgeMissing, "bridge_missing"},
+        {Code::AgentError, "agent_error"},
+    };
+    for (const auto &[code, name] : codes)
+    {
+        INFO(name);
+        fake.current.agents = {
+            {chat::Agent::Claude, false, chat::Problem{"Algo falhou.", "Dica.", {}, {Action::CheckAgents}, code}}};
+        auto turn = working("t");
+        turn.state = Turn::State::Failed;
+        turn.problem = chat::Problem{"Algo falhou.", {}, {}, {Action::SendAgain}, code};
+        fake.current.turns = {turn};
+
+        const auto sent = session.read();
+        const auto agentProblem = sent["agents"].array()[0]["problem"];
+        REQUIRE(agentProblem.has("code"));
+        CHECK(agentProblem["code"].str() == name);
+        const auto turnProblem = sent["turns"].array()[0]["problem"];
+        REQUIRE(turnProblem.has("code"));
+        CHECK(turnProblem["code"].str() == name);
+    }
+
+    // Absent for conflicts and other problems that did not come from an agent or the bridge.
+    fake.current.agents.clear();
+    auto conflict = working("t");
+    conflict.state = Turn::State::Conflict;
+    conflict.problem = chat::Problem{"Você mudou a fila.", {}, {}, {Action::SendAgain}};
+    fake.current.turns = {conflict};
+    CHECK_FALSE(session.read()["turns"].array()[0]["problem"].has("code"));
+
+    // Operating system of the computer, absent when the host did not say.
+    CHECK_FALSE(session.read().has("system"));
+    for (const auto &[system, name] :
+         {std::pair{chat::System::Windows, "windows"}, std::pair{chat::System::Linux, "linux"}})
+    {
+        fake.current.system = system;
+        const auto sent = session.read();
+        REQUIRE(sent.has("system"));
+        CHECK(sent["system"].str() == name);
+    }
+
+    // The schema rejects unknown codes and unknown systems.
+    const auto invalidProblem = parse(R"({"code":"made_up","text":"Erro","actions":[]})");
+    CHECK_THROWS_AS(validate(invalidProblem, definitions()["ChatProblem"]), Error);
+    const auto invalidSystem = parse(R"({"revision":1,"system":"macos","agents":[],"askFirst":false,"turns":[]})");
+    CHECK_THROWS_AS(validate(invalidSystem, definitions()["ChatStatus"]), Error);
+}
 } // namespace

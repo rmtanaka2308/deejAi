@@ -31,12 +31,45 @@ struct Problem
         SwitchAgent,
         NewConversation,
     };
+    // What caused a problem with an agent or the bridge, from bridge/errors.ts.
+    enum class Code
+    {
+        AgentNotInstalled,
+        AgentNotReleased,
+        AgentOutdated,
+        AgentNotResponding,
+        WindowsCmdUnsupported,
+        WindowsShellMissing,
+        NotLoggedIn,
+        AccountBlocked,
+        UsageLimitReached,
+        OutOfCredit,
+        NoConnection,
+        ServiceUnavailable,
+        ConversationTooLong,
+        IsolationRejected,
+        IsolationBlocked,
+        BridgeCrashed,
+        BridgeNotContained,
+        BridgeNotOpened,
+        BridgeMissing,
+        AgentError,
+    };
     std::string text;
     std::string hint;
     // When the limit of the plan comes back.
     std::string resetsAt;
     std::vector<Action> actions;
+    // Absent for conflicts and other problems of the project, and for a cause that this version does not know.
+    std::optional<Code> code{};
     bool operator==(const Problem &) const = default;
+};
+
+// Operating system of this computer, so the setup guide shows the right commands and Terminal shortcut.
+enum class System
+{
+    Windows,
+    Linux,
 };
 
 // Nothing failed yet.
@@ -166,6 +199,8 @@ struct State
     std::vector<Turn> turns;
     // Why the chat did not open for this project. Then nothing else here matters, and nothing can be asked of it.
     std::optional<std::string> failed{};
+    // Operating system of this computer, for the setup guide. Absent when the host did not say.
+    std::optional<System> system{};
     bool operator==(const State &) const = default;
 };
 

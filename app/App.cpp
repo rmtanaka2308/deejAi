@@ -118,6 +118,12 @@ bool AppBrowser::pageAboutToLoad(const juce::String &url)
     return true;
 }
 
+void AppBrowser::newWindowAttemptingToLoad(const juce::String &url)
+{
+    if (isAllowedHelpUrl(url))
+        juce::URL(url).launchInDefaultBrowser();
+}
+
 const juce::String App::getApplicationName()
 {
     return "deejAi";

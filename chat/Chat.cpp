@@ -17,6 +17,11 @@ namespace
 using Outcome = DraftSession::Outcome;
 using TurnState = Turn::State;
 using Action = Problem::Action;
+#ifdef _WIN32
+constexpr auto kSystem = System::Windows;
+#else
+constexpr auto kSystem = System::Linux;
+#endif
 using Time = std::chrono::steady_clock::time_point;
 
 constexpr auto kLabel = "Pedido à IA";
@@ -682,7 +687,8 @@ State Chat::state() const
                 .agent = impl_->preferences.agent,
                 .askFirst = impl_->preferences.askFirst,
                 .blocked = impl_->blocked(),
-                .warning = impl_->warning};
+                .warning = impl_->warning,
+                .system = kSystem};
     for (const auto &entry : impl_->entries)
         state.turns.push_back(entry.turn);
     state.failed = impl_->failed;
