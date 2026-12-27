@@ -459,7 +459,7 @@ Quem envia os eventos usa `encodeRoom` e `encodeRoomReading`, que devolve um tex
 
 ## Chat com a IA
 
-Como na Sala, o C++ manda o estado pronto para desenhar, e a página só mostra e pede. Quem o implementa é `chat::Control` ([core/ChatControl.h](../core/ChatControl.h)), em `BridgeServices::chat`. Sem ele, estes pedidos são recusados com `Unavailable`, e a tela não mostra chat nenhum.
+Como na Sala, o C++ manda o estado pronto para desenhar, e a página só mostra e pede. Quem o implementa é `chat::Control` ([core/ChatControl.h](../core/ChatControl.h)), em `BridgeServices::chat`. Sem ele, estes pedidos são recusados com `Unavailable`, e a tela não mostra chat nenhum. Se ele não abriu neste projeto, `readChat` funciona e traz `failed`, e as ações são recusadas com `Unavailable`.
 
 ```json
 {"op":"chat","action":{"kind":"send","request":[{"kind":"text","text":"Troca "},{"kind":"song","id":"s4","name":"Pulso"},{"kind":"text","text":" por algo mais pesado"}]}}
@@ -494,6 +494,7 @@ Como na Sala, o C++ manda o estado pronto para desenhar, e a página só mostra 
 ```
 
 - **Agente:** com `ready: false` e sem `problem`, ainda está sendo conferido. `agent` falta até a pessoa escolher.
+- **Chat que não abriu:** `failed` traz a frase pronta para mostrar no lugar do chat. O resto do estado deixa de valer. O próximo projeto tenta de novo, e `failed` some se der certo.
 - **Situação do pedido:** está em `state`, e cada valor é explicado em `ChatTurnState`. `proposed` também acontece sem “aprovar antes”, quando algo precisa ser confirmado, e `question` diz por quê.
 - **Conflito:** um pedido em `conflict` não bloqueia o próximo. Se a pessoa enviar outro, ele é descartado junto e passa a `declined`. Já uma proposta aberta bloqueia, com o motivo em `blocked`.
 - **Prazo para responder:** `timeLeft` traz os segundos que faltam, só em `proposed`. Quem implementa o chat conta o prazo e o envia de 1 a 120, sempre inteiro e arredondado para cima: com 0,2 s restantes, vai 1. O 0 é recusado pelo esquema, porque nesse ponto o pedido já é `expired`. A página só mostra o número: não conta nem decide que venceu.

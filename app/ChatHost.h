@@ -4,6 +4,7 @@
 #include "Chat.h"
 #include "CommandBridge.h"
 #include "Room.h"
+#include "Server.h"
 
 #include <functional>
 #include <memory>
@@ -29,6 +30,8 @@ class ChatHost
         // A page that is hidden hears nothing, and gets all that it missed at the first tick() after it shows again.
         std::function<bool()> pageListens;
         std::function<void(const PageEvent &)> publish;
+        // Starts the server with the tools. Only the tests change it.
+        std::function<std::unique_ptr<mcp::Server>(mcp::Server::Options)> serve = mcp::Server::start;
     };
     // All of it must stay alive until close().
     struct Project
@@ -46,7 +49,8 @@ class ChatHost
     ChatHost(const ChatHost &) = delete;
     ChatHost &operator=(const ChatHost &) = delete;
 
-    // Closes the one before. Without a server for the tools there is no chat, and the rest of the app works.
+    // Closes the one before. Without a server for the tools, the chat only tells that it did not open, and the rest of
+    // the app works.
     void open(const Project &project);
     // Call it before anything of the project goes away. What the AI was doing is dropped, and its conversation ends.
     void close();

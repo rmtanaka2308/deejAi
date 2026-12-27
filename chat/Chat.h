@@ -44,6 +44,9 @@ class Chat final : public Control
     // The open project. All of it must stay alive until detach(). `tools` is where the agent finds the tools of this
     // project, and no other project has the same. The first time, it also checks the agents.
     void attach(AiRequest::Services services, CommandBus &bus, const Transport &transport, agent::McpTarget tools);
+    // Instead of attach(), when the agent cannot reach the tools of the project. `why` is ready to show, and stays in
+    // state() until the next attach() or detach().
+    void couldNotOpen(std::string why);
     // Call it before the project is replaced or closed. What did not enter it fails, and nothing of it can be undone or
     // applied from here any more. What was said stays, but the agent forgets it, because its conversation ends.
     void detach();
