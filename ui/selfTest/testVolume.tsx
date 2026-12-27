@@ -1,11 +1,8 @@
 // The volume of the app in a real page (#284): where it is, how it opens and what the keys do on it. Part of testScreen.tsx.
-import { createRoot } from 'react-dom/client'
-import { flushSync } from 'react-dom'
 import { nativeTransport } from '../commandTransport'
-import { Room } from '../room/Room'
 import { scenes } from '../room/scenes'
 import type { RoomState } from '../room/state'
-import { button, motion, open, pass, soon, withText, type Expect } from './openRoom'
+import { button, motion, open, openIn, pass, soon, withText, type Expect } from './openRoom'
 import { focusOn, press } from './testScreen'
 
 const volumeDb = 60 * Math.log10(0.8)
@@ -80,19 +77,8 @@ export async function testVolume(expect: Expect) {
   motion()
 }
 
-/** A window of 400 px, inside this one. Its styles are the ones of the app. */
 async function testNarrow(expect: Expect) {
-  const frame = document.body.appendChild(document.createElement('iframe'))
-  Object.assign(frame.style, { position: 'fixed', inset: '0', width: '400px', height: '700px', border: '0' })
-  const page = frame.contentDocument!
-  // The page of the app refuses a <style>, also in here (Content-Security-Policy in index.html).
-  const styles = new (frame.contentWindow as Window & typeof globalThis).CSSStyleSheet()
-  styles.replaceSync([...document.styleSheets].flatMap(sheet => [...sheet.cssRules]).map(rule => rule.cssText).join('\n'))
-  page.adoptedStyleSheets = [styles]
-  page.documentElement.style.cssText = document.documentElement.style.cssText
-  page.body.style.margin = '0'
-  const root = createRoot(page.body.appendChild(page.createElement('div')))
-  flushSync(() => root.render(<Room state={state} act={() => {}} />))
+  const { page, close } = openIn(400, 700, state)
   const player = page.querySelector('[aria-label="Reprodução"]')!, range = slider(player), pause = button(player, 'Pausar')
   const bar = player.querySelector('[role="slider"]'), before = where(pause)
   range?.focus()
@@ -103,8 +89,7 @@ async function testNarrow(expect: Expect) {
     && open.bottom <= panel.bottom, 'in a narrow window, the open slider has a line of its own, inside the panel and below the bar',
   { slider: where(range), bar: where(bar), pause: where(pause), panel: where(player) })
   expect(where(pause) === before, `in a narrow window, Pausar stays where it was (${before})`, where(pause))
-  root.unmount()
-  frame.remove()
+  close()
 }
 
 const ask = async (request: object) => JSON.parse(await nativeTransport.send(JSON.stringify(request)))

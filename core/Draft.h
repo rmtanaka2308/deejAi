@@ -42,6 +42,7 @@ class Draft
     CommandResult redo();
 
     ProjectSnapshot snapshot() const;
+    std::vector<QueueEntry> queue() const;
     const ProjectSnapshot &origin() const noexcept;
     std::uint64_t originRevision() const noexcept;
 

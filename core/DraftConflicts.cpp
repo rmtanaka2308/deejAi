@@ -7,6 +7,7 @@
 #include <array>
 #include <compare>
 #include <cstddef>
+#include <iterator>
 #include <map>
 #include <optional>
 #include <string_view>
@@ -188,8 +189,8 @@ class Comparison
 {
   public:
     Comparison(const ProjectSnapshot &origin, const ProjectSnapshot &current, const ProjectSnapshot &draft,
-               const std::vector<Command> &commands, const std::vector<Id> &held)
-        : origin_(origin), current_(current), draft_(draft), commands_(commands), held_(held)
+               const std::vector<Command> &commands, const std::vector<Id> &held, const std::vector<Id> &drawn)
+        : origin_(origin), current_(current), draft_(draft), commands_(commands), held_(held), drawn_(drawn)
     {
         // As the bus rehearses a group, but keeping which command was refused.
         auto root = schema::createProjectTreeFromSnapshot(current);
@@ -410,8 +411,14 @@ class Comparison
                 report(ConflictKind::EffectOrder, channel);
         });
 
-        if (!keepsOrder(origin_.queue, current_.queue, result_->queue, held_) ||
-            !keepsOrder(origin_.queue, draft_.queue, result_->queue, held_) || takesOverPlace())
+        auto freeOfPerson = held_, freeOfAi = held_;
+        freeOfAi.insert(freeOfAi.end(), drawn_.begin(), drawn_.end());
+        std::ranges::copy_if(drawn_, std::back_inserter(freeOfPerson), [&](const Id &id) {
+            const auto *entry = find(current_.queue, id);
+            return entry != nullptr && !entry->fixed;
+        });
+        if (!keepsOrder(origin_.queue, current_.queue, result_->queue, freeOfPerson) ||
+            !keepsOrder(origin_.queue, draft_.queue, result_->queue, freeOfAi) || takesOverPlace())
             report(ConflictKind::QueueOrder, current_.id);
     }
 
@@ -421,7 +428,7 @@ class Comparison
     {
         std::vector<Id> moved;
         for (const auto &command : commands_)
-            if (const auto *move = std::get_if<MoveInQueueCommand>(&command))
+            if (const auto *move = std::get_if<MoveInQueueCommand>(&command); move && move->fixed)
                 moved.push_back(move->entryId);
         if (moved.empty())
             return false;
@@ -442,20 +449,25 @@ class Comparison
                 return places.at(other->id) < places.at(song->id);
             };
             bool byPerson = false, isElsewhere = false;
+            // Which drawn songs are ahead says nothing, only how many: they take the places that the others leave.
+            int drawnAhead = 0;
             for (const auto *other : songs)
             {
                 // When only the other one became fixed, it is the one that the person moved.
                 byPerson |=
                     isAhead(before, other) != isAhead(now, other) && (isNewlyFixed(*song) || !isNewlyFixed(*other));
-                isElsewhere |= isAhead(now, other) != isAhead(after, other) && !contains(moved, other->id);
+                if (contains(drawn_, other->id))
+                    drawnAhead += int(isAhead(after, other)) - int(isAhead(now, other));
+                else
+                    isElsewhere |= isAhead(now, other) != isAhead(after, other) && !contains(moved, other->id);
             }
-            return byPerson && isElsewhere;
+            return byPerson && (isElsewhere || drawnAhead != 0);
         });
     }
 
     const ProjectSnapshot &origin_, &current_, &draft_;
     const std::vector<Command> &commands_;
-    const std::vector<Id> &held_;
+    const std::vector<Id> &held_, &drawn_;
     std::optional<ProjectSnapshot> result_;
     // Without a result, because a command is no longer valid. These are the ids in it.
     bool refused_ = false;
@@ -469,8 +481,8 @@ class Comparison
 
 std::vector<DraftConflict> findDraftConflicts(const ProjectSnapshot &origin, const ProjectSnapshot &current,
                                               const ProjectSnapshot &draft, const std::vector<Command> &commands,
-                                              const std::vector<Id> &held)
+                                              const std::vector<Id> &held, const std::vector<Id> &drawn)
 {
-    return Comparison(origin, current, draft, commands, held).conflicts();
+    return Comparison(origin, current, draft, commands, held, drawn).conflicts();
 }
 } // namespace deejai

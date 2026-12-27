@@ -465,3 +465,37 @@ TEST_CASE_METHOD(Conversation, "A warning about the plan does not touch what the
     REQUIRE(client.state().warning);
     CHECK(client.state().warning->text == "Perto do limite.");
 }
+
+TEST_CASE_METHOD(Conversation, "The next change starts while a proposal with a transition waits, and it still enters",
+                 "[chat]")
+{
+    beat = std::make_shared<media::AudioAnalysis>(mix::test::music(a, 120));
+    REQUIRE_FALSE(room.play());
+    room.update();
+    begin();
+    use("move_in_queue", d);
+    for (const auto &tool : tools.tools())
+        if (tool.name == "set_transition")
+        {
+            const auto result = tool.run(wire::Object{{"songId", d}, {"type", "cut"}});
+            INFO(result.text);
+            REQUIRE_FALSE(result.isError);
+        }
+    finish();
+    REQUIRE(turn().state == State::Proposed);
+    CHECK(turn().changes == Changes{{"Céu", "3º lugar", "1º lugar"}, {"Transição para “Céu”: corte seco", "", ""}});
+    nextSong();
+    REQUIRE(room.state().playback->song.id == b);
+    client.tick();
+    INFO((turn().problem ? turn().problem->text : "no problem"));
+    // The person is not told that they changed something.
+    REQUIRE(turn().state == State::Proposed);
+    CHECK(turn().changes == Changes{{"Céu", "2º lugar", "1º lugar"}, {"Transição para “Céu”: corte seco", "", ""}});
+    REQUIRE_FALSE(client.accept(turn().proposal));
+    REQUIRE(turn().state == State::Done);
+    const auto queue = bus.snapshot().queue;
+    REQUIRE(queue.size() == 4);
+    CHECK(queue[2].id == d);
+    CHECK(queue[2].chosenTransition == ChosenTransition{TransitionType::Cut, 0, b});
+    checkFree();
+}

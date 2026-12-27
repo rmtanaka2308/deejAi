@@ -29,6 +29,9 @@ Pela letra do ADR 0005, parte disso vira conflito sem a pessoa ter mexido em nad
 
    > **Nota de 25/12/2026:** “Se a IA moveu essa música ou a usou como referência, continua sendo conflito” fala do arquivo que não abriu e saiu da fila. Não fala da música em que o app só preencheu, trocou ou limpou o `clipId`, mantendo o mesmo `mediaId`: essa a IA pode mover ou usar como referência sem conflito.
 
+
+   > **Nota de 27/12/2026 (#210):** o lugar que o Aleatório sorteia também não é conflito, porque ninguém pediu por ele. O sorteio acontece no rascunho, e a IA vê a ordem que vai entrar. Se a fila mudar antes de o pedido entrar, as sorteadas ocupam os lugares livres na mesma ordem: ficam de fora as que já começaram, saíram ou foram movidas pela pessoa, e uma música nova continua no fim. Se a pessoa já ligou ou desligou o modo do mesmo jeito, vale a ordem dela. Uma música que a IA moveu a pedido segue as regras de sempre.
+
 4. **“Próxima” vale para a hora de aplicar.** Se a música de referência já tocou, a pedida entra depois da última que não pode mais mudar.
 5. **Conflito não aplica nada sozinho.** Em conflito, nada entra automaticamente: o rascunho é descartado na hora, o que libera a fila e a ordem automática. O chat guarda o texto das mudanças e oferece enviar o pedido de novo. Se uma música que o pedido move ou tira já começou, ou entrou na janela que não pode mais mudar, o chat explica qual ou quais músicas já começaram e também oferece aplicar o resto, que é o que ainda pode mudar.
 6. **O pedido espera o arraste**, tanto para abrir o rascunho quanto para aplicar. Aberto no meio de um arraste, ele guardaria um valor intermediário como origem e acusaria um conflito falso. O texto só vai ao agente depois que o rascunho abre.

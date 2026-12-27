@@ -155,6 +155,10 @@ struct StubRoom final : room::Control
     {
         return std::nullopt;
     }
+    std::optional<CommandError> requeueSong(const Id &, const std::optional<Id> &) override
+    {
+        return std::nullopt;
+    }
     std::optional<CommandError> remove(const Id &) override
     {
         return std::nullopt;
@@ -183,6 +187,10 @@ struct StubRoom final : room::Control
     {
     }
     std::optional<CommandError> applyTransition(const Id &, TransitionType, double) override
+    {
+        return std::nullopt;
+    }
+    std::optional<CommandError> setShuffle(bool) override
     {
         return std::nullopt;
     }

@@ -37,9 +37,10 @@ struct Conversation
                     [] {},
                     {[this](const Id &) { return beat; }, [](const Id &, double) { return true; }},
                     {[this](auto work) {
-                        ++orders;
-                        work();
-                    }}};
+                         ++orders;
+                         work();
+                     },
+                     42}};
     DraftSession drafts{
         bus,
         [this](const auto &commands, const auto &after) -> std::variant<std::vector<Command>, CommandError> {

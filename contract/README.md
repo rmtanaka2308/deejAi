@@ -140,7 +140,7 @@ Cada entrada tem:
 - `set_queue_fixed` fixa ou solta a música sem tirá-la do lugar.
 - `link_queue_entry` liga a entrada a `mediaId` e, se vier, a `clipId`. O que não veio deixa de valer: sem `clipId`, a entrada fica sem clipe. Ligar de novo troca a ligação. O clipe precisa tocar essa mídia, e cada clipe é de uma entrada só. O contrário é recusado com `InvalidValue`.
 - `remove_from_queue` tira só a entrada. O clipe continua na mixagem.
-- `set_chosen_transition` guarda a escolha em `entryId`, a música que entra, ou a troca ([ADR 0013](../docs/adr/0013-escolha-de-transicao.md)). Sem `chosenTransition`, apaga a escolha. `beats` segue as regras de `lengthBeats` da ficha, e `previousEntryId` precisa ser a entrada logo antes. O contrário é recusado com `InvalidValue`. **Por enquanto**, a Sala ainda não usa a escolha ao montar a mixagem.
+- `set_chosen_transition` guarda a escolha em `entryId`, a música que entra, ou a troca ([ADR 0013](../docs/adr/0013-escolha-de-transicao.md)). Sem `chosenTransition`, apaga a escolha. `beats` segue as regras de `lengthBeats` da ficha, e `previousEntryId` precisa ser a entrada logo antes. O contrário é recusado com `InvalidValue`. A Sala usa a escolha ao montar a mixagem enquanto as duas músicas seguem juntas e ela couber entre elas. Senão, a troca é a automática, e a escolha fica guardada.
 - Se as duas músicas se separarem, a escolha fica guardada e volta a valer quando elas se juntarem. Tirar da fila a música de `previousEntryId` apaga no mesmo passo as escolhas feitas para ela, e as entradas que as perderam vêm em `changes.queue`.
 - Quando a entrada antiga sai da fila, a que a substituiu fica e perde `replacesEntryId` no mesmo passo. Ela também vem em `changes.queue`.
 - Apagar o clipe, sozinho ou com a faixa, tira a entrada no mesmo passo. Se ela ficasse, a Sala montaria de novo o que a pessoa acabou de apagar. Para trocar o clipe de uma música e mantê-la na fila, envie antes `link_queue_entry` sem `clipId`, no mesmo grupo. A Sala monta de novo a entrada que continuar sem clipe.
@@ -345,6 +345,7 @@ O C++ monta a mixagem da Sala e manda o estado pronto para desenhar ([ADR 0010](
 | `addSongs`, `addFolder` | Abre a escolha de músicas ou de uma pasta | |
 | `addDragged` | Recebe os arquivos que a pessoa está arrastando. A página não vê o caminho deles, então envia este pedido quando o arraste entra nela | |
 | `moveSong` | Muda uma música de lugar na fila | `songId` e `afterId`, a música que fica logo antes dela. Sem `afterId`, ela vira a próxima |
+| `requeueSong` | Põe de volta na fila uma música de `played`, em um passo do desfazer. Ela volta como uma entrada nova, e o que já se ouviu fica na mixagem ([ADR 0014](../docs/adr/0014-musica-recolocada-na-fila.md)) | `songId` e `afterId`, a música que fica logo antes dela, que pode ser a que toca. Sem `afterId`, ela vai para o fim ou, com o aleatório ligado, para um lugar sorteado |
 | `removeSong` | Tira uma música da fila | `songId` |
 | `retryNotice`, `dismissNotice` | Tenta de novo o que o aviso conta, ou fecha o aviso | `noticeId` |
 | `acceptSuggestion` | A música sugerida vira a próxima, em um passo do desfazer | `suggestionId` |
@@ -354,6 +355,7 @@ O C++ monta a mixagem da Sala e manda o estado pronto para desenhar ([ADR 0010](
 | `cancelTransition` | Fecha o editor sem mudar nada | |
 | `applyTransition` | Muda tipo e duração juntos, em um passo do desfazer, e fecha o editor | `editorId` e `transition`, com `type` e `beats` |
 | `setOrderWaits` | Escolhe se a ordem automática espera o editor aberto | `on` |
+| `setShuffle` | Liga ou desliga o modo aleatório, em um passo do desfazer. Ligar sorteia na hora as músicas livres, e desligar traz a ordem automática de volta. Pedir o que já está valendo não muda nada | `on` |
 
 `readRoom` devolve o estado em `room`. Toda ação aceita também o devolve, já mudado. O evento `roomChanged` leva o mesmo objeto inteiro a cada mudança. Neste exemplo, uma música já tocou, outra dá lugar à seguinte e uma quarta está sendo lida:
 
@@ -365,9 +367,9 @@ O C++ monta a mixagem da Sala e manda o estado pronto para desenhar ([ADR 0010](
    "mix":{"to":{"id":"s2","name":"Lume"},"type":"crossfade","startSample":20688000,"endSample":20832000,
      "sound":{"mediaId":"m2","startSample":20700000,"sourceOffsetSamples":96000,"speed":0.963,"volume":[[20700000,-120],[20832000,-6.25]],
        "bass":{"belowHz":180,"points":[[20750000,-48],[20774000,0]]}}}},
- "played":[{"id":"s0","name":"Cais","seconds":200}],
+ "played":[{"id":"s0","name":"Cais","seconds":200},{"id":"s6","name":"Vento","blocked":"Por enquanto, a fila aceita até 100 músicas."}],
  "queue":[
-   {"id":"s3","name":"Brisa","seconds":232,"ready":true,"blocked":"A troca para esta música já vai começar.","playBlocked":"A troca já começou."},
+   {"id":"s3","name":"Brisa","seconds":232,"ready":true,"replacesId":"s7","blocked":"A troca para esta música já vai começar.","playBlocked":"A troca já começou."},
    {"id":"s4","name":"pulso.mp3","ready":false,"playBlocked":"Esta música ainda está sendo lida.","reading":{"progress":0.42}},
    {"id":"s5","name":"farol.wav","ready":false,"playBlocked":"Esta música ainda está sendo lida."}],
  "notices":[
@@ -381,8 +383,10 @@ O C++ monta a mixagem da Sala e manda o estado pronto para desenhar ([ADR 0010](
 - `startSample` e `endSample` de `playback` dizem onde a música começa e onde ela deixa de ser ouvida, em amostras do projeto. O fim não faz parte dela e pode vir antes do fim do arquivo, porque a música seguinte cobre o resto. A barra da música vai só até aí. Depois de “Próxima” o fim chega mais cedo, e pular para antes do ponto em que ela foi pedida devolve o fim de antes.
 - `changeSample` diz onde começa a troca para a música seguinte, ou é igual a `endSample` quando não há outra. Em uma troca no ritmo, isso pode ser 8 segundos ou mais antes do fim. Em uma subida (`fade`), a música atual começa a baixar antes de a próxima entrar, e `changeSample` é o começo da descida. Durante a troca, é igual a `mix.startSample`. A barra não deixa pular para os 2 segundos antes dele, porque ali a troca já não pode mudar.
 - `sound` diz o que se ouve de cada uma das duas, para desenhar junto com o som: que parte do arquivo e com que força. Veja [O que se ouve de cada música](#o-que-se-ouve-de-cada-música).
-- `played` traz as músicas que vieram antes de `playback.song`, na ordem em que tocaram: a última da lista é a mais recente. Falta enquanto nenhuma tocou. Durante a troca, a que está saindo ainda não entra.
-- `automaticOrder` vem como `true` quando o app escolhe a ordem da fila, e a tela mostra “Ordem automática” ao lado do título dela. Sem ele, as músicas ficam na ordem em que chegaram. A música que a pessoa mudou de lugar fica onde foi posta, mas o estado não diz quais são, porque a tela não mostra nenhum sinal nelas.
+- `played` traz as músicas que vieram antes de `playback.song`, na ordem em que tocaram: a última da lista é a mais recente. Falta enquanto nenhuma tocou. Durante a troca, a que está saindo ainda não entra. Uma que voltou para a fila sai daqui. `blocked` diz por que `requeueSong` não pode pôr aquela música de volta agora: a fila está cheia.
+- `replacesId` só vem na música da fila que voltou de `played`, com o `id` que ela tinha lá. A tela acha por ele a linha nova.
+- `automaticOrder` vem como `true` quando o app escolhe a ordem da fila, e a tela mostra “Ordem automática” ao lado do título dela. Sem ele e sem `shuffle`, as músicas ficam na ordem em que chegaram. A música que a pessoa mudou de lugar fica onde foi posta, mas o estado não diz quais são, porque a tela não mostra nenhum sinal nelas.
+- `shuffle` vem como `true` com o modo aleatório ligado, e a tela mostra “Aleatório” no mesmo lugar. Nunca vem junto com `automaticOrder`.
 - `suggestionsOn` diz se o app sugere a próxima música a quem arruma a fila à mão. Começa ligado, e desligar vale até fechar o app.
 - `suggestion` é essa sugestão, e falta assim que deixa de valer: `{"id":"g1","song":{"id":"s3","name":"Lume"},"transition":{"type":"bassSwap","beats":32,"seconds":16},"reason":"Mesma velocidade."}`. `id` é da sugestão, e não da música, que já está na fila. `transition` é só para ler: `beats` conta as batidas em que as duas soam juntas, e `seconds`, a passagem inteira. Nada muda no projeto até a pessoa aceitar. Aceitar uma que já venceu é recusado com “Esta sugestão não vale mais.”, e dispensar uma antiga não faz nada. As três ações são só da pessoa: a IA não tem ferramenta para elas.
 - `transition` de uma música da fila diz como a anterior leva a ela: `{"type":"fade","beats":4,"seconds":3}`. Falta enquanto uma das duas ainda não está na mixagem.

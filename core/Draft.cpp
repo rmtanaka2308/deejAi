@@ -78,6 +78,11 @@ ProjectSnapshot Draft::snapshot() const
     return bus_->snapshot();
 }
 
+std::vector<QueueEntry> Draft::queue() const
+{
+    return bus_->queue();
+}
+
 const ProjectSnapshot &Draft::origin() const noexcept
 {
     return origin_;

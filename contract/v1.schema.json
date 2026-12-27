@@ -1001,6 +1001,17 @@
       "required": ["kind", "songId"],
       "additionalProperties": false
     },
+    "RoomRequeueSong": {
+      "type": "object",
+      "description": "Puts a song that already played back in the queue, in one step of undo. It enters as a new one, and what was heard stays in the mix. Fails when it is still heard, already went back or the queue is full.",
+      "properties": {
+        "kind": { "const": "requeueSong" },
+        "songId": { "type": "string", "description": "Id of the song in `played`." },
+        "afterId": { "type": "string", "description": "Id of the song of the queue that will be right before it, and then the place is of the person. Without it, the song goes to the end, or to a drawn place while shuffle is on." }
+      },
+      "required": ["kind", "songId"],
+      "additionalProperties": false
+    },
     "RoomRemoveSong": {
       "type": "object",
       "description": "Takes a song out of the queue and of the mix. Fails when the song already started or is about to.",
@@ -1033,30 +1044,30 @@
     },
     "RoomAcceptSuggestion": {
       "type": "object",
-      "description": "Makes the suggested song the next one, as one undo step. Fails when the suggestion no longer holds.",
+      "description": "Accepts the suggested next song or the suggested transition in the open editor, separated by `suggestionId`, as one undo step. Fails when the suggestion no longer holds.",
       "properties": {
         "kind": { "const": "acceptSuggestion" },
-        "suggestionId": { "type": "string", "description": "Id of the suggestion, not of its song." }
+        "suggestionId": { "type": "string", "description": "Id of the suggestion, not of its song or editor." }
       },
       "required": ["kind", "suggestionId"],
       "additionalProperties": false
     },
     "RoomDismissSuggestion": {
       "type": "object",
-      "description": "Takes the suggestion away, and no other one comes until the next song starts. Does nothing with the id of an older one.",
+      "description": "Takes the suggested next song or the editor's transition suggestion away, separated by `suggestionId`. Does nothing with the id of an older one.",
       "properties": {
         "kind": { "const": "dismissSuggestion" },
-        "suggestionId": { "type": "string", "description": "Id of the suggestion, not of its song." }
+        "suggestionId": { "type": "string", "description": "Id of the suggestion, not of its song or editor." }
       },
       "required": ["kind", "suggestionId"],
       "additionalProperties": false
     },
     "RoomSetSuggestions": {
       "type": "object",
-      "description": "Turns the suggestions on or off until the app closes. They start on.",
+      "description": "Turns the suggestions of the queue and of the editor on or off until the app closes. They start on.",
       "properties": {
         "kind": { "const": "setSuggestions" },
-        "on": { "type": "boolean", "description": "Whether the app suggests songs." }
+        "on": { "type": "boolean", "description": "Whether the app shows suggestions." }
       },
       "required": ["kind", "on"],
       "additionalProperties": false
@@ -1111,6 +1122,16 @@
       "required": ["kind", "on"],
       "additionalProperties": false
     },
+    "RoomSetShuffle": {
+      "type": "object",
+      "description": "Turns shuffle on or off, as one undo step. On, the songs that are free to move are drawn at once, and each new song takes a drawn place. Off, the automatic order comes back. What already is so is no step.",
+      "properties": {
+        "kind": { "const": "setShuffle" },
+        "on": { "type": "boolean", "description": "Whether shuffle is on." }
+      },
+      "required": ["kind", "on"],
+      "additionalProperties": false
+    },
     "RoomOperation": {
       "description": "What the person can do in the Sala, the mode that plays a queue of songs by itself.",
       "oneOf": [
@@ -1123,6 +1144,7 @@
         { "$ref": "#/$defs/RoomAddFolder" },
         { "$ref": "#/$defs/RoomAddDragged" },
         { "$ref": "#/$defs/RoomMoveSong" },
+        { "$ref": "#/$defs/RoomRequeueSong" },
         { "$ref": "#/$defs/RoomRemoveSong" },
         { "$ref": "#/$defs/RoomRetryNotice" },
         { "$ref": "#/$defs/RoomDismissNotice" },
@@ -1132,7 +1154,8 @@
         { "$ref": "#/$defs/RoomEditTransition" },
         { "$ref": "#/$defs/RoomCancelTransition" },
         { "$ref": "#/$defs/RoomApplyTransition" },
-        { "$ref": "#/$defs/RoomSetOrderWaits" }
+        { "$ref": "#/$defs/RoomSetOrderWaits" },
+        { "$ref": "#/$defs/RoomSetShuffle" }
       ]
     },
     "RoomRequest": {
@@ -2132,6 +2155,20 @@
       "required": ["id", "name"],
       "additionalProperties": false
     },
+    "RoomPlayedSong": {
+      "type": "object",
+      "description": "A song that already played.",
+      "properties": {
+        "id": { "type": "string", "description": "Id of the place in the queue, not of the file, which can be there twice." },
+        "name": { "type": "string", "description": "Title of the song, or its file name without a title." },
+        "artist": { "type": "string", "description": "Artist of the song, when known." },
+        "seconds": { "type": "number", "minimum": 0, "description": "Length of the song in seconds." },
+        "bpm": { "type": "number", "minimum": 0, "description": "Tempo of the song in BPM. Absent while unknown or without a clear beat." },
+        "blocked": { "type": "string", "description": "Why `requeueSong` cannot put it back in the queue now, in Portuguese for the person. Absent when it can." }
+      },
+      "required": ["id", "name"],
+      "additionalProperties": false
+    },
     "RoomSongReading": {
       "type": "object",
       "description": "Present while the file of the song is being read. The app reads one at a time.",
@@ -2154,7 +2191,8 @@
         "blocked": { "type": "string", "description": "Why it cannot be moved or removed now, in Portuguese for the person. Absent when it can." },
         "playBlocked": { "type": "string", "description": "Why `playSong` cannot play it now, in Portuguese for the person. Absent when it can." },
         "reading": { "$ref": "#/$defs/RoomSongReading", "description": "Present while its file is being read." },
-        "transition": { "$ref": "#/$defs/RoomShownTransition", "description": "How the song before it leads into it. Absent while the app has not placed the two in the mix." }
+        "transition": { "$ref": "#/$defs/RoomShownTransition", "description": "How the song before it leads into it. Absent while the app has not placed the two in the mix." },
+        "replacesId": { "type": "string", "description": "Id that the song had in `played`, when it went back to the queue as this one. Absent in the others." }
       },
       "required": ["id", "name", "ready"],
       "additionalProperties": false
@@ -2383,6 +2421,17 @@
       "required": ["cut", "fade", "crossfade", "bassSwap"],
       "additionalProperties": false
     },
+    "RoomTransitionSuggestion": {
+      "type": "object",
+      "description": "What the app would choose between the two songs of the editor, when it differs from what plays. Nothing changes until the person accepts it.",
+      "properties": {
+        "id": { "type": "string", "description": "Id of the suggestion, not of the editor. It stays the same while the suggestion does." },
+        "transition": { "$ref": "#/$defs/RoomShownTransition", "description": "Type and duration that the app proposes." },
+        "reason": { "type": "string", "description": "Why it fits, in Portuguese for the person." }
+      },
+      "required": ["id", "transition", "reason"],
+      "additionalProperties": false
+    },
     "RoomTransitionEditor": {
       "type": "object",
       "description": "The transition between two songs in a row while the person changes it.",
@@ -2392,6 +2441,7 @@
         "from": { "type": "string", "description": "Name of the song that leaves." },
         "transition": { "$ref": "#/$defs/RoomShownTransition", "description": "What plays if nobody changes anything." },
         "choices": { "$ref": "#/$defs/RoomTransitionChoices", "description": "What fits between the two songs now." },
+        "suggestion": { "$ref": "#/$defs/RoomTransitionSuggestion", "description": "What the app would choose between these two songs, when the current transition was chosen and differs from it. Absent otherwise, when dismissed, or when suggestions are off." },
         "orderWaits": { "type": "boolean", "description": "Whether the automatic order of the queue waits for this edit. The person chooses it for this computer." }
       },
       "required": ["id", "songId", "from", "transition", "choices", "orderWaits"],
@@ -2408,7 +2458,7 @@
         "played": {
           "type": "array",
           "description": "Songs that played before this one, the latest at the end. Absent without any.",
-          "items": { "$ref": "#/$defs/RoomSong" }
+          "items": { "$ref": "#/$defs/RoomPlayedSong" }
         },
         "queue": {
           "type": "array",
@@ -2422,6 +2472,7 @@
         },
         "output": { "$ref": "#/$defs/RoomOutput", "description": "Volume of the app. Absent when the app cannot change it." },
         "automaticOrder": { "type": "boolean", "description": "Whether the app chooses the order of the queue. Absent when it does not." },
+        "shuffle": { "type": "boolean", "description": "Whether the songs to come are in a drawn order. Absent when they are not. Never together with `automaticOrder`." },
         "suggestionsOn": { "type": "boolean", "description": "Whether the app suggests the next song. The person can turn it off." },
         "suggestion": { "$ref": "#/$defs/RoomSuggestion", "description": "The next song that the app proposes. Absent as soon as it no longer holds." },
         "editor": { "$ref": "#/$defs/RoomTransitionEditor", "description": "The open editor of a transition. Absent as soon as its two songs are no longer one after the other, or the change between them starts." }

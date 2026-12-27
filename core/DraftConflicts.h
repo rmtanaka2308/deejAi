@@ -45,7 +45,8 @@ struct DraftConflict
 // What is left of a request to the AI after what played and what the app did by itself since it was opened (ADR 0012).
 struct DraftFit
 {
-    // What can still enter, without what the request wanted to do to the `started` songs.
+    // What can still enter, without what the request wanted to do to the `started` songs. A chosen transition may be
+    // for another previous song than in the draft, because what played separated the two.
     std::vector<Command> commands{};
     // The entries of the queue that the request moves or takes out, but that can no longer change. Each one once, in
     // the order of the queue.
@@ -64,8 +65,9 @@ struct DraftFit
 //
 // Nor is what the app does by itself in `current`: linking a queue entry that had no media, or changing only its clip,
 // and the place of the `held` entries of the queue. Nor is losing the transition chosen for a pair whose first song
-// left the queue on both sides.
+// left the queue on both sides. Nor is the place of the `drawn` entries, which shuffle chose in the draft and nobody
+// asked for. One that the person fixed meanwhile keeps the place that they gave it.
 std::vector<DraftConflict> findDraftConflicts(const ProjectSnapshot &origin, const ProjectSnapshot &current,
                                               const ProjectSnapshot &draft, const std::vector<Command> &commands,
-                                              const std::vector<Id> &held = {});
+                                              const std::vector<Id> &held = {}, const std::vector<Id> &drawn = {});
 } // namespace deejai

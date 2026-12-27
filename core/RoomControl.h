@@ -48,7 +48,16 @@ struct QueuedSong
     std::optional<std::string> playBlocked{};
     // How the song right before it in the queue leads into it. Absent while one of the two is not in the mix.
     std::optional<ShownTransition> transition{};
+    // The one of State::played that went back to the queue as this one (ADR 0014).
+    std::optional<Id> replaces{};
     bool operator==(const QueuedSong &) const = default;
+};
+
+struct PlayedSong : Song
+{
+    // Why it cannot go back to the queue right now.
+    std::optional<std::string> blocked{};
+    bool operator==(const PlayedSong &) const = default;
 };
 
 // What is heard of a song, for whatever is drawn along with the sound: which part of its file, and how strong.
@@ -156,6 +165,15 @@ struct TransitionEditor
         std::optional<std::string> reason, blocked;
         bool operator==(const Choice &) const = default;
     };
+    // What the app would choose between these two songs, when it differs from `transition` (RF-39).
+    struct Suggestion
+    {
+        // Of this suggestion, not of the editor. Lets the engine refuse one that no longer holds.
+        Id id;
+        ShownTransition transition;
+        std::string reason;
+        bool operator==(const Suggestion &) const = default;
+    };
     // Of this opening, and so of these two songs. It stays the same when what fits between them changes.
     Id id;
     // The one that enters.
@@ -166,6 +184,8 @@ struct TransitionEditor
     ShownTransition transition;
     // Always the four types.
     std::map<TransitionType, Choice> choices;
+    // Absent when it would be the same as `transition`, when dismissed, or when suggestions are off.
+    std::optional<Suggestion> suggestion{};
     bool operator==(const TransitionEditor &) const = default;
 };
 
@@ -180,12 +200,14 @@ struct State
     // The song that plays, or that plays first. Absent while no song is ready.
     std::optional<Playback> playback;
     // The songs before `playback->song`, in the order in which they played. They stay in the queue of the project.
-    std::vector<Song> played;
+    std::vector<PlayedSong> played;
     // What comes after `playback->song`, or after `playback->mix->to` during a transition.
     std::vector<QueuedSong> queue;
     std::vector<Notice> notices;
     // The app chooses the order of the queue.
     bool automaticOrder = false;
+    // The songs to come are in a drawn order. Never together with the automatic one.
+    bool shuffle = false;
     // The person can turn them off until the app closes. Nothing of this goes to the project.
     bool suggestionsOn = true;
     // Absent as soon as it no longer holds.
@@ -234,6 +256,10 @@ class Control
     virtual std::optional<CommandError> playSong(const Id &song, SongChange change) = 0;
     // Without `after`, the song becomes the next one.
     virtual std::optional<CommandError> move(const Id &song, const std::optional<Id> &after) = 0;
+    // A song of State::played goes back to the queue, in one step of undo: right after another one or, without it, at
+    // the end, or in a drawn place while shuffle is on. It is a new entry: what was heard stays in the mix, and only
+    // leaves the list of the songs that played (ADR 0014).
+    virtual std::optional<CommandError> requeueSong(const Id &song, const std::optional<Id> &after) = 0;
     virtual std::optional<CommandError> remove(const Id &song) = 0;
     virtual void retryNotice(const Id &notice) = 0;
     virtual void dismissNotice(const Id &notice) = 0;
@@ -247,5 +273,7 @@ class Control
     virtual void cancelTransition() = 0;
     virtual std::optional<CommandError> applyTransition(const Id &editor, TransitionType type, double beats) = 0;
     virtual void setOrderWaits(bool on) = 0;
+    // The order of the songs to come (RF-31), drawn or chosen by the app, in one step of undo.
+    virtual std::optional<CommandError> setShuffle(bool on) = 0;
 };
 } // namespace deejai::room

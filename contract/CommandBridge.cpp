@@ -503,12 +503,17 @@ Json encodeEditor(const room::TransitionEditor &editor, bool orderWaits)
             offered.emplace("blocked", *choice.blocked);
         choices.emplace(transitionTypeName(type), std::move(offered));
     }
-    return Object{{"id", editor.id},
+    Object result{{"id", editor.id},
                   {"songId", editor.song},
                   {"from", editor.from},
                   {"transition", encodeTransition(editor.transition)},
                   {"choices", std::move(choices)},
                   {"orderWaits", orderWaits}};
+    if (const auto &suggestion = editor.suggestion)
+        result.emplace("suggestion", Object{{"id", suggestion->id},
+                                            {"transition", encodeTransition(suggestion->transition)},
+                                            {"reason", suggestion->reason}});
+    return result;
 }
 Json encodeSong(const room::Song &song)
 {
@@ -578,8 +583,13 @@ Object roomObject(BridgeServices &services)
         if (*reason)
             blocked.emplace(action, **reason);
     Array played, queue, notices;
-    for (const auto &song : sent.played)
-        played.push_back(encodeSong(song));
+    for (const auto &past : sent.played)
+    {
+        auto song = encodeSong(past).object();
+        if (past.blocked)
+            song.emplace("blocked", *past.blocked);
+        played.push_back(std::move(song));
+    }
     const auto progress = readingProgress(services);
     for (const auto &queued : sent.queue)
     {
@@ -593,6 +603,8 @@ Object roomObject(BridgeServices &services)
             song.emplace("reading", progress ? Object{{"progress", *progress}} : Object{});
         if (queued.transition)
             song.emplace("transition", encodeTransition(*queued.transition));
+        if (queued.replaces)
+            song.emplace("replacesId", *queued.replaces);
         queue.push_back(std::move(song));
     }
     for (const auto &notice : sent.notices)
@@ -639,6 +651,8 @@ Object roomObject(BridgeServices &services)
         result.emplace("played", std::move(played));
     if (sent.automaticOrder)
         result.emplace("automaticOrder", true);
+    if (sent.shuffle)
+        result.emplace("shuffle", true);
     result.emplace("suggestionsOn", sent.suggestionsOn);
     if (const auto &suggestion = sent.suggestion)
         result.emplace("suggestion", Object{{"id", suggestion->id},
@@ -725,6 +739,9 @@ bool dispatchRoom(BridgeServices &services, const Json &request, Object &respons
         else if (kind == "moveSong")
             error = room.move(action["songId"].str(),
                               action.has("afterId") ? std::optional(action["afterId"].str()) : std::nullopt);
+        else if (kind == "requeueSong")
+            error = room.requeueSong(action["songId"].str(),
+                                     action.has("afterId") ? std::optional(action["afterId"].str()) : std::nullopt);
         else if (kind == "removeSong")
             error = room.remove(action["songId"].str());
         else if (kind == "retryNotice")
@@ -751,6 +768,8 @@ bool dispatchRoom(BridgeServices &services, const Json &request, Object &respons
             if (services.keepOrderWaits)
                 services.keepOrderWaits(on);
         }
+        else if (kind == "setShuffle")
+            error = room.setShuffle(action["on"].boolean());
         else
             throw std::logic_error("Missing room handler");
         if (error)

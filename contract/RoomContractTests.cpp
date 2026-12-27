@@ -76,6 +76,10 @@ struct FakeRoom final : room::Control
     {
         return called("move " + song + (after ? " after " + *after : ""));
     }
+    std::optional<CommandError> requeueSong(const Id &song, const std::optional<Id> &after) override
+    {
+        return called("requeue " + song + (after ? " after " + *after : ""));
+    }
     std::optional<CommandError> remove(const Id &song) override
     {
         return called("remove " + song);
@@ -117,6 +121,10 @@ struct FakeRoom final : room::Control
     {
         current.orderWaitsForEditor = on;
         called(on ? "order waits" : "order goes on");
+    }
+    std::optional<CommandError> setShuffle(bool on) override
+    {
+        return called(on ? "shuffle on" : "shuffle off");
     }
 };
 
@@ -245,8 +253,8 @@ TEST_CASE("The page gets the whole state of the Sala, by asking and by the event
         R"("sound":{"bass":{"belowHz":180,"points":[[20750000,-48],[20774000,0]]},"mediaId":"m2","sourceOffsetSamples":96000,"speed":0.963,"startSample":20700000,"volume":[[20700000,-120],[20832000,-6.25]]},)"
         R"("startSample":20688000,"to":{"id":"s2","name":"Lume"},"type":"crossfade"},"song":{"artist":"Nina Sul","bpm":120.5,"id":"s1","name":"Maré","seconds":237},)"
         R"("sound":{"mediaId":"m1","sourceOffsetSamples":48000,"speed":1,"startSample":9456000,"volume":[[20688000,-3.5],[20832000,-120]]},"startSample":9456000,"state":"playing"},)"
-        R"("played":[{"id":"s0","name":"Cais","seconds":200}],)"
-        R"("queue":[{"blocked":"A troca para esta música já vai começar.","id":"s3","name":"Brisa","playBlocked":"A troca já começou.","ready":true,"seconds":232},{"id":"s4","name":"pulso.mp3","playBlocked":"Esta música ainda está sendo lida.","reading":{"progress":0.42},"ready":false},{"id":"s5","name":"farol.wav","playBlocked":"Esta música ainda está sendo lida.","ready":false}],"suggestionsOn":true})";
+        R"("played":[{"id":"s0","name":"Cais","seconds":200},{"blocked":"Por enquanto, a fila aceita até 100 músicas.","id":"s6","name":"Vento"}],)"
+        R"("queue":[{"blocked":"A troca para esta música já vai começar.","id":"s3","name":"Brisa","playBlocked":"A troca já começou.","ready":true,"replacesId":"s7","seconds":232},{"id":"s4","name":"pulso.mp3","playBlocked":"Esta música ainda está sendo lida.","reading":{"progress":0.42},"ready":false},{"id":"s5","name":"farol.wav","playBlocked":"Esta música ainda está sendo lida.","ready":false}],"suggestionsOn":true})";
     FakeRoom room;
     Session session(&room);
     CHECK(withoutRevision(session.ask(readRoom)["room"]) ==
@@ -267,11 +275,13 @@ TEST_CASE("The page gets the whole state of the Sala, by asking and by the event
         {{20700000, -120}, {20832000, -6.25}},
         room::SongSound::Bass{180, {{20750000, -48}, {20774000, 0}}},
     };
-    room.current.played = {{"s0", "Cais", {}, 200, {}}};
+    room.current.played = {{{"s0", "Cais", {}, 200, {}}},
+                           {{"s6", "Vento", {}, {}, {}}, "Por enquanto, a fila aceita até 100 músicas."}};
     room.current.queue = {{{"s3", "Brisa", {}, 232, {}}, true, "A troca para esta música já vai começar."},
                           {{"s4", "pulso.mp3", {}, {}, {}}, false, {}, true},
                           {{"s5", "farol.wav", {}, {}, {}}, false}};
     room.current.queue[0].playBlocked = "A troca já começou.";
+    room.current.queue[0].replaces = "s7";
     room.current.queue[1].playBlocked = room.current.queue[2].playBlocked = "Esta música ainda está sendo lida.";
     room.progress = 0.4237;
     room.current.notices = {{"n1", Tone::Error, "Farol.wav não abriu.", true},
@@ -412,6 +422,47 @@ TEST_CASE("The page knows the transition of each song and all that the open edit
 
     room.current.editor.reset();
     CHECK_FALSE(read().has("editor"));
+}
+
+TEST_CASE("The page knows the suggestion inside the open editor, when there is one", "[room][editor][suggestions]")
+{
+    FakeRoom room;
+    Session session(&room);
+    room.current.automaticOrder = true;
+    room.current.queue = {{{"s2", "Brisa", {}, 232, {}}, true}};
+    room.current.queue[0].transition = {TransitionType::Cut, 0, 0};
+    room.current.editor = openEditor();
+    room.current.editor->transition = {TransitionType::Cut, 0, 0};
+    const auto read = [&] {
+        auto now = parse(encodeRoom(session.services));
+        validate(now, definitions()["RoomStatus"]);
+        return now;
+    };
+    const auto before = read();
+    CHECK_FALSE(before["editor"].has("suggestion"));
+
+    room.current.editor->suggestion = {"ts1",
+                                       {TransitionType::Fade, 4, 3},
+                                       "As velocidades são distantes. A atual some enquanto a próxima vem subindo."};
+    const auto event = read();
+    CHECK(event["revision"].number() > before["revision"].number());
+    // ui/room/connection.test.ts reads the same text.
+    const std::string expected =
+        R"({"automaticOrder":true,"blocked":{},"editor":{"choices":{"bassSwap":{"blocked":"As velocidades são distantes, e as batidas brigariam.","durations":[]},)"
+        R"("crossfade":{"blocked":"As velocidades são distantes, e as batidas brigariam.","durations":[]},"cut":{"durations":[]},)"
+        R"("fade":{"durations":[{"beats":2,"seconds":2},{"beats":4,"seconds":3}],"reason":"Já não dá tempo para uma troca mais longa.","usual":4}},)"
+        R"("from":"Maré","id":"e1","orderWaits":true,"songId":"s2",)"
+        R"("suggestion":{"id":"ts1","reason":"As velocidades são distantes. A atual some enquanto a próxima vem subindo.","transition":{"beats":4,"seconds":3,"type":"fade"}},)"
+        R"("transition":{"beats":0,"seconds":0,"type":"cut"}},"notices":[],)"
+        R"("queue":[{"id":"s2","name":"Brisa","ready":true,"seconds":232,"transition":{"beats":0,"seconds":0,"type":"cut"}}],"suggestionsOn":true})";
+    CHECK(withoutRevision(event) == expected);
+    CHECK(withoutRevision(session.ask(readRoom)["room"]) == expected);
+    CHECK(read()["revision"].number() == event["revision"].number());
+
+    room.current.editor->suggestion.reset();
+    const auto gone = read();
+    CHECK(gone["revision"].number() > event["revision"].number());
+    CHECK_FALSE(gone["editor"].has("suggestion"));
 }
 
 TEST_CASE("What the person does in the editor reaches the Sala once, with the beats exactly as they were offered",
@@ -596,6 +647,8 @@ TEST_CASE("Each request reaches the Sala once and brings the new state, or the r
         {R"({"kind":"playSong","songId":"a","change":"cut"})", "playSong a cut"},
         {R"({"kind":"moveSong","songId":"a","afterId":"b"})", "move a after b"},
         {R"({"kind":"moveSong","songId":"a"})", "move a"},
+        {R"({"kind":"requeueSong","songId":"a","afterId":"b"})", "requeue a after b"},
+        {R"({"kind":"requeueSong","songId":"a"})", "requeue a"},
         {R"({"kind":"removeSong","songId":"a"})", "remove a"},
         {R"({"kind":"acceptSuggestion","suggestionId":"g"})", "accept g"},
     };

@@ -152,6 +152,7 @@ export const scenes = {
       notices: [{ id: 'dismissed', tone: 'info', text: 'Sugestão dispensada. Brisa continua em primeiro.' }],
     },
   },
+  shuffled: { title: 'Aleatório ligado', state: { ...calm, automaticOrder: undefined, shuffle: true } },
   suggestionsOff: { title: 'Sugestões desligadas', state: { ...calm, suggestionsOn: false } },
   editing: { title: 'Mudar transição', state: editing },
   editingFade: { title: 'Mudar transição · Subida', state: editingFade },

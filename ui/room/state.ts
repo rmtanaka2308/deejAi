@@ -48,6 +48,13 @@ export type QueuedSong = Song & {
   blocked?: string
   /** Why this song cannot play right now. */
   playBlocked?: string
+  /** The id that it had among the ones that played, when it went back to the queue. Nothing on the screen shows it. */
+  replacesId?: string
+}
+
+export type PlayedSong = Song & {
+  /** Why this song cannot go back to the queue right now. */
+  blocked?: string
 }
 
 /** `cut` starts the other song at once, and `transition` plays both together from the next bar on. */
@@ -119,7 +126,7 @@ export type RoomState = {
   /** The song that is playing, or that plays first. Missing while no song is ready. */
   playback?: Playback
   /** The songs that already played, from the first to the last one heard. Missing while there are none. */
-  played?: Song[]
+  played?: PlayedSong[]
   /** What comes after `playback.song`, or after `playback.mix.to` during a transition, in order. */
   queue: QueuedSong[]
   notices: Notice[]
@@ -127,6 +134,8 @@ export type RoomState = {
   suggestionsOn?: boolean
   /** The app chooses the order of the queue. */
   automaticOrder?: boolean
+  /** The songs to come are in a drawn order, and each new one takes a drawn place. Never together with `automaticOrder`. */
+  shuffle?: boolean
   /**
    * How loud the person hears the app, from -120 (silence) to 0 dB. It belongs to this computer, not to the project.
    * Muted keeps the volume to come back to. Missing while the app cannot change it.
@@ -172,12 +181,15 @@ export type RoomAction =
   | { type: 'addDragged' }
   /** `afterId` is the song that will be right before it. Without it, the song becomes the first. */
   | { type: 'moveSong', songId: string, afterId?: string }
+  /** A song of `played` goes back to the queue. Without `afterId`, the app chooses the place. */
+  | { type: 'requeueSong', songId: string, afterId?: string }
   | { type: 'removeSong', songId: string }
   | { type: 'editTransition', songId: string }
   | { type: 'cancelTransition' }
   /** Type and duration together, as one edit. */
   | { type: 'applyTransition', songId: string, transition: Pick<Transition, 'type' | 'beats'> }
   | { type: 'setOrderWaits', on: boolean }
+  | { type: 'setShuffle', on: boolean }
   | { type: 'acceptSuggestion' | 'dismissSuggestion', suggestionId: string }
   | { type: 'setSuggestions', on: boolean }
   | { type: 'retryNotice' | 'dismissNotice', noticeId: string }

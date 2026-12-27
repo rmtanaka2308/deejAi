@@ -2,7 +2,7 @@ import { createClient, errorMessage, type Transport } from '../commands'
 import type {
   ErrorCode, Request, Response, RoomOperation, RoomReading, RoomStatus, TransportStatus,
 } from '../contract.generated'
-import { missingNotice, seekWaits } from './rules'
+import { missingNotice, refusalId, seekWaits } from './rules'
 import { createRoomLevels } from './sound'
 import { editorChanged } from './texts'
 import type { Notice, Playback, RoomAction, RoomState } from './state'
@@ -64,9 +64,9 @@ function toRequest(action: RoomAction, editorId?: string): Request | undefined {
     case 'answerSaveQuestion': return { op: action.type, answer: action.answer }
     case 'answerProjectOffer': return { op: action.type, id: action.id, answer: action.answer }
     case 'play': case 'pause': case 'next': case 'previous': case 'playSong': case 'addSongs': case 'addFolder': case 'addDragged':
-    case 'moveSong': case 'removeSong': case 'retryNotice': case 'dismissNotice':
+    case 'moveSong': case 'requeueSong': case 'removeSong': case 'retryNotice': case 'dismissNotice':
     case 'acceptSuggestion': case 'dismissSuggestion': case 'setSuggestions':
-    case 'editTransition': case 'cancelTransition': case 'setOrderWaits': {
+    case 'editTransition': case 'cancelTransition': case 'setOrderWaits': case 'setShuffle': {
       const { type, ...rest } = action
       return { op: 'room', action: { kind: type, ...rest } as RoomOperation }
     }
@@ -103,13 +103,14 @@ export function createRoom(transport: Transport) {
   function draw() {
     if (!active || !status && !refusal) return
     const {
-      project, blocked, playback, played, queue, notices, automaticOrder, suggestionsOn, suggestion, editor, output,
+      project, blocked, playback, played, queue, notices, automaticOrder, shuffle, suggestionsOn, suggestion, editor, output,
     }: Omit<RoomStatus, 'revision'> = status ?? { blocked: {}, queue: [], notices: [] }
     const next: RoomState = { blocked, queue, notices: refusal ? [...notices, refusal] : notices }
     if (project) next.project = project
     if (playback) next.playback = place(playback, sampleRate, sound)
     if (played) next.played = played
     if (automaticOrder) next.automaticOrder = true
+    if (shuffle) next.shuffle = true
     if (suggestionsOn !== undefined) next.suggestionsOn = suggestionsOn
     if (suggestion) next.suggestion = suggestion
     if (editor) next.editor = editor
@@ -186,7 +187,7 @@ export function createRoom(transport: Transport) {
     else if (asked !== status || jump !== jumps) follow()
   }
 
-  function refuse(code: ErrorCode, message = errorMessage(code), id = 'refusal-' + ++refusals) {
+  function refuse(code: ErrorCode, message = errorMessage(code), id = refusalId + ++refusals) {
     refusal = { id, tone: 'warning', text: message, actions: ['dismiss'] }
     draw()
   }

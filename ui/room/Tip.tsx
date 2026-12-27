@@ -4,6 +4,8 @@ import { useEffect, useRef } from 'react'
 const rest = 250
 /** From the button to its name and from the name to the edges of the window, in px. */
 const gap = 6
+/** The name of something in a `data-tip-outside` opens under all of it, unless that is farther than this, in px. */
+const far = 100
 
 /**
  * Shows the `data-tip` of what is under the mouse, or of where the keys arrive: the name of a button that has only a
@@ -44,9 +46,13 @@ export function Tip() {
         const { left, width, top, bottom } = of.getBoundingClientRect(), { offsetWidth, offsetHeight, style } = box
         const x = Math.min(left + (width - offsetWidth) / 2, document.documentElement.clientWidth - offsetWidth - gap)
         style.left = Math.max(gap, x) + 'px'
+        const over = (at: { top: number }) => at.top - gap - offsetHeight, under = (at: { bottom: number }) => at.bottom + gap
+        const own = { top, bottom }, around = of.closest('[data-tip-outside]')?.getBoundingClientRect() ?? own
         // Below the volume is the slider that it opened, in a narrow window.
-        const above = 'tipAbove' in of.dataset || bottom + gap + offsetHeight > innerHeight
-        style.top = (above ? top - gap - offsetHeight : bottom + gap) + 'px'
+        const places = 'tipAbove' in of.dataset ? [over(own), under(own)]
+          // Out of the editor, or it would hide what the person compares. By its button when a low window has no room there.
+          : [...around.bottom - bottom > far ? [] : [under(around)], over(around), under(own), over(own)]
+        style.top = (places.find(place => place >= 0 && place + offsetHeight <= innerHeight) ?? gap) + 'px'
       }
       frame = requestAnimationFrame(follow)
     }

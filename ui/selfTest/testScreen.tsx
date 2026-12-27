@@ -12,7 +12,9 @@ import { testColors, testPanel } from './testPanel'
 import { testPlayed } from './testPlayed'
 import { testPlayNow } from './testPlayNow'
 import { testRecoveryQuestion } from './testRecoveryQuestion'
+import { testRequeue, testRequeueDrag } from './testRequeue'
 import { testSaveQuestion } from './testSaveQuestion'
+import { testShuffle } from './testShuffle'
 import { testSuggestion } from './testSuggestion'
 import { testVersionQuestion } from './testVersionQuestion'
 import { testVolume } from './testVolume'
@@ -541,14 +543,13 @@ async function testRing(expect: Expect) {
 
 /** The self-test program asks for one part at a time, because a slow machine could not finish them all in time. */
 const parts = {
-  queue: {
-    bar: testBar, drag: testDrag, ring: testRing, icons: testIcons, played: testPlayed, question: testSaveQuestion,
-    recovery: testRecoveryQuestion, version: testVersionQuestion,
-  },
-  player: { panel: testPanel, volume: testVolume, colors: testColors, bars: testBars, liveBars: testLiveBars, reading: testReading },
+  queue: { bar: testBar, drag: testDrag, ring: testRing, played: testPlayed },
+  controls: { icons: testIcons, question: testSaveQuestion, recovery: testRecoveryQuestion, version: testVersionQuestion },
+  player: { panel: testPanel, volume: testVolume, shuffle: testShuffle, colors: testColors, bars: testBars, liveBars: testLiveBars, reading: testReading },
   change: { change: testChange, passage: testPassage, playNow: testPlayNow },
   editor: { suggestion: testSuggestion, editor: testEditor },
-  chat: testChat,
+  // The songs that go back to the queue are here only because this part has the most time left.
+  chat: { ...testChat, requeue: testRequeue, requeueDrag: testRequeueDrag },
 }
 export type ScreenPart = keyof typeof parts
 
@@ -563,7 +564,9 @@ export async function testScreen(started: (name: string) => void = () => {}, par
       // An element loses the focus by what the tests do, and the window by what the person does.
       if (event.isTrusted && (type !== 'blur' || event.target === window)) event.stopImmediatePropagation()
     }, { capture: true, signal: listening.signal })
-  const tests = part ? parts[part] : { ...parts.queue, ...parts.player, ...parts.change, ...parts.editor, ...parts.chat }
+  const tests = part
+    ? parts[part]
+    : { ...parts.queue, ...parts.controls, ...parts.player, ...parts.change, ...parts.editor, ...parts.chat }
   for (const [name, test] of Object.entries(tests)) {
     started(name)
     try {

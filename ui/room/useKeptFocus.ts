@@ -9,6 +9,8 @@ import type { QueuedSong } from './state'
 export function useKeptFocus(queue: QueuedSong[]) {
   const ref = useRef<HTMLElement>(null)
   const focused = useRef<Element>(undefined)
+  // The choices it was among, because only the one that had the focus may leave.
+  const group = useRef<Element>(null)
   const blurred = useRef(false)
   const pending = useRef<{ gone: Element, last: QueuedSong[] }>(undefined)
   const latest = useRef(queue)
@@ -21,7 +23,9 @@ export function useKeptFocus(queue: QueuedSong[]) {
     const row = ref.current?.querySelectorAll<HTMLElement>('li[data-song]')[place(now) < 0 ? Math.min(place(last), now.length - 1) : place(now)]
     // The same kind of control. The one that plays never takes the place of another, or the next Enter would change songs.
     const kind = ['[data-remove]', '[data-play]'].find(kind => gone.matches(kind)) ?? '[aria-expanded]'
-    const next = id === undefined ? ref.current?.querySelector<HTMLElement>('select, li[data-song]')
+    const chosen = '[role="radio"][aria-checked="true"]'
+    const next = group.current?.isConnected ? group.current.querySelector<HTMLElement>(chosen)
+      : id === undefined ? ref.current?.querySelector<HTMLElement>(chosen + ', li[data-song]')
       : gone.matches('li') ? row
       : row?.querySelector<HTMLElement>(kind) ?? row
     ;(next ?? ref.current?.querySelector<HTMLElement>('h2'))?.focus()
@@ -57,6 +61,7 @@ export function useKeptFocus(queue: QueuedSong[]) {
     ref,
     onFocus(event: FocusEvent) {
       focused.current = event.target
+      group.current = event.target.closest('[role="radiogroup"]')
       blurred.current = false
       pending.current = undefined
     },

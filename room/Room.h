@@ -10,6 +10,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <functional>
+#include <map>
 #include <memory>
 #include <optional>
 #include <string>
@@ -77,10 +78,11 @@ class Room final : public Control
   public:
     // `changed` says that state() is different, and `progressed` that only readingProgress() is. Only update() calls
     // them, one at most each time, never the call that caused the change. Without `rhythm` every song plays at its own
-    // speed and the changes last 3 s. Without `ordering` the songs stay in the order in which they arrived.
+    // speed and the changes last 3 s. Without `ordering` the songs stay in the order in which they arrived. With
+    // `mixedAhead`, only that many read songs after the current one are kept in the mix.
     Room(CommandBus &bus, JobManager &jobs, Transport &transport, const SongAnalyses &analyses,
          std::function<void()> changed, std::function<void()> progressed = {}, Rhythm rhythm = {},
-         Ordering ordering = {});
+         Ordering ordering = {}, std::optional<std::size_t> mixedAhead = std::nullopt);
     ~Room() override;
     Room(const Room &) = delete;
     Room &operator=(const Room &) = delete;
@@ -99,10 +101,7 @@ class Room final : public Control
     std::optional<CommandError> playSong(const Id &song, SongChange change) override;
     std::optional<CommandError> move(const Id &song, const std::optional<Id> &after) override;
     std::optional<CommandError> remove(const Id &song) override;
-    // A song of State::played goes back to the queue, in one step of undo: right after another one or, without it, at
-    // the end, or in a drawn place while shuffle is on. It is a new entry: what was heard stays in the mix, and only
-    // leaves the list of the songs that played (ADR 0014). It joins Control when the page can ask for it.
-    std::optional<CommandError> requeueSong(const Id &song, const std::optional<Id> &after = std::nullopt);
+    std::optional<CommandError> requeueSong(const Id &song, const std::optional<Id> &after = std::nullopt) override;
     void retryNotice(const Id &notice) override;
     void dismissNotice(const Id &notice) override;
     std::optional<CommandError> acceptSuggestion(const Id &suggestion) override;
@@ -124,16 +123,36 @@ class Room final : public Control
 
     // The order of the songs to come (RF-31), drawn or chosen by the app. On, the free ones are drawn at once and each
     // new song takes a drawn place, in one step of undo. Off, the automatic order comes with the next updates, and the
-    // same undo takes it back. It joins Control when the page can ask for it.
-    std::optional<CommandError> setShuffle(bool on);
+    // same undo takes it back.
+    std::optional<CommandError> setShuffle(bool on) override;
 
     // For the tools of the AI: what they cannot touch in the queue of a draft.
     Held held() const;
+    // What setShuffle() would do to the queue of a draft, by the same rules. The draw enters the draft, so the AI sees
+    // the order that will enter the project.
+    std::vector<Command> shuffleDraft(const ProjectSnapshot &draft, bool on);
+    // inDrawnPlace() for a song that goes to the queue of a draft, with the next draw of the Sala.
+    QueueEdit drawPlace(const ProjectSnapshot &draft, QueueEdit edit);
     // For DraftSession::Assembly: a request that only has commands of QueueEdits, and all that enters with it so that
     // the mix follows the queue. It looks at the playback again, because a song may have started during the request.
     // One change that no longer fits refuses the whole request.
     std::variant<std::vector<Command>, CommandError> assemble(const std::vector<Command> &commands,
                                                               const ProjectSnapshot &after);
+    // For set_transition: a choice between a song and the one before it, in the queue as a request with these
+    // `commands` leaves it. `asked` is that queue in the draft, which does not know what happened in the project since
+    // the request began. Refused when the two no longer agree about this song. Changes nothing.
+    struct RequestedTransition
+    {
+        // In words for the person, or for the AI when only it can ask for that.
+        std::optional<CommandError> error{};
+        // None when it is what already plays there.
+        std::vector<Command> commands{};
+        ShownTransition transition{};
+        // What fits between the two, also with the error. Empty when nothing can change.
+        std::map<TransitionType, TransitionEditor::Choice> choices{};
+    };
+    RequestedTransition chooseTransition(const std::vector<Command> &commands, const std::vector<QueueEntry> &asked,
+                                         const Id &song, TransitionType type, const std::optional<double> &beats);
     // The same as playSong(), for a request to the AI that has just entered the project. The place of the song goes
     // along with the step of the request, so that one undo takes back all of it.
     std::optional<CommandError> playSongFromRequest(const Id &song, SongChange change);

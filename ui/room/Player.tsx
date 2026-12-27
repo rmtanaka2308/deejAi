@@ -1,4 +1,4 @@
-import { Pause, Play, SkipBack, SkipForward } from 'lucide-react'
+import { Pause, Play, Shuffle, SkipBack, SkipForward } from 'lucide-react'
 import { useEffect, useId, useRef } from 'react'
 import { createBars, type Scene } from './bars'
 import { ChangeButton } from './ChangeButton'
@@ -51,7 +51,7 @@ function Bars(scene: Scene) {
   return <canvas ref={canvas} aria-hidden="true" />
 }
 
-export function Player({ playback, queue, blocked, output, levels, coming, change, act }: Pick<RoomState, 'playback' | 'queue' | 'blocked' | 'output'> & {
+export function Player({ playback, queue, blocked, output, shuffle, levels, coming, change, act }: Pick<RoomState, 'playback' | 'queue' | 'blocked' | 'output' | 'shuffle'> & {
   levels?: Scene['levels'], act: (action: RoomAction) => void
   /** The change to the next song is about to start. */
   coming: boolean
@@ -75,9 +75,13 @@ export function Player({ playback, queue, blocked, output, levels, coming, chang
     </div>
     {/* The big one stays in the middle, also when it is alone. */}
     <div className="controls">
-      {started && <IconButton name="Voltar ao começo" icon={SkipBack}
-        blocked={started.state === 'stopped' ? 'Toque a música para poder voltar ao começo.' : undefined}
-        onClick={() => act({ type: 'previous' })} />}
+      {started && <div className="before">
+        <IconButton name="Aleatório" icon={Shuffle} className="icon shuffle" aria-pressed={!!shuffle} onClick={() => act({ type: 'setShuffle', on: !shuffle })}>
+          {shuffle && <span className="dot" />}</IconButton>
+        <IconButton name="Voltar ao começo" icon={SkipBack}
+          blocked={started.state === 'stopped' ? 'Toque a música para poder voltar ao começo.' : undefined}
+          onClick={() => act({ type: 'previous' })} />
+      </div>}
       <IconButton name={verb} icon={action === 'play' ? Play : Pause} className="primary round" blocked={cannotPlay} reasonId={whyPlay}
         onClick={() => act({ type: action })} />
       {started && <ChangeButton name="Próxima" icon={SkipForward} blocked={blocked.next} coming={coming} change={change} />}

@@ -723,6 +723,15 @@ export type RoomMoveSong = {
   afterId?: string
 }
 
+/** Puts a song that already played back in the queue, in one step of undo. It enters as a new one, and what was heard stays in the mix. Fails when it is still heard, already went back or the queue is full. */
+export type RoomRequeueSong = {
+  kind: "requeueSong"
+  /** Id of the song in `played`. */
+  songId: string
+  /** Id of the song of the queue that will be right before it, and then the place is of the person. Without it, the song goes to the end, or to a drawn place while shuffle is on. */
+  afterId?: string
+}
+
 /** Takes a song out of the queue and of the mix. Fails when the song already started or is about to. */
 export type RoomRemoveSong = {
   kind: "removeSong"
@@ -744,24 +753,24 @@ export type RoomDismissNotice = {
   noticeId: string
 }
 
-/** Makes the suggested song the next one, as one undo step. Fails when the suggestion no longer holds. */
+/** Accepts the suggested next song or the suggested transition in the open editor, separated by `suggestionId`, as one undo step. Fails when the suggestion no longer holds. */
 export type RoomAcceptSuggestion = {
   kind: "acceptSuggestion"
-  /** Id of the suggestion, not of its song. */
+  /** Id of the suggestion, not of its song or editor. */
   suggestionId: string
 }
 
-/** Takes the suggestion away, and no other one comes until the next song starts. Does nothing with the id of an older one. */
+/** Takes the suggested next song or the editor's transition suggestion away, separated by `suggestionId`. Does nothing with the id of an older one. */
 export type RoomDismissSuggestion = {
   kind: "dismissSuggestion"
-  /** Id of the suggestion, not of its song. */
+  /** Id of the suggestion, not of its song or editor. */
   suggestionId: string
 }
 
-/** Turns the suggestions on or off until the app closes. They start on. */
+/** Turns the suggestions of the queue and of the editor on or off until the app closes. They start on. */
 export type RoomSetSuggestions = {
   kind: "setSuggestions"
-  /** Whether the app suggests songs. */
+  /** Whether the app shows suggestions. */
   on: boolean
 }
 
@@ -801,8 +810,15 @@ export type RoomSetOrderWaits = {
   on: boolean
 }
 
+/** Turns shuffle on or off, as one undo step. On, the songs that are free to move are drawn at once, and each new song takes a drawn place. Off, the automatic order comes back. What already is so is no step. */
+export type RoomSetShuffle = {
+  kind: "setShuffle"
+  /** Whether shuffle is on. */
+  on: boolean
+}
+
 /** What the person can do in the Sala, the mode that plays a queue of songs by itself. */
-export type RoomOperation = RoomPlay | RoomPause | RoomNext | RoomPrevious | RoomPlaySong | RoomAddSongs | RoomAddFolder | RoomAddDragged | RoomMoveSong | RoomRemoveSong | RoomRetryNotice | RoomDismissNotice | RoomAcceptSuggestion | RoomDismissSuggestion | RoomSetSuggestions | RoomEditTransition | RoomCancelTransition | RoomApplyTransition | RoomSetOrderWaits
+export type RoomOperation = RoomPlay | RoomPause | RoomNext | RoomPrevious | RoomPlaySong | RoomAddSongs | RoomAddFolder | RoomAddDragged | RoomMoveSong | RoomRequeueSong | RoomRemoveSong | RoomRetryNotice | RoomDismissNotice | RoomAcceptSuggestion | RoomDismissSuggestion | RoomSetSuggestions | RoomEditTransition | RoomCancelTransition | RoomApplyTransition | RoomSetOrderWaits | RoomSetShuffle
 
 /** Does something in the Sala and answers with its new state. */
 export type RoomRequest = {
@@ -1490,6 +1506,22 @@ export type RoomSong = {
   bpm?: number
 }
 
+/** A song that already played. */
+export type RoomPlayedSong = {
+  /** Id of the place in the queue, not of the file, which can be there twice. */
+  id: string
+  /** Title of the song, or its file name without a title. */
+  name: string
+  /** Artist of the song, when known. */
+  artist?: string
+  /** Length of the song in seconds. */
+  seconds?: number
+  /** Tempo of the song in BPM. Absent while unknown or without a clear beat. */
+  bpm?: number
+  /** Why `requeueSong` cannot put it back in the queue now, in Portuguese for the person. Absent when it can. */
+  blocked?: string
+}
+
 /** Present while the file of the song is being read. The app reads one at a time. */
 export type RoomSongReading = {
   /** How much was read, from 0 to 1. Absent while unknown. */
@@ -1518,6 +1550,8 @@ export type RoomQueuedSong = {
   reading?: RoomSongReading
   /** How the song before it leads into it. Absent while the app has not placed the two in the mix. */
   transition?: RoomShownTransition
+  /** Id that the song had in `played`, when it went back to the queue as this one. Absent in the others. */
+  replacesId?: string
 }
 
 /** How much of a file was read, sent between two states of the Sala. */
@@ -1722,6 +1756,16 @@ export type RoomTransitionChoices = {
   bassSwap: RoomTransitionChoice
 }
 
+/** What the app would choose between the two songs of the editor, when it differs from what plays. Nothing changes until the person accepts it. */
+export type RoomTransitionSuggestion = {
+  /** Id of the suggestion, not of the editor. It stays the same while the suggestion does. */
+  id: string
+  /** Type and duration that the app proposes. */
+  transition: RoomShownTransition
+  /** Why it fits, in Portuguese for the person. */
+  reason: string
+}
+
 /** The transition between two songs in a row while the person changes it. */
 export type RoomTransitionEditor = {
   /** Id of this opening, for `applyTransition`. It stays the same when what fits changes. */
@@ -1734,6 +1778,8 @@ export type RoomTransitionEditor = {
   transition: RoomShownTransition
   /** What fits between the two songs now. */
   choices: RoomTransitionChoices
+  /** What the app would choose between these two songs, when the current transition was chosen and differs from it. Absent otherwise, when dismissed, or when suggestions are off. */
+  suggestion?: RoomTransitionSuggestion
   /** Whether the automatic order of the queue waits for this edit. The person chooses it for this computer. */
   orderWaits: boolean
 }
@@ -1749,7 +1795,7 @@ export type RoomStatus = {
   /** What is playing. Absent while no song is ready. */
   playback?: RoomPlayback
   /** Songs that played before this one, the latest at the end. Absent without any. */
-  played?: Array<RoomSong>
+  played?: Array<RoomPlayedSong>
   /** Songs that are still to come, in order. */
   queue: Array<RoomQueuedSong>
   /** Notices for the person. */
@@ -1758,6 +1804,8 @@ export type RoomStatus = {
   output?: RoomOutput
   /** Whether the app chooses the order of the queue. Absent when it does not. */
   automaticOrder?: boolean
+  /** Whether the songs to come are in a drawn order. Absent when they are not. Never together with `automaticOrder`. */
+  shuffle?: boolean
   /** Whether the app suggests the next song. The person can turn it off. */
   suggestionsOn?: boolean
   /** The next song that the app proposes. Absent as soon as it no longer holds. */

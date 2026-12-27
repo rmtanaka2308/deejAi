@@ -113,15 +113,15 @@ it('shows what the engine sent, with the position in seconds', async () => {
     '"sound":{"bass":{"belowHz":180,"points":[[20750000,-48],[20774000,0]]},"mediaId":"m2","sourceOffsetSamples":96000,"speed":0.963,"startSample":20700000,"volume":[[20700000,-120],[20832000,-6.25]]},' +
     '"startSample":20688000,"to":{"id":"s2","name":"Lume"},"type":"crossfade"},"song":{"artist":"Nina Sul","bpm":120.5,"id":"s1","name":"Maré","seconds":237},' +
     '"sound":{"mediaId":"m1","sourceOffsetSamples":48000,"speed":1,"startSample":9456000,"volume":[[20688000,-3.5],[20832000,-120]]},"startSample":9456000,"state":"playing"},' +
-    '"played":[{"id":"s0","name":"Cais","seconds":200}],' +
-    '"queue":[{"blocked":"A troca para esta música já vai começar.","id":"s3","name":"Brisa","playBlocked":"A troca já começou.","ready":true,"seconds":232},{"id":"s4","name":"pulso.mp3","playBlocked":"Esta música ainda está sendo lida.","reading":{"progress":0.42},"ready":false},{"id":"s5","name":"farol.wav","playBlocked":"Esta música ainda está sendo lida.","ready":false}],"suggestionsOn":true}'
+    '"played":[{"id":"s0","name":"Cais","seconds":200},{"blocked":"Por enquanto, a fila aceita até 100 músicas.","id":"s6","name":"Vento"}],' +
+    '"queue":[{"blocked":"A troca para esta música já vai começar.","id":"s3","name":"Brisa","playBlocked":"A troca já começou.","ready":true,"replacesId":"s7","seconds":232},{"id":"s4","name":"pulso.mp3","playBlocked":"Esta música ainda está sendo lida.","reading":{"progress":0.42},"ready":false},{"id":"s5","name":"farol.wav","playBlocked":"Esta música ainda está sendo lida.","ready":false}],"suggestionsOn":true}'
   const sent: RoomStatus = { revision: 1, ...JSON.parse(text) }
   const engine = openEngine(sent)
   engine.sample = 20736000
   const page = openPage(engine)
   await pass()
   const { blocked, played, queue, notices } = sent
-  expect(played).toHaveLength(1)
+  expect(played).toHaveLength(2)
   expect(page.state).toEqual({
     blocked, played, queue, notices, suggestionsOn: true,
     playback: {
@@ -247,10 +247,11 @@ it('shows the editor that the engine opened, with all that it offers, until the 
   const engine = openEngine(editing(1))
   const page = openPage(engine)
   await pass()
-  const { text } = show(page.state)
+  // The names of the pictures are only heard, and the tip of a type says why it cannot be chosen.
+  const { heard, html } = show(page.state)
   for (const content of ['Transição · subida · 3 s', 'Transição · Maré → Brisa', '2 segundos', '3 segundos',
     'Já não dá tempo para uma troca mais longa.', 'Troca suave não está disponível. As velocidades são distantes, e as batidas brigariam.'])
-    expect(text).toContain(content)
+    expect(heard + html).toContain(content)
   // Another state with the same editor does not draw it again.
   const { editor } = page.state
   engine.emit({ ...editing(2), blocked: { redo: 'Nada para refazer.' } })
@@ -303,6 +304,56 @@ it('applies only to the editor of that song, and only once however many times th
   await pass()
   expect(page.state).not.toHaveProperty('editor')
   expect(page.state.notices).toEqual([])
+})
+
+// The same text the engine sends in contract/RoomContractTests.cpp.
+const editingWithSuggestion = (revision: number): RoomStatus => ({ revision, ...JSON.parse(
+  '{"automaticOrder":true,"blocked":{},"editor":{"choices":{"bassSwap":{"blocked":"As velocidades são distantes, e as batidas brigariam.","durations":[]},' +
+  '"crossfade":{"blocked":"As velocidades são distantes, e as batidas brigariam.","durations":[]},"cut":{"durations":[]},' +
+  '"fade":{"durations":[{"beats":2,"seconds":2},{"beats":4,"seconds":3}],"reason":"Já não dá tempo para uma troca mais longa.","usual":4}},' +
+  '"from":"Maré","id":"e1","orderWaits":true,"songId":"s2",' +
+  '"suggestion":{"id":"ts1","reason":"As velocidades são distantes. A atual some enquanto a próxima vem subindo.","transition":{"beats":4,"seconds":3,"type":"fade"}},' +
+  '"transition":{"beats":0,"seconds":0,"type":"cut"}},"notices":[],' +
+  '"queue":[{"id":"s2","name":"Brisa","ready":true,"seconds":232,"transition":{"beats":0,"seconds":0,"type":"cut"}}],"suggestionsOn":true}') })
+
+it('shows the suggestion inside the editor and sends accept or dismiss with its id once', async () => {
+  const engine = openEngine(editingWithSuggestion(1))
+  const page = openPage(engine)
+  await pass()
+  const { suggestion } = page.state.editor!
+  expect(suggestion).toEqual({
+    id: 'ts1',
+    reason: 'As velocidades são distantes. A atual some enquanto a próxima vem subindo.',
+    transition: { beats: 4, seconds: 3, type: 'fade' },
+  })
+  const shown = show(page.state)
+  for (const content of ['Subida · 3 s', 'As velocidades são distantes. A atual some enquanto a próxima vem subindo.', 'Aceitar · Tab', 'Dispensar · Esc'])
+    expect(shown.heard).toContain(content)
+
+  // Keeping the same suggestion in another revision reuses the same object.
+  engine.emit({ ...editingWithSuggestion(2), blocked: { redo: 'Nada para refazer.' } })
+  expect(page.state.editor?.suggestion).toBe(suggestion)
+
+  // Clicking Aceitar twice while the engine thinks only sends acceptSuggestion once.
+  engine.asked.length = 0
+  const late = deferred()
+  engine.answer = request => request.op === 'room' ? late.promise : undefined
+  for (const name of ['Aceitar · Tab', 'Aceitar · Tab', 'Dispensar · Esc']) show(page.state).click(name).forEach(page.act)
+  await pass()
+  expect(engine.asked).toEqual([{ op: 'room', action: { kind: 'acceptSuggestion', suggestionId: 'ts1' } }])
+  late.resolve(failed('InvalidTarget', 'Esta sugestão não vale mais.'))
+  await pass()
+  expect(page.state.notices).toMatchObject([{ tone: 'warning', text: 'Esta sugestão não vale mais.', actions: ['dismiss'] }])
+  expect(page.state.editor).toBeDefined()
+
+  // After a refusal, dismissing still goes through with the same suggestion id.
+  engine.answer = () => undefined
+  engine.asked.length = 0
+  engine.room = editing(3)
+  show(page.state).click('Dispensar · Esc').forEach(page.act)
+  await pass()
+  expect(engine.asked).toEqual([{ op: 'room', action: { kind: 'dismissSuggestion', suggestionId: 'ts1' } }])
+  expect(page.state.editor?.suggestion).toBeUndefined()
 })
 
 it('never goes back to an older state, whichever way it comes', async () => {
@@ -507,6 +558,8 @@ it('asks the engine for what the screen asks', async () => {
     ]),
     [{ type: 'moveSong', songId: 'a', afterId: 'b' }, { op: 'room', action: { kind: 'moveSong', songId: 'a', afterId: 'b' } }],
     [{ type: 'moveSong', songId: 'b' }, { op: 'room', action: { kind: 'moveSong', songId: 'b' } }],
+    [{ type: 'requeueSong', songId: 'a', afterId: 'b' }, { op: 'room', action: { kind: 'requeueSong', songId: 'a', afterId: 'b' } }],
+    [{ type: 'requeueSong', songId: 'a' }, { op: 'room', action: { kind: 'requeueSong', songId: 'a' } }],
     [{ type: 'removeSong', songId: 'a' }, { op: 'room', action: { kind: 'removeSong', songId: 'a' } }],
     [{ type: 'retryNotice', noticeId: 'n' }, { op: 'room', action: { kind: 'retryNotice', noticeId: 'n' } }],
     [{ type: 'dismissNotice', noticeId: 'n' }, { op: 'room', action: { kind: 'dismissNotice', noticeId: 'n' } }],

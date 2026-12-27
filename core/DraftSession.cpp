@@ -10,6 +10,27 @@ namespace deejai
 {
 namespace
 {
+// The project that the AI wanted, with the chosen transitions of the commands that enter. The fit may have given them
+// another previous song, and that is no change of the person.
+ProjectSnapshot withChoicesOf(const std::vector<Command> &commands, ProjectSnapshot wanted)
+{
+    for (const auto &command : commands)
+        if (const auto *choice = std::get_if<SetChosenTransitionCommand>(&command))
+        {
+            const auto entry = std::ranges::find(wanted.queue, choice->entryId, &QueueEntry::id);
+            if (entry != wanted.queue.end())
+                entry->chosenTransition = choice->chosenTransition;
+        }
+        // The project forgets a choice whose first song leaves.
+        else if (const auto *removal = std::get_if<RemoveFromQueueCommand>(&command))
+        {
+            for (auto &entry : wanted.queue)
+                if (entry.chosenTransition && entry.chosenTransition->previousEntryId == removal->entryId)
+                    entry.chosenTransition.reset();
+        }
+    return wanted;
+}
+
 // Whether the command moves one of these songs or takes it out of the queue.
 bool changesOneOf(const std::vector<Id> &songs, const Command &command)
 {
@@ -17,6 +38,21 @@ bool changesOneOf(const std::vector<Id> &songs, const Command &command)
     const auto *removal = std::get_if<RemoveFromQueueCommand>(&command);
     return (move != nullptr && std::ranges::find(songs, move->entryId) != songs.end()) ||
            (removal != nullptr && std::ranges::find(songs, removal->entryId) != songs.end());
+}
+
+// The songs whose place in the draft was drawn. Only the app moves a song without fixing it.
+std::vector<Id> drawnBy(const std::vector<Command> &commands)
+{
+    std::vector<Id> drawn;
+    for (const auto &command : commands)
+        if (const auto *move = std::get_if<MoveInQueueCommand>(&command))
+        {
+            // The AI may ask for the place of one that was drawn before.
+            std::erase(drawn, move->entryId);
+            if (!move->fixed)
+                drawn.push_back(move->entryId);
+        }
+    return drawn;
 }
 } // namespace
 
@@ -103,7 +139,8 @@ std::variant<std::vector<DraftConflict>, CommandError> DraftSession::conflictsOf
     if (auto result = wanted.draft->executeGroup(request.label, commands); !result.ok)
         return *std::move(result.error);
     const auto fit = fit_ ? fit_(commands, current) : DraftFit{commands};
-    return findDraftConflicts(draft.origin(), current, wanted.draft->snapshot(), fit.commands, fit.held);
+    return findDraftConflicts(draft.origin(), current, withChoicesOf(fit.commands, wanted.draft->snapshot()),
+                              fit.commands, fit.held, drawnBy(commands));
 }
 
 DraftSession::Rehearsal DraftSession::rehearse(const Request &request, const std::vector<Id> &played) const
@@ -125,10 +162,14 @@ DraftSession::Rehearsal DraftSession::rehearse(const Request &request, const std
         return {{ofPlaying.empty() ? Outcome::NothingChanged : Outcome::Conflict, std::move(ofPlaying), {}}};
     auto fit = fit_ ? fit_(commands, current) : DraftFit{commands};
     auto wanted = draft.snapshot();
+    const auto drawn = drawnBy(commands);
     if (!fit.started.empty())
     {
         // What the AI wanted without these songs, or leaving them alone would look like a conflict.
-        std::erase_if(commands, [&](const Command &command) { return changesOneOf(fit.started, command); });
+        // The choices come from the fit, because without a move their two songs may not be together in the origin.
+        std::erase_if(commands, [&](const Command &command) {
+            return changesOneOf(fit.started, command) || std::holds_alternative<SetChosenTransitionCommand>(command);
+        });
         auto rest = Draft::open(draft.origin(), draft.originRevision());
         if (!rest)
             return {{Outcome::Refused, {}, std::move(rest.error)}};
@@ -139,7 +180,8 @@ DraftSession::Rehearsal DraftSession::rehearse(const Request &request, const std
         wanted = rest.draft->snapshot();
     }
     commands = std::move(fit.commands);
-    auto conflicts = findDraftConflicts(draft.origin(), current, wanted, commands, fit.held);
+    wanted = withChoicesOf(commands, std::move(wanted));
+    auto conflicts = findDraftConflicts(draft.origin(), current, wanted, commands, fit.held, drawn);
     if (!fit.started.empty())
         return {{Outcome::Conflict, std::move(conflicts), {}, std::move(fit.started), std::move(commands)}};
     std::ranges::copy_if(ofPlaying, std::back_inserter(conflicts), [&](const DraftConflict &other) {
