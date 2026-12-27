@@ -63,7 +63,7 @@ target_link_libraries(room_tests PRIVATE room mix storage deejai_media audio dee
 foreach(case IN ITEMS bars ten volume broken edit next heard short soon tail order again unread reading played jump
              project limit end wait timeline keeps rhythm unready ready
              travels leaves returns cut pick bar held request refusal history random randomBeat
-             arrange arrangeEdit arrangeHold arrangeSound choice editor randomOrder randomLate shuffled shuffledBroken shuffledSound
+             arrange arrangeEdit arrangeHold arrangeSound choice editor randomOrder randomLate shuffled shuffledBroken shuffledSound requeueShuffled
              suggestions)
     add_test(NAME session.room.${case} COMMAND room_tests "[${case}]")
     set_tests_properties(session.room.${case} PROPERTIES TIMEOUT 120)
@@ -91,5 +91,13 @@ target_link_libraries(room_previous_tests PRIVATE room mix deejai_media audio de
 # Apart, because each one renders the whole mix to compare with it, which takes long in Debug.
 foreach(case IN ITEMS previous previousChange previousPaused)
     add_test(NAME session.room.${case} COMMAND room_previous_tests "[${case}]")
+    set_tests_properties(session.room.${case} PROPERTIES TIMEOUT 120)
+endforeach()
+
+# A song that played goes back to the queue (#285). The clock is simulated, and the engine renders what is heard.
+add_executable(room_requeue_tests RoomRequeueTests.cpp)
+target_link_libraries(room_requeue_tests PRIVATE room mix storage audio deejai_tracktion Catch2::Catch2WithMain)
+foreach(case IN ITEMS requeueEnd requeueAfter requeueQueue requeueSaved)
+    add_test(NAME session.room.${case} COMMAND room_requeue_tests "[${case}]")
     set_tests_properties(session.room.${case} PROPERTIES TIMEOUT 120)
 endforeach()

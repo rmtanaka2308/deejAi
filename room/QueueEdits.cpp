@@ -25,6 +25,25 @@ std::optional<CommandError> cannotChange(const std::vector<QueueEntry> &queue, c
     return find(queue, song) == queue.end() ? std::optional(notInQueue()) : std::nullopt;
 }
 
+// A new entry with this media, right after another one or at the end. It is the first command.
+QueueEdit putEntry(const ProjectSnapshot &project, const Held &held, const QueueEntry &entry,
+                   const std::optional<Id> &after)
+{
+    if (songsToCome(project.queue, held) >= kMaxQueued)
+        return CommandError{ErrorCode::InvalidTarget,
+                            "Por enquanto, a fila aceita até " + std::to_string(kMaxQueued) + " músicas."};
+    std::vector<Command> commands{AddToQueueCommand{entry.id, entry.fileName, entry.replacesEntryId},
+                                  LinkQueueEntryCommand{entry.id, *entry.mediaId}};
+    if (!after)
+        return commands;
+    auto queue = project.queue;
+    queue.push_back(entry);
+    auto moved = moveSong(queue, held, entry.id, after);
+    if (auto *moves = std::get_if<std::vector<Command>>(&moved))
+        moves->insert(moves->begin(), commands.begin(), commands.end());
+    return moved;
+}
+
 // Whether the history puts a song of both queues in another place, not counting what others did around it: the ones
 // that came, left or were moved, and the ones that it passed because they were not read.
 bool isMoved(const QueueEntry &then, const std::vector<QueueEntry> &history, const QueueEntry &now,
@@ -72,6 +91,17 @@ const std::string *Held::whyNot(const Id &song) const
     return found == songs.end() ? nullptr : &found->why;
 }
 
+std::vector<Id> hiddenEntries(const std::vector<QueueEntry> &queue, const Held &held)
+{
+    const auto end = held.songs.begin() + std::ptrdiff_t(held.over);
+    std::vector<Id> hidden;
+    for (const auto &entry : queue)
+        if (entry.replacesEntryId &&
+            std::ranges::find(held.songs.begin(), end, *entry.replacesEntryId, &Held::Song::id) != end)
+            hidden.push_back(*entry.replacesEntryId);
+    return hidden;
+}
+
 std::size_t songsToCome(const std::vector<QueueEntry> &queue, const Held &held)
 {
     const auto end = held.songs.begin() + std::ptrdiff_t(held.started);
@@ -85,20 +115,27 @@ QueueEdit putSong(const ProjectSnapshot &project, const Held &held, const Id &me
     const auto media = std::ranges::find(project.media, mediaId, &MediaItem::id);
     if (media == project.media.end())
         return CommandError{ErrorCode::NotFound, kNotInProject};
-    if (songsToCome(project.queue, held) >= kMaxQueued)
-        return CommandError{ErrorCode::InvalidTarget,
-                            "Por enquanto, a fila aceita até " + std::to_string(kMaxQueued) + " músicas."};
-    const QueueEntry entry{generateId(), fileNameOf(project, *media), false, mediaId};
-    std::vector<Command> commands{AddToQueueCommand{entry.id, entry.fileName},
-                                  LinkQueueEntryCommand{entry.id, mediaId}};
-    if (!after)
-        return commands;
-    auto queue = project.queue;
-    queue.push_back(entry);
-    auto moved = moveSong(queue, held, entry.id, after);
-    if (auto *moves = std::get_if<std::vector<Command>>(&moved))
-        moves->insert(moves->begin(), commands.begin(), commands.end());
-    return moved;
+    return putEntry(project, held, {generateId(), fileNameOf(project, *media), false, mediaId}, after);
+}
+
+QueueEdit putBack(const ProjectSnapshot &project, const Held &held, const Id &song, const std::optional<Id> &after)
+{
+    const auto old = find(project.queue, song);
+    if (old == project.queue.end())
+        return notInQueue();
+    const auto end = held.songs.begin() + std::ptrdiff_t(held.over);
+    if (!old->mediaId || std::ranges::find(held.songs.begin(), end, song, &Held::Song::id) == end)
+        return CommandError{ErrorCode::InvalidTarget, kNotOverYet};
+    if (std::ranges::find(project.queue, song, &QueueEntry::replacesEntryId) != project.queue.end())
+        return CommandError{ErrorCode::InvalidTarget, kAlreadyBack};
+    QueueEntry entry{generateId(), old->fileName, false, old->mediaId};
+    entry.replacesEntryId = song;
+    auto edit = putEntry(project, held, entry, after);
+    // It already is in the place that the person chose, which still has to become theirs.
+    if (auto *commands = std::get_if<std::vector<Command>>(&edit);
+        commands && after && !std::holds_alternative<MoveInQueueCommand>(commands->back()))
+        commands->push_back(MoveInQueueCommand{entry.id, project.queue.back().id});
+    return edit;
 }
 
 QueueEdit moveSong(const std::vector<QueueEntry> &queue, const Held &held, const Id &song,

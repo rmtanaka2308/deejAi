@@ -22,6 +22,8 @@ using wire::Json;
 using wire::Object;
 
 constexpr auto kRequestOver = "O pedido já terminou, e nada foi feito.";
+constexpr auto kSongOrMedia =
+    "Informe só um: songId, de uma música que já tocou, ou mediaId, de uma música do projeto.";
 constexpr auto kNotNow = "Não foi possível mudar a fila agora. Tente de novo.";
 
 ToolResult refusal(std::string why)
@@ -145,10 +147,13 @@ struct RoomTools::Impl
     {
         const auto project = draft.snapshot();
         const auto held = services.room.held();
+        const auto hidden = room::hiddenEntries(project.queue, held);
         Object queue;
         Array played, next;
         for (const auto &entry : project.queue)
         {
+            if (std::ranges::find(hidden, entry.id) != hidden.end())
+                continue;
             const auto *media = entry.mediaId ? findMedia(project, *entry.mediaId) : nullptr;
             Object song{
                 {"id", entry.id}, {"name", room::shownName(media, entry.fileName)}, {"ready", media != nullptr}};
@@ -162,8 +167,10 @@ struct RoomTools::Impl
                 next.push_back(std::move(song));
             else if (place + 1 == held.started)
                 queue["current"] = std::move(song);
-            else
+            else if (place < held.over)
                 played.push_back(std::move(song));
+            else
+                queue["leaving"] = std::move(song);
         }
         queue["played"] = std::move(played);
         queue["next"] = std::move(next);
@@ -319,8 +326,10 @@ std::vector<Tool> RoomTools::tools()
     std::vector<Tool> tools;
     tools.push_back(impl->tool(
         "get_queue",
-        "The queue of the Sala as this request leaves it: `played`, `current` (the song that plays, or that plays "
-        "first; absent without one) and `next`, in order. The `id` of a song is of its place in the queue, and "
+        "The queue of the Sala as this request leaves it: `played` (finished songs), `leaving` (only during a "
+        "transition), `current` (the song playing, the incoming one during a transition, or the first one before "
+        "playback) and `next`, in order. "
+        "The `id` of a song is of its place in the queue, and "
         "`mediaId` of the file, which can be there twice. A song that is not `ready` is still being read, or could not "
         "be. `blocked` says why it cannot be moved or removed.",
         nothing, [impl](Draft &draft, const Json &) { return answer(impl->queueOf(draft)); }));
@@ -338,17 +347,25 @@ std::vector<Tool> RoomTools::tools()
 
     tools.push_back(impl->tool(
         "add_to_queue",
-        "Puts a song of the project in the queue, also one that already is there. `songId` in the answer is its new "
-        "place." +
+        "Puts a song in the queue. Takes `songId` or `mediaId`, never both. With `songId`, a song of `played` goes "
+        "back "
+        "to the queue and leaves `played`. With `mediaId`, a song of the project enters once more, also one that "
+        "already is there. `songId` in the answer is its new place." +
             queue,
-        inputWith({{"mediaId", media("Id of the media of the song, not of its place in the queue.")},
+        inputWith({{"songId", media("Id of a song of `played`, which is of its place in the queue.")},
+                   {"mediaId", media("Id of the media of a song of the project, not of its place in the queue.")},
                    {"afterId", media("Id of the song of the queue that will be right before it. Without it, the song "
                                      "goes to the end.")}},
-                  {"mediaId"}),
+                  {}),
         [impl](Draft &draft, const Json &arguments) {
-            return impl->edit(draft, "Colocar na fila",
-                              room::putSong(draft.snapshot(), impl->services.room.held(), idIn(arguments, "mediaId"),
-                                            optionalIdIn(arguments, "afterId")));
+            const auto song = optionalIdIn(arguments, "songId"), mediaId = optionalIdIn(arguments, "mediaId");
+            if (song.has_value() == mediaId.has_value())
+                return refusal(kSongOrMedia);
+            const auto after = optionalIdIn(arguments, "afterId");
+            const auto held = impl->services.room.held();
+            return song ? impl->edit(draft, "Colocar na fila de novo",
+                                     room::putBack(draft.snapshot(), held, *song, after))
+                        : impl->edit(draft, "Colocar na fila", room::putSong(draft.snapshot(), held, *mediaId, after));
         }));
     tools.push_back(impl->tool("move_in_queue",
                                "Moves a song in the queue. Fails when the song already started or is about to." + queue,
