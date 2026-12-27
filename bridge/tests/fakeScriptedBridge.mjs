@@ -27,6 +27,7 @@ const waiting = []
 
 function usualAnswer({ op, agent }) {
   if (op === 'status') return { status: { agent, available: true, loggedIn: true } }
+  if (op === 'models') return { models: [] }
   return op === 'start' ? { agent } : {}
 }
 

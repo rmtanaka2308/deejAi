@@ -46,7 +46,7 @@ export function TimeLeft({ seconds, row = false }: { seconds: number, row?: bool
 }
 
 const names: Record<ChatProblemAction, string> = {
-  sendAgain: 'Enviar de novo', applyRest: 'Aplicar o resto', checkAgents: 'Verificar de novo', switchAgent: 'Trocar de agente', newConversation: 'Conversa nova',
+  sendAgain: 'Enviar de novo', applyRest: 'Aplicar o resto', checkAgents: 'Verificar de novo', switchAgent: 'Trocar de agente', chooseModel: 'Trocar de modelo', newConversation: 'Conversa nova',
 }
 
 function Titled({ id, title, children }: { id: string, title: string, children: ReactNode }) {
@@ -66,6 +66,7 @@ export const ChatTurn = memo(function ChatTurn({ turn, last, act, onSwitch }: {
   const told = outcome(turn)
   const solve: Record<ChatProblemAction, ChatOperation | undefined> = {
     sendAgain: { kind: 'sendAgain', turnId }, applyRest: { kind: 'applyRest', turnId }, checkAgents: { kind: 'checkAgents' }, switchAgent: undefined,
+    chooseModel: undefined,
     newConversation: { kind: 'newConversation' },
   }
   const hasFoot = state === 'proposed' || state === 'done' && changes.length > 0 || last && !!problem?.actions.length

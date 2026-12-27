@@ -23,7 +23,8 @@ Problem failureOf(const agent::Error &error, bool otherIsReady);
 class Agents
 {
   public:
-    // Asks again about all of them. Answers to an earlier check do not count any more.
+    // Asks again about all of them, and then for the models of the ones that are ready. Answers to an earlier check do
+    // not count any more.
     void check(agent::AgentLink &link);
     // A request found out that the agent cannot be used. It lasts until the next check().
     void lost(Agent agent, const agent::Error &error);

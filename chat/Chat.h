@@ -9,6 +9,7 @@
 #include <functional>
 #include <memory>
 #include <optional>
+#include <string>
 #include <vector>
 
 namespace deejai::chat
@@ -19,6 +20,15 @@ struct Preferences
     // Absent until the person chooses.
     std::optional<Agent> agent{};
     bool askFirst = false;
+    // Of each agent, so that going back to one brings its own.
+    struct Choice
+    {
+        // Absent for the default, as in AgentStatus.
+        std::optional<ChosenModel> model{};
+        std::optional<Effort> effort{};
+        bool operator==(const Choice &) const = default;
+    };
+    Choice claude{}, codex{};
     bool operator==(const Preferences &) const = default;
 };
 
@@ -57,6 +67,8 @@ class Chat final : public Control
 
     State state() const override;
     std::optional<CommandError> chooseAgent(Agent agent) override;
+    std::optional<CommandError> chooseModel(Agent agent, const std::optional<std::string> &model,
+                                            std::optional<Effort> effort) override;
     void checkAgents() override;
     void setAskFirst(bool on) override;
     std::optional<CommandError> send(const std::vector<Piece> &request) override;

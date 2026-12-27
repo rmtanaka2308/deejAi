@@ -3,6 +3,7 @@
 #include "Loudness.h"
 #include "PlatformFile.h"
 
+#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <filesystem>
@@ -12,6 +13,14 @@
 
 namespace deejai::media::detail
 {
+inline constexpr std::size_t kWavHeaderSize = 80;
+
+// What comes before the samples in every WAV of the app: 32-bit float, in RF64 when it does not fit in a RIFF of
+// rf64ThresholdBytes.
+std::array<std::uint8_t, kWavHeaderSize> floatWavHeader(int sampleRate, int channels, std::int64_t frames,
+                                                        std::uint64_t rf64ThresholdBytes = 0xFFFFFFFFULL,
+                                                        bool *usedRf64 = nullptr) noexcept;
+
 // Streams 32-bit IEEE float interleaved PCM into a temporary WAV file in the
 // destination directory, upgrading the reserved 36-byte JUNK chunk in place to
 // an EBU Tech 3306 RF64 ds64 chunk if the RIFF payload exceeds 4 GiB (or a
@@ -65,7 +74,6 @@ class WavWriter
 
   private:
     bool flushBuffer(std::string &errorMessage);
-    void buildHeaderBytes(bool asRf64, std::uint8_t (&header)[80]) const noexcept;
 
     AtomicTempFile file_;
     std::vector<std::uint8_t> writeBuffer_;

@@ -10,6 +10,7 @@ const CAUSES = new Map<unknown, FailureCause>([
   ['account_on_hold', 'account_blocked'],
   ['oauth_org_not_allowed', 'account_blocked'],
   ['billing_error', 'out_of_credit'],
+  ['model_not_found', 'model_refused'],
 ])
 // With these, whether a reply came, and its status, says more.
 const VAGUE = new Set<unknown>([undefined, 'unknown', 'server_error', 'overloaded'])

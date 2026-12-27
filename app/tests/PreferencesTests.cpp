@@ -226,6 +226,29 @@ TEST_CASE_METHOD(Folder, "The app opens again with the agent and the way to appl
     CHECK(said(preferences.chat()) == said(chosen));
 }
 
+TEST_CASE_METHOD(Folder, "The app opens again with the model and the effort that the person chose for each agent",
+                 "[preferences]")
+{
+    using chat::Effort;
+    chat::Preferences chosen{chat::Agent::Claude, true};
+    chosen.claude = {chat::ChosenModel{"opus[1m]", "Opus 5.6 “1M” & cia"}, Effort::VeryHigh};
+    chosen.codex.effort = Effort::Low;
+    {
+        Preferences preferences(file);
+        CHECK(preferences.chat() == chat::Preferences{});
+        preferences.setChat(chosen);
+        CHECK(preferences.chat() == chosen);
+    }
+    {
+        Preferences preferences(file);
+        CHECK(preferences.chat() == chosen);
+        // Back to the default, which must leave nothing behind.
+        chosen.claude = {};
+        preferences.setChat(chosen);
+    }
+    CHECK(Preferences(file).chat() == chosen);
+}
+
 TEST_CASE_METHOD(Folder, "A damaged choice of the chat is as none, and the rest of the file still counts",
                  "[preferences]")
 {

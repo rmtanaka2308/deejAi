@@ -74,7 +74,15 @@ struct Agent final : agent::AgentLink
         agent::McpTarget target;
     };
 
+    struct ModelsQuestion
+    {
+        Kind kind;
+        ModelsDone done;
+    };
+
     Names texts;
+    // What each text asked for.
+    std::vector<agent::ModelChoice> choices;
     // Who had the conversation when each text came. Nobody when none was open.
     std::vector<std::optional<Kind>> readers;
     std::vector<Done> accepting, interrupting;
@@ -84,6 +92,9 @@ struct Agent final : agent::AgentLink
     // The questions that wait for an answer, and all the kinds asked so far.
     std::vector<Question> questions;
     std::vector<Kind> asked;
+    // The same for the models. A list that is empty stands for a program that does not say.
+    std::vector<ModelsQuestion> modelQuestions;
+    std::vector<agent::Model> claudeModels, codexModels;
     // What settle() answers.
     agent::AgentStatus claude{Kind::Claude, true, true, {}}, codex{Kind::Codex, true, true, {}};
     std::optional<agent::Error> doesNotOpen{};
@@ -94,12 +105,14 @@ struct Agent final : agent::AgentLink
     // Answers what the chat asked about the agents and the conversations, and what it asks for because of that.
     void settle()
     {
-        for (int round = 0; !questions.empty() || !waiting.empty(); ++round)
+        for (int round = 0; !questions.empty() || !modelQuestions.empty() || !waiting.empty(); ++round)
         {
             if (round == 100)
                 throw std::runtime_error("The chat never stops asking.");
             for (auto &[kind, done] : std::exchange(questions, {}))
                 done(kind == Kind::Claude ? claude : codex);
+            for (auto &[kind, done] : std::exchange(modelQuestions, {}))
+                done(kind == Kind::Claude ? claudeModels : codexModels);
             for (auto &answer : std::exchange(waiting, {}))
                 answer();
         }
@@ -125,6 +138,10 @@ struct Agent final : agent::AgentLink
         asked.push_back(kind);
         questions.push_back({kind, std::move(done)});
     }
+    void models(Kind kind, ModelsDone done) override
+    {
+        modelQuestions.push_back({kind, std::move(done)});
+    }
     void start(Kind kind, const agent::McpTarget &target, Done done) override
     {
         starts.push_back({kind, target});
@@ -137,8 +154,9 @@ struct Agent final : agent::AgentLink
             done(doesNotOpen);
         });
     }
-    void prompt(const std::string &text, Done done) override
+    void prompt(const std::string &text, const agent::ModelChoice &choice, Done done) override
     {
+        choices.push_back(choice);
         texts.push_back(text);
         readers.push_back(conversation ? std::optional(conversation->kind) : std::nullopt);
         if (refusesAtOnce)
