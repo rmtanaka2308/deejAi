@@ -19,6 +19,16 @@ export const transitions: Record<TransitionType, { name: string, short: string, 
 
 export const suggestionsOff = 'Sugestões desligadas. A fila continua em ordem automática.'
 
+/** The same words of the engine (room/Room.cpp), for when the editor of that song is already gone. */
+export const editorChanged = 'A fila mudou enquanto você escolhia. Abra a transição de novo.'
+
+/** The button of the editor that makes the automatic order wait. The name is the same on and off. */
+export const orderWaits = {
+  name: 'Fila espera a edição',
+  on: 'A fila espera você terminar',
+  off: 'A fila continua se arrumando. Se separar as duas músicas, a edição fecha.',
+}
+
 export const seconds = (count: number) => count + (count === 1 ? ' segundo' : ' segundos')
 
 /** A time in words, for who hears the screen. */

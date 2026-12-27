@@ -139,6 +139,8 @@ export type RoomState = {
    * It goes away with `applyTransition`, `cancelTransition` or when its suggestion is accepted.
    */
   editor?: {
+    /** Of this opening. The scenes have none. */
+    id?: string
     songId: string
     from: string
     transition: Transition

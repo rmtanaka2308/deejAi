@@ -204,6 +204,12 @@
 
 .room .ghost, .room .editor { padding: var(--space-md) var(--space-lg); border-radius: var(--radius-medium); }
 .room .ghost { border: 1px dashed var(--border-control); color: var(--text-secondary); }
+/* The button is taller than the line of the title, and the editor does not grow with it. */
+.room .editor .heading { display: flex; align-items: flex-start; gap: var(--space-sm); }
+.room .editor .heading .icon { flex: none; margin-block: calc(-1 * var(--space-xs)); }
+.room .editor .icon[aria-pressed="true"] { color: var(--action); border-color: var(--action); }
+/* On the corner, or it would hide the pause. */
+.room .editor .icon .dot { top: calc(-1 * var(--space-xs)); right: calc(-1 * var(--space-xs)); background: var(--action); }
 .room label { display: flex; align-items: center; gap: var(--space-sm); }
 
 .room .empty { justify-items: center; text-align: center; padding: calc(2 * var(--space-xl)) var(--space-lg); }

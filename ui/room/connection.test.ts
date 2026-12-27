@@ -283,6 +283,28 @@ it('asks the engine for what the person does in the editor, and says why it was 
   expect(page.state.notices).toMatchObject([{ tone: 'warning', text: reason, actions: ['dismiss'] }])
 })
 
+it('applies only to the editor of that song, and only once however many times the person clicks', async () => {
+  const engine = openEngine(editing(1))
+  const page = openPage(engine)
+  await pass()
+  engine.asked.length = 0
+  const apply = (songId: string): RoomAction => ({ type: 'applyTransition', songId, transition: { type: 'fade', beats: 2 } })
+  page.act(apply('s9'))
+  await pass()
+  expect(engine.asked).toEqual([])
+  expect(page.state.notices).toMatchObject([{ text: 'A fila mudou enquanto você escolhia. Abra a transição de novo.' }])
+  const late = deferred()
+  engine.answer = request => request.op === 'room' ? late.promise : undefined
+  page.act(apply('s2'))
+  page.act(apply('s2'))
+  await pass()
+  expect(engine.asked).toHaveLength(1)
+  late.resolve({ ...ok, room: queued(2, 's2') })
+  await pass()
+  expect(page.state).not.toHaveProperty('editor')
+  expect(page.state.notices).toEqual([])
+})
+
 it('never goes back to an older state, whichever way it comes', async () => {
   const engine = openEngine(queued(1))
   const late = deferred()

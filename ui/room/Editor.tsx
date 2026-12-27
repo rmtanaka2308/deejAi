@@ -1,15 +1,22 @@
+import { createLucideIcon } from 'lucide-react'
 import { useId, useLayoutEffect, useRef, useState } from 'react'
 import { Action } from './Action'
+import { IconButton } from './IconButton'
 import { applyDraft, changeType, closest, editKey } from './rules'
 import type { QueuedSong, RoomAction, RoomState, Transition, TransitionType } from './state'
 import { Suggestion } from './Suggestion'
-import { longTransition, seconds, transitions } from './texts'
+import { longTransition, orderWaits, seconds, transitions } from './texts'
 
 const types = Object.keys(transitions) as TransitionType[]
 
-/** Changes the type and the duration of the transition into `song`. Give it the song id as key, so each one starts fresh. */
-export function Editor({ editor, song, act, say }: {
-  editor: NonNullable<RoomState['editor']>, song: QueuedSong
+/** The library has none of these, so they follow its lines: the same rows of the queue, held or being arranged. */
+const rows = ['M3 5h8', 'M3 12h8', 'M3 19h8'].map((d): ['path', Record<string, string>] => ['path', { d, key: d }])
+const QueueWaits = createLucideIcon('queue-waits', [...rows, ['path', { d: 'M16 6v12M20 6v12', key: 'pause' }]])
+const QueueGoesOn = createLucideIcon('queue-goes-on', [...rows, ['path', { d: 'M18 5v14m-3-11 3-3 3 3m-6 8 3 3 3-3', key: 'arrows' }]])
+
+/** Changes the type and the duration of the transition into `song`. Give each opening its own key, so it starts fresh. */
+export function Editor({ editor, song, automaticOrder, act, say }: {
+  editor: NonNullable<RoomState['editor']>, song: QueuedSong, automaticOrder?: boolean
   act: (action: RoomAction) => void, say: (text: string) => void
 }) {
   const { from, transition, choices } = editor
@@ -47,7 +54,15 @@ export function Editor({ editor, song, act, say }: {
       event.preventDefault()
       act(action === 'cancel' ? { type: 'cancelTransition' } : action)
     }}>
-    <h3 className="title name" id={id}>Transição · {from} → {song.name}</h3>
+    <div className="heading">
+      <h3 className="title name grow" id={id}>Transição · {from} → {song.name}</h3>
+      {automaticOrder && editor.orderWaits !== undefined && <IconButton icon={editor.orderWaits ? QueueWaits : QueueGoesOn}
+        name={orderWaits.name} tip={editor.orderWaits ? orderWaits.on : orderWaits.off} aria-pressed={editor.orderWaits}
+        onClick={() => act({ type: 'setOrderWaits', on: !editor.orderWaits })}
+        // Here Tab only goes on, and never accepts the suggestion.
+        onKeyDown={event => { if (event.key === 'Tab') event.stopPropagation() }}>
+        {editor.orderWaits && <span className="dot" />}</IconButton>}
+    </div>
     <div className="row">
       <label>Tipo <select ref={first} value={draft.type} aria-describedby={id + 'type'}
         onChange={event => pickType(event.target.value as TransitionType)}>

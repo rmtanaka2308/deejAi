@@ -110,8 +110,8 @@ class Room final : public Control
     // Both together, in one step of undo, and closes the editor. The transition that is already there is no step. An
     // editor that is no longer open and a duration that no longer fits are refused.
     std::optional<CommandError> applyTransition(const Id &editor, TransitionType type, double beats) override;
-    // Whether the automatic order waits for the open editor. Like the suggestions, it is no edit and it is on again in
-    // the next Room.
+    // Whether the automatic order waits for the open editor. Like the suggestions, it is no edit. It starts on, and
+    // whoever makes the Room remembers what the person chose.
     void setOrderWaits(bool on) override;
 
     // For the tools of the AI: what they cannot touch in the queue of a draft.
