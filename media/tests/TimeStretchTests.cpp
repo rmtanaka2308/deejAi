@@ -1112,11 +1112,13 @@ TEST_CASE("Making or checking a cached file does not use more memory for a longe
 
 TEST_CASE("Four minutes of audio stretch in less than 15 seconds in Release", "[stretchPerformance]")
 {
+    const auto semitones = GENERATE(0, 2);
+    CAPTURE(semitones);
     ScopedTempDir tmp("stretch_speed");
     const auto source = tmp.path() / "in.wav";
     writeSamples(source, 48000, 2, BeatSong{}.render());
     const auto start = Clock::now();
-    const auto result = stretchWav(stretchOptions(source, tmp.path() / "out.wav", 128.0 / 120));
+    const auto result = stretchWav(stretchOptions(source, tmp.path() / "out.wav", 128.0 / 120, 48000, semitones));
     const std::chrono::duration<double> elapsed = Clock::now() - start;
     CAPTURE(elapsed.count());
     CHECK(result.ok());

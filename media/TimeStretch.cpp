@@ -6,6 +6,7 @@
 #endif
 
 #include "ClipTime.h"
+#include "Resampler.h"
 #include "TimeStretchInternal.h"
 
 #include <algorithm>
@@ -26,8 +27,8 @@ namespace deejai::media
 {
 namespace
 {
-// Raise this when a change below, or in WavReader, makes the same song sound different. Otherwise the cache goes on
-// giving the files made before it. A new version of the library already counts by itself.
+// Raise this when a change below, in Resampler or in WavReader makes the same song sound different. Otherwise the cache
+// goes on giving the files made before it. A new version of the library already counts by itself.
 constexpr int kRules = 1;
 // Fixed, so that the same song always gives the same file.
 constexpr long kSeed = 0xDEEA1;
@@ -51,7 +52,7 @@ class StretchedReader
         consumed_ = sourceNeededFor(position_);
 
         const auto outputFrames = static_cast<std::size_t>(step_);
-        const auto inputFrames = static_cast<std::size_t>(std::ceil(static_cast<double>(step_) * kMaxSpeedRatio)) + 1;
+        const auto inputFrames = static_cast<std::size_t>(std::ceil(static_cast<double>(step_) * speedRatio)) + 1;
         interleaved_.resize(std::max(inputFrames, outputFrames) * channels_);
         for (std::size_t c = 0; c < channels_; ++c)
         {
@@ -119,6 +120,63 @@ class StretchedReader
     std::array<float *, 2> outputs_{};
 };
 
+// Moves the pitch and the speed of a song. The stretcher has its own transposition, but it is up to 1.4 Hz off, which
+// puts a bass almost half a semitone out of tune (ADR 0004). Changing only the speed is exact, so the song is first
+// stretched to the length that, read like a record at another speed, ends with both the pitch and the length asked.
+class PitchedReader
+{
+  public:
+    PitchedReader(detail::WavReader &reader, double speedRatio, int pitchSemitones)
+        : PitchedReader(reader, speedRatio, std::exp2(pitchSemitones / 12.0))
+    {
+    }
+
+    // The same as in StretchedReader, which gives the silence at the start.
+    std::int64_t position() const noexcept
+    {
+        return std::min<std::int64_t>(stretched_.position(), position_);
+    }
+
+    std::int64_t stepFrames() const noexcept
+    {
+        return stretched_.stepFrames();
+    }
+
+    const float *next(std::string &message)
+    {
+        const auto frames = static_cast<std::size_t>(stepFrames());
+        if (position() < 0)
+            return pull(message);
+        while (resampler_.inputEnd() < resampler_.inputNeededFor(frames))
+            if (pull(message) == nullptr)
+                return nullptr;
+        resampler_.read(output_.data(), frames);
+        position_ += stepFrames();
+        return output_.data();
+    }
+
+  private:
+    PitchedReader(detail::WavReader &reader, double speedRatio, double pitch)
+        : stretched_(reader, speedRatio / pitch),
+          resampler_(static_cast<std::size_t>(reader.channels()), pitch, stretched_.position()),
+          output_(static_cast<std::size_t>(stretched_.stepFrames() * reader.channels()))
+    {
+    }
+
+    const float *pull(std::string &message)
+    {
+        const auto *samples = stretched_.next(message);
+        if (samples != nullptr)
+            resampler_.push(samples, static_cast<std::size_t>(stepFrames()));
+        return samples;
+    }
+
+    StretchedReader stretched_;
+    detail::Resampler resampler_;
+    std::int64_t position_ = 0;
+    std::vector<float> output_;
+};
+
 using Code = StretchErrorCode;
 
 StretchResult fail(Code code, std::string message)
@@ -161,6 +219,8 @@ std::optional<StretchError> detail::findRequestProblem(const StretchOptions &opt
         return StretchError{Code::InvalidArgument, "Project sample rate must be between 8000 and 192000 Hz"};
     if (!(options.speedRatio >= kMinSpeedRatio && options.speedRatio <= kMaxSpeedRatio)) // also true for NaN
         return StretchError{Code::RatioOutOfRange, "Speed ratio must be between 2/3 and 3/2"};
+    if (options.pitchSemitones < -kMaxPitchSemitones || options.pitchSemitones > kMaxPitchSemitones)
+        return StretchError{Code::PitchOutOfRange, "Pitch must be moved by -2 to 2 semitones"};
     return std::nullopt;
 }
 
@@ -208,10 +268,13 @@ StretchResult detail::stretchInto(WavReader &reader, WavWriter &writer, const St
     const auto total = stretchedLength(reader.frames(), options.speedRatio);
     std::string message;
     std::optional<StretchedReader> stretched;
+    std::optional<PitchedReader> pitched;
     // The same 30 ms as the stretcher, at any sample rate, because the cancellation is polled once per block.
     const auto copyFrames = static_cast<std::size_t>(reader.sampleRate()) * 3 / 100;
     std::vector<float> copy;
-    if (options.speedRatio == 1.0)
+    if (options.pitchSemitones != 0)
+        pitched.emplace(reader, options.speedRatio, options.pitchSemitones);
+    else if (options.speedRatio == 1.0)
         copy.resize(copyFrames * static_cast<std::size_t>(reader.channels()));
     else
         stretched.emplace(reader, options.speedRatio);
@@ -224,12 +287,15 @@ StretchResult detail::stretchInto(WavReader &reader, WavWriter &writer, const St
         const float *samples = nullptr;
         auto available = static_cast<std::int64_t>(copyFrames);
         bool runIn = false;
-        if (stretched)
-        {
-            runIn = stretched->position() < 0;
-            available = stretched->stepFrames();
-            samples = stretched->next(message);
-        }
+        const auto pull = [&](auto &source) {
+            runIn = source.position() < 0;
+            available = source.stepFrames();
+            samples = source.next(message);
+        };
+        if (pitched)
+            pull(*pitched);
+        else if (stretched)
+            pull(*stretched);
         else if (reader.readInterleaved(copy.data(), copyFrames, message))
             samples = copy.data();
         if (samples == nullptr) // The header was whole, so without a disk failure the file has shrunk since.

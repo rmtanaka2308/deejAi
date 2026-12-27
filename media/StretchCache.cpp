@@ -178,9 +178,9 @@ Pins &pins()
     return instance;
 }
 
-// deejai-stretch-<song, speed, rate and version>-<checksum of the file>.wav. With the checksum in the name, a file and
-// what proves that it is whole appear together, and no index can get out of step. The number at the end is only used
-// when a damaged file cannot be deleted and holds the name.
+// deejai-stretch-<song, speed, rate, version and pitch>-<checksum of the file>.wav. With the checksum in the name, a
+// file and what proves that it is whole appear together, and no index can get out of step. The number at the end is
+// only used when a damaged file cannot be deleted and holds the name.
 const std::regex &stretchedName()
 {
     static const std::regex pattern("deejai-stretch-([0-9a-f]{32})-([0-9a-f]{32})(-[0-9]+)?\\.wav");
@@ -275,7 +275,8 @@ class Preparation
                     [this] {
                         control_.poll();
                         return false;
-                    }};
+                    },
+                    options_.pitchSemitones};
         if (const auto problem = detail::findRequestProblem(stretch_))
             throw Failure{problem->code, problem->message};
         control_.poll();
@@ -307,8 +308,11 @@ class Preparation
   private:
     std::string keyOf(const std::string &source) const
     {
-        const auto text = source + " " + std::to_string(std::bit_cast<std::uint64_t>(options_.speedRatio)) + " " +
-                          std::to_string(options_.projectSampleRate) + " " + hooks_.version;
+        auto text = source + " " + std::to_string(std::bit_cast<std::uint64_t>(options_.speedRatio)) + " " +
+                    std::to_string(options_.projectSampleRate) + " " + hooks_.version;
+        // Only when it changes the sound, so that everything prepared before the pitch existed is still found.
+        if (options_.pitchSemitones != 0)
+            text += " pitch " + std::to_string(options_.pitchSemitones);
         ContentHash hash;
         hash.update({reinterpret_cast<const std::uint8_t *>(text.data()), text.size()});
         return hash.hexDigest();

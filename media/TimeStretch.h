@@ -119,12 +119,12 @@ constexpr double speedRatioForBpm(double sourceBpm, double targetBpm) noexcept
 // frame when the source has any. Expects a ratio in the accepted range.
 std::int64_t stretchedLength(std::int64_t sourceSamples, double speedRatio) noexcept;
 
-// Changes the speed of an imported song without changing its pitch and writes a new WAV that plays as plain audio.
-// Source frame n lands on output frame n / speedRatio from the first beat to the last. Reads, processes and writes
-// as a stream, so memory does not grow with the song. A ratio of exactly 1 copies the samples unchanged.
-// Samples that are not finite, or over 120 dB above full scale, are damage and become silence at any ratio, because
-// a single one would spoil the rest of the song inside the stretcher.
-// The output appears atomically, never replaces an existing file, and cancelling or failing leaves nothing behind.
-// The same input always gives the same samples on the same build. Must never be called on the audio thread.
+// Changes the speed of an imported song, and its pitch only by the semitones asked, and writes a new WAV that plays as
+// plain audio. Source frame n lands on output frame n / speedRatio from the first beat to the last. Reads, processes
+// and writes as a stream, so memory does not grow with the song. A ratio of exactly 1 with the same pitch copies the
+// samples unchanged. Samples that are not finite, or over 120 dB above full scale, are damage and become silence at any
+// ratio, because a single one would spoil the rest of the song inside the stretcher. The output appears atomically,
+// never replaces an existing file, and cancelling or failing leaves nothing behind. The same input always gives the
+// same samples on the same build. Must never be called on the audio thread.
 StretchResult stretchWav(const StretchOptions &options);
 } // namespace deejai::media

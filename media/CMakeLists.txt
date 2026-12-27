@@ -22,6 +22,7 @@ add_library(deejai_media STATIC
     ProjectAnalyses.cpp
     ProjectSpectra.cpp
     ProjectStretches.cpp
+    Resampler.cpp
     Spectrum.cpp)
 
 target_include_directories(deejai_media PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}")
@@ -31,9 +32,9 @@ target_link_libraries(deejai_media PUBLIC core PRIVATE deejai_signalsmith ${FFMP
 # Names the model in the cache of analyses, so another model never reuses them.
 target_compile_definitions(deejai_media PRIVATE DEEJAI_BEAT_MODEL_SHA256="${beat_hash}")
 
-# Unoptimized, the stretcher makes Debug tests take minutes longer. This only changes how this one file is compiled:
-# iterator checks and the runtime library stay the same, so it still links with the rest. See also TimeStretch.cpp.
-set_source_files_properties(TimeStretch.cpp PROPERTIES COMPILE_OPTIONS
+# Unoptimized, the stretcher makes Debug tests take minutes longer. This only changes how these files are compiled:
+# iterator checks and the runtime library stay the same, so they still link with the rest. See also TimeStretch.cpp.
+set_source_files_properties(TimeStretch.cpp Resampler.cpp PROPERTIES COMPILE_OPTIONS
     "$<$<CONFIG:Debug>:$<IF:$<CXX_COMPILER_ID:MSVC>,/Ob2,-O2>>")
 
 if(BUILD_TESTING)
