@@ -151,6 +151,8 @@ void App::initialise(const juce::String &)
         preferences->setMuted(volume.muted);
     };
     services.keepOrderWaits = [this](bool on) { preferences->setOrderWaits(on); };
+    services.chatLayout = [this] { return preferences->chatLayout(); };
+    services.keepChatLayout = [this](const ChatLayout &layout) { preferences->setChatLayout(layout); };
     startChat();
     startProject();
     if (room != nullptr)
@@ -259,6 +261,8 @@ void App::shutdown()
     services.outputVolume = nullptr;
     services.setOutputVolume = nullptr;
     services.keepOrderWaits = nullptr;
+    services.chatLayout = nullptr;
+    services.keepChatLayout = nullptr;
     services.project = nullptr;
     services.jobs = nullptr;
     // An answer from a picker that is still closing finds no session.

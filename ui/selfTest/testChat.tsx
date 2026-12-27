@@ -16,7 +16,7 @@ const { first, notOpened, working, proposed, done } = chatScenes
 const song = (id: string, name: string): ChatPiece => ({ kind: 'song', id, name })
 const text = (text: string): ChatPiece => ({ kind: 'text', text })
 
-function openChat(chat: ChatState, room: RoomState = scenes.playing.state, width = '') {
+export function openChat(chat: ChatState, room: RoomState = scenes.playing.state, width = '') {
   const place = document.body.appendChild(document.createElement('div'))
   Object.assign(place.style, { position: 'fixed', inset: '0', width })
   const root = createRoot(place)

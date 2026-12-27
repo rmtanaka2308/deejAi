@@ -107,10 +107,11 @@ function answer(demo: Demo, action: RoomAction | { type: 'open', state: RoomStat
 }
 
 const search = new URLSearchParams(location.search)
-/** The scenes of the chat are over the Sala that plays, and their names in the address start with `chat-`. */
+/** The scenes of the chat are over the Sala that plays, or over the one in `&sala=many`. Their names start with `chat-`. */
+const room = Object.hasOwn(scenes, search.get('sala') ?? '') ? search.get('sala') as Scene : 'playing'
 const chatOf = (id: string) => id.startsWith('chat-') && Object.hasOwn(chatScenes, id.slice(5))
   ? chatScenes[id.slice(5) as ChatScene].chat as ChatState : undefined
-const roomOf = (id: string) => scenes[Object.hasOwn(scenes, id) ? id as Scene : 'playing'].state as RoomState
+const roomOf = (id: string) => scenes[Object.hasOwn(scenes, id) ? id as Scene : room].state as RoomState
 const first = search.get('cena') ?? 'playing'
 const all = [...Object.entries(scenes), ...Object.entries(chatScenes).map(([id, scene]) => ['chat-' + id, scene] as const)]
 
