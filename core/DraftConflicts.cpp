@@ -428,7 +428,7 @@ class Comparison
     {
         std::vector<Id> moved;
         for (const auto &command : commands_)
-            if (const auto *move = std::get_if<MoveInQueueCommand>(&command))
+            if (const auto *move = std::get_if<MoveInQueueCommand>(&command); move && move->fixed)
                 moved.push_back(move->entryId);
         if (moved.empty())
             return false;
@@ -449,14 +449,19 @@ class Comparison
                 return places.at(other->id) < places.at(song->id);
             };
             bool byPerson = false, isElsewhere = false;
+            // Which drawn songs are ahead says nothing, only how many: they take the places that the others leave.
+            int drawnAhead = 0;
             for (const auto *other : songs)
             {
                 // When only the other one became fixed, it is the one that the person moved.
                 byPerson |=
                     isAhead(before, other) != isAhead(now, other) && (isNewlyFixed(*song) || !isNewlyFixed(*other));
-                isElsewhere |= isAhead(now, other) != isAhead(after, other) && !contains(moved, other->id);
+                if (contains(drawn_, other->id))
+                    drawnAhead += int(isAhead(after, other)) - int(isAhead(now, other));
+                else
+                    isElsewhere |= isAhead(now, other) != isAhead(after, other) && !contains(moved, other->id);
             }
-            return byPerson && isElsewhere;
+            return byPerson && (isElsewhere || drawnAhead != 0);
         });
     }
 

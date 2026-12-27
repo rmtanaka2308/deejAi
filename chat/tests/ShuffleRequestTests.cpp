@@ -449,10 +449,17 @@ TEST_CASE_METHOD(Shuffling, "A transition of the drawn order enters while its tw
     call("set_transition", {{"songId", song}, {"type", "cut"}});
     finish();
     REQUIRE(turn().state == State::Proposed);
+    const auto untouched = bus.revision();
     if (what == "a song came in")
         add("Novo");
     else
-        REQUIRE_FALSE(room.move(what == "the person moved another song" ? drawn[1] : previous, std::nullopt));
+    {
+        const auto moved = what == "the person moved another song" ? drawn[1] : previous;
+        const auto now = next();
+        // The first song goes to the end, or it would already be there.
+        REQUIRE_FALSE(room.move(moved, now.front() == moved ? std::optional(now.back()) : std::nullopt));
+    }
+    REQUIRE(bus.revision() != untouched);
     const auto theirs = bus.snapshot();
     if (what == "the person moved the song before it")
     {
@@ -469,4 +476,18 @@ TEST_CASE_METHOD(Shuffling, "A transition of the drawn order enters while its tw
     CHECK(*std::prev(place) == previous);
     const auto queue = bus.snapshot().queue;
     CHECK(std::ranges::find(queue, song, &QueueEntry::id)->chosenTransition);
+}
+
+TEST_CASE_METHOD(Shuffling, "The AI and the person put a song in the same place, and the shuffled request still enters",
+                 "[shuffle_request]")
+{
+    begin();
+    use("move_in_queue", d);
+    const auto drawn = nextIn(call("set_shuffle", {{"on", true}}));
+    finish();
+    REQUIRE_FALSE(room.move(d, std::nullopt));
+    accept();
+    REQUIRE(turn().state == State::Done);
+    CHECK(isOn());
+    CHECK(next() == drawn);
 }
