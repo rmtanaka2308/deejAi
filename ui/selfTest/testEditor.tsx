@@ -524,7 +524,8 @@ async function testDrawing(expect: Expect) {
   const lowest = (line: Line) => Math.max(...line.map(({ y }) => y)), highest = (line: Line) => Math.min(...line.map(({ y }) => y))
   /** Where the song that enters starts to be heard, and where it gets to its full volume. */
   const change = (into: Line) => ({ from: Math.min(...into.map(({ x }) => x)),
-    to: Math.min(...into.filter(({ y }) => y <= highest(into) + 1).map(({ x }) => x)) })
+    // The curve gets there almost flat, so one whole pixel would be many of them too soon in a wide window.
+    to: Math.min(...into.filter(({ y }) => y <= highest(into) + 0.05).map(({ x }) => x)) })
   /** How loud a line is right before `x`, from 0 to 1. */
   const before = (line: Line, x: number) => {
     const at = line.filter(point => point.x < x - 2).sort((a, b) => b.x - a.x)[0]
