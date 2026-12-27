@@ -2010,6 +2010,7 @@ struct Room::Impl
         const auto &mix = timeline();
         State now;
         now.automaticOrder = choosesOrder();
+        now.shuffle = project().queueShuffle;
         now.blocked.play = cannotPlay();
         now.blocked.next = cannotSkip(when);
         lookAtHistory(when);

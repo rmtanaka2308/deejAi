@@ -120,8 +120,8 @@ class Room final : public Control
 
     // The order of the songs to come (RF-31), drawn or chosen by the app. On, the free ones are drawn at once and each
     // new song takes a drawn place, in one step of undo. Off, the automatic order comes with the next updates, and the
-    // same undo takes it back. It joins Control when the page can ask for it.
-    std::optional<CommandError> setShuffle(bool on);
+    // same undo takes it back.
+    std::optional<CommandError> setShuffle(bool on) override;
 
     // For the tools of the AI: what they cannot touch in the queue of a draft.
     Held held() const;

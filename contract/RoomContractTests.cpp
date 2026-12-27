@@ -118,6 +118,10 @@ struct FakeRoom final : room::Control
         current.orderWaitsForEditor = on;
         called(on ? "order waits" : "order goes on");
     }
+    std::optional<CommandError> setShuffle(bool on) override
+    {
+        return called(on ? "shuffle on" : "shuffle off");
+    }
 };
 
 struct FakeProject final : ProjectControl

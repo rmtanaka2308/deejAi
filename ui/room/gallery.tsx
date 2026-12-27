@@ -73,6 +73,7 @@ function look(state: RoomState, action: RoomAction): Partial<RoomState> | undefi
         choices, orderWaits: true, suggestion: transition.type === 'bassSwap' ? undefined : offered } }
     }
     case 'setOrderWaits': return { editor: editor && { ...editor, orderWaits: action.on } }
+    case 'setShuffle': return { shuffle: action.on || undefined, automaticOrder: !action.on || undefined }
     case 'dismissSuggestion': {
       if (editor) return { editor: { ...editor, suggestion: undefined } }
       const text = `Sugestão dispensada. ${queue[0].name} continua em primeiro.`

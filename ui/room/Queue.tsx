@@ -7,7 +7,7 @@ import { IconButton } from './IconButton'
 import { Notices } from './Notices'
 import { Played } from './Played'
 import { Ring } from './Ring'
-import { clock, longTransition, shortTransition, suggestionsOff, transitions } from './texts'
+import { clock, longTransition, shortTransition, suggestionsOff, suggestionsOffInShuffle, transitions } from './texts'
 import type { QueuedSong, RoomAction, RoomState } from './state'
 import { Suggestion } from './Suggestion'
 import { useKeptFocus } from './useKeptFocus'
@@ -79,8 +79,8 @@ const Row = memo(function Row({ space, hint, handlers, ...cells }: Cells & {
 
 /** Drawn again only when the queue changes, not on every tick of the playback. */
 export const Queue = memo(function Queue({
-  queue, played, notices, automaticOrder, suggestionsOn, suggestion, editor, canUndo, counting, coming, change, act, say,
-}: Act & Pick<RoomState, 'queue' | 'played' | 'notices' | 'automaticOrder' | 'suggestionsOn' | 'suggestion' | 'editor'> & {
+  queue, played, notices, automaticOrder, shuffle, suggestionsOn, suggestion, editor, canUndo, counting, coming, change, act, say,
+}: Act & Pick<RoomState, 'queue' | 'played' | 'notices' | 'automaticOrder' | 'shuffle' | 'suggestionsOn' | 'suggestion' | 'editor'> & {
   canUndo: boolean
   /** The player panel does not show how many songs are ready, so the queue does. */
   counting: boolean
@@ -100,7 +100,7 @@ export const Queue = memo(function Queue({
   return <section className="queue" aria-label="Fila" {...keptFocus} {...lateClick}>
     <div className="row">
       <h2 className="title" tabIndex={-1}>Fila · {queue.length}</h2>
-      <span className="soft">{[automaticOrder && 'Ordem automática',
+      <span className="soft">{[shuffle ? 'Aleatório' : automaticOrder && 'Ordem automática',
         counting && ready < queue.length && `${ready} de ${queue.length} prontas`].filter(Boolean).join(' · ')}</span>
       <div className="row push">
         {suggestionsOn !== undefined && <button type="button"
@@ -113,7 +113,7 @@ export const Queue = memo(function Queue({
       </div>
     </div>
     <Notices notices={notices} canUndo={canUndo} act={act} />
-    {suggestionsOn === false && <p>{suggestionsOff}</p>}
+    {suggestionsOn === false && <p>{shuffle ? suggestionsOffInShuffle : suggestionsOff}</p>}
     {suggestion && <Suggestion id={suggestion.id} keys={keys} act={answer}>
       <small>Sugestão para a próxima</small>
       <h3 className="title">{[suggestion.song.name, suggestion.song.artist].filter(Boolean).join(' · ')}</h3>

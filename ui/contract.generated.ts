@@ -801,8 +801,15 @@ export type RoomSetOrderWaits = {
   on: boolean
 }
 
+/** Turns shuffle on or off, as one undo step. On, the songs that are free to move are drawn at once, and each new song takes a drawn place. Off, the automatic order comes back. What already is so is no step. */
+export type RoomSetShuffle = {
+  kind: "setShuffle"
+  /** Whether shuffle is on. */
+  on: boolean
+}
+
 /** What the person can do in the Sala, the mode that plays a queue of songs by itself. */
-export type RoomOperation = RoomPlay | RoomPause | RoomNext | RoomPrevious | RoomPlaySong | RoomAddSongs | RoomAddFolder | RoomAddDragged | RoomMoveSong | RoomRemoveSong | RoomRetryNotice | RoomDismissNotice | RoomAcceptSuggestion | RoomDismissSuggestion | RoomSetSuggestions | RoomEditTransition | RoomCancelTransition | RoomApplyTransition | RoomSetOrderWaits
+export type RoomOperation = RoomPlay | RoomPause | RoomNext | RoomPrevious | RoomPlaySong | RoomAddSongs | RoomAddFolder | RoomAddDragged | RoomMoveSong | RoomRemoveSong | RoomRetryNotice | RoomDismissNotice | RoomAcceptSuggestion | RoomDismissSuggestion | RoomSetSuggestions | RoomEditTransition | RoomCancelTransition | RoomApplyTransition | RoomSetOrderWaits | RoomSetShuffle
 
 /** Does something in the Sala and answers with its new state. */
 export type RoomRequest = {
@@ -1758,6 +1765,8 @@ export type RoomStatus = {
   output?: RoomOutput
   /** Whether the app chooses the order of the queue. Absent when it does not. */
   automaticOrder?: boolean
+  /** Whether the songs to come are in a drawn order. Absent when they are not. Never together with `automaticOrder`. */
+  shuffle?: boolean
   /** Whether the app suggests the next song. The person can turn it off. */
   suggestionsOn?: boolean
   /** The next song that the app proposes. Absent as soon as it no longer holds. */

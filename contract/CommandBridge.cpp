@@ -639,6 +639,8 @@ Object roomObject(BridgeServices &services)
         result.emplace("played", std::move(played));
     if (sent.automaticOrder)
         result.emplace("automaticOrder", true);
+    if (sent.shuffle)
+        result.emplace("shuffle", true);
     result.emplace("suggestionsOn", sent.suggestionsOn);
     if (const auto &suggestion = sent.suggestion)
         result.emplace("suggestion", Object{{"id", suggestion->id},
@@ -751,6 +753,8 @@ bool dispatchRoom(BridgeServices &services, const Json &request, Object &respons
             if (services.keepOrderWaits)
                 services.keepOrderWaits(on);
         }
+        else if (kind == "setShuffle")
+            error = room.setShuffle(action["on"].boolean());
         else
             throw std::logic_error("Missing room handler");
         if (error)
