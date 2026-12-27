@@ -24,6 +24,7 @@ struct SoakFault
     std::uint64_t afterBlocks = 10;
     std::uint64_t durationBlocks = 0; // used by silence
     double delayMs = 50.0;            // used by blockDelay
+    bool silenceDuringTransition = false;
 };
 
 struct SoakOptions
@@ -44,6 +45,8 @@ struct SoakOptions
     // True for real exit runs; CI tests that do not inject delay set false to avoid shared-VM scheduling flakes.
     bool failOnDeadline = true;
     bool withAudioPriority = true;
+    bool (*cancelled)() = nullptr;
+    std::ostream *progress = nullptr;
     SoakFault fault;
 };
 
@@ -60,10 +63,21 @@ struct ResourceSample
     ResourceSnapshot snapshot;
 };
 
+struct SoakLocation
+{
+    std::int64_t block = -1;
+    std::string song;
+    std::string transitionTo;
+};
+
 struct SoakResult
 {
     bool completed = false;
     bool passed = false;
+    bool interrupted = false;
+    bool memoryGrowing = false;
+    bool memoryChecked = false;
+    SoakLocation firstSilence, firstNonFinite, firstPeak;
     double durationSeconds = 0.0;
     double periodMs = 0.0;
     double worstBlockMs = 0.0;
@@ -74,6 +88,7 @@ struct SoakResult
     std::int64_t peakExceededBlock = -1;
     std::uint64_t songsStarted = 0;
     std::uint64_t transitionsPlayed = 0;
+    std::int64_t firstTransitionBlock = -1;
     std::vector<std::string> errorNotices;
     ResourceSnapshot initialResources;
     ResourceSnapshot finalResources;
@@ -86,10 +101,8 @@ struct SoakResult
 // Message thread, with JUCE running.
 SoakResult runSoak(const SoakOptions &options);
 
-// Acceptance seam for a two-hour trace without a two-hour wait.
-inline void checkSoakMemory(SoakResult &)
-{
-}
+// Checks a recorded trace so the same verdict can be tested without a two-hour wait.
+void checkSoakMemory(SoakResult &);
 
 // Writes one JSON object describing the run and its pass/fail verdict.
 void writeSoakJson(std::ostream &out, const SoakOptions &options, const SoakResult &result);
@@ -97,4 +110,4 @@ void writeSoakJson(std::ostream &out, const SoakOptions &options, const SoakResu
 // --seconds <n> [--block-size <n>] [--sample-rate <n>] [--silence-db <db>] [--max-silence-ms <ms>]
 // [--song-beats <n>] [--end-of-queue] [--ignore-deadline] [--inject-silence <ms>] [--inject-delay <ms>]
 // 0: passed. 1: completed but failed criteria. 2: bad arguments. 3: run did not complete.
-int runSoakCommand(const std::vector<std::string> &arguments, std::ostream &out);
+int runSoakCommand(const std::vector<std::string> &arguments, std::ostream &out, bool (*cancelled)() = nullptr);

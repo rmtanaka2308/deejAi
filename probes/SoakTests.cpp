@@ -92,10 +92,11 @@ TEST_CASE("A 30 ms gap during the first transition is located in the report", "[
     juce::ScopedJuceInitialiser_GUI init;
     auto options = shortOptions();
     options.failOnDeadline = false;
-    options.durationSeconds = 5.0;
-    // Six 5 ms blocks at 48 kHz. Room::next starts the transition on the next bar at 120 BPM.
+    options.durationSeconds = 6.0;
+    // Six 5 ms blocks at 48 kHz. Arm on the actual transition rather than guessing the chosen bar.
     options.blockSize = 240;
-    options.fault = {SoakFault::Kind::silence, 520, 6};
+    options.fault = {SoakFault::Kind::silence, 10, 6};
+    options.fault.silenceDuringTransition = true;
     const auto result = runSoak(options);
     REQUIRE(result.completed);
     REQUIRE(result.transitionsPlayed >= 1);
@@ -105,8 +106,10 @@ TEST_CASE("A 30 ms gap during the first transition is located in the report", "[
     writeSoakJson(out, options, result);
     const auto failure = juce::JSON::parse(juce::String(out.str()))["first_silence"];
     REQUIRE(failure.isObject());
-    CHECK(static_cast<juce::int64>(failure["block"]) == 520);
-    CHECK(static_cast<double>(failure["seconds"]) == Catch::Approx(2.6));
+    REQUIRE(result.firstTransitionBlock >= 0);
+    const auto injected = result.firstTransitionBlock + 10;
+    CHECK(static_cast<juce::int64>(failure["block"]) == injected);
+    CHECK(static_cast<double>(failure["seconds"]) == Catch::Approx(injected * 0.005));
     CHECK(failure["song"].toString() == "soak-song-1");
     CHECK(failure["transition_to"].toString() == "soak-song-2");
 }
