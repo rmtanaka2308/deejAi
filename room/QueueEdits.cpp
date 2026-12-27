@@ -101,6 +101,26 @@ void addDraw(std::vector<Command> &commands, const std::vector<QueueEntry> &queu
             MoveInQueueCommand{queue[i].id, i > 0 ? std::optional(queue[i - 1].id) : std::nullopt, false});
 }
 
+// A drawn song that the request adds comes after the ones that came in meanwhile. It passes these, in the places that a
+// draw may change, up to the other drawn songs, or one of them would take its place at the end. Returns whether it did.
+bool passNewcomers(std::vector<QueueEntry> &queue, const std::vector<std::size_t> &places, const Id &added,
+                   const std::vector<Id> &drawn)
+{
+    const auto isDrawn = [&](std::size_t place) {
+        return queue[place].id != added && std::ranges::find(drawn, queue[place].id) != drawn.end();
+    };
+    auto at = std::ranges::find(places, added, [&](std::size_t place) { return queue[place].id; });
+    if (at == places.end() || std::none_of(places.begin(), at, isDrawn))
+        return false;
+    bool passed = false;
+    for (; !isDrawn(*std::prev(at)); --at)
+    {
+        std::swap(queue[*at], queue[*std::prev(at)]);
+        passed = true;
+    }
+    return passed;
+}
+
 // What a command of these edits does to the queue.
 void follow(std::vector<QueueEntry> &queue, const Command &command)
 {
@@ -257,6 +277,25 @@ std::vector<Command> switchShuffle(const ProjectSnapshot &project, const Held &h
     return commands;
 }
 
+QueueEdit inDrawnPlace(const ProjectSnapshot &project, const Held &held, QueueEdit edit, std::uint64_t seed)
+{
+    auto *commands = std::get_if<std::vector<Command>>(&edit);
+    if (!commands || !project.queueShuffle)
+        return edit;
+    const auto &added = std::get<AddToQueueCommand>(commands->front());
+    const auto &link = std::get<LinkQueueEntryCommand>(commands->at(1));
+    const QueueEntry entry{added.id, added.fileName, false, link.mediaId};
+    auto places = drawnPlaces(project.queue, held);
+    places.push_back(project.queue.size());
+    const auto queue =
+        insertShuffled(withUndrawnFixed(project.queue, held), heldFront(project.queue, held), entry, seed);
+    // The free songs before it stay where they are, and the ones after it make room.
+    const auto place = std::size_t(find(queue, entry.id) - queue.begin());
+    std::erase_if(places, [&](std::size_t other) { return other < place; });
+    addDraw(*commands, queue, places);
+    return edit;
+}
+
 const QueueEntry *pairedChoice(const std::vector<QueueEntry> &queue, const Id &song)
 {
     const auto entry = find(queue, song);
@@ -304,7 +343,12 @@ DraftFit refit(const std::vector<Command> &commands, const ProjectSnapshot &curr
         fit.commands.push_back(std::move(command));
     };
     const auto enterDraw = [&] {
-        auto places = drawnPlaces(queue, held);
+        const auto free = drawnPlaces(queue, held);
+        bool passed = false;
+        for (const auto &song : drawn)
+            if (find(current.queue, song) == current.queue.end())
+                passed |= passNewcomers(queue, free, song, drawn);
+        auto places = free;
         std::erase_if(places, [&](std::size_t i) { return std::ranges::find(drawn, queue[i].id) == drawn.end(); });
         std::vector<QueueEntry> songs;
         for (const auto &song : std::exchange(drawn, {}))
@@ -312,6 +356,9 @@ DraftFit refit(const std::vector<Command> &commands, const ProjectSnapshot &curr
                 songs.push_back(*find(queue, song));
         for (std::size_t i = 0; i < places.size(); ++i)
             queue[places[i]] = std::move(songs[i]);
+        // The ones that were passed move too.
+        if (passed)
+            places.assign(std::ranges::find(free, places.front()), free.end());
         addDraw(fit.commands, queue, places);
     };
     for (auto command : commands)

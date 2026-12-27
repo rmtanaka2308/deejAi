@@ -2677,6 +2677,11 @@ std::vector<Command> Room::shuffleDraft(const ProjectSnapshot &draft, bool on)
     return draft.queueShuffle == on ? std::vector<Command>{} : switchShuffle(draft, held(), on, impl_->draws());
 }
 
+QueueEdit Room::drawPlace(const ProjectSnapshot &draft, QueueEdit edit)
+{
+    return draft.queueShuffle ? inDrawnPlace(draft, held(), std::move(edit), impl_->draws()) : edit;
+}
+
 HistoryDecision Room::review(const ProjectSnapshot &, const ProjectSnapshot &proposed) const
 {
     return impl_->review(proposed);
