@@ -22,6 +22,7 @@ if(BUILD_TESTING)
         StorageTests.cpp
         CrashRecoveryTests.cpp
         ProjectInUseTests.cpp
+        QueueReplacesTests.cpp
         RecoveryBaseTests.cpp
         RegressionTests.cpp
         SessionFolderTests.cpp

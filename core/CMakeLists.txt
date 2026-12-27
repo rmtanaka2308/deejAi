@@ -24,6 +24,7 @@ if(BUILD_TESTING)
         DraftConflictsTests.cpp
         DraftTests.cpp
         QueueTests.cpp
+        QueueReplacesTests.cpp
         JobManagerTests.cpp)
     target_link_libraries(core_tests PRIVATE core deejai_juce_events_headless Catch2::Catch2WithMain)
     target_compile_definitions(core_tests PRIVATE EXPECTED_VERSION="${PROJECT_VERSION}")

@@ -539,7 +539,8 @@
       "properties": {
         "kind": { "const": "add_to_queue" },
         "id": { "type": "string", "description": "New id: a lowercase UUID that the project does not have yet." },
-        "fileName": { "type": "string", "description": "Name of the file, without any folder." }
+        "fileName": { "type": "string", "description": "Name of the file, without any folder." },
+        "replacesEntryId": { "type": "string", "description": "Id of the queue entry that this one replaces, when a song that already played goes back to the queue. Each entry is replaced once at most." }
       },
       "required": ["kind", "id", "fileName"],
       "additionalProperties": false
@@ -1621,7 +1622,8 @@
         "fixed": { "type": "boolean", "description": "Whether the person chose this place, so automatic ordering leaves the song there." },
         "mediaId": { "type": "string", "description": "Id of the media of the song. Absent until the file is read." },
         "clipId": { "type": "string", "description": "Id of the clip that plays the song. Absent while it is not in the mix." },
-        "chosenTransition": { "$ref": "#/$defs/ChosenTransition", "description": "How this song comes in. Absent while the app chooses." }
+        "chosenTransition": { "$ref": "#/$defs/ChosenTransition", "description": "How this song comes in. Absent while the app chooses." },
+        "replacesEntryId": { "type": "string", "description": "Id of the entry that already played and that this one put back in the queue. Absent in the others, and when that entry left the queue." }
       },
       "required": ["id", "fileName", "fixed"],
       "additionalProperties": false

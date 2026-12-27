@@ -431,6 +431,8 @@ export type AddToQueueCommand = {
   id: string
   /** Name of the file, without any folder. */
   fileName: string
+  /** Id of the queue entry that this one replaces, when a song that already played goes back to the queue. Each entry is replaced once at most. */
+  replacesEntryId?: string
 }
 
 /** Moves a song to another place in the queue. */
@@ -1132,6 +1134,8 @@ export type QueueEntry = {
   clipId?: string
   /** How this song comes in. Absent while the app chooses. */
   chosenTransition?: ChosenTransition
+  /** Id of the entry that already played and that this one put back in the queue. Absent in the others, and when that entry left the queue. */
+  replacesEntryId?: string
 }
 
 /** The whole project. */

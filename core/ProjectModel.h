@@ -201,6 +201,10 @@ struct QueueEntry
     std::optional<Id> clipId{};
     // How this song comes in. Absent while the app chooses.
     std::optional<ChosenTransition> chosenTransition{};
+    // The entry that already played and that the person put back in the queue as this one (#285). The old one stays,
+    // because the mix has what was heard, and the screen no longer shows it among the songs that played. Always another
+    // entry, and each one is replaced by one at most.
+    std::optional<Id> replacesEntryId{};
 
     bool operator==(const QueueEntry &) const = default;
 };
