@@ -93,7 +93,7 @@ struct PlaybackEngine::Impl
     Id project;
     Tempo tempo;
     bool rebuild = false;
-    // The graph that plays may still be the one from before the last edit.
+    // The graph that plays may still be the one from before the last edit. Stays on until closeUnused().
     bool isGraphLate = false;
     std::optional<std::vector<MediaItem>> media;
     std::map<Id, Source> sources;

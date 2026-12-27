@@ -431,6 +431,8 @@ export type AddToQueueCommand = {
   id: string
   /** Name of the file, without any folder. */
   fileName: string
+  /** Id of the queue entry that this one replaces, when a song that already played goes back to the queue. Each entry is replaced once at most. */
+  replacesEntryId?: string
 }
 
 /** Moves a song to another place in the queue. */
@@ -763,8 +765,44 @@ export type RoomSetSuggestions = {
   on: boolean
 }
 
+/** Opens `editor` for the transition into a song of the queue, in the place of the one that was open. */
+export type RoomEditTransition = {
+  kind: "editTransition"
+  /** Id of the song that enters, as in `queue`. */
+  songId: string
+}
+
+/** Closes the editor and changes nothing. */
+export type RoomCancelTransition = {
+  kind: "cancelTransition"
+}
+
+/** The type and the duration that the person chose in the editor. */
+export type RoomChosenTransition = {
+  /** How one song gives way to the other. */
+  type: TransitionType
+  /** The `beats` of one of the durations offered, exactly as they came. 0 in a `cut`. */
+  beats: number
+}
+
+/** Changes the transition of the open editor, as one undo step, and closes it. Fails when that editor is no longer open or the duration no longer fits. */
+export type RoomApplyTransition = {
+  kind: "applyTransition"
+  /** Id of the editor, not of its song. */
+  editorId: string
+  /** What to use between the two songs. */
+  transition: RoomChosenTransition
+}
+
+/** Chooses whether the automatic order of the queue waits for the open editor. It belongs to this computer: the project and its undo stay the same. */
+export type RoomSetOrderWaits = {
+  kind: "setOrderWaits"
+  /** Whether the order waits. Without it, the editor closes when the order separates its two songs. */
+  on: boolean
+}
+
 /** What the person can do in the Sala, the mode that plays a queue of songs by itself. */
-export type RoomOperation = RoomPlay | RoomPause | RoomNext | RoomPrevious | RoomPlaySong | RoomAddSongs | RoomAddFolder | RoomAddDragged | RoomMoveSong | RoomRemoveSong | RoomRetryNotice | RoomDismissNotice | RoomAcceptSuggestion | RoomDismissSuggestion | RoomSetSuggestions
+export type RoomOperation = RoomPlay | RoomPause | RoomNext | RoomPrevious | RoomPlaySong | RoomAddSongs | RoomAddFolder | RoomAddDragged | RoomMoveSong | RoomRemoveSong | RoomRetryNotice | RoomDismissNotice | RoomAcceptSuggestion | RoomDismissSuggestion | RoomSetSuggestions | RoomEditTransition | RoomCancelTransition | RoomApplyTransition | RoomSetOrderWaits
 
 /** Does something in the Sala and answers with its new state. */
 export type RoomRequest = {
@@ -1096,6 +1134,8 @@ export type QueueEntry = {
   clipId?: string
   /** How this song comes in. Absent while the app chooses. */
   chosenTransition?: ChosenTransition
+  /** Id of the entry that already played and that this one put back in the queue. Absent in the others, and when that entry left the queue. */
+  replacesEntryId?: string
 }
 
 /** The whole project. */
@@ -1476,6 +1516,8 @@ export type RoomQueuedSong = {
   playBlocked?: string
   /** Present while its file is being read. */
   reading?: RoomSongReading
+  /** How the song before it leads into it. Absent while the app has not placed the two in the mix. */
+  transition?: RoomShownTransition
 }
 
 /** How much of a file was read, sent between two states of the Sala. */
@@ -1626,13 +1668,13 @@ export type RoomOutput = {
   muted: boolean
 }
 
-/** How the song that plays would give way to the suggested one. It is only for reading. */
-export type RoomSuggestedTransition = {
+/** How one song gives way to the next. */
+export type RoomShownTransition = {
   /** How one song gives way to the other. */
   type: TransitionType
-  /** How long both sound together, in beats of the song that plays. */
+  /** How long both sound together, in beats of the song that leaves. 0 in a `cut`. */
   beats: number
-  /** Length of the whole passage in seconds, rounded. */
+  /** Length of the whole passage in seconds, rounded. It is only for reading. */
   seconds: number
 }
 
@@ -1643,9 +1685,57 @@ export type RoomSuggestion = {
   /** The song, which is already in the queue. */
   song: RoomSong
   /** How the song that plays would give way to it. */
-  transition: RoomSuggestedTransition
+  transition: RoomShownTransition
   /** Why it fits, in Portuguese for the person. */
   reason: string
+}
+
+/** A duration that fits between the two songs of the editor. */
+export type RoomTransitionDuration = {
+  /** How long both sound together, in beats of the song that leaves. Send it back exactly as it came. */
+  beats: number
+  /** Length of the whole passage in seconds, rounded. It is only for reading. */
+  seconds: number
+}
+
+/** What one type of transition offers between the two songs of the editor. */
+export type RoomTransitionChoice = {
+  /** What fits now, from the shortest to the longest. Empty for a `cut` and for a blocked type. */
+  durations: Array<RoomTransitionDuration>
+  /** The `beats` of the duration that this type starts with. Absent only without durations. */
+  usual?: number
+  /** Why there is no longer or shorter one, in Portuguese for the person. */
+  reason?: string
+  /** Why this type cannot be used, in Portuguese for the person. Absent when it can. */
+  blocked?: string
+}
+
+/** What each type of transition offers. Always the four. */
+export type RoomTransitionChoices = {
+  /** The change at once, which has no duration. */
+  cut: RoomTransitionChoice
+  /** The short passage between distant tempos. */
+  fade: RoomTransitionChoice
+  /** The one that crosses the volumes. */
+  crossfade: RoomTransitionChoice
+  /** The one that also swaps the bass. */
+  bassSwap: RoomTransitionChoice
+}
+
+/** The transition between two songs in a row while the person changes it. */
+export type RoomTransitionEditor = {
+  /** Id of this opening, for `applyTransition`. It stays the same when what fits changes. */
+  id: string
+  /** Id of the song that enters, as in `queue`. */
+  songId: string
+  /** Name of the song that leaves. */
+  from: string
+  /** What plays if nobody changes anything. */
+  transition: RoomShownTransition
+  /** What fits between the two songs now. */
+  choices: RoomTransitionChoices
+  /** Whether the automatic order of the queue waits for this edit. The person chooses it for this computer. */
+  orderWaits: boolean
 }
 
 /** Everything that the screen of the Sala shows. The playback position is not here: read it with `readTransport`. */
@@ -1672,6 +1762,8 @@ export type RoomStatus = {
   suggestionsOn?: boolean
   /** The next song that the app proposes. Absent as soon as it no longer holds. */
   suggestion?: RoomSuggestion
+  /** The open editor of a transition. Absent as soon as its two songs are no longer one after the other, or the change between them starts. */
+  editor?: RoomTransitionEditor
 }
 
 /** What the person can do about a problem. `applyRest` puts in the project only what can still change. `switchAgent` opens the choice of agent. */

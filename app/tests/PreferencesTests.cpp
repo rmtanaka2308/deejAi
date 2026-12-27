@@ -1,5 +1,5 @@
-// Acceptance tests for what the app remembers: the volume (#284, RF-05 and RF-30) and the choices of the chat with the
-// AI (#77, RF-09 and RF-12).
+// Acceptance tests for what the app remembers: the volume (#284, RF-05 and RF-30), the choices of the chat with the
+// AI (#77, RF-09 and RF-12) and whether the queue waits for the transition editor (#29, RF-39).
 #include "CommandBus.h"
 #include "PlaybackSession.h"
 #include "Preferences.h"
@@ -251,6 +251,30 @@ TEST_CASE_METHOD(Folder, "A damaged choice of the chat is as none, and the rest 
         preferences.setChat({chat::Agent::Claude, true});
     }
     CHECK(said(Preferences(file).chat()) == said(chat::Preferences{chat::Agent::Claude, true}));
+}
+
+TEST_CASE_METHOD(Folder, "The queue waits for the open editor until the person says otherwise, also in the next run",
+                 "[preferences]")
+{
+    CHECK(Preferences(file).orderWaits());
+    CHECK_FALSE(root.exists());
+    {
+        Preferences preferences(file);
+        preferences.setVolumeDb(-12.5);
+        preferences.setOrderWaits(false);
+        CHECK_FALSE(preferences.orderWaits());
+    }
+    {
+        Preferences preferences(file);
+        CHECK_FALSE(preferences.orderWaits());
+        CHECK(preferences.volumeDb() == -12.5);
+        preferences.setOrderWaits(true);
+    }
+    CHECK(Preferences(file).orderWaits());
+    CHECK(Preferences(file).volumeDb() == -12.5);
+    // A damaged file is as a new installation.
+    write("<PROPERTIES><VALUE name=\"volumeDb\" val=\"-1");
+    CHECK(Preferences(file).orderWaits());
 }
 
 TEST_CASE_METHOD(Folder, "Each project that opens plays at the volume of the app from its first sample",

@@ -159,7 +159,7 @@ Command decode(const Json &c)
     if (kind == "remove_transition_info")
         return RemoveTransitionInfoCommand{c["transitionId"].str()};
     if (kind == "add_to_queue")
-        return AddToQueueCommand{c["id"].str(), c["fileName"].str()};
+        return AddToQueueCommand{c["id"].str(), c["fileName"].str(), optionalId(c, "replacesEntryId")};
     if (kind == "move_in_queue")
         return MoveInQueueCommand{c["entryId"].str(), optionalId(c, "afterId"),
                                   !c.has("fixed") || c["fixed"].boolean()};
@@ -481,6 +481,35 @@ bool dispatchAnalysis(const CommandBus &bus, SongAnalyses *analyses, const Json 
     response.emplace("analysis", encodeAnalysis(mediaId, analyses->read(mediaId, range)));
     return true;
 }
+Json encodeTransition(const room::ShownTransition &transition)
+{
+    return Object{
+        {"type", transitionTypeName(transition.type)}, {"beats", transition.beats}, {"seconds", transition.seconds}};
+}
+Json encodeEditor(const room::TransitionEditor &editor, bool orderWaits)
+{
+    Object choices;
+    for (const auto &[type, choice] : editor.choices)
+    {
+        Array durations;
+        for (const auto &[beats, seconds] : choice.durations)
+            durations.push_back(Object{{"beats", beats}, {"seconds", seconds}});
+        Object offered{{"durations", std::move(durations)}};
+        if (choice.usual)
+            offered.emplace("usual", *choice.usual);
+        if (choice.reason)
+            offered.emplace("reason", *choice.reason);
+        if (choice.blocked)
+            offered.emplace("blocked", *choice.blocked);
+        choices.emplace(transitionTypeName(type), std::move(offered));
+    }
+    return Object{{"id", editor.id},
+                  {"songId", editor.song},
+                  {"from", editor.from},
+                  {"transition", encodeTransition(editor.transition)},
+                  {"choices", std::move(choices)},
+                  {"orderWaits", orderWaits}};
+}
 Json encodeSong(const room::Song &song)
 {
     Object result{{"id", song.id}, {"name", song.name}};
@@ -562,6 +591,8 @@ Object roomObject(BridgeServices &services)
             song.emplace("playBlocked", *queued.playBlocked);
         if (queued.reading)
             song.emplace("reading", progress ? Object{{"progress", *progress}} : Object{});
+        if (queued.transition)
+            song.emplace("transition", encodeTransition(*queued.transition));
         queue.push_back(std::move(song));
     }
     for (const auto &notice : sent.notices)
@@ -610,13 +641,12 @@ Object roomObject(BridgeServices &services)
         result.emplace("automaticOrder", true);
     result.emplace("suggestionsOn", sent.suggestionsOn);
     if (const auto &suggestion = sent.suggestion)
-        result.emplace("suggestion",
-                       Object{{"id", suggestion->id},
-                              {"song", encodeSong(suggestion->song)},
-                              {"transition", Object{{"type", transitionTypeName(suggestion->transition.type)},
-                                                    {"beats", suggestion->transition.beats},
-                                                    {"seconds", suggestion->transition.seconds}}},
-                              {"reason", suggestion->reason}});
+        result.emplace("suggestion", Object{{"id", suggestion->id},
+                                            {"song", encodeSong(suggestion->song)},
+                                            {"transition", encodeTransition(suggestion->transition)},
+                                            {"reason", suggestion->reason}});
+    if (sent.editor)
+        result.emplace("editor", encodeEditor(*sent.editor, sent.orderWaitsForEditor));
     if (const auto &playback = sent.playback)
     {
         Object playing{{"state", transportState(playback->state)},
@@ -707,6 +737,20 @@ bool dispatchRoom(BridgeServices &services, const Json &request, Object &respons
             room.dismissSuggestion(action["suggestionId"].str());
         else if (kind == "setSuggestions")
             room.setSuggestions(action["on"].boolean());
+        else if (kind == "editTransition")
+            error = room.editTransition(action["songId"].str());
+        else if (kind == "cancelTransition")
+            room.cancelTransition();
+        else if (kind == "applyTransition")
+            error = room.applyTransition(action["editorId"].str(), decodeTransitionType(action["transition"]["type"]),
+                                         action["transition"]["beats"].number());
+        else if (kind == "setOrderWaits")
+        {
+            const bool on = action["on"].boolean();
+            room.setOrderWaits(on);
+            if (services.keepOrderWaits)
+                services.keepOrderWaits(on);
+        }
         else
             throw std::logic_error("Missing room handler");
         if (error)

@@ -44,7 +44,7 @@ const editing = {
   ...calm,
   editor: {
     songId: 'brisa', from: 'Maré', transition: { type: 'crossfade', beats: 16, seconds: 8 }, choices,
-    suggestion: {
+    orderWaits: true, suggestion: {
       id: 'transition', transition: { type: 'bassSwap', beats: 32, seconds: 16 },
       reason: 'Os ritmos combinam. Só os sons mais baixos mudam de uma vez.',
     },
@@ -54,7 +54,7 @@ const editing = {
 const rising: Transition = { type: 'fade', beats: 4, seconds: 3 }
 const editingFade = {
   ...editing, queue: [{ ...queued(brisa), transition: rising }, queued(lume), queued(pulso)],
-  editor: { ...editing.editor, transition: rising, suggestion: undefined },
+  editor: { ...editing.editor, transition: rising, suggestion: undefined, orderWaits: false },
 } satisfies RoomState
 const apart: TransitionChoice = { durations: [], blocked: 'As velocidades são distantes, e as batidas brigariam.' }
 

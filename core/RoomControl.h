@@ -192,8 +192,8 @@ struct State
     std::optional<Suggestion> suggestion{};
     // Absent as soon as its two songs are no longer one after the other, or the change between them starts.
     std::optional<TransitionEditor> editor{};
-    // While the editor is open, the app does not change the order of the queue. The person can turn that off until the
-    // app closes, and then the editor closes when the order separates its songs.
+    // While the editor is open, the app does not change the order of the queue. The person can turn that off, and
+    // then the editor closes when the order separates its songs.
     bool orderWaitsForEditor = true;
     bool operator==(const State &) const = default;
 };
@@ -242,5 +242,10 @@ class Control
     // No other one comes until the next song starts. Nothing happens with the id of an older one.
     virtual void dismissSuggestion(const Id &suggestion) = 0;
     virtual void setSuggestions(bool on) = 0;
+    // The transition into a song of the queue, changed by hand (RF-39, ADR 0013).
+    virtual std::optional<CommandError> editTransition(const Id &song) = 0;
+    virtual void cancelTransition() = 0;
+    virtual std::optional<CommandError> applyTransition(const Id &editor, TransitionType type, double beats) = 0;
+    virtual void setOrderWaits(bool on) = 0;
 };
 } // namespace deejai::room

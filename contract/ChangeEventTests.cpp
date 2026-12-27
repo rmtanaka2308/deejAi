@@ -324,7 +324,7 @@ struct Randomizer
         case 39:
         case 40:
         case 41:
-            return AddToQueueCommand{id, "a.mp3"};
+            return AddToQueueCommand{id, "a.mp3", below(3) == 0 ? std::optional(one(project.queue)) : std::nullopt};
         case 42:
         case 43:
         case 44: {

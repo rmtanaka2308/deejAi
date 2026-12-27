@@ -4,6 +4,7 @@ import type {
 } from '../contract.generated'
 import { missingNotice, seekWaits } from './rules'
 import { createRoomLevels } from './sound'
+import { editorChanged } from './texts'
 import type { Notice, Playback, RoomAction, RoomState } from './state'
 
 type Sound = Pick<TransportStatus, 'sample' | 'sampleRate'>
@@ -51,17 +52,21 @@ function parse(text: string): RoomStatus {
 }
 
 /** What the screen can ask today. The other actions belong to parts that it still hides. */
-function toRequest(action: RoomAction): Request | undefined {
+function toRequest(action: RoomAction, editorId?: string): Request | undefined {
   // The project keeps this one, not the Sala.
   if (action.type === 'dismissNotice' && action.noticeId === missingNotice) return { op: 'dismissMissingSongs' }
   switch (action.type) {
     case 'undo': case 'redo': case 'newProject': case 'openProject': case 'saveProject': case 'saveProjectAs':
       return { op: action.type }
+    case 'applyTransition':
+      return editorId === undefined ? undefined
+        : { op: 'room', action: { kind: action.type, editorId, transition: action.transition } }
     case 'answerSaveQuestion': return { op: action.type, answer: action.answer }
     case 'answerProjectOffer': return { op: action.type, id: action.id, answer: action.answer }
     case 'play': case 'pause': case 'next': case 'previous': case 'playSong': case 'addSongs': case 'addFolder': case 'addDragged':
     case 'moveSong': case 'removeSong': case 'retryNotice': case 'dismissNotice':
-    case 'acceptSuggestion': case 'dismissSuggestion': case 'setSuggestions': {
+    case 'acceptSuggestion': case 'dismissSuggestion': case 'setSuggestions':
+    case 'editTransition': case 'cancelTransition': case 'setOrderWaits': {
       const { type, ...rest } = action
       return { op: 'room', action: { kind: type, ...rest } as RoomOperation }
     }
@@ -92,13 +97,13 @@ export function createRoom(transport: Transport) {
   /** The volume that the person chose last, until the engine answers about it. A drag chooses many. */
   let volume: RoomState['output']
   let sendingVolume = false
-  /** The suggestion that the person answered, until the engine does. A second answer would be refused for nothing. */
+  /** The suggestion or the editor that the person answered, until the engine does. A second answer would be refused for nothing. */
   let answering: string | undefined
 
   function draw() {
     if (!active || !status && !refusal) return
     const {
-      project, blocked, playback, played, queue, notices, automaticOrder, suggestionsOn, suggestion, output,
+      project, blocked, playback, played, queue, notices, automaticOrder, suggestionsOn, suggestion, editor, output,
     }: Omit<RoomStatus, 'revision'> = status ?? { blocked: {}, queue: [], notices: [] }
     const next: RoomState = { blocked, queue, notices: refusal ? [...notices, refusal] : notices }
     if (project) next.project = project
@@ -107,6 +112,7 @@ export function createRoom(transport: Transport) {
     if (automaticOrder) next.automaticOrder = true
     if (suggestionsOn !== undefined) next.suggestionsOn = suggestionsOn
     if (suggestion) next.suggestion = suggestion
+    if (editor) next.editor = editor
     if (output) next.output = volume ?? output
     if (drags) next.dropping = true
     const last = state
@@ -243,9 +249,12 @@ export function createRoom(transport: Transport) {
       draw()
       return
     }
-    const request = toRequest(action)
+    // What was chosen for one song never goes to the editor of another.
+    const editorId = action.type === 'applyTransition' && status?.editor?.songId === action.songId ? status.editor.id : undefined
+    if (action.type === 'applyTransition' && editorId === undefined) return refuse('InvalidTarget', editorChanged)
+    const request = toRequest(action, editorId)
     if (!request) return
-    const answer = action.type === 'acceptSuggestion' || action.type === 'dismissSuggestion' ? action.suggestionId : undefined
+    const answer = action.type === 'acceptSuggestion' || action.type === 'dismissSuggestion' ? action.suggestionId : editorId
     if (answer !== undefined) {
       if (answer === answering) return
       answering = answer

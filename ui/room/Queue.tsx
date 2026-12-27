@@ -119,7 +119,7 @@ export const Queue = memo(function Queue({
       <h3 className="title">{[suggestion.song.name, suggestion.song.artist].filter(Boolean).join(' · ')}</h3>
       {suggestion.reason} {longTransition(suggestion.transition)}. {transitions[suggestion.transition.type].help}
     </Suggestion>}
-    {editor && edited && <Editor key={editor.songId} editor={editor} song={edited} act={act} say={say} />}
+    {editor && edited && <Editor key={editor.id ?? editor.songId} editor={editor} song={edited} automaticOrder={automaticOrder} act={act} say={say} />}
     {!queue.length && <p className="soft">A fila está vazia. Adicione músicas para a mixagem continuar.</p>}
     <div className="songs" ref={list}>
       <ol onContextMenu={event => {

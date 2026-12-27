@@ -95,6 +95,9 @@ std::optional<std::string> nameIn(const ProjectSnapshot &project, ConflictKind k
 // The ids that a command names, for when it is refused. Without the master, which is always there.
 std::vector<Id> idsIn(const Command &command)
 {
+    // The new entry of a song that goes back to the queue is only in the draft. What the person knows is the old one.
+    if (const auto *addition = std::get_if<AddToQueueCommand>(&command); addition && addition->replacesEntryId)
+        return {*addition->replacesEntryId};
     std::vector<Id> ids;
     const auto add = [&](const std::optional<Id> &id) {
         if (id && *id != kMaster)
@@ -317,14 +320,21 @@ class Comparison
         using Link = std::optional<Id>;
         // compare() keeps references to the fields.
         static const std::optional<ChosenTransition> kNoChoice;
-        compare<std::string, bool, Link, Link, std::optional<ChosenTransition>>(
+        static const Link kNoEntry;
+        compare<std::string, bool, Link, Link, std::optional<ChosenTransition>, Link>(
             ConflictKind::QueueEntry, [&](const auto &project, auto found) {
                 for (const auto &entry : project.queue)
                 {
                     const auto &linked = isLinkedByApp(entry) ? *find(origin_.queue, entry.id) : entry;
-                    const bool hasLostChoice = &project == &origin_ && isChoiceGoneOnBothSides(entry);
+                    // Whoever points to a song loses that when it leaves (ADRs 0013 and 0014), so when both sides took
+                    // the song out, the loss is an edit of neither. When the AI kept it, the loss still counts.
+                    const bool isOrigin = &project == &origin_;
+                    const auto &choice = entry.chosenTransition;
+                    const bool hasLostChoice = isOrigin && choice && isGoneOnBothSides(choice->previousEntryId);
+                    const bool hasLostReplaced =
+                        isOrigin && entry.replacesEntryId && isGoneOnBothSides(*entry.replacesEntryId);
                     found({entry.id}, entry.fileName, entry.fixed, linked.mediaId, linked.clipId,
-                          hasLostChoice ? kNoChoice : entry.chosenTransition);
+                          hasLostChoice ? kNoChoice : choice, hasLostReplaced ? kNoEntry : entry.replacesEntryId);
                 }
             });
     }
@@ -344,12 +354,9 @@ class Comparison
                (ai == nullptr || sameLink(*ai, *before)) && (!before->mediaId || before->mediaId == now->mediaId);
     }
 
-    // Whether the song that the choice of the origin was made for left the queue on both sides. The choice left with it
-    // (ADR 0013), so losing it is an edit of neither side. When the AI kept that song, the loss still counts.
-    bool isChoiceGoneOnBothSides(const QueueEntry &entry) const
+    bool isGoneOnBothSides(const Id &entryId) const
     {
-        return entry.chosenTransition && find(current_.queue, entry.chosenTransition->previousEntryId) == nullptr &&
-               find(draft_.queue, entry.chosenTransition->previousEntryId) == nullptr;
+        return find(current_.queue, entryId) == nullptr && find(draft_.queue, entryId) == nullptr;
     }
 
     // Every command was valid in the draft, so something that the person did is in the way of this one. The best answer

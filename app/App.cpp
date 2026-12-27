@@ -150,6 +150,7 @@ void App::initialise(const juce::String &)
         preferences->setVolumeDb(volume.volumeDb);
         preferences->setMuted(volume.muted);
     };
+    services.keepOrderWaits = [this](bool on) { preferences->setOrderWaits(on); };
     startChat();
     startProject();
     if (room != nullptr)
@@ -257,6 +258,7 @@ void App::shutdown()
     services.chooseSongs = nullptr;
     services.outputVolume = nullptr;
     services.setOutputVolume = nullptr;
+    services.keepOrderWaits = nullptr;
     services.project = nullptr;
     services.jobs = nullptr;
     // An answer from a picker that is still closing finds no session.
@@ -582,6 +584,7 @@ void App::startRoom()
                 work();
             });
         }});
+    room->setOrderWaits(preferences->orderWaits());
     services.room = room.get();
     services.reviewHistory = [this](const ProjectSnapshot &current, const ProjectSnapshot &proposed) {
         return room->review(current, proposed);

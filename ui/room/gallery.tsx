@@ -70,8 +70,9 @@ function look(state: RoomState, action: RoomAction): Partial<RoomState> | undefi
       const place = queue.findIndex(s => s.id === action.songId)
       const { transition } = queue[place]
       return transition && { editor: { songId: action.songId, from: queue[place - 1]?.name ?? playback?.song.name ?? '', transition,
-        choices, suggestion: transition.type === 'bassSwap' ? undefined : offered } }
+        choices, orderWaits: true, suggestion: transition.type === 'bassSwap' ? undefined : offered } }
     }
+    case 'setOrderWaits': return { editor: editor && { ...editor, orderWaits: action.on } }
     case 'dismissSuggestion': {
       if (editor) return { editor: { ...editor, suggestion: undefined } }
       const text = `Sugestão dispensada. ${queue[0].name} continua em primeiro.`
