@@ -116,6 +116,7 @@ Na curta, a saída leva 3 batidas, e não 2,5, para a próxima ainda entrar em c
 Uma mixagem salva não muda sozinha, porque tudo o que ela usa para tocar está no projeto. Análise nova ou correção à mão só vale para a próxima montagem. Sem o cache da análise, a mixagem toca, e só mudar uma transição espera a música ser analisada de novo.
 
 - **Nota de 25/12/2026 (#70):** a Sala também não refaz a mixagem reaberta quando as análises terminam. As trocas ficam como foram salvas, também as de “Próxima” e os cortes, e o projeto não aparece como alterado. Ela só monta de novo a partir do ponto em que a fila muda ou em que a pessoa pede outra troca. A exceção é a próxima música cujo arquivo na outra velocidade não ficou pronto a tempo: ela entra sem ele, para não haver silêncio.
+  - **Precisão de 27/12/2026 (#320):** nesse caso, a próxima entra no mesmo ponto em que a troca salva começava, na velocidade original e com a troca curta de 3 segundos. Um corte continua corte. Se a pessoa voltar para antes desse ponto e o arquivo já estiver pronto, a mixagem volta a ser a que foi salva.
 
 ### 5. Mudar enquanto toca
 - **Preparo:** as duas próximas músicas são esticadas antes. Uma troca passa a nova para a frente.
