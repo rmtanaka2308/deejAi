@@ -14,6 +14,7 @@ add_library(deejai_media STATIC
     LogMel.cpp
     Loudness.cpp
     ImportJob.cpp
+    Mashup.cpp
     PlatformFile.cpp
     Sha256.cpp
     StemCache.cpp
@@ -53,6 +54,7 @@ if(BUILD_TESTING)
         tests/BeatComparison.cpp
         tests/TestFixtures.cpp
         tests/ImportJobTests.cpp
+        tests/MashupTests.cpp
         tests/MediaImporterTests.cpp
         tests/MediaRobustnessTests.cpp
         tests/StemTests.cpp
@@ -101,9 +103,11 @@ if(BUILD_TESTING)
     add_test(NAME media.stretchCache COMMAND media_tests "[stretchCache]")
     add_test(NAME media.stretchJobs COMMAND media_tests "[stretchJobs]")
     add_test(NAME media.stems COMMAND media_tests "[stems]")
+    add_test(NAME media.mashup COMMAND media_tests "[mashup]")
     # Each in a process of its own, so memory freed by other tests cannot hide what this one uses.
     add_test(NAME media.stretchMemory COMMAND media_tests "[stretchMemory]")
     add_test(NAME media.stretchPitchMemory COMMAND media_tests "[stretchPitchMemory]")
+    add_test(NAME media.mashupMemory COMMAND media_tests "[mashupMemory]")
     add_test(NAME media.formats COMMAND media_tests "[formats]")
     add_test(NAME media.errors COMMAND media_tests "[errors]")
     add_test(NAME media.robustness COMMAND media_tests "[robustness]")

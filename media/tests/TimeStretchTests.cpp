@@ -30,10 +30,6 @@
 #define WIN32_LEAN_AND_MEAN
 #endif
 #include <windows.h>
-
-#include <psapi.h>
-#else
-#include <unistd.h>
 #endif
 
 namespace
@@ -145,47 +141,6 @@ struct BeatSong
     }
 };
 
-struct Onset
-{
-    double frame = 0; // where the burst rises through half its peak
-    double peak = 0;
-};
-
-// Level of one frequency over a sliding 0.5 ms window, the same meter as the F1-14 report.
-Onset findOnset(const std::vector<float> &stereo, int channel, double expected, double hz, int rate)
-{
-    const int window = rate / 2000;
-    const auto total = static_cast<std::int64_t>(stereo.size() / 2);
-    const auto first = std::llround(expected - 0.03 * rate);
-    const int length = static_cast<int>(0.06 * rate);
-    std::vector<double> level(static_cast<std::size_t>(length));
-    std::vector<std::array<double, 2>> products(static_cast<std::size_t>(length));
-    double inPhase = 0;
-    double quadrature = 0;
-    for (int k = 0; k < length; ++k)
-    {
-        const auto frame = first + k;
-        const double x = frame >= 0 && frame < total ? stereo[static_cast<std::size_t>(frame * 2 + channel)] : 0.0;
-        auto &product = products[static_cast<std::size_t>(k)];
-        product = {x * std::cos(tau * hz * k / rate), x * std::sin(tau * hz * k / rate)};
-        inPhase += product[0];
-        quadrature += product[1];
-        if (k >= window)
-        {
-            inPhase -= products[static_cast<std::size_t>(k - window)][0];
-            quadrature -= products[static_cast<std::size_t>(k - window)][1];
-        }
-        level[static_cast<std::size_t>(std::max(0, k - window / 2))] = 2.0 / window * std::hypot(inPhase, quadrature);
-    }
-    const auto top = std::max_element(level.begin(), level.end());
-    auto at = static_cast<std::size_t>(top - level.begin());
-    while (at > 0 && level[at] > 0.5 * *top)
-        --at;
-    const double rise = level[at + 1] - level[at];
-    const double fraction = rise > 0 ? (0.5 * *top - level[at]) / rise : 0.0;
-    return {static_cast<double>(first) + static_cast<double>(at) + fraction, *top};
-}
-
 // Equal temperament: twelve semitones double the frequency.
 double pitchFactor(int semitones)
 {
@@ -291,22 +246,6 @@ std::vector<char> readBytes(const std::filesystem::path &path)
 std::ptrdiff_t entriesIn(const std::filesystem::path &directory)
 {
     return std::distance(std::filesystem::directory_iterator(directory), std::filesystem::directory_iterator());
-}
-
-// Memory in use now. The peak since the process started would also count the fixtures.
-std::int64_t residentBytes()
-{
-#if defined(_WIN32)
-    PROCESS_MEMORY_COUNTERS counters{};
-    ::GetProcessMemoryInfo(::GetCurrentProcess(), &counters, sizeof(counters));
-    return static_cast<std::int64_t>(counters.WorkingSetSize);
-#else
-    std::ifstream in("/proc/self/statm");
-    std::int64_t pages = 0;
-    std::int64_t resident = 0;
-    in >> pages >> resident;
-    return resident * ::sysconf(_SC_PAGESIZE);
-#endif
 }
 
 // Minutes of stereo written as a stream, so that the file itself never counts in the memory measured.
