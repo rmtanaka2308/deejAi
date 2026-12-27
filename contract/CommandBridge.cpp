@@ -818,6 +818,67 @@ const char *problemAction(chat::Problem::Action action)
     }
     throw std::logic_error("Unmapped problem action");
 }
+const char *problemCode(chat::Problem::Code code)
+{
+    using Code = chat::Problem::Code;
+    switch (code)
+    {
+    case Code::AgentNotInstalled:
+        return "agent_not_installed";
+    case Code::AgentNotReleased:
+        return "agent_not_released";
+    case Code::AgentOutdated:
+        return "agent_outdated";
+    case Code::AgentNotResponding:
+        return "agent_not_responding";
+    case Code::WindowsCmdUnsupported:
+        return "windows_cmd_unsupported";
+    case Code::WindowsShellMissing:
+        return "windows_shell_missing";
+    case Code::NotLoggedIn:
+        return "not_logged_in";
+    case Code::AccountBlocked:
+        return "account_blocked";
+    case Code::UsageLimitReached:
+        return "usage_limit_reached";
+    case Code::OutOfCredit:
+        return "out_of_credit";
+    case Code::NoConnection:
+        return "no_connection";
+    case Code::ServiceUnavailable:
+        return "service_unavailable";
+    case Code::ConversationTooLong:
+        return "conversation_too_long";
+    case Code::IsolationRejected:
+        return "isolation_rejected";
+    case Code::IsolationBlocked:
+        return "isolation_blocked";
+    case Code::BridgeCrashed:
+        return "bridge_crashed";
+    case Code::BridgeNotContained:
+        return "bridge_not_contained";
+    case Code::BridgeNotOpened:
+        return "bridge_not_opened";
+    case Code::BridgeMissing:
+        return "bridge_missing";
+    case Code::ModelRefused:
+        return "model_refused";
+    case Code::AgentError:
+        return "agent_error";
+    }
+    throw std::logic_error("Unmapped cause of a problem");
+}
+const char *systemName(chat::System system)
+{
+    switch (system)
+    {
+    case chat::System::Windows:
+        return "windows";
+    case chat::System::Linux:
+        return "linux";
+    }
+    throw std::logic_error("Unmapped operating system");
+}
 constexpr std::array<std::pair<const char *, chat::Effort>, 5> efforts{{
     {"low", chat::Effort::Low},
     {"medium", chat::Effort::Medium},
@@ -883,6 +944,8 @@ Json encodeProblem(const chat::Problem &problem)
     for (const auto action : problem.actions)
         actions.push_back(problemAction(action));
     Object result{{"text", problem.text}, {"actions", std::move(actions)}};
+    if (problem.code)
+        result.emplace("code", problemCode(*problem.code));
     addText(result, "hint", problem.hint);
     addText(result, "resetsAt", problem.resetsAt);
     return result;
@@ -1007,6 +1070,8 @@ Json chatObject(const BridgeServices &services)
                   {"agents", std::move(agents)},
                   {"askFirst", state.askFirst},
                   {"turns", std::move(turns)}};
+    if (state.system)
+        result.emplace("system", systemName(*state.system));
     if (state.agent)
         result.emplace("agent", agentName(*state.agent));
     if (state.blocked)

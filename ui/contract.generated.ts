@@ -1853,8 +1853,16 @@ export type RoomStatus = {
 /** What the person can do about a problem. `applyRest` puts in the project only what can still change. `switchAgent` opens the choice of agent. `chooseModel` opens the choice of model, which has the default too. */
 export type ChatProblemAction = "sendAgain" | "applyRest" | "checkAgents" | "switchAgent" | "chooseModel" | "newConversation"
 
+/** What caused a problem with an agent or the bridge, from bridge/errors.ts. The screen chooses the right step from this, never from `text`. */
+export type ChatProblemCode = "agent_not_installed" | "agent_not_released" | "agent_outdated" | "agent_not_responding" | "windows_cmd_unsupported" | "windows_shell_missing" | "not_logged_in" | "account_blocked" | "usage_limit_reached" | "out_of_credit" | "no_connection" | "service_unavailable" | "conversation_too_long" | "isolation_rejected" | "isolation_blocked" | "bridge_crashed" | "bridge_not_contained" | "bridge_not_opened" | "bridge_missing" | "model_refused" | "agent_error"
+
+/** Operating system of this computer, so the setup guide shows the right commands and Terminal shortcut. */
+export type ChatSystem = "windows" | "linux"
+
 /** What went wrong and what the person can do about it. */
 export type ChatProblem = {
+  /** What caused it, when it came from an agent or the bridge. Absent for conflicts and other problems of the project, and for a cause that this version of the app does not know: then show only the texts. */
+  code?: ChatProblemCode
   /** What happened, in Portuguese. */
   text: string
   /** What to do, in Portuguese. Absent when there is nothing to say. */
@@ -1972,6 +1980,8 @@ export type ChatTurn = {
 export type ChatStatus = {
   /** Grows with each change of this state, also with each ChatText. It has nothing to do with the revision of the project. */
   revision: Index
+  /** Operating system of this computer, for the setup guide. Absent when the host did not say. */
+  system?: ChatSystem
   /** The agents that the app knows, always in the same order. */
   agents: Array<ChatAgent>
   /** Who gets the requests. Absent until the person chooses. */
