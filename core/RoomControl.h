@@ -165,6 +165,15 @@ struct TransitionEditor
         std::optional<std::string> reason, blocked;
         bool operator==(const Choice &) const = default;
     };
+    // What the app would choose between these two songs, when it differs from `transition` (RF-39).
+    struct Suggestion
+    {
+        // Of this suggestion, not of the editor. Lets the engine refuse one that no longer holds.
+        Id id;
+        ShownTransition transition;
+        std::string reason;
+        bool operator==(const Suggestion &) const = default;
+    };
     // Of this opening, and so of these two songs. It stays the same when what fits between them changes.
     Id id;
     // The one that enters.
@@ -175,6 +184,8 @@ struct TransitionEditor
     ShownTransition transition;
     // Always the four types.
     std::map<TransitionType, Choice> choices;
+    // Absent when it would be the same as `transition`, when dismissed, or when suggestions are off.
+    std::optional<Suggestion> suggestion{};
     bool operator==(const TransitionEditor &) const = default;
 };
 

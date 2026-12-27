@@ -424,6 +424,47 @@ TEST_CASE("The page knows the transition of each song and all that the open edit
     CHECK_FALSE(read().has("editor"));
 }
 
+TEST_CASE("The page knows the suggestion inside the open editor, when there is one", "[room][editor][suggestions]")
+{
+    FakeRoom room;
+    Session session(&room);
+    room.current.automaticOrder = true;
+    room.current.queue = {{{"s2", "Brisa", {}, 232, {}}, true}};
+    room.current.queue[0].transition = {TransitionType::Cut, 0, 0};
+    room.current.editor = openEditor();
+    room.current.editor->transition = {TransitionType::Cut, 0, 0};
+    const auto read = [&] {
+        auto now = parse(encodeRoom(session.services));
+        validate(now, definitions()["RoomStatus"]);
+        return now;
+    };
+    const auto before = read();
+    CHECK_FALSE(before["editor"].has("suggestion"));
+
+    room.current.editor->suggestion = {"ts1",
+                                       {TransitionType::Fade, 4, 3},
+                                       "As velocidades são distantes. A atual some enquanto a próxima vem subindo."};
+    const auto event = read();
+    CHECK(event["revision"].number() > before["revision"].number());
+    // ui/room/connection.test.ts reads the same text.
+    const std::string expected =
+        R"({"automaticOrder":true,"blocked":{},"editor":{"choices":{"bassSwap":{"blocked":"As velocidades são distantes, e as batidas brigariam.","durations":[]},)"
+        R"("crossfade":{"blocked":"As velocidades são distantes, e as batidas brigariam.","durations":[]},"cut":{"durations":[]},)"
+        R"("fade":{"durations":[{"beats":2,"seconds":2},{"beats":4,"seconds":3}],"reason":"Já não dá tempo para uma troca mais longa.","usual":4}},)"
+        R"("from":"Maré","id":"e1","orderWaits":true,"songId":"s2",)"
+        R"("suggestion":{"id":"ts1","reason":"As velocidades são distantes. A atual some enquanto a próxima vem subindo.","transition":{"beats":4,"seconds":3,"type":"fade"}},)"
+        R"("transition":{"beats":0,"seconds":0,"type":"cut"}},"notices":[],)"
+        R"("queue":[{"id":"s2","name":"Brisa","ready":true,"seconds":232,"transition":{"beats":0,"seconds":0,"type":"cut"}}],"suggestionsOn":true})";
+    CHECK(withoutRevision(event) == expected);
+    CHECK(withoutRevision(session.ask(readRoom)["room"]) == expected);
+    CHECK(read()["revision"].number() == event["revision"].number());
+
+    room.current.editor->suggestion.reset();
+    const auto gone = read();
+    CHECK(gone["revision"].number() > event["revision"].number());
+    CHECK_FALSE(gone["editor"].has("suggestion"));
+}
+
 TEST_CASE("What the person does in the editor reaches the Sala once, with the beats exactly as they were offered",
           "[room][editor]")
 {

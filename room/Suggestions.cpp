@@ -39,6 +39,7 @@ void Suggestions::turn(bool on)
         return;
     question_.reset();
     proposal_.reset();
+    editor_.reset();
 }
 
 void Suggestions::answer(Question question, std::optional<Proposal> proposal)
@@ -57,6 +58,11 @@ void Suggestions::dismiss(const Id &suggestion)
 {
     if (proposal_ && proposal_->id == suggestion)
         silent_ = proposal_->playing;
+    if (editor_ && editor_->suggestion.id == suggestion)
+    {
+        dismissedEditor_ = editor_->editorId;
+        editor_.reset();
+    }
 }
 
 void Suggestions::accept(const Proposal &proposal)
@@ -73,5 +79,41 @@ void Suggestions::look(const Id &playing, const std::vector<QueueEntry> &queue)
         return;
     silent_ = playing;
     accepted_.reset();
+}
+
+std::optional<TransitionEditor::Suggestion> Suggestions::editorSuggestion(
+    const Id &editorId, TransitionType best, const std::string &reason,
+    const std::map<TransitionType, TransitionEditor::Choice> &choices, const ShownTransition &there, bool hasChoice,
+    bool blocked)
+{
+    if (!on_ || !hasChoice || blocked || dismissedEditor_ == editorId)
+    {
+        editor_.reset();
+        return std::nullopt;
+    }
+    const auto found = choices.find(best);
+    if (found == choices.end() || found->second.blocked || !found->second.usual)
+    {
+        editor_.reset();
+        return std::nullopt;
+    }
+    const auto duration =
+        std::ranges::find(found->second.durations, *found->second.usual, &TransitionEditor::Choice::Duration::beats);
+    if (duration == found->second.durations.end())
+    {
+        editor_.reset();
+        return std::nullopt;
+    }
+    const ShownTransition proposed{best, duration->beats, duration->seconds};
+    if (proposed == there)
+    {
+        editor_.reset();
+        return std::nullopt;
+    }
+    if (editor_ && editor_->editorId == editorId && editor_->suggestion.transition == proposed &&
+        editor_->suggestion.reason == reason)
+        return editor_->suggestion;
+    editor_ = EditorOffer{editorId, TransitionEditor::Suggestion{generateId(), proposed, reason}};
+    return editor_->suggestion;
 }
 } // namespace deejai::room

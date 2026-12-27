@@ -503,12 +503,17 @@ Json encodeEditor(const room::TransitionEditor &editor, bool orderWaits)
             offered.emplace("blocked", *choice.blocked);
         choices.emplace(transitionTypeName(type), std::move(offered));
     }
-    return Object{{"id", editor.id},
+    Object result{{"id", editor.id},
                   {"songId", editor.song},
                   {"from", editor.from},
                   {"transition", encodeTransition(editor.transition)},
                   {"choices", std::move(choices)},
                   {"orderWaits", orderWaits}};
+    if (const auto &suggestion = editor.suggestion)
+        result.emplace("suggestion", Object{{"id", suggestion->id},
+                                            {"transition", encodeTransition(suggestion->transition)},
+                                            {"reason", suggestion->reason}});
+    return result;
 }
 Json encodeSong(const room::Song &song)
 {
