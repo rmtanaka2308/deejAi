@@ -6,12 +6,14 @@
 //   --self-test-chat                       the same, with the tests of the chat with the AI
 //   --self-test-controls                   the same, with the tests of the icons and of the questions of the screen
 //   --self-test-order                      no page: the app orders the songs, saves, and opens the project again,
-//                                          also without the files of some songs
+//                                          also without the files of some songs, and without the model that separates
+//   --self-test-stems                      no page: the app separates songs, and changes projects and closes meanwhile
 //   --self-test-analysis <wav> <cache>     analyses a file without opening a window
 #include "App.h"
 #include "AudioAnalysis.h"
 #include "BeatAnalysis.h"
 #include "BinaryData.h"
+#include "CopySeparator.h"
 #include "PlatformFile.h"
 #include "ProjectSession.h"
 #include "TemporaryProfile.h"
@@ -98,7 +100,10 @@ class FalseAgent final : public deejai::agent::AgentLink
     }
     void models(deejai::agent::AgentKind, ModelsDone done) override
     {
-        later([done = std::move(done)] { done({}); });
+        using enum deejai::agent::Effort;
+        later([done = std::move(done)] {
+            done({{"opus", "Opus 5.6", {Low, High}, true, false}, {"sonnet", "Sonnet 5.6", {Low, High}, false, false}});
+        });
     }
     void start(deejai::agent::AgentKind, const deejai::agent::McpTarget &, Done done) override
     {
@@ -107,13 +112,17 @@ class FalseAgent final : public deejai::agent::AgentLink
             done({});
         });
     }
-    void prompt(const std::string &, const deejai::agent::ModelChoice &, Done done) override
+    void prompt(const std::string &, const deejai::agent::ModelChoice &choice, Done done) override
     {
         const auto answer = "Resposta " + std::to_string(++answers);
+        // The page only ever chooses the high one.
+        const auto rest = " do agente falso" +
+                          (choice.model.empty() ? "" : ", com " + choice.model + (choice.effort ? " e high" : "")) +
+                          ".";
         later([done = std::move(done)] { done({}); });
         later([this, answer] { tell(deejai::agent::TextDelta{answer}); });
-        later([this] { tell(deejai::agent::TextDelta{" do agente falso."}); });
-        later([this, answer] { tell(deejai::agent::TurnCompleted{answer + " do agente falso."}); });
+        later([this, rest] { tell(deejai::agent::TextDelta{rest}); });
+        later([this, answer, rest] { tell(deejai::agent::TurnCompleted{answer + rest}); });
     }
     void interrupt(Done done) override
     {
@@ -163,12 +172,13 @@ class SelfTest final : public deejai::App, private juce::Timer
         setApplicationReturnValue(1);
         const juce::StringArray parts{"--self-test",        "--self-test-player", "--self-test-change",
                                       "--self-test-editor", "--self-test-chat",   "--self-test-controls",
-                                      "--self-test-order"};
+                                      "--self-test-order",  "--self-test-stems"};
         if (words.size() != 1 || !parts.contains(words[0]))
         {
-            std::cerr << "Uso: --self-test[-player|-change|-editor|-chat|-controls|-order] ou --self-test-analysis "
-                         "<wav> <cache>"
-                      << std::endl;
+            std::cerr
+                << "Uso: --self-test[-player|-change|-editor|-chat|-controls|-order|-stems] ou --self-test-analysis "
+                   "<wav> <cache>"
+                << std::endl;
             quit();
             return;
         }
@@ -184,9 +194,9 @@ class SelfTest final : public deejai::App, private juce::Timer
         if (browser() == nullptr)
             return;
         trace.step("janela criada");
-        if (!testsOrder())
+        if (!hasNoPage())
             return;
-        nextStep = [this] { orders(); };
+        nextStep = [this] { testsStems() ? savesBeforeSeparating() : orders(); };
         orderClock.startTimer(20);
         ask(R"({"op":"room","action":{"kind":"addSongs"}})");
     }
@@ -209,6 +219,11 @@ class SelfTest final : public deejai::App, private juce::Timer
             (hasUnfinishedSong() || !opensAgain() || !savedProject.deleteRecursively() || !unsaved.deleteRecursively()))
         {
             std::cerr << "The app closed with files of the project still in use, or did not save it whole" << std::endl;
+            setApplicationReturnValue(1);
+        }
+        if (testsStems() && (separator->running || hasUnfinishedStems() || !savedProject.deleteRecursively()))
+        {
+            std::cerr << "The app closed with a separation still working" << std::endl;
             setApplicationReturnValue(1);
         }
         if (oldSong.exists())
@@ -239,7 +254,7 @@ class SelfTest final : public deejai::App, private juce::Timer
     {
         const auto options = App::browserOptions();
         // A blank page, because the one of the self-test would send its own commands.
-        if (testsOrder())
+        if (hasNoPage())
             return options.withResourceProvider(
                 [](const juce::String &) -> std::optional<juce::WebBrowserComponent::Resource> {
                     return std::nullopt;
@@ -270,6 +285,16 @@ class SelfTest final : public deejai::App, private juce::Timer
         return getCommandLineParameterArray()[0] == "--self-test-order";
     }
 
+    static bool testsStems()
+    {
+        return getCommandLineParameterArray()[0] == "--self-test-stems";
+    }
+
+    static bool hasNoPage()
+    {
+        return testsOrder() || testsStems();
+    }
+
     // What the page would send. An answer that is not what a person expects ends the test.
     void ask(const juce::String &request)
     {
@@ -281,7 +306,7 @@ class SelfTest final : public deejai::App, private juce::Timer
 
     void failOrder(const juce::String &what)
     {
-        std::cerr << "Order self-test failed: " << what << std::endl;
+        std::cerr << "Self-test failed: " << what << std::endl;
         orderClock.stopTimer();
         quit();
     }
@@ -380,9 +405,28 @@ class SelfTest final : public deejai::App, private juce::Timer
                 return;
         }
         trace.step("projeto aberto e analisado");
-        nextStep = [this, revision = bus().revision(), until = juce::Time::getMillisecondCounter() + 1500] {
-            staysAsSaved(revision, until);
-        };
+        separatesWithoutModel([this, revision = bus().revision()] {
+            nextStep = [this, revision, until = juce::Time::getMillisecondCounter() + 1500] {
+                staysAsSaved(revision, until);
+            };
+        });
+    }
+
+    // With the separator of the app itself, in a computer that does not have the model yet.
+    void separatesWithoutModel(std::function<void()> then)
+    {
+        const auto job = startSeparation(0);
+        waitsFor(job, "failed", [this, job, then = std::move(then)] {
+            const auto error = readJob(job)["error"];
+            if (error["code"].toString() != "JobUnavailable" ||
+                error["message"].toString() !=
+                    juce::String::fromUTF8(
+                        "A separação de voz e instrumentos ainda não está disponível neste computador."))
+                return failOrder("without the model, the person reads: " + juce::JSON::toString(error, true));
+            if (savedProject.getChildFile("stems").getNumberOfChildFiles(juce::File::findFilesAndDirectories) > 0)
+                return failOrder("a separation without the model left something in the project");
+            then();
+        });
     }
 
     // Long enough for many updates of the Sala.
@@ -544,6 +588,139 @@ class SelfTest final : public deejai::App, private juce::Timer
         };
     }
 
+    void savesBeforeSeparating()
+    {
+        if (songsOf(readRoom()) != "Calma Media Forte")
+            return;
+        ask(R"({"op":"saveProject"})");
+        nextStep = [this] {
+            if (!isSaved())
+                return;
+            trace.step("projeto salvo");
+            separator->hold = true;
+            separates(0, [this](const juce::String &job) { cancels(job); });
+        };
+    }
+
+    bool isSaved()
+    {
+        const auto project = readRoom()["project"];
+        return project.hasProperty("name") && !static_cast<bool>(project["unsaved"]) &&
+               !static_cast<bool>(project["saving"]);
+    }
+
+    juce::String startSeparation(int song)
+    {
+        juce::String job;
+        const auto start = juce::Time::getMillisecondCounterHiRes();
+        App::answer(R"({"op":"startJob","job":{"kind":"separate_stems","mediaId":")" +
+                        bus().snapshot().media[static_cast<std::size_t>(song)].id + R"("}})",
+                    [&](const juce::String &reply) {
+                        job = juce::JSON::parse(reply)["jobId"].toString();
+                        if (job.isEmpty())
+                            failOrder("the separation did not start: " + reply);
+                    });
+        if (juce::Time::getMillisecondCounterHiRes() - start > 100)
+            failOrder("the separation took too long to start");
+        return job;
+    }
+
+    juce::var readJob(const juce::String &id)
+    {
+        juce::var found;
+        App::answer(R"({"op":"listJobs"})", [&](const juce::String &reply) {
+            const auto list = juce::JSON::parse(reply)["jobs"];
+            for (const auto &job : *list.getArray())
+                if (job["id"].toString() == id)
+                    found = job;
+        });
+        return found;
+    }
+
+    // Starts a separation that stays halfway, and goes on from there.
+    void separates(int song, std::function<void(const juce::String &)> then)
+    {
+        nextStep = [this, job = startSeparation(song), then = std::move(then)] {
+            if (separator->running && static_cast<double>(readJob(job)["progress"]) > 0)
+                then(job);
+        };
+    }
+
+    void waitsFor(const juce::String &job, const char *state, std::function<void()> then)
+    {
+        nextStep = [this, job, state = juce::String(state), then = std::move(then)] {
+            const auto now = readJob(job);
+            if (now["state"].toString() == "queued" || now["state"].toString() == "running")
+                return;
+            if (now["state"].toString() != state)
+                return failOrder("the separation should be " + state + ": " + juce::JSON::toString(now, true));
+            trace.step("separacao: " + state);
+            then();
+        };
+    }
+
+    void cancels(const juce::String &job)
+    {
+        if (startSeparation(0) != job)
+            return failOrder("asking again started another separation");
+        const auto revision = bus().revision();
+        ask(R"({"op":"cancelJob","jobId":")" + job + R"("})");
+        waitsFor(job, "cancelled", [this, revision] {
+            separator->hold = false;
+            waitsFor(startSeparation(0), "done", [this, revision] {
+                if (stemFiles("*.flac") != 4 || hasUnfinishedStems())
+                    return failOrder("the project should have the four stems of one song");
+                if (bus().revision() != revision || !isSaved())
+                    return failOrder("separating changed the project");
+                separator->hold = true;
+                separates(1, [this](const juce::String &other) { leavesHalfway(other); });
+            });
+        });
+    }
+
+    void leavesHalfway(const juce::String &job)
+    {
+        ask(R"({"op":"newProject"})");
+        waitsFor(job, "cancelled", [this] {
+            nextStep = [this] {
+                if (readRoom()["project"].hasProperty("name"))
+                    return;
+                if (stemFiles("*.flac") != 4 || hasUnfinishedStems())
+                    return failOrder("the project that closed kept half a separation");
+                ask(R"({"op":"openProject"})");
+                nextStep = [this] { closesHalfway(); };
+            };
+        });
+    }
+
+    void closesHalfway()
+    {
+        if (!isSaved() || bus().snapshot().media.size() != 3)
+            return;
+        separator->hold = false;
+        waitsFor(startSeparation(0), "done", [this, runs = separator->runs.load()] {
+            if (separator->runs != runs)
+                return failOrder("the song was separated again after the project opened");
+            separator->hold = true;
+            separates(1, [this](const juce::String &) {
+                trace.step("fechando durante uma separacao");
+                orderClock.stopTimer();
+                setApplicationReturnValue(0);
+                systemRequestedQuit();
+            });
+        });
+    }
+
+    int stemFiles(const char *pattern) const
+    {
+        return savedProject.getChildFile("stems").findChildFiles(juce::File::findFiles, true, pattern).size();
+    }
+
+    bool hasUnfinishedStems() const
+    {
+        return savedProject.getChildFile("stems").getNumberOfChildFiles(juce::File::findDirectories, "*.tmp") > 0;
+    }
+
     void finish(const juce::var &result)
     {
         trace.step("resultado recebido", page());
@@ -689,6 +866,17 @@ class SelfTest final : public deejai::App, private juce::Timer
         return std::make_unique<FalseAgent>();
     }
 
+    std::shared_ptr<deejai::media::StemSeparator> createStemSeparator() override
+    {
+        return testsStems() ? separator : App::createStemSeparator();
+    }
+
+    // Never the one of the person who runs the test, who may have the model, and then a song would take minutes.
+    std::filesystem::path stemModelFolder() const override
+    {
+        return toPath(profile.folder.getChildFile("models").getFullPathName());
+    }
+
     // Never the one of the person who runs the test.
     juce::File preferencesFile() const override
     {
@@ -711,7 +899,7 @@ class SelfTest final : public deejai::App, private juce::Timer
     void chooseSongs(deejai::BridgeServices::SongSource,
                      std::function<void(std::optional<std::vector<std::string>>)> done) override
     {
-        if (testsOrder())
+        if (hasNoPage())
         {
             std::vector<std::string> songs;
             for (const auto &[name, level] :
@@ -793,7 +981,10 @@ class SelfTest final : public deejai::App, private juce::Timer
     // A change may only reach the page after the answer to the request that caused it.
     bool inRequest = false, synchronousChange = false;
     bool closedHalfway = false;
-    // Of --self-test-order.
+    // Of --self-test-stems.
+    const std::shared_ptr<deejai::media::test::CopySeparator> separator =
+        std::make_shared<deejai::media::test::CopySeparator>();
+    // Of the tests without a page.
     std::function<void()> nextStep;
     juce::TimedCallback orderClock{[this] {
         // A step may put the next one in its place.

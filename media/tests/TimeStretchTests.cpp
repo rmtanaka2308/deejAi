@@ -30,10 +30,6 @@
 #define WIN32_LEAN_AND_MEAN
 #endif
 #include <windows.h>
-
-#include <psapi.h>
-#else
-#include <unistd.h>
 #endif
 
 namespace
@@ -145,45 +141,10 @@ struct BeatSong
     }
 };
 
-struct Onset
+// Equal temperament: twelve semitones double the frequency.
+double pitchFactor(int semitones)
 {
-    double frame = 0; // where the burst rises through half its peak
-    double peak = 0;
-};
-
-// Level of one frequency over a sliding 0.5 ms window, the same meter as the F1-14 report.
-Onset findOnset(const std::vector<float> &stereo, int channel, double expected, double hz, int rate)
-{
-    const int window = rate / 2000;
-    const auto total = static_cast<std::int64_t>(stereo.size() / 2);
-    const auto first = std::llround(expected - 0.03 * rate);
-    const int length = static_cast<int>(0.06 * rate);
-    std::vector<double> level(static_cast<std::size_t>(length));
-    std::vector<std::array<double, 2>> products(static_cast<std::size_t>(length));
-    double inPhase = 0;
-    double quadrature = 0;
-    for (int k = 0; k < length; ++k)
-    {
-        const auto frame = first + k;
-        const double x = frame >= 0 && frame < total ? stereo[static_cast<std::size_t>(frame * 2 + channel)] : 0.0;
-        auto &product = products[static_cast<std::size_t>(k)];
-        product = {x * std::cos(tau * hz * k / rate), x * std::sin(tau * hz * k / rate)};
-        inPhase += product[0];
-        quadrature += product[1];
-        if (k >= window)
-        {
-            inPhase -= products[static_cast<std::size_t>(k - window)][0];
-            quadrature -= products[static_cast<std::size_t>(k - window)][1];
-        }
-        level[static_cast<std::size_t>(std::max(0, k - window / 2))] = 2.0 / window * std::hypot(inPhase, quadrature);
-    }
-    const auto top = std::max_element(level.begin(), level.end());
-    auto at = static_cast<std::size_t>(top - level.begin());
-    while (at > 0 && level[at] > 0.5 * *top)
-        --at;
-    const double rise = level[at + 1] - level[at];
-    const double fraction = rise > 0 ? (0.5 * *top - level[at]) / rise : 0.0;
-    return {static_cast<double>(first) + static_cast<double>(at) + fraction, *top};
+    return std::exp2(semitones / 12.0);
 }
 
 struct BeatReport
@@ -195,7 +156,7 @@ struct BeatReport
 };
 
 BeatReport measureBeats(const BeatSong &song, const std::vector<float> &source, const std::vector<float> &stretched,
-                        double ratio)
+                        double ratio, int semitones = 0)
 {
     BeatReport report;
     std::array<double, 2> sum{};
@@ -211,7 +172,7 @@ BeatReport measureBeats(const BeatSong &song, const std::vector<float> &source, 
             ++report.expected;
             // The burst takes a moment to rise. Measuring it in the source too cancels that delay.
             const auto original = findOnset(source, channel, start, hz, song.rate);
-            const auto moved = findOnset(stretched, channel, start / ratio, hz, song.rate);
+            const auto moved = findOnset(stretched, channel, start / ratio, hz * pitchFactor(semitones), song.rate);
             if (moved.peak < 0.25 * original.peak)
             {
                 ++report.missed;
@@ -287,22 +248,6 @@ std::ptrdiff_t entriesIn(const std::filesystem::path &directory)
     return std::distance(std::filesystem::directory_iterator(directory), std::filesystem::directory_iterator());
 }
 
-// Memory in use now. The peak since the process started would also count the fixtures.
-std::int64_t residentBytes()
-{
-#if defined(_WIN32)
-    PROCESS_MEMORY_COUNTERS counters{};
-    ::GetProcessMemoryInfo(::GetCurrentProcess(), &counters, sizeof(counters));
-    return static_cast<std::int64_t>(counters.WorkingSetSize);
-#else
-    std::ifstream in("/proc/self/statm");
-    std::int64_t pages = 0;
-    std::int64_t resident = 0;
-    in >> pages >> resident;
-    return resident * ::sysconf(_SC_PAGESIZE);
-#endif
-}
-
 // Minutes of stereo written as a stream, so that the file itself never counts in the memory measured.
 void writeLongTone(const std::filesystem::path &path, int minutes)
 {
@@ -314,13 +259,14 @@ void writeLongTone(const std::filesystem::path &path, int minutes)
 }
 
 StretchOptions stretchOptions(const std::filesystem::path &source, const std::filesystem::path &output, double ratio,
-                              int rate = 48000)
+                              int rate = 48000, int semitones = 0)
 {
     StretchOptions options;
     options.sourcePath = source;
     options.outputPath = output;
     options.speedRatio = ratio;
     options.projectSampleRate = rate;
+    options.pitchSemitones = semitones;
     return options;
 }
 } // namespace
@@ -584,6 +530,198 @@ TEST_CASE("A ratio of 1 copies the samples and a ratio out of range is refused",
     }
 }
 
+TEST_CASE("A tone moves by the semitones asked, at any speed", "[stretchPitch]")
+{
+    const auto semitones = GENERATE(-2, -1, 1, 2);
+    const auto ratio = GENERATE(1.0, 127.3 / 120, kMinSpeedRatio, kMaxSpeedRatio);
+    constexpr int rate = 48000; // The beats below are at 44100.
+    CAPTURE(semitones, ratio);
+    // A bass note on the left and a voice on the right. The bass is the hard one: the stretcher's own transposition is
+    // up to 1.4 Hz off, which is under 4 cents at 440 Hz and about 40 at 55 Hz.
+    const std::array<double, 2> hz{55, 440};
+    const std::int64_t frames = std::int64_t{6} * rate;
+    ScopedTempDir tmp("stretch_pitch_tone");
+    writeSong(tmp.path() / "in.wav", rate, 2, frames, [&](std::int64_t first, std::vector<float> &block) {
+        for (std::size_t i = 0; i < block.size(); ++i)
+            block[i] = static_cast<float>(
+                0.5 * std::sin(tau * hz[i % 2] * static_cast<double>(first + static_cast<std::int64_t>(i / 2)) / rate));
+    });
+    const auto result =
+        stretchWav(stretchOptions(tmp.path() / "in.wav", tmp.path() / "out.wav", ratio, rate, semitones));
+    REQUIRE(result.ok());
+    const auto wav = readWavWithJuce(tmp.path() / "out.wav");
+    REQUIRE(wav.numFrames == std::llround(static_cast<double>(frames) / ratio));
+    CHECK(result.info->durationSamples == wav.numFrames);
+
+    const std::int64_t edge = rate / 5;
+    for (int channel = 0; channel < 2; ++channel)
+    {
+        const double expected = hz[static_cast<std::size_t>(channel)] * pitchFactor(semitones);
+        const double measured =
+            estimateDominantFrequencyHz(wav.interleaved, 2, channel, rate, edge, wav.numFrames - 2 * edge);
+        const double cents = 1200 * std::log2(measured / expected);
+        CAPTURE(channel, expected, measured, cents);
+        // A semitone is 100 cents and trained ears start to notice about 5. Counting cycles over 3.6 s or more is
+        // wrong by far less than 1, so this limit is for the stretcher and not for the meter.
+        CHECK(std::abs(cents) < 2);
+
+        // The level holds within 5% in every 100 ms, so a gap of 10 ms fails. A window holds at least 4.9 cycles, and
+        // the part of a cycle left over changes its level by less than 1%.
+        const std::int64_t window = rate / 10;
+        double lowest = std::numeric_limits<double>::max();
+        double highest = 0;
+        for (std::int64_t at = edge; at + window <= wav.numFrames - edge; at += window)
+        {
+            const double level =
+                measureRmsAmplitude(wav.interleaved, 2, channel, at, window) / (0.5 / std::numbers::sqrt2);
+            lowest = std::min(lowest, level);
+            highest = std::max(highest, level);
+        }
+        CAPTURE(lowest, highest);
+        CHECK(lowest > 0.95);
+        CHECK(highest < 1.05);
+    }
+}
+
+TEST_CASE("Treble keeps its level when the pitch changes, and what passes the limit of the rate disappears",
+          "[stretchPitch]")
+{
+    const auto rate = GENERATE(44100, 48000);
+    const auto semitones = GENERATE(-2, 2);
+    CAPTURE(rate, semitones);
+    const std::int64_t frames = std::int64_t{4} * rate;
+    const std::int64_t edge = rate / 5;
+    ScopedTempDir tmp("stretch_pitch_treble");
+    const auto transpose = [&](double hz) {
+        const auto source = tmp.path() / (std::to_string(hz) + ".wav");
+        const auto output = tmp.path() / (std::to_string(hz) + "_out.wav");
+        writeSong(source, rate, 1, frames, [&](std::int64_t first, std::vector<float> &block) {
+            for (std::size_t i = 0; i < block.size(); ++i)
+                block[i] = static_cast<float>(
+                    0.5 * std::sin(tau * hz * static_cast<double>(first + static_cast<std::int64_t>(i)) / rate));
+        });
+        REQUIRE(stretchWav(stretchOptions(source, output, 1.0, rate, semitones)).ok());
+        return readWavWithJuce(output).interleaved;
+    };
+
+    // The same limits as for the bass and the voice above.
+    const auto treble = transpose(12000);
+    const double cents = 1200 * std::log2(estimateDominantFrequencyHz(treble, 1, 0, rate, edge, frames - 2 * edge) /
+                                          (12000 * pitchFactor(semitones)));
+    const double level = measureRmsAmplitude(treble, 1, 0, edge, frames - 2 * edge) / (0.5 / std::numbers::sqrt2);
+    CAPTURE(cents, level);
+    CHECK(std::abs(cents) < 2);
+    CHECK(level > 0.95);
+    CHECK(level < 1.05);
+
+    if (semitones < 0)
+        return;
+    // Moved up, these tones pass half the rate, where no file can hold them. Without a filter they would fold back as
+    // another note at full level, down to 19.4 kHz at a rate of 44100. The first one is 1% past the limit, where the
+    // filter has only just closed. Nothing else is in the file, so the peak is all that came back: 60 dB below the
+    // tone, the same limit as for the leak between left and right, is quieter than the noise of a CD player in a room.
+    for (const double hz : {0.505 * rate / pitchFactor(semitones), 0.4875 * rate})
+    {
+        const double back = measurePeakAmplitude(transpose(hz), 1, 0, edge, frames - 2 * edge);
+        CAPTURE(hz, back);
+        CHECK(back < 0.0005);
+    }
+}
+
+TEST_CASE("A song moved in pitch starts and ends at full volume, without a click", "[stretchPitch]")
+{
+    const auto semitones = GENERATE(-2, 2);
+    const auto ratio = GENERATE(1.0, 127.3 / 120);
+    CAPTURE(semitones, ratio);
+    constexpr int rate = 48000;
+    constexpr double hz = 440;
+    ScopedTempDir tmp("stretch_pitch_edges");
+    writeSamples(tmp.path() / "in.wav", rate, 1, generateSine(rate, 1, 3 * rate, hz));
+    REQUIRE(stretchWav(stretchOptions(tmp.path() / "in.wav", tmp.path() / "out.wav", ratio, rate, semitones)).ok());
+    const auto wav = readWavWithJuce(tmp.path() / "out.wav");
+    REQUIRE(wav.numFrames == std::llround(3 * rate / ratio));
+
+    const auto at = [&](std::int64_t frame) {
+        return static_cast<double>(wav.interleaved[static_cast<std::size_t>(frame)]);
+    };
+    const double full = measureRmsAmplitude(wav.interleaved, 1, 0, rate, rate);
+    const double twoCos = 2 * std::cos(tau * hz * pitchFactor(semitones) / rate);
+    // The same limits as when only the speed changes: 3 ms of silence in a window of 10 ms fail.
+    const std::int64_t window = rate / 100;
+    for (std::int64_t from = 0; from < rate / 10; from += window)
+    {
+        const double start = measureRmsAmplitude(wav.interleaved, 1, 0, from, window) / full;
+        const double end = measureRmsAmplitude(wav.interleaved, 1, 0, wav.numFrames - from - window, window) / full;
+        CAPTURE(from, start, end);
+        CHECK(std::min(start, end) > 0.85);
+        CHECK(std::max(start, end) < 1.5);
+    }
+    // Three neighbours of a clean sine cancel out, so what is left is a click. The cut of the source itself reaches a
+    // little further than the limit of 0.01 used in the middle of a song.
+    double click = 0;
+    for (std::int64_t frame = 1; frame + 1 < wav.numFrames; ++frame)
+        click = std::max(click, std::abs(at(frame + 1) - twoCos * at(frame) + at(frame - 1)));
+    CAPTURE(click);
+    CHECK(click < 0.02);
+}
+
+TEST_CASE("Beats stay within 1 ms and the length is exact when the pitch changes", "[stretchPitch]")
+{
+    struct Case
+    {
+        int semitones;
+        double ratio;
+        int rate = 44100;
+        double limitMs = 1.0;
+    };
+    // The last two are the worst of the whole range of speeds, where the stretcher works far from the original speed:
+    // up to 1.16 ms, measured in steps of 0.01. The app mixes by itself from 0.94 to 1.06, and there 1 ms holds.
+    const auto [semitones, ratio, rate, limitMs] =
+        GENERATE(Case{-2, 1.0}, Case{-1, 1.0}, Case{1, 1.0}, Case{2, 1.0}, Case{-2, 127.3 / 120}, Case{-1, 127.3 / 120},
+                 Case{1, 127.3 / 120}, Case{2, 127.3 / 120}, Case{-2, 1.2967, 48000, 1.25},
+                 Case{2, kMinSpeedRatio, 48000, 1.25});
+    CAPTURE(semitones, ratio, rate);
+    BeatSong song;
+    song.rate = rate;
+    // The whole 4 minutes, where a drift shows, only in Release.
+    if (!fullLength)
+    {
+        song.seconds = 40;
+        song.breakStart = 15;
+        song.breakEnd = 25;
+    }
+    const auto source = song.render();
+    ScopedTempDir tmp("stretch_pitch_beats");
+    writeSamples(tmp.path() / "in.wav", song.rate, 2, source);
+    REQUIRE(
+        stretchWav(stretchOptions(tmp.path() / "in.wav", tmp.path() / "out.wav", ratio, song.rate, semitones)).ok());
+    const auto wav = readWavWithJuce(tmp.path() / "out.wav");
+    REQUIRE(wav.numFrames == std::llround(static_cast<double>(song.frames()) / ratio));
+
+    // The same limits as when only the speed changes: 1 ms is the requirement, and 0.1 ms of drift is far above the
+    // noise of the meter and far below what rounding once per block would add up to.
+    const auto beats = measureBeats(song, source, wav.interleaved, ratio, semitones);
+    CAPTURE(beats.expected, beats.worstMs, beats.driftMs);
+    CHECK(beats.missed == 0);
+    CHECK(beats.worstMs < limitMs);
+    CHECK(std::abs(beats.driftMs) < 0.1);
+}
+
+TEST_CASE("A pitch out of range is refused and leaves nothing behind", "[stretchPitch]")
+{
+    const auto semitones = GENERATE(-3, 3, std::numeric_limits<int>::min(), std::numeric_limits<int>::max());
+    const auto ratio = GENERATE(1.0, 1.1);
+    CAPTURE(semitones, ratio);
+    ScopedTempDir tmp("stretch_pitch_range");
+    const auto source = tmp.path() / "in.wav";
+    writeSamples(source, 48000, 1, generateSine(48000, 1, 4800, 440));
+    const auto result = stretchWav(stretchOptions(source, tmp.path() / "out.wav", ratio, 48000, semitones));
+    REQUIRE(result.error);
+    CHECK(result.error->code == StretchErrorCode::PitchOutOfRange);
+    CHECK_FALSE(result.error->message.empty());
+    CHECK(entriesIn(tmp.path()) == 1);
+}
+
 TEST_CASE("Damaged samples become silence and do not spoil the rest of the song", "[stretch]")
 {
     const auto ratio = GENERATE(1.0, 127.3 / 120);
@@ -626,7 +764,9 @@ TEST_CASE("Damaged samples become silence and do not spoil the rest of the song"
 TEST_CASE("Cancelling at any point answers quickly and leaves nothing behind", "[stretch]")
 {
     const auto cancelAt = GENERATE(0.0, 0.01, 0.5, 1.0);
-    CAPTURE(cancelAt);
+    const auto semitones = GENERATE(0, 2);
+    const double ratio = semitones == 0 ? 128.0 / 120 : 1.0;
+    CAPTURE(cancelAt, semitones);
     ScopedTempDir tmp("stretch_cancel");
     ScopedTempDir out("stretch_cancel_out");
     writeSamples(tmp.path() / "in.wav", 48000, 2, generateSine(48000, 2, 30 * 48000, 440));
@@ -638,7 +778,7 @@ TEST_CASE("Cancelling at any point answers quickly and leaves nothing behind", "
     int progressSincePoll = 0;
     double lastProgress = 0;
     double longestStep = 0;
-    auto options = stretchOptions(tmp.path() / "in.wav", out.path() / "out.wav", 128.0 / 120);
+    auto options = stretchOptions(tmp.path() / "in.wav", out.path() / "out.wav", ratio, 48000, semitones);
     options.isCancelled = [&] {
         pollsAfterRequest += requested ? 1 : 0;
         progressSincePoll = 0;
@@ -660,10 +800,10 @@ TEST_CASE("Cancelling at any point answers quickly and leaves nothing behind", "
     CHECK(requested);
     CHECK(result.cancelled());
     // Speed is shown by the work done, because a clock fails for no reason on a busy machine: every step asks first,
-    // is at most 30 ms of a 28.125 s song, and none runs after the first yes.
+    // is at most 30 ms of a song of 30 s or 28.125 s, and none runs after the first yes.
     CHECK(progressAfterRequest == 0);
     CHECK(pollsAfterRequest == 1);
-    CHECK(longestStep < 0.0301 / 28.125);
+    CHECK(longestStep < 0.0301 / (30 / ratio));
     CHECK(elapsed.count() < 10); // only a safety net
     CHECK(entriesIn(out.path()) == 0);
 }
@@ -837,6 +977,39 @@ TEST_CASE("Long Unicode paths and RF64 sources work", "[stretch]")
     CHECK(readWavWithJuce(output).numFrames == 38400);
 }
 
+namespace
+{
+// Stretches a song and one twice as long, and checks how much memory each takes.
+void checkMemory(double ratio, int semitones)
+{
+    constexpr std::int64_t megabyte = 1024 * 1024;
+    ScopedTempDir tmp("stretch_memory");
+    const auto growth = [&](int minutes) {
+        const auto source = tmp.path() / (std::to_string(minutes) + ".wav");
+        const auto output = tmp.path() / (std::to_string(minutes) + "_out.wav");
+        writeLongTone(source, minutes);
+        const auto before = residentBytes();
+        std::int64_t peak = before;
+        auto options = stretchOptions(source, output, ratio, 48000, semitones);
+        options.isCancelled = [&] {
+            peak = std::max(peak, residentBytes());
+            return false;
+        };
+        const auto result = stretchWav(options);
+        REQUIRE(result.ok());
+        CHECK(result.info->durationSamples == std::llround(minutes * 60 * 48000 / ratio));
+        return peak - before;
+    };
+    const int minutes = fullLength ? 4 : 1;
+    const auto song = growth(minutes);
+    const auto twiceAsLong = growth(2 * minutes);
+    CAPTURE(minutes, song / 1024, twiceAsLong / 1024);
+    // Four minutes of stereo are 88 MB of samples, and F1-14 reached 561 MB with everything in memory.
+    CHECK(song < 8 * megabyte);
+    CHECK(twiceAsLong < song + 2 * megabyte);
+}
+} // namespace
+
 TEST_CASE("Memory does not grow with the length of the song", "[stretchMemory]")
 {
     constexpr std::int64_t megabyte = 1024 * 1024;
@@ -848,30 +1021,12 @@ TEST_CASE("Memory does not grow with the length of the song", "[stretchMemory]")
         REQUIRE(grown > 60 * megabyte); // the meter sees real memory
     }
 
-    ScopedTempDir tmp("stretch_memory");
-    const auto growth = [&](int minutes) {
-        const auto source = tmp.path() / (std::to_string(minutes) + ".wav");
-        const auto output = tmp.path() / (std::to_string(minutes) + "_out.wav");
-        writeLongTone(source, minutes);
-        const auto before = residentBytes();
-        std::int64_t peak = before;
-        auto options = stretchOptions(source, output, 128.0 / 120);
-        options.isCancelled = [&] {
-            peak = std::max(peak, residentBytes());
-            return false;
-        };
-        const auto result = stretchWav(options);
-        REQUIRE(result.ok());
-        CHECK(result.info->durationSamples == std::int64_t{minutes} * 60 * 45000);
-        return peak - before;
-    };
-    const int minutes = fullLength ? 4 : 1;
-    const auto song = growth(minutes);
-    const auto twiceAsLong = growth(2 * minutes);
-    CAPTURE(minutes, song / 1024, twiceAsLong / 1024);
-    // Four minutes of stereo are 88 MB of samples, and F1-14 reached 561 MB with everything in memory.
-    CHECK(song < 8 * megabyte);
-    CHECK(twiceAsLong < song + 2 * megabyte);
+    checkMemory(128.0 / 120, 0);
+}
+
+TEST_CASE("Changing the pitch does not use more memory for a longer song", "[stretchPitchMemory]")
+{
+    checkMemory(1.0, 2);
 }
 
 TEST_CASE("Making or checking a cached file does not use more memory for a longer song", "[stretchMemory]")
@@ -907,11 +1062,13 @@ TEST_CASE("Making or checking a cached file does not use more memory for a longe
 
 TEST_CASE("Four minutes of audio stretch in less than 15 seconds in Release", "[stretchPerformance]")
 {
+    const auto semitones = GENERATE(0, 2);
+    CAPTURE(semitones);
     ScopedTempDir tmp("stretch_speed");
     const auto source = tmp.path() / "in.wav";
     writeSamples(source, 48000, 2, BeatSong{}.render());
     const auto start = Clock::now();
-    const auto result = stretchWav(stretchOptions(source, tmp.path() / "out.wav", 128.0 / 120));
+    const auto result = stretchWav(stretchOptions(source, tmp.path() / "out.wav", 128.0 / 120, 48000, semitones));
     const std::chrono::duration<double> elapsed = Clock::now() - start;
     CAPTURE(elapsed.count());
     CHECK(result.ok());

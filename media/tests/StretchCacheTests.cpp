@@ -106,14 +106,15 @@ struct Folder
     }
 
     // What the cache must give for this song, made without it.
-    std::string expected(const fs::path &source) const
+    std::string expected(const fs::path &source, double speedRatio = speed, int semitones = 0) const
     {
         const auto output = temp.path() / "expected.wav";
         fs::remove(output);
         StretchOptions options;
         options.sourcePath = source;
         options.outputPath = output;
-        options.speedRatio = speed;
+        options.speedRatio = speedRatio;
+        options.pitchSemitones = semitones;
         if (!stretchWav(options).ok())
             throw std::runtime_error("expected: the stretch failed");
         return readFile(output);
@@ -186,6 +187,57 @@ TEST_CASE("A song is stretched once, and only the same audio at the same speed r
     REQUIRE(remade.file);
     CHECK_FALSE(remade.reused);
     CHECK((readFile(remade.file->path) == folder.expected(copy)));
+}
+
+TEST_CASE("Each pitch of a song has its own file, also at its own speed", "[stretchCache]")
+{
+    const Folder folder;
+    const auto song = folder.song("song.wav", 440);
+    std::set<fs::path> paths;
+    for (const double ratio : {1.0, speed})
+        for (const int semitones : {-2, -1, 0, 1, 2})
+        {
+            CAPTURE(ratio, semitones);
+            auto options = folder.request(song);
+            options.speedRatio = ratio;
+            options.pitchSemitones = semitones;
+            const auto made = prepareStretchedWav(options);
+            REQUIRE(made.file);
+            CHECK_FALSE(made.reused);
+            CHECK(paths.insert(made.file->path).second);
+            CHECK((readFile(made.file->path) == folder.expected(song, ratio, semitones)));
+            const auto again = prepareStretchedWav(options);
+            REQUIRE(again.file);
+            CHECK(again.reused);
+            CHECK(again.file->path == made.file->path);
+        }
+
+    const auto before = filesIn(folder.cache);
+    for (const int semitones : {-3, 3})
+    {
+        auto options = folder.request(song);
+        options.pitchSemitones = semitones;
+        const auto refused = prepareStretchedWav(options);
+        REQUIRE(refused.error);
+        CHECK(refused.error->code == StretchErrorCode::PitchOutOfRange);
+    }
+    CHECK(filesIn(folder.cache) == before);
+}
+
+TEST_CASE("Songs prepared before the pitch existed are still found", "[stretchCache]")
+{
+    const Folder folder;
+    const auto song = folder.temp.path() / "song.wav";
+    // Exact in binary, unlike a sine, so that every system hashes the same bytes.
+    std::vector<float> samples(48000);
+    for (std::size_t i = 0; i < samples.size(); ++i)
+        samples[i] = static_cast<float>(i * 7919 % 1024) / 2048.0f - 0.25f;
+    writePcmWavFile(song, 48000, 1, samples, true);
+    const auto result = detail::prepareStretchedWavWithHooks(folder.request(song), {"a fixed version", {}});
+    REQUIRE(result.file);
+    // The key that the app gave this song before the pitch was part of it. With another one, everyone would have to
+    // prepare again every song that they already have, only to get the same sound.
+    CHECK(result.file->path.filename().string().substr(0, 48) == "deejai-stretch-4f86ae7c3127688338260864a1be900a-");
 }
 
 TEST_CASE("A damaged file is made again and never returned", "[stretchCache]")
@@ -298,6 +350,24 @@ TEST_CASE("The folder keeps to the limit by deleting what was used the longest a
 
     CHECK(use(3, fileBytes).cacheBytes == fileBytes); // The person chose a smaller limit.
     CHECK(kept() == std::set{3});
+}
+
+TEST_CASE("A song that is ready again was used after all that was used while it was being checked", "[stretchCache]")
+{
+    const Folder folder;
+    const auto song = folder.song("song.wav", 440);
+    const auto other = prepareStretchedWav(folder.request(folder.song("other.wav", 550))).file->path;
+    REQUIRE(prepareStretchedWav(folder.request(song)).file);
+
+    // Checking the file reads it, and then the system may put its own time, from a slower clock, over ours.
+    auto request = folder.request(song);
+    request.isCancelled = [&] {
+        detail::markFileUsed(other);
+        return false;
+    };
+    const auto playing = prepareStretchedWav(request);
+    REQUIRE(playing.reused);
+    CHECK(detail::inspectFileUse(playing.file->path)->lastUse > detail::inspectFileUse(other)->lastUse);
 }
 
 TEST_CASE("Files in use are never deleted or changed, even when they alone pass the limit", "[stretchCache]")

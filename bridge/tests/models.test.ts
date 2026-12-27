@@ -214,6 +214,47 @@ test('claude: depois de uma recusa, o próximo pedido diz de novo o que quer, po
   }
 })
 
+test('claude: cada recusa diz a causa que o programa deu, e só culpa a conta quando é ela', { timeout: 10_000 }, async () => {
+  const account = ['model_refused', 'A sua conta do Claude não pode usar este modelo agora.']
+  const cases: [string, ModelChoice, string[]][] = [
+    ['not_found', { model: 'opus-antigo' }, account],
+    ['check_rejected', { model: 'opus-antigo' }, account],
+    ['check_unreachable', { model: 'opus-antigo' }, ['no_connection', 'O Claude Code não conseguiu falar com o serviço pela internet.']],
+    ['check_server_error', { model: 'opus-antigo' }, ['service_unavailable', 'O serviço do Claude está sobrecarregado ou fora do ar.']],
+    // Any other one, also of the versions that give no cause.
+    ['', { model: 'opus-antigo' }, ['model_refused', 'O Claude Code não aceitou este modelo.']],
+    ['algo_novo', { model: 'opus-antigo' }, ['model_refused', 'O Claude Code não aceitou este modelo.']],
+    ['', { effort: 'high' }, ['model_refused', 'O Claude Code não aceitou este esforço.']],
+  ]
+  await Promise.all(cases.map(async ([cause, choice, wanted]) => {
+    const env = { FAKE_CLAUDE_REFUSAL: cause, FAKE_CLAUDE_MODELS: choice.effort ? 'no_effort' : 'ok' }
+    await withSession('claude', env, async (session, ask) => {
+      const error = await session.sendPrompt('perdido', choice).catch((error: unknown) => error)
+      assert.ok(error instanceof AgentFailure, cause)
+      assert.deepEqual([error.agentError.code, error.agentError.message], wanted, cause)
+      assert.equal((await ask('de novo')).type, 'turn_completed', cause)
+    })
+  }))
+})
+
+test('claude: a troca espera um programa lento, e o app espera mais do que ela', { timeout: 5000 }, async () => {
+  // In a slow computer, only opening 2.1.259 took 7.5 s, and the first change waits for that.
+  const { MODEL_SWITCH_TIMEOUT_MS: change } = (await import('../models.ts')) as { MODEL_SWITCH_TIMEOUT_MS?: number }
+  assert.ok(change !== undefined && change >= 30_000, String(change))
+  const app = /int promptMs = (\d+);/.exec(readFileSync(resolve(here, '../BridgeAgentLink.h'), 'utf8'))
+  assert.ok(Number(app?.[1]) >= change + 5000, app?.[1])
+})
+
+test('claude: quando a troca encerra a conversa, a pessoa lê que a próxima não lembra do que foi dito', { timeout: 5000 }, async () => {
+  await withSession('claude', { FAKE_CLAUDE_MODELS: 'silent' }, async session => {
+    const error = await session.sendPrompt('perdido', { model: 'sonnet' }).catch((error: unknown) => error)
+    assert.ok(error instanceof AgentFailure)
+    const { code, message, hint } = error.agentError
+    assert.deepEqual([code, message], ['model_refused', 'O Claude Code não confirmou a troca de modelo, e a conversa terminou.'])
+    assert.match(hint, /não lembra do que foi dito/)
+  }, { modelTimeoutMs: 300 })
+})
+
 test('claude: programa que não responde à troca não deixa o pedido preso nem o envia com outro modelo', { timeout: 10_000 }, async () => {
   await withFolder(async folder => {
     const input = join(folder, 'input.jsonl')
@@ -296,6 +337,34 @@ test('claude: parar enquanto o modelo muda não envia o pedido depois', { timeou
     })
     assert.deepEqual(heard(input).filter(line => line?.startsWith('text')), ['text outro'])
   })
+})
+
+test('A ponte responde ao Parar na hora, mesmo com a troca de modelo sem resposta', { timeout: 10_000 }, async () => {
+  const mcp = await startFakeMcpServer()
+  const child = spawn(process.execPath, [resolve(here, '../process.ts')], { stdio: ['pipe', 'pipe', 'ignore'], windowsHide: true })
+  const order: string[] = []
+  let wake = () => {}
+  createInterface({ input: child.stdout!, crlfDelay: Infinity }).on('line', line => {
+    const { id } = JSON.parse(line) as { id?: string }
+    if (id) order.push(id)
+    wake()
+  })
+  const send = (id: string, fields: object) => child.stdin!.write(`${JSON.stringify({ id, ...fields })}\n`)
+  const answerTo = async (id: string) => {
+    while (!order.includes(id)) await new Promise<void>(resume => (wake = resume))
+  }
+  try {
+    const options = { ...agentOptions('claude', { FAKE_CLAUDE_MODELS: 'silent' }), modelTimeoutMs: 1500 }
+    send('conversa', { op: 'start', agent: 'claude', mcp: { url: mcp.url, token: mcp.token }, options })
+    await answerTo('conversa')
+    send('pedido', { op: 'prompt', text: 'oi', model: 'sonnet' })
+    send('parar', { op: 'interrupt' })
+    await answerTo('pedido')
+    assert.deepEqual(order, ['conversa', 'parar', 'pedido'])
+  } finally {
+    child.kill('SIGKILL')
+    await mcp.close()
+  }
 })
 
 test('codex: a mesma lista, com o padrão dele e sem os níveis que não servem à Sala', { timeout: 8000 }, async () => {

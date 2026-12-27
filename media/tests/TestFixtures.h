@@ -172,6 +172,18 @@ std::int64_t findPeakFrame(const std::vector<float> &interleaved, int channels, 
 bool hasSilentGap(const std::vector<float> &interleaved, int channels, std::int64_t startFrame, std::int64_t frameCount,
                   std::int64_t minSilentFrames, float threshold = 1e-4f);
 
+struct Onset
+{
+    double frame = 0; // where the burst rises through half its peak
+    double peak = 0;
+};
+
+// Level of one frequency over a sliding 0.5 ms window, the same meter as the F1-14 report.
+Onset findOnset(const std::vector<float> &stereo, int channel, double expected, double hz, int rate);
+
+// Memory in use now. The peak since the process started would also count the fixtures.
+std::int64_t residentBytes();
+
 // Returns a unique temporary directory under system temp and removes it on destruction.
 class ScopedTempDir
 {

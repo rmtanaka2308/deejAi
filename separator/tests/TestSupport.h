@@ -47,8 +47,11 @@ class RunningProgram
 
 // The real program.
 std::string separatorProgram();
-// This same executable as the program, with a false model: "gains", "slow", "endless", "broken" or "priority".
-// failWriteAfter is in bytes, and "-" never fails.
+// This same executable as the program, with a false model: "gains", "slow", "endless", "broken", "memory" or
+// "priority". failWriteAfter is in bytes, and "-" never fails.
 std::vector<std::string> falseModel(const std::string &kind, const std::string &failWriteAfter = "-");
 std::string thisProgram();
+
+// How much memory this whole process may ask for from now on, all that it already has included.
+void limitMemory(std::uint64_t bytes);
 } // namespace deejai::separator::test

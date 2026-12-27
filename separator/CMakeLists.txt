@@ -35,16 +35,17 @@ if(BUILD_TESTING)
     target_link_libraries(separator_tests PRIVATE deejai_separation deejai_separator_data deejai_media
         deejai_juce_events_headless Catch2::Catch2)
     target_compile_definitions(separator_tests PRIVATE
+        DEEJAI_SEPARATOR_GRAPH_ORIGIN="${CMAKE_CURRENT_SOURCE_DIR}/model/README.md"
         DEEJAI_SEPARATOR_PROGRAM="$<TARGET_FILE:deejai_separator>"
         JUCE_STANDALONE_APPLICATION=0)
     add_dependencies(separator_tests deejai_separator)
 
-    foreach(case IN ITEMS checkpoint spectrum segments model program reference)
+    foreach(case IN ITEMS checkpoint spectrum segments model memory program reference)
         add_test(NAME separator.${case} COMMAND separator_tests "[${case}]")
         set_tests_properties(separator.${case} PROPERTIES TIMEOUT 120)
     endforeach()
-    # It uses four threads.
-    set_tests_properties(separator.model PROPERTIES PROCESSORS 4)
+    # They use four threads.
+    set_tests_properties(separator.model separator.memory PROPERTIES PROCESSORS 4)
     # Four threads and 2.5 GiB, and only where the weights are: they never go to the repository nor to CI. Elsewhere
     # Catch2 answers 4, and it shows up as skipped.
     set_tests_properties(separator.reference PROPERTIES SKIP_RETURN_CODE 4 RUN_SERIAL TRUE TIMEOUT 600)

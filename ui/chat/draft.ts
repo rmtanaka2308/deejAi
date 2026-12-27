@@ -89,7 +89,7 @@ export const isThere = (piece: Mention, all: Option[]) =>
   all.some(option => option.piece.kind === piece.kind && target(option.piece) === target(piece))
 
 /** Without accents, capitals and arrows, because people write names in a hurry. */
-const plain = (text: string) => text.normalize('NFD').replace(/\p{M}/gu, '').toLowerCase().replace(/\s*(→|->)\s*|\s+/g, ' ').trim()
+export const plain = (text: string) => text.normalize('NFD').replace(/\p{M}/gu, '').toLowerCase().replace(/\s*(→|->)\s*|\s+/g, ' ').trim()
 /** A song has the words anywhere in its name. A change only from its start, or each song would bring its neighbours. */
 export function search(all: Option[], words: string) {
   const wanted = plain(words)

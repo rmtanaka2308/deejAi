@@ -127,7 +127,10 @@ TEST_CASE_METHOD(Talk, "Both agents are checked when a project opens and again w
 TEST_CASE_METHOD(Talk, "An agent that is not ready says why, blocks the requests and can be checked again",
                  "[chat_agents]")
 {
-    const auto code = GENERATE(Code::AgentNotInstalled, Code::NotLoggedIn, Code::AgentNotResponding);
+    using ProblemCode = chat::Problem::Code;
+    const auto [code, told] = GENERATE(std::pair{Code::AgentNotInstalled, ProblemCode::AgentNotInstalled},
+                                       std::pair{Code::NotLoggedIn, ProblemCode::NotLoggedIn},
+                                       std::pair{Code::AgentNotResponding, ProblemCode::AgentNotResponding});
     // The agent may also say only that it is not connected, without a reason.
     const bool saysWhy = GENERATE(true, false);
     CAPTURE(int(code), saysWhy);
@@ -141,7 +144,8 @@ TEST_CASE_METHOD(Talk, "An agent that is not ready says why, blocks the requests
     CHECK_FALSE(agents.front().ready);
     REQUIRE(agents.front().problem);
     if (saysWhy)
-        CHECK(*agents.front().problem == chat::Problem{"O que houve.", "O que fazer.", later, {Action::CheckAgents}});
+        CHECK(*agents.front().problem ==
+              chat::Problem{"O que houve.", "O que fazer.", later, {Action::CheckAgents}, told});
     else
     {
         CHECK_FALSE(agents.front().problem->text.empty());
@@ -172,6 +176,72 @@ TEST_CASE_METHOD(Talk, "An answer to an earlier check does not count", "[chat_ag
     for (const auto &[kind, done] : earlier)
         done({kind, true, true, {}});
     CHECK(client.state().agents == known);
+}
+
+TEST_CASE_METHOD(Talk, "Chat reports the computer system and the exact cause code on agent and turn problems",
+                 "[chat_agents][setup]")
+{
+    using ProblemCode = chat::Problem::Code;
+#ifdef _WIN32
+    CHECK(client.state().system == chat::System::Windows);
+#else
+    CHECK(client.state().system == chat::System::Linux);
+#endif
+
+    // Every status error carries its own code so the screen never guesses from the Portuguese text.
+    const std::vector<std::pair<Code, ProblemCode>> cases{
+        {Code::AgentNotInstalled, ProblemCode::AgentNotInstalled},
+        {Code::AgentNotReleased, ProblemCode::AgentNotReleased},
+        {Code::AgentOutdated, ProblemCode::AgentOutdated},
+        {Code::AgentNotResponding, ProblemCode::AgentNotResponding},
+        {Code::WindowsCmdUnsupported, ProblemCode::WindowsCmdUnsupported},
+        {Code::WindowsShellMissing, ProblemCode::WindowsShellMissing},
+        {Code::NotLoggedIn, ProblemCode::NotLoggedIn},
+        {Code::AccountBlocked, ProblemCode::AccountBlocked},
+        {Code::AgentError, ProblemCode::AgentError},
+    };
+    for (const auto &[bridgeCode, problemCode] : cases)
+    {
+        CAPTURE(int(bridgeCode));
+        agent.claude = notReady(Kind::Claude, bridgeCode);
+        client.checkAgents();
+        agent.settle();
+        const auto status = client.state().agents.front();
+        REQUIRE(status.problem);
+        CHECK(status.problem->code == problemCode);
+    }
+
+    // A newer bridge may have a cause that this version does not know. The texts stay, and it is not taken for another.
+    agent.claude = notReady(Kind::Claude, Code::Unknown);
+    client.checkAgents();
+    agent.settle();
+    const auto unknown = client.state().agents.front();
+    CHECK_FALSE(unknown.ready);
+    CHECK(unknown.problem == chat::Problem{"O que houve.", "O que fazer.", later, {Action::CheckAgents}});
+
+    // Even when the bridge omits `error`, unavailable vs not logged in still maps to the right code.
+    agent.claude = {Kind::Claude, false, false, {}};
+    client.checkAgents();
+    agent.settle();
+    REQUIRE(client.state().agents.front().problem);
+    CHECK(client.state().agents.front().problem->code == ProblemCode::AgentNotInstalled);
+
+    agent.claude = {Kind::Claude, true, false, {}};
+    client.checkAgents();
+    agent.settle();
+    REQUIRE(client.state().agents.front().problem);
+    CHECK(client.state().agents.front().problem->code == ProblemCode::NotLoggedIn);
+
+    // A failure during a conversation also carries its code (e.g. NotLoggedIn -> chat shows "Entrar").
+    agent.claude = {Kind::Claude, true, true, {}};
+    client.checkAgents();
+    agent.settle();
+    begin(false);
+    client.agentSaid(agent::Failed{errorOf(Code::NotLoggedIn)});
+    const auto failed = last();
+    REQUIRE(failed.state == State::Failed);
+    REQUIRE(failed.problem);
+    CHECK(failed.problem->code == ProblemCode::NotLoggedIn);
 }
 
 // 3. The chosen agent and its conversation
@@ -279,7 +349,9 @@ TEST_CASE_METHOD(Talk, "A conversation that does not open fails the request with
     agent.settle();
     client.tick();
     REQUIRE(last().state == State::Failed);
-    CHECK(last().problem == chat::Problem{noConnection.message, noConnection.hint, "", {Action::SendAgain}});
+    CHECK(last().problem ==
+          chat::Problem{
+              noConnection.message, noConnection.hint, "", {Action::SendAgain}, chat::Problem::Code::NoConnection});
     CHECK(agent.texts.empty());
     checkFree();
 

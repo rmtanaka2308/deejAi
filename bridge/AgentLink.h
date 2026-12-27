@@ -37,8 +37,9 @@ enum class ErrorCode
     BridgeNotContained,
     BridgeNotOpened,
     BridgeMissing,
-    // Also any code that this version of the app does not know.
     AgentError,
+    // A code that this version of the app does not know, from a newer bridge. The texts still tell what happened.
+    Unknown,
 };
 
 // The texts are for the person, in plain Portuguese.

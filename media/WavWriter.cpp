@@ -44,6 +44,23 @@ void putLe64(std::uint8_t *dst, std::uint64_t v) noexcept
     for (int i = 0; i < 8; ++i)
         dst[i] = static_cast<std::uint8_t>((v >> (8U * static_cast<unsigned>(i))) & 0xFFU);
 }
+
+// The title of the song in a LIST chunk, or nothing without a title.
+std::vector<std::uint8_t> titleChunk(const std::string &title)
+{
+    if (title.empty())
+        return {};
+    const auto textSize = title.size() + 1; // with the zero that ends it
+    const auto paddedSize = textSize + textSize % 2;
+    std::vector<std::uint8_t> chunk(20 + paddedSize);
+    putTag(chunk.data(), "LIST");
+    putLe32(chunk.data() + 4, static_cast<std::uint32_t>(12 + paddedSize));
+    putTag(chunk.data() + 8, "INFO");
+    putTag(chunk.data() + 12, "INAM");
+    putLe32(chunk.data() + 16, static_cast<std::uint32_t>(textSize));
+    std::memcpy(chunk.data() + 20, title.data(), title.size());
+    return chunk;
+}
 } // namespace
 
 bool WavWriter::open(const std::filesystem::path &targetPath, int sampleRate, int channels,
@@ -176,8 +193,13 @@ bool WavWriter::finalize(bool &usedRf64, std::string &errorMessage)
     if (!flushBuffer(errorMessage))
         return false;
 
+    const auto title = titleChunk(title_);
+    if (!title.empty() && !file_.writeAll(title.data(), title.size(), errorMessage))
+        return false;
+
     bool asRf64 = false;
-    const auto header = floatWavHeader(sampleRate_, channels_, framesWritten_, rf64ThresholdBytes_, &asRf64);
+    const auto header =
+        floatWavHeader(sampleRate_, channels_, framesWritten_, rf64ThresholdBytes_, &asRf64, title.size());
 
     if (!file_.seekToStart(errorMessage))
         return false;
@@ -209,6 +231,7 @@ void WavWriter::discard() noexcept
     file_.discard();
     writeBuffer_.clear();
     meter_.reset();
+    title_.clear();
     sampleRate_ = 0;
     channels_ = 0;
     framesWritten_ = 0;
@@ -226,14 +249,15 @@ bool WavWriter::flushBuffer(std::string &errorMessage)
 }
 
 std::array<std::uint8_t, kWavHeaderSize> floatWavHeader(int sampleRate, int channels, std::int64_t frames,
-                                                        std::uint64_t rf64ThresholdBytes, bool *usedRf64) noexcept
+                                                        std::uint64_t rf64ThresholdBytes, bool *usedRf64,
+                                                        std::uint64_t bytesAfterAudio) noexcept
 {
     std::array<std::uint8_t, kWavHeaderSize> bytes{};
     auto *header = bytes.data();
 
     const std::uint64_t dataBytes =
         static_cast<std::uint64_t>(frames) * static_cast<std::uint64_t>(channels) * sizeof(float);
-    const std::uint64_t riffPayloadSize = (kWavHeaderSize - 8U) + dataBytes;
+    const std::uint64_t riffPayloadSize = (kWavHeaderSize - 8U) + dataBytes + bytesAfterAudio;
     const bool asRf64 = riffPayloadSize > rf64ThresholdBytes || dataBytes > 0xFFFFFFFFULL;
     if (usedRf64)
         *usedRf64 = asRf64;

@@ -24,6 +24,9 @@ enum class ExitCode
     // A stem could not be written, most likely because the disk is full.
     WriteFailed = 4,
     Failed = 5,
+    NoMemory = 6,
+    // The disk of the output cannot hold an unfinished file. Making room in it does not help, only another disk.
+    UnsupportedDisk = 7,
 };
 
 class ModelUnavailable : public std::runtime_error
@@ -52,7 +55,8 @@ std::vector<std::string> programArguments(int argc, char **argv);
 // Lowers the priority of the whole process. Writes one JSON object per line and flushes each one:
 //   {"type":"progress","value":0.25}
 //   {"type":"done","seconds":104.2,"peakBytes":2535456768}
-//   {"type":"error","code":"unavailable","message":"..."}   codes: usage, unavailable, writeFailed, failed
-// The last line is always "done" or "error", unless it was killed. The message is for the log.
+//   {"type":"error","code":"unavailable","message":"..."}
+// The codes are usage, unavailable, writeFailed, failed, noMemory and unsupportedDisk. The message is for the log.
+// The last line is always "done" or "error", unless it was killed, which Linux may do when the memory runs out.
 ExitCode runSeparator(std::span<const std::string> arguments, const ProgramOptions &options, std::ostream &output);
 } // namespace deejai::separator

@@ -43,4 +43,11 @@ juce::String missingWebViewMessage()
                                   "encontrado neste computador.\n\nInstale o WebView2 Runtime e abra o deejAi de "
                                   "novo:\nhttps://developer.microsoft.com/microsoft-edge/webview2/");
 }
+
+bool isAllowedHelpUrl(const juce::String &url)
+{
+    // The whole address, because the start of one can belong to another site.
+    return url == "https://code.claude.com/docs/en/troubleshoot-install" ||
+           url == "https://learn.chatgpt.com/docs/codex/cli";
+}
 } // namespace deejai

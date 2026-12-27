@@ -789,13 +789,24 @@
       "required": ["kind", "mediaId", "speed"],
       "additionalProperties": false
     },
+    "StemJob": {
+      "type": "object",
+      "description": "Separates a song of the project in voice, drums, bass and the rest. Takes minutes and changes nothing in the project. A song that is already separated is not separated again.",
+      "properties": {
+        "kind": { "const": "separate_stems" },
+        "mediaId": { "type": "string", "description": "Id of the media to separate." }
+      },
+      "required": ["kind", "mediaId"],
+      "additionalProperties": false
+    },
     "JobRequest": {
       "description": "A long operation to start.",
       "oneOf": [
         { "$ref": "#/$defs/SelfTestJob" },
         { "$ref": "#/$defs/ImportJob" },
         { "$ref": "#/$defs/AnalyzeJob" },
-        { "$ref": "#/$defs/StretchJob" }
+        { "$ref": "#/$defs/StretchJob" },
+        { "$ref": "#/$defs/StemJob" }
       ]
     },
     "StartJobRequest": {
@@ -1943,7 +1954,7 @@
     "JobKind": {
       "type": "string",
       "description": "What a job does. The app starts `measure_media` by itself, and nobody can ask for it.",
-      "enum": ["self_test", "import_media", "analyze_media", "stretch_media", "measure_media"]
+      "enum": ["self_test", "import_media", "analyze_media", "stretch_media", "measure_media", "separate_stems"]
     },
     "JobState": {
       "type": "string",
@@ -2002,6 +2013,16 @@
       "required": ["kind", "mediaId"],
       "additionalProperties": false
     },
+    "StemJobResult": {
+      "type": "object",
+      "description": "What was separated.",
+      "properties": {
+        "kind": { "const": "separate_stems" },
+        "mediaId": { "type": "string", "description": "Id of the media." }
+      },
+      "required": ["kind", "mediaId"],
+      "additionalProperties": false
+    },
     "JobResult": {
       "description": "What a job brought when it ended well.",
       "oneOf": [
@@ -2009,7 +2030,8 @@
         { "$ref": "#/$defs/ImportResult" },
         { "$ref": "#/$defs/AnalyzeJobResult" },
         { "$ref": "#/$defs/StretchJobResult" },
-        { "$ref": "#/$defs/MeasureJobResult" }
+        { "$ref": "#/$defs/MeasureJobResult" },
+        { "$ref": "#/$defs/StemJobResult" }
       ]
     },
     "JobSubject": {
@@ -2029,7 +2051,7 @@
         "id": { "type": "string", "description": "Id of the job." },
         "revision": { "$ref": "#/$defs/Index", "description": "Grows with each change of any job. It has nothing to do with the revision of the project." },
         "kind": { "$ref": "#/$defs/JobKind", "description": "What the job does." },
-        "subject": { "$ref": "#/$defs/JobSubject", "description": "The song that it works on. Only in `stretch_media` and `measure_media`." },
+        "subject": { "$ref": "#/$defs/JobSubject", "description": "The song that it works on. Only in `stretch_media`, `measure_media` and `separate_stems`." },
         "state": { "$ref": "#/$defs/JobState", "description": "Where the job is." },
         "cancellable": { "type": "boolean", "description": "Whether cancelling still has an effect." },
         "progress": { "type": "number", "minimum": 0, "maximum": 1, "description": "How much is done, from 0 to 1. Absent while unknown." },
@@ -2229,6 +2251,7 @@
         "playBlocked": { "type": "string", "description": "Why `playSong` cannot play it now, in Portuguese for the person. Absent when it can." },
         "reading": { "$ref": "#/$defs/RoomSongReading", "description": "Present while its file is being read." },
         "transition": { "$ref": "#/$defs/RoomShownTransition", "description": "How the song before it leads into it. Absent while the app has not placed the two in the mix." },
+        "transitionBlocked": { "type": "string", "description": "Why there will be no `transition` to choose, in Portuguese for the person. Absent when there is one, and while the app still prepares it." },
         "replacesId": { "type": "string", "description": "Id that the song had in `played`, when it went back to the queue as this one. Absent in the others." }
       },
       "required": ["id", "name", "ready"],
@@ -2518,10 +2541,43 @@
       "additionalProperties": false
     },
     "ChatProblemAction": { "type": "string", "enum": ["sendAgain", "applyRest", "checkAgents", "switchAgent", "chooseModel", "newConversation"], "description": "What the person can do about a problem. `applyRest` puts in the project only what can still change. `switchAgent` opens the choice of agent. `chooseModel` opens the choice of model, which has the default too." },
+    "ChatProblemCode": {
+      "type": "string",
+      "enum": [
+        "agent_not_installed",
+        "agent_not_released",
+        "agent_outdated",
+        "agent_not_responding",
+        "windows_cmd_unsupported",
+        "windows_shell_missing",
+        "not_logged_in",
+        "account_blocked",
+        "usage_limit_reached",
+        "out_of_credit",
+        "no_connection",
+        "service_unavailable",
+        "conversation_too_long",
+        "isolation_rejected",
+        "isolation_blocked",
+        "bridge_crashed",
+        "bridge_not_contained",
+        "bridge_not_opened",
+        "bridge_missing",
+        "model_refused",
+        "agent_error"
+      ],
+      "description": "What caused a problem with an agent or the bridge, from bridge/errors.ts. The screen chooses the right step from this, never from `text`."
+    },
+    "ChatSystem": {
+      "type": "string",
+      "enum": ["windows", "linux"],
+      "description": "Operating system of this computer, so the setup guide shows the right commands and Terminal shortcut."
+    },
     "ChatProblem": {
       "type": "object",
       "description": "What went wrong and what the person can do about it.",
       "properties": {
+        "code": { "$ref": "#/$defs/ChatProblemCode", "description": "What caused it, when it came from an agent or the bridge. Absent for conflicts and other problems of the project, and for a cause that this version of the app does not know: then show only the texts." },
         "text": { "type": "string", "description": "What happened, in Portuguese." },
         "hint": { "type": "string", "description": "What to do, in Portuguese. Absent when there is nothing to say." },
         "resetsAt": { "type": "string", "description": "When the limit of the plan comes back, in ISO 8601 and UTC. Absent when the agent did not say." },
@@ -2652,6 +2708,7 @@
       "description": "Everything that the chat with the AI shows.",
       "properties": {
         "revision": { "$ref": "#/$defs/Index", "description": "Grows with each change of this state, also with each ChatText. It has nothing to do with the revision of the project." },
+        "system": { "$ref": "#/$defs/ChatSystem", "description": "Operating system of this computer, for the setup guide. Absent when the host did not say." },
         "agents": {
           "type": "array",
           "description": "The agents that the app knows, always in the same order.",

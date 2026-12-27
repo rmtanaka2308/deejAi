@@ -176,6 +176,32 @@ TEST_CASE("A request that still waits for the conversation keeps the choice of w
     CHECK(talk.agent.choices == std::vector{Choice{"sonnet", {}}});
 }
 
+TEST_CASE("While the agent changes the model the request is in progress, and stopping it does not wait",
+          "[chat_models]")
+{
+    Talk talk;
+    talk.choose("sonnet");
+    talk.ask("Ajusta a fila");
+    // The agent only takes the text after the model changed, which can take half a minute.
+    REQUIRE(talk.agent.accepting.size() == 1);
+    CHECK(talk.turn().state == State::Working);
+    CHECK(talk.client.state().blocked);
+
+    REQUIRE_FALSE(talk.client.stop(talk.turn().id));
+    CHECK(talk.turn().state == State::Stopped);
+    CHECK_FALSE(talk.client.state().blocked);
+    CHECK(talk.agent.interrupting.size() == 1);
+
+    // The next one goes only when the agent is free of the first.
+    talk.ask("Outra coisa");
+    CHECK(talk.agent.texts.size() == 1);
+    CHECK(talk.client.state().turns.back().state == State::Working);
+    talk.agent.accepting.front()({});
+    talk.client.agentSaid(agent::TurnCompleted{"", true});
+    talk.client.tick();
+    CHECK(talk.agent.texts.size() == 2);
+}
+
 TEST_CASE("Each agent keeps its own choice, also for the next time that the app opens", "[chat_models]")
 {
     Talk talk;
@@ -303,6 +329,7 @@ TEST_CASE("A model that the account refuses fails the request, which goes again 
     REQUIRE(failed.problem);
     CHECK(failed.problem->text == refused.message);
     CHECK(failed.problem->actions == Actions{Action::ChooseModel, Action::SendAgain});
+    CHECK(failed.problem->code == chat::Problem::Code::ModelRefused);
     CHECK(failed.request == std::vector<chat::Piece>{chat::Words{"Ajusta a fila"}});
     // It is about the model, and not about the agent.
     CHECK(talk.status().ready);

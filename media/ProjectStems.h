@@ -5,9 +5,11 @@
 #include "StemCache.h"
 
 #include <cstdint>
+#include <filesystem>
 #include <functional>
 #include <map>
 #include <memory>
+#include <mutex>
 
 namespace deejai::media
 {
@@ -28,6 +30,7 @@ class ProjectStems final
     {
         // The stems go in its stems/ folder.
         ProjectFolder projectDirectory;
+        // Without one, every song is refused.
         std::shared_ptr<StemSeparator> separator;
         std::uint64_t maxCacheBytes = kStemCacheLimit;
         // Tests replace it to run out of disk. Runs on the thread of the job.
@@ -41,7 +44,7 @@ class ProjectStems final
     ProjectStems &operator=(const ProjectStems &) = delete;
 
     // For JobManager::Options. Reads nothing from the disk, so the answer is immediate. For a song that is already on
-    // its way, the answer is the job that separates it.
+    // its way, the answer is the job that separates it. A song that is ready does not wait for the others.
     JobManager::Preparation prepare(const StemJob &request);
     void jobChanged(const JobStatus &status);
 
@@ -61,9 +64,17 @@ class ProjectStems final
         Stems stems;
     };
 
+    // The WAVs of the songs whose separation is not finished. The job that runs reads it from its thread.
+    struct Waiting
+    {
+        std::mutex mutex;
+        std::map<Id, std::filesystem::path> songs;
+    };
+
     JobManager &jobs_;
     const CommandBus &bus_;
     const Options options_;
     std::map<Id, Song> songs_;
+    const std::shared_ptr<Waiting> waiting_ = std::make_shared<Waiting>();
 };
 } // namespace deejai::media

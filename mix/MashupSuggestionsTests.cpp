@@ -8,6 +8,9 @@
 
 #include <algorithm>
 #include <chrono>
+#include <cmath>
+#include <cstddef>
+#include <cstdint>
 #include <cstdio>
 #include <span>
 #include <vector>
@@ -25,9 +28,54 @@ deejai::Id id(unsigned number)
     return uuid;
 }
 
-void checkExcerpt(const MashupExcerpt &excerpt, const AudioAnalysis &song)
+// Where a beat of test::music() really is, which is rarely where it is marked.
+double beatSample(int number, double bpm, int rate)
 {
-    CHECK(std::ranges::binary_search(song.beats.downbeats, excerpt.startSample));
+    return test::beatSecond(number, bpm) * rate;
+}
+
+// The beat of test::music() closest to a sample.
+int beatAt(std::int64_t sample, double bpm, int rate)
+{
+    return static_cast<int>(std::lround((static_cast<double>(sample) / rate - test::beatSecond(0, bpm)) * bpm / 60));
+}
+
+// Largest distance, in ms, between a beat of the voice and the beat of the base that it goes with, as they will sound.
+double worstApartMs(const MashupSuggestion &pair, double voiceBpm, double backingBpm, int rate)
+{
+    const auto &[voice, backing, reason, score] = pair;
+    const int voiceBeat = beatAt(voice.startSample, voiceBpm, rate);
+    const int backingBeat = beatAt(backing.startSample, backingBpm, rate);
+    // Voice beats for each beat of the base: 1/2, 1 or 2. Compare only the beats that both have.
+    const double ratio = std::exp2(std::round(std::log2(voiceBpm / backingBpm)));
+    const int voiceStep = ratio > 1 ? 2 : 1, backingStep = ratio < 1 ? 2 : 1;
+    double worst = 0;
+    // Up to the end of the last beat, which is where the excerpts end.
+    for (int i = 0;; ++i)
+    {
+        const double base =
+            beatSample(backingBeat + i * backingStep, backingBpm, rate) - static_cast<double>(backing.startSample);
+        if (base > static_cast<double>(backing.endSample - backing.startSample) + rate / 20.0)
+            break;
+        const double sung =
+            (beatSample(voiceBeat + i * voiceStep, voiceBpm, rate) - static_cast<double>(voice.startSample)) /
+            reason.voiceSpeed;
+        worst = std::max(worst, std::abs(sung - base) * 1000 / rate);
+    }
+    return worst;
+}
+
+// How far the mean of the marks of an excerpt can be from the beats, in ms. The marks have 20 ms steps. At most tempos
+// they fall all over the step and the mean is within 2 ms, with the 20 or so marks of the slowest songs here.
+constexpr double kCutToleranceMs = 2;
+
+void checkExcerpt(const MashupExcerpt &excerpt, const AudioAnalysis &song, double toleranceMs = kCutToleranceMs)
+{
+    // On the real first beat of a bar. The mark of that beat can be 10 ms away, so it is not what the start must equal.
+    const auto beat = beatAt(excerpt.startSample, song.beats.bpm, song.sampleRate);
+    CHECK_THAT(static_cast<double>(excerpt.startSample),
+               WithinAbs(beatSample(beat, song.beats.bpm, song.sampleRate), toleranceMs * song.sampleRate / 1000));
+    CHECK(std::ranges::binary_search(song.beats.downbeats, song.beats.beats.at(static_cast<std::size_t>(beat))));
     CHECK(excerpt.endSample <= song.durationSamples);
     const auto length = excerpt.endSample - excerpt.startSample;
     CHECK(length >= 20 * song.sampleRate);
@@ -90,6 +138,92 @@ TEST_CASE("Reversing the pair changes the voice adjustments and keeps both excer
     CHECK(pairs[0].voice.mediaId == id(2));
     CHECK(pairs[1].voice.mediaId == id(1));
     CHECK(pairs[0].score > pairs[1].score);
+}
+
+TEST_CASE("Voice and base stay together from the first to the last beat at tempos between the marks", "[mashups]")
+{
+    // A mark is up to 10 ms away from its beat, so two excerpts cut on marks can be 20 ms apart all the way. Two hits
+    // start to sound double at about 10 ms, so the pair must stay well below that.
+    struct Case
+    {
+        double first, second, toleranceMs;
+    };
+    // At 101.7 BPM a beat is 29.4985 steps, so its marks alternate between only two places of the step. Half a step
+    // between them leaves up to 5 ms that no mean can see, and 104.3 BPM adds up to 1 ms.
+    const Case cases[] = {{123.4, 127.3, kCutToleranceMs},
+                          {118.3, 121.9, kCutToleranceMs},
+                          {97.3, 93.1, kCutToleranceMs},
+                          {63.7, 129.1, kCutToleranceMs},
+                          {101.7, 104.3, 6}};
+    for (const auto &[first, second, toleranceMs] : cases)
+        // Without a pickup every first excerpt would start on the beat at 0.24 s, which is marked exactly.
+        for (int pickup = 0; pickup < 4; ++pickup)
+        {
+            const auto withPickup = [pickup](const char *name, double bpm) {
+                auto song = test::music(name, bpm, "8A", test::Beat::Steady, 128);
+                song.beats.downbeats.clear();
+                for (auto i = static_cast<std::size_t>(pickup); i < song.beats.beats.size(); i += 4)
+                    song.beats.downbeats.push_back(song.beats.beats[i]);
+                song.grid = deejai::media::buildBeatGrid(song.beats, song.keyEnergy.energy, song.durationSamples,
+                                                         song.sampleRate);
+                return song;
+            };
+            const auto a = withPickup("a", first), b = withPickup("b", second);
+            const MashupSong songs[]{{id(1), &a}, {id(2), &b}};
+            const auto pairs = suggestMashups(songs);
+            REQUIRE(pairs.size() == 2);
+            for (const auto &pair : pairs)
+            {
+                const bool forward = pair.voice.mediaId == id(1);
+                CAPTURE(first, second, pickup, forward);
+                checkExcerpt(pair.voice, forward ? a : b, toleranceMs);
+                checkExcerpt(pair.backing, forward ? b : a, toleranceMs);
+                CHECK(worstApartMs(pair, forward ? first : second, forward ? second : first, a.sampleRate) <
+                      toleranceMs);
+            }
+        }
+}
+
+TEST_CASE("Excerpts at the edges of the file stay inside it and keep their length", "[mashups]")
+{
+    const auto a = test::music("a", 120);
+    // The whole song is one excerpt of 48 beats. All marks but the first, or all but the last few, pull it out.
+    for (const int pull : {-480, 480})
+    {
+        CAPTURE(pull);
+        auto b = test::music("b", 120, "8A", test::Beat::Steady, 48);
+        for (std::size_t i = 0; i < b.beats.beats.size(); ++i)
+            b.beats.beats[i] = static_cast<std::int64_t>(i) * 24000 + (i ? pull : 0);
+        b.beats.downbeats.clear();
+        for (std::size_t i = 0; i < b.beats.beats.size(); i += 4)
+            b.beats.downbeats.push_back(b.beats.beats[i]);
+        b.durationSamples = 48 * 24000;
+        b.grid = deejai::media::buildBeatGrid(b.beats, b.keyEnergy.energy, b.durationSamples, b.sampleRate);
+        const MashupSong songs[]{{id(1), &a}, {id(2), &b}};
+        const auto pairs = suggestMashups(songs);
+        REQUIRE(pairs.size() == 2);
+        for (const auto &pair : pairs)
+        {
+            const auto &excerpt = pair.voice.mediaId == id(2) ? pair.voice : pair.backing;
+            CHECK(excerpt.startSample == 0);
+            CHECK(excerpt.endSample == b.durationSamples);
+        }
+    }
+}
+
+TEST_CASE("A beat that is late in every bar does not pull the excerpt away from the others", "[mashups]")
+{
+    // The third beat of each bar comes 60 ms late. Counting it would move the cut by 15 ms.
+    const auto a = test::music("a", 70.7, "8A", test::Beat::Uneven);
+    const auto b = test::music("b", 72.9, "8A");
+    const MashupSong songs[]{{id(1), &a}, {id(2), &b}};
+    const auto pairs = suggestMashups(songs);
+    REQUIRE(pairs.size() == 2);
+    for (const auto &pair : pairs)
+    {
+        checkExcerpt(pair.voice, pair.voice.mediaId == id(1) ? a : b);
+        checkExcerpt(pair.backing, pair.backing.mediaId == id(1) ? a : b);
+    }
 }
 
 TEST_CASE("Only one halving or doubling is free and each direction has its own six percent limit", "[mashups]")

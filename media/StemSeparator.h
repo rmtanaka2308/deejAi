@@ -65,6 +65,9 @@ enum class SeparationErrorCode
     Unavailable,
     // An output could not be written, most likely because the disk is full.
     WriteFailed,
+    // The disk of the outputs is of a kind that the separator cannot use. Making room in it does not help.
+    UnsupportedDisk,
+    NoMemory,
     Failed,
 };
 

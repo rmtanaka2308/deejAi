@@ -77,6 +77,34 @@ std::int64_t runEnd(const media::AudioAnalysis &analysis, std::int64_t end)
     return end + std::llround(count * period);
 }
 
+// How far to move an excerpt that starts on a mark so that it starts on the beat. The marks have 20 ms steps, but the
+// mean of many is much closer. Like fitBeats, with two differences: the slope is the tempo of the whole song, which
+// already gives the length and the speed, and marks far from the line do not count, because one that is late, extra or
+// missing would pull every beat.
+std::int64_t shiftToBeat(const Excerpt &excerpt, const media::AudioAnalysis &analysis)
+{
+    const double period = 60.0 * analysis.sampleRate / analysis.beats.bpm;
+    const double tolerance = kMaxBeatErrorMs * analysis.sampleRate / 1000;
+    const auto &marks = analysis.beats.beats;
+    double sum = 0;
+    int count = 0;
+    // Half a beat before the end, because the beat at the end belongs to what comes next.
+    const double last = static_cast<double>(excerpt.end) - period / 2;
+    for (auto mark = std::ranges::lower_bound(marks, excerpt.start);
+         mark != marks.end() && static_cast<double>(*mark) < last; ++mark)
+    {
+        const auto distance = static_cast<double>(*mark - excerpt.start);
+        const double error = distance - std::round(distance / period) * period;
+        if (std::abs(error) > tolerance)
+            continue;
+        sum += error;
+        ++count;
+    }
+    const std::int64_t shift = count ? std::llround(sum / count) : 0;
+    // The whole excerpt must stay inside the file.
+    return std::clamp<std::int64_t>(shift, -excerpt.start, analysis.durationSamples - excerpt.end);
+}
+
 // Find the best location once per length, independently of the other songs.
 void chooseExcerpts(PreparedSong &song, const media::AudioAnalysis &analysis)
 {
@@ -115,6 +143,14 @@ void chooseExcerpts(PreparedSong &song, const media::AudioAnalysis &analysis)
             }
         }
     }
+    // Only after choosing, so that the choice of excerpts and pairs does not depend on it.
+    for (auto &excerpt : song.excerpts)
+        if (excerpt.end)
+        {
+            const auto shift = shiftToBeat(excerpt, analysis);
+            excerpt.start += shift;
+            excerpt.end += shift;
+        }
     for (int beats = kBar; beats <= maxBeats; beats += kBar)
         if (song.excerpts[beats].end)
             song.backingChoices.push_back(beats);

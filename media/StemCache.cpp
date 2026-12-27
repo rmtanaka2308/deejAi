@@ -11,14 +11,13 @@
 #include "WavWriter.h"
 
 #include <algorithm>
-#include <chrono>
 #include <cmath>
 #include <exception>
 #include <mutex>
 #include <regex>
+#include <set>
 #include <span>
 #include <system_error>
-#include <thread>
 #include <utility>
 #include <vector>
 
@@ -30,6 +29,7 @@ namespace fs = std::filesystem;
 using Code = StemErrorCode;
 using detail::Pin;
 using detail::pins;
+using detail::retry;
 
 // Raise it when a change here changes the files: the conversion of the rate, the volume or the rounding.
 constexpr std::string_view kRules = "1";
@@ -39,6 +39,10 @@ constexpr std::size_t kBlockFrames = 16 * 1024;
 constexpr auto kManifestName = "manifest.json";
 // The largest sample of 16 bits.
 constexpr double kLoudest = 32767.0 / 32768;
+// A stem with a louder sample is a failure of the separator, 24 dB above full scale. The other stems would go down so
+// much with it that 16 bits could not keep them, and what is lost there does not come back with the volume. Below it,
+// the noise of the 16 bits stays 72 dB under full scale. Real stems pass full scale by a few dB.
+constexpr double kAbsurdPeak = 16;
 
 // How far the work is when each part ends. Separating takes nearly all of the time.
 constexpr double kCheckedSong = 0.02, kCheckedCache = 0.03, kConverted = 0.05, kSeparated = 0.9, kSaved = 0.98;
@@ -52,6 +56,24 @@ struct Failure
     Code code;
     std::string message;
 };
+
+Code failureCode(SeparationErrorCode code)
+{
+    switch (code)
+    {
+    case SeparationErrorCode::Unavailable:
+        return Code::SeparatorUnavailable;
+    case SeparationErrorCode::WriteFailed:
+        return Code::WriteFailed;
+    case SeparationErrorCode::UnsupportedDisk:
+        return Code::UnsupportedDisk;
+    case SeparationErrorCode::NoMemory:
+        return Code::NoMemory;
+    case SeparationErrorCode::Failed:
+        break;
+    }
+    return Code::SeparatorFailed;
+}
 
 class Control
 {
@@ -197,22 +219,6 @@ fs::path temporaryFolder(const fs::path &folder)
     return folder / (".deejai-media-" + id + ".tmp");
 }
 
-// On Windows an antivirus may hold a new file for a moment.
-template <class Action> std::error_code retry(Action action)
-{
-    std::error_code error;
-    for (int attempt = 0; attempt < 5; ++attempt)
-    {
-        if (attempt > 0)
-            std::this_thread::sleep_for(std::chrono::milliseconds(10 << attempt));
-        error.clear();
-        action(error);
-        if (!error)
-            break;
-    }
-    return error;
-}
-
 // Deletes itself on every way out, unless it was renamed.
 class WorkFolder
 {
@@ -280,10 +286,16 @@ void removeLeftovers(const fs::path &folder)
         fs::remove_all(path, ignored);
 }
 
-std::uint64_t trim(const fs::path &folder, std::uint64_t limit)
+struct SavedSong
 {
-    const std::lock_guard lock(pins().mutex);
-    std::vector<detail::CacheItem> items;
+    std::string song;
+    // Its path is the one of the manifest.
+    detail::CacheItem item;
+};
+
+std::vector<SavedSong> savedSongs(const fs::path &folder)
+{
+    std::vector<SavedSong> songs;
     for (const auto &entry : entriesIn(folder))
     {
         detail::CacheItem item{entry.path / kManifestName, {}};
@@ -294,10 +306,62 @@ std::uint64_t trim(const fs::path &folder, std::uint64_t limit)
             if (const auto use = detail::inspectFileUse(path))
                 item.use.size += use->size;
         });
-        items.push_back(std::move(item));
+        songs.push_back({entry.song, std::move(item)});
     }
-    return detail::trimCache(std::move(items), limit,
-                             [](const fs::path &manifest) { return removeSong(manifest.parent_path()); });
+    return songs;
+}
+
+std::uint64_t totalSize(const std::vector<SavedSong> &songs)
+{
+    std::uint64_t total = 0;
+    for (const auto &song : songs)
+        total += song.item.use.size;
+    return total;
+}
+
+// The oldest first. Call it with the mutex of pins() locked.
+std::vector<SavedSong> removableSongs(const fs::path &folder, const std::set<std::string> &needed)
+{
+    auto songs = savedSongs(folder);
+    std::erase_if(songs,
+                  [&](const SavedSong &song) { return needed.contains(song.song) || pins().contains(song.item.path); });
+    std::ranges::sort(songs, {}, [](const SavedSong &song) { return song.item.use.lastUse; });
+    return songs;
+}
+
+// All or nothing: when what can leave does not add up to this many bytes, everything stays. The songs change their name
+// first, which can be undone, because another program may have a file open and hold its folder.
+bool removeOldest(const fs::path &folder, std::uint64_t bytes, const std::set<std::string> &needed)
+{
+    std::vector<std::pair<fs::path, fs::path>> moved;
+    {
+        const std::lock_guard lock(pins().mutex);
+        const auto songs = removableSongs(folder, needed);
+        if (totalSize(songs) < bytes)
+            return false;
+        std::uint64_t found = 0;
+        for (const auto &song : songs)
+        {
+            if (found >= bytes)
+                break;
+            const auto from = song.item.path.parent_path(), to = temporaryFolder(folder);
+            std::error_code error;
+            fs::rename(from, to, error);
+            if (error)
+                continue;
+            moved.emplace_back(from, to);
+            found += song.item.use.size;
+        }
+        if (found < bytes)
+        {
+            for (const auto &[from, to] : moved)
+                retry([&](std::error_code &error) { fs::rename(to, from, error); });
+            return false;
+        }
+    }
+    for (const auto &[from, to] : moved)
+        retry([&](std::error_code &error) { fs::remove_all(to, error); });
+    return true;
 }
 
 bool canBeWritten(const std::string &name)
@@ -342,10 +406,12 @@ class Preparation
         StemCacheResult result{StemStatus::Ok, find(), {}, true, 0};
         if (!result.stems)
         {
+            if (options_.onlyReady)
+                throw Failure{Code::NotReady, "The song has no whole stems in the cache"};
             result.reused = false;
             result.stems = make();
         }
-        result.cacheBytes = trim(folder_, options_.maxCacheBytes);
+        result.cacheBytes = trim();
         control_.report(0, 1, 1);
         return result;
     }
@@ -366,6 +432,43 @@ class Preparation
         manifest_.sampleRate = reader.sampleRate();
         manifest_.channels = reader.channels();
         manifest_.frames = reader.frames();
+    }
+
+    // This song and those that wait for their turn. Reads each of these whole, so only call it when something may
+    // leave, and without the lock.
+    std::set<std::string> neededSongs()
+    {
+        std::set<std::string> needed{manifest_.song};
+        if (!options_.waitingSongs)
+            return needed;
+        for (const auto &path : options_.waitingSongs())
+        {
+            std::string ignored; // Without the song, its stems cannot be asked for either.
+            if (path != options_.sourcePath)
+                if (auto hash = hashFile<detail::Sha256>(path, control_, 0, 0, ignored))
+                    needed.insert(std::move(*hash));
+        }
+        return needed;
+    }
+
+    std::uint64_t trim()
+    {
+        const auto limit = options_.maxCacheBytes;
+        std::set<std::string> needed;
+        if (totalSize(savedSongs(folder_)) > limit)
+            needed = neededSongs();
+        const std::lock_guard lock(pins().mutex);
+        std::vector<detail::CacheItem> items;
+        std::set<fs::path> staying;
+        for (auto &song : savedSongs(folder_))
+        {
+            if (needed.contains(song.song))
+                staying.insert(song.item.path);
+            items.push_back(std::move(song.item));
+        }
+        return detail::trimCache(std::move(items), limit, [&](const fs::path &manifest) {
+            return !staying.contains(manifest) && removeSong(manifest.parent_path());
+        });
     }
 
     // The pointer given to the caller keeps the pin alive.
@@ -413,7 +516,10 @@ class Preparation
                 pin = pins().pin(entry.path / kManifestName);
             }
             if (const auto manifest = readManifest(pin->path, manifest_); manifest && isWhole(entry.path, *manifest))
+            {
+                detail::markFileUsed(pin->path); // Again, because the manifest was read. See markFileUsed().
                 return give(std::move(pin), manifest->gainDb);
+            }
         }
         return nullptr;
     }
@@ -453,14 +559,27 @@ class Preparation
     }
 
     // At most, the song and four stems are there at the same time without compression, each one at the larger rate.
-    // Minutes of work should not end in a disk that was full from the start.
-    void requireSpace() const
+    // Minutes of work should not end in a disk that was full from the start, and old stems that nobody needs should not
+    // stop it from starting.
+    void requireSpace()
     {
-        std::error_code error;
-        const auto free = freeBytes_ ? *freeBytes_ : fs::space(folder_, error).available;
         const auto song = static_cast<double>(manifest_.frames) * manifest_.channels * sizeof(float) *
                           std::max(1.0, static_cast<double>(modelRate_) / manifest_.sampleRate);
-        if (!error && static_cast<double>(free) < (kStemCount + 1) * song)
+        const auto wanted = static_cast<std::uint64_t>(std::ceil((kStemCount + 1) * song));
+        const auto lacking = [&]() -> std::uint64_t {
+            std::error_code error;
+            const std::uint64_t free = freeBytes_ ? freeBytes_() : fs::space(folder_, error).available;
+            return error || free >= wanted ? 0 : wanted - free;
+        };
+        const auto bytes = lacking();
+        if (bytes == 0)
+            return;
+        // Reading the songs that wait takes time, so not for an answer that is already known.
+        const auto mayFit = [&] {
+            const std::lock_guard lock(pins().mutex);
+            return totalSize(removableSongs(folder_, {manifest_.song})) >= bytes;
+        }();
+        if (!mayFit || !removeOldest(folder_, bytes, neededSongs()) || lacking() > 0)
             throw Failure{Code::WriteFailed, "There is not enough space on the disk"};
     }
 
@@ -560,10 +679,7 @@ class Preparation
         if (result.status == SeparationStatus::Error)
         {
             const auto error = result.error.value_or(SeparationError{});
-            throw Failure{error.code == SeparationErrorCode::Unavailable   ? Code::SeparatorUnavailable
-                          : error.code == SeparationErrorCode::WriteFailed ? Code::WriteFailed
-                                                                           : Code::SeparatorFailed,
-                          error.message};
+            throw Failure{failureCode(error.code), error.message};
         }
         return reader.frames();
     }
@@ -604,7 +720,7 @@ class Preparation
             for (const auto sample : block)
                 peak = std::max(peak, std::abs(static_cast<double>(sample)));
         } while (!block.empty());
-        if (reader.damaged())
+        if (reader.damaged() || peak > kAbsurdPeak)
             throw Failure{Code::SeparatorFailed, "A stem has samples that are not sound"};
         return peak;
     }
@@ -679,7 +795,7 @@ class Preparation
 
     const StemCacheOptions &options_;
     Control control_;
-    const std::optional<std::uint64_t> freeBytes_;
+    const std::function<std::uint64_t()> freeBytes_;
     std::optional<std::uint64_t> writeBudget_;
     int modelRate_ = 0;
     fs::path folder_; // canonical

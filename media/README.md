@@ -144,9 +144,15 @@ Se o projeto muda de pasta, ao salvar em outro lugar, a medida que espera já l�
 
 Se a medida falha, a música toca igual e não há aviso na tela. Ela só é tentada de novo quando o projeto abre outra vez. As medidas do projeto aberto ficam na memória.
 
-## Stems: contrato, cache e trabalho (`StemSeparator.h`, `StemCache.h`, `ProjectStems.h`)
+## Stems: contrato, programa, cache e trabalho (`StemSeparator.h`, `SeparatorProgram.h`, `StemCache.h`, `ProjectStems.h`)
 
-Separa uma música do projeto em voz, bateria, baixo e outros (RF-21). O separador de verdade fica atrás de `StemSeparator`, que não diz qual é o modelo nem onde ele roda. Ainda não está ligado ao app.
+Separa uma música do projeto em voz, bateria, baixo e outros (RF-21). O separador de verdade fica atrás de `StemSeparator`, que não diz qual é o modelo nem onde ele roda. O app cria um `ProjectStems` por projeto, e todos usam o separador de `App::createStemSeparator()`.
+
+**Programa à parte.** `SeparatorProgram` abre o `deejai_separator`, que o build põe ao lado do executável do app, com a licença do Demucs em `separator/LICENSE-demucs.txt`. No Windows ele precisa ficar nessa pasta, onde está a nossa `onnxruntime.dll`: em outra, o sistema daria a ele uma versão antiga.
+
+- **Pesos:** `955717e8-8726e21a.th`, em `deejAi/models` dentro da pasta local da pessoa (`%LOCALAPPDATA%` no Windows, `~/.config` no Linux). Eles nunca vão com o app nem para o repositório ([ADR 0015](../docs/adr/0015-stems-com-demucs.md)). Sem eles, o trabalho termina com `Unavailable`. O aviso e o download são a segunda parte da #483.
+- **Fim:** cancelar, trocar de projeto ou fechar o app encerra o programa sem pedir, e a espera por esse fim é de no máximo 3 s. Se o app morrer, o sistema encerra o programa: Job Object no Windows, sinal de morte do pai no Linux.
+- **Memória no Linux:** o sistema pode matar o programa sem que ele diga nada. Esse fim conta como `NoMemory`.
 
 **Cache.** `prepareStems` guarda cada música em `stems/<SHA-256 do WAV>/`, com `vocals.flac`, `drums.flac`, `bass.flac`, `other.flac` (16 bits) e `manifest.json`. Tudo é feito em uma pasta temporária, que muda de nome quando está pronta. Cancelar, falhar ou fechar o app apaga a pasta temporária, e o que sobrar de uma queda sai no próximo pedido.
 
@@ -157,11 +163,26 @@ Separa uma música do projeto em voz, bateria, baixo e outros (RF-21). O separad
 
 **Taxa e alinhamento.** O separador só vê a taxa que ele declara. O cache converte a música antes e os stems depois, com o `decodeToWav`, e confere taxa, canais e tamanho do que recebeu. Um stem com tamanho errado ou com amostra que não é número falha, em vez de ser completado.
 
+**Pico absurdo.** Uma amostra acima de 16 vezes o máximo (24 dB) também é falha da separação, e nada é guardado. Como os quatro stems baixam juntos, ela deixaria todos quase mudos, e o que se perde em 16 bits não volta com o volume. Até esse limite, o ruído dos 16 bits fica pelo menos 72 dB abaixo do máximo. Stems de verdade passam do máximo por poucos dB.
+
 **Volume (`gainDb`).** Um stem pode passar do máximo de 16 bits mesmo quando a música não passa. Aí os quatro baixam juntos e `gainDb` diz quanto. Quem tocar precisa devolver esse volume.
 
-**Espaço.** O disco precisa ter lugar para cinco cópias da música sem compressão, cerca de 460 MB em 4 minutos estéreo a 48 kHz. Isso é conferido antes de separar.
+**Espaço.** O disco precisa ter lugar para cinco cópias da música sem compressão, cerca de 460 MB em 4 minutos estéreo a 48 kHz. Isso é conferido antes de separar. Se faltar, saem os stems usados há mais tempo, só os necessários. Ficam os que estão em uso, os da própria música e os das músicas que o projeto já pediu e esperam a vez (`waitingSongs`), que o limite de tamanho também respeita. Se nem assim couber, nada é apagado e o erro é `WriteFailed`.
 
-**Trabalho.** `ProjectStems` cuida de um projeto aberto. Pedir de novo uma música que já está a caminho devolve o mesmo trabalho. Eles são `lengthy` no `JobManager`: um por vez, em uma thread de prioridade baixa só deles. O que ficou pronto é segurado enquanto o projeto está aberto, então o limite de 5 GB só vale de fato na primeira separação depois de reabrir.
+**Trabalho.** `ProjectStems` cuida de um projeto aberto. Pedir de novo uma música que já está a caminho devolve o mesmo trabalho. Eles são `lengthy` no `JobManager`: um por vez, em uma thread de prioridade baixa só deles. Com outra separação em andamento, o pedido primeiro procura a música no cache, na fila `background` (`onlyReady`), para o que está pronto não esperar minutos. Se não está, o mesmo trabalho entra na fila demorada. O que ficou pronto é segurado enquanto o projeto está aberto, então o limite de 5 GB só vale de fato na primeira separação depois de reabrir.
+
+## Som do mashup (`Mashup.h`)
+
+`renderMashup` grava um WAV com a voz de uma música sobre a base de outra (RF-40, [ADR 0016](../docs/adr/0016-musica-com-partes-separadas.md)). Os trechos, a velocidade e o tom vêm de `mix::suggestMashups`; aqui nada é escolhido. Roda em segundo plano e nunca na thread de áudio. Ainda não está ligado ao app.
+
+- **Voz:** sai do cache de stems e passa pelo `stretchWav` com 0,25 s a mais de cada lado, para o esticador não ter bordas dentro do trecho.
+- **Base:** é o WAV da música menos a voz, com o volume do cache (`gainDb`) devolvido antes da conta. As outras três partes não são lidas.
+- **Volume:** a voz fica com o mesmo volume percebido (LUFS) da base, mas sobe no máximo 12 dB. Se a soma passar do máximo, voz e base baixam juntas, com um ganho só.
+- **Bordas:** 5 ms de fade no começo e no fim. O corte cai na primeira batida, e um fade maior a engoliria.
+- **Título:** “Voz de X com a base de Y”, em UTF-8, depois do áudio (`LIST/INFO`). O importador o lê. Outros programas podem mostrar os acentos errados.
+- **Trecho sem voz ou sem base:** falha com `SilentVoice` ou `SilentBacking`. Só conta como silêncio o que não passa de −70 LUFS, então um resto de instrumento na voz separada ainda conta como voz.
+- **Disco:** a voz das duas músicas vira WAV em uma pasta temporária ao lado da saída, cerca de 92 MB por música de 4 minutos em estéreo. A pasta some no fim, no cancelamento e no erro, mas não se o app cair no meio.
+- **Limite das batidas:** a voz segue a base a menos de 1 ms a partir dos cortes pedidos. As marcas da análise andam de 20 em 20 ms, e `suggestMashups` corta nelas. Em música real, as duas ainda podem ficar até 20 ms fora uma da outra.
 
 ## Decisões técnicas
 
@@ -196,12 +217,14 @@ Separa uma música do projeto em voz, bateria, baixo e outros (RF-21). O separad
 - **WAV float 32 bits, RF64 e publicação atômica:** grava em fluxo com buffer de 64 KiB em um arquivo temporário exclusivo (`CREATE_NEW` / `O_EXCL`) na mesma pasta do destino, reservando um bloco `JUNK` de 36 bytes logo após `WAVE`. Ao finalizar, se o tamanho exceder 4 GiB (`0xFFFFFFFF` bytes), promove o cabeçalho no lugar para **RF64** (`RF64` + `ds64`, EBU Tech 3306), legível pelo `WavAudioFormat` do JUCE. A montagem do `DecodedMediaInfo` e a notificação final de progresso `1.0` acontecem **antes** da publicação atômica (`MoveFileExW` sem `MOVEFILE_REPLACE_EXISTING` no Windows; `link()` + `unlink()` com fallback `renameat2(..., RENAME_NOREPLACE)` no Linux), de modo que nada pode lançar depois da troca e qualquer erro, cancelamento ou exceção remove apenas o temporário criado pela própria chamada sem deixar saída publicada.
 - **SHA-256 da origem:** calculado sobre o **mesmo descritor de arquivo aberto** usado na decodificação (via `AVSHA` do `libavutil`), evitando divergência se o caminho mudar durante a importação.
 
-## Mudar a velocidade sem mudar o tom (`TimeStretch.h`)
+## Mudar a velocidade e o tom (`TimeStretch.h`)
 
-Prepara uma música antes de tocar (RF-17, [ADR 0004](../docs/adr/0004-time-stretch-pre-renderizado.md)): `stretchWav(const StretchOptions &options)` lê o WAV que `decodeToWav` gravou, muda a velocidade por uma razão constante e grava outro WAV, que o motor toca como áudio comum. Roda em segundo plano e nunca na thread de áudio.
+Prepara uma música antes de tocar (RF-17, [ADR 0004](../docs/adr/0004-time-stretch-pre-renderizado.md)): `stretchWav(const StretchOptions &options)` lê o WAV que `decodeToWav` gravou, muda a velocidade por uma razão constante, e o tom só se for pedido, e grava outro WAV, que o motor toca como áudio comum. Roda em segundo plano e nunca na thread de áudio.
 
-- **Razão:** `speedRatioForBpm(origem, destino)` dá a razão entre dois BPMs. A faixa aceita vai de 2/3 a 3/2, porque quaisquer duas músicas ficam a no máximo 1,41 uma da outra quando metade e dobro contam como iguais. Fora dela o erro é `RatioOutOfRange`: quase sempre é um BPM detectado pela metade ou pelo dobro. Razão 1 copia as amostras.
-- **Posição e duração:** a amostra `n` da origem fica em `n / razão` na saída, a menos de 1 ms. A saída tem exatamente `stretchedLength(amostras, razão)` amostras.
+- **Razão:** `speedRatioForBpm(origem, destino)` dá a razão entre dois BPMs. A faixa aceita vai de 2/3 a 3/2, porque quaisquer duas músicas ficam a no máximo 1,41 uma da outra quando metade e dobro contam como iguais. Fora dela o erro é `RatioOutOfRange`: quase sempre é um BPM detectado pela metade ou pelo dobro. Razão 1 sem mudar o tom copia as amostras.
+- **Tom:** `pitchSemitones` vai de -2 a +2, em semitons inteiros. Fora disso o erro é `PitchOutOfRange`. A música é esticada por `razão / 2^(tom / 12)` e reamostrada por `2^(tom / 12)` (`Resampler.h`), porque o transpositor da biblioteca desafina o grave (nota no ADR 0004). Duração e batidas ficam onde ficariam sem mudar o tom.
+- **Filtro do tom:** ao subir o tom, o que passaria da metade da taxa é cortado, para não voltar como outra nota. A +2 semitons e 48 kHz, fica o que está até cerca de 18,9 kHz na origem, que soa a 21 kHz.
+- **Posição e duração:** a amostra `n` da origem fica em `n / razão` na saída, a menos de 1 ms. Com o tom 2 semitons acima ou abaixo, pode chegar a 1,2 ms em velocidades extremas (perto de 0,67 com +2 e de 1,26 a 1,34 com -2), longe do que a mixagem automática usa (0,94 a 1,06). A saída tem exatamente `stretchedLength(amostras, razão)` amostras.
 - **Latência:** o Signalsmith Stretch precisa de áudio adiante do ponto que devolve. A música entra adiantada nessa medida, calculada sempre desde o início, então o arredondamento não se acumula.
 - **Começo:** 0,24 s de silêncio entram antes da música, e o que sai deles é descartado. O caminho pronto da biblioteca (`exact()`) dobra o volume de uma música que já começa alta.
 - **Blocos:** o esticador anda sempre 30 ms por vez, e a leitura do disco é separada disso. O resultado não depende do tamanho da leitura, e a memória não cresce com a música: cerca de 1 MB, com limite de 8 MB no teste.
@@ -214,13 +237,13 @@ Prepara uma música antes de tocar (RF-17, [ADR 0004](../docs/adr/0004-time-stre
 
 ## Cache das músicas em outra velocidade (`StretchCache.h`)
 
-`prepareStretchedWav` recebe uma música importada, uma velocidade, uma pasta e um limite de tamanho, e devolve o caminho de um WAV pronto para tocar. Se ele já existe e está inteiro, nada é esticado de novo. Uma música estéreo de 4 minutos ocupa cerca de 92 MB. Roda em segundo plano e nunca na thread de áudio. Com velocidade 1, toque o próprio original.
+`prepareStretchedWav` recebe uma música importada, uma velocidade, um tom, uma pasta e um limite de tamanho, e devolve o caminho de um WAV pronto para tocar. Se ele já existe e está inteiro, nada é esticado de novo. Uma música estéreo de 4 minutos ocupa cerca de 92 MB. Roda em segundo plano e nunca na thread de áudio. Com velocidade 1 e sem mudar o tom, toque o próprio original.
 
 A pasta deve ser só deste cache. Ela pode ser apagada a qualquer momento: o que faltar é refeito.
 
 **Nome do arquivo:** `deejai-stretch-<chave>-<soma>.wav`.
 
-- A chave junta o hash do conteúdo do WAV importado, a velocidade, a taxa e a versão do esticador ([ADR 0009](../docs/adr/0009-transicao-entre-musicas.md)). O caminho da música não conta. O hash é do WAV, e não o do arquivo original que está no projeto, porque é o WAV que é lido.
+- A chave junta o hash do conteúdo do WAV importado, a velocidade, a taxa e a versão do esticador ([ADR 0009](../docs/adr/0009-transicao-entre-musicas.md)). O tom entra só quando é diferente de 0: assim, o que foi preparado antes de ele existir continua valendo. O caminho da música não conta. O hash é do WAV, e não o do arquivo original que está no projeto, porque é o WAV que é lido.
 - A soma é o hash do próprio arquivo. No nome, ela aparece junto com ele, na mesma troca atômica, e não há índice que possa ficar desatualizado.
 - A versão é a da biblioteca mais o número `kRules`, em `TimeStretch.cpp`. **Ao mudar algo que altera o som, suba esse número.** Nenhum teste avisa se isso for esquecido.
 
@@ -232,7 +255,7 @@ A pasta deve ser só deste cache. Ela pode ser apagada a qualquer momento: o que
 
 **Limite.** Quem chama escolhe; o do app está em [Preparo](#preparo-das-músicas-em-outra-velocidade-projectstretchesh). Depois de cada preparo que dá certo, saem primeiro os arquivos usados há mais tempo. Cancelar ou falhar não apaga nenhuma música pronta. Por isso a pasta pode passar do limite durante o preparo, em uma música para cada chamada em andamento. `cacheBytes` diz o tamanho final. Ele passa do limite quando o que está em uso não cabe, ou quando o Windows não deixa apagar um arquivo aberto por outro programa, que é tentado de novo na próxima vez.
 
-**Último uso.** Nós mesmos gravamos a data de acesso do arquivo ao preparar e ao soltar, sem depender do sistema, que muitas vezes não a atualiza. A data de modificação não muda, porque o Tracktion recarrega um arquivo quando ela muda. Se a data de acesso não puder ser gravada, o preparo continua valendo: o arquivo só parece usado há mais tempo do que foi, no pior caso desde que foi criado, e pode sair antes de outros.
+**Último uso.** Nós mesmos gravamos a data de acesso do arquivo ao preparar e ao soltar, sem depender do sistema, que muitas vezes não a atualiza. No preparo ela é gravada depois de conferir o arquivo, porque a leitura pode trocar a nossa hora pela do relógio do sistema, que é menos preciso e fica até alguns milissegundos atrás. A data de modificação não muda, porque o Tracktion recarrega um arquivo quando ela muda. Se a data de acesso não puder ser gravada, o preparo continua valendo: o arquivo só parece usado há mais tempo do que foi, no pior caso desde que foi criado, e pode sair antes de outros.
 
 **Restos de uma queda.** Cada chamada avisa ao sistema que está usando a pasta, e o sistema esquece o aviso se o processo morrer. Quem chega e não encontra ninguém apaga os temporários que houver.
 
