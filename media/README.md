@@ -196,12 +196,14 @@ Separa uma música do projeto em voz, bateria, baixo e outros (RF-21). O separad
 - **WAV float 32 bits, RF64 e publicação atômica:** grava em fluxo com buffer de 64 KiB em um arquivo temporário exclusivo (`CREATE_NEW` / `O_EXCL`) na mesma pasta do destino, reservando um bloco `JUNK` de 36 bytes logo após `WAVE`. Ao finalizar, se o tamanho exceder 4 GiB (`0xFFFFFFFF` bytes), promove o cabeçalho no lugar para **RF64** (`RF64` + `ds64`, EBU Tech 3306), legível pelo `WavAudioFormat` do JUCE. A montagem do `DecodedMediaInfo` e a notificação final de progresso `1.0` acontecem **antes** da publicação atômica (`MoveFileExW` sem `MOVEFILE_REPLACE_EXISTING` no Windows; `link()` + `unlink()` com fallback `renameat2(..., RENAME_NOREPLACE)` no Linux), de modo que nada pode lançar depois da troca e qualquer erro, cancelamento ou exceção remove apenas o temporário criado pela própria chamada sem deixar saída publicada.
 - **SHA-256 da origem:** calculado sobre o **mesmo descritor de arquivo aberto** usado na decodificação (via `AVSHA` do `libavutil`), evitando divergência se o caminho mudar durante a importação.
 
-## Mudar a velocidade sem mudar o tom (`TimeStretch.h`)
+## Mudar a velocidade e o tom (`TimeStretch.h`)
 
-Prepara uma música antes de tocar (RF-17, [ADR 0004](../docs/adr/0004-time-stretch-pre-renderizado.md)): `stretchWav(const StretchOptions &options)` lê o WAV que `decodeToWav` gravou, muda a velocidade por uma razão constante e grava outro WAV, que o motor toca como áudio comum. Roda em segundo plano e nunca na thread de áudio.
+Prepara uma música antes de tocar (RF-17, [ADR 0004](../docs/adr/0004-time-stretch-pre-renderizado.md)): `stretchWav(const StretchOptions &options)` lê o WAV que `decodeToWav` gravou, muda a velocidade por uma razão constante, e o tom só se for pedido, e grava outro WAV, que o motor toca como áudio comum. Roda em segundo plano e nunca na thread de áudio.
 
-- **Razão:** `speedRatioForBpm(origem, destino)` dá a razão entre dois BPMs. A faixa aceita vai de 2/3 a 3/2, porque quaisquer duas músicas ficam a no máximo 1,41 uma da outra quando metade e dobro contam como iguais. Fora dela o erro é `RatioOutOfRange`: quase sempre é um BPM detectado pela metade ou pelo dobro. Razão 1 copia as amostras.
-- **Posição e duração:** a amostra `n` da origem fica em `n / razão` na saída, a menos de 1 ms. A saída tem exatamente `stretchedLength(amostras, razão)` amostras.
+- **Razão:** `speedRatioForBpm(origem, destino)` dá a razão entre dois BPMs. A faixa aceita vai de 2/3 a 3/2, porque quaisquer duas músicas ficam a no máximo 1,41 uma da outra quando metade e dobro contam como iguais. Fora dela o erro é `RatioOutOfRange`: quase sempre é um BPM detectado pela metade ou pelo dobro. Razão 1 sem mudar o tom copia as amostras.
+- **Tom:** `pitchSemitones` vai de -2 a +2, em semitons inteiros. Fora disso o erro é `PitchOutOfRange`. A música é esticada por `razão / 2^(tom / 12)` e reamostrada por `2^(tom / 12)` (`Resampler.h`), porque o transpositor da biblioteca desafina o grave (nota no ADR 0004). Duração e batidas ficam onde ficariam sem mudar o tom.
+- **Filtro do tom:** ao subir o tom, o que passaria da metade da taxa é cortado, para não voltar como outra nota. A +2 semitons e 48 kHz, fica o que está até cerca de 18,9 kHz na origem, que soa a 21 kHz.
+- **Posição e duração:** a amostra `n` da origem fica em `n / razão` na saída, a menos de 1 ms. Com o tom 2 semitons acima ou abaixo, pode chegar a 1,2 ms em velocidades extremas (perto de 0,67 com +2 e de 1,26 a 1,34 com -2), longe do que a mixagem automática usa (0,94 a 1,06). A saída tem exatamente `stretchedLength(amostras, razão)` amostras.
 - **Latência:** o Signalsmith Stretch precisa de áudio adiante do ponto que devolve. A música entra adiantada nessa medida, calculada sempre desde o início, então o arredondamento não se acumula.
 - **Começo:** 0,24 s de silêncio entram antes da música, e o que sai deles é descartado. O caminho pronto da biblioteca (`exact()`) dobra o volume de uma música que já começa alta.
 - **Blocos:** o esticador anda sempre 30 ms por vez, e a leitura do disco é separada disso. O resultado não depende do tamanho da leitura, e a memória não cresce com a música: cerca de 1 MB, com limite de 8 MB no teste.
@@ -214,13 +216,13 @@ Prepara uma música antes de tocar (RF-17, [ADR 0004](../docs/adr/0004-time-stre
 
 ## Cache das músicas em outra velocidade (`StretchCache.h`)
 
-`prepareStretchedWav` recebe uma música importada, uma velocidade, uma pasta e um limite de tamanho, e devolve o caminho de um WAV pronto para tocar. Se ele já existe e está inteiro, nada é esticado de novo. Uma música estéreo de 4 minutos ocupa cerca de 92 MB. Roda em segundo plano e nunca na thread de áudio. Com velocidade 1, toque o próprio original.
+`prepareStretchedWav` recebe uma música importada, uma velocidade, um tom, uma pasta e um limite de tamanho, e devolve o caminho de um WAV pronto para tocar. Se ele já existe e está inteiro, nada é esticado de novo. Uma música estéreo de 4 minutos ocupa cerca de 92 MB. Roda em segundo plano e nunca na thread de áudio. Com velocidade 1 e sem mudar o tom, toque o próprio original.
 
 A pasta deve ser só deste cache. Ela pode ser apagada a qualquer momento: o que faltar é refeito.
 
 **Nome do arquivo:** `deejai-stretch-<chave>-<soma>.wav`.
 
-- A chave junta o hash do conteúdo do WAV importado, a velocidade, a taxa e a versão do esticador ([ADR 0009](../docs/adr/0009-transicao-entre-musicas.md)). O caminho da música não conta. O hash é do WAV, e não o do arquivo original que está no projeto, porque é o WAV que é lido.
+- A chave junta o hash do conteúdo do WAV importado, a velocidade, a taxa e a versão do esticador ([ADR 0009](../docs/adr/0009-transicao-entre-musicas.md)). O tom entra só quando é diferente de 0: assim, o que foi preparado antes de ele existir continua valendo. O caminho da música não conta. O hash é do WAV, e não o do arquivo original que está no projeto, porque é o WAV que é lido.
 - A soma é o hash do próprio arquivo. No nome, ela aparece junto com ele, na mesma troca atômica, e não há índice que possa ficar desatualizado.
 - A versão é a da biblioteca mais o número `kRules`, em `TimeStretch.cpp`. **Ao mudar algo que altera o som, suba esse número.** Nenhum teste avisa se isso for esquecido.
 

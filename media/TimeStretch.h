@@ -15,6 +15,9 @@ namespace deejai::media
 inline constexpr double kMinSpeedRatio = 2.0 / 3.0;
 inline constexpr double kMaxSpeedRatio = 3.0 / 2.0;
 
+// Farthest a song may be moved from its own key, up or down. Beyond this, voices stop sounding natural.
+inline constexpr int kMaxPitchSemitones = 2;
+
 enum class StretchStatus
 {
     Ok,
@@ -26,6 +29,7 @@ enum class StretchErrorCode
 {
     InvalidArgument,      // empty path, or project sample rate outside 8000 to 192000 Hz
     RatioOutOfRange,      // not finite, or outside [kMinSpeedRatio, kMaxSpeedRatio]
+    PitchOutOfRange,      // outside [-kMaxPitchSemitones, kMaxPitchSemitones]
     FileNotFoundOrAccess, // the source cannot be opened or read
     UnsupportedFormat,    // not a mono or stereo 32-bit float WAV/RF64, which is what decodeToWav() writes
     SampleRateMismatch,   // the source is not at the project sample rate
@@ -59,6 +63,9 @@ struct StretchOptions
     // Polled before every 30 ms of audio, before the final flush to disk, which cannot be interrupted, and one last
     // time before the file is published.
     std::function<bool()> isCancelled;
+
+    // How far to move the song from its own key. It never changes where the beats land.
+    int pitchSemitones = 0;
 };
 
 struct StretchedAudioInfo
@@ -112,12 +119,12 @@ constexpr double speedRatioForBpm(double sourceBpm, double targetBpm) noexcept
 // frame when the source has any. Expects a ratio in the accepted range.
 std::int64_t stretchedLength(std::int64_t sourceSamples, double speedRatio) noexcept;
 
-// Changes the speed of an imported song without changing its pitch and writes a new WAV that plays as plain audio.
-// Source frame n lands on output frame n / speedRatio from the first beat to the last. Reads, processes and writes
-// as a stream, so memory does not grow with the song. A ratio of exactly 1 copies the samples unchanged.
-// Samples that are not finite, or over 120 dB above full scale, are damage and become silence at any ratio, because
-// a single one would spoil the rest of the song inside the stretcher.
-// The output appears atomically, never replaces an existing file, and cancelling or failing leaves nothing behind.
-// The same input always gives the same samples on the same build. Must never be called on the audio thread.
+// Changes the speed of an imported song, and its pitch only by the semitones asked, and writes a new WAV that plays as
+// plain audio. Source frame n lands on output frame n / speedRatio from the first beat to the last. Reads, processes
+// and writes as a stream, so memory does not grow with the song. A ratio of exactly 1 with the same pitch copies the
+// samples unchanged. Samples that are not finite, or over 120 dB above full scale, are damage and become silence at any
+// ratio, because a single one would spoil the rest of the song inside the stretcher. The output appears atomically,
+// never replaces an existing file, and cancelling or failing leaves nothing behind. The same input always gives the
+// same samples on the same build. Must never be called on the audio thread.
 StretchResult stretchWav(const StretchOptions &options);
 } // namespace deejai::media
