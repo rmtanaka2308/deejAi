@@ -152,8 +152,8 @@ PlaybackEngine::Impl::PoolCloser::~PoolCloser()
     }
 }
 
-PlaybackEngine::Impl::Impl(ResolvePath fn, int size, FindStretched finder)
-    : resolve(std::move(fn)), findStretched(std::move(finder)), block(size),
+PlaybackEngine::Impl::Impl(ResolvePath fn, int size, FindStretched finder, MissingFiles policy)
+    : resolve(std::move(fn)), findStretched(std::move(finder)), block(size), missingFiles(policy),
       engine(std::make_unique<Settings>(workspace.folder), nullptr, std::make_unique<Behaviour>(transport)),
       hosted(engine.getDeviceManager().getHostedAudioDeviceInterface())
 {
@@ -378,6 +378,10 @@ PlaybackEngine::Impl::OpenReaders PlaybackEngine::Impl::commitMedia(MediaPlan &&
         const auto state = files.find(file);
         return state == files.end() || state->second.status == MediaStatus::ready;
     });
+    if (missingFiles == MissingFiles::retryOnEdit)
+        for (const auto &[file, state] : files)
+            if (state.status == MediaStatus::missing || state.status == MediaStatus::unreadable)
+                gone.insert(file);
     for (const auto &file : lost)
         markGone(file);
     return readers;
@@ -659,8 +663,8 @@ void PlaybackEngine::Impl::sync(const ProjectSnapshot &snapshot)
     edit->getUndoManager().clearUndoHistory();
 }
 
-PlaybackEngine::PlaybackEngine(ResolvePath fn, int block, FindStretched finder)
-    : impl(std::make_unique<Impl>(std::move(fn), block, std::move(finder)))
+PlaybackEngine::PlaybackEngine(ResolvePath fn, int block, FindStretched finder, MissingFiles policy)
+    : impl(std::make_unique<Impl>(std::move(fn), block, std::move(finder), policy))
 {
 }
 PlaybackEngine::~PlaybackEngine() = default;
@@ -753,6 +757,15 @@ MediaStatus PlaybackEngine::mediaStatus(const Id &id) const
 {
     auto it = impl->sources.find(id);
     return it == impl->sources.end() ? MediaStatus::unknown : it->second.status;
+}
+
+std::vector<Id> PlaybackEngine::missingMedia() const
+{
+    std::vector<Id> missing;
+    for (const auto &[id, source] : impl->sources)
+        if (source.status == MediaStatus::missing || source.status == MediaStatus::unreadable)
+            missing.push_back(id);
+    return missing;
 }
 
 std::vector<PlaybackEngine::Stretched> PlaybackEngine::stretched() const

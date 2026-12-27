@@ -57,7 +57,15 @@ class PlaybackEngine
         State state;
     };
 
-    explicit PlaybackEngine(ResolvePath, int blockSize = 256, FindStretched = {});
+    // Files already missing at open normally wait for a replacement notification, so dragging a clip
+    // does not repeatedly probe the disk. A session with a missing-file notice can opt in to retries.
+    enum class MissingFiles
+    {
+        waitForNotification,
+        retryOnEdit
+    };
+    explicit PlaybackEngine(ResolvePath, int blockSize = 256, FindStretched = {},
+                            MissingFiles = MissingFiles::waitForNotification);
     ~PlaybackEngine();
 
     // Message thread only. Stop audio callbacks before prepare(), ~PlaybackEngine(),
@@ -65,6 +73,8 @@ class PlaybackEngine
     // Call it again with the same project when a stretched file becomes ready.
     void apply(const ProjectSnapshot &, const std::vector<Id> &replacedMedia = {});
     MediaStatus mediaStatus(const Id &) const;
+    // Ids of media items whose source file is currently missing or unreadable.
+    std::vector<Id> missingMedia() const;
     // As of the last apply(), once for each song and speed.
     std::vector<Stretched> stretched() const;
     StereoBuffer render(std::int64_t startSample, int frames);

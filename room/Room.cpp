@@ -959,6 +959,13 @@ struct Room::Impl
         return {};
     }
 
+    // The queue with one more song, in a drawn place among the ones that are still to come.
+    std::vector<QueueEntry> withDrawn(const QueueEntry &entry, std::size_t keep, const Moment &when)
+    {
+        return besidesEditor(project().queue, when,
+                             [&](auto now) { return insertShuffled(std::move(now), keep, entry, draws()); });
+    }
+
     // Puts a new song in the queue, in a step of the person. The mix follows in the next update.
     bool enqueue(const Id &entry, const std::string &name)
     {
@@ -966,10 +973,7 @@ struct Room::Impl
         if (!project().queueShuffle)
             return bus.execute(adding).ok;
         const auto when = moment();
-        const auto keep = keptByOrder(when).songs;
-        const auto queue = besidesEditor(project().queue, when, [&](auto now) {
-            return insertShuffled(std::move(now), keep, QueueEntry{entry, name}, draws());
-        });
+        const auto queue = withDrawn({entry, name}, keptByOrder(when).songs, when);
         std::vector<Id> order;
         for (const auto &other : project().queue)
             order.push_back(other.id);
@@ -1373,6 +1377,7 @@ struct Room::Impl
             return held;
         const auto current = currentIndex(mix, when.now);
         held.started = current + 1;
+        held.over = changeEnd(mix, current, when.now) ? current - 1 : current;
         for (std::size_t i = 0; i < std::max(held.started, settledSongs(mix, when)); ++i)
         {
             const bool isNear = i > current || (i == current && changeEnd(mix, i, when.now));
@@ -1416,7 +1421,12 @@ struct Room::Impl
                                      const ProjectSnapshot &after, const Moment &when,
                                      const char *failure = "Não foi possível mudar a fila agora. Tente de novo.")
     {
-        const auto plan = planWith(edits, after, when);
+        return enter(label, edits, planWith(edits, after, when), failure);
+    }
+    // The plan already has the edits of the person.
+    std::optional<CommandError> enter(std::string_view label, const std::vector<Command> &edits, const Plan &plan,
+                                      const char *failure = "Não foi possível mudar a fila agora. Tente de novo.")
+    {
         if (const auto result = bus.executeGroup(label, plan.commands); !result.ok)
             return CommandError{result.error->code, failure};
         rememberEdits(edits, plan);
@@ -1533,6 +1543,33 @@ struct Room::Impl
             return error;
         stopReading();
         return {};
+    }
+
+    std::optional<CommandError> requeue(const Id &song, const std::optional<Id> &after)
+    {
+        follow();
+        const auto when = moment();
+        auto next = project();
+        const auto put = putBack(next, held(when), song, after);
+        if (const auto *error = std::get_if<CommandError>(&put))
+            return *error;
+        const auto &commands = std::get<std::vector<Command>>(put);
+        const auto &added = std::get<AddToQueueCommand>(commands.front());
+        const auto &old = *std::ranges::find(next.queue, song, &QueueEntry::id);
+        QueueEntry entry{added.id, added.fileName, false, old.mediaId};
+        entry.replacesEntryId = song;
+        next.queue.push_back(entry);
+        // As any song that comes in without a chosen place while shuffle is on.
+        if (next.queueShuffle && !after)
+        {
+            const auto keep = keptByOrder(when).songs;
+            auto plan = reorder(next, withDrawn(entry, keep, when), keep, when);
+            plan.commands.insert(plan.commands.begin(), commands.begin(), commands.end());
+            return enter("Colocar na fila de novo", {}, plan);
+        }
+        if (const auto *moved = std::get_if<MoveInQueueCommand>(&commands.back()))
+            place(next.queue, added.id, moved->afterId);
+        return edit("Colocar na fila de novo", commands, next, when);
     }
 
     // Files.
@@ -2163,6 +2200,7 @@ struct Room::Impl
         lookAtHistory(when);
         now.blocked.undo = undoBlocked;
         now.blocked.redo = redoBlocked;
+        const auto untouchable = held(when);
         if (!mix.songs.empty())
         {
             const auto current = currentIndex(mix, when.now);
@@ -2188,11 +2226,12 @@ struct Room::Impl
                 playback.endSample = leaving.end;
                 playback.sound = soundOf(leaving, mix);
             }
+            const auto hidden = hiddenEntries(project().queue, untouchable);
             for (std::size_t i = 0; i < played; ++i)
-                now.played.push_back(describe(mix.songs[i]));
+                if (!contains(hidden, mix.songs[i].entryId))
+                    now.played.push_back(describe(mix.songs[i]));
         }
         const auto leaving = cannotLeave(when);
-        const auto untouchable = held(when);
         for (const auto &entry : upcoming(when))
         {
             QueuedSong queued;
@@ -2290,6 +2329,10 @@ std::optional<CommandError> Room::move(const Id &song, const std::optional<Id> &
 std::optional<CommandError> Room::remove(const Id &song)
 {
     return impl_->remove(song);
+}
+std::optional<CommandError> Room::requeueSong(const Id &song, const std::optional<Id> &after)
+{
+    return impl_->requeue(song, after);
 }
 
 Held Room::held() const

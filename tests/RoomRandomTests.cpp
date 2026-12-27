@@ -151,7 +151,7 @@ struct Session
     std::set<std::string> opened;
     // Where the person asked for another song during each one, counted from its start.
     std::map<Id, std::int64_t> skipped;
-    int undone = 0, refused = 0, jumps = 0, cuts = 0, chosen = 0;
+    int undone = 0, refused = 0, jumps = 0, cuts = 0, chosen = 0, requeued = 0;
     // For changes on the beat. The analyses come in any order, long after the songs, and so do the files at another
     // speed. By media.
     struct Tune
@@ -580,6 +580,42 @@ struct Session
         did(order());
     }
 
+    // A song that played goes back to the queue, at the end or right after another one.
+    void requeue()
+    {
+        const auto state = room->state();
+        if (state.played.empty())
+            return;
+        const auto &song = state.played[std::size_t(pick(int(state.played.size())))];
+        const auto project = bus.snapshot();
+        const auto before = order();
+        const auto place = std::size_t(pick(int(state.queue.size()) + 1));
+        const bool atEnd = state.queue.empty() || pick(2);
+        const auto after = atEnd        ? std::nullopt
+                           : place == 0 ? std::optional((state.playback->mix ? state.playback->mix->to : //
+                                                             state.playback->song)
+                                                            .id)
+                                        : std::optional(state.queue[place - 1].song.id);
+        const bool isBlocked = !atEnd && place < state.queue.size() && state.queue[place].blocked;
+        const auto error = room->requeueSong(song.id, after);
+        INFO("requeue: " << (error ? error->message : "done"));
+        REQUIRE(error.has_value() == isBlocked);
+        if (error)
+        {
+            REQUIRE(bus.snapshot() == project);
+            return;
+        }
+        const auto queue = bus.snapshot().queue;
+        const auto added = std::ranges::find(queue, song.id, &QueueEntry::replacesEntryId);
+        REQUIRE(added != queue.end());
+        REQUIRE(std::ranges::find(before, added->id) == before.end());
+        auto expected = before;
+        expected.insert(expected.end() - std::ptrdiff_t(atEnd ? 0 : state.queue.size() - place), added->id);
+        REQUIRE(agrees(order(), expected, changes()));
+        did(order());
+        ++requeued;
+    }
+
     void travel(bool back)
     {
         const auto blocked = back ? room->state().blocked.undo : room->state().blocked.redo;
@@ -727,7 +763,7 @@ struct Session
 
     void act()
     {
-        switch (pick(16))
+        switch (pick(17))
         {
         case 0:
         case 1:
@@ -778,6 +814,9 @@ struct Session
         case 13:
             jump();
             break;
+        case 16:
+            requeue();
+            break;
         }
     }
 
@@ -798,11 +837,19 @@ struct Session
         }
         // The queue has the songs that did not start, except for the first one before Play.
         const auto started = room::songsUntil(room::readTimeline(bus.snapshot()), clock.now.sample);
-        REQUIRE(seen.size() == started);
+        // A song that is in the queue again is no longer among the ones that played (#285).
+        auto shown = order();
+        const auto playedBefore = started - (state.playback ? state.playback->mix ? 2 : 1 : 0);
+        const std::set<Id> played(shown.begin(), shown.begin() + std::ptrdiff_t(playedBefore));
+        std::size_t hidden = 0;
+        for (const auto &entry : bus.snapshot().queue)
+            if (entry.replacesEntryId && played.contains(*entry.replacesEntryId))
+                hidden += std::erase(shown, *entry.replacesEntryId);
+        REQUIRE(seen.size() + hidden == started);
         // What already played is not heard any more, but for the last instants of its change.
         const auto project = bus.snapshot();
         const auto heard = levels(project, clock.now.sample);
-        for (std::size_t i = 0; i < state.played.size(); ++i)
+        for (std::size_t i = 0; i < playedBefore; ++i)
             if (const auto level = heard.find(*project.queue.at(i).clipId); level != heard.end())
                 REQUIRE(level->second < 0.04);
 
@@ -818,7 +865,7 @@ struct Session
             REQUIRE(queued.ready == (place != songs.end()));
             seen.push_back(queued.song.id);
         }
-        REQUIRE(seen == order());
+        REQUIRE(seen == shown);
     }
 
     // A song only ends before its file because of Next, and only after the point where it was pressed, or because the
@@ -1076,7 +1123,7 @@ struct Session
 
 TEST_CASE("Nothing that a person does cuts the sound, and each undo takes back one thing", "[random]")
 {
-    int undone = 0, refused = 0, jumps = 0, cuts = 0, chosen = 0, fallen = 0;
+    int undone = 0, refused = 0, jumps = 0, cuts = 0, chosen = 0, fallen = 0, requeued = 0;
     // To look for rarer cases by hand, start from another number.
     const auto first = juce::SystemStats::getEnvironmentVariable("DEEJAI_ROOM_SEED", "1").getIntValue();
     for (auto seed = unsigned(first); seed < unsigned(first) + 40; ++seed)
@@ -1090,8 +1137,9 @@ TEST_CASE("Nothing that a person does cuts the sound, and each undo takes back o
         cuts += session.cuts;
         chosen += session.chosen;
         fallen += session.fallen;
+        requeued += session.requeued;
     }
-    INFO(undone << " " << refused << " " << jumps << " " << cuts << " " << chosen << " " << fallen);
+    INFO(undone << " " << refused << " " << jumps << " " << cuts << " " << chosen << " " << fallen << " " << requeued);
     // The sequences really go through the history and along the songs.
     REQUIRE(undone > 100);
     REQUIRE(refused > 20);
@@ -1099,6 +1147,7 @@ TEST_CASE("Nothing that a person does cuts the sound, and each undo takes back o
     REQUIRE(cuts > 20);
     REQUIRE(chosen > 10);
     REQUIRE(fallen > 100);
+    REQUIRE(requeued > 20);
 }
 
 TEST_CASE("The same with changes on the beat, whose analyses and files come at any time", "[randomBeat]")

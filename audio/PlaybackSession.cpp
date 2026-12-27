@@ -1,5 +1,6 @@
 #include "PlaybackSession.h"
 #include "AudioOutput.h"
+#include "PlaybackImpl.h"
 #include <juce_audio_devices/juce_audio_devices.h>
 #include <stdexcept>
 
@@ -20,10 +21,14 @@ struct PlaybackSession::Impl
     bool loaded = false;
     // Of the app, for this output and for the next ones.
     float gain = 1;
+    // Last set of missing media ids reported to `onMissingMediaChanged` (nullopt until the engine loads).
+    std::optional<std::vector<Id>> lastMissing;
+    std::function<void()> onMissingMediaChanged;
 
     Impl(CommandBus &session, PlaybackEngine::ResolvePath resolve, std::unique_ptr<juce::AudioDeviceManager> devices,
          PlaybackEngine::FindStretched findStretched)
-        : bus(session), manager(std::move(devices)), engine(std::move(resolve), 256, std::move(findStretched))
+        : bus(session), manager(std::move(devices)),
+          engine(std::move(resolve), 256, std::move(findStretched), PlaybackEngine::MissingFiles::retryOnEdit)
     {
         sync();
         // Every change reaches the bus on the message thread, which is where the engine is updated. The engine ignores
@@ -63,8 +68,26 @@ struct PlaybackSession::Impl
             // Without a device, the output keeps retrying and status() reports it.
             output->openDefault();
         }
+        notifyMissingIfChanged();
+    }
+
+    void notifyMissingIfChanged()
+    {
+        if (!loaded)
+            return;
+        auto current = std::optional<std::vector<Id>>(engine.missingMedia());
+        if (current == lastMissing)
+            return;
+        lastMissing = std::move(current);
+        if (onMissingMediaChanged)
+            onMissingMediaChanged();
     }
 };
+
+PlaybackEngine &PlaybackSessionTestAccess::engine(PlaybackSession &session)
+{
+    return session.impl->engine;
+}
 
 PlaybackSession::PlaybackSession(CommandBus &bus, PlaybackEngine::ResolvePath resolve,
                                  PlaybackEngine::FindStretched findStretched)
@@ -112,6 +135,19 @@ void PlaybackSession::setVolume(double volumeDb, bool muted)
         impl->output->setGain(impl->gain);
 }
 
+std::optional<std::vector<Id>> PlaybackSession::missingMedia() const
+{
+    if (!impl->loaded)
+        return std::nullopt;
+    return impl->engine.missingMedia();
+}
+
+void PlaybackSession::setOnMissingMediaChanged(std::function<void()> callback)
+{
+    impl->onMissingMediaChanged = std::move(callback);
+    impl->lastMissing = missingMedia();
+}
+
 static CommandError notLoaded()
 {
     return {ErrorCode::InternalError,
@@ -127,6 +163,7 @@ std::optional<CommandError> PlaybackSession::play()
         return CommandError{ErrorCode::AudioUnavailable,
                             "Nenhuma saída de som foi encontrada. Conecte fones ou caixas de som e tente de novo."};
     impl->engine.play();
+    impl->notifyMissingIfChanged();
     return std::nullopt;
 }
 std::optional<CommandError> PlaybackSession::pause()
@@ -148,6 +185,7 @@ std::optional<CommandError> PlaybackSession::seek(std::int64_t sample)
     if (!impl->loaded)
         return notLoaded();
     impl->engine.seek(sample);
+    impl->notifyMissingIfChanged();
     return std::nullopt;
 }
 Transport::Status PlaybackSession::status() const
