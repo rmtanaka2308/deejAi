@@ -499,3 +499,85 @@ TEST_CASE_METHOD(Conversation, "The next change starts while a proposal with a t
     CHECK(queue[2].chosenTransition == ChosenTransition{TransitionType::Cut, 0, b});
     checkFree();
 }
+
+// A choice equal to what was going to play is only kept (RF-39, #464).
+namespace
+{
+struct Mixed : Conversation
+{
+    Mixed()
+    {
+        beat = std::make_shared<media::AudioAnalysis>(mix::test::music(a, 120));
+        JobStatus analyzed;
+        analyzed.kind = JobKind::AnalyzeMedia;
+        analyzed.state = JobState::Done;
+        room.jobChanged(analyzed);
+        for (int i = 0; i < 12; ++i)
+            room.update();
+        // What the app does by itself into each song.
+        for (const auto &queued : room.state().queue)
+        {
+            REQUIRE(queued.transition);
+            REQUIRE(queued.transition->type == TransitionType::BassSwap);
+            REQUIRE(queued.transition->beats == 16);
+        }
+        begin();
+    }
+    void choose(const Id &song, const std::string &type, double beats)
+    {
+        for (const auto &tool : tools.tools())
+            if (tool.name == "set_transition")
+            {
+                const auto result = tool.run(wire::Object{{"songId", song}, {"type", type}, {"beats", beats}});
+                INFO(result.text);
+                REQUIRE_FALSE(result.isError);
+            }
+    }
+};
+const chat::Change kept{"Transição para “Lua” continua igual: troca de graves, 16 batidas. A escolha fica guardada.",
+                        "", ""};
+} // namespace
+
+TEST_CASE_METHOD(Mixed, "A transition that was already going to play is told as kept, and not as a change", "[chat]")
+{
+    // The AI tries another one and comes back.
+    choose(b, "cut", 0);
+    choose(b, "bassSwap", 16);
+    SECTION("Alone, there is nothing new to hear")
+    {
+        finish();
+        REQUIRE(turn().state == State::Proposed);
+        CHECK(turn().changes == Changes{kept});
+        CHECK(turn().heard.empty());
+    }
+    SECTION("With one that changes, the person hears that one")
+    {
+        choose(c, "crossfade", 8);
+        finish();
+        REQUIRE(turn().state == State::Proposed);
+        CHECK(turn().changes == Changes{kept, {"Transição para “Mar”: troca suave, 8 batidas", "", ""}});
+        CHECK(turn().heard == "Você vai ouvir daqui a 2 trocas.");
+    }
+    // The words stay when it is in the project, where the two are the same.
+    const auto offer = turn();
+    REQUIRE_FALSE(client.accept(offer.proposal));
+    REQUIRE(turn().state == State::Done);
+    CHECK(turn().changes == offer.changes);
+    CHECK(turn().heard == offer.heard);
+    const auto queue = bus.snapshot().queue;
+    CHECK(queue[1].chosenTransition == ChosenTransition{TransitionType::BassSwap, 16, a});
+    checkFree();
+}
+
+TEST_CASE_METHOD(Mixed, "A choice for two songs that the request puts together is still told as a change", "[chat]")
+{
+    use("move_in_queue", d);
+    choose(d, "cut", 0);
+    choose(d, "bassSwap", 16);
+    finish();
+    REQUIRE(turn().state == State::Proposed);
+    // Nothing was going to play between them before.
+    CHECK(turn().changes ==
+          Changes{{"Céu", "3º lugar", "1º lugar"}, {"Transição para “Céu”: troca de graves, 16 batidas", "", ""}});
+    CHECK(turn().heard == "Você vai ouvir na próxima troca.");
+}

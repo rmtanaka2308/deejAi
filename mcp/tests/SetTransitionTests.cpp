@@ -879,9 +879,9 @@ TEST_CASE("The AI hears that the person changed the same transition during the r
     CHECK(projectOf(desk) == before);
 }
 
-TEST_CASE("With 100 songs, set_transition answers in far less than 100 ms", "[set_transition]")
+// All in one step, with a transition into each of them.
+void addHundred(Desk &desk)
 {
-    Desk desk;
     std::vector<Command> all;
     for (int i = 0; i < 100; ++i)
     {
@@ -899,6 +899,12 @@ TEST_CASE("With 100 songs, set_transition answers in far less than 100 ms", "[se
     // A few changes at a time.
     desk.turns(60);
     REQUIRE(changeInto(desk, "s99"));
+}
+
+TEST_CASE("With 100 songs, set_transition answers in far less than 100 ms", "[set_transition]")
+{
+    Desk desk;
+    addHundred(desk);
 
     Ai ai(desk);
     std::map<std::string, std::vector<double>> times;
@@ -930,5 +936,291 @@ TEST_CASE("With 100 songs, set_transition answers in far less than 100 ms", "[se
         // what the tool costs, also in debug.
         CHECK(taken.front() < 50);
     }
+}
+
+// What already was going to play (#464), so that the AI does not say that it changed what stays the same.
+
+struct Planned
+{
+    Record record;
+    double seconds = 0;
+    bool chosen = false;
+};
+Planned plannedFrom(const Json &transition)
+{
+    const auto type =
+        std::ranges::find(kNames, transition["type"].str(), &std::pair<const TransitionType, std::string>::second);
+    REQUIRE(type != kNames.end());
+    return {
+        {type->first, transition["beats"].number()}, transition["seconds"].number(), transition["chosen"].boolean()};
+}
+// The transition into this song of `next`, or nothing when the AI is not told of any.
+std::optional<Planned> plannedInto(const Json &queue, const Id &song)
+{
+    for (const auto &next : queue["next"].array())
+        if (next["id"].str() == song)
+            return next.has("transition") ? std::optional(plannedFrom(next["transition"])) : std::nullopt;
+    FAIL("Not in next: " << song);
+    return {};
+}
+std::optional<Record> recordOf(const std::optional<Planned> &planned)
+{
+    return planned ? std::optional(planned->record) : std::nullopt;
+}
+// The person sees it in the row of the song.
+void checkAsOnScreen(const Desk &desk, const std::optional<Planned> &planned, const std::string &name, bool chosen)
+{
+    INFO("into " << name);
+    const auto state = desk.room->state();
+    const auto row = std::ranges::find(state.queue, desk.entry(name).id,
+                                       [](const room::QueuedSong &queued) { return queued.song.id; });
+    REQUIRE(row != state.queue.end());
+    // As when the app does not know one of the two yet.
+    if (!row->transition)
+    {
+        CHECK_FALSE(planned);
+        return;
+    }
+    CHECK(recordOf(planned) == std::optional(Record{row->transition->type, row->transition->beats}));
+    if (!planned)
+        return;
+    // They are rounded, and only for reading.
+    CHECK(std::abs(planned->seconds - row->transition->seconds) <= 1);
+    CHECK(planned->chosen == chosen);
+}
+
+TEST_CASE("The AI reads the transition into each next song, as the person sees it, and whether it was chosen",
+          "[set_transition][planned]")
+{
+    Desk desk;
+    desk.add("a", 120);
+    desk.add("b", 124);
+    desk.add("c", 122);
+    desk.add("far", 90);
+    desk.add("loose", 91, 96, Beat::None);
+    byHand(desk, "b", Crossfade, 8);
+    desk.turns();
+    Ai ai(desk);
+    auto queue = ai.use("get_queue", {});
+    // Nothing leads into the first one.
+    CHECK_FALSE(queue["current"].has("transition"));
+    CHECK(recordOf(plannedInto(queue, desk.entry("b").id)) == std::optional(Record{Crossfade, 8}));
+    CHECK(recordOf(plannedInto(queue, desk.entry("c").id)) == automatic);
+    CHECK(recordOf(plannedInto(queue, desk.entry("far").id)) == automaticFar);
+    for (const auto *name : {"b", "c", "far", "loose"})
+        checkAsOnScreen(desk, plannedInto(queue, desk.entry(name).id), name, name == std::string("b"));
+
+    // Only the songs to come have one.
+    desk.playAt(desk.songs()[1].start + 20 * rate);
+    queue = ai.use("get_queue", {});
+    REQUIRE(queue["current"]["name"].str() == "b");
+    CHECK_FALSE(queue["current"].has("transition"));
+    CHECK_FALSE(queue["played"].array().at(0).has("transition"));
+    checkAsOnScreen(desk, plannedInto(queue, desk.entry("c").id), "c", false);
+}
+
+TEST_CASE("The AI is told of no transition while the app does not know the two songs", "[set_transition][planned]")
+{
+    Desk desk;
+    desk.add("a", 120);
+    desk.add("b", 124, 96, Beat::Steady, false);
+    desk.add("c", 118);
+    desk.add("d", 122);
+    desk.holdFiles = true;
+    desk.tunes["x"] = {122, analysisOf("x", 122, 96, Beat::Steady)};
+    desk.room->add({"x"});
+    desk.turns();
+    Ai ai(desk);
+    auto queue = ai.use("get_queue", {});
+    CHECK_FALSE(plannedInto(queue, desk.entry("b").id));
+    CHECK_FALSE(plannedInto(queue, desk.entry("c").id));
+    CHECK_FALSE(plannedInto(queue, desk.entry("x").id));
+    checkAsOnScreen(desk, plannedInto(queue, desk.entry("d").id), "d", false);
+
+    // Neither is the person.
+    for (const auto *name : {"b", "c", "x"})
+        checkAsOnScreen(desk, plannedInto(queue, desk.entry(name).id), name, false);
+
+    SECTION("The analysis ends")
+    {
+        desk.learn({"b"});
+        queue = ai.use("get_queue", {});
+        CHECK(recordOf(plannedInto(queue, desk.entry("b").id)) == automatic);
+        CHECK(recordOf(plannedInto(queue, desk.entry("c").id)) == automatic);
+    }
+    SECTION("The analysis fails, and the app only plays the two together for a moment")
+    {
+        desk.tunes.at("b").failed = true;
+        desk.learn();
+        queue = ai.use("get_queue", {});
+        CHECK_FALSE(plannedInto(queue, desk.entry("b").id));
+        CHECK_FALSE(plannedInto(queue, desk.entry("c").id));
+    }
+    for (const auto *name : {"b", "c", "d"})
+        checkAsOnScreen(desk, plannedInto(queue, desk.entry(name).id), name, false);
+    CHECK_FALSE(plannedInto(queue, desk.entry("x").id));
+    desk.holdFiles = false;
+}
+
+TEST_CASE("The transitions that the AI reads are the ones of the queue that its request leaves",
+          "[set_transition][planned]")
+{
+    Desk desk;
+    desk.add("a", 120);
+    desk.add("b", 122);
+    desk.add("far", 90);
+    desk.add("d", 121);
+    byHand(desk, "b", Cut, 0);
+    desk.turns();
+    const auto b = desk.entry("b").id, far = desk.entry("far").id;
+    Ai ai(desk);
+    REQUIRE(recordOf(plannedInto(ai.use("get_queue", {}), b)) == std::optional(Record{Cut, 0}));
+
+    // The answer of an edit has the queue too, and may leave the transitions out, but not tell an old one.
+    const auto moved = ai.use("move_in_queue", {{"songId", far}, {"afterId", desk.entry("a").id}});
+    // Chosen for the pair that is no longer there (ADR 0013).
+    CHECK(recordOf(plannedInto(moved, b)) != std::optional(Record{Cut, 0}));
+    CHECK(recordOf(plannedInto(ai.use("get_queue", {}), b)) != std::optional(Record{Cut, 0}));
+    ai.use("undo", {});
+    CHECK(recordOf(plannedInto(ai.use("get_queue", {}), b)) == std::optional(Record{Cut, 0}));
+    ai.use("redo", {});
+    ai.choose("d", Crossfade, 8);
+
+    const auto read = ai.use("get_queue", {});
+    REQUIRE(ai.apply().outcome == Outcome::Applied);
+    desk.turns();
+    REQUIRE(desk.order() == "a far b d");
+    checkAsOnScreen(desk, plannedInto(read, far), "far", false);
+    checkAsOnScreen(desk, plannedInto(read, b), "b", false);
+    checkAsOnScreen(desk, plannedInto(read, desk.entry("d").id), "d", true);
+}
+
+TEST_CASE("The answer of set_transition says what there was before and whether the sound changes",
+          "[set_transition][planned]")
+{
+    struct Case
+    {
+        double to;
+        Record before, asked;
+        bool changes;
+    };
+    const auto [to, before, asked, changes] =
+        GENERATE(Case{124, {BassSwap, 16}, {BassSwap, 16}, false}, Case{124, {BassSwap, 16}, {BassSwap, 32}, true},
+                 Case{124, {BassSwap, 16}, {Crossfade, 16}, true},
+                 // The one that the owner of the project saw.
+                 Case{90, {Fade, 4}, {Fade, 4}, false}, Case{90, {Fade, 4}, {Cut, 0}, true});
+    INFO("into " << to << " BPM: " << kNames.at(asked.type) << ", " << asked.beats);
+    Desk desk;
+    desk.add("a", 120);
+    desk.add("b", to);
+    REQUIRE(changeInto(desk, "b") == std::optional(before));
+    Ai ai(desk);
+    const auto first = ai.choose("b", asked.type, asked.beats);
+    // The one that is already there is not an edit.
+    CHECK(ai.commands().empty() == !changes);
+    REQUIRE(first.has("before"));
+    CHECK(std::optional(plannedFrom(first["before"]).record) == std::optional(before));
+    CHECK_FALSE(plannedFrom(first["before"]).chosen);
+    CHECK(first["soundChanges"].boolean() == changes);
+
+    // Of the request as it is now, so the same again changes nothing.
+    const auto again = ai.choose("b", asked.type, asked.beats);
+    CHECK(std::optional(plannedFrom(again["before"]).record) == std::optional(asked));
+    CHECK_FALSE(again["soundChanges"].boolean());
+    if (changes)
+    {
+        CHECK(plannedFrom(again["before"]).chosen);
+        const auto back = ai.choose("b", before.type, before.beats);
+        CHECK(std::optional(plannedFrom(back["before"]).record) == std::optional(asked));
+        CHECK(back["soundChanges"].boolean());
+    }
+}
+
+TEST_CASE("For two songs that the request put together, what there was before is about them",
+          "[set_transition][planned]")
+{
+    const auto addAll = [](Desk &desk) {
+        desk.add("a", 120);
+        desk.add("b", 122);
+        desk.add("far", 90);
+    };
+    // The same move by the person, to know what the app does there.
+    Desk moved;
+    addAll(moved);
+    REQUIRE_FALSE(moved.room->move(moved.entry("far").id, moved.entry("a").id));
+    moved.turns();
+    const auto there = changeInto(moved, "b");
+    REQUIRE(there);
+
+    Desk desk;
+    addAll(desk);
+    REQUIRE(changeInto(desk, "b") == automatic);
+    REQUIRE(there != automatic);
+    Ai ai(desk);
+    ai.use("move_in_queue", {{"songId", desk.entry("far").id}, {"afterId", desk.entry("a").id}});
+    const auto answer = ai.choose("b", there->type, there->beats);
+    REQUIRE(answer.has("before"));
+    CHECK(std::optional(plannedFrom(answer["before"]).record) == there);
+    CHECK_FALSE(answer["soundChanges"].boolean());
+}
+
+// Needs the outlook of #428.
+TEST_CASE("The AI also reads the transitions of the songs that are not in the mix yet", "[set_transition][planned]")
+{
+    Desk limited(false, 3), whole;
+    for (auto *desk : {&limited, &whole})
+        for (int i = 0; i < 9; ++i)
+            desk->add("s" + std::to_string(i), i % 4 == 3 ? 90 : 118 + i);
+    REQUIRE_FALSE(changeInto(limited, "s8"));
+    Ai ai(limited), other(whole);
+    const auto some = ai.use("get_queue", {}), all = other.use("get_queue", {});
+    for (int i = 1; i < 9; ++i)
+    {
+        const auto name = "s" + std::to_string(i);
+        INFO(name);
+        const auto expected = plannedInto(all, whole.entry(name).id);
+        CHECK(expected);
+        CHECK(recordOf(plannedInto(some, limited.entry(name).id)) == recordOf(expected));
+    }
+}
+
+TEST_CASE("With 100 songs and their transitions, get_queue answers in far less than 100 ms",
+          "[set_transition][planned]")
+{
+    Desk desk;
+    addHundred(desk);
+    Ai ai(desk);
+    std::map<std::string, std::vector<double>> times;
+    const auto time = [&](const std::string &what, const std::string &tool, const Object &arguments) {
+        const auto from = std::chrono::steady_clock::now();
+        const auto result = ai.call(tool, arguments);
+        const std::chrono::duration<double, std::milli> taken = std::chrono::steady_clock::now() - from;
+        REQUIRE_FALSE(result.isError);
+        times[what].push_back(taken.count());
+        return wire::parse(result.text);
+    };
+    const Object move{{"songId", desk.entry("s98").id}, {"afterId", desk.entry("s0").id}};
+    Json untouched, moved;
+    for (int round = 0; round < 5; ++round)
+    {
+        untouched = time("get_queue", "get_queue", {});
+        time("move_in_queue", "move_in_queue", move);
+        moved = time("get_queue after a move", "get_queue", {});
+        time("undo", "undo", {});
+        // Almost every song gets another one before it. RoomToolsTests.cpp has the time of the draw itself.
+        ai.use("set_shuffle", {{"on", true}});
+        time("get_queue after a draw", "get_queue", {});
+        ai.use("undo", {});
+    }
+    for (auto &[what, taken] : times)
+    {
+        std::ranges::sort(taken);
+        INFO(what << ": from " << taken.front() << " to " << taken.back() << " ms");
+        // As above.
+        CHECK(taken.front() < 50);
+    }
+    // Fast because it knows, and not because it leaves them out.
+    CHECK(plannedInto(untouched, desk.entry("s99").id));
+    CHECK(plannedInto(moved, desk.entry("s50").id));
 }
 } // namespace
