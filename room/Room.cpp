@@ -643,10 +643,10 @@ struct Room::Impl
             return mix;
         Timeline all{mix.sampleRate, mix.bpm, {}};
         std::optional<std::size_t> firstOut;
-        auto placed = mix.songs.begin();
         for (const auto &entry : queue)
-            if (contains(mix.songs, entry.id, &PlacedSong::entryId))
-                all.songs.push_back(*placed++);
+            if (const auto placed = std::ranges::find(mix.songs, entry.id, &PlacedSong::entryId);
+                placed != mix.songs.end())
+                all.songs.push_back(*placed);
             else if (auto song = songOf(entry, project(), timeline()))
             {
                 firstOut = firstOut.value_or(all.songs.size());

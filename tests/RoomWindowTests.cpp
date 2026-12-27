@@ -630,6 +630,18 @@ TEST_CASE("The transition into a song outside the window changes in the editor, 
     CHECK(changeInto(desk, to) == std::optional(chosen));
 }
 
+TEST_CASE("A command that moves a song of the mix shows at once how the songs outside the window follow it",
+          "[windowTransition]")
+{
+    Desk desk(false, 3);
+    addSongs(desk, 1, 5);
+    REQUIRE_FALSE(isMixed(desk, "s5"));
+    // The mix only follows the queue at the next update, so until then their orders differ.
+    REQUIRE(desk.bus.execute(MoveInQueueCommand{desk.entry("s4").id, desk.entry("s2").id, true}).ok);
+    REQUIRE(desk.order() == "s1 s2 s4 s3 s5");
+    CHECK(queuedById(desk.room->state(), desk.entry("s5").id).transition);
+}
+
 TEST_CASE("The AI changes the transition into a song outside the window, also in a request that moves it there",
           "[windowRequest]")
 {
