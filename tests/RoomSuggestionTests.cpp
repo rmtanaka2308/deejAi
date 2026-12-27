@@ -747,6 +747,26 @@ TEST_CASE("A dismissed song is suggested again with another transition", "[sugge
     CHECK(sala.suggestion("near").transition.type == TransitionType::Cut);
 }
 
+TEST_CASE("A dismissed transition is the same one when the screen shows the same", "[suggestions]")
+{
+    room::Suggestions suggestions;
+    const auto suggests = [&](TransitionType type, double beats, double seconds) {
+        suggestions.answer({}, room::Suggestions::Proposal{"entry", {type, beats, seconds}, "", {"a", "b"}});
+        return suggestions.proposal().has_value();
+    };
+    REQUIRE(suggests(TransitionType::Crossfade, 6, 3));
+    suggestions.dismiss(suggestions.proposal()->id);
+    // The song that plays is now a little faster, so 3 s have more beats.
+    CHECK_FALSE(suggests(TransitionType::Crossfade, 6.12, 3));
+    CHECK(suggests(TransitionType::Crossfade, 16, 8));
+    REQUIRE(suggests(TransitionType::BassSwap, 16, 8));
+    suggestions.dismiss(suggestions.proposal()->id);
+    // And 16 beats are shorter.
+    CHECK_FALSE(suggests(TransitionType::BassSwap, 16, 7));
+    CHECK(suggests(TransitionType::BassSwap, 8, 4));
+    CHECK(suggests(TransitionType::Crossfade, 16, 8));
+}
+
 TEST_CASE("A dismissed song that leaves the queue and is added again is still the same suggestion", "[suggestions]")
 {
     // Without "alike", which would be worth as much as "near" and closer to the front.

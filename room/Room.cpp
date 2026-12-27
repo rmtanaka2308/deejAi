@@ -1237,6 +1237,7 @@ struct Room::Impl
     const Suggestions::Proposal *suggestionNow(const Moment &when)
     {
         const auto &mix = timeline();
+        suggestions.lookAtChoices(project().queue);
         // The order that the app is choosing may already put that song there.
         if (!suggestions.areOn() || calculation || mix.songs.empty())
             return nullptr;
@@ -1304,7 +1305,10 @@ struct Room::Impl
         const auto [from, to] = forChange(mix, playing, candidate, musicEnd());
         const auto choices = mix::transitionChoices({*outgoing, from}, {*incoming, to}, mix.bpm);
         const auto chosen = choiceBetween(choicesOf(project().queue), playing.entryId, best->id);
-        return Suggestions::Proposal{best->id, transitionOf(choices, chosen), suggestionReason(best->reason)};
+        return Suggestions::Proposal{best->id,
+                                     transitionOf(choices, chosen),
+                                     suggestionReason(best->reason),
+                                     {outgoing->audioSha256, incoming->audioSha256}};
     }
 
     std::optional<CommandError> acceptSuggestion(const Id &id)
@@ -1312,8 +1316,14 @@ struct Room::Impl
         // The page may answer to one that it had on the screen a moment ago.
         const auto when = moment();
         if (const auto editor = editorNow(when); editor && editor->suggestion && editor->suggestion->id == id)
-            return applyTransition(editor->id, editor->suggestion->transition.type,
-                                   editor->suggestion->transition.beats);
+        {
+            const auto offer = suggestions.editorOffer().value();
+            if (auto error =
+                    applyTransition(editor->id, offer.suggestion.transition.type, offer.suggestion.transition.beats))
+                return error;
+            suggestions.accept(editor->song, offer);
+            return {};
+        }
         const auto *proposal = suggestionNow(when);
         if (!proposal || proposal->id != id)
             return refused(kNoLongerHolds);
@@ -1592,8 +1602,9 @@ struct Room::Impl
         const auto chosen = choiceBetween(choicesOf(project().queue), from.entryId, to.entryId);
         const auto there = transitionOf(editing->fits, chosen);
         auto choices = offered(editing->fits, from, when, there);
-        auto offer = suggestions.editorSuggestion(editing->id, editing->fits.best, editing->fits.reason, choices, there,
-                                                  chosen.has_value(), held(when).whyNot(to.entryId) != nullptr);
+        auto offer = suggestions.editorSuggestion(editing->id, {outgoing->audioSha256, incoming->audioSha256},
+                                                  editing->fits.best, editing->fits.reason, choices, there, chosen,
+                                                  held(when).whyNot(to.entryId) != nullptr);
         return TransitionEditor{editing->id, to.entryId, from.name, there, std::move(choices), std::move(offer)};
     }
 

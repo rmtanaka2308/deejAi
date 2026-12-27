@@ -429,7 +429,7 @@ Enquanto a pessoa mexe, o app sugere o próximo passo, como um autocompletar:
 **Como aparece (sugestão)**
 
 - A sugestão aparece apagada, no lugar onde a mudança entraria. `Tab` ou um clique aceita, `Esc` dispensa, e continuar mexendo a ignora.
-- É uma por vez, e some se deixar de valer. Dispensada, não volta para o mesmo lugar.
+- É uma por vez, e some se deixar de valer. Dispensada, a mesma sugestão (as mesmas duas músicas, com o mesmo tipo e a mesma duração) não volta enquanto o projeto estiver aberto. Desfazer uma sugestão aceita também a dispensa.
 - Dá para desligar.
 
 ## Chat com a IA nos três modos
