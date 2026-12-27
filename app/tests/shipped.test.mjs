@@ -4,8 +4,9 @@
 // where each page is the folder with the files embedded in that program.
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { readFileSync } from 'node:fs'
-import { dirname, join } from 'node:path'
+import { execFileSync, spawnSync } from 'node:child_process'
+import { readFileSync, readdirSync } from 'node:fs'
+import { dirname, extname, join } from 'node:path'
 
 const [buildModel, ...paths] = process.argv.slice(2)
 const [app, selfTest, benchmark] = [0, 2, 4].map(first => {
@@ -55,4 +56,24 @@ test('the app has the model and the ONNX Runtime beside it, the same ones app.an
 test('the app never falls back to the model in the build folder', () => {
   for (const path of [buildModel, buildModel.replaceAll('/', '\\')])
     assert.ok(!has(app.program, path), `the program contains ${path}`)
+})
+
+test('the app has the separator that opens there and the license of Demucs', () => {
+  // Beside the app, where the test above checks onnxruntime.dll. Without one there, Windows would open the program with
+  // an older one of its own and say nothing.
+  const program = join(app.folder, process.platform === 'win32' ? 'deejai_separator.exe' : 'deejai_separator')
+  // Without arguments it only says how to use it.
+  const { status, stdout } = spawnSync(program, { encoding: 'utf8', env: { SystemRoot: process.env.SystemRoot } })
+  assert.equal(status, 2)
+  assert.equal(JSON.parse(stdout).code, 'usage')
+  const license = join(import.meta.dirname, '../../separator/model/LICENSE-demucs.txt')
+  assert.ok(readFileSync(join(app.folder, 'separator/LICENSE-demucs.txt')).equals(readFileSync(license)))
+})
+
+// They are only for personal use and research (ADR 0015), so each person downloads them from who made them.
+test('neither the app nor the repository has the weights of Demucs', () => {
+  const inApp = readdirSync(app.folder, { recursive: true })
+  const source = join(import.meta.dirname, '..', '..')
+  const inRepository = execFileSync('git', ['ls-files'], { cwd: source, encoding: 'utf8' }).split('\n')
+  assert.deepEqual([...inApp, ...inRepository].filter(name => ['.th', '.pt', '.pth'].includes(extname(name))), [])
 })
