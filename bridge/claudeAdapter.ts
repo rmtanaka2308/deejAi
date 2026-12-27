@@ -16,6 +16,7 @@ import {
   usageWarningEvent,
   windowsCmdShimError,
 } from './errors.ts'
+import { AGENT_INSTRUCTIONS } from './instructions.ts'
 import {
   assertLoopbackMcpTarget,
   buildChildEnv,
@@ -92,11 +93,12 @@ export function buildClaudeMcpConfig(mcp: McpServerTarget): Record<string, unkno
 
 export function buildClaudeLaunchSpec(
   mcp: McpServerTarget,
-  options?: AgentCommandOptions & { cwd?: string; mcpConfigPath?: string },
+  options?: AgentCommandOptions & { cwd?: string; mcpConfigPath?: string; systemPromptPath?: string },
 ): LaunchSpec {
   const target = assertLoopbackMcpTarget(mcp)
   const mcpConfig = buildClaudeMcpConfig(target)
   const mcpConfigPath = options?.mcpConfigPath ?? ''
+  const systemPromptPath = options?.systemPromptPath ?? ''
   return {
     agent: 'claude',
     command: options?.command ?? 'claude',
@@ -109,6 +111,8 @@ export function buildClaudeLaunchSpec(
       '--output-format',
       'stream-json',
       '--include-partial-messages',
+      '--system-prompt-file',
+      systemPromptPath,
       '--tools',
       '',
       '--strict-mcp-config',
@@ -128,6 +132,7 @@ export function buildClaudeLaunchSpec(
     cwd: options?.cwd ?? '',
     mcpConfigPath: mcpConfigPath || undefined,
     mcpConfig,
+    systemPromptPath: systemPromptPath || undefined,
   }
 }
 
@@ -258,6 +263,7 @@ export async function startClaudeSession(options: BridgeSessionOptions): Promise
     command: program.command,
     cwd: folder.cwd,
     mcpConfigPath: folder.writeFile('mcp.json', JSON.stringify(buildClaudeMcpConfig(options.mcp), null, 2)),
+    systemPromptPath: folder.writeFile('instructions.txt', AGENT_INSTRUCTIONS),
   })
 
   let cleaned = false
