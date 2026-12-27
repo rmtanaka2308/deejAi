@@ -96,12 +96,13 @@ void addFiles(Desk &desk, const std::vector<std::string> &names, double bpm = 12
 }
 
 // "a" plays for 80 s, and none of the others has a reason to stay where it is.
-void playEight(Desk &desk)
+void playTen(Desk &desk)
 {
     desk.add("a", 120, 160);
-    for (const auto *name : {"b", "c", "d", "e", "f", "g", "h"})
-        desk.add(name, 122);
+    // Before Play the app may put another song first.
     desk.playAt(5 * rate);
+    for (const auto *name : {"b", "c", "d", "e", "f", "g", "h", "i", "j"})
+        desk.add(name, 122);
     REQUIRE(desk.order().starts_with("a "));
 }
 
@@ -124,7 +125,7 @@ TEST_CASE("Turning shuffle on moves only the free songs, and one undo brings bac
     const bool isNear = GENERATE(false, true);
     INFO("the change is " << (isNear ? "near" : "far"));
     Desk desk(true);
-    playEight(desk);
+    playTen(desk);
     // One song that the person put there, and two with a transition chosen between them.
     REQUIRE_FALSE(desk.room->move(desk.queue()[6].id, desk.queue()[2].id));
     const auto second = namesOf({desk.queue()[6]});
@@ -201,7 +202,7 @@ TEST_CASE("Shuffle is one step of undo even with nothing to move, and asking for
 TEST_CASE("Shuffle does not change during a drag", "[shuffled]")
 {
     Desk desk(true);
-    playEight(desk);
+    playTen(desk);
     const auto before = seen(desk);
     REQUIRE(desk.bus.beginTransaction("Arrastar").ok);
     CHECK(textOf(desk.room->setShuffle(true)) == "Não foi possível mudar o modo agora. Tente de novo.");
@@ -263,7 +264,7 @@ TEST_CASE("No analysis changes a drawn order, and turning shuffle off brings the
 TEST_CASE("Each new song takes a drawn place, and each undo takes out only the last one that came in", "[shuffled]")
 {
     Desk desk(true);
-    playEight(desk);
+    playTen(desk);
     // Songs that keep their index make the free ones pass them when another one comes in.
     REQUIRE_FALSE(desk.room->move(desk.queue()[6].id, desk.queue()[2].id));
     desk.choose(namesOf({desk.queue()[6]}), Crossfade, 8);
@@ -313,7 +314,7 @@ TEST_CASE("Shuffle does not separate the two songs of the open editor, unless th
     const bool waits = GENERATE(true, false);
     INFO((waits ? "the order waits for the editor" : "the order does not wait"));
     Desk desk(true);
-    playEight(desk);
+    playTen(desk);
     desk.room->setOrderWaits(waits);
     const auto from = desk.queue()[3].id, to = desk.queue()[4].id;
     REQUIRE(textOf(desk.room->editTransition(to)) == "accepted");
@@ -327,6 +328,12 @@ TEST_CASE("Shuffle does not separate the two songs of the open editor, unless th
     };
     Draws draws;
     const auto shuffled = draws.shuffled(held(desk.queue()), 1);
+    if (!waits)
+    {
+        const auto place = std::ranges::find(shuffled, to, &QueueEntry::id);
+        // Otherwise this draw would say nothing.
+        REQUIRE((place == shuffled.begin() || std::prev(place)->id != from));
+    }
     REQUIRE(textOf(desk.room->setShuffle(true)) == "accepted");
     desk.turns();
     CHECK(desk.order() == namesOf(shuffled));
@@ -341,10 +348,9 @@ TEST_CASE("Shuffle does not separate the two songs of the open editor, unless th
         addFiles(desk, {"x"});
         CHECK(desk.order() == namesOf(more));
         REQUIRE(desk.room->state().editor);
-        CHECK(textOf(desk.room->applyTransition(editor, Fade, 2)) == "accepted");
+        CHECK(textOf(desk.room->applyTransition(editor, BassSwap, 8)) == "accepted");
     }
     else
-        // This draw separates them.
         CHECK_FALSE(now);
 }
 
@@ -352,11 +358,16 @@ TEST_CASE("A project saved with shuffle on opens with its order, and goes on dra
 {
     Desk desk(true);
     playFour(desk);
+    desk.add("farthest", 85);
+    const auto ordered = best + " farthest";
+    REQUIRE(desk.order() == ordered);
+    const auto drawn = namesOf(Draws{}.shuffled(desk.queue(), 1));
+    REQUIRE(drawn != ordered);
     REQUIRE(textOf(desk.room->setShuffle(true)) == "accepted");
     desk.turns();
     const auto saved = desk.bus.snapshot();
     const auto revision = desk.bus.revision();
-    REQUIRE(namesOf(saved.queue) != best);
+    REQUIRE(namesOf(saved.queue) == drawn);
 
     // The songs are analyzed again.
     for (auto &[name, tune] : desk.tunes)
@@ -364,7 +375,7 @@ TEST_CASE("A project saved with shuffle on opens with its order, and goes on dra
     desk.openRoom();
     desk.turns();
     CHECK_FALSE(desk.room->state().automaticOrder);
-    desk.learn({"a", "far", "farther", "near"});
+    desk.learn({"a", "far", "farther", "farthest", "near"});
     CHECK(desk.bus.snapshot() == saved);
     CHECK(desk.bus.revision() == revision);
 
@@ -381,13 +392,13 @@ TEST_CASE("A project saved with shuffle on opens with its order, and goes on dra
     REQUIRE(textOf(desk.room->setShuffle(false)) == "accepted");
     desk.turns();
     CHECK(desk.room->state().automaticOrder);
-    CHECK(desk.order() == best);
+    CHECK(desk.order() == ordered);
 }
 
 TEST_CASE("The person turns shuffle on during a request to the AI, and the request still enters", "[shuffled]")
 {
     Desk desk(true);
-    playEight(desk);
+    playTen(desk);
     DraftSession drafts{desk.bus,
                         [&](const std::vector<Command> &commands, const ProjectSnapshot &after) {
                             return desk.room->assemble(commands, after);
@@ -429,7 +440,7 @@ TEST_CASE("The person turns shuffle on during a request to the AI, and the reque
 TEST_CASE("Undoing the shuffle after a drawn song started keeps what was heard and brings back the rest", "[shuffled]")
 {
     Desk desk(true);
-    playEight(desk);
+    playTen(desk);
     const auto before = desk.queue();
     REQUIRE(textOf(desk.room->setShuffle(true)) == "accepted");
     desk.turns();
