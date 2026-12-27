@@ -9,6 +9,7 @@
 #include <memory>
 #include <optional>
 #include <string>
+#include <vector>
 
 namespace deejai::media
 {
@@ -29,6 +30,10 @@ struct StemCacheOptions
     std::function<void(double)> onProgress;
 
     std::function<bool()> isCancelled;
+
+    // The WAVs of other songs that someone asked for and that wait for their turn. Their stems do not leave to make
+    // room. Called on the thread of this call, and only when something may have to leave.
+    std::function<std::vector<std::filesystem::path>()> waitingSongs = nullptr;
 };
 
 struct CachedStems
@@ -58,7 +63,7 @@ enum class StemErrorCode
     // Another program changed the song while it was being separated.
     SourceChanged,
     SeparatorUnavailable,
-    // It gave up, or what it wrote does not have the length, rate or channels of the song.
+    // It gave up, or what it wrote does not have the length, rate or channels of the song, or cannot be sound.
     SeparatorFailed,
     WriteFailed,
     InternalError,
@@ -89,7 +94,8 @@ struct StemCacheResult
 
 // Gives the four stems of an imported song, separating it only when the cache does not have them whole and made by this
 // separator. They appear in the folder all at once, in <SHA-256 of the WAV>/, or not at all. Then deletes the songs
-// used the longest ago until the rest fits in the limit. Calls may overlap, on the same folder and even for the same
-// song. Never throws, and must never be called on the audio thread.
+// used the longest ago until the rest fits in the limit. It also deletes them before separating, as few as it can, when
+// the disk has no space for the work, and none when that would not be enough. Calls may overlap, on the same folder and
+// even for the same song. Never throws, and must never be called on the audio thread.
 StemCacheResult prepareStems(const StemCacheOptions &options);
 } // namespace deejai::media
