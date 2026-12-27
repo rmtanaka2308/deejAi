@@ -166,6 +166,104 @@ TEST_CASE("The best match comes first and the next pair gives two other songs a 
     CHECK(pairs[0].score > pairs[1].score);
 }
 
+TEST_CASE("Both excerpts start on the earliest strong block and avoid a break in the music", "[mashups]")
+{
+    auto a = test::music("a", 120, "8B", test::Beat::Steady, 160);
+    auto b = test::music("b", 120, "8B", test::Beat::Steady, 160);
+    // Blocks start at 0.24, 4.24, ... seconds. Both have a quiet intro and ending.
+    // A has room for several equally loud excerpts. B has a break in its first loud stretch.
+    for (auto &window : a.keyEnergy.energy)
+        window.rmsDbfs = window.startSample >= 7 * a.sampleRate && window.startSample < 44 * a.sampleRate ? -12 : -50;
+    for (auto &window : b.keyEnergy.energy)
+    {
+        const double seconds = static_cast<double>(window.startSample) / b.sampleRate;
+        window.rmsDbfs = seconds >= 8 && seconds < 28 ? -9 : seconds >= 32 && seconds < 64 ? -12 : -60;
+    }
+    const MashupSong songs[]{{id(1), &a}, {id(2), &b}};
+    const auto pairs = suggestMashups(songs);
+    REQUIRE(pairs.size() == 2);
+    for (const auto &pair : pairs)
+    {
+        const auto &first = pair.voice.mediaId == id(1) ? pair.voice : pair.backing;
+        const auto &second = pair.voice.mediaId == id(2) ? pair.voice : pair.backing;
+        CHECK(first.startSample == a.beats.beats[16]);  // 8.24 s
+        CHECK(second.startSample == b.beats.beats[64]); // 32.24 s
+        CHECK(first.endSample - first.startSample == 24 * a.sampleRate);
+        CHECK(second.endSample - second.startSample == 24 * b.sampleRate);
+    }
+}
+
+TEST_CASE("Prefer groups of four backing bars, then the nearest whole bars that fit", "[mashups]")
+{
+    const auto a = test::music("a", 100);
+    const auto b = test::music("b", 100);
+    const MashupSong songs[]{{id(1), &a}, {id(2), &b}};
+    const auto pairs = suggestMashups(songs);
+    REQUIRE(pairs.size() == 2);
+    // Ten bars would be exactly 24 s, but twelve fit and eight are too short.
+    const auto &backing = pairs.front().backing;
+    CHECK(backing.endSample - backing.startSample == 48 * 28800);
+
+    const auto slow = test::music("slow", 60);
+    const auto fast = test::music("fast", 120);
+    const MashupSong halfTime[]{{id(3), &slow}, {id(4), &fast}};
+    const auto both = suggestMashups(halfTime);
+    REQUIRE(both.size() == 2);
+    // At 60 BPM neither four nor eight bars fit. Six bars last 24 s.
+    for (const auto &pair : both)
+        CHECK(pair.backing.endSample - pair.backing.startSample == 24 * slow.sampleRate);
+}
+
+TEST_CASE("A second import of the same audio cannot pair with itself or crowd out other songs", "[mashups]")
+{
+    const auto a = test::music("same WAV", 120);
+    const auto copy = a;
+    const auto b = test::music("another WAV", 120);
+    const MashupSong songs[]{{id(1), &a}, {id(2), &copy}, {id(3), &b}};
+    const MashupSong unique[]{{id(1), &a}, {id(3), &b}};
+    const auto pairs = suggestMashups(songs);
+    REQUIRE(pairs.size() == 2);
+    CHECK(pairs == suggestMashups(unique));
+    CHECK(suggestMashups(std::span(songs).first(2)).empty());
+}
+
+TEST_CASE("The last whole bar may complete the excerpt, but two short runs cannot span a long gap", "[mashups]")
+{
+    const auto a = test::music("a", 100);
+    const auto shortSong = test::music("nine bars", 100, "8A", test::Beat::Steady, 36);
+    // Nine bars last 21.6 s. The last four beats do not form a full block of eight.
+    const MashupSong songs[]{{id(1), &a}, {id(2), &shortSong}};
+    const auto pairs = suggestMashups(songs);
+    REQUIRE(pairs.size() == 2);
+    CHECK(pairs.front().backing.endSample == shortSong.durationSamples);
+
+    auto gap = test::music("gap", 100, "8A", test::Beat::Steady, 80);
+    gap.beats.beats.erase(gap.beats.beats.begin() + 32, gap.beats.beats.begin() + 48);
+    gap.beats.downbeats.erase(gap.beats.downbeats.begin() + 8, gap.beats.downbeats.begin() + 12);
+    gap.grid = deejai::media::buildBeatGrid(gap.beats, gap.keyEnergy.energy, gap.durationSamples, gap.sampleRate);
+    REQUIRE(gap.grid.confidence.pattern == deejai::media::BeatPattern::LongGap);
+    const MashupSong split[]{{id(1), &a}, {id(3), &gap}};
+    CHECK(suggestMashups(split).empty());
+}
+
+TEST_CASE("A loud passage interrupted by silence loses to continuous music", "[mashups]")
+{
+    auto a = test::music("a", 120, "8A", test::Beat::Steady, 128);
+    const auto b = test::music("b", 120);
+    // The first 24 seconds win even in mean dB, but two seconds in the middle are silent.
+    for (auto &window : a.keyEnergy.energy)
+    {
+        const double seconds = static_cast<double>(window.startSample) / a.sampleRate;
+        window.rmsDbfs = seconds < 24 ? -3 : -18;
+        if ((seconds >= 12 && seconds < 14) || (seconds >= 24 && seconds < 32))
+            window.rmsDbfs = -100;
+    }
+    const MashupSong songs[]{{id(1), &a}, {id(2), &b}};
+    const auto pairs = suggestMashups(songs);
+    REQUIRE(pairs.size() == 2);
+    CHECK(pairs.front().voice.startSample == a.beats.beats[64]);
+}
+
 TEST_CASE("Preselecting mashups for 200 four-minute songs takes less than 100 ms", "[mashupPerformance]")
 {
     std::vector<AudioAnalysis> analyses;

@@ -1,9 +1,250 @@
 #include "MashupSuggestions.h"
 
+#include "KeyShift.h"
+#include "QueueOrder.h"
+#include "Transition.h"
+
+#include <algorithm>
+#include <cmath>
+#include <cstddef>
+#include <functional>
+#include <iterator>
+#include <limits>
+#include <numeric>
+#include <string_view>
+#include <utility>
+
 namespace deejai::mix
 {
-std::vector<MashupSuggestion> suggestMashups(std::span<const MashupSong>)
+namespace
 {
-    return {};
+constexpr int kMinSeconds = 20, kPreferredSeconds = 24, kMaxSeconds = 30;
+constexpr int kBar = 4;
+// The same silence floor as the queue. Four half-second windows are a full bar at 120 BPM.
+constexpr double kSilenceDbfs = -60;
+constexpr int kPauseWindows = 4;
+
+struct Excerpt
+{
+    std::int64_t start = 0, end = 0;
+    double level = -std::numeric_limits<double>::infinity();
+};
+
+struct PreparedSong
+{
+    const Id &id;
+    SongTraits traits;
+    // Indexed by beat count. One backing bar can take two, four or eight voice beats.
+    std::vector<Excerpt> excerpts;
+    std::vector<int> backingChoices;
+};
+
+// Average in dB to give quiet passages more weight. A full pause rules out
+// the excerpt even if the rest is loud enough to carry the average.
+double levelOf(std::span<const media::EnergyPoint> energy, std::int64_t end)
+{
+    double sum = 0;
+    int count = 0, quiet = 0;
+    for (const auto &window : energy)
+    {
+        if (window.startSample >= end)
+            break;
+        quiet = window.rmsDbfs <= kSilenceDbfs ? quiet + 1 : 0;
+        if (quiet >= kPauseWindows)
+            return -std::numeric_limits<double>::infinity();
+        sum += window.rmsDbfs;
+        ++count;
+    }
+    return count ? sum / count : -std::numeric_limits<double>::infinity();
+}
+
+// The grid stores whole blocks of eight. A final partial block can still complete
+// an excerpt if its marked beats follow the same clock, without crossing a gap.
+std::int64_t runEnd(const media::AudioAnalysis &analysis, std::int64_t end)
+{
+    if (!std::ranges::binary_search(analysis.beats.downbeats, end))
+        return end;
+    const auto &marks = analysis.beats.beats;
+    auto mark = std::ranges::lower_bound(marks, end);
+    const double period = 60.0 * analysis.sampleRate / analysis.beats.bpm;
+    const double tolerance = kMaxBeatErrorMs * analysis.sampleRate / 1000;
+    int count = 0;
+    while (mark != marks.end() && count < 7 && std::abs((*mark - end) - count * period) <= tolerance)
+    {
+        ++mark;
+        ++count;
+    }
+    return end + std::llround(count * period);
+}
+
+// Find the best location once per length, independently of the other songs.
+void chooseExcerpts(PreparedSong &song, const media::AudioAnalysis &analysis)
+{
+    const auto &blocks = analysis.grid.blocks8;
+    const auto &energy = analysis.keyEnergy.energy;
+    const double bpm = *song.traits.bpm;
+    const auto rate = analysis.sampleRate;
+    const int maxBeats = static_cast<int>(kMaxSeconds * bpm / 60);
+    song.excerpts.resize(maxBeats + 1);
+    for (std::size_t first = 0; first < blocks.size();)
+    {
+        // A LongGap song is usable only within one continuous run of its main tempo.
+        auto last = first;
+        while (last + 1 < blocks.size() && blocks[last].endSample == blocks[last + 1].startSample)
+            ++last;
+        const auto until = runEnd(analysis, blocks[last].endSample);
+        for (; first <= last; ++first)
+        {
+            const auto start = blocks[first].startSample;
+            if (!std::ranges::binary_search(analysis.beats.downbeats, start))
+                continue;
+            const auto windows = std::ranges::lower_bound(energy, start, {}, &media::EnergyPoint::startSample);
+            for (int beats = 2; beats <= maxBeats; beats += 2)
+            {
+                const double seconds = beats * 60 / bpm;
+                if (seconds < kMinSeconds)
+                    continue;
+                const auto end = start + std::llround(seconds * rate);
+                // Beat marks have 20 ms resolution. The excerpt itself follows the exact tempo.
+                if (end > analysis.durationSamples || end > until + rate / 50)
+                    break;
+                const double level = levelOf({windows, energy.end()}, end);
+                auto &best = song.excerpts[beats];
+                if (level > best.level)
+                    best = {start, end, level};
+            }
+        }
+    }
+    for (int beats = kBar; beats <= maxBeats; beats += kBar)
+        if (song.excerpts[beats].end)
+            song.backingChoices.push_back(beats);
+    std::ranges::sort(song.backingChoices, {}, [bpm](int beats) {
+        return std::pair{beats % (4 * kBar) != 0, std::abs(beats * 60 / bpm - kPreferredSeconds)};
+    });
+}
+
+std::vector<PreparedSong> prepare(std::span<const MashupSong> input)
+{
+    std::vector<PreparedSong> songs;
+    for (const auto &[id, analysis] : input)
+    {
+        if (!analysis || analysis->sampleRate <= 0 || analysis->beats.beats.empty())
+            continue;
+        auto traits = describeSong(*analysis);
+        if (!traits.key || !traits.bpm || !(*traits.bpm >= kMinBpm && *traits.bpm <= kMaxBpm))
+            continue;
+        // Two imports have different media IDs even when they decoded to the same WAV.
+        if (std::ranges::any_of(songs, [&](const PreparedSong &song) {
+                return id == song.id || (!traits.audioSha256.empty() && traits.audioSha256 == song.traits.audioSha256);
+            }))
+            continue;
+        PreparedSong song{id, std::move(traits), {}, {}};
+        chooseExcerpts(song, *analysis);
+        // At half tempo the voice may need only half of its last bar.
+        if (std::ranges::any_of(song.excerpts, [](const Excerpt &excerpt) { return excerpt.end != 0; }))
+            songs.push_back(std::move(song));
+    }
+    return songs;
+}
+
+std::string_view explanation(double speed, int shift, bool sameKey)
+{
+    if (shift > 0)
+        return "O tom combina se a voz subir um pouco.";
+    if (shift < 0)
+        return "O tom combina se a voz descer um pouco.";
+    if (speed != 1)
+        return "Ritmos parecidos e tons que combinam.";
+    return sameKey ? "Mesmo ritmo e tom." : "Mesmo ritmo e tons que combinam.";
+}
+
+double scoreOf(double speed, int shift, double differenceDb)
+{
+    // Speed and pitch are actual edits. Whole-song energy is only a weak clue before separation.
+    const double speedCost = std::abs(speed - 1) / (kMaxSpeed - 1);
+    return 50 * (1 - speedCost) + 40 * (1 - std::abs(shift) / 2.0) +
+           10 * (1 - std::min(1.0, std::abs(differenceDb) / 12));
+}
+
+struct Pair
+{
+    std::size_t voice, backing;
+    int voiceBeats, backingBeats;
+    double speed;
+    int shift;
+    double score;
+};
+
+std::vector<Pair> match(const std::vector<PreparedSong> &songs)
+{
+    std::vector<Pair> pairs;
+    for (std::size_t v = 0; v < songs.size(); ++v)
+        for (std::size_t b = 0; b < songs.size(); ++b)
+        {
+            if (v == b)
+                continue;
+            const auto &voice = songs[v].traits, &backing = songs[b].traits;
+            const double speed = speedToFollow(*backing.bpm, *voice.bpm);
+            if (speed < kMinSpeed || speed > kMaxSpeed)
+                continue;
+            const auto shift = semitonesToMatch(*voice.key, *backing.key);
+            if (!shift)
+                continue;
+            for (const int beats : songs[b].backingChoices)
+            {
+                const auto needed = static_cast<int>(std::lround(beats * speed * *voice.bpm / *backing.bpm));
+                if (needed >= std::ssize(songs[v].excerpts) || !songs[v].excerpts[needed].end)
+                    continue;
+                pairs.push_back({v, b, needed, beats, speed, *shift,
+                                 scoreOf(speed, *shift, voice.energyDbfs - backing.energyDbfs)});
+                break;
+            }
+        }
+    std::ranges::stable_sort(pairs, std::greater{}, &Pair::score);
+    return pairs;
+}
+
+MashupSuggestion suggestion(const std::vector<PreparedSong> &songs, const Pair &pair)
+{
+    const auto excerpt = [&](std::size_t index, int beats) {
+        const auto &song = songs[index];
+        const auto &part = song.excerpts[beats];
+        return MashupExcerpt{song.id, part.start, part.end};
+    };
+    const bool same = songs[pair.voice].traits.key == songs[pair.backing].traits.key;
+    return {excerpt(pair.voice, pair.voiceBeats),
+            excerpt(pair.backing, pair.backingBeats),
+            {pair.speed, pair.shift, same, std::string(explanation(pair.speed, pair.shift, same))},
+            pair.score};
+}
+} // namespace
+
+std::vector<MashupSuggestion> suggestMashups(std::span<const MashupSong> input)
+{
+    const auto songs = prepare(input);
+    const auto pairs = match(songs);
+    std::vector<MashupSuggestion> result;
+    result.reserve(pairs.size());
+    // Move only indices between rounds. The IDs and the sentence are copied once, in final order.
+    std::vector<std::size_t> remaining(pairs.size());
+    std::iota(remaining.begin(), remaining.end(), 0);
+    std::vector<std::size_t> used(songs.size());
+    for (std::size_t round = 1; !remaining.empty(); ++round)
+    {
+        std::size_t deferred = 0;
+        for (const auto index : remaining)
+        {
+            const auto &pair = pairs[index];
+            if (used[pair.voice] == round || used[pair.backing] == round)
+            {
+                remaining[deferred++] = index;
+                continue;
+            }
+            used[pair.voice] = used[pair.backing] = round;
+            result.push_back(suggestion(songs, pair));
+        }
+        remaining.resize(deferred);
+    }
+    return result;
 }
 } // namespace deejai::mix
