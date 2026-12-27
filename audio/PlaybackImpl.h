@@ -90,6 +90,8 @@ struct PlaybackEngine::Impl
     std::optional<std::vector<MediaItem>> media;
     std::map<Id, Source> sources;
     std::map<juce::File, FileState> files;
+    // The ones of `files` that were deleted while the project was open. Each edit checks whether they are back.
+    std::set<juce::File> gone;
     std::map<Id, tracktion::AudioTrack::Ptr> tracks;
     std::map<Id, Instance> clips;
     // Tracktion closes a file that nobody has read for 2 s, unless one of its readers is alive.
@@ -114,7 +116,10 @@ struct PlaybackEngine::Impl
     [[nodiscard]] OpenReaders commitStretched(std::map<SongAtSpeed, Source> &&);
     // Returns the readers of the original files used by clips at speed 1.0.
     [[nodiscard]] OpenReaders holdOriginals(const ProjectSnapshot &);
-    tracktion::AudioFileCache::Reader::Ptr map(const juce::File &);
+    // Opens the file and adds its reader, which keeps it open. Waits for a slow one, and returns false if it no longer
+    // exists.
+    [[nodiscard]] bool map(const juce::File &, OpenReaders &);
+    void markGone(const juce::File &);
     void buildGraphFor(std::int64_t sample);
     const Source &sourceOf(const Clip &) const;
     bool mayBeRead(const juce::File &, std::int64_t ahead) const;
