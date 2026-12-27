@@ -2,6 +2,7 @@
 // read. It checks the project, not the sound: RoomTests.cpp covers that.
 #include "ClipFades.h"
 #include "Room.h"
+#include "ShuffleOrder.h"
 #include "TestMusic.h"
 #include "Timeline.h"
 #include "Transition.h"
@@ -151,7 +152,7 @@ struct Session
     std::set<std::string> opened;
     // Where the person asked for another song during each one, counted from its start.
     std::map<Id, std::int64_t> skipped;
-    int undone = 0, refused = 0, jumps = 0, cuts = 0, chosen = 0, requeued = 0;
+    int undone = 0, refused = 0, jumps = 0, cuts = 0, chosen = 0, requeued = 0, shuffled = 0, undoneShuffle = 0;
     // For changes on the beat. The analyses come in any order, long after the songs, and so do the files at another
     // speed. By media.
     struct Tune
@@ -169,6 +170,7 @@ struct Session
     // another one.
     const bool ordersQueue;
     const std::optional<std::size_t> mixedAhead;
+    const std::uint64_t shuffleSeed;
     std::vector<std::function<void()>> calculations;
     int arranged = 0;
     mutable int unmountedRead = 0;
@@ -193,9 +195,11 @@ struct Session
     }
     room::Ordering ordering()
     {
-        if (!ordersQueue)
-            return {};
-        return {[this](std::function<void()> work) { calculations.push_back(std::move(work)); }};
+        room::Ordering result;
+        if (ordersQueue)
+            result.inBackground = [this](std::function<void()> work) { calculations.push_back(std::move(work)); };
+        result.randomSeed = shuffleSeed;
+        return result;
     }
     // The Sala looks at the playback. After a calculation ends, this may give the queue another order.
     void update()
@@ -212,6 +216,8 @@ struct Session
         const bool allRead = !isReading();
         room->update();
         const auto after = bus.snapshot();
+        if (allRead && before.queueShuffle)
+            REQUIRE(std::ranges::equal(before.queue, after.queue, {}, &QueueEntry::id, &QueueEntry::id));
         if (std::ranges::equal(before.queue, after.queue, {}, &QueueEntry::id, &QueueEntry::id))
             return;
         REQUIRE(std::ranges::is_permutation(before.queue, after.queue, {}, &QueueEntry::id, &QueueEntry::id));
@@ -248,7 +254,7 @@ struct Session
     // The order needs the analyses, so it only comes with the changes on the beat.
     explicit Session(unsigned seed, bool rhythmic = false, bool automaticOrder = false,
                      std::optional<std::size_t> ahead = std::nullopt)
-        : random(seed), onBeat(rhythmic), ordersQueue(automaticOrder), mixedAhead(ahead)
+        : random(seed), onBeat(rhythmic), ordersQueue(automaticOrder), mixedAhead(ahead), shuffleSeed(seed)
     {
         if (ordersQueue)
             analyses.stateOf = [this](const Id &id) {
@@ -306,6 +312,11 @@ struct Session
                     for (auto &songs : steps)
                         std::erase(songs, id);
                 }
+            if (bus.snapshot().queueShuffle)
+            {
+                REQUIRE(std::ranges::is_permutation(after, steps[step]));
+                steps[step] = after;
+            }
         };
         jobs = std::make_unique<JobManager>(bus, std::move(options));
         room = std::make_unique<room::Room>(
@@ -400,21 +411,93 @@ struct Session
         movedBy.push_back(moved);
     }
 
+    // Songs from the start of the queue that the app keeps in place when ordering or drawing.
+    std::size_t keptByOrder(const ProjectSnapshot &project, const room::Timeline &mix) const
+    {
+        if (mix.songs.empty() || (clock.now.state == Transport::State::stopped && clock.now.sample == 0))
+            return 0;
+        const auto now = clock.now.sample;
+        const auto current = std::max<std::size_t>(room::songsUntil(mix, now), 1) - 1;
+        const auto settled = room::settledSongs(mix, room::momentAt(now, playing(), rate));
+        const auto last = std::max(settled, current + 1) - 1;
+        const auto place = std::ranges::find(project.queue, mix.songs[last].entryId, &QueueEntry::id);
+        REQUIRE(place != project.queue.end());
+        auto keep = std::size_t(place - project.queue.begin()) + 1;
+        if (last == current && current + 1 < mix.songs.size() &&
+            double(room::changeStart(mix, current + 1) - now) / rate < 30.0 && keep < project.queue.size())
+            ++keep;
+        return keep;
+    }
+
+    // Playing, held and fixed songs keep their places when the queue is drawn or a song enters a drawn place.
+    void checkKeptAndFixed(const ProjectSnapshot &before, const room::Timeline &mixBefore, const ProjectSnapshot &after,
+                           bool allRead) const
+    {
+        if (allRead)
+        {
+            const auto keep = keptByOrder(before, mixBefore);
+            for (std::size_t i = 0; i < keep; ++i)
+                REQUIRE(after.queue[i].id == before.queue[i].id);
+            for (std::size_t i = 0; i < before.queue.size(); ++i)
+                if (before.queue[i].fixed)
+                {
+                    REQUIRE(after.queue[i].id == before.queue[i].id);
+                    REQUIRE(after.queue[i].fixed);
+                }
+            REQUIRE(std::ranges::count_if(after.queue, &QueueEntry::fixed) ==
+                    std::ranges::count_if(before.queue, &QueueEntry::fixed));
+            return;
+        }
+        if (mixBefore.songs.empty() || (clock.now.state == Transport::State::stopped && clock.now.sample == 0))
+            return;
+        const auto now = clock.now.sample;
+        const auto current = std::max<std::size_t>(room::songsUntil(mixBefore, now), 1) - 1;
+        const auto settled = room::settledSongs(mixBefore, room::momentAt(now, playing(), rate));
+        const auto last = std::max(settled, current + 1) - 1;
+        std::size_t prevAfter = 0;
+        for (std::size_t k = 0; k <= last; ++k)
+        {
+            const auto &id = mixBefore.songs[k].entryId;
+            const auto beforePos =
+                std::size_t(std::ranges::find(before.queue, id, &QueueEntry::id) - before.queue.begin());
+            const auto afterIt = std::ranges::find(after.queue, id, &QueueEntry::id);
+            REQUIRE(afterIt != after.queue.end());
+            const auto afterPos = std::size_t(afterIt - after.queue.begin());
+            REQUIRE(afterPos <= beforePos);
+            if (k > 0)
+                REQUIRE(afterPos > prevAfter);
+            prevAfter = afterPos;
+        }
+    }
+
     // Where the history leads when the person did `moved` on the way: these songs, the ones that come back and the ones
     // with a place of their own go to the place of the history, and all the others stay as they are on the screen.
-    Order expectedAfter(const std::vector<QueueEntry> &history, const Order &shown, const std::set<Id> &moved,
-                        const Order &settled) const
+    Order expectedAfter(const ProjectSnapshot &proposed, const Order &shown, const std::set<Id> &moved,
+                        const Order &settled, bool isDrawn) const
     {
+        auto history = proposed.queue;
+        for (const auto &entry : proposed.queue)
+            if (broken.contains(entry.id))
+            {
+                if (proposed.queueShuffle)
+                {
+                    const auto last = settled.empty() ? Id{} : settled.back();
+                    const auto place = std::ranges::find(history, last, &QueueEntry::id);
+                    const auto front = place == history.end() ? 0 : std::size_t(place - history.begin()) + 1;
+                    history = room::withoutInserted(std::move(history), front, entry.id);
+                }
+                else
+                    std::erase(history, entry);
+            }
         const auto has = [](const Order &songs, const Id &id) { return std::ranges::find(songs, id) != songs.end(); };
         Order all, front;
         std::set<Id> placed;
         for (const auto &entry : history)
-            if (!broken.contains(entry.id))
-            {
-                all.push_back(entry.id);
-                if (entry.fixed || moved.contains(entry.id) || !has(shown, entry.id))
-                    placed.insert(entry.id);
-            }
+        {
+            all.push_back(entry.id);
+            if (isDrawn || entry.fixed || moved.contains(entry.id) || !has(shown, entry.id))
+                placed.insert(entry.id);
+        }
         // One that the person moved also stays where it is heard when only the ones that it passed, because they were
         // not read, are on its other side.
         const auto isElsewhere = [&](const Id &id) {
@@ -422,7 +505,7 @@ struct Session
                 return std::ranges::find(songs, other) < std::ranges::find(songs, id);
             };
             return std::ranges::any_of(all, [&](const Id &other) {
-                return has(shown, other) && !passed.contains({other, id}) &&
+                return has(shown, other) && !passed.contains({other, id}) && !passed.contains({id, other}) &&
                        isBefore(all, other) != isBefore(shown, other);
             });
         };
@@ -432,13 +515,15 @@ struct Session
         // Every place of the history has its song or is free, and the free ones are filled in the order of the screen.
         std::vector<Id> places(all.size());
         std::ranges::copy(front, places.begin());
+        auto free = front.size();
         for (std::size_t i = 0; i < all.size(); ++i)
             if (placed.contains(all[i]) && !has(front, all[i]))
             {
-                auto place = std::max(i, front.size());
+                auto place = std::max(i, free);
                 while (!places[place].empty())
                     ++place;
                 places[place] = all[i];
+                free = place + 1;
             }
         auto place = places.begin();
         for (const auto &id : shown)
@@ -463,7 +548,7 @@ struct Session
 
     // The same songs in the same order, except for the ones that were not read in time. `songs` is the mix that has the
     // order `now`.
-    bool agrees(const Order &now, const Order &expected, const Starts &songs)
+    bool agrees(const Order &now, const Order &expected, const Starts &songs, bool recordPassed = true)
     {
         if (!std::ranges::is_permutation(now, expected))
             return false;
@@ -482,7 +567,8 @@ struct Session
                     return false;
                 late.push_back(pair);
             }
-        passed.insert(late.begin(), late.end());
+        if (recordPassed)
+            passed.insert(late.begin(), late.end());
         return true;
     }
 
@@ -527,17 +613,32 @@ struct Session
             paths.push_back(std::to_string((onBeat ? std::array{0, 1, 9, 30, 40, 40, 50, 60}
                                                    : std::array{0, 1, 2, 5, 9, 20, 40, 60})[std::size_t(pick(8))]) +
                             "-" + std::to_string(++files));
-        auto expected = order();
+        const auto before = bus.snapshot();
+        const auto mixBefore = room::readTimeline(before);
+        const bool allRead = !isReading();
+        std::vector<Order> addedSteps;
+        const auto token = bus.addObserver([&](const ChangeEvent &) { addedSteps.push_back(order()); });
         room->add(paths);
-        const auto after = order();
-        REQUIRE(after.size() == expected.size() + paths.size());
-        // One step for each song, in the project before it is read.
-        for (std::size_t i = expected.size(); i < after.size(); ++i)
+        bus.removeObserver(token);
+        const auto after = bus.snapshot();
+        REQUIRE(after.queue.size() == before.queue.size() + paths.size());
+        REQUIRE(addedSteps.size() == paths.size());
+        if (!before.queueShuffle)
         {
-            expected.push_back(after[i]);
-            did(expected);
+            Order expected;
+            for (const auto &entry : before.queue)
+                expected.push_back(entry.id);
+            for (std::size_t i = before.queue.size(); i < after.queue.size(); ++i)
+            {
+                expected.push_back(after.queue[i].id);
+                REQUIRE(addedSteps[i - before.queue.size()] == expected);
+            }
         }
-        REQUIRE(after == expected);
+        else
+            checkKeptAndFixed(before, mixBefore, after, allRead);
+        // One step for each song, in the project before it is read.
+        for (auto &stepOrder : addedSteps)
+            did(std::move(stepOrder));
     }
 
     void move()
@@ -612,11 +713,59 @@ struct Session
         const auto added = std::ranges::find(queue, song.id, &QueueEntry::replacesEntryId);
         REQUIRE(added != queue.end());
         REQUIRE(std::ranges::find(before, added->id) == before.end());
-        auto expected = before;
-        expected.insert(expected.end() - std::ptrdiff_t(atEnd ? 0 : state.queue.size() - place), added->id);
-        REQUIRE(agrees(order(), expected, changes()));
+        if (project.queueShuffle && atEnd)
+        {
+            auto expected = before;
+            expected.push_back(added->id);
+            REQUIRE(std::ranges::is_permutation(order(), expected));
+            REQUIRE_FALSE(added->fixed);
+            checkKeptAndFixed(project, room::readTimeline(project), bus.snapshot(), !isReading());
+        }
+        else
+        {
+            auto expected = before;
+            expected.insert(expected.end() - std::ptrdiff_t(atEnd ? 0 : state.queue.size() - place), added->id);
+            REQUIRE(agrees(order(), expected, changes()));
+        }
         did(order());
         ++requeued;
+    }
+
+    void toggleShuffle()
+    {
+        const auto before = bus.snapshot();
+        const auto mixBefore = room::readTimeline(before);
+        const bool allRead = !isReading();
+        const bool on = !before.queueShuffle;
+        // Asking for the mode that is already there is no edit.
+        if (pick(5) == 0)
+        {
+            const auto revision = bus.revision();
+            REQUIRE_FALSE(room->setShuffle(before.queueShuffle));
+            REQUIRE(bus.revision() == revision);
+        }
+        const auto revision = bus.revision();
+        REQUIRE_FALSE(room->setShuffle(on));
+        const auto after = bus.snapshot();
+        REQUIRE(bus.revision() != revision);
+        REQUIRE(bus.canUndo());
+        REQUIRE(after.queueShuffle == on);
+        REQUIRE(room->state().shuffle == on);
+        if (on)
+            REQUIRE_FALSE(room->state().automaticOrder);
+        REQUIRE(after.queue.size() == before.queue.size());
+        REQUIRE(std::ranges::is_permutation(before.queue, after.queue, {}, &QueueEntry::id, &QueueEntry::id));
+        if (on)
+            checkKeptAndFixed(before, mixBefore, after, allRead);
+        else if (allRead)
+            REQUIRE(std::ranges::equal(before.queue, after.queue, {}, &QueueEntry::id, &QueueEntry::id));
+        Order mountedInQueue;
+        for (const auto &entry : after.queue)
+            if (entry.clipId)
+                mountedInQueue.push_back(entry.id);
+        REQUIRE(mixed() == mountedInQueue);
+        did(order());
+        ++shuffled;
     }
 
     void travel(bool back)
@@ -631,7 +780,13 @@ struct Session
             if (playing() || clock.now.sample > mix.songs[i].start)
                 settled.push_back(mix.songs[i].entryId);
         // Where each step on the way leads.
-        std::vector<Order> expected;
+        struct Expected
+        {
+            Order order;
+            Order proposed;
+            bool shuffle = false;
+        };
+        std::vector<Expected> expected;
         std::set<Id> moved;
         auto to = step;
         const auto review = [&](const auto &current, const auto &proposed) {
@@ -639,8 +794,13 @@ struct Session
             if (const auto &song = movedBy[back ? to : to + 1]; !song.empty())
                 moved.insert(song);
             to += back ? std::size_t(-1) : 1;
-            expected.push_back(expectedAfter(proposed.queue, before, moved, settled));
-            REQUIRE(std::ranges::is_permutation(expected.back(), steps[to]));
+            const bool isDrawn = proposed.queueShuffle || current.queueShuffle;
+            Order proposedIds;
+            for (const auto &entry : proposed.queue)
+                proposedIds.push_back(entry.id);
+            expected.push_back({expectedAfter(proposed, before, moved, settled, isDrawn), std::move(proposedIds),
+                                proposed.queueShuffle});
+            REQUIRE(std::ranges::is_permutation(expected.back().order, steps[to]));
             return room->review(current, proposed);
         };
         const auto result = back ? bus.undo(review) : bus.redo(review);
@@ -653,21 +813,48 @@ struct Session
             if (!playing())
             {
                 REQUIRE(to == (back ? 0 : steps.size() - 1));
-                for (const auto &songs : expected)
-                    REQUIRE(songs == before);
+                for (const auto &item : expected)
+                {
+                    REQUIRE(item.shuffle == project.queueShuffle);
+                    REQUIRE(agrees(before, item.order, changes(), false));
+                }
             }
             ++refused;
             return;
         }
         const auto after = order();
+        const bool afterShuffle = bus.snapshot().queueShuffle;
         // The person always sees something change. What was only about a file that did not open is skipped.
-        REQUIRE(after != before);
+        REQUIRE((after != before || afterShuffle != project.queueShuffle));
+        const auto currentChanges = changes();
         for (std::size_t i = 0; i + 1 < expected.size(); ++i)
-            REQUIRE(expected[i] == before);
-        REQUIRE(agrees(after, expected.back(), changes()));
+        {
+            REQUIRE(expected[i].shuffle == project.queueShuffle);
+            REQUIRE(agrees(before, expected[i].order, currentChanges, false));
+        }
+        REQUIRE(afterShuffle == expected.back().shuffle);
+        REQUIRE(agrees(after, expected.back().order, currentChanges));
+        const auto &proposedOrder = expected.back().proposed;
+        for (std::size_t i = 0; i < settled.size() && i < after.size(); ++i)
+        {
+            const auto ahead = std::ranges::find(proposedOrder, after[i]);
+            if (ahead == proposedOrder.end())
+                continue;
+            for (auto j = i + 1; j < after.size(); ++j)
+                if (const auto late = std::ranges::find(proposedOrder, after[j]); late < ahead)
+                    passed.emplace(*late, *ahead);
+        }
+        if (playing())
+        {
+            REQUIRE(after.size() >= settled.size());
+            for (std::size_t i = 0; i < settled.size(); ++i)
+                REQUIRE(after[i] == settled[i]);
+        }
         step = to;
         steps[step] = after;
         ++undone;
+        if (afterShuffle != project.queueShuffle)
+            ++undoneShuffle;
     }
 
     // What the bar of the song offers: nothing during a change or just before one, and then up to 5 s before the end.
@@ -766,7 +953,7 @@ struct Session
 
     void act()
     {
-        switch (pick(17))
+        switch (pick(18))
         {
         case 0:
         case 1:
@@ -820,11 +1007,14 @@ struct Session
         case 16:
             requeue();
             break;
+        case 17:
+            toggleShuffle();
+            break;
         }
     }
 
     // The project and the screen say the same thing: what was heard, what plays, and then what the queue shows.
-    void checkQueue() const
+    void checkQueue(bool isUpdated) const
     {
         const auto songs = starts();
         const auto state = room->state();
@@ -851,6 +1041,19 @@ struct Session
         REQUIRE(seen.size() + hidden == started);
         // What already played is not heard any more, but for the last instants of its change.
         const auto project = bus.snapshot();
+        REQUIRE(state.shuffle == project.queueShuffle);
+        if (project.queueShuffle)
+            REQUIRE_FALSE(state.automaticOrder);
+        std::set<Id> uniqueIds;
+        Order mountedInQueue;
+        for (const auto &entry : project.queue)
+        {
+            REQUIRE(uniqueIds.insert(entry.id).second);
+            if (entry.clipId)
+                mountedInQueue.push_back(entry.id);
+        }
+        if (isUpdated)
+            REQUIRE(mixed() == mountedInQueue);
         const auto heard = levels(project, clock.now.sample);
         for (std::size_t i = 0; i < playedBefore; ++i)
             if (const auto level = heard.find(*project.queue.at(i).clipId); level != heard.end())
@@ -873,7 +1076,11 @@ struct Session
                 ++unmountedRead;
             seen.push_back(queued.song.id);
         }
-        REQUIRE(seen == shown);
+        // Before the first Play, add() under shuffle may draw an unread song before the first read one until update().
+        if (isUpdated || !project.queueShuffle || clock.now.state != Transport::State::stopped || clock.now.sample != 0)
+            REQUIRE(seen == shown);
+        else
+            REQUIRE(std::ranges::is_permutation(seen, shown));
     }
 
     // A song only ends before its file because of Next, and only after the point where it was pressed, or because the
@@ -1080,7 +1287,7 @@ struct Session
             mixedBefore = mixed();
             INFO("action " << i);
             act();
-            checkQueue();
+            checkQueue(false);
             const auto after = bus.snapshot();
             // While it plays, no edit touches what is heard or about to be heard. A song that arrives when the last one
             // is ending may only fill the silence after it.
@@ -1112,7 +1319,7 @@ struct Session
             if (onBeat && pick(3) == 0)
                 checkRest();
             checkFuture(true);
-            checkQueue();
+            checkQueue(true);
             checkEnds();
             REQUIRE(agrees(order(), steps.at(step), changes()));
         }
@@ -1131,7 +1338,8 @@ struct Session
 
 TEST_CASE("Nothing that a person does cuts the sound, and each undo takes back one thing", "[random]")
 {
-    int undone = 0, refused = 0, jumps = 0, cuts = 0, chosen = 0, fallen = 0, requeued = 0;
+    int undone = 0, refused = 0, jumps = 0, cuts = 0, chosen = 0, fallen = 0, requeued = 0, shuffled = 0,
+        undoneShuffle = 0;
     // To look for rarer cases by hand, start from another number.
     const auto first = juce::SystemStats::getEnvironmentVariable("DEEJAI_ROOM_SEED", "1").getIntValue();
     for (auto seed = unsigned(first); seed < unsigned(first) + 40; ++seed)
@@ -1146,8 +1354,11 @@ TEST_CASE("Nothing that a person does cuts the sound, and each undo takes back o
         chosen += session.chosen;
         fallen += session.fallen;
         requeued += session.requeued;
+        shuffled += session.shuffled;
+        undoneShuffle += session.undoneShuffle;
     }
-    INFO(undone << " " << refused << " " << jumps << " " << cuts << " " << chosen << " " << fallen << " " << requeued);
+    INFO(undone << " " << refused << " " << jumps << " " << cuts << " " << chosen << " " << fallen << " " << requeued
+                << " " << shuffled << " " << undoneShuffle);
     // The sequences really go through the history and along the songs.
     REQUIRE(undone > 100);
     REQUIRE(refused > 20);
@@ -1156,11 +1367,13 @@ TEST_CASE("Nothing that a person does cuts the sound, and each undo takes back o
     REQUIRE(chosen > 10);
     REQUIRE(fallen > 100);
     REQUIRE(requeued > 20);
+    REQUIRE(shuffled > 50);
+    REQUIRE(undoneShuffle > 10);
 }
 
 TEST_CASE("The same with changes on the beat, whose analyses and files come at any time", "[randomBeat]")
 {
-    int undone = 0, aligned = 0, faded = 0, entered = 0;
+    int undone = 0, aligned = 0, faded = 0, entered = 0, shuffled = 0;
     const auto first = juce::SystemStats::getEnvironmentVariable("DEEJAI_ROOM_SEED", "1").getIntValue();
     for (auto seed = unsigned(first); seed < unsigned(first) + 4; ++seed)
     {
@@ -1171,18 +1384,20 @@ TEST_CASE("The same with changes on the beat, whose analyses and files come at a
         aligned += session.aligned;
         faded += session.faded;
         entered += session.entered;
+        shuffled += session.shuffled;
     }
-    INFO(undone << " " << aligned << " " << faded << " " << entered);
+    INFO(undone << " " << aligned << " " << faded << " " << entered << " " << shuffled);
     // Far below what usually happens, because the ids are random and no two runs are the same.
     REQUIRE(undone > 5);
     REQUIRE(aligned > 10);
     REQUIRE(faded > 0);
     REQUIRE(entered > 0);
+    REQUIRE(shuffled > 2);
 }
 
 TEST_CASE("The same with the app choosing the order of the queue", "[randomOrder]")
 {
-    int undone = 0, arranged = 0, entered = 0;
+    int undone = 0, arranged = 0, entered = 0, shuffled = 0;
     const auto first = juce::SystemStats::getEnvironmentVariable("DEEJAI_ROOM_SEED", "1").getIntValue();
     for (auto seed = unsigned(first); seed < unsigned(first) + 4; ++seed)
     {
@@ -1192,16 +1407,18 @@ TEST_CASE("The same with the app choosing the order of the queue", "[randomOrder
         undone += session.undone;
         arranged += session.arranged;
         entered += session.entered;
+        shuffled += session.shuffled;
     }
-    INFO(undone << " " << arranged << " " << entered);
+    INFO(undone << " " << arranged << " " << entered << " " << shuffled);
     REQUIRE(undone > 5);
     REQUIRE(arranged > 5);
     REQUIRE(entered > 0);
+    REQUIRE(shuffled > 2);
 }
 
 TEST_CASE("The same with only 3 songs ahead kept in the mix", "[randomWindow]")
 {
-    int undone = 0, cuts = 0, unmountedRead = 0;
+    int undone = 0, cuts = 0, unmountedRead = 0, shuffled = 0;
     const auto first = juce::SystemStats::getEnvironmentVariable("DEEJAI_ROOM_SEED", "1").getIntValue();
     for (auto seed = unsigned(first); seed < unsigned(first) + 8; ++seed)
     {
@@ -1211,16 +1428,18 @@ TEST_CASE("The same with only 3 songs ahead kept in the mix", "[randomWindow]")
         undone += session.undone;
         cuts += session.cuts;
         unmountedRead += session.unmountedRead;
+        shuffled += session.shuffled;
     }
-    INFO(undone << " " << cuts << " " << unmountedRead);
+    INFO(undone << " " << cuts << " " << unmountedRead << " " << shuffled);
     REQUIRE(undone > 5);
     REQUIRE(cuts > 0);
     REQUIRE(unmountedRead > 0);
+    REQUIRE(shuffled > 5);
 }
 
 TEST_CASE("The same with beat, automatic order and only 3 songs ahead kept in the mix", "[randomWindowOrder]")
 {
-    int undone = 0, arranged = 0, unmountedRead = 0;
+    int undone = 0, arranged = 0, unmountedRead = 0, shuffled = 0;
     const auto first = juce::SystemStats::getEnvironmentVariable("DEEJAI_ROOM_SEED", "1").getIntValue();
     for (auto seed = unsigned(first); seed < unsigned(first) + 3; ++seed)
     {
@@ -1230,11 +1449,13 @@ TEST_CASE("The same with beat, automatic order and only 3 songs ahead kept in th
         undone += session.undone;
         arranged += session.arranged;
         unmountedRead += session.unmountedRead;
+        shuffled += session.shuffled;
     }
-    INFO(undone << " " << arranged << " " << unmountedRead);
+    INFO(undone << " " << arranged << " " << unmountedRead << " " << shuffled);
     REQUIRE(undone > 2);
     REQUIRE(arranged > 2);
     REQUIRE(unmountedRead > 0);
+    REQUIRE(shuffled > 2);
 }
 
 TEST_CASE("The beat of a whole queue is written at once, after the next change", "[rhythm]")
