@@ -195,6 +195,8 @@ struct State
     std::vector<Notice> notices;
     // The app chooses the order of the queue.
     bool automaticOrder = false;
+    // The songs to come are in a drawn order. Never together with the automatic one.
+    bool shuffle = false;
     // The person can turn them off until the app closes. Nothing of this goes to the project.
     bool suggestionsOn = true;
     // Absent as soon as it no longer holds.
@@ -260,5 +262,7 @@ class Control
     virtual void cancelTransition() = 0;
     virtual std::optional<CommandError> applyTransition(const Id &editor, TransitionType type, double beats) = 0;
     virtual void setOrderWaits(bool on) = 0;
+    // The order of the songs to come (RF-31), drawn or chosen by the app, in one step of undo.
+    virtual std::optional<CommandError> setShuffle(bool on) = 0;
 };
 } // namespace deejai::room

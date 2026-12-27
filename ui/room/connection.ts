@@ -66,7 +66,7 @@ function toRequest(action: RoomAction, editorId?: string): Request | undefined {
     case 'play': case 'pause': case 'next': case 'previous': case 'playSong': case 'addSongs': case 'addFolder': case 'addDragged':
     case 'moveSong': case 'requeueSong': case 'removeSong': case 'retryNotice': case 'dismissNotice':
     case 'acceptSuggestion': case 'dismissSuggestion': case 'setSuggestions':
-    case 'editTransition': case 'cancelTransition': case 'setOrderWaits': {
+    case 'editTransition': case 'cancelTransition': case 'setOrderWaits': case 'setShuffle': {
       const { type, ...rest } = action
       return { op: 'room', action: { kind: type, ...rest } as RoomOperation }
     }
@@ -103,13 +103,14 @@ export function createRoom(transport: Transport) {
   function draw() {
     if (!active || !status && !refusal) return
     const {
-      project, blocked, playback, played, queue, notices, automaticOrder, suggestionsOn, suggestion, editor, output,
+      project, blocked, playback, played, queue, notices, automaticOrder, shuffle, suggestionsOn, suggestion, editor, output,
     }: Omit<RoomStatus, 'revision'> = status ?? { blocked: {}, queue: [], notices: [] }
     const next: RoomState = { blocked, queue, notices: refusal ? [...notices, refusal] : notices }
     if (project) next.project = project
     if (playback) next.playback = place(playback, sampleRate, sound)
     if (played) next.played = played
     if (automaticOrder) next.automaticOrder = true
+    if (shuffle) next.shuffle = true
     if (suggestionsOn !== undefined) next.suggestionsOn = suggestionsOn
     if (suggestion) next.suggestion = suggestion
     if (editor) next.editor = editor

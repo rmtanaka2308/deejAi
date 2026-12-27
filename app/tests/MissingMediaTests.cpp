@@ -190,6 +190,10 @@ struct StubRoom final : room::Control
     {
         return std::nullopt;
     }
+    std::optional<CommandError> setShuffle(bool) override
+    {
+        return std::nullopt;
+    }
     void setOrderWaits(bool) override
     {
     }

@@ -77,7 +77,6 @@ export async function testVolume(expect: Expect) {
   motion()
 }
 
-/** A window of 400 px, inside this one. Its styles are the ones of the app. */
 async function testNarrow(expect: Expect) {
   const { page, close } = openIn(400, 700, state)
   const player = page.querySelector('[aria-label="Reprodução"]')!, range = slider(player), pause = button(player, 'Pausar')

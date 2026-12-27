@@ -5,6 +5,7 @@
 #include "ProjectModel.h"
 
 #include <cstddef>
+#include <cstdint>
 #include <functional>
 #include <optional>
 #include <string>
@@ -41,6 +42,9 @@ struct Held
     std::size_t started = 0;
     // How many of these are no longer heard. During a change, the one that leaves still is.
     std::size_t over = 0;
+    // Others that a draw leaves in their place, although the person and the AI may move them: the next one, close to
+    // its change, and the two of the open editor.
+    std::vector<Id> undrawn{};
 
     // Null for a song that may change.
     const std::string *whyNot(const Id &song) const;
@@ -73,6 +77,10 @@ QueueEdit moveSong(const std::vector<QueueEntry> &queue, const Held &held, const
 // Only out of the queue. The Sala takes it out of the mix when this enters the project, so a clip that it moved in the
 // meantime is no conflict with the request.
 QueueEdit removeSong(const std::vector<QueueEntry> &queue, const Held &held, const Id &song);
+// Turns shuffle on or off (RF-31). On, it draws a place for each song that is free, by the rules of ShuffleOrder.h: one
+// move for each of them, not fixed and in the order of the queue, which is how refit() knows the order. Off, the queue
+// stays, and the app orders it later. No commands when it already is so.
+std::vector<Command> switchShuffle(const ProjectSnapshot &project, const Held &held, bool on, std::uint64_t seed);
 // The entry, when the transition chosen into it is for the song that is right before it now. Null when there is none,
 // or when the two are apart and it only waits (ADR 0013).
 const QueueEntry *pairedChoice(const std::vector<QueueEntry> &queue, const Id &song);
@@ -80,7 +88,8 @@ const QueueEntry *pairedChoice(const std::vector<QueueEntry> &queue, const Id &s
 // For DraftSession::Fit: a request that only has commands of QueueEdits, adjusted to the queue of now (ADR 0012). A
 // song that would enter before the last one of `held` goes right after it, and several of them keep the order that they
 // had in the draft. Taking out a song that already left is nothing to do. What the request does to a song of `held`
-// stays out, and the answer says which songs these are.
+// stays out, and the answer says which songs these are. The songs that were drawn take the places that are free now, in
+// the order of the draw. The ones that started, that left or that the person moved are no longer among them.
 DraftFit refit(const std::vector<Command> &commands, const ProjectSnapshot &current, const Held &held);
 
 // Whether `ahead` went ahead of `late` because its turn came before the other one was read.

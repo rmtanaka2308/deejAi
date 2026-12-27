@@ -257,7 +257,7 @@ As ferramentas se dividem em três tipos. As de **edição** são comandos do ba
 | Grupo | Ferramentas |
 | --- | --- |
 | Leitura | `get_project`, `list_tracks`, `get_track`, `get_clip`, `list_media`, `get_analysis`, `get_mix_report` |
-| Sala | `get_queue`, `add_to_queue`, `move_in_queue`, `remove_from_queue`, `set_transition`, `play_previous`, `play_next`, `play_song`. As duas últimas aceitam `change`, opcional: `cut` troca na hora e `transition`, o padrão, toca as duas músicas juntas por um tempo. `add_to_queue` recebe `mediaId`, de uma música do projeto, ou `songId`, de uma que já tocou e volta para a fila. Votar, apagar o que foi aprendido e aceitar sugestões são só da pessoa (sugestão) |
+| Sala | `get_queue`, `add_to_queue`, `move_in_queue`, `remove_from_queue`, `set_shuffle`, `set_transition`, `play_previous`, `play_next`, `play_song`. As duas últimas aceitam `change`, opcional: `cut` troca na hora e `transition`, o padrão, toca as duas músicas juntas por um tempo. `add_to_queue` recebe `mediaId`, de uma música do projeto, ou `songId`, de uma que já tocou e volta para a fila. Votar, apagar o que foi aprendido e aceitar sugestões são só da pessoa (sugestão) |
 | Arranjo | `import_media`, `add_track`, `remove_track`, `create_clip`, `move_clip`, `split_clip`, `trim_clip`, `duplicate_clip`, `delete_clip`, `set_clip_fades`, `set_clip_speed` |
 | Mixer | `set_volume`, `set_pan`, `set_mute`, `set_solo`, `route_track`, `add_bus` |
 | Efeitos | `add_effect`, `remove_effect`, `set_effect_params`, `list_effect_types` |

@@ -17,8 +17,9 @@ namespace deejai::room
 std::string shownName(const MediaItem *media, const std::string &fileName);
 
 // One line for each song that `commands` moved, took out or added, in the order in which they first touched it. Nothing
-// for a song that ended where it was, or that only gave way to another. `before` and `after` are the project without
-// and with the commands. The places are the ones of the screen: the first is the next song to play.
+// for a song that ended where it was, that was drawn or that only gave way to another. Shuffle has one line of its own.
+// `before` and `after` are the project without and with the commands. The places are the ones of the screen: the first
+// is the next song to play.
 std::vector<chat::Change> queueChanges(const ProjectSnapshot &before, const ProjectSnapshot &after,
                                        const std::vector<Command> &commands, const Held &held);
 

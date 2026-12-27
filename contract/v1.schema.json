@@ -1122,6 +1122,16 @@
       "required": ["kind", "on"],
       "additionalProperties": false
     },
+    "RoomSetShuffle": {
+      "type": "object",
+      "description": "Turns shuffle on or off, as one undo step. On, the songs that are free to move are drawn at once, and each new song takes a drawn place. Off, the automatic order comes back. What already is so is no step.",
+      "properties": {
+        "kind": { "const": "setShuffle" },
+        "on": { "type": "boolean", "description": "Whether shuffle is on." }
+      },
+      "required": ["kind", "on"],
+      "additionalProperties": false
+    },
     "RoomOperation": {
       "description": "What the person can do in the Sala, the mode that plays a queue of songs by itself.",
       "oneOf": [
@@ -1144,7 +1154,8 @@
         { "$ref": "#/$defs/RoomEditTransition" },
         { "$ref": "#/$defs/RoomCancelTransition" },
         { "$ref": "#/$defs/RoomApplyTransition" },
-        { "$ref": "#/$defs/RoomSetOrderWaits" }
+        { "$ref": "#/$defs/RoomSetOrderWaits" },
+        { "$ref": "#/$defs/RoomSetShuffle" }
       ]
     },
     "RoomRequest": {
@@ -2449,6 +2460,7 @@
         },
         "output": { "$ref": "#/$defs/RoomOutput", "description": "Volume of the app. Absent when the app cannot change it." },
         "automaticOrder": { "type": "boolean", "description": "Whether the app chooses the order of the queue. Absent when it does not." },
+        "shuffle": { "type": "boolean", "description": "Whether the songs to come are in a drawn order. Absent when they are not. Never together with `automaticOrder`." },
         "suggestionsOn": { "type": "boolean", "description": "Whether the app suggests the next song. The person can turn it off." },
         "suggestion": { "$ref": "#/$defs/RoomSuggestion", "description": "The next song that the app proposes. Absent as soon as it no longer holds." },
         "editor": { "$ref": "#/$defs/RoomTransitionEditor", "description": "The open editor of a transition. Absent as soon as its two songs are no longer one after the other, or the change between them starts." }

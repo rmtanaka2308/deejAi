@@ -24,6 +24,7 @@ export function typeTip(type: TransitionType, blocked?: string) {
 }
 
 export const suggestionsOff = 'Sugestões desligadas. A fila continua em ordem automática.'
+export const suggestionsOffInShuffle = 'Sugestões desligadas.'
 
 /** The same words of the engine (room/Room.cpp), for when the editor of that song is already gone. */
 export const editorChanged = 'A fila mudou enquanto você escolhia. Abra a transição de novo.'

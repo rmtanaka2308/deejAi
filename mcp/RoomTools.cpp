@@ -206,6 +206,7 @@ struct RoomTools::Impl
         }
         queue["played"] = std::move(played);
         queue["next"] = std::move(next);
+        queue["shuffle"] = project.queueShuffle;
         return queue;
     }
 
@@ -262,6 +263,17 @@ struct RoomTools::Impl
         auto queue = queueOf(draft);
         queue["songId"] = *song;
         return answer(queue);
+    }
+
+    ToolResult setShuffle(Draft &draft, bool on)
+    {
+        const auto stepped = enter(draft, on ? "Ligar o aleatório" : "Desligar o aleatório",
+                                   services.room.shuffleDraft(draft.snapshot(), on));
+        if (!stepped)
+            return refusal(kNotNow);
+        if (*stepped)
+            keep({});
+        return answer(queueOf(draft));
     }
 
     ToolResult setTransition(Draft &draft, const Json &arguments)
@@ -398,7 +410,7 @@ std::vector<Tool> RoomTools::tools()
         "playback) and `next`, in order. "
         "The `id` of a song is of its place in the queue, and "
         "`mediaId` of the file, which can be there twice. A song that is not `ready` is still being read, or could not "
-        "be. `blocked` says why it cannot be moved or removed.",
+        "be. `blocked` says why it cannot be moved or removed. `shuffle` says whether the order is a drawn one.",
         nothing, [impl](Draft &draft, const Json &) { return answer(impl->queueOf(draft)); }));
     tools.push_back(
         impl->tool("list_media",
@@ -453,6 +465,14 @@ std::vector<Tool> RoomTools::tools()
             return impl->edit(draft, "Tirar da fila",
                               room::removeSong(draft.snapshot().queue, impl->services.room.held(), song), song);
         }));
+    tools.push_back(impl->tool(
+        "set_shuffle",
+        "Turns shuffle on or off. On, it draws a new order at once for the songs to come, but not for the ones that "
+        "someone put in their place, and the songs that the person adds later take drawn places. Off, the app goes "
+        "back to choosing the order by itself, after the request ends. Without a change, it draws nothing." +
+            queue,
+        inputOf("RoomSetShuffle"),
+        [impl](Draft &draft, const Json &arguments) { return impl->setShuffle(draft, arguments["on"].boolean()); }));
     tools.push_back(
         impl->tool("set_transition",
                    "Changes how the song right before this one in the queue gives way to it. The two then "

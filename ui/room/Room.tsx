@@ -15,7 +15,7 @@ import './room.css'
  * `levels` gives how strong a song is now. Without it, the player has no bars.
  */
 export function Room({ state, act, levels }: { state: RoomState, act: (action: RoomAction) => void, levels?: Scene['levels'] }) {
-  const { project, blocked, output, playback, played, queue, suggestionsOn, automaticOrder, dropping, editor } = state
+  const { project, blocked, output, playback, played, queue, suggestionsOn, automaticOrder, shuffle, dropping, editor } = state
   // The same list while nothing in it changes, or the queue is drawn on every tick.
   const { copyProblem, missing, allMissing } = project ?? {}
   const notices = useMemo(() => allNotices(state.notices, { copyProblem, missing, allMissing }),
@@ -62,9 +62,9 @@ export function Room({ state, act, levels }: { state: RoomState, act: (action: R
       <p>Arraste arquivos ou uma pasta para cá. A Sala {automaticOrder && 'escolhe a ordem e '}mistura as músicas.</p>
       <div className="row"><AddSongs act={act} /></div>
     </section> : <>
-      <Player playback={playback} queue={queue} blocked={blocked} output={output} levels={levels} coming={coming} change={change} act={act} />
+      <Player playback={playback} queue={queue} blocked={blocked} output={output} shuffle={shuffle} levels={levels} coming={coming} change={change} act={act} />
       <Queue queue={queue} played={played} current={(playback?.mix?.to ?? playback?.song)?.id} notices={notices} canUndo={canUndo}
-        counting={!!playback && playback.state !== 'stopped'} automaticOrder={automaticOrder}
+        counting={!!playback && playback.state !== 'stopped'} automaticOrder={automaticOrder} shuffle={shuffle}
         suggestionsOn={suggestionsOn} suggestion={queueSuggestion(state)} editor={editor}
         coming={coming} change={change} act={act} say={say} />
     </>}

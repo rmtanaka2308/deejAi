@@ -1112,12 +1112,16 @@ struct Room::Impl
             !result.ok)
             return CommandError{result.error->code, "Não foi possível mudar o modo agora. Tente de novo."};
         remember(plan);
+        shuffleChanged(on, project().queue);
+        return {};
+    }
+    void shuffleChanged(bool on, const std::vector<QueueEntry> &queue)
+    {
         calculation.reset();
         // The next updates order all of them again, as if they had just arrived.
         if (!on)
-            for (const auto &entry : project().queue)
+            for (const auto &entry : queue)
                 memory[entry.id].seen = memory[entry.id].arranged = false;
-        return {};
     }
 
     // The queue with one more song, in a drawn place among the ones that are still to come.
@@ -1279,6 +1283,13 @@ struct Room::Impl
     // after the other, or the change between them started.
     std::optional<std::size_t> editedPlace(const Moment &when)
     {
+        const auto place = placeInEditor(when);
+        if (!place)
+            editing.reset();
+        return place;
+    }
+    std::optional<std::size_t> placeInEditor(const Moment &when) const
+    {
         if (!editing)
             return {};
         const auto &queue = project().queue;
@@ -1289,7 +1300,6 @@ struct Room::Impl
             song != songs.begin() && song != songs.end() && std::prev(song)->entryId == editing->from)
             if (const auto place = std::size_t(song - songs.begin()); place > currentIndex(timeline(), when.now))
                 return place;
-        editing.reset();
         return {};
     }
 
@@ -1557,6 +1567,12 @@ struct Room::Impl
             const bool isNear = i > current || (i == current && changeEnd(mix, i, when.now));
             held.songs.push_back({mix.songs[i].entryId, isNear ? kChangeIsNear : kAlreadyPlayed});
         }
+        const auto &queue = project().queue;
+        for (std::size_t i = 0; i < keptByOrder(when).songs; ++i)
+            if (!held.whyNot(queue[i].id))
+                held.undrawn.push_back(queue[i].id);
+        if (orderWaits && placeInEditor(when))
+            held.undrawn.insert(held.undrawn.end(), {editing->from, editing->to});
         return held;
     }
 
@@ -1585,7 +1601,7 @@ struct Room::Impl
     void rememberEdits(const std::vector<Command> &edits, const Plan &plan)
     {
         for (const auto &edit : edits)
-            if (const auto *moved = std::get_if<MoveInQueueCommand>(&edit))
+            if (const auto *moved = std::get_if<MoveInQueueCommand>(&edit); moved && moved->fixed)
                 isWantedThere(moved->entryId);
         remember(plan);
     }
@@ -1668,6 +1684,8 @@ struct Room::Impl
         if (auto error = noLongerFits(edits, after, plan.mix, when))
             return *std::move(error);
         rememberEdits(edits, plan);
+        if (after.queueShuffle != project().queueShuffle)
+            shuffleChanged(after.queueShuffle, after.queue);
         return std::move(plan.commands);
     }
 
@@ -2429,6 +2447,7 @@ struct Room::Impl
         const auto &mix = timeline();
         State now;
         now.automaticOrder = choosesOrder();
+        now.shuffle = project().queueShuffle;
         now.blocked.play = cannotPlay();
         now.blocked.next = cannotSkip(when);
         lookAtHistory(when);
@@ -2651,6 +2670,11 @@ void Room::setOrderWaits(bool on)
 std::optional<CommandError> Room::setShuffle(bool on)
 {
     return impl_->setShuffle(on);
+}
+
+std::vector<Command> Room::shuffleDraft(const ProjectSnapshot &draft, bool on)
+{
+    return draft.queueShuffle == on ? std::vector<Command>{} : switchShuffle(draft, held(), on, impl_->draws());
 }
 
 HistoryDecision Room::review(const ProjectSnapshot &, const ProjectSnapshot &proposed) const

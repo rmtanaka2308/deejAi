@@ -304,8 +304,9 @@ Names names(const Json &songs)
     return result;
 }
 const std::set<std::string> kTools{
-    "get_queue", "list_media", "get_analysis", "add_to_queue", "move_in_queue", "remove_from_queue", "undo",
-    "redo",      "play",       "pause",        "play_next",    "play_previous", "play_song",         "set_transition"};
+    "get_queue",         "list_media",    "get_analysis", "add_to_queue", "move_in_queue",
+    "remove_from_queue", "undo",          "redo",         "play",         "pause",
+    "play_next",         "play_previous", "play_song",    "set_shuffle",  "set_transition"};
 } // namespace
 
 TEST_CASE("Everything that the person can do in the Sala has a tool, or a reason not to have one", "[tools][list]")
@@ -327,6 +328,7 @@ TEST_CASE("Everything that the person can do in the Sala has a tool, or a reason
         {"moveSong", {"move_in_queue", ""}},
         {"requeueSong", {"", "add_to_queue does it with songId, and also takes a song of the project."}},
         {"removeSong", {"remove_from_queue", ""}},
+        {"setShuffle", {"set_shuffle", ""}},
         {"addSongs", {"", "Opens a window where the person chooses files. The AI only uses songs of the project."}},
         {"addFolder", {"", "Opens a window where the person chooses a folder."}},
         {"addDragged", {"", "Needs files that the person is dragging."}},
@@ -1036,6 +1038,7 @@ TEST_CASE("Without an open request no tool does anything", "[tools][refusal]")
         {"play_next", {}},
         {"play_previous", {}},
         {"play_song", {{"songId", sala.id("b")}}},
+        {"set_shuffle", {{"on", true}}},
         {"set_transition", {{"songId", sala.id("b")}, {"type", "cut"}}},
     };
     REQUIRE(calls.size() == kTools.size());
@@ -1113,6 +1116,8 @@ TEST_CASE("With 100 songs, each tool answers in far less than 100 ms", "[tools][
         time("play_next");
         time("play_previous");
         time("play_song", {{"songId", middle}});
+        time("set_shuffle", {{"on", true}});
+        sala.use("undo");
     }
     // The one of set_transition is in SetTransitionTests.cpp, because these songs have no analysis.
     REQUIRE(times.size() == kTools.size() - 1);

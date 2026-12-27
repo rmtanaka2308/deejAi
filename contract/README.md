@@ -355,6 +355,7 @@ O C++ monta a mixagem da Sala e manda o estado pronto para desenhar ([ADR 0010](
 | `cancelTransition` | Fecha o editor sem mudar nada | |
 | `applyTransition` | Muda tipo e duração juntos, em um passo do desfazer, e fecha o editor | `editorId` e `transition`, com `type` e `beats` |
 | `setOrderWaits` | Escolhe se a ordem automática espera o editor aberto | `on` |
+| `setShuffle` | Liga ou desliga o modo aleatório, em um passo do desfazer. Ligar sorteia na hora as músicas livres, e desligar traz a ordem automática de volta. Pedir o que já está valendo não muda nada | `on` |
 
 `readRoom` devolve o estado em `room`. Toda ação aceita também o devolve, já mudado. O evento `roomChanged` leva o mesmo objeto inteiro a cada mudança. Neste exemplo, uma música já tocou, outra dá lugar à seguinte e uma quarta está sendo lida:
 
@@ -384,7 +385,8 @@ O C++ monta a mixagem da Sala e manda o estado pronto para desenhar ([ADR 0010](
 - `sound` diz o que se ouve de cada uma das duas, para desenhar junto com o som: que parte do arquivo e com que força. Veja [O que se ouve de cada música](#o-que-se-ouve-de-cada-música).
 - `played` traz as músicas que vieram antes de `playback.song`, na ordem em que tocaram: a última da lista é a mais recente. Falta enquanto nenhuma tocou. Durante a troca, a que está saindo ainda não entra. Uma que voltou para a fila sai daqui. `blocked` diz por que `requeueSong` não pode pôr aquela música de volta agora: a fila está cheia.
 - `replacesId` só vem na música da fila que voltou de `played`, com o `id` que ela tinha lá. A tela acha por ele a linha nova.
-- `automaticOrder` vem como `true` quando o app escolhe a ordem da fila, e a tela mostra “Ordem automática” ao lado do título dela. Sem ele, as músicas ficam na ordem em que chegaram. A música que a pessoa mudou de lugar fica onde foi posta, mas o estado não diz quais são, porque a tela não mostra nenhum sinal nelas.
+- `automaticOrder` vem como `true` quando o app escolhe a ordem da fila, e a tela mostra “Ordem automática” ao lado do título dela. Sem ele e sem `shuffle`, as músicas ficam na ordem em que chegaram. A música que a pessoa mudou de lugar fica onde foi posta, mas o estado não diz quais são, porque a tela não mostra nenhum sinal nelas.
+- `shuffle` vem como `true` com o modo aleatório ligado, e a tela mostra “Aleatório” no mesmo lugar. Nunca vem junto com `automaticOrder`.
 - `suggestionsOn` diz se o app sugere a próxima música a quem arruma a fila à mão. Começa ligado, e desligar vale até fechar o app.
 - `suggestion` é essa sugestão, e falta assim que deixa de valer: `{"id":"g1","song":{"id":"s3","name":"Lume"},"transition":{"type":"bassSwap","beats":32,"seconds":16},"reason":"Mesma velocidade."}`. `id` é da sugestão, e não da música, que já está na fila. `transition` é só para ler: `beats` conta as batidas em que as duas soam juntas, e `seconds`, a passagem inteira. Nada muda no projeto até a pessoa aceitar. Aceitar uma que já venceu é recusado com “Esta sugestão não vale mais.”, e dispensar uma antiga não faz nada. As três ações são só da pessoa: a IA não tem ferramenta para elas.
 - `transition` de uma música da fila diz como a anterior leva a ela: `{"type":"fade","beats":4,"seconds":3}`. Falta enquanto uma das duas ainda não está na mixagem.

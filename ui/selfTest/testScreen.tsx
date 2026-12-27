@@ -14,6 +14,7 @@ import { testPlayNow } from './testPlayNow'
 import { testRecoveryQuestion } from './testRecoveryQuestion'
 import { testRequeue, testRequeueDrag } from './testRequeue'
 import { testSaveQuestion } from './testSaveQuestion'
+import { testShuffle } from './testShuffle'
 import { testSuggestion } from './testSuggestion'
 import { testVersionQuestion } from './testVersionQuestion'
 import { testVolume } from './testVolume'
@@ -546,7 +547,7 @@ const parts = {
     bar: testBar, drag: testDrag, ring: testRing, icons: testIcons, played: testPlayed, question: testSaveQuestion,
     recovery: testRecoveryQuestion, version: testVersionQuestion,
   },
-  player: { panel: testPanel, volume: testVolume, colors: testColors, bars: testBars, liveBars: testLiveBars, reading: testReading },
+  player: { panel: testPanel, volume: testVolume, shuffle: testShuffle, colors: testColors, bars: testBars, liveBars: testLiveBars, reading: testReading },
   change: { change: testChange, passage: testPassage, playNow: testPlayNow },
   editor: { suggestion: testSuggestion, editor: testEditor },
   // The songs that go back to the queue are here only because this part has the most time left.
