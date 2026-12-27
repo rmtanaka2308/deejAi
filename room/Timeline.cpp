@@ -650,6 +650,9 @@ ProjectSnapshot withSongs(ProjectSnapshot project, const Timeline &timeline)
     for (const auto &song : before.songs)
         if (song.transition)
             std::erase(project.transitions, *song.transition);
+    for (const auto &song : before.songs)
+        if (findClip(timeline, song.clip.id) == timeline.songs.end())
+            std::erase_if(project.tracks, [&](const Track &track) { return track.id == song.trackId; });
     for (const auto &song : timeline.songs)
     {
         auto track = std::ranges::find(project.tracks, song.trackId, &Track::id);

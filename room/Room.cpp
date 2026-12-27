@@ -29,6 +29,8 @@ namespace
 {
 constexpr auto kNextIsBeingRead = "A próxima música ainda está sendo lida.";
 constexpr auto kSongIsBeingRead = "Esta música ainda está sendo lida.";
+constexpr auto kNotMixedYet =
+    "Esta música ainda não entrou na mixagem. Mude a transição quando ela estiver mais perto.";
 constexpr auto kNoLongerHolds = "Esta sugestão não vale mais.";
 constexpr auto kChangeIsStarting = "A troca começa em instantes.";
 constexpr auto kEditorClosed = "A fila mudou enquanto você escolhia. Abra a transição de novo.";
@@ -115,6 +117,9 @@ struct Room::Impl
         std::vector<double> speeds{1};
         // The person already saw it in the order that the app chose, and what its analysis says was used for that.
         bool seen = false, arranged = false;
+        // Saved when the song leaves the mix because of the window limit, so that ids, curves and volume return with
+        // it.
+        std::optional<PlacedSong> unmounted{};
     };
     struct Read
     {
@@ -158,6 +163,16 @@ struct Room::Impl
         Choices choices{};
         // The mix is again the one that was opened, up to this many songs.
         std::size_t reopened = 0;
+        // Songs that left the mix because of the window limit, while staying in the queue.
+        std::vector<PlacedSong> unmounted{};
+    };
+    struct FollowKey
+    {
+        std::uint64_t revision = 0;
+        std::size_t settled = 0;
+        std::size_t anchor = 0;
+        bool atEnd = false;
+        bool operator==(const FollowKey &) const = default;
     };
     // What the answers about the history depend on, besides the history.
     struct HistoryKey
@@ -173,6 +188,7 @@ struct Room::Impl
     Transport &transport;
     const SongAnalyses &analyses;
     const std::function<void()> changed, progressed;
+    const std::optional<std::size_t> mixedAhead;
 
     // By entry of the queue.
     std::map<Id, Memory> memory;
@@ -187,8 +203,8 @@ struct Room::Impl
     } reading;
     // What the screen knows of readingProgress(), either from the state or from `progressed`.
     std::optional<double> toldProgress;
-    // The revision and the number of settled songs for which follow() has nothing left to do.
-    std::optional<std::pair<std::uint64_t, std::size_t>> followed;
+    // What follow() already brought up to date.
+    std::optional<FollowKey> followed;
     std::vector<Shown> notices;
     // The sound stopped only because the next file is still being read, so it comes back by itself.
     bool waiting = false;
@@ -258,14 +274,17 @@ struct Room::Impl
     mutable std::optional<std::uint64_t> projectRevision;
     mutable ProjectSnapshot snapshot;
     mutable Timeline mixNow;
+    mutable std::map<Id, std::size_t> mediaIndex;
+    mutable std::set<Id> mixedEntries;
     Changes changes;
     std::optional<HistoryKey> historyKey;
     std::optional<std::string> undoBlocked, redoBlocked;
 
     Impl(CommandBus &b, JobManager &j, Transport &t, const SongAnalyses &a, std::function<void()> c,
-         std::function<void()> p, Rhythm r, Ordering o)
+         std::function<void()> p, Rhythm r, Ordering o, std::optional<std::size_t> limit)
         : bus(b), jobs(j), transport(t), analyses(a), changed(std::move(c)), progressed(std::move(p)),
-          ordering(std::move(o)), draws(ordering.randomSeed.value_or(std::random_device{}())), changes(std::move(r))
+          mixedAhead(limit), ordering(std::move(o)), draws(ordering.randomSeed.value_or(std::random_device{}())),
+          changes(std::move(r))
     {
         // A mix that is opened keeps its order.
         for (const auto &entry : project().queue)
@@ -285,6 +304,12 @@ struct Room::Impl
         {
             snapshot = bus.snapshot();
             mixNow = readTimeline(snapshot);
+            mediaIndex.clear();
+            for (std::size_t i = 0; i < snapshot.media.size(); ++i)
+                mediaIndex.emplace(snapshot.media[i].id, i);
+            mixedEntries.clear();
+            for (const auto &song : mixNow.songs)
+                mixedEntries.insert(song.entryId);
             projectRevision = bus.revision();
         }
         return snapshot;
@@ -353,10 +378,90 @@ struct Room::Impl
         return now < shown ? std::optional(shown) : std::nullopt;
     }
 
-    // Some song has no clip yet, because its file was not read.
+    const MediaItem *mediaOf(const QueueEntry &entry, const ProjectSnapshot &from) const
+    {
+        const auto known = memory.find(entry.id);
+        if (known != memory.end() && known->second.gone)
+            return nullptr;
+        const auto mediaId = entry.mediaId.value_or(known == memory.end() ? Id{} : known->second.mediaId);
+        if (mediaId.empty())
+            return nullptr;
+        if (&from == &snapshot)
+        {
+            if (const auto found = mediaIndex.find(mediaId); found != mediaIndex.end())
+                return &snapshot.media[found->second];
+        }
+        else if (const auto media = std::ranges::find(from.media, mediaId, &MediaItem::id); media != from.media.end())
+            return &*media;
+        if (const auto learned = read.find(mediaId); learned != read.end())
+            return &learned->second.media;
+        return nullptr;
+    }
+    bool isRead(const QueueEntry &entry, const ProjectSnapshot &from) const
+    {
+        return mediaOf(entry, from) != nullptr;
+    }
+    bool isRead(const QueueEntry &entry) const
+    {
+        return isRead(entry, project());
+    }
+    // Some song is still being read (its file was not imported yet).
     bool isReading() const
     {
-        return std::ranges::any_of(project().queue, [](const QueueEntry &entry) { return !entry.clipId; });
+        return std::ranges::any_of(project().queue, [this](const QueueEntry &entry) {
+            return !entry.clipId && !isRead(entry) && !isLost(entry);
+        });
+    }
+    bool hasLost() const
+    {
+        return std::ranges::any_of(project().queue,
+                                   [this](const QueueEntry &entry) { return !entry.clipId && isLost(entry); });
+    }
+    // Some read song is still waiting outside the mounted window.
+    bool hasUnmixedRead() const
+    {
+        project();
+        return std::ranges::any_of(snapshot.queue, [this](const QueueEntry &entry) {
+            return !mixedEntries.contains(entry.id) && isRead(entry, snapshot);
+        });
+    }
+    // The song around which the window of `mixedAhead` counts. During a change it is still the leaving one, so the next
+    // song enters only once that change is over.
+    static std::size_t windowAnchor(const Timeline &mix, const Moment &when)
+    {
+        const auto current = currentIndex(mix, when.now);
+        return changeEnd(mix, current, when.now) ? current - 1 : current;
+    }
+    std::size_t windowLimit(const Timeline &mix, const Moment &when) const
+    {
+        if (!mixedAhead)
+            return std::numeric_limits<std::size_t>::max();
+        if (mix.songs.empty())
+            return 1 + *mixedAhead;
+        const auto anchor = windowAnchor(mix, when);
+        const bool atEnd = when.now >= mix.songs.back().end && anchor + 1 == mix.songs.size();
+        return atEnd ? std::max<std::size_t>(*mixedAhead, 1) : *mixedAhead;
+    }
+    bool windowNeedsMore(const Moment &when) const
+    {
+        if (!hasUnmixedRead())
+            return false;
+        if (!mixedAhead)
+            return true;
+        const auto &mix = timeline();
+        if (mix.songs.empty())
+            return true;
+        const auto anchor = windowAnchor(mix, when);
+        const auto mountedAhead = mix.songs.size() - 1 - anchor;
+        return mountedAhead < windowLimit(mix, when);
+    }
+    FollowKey followKey(std::size_t settled, const Moment &when) const
+    {
+        const auto &mix = timeline();
+        if (!mixedAhead)
+            return {bus.revision(), settled, 0, false};
+        return {bus.revision(), settled, mix.songs.empty() ? 0 : windowAnchor(mix, when),
+                !mix.songs.empty() && when.now >= mix.songs.back().end};
     }
     bool isQueued(const Id &entry) const
     {
@@ -456,6 +561,14 @@ struct Room::Impl
         if (media == from.media.end() && learned == read.end())
             return {};
         const auto &item = media == from.media.end() ? learned->second.media : *media;
+        PlacedSong song;
+        if (known.unmounted && known.unmounted->clip.mediaId == mediaId)
+        {
+            song = *known.unmounted;
+            song.transition.reset();
+            known.clipId = song.clip.id;
+            known.trackId = song.trackId;
+        }
         // A command may have left the old clip in the mix without its entry.
         for (const auto &track : from.tracks)
             if (track.id == known.trackId || contains(track.clips, known.clipId, &Clip::id))
@@ -463,13 +576,14 @@ struct Room::Impl
                 known.clipId = generateId();
                 known.trackId = generateId();
             }
-        PlacedSong song;
         song.entryId = entry.id;
         song.clip.id = known.clipId;
         song.clip.mediaId = mediaId;
         song.trackId = known.trackId;
         song.name = item.title.empty() ? stem(entry.fileName) : item.title;
-        song.volumeDb = learned == read.end() ? volumeOf(mediaId, from) : learned->second.gainDb;
+        song.artist = item.artist;
+        if (!known.unmounted || known.unmounted->clip.mediaId != mediaId)
+            song.volumeDb = learned == read.end() ? volumeOf(mediaId, from) : learned->second.gainDb;
         song.fileSamples = item.durationSamples;
         // The history may lead to before the song was put in the mix, and its curves came after that.
         if (const auto now = std::ranges::find(timeline().songs, known.clipId, clipId); now != timeline().songs.end())
@@ -526,7 +640,7 @@ struct Room::Impl
     // the beat may be built. With `asks`, somebody only wants to know the mix that this leads to, so there are no
     // commands. The mix of `from` is then the one of now, which is already known.
     Plan bring(const ProjectSnapshot &from, std::vector<QueueEntry> queue, const Timeline &heard, std::size_t keep,
-               const Moment &when, int built = kBuiltAtOnce, bool asks = false)
+               const Moment &when, int built = kBuiltAtOnce, bool asks = false, bool trimWindow = true)
     {
         const auto fresh = asks ? std::nullopt : std::optional(readTimeline(from));
         const auto &before = fresh ? *fresh : timeline();
@@ -549,11 +663,23 @@ struct Room::Impl
                                         when);
                     leave(entry.id);
                 }
+        const auto limit = mixedAhead ? windowLimit(heard, when) : std::numeric_limits<std::size_t>::max();
+        const auto anchor = heard.songs.empty() ? 0 : windowAnchor(heard, when);
+        std::size_t ahead = heard.songs.empty()                  ? plan.mix.songs.size()
+                            : plan.mix.songs.size() > anchor + 1 ? plan.mix.songs.size() - (anchor + 1)
+                                                                 : 0;
         std::erase_if(queue, [&](const QueueEntry &entry) {
             if (contains(plan.mix.songs, entry.id, &PlacedSong::entryId))
                 return false;
             if (auto song = songOf(entry, from, before))
-                plan.mix.songs.push_back(std::move(*song));
+            {
+                const bool wasMounted = contains(before.songs, entry.id, &PlacedSong::entryId);
+                if (ahead < limit || (!trimWindow && wasMounted))
+                {
+                    plan.mix.songs.push_back(std::move(*song));
+                    ++ahead;
+                }
+            }
             else if (memory[entry.id].gone)
             {
                 leave(entry.id);
@@ -584,29 +710,60 @@ struct Room::Impl
         if (asks)
             return plan;
 
-        std::vector<Command> links;
+        std::set<Id> importedMedia;
+        const auto ensureMedia = [&](const Id &mediaId) {
+            if (importedMedia.contains(mediaId) || contains(from.media, mediaId, &MediaItem::id))
+                return;
+            if (const auto known = read.find(mediaId); known != read.end())
+            {
+                const auto &item = known->second.media;
+                plan.commands.push_back(
+                    ImportMediaCommand{item.id, item.path, item.hash, item.durationSamples, item.title, item.artist});
+                importedMedia.insert(mediaId);
+            }
+        };
+        std::vector<Command> unlinks, links;
+        for (const auto &song : before.songs)
+        {
+            if (contains(plan.mix.songs, song.clip.id, clipId))
+                continue;
+            const auto entry = std::ranges::find(plan.queue, song.entryId, &QueueEntry::id);
+            if (entry == plan.queue.end())
+                continue;
+            // Clear clipId before RemoveTrackCommand so the entry stays in the queue.
+            unlinks.push_back(LinkQueueEntryCommand{song.entryId, song.clip.mediaId, std::nullopt});
+            entry->mediaId = song.clip.mediaId;
+            entry->clipId.reset();
+            plan.unmounted.push_back(song);
+        }
         for (const auto &song : plan.mix.songs)
         {
             if (contains(before.songs, song.clip.id, clipId))
                 continue;
             const auto &mediaId = song.clip.mediaId;
-            if (const auto known = read.find(mediaId);
-                known != read.end() && !contains(from.media, mediaId, &MediaItem::id))
-            {
-                const auto &item = known->second.media;
-                plan.commands.push_back(
-                    ImportMediaCommand{item.id, item.path, item.hash, item.durationSamples, item.title, item.artist});
-            }
+            ensureMedia(mediaId);
             links.push_back(LinkQueueEntryCommand{song.entryId, mediaId, song.clip.id});
             auto &entry = *std::ranges::find(plan.queue, song.entryId, &QueueEntry::id);
             entry.mediaId = mediaId;
             entry.clipId = song.clip.id;
         }
+        for (auto &entry : plan.queue)
+        {
+            if (entry.mediaId || contains(plan.mix.songs, entry.id, &PlacedSong::entryId))
+                continue;
+            const auto known = memory.find(entry.id);
+            if (known == memory.end() || known->second.gone || known->second.mediaId.empty())
+                continue;
+            const auto &mediaId = known->second.mediaId;
+            ensureMedia(mediaId);
+            links.push_back(LinkQueueEntryCommand{entry.id, mediaId, std::nullopt});
+            entry.mediaId = mediaId;
+        }
         const auto moves = movesTo(plan.queue, std::move(order));
         plan.structural =
-            !plan.commands.empty() || !links.empty() || !moves.empty() ||
+            !plan.commands.empty() || !unlinks.empty() || !links.empty() || !moves.empty() ||
             !std::ranges::equal(before.songs, plan.mix.songs, {}, &PlacedSong::entryId, &PlacedSong::entryId);
-        for (const auto &group : {commandsBetween(before, plan.mix), links, moves})
+        for (const auto &group : {unlinks, commandsBetween(before, plan.mix), links, moves})
             plan.commands.insert(plan.commands.end(), group.begin(), group.end());
         return plan;
     }
@@ -631,6 +788,10 @@ struct Room::Impl
             if (auto &speeds = memory[song.entryId].speeds; !contains(speeds, song.clip.speed))
                 speeds.push_back(song.clip.speed);
         }
+        for (const auto &song : plan.unmounted)
+            memory[song.entryId].unmounted = song;
+        for (const auto &song : plan.mix.songs)
+            memory[song.entryId].unmounted.reset();
         lastFalls =
             !plan.mix.songs.empty() && plan.mix.songs.back().clip.fadeOutBeats > 0 && (plan.isMoreComing || lastFalls);
         unfinished = changes.unfinished();
@@ -655,7 +816,7 @@ struct Room::Impl
         const auto when = target ? momentAt(*target, false, timeline().sampleRate) : moment();
         const auto settled = settledToFollow(when);
         // Not even the end of the last song, which an analysis would write again.
-        if (isAsOpened && !isReading() && settled == timeline().songs.size())
+        if (isAsOpened && !isReading() && !hasLost() && !windowNeedsMore(when) && settled == timeline().songs.size())
         {
             analysesChanged = false;
             return true;
@@ -663,19 +824,19 @@ struct Room::Impl
         const auto isBack = [&](const PlacedSong &song) { return isBackBeforeSkip(song, when); };
         const bool isDecided = isEndDecided(settled, when);
         const bool isBeforeEnd =
-            std::exchange(wasEndDecided, isDecided) && !isDecided && followed && settled <= followed->second;
+            std::exchange(wasEndDecided, isDecided) && !isDecided && followed && settled <= followed->settled;
         // Changes that were already decided may have time again.
         const bool wentBack =
-            (followed && settled < followed->second) || isBeforeEnd || std::ranges::any_of(timeline().songs, isBack);
+            (followed && settled < followed->settled) || isBeforeEnd || std::ranges::any_of(timeline().songs, isBack);
         const bool decided = !next || next->onBeat == next->canBeOnBeat(changes, when, timeline().sampleRate);
         if (!wentBack && !analysesChanged && !(isUpdate && unfinished) && decided &&
-            followed == std::pair(bus.revision(), settled))
+            followed == followKey(settled, when))
             return true;
         for (const auto &entry : project().queue)
             if (isLost(entry) && !std::exchange(memory[entry.id].gone, true))
                 show(Notice::Tone::Error, "Retiramos " + entry.fileName +
                                               " da fila porque não sabemos onde está o arquivo. Adicione de novo.");
-        const auto plan = bring(project(), project().queue, timeline(), settled, when);
+        const auto plan = bring(project(), project().queue, timeline(), settled, when, kBuiltAtOnce, false, false);
         // What cannot wait for the changes that are still to be built.
         const bool now = plan.structural || wentBack || isEndOther(plan) || plan.choices != followedChoices ||
                          (plan.next && plan.next->onBeat != isNextOnBeat(settled));
@@ -694,8 +855,8 @@ struct Room::Impl
         remember(plan);
         next = plan.next;
         analysesChanged = false;
-        followed = {bus.revision(), settledToFollow(when)};
-        wasEndDecided = isEndDecided(followed->second, when);
+        followed = followKey(settledToFollow(when), when);
+        wasEndDecided = isEndDecided(followed->settled, when);
         return true;
     }
     // The songs that follow() leaves where they are. When the next one is about to enter and its file is not ready, a
@@ -892,7 +1053,7 @@ struct Room::Impl
                 return true;
             remember(plan);
             next = plan.next;
-            followed = {bus.revision(), settledToFollow(when)};
+            followed = followKey(settledToFollow(when), when);
         }
         for (const auto &entry : asked->queue)
         {
@@ -1014,8 +1175,8 @@ struct Room::Impl
                                        {}};
         for (auto i = keep; i < queue.size(); ++i)
         {
-            const auto song = std::ranges::find(mix.songs, queue[i].id, &PlacedSong::entryId);
-            const bool isKnown = song != mix.songs.end() && changes.analysisOf(song->clip.mediaId);
+            const auto *media = mediaOf(queue[i], project());
+            const bool isKnown = media && changes.analysisOf(media->id);
             question.queue.push_back({queue[i].id, staysInPlace(queue, i), isKnown, queue[i].chosenTransition});
         }
         if (!suggestions.isAnswered(question))
@@ -1038,12 +1199,25 @@ struct Room::Impl
             mix::suggestNext(queueToOrder(project().queue, keep, keep, groupBpmOf(playing.entryId), traits()));
         if (!best)
             return {};
-        const auto song = std::ranges::find(mix.songs, best->id, &PlacedSong::entryId);
-        const auto incoming = song == mix.songs.end() ? nullptr : changes.analysisOf(song->clip.mediaId);
+        PlacedSong candidate;
+        if (const auto song = std::ranges::find(mix.songs, best->id, &PlacedSong::entryId); song != mix.songs.end())
+            candidate = *song;
+        else
+        {
+            const auto entry = std::ranges::find(project().queue, best->id, &QueueEntry::id);
+            const auto *item = entry == project().queue.end() ? nullptr : mediaOf(*entry, project());
+            if (!item)
+                return {};
+            candidate.entryId = entry->id;
+            candidate.clip.mediaId = item->id;
+            candidate.clip.lengthSamples = item->durationSamples;
+            candidate.fileSamples = item->durationSamples;
+        }
+        const auto incoming = changes.analysisOf(candidate.clip.mediaId);
         if (!incoming || incoming->sampleRate != mix.sampleRate)
             return {};
         // What plays after the person accepts.
-        const auto [from, to] = forChange(mix, playing, *song, musicEnd());
+        const auto [from, to] = forChange(mix, playing, candidate, musicEnd());
         const auto choices = mix::transitionChoices({*outgoing, from}, {*incoming, to}, mix.bpm);
         const auto chosen = choiceBetween(choicesOf(project().queue), playing.entryId, best->id);
         return Suggestions::Proposal{best->id, transitionOf(choices, chosen), suggestionReason(best->reason)};
@@ -1139,11 +1313,11 @@ struct Room::Impl
         if (const auto untouchable = held(when); const auto *why = untouchable.whyNot(id))
             return refused(*why);
         if (song == songs.end())
-            return refused(kSongIsBeingRead);
+            return refused(isRead(*entry) ? kNotMixedYet : kSongIsBeingRead);
         if (entry == queue.begin())
             return refused(kAlreadyPlayed);
         if (song == songs.begin() || std::prev(song)->entryId != std::prev(entry)->id)
-            return refused("A música antes desta ainda está sendo lida.");
+            return refused(isRead(*std::prev(entry)) ? kNotMixedYet : "A música antes desta ainda está sendo lida.");
         const auto isKnown = [&](const PlacedSong &each) {
             const auto analysis = changes.analysisOf(each.clip.mediaId);
             return analysis && analysis->sampleRate == mix.sampleRate;
@@ -1808,15 +1982,20 @@ struct Room::Impl
         const auto &mix = timeline();
         const auto queue = queueOf(proposed, when);
         const auto proposedMix = readTimeline(proposed);
+        const auto settled = settledSongs(mix, when);
+        const auto checkLimit = std::max(settled, openedSongs(queue));
         Timeline to;
         for (const auto &entry : queue)
+        {
+            if (to.songs.size() >= checkLimit)
+                break;
             if (auto song = songOf(entry, proposed, proposedMix))
                 to.songs.push_back(std::move(*song));
+        }
 
         // Only the person changes which songs play and their order. The times that the app chose are put back below,
         // and what was heard stays as it was.
-        const auto settled = settledSongs(mix, when);
-        auto kept = sameStart(mix, to, std::max(settled, openedSongs(queue)));
+        auto kept = sameStart(mix, to, checkLimit);
         HistoryDecision decision;
         if (kept < settled)
         {
@@ -1934,7 +2113,10 @@ struct Room::Impl
     {
         const auto &mix = timeline();
         const auto leaving = cannotLeave(when);
-        if (mix.songs.empty() || currentIndex(mix, when.now) + 1 >= mix.songs.size())
+        const bool hasNext = !mix.songs.empty() &&
+                             (currentIndex(mix, when.now) + 1 < mix.songs.size() ||
+                              std::ranges::any_of(upcoming(when), [this](const QueueEntry &e) { return isRead(e); }));
+        if (!hasNext)
             return leaving ? leaving : isReading() ? kNextIsBeingRead : "Não há outra música na fila.";
         if (!leaving && transport.status().state == Transport::State::stopped)
             return "Toque a música para poder ir para a próxima.";
@@ -1947,7 +2129,16 @@ struct Room::Impl
         const auto &songs = timeline().songs;
         const auto song = std::ranges::find(songs, id, &PlacedSong::entryId);
         if (song == songs.end())
-            return isQueued(id) ? refused(kSongIsBeingRead) : CommandError{ErrorCode::NotFound, kNotInQueue};
+        {
+            const auto entry = std::ranges::find(project().queue, id, &QueueEntry::id);
+            if (entry == project().queue.end())
+                return CommandError{ErrorCode::NotFound, kNotInQueue};
+            if (!isRead(*entry))
+                return refused(kSongIsBeingRead);
+            if (songs.empty())
+                return refused("Não foi possível trocar de música agora. Tente de novo.");
+            return leaving ? std::optional(refused(*leaving)) : std::nullopt;
+        }
         if (std::size_t(song - songs.begin()) <= currentIndex(timeline(), when.now))
             return refused(kAlreadyPlayed);
         return leaving ? std::optional(refused(*leaving)) : std::nullopt;
@@ -1960,8 +2151,16 @@ struct Room::Impl
         if (const auto reason = cannotSkip(when))
             return refused(*reason);
         const auto entering = currentIndex(timeline(), when.now) + 1;
+        Id target;
+        if (entering < timeline().songs.size())
+            target = timeline().songs[entering].entryId;
+        else
+        {
+            const auto rest = upcoming(when);
+            target = std::ranges::find_if(rest, [this](const QueueEntry &e) { return isRead(e); })->id;
+        }
         // Not an edit: undo takes back the last thing that the person did to the queue, and this was already heard.
-        return changeTo(timeline().songs[entering].entryId, how, entering, when);
+        return changeTo(target, how, entering, when);
     }
 
     std::optional<CommandError> previous()
@@ -1997,7 +2196,7 @@ struct Room::Impl
         const auto current = currentIndex(timeline(), when.now);
         // What nobody heard yet stays in the queue, after the song that the person chose instead of it.
         const bool isUnheard = !playing() && when.now <= songs[current].start;
-        if (!isUnheard && songs[current + 1].entryId == song)
+        if (!isUnheard && current + 1 < songs.size() && songs[current + 1].entryId == song)
             return changeTo(song, how, current + 1, when);
         const auto entering = isUnheard ? current : current + 1;
         const auto after = entering > 0 ? std::optional(songs[entering - 1].entryId) : std::nullopt;
@@ -2029,7 +2228,20 @@ struct Room::Impl
         if (how == SongChange::Cut)
         {
             const auto chosen = std::ranges::find(heard.songs, song, &PlacedSong::entryId);
-            std::rotate(heard.songs.begin() + std::ptrdiff_t(entering), chosen, chosen + 1);
+            if (chosen == heard.songs.end())
+            {
+                const auto entry = std::ranges::find(after.queue, song, &QueueEntry::id);
+                auto placed = entry == after.queue.end() ? std::nullopt : songOf(*entry, after, heard);
+                if (!placed)
+                {
+                    if (leaving)
+                        leaving->skip = before;
+                    return refused("Não foi possível trocar de música agora. Tente de novo.");
+                }
+                heard.songs.insert(heard.songs.begin() + std::ptrdiff_t(entering), std::move(*placed));
+            }
+            else
+                std::rotate(heard.songs.begin() + std::ptrdiff_t(entering), chosen, chosen + 1);
             const auto known = read.find(heard.songs[entering].clip.mediaId);
             start = cutTo(heard, entering, when.now, wasPlaying,
                           known == read.end() ? 0 : known->second.firstSoundSample, musicEnd());
@@ -2111,7 +2323,7 @@ struct Room::Impl
         followHistory();
         if (!playing() && moment().now >= timeline().songs.back().end)
         {
-            if (isReading())
+            if (isReading() || hasUnmixedRead())
             {
                 wait();
                 return {};
@@ -2160,7 +2372,7 @@ struct Room::Impl
         {
             transport.pause();
             transport.seek(end);
-            if (isReading())
+            if (isReading() || hasUnmixedRead())
                 wait();
         }
         if (waiting && moment().now < end)
@@ -2169,7 +2381,7 @@ struct Room::Impl
             if (const auto error = transport.play())
                 show(Notice::Tone::Warning, error->message);
         }
-        else if (waiting && (songs.empty() || !isReading()))
+        else if (waiting && (songs.empty() || (!isReading() && !hasUnmixedRead())))
             stopWaiting();
         tellWaiting();
 
@@ -2199,6 +2411,16 @@ struct Room::Impl
     {
         return {song.entryId, song.name, song.artist, double(song.fileSamples) / timeline().sampleRate,
                 factsOf(song.clip.mediaId).bpm};
+    }
+    Song describeEntry(const QueueEntry &entry) const
+    {
+        if (const auto song = std::ranges::find(timeline().songs, entry.id, &PlacedSong::entryId);
+            song != timeline().songs.end())
+            return describe(*song);
+        if (const auto *item = mediaOf(entry, project()))
+            return {entry.id, item->title.empty() ? stem(entry.fileName) : item->title, item->artist,
+                    double(item->durationSamples) / timeline().sampleRate, factsOf(item->id).bpm};
+        return {entry.id, stem(entry.fileName), {}, {}, {}};
     }
 
     State state()
@@ -2249,8 +2471,8 @@ struct Room::Impl
         {
             QueuedSong queued;
             const auto song = std::ranges::find(mix.songs, entry.id, &PlacedSong::entryId);
-            queued.ready = song != mix.songs.end();
-            queued.song = queued.ready ? describe(*song) : Song{entry.id, stem(entry.fileName), {}, {}, {}};
+            queued.ready = song != mix.songs.end() || isRead(entry);
+            queued.song = song != mix.songs.end() ? describe(*song) : describeEntry(entry);
             queued.reading = isBeingRead(entry.id);
             if (const auto *why = untouchable.whyNot(entry.id))
                 queued.blocked = *why;
@@ -2262,9 +2484,10 @@ struct Room::Impl
         }
         now.suggestionsOn = suggestions.areOn();
         if (const auto *proposal = suggestionNow(when))
-            now.suggestion = {proposal->id,
-                              describe(*std::ranges::find(mix.songs, proposal->song, &PlacedSong::entryId)),
-                              proposal->transition, proposal->reason};
+        {
+            const auto entry = std::ranges::find(project().queue, proposal->song, &QueueEntry::id);
+            now.suggestion = {proposal->id, describeEntry(*entry), proposal->transition, proposal->reason};
+        }
         now.orderWaitsForEditor = orderWaits;
         now.editor = editorNow(when);
         for (const auto &shown : notices)
@@ -2274,9 +2497,10 @@ struct Room::Impl
 };
 
 Room::Room(CommandBus &bus, JobManager &jobs, Transport &transport, const SongAnalyses &analyses,
-           std::function<void()> changed, std::function<void()> progressed, Rhythm rhythm, Ordering ordering)
+           std::function<void()> changed, std::function<void()> progressed, Rhythm rhythm, Ordering ordering,
+           std::optional<std::size_t> mixedAhead)
     : impl_(std::make_unique<Impl>(bus, jobs, transport, analyses, std::move(changed), std::move(progressed),
-                                   std::move(rhythm), std::move(ordering)))
+                                   std::move(rhythm), std::move(ordering), mixedAhead))
 {
 }
 Room::~Room() = default;
