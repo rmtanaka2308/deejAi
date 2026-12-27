@@ -7,6 +7,7 @@
 #include <optional>
 #include <string>
 #include <string_view>
+#include <system_error>
 
 namespace deejai::media::detail
 {
@@ -17,6 +18,10 @@ std::filesystem::path toNativeLongPath(const std::filesystem::path &path);
 
 std::filesystem::path utf8ToPath(std::string_view utf8);
 std::string pathToUtf8(const std::filesystem::path &path) noexcept;
+
+// On Windows an antivirus may hold a new file for a moment. Repeats the action while it leaves an error, up to five
+// times in a third of a second, and returns the last one.
+std::error_code retry(const std::function<void(std::error_code &)> &action);
 
 enum class PathStatus
 {

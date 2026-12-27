@@ -164,6 +164,21 @@ std::string pathToUtf8(const std::filesystem::path &path) noexcept
     }
 }
 
+std::error_code retry(const std::function<void(std::error_code &)> &action)
+{
+    std::error_code error;
+    for (int attempt = 0; attempt < 5; ++attempt)
+    {
+        if (attempt > 0)
+            std::this_thread::sleep_for(std::chrono::milliseconds(10 << attempt));
+        error.clear();
+        action(error);
+        if (!error)
+            break;
+    }
+    return error;
+}
+
 PathStatus inspectPathNoFollow(const std::filesystem::path &path, std::string &errorMessage)
 {
     errorMessage.clear();

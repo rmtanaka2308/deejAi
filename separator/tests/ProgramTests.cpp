@@ -1,5 +1,7 @@
 // The separator as another process, the way the app runs it (#435). A false model stands for the weights.
+#include "PlatformFile.h"
 #include "Program.h"
+#include "SeparatorProgram.h"
 #include "TestSupport.h"
 
 #include <catch2/catch_test_macros.hpp>
@@ -219,6 +221,38 @@ TEST_CASE("Without the official weights the real program says so and writes noth
     std::ofstream(folders.in.path() / "weights.th") << "other weights";
     checkError(run(), ExitCode::Unavailable, "unavailable");
     CHECK(folders.out.names().empty());
+}
+
+TEST_CASE("The app opens the real program, and hears when something that it needs is missing", "[program]")
+{
+    using namespace deejai::media;
+    const Folders folders;
+    test::writeWav(folders.song, test::noise(1000, 2));
+    const auto weights = folders.in.path() / "weights.th";
+    std::ofstream(weights) << "other weights";
+    const auto messageOf = [&](const std::filesystem::path &program) {
+        SeparationRequest request;
+        request.input = folders.song;
+        for (std::size_t stem = 0; stem < kStemCount; ++stem)
+            request.outputs[stem] = folders.out.path() / (std::to_string(stem) + ".wav");
+        request.onProgress = [](double) {};
+        request.isCancelled = [] { return false; };
+        const auto result = SeparatorProgram(program, weights).separate(request);
+        REQUIRE(result.error);
+        CHECK(result.error->code == SeparationErrorCode::Unavailable);
+        CHECK(folders.out.names().empty());
+        return result.error->message;
+    };
+    const auto program = detail::utf8ToPath(test::separatorProgram());
+    // Its own words, so it understood the arguments.
+    CHECK(json(messageOf(program))["code"].toString() == "unavailable");
+    messageOf(folders.in.path() / "no program");
+#if defined(_WIN32)
+    // Without onnxruntime.dll beside it, Windows may refuse to open it or give it an older one.
+    const auto alone = folders.in.path() / program.filename();
+    std::filesystem::copy_file(program, alone);
+    messageOf(alone);
+#endif
 }
 
 TEST_CASE("Arguments that make no sense are refused", "[program]")

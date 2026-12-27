@@ -144,9 +144,15 @@ Se o projeto muda de pasta, ao salvar em outro lugar, a medida que espera já l�
 
 Se a medida falha, a música toca igual e não há aviso na tela. Ela só é tentada de novo quando o projeto abre outra vez. As medidas do projeto aberto ficam na memória.
 
-## Stems: contrato, cache e trabalho (`StemSeparator.h`, `StemCache.h`, `ProjectStems.h`)
+## Stems: contrato, programa, cache e trabalho (`StemSeparator.h`, `SeparatorProgram.h`, `StemCache.h`, `ProjectStems.h`)
 
-Separa uma música do projeto em voz, bateria, baixo e outros (RF-21). O separador de verdade fica atrás de `StemSeparator`, que não diz qual é o modelo nem onde ele roda. O app cria um `ProjectStems` por projeto, mas ainda não tem o separador de verdade: ele entra em `App::createStemSeparator()` (F3B-06c, #483), e até lá o pedido é recusado.
+Separa uma música do projeto em voz, bateria, baixo e outros (RF-21). O separador de verdade fica atrás de `StemSeparator`, que não diz qual é o modelo nem onde ele roda. O app cria um `ProjectStems` por projeto, e todos usam o separador de `App::createStemSeparator()`.
+
+**Programa à parte.** `SeparatorProgram` abre o `deejai_separator`, que o build põe ao lado do executável do app, com a licença do Demucs em `separator/LICENSE-demucs.txt`. No Windows ele precisa ficar nessa pasta, onde está a nossa `onnxruntime.dll`: em outra, o sistema daria a ele uma versão antiga.
+
+- **Pesos:** `955717e8-8726e21a.th`, em `deejAi/models` dentro da pasta local da pessoa (`%LOCALAPPDATA%` no Windows, `~/.config` no Linux). Eles nunca vão com o app nem para o repositório ([ADR 0015](../docs/adr/0015-stems-com-demucs.md)). Sem eles, o trabalho termina com `Unavailable`. O aviso e o download são a segunda parte da #483.
+- **Fim:** cancelar, trocar de projeto ou fechar o app encerra o programa sem pedir, e a espera por esse fim é de no máximo 3 s. Se o app morrer, o sistema encerra o programa: Job Object no Windows, sinal de morte do pai no Linux.
+- **Memória no Linux:** o sistema pode matar o programa sem que ele diga nada. Esse fim conta como `NoMemory`.
 
 **Cache.** `prepareStems` guarda cada música em `stems/<SHA-256 do WAV>/`, com `vocals.flac`, `drums.flac`, `bass.flac`, `other.flac` (16 bits) e `manifest.json`. Tudo é feito em uma pasta temporária, que muda de nome quando está pronta. Cancelar, falhar ou fechar o app apaga a pasta temporária, e o que sobrar de uma queda sai no próximo pedido.
 

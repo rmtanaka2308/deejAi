@@ -6,7 +6,7 @@
 //   --self-test-chat                       the same, with the tests of the chat with the AI
 //   --self-test-controls                   the same, with the tests of the icons and of the questions of the screen
 //   --self-test-order                      no page: the app orders the songs, saves, and opens the project again,
-//                                          also without the files of some songs
+//                                          also without the files of some songs, and without the model that separates
 //   --self-test-stems                      no page: the app separates songs, and changes projects and closes meanwhile
 //   --self-test-analysis <wav> <cache>     analyses a file without opening a window
 #include "App.h"
@@ -398,9 +398,28 @@ class SelfTest final : public deejai::App, private juce::Timer
                 return;
         }
         trace.step("projeto aberto e analisado");
-        nextStep = [this, revision = bus().revision(), until = juce::Time::getMillisecondCounter() + 1500] {
-            staysAsSaved(revision, until);
-        };
+        separatesWithoutModel([this, revision = bus().revision()] {
+            nextStep = [this, revision, until = juce::Time::getMillisecondCounter() + 1500] {
+                staysAsSaved(revision, until);
+            };
+        });
+    }
+
+    // With the separator of the app itself, in a computer that does not have the model yet.
+    void separatesWithoutModel(std::function<void()> then)
+    {
+        const auto job = startSeparation(0);
+        waitsFor(job, "failed", [this, job, then = std::move(then)] {
+            const auto error = readJob(job)["error"];
+            if (error["code"].toString() != "JobUnavailable" ||
+                error["message"].toString() !=
+                    juce::String::fromUTF8(
+                        "A separação de voz e instrumentos ainda não está disponível neste computador."))
+                return failOrder("without the model, the person reads: " + juce::JSON::toString(error, true));
+            if (savedProject.getChildFile("stems").getNumberOfChildFiles(juce::File::findFilesAndDirectories) > 0)
+                return failOrder("a separation without the model left something in the project");
+            then();
+        });
     }
 
     // Long enough for many updates of the Sala.
@@ -695,15 +714,6 @@ class SelfTest final : public deejai::App, private juce::Timer
         return savedProject.getChildFile("stems").getNumberOfChildFiles(juce::File::findDirectories, "*.tmp") > 0;
     }
 
-    // The app has no separator before F3B-06c.
-    bool refusesToSeparate()
-    {
-        juce::var reply;
-        App::answer(R"({"op":"startJob","job":{"kind":"separate_stems","mediaId":"any"}})",
-                    [&reply](const juce::String &text) { reply = juce::JSON::parse(text); });
-        return reply["error"]["code"].toString() == "JobUnavailable";
-    }
-
     void finish(const juce::var &result)
     {
         trace.step("resultado recebido", page());
@@ -717,10 +727,7 @@ class SelfTest final : public deejai::App, private juce::Timer
         const auto prepared = App::prepareSelfTestJob({});
         const auto *refusal = std::get_if<deejai::JobError>(&prepared);
         const bool refused = refusal != nullptr && refusal->code == deejai::ErrorCode::JobUnavailable;
-        const bool cannotSeparate = refusesToSeparate();
-        if (!cannotSeparate)
-            std::cerr << "Self-test failed: the app has no separator, and did not say so" << std::endl;
-        if (refused && cannotSeparate && static_cast<bool>(transport["ok"]) && !synchronousChange &&
+        if (refused && static_cast<bool>(transport["ok"]) && !synchronousChange &&
             static_cast<bool>(result["commandsOk"]) && result["screen"].size() == 0 &&
             result["version"].toString() == getApplicationVersion() && result["status"].toString() == readyMessage &&
             !closesWithoutAsking())
@@ -855,6 +862,12 @@ class SelfTest final : public deejai::App, private juce::Timer
     std::shared_ptr<deejai::media::StemSeparator> createStemSeparator() override
     {
         return testsStems() ? separator : App::createStemSeparator();
+    }
+
+    // Never the one of the person who runs the test, who may have the model, and then a song would take minutes.
+    std::filesystem::path stemModelFolder() const override
+    {
+        return toPath(profile.folder.getChildFile("models").getFullPathName());
     }
 
     // Never the one of the person who runs the test.
