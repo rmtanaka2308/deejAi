@@ -799,6 +799,16 @@
       "required": ["kind", "mediaId"],
       "additionalProperties": false
     },
+    "DownloadStemModelJob": {
+      "type": "object",
+      "description": "Downloads the model that separates songs to this computer. Refused until the person accepts its terms, and nothing is downloaded before that.",
+      "properties": {
+        "kind": { "const": "download_stem_model" },
+        "accepted": { "const": true, "description": "The person has just accepted the terms. The app remembers it, so it is not needed when `accepted` is already true in `readStemModel`." }
+      },
+      "required": ["kind"],
+      "additionalProperties": false
+    },
     "JobRequest": {
       "description": "A long operation to start.",
       "oneOf": [
@@ -806,7 +816,8 @@
         { "$ref": "#/$defs/ImportJob" },
         { "$ref": "#/$defs/AnalyzeJob" },
         { "$ref": "#/$defs/StretchJob" },
-        { "$ref": "#/$defs/StemJob" }
+        { "$ref": "#/$defs/StemJob" },
+        { "$ref": "#/$defs/DownloadStemModelJob" }
       ]
     },
     "StartJobRequest": {
@@ -1190,6 +1201,27 @@
       "required": ["op", "volumeDb", "muted"],
       "additionalProperties": false
     },
+    "ReadStemModelRequest": {
+      "type": "object",
+      "description": "Asks whether this computer has the model that separates songs, and whether the person accepted its terms.",
+      "properties": {
+        "op": { "const": "readStemModel" }
+      },
+      "required": ["op"],
+      "additionalProperties": false
+    },
+    "StemModel": {
+      "type": "object",
+      "description": "The model that separates songs. It belongs to this computer, not to the project.",
+      "properties": {
+        "state": { "type": "string", "enum": ["missing", "downloading", "ready"], "description": "Only with `ready` can a song that was never separated be separated." },
+        "accepted": { "type": "boolean", "description": "Whether the person ever accepted the terms. If not, ask before starting `download_stem_model`." },
+        "downloadBytes": { "$ref": "#/$defs/Index", "description": "Size of the download." },
+        "jobId": { "type": "string", "description": "The download in progress. Only while `downloading`." }
+      },
+      "required": ["state", "accepted", "downloadBytes"],
+      "additionalProperties": false
+    },
     "SaveProjectRequest": {
       "type": "object",
       "description": "Saves the project where it already is, or asks the person for a place the first time. It answers when the files are on the disk.",
@@ -1515,6 +1547,7 @@
         { "$ref": "#/$defs/ReadRoomRequest" },
         { "$ref": "#/$defs/RoomRequest" },
         { "$ref": "#/$defs/SetOutputVolumeRequest" },
+        { "$ref": "#/$defs/ReadStemModelRequest" },
         { "$ref": "#/$defs/ReadChatRequest" },
         { "$ref": "#/$defs/ChatRequest" },
         { "$ref": "#/$defs/SaveProjectRequest" },
@@ -1954,7 +1987,7 @@
     "JobKind": {
       "type": "string",
       "description": "What a job does. The app starts `measure_media` by itself, and nobody can ask for it.",
-      "enum": ["self_test", "import_media", "analyze_media", "stretch_media", "measure_media", "separate_stems"]
+      "enum": ["self_test", "import_media", "analyze_media", "stretch_media", "measure_media", "separate_stems", "download_stem_model"]
     },
     "JobState": {
       "type": "string",
@@ -2023,6 +2056,15 @@
       "required": ["kind", "mediaId"],
       "additionalProperties": false
     },
+    "DownloadStemModelResult": {
+      "type": "object",
+      "description": "The model is in this computer, whole and checked.",
+      "properties": {
+        "kind": { "const": "download_stem_model" }
+      },
+      "required": ["kind"],
+      "additionalProperties": false
+    },
     "JobResult": {
       "description": "What a job brought when it ended well.",
       "oneOf": [
@@ -2031,7 +2073,8 @@
         { "$ref": "#/$defs/AnalyzeJobResult" },
         { "$ref": "#/$defs/StretchJobResult" },
         { "$ref": "#/$defs/MeasureJobResult" },
-        { "$ref": "#/$defs/StemJobResult" }
+        { "$ref": "#/$defs/StemJobResult" },
+        { "$ref": "#/$defs/DownloadStemModelResult" }
       ]
     },
     "JobSubject": {
@@ -2761,6 +2804,7 @@
         "spectrum": { "$ref": "#/$defs/SongSpectrum", "description": "The levels, for `readSpectrum`." },
         "room": { "$ref": "#/$defs/RoomStatus", "description": "The new state of the Sala, for the requests of the Sala and for saving." },
         "chat": { "$ref": "#/$defs/ChatStatus", "description": "The new state of the chat, for the requests of the chat." },
+        "stemModel": { "$ref": "#/$defs/StemModel", "description": "The model, for `readStemModel`." },
         "path": { "type": "string", "description": "Absolute path of the file that the person chose, for `chooseMediaFile`." },
         "cancelled": { "const": true, "description": "Present when the person gave up, so nothing changed." }
       },

@@ -19,6 +19,7 @@ add_library(deejai_media STATIC
     Sha256.cpp
     SeparatorProgram.cpp
     StemCache.cpp
+    StemModel.cpp
     StretchCache.cpp
     TimeStretch.cpp
     WavReader.cpp

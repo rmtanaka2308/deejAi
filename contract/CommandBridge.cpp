@@ -217,6 +217,8 @@ JobRequest decodeJob(const Json &job)
         return StretchJob{job["mediaId"].str(), job["speed"].number()};
     if (job["kind"].str() == "separate_stems")
         return StemJob{job["mediaId"].str()};
+    if (job["kind"].str() == "download_stem_model")
+        return DownloadStemModelJob{job.has("accepted")};
     if (job["kind"].str() == "self_test")
         return SelfTestJob{static_cast<int>(job["steps"].number()), static_cast<int>(job["stepMs"].number()),
                            job["fail"].boolean()};
@@ -253,6 +255,8 @@ const char *kindName(JobKind kind)
         return "measure_media";
     case JobKind::SeparateStems:
         return "separate_stems";
+    case JobKind::DownloadStemModel:
+        return "download_stem_model";
     case JobKind::SelfTest:
         return "self_test";
     }
@@ -281,6 +285,10 @@ Json encodeResult(const JobResult &result)
         Json operator()(const StemJobResult &r) const
         {
             return Object{{"kind", "separate_stems"}, {"mediaId", r.mediaId}};
+        }
+        Json operator()(const DownloadStemModelResult &) const
+        {
+            return Object{{"kind", "download_stem_model"}};
         }
         Json operator()(const SelfTestResult &r) const
         {

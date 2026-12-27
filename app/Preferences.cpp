@@ -162,4 +162,13 @@ void Preferences::applyVolume() const
     if (apply)
         apply(volumeDb(), muted());
 }
+
+bool Preferences::stemModelAccepted() const
+{
+    return false;
+}
+
+void Preferences::acceptStemModel()
+{
+}
 } // namespace deejai

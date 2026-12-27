@@ -81,6 +81,18 @@ struct StemJobResult
     bool operator==(const StemJobResult &) const = default;
 };
 
+// Brings the model that separates songs to this computer. It has nothing to do with the project.
+struct DownloadStemModelJob
+{
+    // The person has just accepted the terms of the model. Not needed if they accepted before.
+    bool accepted = false;
+};
+
+struct DownloadStemModelResult
+{
+    bool operator==(const DownloadStemModelResult &) const = default;
+};
+
 // The app starts these by itself, and nobody can ask for one.
 struct MeasureJobResult
 {
@@ -88,9 +100,9 @@ struct MeasureJobResult
     bool operator==(const MeasureJobResult &) const = default;
 };
 
-using JobRequest = std::variant<SelfTestJob, ImportJob, AnalyzeJob, StretchJob, StemJob>;
-using JobResult =
-    std::variant<SelfTestResult, ImportResult, AnalyzeJobResult, StretchJobResult, MeasureJobResult, StemJobResult>;
+using JobRequest = std::variant<SelfTestJob, ImportJob, AnalyzeJob, StretchJob, StemJob, DownloadStemModelJob>;
+using JobResult = std::variant<SelfTestResult, ImportResult, AnalyzeJobResult, StretchJobResult, MeasureJobResult,
+                               StemJobResult, DownloadStemModelResult>;
 
 enum class JobKind
 {
@@ -100,6 +112,7 @@ enum class JobKind
     StretchMedia,
     MeasureMedia,
     SeparateStems,
+    DownloadStemModel,
 };
 
 enum class JobState
