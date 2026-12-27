@@ -27,7 +27,8 @@ struct PlaybackSession::Impl
 
     Impl(CommandBus &session, PlaybackEngine::ResolvePath resolve, std::unique_ptr<juce::AudioDeviceManager> devices,
          PlaybackEngine::FindStretched findStretched)
-        : bus(session), manager(std::move(devices)), engine(std::move(resolve), 256, std::move(findStretched))
+        : bus(session), manager(std::move(devices)),
+          engine(std::move(resolve), 256, std::move(findStretched), PlaybackEngine::MissingFiles::retryOnEdit)
     {
         sync();
         // Every change reaches the bus on the message thread, which is where the engine is updated. The engine ignores
