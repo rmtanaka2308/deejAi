@@ -9,6 +9,15 @@
 
 #include <algorithm>
 
+#if defined(_WIN32)
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#else
+#include <sys/resource.h>
+#endif
+
 namespace deejai::separator::test
 {
 namespace detail = deejai::media::detail;
@@ -108,5 +117,27 @@ std::string thisProgram()
 std::vector<std::string> falseModel(const std::string &kind, const std::string &failWriteAfter)
 {
     return {"--as-program", kind, failWriteAfter};
+}
+
+void limitMemory(std::uint64_t bytes)
+{
+#if defined(_WIN32)
+    // It stays with the process until the end.
+    static const HANDLE job = [] {
+        const HANDLE created = ::CreateJobObjectW(nullptr, nullptr);
+        REQUIRE(created);
+        REQUIRE(::AssignProcessToJobObject(created, ::GetCurrentProcess()));
+        return created;
+    }();
+    JOBOBJECT_EXTENDED_LIMIT_INFORMATION limits{};
+    limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_PROCESS_MEMORY;
+    limits.ProcessMemoryLimit = static_cast<SIZE_T>(bytes);
+    REQUIRE(::SetInformationJobObject(job, JobObjectExtendedLimitInformation, &limits, sizeof(limits)));
+#else
+    rlimit limits{};
+    REQUIRE(::getrlimit(RLIMIT_AS, &limits) == 0);
+    limits.rlim_cur = std::min<rlim_t>(bytes, limits.rlim_max);
+    REQUIRE(::setrlimit(RLIMIT_AS, &limits) == 0);
+#endif
 }
 } // namespace deejai::separator::test

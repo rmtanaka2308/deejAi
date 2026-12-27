@@ -329,6 +329,7 @@ TEST_CASE("A model that the account refuses fails the request, which goes again 
     REQUIRE(failed.problem);
     CHECK(failed.problem->text == refused.message);
     CHECK(failed.problem->actions == Actions{Action::ChooseModel, Action::SendAgain});
+    CHECK(failed.problem->code == chat::Problem::Code::ModelRefused);
     CHECK(failed.request == std::vector<chat::Piece>{chat::Words{"Ajusta a fila"}});
     // It is about the model, and not about the agent.
     CHECK(talk.status().ready);

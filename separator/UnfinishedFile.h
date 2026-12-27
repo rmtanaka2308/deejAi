@@ -13,6 +13,13 @@ class WriteError : public std::runtime_error
     using std::runtime_error::runtime_error;
 };
 
+// The disk is of a kind that cannot hold an unfinished file, so making room in it does not help.
+class UnsupportedDisk : public WriteError
+{
+  public:
+    using WriteError::WriteError;
+};
+
 // A file that the system itself removes when this process ends, even if it is killed, until keep() is called. It has
 // its final name only after publish(). Not synced to the disk: the app can always make a stem again.
 //

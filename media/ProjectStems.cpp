@@ -20,6 +20,13 @@ JobError jobError(StemErrorCode code)
     case StemErrorCode::WriteFailed:
         return {ErrorCode::MediaWriteFailed, "job",
                 "Não foi possível guardar a voz e os instrumentos separados. Libere espaço no disco e tente de novo."};
+    case StemErrorCode::UnsupportedDisk:
+        return {ErrorCode::MediaWriteFailed, "job",
+                "Não dá para separar a voz e os instrumentos com o projeto neste disco. Salve o projeto no disco do "
+                "computador e tente de novo."};
+    case StemErrorCode::NoMemory:
+        return {ErrorCode::InternalError, "job",
+                "Faltou memória para separar a voz e os instrumentos. Feche outros programas e tente de novo."};
     case StemErrorCode::SeparatorUnavailable:
         return {ErrorCode::JobUnavailable, "job.kind",
                 "A separação de voz e instrumentos ainda não está disponível neste computador."};
