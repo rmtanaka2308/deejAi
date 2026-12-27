@@ -78,4 +78,37 @@ void clearDeclinedAutosave(const std::filesystem::path &backupsDir);
 // Refuses to follow `backups/` if it is a symlink or junction.
 std::optional<ValidatedBackup> findValidNewerBackup(const std::filesystem::path &projectDir,
                                                     const ProjectSnapshot &savedSnapshot);
+
+struct RecoverableMix
+{
+    std::filesystem::path directory;
+    Id projectId;
+    BackupInfo newestBackup;
+    std::size_t songCount = 0;
+};
+
+// Scans `sessionsRoot` for unsaved session folders with a valid autosave containing at least one song,
+// skipping folders that are locked (in use), saved (projeto.json), empty, or symlinks/junctions.
+// Ordered newest-first without relying solely on file modification times.
+std::vector<RecoverableMix> findRecoverableMixes(const std::filesystem::path &sessionsRoot);
+
+// Finds the newest valid non-empty autosave in an unsaved `sessionDir` (no projeto.json),
+// ordered by autosave filename timestamp (never relying solely on mtime) and skipping corrupted copies.
+// If the newest valid copy has 0 songs, returns std::nullopt and sets `*latestValidWasEmpty = true`.
+std::optional<ValidatedBackup> findLatestValidUnsavedBackup(const std::filesystem::path &sessionDir,
+                                                            bool *latestValidWasEmpty = nullptr);
+
+// Counts active songs in `snapshot` (queue entries, or unique media referenced by clips if the queue is empty).
+std::size_t countMixSongs(const ProjectSnapshot &snapshot);
+
+// Returns true iff `backupsDir` is a regular directory containing only deejAi autosave/marker/temp files
+// and holds no recoverable mix (empty directory or newest valid autosave has 0 songs).
+bool isCleanableUnsavedBackups(const std::filesystem::path &backupsDir);
+
+// Removes deejAi autosave/marker/temp files inside `sessionDir / "backups"` and removes `backups/` if now empty.
+// Never follows symlinks/junctions and never deletes unrelated user files.
+void clearUnsavedBackupsDir(const std::filesystem::path &sessionDir);
+
+// Deletes an unlocked unsaved session folder after verifying it has no projeto.json and is not a link.
+OperationResult deleteRecoverableMix(const std::filesystem::path &sessionDir);
 } // namespace deejai::storage

@@ -89,9 +89,18 @@ Um engano aqui apagaria algo da pessoa. Por isso, a pasta só é apagada se pass
 
 - O nome é um UUID, e ela é uma pasta de verdade, não um link ou uma junção.
 - Ninguém a está usando. Em um disco que não sabe responder isso, ela fica.
-- Dentro dela só há `media/`, `stems/` e `cache/`. Um `projeto.json`, uma pasta `backups/` ou qualquer outra coisa faz a pasta ficar inteira.
+- Dentro dela só há `media/`, `stems/`, `cache/` ou um `backups/` sem mixagem recuperável (vazio ou cuja cópia válida mais recente não tem músicas, sem arquivos estranhos). Um `projeto.json`, uma cópia recuperável com músicas, backups todos ilegíveis ou qualquer outro arquivo faz a pasta ficar inteira.
 
 Um link ou uma junção dentro da pasta sai sem que nada mude no lugar para onde leva. O que não der para apagar fica para a próxima vez.
+
+### Cópias automáticas e recuperação da pasta provisória (#236)
+
+- `setUnsavedFolder(dir, lock)` recebe a trava já obtida por `SessionFolder::lock()` para que a sessão grave cópias automáticas em `dir/backups/` a cada 2 minutos (com limite de 20 cópias) sem travar a thread de mensagens e sem colidir com a própria trava. Sem a trava, a sessão não grava cópias na pasta provisória (nem por `pollAutosave()`, nem por `flushUnsavedAutosave()`).
+- `flushUnsavedAutosave()` enfileira uma última cópia na fila FIFO de E/S (pode ser chamada mais de uma vez com a sessão aberta, sem gravar cópia repetida se nada mudou desde a última).
+- `"Não salvar"` (`declineCopies()`) e o primeiro salvamento (`saveProjectAs()`) apagam apenas as cópias e temporários do deejAi dentro de `backups/` da pasta provisória e removem `backups/` se ficar vazio, permitindo que a próxima limpeza remova a pasta inteira.
+- `findRecoverableMixes()` varre pastas UUID destravadas sem `projeto.json`, ordena da mais recente para a mais antiga pelo nome UTC (`autosave-AAAAMMDD-HHMMSS-mmm.json`, sem depender apenas da data do arquivo), ignora mixagens vazias e pula cópias estragadas até a mais nova válida.
+- `recoverUnsavedMix()` trava a pasta uma única vez na thread de E/S, carrega a cópia válida mais nova mantendo a mesma trava na sessão (sem soltar e pegar de novo) para que novas cópias continuem na mesma pasta; se falhar, não altera nada no disco.
+- `deleteRecoverableMix()` exige pasta UUID travada, sem `projeto.json` e sem arquivos ou atalhos estranhos; apaga primeiro `backups/` e depois o resto da pasta, para que uma queda no meio não deixe uma mixagem sem músicas na lista.
 
 ### O primeiro salvamento e as trocas de pasta
 

@@ -1,5 +1,6 @@
 #include "SessionFolder.h"
 
+#include "Autosave.h"
 #include "PathUtils.h"
 #include "StorageTypes.h"
 
@@ -24,14 +25,18 @@ std::optional<std::vector<std::filesystem::path>> entriesOf(const std::filesyste
     return entries;
 }
 
-// No projeto.json, which means that the person saved it, no backups/, which could recover it, and nothing that
-// came from anywhere else.
+// No projeto.json, which means that the person saved it, no recoverable backups/, and nothing that came from
+// anywhere else. An empty backups/ or one whose newest valid copy has 0 songs can be cleaned safely (#236).
 bool holdsOnlyWorkFiles(const std::filesystem::path &dir)
 {
     const auto entries = entriesOf(dir);
     return entries && std::ranges::all_of(*entries, [](const std::filesystem::path &entry) {
                const auto name = tryPathToUtf8(entry.filename());
-               return name == kMediaDirName || name == kStemsDirName || name == kCacheDirName;
+               if (name == kMediaDirName || name == kStemsDirName || name == kCacheDirName)
+                   return true;
+               if (name == kBackupsDirName)
+                   return isCleanableUnsavedBackups(entry);
+               return false;
            });
 }
 
@@ -72,6 +77,11 @@ SessionFolder::~SessionFolder()
 {
     closing_ = true;
     cleaning_.join();
+}
+
+const std::shared_ptr<FolderLock> &SessionFolder::lock() const noexcept
+{
+    return lock_;
 }
 
 void removeOldSessions(const std::filesystem::path &root, const std::atomic<bool> &closing)
