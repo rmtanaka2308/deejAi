@@ -66,7 +66,9 @@ foreach(case IN ITEMS bars ten volume broken edit next heard short soon tail ord
              travels leaves returns cut pick bar held request refusal history random randomBeat
              arrange arrangeEdit arrangeHold arrangeSound choice editor editorSuggestion randomOrder randomLate shuffled shuffledBroken shuffledSound requeueShuffled
              suggestions window windowUnmount windowFeatures randomWindow randomWindowOrder
-             reopenedUndo reopenedBack reopenedBackJump reopenedLate reopenedLateSound reopenedOrder)
+             reopenedUndo reopenedBack reopenedBackJump reopenedLate reopenedLateSound reopenedOrder
+             lateJumpFirst lateJumpSecond lateJumpNext lateJumpFirstReopened lateJumpSecondReopened
+             lateJumpNextReopened lateJumpAgain lateJumpAfter lateJumpPaused)
     add_test(NAME session.room.${case} COMMAND room_tests "[${case}]")
     set_tests_properties(session.room.${case} PROPERTIES TIMEOUT 120)
 endforeach()

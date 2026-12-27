@@ -1293,6 +1293,250 @@ float largestStep(const std::vector<float> &heard, float last)
 }
 using room::SongChange;
 
+// A jump to where the next song already plays, before its file at the other speed is ready (#416). "b" needs one after
+// "a", and "c" after "b".
+struct LateJump
+{
+    // When the file comes, in seconds after the jump. Negative when it is already there, which has to sound right too.
+    static constexpr double ready = -1, never = 1000;
+    // Where the bar leads to, in seconds. In the first half of the change "a" still has the bass, and a constant level
+    // is only bass. In the second half only "b" has it.
+    enum class Place
+    {
+        FirstHalf,
+        SecondHalf,
+        Next
+    };
+    // Less than a turn of the app, so the next song has to be there from the start of the jump.
+    static constexpr double longestGap = 0.015;
+    // The fades of the engine, of 5 ms, are far below this. A cut from one of these levels to silence is far above.
+    static constexpr float highestStep = 0.02f;
+    static constexpr float quiet = 0.05f;
+
+    Sala sala;
+    std::vector<room::PlacedSong> planned;
+    float last = 0;
+
+    LateJump(bool reopened, double fileComes)
+    {
+        sala.add({sala.beat("a.wav", 0.5f, 120), sala.beat("b.wav", 0.4f, 124, 96), sala.beat("c.wav", 0.3f, 118)}, 3);
+        const auto isPrepared = [&] {
+            const auto songs = placed(sala);
+            return songs[1].clip.speed != 1 && std::ranges::all_of(songs, [&](const room::PlacedSong &song) {
+                       return song.clip.speed == 1 || sala.stretched(song.clip.mediaId, song.clip.speed);
+                   });
+        };
+        // It is there, and `filesArrive` says when the app hears of it.
+        REQUIRE(sala.waitUntil(isPrepared));
+        planned = placed(sala);
+        REQUIRE(planned[0].transition->type == TransitionType::BassSwap);
+        setFile(fileComes < 0);
+        if (reopened)
+            sala.openRoom(*sala.analyses);
+        sala.settle();
+        REQUIRE(placed(sala) == planned);
+    }
+    void setFile(bool isThere)
+    {
+        if (std::exchange(sala.filesArrive, isThere) != isThere)
+            sala.playback->stretchedChanged();
+    }
+    double placeOf(Place place) const
+    {
+        const auto start = seconds(planned[1].start), end = seconds(planned[0].end);
+        return place == Place::FirstHalf    ? start + (end - start) / 4
+               : place == Place::SecondHalf ? start + (end - start) * 3 / 4
+                                            : end + 3;
+    }
+    // What the bar of the song does today: straight to the engine, and the Sala only notices at its next turn. If the
+    // bar starts to ask the Sala, this is the only line that changes.
+    void jump(double place) const
+    {
+        REQUIRE_FALSE(sala.playback->seek(std::int64_t(place * rate)));
+    }
+    // No silence and no crack in what is heard from here on.
+    void listen(double length)
+    {
+        std::vector<float> heard;
+        while (double(heard.size()) < length * rate)
+        {
+            const auto sound = sala.hear();
+            heard.insert(heard.end(), sound.getReadPointer(0), sound.getReadPointer(0) + block);
+        }
+        int gap = 0, longest = 0;
+        std::size_t place = 0;
+        for (std::size_t i = 0; i < heard.size(); ++i)
+        {
+            gap = std::abs(heard[i]) < quiet ? gap + 1 : 0;
+            if (gap > longest)
+            {
+                longest = gap;
+                place = i;
+            }
+        }
+        INFO("Until " << sala.position() << " s, " << seconds(longest) << " s of silence that end "
+                      << seconds(std::int64_t(heard.size() - place)) << " s before that");
+        CHECK(seconds(longest) <= longestGap);
+        CHECK(largestStep(heard, last) <= highestStep);
+        last = heard.back();
+    }
+    // Where the song "b" of this mix is at this point of the project, in seconds of its file.
+    static double inFile(const room::PlacedSong &song, double place)
+    {
+        return seconds(song.clip.sourceOffsetSamples) + (place - seconds(song.start)) * song.clip.speed;
+    }
+    // Plays the start of "a".
+    void start()
+    {
+        sala.play();
+        last = sala.hear().getSample(0, block - 1);
+        listen(0.3);
+    }
+};
+
+void jumpWithoutFile(bool reopened, LateJump::Place place)
+{
+    // The change takes 8 s, so the last one comes after it.
+    const auto fileComes = GENERATE(LateJump::ready, LateJump::never, 0.5, 6.5);
+    INFO((place == LateJump::Place::FirstHalf    ? "first half of the change"
+          : place == LateJump::Place::SecondHalf ? "second half of the change"
+                                                 : "next song")
+         << ", the file comes " << fileComes << " s after the jump");
+    LateJump test(reopened, fileComes);
+    test.start();
+    const auto target = test.placeOf(place);
+    test.jump(target);
+    test.listen(0.4);
+    const auto decided = placed(test.sala);
+    INFO("speed " << decided[1].clip.speed << ", from " << LateJump::inFile(decided[1], target) << " s of the file");
+    CHECK(decided[1].clip.speed == (fileComes < 0 ? test.planned[1].clip.speed : 1));
+    // The person asked for this point of the song.
+    CHECK(std::abs(LateJump::inFile(decided[1], target) - LateJump::inFile(test.planned[1], target)) < 0.05);
+
+    if (fileComes > 0 && fileComes < LateJump::never)
+    {
+        test.listen(fileComes - 0.4);
+        test.setFile(true);
+    }
+    // Until "b" plays alone, whatever the place.
+    test.listen(1);
+    while (test.sala.position() < seconds(decided[0].end) + 0.5)
+        test.listen(1);
+    // The file changed nothing in the two songs that are heard. How "b" ends is still to come.
+    const auto now = placed(test.sala);
+    CHECK(now[0] == decided[0]);
+    CHECK(now[1].clip.speed == decided[1].clip.speed);
+    CHECK(now[1].start == decided[1].start);
+    CHECK(now[1].clip.sourceOffsetSamples == decided[1].clip.sourceOffsetSamples);
+    CHECK(test.sala.now() == "b");
+    test.sala.hearOnly(0.4f, 0.3);
+}
+
+// One test for each place and mix, because they take long in Debug.
+TEST_CASE("A jump into the first half of a change is heard without the file of the next song", "[room][lateJumpFirst]")
+{
+    jumpWithoutFile(false, LateJump::Place::FirstHalf);
+}
+TEST_CASE("A jump into the second half of a change is heard without the file of the next song",
+          "[room][lateJumpSecond]")
+{
+    jumpWithoutFile(false, LateJump::Place::SecondHalf);
+}
+TEST_CASE("A jump into the next song is heard without its file", "[room][lateJumpNext]")
+{
+    jumpWithoutFile(false, LateJump::Place::Next);
+}
+TEST_CASE("In a mix that was opened again, a jump into the first half of a change is heard without the file",
+          "[room][lateJumpFirstReopened]")
+{
+    jumpWithoutFile(true, LateJump::Place::FirstHalf);
+}
+TEST_CASE("In a mix that was opened again, a jump into the second half of a change is heard without the file",
+          "[room][lateJumpSecondReopened]")
+{
+    jumpWithoutFile(true, LateJump::Place::SecondHalf);
+}
+TEST_CASE("In a mix that was opened again, a jump into the next song is heard without its file",
+          "[room][lateJumpNextReopened]")
+{
+    jumpWithoutFile(true, LateJump::Place::Next);
+}
+
+TEST_CASE("Going back after a jump without the file, and jumping or playing there again, is never silent",
+          "[room][lateJumpAgain]")
+{
+    const bool reopened = GENERATE(false, true);
+    const auto place = GENERATE(LateJump::Place::SecondHalf, LateJump::Place::Next);
+    INFO((reopened ? "opened again, " : "new, ")
+         << (place == LateJump::Place::Next ? "next song" : "second half of the change"));
+    LateJump test(reopened, LateJump::never);
+    test.start();
+    const auto change = seconds(test.planned[1].start);
+    for (int i = 0; i < 2; ++i)
+    {
+        INFO("round " << i);
+        test.jump(test.placeOf(place));
+        test.listen(0.5);
+        test.jump(change - 4);
+        test.listen(0.5);
+        CHECK(test.sala.now() == "a");
+        CHECK(test.sala.next() == Names{"b", "c"});
+    }
+    // Now the music gets to the change by itself.
+    while (test.sala.now() != "b" && test.sala.position() < seconds(test.planned[0].fileSamples) + 1)
+        test.listen(0.5);
+    CHECK(test.sala.now() == "b");
+    test.listen(3.5);
+}
+
+TEST_CASE("After a jump into the next song without its file, the one after it still comes, without silence",
+          "[room][lateJumpAfter]")
+{
+    const bool reopened = GENERATE(false, true);
+    INFO((reopened ? "opened again" : "new"));
+    LateJump test(reopened, LateJump::never);
+    test.start();
+    test.jump(test.placeOf(LateJump::Place::Next));
+    test.listen(0.5);
+    const auto songs = placed(test.sala);
+    REQUIRE(songs.size() == 3);
+    CHECK(songs[2].name == "c");
+    CHECK(songs[2].start <= songs[1].end);
+    // Close to the end of "b", and before anything of the change into "c".
+    test.jump(seconds(songs[2].start) - 4);
+    while (test.sala.now() != "c" && test.sala.position() < seconds(songs[1].end) + 6)
+        test.listen(0.5);
+    CHECK(test.sala.now() == "c");
+    test.listen(3.5);
+    test.sala.hearOnly(0.3f, 0.3);
+    CHECK(test.sala.played() == Names{"a", "b"});
+}
+
+TEST_CASE("With the sound paused, a jump to where the next song plays is heard without its file as soon as it plays",
+          "[room][lateJumpPaused]")
+{
+    const bool reopened = GENERATE(false, true);
+    const auto place = GENERATE(LateJump::Place::SecondHalf, LateJump::Place::Next);
+    INFO((reopened ? "opened again, " : "new, ")
+         << (place == LateJump::Place::Next ? "next song" : "second half of the change"));
+    LateJump test(reopened, LateJump::never);
+    test.start();
+    REQUIRE_FALSE(test.sala.room->pause());
+    for (int i = 0; i < 12; ++i)
+        test.sala.hear();
+    test.jump(test.placeOf(place));
+    for (int i = 0; i < 12; ++i)
+        test.sala.hear();
+    REQUIRE_FALSE(test.sala.room->play());
+    // The engine takes some blocks to start.
+    float first = 0;
+    for (int i = 0; i < 12 && first < LateJump::quiet; ++i)
+        first = test.last = test.sala.hear().getSample(0, block - 1);
+    CHECK(first >= LateJump::quiet);
+    test.listen(3);
+    CHECK(test.sala.now() == "b");
+}
+
 TEST_CASE("One click cuts to the next song at once, from its first sound, without a crack", "[room][cut]")
 {
     const auto [paused, byName] = GENERATE(std::pair{false, false}, std::pair{true, false}, std::pair{false, true});
