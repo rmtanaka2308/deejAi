@@ -8,12 +8,15 @@ add_library(deejai_media STATIC
     AudioAnalysis.cpp
     BeatAnalysis.cpp
     BeatGrid.cpp
+    CacheFiles.cpp
+    FlacWriter.cpp
     KeyEnergyAnalysis.cpp
     LogMel.cpp
     Loudness.cpp
     ImportJob.cpp
     PlatformFile.cpp
     Sha256.cpp
+    StemCache.cpp
     StretchCache.cpp
     TimeStretch.cpp
     WavReader.cpp
@@ -21,6 +24,7 @@ add_library(deejai_media STATIC
     MediaImporter.cpp
     ProjectAnalyses.cpp
     ProjectSpectra.cpp
+    ProjectStems.cpp
     ProjectStretches.cpp
     Spectrum.cpp)
 
@@ -50,6 +54,7 @@ if(BUILD_TESTING)
         tests/ImportJobTests.cpp
         tests/MediaImporterTests.cpp
         tests/MediaRobustnessTests.cpp
+        tests/StemTests.cpp
         tests/StretchCacheTests.cpp
         tests/StretchJobTests.cpp
         tests/TimeStretchTests.cpp)
@@ -93,6 +98,7 @@ if(BUILD_TESTING)
     add_test(NAME media.stretch COMMAND media_tests "[stretch]")
     add_test(NAME media.stretchCache COMMAND media_tests "[stretchCache]")
     add_test(NAME media.stretchJobs COMMAND media_tests "[stretchJobs]")
+    add_test(NAME media.stems COMMAND media_tests "[stems]")
     # A process of its own, so memory freed by other tests cannot hide what this one uses.
     add_test(NAME media.stretchMemory COMMAND media_tests "[stretchMemory]")
     add_test(NAME media.formats COMMAND media_tests "[formats]")
@@ -106,6 +112,6 @@ if(BUILD_TESTING)
     set_tests_properties(media.beats media.analysisJobs PROPERTIES PROCESSORS 4)
     # These wait, with a deadline, for jobs on low-priority threads, which Windows barely runs while other tests keep
     # every core busy.
-    set_tests_properties(media.spectrum media.stretchJobs PROPERTIES PROCESSORS 4)
+    set_tests_properties(media.spectrum media.stretchJobs media.stems PROPERTIES PROCESSORS 4)
     set_tests_properties(media.formats media.errors media.robustness PROPERTIES TIMEOUT 60)
 endif()

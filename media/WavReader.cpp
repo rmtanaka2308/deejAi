@@ -133,8 +133,12 @@ bool WavReader::nextBlock(std::span<const float> &block, std::string &errorMessa
     const auto samples = std::span(block_).first(static_cast<std::size_t>(frames * channels_));
     if (!readExactly(samples.data(), samples.size_bytes(), errorMessage))
         return false;
-    const auto damaged = [](float sample) { return !(std::abs(sample) <= kLargestSample); }; // also true for NaN
-    std::replace_if(samples.begin(), samples.end(), damaged, 0.0f);
+    for (auto &sample : samples)
+        if (!(std::abs(sample) <= kLargestSample)) // also true for NaN
+        {
+            sample = 0;
+            damaged_ = true;
+        }
     block = samples;
     remaining_ -= frames;
     return true;

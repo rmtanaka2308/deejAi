@@ -1,6 +1,7 @@
 #pragma once
 
 #include "Chat.h"
+#include "CommandBridge.h"
 #include <functional>
 #include <juce_data_structures/juce_data_structures.h>
 
@@ -26,6 +27,10 @@ class Preferences
     chat::Preferences chat() const;
     // It never touches the volume, and reaches the file like it.
     void setChat(const chat::Preferences &chosen);
+
+    // Where the chat is in the page and how big. A size that makes no sense is as if the person had not chosen.
+    ChatLayout chatLayout() const;
+    void setChatLayout(const ChatLayout &layout);
 
     // Whether the automatic order of the queue waits for the open editor. It does until the person says otherwise.
     bool orderWaits() const;

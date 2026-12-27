@@ -10,7 +10,8 @@ namespace deejai
 namespace
 {
 constexpr auto volumeKey = "volumeDb", mutedKey = "muted", agentKey = "chatAgent", askFirstKey = "chatAskFirst",
-               claudeName = "claude", codexName = "codex", orderWaitsKey = "queueWaitsForEditor";
+               claudeName = "claude", codexName = "codex", orderWaitsKey = "queueWaitsForEditor",
+               placeKey = "chatPlace", heightKey = "chatHeight", widthKey = "chatWidth", sideName = "side";
 
 juce::PropertiesFile::Options fileOptions()
 {
@@ -67,6 +68,29 @@ void Preferences::setChat(const chat::Preferences &chosen)
     else
         properties.removeValue(agentKey);
     properties.setValue(askFirstKey, chosen.askFirst);
+}
+
+ChatLayout Preferences::chatLayout() const
+{
+    const auto size = [&](const char *key) {
+        const int saved = properties.getIntValue(key);
+        // The limits of ChatSize in the contract, or the page would refuse the whole chat.
+        return saved >= 1 && saved <= 10000 ? std::optional(saved) : std::nullopt;
+    };
+    return {.beside = properties.getValue(placeKey) == sideName, .height = size(heightKey), .width = size(widthKey)};
+}
+
+void Preferences::setChatLayout(const ChatLayout &layout)
+{
+    const auto keep = [&](const char *key, const std::optional<int> &size) {
+        if (size)
+            properties.setValue(key, *size);
+        else
+            properties.removeValue(key);
+    };
+    properties.setValue(placeKey, layout.beside ? sideName : "bottom");
+    keep(heightKey, layout.height);
+    keep(widthKey, layout.width);
 }
 
 bool Preferences::orderWaits() const

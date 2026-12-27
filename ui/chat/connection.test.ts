@@ -158,6 +158,24 @@ it('asks the engine, brings the new state and keeps the reason of a refusal unti
   expect(state()).not.toHaveProperty('refusal')
 })
 
+it('keeps the place and the size of the chat without touching what the person reads', async () => {
+  const { engine, state, act } = openEngine(status(1))
+  await settle()
+  engine.answer = () => refused('NotFound', 'Esta proposta já mudou. Confira a nova.')
+  await act({ kind: 'accept', proposalId: 'p' })
+  const before = state()
+  const layout = { place: 'side', width: 420 } as const
+  const asked: Request[] = []
+  engine.answer = request => { asked.push(request); return undefined }
+  expect(await act({ kind: 'setLayout', layout })).toBe(true)
+  expect(asked).toEqual([{ op: 'chat', action: { kind: 'setLayout', layout } }])
+  // The reason of the last refusal is still there, and failing to keep a size is not worth a warning.
+  expect(state()).toBe(before)
+  engine.answer = () => refused('Unavailable', 'O chat com a IA não está disponível agora.')
+  await act({ kind: 'setLayout', layout })
+  expect(state()).toBe(before)
+})
+
 it('says nothing while the app has no chat, and shows it as soon as there is one', async () => {
   const { engine, state, drawn } = openEngine()
   await settle()

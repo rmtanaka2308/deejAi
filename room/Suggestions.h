@@ -15,7 +15,7 @@ namespace deejai::room
 // it also tells when the keys clash.
 std::string suggestionReason(const mix::OrderReason &reason);
 
-// The next song that the app proposes, and what the person answered. Room asks mix/ and says when a proposal may show.
+// The suggestions of the app, and what the person answered. Room asks mix/ and says when a proposal may show.
 // Nothing of this goes to the project, so it is gone when the app closes.
 class Suggestions
 {
@@ -42,12 +42,20 @@ class Suggestions
         std::vector<Entry> queue;
         bool operator==(const Question &) const = default;
     };
+    // One song after another, by the audioSha256 of each. The ids change when the person adds the same file again, and
+    // for the person it is still the same song.
+    struct Pair
+    {
+        std::string from, to;
+        auto operator<=>(const Pair &) const = default;
+    };
     struct Proposal
     {
         // Of the entry in the queue.
         Id song;
         Suggestion::Transition transition;
         std::string reason;
+        Pair songs{};
         // Room does not fill these. The second one is the song that plays.
         Id id{}, playing{};
     };
@@ -63,7 +71,7 @@ class Suggestions
     {
         return question_ == question;
     }
-    // The same song after the same one is still the same suggestion, with the same id.
+    // The same song after the same one is still the same suggestion, with the same id. A dismissed one is no answer.
     void answer(Question question, std::optional<Proposal> proposal);
     // The answer to the last question.
     const std::optional<Proposal> &proposal() const
@@ -83,32 +91,60 @@ class Suggestions
         return silent_ == playing;
     }
 
-    // What the app would choose for the open editor, when the pair has a chosen transition that differs from it.
-    // Keeps the same id while the editor and the proposed transition stay the same; absent when off, dismissed for
-    // this editor, blocked, not chosen by hand/AI, or already what plays.
-    std::optional<TransitionEditor::Suggestion> editorSuggestion(
-        const Id &editorId, TransitionType best, const std::string &reason,
-        const std::map<TransitionType, TransitionEditor::Choice> &choices, const ShownTransition &there, bool hasChoice,
-        bool blocked);
-
-  private:
-    struct Accepted
-    {
-        Id playing, song;
-    };
     struct EditorOffer
     {
         Id editorId;
+        Pair songs;
+        // What the pair had before it.
+        ChosenTransition before;
         TransitionEditor::Suggestion suggestion;
     };
+    // What the app would choose for the open editor, when the pair has a chosen transition that differs from it.
+    // Keeps the same id while the editor and the proposed transition stay the same; absent when off, dismissed for
+    // this editor or for these songs, blocked, not chosen by hand/AI, or already what plays.
+    std::optional<TransitionEditor::Suggestion> editorSuggestion(
+        const Id &editorId, const Pair &songs, TransitionType best, const std::string &reason,
+        const std::map<TransitionType, TransitionEditor::Choice> &choices, const ShownTransition &there,
+        const std::optional<ChosenTransition> &chosen, bool blocked);
+    // The last one that it gave, while it still holds.
+    const std::optional<EditorOffer> &editorOffer() const
+    {
+        return editor_;
+    }
+    // The transition into this entry of the queue is now the one of the offer.
+    void accept(const Id &entry, EditorOffer offer);
+    // The queue of now. An accepted transition that is back to what was there before was undone, and that dismisses it.
+    void lookAtChoices(const std::vector<QueueEntry> &queue);
+
+  private:
+    // It only grows with each different suggestion that the person dismisses, with about 300 bytes.
+    class Dismissed
+    {
+      public:
+        void add(const Pair &songs, const ShownTransition &transition);
+        bool has(const Pair &songs, const ShownTransition &transition) const;
+
+      private:
+        std::map<Pair, std::vector<ShownTransition>> transitions_;
+    };
+    struct AcceptedInEditor
+    {
+        Id entry;
+        EditorOffer offer;
+    };
+    void dismissNext(const Proposal &proposal);
+
     bool on_ = true;
     std::optional<Question> question_;
     std::optional<Proposal> proposal_;
-    std::optional<Accepted> accepted_;
+    std::optional<Proposal> accepted_;
     // The song that played when the person dismissed a proposal.
     std::optional<Id> silent_;
     std::optional<EditorOffer> editor_;
     // The opening of the editor whose suggestion the person dismissed.
     std::optional<Id> dismissedEditor_;
+    std::vector<AcceptedInEditor> acceptedInEditor_;
+    // While the project is open.
+    Dismissed dismissedNext_, dismissedInEditor_;
 };
 } // namespace deejai::room

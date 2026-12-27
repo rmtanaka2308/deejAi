@@ -16,7 +16,7 @@ const { first, notOpened, working, proposed, done } = chatScenes
 const song = (id: string, name: string): ChatPiece => ({ kind: 'song', id, name })
 const text = (text: string): ChatPiece => ({ kind: 'text', text })
 
-function openChat(chat: ChatState, room: RoomState = scenes.playing.state, width = '') {
+export function openChat(chat: ChatState, room: RoomState = scenes.playing.state, width = '') {
   const place = document.body.appendChild(document.createElement('div'))
   Object.assign(place.style, { position: 'fixed', inset: '0', width })
   const root = createRoot(place)
@@ -299,6 +299,37 @@ async function testDeadline(expect: Expect) {
   screen.close()
 }
 
+/** What the formatting of an answer needs a page for (#462). */
+async function testFormatting(expect: Expect) {
+  const [turn] = chatScenes.formatted.chat.turns
+  const old = { ...turn, id: 'old' }, last = { ...turn, state: 'working' as const, answer: 'Vou' }
+  const wide = { ...turn, answer: `| ${Array(12).fill('Andamento').join(' | ')} |\n|${' --- |'.repeat(12)}\n| ${Array(12).fill('120').join(' | ')} |` }
+  const screen = openChat({ ...working.chat, turns: [old, last] }, scenes.playing.state, '320px')
+  await screen.open()
+  const answers = () => [...screen.chat.querySelectorAll<HTMLElement>('[aria-label="Resposta"]')]
+
+  // Only the answer that grows is drawn again.
+  let changed = 0
+  const watch = new MutationObserver(all => { changed += all.length })
+  watch.observe(answers()[0], { childList: true, subtree: true, characterData: true, attributes: true })
+  screen.show({ turns: [{ ...old }, { ...last, answer: 'Vou **olhar' }] })
+  await soon(() => false, 50)
+  watch.disconnect()
+  expect(!changed && answers()[1].innerText.includes('Vou olhar'), 'a piece of an answer changes only that answer', [changed, answers()[1].innerText])
+
+  getSelection()!.selectAllChildren(answers()[0])
+  const copied = getSelection()!.toString()
+  getSelection()!.removeAllRanges()
+  expect(/Ver a fila: o que toca agora/.test(copied) && /Brisa\t9A, 122 BPM\tTroca/.test(copied) && !/[*|●]|---/.test(copied),
+    'a copied answer is easy to read', copied)
+
+  screen.show({ turns: [wide] })
+  const table = screen.chat.querySelector<HTMLElement>('[data-scrolls]')!, talk = screen.chat.querySelector('[aria-label="Conversa"]')!
+  table.scrollLeft = 50
+  expect(table.scrollLeft === 50 && talk.scrollWidth <= talk.clientWidth, 'a wide table scrolls inside itself', [table.scrollLeft, talk.scrollWidth, talk.clientWidth])
+  screen.close()
+}
+
 async function testMentions(expect: Expect) {
   const queue = scenes.playing.state.queue.slice(0, 2)
   const twin = { ...queue[1], id: 'twin' }
@@ -416,9 +447,11 @@ async function testNarrow(expect: Expect) {
       const at = `${name}, ${width || 'whole window'}`
       const { left, right } = screen.place.getBoundingClientRect(), { top, bottom } = screen.chat.getBoundingClientRect()
       const cut = [...screen.chat.querySelectorAll('*')].filter(element => element.checkVisibility() && !element.closest('[role="status"]'))
+        // What is inside a table that scrolls may be out of sight. The place where it scrolls may not.
+        .filter(element => !element.parentElement!.closest('[data-scrolls]'))
         .filter(element => {
           const box = element.getBoundingClientRect()
-          return box.left < left - 1 || box.right > right + 1 || element.scrollWidth > element.clientWidth + 1 && element.clientWidth > 0
+          return box.left < left - 1 || box.right > right + 1 || element.scrollWidth > element.clientWidth + 1 && element.clientWidth > 0 && !element.matches('[data-scrolls]')
         })
       expect(!cut.length, `${at}: nothing in the chat is cut`, cut.map(({ outerHTML }) => outerHTML.slice(0, 120)))
       expect(bottom <= innerHeight + 1, `${at}: the chat ends inside the window`, bottom)
@@ -441,5 +474,5 @@ async function testNarrow(expect: Expect) {
 }
 
 export const testChat = {
-  asking: testAsking, answers: testAnswers, deadline: testDeadline, mentions: testMentions, notOpened: testNotOpened, narrow: testNarrow,
+  asking: testAsking, answers: testAnswers, deadline: testDeadline, formatting: testFormatting, mentions: testMentions, notOpened: testNotOpened, narrow: testNarrow,
 }

@@ -68,6 +68,12 @@ if (mcpConfigIndex >= 0 && args[mcpConfigIndex + 1]) {
     : JSON.parse(readFileSync(value, 'utf8'), expandVariables)
 }
 
+const systemPromptFileIndex = args.indexOf('--system-prompt-file')
+let systemPrompt = null
+if (systemPromptFileIndex >= 0 && args[systemPromptFileIndex + 1]) {
+  systemPrompt = readFileSync(args[systemPromptFileIndex + 1], 'utf8')
+}
+
 if (process.env.FAKE_AGENT_REPORT) {
   writeFileSync(
     process.env.FAKE_AGENT_REPORT,
@@ -76,6 +82,7 @@ if (process.env.FAKE_AGENT_REPORT) {
         argv: args,
         cwd: process.cwd(),
         mcpConfig,
+        systemPrompt,
         versionCheckSawSession: existsSync(`${process.env.FAKE_AGENT_REPORT}.version-check`),
         envSnapshot: {
           CLAUDECODE: process.env.CLAUDECODE ?? null,

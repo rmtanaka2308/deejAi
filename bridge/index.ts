@@ -37,7 +37,7 @@ export async function checkAgentStatus(
 export function buildAgentLaunchSpec(
   agent: AgentKind,
   mcp: McpServerTarget,
-  options?: AgentCommandOptions & { cwd?: string; mcpConfigPath?: string },
+  options?: AgentCommandOptions & { cwd?: string; mcpConfigPath?: string; systemPromptPath?: string },
 ): LaunchSpec {
   if (agent === 'claude') return buildClaudeLaunchSpec(mcp, options)
   return buildCodexLaunchSpec(mcp, options)

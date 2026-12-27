@@ -32,6 +32,23 @@ std::string suggestionReason(const mix::OrderReason &reason)
     return speed + ".";
 }
 
+void Suggestions::Dismissed::add(const Pair &songs, const ShownTransition &transition)
+{
+    if (!has(songs, transition))
+        transitions_[songs].push_back(transition);
+}
+
+bool Suggestions::Dismissed::has(const Pair &songs, const ShownTransition &transition) const
+{
+    const auto found = transitions_.find(songs);
+    // The short crossfade lasts the same seconds, which are what the screen shows, but its beats change with the speed
+    // of the song that leaves. In the others it is the seconds that change.
+    return found != transitions_.end() && std::ranges::any_of(found->second, [&](const ShownTransition &dismissed) {
+               return dismissed.type == transition.type &&
+                      (dismissed.beats == transition.beats || dismissed.seconds == transition.seconds);
+           });
+}
+
 void Suggestions::turn(bool on)
 {
     on_ = on;
@@ -44,6 +61,8 @@ void Suggestions::turn(bool on)
 
 void Suggestions::answer(Question question, std::optional<Proposal> proposal)
 {
+    if (proposal && dismissedNext_.has(proposal->songs, proposal->transition))
+        proposal.reset();
     if (proposal)
     {
         const bool isSame = proposal_ && proposal_->song == proposal->song && proposal_->playing == question.playing;
@@ -57,17 +76,43 @@ void Suggestions::answer(Question question, std::optional<Proposal> proposal)
 void Suggestions::dismiss(const Id &suggestion)
 {
     if (proposal_ && proposal_->id == suggestion)
-        silent_ = proposal_->playing;
+        dismissNext(Proposal(*proposal_));
     if (editor_ && editor_->suggestion.id == suggestion)
     {
         dismissedEditor_ = editor_->editorId;
+        dismissedInEditor_.add(editor_->songs, editor_->suggestion.transition);
         editor_.reset();
     }
 }
 
+void Suggestions::dismissNext(const Proposal &proposal)
+{
+    silent_ = proposal.playing;
+    dismissedNext_.add(proposal.songs, proposal.transition);
+    // The answer was given before this.
+    question_.reset();
+    proposal_.reset();
+}
+
 void Suggestions::accept(const Proposal &proposal)
 {
-    accepted_ = {proposal.playing, proposal.song};
+    accepted_ = proposal;
+}
+
+void Suggestions::accept(const Id &entry, EditorOffer offer)
+{
+    acceptedInEditor_.push_back({entry, std::move(offer)});
+}
+
+void Suggestions::lookAtChoices(const std::vector<QueueEntry> &queue)
+{
+    std::erase_if(acceptedInEditor_, [&](const AcceptedInEditor &accepted) {
+        const auto entry = std::ranges::find(queue, accepted.entry, &QueueEntry::id);
+        if (entry == queue.end() || entry->chosenTransition != accepted.offer.before)
+            return false;
+        dismissedInEditor_.add(accepted.offer.songs, accepted.offer.suggestion.transition);
+        return true;
+    });
 }
 
 void Suggestions::look(const Id &playing, const std::vector<QueueEntry> &queue)
@@ -77,16 +122,16 @@ void Suggestions::look(const Id &playing, const std::vector<QueueEntry> &queue)
     const auto song = std::ranges::find(queue, accepted_->song, &QueueEntry::id);
     if (song == queue.end() || song->fixed)
         return;
-    silent_ = playing;
+    dismissNext(*accepted_);
     accepted_.reset();
 }
 
 std::optional<TransitionEditor::Suggestion> Suggestions::editorSuggestion(
-    const Id &editorId, TransitionType best, const std::string &reason,
-    const std::map<TransitionType, TransitionEditor::Choice> &choices, const ShownTransition &there, bool hasChoice,
-    bool blocked)
+    const Id &editorId, const Pair &songs, TransitionType best, const std::string &reason,
+    const std::map<TransitionType, TransitionEditor::Choice> &choices, const ShownTransition &there,
+    const std::optional<ChosenTransition> &chosen, bool blocked)
 {
-    if (!on_ || !hasChoice || blocked || dismissedEditor_ == editorId)
+    if (!on_ || !chosen || blocked || dismissedEditor_ == editorId)
     {
         editor_.reset();
         return std::nullopt;
@@ -105,7 +150,7 @@ std::optional<TransitionEditor::Suggestion> Suggestions::editorSuggestion(
         return std::nullopt;
     }
     const ShownTransition proposed{best, duration->beats, duration->seconds};
-    if (proposed == there)
+    if (proposed == there || dismissedInEditor_.has(songs, proposed))
     {
         editor_.reset();
         return std::nullopt;
@@ -113,7 +158,7 @@ std::optional<TransitionEditor::Suggestion> Suggestions::editorSuggestion(
     if (editor_ && editor_->editorId == editorId && editor_->suggestion.transition == proposed &&
         editor_->suggestion.reason == reason)
         return editor_->suggestion;
-    editor_ = EditorOffer{editorId, TransitionEditor::Suggestion{generateId(), proposed, reason}};
+    editor_ = EditorOffer{editorId, songs, *chosen, TransitionEditor::Suggestion{generateId(), proposed, reason}};
     return editor_->suggestion;
 }
 } // namespace deejai::room
