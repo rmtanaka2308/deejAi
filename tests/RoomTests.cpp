@@ -1077,6 +1077,44 @@ TEST_CASE("Without the file at the other speed the songs change in 3 s, and neve
     REQUIRE(placed(sala)[1].clip.speed == 1);
 }
 
+// Next was pressed on another day, so only the mix that was opened says where the first song gives way (#320).
+TEST_CASE("Opened again without the file at the other speed, a song still gives way where it was saved, with sound",
+          "[room][reopenedLateSound]")
+{
+    const bool analyzed = GENERATE(true, false);
+    INFO((analyzed ? "already analyzed" : "not analyzed yet"));
+    Sala sala;
+    sala.add({sala.beat("a.wav", 0.5f, 120), sala.beat("b.wav", 0.4f, 124)}, 2);
+    const auto whole = placed(sala)[0].end;
+    const auto isReady = [&] {
+        const auto clip = placed(sala)[1].clip;
+        return clip.speed != 1 && sala.stretched(clip.mediaId, clip.speed);
+    };
+    REQUIRE(sala.waitUntil(isReady));
+    sala.play();
+    sala.seek(8);
+    REQUIRE_FALSE(sala.room->next(room::SongChange::Transition));
+    REQUIRE_FALSE(sala.room->pause());
+    const auto saved = placed(sala);
+    REQUIRE(saved[0].end < whole - 5 * rate);
+    REQUIRE(isReady());
+
+    REQUIRE_FALSE(sala.playback->stop());
+    sala.filesArrive = false;
+    sala.knowsBeat = analyzed;
+    sala.playback->stretchedChanged();
+    sala.openRoom(*sala.analyses);
+    sala.settle();
+    REQUIRE(placed(sala) == saved);
+
+    sala.play();
+    sala.seek(seconds(saved[1].start) - 4);
+    // 4 s until the change and 3 s of it. Any silence on the way is an error.
+    CHECK(sala.hearChange(0.5f, 0.4f, 8) > 6);
+    CHECK(sala.now() == "b");
+    sala.hearOnly(0.4f, 1);
+}
+
 TEST_CASE("Undo does not touch the song that plays, even if the app changed it after that step", "[room][travels]")
 {
     Sala sala;
@@ -4623,10 +4661,9 @@ TEST_CASE("Opening a saved mix keeps its order and does not make it look changed
     REQUIRE(sala.bus.revision() == revision);
     CHECK(sala.room->state().automaticOrder);
 
-    // A new song still finds its place.
-    sala.add({sala.music("f", 90)}, 5);
-    REQUIRE(sala.settled() != "e c* d b f");
-    REQUIRE(sala.order().find(" c* ") == 1);
+    // Only the new songs find their places, after the ones that were saved (#320).
+    sala.add({sala.music("f", 90), sala.music("g", 121)}, 6);
+    REQUIRE(sala.settled() == "e c* d b g f");
 }
 
 // By hand and in Release, because the numbers depend on the machine: room_tests "[time]"
