@@ -1,0 +1,81 @@
+Motivo (#397): AudioFileManager criava TracktionThumbnailCache (juce::AudioThumbnailCache) no
+construtor, iniciando uma TimeSliceThread em Thread::Priority::low mesmo quando ninguem pede
+miniaturas (o deejAi desenha o visualizador via ProjectSpectra e nao usa AudioThumbnailCache).
+Ao destruir o Engine sob disputa de CPU no Windows, TimeSliceThread::~TimeSliceThread() chamava
+stopThread(2000) e estourava o prazo, disparando TerminateThread(). Quando a thread era morta
+dentro de LdrShutdownThread segurando o Windows Loader Lock (LdrpLoaderLock), todas as threads
+seguintes travavam permanentemente ao sair (AudioFileCache::stopThreads e JobManager::close).
+Agora o cache de miniaturas so e criado sob demanda em getAudioThumbnailCache(), protegido por
+trava fora da thread de audio (EditClipRenderJob pode chamar de outra thread), e callListeners()
+so limpa miniaturas se o cache tiver sido criado.
+Teste: "Creating the engine does not start the thumbnail cache thread until requested", em
+tracktion.patches.
+
+--- a/modules/tracktion_engine/audio_files/tracktion_AudioFileManager.h
++++ b/modules/tracktion_engine/audio_files/tracktion_AudioFileManager.h
+@@ -46,7 +46,7 @@ public:
+     /// AudioFormatReaderWithTimeout for it. Returns nullptr otherwise.
+     std::unique_ptr<AudioFormatReaderWithTimeout> createMemoryReader (const AudioFile&) const;
+ 
+-    juce::AudioThumbnailCache& getAudioThumbnailCache()     { return *thumbnailCache; }
++    juce::AudioThumbnailCache& getAudioThumbnailCache();
+ 
+     Engine& engine;
+     AudioProxyGenerator proxyGenerator;
+@@ -70,6 +70,7 @@ private:
+ 
+     friend class TracktionThumbnailCache;
+     friend class SmartThumbnail;
++    juce::CriticalSection thumbnailCacheLock;
+     std::unique_ptr<juce::AudioThumbnailCache> thumbnailCache;
+     std::set<size_t> thumbnailTypeHashes;
+     std::unordered_map<const juce::AudioThumbnailBase*, SmartThumbnail*> thumbnailMap;
+--- a/modules/tracktion_engine/audio_files/tracktion_AudioFile.cpp
++++ b/modules/tracktion_engine/audio_files/tracktion_AudioFile.cpp
+@@ -865,7 +865,7 @@ void SmartThumbnail::timerCallback()
+ 
+ //==============================================================================
+ AudioFileManager::AudioFileManager (Engine& e)
+-    : engine (e), cache (e), thumbnailCache (std::make_unique<TracktionThumbnailCache> (e))
++    : engine (e), cache (e)
+ {
+ }
+ 
+@@ -874,6 +874,16 @@ AudioFileManager::~AudioFileManager()
+     clearFiles();
+ }
+ 
++juce::AudioThumbnailCache& AudioFileManager::getAudioThumbnailCache()
++{
++    const juce::ScopedLock sl (thumbnailCacheLock);
++
++    if (thumbnailCache == nullptr)
++        thumbnailCache = std::make_unique<TracktionThumbnailCache> (engine);
++
++    return *thumbnailCache;
++}
++
+ AudioFileManager::KnownFile& AudioFileManager::findOrCreateKnown (const AudioFile& f)
+ {
+     auto hash = f.getHash();
+@@ -1036,10 +1046,17 @@ void AudioFileManager::callListeners (const AudioFile& file)
+     CRASH_TRACER
+     TRACKTION_ASSERT_MESSAGE_THREAD
+ 
+-    for (auto h : thumbnailTypeHashes)
+     {
+-        const auto hashCode = hash ((size_t) file.getHash(), h);
+-        thumbnailCache->removeThumb (static_cast<juce::int64> (hashCode));
++        const juce::ScopedLock sl (thumbnailCacheLock);
++
++        if (thumbnailCache != nullptr)
++        {
++            for (auto h : thumbnailTypeHashes)
++            {
++                const auto hashCode = hash ((size_t) file.getHash(), h);
++                thumbnailCache->removeThumb (static_cast<juce::int64> (hashCode));
++            }
++        }
+     }
+ 
+     const juce::ScopedLock sl (activeThumbnailLock);
