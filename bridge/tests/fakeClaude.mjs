@@ -239,7 +239,9 @@ const modelsMode = process.env.FAKE_CLAUDE_MODELS ?? 'ok'
 function answerControl({ request_id, request }) {
   if (modelsMode === 'silent') return
   const answer = response => writeJsonLine({ type: 'control_response', response: { request_id, ...response } })
-  const refuse = error => answer({ subtype: 'error', error })
+  // Seen in 2.1.358. The oldest version that the bridge takes gives only the text.
+  const code = process.env.FAKE_CLAUDE_REFUSAL
+  const refuse = error => answer({ subtype: 'error', error, ...(code && { error_code: code }) })
   if (modelsMode === 'error') return refuse(`Unsupported control request subtype: ${request.subtype}`)
   if (request.subtype === 'initialize') {
     const response = modelsMode === 'ok' ? { commands: [], models: MODELS } : JSON.parse(modelsMode)

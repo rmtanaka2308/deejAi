@@ -1,12 +1,23 @@
 // Every situation of the chat with the AI as data, for the tests and for the scene page (scenes.html).
 // The first ones are in docs/design/sala.html. The songs are the ones of ui/room/scenes.ts.
 // The app never imports this file.
-import type { ChatAgent, ChatPiece, ChatTurn } from '../contract.generated'
+import type { ChatAgent, ChatEffort, ChatModel, ChatPiece, ChatTurn } from '../contract.generated'
 import type { ChatState } from './state'
 
 const claude: ChatAgent = { agent: 'claude', ready: true }
 const codex: ChatAgent = { agent: 'codex', ready: true }
 const ready: ChatState = { agents: [claude, codex], agent: 'claude', askFirst: false, turns: [] }
+
+const efforts: ChatEffort[] = ['low', 'medium', 'high', 'xhigh', 'max']
+const model = (id: string, name: string, rest: Partial<ChatModel> = {}): ChatModel => ({ id, name, efforts, isDefault: false, isOld: false, ...rest })
+/** Made up as the programs answer. The app always asks them, so no name is in the code. */
+const claudeWithModels: ChatAgent = { ...claude, models: [
+  model('opus', 'Opus 5.6', { isDefault: true }), model('sonnet', 'Sonnet 5.6', { efforts: ['low', 'medium', 'high'] }), model('haiku', 'Haiku 5.5', { efforts: [] }),
+  model('opus-old', 'Opus 5.5', { isOld: true }), model('haiku-old', 'Haiku 4.5', { efforts: [], isOld: true }),
+] }
+const codexWithModels: ChatAgent = { ...codex, models: [
+  model('sol', 'GPT-6.1 Sol', { isDefault: true, efforts: ['low', 'medium', 'high'] }), model('sol-old', 'GPT-5.5', { isOld: true, efforts: ['low'] }),
+] }
 
 const request: ChatPiece[] = [
   { kind: 'text', text: 'Alongue a troca ' },
@@ -69,6 +80,34 @@ export const chatScenes = {
     },
   },
   first: { title: 'Chat · primeiro pedido', chat: ready },
+  models: { title: 'Chat · modelo e esforço', chat: talk(done, { agents: [claudeWithModels, codexWithModels] }) },
+  modelChosen: {
+    title: 'Chat · modelo e esforço escolhidos',
+    chat: talk(done, { agents: [{ ...claudeWithModels, model: { id: 'sonnet', name: 'Sonnet 5.6' }, effort: 'high' }, codexWithModels] }),
+  },
+  modelsMissing: { title: 'Chat · sem a lista de modelos', chat: talk(done) },
+  modelsLocked: {
+    title: 'Chat · outra IA que não está pronta',
+    chat: talk(done, { agents: [claudeWithModels, { agent: 'codex', ready: false, problem: {
+      text: 'O Codex não está conectado à sua conta.', hint: 'Entre na sua conta e verifique de novo.', actions: ['checkAgents'],
+    } }] }),
+  },
+  modelGone: {
+    title: 'Chat · modelo escolhido que sumiu',
+    chat: talk(done, {
+      blocked: 'O modelo Opus 4 não está mais disponível. Escolha outro para continuar.',
+      agents: [{ ...claudeWithModels, model: { id: 'gone', name: 'Opus 4' }, modelProblem: {
+        text: 'O modelo Opus 4 não está mais disponível no Claude Code.', hint: 'Escolha outro modelo ou volte ao padrão.', actions: ['chooseModel'],
+      } }, codexWithModels],
+    }),
+  },
+  modelRefused: {
+    title: 'Chat · modelo que a conta recusa',
+    chat: talk(turn('failed', { problem: {
+      text: 'A sua conta do Claude não pode usar este modelo agora.',
+      hint: 'Escolha outro modelo ou volte ao padrão e envie o pedido de novo.', actions: ['chooseModel', 'sendAgain'],
+    } }), { agents: [{ ...claudeWithModels, model: { id: 'sonnet', name: 'Sonnet 5.6' } }, codexWithModels] }),
+  },
   notOpened: {
     title: 'Chat · não abriu',
     chat: { ...ready, failed: 'O chat não abriu, mas a música continua. Quando puder, feche o deejAi e abra de novo.' },

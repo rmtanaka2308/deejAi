@@ -11,7 +11,6 @@
 #include "WavWriter.h"
 
 #include <algorithm>
-#include <chrono>
 #include <cmath>
 #include <exception>
 #include <mutex>
@@ -19,7 +18,6 @@
 #include <set>
 #include <span>
 #include <system_error>
-#include <thread>
 #include <utility>
 #include <vector>
 
@@ -31,6 +29,7 @@ namespace fs = std::filesystem;
 using Code = StemErrorCode;
 using detail::Pin;
 using detail::pins;
+using detail::retry;
 
 // Raise it when a change here changes the files: the conversion of the rate, the volume or the rounding.
 constexpr std::string_view kRules = "1";
@@ -220,22 +219,6 @@ fs::path temporaryFolder(const fs::path &folder)
     return folder / (".deejai-media-" + id + ".tmp");
 }
 
-// On Windows an antivirus may hold a new file for a moment.
-template <class Action> std::error_code retry(Action action)
-{
-    std::error_code error;
-    for (int attempt = 0; attempt < 5; ++attempt)
-    {
-        if (attempt > 0)
-            std::this_thread::sleep_for(std::chrono::milliseconds(10 << attempt));
-        error.clear();
-        action(error);
-        if (!error)
-            break;
-    }
-    return error;
-}
-
 // Deletes itself on every way out, unless it was renamed.
 class WorkFolder
 {
@@ -423,6 +406,8 @@ class Preparation
         StemCacheResult result{StemStatus::Ok, find(), {}, true, 0};
         if (!result.stems)
         {
+            if (options_.onlyReady)
+                throw Failure{Code::NotReady, "The song has no whole stems in the cache"};
             result.reused = false;
             result.stems = make();
         }

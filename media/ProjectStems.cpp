@@ -32,6 +32,7 @@ JobError jobError(StemErrorCode code)
                 "A separação de voz e instrumentos ainda não está disponível neste computador."};
     case StemErrorCode::InvalidArgument:
     case StemErrorCode::SeparatorFailed:
+    case StemErrorCode::NotReady:
     case StemErrorCode::InternalError:
         break;
     }
@@ -59,6 +60,8 @@ ProjectStems::~ProjectStems()
 
 JobManager::Preparation ProjectStems::prepare(const StemJob &request)
 {
+    if (!options_.separator)
+        return jobError(StemErrorCode::SeparatorUnavailable);
     const auto project = bus_.snapshot();
     const auto media = std::ranges::find(project.media, request.mediaId, &MediaItem::id);
     if (media == project.media.end())
@@ -67,6 +70,7 @@ JobManager::Preparation ProjectStems::prepare(const StemJob &request)
     if (!song.jobId.empty() && !song.stopping)
         return song.jobId;
 
+    const bool othersFirst = std::ranges::any_of(songs_, [](const auto &item) { return !item.second.jobId.empty(); });
     const auto wav = options_.projectDirectory.find(media->path);
     {
         const std::lock_guard lock(waiting_->mutex);
@@ -80,27 +84,37 @@ JobManager::Preparation ProjectStems::prepare(const StemJob &request)
     job.lengthy = true;
     job.id = song.jobId = generateId();
     // It may outlive this object, so it only has copies.
-    job.run = [mediaId = request.mediaId, found = song.found, wav, waiting = waiting_,
-               cache = options_.projectDirectory.directory() / "stems", separator = options_.separator,
-               limit = options_.maxCacheBytes,
-               prepareStems = options_.prepareStems](JobContext &context) -> JobOutcome {
-        auto result =
-            prepareStems({wav, cache, separator, limit, [&](double fraction) { context.setProgress(fraction); },
-                          [&] { return context.cancelRequested(); },
-                          [&] {
-                              const std::lock_guard lock(waiting->mutex);
-                              std::vector<std::filesystem::path> songs;
-                              for (const auto &[id, path] : waiting->songs)
-                                  songs.push_back(path);
-                              return songs;
-                          }});
+    const auto prepare = [mediaId = request.mediaId, found = song.found, wav, waiting = waiting_,
+                          cache = options_.projectDirectory.directory() / "stems", separator = options_.separator,
+                          limit = options_.maxCacheBytes, prepareStems = options_.prepareStems](
+                             JobContext &context, bool onlyReady) -> std::optional<JobOutcome> {
+        StemCacheOptions options{wav, cache, separator, limit, {}, [&] { return context.cancelRequested(); }};
+        options.onlyReady = onlyReady;
+        // Also for a song that is ready, because giving it may take others out of a full cache.
+        options.waitingSongs = [&] {
+            const std::lock_guard lock(waiting->mutex);
+            std::vector<std::filesystem::path> songs;
+            for (const auto &[id, path] : waiting->songs)
+                songs.push_back(path);
+            return songs;
+        };
+        // If it is not ready the work starts over, and progress never goes back.
+        if (!onlyReady)
+            options.onProgress = [&](double fraction) { context.setProgress(fraction); };
+        auto result = prepareStems(options);
         if (result.status == StemStatus::Cancelled)
             return JobCancelled{};
+        if (onlyReady && result.error && result.error->code == StemErrorCode::NotReady)
+            return std::nullopt;
         if (result.status == StemStatus::Error)
             return jobError(result.error->code);
         *found = std::move(result.stems);
         return JobSuccess{StemJobResult{mediaId}, {}, {}};
     };
+    job.run = [prepare](JobContext &context) { return *prepare(context, false); };
+    // Only then is there someone to pass, and the songs that are not ready keep their order.
+    if (othersFirst)
+        job.tryFirst = [prepare](JobContext &context) { return prepare(context, true); };
     return job;
 }
 

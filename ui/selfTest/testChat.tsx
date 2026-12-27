@@ -194,10 +194,11 @@ async function testAnswers(expect: Expect) {
     choice.dispatchEvent(new Event('change', { bubbles: true }))
   }
   screen.use('Configurar')
-  settings('Agente', 'Codex')
+  // The agent is chosen with the model, in testModels.tsx.
+  expect(screen.chat.querySelectorAll('select').length === 1, 'the settings have only the choice of the changes', screen.chat.innerText)
   settings('Mudanças', 'Aprovar antes')
   const asked = screen.asked()
-  expect(same(asked, [{ kind: 'chooseAgent', agent: 'codex' }, { kind: 'setAskFirst', on: true }]), 'the settings ask for Codex and to approve first', asked)
+  expect(same(asked, [{ kind: 'setAskFirst', on: true }]), 'the settings ask to approve first', asked)
   screen.close()
 }
 

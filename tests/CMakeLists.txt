@@ -33,6 +33,9 @@ endif()
 add_executable(session_tests SessionTests.cpp StretchedSongTests.cpp)
 target_link_libraries(session_tests PRIVATE contract room mix deejai_media audio deejai_project_saver deejai_tracktion
     Catch2::Catch2WithMain)
+target_include_directories(session_tests PRIVATE "${PROJECT_SOURCE_DIR}/media/tests")
+target_compile_definitions(session_tests PRIVATE DEEJAI_FALSE_SEPARATOR="$<TARGET_FILE:false_separator>")
+add_dependencies(session_tests false_separator)
 add_test(NAME session.acceptance COMMAND session_tests "[session]")
 set_tests_properties(session.acceptance PROPERTIES TIMEOUT 90)
 add_test(NAME session.prepared COMMAND session_tests "[prepared]")
@@ -49,8 +52,9 @@ add_test(NAME session.openVersion COMMAND session_tests "[version]")
 add_test(NAME session.rhythm COMMAND session_tests "[rhythm]")
 add_test(NAME session.gaveWay COMMAND session_tests "[gaveWay]")
 add_test(NAME session.reopened COMMAND session_tests "[reopened]")
+add_test(NAME session.stems COMMAND session_tests "[stems]")
 set_tests_properties(session.save session.backup session.close session.longPath session.open session.openVersion
-    session.reopened
+    session.reopened session.stems
     PROPERTIES TIMEOUT 120)
 # They render whole mixes, which takes long in Debug.
 set_tests_properties(session.rhythm session.gaveWay PROPERTIES TIMEOUT 300)

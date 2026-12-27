@@ -12,7 +12,7 @@ Desenho da [#456](https://github.com/rmtanaka2308/deejAi/issues/456) (etapa 1) e
 
 **Fora desta versão:** um botão que instala a IA sozinho. O app passaria a baixar e executar um programa de outra empresa e responderia pelas falhas.
 
-O dono do projeto aprovou o visual do chat ao lado em 27/12/2026. O do seletor de modelo **ainda espera a aprovação**.
+O dono do projeto aprovou o visual do chat ao lado e o do seletor de modelo em 27/12/2026.
 
 ## Configurações
 
@@ -72,6 +72,10 @@ O botão fica na linha de baixo do campo de escrever, com o nome do modelo e o e
 
 Escolher um modelo passa o foco para o esforço e a lista continua aberta, até Esc ou um clique fora. Outro modelo da mesma IA vale do próximo pedido em diante e mantém a conversa. Outra IA começa uma conversa nova, avisada antes. Com isso, a escolha de agente sai da barra "Configurar" do chat, que fica só com "Mudanças", e "Trocar de agente" abre esta lista.
 
+**Voltar ao padrão:** escolher de novo o esforço marcado desmarca, e a dica dele diz isso. Um modelo novo começa no esforço padrão dele, porque os níveis mudam de um modelo para outro.
+
+**Espera da troca:** o programa tem 30 segundos para confirmar o modelo e o esforço, porque a versão mínima levou 7,5 segundos na primeira troca depois de abrir. Enquanto isso, o pedido aparece em andamento e "Parar" responde.
+
 **Teclado:** a lista abre na busca. ↑ e ↓ andam, Enter escolhe, ← com a busca vazia vai às IAs, → vai ao esforço, Tab dá a volta nas três partes, Esc fecha e devolve o foco ao botão.
 
 **O que ficou de fora do T3 Code:** favoritos, atalhos numerados, velocidade, permissões e "adicionar agente". Com duas IAs e poucos modelos, ocupariam espaço sem ajudar.
@@ -115,7 +119,7 @@ Em 27/12/2026, perguntei aos programas instalados (Claude Code 2.1.358 e Codex 0
 
 **Exceção ao tamanho escolhido:** embaixo, o aviso de músicas que já começaram pode ocupar mais altura, para os botões ficarem à vista.
 
-**Nome da IA:** com menos de 440 px de largura, o nome sai do alto do chat, onde não cabe com os botões. Continua em “Configurar”.
+**Nome da IA:** com menos de 440 px de largura, o nome sai do alto do chat, onde não cabe com os botões. Continua na lista de modelos.
 
 **Só na Sala.** O [README](README.md) proíbe painel fixo ao lado da linha do tempo do Estúdio. Lá, o chat continua embaixo.
 

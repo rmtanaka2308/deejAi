@@ -104,6 +104,15 @@ WavOpenStatus WavReader::parseHeader(std::string &errorMessage)
     return WavOpenStatus::Corrupted;
 }
 
+bool WavReader::skipFrames(std::int64_t frameCount, std::string &errorMessage)
+{
+    const auto frames = std::clamp<std::int64_t>(frameCount, 0, remaining_);
+    if (!skip(static_cast<std::uint64_t>(frames) * static_cast<std::uint64_t>(channels_) * sizeof(float), errorMessage))
+        return false;
+    remaining_ -= frames;
+    return true;
+}
+
 bool WavReader::readInterleaved(float *destination, std::size_t frameCount, std::string &errorMessage)
 {
     std::size_t wanted = frameCount * static_cast<std::size_t>(channels_);
