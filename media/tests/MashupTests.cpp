@@ -425,8 +425,9 @@ TEST_CASE("The voice gets the loudness of the base and the sum stays within full
         CHECK(gain < 0.9);
     else
         CHECK(std::abs(gain - 1) < 1e-4);
-    // Two steps of 16 bits: one from the vocals of the cache and one for the arithmetic. Only with a mono voice, because
-    // the stretcher gives back the two sides of a stereo one with a difference that nobody hears, but counts here.
+    // Two steps of 16 bits: one from the vocals of the cache and one for the arithmetic. Only with a mono voice,
+    // because the stretcher gives back the two sides of a stereo one with a difference that nobody hears, but counts
+    // here.
     if (voiceChannels == 1)
         CHECK(worst < 2.0 / 32768);
 }
