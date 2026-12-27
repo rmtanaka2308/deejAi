@@ -18,6 +18,14 @@ bool changesOneOf(const std::vector<Id> &songs, const Command &command)
     return (move != nullptr && std::ranges::find(songs, move->entryId) != songs.end()) ||
            (removal != nullptr && std::ranges::find(songs, removal->entryId) != songs.end());
 }
+
+// Only the app draws a place that is not fixed. Nobody asked for it, so it is never in the way of another one, and the
+// fit draws it again for the queue of now.
+bool isDrawn(const Command &command)
+{
+    const auto *move = std::get_if<MoveInQueueCommand>(&command);
+    return move != nullptr && !move->fixed;
+}
 } // namespace
 
 DraftSession::DraftSession(CommandBus &bus, Assembly assemble, Fit fit)
@@ -91,6 +99,7 @@ std::variant<std::vector<DraftConflict>, CommandError> DraftSession::conflictsOf
 {
     const auto &draft = *request.draft;
     const auto queue = draft.snapshot().queue;
+    std::erase_if(commands, isDrawn);
     for (const auto &song : played)
         if (std::ranges::find(queue, song, &QueueEntry::id) != queue.end())
             commands.push_back(MoveInQueueCommand{song, std::nullopt});
@@ -125,10 +134,11 @@ DraftSession::Rehearsal DraftSession::rehearse(const Request &request, const std
         return {{ofPlaying.empty() ? Outcome::NothingChanged : Outcome::Conflict, std::move(ofPlaying), {}}};
     auto fit = fit_ ? fit_(commands, current) : DraftFit{commands};
     auto wanted = draft.snapshot();
-    if (!fit.started.empty())
+    if (!fit.started.empty() || std::ranges::any_of(commands, isDrawn))
     {
         // What the AI wanted without these songs, or leaving them alone would look like a conflict.
-        std::erase_if(commands, [&](const Command &command) { return changesOneOf(fit.started, command); });
+        std::erase_if(commands,
+                      [&](const Command &command) { return isDrawn(command) || changesOneOf(fit.started, command); });
         auto rest = Draft::open(draft.origin(), draft.originRevision());
         if (!rest)
             return {{Outcome::Refused, {}, std::move(rest.error)}};
@@ -139,7 +149,9 @@ DraftSession::Rehearsal DraftSession::rehearse(const Request &request, const std
         wanted = rest.draft->snapshot();
     }
     commands = std::move(fit.commands);
-    auto conflicts = findDraftConflicts(draft.origin(), current, wanted, commands, fit.held);
+    auto asked = commands;
+    std::erase_if(asked, isDrawn);
+    auto conflicts = findDraftConflicts(draft.origin(), current, wanted, asked, fit.held);
     if (!fit.started.empty())
         return {{Outcome::Conflict, std::move(conflicts), {}, std::move(fit.started), std::move(commands)}};
     std::ranges::copy_if(ofPlaying, std::back_inserter(conflicts), [&](const DraftConflict &other) {

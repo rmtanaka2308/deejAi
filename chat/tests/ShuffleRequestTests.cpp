@@ -303,3 +303,84 @@ TEST_CASE_METHOD(Shuffling, "The AI turns shuffle off, and the automatic order c
     CHECK(next() == drawn);
     checkFree();
 }
+
+TEST_CASE_METHOD(Shuffling, "A draw of the AI leaves the next song and the open editor alone, also when it enters late",
+                 "[shuffle_request]")
+{
+    // Before the draw, or while the person reads the proposal.
+    const bool isLate = GENERATE(false, true);
+    const bool isEditor = GENERATE(false, true);
+    CAPTURE(isLate, isEditor);
+    beat = std::make_shared<media::AudioAnalysis>(mix::test::music(a, 120));
+    room.update();
+    const auto before = next();
+    const auto happen = [&] {
+        if (isEditor)
+        {
+            const auto error = room.editTransition(c);
+            INFO((error ? error->message : ""));
+            REQUIRE_FALSE(error);
+        }
+        else
+            playhead.now.sample = room.state().playback->changeSample - 20 * rate;
+        room.update();
+    };
+    if (!isLate)
+        happen();
+    begin();
+    const auto drawn = nextIn(call("set_shuffle", {{"on", true}}));
+    CHECK(drawn != before);
+    finish();
+    if (isLate)
+        happen();
+    accept();
+    REQUIRE(turn().state == State::Done);
+    const auto now = next();
+    CHECK(now != before);
+    CHECK(now.front() == b);
+    if (isEditor)
+    {
+        CHECK(now[1] == c);
+        CHECK(room.state().editor);
+    }
+    // The others are in the order that the AI saw.
+    const auto rest = [&](Ids ids) { return without(isEditor ? without(std::move(ids), c) : std::move(ids), b); };
+    CHECK(rest(now) == rest(drawn));
+}
+
+TEST_CASE_METHOD(Shuffling,
+                 "A song that the AI and the person moved is still a conflict when the request also shuffles",
+                 "[shuffle_request]")
+{
+    begin();
+    use("move_in_queue", d);
+    call("set_shuffle", {{"on", true}});
+    finish();
+    REQUIRE_FALSE(room.move(d, next().back()));
+    const auto theirs = bus.snapshot();
+    client.tick();
+    CHECK(turn().state == State::Conflict);
+    CHECK(bus.snapshot() == theirs);
+    checkFree();
+}
+
+TEST_CASE_METHOD(Shuffling,
+                 "The AI draws again by turning shuffle off and on, and the person reads that the order changed",
+                 "[shuffle_request]")
+{
+    REQUIRE_FALSE(room.setShuffle(true));
+    const auto before = next();
+    begin();
+    call("set_shuffle", {{"on", false}});
+    const auto drawn = nextIn(call("set_shuffle", {{"on", true}}));
+    CHECK(drawn != before);
+    finish();
+    CHECK(turn().changes == Changes{{.what = "A ordem da fila mudou"}});
+    accept();
+    REQUIRE(turn().state == State::Done);
+    CHECK(isOn());
+    CHECK(next() == drawn);
+    REQUIRE_FALSE(client.undo(turn().id));
+    CHECK(isOn());
+    CHECK(next() == before);
+}

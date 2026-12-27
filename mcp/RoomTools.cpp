@@ -167,6 +167,7 @@ struct RoomTools::Impl
         }
         queue["played"] = std::move(played);
         queue["next"] = std::move(next);
+        queue["shuffle"] = project.queueShuffle;
         return queue;
     }
 
@@ -212,6 +213,18 @@ struct RoomTools::Impl
         auto queue = queueOf(draft);
         queue["songId"] = *song;
         return answer(queue);
+    }
+
+    ToolResult setShuffle(Draft &draft, bool on)
+    {
+        const auto commands = services.room.shuffleDraft(draft.snapshot(), on);
+        if (!commands.empty())
+        {
+            if (!draft.executeGroup(on ? "Ligar o aleatório" : "Desligar o aleatório", commands).ok)
+                return refusal(kNotNow);
+            keep({});
+        }
+        return answer(queueOf(draft));
     }
 
     ToolResult undo(Draft &draft)
@@ -322,7 +335,7 @@ std::vector<Tool> RoomTools::tools()
         "The queue of the Sala as this request leaves it: `played`, `current` (the song that plays, or that plays "
         "first; absent without one) and `next`, in order. The `id` of a song is of its place in the queue, and "
         "`mediaId` of the file, which can be there twice. A song that is not `ready` is still being read, or could not "
-        "be. `blocked` says why it cannot be moved or removed.",
+        "be. `blocked` says why it cannot be moved or removed. `shuffle` says whether the order is a drawn one.",
         nothing, [impl](Draft &draft, const Json &) { return answer(impl->queueOf(draft)); }));
     tools.push_back(
         impl->tool("list_media",
@@ -369,6 +382,14 @@ std::vector<Tool> RoomTools::tools()
             return impl->edit(draft, "Tirar da fila",
                               room::removeSong(draft.snapshot().queue, impl->services.room.held(), song), song);
         }));
+    tools.push_back(impl->tool(
+        "set_shuffle",
+        "Turns shuffle on or off. On, it draws a new order at once for the songs to come, but not for the ones that "
+        "someone put in their place, and the songs that the person adds later take drawn places. Off, the app goes "
+        "back to choosing the order by itself, after the request ends. Without a change, it draws nothing." +
+            queue,
+        inputOf("RoomSetShuffle"),
+        [impl](Draft &draft, const Json &arguments) { return impl->setShuffle(draft, arguments["on"].boolean()); }));
     tools.push_back(impl->tool("undo",
                                "Takes back the last change that this request made to the queue. It never reaches what "
                                "was there before the request." +

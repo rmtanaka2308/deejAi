@@ -125,7 +125,7 @@
 .room .shuffle { transition: color var(--motion-fast), border-color var(--motion-fast); }
 .room .shuffle[aria-pressed="true"] { color: var(--action); border-color: var(--action); }
 .room .controls .shuffle svg { width: calc(var(--space-lg) + var(--space-xs)); fill: none; }
-.room .shuffle .dot { background: var(--action); animation: appear var(--motion-fast); }
+.room .shuffle .dot { top: calc(-1 * var(--space-xs)); right: calc(-1 * var(--space-xs)); background: var(--action); animation: appear var(--motion-fast); }
 .room .round { grid-column: 2; display: grid; place-items: center; width: calc(2.5 * var(--space-xl)); height: calc(2.5 * var(--space-xl)); padding: 0; border-radius: 50%; }
 .room .round:hover { border-color: var(--text-primary); }
 .room .progress { grid-area: progress; display: flex; align-items: center; gap: var(--space-md); }

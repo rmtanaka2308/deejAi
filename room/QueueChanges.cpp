@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cstddef>
 #include <optional>
+#include <utility>
 #include <variant>
 
 namespace deejai::room
@@ -20,12 +21,13 @@ std::vector<QueueEntry> toCome(const ProjectSnapshot &project, const Held &held)
     return queue;
 }
 
-// The song that a command of QueueEdits moves, takes out or adds. Null for the ones that only link its file.
+// The song that a command of QueueEdits moves, takes out or adds. Null for the ones that only link its file
+// or take a drawn place.
 const Id *songOf(const Command &command)
 {
     if (const auto *added = std::get_if<AddToQueueCommand>(&command))
         return &added->id;
-    if (const auto *moved = std::get_if<MoveInQueueCommand>(&command))
+    if (const auto *moved = std::get_if<MoveInQueueCommand>(&command); moved && moved->fixed)
         return &moved->entryId;
     if (const auto *removed = std::get_if<RemoveFromQueueCommand>(&command))
         return &removed->entryId;
@@ -61,8 +63,19 @@ std::vector<chat::Change> queueChanges(const ProjectSnapshot &before, const Proj
     };
     std::vector<chat::Change> changes;
     std::vector<Id> told;
+    bool isModeTold = false;
     for (const auto &command : commands)
     {
+        // One line for the mode, and none for each song that it draws.
+        if (std::holds_alternative<SetQueueShuffleCommand>(command) && !std::exchange(isModeTold, true))
+        {
+            const auto name = [](bool on) { return std::string(on ? "ligado" : "desligado"); };
+            if (before.queueShuffle != after.queueShuffle)
+                changes.push_back({"Aleatório", name(before.queueShuffle), name(after.queueShuffle)});
+            // Turned off and on again.
+            else if (after.queueShuffle)
+                changes.push_back({.what = "A ordem da fila mudou"});
+        }
         const auto *song = songOf(command);
         if (!song || std::ranges::find(told, *song) != told.end())
             continue;

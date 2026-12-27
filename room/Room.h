@@ -125,6 +125,9 @@ class Room final : public Control
 
     // For the tools of the AI: what they cannot touch in the queue of a draft.
     Held held() const;
+    // What setShuffle() would do to the queue of a draft, by the same rules. The draw enters the draft, so the AI sees
+    // the order that will enter the project.
+    std::vector<Command> shuffleDraft(const ProjectSnapshot &draft, bool on);
     // For DraftSession::Assembly: a request that only has commands of QueueEdits, and all that enters with it so that
     // the mix follows the queue. It looks at the playback again, because a song may have started during the request.
     // One change that no longer fits refuses the whole request.

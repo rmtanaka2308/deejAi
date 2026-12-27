@@ -1,7 +1,11 @@
 #include "QueueEdits.h"
 
+#include "AutoOrder.h"
+#include "ShuffleOrder.h"
+
 #include <algorithm>
 #include <iterator>
+#include <utility>
 
 namespace deejai::room
 {
@@ -41,6 +45,62 @@ bool isMoved(const QueueEntry &then, const std::vector<QueueEntry> &history, con
         });
     };
     return place(history, shown) != place(shown, history);
+}
+
+// How many songs of the queue, from the first, the playback holds.
+std::size_t heldFront(const std::vector<QueueEntry> &queue, const Held &held)
+{
+    std::size_t front = 0;
+    for (const auto &song : held.songs)
+        if (const auto place = find(queue, song.id); place != queue.end())
+            front = std::max(front, std::size_t(place - queue.begin()) + 1);
+    return front;
+}
+std::vector<QueueEntry> withUndrawnFixed(std::vector<QueueEntry> queue, const Held &held)
+{
+    for (auto &entry : queue)
+        entry.fixed = entry.fixed || std::ranges::find(held.undrawn, entry.id) != held.undrawn.end();
+    return queue;
+}
+// The places that a draw may change.
+std::vector<std::size_t> drawnPlaces(const std::vector<QueueEntry> &queue, const Held &held)
+{
+    const auto shown = withUndrawnFixed(queue, held);
+    std::vector<std::size_t> places;
+    for (auto i = heldFront(queue, held); i < queue.size(); ++i)
+        if (!staysInPlace(shown, i))
+            places.push_back(i);
+    return places;
+}
+// What leads to `queue`, which only differs in these places. From the start, each song goes right after the one before
+// it, so the others end in their places without being moved.
+void addDraw(std::vector<Command> &commands, const std::vector<QueueEntry> &queue,
+             const std::vector<std::size_t> &places)
+{
+    for (const auto i : places)
+        commands.push_back(
+            MoveInQueueCommand{queue[i].id, i > 0 ? std::optional(queue[i - 1].id) : std::nullopt, false});
+}
+
+// What a command of these edits does to the queue.
+void follow(std::vector<QueueEntry> &queue, const Command &command)
+{
+    const auto place = [&](const Id &id) { return std::ranges::find(queue, id, &QueueEntry::id); };
+    if (const auto *added = std::get_if<AddToQueueCommand>(&command))
+        queue.push_back({added->id, added->fileName});
+    else if (const auto *removed = std::get_if<RemoveFromQueueCommand>(&command))
+        std::erase_if(queue, [&](const QueueEntry &entry) { return entry.id == removed->entryId; });
+    else if (const auto *moved = std::get_if<MoveInQueueCommand>(&command))
+    {
+        const auto from = place(moved->entryId);
+        // The command will be refused, and the conflicts say why.
+        if (from == queue.end() || (moved->afterId && place(*moved->afterId) == queue.end()))
+            return;
+        auto entry = std::move(*from);
+        entry.fixed = moved->fixed;
+        queue.erase(from);
+        queue.insert(moved->afterId ? place(*moved->afterId) + 1 : queue.begin(), std::move(entry));
+    }
 }
 } // namespace
 
@@ -142,6 +202,17 @@ QueueEdit removeSong(const std::vector<QueueEntry> &queue, const Held &held, con
     return std::vector<Command>{RemoveFromQueueCommand{song}};
 }
 
+std::vector<Command> switchShuffle(const ProjectSnapshot &project, const Held &held, bool on, std::uint64_t seed)
+{
+    if (project.queueShuffle == on)
+        return {};
+    std::vector<Command> commands{SetQueueShuffleCommand{on}};
+    if (on)
+        addDraw(commands, shuffleOrder(withUndrawnFixed(project.queue, held), heldFront(project.queue, held), seed),
+                drawnPlaces(project.queue, held));
+    return commands;
+}
+
 DraftFit refit(const std::vector<Command> &commands, const ProjectSnapshot &current, const Held &held)
 {
     DraftFit fit;
@@ -173,9 +244,41 @@ DraftFit refit(const std::vector<Command> &commands, const ProjectSnapshot &curr
                 return addition && addition->id == removal->entryId;
             }))
             gone.push_back(removal->entryId);
+    auto queue = current.queue;
+    bool isOn = current.queueShuffle, isDrawing = true;
+    std::vector<Id> drawn;
+    const auto enter = [&](Command command) {
+        follow(queue, command);
+        fit.commands.push_back(std::move(command));
+    };
+    const auto enterDraw = [&] {
+        auto places = drawnPlaces(queue, held);
+        std::erase_if(places, [&](std::size_t i) { return std::ranges::find(drawn, queue[i].id) == drawn.end(); });
+        std::vector<QueueEntry> songs;
+        for (const auto &song : std::exchange(drawn, {}))
+            if (std::ranges::any_of(places, [&](std::size_t i) { return queue[i].id == song; }))
+                songs.push_back(*find(queue, song));
+        for (std::size_t i = 0; i < places.size(); ++i)
+            queue[places[i]] = std::move(songs[i]);
+        addDraw(fit.commands, queue, places);
+    };
     for (auto command : commands)
     {
         auto *move = std::get_if<MoveInQueueCommand>(&command);
+        if (move && !move->fixed)
+        {
+            if (isDrawing)
+                drawn.push_back(move->entryId);
+            continue;
+        }
+        enterDraw();
+        if (const auto *mode = std::get_if<SetQueueShuffleCommand>(&command))
+        {
+            // The person may have done the same, and then the order that they hear stays.
+            isDrawing = std::exchange(isOn, mode->enabled) != mode->enabled;
+            if (!isDrawing)
+                continue;
+        }
         const auto *removal = std::get_if<RemoveFromQueueCommand>(&command);
         if (move || removal)
         {
@@ -206,8 +309,9 @@ DraftFit refit(const std::vector<Command> &commands, const ProjectSnapshot &curr
                      before != pulled.end())
                 pulled.insert(before + 1, Pulled{move->entryId, before->place});
         }
-        fit.commands.push_back(std::move(command));
+        enter(std::move(command));
     }
+    enterDraw();
     std::ranges::copy_if(fit.held, std::back_inserter(fit.started),
                          [&](const Id &song) { return std::ranges::find(asked, song) != asked.end(); });
     return fit;
