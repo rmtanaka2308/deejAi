@@ -22,6 +22,8 @@ inline constexpr std::size_t kMaxQueued = 100;
 
 inline constexpr auto kChangeIsNear = "A troca para esta música já vai começar.";
 inline constexpr auto kAlreadyPlayed = "Esta música já começou a tocar.";
+inline constexpr auto kNotOverYet = "Só dá para colocar de novo na fila uma música que já terminou de tocar.";
+inline constexpr auto kAlreadyBack = "Esta música já voltou para a fila.";
 inline constexpr auto kNotInQueue = "Esta música não está mais na fila.";
 inline constexpr auto kNotInProject = "Esta música não está no projeto.";
 
@@ -38,6 +40,8 @@ struct Held
     std::vector<Song> songs;
     // How many of them already started. The last of these is the one that is heard.
     std::size_t started = 0;
+    // How many of these are no longer heard. During a change, the one that leaves still is.
+    std::size_t over = 0;
     // Others that a draw leaves in their place, although the person and the AI may move them: the next one, close to
     // its change, and the two of the open editor.
     std::vector<Id> undrawn{};
@@ -45,6 +49,9 @@ struct Held
     // Null for a song that may change.
     const std::string *whyNot(const Id &song) const;
 };
+// The entries that already played and that the list of these no longer shows, because they went back to the queue as
+// new ones (ADR 0014). One that is heard again, or that will be, shows like any other.
+std::vector<Id> hiddenEntries(const std::vector<QueueEntry> &queue, const Held &held);
 // How many songs of the queue did not start yet.
 std::size_t songsToCome(const std::vector<QueueEntry> &queue, const Held &held);
 
@@ -57,6 +64,10 @@ using QueueEdit = std::variant<std::vector<Command>, CommandError>;
 
 // A song that the project already has, right after another one or at the end.
 QueueEdit putSong(const ProjectSnapshot &project, const Held &held, const Id &mediaId,
+                  const std::optional<Id> &after = std::nullopt);
+// A song that is over goes back to the queue as a new entry, which replaces the old one (ADR 0014). Right after another
+// one, and then the place is of the person, or at the end.
+QueueEdit putBack(const ProjectSnapshot &project, const Held &held, const Id &song,
                   const std::optional<Id> &after = std::nullopt);
 // Without `after`, or with one that already played, the song becomes the next one.
 QueueEdit moveSong(const std::vector<QueueEntry> &queue, const Held &held, const Id &song,

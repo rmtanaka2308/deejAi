@@ -162,6 +162,9 @@ void App::initialise(const juce::String &)
                 [this](auto done) { chooseProjectToOpen(std::move(done)); },
                 [this](auto change, auto then) { replaceProject(std::move(change), std::move(then)); }});
         saver->checkRecovery(projectDirectory().parent_path(), legacyProjectsRoot());
+        if (playback != nullptr)
+            if (const auto missing = playback->missingMedia())
+                saver->setEngineMissing(*missing);
     }
     if (sessionFolder != nullptr)
         sessionFolder->startCleanup();
@@ -511,6 +514,13 @@ void App::startPlayback()
                 return file != nullptr ? std::optional(StretchedFile{file->path, file}) : std::nullopt;
             });
         preferences->applyVolumeTo([this](double volumeDb, bool muted) { playback->setVolume(volumeDb, muted); });
+        const auto syncMissing = [this] {
+            if (saver != nullptr && playback != nullptr)
+                if (const auto missing = playback->missingMedia())
+                    saver->setEngineMissing(*missing);
+        };
+        playback->setOnMissingMediaChanged(syncMissing);
+        syncMissing();
     }
     catch (const std::exception &e)
     {

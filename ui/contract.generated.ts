@@ -1632,7 +1632,7 @@ export type RoomProject = {
   asking?: true
   /** Why the automatic copies fail now and what to do, in Portuguese for the person. Absent while they work. */
   copyProblem?: string
-  /** Names of the songs whose file was not there, or could not be read, when the project opened. Absent when all were fine, and after `dismissMissingSongs`. */
+  /** Names of the songs whose file is missing or cannot be read, either when the project opened or while it is open. Absent when all are fine, and after `dismissMissingSongs` until another song loses its file or one returns and disappears again. */
   missing?: Array<string>
   /** Present when `missing` has every song of the project. */
   allMissing?: true
