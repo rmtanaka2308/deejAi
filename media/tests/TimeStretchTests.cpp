@@ -644,6 +644,88 @@ TEST_CASE("A tone moves by the semitones asked, at any speed", "[stretchPitch]")
     }
 }
 
+TEST_CASE("Treble keeps its level when the pitch changes, and what passes the limit of the rate disappears",
+          "[stretchPitch]")
+{
+    const auto rate = GENERATE(44100, 48000);
+    const auto semitones = GENERATE(-2, 2);
+    CAPTURE(rate, semitones);
+    const std::int64_t frames = std::int64_t{4} * rate;
+    const std::int64_t edge = rate / 5;
+    ScopedTempDir tmp("stretch_pitch_treble");
+    const auto transpose = [&](double hz) {
+        const auto source = tmp.path() / (std::to_string(hz) + ".wav");
+        const auto output = tmp.path() / (std::to_string(hz) + "_out.wav");
+        writeSong(source, rate, 1, frames, [&](std::int64_t first, std::vector<float> &block) {
+            for (std::size_t i = 0; i < block.size(); ++i)
+                block[i] = static_cast<float>(
+                    0.5 * std::sin(tau * hz * static_cast<double>(first + static_cast<std::int64_t>(i)) / rate));
+        });
+        REQUIRE(stretchWav(stretchOptions(source, output, 1.0, rate, semitones)).ok());
+        return readWavWithJuce(output).interleaved;
+    };
+
+    // The same limits as for the bass and the voice above.
+    const auto treble = transpose(12000);
+    const double cents = 1200 * std::log2(estimateDominantFrequencyHz(treble, 1, 0, rate, edge, frames - 2 * edge) /
+                                          (12000 * pitchFactor(semitones)));
+    const double level = measureRmsAmplitude(treble, 1, 0, edge, frames - 2 * edge) / (0.5 / std::numbers::sqrt2);
+    CAPTURE(cents, level);
+    CHECK(std::abs(cents) < 2);
+    CHECK(level > 0.95);
+    CHECK(level < 1.05);
+
+    if (semitones < 0)
+        return;
+    // Moved up, these tones pass half the rate, where no file can hold them. Without a filter they would fold back as
+    // another note at full level, down to 19.4 kHz at a rate of 44100. The first one is 1% past the limit, where the
+    // filter has only just closed. Nothing else is in the file, so the peak is all that came back: 60 dB below the
+    // tone, the same limit as for the leak between left and right, is quieter than the noise of a CD player in a room.
+    for (const double hz : {0.505 * rate / pitchFactor(semitones), 0.4875 * rate})
+    {
+        const double back = measurePeakAmplitude(transpose(hz), 1, 0, edge, frames - 2 * edge);
+        CAPTURE(hz, back);
+        CHECK(back < 0.0005);
+    }
+}
+
+TEST_CASE("A song moved in pitch starts and ends at full volume, without a click", "[stretchPitch]")
+{
+    const auto semitones = GENERATE(-2, 2);
+    const auto ratio = GENERATE(1.0, 127.3 / 120);
+    CAPTURE(semitones, ratio);
+    constexpr int rate = 48000;
+    constexpr double hz = 440;
+    ScopedTempDir tmp("stretch_pitch_edges");
+    writeSamples(tmp.path() / "in.wav", rate, 1, generateSine(rate, 1, 3 * rate, hz));
+    REQUIRE(stretchWav(stretchOptions(tmp.path() / "in.wav", tmp.path() / "out.wav", ratio, rate, semitones)).ok());
+    const auto wav = readWavWithJuce(tmp.path() / "out.wav");
+    REQUIRE(wav.numFrames == std::llround(3 * rate / ratio));
+
+    const auto at = [&](std::int64_t frame) {
+        return static_cast<double>(wav.interleaved[static_cast<std::size_t>(frame)]);
+    };
+    const double full = measureRmsAmplitude(wav.interleaved, 1, 0, rate, rate);
+    const double twoCos = 2 * std::cos(tau * hz * pitchFactor(semitones) / rate);
+    // The same limits as when only the speed changes: 3 ms of silence in a window of 10 ms fail.
+    const std::int64_t window = rate / 100;
+    for (std::int64_t from = 0; from < rate / 10; from += window)
+    {
+        const double start = measureRmsAmplitude(wav.interleaved, 1, 0, from, window) / full;
+        const double end = measureRmsAmplitude(wav.interleaved, 1, 0, wav.numFrames - from - window, window) / full;
+        CAPTURE(from, start, end);
+        CHECK(std::min(start, end) > 0.85);
+        CHECK(std::max(start, end) < 1.5);
+    }
+    // Three neighbours of a clean sine cancel out, so what is left is a click. The cut of the source itself reaches a
+    // little further than the limit of 0.01 used in the middle of a song.
+    double click = 0;
+    for (std::int64_t frame = 1; frame + 1 < wav.numFrames; ++frame)
+        click = std::max(click, std::abs(at(frame + 1) - twoCos * at(frame) + at(frame - 1)));
+    CAPTURE(click);
+    CHECK(click < 0.02);
+}
+
 TEST_CASE("Beats stay within 1 ms and the length is exact when the pitch changes", "[stretchPitch]")
 {
     const auto semitones = GENERATE(-2, -1, 1, 2);
