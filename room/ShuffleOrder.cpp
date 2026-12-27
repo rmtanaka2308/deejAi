@@ -133,4 +133,17 @@ std::vector<QueueEntry> insertShuffled(Queue queue, std::size_t keep, const Queu
         std::swap(queue[free[i]], queue[free[i + 1]]);
     return queue;
 }
+
+std::vector<QueueEntry> withoutInserted(Queue queue, std::size_t keep, const Id &song)
+{
+    const auto free = freePlaces(queue, keep);
+    auto place = std::size_t(std::ranges::find(queue, song, &QueueEntry::id) - queue.begin());
+    // One that is not free was put there by the person, and the others only close the gap.
+    if (std::ranges::binary_search(free, place))
+        for (const auto i : free)
+            if (i > place)
+                std::swap(queue[std::exchange(place, i)], queue[i]);
+    std::erase_if(queue, [&](const QueueEntry &entry) { return entry.id == song; });
+    return queue;
+}
 } // namespace deejai::room

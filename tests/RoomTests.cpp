@@ -225,6 +225,7 @@ struct Sala
         room::Ordering ordering;
         if (ordersQueue)
             ordering.inBackground = [this](std::function<void()> work) { calculations.push_back(std::move(work)); };
+        ordering.randomSeed = 42;
         room = std::make_unique<room::Room>(
             bus, *jobs, *playback, songs, [this] { ++changes; }, [this] { ++steps; },
             room::Rhythm{[this](const Id &mediaId) -> std::shared_ptr<const media::AudioAnalysis> {
@@ -4022,14 +4023,146 @@ TEST_CASE("The queue of the project becomes the question that mix/ answers", "[r
     CHECK(room::queueToOrder(queue, 3, 1, {}, traitsOf).seen == 0);
 }
 
-TEST_CASE("Storing the shuffle setting alone leaves automatic ordering active", "[room][arrange]")
+TEST_CASE("While shuffle is on, the app does not choose the order of the songs that arrive", "[room][arrange]")
 {
     Sala sala(false, true);
+    // As a command of the AI does it, without the Sala.
     REQUIRE(sala.bus.execute(SetQueueShuffleCommand{true}).ok);
     sala.add(exampleSongs(sala), 10);
-    REQUIRE(sala.settled() == exampleOrder);
-    CHECK(sala.bus.snapshot().queueShuffle);
-    CHECK(sala.room->state().automaticOrder);
+    const auto drawn = sala.order();
+    CHECK(drawn != exampleArrival);
+    CHECK(drawn != exampleOrder);
+    CHECK(sala.settled() == drawn);
+    CHECK(sala.calculations.empty());
+    CHECK_FALSE(sala.room->state().automaticOrder);
+}
+
+TEST_CASE("With shuffle on, a file that does not open leaves nothing behind in the queue nor in the undo",
+          "[room][shuffledBroken]")
+{
+    Sala sala(false, true);
+    sala.add({sala.music("a", 120, "8A", -12, longSong)}, 1);
+    sala.play();
+    sala.add(
+        {sala.music("b", 121), sala.music("c", 122), sala.music("d", 123), sala.music("e", 124), sala.music("f", 125)},
+        6);
+    // The free songs around it change places with it when a new one comes in.
+    REQUIRE_FALSE(sala.room->move(sala.bus.snapshot().queue[1].id, sala.bus.snapshot().queue[4].id));
+    const auto before = sala.settled();
+    REQUIRE_FALSE(sala.room->setShuffle(true));
+    const auto drawn = sala.settled();
+    REQUIRE(drawn != before);
+
+    const auto broken = sala.folder.getChildFile("broken.mp3");
+    REQUIRE(broken.replaceWithText("not audio"));
+    // Several, because a place at the end would prove nothing.
+    for (std::size_t i = 1; i <= 4; ++i)
+    {
+        sala.room->add({broken.getFullPathName().toStdString()});
+        REQUIRE(sala.waitUntil([&] { return sala.room->state().notices.size() == i; }));
+        CHECK(sala.settled() == drawn);
+    }
+    CHECK(sala.room->state().notices.front().text.starts_with(
+        "Retiramos broken.mp3 da fila porque o arquivo não abriu."));
+
+    // The first undo is already the one of the shuffle.
+    REQUIRE(sala.undo().ok);
+    CHECK(sala.settled() == before);
+    CHECK_FALSE(sala.bus.snapshot().queueShuffle);
+}
+
+TEST_CASE("Undoing a song that came right after a file that did not open brings back the drawn order at once",
+          "[room][shuffledBroken]")
+{
+    Sala sala(false, true);
+    sala.add({sala.music("a", 120, "8A", -12, longSong)}, 1);
+    sala.play();
+    sala.add(
+        {sala.music("b", 121), sala.music("c", 122), sala.music("d", 123), sala.music("e", 124), sala.music("f", 125)},
+        6);
+    REQUIRE_FALSE(sala.room->move(sala.bus.snapshot().queue[1].id, sala.bus.snapshot().queue[4].id));
+    sala.settle();
+    REQUIRE_FALSE(sala.room->setShuffle(true));
+    const auto drawn = sala.settled();
+    const auto broken = sala.folder.getChildFile("broken.mp3");
+    REQUIRE(broken.replaceWithText("not audio"));
+    const auto good = sala.music("good", 122);
+    // Several, because the file only pushes the others when its place is before the fixed song.
+    for (std::size_t i = 1; i <= 4; ++i)
+    {
+        INFO("time " << i);
+        // The good one goes to its place while the other is still in the queue.
+        sala.hold = true;
+        sala.room->add({broken.getFullPathName().toStdString(), good});
+        REQUIRE(sala.bus.snapshot().queue.size() == 8);
+        sala.hold = false;
+        REQUIRE(sala.waitUntil([&] {
+            return sala.room->state().notices.size() == i && sala.bus.snapshot().queue.size() == 7 && sala.allReady();
+        }));
+        sala.settle();
+        REQUIRE(sala.undo().ok);
+        CHECK(sala.order() == drawn);
+        CHECK(sala.settled() == drawn);
+    }
+}
+
+TEST_CASE("Shuffle on and off never touches a sample of the song that plays, and the drawn song enters on the beat",
+          "[room][shuffledSound]")
+{
+    Sala sala(false, true);
+    // High enough for the EQ of the change to leave them alone.
+    constexpr double turn = juce::MathConstants<double>::twoPi * 3000 / rate;
+    const auto whole = 0.25f / std::sqrt(2.f), peak = juce::Decibels::decibelsToGain(-12.f);
+    const auto tone = [&](const std::string &name, double bpm, int beats, double pitch) {
+        return sala.tone(name + ".wav", -12, sala.know(name + ".wav", bpm, beats), pitch);
+    };
+    sala.add({tone("a", 120, longSong, 3000)}, 1);
+    sala.play();
+    sala.seek(5);
+    sala.add({tone("b", 121, 48, 4000), tone("c", 122, 48, 4500), tone("d", 123, 48, 5000), tone("e", 124, 48, 5500)},
+             5);
+    const auto before = sala.settled();
+
+    const auto from = sala.playback->status().sample;
+    std::vector<float> heard;
+    const auto listen = [&](double length) {
+        const auto more = record(sala, length);
+        heard.insert(heard.end(), more.begin(), more.end());
+    };
+    listen(0.5);
+    REQUIRE_FALSE(sala.room->setShuffle(true));
+    const auto drawn = sala.order();
+    CHECK(drawn != before);
+    listen(1);
+    REQUIRE(sala.undo().ok);
+    CHECK(sala.order() == before);
+    listen(1);
+    REQUIRE(sala.redo().ok);
+    CHECK(sala.order() == drawn);
+    // The engine finishes the edit after the call.
+    listen(2);
+    REQUIRE(sala.untilChange() > 30);
+    for (std::size_t i = 0; i < heard.size(); ++i)
+        if (const auto wanted = peak * float(std::sin(turn * double(from + std::int64_t(i))));
+            std::abs(heard[i] - wanted) > 0.001f)
+            FAIL("Sample " << i << " is " << heard[i] << " and not " << wanted);
+
+    // The mix follows the drawn order, and the change into the first of them is a whole one.
+    const auto songs = placed(sala);
+    std::string mixed;
+    for (const auto &song : songs)
+        mixed += (mixed.empty() ? "" : " ") + song.name;
+    REQUIRE(mixed == drawn);
+    REQUIRE(songs[0].transition.value().type == TransitionType::BassSwap);
+    REQUIRE(worstBeat(sala, songs[0], songs[1]) < sameBeat);
+    REQUIRE(sala.waitUntil([&] { return sala.stretched(songs[1].clip.mediaId, songs[1].clip.speed); }));
+    sala.seek(seconds(songs[1].start) - 3);
+    float quietest = 1;
+    while (sala.position() < seconds(songs[0].end) + 0.5)
+        quietest = std::min(quietest, sala.hear().getRMSLevel(0, 0, block));
+    CHECK(quietest > whole / 2);
+    CHECK(sala.now() == songs[1].name);
+    CHECK(sala.order() == drawn);
 }
 
 TEST_CASE("Before Play the songs get their order once, when the last analysis ends", "[room][arrange]")
