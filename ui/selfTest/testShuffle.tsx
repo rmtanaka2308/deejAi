@@ -2,7 +2,7 @@
 // testScreen.tsx.
 import { scenes } from '../room/scenes'
 import type { RoomState } from '../room/state'
-import { button, motion, open, openNarrow, pass, soon, type Expect } from './openRoom'
+import { button, motion, open, openIn, pass, soon, type Expect } from './openRoom'
 import { focusOn, press } from './testScreen'
 
 const name = 'Aleatório'
@@ -80,7 +80,7 @@ export async function testShuffle(expect: Expect) {
 
   motion(false)
   for (const state of [off, on]) {
-    const { page, close } = openNarrow(state, 360)
+    const { page, close } = openIn(360, 700, state)
     const when = `in a window of 360 px, turned ${state.shuffle ? 'on' : 'off'}`
     inPlace(expect, page.querySelector('[aria-label="Reprodução"]')!, when)
     const { scrollWidth } = page.documentElement

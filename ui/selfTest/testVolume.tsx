@@ -2,7 +2,7 @@
 import { nativeTransport } from '../commandTransport'
 import { scenes } from '../room/scenes'
 import type { RoomState } from '../room/state'
-import { button, motion, open, openNarrow, pass, soon, withText, type Expect } from './openRoom'
+import { button, motion, open, openIn, pass, soon, withText, type Expect } from './openRoom'
 import { focusOn, press } from './testScreen'
 
 const volumeDb = 60 * Math.log10(0.8)
@@ -78,7 +78,7 @@ export async function testVolume(expect: Expect) {
 }
 
 async function testNarrow(expect: Expect) {
-  const { page, close } = openNarrow(state, 400)
+  const { page, close } = openIn(400, 700, state)
   const player = page.querySelector('[aria-label="Reprodução"]')!, range = slider(player), pause = button(player, 'Pausar')
   const bar = player.querySelector('[role="slider"]'), before = where(pause)
   range?.focus()

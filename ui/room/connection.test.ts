@@ -247,10 +247,11 @@ it('shows the editor that the engine opened, with all that it offers, until the 
   const engine = openEngine(editing(1))
   const page = openPage(engine)
   await pass()
-  const { text } = show(page.state)
+  // The names of the pictures are only heard, and the tip of a type says why it cannot be chosen.
+  const { heard, html } = show(page.state)
   for (const content of ['Transição · subida · 3 s', 'Transição · Maré → Brisa', '2 segundos', '3 segundos',
     'Já não dá tempo para uma troca mais longa.', 'Troca suave não está disponível. As velocidades são distantes, e as batidas brigariam.'])
-    expect(text).toContain(content)
+    expect(heard + html).toContain(content)
   // Another state with the same editor does not draw it again.
   const { editor } = page.state
   engine.emit({ ...editing(2), blocked: { redo: 'Nada para refazer.' } })
