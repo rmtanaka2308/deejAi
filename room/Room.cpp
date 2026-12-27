@@ -111,6 +111,16 @@ struct Room::Impl
             std::int64_t at = 0;
             // Absent for Next, which takes whatever song comes next.
             std::optional<Id> wanted;
+            // The person asked on another day, and the file of the next song was late for the change that was saved.
+            // The short one starts at the same point, `at` is where the app gave up on the file, and going back to
+            // before it brings back the songs that were as saved.
+            struct Saved
+            {
+                // Since the start of the song, as `at`.
+                std::int64_t changeAt = 0;
+                std::size_t songs = 0;
+            };
+            std::optional<Saved> saved{};
         };
         std::optional<Skip> skip{};
         // The ones that the app gave it. Any other came from a command.
@@ -612,9 +622,11 @@ struct Room::Impl
         const auto known = memory.find(song.entryId);
         if (known == memory.end() || !known->second.skip || isBackBeforeSkip(song, when))
             return {};
-        const auto &[at, wanted] = *known->second.skip;
+        const auto &[at, wanted, saved] = *known->second.skip;
         if (wanted && mix.songs[settled].entryId != *wanted)
             return {};
+        if (saved)
+            return song.start + saved->changeAt;
         return momentAt(song.start + at, true, mix.sampleRate).entry;
     }
 
@@ -836,9 +848,13 @@ struct Room::Impl
             if (isLost(entry) && !std::exchange(memory[entry.id].gone, true))
                 show(Notice::Tone::Error, "Retiramos " + entry.fileName +
                                               " da fila porque não sabemos onde está o arquivo. Adicione de novo.");
-        const auto plan = bring(project(), project().queue, timeline(), settled, when, kBuiltAtOnce, false, false);
+        const bool isLate = leaveAsSaved(settled, when);
+        const auto restored = songsToRestore(settled, when);
+        auto plan = bring(project(), project().queue, restored > 0 ? saved : timeline(), std::max(settled, restored),
+                          when, kBuiltAtOnce, false, false);
+        plan.reopened = restored;
         // What cannot wait for the changes that are still to be built.
-        const bool now = plan.structural || wentBack || isEndOther(plan) || plan.choices != followedChoices ||
+        const bool now = plan.structural || wentBack || isLate || isEndOther(plan) || plan.choices != followedChoices ||
                          (plan.next && plan.next->onBeat != isNextOnBeat(settled));
         const bool later = analysesChanged || unfinished;
         // A record alone would only make the project look different from the saved one.
@@ -858,6 +874,35 @@ struct Room::Impl
         followed = followKey(settledToFollow(when), when);
         wasEndDecided = isEndDecided(followed->settled, when);
         return true;
+    }
+    // When settledToFollow() gives up on a change that was saved, because its file is late, the song still gives way at
+    // the same point. Without the file the next one would be silent there, and nobody knows whether the person asked
+    // for that change or the app chose it.
+    bool leaveAsSaved(std::size_t settled, const Moment &when)
+    {
+        const auto count = openedSongs(project().queue);
+        if (settled == 0 || settled >= count)
+            return false;
+        const auto &song = timeline().songs[settled - 1];
+        // A cut stays where it is by itself.
+        if (song.transition && song.transition->type == TransitionType::Cut)
+            return false;
+        memory[song.entryId].skip = {when.now - song.start, timeline().songs[settled].entryId,
+                                     Memory::Skip::Saved{changeStart(timeline(), settled) - song.start, count}};
+        return true;
+    }
+    // How many songs are again as saved, because the playback went back to before leaveAsSaved(). The file may still
+    // come in time.
+    std::size_t songsToRestore(std::size_t settled, const Moment &when) const
+    {
+        for (const auto &song : timeline().songs)
+            if (isBackBeforeSkip(song, when))
+                if (const auto &late = memory.at(song.entryId).skip->saved)
+                {
+                    const auto count = std::min(late->songs, songsAsSaved(project().queue, saved, settled, when));
+                    return count > settled ? count : 0;
+                }
+        return 0;
     }
     // The songs that follow() leaves where they are. When the next one is about to enter and its file is not ready, a
     // change of plans is better than silence.

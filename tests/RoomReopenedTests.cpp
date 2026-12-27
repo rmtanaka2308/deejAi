@@ -144,6 +144,31 @@ TEST_CASE("In a mix that was opened again, a song still gives way where Next was
     CHECK(songs[0].end <= songs[1].start + 3 * rate + 1);
     // And the last one comes after it without a hole.
     CHECK(songs[2].start <= songs[1].end);
+
+    // Back at the start there is time for the file again, and the mix is the one that was saved.
+    desk.filesArrive = true;
+    desk.playAt(0);
+    INFO(desk.mix());
+    CHECK(desk.songs() == saved);
+}
+
+TEST_CASE("In a mix that was opened again, nothing changes while it plays when the files are ready",
+          "[room][reopenedLate]")
+{
+    Desk desk;
+    desk.add("a", 120);
+    desk.add("b", 124);
+    desk.add("c", 118);
+    nextDuringFirst(desk, SongChange::Transition);
+    const auto saved = openAgain(desk);
+    const auto revision = desk.bus.revision();
+    REQUIRE_FALSE(desk.room->play());
+    for (std::int64_t now = 0; now < saved[2].start; now += rate / 50)
+    {
+        desk.clock.now.sample = now;
+        desk.turns(1);
+    }
+    CHECK(desk.bus.revision() == revision);
 }
 
 // Case C.
