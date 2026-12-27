@@ -209,7 +209,7 @@ Uma operação longa, como importar ou exportar, é um trabalho ([ADR 0006](../d
 - `cancelJob` é só um pedido. Cancelar um trabalho que já terminou, ou que já não pode parar, responde `ok` e não muda nada.
 - O evento `jobChanged` leva sempre o trabalho inteiro. Todo trabalho termina uma única vez, em `done`, `failed` ou `cancelled`.
 
-`subject`, quando vem, diz em que música o trabalho mexe (`mediaId`) e em que velocidade (`speed`), desde a fila e também na falha. Por enquanto só `stretch_media` e `measure_media` o preenchem, e só o primeiro traz `speed`.
+`subject`, quando vem, diz em que música o trabalho mexe (`mediaId`) e em que velocidade (`speed`), desde a fila e também na falha. Por enquanto só `stretch_media`, `measure_media` e `separate_stems` o preenchem, e só o primeiro traz `speed`.
 
 `revision` cresce a cada mudança de qualquer trabalho. Ela não tem relação com a revisão do projeto. Ignore um evento com revisão menor ou igual à que você já tem desse trabalho. `cancellable` fica falso quando o cancelamento já foi pedido ou não teria mais efeito.
 
@@ -221,7 +221,7 @@ Para importar, envie `{"op":"startJob","job":{"kind":"import_media","path":"C:/M
 
 A mídia guarda o caminho relativo do WAV, o hash do original e, quando disponíveis, `title` e `artist`. Projetos antigos podem omitir esses campos. Desfazer mantém o WAV para permitir refazer.
 
-O tipo `analyze_media` está em [Análise das músicas](#análise-das-músicas), e `stretch_media`, em [Músicas em outra velocidade](#músicas-em-outra-velocidade). `measure_media` aparece na lista, mas ninguém o pede: o app o começa sozinho, para as [barras](#som-por-faixa-para-as-barras).
+O tipo `analyze_media` está em [Análise das músicas](#análise-das-músicas), `stretch_media`, em [Músicas em outra velocidade](#músicas-em-outra-velocidade), e `separate_stems`, em [Voz e instrumentos separados](#voz-e-instrumentos-separados). `measure_media` aparece na lista, mas ninguém o pede: o app o começa sozinho, para as [barras](#som-por-faixa-para-as-barras).
 
 O tipo `self_test` só existe para testar o caminho completo. No uso normal, o app o recusa com `JobUnavailable`.
 
@@ -231,7 +231,7 @@ O tipo `self_test` só existe para testar o caminho completo. No uso normal, o a
 2. Em `JobManager.h`, acrescente os tipos correspondentes, e em `CommandBridge.cpp`, as conversões. Os códigos de erro novos entram no mesmo `ErrorCode`.
 3. Em `prepare`, valide os parâmetros e copie o retrato do projeto. O corpo do trabalho nunca usa o `CommandBus`.
 4. No corpo, consulte `cancelRequested()` com frequência. Chame `enterFinalStage()` antes do primeiro efeito que não dá para remover e apague o que criou ao desistir.
-5. Trabalho pesado que ninguém está esperando usa `background`: roda um por vez, em uma thread de prioridade baixa, sem ocupar as duas dos outros trabalhos. Se a música vai precisar do resultado logo, marque também `urgent`: ele roda em outra thread de prioridade baixa, também um por vez, e não espera as análises. Se leva minutos, como separar uma música em stems, use `lengthy`: ele tem uma terceira thread de prioridade baixa, também um por vez, e nada mais espera por ele. Se foi o app que começou sozinho, marque `automatic`, para ele ficar atrás do que alguém pediu. `JobManager::runFirst` muda a ordem dos que esperam sem trocar o id deles.
+5. Trabalho pesado que ninguém está esperando usa `background`: roda um por vez, em uma thread de prioridade baixa, sem ocupar as duas dos outros trabalhos. Se a música vai precisar do resultado logo, marque também `urgent`: ele roda em outra thread de prioridade baixa, também um por vez, e não espera as análises. Se leva minutos, como separar uma música em stems, use `lengthy`: ele tem uma terceira thread de prioridade baixa, também um por vez, e nada mais espera por ele. Se o resultado pode já estar pronto, ponha a conferência em `tryFirst`: ela roda antes, em `background`, e só sem resposta o mesmo trabalho volta a `queued` e espera a vez na fila demorada. Se foi o app que começou sozinho, marque `automatic`, para ele ficar atrás do que alguém pediu. `JobManager::runFirst` muda a ordem dos que esperam sem trocar o id deles.
 
 ## Análise das músicas
 
@@ -311,6 +311,20 @@ Cada preparo é um trabalho `stretch_media`. Para saber o que está na fila, qua
 - Em `failed`, `error` traz `MediaUnreadable` (o áudio da música sumiu, está cortado ou mudou durante o preparo) ou `MediaWriteFailed` (não deu para guardar, em geral por falta de espaço). O resto da mixagem continua.
 - O app não repete sozinho o que falhou ou foi cancelado pela pessoa. Para tentar de novo, use `{"op":"startJob","job":{"kind":"stretch_media","mediaId":"…","speed":0.963480963}}`, com os valores de `subject`. Se o preparo já está na fila ou em andamento, a resposta traz o `jobId` dele. Se nenhum clipe toca a música nessa velocidade, a resposta é `NotFound`.
 - Uma música que já foi ouvida pode ser preparada de novo quando a posição volta. O trabalho aparece outra vez, com outro id.
+
+## Voz e instrumentos separados
+
+`separate_stems` separa uma música do projeto em voz, bateria, baixo e o resto (RF-21). Leva minutos, em segundo plano e uma música por vez.
+
+```json
+{"op":"startJob","job":{"kind":"separate_stems","mediaId":"9a184892-70c3-4f95-a4e2-90568331e077"}}
+```
+
+- A resposta traz `jobId`. O progresso, o fim e o cancelamento são os de todo trabalho, e `subject.mediaId` diz qual é a música.
+- Pedir de novo uma música que está na fila ou em andamento devolve o `jobId` do trabalho que já existe. Se ela já está separada, vem um trabalho novo, que confere os arquivos e termina sem separar de novo, mesmo com outra música sendo separada. Se os arquivos sumiram, esse mesmo trabalho volta a `queued` e separa a música quando chegar a vez dela.
+- Enquanto o app não tem o separador, `startJob` responde `JobUnavailable` e não cria trabalho. Se `mediaId` não está no projeto, responde `NotFound`.
+- Na recusa e em `failed`, `error.message` traz uma frase pronta para a pessoa. Mostre essa frase, porque a que vem só de `error.code` é geral demais. Os códigos em `failed` são `JobUnavailable` (falta algo ao separador neste computador), `MediaUnreadable` (o áudio não abre ou mudou), `MediaWriteFailed` (falta espaço, ou o disco do projeto não serve) e `InternalError` (faltou memória, ou outra falha).
+- Separar não edita o projeto: não muda a revisão, não entra no desfazer e não deixa nada por salvar. Trocar de projeto ou fechar o app cancela o que estiver em andamento.
 
 ## Transporte
 

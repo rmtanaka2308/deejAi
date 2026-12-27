@@ -1332,7 +1332,7 @@ TEST_CASE("Closing a drag through the contract releases the results that waited 
     REQUIRE(bus.snapshot().tracks.size() == 1);
 }
 
-TEST_CASE("Every engine error and job state has a name in the contract")
+TEST_CASE("Every engine error, job state and job kind has a name in the contract")
 {
     JobStatus status;
     status.id = generateId();
@@ -1343,6 +1343,11 @@ TEST_CASE("Every engine error and job state has a name in the contract")
             status.error = JobError{static_cast<ErrorCode>(code), "", "message"};
             validate(parse(encodeJob(status)), definitions()["Job"]);
         }
+    for (int kind = 0; kind <= static_cast<int>(JobKind::SeparateStems); ++kind)
+    {
+        status.kind = static_cast<JobKind>(kind);
+        validate(parse(encodeJob(status)), definitions()["Job"]);
+    }
 }
 
 TEST_CASE("Groups are atomic and a drag creates one undo step")

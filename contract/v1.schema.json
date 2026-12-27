@@ -789,13 +789,24 @@
       "required": ["kind", "mediaId", "speed"],
       "additionalProperties": false
     },
+    "StemJob": {
+      "type": "object",
+      "description": "Separates a song of the project in voice, drums, bass and the rest. Takes minutes and changes nothing in the project. A song that is already separated is not separated again.",
+      "properties": {
+        "kind": { "const": "separate_stems" },
+        "mediaId": { "type": "string", "description": "Id of the media to separate." }
+      },
+      "required": ["kind", "mediaId"],
+      "additionalProperties": false
+    },
     "JobRequest": {
       "description": "A long operation to start.",
       "oneOf": [
         { "$ref": "#/$defs/SelfTestJob" },
         { "$ref": "#/$defs/ImportJob" },
         { "$ref": "#/$defs/AnalyzeJob" },
-        { "$ref": "#/$defs/StretchJob" }
+        { "$ref": "#/$defs/StretchJob" },
+        { "$ref": "#/$defs/StemJob" }
       ]
     },
     "StartJobRequest": {
@@ -1943,7 +1954,7 @@
     "JobKind": {
       "type": "string",
       "description": "What a job does. The app starts `measure_media` by itself, and nobody can ask for it.",
-      "enum": ["self_test", "import_media", "analyze_media", "stretch_media", "measure_media"]
+      "enum": ["self_test", "import_media", "analyze_media", "stretch_media", "measure_media", "separate_stems"]
     },
     "JobState": {
       "type": "string",
@@ -2002,6 +2013,16 @@
       "required": ["kind", "mediaId"],
       "additionalProperties": false
     },
+    "StemJobResult": {
+      "type": "object",
+      "description": "What was separated.",
+      "properties": {
+        "kind": { "const": "separate_stems" },
+        "mediaId": { "type": "string", "description": "Id of the media." }
+      },
+      "required": ["kind", "mediaId"],
+      "additionalProperties": false
+    },
     "JobResult": {
       "description": "What a job brought when it ended well.",
       "oneOf": [
@@ -2009,7 +2030,8 @@
         { "$ref": "#/$defs/ImportResult" },
         { "$ref": "#/$defs/AnalyzeJobResult" },
         { "$ref": "#/$defs/StretchJobResult" },
-        { "$ref": "#/$defs/MeasureJobResult" }
+        { "$ref": "#/$defs/MeasureJobResult" },
+        { "$ref": "#/$defs/StemJobResult" }
       ]
     },
     "JobSubject": {
@@ -2029,7 +2051,7 @@
         "id": { "type": "string", "description": "Id of the job." },
         "revision": { "$ref": "#/$defs/Index", "description": "Grows with each change of any job. It has nothing to do with the revision of the project." },
         "kind": { "$ref": "#/$defs/JobKind", "description": "What the job does." },
-        "subject": { "$ref": "#/$defs/JobSubject", "description": "The song that it works on. Only in `stretch_media` and `measure_media`." },
+        "subject": { "$ref": "#/$defs/JobSubject", "description": "The song that it works on. Only in `stretch_media`, `measure_media` and `separate_stems`." },
         "state": { "$ref": "#/$defs/JobState", "description": "Where the job is." },
         "cancellable": { "type": "boolean", "description": "Whether cancelling still has an effect." },
         "progress": { "type": "number", "minimum": 0, "maximum": 1, "description": "How much is done, from 0 to 1. Absent while unknown." },
