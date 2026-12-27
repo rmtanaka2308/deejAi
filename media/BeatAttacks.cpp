@@ -4,9 +4,7 @@
 #include <cmath>
 #include <cstddef>
 #include <limits>
-#include <numeric>
 #include <optional>
-#include <tuple>
 #include <utility>
 
 namespace deejai::media::detail
@@ -102,6 +100,17 @@ struct Attack
 
 using Attacks = std::vector<std::optional<Attack>>;
 
+// The same thing by loudness and by edges.
+template <class T> struct Both
+{
+    T loudness{}, edges{};
+
+    const T &of(bool byLoudness) const
+    {
+        return byLoudness ? loudness : edges;
+    }
+};
+
 class AttackFinder
 {
   public:
@@ -109,16 +118,18 @@ class AttackFinder
     {
     }
 
-    // The attack close to a mark by loudness and by edges.
-    std::pair<std::optional<Attack>, std::optional<Attack>> find(double mark)
+    // The attack close to a mark.
+    Both<std::optional<Attack>> find(double mark)
     {
         const auto first = at(mark - reach) - length(wideBefore) - length(riseTime);
         const auto last = at(mark + reach) + length(closeAfter) + length(riseTime);
+        Both<std::optional<Attack>> attacks;
         energy.measureLoudness(mono, first, last);
-        const auto loudness = strongest(mark);
+        attacks.loudness = strongest(mark);
         // At the higher sample rates, the same time as at 48 kHz, so that sounds nobody hears do not count more.
         energy.measureEdges(mono, first, last, length(1 / 48000.0));
-        return {loudness, strongest(mark)};
+        attacks.edges = strongest(mark);
+        return attacks;
     }
 
   private:
@@ -242,6 +253,7 @@ struct SteadyBeat
     std::vector<double> times; // One for each mark of the window.
     std::vector<bool> follows; // Whether the attack of the mark is on it.
     double scatter = 0;        // The standard deviation of the attacks around it, if most errors are normal.
+    bool steep = false;        // Whether at least half of the attacks are.
 };
 
 std::optional<SteadyBeat> steadyBeat(std::span<const double> marks, std::span<const std::optional<Attack>> attacks)
@@ -278,65 +290,42 @@ std::optional<SteadyBeat> steadyBeat(std::span<const double> marks, std::span<co
     if (following < leastMarks || static_cast<double>(following) < agreement * static_cast<double>(marks.size()))
         return {};
     beat.scatter = 1.4826 * median(std::move(errors));
+    const auto steep = std::ranges::count_if(attacks, [](const auto &attack) { return attack && attack->steep; });
+    beat.steep = 2 * steep >= std::ssize(attacks);
     return beat;
 }
 
-// The attacks of the whole song by loudness or by edges, and what each window of marks makes of them.
-struct View
+// Where a window places the mark number i of it, or nothing when it is not sure.
+std::optional<double> placeOf(std::size_t i, const Both<std::optional<SteadyBeat>> &window,
+                              const Both<std::optional<Attack>> &attacks, AttackFinder &finder)
 {
-    Attacks attacks;
-    std::vector<std::optional<SteadyBeat>> beats;
-    std::vector<bool> steep; // Whether at least half of the attacks of the window are.
-};
-
-View viewOf(std::span<const double> marks, Attacks attacks, std::size_t window)
-{
-    View view{std::move(attacks), {}, {}};
-    for (std::size_t first = 0; first + window <= marks.size(); ++first)
-    {
-        const auto part = std::span<const std::optional<Attack>>(view.attacks).subspan(first, window);
-        view.beats.push_back(steadyBeat(marks.subspan(first, window), part));
-        const auto steep = std::ranges::count_if(part, [](const auto &attack) { return attack && attack->steep; });
-        view.steep.push_back(2 * steep >= std::ssize(part));
-    }
-    return view;
-}
-
-// Where the window that starts at the mark `first` places a mark, or nothing when it is not sure.
-std::optional<double> placeOf(std::size_t mark, std::size_t first, const View &loudness, const View &edges,
-                              AttackFinder &finder)
-{
-    const auto &loud = loudness.beats[first], &edge = edges.beats[first];
-    const auto i = mark - first;
-    const View *view = nullptr;
+    const auto &[loud, edge] = window;
+    bool byLoudness = false;
     if (loud && edge && std::abs(loud->times[i] - edge->times[i]) <= viewDifference)
-        view = loud->times[i] < edge->times[i] ? &loudness : &edges; // The later one missed the start of the sound.
-    else if (loud && loudness.steep[first]) // Not steep, it may be a slow bass note that comes after the drum.
-        view = &loudness;
-    else if (edge && !loud)
-        view = &edges;
-    else
+        byLoudness = loud->times[i] < edge->times[i]; // The later one missed the start of the sound.
+    else if (loud && loud->steep) // Not steep, it may be a slow bass note that comes after the drum.
+        byLoudness = true;
+    else if (loud || !edge)
         return {};
 
-    const auto &beat = *view->beats[first];
+    const auto &beat = *window.of(byLoudness);
     std::size_t near = 0, following = 0;
     for (auto j = i - std::min(i, closeMarks); j < beat.follows.size() && j <= i + closeMarks; ++j, ++near)
         following += beat.follows[j];
     if (!beat.follows[i] && 2 * following < near)
     {
-        const auto [loudThere, edgeThere] = finder.find(beat.times[i]);
-        const auto &there = view == &loudness ? loudThere : edgeThere;
+        const auto there = finder.find(beat.times[i]).of(byLoudness);
         if (!there || std::abs(there->time - beat.times[i]) > beatTolerance)
             return {};
     }
 
     // A hit a little off the beat is marked where it sounds, not where a machine would play it. Farther than that, a
     // machine must have made two sounds, but a drummer may have made only this one, so the mark is not sure.
-    if (view->steep[first])
+    if (beat.steep)
     {
         const double close = std::clamp(3 * beat.scatter, 0.001, 0.015);
         const auto isClose = [&](const Attack &hit) { return std::abs(hit.time - beat.times[i]) <= close; };
-        const auto &own = view->attacks[mark], &other = (view == &loudness ? edges : loudness).attacks[mark];
+        const auto &own = attacks.of(byLoudness), &other = attacks.of(!byLoudness);
         if (own && own->steep && isClose(*own))
             return own->time;
         for (const auto *hit : {&own, &other})
@@ -345,6 +334,71 @@ std::optional<double> placeOf(std::size_t mark, std::size_t first, const View &l
     }
     return beat.times[i];
 }
+
+// The attack of each mark and the steady beat of each window of marks. It looks for them when they are needed, and
+// again only after a mark moves.
+class MarkWindows
+{
+  public:
+    MarkWindows(std::vector<double> seconds, AttackFinder &attackFinder)
+        : marks(std::move(seconds)), finder(attackFinder), size(std::min(marks.size(), windowMarks)),
+          known(marks.size()), attacks{Attacks(marks.size()), Attacks(marks.size())}, beats(marks.size() - size + 1)
+    {
+    }
+
+    // Where the marks around this one place it, or nothing when they are not sure.
+    std::optional<double> place(std::size_t mark)
+    {
+        // The window around the mark or, where the beat starts or stops being steady, the one after or before it.
+        for (const auto marksBefore : {windowMarks / 2, std::size_t{0}, windowMarks - 1})
+        {
+            const auto first = std::min(mark - std::min(mark, marksBefore), beats.size() - 1);
+            const auto &window = beatOf(first); // Also finds the attacks of the mark.
+            if (const auto time = placeOf(mark - first, window, {attacks.loudness[mark], attacks.edges[mark]}, finder))
+                return time;
+        }
+        return {};
+    }
+
+    void move(std::size_t mark, double time)
+    {
+        marks[mark] = time;
+        known[mark] = false;
+        for (auto first = mark - std::min(mark, size - 1); first <= std::min(mark, beats.size() - 1); ++first)
+            beats[first].reset();
+    }
+
+  private:
+    const Both<std::optional<SteadyBeat>> &beatOf(std::size_t first)
+    {
+        auto &beat = beats[first];
+        if (beat)
+            return *beat;
+        for (auto i = first; i < first + size; ++i)
+        {
+            if (known[i])
+                continue;
+            const auto found = finder.find(marks[i]);
+            attacks.loudness[i] = found.loudness;
+            attacks.edges[i] = found.edges;
+            known[i] = true;
+        }
+        const auto times = std::span<const double>(marks).subspan(first, size);
+        const auto part = [&](const Attacks &all) {
+            return std::span<const std::optional<Attack>>(all).subspan(first, size);
+        };
+        beat = Both<std::optional<SteadyBeat>>{steadyBeat(times, part(attacks.loudness)),
+                                               steadyBeat(times, part(attacks.edges))};
+        return *beat;
+    }
+
+    std::vector<double> marks;
+    AttackFinder &finder;
+    std::size_t size;
+    std::vector<bool> known; // Whether the attacks of the mark are up to date.
+    Both<Attacks> attacks;
+    std::vector<std::optional<Both<std::optional<SteadyBeat>>>> beats; // By the first mark of the window.
+};
 } // namespace
 
 std::vector<std::int64_t> moveToAttacks(std::span<const std::int64_t> marks, std::span<const float> mono,
@@ -354,49 +408,43 @@ std::vector<std::int64_t> moveToAttacks(std::span<const std::int64_t> marks, std
     if (marks.size() < leastMarks)
         return moved;
 
-    const auto window = std::min(marks.size(), windowMarks);
-    const auto windowFrom = [&](std::size_t mark, std::size_t marksBefore) {
-        return std::min(mark - std::min(mark, marksBefore), marks.size() - window);
-    };
     std::vector<double> seconds;
     for (const auto mark : marks)
         seconds.push_back(static_cast<double>(mark) / sampleRate);
-    const auto original = seconds;
-
     AttackFinder finder(mono, sampleRate);
-    Attacks byLoudness(marks.size()), byEdges(marks.size());
-    std::vector<bool> placed(marks.size());
-    std::vector<std::size_t> changed(marks.size());
-    std::iota(changed.begin(), changed.end(), std::size_t{0});
+    MarkWindows windows(seconds, finder);
+
     // Where the model is far from the beat for a while, only the marks at both ends have enough right ones around them.
-    // With those in place, the next ones do too.
-    while (!changed.empty() && std::ranges::find(placed, false) != placed.end())
+    // With those in place, the next ones do too. A mark moves only once, and then only the ones close to it are looked
+    // at again, so a song twice as long takes twice the time.
+    std::vector<bool> placed(marks.size()), look(marks.size(), true);
+    std::vector<std::pair<std::size_t, double>> moves;
+    do
     {
-        for (const auto i : changed)
-            std::tie(byLoudness[i], byEdges[i]) = finder.find(seconds[i]);
-        changed.clear();
-        const auto loudness = viewOf(seconds, byLoudness, window), edges = viewOf(seconds, byEdges, window);
+        moves.clear();
         for (std::size_t i = 0; i < marks.size(); ++i)
         {
-            if (placed[i])
+            if (placed[i] || !look[i])
                 continue;
-            // The window around the mark or, where the beat starts or stops being steady, the one after or before it.
-            std::optional<double> place;
-            for (const auto marksBefore : {windowMarks / 2, std::size_t{0}, windowMarks - 1})
-                if (!place)
-                    place = placeOf(i, windowFrom(i, marksBefore), loudness, edges, finder);
-            if (!place || std::abs(*place - original[i]) > maxMove)
+            look[i] = false;
+            const auto place = windows.place(i);
+            if (!place || std::abs(*place - seconds[i]) > maxMove)
                 continue;
             const auto sample = std::max<std::int64_t>(0, std::llround((*place - lead) * sampleRate));
             if (sample >= std::ssize(mono) || (i > 0 && sample <= moved[i - 1]) ||
                 (i + 1 < marks.size() && sample >= moved[i + 1]))
                 continue;
             moved[i] = sample;
-            seconds[i] = *place;
             placed[i] = true;
-            changed.push_back(i);
+            moves.emplace_back(i, *place);
         }
-    }
+        for (const auto &[i, place] : moves)
+        {
+            windows.move(i, place);
+            for (auto near = i - std::min(i, windowMarks - 1); near < std::min(marks.size(), i + windowMarks); ++near)
+                look[near] = true;
+        }
+    } while (!moves.empty());
     return moved;
 }
 

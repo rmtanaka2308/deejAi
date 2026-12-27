@@ -169,6 +169,22 @@ TEST_CASE("A beat marked late in every bar moves to its attack as the others do"
     checkAtAttacks(moveToAttacks(marksOf(played), audio.samples, 48000), beats);
 }
 
+TEST_CASE("Many marks in a row far from the beat move to their attacks", "[beatAttacks]")
+{
+    // Those in the middle have too few right marks around them until the ones at both ends move. The model did this for
+    // 8 s in a generated song with drums that rise slowly.
+    const double wrong = GENERATE(-0.055, 0.055);
+    CAPTURE(wrong);
+    const auto beats = steadyBeats(145.7, 0.2505, 40);
+    Audio audio(40);
+    for (const double beat : beats)
+        audio.drum(beat);
+    auto played = beats;
+    for (std::size_t i = 30; i < 50; ++i)
+        played[i] += wrong;
+    checkAtAttacks(moveToAttacks(marksOf(played), audio.samples, 48000), beats);
+}
+
 TEST_CASE("A drummer who is not steady is not pulled to a steady beat", "[beatAttacks]")
 {
     // The length of a beat, from its number and from the length of the one before.
