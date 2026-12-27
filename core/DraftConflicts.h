@@ -22,6 +22,7 @@ enum class ConflictKind
     Curve,
     Transition,
     QueueEntry,
+    QueueShuffle,
     // The place of the items of a list, which is not a value of any of them.
     TrackOrder,
     EffectOrder,
@@ -31,7 +32,7 @@ enum class ConflictKind
 struct DraftConflict
 {
     ConflictKind kind = ConflictKind::Tempo;
-    // The id of the project for the tempo and for the order of its tracks or queue, and the id of the channel for a
+    // The id of the project for shuffle, tempo and the order of its tracks or queue, and the id of the channel for a
     // curve and for the order of its effects.
     Id id;
     // What the person knows it by, also after it was deleted: the song of a clip, both songs of a transition, the
@@ -62,7 +63,8 @@ struct DraftFit
 // Undoing and doing again, or two sides that do the same, is no conflict: only the values count.
 //
 // Nor is what the app does by itself in `current`: linking a queue entry that had no media, or changing only its clip,
-// and the place of the `held` entries of the queue.
+// and the place of the `held` entries of the queue. Nor is losing the transition chosen for a pair whose first song
+// left the queue on both sides.
 std::vector<DraftConflict> findDraftConflicts(const ProjectSnapshot &origin, const ProjectSnapshot &current,
                                               const ProjectSnapshot &draft, const std::vector<Command> &commands,
                                               const std::vector<Id> &held = {});

@@ -3,6 +3,7 @@ import type {
   ErrorCode, Request, Response, RoomOperation, RoomReading, RoomStatus, TransportStatus,
 } from '../contract.generated'
 import { missingNotice, seekWaits } from './rules'
+import { createRoomLevels } from './sound'
 import type { Notice, Playback, RoomAction, RoomState } from './state'
 
 type Sound = Pick<TransportStatus, 'sample' | 'sampleRate'>
@@ -57,8 +58,10 @@ function toRequest(action: RoomAction): Request | undefined {
     case 'undo': case 'redo': case 'newProject': case 'openProject': case 'saveProject': case 'saveProjectAs':
       return { op: action.type }
     case 'answerSaveQuestion': return { op: action.type, answer: action.answer }
-    case 'play': case 'pause': case 'next': case 'playSong': case 'addSongs': case 'addFolder': case 'addDragged':
-    case 'moveSong': case 'removeSong': case 'retryNotice': case 'dismissNotice': {
+    case 'answerProjectOffer': return { op: action.type, id: action.id, answer: action.answer }
+    case 'play': case 'pause': case 'next': case 'previous': case 'playSong': case 'addSongs': case 'addFolder': case 'addDragged':
+    case 'moveSong': case 'removeSong': case 'retryNotice': case 'dismissNotice':
+    case 'acceptSuggestion': case 'dismissSuggestion': case 'setSuggestions': {
       const { type, ...rest } = action
       return { op: 'room', action: { kind: type, ...rest } as RoomOperation }
     }
@@ -71,6 +74,7 @@ function toRequest(action: RoomAction): Request | undefined {
  */
 export function createRoom(transport: Transport) {
   const client = createClient(transport)
+  const songLevels = createRoomLevels(client)
   let active = false, reading = false, polling = false
   let status: RoomStatus | undefined
   let sound: Sound | undefined
@@ -88,16 +92,21 @@ export function createRoom(transport: Transport) {
   /** The volume that the person chose last, until the engine answers about it. A drag chooses many. */
   let volume: RoomState['output']
   let sendingVolume = false
+  /** The suggestion that the person answered, until the engine does. A second answer would be refused for nothing. */
+  let answering: string | undefined
 
   function draw() {
     if (!active || !status && !refusal) return
-    const { project, blocked, playback, played, queue, notices, automaticOrder, output }: Omit<RoomStatus, 'revision'> =
-      status ?? { blocked: {}, queue: [], notices: [] }
+    const {
+      project, blocked, playback, played, queue, notices, automaticOrder, suggestionsOn, suggestion, output,
+    }: Omit<RoomStatus, 'revision'> = status ?? { blocked: {}, queue: [], notices: [] }
     const next: RoomState = { blocked, queue, notices: refusal ? [...notices, refusal] : notices }
     if (project) next.project = project
     if (playback) next.playback = place(playback, sampleRate, sound)
     if (played) next.played = played
     if (automaticOrder) next.automaticOrder = true
+    if (suggestionsOn !== undefined) next.suggestionsOn = suggestionsOn
+    if (suggestion) next.suggestion = suggestion
     if (output) next.output = volume ?? output
     if (drags) next.dropping = true
     const last = state
@@ -111,10 +120,18 @@ export function createRoom(transport: Transport) {
     if (refusal?.id === 'reading') refusal = undefined
     // The answer to an action and the event may come in any order.
     if (!status || next.revision > status.revision) {
-      // Back to an earlier song, or to the start: until the next reading, the last one would put the sound after it.
-      const back = (next.playback?.startSample ?? 0) < (status?.playback?.startSample ?? 0)
-      if (back || next.playback?.state === 'stopped' && status?.playback?.state !== 'stopped') sound = undefined
+      const prev = status?.playback, cur = next.playback
+      // Back to an earlier song, switching to another song/project, or stopping: until the next transport reading,
+      // the old sample would belong to another song or position.
+      const back = (cur?.startSample ?? 0) < (prev?.startSample ?? 0)
+      const switched = !!prev && (!cur || (cur.song.id !== prev.song.id && cur.song.id !== prev.mix?.to.id) ||
+        (cur.song.id === prev.song.id && cur.sound.mediaId !== prev.sound.mediaId))
+      if (back || switched || cur?.state === 'stopped' && prev?.state !== 'stopped') {
+        sound = undefined
+        ++jumps
+      }
       status = reuse(status, next)
+      songLevels.sync(status.playback, sampleRate)
       follow()
     } else {
       // A page that was hidden lost the events of the reading, and the state only gets another number when more changes.
@@ -228,6 +245,11 @@ export function createRoom(transport: Transport) {
     }
     const request = toRequest(action)
     if (!request) return
+    const answer = action.type === 'acceptSuggestion' || action.type === 'dismissSuggestion' ? action.suggestionId : undefined
+    if (answer !== undefined) {
+      if (answer === answering) return
+      answering = answer
+    }
     const drag = Number(action.type === 'addDragged')
     drags += drag
     refusal = undefined
@@ -235,15 +257,20 @@ export function createRoom(transport: Transport) {
     let response: Response | undefined
     try { response = await client.ask(request) } catch { /* Told below. */ }
     drags -= drag
+    if (answer === answering) answering = undefined
     if (!response) refuse('InternalError')
     else if (!response.ok) {
       const { code, message } = response.error
       // Only these messages are ready to show. The others are for programmers.
-      const ready = ['room', 'newProject', 'openProject', 'saveProject', 'saveProjectAs', 'answerSaveQuestion', 'dismissMissingSongs']
-        .includes(request.op) || code === 'HistoryRefused'
+      const ready = ['room', 'newProject', 'openProject', 'saveProject', 'saveProjectAs', 'answerSaveQuestion', 'answerProjectOffer',
+        'dismissMissingSongs'].includes(request.op) || code === 'HistoryRefused'
       refuse(code, ready ? message : undefined)
     } else {
+      // A jump that the engine chose. It may be inside the same song, with the sound paused, and then nothing in the new
+      // state says that the position is another one.
+      if (action.type === 'previous') ++jumps
       receive(response.room)
+      if (action.type === 'previous') follow()
       draw()
     }
   }
@@ -269,9 +296,11 @@ export function createRoom(transport: Transport) {
     return () => {
       active = false
       clearTimeout(timer)
+      songLevels.clear()
       document.removeEventListener('visibilitychange', shown)
       stops.forEach(stop => stop())
     }
   }
-  return { subscribe, state: () => state, act: (action: RoomAction) => void act(action) }
+  const levels = (songId: string) => songLevels.levels(status?.playback, sound?.sample, sampleRate, songId)
+  return { subscribe, state: () => state, act: (action: RoomAction) => void act(action), levels }
 }

@@ -1,12 +1,15 @@
 #include "Autosave.h"
 
 #include "AtomicFile.h"
+#include "FolderLock.h"
 #include "PathUtils.h"
 #include "ProjectCodec.h"
 
 #include <algorithm>
 #include <cstdio>
 #include <ctime>
+#include <set>
+#include <system_error>
 
 namespace deejai::storage
 {
@@ -177,12 +180,18 @@ std::optional<BackupInfo> findNewerBackup(const std::filesystem::path &projectDi
     return newest;
 }
 
-OperationResult writeDeclinedAutosave(const std::filesystem::path &backupsDir, std::string_view autosaveFileName)
+OperationResult declineAutosaves(const std::filesystem::path &backupsDir,
+                                 const std::vector<std::string> &autosaveFileNames)
 {
-    if (!isAutosaveFileName(autosaveFileName))
+    if (autosaveFileNames.empty())
+        return OperationResult::success();
+
+    for (const auto &name : autosaveFileNames)
     {
-        return OperationResult::failure(
-            {StorageErrorCode::InvalidPath, std::string(autosaveFileName), "Invalid autosave filename"});
+        if (!isAutosaveFileName(name))
+        {
+            return OperationResult::failure({StorageErrorCode::InvalidPath, name, "Invalid autosave filename"});
+        }
     }
 
     std::error_code ec;
@@ -198,15 +207,8 @@ OperationResult writeDeclinedAutosave(const std::filesystem::path &backupsDir, s
             {StorageErrorCode::IoError, pathToUtf8(backupsDir), "Failed to access backups/: " + ec.message()});
     }
     if (kind == EntryKind::NotFound)
-    {
-        std::error_code mkEc;
-        if (!createDirectorySingleLong(backupsDir, mkEc) && mkEc)
-        {
-            return OperationResult::failure({StorageErrorCode::IoError, pathToUtf8(backupsDir),
-                                             "Failed to create backups directory: " + mkEc.message()});
-        }
-    }
-    else if (kind != EntryKind::Directory)
+        return OperationResult::success();
+    if (kind != EntryKind::Directory)
     {
         return OperationResult::failure(
             {StorageErrorCode::IoError, pathToUtf8(backupsDir), "backups path exists and is not a directory"});
@@ -220,35 +222,82 @@ OperationResult writeDeclinedAutosave(const std::filesystem::path &backupsDir, s
                                          "Declined autosave marker cannot be a symlink or junction"});
     }
 
+    auto merged = readDeclinedAutosaves(backupsDir);
+    merged.insert(merged.end(), autosaveFileNames.begin(), autosaveFileNames.end());
+    std::sort(merged.begin(), merged.end());
+    merged.erase(std::unique(merged.begin(), merged.end()), merged.end());
+    std::erase_if(merged, [&](const std::string &name) {
+        std::error_code entryEc;
+        return classifyEntryNoFollow(backupsDir / utf8ToPath(name), entryEc) != EntryKind::RegularFile || entryEc;
+    });
+
+    if (merged.empty())
+    {
+        clearDeclinedAutosave(backupsDir);
+        return OperationResult::success();
+    }
+
+    std::string content;
+    for (const auto &name : merged)
+    {
+        content.append(name);
+        content.push_back('\n');
+    }
+
     AtomicWriteOptions opts;
     opts.replaceMode = ReplaceMode::ReplaceExisting;
-    return atomicWriteFile(markerPath, std::string(autosaveFileName) + "\n", opts);
+    return atomicWriteFile(markerPath, content, opts);
+}
+
+OperationResult writeDeclinedAutosave(const std::filesystem::path &backupsDir, std::string_view autosaveFileName)
+{
+    return declineAutosaves(backupsDir, {std::string(autosaveFileName)});
+}
+
+std::vector<std::string> readDeclinedAutosaves(const std::filesystem::path &backupsDir)
+{
+    std::error_code ec;
+    if (classifyEntryNoFollow(backupsDir, ec) != EntryKind::Directory || ec)
+        return {};
+
+    const auto markerPath = backupsDir / utf8ToPath(kDeclinedAutosaveFileName);
+    if (classifyEntryNoFollow(markerPath, ec) != EntryKind::RegularFile || ec)
+        return {};
+
+    constexpr std::uint64_t kMaxMarkerBytes = 4096;
+    const auto readRes = readFileBounded(markerPath, kMaxMarkerBytes);
+    if (!readRes)
+        return {};
+
+    std::vector<std::string> names;
+    std::size_t pos = 0;
+    while (pos < readRes.content.size())
+    {
+        const std::size_t nl = readRes.content.find('\n', pos);
+        const std::size_t end = (nl == std::string::npos) ? readRes.content.size() : nl;
+        std::string_view line(readRes.content.data() + pos, end - pos);
+        while (!line.empty() && (line.front() == '\r' || line.front() == ' ' || line.front() == '\t'))
+            line.remove_prefix(1);
+        while (!line.empty() && (line.back() == '\r' || line.back() == ' ' || line.back() == '\t'))
+            line.remove_suffix(1);
+        if (isAutosaveFileName(line))
+            names.emplace_back(line);
+        if (nl == std::string::npos)
+            break;
+        pos = nl + 1;
+    }
+
+    std::sort(names.begin(), names.end());
+    names.erase(std::unique(names.begin(), names.end()), names.end());
+    return names;
 }
 
 std::optional<std::string> readDeclinedAutosave(const std::filesystem::path &backupsDir)
 {
-    std::error_code ec;
-    if (classifyEntryNoFollow(backupsDir, ec) != EntryKind::Directory || ec)
+    auto names = readDeclinedAutosaves(backupsDir);
+    if (names.empty())
         return std::nullopt;
-
-    const auto markerPath = backupsDir / utf8ToPath(kDeclinedAutosaveFileName);
-    if (classifyEntryNoFollow(markerPath, ec) != EntryKind::RegularFile || ec)
-        return std::nullopt;
-
-    constexpr std::uint64_t kMaxMarkerBytes = 256;
-    const auto readRes = readFileBounded(markerPath, kMaxMarkerBytes);
-    if (!readRes)
-        return std::nullopt;
-
-    std::string trimmed = readRes.content;
-    while (!trimmed.empty() &&
-           (trimmed.back() == '\n' || trimmed.back() == '\r' || trimmed.back() == ' ' || trimmed.back() == '\t'))
-    {
-        trimmed.pop_back();
-    }
-    if (!isAutosaveFileName(trimmed))
-        return std::nullopt;
-    return trimmed;
+    return names.back();
 }
 
 void clearDeclinedAutosave(const std::filesystem::path &backupsDir)
@@ -277,12 +326,12 @@ std::optional<ValidatedBackup> findValidNewerBackup(const std::filesystem::path 
     if (classifyEntryNoFollow(backupsDir, ec) != EntryKind::Directory || ec)
         return std::nullopt;
 
-    const auto declined = readDeclinedAutosave(backupsDir);
+    const auto declined = readDeclinedAutosaves(backupsDir);
     auto candidates = listAutosaveFiles(backupsDir);
     std::erase_if(candidates, [&](const BackupInfo &backup) {
         if (backup.lastWriteTime <= *projectTime)
             return true;
-        if (declined.has_value() && backup.fileName <= *declined)
+        if (std::binary_search(declined.begin(), declined.end(), backup.fileName))
             return true;
         return false;
     });
@@ -317,5 +366,281 @@ std::optional<ValidatedBackup> findValidNewerBackup(const std::filesystem::path 
         return ValidatedBackup{candidate, std::move(*validated.validated)};
     }
     return std::nullopt;
+}
+
+std::size_t countMixSongs(const ProjectSnapshot &snapshot)
+{
+    if (!snapshot.queue.empty())
+        return snapshot.queue.size();
+    std::set<Id> usedMedia;
+    for (const auto &track : snapshot.tracks)
+    {
+        for (const auto &clip : track.clips)
+            usedMedia.insert(clip.mediaId);
+    }
+    return usedMedia.size();
+}
+
+std::optional<ValidatedBackup> findLatestValidUnsavedBackup(const std::filesystem::path &sessionDir,
+                                                            bool *latestValidWasEmpty)
+{
+    if (latestValidWasEmpty != nullptr)
+        *latestValidWasEmpty = false;
+
+    std::error_code ec;
+    if (classifyEntryNoFollow(sessionDir, ec) != EntryKind::Directory || ec)
+        return std::nullopt;
+
+    if (classifyEntryNoFollow(sessionDir / utf8ToPath(kProjectFileName), ec) != EntryKind::NotFound || ec)
+        return std::nullopt;
+
+    const auto backupsDir = sessionDir / utf8ToPath(kBackupsDirName);
+    if (classifyEntryNoFollow(backupsDir, ec) != EntryKind::Directory || ec)
+        return std::nullopt;
+
+    // listAutosaveFiles() sorts ascending by UTC filename timestamp; iterate newest-first without relying on mtime.
+    const auto candidates = listAutosaveFiles(backupsDir);
+    for (auto it = candidates.rbegin(); it != candidates.rend(); ++it)
+    {
+        const auto readRes = readFileBounded(it->path, kMaxProjectFileBytes);
+        if (!readRes)
+            continue;
+
+        auto decoded = deserializeProject(readRes.content);
+        if (!decoded)
+            continue;
+
+        auto validated = CommandBus::validateSnapshotForLoad(std::move(decoded.snapshot));
+        if (!validated || !validated.validated.has_value())
+            continue;
+
+        if (countMixSongs(validated.validated->snapshot()) == 0)
+        {
+            if (latestValidWasEmpty != nullptr)
+                *latestValidWasEmpty = true;
+            return std::nullopt;
+        }
+        return ValidatedBackup{*it, std::move(*validated.validated)};
+    }
+    return std::nullopt;
+}
+
+bool isCleanableUnsavedBackups(const std::filesystem::path &backupsDir)
+{
+    std::error_code ec;
+    if (classifyEntryNoFollow(backupsDir, ec) != EntryKind::Directory || ec)
+        return false;
+
+    std::vector<BackupInfo> autosaves;
+    std::filesystem::directory_iterator it(toNativeLongPath(backupsDir), ec);
+    const std::filesystem::directory_iterator end;
+    for (; !ec && it != end; it.increment(ec))
+    {
+        const auto entryPath = it->path();
+        std::error_code kindEc;
+        if (classifyEntryNoFollow(entryPath, kindEc) != EntryKind::RegularFile || kindEc)
+            return false;
+
+        const auto name = tryPathToUtf8(entryPath.filename());
+        if (!name)
+            return false;
+
+        if (isAutosaveFileName(*name))
+        {
+            autosaves.push_back(BackupInfo{backupsDir / utf8ToPath(*name), *name, {}});
+            continue;
+        }
+        if (*name == kDeclinedAutosaveFileName || isOwnedAutosaveTempFileName(*name))
+            continue;
+        // Unknown user file inside backups/: keep the whole folder.
+        return false;
+    }
+    if (ec)
+        return false;
+
+    if (autosaves.empty())
+        return true;
+
+    std::sort(autosaves.begin(), autosaves.end(),
+              [](const BackupInfo &a, const BackupInfo &b) { return a.fileName < b.fileName; });
+
+    // Only clean if we can positively confirm the newest valid autosave has 0 songs.
+    // If all autosaves are unreadable/corrupted, err on the side of keeping the folder.
+    for (auto rit = autosaves.rbegin(); rit != autosaves.rend(); ++rit)
+    {
+        const auto readRes = readFileBounded(rit->path, kMaxProjectFileBytes);
+        if (!readRes)
+            continue;
+        auto decoded = deserializeProject(readRes.content);
+        if (!decoded)
+            continue;
+        auto validated = CommandBus::validateSnapshotForLoad(std::move(decoded.snapshot));
+        if (!validated || !validated.validated.has_value())
+            continue;
+        return countMixSongs(validated.validated->snapshot()) == 0;
+    }
+    return false;
+}
+
+void clearUnsavedBackupsDir(const std::filesystem::path &sessionDir)
+{
+    const auto backupsDir = sessionDir / utf8ToPath(kBackupsDirName);
+    std::error_code ec;
+    if (classifyEntryNoFollow(backupsDir, ec) != EntryKind::Directory || ec)
+        return;
+
+    std::vector<std::filesystem::path> toRemove;
+    std::filesystem::directory_iterator it(toNativeLongPath(backupsDir), ec);
+    const std::filesystem::directory_iterator end;
+    for (; !ec && it != end; it.increment(ec))
+    {
+        const auto entryPath = it->path();
+        std::error_code kindEc;
+        if (classifyEntryNoFollow(entryPath, kindEc) != EntryKind::RegularFile || kindEc)
+            continue;
+        const auto name = tryPathToUtf8(entryPath.filename());
+        if (!name)
+            continue;
+        if (isAutosaveFileName(*name) || *name == kDeclinedAutosaveFileName || isOwnedAutosaveTempFileName(*name))
+            toRemove.push_back(backupsDir / utf8ToPath(*name));
+    }
+    for (const auto &file : toRemove)
+    {
+        std::error_code rmEc;
+        removeFileLong(file, rmEc);
+    }
+    // Remove backups/ itself only if it is now completely empty so removeOldSessions() can clean the session folder.
+    std::error_code dirEc;
+    std::filesystem::remove(toNativeLongPath(backupsDir), dirEc);
+}
+
+std::vector<RecoverableMix> findRecoverableMixes(const std::filesystem::path &sessionsRoot)
+{
+    std::vector<RecoverableMix> found;
+    std::error_code ec;
+    if (classifyEntryNoFollow(sessionsRoot, ec) != EntryKind::Directory || ec)
+        return found;
+
+    std::filesystem::directory_iterator it(toNativeLongPath(sessionsRoot), ec);
+    const std::filesystem::directory_iterator end;
+    for (; !ec && it != end; it.increment(ec))
+    {
+        const auto entryPath = it->path();
+        const auto name = tryPathToUtf8(entryPath.filename());
+        if (!name || !isValidUuid(*name))
+            continue;
+
+        std::error_code kindEc;
+        const auto dir = sessionsRoot / utf8ToPath(*name);
+        if (classifyEntryNoFollow(dir, kindEc) != EntryKind::Directory || kindEc)
+            continue;
+
+        // Skip folders currently held by another window (or on filesystems that cannot lock).
+        const auto attempt = FolderLock::acquire(dir, nullptr);
+        if (!attempt.lock || attempt.inUse)
+            continue;
+
+        if (auto validated = findLatestValidUnsavedBackup(dir))
+        {
+            const auto &snap = validated->validated.snapshot();
+            found.push_back(RecoverableMix{dir, snap.id, std::move(validated->info), countMixSongs(snap)});
+        }
+    }
+
+    // Newest first by UTC autosave filename timestamp, with directory path as deterministic tie-breaker.
+    std::sort(found.begin(), found.end(), [](const RecoverableMix &a, const RecoverableMix &b) {
+        if (a.newestBackup.fileName != b.newestBackup.fileName)
+            return a.newestBackup.fileName > b.newestBackup.fileName;
+        return pathToUtf8(a.directory) > pathToUtf8(b.directory);
+    });
+    return found;
+}
+
+OperationResult deleteRecoverableMix(const std::filesystem::path &sessionDir)
+{
+    const auto name = tryPathToUtf8(sessionDir.filename());
+    std::error_code ec;
+    if (!name || !isValidUuid(*name) || classifyEntryNoFollow(sessionDir, ec) != EntryKind::Directory || ec)
+    {
+        return OperationResult::failure(
+            {StorageErrorCode::InvalidPath, pathToUtf8(sessionDir), "Not a valid unsaved session folder"});
+    }
+
+    const auto attempt = FolderLock::acquire(sessionDir, nullptr);
+    if (attempt.inUse)
+    {
+        return OperationResult::failure(
+            {StorageErrorCode::ProjectInUse, pathToUtf8(sessionDir), "Session folder is currently in use"});
+    }
+    if (!attempt.lock)
+    {
+        return OperationResult::failure(
+            {StorageErrorCode::BusyOrLocked, pathToUtf8(sessionDir), "Could not lock session folder before deleting"});
+    }
+
+    // Refuse if anything unexpected (such as projeto.json or user files) is inside the folder.
+    std::filesystem::directory_iterator it(toNativeLongPath(sessionDir), ec);
+    const std::filesystem::directory_iterator end;
+    for (; !ec && it != end; it.increment(ec))
+    {
+        const auto entryName = tryPathToUtf8(it->path().filename());
+        if (!entryName)
+        {
+            return OperationResult::failure(
+                {StorageErrorCode::InvalidPath, pathToUtf8(sessionDir), "Unexpected entry in unsaved session folder"});
+        }
+        if (*entryName == kMediaDirName || *entryName == kStemsDirName || *entryName == kCacheDirName)
+            continue;
+        if (*entryName == kBackupsDirName)
+        {
+            const auto backupsDir = sessionDir / utf8ToPath(kBackupsDirName);
+            std::error_code bEc;
+            if (classifyEntryNoFollow(backupsDir, bEc) != EntryKind::Directory || bEc)
+            {
+                return OperationResult::failure({StorageErrorCode::PathEscapesProject, pathToUtf8(backupsDir),
+                                                 "backups/ is not a regular directory"});
+            }
+            std::filesystem::directory_iterator bit(toNativeLongPath(backupsDir), bEc);
+            for (; !bEc && bit != end; bit.increment(bEc))
+            {
+                std::error_code kEc;
+                if (classifyEntryNoFollow(bit->path(), kEc) != EntryKind::RegularFile || kEc)
+                {
+                    return OperationResult::failure({StorageErrorCode::InvalidPath, pathToUtf8(backupsDir),
+                                                     "Unexpected non-file entry inside backups/"});
+                }
+                const auto bName = tryPathToUtf8(bit->path().filename());
+                if (!bName || (!isAutosaveFileName(*bName) && *bName != kDeclinedAutosaveFileName &&
+                               !isOwnedAutosaveTempFileName(*bName)))
+                {
+                    return OperationResult::failure(
+                        {StorageErrorCode::InvalidPath, pathToUtf8(backupsDir), "Unexpected file inside backups/"});
+                }
+            }
+            if (bEc)
+            {
+                return OperationResult::failure({StorageErrorCode::IoError, pathToUtf8(backupsDir),
+                                                 "Failed to inspect backups/: " + bEc.message()});
+            }
+            continue;
+        }
+        return OperationResult::failure(
+            {StorageErrorCode::InvalidPath, pathToUtf8(sessionDir), "Unexpected entry in unsaved session folder"});
+    }
+    if (ec)
+    {
+        return OperationResult::failure(
+            {StorageErrorCode::IoError, pathToUtf8(sessionDir), "Failed to inspect session folder: " + ec.message()});
+    }
+
+    // Delete backups first so a crash mid-deletion never leaves a mix without its songs in the recovery list.
+    clearUnsavedBackupsDir(sessionDir);
+
+    if (!removeAllLong(sessionDir, ec) && ec)
+    {
+        return OperationResult::failure(
+            {StorageErrorCode::IoError, pathToUtf8(sessionDir), "Failed to delete session folder: " + ec.message()});
+    }
+    return OperationResult::success();
 }
 } // namespace deejai::storage

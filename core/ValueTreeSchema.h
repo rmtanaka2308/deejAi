@@ -29,6 +29,7 @@ inline const juce::Identifier kAutomation("Automation");
 inline const juce::Identifier kCurve("Curve");
 inline const juce::Identifier kTransitions("Transitions");
 inline const juce::Identifier kTransition("Transition");
+inline const juce::Identifier kQueueShuffle("queueShuffle");
 inline const juce::Identifier kQueue("Queue");
 inline const juce::Identifier kQueueEntry("QueueEntry");
 
@@ -69,6 +70,10 @@ inline const juce::Identifier kLengthBeats("lengthBeats");
 
 inline const juce::Identifier kFileName("fileName");
 inline const juce::Identifier kFixed("fixed");
+// Of the chosen transition of a queue entry, all three or none.
+inline const juce::Identifier kChosenType("chosenType");
+inline const juce::Identifier kChosenBeats("chosenBeats");
+inline const juce::Identifier kPreviousEntryId("previousEntryId");
 inline const juce::Identifier kClipId("clipId");
 
 inline const juce::Identifier kParamName("param");
@@ -177,6 +182,29 @@ inline std::optional<Id> readOptionalId(const juce::ValueTree &tree, const juce:
     return tree.hasProperty(name) ? std::optional(toStdString(tree[name])) : std::nullopt;
 }
 
+inline void writeChosenTransition(juce::ValueTree &entry, const std::optional<ChosenTransition> &choice,
+                                  juce::UndoManager *um)
+{
+    if (choice)
+    {
+        entry.setProperty(kChosenType, static_cast<int>(choice->type), um);
+        entry.setProperty(kChosenBeats, quantizeDouble(choice->beats), um);
+        entry.setProperty(kPreviousEntryId, toJuceString(choice->previousEntryId), um);
+        return;
+    }
+    for (const auto &name : {kChosenType, kChosenBeats, kPreviousEntryId})
+        entry.removeProperty(name, um);
+}
+
+inline std::optional<ChosenTransition> readChosenTransition(const juce::ValueTree &entry)
+{
+    if (!entry.hasProperty(kPreviousEntryId))
+        return std::nullopt;
+    return ChosenTransition{static_cast<TransitionType>(static_cast<int>(entry[kChosenType])),
+                            quantizeDouble(static_cast<double>(entry[kChosenBeats])),
+                            toStdString(entry[kPreviousEntryId])};
+}
+
 inline juce::ValueTree createQueueEntryTree(const QueueEntry &entry)
 {
     juce::ValueTree tree(kQueueEntry);
@@ -185,13 +213,14 @@ inline juce::ValueTree createQueueEntryTree(const QueueEntry &entry)
     tree.setProperty(kFixed, entry.fixed, nullptr);
     writeOptionalId(tree, kMediaId, entry.mediaId, nullptr);
     writeOptionalId(tree, kClipId, entry.clipId, nullptr);
+    writeChosenTransition(tree, entry.chosenTransition, nullptr);
     return tree;
 }
 
 inline QueueEntry readQueueEntry(const juce::ValueTree &tree)
 {
-    return {toStdString(tree[kId]), toStdString(tree[kFileName]), static_cast<bool>(tree[kFixed]),
-            readOptionalId(tree, kMediaId), readOptionalId(tree, kClipId)};
+    return {toStdString(tree[kId]),         toStdString(tree[kFileName]),  static_cast<bool>(tree[kFixed]),
+            readOptionalId(tree, kMediaId), readOptionalId(tree, kClipId), readChosenTransition(tree)};
 }
 
 inline juce::ValueTree createProjectTree(const ProjectInit &init)
@@ -201,6 +230,7 @@ inline juce::ValueTree createProjectTree(const ProjectInit &init)
     root.setProperty(kId, toJuceString(init.id), nullptr);
     root.setProperty(kName, toJuceString(init.name), nullptr);
     root.setProperty(kSampleRate, init.sampleRate, nullptr);
+    root.setProperty(kQueueShuffle, false, nullptr);
     root.setProperty(kBpm, quantizeDouble(init.bpm), nullptr);
     root.setProperty(kTimeSigNumerator, init.timeSignature.numerator, nullptr);
     root.setProperty(kTimeSigDenominator, init.timeSignature.denominator, nullptr);
@@ -268,6 +298,7 @@ inline juce::ValueTree createProjectTreeFromSnapshot(const ProjectSnapshot &snap
     root.setProperty(kId, toJuceString(snap.id), nullptr);
     root.setProperty(kName, toJuceString(snap.name), nullptr);
     root.setProperty(kSampleRate, snap.sampleRate, nullptr);
+    root.setProperty(kQueueShuffle, snap.queueShuffle, nullptr);
     root.setProperty(kBpm, quantizeDouble(snap.tempo.bpm), nullptr);
     root.setProperty(kTimeSigNumerator, snap.tempo.timeSignature.numerator, nullptr);
     root.setProperty(kTimeSigDenominator, snap.tempo.timeSignature.denominator, nullptr);
@@ -426,6 +457,7 @@ inline ProjectSnapshot readSnapshot(const juce::ValueTree &root)
     snap.id = toStdString(root[kId]);
     snap.name = toStdString(root[kName]);
     snap.sampleRate = static_cast<int>(root[kSampleRate]);
+    snap.queueShuffle = static_cast<bool>(root[kQueueShuffle]);
     snap.tempo = readTempo(root);
 
     const auto mediaList = root.getChildWithName(kMediaList);

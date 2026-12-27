@@ -56,6 +56,7 @@ std::optional<std::string> nameIn(const ProjectSnapshot &project, ConflictKind k
     std::optional<std::string> name;
     switch (kind)
     {
+    case ConflictKind::QueueShuffle:
     case ConflictKind::Tempo:
     case ConflictKind::Master:
     case ConflictKind::TrackOrder:
@@ -133,6 +134,9 @@ std::vector<Id> idsIn(const Command &command)
                 add(cmd.entryId);
             if constexpr (requires { cmd.afterId; })
                 add(cmd.afterId);
+            if constexpr (requires { cmd.chosenTransition; })
+                if (cmd.chosenTransition)
+                    add(cmd.chosenTransition->previousEntryId);
             // "<effect id>.<parameter>" when the curve is of an effect.
             if constexpr (requires { cmd.param; })
                 if (const auto dot = cmd.param.find('.'); dot != std::string::npos)
@@ -270,6 +274,8 @@ class Comparison
 
     void compareObjects()
     {
+        compare<bool>(ConflictKind::QueueShuffle,
+                      [](const auto &project, auto found) { found({project.id}, project.queueShuffle); });
         compare<Tempo>(ConflictKind::Tempo,
                        [](const auto &project, auto found) { found({project.id}, project.tempo); });
         compare<double>(ConflictKind::Master,
@@ -309,13 +315,18 @@ class Comparison
                 found({transition.id}, transition);
         });
         using Link = std::optional<Id>;
-        compare<std::string, bool, Link, Link>(ConflictKind::QueueEntry, [&](const auto &project, auto found) {
-            for (const auto &entry : project.queue)
-            {
-                const auto &linked = isLinkedByApp(entry) ? *find(origin_.queue, entry.id) : entry;
-                found({entry.id}, entry.fileName, entry.fixed, linked.mediaId, linked.clipId);
-            }
-        });
+        // compare() keeps references to the fields.
+        static const std::optional<ChosenTransition> kNoChoice;
+        compare<std::string, bool, Link, Link, std::optional<ChosenTransition>>(
+            ConflictKind::QueueEntry, [&](const auto &project, auto found) {
+                for (const auto &entry : project.queue)
+                {
+                    const auto &linked = isLinkedByApp(entry) ? *find(origin_.queue, entry.id) : entry;
+                    const bool hasLostChoice = &project == &origin_ && isChoiceGoneOnBothSides(entry);
+                    found({entry.id}, entry.fileName, entry.fixed, linked.mediaId, linked.clipId,
+                          hasLostChoice ? kNoChoice : entry.chosenTransition);
+                }
+            });
     }
 
     static bool sameLink(const QueueEntry &a, const QueueEntry &b)
@@ -331,6 +342,14 @@ class Comparison
                    *ai = find(draft_.queue, entry.id);
         return before != nullptr && now != nullptr && sameLink(entry, *now) &&
                (ai == nullptr || sameLink(*ai, *before)) && (!before->mediaId || before->mediaId == now->mediaId);
+    }
+
+    // Whether the song that the choice of the origin was made for left the queue on both sides. The choice left with it
+    // (ADR 0013), so losing it is an edit of neither side. When the AI kept that song, the loss still counts.
+    bool isChoiceGoneOnBothSides(const QueueEntry &entry) const
+    {
+        return entry.chosenTransition && find(current_.queue, entry.chosenTransition->previousEntryId) == nullptr &&
+               find(draft_.queue, entry.chosenTransition->previousEntryId) == nullptr;
     }
 
     // Every command was valid in the draft, so something that the person did is in the way of this one. The best answer

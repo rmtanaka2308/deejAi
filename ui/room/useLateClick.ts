@@ -1,0 +1,26 @@
+import { useState, type MouseEvent } from 'react'
+
+/** How long the second half of a double click may take, in ms, and how far from the first one it may fall, in px. */
+const wait = 500, reach = 10
+
+/**
+ * The card of a suggestion leaves with the answer, and the list moves up under the pointer. The second half of a double
+ * click would then remove a song or open its transition. Spread the result on what holds the card and the list.
+ */
+export function useLateClick() {
+  const [handlers] = useState(() => {
+    let last: { x: number, y: number, at: number } | undefined
+    return {
+      onClickCapture(event: MouseEvent) {
+        // The keys also click, without a count, and they go where the focus is.
+        if (!event.detail) return
+        const { clientX: x, clientY: y } = event, at = performance.now()
+        if (last && at - last.at < wait && Math.hypot(x - last.x, y - last.y) <= reach) {
+          event.preventDefault()
+          event.stopPropagation()
+        } else last = (event.target as Element).closest('.ghost button') ? { x, y, at } : undefined
+      },
+    }
+  })
+  return handlers
+}

@@ -62,6 +62,10 @@ struct FakeRoom final : room::Control
     {
         return called(change == room::SongChange::Cut ? "next cut" : "next");
     }
+    std::optional<CommandError> previous() override
+    {
+        return called("previous");
+    }
     std::optional<CommandError> playSong(const Id &song, room::SongChange change) override
     {
         return called("playSong " + song + (change == room::SongChange::Cut ? " cut" : ""));
@@ -81,6 +85,18 @@ struct FakeRoom final : room::Control
     void dismissNotice(const Id &notice) override
     {
         called("dismiss " + notice);
+    }
+    std::optional<CommandError> acceptSuggestion(const Id &suggestion) override
+    {
+        return called("accept " + suggestion);
+    }
+    void dismissSuggestion(const Id &suggestion) override
+    {
+        called("dismissSuggestion " + suggestion);
+    }
+    void setSuggestions(bool on) override
+    {
+        called(on ? "suggestions on" : "suggestions off");
     }
 };
 
@@ -119,6 +135,31 @@ struct FakeProject final : ProjectControl
         calls.push_back("openProject");
         done = std::move(answer);
     }
+    bool answerOffer(const std::string &id, Version version, Answer answer = {}) override
+    {
+        const std::string name = version == Version::Copy      ? "copy "
+                                 : version == Version::Saved   ? "saved "
+                                 : version == Version::Cancel  ? "cancel "
+                                 : version == Version::Recover ? "recover "
+                                 : version == Version::Delete  ? "delete "
+                                                               : "later ";
+        calls.push_back(name + id);
+        if (!current.offer || current.offer->id != id)
+            return false;
+        current.offer.reset();
+        if (answer)
+        {
+            if (nextOfferAnswer)
+            {
+                const auto result = *std::exchange(nextOfferAnswer, std::nullopt);
+                answer(result);
+            }
+            else
+                answer({});
+        }
+        return true;
+    }
+    std::optional<Saved> nextOfferAnswer;
     void dismissMissing() override
     {
         calls.push_back("dismissMissing");
@@ -185,10 +226,11 @@ TEST_CASE("The page gets the whole state of the Sala, by asking and by the event
         R"("startSample":20688000,"to":{"id":"s2","name":"Lume"},"type":"crossfade"},"song":{"artist":"Nina Sul","bpm":120.5,"id":"s1","name":"Maré","seconds":237},)"
         R"("sound":{"mediaId":"m1","sourceOffsetSamples":48000,"speed":1,"startSample":9456000,"volume":[[20688000,-3.5],[20832000,-120]]},"startSample":9456000,"state":"playing"},)"
         R"("played":[{"id":"s0","name":"Cais","seconds":200}],)"
-        R"("queue":[{"blocked":"A troca para esta música já vai começar.","id":"s3","name":"Brisa","playBlocked":"A troca já começou.","ready":true,"seconds":232},{"id":"s4","name":"pulso.mp3","playBlocked":"Esta música ainda está sendo lida.","reading":{"progress":0.42},"ready":false},{"id":"s5","name":"farol.wav","playBlocked":"Esta música ainda está sendo lida.","ready":false}]})";
+        R"("queue":[{"blocked":"A troca para esta música já vai começar.","id":"s3","name":"Brisa","playBlocked":"A troca já começou.","ready":true,"seconds":232},{"id":"s4","name":"pulso.mp3","playBlocked":"Esta música ainda está sendo lida.","reading":{"progress":0.42},"ready":false},{"id":"s5","name":"farol.wav","playBlocked":"Esta música ainda está sendo lida.","ready":false}],"suggestionsOn":true})";
     FakeRoom room;
     Session session(&room);
-    CHECK(withoutRevision(session.ask(readRoom)["room"]) == R"({"blocked":{},"notices":[],"queue":[]})");
+    CHECK(withoutRevision(session.ask(readRoom)["room"]) ==
+          R"({"blocked":{},"notices":[],"queue":[],"suggestionsOn":true})");
 
     using Tone = room::Notice::Tone;
     room.current.blocked.next = "A troca já começou.";
@@ -240,11 +282,71 @@ TEST_CASE("The page knows that the app chooses the order of the queue, and nothi
     CHECK(event["revision"].number() > before);
     // The person sees no mark on the songs that they moved.
     const std::string expected =
-        R"({"automaticOrder":true,"blocked":{},"notices":[],"queue":[{"id":"s1","name":"Maré","ready":true,"seconds":237}]})";
+        R"({"automaticOrder":true,"blocked":{},"notices":[],"queue":[{"id":"s1","name":"Maré","ready":true,"seconds":237}],"suggestionsOn":true})";
     CHECK(withoutRevision(event) == expected);
     CHECK(withoutRevision(session.ask(readRoom)["room"]) == expected);
     room.current.automaticOrder = false;
     CHECK_FALSE(session.ask(readRoom)["room"].has("automaticOrder"));
+}
+
+TEST_CASE("The page knows the suggested song, how it would come in and why, while the suggestion holds",
+          "[room][suggestions]")
+{
+    FakeRoom room;
+    Session session(&room);
+    room.current.queue = {{{"s2", "Brisa", {}, 232, {}}, true}, {{"s3", "Lume", "Caio Luz", 252, {}}, true}};
+    const auto read = [&] {
+        auto now = parse(encodeRoom(session.services));
+        validate(now, definitions()["RoomStatus"]);
+        return now;
+    };
+    const auto before = read();
+    CHECK_FALSE(before.has("suggestion"));
+    room.current.suggestion = {
+        "g1", {"s3", "Lume", "Caio Luz", 252, {}}, {TransitionType::BassSwap, 32, 16}, "Mesma velocidade."};
+    const auto event = read();
+    CHECK(event["revision"].number() > before["revision"].number());
+    // ui/room/connection.test.ts reads the same text.
+    const std::string expected =
+        R"({"blocked":{},"notices":[],"queue":[{"id":"s2","name":"Brisa","ready":true,"seconds":232},{"artist":"Caio Luz","id":"s3","name":"Lume","ready":true,"seconds":252}],)"
+        R"("suggestion":{"id":"g1","reason":"Mesma velocidade.","song":{"artist":"Caio Luz","id":"s3","name":"Lume","seconds":252},"transition":{"beats":32,"seconds":16,"type":"bassSwap"}},"suggestionsOn":true})";
+    CHECK(withoutRevision(event) == expected);
+    CHECK(withoutRevision(session.ask(readRoom)["room"]) == expected);
+    // The same suggestion is not news.
+    CHECK(read()["revision"].number() == event["revision"].number());
+
+    room.current.suggestion.reset();
+    room.current.suggestionsOn = false;
+    const auto off = read();
+    CHECK(off["revision"].number() > event["revision"].number());
+    CHECK_FALSE(off.has("suggestion"));
+    REQUIRE(off.has("suggestionsOn"));
+    CHECK_FALSE(off["suggestionsOn"].boolean());
+}
+
+TEST_CASE("A suggestion that no longer holds is refused in words for the person, and a wrong request never arrives",
+          "[room][suggestions]")
+{
+    FakeRoom room;
+    Session session(&room);
+    room.refusal = CommandError{ErrorCode::InvalidTarget, "Esta sugestão não vale mais."};
+    refused(session.ask(request(R"({"kind":"acceptSuggestion","suggestionId":"old"})")), "InvalidTarget",
+            "Esta sugestão não vale mais.");
+    CHECK(room.calls == std::vector<std::string>{"accept old"});
+
+    room.calls.clear();
+    for (const auto &[action, path] : {std::pair{R"({"kind":"acceptSuggestion"})", "action.suggestionId"},
+                                       std::pair{R"({"kind":"dismissSuggestion"})", "action.suggestionId"},
+                                       std::pair{R"({"kind":"setSuggestions"})", "action.on"},
+                                       std::pair{R"({"kind":"setSuggestions","on":"yes"})", "action.on"}})
+    {
+        INFO(action);
+        const auto answer = session.ask(request(action));
+        REQUIRE_FALSE(answer["ok"].boolean());
+        CHECK(answer["error"]["path"].str() == path);
+    }
+    CHECK(room.calls.empty());
+    CHECK(session.bus.revision() == 0);
 }
 
 TEST_CASE("The page knows why a song of the queue cannot play right now", "[room]")
@@ -332,16 +434,21 @@ TEST_CASE("Each request reaches the Sala once and brings the new state, or the r
         {R"({"kind":"next"})", "next"},
         {R"({"kind":"next","change":"transition"})", "next"},
         {R"({"kind":"next","change":"cut"})", "next cut"},
+        {R"({"kind":"previous"})", "previous"},
         {R"({"kind":"playSong","songId":"a","change":"transition"})", "playSong a"},
         {R"({"kind":"playSong","songId":"a","change":"cut"})", "playSong a cut"},
         {R"({"kind":"moveSong","songId":"a","afterId":"b"})", "move a after b"},
         {R"({"kind":"moveSong","songId":"a"})", "move a"},
         {R"({"kind":"removeSong","songId":"a"})", "remove a"},
+        {R"({"kind":"acceptSuggestion","suggestionId":"g"})", "accept g"},
     };
     for (const auto &[action, call] : refusable)
         check(action, call);
     check(R"({"kind":"retryNotice","noticeId":"n"})", "retry n");
     check(R"({"kind":"dismissNotice","noticeId":"n"})", "dismiss n");
+    check(R"({"kind":"dismissSuggestion","suggestionId":"g"})", "dismissSuggestion g");
+    check(R"({"kind":"setSuggestions","on":false})", "suggestions off");
+    check(R"({"kind":"setSuggestions","on":true})", "suggestions on");
 
     room.refusal = CommandError{ErrorCode::InvalidTarget, "A troca para esta música já vai começar."};
     for (const auto &[action, call] : refusable)
@@ -509,7 +616,7 @@ TEST_CASE("The person changes the volume of the app, and the project never hears
     REQUIRE(first.has("output"));
     // ui/room/connection.test.ts reads the same text.
     CHECK(withoutRevision(first) ==
-          R"({"blocked":{},"notices":[],"output":{"muted":false,"volumeDb":-5.81},"queue":[]})");
+          R"({"blocked":{},"notices":[],"output":{"muted":false,"volumeDb":-5.81},"queue":[],"suggestionsOn":true})");
 
     // Something to undo, something to redo and an open edit, for the volume to leave alone.
     for (const auto *name : {"One", "Two"})
@@ -774,6 +881,140 @@ TEST_CASE("The page knows that the app asks before closing, and gives it the ans
     CHECK(session.ask(R"({"op":"answerSaveQuestion"})")["error"]["code"].str() == "MissingField");
     CHECK(session.ask(R"({"op":"answerSaveQuestion","answer":"maybe"})")["error"]["code"].str() == "InvalidValue");
     CHECK(project.calls.size() == 4);
+}
+
+const ProjectControl::Offer offered{.id = "o1",
+                                    .kind = ProjectControl::Offer::Kind::Version,
+                                    .name = "Praia",
+                                    .copiedAt = "2026-12-26T00:40:00Z",
+                                    .savedAt = "2026-12-24T22:05:00Z"};
+
+TEST_CASE("The page knows that the project to open has a newer copy, and the open one stays as it was",
+          "[project][version]")
+{
+    FakeRoom room;
+    FakeProject project;
+    Session session(&room);
+    session.services.project = &project;
+    const auto read = [&] {
+        auto now = parse(encodeRoom(session.services));
+        validate(now, definitions()["RoomStatus"]);
+        return now;
+    };
+    project.current = {"Fim de tarde", false, false};
+    const auto before = read();
+    CHECK_FALSE(before["project"].has("offer"));
+    project.current.offer = offered;
+    const auto asking = read();
+    CHECK(asking["revision"].number() > before["revision"].number());
+    // ui/room/connection.test.ts reads the same text. The name and `unsaved` are still those of the open project.
+    CHECK(encode(asking["project"]) ==
+          R"({"name":"Fim de tarde","offer":{"copiedAt":"2026-12-26T00:40:00Z","id":"o1","kind":"version",)"
+          R"("name":"Praia","savedAt":"2026-12-24T22:05:00Z"},"saving":false,"unsaved":false})");
+    // The same offer is not news, but the one of another project is.
+    CHECK(read()["revision"].number() == asking["revision"].number());
+    project.current.offer->id = "o2";
+    CHECK(read()["revision"].number() > asking["revision"].number());
+    project.current.offer.reset();
+    CHECK(encode(read()["project"]) == encode(before["project"]));
+}
+
+TEST_CASE("The person chooses which version to open, and the open project does not change by it", "[project][version]")
+{
+    const auto request = [](const std::string &answer, const std::string &id = "o1") {
+        return R"({"op":"answerProjectOffer","id":")" + id + R"(","answer":")" + answer + R"("})";
+    };
+    FakeRoom room;
+    FakeProject project;
+    Session session(&room);
+    // Something to undo and something to redo, for the answer to leave alone.
+    for (const auto *name : {"One", "Two"})
+        REQUIRE(session.bus.execute(AddTrackCommand{generateId(), name}).ok);
+    REQUIRE(session.bus.undo().ok);
+    const auto revision = session.bus.revision();
+    const auto before = session.bus.snapshot();
+    refused(session.ask(request("copy")), "Unavailable", "Não dá para abrir projetos agora.");
+
+    session.services.project = &project;
+    project.current = {"Fim de tarde", false, false};
+    for (const std::string answer : {"copy", "saved", "cancel"})
+    {
+        INFO(answer);
+        project.calls.clear();
+        project.current.offer = offered;
+        const auto response = session.ask(request(answer));
+        CHECK(project.calls == std::vector{answer + " o1"});
+        // The question leaves the page at once. How the opening ended is in the answer to openProject.
+        REQUIRE(response["ok"].boolean());
+        CHECK_FALSE(response.has("cancelled"));
+        CHECK(encode(response["room"]["project"]) == R"({"name":"Fim de tarde","saving":false,"unsaved":false})");
+    }
+
+    // A second click arrives after another project was offered, and decides nothing about it.
+    project.current.offer = offered;
+    project.current.offer->id = "o2";
+    const auto late = session.ask(request("copy"));
+    REQUIRE(late["ok"].boolean());
+    CHECK(late["cancelled"].boolean());
+    CHECK(project.current.offer.has_value());
+
+    project.calls.clear();
+    CHECK(session.ask(request("maybe"))["error"]["code"].str() == "InvalidValue");
+    CHECK(session.ask(R"({"op":"answerProjectOffer","answer":"copy"})")["error"]["code"].str() == "MissingField");
+    CHECK(session.ask(R"({"op":"answerProjectOffer","id":"o2"})")["error"]["code"].str() == "MissingField");
+    CHECK(project.calls.empty());
+    CHECK(room.calls.empty());
+    CHECK(session.bus.revision() == revision);
+    CHECK(session.bus.snapshot() == before);
+    CHECK(session.bus.canUndo());
+    CHECK(session.bus.canRedo());
+}
+
+TEST_CASE("The page receives a recovery offer and answers recover, delete, or later", "[project][recovery]")
+{
+    FakeRoom room;
+    FakeProject project;
+    Session session(&room);
+    session.services.project = &project;
+
+    const ProjectControl::Offer recovery{
+        .id = "r1", .kind = ProjectControl::Offer::Kind::Recovery, .songCount = 8, .copiedAt = "2026-12-26T21:40:00Z"};
+    project.current = {std::nullopt, false, false};
+    project.current.offer = recovery;
+    auto roomNow = parse(encodeRoom(session.services));
+    validate(roomNow, definitions()["RoomStatus"]);
+    CHECK(encode(roomNow["project"]) ==
+          R"({"offer":{"copiedAt":"2026-12-26T21:40:00Z","id":"r1","kind":"recovery","songCount":8},)"
+          R"("saving":false,"unsaved":false})");
+
+    const auto request = [](const std::string &answer, const std::string &id = "r1") {
+        return R"({"op":"answerProjectOffer","id":")" + id + R"(","answer":")" + answer + R"("})";
+    };
+    for (const std::string answer : {"recover", "delete", "later"})
+    {
+        INFO(answer);
+        project.calls.clear();
+        project.current.offer = recovery;
+        const auto response = session.ask(request(answer));
+        CHECK(project.calls == std::vector{answer + " r1"});
+        REQUIRE(response["ok"].boolean());
+        CHECK_FALSE(response.has("cancelled"));
+    }
+
+    // Recovery failure returns OpenFailed with the approved message.
+    project.current.offer = recovery;
+    project.nextOfferAnswer = ProjectControl::Saved{ProjectControl::Saved::Outcome::Failed,
+                                                    "Não deu para recuperar esta mixagem. Ela continua guardada."};
+    refused(session.ask(request("recover")), "OpenFailed",
+            "Não deu para recuperar esta mixagem. Ela continua guardada.");
+
+    // Double-click with a stale id returns cancelled without touching the next offer.
+    project.current.offer = recovery;
+    project.current.offer->id = "r2";
+    const auto stale = session.ask(request("delete", "r1"));
+    REQUIRE(stale["ok"].boolean());
+    CHECK(stale["cancelled"].boolean());
+    CHECK(project.current.offer.has_value());
 }
 
 TEST_CASE("The page asks for another project, and hears how it ended", "[project]")

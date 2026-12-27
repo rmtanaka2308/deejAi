@@ -578,6 +578,16 @@
       "required": ["kind", "entryId", "mediaId"],
       "additionalProperties": false
     },
+    "SetQueueShuffleCommand": {
+      "type": "object",
+      "description": "Stores the shuffle setting without moving songs in the queue.",
+      "properties": {
+        "kind": { "const": "set_queue_shuffle" },
+        "enabled": { "type": "boolean", "description": "True to enable shuffle." }
+      },
+      "required": ["kind", "enabled"],
+      "additionalProperties": false
+    },
     "SetQueueFixedCommand": {
       "type": "object",
       "description": "Holds a song in its place of the queue, or lets automatic ordering move it.",
@@ -587,6 +597,17 @@
         "fixed": { "type": "boolean", "description": "True to hold the song in its place." }
       },
       "required": ["kind", "entryId", "fixed"],
+      "additionalProperties": false
+    },
+    "SetChosenTransitionCommand": {
+      "type": "object",
+      "description": "Keeps the transition that the person chose into a song of the queue, in place of the one before. It does not change the mix.",
+      "properties": {
+        "kind": { "const": "set_chosen_transition" },
+        "entryId": { "type": "string", "description": "Id of the queue entry of the song that comes in." },
+        "chosenTransition": { "$ref": "#/$defs/ChosenTransition", "description": "The choice. Its `previousEntryId` must be right before the entry. Without it, the choice is erased and the app chooses again." }
+      },
+      "required": ["kind", "entryId"],
       "additionalProperties": false
     },
     "SetProjectTempoCommand": {
@@ -646,7 +667,9 @@
         { "$ref": "#/$defs/MoveInQueueCommand" },
         { "$ref": "#/$defs/RemoveFromQueueCommand" },
         { "$ref": "#/$defs/LinkQueueEntryCommand" },
+        { "$ref": "#/$defs/SetQueueShuffleCommand" },
         { "$ref": "#/$defs/SetQueueFixedCommand" },
+        { "$ref": "#/$defs/SetChosenTransitionCommand" },
         { "$ref": "#/$defs/SetProjectTempoCommand" },
         { "$ref": "#/$defs/SetTimeSignatureCommand" }
       ]
@@ -918,6 +941,15 @@
       "required": ["kind"],
       "additionalProperties": false
     },
+    "RoomPrevious": {
+      "type": "object",
+      "description": "Goes back to the start of a song, playing or paused: the one that leaves during a change of songs, the one that plays after its first 3 seconds, and before that the one that played before it.",
+      "properties": {
+        "kind": { "const": "previous" }
+      },
+      "required": ["kind"],
+      "additionalProperties": false
+    },
     "RoomPlaySong": {
       "type": "object",
       "description": "Plays a song of the queue right now. It goes to the front, and the ones that were before it come right after. Fails when `playBlocked` of the song says why.",
@@ -998,12 +1030,43 @@
       "required": ["kind", "noticeId"],
       "additionalProperties": false
     },
+    "RoomAcceptSuggestion": {
+      "type": "object",
+      "description": "Makes the suggested song the next one, as one undo step. Fails when the suggestion no longer holds.",
+      "properties": {
+        "kind": { "const": "acceptSuggestion" },
+        "suggestionId": { "type": "string", "description": "Id of the suggestion, not of its song." }
+      },
+      "required": ["kind", "suggestionId"],
+      "additionalProperties": false
+    },
+    "RoomDismissSuggestion": {
+      "type": "object",
+      "description": "Takes the suggestion away, and no other one comes until the next song starts. Does nothing with the id of an older one.",
+      "properties": {
+        "kind": { "const": "dismissSuggestion" },
+        "suggestionId": { "type": "string", "description": "Id of the suggestion, not of its song." }
+      },
+      "required": ["kind", "suggestionId"],
+      "additionalProperties": false
+    },
+    "RoomSetSuggestions": {
+      "type": "object",
+      "description": "Turns the suggestions on or off until the app closes. They start on.",
+      "properties": {
+        "kind": { "const": "setSuggestions" },
+        "on": { "type": "boolean", "description": "Whether the app suggests songs." }
+      },
+      "required": ["kind", "on"],
+      "additionalProperties": false
+    },
     "RoomOperation": {
       "description": "What the person can do in the Sala, the mode that plays a queue of songs by itself.",
       "oneOf": [
         { "$ref": "#/$defs/RoomPlay" },
         { "$ref": "#/$defs/RoomPause" },
         { "$ref": "#/$defs/RoomNext" },
+        { "$ref": "#/$defs/RoomPrevious" },
         { "$ref": "#/$defs/RoomPlaySong" },
         { "$ref": "#/$defs/RoomAddSongs" },
         { "$ref": "#/$defs/RoomAddFolder" },
@@ -1011,7 +1074,10 @@
         { "$ref": "#/$defs/RoomMoveSong" },
         { "$ref": "#/$defs/RoomRemoveSong" },
         { "$ref": "#/$defs/RoomRetryNotice" },
-        { "$ref": "#/$defs/RoomDismissNotice" }
+        { "$ref": "#/$defs/RoomDismissNotice" },
+        { "$ref": "#/$defs/RoomAcceptSuggestion" },
+        { "$ref": "#/$defs/RoomDismissSuggestion" },
+        { "$ref": "#/$defs/RoomSetSuggestions" }
       ]
     },
     "RoomRequest": {
@@ -1070,6 +1136,17 @@
         "op": { "const": "dismissMissingSongs" }
       },
       "required": ["op"],
+      "additionalProperties": false
+    },
+    "AnswerProjectOfferRequest": {
+      "type": "object",
+      "description": "Says which version of the project to open, while `offer` is in `project`. `openProject` answers at the end, with how it went. An answer to an offer that is no longer there changes nothing, and comes back with `cancelled`.",
+      "properties": {
+        "op": { "const": "answerProjectOffer" },
+        "id": { "type": "string", "description": "The `id` of the offer." },
+        "answer": { "type": "string", "enum": ["copy", "saved", "cancel", "recover", "delete", "later"], "description": "For a version offer: `copy`, `saved`, or `cancel`. For a recovery offer: `recover`, `delete`, or `later`." }
+      },
+      "required": ["op", "id", "answer"],
       "additionalProperties": false
     },
     "NewProjectRequest": {
@@ -1185,6 +1262,16 @@
       "required": ["kind", "turnId"],
       "additionalProperties": false
     },
+    "ChatApplyRest": {
+      "type": "object",
+      "description": "Puts in the project what can still change of a request in `conflict`, without asking the AI. Only when `actions` offers it.",
+      "properties": {
+        "kind": { "const": "applyRest" },
+        "turnId": { "type": "string", "description": "Id of the request, as in `turns`." }
+      },
+      "required": ["kind", "turnId"],
+      "additionalProperties": false
+    },
     "ChatStop": {
       "type": "object",
       "description": "Stops a request and drops what did not enter the project yet.",
@@ -1242,6 +1329,7 @@
         { "$ref": "#/$defs/ChatSetAskFirst" },
         { "$ref": "#/$defs/ChatSend" },
         { "$ref": "#/$defs/ChatSendAgain" },
+        { "$ref": "#/$defs/ChatApplyRest" },
         { "$ref": "#/$defs/ChatStop" },
         { "$ref": "#/$defs/ChatAccept" },
         { "$ref": "#/$defs/ChatDecline" },
@@ -1308,7 +1396,8 @@
         { "$ref": "#/$defs/AnswerSaveQuestionRequest" },
         { "$ref": "#/$defs/DismissMissingSongsRequest" },
         { "$ref": "#/$defs/NewProjectRequest" },
-        { "$ref": "#/$defs/OpenProjectRequest" }
+        { "$ref": "#/$defs/OpenProjectRequest" },
+        { "$ref": "#/$defs/AnswerProjectOfferRequest" }
       ]
     },
     "Mixer": {
@@ -1458,6 +1547,17 @@
       "required": ["id", "type", "fromClipId", "toClipId", "lengthBeats"],
       "additionalProperties": false
     },
+    "ChosenTransition": {
+      "type": "object",
+      "description": "The transition that the person chose for two songs in a row of the queue. It only counts while the two are together.",
+      "properties": {
+        "type": { "$ref": "#/$defs/TransitionType", "description": "How the first song gives way to the second." },
+        "beats": { "type": "number", "description": "For how many beats of the outgoing song both sound: 0 in a `cut`; 2, 4 or 8 in a `fade`; more than 0 in the others." },
+        "previousEntryId": { "type": "string", "description": "Id of the queue entry of the song that goes out." }
+      },
+      "required": ["type", "beats", "previousEntryId"],
+      "additionalProperties": false
+    },
     "QueueEntry": {
       "type": "object",
       "description": "A place in the queue of the Sala. The songs that already played stay there.",
@@ -1466,7 +1566,8 @@
         "fileName": { "type": "string", "description": "Name of the file, without any folder." },
         "fixed": { "type": "boolean", "description": "Whether the person chose this place, so automatic ordering leaves the song there." },
         "mediaId": { "type": "string", "description": "Id of the media of the song. Absent until the file is read." },
-        "clipId": { "type": "string", "description": "Id of the clip that plays the song. Absent while it is not in the mix." }
+        "clipId": { "type": "string", "description": "Id of the clip that plays the song. Absent while it is not in the mix." },
+        "chosenTransition": { "$ref": "#/$defs/ChosenTransition", "description": "How this song comes in. Absent while the app chooses." }
       },
       "required": ["id", "fileName", "fixed"],
       "additionalProperties": false
@@ -1501,6 +1602,7 @@
           "description": "Records of the transitions. Absent without any.",
           "items": { "$ref": "#/$defs/Transition" }
         },
+        "queueShuffle": { "type": "boolean", "description": "Whether shuffle is enabled for the queue. Absent when disabled." },
         "queue": {
           "type": "array",
           "description": "Songs of the Sala, in the order in which they play, also the ones already heard. Absent without any.",
@@ -1657,6 +1759,7 @@
           "description": "Ids of what left the project. What was inside a removed track or bus leaves with it and is not listed.",
           "items": { "type": "string" }
         },
+        "queueShuffle": { "type": "boolean", "description": "New shuffle setting. Absent when unchanged." },
         "tempo": { "$ref": "#/$defs/Tempo", "description": "New tempo and time signature. Absent when they did not change." },
         "masterVolumeDb": { "$ref": "#/$defs/VolumeDb", "description": "New fixed volume of the master in dB. Absent when it did not change." },
         "media": {
@@ -2114,10 +2217,43 @@
           "description": "Names of the songs whose file was not there, or could not be read, when the project opened. Absent when all were fine, and after `dismissMissingSongs`.",
           "items": { "type": "string" }
         },
-        "allMissing": { "const": true, "description": "Present when `missing` has every song of the project." }
+        "allMissing": { "const": true, "description": "Present when `missing` has every song of the project." },
+        "offer": { "$ref": "#/$defs/ProjectOffer", "description": "Present while `openProject` waits for `answerProjectOffer`. Never together with `asking`." }
       },
       "required": ["unsaved", "saving"],
       "additionalProperties": false
+    },
+    "VersionOffer": {
+      "type": "object",
+      "description": "The project that the person asked to open has an automatic copy newer than what was saved, and the person chooses one.",
+      "properties": {
+        "id": { "type": "string", "description": "Another one for each question. The answer carries it back." },
+        "kind": { "const": "version" },
+        "name": { "type": "string", "description": "Name of the folder of the project to open, not of the open one." },
+        "copiedAt": { "type": "string", "description": "When the automatic copy was made, in ISO 8601 and UTC, such as 2026-12-26T00:40:00Z." },
+        "savedAt": { "type": "string", "description": "When the project was saved, like `copiedAt`." }
+      },
+      "required": ["id", "kind", "name", "copiedAt", "savedAt"],
+      "additionalProperties": false
+    },
+    "RecoveryOffer": {
+      "type": "object",
+      "description": "An unsaved mix left behind when the app closed unexpectedly, offered on the next open.",
+      "properties": {
+        "id": { "type": "string", "description": "Another one for each question. The answer carries it back." },
+        "kind": { "const": "recovery" },
+        "songCount": { "type": "integer", "minimum": 1, "description": "How many songs are in the recoverable mix." },
+        "copiedAt": { "type": "string", "description": "When the automatic copy was made, in ISO 8601 and UTC, such as 2026-12-26T00:40:00Z." }
+      },
+      "required": ["id", "kind", "songCount", "copiedAt"],
+      "additionalProperties": false
+    },
+    "ProjectOffer": {
+      "description": "A question about a project to open or recover. The person answers with `answerProjectOffer`.",
+      "oneOf": [
+        { "$ref": "#/$defs/VersionOffer" },
+        { "$ref": "#/$defs/RecoveryOffer" }
+      ]
     },
     "RoomOutput": {
       "type": "object",
@@ -2127,6 +2263,29 @@
         "muted": { "type": "boolean", "description": "Whether the app makes no sound." }
       },
       "required": ["volumeDb", "muted"],
+      "additionalProperties": false
+    },
+    "RoomSuggestedTransition": {
+      "type": "object",
+      "description": "How the song that plays would give way to the suggested one. It is only for reading.",
+      "properties": {
+        "type": { "$ref": "#/$defs/TransitionType", "description": "How one song gives way to the other." },
+        "beats": { "type": "number", "minimum": 0, "description": "How long both sound together, in beats of the song that plays." },
+        "seconds": { "type": "number", "minimum": 0, "description": "Length of the whole passage in seconds, rounded." }
+      },
+      "required": ["type", "beats", "seconds"],
+      "additionalProperties": false
+    },
+    "RoomSuggestion": {
+      "type": "object",
+      "description": "The next song that the app proposes. Nothing changes until the person accepts it.",
+      "properties": {
+        "id": { "type": "string", "description": "Id of the suggestion, not of its song. It stays the same while the suggestion does." },
+        "song": { "$ref": "#/$defs/RoomSong", "description": "The song, which is already in the queue." },
+        "transition": { "$ref": "#/$defs/RoomSuggestedTransition", "description": "How the song that plays would give way to it." },
+        "reason": { "type": "string", "description": "Why it fits, in Portuguese for the person." }
+      },
+      "required": ["id", "song", "transition", "reason"],
       "additionalProperties": false
     },
     "RoomStatus": {
@@ -2153,12 +2312,14 @@
           "items": { "$ref": "#/$defs/RoomNotice" }
         },
         "output": { "$ref": "#/$defs/RoomOutput", "description": "Volume of the app. Absent when the app cannot change it." },
-        "automaticOrder": { "type": "boolean", "description": "Whether the app chooses the order of the queue. Absent when it does not." }
+        "automaticOrder": { "type": "boolean", "description": "Whether the app chooses the order of the queue. Absent when it does not." },
+        "suggestionsOn": { "type": "boolean", "description": "Whether the app suggests the next song. The person can turn it off." },
+        "suggestion": { "$ref": "#/$defs/RoomSuggestion", "description": "The next song that the app proposes. Absent as soon as it no longer holds." }
       },
       "required": ["revision", "blocked", "queue", "notices"],
       "additionalProperties": false
     },
-    "ChatProblemAction": { "type": "string", "enum": ["sendAgain", "checkAgents", "switchAgent", "newConversation"], "description": "What the person can do about a problem. `switchAgent` opens the choice of agent." },
+    "ChatProblemAction": { "type": "string", "enum": ["sendAgain", "applyRest", "checkAgents", "switchAgent", "newConversation"], "description": "What the person can do about a problem. `applyRest` puts in the project only what can still change. `switchAgent` opens the choice of agent." },
     "ChatProblem": {
       "type": "object",
       "description": "What went wrong and what the person can do about it.",
@@ -2207,7 +2368,17 @@
       "required": ["what"],
       "additionalProperties": false
     },
-    "ChatTurnState": { "type": "string", "enum": ["working", "proposed", "done", "undone", "stopped", "declined", "conflict", "failed"], "description": "Where a request is. `working`: the AI works, or the result waits to enter. `proposed`: it waits for the person. `done`: it ended well, maybe only with an answer. `undone`: the person undid it. `stopped` and `declined`: the person did not want it. `conflict`: it did not enter, because the person changed the same things. `failed`: something else kept it from ending." },
+    "ChatTurnState": { "type": "string", "enum": ["working", "proposed", "done", "undone", "stopped", "declined", "expired", "conflict", "failed"], "description": "Where a request is. `working`: the AI works, or the result waits to enter. `proposed`: it waits for the person. `done`: it ended well, maybe only with an answer. `undone`: the person undid it. `stopped` and `declined`: the person did not want it. `expired`: nobody answered the proposal in time, and nothing entered. `conflict`: it did not enter, because the person changed the same things or a song in `started` already began. `failed`: something else kept it from ending." },
+    "ChatStartedSong": {
+      "type": "object",
+      "description": "A song that already started or is about to, so a request can no longer change it.",
+      "properties": {
+        "id": { "type": "string", "description": "Id of its place in the queue. Two songs may have the same name." },
+        "name": { "type": "string", "description": "Name of the song." }
+      },
+      "required": ["id", "name"],
+      "additionalProperties": false
+    },
     "ChatTurn": {
       "type": "object",
       "description": "A request to the AI and all that came out of it.",
@@ -2223,11 +2394,18 @@
         "activity": { "type": "string", "description": "What the AI is doing now, in Portuguese. Only while `working`." },
         "retrying": { "$ref": "#/$defs/ChatWarning", "description": "Present while the agent tries again by itself. It may take as long as the person lets it." },
         "proposalId": { "type": "string", "description": "Id of this version of the proposal, for `accept`. Only while `proposed`." },
+        "timeLeft": { "type": "integer", "minimum": 1, "maximum": 120, "description": "Seconds left to answer the proposal, counted by the app. Only while `proposed`." },
+        "movedOn": { "type": "boolean", "description": "Whether the music moved on while the proposal waited. Only when `expired`." },
         "question": { "type": "string", "description": "Why it asks, when it is not only because of `askFirst`. In Portuguese." },
         "changes": {
           "type": "array",
           "description": "What it would change, while `proposed` and `conflict`. What it changed, when `done` and `undone`. In the other states, what stayed in spite of them.",
           "items": { "$ref": "#/$defs/ChatChange" }
+        },
+        "started": {
+          "type": "array",
+          "description": "The songs that kept it from entering, in the order to show. Only in `conflict`, and absent when the cause was another.",
+          "items": { "$ref": "#/$defs/ChatStartedSong" }
         },
         "heard": { "type": "string", "description": "When the person hears the change, in Portuguese." },
         "undoBlocked": { "type": "string", "description": "Why the request cannot be undone now, in Portuguese. Absent when it can." },
@@ -2254,7 +2432,8 @@
           "type": "array",
           "description": "The conversation, from the first request to the last.",
           "items": { "$ref": "#/$defs/ChatTurn" }
-        }
+        },
+        "failed": { "type": "string", "description": "Why the chat did not open for this project, in Portuguese. Then nothing else here matters, and every action is refused. Absent when it opened." }
       },
       "required": ["revision", "agents", "askFirst", "turns"],
       "additionalProperties": false

@@ -5,12 +5,15 @@ import type { QueuedSong, RoomAction, RoomState } from '../room/state'
 import { clock } from '../room/texts'
 import { open, pass, soon, type Expect } from './openRoom'
 import { testChat } from './testChat'
-import { testBars, testChange, testPassage, testReading } from './testBars'
+import { testBars, testChange, testLiveBars, testPassage, testReading } from './testBars'
 import { testIcons } from './testIcons'
 import { testColors, testPanel } from './testPanel'
 import { testPlayed } from './testPlayed'
 import { testPlayNow } from './testPlayNow'
+import { testRecoveryQuestion } from './testRecoveryQuestion'
 import { testSaveQuestion } from './testSaveQuestion'
+import { testSuggestion } from './testSuggestion'
+import { testVersionQuestion } from './testVersionQuestion'
 import { testVolume } from './testVolume'
 
 export type Point = { x: number, y: number }
@@ -537,8 +540,11 @@ async function testRing(expect: Expect) {
 
 /** The self-test program asks for one part at a time, because a slow machine could not finish them all in time. */
 const parts = {
-  queue: { bar: testBar, drag: testDrag, ring: testRing, icons: testIcons, played: testPlayed, question: testSaveQuestion },
-  player: { panel: testPanel, volume: testVolume, colors: testColors, bars: testBars, reading: testReading },
+  queue: {
+    bar: testBar, drag: testDrag, ring: testRing, icons: testIcons, played: testPlayed, question: testSaveQuestion,
+    recovery: testRecoveryQuestion, version: testVersionQuestion, suggestion: testSuggestion,
+  },
+  player: { panel: testPanel, volume: testVolume, colors: testColors, bars: testBars, liveBars: testLiveBars, reading: testReading },
   change: { change: testChange, passage: testPassage, playNow: testPlayNow },
   chat: testChat,
 }

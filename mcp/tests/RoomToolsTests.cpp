@@ -189,7 +189,7 @@ struct Sala
         drafts->apply(request, [&](const auto &answer) {
             ending.answer = answer;
             ending.step = bus.lastEdit();
-            ending.error = tools->end(answer.outcome);
+            ending.error = tools->end(answer.outcome).error;
         });
         return ending;
     }
@@ -303,9 +303,9 @@ Names names(const Json &songs)
         result.push_back(song["name"].str());
     return result;
 }
-const std::set<std::string> kTools{"get_queue",         "list_media", "get_analysis", "add_to_queue", "move_in_queue",
-                                   "remove_from_queue", "undo",       "redo",         "play",         "pause",
-                                   "play_next",         "play_song"};
+const std::set<std::string> kTools{
+    "get_queue", "list_media", "get_analysis", "add_to_queue", "move_in_queue", "remove_from_queue", "undo",
+    "redo",      "play",       "pause",        "play_next",    "play_previous", "play_song"};
 } // namespace
 
 TEST_CASE("Everything that the person can do in the Sala has a tool, or a reason not to have one", "[tools][list]")
@@ -320,6 +320,7 @@ TEST_CASE("Everything that the person can do in the Sala has a tool, or a reason
         {"play", {"play", ""}},
         {"pause", {"pause", ""}},
         {"next", {"play_next", ""}},
+        {"previous", {"play_previous", ""}},
         {"playSong", {"play_song", ""}},
         {"moveSong", {"move_in_queue", ""}},
         {"removeSong", {"remove_from_queue", ""}},
@@ -328,6 +329,9 @@ TEST_CASE("Everything that the person can do in the Sala has a tool, or a reason
         {"addDragged", {"", "Needs files that the person is dragging."}},
         {"retryNotice", {"", "Needs the path of the file, which only the Sala knows."}},
         {"dismissNotice", {"", "Does not change the queue, and the notice is for the person to read."}},
+        {"acceptSuggestion", {"", "The suggestion is for who arranges the queue by hand. The AI has move_in_queue."}},
+        {"dismissSuggestion", {"", "The suggestion is for the person to answer."}},
+        {"setSuggestions", {"", "Only the person chooses whether to see suggestions."}},
     };
     Sala sala({});
     std::map<std::string, Json> tools;
@@ -337,6 +341,7 @@ TEST_CASE("Everything that the person can do in the Sala has a tool, or a reason
         INFO(name);
         CHECK(kTools.contains(name));
         CHECK_FALSE(tool["description"].str().empty());
+        CHECK(name.find("suggest") == std::string::npos);
         // The agent does not have the contract, so a reference to it would mean nothing.
         CHECK(wire::encode(tool).find("$ref") == std::string::npos);
         tools[name] = tool["inputSchema"];
@@ -552,6 +557,19 @@ TEST_CASE("What happens at once waits for the request to enter, and goes in the 
         CHECK_FALSE(sala.apply().error);
         CHECK(sala.now() == "a");
         CHECK(sala.room->state().blocked.next == "A troca começa em instantes.");
+    }
+    SECTION("Going back to the song before, only when the request enters")
+    {
+        // The second song enters at 7 s, and the first one still sounds until 10 s.
+        sala.playAt(8);
+        sala.use("play_previous");
+        CHECK(sala.playhead.now.sample == 8 * rate);
+        const auto ending = sala.apply();
+        CHECK(ending.answer.outcome == Outcome::NothingChanged);
+        CHECK_FALSE(ending.error);
+        CHECK(sala.playhead.now.sample == 0);
+        CHECK(sala.playhead.now.state == State::playing);
+        CHECK(sala.bus.snapshot() == before);
     }
     SECTION("Also when the AI chooses the song")
     {
@@ -780,11 +798,11 @@ TEST_CASE("The person reads what will happen at once, in the order of the AI", "
 
     SECTION("A request that did not enter still has it, and discarding it takes it away")
     {
-        CHECK_FALSE(sala.tools->end(Outcome::Refused));
-        CHECK_FALSE(sala.tools->end(Outcome::Conflict));
+        CHECK_FALSE(sala.tools->end(Outcome::Refused).error);
+        CHECK_FALSE(sala.tools->end(Outcome::Conflict).error);
         CHECK(sala.tools->pending() == asked);
         REQUIRE(sala.drafts->discard(sala.request));
-        CHECK_FALSE(sala.tools->end(Outcome::Gone));
+        CHECK_FALSE(sala.tools->end(Outcome::Gone).error);
         CHECK(sala.tools->pending().empty());
     }
     SECTION("The next request starts without it")
@@ -897,6 +915,7 @@ TEST_CASE("Without an open request no tool does anything", "[tools][refusal]")
         {"play", {}},
         {"pause", {}},
         {"play_next", {}},
+        {"play_previous", {}},
         {"play_song", {{"songId", sala.id("b")}}},
     };
     REQUIRE(calls.size() == kTools.size());
@@ -913,7 +932,7 @@ TEST_CASE("Without an open request no tool does anything", "[tools][refusal]")
     sala.use("play");
     REQUIRE(sala.drafts->discard(sala.request));
     allRefuse("O pedido já terminou, e nada foi feito.");
-    CHECK_FALSE(sala.tools->end(Outcome::Gone));
+    CHECK_FALSE(sala.tools->end(Outcome::Gone).error);
     CHECK(sala.bus.snapshot() == before);
     CHECK(sala.playhead.now.state == State::stopped);
 }
@@ -972,6 +991,7 @@ TEST_CASE("With 100 songs, each tool answers in far less than 100 ms", "[tools][
         time("play");
         time("pause");
         time("play_next");
+        time("play_previous");
         time("play_song", {{"songId", middle}});
     }
     REQUIRE(times.size() == kTools.size());

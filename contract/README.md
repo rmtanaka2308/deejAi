@@ -131,12 +131,16 @@ Cada entrada tem:
 | `fixed` | Se a pessoa escolheu este lugar. A ordem automática não mexe em uma música fixa |
 | `mediaId` | A mídia. Falta enquanto o arquivo não foi lido |
 | `clipId` | O clipe que toca a música. Falta enquanto ela não está na mixagem |
+| `chosenTransition` | A transição que a pessoa escolheu para a entrada desta música: `type`, `beats` e `previousEntryId`. Falta enquanto o app escolhe sozinho |
 
 - `add_to_queue` recebe `id` e `fileName` e põe a música no fim.
 - `move_in_queue` põe a entrada logo depois de `afterId` ou, sem ele, no começo. A música fica fixa, porque foi a pessoa que escolheu o lugar. Quem ordena a fila sozinho envia `"fixed":false`.
+- `set_queue_shuffle` recebe `enabled` (booleano obrigatório) e guarda o modo aleatório em um passo de desfazer, mesmo com a fila vazia. O comando sozinho preserva a ordem. O projeto v1 só grava `queueShuffle` quando vale `true`. Sem esse campo, o modo está desligado.
 - `set_queue_fixed` fixa ou solta a música sem tirá-la do lugar.
 - `link_queue_entry` liga a entrada a `mediaId` e, se vier, a `clipId`. O que não veio deixa de valer: sem `clipId`, a entrada fica sem clipe. Ligar de novo troca a ligação. O clipe precisa tocar essa mídia, e cada clipe é de uma entrada só. O contrário é recusado com `InvalidValue`.
 - `remove_from_queue` tira só a entrada. O clipe continua na mixagem.
+- `set_chosen_transition` guarda a escolha em `entryId`, a música que entra, ou a troca ([ADR 0013](../docs/adr/0013-escolha-de-transicao.md)). Sem `chosenTransition`, apaga a escolha. `beats` segue as regras de `lengthBeats` da ficha, e `previousEntryId` precisa ser a entrada logo antes. O contrário é recusado com `InvalidValue`. **Por enquanto**, a Sala ainda não usa a escolha ao montar a mixagem.
+- Se as duas músicas se separarem, a escolha fica guardada e volta a valer quando elas se juntarem. Tirar da fila a música de `previousEntryId` apaga no mesmo passo as escolhas feitas para ela, e as entradas que as perderam vêm em `changes.queue`.
 - Apagar o clipe, sozinho ou com a faixa, tira a entrada no mesmo passo. Se ela ficasse, a Sala montaria de novo o que a pessoa acabou de apagar. Para trocar o clipe de uma música e mantê-la na fila, envie antes `link_queue_entry` sem `clipId`, no mesmo grupo. A Sala monta de novo a entrada que continuar sem clipe.
 - Ao dividir um clipe, a entrada fica com a parte esquerda. **Por enquanto**, apagar essa parte tira a música da fila, embora a direita continue tocando. Isso fica para quando o Estúdio existir.
 - No retrato, `queue` só aparece quando há alguma música. O evento de mudança traz em `changes.queue` só as entradas criadas, mudadas ou movidas, e em `changes.removed` as que saíram.
@@ -163,6 +167,7 @@ Neste exemplo, um clipe foi para o começo de outra faixa e voltou à velocidade
 | `removed` | Ids do que saiu do projeto. O que estava dentro de uma faixa ou de um barramento removido sai junto e não aparece aqui |
 | `media`, `tracks`, `buses`, `effects`, `clips`, `transitions`, `queue` | Cada objeto novo, alterado ou que mudou de lugar: `item` é o objeto inteiro, e `index` é a posição dele na lista depois da mudança. `trackId` ou `targetId` (faixa, barramento ou `master`) diz de quem é a lista |
 | `curves` | Cada curva de automação alterada, com todos os pontos. Sem pontos, a curva não existe mais |
+| `queueShuffle` | Só aparece quando editado. Com `true`, acrescente o campo ao projeto. Com `false`, retire o campo |
 | `tempo`, `masterVolumeDb` | Só aparecem quando alguém os edita |
 
 Em `tracks` e `buses`, `item` traz só `id`, `name` e `mixer`. O que a faixa contém vem nas outras listas, e só o que mudou.
@@ -333,12 +338,16 @@ O C++ monta a mixagem da Sala e manda o estado pronto para desenhar ([ADR 0010](
 | --- | --- | --- |
 | `play`, `pause` | Toca e pausa | |
 | `next` | Passa para a próxima música. Com o som pausado, ele volta | `change`: `cut` ou `transition`. Sem ele, `transition` |
+| `previous` | Volta ao começo de uma música, tocando ou em pausa: durante uma troca, a que está saindo; depois dos primeiros 3 s, a que toca; antes disso, a anterior. Na primeira, o começo dela. Não entra no desfazer | |
 | `playSong` | Toca uma música da fila agora. Ela vai para a frente, e as que estavam antes ficam logo depois | `songId` e `change` |
 | `addSongs`, `addFolder` | Abre a escolha de músicas ou de uma pasta | |
 | `addDragged` | Recebe os arquivos que a pessoa está arrastando. A página não vê o caminho deles, então envia este pedido quando o arraste entra nela | |
 | `moveSong` | Muda uma música de lugar na fila | `songId` e `afterId`, a música que fica logo antes dela. Sem `afterId`, ela vira a próxima |
 | `removeSong` | Tira uma música da fila | `songId` |
 | `retryNotice`, `dismissNotice` | Tenta de novo o que o aviso conta, ou fecha o aviso | `noticeId` |
+| `acceptSuggestion` | A música sugerida vira a próxima, em um passo do desfazer | `suggestionId` |
+| `dismissSuggestion` | Tira a sugestão. Não vem outra até a próxima música começar | `suggestionId` |
+| `setSuggestions` | Liga ou desliga as sugestões até fechar o app | `on` |
 
 `readRoom` devolve o estado em `room`. Toda ação aceita também o devolve, já mudado. O evento `roomChanged` leva o mesmo objeto inteiro a cada mudança. Neste exemplo, uma música já tocou, outra dá lugar à seguinte e uma quarta está sendo lida:
 
@@ -357,7 +366,8 @@ O C++ monta a mixagem da Sala e manda o estado pronto para desenhar ([ADR 0010](
    {"id":"s5","name":"farol.wav","ready":false,"playBlocked":"Esta música ainda está sendo lida."}],
  "notices":[
    {"id":"n1","tone":"error","text":"Farol.wav não abriu.","actions":["retry","dismiss"]},
-   {"id":"n2","tone":"warning","text":"3 músicas não couberam na fila.","actions":["dismiss"]}]}
+   {"id":"n2","tone":"warning","text":"3 músicas não couberam na fila.","actions":["dismiss"]}],
+ "suggestionsOn":true}
 ```
 
 - `id` é do lugar na fila, não do arquivo, que pode estar nela duas vezes. `seconds` e `bpm` faltam enquanto o app ainda não os conhece.
@@ -367,6 +377,8 @@ O C++ monta a mixagem da Sala e manda o estado pronto para desenhar ([ADR 0010](
 - `sound` diz o que se ouve de cada uma das duas, para desenhar junto com o som: que parte do arquivo e com que força. Veja [O que se ouve de cada música](#o-que-se-ouve-de-cada-música).
 - `played` traz as músicas que vieram antes de `playback.song`, na ordem em que tocaram: a última da lista é a mais recente. Falta enquanto nenhuma tocou. Durante a troca, a que está saindo ainda não entra.
 - `automaticOrder` vem como `true` quando o app escolhe a ordem da fila, e a tela mostra “Ordem automática” ao lado do título dela. Sem ele, as músicas ficam na ordem em que chegaram. A música que a pessoa mudou de lugar fica onde foi posta, mas o estado não diz quais são, porque a tela não mostra nenhum sinal nelas.
+- `suggestionsOn` diz se o app sugere a próxima música a quem arruma a fila à mão. Começa ligado, e desligar vale até fechar o app.
+- `suggestion` é essa sugestão, e falta assim que deixa de valer: `{"id":"g1","song":{"id":"s3","name":"Lume"},"transition":{"type":"bassSwap","beats":32,"seconds":16},"reason":"Mesma velocidade."}`. `id` é da sugestão, e não da música, que já está na fila. `transition` é só para ler: `beats` conta as batidas em que as duas soam juntas, e `seconds`, a passagem inteira. Nada muda no projeto até a pessoa aceitar. Aceitar uma que já venceu é recusado com “Esta sugestão não vale mais.”, e dispensar uma antiga não faz nada. As três ações são só da pessoa: a IA não tem ferramenta para elas.
 - `output` traz o volume do app, como em `{"output":{"volumeDb":-5.81,"muted":false}}`, e falta quando o app não sabe mudá-lo. Veja [Volume do app](#volume-do-app).
 - `reading` só aparece na música cujo arquivo está sendo lido agora, uma por vez. `progress` vai de 0 a 1 e falta (`"reading":{}`) enquanto não dá para saber quanto falta. Com `ready: false` e sem `reading`, a música espera a vez.
 - **Como trocar:** com `cut`, a música atual para na hora e a outra começa do primeiro som dela, na velocidade original. Com `transition`, as duas tocam juntas a partir do próximo compasso, daqui a 2 a 4 segundos. Sem batida confiável, ou sem o arquivo na velocidade certa a tempo, a troca é a de 3 segundos. Antes de a primeira música tocar, as duas formas começam a escolhida na hora.
@@ -427,6 +439,19 @@ Antes de fechar ou de trocar de projeto com algo não salvo, o app pergunta. Enq
 - **`discard`** segue sem salvar, e **`cancel`** fica, com `cancelled: true` na resposta.
 - A pergunta sai do estado assim que é respondida. Uma resposta atrasada, sem pergunta aberta, vale como `cancel`.
 
+Se o projeto a abrir tem uma cópia automática mais nova que a versão salva, `openProject` espera a pessoa escolher, sempre depois da pergunta de salvar e com a música ainda tocando. Enquanto isso, `project` traz `offer`:
+
+```json
+{"offer":{"id":"…","kind":"version","name":"Praia","copiedAt":"2026-12-26T00:40:00Z","savedAt":"2026-12-24T22:05:00Z"}}
+```
+
+- `name` é o projeto que vai abrir. O `name` de fora ainda é o do aberto. As datas são em UTC, e a página as mostra no fuso da pessoa.
+- A resposta é `{"op":"answerProjectOffer","id":"…","answer":"copy"}`, com `copy`, `saved` ou `cancel`. Ela volta na hora, com `room`, e a resposta do `openProject` diz como a abertura terminou. Com um `id` que já não vale, nada muda e volta `cancelled: true`, para um clique duplo não decidir sobre outro projeto.
+- **`copy`** abre a cópia como alteração não salva. **`saved`** abre a versão salva, e a pergunta volta na próxima abertura até a pessoa salvar. Nenhum arquivo é apagado. A cópia já foi lida e conferida antes da pergunta, então ela abre mesmo que o arquivo suma até o clique.
+- Se algo mudar no projeto aberto durante a escolha, a pergunta de salvar volta antes da troca. Fechar o app toma o lugar da escolha.
+- Uma cópia estragada ou de outro projeto não é oferecida. A de uma mixagem que a pessoa não quis salvar também não, mas só depois que essa mixagem sai de fato: se ela cancelar a escolha, a cópia ainda vale.
+- **Recuperar mixagem não salva (#236):** quando o app abre e encontra mixagens provisórias com músicas, `offer` chega com `kind: "recovery"`, `songCount` e `copiedAt` (UTC). `answerProjectOffer` aceita `recover`, `delete` ou `later` levando o `id` da oferta: `recover` carrega a mixagem (ou falha com `OpenFailed` e mantém os arquivos), `delete` remove a pasta e oferece a próxima perdida com um novo `id`, e `later` guarda tudo para a próxima abertura. `"Salvar a mixagem?"` (`asking`) tem precedência sobre `offer`.
+
 Se a página não mostrar a pergunta, um segundo X abre a mesma pergunta em uma janela do sistema. Para saber se ela está na tela, o app procura `role="alertdialog"` na página.
 
 Quem salva e troca é `ProjectControl` (`BridgeServices::project`). No app é o `ProjectSaver`, que também faz a cópia automática e decide quando perguntar (`leave`). Depois de uma troca, quem monta o projeto novo chama `projectReplaced`, para a ponte responder a quem ainda esperava.
@@ -435,7 +460,7 @@ Quem envia os eventos usa `encodeRoom` e `encodeRoomReading`, que devolve um tex
 
 ## Chat com a IA
 
-Como na Sala, o C++ manda o estado pronto para desenhar, e a página só mostra e pede. Quem o implementa é `chat::Control` ([core/ChatControl.h](../core/ChatControl.h)), em `BridgeServices::chat`. Sem ele, estes pedidos são recusados com `Unavailable`, e a tela não mostra chat nenhum.
+Como na Sala, o C++ manda o estado pronto para desenhar, e a página só mostra e pede. Quem o implementa é `chat::Control` ([core/ChatControl.h](../core/ChatControl.h)), em `BridgeServices::chat`. Sem ele, estes pedidos são recusados com `Unavailable`, e a tela não mostra chat nenhum. Se ele não abriu neste projeto, `readChat` funciona e traz `failed`, e as ações são recusadas com `Unavailable`.
 
 ```json
 {"op":"chat","action":{"kind":"send","request":[{"kind":"text","text":"Troca "},{"kind":"song","id":"s4","name":"Pulso"},{"kind":"text","text":" por algo mais pesado"}]}}
@@ -448,6 +473,7 @@ Como na Sala, o C++ manda o estado pronto para desenhar, e a página só mostra 
 | `setAskFirst` | Aprovar antes (`true`) ou aplicar direto (`false`), a partir do próximo pedido | `on` |
 | `send` | Envia um pedido | `request`, em partes: texto, música (`id`) ou troca (`fromId` e `toId`). Os ids são de lugares na fila, e são eles que contam. `name` é só o que a pessoa viu |
 | `sendAgain` | Repete um pedido em `conflict` ou `failed`, sobre o projeto de agora | `turnId` |
+| `applyRest` | Aplica o que ainda pode mudar de um pedido em `conflict`, sem chamar a IA. Só quando `problem.actions` traz `applyRest`. Pode terminar em conflito de novo | `turnId` |
 | `stop` | Para e descarta o que ainda não entrou no projeto | `turnId` |
 | `accept` | Aplica a proposta. É recusado se ela já não for a atual | `proposalId` |
 | `decline` | Descarta a proposta ou o pedido em conflito | `turnId` |
@@ -469,8 +495,12 @@ Como na Sala, o C++ manda o estado pronto para desenhar, e a página só mostra 
 ```
 
 - **Agente:** com `ready: false` e sem `problem`, ainda está sendo conferido. `agent` falta até a pessoa escolher.
+- **Chat que não abriu:** `failed` traz a frase pronta para mostrar no lugar do chat. O resto do estado deixa de valer. O próximo projeto tenta de novo, e `failed` some se der certo.
 - **Situação do pedido:** está em `state`, e cada valor é explicado em `ChatTurnState`. `proposed` também acontece sem “aprovar antes”, quando algo precisa ser confirmado, e `question` diz por quê.
 - **Conflito:** um pedido em `conflict` não bloqueia o próximo. Se a pessoa enviar outro, ele é descartado junto e passa a `declined`. Já uma proposta aberta bloqueia, com o motivo em `blocked`.
+- **Prazo para responder:** `timeLeft` traz os segundos que faltam, só em `proposed`. Quem implementa o chat conta o prazo e o envia de 1 a 120, sempre inteiro e arredondado para cima: com 0,2 s restantes, vai 1. O 0 é recusado pelo esquema, porque nesse ponto o pedido já é `expired`. A página só mostra o número: não conta nem decide que venceu.
+- **Proposta expirada:** em `expired`, nada entrou e `changes` vem vazio. `movedOn` só existe nesse estado e diz se a música avançou durante a espera, para a página escolher a explicação.
+- **Músicas que já começaram:** `started` só existe em `conflict` e lista, na ordem de mostrar, as músicas que o pedido não pode mais mudar. O `id` separa duas de mesmo nome. Se ainda dá para aplicar uma parte, `problem.actions` traz `applyRest`, e `changes` traz só essa parte. O resto em si fica no C++. Sem `started`, a causa foi outra, como uma mudança da pessoa.
 - **O que mudou:** `changes` traz o que mudaria (`proposed`, `conflict`) ou o que mudou (`done`, `undone`). Nos outros estados, traz o que ficou apesar de parar, recusar ou falhar. Vazio, nada ficou.
 - **Desfazer o pedido:** `undo` só vale enquanto o pedido for o último passo do projeto. Depois de qualquer outra edição, ele é recusado, e `undoBlocked` traz o motivo.
 - **Problemas:** `text` e `hint` são os textos da ponte dos agentes, e `actions`, os botões. Um projeto trocado no meio do pedido é um `failed`.

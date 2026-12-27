@@ -336,10 +336,23 @@ struct LinkQueueEntryCommand
     std::optional<Id> clipId = std::nullopt;
 };
 
+struct SetQueueShuffleCommand
+{
+    bool enabled = false;
+};
+
 struct SetQueueFixedCommand
 {
     Id entryId;
     bool fixed = false;
+};
+
+struct SetChosenTransitionCommand
+{
+    // The song that comes in.
+    Id entryId;
+    // Its `previousEntryId` must be right before the entry. Without it, the app goes back to choosing.
+    std::optional<ChosenTransition> chosenTransition = std::nullopt;
 };
 
 // Tempo commands
@@ -362,7 +375,8 @@ using Command =
                  AddEffectCommand, RemoveEffectCommand, ReorderEffectCommand, SetEffectParamsCommand,
                  AddAutomationPointsCommand, ClearAutomationCommand, SetTransitionInfoCommand,
                  RemoveTransitionInfoCommand, AddToQueueCommand, MoveInQueueCommand, RemoveFromQueueCommand,
-                 LinkQueueEntryCommand, SetQueueFixedCommand, SetProjectTempoCommand, SetTimeSignatureCommand>;
+                 LinkQueueEntryCommand, SetQueueShuffleCommand, SetQueueFixedCommand, SetChosenTransitionCommand,
+                 SetProjectTempoCommand, SetTimeSignatureCommand>;
 
 inline std::string_view commandName(const Command &command) noexcept
 {
@@ -435,8 +449,12 @@ inline std::string_view commandName(const Command &command) noexcept
                 return "remove_from_queue";
             else if constexpr (std::is_same_v<T, LinkQueueEntryCommand>)
                 return "link_queue_entry";
+            else if constexpr (std::is_same_v<T, SetQueueShuffleCommand>)
+                return "set_queue_shuffle";
             else if constexpr (std::is_same_v<T, SetQueueFixedCommand>)
                 return "set_queue_fixed";
+            else if constexpr (std::is_same_v<T, SetChosenTransitionCommand>)
+                return "set_chosen_transition";
             else if constexpr (std::is_same_v<T, SetProjectTempoCommand>)
                 return "set_project_tempo";
             else if constexpr (std::is_same_v<T, SetTimeSignatureCommand>)

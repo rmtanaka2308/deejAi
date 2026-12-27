@@ -43,13 +43,28 @@ void pruneAutosaves(const std::filesystem::path &backupsDir, std::size_t maxKeep
 // Refuses to follow `backups/` if it is a symlink or junction.
 std::optional<BackupInfo> findNewerBackup(const std::filesystem::path &projectDir);
 
-// Records `autosaveFileName` as declined in `backupsDir` so opening the project
-// does not offer that autosave (or older ones). Fails if `backupsDir` is a
-// symlink/junction or if `autosaveFileName` is not a valid autosave filename.
+// Merges `autosaveFileNames` into the declined autosave set in `backupsDir` so
+// opening the project skips those exact autosaves without hiding other ones.
+// Prunes the merged set to valid filenames that still exist as regular files
+// (not symlinks) in `backupsDir`, deduplicated and sorted (removing the marker
+// if none remain). Fails if `backupsDir` or the marker is a symlink/junction or
+// if any name is not a valid autosave filename.
+OperationResult declineAutosaves(const std::filesystem::path &backupsDir,
+                                 const std::vector<std::string> &autosaveFileNames);
+
+// Records `autosaveFileName` as declined in `backupsDir` by merging it into the
+// existing set. Fails if `backupsDir` is a symlink/junction or if
+// `autosaveFileName` is not a valid autosave filename.
 OperationResult writeDeclinedAutosave(const std::filesystem::path &backupsDir, std::string_view autosaveFileName);
 
-// Reads the declined autosave filename from `backupsDir`, or std::nullopt if
-// absent, invalid, unreadable, or if `backupsDir` is a symlink or junction.
+// Reads all valid declined autosave filenames from `backupsDir`, deduplicated
+// and sorted ascending. Returns empty if absent, unreadable, or if `backupsDir`
+// is a symlink or junction.
+std::vector<std::string> readDeclinedAutosaves(const std::filesystem::path &backupsDir);
+
+// Reads the newest declined autosave filename from `backupsDir`, or
+// std::nullopt if absent, invalid, unreadable, or if `backupsDir` is a symlink
+// or junction.
 std::optional<std::string> readDeclinedAutosave(const std::filesystem::path &backupsDir);
 
 // Removes the declined autosave marker from `backupsDir`, if present.
@@ -63,4 +78,37 @@ void clearDeclinedAutosave(const std::filesystem::path &backupsDir);
 // Refuses to follow `backups/` if it is a symlink or junction.
 std::optional<ValidatedBackup> findValidNewerBackup(const std::filesystem::path &projectDir,
                                                     const ProjectSnapshot &savedSnapshot);
+
+struct RecoverableMix
+{
+    std::filesystem::path directory;
+    Id projectId;
+    BackupInfo newestBackup;
+    std::size_t songCount = 0;
+};
+
+// Scans `sessionsRoot` for unsaved session folders with a valid autosave containing at least one song,
+// skipping folders that are locked (in use), saved (projeto.json), empty, or symlinks/junctions.
+// Ordered newest-first without relying solely on file modification times.
+std::vector<RecoverableMix> findRecoverableMixes(const std::filesystem::path &sessionsRoot);
+
+// Finds the newest valid non-empty autosave in an unsaved `sessionDir` (no projeto.json),
+// ordered by autosave filename timestamp (never relying solely on mtime) and skipping corrupted copies.
+// If the newest valid copy has 0 songs, returns std::nullopt and sets `*latestValidWasEmpty = true`.
+std::optional<ValidatedBackup> findLatestValidUnsavedBackup(const std::filesystem::path &sessionDir,
+                                                            bool *latestValidWasEmpty = nullptr);
+
+// Counts active songs in `snapshot` (queue entries, or unique media referenced by clips if the queue is empty).
+std::size_t countMixSongs(const ProjectSnapshot &snapshot);
+
+// Returns true iff `backupsDir` is a regular directory containing only deejAi autosave/marker/temp files
+// and holds no recoverable mix (empty directory or newest valid autosave has 0 songs).
+bool isCleanableUnsavedBackups(const std::filesystem::path &backupsDir);
+
+// Removes deejAi autosave/marker/temp files inside `sessionDir / "backups"` and removes `backups/` if now empty.
+// Never follows symlinks/junctions and never deletes unrelated user files.
+void clearUnsavedBackupsDir(const std::filesystem::path &sessionDir);
+
+// Deletes an unlocked unsaved session folder after verifying it has no projeto.json and is not a link.
+OperationResult deleteRecoverableMix(const std::filesystem::path &sessionDir);
 } // namespace deejai::storage

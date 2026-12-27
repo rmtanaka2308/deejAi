@@ -23,6 +23,7 @@ export function answerChat(chat: ChatState, action: ChatOperation | { kind: 'fin
     case 'stop': return last({ state: 'stopped' })
     case 'decline': return last({ state: 'declined', changes: [], heard: undefined })
     case 'accept': return last({ state: 'done' })
+    case 'applyRest': return last({ state: 'done', problem: undefined, started: undefined })
     case 'undo': return last({ state: 'undone' })
     case 'finish': {
       if (turns.at(-1)?.state !== 'working') return chat

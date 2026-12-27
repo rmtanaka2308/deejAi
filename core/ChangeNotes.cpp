@@ -71,12 +71,14 @@ class Reading
         limit();
     }
 
-    std::optional<ProjectChanges> finish(bool tempo)
+    std::optional<ProjectChanges> finish(bool tempo, bool queueShuffle)
     {
         if (tooMany_)
             return std::nullopt;
         if (tempo)
             changes_.tempo = readTempo(root_);
+        if (queueShuffle)
+            changes_.queueShuffle = static_cast<bool>(root_[kQueueShuffle]);
         sort(changes_.media);
         sort(changes_.tracks);
         sort(changes_.buses);
@@ -141,6 +143,7 @@ void ChangeNotes::begin()
     added_.clear();
     removed_.clear();
     tempo_ = false;
+    queueShuffle_ = false;
     untold_ = false;
     finished_ = false;
 }
@@ -162,7 +165,7 @@ std::optional<ProjectChanges> ChangeNotes::read(std::size_t maxObjects) const
         reading.take(node, false);
     for (const auto &node : removed_)
         reading.takeRemoved(node);
-    return reading.finish(tempo_);
+    return reading.finish(tempo_, queueShuffle_);
 }
 
 bool ChangeNotes::onlyQueue() const
@@ -182,7 +185,9 @@ void ChangeNotes::touch(const juce::ValueTree &node)
 
 void ChangeNotes::valueTreePropertyChanged(juce::ValueTree &node, const juce::Identifier &property)
 {
-    if (node == root_)
+    if (node == root_ && property == kQueueShuffle)
+        queueShuffle_ = true;
+    else if (node == root_)
         (property == kBpm || property == kTimeSigNumerator || property == kTimeSigDenominator ? tempo_ : untold_) =
             true;
     else

@@ -18,6 +18,8 @@ const pieceSeconds = 30
 const aheadSeconds = 10
 // Asking is also what makes a song without levels be measured, which takes a moment.
 const retryMs = 1000
+// A request that never answers stops blocking retries after this long, without spawning concurrent requests before then.
+const timeoutMs = 5000
 
 /**
  * The strength of a song in each bar, to draw at any moment. It reads the song in pieces of 30 s, ahead of the music,
@@ -25,20 +27,29 @@ const retryMs = 1000
  */
 export function createSpectrum(client: Client, mediaId: string, sampleRate: number) {
   const pieces = new Map<number, Piece>()
-  // When each missing piece may be asked for. Never, while an answer is on its way.
+  // When each missing piece may be asked for. While an answer is on its way, this holds the timeout deadline.
   const nextTry = new Map<number, number>()
+  const attempts = new Map<number, number>()
+  let unmeasurable = false
+  let edges: readonly number[] | undefined
 
   async function ask(index: number) {
-    if (pieces.has(index) || performance.now() < (nextTry.get(index) ?? 0)) return
-    nextTry.set(index, Infinity)
+    if (unmeasurable || pieces.has(index) || performance.now() < (nextTry.get(index) ?? 0)) return
+    const attempt = (attempts.get(index) ?? 0) + 1
+    attempts.set(index, attempt)
+    nextTry.set(index, performance.now() + timeoutMs)
     const startSample = index * pieceSeconds * sampleRate
     try {
       const response = await client.readSpectrum(mediaId, { startSample, endSample: startSample + pieceSeconds * sampleRate })
       const spectrum = response.ok ? response.spectrum : undefined
       // The song could not be measured, and asking again would not help.
-      if (spectrum?.state === 'none') return
+      if (spectrum?.state === 'none') {
+        unmeasurable = true
+        return
+      }
       if (spectrum?.state === 'ready') {
         const { firstStep = 0, stepsPerSecond = 0, unitDb = 0, edgesHz = [], levels = '' } = spectrum
+        if (!edges && edgesHz.length > 1) edges = edgesHz
         pieces.set(index, {
           firstStep, stepsPerSecond, unitDb, bars: edgesHz.length - 1,
           levels: Uint8Array.from(atob(levels), char => char.charCodeAt(0)),
@@ -48,10 +59,13 @@ export function createSpectrum(client: Client, mediaId: string, sampleRate: numb
     } catch {
       // The bars wait, and the music goes on. The next try may work.
     }
-    nextTry.set(index, performance.now() + retryMs)
+    // Only the latest attempt schedules a retry, so a late failure never overrides a newer request.
+    if (attempts.get(index) === attempt) nextTry.set(index, performance.now() + retryMs)
   }
 
   return {
+    /** Band edges in Hz, once any piece of the song has arrived. */
+    edgesHz: () => edges,
     /**
      * The level of each bar in dB above silence, from the lowest sounds to the highest, at a sample of the original
      * file. Call it for each drawing. It gives nothing while the levels are on their way, and outside the song.

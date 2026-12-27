@@ -167,8 +167,12 @@ Command decode(const Json &c)
         return RemoveFromQueueCommand{c["entryId"].str()};
     if (kind == "link_queue_entry")
         return LinkQueueEntryCommand{c["entryId"].str(), c["mediaId"].str(), optionalId(c, "clipId")};
+    if (kind == "set_queue_shuffle")
+        return SetQueueShuffleCommand{c["enabled"].boolean()};
     if (kind == "set_queue_fixed")
         return SetQueueFixedCommand{c["entryId"].str(), c["fixed"].boolean()};
+    if (kind == "set_chosen_transition")
+        return SetChosenTransitionCommand{c["entryId"].str(), decodeChosenTransition(c)};
     if (kind == "set_project_tempo")
         return SetProjectTempoCommand{c["bpm"].number()};
     if (kind == "set_time_signature")
@@ -582,6 +586,20 @@ Object roomObject(BridgeServices &services)
             known.emplace("missing", Array(project->missing.begin(), project->missing.end()));
         if (project->allMissing)
             known.emplace("allMissing", true);
+        if (const auto &offer = project->offer)
+        {
+            if (offer->kind == ProjectControl::Offer::Kind::Recovery)
+                known.emplace("offer", Object{{"id", offer->id},
+                                              {"kind", "recovery"},
+                                              {"songCount", static_cast<std::int64_t>(offer->songCount)},
+                                              {"copiedAt", offer->copiedAt}});
+            else
+                known.emplace("offer", Object{{"id", offer->id},
+                                              {"kind", "version"},
+                                              {"name", offer->name},
+                                              {"copiedAt", offer->copiedAt},
+                                              {"savedAt", offer->savedAt}});
+        }
         result.emplace("project", std::move(known));
     }
     if (output)
@@ -590,6 +608,15 @@ Object roomObject(BridgeServices &services)
         result.emplace("played", std::move(played));
     if (sent.automaticOrder)
         result.emplace("automaticOrder", true);
+    result.emplace("suggestionsOn", sent.suggestionsOn);
+    if (const auto &suggestion = sent.suggestion)
+        result.emplace("suggestion",
+                       Object{{"id", suggestion->id},
+                              {"song", encodeSong(suggestion->song)},
+                              {"transition", Object{{"type", transitionTypeName(suggestion->transition.type)},
+                                                    {"beats", suggestion->transition.beats},
+                                                    {"seconds", suggestion->transition.seconds}}},
+                              {"reason", suggestion->reason}});
     if (const auto &playback = sent.playback)
     {
         Object playing{{"state", transportState(playback->state)},
@@ -614,6 +641,7 @@ constexpr auto noRoom = "O motor de som não abriu. Reinicie o deejAi e tente de
 constexpr auto noSongChooser = "Não dá para escolher músicas agora.";
 constexpr auto noVolume = "Não dá para mudar o volume agora.";
 constexpr auto noProject = "Não dá para salvar agora.";
+constexpr auto noOpening = "Não dá para abrir projetos agora.";
 constexpr auto noWarning = "Não dá para dispensar o aviso agora.";
 constexpr auto noChat = "O chat com a IA não está disponível agora.";
 Error unavailable(const char *message)
@@ -660,6 +688,8 @@ bool dispatchRoom(BridgeServices &services, const Json &request, Object &respons
             error = room.pause();
         else if (kind == "next")
             error = room.next(change);
+        else if (kind == "previous")
+            error = room.previous();
         else if (kind == "playSong")
             error = room.playSong(action["songId"].str(), change);
         else if (kind == "moveSong")
@@ -671,6 +701,12 @@ bool dispatchRoom(BridgeServices &services, const Json &request, Object &respons
             room.retryNotice(action["noticeId"].str());
         else if (kind == "dismissNotice")
             room.dismissNotice(action["noticeId"].str());
+        else if (kind == "acceptSuggestion")
+            error = room.acceptSuggestion(action["suggestionId"].str());
+        else if (kind == "dismissSuggestion")
+            room.dismissSuggestion(action["suggestionId"].str());
+        else if (kind == "setSuggestions")
+            room.setSuggestions(action["on"].boolean());
         else
             throw std::logic_error("Missing room handler");
         if (error)
@@ -697,6 +733,8 @@ const char *problemAction(chat::Problem::Action action)
     {
     case Action::SendAgain:
         return "sendAgain";
+    case Action::ApplyRest:
+        return "applyRest";
     case Action::CheckAgents:
         return "checkAgents";
     case Action::SwitchAgent:
@@ -723,6 +761,8 @@ const char *turnState(chat::Turn::State state)
         return "stopped";
     case State::Declined:
         return "declined";
+    case State::Expired:
+        return "expired";
     case State::Conflict:
         return "conflict";
     case State::Failed:
@@ -790,6 +830,19 @@ Json encodeTurn(const chat::Turn &turn)
                   {"changes", std::move(changes)}};
     addText(result, "activity", turn.activity);
     addText(result, "proposalId", turn.proposal);
+    // Each of these belongs to one state, even if the chat did not clean it.
+    using State = chat::Turn::State;
+    if (turn.state == State::Proposed && turn.timeLeft)
+        result.emplace("timeLeft", *turn.timeLeft);
+    if (turn.state == State::Expired)
+        result.emplace("movedOn", turn.movedOn);
+    if (turn.state == State::Conflict && !turn.started.empty())
+    {
+        Array started;
+        for (const auto &song : turn.started)
+            started.push_back(Object{{"id", song.id}, {"name", song.name}});
+        result.emplace("started", std::move(started));
+    }
     addText(result, "question", turn.question);
     addText(result, "heard", turn.heard);
     if (turn.retrying)
@@ -823,6 +876,8 @@ Json chatObject(const BridgeServices::ChatSent &sent)
         result.emplace("blocked", *state.blocked);
     if (state.warning)
         result.emplace("warning", encodeWarning(*state.warning));
+    if (state.failed)
+        result.emplace("failed", *state.failed);
     return result;
 }
 // Keeps the state that is about to leave, with a new number if it changed. Returns whether it did.
@@ -864,6 +919,8 @@ std::optional<CommandError> actOnChat(chat::Control &chat, const Json &action)
     }
     if (kind == "sendAgain")
         return chat.sendAgain(action["turnId"].str());
+    if (kind == "applyRest")
+        return chat.applyRest(action["turnId"].str());
     if (kind == "stop")
         return chat.stop(action["turnId"].str());
     if (kind == "accept")
@@ -891,8 +948,12 @@ bool dispatchChat(BridgeServices &services, const Json &request, Object &respons
     if (services.chat == nullptr)
         throw unavailable(noChat);
     if (op == "chat")
+    {
+        if (services.chat->state().failed)
+            throw unavailable(noChat);
         if (const auto error = actOnChat(*services.chat, request["action"]))
             throw Error{codeName(error->code), "action", error->message};
+    }
     keepChat(services, services.chat->state());
     response.emplace("chat", chatObject(services.chatSent));
     return true;
@@ -1052,6 +1113,51 @@ void chooseSongs(CommandBus &bus, BridgeServices &services, BridgeServices::Song
             throw Error{codeName(ErrorCode::InternalError), "action", noSongChooser};
     }
 }
+// Returns false when the request is not this one. For Version, how the opening ended is in the answer to openProject;
+// for Recovery, this request carries the outcome (including any failure message).
+bool answerOffer(CommandBus &bus, BridgeServices &services, const Json &request,
+                 const std::function<void(std::string)> &reply)
+{
+    if (request["op"].str() != "answerProjectOffer")
+        return false;
+    if (services.project == nullptr)
+        throw unavailable(noOpening);
+    services.picker->bus = &bus;
+    using Version = ProjectControl::Version;
+    const auto &answer = request["answer"].str();
+    const auto choice = answer == "copy"      ? Version::Copy
+                        : answer == "saved"   ? Version::Saved
+                        : answer == "cancel"  ? Version::Cancel
+                        : answer == "recover" ? Version::Recover
+                        : answer == "delete"  ? Version::Delete
+                                              : Version::Later;
+    const auto session = std::weak_ptr(services.picker);
+    const auto done = [&services, session, reply](const ProjectControl::Saved &saved) {
+        if (session.expired())
+            return;
+        using Outcome = ProjectControl::Saved::Outcome;
+        // With the music stopped, the other project may already be there and the previous `bus` gone.
+        auto &current = *services.picker->bus;
+        if (saved.outcome == Outcome::Failed)
+            return reply(failure(current, Error{"OpenFailed", "op", saved.message}));
+        auto response = state(current);
+        if (saved.outcome == Outcome::GaveUp)
+            response.emplace("cancelled", true);
+        else if (services.room != nullptr)
+            response.emplace("room", roomObject(services));
+        response.emplace("ok", true);
+        reply(encode(std::move(response)));
+    };
+    const bool answered = services.project->answerOffer(request["id"].str(), choice, done);
+    if (!answered)
+    {
+        auto response = state(*services.picker->bus);
+        response.emplace("cancelled", true);
+        response.emplace("ok", true);
+        reply(encode(std::move(response)));
+    }
+    return true;
+}
 // Returns false when the request is not about the project as something that the person keeps.
 bool saveProject(CommandBus &bus, BridgeServices &services, const Json &request,
                  const std::function<void(std::string)> &reply)
@@ -1132,7 +1238,7 @@ void handleRequest(CommandBus &bus, std::string_view text, BridgeServices &servi
             openPicker(bus, services, reply);
             return;
         }
-        if (saveProject(bus, services, request, reply))
+        if (answerOffer(bus, services, request, reply) || saveProject(bus, services, request, reply))
             return;
         if (const auto source = songSource(request))
         {

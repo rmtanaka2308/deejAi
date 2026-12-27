@@ -149,6 +149,10 @@ Object item(const QueueEntry &q)
         entry.emplace("mediaId", *q.mediaId);
     if (q.clipId)
         entry.emplace("clipId", *q.clipId);
+    if (const auto &choice = q.chosenTransition)
+        entry.emplace("chosenTransition", Object{{"type", transitionTypeName(choice->type)},
+                                                 {"beats", choice->beats},
+                                                 {"previousEntryId", choice->previousEntryId}});
     return entry;
 }
 Object item(const Tempo &t)
@@ -222,6 +226,8 @@ Json snapshot(const ProjectSnapshot &p)
                    {"master", std::move(master)}};
     if (!p.transitions.empty())
         project.emplace("transitions", items(p.transitions));
+    if (p.queueShuffle)
+        project.emplace("queueShuffle", true);
     if (!p.queue.empty())
         project.emplace("queue", items(p.queue));
     return project;
@@ -248,6 +254,15 @@ std::optional<Id> optionalId(const Json &object, const char *field)
     return object.has(field) ? std::optional(object[field].str()) : std::nullopt;
 }
 
+std::optional<ChosenTransition> decodeChosenTransition(const Json &object)
+{
+    if (!object.has("chosenTransition"))
+        return std::nullopt;
+    const auto &choice = object["chosenTransition"];
+    return ChosenTransition{decodeTransitionType(choice["type"]), choice["beats"].number(),
+                            choice["previousEntryId"].str()};
+}
+
 Json changes(const ProjectChanges &c)
 {
     Array curves;
@@ -267,6 +282,8 @@ Json changes(const ProjectChanges &c)
              {"curves", std::move(curves)},
              {"transitions", placed(c.transitions)},
              {"queue", placed(c.queue)}};
+    if (c.queueShuffle)
+        o.emplace("queueShuffle", *c.queueShuffle);
     if (c.tempo)
         o.emplace("tempo", item(*c.tempo));
     if (c.masterVolumeDb)
@@ -347,10 +364,12 @@ ProjectSnapshot decodeSnapshot(const Json &value)
         for (const auto &t : value["transitions"].array())
             p.transitions.push_back({t["id"].str(), decodeTransitionType(t["type"]), t["fromClipId"].str(),
                                      t["toClipId"].str(), t["lengthBeats"].number()});
+    if (value.has("queueShuffle"))
+        p.queueShuffle = value["queueShuffle"].boolean();
     if (value.has("queue"))
         for (const auto &q : value["queue"].array())
             p.queue.push_back({q["id"].str(), q["fileName"].str(), q["fixed"].boolean(), optionalId(q, "mediaId"),
-                               optionalId(q, "clipId")});
+                               optionalId(q, "clipId"), decodeChosenTransition(q)});
 
     return p;
 }

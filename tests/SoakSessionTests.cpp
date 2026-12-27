@@ -18,6 +18,7 @@
 #include <cstdint>
 #include <filesystem>
 #include <juce_audio_formats/juce_audio_formats.h>
+#include <limits>
 #include <map>
 #include <memory>
 #include <string>
@@ -39,7 +40,7 @@ constexpr int kDispatchEveryBlocks = 64;
 constexpr float kSafePeak = 1.05f;
 constexpr float kSilenceThresholdDb = -60.0f;
 constexpr float kToneLevelDb = -18.0f;
-constexpr double kMaxAllowedSilenceMs = 500.0;
+constexpr double kMaxAllowedSilenceMs = 20.0;
 constexpr double kTwoPi = 6.28318530717958647692;
 
 float dbToGain(float db)
@@ -85,18 +86,13 @@ class SilenceDetector
         {
             float samplePeak = 0.0f;
             for (int ch = 0; ch < numChannels; ++ch)
-                samplePeak = std::max(samplePeak, std::abs(channels[ch][i]));
-
-            if (samplePeak < threshold_)
             {
-                ++currentSilentSamples_;
-                if (currentSilentSamples_ > maxSilentSamples_)
-                    maxSilentSamples_ = currentSilentSamples_;
+                const float sample = channels[ch][i];
+                if (!std::isfinite(sample))
+                    continue;
+                samplePeak = std::max(samplePeak, std::abs(sample));
             }
-            else
-            {
-                currentSilentSamples_ = 0;
-            }
+            processSamplePeak(samplePeak);
         }
     }
 
@@ -450,9 +446,20 @@ struct SoakSession
         metrics.longestSilenceMs = silence.longestSilenceMs();
         metrics.peak = blockMetrics.peak;
 
+        std::string errorNoticesSummary;
+        for (std::size_t i = 0; i < metrics.errorNotices.size(); ++i)
+        {
+            if (i > 0)
+                errorNoticesSummary += "; ";
+            errorNoticesSummary += metrics.errorNotices[i];
+        }
+
+        CAPTURE(blockMetrics.nonFiniteBlock, blockMetrics.peakExceededBlock);
         INFO("durationSeconds=" << durationSeconds << " wallSeconds=" << metrics.wallSeconds << " songsStarted="
                                 << metrics.songsStarted << " transitionsPlayed=" << metrics.transitionsPlayed
-                                << " longestSilenceMs=" << metrics.longestSilenceMs << " peak=" << metrics.peak);
+                                << " longestSilenceMs=" << metrics.longestSilenceMs << " peak=" << metrics.peak
+                                << " errorNoticesCount=" << metrics.errorNotices.size() << " errorNotices=["
+                                << errorNoticesSummary << "]");
 
         REQUIRE_FALSE(blockMetrics.hasNonFinite);
         REQUIRE(blockMetrics.peakExceededBlock < 0);
@@ -464,6 +471,65 @@ struct SoakSession
     }
 };
 } // namespace
+
+TEST_CASE("Silence detector catches a 20 ms drop, ignores non-finites, and matches inspectBlock", "[soak_short]")
+{
+    const float amplitude = dbToGain(kToneLevelDb);
+    const double phaseInc = kTwoPi * 440.0 / static_cast<double>(kSampleRate);
+    const int toneFrames = kSampleRate / 10;
+
+    auto makeTone = [&](int frames) {
+        juce::AudioBuffer<float> buffer(2, frames);
+        for (int i = 0; i < frames; ++i)
+        {
+            const float value = amplitude * static_cast<float>(std::sin(phaseInc * static_cast<double>(i)));
+            buffer.setSample(0, i, value);
+            buffer.setSample(1, i, value);
+        }
+        return buffer;
+    };
+
+    const auto tone = makeTone(toneFrames);
+    juce::AudioBuffer<float> gap19(2, (kSampleRate * 19) / 1000);
+    gap19.clear();
+    juce::AudioBuffer<float> gap21(2, (kSampleRate * 21) / 1000);
+    gap21.clear();
+    juce::AudioBuffer<float> nanGap(2, (kSampleRate * 21) / 1000);
+    for (int ch = 0; ch < 2; ++ch)
+        for (int i = 0; i < nanGap.getNumSamples(); ++i)
+            nanGap.setSample(ch, i, std::numeric_limits<float>::quiet_NaN());
+
+    SECTION("19 ms stays below the 20 ms limit")
+    {
+        SilenceDetector detector(kSampleRate);
+        detector.processBlock(tone);
+        detector.processBlock(gap19);
+        detector.processBlock(tone);
+        CHECK(detector.longestSilenceMs() < kMaxAllowedSilenceMs);
+    }
+
+    SECTION("21 ms exceeds the 20 ms limit")
+    {
+        SilenceDetector detector(kSampleRate);
+        detector.processBlock(tone);
+        detector.processBlock(gap21);
+        detector.processBlock(tone);
+        CHECK(detector.longestSilenceMs() >= kMaxAllowedSilenceMs);
+    }
+
+    SECTION("non-finite samples are treated identically by processBlock and inspectBlock")
+    {
+        SilenceDetector fromProcessBlock(kSampleRate);
+        SilenceDetector fromInspectBlock(kSampleRate);
+        BlockMetrics metrics;
+        fromProcessBlock.processBlock(nanGap);
+        inspectBlock(nanGap, 7, fromInspectBlock, metrics);
+        CHECK(metrics.hasNonFinite);
+        CHECK(metrics.nonFiniteBlock == 7);
+        CHECK(fromProcessBlock.longestSilenceMs() == fromInspectBlock.longestSilenceMs());
+        CHECK(fromProcessBlock.longestSilenceMs() >= kMaxAllowedSilenceMs);
+    }
+}
 
 TEST_CASE("Silence detector catches a 600 ms drop and ignores a -18 dBFS sine", "[soak_short]")
 {

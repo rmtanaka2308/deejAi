@@ -2,6 +2,7 @@
 
 #include "AtomicFile.h"
 #include "CommandBus.h"
+#include "FolderLock.h"
 #include "ProjectFolder.h"
 #include "StorageTypes.h"
 
@@ -99,7 +100,14 @@ class ProjectSession
     const Id &projectId() const noexcept;
 
     // Where the songs of a project that was never saved are. Its first save copies from there.
-    void setUnsavedFolder(const std::filesystem::path &directory);
+    // `lock` lets the session reuse the FolderLock already held by SessionFolder for unsaved autosaves (#236).
+    // Without a lock, the session does not write automatic copies in the unsaved folder (neither in pollAutosave()
+    // nor in flushUnsavedAutosave()).
+    void setUnsavedFolder(const std::filesystem::path &directory, std::shared_ptr<storage::FolderLock> lock = {});
+    // Writes a final autosave in the unsaved folder on app shutdown when there are unsaved changes (#236).
+    OperationResult flushUnsavedAutosave();
+    // Recovers an unsaved mix from `sessionDir`, keeping the folder locked and leaving files untouched on failure.
+    OpenResult recoverUnsavedMix(const std::filesystem::path &sessionDir);
     // Where each file of the project is, also while it was never saved. Follows saveProjectAs().
     const ProjectFolder &files() const noexcept;
 
@@ -142,10 +150,14 @@ class ProjectSession
     static const std::optional<BackupInfo> &newerBackupOf(const Loaded &project);
     // The second step happens at once, and what was not saved is lost. bus() is destroyed, so nobody may still refer to
     // it. Fails only while notifying observers or while another operation that switches projects or folders is pending,
-    // and then nothing changed. Each loaded project serves once.
+    // and then nothing changed. Each loaded project serves once. The copies of what is lost are declined, as in
+    // declineCopies().
     OperationResult replaceProject(Loaded &project, OpenVersion version = OpenVersion::Saved);
     // The same with an empty project that was never saved, which still needs a setUnsavedFolder().
     OperationResult startNewProject();
+    // The person let go of what is not saved, so its automatic copies are not offered when the project opens again.
+    // They stay on the disk. Does nothing when all is saved. Whoever closes the app calls this first.
+    void declineCopies();
 
     void saveProjectAsync(OperationCallback callback = {}, ExternalChangePolicy policy = ExternalChangePolicy::Refuse);
     void saveProjectAsAsync(const std::filesystem::path &targetDir, OperationCallback callback = {});

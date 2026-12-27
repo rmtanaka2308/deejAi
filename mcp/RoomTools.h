@@ -37,14 +37,25 @@ class RoomTools
 
     // From now on the tools act on this request of the DraftSession. What another one left to do is forgotten.
     void begin(const Id &request);
+    struct Ending
+    {
+        // In the words of pending(): what happened, in order, and what could not, for the reason in `error`.
+        std::vector<std::string> happened{};
+        std::optional<std::string> couldNot{};
+        std::optional<CommandError> error{};
+        // Playing a song made an undo step of its own, because the edits of the request had made none.
+        bool madeStep = false;
+    };
     // For the answer of DraftSession::apply. After Applied and NothingChanged, does what the AI asked to happen at
-    // once, in the order in which it asked. The first one that cannot happen ends it, and is what comes back. After
-    // Conflict and Refused the request is still open, so nothing happens and nothing is forgotten.
-    std::optional<CommandError> end(DraftSession::Outcome outcome);
+    // once, in the order in which it asked. The first one that cannot happen ends it. After Conflict and Refused the
+    // request is still open, so nothing happens and nothing is forgotten.
+    Ending end(DraftSession::Outcome outcome);
 
     // What the open request left to happen at once, in words for the person and in the order of the AI. Empty after
     // it happened, and after the request was discarded and end() was told Gone.
     std::vector<std::string> pending() const;
+    // The songs of the queue that it plays, for DraftSession::apply().
+    std::vector<Id> played() const;
 
   private:
     struct Impl;

@@ -2,6 +2,7 @@
 // It proves what a button asks for, not where the focus goes: that needs a real page.
 import { renderToStaticMarkup } from 'react-dom/server'
 import { expect, vi } from 'vitest'
+import { VersionQuestion } from '../components/VersionQuestion'
 import { Room } from './Room'
 import type { RoomAction, RoomState } from './state'
 
@@ -18,6 +19,17 @@ vi.mock('react/jsx-dev-runtime', async load => {
   }
 })
 
+// The real one draws only in a browser. Where the focus goes and what Esc does there is in ui/selfTest.
+vi.mock('../components/AlertDialog', () => ({
+  AlertDialog: ({ open, children }: Record<string, any>) => open ? <>{children}</> : null,
+  AlertDialogContent: ({ children }: Record<string, any>) => <div role="alertdialog">{children}</div>,
+  AlertDialogTitle: ({ children }: Record<string, any>) => <h2>{children}</h2>,
+  AlertDialogDescription: ({ children }: Record<string, any>) => <section>{children}</section>,
+  AlertDialogFooter: ({ children }: Record<string, any>) => <div>{children}</div>,
+  AlertDialogCancel: ({ children, onClick }: Record<string, any>) =>
+    <button type="button" data-closes onClick={onClick}>{children}</button>,
+}))
+
 function words(node: any): string {
   if (Array.isArray(node)) return node.map(words).join('')
   if (typeof node === 'string' || typeof node === 'number') return String(node)
@@ -30,6 +42,35 @@ export const playNow = (song: string) => `Tocar ${song} agora. Duas vezes, com t
 
 /** All the text, with a single space between pieces. Some of it is only for who hears the screen. */
 export const text = (html: string) => html.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').replace(/ ([.,:])/g, '$1').trim()
+
+/** The question about the version to open. Without a question, `title` is empty. */
+export function askVersion(project: RoomState['project']) {
+  made.length = 0
+  const actions: RoomAction[] = []
+  const html = renderToStaticMarkup(<VersionQuestion project={project} act={action => actions.push(action)} />)
+  const buttons = made.filter(({ type }) => type === 'button').map(({ props }) => ({ props, name: words(props.children).trim() }))
+  const close = () => made.find(({ props }) => 'onOpenChange' in props)?.props.onOpenChange(false)
+  return {
+    title: text(/<h2>([^]*?)<\/h2>/.exec(html)?.[1] ?? ''),
+    /** What a screen reader says after the title. */
+    description: text(/<section>([^]*?)<\/section>/.exec(html)?.[1] ?? ''),
+    names: buttons.map(({ name }) => name),
+    /** The actions one click asks for. */
+    click(name: string) {
+      actions.length = 0
+      const found = buttons.filter(button => button.name === name)
+      expect(found, 'buttons called ' + name).toHaveLength(1)
+      found[0].props.onClick?.({})
+      if ('data-closes' in found[0].props) close()
+      return [...actions]
+    },
+    escape() {
+      actions.length = 0
+      close()
+      return [...actions]
+    },
+  }
+}
 
 export function show(state: RoomState) {
   made.length = 0

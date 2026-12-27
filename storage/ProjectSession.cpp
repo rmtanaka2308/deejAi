@@ -737,7 +737,25 @@ struct LoadedProjectPayload
     std::optional<BackupInfo> newerBackup;
     std::optional<ValidatedBackup> validatedNewerBackup;
     std::vector<MissingMedia> newerBackupMissingMedia;
+    std::vector<std::string> newerBackupOlderCopies;
+    std::vector<std::string> openedBackupOlderCopies;
 };
+
+std::vector<std::string> findOlderBackups(const std::filesystem::path &backupsDir, const BackupInfo &reference,
+                                          const std::optional<std::filesystem::file_time_type> &savedLastWriteTime)
+{
+    std::vector<std::string> older;
+    for (const auto &backup : listAutosaveFiles(backupsDir))
+    {
+        if (savedLastWriteTime.has_value() && backup.lastWriteTime <= *savedLastWriteTime)
+            continue;
+        const bool isOlder = backup.lastWriteTime < reference.lastWriteTime ||
+                             (backup.lastWriteTime == reference.lastWriteTime && backup.fileName < reference.fileName);
+        if (isOlder)
+            older.push_back(backup.fileName);
+    }
+    return older;
+}
 
 // `binding` is null for a backup: the session keeps the folder it already has, and what it knows of projeto.json.
 LoadedProjectPayload loadProjectFromDisk(const std::filesystem::path &projectDir,
@@ -862,6 +880,22 @@ LoadedProjectPayload loadProjectFromDisk(const std::filesystem::path &projectDir
                 out.newerBackup = out.validatedNewerBackup->info;
                 out.newerBackupMissingMedia =
                     scanMissingMedia(projectDir, out.validatedNewerBackup->validated.snapshot());
+                out.newerBackupOlderCopies = findOlderBackups(projectDir / utf8ToPath(kBackupsDirName),
+                                                              out.validatedNewerBackup->info, out.savedLastWriteTime);
+            }
+        }
+        if (requireBackupConstraints)
+        {
+            std::error_code tsEc;
+            const auto backupTime = lastWriteTimeLong(jsonFilePath, tsEc);
+            const auto maybeName = tryPathToUtf8(jsonFilePath.filename());
+            if (backupTime.has_value() && maybeName.has_value())
+            {
+                std::error_code projEc;
+                const auto projectTime = lastWriteTimeLong(projectDir / utf8ToPath(kProjectFileName), projEc);
+                const BackupInfo openedInfo{jsonFilePath, *maybeName, *backupTime};
+                out.openedBackupOlderCopies =
+                    findOlderBackups(projectDir / utf8ToPath(kBackupsDirName), openedInfo, projectTime);
             }
         }
         if (cleanAbandonedTemps)
@@ -1088,7 +1122,7 @@ OperationResult writeAutosaveOnDisk(const std::filesystem::path &projectDir, con
                                     const std::vector<std::filesystem::path> &places, const ProjectSnapshot &snap,
                                     std::size_t maxKeep, AtomicWriteOptions atomicOpts, std::chrono::seconds minTempAge,
                                     const std::function<void(const std::filesystem::path &)> &beforeWrite,
-                                    const CopyFileHook &copyHook, FolderBinding &binding)
+                                    const CopyFileHook &copyHook, FolderBinding &binding, bool isUnsaved = false)
 {
     try
     {
@@ -1143,8 +1177,20 @@ OperationResult writeAutosaveOnDisk(const std::filesystem::path &projectDir, con
 
         // A projeto.json that is not ours means that someone else, such as another computer sharing the folder, may
         // need the old backups. Delete none until the user decides which version stays.
-        const auto onDisk = readFileBounded(projectDir / utf8ToPath(kProjectFileName), kMaxProjectFileBytes);
-        if (onDisk && onDisk.content == binding.current.projectFile)
+        bool canPrune = false;
+        if (isUnsaved)
+        {
+            std::error_code projEc;
+            canPrune =
+                classifyEntryNoFollow(projectDir / utf8ToPath(kProjectFileName), projEc) == EntryKind::NotFound &&
+                !projEc;
+        }
+        else
+        {
+            const auto onDisk = readFileBounded(projectDir / utf8ToPath(kProjectFileName), kMaxProjectFileBytes);
+            canPrune = onDisk && onDisk.content == binding.current.projectFile;
+        }
+        if (canPrune)
         {
             binding.current.lock = std::move(lock);
             // Protect the just-written backup from retention pruning even when
@@ -1219,7 +1265,7 @@ struct ProjectSession::Impl
     explicit Impl(Options opts)
         : options(std::move(opts)), alive(std::make_shared<std::atomic<bool>>(true)),
           completions(std::make_shared<CompletionQueue>()), bus(std::make_unique<CommandBus>()),
-          currentProjectId(bus->snapshot().id)
+          currentProjectId(bus->snapshot().id), lastAutosavedRevision(bus->revision())
     {
         if (!options.clock.steadyNow)
             options.clock.steadyNow = [] { return std::chrono::steady_clock::now(); };
@@ -1252,11 +1298,27 @@ struct ProjectSession::Impl
     std::uint64_t projectGeneration = 1;
 
     std::optional<std::filesystem::path> projectDir;
+    std::optional<std::filesystem::path> unsavedDir;
+    bool unsavedCanAutosave = false;
+    // Keeps a recovered unsaved folder locked even after its first save, because files() still reads songs from there
+    // until the session switches to another project or closes (#236).
+    std::shared_ptr<FolderLock> heldUnsavedLock;
     ProjectFolder files;
     std::optional<std::uint64_t> savedRevision;
     std::optional<std::uint64_t> lastAutosavedRevision;
+    std::optional<std::uint64_t> lastQueuedAutosaveRevision;
     std::optional<SteadyTimePoint> dirtySince;
     std::optional<SystemTimePoint> lastAutosaveTimestamp;
+    struct SessionCopy
+    {
+        std::string fileName;
+        std::uint64_t revision = 0;
+        std::shared_ptr<bool> written;
+    };
+    // Copies written in this session, plus any opened backup and older backups superseded by it. Earlier copies passed
+    // over to open the saved version are not here, so they continue to be offered until the user saves. `written` is
+    // set on the FIFO I/O worker thread.
+    std::vector<SessionCopy> ownCopies;
     bool exclusiveOpInFlight = false;
     bool autosaveInFlight = false;
 
@@ -1282,9 +1344,19 @@ struct ProjectSession::Impl
         return bus->revision() != *savedRevision;
     }
 
+    const std::optional<std::filesystem::path> &activeAutosaveDir() const noexcept
+    {
+        if (projectDir.has_value())
+            return projectDir;
+        if (unsavedDir.has_value() && unsavedCanAutosave)
+            return unsavedDir;
+        static const std::optional<std::filesystem::path> kNone;
+        return kNone;
+    }
+
     bool needsAutosave() const noexcept
     {
-        if (!projectDir.has_value() || !hasUnsavedChanges())
+        if (!activeAutosaveDir().has_value() || !hasUnsavedChanges())
             return false;
         return !lastAutosavedRevision.has_value() || *lastAutosavedRevision != bus->revision();
     }
@@ -1410,10 +1482,15 @@ struct ProjectSession::Impl
         ++projectGeneration;
         files = newDir ? ProjectFolder(*newDir) : ProjectFolder();
         projectDir = std::move(newDir);
+        unsavedDir.reset();
+        unsavedCanAutosave = false;
+        heldUnsavedLock.reset();
         savedRevision = newSavedRevision;
-        lastAutosavedRevision = newAutosavedRevision;
+        lastAutosavedRevision = newAutosavedRevision ? newAutosavedRevision : std::optional(bus->revision());
+        lastQueuedAutosaveRevision.reset();
         dirtySince.reset();
         lastAutosaveError.reset();
+        ownCopies.clear();
         missingMedia = std::move(newMissingMedia);
         newerBackup = std::move(newNewerBackup);
 
@@ -1440,9 +1517,82 @@ struct ProjectSession::Impl
         const auto rev = newBus->revision();
         const auto saved = (dir && !markUnsaved) ? std::optional(rev) : std::nullopt;
         const auto autosaved = dir ? std::optional(rev) : std::nullopt;
+        declineCopies();
         // What is still being written of the old project ends in its own folder, which stays locked until then.
         folders = std::make_shared<FolderBinding>(FolderBinding{folders->canLock, std::move(folder), {}});
         installNewBus(std::move(newBus), std::move(dir), saved, autosaved, std::move(missing), std::move(backup));
+    }
+
+    void declineCopies()
+    {
+        if (!projectDir)
+        {
+            if (!unsavedDir)
+                return;
+            const auto targetDir = *unsavedDir;
+            // Once the person declines the unsaved mix ("Não salvar"), stop further unsaved autosaves/flushes
+            // (e.g., App::shutdown() calling flushUnsavedAutosave() right after) so the offer never comes back.
+            unsavedCanAutosave = false;
+            ownCopies.clear();
+            dirtySince.reset();
+            lastQueuedAutosaveRevision.reset();
+            // Runs FIFO after any in-flight autosave write, removing only our backups so removeOldSessions() can
+            // delete the unsaved folder cleanly on the next pass.
+            worker.enqueue([folders = folders, targetDir] {
+                try
+                {
+                    std::shared_ptr<FolderLock> lock;
+                    if (!lockFolder(targetDir, *folders, lock))
+                        return;
+                    std::error_code ec;
+                    if (classifyEntryNoFollow(targetDir / utf8ToPath(kProjectFileName), ec) != EntryKind::NotFound ||
+                        ec)
+                        return;
+                    clearUnsavedBackupsDir(targetDir);
+                }
+                catch (...)
+                {
+                }
+            });
+            return;
+        }
+        if (ownCopies.empty() || savedRevision == bus->revision())
+            return;
+        auto copies = std::exchange(ownCopies, {});
+        // Runs FIFO after any in-flight autosave write, and verifies the folder still belongs to this project before
+        // touching backups/declined.txt. If anything fails, the copies stay offered and nothing is lost.
+        worker.enqueue(
+            [folders = folders, targetDir = *projectDir, expectedId = currentProjectId, copies = std::move(copies)] {
+                try
+                {
+                    std::vector<std::string> toDecline;
+                    toDecline.reserve(copies.size());
+                    for (const auto &copy : copies)
+                    {
+                        if (copy.written && *copy.written)
+                            toDecline.push_back(copy.fileName);
+                    }
+                    if (toDecline.empty())
+                        return;
+
+                    std::shared_ptr<FolderLock> lock;
+                    if (!lockFolder(targetDir, *folders, lock))
+                        return;
+
+                    const auto onDisk = readFileBounded(targetDir / utf8ToPath(kProjectFileName), kMaxProjectFileBytes);
+                    if (!onDisk)
+                        return;
+
+                    auto decoded = deserializeProject(onDisk.content);
+                    if (!decoded || decoded.snapshot.id != expectedId)
+                        return;
+
+                    (void)declineAutosaves(targetDir / utf8ToPath(kBackupsDirName), toDecline);
+                }
+                catch (...)
+                {
+                }
+            });
     }
 
     // Static helper so worker-thread lambdas never capture ProjectSession* or
@@ -1509,7 +1659,7 @@ struct ProjectSession::Impl
 
     OpenResult applyOpenCompletion(const std::filesystem::path &targetDir, LoadedProjectPayload payload,
                                    std::uint64_t capturedGen, std::uint64_t capturedRev, bool checkSessionChanged,
-                                   bool markUnsaved)
+                                   bool markUnsaved, std::string openedBackupName = {})
     {
         exclusiveOpInFlight = false;
         auto folder = std::exchange(folders->next, {});
@@ -1537,6 +1687,13 @@ struct ProjectSession::Impl
             folders->current = std::move(folder);
         installNewBus(std::move(newBus), targetDir, newSavedRev, rev, std::move(payload.missingMedia),
                       std::move(payload.newerBackup));
+        if (markUnsaved && !openedBackupName.empty())
+        {
+            auto written = std::make_shared<bool>(true);
+            ownCopies.push_back({std::move(openedBackupName), rev, written});
+            for (auto &olderName : payload.openedBackupOlderCopies)
+                ownCopies.push_back({std::move(olderName), rev, written});
+        }
         res.ok = true;
         return res;
     }
@@ -1550,6 +1707,7 @@ struct ProjectSession::Impl
                 savedRevision = capturedRev;
             if (!lastAutosavedRevision.has_value() || capturedRev > *lastAutosavedRevision)
                 lastAutosavedRevision = capturedRev;
+            std::erase_if(ownCopies, [capturedRev](const SessionCopy &copy) { return copy.revision <= capturedRev; });
             newerBackup.reset();
             if (!hasUnsavedChanges())
                 dirtySince.reset();
@@ -1565,6 +1723,11 @@ struct ProjectSession::Impl
         auto folder = std::exchange(folders->next, {});
         if (ioResult && capturedGen == projectGeneration)
         {
+            const auto previousUnsavedDir = !projectDir.has_value() ? std::exchange(unsavedDir, std::nullopt)
+                                                                    : std::optional<std::filesystem::path>{};
+            const auto previousLock = previousUnsavedDir ? folders->current.lock : nullptr;
+            if (previousUnsavedDir)
+                unsavedCanAutosave = false;
             folders->current = std::move(folder);
             const bool sameDir = projectDir.has_value() && *projectDir == targetDir;
             projectDir = targetDir;
@@ -1573,12 +1736,116 @@ struct ProjectSession::Impl
                 savedRevision = capturedRev;
             if (!sameDir || !lastAutosavedRevision.has_value() || capturedRev > *lastAutosavedRevision)
                 lastAutosavedRevision = capturedRev;
+            lastQueuedAutosaveRevision.reset();
+            ownCopies.clear();
             missingMedia = std::move(newMissing);
             newerBackup.reset();
             if (!hasUnsavedChanges())
                 dirtySince.reset();
+            if (previousUnsavedDir)
+            {
+                // First save succeeded: clear backups/ in the old unsaved folder so it is never offered again
+                // and removeOldSessions() can delete the whole folder on the next cleanup.
+                worker.enqueue([oldDir = *previousUnsavedDir, oldLock = previousLock] {
+                    try
+                    {
+                        std::error_code ec;
+                        if (classifyEntryNoFollow(oldDir / utf8ToPath(kProjectFileName), ec) != EntryKind::NotFound ||
+                            ec)
+                            return;
+                        clearUnsavedBackupsDir(oldDir);
+                    }
+                    catch (...)
+                    {
+                    }
+                    (void)oldLock;
+                });
+            }
         }
         return ioResult;
+    }
+
+    void enqueueAutosaveWrite(const std::filesystem::path &targetDir, bool isUnsaved, bool trackInFlight)
+    {
+        auto nowSystem = options.clock.systemNow();
+        if (lastAutosaveTimestamp.has_value() && nowSystem <= *lastAutosaveTimestamp)
+            nowSystem = *lastAutosaveTimestamp + std::chrono::milliseconds(1);
+        lastAutosaveTimestamp = nowSystem;
+
+        const auto fileName = formatAutosaveFileName(nowSystem);
+        const auto backupsDir = targetDir / utf8ToPath(kBackupsDirName);
+        const auto backupFile = backupsDir / utf8ToPath(fileName);
+        const auto snap = bus->snapshot();
+        const auto capturedRev = bus->revision();
+        const auto capturedGen = projectGeneration;
+        const auto maxKeep = options.maxAutosaveFiles;
+        const auto atomicOpts = options.atomicWriteOptions;
+        const auto minTempAge = options.minTempCleanupAge;
+        const auto beforeWrite = options.beforeWriteHook;
+        const auto copyHook = options.copyFileHook;
+        const auto places = files.places();
+
+        Impl *self = this;
+        auto aliveFlag = alive;
+        auto queue = completions;
+        auto dispatcher = options.dispatcher;
+
+        auto written = std::make_shared<bool>(false);
+        if (trackInFlight)
+            autosaveInFlight = true;
+        ownCopies.push_back({fileName, capturedRev, written});
+        lastQueuedAutosaveRevision = capturedRev;
+        // Advance reference time so a failure retries after the next interval rather
+        // than spinning tightly on every poll.
+        dirtySince = options.clock.steadyNow();
+
+        worker.enqueue([self, folders = folders, aliveFlag, queue, dispatcher, targetDir, isUnsaved, trackInFlight,
+                        backupsDir, backupFile, fileName, written, places, snap, capturedRev, capturedGen, maxKeep,
+                        atomicOpts, minTempAge, beforeWrite, copyHook]() {
+            auto ioRes = writeAutosaveOnDisk(targetDir, backupsDir, backupFile, fileName, places, snap, maxKeep,
+                                             atomicOpts, minTempAge, beforeWrite, copyHook, *folders, isUnsaved);
+            *written = ioRes.ok;
+            Impl::postToMessageThread(
+                self, aliveFlag, queue, dispatcher,
+                [self, targetDir, trackInFlight, capturedGen, capturedRev, backupFile,
+                 ioRes = std::move(ioRes)]() mutable {
+                    if (trackInFlight)
+                        self->autosaveInFlight = false;
+                    AutosaveEvent event;
+                    event.ok = ioRes.ok;
+                    event.backupPath = ioRes.ok ? backupFile : std::filesystem::path{};
+                    event.error = ioRes.error;
+                    event.revision = capturedRev;
+
+                    if (capturedGen == self->projectGeneration && self->activeAutosaveDir().has_value() &&
+                        *self->activeAutosaveDir() == targetDir)
+                    {
+                        if (ioRes.ok)
+                        {
+                            if (!self->lastAutosavedRevision.has_value() || capturedRev > *self->lastAutosavedRevision)
+                                self->lastAutosavedRevision = capturedRev;
+                            self->lastAutosaveError.reset();
+                            if (self->bus->revision() == capturedRev)
+                                self->dirtySince.reset();
+                            else if (trackInFlight)
+                                self->dirtySince = self->options.clock.steadyNow();
+                        }
+                        else
+                        {
+                            if (self->lastQueuedAutosaveRevision.has_value() &&
+                                *self->lastQueuedAutosaveRevision == capturedRev)
+                                self->lastQueuedAutosaveRevision.reset();
+                            self->lastAutosaveError = ioRes.error;
+                        }
+                    }
+
+                    // Copy callback locally before invoking so self-destruction
+                    // inside the callback never dereferences destroyed state.
+                    auto cb = self->autosaveCallback;
+                    if (cb)
+                        cb(event);
+                });
+        });
     }
 };
 
@@ -1612,9 +1879,136 @@ const Id &ProjectSession::projectId() const noexcept
     return impl_->currentProjectId;
 }
 
-void ProjectSession::setUnsavedFolder(const std::filesystem::path &directory)
+void ProjectSession::setUnsavedFolder(const std::filesystem::path &directory, std::shared_ptr<storage::FolderLock> lock)
 {
-    impl_->files = ProjectFolder(directory);
+    if (directory.empty())
+    {
+        impl_->unsavedDir.reset();
+        impl_->unsavedCanAutosave = false;
+        impl_->heldUnsavedLock.reset();
+        impl_->files = ProjectFolder();
+        return;
+    }
+    std::error_code ec;
+    const auto resolved = resolveAbsolutePath(directory, ec);
+    const auto absDir = resolved ? *resolved : directory;
+    impl_->unsavedDir = absDir;
+    impl_->files = ProjectFolder(absDir);
+    if (!impl_->projectDir.has_value())
+    {
+        impl_->unsavedCanAutosave = (lock != nullptr);
+        impl_->heldUnsavedLock = lock;
+        impl_->folders->current.lock = std::move(lock);
+    }
+}
+
+OperationResult ProjectSession::flushUnsavedAutosave()
+{
+    if (impl_->projectDir.has_value() || !impl_->unsavedDir.has_value() || !impl_->unsavedCanAutosave)
+        return OperationResult::success();
+
+    if (!impl_->needsAutosave())
+        return OperationResult::success();
+
+    const auto capturedRev = impl_->bus->revision();
+    if (impl_->lastQueuedAutosaveRevision.has_value() && *impl_->lastQueuedAutosaveRevision == capturedRev)
+        return OperationResult::success();
+
+    impl_->enqueueAutosaveWrite(*impl_->unsavedDir, /*isUnsaved=*/true, /*trackInFlight=*/false);
+    return OperationResult::success();
+}
+
+OpenResult ProjectSession::recoverUnsavedMix(const std::filesystem::path &sessionDir)
+{
+    if (auto allowed = impl_->canReplace(); !allowed)
+        return OpenResult{false, allowed.error, {}, std::nullopt};
+
+    std::error_code ec;
+    const auto absDir = resolveAbsolutePath(sessionDir, ec);
+    if (!absDir)
+    {
+        return OpenResult{false,
+                          StorageError{StorageErrorCode::InvalidPath, pathToUtf8(sessionDir),
+                                       "Invalid unsaved session directory: " + ec.message()},
+                          {},
+                          std::nullopt};
+    }
+
+    struct RecoveryPayload
+    {
+        OpenResult result;
+        std::optional<CommandBus::ValidatedSnapshot> validated;
+        std::shared_ptr<FolderLock> lock;
+    };
+
+    auto promise = std::make_shared<std::promise<RecoveryPayload>>();
+    auto future = promise->get_future();
+    const bool canLock = impl_->folders->canLock;
+
+    impl_->worker.enqueue([dir = *absDir, canLock, promise] {
+        RecoveryPayload payload;
+        try
+        {
+            std::shared_ptr<FolderLock> lock;
+            if (canLock)
+            {
+                auto attempt = FolderLock::acquire(dir, nullptr);
+                if (attempt.inUse)
+                {
+                    payload.result.error = StorageError{StorageErrorCode::ProjectInUse, pathToUtf8(dir),
+                                                        "Este projeto já está aberto em outra janela do deejAi."};
+                    promise->set_value(std::move(payload));
+                    return;
+                }
+                lock = std::move(attempt.lock);
+            }
+
+            auto latest = findLatestValidUnsavedBackup(dir);
+            if (!latest)
+            {
+                payload.result.error = StorageError{StorageErrorCode::InvalidPath, pathToUtf8(dir),
+                                                    "No valid recoverable autosave found in unsaved session directory"};
+                promise->set_value(std::move(payload));
+                return;
+            }
+
+            payload.result.missingMedia = scanMissingMedia(dir, latest->validated.snapshot());
+            payload.validated = std::move(latest->validated);
+            payload.lock = std::move(lock);
+            payload.result.ok = true;
+        }
+        catch (const std::exception &e)
+        {
+            payload.result.error = StorageError{StorageErrorCode::IoError, pathToUtf8(dir),
+                                                std::string("Unexpected I/O error during recovery: ") + e.what()};
+        }
+        catch (...)
+        {
+            payload.result.error = StorageError{StorageErrorCode::IoError, pathToUtf8(dir),
+                                                "Unexpected unknown I/O error during recovery"};
+        }
+        promise->set_value(std::move(payload));
+    });
+
+    auto payload = future.get();
+    if (!payload.result.ok || !payload.validated.has_value())
+        return std::move(payload.result);
+
+    auto newBus = CommandBus::fromValidatedSnapshot(std::move(*payload.validated), impl_->nextReplacementRevision());
+    const auto rev = newBus->revision();
+    impl_->declineCopies();
+    // Keep the exact lock acquired during recovery without ever releasing and re-acquiring it.
+    const bool hasLock = (payload.lock != nullptr);
+    auto keptLock = payload.lock;
+    impl_->folders = std::make_shared<FolderBinding>(
+        FolderBinding{impl_->folders->canLock, BoundFolder{std::move(payload.lock), {}}, {}});
+    impl_->installNewBus(std::move(newBus), std::nullopt, std::nullopt, rev, std::move(payload.result.missingMedia),
+                         std::nullopt);
+    impl_->unsavedDir = *absDir;
+    impl_->unsavedCanAutosave = hasLock;
+    impl_->heldUnsavedLock = std::move(keptLock);
+    impl_->files = ProjectFolder(*absDir);
+    return OpenResult{true, std::nullopt, impl_->missingMedia, std::nullopt};
 }
 
 const ProjectFolder &ProjectSession::files() const noexcept
@@ -1922,8 +2316,9 @@ OpenResult ProjectSession::openBackup(const std::filesystem::path &backupPath)
                                                expectedId, nullptr));
     });
 
+    const auto backupName = tryPathToUtf8(absBackup->filename()).value_or(std::string{});
     auto payload = future.get();
-    return impl_->applyOpenCompletion(targetDir, std::move(payload), capturedGen, capturedRev, false, true);
+    return impl_->applyOpenCompletion(targetDir, std::move(payload), capturedGen, capturedRev, false, true, backupName);
 }
 
 void ProjectSession::loadProjectAsync(const std::filesystem::path &projectDir, LoadCallback callback)
@@ -1959,8 +2354,15 @@ OperationResult ProjectSession::replaceProject(Loaded &project, OpenVersion vers
     auto backupValidated = std::exchange(payload.validatedNewerBackup, std::nullopt);
     if (version == OpenVersion::NewerBackup)
     {
+        auto backupName = std::move(backupValidated->info.fileName);
+        auto olderCopies = std::move(payload.newerBackupOlderCopies);
         impl_->replace(std::move(backupValidated->validated), project.dir, std::move(project.folder),
                        std::move(payload.newerBackupMissingMedia), std::nullopt, true);
+        const auto rev = impl_->bus->revision();
+        auto written = std::make_shared<bool>(true);
+        impl_->ownCopies.push_back({std::move(backupName), rev, written});
+        for (auto &olderName : olderCopies)
+            impl_->ownCopies.push_back({std::move(olderName), rev, written});
     }
     else
     {
@@ -1994,6 +2396,11 @@ OperationResult ProjectSession::startNewProject()
         impl_->replace(CommandBus::validateSnapshotForLoad(CommandBus().snapshot()).validated.value(), std::nullopt, {},
                        {}, std::nullopt);
     return can;
+}
+
+void ProjectSession::declineCopies()
+{
+    impl_->declineCopies();
 }
 
 void ProjectSession::openBackupAsync(const std::filesystem::path &backupPath, OpenCallback callback)
@@ -2056,15 +2463,16 @@ void ProjectSession::openBackupAsync(const std::filesystem::path &backupPath, Op
     auto dispatcher = impl_->options.dispatcher;
 
     impl_->exclusiveOpInFlight = true;
-    impl_->worker.enqueue([self, aliveFlag, queue, dispatcher, targetDir, absBackup = *absBackup, expectedId,
-                           capturedGen, capturedRev, cb = std::move(callback)]() mutable {
+    const auto backupName = tryPathToUtf8(absBackup->filename()).value_or(std::string{});
+    impl_->worker.enqueue([self, aliveFlag, queue, dispatcher, targetDir, absBackup = *absBackup, backupName,
+                           expectedId, capturedGen, capturedRev, cb = std::move(callback)]() mutable {
         auto payloadPtr = std::make_shared<LoadedProjectPayload>(loadProjectFromDisk(
             targetDir, absBackup, false, false, kDefaultTempCleanupMinAge, true, expectedId, nullptr));
         Impl::postToMessageThread(
             self, aliveFlag, queue, dispatcher,
-            [self, targetDir, payloadPtr, capturedGen, capturedRev, cb = std::move(cb)]() mutable {
-                auto result =
-                    self->applyOpenCompletion(targetDir, std::move(*payloadPtr), capturedGen, capturedRev, true, true);
+            [self, targetDir, payloadPtr, capturedGen, capturedRev, backupName, cb = std::move(cb)]() mutable {
+                auto result = self->applyOpenCompletion(targetDir, std::move(*payloadPtr), capturedGen, capturedRev,
+                                                        true, true, std::move(backupName));
                 if (cb)
                     cb(std::move(result));
             });
@@ -2250,7 +2658,8 @@ void ProjectSession::saveProjectAsAsync(const std::filesystem::path &targetDir, 
 bool ProjectSession::pollAutosave()
 {
     // While a folder/session switch is in progress, defer without losing the deadline.
-    if (impl_->exclusiveOpInFlight || !impl_->projectDir.has_value() || impl_->autosaveInFlight)
+    const auto &activeDir = impl_->activeAutosaveDir();
+    if (impl_->exclusiveOpInFlight || !activeDir.has_value() || impl_->autosaveInFlight)
         return false;
 
     if (!impl_->needsAutosave())
@@ -2269,77 +2678,7 @@ bool ProjectSession::pollAutosave()
     if (nowSteady - *impl_->dirtySince < impl_->options.autosaveInterval)
         return false;
 
-    auto nowSystem = impl_->options.clock.systemNow();
-    if (impl_->lastAutosaveTimestamp.has_value() && nowSystem <= *impl_->lastAutosaveTimestamp)
-        nowSystem = *impl_->lastAutosaveTimestamp + std::chrono::milliseconds(1);
-    impl_->lastAutosaveTimestamp = nowSystem;
-
-    const auto fileName = formatAutosaveFileName(nowSystem);
-    const auto targetDir = *impl_->projectDir;
-    const auto backupsDir = targetDir / utf8ToPath(kBackupsDirName);
-    const auto backupFile = backupsDir / utf8ToPath(fileName);
-    const auto snap = impl_->bus->snapshot();
-    const auto capturedRev = impl_->bus->revision();
-    const auto capturedGen = impl_->projectGeneration;
-    const auto maxKeep = impl_->options.maxAutosaveFiles;
-    const auto atomicOpts = impl_->options.atomicWriteOptions;
-    const auto minTempAge = impl_->options.minTempCleanupAge;
-    const auto beforeWrite = impl_->options.beforeWriteHook;
-    const auto copyHook = impl_->options.copyFileHook;
-    const auto places = impl_->files.places();
-
-    Impl *self = impl_.get();
-    auto aliveFlag = impl_->alive;
-    auto queue = impl_->completions;
-    auto dispatcher = impl_->options.dispatcher;
-
-    impl_->autosaveInFlight = true;
-    // Advance reference time so a failure retries after the next interval rather
-    // than spinning tightly on every poll.
-    impl_->dirtySince = nowSteady;
-
-    impl_->worker.enqueue([self, folders = impl_->folders, aliveFlag, queue, dispatcher, targetDir, backupsDir,
-                           backupFile, fileName, places, snap, capturedRev, capturedGen, maxKeep, atomicOpts,
-                           minTempAge, beforeWrite, copyHook]() {
-        auto ioRes = writeAutosaveOnDisk(targetDir, backupsDir, backupFile, fileName, places, snap, maxKeep, atomicOpts,
-                                         minTempAge, beforeWrite, copyHook, *folders);
-        Impl::postToMessageThread(
-            self, aliveFlag, queue, dispatcher,
-            [self, targetDir, capturedGen, capturedRev, backupFile, ioRes = std::move(ioRes)]() mutable {
-                self->autosaveInFlight = false;
-                AutosaveEvent event;
-                event.ok = ioRes.ok;
-                event.backupPath = ioRes.ok ? backupFile : std::filesystem::path{};
-                event.error = ioRes.error;
-                event.revision = capturedRev;
-
-                if (capturedGen == self->projectGeneration && self->projectDir.has_value() &&
-                    *self->projectDir == targetDir)
-                {
-                    if (ioRes.ok)
-                    {
-                        if (!self->lastAutosavedRevision.has_value() || capturedRev > *self->lastAutosavedRevision)
-                            self->lastAutosavedRevision = capturedRev;
-                        self->lastAutosaveError.reset();
-                        if (self->bus->revision() == capturedRev)
-                            self->dirtySince.reset();
-                        else
-                            self->dirtySince = self->options.clock.steadyNow();
-                    }
-                    else
-                    {
-                        self->lastAutosaveError = ioRes.error;
-                    }
-                }
-
-                // Copy callback locally before invoking so self-destruction
-                // inside the callback never dereferences destroyed state.
-                auto cb = self->autosaveCallback;
-                if (cb)
-                    cb(event);
-            });
-    });
-
+    impl_->enqueueAutosaveWrite(*activeDir, /*isUnsaved=*/!impl_->projectDir.has_value(), /*trackInFlight=*/true);
     return true;
 }
 

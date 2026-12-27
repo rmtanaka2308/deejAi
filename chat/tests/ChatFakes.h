@@ -1,0 +1,166 @@
+#pragma once
+
+#include "AgentLink.h"
+#include "SongAnalyses.h"
+#include "Transport.h"
+
+#include <functional>
+#include <optional>
+#include <stdexcept>
+#include <string>
+#include <utility>
+#include <vector>
+
+namespace deejai::chat::test
+{
+using Names = std::vector<std::string>;
+
+constexpr int rate = 48000;
+const agent::Error noConnection{agent::ErrorCode::NoConnection, "Sem internet.", "Confira a conexão.", ""};
+
+struct Playhead final : Transport
+{
+    Status now{State::stopped, 0, rate, true};
+
+    std::optional<CommandError> play() override
+    {
+        now.state = State::playing;
+        return {};
+    }
+    std::optional<CommandError> pause() override
+    {
+        now.state = State::paused;
+        return {};
+    }
+    std::optional<CommandError> stop() override
+    {
+        now = {State::stopped, 0, rate, true};
+        return {};
+    }
+    std::optional<CommandError> seek(std::int64_t sample) override
+    {
+        now.sample = sample;
+        return {};
+    }
+    Status status() const override
+    {
+        return now;
+    }
+};
+
+struct NoAnalyses final : SongAnalyses
+{
+    Status read(const Id &, const std::optional<Range> &) const override
+    {
+        return {};
+    }
+};
+
+// Keeps what it is asked for. The test answers, at the moment that it wants, also after the request is gone.
+//
+// Only one conversation is open at a time, as in the real one: start() takes the place of another without telling its
+// end, and stop() tells it.
+struct Agent final : agent::AgentLink
+{
+    using Kind = agent::AgentKind;
+    struct Question
+    {
+        Kind kind;
+        StatusDone done;
+    };
+    struct Start
+    {
+        Kind kind;
+        agent::McpTarget target;
+    };
+
+    Names texts;
+    // Who had the conversation when each text came. Nobody when none was open.
+    std::vector<std::optional<Kind>> readers;
+    std::vector<Done> accepting, interrupting;
+    // Refuses each text before prompt() returns. The real one never does, but nothing may break if it did.
+    std::optional<agent::Error> refusesAtOnce{};
+
+    // The questions that wait for an answer, and all the kinds asked so far.
+    std::vector<Question> questions;
+    std::vector<Kind> asked;
+    // What settle() answers.
+    agent::AgentStatus claude{Kind::Claude, true, true, {}}, codex{Kind::Codex, true, true, {}};
+    std::optional<agent::Error> doesNotOpen{};
+
+    std::vector<Start> starts;
+    std::optional<Start> conversation{};
+
+    // Answers what the chat asked about the agents and the conversations, and what it asks for because of that.
+    void settle()
+    {
+        for (int round = 0; !questions.empty() || !waiting.empty(); ++round)
+        {
+            if (round == 100)
+                throw std::runtime_error("The chat never stops asking.");
+            for (auto &[kind, done] : std::exchange(questions, {}))
+                done(kind == Kind::Claude ? claude : codex);
+            for (auto &answer : std::exchange(waiting, {}))
+                answer();
+        }
+    }
+    // To whoever listens to it.
+    void say(const agent::Event &event)
+    {
+        tell(event);
+    }
+    // The program of the agent is gone.
+    void crash()
+    {
+        conversation.reset();
+        tell(agent::SessionEnded{agent::SessionEnded::Reason::Crashed});
+    }
+
+    void onEvent(EventCallback callback) override
+    {
+        tell = std::move(callback);
+    }
+    void status(Kind kind, StatusDone done) override
+    {
+        asked.push_back(kind);
+        questions.push_back({kind, std::move(done)});
+    }
+    void start(Kind kind, const agent::McpTarget &target, Done done) override
+    {
+        starts.push_back({kind, target});
+        conversation.reset();
+        waiting.push_back([this, mine = starts.size(), done = std::move(done)] {
+            if (mine != starts.size())
+                return done(agent::Error{agent::ErrorCode::AgentError, "Outra conversa tomou o lugar desta.", "", ""});
+            if (!doesNotOpen)
+                conversation = starts.back();
+            done(doesNotOpen);
+        });
+    }
+    void prompt(const std::string &text, Done done) override
+    {
+        texts.push_back(text);
+        readers.push_back(conversation ? std::optional(conversation->kind) : std::nullopt);
+        if (refusesAtOnce)
+            return done(refusesAtOnce);
+        accepting.push_back(std::move(done));
+    }
+    void interrupt(Done done) override
+    {
+        interrupting.push_back(std::move(done));
+    }
+    void stop(Done done) override
+    {
+        waiting.push_back([this, mine = starts.size(), done = std::move(done)] {
+            if (mine == starts.size() && std::exchange(conversation, std::nullopt))
+                tell(agent::SessionEnded{agent::SessionEnded::Reason::Requested});
+            if (done)
+                done({});
+        });
+    }
+
+  private:
+    EventCallback tell = [](const agent::Event &) {};
+    std::vector<std::function<void()>> waiting;
+};
+} // namespace deejai::chat::test

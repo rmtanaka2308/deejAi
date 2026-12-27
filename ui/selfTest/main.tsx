@@ -4,6 +4,7 @@ import { createRoot } from 'react-dom/client'
 import { LiveRoom } from '../room/LiveRoom'
 import { Status } from '../Status'
 import { useConnection } from '../useConnection'
+import { testAppChat } from './testAppChat'
 import { testProjects } from './testProjects'
 import { testClosing } from './testClosing'
 import { testCommands } from './testCommands'
@@ -41,7 +42,9 @@ function SelfTest() {
       const projects = async () => {
         const { screenTests: [part] } = window.__JUCE__.initialisationData as unknown as { screenTests: [ScreenPart] }
         const volume = part === 'player' ? await testAppVolume() : undefined
+        const talk = part === 'chat' ? await testAppChat() : undefined
         await testProjects()
+        await talk?.inTheNextProject()
         const lost = await volume?.inTheNextProject()
         await testClosing()
         return [...screen, ...volume?.wrong ?? [], ...lost ?? []]

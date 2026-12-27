@@ -1,5 +1,6 @@
 #pragma once
 
+#include "Autosave.h"
 #include "ProjectControl.h"
 #include "ProjectSession.h"
 
@@ -41,7 +42,12 @@ class ProjectSaver final : public ProjectControl
     void answerQuestion(Choice choice, Answer done) override;
     void newProject(Answer done) override;
     void openProject(Answer done) override;
+    bool answerOffer(const std::string &id, Version version, Answer done = {}) override;
     void dismissMissing() override;
+
+    // Scans `sessionsRoot` (and optional `legacyRoot`, e.g. old Roaming folder on Windows) for recoverable unsaved
+    // mixes left behind by an unexpected close and prepares the first offer (newest first), if any (#236).
+    void checkRecovery(const std::filesystem::path &sessionsRoot, const std::filesystem::path &legacyRoot = {});
 
     // Before the open project goes away, because the app closes or another project takes its place. Calls `go` once
     // nothing would be lost: at once, after a save that is running, or after the person answered. Never when they stay.
@@ -59,15 +65,24 @@ class ProjectSaver final : public ProjectControl
     static void refuse(const Answer &done);
     // Saves again while something changed during the last save, because the person asked to keep everything.
     void saveEverything(Answer done);
-    // Goes on with leave() when nothing else is under way.
+    // leave() without the end of the project: `go` may still ask something and stay.
+    void letGo(std::function<void()> go, std::function<void()> stayed);
+    // Goes on with letGo() when nothing else is under way.
     void settle();
-    // Forgets leave(), because the project is not going away.
+    // Forgets leave() and the offer of a version, because the project is not going away.
     void stay();
     // Whether the person has to finish something else before the projects can change.
     bool isBusy() const;
     // Learns which songs of the project that just opened have no file.
     void findMissing();
-    // Puts the other project in the session with `next`, once nothing of the open one would be lost.
+    using OpenVersion = ProjectSession::OpenVersion;
+    // Answers a request for another project that ends with this one still open.
+    std::function<void()> stayAfter(Answer done);
+    // Asks which version of the project to open, once nothing of the open one would be lost.
+    void offer(const std::filesystem::path &folder, std::shared_ptr<ProjectSession::Loaded> project, Answer done);
+    // Presents the next recoverable unsaved mix in `recoverable_`, if any.
+    void offerNextRecovery();
+    // Puts the other project in the session with `next`. Nothing of the open one is asked about anymore.
     void changeTo(std::function<OperationResult()> next, Answer done);
 
     ProjectSession &session_;
@@ -87,8 +102,14 @@ class ProjectSaver final : public ProjectControl
     // back, not even when the projects change.
     mutable bool hasSongs_ = false;
     mutable std::uint64_t songsAt_ = 0;
-    // From leave(), until the project goes away or the person decides to stay.
+    // From leave(), until the project goes away or the person decides to stay. While a version is offered, only
+    // `stay_`.
     std::function<void()> go_, stay_;
+    std::optional<Offer> offer_;
+    // What to do with the version that the person chooses. Set together with `offer_` when kind == Version.
+    std::function<void(OpenVersion)> choose_;
+    // Unsaved mixes waiting to be offered, newest first. Front matches `offer_` when kind == Recovery.
+    std::vector<storage::RecoverableMix> recoverable_;
     // The last state that `changed` told about.
     State told_;
     // Dies with this object. An answer that arrives later checks it before touching anything.

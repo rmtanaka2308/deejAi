@@ -28,6 +28,7 @@ MeuProjeto/
 - **Automação:** `automation` é opcional na faixa e no master e só é gravado quando há curva. Uma curva sem pontos, fora da ordem de batida, com batida ou parâmetro repetido, com mais de nove casas decimais, com valor fora dos limites ou de um efeito que não é um EQ do mesmo canal é recusada com `ModelValidationFailed`, e a mensagem diz em que canal ela está. Exceção: a partir da batida 4.194.304 (2²²), o modelo não arredonda, e a batida é aceita com as casas que tiver.
 - **Velocidade do clipe:** `stretch` é opcional no clipe e só é gravado quando a velocidade não é 1. Um `speed` fora de 2/3 a 3/2 é recusado com `SchemaViolation`. `formatVersion` continua 1, como na automação: projeto sem o campo abre e é gravado igual, e uma versão do app sem ele recusa o projeto com `UnknownField`, em vez de tocá-lo na velocidade errada.
 - **Ficha da transição:** `transitions` é opcional no projeto e só é gravado quando há alguma ficha. Um `type` desconhecido é recusado com `SchemaViolation`. Id repetido, clipe que não existe, dois lados iguais, duração que o tipo não aceita ou duas fichas do mesmo lado de um clipe são recusados com `ModelValidationFailed`, e a mensagem traz o id da ficha. `formatVersion` continua 1: projeto sem fichas abre e é gravado igual, e uma versão do app sem o campo recusa o projeto com `UnknownField`.
+- **Modo aleatório da Sala.** O formato 1 só grava `queueShuffle` quando vale `true`, mesmo que a fila esteja vazia. O campo ausente ou `false` indica modo desligado. Outro tipo resulta em `SchemaViolation` no caminho `queueShuffle`. A ordem continua em `queue`. O projeto não guarda a semente do sorteio.
 - **Fila da Sala:** `queue` é opcional no projeto e só é gravada quando há alguma música. Falta de campo ou tipo errado é recusado com `SchemaViolation`, e o caminho diz a posição, como `queue[1].fileName`. Id repetido, nome com pasta, mídia ou clipe que não existe, clipe de outra mídia ou clipe em duas entradas são recusados com `ModelValidationFailed`, e a mensagem traz o id da entrada. `formatVersion` continua 1: projeto sem fila abre e é gravado igual, e uma versão do app sem o campo recusa o projeto com `UnknownField`.
 - **Validação e reconstrução do motor:** a validação completa do modelo (incluindo detecção linear `O(N)` de ciclos entre barramentos, UUIDs únicos, referências, faixas, parâmetros de efeito e trechos dentro da mídia) roda uma única vez na thread de E/S via `CommandBus::validateSnapshotForLoad`; a thread de mensagens hidrata o `ValueTree` diretamente por `CommandBus::fromValidatedSnapshot`, com o desfazer vazio e preservando fades maiores que a duração do clipe.
 
@@ -82,15 +83,24 @@ Duas proteções diferentes evitam que uma pessoa perca o trabalho da outra (#43
 
 ## Pasta de um projeto que ainda não foi salvo
 
-Enquanto a pessoa não salva, as músicas e os caches ficam em uma pasta provisória com o id do projeto no nome, dentro de `deejAi/Projects`. `SessionFolder` cria essa pasta e a mantém bloqueada, como a de um projeto aberto. Ela só recebe esse nome depois de bloqueada, para que outra janela do app nunca a confunda com uma antiga. Em uma thread própria, apaga as que sobraram de outras vezes em que o app abriu ([ADR 0010](../docs/adr/0010-fila-da-sala.md)).
+Enquanto a pessoa não salva, as músicas e os caches ficam em uma pasta provisória com o id do projeto no nome, dentro de `deejAi/Projects` (na pasta local do usuário no Windows, `LocalAppData`, para não sincronizar entre computadores; pastas que sobraram na pasta antiga em `Roaming` ainda são varridas para recuperação e limpas com as mesmas regras seguras até ficarem vazias). `SessionFolder` cria essa pasta e a mantém bloqueada, como a de um projeto aberto. Ela só recebe esse nome depois de bloqueada, para que outra janela do app nunca a confunda com uma antiga. Em uma thread própria, apaga as que sobraram de outras vezes em que o app abriu ([ADR 0010](../docs/adr/0010-fila-da-sala.md)).
 
 Um engano aqui apagaria algo da pessoa. Por isso, a pasta só é apagada se passar em tudo:
 
 - O nome é um UUID, e ela é uma pasta de verdade, não um link ou uma junção.
 - Ninguém a está usando. Em um disco que não sabe responder isso, ela fica.
-- Dentro dela só há `media/`, `stems/` e `cache/`. Um `projeto.json`, uma pasta `backups/` ou qualquer outra coisa faz a pasta ficar inteira.
+- Dentro dela só há `media/`, `stems/`, `cache/` ou um `backups/` sem mixagem recuperável (vazio ou cuja cópia válida mais recente não tem músicas, sem arquivos estranhos). Um `projeto.json`, uma cópia recuperável com músicas, backups todos ilegíveis ou qualquer outro arquivo faz a pasta ficar inteira.
 
 Um link ou uma junção dentro da pasta sai sem que nada mude no lugar para onde leva. O que não der para apagar fica para a próxima vez.
+
+### Cópias automáticas e recuperação da pasta provisória (#236)
+
+- `setUnsavedFolder(dir, lock)` recebe a trava já obtida por `SessionFolder::lock()` para que a sessão grave cópias automáticas em `dir/backups/` a cada 2 minutos (com limite de 20 cópias) sem travar a thread de mensagens e sem colidir com a própria trava. Sem a trava, a sessão não grava cópias na pasta provisória (nem por `pollAutosave()`, nem por `flushUnsavedAutosave()`).
+- `flushUnsavedAutosave()` enfileira uma última cópia na fila FIFO de E/S (pode ser chamada mais de uma vez com a sessão aberta, sem gravar cópia repetida se nada mudou desde a última).
+- `"Não salvar"` (`declineCopies()`) e o primeiro salvamento (`saveProjectAs()`) apagam apenas as cópias e temporários do deejAi dentro de `backups/` da pasta provisória e removem `backups/` se ficar vazio, permitindo que a próxima limpeza remova a pasta inteira.
+- `findRecoverableMixes()` varre pastas UUID destravadas sem `projeto.json`, ordena da mais recente para a mais antiga pelo nome UTC (`autosave-AAAAMMDD-HHMMSS-mmm.json`, sem depender apenas da data do arquivo), ignora mixagens vazias e pula cópias estragadas até a mais nova válida.
+- `recoverUnsavedMix()` trava a pasta uma única vez na thread de E/S, carrega a cópia válida mais nova mantendo a mesma trava na sessão (sem soltar e pegar de novo) para que novas cópias continuem na mesma pasta; se falhar, não altera nada no disco.
+- `deleteRecoverableMix()` exige pasta UUID travada, sem `projeto.json` e sem arquivos ou atalhos estranhos; apaga primeiro `backups/` e depois o resto da pasta, para que uma queda no meio não deixe uma mixagem sem músicas na lista.
 
 ### O primeiro salvamento e as trocas de pasta
 
@@ -104,7 +114,7 @@ Um link ou uma junção dentro da pasta sai sem que nada mude no lugar para onde
 - **A pasta escolhida sumiu** (por exemplo, um pendrive retirado): salvar falha, e "Salvar como" funciona se todas as músicas ainda estiverem nas pastas anteriores.
 - **Caminho longo demais no Windows:** o armazenamento grava além de 260 letras, mas o motor de som não abre esses arquivos, e as músicas ficariam mudas. Por isso o app (`ProjectSaver`) recusa a pasta antes de criar qualquer coisa. A conta usa o maior caminho que o projeto pode criar ali, que é o de uma música em outra velocidade, ou o de uma música do projeto com nome ainda maior. Sem nomes assim, a pasta pode ter até 154 letras, contadas em unidades UTF-16. Salvar onde o projeto já está nunca é recusado por isso. Abrir usa a mesma conta, e a pessoa lê que precisa mover a pasta.
 
-**Limite:** o bloqueio não alcança outro computador. Se a pasta de dados da pessoa ficar em um servidor, como em algumas empresas, e o app estiver aberto em dois computadores, o segundo a abrir apaga as músicas que o primeiro copiou. Os arquivos originais não mudam. Isso acaba quando essas pastas saírem do Roaming (#100).
+**Limite:** o bloqueio não alcança outro computador. No Windows, as pastas provisórias ficam em `LocalAppData` (local desta máquina); já em ambientes que redirecionam a pasta de dados do usuário para um servidor de rede compartilhado entre dois computadores abertos ao mesmo tempo, o segundo a abrir ainda pode limpar o que o primeiro criou. Os arquivos originais das músicas não mudam.
 
 ## Sessão, exclusividade, "Salvar como", links/junções e autosave
 
@@ -117,6 +127,7 @@ Um link ou uma junção dentro da pasta sai sem que nada mude no lugar para onde
   - A outra pasta fica em uso enquanto o projeto lido existir, mesmo que a pessoa ainda não tenha respondido. Desistir é só descartá-lo.
   - Uma gravação do projeto anterior que ainda esteja em andamento termina na pasta dele, que só fica livre depois disso.
   - Um backup mais novo que o `projeto.json` continua em `backups/`, e `newerBackup()` o informa.
+  - Quando um projeto com algo não salvo sai (`replaceProject()`, `startNewProject()` ou, ao fechar, `declineCopies()`), os nomes das cópias desta sessão — as gravadas nela e, quando uma cópia foi aberta, ela e as mais antigas que ela — entram em `backups/declined.txt` (sempre podado aos arquivos que ainda existem em `backups/`), e essas cópias não são mais oferecidas. A cópia que a pessoa deixou de lado ao abrir a versão salva continua sendo oferecida até ela salvar. Salvar apaga essa marca.
 - **Edições concorrentes:**
   - Editar enquanto uma criação, abertura ou recuperação de backup assíncrona está pendente faz o retorno falhar com `SessionChanged`, preservando o projeto editado (no caso de criar, a pasta já gravada no disco permanece intacta e a mensagem informa isso).
   - Editar durante "Salvar como" é permitido e mantém `hasUnsavedChanges() == true`.

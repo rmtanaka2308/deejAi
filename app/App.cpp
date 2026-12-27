@@ -1,11 +1,14 @@
 #include "App.h"
 
+#include "BridgeAgentLink.h"
+#include "BundledBridge.h"
 #include "ImportJob.h"
 #include "PathUtils.h"
 #include "PlatformFile.h"
 #include "ThreadPriority.h"
 #include "Version.h"
 #include <algorithm>
+#include <chrono>
 #include <iostream>
 #include <utility>
 #include <variant>
@@ -147,14 +150,20 @@ void App::initialise(const juce::String &)
         preferences->setVolumeDb(volume.volumeDb);
         preferences->setMuted(volume.muted);
     };
+    startChat();
     startProject();
     if (room != nullptr)
+    {
         saver = std::make_unique<ProjectSaver>(
             *session, [this](const std::string &name, auto done) { chooseProjectFolder(name, std::move(done)); },
             [this] { roomChanged = true; },
             ProjectSaver::Change{
                 [this](auto done) { chooseProjectToOpen(std::move(done)); },
                 [this](auto change, auto then) { replaceProject(std::move(change), std::move(then)); }});
+        saver->checkRecovery(projectDirectory().parent_path(), legacyProjectsRoot());
+    }
+    if (sessionFolder != nullptr)
+        sessionFolder->startCleanup();
     services.project = saver.get();
     window = std::make_unique<Window>(options, *session, services, [this] { closePressed(); });
     songFiles = std::make_unique<SongFiles>(*browser());
@@ -167,8 +176,16 @@ void App::startProject()
     if (session->files().directory().empty())
     {
         sessionFolder.reset();
-        sessionFolder = std::make_unique<storage::SessionFolder>(projectDirectory());
-        session->setUnsavedFolder(projectDirectory());
+        const auto dir = projectDirectory();
+        // On initial startup (`saver == nullptr`), defer cleanup until after `checkRecovery()` runs so the cleanup
+        // thread never holds a folder lock while `findRecoverableMixes()` scans the same root.
+        sessionFolder = std::make_unique<storage::SessionFolder>(dir, legacyProjectsRoot(), saver == nullptr);
+        session->setUnsavedFolder(dir, sessionFolder->lock());
+    }
+    else
+    {
+        // A saved project or a recovered unsaved mix already owns its folder (and its lock in ProjectSession).
+        sessionFolder.reset();
     }
     startPlayback();
     startStretches();
@@ -176,6 +193,8 @@ void App::startProject()
     analyses = std::make_unique<media::ProjectAnalyses>(*jobs, bus(), session->files(), beatModelPath());
     services.analyses = analyses.get();
     startRoom();
+    if (chat != nullptr && room != nullptr)
+        chat->open({bus(), *room, *playback, *analyses});
     projectAlive = std::make_shared<bool>(true);
     observer = bus().addObserver([this](const ChangeEvent &event) { projectChanged(event); });
 }
@@ -187,6 +206,8 @@ void App::stopProject()
     projectAlive.reset();
     roomClock.stopTimer();
     stretchClock.stopTimer();
+    if (chat != nullptr)
+        chat->close();
     services.reviewHistory = nullptr;
     services.room = nullptr;
     services.transport = nullptr;
@@ -238,6 +259,8 @@ void App::shutdown()
     // An answer from a picker that is still closing finds no session.
     services.picker = std::make_shared<BridgeServices::PickerState>();
     stopProject();
+    // Ends the program of the agent too.
+    chat.reset();
     // Waits for an order that is still being chosen. It only has its own copy of the queue, and nobody reads the
     // answer.
     ordering.reset();
@@ -246,6 +269,9 @@ void App::shutdown()
     // Waits for the running jobs to stop, so nothing can ask for another update afterwards.
     jobs.reset();
     saver.reset();
+    // Write a final unsaved copy if needed before draining the I/O queue (non-blocking enqueue; session.reset() waits).
+    if (session != nullptr)
+        (void)session->flushUnsavedAutosave();
     // A save that is still copying ends first, so the project in the folder that the person chose is whole.
     session.reset();
     sessionFolder.reset();
@@ -337,6 +363,11 @@ void App::reportMissingWebView()
     warn("Falta um componente do Windows", missingWebViewMessage(), [](int) { quit(); });
 }
 
+std::unique_ptr<agent::AgentLink> App::createAgentLink()
+{
+    return std::make_unique<agent::BridgeAgentLink>(agent::BridgeAgentLinkConfig{.bridge = bundledBridge()});
+}
+
 void App::answer(const std::string &request, std::function<void(const juce::String &)> done)
 {
     handleRequest(bus(), request, services,
@@ -364,13 +395,28 @@ JobManager::Preparation App::prepareSelfTestJob(const SelfTestJob &)
 }
 
 // Each untitled project owns a private directory. The next one deletes it, or the next time the app opens
-// (SessionFolder).
+// (SessionFolder). On Windows it lives in LocalAppData so it never roams across machines (#236).
 std::filesystem::path App::projectDirectory() const
 {
-    const auto root = juce::File::getSpecialLocation(juce::File::userApplicationDataDirectory)
-                          .getChildFile("deejAi/Projects")
-                          .getChildFile(juce::String::fromUTF8(bus().snapshot().id.c_str()));
+#if JUCE_WINDOWS
+    const auto base = juce::File::getSpecialLocation(juce::File::windowsLocalAppData);
+#else
+    const auto base = juce::File::getSpecialLocation(juce::File::userApplicationDataDirectory);
+#endif
+    const auto root =
+        base.getChildFile("deejAi/Projects").getChildFile(juce::String::fromUTF8(bus().snapshot().id.c_str()));
     return media::detail::utf8ToPath(root.getFullPathName().toStdString());
+}
+
+std::filesystem::path App::legacyProjectsRoot() const
+{
+#if JUCE_WINDOWS
+    const auto root =
+        juce::File::getSpecialLocation(juce::File::userApplicationDataDirectory).getChildFile("deejAi/Projects");
+    return media::detail::utf8ToPath(root.getFullPathName().toStdString());
+#else
+    return {};
+#endif
 }
 
 void App::chooseMediaFile(std::function<void(std::optional<std::string>)> done)
@@ -533,10 +579,32 @@ void App::startRoom()
     roomClock.startTimerHz(10);
 }
 
+void App::startChat()
+{
+    auto agent = createAgentLink();
+    if (agent == nullptr)
+        return;
+    chat = std::make_unique<ChatHost>(
+        services,
+        ChatHost::Options{.agent = std::move(agent),
+                          .clock = [] { return std::chrono::steady_clock::now(); },
+                          .preferences = preferences->chat(),
+                          .save = [this](const chat::Preferences &chosen) { preferences->setChat(chosen); },
+                          .post = [](std::function<void()> work) { juce::MessageManager::callAsync(std::move(work)); },
+                          .pageListens = [this] { return browser() != nullptr && browser()->isVisible(); },
+                          .publish =
+                              [this](const PageEvent &event) {
+                                  browser()->emitEventIfBrowserIsVisible(juce::Identifier(event.name),
+                                                                         juce::String::fromUTF8(event.text.c_str()));
+                              }});
+}
+
 // The Sala and the project often change together, and the page hears of both at once.
 void App::updateRoom()
 {
     room->update();
+    if (chat != nullptr)
+        chat->tick();
     saver->update();
     const bool changed = std::exchange(roomChanged, false), progressed = std::exchange(roomProgressed, false);
     auto *target = browser();

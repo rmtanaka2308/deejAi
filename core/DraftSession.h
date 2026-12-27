@@ -72,19 +72,33 @@ class DraftSession
     Opening canOpen() const;
     // `label` names the undo step. Returns the id of the request, never used again, or nothing unless canOpen() is
     // Free: in the middle of a drag, the draft would start from a value that the person did not choose.
-    std::optional<Id> open(std::string label);
+    //
+    // With `from`, the draft starts from that copy of this project, taken before. What the person changed since then
+    // may conflict with the request, as if it had been open all along.
+    std::optional<Id> open(std::string label, std::optional<ProjectSnapshot> from = std::nullopt);
     // Where the tools of the AI act. Null when the request is gone, and from apply() on, because the person accepted
     // the draft as it was. Valid until the next call that is not const.
     Draft *find(const Id &id);
 
+    // What apply() would answer now, without asking the assembly, which may still refuse. Changes nothing. With
+    // Applied, `rest` has the commands that would enter. Gone when find() would be null.
+    Answer rehearse(const Id &id, std::vector<Id> played = {}) const;
+
     // Answers exactly once, unless this is destroyed first. `done` may already open or discard a request. While the
     // person drags something, the answer waits for update(). After Conflict and Refused the request stays open, to be
     // applied again or discarded.
-    void apply(const Id &id, Done done);
+    //
+    // `played` are the songs of the queue that the request plays right after it enters, in order. Each one goes to the
+    // front then, so a place that the person chose meanwhile for one of them, or against it, is a conflict too, also
+    // when the draft had nothing to move.
+    void apply(const Id &id, Done done, std::vector<Id> played = {});
     // Returns false when the request is already gone. One that waits to be applied is answered with Gone.
     bool discard(const Id &id);
     // Applies what was waiting, once the drag ends. Call it about ten times per second.
     void update();
+
+    // CommandBus::lastEdit() of the open project.
+    std::optional<Id> lastEdit() const;
 
     // Call right after the open project is swapped, also for the same one opened again. The old bus is not used.
     void projectReplaced(CommandBus &bus);
@@ -99,10 +113,23 @@ class DraftSession
         bool accepted = false;
         // Set while the request waits to be applied.
         Done done{};
+        std::vector<Id> played{};
     };
 
+    // What rehearse() answers, with the project as the request would leave it when that is Applied.
+    struct Rehearsal
+    {
+        Answer answer{};
+        ProjectSnapshot after{};
+    };
+    Rehearsal rehearse(const Request &request, const std::vector<Id> &played) const;
     // Changes nothing unless the answer is Applied.
     Answer enter(const Request &request);
+    // What is in the way of the songs that the request plays. `commands` are the ones of the draft.
+    std::variant<std::vector<DraftConflict>, CommandError> conflictsOfPlaying(const Request &request,
+                                                                              const std::vector<Id> &played,
+                                                                              std::vector<Command> commands,
+                                                                              const ProjectSnapshot &current) const;
 
     CommandBus *bus_;
     Assembly assemble_;

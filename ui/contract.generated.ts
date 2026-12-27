@@ -462,6 +462,13 @@ export type LinkQueueEntryCommand = {
   clipId?: string
 }
 
+/** Stores the shuffle setting without moving songs in the queue. */
+export type SetQueueShuffleCommand = {
+  kind: "set_queue_shuffle"
+  /** True to enable shuffle. */
+  enabled: boolean
+}
+
 /** Holds a song in its place of the queue, or lets automatic ordering move it. */
 export type SetQueueFixedCommand = {
   kind: "set_queue_fixed"
@@ -469,6 +476,15 @@ export type SetQueueFixedCommand = {
   entryId: string
   /** True to hold the song in its place. */
   fixed: boolean
+}
+
+/** Keeps the transition that the person chose into a song of the queue, in place of the one before. It does not change the mix. */
+export type SetChosenTransitionCommand = {
+  kind: "set_chosen_transition"
+  /** Id of the queue entry of the song that comes in. */
+  entryId: string
+  /** The choice. Its `previousEntryId` must be right before the entry. Without it, the choice is erased and the app chooses again. */
+  chosenTransition?: ChosenTransition
 }
 
 /** Sets the tempo of the project. Clips stay on their beats and keep their own speed, so gaps or overlaps may appear. */
@@ -488,7 +504,7 @@ export type SetTimeSignatureCommand = {
 }
 
 /** An edit of the project. Each one can be undone. */
-export type Command = AddTrackCommand | RemoveTrackCommand | RenameTrackCommand | ReorderTrackCommand | ImportMediaCommand | CreateClipCommand | MoveClipCommand | SplitClipCommand | TrimClipCommand | DuplicateClipCommand | DeleteClipCommand | SetClipFadesCommand | SetClipSpeedCommand | SetVolumeCommand | SetPanCommand | SetMuteCommand | SetSoloCommand | AddBusCommand | RemoveBusCommand | RouteTrackCommand | RouteBusCommand | AddEffectCommand | RemoveEffectCommand | ReorderEffectCommand | SetEffectParamsCommand | AddAutomationPointsCommand | ClearAutomationCommand | SetTransitionInfoCommand | RemoveTransitionInfoCommand | AddToQueueCommand | MoveInQueueCommand | RemoveFromQueueCommand | LinkQueueEntryCommand | SetQueueFixedCommand | SetProjectTempoCommand | SetTimeSignatureCommand
+export type Command = AddTrackCommand | RemoveTrackCommand | RenameTrackCommand | ReorderTrackCommand | ImportMediaCommand | CreateClipCommand | MoveClipCommand | SplitClipCommand | TrimClipCommand | DuplicateClipCommand | DeleteClipCommand | SetClipFadesCommand | SetClipSpeedCommand | SetVolumeCommand | SetPanCommand | SetMuteCommand | SetSoloCommand | AddBusCommand | RemoveBusCommand | RouteTrackCommand | RouteBusCommand | AddEffectCommand | RemoveEffectCommand | ReorderEffectCommand | SetEffectParamsCommand | AddAutomationPointsCommand | ClearAutomationCommand | SetTransitionInfoCommand | RemoveTransitionInfoCommand | AddToQueueCommand | MoveInQueueCommand | RemoveFromQueueCommand | LinkQueueEntryCommand | SetQueueShuffleCommand | SetQueueFixedCommand | SetChosenTransitionCommand | SetProjectTempoCommand | SetTimeSignatureCommand
 
 /** Runs one command, as one undo step. */
 export type ExecuteRequest = {
@@ -664,6 +680,11 @@ export type RoomNext = {
   change?: RoomSongChange
 }
 
+/** Goes back to the start of a song, playing or paused: the one that leaves during a change of songs, the one that plays after its first 3 seconds, and before that the one that played before it. */
+export type RoomPrevious = {
+  kind: "previous"
+}
+
 /** Plays a song of the queue right now. It goes to the front, and the ones that were before it come right after. Fails when `playBlocked` of the song says why. */
 export type RoomPlaySong = {
   kind: "playSong"
@@ -721,8 +742,29 @@ export type RoomDismissNotice = {
   noticeId: string
 }
 
+/** Makes the suggested song the next one, as one undo step. Fails when the suggestion no longer holds. */
+export type RoomAcceptSuggestion = {
+  kind: "acceptSuggestion"
+  /** Id of the suggestion, not of its song. */
+  suggestionId: string
+}
+
+/** Takes the suggestion away, and no other one comes until the next song starts. Does nothing with the id of an older one. */
+export type RoomDismissSuggestion = {
+  kind: "dismissSuggestion"
+  /** Id of the suggestion, not of its song. */
+  suggestionId: string
+}
+
+/** Turns the suggestions on or off until the app closes. They start on. */
+export type RoomSetSuggestions = {
+  kind: "setSuggestions"
+  /** Whether the app suggests songs. */
+  on: boolean
+}
+
 /** What the person can do in the Sala, the mode that plays a queue of songs by itself. */
-export type RoomOperation = RoomPlay | RoomPause | RoomNext | RoomPlaySong | RoomAddSongs | RoomAddFolder | RoomAddDragged | RoomMoveSong | RoomRemoveSong | RoomRetryNotice | RoomDismissNotice
+export type RoomOperation = RoomPlay | RoomPause | RoomNext | RoomPrevious | RoomPlaySong | RoomAddSongs | RoomAddFolder | RoomAddDragged | RoomMoveSong | RoomRemoveSong | RoomRetryNotice | RoomDismissNotice | RoomAcceptSuggestion | RoomDismissSuggestion | RoomSetSuggestions
 
 /** Does something in the Sala and answers with its new state. */
 export type RoomRequest = {
@@ -760,6 +802,15 @@ export type AnswerSaveQuestionRequest = {
 /** Takes away the warning about the songs without a file (`missing` in `project`). Nothing in the project changes, and it comes back when the project opens again without them. */
 export type DismissMissingSongsRequest = {
   op: "dismissMissingSongs"
+}
+
+/** Says which version of the project to open, while `offer` is in `project`. `openProject` answers at the end, with how it went. An answer to an offer that is no longer there changes nothing, and comes back with `cancelled`. */
+export type AnswerProjectOfferRequest = {
+  op: "answerProjectOffer"
+  /** The `id` of the offer. */
+  id: string
+  /** For a version offer: `copy`, `saved`, or `cancel`. For a recovery offer: `recover`, `delete`, or `later`. */
+  answer: "copy" | "saved" | "cancel" | "recover" | "delete" | "later"
 }
 
 /** Puts a new, empty project in place of the open one. With changes that are not saved, the app asks about them first. */
@@ -838,6 +889,13 @@ export type ChatSendAgain = {
   turnId: string
 }
 
+/** Puts in the project what can still change of a request in `conflict`, without asking the AI. Only when `actions` offers it. */
+export type ChatApplyRest = {
+  kind: "applyRest"
+  /** Id of the request, as in `turns`. */
+  turnId: string
+}
+
 /** Stops a request and drops what did not enter the project yet. */
 export type ChatStop = {
   kind: "stop"
@@ -872,7 +930,7 @@ export type ChatNewConversation = {
 }
 
 /** What the person can do in the chat with the AI. */
-export type ChatOperation = ChatChooseAgent | ChatCheckAgents | ChatSetAskFirst | ChatSend | ChatSendAgain | ChatStop | ChatAccept | ChatDecline | ChatUndo | ChatNewConversation
+export type ChatOperation = ChatChooseAgent | ChatCheckAgents | ChatSetAskFirst | ChatSend | ChatSendAgain | ChatApplyRest | ChatStop | ChatAccept | ChatDecline | ChatUndo | ChatNewConversation
 
 /** Does something in the chat and answers with its new state. */
 export type ChatRequest = {
@@ -892,7 +950,7 @@ export type ReadRoomRequest = {
 }
 
 /** Anything that the interface can ask of the engine. */
-export type Request = ExecuteRequest | ExecuteGroupRequest | BeginTransactionRequest | CommitTransactionRequest | UndoRequest | RedoRequest | ReadProjectRequest | StartJobRequest | ListJobsRequest | CancelJobRequest | PlayRequest | PauseRequest | StopRequest | SeekRequest | ReadTransportRequest | ReadAnalysisRequest | ReadSpectrumRequest | ChooseMediaFileRequest | ReadRoomRequest | RoomRequest | SetOutputVolumeRequest | ReadChatRequest | ChatRequest | SaveProjectRequest | SaveProjectAsRequest | AnswerSaveQuestionRequest | DismissMissingSongsRequest | NewProjectRequest | OpenProjectRequest
+export type Request = ExecuteRequest | ExecuteGroupRequest | BeginTransactionRequest | CommitTransactionRequest | UndoRequest | RedoRequest | ReadProjectRequest | StartJobRequest | ListJobsRequest | CancelJobRequest | PlayRequest | PauseRequest | StopRequest | SeekRequest | ReadTransportRequest | ReadAnalysisRequest | ReadSpectrumRequest | ChooseMediaFileRequest | ReadRoomRequest | RoomRequest | SetOutputVolumeRequest | ReadChatRequest | ChatRequest | SaveProjectRequest | SaveProjectAsRequest | AnswerSaveQuestionRequest | DismissMissingSongsRequest | NewProjectRequest | OpenProjectRequest | AnswerProjectOfferRequest
 
 /** Mixer settings of a track or bus. */
 export type Mixer = {
@@ -1014,6 +1072,16 @@ export type Transition = {
   lengthBeats: number
 }
 
+/** The transition that the person chose for two songs in a row of the queue. It only counts while the two are together. */
+export type ChosenTransition = {
+  /** How the first song gives way to the second. */
+  type: TransitionType
+  /** For how many beats of the outgoing song both sound: 0 in a `cut`; 2, 4 or 8 in a `fade`; more than 0 in the others. */
+  beats: number
+  /** Id of the queue entry of the song that goes out. */
+  previousEntryId: string
+}
+
 /** A place in the queue of the Sala. The songs that already played stay there. */
 export type QueueEntry = {
   /** Id of the place in the queue, not of the song, which can be there twice. */
@@ -1026,6 +1094,8 @@ export type QueueEntry = {
   mediaId?: string
   /** Id of the clip that plays the song. Absent while it is not in the mix. */
   clipId?: string
+  /** How this song comes in. Absent while the app chooses. */
+  chosenTransition?: ChosenTransition
 }
 
 /** The whole project. */
@@ -1050,6 +1120,8 @@ export type ProjectSnapshot = {
   master: Master
   /** Records of the transitions. Absent without any. */
   transitions?: Array<Transition>
+  /** Whether shuffle is enabled for the queue. Absent when disabled. */
+  queueShuffle?: boolean
   /** Songs of the Sala, in the order in which they play, also the ones already heard. Absent without any. */
   queue?: Array<QueueEntry>
 }
@@ -1143,6 +1215,8 @@ export type ChangedQueueEntry = {
 export type ProjectChanges = {
   /** Ids of what left the project. What was inside a removed track or bus leaves with it and is not listed. */
   removed: Array<string>
+  /** New shuffle setting. Absent when unchanged. */
+  queueShuffle?: boolean
   /** New tempo and time signature. Absent when they did not change. */
   tempo?: Tempo
   /** New fixed volume of the master in dB. Absent when it did not change. */
@@ -1513,7 +1587,36 @@ export type RoomProject = {
   missing?: Array<string>
   /** Present when `missing` has every song of the project. */
   allMissing?: true
+  /** Present while `openProject` waits for `answerProjectOffer`. Never together with `asking`. */
+  offer?: ProjectOffer
 }
+
+/** The project that the person asked to open has an automatic copy newer than what was saved, and the person chooses one. */
+export type VersionOffer = {
+  /** Another one for each question. The answer carries it back. */
+  id: string
+  kind: "version"
+  /** Name of the folder of the project to open, not of the open one. */
+  name: string
+  /** When the automatic copy was made, in ISO 8601 and UTC, such as 2026-12-26T00:40:00Z. */
+  copiedAt: string
+  /** When the project was saved, like `copiedAt`. */
+  savedAt: string
+}
+
+/** An unsaved mix left behind when the app closed unexpectedly, offered on the next open. */
+export type RecoveryOffer = {
+  /** Another one for each question. The answer carries it back. */
+  id: string
+  kind: "recovery"
+  /** How many songs are in the recoverable mix. */
+  songCount: number
+  /** When the automatic copy was made, in ISO 8601 and UTC, such as 2026-12-26T00:40:00Z. */
+  copiedAt: string
+}
+
+/** A question about a project to open or recover. The person answers with `answerProjectOffer`. */
+export type ProjectOffer = VersionOffer | RecoveryOffer
 
 /** How loud the person hears the app. It belongs to this computer, not to the project. */
 export type RoomOutput = {
@@ -1521,6 +1624,28 @@ export type RoomOutput = {
   volumeDb: OutputVolumeDb
   /** Whether the app makes no sound. */
   muted: boolean
+}
+
+/** How the song that plays would give way to the suggested one. It is only for reading. */
+export type RoomSuggestedTransition = {
+  /** How one song gives way to the other. */
+  type: TransitionType
+  /** How long both sound together, in beats of the song that plays. */
+  beats: number
+  /** Length of the whole passage in seconds, rounded. */
+  seconds: number
+}
+
+/** The next song that the app proposes. Nothing changes until the person accepts it. */
+export type RoomSuggestion = {
+  /** Id of the suggestion, not of its song. It stays the same while the suggestion does. */
+  id: string
+  /** The song, which is already in the queue. */
+  song: RoomSong
+  /** How the song that plays would give way to it. */
+  transition: RoomSuggestedTransition
+  /** Why it fits, in Portuguese for the person. */
+  reason: string
 }
 
 /** Everything that the screen of the Sala shows. The playback position is not here: read it with `readTransport`. */
@@ -1543,10 +1668,14 @@ export type RoomStatus = {
   output?: RoomOutput
   /** Whether the app chooses the order of the queue. Absent when it does not. */
   automaticOrder?: boolean
+  /** Whether the app suggests the next song. The person can turn it off. */
+  suggestionsOn?: boolean
+  /** The next song that the app proposes. Absent as soon as it no longer holds. */
+  suggestion?: RoomSuggestion
 }
 
-/** What the person can do about a problem. `switchAgent` opens the choice of agent. */
-export type ChatProblemAction = "sendAgain" | "checkAgents" | "switchAgent" | "newConversation"
+/** What the person can do about a problem. `applyRest` puts in the project only what can still change. `switchAgent` opens the choice of agent. */
+export type ChatProblemAction = "sendAgain" | "applyRest" | "checkAgents" | "switchAgent" | "newConversation"
 
 /** What went wrong and what the person can do about it. */
 export type ChatProblem = {
@@ -1588,8 +1717,16 @@ export type ChatChange = {
   after?: string
 }
 
-/** Where a request is. `working`: the AI works, or the result waits to enter. `proposed`: it waits for the person. `done`: it ended well, maybe only with an answer. `undone`: the person undid it. `stopped` and `declined`: the person did not want it. `conflict`: it did not enter, because the person changed the same things. `failed`: something else kept it from ending. */
-export type ChatTurnState = "working" | "proposed" | "done" | "undone" | "stopped" | "declined" | "conflict" | "failed"
+/** Where a request is. `working`: the AI works, or the result waits to enter. `proposed`: it waits for the person. `done`: it ended well, maybe only with an answer. `undone`: the person undid it. `stopped` and `declined`: the person did not want it. `expired`: nobody answered the proposal in time, and nothing entered. `conflict`: it did not enter, because the person changed the same things or a song in `started` already began. `failed`: something else kept it from ending. */
+export type ChatTurnState = "working" | "proposed" | "done" | "undone" | "stopped" | "declined" | "expired" | "conflict" | "failed"
+
+/** A song that already started or is about to, so a request can no longer change it. */
+export type ChatStartedSong = {
+  /** Id of its place in the queue. Two songs may have the same name. */
+  id: string
+  /** Name of the song. */
+  name: string
+}
 
 /** A request to the AI and all that came out of it. */
 export type ChatTurn = {
@@ -1607,10 +1744,16 @@ export type ChatTurn = {
   retrying?: ChatWarning
   /** Id of this version of the proposal, for `accept`. Only while `proposed`. */
   proposalId?: string
+  /** Seconds left to answer the proposal, counted by the app. Only while `proposed`. */
+  timeLeft?: number
+  /** Whether the music moved on while the proposal waited. Only when `expired`. */
+  movedOn?: boolean
   /** Why it asks, when it is not only because of `askFirst`. In Portuguese. */
   question?: string
   /** What it would change, while `proposed` and `conflict`. What it changed, when `done` and `undone`. In the other states, what stayed in spite of them. */
   changes: Array<ChatChange>
+  /** The songs that kept it from entering, in the order to show. Only in `conflict`, and absent when the cause was another. */
+  started?: Array<ChatStartedSong>
   /** When the person hears the change, in Portuguese. */
   heard?: string
   /** Why the request cannot be undone now, in Portuguese. Absent when it can. */
@@ -1635,6 +1778,8 @@ export type ChatStatus = {
   warning?: ChatWarning
   /** The conversation, from the first request to the last. */
   turns: Array<ChatTurn>
+  /** Why the chat did not open for this project, in Portuguese. Then nothing else here matters, and every action is refused. Absent when it opened. */
+  failed?: string
 }
 
 /** A piece of what the AI is writing, sent without the rest of the conversation. */

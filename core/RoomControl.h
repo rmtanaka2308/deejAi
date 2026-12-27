@@ -3,6 +3,7 @@
 #include "ProjectModel.h"
 #include "Transport.h"
 #include <cstdint>
+#include <map>
 #include <optional>
 #include <string>
 #include <vector>
@@ -24,6 +25,17 @@ struct Song
     bool operator==(const Song &) const = default;
 };
 
+// How one song leads into the next one. The project has another Transition, which is a record.
+struct ShownTransition
+{
+    TransitionType type = TransitionType::Crossfade;
+    // Of the song that leaves, while both sound together. 0 in a Cut.
+    double beats = 0;
+    // The whole passage. Rounded, because it is only for reading.
+    double seconds = 0;
+    bool operator==(const ShownTransition &) const = default;
+};
+
 struct QueuedSong
 {
     Song song;
@@ -34,6 +46,8 @@ struct QueuedSong
     bool reading = false;
     // Why it cannot play right now, in any of the two ways. `blocked` is about moving and removing it.
     std::optional<std::string> playBlocked{};
+    // How the song right before it in the queue leads into it. Absent while one of the two is not in the mix.
+    std::optional<ShownTransition> transition{};
     bool operator==(const QueuedSong &) const = default;
 };
 
@@ -110,6 +124,51 @@ struct Notice
     bool operator==(const Notice &) const = default;
 };
 
+// The next song that the app proposes to whoever arranges the queue by hand (RF-39). The project only changes when the
+// person accepts it.
+struct Suggestion
+{
+    using Transition = ShownTransition;
+    // Of the suggestion, and not of the song. It stays the same while the suggestion does.
+    Id id;
+    Song song;
+    Transition transition;
+    std::string reason;
+    bool operator==(const Suggestion &) const = default;
+};
+
+// The transition into a song of the queue, while the person changes it (ADR 0013).
+struct TransitionEditor
+{
+    // What fits between the two songs, as in TransitionChoice of ui/room/state.ts.
+    struct Choice
+    {
+        struct Duration
+        {
+            double beats = 0, seconds = 0;
+            bool operator==(const Duration &) const = default;
+        };
+        // From the shortest to the longest. Empty for a Cut and for a blocked type.
+        std::vector<Duration> durations;
+        // The beats of the duration that this type starts with. Absent only when there are no durations.
+        std::optional<double> usual;
+        // Why there is no longer or shorter one, and why this type cannot be used.
+        std::optional<std::string> reason, blocked;
+        bool operator==(const Choice &) const = default;
+    };
+    // Of this opening, and so of these two songs. It stays the same when what fits between them changes.
+    Id id;
+    // The one that enters.
+    Id song;
+    // The name of the one that leaves.
+    std::string from;
+    // What plays if nobody changes anything. Its beats are exactly the ones of a duration in `choices`.
+    ShownTransition transition;
+    // Always the four types.
+    std::map<TransitionType, Choice> choices;
+    bool operator==(const TransitionEditor &) const = default;
+};
+
 struct State
 {
     struct Blocked
@@ -127,6 +186,15 @@ struct State
     std::vector<Notice> notices;
     // The app chooses the order of the queue.
     bool automaticOrder = false;
+    // The person can turn them off until the app closes. Nothing of this goes to the project.
+    bool suggestionsOn = true;
+    // Absent as soon as it no longer holds.
+    std::optional<Suggestion> suggestion{};
+    // Absent as soon as its two songs are no longer one after the other, or the change between them starts.
+    std::optional<TransitionEditor> editor{};
+    // While the editor is open, the app does not change the order of the queue. The person can turn that off until the
+    // app closes, and then the editor closes when the order separates its songs.
+    bool orderWaitsForEditor = true;
     bool operator==(const State &) const = default;
 };
 
@@ -158,6 +226,10 @@ class Control
     virtual std::optional<CommandError> pause() = 0;
     // Changes to the next song. With the sound paused, it comes back.
     virtual std::optional<CommandError> next(SongChange change = SongChange::Transition) = 0;
+    // Back to the start of a song, playing or paused: of the one that leaves during a change, of the one that plays
+    // after its first 3 s, and before that of the one that played before it. The first song only goes back to its own
+    // start. It is not an edit, so the queue, undo and redo stay as they are.
+    virtual std::optional<CommandError> previous() = 0;
     // The same with any song of the queue. It goes to the front, and the ones that were before it come right after.
     virtual std::optional<CommandError> playSong(const Id &song, SongChange change) = 0;
     // Without `after`, the song becomes the next one.
@@ -165,5 +237,10 @@ class Control
     virtual std::optional<CommandError> remove(const Id &song) = 0;
     virtual void retryNotice(const Id &notice) = 0;
     virtual void dismissNotice(const Id &notice) = 0;
+    // The song becomes the next one, as with move(). A suggestion that no longer holds is refused.
+    virtual std::optional<CommandError> acceptSuggestion(const Id &suggestion) = 0;
+    // No other one comes until the next song starts. Nothing happens with the id of an older one.
+    virtual void dismissSuggestion(const Id &suggestion) = 0;
+    virtual void setSuggestions(bool on) = 0;
 };
 } // namespace deejai::room

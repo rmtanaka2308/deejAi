@@ -2,6 +2,7 @@
 // the public schema (openai/codex, codex-rs/app-server-protocol/schema/typescript).
 import { existsSync, writeFileSync } from 'node:fs'
 import { createInterface } from 'node:readline'
+import { answerAlone, answerCheck, hasLogin } from './fakeCheckAnswers.mjs'
 
 const args = process.argv.slice(2)
 
@@ -11,6 +12,12 @@ function send(payload) {
 
 if (args.includes('--version') || args.includes('-v')) {
   process.stdout.write('codex-cli 0.99.0-fake\n')
+  process.exit(0)
+}
+
+// One prompt from the command line, without the bridge.
+if (args.includes('exec')) {
+  process.stdout.write(`${answerAlone(args.at(-1), 'AGENTS.md')}\n`)
   process.exit(0)
 }
 
@@ -190,7 +197,9 @@ rl.on('line', line => {
         requiresOpenaiAuth: true,
       },
     }
-    send({ id: msg.id, result: accounts[process.env.FAKE_AGENT_AUTH ?? 'chatgpt'] })
+    const auth = process.env.FAKE_AGENT_AUTH ?? 'chatgpt'
+    const byFolder = hasLogin(process.env.CODEX_HOME) ? 'chatgpt' : 'logged_out'
+    send({ id: msg.id, result: accounts[auth === 'by_folder' ? byFolder : auth] })
     return
   }
 
@@ -292,6 +301,25 @@ rl.on('line', line => {
     }
     reply()
     announce()
+
+    if (mode === 'check' || mode === 'check_unisolated') {
+      void (async () => {
+        const { label, pieces, waits, tool } = answerCheck(text, mode === 'check_unisolated')
+        if (waits || label === 'lento') activeSlowTurnId = turnId
+        if (label) await callTestTool(turnId, label)
+        // Stopped in the middle of the tool: turn/interrupt has already ended the turn.
+        if (label === 'lento') return
+        if (tool) {
+          const item = { type: tool.codex, id: `item_${turnId}`, status: 'inProgress' }
+          send({ method: 'item/started', params: { threadId: THREAD_ID, turnId, item } })
+        }
+        for (const delta of pieces) {
+          send({ method: 'item/agentMessage/delta', params: { threadId: THREAD_ID, turnId, itemId: 'item_msg_1', delta } })
+        }
+        if (!waits) completeTurn(turnId, 'completed')
+      })()
+      return
+    }
 
     if (mode === 'out_of_credit') {
       const error = {

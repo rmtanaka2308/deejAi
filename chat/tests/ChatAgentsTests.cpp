@@ -1,0 +1,500 @@
+// RF-09, RF-12, ADR 0012 (decision 11). Who answers the requests, in which conversation, and what it knows about the
+// requests before.
+#include "ChatConversation.h"
+
+#include <catch2/catch_message.hpp>
+#include <catch2/catch_test_macros.hpp>
+#include <catch2/generators/catch_generators.hpp>
+
+#include <algorithm>
+#include <chrono>
+#include <optional>
+#include <string>
+#include <utility>
+#include <vector>
+
+namespace
+{
+using namespace deejai;
+using namespace deejai::chat::test;
+using namespace std::chrono_literals;
+using State = chat::Turn::State;
+using Action = chat::Problem::Action;
+using Actions = std::vector<Action>;
+using Code = agent::ErrorCode;
+using Kind = agent::AgentKind;
+using chat::Preferences;
+
+constexpr auto claude = chat::Agent::Claude, codex = chat::Agent::Codex;
+constexpr auto later = "2026-12-26T21:30:00Z";
+
+agent::Error errorOf(Code code)
+{
+    return {code, "O que houve.", "O que fazer.", later};
+}
+agent::AgentStatus notReady(Kind kind, Code code)
+{
+    return {kind, code != Code::AgentNotInstalled, false, errorOf(code)};
+}
+
+struct Talk : Conversation
+{
+    using Conversation::Conversation;
+
+    void ask(const std::string &text)
+    {
+        const auto error = client.send({chat::Words{text}});
+        INFO((error ? error->message : ""));
+        REQUIRE_FALSE(error);
+        agent.settle();
+        client.tick();
+    }
+    chat::Turn last() const
+    {
+        const auto state = client.state();
+        REQUIRE_FALSE(state.turns.empty());
+        return state.turns.back();
+    }
+    // Takes the first request to where it is asked for.
+    void reach(State state)
+    {
+        if (state == State::Conflict)
+            REQUIRE_FALSE(room.play());
+        begin(state == State::Proposed || state == State::Declined || state == State::Expired);
+        use("remove_from_queue", state == State::Conflict ? b : d);
+        use("remove_from_queue", c);
+        if (state == State::Conflict)
+            nextSong();
+        if (state == State::Stopped)
+        {
+            REQUIRE_FALSE(client.stop(turn().id));
+            client.agentSaid(agent::TurnCompleted{"", true});
+        }
+        else if (state == State::Failed)
+            client.agentSaid(agent::Failed{noConnection});
+        else if (state != State::Working)
+            finish();
+        if (state == State::Declined)
+            REQUIRE_FALSE(client.decline(turn().id));
+        if (state == State::Expired)
+            advance(121s);
+        if (state == State::Undone)
+            REQUIRE_FALSE(client.undo(turn().id));
+        REQUIRE(turn().state == state);
+    }
+};
+} // namespace
+
+// 1. Preferences
+
+TEST_CASE("The app opens with the choices of the last time and keeps each change", "[chat_agents]")
+{
+    Talk talk{Preferences{codex, true}};
+    CHECK(talk.client.state().agent == codex);
+    CHECK(talk.client.state().askFirst);
+    CHECK(talk.saved.empty());
+
+    REQUIRE_FALSE(talk.client.chooseAgent(claude));
+    CHECK(talk.client.state().agent == claude);
+    CHECK(talk.saved == std::vector{Preferences{claude, true}});
+    talk.client.setAskFirst(false);
+    CHECK_FALSE(talk.client.state().askFirst);
+    CHECK(talk.saved == std::vector{Preferences{claude, true}, Preferences{claude, false}});
+}
+
+// 2. Checking the agents
+
+TEST_CASE_METHOD(Talk, "Both agents are checked when a project opens and again when asked, always in the same order",
+                 "[chat_agents]")
+{
+    CHECK(std::ranges::count(agent.asked, Kind::Claude) == 1);
+    CHECK(std::ranges::count(agent.asked, Kind::Codex) == 1);
+    CHECK(client.state().agents == std::vector{chat::AgentStatus{claude, true}, chat::AgentStatus{codex, true}});
+    CHECK_FALSE(client.state().blocked);
+
+    client.checkAgents();
+    CHECK(client.state().agents == std::vector{chat::AgentStatus{claude}, chat::AgentStatus{codex}});
+    CHECK(client.state().blocked);
+    REQUIRE(agent.questions.size() == 2);
+    // The other one answers first.
+    std::ranges::find(agent.questions, Kind::Codex, &Agent::Question::kind)->done(agent.codex);
+    CHECK(client.state().agents == std::vector{chat::AgentStatus{claude}, chat::AgentStatus{codex, true}});
+    std::ranges::find(agent.questions, Kind::Claude, &Agent::Question::kind)->done(agent.claude);
+    CHECK(client.state().agents == std::vector{chat::AgentStatus{claude, true}, chat::AgentStatus{codex, true}});
+    CHECK_FALSE(client.state().blocked);
+}
+
+TEST_CASE_METHOD(Talk, "An agent that is not ready says why, blocks the requests and can be checked again",
+                 "[chat_agents]")
+{
+    const auto code = GENERATE(Code::AgentNotInstalled, Code::NotLoggedIn, Code::AgentNotResponding);
+    // The agent may also say only that it is not connected, without a reason.
+    const bool saysWhy = GENERATE(true, false);
+    CAPTURE(int(code), saysWhy);
+    agent.claude = notReady(Kind::Claude, code);
+    if (!saysWhy)
+        agent.claude.error.reset();
+    client.checkAgents();
+    agent.settle();
+    const auto agents = client.state().agents;
+    REQUIRE(agents.size() == 2);
+    CHECK_FALSE(agents.front().ready);
+    REQUIRE(agents.front().problem);
+    if (saysWhy)
+        CHECK(*agents.front().problem == chat::Problem{"O que houve.", "O que fazer.", later, {Action::CheckAgents}});
+    else
+    {
+        CHECK_FALSE(agents.front().problem->text.empty());
+        CHECK(agents.front().problem->actions == Actions{Action::CheckAgents});
+    }
+    CHECK(agents.back() == chat::AgentStatus{codex, true});
+    CHECK(client.state().blocked);
+    CHECK(client.send({chat::Words{"Ajusta a fila"}}));
+    CHECK(client.state().turns.empty());
+
+    agent.claude = {Kind::Claude, true, true, {}};
+    client.checkAgents();
+    agent.settle();
+    CHECK_FALSE(client.state().blocked);
+    ask("Ajusta a fila");
+    CHECK(agent.texts.size() == 1);
+}
+
+TEST_CASE_METHOD(Talk, "An answer to an earlier check does not count", "[chat_agents]")
+{
+    client.checkAgents();
+    const auto earlier = std::exchange(agent.questions, {});
+    agent.claude = notReady(Kind::Claude, Code::NotLoggedIn);
+    client.checkAgents();
+    agent.settle();
+    const auto known = client.state().agents;
+    REQUIRE(known.front().problem);
+    for (const auto &[kind, done] : earlier)
+        done({kind, true, true, {}});
+    CHECK(client.state().agents == known);
+}
+
+// 3. The chosen agent and its conversation
+
+TEST_CASE("Nothing is sent until the person chooses an agent", "[chat_agents]")
+{
+    Talk talk{Preferences{}};
+    CHECK_FALSE(talk.client.state().agent);
+    CHECK(talk.client.state().blocked);
+    CHECK(talk.client.send({chat::Words{"Ajusta a fila"}}));
+    CHECK(talk.agent.texts.empty());
+    CHECK(talk.agent.starts.empty());
+
+    REQUIRE_FALSE(talk.client.chooseAgent(codex));
+    talk.agent.settle();
+    CHECK_FALSE(talk.client.state().blocked);
+    talk.ask("Ajusta a fila");
+    CHECK(talk.agent.readers == std::vector{std::optional(Kind::Codex)});
+}
+
+TEST_CASE_METHOD(Talk, "One conversation serves all the requests, and another opens only after it ended",
+                 "[chat_agents]")
+{
+    const bool during = GENERATE(false, true);
+    CAPTURE(during);
+    begin(false);
+    finish();
+    ask("Outro pedido");
+    REQUIRE(agent.starts.size() == 1);
+    CHECK(agent.starts.front().kind == Kind::Claude);
+    CHECK(agent.starts.front().target.url == firstProject.url);
+    CHECK(agent.starts.front().target.token == firstProject.token);
+    CHECK(agent.readers == std::vector(2, std::optional(Kind::Claude)));
+    if (!during)
+        finish();
+    agent.crash();
+    // It does not open again by itself, or an agent that always crashes would never stop.
+    agent.settle();
+    CHECK(agent.starts.size() == 1);
+    if (during)
+    {
+        REQUIRE(last().state == State::Failed);
+        CHECK(last().problem->actions == Actions{Action::SendAgain});
+        REQUIRE_FALSE(client.sendAgain(last().id));
+        agent.settle();
+        client.tick();
+    }
+    else
+    {
+        CHECK(last().state == State::Done);
+        ask("Outro pedido");
+    }
+    CHECK(agent.starts.size() == 2);
+    REQUIRE(agent.texts.size() == 3);
+    CHECK(agent.texts.back() == "Outro pedido");
+    CHECK(agent.readers.back() == Kind::Claude);
+    CHECK(last().state == State::Working);
+}
+
+TEST_CASE_METHOD(Talk, "A request dropped while the conversation opens never reaches an agent", "[chat_agents]")
+{
+    const bool switches = GENERATE(false, true);
+    CAPTURE(switches);
+    REQUIRE_FALSE(client.send({chat::Words{"Ajusta a fila"}}));
+    CHECK(last().state == State::Working);
+    CHECK(client.state().blocked);
+    if (switches)
+        REQUIRE_FALSE(client.chooseAgent(codex));
+    else
+    {
+        REQUIRE_FALSE(client.stop(last().id));
+        CHECK(last().state == State::Stopped);
+    }
+    agent.settle();
+    client.tick();
+    CHECK(agent.texts.empty());
+    CHECK(drafts.canOpen() == DraftSession::Opening::Free);
+    ask("Outra coisa");
+    REQUIRE(agent.texts.size() == 1);
+    CHECK(agent.texts.back().ends_with("Outra coisa"));
+    CHECK(agent.readers.back() == (switches ? Kind::Codex : Kind::Claude));
+}
+
+TEST_CASE_METHOD(Talk, "A request that waits when the conversation ends goes to another one", "[chat_agents]")
+{
+    begin(false);
+    REQUIRE_FALSE(client.stop(turn().id));
+    // The agent has not ended the one before yet.
+    ask("Outro pedido");
+    REQUIRE(agent.texts.size() == 1);
+    agent.crash();
+    agent.settle();
+    client.tick();
+    CHECK(agent.starts.size() == 2);
+    REQUIRE(agent.texts.size() == 2);
+    CHECK(agent.texts.back().ends_with("Outro pedido"));
+    CHECK(agent.readers.back() == Kind::Claude);
+    CHECK(last().state == State::Working);
+}
+
+TEST_CASE_METHOD(Talk, "A conversation that does not open fails the request with the reason", "[chat_agents]")
+{
+    agent.doesNotOpen = noConnection;
+    REQUIRE_FALSE(client.send({chat::Words{"Ajusta a fila"}}));
+    agent.settle();
+    client.tick();
+    REQUIRE(last().state == State::Failed);
+    CHECK(last().problem == chat::Problem{noConnection.message, noConnection.hint, "", {Action::SendAgain}});
+    CHECK(agent.texts.empty());
+    checkFree();
+
+    agent.doesNotOpen.reset();
+    REQUIRE_FALSE(client.sendAgain(last().id));
+    agent.settle();
+    client.tick();
+    CHECK(agent.texts == Names{"Ajusta a fila"});
+}
+
+TEST_CASE_METHOD(Talk, "Closing the project ends the conversation, and the next one has its own tools", "[chat_agents]")
+{
+    begin(false);
+    finish();
+    REQUIRE(agent.conversation);
+    client.detach();
+    agent.settle();
+    CHECK_FALSE(agent.conversation);
+    // What was said stays on the screen.
+    CHECK(client.state().turns.size() == 1);
+
+    open(otherProject);
+    ask("Outra coisa");
+    REQUIRE(agent.conversation);
+    CHECK(agent.conversation->target.url == otherProject.url);
+    CHECK(agent.conversation->target.token == otherProject.token);
+}
+
+TEST_CASE_METHOD(Talk, "Choosing the same agent again keeps the conversation", "[chat_agents]")
+{
+    begin(false);
+    finish();
+    REQUIRE_FALSE(client.chooseAgent(claude));
+    agent.settle();
+    CHECK(client.state().turns.size() == 1);
+    ask("Outra coisa");
+    CHECK(agent.starts.size() == 1);
+}
+
+TEST_CASE_METHOD(Talk, "The warning about the plan of an agent leaves with it", "[chat_agents]")
+{
+    client.agentSaid(agent::UsageWarning{"Perto do limite.", later});
+    REQUIRE(client.state().warning);
+    client.newConversation();
+    CHECK(client.state().warning);
+    REQUIRE_FALSE(client.chooseAgent(codex));
+    CHECK_FALSE(client.state().warning);
+}
+
+// 4. Another conversation, also because of another agent
+
+TEST_CASE_METHOD(Talk, "Another conversation drops what did not enter and forgets the talk, but not the project",
+                 "[chat_agents]")
+{
+    const bool switches = GENERATE(false, true);
+    const auto state = GENERATE(State::Working, State::Proposed, State::Conflict, State::Done);
+    CAPTURE(switches, int(state));
+    reach(state);
+    const auto before = bus.snapshot();
+    const auto old = turn();
+    if (switches)
+        REQUIRE_FALSE(client.chooseAgent(codex));
+    else
+        client.newConversation();
+    // Also before the agent knows about it.
+    CHECK(client.state().turns.empty());
+    CHECK_FALSE(client.state().blocked);
+    CHECK(drafts.canOpen() == DraftSession::Opening::Free);
+    CHECK(tools.pending().empty());
+    agent.settle();
+    // Late, from the conversation before.
+    finish();
+    client.tick();
+    CHECK(client.accept(old.proposal));
+    CHECK(client.applyRest(old.id));
+    CHECK(client.undo(old.id));
+    CHECK(client.sendAgain(old.id));
+    CHECK(client.state().turns.empty());
+    CHECK(bus.snapshot() == before);
+    CHECK(client.state().agent == (switches ? codex : claude));
+    CHECK(client.state().agents == std::vector{chat::AgentStatus{claude, true}, chat::AgentStatus{codex, true}});
+
+    ask("Outra coisa");
+    CHECK(client.state().turns.size() == 1);
+    CHECK(agent.starts.size() == 2);
+    CHECK(agent.readers.back() == (switches ? Kind::Codex : Kind::Claude));
+    CHECK(agent.texts.back() == "Outra coisa");
+}
+
+// 5. What went wrong with the agent
+
+TEST_CASE_METHOD(Talk, "Each failure of the agent offers what solves it", "[chat_agents]")
+{
+    struct Case
+    {
+        Code code;
+        bool otherIsReady;
+        Actions actions;
+    };
+    const auto [code, otherIsReady, actions] = GENERATE(values<Case>({
+        {Code::UsageLimitReached, true, {Action::SwitchAgent}},
+        {Code::UsageLimitReached, false, {Action::SendAgain}},
+        {Code::OutOfCredit, true, {Action::SwitchAgent}},
+        {Code::OutOfCredit, false, {Action::SendAgain}},
+        {Code::NotLoggedIn, true, {Action::CheckAgents, Action::SwitchAgent}},
+        {Code::NotLoggedIn, false, {Action::CheckAgents}},
+        {Code::AgentNotInstalled, true, {Action::CheckAgents, Action::SwitchAgent}},
+        {Code::AgentNotInstalled, false, {Action::CheckAgents}},
+        {Code::ConversationTooLong, true, {Action::NewConversation}},
+        {Code::NoConnection, true, {Action::SendAgain}},
+        {Code::ServiceUnavailable, true, {Action::SendAgain}},
+        {Code::BridgeCrashed, true, {Action::SendAgain}},
+        {Code::AgentError, true, {Action::SendAgain}},
+    }));
+    CAPTURE(int(code), otherIsReady);
+    if (!otherIsReady)
+        agent.codex = notReady(Kind::Codex, Code::NotLoggedIn);
+    client.checkAgents();
+    agent.settle();
+    begin(false);
+    use("remove_from_queue", d);
+    client.agentSaid(agent::Failed{errorOf(code)});
+    REQUIRE(turn().state == State::Failed);
+    const auto problem = *turn().problem;
+    CHECK(problem.text == "O que houve.");
+    CHECK(problem.hint == "O que fazer.");
+    CHECK(problem.resetsAt == later);
+    CHECK(std::ranges::is_permutation(problem.actions, actions));
+    checkFree();
+}
+
+TEST_CASE_METHOD(Talk, "A conversation that is too long blocks the requests until another starts", "[chat_agents]")
+{
+    begin(false);
+    client.agentSaid(agent::Failed{errorOf(Code::ConversationTooLong)});
+    CHECK(client.state().blocked);
+    CHECK(client.send({chat::Words{"Outra coisa"}}));
+    CHECK(agent.texts.size() == 1);
+    client.newConversation();
+    agent.settle();
+    CHECK_FALSE(client.state().blocked);
+    ask("Outra coisa");
+    CHECK(agent.starts.size() == 2);
+}
+
+TEST_CASE_METHOD(Talk, "An agent that lost its account in the middle is not ready until it is checked", "[chat_agents]")
+{
+    begin(false);
+    client.agentSaid(agent::Failed{errorOf(Code::NotLoggedIn)});
+    const auto agents = client.state().agents;
+    REQUIRE(agents.size() == 2);
+    CHECK_FALSE(agents.front().ready);
+    REQUIRE(agents.front().problem);
+    CHECK(agents.front().problem->actions == Actions{Action::CheckAgents});
+    CHECK(client.state().blocked);
+    client.checkAgents();
+    agent.settle();
+    CHECK_FALSE(client.state().blocked);
+}
+
+// 6. What the agent has to know about the requests before
+
+TEST_CASE_METHOD(Talk, "The next request tells once that the changes before are not in the project", "[chat_agents]")
+{
+    const auto state =
+        GENERATE(State::Stopped, State::Declined, State::Expired, State::Undone, State::Conflict, State::Failed);
+    CAPTURE(int(state));
+    reach(state);
+    // A conflict becomes declined with this one.
+    ask("Outro pedido");
+    REQUIRE(agent.texts.size() == 2);
+    CHECK(agent.texts.front() == "Ajusta a fila");
+    CHECK(agent.texts.back() != "Outro pedido");
+    CHECK(agent.texts.back().ends_with("Outro pedido"));
+    // The person sees only what they wrote.
+    CHECK(last().request == std::vector<chat::Piece>{chat::Words{"Outro pedido"}});
+    finish();
+    ask("Mais um");
+    CHECK(agent.texts.back() == "Mais um");
+}
+
+TEST_CASE_METHOD(Talk, "Changes that are in the project need no note", "[chat_agents]")
+{
+    const bool redone = GENERATE(false, true);
+    reach(redone ? State::Undone : State::Done);
+    if (redone)
+        REQUIRE(bus.redo().ok);
+    ask("Outro pedido");
+    CHECK(agent.texts.back() == "Outro pedido");
+    // Undone from the top of the screen, after another request.
+    finish();
+    REQUIRE(bus.undo().ok);
+    ask("Mais um");
+    CHECK(agent.texts.back() != "Mais um");
+    CHECK(agent.texts.back().ends_with("Mais um"));
+}
+
+TEST_CASE_METHOD(Talk, "A new conversation gets no note about what another one heard", "[chat_agents]")
+{
+    const std::string why = GENERATE("new conversation", "another agent", "another project", "the agent left");
+    CAPTURE(why);
+    reach(State::Declined);
+    if (why == "new conversation")
+        client.newConversation();
+    else if (why == "another agent")
+        REQUIRE_FALSE(client.chooseAgent(codex));
+    else if (why == "another project")
+    {
+        client.detach();
+        open(otherProject);
+    }
+    else
+        agent.crash();
+    agent.settle();
+    ask("Outro pedido");
+    CHECK(agent.starts.size() == 2);
+    CHECK(agent.texts.back() == "Outro pedido");
+}

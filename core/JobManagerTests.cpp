@@ -166,9 +166,9 @@ struct Fixture
 
 TEST_CASE("A job reports progress and its result without occupying the message thread", "[jobs]")
 {
-    Fixture f;
     Gate gate;
     std::thread::id worker;
+    Fixture f;
     // Starting returns while the body is still held, which no synchronous run could do.
     const auto id = f.start(job([&](JobContext &context) -> JobOutcome {
         worker = std::this_thread::get_id();
@@ -194,9 +194,9 @@ TEST_CASE("A job reports progress and its result without occupying the message t
 
 TEST_CASE("Cancelling stops a running job and one still in the queue", "[jobs]")
 {
-    Fixture f(1);
     Gate gate;
     bool cleaned = false, secondRan = false;
+    Fixture f(1);
     const auto running = f.start(job([&](JobContext &context) -> JobOutcome {
         gate.arriveAndWait();
         // The request came first, so the point of no return is closed.
@@ -233,8 +233,8 @@ TEST_CASE("Cancelling stops a running job and one still in the queue", "[jobs]")
 TEST_CASE("After the point of no return a cancellation changes nothing", "[jobs]")
 {
     const bool fails = GENERATE(false, true);
-    Fixture f;
     Gate gate;
+    Fixture f;
     const auto id = f.start(job([&](JobContext &context) -> JobOutcome {
         if (!context.enterFinalStage())
             return JobCancelled{};
@@ -257,8 +257,8 @@ TEST_CASE("After the point of no return a cancellation changes nothing", "[jobs]
 TEST_CASE("A body that ends on its own after a cancellation keeps its real outcome", "[jobs]")
 {
     const bool fails = GENERATE(false, true);
-    Fixture f;
     Gate gate;
+    Fixture f;
     const auto id = f.start(job([&](JobContext &) -> JobOutcome {
         gate.arriveAndWait();
         if (fails)
@@ -326,8 +326,8 @@ TEST_CASE("A refused request starts nothing", "[jobs]")
 
 TEST_CASE("Results edit the project as one undo step each", "[jobs]")
 {
-    Fixture f;
     const auto a = generateId(), b = generateId();
+    Fixture f;
     const auto id = f.start(job(
         [&](JobContext &) -> JobOutcome {
             return JobSuccess{SelfTestResult{2}, "Import", {AddTrackCommand{a, "A"}, AddTrackCommand{b, "B"}}};
@@ -410,8 +410,9 @@ TEST_CASE("A result waits for the drag in progress and stays out of its undo ste
 TEST_CASE("A listener that ends the wait while results are handed out leaves no job behind", "[jobs]")
 {
     const bool replaces = GENERATE(false, true);
-    Fixture f(1);
     CommandBus next;
+    Gate gate;
+    Fixture f(1);
     const auto importing = [](const char *name) {
         return job(
             [name](JobContext &) -> JobOutcome {
@@ -424,7 +425,6 @@ TEST_CASE("A listener that ends the wait while results are handed out leaves no 
     const auto reading = f.start(job([](JobContext &) -> JobOutcome { return success(); }));
     const auto second = f.start(importing("2"));
     // The same worker reaches this body only after delivering the three results above.
-    Gate gate;
     const auto last = f.start(job([&](JobContext &) -> JobOutcome {
         gate.arriveAndWait();
         return success();
@@ -465,8 +465,9 @@ TEST_CASE("A listener that ends the wait while results are handed out leaves no 
 
 TEST_CASE("Replacing the project discards edits made for the previous one", "[jobs]")
 {
-    Fixture f(1);
     CommandBus next;
+    Gate gate;
+    Fixture f(1);
     const auto editing = [](Gate *gate) {
         return job(
             [gate](JobContext &) -> JobOutcome {
@@ -482,7 +483,6 @@ TEST_CASE("Replacing the project discards edits made for the previous one", "[jo
         REQUIRE(status.error->code == ErrorCode::SessionChanged);
         f.checkEvents(id);
     };
-    Gate gate;
     SECTION("while running, queued or only reading")
     {
         const auto running = f.start(editing(&gate));
@@ -535,9 +535,9 @@ TEST_CASE("Replacing the project discards edits made for the previous one", "[jo
 
 TEST_CASE("Background jobs run one at a time and never hold the others back", "[jobs]")
 {
-    Fixture f(1);
     Gate gate;
     std::vector<int> order;
+    Fixture f(1);
     const auto background = [&](int number, bool automatic) {
         auto definition = job([&order, number](JobContext &) {
             order.push_back(number); // Only the background thread writes here.
@@ -588,8 +588,9 @@ TEST_CASE("Background jobs give way to the threads of the rest of the app", "[jo
         return -::getpriority(PRIO_PROCESS, 0);
 #endif
     };
-    Fixture f(1);
     int normal = 0;
+    int background = 0;
+    Fixture f(1);
     f.finish(f.start(job([&](JobContext &) {
         normal = priority();
         return success();
@@ -597,7 +598,7 @@ TEST_CASE("Background jobs give way to the threads of the rest of the app", "[jo
     CHECK(normal == priority());
     for (const bool urgent : {false, true})
     {
-        int background = 0;
+        background = 0;
         auto heavy = job([&](JobContext &) {
             background = priority();
             return success();
@@ -612,9 +613,9 @@ TEST_CASE("Background jobs give way to the threads of the rest of the app", "[jo
 
 TEST_CASE("Urgent jobs do not wait for the other background ones, and those waiting can change places", "[jobs]")
 {
-    Fixture f(1);
     Gate slow, gate;
     std::vector<int> order;
+    Fixture f(1);
     const auto background = [&](int number, bool urgent, Gate *hold = nullptr) {
         auto definition = job([&order, number, urgent, hold](JobContext &) {
             if (hold != nullptr)
@@ -671,15 +672,15 @@ TEST_CASE("Progress is bounded, never goes back and ignores invalid numbers", "[
 
 TEST_CASE("A failing wake-up or listener does not lose a result", "[jobs]")
 {
+    std::atomic<bool> broken = true;
+    Gate gate;
     Fixture f(1);
     SECTION("wake-up")
     {
-        std::atomic<bool> broken = true;
         f.beforeWake = [&] {
             if (broken)
                 throw std::runtime_error("no message loop");
         };
-        Gate gate;
         const auto lost = f.start(job([](JobContext &) -> JobOutcome { return success(); }));
         const auto next = f.start(job([&](JobContext &) -> JobOutcome {
             gate.arriveAndWait();
@@ -705,8 +706,8 @@ TEST_CASE("A failing wake-up or listener does not lose a result", "[jobs]")
 
 TEST_CASE("A listener may start, cancel, list and even run the message loop", "[jobs]")
 {
-    Fixture f;
     std::optional<Id> chained;
+    Fixture f;
     f.listener = [&](const JobStatus &status) {
         f.jobs->pump();
         if (status.finished() && !chained)
@@ -727,8 +728,8 @@ TEST_CASE("A listener may start, cancel, list and even run the message loop", "[
 
 TEST_CASE("A nested message loop does not deliver the end before the progress", "[jobs]")
 {
-    Fixture f(1);
     Gate middle, after;
+    Fixture f(1);
     const auto id = f.start(job([&](JobContext &context) -> JobOutcome {
         context.setProgress(0.25);
         middle.arriveAndWait();
@@ -759,8 +760,8 @@ TEST_CASE("A nested message loop does not deliver the end before the progress", 
 
 TEST_CASE("Only the most recently finished jobs are kept", "[jobs]")
 {
-    Fixture f(2, 2);
     Gate gate;
+    Fixture f(2, 2);
     const auto slow = f.start(job([&](JobContext &) -> JobOutcome {
         gate.arriveAndWait();
         return success();
@@ -787,9 +788,9 @@ TEST_CASE("Only the most recently finished jobs are kept", "[jobs]")
 
 TEST_CASE("Destroying the manager stops the bodies and announces nothing", "[jobs]")
 {
-    Fixture f(1);
     Gate gate;
     std::atomic<bool> stopped = false, queuedRan = false;
+    Fixture f(1);
     f.start(job([&](JobContext &context) -> JobOutcome {
         gate.arriveAndWait();
         while (!context.cancelRequested())
@@ -813,11 +814,11 @@ TEST_CASE("Destroying the manager stops the bodies and announces nothing", "[job
 TEST_CASE("Cancelling at any moment leaves no job half done", "[jobs]")
 {
     constexpr int kJobs = 400;
-    Fixture f(4, kJobs);
     // What a body did and could not undo. It must exist exactly for the jobs that ended as done.
     std::mutex mutex;
     std::map<int, bool> effects;
     std::vector<Id> ids;
+    Fixture f(4, kJobs);
     for (int i = 0; i < kJobs; ++i)
     {
         ids.push_back(f.start(job([&, i](JobContext &context) -> JobOutcome {

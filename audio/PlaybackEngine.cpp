@@ -206,7 +206,10 @@ PlaybackEngine::Impl::MediaPlan PlaybackEngine::Impl::planMedia(const ProjectSna
                                                                 const std::vector<Id> &replaced)
 {
     MediaPlan plan;
-    if (replaced.empty() && media && *media == snapshot.media)
+    // Only a good file counts as back, because another program may still be copying it.
+    const bool isBack =
+        std::ranges::any_of(gone, [&](const auto &file) { return inspect(file, rate) == MediaStatus::ready; });
+    if (replaced.empty() && media && *media == snapshot.media && !isBack)
     {
         plan.unchanged = true;
         return plan;
@@ -265,8 +268,10 @@ PlaybackEngine::Impl::MediaPlan PlaybackEngine::Impl::planMedia(const ProjectSna
     return plan;
 }
 
-te::AudioFileCache::Reader::Ptr PlaybackEngine::Impl::map(const juce::File &file)
+bool PlaybackEngine::Impl::map(const juce::File &file, OpenReaders &readers)
 {
+    if (!file.existsAsFile())
+        return false;
     auto &manager = engine.getAudioFileManager();
     te::AudioFile audio(engine, file);
     manager.validateFile(audio, true);
@@ -276,10 +281,35 @@ te::AudioFileCache::Reader::Ptr PlaybackEngine::Impl::map(const juce::File &file
     if (reader)
     {
         juce::AudioBuffer<float> probe(1, 1);
-        reader->setReadPosition(0);
-        reader->readSamples(1, probe, te::ChannelConfiguration::mono(), 0, te::ChannelConfiguration::mono(), 5000);
+        // In short reads, because the file can be deleted meanwhile, and then the wait would be for nothing (#329).
+        const auto start = juce::Time::getMillisecondCounter();
+        const auto read = [&] {
+            reader->setReadPosition(0);
+            return reader->readSamples(1, probe, te::ChannelConfiguration::mono(), 0, te::ChannelConfiguration::mono(),
+                                       50);
+        };
+        while (!read() && juce::Time::getMillisecondCounter() - start < 5000)
+            if (!file.existsAsFile())
+                return false;
+        readers.push_back(std::move(reader));
     }
-    return reader;
+    return true;
+}
+
+// Its clips are silent, as with any missing file, until an edit finds it again.
+void PlaybackEngine::Impl::markGone(const juce::File &file)
+{
+    for (auto &[id, source] : sources)
+        if (source.file == file)
+            source.status = MediaStatus::missing;
+    for (auto &[song, source] : stretched)
+        if (source.file == file)
+            source.status = MediaStatus::missing;
+    if (const auto state = files.find(file); state != files.end())
+    {
+        state->second.status = MediaStatus::missing;
+        gone.insert(file);
+    }
 }
 
 // Tracktion waits for the next turn of the message thread to build the graph of an edit, and opens the files of the new
@@ -289,12 +319,14 @@ void PlaybackEngine::Impl::buildGraphFor(std::int64_t sample)
     auto &control = edit->getTransport();
     if (!std::exchange(isGraphLate, false) || !control.isPlayContextActive())
         return;
+    OpenReaders readers;
     for (const auto &[id, instance] : clips)
     {
         const auto start = static_cast<std::int64_t>(startSample(instance.model.startBeat, rate, tempo.bpm));
         if (sample >= start && sample < start + heardRange(instance.model).length() &&
-            !engine.getAudioFileManager().cache.hasMappedReader(te::AudioFile(engine, instance.file), 0))
-            map(instance.file);
+            !engine.getAudioFileManager().cache.hasMappedReader(te::AudioFile(engine, instance.file), 0) &&
+            !map(instance.file, readers))
+            markGone(instance.file);
     }
     control.ensureContextAllocated(true);
 }
@@ -318,11 +350,12 @@ PlaybackEngine::Impl::OpenReaders PlaybackEngine::Impl::commitMedia(MediaPlan &&
     if (plan.unchanged)
         return readers;
     auto &manager = engine.getAudioFileManager();
+    std::vector<juce::File> lost;
     for (const auto &file : plan.invalidated)
     {
         manager.releaseFile(te::AudioFile(engine, file));
-        if (plan.next.at(file).status == MediaStatus::ready)
-            readers.push_back(map(file));
+        if (plan.next.at(file).status == MediaStatus::ready && !map(file, readers))
+            lost.push_back(file);
     }
     // While a graph has the file, Tracktion would only open it again. closeUnused() takes care of it later.
     if (closeRemoved)
@@ -331,6 +364,12 @@ PlaybackEngine::Impl::OpenReaders PlaybackEngine::Impl::commitMedia(MediaPlan &&
     sources = std::move(plan.nextSources);
     files = std::move(plan.next);
     media = snapshot.media;
+    std::erase_if(gone, [&](const auto &file) {
+        const auto state = files.find(file);
+        return state == files.end() || state->second.status == MediaStatus::ready;
+    });
+    for (const auto &file : lost)
+        markGone(file);
     return readers;
 }
 
@@ -377,8 +416,8 @@ PlaybackEngine::Impl::OpenReaders PlaybackEngine::Impl::commitStretched(std::map
             const te::AudioFile audio(engine, source.file);
             readers.push_back(cache.createReader(audio));
             // Before any clip has it, so that a change under the cursor leaves no gap.
-            if (!cache.hasMappedReader(audio, 0))
-                map(source.file);
+            if (!cache.hasMappedReader(audio, 0) && !map(source.file, readers))
+                markGone(source.file);
         }
     return readers;
 }
@@ -403,8 +442,8 @@ PlaybackEngine::Impl::OpenReaders PlaybackEngine::Impl::holdOriginals(const Proj
         const te::AudioFile audio(engine, file);
         readers.push_back(cache.createReader(audio));
         // Before any clip has it, so that a change under the cursor leaves no gap.
-        if (!cache.hasMappedReader(audio, 0))
-            map(file);
+        if (!cache.hasMappedReader(audio, 0) && !map(file, readers))
+            markGone(file);
     }
     return readers;
 }

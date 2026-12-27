@@ -3,6 +3,7 @@
 
 #include <algorithm>
 #include <catch2/catch_test_macros.hpp>
+#include <limits>
 #include <optional>
 #include <string>
 #include <utility>
@@ -75,6 +76,20 @@ struct Sala
         edit({AddToQueueCommand{id, fileName}});
         CHECK(affected == std::vector{id});
         return id;
+    }
+    std::optional<ChosenTransition> choiceOf(const Id &id) const
+    {
+        const auto entries = queue();
+        const auto found = std::ranges::find(entries, id, &QueueEntry::id);
+        REQUIRE(found != entries.end());
+        return found->chosenTransition;
+    }
+    void choose(const Id &id, const ChosenTransition &choice)
+    {
+        CAPTURE(static_cast<int>(choice.type), choice.beats);
+        edit({SetChosenTransitionCommand{id, choice}});
+        CHECK(choiceOf(id) == choice);
+        CHECK(affected == std::vector{id});
     }
 };
 } // namespace
@@ -247,4 +262,207 @@ TEST_CASE("The bus tells when an edit changed only the queue", "[command_bus][qu
     CHECK_FALSE(bus.onlyQueueChanged());
     // The entry leaves with its track, which is heard.
     CHECK_FALSE(changesOnlyQueue({RemoveTrackCommand{song.track}}));
+}
+
+// ADR 0013, from here to the end.
+TEST_CASE("The transition of a song is chosen, changed and erased, one step each", "[command_bus][queue][choice]")
+{
+    Sala sala;
+    const auto a = sala.add("a"), b = sala.add("b");
+    const auto before = sala.queue();
+    CHECK_FALSE(sala.choiceOf(b));
+    const auto changesNothing = [&](const Command &command) {
+        const auto revision = sala.bus.revision();
+        REQUIRE(sala.bus.execute(command).ok);
+        CHECK(sala.bus.revision() == revision);
+    };
+
+    for (const auto &choice :
+         {ChosenTransition{TransitionType::BassSwap, 32, a}, ChosenTransition{TransitionType::Crossfade, 6.2, a},
+          ChosenTransition{TransitionType::Fade, 4, a}, ChosenTransition{TransitionType::Cut, 0, a}})
+    {
+        sala.choose(b, choice);
+        changesNothing(SetChosenTransitionCommand{b, choice});
+    }
+    sala.choose(b, {TransitionType::Crossfade, 6.2, a});
+    // Equal is what would be stored.
+    changesNothing(SetChosenTransitionCommand{b, ChosenTransition{TransitionType::Crossfade, 6.2 + 1e-12, a}});
+
+    sala.edit({SetChosenTransitionCommand{b}});
+    CHECK(sala.queue() == before);
+    CHECK(sala.affected == std::vector{b});
+    changesNothing(SetChosenTransitionCommand{b});
+}
+
+TEST_CASE("A chosen transition waits while its two songs are apart", "[command_bus][queue][choice]")
+{
+    Sala sala;
+    const auto a = sala.add("a"), b = sala.add("b"), c = sala.add("c");
+    const ChosenTransition choice{TransitionType::BassSwap, 16, a};
+    sala.choose(b, choice);
+
+    // Another song between them, the two in the other order, and together again.
+    const std::pair<MoveInQueueCommand, const char *> moves[] = {
+        {{c, a, false}, "a c b"}, {{b, std::nullopt, false}, "b a c"}, {{b, a, false}, "a b c"}};
+    for (const auto &[move, expected] : moves)
+    {
+        CAPTURE(expected);
+        sala.edit({move});
+        CHECK(sala.order() == expected);
+        CHECK(sala.choiceOf(b) == choice);
+        CHECK(sala.affected == std::vector{move.entryId});
+    }
+    // Nor does reading the file or holding the place touch it.
+    const Reading read{b};
+    sala.edit(read.commands());
+    sala.edit({SetQueueFixedCommand{b, true}});
+    CHECK(sala.choiceOf(b) == choice);
+
+    // A project may be opened while the two are apart, and the choice may be erased or replaced there.
+    sala.edit({MoveInQueueCommand{c, a, false}});
+    const auto apart = sala.bus.snapshot();
+    const auto opened = CommandBus::fromSnapshot(apart);
+    REQUIRE(opened);
+    CHECK(opened.bus->snapshot() == apart);
+    sala.edit({SetChosenTransitionCommand{b}});
+    CHECK_FALSE(sala.choiceOf(b));
+    REQUIRE(sala.bus.undo().ok);
+    // Each song keeps one choice only.
+    sala.choose(b, {TransitionType::Cut, 0, c});
+}
+
+TEST_CASE("A song that leaves the queue takes along every choice made for it", "[command_bus][queue][choice]")
+{
+    Sala sala;
+    const Reading song{sala.add("a")};
+    const auto &a = song.entry;
+    const auto b = sala.add("b"), c = sala.add("c"), d = sala.add("d");
+    sala.edit(song.commands());
+    sala.choose(b, {TransitionType::Fade, 8, a});
+    // Two songs may have a choice for the same one, because the first choice waits.
+    sala.edit({MoveInQueueCommand{c, a, false}});
+    sala.choose(c, {TransitionType::BassSwap, 32, a});
+    sala.edit({MoveInQueueCommand{d, c, false}});
+    const ChosenTransition other{TransitionType::Crossfade, 12, c};
+    sala.choose(d, other);
+    const auto before = sala.queue();
+
+    // The song leaves by itself, or with its clip or its track.
+    for (const auto &command : {Command(RemoveFromQueueCommand{a}), Command(DeleteClipCommand{song.clip}),
+                                Command(RemoveTrackCommand{song.track})})
+    {
+        CAPTURE(commandName(command));
+        // It also checks that one undo brings everything back.
+        sala.edit({command});
+        CHECK(sala.order() == "c d b");
+        CHECK_FALSE(sala.choiceOf(b));
+        CHECK_FALSE(sala.choiceOf(c));
+        CHECK(sala.choiceOf(d) == other);
+        for (const auto &id : {a, b, c})
+            CHECK(std::ranges::count(sala.affected, id) == 1);
+        CHECK(std::ranges::count(sala.affected, d) == 0);
+        REQUIRE(sala.bus.undo().ok);
+        CHECK(sala.queue() == before);
+    }
+
+    // The choice of the song that leaves goes with it. The ones before it keep theirs.
+    sala.edit({RemoveFromQueueCommand{d}});
+    CHECK(sala.affected == std::vector{d});
+    CHECK(sala.choiceOf(c) == before[1].chosenTransition);
+}
+
+TEST_CASE("With the same song twice in the queue, a choice is for one of the places", "[command_bus][queue][choice]")
+{
+    Sala sala;
+    const Reading first{sala.add("a")};
+    const auto b = sala.add("b");
+    Reading again{sala.add("a")};
+    again.media = first.media;
+    const auto c = sala.add("c");
+    sala.edit(first.commands());
+    sala.edit(again.mount());
+
+    const ChosenTransition intoB{TransitionType::BassSwap, 16, first.entry},
+        intoC{TransitionType::Fade, 2, again.entry};
+    sala.choose(b, intoB);
+    sala.choose(c, intoC);
+    // The song is the same, but this place is not the one before.
+    CHECK_FALSE(
+        sala.bus.execute(SetChosenTransitionCommand{b, ChosenTransition{TransitionType::Cut, 0, again.entry}}).ok);
+
+    sala.edit({RemoveFromQueueCommand{again.entry}});
+    CHECK(sala.choiceOf(b) == intoB);
+    CHECK_FALSE(sala.choiceOf(c));
+    REQUIRE(sala.bus.undo().ok);
+    sala.edit({DeleteClipCommand{first.clip}});
+    CHECK_FALSE(sala.choiceOf(b));
+    CHECK(sala.choiceOf(c) == intoC);
+}
+
+TEST_CASE("An impossible choice of transition is refused and changes nothing", "[command_bus][queue][choice]")
+{
+    Sala sala;
+    const auto a = sala.add("a"), b = sala.add("b"), c = sala.add("c");
+    const Reading song{a};
+    sala.edit(song.commands());
+    // What is refused below must not touch this one.
+    sala.choose(b, {TransitionType::Fade, 4, a});
+
+    const auto refuse = [&](const Id &entry, const ChosenTransition &choice, ErrorCode code) {
+        CAPTURE(entry, static_cast<int>(choice.type), choice.beats, choice.previousEntryId);
+        const auto before = sala.bus.snapshot();
+        const auto revision = sala.bus.revision();
+        const auto result = sala.bus.execute(SetChosenTransitionCommand{entry, choice});
+        REQUIRE_FALSE(result.ok);
+        CHECK(result.error->code == code);
+        CHECK(sala.bus.snapshot() == before);
+        CHECK(sala.bus.revision() == revision);
+    };
+    const auto cutAfter = [](const Id &previous) { return ChosenTransition{TransitionType::Cut, 0, previous}; };
+    // One song between them, the one after instead of the one before, the first of the queue, and itself.
+    refuse(c, cutAfter(a), ErrorCode::InvalidValue);
+    refuse(b, cutAfter(c), ErrorCode::InvalidValue);
+    refuse(a, cutAfter(c), ErrorCode::InvalidValue);
+    refuse(b, cutAfter(b), ErrorCode::InvalidValue);
+    for (const auto &[id, code] : {std::pair{Id("song"), ErrorCode::InvalidId}, std::pair{Id(), ErrorCode::InvalidId},
+                                   std::pair{generateId(), ErrorCode::NotFound},
+                                   // Only entries have a place in the queue.
+                                   std::pair{song.media, ErrorCode::NotFound}})
+    {
+        refuse(id, cutAfter(a), code);
+        refuse(b, cutAfter(id), code);
+        CHECK_FALSE(sala.bus.execute(SetChosenTransitionCommand{id}).ok);
+    }
+
+    using enum TransitionType;
+    constexpr auto kNan = std::numeric_limits<double>::quiet_NaN(), kInfinity = std::numeric_limits<double>::infinity();
+    for (const auto &[type, beats] :
+         {std::pair{Cut, 1.0}, std::pair{Cut, -1.0}, std::pair{Fade, 0.0}, std::pair{Fade, 3.0}, std::pair{Fade, 16.0},
+          std::pair{Crossfade, 0.0}, std::pair{Crossfade, -4.0}, std::pair{BassSwap, 0.0}, std::pair{BassSwap, kNan},
+          std::pair{Crossfade, kInfinity}, std::pair{static_cast<TransitionType>(99), 4.0}})
+        refuse(b, {type, beats, a}, ErrorCode::InvalidValue);
+}
+
+TEST_CASE("Choosing a transition changes only the queue, so the engine has nothing to load",
+          "[command_bus][queue][choice]")
+{
+    Sala sala;
+    const auto a = sala.add("a"), b = sala.add("b");
+    // Each one leaves the bus after a redo, and then after an undo.
+    for (const auto &command :
+         {SetChosenTransitionCommand{b, ChosenTransition{TransitionType::BassSwap, 32, a}},
+          SetChosenTransitionCommand{b, ChosenTransition{TransitionType::Cut, 0, a}}, SetChosenTransitionCommand{b}})
+    {
+        REQUIRE(sala.bus.execute(command).ok);
+        CHECK(sala.bus.onlyQueueChanged());
+        REQUIRE(sala.bus.undo().ok);
+        CHECK(sala.bus.onlyQueueChanged());
+        REQUIRE(sala.bus.redo().ok);
+        CHECK(sala.bus.onlyQueueChanged());
+    }
+    // Also when it is erased because the other song left.
+    sala.choose(b, {TransitionType::Fade, 2, a});
+    REQUIRE(sala.bus.execute(RemoveFromQueueCommand{a}).ok);
+    CHECK(sala.bus.onlyQueueChanged());
+    CHECK_FALSE(sala.choiceOf(b));
 }

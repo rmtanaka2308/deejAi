@@ -5,7 +5,7 @@ import type { CommandError, Request, Response, RoomReading, RoomSound, RoomStatu
 import { createRoom } from './connection'
 import { announcement } from './rules'
 import type { RoomAction, RoomState } from './state'
-import { show } from './testing'
+import { askVersion, show } from './testing'
 
 const rate = 48000
 const ok = { ok: true, revision: 0, canUndo: false, canRedo: false } as const
@@ -114,7 +114,7 @@ it('shows what the engine sent, with the position in seconds', async () => {
     '"startSample":20688000,"to":{"id":"s2","name":"Lume"},"type":"crossfade"},"song":{"artist":"Nina Sul","bpm":120.5,"id":"s1","name":"Maré","seconds":237},' +
     '"sound":{"mediaId":"m1","sourceOffsetSamples":48000,"speed":1,"startSample":9456000,"volume":[[20688000,-3.5],[20832000,-120]]},"startSample":9456000,"state":"playing"},' +
     '"played":[{"id":"s0","name":"Cais","seconds":200}],' +
-    '"queue":[{"blocked":"A troca para esta música já vai começar.","id":"s3","name":"Brisa","playBlocked":"A troca já começou.","ready":true,"seconds":232},{"id":"s4","name":"pulso.mp3","playBlocked":"Esta música ainda está sendo lida.","reading":{"progress":0.42},"ready":false},{"id":"s5","name":"farol.wav","playBlocked":"Esta música ainda está sendo lida.","ready":false}]}'
+    '"queue":[{"blocked":"A troca para esta música já vai começar.","id":"s3","name":"Brisa","playBlocked":"A troca já começou.","ready":true,"seconds":232},{"id":"s4","name":"pulso.mp3","playBlocked":"Esta música ainda está sendo lida.","reading":{"progress":0.42},"ready":false},{"id":"s5","name":"farol.wav","playBlocked":"Esta música ainda está sendo lida.","ready":false}],"suggestionsOn":true}'
   const sent: RoomStatus = { revision: 1, ...JSON.parse(text) }
   const engine = openEngine(sent)
   engine.sample = 20736000
@@ -123,7 +123,7 @@ it('shows what the engine sent, with the position in seconds', async () => {
   const { blocked, played, queue, notices } = sent
   expect(played).toHaveLength(1)
   expect(page.state).toEqual({
-    blocked, played, queue, notices,
+    blocked, played, queue, notices, suggestionsOn: true,
     playback: {
       state: 'playing', song: sent.playback!.song, position: 235, length: 237, change: 234,
       mix: { to: { id: 's2', name: 'Lume' }, transition: { type: 'crossfade', seconds: 3 }, elapsed: 1, total: 3 },
@@ -143,12 +143,13 @@ it('shows what the engine sent, with the position in seconds', async () => {
 
 it('says that the app chooses the order, without any mark on the songs, and only while the engine says so', async () => {
   // The same text the engine sends in contract/RoomContractTests.cpp.
-  const text = '{"automaticOrder":true,"blocked":{},"notices":[],"queue":[{"id":"s1","name":"Maré","ready":true,"seconds":237}]}'
+  const text = '{"automaticOrder":true,"blocked":{},"notices":[],"queue":[{"id":"s1","name":"Maré","ready":true,"seconds":237}],"suggestionsOn":true}'
   const engine = openEngine({ revision: 1, ...JSON.parse(text) })
   const page = openPage(engine)
   await pass()
   expect(page.state).toEqual({
     automaticOrder: true, blocked: {}, notices: [], queue: [{ id: 's1', name: 'Maré', ready: true, seconds: 237 }],
+    suggestionsOn: true,
   })
   const shown = show(page.state)
   expect(shown.text).toContain('Ordem automática')
@@ -157,6 +158,81 @@ it('says that the app chooses the order, without any mark on the songs, and only
   engine.emit(queued(2, 's1'))
   expect(page.state).not.toHaveProperty('automaticOrder')
   expect(show(page.state).text).not.toContain('Ordem automática')
+})
+
+// The same text the engine sends in contract/RoomContractTests.cpp.
+const suggesting = (revision: number): RoomStatus => ({ revision, ...JSON.parse(
+  '{"blocked":{},"notices":[],"queue":[{"id":"s2","name":"Brisa","ready":true,"seconds":232},{"artist":"Caio Luz","id":"s3","name":"Lume","ready":true,"seconds":252}],' +
+  '"suggestion":{"id":"g1","reason":"Mesma velocidade.","song":{"artist":"Caio Luz","id":"s3","name":"Lume","seconds":252},"transition":{"beats":32,"seconds":16,"type":"bassSwap"}},"suggestionsOn":true}') })
+const suggestionCard = 'Sugestão para a próxima'
+
+it('shows the suggestion that the engine sent, with its reason, until the engine takes it away', async () => {
+  const engine = openEngine(suggesting(1))
+  const page = openPage(engine)
+  await pass()
+  const { suggestion } = page.state
+  expect(suggestion).toEqual(suggesting(1).suggestion)
+  const shown = show(page.state)
+  for (const content of [suggestionCard, 'Lume · Caio Luz', 'Mesma velocidade.', 'Troca de graves · 16 segundos'])
+    expect(shown.text).toContain(content)
+  for (const name of ['Aceitar', 'Dispensar', 'Desligar sugestões']) shown.button(name)
+
+  // The same one in another state is the same object, and nobody hears it twice.
+  const before = page.state
+  engine.emit({ ...suggesting(2), blocked: { redo: 'Nada para refazer.' } })
+  expect(page.state).not.toBe(before)
+  expect(page.state.suggestion).toBe(suggestion)
+  expect(announcement(before, page.state)).not.toContain('Lume')
+
+  engine.emit({ ...queued(3, 's2', 's3'), suggestionsOn: true })
+  expect(page.state).not.toHaveProperty('suggestion')
+  expect(show(page.state).text).not.toContain(suggestionCard)
+
+  engine.emit({ ...queued(4, 's2', 's3'), suggestionsOn: false })
+  expect(page.state.suggestionsOn).toBe(false)
+  expect(show(page.state).click('Ativar sugestões')).toEqual([{ type: 'setSuggestions', on: true }])
+})
+
+it('answers a suggestion only once, however many times the person clicks while the engine thinks', async () => {
+  const engine = openEngine(suggesting(1))
+  const page = openPage(engine)
+  await pass()
+  engine.asked.length = 0
+  const late = deferred()
+  engine.answer = request => request.op === 'room' ? late.promise : undefined
+  for (const name of ['Aceitar', 'Aceitar', 'Dispensar']) show(page.state).click(name).forEach(page.act)
+  await pass()
+  // A second request would be refused, and a warning would say that the accepted suggestion no longer holds.
+  expect(engine.asked).toEqual([{ op: 'room', action: { kind: 'acceptSuggestion', suggestionId: 'g1' } }])
+  late.resolve({ ...ok, room: { ...queued(2, 's3', 's2'), suggestionsOn: true } })
+  await pass()
+  expect(page.state.queue.map(({ id }) => id)).toEqual(['s3', 's2'])
+  expect(page.state).not.toHaveProperty('suggestion')
+  expect(page.state.notices).toEqual([])
+})
+
+it('says that the suggestion no longer holds, and the rest of the screen stays as it was', async () => {
+  const engine = openEngine(suggesting(1))
+  const page = openPage(engine)
+  await pass()
+  const before = page.state
+  engine.answer = request => request.op === 'room' ?
+    Promise.resolve(failed('InvalidTarget', 'Esta sugestão não vale mais.')) : undefined
+  show(before).click('Aceitar').forEach(page.act)
+  await pass()
+  expect(page.state.notices).toMatchObject([{ tone: 'warning', text: 'Esta sugestão não vale mais.', actions: ['dismiss'] }])
+  expect(page.state.queue).toBe(before.queue)
+  expect(announcement(before, page.state)).toContain('Esta sugestão não vale mais.')
+
+  // The refusal ends the wait, so the person can still answer while the card is there.
+  engine.answer = () => undefined
+  engine.asked.length = 0
+  engine.room = { ...queued(2, 's2', 's3'), suggestionsOn: true }
+  page.act({ type: 'dismissSuggestion', suggestionId: 'g1' })
+  await pass()
+  expect(engine.asked).toEqual([{ op: 'room', action: { kind: 'dismissSuggestion', suggestionId: 'g1' } }])
+  expect(page.state).not.toHaveProperty('suggestion')
+  expect(page.state.notices).toEqual([])
 })
 
 it('never goes back to an older state, whichever way it comes', async () => {
@@ -364,6 +440,10 @@ it('asks the engine for what the screen asks', async () => {
     [{ type: 'removeSong', songId: 'a' }, { op: 'room', action: { kind: 'removeSong', songId: 'a' } }],
     [{ type: 'retryNotice', noticeId: 'n' }, { op: 'room', action: { kind: 'retryNotice', noticeId: 'n' } }],
     [{ type: 'dismissNotice', noticeId: 'n' }, { op: 'room', action: { kind: 'dismissNotice', noticeId: 'n' } }],
+    [{ type: 'acceptSuggestion', suggestionId: 'g' }, { op: 'room', action: { kind: 'acceptSuggestion', suggestionId: 'g' } }],
+    [{ type: 'dismissSuggestion', suggestionId: 'g' }, { op: 'room', action: { kind: 'dismissSuggestion', suggestionId: 'g' } }],
+    ...([false, true]).map((on): [RoomAction, Request] =>
+      [{ type: 'setSuggestions', on }, { op: 'room', action: { kind: 'setSuggestions', on } }]),
     [{ type: 'newProject' }, { op: 'newProject' }],
     [{ type: 'openProject' }, { op: 'openProject' }],
     [{ type: 'saveProject' }, { op: 'saveProject' }],
@@ -434,6 +514,42 @@ it('jumps inside the song that plays, and only in it', async () => {
     Promise.resolve(failed('AudioEngineUnavailable', 'Playback is not available here')) : undefined
   await jump(5)
   expect(page.state.notices.map(({ text }) => text)).toContain('O motor de som não abriu. Reinicie o deejAi e tente de novo.')
+})
+
+it('goes back to a song also in a pause and while the songs change, and the bar follows', async () => {
+  const { playback, ...rest } = playing(1, 'paused')
+  // The song that leaves started at 10 s of the mix, and the change at 107 s.
+  const engine = openEngine({ ...rest, playback: { ...playback!,
+    mix: { to: { id: 'a', name: 'a' }, type: 'crossfade', startSample: 107 * rate, endSample: 110 * rate, sound } } })
+  engine.sample = 108 * rate
+  const page = openPage(engine)
+  await pass()
+  expect(page.state.playback!.position).toBe(98)
+  engine.answer = request => {
+    if (request.op !== 'room') return
+    engine.sample = 10 * rate
+    engine.room = playing(2, 'paused')
+    return undefined
+  }
+  engine.asked.length = 0
+  page.act({ type: 'previous' })
+  await pass()
+  expect(engine.asked[0]).toEqual({ op: 'room', action: { kind: 'previous' } })
+  expect(page.state.playback!.mix).toBeUndefined()
+  expect(page.state.playback!.position).toBe(0)
+
+  // At another point of the same song only the position changes, and the Sala has no new state to tell.
+  engine.sample = 15 * rate
+  engine.emit(playing(3, 'paused'))
+  await pass()
+  expect(page.state.playback!.position).toBe(5)
+  engine.answer = request => {
+    if (request.op === 'room') engine.sample = 10 * rate
+    return undefined
+  }
+  page.act({ type: 'previous' })
+  await pass()
+  expect(page.state.playback!.position).toBe(0)
 })
 
 it('shows the chosen point at once, and goes back when the engine refuses the jump', async () => {
@@ -637,16 +753,101 @@ it('takes the warning about songs without a file away when the engine hears that
   expect(show(page.state).html).toContain(lost.one)
 })
 
+/** The open project while another one waits for the choice of a version, in the text of contract/RoomContractTests.cpp. */
+const offering = (revision: number, change: object = {}): RoomStatus => {
+  const project = JSON.parse('{"name":"Fim de tarde","offer":{"copiedAt":"2026-12-26T00:40:00Z","id":"o1","kind":"version",' +
+    '"name":"Praia","savedAt":"2026-12-24T22:05:00Z"},"saving":false,"unsaved":false}')
+  return { ...queued(revision, 'a'), project: { ...project, offer: { ...project.offer, ...change } } }
+}
+/** A time on the clock of the person, as the engine writes it. */
+const at = (day: number, hour: number, minute: number) => new Date(2026, 11, day, hour, minute).toISOString().replace('.000', '')
+const choices = ['Abrir a cópia', 'Abrir a versão salva', 'Cancelar']
+
+it.each([
+  ['today and yesterday', at(25, 21, 40), at(24, 19, 5), 'hoje às 21:40', 'ontem às 19:05'],
+  ['either side of midnight', at(25, 0, 2), at(24, 23, 58), 'hoje às 00:02', 'ontem às 23:58'],
+  ['days ago', at(23, 23, 59), at(3, 8, 5), '23/12/2026 às 23:59', '03/12/2026 às 08:05'],
+])('asks which version to open and says when each one is from, with times of %s', async (_, copiedAt, savedAt, copied, saved) => {
+  vi.setSystemTime(new Date(2026, 11, 25, 22, 0))
+  const engine = openEngine({ ...queued(1, 'a'), project: tide })
+  const page = openPage(engine)
+  await pass()
+  expect(askVersion(page.state.project).title).toBe('')
+  engine.emit(offering(2, { copiedAt, savedAt }))
+  const question = askVersion(page.state.project)
+  expect(question.title).toBe('Qual versão você quer abrir?')
+  // A screen reader says all of it when the question opens.
+  expect(question.description).toBe('“Praia” tem uma cópia automática mais nova que a versão salva. ' +
+    `Cópia automática: ${copied} Versão salva: ${saved} Nenhuma das duas será apagada agora.`)
+  expect(question.names).toEqual(choices)
+  // The Sala behind it is still the open project.
+  expect(show(page.state).html).toContain('>Fim de tarde<')
+  // One question at a time, and the one about what is not saved comes first.
+  expect(askVersion({ ...page.state.project!, asking: true }).title).toBe('')
+})
+
+it('tells the engine which version the person chose, and Esc is the same as Cancelar', async () => {
+  const engine = openEngine(offering(1))
+  const page = openPage(engine)
+  await pass()
+  let revision = 1
+  for (const [choose, answer] of [
+    [() => askVersion(page.state.project).click('Abrir a cópia'), 'copy'],
+    [() => askVersion(page.state.project).click('Abrir a versão salva'), 'saved'],
+    [() => askVersion(page.state.project).click('Cancelar'), 'cancel'],
+    [() => askVersion(page.state.project).escape(), 'cancel'],
+  ] as const) {
+    const id = 'o' + ++revision
+    engine.emit(offering(revision, { id }))
+    const actions = choose()
+    expect(actions).toHaveLength(1)
+    engine.asked.length = 0
+    engine.room = { ...queued(++revision, 'a'), project: tide }
+    engine.answer = () => Promise.resolve({ ...ok, room: engine.room })
+    actions.forEach(page.act)
+    await pass()
+    engine.answer = () => undefined
+    expect(engine.asked).toEqual([{ op: 'answerProjectOffer', id, answer }])
+    // The answer already takes the question away.
+    expect(askVersion(page.state.project).title).toBe('')
+    expect(page.state.notices).toEqual([])
+  }
+})
+
+it('says why the choice of a version was refused, and asks again until the engine takes the question away', async () => {
+  const engine = openEngine(offering(1))
+  const page = openPage(engine)
+  await pass()
+  for (const [answer, message] of [
+    [() => Promise.resolve(failed('Unavailable', 'Não dá para abrir projetos agora.')), 'Não dá para abrir projetos agora.'],
+    [() => Promise.reject(new Error('Lost')), 'Algo deu errado no deejAi. Tente de novo.'],
+  ] as const) {
+    engine.answer = answer
+    askVersion(page.state.project).click('Abrir a cópia').forEach(page.act)
+    await pass()
+    engine.answer = () => undefined
+    expect(page.state.notices.map(({ text }) => text)).toEqual([message])
+    expect(askVersion(page.state.project).names).toEqual(choices)
+  }
+  // Another project was opened, and later one more is asked for.
+  engine.emit({ ...queued(2, 'b'), project: { ...tide, name: 'Praia' } })
+  expect(askVersion(page.state.project).title).toBe('')
+  engine.emit(offering(3, { id: 'o2', name: 'Serra' }))
+  const next = askVersion(page.state.project)
+  expect(next.description).toContain('“Serra” tem')
+  expect(next.click('Abrir a versão salva')).toEqual([{ type: 'answerProjectOffer', id: 'o2', answer: 'saved' }])
+})
+
 const output = (revision: number, volumeDb: number, muted = false): RoomStatus =>
   JSON.parse(JSON.stringify({ ...playing(revision), output: { volumeDb, muted } }))
 
 it('shows the volume that the engine keeps, and asks for another one outside the actions of the Sala', async () => {
   // The same text the engine sends in contract/RoomContractTests.cpp.
-  const text = '{"blocked":{},"notices":[],"output":{"muted":false,"volumeDb":-5.81},"queue":[]}'
+  const text = '{"blocked":{},"notices":[],"output":{"muted":false,"volumeDb":-5.81},"queue":[],"suggestionsOn":true}'
   const engine = openEngine({ revision: 1, ...JSON.parse(text) })
   const page = openPage(engine)
   await pass()
-  expect(page.state).toEqual({ blocked: {}, notices: [], output: { muted: false, volumeDb: -5.81 }, queue: [] })
+  expect(page.state).toEqual({ blocked: {}, notices: [], output: { muted: false, volumeDb: -5.81 }, queue: [], suggestionsOn: true })
   engine.asked.length = 0
   page.act({ type: 'setOutputVolume', volumeDb: -18.06, muted: true })
   await pass()

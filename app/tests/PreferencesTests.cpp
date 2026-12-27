@@ -1,4 +1,5 @@
-// Acceptance tests for the volume that the app remembers (#284, RF-05 and RF-30).
+// Acceptance tests for what the app remembers: the volume (#284, RF-05 and RF-30) and the choices of the chat with the
+// AI (#77, RF-09 and RF-12).
 #include "CommandBus.h"
 #include "PlaybackSession.h"
 #include "Preferences.h"
@@ -10,6 +11,7 @@
 #include <cmath>
 #include <juce_audio_formats/juce_audio_formats.h>
 #include <memory>
+#include <string>
 
 namespace
 {
@@ -185,6 +187,70 @@ TEST_CASE_METHOD(Folder, "A damaged file gives 100%, and the next choice is save
         preferences.setVolumeDb(-6);
     }
     CHECK(Preferences(file).volumeDb() == -6);
+}
+
+// In words, for a failure to say what came.
+std::string said(const chat::Preferences &chosen)
+{
+    const auto agent = !chosen.agent ? "nobody" : *chosen.agent == chat::Agent::Claude ? "claude" : "codex";
+    return std::string(agent) + (chosen.askFirst ? ", asks first" : ", applies");
+}
+
+TEST_CASE_METHOD(Folder, "A new installation has no agent chosen and applies without asking", "[preferences]")
+{
+    CHECK(said(Preferences(file).chat()) == said(chat::Preferences{}));
+    CHECK_FALSE(root.exists());
+}
+
+TEST_CASE_METHOD(Folder, "The app opens again with the agent and the way to apply that the person chose",
+                 "[preferences]")
+{
+    const auto chosen = GENERATE(chat::Preferences{chat::Agent::Claude, true},
+                                 chat::Preferences{chat::Agent::Codex, false}, chat::Preferences{std::nullopt, true});
+    {
+        Preferences preferences(file);
+        preferences.setVolumeDb(-12.5);
+        preferences.setMuted(true);
+        // Something else before, which must leave nothing behind.
+        preferences.setChat({chat::Agent::Codex, true});
+        preferences.setChat(chosen);
+        CHECK(said(preferences.chat()) == said(chosen));
+    }
+    Preferences preferences(file);
+    CHECK(said(preferences.chat()) == said(chosen));
+    // Each choice keeps the others.
+    CHECK(preferences.volumeDb() == -12.5);
+    CHECK(preferences.muted());
+    preferences.setVolumeDb(-6);
+    preferences.setMuted(false);
+    CHECK(said(preferences.chat()) == said(chosen));
+}
+
+TEST_CASE_METHOD(Folder, "A damaged choice of the chat is as none, and the rest of the file still counts",
+                 "[preferences]")
+{
+    const auto with = [](const juce::String &agent, const juce::String &askFirst) {
+        return "<PROPERTIES><VALUE name=\"volumeDb\" val=\"-12.5\"/><VALUE name=\"chatAgent\" val=\"" + agent +
+               "\"/><VALUE name=\"chatAskFirst\" val=\"" + askFirst + "\"/></PROPERTIES>";
+    };
+    // So that the values below are read from where the app looks for them.
+    write(with("codex", "1"));
+    REQUIRE(said(Preferences(file).chat()) == said(chat::Preferences{chat::Agent::Codex, true}));
+
+    write(with(GENERATE("", "gemini", "0", "claude codex"), "1"));
+    CHECK(said(Preferences(file).chat()) == said(chat::Preferences{std::nullopt, true}));
+    CHECK(Preferences(file).volumeDb() == -12.5);
+
+    write(with("claude", GENERATE("", "maybe", "nan")));
+    CHECK(said(Preferences(file).chat()) == said(chat::Preferences{chat::Agent::Claude, false}));
+
+    write("<PROPERTIES><VALUE name=\"chatAgent\" val=\"cla");
+    {
+        Preferences preferences(file);
+        CHECK(said(preferences.chat()) == said(chat::Preferences{}));
+        preferences.setChat({chat::Agent::Claude, true});
+    }
+    CHECK(said(Preferences(file).chat()) == said(chat::Preferences{chat::Agent::Claude, true}));
 }
 
 TEST_CASE_METHOD(Folder, "Each project that opens plays at the volume of the app from its first sample",

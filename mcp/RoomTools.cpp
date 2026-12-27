@@ -96,8 +96,10 @@ struct RoomTools::Impl
         std::size_t turn;
         // For the person.
         std::string text;
-        // Whether the edits of the request made a step in the project.
+        // Whether the request already made a step in the project.
         std::function<std::optional<CommandError>(bool hasStep)> run;
+        // The one of the queue that it plays.
+        std::optional<Id> song{};
     };
     // One thing for `undo` to take back. Playing a song is both an edit and an action. The draft has no step for a song
     // that already was in its place.
@@ -237,9 +239,9 @@ struct RoomTools::Impl
         return answer(queueOf(draft));
     }
 
-    Action &wait(std::string text, std::function<std::optional<CommandError>(bool)> run)
+    Action &wait(std::string text, std::function<std::optional<CommandError>(bool)> run, std::optional<Id> song = {})
     {
-        return actions.emplace_back(Action{turns++, std::move(text), std::move(run)});
+        return actions.emplace_back(Action{turns++, std::move(text), std::move(run), std::move(song)});
     }
     static ToolResult waiting()
     {
@@ -274,12 +276,14 @@ struct RoomTools::Impl
         if (!commands.empty() && !draft.executeGroup("Tocar uma música da fila", commands).ok)
             return refusal(kNotNow);
         const auto *media = entry->mediaId ? findMedia(project, *entry->mediaId) : nullptr;
-        const auto &action =
-            wait("Tocar “" + room::shownName(media, entry->fileName) + "”", [this, song, change](bool hasStep) {
+        const auto &action = wait(
+            "Tocar “" + room::shownName(media, entry->fileName) + "”",
+            [this, song, change](bool hasStep) {
                 // The song may have to move again, as when it goes before a first one that nobody heard. Without a step
                 // to go along with, it is an edit like the click of the person.
                 return hasStep ? services.room.playSongFromRequest(song, change) : services.room.playSong(song, change);
-            });
+            },
+            song);
         keep({!commands.empty(), action});
         return waiting();
     }
@@ -393,6 +397,16 @@ std::vector<Tool> RoomTools::tools()
                                    });
                                    return impl->waiting();
                                }));
+    tools.push_back(impl->tool("play_previous",
+                               "Goes back to the start of a song, playing or paused: the one that leaves during a "
+                               "change, the one that plays after its first 3 s, and before that the one that played "
+                               "before it." +
+                                   waits + stays,
+                               inputOf("RoomPrevious"), [impl](Draft &, const Json &) {
+                                   impl->wait("Voltar ao começo",
+                                              [impl](bool) { return impl->services.room.previous(); });
+                                   return impl->waiting();
+                               }));
     tools.push_back(impl->tool("play_song",
                                "Plays a song of the queue. It goes to the front, and the ones that were before it come "
                                "right after. Without `change`, `transition`." +
@@ -410,7 +424,7 @@ void RoomTools::begin(const Id &request)
     impl_->forget();
 }
 
-std::optional<CommandError> RoomTools::end(DraftSession::Outcome outcome)
+RoomTools::Ending RoomTools::end(DraftSession::Outcome outcome)
 {
     using Outcome = DraftSession::Outcome;
     if (outcome == Outcome::Conflict || outcome == Outcome::Refused)
@@ -419,10 +433,21 @@ std::optional<CommandError> RoomTools::end(DraftSession::Outcome outcome)
     impl_->forget();
     if (outcome == Outcome::Gone)
         return {};
+    Ending ending;
+    const auto before = impl_->services.drafts.lastEdit();
     for (const auto &action : actions)
-        if (auto error = action.run(outcome == Outcome::Applied))
-            return error;
-    return {};
+    {
+        ending.error = action.run(outcome == Outcome::Applied || ending.madeStep);
+        // Also when it fails, because the song may have moved before the sound could not start.
+        ending.madeStep = impl_->services.drafts.lastEdit() != before;
+        if (ending.error)
+        {
+            ending.couldNot = action.text;
+            break;
+        }
+        ending.happened.push_back(action.text);
+    }
+    return ending;
 }
 
 std::vector<std::string> RoomTools::pending() const
@@ -431,5 +456,14 @@ std::vector<std::string> RoomTools::pending() const
     for (const auto &action : impl_->actions)
         texts.push_back(action.text);
     return texts;
+}
+
+std::vector<Id> RoomTools::played() const
+{
+    std::vector<Id> songs;
+    for (const auto &action : impl_->actions)
+        if (action.song)
+            songs.push_back(*action.song);
+    return songs;
 }
 } // namespace deejai::mcp

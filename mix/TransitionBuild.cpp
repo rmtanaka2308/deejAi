@@ -16,9 +16,6 @@ namespace deejai::mix
 {
 namespace
 {
-// The number of beats goes through JSON on its way to the screen and back.
-constexpr double kSameBeats = 0.001;
-
 // Below this is the bass. In the passage that the project owner approved by ear it was about 170 Hz, and with this
 // number the filter of the EQ comes closest to it: it lets less of a bass of 100 or 120 Hz through.
 constexpr double kBassHz = 180;
@@ -136,15 +133,16 @@ std::variant<BuiltTransition, std::string> buildTransition(const SongToMix &outg
     // A cut has no durations. It happens where the best transition would end.
     const auto &offered = cut ? choices.types.at(choices.best) : choice;
     const double beats = wish && !cut ? wish->beats : *offered.usual;
-    const auto duration = std::ranges::find_if(
-        offered.durations, [&](const Duration &each) { return std::abs(each.beats - beats) < kSameBeats; });
-    if (duration == offered.durations.end() || (cut && wish->beats != 0))
+    const auto *duration = findDuration(offered, beats);
+    if (!duration || (cut && wish->beats != 0))
         return choice.reason.value_or("Esta troca não tem essa duração.");
 
     BuiltTransition built{withoutExitCurves(outgoing.song), withoutEntryCurves(incoming.song), type, 0};
     auto &out = built.outgoing.clip, &in = built.incoming.clip;
     out.fadeOutBeats = in.fadeInBeats = 0;
     auto passage = passageOf(duration->plan, speed);
+    built.onBeat = passage.has_value();
+    built.seconds = cut ? 0 : duration->seconds;
     if (passage && cut)
     {
         // Whoever asked for it early does not wait for the end of a passage.
