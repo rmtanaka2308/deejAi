@@ -393,12 +393,36 @@ class SelfTest final : public deejai::App, private juce::Timer
         startTimer(30000);
         // Or the test would be heard.
         ask(R"({"op":"setOutputVolume","volumeDb":0,"muted":true})");
-        reopensWithout({"Media"}, [this] {
-            playsTheOthers([this] {
-                dismisses();
-                reopensWithout({}, [this] { reopensWithout({"Calma", "Forte", "Media"}, [this] { forgets(); }); });
+        keepsTheWait([this] {
+            reopensWithout({"Media"}, [this] {
+                playsTheOthers([this] {
+                    dismisses();
+                    reopensWithout({}, [this] { reopensWithout({"Calma", "Forte", "Media"}, [this] { forgets(); }); });
+                });
             });
         });
+    }
+
+    // Each project has a Sala of its own, and the choice of the person is about all of them (#29).
+    void keepsTheWait(std::function<void()> then)
+    {
+        opensEditor(true, [this, then = std::move(then)] {
+            ask(R"({"op":"room","action":{"kind":"setOrderWaits","on":false}})");
+            reopensWithout({}, [this, then] { opensEditor(false, then); });
+        });
+    }
+
+    void opensEditor(bool waits, std::function<void()> then)
+    {
+        ask(R"({"op":"room","action":{"kind":"editTransition","songId":")" + readRoom()["queue"][0]["id"].toString() +
+            R"("}})");
+        const auto editor = readRoom()["editor"];
+        if (!editor.isObject() || static_cast<bool>(editor["orderWaits"]) != waits)
+            return failOrder(juce::String("the queue should ") + (waits ? "" : "not ") +
+                             "wait for the editor: " + juce::JSON::toString(editor, true));
+        ask(R"({"op":"room","action":{"kind":"cancelTransition"}})");
+        trace.step(waits ? "a fila espera o editor" : "a fila nao espera o editor");
+        then();
     }
 
     // Closes the project, takes the files of these songs away or puts all back, opens it, and checks what the person

@@ -348,6 +348,10 @@ O C++ monta a mixagem da Sala e manda o estado pronto para desenhar ([ADR 0010](
 | `acceptSuggestion` | A música sugerida vira a próxima, em um passo do desfazer | `suggestionId` |
 | `dismissSuggestion` | Tira a sugestão. Não vem outra até a próxima música começar | `suggestionId` |
 | `setSuggestions` | Liga ou desliga as sugestões até fechar o app | `on` |
+| `editTransition` | Abre o editor da transição que leva a uma música da fila, no lugar do que estava aberto | `songId` |
+| `cancelTransition` | Fecha o editor sem mudar nada | |
+| `applyTransition` | Muda tipo e duração juntos, em um passo do desfazer, e fecha o editor | `editorId` e `transition`, com `type` e `beats` |
+| `setOrderWaits` | Escolhe se a ordem automática espera o editor aberto | `on` |
 
 `readRoom` devolve o estado em `room`. Toda ação aceita também o devolve, já mudado. O evento `roomChanged` leva o mesmo objeto inteiro a cada mudança. Neste exemplo, uma música já tocou, outra dá lugar à seguinte e uma quarta está sendo lida:
 
@@ -379,6 +383,8 @@ O C++ monta a mixagem da Sala e manda o estado pronto para desenhar ([ADR 0010](
 - `automaticOrder` vem como `true` quando o app escolhe a ordem da fila, e a tela mostra “Ordem automática” ao lado do título dela. Sem ele, as músicas ficam na ordem em que chegaram. A música que a pessoa mudou de lugar fica onde foi posta, mas o estado não diz quais são, porque a tela não mostra nenhum sinal nelas.
 - `suggestionsOn` diz se o app sugere a próxima música a quem arruma a fila à mão. Começa ligado, e desligar vale até fechar o app.
 - `suggestion` é essa sugestão, e falta assim que deixa de valer: `{"id":"g1","song":{"id":"s3","name":"Lume"},"transition":{"type":"bassSwap","beats":32,"seconds":16},"reason":"Mesma velocidade."}`. `id` é da sugestão, e não da música, que já está na fila. `transition` é só para ler: `beats` conta as batidas em que as duas soam juntas, e `seconds`, a passagem inteira. Nada muda no projeto até a pessoa aceitar. Aceitar uma que já venceu é recusado com “Esta sugestão não vale mais.”, e dispensar uma antiga não faz nada. As três ações são só da pessoa: a IA não tem ferramenta para elas.
+- `transition` de uma música da fila diz como a anterior leva a ela: `{"type":"fade","beats":4,"seconds":3}`. Falta enquanto uma das duas ainda não está na mixagem.
+- `editor` é a transição que a pessoa está mudando. Veja [Editor de transição](#editor-de-transição).
 - `output` traz o volume do app, como em `{"output":{"volumeDb":-5.81,"muted":false}}`, e falta quando o app não sabe mudá-lo. Veja [Volume do app](#volume-do-app).
 - `reading` só aparece na música cujo arquivo está sendo lido agora, uma por vez. `progress` vai de 0 a 1 e falta (`"reading":{}`) enquanto não dá para saber quanto falta. Com `ready: false` e sem `reading`, a música espera a vez.
 - **Como trocar:** com `cut`, a música atual para na hora e a outra começa do primeiro som dela, na velocidade original. Com `transition`, as duas tocam juntas a partir do próximo compasso, daqui a 2 a 4 segundos. Sem batida confiável, ou sem o arquivo na velocidade certa a tempo, a troca é a de 3 segundos. Antes de a primeira música tocar, as duas formas começam a escolhida na hora.
@@ -389,6 +395,25 @@ O C++ monta a mixagem da Sala e manda o estado pronto para desenhar ([ADR 0010](
 - **Ordem de chegada:** a resposta de uma ação e o evento podem chegar trocados. `revision` cresce a cada mudança, inclusive de uma sessão para outra com o app aberto, então ignore um estado com número menor ou igual ao que você já tem. Ela não tem relação com a revisão do projeto.
 - **Recusas:** aqui `error.message` já vem pronta para a pessoa ler, em português, ao contrário das outras operações. `error.path` é `action`, e nada mudou. Um pedido fora do formato é a exceção: a mensagem dele é para quem programa.
 - **Escolher músicas:** a resposta só vem quando a pessoa termina, com `room`, com `cancelled: true` se ela desistiu ou com `NotFound` se não havia nenhuma música no que ela escolheu. Pode haver mais de um pedido esperando, como soltar músicas enquanto uma pasta grande ainda é lida, e cada um recebe a sua resposta. Depois disso as músicas são lidas uma de cada vez, e o que não abrir vira um aviso.
+
+### Editor de transição
+
+```json
+{"id":"e1","songId":"s2","from":"Maré","orderWaits":true,
+ "transition":{"type":"fade","beats":4,"seconds":3},
+ "choices":{
+   "cut":{"durations":[]},
+   "fade":{"durations":[{"beats":2,"seconds":2},{"beats":4,"seconds":3}],"usual":4,"reason":"Já não dá tempo para uma troca mais longa."},
+   "crossfade":{"durations":[],"blocked":"As velocidades são distantes, e as batidas brigariam."},
+   "bassSwap":{"durations":[],"blocked":"As velocidades são distantes, e as batidas brigariam."}}}
+```
+
+- `id` é desta abertura do editor, e `applyTransition` o devolve. Se o editor já fechou, o pedido é recusado em vez de cair em outra dupla de músicas.
+- `choices` traz sempre os quatro tipos e muda enquanto a música toca, porque o que cabe vai ficando mais curto. `usual` é a duração com que o tipo começa, `reason` explica o limite e `blocked` diz por que o tipo não pode ser usado.
+- Devolva `beats` exatamente como veio. `seconds` já vem arredondado e é só para ler.
+- O editor some sozinho quando as duas músicas deixam de ser vizinhas ou quando a troca entre elas começa.
+- `orderWaits` é uma escolha deste computador, guardada nas preferências do app como o volume. Não muda o projeto nem o desfazer, e continua ao trocar de projeto. Começa ligado.
+- As quatro ações são só da pessoa: a IA não tem ferramenta para elas.
 
 ### Volume do app
 

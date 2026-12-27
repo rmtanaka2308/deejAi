@@ -1060,6 +1060,56 @@
       "required": ["kind", "on"],
       "additionalProperties": false
     },
+    "RoomEditTransition": {
+      "type": "object",
+      "description": "Opens `editor` for the transition into a song of the queue, in the place of the one that was open.",
+      "properties": {
+        "kind": { "const": "editTransition" },
+        "songId": { "type": "string", "description": "Id of the song that enters, as in `queue`." }
+      },
+      "required": ["kind", "songId"],
+      "additionalProperties": false
+    },
+    "RoomCancelTransition": {
+      "type": "object",
+      "description": "Closes the editor and changes nothing.",
+      "properties": {
+        "kind": { "const": "cancelTransition" }
+      },
+      "required": ["kind"],
+      "additionalProperties": false
+    },
+    "RoomChosenTransition": {
+      "type": "object",
+      "description": "The type and the duration that the person chose in the editor.",
+      "properties": {
+        "type": { "$ref": "#/$defs/TransitionType", "description": "How one song gives way to the other." },
+        "beats": { "type": "number", "minimum": 0, "description": "The `beats` of one of the durations offered, exactly as they came. 0 in a `cut`." }
+      },
+      "required": ["type", "beats"],
+      "additionalProperties": false
+    },
+    "RoomApplyTransition": {
+      "type": "object",
+      "description": "Changes the transition of the open editor, as one undo step, and closes it. Fails when that editor is no longer open or the duration no longer fits.",
+      "properties": {
+        "kind": { "const": "applyTransition" },
+        "editorId": { "type": "string", "description": "Id of the editor, not of its song." },
+        "transition": { "$ref": "#/$defs/RoomChosenTransition", "description": "What to use between the two songs." }
+      },
+      "required": ["kind", "editorId", "transition"],
+      "additionalProperties": false
+    },
+    "RoomSetOrderWaits": {
+      "type": "object",
+      "description": "Chooses whether the automatic order of the queue waits for the open editor. It belongs to this computer: the project and its undo stay the same.",
+      "properties": {
+        "kind": { "const": "setOrderWaits" },
+        "on": { "type": "boolean", "description": "Whether the order waits. Without it, the editor closes when the order separates its two songs." }
+      },
+      "required": ["kind", "on"],
+      "additionalProperties": false
+    },
     "RoomOperation": {
       "description": "What the person can do in the Sala, the mode that plays a queue of songs by itself.",
       "oneOf": [
@@ -1077,7 +1127,11 @@
         { "$ref": "#/$defs/RoomDismissNotice" },
         { "$ref": "#/$defs/RoomAcceptSuggestion" },
         { "$ref": "#/$defs/RoomDismissSuggestion" },
-        { "$ref": "#/$defs/RoomSetSuggestions" }
+        { "$ref": "#/$defs/RoomSetSuggestions" },
+        { "$ref": "#/$defs/RoomEditTransition" },
+        { "$ref": "#/$defs/RoomCancelTransition" },
+        { "$ref": "#/$defs/RoomApplyTransition" },
+        { "$ref": "#/$defs/RoomSetOrderWaits" }
       ]
     },
     "RoomRequest": {
@@ -2097,7 +2151,8 @@
         "ready": { "type": "boolean", "description": "Whether it can play as soon as its turn comes." },
         "blocked": { "type": "string", "description": "Why it cannot be moved or removed now, in Portuguese for the person. Absent when it can." },
         "playBlocked": { "type": "string", "description": "Why `playSong` cannot play it now, in Portuguese for the person. Absent when it can." },
-        "reading": { "$ref": "#/$defs/RoomSongReading", "description": "Present while its file is being read." }
+        "reading": { "$ref": "#/$defs/RoomSongReading", "description": "Present while its file is being read." },
+        "transition": { "$ref": "#/$defs/RoomShownTransition", "description": "How the song before it leads into it. Absent while the app has not placed the two in the mix." }
       },
       "required": ["id", "name", "ready"],
       "additionalProperties": false
@@ -2265,13 +2320,13 @@
       "required": ["volumeDb", "muted"],
       "additionalProperties": false
     },
-    "RoomSuggestedTransition": {
+    "RoomShownTransition": {
       "type": "object",
-      "description": "How the song that plays would give way to the suggested one. It is only for reading.",
+      "description": "How one song gives way to the next.",
       "properties": {
         "type": { "$ref": "#/$defs/TransitionType", "description": "How one song gives way to the other." },
-        "beats": { "type": "number", "minimum": 0, "description": "How long both sound together, in beats of the song that plays." },
-        "seconds": { "type": "number", "minimum": 0, "description": "Length of the whole passage in seconds, rounded." }
+        "beats": { "type": "number", "minimum": 0, "description": "How long both sound together, in beats of the song that leaves. 0 in a `cut`." },
+        "seconds": { "type": "number", "minimum": 0, "description": "Length of the whole passage in seconds, rounded. It is only for reading." }
       },
       "required": ["type", "beats", "seconds"],
       "additionalProperties": false
@@ -2282,10 +2337,62 @@
       "properties": {
         "id": { "type": "string", "description": "Id of the suggestion, not of its song. It stays the same while the suggestion does." },
         "song": { "$ref": "#/$defs/RoomSong", "description": "The song, which is already in the queue." },
-        "transition": { "$ref": "#/$defs/RoomSuggestedTransition", "description": "How the song that plays would give way to it." },
+        "transition": { "$ref": "#/$defs/RoomShownTransition", "description": "How the song that plays would give way to it." },
         "reason": { "type": "string", "description": "Why it fits, in Portuguese for the person." }
       },
       "required": ["id", "song", "transition", "reason"],
+      "additionalProperties": false
+    },
+    "RoomTransitionDuration": {
+      "type": "object",
+      "description": "A duration that fits between the two songs of the editor.",
+      "properties": {
+        "beats": { "type": "number", "minimum": 0, "description": "How long both sound together, in beats of the song that leaves. Send it back exactly as it came." },
+        "seconds": { "type": "number", "minimum": 0, "description": "Length of the whole passage in seconds, rounded. It is only for reading." }
+      },
+      "required": ["beats", "seconds"],
+      "additionalProperties": false
+    },
+    "RoomTransitionChoice": {
+      "type": "object",
+      "description": "What one type of transition offers between the two songs of the editor.",
+      "properties": {
+        "durations": {
+          "type": "array",
+          "description": "What fits now, from the shortest to the longest. Empty for a `cut` and for a blocked type.",
+          "items": { "$ref": "#/$defs/RoomTransitionDuration" }
+        },
+        "usual": { "type": "number", "minimum": 0, "description": "The `beats` of the duration that this type starts with. Absent only without durations." },
+        "reason": { "type": "string", "description": "Why there is no longer or shorter one, in Portuguese for the person." },
+        "blocked": { "type": "string", "description": "Why this type cannot be used, in Portuguese for the person. Absent when it can." }
+      },
+      "required": ["durations"],
+      "additionalProperties": false
+    },
+    "RoomTransitionChoices": {
+      "type": "object",
+      "description": "What each type of transition offers. Always the four.",
+      "properties": {
+        "cut": { "$ref": "#/$defs/RoomTransitionChoice", "description": "The change at once, which has no duration." },
+        "fade": { "$ref": "#/$defs/RoomTransitionChoice", "description": "The short passage between distant tempos." },
+        "crossfade": { "$ref": "#/$defs/RoomTransitionChoice", "description": "The one that crosses the volumes." },
+        "bassSwap": { "$ref": "#/$defs/RoomTransitionChoice", "description": "The one that also swaps the bass." }
+      },
+      "required": ["cut", "fade", "crossfade", "bassSwap"],
+      "additionalProperties": false
+    },
+    "RoomTransitionEditor": {
+      "type": "object",
+      "description": "The transition between two songs in a row while the person changes it.",
+      "properties": {
+        "id": { "type": "string", "description": "Id of this opening, for `applyTransition`. It stays the same when what fits changes." },
+        "songId": { "type": "string", "description": "Id of the song that enters, as in `queue`." },
+        "from": { "type": "string", "description": "Name of the song that leaves." },
+        "transition": { "$ref": "#/$defs/RoomShownTransition", "description": "What plays if nobody changes anything." },
+        "choices": { "$ref": "#/$defs/RoomTransitionChoices", "description": "What fits between the two songs now." },
+        "orderWaits": { "type": "boolean", "description": "Whether the automatic order of the queue waits for this edit. The person chooses it for this computer." }
+      },
+      "required": ["id", "songId", "from", "transition", "choices", "orderWaits"],
       "additionalProperties": false
     },
     "RoomStatus": {
@@ -2314,7 +2421,8 @@
         "output": { "$ref": "#/$defs/RoomOutput", "description": "Volume of the app. Absent when the app cannot change it." },
         "automaticOrder": { "type": "boolean", "description": "Whether the app chooses the order of the queue. Absent when it does not." },
         "suggestionsOn": { "type": "boolean", "description": "Whether the app suggests the next song. The person can turn it off." },
-        "suggestion": { "$ref": "#/$defs/RoomSuggestion", "description": "The next song that the app proposes. Absent as soon as it no longer holds." }
+        "suggestion": { "$ref": "#/$defs/RoomSuggestion", "description": "The next song that the app proposes. Absent as soon as it no longer holds." },
+        "editor": { "$ref": "#/$defs/RoomTransitionEditor", "description": "The open editor of a transition. Absent as soon as its two songs are no longer one after the other, or the change between them starts." }
       },
       "required": ["revision", "blocked", "queue", "notices"],
       "additionalProperties": false

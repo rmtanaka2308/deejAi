@@ -10,7 +10,7 @@ namespace deejai
 namespace
 {
 constexpr auto volumeKey = "volumeDb", mutedKey = "muted", agentKey = "chatAgent", askFirstKey = "chatAskFirst",
-               claudeName = "claude", codexName = "codex";
+               claudeName = "claude", codexName = "codex", orderWaitsKey = "queueWaitsForEditor";
 
 juce::PropertiesFile::Options fileOptions()
 {
@@ -67,6 +67,17 @@ void Preferences::setChat(const chat::Preferences &chosen)
     else
         properties.removeValue(agentKey);
     properties.setValue(askFirstKey, chosen.askFirst);
+}
+
+bool Preferences::orderWaits() const
+{
+    // Anything but the "no" that this writes is as if the person had not chosen.
+    return properties.getValue(orderWaitsKey) != "0";
+}
+
+void Preferences::setOrderWaits(bool on)
+{
+    properties.setValue(orderWaitsKey, on);
 }
 
 void Preferences::applyVolumeTo(ApplyVolume next)
