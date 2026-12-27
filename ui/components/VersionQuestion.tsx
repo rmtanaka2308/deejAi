@@ -22,7 +22,7 @@ function when(time: string) {
 export function VersionQuestion({ project, act }: { project: RoomState['project'], act: (action: RoomAction) => void }) {
   // An Enter or a Space already on its way must not decide anything.
   const cancel = useRef<HTMLButtonElement>(null)
-  const offer = project?.asking ? undefined : project?.offer
+  const offer = !project?.asking && project?.offer?.kind === 'version' ? project.offer : undefined
   // The dialog is still drawn for a moment after the answer.
   const last = useRef(offer)
   if (offer) last.current = offer

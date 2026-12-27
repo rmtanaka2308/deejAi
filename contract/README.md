@@ -450,6 +450,7 @@ Se o projeto a abrir tem uma cópia automática mais nova que a versão salva, `
 - **`copy`** abre a cópia como alteração não salva. **`saved`** abre a versão salva, e a pergunta volta na próxima abertura até a pessoa salvar. Nenhum arquivo é apagado. A cópia já foi lida e conferida antes da pergunta, então ela abre mesmo que o arquivo suma até o clique.
 - Se algo mudar no projeto aberto durante a escolha, a pergunta de salvar volta antes da troca. Fechar o app toma o lugar da escolha.
 - Uma cópia estragada ou de outro projeto não é oferecida. A de uma mixagem que a pessoa não quis salvar também não, mas só depois que essa mixagem sai de fato: se ela cancelar a escolha, a cópia ainda vale.
+- **Recuperar mixagem não salva (#236):** quando o app abre e encontra mixagens provisórias com músicas, `offer` chega com `kind: "recovery"`, `songCount` e `copiedAt` (UTC). `answerProjectOffer` aceita `recover`, `delete` ou `later` levando o `id` da oferta: `recover` carrega a mixagem (ou falha com `OpenFailed` e mantém os arquivos), `delete` remove a pasta e oferece a próxima perdida com um novo `id`, e `later` guarda tudo para a próxima abertura. `"Salvar a mixagem?"` (`asking`) tem precedência sobre `offer`.
 
 Se a página não mostrar a pergunta, um segundo X abre a mesma pergunta em uma janela do sistema. Para saber se ela está na tela, o app procura `role="alertdialog"` na página.
 

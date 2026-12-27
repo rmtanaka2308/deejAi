@@ -809,8 +809,8 @@ export type AnswerProjectOfferRequest = {
   op: "answerProjectOffer"
   /** The `id` of the offer. */
   id: string
-  /** `copy` opens the automatic copy, `saved` opens the saved version, and `cancel` keeps the open project. No version is deleted. */
-  answer: "copy" | "saved" | "cancel"
+  /** For a version offer: `copy`, `saved`, or `cancel`. For a recovery offer: `recover`, `delete`, or `later`. */
+  answer: "copy" | "saved" | "cancel" | "recover" | "delete" | "later"
 }
 
 /** Puts a new, empty project in place of the open one. With changes that are not saved, the app asks about them first. */
@@ -1592,7 +1592,7 @@ export type RoomProject = {
 }
 
 /** The project that the person asked to open has an automatic copy newer than what was saved, and the person chooses one. */
-export type ProjectOffer = {
+export type VersionOffer = {
   /** Another one for each question. The answer carries it back. */
   id: string
   kind: "version"
@@ -1603,6 +1603,20 @@ export type ProjectOffer = {
   /** When the project was saved, like `copiedAt`. */
   savedAt: string
 }
+
+/** An unsaved mix left behind when the app closed unexpectedly, offered on the next open. */
+export type RecoveryOffer = {
+  /** Another one for each question. The answer carries it back. */
+  id: string
+  kind: "recovery"
+  /** How many songs are in the recoverable mix. */
+  songCount: number
+  /** When the automatic copy was made, in ISO 8601 and UTC, such as 2026-12-26T00:40:00Z. */
+  copiedAt: string
+}
+
+/** A question about a project to open or recover. The person answers with `answerProjectOffer`. */
+export type ProjectOffer = VersionOffer | RecoveryOffer
 
 /** How loud the person hears the app. It belongs to this computer, not to the project. */
 export type RoomOutput = {

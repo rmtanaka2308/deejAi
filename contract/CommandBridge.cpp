@@ -587,11 +587,19 @@ Object roomObject(BridgeServices &services)
         if (project->allMissing)
             known.emplace("allMissing", true);
         if (const auto &offer = project->offer)
-            known.emplace("offer", Object{{"id", offer->id},
-                                          {"kind", "version"},
-                                          {"name", offer->name},
-                                          {"copiedAt", offer->copiedAt},
-                                          {"savedAt", offer->savedAt}});
+        {
+            if (offer->kind == ProjectControl::Offer::Kind::Recovery)
+                known.emplace("offer", Object{{"id", offer->id},
+                                              {"kind", "recovery"},
+                                              {"songCount", static_cast<std::int64_t>(offer->songCount)},
+                                              {"copiedAt", offer->copiedAt}});
+            else
+                known.emplace("offer", Object{{"id", offer->id},
+                                              {"kind", "version"},
+                                              {"name", offer->name},
+                                              {"copiedAt", offer->copiedAt},
+                                              {"savedAt", offer->savedAt}});
+        }
         result.emplace("project", std::move(known));
     }
     if (output)
@@ -1105,7 +1113,8 @@ void chooseSongs(CommandBus &bus, BridgeServices &services, BridgeServices::Song
             throw Error{codeName(ErrorCode::InternalError), "action", noSongChooser};
     }
 }
-// Returns false when the request is not this one. How the opening ended is in the answer to openProject.
+// Returns false when the request is not this one. For Version, how the opening ended is in the answer to openProject;
+// for Recovery, this request carries the outcome (including any failure message).
 bool answerOffer(CommandBus &bus, BridgeServices &services, const Json &request,
                  const std::function<void(std::string)> &reply)
 {
@@ -1116,17 +1125,37 @@ bool answerOffer(CommandBus &bus, BridgeServices &services, const Json &request,
     services.picker->bus = &bus;
     using Version = ProjectControl::Version;
     const auto &answer = request["answer"].str();
-    const bool answered = services.project->answerOffer(request["id"].str(), answer == "copy"    ? Version::Copy
-                                                                             : answer == "saved" ? Version::Saved
-                                                                                                 : Version::Cancel);
-    // With the music stopped, the other project is already there and `bus` is gone.
-    auto response = state(*services.picker->bus);
+    const auto choice = answer == "copy"      ? Version::Copy
+                        : answer == "saved"   ? Version::Saved
+                        : answer == "cancel"  ? Version::Cancel
+                        : answer == "recover" ? Version::Recover
+                        : answer == "delete"  ? Version::Delete
+                                              : Version::Later;
+    const auto session = std::weak_ptr(services.picker);
+    const auto done = [&services, session, reply](const ProjectControl::Saved &saved) {
+        if (session.expired())
+            return;
+        using Outcome = ProjectControl::Saved::Outcome;
+        // With the music stopped, the other project may already be there and the previous `bus` gone.
+        auto &current = *services.picker->bus;
+        if (saved.outcome == Outcome::Failed)
+            return reply(failure(current, Error{"OpenFailed", "op", saved.message}));
+        auto response = state(current);
+        if (saved.outcome == Outcome::GaveUp)
+            response.emplace("cancelled", true);
+        else if (services.room != nullptr)
+            response.emplace("room", roomObject(services));
+        response.emplace("ok", true);
+        reply(encode(std::move(response)));
+    };
+    const bool answered = services.project->answerOffer(request["id"].str(), choice, done);
     if (!answered)
+    {
+        auto response = state(*services.picker->bus);
         response.emplace("cancelled", true);
-    else if (services.room != nullptr)
-        response.emplace("room", roomObject(services));
-    response.emplace("ok", true);
-    reply(encode(std::move(response)));
+        response.emplace("ok", true);
+        reply(encode(std::move(response)));
+    }
     return true;
 }
 // Returns false when the request is not about the project as something that the person keeps.

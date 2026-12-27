@@ -1300,6 +1300,9 @@ struct ProjectSession::Impl
     std::optional<std::filesystem::path> projectDir;
     std::optional<std::filesystem::path> unsavedDir;
     bool unsavedCanAutosave = false;
+    // Keeps a recovered unsaved folder locked even after its first save, because files() still reads songs from there
+    // until the session switches to another project or closes (#236).
+    std::shared_ptr<FolderLock> heldUnsavedLock;
     ProjectFolder files;
     std::optional<std::uint64_t> savedRevision;
     std::optional<std::uint64_t> lastAutosavedRevision;
@@ -1481,6 +1484,7 @@ struct ProjectSession::Impl
         projectDir = std::move(newDir);
         unsavedDir.reset();
         unsavedCanAutosave = false;
+        heldUnsavedLock.reset();
         savedRevision = newSavedRevision;
         lastAutosavedRevision = newAutosavedRevision ? newAutosavedRevision : std::optional(bus->revision());
         lastQueuedAutosaveRevision.reset();
@@ -1990,12 +1994,14 @@ OpenResult ProjectSession::recoverUnsavedMix(const std::filesystem::path &sessio
     impl_->declineCopies();
     // Keep the exact lock acquired during recovery without ever releasing and re-acquiring it.
     const bool hasLock = (payload.lock != nullptr);
+    auto keptLock = payload.lock;
     impl_->folders = std::make_shared<FolderBinding>(
         FolderBinding{impl_->folders->canLock, BoundFolder{std::move(payload.lock), {}}, {}});
     impl_->installNewBus(std::move(newBus), std::nullopt, std::nullopt, rev, std::move(payload.result.missingMedia),
                          std::nullopt);
     impl_->unsavedDir = *absDir;
     impl_->unsavedCanAutosave = hasLock;
+    impl_->heldUnsavedLock = std::move(keptLock);
     impl_->files = ProjectFolder(*absDir);
     return OpenResult{true, std::nullopt, impl_->missingMedia, std::nullopt};
 }

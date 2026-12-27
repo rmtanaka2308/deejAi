@@ -14,8 +14,14 @@ namespace deejai::storage
 class SessionFolder
 {
   public:
-    // Creates the folder and, on a thread of its own, deletes what old sessions left beside it.
-    explicit SessionFolder(const std::filesystem::path &dir);
+    // Creates and locks the folder and, unless `deferCleanup` is true, starts deleting what old sessions left beside
+    // it on a thread of its own. When `legacyRoot` is provided (e.g. old Roaming folder on Windows), applies the same
+    // safe cleanup there and removes `legacyRoot` itself only if it becomes completely empty.
+    explicit SessionFolder(const std::filesystem::path &dir, std::filesystem::path legacyRoot = {},
+                           bool deferCleanup = false);
+    // Starts the background cleanup thread when constructed with `deferCleanup = true` (e.g. after startup recovery
+    // scanning finishes, so cleanup never holds a folder lock while findRecoverableMixes() scans the same root).
+    void startCleanup();
     // Waits only for the folder being deleted at that moment.
     ~SessionFolder();
     SessionFolder(const SessionFolder &) = delete;
@@ -25,6 +31,8 @@ class SessionFolder
     const std::shared_ptr<FolderLock> &lock() const noexcept;
 
   private:
+    const std::filesystem::path root_;
+    const std::filesystem::path legacyRoot_;
     const std::shared_ptr<FolderLock> lock_;
     std::atomic<bool> closing_ = false;
     std::thread cleaning_;
