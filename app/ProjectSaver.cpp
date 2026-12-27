@@ -177,10 +177,23 @@ ProjectControl::State ProjectSaver::state() const
 
 void ProjectSaver::findMissing()
 {
-    dismissMissing();
-    const auto &lost = session_.missingMedia();
-    if (lost.empty())
+    missingIds_.clear();
+    dismissedIds_.clear();
+    for (const auto &item : session_.missingMedia())
+        missingIds_.insert(item.mediaId);
+    rebuildMissing();
+}
+
+void ProjectSaver::rebuildMissing()
+{
+    missing_.clear();
+    allMissing_ = false;
+    missingAt_ = session_.bus().revision();
+    if (missingIds_.empty())
+    {
+        dismissedIds_.clear();
         return;
+    }
     const auto project = session_.bus().snapshot();
     // A song that the person took out leaves its media in the project, and nobody hears that one.
     std::set<Id> used;
@@ -190,20 +203,36 @@ void ProjectSaver::findMissing()
     for (const auto &track : project.tracks)
         for (const auto &clip : track.clips)
             used.insert(clip.mediaId);
+    std::set<Id> active;
+    for (const auto &id : missingIds_)
+        if (used.contains(id))
+            active.insert(id);
+    // A song that returned or left the mix is no longer remembered as dismissed.
+    std::erase_if(dismissedIds_, [&](const Id &id) { return !active.contains(id); });
+    if (active.empty())
+        return;
+    const bool hasUndismissed = std::ranges::any_of(active, [&](const Id &id) { return !dismissedIds_.contains(id); });
+    if (!hasUndismissed)
+        return;
+    dismissedIds_.clear();
     for (const auto &song : project.media)
-        if (used.contains(song.id) && std::ranges::find(lost, song.id, &MissingMedia::mediaId) != lost.end())
+        if (active.contains(song.id))
             missing_.push_back(nameOf(song, project.queue));
     allMissing_ = !missing_.empty() && missing_.size() == used.size();
 }
 
 void ProjectSaver::dismissMissing()
 {
+    dismissedIds_.insert(missingIds_.begin(), missingIds_.end());
     missing_.clear();
     allMissing_ = false;
 }
 
-void ProjectSaver::setEngineMissing(const std::vector<Id> &)
+void ProjectSaver::setEngineMissing(const std::vector<Id> &mediaIds)
 {
+    missingIds_.clear();
+    missingIds_.insert(mediaIds.begin(), mediaIds.end());
+    rebuildMissing();
 }
 
 bool ProjectSaver::hasSongs() const
@@ -614,6 +643,8 @@ void ProjectSaver::refuse(const Answer &done)
 void ProjectSaver::update()
 {
     session_.pollAutosave();
+    if (!missingIds_.empty() && session_.bus().revision() != missingAt_)
+        rebuildMissing();
     if (auto now = state(); now != told_)
     {
         told_ = std::move(now);

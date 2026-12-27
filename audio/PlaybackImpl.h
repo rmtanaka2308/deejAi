@@ -8,6 +8,13 @@
 
 namespace deejai
 {
+class PlaybackSession;
+
+struct PlaybackSessionTestAccess
+{
+    static PlaybackEngine &engine(PlaybackSession &);
+};
+
 struct PlaybackEngine::Impl
 {
     struct Source

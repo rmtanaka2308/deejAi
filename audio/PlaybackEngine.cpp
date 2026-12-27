@@ -368,6 +368,10 @@ PlaybackEngine::Impl::OpenReaders PlaybackEngine::Impl::commitMedia(MediaPlan &&
         const auto state = files.find(file);
         return state == files.end() || state->second.status == MediaStatus::ready;
     });
+    // Also track files that were already missing or unreadable on open so edits notice when they return (#380).
+    for (const auto &[file, state] : files)
+        if (state.status == MediaStatus::missing || state.status == MediaStatus::unreadable)
+            gone.insert(file);
     for (const auto &file : lost)
         markGone(file);
     return readers;
@@ -747,7 +751,11 @@ MediaStatus PlaybackEngine::mediaStatus(const Id &id) const
 
 std::vector<Id> PlaybackEngine::missingMedia() const
 {
-    return {};
+    std::vector<Id> missing;
+    for (const auto &[id, source] : impl->sources)
+        if (source.status == MediaStatus::missing || source.status == MediaStatus::unreadable)
+            missing.push_back(id);
+    return missing;
 }
 
 std::vector<PlaybackEngine::Stretched> PlaybackEngine::stretched() const

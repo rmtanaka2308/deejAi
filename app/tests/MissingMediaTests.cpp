@@ -3,6 +3,7 @@
 #include "CommandBridge.h"
 #include "Json.h"
 #include "PathUtils.h"
+#include "PlaybackImpl.h"
 #include "PlaybackSession.h"
 #include "ProjectSaver.h"
 #include "ProjectSession.h"
@@ -11,11 +12,24 @@
 #include <catch2/catch_test_macros.hpp>
 #include <chrono>
 #include <filesystem>
+#include <fstream>
+#include <iterator>
 #include <juce_audio_formats/juce_audio_formats.h>
 #include <memory>
 #include <optional>
 #include <string>
 #include <vector>
+
+namespace deejai
+{
+struct PlaybackTestAccess
+{
+    static auto &get(PlaybackEngine &engine)
+    {
+        return *engine.impl;
+    }
+};
+} // namespace deejai
 
 namespace
 {
@@ -61,6 +75,29 @@ juce::File toJuceFile(const Path &path)
 {
     const auto utf8 = pathToUtf8(path);
     return juce::File(juce::String::fromUTF8(utf8.c_str()));
+}
+
+// Asks the system, and not the engine, whether this process still has the file mapped (as in StretchedTests.cpp).
+bool isOpen(const juce::File &file)
+{
+#if JUCE_WINDOWS
+    return juce::MemoryMappedFile(file, juce::MemoryMappedFile::readOnly, true).getData() == nullptr;
+#else
+    std::ifstream maps("/proc/self/maps");
+    const std::string all{std::istreambuf_iterator<char>(maps), {}};
+    return all.find(file.getFullPathName().toStdString()) != std::string::npos;
+#endif
+}
+
+// Waits until Tracktion releases its mapped reader and the OS unmaps the file, so deleting it behaves the same on
+// Windows and Linux.
+void waitUntilClosed(PlaybackSession &playback, const juce::File &file)
+{
+    auto &engine = PlaybackSessionTestAccess::engine(playback);
+    auto &impl = PlaybackTestAccess::get(engine);
+    const tracktion::AudioFile audio(impl.engine, file);
+    REQUIRE(
+        waitUntil([&] { return !impl.engine.getAudioFileManager().cache.hasMappedReader(audio, 0) && !isOpen(file); }));
 }
 
 void writeWav(const Path &fullPath, std::int64_t frames = kSongSamples)
@@ -250,8 +287,9 @@ TEST_CASE("A song whose file disappears while the project is open appears in the
     // Move Aurora's original file out of the project once Tracktion releases its cache handle.
     const auto original = toJuceFile(aurora.file);
     const auto away = toJuceFile(h.temp.path / "away-aurora.wav");
+    waitUntilClosed(*playback, original);
     REQUIRE(original.copyFileTo(away));
-    REQUIRE(waitUntil([&] { return original.deleteFile(); }));
+    REQUIRE(original.deleteFile());
 
     // Switching Aurora back to speed 1.0 makes the engine try to open the missing original.
     REQUIRE(h.session->bus().execute(SetClipSpeedCommand{aurora.clip, 1.0}).ok);
@@ -282,7 +320,8 @@ TEST_CASE("A song whose file disappears while the project is open appears in the
     CHECK(playback->missingMedia().empty());
 
     REQUIRE(h.session->bus().execute(SetClipSpeedCommand{aurora.clip, 0.97}).ok);
-    REQUIRE(waitUntil([&] { return original.deleteFile(); }));
+    waitUntilClosed(*playback, original);
+    REQUIRE(original.deleteFile());
     REQUIRE(h.session->bus().execute(SetClipSpeedCommand{aurora.clip, 1.0}).ok);
     h.saver->update();
     CHECK(h.missingNames(h.readRoom()) == std::vector<std::string>{"Aurora"});
@@ -293,6 +332,47 @@ TEST_CASE("A song whose file disappears while the project is open appears in the
     h.saver->update();
     CHECK(playback->missingMedia().empty());
     CHECK(h.missingNames(h.readRoom()).empty());
+}
+
+TEST_CASE("A song whose file disappears is noticed on seek without any edit after the loss", "[missing][e2e]")
+{
+    MissingHarness h;
+    const auto projectDir = h.temp.path / "Fim de tarde";
+    const auto mare = h.addSong(projectDir, "Maré alta.wav", "media/mare.wav", 1.0);
+    const auto aurora = h.addSong(projectDir, "Aurora.wav", "media/aurora.wav", 1.0);
+    // Place Aurora far ahead of the playhead at 0 so Tracktion closes its reader while idle.
+    constexpr double auroraStartBeat = 100.0;
+    REQUIRE(h.session->bus().execute(MoveClipCommand{aurora.clip, aurora.track, auroraStartBeat}).ok);
+
+    auto playback = std::make_unique<PlaybackSession>(
+        h.session->bus(), [&](const std::string &rel) { return projectDir / utf8ToPath(rel); },
+        std::make_unique<TestManager>());
+    playback->setOnMissingMediaChanged([&] { h.saver->setEngineMissing(playback->missingMedia()); });
+    h.saver->update();
+    h.changedCount = 0;
+
+    const auto original = toJuceFile(aurora.file);
+    auto &impl = PlaybackTestAccess::get(PlaybackSessionTestAccess::engine(*playback));
+    // Stop the graph and cache from holding Aurora's file, then restore the context while the graph is still marked
+    // late so the subsequent seek() exercises buildGraphFor() -> markGone() without any edit after the loss.
+    impl.closer.stopTimer();
+    impl.held.clear();
+    impl.edit->getTransport().freePlaybackContext();
+    impl.engine.getAudioFileManager().releaseFile(tracktion::AudioFile(impl.engine, original));
+    waitUntilClosed(*playback, original);
+    REQUIRE(original.deleteFile());
+    impl.edit->getTransport().ensureContextAllocated(true);
+
+    // No edit after the file disappears: seeking onto Aurora triggers buildGraphFor() -> markGone().
+    const auto snap = h.session->bus().snapshot();
+    const auto auroraStartSample =
+        static_cast<std::int64_t>(startSample(auroraStartBeat, snap.sampleRate, snap.tempo.bpm));
+    REQUIRE_FALSE(playback->seek(auroraStartSample));
+    h.saver->update();
+
+    CHECK(playback->missingMedia() == std::vector<Id>{aurora.media});
+    CHECK(h.missingNames(h.readRoom()) == std::vector<std::string>{"Aurora"});
+    CHECK(h.changedCount > 0);
 }
 
 TEST_CASE("Dismissing the missing-file notice holds across edits until another song disappears or the same one returns "

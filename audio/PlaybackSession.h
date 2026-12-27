@@ -50,6 +50,7 @@ class PlaybackSession final : public Transport
     Status status() const override;
 
   private:
+    friend struct PlaybackSessionTestAccess;
     struct Impl;
     std::unique_ptr<Impl> impl;
 };
