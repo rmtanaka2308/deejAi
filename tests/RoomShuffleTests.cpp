@@ -623,3 +623,141 @@ TEST_CASE("With shuffle on, a song that goes back after a chosen one stays there
     desk.turns();
     CHECK(desk.queue()[std::size_t(place)].id == added->id);
 }
+
+TEST_CASE("Undoing or redoing shuffle keeps a played fixed song in place, while a real move is still undone",
+          "[shuffledFixed]")
+{
+    SECTION("Shuffle swaps free songs around a fixed one that then plays")
+    {
+        const bool isPlaying = GENERATE(true, false);
+        INFO((isPlaying ? "playing" : "paused"));
+        Desk desk(true);
+        desk.add("a", 120, 160);
+        desk.playAt(5 * rate);
+        for (const auto *name : {"b", "c", "d", "e"})
+            desk.add(name, 122);
+        // Move "e" to index 3 (fixed): a b c e(fixed) d.
+        REQUIRE_FALSE(desk.room->move(desk.entry("e").id, desk.entry("c").id));
+        desk.turns();
+        REQUIRE(desk.order() == "a b c e d");
+        REQUIRE(desk.entry("e").fixed);
+
+        // Hold unread songs so shuffle draws at least one ahead of "e" while moving "b"/"c" behind "e".
+        desk.holdFiles = true;
+        for (const auto *name : {"u1", "u2", "u3", "u4"})
+        {
+            desk.tunes[name] = {122, analysisOf(name, 122, 96, Beat::Steady)};
+            desk.room->add({name});
+        }
+        const auto hasUnreadBefore = [&] {
+            const auto q = desk.queue();
+            const auto posOf = [&](const std::string &name) {
+                return std::size_t(std::ranges::find(q, desk.entry(name).id, &QueueEntry::id) - q.begin());
+            };
+            const auto f = posOf("e");
+            return f == 3 && (posOf("u1") < f || posOf("u2") < f || posOf("u3") < f || posOf("u4") < f) &&
+                   (posOf("b") > f || posOf("c") > f);
+        };
+        for (int attempt = 0; attempt < 20; ++attempt)
+        {
+            REQUIRE(textOf(desk.room->setShuffle(true)) == "accepted");
+            desk.turns();
+            if (hasUnreadBefore())
+                break;
+            REQUIRE(textOf(desk.room->setShuffle(false)) == "accepted");
+            desk.turns();
+        }
+        REQUIRE(hasUnreadBefore());
+        const std::size_t fixedPos = 3;
+
+        // Advance playback so "e" passes any unread song ahead of it and is currently playing.
+        const auto playE = [&] {
+            for (int step = 0; step < 8; ++step)
+            {
+                const auto songs = desk.songs();
+                const auto eSong = std::ranges::find(songs, "e", &room::PlacedSong::name);
+                if (eSong != songs.end())
+                {
+                    const auto prevEnd = eSong == songs.begin() ? eSong->start : std::prev(eSong)->end;
+                    const auto target = std::max(eSong->start, prevEnd) + rate;
+                    if (desk.clock.now.sample >= target)
+                        break;
+                    desk.playAt(target);
+                }
+                else
+                    desk.playAt(songs.back().end + rate);
+            }
+        };
+        playE();
+        const auto eId = desk.entry("e").id;
+        REQUIRE(desk.room->state().playback.has_value());
+        REQUIRE(desk.room->state().playback->song.id == eId);
+        const auto beforeUndo = desk.order();
+        const auto qBefore = desk.queue();
+        const auto eIndexBefore = std::size_t(std::ranges::find(qBefore, eId, &QueueEntry::id) - qBefore.begin());
+        REQUIRE(eIndexBefore < fixedPos);
+
+        if (!isPlaying)
+            REQUIRE_FALSE(desk.room->pause());
+
+        // Undo setShuffle(true): playing must NOT refuse, and paused must keep "e" (already heard) in place.
+        CHECK_FALSE(desk.room->state().blocked.undo.has_value());
+        REQUIRE(desk.undo());
+        desk.turns();
+        CHECK_FALSE(desk.bus.snapshot().queueShuffle);
+        const auto afterUndo = desk.queue();
+        CHECK(afterUndo.at(eIndexBefore).id == eId);
+
+        // Redo setShuffle(true): must also succeed and keep "e" in place.
+        CHECK_FALSE(desk.room->state().blocked.redo.has_value());
+        REQUIRE(desk.redo());
+        desk.turns();
+        CHECK(desk.bus.snapshot().queueShuffle);
+        CHECK(desk.queue().at(eIndexBefore).id == eId);
+        CHECK(desk.order() == beforeUndo);
+        desk.holdFiles = false;
+    }
+
+    SECTION("A song that the person actually moved is still recognized as moved on undo")
+    {
+        const bool withShuffle = GENERATE(false, true);
+        INFO((withShuffle ? "with shuffle" : "without shuffle"));
+        Desk desk(true);
+        desk.add("a", 120, 160);
+        desk.playAt(5 * rate);
+        for (const auto *name : {"b", "c", "d"})
+            desk.add(name, 122);
+        if (withShuffle)
+        {
+            REQUIRE(textOf(desk.room->setShuffle(true)) == "accepted");
+            desk.turns();
+        }
+        const auto movedId = desk.queue().back().id;
+        const auto beforeMove = desk.order();
+        REQUIRE_FALSE(desk.room->move(movedId, desk.queue().front().id));
+        desk.turns();
+        REQUIRE(desk.queue()[1].id == movedId);
+        const auto afterMove = desk.order();
+
+        // Advance into the moved song (past the transition) so it is currently playing.
+        const auto song0 = desk.songs()[0];
+        const auto song1 = desk.songs()[1];
+        REQUIRE(song1.entryId == movedId);
+        desk.playAt(song0.end + rate);
+        REQUIRE(desk.room->state().playback->song.id == movedId);
+
+        // While playing, undoing the real move is refused.
+        CHECK(desk.room->state().blocked.undo.has_value());
+        CHECK_FALSE(desk.undo());
+        CHECK(desk.order() == afterMove);
+
+        // Paused, undoing the real move puts the song back and redo moves it again.
+        REQUIRE_FALSE(desk.room->pause());
+        REQUIRE(desk.undo());
+        desk.turns();
+        CHECK(desk.order() == beforeMove);
+        REQUIRE(desk.redo());
+        desk.turns();
+        CHECK(desk.order() == afterMove);
+    }
+}
