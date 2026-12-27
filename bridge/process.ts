@@ -2,19 +2,21 @@ import { randomBytes } from 'node:crypto'
 import { createServer, type Socket } from 'node:net'
 import { createInterface } from 'node:readline'
 import { AgentFailure, bridgeRequestFailedError, noConversationError } from './errors.ts'
-import { checkAgentStatus, startAgentSession } from './index.ts'
+import { checkAgentStatus, listAgentModels, startAgentSession } from './index.ts'
 import { removeLeftoverFolders } from './sessionFolder.ts'
 import type {
   AgentCommandOptions,
   AgentKind,
   AgentSession,
   BridgeEvent,
+  Effort,
   McpServerTarget,
 } from './types.ts'
 
 type WorkerRequest =
   | { id?: string; op: 'ping' }
   | { id?: string; op: 'status'; agent: AgentKind; options?: AgentCommandOptions }
+  | { id?: string; op: 'models'; agent: AgentKind; options?: AgentCommandOptions }
   | {
       id?: string
       op: 'start'
@@ -23,7 +25,7 @@ type WorkerRequest =
       projectDir?: string
       options?: AgentCommandOptions
     }
-  | { id?: string; op: 'prompt'; text: string }
+  | { id?: string; op: 'prompt'; text: string; model?: string; effort?: Effort }
   | { id?: string; op: 'interrupt' }
   | { id?: string; op: 'stop' }
   | { id?: string; op: 'shutdown' }
@@ -84,6 +86,11 @@ function createDispatcher(sendLine: (payload: Record<string, unknown>) => void, 
         sendLine({ id, ok: true, status })
         return
       }
+      if (req.op === 'models') {
+        const models = await listAgentModels(req.agent, req.options)
+        sendLine({ id, ok: true, models })
+        return
+      }
       if (req.op === 'start') {
         await stopActiveSession()
         activeSession = await startAgentSession({
@@ -101,7 +108,7 @@ function createDispatcher(sendLine: (payload: Record<string, unknown>) => void, 
       }
       if (req.op === 'prompt') {
         if (!activeSession) throw new AgentFailure(noConversationError())
-        await activeSession.sendPrompt(req.text)
+        await activeSession.sendPrompt(req.text, { model: req.model, effort: req.effort })
         sendLine({ id, ok: true })
         return
       }

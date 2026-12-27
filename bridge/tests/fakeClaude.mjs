@@ -226,7 +226,7 @@ const MODELS = [
   { value: '--settings=x', resolvedModel: 'x', displayName: 'Nome perigoso', supportsEffort: true, supportedEffortLevels: levels },
   { value: 'claude-haiku-4-5-20251001', resolvedModel: 'claude-haiku-4-5-20251001', displayName: 'Haiku 4.5', overflow: true },
 ]
-// 'silent' and 'error' stand for a program that no longer knows these requests. Anything else is the exact answer.
+// 'no_default' refuses to go back to the default. 'silent' and 'error' stand for a program that no longer knows these requests. Anything else is the exact answer.
 const modelsMode = process.env.FAKE_CLAUDE_MODELS ?? 'ok'
 
 function answerControl({ request_id, request }) {
@@ -238,6 +238,7 @@ function answerControl({ request_id, request }) {
     const response = modelsMode === 'ok' ? { commands: [], models: MODELS } : JSON.parse(modelsMode)
     return answer({ subtype: 'success', response })
   }
+  if (modelsMode === 'no_default' && request.subtype === 'set_model' && !request.model) return refuse('No default')
   if (request.subtype === 'set_model' && request.model && !MODELS.some(({ value }) => value === request.model)) {
     return refuse(`Model '${request.model}' not found`)
   }

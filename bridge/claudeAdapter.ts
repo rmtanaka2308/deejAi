@@ -2,6 +2,7 @@ import { spawn, type ChildProcess } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
 import { createInterface } from 'node:readline'
 import { endAgent } from './agentProcess.ts'
+import { createClaudeControl, createModelSwitch } from './claudeControl.ts'
 import { createClaudeFailures } from './claudeFailures.ts'
 import {
   AgentFailure,
@@ -31,6 +32,7 @@ import type {
   BridgeSessionOptions,
   LaunchSpec,
   McpServerTarget,
+  ModelChoice,
 } from './types.ts'
 
 // What still gets in with --restricted and --strict-mcp-config: https://code.claude.com/docs/en/env-vars
@@ -50,7 +52,7 @@ const ISOLATION_CHECK_TIMEOUT_MS = 60_000
 const UNREMOVABLE_TOOLS = ['EndConversation']
 
 // The isolation values win over the person's environment, whatever the letter case on Windows.
-function buildClaudeSessionEnv(overrides?: Record<string, string | undefined>) {
+export function buildClaudeSessionEnv(overrides?: Record<string, string | undefined>) {
   const env = buildChildEnv(overrides)
   for (const key of Object.keys(env)) {
     if (key.toUpperCase() in ISOLATION_ENV) delete env[key]
@@ -314,6 +316,10 @@ export async function startClaudeSession(options: BridgeSessionOptions): Promise
   })
 
   const failures = createClaudeFailures()
+  const control = createClaudeControl(child)
+  const models = createModelSwitch(control, options.modelTimeoutMs)
+  // A prompt waits for its model, so nothing runs yet that could be interrupted.
+  let changingModel = false
   const toolNamesById = new Map<string, string>()
   let turnText = ''
   let interruptRequested = false
@@ -357,6 +363,8 @@ export async function startClaudeSession(options: BridgeSessionOptions): Promise
     } catch {
       return
     }
+
+    control.onMessage(msg)
 
     // Sent again on later turns, when the tools may have changed.
     if (msg.type === 'system' && msg.subtype === 'init') {
@@ -477,13 +485,26 @@ export async function startClaudeSession(options: BridgeSessionOptions): Promise
   return {
     agent: 'claude',
     launchSpec,
-    async sendPrompt(prompt: string) {
+    async sendPrompt(prompt: string, choice: ModelChoice = {}) {
       if (isolationRefused || !child.stdin || child.stdin.destroyed) {
         throw new AgentFailure(failureError('claude', { cause: 'agent_error' }))
       }
+      interruptRequested = false
+      if (models.needs(choice)) {
+        changingModel = true
+        try {
+          await models.change(choice, () => child.kill('SIGKILL'))
+        } finally {
+          changingModel = false
+        }
+        if (interruptRequested) {
+          interruptRequested = false
+          options.onEvent({ type: 'turn_completed', text: '', interrupted: true })
+          return
+        }
+      }
       failures.startTurn()
       turnText = ''
-      interruptRequested = false
       if (!isolationConfirmed && isolationTimer === undefined) {
         isolationTimer = setTimeout(refuseIsolation, options.isolationCheckTimeoutMs ?? ISOLATION_CHECK_TIMEOUT_MS)
       }
@@ -492,6 +513,7 @@ export async function startClaudeSession(options: BridgeSessionOptions): Promise
     async interrupt() {
       if (!child.stdin || child.stdin.destroyed) return
       interruptRequested = true
+      if (changingModel) return
       child.stdin.write(
         `${JSON.stringify({
           type: 'control_request',

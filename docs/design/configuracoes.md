@@ -83,17 +83,20 @@ Escolher um modelo passa o foco para o esforço e a lista continua aberta, até 
 | | Claude Code | Codex |
 | --- | --- | --- |
 | Lista | Pedido `initialize` pela entrada do programa. A resposta traz `models`, com `value`, `displayName`, `supportedEffortLevels` e `resolvedModel` | `model/list` do `app-server`, com `displayName`, `supportedReasoningEfforts`, `defaultReasoningEffort` e `isDefault` |
-| Escolher ao abrir | `--model` e `--effort` | `model` no `thread/start` |
-| Trocar durante a conversa | `set_model` e `apply_flag_settings` com `effortLevel` | `model` e `effort` no `turn/start`, que valem dali em diante |
+| Escolher, em cada pedido | `set_model` e `apply_flag_settings` com `effortLevel` | `model` e `effort` no `turn/start`, que valem dali em diante |
 | Fonte | [SDK](https://code.claude.com/docs/en/agent-sdk/typescript), [modelos e esforço](https://code.claude.com/docs/en/model-config), [comandos](https://code.claude.com/docs/en/cli-reference) | [app-server](https://learn.chatgpt.com/docs/app-server) |
 
 Em 27/12/2026, perguntei aos programas instalados (Claude Code 2.1.358 e Codex 0.180.0), sem enviar pedido à IA. Os dois devolveram a lista, e o Claude Code aceitou a troca de modelo e de esforço, fora de uma conversa real. **Os nomes do protótipo são os daquele dia.** O app deve sempre perguntar, porque a lista muda com a conta e a versão, e nunca trazer nomes fixos.
+
+**Por que não `--model` ao abrir (decisão de 27/12/2026):** a escolha vai com cada pedido, pela entrada do programa. Assim o nome nunca vira argumento de processo, a conversa continua ao trocar e um modelo recusado é percebido antes de o pedido sair. Sem escolha, nada é enviado além do pedido.
+
+**Modelo guardado que sumiu da lista:** o app não troca sozinho. Ele bloqueia o envio, diz o motivo e oferece a lista, e o texto fica no campo.
 
 **O que não achei ou exige cuidado:**
 
 - A documentação do Claude Code descreve a lista e as trocas só pelo SDK. A ponte não o usa, e o formato cru das mensagens não está documentado: funciona hoje, mas pode mudar. Se falhar, mostrar só o modelo padrão, sem impedir a conversa. Usar o SDK seria dependência nova.
 - O Claude Code não diz qual é o esforço padrão de cada modelo. Ele só está na documentação. Até a pessoa escolher, não enviar esforço e mostrar só o nome do modelo (o protótipo mostra "Médio", para dar a ideia).
-- Nenhum dos dois marca um modelo como antigo de forma direta. No Claude Code, os atuais vieram com nome curto (`opus`) e os antigos com o nome completo. No Codex, o campo `upgrade` indica um substituto. Conferir na etapa de código.
+- Nenhum dos dois documenta uma marca de modelo antigo. No Claude Code, os antigos vieram com `overflow`. No Codex, o campo `upgrade` indica um substituto.
 - O Codex também oferece "Ultra", que usa subagentes, e "Persistent", para trabalhos longos. Não servem à Sala, então a lista os esconde, como qualquer nível desconhecido.
 
 ## Lugar e tamanho do chat · #455

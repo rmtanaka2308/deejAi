@@ -61,17 +61,23 @@ function heard(file: string) {
 async function withSession(
   agent: AgentKind,
   env: Record<string, string>,
-  run: (session: AgentSession, ask: (text: string, choice?: ModelChoice) => Promise<BridgeEvent>) => Promise<void>,
+  run: (
+    session: AgentSession,
+    ask: (text: string, choice?: ModelChoice) => Promise<BridgeEvent>,
+    ended: Promise<void>,
+  ) => Promise<void>,
   more: { modelTimeoutMs?: number } = {},
 ) {
   const mcp = await startFakeMcpServer()
   const ends: BridgeEvent[] = []
-  let wake = () => {}
+  let wake = () => {}, end = () => {}
+  const ended = new Promise<void>(resume => (end = resume))
   try {
     const session = await startAgentSession({
       agent,
       mcp: { url: mcp.url, token: mcp.token },
       onEvent: event => {
+        if (event.type === 'stopped') end()
         if (event.type !== 'turn_completed' && event.type !== 'error') return
         ends.push(event)
         wake()
@@ -87,7 +93,7 @@ async function withSession(
       return ends[before]
     }
     try {
-      await run(session, ask)
+      await run(session, ask, ended)
     } finally {
       await session.stop()
     }
@@ -198,6 +204,27 @@ test('claude: programa que não responde à troca não deixa o pedido preso nem 
     }, { modelTimeoutMs: 500 })
     assert.deepEqual(heard(input), ['model sonnet'])
   })
+})
+
+test('claude: sem saber qual modelo ficou, a conversa termina, e a próxima começa com o padrão', { timeout: 10_000 }, async () => {
+  // A program that stops answering in the middle, and one that refuses to go back to the default.
+  for (const variant of ['silent', 'no_default']) {
+    await withFolder(async folder => {
+      const input = join(folder, 'input.jsonl'), env = { FAKE_AGENT_INPUT: input, FAKE_CLAUDE_MODELS: variant }
+      await withSession('claude', env, async (session, ask, ended) => {
+        if (variant === 'no_default') assert.equal((await ask('um', { model: 'sonnet' })).type, 'turn_completed')
+        const choice = variant === 'silent' ? { model: 'sonnet' } : {}
+        await assert.rejects(session.sendPrompt('perdido', choice), refusedModel)
+        await ended
+      }, { modelTimeoutMs: 300 })
+      const before = heard(input)
+      assert.ok(!before.includes('text perdido'), variant)
+      await withSession('claude', env, async (_session, ask) => {
+        assert.equal((await ask('de novo')).type, 'turn_completed')
+      })
+      assert.deepEqual(heard(input).slice(before.length), ['text de novo'], variant)
+    })
+  }
 })
 
 test('claude: modelo que a conta recusa tem uma frase que diz o que fazer', { timeout: 10_000 }, async () => {
