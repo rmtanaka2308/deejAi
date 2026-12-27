@@ -828,11 +828,11 @@ struct Room::Impl
         const auto &late = known->second.skip->saved;
         if (!late)
             return true;
-        // What was saved only comes back if its file is ready or may still come. Otherwise the next song would be
-        // silent.
+        // What was saved only comes back while the next song can still change, and if its file is ready or may still
+        // come. Otherwise that song would be silent.
         const auto start = song.start + late->changeAt;
         const NextChange change{late->mediaId, late->speed, start, start};
-        return change.canBeOnBeat(changes, when, timeline().sampleRate);
+        return start > when.editable && change.canBeOnBeat(changes, when, timeline().sampleRate);
     }
 
     // After anything changes, puts in the mix what can be there and takes out of the queue what cannot come, in an

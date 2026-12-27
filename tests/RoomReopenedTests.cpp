@@ -158,8 +158,8 @@ TEST_CASE("In a mix that was opened again, a song still gives way where Next was
 }
 
 // The person may go back to any point around that change, more than once, and the file may come at any time.
-TEST_CASE("In a mix that was opened again, going back around a change whose file is late never leaves silence",
-          "[room][reopenedBack]")
+// The music is heard between `first` and `from` before that, in seconds from the change that was saved.
+void goBackAround(double first, double from)
 {
     enum class File
     {
@@ -168,9 +168,6 @@ TEST_CASE("In a mix that was opened again, going back around a change whose file
         DuringTheChange
     };
     const auto file = GENERATE(File::Never, File::BeforeTheChange, File::DuringTheChange);
-    // What is heard before the person goes back, in seconds from the change that was saved. After a jump to so close to
-    // it, the app gives up on the file later than when the music got there by itself.
-    const auto [first, from] = GENERATE(std::pair{-1.5, -1.4}, std::pair{-3.0, 1.0});
     Desk desk;
     desk.add("a", 120);
     desk.add("b", 124);
@@ -219,6 +216,19 @@ TEST_CASE("In a mix that was opened again, going back around a change whose file
         desk.playAt(0);
         CHECK(desk.songs() == saved);
     }
+}
+
+// Two tests, because each one takes long in Debug.
+TEST_CASE("In a mix that was opened again, going back around a change whose file is late never leaves silence",
+          "[room][reopenedBack]")
+{
+    goBackAround(-3, 1);
+}
+// So close to the change, the app gives up on the file later than when the music got there by itself.
+TEST_CASE("In a mix that was opened again, going back after a jump to right before a change never leaves silence",
+          "[room][reopenedBackJump]")
+{
+    goBackAround(-1.5, -1.4);
 }
 
 TEST_CASE("In a mix that was opened again, nothing changes while it plays when the files are ready",
