@@ -30,9 +30,9 @@ Confira `$LASTEXITCODE` logo após o comando. O código 0 indica aprovação, 1 
 ## Leitura do relatório
 
 - Confira `completed`, `passed`, `duration_seconds` e `transitions_played`. Um ensaio curto ou sem troca não comprova as duas horas.
-- `blocks_over_deadline` conta blocos atrasados. O prazo é de aproximadamente 5,33 ms por bloco. `audio_thread` mostra alocações e liberações, que devem ficar em zero.
+- `blocks_over_deadline` conta blocos atrasados e `missed_periods` conta períodos sem entrega entre blocos. Ambos devem ficar em zero. O prazo é de aproximadamente 5,33 ms por bloco. `audio_thread` mostra alocações e liberações, que também devem ficar em zero.
 - `longest_silence_ms` registra o maior intervalo abaixo de −60 dBFS. Um intervalo de 20 ms já reprova. Em `non_finite_block` e `peak_exceeded_block`, −1 significa que o defeito não apareceu. Leia também os avisos em `error_notices`.
-- `first_silence`, `first_non_finite` e `first_peak` indicam o início do primeiro bloco afetado em minutos e segundos. `song` e `transition_to` identificam a última música e a troca observadas pela Sala. Essa identificação é aproximada no limite da troca, pois a Sala é consultada a cada 20 ms.
+- `first_silence`, `first_non_finite` e `first_peak` indicam o início do primeiro bloco afetado em minutos e segundos de áudio. `elapsed_seconds` mostra o tempo real desde o início da medição, incluindo atrasos. `song` e `transition_to` identificam a última música e a troca observadas pela Sala. Essa identificação é aproximada no limite da troca, pois a Sala é consultada a cada 20 ms.
 - `resources.samples` mostra memória residente, identificadores do sistema e threads a cada minuto. Após dez minutos de aquecimento, o programa compara a mediana de três períodos iguais. Se ela crescer mais de 8 MiB em cada passagem, `growing` indica crescimento persistente e a rodada reprova. O aumento inicial observado foi de cerca de 9 MiB. Um pico isolado não basta para acusar crescimento. Confira se `checked` é verdadeiro na rodada longa.
 
 Guarde o relatório com o commit testado e o tipo de rodada, com a máquina livre ou com a carga da #167. Só o dono do projeto decide o encerramento da fase.

@@ -313,7 +313,25 @@ TEST_CASE("Periodic resource samples are collected and serialized")
     }
 }
 
-TEST_CASE("Injected block delay over the deadline is counted in the summary")
+TEST_CASE("An interruption during the last message pump cannot approve the run", "[soakTiming]")
+{
+    juce::ScopedJuceInitialiser_GUI init;
+    auto options = shortOptions();
+    options.failOnDeadline = false;
+    options.durationSeconds = options.resourceSampleIntervalSeconds = 0.2;
+    // The final resource sample is reported after the last loop entry, exactly when a stop can be missed.
+    static std::ostringstream progress;
+    progress.str("");
+    options.progress = &progress;
+    options.cancelled = [] { return progress.str().find(" min, ") != std::string::npos; };
+    const auto result = runSoak(options);
+    REQUIRE_FALSE(result.resourceSamples.empty());
+    CHECK(result.interrupted);
+    CHECK_FALSE(result.completed);
+    CHECK_FALSE(result.passed);
+}
+
+TEST_CASE("Injected block delay over the deadline is counted in the summary", "[soakTiming]")
 {
     juce::ScopedJuceInitialiser_GUI init;
     auto options = shortOptions();
@@ -333,6 +351,7 @@ TEST_CASE("Injected block delay over the deadline is counted in the summary")
     const auto json = juce::JSON::parse(juce::String(out.str()));
     REQUIRE(json.isObject());
     CHECK(static_cast<juce::int64>(json["blocks_over_deadline"]) >= 1);
+    CHECK(static_cast<juce::int64>(json["missed_periods"]) >= 1);
     CHECK(static_cast<double>(json["worst_block_ms"]) >= seenDelayMs);
     CHECK_FALSE(static_cast<bool>(json["passed"]));
 }

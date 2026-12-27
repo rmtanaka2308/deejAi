@@ -68,6 +68,7 @@ struct SoakLocation
     std::int64_t block = -1;
     std::string song;
     std::string transitionTo;
+    double elapsedSeconds = 0;
 };
 
 struct SoakResult
@@ -82,6 +83,7 @@ struct SoakResult
     double periodMs = 0.0;
     double worstBlockMs = 0.0;
     std::uint64_t blocksOverDeadline = 0;
+    std::uint64_t missedPeriods = 0;
     bool silenceDetected = false;
     double longestSilenceMs = 0.0;
     std::int64_t nonFiniteBlock = -1;

@@ -187,10 +187,11 @@ struct SoakAudioState
     std::atomic<bool> delayInjected{false};
     // Audio worker only, read after join. A gap can span parts of two otherwise audible blocks.
     std::int64_t silentFrames = 0, longestSilentFrames = 0, firstSilentBlock = -1;
+    std::uint64_t missedPeriods = 0;
+    Clock::time_point silenceStart{}, firstSilence{}, firstNonFinite{}, firstPeak{};
     std::atomic<double> worstBlockMs{0.0};
     std::atomic<std::uint64_t> blocksOverDeadline{0};
-    std::atomic<std::int64_t> nonFiniteBlock{-1};
-    std::atomic<std::int64_t> peakExceededBlock{-1};
+    std::int64_t nonFiniteBlock = -1, peakExceededBlock = -1;
     std::atomic<bool> faultInjected{false};
 
     SoakAudioState(const SoakOptions &opts)
@@ -335,12 +336,15 @@ class SoakAudioDevice final : public juce::AudioIODevice
                 if (recording)
                 {
                     state.silentFrames = framePeak < state.silenceThresholdAmp ? state.silentFrames + 1 : 0;
+                    if (state.silentFrames == 1)
+                        state.silenceStart = timing.start;
                     state.longestSilentFrames = std::max(state.longestSilentFrames, state.silentFrames);
                     if (state.firstSilentBlock < 0 &&
                         state.silentFrames * 1000.0 >= state.options.maxContinuousSilenceMs * state.options.sampleRate)
                     {
                         const auto endFrame = static_cast<std::int64_t>(blockIndex) * frames + i + 1;
                         state.firstSilentBlock = (endFrame - state.silentFrames) / frames;
+                        state.firstSilence = state.silenceStart;
                     }
                 }
             }
@@ -350,17 +354,18 @@ class SoakAudioDevice final : public juce::AudioIODevice
 
             if (recording)
             {
-                if (hasNonFinite)
+                // The first callback may follow a gap in the warm-up, before measurement began.
+                if (blockIndex > 0)
+                    state.missedPeriods += timing.missedPeriods;
+                if (hasNonFinite && state.nonFiniteBlock < 0)
                 {
-                    std::int64_t expected = -1;
-                    state.nonFiniteBlock.compare_exchange_strong(expected, static_cast<std::int64_t>(blockIndex),
-                                                                 std::memory_order_relaxed);
+                    state.nonFiniteBlock = static_cast<std::int64_t>(blockIndex);
+                    state.firstNonFinite = timing.start;
                 }
-                if (peak > kSafePeak)
+                if (peak > kSafePeak && state.peakExceededBlock < 0)
                 {
-                    std::int64_t expected = -1;
-                    state.peakExceededBlock.compare_exchange_strong(expected, static_cast<std::int64_t>(blockIndex),
-                                                                    std::memory_order_relaxed);
+                    state.peakExceededBlock = static_cast<std::int64_t>(blockIndex);
+                    state.firstPeak = timing.start;
                 }
                 const double lateMs = msBetween(timing.due, timing.start);
                 const double durationMs = msBetween(timing.start, end);
@@ -861,24 +866,26 @@ SoakResult runSoak(const SoakOptions &options)
     result.summary = audioState.meter.summary();
     result.worstBlockMs = audioState.worstBlockMs.load(std::memory_order_relaxed);
     result.blocksOverDeadline = audioState.blocksOverDeadline.load(std::memory_order_relaxed);
+    result.missedPeriods = audioState.missedPeriods;
     result.silenceDetected = audioState.firstSilentBlock >= 0;
     result.longestSilenceMs = audioState.longestSilentFrames * 1000.0 / options.sampleRate;
-    result.nonFiniteBlock = audioState.nonFiniteBlock.load(std::memory_order_relaxed);
-    result.peakExceededBlock = audioState.peakExceededBlock.load(std::memory_order_relaxed);
+    result.nonFiniteBlock = audioState.nonFiniteBlock;
+    result.peakExceededBlock = audioState.peakExceededBlock;
     result.audioCounts = audioState.counts;
-    const auto locate = [&](std::int64_t block) {
+    const auto locate = [&](std::int64_t block, Clock::time_point time) {
         for (auto it = locations.rbegin(); it != locations.rend(); ++it)
             if (it->block <= block)
-                return SoakLocation{block, it->song, it->transitionTo};
+                return SoakLocation{block, it->song, it->transitionTo, msBetween(start, time) / 1000.0};
         return SoakLocation{};
     };
-    result.firstSilence = locate(audioState.firstSilentBlock);
-    result.firstNonFinite = locate(result.nonFiniteBlock);
-    result.firstPeak = locate(result.peakExceededBlock);
+    result.firstSilence = locate(audioState.firstSilentBlock, audioState.firstSilence);
+    result.firstNonFinite = locate(result.nonFiniteBlock, audioState.firstNonFinite);
+    result.firstPeak = locate(result.peakExceededBlock, audioState.firstPeak);
+    result.interrupted = result.interrupted || cancelled();
     result.completed = !result.interrupted && result.summary.blocks > 0;
 
     const bool silenceFailure = result.silenceDetected && !options.endOfQueue;
-    const bool deadlineFailure = options.failOnDeadline && result.blocksOverDeadline > 0;
+    const bool deadlineFailure = options.failOnDeadline && (result.blocksOverDeadline > 0 || result.missedPeriods > 0);
     const bool nonFiniteFailure = result.nonFiniteBlock >= 0;
     const bool peakFailure = result.peakExceededBlock >= 0;
     const bool errorNoticeFailure = !result.errorNotices.empty();
@@ -906,6 +913,7 @@ void writeSoakJson(std::ostream &out, const SoakOptions &options, const SoakResu
         const double seconds = where.block * result.periodMs / 1000.0;
         point->setProperty("seconds", seconds);
         point->setProperty("minutes", seconds / 60.0);
+        point->setProperty("elapsed_seconds", where.elapsedSeconds);
         point->setProperty("song", juce::String::fromUTF8(where.song.c_str()));
         if (!where.transitionTo.empty())
             point->setProperty("transition_to", juce::String::fromUTF8(where.transitionTo.c_str()));
@@ -920,6 +928,7 @@ void writeSoakJson(std::ostream &out, const SoakOptions &options, const SoakResu
     root->setProperty("blocks", static_cast<juce::int64>(result.summary.blocks));
     root->setProperty("worst_block_ms", result.worstBlockMs);
     root->setProperty("blocks_over_deadline", static_cast<juce::int64>(result.blocksOverDeadline));
+    root->setProperty("missed_periods", static_cast<juce::int64>(result.missedPeriods));
     root->setProperty("fail_on_deadline", options.failOnDeadline);
     root->setProperty("silence_detected", result.silenceDetected);
     root->setProperty("longest_silence_ms", result.longestSilenceMs);
