@@ -274,6 +274,8 @@ struct Room::Impl
     mutable std::optional<std::uint64_t> projectRevision;
     mutable ProjectSnapshot snapshot;
     mutable Timeline mixNow;
+    mutable std::map<Id, std::size_t> mediaIndex;
+    mutable std::set<Id> mixedEntries;
     Changes changes;
     std::optional<HistoryKey> historyKey;
     std::optional<std::string> undoBlocked, redoBlocked;
@@ -302,6 +304,12 @@ struct Room::Impl
         {
             snapshot = bus.snapshot();
             mixNow = readTimeline(snapshot);
+            mediaIndex.clear();
+            for (std::size_t i = 0; i < snapshot.media.size(); ++i)
+                mediaIndex.emplace(snapshot.media[i].id, i);
+            mixedEntries.clear();
+            for (const auto &song : mixNow.songs)
+                mixedEntries.insert(song.entryId);
             projectRevision = bus.revision();
         }
         return snapshot;
@@ -378,7 +386,12 @@ struct Room::Impl
         const auto mediaId = entry.mediaId.value_or(known == memory.end() ? Id{} : known->second.mediaId);
         if (mediaId.empty())
             return nullptr;
-        if (const auto media = std::ranges::find(from.media, mediaId, &MediaItem::id); media != from.media.end())
+        if (&from == &snapshot)
+        {
+            if (const auto found = mediaIndex.find(mediaId); found != mediaIndex.end())
+                return &snapshot.media[found->second];
+        }
+        else if (const auto media = std::ranges::find(from.media, mediaId, &MediaItem::id); media != from.media.end())
             return &*media;
         if (const auto learned = read.find(mediaId); learned != read.end())
             return &learned->second.media;
@@ -395,19 +408,21 @@ struct Room::Impl
     // Some song is still being read (its file was not imported yet).
     bool isReading() const
     {
-        return std::ranges::any_of(project().queue,
-                                   [this](const QueueEntry &entry) { return !isRead(entry) && !isLost(entry); });
+        return std::ranges::any_of(project().queue, [this](const QueueEntry &entry) {
+            return !entry.clipId && !isRead(entry) && !isLost(entry);
+        });
     }
     bool hasLost() const
     {
-        return std::ranges::any_of(project().queue, [this](const QueueEntry &entry) { return isLost(entry); });
+        return std::ranges::any_of(project().queue,
+                                   [this](const QueueEntry &entry) { return !entry.clipId && isLost(entry); });
     }
     // Some read song is still waiting outside the mounted window.
     bool hasUnmixedRead() const
     {
-        const auto &songs = timeline().songs;
-        return std::ranges::any_of(project().queue, [&](const QueueEntry &entry) {
-            return isRead(entry) && !contains(songs, entry.id, &PlacedSong::entryId);
+        project();
+        return std::ranges::any_of(snapshot.queue, [this](const QueueEntry &entry) {
+            return !mixedEntries.contains(entry.id) && isRead(entry, snapshot);
         });
     }
     // The song around which the window of `mixedAhead` counts. During a change it is still the leaving one, so the next
