@@ -175,6 +175,20 @@ struct StubRoom final : room::Control
     void setSuggestions(bool) override
     {
     }
+    std::optional<CommandError> editTransition(const Id &) override
+    {
+        return std::nullopt;
+    }
+    void cancelTransition() override
+    {
+    }
+    std::optional<CommandError> applyTransition(const Id &, TransitionType, double) override
+    {
+        return std::nullopt;
+    }
+    void setOrderWaits(bool) override
+    {
+    }
 };
 
 struct SongIds
@@ -375,6 +389,44 @@ TEST_CASE("A song whose file disappears is noticed on seek without any edit afte
     const auto auroraStartSample =
         static_cast<std::int64_t>(startSample(auroraStartBeat, snap.sampleRate, snap.tempo.bpm));
     REQUIRE_FALSE(playback->seek(auroraStartSample));
+    h.saver->update();
+
+    CHECK(playback->missingMedia() == std::optional<std::vector<Id>>{{aurora.media}});
+    CHECK(h.missingNames(h.readRoom()) == std::vector<std::string>{"Aurora"});
+    CHECK(h.changedCount > 0);
+}
+
+TEST_CASE("A song whose file disappears is noticed on play without any edit after the loss", "[missing][e2e]")
+{
+    MissingHarness h;
+    const auto projectDir = h.temp.path / "Fim de tarde";
+    const auto aurora = h.addSong(projectDir, "Aurora.wav", "media/aurora.wav", 1.0);
+    const auto mare = h.addSong(projectDir, "Maré alta.wav", "media/mare.wav", 1.0);
+    REQUIRE(h.session->bus().execute(MoveClipCommand{mare.clip, mare.track, 100.0}).ok);
+
+    auto playback = std::make_unique<PlaybackSession>(
+        h.session->bus(), [&](const std::string &rel) { return projectDir / utf8ToPath(rel); },
+        std::make_unique<TestManager>());
+    playback->setOnMissingMediaChanged([&] {
+        if (const auto missing = playback->missingMedia())
+            h.saver->setEngineMissing(*missing);
+    });
+    h.saver->update();
+    h.changedCount = 0;
+
+    const auto original = toJuceFile(aurora.file);
+    auto &impl = PlaybackTestAccess::get(PlaybackSessionTestAccess::engine(*playback));
+    // Same setup as the seek test: close Aurora's file while the graph is still marked late, then delete it with no
+    // subsequent edit so play() at sample 0 exercises buildGraphFor() -> markGone().
+    impl.closer.stopTimer();
+    impl.held.clear();
+    impl.edit->getTransport().freePlaybackContext();
+    impl.engine.getAudioFileManager().releaseFile(tracktion::AudioFile(impl.engine, original));
+    waitUntilClosed(*playback, original);
+    REQUIRE(original.deleteFile());
+    impl.edit->getTransport().ensureContextAllocated(true);
+
+    REQUIRE_FALSE(playback->play());
     h.saver->update();
 
     CHECK(playback->missingMedia() == std::optional<std::vector<Id>>{{aurora.media}});
