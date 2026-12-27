@@ -1,5 +1,7 @@
 #include "Agents.h"
 
+#include "ModelChoices.h"
+
 #include <algorithm>
 #include <optional>
 #include <utility>
@@ -54,6 +56,8 @@ std::optional<Problem::Code> causeOf(Code code)
         return Problem::Code::BridgeNotOpened;
     case Code::BridgeMissing:
         return Problem::Code::BridgeMissing;
+    case Code::ModelRefused:
+        return Problem::Code::ModelRefused;
     case Code::AgentError:
         return Problem::Code::AgentError;
     case Code::Unknown:
@@ -119,6 +123,9 @@ bool needsPerson(Code code)
 
 Problem failureOf(const agent::Error &error, bool otherIsReady)
 {
+    // Another model may work, and so may the same one later.
+    if (error.code == Code::ModelRefused)
+        return problemOf(error, {Action::ChooseModel, Action::SendAgain});
     std::vector<Action> actions;
     if (needsPerson(error.code))
         actions.push_back(Action::CheckAgents);
@@ -137,15 +144,29 @@ void Agents::check(agent::AgentLink &link)
 {
     check_ = std::make_shared<Check>();
     for (auto &status : agents_)
-        status = {status.agent};
+        // The models stay until the next list, so that a check alone hides no choice.
+        status = {.agent = status.agent, .models = std::move(status.models)};
     for (const auto agent : {Agent::Claude, Agent::Codex})
-        link.status(kindOf(agent), [this, agent, asked = std::weak_ptr(check_)](const agent::AgentStatus &answer) {
-            if (asked.expired())
-                return;
-            auto problem = problemOf(agent, answer);
-            const bool ready = !problem;
-            find(agent) = {agent, ready, std::move(problem)};
-        });
+        link.status(kindOf(agent),
+                    [this, &link, agent, asked = std::weak_ptr(check_)](const agent::AgentStatus &answer) {
+                        if (asked.expired())
+                            return;
+                        auto problem = problemOf(agent, answer);
+                        const bool ready = !problem;
+                        auto &status = find(agent);
+                        status.ready = ready;
+                        status.problem = std::move(problem);
+                        if (!ready)
+                        {
+                            status.models.clear();
+                            return;
+                        }
+                        // Nobody waits for this one: the requests already go.
+                        link.models(kindOf(agent), [this, agent, asked](const std::vector<agent::Model> &models) {
+                            if (!asked.expired())
+                                find(agent).models = modelsOf(models);
+                        });
+                    });
 }
 
 void Agents::lost(Agent agent, const agent::Error &error)

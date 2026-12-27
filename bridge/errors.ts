@@ -83,6 +83,14 @@ export function noConversationError(): AgentError {
   }
 }
 
+export function modelNotChangedError(): AgentError {
+  return {
+    code: 'model_refused',
+    message: 'O Claude Code não conseguiu trocar de modelo.',
+    hint: 'Envie o pedido de novo. Se continuar, volte ao modelo padrão.',
+  }
+}
+
 export function bridgeRequestFailedError(): AgentError {
   return {
     code: 'agent_error',
@@ -154,6 +162,10 @@ function sharedTexts(program: string, service: string) {
     conversation_too_long: {
       message: `Esta conversa ficou longa demais para o ${service}.`,
       hint: 'Comece uma conversa nova. O seu projeto continua como está.',
+    },
+    model_refused: {
+      message: `A sua conta do ${service} não pode usar este modelo agora.`,
+      hint: 'Escolha outro modelo ou volte ao padrão e envie o pedido de novo.',
     },
     agent_error: {
       message: `O ${program} parou por um motivo que o deejAi não reconheceu.`,

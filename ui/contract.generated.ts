@@ -917,6 +917,20 @@ export type ChatChooseAgent = {
   agent: ChatAgentKind
 }
 
+/** How much the AI thinks before it answers, from the least to the most. */
+export type ChatEffort = "low" | "medium" | "high" | "xhigh" | "max"
+
+/** Chooses the model and the effort of an agent, from the next request on. Both are chosen together: what is absent goes back to the default. The conversation goes on, unless the agent is another one, and then it is also as `chooseAgent`. Fails when the agent does not offer it, and then nothing changed. */
+export type ChatChooseModel = {
+  kind: "chooseModel"
+  /** The agent. */
+  agent: ChatAgentKind
+  /** Id of the model, as in `models`. Absent for the default of the agent, also when the person picks the one with `isDefault`. */
+  model?: string
+  /** One of the `efforts` of the model. Absent for the default of the model. */
+  effort?: ChatEffort
+}
+
 /** Looks again whether the agents are installed and connected. */
 export type ChatCheckAgents = {
   kind: "checkAgents"
@@ -1004,7 +1018,7 @@ export type ChatNewConversation = {
 }
 
 /** What the person can do in the chat with the AI. */
-export type ChatOperation = ChatChooseAgent | ChatCheckAgents | ChatSetAskFirst | ChatSetLayout | ChatSend | ChatSendAgain | ChatApplyRest | ChatStop | ChatAccept | ChatDecline | ChatUndo | ChatNewConversation
+export type ChatOperation = ChatChooseAgent | ChatChooseModel | ChatCheckAgents | ChatSetAskFirst | ChatSetLayout | ChatSend | ChatSendAgain | ChatApplyRest | ChatStop | ChatAccept | ChatDecline | ChatUndo | ChatNewConversation
 
 /** Does something in the chat and answers with its new state. */
 export type ChatRequest = {
@@ -1834,11 +1848,11 @@ export type RoomStatus = {
   editor?: RoomTransitionEditor
 }
 
-/** What the person can do about a problem. `applyRest` puts in the project only what can still change. `switchAgent` opens the choice of agent. */
-export type ChatProblemAction = "sendAgain" | "applyRest" | "checkAgents" | "switchAgent" | "newConversation"
+/** What the person can do about a problem. `applyRest` puts in the project only what can still change. `switchAgent` opens the choice of agent. `chooseModel` opens the choice of model, which has the default too. */
+export type ChatProblemAction = "sendAgain" | "applyRest" | "checkAgents" | "switchAgent" | "chooseModel" | "newConversation"
 
 /** What caused a problem with an agent or the bridge, from bridge/errors.ts. The screen chooses the right step from this, never from `text`. */
-export type ChatProblemCode = "agent_not_installed" | "agent_not_released" | "agent_outdated" | "agent_not_responding" | "windows_cmd_unsupported" | "windows_shell_missing" | "not_logged_in" | "account_blocked" | "usage_limit_reached" | "out_of_credit" | "no_connection" | "service_unavailable" | "conversation_too_long" | "isolation_rejected" | "isolation_blocked" | "bridge_crashed" | "bridge_not_contained" | "bridge_not_opened" | "bridge_missing" | "agent_error"
+export type ChatProblemCode = "agent_not_installed" | "agent_not_released" | "agent_outdated" | "agent_not_responding" | "windows_cmd_unsupported" | "windows_shell_missing" | "not_logged_in" | "account_blocked" | "usage_limit_reached" | "out_of_credit" | "no_connection" | "service_unavailable" | "conversation_too_long" | "isolation_rejected" | "isolation_blocked" | "bridge_crashed" | "bridge_not_contained" | "bridge_not_opened" | "bridge_missing" | "model_refused" | "agent_error"
 
 /** Operating system of this computer, so the setup guide shows the right commands and Terminal shortcut. */
 export type ChatSystem = "windows" | "linux"
@@ -1865,6 +1879,28 @@ export type ChatWarning = {
   resetsAt?: string
 }
 
+/** A model that an agent offers to the account of the person. */
+export type ChatModel = {
+  /** What the agent calls it. Only for `chooseModel`, never to show. */
+  id: string
+  /** The name to show. It comes from the agent and is plain text. */
+  name: string
+  /** The efforts that it takes, from the least to the most. Empty when it has no levels. */
+  efforts: Array<ChatEffort>
+  /** Whether the agent uses this one when the person chooses none. At most one has it. */
+  isDefault: boolean
+  /** Whether a newer one took its place, for the list to hide it at first. */
+  isOld: boolean
+}
+
+/** The model that the person chose. */
+export type ChatChosenModel = {
+  /** What the agent calls it. */
+  id: string
+  /** The name to show, known even without the list. */
+  name: string
+}
+
 /** An agent, and whether it can be used. */
 export type ChatAgent = {
   /** Which one. */
@@ -1873,6 +1909,14 @@ export type ChatAgent = {
   ready: boolean
   /** Why it cannot be used. Absent when it can, and while it is being checked. */
   problem?: ChatProblem
+  /** The models that it offers, in its own order. Absent while the app does not know them, and then there is only the default to choose. */
+  models?: Array<ChatModel>
+  /** The model of the next request. Absent for the default of the agent. */
+  model?: ChatChosenModel
+  /** The effort of the next request. Absent for the default of the model. */
+  effort?: ChatEffort
+  /** Why `model` can no longer be used. Nothing can be sent to this agent until the person chooses another or the default. */
+  modelProblem?: ChatProblem
 }
 
 /** One line of what a request changes. */

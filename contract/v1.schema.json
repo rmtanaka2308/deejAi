@@ -1297,6 +1297,19 @@
       "required": ["kind", "agent"],
       "additionalProperties": false
     },
+    "ChatEffort": { "type": "string", "enum": ["low", "medium", "high", "xhigh", "max"], "description": "How much the AI thinks before it answers, from the least to the most." },
+    "ChatChooseModel": {
+      "type": "object",
+      "description": "Chooses the model and the effort of an agent, from the next request on. Both are chosen together: what is absent goes back to the default. The conversation goes on, unless the agent is another one, and then it is also as `chooseAgent`. Fails when the agent does not offer it, and then nothing changed.",
+      "properties": {
+        "kind": { "const": "chooseModel" },
+        "agent": { "$ref": "#/$defs/ChatAgentKind", "description": "The agent." },
+        "model": { "type": "string", "description": "Id of the model, as in `models`. Absent for the default of the agent, also when the person picks the one with `isDefault`." },
+        "effort": { "$ref": "#/$defs/ChatEffort", "description": "One of the `efforts` of the model. Absent for the default of the model." }
+      },
+      "required": ["kind", "agent"],
+      "additionalProperties": false
+    },
     "ChatCheckAgents": {
       "type": "object",
       "description": "Looks again whether the agents are installed and connected.",
@@ -1425,6 +1438,7 @@
       "description": "What the person can do in the chat with the AI.",
       "oneOf": [
         { "$ref": "#/$defs/ChatChooseAgent" },
+        { "$ref": "#/$defs/ChatChooseModel" },
         { "$ref": "#/$defs/ChatCheckAgents" },
         { "$ref": "#/$defs/ChatSetAskFirst" },
         { "$ref": "#/$defs/ChatSetLayout" },
@@ -2503,7 +2517,7 @@
       "required": ["revision", "blocked", "queue", "notices"],
       "additionalProperties": false
     },
-    "ChatProblemAction": { "type": "string", "enum": ["sendAgain", "applyRest", "checkAgents", "switchAgent", "newConversation"], "description": "What the person can do about a problem. `applyRest` puts in the project only what can still change. `switchAgent` opens the choice of agent." },
+    "ChatProblemAction": { "type": "string", "enum": ["sendAgain", "applyRest", "checkAgents", "switchAgent", "chooseModel", "newConversation"], "description": "What the person can do about a problem. `applyRest` puts in the project only what can still change. `switchAgent` opens the choice of agent. `chooseModel` opens the choice of model, which has the default too." },
     "ChatProblemCode": {
       "type": "string",
       "enum": [
@@ -2526,6 +2540,7 @@
         "bridge_not_contained",
         "bridge_not_opened",
         "bridge_missing",
+        "model_refused",
         "agent_error"
       ],
       "description": "What caused a problem with an agent or the bridge, from bridge/errors.ts. The screen chooses the right step from this, never from `text`."
@@ -2562,13 +2577,48 @@
       "required": ["text"],
       "additionalProperties": false
     },
+    "ChatModel": {
+      "type": "object",
+      "description": "A model that an agent offers to the account of the person.",
+      "properties": {
+        "id": { "type": "string", "description": "What the agent calls it. Only for `chooseModel`, never to show." },
+        "name": { "type": "string", "description": "The name to show. It comes from the agent and is plain text." },
+        "efforts": {
+          "type": "array",
+          "description": "The efforts that it takes, from the least to the most. Empty when it has no levels.",
+          "items": { "$ref": "#/$defs/ChatEffort" }
+        },
+        "isDefault": { "type": "boolean", "description": "Whether the agent uses this one when the person chooses none. At most one has it." },
+        "isOld": { "type": "boolean", "description": "Whether a newer one took its place, for the list to hide it at first." }
+      },
+      "required": ["id", "name", "efforts", "isDefault", "isOld"],
+      "additionalProperties": false
+    },
+    "ChatChosenModel": {
+      "type": "object",
+      "description": "The model that the person chose.",
+      "properties": {
+        "id": { "type": "string", "description": "What the agent calls it." },
+        "name": { "type": "string", "description": "The name to show, known even without the list." }
+      },
+      "required": ["id", "name"],
+      "additionalProperties": false
+    },
     "ChatAgent": {
       "type": "object",
       "description": "An agent, and whether it can be used.",
       "properties": {
         "agent": { "$ref": "#/$defs/ChatAgentKind", "description": "Which one." },
         "ready": { "type": "boolean", "description": "Whether it is installed and connected to the account of the person." },
-        "problem": { "$ref": "#/$defs/ChatProblem", "description": "Why it cannot be used. Absent when it can, and while it is being checked." }
+        "problem": { "$ref": "#/$defs/ChatProblem", "description": "Why it cannot be used. Absent when it can, and while it is being checked." },
+        "models": {
+          "type": "array",
+          "description": "The models that it offers, in its own order. Absent while the app does not know them, and then there is only the default to choose.",
+          "items": { "$ref": "#/$defs/ChatModel" }
+        },
+        "model": { "$ref": "#/$defs/ChatChosenModel", "description": "The model of the next request. Absent for the default of the agent." },
+        "effort": { "$ref": "#/$defs/ChatEffort", "description": "The effort of the next request. Absent for the default of the model." },
+        "modelProblem": { "$ref": "#/$defs/ChatProblem", "description": "Why `model` can no longer be used. Nothing can be sent to this agent until the person chooses another or the default." }
       },
       "required": ["agent", "ready"],
       "additionalProperties": false

@@ -29,6 +29,8 @@ struct Problem
         ApplyRest,
         CheckAgents,
         SwitchAgent,
+        // Opens the choice of model, which has the default too.
+        ChooseModel,
         NewConversation,
     };
     // What caused a problem with an agent or the bridge, from bridge/errors.ts.
@@ -53,6 +55,7 @@ struct Problem
         BridgeNotContained,
         BridgeNotOpened,
         BridgeMissing,
+        ModelRefused,
         AgentError,
     };
     std::string text;
@@ -80,12 +83,49 @@ struct Warning
     bool operator==(const Warning &) const = default;
 };
 
+// How much the AI thinks before it answers, from the least to the most.
+enum class Effort
+{
+    Low,
+    Medium,
+    High,
+    VeryHigh,
+    Max,
+};
+
+// One that an agent offers to the account of the person. The name comes from the agent.
+struct Model
+{
+    std::string id, name;
+    // From the least to the most. Empty when it has no levels.
+    std::vector<Effort> efforts{};
+    // The agent uses it when the person chooses none. At most one has it.
+    bool isDefault = false;
+    // A newer one took its place.
+    bool isOld = false;
+    bool operator==(const Model &) const = default;
+};
+
+// The name is kept too, because the list may be missing.
+struct ChosenModel
+{
+    std::string id, name;
+    bool operator==(const ChosenModel &) const = default;
+};
+
 struct AgentStatus
 {
     Agent agent = Agent::Claude;
     // Installed and connected to the account of the person. Without it and without a problem, it is being checked.
     bool ready = false;
     std::optional<Problem> problem{};
+    // Empty while the app does not know them, and then there is only the default to choose.
+    std::vector<Model> models{};
+    // Of the next request. Absent for the default of the agent, and of the model.
+    std::optional<ChosenModel> model{};
+    std::optional<Effort> effort{};
+    // Why `model` can no longer be used. It blocks the requests to this agent until the person chooses again.
+    std::optional<Problem> modelProblem{};
     bool operator==(const AgentStatus &) const = default;
 };
 
@@ -208,7 +248,8 @@ struct State
 // never waits for any of it. Message thread only.
 //
 // The page cannot see these, so whoever implements it makes sure that:
-// - the chosen agent and `askFirst` are still there the next time that the app opens, and the conversation is not;
+// - the chosen agent, the model and the effort of each one and `askFirst` are still there the next time that the app
+// opens, and the conversation is not;
 // - undoing or doing again from the top of the screen also takes the request from Done to Undone and back.
 class Control
 {
@@ -218,7 +259,12 @@ class Control
 
     // Starts a new conversation, because an agent does not know what was said to the other.
     virtual std::optional<CommandError> chooseAgent(Agent agent) = 0;
-    // Looks again whether the agents are installed and connected.
+    // Counts from the next request on, and never for the one in progress. The conversation goes on, unless the agent is
+    // another one, and then it is also a chooseAgent(). What is absent goes back to the default. Fails when the agent
+    // does not offer it.
+    virtual std::optional<CommandError> chooseModel(Agent agent, const std::optional<std::string> &model,
+                                                    std::optional<Effort> effort) = 0;
+    // Looks again whether the agents are installed and connected, and which models they offer.
     virtual void checkAgents() = 0;
     // Counts from the next request on.
     virtual void setAskFirst(bool on) = 0;

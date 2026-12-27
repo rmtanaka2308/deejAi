@@ -39,6 +39,12 @@ struct FakeChat final : chat::Control
     {
         return called(agent == chat::Agent::Claude ? "choose claude" : "choose codex");
     }
+    std::optional<CommandError> chooseModel(chat::Agent agent, const std::optional<std::string> &model,
+                                            std::optional<chat::Effort> effort) override
+    {
+        return called(std::string("model ") + (agent == chat::Agent::Claude ? "claude " : "codex ") +
+                      model.value_or("default") + (effort ? " " + std::to_string(int(*effort)) : ""));
+    }
     void checkAgents() override
     {
         called("check");
@@ -225,6 +231,33 @@ TEST_CASE("The page tells every state of a request and what to do about each pro
         R"({"actions":["sendAgain","checkAgents","switchAgent","newConversation"],"resetsAt":"2026-12-24T21:30:00Z","text":"Não deu."})");
 }
 
+TEST_CASE("The page gets the models of each agent, the chosen one and why it no longer works", "[chat]")
+{
+    // The first agent is the one shown in contract/README.md.
+    const std::string expected =
+        R"([{"agent":"claude","effort":"high","model":{"id":"sonnet","name":"Sonnet 5.6"},"models":[)"
+        R"({"efforts":["low","medium","high","xhigh","max"],"id":"opus","isDefault":true,"isOld":false,"name":"Opus 5.6"},)"
+        R"({"efforts":["low","medium","high","xhigh","max"],"id":"sonnet","isDefault":false,"isOld":false,"name":"Sonnet 5.6"},)"
+        R"({"efforts":[],"id":"claude-haiku-4-5-20251001","isDefault":false,"isOld":true,"name":"Haiku 4.5"}],"ready":true},)"
+        R"({"agent":"codex","model":{"id":"gpt-5","name":"GPT-5"},)"
+        R"("modelProblem":{"actions":["chooseModel"],"text":"O modelo GPT-5 não está mais disponível."},"ready":true}])";
+    using enum chat::Effort;
+    const std::vector all{Low, Medium, High, VeryHigh, Max};
+    chat::AgentStatus claude{chat::Agent::Claude, true}, codex{chat::Agent::Codex, true};
+    claude.models = {{"opus", "Opus 5.6", all, true, false},
+                     {"sonnet", "Sonnet 5.6", all, false, false},
+                     {"claude-haiku-4-5-20251001", "Haiku 4.5", {}, false, true}};
+    claude.model = {"sonnet", "Sonnet 5.6"};
+    claude.effort = High;
+    codex.model = {"gpt-5", "GPT-5"};
+    codex.modelProblem = chat::Problem{"O modelo GPT-5 não está mais disponível.", {}, {}, {Action::ChooseModel}};
+    FakeChat fake;
+    fake.current.agents = {claude, codex};
+    Session session(&fake);
+    CHECK(encode(session.hear().second["agents"]) == expected);
+    CHECK(encode(session.read()["agents"]) == expected);
+}
+
 TEST_CASE("The text of the AI arrives in pieces, without the conversation again", "[chat]")
 {
     FakeChat fake;
@@ -300,6 +333,9 @@ TEST_CASE("Each request reaches the chat once and brings the new state, or the r
          "send [Troca ] song s3=Pulso [ e\nalonga ] transition s1>s2=Maré → Lume"},
         {R"({"kind":"sendAgain","turnId":"t"})", "again t"},
         {R"({"kind":"applyRest","turnId":"t"})", "rest t"},
+        {R"({"kind":"chooseModel","agent":"claude","model":"sonnet","effort":"xhigh"})", "model claude sonnet 3"},
+        {R"({"kind":"chooseModel","agent":"codex","model":"gpt-6.1-sol"})", "model codex gpt-6.1-sol"},
+        {R"({"kind":"chooseModel","agent":"claude"})", "model claude default"},
         {R"({"kind":"stop","turnId":"t"})", "stop t"},
         {R"({"kind":"accept","proposalId":"p"})", "accept p"},
         {R"({"kind":"decline","turnId":"t"})", "decline t"},
@@ -324,9 +360,12 @@ TEST_CASE("Each request reaches the chat once and brings the new state, or the r
 
     // Without a good id, the rest of a request never reaches the chat.
     fake.calls.clear();
-    for (const auto &[action, code] : {std::pair{R"({"kind":"applyRest"})", "MissingField"},
-                                       std::pair{R"({"kind":"applyRest","turnId":7})", "WrongType"},
-                                       std::pair{R"({"kind":"applyRest","turnId":"t","rest":[]})", "UnknownField"}})
+    for (const auto &[action, code] :
+         {std::pair{R"({"kind":"applyRest"})", "MissingField"},
+          std::pair{R"({"kind":"applyRest","turnId":7})", "WrongType"},
+          std::pair{R"({"kind":"applyRest","turnId":"t","rest":[]})", "UnknownField"},
+          std::pair{R"({"kind":"chooseModel","model":"sonnet"})", "MissingField"},
+          std::pair{R"({"kind":"chooseModel","agent":"claude","effort":"ultra"})", "InvalidValue"}})
     {
         INFO(action);
         const auto answer = session.ask(request(action));
@@ -542,6 +581,7 @@ TEST_CASE("A problem carries its cause code and the chat carries the system, wit
         {Code::BridgeNotContained, "bridge_not_contained"},
         {Code::BridgeNotOpened, "bridge_not_opened"},
         {Code::BridgeMissing, "bridge_missing"},
+        {Code::ModelRefused, "model_refused"},
         {Code::AgentError, "agent_error"},
     };
     for (const auto &[code, name] : codes)

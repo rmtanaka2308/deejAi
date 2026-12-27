@@ -84,9 +84,9 @@ class AiRequest
     AiRequest(const AiRequest &) = delete;
     AiRequest &operator=(const AiRequest &) = delete;
 
-    // `label` names the undo step. An error means that nothing happened, as when there already is a request
-    // or a stopFailure().
-    std::optional<CommandError> start(std::string label, std::string text);
+    // `label` names the undo step, and `choice` is for this request only. An error means that nothing happened, as when
+    // there already is a request or a stopFailure().
+    std::optional<CommandError> start(std::string label, std::string text, agent::ModelChoice choice = {});
     // Only while Proposed.
     std::optional<CommandError> accept();
     // Drops the request, unless it already entered the project. False without one.

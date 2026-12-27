@@ -2,6 +2,7 @@
 #include "Json.h"
 #include "Snapshot.h"
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstdint>
 #include <juce_core/juce_core.h>
@@ -808,6 +809,8 @@ const char *problemAction(chat::Problem::Action action)
         return "checkAgents";
     case Action::SwitchAgent:
         return "switchAgent";
+    case Action::ChooseModel:
+        return "chooseModel";
     case Action::NewConversation:
         return "newConversation";
     }
@@ -856,6 +859,8 @@ const char *problemCode(chat::Problem::Code code)
         return "bridge_not_opened";
     case Code::BridgeMissing:
         return "bridge_missing";
+    case Code::ModelRefused:
+        return "model_refused";
     case Code::AgentError:
         return "agent_error";
     }
@@ -871,6 +876,27 @@ const char *systemName(chat::System system)
         return "linux";
     }
     throw std::logic_error("Unmapped operating system");
+}
+constexpr std::array<std::pair<const char *, chat::Effort>, 5> efforts{{
+    {"low", chat::Effort::Low},
+    {"medium", chat::Effort::Medium},
+    {"high", chat::Effort::High},
+    {"xhigh", chat::Effort::VeryHigh},
+    {"max", chat::Effort::Max},
+}};
+const char *effortName(chat::Effort effort)
+{
+    for (const auto &[name, known] : efforts)
+        if (known == effort)
+            return name;
+    throw std::logic_error("Unmapped effort");
+}
+chat::Effort effortOf(const std::string &name)
+{
+    for (const auto &[known, effort] : efforts)
+        if (name == known)
+            return effort;
+    throw std::logic_error("Missing effort");
 }
 const char *turnState(chat::Turn::State state)
 {
@@ -983,6 +1009,37 @@ Json encodeTurn(const chat::Turn &turn)
         result.emplace("problem", encodeProblem(*turn.problem));
     return result;
 }
+Json encodeModel(const chat::Model &model)
+{
+    Array names;
+    for (const auto effort : model.efforts)
+        names.push_back(effortName(effort));
+    return Object{{"id", model.id},
+                  {"name", model.name},
+                  {"efforts", std::move(names)},
+                  {"isDefault", model.isDefault},
+                  {"isOld", model.isOld}};
+}
+Json encodeAgent(const chat::AgentStatus &status)
+{
+    Object agent{{"agent", agentName(status.agent)}, {"ready", status.ready}};
+    if (status.problem)
+        agent.emplace("problem", encodeProblem(*status.problem));
+    if (!status.models.empty())
+    {
+        Array models;
+        for (const auto &model : status.models)
+            models.push_back(encodeModel(model));
+        agent.emplace("models", std::move(models));
+    }
+    if (status.model)
+        agent.emplace("model", Object{{"id", status.model->id}, {"name", status.model->name}});
+    if (status.effort)
+        agent.emplace("effort", effortName(*status.effort));
+    if (status.modelProblem)
+        agent.emplace("modelProblem", encodeProblem(*status.modelProblem));
+    return agent;
+}
 Json encodeLayout(const ChatLayout &layout)
 {
     Object result{{"place", layout.beside ? "side" : "bottom"}};
@@ -1004,12 +1061,7 @@ Json chatObject(const BridgeServices &services)
     const auto &[state, revision] = services.chatSent;
     Array agents, turns;
     for (const auto &status : state.agents)
-    {
-        Object agent{{"agent", agentName(status.agent)}, {"ready", status.ready}};
-        if (status.problem)
-            agent.emplace("problem", encodeProblem(*status.problem));
-        agents.push_back(std::move(agent));
-    }
+        agents.push_back(encodeAgent(status));
     for (const auto &turn : state.turns)
         turns.push_back(encodeTurn(turn));
     Object result{{"revision", revision},
@@ -1058,8 +1110,12 @@ std::optional<std::string> newText(const chat::State &sent, const chat::State &n
 std::optional<CommandError> actOnChat(chat::Control &chat, const Json &action)
 {
     const auto &kind = action["kind"].str();
+    const auto agent = [&] { return action["agent"].str() == "claude" ? chat::Agent::Claude : chat::Agent::Codex; };
     if (kind == "chooseAgent")
-        return chat.chooseAgent(action["agent"].str() == "claude" ? chat::Agent::Claude : chat::Agent::Codex);
+        return chat.chooseAgent(agent());
+    if (kind == "chooseModel")
+        return chat.chooseModel(agent(), action.has("model") ? std::optional(action["model"].str()) : std::nullopt,
+                                action.has("effort") ? std::optional(effortOf(action["effort"].str())) : std::nullopt);
     if (kind == "send")
     {
         std::vector<chat::Piece> request;

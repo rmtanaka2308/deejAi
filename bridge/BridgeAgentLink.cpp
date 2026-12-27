@@ -20,7 +20,7 @@ constexpr int kTickMs = 50;
 // the answer may already be waiting to be read.
 constexpr int kLongestTickMs = 5 * kTickMs;
 
-constexpr std::array<std::pair<const char *, ErrorCode>, 20> kErrorCodes{{
+constexpr std::array<std::pair<const char *, ErrorCode>, 21> kErrorCodes{{
     {"agent_not_installed", ErrorCode::AgentNotInstalled},
     {"agent_not_released", ErrorCode::AgentNotReleased},
     {"agent_outdated", ErrorCode::AgentOutdated},
@@ -34,6 +34,7 @@ constexpr std::array<std::pair<const char *, ErrorCode>, 20> kErrorCodes{{
     {"no_connection", ErrorCode::NoConnection},
     {"service_unavailable", ErrorCode::ServiceUnavailable},
     {"conversation_too_long", ErrorCode::ConversationTooLong},
+    {"model_refused", ErrorCode::ModelRefused},
     {"isolation_rejected", ErrorCode::IsolationRejected},
     {"isolation_blocked", ErrorCode::IsolationBlocked},
     {"bridge_crashed", ErrorCode::BridgeCrashed},
@@ -41,6 +42,14 @@ constexpr std::array<std::pair<const char *, ErrorCode>, 20> kErrorCodes{{
     {"bridge_not_opened", ErrorCode::BridgeNotOpened},
     {"bridge_missing", ErrorCode::BridgeMissing},
     {"agent_error", ErrorCode::AgentError},
+}};
+
+constexpr std::array<std::pair<const char *, Effort>, 5> kEfforts{{
+    {"low", Effort::Low},
+    {"medium", Effort::Medium},
+    {"high", Effort::High},
+    {"xhigh", Effort::VeryHigh},
+    {"max", Effort::Max},
 }};
 
 juce::String toJuce(const std::string &text)
@@ -63,6 +72,28 @@ ErrorCode codeOf(const std::string &name)
 Error errorOf(const juce::var &error)
 {
     return {codeOf(textOf(error["code"])), textOf(error["message"]), textOf(error["hint"]), textOf(error["resetsAt"])};
+}
+
+// Nothing for what is not a list.
+std::vector<Model> modelsOf(const juce::var &list)
+{
+    std::vector<Model> models;
+    const auto *entries = list.getArray();
+    if (entries == nullptr)
+        return models;
+    for (const auto &entry : *entries)
+    {
+        Model model{textOf(entry["id"]), textOf(entry["name"])};
+        if (model.id.empty() || model.name.empty())
+            continue;
+        for (const auto &[name, effort] : kEfforts)
+            if (const auto *names = entry["efforts"].getArray(); names != nullptr && names->contains(name))
+                model.efforts.push_back(effort);
+        model.isDefault = static_cast<bool>(entry["isDefault"]);
+        model.isOld = static_cast<bool>(entry["isOld"]);
+        models.push_back(std::move(model));
+    }
+    return models;
 }
 
 Error noConversation()
@@ -150,6 +181,7 @@ struct BridgeAgentLink::Impl final : private juce::Timer
     enum class Op
     {
         status,
+        models,
         start,
         prompt,
         interrupt,
@@ -220,6 +252,16 @@ struct BridgeAgentLink::Impl final : private juce::Timer
                  }
                  if (done)
                      done(status);
+             });
+    }
+
+    void models(AgentKind kind, ModelsDone done)
+    {
+        openBridge();
+        send(Op::models, "models", agentFields(kind), config.timeouts.modelsMs,
+             [done = std::move(done)](const juce::var &line, const std::optional<Error> &error) {
+                 if (done)
+                     done(error.has_value() ? std::vector<Model>{} : modelsOf(line["models"]));
              });
     }
 
@@ -587,15 +629,26 @@ void BridgeAgentLink::status(AgentKind kind, StatusDone done)
     impl_->status(kind, std::move(done));
 }
 
+void BridgeAgentLink::models(AgentKind kind, ModelsDone done)
+{
+    impl_->models(kind, std::move(done));
+}
+
 void BridgeAgentLink::start(AgentKind kind, const McpTarget &target, Done done)
 {
     impl_->start({kind, target, std::move(done)});
 }
 
-void BridgeAgentLink::prompt(const std::string &text, Done done)
+void BridgeAgentLink::prompt(const std::string &text, const ModelChoice &choice, Done done)
 {
     juce::DynamicObject::Ptr fields = new juce::DynamicObject();
     fields->setProperty("text", toJuce(text));
+    if (!choice.model.empty())
+        fields->setProperty("model", toJuce(choice.model));
+    if (choice.effort)
+        fields->setProperty("effort", std::ranges::find(kEfforts, *choice.effort, [](const auto &known) {
+                                          return known.second;
+                                      })->first);
     impl_->sendToConversation(Impl::Op::prompt, "prompt", std::move(fields), impl_->config.timeouts.promptMs,
                               std::move(done));
 }
