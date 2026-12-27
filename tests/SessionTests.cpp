@@ -11,11 +11,13 @@
 #include "PathUtils.h"
 #include "PlatformFile.h"
 #include "PlaybackSession.h"
+#include "ProcessAlive.h"
 #include "ProjectAnalyses.h"
 #include "ProjectSaver.h"
 #include "ProjectStems.h"
 #include "ProjectStretches.h"
 #include "Room.h"
+#include "SeparatorProgram.h"
 #include "Sha256.h"
 #include "TestDevice.h"
 #include "TestMusic.h"
@@ -27,6 +29,7 @@
 #include <catch2/generators/catch_generators.hpp>
 #include <chrono>
 #include <cmath>
+#include <fstream>
 #include <juce_audio_formats/juce_audio_formats.h>
 #include <map>
 #include <numbers>
@@ -141,8 +144,8 @@ struct Session
     std::unique_ptr<media::ProjectAnalyses> analyses;
     std::unique_ptr<media::ProjectStretches> stretches;
     juce::TimedCallback stretchClock{[this] { stretches->update(playback->status().sample); }};
-    // Missing, like in the app before F3B-06c.
-    std::shared_ptr<media::test::CopySeparator> separator;
+    // Missing in the tests that do not separate songs.
+    std::shared_ptr<media::StemSeparator> separator;
     std::unique_ptr<media::ProjectStems> stems;
     std::unique_ptr<room::Room> room;
     // Whether the next Sala changes songs on the beat, like the one of the app.
@@ -3331,9 +3334,15 @@ namespace
 {
 struct Separating : Session
 {
+    const std::shared_ptr<media::test::CopySeparator> separator = std::make_shared<media::test::CopySeparator>();
+
     Separating()
     {
-        separator = std::make_shared<media::test::CopySeparator>();
+        useSeparator(separator);
+    }
+    void useSeparator(std::shared_ptr<media::StemSeparator> chosen)
+    {
+        Session::separator = std::move(chosen);
         startStems();
     }
     static Object request(const Id &media)
@@ -3459,6 +3468,48 @@ TEST_CASE("Without a separator the page hears at once that a song cannot be sepa
           "A separação de voz e instrumentos ainda não está disponível neste computador.");
     CHECK(session.jobs->list().size() == jobs);
     CHECK_FALSE(session.child("project/stems").exists());
+}
+
+TEST_CASE("The program that separates ends at once when the project changes or the app closes", "[stems]")
+{
+    Separating session;
+    const auto model = toPath(session.child("model"));
+    fs::create_directories(model);
+    std::ofstream(model / "weights.th") << "weights";
+    // The false one of media/tests, in a process of its own like the real one.
+    session.useSeparator(std::make_shared<media::SeparatorProgram>(media::detail::utf8ToPath(DEEJAI_FALSE_SEPARATOR),
+                                                                   model / "weights.th"));
+    const auto ready = session.import("a.wav", levelA, rate), other = session.import("b.wav", levelB, rate);
+    session.finishJobs();
+    REQUIRE(session.waitEnd(session.separate(ready))["state"].str() == "done");
+
+    // From here on it hears nobody, and would take a minute.
+    std::ofstream(model / "behaviour.txt") << "stubborn";
+    const auto separateOther = [&] {
+        fs::remove(model / "pid.txt");
+        session.separate(other);
+        long pid = 0;
+        REQUIRE(waitUntil([&] {
+            session.jobs->pump();
+            return static_cast<bool>(std::ifstream(model / "pid.txt") >> pid);
+        }));
+        REQUIRE(media::test::isAlive(pid));
+        return pid;
+    };
+    const auto endsAtOnce = [](long pid, const std::function<void()> &action) {
+        const auto before = std::chrono::steady_clock::now();
+        action();
+        // The limit has room for a busy computer.
+        CHECK(std::chrono::steady_clock::now() - before < std::chrono::seconds(5));
+        CHECK_FALSE(media::test::isAlive(pid));
+    };
+    // The next project does not know that a separation of the one before is still ending, so even a song that is ready
+    // waits for it.
+    endsAtOnce(separateOther(), [&] {
+        session.startStems();
+        CHECK(session.waitEnd(session.separate(ready))["state"].str() == "done");
+    });
+    endsAtOnce(separateOther(), [&] { session.close(); });
 }
 
 TEST_CASE("The Sala plays on, without a gap or a click, while a song is separated", "[stems]")

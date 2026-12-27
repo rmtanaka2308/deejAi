@@ -5,6 +5,7 @@
 #include "ImportJob.h"
 #include "PathUtils.h"
 #include "PlatformFile.h"
+#include "SeparatorProgram.h"
 #include "ThreadPriority.h"
 #include "Version.h"
 #include <algorithm>
@@ -44,6 +45,26 @@ class Window final : public juce::DocumentWindow
   private:
     const std::function<void()> closePressed;
 };
+
+std::filesystem::path toPath(const juce::File &file)
+{
+    return media::detail::utf8ToPath(file.getFullPathName().toStdString());
+}
+
+juce::File besideProgram(const char *name)
+{
+    return juce::File::getSpecialLocation(juce::File::hostApplicationPath).getSiblingFile(name);
+}
+
+// For what is large and only of this computer. On Windows, it never roams to another one (#236).
+juce::File localFolder()
+{
+#if JUCE_WINDOWS
+    return juce::File::getSpecialLocation(juce::File::windowsLocalAppData).getChildFile("deejAi");
+#else
+    return juce::File::getSpecialLocation(juce::File::userApplicationDataDirectory).getChildFile("deejAi");
+#endif
+}
 } // namespace
 
 AppBrowser::AppBrowser(const Browser::Options &options, ProjectSession &project, BridgeServices &offered)
@@ -298,10 +319,7 @@ void App::shutdown()
 
 std::filesystem::path App::beatModelPath()
 {
-    return media::detail::utf8ToPath(juce::File::getSpecialLocation(juce::File::hostApplicationPath)
-                                         .getSiblingFile("models/beat_this_final0.onnx")
-                                         .getFullPathName()
-                                         .toStdString());
+    return toPath(besideProgram("models/beat_this_final0.onnx"));
 }
 
 std::unique_ptr<ProjectSession> App::createSession()
@@ -409,7 +427,18 @@ void App::publishRoom(AppBrowser &target)
 
 std::shared_ptr<media::StemSeparator> App::createStemSeparator()
 {
-    return nullptr;
+#if JUCE_WINDOWS
+    constexpr auto program = "deejai_separator.exe";
+#else
+    constexpr auto program = "deejai_separator";
+#endif
+    return std::make_shared<media::SeparatorProgram>(toPath(besideProgram(program)),
+                                                     stemModelFolder() / "955717e8-8726e21a.th");
+}
+
+std::filesystem::path App::stemModelFolder() const
+{
+    return toPath(localFolder().getChildFile("models"));
 }
 
 JobManager::Preparation App::prepareSelfTestJob(const SelfTestJob &)
@@ -418,25 +447,18 @@ JobManager::Preparation App::prepareSelfTestJob(const SelfTestJob &)
 }
 
 // Each untitled project owns a private directory. The next one deletes it, or the next time the app opens
-// (SessionFolder). On Windows it lives in LocalAppData so it never roams across machines (#236).
+// (SessionFolder).
 std::filesystem::path App::projectDirectory() const
 {
-#if JUCE_WINDOWS
-    const auto base = juce::File::getSpecialLocation(juce::File::windowsLocalAppData);
-#else
-    const auto base = juce::File::getSpecialLocation(juce::File::userApplicationDataDirectory);
-#endif
-    const auto root =
-        base.getChildFile("deejAi/Projects").getChildFile(juce::String::fromUTF8(bus().snapshot().id.c_str()));
-    return media::detail::utf8ToPath(root.getFullPathName().toStdString());
+    return toPath(
+        localFolder().getChildFile("Projects").getChildFile(juce::String::fromUTF8(bus().snapshot().id.c_str())));
 }
 
 std::filesystem::path App::legacyProjectsRoot() const
 {
 #if JUCE_WINDOWS
-    const auto root =
-        juce::File::getSpecialLocation(juce::File::userApplicationDataDirectory).getChildFile("deejAi/Projects");
-    return media::detail::utf8ToPath(root.getFullPathName().toStdString());
+    return toPath(
+        juce::File::getSpecialLocation(juce::File::userApplicationDataDirectory).getChildFile("deejAi/Projects"));
 #else
     return {};
 #endif
@@ -496,7 +518,7 @@ void App::chooseFolder(const char *title, const juce::File &start, const char *f
         if (folder == juce::File{})
             done(std::nullopt);
         else
-            done(media::detail::utf8ToPath(folder.getFullPathName().toStdString()));
+            done(toPath(folder));
     });
 }
 
