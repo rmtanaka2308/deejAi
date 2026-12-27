@@ -398,6 +398,11 @@ void App::publishRoom(AppBrowser &target)
     target.publishRoom();
 }
 
+std::shared_ptr<media::StemSeparator> App::createStemSeparator()
+{
+    return nullptr;
+}
+
 JobManager::Preparation App::prepareSelfTestJob(const SelfTestJob &)
 {
     return JobError{ErrorCode::JobUnavailable, "job.kind", "Only for the self-test"};

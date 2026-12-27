@@ -91,6 +91,8 @@ if(BUILD_TESTING)
 
     # The same app, with a page that tests it.
     deejai_add_app(deejai_self_test deejAi-self-test tests/SelfTest.cpp ui_self_test_assets)
+    # The false separator of the session tests.
+    target_include_directories(deejai_self_test PRIVATE "${PROJECT_SOURCE_DIR}/tests")
     # In six parts, because a slow machine could not test the whole screen in time.
     add_test(NAME app.webview COMMAND deejai_self_test --self-test)
     add_test(NAME app.webviewControls COMMAND deejai_self_test --self-test-controls)
@@ -99,9 +101,10 @@ if(BUILD_TESTING)
     add_test(NAME app.webviewEditor COMMAND deejai_self_test --self-test-editor)
     add_test(NAME app.webviewChat COMMAND deejai_self_test --self-test-chat)
     add_test(NAME app.order COMMAND deejai_self_test --self-test-order)
+    add_test(NAME app.stems COMMAND deejai_self_test --self-test-stems)
     # Alone, because they open a real window and other programs would slow its page down.
     set_tests_properties(app.webview app.webviewControls app.webviewPlayer app.webviewChange app.webviewEditor
-        app.webviewChat app.order PROPERTIES TIMEOUT 45 RUN_SERIAL TRUE)
+        app.webviewChat app.order app.stems PROPERTIES TIMEOUT 45 RUN_SERIAL TRUE)
     add_test(NAME app.analysis COMMAND "${NODE}" "${CMAKE_CURRENT_SOURCE_DIR}/tests/analysis.test.mjs"
         "$<TARGET_FILE:deejai_self_test>" "${beat_model}")
     # Runs the beat model, which starts four threads by itself.

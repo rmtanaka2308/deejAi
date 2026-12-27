@@ -4,6 +4,7 @@
 // beat (#70).
 #include "AnalysisCache.h"
 #include "CommandBridge.h"
+#include "CopySeparator.h"
 #include "ImportJob.h"
 #include "Json.h"
 #include "MasterLimiter.h"
@@ -12,6 +13,7 @@
 #include "PlaybackSession.h"
 #include "ProjectAnalyses.h"
 #include "ProjectSaver.h"
+#include "ProjectStems.h"
 #include "ProjectStretches.h"
 #include "Room.h"
 #include "Sha256.h"
@@ -139,6 +141,9 @@ struct Session
     std::unique_ptr<media::ProjectAnalyses> analyses;
     std::unique_ptr<media::ProjectStretches> stretches;
     juce::TimedCallback stretchClock{[this] { stretches->update(playback->status().sample); }};
+    // Missing, like in the app before F3B-06c.
+    std::shared_ptr<media::test::CopySeparator> separator;
+    std::unique_ptr<media::ProjectStems> stems;
     std::unique_ptr<room::Room> room;
     // Whether the next Sala changes songs on the beat, like the one of the app.
     bool followsBeat = false;
@@ -232,6 +237,8 @@ struct Session
                 return analyses->prepare(*analyze);
             if (const auto *stretch = std::get_if<StretchJob>(&request))
                 return stretches->prepare(*stretch);
+            if (const auto *stem = std::get_if<StemJob>(&request))
+                return stems->prepare(*stem);
             const auto directory = project->files().directory();
             auto prepared = media::prepareImportJob(request, current, directory);
             std::optional<media::AudioAnalysis> tune;
@@ -259,6 +266,8 @@ struct Session
                 analyses->jobChanged(status);
             if (stretches)
                 stretches->jobChanged(status);
+            if (stems)
+                stems->jobChanged(status);
             if (room)
                 room->jobChanged(status);
         };
@@ -286,6 +295,7 @@ struct Session
         stretching.projectDirectory = project->files();
         stretching.onChange = [this] { playback->stretchedChanged(); };
         stretches = std::make_unique<media::ProjectStretches>(*jobs, bus(), std::move(stretching));
+        startStems();
         auto manager = std::make_unique<TestManager>();
         REQUIRE(manager->getAvailableDeviceTypes().size() == 1);
         if (!withDevice)
@@ -300,6 +310,13 @@ struct Session
         services.transport = playback.get();
         stretchClock.startTimerHz(4);
     }
+    void startStems()
+    {
+        media::ProjectStems::Options options;
+        options.projectDirectory = project->files();
+        options.separator = separator;
+        stems = std::make_unique<media::ProjectStems>(*jobs, bus(), std::move(options));
+    }
     // The order matters: the engine closes the files, their owner stops the preparations, and the jobs end.
     void stopProject()
     {
@@ -311,6 +328,7 @@ struct Session
         room.reset();
         playback.reset();
         stretches.reset();
+        stems.reset();
         analyses.reset();
     }
     void close()
@@ -3305,3 +3323,192 @@ TEST_CASE("In a mix that was opened again, only what the person changes is put t
     }
 }
 } // namespace
+
+// Separating a song in voice and instruments (RF-21, #481). Only the separator is made up.
+namespace
+{
+struct Separating : Session
+{
+    Separating()
+    {
+        separator = std::make_shared<media::test::CopySeparator>();
+        startStems();
+    }
+    static Object request(const Id &media)
+    {
+        return {{"op", "startJob"}, {"job", Object{{"kind", "separate_stems"}, {"mediaId", media}}}};
+    }
+    Id separate(const Id &media)
+    {
+        return ok(request(media))["jobId"].str();
+    }
+    // As the page reads it, checked against the contract.
+    Json job(const Id &id)
+    {
+        jobs->pump();
+        const auto list = ok(Object{{"op", "listJobs"}});
+        for (const auto &job : list["jobs"].array())
+            if (job["id"].str() == id)
+                return job;
+        FAIL("The page cannot find the job");
+        return {};
+    }
+    void waitHalfway(const Id &id)
+    {
+        REQUIRE(waitUntil([&] {
+            const auto now = job(id);
+            return separator->running && now.has("progress") && now["progress"].number() > 0;
+        }));
+        CHECK(job(id)["state"].str() == "running");
+    }
+    Json waitEnd(const Id &id)
+    {
+        REQUIRE(waitUntil([&] {
+            const auto state = job(id)["state"].str();
+            return state != "queued" && state != "running";
+        }));
+        return job(id);
+    }
+};
+} // namespace
+
+TEST_CASE("The page separates a song and follows it, and asking again never separates it twice", "[stems]")
+{
+    Separating session;
+    const auto media = session.import("a.wav", levelA, rate), other = session.import("b.wav", levelB, rate);
+    session.finishJobs();
+    session.chosen = toPath(session.child("Fim de tarde"));
+    REQUIRE(session.save("saveProject")["ok"].boolean());
+    const auto project = session.bus().snapshot();
+    const auto revision = session.bus().revision();
+
+    session.separator->hold = true;
+    const auto before = std::chrono::steady_clock::now();
+    const auto id = session.separate(media);
+    // RNF-05. The answer comes before the work, which takes minutes.
+    CHECK(std::chrono::steady_clock::now() - before < std::chrono::milliseconds(100));
+    session.waitHalfway(id);
+    CHECK(session.job(id)["kind"].str() == "separate_stems");
+    CHECK(session.job(id)["subject"]["mediaId"].str() == media);
+    CHECK(session.job(id)["cancellable"].boolean());
+    CHECK(session.separate(media) == id);
+
+    session.separator->hold = false;
+    const auto done = session.waitEnd(id);
+    INFO(encode(done));
+    REQUIRE(done["state"].str() == "done");
+    CHECK(done["progress"].number() == 1);
+    CHECK(done["result"]["kind"].str() == "separate_stems");
+    CHECK(done["result"]["mediaId"].str() == media);
+
+    // What is ready does not wait for the minutes of another song.
+    session.separator->hold = true;
+    const auto busy = session.separate(other);
+    session.waitHalfway(busy);
+    CHECK(session.waitEnd(session.separate(media))["state"].str() == "done");
+    CHECK(session.job(busy)["state"].str() == "running");
+    CHECK(session.separator->runs == 2);
+
+    CHECK(session.bus().snapshot() == project);
+    CHECK(session.bus().revision() == revision);
+    CHECK_FALSE(session.saver->state().unsaved);
+}
+
+TEST_CASE("A separation that is cancelled or fails changes nothing, and can be asked for again", "[stems]")
+{
+    Separating session;
+    const auto media = session.import("a.wav", levelA, rate);
+    session.finishJobs();
+    const auto project = session.bus().snapshot();
+    const auto revision = session.bus().revision();
+    const auto files = session.filesIn("project");
+
+    session.separator->hold = true;
+    const auto cancelled = session.separate(media);
+    session.waitHalfway(cancelled);
+    session.ok(Object{{"op", "cancelJob"}, {"jobId", cancelled}});
+    CHECK(session.waitEnd(cancelled)["state"].str() == "cancelled");
+    session.separator->hold = false;
+
+    session.separator->fail = true;
+    const auto failed = session.waitEnd(session.separate(media));
+    CHECK(failed["state"].str() == "failed");
+    CHECK(failed["error"]["message"].str() ==
+          "Algo deu errado ao separar a voz e os instrumentos desta música. Tente de novo.");
+    session.separator->fail = false;
+
+    CHECK(session.filesIn("project") == files);
+    CHECK(session.bus().snapshot() == project);
+    CHECK(session.bus().revision() == revision);
+    CHECK(session.waitEnd(session.separate(media))["state"].str() == "done");
+}
+
+TEST_CASE("Without a separator the page hears at once that a song cannot be separated yet", "[stems]")
+{
+    Session session;
+    const auto media = session.import("a.wav", levelA, rate);
+    session.finishJobs();
+    const auto jobs = session.jobs->list().size();
+    const auto refused = session.send(Separating::request(media));
+    INFO(encode(refused));
+    REQUIRE_FALSE(refused["ok"].boolean());
+    CHECK(refused["error"]["code"].str() == "JobUnavailable");
+    CHECK(refused["error"]["message"].str() ==
+          "A separação de voz e instrumentos ainda não está disponível neste computador.");
+    CHECK(session.jobs->list().size() == jobs);
+    CHECK_FALSE(session.child("project/stems").exists());
+}
+
+TEST_CASE("The Sala plays on, without a gap or a click, while a song is separated", "[stems]")
+{
+    Separating session;
+    session.openRoom();
+    std::vector<std::string> files;
+    for (const auto &[name, level] : {std::pair{"a.wav", levelA}, std::pair{"b.wav", levelB}})
+    {
+        const auto file = session.child("input").getChildFile(name);
+        writeConstantWav(file, level, (level == levelA ? 7 : 30) * rate);
+        files.push_back(file.getFullPathName().toStdString());
+    }
+    session.room->add(files);
+    // Close to twice as fast as real life. Much faster, and the disk could be late without anyone separating.
+    const auto play = [&](const std::function<bool()> &until) {
+        REQUIRE(waitUntil(
+            [&] {
+                for (int i = 0; i < 4; ++i)
+                    session.listen();
+                session.turn();
+                return until();
+            },
+            30000));
+    };
+    REQUIRE(waitUntil([&] {
+        session.turn();
+        const auto state = session.room->state();
+        return state.playback && state.queue.size() == 1 && state.queue[0].ready;
+    }));
+    const auto media = session.bus().snapshot().media;
+
+    session.separator->hold = true;
+    session.ok(ask("play"));
+    play([&] { return !session.heard.empty() && session.heard.back() > levelA - 0.01f; });
+    session.heard.clear();
+    const auto id = session.separate(media[0].id);
+    session.waitHalfway(id);
+    // Through the whole change of songs, and then until the stems are in the project.
+    play([&] { return session.heard.back() < levelB + 0.01f; });
+    REQUIRE(session.job(id)["state"].str() == "running");
+    session.separator->hold = false;
+    play([&] { return session.job(id)["state"].str() == "done"; });
+    play([&, until = session.heard.size() + rate] { return session.heard.size() >= until; });
+
+    // The sound goes from one level to the other in 3 s, so anything lower is a gap and any jump is a click.
+    float lowest = 1, jump = 0;
+    for (std::size_t i = 1; i < session.heard.size(); ++i)
+    {
+        lowest = std::min(lowest, session.heard[i]);
+        jump = std::max(jump, std::abs(session.heard[i] - session.heard[i - 1]));
+    }
+    CHECK(lowest > levelB - 0.01f);
+    CHECK(jump < 0.001f);
+}

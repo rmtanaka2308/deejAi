@@ -12,6 +12,7 @@
 #include "Room.h"
 #include "SessionFolder.h"
 #include "SongFiles.h"
+#include "StemSeparator.h"
 #include "WebPage.h"
 #include <cstdint>
 #include <filesystem>
@@ -79,6 +80,9 @@ class App : public juce::JUCEApplication, private juce::AsyncUpdater
     virtual void reportMissingWebView();
     // Who the chat with the AI talks to. Without one, the page shows no chat.
     virtual std::unique_ptr<agent::AgentLink> createAgentLink();
+    // What splits the songs of every project in voice and instruments (RF-21), asked for once. Without one,
+    // `separate_stems` is refused. The real one comes in F3B-06c, with the path of its model.
+    virtual std::shared_ptr<media::StemSeparator> createStemSeparator();
     // Answers one request of the page. The answer may arrive later, while the file picker is open.
     virtual void answer(const std::string &request, std::function<void(const juce::String &)> done);
     virtual void publishChange(AppBrowser &target, std::uint64_t revision, const juce::String &text);
