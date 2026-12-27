@@ -112,6 +112,15 @@ void PlaybackSession::setVolume(double volumeDb, bool muted)
         impl->output->setGain(impl->gain);
 }
 
+std::vector<Id> PlaybackSession::missingMedia() const
+{
+    return {};
+}
+
+void PlaybackSession::setOnMissingMediaChanged(std::function<void()>)
+{
+}
+
 static CommandError notLoaded()
 {
     return {ErrorCode::InternalError,

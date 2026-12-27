@@ -745,6 +745,11 @@ MediaStatus PlaybackEngine::mediaStatus(const Id &id) const
     return it == impl->sources.end() ? MediaStatus::unknown : it->second.status;
 }
 
+std::vector<Id> PlaybackEngine::missingMedia() const
+{
+    return {};
+}
+
 std::vector<PlaybackEngine::Stretched> PlaybackEngine::stretched() const
 {
     std::vector<Stretched> all;

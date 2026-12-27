@@ -45,6 +45,9 @@ class ProjectSaver final : public ProjectControl
     bool answerOffer(const std::string &id, Version version, Answer done = {}) override;
     void dismissMissing() override;
 
+    // Updates which media items the sound engine currently marks as missing or unreadable (#380). Message thread only.
+    void setEngineMissing(const std::vector<Id> &mediaIds);
+
     // Scans `sessionsRoot` (and optional `legacyRoot`, e.g. old Roaming folder on Windows) for recoverable unsaved
     // mixes left behind by an unexpected close and prepares the first offer (newest first), if any (#236).
     void checkRecovery(const std::filesystem::path &sessionsRoot, const std::filesystem::path &legacyRoot = {});

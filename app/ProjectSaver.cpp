@@ -202,6 +202,10 @@ void ProjectSaver::dismissMissing()
     allMissing_ = false;
 }
 
+void ProjectSaver::setEngineMissing(const std::vector<Id> &)
+{
+}
+
 bool ProjectSaver::hasSongs() const
 {
     // Every edit changes the revision, and so do undo and redo.

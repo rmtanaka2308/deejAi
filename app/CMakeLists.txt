@@ -83,6 +83,12 @@ if(BUILD_TESTING)
     add_test(NAME app.recovery COMMAND recovery_saver_tests "[recovery]")
     set_tests_properties(app.recovery PROPERTIES TIMEOUT 60)
 
+    add_executable(missing_media_tests tests/MissingMediaTests.cpp)
+    target_link_libraries(missing_media_tests PRIVATE deejai_project_saver contract audio deejai_tracktion
+        Catch2::Catch2WithMain)
+    add_test(NAME app.missing COMMAND missing_media_tests "[missing]")
+    set_tests_properties(app.missing PROPERTIES TIMEOUT 60)
+
     # The same app, with a page that tests it.
     deejai_add_app(deejai_self_test deejAi-self-test tests/SelfTest.cpp ui_self_test_assets)
     # In four parts, because a slow machine could not test the whole screen in time.

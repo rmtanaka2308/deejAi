@@ -753,6 +753,52 @@ it('takes the warning about songs without a file away when the engine hears that
   expect(show(page.state).html).toContain(lost.one)
 })
 
+it('updates and clears the missing-file notice as files disappear and return while the project is open', async () => {
+  const engine = openEngine({ ...queued(1, 'a', 'b'), project: tide })
+  const page = openPage(engine)
+  await pass()
+  expect(show(page.state).html).not.toContain('Não encontramos')
+
+  // First song loses its file while the project is open: the #242 notice appears and is announced.
+  const open = page.state
+  engine.emit(without(2, ['Aurora'], 'a', 'b'))
+  expect(show(page.state).html).toContain(lost.one)
+  expect(announcement(open, page.state)).toBe(lost.one)
+
+  // A second song also loses its file: notice grows to two songs and announces the change.
+  const oneGone = page.state
+  engine.emit(without(3, ['Aurora', 'Maré alta'], 'a', 'b'))
+  expect(show(page.state).html).toContain(lost.two)
+  expect(announcement(oneGone, page.state)).toBe(lost.two)
+
+  // Aurora's file returns: only Maré alta remains in the notice.
+  engine.emit(without(4, ['Maré alta'], 'a', 'b'))
+  const onlyMare = lost.one.replace('Aurora', 'Maré alta')
+  expect(show(page.state).html).toContain(onlyMare)
+  expect(show(page.state).html).not.toContain('Aurora')
+
+  // Dismissing sends dismissMissingSongs and clears the notice.
+  engine.asked.length = 0
+  engine.room = { ...queued(5, 'a', 'b'), project: tide }
+  engine.answer = () => Promise.resolve({ ...ok, room: engine.room })
+  show(page.state).click('Dispensar').forEach(page.act)
+  await pass()
+  engine.answer = () => undefined
+  expect(engine.asked).toEqual([{ op: 'dismissMissingSongs' }])
+  expect(show(page.state).html).not.toContain('Não encontramos')
+
+  // After dismissal, another song loses its file: the notice reappears and is announced again.
+  const dismissed = page.state
+  engine.emit(without(6, ['Maré alta', 'Cais'], 'a', 'b'))
+  const mareAndCais = lost.two.replace('“Aurora” e “Maré alta”', '“Maré alta” e “Cais”')
+  expect(show(page.state).html).toContain(mareAndCais)
+  expect(announcement(dismissed, page.state)).toBe(mareAndCais)
+
+  // All files return: the notice disappears on its own.
+  engine.emit({ ...queued(7, 'a', 'b'), project: tide })
+  expect(show(page.state).html).not.toContain('Não encontramos')
+})
+
 /** The open project while another one waits for the choice of a version, in the text of contract/RoomContractTests.cpp. */
 const offering = (revision: number, change: object = {}): RoomStatus => {
   const project = JSON.parse('{"name":"Fim de tarde","offer":{"copiedAt":"2026-12-26T00:40:00Z","id":"o1","kind":"version",' +

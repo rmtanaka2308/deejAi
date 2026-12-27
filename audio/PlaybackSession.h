@@ -38,6 +38,11 @@ class PlaybackSession final : public Transport
     // and what it renders stay the same. It lasts as long as this object, whatever happens to the engine or the device.
     void setVolume(double volumeDb, bool muted);
 
+    // Media items whose source file is currently missing or unreadable according to the engine. Message thread only.
+    std::vector<Id> missingMedia() const;
+    // Called on the message thread whenever missingMedia() changes after an engine update or seek.
+    void setOnMissingMediaChanged(std::function<void()> callback);
+
     std::optional<CommandError> play() override;
     std::optional<CommandError> pause() override;
     std::optional<CommandError> stop() override;

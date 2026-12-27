@@ -65,6 +65,8 @@ class PlaybackEngine
     // Call it again with the same project when a stretched file becomes ready.
     void apply(const ProjectSnapshot &, const std::vector<Id> &replacedMedia = {});
     MediaStatus mediaStatus(const Id &) const;
+    // Ids of media items whose source file is currently missing or unreadable.
+    std::vector<Id> missingMedia() const;
     // As of the last apply(), once for each song and speed.
     std::vector<Stretched> stretched() const;
     StereoBuffer render(std::int64_t startSample, int frames);
