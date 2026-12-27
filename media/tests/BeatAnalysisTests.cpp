@@ -2,11 +2,16 @@
 #include "TestFixtures.h"
 
 #include <catch2/catch_test_macros.hpp>
+#include <catch2/generators/catch_generators.hpp>
 
+#include <algorithm>
 #include <array>
 #include <chrono>
 #include <cmath>
+#include <cstdint>
 #include <filesystem>
+#include <numbers>
+#include <random>
 #include <vector>
 
 namespace
@@ -38,6 +43,94 @@ void checkGrid(const auto &positions, int bpm, int stride, int rate)
         CHECK(std::abs(static_cast<double>(positions[i]) / rate - expected) <= 0.030);
     }
 }
+
+enum class Sound
+{
+    // A kick that starts at once, with a click. Quiet melody.
+    DryKick,
+    // A kick without a click that takes 20 ms to reach its full level. Quiet melody.
+    SlowKick,
+    // A kick 15 dB weaker, under a melody that is louder than it.
+    WeakKick,
+    // Only the melody.
+    NoKick,
+};
+
+// A kick on every beat over held notes, noise at -60 dBFS and a melody in eighth notes. The notes of the melody come
+// from 12 ms before to 25 ms after their place, as if played by hand, so they are no help to find the beat.
+std::vector<float> song(Sound sound, double bpm, double firstBeat, double seconds, int rate = 48000)
+{
+    constexpr double tau = 2 * std::numbers::pi;
+    const double kick = sound == Sound::NoKick ? 0 : sound == Sound::WeakKick ? 0.09 : 0.5;
+    const double click = sound == Sound::DryKick ? 0.1 : sound == Sound::WeakKick ? 0.015 : 0;
+    const double melody = sound == Sound::WeakKick || sound == Sound::NoKick ? 0.15 : 0.08;
+    // The standard library may shape the numbers of a distribution differently on each system, but not these.
+    std::mt19937 random(504);
+    const auto between = [&random](double low, double high) { return low + (high - low) * (random() / 4294967296.0); };
+
+    std::vector<double> mono(static_cast<std::size_t>(std::lround(seconds * rate)));
+    // Calls sound(t) for each sample from the exact start, which is rarely on a sample.
+    const auto add = [&](double start, const auto &wave) {
+        const auto first = static_cast<std::size_t>(std::ceil(start * rate));
+        const auto last = std::min(mono.size(), first + static_cast<std::size_t>(0.35 * rate));
+        for (auto i = first; i < last; ++i)
+            mono[i] += wave(static_cast<double>(i) / rate - start);
+    };
+    for (std::size_t i = 0; i < mono.size(); ++i)
+    {
+        const double t = static_cast<double>(i) / rate;
+        mono[i] = between(-0.0017, 0.0017);
+        for (const double hz : {110.0, 164.8, 220.0})
+            mono[i] += 0.03 * std::sin(tau * hz * t) * (0.8 + 0.2 * std::sin(0.5 * t + hz));
+    }
+    for (int beat = 0; firstBeat + beat * 60 / bpm < seconds; ++beat)
+    {
+        const double accent = beat % 4 == 0 ? 1.3 : 1;
+        add(firstBeat + beat * 60 / bpm, [&](double t) {
+            const double rise = sound == Sound::SlowKick ? std::min(1.0, t / 0.02) : 1;
+            return rise * accent * kick * std::exp(-14 * t) * std::sin(tau * (52 * t + 3 * (1 - std::exp(-40 * t)))) +
+                   click * std::exp(-300 * t) * between(-1, 1);
+        });
+    }
+    constexpr std::array notes{220.0, 261.63, 329.63, 392.0, 440.0, 523.25};
+    for (int note = 0; firstBeat + note * 30 / bpm < seconds - 0.4; ++note)
+    {
+        const double hz = notes.at(random() % notes.size());
+        add(firstBeat + note * 30 / bpm + between(-0.012, 0.025), [&](double t) {
+            return melody * std::min(1.0, t / 0.02) * std::exp(-5 * t) *
+                   (std::sin(tau * hz * t) + 0.4 * std::sin(2 * tau * hz * t));
+        });
+    }
+    std::vector<float> samples(mono.size());
+    std::ranges::transform(mono, samples.begin(), [](double x) { return static_cast<float>(x); });
+    return samples;
+}
+
+// How far the marks are from the closest beats of song(), in ms. Positive when they are late.
+struct MarkErrors
+{
+    double mean = 0, worst = 0;
+};
+
+MarkErrors markErrors(const std::vector<std::int64_t> &marks, double bpm, double firstBeat, int rate = 48000)
+{
+    MarkErrors errors;
+    for (const auto mark : marks)
+    {
+        const double beats = (static_cast<double>(mark) / rate - firstBeat) * bpm / 60;
+        const double error = (beats - std::round(beats)) * 60000 / bpm;
+        errors.mean += error / static_cast<double>(marks.size());
+        if (std::abs(error) > std::abs(errors.worst))
+            errors.worst = error;
+    }
+    return errors;
+}
+
+// Two songs that are each this close are at most 6 ms apart. Two hits start to sound double at about 10 ms.
+constexpr double kBeatToleranceMs = 3;
+// A kick that takes 20 ms to rise is too weak to hear, or to tell from the rest, in its first 3 to 7 ms. So its attack
+// can only be found that much after the start of the sound, and the ear also places it later.
+constexpr double kSlowKickToleranceMs = 7;
 } // namespace
 
 TEST_CASE("Beat analysis loads the pinned ONNX Runtime version", "[beats]")
@@ -82,6 +175,60 @@ TEST_CASE("Beat This final0 matches the F1-15 C++ reference", "[beats]")
         if (i % 4 == 0)
             CHECK(std::abs(result.downbeats[i / 4] - expected) <= 1);
     }
+}
+
+TEST_CASE("Beats are marked where they sound at tempos whose beat is a whole number of model frames", "[beatPosition]")
+{
+    // At these tempos every beat falls on the same place of the 20 ms frame of the model, so all marks are wrong by
+    // the same amount and no mean of them can help.
+    const auto [sound, name] = GENERATE(table<Sound, const char *>(
+        {{Sound::DryKick, "dry kick"}, {Sound::SlowKick, "slow kick"}, {Sound::WeakKick, "weak kick"}}));
+    const double bpm = GENERATE(100, 120, 125, 150);
+    // In the middle and in a quarter of a frame.
+    const double firstBeat = GENERATE(0.2505, 0.255);
+    CAPTURE(name, bpm, firstBeat);
+    const auto result = deejai::media::analyzeBeats(song(sound, bpm, firstBeat, 16), 48000, beatModelPath());
+    // The model does not mark every beat of the weak kick at 150 BPM.
+    REQUIRE(result.beats.size() >= 20);
+    const auto errors = markErrors(result.beats, bpm, firstBeat);
+    CAPTURE(errors.mean, errors.worst);
+    // All of them, because the start of a transition or of a mashup can use any one.
+    CHECK(std::abs(errors.worst) <= (sound == Sound::SlowKick ? kSlowKickToleranceMs : kBeatToleranceMs));
+    CHECK(std::ranges::includes(result.beats, result.downbeats));
+}
+
+TEST_CASE("Beats are marked where they sound at the other tempos too", "[beatPosition]")
+{
+    // At 101.7 BPM a beat is 29.5 frames, and the marks alternate between only two places of the frame.
+    const double bpm = GENERATE(97.3, 101.7, 123.4, 128.0);
+    CAPTURE(bpm);
+    const auto result = deejai::media::analyzeBeats(song(Sound::DryKick, bpm, 0.2505, 16), 48000, beatModelPath());
+    REQUIRE(result.beats.size() >= 20);
+    const auto errors = markErrors(result.beats, bpm, 0.2505);
+    CAPTURE(errors.mean, errors.worst);
+    CHECK(std::abs(errors.worst) <= kBeatToleranceMs);
+    // Half a millisecond per beat, or 24 ms after the 48 beats of a mashup, would be 0.1%. This is ten times less.
+    CHECK(std::abs(result.bpm - bpm) <= 0.0001 * bpm);
+}
+
+TEST_CASE("Beats that drift slowly across the model frames stay where they sound", "[beatPosition]")
+{
+    // The place in the frame moves by 10 ms in this minute, so one correction for the whole song would not do.
+    const auto result = deejai::media::analyzeBeats(song(Sound::DryKick, 120.02, 0.2505, 60), 48000, beatModelPath());
+    REQUIRE(result.beats.size() >= 115);
+    const auto errors = markErrors(result.beats, 120.02, 0.2505);
+    CAPTURE(errors.mean, errors.worst);
+    CHECK(std::abs(errors.worst) <= kBeatToleranceMs);
+}
+
+TEST_CASE("Without a clear attack the marks of the model stay as they are", "[beatPosition]")
+{
+    const double bpm = GENERATE(100, 125);
+    CAPTURE(bpm);
+    const auto result = deejai::media::analyzeBeats(song(Sound::NoKick, bpm, 0.2505, 16), 48000, beatModelPath());
+    REQUIRE(result.beats.size() >= 20);
+    // On a frame, or halfway between two when the model marks both.
+    CHECK(std::ranges::all_of(result.beats, [](std::int64_t mark) { return mark % 480 == 0; }));
 }
 
 TEST_CASE("The beat model is read from the given path, including accents", "[beats]")
