@@ -15,7 +15,6 @@ namespace
 static_assert(std::endian::native == std::endian::little, "WavWriter assumes little-endian IEEE 754 float layout");
 static_assert(sizeof(float) == 4 && std::numeric_limits<float>::is_iec559, "WavWriter requires 32-bit IEEE 754 float");
 
-constexpr std::size_t kHeaderSize = 80;
 constexpr std::size_t kBufferCapacity = 64U * 1024U;
 constexpr std::uint16_t kWaveFormatIeeeFloat = 3;
 // -60 dBFS, the level that the rest of the app takes for silence.
@@ -69,9 +68,8 @@ bool WavWriter::open(const std::filesystem::path &targetPath, int sampleRate, in
     writeBuffer_.reserve(kBufferCapacity);
 
     // Write placeholder 80-byte header; overwritten in place on finalize().
-    std::uint8_t header[kHeaderSize]{};
-    buildHeaderBytes(false, header);
-    if (!file_.writeAll(header, sizeof(header), errorMessage))
+    const auto header = floatWavHeader(sampleRate_, channels_, 0, std::numeric_limits<std::uint64_t>::max());
+    if (!file_.writeAll(header.data(), header.size(), errorMessage))
     {
         file_.discard();
         return false;
@@ -178,17 +176,12 @@ bool WavWriter::finalize(bool &usedRf64, std::string &errorMessage)
     if (!flushBuffer(errorMessage))
         return false;
 
-    const std::uint64_t dataBytes =
-        static_cast<std::uint64_t>(framesWritten_) * static_cast<std::uint64_t>(channels_) * sizeof(float);
-    const std::uint64_t riffPayloadSize = (kHeaderSize - 8U) + dataBytes;
-    const bool asRf64 = riffPayloadSize > rf64ThresholdBytes_ || dataBytes > 0xFFFFFFFFULL;
-
-    std::uint8_t header[kHeaderSize]{};
-    buildHeaderBytes(asRf64, header);
+    bool asRf64 = false;
+    const auto header = floatWavHeader(sampleRate_, channels_, framesWritten_, rf64ThresholdBytes_, &asRf64);
 
     if (!file_.seekToStart(errorMessage))
         return false;
-    if (!file_.writeAll(header, sizeof(header), errorMessage))
+    if (!file_.writeAll(header.data(), header.size(), errorMessage))
         return false;
     if (!file_.flushAndClose(errorMessage))
         return false;
@@ -232,15 +225,20 @@ bool WavWriter::flushBuffer(std::string &errorMessage)
     return ok;
 }
 
-void WavWriter::buildHeaderBytes(bool asRf64, std::uint8_t (&header)[kHeaderSize]) const noexcept
+std::array<std::uint8_t, kWavHeaderSize> floatWavHeader(int sampleRate, int channels, std::int64_t frames,
+                                                        std::uint64_t rf64ThresholdBytes, bool *usedRf64) noexcept
 {
-    std::memset(header, 0, sizeof(header));
+    std::array<std::uint8_t, kWavHeaderSize> bytes{};
+    auto *header = bytes.data();
 
     const std::uint64_t dataBytes =
-        static_cast<std::uint64_t>(framesWritten_) * static_cast<std::uint64_t>(channels_) * sizeof(float);
-    const std::uint64_t riffPayloadSize = (kHeaderSize - 8U) + dataBytes;
-    const std::uint16_t blockAlign = static_cast<std::uint16_t>(channels_ * 4);
-    const std::uint32_t byteRate = static_cast<std::uint32_t>(sampleRate_) * static_cast<std::uint32_t>(blockAlign);
+        static_cast<std::uint64_t>(frames) * static_cast<std::uint64_t>(channels) * sizeof(float);
+    const std::uint64_t riffPayloadSize = (kWavHeaderSize - 8U) + dataBytes;
+    const bool asRf64 = riffPayloadSize > rf64ThresholdBytes || dataBytes > 0xFFFFFFFFULL;
+    if (usedRf64)
+        *usedRf64 = asRf64;
+    const std::uint16_t blockAlign = static_cast<std::uint16_t>(channels * 4);
+    const std::uint32_t byteRate = static_cast<std::uint32_t>(sampleRate) * static_cast<std::uint32_t>(blockAlign);
 
     // Bytes 0..11: RIFF or RF64 container header.
     if (asRf64)
@@ -262,22 +260,22 @@ void WavWriter::buildHeaderBytes(bool asRf64, std::uint8_t (&header)[kHeaderSize
         putLe32(header + 16, 28U);
         putLe64(header + 20, riffPayloadSize);
         putLe64(header + 28, dataBytes);
-        putLe64(header + 36, static_cast<std::uint64_t>(framesWritten_));
+        putLe64(header + 36, static_cast<std::uint64_t>(frames));
         putLe32(header + 44, 0U); // tableLength = 0
     }
     else
     {
         putTag(header + 12, "JUNK");
         putLe32(header + 16, 28U);
-        // 28 zero bytes already cleared by memset.
+        // 28 zero bytes are already there.
     }
 
     // Bytes 48..71: 24-byte fmt chunk (WAVE_FORMAT_IEEE_FLOAT, 32-bit).
     putTag(header + 48, "fmt ");
     putLe32(header + 52, 16U);
     putLe16(header + 56, kWaveFormatIeeeFloat);
-    putLe16(header + 58, static_cast<std::uint16_t>(channels_));
-    putLe32(header + 60, static_cast<std::uint32_t>(sampleRate_));
+    putLe16(header + 58, static_cast<std::uint16_t>(channels));
+    putLe32(header + 60, static_cast<std::uint32_t>(sampleRate));
     putLe32(header + 64, byteRate);
     putLe16(header + 68, blockAlign);
     putLe16(header + 70, 32U); // bitsPerSample
@@ -292,5 +290,6 @@ void WavWriter::buildHeaderBytes(bool asRf64, std::uint8_t (&header)[kHeaderSize
         putLe32(header + 76, 0xFFFFFFFFU);
     else
         putLe32(header + 76, static_cast<std::uint32_t>(dataBytes));
+    return bytes;
 }
 } // namespace deejai::media::detail
