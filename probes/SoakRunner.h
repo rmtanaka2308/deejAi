@@ -53,6 +53,7 @@ struct SoakOptions
 struct ResourceSnapshot
 {
     std::uint64_t memoryBytes = 0;
+    std::uint64_t privateBytes = 0;
     std::uint64_t handles = 0;
     std::uint64_t threads = 0;
 };
