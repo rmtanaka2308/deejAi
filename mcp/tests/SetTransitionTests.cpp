@@ -610,6 +610,71 @@ TEST_CASE("The song that the request moved and chose for starts, and the rest ma
     CHECK(projectOf(desk) == before);
 }
 
+TEST_CASE("The next change starts, and a song that the request put after the choice does not take it away",
+          "[set_transition]")
+{
+    Desk desk;
+    for (const auto *name : {"a", "b", "c", "d"})
+        desk.add(name, 120);
+    desk.playAt(5 * rate);
+    const auto id = [&](const std::string &name) { return desk.entry(name).id; };
+    Ai ai(desk);
+    // In the request, "b" and "c" are still together after this.
+    ai.choose("c", Cut, 0);
+    ai.use("move_in_queue", {{"songId", id("d")}, {"afterId", id("a")}});
+    startNextChange(desk);
+    const auto answer = ai.apply();
+    INFO(reasonsOf(answer));
+    REQUIRE(answer.outcome == Outcome::Applied);
+    CHECK(desk.order() == "a b d c");
+    CHECK(desk.entry("c").chosenTransition == ChosenTransition{Cut, 0, id("d")});
+    CHECK(changeInto(desk, "c") == std::optional(Record{Cut, 0}));
+}
+
+TEST_CASE("A song that the request moved starts, and the choice for the one after it is in the rest",
+          "[set_transition]")
+{
+    Desk desk;
+    for (const auto *name : {"a", "b", "c", "d"})
+        desk.add(name, 120);
+    desk.playAt(5 * rate);
+    const auto b = desk.entry("b").id, c = desk.entry("c").id, d = desk.entry("d").id;
+    Ai ai(desk);
+    ai.use("move_in_queue", {{"songId", b}, {"afterId", c}});
+    ai.choose("d", Cut, 0);
+    startNextChange(desk);
+    const auto answer = ai.apply();
+    INFO(reasonsOf(answer));
+    CHECK(answer.outcome == Outcome::Conflict);
+    CHECK_FALSE(answer.error);
+    CHECK(answer.conflicts.empty());
+    CHECK(answer.started == std::vector<Id>{b});
+    REQUIRE(answer.rest.size() == 1);
+    const auto *choice = std::get_if<SetChosenTransitionCommand>(&answer.rest.front());
+    REQUIRE(choice);
+    CHECK(choice->entryId == d);
+    CHECK(choice->chosenTransition == ChosenTransition{Cut, 0, c});
+}
+
+TEST_CASE("The next change starts, and a pair that the person separated is still a conflict", "[set_transition]")
+{
+    Desk desk;
+    for (const auto *name : {"a", "b", "c", "d", "e"})
+        desk.add(name, 120);
+    desk.playAt(5 * rate);
+    Ai ai(desk);
+    ai.use("move_in_queue", {{"songId", desk.entry("e").id}, {"afterId", desk.entry("a").id}});
+    ai.choose("d", Cut, 0);
+    REQUIRE_FALSE(desk.room->move(desk.entry("c").id, desk.entry("d").id));
+    startNextChange(desk);
+    const auto before = projectOf(desk);
+    const auto answer = ai.apply();
+    INFO(reasonsOf(answer));
+    CHECK(answer.outcome == Outcome::Conflict);
+    CHECK_FALSE(answer.conflicts.empty());
+    CHECK(projectOf(desk) == before);
+}
+
 TEST_CASE("The next change starts, and what the person chose for the same song is still a conflict", "[set_transition]")
 {
     Desk desk;

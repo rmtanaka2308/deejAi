@@ -45,7 +45,8 @@ struct DraftConflict
 // What is left of a request to the AI after what played and what the app did by itself since it was opened (ADR 0012).
 struct DraftFit
 {
-    // What can still enter, without what the request wanted to do to the `started` songs.
+    // What can still enter, without what the request wanted to do to the `started` songs. A chosen transition may be
+    // for another previous song than in the draft, because what played separated the two.
     std::vector<Command> commands{};
     // The entries of the queue that the request moves or takes out, but that can no longer change. Each one once, in
     // the order of the queue.
