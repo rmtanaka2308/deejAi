@@ -10,6 +10,7 @@ import { chatScenes } from '../chat/scenes'
 import type { ChatState } from '../chat/state'
 import { Button } from '../components/Button'
 import { ChatDock } from '../components/ChatDock'
+import { RecoveryQuestion } from '../components/RecoveryQuestion'
 import { SaveQuestion } from '../components/SaveQuestion'
 import { VersionQuestion } from '../components/VersionQuestion'
 import type { ChatOperation } from '../contract.generated'
@@ -139,6 +140,7 @@ function Gallery() {
       setLast(answer)
       setAsking(false)
     }} />
+    <RecoveryQuestion project={state.project} act={act} />
     <VersionQuestion project={state.project} act={act} />
   </>
 }

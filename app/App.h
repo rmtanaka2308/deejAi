@@ -86,6 +86,8 @@ class App : public juce::JUCEApplication, private juce::AsyncUpdater
     virtual void publishRoom(AppBrowser &target);
     // Where the songs are while the project was never saved.
     virtual std::filesystem::path projectDirectory() const;
+    // Legacy Roaming folder on Windows, scanned for recovery and safe cleanup until empty (#236).
+    virtual std::filesystem::path legacyProjectsRoot() const;
     virtual void chooseSongs(BridgeServices::SongSource source,
                              std::function<void(std::optional<std::vector<std::string>>)> done);
     // Asks for the name and the place of the project. Answers with the new folder, or nullopt when the person gives up.
