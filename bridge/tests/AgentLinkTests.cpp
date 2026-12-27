@@ -397,7 +397,7 @@ TEST_CASE("What the agent says arrives typed, and only from the envelope", "[bri
         RequestRefused{"Read", "fora do app"},
         RequestRefused{"item/novo", "desconhecido"},
         Retrying{ErrorCode::NoConnection, "De novo.", "2027-01-01T00:00:00.000Z"},
-        Retrying{ErrorCode::AgentError, "De novo.", ""},
+        Retrying{ErrorCode::Unknown, "De novo.", ""},
         UsageWarning{"Perto do fim.", "2027-01-01T00:00:00.000Z"},
         TurnCompleted{"Olá, até já.", true},
         TurnCompleted{"Fim.", false},
@@ -408,7 +408,7 @@ TEST_CASE("What the agent says arrives typed, and only from the envelope", "[bri
     CHECK(app.behaved());
 }
 
-TEST_CASE("Every known problem keeps its code, and an unknown one becomes a general one", "[bridge][link][api]")
+TEST_CASE("Every known problem keeps its code, and an unknown one is not taken for another", "[bridge][link][api]")
 {
     juce::ScopedJuceInitialiser_GUI gui;
     const std::vector<std::pair<std::string, ErrorCode>> codes{
@@ -431,7 +431,7 @@ TEST_CASE("Every known problem keeps its code, and an unknown one becomes a gene
         {"bridge_crashed", ErrorCode::BridgeCrashed},
         {"bridge_not_contained", ErrorCode::BridgeNotContained},
         {"agent_error", ErrorCode::AgentError},
-        {"algo_novo", ErrorCode::AgentError},
+        {"algo_novo", ErrorCode::Unknown},
     };
     std::string steps = R"({"reply":{}})";
     std::vector<Event> expected;

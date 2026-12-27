@@ -29,6 +29,7 @@
 #include <optional>
 #include <string>
 #include <thread>
+#include <tuple>
 #include <utility>
 #include <variant>
 #include <vector>
@@ -93,8 +94,8 @@ class FakeSeparator final : public StemSeparator
         ++runs;
         // It should delete this, and never does.
         std::ofstream(request.outputs[0].parent_path() / "stems.partial") << "half";
-        if (unavailable)
-            return {SeparationStatus::Error, SeparationError{SeparationErrorCode::Unavailable, "no weights"}};
+        if (refusal)
+            return {SeparationStatus::Error, SeparationError{*refusal, "refused"}};
         const auto song = readWavWithJuce(request.input);
         if (!song.ok || !song.isFloat || song.sampleRate != sampleRate)
             return {SeparationStatus::Error, SeparationError{SeparationErrorCode::Failed, "wrong input"}};
@@ -129,7 +130,7 @@ class FakeSeparator final : public StemSeparator
     std::array<float, kStemCount> volumes{0.4f, 0.3f, 0.2f, 0.1f};
     int missingFrames = 0;
     std::optional<float> brokenSample;
-    bool unavailable = false;
+    std::optional<SeparationErrorCode> refusal;
     bool failHalfway = false;
 
     std::atomic_bool pauseHalfway = false;
@@ -430,6 +431,29 @@ TEST_CASE("A song is separated once, and again only when its stems are missing, 
     CHECK(wire::parse(readFile(folder / "manifest.json"))["modelVersion"].str() == "2");
 }
 
+TEST_CASE("When the memory runs out or the disk does not serve, the person reads what to do", "[stems]")
+{
+    const auto [refusal, cause, code, message] =
+        GENERATE(table<SeparationErrorCode, StemErrorCode, ErrorCode, std::string>(
+            {{SeparationErrorCode::NoMemory, StemErrorCode::NoMemory, ErrorCode::InternalError,
+              "Faltou memória para separar a voz e os instrumentos. Feche outros programas e tente de novo."},
+             {SeparationErrorCode::UnsupportedDisk, StemErrorCode::UnsupportedDisk, ErrorCode::MediaWriteFailed,
+              "Não dá para separar a voz e os instrumentos com o projeto neste disco. Salve o projeto no disco do "
+              "computador e tente de novo."}}));
+    const ScopedTempDir temp("stems_refused");
+    Session session(temp.path() / "project");
+    session.separator->refusal = refusal;
+    const auto media = session.addSong(makeSong(48000, 2, 48000, 440));
+    const auto end = session.waitEnd(session.ask(media));
+    REQUIRE(end.state == JobState::Failed);
+    CHECK(end.error->code == code);
+    CHECK(end.error->message == message);
+    CHECK(filesIn(session.cache()).empty());
+    const auto result = prepareStems({session.wav(media), session.cache(), session.separator, noLimit, {}, {}});
+    REQUIRE(result.error);
+    CHECK(result.error->code == cause);
+}
+
 TEST_CASE("Whatever stops a separation leaves nothing behind and says why", "[stems]")
 {
     const ScopedTempDir temp("stems_stop");
@@ -499,7 +523,7 @@ TEST_CASE("Whatever stops a separation leaves nothing behind and says why", "[st
     }
     SECTION("The separator cannot run on this computer")
     {
-        separator->unavailable = true;
+        separator->refusal = SeparationErrorCode::Unavailable;
         failsWith(session->ask(media), ErrorCode::JobUnavailable);
     }
     SECTION("A stem ends before the song")
@@ -666,6 +690,27 @@ TEST_CASE("Cancelling a separation that waits does not touch the one that runs",
     CHECK(session.separator->runs == 1);
     CHECK_FALSE(session.stems->find(other));
     checkStems(*session.stems->find(media), song, 44100, 2, session.separator->volumes, sameRateTolerance);
+}
+
+TEST_CASE("Stems that are ready again were used after all that was used while they were being checked", "[stems]")
+{
+    const ScopedTempDir temp("stems_last_use");
+    const auto wav = temp.path() / "song.wav", other = temp.path() / "other";
+    writePcmWavFile(wav, 44100, 2, makeSong(44100, 2, 44100, 300), true);
+    std::ofstream(other) << "other";
+    const auto separator = std::make_shared<FakeSeparator>();
+    StemCacheOptions options{wav, temp.path() / "stems", separator, noLimit, {}, {}};
+    REQUIRE(prepareStems(options).stems);
+
+    // The same as in the cache of stretched songs. Here the manifest keeps the last use, and checking reads it too.
+    options.isCancelled = [&] {
+        detail::markFileUsed(other);
+        return false;
+    };
+    const auto playing = prepareStems(options);
+    REQUIRE(playing.reused);
+    const auto manifest = playing.stems->files[0].parent_path() / "manifest.json";
+    CHECK(detail::inspectFileUse(manifest)->lastUse > detail::inspectFileUse(other)->lastUse);
 }
 
 TEST_CASE("The songs used the longest ago leave when the cache is full, except those in use", "[stems]")

@@ -41,6 +41,8 @@ std::optional<FileUse> inspectFileUse(const std::filesystem::path &path) noexcep
 
 // Writes the access time ourselves, because many systems do not update it on their own. The modification time stays as
 // it is. Does nothing when the file is gone or cannot be changed.
+// Call it after closing the file: when someone reads it, the system may write its own access time over this one, from a
+// clock that is up to a tick behind (1 to 16 ms on Windows), and the file would look older than one used before it.
 void markFileUsed(const std::filesystem::path &path) noexcept;
 
 // Shows to other calls, in this and in other processes, that this one is writing in a folder. The system forgets it

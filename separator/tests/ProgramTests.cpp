@@ -178,6 +178,30 @@ TEST_CASE("A song that it cannot read, or a model that breaks, is a failure with
     CHECK(folders.out.names().empty());
 }
 
+TEST_CASE("Running out of memory has its own answer and leaves nothing behind", "[program]")
+{
+    const Folders folders;
+    test::writeWav(folders.song, test::noise(1000, 2));
+    checkError(folders.run("memory"), ExitCode::NoMemory, "noMemory");
+    CHECK(folders.out.names().empty());
+}
+
+#if defined(__linux__)
+TEST_CASE("A disk that cannot hold an unfinished file has its own answer", "[program]")
+{
+    // Everybody can write here, and like exFAT and some network disks it has no O_TMPFILE.
+    const std::filesystem::path disk = "/dev/mqueue";
+    REQUIRE(std::filesystem::is_directory(disk));
+    const Folders folders;
+    test::writeWav(folders.song, test::noise(1000, 2));
+    auto arguments = folders.arguments(test::falseModel("gains"));
+    arguments.back() = disk.string();
+    checkError(test::RunningProgram(test::thisProgram(), arguments).finish(), ExitCode::UnsupportedDisk,
+               "unsupportedDisk");
+    CHECK_FALSE(std::filesystem::exists(disk / "vocals.wav"));
+}
+#endif
+
 TEST_CASE("The program gives way to the sound of the app", "[program]")
 {
     const Folders folders;

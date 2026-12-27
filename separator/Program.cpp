@@ -11,6 +11,7 @@
 #include <chrono>
 #include <deque>
 #include <exception>
+#include <new>
 #include <ostream>
 #include <string_view>
 
@@ -223,9 +224,17 @@ ExitCode runSeparator(std::span<const std::string> arguments, const ProgramOptio
     {
         return reportError(output, ExitCode::Unavailable, "unavailable", error.what());
     }
+    catch (const UnsupportedDisk &error)
+    {
+        return reportError(output, ExitCode::UnsupportedDisk, "unsupportedDisk", error.what());
+    }
     catch (const WriteError &error)
     {
         return reportError(output, ExitCode::WriteFailed, "writeFailed", error.what());
+    }
+    catch (const std::bad_alloc &)
+    {
+        return reportError(output, ExitCode::NoMemory, "noMemory", "There is not enough memory");
     }
     catch (const std::exception &error)
     {

@@ -44,6 +44,8 @@ export type QueuedSong = Song & {
   fixed?: boolean
   /** How the song before leads into this one. Missing while the app has not chosen it yet. */
   transition?: Transition
+  /** Why there will be no transition to choose. Without it and without `transition`, the app still prepares one. */
+  transitionBlocked?: string
   /** Why this song cannot be moved, removed or have its transition changed right now. */
   blocked?: string
   /** Why this song cannot play right now. */

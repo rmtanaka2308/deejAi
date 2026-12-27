@@ -63,6 +63,12 @@ if(BUILD_TESTING)
     add_test(NAME app.songDrag COMMAND song_files_tests "[songDrag]")
     set_tests_properties(app.songFiles app.songDrag PROPERTIES TIMEOUT 60)
 
+    add_executable(web_page_tests tests/WebPageTests.cpp)
+    target_link_libraries(web_page_tests PRIVATE deejai_web_page Catch2::Catch2WithMain)
+    target_compile_definitions(web_page_tests PRIVATE JUCE_STANDALONE_APPLICATION=0)
+    add_test(NAME app.webPage COMMAND web_page_tests "[web_page]")
+    set_tests_properties(app.webPage PROPERTIES TIMEOUT 60)
+
     add_executable(preferences_tests tests/PreferencesTests.cpp)
     target_link_libraries(preferences_tests PRIVATE deejai_preferences audio deejai_tracktion Catch2::Catch2WithMain)
     add_test(NAME app.preferences COMMAND preferences_tests)

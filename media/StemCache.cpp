@@ -58,6 +58,24 @@ struct Failure
     std::string message;
 };
 
+Code failureCode(SeparationErrorCode code)
+{
+    switch (code)
+    {
+    case SeparationErrorCode::Unavailable:
+        return Code::SeparatorUnavailable;
+    case SeparationErrorCode::WriteFailed:
+        return Code::WriteFailed;
+    case SeparationErrorCode::UnsupportedDisk:
+        return Code::UnsupportedDisk;
+    case SeparationErrorCode::NoMemory:
+        return Code::NoMemory;
+    case SeparationErrorCode::Failed:
+        break;
+    }
+    return Code::SeparatorFailed;
+}
+
 class Control
 {
   public:
@@ -515,7 +533,10 @@ class Preparation
                 pin = pins().pin(entry.path / kManifestName);
             }
             if (const auto manifest = readManifest(pin->path, manifest_); manifest && isWhole(entry.path, *manifest))
+            {
+                detail::markFileUsed(pin->path); // Again, because the manifest was read. See markFileUsed().
                 return give(std::move(pin), manifest->gainDb);
+            }
         }
         return nullptr;
     }
@@ -675,10 +696,7 @@ class Preparation
         if (result.status == SeparationStatus::Error)
         {
             const auto error = result.error.value_or(SeparationError{});
-            throw Failure{error.code == SeparationErrorCode::Unavailable   ? Code::SeparatorUnavailable
-                          : error.code == SeparationErrorCode::WriteFailed ? Code::WriteFailed
-                                                                           : Code::SeparatorFailed,
-                          error.message};
+            throw Failure{failureCode(error.code), error.message};
         }
         return reader.frames();
     }

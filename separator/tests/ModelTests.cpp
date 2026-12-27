@@ -2,19 +2,26 @@
 #include "HtdemucsModel.h"
 #include "SegmentSpectrum.h"
 #include "SeparatorData.h"
+#include "Sha256.h"
 #include "TestSong.h"
+#include "TestSupport.h"
 
 #include <catch2/catch_test_macros.hpp>
 
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
+#include <fstream>
+#include <iterator>
 #include <map>
+#include <new>
+#include <regex>
 #include <span>
 #include <string>
 #include <utility>
 #include <vector>
 
+using namespace deejai;
 using namespace deejai::separator;
 
 namespace
@@ -149,6 +156,18 @@ TEST_CASE("The graph has the name and size of every weight, and no value", "[mod
     CHECK(SeparatorData::htdemucsgraph_onnxSize < 1'500'000);
 }
 
+TEST_CASE("The graph is the one whose origin is written down", "[model]")
+{
+    // Values could hide in any kind of node, such as a Constant, and not only among the parameters above.
+    std::ifstream file(DEEJAI_SEPARATOR_GRAPH_ORIGIN);
+    const std::string text{std::istreambuf_iterator<char>(file), {}};
+    std::smatch written;
+    REQUIRE(std::regex_search(text, written, std::regex("SHA-256:\\*\\* `([0-9a-f]{64})`")));
+    media::detail::Sha256 hash;
+    hash.update(SeparatorData::htdemucsgraph_onnx, static_cast<std::size_t>(SeparatorData::htdemucsgraph_onnxSize));
+    CHECK(hash.hexDigest() == written[1].str());
+}
+
 TEST_CASE("Each stem gets its own part of the wave and of the spectrum", "[model]")
 {
     // With everything at zero, only the biases of the last layers reach the answer: each output is one constant, on the
@@ -207,4 +226,23 @@ TEST_CASE("Each stem gets its own part of the wave and of the spectrum", "[model
         // Single precision, relative to the peaks that a constant spectrum gives.
         CHECK(worst < 1e-5 * largest);
     }
+}
+
+// Limits the whole process, so it runs in one of its own.
+TEST_CASE("Running out of memory while the model opens or works is not just any failure", "[.memory]")
+{
+    constexpr std::uint64_t kMiB = 1024 * 1024, kPlenty = 64 * 1024 * kMiB;
+    const auto weights = parametersOfGraph();
+    std::vector<float> mix(2 * kSegmentFrames), stems(kStems * mix.size());
+
+    // Opening takes about 750 MiB in all.
+    test::limitMemory(500 * kMiB);
+    CHECK_THROWS_AS(makeHtdemucs(weights), std::bad_alloc);
+
+    test::limitMemory(kPlenty);
+    const auto model = makeHtdemucs(weights);
+    // A segment takes about 2.5 GiB in all.
+    test::limitMemory(1200 * kMiB);
+    CHECK_THROWS_AS(model->run(mix, stems), std::bad_alloc);
+    test::limitMemory(kPlenty);
 }

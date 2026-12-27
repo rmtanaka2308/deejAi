@@ -10,6 +10,8 @@
 
 #include <algorithm>
 #include <array>
+#include <new>
+#include <string_view>
 #include <thread>
 #include <vector>
 
@@ -43,6 +45,21 @@ template <std::size_t Rank> Ort::Value view(std::span<float> values, const std::
     return Ort::Value::CreateTensor<float>(cpu(), values.data(), values.size(), shape.data(), shape.size());
 }
 
+// ONNX Runtime catches std::bad_alloc and gives back an error of any kind, with only the text of it inside.
+template <typename Action> auto withMemoryErrors(Action action)
+{
+    try
+    {
+        return action();
+    }
+    catch (const Ort::Exception &error)
+    {
+        if (std::string_view(error.what()).find(std::bad_alloc().what()) != std::string_view::npos)
+            throw std::bad_alloc();
+        throw;
+    }
+}
+
 class HtdemucsModel final : public SegmentModel
 {
   public:
@@ -67,8 +84,10 @@ class HtdemucsModel final : public SegmentModel
         std::array outputs{view(std::span(stemSpectra_), std::array<std::int64_t, 5>{1, 4, 4, bins, columns}),
                            view(stems, std::array<std::int64_t, 4>{1, 4, 2, kSegmentFrames})};
         constexpr std::array inputNames{"input_time", "input_spec"}, outputNames{"output_spec", "output_time"};
-        session_.Run(Ort::RunOptions{nullptr}, inputNames.data(), inputs.data(), inputs.size(), outputNames.data(),
-                     outputs.data(), outputs.size());
+        withMemoryErrors([&] {
+            session_.Run(Ort::RunOptions{nullptr}, inputNames.data(), inputs.data(), inputs.size(), outputNames.data(),
+                         outputs.data(), outputs.size());
+        });
 
         // Each side of each stem is its wave plus the sound of its spectrum.
         for (std::size_t side = 0; side < 2 * kStems; ++side)
@@ -101,7 +120,9 @@ class HtdemucsModel final : public SegmentModel
         options.DisableCpuMemArena();
         options.DisableMemPattern();
         options.AddExternalInitializers(names, values);
-        return Ort::Session(env, SeparatorData::htdemucsgraph_onnx, SeparatorData::htdemucsgraph_onnxSize, options);
+        return withMemoryErrors([&] {
+            return Ort::Session(env, SeparatorData::htdemucsgraph_onnx, SeparatorData::htdemucsgraph_onnxSize, options);
+        });
     }
 
     Ort::Env env_;

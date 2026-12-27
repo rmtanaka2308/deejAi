@@ -7,6 +7,7 @@
 #include <iostream>
 #include <limits>
 #include <thread>
+#include <vector>
 
 #if defined(_WIN32)
 #ifndef NOMINMAX
@@ -42,6 +43,8 @@ class FalseModel final : public SegmentModel
     {
         if (kind_ == "priority" && !hasLowPriority())
             throw std::runtime_error("The priority is not low");
+        if (kind_ == "memory")
+            std::vector<float>(std::numeric_limits<std::ptrdiff_t>::max() / sizeof(float)).swap(tooMuch_);
         // The first segment is quick, so that the test sees the program already at work.
         if (kind_ == "slow" || (kind_ == "endless" && segments_ > 0))
             std::this_thread::sleep_for(kind_ == "slow" ? std::chrono::milliseconds(300) : std::chrono::seconds(60));
@@ -55,6 +58,7 @@ class FalseModel final : public SegmentModel
   private:
     std::string kind_;
     int segments_ = 0;
+    std::vector<float> tooMuch_;
 };
 } // namespace
 
