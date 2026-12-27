@@ -1,7 +1,9 @@
 #include "ProjectStems.h"
 
 #include <algorithm>
+#include <mutex>
 #include <utility>
+#include <vector>
 
 namespace deejai::media
 {
@@ -38,6 +40,10 @@ ProjectStems::ProjectStems(JobManager &jobs, const CommandBus &bus, Options opti
 
 ProjectStems::~ProjectStems()
 {
+    {
+        const std::lock_guard lock(waiting_->mutex);
+        waiting_->songs.clear();
+    }
     // Cancelling announces the change, which may come back to jobChanged().
     for (const auto &[media, song] : std::exchange(songs_, {}))
         if (!song.jobId.empty())
@@ -54,6 +60,11 @@ JobManager::Preparation ProjectStems::prepare(const StemJob &request)
     if (!song.jobId.empty() && !song.stopping)
         return song.jobId;
 
+    const auto wav = options_.projectDirectory.find(media->path);
+    {
+        const std::lock_guard lock(waiting_->mutex);
+        waiting_->songs[request.mediaId] = wav;
+    }
     song.stopping = false;
     song.found = std::make_shared<Stems>();
     JobDefinition job;
@@ -62,13 +73,20 @@ JobManager::Preparation ProjectStems::prepare(const StemJob &request)
     job.lengthy = true;
     job.id = song.jobId = generateId();
     // It may outlive this object, so it only has copies.
-    job.run = [mediaId = request.mediaId, found = song.found, wav = options_.projectDirectory.find(media->path),
+    job.run = [mediaId = request.mediaId, found = song.found, wav, waiting = waiting_,
                cache = options_.projectDirectory.directory() / "stems", separator = options_.separator,
                limit = options_.maxCacheBytes,
                prepareStems = options_.prepareStems](JobContext &context) -> JobOutcome {
         auto result =
             prepareStems({wav, cache, separator, limit, [&](double fraction) { context.setProgress(fraction); },
-                          [&] { return context.cancelRequested(); }});
+                          [&] { return context.cancelRequested(); },
+                          [&] {
+                              const std::lock_guard lock(waiting->mutex);
+                              std::vector<std::filesystem::path> songs;
+                              for (const auto &[id, path] : waiting->songs)
+                                  songs.push_back(path);
+                              return songs;
+                          }});
         if (result.status == StemStatus::Cancelled)
             return JobCancelled{};
         if (result.status == StemStatus::Error)
@@ -94,6 +112,8 @@ void ProjectStems::jobChanged(const JobStatus &status)
     const auto found = std::exchange(song.found, nullptr);
     if (status.state == JobState::Done)
         song.stems = std::move(*found);
+    const std::lock_guard lock(waiting_->mutex);
+    waiting_->songs.erase(it->first);
 }
 
 std::shared_ptr<const CachedStems> ProjectStems::find(const Id &mediaId) const

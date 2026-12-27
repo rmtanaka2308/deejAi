@@ -5,9 +5,11 @@
 #include "StemCache.h"
 
 #include <cstdint>
+#include <filesystem>
 #include <functional>
 #include <map>
 #include <memory>
+#include <mutex>
 
 namespace deejai::media
 {
@@ -61,9 +63,17 @@ class ProjectStems final
         Stems stems;
     };
 
+    // The WAVs of the songs whose separation is not finished. The job that runs reads it from its thread.
+    struct Waiting
+    {
+        std::mutex mutex;
+        std::map<Id, std::filesystem::path> songs;
+    };
+
     JobManager &jobs_;
     const CommandBus &bus_;
     const Options options_;
     std::map<Id, Song> songs_;
+    const std::shared_ptr<Waiting> waiting_ = std::make_shared<Waiting>();
 };
 } // namespace deejai::media

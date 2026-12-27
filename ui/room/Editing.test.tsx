@@ -242,3 +242,21 @@ it('keeps whole names in the suggestion and in the editor', () => {
   const open = show({ ...long, editor: { ...editor, songId: second.id, from: first.name } })
   expect(open.text).toContain(`Transição · ${first.name} → ${second.name}`)
 })
+
+it('shows a status in the transition button place instead of hiding it when a ready song has no transition yet', () => {
+  const [first, second, third] = playing.state.queue
+  const preparing = show({
+    ...playing.state,
+    queue: [{ ...first, ready: true, transition: undefined }, second, third],
+  })
+  expect(preparing.buttons.some(button => /^Transição/.test(button.name) && button.name.includes(first.name))).toBe(false)
+  expect(preparing.text).toContain('Preparando transição…')
+
+  const tooLate = show({
+    ...playing.state,
+    queue: [{ ...first, ready: true, transition: undefined, blocked: 'A troca para esta música já vai começar.',
+      transitionBlocked: 'Não vai dar tempo de mudar a transição.' }, second, third],
+  })
+  expect(tooLate.text).toContain('Não vai dar tempo')
+  expect(tooLate.text).not.toContain('Preparando transição…')
+})

@@ -573,4 +573,276 @@ TEST_CASE("The suggestion of the next song shows the transition that was chosen 
         CHECK(now->transition.beats == 16);
     }
 }
+
+// #472: moving an unanalyzed song to first in the last 30 s leaves both new pairs without a transition record until its
+// analysis finishes; when it finishes in time, the pair must gain its transition and allow choosing it.
+TEST_CASE("Reordering in the last 30 s while the new first song is still analyzing gives it a transition once ready",
+          "[editor]")
+{
+    Desk desk(true);
+    // 80 s at 120 BPM; play with 30 s left.
+    desk.add("a", 120, 160);
+    desk.playAt(50 * rate);
+    // "b" finishes analyzing before "c", which is already read (ready == true) but still analyzing.
+    desk.add("b", 124, 96, Beat::Steady, true);
+    desk.add("c", 122, 96, Beat::Steady, false);
+    REQUIRE(desk.order() == "a b c");
+    REQUIRE(rowOf(desk, "b").transition.has_value());
+    REQUIRE(rowOf(desk, "c").ready);
+    REQUIRE_FALSE(rowOf(desk, "c").transition.has_value());
+    CHECK(open(desk, "a", "b").transition.type == BassSwap);
+    desk.room->cancelTransition();
+
+    // Still inside the last 30 s, the person puts "c" first.
+    desk.playAt(55 * rate);
+    REQUIRE_FALSE(desk.room->move(desk.entry("c").id, desk.entry("a").id));
+    desk.turns();
+    REQUIRE(desk.order() == "a c b");
+
+    // Reproduces the autosave seen in #472: no transition records in either pair, and 3 s (6 beats) fades on both.
+    CHECK(desk.bus.snapshot().transitions.empty());
+    CHECK_FALSE(changeInto(desk, "c").has_value());
+    CHECK_FALSE(changeInto(desk, "b").has_value());
+    CHECK_FALSE(rowOf(desk, "c").transition.has_value());
+    CHECK_FALSE(rowOf(desk, "b").transition.has_value());
+    const auto fallback = desk.songs();
+    REQUIRE(fallback.size() == 3);
+    CHECK(fallback[0].clip.fadeOutBeats == 6.0);
+    CHECK(fallback[1].clip.fadeInBeats == 6.0);
+    CHECK(fallback[1].clip.fadeOutBeats == 6.0);
+    CHECK(fallback[2].clip.fadeInBeats == 6.0);
+
+    // While "c" is still analyzing, the pair stays without a transition, playback continues and order does not change.
+    desk.playAt(60 * rate);
+    CHECK_FALSE(rowOf(desk, "c").transition.has_value());
+    CHECK(desk.order() == "a c b");
+    CHECK(desk.clock.now.state == Transport::State::playing);
+    CHECK(desk.clock.now.sample == 60 * rate);
+
+    // As soon as "c" finishes analyzing with time left, both pairs gain their transitions and "c" can be edited.
+    desk.learn({"c"});
+    REQUIRE(rowOf(desk, "c").transition.has_value());
+    REQUIRE(rowOf(desk, "b").transition.has_value());
+    CHECK(changeInto(desk, "c") == automatic);
+    CHECK(changeInto(desk, "b") == automatic);
+    const auto editor = open(desk, "a", "c");
+    REQUIRE(textOf(desk.room->applyTransition(editor.id, Crossfade, 8)) == "accepted");
+    CHECK(changeInto(desk, "c") == std::optional(Record{Crossfade, 8}));
+    // Playback kept going and automatic order did not move "c" away (#431).
+    CHECK(desk.clock.now.state == Transport::State::playing);
+    CHECK(desk.clock.now.sample == 60 * rate);
+    CHECK(desk.songs()[0].start == 0);
+    CHECK(desk.order() == "a c b");
+}
+
+// #472: when the analysis ends and the resulting change uses the same 3 s crossfade already in the mix, the button
+// comes back and the person can choose another transition. The project does not change until then.
+TEST_CASE("A pair that stays on a 3 s crossfade after analysis still gains a transition to choose", "[editor]")
+{
+    Desk desk;
+    // 48 s at 120 BPM.
+    desk.add("a", 120, 96);
+
+    SECTION("The incoming song has no reliable beat")
+    {
+        desk.playAt(25 * rate);
+        desk.add("c", 120, 96, Beat::None, false);
+        REQUIRE_FALSE(rowOf(desk, "c").transition.has_value());
+        desk.playAt(30 * rate);
+        const auto revision = desk.bus.revision();
+        desk.learn({"c"});
+        CHECK(desk.bus.revision() == revision);
+        REQUIRE(rowOf(desk, "c").transition == room::ShownTransition{Crossfade, 6, 3});
+        const auto editor = open(desk, "a", "c");
+        REQUIRE(textOf(desk.room->applyTransition(editor.id, Cut, 0)) == "accepted");
+        CHECK(changeInto(desk, "c") == std::optional(Record{Cut, 0}));
+    }
+    SECTION("The analysis ends too late for the automatic 16-beat change, but in time for a shorter choice")
+    {
+        desk.playAt(25 * rate);
+        desk.add("c", 122, 96, Beat::Steady, false);
+        REQUIRE_FALSE(rowOf(desk, "c").transition.has_value());
+        // 7 s left: 16 beats (8 s) would start at 40 s (< 43 s editable), so arrange() keeps the 3 s crossfade,
+        // while 8 beats (4 s, starting at 44 s) and Cut still fit.
+        desk.playAt(41 * rate);
+        const auto revision = desk.bus.revision();
+        desk.learn({"c"});
+        CHECK(desk.bus.revision() == revision);
+        REQUIRE(rowOf(desk, "c").transition == room::ShownTransition{Crossfade, 6, 3});
+        const auto editor = open(desk, "a", "c");
+        // It does not start with the 16 beats, which no longer fit.
+        CHECK(editor.transition.type == BassSwap);
+        CHECK(editor.transition.beats == 8);
+        refuse(desk, tooLateForLonger, editor, BassSwap, 16);
+        REQUIRE(textOf(desk.room->applyTransition(editor.id, Crossfade, 8)) == "accepted");
+        CHECK(changeInto(desk, "c") == std::optional(Record{Crossfade, 8}));
+    }
+}
+
+// #472: reordering in the last 30 s never refuses a possible choice, preserves choices on unchanged pairs, and keeps
+// playback and next song stable (#431).
+TEST_CASE("Reordering in the last 30 s allows any fitting transition and keeps existing choices", "[editor]")
+{
+    Desk desk(true);
+    // 48 s at 120 BPM.
+    desk.add("a", 120, 96);
+    // Before the first Play, the automatic order could put another song before "a".
+    desk.playAt(rate);
+    desk.add("b", 124, 96);
+    desk.add("c", 122, 96);
+    desk.add("d", 121, 96);
+    // Keep a user choice on (b, d) after putting d right after b.
+    REQUIRE_FALSE(desk.room->move(desk.entry("b").id, desk.entry("a").id));
+    REQUIRE_FALSE(desk.room->move(desk.entry("d").id, desk.entry("b").id));
+    desk.turns();
+    REQUIRE(desk.order() == "a b d c");
+    const auto bdEditor = open(desk, "b", "d");
+    REQUIRE(textOf(desk.room->applyTransition(bdEditor.id, Crossfade, 8)) == "accepted");
+    const auto savedChoice = desk.entry("d").chosenTransition;
+    REQUIRE(savedChoice);
+
+    SECTION("With 23 s left, moving c to first keeps its transition editable and preserves (b, d)")
+    {
+        desk.playAt(25 * rate);
+        REQUIRE_FALSE(desk.room->move(desk.entry("c").id, desk.entry("a").id));
+        desk.turns();
+        REQUIRE(desk.order() == "a c b d");
+        REQUIRE(rowOf(desk, "c").transition.has_value());
+        const auto editor = open(desk, "a", "c");
+        REQUIRE(textOf(desk.room->applyTransition(editor.id, Crossfade, 8)) == "accepted");
+        CHECK(changeInto(desk, "c") == std::optional(Record{Crossfade, 8}));
+        CHECK(changeInto(desk, "d") == std::optional(Record{Crossfade, 8}));
+        CHECK(desk.entry("d").chosenTransition == savedChoice);
+        CHECK(desk.clock.now.state == Transport::State::playing);
+        CHECK(desk.clock.now.sample == 25 * rate);
+        CHECK(desk.songs()[0].start == 0);
+    }
+    SECTION("With 7 s left, moving c to first still accepts a fitting 8-beat transition")
+    {
+        // Make (a, b) a Cut so "b" is not settled yet at 41 s (cut starts at 48 s > 43 s editable).
+        const auto abEditor = open(desk, "a", "b");
+        REQUIRE(textOf(desk.room->applyTransition(abEditor.id, Cut, 0)) == "accepted");
+        desk.playAt(41 * rate);
+        REQUIRE_FALSE(desk.room->move(desk.entry("c").id, desk.entry("a").id));
+        desk.turns();
+        REQUIRE(desk.order() == "a c b d");
+        REQUIRE(rowOf(desk, "c").transition.has_value());
+        const auto editor = open(desk, "a", "c");
+        REQUIRE(textOf(desk.room->applyTransition(editor.id, Crossfade, 8)) == "accepted");
+        CHECK(changeInto(desk, "c") == std::optional(Record{Crossfade, 8}));
+        CHECK(desk.clock.now.state == Transport::State::playing);
+        CHECK(desk.clock.now.sample == 41 * rate);
+    }
+}
+
+// #472
+TEST_CASE("The place of the transition says why there is none, and only while there is none", "[editor]")
+{
+    constexpr auto tooLate = "Não vai dar tempo de mudar a transição.";
+    Desk desk;
+    desk.add("a", 120, 96);
+    desk.playAt(25 * rate);
+    desk.add("c", 122, 96, Beat::Steady, false);
+    // Still preparing: nothing is known about how it ends.
+    CHECK_FALSE(rowOf(desk, "c").transition);
+    CHECK_FALSE(rowOf(desk, "c").transitionBlocked);
+
+    SECTION("The analysis ends in time")
+    {
+        desk.learn({"c"});
+        CHECK(rowOf(desk, "c").transition);
+        CHECK_FALSE(rowOf(desk, "c").transitionBlocked);
+    }
+    SECTION("The change is about to start")
+    {
+        // The change of 3 s starts at 45.4 s, and nothing changes in the 2 s before it.
+        desk.playAt(43 * rate);
+        CHECK_FALSE(rowOf(desk, "c").transitionBlocked);
+        desk.playAt(44 * rate);
+        CHECK_FALSE(rowOf(desk, "c").transition);
+        CHECK(rowOf(desk, "c").transitionBlocked == std::optional<std::string>(tooLate));
+        const auto mix = desk.mix();
+        desk.learn({"c"});
+        CHECK(desk.mix() == mix);
+        CHECK(rowOf(desk, "c").transitionBlocked == std::optional<std::string>(tooLate));
+    }
+    SECTION("The analysis fails")
+    {
+        desk.tunes.at("c").failed = true;
+        desk.learn();
+        CHECK_FALSE(rowOf(desk, "c").transition);
+        CHECK(rowOf(desk, "c").transitionBlocked == std::optional<std::string>("Sem análise, a troca é simples."));
+    }
+}
+
+// #472
+TEST_CASE("A transition that comes with the analysis alone changes nothing in the project or in its history",
+          "[editor]")
+{
+    Desk desk;
+    desk.add("a", 120, 96);
+    desk.add("b", 120, 96);
+    desk.playAt(25 * rate);
+    desk.add("c", 120, 96, Beat::None, false);
+    REQUIRE_FALSE(desk.room->move(desk.entry("c").id, desk.entry("a").id));
+    desk.turns();
+    REQUIRE(desk.order() == "a c b");
+    REQUIRE_FALSE(rowOf(desk, "c").transition);
+    const bool undone = GENERATE(false, true);
+    INFO("undone: " << undone);
+    if (undone)
+    {
+        REQUIRE(desk.undo());
+        desk.turns();
+        REQUIRE(desk.order() == "a b c");
+    }
+    const auto before = desk.bus.snapshot();
+    const auto revision = desk.bus.revision();
+    desk.learn({"c"});
+    CHECK(rowOf(desk, "c").transition == room::ShownTransition{Crossfade, 6, 3});
+    CHECK(desk.bus.revision() == revision);
+    CHECK(desk.bus.snapshot() == before);
+
+    // Applying what already plays is no edit either.
+    const auto editor = open(desk, undone ? "b" : "a", "c");
+    CHECK(editor.transition == room::ShownTransition{Crossfade, 6, 3});
+    CHECK(textOf(desk.room->applyTransition(editor.id, Crossfade, 6)) == "accepted");
+    CHECK(desk.bus.revision() == revision);
+
+    if (undone)
+        REQUIRE(desk.redo());
+    else
+        REQUIRE(desk.undo());
+    desk.turns();
+    CHECK(desk.order() == (undone ? "a c b" : "a b c"));
+}
+
+// #472: ADR 0009 keeps the mix as it was saved.
+TEST_CASE("A mix saved before its analysis ended opens unchanged, and its transition can still be chosen", "[editor]")
+{
+    Desk desk;
+    desk.add("a", 120, 96);
+    desk.add("b", 124, 96, Beat::Steady, false);
+    REQUIRE_FALSE(changeInto(desk, "b"));
+    desk.openRoom();
+    desk.turns();
+    CHECK_FALSE(rowOf(desk, "b").transition);
+    CHECK_FALSE(rowOf(desk, "b").transitionBlocked);
+
+    const auto saved = desk.bus.snapshot();
+    const auto revision = desk.bus.revision();
+    desk.learn({"b"});
+    CHECK(desk.bus.revision() == revision);
+    CHECK(desk.bus.snapshot() == saved);
+    CHECK(rowOf(desk, "b").transition == room::ShownTransition{Crossfade, 6, 3});
+
+    // Also the one that the app would have chosen, because it is not what plays.
+    const auto type = GENERATE(BassSwap, Crossfade);
+    const auto editor = open(desk, "a", "b");
+    REQUIRE(textOf(desk.room->applyTransition(editor.id, type, 16)) == "accepted");
+    CHECK(changeInto(desk, "b") == std::optional(Record{type, 16}));
+    REQUIRE(desk.undo());
+    desk.turns();
+    CHECK(desk.bus.snapshot() == saved);
+}
 } // namespace
