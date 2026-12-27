@@ -88,6 +88,12 @@ function falseEngine(automaticOrder: boolean) {
   }
 }
 
+/** As the keys do. A window behind the others, as in the CI, gives the focus without telling the page. */
+function arrive(at: HTMLElement) {
+  focusOn(at)
+  if (!document.hasFocus()) at.dispatchEvent(new FocusEvent('focusin', { bubbles: true }))
+}
+
 async function start(expect: Expect, { automaticOrder = true } = {}) {
   const engine = falseEngine(automaticOrder)
   const place = document.body.appendChild(document.createElement('div'))
@@ -115,7 +121,7 @@ async function start(expect: Expect, { automaticOrder = true } = {}) {
     notices: () => [...place.querySelectorAll('.notices > *')].map(({ textContent }) => textContent).join(' | '),
     async open(id = brisa.id) {
       const at = change(id)
-      if (at) focusOn(at)
+      if (at) arrive(at)
       // As Enter does.
       at?.click()
       await soon(() => !!editor())
@@ -134,7 +140,7 @@ async function start(expect: Expect, { automaticOrder = true } = {}) {
     async click(name: string) {
       const at = editor() && button(editor()!, name)
       if (!at) return expect(false, `the editor has the button ${name}`, editor()?.innerText ?? 'no editor')
-      focusOn(at)
+      arrive(at)
       at.click()
       await settle()
     },
@@ -335,8 +341,7 @@ async function testOrderButton(expect: Expect) {
     // Arriving by the keys shows the tip.
     focusOn(page.field('Tipo')!)
     press('Tab')
-    focusOn(at)
-    if (!document.hasFocus()) at.dispatchEvent(new FocusEvent('focusin', { bubbles: true }))
+    arrive(at)
     const tip = () => page.place.querySelector<HTMLElement>('[role="tooltip"]')!
     const text = waits ? waitsTip : goesOnTip
     await soon(() => tip().checkVisibility() && tip().textContent === text)
