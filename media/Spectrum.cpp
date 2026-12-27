@@ -216,7 +216,7 @@ void save(const std::filesystem::path &path, const SpectrumLevels &levels)
     bytes.insert(bytes.end(), sum.begin(), sum.end());
     std::error_code ignored; // Creating the file fails too, when the folder is not there.
     std::filesystem::create_directories(detail::toNativeLongPath(path.parent_path()), ignored);
-    detail::AtomicTempFile file;
+    detail::AtomicTempFile file(detail::Durability::Rebuildable);
     std::string error;
     if (file.createForTarget(path, {}, error) && file.writeAll(bytes.data(), bytes.size(), error) &&
         file.flushAndClose(error))

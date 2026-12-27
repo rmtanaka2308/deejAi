@@ -517,6 +517,10 @@ bool SourceFile::seek(std::int64_t offset, int whence, std::int64_t &newPosition
 #endif
 }
 
+AtomicTempFile::AtomicTempFile(Durability durability) : durability_(durability)
+{
+}
+
 AtomicTempFile::~AtomicTempFile()
 {
     discard();
@@ -697,7 +701,7 @@ bool AtomicTempFile::flushAndClose(std::string &errorMessage)
         return true;
 
     HANDLE h = static_cast<HANDLE>(handle_);
-    if (!::FlushFileBuffers(h))
+    if (durability_ == Durability::Durable && !::FlushFileBuffers(h))
     {
         const DWORD err = ::GetLastError();
         closeHandle();
@@ -716,14 +720,17 @@ bool AtomicTempFile::flushAndClose(std::string &errorMessage)
         return true;
 
     const int fd = fd_;
-    while (::fsync(fd) != 0)
+    if (durability_ == Durability::Durable)
     {
-        if (errno == EINTR)
-            continue;
-        const int err = errno;
-        closeHandle();
-        errorMessage = "Failed to fsync temporary WAV file: " + formatErrno(err);
-        return false;
+        while (::fsync(fd) != 0)
+        {
+            if (errno == EINTR)
+                continue;
+            const int err = errno;
+            closeHandle();
+            errorMessage = "Failed to fsync temporary WAV file: " + formatErrno(err);
+            return false;
+        }
     }
     fd_ = -1;
     if (::close(fd) != 0)
@@ -763,7 +770,8 @@ PublishStatus AtomicTempFile::publish(const std::filesystem::path &targetPath, b
 #if defined(_WIN32)
     // MoveFileExW without MOVEFILE_REPLACE_EXISTING atomically refuses to
     // overwrite a target that already exists (or appeared concurrently).
-    const DWORD flags = MOVEFILE_WRITE_THROUGH | (replace ? MOVEFILE_REPLACE_EXISTING : 0);
+    const DWORD writeThrough = durability_ == Durability::Durable ? MOVEFILE_WRITE_THROUGH : 0;
+    const DWORD flags = writeThrough | (replace ? MOVEFILE_REPLACE_EXISTING : 0);
     constexpr int kMaxRetries = 4;
     int delayMs = 10;
     DWORD lastErr = ERROR_SUCCESS;
@@ -860,14 +868,17 @@ PublishStatus AtomicTempFile::publish(const std::filesystem::path &targetPath, b
 
     published_ = true;
 
-    // Best-effort directory sync after atomic publish.
-    const int dirFd = ::open(parentDir_.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC);
-    if (dirFd >= 0)
+    if (durability_ == Durability::Durable)
     {
-        while (::fsync(dirFd) != 0 && errno == EINTR)
+        // Best-effort directory sync after atomic publish.
+        const int dirFd = ::open(parentDir_.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+        if (dirFd >= 0)
         {
+            while (::fsync(dirFd) != 0 && errno == EINTR)
+            {
+            }
+            ::close(dirFd);
         }
-        ::close(dirFd);
     }
     return PublishStatus::Ok;
 #endif

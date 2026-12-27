@@ -331,7 +331,7 @@ std::optional<AudioAnalysis> loadAnalysis(const std::filesystem::path &directory
 bool saveAnalysis(const std::filesystem::path &directory, const AudioAnalysis &analysis, const AnalysisControl &control)
 {
     // Deletes the temporary file on every way out except a successful publish.
-    AtomicTempFile file;
+    AtomicTempFile file(Durability::Rebuildable);
     std::filesystem::path path;
     std::string text;
     std::string error;
