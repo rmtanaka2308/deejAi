@@ -85,6 +85,6 @@ No máximo três tarefas em paralelo, em áreas diferentes do código (`media/`,
 
 ## Pontos de decisão do dono do projeto
 
-1. **Pesos e modelo (trava F3B-04):** escolher o caminho no [ADR 0015](adr/0015-stems-com-demucs.md) — manter Demucs baixando o `.th` oficial com aviso de uso pessoal e leitor restrito em C++, ou testar uma alternativa com pesos MIT (como `SubRoformer`).
+1. **Pesos e modelo (trava F3B-04):** escolher o caminho no [ADR 0015](adr/0015-stems-com-demucs.md) — manter Demucs para funcionar só em CPU (baixando o `.th` oficial com aviso de uso pessoal e leitor restrito em C++), ou adotar `SubRoformer` (pesos MIT, qualidade maior) aceitando exigir GPU compatível (em CPU ficou em 16,7×–43,5× tempo real).
 2. **Qualidade na primeira escuta (F3B-06) e desenho (F3B-10):** aprovar o protótipo da interface e, ao ouvir o primeiro mashup de músicas próprias na F3B-06, confirmar se o modelo padrão basta antes de construir a etapa 2.
 3. **Receita da troca por stems e encerramento (F3B-12 / F3B-14):** aprovar o ADR 0016 (duração padrão de 16 batidas e destino de `other`) e encerrar a fase 3B após ouvir o roteiro completo.
