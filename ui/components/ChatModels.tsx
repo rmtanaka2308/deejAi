@@ -1,5 +1,5 @@
 import { Check, ChevronDown, ChevronUp, CircleX, CodeXml, LoaderCircle, Search, Sparkle, TriangleAlert, type LucideIcon } from 'lucide-react'
-import { useCallback, useId, useLayoutEffect, useRef, useState, type KeyboardEvent, type RefObject, type SyntheticEvent } from 'react'
+import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState, type KeyboardEvent, type RefObject, type SyntheticEvent } from 'react'
 import { modelRows, type ModelRow } from '../chat/models'
 import type { ChatAct, ChatState } from '../chat/state'
 import { agentNames, effortNames, modelInUse, modelSpoken, problemText, usualModel } from '../chat/texts'
@@ -25,10 +25,12 @@ export function ChatModels({ chat, act, say, listed, setListed }: Props & {
   listed?: ChatAgentKind, setListed: (agent?: ChatAgentKind) => void
 }) {
   const opener = useRef<HTMLButtonElement>(null), search = useRef<HTMLInputElement>(null)
-  /** It goes on in sight while the list fades away. */
-  const last = useRef(listed)
-  useLayoutEffect(() => { last.current = listed ?? last.current }, [listed])
-  const current = chat.agents.find(({ agent }) => agent === chat.agent), first = listed ?? last.current
+  /** What opened the list last. It goes on in sight while the list fades away, and who opens it again meanwhile gets a new one. */
+  const [shown, setShown] = useState({ listed, first: listed, times: 0 })
+  if (shown.listed !== listed) setShown({ listed, first: listed ?? shown.first, times: shown.times + Number(!!listed) })
+  const current = chat.agents.find(({ agent }) => agent === chat.agent), { first, times } = shown
+  // It may change without closing, as when a screen reader presses the button, and the popover only cares for the first focus.
+  useEffect(() => { if (times > 1) search.current?.focus({ preventScroll: true }) }, [times])
   if (!current) return null
   const { agent, effort, modelProblem } = current
   return <Popover open={!!listed} onOpenChange={(open, { event }) => {
@@ -38,7 +40,7 @@ export function ChatModels({ chat, act, say, listed, setListed }: Props & {
     <Tooltip text="Modelo e esforço">
       <button type="button" ref={opener} data-slot="chat-model" aria-haspopup="dialog" aria-expanded={!!listed} aria-label={modelSpoken(current)}
         onClick={() => setListed(listed ? undefined : agent)}
-        className={'-ml-2 flex min-h-control min-w-0 cursor-pointer items-center gap-2 rounded-sm px-2 text-foreground hover:bg-cli-surface '
+        className={'-ml-2 flex min-h-control min-w-0 max-w-full cursor-pointer items-center gap-2 rounded-sm px-2 text-foreground hover:bg-cli-surface '
           + '[transition:background-color_var(--motion-fast)] [&_svg]:size-4 [&_svg]:shrink-0 ' + (listed ? 'bg-cli-surface' : '')}>
         {modelProblem ? <TriangleAlert className="text-warning" /> : <AgentIcon agent={agent} />}
         <span className="truncate">{modelInUse(current)?.name ?? usualModel}</span>
@@ -47,7 +49,7 @@ export function ChatModels({ chat, act, say, listed, setListed }: Props & {
       </button>
     </Tooltip>
     <PopoverContent anchor={opener} aria-label="Modelo e esforço" initialFocus={search} finalFocus={opener}>
-      {first && <ModelList chat={chat} act={act} say={say} first={first} search={search} close={() => setListed(undefined)} />}
+      {first && <ModelList key={times} chat={chat} act={act} say={say} first={first} search={search} close={() => setListed(undefined)} />}
     </PopoverContent>
   </Popover>
 }
@@ -73,16 +75,20 @@ function ModelList({ chat, act, say, first, search, close }: Props & {
   /** The app refused the last choice. */
   const [failed, setFailed] = useState(false)
   /** The model that was just chosen, until the app shows it. Then the focus goes to its efforts. */
-  const wanted = useRef<ModelRow>(undefined)
+  const [wanted, setWanted] = useState<ModelRow>()
   const box = useRef<HTMLDivElement>(null), list = useRef<HTMLDivElement>(null)
   const id = useId()
 
   const searching = !!query.trim(), seen = agents.find(({ agent }) => agent === tab)!, away = !searching && !seen.ready
   const { rows, hasOld } = modelRows(chat, tab, query, withOld)
   const count = rows.length + Number(hasOld), active = Math.min(at, count - 1)
-  const current = agents.find(({ agent }) => agent === chosen), used = current?.ready ? modelInUse(current) : undefined
-  // The levels belong to the model in use, so they leave while another agent is in sight.
-  const efforts = searching || tab === chosen ? current?.models?.find(({ id }) => id === used?.id)?.efforts : undefined
+  const current = agents.find(({ agent }) => agent === chosen), isShown = !!wanted && wanted.agent === chosen && wanted.id === current?.model?.id
+  // Who is faster than the app chooses the effort of the model that was just chosen, and a new model starts without one.
+  const next = wanted && !isShown ? agents.find(({ agent }) => agent === wanted.agent) : undefined
+  const aimed = next ? { ...next, model: wanted!.id === undefined ? undefined : { id: wanted!.id, name: wanted!.name }, effort: undefined } : current
+  const used = aimed?.ready ? modelInUse(aimed) : undefined
+  // The levels belong to that model, so they leave while another agent is in sight.
+  const efforts = searching || tab === aimed?.agent ? aimed?.models?.find(({ id }) => id === used?.id)?.efforts : undefined
   const isOther = turns.length > 0 && !away && (searching ? !!rows[active] && rows[active].agent !== chosen : tab !== chosen)
   const note = failed && refusal ? refusal
     : isOther ? 'Trocar de agente começa uma conversa nova.'
@@ -94,9 +100,8 @@ function ModelList({ chat, act, say, first, search, close }: Props & {
   const enter = useCallback(() => search.current?.focus(), [search])
   const kept = useKeptFocus(enter)
   useLayoutEffect(() => {
-    const row = wanted.current
-    if (!row || row.agent !== chosen || row.id !== current?.model?.id) return
-    wanted.current = undefined
+    if (!isShown) return
+    setWanted(undefined)
     ;(toEfforts() ?? search.current)?.focus()
   })
   useLayoutEffect(() => { list.current?.children[active]?.scrollIntoView({ block: 'nearest' }) }, [active, query, withOld, tab])
@@ -108,17 +113,17 @@ function ModelList({ chat, act, say, first, search, close }: Props & {
   }
   async function choose(row: ModelRow) {
     // The effort of the model in use stays as it is.
-    if (row.agent === chosen && row.id === current?.model?.id) return (toEfforts() ?? search.current)?.focus()
-    wanted.current = row
+    if (row.agent === aimed?.agent && row.id === aimed.model?.id) return (toEfforts() ?? search.current)?.focus()
+    setWanted(row)
     const { agent, id: model, name } = row
     const done = await act({ kind: 'chooseModel', agent, model })
     setFailed(!done)
-    if (!done) return void (wanted.current = undefined)
+    if (!done) return setWanted(now => now === row ? undefined : now)
     setTab(agent)
     say('Modelo: ' + name)
   }
   async function level(effort: ChatEffort) {
-    setFailed(!await act({ kind: 'chooseModel', agent: chosen!, model: current!.model?.id, effort: effort === current!.effort ? undefined : effort }))
+    setFailed(!await act({ kind: 'chooseModel', agent: aimed!.agent, model: aimed!.model?.id, effort: effort === aimed!.effort ? undefined : effort }))
   }
   function use(i: number) {
     if (i < rows.length) void choose(rows[i])
@@ -137,6 +142,8 @@ function ModelList({ chat, act, say, first, search, close }: Props & {
     event.stopPropagation()
     if (event.nativeEvent.isComposing) return
     const { key } = event, target = event.target as HTMLElement
+    // The Enter that opened the list or chose a model may still be held, and the focus is already in another part.
+    if (event.repeat && (key === 'Enter' || key === ' ' && target !== search.current)) return event.preventDefault()
     const step = { ArrowDown: 1, ArrowUp: -1 }[key]
     const go = (next?: HTMLElement | null) => {
       if (!next) return
@@ -195,7 +202,7 @@ function ModelList({ chat, act, say, first, search, close }: Props & {
         })}
       </div>
       <div className="flex min-h-0 flex-col">
-        <label className="flex items-center gap-2 border-b border-border px-3 text-muted-foreground [&_svg]:size-4 [&_svg]:shrink-0"><Search />
+        <label className="flex items-center gap-2 border-b border-border px-3 text-muted-foreground focus-within:[outline:2px_solid_var(--focus)] focus-within:[outline-offset:-2px] [&_svg]:size-4 [&_svg]:shrink-0"><Search />
           <input ref={search} role="combobox" aria-label="Buscar modelo" placeholder="Buscar modelo" autoComplete="off" spellCheck={false} value={query}
             aria-expanded={!away} aria-controls={id} aria-autocomplete="list" aria-activedescendant={!away && count ? id + active : undefined}
             onChange={({ target }) => {
@@ -229,9 +236,9 @@ function ModelList({ chat, act, say, first, search, close }: Props & {
         <p id={id + 'effort'} className="px-2 py-1 text-sm text-muted-foreground">Esforço
           <strong className="block font-semibold text-foreground wrap-anywhere">{used!.name}</strong></p>
         {efforts.length ? <div role="radiogroup" aria-labelledby={id + 'effort'}>{efforts.map((effort, i) => {
-          const isOn = current!.effort === effort
+          const isOn = aimed!.effort === effort
           return <Tooltip key={effort} text={isOn ? isAgain : undefined} side="right">
-            <div role="radio" aria-checked={isOn} aria-describedby={isOn ? id + 'again' : undefined} tabIndex={isOn || !current!.effort && !i ? 0 : -1}
+            <div role="radio" aria-checked={isOn} aria-describedby={isOn ? id + 'again' : undefined} tabIndex={isOn || !aimed!.effort && !i ? 0 : -1}
               onClick={() => void level(effort)} className={option + 'hover:bg-secondary ' + (isOn ? 'bg-secondary' : '')}>
               <Bars effort={effort} />{effortNames[effort]}{isOn && <Check className="ml-auto text-primary" />}</div>
           </Tooltip>

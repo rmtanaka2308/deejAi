@@ -6,7 +6,8 @@ export function useKeptFocus(enter: () => void) {
   useLayoutEffect(() => {
     if (!focused.current || focused.current.isConnected) return
     focused.current = null
-    enter()
+    // In a window behind the others the focus moves without telling the page, and then it is already in a good place.
+    if (!document.activeElement || document.activeElement === document.body) enter()
   })
   const keep = (_: SyntheticEvent) => { focused.current = document.activeElement }
   return { onFocus: keep, onClick: keep, onBlur() { focused.current = null } }

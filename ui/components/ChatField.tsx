@@ -102,7 +102,7 @@ export function ChatField({ chat, options, act, onBlocked, children }: {
       </div>
     </div>
     <div className="mx-auto flex w-full max-w-[96ch] flex-wrap items-center justify-between gap-x-3 gap-y-1 px-4 py-1 text-sm text-cli-muted max-[760px]:px-3">
-      <span className="flex min-w-0 items-center gap-2 wrap-anywhere">
+      <span className="flex min-w-0 flex-wrap items-center gap-x-2 wrap-anywhere">
         {children}
         <span className={'shrink-0 ' + (chat.askFirst ? 'text-success' : '')}>{chat.askFirst ? '⏸ aprovar antes' : '▸ aplicar direto'}</span>
         {submitting && <span className="inline-flex items-center gap-1 text-cli-accent [&_svg]:size-4 [&_svg]:[animation:turn_var(--motion-turn)]">

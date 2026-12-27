@@ -4,7 +4,7 @@ import { flushSync } from 'react-dom'
 import { chatScenes } from '../chat/scenes'
 import type { ChatState } from '../chat/state'
 import type { ChatEffort, ChatOperation } from '../contract.generated'
-import { button, frames, soon, type Expect } from './openRoom'
+import { button, frames, pass, soon, type Expect } from './openRoom'
 import { openChat } from './testChat'
 import { focusOn } from './testScreen'
 
@@ -246,6 +246,17 @@ async function testGone(expect: Expect) {
   screen.close()
 }
 
+/** The same in a window behind the others, where the focus moves without telling the page. */
+async function testGoneBehind(expect: Expect) {
+  const types = ['focus', 'blur', 'focusin', 'focusout'], silent = (event: Event) => { if (event.isTrusted) event.stopImmediatePropagation() }
+  types.forEach(type => addEventListener(type, silent, true))
+  Object.defineProperty(document, 'hasFocus', { configurable: true, value: () => false })
+  try { await testGone(expect) } finally {
+    types.forEach(type => removeEventListener(type, silent, true))
+    delete (document as { hasFocus?: unknown }).hasFocus
+  }
+}
+
 async function testFits(expect: Expect) {
   const long = 'Um modelo com um nome bem comprido '.repeat(3)
   const [claude, codex] = modelChosen.chat.agents
@@ -265,4 +276,76 @@ async function testFits(expect: Expect) {
   }
 }
 
-export const testModels = { modelKeys: testKeys, modelList: testList, modelAgents: testAgents, modelGone: testGone, modelFits: testFits }
+/** With the list already open, as the mouse does: the press closes it and the click opens it for the other agent. */
+async function testSwitchOpen(expect: Expect) {
+  const screen = await open({ ...limit.chat, agents: models.chat.agents, layout: { place: 'side' } })
+  await screen.openList()
+  const other = button(screen.chat, 'Trocar de agente')!
+  const mouse = (...types: string[]) => types.forEach(type =>
+    other.dispatchEvent(new (type.startsWith('pointer') ? PointerEvent : MouseEvent)(type, { bubbles: true, cancelable: true, button: 0 })))
+  mouse('pointerdown', 'mousedown')
+  focusOn(other)
+  // The browser draws between the press and the click.
+  await pass(20)
+  mouse('pointerup', 'mouseup')
+  flushSync(() => other.click())
+  await soon(() => !!screen.row('GPT-6.1 Sol'))
+  expect(!!screen.row('GPT-6.1 Sol') && !screen.row('Opus 5.6'), 'with the list open, Trocar de agente shows the other agent', screen.list()?.innerText)
+  await soon(() => document.activeElement === screen.list()?.querySelector('input'))
+  expect(document.activeElement === screen.list()?.querySelector('input'), 'and the search has the focus', screen.focus())
+  // As a screen reader presses it, without the mouse.
+  flushSync(() => button(screen.chat, 'Modelo: Opus 5.6')!.click())
+  await soon(() => !screen.list())
+  await screen.openList()
+  flushSync(() => other.click())
+  await soon(() => !!screen.row('GPT-6.1 Sol') && document.activeElement === screen.search())
+  expect(!!screen.row('GPT-6.1 Sol') && document.activeElement === screen.search(), 'the same without the mouse', [screen.focus(), screen.list()?.innerText])
+  screen.close()
+}
+
+/** A key that is held chooses the model and nothing else. */
+async function testHeld(expect: Expect) {
+  const screen = await open(models.chat)
+  const held = () => flushSync(() => document.activeElement!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', repeat: true, bubbles: true, cancelable: true })))
+  await screen.openList()
+  held()
+  expect(document.activeElement === screen.search(), 'the Enter that opened the list, still held, chooses nothing', screen.focus())
+  screen.key('ArrowDown')
+  screen.key('Enter')
+  asks(screen, expect, [{ kind: 'chooseModel', agent: 'claude', model: 'sonnet' }], 'Enter on Sonnet')
+  screen.chose('sonnet')
+  await soon(() => document.activeElement?.role === 'radio')
+  held()
+  asks(screen, expect, [], 'Enter still held after choosing the model')
+  screen.key('Enter')
+  asks(screen, expect, [{ kind: 'chooseModel', agent: 'claude', model: 'sonnet', effort: 'low' }], 'Enter pressed again')
+  screen.close()
+}
+
+/** Who is faster than the answer of the app chooses for the model that was just chosen, not for the one before. */
+async function testQuick(expect: Expect) {
+  const screen = await open(modelChosen.chat)
+  await screen.openList()
+  screen.click(screen.row('Opus 5.6'), 'usual model')
+  screen.click(screen.all('[role="radio"]').find(one => screen.words(one) === 'Alto'), 'effort')
+  asks(screen, expect, [{ kind: 'chooseModel', agent: 'claude' }, { kind: 'chooseModel', agent: 'claude', effort: 'high' }], 'a model and at once the effort that the last one had')
+  screen.click(screen.row('Sonnet 5.6'), 'model in use')
+  asks(screen, expect, [{ kind: 'chooseModel', agent: 'claude', model: 'sonnet' }], 'and at once back to the first model')
+  screen.click(screen.row('Haiku 5.5'), 'model without levels')
+  expect(!screen.efforts().length, 'the efforts are of the model that was just chosen', screen.efforts())
+  screen.asked()
+  screen.chose('haiku')
+
+  // One that the app refuses leaves nothing behind.
+  screen.refuse(true)
+  screen.click(screen.row('Sonnet 5.6'), 'model')
+  screen.asked()
+  await soon(() => !screen.efforts().length)
+  expect(!screen.efforts().length, 'after a refusal, the efforts are of the model in use', screen.efforts())
+  screen.close()
+}
+
+export const testModels = {
+  modelKeys: testKeys, modelList: testList, modelAgents: testAgents, modelGone: testGone, modelGoneBehind: testGoneBehind, modelFits: testFits,
+  modelSwitchOpen: testSwitchOpen, modelHeld: testHeld, modelQuick: testQuick,
+}
