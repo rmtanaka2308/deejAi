@@ -72,9 +72,12 @@ ResourceSnapshot captureResources() noexcept
     ResourceSnapshot snap;
 #ifdef _WIN32
     const HANDLE process = GetCurrentProcess();
-    PROCESS_MEMORY_COUNTERS pmc{};
-    if (GetProcessMemoryInfo(process, &pmc, sizeof(pmc)))
+    PROCESS_MEMORY_COUNTERS_EX pmc{};
+    if (GetProcessMemoryInfo(process, reinterpret_cast<PROCESS_MEMORY_COUNTERS *>(&pmc), sizeof(pmc)))
+    {
         snap.memoryBytes = static_cast<std::uint64_t>(pmc.WorkingSetSize);
+        snap.privateBytes = static_cast<std::uint64_t>(pmc.PrivateUsage);
+    }
     DWORD handleCount = 0;
     if (GetProcessHandleCount(process, &handleCount))
         snap.handles = static_cast<std::uint64_t>(handleCount);
@@ -118,10 +121,9 @@ ResourceSnapshot captureResources() noexcept
         while (std::getline(status, line))
         {
             if (line.rfind("Threads:", 0) == 0)
-            {
                 snap.threads = static_cast<std::uint64_t>(std::strtoull(line.c_str() + 8, nullptr, 10));
-                break;
-            }
+            else if (line.rfind("RssAnon:", 0) == 0)
+                snap.privateBytes = static_cast<std::uint64_t>(std::strtoull(line.c_str() + 8, nullptr, 10)) * 1024;
         }
     }
 #endif
@@ -563,18 +565,20 @@ bool parseInt(const std::string &text, int low, int high, int &value) noexcept
 
 void checkSoakMemory(SoakResult &result)
 {
+    // Judge private memory: resident memory includes the audio files Tracktion maps, so it grows with
+    // the music played even without a leak.
     // Skip the first ten minutes of reader warm-up. Compare medians to tolerate temporary cache spikes.
-    // Require sustained growth across both intervals, well above the initial 9 MiB fluctuation in total.
+    // Require sustained growth across both intervals, well above the initial 9 MiB fluctuation.
     constexpr double warmup = 600;
     if (result.durationSeconds < warmup + 3 * 300)
         return;
     std::array<std::vector<std::uint64_t>, 3> windows;
     const double width = (result.durationSeconds - warmup) / 3;
     for (const auto &sample : result.resourceSamples)
-        if (sample.elapsedSeconds >= warmup && sample.snapshot.memoryBytes > 0)
+        if (sample.elapsedSeconds >= warmup && sample.snapshot.privateBytes > 0)
         {
             const auto index = std::min<std::size_t>(2, std::size_t((sample.elapsedSeconds - warmup) / width));
-            windows[index].push_back(sample.snapshot.memoryBytes);
+            windows[index].push_back(sample.snapshot.privateBytes);
         }
     std::array<std::uint64_t, 3> medians{};
     for (std::size_t i = 0; i < windows.size(); ++i)
@@ -954,6 +958,7 @@ void writeSoakJson(std::ostream &out, const SoakOptions &options, const SoakResu
     auto makeSnapshot = [](const ResourceSnapshot &snap) {
         auto *obj = new juce::DynamicObject();
         obj->setProperty("memory_bytes", static_cast<juce::int64>(snap.memoryBytes));
+        obj->setProperty("private_bytes", static_cast<juce::int64>(snap.privateBytes));
         obj->setProperty("handles", static_cast<juce::int64>(snap.handles));
         obj->setProperty("threads", static_cast<juce::int64>(snap.threads));
         return juce::var(obj);
@@ -969,6 +974,7 @@ void writeSoakJson(std::ostream &out, const SoakOptions &options, const SoakResu
         auto *obj = new juce::DynamicObject();
         obj->setProperty("elapsed_seconds", sample.elapsedSeconds);
         obj->setProperty("memory_bytes", static_cast<juce::int64>(sample.snapshot.memoryBytes));
+        obj->setProperty("private_bytes", static_cast<juce::int64>(sample.snapshot.privateBytes));
         obj->setProperty("handles", static_cast<juce::int64>(sample.snapshot.handles));
         obj->setProperty("threads", static_cast<juce::int64>(sample.snapshot.threads));
         samplesArray.add(juce::var(obj));
