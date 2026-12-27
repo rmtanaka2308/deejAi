@@ -12,7 +12,7 @@ Desenho da [#456](https://github.com/rmtanaka2308/deejAi/issues/456) (etapa 1) e
 
 **Fora desta versão:** um botão que instala a IA sozinho. O app passaria a baixar e executar um programa de outra empresa e responderia pelas falhas.
 
-O visual do seletor de modelo e do chat ao lado **ainda espera a aprovação do dono do projeto**.
+O dono do projeto aprovou o visual do chat ao lado em 27/12/2026. O do seletor de modelo **ainda espera a aprovação**.
 
 ## Configurações
 
@@ -110,6 +110,10 @@ Em 27/12/2026, perguntei aos programas instalados (Claude Code 2.1.358 e Codex 0
 
 **Janela estreita:** abaixo de 900 px, ao lado não cabe (560 + 340). O chat vai para baixo e o botão fica apagado, com o motivo na dica. A escolha volta a valer quando a janela alargar. Cada lugar guarda o seu tamanho.
 
+**Exceção ao tamanho escolhido:** embaixo, o aviso de músicas que já começaram pode ocupar mais altura, para os botões ficarem à vista.
+
+**Nome da IA:** com menos de 440 px de largura, o nome sai do alto do chat, onde não cabe com os botões. Continua em “Configurar”.
+
 **Só na Sala.** O [README](README.md) proíbe painel fixo ao lado da linha do tempo do Estúdio. Lá, o chat continua embaixo.
 
 ## Teclado, janela pequena e contraste
@@ -123,7 +127,7 @@ Em 27/12/2026, perguntei aos programas instalados (Claude Code 2.1.358 e Codex 0
 
 - **Codex sem reiniciar o app:** no Windows, a ponte só procura o Codex no PATH que o app recebeu ao abrir. O instalador o põe em `%LOCALAPPDATA%\Programs\OpenAI\Codex\bin`, então a verificação não o acharia. Procurar também ali, como já se faz com o Claude Code. No Linux, os dois vão para `~/.local/bin`, que pode faltar no PATH de um app aberto pelo menu.
 - **Contrato:** `ChatProblem` leva só texto e botões. A tela precisa saber a causa (o código) e o sistema para escolher o passo. Faltam também a lista de modelos, o modelo e o esforço escolhidos.
-- **Sala estreita ao lado do chat:** as regras de 760 e 540 px do `room.css` olham a largura da janela, não a da Sala. Passar para `@container`.
+- **Sala estreita ao lado do chat (feito na #455):** a regra de 760 px do `room.css` olha a largura da Sala, com `@container`, e não a da janela.
 - **Mesma tecla, dois efeitos:** o Enter que envia o pedido não pode clicar no botão que recebe o foco na janela.
 - Usar os componentes do shadcn/ui, conforme o [ADR 0011](../adr/0011-shadcn-ui-nas-telas-novas.md).
 

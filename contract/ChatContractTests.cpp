@@ -448,6 +448,45 @@ TEST_CASE("The contract refuses a time or a started song that is wrong", "[chat]
     CHECK(refusal(R"("rest":[])") == "UnknownField rest");
 }
 
+TEST_CASE("The app keeps the place and the size of the chat, and nothing else changes", "[chat]")
+{
+    FakeChat fake;
+    Session session(&fake);
+    const auto keep = [&](const std::string &layout) {
+        return session.ask(request(R"({"kind":"setLayout","layout":)" + layout + "}"));
+    };
+    // An app that cannot keep it says so, and the page starts with the usual place.
+    CHECK_FALSE(session.read().has("layout"));
+    CHECK(keep(R"({"place":"side"})")["error"]["code"].str() == "Unavailable");
+
+    ChatLayout kept;
+    session.services.chatLayout = [&] { return kept; };
+    session.services.keepChatLayout = [&](const ChatLayout &layout) { kept = layout; };
+    const auto before = session.read();
+    CHECK(encode(before["layout"]) == R"({"place":"bottom"})");
+    for (const auto &[text, wanted] :
+         {std::pair{R"({"height":250,"place":"side","width":480})", ChatLayout{true, 250, 480}},
+          std::pair{R"({"place":"side","width":480})", ChatLayout{true, std::nullopt, 480}},
+          std::pair{R"({"place":"bottom"})", ChatLayout{}}})
+    {
+        INFO(text);
+        const auto answer = keep(text);
+        REQUIRE(answer["ok"].boolean());
+        CHECK(kept == wanted);
+        CHECK(encode(answer["chat"]["layout"]) == text);
+        CHECK(answer["chat"]["revision"].number() == before["revision"].number());
+    }
+    CHECK_FALSE(encodeChat(session.services));
+    CHECK(fake.calls.empty());
+    for (const auto *wrong : {R"({"place":"top"})", R"({"width":480})", R"({"place":"side","width":0})",
+                              R"({"place":"side","width":10001})", R"({"place":"side","height":2.5})"})
+    {
+        INFO(wrong);
+        CHECK_FALSE(keep(wrong)["ok"].boolean());
+        CHECK(kept == ChatLayout{});
+    }
+}
+
 TEST_CASE("A chat that did not open says why and takes no request", "[chat]")
 {
     FakeChat fake;

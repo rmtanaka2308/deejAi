@@ -277,6 +277,34 @@ TEST_CASE_METHOD(Folder, "The queue waits for the open editor until the person s
     CHECK(Preferences(file).orderWaits());
 }
 
+TEST_CASE_METHOD(Folder, "The chat opens again in the place and with the sizes that the person chose", "[preferences]")
+{
+    CHECK(Preferences(file).chatLayout() == ChatLayout{});
+    CHECK_FALSE(root.exists());
+    const auto chosen = GENERATE(ChatLayout{true, 250, 480}, ChatLayout{true, std::nullopt, 480},
+                                 ChatLayout{false, 250, std::nullopt}, ChatLayout{});
+    {
+        Preferences preferences(file);
+        preferences.setChat({chat::Agent::Claude, true});
+        // Something else before, which must leave nothing behind.
+        preferences.setChatLayout({true, 600, 700});
+        preferences.setChatLayout(chosen);
+        CHECK(preferences.chatLayout() == chosen);
+    }
+    CHECK(Preferences(file).chatLayout() == chosen);
+    CHECK(said(Preferences(file).chat()) == said(chat::Preferences{chat::Agent::Claude, true}));
+}
+
+TEST_CASE_METHOD(Folder, "A damaged size of the chat is as none, and its place still counts", "[preferences]")
+{
+    const juce::String height = GENERATE("", "0", "-300", "10001", "tall");
+    write("<PROPERTIES><VALUE name=\"chatPlace\" val=\"side\"/><VALUE name=\"chatHeight\" val=\"" + height +
+          "\"/><VALUE name=\"chatWidth\" val=\"480\"/></PROPERTIES>");
+    CHECK(Preferences(file).chatLayout() == ChatLayout{true, std::nullopt, 480});
+    write("<PROPERTIES><VALUE name=\"chatPlace\" val=\"moon\"/></PROPERTIES>");
+    CHECK(Preferences(file).chatLayout() == ChatLayout{});
+}
+
 TEST_CASE_METHOD(Folder, "Each project that opens plays at the volume of the app from its first sample",
                  "[preferences]")
 {

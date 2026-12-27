@@ -1,11 +1,14 @@
-import { ChevronDown, ChevronUp, Info, SlidersHorizontal, SquarePen, Terminal, TriangleAlert } from 'lucide-react'
+import { ChevronDown, ChevronUp, Info, PanelBottom, PanelRight, SlidersHorizontal, SquarePen, Terminal, TriangleAlert } from 'lucide-react'
 import { memo, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type DragEvent, type KeyboardEvent, type ReactNode, type SyntheticEvent } from 'react'
 import { flushSync } from 'react-dom'
 import { options as mentionable, type Option } from '../chat/draft'
+import { fitsBeside, sizeIn, type Area } from '../chat/layout'
 import type { ChatAct, ChatState } from '../chat/state'
 import { agentNames, chatAnnouncement, pending, problemText } from '../chat/texts'
+import type { ChatLayout } from '../contract.generated'
 import type { RoomState } from '../room/state'
 import { Button } from './Button'
+import { ChatEdge } from './ChatEdge'
 import { ChatField } from './ChatField'
 import { ChatSettings, ChatSetup } from './ChatSetup'
 import { ChatLine, ChatTurn, TimeLeft } from './ChatTurn'
@@ -13,7 +16,7 @@ import { IconButton } from './IconButton'
 import './theme.css'
 
 /**
- * The Sala, in `children`, with the chat in a footer under it. Without a chat, only the Sala. `room` tells what can be
+ * The Sala, in `children`, with the chat under it or beside it. Without a chat, only the Sala. `room` tells what can be
  * mentioned. `opened` is how it starts: in the app, closed. A chat that did not open leaves only the reason there.
  */
 export function ChatDock({ chat, act, room: { playback, played, queue }, opened = false, children }: {
@@ -23,11 +26,36 @@ export function ChatDock({ chat, act, room: { playback, played, queue }, opened 
   // The position of the song changes all the time, and nothing here depends on it.
   const options = useMemo(() => mentionable({ playback, played, queue }), [song, to, stopped, played, queue])
   if (!chat) return children
+  return <Dock chat={chat} options={options} act={act} opened={opened}>{children}</Dock>
+}
+
+/** The same elements in both places, so moving the chat loses nothing of it or of the Sala. */
+function Dock({ chat, options, act, opened, children }: {
+  chat: ChatState, options: Option[], act: ChatAct, opened: boolean, children: ReactNode
+}) {
+  const [open, setOpen] = useState(opened)
+  /** From here on the page knows it best, and the app only keeps it for the next time. */
+  const [layout, setLayout] = useState<ChatLayout>(chat.layout ?? { place: 'bottom' })
+  const [area, setArea] = useState<Area>({ width: 0, height: 0 })
+  const dock = useRef<HTMLDivElement>(null)
+  useLayoutEffect(() => {
+    const measure = () => setArea({ width: dock.current!.clientWidth, height: dock.current!.clientHeight })
+    const watch = new ResizeObserver(measure)
+    watch.observe(dock.current!)
+    measure()
+    return () => watch.disconnect()
+  }, [])
+  const keep = useCallback((next: ChatLayout) => {
+    setLayout(next)
+    void act({ kind: 'setLayout', layout: next })
+  }, [act])
+  const beside = open && !chat.failed && layout.place === 'side' && fitsBeside(area)
   // It has no data-slot, because the reset of theme.css would reach the Sala.
-  return <div className="flex h-dvh flex-col">
+  return <div ref={dock} className={'flex h-dvh ' + (beside ? 'flex-row' : 'flex-col')}>
     {children}
     {chat.failed ? <NotOpened why={chat.failed} />
-      : <Chat chat={chat} options={options} act={act} opened={opened} day={new Date().toDateString()} />}
+      : <Chat chat={chat} options={options} act={act} day={new Date().toDateString()} open={open} setOpen={setOpen}
+        beside={beside} area={area} layout={layout} keep={keep} />}
   </div>
 }
 
@@ -54,11 +82,11 @@ function NotOpened({ why }: { why: string }) {
 }
 
 /** The Sala draws many times per second, and the chat only when something in it changes. */
-const Chat = memo(function Chat({ chat, options, act, opened, day }: {
-  chat: ChatState, options: Option[], act: ChatAct, opened: boolean, day: string
+const Chat = memo(function Chat({ chat, options, act, day, open, setOpen, beside, area, layout, keep }: {
+  chat: ChatState, options: Option[], act: ChatAct, day: string, open: boolean, setOpen: (open: boolean) => void
+  beside: boolean, area: Area, layout: ChatLayout, keep: (layout: ChatLayout) => void
 }) {
   const { agents, agent, askFirst, blocked, refusal, warning, turns } = chat
-  const [open, setOpen] = useState(opened)
   const [settings, setSettings] = useState(false)
   /** The person tried to send while it was not possible, and then the reason is written. */
   const [tried, setTried] = useState<string>()
@@ -67,7 +95,8 @@ const Chat = memo(function Chat({ chat, options, act, opened, day }: {
   const ready = agents.some(a => a.agent === agent && a.ready)
   const enter = useCallback(() => (panel.current!.querySelector<HTMLElement>('textarea') ?? panel.current!.querySelector('button'))?.focus(), [])
   const [spoken, say] = useAnnouncement(chat)
-  const talk = useEnd(chat, open)
+  const talk = useReading(chat, open, beside)
+  const place = beside ? 'side' : 'bottom', size = sizeIn(place, area, beside ? layout.width : layout.height)
 
   function show(next: boolean) {
     flushSync(() => {
@@ -86,6 +115,10 @@ const Chat = memo(function Chat({ chat, options, act, opened, day }: {
     event.preventDefault()
     show(false)
   }
+  function move() {
+    keep({ ...layout, place: beside ? 'bottom' : 'side' })
+    say(beside ? 'Chat embaixo.' : 'Chat ao lado.')
+  }
   const last = turns.at(-1)
   const timeLeft = last?.state === 'proposed' ? last.timeLeft : undefined
   const started = last?.state === 'conflict' && last.started?.length
@@ -93,8 +126,12 @@ const Chat = memo(function Chat({ chat, options, act, opened, day }: {
   const waitingTone = last?.state === 'conflict' || last?.state === 'failed' ? 'text-warning' : 'text-cli-accent'
   const offersNew = last?.problem?.actions.includes('newConversation')
   return <section data-slot="chat" aria-label="Assistente IA" onKeyDown={onKeyDown} onDragOver={onDragOver} {...useKeptFocus(enter)}
-    className="relative shrink-0 border-t border-cli-line bg-cli font-mono text-base text-foreground">
-    <div className={open ? 'border-b border-cli-line' : undefined}>
+    // As a minimum, what has to be in sight can still take more height than the person chose.
+    style={!open ? undefined : beside ? { width: size } : { minHeight: size }}
+    className={'relative flex shrink-0 flex-col border-cli-line bg-cli font-mono text-base text-foreground ' + (beside ? 'border-l' : 'border-t')}>
+    {open && <ChatEdge place={place} area={area} size={size}
+      onSize={size => keep({ ...layout, [beside ? 'width' : 'height']: size })} />}
+    <div className={'@container shrink-0 ' + (open ? 'border-b border-cli-line' : '')}>
       <div className="mx-auto flex min-h-dock-bar max-w-[96ch] flex-wrap items-center gap-x-2 px-4 max-[760px]:px-3">
         <Button ref={opener} variant="cliGhost" aria-expanded={open} aria-controls={id} onClick={() => show(!open)}>
           <Terminal className="text-cli-accent" />Assistente IA
@@ -102,20 +139,24 @@ const Chat = memo(function Chat({ chat, options, act, opened, day }: {
         {waiting ? <strong className={'flex min-w-0 items-center gap-2 text-sm font-semibold wrap-anywhere ' + waitingTone}>
           <span aria-hidden="true">●</span>{waiting}{timeLeft !== undefined && ' ·'}
           {timeLeft !== undefined && <TimeLeft seconds={timeLeft} />}</strong>
-          : agent && <span className={'min-w-0 text-sm text-cli-muted wrap-anywhere ' + (open ? 'flex-1' : '')}>
+          : agent && <span className={'min-w-0 text-sm text-cli-muted wrap-anywhere ' + (open ? 'flex-1 @max-[440px]:hidden' : '')}>
             {agentNames[agent]}
             {!open && <span className="max-[540px]:hidden"> · {askFirst ? 'Aprovar antes' : 'Aplicar direto'}</span>}</span>}
-        {open && agent && <div className="flex gap-1">
-          {turns.length > 0 && !offersNew && <IconButton variant="cliGhost" icon={SquarePen} name="Conversa nova" onClick={() => act({ kind: 'newConversation' })} />}
-          <IconButton variant="cliGhost" icon={SlidersHorizontal} name="Configurar" aria-expanded={settings} onClick={() => setSettings(!settings)} />
+        {open && <div className="ml-auto flex gap-1">
+          {agent && turns.length > 0 && !offersNew && <IconButton variant="cliGhost" icon={SquarePen} name="Conversa nova" onClick={() => act({ kind: 'newConversation' })} />}
+          {agent && <IconButton variant="cliGhost" icon={SlidersHorizontal} name="Configurar" aria-expanded={settings} onClick={() => setSettings(!settings)} />}
+          <IconButton variant="cliGhost" icon={beside ? PanelBottom : PanelRight} name={beside ? 'Pôr o chat embaixo' : 'Pôr o chat ao lado'}
+            blocked={beside || fitsBeside(area) ? undefined : 'Pôr o chat ao lado · Alargue a janela para caber'}
+            // Who is writing goes on writing.
+            onMouseDown={event => event.preventDefault()} onClick={move} />
         </div>}
       </div>
     </div>
-    <div ref={panel} id={id} hidden={!open}>
+    <div ref={panel} id={id} hidden={!open} className={open ? '@container flex flex-auto flex-col' : undefined}>
       {settings && <ChatSettings ref={agentChoice} chat={chat} act={act} />}
-      <div className="mx-auto flex max-w-[96ch] flex-col">
+      <div className="mx-auto flex w-full max-w-[96ch] flex-auto flex-col">
         <div {...talk} role="group" aria-label="Conversa" tabIndex={turns.length ? 0 : undefined}
-          className={'flex flex-col gap-2 overflow-y-auto px-4 py-2 max-[760px]:px-3 ' + (started ? 'max-h-[60dvh]' : 'max-h-dock-content')}>
+          className={'flex flex-col gap-2 overflow-y-auto px-4 py-2 max-[760px]:px-3 ' + (started && !beside ? 'max-h-[60dvh] flex-auto' : 'min-h-0 flex-1 basis-0')}>
           {turns.map(turn => <ChatTurn key={turn.id} turn={turn} last={turn === last} day={day} act={act} onSwitch={switchAgent} />)}
           {!ready ? <ChatSetup chat={chat} act={act} /> : !turns.length && <div className="flex flex-col gap-1 rounded-sm border border-cli-border bg-cli-surface px-3 py-2">
             <span className="text-sm font-semibold text-cli-accent">{agentNames[agent!]}</span>
@@ -155,9 +196,30 @@ function useAnnouncement(chat: ChatState) {
   return [spoken, say] as const
 }
 
-/** Keeps the end of the conversation in sight while it gets longer, unless the person went back to read. */
-function useEnd(chat: ChatState, open: boolean) {
-  const ref = useRef<HTMLDivElement>(null), atEnd = useRef(true)
+/**
+ * Keeps the end of the conversation in sight while it gets longer, unless the person went back to read. Then the line at
+ * the top is the one that stays, also when another width breaks the lines in other places.
+ */
+function useReading(chat: ChatState, open: boolean, beside: boolean) {
+  const ref = useRef<HTMLDivElement>(null), atEnd = useRef(true), empty = useRef(true)
+  /** The line at the top, and how much of it is already above. */
+  const reading = useRef<{ line: Element, part: number }>(undefined)
+  empty.current = !chat.turns.length
+  const stay = useCallback(() => {
+    const box = ref.current!, { line, part } = reading.current ?? {}
+    if (!box.clientHeight || empty.current) return
+    if (atEnd.current) box.scrollTop = box.scrollHeight
+    else if (line?.isConnected) {
+      const { top, height } = line.getBoundingClientRect()
+      box.scrollTop += top + height * part! - box.getBoundingClientRect().top
+    }
+  }, [])
+  useLayoutEffect(stay, [beside, stay])
+  useEffect(() => {
+    const watch = new ResizeObserver(stay)
+    watch.observe(ref.current!)
+    return () => watch.disconnect()
+  }, [stay])
   useLayoutEffect(() => { atEnd.current = true }, [chat.turns.length, open])
   useLayoutEffect(() => {
     const box = ref.current!
@@ -165,8 +227,16 @@ function useEnd(chat: ChatState, open: boolean) {
     if (atEnd.current && chat.turns.length) box.scrollTop = box.scrollHeight
   }, [chat, open])
   return { ref, onScroll() {
-    const { scrollHeight, scrollTop, clientHeight } = ref.current!
+    const box = ref.current!, { scrollHeight, scrollTop, clientHeight } = box
     atEnd.current = scrollHeight - scrollTop - clientHeight < 8
+    if (atEnd.current) return
+    const edge = box.getBoundingClientRect().top
+    for (const line of box.querySelectorAll('p, li')) {
+      const { top, bottom, height } = line.getBoundingClientRect()
+      if (bottom <= edge + 1) continue
+      reading.current = { line, part: (edge - top) / height }
+      break
+    }
   } }
 }
 
