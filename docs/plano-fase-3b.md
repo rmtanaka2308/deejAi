@@ -87,4 +87,4 @@ No máximo três tarefas em paralelo, em áreas diferentes do código (`media/`,
 
 1. **Pesos e modelo (F3B-04):** decidido em 27/12/2026 — Demucs em CPU, com o `.th` oficial baixado sob demanda depois do aviso de uso pessoal. O SubRoformer fica guardado para o caso de o deejAi virar produto ([ADR 0015](adr/0015-stems-com-demucs.md)).
 2. **Qualidade na primeira escuta (F3B-06) e desenho (F3B-10):** aprovar o protótipo da interface e, ao ouvir o primeiro mashup de músicas próprias na F3B-06, confirmar se o modelo padrão basta antes de construir a etapa 2.
-3. **Receita da troca por stems e encerramento (F3B-12 / F3B-14):** aprovar o ADR 0016 (as quatro perguntas do começo dele) e encerrar a fase 3B após ouvir o roteiro completo.
+3. **Receita da troca por stems e encerramento (F3B-12 / F3B-14):** o ADR 0016 foi aprovado em 27/12/2026; falta encerrar a fase 3B após ouvir o roteiro completo.

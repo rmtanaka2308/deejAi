@@ -1,9 +1,9 @@
 # 0016. Como uma música da Sala toca com as partes separadas
 
-- Estado: Proposta
+- Estado: Aceita
 - Data: 2026-12-27
 
-Se for aceito, substitui o item 5 da decisão do [ADR 0015](0015-stems-com-demucs.md) (quatro faixas por música). O resto dele continua valendo.
+Substitui o item 5 da decisão do [ADR 0015](0015-stems-com-demucs.md) (quatro faixas por música). O resto dele continua valendo.
 
 ## Resumo
 
@@ -14,14 +14,14 @@ Se for aceito, substitui o item 5 da decisão do [ADR 0015](0015-stems-com-demuc
 - O mashup não depende da troca por stems, então pode sair primeiro. É o caminho mais curto até 31/12/2026.
 - **O preço:** voz e base de um mashup não têm volumes separados para mexer. Mudar algo, como deixar a voz mais alta, é preparar o arquivo de novo, em segundos.
 
-## O que só o dono do projeto decide
+## O que o dono do projeto decidiu (27/12/2026)
 
-| Pergunta | Opções | Recomendação |
-| --- | --- | --- |
-| 1. O mashup pode ser uma música pronta, sem voz e base em faixas separadas? | (a) Sim, e trocar a voz ou a base refaz o arquivo; (b) não, são duas faixas desde já | **(a).** É o que cabe até 31/12. Abrir em faixas no Estúdio pode vir na 3A |
-| 2. Na primeira versão, dá para ouvir o mashup direto na fila, sem a prévia separada do desenho? | (a) Sim, e a prévia vem com a tela completa (F3B-11); (b) não, a prévia entra já | **(a).** Tocar a prévia com a Sala tocando pede uma segunda saída de som, que ainda não existe |
-| 3. Na troca por stems, quando mudam os “outros” (guitarra, teclado e o resto)? | (a) No meio, junto com o baixo; (b) no fim, junto com a voz | **(a).** Baixo e acordes da mesma música ficam juntos |
-| 4. Quanto dura a troca por stems, se a pessoa não escolher? | (a) 16 batidas, 8 s a 120 BPM; (b) 32 batidas, 16 s | **(a).** A de 32 continua à escolha |
+| Pergunta | Decisão |
+| --- | --- |
+| 1. O mashup pode ser uma música pronta, sem voz e base em faixas separadas? | **Sim.** Trocar a voz ou a base refaz o arquivo. Abrir em faixas no Estúdio pode vir na 3A |
+| 2. Na primeira versão, dá para ouvir o mashup direto na fila, sem a prévia separada do desenho? | **Sim.** A prévia vem com a tela completa (F3B-11), porque tocar com a Sala tocando pede uma segunda saída de som, que ainda não existe |
+| 3. Na troca por stems, quando mudam os “outros” (guitarra, teclado e o resto)? | **No meio, junto com o baixo.** Baixo e acordes da mesma música ficam juntos |
+| 4. Quanto dura a troca por stems, se a pessoa não escolher? | **16 batidas**, 8 s a 120 BPM. A de 32 continua à escolha |
 
 ## Contexto
 
@@ -48,7 +48,7 @@ O limite de músicas montadas (#273) conta músicas, mas o app ainda não o liga
 
 É a ideia do [ADR 0004](0004-time-stretch-pre-renderizado.md): o projeto guarda o que se quer ouvir, e o app prepara o arquivo antes.
 
-| | A. Quatro faixas a música inteira | B. Faixas extras só na troca | **C. Arquivo preparado (recomendado)** |
+| | A. Quatro faixas a música inteira | B. Faixas extras só na troca | **C. Arquivo preparado (escolhida)** |
 | --- | --- | --- | --- |
 | Faixas | 4 por música: 44 com 11 montadas, mais as que já tocaram | 1 por música, e até 8 a mais por troca, que ficam na mixagem salva | 1 por música |
 | Código (estimativa) | ~5.400 linhas: refaz quase toda a tabela acima | ~4.900: a música ganha clipes ajudantes, que toda edição precisa levar junto | ~4.100 (PRs 6 a 11). O mashup não muda o modelo |
