@@ -63,9 +63,10 @@ target_link_libraries(room_tests PRIVATE room mix storage deejai_media audio dee
 # One test for each case, because they play whole songs and the whole set takes long.
 foreach(case IN ITEMS bars ten volume broken edit next heard short soon tail order again unread reading played jump
              project limit end wait timeline keeps rhythm unready ready
-             travels leaves returns cut pick bar held request refusal history random randomBeat
+             travels leaves returns cut pick bar held request refusal history historyLate random randomBeat
              arrange arrangeEdit arrangeHold arrangeSound choice editor editorSuggestion randomOrder randomLate shuffled shuffledBroken shuffledSound shuffledFixed shuffledNear requeueShuffled
              suggestions window windowUnmount windowFeatures randomWindow randomWindowOrder
+             windowSame windowTransition windowRequest windowListen windowShuffle windowSound windowSpeeds
              reopenedUndo reopenedBack reopenedBackJump reopenedLate reopenedLateSound reopenedOrder
              reopenedOrderPlaying reopenedOrderKeeps)
     add_test(NAME session.room.${case} COMMAND room_tests "[${case}]")

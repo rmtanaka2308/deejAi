@@ -60,6 +60,10 @@ struct SongTraits
 
 SongTraits describeSong(const media::AudioAnalysis &analysis);
 
+// Playback speed relative to the original, counting half and double tempo as equal.
+// A pair allows one octave. A group can span several through successive pairs.
+double speedToFollow(double tempo, double bpm, int octaves = 1);
+
 struct QueuedSong
 {
     // Of the entry in the queue, not of the music, which can be there twice.

@@ -1,6 +1,6 @@
-# Transição e ordem das músicas (`mix/`)
+# Transição, ordem das músicas e sugestões de mashup (`mix/`)
 
-Biblioteca C++20 (alvo `mix`) com quatro contas: como passar de uma música para outra (`Transition.h`), quais tipos e durações cabem entre elas (`TransitionChoices.h`), como as duas ficam no projeto (`TransitionBuild.h`) e em que ordem a fila toca (`QueueOrder.h`). Todas partem das análises de `media/` (`AudioAnalysis`). São só contas: não leem arquivo, não guardam estado e não conhecem os comandos nem o motor. Do projeto, só usam o formato dos clipes, das curvas e da ficha da transição. As decisões estão no [ADR 0009](../docs/adr/0009-transicao-entre-musicas.md) e em “Sala simples”, no [engenharia.md](../docs/engenharia.md).
+Biblioteca C++20 (alvo `mix`) que calcula como passar de uma música para outra (`Transition.h`), quais tipos e durações cabem entre elas (`TransitionChoices.h`), como as duas ficam no projeto (`TransitionBuild.h`), em que ordem a fila toca (`QueueOrder.h`) e quais pares experimentar em um mashup (`MashupSuggestions.h`). As contas partem das análises de `media/` (`AudioAnalysis`). Não leem arquivo, não guardam estado e não conhecem os comandos nem o motor. Do projeto, só usam o formato dos clipes, das curvas e da ficha da transição. As decisões estão no [ADR 0009](../docs/adr/0009-transicao-entre-musicas.md) e em “Sala simples”, no [engenharia.md](../docs/engenharia.md).
 
 Ligar a montagem (F1-18) e a ordem (F1-19) à Sala vem depois.
 
@@ -201,6 +201,16 @@ Os custos são milésimos inteiros. Assim a soma é exata, ordens igualmente boa
 - **Tempo.** Com 200 músicas leva de 17 a 36 ms em Release (Ryzen 7 3800X). Com 500, 0,13 s; com 1.000, 1,4 s e uns 30 MB de memória. A pessoa sentiria a espera, então filas desse tamanho pedem outra solução.
 - **A ordem prevê a transição pela velocidade média da música.** `planTransition` olha só as batidas da emenda e ainda pode recusar um par por falta de um bloco inteiro ou por batidas a mais de 35 ms.
 - **Energia é a média da música toda**, então uma que começa fraca e termina forte conta como média.
+
+## Sugestões de mashup (RF-40)
+
+`suggestMashups` considera a voz de uma música sobre a base de outra. Inverter as duas gera outro par. Para o mesmo WAV importado várias vezes, vale a primeira análise utilizável. A batida precisa atender às mesmas condições da fila e o compasso precisa ter quatro tempos.
+
+A base mantém a velocidade. A voz pode acelerar ou desacelerar até 6%, como nas transições, contando metade ou dobro uma vez. A função `semitonesToMatch` de `KeyShift.h` procura a menor mudança que faz os tons combinarem pela roda de Camelot, na ordem 0, −1, +1, −2, +2. Se faltar o tom ou nenhuma mudança servir, o par fica de fora.
+
+Os dois trechos duram de 20 a 30 segundos no arquivo e terminam juntos ao tocar. A duração segue compassos inteiros da base, de preferência em grupos de quatro, o mais perto possível de 24 segundos. Para cada duração, a busca começa nos primeiros tempos marcados no início dos blocos de oito batidas. Descarta trechos com dois segundos seguidos a −60 dBFS ou menos e escolhe a maior média em dB, com preferência pelo trecho mais cedo em empate. A energia é da música inteira. Só depois de separar a voz e os instrumentos será possível conferir onde há voz.
+
+A nota só ordena os pares. A velocidade vale até 50 pontos e perde tudo ao chegar a 6% de mudança. O tom começa com 40 e perde 20 por semitom. A proximidade da energia média das músicas vale até 10 e cai a zero com 12 dB de diferença. As perdas são lineares. Em cada rodada, entra o par de maior nota entre os que ainda não usaram nenhuma das duas músicas naquela rodada. Os demais disputam a próxima. Empates seguem a ordem de entrada, primeiro pela voz, depois pela base.
 
 ## Testes
 
