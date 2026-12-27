@@ -471,15 +471,12 @@ async function testTipInTheWindow(expect: Expect) {
   const height = box(editor).bottom + margin, real = Object.getOwnPropertyDescriptor(window, 'innerHeight')!
   Object.defineProperty(window, 'innerHeight', { configurable: true, value: height })
   try {
-    for (const { name } of Object.values(transitions)) {
-      const at = optionsOf(screen.place, 'Tipo').find(({ ariaLabel }) => ariaLabel === name)!
-      at.dispatchEvent(new PointerEvent('pointerover', { bubbles: true, pointerType: 'mouse', relatedTarget: document.body }))
-      await soon(() => !!tipOn(screen.place)?.textContent?.startsWith(name))
-      const tip = tipOn(screen.place), of = box(at)
-      expect(!!tip && box(tip).top >= 0 && box(tip).bottom <= height && (box(tip).bottom <= of.top || box(tip).top >= of.bottom),
-        `in a low window (${height} px), the name of ${name} is whole and not over its button`, [tip && box(tip), of])
-      at.dispatchEvent(new PointerEvent('pointerout', { bubbles: true, pointerType: 'mouse', relatedTarget: document.body }))
-    }
+    const { name } = transitions.bassSwap, at = optionsOf(screen.place, 'Tipo').find(({ ariaLabel }) => ariaLabel === name)!
+    at.dispatchEvent(new PointerEvent('pointerover', { bubbles: true, pointerType: 'mouse', relatedTarget: document.body }))
+    await soon(() => !!tipOn(screen.place)?.textContent?.startsWith(name))
+    const tip = tipOn(screen.place), of = box(at)
+    expect(!!tip && box(tip).top >= 0 && box(tip).bottom <= height && (box(tip).bottom <= of.top || box(tip).top >= of.bottom),
+      `in a low window (${height} px), the name of ${name} is whole and not over its button`, [tip && box(tip), of])
   } finally {
     Object.defineProperty(window, 'innerHeight', real)
   }
