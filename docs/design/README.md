@@ -14,6 +14,8 @@ Em 20/12/2026 o app passou a ter três modos ([engenharia.md](../engenharia.md))
 
 O [protótipo da Sala com chat](sala.html) (F1-21) foi aprovado pelo dono do projeto em 20/12/2026. Use o seletor no topo para conferir os estados da fase 1.
 
+Na fase 3B, compare as duas propostas de [mashup na Sala](mashup.html) e consulte os [textos e estados](mashup.md). A escolha do visual aguarda o dono do projeto.
+
 Os componentes de verdade da Sala ficam em `ui/room`. Para abrir cada cena no navegador, sem o app, rode `npm run scenes` dentro de `ui`.
 
 As telas novas usam os componentes de `ui/components`, feitos a partir do shadcn/ui com os mesmos tokens ([ADR 0011](../adr/0011-shadcn-ui-nas-telas-novas.md)). O primeiro é a pergunta antes de fechar: escolha a cena “Pergunta antes de fechar”.
