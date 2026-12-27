@@ -46,7 +46,7 @@ struct QueuedSong
     bool reading = false;
     // Why it cannot play right now, in any of the two ways. `blocked` is about moving and removing it.
     std::optional<std::string> playBlocked{};
-    // How the song right before it in the queue leads into it. Absent while one of the two is not in the mix.
+    // How the song right before it in the queue leads into it. Absent while one of the two was not read.
     std::optional<ShownTransition> transition{};
     // The one of State::played that went back to the queue as this one (ADR 0014).
     std::optional<Id> replaces{};
