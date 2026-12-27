@@ -43,4 +43,4 @@ O que fica melhor, o que fica pior e o que observar.
 | [0012](0012-pedido-da-ia-com-musica-tocando.md) | Pedido da IA com a música tocando | Aceita | 2026-12-25 |
 | [0013](0013-escolha-de-transicao.md) | Onde guardar a transição que a pessoa escolheu | Aceita | 2026-12-25 |
 | [0014](0014-musica-recolocada-na-fila.md) | Como guardar uma música que voltou para a fila | Aceita | 2026-12-26 |
-| [0015](0015-stems-com-demucs.md) | Separação em stems com Demucs | Proposta | 2026-12-27 |
+| [0015](0015-stems-com-demucs.md) | Separação em stems com Demucs | Aceita | 2026-12-27 |

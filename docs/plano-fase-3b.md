@@ -1,6 +1,6 @@
 # Plano da fase 3B: stems e mashups
 
-- Estado: Proposta (aguarda decisão do dono do projeto sobre o [ADR 0015](adr/0015-stems-com-demucs.md))
+- Estado: em andamento ([ADR 0015](adr/0015-stems-com-demucs.md) aceito em 27/12/2026: Demucs com download sob demanda, a opção 4)
 - Data: 2026-12-27
 - Issue mãe: #149
 
@@ -10,7 +10,7 @@
 
 **Prioridade de produto:** a Sala simples com 10 músicas já funciona, mas o diferencial do deejAi está nos mashups e no uso de stems. Por isso o plano começa por um **teste de risco** e chega **cedo** a uma primeira versão para o dono do projeto ouvir no app (voz de A sobre a base de B), antes de construir a recomendação completa, o chat avançado e a troca por stems.
 
-**Quem escreve e revisa:** o Codex está parado por decisão do dono do projeto; as tarefas de C++ central e desenho ficam com **Claude**, e interface, contrato/cache e testes de ponta a ponta ficam com **Antigravity**. A revisão independente segue [AGENTS.md](../AGENTS.md) (quem escreve não revisa).
+**Quem escreve e revisa:** a coluna *Quem* é a sugestão inicial; a divisão real segue a cota de cada agente. O desenho (F3B-10) fica com o **Codex 6.3**, liberado de novo em 27/12/2026. A revisão independente segue [AGENTS.md](../AGENTS.md) (quem escreve não revisa).
 
 **O que já pode começar sem esperar a decisão dos pesos:** **F3B-01**, **F3B-02**, **F3B-03** e **F3B-10** não dependem da escolha do modelo nem da licença dos pesos (marcadas com "Não" na coluna *Trava nos pesos?*). O contrato de stems (`F3B-03`) usa um separador falso determinístico, então também destrava `F3B-05` se o dono do projeto quiser adiantar o encanamento antes da `F3B-04`.
 
@@ -18,7 +18,7 @@
 
 | Tema | Escolha proposta | Por quê |
 | --- | --- | --- |
-| Separador de stems | Processo auxiliar C++20 com o ONNX Runtime já ligado ao projeto ([ADR 0015](adr/0015-stems-com-demucs.md)) | Evita embarcar Python/PyTorch (~1,66 GB em disco), reaproveita ONNX Runtime 1.32.0 (MIT) e FFTW já presentes em `media/`, e rodou mais rápido que PyTorch na CPU no teste de risco. **Escolha dos pesos (Demucs via leitor restrito de `.th` vs alternativa com pesos MIT) pendente no ADR 0015** |
+| Separador de stems | Processo auxiliar C++20 com o ONNX Runtime já ligado ao projeto ([ADR 0015](adr/0015-stems-com-demucs.md)) | Evita embarcar Python/PyTorch (~1,66 GB em disco), reaproveita ONNX Runtime 1.32.0 (MIT) e FFTW já presentes em `media/`, e rodou mais rápido que PyTorch na CPU no teste de risco. Pesos do Demucs lidos do `.th` oficial, baixado sob demanda (opção 4 do ADR 0015) |
 | Pitch-shift (±2 semitons) | Signalsmith Stretch (`setTransposeSemitones`), pré-renderizado no mesmo fluxo de `media/TimeStretch` ([ADR 0004](adr/0004-time-stretch-pre-renderizado.md)) | Os cabeçalhos já estão no repositório (`deejai_signalsmith`, MIT) e evitam qualquer trabalho na thread de áudio (RNF-02) |
 | Cache de stems | Pasta `stems/` com 4 arquivos FLAC 16 bits por música, indexados pelo SHA-256 do WAV importado | ~45 MB por música de 4 min em FLAC 16 bits, contra ~339 MB em WAV float32 (medido no teste de risco). Pode ser apagado e refeito |
 | Reprodução de stems | `Clip` ganha campo opcional `stem` (`vocals`, `drums`, `bass`, `other`) e `pitchSemitones` (`[-2, +2]`), resolvidos fora da thread de áudio como já ocorre com `speed` | O motor (Tracktion) toca arquivos comuns, sem novo caminho na thread de áudio e sem quebrar o limite de 32 faixas (RNF-02, RNF-03) |
@@ -85,6 +85,6 @@ No máximo três tarefas em paralelo, em áreas diferentes do código (`media/`,
 
 ## Pontos de decisão do dono do projeto
 
-1. **Pesos e modelo (trava F3B-04):** escolher o caminho no [ADR 0015](adr/0015-stems-com-demucs.md) — manter Demucs para funcionar só em CPU (baixando o `.th` oficial com aviso de uso pessoal e leitor restrito em C++), ou adotar `SubRoformer` (pesos MIT, qualidade maior) aceitando exigir GPU compatível (em CPU ficou em 16,7×–43,5× tempo real).
+1. **Pesos e modelo (F3B-04):** decidido em 27/12/2026 — Demucs em CPU, com o `.th` oficial baixado sob demanda depois do aviso de uso pessoal. O SubRoformer fica guardado para o caso de o deejAi virar produto ([ADR 0015](adr/0015-stems-com-demucs.md)).
 2. **Qualidade na primeira escuta (F3B-06) e desenho (F3B-10):** aprovar o protótipo da interface e, ao ouvir o primeiro mashup de músicas próprias na F3B-06, confirmar se o modelo padrão basta antes de construir a etapa 2.
 3. **Receita da troca por stems e encerramento (F3B-12 / F3B-14):** aprovar o ADR 0016 (duração padrão de 16 batidas e destino de `other`) e encerrar a fase 3B após ouvir o roteiro completo.

@@ -1,7 +1,16 @@
 # 0015. Como rodar o Demucs para separar stems no app
 
-- Estado: Proposta
+- Estado: Aceita
 - Data: 2026-12-27
+
+## Resposta do dono do projeto
+
+Em 27/12/2026, depois de ouvir os dois modelos no mesmo trecho, o dono do projeto escolheu o **Demucs (`htdemucs`) com a opção 4** e aceitou este registro.
+
+- **Qualidade:** a separação do Demucs agradou. No SubRoformer sobrou um pouco do instrumental na voz.
+- **Pesos:** não entram no repositório, na CI nem no instalador. Na primeira separação, o app avisa que o modelo é só para uso pessoal e de pesquisa, e quem aceitar baixa o `.th` do endereço oficial.
+- **Se o deejAi virar produto:** o **SubRoformer** fica guardado como alternativa, porque os pesos dele são publicados sob MIT. Antes de vender ou distribuir comercialmente, é preciso trocar o Demucs ou resolver a licença dos pesos. Na troca, rever o aviso dos autores do SubRoformer sobre os dados de treino, a exigência de placa de vídeo e o vazamento ouvido na voz. Os números e os arquivos exatos estão no mini-teste, mais abaixo.
+- **Para a troca ser possível:** o separador fica isolado do resto do app, e nada fora dele pode depender do Demucs.
 
 ## Contexto
 
@@ -9,14 +18,14 @@ A fase 3B entrega separação em 4 stems (`vocals`, `drums`, `bass`, `other` —
 
 O projeto é público sob **AGPLv3** e exige que toda dependência seja compatível com essa licença (RNF-12). Além disso, o repositório já inclui **ONNX Runtime 1.32.0 CPU x64 (MIT)** e **FFTW 3.3.10 (GPL-2.0-or-later)** em `media/` ([ADR 0008](0008-analise-beat-this-e-libkeyfinder.md), [THIRD_PARTY.md](../../THIRD_PARTY.md)).
 
-## Decisão (proposta)
+## Decisão
 
 1. **Runtime:** rodar o modelo de separação em um **processo auxiliar em C++20**, usando o **ONNX Runtime** já ligado ao projeto (CPU, até 4 threads em prioridade baixa) e fazendo STFT/iSTFT em C++ com a **FFTW** já ligada em `media/`. O app não embarca Python nem PyTorch.
 2. **Isolamento e cancelamento:** rodar em processo separado isola o pico de memória e permite cancelar na hora encerrando a árvore de processos (Job Object no Windows e grupo de processos no Linux, mesmo mecanismo da ponte de agentes), sem afetar a thread de áudio (RNF-02) nem deixar memória presa no processo principal.
 3. **GPU opcional:** fora do caminho obrigatório da fase 3B. No teste de risco, o `DmlExecutionProvider` (DirectML) na RTX 3070 foi 6,5× mais rápido que a CPU, mas **corrompeu numericamente a saída do `htdemucs`**. Aceleração por GPU só entra depois de passar na equivalência numérica contra a referência.
 4. **Formato do cache de stems:** guardar os 4 stems em `stems/<sha256-do-wav>/` em **FLAC 16 bits** (~45 MB por música de 4 min, medido no teste de risco), gravados em arquivo temporário e publicados atomicamente. A pasta é cache derivado regerável: apagar e reabrir refaz sob demanda.
 5. **Reprodução no motor (RNF-02 e RNF-03):** `Clip` ganha os campos opcionais `stem` (`vocals`, `drums`, `bass`, `other`) e `pitchSemitones` (`[-2, +2]`). Um coordenador fora da thread de áudio (`ProjectStems`, no molde de `ProjectStretches`) resolve `(mediaId, stem, speed, pitchSemitones)` para arquivos comuns. O `PlaybackEngine` só recebe caminhos prontos na thread de mensagens (`apply()`), mantendo zero alocações na thread de áudio. Uma música separada em 4 stems usa 4 faixas; uma troca por stems usa 8 faixas simultâneas — bem abaixo das 32 faixas da RNF-03. Como os 4 stems são arquivos distintos, não disparam o defeito da #40 (várias faixas lendo o mesmo arquivo).
-6. **Entrega dos pesos (ponto de decisão do dono do projeto):** nenhum peso restrito do Demucs entra no repositório, na CI nem no instalador. A recomendação revista compara o **download sob demanda do `.th` oficial com leitor restrito em C++ (opção 4)** contra **avaliar um modelo com pesos MIT (como `SubRoformer`)** — ver [Licença dos pesos e alternativas](#licença-dos-pesos-e-alternativas).
+6. **Entrega dos pesos:** nenhum peso restrito do Demucs entra no repositório, na CI nem no instalador. O app faz o **download sob demanda do `.th` oficial, depois do aviso, e o lê com um leitor restrito em C++ (opção 4)** — ver [Licença dos pesos e alternativas](#licença-dos-pesos-e-alternativas).
 
 ## Comparação dos runtimes (para Demucs `htdemucs`)
 
