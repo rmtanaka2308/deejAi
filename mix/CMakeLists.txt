@@ -4,8 +4,8 @@ target_include_directories(mix PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}")
 target_link_libraries(mix PUBLIC deejai_media)
 
 if(BUILD_TESTING)
-    add_executable(mix_tests MashupSoundTests.cpp MashupSuggestionsTests.cpp QueueOrderTests.cpp TransitionBuildTests.cpp TransitionChoicesTests.cpp
-        TransitionTests.cpp)
+    add_executable(mix_tests MashupSoundTests.cpp MashupSuggestionsTests.cpp QueueOrderTests.cpp
+        TransitionBuildTests.cpp TransitionChoicesTests.cpp TransitionTests.cpp)
     target_link_libraries(mix_tests PRIVATE mix deejai_juce_events_headless Catch2::Catch2WithMain)
     add_test(NAME mix.transition COMMAND mix_tests "[transition]")
     add_test(NAME mix.queueOrder COMMAND mix_tests "[queueOrder]")

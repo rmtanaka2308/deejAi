@@ -233,7 +233,7 @@ Voice prepareVoice(const MashupOptions &options, const fs::path &folder, Control
 {
     const auto &part = options.voice;
     const auto rate = part.stems->sampleRate, channels = part.stems->channels;
-    const auto margin = std::llround(kMarginSeconds * rate);
+    const std::int64_t margin = std::llround(kMarginSeconds * rate);
     const auto first = std::max<std::int64_t>(0, part.startSample - margin);
     const auto last = std::min(part.stems->durationSamples, part.endSample + margin);
     const auto cut = folder / "part.wav";

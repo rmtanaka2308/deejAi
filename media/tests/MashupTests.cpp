@@ -61,7 +61,7 @@ double beats(double sinceFirst, double bpm, double hz)
 void render(const Sound &voice, const Sound &base, double seconds, int channels,
             const std::function<void(const std::vector<float> &)> &write)
 {
-    const auto frames = std::llround(seconds * rate);
+    const std::int64_t frames = std::llround(seconds * rate);
     std::vector<float> block;
     for (std::int64_t first = 0; first < frames; first += rate)
     {
