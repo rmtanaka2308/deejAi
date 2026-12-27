@@ -225,6 +225,18 @@ struct RoomTools::Impl
         return answer(encodeAnalysis(mediaId, status));
     }
 
+    // Whether these made a step in the draft. Nothing when it refused them. Commands that change nothing are accepted
+    // without a step, and then there is nothing for `undo` to take back.
+    static std::optional<bool> enter(Draft &draft, std::string_view label, const std::vector<Command> &commands)
+    {
+        if (commands.empty())
+            return false;
+        const auto before = draft.commands().size();
+        if (!draft.executeGroup(label, commands).ok)
+            return {};
+        return draft.commands().size() != before;
+    }
+
     // One step of the draft, so that one undo of the AI takes back one thing that it did. `song` is the one that
     // changed, or nothing for a song that the edit itself puts in the queue.
     ToolResult edit(Draft &draft, std::string_view label, const room::QueueEdit &edit, std::optional<Id> song = {})
@@ -232,13 +244,12 @@ struct RoomTools::Impl
         if (const auto *error = std::get_if<CommandError>(&edit))
             return refusal(error->message);
         const auto &commands = std::get<std::vector<Command>>(edit);
-        // The song may already be there, and the bus refuses a group without commands.
-        if (!commands.empty())
-        {
-            if (!draft.executeGroup(label, commands).ok)
-                return refusal(kNotNow);
+        // The song may already be there.
+        const auto stepped = enter(draft, label, commands);
+        if (!stepped)
+            return refusal(kNotNow);
+        if (*stepped)
             keep({});
-        }
         if (!song)
             song = std::get<AddToQueueCommand>(commands.front()).id;
         auto queue = queueOf(draft);
@@ -252,13 +263,14 @@ struct RoomTools::Impl
         const auto type =
             std::ranges::find(kTypes, arguments["type"].str(), &std::pair<TransitionType, std::string>::second)->first;
         const auto chosen = services.room.chooseTransition(
-            draft.commands(), song, type,
+            draft.commands(), draft.queue(), song, type,
             arguments.has("beats") ? std::optional(arguments["beats"].number()) : std::nullopt);
         if (chosen.error)
             return refusal(chosen.error->message + whatFits(chosen.choices));
         if (!chosen.commands.empty())
         {
-            if (!draft.executeGroup("Mudar a transição", chosen.commands).ok)
+            // Without a step, the draft did not get the choice.
+            if (!enter(draft, "Mudar a transição", chosen.commands).value_or(false))
                 return refusal(kNotNow);
             keep({});
         }
@@ -327,7 +339,8 @@ struct RoomTools::Impl
                 return refusal(error->message);
             commands = std::get<std::vector<Command>>(moved);
         }
-        if (!commands.empty() && !draft.executeGroup("Tocar uma música da fila", commands).ok)
+        const auto stepped = enter(draft, "Tocar uma música da fila", commands);
+        if (!stepped)
             return refusal(kNotNow);
         const auto *media = entry->mediaId ? findMedia(project, *entry->mediaId) : nullptr;
         const auto &action = wait(
@@ -338,7 +351,7 @@ struct RoomTools::Impl
                 return hasStep ? services.room.playSongFromRequest(song, change) : services.room.playSong(song, change);
             },
             song);
-        keep({!commands.empty(), action});
+        keep({*stepped, action});
         return waiting();
     }
 

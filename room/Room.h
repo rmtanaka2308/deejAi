@@ -132,7 +132,8 @@ class Room final : public Control
     std::variant<std::vector<Command>, CommandError> assemble(const std::vector<Command> &commands,
                                                               const ProjectSnapshot &after);
     // For set_transition: a choice between a song and the one before it, in the queue as a request with these
-    // `commands` leaves it. Changes nothing.
+    // `commands` leaves it. `asked` is that queue in the draft, which does not know what happened in the project since
+    // the request began. Refused when the two no longer agree about this song. Changes nothing.
     struct RequestedTransition
     {
         // In words for the person, or for the AI when only it can ask for that.
@@ -143,8 +144,8 @@ class Room final : public Control
         // What fits between the two, also with the error. Empty when nothing can change.
         std::map<TransitionType, TransitionEditor::Choice> choices{};
     };
-    RequestedTransition chooseTransition(const std::vector<Command> &commands, const Id &song, TransitionType type,
-                                         const std::optional<double> &beats);
+    RequestedTransition chooseTransition(const std::vector<Command> &commands, const std::vector<QueueEntry> &asked,
+                                         const Id &song, TransitionType type, const std::optional<double> &beats);
     // The same as playSong(), for a request to the AI that has just entered the project. The place of the song goes
     // along with the step of the request, so that one undo takes back all of it.
     std::optional<CommandError> playSongFromRequest(const Id &song, SongChange change);

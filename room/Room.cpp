@@ -32,6 +32,9 @@ constexpr auto kSongIsBeingRead = "Esta música ainda está sendo lida.";
 constexpr auto kNoLongerHolds = "Esta sugestão não vale mais.";
 constexpr auto kChangeIsStarting = "A troca começa em instantes.";
 constexpr auto kEditorClosed = "A fila mudou enquanto você escolhia. Abra a transição de novo.";
+// Only for the AI, which cannot see it in the draft.
+constexpr auto kChangedMeanwhile = "A fila ou esta transição mudou durante o pedido, e get_queue não mostra isso. Não "
+                                   "tente de novo: avise a pessoa.";
 constexpr auto kTooLateForLonger = "Já não dá tempo para uma troca mais longa.";
 
 // The windows of the analysis have half a second, so the real end is up to that much earlier. By then the next song
@@ -1233,9 +1236,21 @@ struct Room::Impl
         return result;
     }
 
+    // Whether the same song comes before this one in both queues, with the same choice.
+    static bool isSameChange(const std::vector<QueueEntry> &a, const std::vector<QueueEntry> &b, const Id &song)
+    {
+        const auto inA = std::ranges::find(a, song, &QueueEntry::id), inB = std::ranges::find(b, song, &QueueEntry::id);
+        if (inA == a.end() || inB == b.end())
+            return inA == a.end() && inB == b.end();
+        if (inA == a.begin() || inB == b.begin())
+            return inA == a.begin() && inB == b.begin();
+        return std::prev(inA)->id == std::prev(inB)->id && inA->chosenTransition == inB->chosenTransition;
+    }
+
     // The question is about the queue that the request would lead to now, so it goes the way of assemble() without
     // entering the project.
-    Room::RequestedTransition chooseTransition(const std::vector<Command> &commands, const Id &song,
+    Room::RequestedTransition chooseTransition(const std::vector<Command> &commands,
+                                               const std::vector<QueueEntry> &asked, const Id &song,
                                                TransitionType type, const std::optional<double> &beats)
     {
         const auto when = moment();
@@ -1251,7 +1266,7 @@ struct Room::Impl
                 entry.clipId.reset();
             const auto copy = Draft::open(queueOnly, 0);
             if (!copy || !copy.draft->executeGroup("Request", edits).ok)
-                return {refused("A fila mudou durante o pedido. Confira a fila antes de mudar algo.")};
+                return {refused(kChangedMeanwhile)};
             auto queue = copy.draft->snapshot().queue;
             for (auto &entry : queue)
                 if (const auto now = std::ranges::find(after.queue, entry.id, &QueueEntry::id);
@@ -1259,13 +1274,18 @@ struct Room::Impl
                     entry.clipId = now->clipId;
             after.queue = std::move(queue);
         }
+        const auto untouchable = held(when);
         // Before the playback starts, the first song is held as one that already played, but nobody heard it.
         const auto status = transport.status();
         const bool isUnheard = status.state == Transport::State::stopped && status.sample == 0;
-        if (!after.queue.empty() && after.queue.front().id == song && (isUnheard || !held(when).whyNot(song)))
+        const bool isHeld = !isUnheard && untouchable.whyNot(song);
+        // With another song before it, or another choice, the draft would not get what fits here, and the request would
+        // be a conflict. One that is held, or that left, has a better reason.
+        if (!isHeld && isQueued(song) && !isSameChange(after.queue, asked, song))
+            return {refused(kChangedMeanwhile)};
+        if (!after.queue.empty() && after.queue.front().id == song && !isHeld)
             return {refused("Esta é a primeira música da fila, e nenhuma vem antes dela.")};
         // What comes later changes nothing between these two, so it only would take time. The held songs always stay.
-        const auto untouchable = held(when);
         const auto last = std::ranges::find_if(after.queue.rbegin(), after.queue.rend(), [&](const QueueEntry &entry) {
             return entry.id == song || untouchable.whyNot(entry.id);
         });
@@ -2282,10 +2302,11 @@ std::variant<std::vector<Command>, CommandError> Room::assemble(const std::vecto
     return impl_->assemble(commands, after);
 }
 
-Room::RequestedTransition Room::chooseTransition(const std::vector<Command> &commands, const Id &song,
+Room::RequestedTransition Room::chooseTransition(const std::vector<Command> &commands,
+                                                 const std::vector<QueueEntry> &asked, const Id &song,
                                                  TransitionType type, const std::optional<double> &beats)
 {
-    return impl_->chooseTransition(commands, song, type, beats);
+    return impl_->chooseTransition(commands, asked, song, type, beats);
 }
 std::optional<CommandError> Room::playSongFromRequest(const Id &song, SongChange change)
 {

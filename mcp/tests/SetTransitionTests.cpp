@@ -578,6 +578,48 @@ TEST_CASE("A choice whose songs the request separates later only waits", "[set_t
     CHECK(changeInto(desk, "c") == automatic);
 }
 
+TEST_CASE("The AI hears that the person changed the same transition during the request, and undo stays right",
+          "[set_transition]")
+{
+    Desk desk;
+    for (const auto *name : {"a", "b", "c", "d"})
+        desk.add(name, 120);
+    const auto id = [&](const std::string &name) { return desk.entry(name).id; };
+    byHand(desk, "b", Cut, 0);
+    Ai ai(desk);
+    ai.use("move_in_queue", {{"songId", id("d")}, {"afterId", id("b")}});
+    const auto moved = ai.commands().size();
+    // What the request still has, what now plays, and something else.
+    const auto [type, beats] = GENERATE(std::pair{Cut, 0.0}, std::pair{BassSwap, 16.0}, std::pair{Crossfade, 8.0});
+    INFO(kNames.at(type));
+    SECTION("The person chose another one")
+    {
+        byHand(desk, "b", BassSwap, 16);
+    }
+    SECTION("The person put another song between the two")
+    {
+        REQUIRE_FALSE(desk.room->move(id("c"), id("a")));
+        REQUIRE(desk.order() == "a c b d");
+    }
+    desk.turns();
+    const auto before = projectOf(desk);
+    const auto text = ai.refusal("b", type, beats);
+    INFO(text);
+    CHECK(says(text, "mudou durante o pedido"));
+    CHECK(says(text, "get_queue"));
+    // Trying again would never work.
+    CHECK_FALSE(says(text, "Tente de novo"));
+    CHECK(ai.commands().size() == moved);
+    const auto &draft = *ai.drafts.find(ai.request);
+    CHECK(draft.queue() == draft.snapshot().queue);
+    // The last thing that the AI did is the move, and there is nothing before it.
+    ai.use("undo", {});
+    CHECK(ai.commands().empty());
+    CHECK(ai.call("undo", {}).isError);
+    CHECK(ai.apply().outcome == Outcome::NothingChanged);
+    CHECK(projectOf(desk) == before);
+}
+
 TEST_CASE("With 100 songs, set_transition answers in far less than 100 ms", "[set_transition]")
 {
     Desk desk;
