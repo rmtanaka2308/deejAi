@@ -4,6 +4,7 @@
 #include "ChatConversation.h"
 #include "CommandBridge.h"
 #include "Json.h"
+#include "QueueEdits.h"
 #include "TestMusic.h"
 
 #include <catch2/catch_message.hpp>
@@ -16,6 +17,7 @@
 #include <set>
 #include <string>
 #include <utility>
+#include <variant>
 #include <vector>
 
 namespace
@@ -724,6 +726,54 @@ TEST_CASE_METHOD(Adding, "The AI chooses the transition into the song that it ad
     const auto queue = bus.snapshot().queue;
     CHECK(std::ranges::find(queue, added, &QueueEntry::id)->chosenTransition ==
           ChosenTransition{TransitionType::Cut, 0, previous});
+}
+
+TEST_CASE_METHOD(Adding,
+                 "The next change starts, and the transition goes with the song that was drawn to be the next one",
+                 "[shuffle_request][adding][transition]")
+{
+    CAPTURE(isNew);
+    beat = std::make_shared<media::AudioAnalysis>(mix::test::music(a, 120));
+    room.update();
+    const auto first = next().front();
+    begin();
+    Id added;
+    Ids drawn;
+    for (int i = 0; i < 60 && (added.empty() || drawn.front() != added); ++i)
+    {
+        if (i > 0)
+            call("undo");
+        const auto answer = put();
+        added = answer["songId"].str();
+        drawn = nextIn(answer);
+    }
+    REQUIRE(drawn.front() == added);
+    call("set_transition", {{"songId", added}, {"type", "cut"}});
+    finish();
+    nextSong();
+    REQUIRE(room.state().playback->song.id == first);
+    accept();
+    REQUIRE(turn().state == State::Done);
+    CHECK(next() == without(drawn, first));
+    const auto queue = bus.snapshot().queue;
+    CHECK(std::ranges::find(queue, added, &QueueEntry::id)->chosenTransition ==
+          ChosenTransition{TransitionType::Cut, 0, first});
+}
+
+TEST_CASE("A choice that the request takes back does not come again when the next change starts", "[shuffle_request]")
+{
+    ProjectSnapshot project;
+    for (const auto *name : {"a", "b", "c", "d"})
+        project.queue.push_back({generateId(), name});
+    const auto id = [&](std::size_t place) { return project.queue[place].id; };
+    room::Held held;
+    held.songs = {{id(0), ""}, {id(1), ""}};
+    held.started = 2;
+    const auto fit = room::refit({SetChosenTransitionCommand{id(2), ChosenTransition{TransitionType::Cut, 0, id(1)}},
+                                  SetChosenTransitionCommand{id(2), std::nullopt}, MoveInQueueCommand{id(3), id(0)}},
+                                 project, held);
+    REQUIRE(fit.commands.size() == 3);
+    CHECK(std::holds_alternative<MoveInQueueCommand>(fit.commands.back()));
 }
 
 TEST_CASE_METHOD(Shuffling, "The AI reads that shuffle draws the place of the songs that it adds",
