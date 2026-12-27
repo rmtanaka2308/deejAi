@@ -14,8 +14,8 @@ namespace
 // Times are in seconds. Tuned on generated audio only: drums with and without a clear attack, weaker sounds before and
 // after them, drummers who are not exact, and melodies without drums, where no mark may move.
 
-// The model marks a beat up to 30 ms away from its attack. An attack at the end of this reach counts 30% less, so that
-// the closest of two equal ones wins.
+// Most marks are up to 30 ms away from their attack. An attack at the end of this reach counts 30% less, so that the
+// closest of two equal ones wins.
 constexpr double reach = 0.040, distancePenalty = 0.3;
 // At an attack, the sound is louder during this time than during the same time before it.
 constexpr double riseTime = 0.008;
@@ -35,7 +35,7 @@ constexpr double beatTolerance = 0.004;  // Looser than this, melodies without d
 constexpr std::size_t slopeMarks = 4;    // Closer marks say too little about the tempo.
 constexpr std::size_t closeMarks = 2;    // The beat must also hold this close to the mark, on both sides.
 constexpr double viewDifference = 0.007; // Up to here, the two views of the sound tell of the same beat.
-constexpr double maxMove = 0.080;
+constexpr double maxMove = 0.080;        // Less than a sixteenth note at up to 187 BPM.
 // The attacks of a drummer are farther than this from a steady beat, and those of a machine are closer.
 constexpr double machineScatter = 0.001;
 // A cut on the mark must not lose the first samples of the attack.
