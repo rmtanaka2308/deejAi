@@ -157,9 +157,11 @@ Separa uma música do projeto em voz, bateria, baixo e outros (RF-21). O separad
 
 **Taxa e alinhamento.** O separador só vê a taxa que ele declara. O cache converte a música antes e os stems depois, com o `decodeToWav`, e confere taxa, canais e tamanho do que recebeu. Um stem com tamanho errado ou com amostra que não é número falha, em vez de ser completado.
 
+**Pico absurdo.** Uma amostra acima de 16 vezes o máximo (24 dB) também é falha da separação, e nada é guardado. Como os quatro stems baixam juntos, ela deixaria todos quase mudos, e o que se perde em 16 bits não volta com o volume. Até esse limite, o ruído dos 16 bits fica pelo menos 72 dB abaixo do máximo. Stems de verdade passam do máximo por poucos dB.
+
 **Volume (`gainDb`).** Um stem pode passar do máximo de 16 bits mesmo quando a música não passa. Aí os quatro baixam juntos e `gainDb` diz quanto. Quem tocar precisa devolver esse volume.
 
-**Espaço.** O disco precisa ter lugar para cinco cópias da música sem compressão, cerca de 460 MB em 4 minutos estéreo a 48 kHz. Isso é conferido antes de separar.
+**Espaço.** O disco precisa ter lugar para cinco cópias da música sem compressão, cerca de 460 MB em 4 minutos estéreo a 48 kHz. Isso é conferido antes de separar. Se faltar, saem os stems usados há mais tempo, só os necessários. Ficam os que estão em uso, os da própria música e os das músicas que o projeto já pediu e esperam a vez (`waitingSongs`), que o limite de tamanho também respeita. Se nem assim couber, nada é apagado e o erro é `WriteFailed`.
 
 **Trabalho.** `ProjectStems` cuida de um projeto aberto. Pedir de novo uma música que já está a caminho devolve o mesmo trabalho. Eles são `lengthy` no `JobManager`: um por vez, em uma thread de prioridade baixa só deles. O que ficou pronto é segurado enquanto o projeto está aberto, então o limite de 5 GB só vale de fato na primeira separação depois de reabrir.
 
