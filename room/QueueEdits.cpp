@@ -402,8 +402,10 @@ DraftFit refit(const std::vector<Command> &commands, const ProjectSnapshot &curr
             gone.push_back(removal->entryId);
     auto queue = current.queue;
     // The queue if the playback held nothing. Two songs that are together only here were separated by the playback, and
-    // not by the person.
-    auto wished = current.queue;
+    // not by the person. Only a choice needs this comparison. Otherwise it would also run every draw twice.
+    const bool hasChoice = std::ranges::any_of(
+        commands, [](const Command &command) { return std::holds_alternative<SetChosenTransitionCommand>(command); });
+    auto wished = hasChoice ? current.queue : std::vector<QueueEntry>{};
     // The transitions that the request chose, as it asked for them and as they enter.
     struct Choice
     {
@@ -420,7 +422,8 @@ DraftFit refit(const std::vector<Command> &commands, const ProjectSnapshot &curr
     const auto enterDrawn = [&] {
         if (drawn.songs.empty())
             return;
-        enterDraw(wished, {}, drawn, current.queue);
+        if (hasChoice)
+            enterDraw(wished, {}, drawn, current.queue);
         const auto places = enterDraw(queue, held, std::exchange(drawn, {}), current.queue);
         addDraw(fit.commands, queue, places);
     };
@@ -461,7 +464,8 @@ DraftFit refit(const std::vector<Command> &commands, const ProjectSnapshot &curr
                 choices.push_back({choice->entryId, {*wanted, choice->chosenTransition}});
             }
         }
-        follow(wished, command);
+        if (hasChoice)
+            follow(wished, command);
         const auto *removal = std::get_if<RemoveFromQueueCommand>(&command);
         if (move || removal)
         {

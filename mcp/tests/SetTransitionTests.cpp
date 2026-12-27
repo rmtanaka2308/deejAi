@@ -1280,13 +1280,13 @@ TEST_CASE("A late analysis leaves the three-second change and no time for the us
     }
 }
 
-// Moving "far" changes the speed of each song up to "c", beyond the first five new pairs.
-void addChain(Desk &desk, bool farFirst)
+// Moving "far" changes the speed of each song up to "c". The longer chain takes more than one preview.
+void addChain(Desk &desk, bool farFirst, int count)
 {
     desk.add("s0", 120);
     if (farFirst)
         desk.add("far", 90);
-    for (int i = 1; i < 8; ++i)
+    for (int i = 1; i <= count; ++i)
         desk.add("s" + std::to_string(i), 126);
     desk.add("c", 132);
     if (!farFirst)
@@ -1298,9 +1298,10 @@ TEST_CASE("After a move the AI never reads a transition for a provisional speed"
           "[set_transition][planned][speedChain]")
 {
     const bool farFirst = GENERATE(false, true);
-    CAPTURE(farFirst);
+    const int count = GENERATE(7, 14);
+    CAPTURE(farFirst, count);
     Desk desk;
-    addChain(desk, farFirst);
+    addChain(desk, farFirst, count);
     REQUIRE(changeInto(desk, "c") == (farFirst ? automatic : automaticFar));
     const auto plays = farFirst ? automaticFar : automatic;
     Ai ai(desk);
@@ -1311,8 +1312,9 @@ TEST_CASE("After a move the AI never reads a transition for a provisional speed"
         REQUIRE(ai.apply().outcome == Outcome::Applied);
         desk.turns(30);
         REQUIRE(changeInto(desk, "c") == plays);
-        for (const auto *name : {"s1", "s2", "s3", "s4", "s5", "s6", "s7", "c", "far"})
+        for (const auto &entry : first["next"].array())
         {
+            const auto name = entry["name"].str();
             CAPTURE(name);
             for (const auto *read : {&first, &second})
                 if (const auto planned = plannedInto(*read, desk.entry(name).id))
@@ -1322,11 +1324,16 @@ TEST_CASE("After a move the AI never reads a transition for a provisional speed"
     }
     SECTION("Asking for the bass swap")
     {
-        const auto answer = ai.choose("c", BassSwap, 16);
-        if (answer.has("before"))
-            CHECK(recordOf(plannedFrom(answer["before"])) == plays);
-        if (answer.has("soundChanges"))
-            CHECK(answer["soundChanges"].boolean() == (plays != automatic));
+        // While the speed is unknown the request must not leave a speculative choice.
+        if (count == 14)
+            CHECK(says(ai.refusal("c", BassSwap, 16), "calculando"));
+        if (farFirst)
+            CHECK(says(ai.refusal("c", BassSwap, 16), apart));
+        const auto answer = ai.choose("c", plays->type, plays->beats);
+        REQUIRE(answer.has("before"));
+        CHECK(recordOf(plannedFrom(answer["before"])) == plays);
+        CHECK_FALSE(answer["soundChanges"].boolean());
+        CHECK(ai.commands().size() == 1);
     }
 }
 
@@ -1334,17 +1341,22 @@ TEST_CASE("A pending choice never brings the old transition back into get_queue"
           "[set_transition][planned][pendingChoices]")
 {
     Desk desk;
-    for (int i = 0; i < 14; ++i)
+    const bool longer = GENERATE(false, true);
+    for (int i = 0; i < (longer ? 24 : 14); ++i)
         desk.add("s" + std::to_string(i), 120 + i % 3);
     desk.turns(30);
     Ai ai(desk);
-    const std::vector<std::string> chosen{"s11", "s8", "s3", "s2"};
+    std::vector<std::string> chosen{"s11", "s8", "s3", "s2"};
+    if (longer)
+        chosen.insert(chosen.begin(), {"s23", "s21", "s19", "s17", "s15", "s13"});
     for (const auto &name : chosen)
         ai.choose(name, Cut, 0);
     const auto read = ai.use("get_queue", {});
+    const auto again = ai.use("get_queue", {});
     for (const auto &name : chosen)
     {
         CAPTURE(name);
+        CHECK(recordOf(plannedInto(again, desk.entry(name).id)) == std::optional(Record{Cut, 0}));
         if (const auto planned = plannedInto(read, desk.entry(name).id))
         {
             CHECK(recordOf(planned) == std::optional(Record{Cut, 0}));
