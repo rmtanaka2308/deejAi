@@ -48,9 +48,10 @@ QueueEdit putEntry(const ProjectSnapshot &project, const Held &held, const Queue
 }
 
 // Whether the history puts a song of both queues in another place, not counting what others did around it: the ones
-// that came, left or were moved, and the ones that it passed or that passed it because they were not read.
+// that came, left or were moved (including loose songs drawn across a fixed one by shuffle), and the ones that it
+// passed or that passed it because they were not read.
 bool isMoved(const QueueEntry &then, const std::vector<QueueEntry> &history, const QueueEntry &now,
-             const std::vector<QueueEntry> &shown, const WentAhead &wentAhead)
+             const std::vector<QueueEntry> &shown, const WentAhead &wentAhead, bool ignoreLoose)
 {
     // The app orders the loose ones, and never by the history.
     if (!then.fixed && !now.fixed)
@@ -58,7 +59,8 @@ bool isMoved(const QueueEntry &then, const std::vector<QueueEntry> &history, con
     const auto place = [&](const std::vector<QueueEntry> &queue, const std::vector<QueueEntry> &other) {
         return std::count_if(queue.begin(), find(queue, now.id), [&](const QueueEntry &before) {
             const auto same = find(other, before.id);
-            const bool wasMovedItself = then.fixed == now.fixed && same != other.end() && same->fixed != before.fixed;
+            const bool wasMovedItself = then.fixed == now.fixed && same != other.end() &&
+                                        (same->fixed != before.fixed || (ignoreLoose && !before.fixed && !same->fixed));
             return same != other.end() && !wasMovedItself && !wentAhead(before.id, now.id) &&
                    !wentAhead(now.id, before.id);
         });
@@ -505,13 +507,20 @@ DraftFit refit(const std::vector<Command> &commands, const ProjectSnapshot &curr
 }
 
 std::vector<QueueEntry> queueAfterHistory(const std::vector<QueueEntry> &history, const std::vector<QueueEntry> &shown,
-                                          const std::vector<Id> &settled, const WentAhead &wentAhead, bool isDrawn)
+                                          const std::vector<Id> &settled, const WentAhead &wentAhead, bool isDrawn,
+                                          bool shuffleChanged)
 {
     std::vector<QueueEntry> queue;
+    // Loose songs only cross a fixed one without a real move of the fixed song when shuffle was toggled or a song
+    // entered/left under shuffle; if the same songs are in both queues with shuffle unchanged, the fixed song moved.
+    const bool ignoreLoose =
+        isDrawn &&
+        (shuffleChanged || !std::ranges::is_permutation(history, shown, {}, &QueueEntry::id, &QueueEntry::id));
     // A song that was drawn and already started stays here too, and only the rest goes back.
     for (const auto &id : settled)
         if (const auto then = find(history, id), now = find(shown, id);
-            then != history.end() && now != shown.end() && !isMoved(*then, history, *now, shown, wentAhead))
+            then != history.end() && now != shown.end() &&
+            !isMoved(*then, history, *now, shown, wentAhead, ignoreLoose))
             queue.push_back(*then);
     const auto front = queue.size();
     const auto stays = queue;

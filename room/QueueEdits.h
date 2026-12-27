@@ -107,5 +107,5 @@ using WentAhead = std::function<bool(const Id &late, const Id &ahead)>;
 // not choose the order: the others go back to the one of `history`.
 std::vector<QueueEntry> queueAfterHistory(const std::vector<QueueEntry> &history, const std::vector<QueueEntry> &shown,
                                           const std::vector<Id> &settled, const WentAhead &wentAhead,
-                                          bool isDrawn = false);
+                                          bool isDrawn = false, bool shuffleChanged = false);
 } // namespace deejai::room

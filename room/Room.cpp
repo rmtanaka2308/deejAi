@@ -1990,7 +1990,8 @@ struct Room::Impl
             return contains(memory[late].passedBy, ahead);
         };
         auto queue = queueAfterHistory(history, project().queue, settled, wentAhead,
-                                       proposed.queueShuffle || project().queueShuffle);
+                                       proposed.queueShuffle || project().queueShuffle,
+                                       proposed.queueShuffle != project().queueShuffle);
         queue.insert(queue.end(), leaving.begin(), leaving.end());
         return queue;
     }
