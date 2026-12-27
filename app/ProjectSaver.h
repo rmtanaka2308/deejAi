@@ -9,6 +9,7 @@
 #include <functional>
 #include <memory>
 #include <optional>
+#include <set>
 #include <string>
 #include <vector>
 
@@ -45,6 +46,9 @@ class ProjectSaver final : public ProjectControl
     bool answerOffer(const std::string &id, Version version, Answer done = {}) override;
     void dismissMissing() override;
 
+    // Updates which media items the sound engine currently marks as missing or unreadable (#380). Message thread only.
+    void setEngineMissing(const std::vector<Id> &mediaIds);
+
     // Scans `sessionsRoot` (and optional `legacyRoot`, e.g. old Roaming folder on Windows) for recoverable unsaved
     // mixes left behind by an unexpected close and prepares the first offer (newest first), if any (#236).
     void checkRecovery(const std::filesystem::path &sessionsRoot, const std::filesystem::path &legacyRoot = {});
@@ -75,6 +79,8 @@ class ProjectSaver final : public ProjectControl
     bool isBusy() const;
     // Learns which songs of the project that just opened have no file.
     void findMissing();
+    // Recomputes `missing_` and `allMissing_` from `missingIds_`, `dismissedIds_`, and the songs currently in the Sala.
+    void rebuildMissing();
     using OpenVersion = ProjectSession::OpenVersion;
     // Answers a request for another project that ends with this one still open.
     std::function<void()> stayAfter(Answer done);
@@ -95,7 +101,10 @@ class ProjectSaver final : public ProjectControl
     bool changing_ = false, replacing_ = false;
     // The last automatic copy failed, and nothing was saved after it.
     bool copyFailed_ = false;
-    // Of State. They stay as they were when the project opened, until the person dismisses them.
+    // Of State. Updated on open (#242) and when the engine reports files disappearing or returning (#380).
+    std::set<Id> missingIds_;
+    std::set<Id> dismissedIds_;
+    std::uint64_t missingAt_ = 0;
     std::vector<std::string> missing_;
     bool allMissing_ = false;
     // What hasSongs() found, and in which revision. The app starts at 0, without songs, and the revision never goes

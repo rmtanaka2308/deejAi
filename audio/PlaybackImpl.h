@@ -8,6 +8,14 @@
 
 namespace deejai
 {
+class PlaybackSession;
+
+// Test-only access to the engine owned by a PlaybackSession.
+struct PlaybackSessionTestAccess
+{
+    static PlaybackEngine &engine(PlaybackSession &);
+};
+
 struct PlaybackEngine::Impl
 {
     struct Source
@@ -61,6 +69,7 @@ struct PlaybackEngine::Impl
     ResolvePath resolve;
     FindStretched findStretched;
     const int block;
+    const MissingFiles missingFiles;
     juce::ScopedJuceInitialiser_GUI gui;
     Workspace workspace;
     PlaybackTransport transport;
@@ -90,7 +99,7 @@ struct PlaybackEngine::Impl
     std::optional<std::vector<MediaItem>> media;
     std::map<Id, Source> sources;
     std::map<juce::File, FileState> files;
-    // The ones of `files` that were deleted while the project was open. Each edit checks whether they are back.
+    // Deleted during playback, plus missing at open if the session opted in. Each edit checks for their return.
     std::set<juce::File> gone;
     std::map<Id, tracktion::AudioTrack::Ptr> tracks;
     std::map<Id, Instance> clips;
@@ -103,7 +112,7 @@ struct PlaybackEngine::Impl
     int closerTicks = 0;
     juce::TimedCallback closer{[this] { closeUnused(); }};
 
-    Impl(ResolvePath, int, FindStretched);
+    Impl(ResolvePath, int, FindStretched, MissingFiles);
     ~Impl();
     void open(const ProjectSnapshot &);
     MediaPlan planMedia(const ProjectSnapshot &, const std::vector<Id> &);
