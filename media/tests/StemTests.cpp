@@ -625,6 +625,27 @@ TEST_CASE("Cancelling a separation that waits does not touch the one that runs",
     checkStems(*session.stems->find(media), song, 44100, 2, session.separator->volumes, sameRateTolerance);
 }
 
+TEST_CASE("Stems that are ready again were used after all that was used while they were being checked", "[stems]")
+{
+    const ScopedTempDir temp("stems_last_use");
+    const auto wav = temp.path() / "song.wav", other = temp.path() / "other";
+    writePcmWavFile(wav, 44100, 2, makeSong(44100, 2, 44100, 300), true);
+    std::ofstream(other) << "other";
+    const auto separator = std::make_shared<FakeSeparator>();
+    StemCacheOptions options{wav, temp.path() / "stems", separator, noLimit, {}, {}};
+    REQUIRE(prepareStems(options).stems);
+
+    // The same as in the cache of stretched songs. Here the manifest keeps the last use, and checking reads it too.
+    options.isCancelled = [&] {
+        detail::markFileUsed(other);
+        return false;
+    };
+    const auto playing = prepareStems(options);
+    REQUIRE(playing.reused);
+    const auto manifest = playing.stems->files[0].parent_path() / "manifest.json";
+    CHECK(detail::inspectFileUse(manifest)->lastUse > detail::inspectFileUse(other)->lastUse);
+}
+
 TEST_CASE("The songs used the longest ago leave when the cache is full, except those in use", "[stems]")
 {
     const ScopedTempDir temp("stems_limit");
