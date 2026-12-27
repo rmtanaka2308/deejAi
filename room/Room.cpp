@@ -2098,6 +2098,14 @@ void Room::setOrderWaits(bool on)
         impl_->calculation.reset();
 }
 
+std::optional<CommandError> Room::setShuffle(bool on)
+{
+    // The acceptance tests of #210 come first. The Sala does not follow the setting yet.
+    if (const auto result = impl_->bus.execute(SetQueueShuffleCommand{on}); !result.ok)
+        return result.error;
+    return std::nullopt;
+}
+
 HistoryDecision Room::review(const ProjectSnapshot &, const ProjectSnapshot &proposed) const
 {
     return impl_->review(proposed);
