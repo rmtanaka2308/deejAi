@@ -30,7 +30,8 @@ export async function testIcons(expect: Expect) {
   }
   const places = () => buttons(header).map(middle).map(({ x, y }) => `${Math.round(x)}, ${Math.round(y)}`).join('; ')
   reads(header, 'deejAi Sala Fim de tarde', 'with nothing to save')
-  reads(queue, 'Fila · 3 01 Brisa · Lia Vale 03:52 02 Lume · Caio Luz 04:12 03 Pulso · Sol Prado 03:28', 'in the queue')
+  const wait = 'Preparando transição…'
+  reads(queue, `Fila · 3 01 Brisa · Lia Vale ${wait} 03:52 02 Lume · Caio Luz ${wait} 04:12 03 Pulso · Sol Prado ${wait} 03:28`, 'in the queue')
   const calmPlaces = places()
   screen.show({ project: { ...project, unsaved: true }, blocked })
   reads(header, 'deejAi Sala Fim de tarde', 'with something to save and nothing to undo')
