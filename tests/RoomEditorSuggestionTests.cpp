@@ -321,4 +321,25 @@ TEST_CASE("Queue and editor suggestions are independent and separated by id", "[
     CHECK(desk.order() == "a far near slow alike");
     CHECK(changeInto(desk, "alike") == std::optional(Record{Fade, 4}));
 }
+
+TEST_CASE("Nothing is suggested when the transition was not chosen, even if the app fell back to a short crossfade",
+          "[editorSuggestion]")
+{
+    Desk desk;
+    // The stretched file is not ready yet; 2.3 s before the planned transition, the mix falls back to the 3 s
+    // crossfade even though "a" and "b" fit a BassSwap. Because nobody chose a transition for this pair, the editor
+    // shows no suggestion.
+    desk.filesArrive = false;
+    desk.add("a", 120);
+    desk.add("b", 124);
+    const auto planned = desk.songs();
+    REQUIRE_FALSE(desk.entry("b").chosenTransition);
+    desk.playAt(planned[1].start - 23 * rate / 10);
+    const auto playing = changeInto(desk, "b");
+    REQUIRE(playing);
+    REQUIRE(playing->type == Crossfade);
+
+    const auto editor = open(desk, "b");
+    CHECK_FALSE(editor.suggestion);
+}
 } // namespace

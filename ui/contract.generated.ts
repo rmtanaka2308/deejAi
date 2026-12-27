@@ -753,24 +753,24 @@ export type RoomDismissNotice = {
   noticeId: string
 }
 
-/** Makes the suggested song the next one, as one undo step. Fails when the suggestion no longer holds. */
+/** Accepts the suggested next song or the suggested transition in the open editor, separated by `suggestionId`, as one undo step. Fails when the suggestion no longer holds. */
 export type RoomAcceptSuggestion = {
   kind: "acceptSuggestion"
-  /** Id of the suggestion, not of its song. */
+  /** Id of the suggestion, not of its song or editor. */
   suggestionId: string
 }
 
-/** Takes the suggestion away, and no other one comes until the next song starts. Does nothing with the id of an older one. */
+/** Takes the suggested next song or the editor's transition suggestion away, separated by `suggestionId`. Does nothing with the id of an older one. */
 export type RoomDismissSuggestion = {
   kind: "dismissSuggestion"
-  /** Id of the suggestion, not of its song. */
+  /** Id of the suggestion, not of its song or editor. */
   suggestionId: string
 }
 
-/** Turns the suggestions on or off until the app closes. They start on. */
+/** Turns the suggestions of the queue and of the editor on or off until the app closes. They start on. */
 export type RoomSetSuggestions = {
   kind: "setSuggestions"
-  /** Whether the app suggests songs. */
+  /** Whether the app shows suggestions. */
   on: boolean
 }
 
@@ -1756,6 +1756,16 @@ export type RoomTransitionChoices = {
   bassSwap: RoomTransitionChoice
 }
 
+/** What the app would choose between the two songs of the editor, when it differs from what plays. Nothing changes until the person accepts it. */
+export type RoomTransitionSuggestion = {
+  /** Id of the suggestion, not of the editor. It stays the same while the suggestion does. */
+  id: string
+  /** Type and duration that the app proposes. */
+  transition: RoomShownTransition
+  /** Why it fits, in Portuguese for the person. */
+  reason: string
+}
+
 /** The transition between two songs in a row while the person changes it. */
 export type RoomTransitionEditor = {
   /** Id of this opening, for `applyTransition`. It stays the same when what fits changes. */
@@ -1768,6 +1778,8 @@ export type RoomTransitionEditor = {
   transition: RoomShownTransition
   /** What fits between the two songs now. */
   choices: RoomTransitionChoices
+  /** What the app would choose between these two songs, when the current transition was chosen and differs from it. Absent otherwise, when dismissed, or when suggestions are off. */
+  suggestion?: RoomTransitionSuggestion
   /** Whether the automatic order of the queue waits for this edit. The person chooses it for this computer. */
   orderWaits: boolean
 }

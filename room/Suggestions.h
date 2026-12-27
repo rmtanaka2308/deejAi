@@ -4,6 +4,7 @@
 #include "RoomControl.h"
 
 #include <cstdint>
+#include <map>
 #include <optional>
 #include <string>
 #include <vector>
@@ -82,10 +83,23 @@ class Suggestions
         return silent_ == playing;
     }
 
+    // What the app would choose for the open editor, when the pair has a chosen transition that differs from it.
+    // Keeps the same id while the editor and the proposed transition stay the same; absent when off, dismissed for
+    // this editor, blocked, not chosen by hand/AI, or already what plays.
+    std::optional<TransitionEditor::Suggestion> editorSuggestion(
+        const Id &editorId, TransitionType best, const std::string &reason,
+        const std::map<TransitionType, TransitionEditor::Choice> &choices, const ShownTransition &there, bool hasChoice,
+        bool blocked);
+
   private:
     struct Accepted
     {
         Id playing, song;
+    };
+    struct EditorOffer
+    {
+        Id editorId;
+        TransitionEditor::Suggestion suggestion;
     };
     bool on_ = true;
     std::optional<Question> question_;
@@ -93,5 +107,8 @@ class Suggestions
     std::optional<Accepted> accepted_;
     // The song that played when the person dismissed a proposal.
     std::optional<Id> silent_;
+    std::optional<EditorOffer> editor_;
+    // The opening of the editor whose suggestion the person dismissed.
+    std::optional<Id> dismissedEditor_;
 };
 } // namespace deejai::room
