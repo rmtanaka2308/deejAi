@@ -22,6 +22,8 @@ O deejAi usa a opção AGPLv3 do JUCE e do pacote oficial da ponte. O CMake conf
 | lucide-react | 1.96.0 | ISC. Os ícones que vieram do Feather, como a lixeira, são MIT (os dois textos estão no `LICENSE` do pacote) | [Pacote publicado](https://www.npmjs.com/package/lucide-react/v/1.96.0) |
 | react | 19.2.7 | MIT | [Pacote publicado](https://www.npmjs.com/package/react/v/19.2.7) |
 | react-dom | 19.2.7 | MIT | [Pacote publicado](https://www.npmjs.com/package/react-dom/v/19.2.7) |
+| react-markdown (formatação das respostas da IA) | 10.1.0 | MIT. As dependências dele, fixadas em `ui/package-lock.json`, também são MIT, menos `@ungap/structured-clone`, que é ISC | [Pacote publicado](https://www.npmjs.com/package/react-markdown/v/10.1.0) |
+| remark-gfm (tabelas nas respostas da IA) | 4.0.1 | MIT, como todas as dependências dele | [Pacote publicado](https://www.npmjs.com/package/remark-gfm/v/4.0.1) |
 | shadcn/ui (código copiado em `ui/components`) | commit `b37b8de86abf8da35698ac8a0249118959330ed6` | MIT | [Repositório oficial](https://github.com/shadcn-ui/ui/tree/b37b8de86abf8da35698ac8a0249118959330ed6), [licença](ui/components/LICENSE) |
 | tailwindcss | 4.3.5 | MIT | [Pacote publicado](https://www.npmjs.com/package/tailwindcss/v/4.3.5) |
 | typescript | 5.9.3 | Apache-2.0 | [Pacote publicado](https://www.npmjs.com/package/typescript/v/5.9.3) |

@@ -1,4 +1,5 @@
 import type { ChatChange, ChatPiece, ChatTurn } from '../contract.generated'
+import { spokenAnswer } from './markdown'
 import type { ChatState } from './state'
 
 export const agentNames = { claude: 'Claude Code', codex: 'Codex' }
@@ -80,7 +81,7 @@ function turnText(turn: ChatTurn) {
   if (state === 'conflict' && turn.started?.length) return conflictText(turn)
   const told = outcome(turn) ?? (state === 'proposed' ? 'Proposta da IA' : undefined)
   const listed = state === 'undone' ? [] : [...changes.map(changeText), heard]
-  return [told && (/[.:?]$/.test(told) ? told : told + '.'), ...listed, state === 'done' && answer,
+  return [told && (/[.:?]$/.test(told) ? told : told + '.'), ...listed, state === 'done' && spokenAnswer(answer),
     state === 'proposed' && timeLeft && `Você tem ${timeSpoken(timeLeft)} para responder.`].filter(Boolean).join(' ')
 }
 
