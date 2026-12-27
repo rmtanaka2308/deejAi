@@ -231,7 +231,7 @@ function useReading(chat: ChatState, open: boolean, beside: boolean) {
     atEnd.current = scrollHeight - scrollTop - clientHeight < 8
     if (atEnd.current) return
     const edge = box.getBoundingClientRect().top
-    for (const line of box.querySelectorAll('p, li')) {
+    for (const line of box.querySelectorAll('p, li, tr, pre, h3, h4, h5, h6')) {
       const { top, bottom, height } = line.getBoundingClientRect()
       if (bottom <= edge + 1) continue
       reading.current = { line, part: (edge - top) / height }
