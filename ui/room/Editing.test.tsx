@@ -254,7 +254,9 @@ it('shows a status in the transition button place instead of hiding it when a re
 
   const tooLate = show({
     ...playing.state,
-    queue: [{ ...first, ready: true, transition: undefined, blocked: 'A troca para esta música já vai começar.' }, second, third],
+    queue: [{ ...first, ready: true, transition: undefined, blocked: 'A troca para esta música já vai começar.',
+      transitionBlocked: 'Não vai dar tempo de mudar a transição.' }, second, third],
   })
   expect(tooLate.text).toContain('Não vai dar tempo')
+  expect(tooLate.text).not.toContain('Preparando transição…')
 })

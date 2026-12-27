@@ -44,7 +44,7 @@ type Cells = Act & {
 }
 
 function Cells({ song, place, moving, editing, coming, help, change, act }: Cells & { help?: string }) {
-  const { id, name, artist, transition, blocked } = song
+  const { id, name, artist, transition, transitionBlocked, blocked } = song
   return <>
     <ChangeButton icon={Play} name={`Tocar ${name} agora`} tip="Tocar agora" className="play" blocked={song.playBlocked}
       songId={id} coming={coming} change={change} data-play="" />
@@ -54,7 +54,8 @@ function Cells({ song, place, moving, editing, coming, help, change, act }: Cell
       {(blocked || moving) && <small className="below" id={help}>{blocked ?? moving}</small>}
     </div>
     {!song.ready ? <Ring reading={song.reading} />
-      : transition && <Action blocked={blocked} reasonId={help} aria-label={`Transição · ${shortTransition(transition)}, para ${name}`}
+      : !transition ? <small>{transitionBlocked ?? 'Preparando transição…'}</small>
+      : <Action blocked={blocked} reasonId={help} aria-label={`Transição · ${shortTransition(transition)}, para ${name}`}
         aria-expanded={editing} onClick={() => act(editing ? { type: 'cancelTransition' } : { type: 'editTransition', songId: id })}>
         Transição · {shortTransition(transition)}</Action>}
     {song.seconds !== undefined && <span className="number accent">{clock(song.seconds)}</span>}

@@ -48,6 +48,8 @@ struct QueuedSong
     std::optional<std::string> playBlocked{};
     // How the song right before it in the queue leads into it. Absent while one of the two was not read.
     std::optional<ShownTransition> transition{};
+    // Why there will be no `transition`. Absent when there is one, and while the app still prepares it.
+    std::optional<std::string> transitionBlocked{};
     // The one of State::played that went back to the queue as this one (ADR 0014).
     std::optional<Id> replaces{};
     bool operator==(const QueuedSong &) const = default;

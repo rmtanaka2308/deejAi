@@ -609,6 +609,8 @@ Object roomObject(BridgeServices &services)
             song.emplace("reading", progress ? Object{{"progress", *progress}} : Object{});
         if (queued.transition)
             song.emplace("transition", encodeTransition(*queued.transition));
+        if (queued.transitionBlocked)
+            song.emplace("transitionBlocked", *queued.transitionBlocked);
         if (queued.replaces)
             song.emplace("replacesId", *queued.replaces);
         queue.push_back(std::move(song));

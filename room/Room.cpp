@@ -35,6 +35,8 @@ constexpr auto kEditorClosed = "A fila mudou enquanto você escolhia. Abra a tra
 // Only for the AI, which cannot see it in the draft.
 constexpr auto kChangedMeanwhile = "A fila ou esta transição mudou durante o pedido, e get_queue não mostra isso. Não "
                                    "tente de novo: avise a pessoa.";
+constexpr auto kTooLateToChoose = "Não vai dar tempo de mudar a transição.";
+constexpr auto kPlainChange = "Sem análise, a troca é simples.";
 constexpr auto kTooLateForLonger = "Já não dá tempo para uma troca mais longa.";
 
 // The windows of the analysis have half a second, so the real end is up to that much earlier. By then the next song
@@ -931,7 +933,8 @@ struct Room::Impl
         const bool now = plan.structural || wentBack || isLate || isEndOther(plan) || plan.choices != followedChoices ||
                          (plan.next && plan.next->onBeat != isNextOnBeat(settled));
         const bool later = analysesChanged || unfinished;
-        // A record alone would only make the project look different from the saved one.
+        // A record alone would only make the project look different from the saved one. transitionInto() does without
+        // it.
         const bool isHeard = std::ranges::any_of(plan.commands, [](const Command &command) {
             return !std::holds_alternative<SetTransitionInfoCommand>(command) &&
                    !std::holds_alternative<RemoveTransitionInfoCommand>(command);
@@ -1411,7 +1414,7 @@ struct Room::Impl
         return fitting(fits, fits.best, *fits.types.at(fits.best).usual).value();
     }
     // The one that the mix has, or will have, into this entry of the queue, from the one right before it.
-    std::optional<ShownTransition> transitionInto(const Id &entry)
+    std::optional<ShownTransition> transitionInto(const Id &entry, const Moment &when)
     {
         const auto &queue = project().queue;
         const auto &mix = outlook();
@@ -1420,13 +1423,83 @@ struct Room::Impl
         if (place == queue.begin() || place == queue.end() || song == mix.songs.begin() || song == mix.songs.end())
             return {};
         const auto &from = *std::prev(song);
-        if (from.entryId != std::prev(place)->id || !from.transition || from.transition->toClipId != song->clip.id)
+        if (from.entryId != std::prev(place)->id)
             return {};
+        if (!hasRecord(from, *song))
+            return withoutRecord(std::size_t(song - mix.songs.begin()), when);
         const auto &record = *from.transition;
         const auto known = changes.secondsOf(record);
         const auto seconds =
             known ? double(*known) : std::round(changeSeconds(mix, std::size_t(song - mix.songs.begin())));
         return ShownTransition{record.type, record.lengthBeats, record.type == TransitionType::Cut ? 0 : seconds};
+    }
+
+    static bool hasRecord(const PlacedSong &from, const PlacedSong &to)
+    {
+        return from.transition && from.transition->toClipId == to.clip.id;
+    }
+    // The change of 3 s that was put in the mix before the analyses of both songs ended. When they lead to the same
+    // sound, follow() writes no record, but the person may still choose another transition (#472). Nothing while the
+    // app may still put a better one there, or when it is too late to choose.
+    std::optional<ShownTransition> withoutRecord(std::size_t index, const Moment &when)
+    {
+        const auto &mix = outlook();
+        if (index < settledSongs(mix, when) || !isAnalyzed(mix.songs[index - 1], mix) ||
+            !isAnalyzed(mix.songs[index], mix))
+            return {};
+        const bool isPending = analysesChanged || unfinished || ahead.unfinished;
+        if (isPending && index >= openedSongs(project().queue))
+            return {};
+        return plainChange(mix, index);
+    }
+    ShownTransition plainChange(const Timeline &mix, std::size_t index) const
+    {
+        const auto &from = mix.songs[index - 1];
+        const auto seconds = changeSeconds(mix, index);
+        if (seconds <= 0)
+            return {TransitionType::Cut, 0, 0};
+        const auto bpm = changes.analysisOf(from.clip.mediaId)->beats.bpm;
+        return {TransitionType::Crossfade,
+                quantizeDouble(seconds * (bpm > 0 ? bpm : Tempo{}.bpm) * from.clip.speed / 60), std::round(seconds)};
+    }
+    // Whether the mix already has this change into the song. `there` is what its record stands for.
+    bool isInMix(const ShownTransition &wanted, const Timeline &mix, std::size_t index,
+                 const ShownTransition &there) const
+    {
+        if (hasRecord(mix.songs[index - 1], mix.songs[index]))
+            return wanted == there;
+        const auto plain = plainChange(mix, index);
+        // The place in beats may round it by a sample.
+        return wanted.type == plain.type && std::abs(wanted.beats - plain.beats) < 0.001;
+    }
+    bool isAnalyzed(const PlacedSong &song, const Timeline &mix) const
+    {
+        const auto analysis = changes.analysisOf(song.clip.mediaId);
+        return analysis && analysis->sampleRate == mix.sampleRate;
+    }
+    // Its analysis ended, and it is of no use.
+    bool hasNoAnalysis(const PlacedSong &song, const Timeline &mix) const
+    {
+        return !isAnalyzed(song, mix) &&
+               (changes.analysisOf(song.clip.mediaId) ||
+                analyses.read(song.clip.mediaId, std::nullopt).state == SongAnalyses::State::Failed);
+    }
+    // Why a song without transitionInto() will not get one. Nothing while the app may still find it.
+    std::optional<std::string> whyNoTransition(const Id &entry, const Moment &when)
+    {
+        const auto &queue = project().queue;
+        const auto &mix = outlook();
+        const auto place = std::ranges::find(queue, entry, &QueueEntry::id);
+        const auto song = std::ranges::find(mix.songs, entry, &PlacedSong::entryId);
+        if (place != queue.begin() && song != mix.songs.begin() && song != mix.songs.end() &&
+            std::prev(song)->entryId == std::prev(place)->id &&
+            (hasNoAnalysis(*song, mix) || hasNoAnalysis(*std::prev(song), mix)))
+            return kPlainChange;
+        const auto &songs = timeline().songs;
+        const auto mounted = std::ranges::find(songs, entry, &PlacedSong::entryId);
+        if (mounted != songs.end() && std::size_t(mounted - songs.begin()) < settledSongs(timeline(), when))
+            return kTooLateToChoose;
+        return {};
     }
 
     // Where the song that enters is in outlook(). Without it the editor is closed for good: its songs are no longer one
@@ -1478,14 +1551,8 @@ struct Room::Impl
             return refused(kAlreadyPlayed);
         if (song == songs.begin() || std::prev(song)->entryId != std::prev(entry)->id)
             return refused("A música antes desta ainda está sendo lida.");
-        const auto isKnown = [&](const PlacedSong &each) {
-            const auto analysis = changes.analysisOf(each.clip.mediaId);
-            return analysis && analysis->sampleRate == mix.sampleRate;
-        };
-        const auto hasFailed = [&](const PlacedSong &each) {
-            return changes.analysisOf(each.clip.mediaId) ||
-                   analyses.read(each.clip.mediaId, std::nullopt).state == SongAnalyses::State::Failed;
-        };
+        const auto isKnown = [&](const PlacedSong &each) { return isAnalyzed(each, mix); };
+        const auto hasFailed = [&](const PlacedSong &each) { return hasNoAnalysis(each, mix); };
         if (!isKnown(*song))
             return refused(hasFailed(*song)
                                ? "Não conseguimos analisar esta música, então não dá para mudar a transição para ela."
@@ -1531,6 +1598,21 @@ struct Room::Impl
         }
         return choices;
     }
+    // What the editor starts with when the mix has the change of 3 s without a record: `best`, or what still fits.
+    static ShownTransition startingWith(const Offered &choices, const ShownTransition &best)
+    {
+        for (const auto type : {best.type, TransitionType::Crossfade})
+            if (const auto &choice = choices.at(type); choice.usual)
+            {
+                const auto same =
+                    std::ranges::find(choice.durations, best.beats, &TransitionEditor::Choice::Duration::beats);
+                const auto usual =
+                    std::ranges::find(choice.durations, *choice.usual, &TransitionEditor::Choice::Duration::beats);
+                const auto &duration = type == best.type && same != choice.durations.end() ? *same : *usual;
+                return {type, duration.beats, duration.seconds};
+            }
+        return {TransitionType::Cut, 0, 0};
+    }
     static std::variant<ShownTransition, CommandError> pick(const mix::TransitionChoices &fits, const Offered &choices,
                                                             TransitionType type, const std::optional<double> &beats)
     {
@@ -1563,11 +1645,13 @@ struct Room::Impl
         const auto place = std::ranges::find(now, song, &QueueEntry::id);
         const bool isPair = place != now.end() && place != now.begin() && std::prev(place)->id == from->entryId;
         Room::RequestedTransition result;
-        result.choices = offered(fits, *from, when, isPair ? std::optional(thereIn(now)) : std::nullopt);
+        result.choices =
+            offered(fits, *from, when, isPair && hasRecord(*from, *to) ? std::optional(thereIn(now)) : std::nullopt);
         auto picked = pick(fits, result.choices, type, beats);
         if (auto *error = std::get_if<CommandError>(&picked))
             result.error = std::move(*error);
-        else if (result.transition = std::get<ShownTransition>(picked); result.transition != thereIn(queue))
+        else if (result.transition = std::get<ShownTransition>(picked);
+                 !isInMix(result.transition, mix, std::size_t(to - mix.songs.begin()), thereIn(queue)))
             result.commands = {SetChosenTransitionCommand{
                 song, ChosenTransition{type, quantizeDouble(result.transition.beats), from->entryId}}};
         return result;
@@ -1655,8 +1739,11 @@ struct Room::Impl
         }
 
         const auto chosen = choiceBetween(choicesOf(project().queue), from.entryId, to.entryId);
-        const auto there = transitionOf(editing->fits, chosen);
-        auto choices = offered(editing->fits, from, when, there);
+        const bool isRecorded = hasRecord(from, to);
+        auto there = transitionOf(editing->fits, chosen);
+        auto choices = offered(editing->fits, from, when, isRecorded ? std::optional(there) : std::nullopt);
+        if (!isRecorded)
+            there = startingWith(choices, there);
         auto offer = suggestions.editorSuggestion(editing->id, {outgoing->audioSha256, incoming->audioSha256},
                                                   editing->fits.best, editing->fits.reason, choices, there, chosen,
                                                   held(when).whyNot(to.entryId) != nullptr);
@@ -1680,7 +1767,8 @@ struct Room::Impl
     {
         follow();
         const auto when = moment();
-        if (!editedPlace(when) || editing->id != id)
+        const auto place = editedPlace(when);
+        if (!place || editing->id != id)
             return refused(kEditorClosed);
         const auto song = editing->to;
         if (auto error = cannotEdit(song, when))
@@ -1690,7 +1778,7 @@ struct Room::Impl
         if (const auto *error = std::get_if<CommandError>(&picked))
             return *error;
         const auto *wanted = &std::get<ShownTransition>(picked);
-        if (*wanted != editor.transition)
+        if (!isInMix(*wanted, outlook(), *place, editor.transition))
         {
             const ChosenTransition chosen{type, quantizeDouble(wanted->beats), editing->from};
             auto next = project();
@@ -2686,7 +2774,9 @@ struct Room::Impl
                 queued.blocked = *why;
             if (const auto error = cannotPlaySong(entry.id, when, leaving))
                 queued.playBlocked = error->message;
-            queued.transition = transitionInto(entry.id);
+            queued.transition = transitionInto(entry.id, when);
+            if (queued.ready && !queued.transition)
+                queued.transitionBlocked = whyNoTransition(entry.id, when);
             queued.replaces = entry.replacesEntryId;
             now.queue.push_back(std::move(queued));
         }

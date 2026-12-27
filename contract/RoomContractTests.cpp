@@ -571,6 +571,20 @@ TEST_CASE("The page knows why a song of the queue cannot play right now", "[room
     CHECK(queue[1]["playBlocked"].str() == "Esta música ainda está sendo lida.");
 }
 
+TEST_CASE("The page knows why a song of the queue will not get a transition to choose", "[room]")
+{
+    FakeRoom room;
+    Session session(&room);
+    room.current.queue = {{{"s1", "Maré", {}, 237, {}}, true}, {{"s2", "Lume", {}, 200, {}}, true}};
+    room.current.queue[0].transitionBlocked = "Não vai dar tempo de mudar a transição.";
+    const auto queue = session.ask(readRoom)["room"]["queue"].array();
+    REQUIRE(queue[0].has("transitionBlocked"));
+    CHECK(queue[0]["transitionBlocked"].str() == "Não vai dar tempo de mudar a transição.");
+    // Without any of the two, it is still being prepared.
+    CHECK_FALSE(queue[1].has("transition"));
+    CHECK_FALSE(queue[1].has("transitionBlocked"));
+}
+
 TEST_CASE("The progress of a reading goes apart, without the queue and without a new state", "[room]")
 {
     FakeRoom room;

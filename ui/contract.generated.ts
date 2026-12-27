@@ -1550,6 +1550,8 @@ export type RoomQueuedSong = {
   reading?: RoomSongReading
   /** How the song before it leads into it. Absent while the app has not placed the two in the mix. */
   transition?: RoomShownTransition
+  /** Why there will be no `transition` to choose, in Portuguese for the person. Absent when there is one, and while the app still prepares it. */
+  transitionBlocked?: string
   /** Id that the song had in `played`, when it went back to the queue as this one. Absent in the others. */
   replacesId?: string
 }
