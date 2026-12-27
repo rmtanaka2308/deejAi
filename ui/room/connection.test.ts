@@ -507,6 +507,8 @@ it('asks the engine for what the screen asks', async () => {
     ]),
     [{ type: 'moveSong', songId: 'a', afterId: 'b' }, { op: 'room', action: { kind: 'moveSong', songId: 'a', afterId: 'b' } }],
     [{ type: 'moveSong', songId: 'b' }, { op: 'room', action: { kind: 'moveSong', songId: 'b' } }],
+    [{ type: 'requeueSong', songId: 'a', afterId: 'b' }, { op: 'room', action: { kind: 'requeueSong', songId: 'a', afterId: 'b' } }],
+    [{ type: 'requeueSong', songId: 'a' }, { op: 'room', action: { kind: 'requeueSong', songId: 'a' } }],
     [{ type: 'removeSong', songId: 'a' }, { op: 'room', action: { kind: 'removeSong', songId: 'a' } }],
     [{ type: 'retryNotice', noticeId: 'n' }, { op: 'room', action: { kind: 'retryNotice', noticeId: 'n' } }],
     [{ type: 'dismissNotice', noticeId: 'n' }, { op: 'room', action: { kind: 'dismissNotice', noticeId: 'n' } }],

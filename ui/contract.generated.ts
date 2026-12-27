@@ -723,6 +723,15 @@ export type RoomMoveSong = {
   afterId?: string
 }
 
+/** Puts a song that already played back in the queue, in one step of undo. It enters as a new one, and what was heard stays in the mix. Fails when it is still heard, already went back or the queue is full. */
+export type RoomRequeueSong = {
+  kind: "requeueSong"
+  /** Id of the song in `played`. */
+  songId: string
+  /** Id of the song of the queue that will be right before it, and then the place is of the person. Without it, the song goes to the end, or to a drawn place while shuffle is on. */
+  afterId?: string
+}
+
 /** Takes a song out of the queue and of the mix. Fails when the song already started or is about to. */
 export type RoomRemoveSong = {
   kind: "removeSong"
@@ -802,7 +811,7 @@ export type RoomSetOrderWaits = {
 }
 
 /** What the person can do in the Sala, the mode that plays a queue of songs by itself. */
-export type RoomOperation = RoomPlay | RoomPause | RoomNext | RoomPrevious | RoomPlaySong | RoomAddSongs | RoomAddFolder | RoomAddDragged | RoomMoveSong | RoomRemoveSong | RoomRetryNotice | RoomDismissNotice | RoomAcceptSuggestion | RoomDismissSuggestion | RoomSetSuggestions | RoomEditTransition | RoomCancelTransition | RoomApplyTransition | RoomSetOrderWaits
+export type RoomOperation = RoomPlay | RoomPause | RoomNext | RoomPrevious | RoomPlaySong | RoomAddSongs | RoomAddFolder | RoomAddDragged | RoomMoveSong | RoomRequeueSong | RoomRemoveSong | RoomRetryNotice | RoomDismissNotice | RoomAcceptSuggestion | RoomDismissSuggestion | RoomSetSuggestions | RoomEditTransition | RoomCancelTransition | RoomApplyTransition | RoomSetOrderWaits
 
 /** Does something in the Sala and answers with its new state. */
 export type RoomRequest = {

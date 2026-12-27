@@ -99,10 +99,7 @@ class Room final : public Control
     std::optional<CommandError> playSong(const Id &song, SongChange change) override;
     std::optional<CommandError> move(const Id &song, const std::optional<Id> &after) override;
     std::optional<CommandError> remove(const Id &song) override;
-    // A song of State::played goes back to the queue, in one step of undo: right after another one or, without it, at
-    // the end, or in a drawn place while shuffle is on. It is a new entry: what was heard stays in the mix, and only
-    // leaves the list of the songs that played (ADR 0014). It joins Control when the page can ask for it.
-    std::optional<CommandError> requeueSong(const Id &song, const std::optional<Id> &after = std::nullopt);
+    std::optional<CommandError> requeueSong(const Id &song, const std::optional<Id> &after = std::nullopt) override;
     void retryNotice(const Id &notice) override;
     void dismissNotice(const Id &notice) override;
     std::optional<CommandError> acceptSuggestion(const Id &suggestion) override;

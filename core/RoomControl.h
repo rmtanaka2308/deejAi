@@ -234,6 +234,10 @@ class Control
     virtual std::optional<CommandError> playSong(const Id &song, SongChange change) = 0;
     // Without `after`, the song becomes the next one.
     virtual std::optional<CommandError> move(const Id &song, const std::optional<Id> &after) = 0;
+    // A song of State::played goes back to the queue, in one step of undo: right after another one or, without it, at
+    // the end, or in a drawn place while shuffle is on. It is a new entry: what was heard stays in the mix, and only
+    // leaves the list of the songs that played (ADR 0014).
+    virtual std::optional<CommandError> requeueSong(const Id &song, const std::optional<Id> &after) = 0;
     virtual std::optional<CommandError> remove(const Id &song) = 0;
     virtual void retryNotice(const Id &notice) = 0;
     virtual void dismissNotice(const Id &notice) = 0;

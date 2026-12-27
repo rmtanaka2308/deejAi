@@ -108,8 +108,6 @@ export async function testPlayed(expect: Expect) {
   // One more, so there are three parts to try: a place in the queue, its end and what already played.
   screen.show({ queue: [...screen.state.queue, queued({ id: 'more', name: 'Garoa' })] })
   screen.asked()
-  await drag(middle(0), middle(2))
-  expect(!screen.asked().length, 'a song that played cannot be dragged to the queue', 'a request')
   const cursor = await drag(middle(2), middle(0), 'not-allowed')
   expect(cursor === 'not-allowed', 'the mouse says that a song cannot be left among the ones that played', cursor)
   expect(!screen.asked().length, 'a song left among the ones that played goes back', 'a request')

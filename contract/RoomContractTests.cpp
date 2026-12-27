@@ -76,6 +76,10 @@ struct FakeRoom final : room::Control
     {
         return called("move " + song + (after ? " after " + *after : ""));
     }
+    std::optional<CommandError> requeueSong(const Id &song, const std::optional<Id> &after) override
+    {
+        return called("requeue " + song + (after ? " after " + *after : ""));
+    }
     std::optional<CommandError> remove(const Id &song) override
     {
         return called("remove " + song);
@@ -596,6 +600,8 @@ TEST_CASE("Each request reaches the Sala once and brings the new state, or the r
         {R"({"kind":"playSong","songId":"a","change":"cut"})", "playSong a cut"},
         {R"({"kind":"moveSong","songId":"a","afterId":"b"})", "move a after b"},
         {R"({"kind":"moveSong","songId":"a"})", "move a"},
+        {R"({"kind":"requeueSong","songId":"a","afterId":"b"})", "requeue a after b"},
+        {R"({"kind":"requeueSong","songId":"a"})", "requeue a"},
         {R"({"kind":"removeSong","songId":"a"})", "remove a"},
         {R"({"kind":"acceptSuggestion","suggestionId":"g"})", "accept g"},
     };

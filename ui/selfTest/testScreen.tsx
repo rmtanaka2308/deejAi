@@ -12,6 +12,7 @@ import { testColors, testPanel } from './testPanel'
 import { testPlayed } from './testPlayed'
 import { testPlayNow } from './testPlayNow'
 import { testRecoveryQuestion } from './testRecoveryQuestion'
+import { testRequeue, testRequeueDrag } from './testRequeue'
 import { testSaveQuestion } from './testSaveQuestion'
 import { testSuggestion } from './testSuggestion'
 import { testVersionQuestion } from './testVersionQuestion'
@@ -548,7 +549,8 @@ const parts = {
   player: { panel: testPanel, volume: testVolume, colors: testColors, bars: testBars, liveBars: testLiveBars, reading: testReading },
   change: { change: testChange, passage: testPassage, playNow: testPlayNow },
   editor: { suggestion: testSuggestion, editor: testEditor },
-  chat: testChat,
+  // The songs that go back to the queue are here only because this part has the most time left.
+  chat: { ...testChat, requeue: testRequeue, requeueDrag: testRequeueDrag },
 }
 export type ScreenPart = keyof typeof parts
 

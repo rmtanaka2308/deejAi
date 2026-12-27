@@ -1001,6 +1001,17 @@
       "required": ["kind", "songId"],
       "additionalProperties": false
     },
+    "RoomRequeueSong": {
+      "type": "object",
+      "description": "Puts a song that already played back in the queue, in one step of undo. It enters as a new one, and what was heard stays in the mix. Fails when it is still heard, already went back or the queue is full.",
+      "properties": {
+        "kind": { "const": "requeueSong" },
+        "songId": { "type": "string", "description": "Id of the song in `played`." },
+        "afterId": { "type": "string", "description": "Id of the song of the queue that will be right before it, and then the place is of the person. Without it, the song goes to the end, or to a drawn place while shuffle is on." }
+      },
+      "required": ["kind", "songId"],
+      "additionalProperties": false
+    },
     "RoomRemoveSong": {
       "type": "object",
       "description": "Takes a song out of the queue and of the mix. Fails when the song already started or is about to.",
@@ -1123,6 +1134,7 @@
         { "$ref": "#/$defs/RoomAddFolder" },
         { "$ref": "#/$defs/RoomAddDragged" },
         { "$ref": "#/$defs/RoomMoveSong" },
+        { "$ref": "#/$defs/RoomRequeueSong" },
         { "$ref": "#/$defs/RoomRemoveSong" },
         { "$ref": "#/$defs/RoomRetryNotice" },
         { "$ref": "#/$defs/RoomDismissNotice" },
