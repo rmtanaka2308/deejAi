@@ -195,7 +195,7 @@ TEST_CASE("While the agent changes the model the request is in progress, and sto
     // The next one goes only when the agent is free of the first.
     talk.ask("Outra coisa");
     CHECK(talk.agent.texts.size() == 1);
-    CHECK(talk.turn().state == State::Working);
+    CHECK(talk.client.state().turns.back().state == State::Working);
     talk.agent.accepting.front()({});
     talk.client.agentSaid(agent::TurnCompleted{"", true});
     talk.client.tick();
