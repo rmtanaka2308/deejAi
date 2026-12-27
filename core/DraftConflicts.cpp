@@ -7,6 +7,7 @@
 #include <array>
 #include <compare>
 #include <cstddef>
+#include <iterator>
 #include <map>
 #include <optional>
 #include <string_view>
@@ -188,8 +189,8 @@ class Comparison
 {
   public:
     Comparison(const ProjectSnapshot &origin, const ProjectSnapshot &current, const ProjectSnapshot &draft,
-               const std::vector<Command> &commands, const std::vector<Id> &held)
-        : origin_(origin), current_(current), draft_(draft), commands_(commands), held_(held)
+               const std::vector<Command> &commands, const std::vector<Id> &held, const std::vector<Id> &drawn)
+        : origin_(origin), current_(current), draft_(draft), commands_(commands), held_(held), drawn_(drawn)
     {
         // As the bus rehearses a group, but keeping which command was refused.
         auto root = schema::createProjectTreeFromSnapshot(current);
@@ -410,8 +411,14 @@ class Comparison
                 report(ConflictKind::EffectOrder, channel);
         });
 
-        if (!keepsOrder(origin_.queue, current_.queue, result_->queue, held_) ||
-            !keepsOrder(origin_.queue, draft_.queue, result_->queue, held_) || takesOverPlace())
+        auto freeOfPerson = held_, freeOfAi = held_;
+        freeOfAi.insert(freeOfAi.end(), drawn_.begin(), drawn_.end());
+        std::ranges::copy_if(drawn_, std::back_inserter(freeOfPerson), [&](const Id &id) {
+            const auto *entry = find(current_.queue, id);
+            return entry != nullptr && !entry->fixed;
+        });
+        if (!keepsOrder(origin_.queue, current_.queue, result_->queue, freeOfPerson) ||
+            !keepsOrder(origin_.queue, draft_.queue, result_->queue, freeOfAi) || takesOverPlace())
             report(ConflictKind::QueueOrder, current_.id);
     }
 
@@ -455,7 +462,7 @@ class Comparison
 
     const ProjectSnapshot &origin_, &current_, &draft_;
     const std::vector<Command> &commands_;
-    const std::vector<Id> &held_;
+    const std::vector<Id> &held_, &drawn_;
     std::optional<ProjectSnapshot> result_;
     // Without a result, because a command is no longer valid. These are the ids in it.
     bool refused_ = false;
@@ -469,8 +476,8 @@ class Comparison
 
 std::vector<DraftConflict> findDraftConflicts(const ProjectSnapshot &origin, const ProjectSnapshot &current,
                                               const ProjectSnapshot &draft, const std::vector<Command> &commands,
-                                              const std::vector<Id> &held)
+                                              const std::vector<Id> &held, const std::vector<Id> &drawn)
 {
-    return Comparison(origin, current, draft, commands, held).conflicts();
+    return Comparison(origin, current, draft, commands, held, drawn).conflicts();
 }
 } // namespace deejai
