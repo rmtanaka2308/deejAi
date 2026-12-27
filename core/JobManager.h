@@ -205,6 +205,9 @@ struct JobDefinition
     bool urgent = false;
     // For a job that takes minutes, so that nothing else waits for it. It runs in the background too.
     bool lengthy = false;
+    // For a lengthy job that may turn out to be short. Runs first, in the background, so it does not wait for the other
+    // lengthy ones. What it returns ends the job. Without an answer, the same job goes back to waiting, now for `run`.
+    std::function<std::optional<JobOutcome>(JobContext &)> tryFirst{};
     // Set it when the id must be known before the job starts. Generated when empty.
     Id id{};
     std::optional<JobSubject> subject{};

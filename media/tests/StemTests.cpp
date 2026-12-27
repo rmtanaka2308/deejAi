@@ -142,8 +142,9 @@ class FakeSeparator final : public StemSeparator
 class Session
 {
   public:
-    explicit Session(fs::path projectFolder, std::shared_ptr<FakeSeparator> fake = std::make_shared<FakeSeparator>())
-        : folder(std::move(projectFolder)), separator(std::move(fake))
+    explicit Session(fs::path projectFolder, std::shared_ptr<FakeSeparator> fake = std::make_shared<FakeSeparator>(),
+                     std::uint64_t cacheLimit = kStemCacheLimit)
+        : folder(std::move(projectFolder)), separator(std::move(fake)), maxCacheBytes(cacheLimit)
     {
         JobManager::Options options;
         options.prepare = [this](const JobRequest &request, const CommandBus &) {
@@ -229,6 +230,7 @@ class Session
 
     fs::path folder;
     std::shared_ptr<FakeSeparator> separator;
+    std::uint64_t maxCacheBytes;
     detail::StemCacheHooks hooks;
     std::unique_ptr<CommandBus> bus = std::make_unique<CommandBus>();
     std::unique_ptr<JobManager> jobs;
@@ -242,6 +244,7 @@ class Session
         ProjectStems::Options options;
         options.projectDirectory = folder;
         options.separator = separator;
+        options.maxCacheBytes = maxCacheBytes;
         options.prepareStems = [this](const StemCacheOptions &request) {
             return detail::prepareStemsWithHooks(request, hooks);
         };
@@ -627,6 +630,46 @@ TEST_CASE("Asking twice separates once, and the other jobs go on meanwhile", "[s
     CHECK(session.stems->find(copy)->files == session.stems->find(media)->files);
 }
 
+TEST_CASE("A song that is ready does not wait for another one, unless its files are gone", "[stems]")
+{
+    const ScopedTempDir temp("stems_ahead");
+    const auto separator = std::make_shared<FakeSeparator>();
+    const auto song = makeSong(44100, 2, 44100, 440);
+    std::optional<Session> session;
+    session.emplace(temp.path() / "project", separator);
+    session->separate(session->addSong(song, 44100));
+    // Also when the project was closed since then, and only the disk knows.
+    session.emplace(temp.path() / "project", separator);
+    const auto media = session->addSong(song, 44100);
+    separator->halfway = false;
+    separator->pauseHalfway = true;
+    const auto other = session->ask(session->addSong(makeSong(44100, 2, 44100, 550), 44100));
+    session->waitUntil("the separation is halfway", [&] { return separator->halfway.load(); });
+
+    session->separate(media);
+    CHECK(separator->runs == 2);
+    CHECK(session->history[other].back().state == JobState::Running);
+
+    // It is the same job for whoever asked, and it goes to the end of the line.
+    fs::remove(session->stems->find(media)->files[1]);
+    const auto again = session->ask(media);
+    CHECK(session->ask(media) == again);
+    session->waitUntil("the files are missed", [&] {
+        const auto &events = session->history[again];
+        return events.size() > 1 && events[events.size() - 2].state == JobState::Running &&
+               events.back().state == JobState::Queued;
+    });
+    CHECK(session->ask(media) == again);
+    CHECK(separator->runs == 2);
+
+    separator->pauseHalfway = false;
+    CHECK(session->waitEnd(again).state == JobState::Done);
+    CHECK(session->history[other].back().state == JobState::Done);
+    CHECK(separator->runs == 3);
+    CHECK(std::ranges::count_if(session->history[again], &JobStatus::finished) == 1);
+    checkStems(*session->stems->find(media), song, 44100, 2, separator->volumes, sameRateTolerance);
+}
+
 TEST_CASE("Cancelling a separation that waits does not touch the one that runs", "[stems]")
 {
     const ScopedTempDir temp("stems_queue");
@@ -850,4 +893,60 @@ TEST_CASE("Making room does not take the stems of a song that the open project a
     CHECK(session.waitEnd(third).state == JobState::Done);
     CHECK(fs::exists(wantedFolder));
     CHECK(separator->runs == 4); // Two earlier and two now.
+}
+
+TEST_CASE("A full cache keeps the stems of a song that waits to be looked up, whoever ends first", "[stems]")
+{
+    const ScopedTempDir temp("stems_lookup");
+    const auto separator = std::make_shared<FakeSeparator>();
+    const auto wanted = makeSong(44100, 2, 44100, 300), unused = makeSong(44100, 2, 44100, 400),
+               ready = makeSong(44100, 2, 44100, 700);
+    fs::path wantedFolder, unusedFolder;
+    {
+        Session earlier(temp.path() / "project", separator);
+        wantedFolder = earlier.separate(earlier.addSong(wanted, 44100))->files[0].parent_path();
+        unusedFolder = earlier.separate(earlier.addSong(unused, 44100))->files[0].parent_path();
+        earlier.separate(earlier.addSong(ready, 44100));
+    }
+    // Nothing fits, so only what is needed stays.
+    Session session(temp.path() / "project", separator, 1);
+    separator->halfway = false;
+    separator->pauseHalfway = true;
+    const auto running = session.ask(session.addSong(makeSong(44100, 2, 44100, 500), 44100));
+    session.waitUntil("the separation is halfway", [&] { return separator->halfway.load(); });
+    // Holds the queue where the songs are looked up, so no song is safe only because someone is reading it.
+    const auto held = std::make_shared<std::atomic_bool>(true);
+    JobDefinition holder;
+    holder.background = true;
+    holder.run = [held](JobContext &context) -> JobOutcome {
+        while (*held && !context.cancelRequested())
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        return JobSuccess{SelfTestResult{1}, {}, {}};
+    };
+    REQUIRE(std::holds_alternative<Id>(session.jobs->start(std::move(holder))));
+
+    SECTION("A separation")
+    {
+        const auto waiting = session.ask(session.addSong(wanted, 44100));
+        separator->pauseHalfway = false;
+        REQUIRE(session.waitEnd(running).state == JobState::Done);
+        CHECK(session.history[waiting].back().state == JobState::Queued);
+        CHECK_FALSE(fs::exists(unusedFolder));
+        REQUIRE(fs::exists(wantedFolder));
+        *held = false;
+        CHECK(session.waitEnd(waiting).state == JobState::Done);
+    }
+    SECTION("The look-up of another song")
+    {
+        // One thread looks them up in this order, so the second one still waits when the first one makes room.
+        const auto first = session.ask(session.addSong(ready, 44100));
+        const auto waiting = session.ask(session.addSong(wanted, 44100));
+        *held = false;
+        REQUIRE(session.waitEnd(first).state == JobState::Done);
+        CHECK_FALSE(fs::exists(unusedFolder));
+        REQUIRE(fs::exists(wantedFolder));
+        CHECK(session.waitEnd(waiting).state == JobState::Done);
+        CHECK(session.history[running].back().state == JobState::Running);
+    }
+    CHECK(separator->runs == 4); // Three earlier and one now.
 }

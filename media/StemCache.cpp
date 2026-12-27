@@ -423,6 +423,8 @@ class Preparation
         StemCacheResult result{StemStatus::Ok, find(), {}, true, 0};
         if (!result.stems)
         {
+            if (options_.onlyReady)
+                throw Failure{Code::NotReady, "The song has no whole stems in the cache"};
             result.reused = false;
             result.stems = make();
         }
