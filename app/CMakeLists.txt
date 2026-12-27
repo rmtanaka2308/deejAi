@@ -22,7 +22,8 @@ add_library(deejai_app_session STATIC App.cpp)
 target_link_libraries(deejai_app_session PUBLIC core contract storage room deejai_media audio deejai_web_page
     deejai_song_files deejai_project_saver deejai_preferences deejai_chat_host)
 
-# The app looks for the model in its own folder. vcpkg puts onnxruntime.dll there too, because the app imports it.
+# The app looks for the model of the beats and for the separator in its own folder. vcpkg puts onnxruntime.dll there too,
+# because the app imports it. The separator needs that one: elsewhere, Windows would give it an older one of its own.
 function(deejai_add_app target name source page)
     juce_add_gui_app(${target} PRODUCT_NAME ${name} NEEDS_WEB_BROWSER TRUE NEEDS_WEBVIEW2 TRUE)
     target_sources(${target} PRIVATE ${source})
@@ -31,6 +32,17 @@ function(deejai_add_app target name source page)
         COMMAND "${CMAKE_COMMAND}" -E make_directory "$<TARGET_FILE_DIR:${target}>/models"
         COMMAND "${CMAKE_COMMAND}" -E copy_if_different "${beat_model}"
             "$<TARGET_FILE_DIR:${target}>/models/beat_this_final0.onnx" VERBATIM)
+    # Apart from linking the app, so that changing only the separator also arrives there.
+    set(folder "${CMAKE_CURRENT_BINARY_DIR}/${target}_artefacts/$<CONFIG>")
+    set(license "${PROJECT_SOURCE_DIR}/separator/model/LICENSE-demucs.txt")
+    add_custom_command(OUTPUT "${folder}/deejai_separator${CMAKE_EXECUTABLE_SUFFIX}"
+            "${folder}/separator/LICENSE-demucs.txt"
+        COMMAND "${CMAKE_COMMAND}" -E make_directory "${folder}/separator"
+        COMMAND "${CMAKE_COMMAND}" -E copy "$<TARGET_FILE:deejai_separator>" "${folder}"
+        COMMAND "${CMAKE_COMMAND}" -E copy "${license}" "${folder}/separator"
+        DEPENDS deejai_separator "${license}" VERBATIM)
+    add_custom_target(${target}_separator DEPENDS "${folder}/deejai_separator${CMAKE_EXECUTABLE_SUFFIX}")
+    add_dependencies(${target} ${target}_separator)
 endfunction()
 
 deejai_add_app(deejai_app deejAi Main.cpp ui_assets)

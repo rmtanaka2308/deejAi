@@ -322,7 +322,7 @@ Cada preparo é um trabalho `stretch_media`. Para saber o que está na fila, qua
 
 - A resposta traz `jobId`. O progresso, o fim e o cancelamento são os de todo trabalho, e `subject.mediaId` diz qual é a música.
 - Pedir de novo uma música que está na fila ou em andamento devolve o `jobId` do trabalho que já existe. Se ela já está separada, vem um trabalho novo, que confere os arquivos e termina sem separar de novo, mesmo com outra música sendo separada. Se os arquivos sumiram, esse mesmo trabalho volta a `queued` e separa a música quando chegar a vez dela.
-- Enquanto o app não tem o separador, `startJob` responde `JobUnavailable` e não cria trabalho. Se `mediaId` não está no projeto, responde `NotFound`.
+- Sem o modelo da separação neste computador, o trabalho começa e termina em `failed`, com `JobUnavailable`. Uma música que já foi separada não precisa dele. Se `mediaId` não está no projeto, `startJob` responde `NotFound`.
 - Na recusa e em `failed`, `error.message` traz uma frase pronta para a pessoa. Mostre essa frase, porque a que vem só de `error.code` é geral demais. Os códigos em `failed` são `JobUnavailable` (falta algo ao separador neste computador), `MediaUnreadable` (o áudio não abre ou mudou), `MediaWriteFailed` (falta espaço, ou o disco do projeto não serve) e `InternalError` (faltou memória, ou outra falha).
 - Separar não edita o projeto: não muda a revisão, não entra no desfazer e não deixa nada por salvar. Trocar de projeto ou fechar o app cancela o que estiver em andamento.
 
