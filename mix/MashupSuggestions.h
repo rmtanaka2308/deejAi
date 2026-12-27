@@ -20,7 +20,7 @@ struct MashupSong
 struct MashupExcerpt
 {
     Id mediaId;
-    // Samples of the original, from a downbeat to the exclusive end.
+    // Samples of the original, from a downbeat to the exclusive end. On the beat itself, not on its 20 ms mark.
     std::int64_t startSample = 0, endSample = 0;
 
     bool operator==(const MashupExcerpt &) const = default;
