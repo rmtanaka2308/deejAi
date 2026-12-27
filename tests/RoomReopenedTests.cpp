@@ -3,15 +3,19 @@
 // (ADR 0009, part 4). The clock is simulated, and the songs are only their analyses.
 #include "ChoiceDesk.h"
 #include "Room.h"
+#include "ShuffleOrder.h"
 #include "Timeline.h"
+#include <algorithm>
 #include <catch2/catch_message.hpp>
 #include <catch2/catch_test_macros.hpp>
 #include <catch2/generators/catch_generators.hpp>
 #include <chrono>
 #include <cstdint>
 #include <cstdlib>
+#include <random>
 #include <string>
 #include <thread>
+#include <utility>
 #include <vector>
 
 namespace
@@ -227,5 +231,30 @@ TEST_CASE("In a mix that was opened again, a new song comes after the ones that 
     }
     checkFirstChange(desk, saved);
     CHECK(desk.songs()[1] == saved[1]);
+}
+TEST_CASE("In a mix that was opened again, the person may still turn shuffle on and off for all the songs",
+          "[room][reopenedOrder]")
+{
+    Desk desk(true);
+    desk.holdOrder = true;
+    for (const auto &[name, bpm] : {std::pair{"a", 120.0}, std::pair{"far", 90.0}, std::pair{"c", 122.0},
+                                    std::pair{"slow", 91.0}, std::pair{"near", 121.0}})
+        desk.add(name, bpm);
+    openAgain(desk);
+    desk.holdOrder = false;
+    REQUIRE(desk.order() == "a far c slow near");
+    // The first draw of the Sala, among all the places.
+    const auto drawn = room::shuffleOrder(desk.queue(), 0, std::mt19937_64{Desk::randomSeed}());
+    REQUIRE_FALSE(std::ranges::equal(drawn, desk.queue(), {}, &QueueEntry::id, &QueueEntry::id));
+    REQUIRE_FALSE(desk.room->setShuffle(true));
+    desk.turns();
+    CHECK(std::ranges::equal(drawn, desk.queue(), {}, &QueueEntry::id, &QueueEntry::id));
+
+    REQUIRE_FALSE(desk.room->setShuffle(false));
+    desk.turns();
+    INFO(desk.order());
+    // The app groups the songs of about the same speed again.
+    const auto far = desk.order().find("far"), slow = desk.order().find("slow");
+    CHECK((slow == far + 4 || far == slow + 5));
 }
 } // namespace

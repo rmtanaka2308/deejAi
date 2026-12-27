@@ -127,6 +127,9 @@ struct Room::Impl
         std::vector<double> speeds{1};
         // The person already saw it in the order that the app chose, and what its analysis says was used for that.
         bool seen = false, arranged = false;
+        // It came with the mix that was opened, whose order the person already accepted. Until they turn shuffle off,
+        // which asks for another one.
+        bool fromSaved = false;
         // Saved when the song leaves the mix because of the window limit, so that ids, curves and volume return with
         // it.
         std::optional<PlacedSong> unmounted{};
@@ -298,7 +301,7 @@ struct Room::Impl
     {
         // A mix that is opened keeps its order.
         for (const auto &entry : project().queue)
-            memory[entry.id].seen = memory[entry.id].arranged = true;
+            memory[entry.id].seen = memory[entry.id].arranged = memory[entry.id].fromSaved = true;
         opened = saved = timeline();
         savedChoices = followedChoices = choicesOf(project().queue);
         for (const auto &song : opened.songs)
@@ -983,6 +986,18 @@ struct Room::Impl
             ++kept.songs;
         return kept;
     }
+    // The same when songs come in by themselves. Before the first Play they go after the ones that were saved, because
+    // nobody could put the changes between those together again (#320).
+    Kept keptByArrival(const Moment &when) const
+    {
+        auto kept = keptByOrder(when);
+        const auto &queue = project().queue;
+        if (kept.songs == 0)
+            for (std::size_t i = 0; i < queue.size(); ++i)
+                if (const auto known = memory.find(queue[i].id); known != memory.end() && known->second.fromSaved)
+                    kept.songs = i + 1;
+        return kept;
+    }
 
     // Once for all the songs that arrived, when their last analysis ends, or with what is known when the next change is
     // near. What the person does with the songs never asks for it.
@@ -996,7 +1011,7 @@ struct Room::Impl
         if (orderHeld.use_count() > 1 || (orderWaits && editedPlace(moment())))
             return;
         const auto when = moment();
-        const auto kept = keptByOrder(when);
+        const auto kept = keptByArrival(when);
         if (calculation && !takeOrder(kept.songs, when))
             return;
 
@@ -1166,7 +1181,7 @@ struct Room::Impl
         // The next updates order all of them again, as if they had just arrived.
         if (!on)
             for (const auto &entry : queue)
-                memory[entry.id].seen = memory[entry.id].arranged = false;
+                memory[entry.id].seen = memory[entry.id].arranged = memory[entry.id].fromSaved = false;
     }
 
     // The queue with one more song, in a drawn place among the ones that are still to come.
@@ -1183,7 +1198,7 @@ struct Room::Impl
         if (!project().queueShuffle)
             return bus.execute(adding).ok;
         const auto when = moment();
-        const auto queue = withDrawn({entry, name}, keptByOrder(when).songs, when);
+        const auto queue = withDrawn({entry, name}, keptByArrival(when).songs, when);
         std::vector<Id> order;
         for (const auto &other : project().queue)
             order.push_back(other.id);
@@ -1799,7 +1814,7 @@ struct Room::Impl
         // As any song that comes in without a chosen place while shuffle is on.
         if (next.queueShuffle && !after)
         {
-            const auto keep = keptByOrder(when).songs;
+            const auto keep = keptByArrival(when).songs;
             auto plan = reorder(next, withDrawn(entry, keep, when), keep, when);
             plan.commands.insert(plan.commands.begin(), commands.begin(), commands.end());
             return enter("Colocar na fila de novo", {}, plan);
