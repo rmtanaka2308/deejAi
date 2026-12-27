@@ -179,6 +179,16 @@ export const scenes = {
     title: 'Músicas sem arquivo',
     state: { ...calm, project: { name: 'Fim de tarde', unsaved: false, missing: ['Aurora', 'Maré alta'] } },
   },
+  recovery: {
+    title: 'Recuperar a última mixagem',
+    state: {
+      ...calm,
+      project: { unsaved: false, offer: { id: 'r1', kind: 'recovery', songCount: 8, copiedAt: daysAgo(0, 21, 40) } },
+      playback: undefined,
+      queue: [],
+      blocked: { undo: 'Nada para desfazer.', redo: 'Nada para refazer.' },
+    },
+  },
   version: {
     title: 'Escolha entre a cópia automática e a versão salva',
     state: { ...calm, project: { name: 'Fim de tarde', unsaved: false,

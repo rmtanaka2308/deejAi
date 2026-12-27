@@ -135,14 +135,31 @@ struct FakeProject final : ProjectControl
         calls.push_back("openProject");
         done = std::move(answer);
     }
-    bool answerOffer(const std::string &id, Version version) override
+    bool answerOffer(const std::string &id, Version version, Answer answer = {}) override
     {
-        calls.push_back((version == Version::Copy ? "copy " : version == Version::Saved ? "saved " : "cancel ") + id);
+        const std::string name = version == Version::Copy      ? "copy "
+                                 : version == Version::Saved   ? "saved "
+                                 : version == Version::Cancel  ? "cancel "
+                                 : version == Version::Recover ? "recover "
+                                 : version == Version::Delete  ? "delete "
+                                                               : "later ";
+        calls.push_back(name + id);
         if (!current.offer || current.offer->id != id)
             return false;
         current.offer.reset();
+        if (answer)
+        {
+            if (nextOfferAnswer)
+            {
+                const auto result = *std::exchange(nextOfferAnswer, std::nullopt);
+                answer(result);
+            }
+            else
+                answer({});
+        }
         return true;
     }
+    std::optional<Saved> nextOfferAnswer;
     void dismissMissing() override
     {
         calls.push_back("dismissMissing");
@@ -866,7 +883,11 @@ TEST_CASE("The page knows that the app asks before closing, and gives it the ans
     CHECK(project.calls.size() == 4);
 }
 
-const ProjectControl::Offer offered{"o1", "Praia", "2026-12-26T00:40:00Z", "2026-12-24T22:05:00Z"};
+const ProjectControl::Offer offered{.id = "o1",
+                                    .kind = ProjectControl::Offer::Kind::Version,
+                                    .name = "Praia",
+                                    .copiedAt = "2026-12-26T00:40:00Z",
+                                    .savedAt = "2026-12-24T22:05:00Z"};
 
 TEST_CASE("The page knows that the project to open has a newer copy, and the open one stays as it was",
           "[project][version]")
@@ -947,6 +968,53 @@ TEST_CASE("The person chooses which version to open, and the open project does n
     CHECK(session.bus.snapshot() == before);
     CHECK(session.bus.canUndo());
     CHECK(session.bus.canRedo());
+}
+
+TEST_CASE("The page receives a recovery offer and answers recover, delete, or later", "[project][recovery]")
+{
+    FakeRoom room;
+    FakeProject project;
+    Session session(&room);
+    session.services.project = &project;
+
+    const ProjectControl::Offer recovery{
+        .id = "r1", .kind = ProjectControl::Offer::Kind::Recovery, .songCount = 8, .copiedAt = "2026-12-26T21:40:00Z"};
+    project.current = {std::nullopt, false, false};
+    project.current.offer = recovery;
+    auto roomNow = parse(encodeRoom(session.services));
+    validate(roomNow, definitions()["RoomStatus"]);
+    CHECK(encode(roomNow["project"]) ==
+          R"({"offer":{"copiedAt":"2026-12-26T21:40:00Z","id":"r1","kind":"recovery","songCount":8},)"
+          R"("saving":false,"unsaved":false})");
+
+    const auto request = [](const std::string &answer, const std::string &id = "r1") {
+        return R"({"op":"answerProjectOffer","id":")" + id + R"(","answer":")" + answer + R"("})";
+    };
+    for (const std::string answer : {"recover", "delete", "later"})
+    {
+        INFO(answer);
+        project.calls.clear();
+        project.current.offer = recovery;
+        const auto response = session.ask(request(answer));
+        CHECK(project.calls == std::vector{answer + " r1"});
+        REQUIRE(response["ok"].boolean());
+        CHECK_FALSE(response.has("cancelled"));
+    }
+
+    // Recovery failure returns OpenFailed with the approved message.
+    project.current.offer = recovery;
+    project.nextOfferAnswer = ProjectControl::Saved{ProjectControl::Saved::Outcome::Failed,
+                                                    "Não deu para recuperar esta mixagem. Ela continua guardada."};
+    refused(session.ask(request("recover")), "OpenFailed",
+            "Não deu para recuperar esta mixagem. Ela continua guardada.");
+
+    // Double-click with a stale id returns cancelled without touching the next offer.
+    project.current.offer = recovery;
+    project.current.offer->id = "r2";
+    const auto stale = session.ask(request("delete", "r1"));
+    REQUIRE(stale["ok"].boolean());
+    CHECK(stale["cancelled"].boolean());
+    CHECK(project.current.offer.has_value());
 }
 
 TEST_CASE("The page asks for another project, and hears how it ended", "[project]")

@@ -59,24 +59,44 @@ std::shared_ptr<FolderLock> createAndLock(const std::filesystem::path &dir)
 }
 } // namespace
 
-SessionFolder::SessionFolder(const std::filesystem::path &dir)
-    : lock_(createAndLock(dir)), cleaning_([this, root = dir.parent_path()] {
-          try
-          {
-              removeOldSessions(root, closing_);
-          }
-          catch (...)
-          {
-              // Whatever is left waits for the next time the app opens.
-          }
-      })
+SessionFolder::SessionFolder(const std::filesystem::path &dir, std::filesystem::path legacyRoot, bool deferCleanup)
+    : root_(dir.parent_path()), legacyRoot_(std::move(legacyRoot)), lock_(createAndLock(dir))
 {
+    if (!deferCleanup)
+        startCleanup();
+}
+
+void SessionFolder::startCleanup()
+{
+    if (cleaning_.joinable() || closing_)
+        return;
+    cleaning_ = std::thread([this] {
+        try
+        {
+            removeOldSessions(root_, closing_);
+            if (!closing_ && !legacyRoot_.empty() && legacyRoot_ != root_)
+            {
+                removeOldSessions(legacyRoot_, closing_);
+                if (!closing_)
+                {
+                    std::error_code ec;
+                    if (classifyEntryNoFollow(legacyRoot_, ec) == EntryKind::Directory && !ec)
+                        std::filesystem::remove(toNativeLongPath(legacyRoot_), ec);
+                }
+            }
+        }
+        catch (...)
+        {
+            // Whatever is left waits for the next time the app opens.
+        }
+    });
 }
 
 SessionFolder::~SessionFolder()
 {
     closing_ = true;
-    cleaning_.join();
+    if (cleaning_.joinable())
+        cleaning_.join();
 }
 
 const std::shared_ptr<FolderLock> &SessionFolder::lock() const noexcept
