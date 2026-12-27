@@ -11,6 +11,7 @@
 #include <catch2/generators/catch_generators.hpp>
 
 #include <algorithm>
+#include <iterator>
 #include <memory>
 #include <string>
 #include <utility>
@@ -383,4 +384,89 @@ TEST_CASE_METHOD(Shuffling,
     REQUIRE_FALSE(client.undo(turn().id));
     CHECK(isOn());
     CHECK(next() == before);
+}
+
+TEST_CASE_METHOD(Shuffling, "The AI shuffles and changes a transition of the order that it saw, in one step",
+                 "[shuffle_request][transition]")
+{
+    // The draw may also come after the choice, and a request that plays a song is compared in one more way.
+    const std::string order = GENERATE("shuffle first", "transition first", "shuffle, transition and play");
+    CAPTURE(order);
+    beat = std::make_shared<media::AudioAnalysis>(mix::test::music(a, 120));
+    room.update();
+    const auto before = bus.snapshot();
+    const auto theirs = next();
+    begin();
+    const auto isFirst = order != "transition first";
+    auto drawn = isFirst ? nextIn(call("set_shuffle", {{"on", true}})) : theirs;
+    CHECK((drawn != theirs) == isFirst);
+    const auto previous = drawn[1], song = drawn[2];
+    call("set_transition", {{"songId", song}, {"type", "cut"}});
+    if (!isFirst)
+        drawn = nextIn(call("set_shuffle", {{"on", true}}));
+    const bool plays = order == "shuffle, transition and play";
+    if (plays)
+        call("play_song", {{"songId", drawn.back()}});
+    CHECK(bus.snapshot() == before);
+    finish();
+    INFO((turn().problem ? turn().problem->text : "no problem"));
+    REQUIRE(turn().state == State::Proposed);
+    accept();
+    REQUIRE(turn().state == State::Done);
+    CHECK(isOn());
+    const auto queue = bus.snapshot().queue;
+    const auto entry = std::ranges::find(queue, song, &QueueEntry::id);
+    REQUIRE(entry->chosenTransition);
+    CHECK(entry->chosenTransition->type == TransitionType::Cut);
+    CHECK(entry->chosenTransition->previousEntryId == previous);
+    if (plays)
+        drawn = without(drawn, drawn.back());
+    CHECK((plays ? without(next(), room.state().playback->song.id) : next()).size() >= drawn.size());
+    Ids kept;
+    for (const auto &each : queue)
+        if (std::ranges::find(drawn, each.id) != drawn.end())
+            kept.push_back(each.id);
+    CHECK(kept == drawn);
+
+    REQUIRE_FALSE(client.undo(turn().id));
+    CHECK_FALSE(isOn());
+    if (!plays)
+        CHECK(bus.snapshot().queue == before.queue);
+    checkFree();
+}
+
+TEST_CASE_METHOD(Shuffling, "A transition of the drawn order enters while its two songs are still together",
+                 "[shuffle_request][transition]")
+{
+    const std::string what =
+        GENERATE("a song came in", "the person moved another song", "the person moved the song before it");
+    CAPTURE(what);
+    beat = std::make_shared<media::AudioAnalysis>(mix::test::music(a, 120));
+    room.update();
+    begin();
+    const auto drawn = nextIn(call("set_shuffle", {{"on", true}}));
+    const auto previous = drawn[drawn.size() - 2], song = drawn.back();
+    call("set_transition", {{"songId", song}, {"type", "cut"}});
+    finish();
+    REQUIRE(turn().state == State::Proposed);
+    if (what == "a song came in")
+        add("Novo");
+    else
+        REQUIRE_FALSE(room.move(what == "the person moved another song" ? drawn[1] : previous, std::nullopt));
+    const auto theirs = bus.snapshot();
+    if (what == "the person moved the song before it")
+    {
+        client.tick();
+        CHECK(turn().state == State::Conflict);
+        CHECK(bus.snapshot() == theirs);
+        return checkFree();
+    }
+    accept();
+    REQUIRE(turn().state == State::Done);
+    const auto now = next();
+    const auto place = std::ranges::find(now, song);
+    REQUIRE(place != now.begin());
+    CHECK(*std::prev(place) == previous);
+    const auto queue = bus.snapshot().queue;
+    CHECK(std::ranges::find(queue, song, &QueueEntry::id)->chosenTransition);
 }
