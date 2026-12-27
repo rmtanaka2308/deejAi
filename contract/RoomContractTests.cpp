@@ -7,6 +7,7 @@
 #include <optional>
 #include <stdexcept>
 #include <string>
+#include <tuple>
 #include <utility>
 #include <vector>
 
@@ -23,6 +24,7 @@ struct FakeRoom final : room::Control
     std::vector<std::string> calls;
     std::optional<CommandError> refusal;
     std::optional<double> progress;
+    std::optional<std::pair<TransitionType, double>> applied;
     bool broken = false;
 
     std::optional<CommandError> called(std::string call)
@@ -97,6 +99,24 @@ struct FakeRoom final : room::Control
     void setSuggestions(bool on) override
     {
         called(on ? "suggestions on" : "suggestions off");
+    }
+    std::optional<CommandError> editTransition(const Id &song) override
+    {
+        return called("edit " + song);
+    }
+    void cancelTransition() override
+    {
+        called("cancel edit");
+    }
+    std::optional<CommandError> applyTransition(const Id &editor, TransitionType type, double beats) override
+    {
+        applied = {type, beats};
+        return called("apply " + editor);
+    }
+    void setOrderWaits(bool on) override
+    {
+        current.orderWaitsForEditor = on;
+        called(on ? "order waits" : "order goes on");
     }
 };
 
@@ -330,6 +350,143 @@ TEST_CASE("A suggestion that no longer holds is refused in words for the person,
     }
     CHECK(room.calls.empty());
     CHECK(session.bus.revision() == 0);
+}
+
+// Between two songs of distant speeds.
+room::TransitionEditor openEditor()
+{
+    room::TransitionEditor editor{"e1", "s2", "Maré", {TransitionType::Fade, 4, 3}, {}};
+    for (const auto type : {TransitionType::Crossfade, TransitionType::BassSwap})
+        editor.choices[type].blocked = "As velocidades são distantes, e as batidas brigariam.";
+    editor.choices[TransitionType::Fade] = {
+        {{2, 2}, {4, 3}}, 4, "Já não dá tempo para uma troca mais longa.", std::nullopt};
+    editor.choices[TransitionType::Cut] = {};
+    return editor;
+}
+
+TEST_CASE("The page knows the transition of each song and all that the open editor offers", "[room][editor]")
+{
+    FakeRoom room;
+    Session session(&room);
+    room.current.automaticOrder = true;
+    room.current.queue = {{{"s2", "Brisa", {}, 232, {}}, true}};
+    room.current.queue[0].transition = {TransitionType::Fade, 4, 3};
+    const auto read = [&] {
+        auto now = parse(encodeRoom(session.services));
+        validate(now, definitions()["RoomStatus"]);
+        return now;
+    };
+    const auto before = read();
+    CHECK_FALSE(before.has("editor"));
+
+    room.current.editor = openEditor();
+    const auto event = read();
+    CHECK(event["revision"].number() > before["revision"].number());
+    // ui/room/connection.test.ts reads the same text.
+    const std::string expected =
+        R"({"automaticOrder":true,"blocked":{},"editor":{"choices":{"bassSwap":{"blocked":"As velocidades são distantes, e as batidas brigariam.","durations":[]},)"
+        R"("crossfade":{"blocked":"As velocidades são distantes, e as batidas brigariam.","durations":[]},"cut":{"durations":[]},)"
+        R"("fade":{"durations":[{"beats":2,"seconds":2},{"beats":4,"seconds":3}],"reason":"Já não dá tempo para uma troca mais longa.","usual":4}},)"
+        R"("from":"Maré","id":"e1","orderWaits":true,"songId":"s2","transition":{"beats":4,"seconds":3,"type":"fade"}},"notices":[],)"
+        R"("queue":[{"id":"s2","name":"Brisa","ready":true,"seconds":232,"transition":{"beats":4,"seconds":3,"type":"fade"}}],"suggestionsOn":true})";
+    CHECK(withoutRevision(event) == expected);
+    CHECK(withoutRevision(session.ask(readRoom)["room"]) == expected);
+    CHECK(read()["revision"].number() == event["revision"].number());
+
+    room.current.editor.reset();
+    CHECK_FALSE(read().has("editor"));
+}
+
+TEST_CASE("What the person does in the editor reaches the Sala once, with the beats exactly as they were offered",
+          "[room][editor]")
+{
+    FakeRoom room;
+    Session session(&room);
+    // The engine compares them, so no digit can be lost on the way to the page and back.
+    const double beats = 20.0 / 3;
+    room.current.editor = openEditor();
+    room.current.editor->choices[TransitionType::Crossfade] = {{{beats, 3}}, beats, std::nullopt, std::nullopt};
+    const auto offered = session.ask(readRoom)["room"];
+    REQUIRE(offered.has("editor"));
+    const auto &duration = offered["editor"]["choices"]["crossfade"]["durations"].array()[0]["beats"];
+    CHECK(duration.number() == beats);
+
+    const auto edit = request(R"({"kind":"editTransition","songId":"s2"})");
+    const auto apply = [](const std::string &type, const std::string &length) {
+        return request(R"({"kind":"applyTransition","editorId":"e1","transition":{"type":")" + type + R"(","beats":)" +
+                       length + "}}");
+    };
+    const auto check = [&](const std::string &text, const std::string &call) {
+        INFO(text);
+        room.calls.clear();
+        const auto answer = session.ask(text);
+        CHECK(answer["ok"].boolean());
+        CHECK(room.calls == std::vector{call});
+    };
+    check(edit, "edit s2");
+    check(request(R"({"kind":"cancelTransition"})"), "cancel edit");
+    using enum TransitionType;
+    for (const auto &[name, length, wanted] : {std::tuple{"crossfade", encode(duration), std::pair{Crossfade, beats}},
+                                               std::tuple{"bassSwap", std::string("32"), std::pair{BassSwap, 32.0}},
+                                               std::tuple{"fade", std::string("2"), std::pair{Fade, 2.0}},
+                                               std::tuple{"cut", std::string("0"), std::pair{Cut, 0.0}}})
+    {
+        room.applied.reset();
+        check(apply(name, length), "apply e1");
+        CHECK(room.applied == wanted);
+    }
+
+    room.refusal =
+        CommandError{ErrorCode::InvalidTarget, "A fila mudou enquanto você escolhia. Abra a transição de novo."};
+    for (const auto &text : {edit, apply("fade", "2")})
+        refused(session.ask(text), "InvalidTarget", room.refusal->message);
+
+    room.calls.clear();
+    for (const auto &[action, path] :
+         {std::pair{R"({"kind":"editTransition"})", "action.songId"},
+          std::pair{R"({"kind":"applyTransition","transition":{"type":"fade","beats":2}})", "action.editorId"},
+          std::pair{R"({"kind":"applyTransition","editorId":"e1"})", "action.transition"},
+          std::pair{R"({"kind":"applyTransition","editorId":"e1","transition":{"type":"fade"}})",
+                    "action.transition.beats"},
+          std::pair{R"({"kind":"applyTransition","editorId":"e1","transition":{"type":"fade","beats":-1}})",
+                    "action.transition.beats"},
+          std::pair{R"({"kind":"setOrderWaits","on":"no"})", "action.on"}})
+    {
+        INFO(action);
+        const auto answer = session.ask(request(action));
+        REQUIRE_FALSE(answer["ok"].boolean());
+        CHECK(answer["error"]["path"].str() == path);
+    }
+    CHECK(room.calls.empty());
+    CHECK(session.bus.revision() == 0);
+}
+
+TEST_CASE("Whether the queue waits for the editor is kept in this computer, and the project never hears of it",
+          "[room][editor]")
+{
+    FakeRoom room;
+    Session session(&room);
+    std::vector<bool> kept;
+    session.services.keepOrderWaits = [&](bool on) { kept.push_back(on); };
+    room.current.editor = openEditor();
+    for (const auto *name : {"One", "Two"})
+        REQUIRE(session.bus.execute(AddTrackCommand{generateId(), name}).ok);
+    REQUIRE(session.bus.undo().ok);
+    const auto revision = session.bus.revision();
+    for (const bool on : {false, true})
+    {
+        room.calls.clear();
+        kept.clear();
+        const auto answer =
+            session.ask(request(std::string(R"({"kind":"setOrderWaits","on":)") + (on ? "true}" : "false}")));
+        REQUIRE(answer["ok"].boolean());
+        CHECK(room.calls == std::vector<std::string>{on ? "order waits" : "order goes on"});
+        CHECK(kept == std::vector{on});
+        CHECK(answer["room"]["editor"]["orderWaits"].boolean() == on);
+        CHECK(session.bus.revision() == revision);
+        CHECK(session.bus.canUndo());
+        CHECK(session.bus.canRedo());
+    }
 }
 
 TEST_CASE("The page knows why a song of the queue cannot play right now", "[room]")

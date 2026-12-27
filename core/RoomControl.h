@@ -242,5 +242,10 @@ class Control
     // No other one comes until the next song starts. Nothing happens with the id of an older one.
     virtual void dismissSuggestion(const Id &suggestion) = 0;
     virtual void setSuggestions(bool on) = 0;
+    // The transition into a song of the queue, changed by hand (RF-39, ADR 0013).
+    virtual std::optional<CommandError> editTransition(const Id &song) = 0;
+    virtual void cancelTransition() = 0;
+    virtual std::optional<CommandError> applyTransition(const Id &editor, TransitionType type, double beats) = 0;
+    virtual void setOrderWaits(bool on) = 0;
 };
 } // namespace deejai::room

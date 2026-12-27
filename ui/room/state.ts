@@ -144,6 +144,8 @@ export type RoomState = {
     transition: Transition
     choices: Record<TransitionType, TransitionChoice>
     suggestion?: Suggestion
+    /** The automatic order waits for the edit. It belongs to this computer, like the volume. */
+    orderWaits?: boolean
   }
 }
 
@@ -171,6 +173,7 @@ export type RoomAction =
   | { type: 'cancelTransition' }
   /** Type and duration together, as one edit. */
   | { type: 'applyTransition', songId: string, transition: Pick<Transition, 'type' | 'beats'> }
+  | { type: 'setOrderWaits', on: boolean }
   | { type: 'acceptSuggestion' | 'dismissSuggestion', suggestionId: string }
   | { type: 'setSuggestions', on: boolean }
   | { type: 'retryNotice' | 'dismissNotice', noticeId: string }

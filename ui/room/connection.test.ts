@@ -235,6 +235,54 @@ it('says that the suggestion no longer holds, and the rest of the screen stays a
   expect(page.state.notices).toEqual([])
 })
 
+// The same text the engine sends in contract/RoomContractTests.cpp.
+const editing = (revision: number): RoomStatus => ({ revision, ...JSON.parse(
+  '{"automaticOrder":true,"blocked":{},"editor":{"choices":{"bassSwap":{"blocked":"As velocidades são distantes, e as batidas brigariam.","durations":[]},' +
+  '"crossfade":{"blocked":"As velocidades são distantes, e as batidas brigariam.","durations":[]},"cut":{"durations":[]},' +
+  '"fade":{"durations":[{"beats":2,"seconds":2},{"beats":4,"seconds":3}],"reason":"Já não dá tempo para uma troca mais longa.","usual":4}},' +
+  '"from":"Maré","id":"e1","orderWaits":true,"songId":"s2","transition":{"beats":4,"seconds":3,"type":"fade"}},"notices":[],' +
+  '"queue":[{"id":"s2","name":"Brisa","ready":true,"seconds":232,"transition":{"beats":4,"seconds":3,"type":"fade"}}],"suggestionsOn":true}') })
+
+it('shows the editor that the engine opened, with all that it offers, until the engine closes it', async () => {
+  const engine = openEngine(editing(1))
+  const page = openPage(engine)
+  await pass()
+  const { text } = show(page.state)
+  for (const content of ['Transição · subida · 3 s', 'Transição · Maré → Brisa', '2 segundos', '3 segundos',
+    'Já não dá tempo para uma troca mais longa.', 'Troca suave não está disponível. As velocidades são distantes, e as batidas brigariam.'])
+    expect(text).toContain(content)
+  // Another state with the same editor does not draw it again.
+  const { editor } = page.state
+  engine.emit({ ...editing(2), blocked: { redo: 'Nada para refazer.' } })
+  expect(page.state.editor).toBe(editor)
+  engine.emit(queued(3, 's2'))
+  expect(page.state).not.toHaveProperty('editor')
+})
+
+it('asks the engine for what the person does in the editor, and says why it was refused', async () => {
+  const engine = openEngine(editing(1))
+  const page = openPage(engine)
+  await pass()
+  // The requests are the ones of contract/RoomContractTests.cpp.
+  for (const [action, wanted] of [
+    [{ type: 'editTransition', songId: 's2' }, { kind: 'editTransition', songId: 's2' }],
+    [{ type: 'cancelTransition' }, { kind: 'cancelTransition' }],
+    [{ type: 'applyTransition', songId: 's2', transition: { type: 'fade', beats: 2 } },
+      { kind: 'applyTransition', editorId: 'e1', transition: { type: 'fade', beats: 2 } }],
+    [{ type: 'setOrderWaits', on: false }, { kind: 'setOrderWaits', on: false }],
+  ] as [RoomAction, object][]) {
+    engine.asked.length = 0
+    page.act(action)
+    await pass()
+    expect(engine.asked).toEqual([{ op: 'room', action: wanted }])
+  }
+  const reason = 'A fila mudou enquanto você escolhia. Abra a transição de novo.'
+  engine.answer = request => request.op === 'room' ? Promise.resolve(failed('InvalidTarget', reason)) : undefined
+  page.act({ type: 'applyTransition', songId: 's2', transition: { type: 'fade', beats: 2 } })
+  await pass()
+  expect(page.state.notices).toMatchObject([{ tone: 'warning', text: reason, actions: ['dismiss'] }])
+})
+
 it('never goes back to an older state, whichever way it comes', async () => {
   const engine = openEngine(queued(1))
   const late = deferred()

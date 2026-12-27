@@ -69,6 +69,15 @@ void Preferences::setChat(const chat::Preferences &chosen)
     properties.setValue(askFirstKey, chosen.askFirst);
 }
 
+bool Preferences::orderWaits() const
+{
+    return true;
+}
+
+void Preferences::setOrderWaits(bool)
+{
+}
+
 void Preferences::applyVolumeTo(ApplyVolume next)
 {
     apply = std::move(next);
