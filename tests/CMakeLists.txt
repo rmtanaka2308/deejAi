@@ -63,7 +63,7 @@ target_link_libraries(room_tests PRIVATE room mix storage deejai_media audio dee
 foreach(case IN ITEMS bars ten volume broken edit next heard short soon tail order again unread reading played jump
              project limit end wait timeline keeps rhythm unready ready
              travels leaves returns cut pick bar held request refusal history random randomBeat
-             arrange arrangeEdit arrangeHold arrangeSound choice editor randomOrder randomLate shuffled shuffledBroken shuffledSound
+             arrange arrangeEdit arrangeHold arrangeSound choice editor randomOrder randomLate shuffled shuffledBroken shuffledSound requeueShuffled
              suggestions)
     add_test(NAME session.room.${case} COMMAND room_tests "[${case}]")
     set_tests_properties(session.room.${case} PROPERTIES TIMEOUT 120)

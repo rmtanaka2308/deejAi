@@ -14,6 +14,7 @@
 #include <cstddef>
 #include <optional>
 #include <random>
+#include <set>
 #include <string>
 #include <thread>
 #include <utility>
@@ -493,4 +494,132 @@ TEST_CASE("Undoing the shuffle after a drawn song started keeps what was heard a
     CHECK(now.start == playing.start);
     CHECK(now.clip.sourceOffsetSamples == playing.clip.sourceOffsetSamples);
     CHECK(now.clip.speed == playing.clip.speed);
+}
+
+namespace
+{
+// Shuffle is on, "a" is over and "x" plays, far from its change. The songs keep this order, because only the ones that
+// Room::add() brings are drawn.
+void playSecond(Desk &desk, const std::vector<std::string> &next)
+{
+    REQUIRE(textOf(desk.room->setShuffle(true)) == "accepted");
+    desk.add("a", 120);
+    desk.add("x", 122, 192);
+    for (const auto &name : next)
+        desk.add(name, 122);
+    desk.playAt(desk.songs()[1].start + 20 * rate);
+    const auto state = desk.room->state();
+    REQUIRE(state.playback->song.name == "x");
+    REQUIRE_FALSE(state.playback->mix);
+    REQUIRE(state.playback->changeSample - desk.clock.now.sample > 30 * rate);
+    REQUIRE(state.played.size() == 1);
+}
+} // namespace
+
+TEST_CASE("With shuffle on, a song that goes back to the queue takes a drawn place, in one step of undo",
+          "[requeueShuffled]")
+{
+    Desk desk(true);
+    playSecond(desk, {"b", "c", "d", "e", "f"});
+    const auto before = seen(desk);
+    const auto old = desk.queue().front();
+    Draws draws;
+    // The first number was for the empty queue, when shuffle was turned on.
+    draws.numbers.discard(1);
+    std::set<std::string> orders;
+    for (int i = 0; i < 6; ++i)
+    {
+        INFO("draw " << i);
+        const auto expected = namesOf(
+            room::insertShuffled(before.queue, 2, {generateId(), "a.wav", false, old.mediaId, {}}, draws.numbers()));
+        orders.insert(expected);
+        REQUIRE(textOf(desk.room->requeueSong(old.id)) == "accepted");
+        // At once, and the app does not change it afterwards.
+        CHECK(desk.order() == expected);
+        desk.turns();
+        const auto after = seen(desk);
+        CHECK(namesOf(after.queue) == expected);
+        CHECK(after.shuffle);
+        checkMix(desk);
+        const auto added = std::ranges::find(after.queue, std::optional(old.id), &QueueEntry::replacesEntryId);
+        REQUIRE(added != after.queue.end());
+        // The next draw may move it, and no other song became fixed on the way.
+        CHECK(std::ranges::none_of(after.queue, &QueueEntry::fixed));
+        CHECK(desk.queue().front() == old);
+        CHECK(desk.room->state().played.empty());
+
+        REQUIRE(desk.undo());
+        desk.turns();
+        CHECK(seen(desk) == before);
+        CHECK(desk.room->state().played.size() == 1);
+        REQUIRE(desk.redo());
+        desk.turns();
+        CHECK(seen(desk) == after);
+        REQUIRE(desk.undo());
+        desk.turns();
+    }
+    // Otherwise the end of the queue would pass for a draw.
+    CHECK(orders.size() > 2);
+}
+
+TEST_CASE("With shuffle on, a song that goes back is not put next to itself when there is another place",
+          "[requeueShuffled]")
+{
+    Desk desk(true);
+    playSecond(desk, {"b", "c"});
+    // The same file once more, at the end, where a song goes without shuffle.
+    const auto old = desk.queue().front();
+    const auto again = generateId();
+    REQUIRE(
+        desk.bus
+            .executeGroup("Add", {AddToQueueCommand{again, old.fileName}, LinkQueueEntryCommand{again, *old.mediaId}})
+            .ok);
+    desk.turns();
+    REQUIRE(desk.order() == "a x b c a");
+    std::set<std::string> orders;
+    for (int i = 0; i < 12; ++i)
+    {
+        REQUIRE(textOf(desk.room->requeueSong(old.id)) == "accepted");
+        desk.turns();
+        orders.insert(desk.order());
+        REQUIRE(desk.undo());
+        desk.turns();
+    }
+    CHECK(orders == std::set<std::string>{"a x a b c a", "a x b a c a"});
+}
+
+TEST_CASE("With shuffle on, a song that goes back after a chosen one stays there, in one step of undo",
+          "[requeueShuffled]")
+{
+    const bool atEnd = GENERATE(false, true);
+    INFO((atEnd ? "after the last song" : "between two songs"));
+    Desk desk(true);
+    playSecond(desk, {"b", "c", "d", "e", "f"});
+    const auto before = seen(desk);
+    const auto old = desk.queue().front();
+    const std::string expected = atEnd ? "a x b c d e f a" : "a x b c a d e f";
+    REQUIRE(textOf(desk.room->requeueSong(old.id, desk.entry(atEnd ? "f" : "c").id)) == "accepted");
+    CHECK(desk.order() == expected);
+    desk.turns();
+    const auto after = seen(desk);
+    CHECK(namesOf(after.queue) == expected);
+    checkMix(desk);
+    const auto added = std::ranges::find(after.queue, std::optional(old.id), &QueueEntry::replacesEntryId);
+    REQUIRE(added != after.queue.end());
+    const auto place = added - after.queue.begin();
+    CHECK(added->fixed);
+    CHECK(std::ranges::count_if(after.queue, &QueueEntry::fixed) == 1);
+
+    REQUIRE(desk.undo());
+    desk.turns();
+    CHECK(seen(desk) == before);
+    REQUIRE(desk.redo());
+    desk.turns();
+    CHECK(seen(desk) == after);
+
+    // The place is of the person, so another draw does not take it.
+    REQUIRE(textOf(desk.room->setShuffle(false)) == "accepted");
+    REQUIRE(textOf(desk.room->setShuffle(true)) == "accepted");
+    desk.turns();
+    CHECK(desk.queue()[std::size_t(place)].id == added->id);
 }
