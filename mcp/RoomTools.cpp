@@ -429,22 +429,27 @@ std::vector<Tool> RoomTools::tools()
         "Puts a song in the queue. Takes `songId` or `mediaId`, never both. With `songId`, a song of `played` goes "
         "back "
         "to the queue and leaves `played`. With `mediaId`, a song of the project enters once more, also one that "
-        "already is there. `songId` in the answer is its new place." +
+        "already is there. Without `afterId`, it goes to the end, or to a drawn place while shuffle is on. `songId` in "
+        "the answer is its new place." +
             queue,
         inputWith({{"songId", media("Id of a song of `played`, which is of its place in the queue.")},
                    {"mediaId", media("Id of the media of a song of the project, not of its place in the queue.")},
                    {"afterId", media("Id of the song of the queue that will be right before it. Without it, the song "
-                                     "goes to the end.")}},
+                                     "goes to the end, or to a drawn place while shuffle is on.")}},
                   {}),
         [impl](Draft &draft, const Json &arguments) {
             const auto song = optionalIdIn(arguments, "songId"), mediaId = optionalIdIn(arguments, "mediaId");
             if (song.has_value() == mediaId.has_value())
                 return refusal(kSongOrMedia);
             const auto after = optionalIdIn(arguments, "afterId");
+            const auto project = draft.snapshot();
             const auto held = impl->services.room.held();
-            return song ? impl->edit(draft, "Colocar na fila de novo",
-                                     room::putBack(draft.snapshot(), held, *song, after))
-                        : impl->edit(draft, "Colocar na fila", room::putSong(draft.snapshot(), held, *mediaId, after));
+            auto edit =
+                song ? room::putBack(project, held, *song, after) : room::putSong(project, held, *mediaId, after);
+            // As a song that the person adds.
+            if (!after)
+                edit = impl->services.room.drawPlace(project, std::move(edit));
+            return impl->edit(draft, song ? "Colocar na fila de novo" : "Colocar na fila", edit);
         }));
     tools.push_back(impl->tool("move_in_queue",
                                "Moves a song in the queue. Fails when the song already started or is about to." + queue,
@@ -468,7 +473,8 @@ std::vector<Tool> RoomTools::tools()
     tools.push_back(impl->tool(
         "set_shuffle",
         "Turns shuffle on or off. On, it draws a new order at once for the songs to come, but not for the ones that "
-        "someone put in their place, and the songs that the person adds later take drawn places. Off, the app goes "
+        "someone put in their place, and the songs added later without a chosen place take drawn ones. Off, the app "
+        "goes "
         "back to choosing the order by itself, after the request ends. Without a change, it draws nothing." +
             queue,
         inputOf("RoomSetShuffle"),

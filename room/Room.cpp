@@ -2046,7 +2046,8 @@ struct Room::Impl
             return contains(memory[late].passedBy, ahead);
         };
         auto queue = queueAfterHistory(history, project().queue, settled, wentAhead,
-                                       proposed.queueShuffle || project().queueShuffle);
+                                       proposed.queueShuffle || project().queueShuffle,
+                                       proposed.queueShuffle != project().queueShuffle);
         queue.insert(queue.end(), leaving.begin(), leaving.end());
         return queue;
     }
@@ -2850,6 +2851,11 @@ std::optional<CommandError> Room::setShuffle(bool on)
 std::vector<Command> Room::shuffleDraft(const ProjectSnapshot &draft, bool on)
 {
     return draft.queueShuffle == on ? std::vector<Command>{} : switchShuffle(draft, held(), on, impl_->draws());
+}
+
+QueueEdit Room::drawPlace(const ProjectSnapshot &draft, QueueEdit edit)
+{
+    return draft.queueShuffle ? inDrawnPlace(draft, held(), std::move(edit), impl_->draws()) : edit;
 }
 
 HistoryDecision Room::review(const ProjectSnapshot &, const ProjectSnapshot &proposed) const
