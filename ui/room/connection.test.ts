@@ -306,6 +306,56 @@ it('applies only to the editor of that song, and only once however many times th
   expect(page.state.notices).toEqual([])
 })
 
+// The same text the engine sends in contract/RoomContractTests.cpp.
+const editingWithSuggestion = (revision: number): RoomStatus => ({ revision, ...JSON.parse(
+  '{"automaticOrder":true,"blocked":{},"editor":{"choices":{"bassSwap":{"blocked":"As velocidades são distantes, e as batidas brigariam.","durations":[]},' +
+  '"crossfade":{"blocked":"As velocidades são distantes, e as batidas brigariam.","durations":[]},"cut":{"durations":[]},' +
+  '"fade":{"durations":[{"beats":2,"seconds":2},{"beats":4,"seconds":3}],"reason":"Já não dá tempo para uma troca mais longa.","usual":4}},' +
+  '"from":"Maré","id":"e1","orderWaits":true,"songId":"s2",' +
+  '"suggestion":{"id":"ts1","reason":"As velocidades são distantes. A atual some enquanto a próxima vem subindo.","transition":{"beats":4,"seconds":3,"type":"fade"}},' +
+  '"transition":{"beats":0,"seconds":0,"type":"cut"}},"notices":[],' +
+  '"queue":[{"id":"s2","name":"Brisa","ready":true,"seconds":232,"transition":{"beats":0,"seconds":0,"type":"cut"}}],"suggestionsOn":true}') })
+
+it('shows the suggestion inside the editor and sends accept or dismiss with its id once', async () => {
+  const engine = openEngine(editingWithSuggestion(1))
+  const page = openPage(engine)
+  await pass()
+  const { suggestion } = page.state.editor!
+  expect(suggestion).toEqual({
+    id: 'ts1',
+    reason: 'As velocidades são distantes. A atual some enquanto a próxima vem subindo.',
+    transition: { beats: 4, seconds: 3, type: 'fade' },
+  })
+  const shown = show(page.state)
+  for (const content of ['Subida · 3 s', 'As velocidades são distantes. A atual some enquanto a próxima vem subindo.', 'Aceitar · Tab', 'Dispensar · Esc'])
+    expect(shown.heard).toContain(content)
+
+  // Keeping the same suggestion in another revision reuses the same object.
+  engine.emit({ ...editingWithSuggestion(2), blocked: { redo: 'Nada para refazer.' } })
+  expect(page.state.editor?.suggestion).toBe(suggestion)
+
+  // Clicking Aceitar twice while the engine thinks only sends acceptSuggestion once.
+  engine.asked.length = 0
+  const late = deferred()
+  engine.answer = request => request.op === 'room' ? late.promise : undefined
+  for (const name of ['Aceitar · Tab', 'Aceitar · Tab', 'Dispensar · Esc']) show(page.state).click(name).forEach(page.act)
+  await pass()
+  expect(engine.asked).toEqual([{ op: 'room', action: { kind: 'acceptSuggestion', suggestionId: 'ts1' } }])
+  late.resolve(failed('InvalidTarget', 'Esta sugestão não vale mais.'))
+  await pass()
+  expect(page.state.notices).toMatchObject([{ tone: 'warning', text: 'Esta sugestão não vale mais.', actions: ['dismiss'] }])
+  expect(page.state.editor).toBeDefined()
+
+  // After a refusal, dismissing still goes through with the same suggestion id.
+  engine.answer = () => undefined
+  engine.asked.length = 0
+  engine.room = editing(3)
+  show(page.state).click('Dispensar · Esc').forEach(page.act)
+  await pass()
+  expect(engine.asked).toEqual([{ op: 'room', action: { kind: 'dismissSuggestion', suggestionId: 'ts1' } }])
+  expect(page.state.editor?.suggestion).toBeUndefined()
+})
+
 it('never goes back to an older state, whichever way it comes', async () => {
   const engine = openEngine(queued(1))
   const late = deferred()

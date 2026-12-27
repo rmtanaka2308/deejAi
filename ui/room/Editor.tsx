@@ -37,6 +37,7 @@ export function Editor({ editor, song, automaticOrder, act, say }: {
   // Tipo comes before Duração.
   useLayoutEffect(() => section.current?.querySelector<HTMLElement>('[aria-checked="true"]')?.focus(), [])
   const [inside, setInside] = useState(true)
+  const [onWaits, setOnWaits] = useState(false)
   // Missing until the first change by hand.
   const [asked, setAsked] = useState<Transition>()
   // The last duration chosen by hand. Going through the types with the arrows does not change it.
@@ -63,6 +64,7 @@ export function Editor({ editor, song, automaticOrder, act, say }: {
   }
 
   const keys = inside && !asked
+  const tabKey = keys && !onWaits
   const answer = (type: 'acceptSuggestion' | 'dismissSuggestion') => ({
     className: 'answer',
     // Taking the focus would hide the names of the keys under the pointer, before the click.
@@ -84,6 +86,7 @@ export function Editor({ editor, song, automaticOrder, act, say }: {
     {automaticOrder && editor.orderWaits !== undefined && <IconButton icon={editor.orderWaits ? QueueWaits : QueueGoesOn}
       name={orderWaits.name} tip={editor.orderWaits ? orderWaits.on : orderWaits.off} aria-pressed={editor.orderWaits}
       className="icon waits" onClick={() => act({ type: 'setOrderWaits', on: !editor.orderWaits })}
+      onFocus={() => setOnWaits(true)} onBlur={() => setOnWaits(false)}
       // Here Tab only goes on, and never accepts the suggestion.
       onKeyDown={event => { if (event.key === 'Tab') event.stopPropagation() }}>
       {editor.orderWaits && <span className="dot" />}</IconButton>}
@@ -116,8 +119,8 @@ export function Editor({ editor, song, automaticOrder, act, say }: {
       <Sparkles className="accent" /><Suggested />
       <div className="grow"><strong>{transitions[suggestion.transition.type].name}
         {suggestion.transition.seconds > 0 && ` · ${suggestion.transition.seconds} s`}</strong> <small>{suggestion.reason}</small></div>
-      <IconButton icon={Check} name={'Aceitar' + (keys ? ' · Tab' : '')} tip="Aceitar a sugestão" {...answer('acceptSuggestion')}>
-        {keys && <kbd>Tab</kbd>}</IconButton>
+      <IconButton icon={Check} name={'Aceitar' + (tabKey ? ' · Tab' : '')} tip="Aceitar a sugestão" {...answer('acceptSuggestion')}>
+        {tabKey && <kbd>Tab</kbd>}</IconButton>
       <IconButton icon={X} name={'Dispensar' + (keys ? ' · Esc' : '')} tip="Dispensar a sugestão" {...answer('dismissSuggestion')}>
         {keys && <kbd>Esc</kbd>}</IconButton>
     </div>}

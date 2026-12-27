@@ -1044,30 +1044,30 @@
     },
     "RoomAcceptSuggestion": {
       "type": "object",
-      "description": "Makes the suggested song the next one, as one undo step. Fails when the suggestion no longer holds.",
+      "description": "Accepts the suggested next song or the suggested transition in the open editor, separated by `suggestionId`, as one undo step. Fails when the suggestion no longer holds.",
       "properties": {
         "kind": { "const": "acceptSuggestion" },
-        "suggestionId": { "type": "string", "description": "Id of the suggestion, not of its song." }
+        "suggestionId": { "type": "string", "description": "Id of the suggestion, not of its song or editor." }
       },
       "required": ["kind", "suggestionId"],
       "additionalProperties": false
     },
     "RoomDismissSuggestion": {
       "type": "object",
-      "description": "Takes the suggestion away, and no other one comes until the next song starts. Does nothing with the id of an older one.",
+      "description": "Takes the suggested next song or the editor's transition suggestion away, separated by `suggestionId`. Does nothing with the id of an older one.",
       "properties": {
         "kind": { "const": "dismissSuggestion" },
-        "suggestionId": { "type": "string", "description": "Id of the suggestion, not of its song." }
+        "suggestionId": { "type": "string", "description": "Id of the suggestion, not of its song or editor." }
       },
       "required": ["kind", "suggestionId"],
       "additionalProperties": false
     },
     "RoomSetSuggestions": {
       "type": "object",
-      "description": "Turns the suggestions on or off until the app closes. They start on.",
+      "description": "Turns the suggestions of the queue and of the editor on or off until the app closes. They start on.",
       "properties": {
         "kind": { "const": "setSuggestions" },
-        "on": { "type": "boolean", "description": "Whether the app suggests songs." }
+        "on": { "type": "boolean", "description": "Whether the app shows suggestions." }
       },
       "required": ["kind", "on"],
       "additionalProperties": false
@@ -2421,6 +2421,17 @@
       "required": ["cut", "fade", "crossfade", "bassSwap"],
       "additionalProperties": false
     },
+    "RoomTransitionSuggestion": {
+      "type": "object",
+      "description": "What the app would choose between the two songs of the editor, when it differs from what plays. Nothing changes until the person accepts it.",
+      "properties": {
+        "id": { "type": "string", "description": "Id of the suggestion, not of the editor. It stays the same while the suggestion does." },
+        "transition": { "$ref": "#/$defs/RoomShownTransition", "description": "Type and duration that the app proposes." },
+        "reason": { "type": "string", "description": "Why it fits, in Portuguese for the person." }
+      },
+      "required": ["id", "transition", "reason"],
+      "additionalProperties": false
+    },
     "RoomTransitionEditor": {
       "type": "object",
       "description": "The transition between two songs in a row while the person changes it.",
@@ -2430,6 +2441,7 @@
         "from": { "type": "string", "description": "Name of the song that leaves." },
         "transition": { "$ref": "#/$defs/RoomShownTransition", "description": "What plays if nobody changes anything." },
         "choices": { "$ref": "#/$defs/RoomTransitionChoices", "description": "What fits between the two songs now." },
+        "suggestion": { "$ref": "#/$defs/RoomTransitionSuggestion", "description": "What the app would choose between these two songs, when the current transition was chosen and differs from it. Absent otherwise, when dismissed, or when suggestions are off." },
         "orderWaits": { "type": "boolean", "description": "Whether the automatic order of the queue waits for this edit. The person chooses it for this computer." }
       },
       "required": ["id", "songId", "from", "transition", "choices", "orderWaits"],
