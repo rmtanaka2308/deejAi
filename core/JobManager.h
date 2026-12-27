@@ -69,6 +69,18 @@ struct StretchJobResult
     bool operator==(const StretchJobResult &) const = default;
 };
 
+// Splits a song of the project in voice, drums, bass and the rest. Takes minutes.
+struct StemJob
+{
+    Id mediaId;
+};
+
+struct StemJobResult
+{
+    Id mediaId;
+    bool operator==(const StemJobResult &) const = default;
+};
+
 // The app starts these by itself, and nobody can ask for one.
 struct MeasureJobResult
 {
@@ -76,8 +88,9 @@ struct MeasureJobResult
     bool operator==(const MeasureJobResult &) const = default;
 };
 
-using JobRequest = std::variant<SelfTestJob, ImportJob, AnalyzeJob, StretchJob>;
-using JobResult = std::variant<SelfTestResult, ImportResult, AnalyzeJobResult, StretchJobResult, MeasureJobResult>;
+using JobRequest = std::variant<SelfTestJob, ImportJob, AnalyzeJob, StretchJob, StemJob>;
+using JobResult =
+    std::variant<SelfTestResult, ImportResult, AnalyzeJobResult, StretchJobResult, MeasureJobResult, StemJobResult>;
 
 enum class JobKind
 {
@@ -86,6 +99,7 @@ enum class JobKind
     AnalyzeMedia,
     StretchMedia,
     MeasureMedia,
+    SeparateStems,
 };
 
 enum class JobState

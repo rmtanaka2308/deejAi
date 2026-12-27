@@ -1,0 +1,589 @@
+// Acceptance tests for #434: a song of the project is separated in the background, by any separator, and its stems stay
+// in the cache. Everything is the real thing, down to the files, except the separator.
+#include "PlatformFile.h"
+#include "ProjectStems.h"
+#include "StemCacheInternal.h"
+#include "TestFixtures.h"
+
+#include "Json.h"
+
+#include <catch2/catch_message.hpp>
+#include <catch2/catch_test_macros.hpp>
+#include <catch2/generators/catch_generators.hpp>
+#include <juce_audio_formats/juce_audio_formats.h>
+
+#include <algorithm>
+#include <array>
+#include <atomic>
+#include <chrono>
+#include <cmath>
+#include <cstdint>
+#include <filesystem>
+#include <fstream>
+#include <functional>
+#include <iterator>
+#include <limits>
+#include <map>
+#include <memory>
+#include <numbers>
+#include <optional>
+#include <string>
+#include <thread>
+#include <utility>
+#include <variant>
+#include <vector>
+
+namespace
+{
+using namespace deejai;
+using namespace deejai::media;
+using namespace deejai::media::test;
+namespace fs = std::filesystem;
+
+constexpr std::uint64_t noLimit = std::numeric_limits<std::uint64_t>::max();
+
+std::string readFile(const fs::path &path)
+{
+    std::ifstream in(path, std::ios::binary);
+    return {std::istreambuf_iterator<char>(in), {}};
+}
+
+// Every file and folder below this one, half-made ones included. Compare with double parentheses: trying to print audio
+// as text stops the Debug build on Windows with a dialog.
+using Files = std::map<std::string, std::string>;
+Files filesIn(const fs::path &directory)
+{
+    Files files;
+    if (fs::exists(directory))
+        for (const auto &entry : fs::recursive_directory_iterator(directory))
+            files[entry.path().lexically_relative(directory).generic_string()] =
+                entry.is_directory() ? "folder" : readFile(entry.path());
+    return files;
+}
+
+// A different tone in each channel, with a sharp pulse every quarter of a second. It fades at the ends, where changing
+// the rate of a sound that starts at once would ring.
+std::vector<float> makeSong(int rate, int channels, std::int64_t frames, double hz)
+{
+    std::vector<float> song;
+    for (std::int64_t i = 0; i < frames; ++i)
+    {
+        const double seconds = static_cast<double>(i) / rate;
+        const double toPulse = (seconds * 4 - std::round(seconds * 4)) / 4;
+        const double fade = std::min({1.0, seconds * 50, static_cast<double>(frames - 1 - i) / rate * 50});
+        for (int channel = 0; channel < channels; ++channel)
+            song.push_back(
+                static_cast<float>(fade * (0.5 * std::sin(2 * std::numbers::pi * hz * (channel + 1) * seconds) +
+                                           0.3 * std::exp(-toPulse * toPulse / (2 * 1e-4 * 1e-4)))));
+    }
+    return song;
+}
+
+// Each stem is the song at a volume of its own, so where every sample must be, and in which file, is known.
+class FakeSeparator final : public StemSeparator
+{
+  public:
+    SeparatorIdentity identity() const override
+    {
+        return {"fake", version, sampleRate};
+    }
+
+    SeparationResult separate(const SeparationRequest &request) override
+    {
+        ++runs;
+        if (unavailable)
+            return {SeparationStatus::Error, SeparationError{SeparationErrorCode::Unavailable, "no weights"}};
+        const auto song = readWavWithJuce(request.input);
+        if (!song.ok || !song.isFloat || song.sampleRate != sampleRate)
+            return {SeparationStatus::Error, SeparationError{SeparationErrorCode::Failed, "wrong input"}};
+        for (std::size_t i = 0; i < kStemCount; ++i)
+        {
+            auto stem = song.interleaved;
+            for (auto &sample : stem)
+                sample *= volumes[i];
+            if (i == 3)
+                stem.resize(stem.size() - static_cast<std::size_t>(missingFrames * song.channels));
+            writePcmWavFile(request.outputs[i], sampleRate, song.channels, stem, true);
+            for (const double progress : {(static_cast<double>(i) + 1) / kStemCount, 0.1, std::nan("")})
+                request.onProgress(progress);
+            if (i != 1)
+                continue;
+            halfway = true;
+            while (pauseHalfway && !request.isCancelled())
+                std::this_thread::sleep_for(std::chrono::milliseconds(1));
+            if (request.isCancelled())
+                return {SeparationStatus::Cancelled, {}};
+            if (failHalfway)
+                return {SeparationStatus::Error, SeparationError{SeparationErrorCode::Failed, "gave up"}};
+        }
+        return {SeparationStatus::Ok, {}};
+    }
+
+    // Set before the separation starts.
+    std::string version = "1";
+    int sampleRate = 44100;
+    std::array<float, kStemCount> volumes{0.4f, 0.3f, 0.2f, 0.1f};
+    int missingFrames = 0;
+    bool unavailable = false;
+    bool failHalfway = false;
+
+    std::atomic_bool pauseHalfway = false;
+    std::atomic_bool halfway = false;
+    std::atomic_int runs = 0;
+};
+
+// One open project, as the app will assemble it.
+class Session
+{
+  public:
+    explicit Session(fs::path projectFolder, std::shared_ptr<FakeSeparator> fake = std::make_shared<FakeSeparator>())
+        : folder(std::move(projectFolder)), separator(std::move(fake))
+    {
+        JobManager::Options options;
+        options.prepare = [this](const JobRequest &request, const CommandBus &) {
+            return stems->prepare(std::get<StemJob>(request));
+        };
+        options.onChange = [this](const JobStatus &status) {
+            history[status.id].push_back(status);
+            if (stems)
+                stems->jobChanged(status);
+        };
+        jobs = std::make_unique<JobManager>(*bus, std::move(options));
+        open();
+    }
+    ~Session()
+    {
+        stems.reset();
+    }
+
+    // Opens an empty project in another folder while the jobs of this one may still be running.
+    void replaceProject(fs::path projectFolder)
+    {
+        stems.reset();
+        auto next = std::make_unique<CommandBus>();
+        jobs->projectReplaced(*next);
+        bus = std::move(next);
+        folder = std::move(projectFolder);
+        open();
+    }
+
+    fs::path wav(const Id &media) const
+    {
+        return folder / "media" / (media + ".wav");
+    }
+    fs::path cache() const
+    {
+        return folder / "stems";
+    }
+
+    Id addSong(const std::vector<float> &song, int rate = 48000, int channels = 2)
+    {
+        const auto media = generateId();
+        fs::create_directories(folder / "media");
+        writePcmWavFile(wav(media), rate, channels, song, true);
+        const auto added = bus->execute(ImportMediaCommand{media, "media/" + media + ".wav", "sha256:" + media,
+                                                           static_cast<std::int64_t>(song.size()) / channels});
+        REQUIRE(added.ok);
+        return media;
+    }
+
+    Id ask(const Id &media)
+    {
+        const auto started = jobs->start(StemJob{media});
+        if (const auto *error = std::get_if<JobError>(&started))
+            FAIL("The separation did not start: " << error->message);
+        return std::get<Id>(started);
+    }
+    void waitUntil(const std::string &what, const std::function<bool()> &condition)
+    {
+        const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(20);
+        while (!condition())
+        {
+            if (std::chrono::steady_clock::now() >= deadline)
+                FAIL("Never happened: " << what);
+            std::this_thread::sleep_for(std::chrono::milliseconds(2));
+            jobs->pump();
+        }
+    }
+    JobStatus waitEnd(const Id &job)
+    {
+        waitUntil("the job ends", [&] { return !history[job].empty() && history[job].back().finished(); });
+        return history[job].back();
+    }
+    std::shared_ptr<const CachedStems> separate(const Id &media)
+    {
+        const auto end = waitEnd(ask(media));
+        INFO((end.error ? end.error->message : ""));
+        REQUIRE(end.state == JobState::Done);
+        CHECK(end.result == JobResult{StemJobResult{media}});
+        auto ready = stems->find(media);
+        REQUIRE(ready);
+        return ready;
+    }
+
+    fs::path folder;
+    std::shared_ptr<FakeSeparator> separator;
+    detail::StemCacheHooks hooks;
+    std::unique_ptr<CommandBus> bus = std::make_unique<CommandBus>();
+    std::unique_ptr<JobManager> jobs;
+    std::unique_ptr<ProjectStems> stems;
+    // Everything that was announced of each job.
+    std::map<Id, std::vector<JobStatus>> history;
+
+  private:
+    void open()
+    {
+        ProjectStems::Options options;
+        options.projectDirectory = folder;
+        options.separator = separator;
+        options.prepareStems = [this](const StemCacheOptions &request) {
+            return detail::prepareStemsWithHooks(request, hooks);
+        };
+        stems = std::make_unique<ProjectStems>(*jobs, *bus, std::move(options));
+    }
+};
+
+// Reads the stems with the library that plays them in the app, and checks that each one is the song at the volume
+// that the separator gave it, sample by sample.
+void checkStems(const CachedStems &stems, const std::vector<float> &song, int rate, int channels,
+                const std::array<float, kStemCount> &volumes, double tolerance)
+{
+    const auto frames = static_cast<int>(song.size()) / channels;
+    CHECK(stems.sampleRate == rate);
+    CHECK(stems.channels == channels);
+    CHECK(stems.durationSamples == frames);
+    const double gain = std::pow(10, stems.gainDb / 20);
+    for (std::size_t i = 0; i < kStemCount; ++i)
+    {
+        INFO(kStemNames[i]);
+        CHECK(stems.files[i].filename() == std::string(kStemNames[i]) + ".flac");
+        juce::FlacAudioFormat format;
+        const std::unique_ptr<juce::AudioFormatReader> reader(
+            format.createReaderFor(juce::File(juce::String::fromUTF8(detail::pathToUtf8(stems.files[i]).c_str()))
+                                       .createInputStream()
+                                       .release(),
+                                   true));
+        REQUIRE(reader);
+        CHECK(reader->bitsPerSample == 16);
+        CHECK(reader->sampleRate == rate);
+        REQUIRE(static_cast<int>(reader->numChannels) == channels);
+        REQUIRE(reader->lengthInSamples == frames);
+        juce::AudioBuffer<float> audio(channels, frames);
+        REQUIRE(reader->read(&audio, 0, frames, 0, true, true));
+        double worst = 0;
+        for (int frame = 0; frame < frames; ++frame)
+            for (int channel = 0; channel < channels; ++channel)
+                worst = std::max(worst, std::abs(audio.getSample(channel, frame) / gain -
+                                                 static_cast<double>(volumes[i]) *
+                                                     song[static_cast<std::size_t>(frame * channels + channel)]));
+        CHECK(worst <= tolerance);
+    }
+}
+
+// Half a step of 16 bits, with a margin for the arithmetic.
+constexpr double sameRateTolerance = 0.51 / 32768;
+// Going to the rate of the model and back also passes through two filters, which were measured to change this song by
+// 0.00003 at most. One sample out of place would be an error of 0.008 in the quietest stem.
+constexpr double otherRateTolerance = 0.0001;
+
+const std::string leftover = ".deejai-media-0123456789abcdef0123456789abcdef.tmp";
+} // namespace
+
+TEST_CASE("A song is separated in the background into four files that line up with it", "[stems]")
+{
+    const ScopedTempDir temp("stems");
+    Session session(temp.path() / "project");
+    session.separator->pauseHalfway = true;
+
+    struct Case
+    {
+        int rate, channels;
+        double tolerance;
+    };
+    // The model works at 44.1 kHz. The lengths are not a whole number of samples at the other rate.
+    const auto [rate, channels, tolerance] =
+        GENERATE(Case{48000, 2, otherRateTolerance}, Case{44100, 1, sameRateTolerance});
+    const auto song = makeSong(rate, channels, 2 * rate + 17, 440);
+    const auto media = session.addSong(song, rate, channels);
+    // A run that died left this, and someone else put the other one there.
+    fs::create_directories(session.cache() / leftover);
+    std::ofstream(session.cache() / leftover / "vocals.flac") << "half";
+    std::ofstream(session.cache() / "notes.txt") << "mine";
+
+    const auto before = std::chrono::steady_clock::now();
+    const auto job = session.ask(media);
+    CHECK(std::chrono::steady_clock::now() - before < std::chrono::milliseconds(100)); // RNF-05
+    session.waitUntil("the separation is halfway", [&] { return session.separator->halfway.load(); });
+    session.jobs->pump();
+    CHECK(session.history[job].back().state == JobState::Running);
+    CHECK_FALSE(session.stems->find(media));
+    session.separator->pauseHalfway = false;
+    REQUIRE(session.waitEnd(job).state == JobState::Done);
+
+    double last = 0;
+    int middle = 0;
+    for (const auto &status : session.history[job])
+    {
+        CHECK(status.kind == JobKind::SeparateStems);
+        CHECK(status.subject == JobSubject{media, {}});
+        CHECK(status.progress.value_or(0) >= last);
+        last = status.progress.value_or(0);
+        middle += last > 0.2 && last < 0.95;
+    }
+    CHECK(last == 1);
+    CHECK(middle >= 2);
+
+    const auto stems = session.stems->find(media);
+    REQUIRE(stems);
+    CHECK(stems->gainDb == 0);
+    checkStems(*stems, song, rate, channels, session.separator->volumes, tolerance);
+
+    const auto name = referenceSha256(session.wav(media));
+    CHECK(stems->files[0].parent_path() == session.cache() / name);
+    auto files = filesIn(session.cache());
+    CHECK(files.size() == 7); // The folder, its five files and what is not ours.
+    CHECK(files["notes.txt"] == "mine");
+    const auto manifest = wire::parse(files.at(name + "/manifest.json"));
+    CHECK(manifest["formatVersion"].number() == 1);
+    CHECK(manifest["songSha256"].str() == name);
+    CHECK(manifest["model"].str() == "fake");
+    CHECK(manifest["modelVersion"].str() == "1");
+    CHECK(manifest["sampleRate"].number() == rate);
+    CHECK(manifest["channels"].number() == channels);
+    CHECK(manifest["durationSamples"].number() == 2 * rate + 17);
+}
+
+TEST_CASE("Stems too loud for 16 bits are turned down together, and still add up to the song", "[stems]")
+{
+    const ScopedTempDir temp("stems_loud");
+    Session session(temp.path() / "project");
+    session.separator->volumes = {2.5f, 0.3f, -1.6f, -0.2f};
+    const auto song = makeSong(44100, 2, 44100, 440);
+    const auto stems = session.separate(session.addSong(song, 44100));
+    CHECK(stems->gainDb < 0);
+    CHECK(stems->gainDb > -7); // The loudest reaches 2.5 * 0.8, which is 6 dB too much.
+    // The rounding grows with the volume that is given back.
+    checkStems(*stems, song, 44100, 2, session.separator->volumes, 2.3 * sameRateTolerance);
+}
+
+TEST_CASE("A song is separated once, and again only when its stems are missing, damaged or from another model",
+          "[stems]")
+{
+    const ScopedTempDir temp("stems_again");
+    const auto song = makeSong(44100, 2, 44100, 440);
+    const auto separator = std::make_shared<FakeSeparator>();
+    // Each time in a project that was just opened, with the same song under another id.
+    const auto separate = [&] {
+        Session session(temp.path() / "project", separator);
+        const auto stems = session.separate(session.addSong(song, 44100));
+        checkStems(*stems, song, 44100, 2, separator->volumes, sameRateTolerance);
+        return stems->files[0].parent_path();
+    };
+    const auto folder = separate();
+    const auto cache = folder.parent_path();
+    const auto good = filesIn(cache);
+    separate();
+    CHECK(separator->runs == 1);
+    CHECK((filesIn(cache) == good));
+
+    const std::map<std::string, std::function<void()>> accidents{
+        {"a flipped bit",
+         [&] {
+             std::fstream file(folder / "bass.flac", std::ios::binary | std::ios::in | std::ios::out);
+             file.seekg(-100, std::ios::end);
+             const auto byte = static_cast<char>(file.get() ^ 1);
+             file.seekp(-100, std::ios::end);
+             file.put(byte);
+         }},
+        {"a missing stem", [&] { fs::remove(folder / "drums.flac"); }},
+        {"a missing manifest", [&] { fs::remove(folder / "manifest.json"); }},
+        {"half a manifest", [&] { fs::resize_file(folder / "manifest.json", 40); }},
+        {"a deleted folder", [&] { fs::remove_all(cache); }},
+    };
+    for (const auto &[what, happens] : accidents)
+    {
+        INFO(what);
+        const int runs = separator->runs;
+        happens();
+        separate();
+        CHECK(separator->runs == runs + 1);
+        CHECK((filesIn(cache) == good));
+    }
+
+    const int runs = separator->runs;
+    separator->version = "2";
+    separate();
+    CHECK(separator->runs == runs + 1);
+    const auto files = filesIn(cache);
+    CHECK(files.size() == good.size());
+    CHECK(wire::parse(readFile(folder / "manifest.json"))["modelVersion"].str() == "2");
+}
+
+TEST_CASE("Whatever stops a separation leaves nothing behind and says why", "[stems]")
+{
+    const ScopedTempDir temp("stems_stop");
+    const auto separator = std::make_shared<FakeSeparator>();
+    std::optional<Session> session;
+    session.emplace(temp.path() / "project", separator);
+    session->separate(session->addSong(makeSong(48000, 2, 48000, 300)));
+    const auto cache = session->cache();
+    const auto ready = filesIn(cache);
+    const auto media = session->addSong(makeSong(48000, 2, 48000, 440));
+    separator->halfway = false;
+    const auto startAndWaitHalfway = [&] {
+        separator->pauseHalfway = true;
+        const auto job = session->ask(media);
+        session->waitUntil("the separation is halfway", [&] { return separator->halfway.load(); });
+        return job;
+    };
+    const auto failsWith = [&](const Id &job, ErrorCode code) {
+        const auto end = session->waitEnd(job);
+        REQUIRE(end.state == JobState::Failed);
+        CHECK(end.error->code == code);
+        // It may reach the screen and the AI, and folders are private.
+        CHECK(end.error->message.find("stems_stop") == std::string::npos);
+    };
+
+    SECTION("Someone cancels, and asks again later")
+    {
+        const auto job = startAndWaitHalfway();
+        CHECK(session->jobs->cancel(job));
+        CHECK(session->waitEnd(job).state == JobState::Cancelled);
+        CHECK((filesIn(cache) == ready));
+        separator->pauseHalfway = false;
+        session->separate(media);
+        return;
+    }
+    SECTION("The project is replaced")
+    {
+        const auto job = startAndWaitHalfway();
+        session->replaceProject(temp.path() / "other");
+        CHECK(session->waitEnd(job).state == JobState::Cancelled);
+        CHECK_FALSE(session->stems->find(media));
+        CHECK(filesIn(session->cache()).empty());
+    }
+    SECTION("The app closes")
+    {
+        startAndWaitHalfway();
+        session.reset();
+    }
+    SECTION("Another program changes the song")
+    {
+        const auto job = startAndWaitHalfway();
+        writePcmWavFile(session->wav(media), 48000, 2, makeSong(48000, 2, 48000, 500), true);
+        separator->pauseHalfway = false;
+        failsWith(job, ErrorCode::MediaUnreadable);
+    }
+    SECTION("The song is gone")
+    {
+        fs::remove(session->wav(media));
+        failsWith(session->ask(media), ErrorCode::MediaUnreadable);
+    }
+    SECTION("The separator gives up")
+    {
+        separator->failHalfway = true;
+        failsWith(session->ask(media), ErrorCode::InternalError);
+    }
+    SECTION("The separator cannot run on this computer")
+    {
+        separator->unavailable = true;
+        failsWith(session->ask(media), ErrorCode::JobUnavailable);
+    }
+    SECTION("A stem ends before the song")
+    {
+        separator->missingFrames = 100;
+        failsWith(session->ask(media), ErrorCode::InternalError);
+    }
+    SECTION("The disk has no space for it, which is known before the minutes of work")
+    {
+        const int runs = separator->runs;
+        session->hooks.freeBytes = 100'000;
+        failsWith(session->ask(media), ErrorCode::MediaWriteFailed);
+        CHECK(separator->runs == runs);
+    }
+    SECTION("The disk gets full while the stems are saved")
+    {
+        session->hooks.failWriteAfterBytes = 500'000;
+        failsWith(session->ask(media), ErrorCode::MediaWriteFailed);
+    }
+    CHECK((filesIn(cache) == ready));
+}
+
+TEST_CASE("Asking twice separates once, and the other jobs go on meanwhile", "[stems]")
+{
+    const ScopedTempDir temp("stems_twice");
+    Session session(temp.path() / "project");
+    session.separator->pauseHalfway = true;
+    const auto song = makeSong(44100, 2, 44100, 440);
+    // The person imported the same file twice.
+    const auto media = session.addSong(song, 44100), copy = session.addSong(song, 44100);
+    const auto job = session.ask(media), other = session.ask(copy);
+    CHECK(session.ask(media) == job);
+    CHECK(session.ask(copy) == other);
+    CHECK(job != other);
+    session.waitUntil("the separation is halfway", [&] { return session.separator->halfway.load(); });
+    CHECK(session.ask(media) == job);
+
+    // Imports, analyses and the songs about to play at another speed cannot wait for minutes.
+    std::vector<Id> others;
+    for (const auto &[background, urgent] : {std::pair{false, false}, std::pair{true, false}, std::pair{true, true}})
+    {
+        JobDefinition definition;
+        definition.background = definition.automatic = background;
+        definition.urgent = urgent;
+        definition.run = [](JobContext &) -> JobOutcome { return JobSuccess{SelfTestResult{1}, {}, {}}; };
+        others.push_back(std::get<Id>(session.jobs->start(std::move(definition))));
+    }
+    for (const auto &id : others)
+        CHECK(session.waitEnd(id).state == JobState::Done);
+    CHECK(session.history[job].back().state == JobState::Running);
+    CHECK(session.history[other].back().state == JobState::Queued);
+
+    session.separator->pauseHalfway = false;
+    CHECK(session.waitEnd(job).state == JobState::Done);
+    CHECK(session.waitEnd(other).state == JobState::Done);
+    CHECK(session.separator->runs == 1);
+    REQUIRE(session.stems->find(copy));
+    CHECK(session.stems->find(copy)->files == session.stems->find(media)->files);
+}
+
+TEST_CASE("The songs used the longest ago leave when the cache is full, except those in use", "[stems]")
+{
+    const ScopedTempDir temp("stems_limit");
+    const auto cache = temp.path() / "stems";
+    const auto separator = std::make_shared<FakeSeparator>();
+    const auto prepare = [&](int hz, std::uint64_t limit) {
+        const auto wav = temp.path() / (std::to_string(hz) + ".wav");
+        writePcmWavFile(wav, 44100, 2, makeSong(44100, 2, 44100, hz), true);
+        auto result = prepareStems({wav, cache, separator, limit, {}, {}});
+        INFO((result.error ? result.error->message : ""));
+        REQUIRE(result.stems);
+        return result;
+    };
+    const auto has = [](const fs::path &stem) { return fs::exists(stem); };
+
+    const auto a = prepare(300, noLimit).stems->files[0], b = prepare(400, noLimit).stems->files[0];
+    // Two songs fit, and a third one does not. Asking for the first one again makes the second one the oldest.
+    const auto limit = prepare(300, noLimit).cacheBytes * 5 / 4;
+    auto third = prepare(500, limit);
+    const auto c = third.stems->files[0];
+    CHECK(third.cacheBytes <= limit);
+    CHECK(has(a));
+    CHECK_FALSE(has(b));
+    CHECK(has(c));
+
+    const auto playing = prepare(300, limit);
+    third = {};
+    const auto d = prepare(600, limit).stems->files[0];
+    CHECK(has(a)); // Used before the other one, but someone is playing it.
+    CHECK_FALSE(has(c));
+    CHECK(has(d));
+
+    // What is in use stays even when it does not fit, and the new song is ready all the same.
+    const auto last = prepare(700, 1);
+    CHECK(has(a));
+    CHECK_FALSE(has(d));
+    CHECK(has(last.stems->files[0]));
+    CHECK(last.cacheBytes > 1);
+    CHECK(separator->runs == 5);
+}

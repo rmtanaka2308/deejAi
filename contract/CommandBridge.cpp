@@ -248,6 +248,8 @@ const char *kindName(JobKind kind)
         return "stretch_media";
     case JobKind::MeasureMedia:
         return "measure_media";
+    case JobKind::SeparateStems:
+        return "separate_stems";
     case JobKind::SelfTest:
         return "self_test";
     }
@@ -272,6 +274,10 @@ Json encodeResult(const JobResult &result)
         Json operator()(const MeasureJobResult &r) const
         {
             return Object{{"kind", "measure_media"}, {"mediaId", r.mediaId}};
+        }
+        Json operator()(const StemJobResult &r) const
+        {
+            return Object{{"kind", "separate_stems"}, {"mediaId", r.mediaId}};
         }
         Json operator()(const SelfTestResult &r) const
         {
