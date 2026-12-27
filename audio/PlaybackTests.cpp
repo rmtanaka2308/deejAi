@@ -419,6 +419,88 @@ TEST_CASE_METHOD(TransportFixture, "A seek right after an edit is heard where th
     }
 }
 
+// The message thread has no turn between the edit and the play, so Tracktion alone would still have the old graph
+// (#384).
+TEST_CASE_METHOD(TransportFixture, "Playing right after an edit starts with the sound of the project of now",
+                 "[hosted][transport]")
+{
+    const bool paused = GENERATE(false, true);
+    CAPTURE(paused);
+    juce::TemporaryFile other(".wav");
+    writeWave(other.getFile(), 0.25f);
+    const auto otherId = generateId();
+    project.media.push_back({otherId, other.getFile().getFileName().toStdString(), "sha256:b", length});
+    engine.apply(project);
+    if (paused)
+        engine.pause();
+    else
+        engine.stop();
+    for (int i = 0; i < 20; ++i)
+    {
+        pump(5);
+        process();
+    }
+
+    project.tracks[0].clips = {{generateId(), otherId, 0, length}};
+    engine.apply(project);
+    engine.play();
+    for (int i = 0; i < 8; ++i)
+    {
+        process();
+        // The sound enters in 4 ms.
+        for (int n = i == 0 ? delay + rate / 250 : 0; n < block; ++n)
+        {
+            INFO("block " << i << ", sample " << n);
+            REQUIRE(std::abs(left[n] - 0.25f) < 1e-5f);
+        }
+    }
+}
+
+// With many tracks, a graph takes long enough for the person to notice (ADR 0009).
+TEST_CASE_METHOD(TransportFixture, "Playing only builds a graph when an edit still waits for one",
+                 "[hosted][transport]")
+{
+    auto &host = PlaybackTestAccess::get(engine);
+    int built = 0;
+    auto *context = host.edit->getCurrentPlaybackContext();
+    REQUIRE(context);
+    context->setInsertOptionalLastStageNodeForDeviceCallback(
+        [&](te::OutputDevice &, const te::CreateNodeParams &, std::unique_ptr<tracktion::graph::Node> input) {
+            ++built;
+            return input;
+        });
+    const auto edit = [&] {
+        engine.pause();
+        process();
+        project.tracks[0].clips.front().startBeat += 1;
+        engine.apply(project);
+        // It builds the graph once more, 500 ms after an edit, which could fall in the middle of this on a slow
+        // machine.
+        host.closer.stopTimer();
+        built = 0;
+    };
+
+    edit();
+    REQUIRE(waitUntil([&] { return built > 0; }));
+    REQUIRE(built == 1);
+    engine.play();
+    CHECK(built == 1);
+
+    edit();
+    REQUIRE(built == 0);
+    engine.play();
+    CHECK(built == 1);
+    // Tracktion does not build it again when its turn comes.
+    pump(50);
+    CHECK(built == 1);
+
+    engine.pause();
+    process();
+    engine.play();
+    CHECK(built == 1);
+    context->setInsertOptionalLastStageNodeForDeviceCallback({});
+}
+
 TEST_CASE_METHOD(TransportFixture, "Pause resumes on the next sample and stop rewinds", "[hosted][transport]")
 {
     using State = PlaybackEngine::State;
