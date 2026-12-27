@@ -46,7 +46,7 @@ Erro das marcas a 100, 120, 125 e 150 BPM, com o modelo de verdade e música ger
 | Bumbo que leva 20 ms para subir | 13,4 e 29,5 ms | 3,6 e 6,6 ms |
 | Batida fraca com melodia por cima | 8,4 e 30,5 ms | 0,0 e 0,7 ms |
 
-Em uma música de 4 minutos, isso leva cerca de 50 ms dos 14 s da análise.
+Em uma música de 4 minutos, isso leva de 50 a 90 ms, e a análise inteira, cerca de 15 s. O tempo cresce no ritmo da duração, mesmo quando o modelo erra um trecho longo.
 
 Limites:
 
