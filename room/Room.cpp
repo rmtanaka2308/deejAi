@@ -1144,6 +1144,7 @@ struct Room::Impl
             return held;
         const auto current = currentIndex(mix, when.now);
         held.started = current + 1;
+        held.over = changeEnd(mix, current, when.now) ? current - 1 : current;
         for (std::size_t i = 0; i < std::max(held.started, settledSongs(mix, when)); ++i)
         {
             const bool isNear = i > current || (i == current && changeEnd(mix, i, when.now));
@@ -1276,6 +1277,25 @@ struct Room::Impl
             return error;
         stopReading();
         return {};
+    }
+
+    std::optional<CommandError> requeue(const Id &song, const std::optional<Id> &after)
+    {
+        follow();
+        const auto when = moment();
+        auto next = project();
+        const auto put = putBack(next, held(when), song, after);
+        if (const auto *error = std::get_if<CommandError>(&put))
+            return *error;
+        const auto &commands = std::get<std::vector<Command>>(put);
+        const auto &added = std::get<AddToQueueCommand>(commands.front());
+        const auto &old = *std::ranges::find(next.queue, song, &QueueEntry::id);
+        QueueEntry entry{added.id, added.fileName, false, old.mediaId};
+        entry.replacesEntryId = song;
+        next.queue.push_back(std::move(entry));
+        if (const auto *moved = std::get_if<MoveInQueueCommand>(&commands.back()))
+            place(next.queue, added.id, moved->afterId);
+        return edit("Colocar na fila de novo", commands, next, when);
     }
 
     // Files.
@@ -1900,6 +1920,7 @@ struct Room::Impl
         lookAtHistory(when);
         now.blocked.undo = undoBlocked;
         now.blocked.redo = redoBlocked;
+        const auto untouchable = held(when);
         if (!mix.songs.empty())
         {
             const auto current = currentIndex(mix, when.now);
@@ -1925,11 +1946,12 @@ struct Room::Impl
                 playback.endSample = leaving.end;
                 playback.sound = soundOf(leaving, mix);
             }
+            const auto hidden = hiddenEntries(project().queue, untouchable);
             for (std::size_t i = 0; i < played; ++i)
-                now.played.push_back(describe(mix.songs[i]));
+                if (!contains(hidden, mix.songs[i].entryId))
+                    now.played.push_back(describe(mix.songs[i]));
         }
         const auto leaving = cannotLeave(when);
-        const auto untouchable = held(when);
         for (const auto &entry : upcoming(when))
         {
             QueuedSong queued;
@@ -2027,6 +2049,10 @@ std::optional<CommandError> Room::move(const Id &song, const std::optional<Id> &
 std::optional<CommandError> Room::remove(const Id &song)
 {
     return impl_->remove(song);
+}
+std::optional<CommandError> Room::requeueSong(const Id &song, const std::optional<Id> &after)
+{
+    return impl_->requeue(song, after);
 }
 
 Held Room::held() const
