@@ -325,6 +325,7 @@ TEST_CASE("Everything that the person can do in the Sala has a tool, or a reason
         {"previous", {"play_previous", ""}},
         {"playSong", {"play_song", ""}},
         {"moveSong", {"move_in_queue", ""}},
+        {"requeueSong", {"", "add_to_queue does it with songId, and also takes a song of the project."}},
         {"removeSong", {"remove_from_queue", ""}},
         {"addSongs", {"", "Opens a window where the person chooses files. The AI only uses songs of the project."}},
         {"addFolder", {"", "Opens a window where the person chooses a folder."}},

@@ -39,6 +39,12 @@ function edit(state: RoomState, action: RoomAction): RoomState | undefined {
     done(queue.map(s => s.id === songId ? { ...s, transition } : s), `Transição mudada para ${longTransition(transition)}.`)
   if (action.type === 'moveSong')
     return done(preview(queue, action).songs.map(s => s.id === action.songId ? { ...s, fixed: true } : s))
+  if (action.type === 'requeueSong') {
+    const song = state.played!.find(s => s.id === action.songId)!
+    const place = action.afterId === undefined ? queue.length : queue.findIndex(s => s.id === action.afterId) + 1
+    const back = { ...song, id: song.id + '-', replacesId: song.id, ready: true }
+    return { ...done([...queue.slice(0, place), back, ...queue.slice(place)]), played: state.played!.filter(s => s !== song) }
+  }
   if (action.type === 'removeSong')
     return done(queue.filter(s => s.id !== action.songId),
       `${queue.find(s => s.id === action.songId)?.name} saiu da fila. O arquivo continua no computador.`)

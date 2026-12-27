@@ -48,6 +48,13 @@ export type QueuedSong = Song & {
   blocked?: string
   /** Why this song cannot play right now. */
   playBlocked?: string
+  /** The id that it had among the ones that played, when it went back to the queue. Nothing on the screen shows it. */
+  replacesId?: string
+}
+
+export type PlayedSong = Song & {
+  /** Why this song cannot go back to the queue right now. */
+  blocked?: string
 }
 
 /** `cut` starts the other song at once, and `transition` plays both together from the next bar on. */
@@ -119,7 +126,7 @@ export type RoomState = {
   /** The song that is playing, or that plays first. Missing while no song is ready. */
   playback?: Playback
   /** The songs that already played, from the first to the last one heard. Missing while there are none. */
-  played?: Song[]
+  played?: PlayedSong[]
   /** What comes after `playback.song`, or after `playback.mix.to` during a transition, in order. */
   queue: QueuedSong[]
   notices: Notice[]
@@ -172,6 +179,8 @@ export type RoomAction =
   | { type: 'addDragged' }
   /** `afterId` is the song that will be right before it. Without it, the song becomes the first. */
   | { type: 'moveSong', songId: string, afterId?: string }
+  /** A song of `played` goes back to the queue. Without `afterId`, the app chooses the place. */
+  | { type: 'requeueSong', songId: string, afterId?: string }
   | { type: 'removeSong', songId: string }
   | { type: 'editTransition', songId: string }
   | { type: 'cancelTransition' }

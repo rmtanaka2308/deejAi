@@ -404,6 +404,9 @@ TEST_CASE("Undo and taking out the new one bring the old one back to the songs t
     sala.requeue(sala.first("a"), c);
     REQUIRE(sala.screen() == "| b | c a d");
     const auto added = sala.last("a");
+    // The page finds the new one by the old one, and no other song says that it replaces something.
+    for (const auto &song : sala.room->state().queue)
+        CHECK(song.replaces == (song.song.id == added.id ? std::optional(before.queue[0].id) : std::nullopt));
 
     // The new entry, its media, its place and its part of the mix are one step.
     REQUIRE(sala.undo());
@@ -418,6 +421,12 @@ TEST_CASE("Undo and taking out the new one bring the old one back to the songs t
     // So it can go back once more.
     sala.requeue(sala.first("a"));
     CHECK(sala.screen() == "| b | c d a");
+    REQUIRE(sala.undo());
+    CHECK(sala.screen() == "a | b | c d");
+    // Right after the one that plays, it is the next one.
+    sala.requeue(sala.first("a"), sala.first("b"));
+    CHECK(sala.screen() == "| b | a c d");
+    CHECK(sala.last("a").fixed);
     REQUIRE(sala.undo());
     CHECK(sala.screen() == "a | b | c d");
     REQUIRE(sala.undo());
@@ -492,7 +501,11 @@ TEST_CASE("A song that played does not go back to a full queue", "[requeueQueue]
     sala.turns();
     REQUIRE(sala.room->state().queue.size() == room::Room::maxQueued);
     CHECK(sala.refusal(sala.first("a")) == kIsFull);
+    // The person knows it before asking.
+    REQUIRE(sala.room->state().played.size() == 1);
+    CHECK(sala.room->state().played[0].blocked == std::optional<std::string>(kIsFull));
     REQUIRE_FALSE(sala.room->remove(sala.last("b").id));
+    CHECK_FALSE(sala.room->state().played[0].blocked);
     sala.requeue(sala.first("a"));
     CHECK(sala.room->state().queue.size() == room::Room::maxQueued);
 }

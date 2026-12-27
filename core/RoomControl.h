@@ -48,7 +48,16 @@ struct QueuedSong
     std::optional<std::string> playBlocked{};
     // How the song right before it in the queue leads into it. Absent while one of the two is not in the mix.
     std::optional<ShownTransition> transition{};
+    // The one of State::played that went back to the queue as this one (ADR 0014).
+    std::optional<Id> replaces{};
     bool operator==(const QueuedSong &) const = default;
+};
+
+struct PlayedSong : Song
+{
+    // Why it cannot go back to the queue right now.
+    std::optional<std::string> blocked{};
+    bool operator==(const PlayedSong &) const = default;
 };
 
 // What is heard of a song, for whatever is drawn along with the sound: which part of its file, and how strong.
@@ -180,7 +189,7 @@ struct State
     // The song that plays, or that plays first. Absent while no song is ready.
     std::optional<Playback> playback;
     // The songs before `playback->song`, in the order in which they played. They stay in the queue of the project.
-    std::vector<Song> played;
+    std::vector<PlayedSong> played;
     // What comes after `playback->song`, or after `playback->mix->to` during a transition.
     std::vector<QueuedSong> queue;
     std::vector<Notice> notices;
@@ -234,6 +243,10 @@ class Control
     virtual std::optional<CommandError> playSong(const Id &song, SongChange change) = 0;
     // Without `after`, the song becomes the next one.
     virtual std::optional<CommandError> move(const Id &song, const std::optional<Id> &after) = 0;
+    // A song of State::played goes back to the queue, in one step of undo: right after another one or, without it, at
+    // the end, or in a drawn place while shuffle is on. It is a new entry: what was heard stays in the mix, and only
+    // leaves the list of the songs that played (ADR 0014).
+    virtual std::optional<CommandError> requeueSong(const Id &song, const std::optional<Id> &after) = 0;
     virtual std::optional<CommandError> remove(const Id &song) = 0;
     virtual void retryNotice(const Id &notice) = 0;
     virtual void dismissNotice(const Id &notice) = 0;

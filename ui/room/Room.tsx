@@ -63,7 +63,7 @@ export function Room({ state, act, levels }: { state: RoomState, act: (action: R
       <div className="row"><AddSongs act={act} /></div>
     </section> : <>
       <Player playback={playback} queue={queue} blocked={blocked} output={output} levels={levels} coming={coming} change={change} act={act} />
-      <Queue queue={queue} played={played} notices={notices} canUndo={canUndo}
+      <Queue queue={queue} played={played} current={(playback?.mix?.to ?? playback?.song)?.id} notices={notices} canUndo={canUndo}
         counting={!!playback && playback.state !== 'stopped'} automaticOrder={automaticOrder}
         suggestionsOn={suggestionsOn} suggestion={queueSuggestion(state)} editor={editor}
         coming={coming} change={change} act={act} say={say} />
