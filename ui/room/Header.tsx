@@ -1,5 +1,6 @@
-import { FileMusic, FolderOpen, Redo2, Save, Undo2 } from 'lucide-react'
-import { useEffect, useRef, useState } from 'react'
+import { FileMusic, FolderOpen, Redo2, Save, Settings, Undo2 } from 'lucide-react'
+import { use, useEffect, useRef, useState } from 'react'
+import { SettingsButton } from '../chat/setup'
 import { IconButton } from './IconButton'
 import type { RoomAction, RoomState } from './state'
 
@@ -10,6 +11,7 @@ export function Header({ project, blocked, act }: Pick<RoomState, 'project' | 'b
   act: (action: RoomAction) => void
 }) {
   const [open, setOpen] = useState(false)
+  const settings = use(SettingsButton)
   const opener = useRef<HTMLButtonElement>(null)
   const menu = useRef<HTMLDivElement>(null)
   // A click on an empty place gives the focus to nothing, so onBlur alone would leave the menu open.
@@ -43,6 +45,7 @@ export function Header({ project, blocked, act }: Pick<RoomState, 'project' | 'b
     <div className="icons push">
       <IconButton icon={Undo2} name="Desfazer" blocked={blocked.undo} onClick={() => act({ type: 'undo' })} />
       <IconButton icon={Redo2} name="Refazer" blocked={blocked.redo} onClick={() => act({ type: 'redo' })} />
+      {settings && <IconButton icon={Settings} name="Configurações" data-settings aria-haspopup="dialog" aria-expanded={settings.isOpen} onClick={settings.open} />}
     </div>
   </header>
 }
