@@ -693,6 +693,12 @@ class SelfTest final : public deejai::App, private juce::Timer
         return toPath(projects.getChildFile(bus().snapshot().id).getFullPathName());
     }
 
+    // Never touch the user's real Roaming folder in self-tests.
+    std::filesystem::path legacyProjectsRoot() const override
+    {
+        return {};
+    }
+
     // A test may not open the window of the system, so this song takes the place of the choice.
     void chooseSongs(deejai::BridgeServices::SongSource,
                      std::function<void(std::optional<std::vector<std::string>>)> done) override

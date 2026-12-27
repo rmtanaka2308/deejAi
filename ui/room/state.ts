@@ -110,7 +110,9 @@ export type RoomState = {
   project?: {
     name?: string, unsaved: boolean, saving?: boolean, asking?: boolean, copyProblem?: string
     missing?: string[], allMissing?: boolean
-    offer?: { id: string, kind: 'version', name: string, copiedAt: string, savedAt: string }
+    offer?:
+      | { id: string, kind: 'version', name: string, copiedAt: string, savedAt: string }
+      | { id: string, kind: 'recovery', songCount: number, copiedAt: string }
   }
   /** Why each action cannot happen now. A missing key means it can. */
   blocked: { play?: string, next?: string, undo?: string, redo?: string }
@@ -154,8 +156,8 @@ export type RoomState = {
 export type RoomAction =
   | { type: 'newProject' | 'openProject' | 'saveProject' | 'saveProjectAs' }
   | { type: 'answerSaveQuestion', answer: 'save' | 'discard' | 'cancel' }
-  /** Which version of the project to open. The id is the one of `project.offer`. */
-  | { type: 'answerProjectOffer', id: string, answer: 'copy' | 'saved' | 'cancel' }
+  /** Which version of the project to open, or what to do with a recoverable mix. The id is the one of `project.offer`. */
+  | { type: 'answerProjectOffer', id: string, answer: 'copy' | 'saved' | 'cancel' | 'recover' | 'delete' | 'later' }
   | { type: 'undo' | 'redo' | 'play' | 'pause' }
   | { type: 'next', change: SongChange }
   /** Back to the start of this song, or to the one before it. The engine chooses, because only it knows the exact moment. */
