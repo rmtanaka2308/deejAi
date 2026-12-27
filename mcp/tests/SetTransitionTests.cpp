@@ -20,6 +20,7 @@
 #include <regex>
 #include <string>
 #include <utility>
+#include <variant>
 #include <vector>
 
 namespace
@@ -455,6 +456,199 @@ TEST_CASE("When the transition no longer fits, nothing of the request enters and
     REQUIRE(answer.error);
     CHECK(answer.error->message == "O pedido não entrou por causa de “b”. " + why);
     CHECK(projectOf(desk) == before);
+}
+
+// The next change starts, or is about to, while the AI works or the person reads. What was asked for after "a" then
+// goes after "b" (ADR 0012), and the choice made for it goes along (#395).
+void startNextChange(Desk &desk, bool isOnlyNear = false)
+{
+    const auto next = desk.songs()[1];
+    desk.playAt(next.start + (isOnlyNear ? -rate : rate));
+    REQUIRE(desk.room->held().whyNot(next.entryId));
+}
+std::string reasonsOf(const DraftSession::Answer &answer)
+{
+    std::string text = answer.error ? answer.error->message : "no error";
+    for (const auto &conflict : answer.conflicts)
+        text += "; conflict with " + conflict.name;
+    return text;
+}
+
+TEST_CASE("The next change starts before the request enters, and the chosen transition is for the new pair",
+          "[set_transition]")
+{
+    const bool isOnlyNear = GENERATE(false, true);
+    const bool isNew = GENERATE(false, true);
+    const auto [type, beats] = GENERATE(std::pair{Crossfade, 8.0}, std::pair{Cut, 0.0});
+    CAPTURE(isOnlyNear, isNew, kNames.at(type));
+    Desk desk;
+    desk.add("a", 120);
+    desk.add("b", 122);
+    desk.add("c", 118);
+    desk.add("d", 124);
+    desk.playAt(5 * rate);
+    const auto a = desk.entry("a").id, b = desk.entry("b").id;
+    Ai ai(desk);
+    auto song = desk.entry("d").id;
+    if (isNew)
+        song = ai.use("add_to_queue", {{"mediaId", desk.entry("d").mediaId.value()}, {"afterId", a}})["songId"].str();
+    else
+        ai.use("move_in_queue", {{"songId", song}, {"afterId", a}});
+    ai.chooseFor(song, type, beats);
+    startNextChange(desk, isOnlyNear);
+    const auto before = projectOf(desk);
+
+    const auto answer = ai.apply();
+    INFO(reasonsOf(answer));
+    REQUIRE(answer.outcome == Outcome::Applied);
+    CHECK(desk.order() == (isNew ? "a b d c d" : "a b d c"));
+    const auto entered = desk.queue()[2];
+    CHECK(entered.id == song);
+    CHECK(entered.chosenTransition == ChosenTransition{type, beats, b});
+    // And it is what will be heard.
+    const auto heard = desk.songs()[1].transition;
+    REQUIRE(heard);
+    CHECK(heard->type == type);
+    CHECK(heard->lengthBeats == beats);
+    desk.turns();
+    CHECK(desk.queue()[2] == entered);
+
+    REQUIRE(desk.undo());
+    desk.turns();
+    CHECK(projectOf(desk) == before);
+}
+
+TEST_CASE("The next change starts, and every choice of the request goes to the song that is now before its own",
+          "[set_transition]")
+{
+    Desk desk;
+    desk.add("a", 120);
+    desk.add("b", 122);
+    desk.add("c", 118);
+    desk.add("d", 124);
+    desk.playAt(5 * rate);
+    const auto id = [&](const std::string &name) { return desk.entry(name).id; };
+    Ai ai(desk);
+    ai.use("move_in_queue", {{"songId", id("d")}, {"afterId", id("a")}});
+    ai.choose("d", Crossfade, 8);
+    SECTION("Two songs that the request put together stay together")
+    {
+        ai.use("move_in_queue", {{"songId", id("c")}, {"afterId", id("d")}});
+    }
+    SECTION("The song after the one that started has another one before it")
+    {
+    }
+    ai.choose("c", Cut, 0);
+    startNextChange(desk);
+    const auto answer = ai.apply();
+    INFO(reasonsOf(answer));
+    REQUIRE(answer.outcome == Outcome::Applied);
+    CHECK(desk.order() == "a b d c");
+    CHECK(desk.entry("d").chosenTransition == ChosenTransition{Crossfade, 8, id("b")});
+    CHECK(desk.entry("c").chosenTransition == ChosenTransition{Cut, 0, id("d")});
+}
+
+TEST_CASE("The next change starts, and a choice that does not fit the new pair refuses the request for that reason",
+          "[set_transition]")
+{
+    Desk desk;
+    desk.add("a", 120);
+    std::string song = "d", why;
+    SECTION("The speeds of the new pair are far apart")
+    {
+        desk.add("b", 90);
+        why = apart;
+    }
+    SECTION("The choice was for the song that started")
+    {
+        desk.add("b", 122);
+        song = "b";
+        why = room::kAlreadyPlayed;
+    }
+    desk.add("c", 118);
+    desk.add("d", 124);
+    desk.playAt(5 * rate);
+    Ai ai(desk);
+    ai.use("move_in_queue", {{"songId", desk.entry("d").id}, {"afterId", desk.entry("a").id}});
+    ai.choose(song, Crossfade, 8);
+    // This one could still enter.
+    ai.use("remove_from_queue", {{"songId", desk.entry("c").id}});
+    startNextChange(desk);
+    const auto before = projectOf(desk);
+    const auto answer = ai.apply();
+    INFO(reasonsOf(answer));
+    CHECK(answer.outcome == Outcome::Refused);
+    CHECK(answer.conflicts.empty());
+    REQUIRE(answer.error);
+    CHECK(answer.error->message == "O pedido não entrou por causa de “" + song + "”. " + why);
+    CHECK(projectOf(desk) == before);
+}
+
+TEST_CASE("The song that the request moved and chose for starts, and the rest may still enter", "[set_transition]")
+{
+    Desk desk;
+    for (const auto *name : {"a", "b", "c", "d"})
+        desk.add(name, 120);
+    desk.playAt(5 * rate);
+    const auto b = desk.entry("b").id, c = desk.entry("c").id;
+    Ai ai(desk);
+    ai.use("move_in_queue", {{"songId", b}, {"afterId", desk.entry("d").id}});
+    ai.choose("b", Cut, 0);
+    ai.use("remove_from_queue", {{"songId", c}});
+    startNextChange(desk);
+    const auto before = projectOf(desk);
+    const auto answer = ai.apply();
+    INFO(reasonsOf(answer));
+    CHECK(answer.outcome == Outcome::Conflict);
+    CHECK_FALSE(answer.error);
+    CHECK(answer.conflicts.empty());
+    CHECK(answer.started == std::vector<Id>{b});
+    REQUIRE(answer.rest.size() == 1);
+    const auto *removal = std::get_if<RemoveFromQueueCommand>(&answer.rest.front());
+    REQUIRE(removal);
+    CHECK(removal->entryId == c);
+    CHECK(projectOf(desk) == before);
+}
+
+TEST_CASE("The next change starts, and what the person chose for the same song is still a conflict", "[set_transition]")
+{
+    Desk desk;
+    for (const auto *name : {"a", "b", "c", "d"})
+        desk.add(name, 120);
+    desk.playAt(5 * rate);
+    Ai ai(desk);
+    ai.use("move_in_queue", {{"songId", desk.entry("d").id}, {"afterId", desk.entry("a").id}});
+    ai.choose("d", Crossfade, 8);
+    byHand(desk, "d", Cut, 0);
+    startNextChange(desk);
+    const auto before = projectOf(desk);
+    const auto answer = ai.apply();
+    INFO(reasonsOf(answer));
+    CHECK(answer.outcome == Outcome::Conflict);
+    REQUIRE(answer.conflicts.size() == 1);
+    CHECK(answer.conflicts[0].kind == ConflictKind::QueueEntry);
+    CHECK(answer.conflicts[0].name == "d.wav");
+    CHECK(projectOf(desk) == before);
+}
+
+TEST_CASE("The next change starts after a choice, and the AI still chooses for the other songs", "[set_transition]")
+{
+    Desk desk;
+    for (const auto *name : {"a", "b", "c", "d", "e"})
+        desk.add(name, 120);
+    desk.playAt(5 * rate);
+    Ai ai(desk);
+    ai.use("move_in_queue", {{"songId", desk.entry("d").id}, {"afterId", desk.entry("a").id}});
+    ai.choose("d", Crossfade, 8);
+    startNextChange(desk);
+    // "c" comes before it with and without the change.
+    ai.choose("e", Cut, 0);
+    const auto answer = ai.apply();
+    INFO(reasonsOf(answer));
+    REQUIRE(answer.outcome == Outcome::Applied);
+    CHECK(desk.order() == "a b d c e");
+    CHECK(desk.entry("d").chosenTransition == ChosenTransition{Crossfade, 8, desk.entry("b").id});
+    CHECK(desk.entry("e").chosenTransition == ChosenTransition{Cut, 0, desk.entry("c").id});
 }
 
 TEST_CASE("What the person did to the same transition meanwhile is a conflict", "[set_transition]")
