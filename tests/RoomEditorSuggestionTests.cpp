@@ -172,13 +172,15 @@ TEST_CASE("Accepting the editor suggestion applies type and duration in one undo
     CHECK(desk.songs() == appliedMix);
 }
 
-TEST_CASE("Dismissing hides the suggestion of that editor, and turning suggestions off hides it until the app restarts",
+TEST_CASE("Dismissing hides the suggestion of that pair, and turning suggestions off hides it until the app restarts",
           "[editorSuggestion]")
 {
     Desk desk;
     desk.add("a", 120);
     desk.add("b", 124);
+    desk.add("c", 122);
     desk.choose("b", Cut, 0);
+    desk.choose("c", Cut, 0);
     desk.turns();
 
     const auto first = open(desk, "b");
@@ -197,14 +199,16 @@ TEST_CASE("Dismissing hides the suggestion of that editor, and turning suggestio
     CHECK(desk.bus.revision() == revision);
     refuseSuggestion(desk, firstId);
 
-    // Closing and opening the editor again is a fresh opening, so the suggestion can appear again.
+    // It does not come back when the editor of the same pair opens again (#457). Another pair still has its own.
     desk.room->cancelTransition();
-    const auto reopened = open(desk, "b");
-    REQUIRE(reopened.suggestion);
-    CHECK(reopened.suggestion->id != firstId);
+    CHECK_FALSE(open(desk, "b").suggestion);
+    desk.room->cancelTransition();
+    const auto other = open(desk, "c");
+    REQUIRE(other.suggestion);
+    CHECK(other.suggestion->id != firstId);
 
     // Turning suggestions off hides it in the open editor and in any editor opened afterwards.
-    const auto secondId = reopened.suggestion->id;
+    const auto secondId = other.suggestion->id;
     desk.room->setSuggestions(false);
     CHECK_FALSE(desk.room->state().suggestionsOn);
     REQUIRE(desk.room->state().editor);
@@ -212,13 +216,15 @@ TEST_CASE("Dismissing hides the suggestion of that editor, and turning suggestio
     refuseSuggestion(desk, secondId);
 
     desk.room->cancelTransition();
-    CHECK_FALSE(open(desk, "b").suggestion);
+    CHECK_FALSE(open(desk, "c").suggestion);
 
-    // Turning suggestions back on brings it back.
+    // Turning suggestions back on brings it back, but not the dismissed one.
     desk.room->setSuggestions(true);
     CHECK(desk.room->state().suggestionsOn);
     REQUIRE(desk.room->state().editor);
     CHECK(desk.room->state().editor->suggestion);
+    desk.room->cancelTransition();
+    CHECK_FALSE(open(desk, "b").suggestion);
 
     // Turning off only lasts until the app restarts (new Room).
     desk.room->setSuggestions(false);
@@ -308,18 +314,100 @@ TEST_CASE("Queue and editor suggestions are independent and separated by id", "[
     CHECK(editor.suggestion->id != queueSuggestion->id);
     CHECK(editor.suggestion->transition.type == Fade);
 
-    // Dismissing the editor suggestion leaves the queue suggestion intact.
-    desk.room->dismissSuggestion(editor.suggestion->id);
-    CHECK_FALSE(desk.room->state().editor->suggestion);
-    CHECK(desk.room->state().suggestion == queueSuggestion);
+    SECTION("Dismissing the editor suggestion leaves the queue suggestion intact")
+    {
+        desk.room->dismissSuggestion(editor.suggestion->id);
+        CHECK_FALSE(desk.room->state().editor->suggestion);
+        CHECK(desk.room->state().suggestion == queueSuggestion);
+    }
+    SECTION("Accepting the editor suggestion changes the transition into \"alike\" without moving \"near\"")
+    {
+        REQUIRE(textOf(desk.room->acceptSuggestion(editor.suggestion->id)) == "accepted");
+        CHECK(desk.order() == "a far near slow alike");
+        CHECK(changeInto(desk, "alike") == std::optional(Record{Fade, 4}));
+    }
+}
 
-    // Re-opening and accepting the editor suggestion changes the transition into "alike" without moving "near".
+// Opens the editor of this pair, checks what it suggests, and dismisses it.
+void dismissIn(Desk &desk, const std::string &to, Record proposed)
+{
+    const auto editor = open(desk, to);
+    REQUIRE(editor.suggestion);
+    REQUIRE(editor.suggestion->transition.type == proposed.type);
+    REQUIRE(editor.suggestion->transition.beats == proposed.beats);
+    desk.room->dismissSuggestion(editor.suggestion->id);
     desk.room->cancelTransition();
-    const auto reopened = open(desk, "alike");
-    REQUIRE(reopened.suggestion);
-    REQUIRE(textOf(desk.room->acceptSuggestion(reopened.suggestion->id)) == "accepted");
-    CHECK(desk.order() == "a far near slow alike");
-    CHECK(changeInto(desk, "alike") == std::optional(Record{Fade, 4}));
+}
+
+TEST_CASE("A dismissed type and duration do not come back for the same pair, but another proposal does",
+          "[editorSuggestion]")
+{
+    Desk desk;
+    desk.add("a", 120);
+    desk.add("b", 124);
+    desk.add("c", 122);
+    desk.choose("b", Cut, 0);
+    desk.choose("c", Cut, 0);
+    desk.turns();
+    desk.playAt(5 * rate);
+    const auto before = desk.bus.snapshot();
+    const auto revision = desk.bus.revision();
+
+    dismissIn(desk, "b", {BassSwap, 16});
+    // The same type and duration for another pair is another suggestion.
+    dismissIn(desk, "c", {BassSwap, 16});
+    CHECK_FALSE(open(desk, "b").suggestion);
+    desk.room->cancelTransition();
+    CHECK_FALSE(open(desk, "c").suggestion);
+    desk.room->cancelTransition();
+
+    // Here 16 beats no longer fit, and the app proposes 8.
+    desk.playAt(39 * rate);
+    dismissIn(desk, "b", {BassSwap, 8});
+    CHECK_FALSE(open(desk, "b").suggestion);
+    desk.room->cancelTransition();
+    // Both stay dismissed.
+    desk.playAt(5 * rate);
+    CHECK_FALSE(open(desk, "b").suggestion);
+
+    CHECK(desk.bus.revision() == revision);
+    CHECK(desk.bus.snapshot() == before);
+}
+
+TEST_CASE("Undoing an accepted editor suggestion dismisses it for that pair", "[editorSuggestion]")
+{
+    Desk desk;
+    desk.add("a", 120);
+    desk.add("b", 124);
+    desk.choose("b", Cut, 0);
+    desk.turns();
+    const auto editor = open(desk, "b");
+    REQUIRE(editor.suggestion);
+    REQUIRE(textOf(desk.room->acceptSuggestion(editor.suggestion->id)) == "accepted");
+    desk.turns();
+    REQUIRE(desk.undo());
+    desk.turns();
+    REQUIRE(desk.entry("b").chosenTransition == ChosenTransition{Cut, 0, desk.entry("a").id});
+    CHECK_FALSE(open(desk, "b").suggestion);
+}
+
+TEST_CASE("A song that leaves the queue and is added again keeps what was dismissed for the pair", "[editorSuggestion]")
+{
+    Desk desk;
+    desk.add("a", 120);
+    desk.add("b", 124);
+    desk.choose("b", Cut, 0);
+    desk.turns();
+    dismissIn(desk, "b", {BassSwap, 16});
+
+    const auto old = desk.entry("b").id;
+    REQUIRE(textOf(desk.room->remove(old)) == "accepted");
+    // The same file gets another media and another entry.
+    desk.add("b", 124);
+    REQUIRE(desk.entry("b").id != old);
+    desk.choose("b", Cut, 0);
+    desk.turns();
+    CHECK_FALSE(open(desk, "b").suggestion);
 }
 
 TEST_CASE("Nothing is suggested when the transition was not chosen, even if the app fell back to a short crossfade",
