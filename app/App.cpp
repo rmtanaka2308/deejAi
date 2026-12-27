@@ -432,8 +432,10 @@ std::shared_ptr<media::StemSeparator> App::createStemSeparator()
 #else
     constexpr auto program = "deejai_separator";
 #endif
-    return std::make_shared<media::SeparatorProgram>(toPath(besideProgram(program)),
-                                                     stemModelFolder() / "955717e8-8726e21a.th");
+    // The official weights (ADR 0015).
+    return std::make_shared<media::SeparatorProgram>(
+        toPath(besideProgram(program)), stemModelFolder() / "955717e8-8726e21a.th",
+        "8726e21a993978c7ba086d3872e7608d7d5bfca646ca4aca459ffda844faa8b4");
 }
 
 std::filesystem::path App::stemModelFolder() const

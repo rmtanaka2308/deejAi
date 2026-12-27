@@ -244,6 +244,8 @@ TEST_CASE("The app opens the real program, and hears when something that it need
         return result.error->message;
     };
     const auto program = detail::utf8ToPath(test::separatorProgram());
+    // Before any work, the app opens it with nothing to do.
+    CHECK_FALSE(SeparatorProgram(program, weights).missing([] {}));
     // Its own words, so it understood the arguments.
     CHECK(json(messageOf(program))["code"].toString() == "unavailable");
     messageOf(folders.in.path() / "no program");

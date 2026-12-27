@@ -1,6 +1,7 @@
 // Stems that are ready stay when the separation of another song cannot even start, however full the disk is (#483).
 #include "PlatformFile.h"
 #include "SeparatorProgram.h"
+#include "Sha256.h"
 #include "StemCacheInternal.h"
 #include "TestFixtures.h"
 
@@ -68,7 +69,9 @@ struct Disk
         options.sourcePath = temp.path() / (std::to_string(hz) + ".wav");
         writePcmWavFile(options.sourcePath, rate, 2, sound, true);
         options.cacheDirectory = cache;
-        options.separator = std::make_shared<SeparatorProgram>(program, weights);
+        detail::Sha256 hash;
+        hash.update("weights", 7);
+        options.separator = std::make_shared<SeparatorProgram>(program, weights, hash.hexDigest());
         options.maxCacheBytes = std::numeric_limits<std::uint64_t>::max();
         detail::StemCacheHooks hooks;
         hooks.freeBytes = [this] { return size - std::min(size, used()); };
