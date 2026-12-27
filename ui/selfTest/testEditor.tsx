@@ -619,9 +619,14 @@ async function testDrawing(expect: Expect) {
       `with less motion, the drawing of ${name} changes at once`, 'an animation')
     const outs = lines('.edge-out'), intos = lines('.edge-into')
     if (type === 'bassSwap') {
-      const [upper, lower] = intos.map(change)
-      expect(intos.length === 2 && outs.length === 2 && !step(intos[0]) && step(intos[1]) && lower.from > upper.from + 2 && lower.to < upper.to - 2,
-        'in Troca de graves, the bass changes at once, in the middle of the change', intos.map(change))
+      const [upper, lower] = intos.map(change), end = Math.max(...outs[0].map(({ x }) => x))
+      expect(intos.length === 2 && outs.length === 2 && !step(intos[0]) && step(intos[1]) && lower.from > upper.from + 2,
+        'in Troca de graves, the next song rises and the bass changes at once, in the middle of the change', intos.map(change))
+      expect(before(outs[0], (upper.from + lower.from) / 2) > 0.95 && before(outs[0], lower.from) > 0.95
+        && before(intos[0], lower.from) > 0.9 && before(intos[0], end) > 0.95 && before(outs[0], end + 4) < 0.1,
+      'in Troca de graves, the current stays whole until the middle, when the next is already full, and only then it falls to the end',
+      { middle: lower.from, end, out: [before(outs[0], (upper.from + lower.from) / 2), before(outs[0], lower.from)],
+        into: [before(intos[0], lower.from), before(intos[0], end)], outEnd: before(outs[0], end + 4) })
       expect(!part('.wall'), 'without a limit there is no line for it', 'a line')
     }
     if (type === 'fade') {
