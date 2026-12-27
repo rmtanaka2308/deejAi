@@ -2,7 +2,7 @@ import { createClient, errorMessage, type Transport } from '../commands'
 import type {
   ErrorCode, Request, Response, RoomOperation, RoomReading, RoomStatus, TransportStatus,
 } from '../contract.generated'
-import { missingNotice, seekWaits } from './rules'
+import { missingNotice, refusalId, seekWaits } from './rules'
 import { createRoomLevels } from './sound'
 import { editorChanged } from './texts'
 import type { Notice, Playback, RoomAction, RoomState } from './state'
@@ -64,7 +64,7 @@ function toRequest(action: RoomAction, editorId?: string): Request | undefined {
     case 'answerSaveQuestion': return { op: action.type, answer: action.answer }
     case 'answerProjectOffer': return { op: action.type, id: action.id, answer: action.answer }
     case 'play': case 'pause': case 'next': case 'previous': case 'playSong': case 'addSongs': case 'addFolder': case 'addDragged':
-    case 'moveSong': case 'removeSong': case 'retryNotice': case 'dismissNotice':
+    case 'moveSong': case 'requeueSong': case 'removeSong': case 'retryNotice': case 'dismissNotice':
     case 'acceptSuggestion': case 'dismissSuggestion': case 'setSuggestions':
     case 'editTransition': case 'cancelTransition': case 'setOrderWaits': case 'setShuffle': {
       const { type, ...rest } = action
@@ -187,7 +187,7 @@ export function createRoom(transport: Transport) {
     else if (asked !== status || jump !== jumps) follow()
   }
 
-  function refuse(code: ErrorCode, message = errorMessage(code), id = 'refusal-' + ++refusals) {
+  function refuse(code: ErrorCode, message = errorMessage(code), id = refusalId + ++refusals) {
     refusal = { id, tone: 'warning', text: message, actions: ['dismiss'] }
     draw()
   }

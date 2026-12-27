@@ -5,7 +5,8 @@ const wait = 500, reach = 10
 
 /**
  * The card of a suggestion and the editor leave with the answer, and the list moves up under the pointer. The second half
- * of a double click would then remove a song or open its transition. Opening the editor moves the list down. Spread the result on what holds the card and the list.
+ * of a double click would then remove a song or open its transition. Opening the editor moves the list down, and a song that goes back to
+ * the queue takes its card away. Spread the result on what holds the card and the list.
  */
 export function useLateClick() {
   const [handlers] = useState(() => {
@@ -18,7 +19,7 @@ export function useLateClick() {
         if (last && at - last.at < wait && Math.hypot(x - last.x, y - last.y) <= reach) {
           event.preventDefault()
           event.stopPropagation()
-        } else last = (event.target as Element).closest('.ghost button, .editor button:not([aria-pressed]), li [aria-expanded]') ? { x, y, at } : undefined
+        } else last = (event.target as Element).closest('.ghost button, .editor button:not([aria-pressed]), li [aria-expanded], [data-requeue]') ? { x, y, at } : undefined
       },
     }
   })

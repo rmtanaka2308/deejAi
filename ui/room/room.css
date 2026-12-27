@@ -204,8 +204,33 @@
 /* The songs that already played (Played.tsx). Each one slides a little when it arrives. */
 .room .past h3 { flex-wrap: nowrap; gap: var(--space-md); padding: var(--space-lg) var(--space-sm) var(--space-sm) var(--space-md); font-weight: var(--weight-strong); }
 .room .past h3::after { content: ""; flex: 1; border-top: 1px solid var(--border-control); }
-.room .past .line { padding-block: var(--space-xs); border-color: transparent; color: var(--text-secondary); opacity: 0.65; animation: arrive var(--motion-settle); }
+/* A song may be left on the line, which is the end of the queue. */
+.room .past.ending h3 { color: var(--action); }
+.room .past.ending h3::after { border-color: var(--action); }
+.room .past ol { display: grid; gap: var(--space-xs); }
+.room .past .line {
+  flex-wrap: nowrap;
+  min-height: calc(var(--height-control) + var(--space-md));
+  /* The border counts, so the button lines up with the bins above. */
+  padding: 0 calc(var(--space-xs) - 1px) 0 var(--space-md);
+  border: 1px solid transparent;
+  border-radius: var(--radius-small);
+  background: color-mix(in oklab, var(--surface-panel) 35%, var(--surface-base));
+  color: color-mix(in oklab, var(--text-secondary) 78%, var(--surface-base));
+  animation: arrive var(--motion-settle);
+}
+.room .past .line .grow, .room .hand .line .grow { min-width: 0; }
+.room .past .number { color: color-mix(in oklab, var(--text-secondary) 72%, var(--surface-base)); }
+.room .past .icon { flex: none; }
+.room .past .icon:not([aria-disabled]) { color: inherit; }
+.room .past .line:is(:hover, :has(:focus-visible)) { background: var(--surface-panel); border-color: var(--border-divider); color: var(--text-primary); }
+.room .past .line:is(:hover, :has(:focus-visible)) .number { color: color-mix(in oklab, var(--text-secondary) 90%, var(--surface-panel)); }
+.room .past .line .icon:is(:hover, :focus-visible):not([aria-disabled]) { background: var(--surface-raised); border-color: var(--action); color: var(--action); }
 .room .past strong { font-weight: normal; }
+/* The words of the space where one of these songs would enter. */
+.room .open { justify-content: center; padding-block: 0; }
+.room .open > * { visibility: visible; }
+.room .hand .line > svg { flex: none; width: calc(var(--space-lg) + var(--space-xs)); }
 @keyframes arrive { from { opacity: 0; transform: translateY(calc(-1 * var(--space-lg))); } }
 
 .room .ghost, .room .editor { padding: var(--space-md) var(--space-lg); border-radius: var(--radius-medium); }
@@ -223,6 +248,7 @@
 .room .spoken { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
 
 @media (max-width: 760px) {
+  .room .past .line { min-height: calc(var(--height-control) + var(--space-sm)); padding: 0 2px 0 var(--space-sm); }
   .room-header, .room .queue { padding: var(--space-sm) var(--space-md); }
   .room .player { grid-template: "now next" "controls controls" "progress progress" / 1fr 1fr; margin: var(--space-md); padding: var(--space-md); }
   /* The open slider gets a line of its own, and the icon that opened it stays where it was. */

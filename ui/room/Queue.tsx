@@ -1,11 +1,11 @@
-import { createLucideIcon, FolderPlus, Play, Trash2 } from 'lucide-react'
-import { memo, useId } from 'react'
+import { Ban, createLucideIcon, FolderPlus, Play, Trash2 } from 'lucide-react'
+import { Fragment, memo, useId } from 'react'
 import { Action } from './Action'
 import { ChangeButton } from './ChangeButton'
 import { Editor } from './Editor'
 import { IconButton } from './IconButton'
 import { Notices } from './Notices'
-import { Played } from './Played'
+import { Card, Played } from './Played'
 import { Ring } from './Ring'
 import { clock, longTransition, shortTransition, suggestionsOff, suggestionsOffInShuffle, transitions } from './texts'
 import type { QueuedSong, RoomAction, RoomState } from './state'
@@ -13,6 +13,7 @@ import { Suggestion } from './Suggestion'
 import { useKeptFocus } from './useKeptFocus'
 import { useLateClick } from './useLateClick'
 import { useMove } from './useMove'
+import { useRequeue } from './useRequeue'
 import type { SongPress } from './useSongChange'
 
 type Act = { act: (action: RoomAction) => void }
@@ -77,11 +78,18 @@ const Row = memo(function Row({ space, hint, handlers, ...cells }: Cells & {
     {...handlers(cells.song)}><Cells {...cells} help={help} /></li>
 })
 
+/** Where a song that played would go back to the queue. */
+const Space = ({ index, end, height }: NonNullable<ReturnType<typeof useRequeue>['space']>) =>
+  <li className="row line space open" data-song="space" data-end={end || undefined} aria-hidden="true" style={{ height }}>
+    <small>{end ? 'Fim da fila' : `Posição ${index + 1}`}</small></li>
+
 /** Drawn again only when the queue changes, not on every tick of the playback. */
 export const Queue = memo(function Queue({
-  queue, played, notices, automaticOrder, shuffle, suggestionsOn, suggestion, editor, canUndo, counting, coming, change, act, say,
+  queue, played, current, notices, automaticOrder, shuffle, suggestionsOn, suggestion, editor, canUndo, counting, coming, change, act, say,
 }: Act & Pick<RoomState, 'queue' | 'played' | 'notices' | 'automaticOrder' | 'shuffle' | 'suggestionsOn' | 'suggestion' | 'editor'> & {
   canUndo: boolean
+  /** The id of the song right before the queue. */
+  current?: string
   /** The player panel does not show how many songs are ready, so the queue does. */
   counting: boolean
   /** The change to the first song is about to start. */
@@ -96,6 +104,9 @@ export const Queue = memo(function Queue({
   const help = 'Use ↑ e ↓. Enter confirma' + (keys ? ', Tab aceita a sugestão e Esc a dispensa.' : ' e Esc cancela.')
   const keptFocus = useKeptFocus(queue)
   const lateClick = useLateClick()
+  // After the focus was kept, because the new row takes it.
+  const back = useRequeue(list, { queue: songs, known: queue, played, notices, current, act, say })
+  const { space: gap, held: card } = back
 
   return <section className="queue" aria-label="Fila" {...keptFocus} {...lateClick}>
     <div className="row">
@@ -121,17 +132,18 @@ export const Queue = memo(function Queue({
     </Suggestion>}
     {editor && edited && <Editor key={editor.id ?? editor.songId} editor={editor} song={edited} automaticOrder={automaticOrder} act={act} say={say} />}
     {!queue.length && <p className="soft">A fila está vazia. Adicione músicas para a mixagem continuar.</p>}
-    <div className="songs" ref={list}>
-      <ol onContextMenu={event => {
-        // Holding a finger takes the song.
-        if ((event.nativeEvent as PointerEvent).pointerType === 'touch') event.preventDefault()
-      }}>{songs.map((song, index) => {
-        const space = held?.song.id === song.id
-        return <Row key={song.id} song={song} place={index + 1} moving={moving?.songId === song.id && !space ? help : undefined}
+    <div className="songs" ref={list} onContextMenu={event => {
+      // Holding a finger takes the song.
+      if ((event.nativeEvent as PointerEvent).pointerType === 'touch') event.preventDefault()
+    }}>
+      <ol>{songs.map((song, index) => {
+        const space = held?.song.id === song.id || !!card && song.replacesId === card.song.id
+        return <Fragment key={song.id}>{gap?.index === index && <Space {...gap} />}<Row song={song}
+          place={index + (gap && gap.index <= index ? 2 : 1)} moving={moving?.songId === song.id && !space ? help : undefined}
           space={space} hint={hint} editing={editor?.songId === song.id}
-          coming={coming && song.id === queue[0].id} handlers={handlers} change={change} act={act} />
-      })}</ol>
-      {!!played?.length && <Played songs={played} />}
+          coming={coming && song.id === queue[0].id} handlers={handlers} change={change} act={act} /></Fragment>
+      })}{gap?.index === songs.length && <Space {...gap} />}</ol>
+      {!!played?.length && <Played songs={played} ending={!!gap?.end} press={back.press} requeue={back.requeue} />}
     </div>
     <p id={hint} hidden>Enter para mover.</p>
     {/* Covers the page, so nothing under the song answers to the mouse and the cursor is the same everywhere. */}
@@ -140,6 +152,13 @@ export const Queue = memo(function Queue({
       <div key={held.key} ref={float} inert className="row line" style={{ width: held.width, height: held.height }}>
         <Cells song={songs.find(s => s.id === held.song.id) ?? held.song} change={change} act={act} editing={editor?.songId === held.song.id}
           place={(songs.findIndex(s => s.id === held.song.id) + 1) || 1} />
+      </div>
+    </div>}
+    {card && <div className={'hand' + (card.landing ? ' landing' : card.refused ? ' refused' : '')} aria-hidden="true"
+      onWheel={event => { list.current!.scrollTop += event.deltaY }}>
+      <div key={card.key} ref={back.float} inert className="row line" style={{ width: card.width, minHeight: card.height }}>
+        {card.refused && <Ban className="warning" />}
+        <Card song={card.song}>{card.refused && <small className="below warning">{card.refused}</small>}</Card>
       </div>
     </div>}
   </section>

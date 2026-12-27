@@ -46,4 +46,4 @@ Ids encurtados, e `mediaId` e `clipId` omitidos.
 - **Formato salvo:** o campo só é gravado quando existe, e `formatVersion` continua 1. Um projeto antigo abre e é gravado igual. Já uma versão antiga do app recusa um projeto que tenha o campo, como aconteceu com o do [ADR 0013](0013-escolha-de-transicao.md).
 - **Conflito com a IA:** se a pessoa e a IA recolocarem a mesma música, o pedido conta como um conflito só, com o nome da antiga.
 - **A fila cresce** a cada volta, porque a antiga continua nela. O limite de músicas não muda, porque só conta as que ainda vão tocar.
-- **Por enquanto,** só a IA recoloca uma música, com `add_to_queue` e o `songId` da que já tocou. O botão e o arraste na tela chegam no próximo pull request da #285.
+- **Quem recoloca:** a pessoa, com o botão ou o arraste a partir de “Já tocaram”, e a IA, com `add_to_queue` e o `songId` da que já tocou.

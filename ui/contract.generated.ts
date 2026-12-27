@@ -723,6 +723,15 @@ export type RoomMoveSong = {
   afterId?: string
 }
 
+/** Puts a song that already played back in the queue, in one step of undo. It enters as a new one, and what was heard stays in the mix. Fails when it is still heard, already went back or the queue is full. */
+export type RoomRequeueSong = {
+  kind: "requeueSong"
+  /** Id of the song in `played`. */
+  songId: string
+  /** Id of the song of the queue that will be right before it, and then the place is of the person. Without it, the song goes to the end, or to a drawn place while shuffle is on. */
+  afterId?: string
+}
+
 /** Takes a song out of the queue and of the mix. Fails when the song already started or is about to. */
 export type RoomRemoveSong = {
   kind: "removeSong"
@@ -809,7 +818,7 @@ export type RoomSetShuffle = {
 }
 
 /** What the person can do in the Sala, the mode that plays a queue of songs by itself. */
-export type RoomOperation = RoomPlay | RoomPause | RoomNext | RoomPrevious | RoomPlaySong | RoomAddSongs | RoomAddFolder | RoomAddDragged | RoomMoveSong | RoomRemoveSong | RoomRetryNotice | RoomDismissNotice | RoomAcceptSuggestion | RoomDismissSuggestion | RoomSetSuggestions | RoomEditTransition | RoomCancelTransition | RoomApplyTransition | RoomSetOrderWaits | RoomSetShuffle
+export type RoomOperation = RoomPlay | RoomPause | RoomNext | RoomPrevious | RoomPlaySong | RoomAddSongs | RoomAddFolder | RoomAddDragged | RoomMoveSong | RoomRequeueSong | RoomRemoveSong | RoomRetryNotice | RoomDismissNotice | RoomAcceptSuggestion | RoomDismissSuggestion | RoomSetSuggestions | RoomEditTransition | RoomCancelTransition | RoomApplyTransition | RoomSetOrderWaits | RoomSetShuffle
 
 /** Does something in the Sala and answers with its new state. */
 export type RoomRequest = {
@@ -1497,6 +1506,22 @@ export type RoomSong = {
   bpm?: number
 }
 
+/** A song that already played. */
+export type RoomPlayedSong = {
+  /** Id of the place in the queue, not of the file, which can be there twice. */
+  id: string
+  /** Title of the song, or its file name without a title. */
+  name: string
+  /** Artist of the song, when known. */
+  artist?: string
+  /** Length of the song in seconds. */
+  seconds?: number
+  /** Tempo of the song in BPM. Absent while unknown or without a clear beat. */
+  bpm?: number
+  /** Why `requeueSong` cannot put it back in the queue now, in Portuguese for the person. Absent when it can. */
+  blocked?: string
+}
+
 /** Present while the file of the song is being read. The app reads one at a time. */
 export type RoomSongReading = {
   /** How much was read, from 0 to 1. Absent while unknown. */
@@ -1525,6 +1550,8 @@ export type RoomQueuedSong = {
   reading?: RoomSongReading
   /** How the song before it leads into it. Absent while the app has not placed the two in the mix. */
   transition?: RoomShownTransition
+  /** Id that the song had in `played`, when it went back to the queue as this one. Absent in the others. */
+  replacesId?: string
 }
 
 /** How much of a file was read, sent between two states of the Sala. */
@@ -1756,7 +1783,7 @@ export type RoomStatus = {
   /** What is playing. Absent while no song is ready. */
   playback?: RoomPlayback
   /** Songs that played before this one, the latest at the end. Absent without any. */
-  played?: Array<RoomSong>
+  played?: Array<RoomPlayedSong>
   /** Songs that are still to come, in order. */
   queue: Array<RoomQueuedSong>
   /** Notices for the person. */

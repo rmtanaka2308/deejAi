@@ -113,15 +113,15 @@ it('shows what the engine sent, with the position in seconds', async () => {
     '"sound":{"bass":{"belowHz":180,"points":[[20750000,-48],[20774000,0]]},"mediaId":"m2","sourceOffsetSamples":96000,"speed":0.963,"startSample":20700000,"volume":[[20700000,-120],[20832000,-6.25]]},' +
     '"startSample":20688000,"to":{"id":"s2","name":"Lume"},"type":"crossfade"},"song":{"artist":"Nina Sul","bpm":120.5,"id":"s1","name":"Maré","seconds":237},' +
     '"sound":{"mediaId":"m1","sourceOffsetSamples":48000,"speed":1,"startSample":9456000,"volume":[[20688000,-3.5],[20832000,-120]]},"startSample":9456000,"state":"playing"},' +
-    '"played":[{"id":"s0","name":"Cais","seconds":200}],' +
-    '"queue":[{"blocked":"A troca para esta música já vai começar.","id":"s3","name":"Brisa","playBlocked":"A troca já começou.","ready":true,"seconds":232},{"id":"s4","name":"pulso.mp3","playBlocked":"Esta música ainda está sendo lida.","reading":{"progress":0.42},"ready":false},{"id":"s5","name":"farol.wav","playBlocked":"Esta música ainda está sendo lida.","ready":false}],"suggestionsOn":true}'
+    '"played":[{"id":"s0","name":"Cais","seconds":200},{"blocked":"Por enquanto, a fila aceita até 100 músicas.","id":"s6","name":"Vento"}],' +
+    '"queue":[{"blocked":"A troca para esta música já vai começar.","id":"s3","name":"Brisa","playBlocked":"A troca já começou.","ready":true,"replacesId":"s7","seconds":232},{"id":"s4","name":"pulso.mp3","playBlocked":"Esta música ainda está sendo lida.","reading":{"progress":0.42},"ready":false},{"id":"s5","name":"farol.wav","playBlocked":"Esta música ainda está sendo lida.","ready":false}],"suggestionsOn":true}'
   const sent: RoomStatus = { revision: 1, ...JSON.parse(text) }
   const engine = openEngine(sent)
   engine.sample = 20736000
   const page = openPage(engine)
   await pass()
   const { blocked, played, queue, notices } = sent
-  expect(played).toHaveLength(1)
+  expect(played).toHaveLength(2)
   expect(page.state).toEqual({
     blocked, played, queue, notices, suggestionsOn: true,
     playback: {
@@ -507,6 +507,8 @@ it('asks the engine for what the screen asks', async () => {
     ]),
     [{ type: 'moveSong', songId: 'a', afterId: 'b' }, { op: 'room', action: { kind: 'moveSong', songId: 'a', afterId: 'b' } }],
     [{ type: 'moveSong', songId: 'b' }, { op: 'room', action: { kind: 'moveSong', songId: 'b' } }],
+    [{ type: 'requeueSong', songId: 'a', afterId: 'b' }, { op: 'room', action: { kind: 'requeueSong', songId: 'a', afterId: 'b' } }],
+    [{ type: 'requeueSong', songId: 'a' }, { op: 'room', action: { kind: 'requeueSong', songId: 'a' } }],
     [{ type: 'removeSong', songId: 'a' }, { op: 'room', action: { kind: 'removeSong', songId: 'a' } }],
     [{ type: 'retryNotice', noticeId: 'n' }, { op: 'room', action: { kind: 'retryNotice', noticeId: 'n' } }],
     [{ type: 'dismissNotice', noticeId: 'n' }, { op: 'room', action: { kind: 'dismissNotice', noticeId: 'n' } }],

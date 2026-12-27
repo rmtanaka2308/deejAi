@@ -345,6 +345,7 @@ O C++ monta a mixagem da Sala e manda o estado pronto para desenhar ([ADR 0010](
 | `addSongs`, `addFolder` | Abre a escolha de músicas ou de uma pasta | |
 | `addDragged` | Recebe os arquivos que a pessoa está arrastando. A página não vê o caminho deles, então envia este pedido quando o arraste entra nela | |
 | `moveSong` | Muda uma música de lugar na fila | `songId` e `afterId`, a música que fica logo antes dela. Sem `afterId`, ela vira a próxima |
+| `requeueSong` | Põe de volta na fila uma música de `played`, em um passo do desfazer. Ela volta como uma entrada nova, e o que já se ouviu fica na mixagem ([ADR 0014](../docs/adr/0014-musica-recolocada-na-fila.md)) | `songId` e `afterId`, a música que fica logo antes dela, que pode ser a que toca. Sem `afterId`, ela vai para o fim ou, com o aleatório ligado, para um lugar sorteado |
 | `removeSong` | Tira uma música da fila | `songId` |
 | `retryNotice`, `dismissNotice` | Tenta de novo o que o aviso conta, ou fecha o aviso | `noticeId` |
 | `acceptSuggestion` | A música sugerida vira a próxima, em um passo do desfazer | `suggestionId` |
@@ -366,9 +367,9 @@ O C++ monta a mixagem da Sala e manda o estado pronto para desenhar ([ADR 0010](
    "mix":{"to":{"id":"s2","name":"Lume"},"type":"crossfade","startSample":20688000,"endSample":20832000,
      "sound":{"mediaId":"m2","startSample":20700000,"sourceOffsetSamples":96000,"speed":0.963,"volume":[[20700000,-120],[20832000,-6.25]],
        "bass":{"belowHz":180,"points":[[20750000,-48],[20774000,0]]}}}},
- "played":[{"id":"s0","name":"Cais","seconds":200}],
+ "played":[{"id":"s0","name":"Cais","seconds":200},{"id":"s6","name":"Vento","blocked":"Por enquanto, a fila aceita até 100 músicas."}],
  "queue":[
-   {"id":"s3","name":"Brisa","seconds":232,"ready":true,"blocked":"A troca para esta música já vai começar.","playBlocked":"A troca já começou."},
+   {"id":"s3","name":"Brisa","seconds":232,"ready":true,"replacesId":"s7","blocked":"A troca para esta música já vai começar.","playBlocked":"A troca já começou."},
    {"id":"s4","name":"pulso.mp3","ready":false,"playBlocked":"Esta música ainda está sendo lida.","reading":{"progress":0.42}},
    {"id":"s5","name":"farol.wav","ready":false,"playBlocked":"Esta música ainda está sendo lida."}],
  "notices":[
@@ -382,7 +383,8 @@ O C++ monta a mixagem da Sala e manda o estado pronto para desenhar ([ADR 0010](
 - `startSample` e `endSample` de `playback` dizem onde a música começa e onde ela deixa de ser ouvida, em amostras do projeto. O fim não faz parte dela e pode vir antes do fim do arquivo, porque a música seguinte cobre o resto. A barra da música vai só até aí. Depois de “Próxima” o fim chega mais cedo, e pular para antes do ponto em que ela foi pedida devolve o fim de antes.
 - `changeSample` diz onde começa a troca para a música seguinte, ou é igual a `endSample` quando não há outra. Em uma troca no ritmo, isso pode ser 8 segundos ou mais antes do fim. Em uma subida (`fade`), a música atual começa a baixar antes de a próxima entrar, e `changeSample` é o começo da descida. Durante a troca, é igual a `mix.startSample`. A barra não deixa pular para os 2 segundos antes dele, porque ali a troca já não pode mudar.
 - `sound` diz o que se ouve de cada uma das duas, para desenhar junto com o som: que parte do arquivo e com que força. Veja [O que se ouve de cada música](#o-que-se-ouve-de-cada-música).
-- `played` traz as músicas que vieram antes de `playback.song`, na ordem em que tocaram: a última da lista é a mais recente. Falta enquanto nenhuma tocou. Durante a troca, a que está saindo ainda não entra.
+- `played` traz as músicas que vieram antes de `playback.song`, na ordem em que tocaram: a última da lista é a mais recente. Falta enquanto nenhuma tocou. Durante a troca, a que está saindo ainda não entra. Uma que voltou para a fila sai daqui. `blocked` diz por que `requeueSong` não pode pôr aquela música de volta agora: a fila está cheia.
+- `replacesId` só vem na música da fila que voltou de `played`, com o `id` que ela tinha lá. A tela acha por ele a linha nova.
 - `automaticOrder` vem como `true` quando o app escolhe a ordem da fila, e a tela mostra “Ordem automática” ao lado do título dela. Sem ele e sem `shuffle`, as músicas ficam na ordem em que chegaram. A música que a pessoa mudou de lugar fica onde foi posta, mas o estado não diz quais são, porque a tela não mostra nenhum sinal nelas.
 - `shuffle` vem como `true` com o modo aleatório ligado, e a tela mostra “Aleatório” no mesmo lugar. Nunca vem junto com `automaticOrder`.
 - `suggestionsOn` diz se o app sugere a próxima música a quem arruma a fila à mão. Começa ligado, e desligar vale até fechar o app.
