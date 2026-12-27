@@ -3,7 +3,7 @@ import type { CurrentTransition, TransitionType } from './state'
 /** `name` stands alone. `short` goes after the word "Transição" in the queue. In the order of the editor. */
 export const transitions: Record<TransitionType, { name: string, short: string, help: string }> = {
   crossfade: {
-    name: 'Troca suave', short: 'suave', help: 'Na troca suave, uma música baixa enquanto a outra aumenta.',
+    name: 'Troca suave', short: 'suave', help: 'Uma música baixa enquanto a outra aumenta.',
   },
   bassSwap: {
     name: 'Troca de graves', short: 'graves', help: 'A parte grave de uma música dá lugar à da outra.',
@@ -15,6 +15,12 @@ export const transitions: Record<TransitionType, { name: string, short: string, 
   cut: {
     name: 'Corte seco', short: 'corte seco', help: 'Uma música para e a outra começa na hora, sem misturar.',
   },
+}
+
+/** For the tip of a type, which is only a picture: its name and what it does, or why it cannot be chosen. */
+export function typeTip(type: TransitionType, blocked?: string) {
+  const { name, help } = transitions[type]
+  return blocked ? `${name} não está disponível. ${blocked}` : `${name}: ${help[0].toLowerCase()}${help.slice(1)}`
 }
 
 export const suggestionsOff = 'Sugestões desligadas. A fila continua em ordem automática.'

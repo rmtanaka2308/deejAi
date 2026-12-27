@@ -586,7 +586,7 @@ async function testSizes(expect: Expect) {
   const long = Array(6).fill('Brisa Lume Pulso Maré').join(' ')
   const states = {
     'no limit': { ...calm, choices: limitless }, 'a limit': calm, 'a suggestion': { ...calm, choices: limitless, suggestion },
-    'a limit and a suggestion': { ...calm, suggestion }, 'long names': { ...calm, from: long, suggestion },
+    'a limit and a suggestion': { ...calm, suggestion }, 'the durations of Subida': { ...calm, transition: scenes.editingFade.state.editor.transition }, 'long names': { ...calm, from: long, suggestion },
   }
   type Case = keyof typeof states
   const tallest: Record<number, Partial<Record<Case, number>>> = {

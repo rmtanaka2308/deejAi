@@ -4,6 +4,8 @@ import { useEffect, useRef } from 'react'
 const rest = 250
 /** From the button to its name and from the name to the edges of the window, in px. */
 const gap = 6
+/** The name of something in a `data-tip-outside` opens under all of it, unless that is farther than this, in px. */
+const far = 100
 
 /**
  * Shows the `data-tip` of what is under the mouse, or of where the keys arrive: the name of a button that has only a
@@ -45,8 +47,10 @@ export function Tip() {
         const x = Math.min(left + (width - offsetWidth) / 2, document.documentElement.clientWidth - offsetWidth - gap)
         style.left = Math.max(gap, x) + 'px'
         // Below the volume is the slider that it opened, in a narrow window.
-        const above = 'tipAbove' in of.dataset || bottom + gap + offsetHeight > innerHeight
-        style.top = (above ? top - gap - offsetHeight : bottom + gap) + 'px'
+        // In the editor, or it would hide what the person compares.
+        const around = of.closest('[data-tip-outside]')?.getBoundingClientRect() ?? { top, bottom }
+        const above = 'tipAbove' in of.dataset || around.bottom - bottom > far || around.bottom + gap + offsetHeight > innerHeight
+        style.top = (above ? around.top - gap - offsetHeight : around.bottom + gap) + 'px'
       }
       frame = requestAnimationFrame(follow)
     }
