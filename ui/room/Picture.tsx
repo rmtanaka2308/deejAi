@@ -23,8 +23,12 @@ export function Picture({ type, length }: { type: TransitionType, length: number
   const atOnce = (x: number, top: number) => ({ out: `M0 ${top} H${x} V${floor}`, into: `M${x} ${floor} V${top} H100` })
   const lines = {
     crossfade: [crossing(floor)],
-    // Above, one goes down while the other goes up. Below, only the bass changes, at once.
-    bassSwap: [crossing(upperFloor), atOnce(middle, bassTop)],
+    // Above, the next song rises to full volume at the middle while the current stays whole, then the current falls to
+    // the end. Below, only the bass changes, at once.
+    bassSwap: [{
+      out: `M0 ${top} H${middle} C${middle + width / 4} ${top} ${b - width / 4} ${upperFloor} ${b} ${upperFloor}`,
+      into: `M${a} ${upperFloor} C${a + width / 4} ${upperFloor} ${middle - width / 4} ${top} ${middle} ${top} H100`,
+    }, atOnce(middle, bassTop)],
     // The bass of the next song only enters at the end.
     fade: [{
       out: `M0 ${top} H${a} C${a + width * 0.3} ${top} ${a + width * 0.3} ${floor} ${a + width * 0.6} ${floor}`,

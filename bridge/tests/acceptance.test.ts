@@ -1312,8 +1312,8 @@ test('buildChildEnv: nao apaga as variaveis que escolhem o login da pessoa por n
   assert.equal(cleaned.CLAUDE_CODE_MESSAGING_TOKEN, undefined)
 })
 
-function findProgram(agent: AgentKind, pathValue: string): { command?: string; error?: { code: string } } {
-  return findAgentProgram(agent, { Path: pathValue }, 'win32')
+function findProgram(agent: AgentKind, pathValue: string, profile?: string): { command?: string; error?: { code: string } } {
+  return findAgentProgram(agent, { Path: pathValue, USERPROFILE: profile }, 'win32')
 }
 
 function writeFiles(root: string, files: Record<string, string>) {
@@ -1427,6 +1427,43 @@ test('Windows: acha o programa de verdade por tras dos atalhos do npm e do pnpm,
     } finally {
       rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
     }
+  }
+})
+
+test('Windows: procura o Claude Code na pasta padrão só depois do PATH', () => {
+  const profile = makeTempDir('perfil com acento á')
+  try {
+    const bin = join(profile, 'bin')
+    writeFiles(profile, { '.local/bin/claude.exe': EXE, '.local/bin/codex.exe': EXE, 'bin/claude.exe': EXE })
+    assert.equal(findProgram('claude', bin, profile).command, join(bin, 'claude.exe'))
+    assert.equal(findProgram('codex', '', profile).error?.code, 'agent_not_installed')
+    assert.equal(findProgram('claude', '', profile).command, join(profile, '.local', 'bin', 'claude.exe'))
+  } finally {
+    rmSync(profile, { recursive: true, force: true })
+  }
+})
+
+test('Windows: mantém o aviso do PATH até achar um Claude Code válido na pasta padrão', () => {
+  const profile = makeTempDir('perfil com acento á')
+  try {
+    const bin = join(profile, 'bin')
+    assert.equal(findProgram('claude', bin, profile).error?.code, 'agent_not_installed')
+    writeFiles(profile, { 'bin/claude.cmd': '@echo oi', '.local/bin/claude.exe': PLACEHOLDER })
+    assert.equal(findProgram('claude', bin, profile).error?.code, 'windows_cmd_unsupported')
+    writeFiles(profile, { '.local/bin/claude.exe': EXE })
+    assert.equal(findProgram('claude', bin, profile).command, join(profile, '.local', 'bin', 'claude.exe'))
+  } finally {
+    rmSync(profile, { recursive: true, force: true })
+  }
+})
+
+test('Windows: ignora USERPROFILE relativo mesmo com um executável na pasta atual', () => {
+  const profile = mkdtempSync('deejai-perfil-')
+  try {
+    writeFiles(profile, { '.local/bin/claude.exe': EXE })
+    assert.equal(findProgram('claude', '', profile).error?.code, 'agent_not_installed')
+  } finally {
+    rmSync(profile, { recursive: true, force: true })
   }
 })
 
