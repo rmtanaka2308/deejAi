@@ -525,6 +525,59 @@ TEST_CASE("The person reads which transition the request changes", "[set_transit
     CHECK(room::whenHeard(draft.origin(), draft.snapshot(), held) == "Você vai ouvir na próxima troca.");
 }
 
+TEST_CASE("Shuffle does not separate the two songs of a choice of the AI", "[set_transition]")
+{
+    Desk desk;
+    for (const auto *name : {"a", "b", "c", "d", "e", "f", "g", "h"})
+        desk.add(name, 120);
+    const bool wasOn = GENERATE(false, true);
+    INFO("Shuffle was " << (wasOn ? "on" : "off"));
+    if (wasOn)
+    {
+        REQUIRE_FALSE(desk.room->setShuffle(true));
+        desk.turns();
+    }
+    const auto queue = desk.queue();
+    Ai ai(desk);
+    ai.chooseFor(queue[4].id, Crossfade, 8);
+    REQUIRE(ai.apply().outcome == Outcome::Applied);
+    desk.turns();
+    // The choice by itself moves nothing.
+    CHECK(std::ranges::equal(desk.queue(), queue, {}, &QueueEntry::id, &QueueEntry::id));
+    if (wasOn)
+        REQUIRE_FALSE(desk.room->setShuffle(false));
+    for (int draw = 0; draw < 4; ++draw)
+    {
+        REQUIRE_FALSE(desk.room->setShuffle(true));
+        desk.turns();
+        const auto drawn = desk.queue();
+        const auto place = std::ranges::find(drawn, queue[4].id, &QueueEntry::id);
+        REQUIRE(place != drawn.begin());
+        CHECK(std::prev(place)->id == queue[3].id);
+        CHECK(place->chosenTransition == ChosenTransition{Crossfade, 8, queue[3].id});
+        REQUIRE_FALSE(desk.room->setShuffle(false));
+    }
+}
+
+TEST_CASE("A choice whose songs the request separates later only waits", "[set_transition]")
+{
+    Desk desk;
+    for (const auto *name : {"a", "b", "c", "d"})
+        desk.add(name, 120);
+    Ai ai(desk);
+    ai.choose("c", Crossfade, 8);
+    ai.use("move_in_queue", {{"songId", desk.entry("d").id}, {"afterId", desk.entry("b").id}});
+    const auto &draft = *ai.drafts.find(ai.request);
+    // The person does not read about a transition that they will not hear.
+    CHECK(room::queueChanges(draft.origin(), draft.snapshot(), draft.commands(), desk.room->held()) ==
+          std::vector<chat::Change>{{"d", "3º lugar", "2º lugar"}});
+    REQUIRE(ai.apply().outcome == Outcome::Applied);
+    desk.turns();
+    CHECK(desk.order() == "a b d c");
+    CHECK(desk.entry("c").chosenTransition == ChosenTransition{Crossfade, 8, desk.entry("b").id});
+    CHECK(changeInto(desk, "c") == automatic);
+}
+
 TEST_CASE("With 100 songs, set_transition answers in far less than 100 ms", "[set_transition]")
 {
     Desk desk;

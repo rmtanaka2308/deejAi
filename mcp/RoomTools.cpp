@@ -7,6 +7,7 @@
 #include <algorithm>
 #include <cstddef>
 #include <functional>
+#include <map>
 #include <string>
 #include <utility>
 #include <variant>
@@ -70,6 +71,28 @@ Json transitionInput()
     auto properties = input["properties"].object();
     properties["songId"] = inputOf("RoomEditTransition")["properties"]["songId"];
     return inputWith(std::move(properties), {"songId", "type"});
+}
+
+const std::vector<std::pair<TransitionType, std::string>> kTypes{{TransitionType::Crossfade, "crossfade"},
+                                                                 {TransitionType::BassSwap, "bassSwap"},
+                                                                 {TransitionType::Fade, "fade"},
+                                                                 {TransitionType::Cut, "cut"}};
+// So that the agent can correct itself.
+std::string whatFits(const std::map<TransitionType, room::TransitionEditor::Choice> &choices)
+{
+    std::string text;
+    for (const auto &[type, name] : kTypes)
+    {
+        const auto choice = choices.find(type);
+        if (choice == choices.end() || choice->second.blocked)
+            continue;
+        text += (text.empty() ? " Cabem: " : "; ") + name;
+        std::string beats;
+        for (const auto &duration : choice->second.durations)
+            beats += (beats.empty() ? "" : ", ") + wire::encode(Json(duration.beats));
+        text += beats.empty() ? " (sem beats)" : " com beats " + beats;
+    }
+    return text.empty() ? text : text + ".";
 }
 
 Id idIn(const Json &arguments, const char *field)
@@ -221,6 +244,28 @@ struct RoomTools::Impl
         auto queue = queueOf(draft);
         queue["songId"] = *song;
         return answer(queue);
+    }
+
+    ToolResult setTransition(Draft &draft, const Json &arguments)
+    {
+        const auto song = idIn(arguments, "songId");
+        const auto type =
+            std::ranges::find(kTypes, arguments["type"].str(), &std::pair<TransitionType, std::string>::second)->first;
+        const auto chosen = services.room.chooseTransition(
+            draft.commands(), song, type,
+            arguments.has("beats") ? std::optional(arguments["beats"].number()) : std::nullopt);
+        if (chosen.error)
+            return refusal(chosen.error->message + whatFits(chosen.choices));
+        if (!chosen.commands.empty())
+        {
+            if (!draft.executeGroup("Mudar a transição", chosen.commands).ok)
+                return refusal(kNotNow);
+            keep({});
+        }
+        return answer(Object{{"songId", song},
+                             {"transition", Object{{"type", arguments["type"]},
+                                                   {"beats", chosen.transition.beats},
+                                                   {"seconds", chosen.transition.seconds}}}});
     }
 
     ToolResult undo(Draft &draft)
@@ -378,8 +423,13 @@ std::vector<Tool> RoomTools::tools()
             return impl->edit(draft, "Tirar da fila",
                               room::removeSong(draft.snapshot().queue, impl->services.room.held(), song), song);
         }));
-    tools.push_back(impl->tool("set_transition", "Not available yet: it always refuses (#29).", transitionInput(),
-                               [](Draft &, const Json &) { return refusal("Not available yet."); }));
+    tools.push_back(
+        impl->tool("set_transition",
+                   "Changes how the song right before this one in the queue gives way to it. The two then "
+                   "stay together in the automatic order. Say `beats` for every type but `cut`. When it does "
+                   "not fit, the answer says what does.",
+                   transitionInput(),
+                   [impl](Draft &draft, const Json &arguments) { return impl->setTransition(draft, arguments); }));
     tools.push_back(impl->tool("undo",
                                "Takes back the last change that this request made to the queue. It never reaches what "
                                "was there before the request." +

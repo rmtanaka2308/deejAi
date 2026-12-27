@@ -10,6 +10,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <functional>
+#include <map>
 #include <memory>
 #include <optional>
 #include <string>
@@ -130,6 +131,20 @@ class Room final : public Control
     // One change that no longer fits refuses the whole request.
     std::variant<std::vector<Command>, CommandError> assemble(const std::vector<Command> &commands,
                                                               const ProjectSnapshot &after);
+    // For set_transition: a choice between a song and the one before it, in the queue as a request with these
+    // `commands` leaves it. Changes nothing.
+    struct RequestedTransition
+    {
+        // In words for the person, or for the AI when only it can ask for that.
+        std::optional<CommandError> error{};
+        // None when it is what already plays there.
+        std::vector<Command> commands{};
+        ShownTransition transition{};
+        // What fits between the two, also with the error. Empty when nothing can change.
+        std::map<TransitionType, TransitionEditor::Choice> choices{};
+    };
+    RequestedTransition chooseTransition(const std::vector<Command> &commands, const Id &song, TransitionType type,
+                                         const std::optional<double> &beats);
     // The same as playSong(), for a request to the AI that has just entered the project. The place of the song goes
     // along with the step of the request, so that one undo takes back all of it.
     std::optional<CommandError> playSongFromRequest(const Id &song, SongChange change);
