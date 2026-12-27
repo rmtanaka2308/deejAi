@@ -1,6 +1,6 @@
 # 0014. Como guardar uma música que voltou para a fila
 
-- Estado: Proposta
+- Estado: Aceita
 - Data: 2026-12-26
 
 Completa o [ADR 0010](0010-fila-da-sala.md) (onde vive a fila), que continua valendo.
