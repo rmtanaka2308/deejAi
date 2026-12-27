@@ -90,6 +90,7 @@ async function testKeys(expect: Expect) {
   await soon(() => document.activeElement?.role === 'radio')
   expect(document.activeElement?.role === 'radio' && json(screen.efforts()) === json(['Baixo', 'Médio', 'Alto']),
     'the list stays open and the focus goes to the efforts of the new model', [screen.focus(), screen.efforts()])
+  await soon(() => /Sonnet 5\.6/.test(screen.said))
   expect(/Sonnet 5\.6/.test(screen.said), 'a reader hears the new model', screen.said)
   screen.key(' ')
   asks(screen, expect, [{ kind: 'chooseModel', agent: 'claude', model: 'sonnet', effort: 'low' }], 'Space on the first effort')
@@ -99,6 +100,10 @@ async function testKeys(expect: Expect) {
   screen.chose('sonnet', 'medium')
   expect(json(screen.checked('radio')) === json(['Médio']) && screen.focus() === 'Médio', 'the effort is marked and has the focus', screen.focus())
   // The way back to the default of the model.
+  const again = 'Escolher de novo volta ao padrão'
+  const told = document.getElementById(document.activeElement?.getAttribute('aria-describedby')?.split(' ')[0] ?? '')
+  expect(told?.textContent === again, 'a reader hears how to go back to the default', document.activeElement?.outerHTML)
+  expect(!screen.all('[role="radio"][aria-checked="false"][aria-describedby]').length, 'only of the marked effort', screen.list()!.innerHTML)
   screen.key(' ')
   asks(screen, expect, [{ kind: 'chooseModel', agent: 'claude', model: 'sonnet' }], 'choosing the marked effort again')
   screen.chose('sonnet', 'medium')

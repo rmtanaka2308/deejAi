@@ -339,6 +339,34 @@ test('claude: parar enquanto o modelo muda não envia o pedido depois', { timeou
   })
 })
 
+test('A ponte responde ao Parar na hora, mesmo com a troca de modelo sem resposta', { timeout: 10_000 }, async () => {
+  const mcp = await startFakeMcpServer()
+  const child = spawn(process.execPath, [resolve(here, '../process.ts')], { stdio: ['pipe', 'pipe', 'ignore'], windowsHide: true })
+  const order: string[] = []
+  let wake = () => {}
+  createInterface({ input: child.stdout!, crlfDelay: Infinity }).on('line', line => {
+    const { id } = JSON.parse(line) as { id?: string }
+    if (id) order.push(id)
+    wake()
+  })
+  const send = (id: string, fields: object) => child.stdin!.write(`${JSON.stringify({ id, ...fields })}\n`)
+  const answerTo = async (id: string) => {
+    while (!order.includes(id)) await new Promise<void>(resume => (wake = resume))
+  }
+  try {
+    const options = { ...agentOptions('claude', { FAKE_CLAUDE_MODELS: 'silent' }), modelTimeoutMs: 1500 }
+    send('conversa', { op: 'start', agent: 'claude', mcp: { url: mcp.url, token: mcp.token }, options })
+    await answerTo('conversa')
+    send('pedido', { op: 'prompt', text: 'oi', model: 'sonnet' })
+    send('parar', { op: 'interrupt' })
+    await answerTo('pedido')
+    assert.deepEqual(order, ['conversa', 'parar', 'pedido'])
+  } finally {
+    child.kill('SIGKILL')
+    await mcp.close()
+  }
+})
+
 test('codex: a mesma lista, com o padrão dele e sem os níveis que não servem à Sala', { timeout: 8000 }, async () => {
   assert.deepEqual(await listAgentModels('codex', agentOptions('codex')), [
     { id: 'gpt-6.1-sol', name: 'GPT-6.1 Sol', efforts: ['low', 'medium', 'high'], isDefault: true, isOld: false },

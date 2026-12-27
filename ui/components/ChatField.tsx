@@ -1,5 +1,5 @@
 import { ArrowUp, CircleStop, LoaderCircle, TriangleAlert, X } from 'lucide-react'
-import { useId, useRef, useState, type KeyboardEvent } from 'react'
+import { useId, useRef, useState, type KeyboardEvent, type ReactNode } from 'react'
 import { flushSync } from 'react-dom'
 import { isThere, mention, nothing, pieces, remove, rewrite, search, searched, type Draft, type Option } from '../chat/draft'
 import type { ChatAct, ChatState } from '../chat/state'
@@ -11,10 +11,10 @@ import './theme.css'
 
 /**
  * Where the person writes. `options` is what can be mentioned now. `onBlocked` hears why nothing was sent, when the
- * person tries it anyway.
+ * person tries it anyway. `children` starts the line under the field.
  */
-export function ChatField({ chat, options, act, onBlocked }: {
-  chat: ChatState, options: Option[], act: ChatAct, onBlocked: (reason: string) => void
+export function ChatField({ chat, options, act, onBlocked, children }: {
+  chat: ChatState, options: Option[], act: ChatAct, onBlocked: (reason: string) => void, children?: ReactNode
 }) {
   const [draft, setDraft] = useState(nothing)
   const [cursor, setCursor] = useState(0)
@@ -103,7 +103,8 @@ export function ChatField({ chat, options, act, onBlocked }: {
     </div>
     <div className="mx-auto flex w-full max-w-[96ch] flex-wrap items-center justify-between gap-x-3 gap-y-1 px-4 py-1 text-sm text-cli-muted max-[760px]:px-3">
       <span className="flex min-w-0 items-center gap-2 wrap-anywhere">
-        <span className={chat.askFirst ? 'text-success' : undefined}>{chat.askFirst ? '⏸ aprovar antes' : '▸ aplicar direto'}</span>
+        {children}
+        <span className={'shrink-0 ' + (chat.askFirst ? 'text-success' : '')}>{chat.askFirst ? '⏸ aprovar antes' : '▸ aplicar direto'}</span>
         {submitting && <span className="inline-flex items-center gap-1 text-cli-accent [&_svg]:size-4 [&_svg]:[animation:turn_var(--motion-turn)]">
           <LoaderCircle />enviando…</span>}
       </span>

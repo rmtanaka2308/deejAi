@@ -7,7 +7,10 @@ const EFFORTS: readonly Effort[] = ['low', 'medium', 'high', 'xhigh', 'max']
 // what a shell or a line of JSON gives a meaning to.
 const MODEL_ID = /^[A-Za-z0-9][A-Za-z0-9._:/@[\]-]{0,199}$/
 
+/** Of the list, which nobody waits for. */
 export const MODEL_TIMEOUT_MS = 10_000
+/** Of a change, and the first one also waits for the program to open: 7.5 s for Claude Code 2.1.259 in a busy computer. */
+export const MODEL_SWITCH_TIMEOUT_MS = 30_000
 
 /** Every list and every choice goes through here, because both come from outside of the bridge. */
 export function checkChoice(agent: AgentKind, { model, effort }: ModelChoice) {

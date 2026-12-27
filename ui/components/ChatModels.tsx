@@ -1,0 +1,241 @@
+import { Check, ChevronDown, ChevronUp, CircleX, CodeXml, LoaderCircle, Search, Sparkle, TriangleAlert, type LucideIcon } from 'lucide-react'
+import { useCallback, useId, useLayoutEffect, useRef, useState, type KeyboardEvent, type RefObject, type SyntheticEvent } from 'react'
+import { modelRows, type ModelRow } from '../chat/models'
+import type { ChatAct, ChatState } from '../chat/state'
+import { agentNames, effortNames, modelInUse, modelSpoken, problemText, usualModel } from '../chat/texts'
+import type { ChatAgentKind, ChatEffort } from '../contract.generated'
+import { Button } from './Button'
+import { ChatLine, spinning } from './ChatTurn'
+import { Popover, PopoverContent } from './Popover'
+import { Tooltip } from './Tooltip'
+import { useKeptFocus } from './useKeptFocus'
+import './theme.css'
+
+/** Drawings of our own choice: the brands of the companies have their own rules. */
+const looks: Record<ChatAgentKind, [LucideIcon, string]> = { claude: [Sparkle, 'text-agent-claude'], codex: [CodeXml, 'text-agent-codex'] }
+function AgentIcon({ agent }: { agent: ChatAgentKind }) {
+  const [Icon, look] = looks[agent]
+  return <Icon className={'size-4 shrink-0 ' + look} />
+}
+
+type Props = { chat: ChatState, act: ChatAct, say: (text: string) => void }
+
+/** Shows the model and the effort of the next request, and opens the list to choose another. `listed` is whose models are in it. */
+export function ChatModels({ chat, act, say, listed, setListed }: Props & {
+  listed?: ChatAgentKind, setListed: (agent?: ChatAgentKind) => void
+}) {
+  const opener = useRef<HTMLButtonElement>(null), search = useRef<HTMLInputElement>(null)
+  /** It goes on in sight while the list fades away. */
+  const last = useRef(listed)
+  useLayoutEffect(() => { last.current = listed ?? last.current }, [listed])
+  const current = chat.agents.find(({ agent }) => agent === chat.agent), first = listed ?? last.current
+  if (!current) return null
+  const { agent, effort, modelProblem } = current
+  return <Popover open={!!listed} onOpenChange={(open, { event }) => {
+    // The button closes by itself what it opened.
+    if (!open && !opener.current!.contains(event.target as Node)) setListed(undefined)
+  }}>
+    <Tooltip text="Modelo e esforço">
+      <button type="button" ref={opener} data-slot="chat-model" aria-haspopup="dialog" aria-expanded={!!listed} aria-label={modelSpoken(current)}
+        onClick={() => setListed(listed ? undefined : agent)}
+        className={'-ml-2 flex min-h-control min-w-0 cursor-pointer items-center gap-2 rounded-sm px-2 text-foreground hover:bg-cli-surface '
+          + '[transition:background-color_var(--motion-fast)] [&_svg]:size-4 [&_svg]:shrink-0 ' + (listed ? 'bg-cli-surface' : '')}>
+        {modelProblem ? <TriangleAlert className="text-warning" /> : <AgentIcon agent={agent} />}
+        <span className="truncate">{modelInUse(current)?.name ?? usualModel}</span>
+        {effort && !modelProblem && <span className="shrink-0 text-cli-muted">{effortNames[effort]}</span>}
+        <ChevronDown className="text-cli-muted" />
+      </button>
+    </Tooltip>
+    <PopoverContent anchor={opener} aria-label="Modelo e esforço" initialFocus={search} finalFocus={opener}>
+      {first && <ModelList chat={chat} act={act} say={say} first={first} search={search} close={() => setListed(undefined)} />}
+    </PopoverContent>
+  </Popover>
+}
+
+const isAgain = 'Escolher de novo volta ao padrão'
+const levels: ChatEffort[] = ['low', 'medium', 'high', 'xhigh', 'max']
+const heights = ['h-[0.2lh]', 'h-[0.3lh]', 'h-[0.4lh]', 'h-[0.5lh]', 'h-[0.6lh]']
+/** How far a level is from the biggest. */
+function Bars({ effort }: { effort: ChatEffort }) {
+  return <span aria-hidden="true" className="inline-flex shrink-0 items-end gap-px">{levels.map((level, i) =>
+    <span key={level} className={`w-1 rounded-[1px] ${heights[i]} ${i <= levels.indexOf(effort) ? 'bg-primary' : 'bg-border'}`} />)}</span>
+}
+
+/** The three parts of the list. The arrows go from one to the other, and Tab goes around them. */
+function ModelList({ chat, act, say, first, search, close }: Props & {
+  first: ChatAgentKind, search: RefObject<HTMLInputElement | null>, close: () => void
+}) {
+  const { agents, agent: chosen, turns, refusal } = chat
+  const [tab, setTab] = useState(first)
+  const [query, setQuery] = useState('')
+  const [withOld, setWithOld] = useState(false)
+  const [at, setAt] = useState(() => Math.max(0, modelRows(chat, first, '', false).rows.findIndex(({ isChosen }) => isChosen)))
+  /** The app refused the last choice. */
+  const [failed, setFailed] = useState(false)
+  /** The model that was just chosen, until the app shows it. Then the focus goes to its efforts. */
+  const wanted = useRef<ModelRow>(undefined)
+  const box = useRef<HTMLDivElement>(null), list = useRef<HTMLDivElement>(null)
+  const id = useId()
+
+  const searching = !!query.trim(), seen = agents.find(({ agent }) => agent === tab)!, away = !searching && !seen.ready
+  const { rows, hasOld } = modelRows(chat, tab, query, withOld)
+  const count = rows.length + Number(hasOld), active = Math.min(at, count - 1)
+  const current = agents.find(({ agent }) => agent === chosen), used = current?.ready ? modelInUse(current) : undefined
+  // The levels belong to the model in use, so they leave while another agent is in sight.
+  const efforts = searching || tab === chosen ? current?.models?.find(({ id }) => id === used?.id)?.efforts : undefined
+  const isOther = turns.length > 0 && !away && (searching ? !!rows[active] && rows[active].agent !== chosen : tab !== chosen)
+  const note = failed && refusal ? refusal
+    : isOther ? 'Trocar de agente começa uma conversa nova.'
+    : !away && !searching && !seen.models?.length ? `Os outros modelos aparecem aqui quando o ${agentNames[tab]} informa a lista.`
+    : efforts?.length ? 'Mais esforço pensa melhor, demora mais e gasta mais da sua cota.' : undefined
+
+  const part = (selector: string) => box.current?.querySelector<HTMLElement>(selector)
+  const toEfforts = () => part('[role="radio"][tabindex="0"]')
+  const enter = useCallback(() => search.current?.focus(), [search])
+  const kept = useKeptFocus(enter)
+  useLayoutEffect(() => {
+    const row = wanted.current
+    if (!row || row.agent !== chosen || row.id !== current?.model?.id) return
+    wanted.current = undefined
+    ;(toEfforts() ?? search.current)?.focus()
+  })
+  useLayoutEffect(() => { list.current?.children[active]?.scrollIntoView({ block: 'nearest' }) }, [active, query, withOld, tab])
+
+  function look(agent: ChatAgentKind) {
+    setTab(agent)
+    setQuery('')
+    setAt(Math.max(0, modelRows(chat, agent, '', withOld).rows.findIndex(({ isChosen }) => isChosen)))
+  }
+  async function choose(row: ModelRow) {
+    // The effort of the model in use stays as it is.
+    if (row.agent === chosen && row.id === current?.model?.id) return (toEfforts() ?? search.current)?.focus()
+    wanted.current = row
+    const { agent, id: model, name } = row
+    const done = await act({ kind: 'chooseModel', agent, model })
+    setFailed(!done)
+    if (!done) return void (wanted.current = undefined)
+    setTab(agent)
+    say('Modelo: ' + name)
+  }
+  async function level(effort: ChatEffort) {
+    setFailed(!await act({ kind: 'chooseModel', agent: chosen!, model: current!.model?.id, effort: effort === current!.effort ? undefined : effort }))
+  }
+  function use(i: number) {
+    if (i < rows.length) void choose(rows[i])
+    else if (hasOld) setWithOld(!withOld)
+  }
+
+  // Before anything else hears it, because the name of a button over it would take the key only for itself.
+  function onKeyDownCapture(event: KeyboardEvent) {
+    if (event.key !== 'Escape' || event.nativeEvent.isComposing) return
+    event.preventDefault()
+    event.stopPropagation()
+    close()
+  }
+  function onKeyDown(event: KeyboardEvent<HTMLDivElement>) {
+    // The Sala and the chat hear the keys of the whole window.
+    event.stopPropagation()
+    if (event.nativeEvent.isComposing) return
+    const { key } = event, target = event.target as HTMLElement
+    const step = { ArrowDown: 1, ArrowUp: -1 }[key]
+    const go = (next?: HTMLElement | null) => {
+      if (!next) return
+      event.preventDefault()
+      next.focus()
+    }
+    if (key === 'Tab') {
+      const stops = [...box.current!.querySelectorAll<HTMLElement>('button:not([tabindex="-1"]), input, [role="radio"][tabindex="0"]')]
+      return go(stops[(stops.indexOf(target) + (event.shiftKey ? -1 : 1) + stops.length) % stops.length])
+    }
+    if (target === search.current) {
+      if (step || key === 'Enter') event.preventDefault()
+      if (step && count) setAt((active + step + count) % count)
+      else if (key === 'Enter' && count) use(active)
+      else if (key === 'ArrowLeft' && !query) go(part('[aria-pressed][tabindex="0"]'))
+      else if (key === 'ArrowRight' && search.current.selectionStart === query.length) go(toEfforts())
+    } else if (target.role === 'radio') {
+      const all = [...target.parentElement!.children] as HTMLElement[], place = all.indexOf(target)
+      if (step) {
+        const next = (place + step + all.length) % all.length
+        go(all[next])
+        void level(efforts![next])
+      } else if (key === ' ' || key === 'Enter') {
+        event.preventDefault()
+        void level(efforts![place])
+      } else if (key === 'ArrowLeft') go(search.current)
+    } else if (target.ariaPressed !== null) {
+      if (step) {
+        const next = (agents.indexOf(seen) + step + agents.length) % agents.length
+        look(agents[next].agent)
+        go(target.parentElement!.querySelectorAll<HTMLElement>('button')[next])
+      } else if (key === 'ArrowRight') go(search.current)
+    }
+  }
+  /** What happens in here is not of the chat, which has its own rules for the focus. */
+  const alone = (then: (event: SyntheticEvent) => void) => (event: SyntheticEvent) => {
+    event.stopPropagation()
+    then(event)
+  }
+  const option = 'flex min-h-control cursor-pointer items-center gap-2 rounded-sm px-2 py-1 [&_svg]:size-4 [&_svg]:shrink-0 '
+  return <div ref={box} data-slot="chat-models" onKeyDownCapture={onKeyDownCapture} onKeyDown={onKeyDown}
+    onFocus={alone(kept.onFocus)} onClick={alone(kept.onClick)} onBlur={alone(kept.onBlur)}
+    className="flex h-[18lh] min-h-0 w-[66ch] max-w-full flex-col">
+    <div className={'grid min-h-0 flex-1 ' + (away ? 'grid-cols-[auto_minmax(0,1fr)]' : 'grid-cols-[auto_minmax(0,1fr)_20ch]')}>
+      <div role="toolbar" aria-label="IA" aria-orientation="vertical" className="flex flex-col gap-1 border-r border-border bg-background p-1">
+        {agents.map(({ agent, ready, problem }) => {
+          const name = agentNames[agent] + (ready ? '' : problem ? ', não está pronto' : ', verificando'), here = !searching && agent === tab
+          return <Tooltip key={agent} text={name}>
+            <button type="button" aria-label={name} aria-pressed={here} tabIndex={agent === tab ? 0 : -1} onClick={() => look(agent)}
+              className={'relative flex size-control cursor-pointer items-center justify-center rounded-sm hover:bg-secondary ' + (here ? 'bg-secondary' : '')}>
+              <span className={ready ? '' : 'opacity-60'}><AgentIcon agent={agent} /></span>
+              {!ready && <TriangleAlert className="absolute right-0 bottom-0 size-3 text-muted-foreground" />}
+            </button>
+          </Tooltip>
+        })}
+      </div>
+      <div className="flex min-h-0 flex-col">
+        <label className="flex items-center gap-2 border-b border-border px-3 text-muted-foreground [&_svg]:size-4 [&_svg]:shrink-0"><Search />
+          <input ref={search} role="combobox" aria-label="Buscar modelo" placeholder="Buscar modelo" autoComplete="off" spellCheck={false} value={query}
+            aria-expanded={!away} aria-controls={id} aria-autocomplete="list" aria-activedescendant={!away && count ? id + active : undefined}
+            onChange={({ target }) => {
+              setQuery(target.value)
+              setAt(0)
+            }} className="min-h-control w-full min-w-0 text-foreground outline-none placeholder:text-muted-foreground" /></label>
+        {away ? <div className="m-auto flex flex-col items-center gap-3 p-4">
+          {seen.problem ? <ChatLine icon={CircleX} look="text-destructive">{problemText(seen.problem)}</ChatLine>
+            : <ChatLine icon={LoaderCircle} look={spinning}>{`Verificando o ${agentNames[tab]}…`}</ChatLine>}
+          {seen.problem?.actions.includes('checkAgents') && <Button variant="outline" onClick={() => act({ kind: 'checkAgents' })}>Verificar de novo</Button>}
+        </div> : <div ref={list} id={id} role="listbox" aria-label="Modelos" className="min-h-0 flex-1 overflow-y-auto p-1">
+          {rows.map((row, i) => <div key={row.agent + row.id + row.name} id={id + i} role="option" aria-selected={row.isChosen}
+            // The search would lose the focus.
+            onMouseDown={event => event.preventDefault()} onMouseMove={() => setAt(i)} onClick={() => use(i)}
+            className={option + (i === active ? 'bg-secondary' : '')}>
+            <AgentIcon agent={row.agent} />
+            <span className="min-w-0 wrap-anywhere">{row.name}<span className="sr-only">, {agentNames[row.agent]}</span></span>
+            {row.isDefault && <span className="rounded-sm border border-input px-1 text-sm text-muted-foreground">Padrão</span>}
+            {row.isChosen && <Check className="ml-auto text-primary" />}
+          </div>)}
+          {hasOld && <div id={id + rows.length} role="option" aria-selected={false} onMouseDown={event => event.preventDefault()}
+            onMouseMove={() => setAt(rows.length)} onClick={() => use(rows.length)}
+            className={option + 'text-muted-foreground ' + (active === rows.length ? 'bg-secondary' : '')}>
+            {withOld ? <ChevronUp /> : <ChevronDown />}{withOld ? 'Mostrar menos' : 'Mostrar antigos'}</div>}
+          {!count && <p className="p-4 text-center text-muted-foreground">Nenhum modelo encontrado.</p>}
+        </div>}
+      </div>
+      {!away && <div className="min-h-0 overflow-y-auto border-l border-border bg-background p-1">{efforts && <>
+        <p id={id + 'effort'} className="px-2 py-1 text-sm text-muted-foreground">Esforço
+          <strong className="block font-semibold text-foreground wrap-anywhere">{used!.name}</strong></p>
+        {efforts.length ? <div role="radiogroup" aria-labelledby={id + 'effort'}>{efforts.map((effort, i) => {
+          const isOn = current!.effort === effort
+          return <Tooltip key={effort} text={isOn ? isAgain : undefined}>
+            <div role="radio" aria-checked={isOn} aria-describedby={isOn ? id + 'again' : undefined} tabIndex={isOn || !current!.effort && !i ? 0 : -1}
+              onClick={() => void level(effort)} className={option + 'hover:bg-secondary ' + (isOn ? 'bg-secondary' : '')}>
+              <Bars effort={effort} />{effortNames[effort]}{isOn && <Check className="ml-auto text-primary" />}</div>
+          </Tooltip>
+        })}</div> : <p className="px-2 py-1 text-sm text-muted-foreground">Este modelo não tem níveis.</p>}
+        <span hidden id={id + 'again'}>{isAgain}</span>
+      </>}</div>}
+    </div>
+    <p role="status" className={note ? 'border-t border-border px-3 py-2 text-sm text-muted-foreground' : 'sr-only'}>{note}</p>
+  </div>
+}
