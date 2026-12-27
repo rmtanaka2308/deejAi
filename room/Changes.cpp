@@ -4,6 +4,7 @@
 #include "Timeline.h"
 
 #include <algorithm>
+#include <ranges>
 #include <string>
 #include <variant>
 
@@ -59,7 +60,7 @@ const Changes::Change *Changes::find(const mix::MixSong &from, const mix::MixSon
     if (wish && std::holds_alternative<std::string>(result))
         return automatic();
     const auto &built = std::get<mix::BuiltTransition>(result);
-    Change change{built.outgoing, built.incoming, 0, 0, built.type, built.lengthBeats, built.onBeat, 0};
+    Change change{built.outgoing, built.incoming, 0, 0, built.type, built.lengthBeats, built.onBeat, 0, built.seconds};
     const auto sampleOf = [&](double beat) { return static_cast<std::int64_t>(startSample(beat, sampleRate, bpm)); };
     change.entry = sampleOf(change.to.clip.startBeat);
     change.start = std::min(change.entry, sampleOf(mix::fallStart(change.from).value_or(change.to.clip.startBeat)));
@@ -70,6 +71,19 @@ const Changes::Change *Changes::find(const mix::MixSong &from, const mix::MixSon
     const auto songBpm = outgoing->beats.bpm > 0 ? outgoing->beats.bpm : Tempo{}.bpm;
     change.beatSamples = 60.0 * sampleRate / (songBpm * from.clip.speed);
     return &answer.change.emplace(std::move(change));
+}
+
+std::optional<int> Changes::secondsOf(const Transition &record) const
+{
+    const auto answers = answers_.find({record.fromClipId, record.toClipId});
+    if (answers == answers_.end())
+        return {};
+    // The latest answer is the last one.
+    for (const auto &answer : answers->second | std::views::reverse)
+        if (answer.change && answer.change->type == record.type &&
+            quantizeDouble(answer.change->lengthBeats) == quantizeDouble(record.lengthBeats))
+            return answer.change->seconds;
+    return {};
 }
 
 void Changes::forgetAllBut(const Timeline &timeline)

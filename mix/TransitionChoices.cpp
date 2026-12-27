@@ -12,6 +12,9 @@ namespace deejai::mix
 {
 namespace
 {
+// The number of beats goes through JSON on its way to the screen and back.
+constexpr double kSameBeats = 0.001;
+
 std::string songToBlame(const Refusal &refusal)
 {
     return refusal.song == Song::Incoming ? "a próxima música" : "a música atual";
@@ -157,6 +160,19 @@ std::optional<Song> settle(TransitionChoice &choice, double wanted, double early
     return brief;
 }
 } // namespace
+
+const Duration *findDuration(const TransitionChoice &choice, double beats)
+{
+    const auto found = std::ranges::find_if(
+        choice.durations, [&](const Duration &each) { return std::abs(each.beats - beats) < kSameBeats; });
+    return found == choice.durations.end() ? nullptr : &*found;
+}
+
+std::optional<double> fallOf(const Duration &duration, double outgoingSpeed)
+{
+    const auto passage = passageOf(duration.plan, outgoingSpeed);
+    return passage ? std::optional(passage->fall) : std::nullopt;
+}
 
 TransitionChoices transitionChoices(const SongToMix &outgoing, const SongToMix &incoming, double projectBpm,
                                     const std::optional<std::int64_t> &from)

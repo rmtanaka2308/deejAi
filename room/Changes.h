@@ -32,6 +32,8 @@ class Changes
         bool onBeat = false;
         // Of `from`, as it is heard.
         double beatSamples = 0;
+        // The whole passage, rounded, for the screen.
+        int seconds = 0;
     };
 
     explicit Changes(Rhythm rhythm) : rhythm_(std::move(rhythm))
@@ -70,6 +72,9 @@ class Changes
     const Change *find(const mix::MixSong &from, const mix::MixSong &to, int sampleRate, double bpm,
                        const std::optional<std::int64_t> &leaves = {},
                        const std::optional<mix::TransitionWish> &wish = {});
+    // How long mix/ said that this change between two clips takes. Absent when it built none like it, as in a mix that
+    // was opened again.
+    std::optional<int> secondsOf(const Transition &record) const;
     // The answers keep the analyses of their songs. When an undo brings a song back, it asks again.
     void forgetAllBut(const Timeline &timeline);
 
