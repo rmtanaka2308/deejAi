@@ -144,6 +144,25 @@ Se o projeto muda de pasta, ao salvar em outro lugar, a medida que espera já l�
 
 Se a medida falha, a música toca igual e não há aviso na tela. Ela só é tentada de novo quando o projeto abre outra vez. As medidas do projeto aberto ficam na memória.
 
+## Stems: contrato, cache e trabalho (`StemSeparator.h`, `StemCache.h`, `ProjectStems.h`)
+
+Separa uma música do projeto em voz, bateria, baixo e outros (RF-21). O separador de verdade fica atrás de `StemSeparator`, que não diz qual é o modelo nem onde ele roda. Ainda não está ligado ao app.
+
+**Cache.** `prepareStems` guarda cada música em `stems/<SHA-256 do WAV>/`, com `vocals.flac`, `drums.flac`, `bass.flac`, `other.flac` (16 bits) e `manifest.json`. Tudo é feito em uma pasta temporária, que muda de nome quando está pronta. Cancelar, falhar ou fechar o app apaga a pasta temporária, e o que sobrar de uma queda sai no próximo pedido.
+
+- O manifesto traz a música, o modelo com a versão, as regras, o formato do áudio e o tamanho e a soma de cada arquivo. Qualquer diferença do esperado refaz a música. O que estava lá só sai quando há algo para pôr no lugar.
+- **Ao mudar algo aqui que altera o som, suba `kRules`**, em `StemCache.cpp`. O que muda no separador sobe a versão dele.
+- Se a pasta antiga estiver em uso ou presa por outro programa, a nova ganha um número no fim do nome.
+- Em uso, limite e último uso seguem as regras do [cache de velocidade](#cache-das-músicas-em-outra-velocidade-stretchcacheh), com a mesma implementação (`CacheFiles.h`).
+
+**Taxa e alinhamento.** O separador só vê a taxa que ele declara. O cache converte a música antes e os stems depois, com o `decodeToWav`, e confere taxa, canais e tamanho do que recebeu. Um stem com tamanho errado ou com amostra que não é número falha, em vez de ser completado.
+
+**Volume (`gainDb`).** Um stem pode passar do máximo de 16 bits mesmo quando a música não passa. Aí os quatro baixam juntos e `gainDb` diz quanto. Quem tocar precisa devolver esse volume.
+
+**Espaço.** O disco precisa ter lugar para cinco cópias da música sem compressão, cerca de 460 MB em 4 minutos estéreo a 48 kHz. Isso é conferido antes de separar.
+
+**Trabalho.** `ProjectStems` cuida de um projeto aberto. Pedir de novo uma música que já está a caminho devolve o mesmo trabalho. Eles são `lengthy` no `JobManager`: um por vez, em uma thread de prioridade baixa só deles. O que ficou pronto é segurado enquanto o projeto está aberto, então o limite de 5 GB só vale de fato na primeira separação depois de reabrir.
+
 ## Decisões técnicas
 
 ### Segurança para arquivos não confiáveis

@@ -69,6 +69,18 @@ struct StretchJobResult
     bool operator==(const StretchJobResult &) const = default;
 };
 
+// Splits a song of the project in voice, drums, bass and the rest. Takes minutes.
+struct StemJob
+{
+    Id mediaId;
+};
+
+struct StemJobResult
+{
+    Id mediaId;
+    bool operator==(const StemJobResult &) const = default;
+};
+
 // The app starts these by itself, and nobody can ask for one.
 struct MeasureJobResult
 {
@@ -76,8 +88,9 @@ struct MeasureJobResult
     bool operator==(const MeasureJobResult &) const = default;
 };
 
-using JobRequest = std::variant<SelfTestJob, ImportJob, AnalyzeJob, StretchJob>;
-using JobResult = std::variant<SelfTestResult, ImportResult, AnalyzeJobResult, StretchJobResult, MeasureJobResult>;
+using JobRequest = std::variant<SelfTestJob, ImportJob, AnalyzeJob, StretchJob, StemJob>;
+using JobResult =
+    std::variant<SelfTestResult, ImportResult, AnalyzeJobResult, StretchJobResult, MeasureJobResult, StemJobResult>;
 
 enum class JobKind
 {
@@ -86,6 +99,7 @@ enum class JobKind
     AnalyzeMedia,
     StretchMedia,
     MeasureMedia,
+    SeparateStems,
 };
 
 enum class JobState
@@ -181,13 +195,16 @@ struct JobDefinition
     // cancellation request is still a success. An exception becomes InternalError.
     std::function<JobOutcome(JobContext &)> run;
     // Background jobs run on low-priority threads of their own, so that however heavy, they never hold the other jobs
-    // back. There are two of these threads, one for the urgent jobs and one for the rest, and each runs one at a time.
+    // back. There are three of these threads, one for the urgent jobs, one for the lengthy ones and one for the
+    // rest, and each runs one at a time.
     bool background = false;
     // Started by the app itself. Waits behind the jobs that someone asked for, and what it changes in the project is
     // never an undo step of its own.
     bool automatic = false;
     // For a background job that the music is about to need, so that it never waits for an analysis.
     bool urgent = false;
+    // For a job that takes minutes, so that nothing else waits for it. It runs in the background too.
+    bool lengthy = false;
     // Set it when the id must be known before the job starts. Generated when empty.
     Id id{};
     std::optional<JobSubject> subject{};

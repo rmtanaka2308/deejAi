@@ -1,0 +1,722 @@
+#include "CacheFiles.h"
+#include "CacheText.h"
+#include "FlacWriter.h"
+#include "MediaInternal.h"
+#include "PlatformFile.h"
+#include "ProjectModel.h"
+#include "Sha256.h"
+#include "StemCacheInternal.h"
+#include "TimeStretchInternal.h"
+#include "WavReader.h"
+#include "WavWriter.h"
+
+#include <algorithm>
+#include <chrono>
+#include <cmath>
+#include <exception>
+#include <mutex>
+#include <regex>
+#include <span>
+#include <system_error>
+#include <thread>
+#include <utility>
+#include <vector>
+
+namespace deejai::media
+{
+namespace
+{
+namespace fs = std::filesystem;
+using Code = StemErrorCode;
+using detail::Pin;
+using detail::pins;
+
+// Raise it when a change here changes the files: the conversion of the rate, the volume or the rounding.
+constexpr std::string_view kRules = "1";
+constexpr int kFormatVersion = 1;
+constexpr std::uint64_t kMaxManifestBytes = 64 * 1024;
+constexpr std::size_t kBlockFrames = 16 * 1024;
+constexpr auto kManifestName = "manifest.json";
+// The largest sample of 16 bits.
+constexpr double kLoudest = 32767.0 / 32768;
+
+// How far the work is when each part ends. Separating takes nearly all of the time.
+constexpr double kCheckedSong = 0.02, kCheckedCache = 0.03, kConverted = 0.05, kSeparated = 0.9, kSaved = 0.98;
+
+struct Cancelled
+{
+};
+
+struct Failure
+{
+    Code code;
+    std::string message;
+};
+
+class Control
+{
+  public:
+    explicit Control(const StemCacheOptions &options) : options_(options)
+    {
+    }
+
+    bool cancelled() const
+    {
+        return options_.isCancelled && options_.isCancelled();
+    }
+
+    void poll() const
+    {
+        if (cancelled())
+            throw Cancelled{};
+    }
+
+    // The separator may report from a thread of its own.
+    void report(double from, double to, double fraction)
+    {
+        if (!std::isfinite(fraction))
+            return;
+        const std::lock_guard lock(mutex_);
+        progress_ = std::max(progress_, std::lerp(from, to, std::clamp(fraction, 0.0, 1.0)));
+        if (options_.onProgress)
+            options_.onProgress(progress_);
+    }
+
+  private:
+    const StemCacheOptions &options_;
+    std::mutex mutex_;
+    double progress_ = 0;
+};
+
+template <class Hash>
+std::optional<std::string> hashFile(const fs::path &path, Control &control, double from, double to,
+                                    std::string &message)
+{
+    return detail::hashFile<Hash>(
+        path,
+        [&](double fraction) {
+            control.report(from, to, fraction);
+            control.poll();
+        },
+        message);
+}
+
+struct StemFile
+{
+    std::string name;
+    std::uint64_t bytes = 0;
+    std::string checksum;
+};
+
+// Everything that has to be as expected for the stems of a folder to be used.
+struct Manifest
+{
+    int format = kFormatVersion;
+    std::string song;
+    std::string model;
+    std::string modelVersion;
+    std::string rules{kRules};
+    int sampleRate = 0;
+    int channels = 0;
+    std::int64_t frames = 0;
+    double gainDb = 0;
+    std::vector<StemFile> stems;
+};
+
+template <class File, class Content> void describe(File &file, Content &manifest)
+{
+    file.text("{\n  \"formatVersion\": ");
+    file.number(manifest.format);
+    file.text(",\n  \"songSha256\": \"");
+    file.text(manifest.song);
+    file.text("\",\n  \"model\": \"");
+    file.text(manifest.model);
+    file.text("\",\n  \"modelVersion\": \"");
+    file.text(manifest.modelVersion);
+    file.text("\",\n  \"rules\": \"");
+    file.text(manifest.rules);
+    file.text("\",\n  \"sampleRate\": ");
+    file.number(manifest.sampleRate);
+    file.text(",\n  \"channels\": ");
+    file.number(manifest.channels);
+    file.text(",\n  \"durationSamples\": ");
+    file.number(manifest.frames);
+    file.text(",\n  \"gainDb\": ");
+    file.number(manifest.gainDb);
+    file.text(",\n  \"stems\": ");
+    file.list(manifest.stems, [&](auto &stem) {
+        file.text("{\"name\": \"");
+        file.text(stem.name);
+        file.text("\", \"bytes\": ");
+        file.number(stem.bytes);
+        file.text(", \"checksum\": \"");
+        file.text(stem.checksum);
+        file.text("\"}");
+    });
+}
+
+std::string encode(const Manifest &manifest)
+{
+    detail::CacheTextWriter file;
+    describe(file, manifest);
+    detail::Sha256 checksum;
+    checksum.update(file.out.data(), file.out.size());
+    file.text(",\n  \"checksum\": \"" + checksum.hexDigest() + "\"\n}\n");
+    return std::move(file.out);
+}
+
+// Empty unless it is exactly what encode() writes, for this song, model and rules.
+std::optional<Manifest> readManifest(const fs::path &path, const Manifest &expected)
+{
+    const auto text = detail::readSmallFile(path, kMaxManifestBytes);
+    if (!text)
+        return {};
+    detail::CacheTextReader file{*text};
+    Manifest found;
+    describe(file, found);
+    if (!file.ok || found.stems.size() != kStemCount || !std::isfinite(found.gainDb) || found.gainDb > 0)
+        return {};
+    auto wanted = expected;
+    wanted.gainDb = found.gainDb;
+    wanted.stems = found.stems;
+    for (std::size_t i = 0; i < kStemCount; ++i)
+        wanted.stems[i].name = kStemNames[i];
+    return encode(wanted) == *text ? std::optional(std::move(found)) : std::nullopt;
+}
+
+fs::path stemFile(const fs::path &folder, std::size_t stem, const char *extension)
+{
+    return folder / (std::string(kStemNames[stem]) + extension);
+}
+
+// A folder whose name says that it is half made. Whoever finds it when nobody is working deletes it.
+fs::path temporaryFolder(const fs::path &folder)
+{
+    auto id = generateId();
+    std::erase(id, '-');
+    return folder / (".deejai-media-" + id + ".tmp");
+}
+
+// On Windows an antivirus may hold a new file for a moment.
+template <class Action> std::error_code retry(Action action)
+{
+    std::error_code error;
+    for (int attempt = 0; attempt < 5; ++attempt)
+    {
+        if (attempt > 0)
+            std::this_thread::sleep_for(std::chrono::milliseconds(10 << attempt));
+        error.clear();
+        action(error);
+        if (!error)
+            break;
+    }
+    return error;
+}
+
+// Deletes itself on every way out, unless it was renamed.
+class WorkFolder
+{
+  public:
+    explicit WorkFolder(const fs::path &parent) : path(temporaryFolder(parent))
+    {
+        std::error_code error;
+        fs::create_directories(path / "work", error);
+        if (error)
+            throw Failure{Code::WriteFailed, error.message()};
+    }
+    ~WorkFolder()
+    {
+        retry([this](std::error_code &error) { fs::remove_all(path, error); });
+    }
+    WorkFolder(const WorkFolder &) = delete;
+    WorkFolder &operator=(const WorkFolder &) = delete;
+
+    const fs::path path;
+};
+
+// <SHA-256 of the WAV>. The number at the end is only used when an old folder cannot be deleted and holds the name.
+struct Entry
+{
+    fs::path path;
+    std::string song;
+};
+
+std::vector<Entry> entriesIn(const fs::path &folder)
+{
+    static const std::regex pattern("([0-9a-f]{64})(-[0-9]+)?");
+    std::vector<Entry> entries;
+    detail::forEachName(folder, [&](const fs::path &path, const std::string &name) {
+        std::smatch parts;
+        std::error_code error;
+        if (std::regex_match(name, parts, pattern) &&
+            fs::symlink_status(path, error).type() == fs::file_type::directory)
+            entries.push_back({path, parts[1]});
+    });
+    return entries;
+}
+
+// It leaves its name at once, so nobody ever finds half of a song. False when some program has a file of it open.
+bool removeSong(const fs::path &folder)
+{
+    const auto gone = temporaryFolder(folder.parent_path());
+    std::error_code error;
+    fs::rename(folder, gone, error);
+    if (error)
+        return false;
+    fs::remove_all(gone, error); // What is left goes with the leftovers of the next time.
+    return true;
+}
+
+void removeLeftovers(const fs::path &folder)
+{
+    std::vector<fs::path> leftovers;
+    detail::forEachName(folder, [&](const fs::path &path, const std::string &name) {
+        std::error_code error;
+        if (detail::isTemporaryName(name) && fs::symlink_status(path, error).type() == fs::file_type::directory)
+            leftovers.push_back(path);
+    });
+    std::error_code ignored;
+    for (const auto &path : leftovers)
+        fs::remove_all(path, ignored);
+}
+
+std::uint64_t trim(const fs::path &folder, std::uint64_t limit)
+{
+    const std::lock_guard lock(pins().mutex);
+    std::vector<detail::CacheItem> items;
+    for (const auto &entry : entriesIn(folder))
+    {
+        detail::CacheItem item{entry.path / kManifestName, {}};
+        // Without a manifest it looks the oldest, and leaves first.
+        if (const auto use = detail::inspectFileUse(item.path))
+            item.use.lastUse = use->lastUse;
+        detail::forEachName(entry.path, [&](const fs::path &path, const std::string &) {
+            if (const auto use = detail::inspectFileUse(path))
+                item.use.size += use->size;
+        });
+        items.push_back(std::move(item));
+    }
+    return detail::trimCache(std::move(items), limit,
+                             [](const fs::path &manifest) { return removeSong(manifest.parent_path()); });
+}
+
+bool canBeWritten(const std::string &name)
+{
+    return !name.empty() &&
+           std::ranges::all_of(name, [](char c) { return c >= ' ' && c <= '~' && c != '"' && c != '\\'; });
+}
+
+class Preparation
+{
+  public:
+    Preparation(const StemCacheOptions &options, const detail::StemCacheHooks &hooks)
+        : options_(options), control_(options), freeBytes_(hooks.freeBytes), writeBudget_(hooks.failWriteAfterBytes)
+    {
+    }
+
+    StemCacheResult run()
+    {
+        if (options_.sourcePath.empty() || options_.cacheDirectory.empty() || !options_.separator)
+            throw Failure{Code::InvalidArgument, "Source, cache and separator are required"};
+        const auto identity = options_.separator->identity();
+        if (!canBeWritten(identity.model) || !canBeWritten(identity.version) || identity.sampleRate < kMinSampleRate ||
+            identity.sampleRate > kMaxSampleRate)
+            throw Failure{Code::InvalidArgument, "The separator does not say which one it is"};
+        modelRate_ = identity.sampleRate;
+        manifest_.model = identity.model;
+        manifest_.modelVersion = identity.version;
+        control_.poll();
+
+        const auto folder = detail::toNativeLongPath(options_.cacheDirectory);
+        std::error_code error; // Without a folder, writing in it fails below and says why.
+        fs::create_directories(folder, error);
+        folder_ = detail::toNativeLongPath(fs::weakly_canonical(folder, error));
+        if (error)
+            folder_ = folder;
+        const auto presence = [&] {
+            const std::lock_guard lock(pins().mutex);
+            return detail::FolderPresence(folder_, [&] { removeLeftovers(folder_); });
+        }();
+
+        readSong();
+        StemCacheResult result{StemStatus::Ok, find(), {}, true, 0};
+        if (!result.stems)
+        {
+            result.reused = false;
+            result.stems = make();
+        }
+        result.cacheBytes = trim(folder_, options_.maxCacheBytes);
+        control_.report(0, 1, 1);
+        return result;
+    }
+
+  private:
+    void readSong()
+    {
+        std::string message;
+        detail::WavReader reader;
+        if (reader.open(options_.sourcePath, 1, message) != detail::WavOpenStatus::Ok)
+            throw Failure{Code::SourceUnreadable, message};
+        if (reader.frames() == 0 || reader.sampleRate() < kMinSampleRate || reader.sampleRate() > kMaxSampleRate)
+            throw Failure{Code::SourceUnreadable, "The song has no sound"};
+        const auto hash = hashFile<detail::Sha256>(options_.sourcePath, control_, 0, kCheckedSong, message);
+        if (!hash)
+            throw Failure{Code::SourceUnreadable, message};
+        manifest_.song = *hash;
+        manifest_.sampleRate = reader.sampleRate();
+        manifest_.channels = reader.channels();
+        manifest_.frames = reader.frames();
+    }
+
+    // The pointer given to the caller keeps the pin alive.
+    std::shared_ptr<const CachedStems> give(std::shared_ptr<const Pin> pin, double gainDb) const
+    {
+        struct Held
+        {
+            std::shared_ptr<const Pin> pin;
+            CachedStems stems;
+        };
+        const auto folder = options_.cacheDirectory / pin->path.parent_path().filename();
+        CachedStems stems{{}, manifest_.sampleRate, manifest_.channels, manifest_.frames, gainDb};
+        for (std::size_t i = 0; i < kStemCount; ++i)
+            stems.files[i] = stemFile(folder, i, ".flac");
+        const auto held = std::make_shared<const Held>(Held{std::move(pin), std::move(stems)});
+        return {held, &held->stems};
+    }
+
+    bool isWhole(const fs::path &folder, const Manifest &manifest)
+    {
+        for (std::size_t i = 0; i < kStemCount; ++i)
+        {
+            const auto path = stemFile(folder, i, ".flac");
+            const auto use = detail::inspectFileUse(path);
+            std::string message;
+            if (!use || use->size != manifest.stems[i].bytes ||
+                hashFile<detail::ContentHash>(path, control_, kCheckedSong, kCheckedCache, message) !=
+                    manifest.stems[i].checksum)
+                return false;
+        }
+        return true;
+    }
+
+    // Reads each candidate whole. The bad ones stay until there is something to put in their place.
+    std::shared_ptr<const CachedStems> find()
+    {
+        for (const auto &entry : entriesIn(folder_))
+        {
+            if (entry.song != manifest_.song)
+                continue;
+            std::shared_ptr<const Pin> pin;
+            {
+                // From here on nobody deletes it. If someone just has, it cannot be read below.
+                const std::lock_guard lock(pins().mutex);
+                pin = pins().pin(entry.path / kManifestName);
+            }
+            if (const auto manifest = readManifest(pin->path, manifest_); manifest && isWhole(entry.path, *manifest))
+                return give(std::move(pin), manifest->gainDb);
+        }
+        return nullptr;
+    }
+
+    std::shared_ptr<const CachedStems> make()
+    {
+        requireSpace();
+        const WorkFolder folder(folder_);
+        const auto work = folder.path / "work";
+        const auto input = prepareInput(work);
+        const auto expected = separate(work, input, folder.path.filename());
+        std::error_code ignored;
+        fs::remove(input, ignored);
+
+        double peak = 0;
+        for (std::size_t i = 0; i < kStemCount; ++i)
+            peak = std::max(peak, bringBack(work, i, expected));
+        auto manifest = manifest_;
+        if (peak > kLoudest)
+            manifest.gainDb = 20 * std::log10(kLoudest / peak);
+        for (std::size_t i = 0; i < kStemCount; ++i)
+            manifest.stems.push_back(save(folder.path, work, i, std::pow(10, manifest.gainDb / 20)));
+        writeManifest(folder.path, manifest);
+
+        // The stems have to be the ones of the song that gives the name.
+        std::string message;
+        if (hashFile<detail::Sha256>(options_.sourcePath, control_, kSaved, 0.99, message) != manifest_.song)
+            throw Failure{Code::SourceChanged, "Another program changed the song while it was being separated"};
+        // Nothing of the separator is published, not even a temporary file that it forgot.
+        if (const auto error = retry([&](std::error_code &e) { fs::remove_all(work, e); }))
+            throw Failure{Code::WriteFailed, error.message()};
+        // Another call may have finished the same song first.
+        if (auto stems = find())
+            return stems;
+        control_.poll();
+        return publish(folder.path, manifest.gainDb);
+    }
+
+    // At most, the song and four stems are there at the same time without compression, each one at the larger rate.
+    // Minutes of work should not end in a disk that was full from the start.
+    void requireSpace() const
+    {
+        std::error_code error;
+        const auto free = freeBytes_ ? *freeBytes_ : fs::space(folder_, error).available;
+        const auto song = static_cast<double>(manifest_.frames) * manifest_.channels * sizeof(float) *
+                          std::max(1.0, static_cast<double>(modelRate_) / manifest_.sampleRate);
+        if (!error && static_cast<double>(free) < (kStemCount + 1) * song)
+            throw Failure{Code::WriteFailed, "There is not enough space on the disk"};
+    }
+
+    void spend(const fs::path &file)
+    {
+        std::error_code error;
+        if (writeBudget_)
+            *writeBudget_ -= std::min<std::uint64_t>(*writeBudget_, fs::file_size(file, error));
+    }
+
+    // Like the time stretch and the analysis, the separator hears silence where a sample of the song is damaged.
+    fs::path prepareInput(const fs::path &work)
+    {
+        std::string message;
+        detail::WavReader reader;
+        if (reader.open(options_.sourcePath, kBlockFrames, message) != detail::WavOpenStatus::Ok)
+            throw Failure{Code::SourceUnreadable, message};
+        if (reader.sampleRate() != manifest_.sampleRate || reader.channels() != manifest_.channels ||
+            reader.frames() != manifest_.frames)
+            throw Failure{Code::SourceChanged, "Another program changed the song"};
+        const auto song = work / "song.wav";
+        detail::WavWriter writer;
+        if (!writer.open(song, reader.sampleRate(), reader.channels(), detail::kRf64ThresholdBytes, writeBudget_,
+                         message))
+            throw Failure{Code::WriteFailed, message};
+        std::span<const float> block;
+        do
+        {
+            control_.poll();
+            if (!reader.nextBlock(block, message))
+                throw Failure{Code::SourceUnreadable, message};
+            if (!writer.writeInterleavedFrames(block.data(), block.size() / static_cast<std::size_t>(reader.channels()),
+                                               message))
+                throw Failure{Code::WriteFailed, message};
+        } while (!block.empty());
+        bool rf64 = false;
+        if (!writer.finalize(rf64, message) || writer.publishNoOverwrite(song, message) != detail::PublishStatus::Ok)
+            throw Failure{Code::WriteFailed, message};
+        spend(song);
+        if (modelRate_ == manifest_.sampleRate)
+            return song;
+        const auto input = work / "input.wav";
+        convert(song, input, modelRate_, kCheckedCache, kConverted);
+        return input;
+    }
+
+    // Both ways go through the converter of the import, which keeps the start of the sound in its place.
+    void convert(const fs::path &from, const fs::path &to, int rate, double start, double end)
+    {
+        DecodeOptions options;
+        options.sourcePath = from;
+        options.outputPath = to;
+        options.targetSampleRate = rate;
+        options.onProgress = [&](double fraction) { control_.report(start, end, fraction); };
+        options.isCancelled = [&] { return control_.cancelled(); };
+        detail::DecodeHooks hooks;
+        hooks.failWriteAfterBytes = writeBudget_;
+        const auto result = detail::decodeToWavWithHooks(options, hooks);
+        if (result.cancelled())
+            throw Cancelled{};
+        if (!result.ok())
+            throw Failure{result.error->code == DecodeErrorCode::WriteFailed ? Code::WriteFailed : Code::InternalError,
+                          result.error->message};
+        spend(to);
+        std::error_code ignored;
+        fs::remove(from, ignored);
+    }
+
+    // Returns how many frames each stem has.
+    std::int64_t separate(const fs::path &work, const fs::path &input, const fs::path &folderName)
+    {
+        std::string message;
+        detail::WavReader reader;
+        if (reader.open(input, 1, message) != detail::WavOpenStatus::Ok)
+            throw Failure{Code::InternalError, message};
+        // Other programs may not know the long form of the paths of Windows.
+        const auto given = options_.cacheDirectory / folderName / work.filename();
+        SeparationRequest request;
+        request.input = given / input.filename();
+        for (std::size_t i = 0; i < kStemCount; ++i)
+            request.outputs[i] = stemFile(given, i, ".wav");
+        request.onProgress = [&](double fraction) { control_.report(kConverted, kSeparated, fraction); };
+        request.isCancelled = [&] { return control_.cancelled(); };
+
+        SeparationResult result;
+        try
+        {
+            result = options_.separator->separate(request);
+        }
+        catch (const std::exception &error)
+        {
+            throw Failure{Code::SeparatorFailed, error.what()};
+        }
+        control_.poll();
+        if (result.status == SeparationStatus::Cancelled)
+            throw Failure{Code::SeparatorFailed, "The separator stopped without being asked to"};
+        if (result.status == SeparationStatus::Error)
+        {
+            const auto error = result.error.value_or(SeparationError{});
+            throw Failure{error.code == SeparationErrorCode::Unavailable   ? Code::SeparatorUnavailable
+                          : error.code == SeparationErrorCode::WriteFailed ? Code::WriteFailed
+                                                                           : Code::SeparatorFailed,
+                          error.message};
+        }
+        return reader.frames();
+    }
+
+    // Checks what the separator wrote and leaves it at the rate of the song. Returns its loudest sample.
+    double bringBack(const fs::path &work, std::size_t stem, std::int64_t expectedFrames)
+    {
+        const auto path = stemFile(work, stem, ".wav");
+        const auto peak = measure(path, modelRate_, expectedFrames, 0);
+        if (modelRate_ == manifest_.sampleRate)
+            return peak;
+        const auto back = stemFile(work, stem, "-back.wav");
+        const auto step = (kSaved - kSeparated) / 2 / kStemCount;
+        const auto start = kSeparated + step * static_cast<double>(stem);
+        convert(path, back, manifest_.sampleRate, start, start + step);
+        if (const auto error = retry([&](std::error_code &e) { fs::rename(back, path, e); }))
+            throw Failure{Code::WriteFailed, error.message()};
+        // The length goes through two roundings, each of less than a sample of its own rate.
+        return measure(path, manifest_.sampleRate, manifest_.frames, manifest_.sampleRate / modelRate_ + 2);
+    }
+
+    double measure(const fs::path &path, int rate, std::int64_t frames, std::int64_t margin)
+    {
+        std::string message;
+        detail::WavReader reader;
+        if (reader.open(path, kBlockFrames, message) != detail::WavOpenStatus::Ok)
+            throw Failure{Code::SeparatorFailed, message};
+        if (reader.sampleRate() != rate || reader.channels() != manifest_.channels ||
+            std::abs(reader.frames() - frames) > margin)
+            throw Failure{Code::SeparatorFailed, "A stem does not have the length, rate or channels of the song"};
+        double peak = 0;
+        std::span<const float> block;
+        do
+        {
+            control_.poll();
+            if (!reader.nextBlock(block, message))
+                throw Failure{Code::SeparatorFailed, message};
+            for (const auto sample : block)
+                peak = std::max(peak, std::abs(static_cast<double>(sample)));
+        } while (!block.empty());
+        if (reader.damaged())
+            throw Failure{Code::SeparatorFailed, "A stem has samples that are not sound"};
+        return peak;
+    }
+
+    StemFile save(const fs::path &folder, const fs::path &work, std::size_t stem, double gain)
+    {
+        std::string message;
+        const auto source = stemFile(work, stem, ".wav"), target = stemFile(folder, stem, ".flac");
+        detail::WavReader reader;
+        if (reader.open(source, kBlockFrames, message) != detail::WavOpenStatus::Ok)
+            throw Failure{Code::InternalError, message};
+        const auto step = (kSaved - kSeparated) / 2 / kStemCount;
+        const auto start = (kSeparated + kSaved) / 2 + step * static_cast<double>(stem);
+        detail::FlacWriter writer;
+        if (!writer.open(target, manifest_.sampleRate, manifest_.channels, writeBudget_, message))
+            throw Failure{Code::WriteFailed, message};
+        std::vector<float> block(kBlockFrames * static_cast<std::size_t>(manifest_.channels));
+        for (std::int64_t done = 0; done < manifest_.frames;)
+        {
+            control_.report(start, start + step, static_cast<double>(done) / static_cast<double>(manifest_.frames));
+            control_.poll();
+            const auto count = std::min<std::int64_t>(kBlockFrames, manifest_.frames - done);
+            // Gives silence past the end, if the rounding of the rates left the stem short.
+            if (!reader.readInterleaved(block.data(), static_cast<std::size_t>(count), message))
+                throw Failure{Code::InternalError, message};
+            if (!writer.write(std::span(block).first(static_cast<std::size_t>(count * manifest_.channels)), gain,
+                              message))
+                throw Failure{Code::WriteFailed, message};
+            done += count;
+        }
+        if (!writer.publish(target, message))
+            throw Failure{Code::WriteFailed, message};
+        spend(target);
+
+        // Read back from the disk, so what is checked later is what was really written.
+        const auto checksum = hashFile<detail::ContentHash>(target, control_, start, start + step, message);
+        const auto use = detail::inspectFileUse(target);
+        if (!checksum || !use)
+            throw Failure{Code::WriteFailed, message};
+        reader = detail::WavReader{}; // Closes the file, or Windows would not delete it.
+        std::error_code ignored;
+        fs::remove(source, ignored);
+        return {std::string(kStemNames[stem]), use->size, *checksum};
+    }
+
+    void writeManifest(const fs::path &folder, const Manifest &manifest) const
+    {
+        const auto text = encode(manifest);
+        std::string message;
+        detail::AtomicTempFile file(detail::Durability::Rebuildable);
+        if (!file.createForTarget(folder / kManifestName, writeBudget_, message) ||
+            !file.writeAll(text.data(), text.size(), message) || !file.flushAndClose(message) ||
+            file.publishNoOverwrite(folder / kManifestName, message) != detail::PublishStatus::Ok)
+            throw Failure{Code::WriteFailed, message};
+    }
+
+    std::shared_ptr<const CachedStems> publish(const fs::path &folder, double gainDb)
+    {
+        const std::lock_guard lock(pins().mutex);
+        // Damaged, or from another model.
+        for (const auto &entry : entriesIn(folder_))
+            if (entry.song == manifest_.song && !pins().contains(entry.path / kManifestName))
+                removeSong(entry.path);
+        std::string message;
+        auto target = folder_ / manifest_.song;
+        for (int i = 2; detail::inspectPathNoFollow(target, message) == detail::PathStatus::Exists; ++i)
+            target = folder_ / (manifest_.song + "-" + std::to_string(i));
+        if (const auto error = retry([&](std::error_code &e) { fs::rename(folder, target, e); }))
+            throw Failure{Code::WriteFailed, error.message()};
+        return give(pins().pin(target / kManifestName), gainDb);
+    }
+
+    const StemCacheOptions &options_;
+    Control control_;
+    const std::optional<std::uint64_t> freeBytes_;
+    std::optional<std::uint64_t> writeBudget_;
+    int modelRate_ = 0;
+    fs::path folder_; // canonical
+    // What is known before the separation. The volume and the files come after it.
+    Manifest manifest_;
+};
+} // namespace
+
+StemCacheResult prepareStems(const StemCacheOptions &options)
+{
+    return detail::prepareStemsWithHooks(options, {});
+}
+
+StemCacheResult detail::prepareStemsWithHooks(const StemCacheOptions &options, const StemCacheHooks &hooks)
+{
+    const auto failed = [](Code code, std::string message) {
+        return StemCacheResult{StemStatus::Error, {}, StemError{code, std::move(message)}, false, 0};
+    };
+    try
+    {
+        return Preparation(options, hooks).run();
+    }
+    catch (const Cancelled &)
+    {
+        return {StemStatus::Cancelled, {}, {}, false, 0};
+    }
+    catch (const Failure &failure)
+    {
+        return failed(failure.code, failure.message);
+    }
+    catch (const std::exception &error)
+    {
+        return failed(Code::InternalError, error.what());
+    }
+    catch (...)
+    {
+        return failed(Code::InternalError, "Unknown failure while separating the song");
+    }
+}
+} // namespace deejai::media
