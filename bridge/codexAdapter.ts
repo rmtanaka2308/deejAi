@@ -20,16 +20,20 @@ import {
   isSpawnEinval,
 } from './isolation.ts'
 import { createMcpClient } from './mcpClient.ts'
+import { checkChoice, entriesOf, knownEfforts, MODEL_TIMEOUT_MS, readModel } from './models.ts'
 import { isOutdated, MIN_VERSIONS, resolveAgentCommand, VERSION_CHECK_TIMEOUT_MS } from './program.ts'
 import { createSessionFolder } from './sessionFolder.ts'
 import type {
   AgentCommandOptions,
   AgentError,
+  AgentModel,
   AgentSession,
   AgentStatus,
   BridgeSessionOptions,
+  Effort,
   LaunchSpec,
   McpServerTarget,
+  ModelChoice,
 } from './types.ts'
 
 const METHOD_NOT_FOUND = -32601
@@ -350,6 +354,50 @@ export async function checkCodexStatus(options?: AgentCommandOptions): Promise<A
   }
 }
 
+// https://learn.chatgpt.com/docs/app-server#list-models-modellist
+export async function listCodexModels(options: AgentCommandOptions = {}): Promise<AgentModel[]> {
+  if (!options.allowUnverifiedCodex) return []
+  const env = buildChildEnv(options.env)
+  const program = resolveAgentCommand('codex', options, env)
+  if ('error' in program) return []
+  const folder = createSessionFolder()
+  try {
+    const child = spawn(program.command, [...(options.commandArgsPrefix ?? []), 'app-server'], {
+      cwd: folder.cwd,
+      env,
+      stdio: ['pipe', 'pipe', 'ignore'],
+      windowsHide: true,
+    })
+    child.on('error', () => {})
+    child.stdin?.on('error', () => {})
+    const rpc = createJsonRpcClient(
+      child,
+      () => {},
+      (id, method) => rpc.respond(id, refuseCodexServerRequest(method).reply),
+    )
+    child.once('close', () => rpc.failAll('Codex exited before saying its models'))
+    const timer = setTimeout(() => rpc.failAll('Codex took too long to say its models'), options.modelTimeoutMs ?? MODEL_TIMEOUT_MS)
+    try {
+      if (await initializeCodex(rpc, {}, options.versionCheckTimeoutMs)) return []
+      const reply = (await rpc.request('model/list', { limit: 100, includeHidden: false })) as { data?: unknown } | null
+      return entriesOf(reply?.data)
+        .filter(entry => entry.hidden !== true)
+        .flatMap(entry =>
+          readModel(entry.model, entry.displayName, {
+            efforts: knownEfforts(entriesOf(entry.supportedReasoningEfforts).map(level => level.reasoningEffort)),
+            isDefault: entry.isDefault === true,
+            isOld: typeof entry.upgrade === 'string',
+          }),
+        )
+    } finally {
+      clearTimeout(timer)
+      if (child.pid !== undefined) await endAgent(child, 300)
+    }
+  } finally {
+    folder.remove()
+  }
+}
+
 export async function startCodexSession(options: BridgeSessionOptions): Promise<AgentSession> {
   if (!options.allowUnverifiedCodex) {
     const err = codexNotReleasedError()
@@ -424,6 +472,9 @@ export async function startCodexSession(options: BridgeSessionOptions): Promise<
   })
 
   let threadId = ''
+  // What the conversation opened with, and whether a turn changed it: Codex keeps the change for the next ones.
+  let opened: ModelChoice = {}
+  let modelChanged = false
   // Codex refuses turn/interrupt until it announces the turn with turn/started, even after replying to
   // turn/start, so a stop asked for in between waits here.
   let activeTurnId: string | null = null
@@ -618,6 +669,7 @@ export async function startCodexSession(options: BridgeSessionOptions): Promise<
     const refusal = isolationError(started)
     if (refusal) refuse(refusal)
     threadId = started?.thread?.id ?? ''
+    opened = { model: started?.model as string | undefined, effort: started?.reasoningEffort as Effort | undefined }
     if (!threadId) {
       throw new Error('Codex app-server did not return a thread id.')
     }
@@ -632,13 +684,17 @@ export async function startCodexSession(options: BridgeSessionOptions): Promise<
   return {
     agent: 'codex',
     launchSpec,
-    async sendPrompt(prompt: string) {
+    async sendPrompt(prompt: string, choice: ModelChoice = {}) {
+      checkChoice('codex', choice)
+      modelChanged ||= choice.model !== undefined || choice.effort !== undefined
+      // JSON leaves out what is undefined. Going back to the default has to name what was there at first.
+      const model = modelChanged ? { model: choice.model ?? opened.model, effort: choice.effort ?? opened.effort } : {}
       turnText = ''
       limits = null
       settleTurn(null)
       turnPending = true
       try {
-        await rpc.request('turn/start', { threadId, input: [{ type: 'text', text: prompt }] })
+        await rpc.request('turn/start', { threadId, input: [{ type: 'text', text: prompt }], ...model })
       } catch {
         settleTurn(null)
         throw new AgentFailure(failureError('codex', { cause: 'agent_error' }))

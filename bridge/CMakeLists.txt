@@ -15,6 +15,10 @@ if(BUILD_TESTING)
         COMMAND "${node_program}" --test "${CMAKE_CURRENT_SOURCE_DIR}/tests/errors.test.ts")
     set_tests_properties(bridge.errors PROPERTIES TIMEOUT 30)
 
+    add_test(NAME bridge.models
+        COMMAND "${node_program}" --test "${CMAKE_CURRENT_SOURCE_DIR}/tests/models.test.ts")
+    set_tests_properties(bridge.models PROPERTIES TIMEOUT 30)
+
     add_test(NAME bridge.session
         COMMAND "${node_program}" --test "${CMAKE_CURRENT_SOURCE_DIR}/tests/session.test.ts")
     set_tests_properties(bridge.session PROPERTIES TIMEOUT 30)

@@ -21,6 +21,8 @@ export type AgentErrorCode =
   | 'no_connection'
   | 'service_unavailable'
   | 'conversation_too_long'
+  // The account or the program does not take the chosen model. The conversation goes on with another.
+  | 'model_refused'
   | 'isolation_rejected'
   | 'isolation_blocked'
   | 'bridge_crashed'
@@ -40,6 +42,23 @@ export type AgentStatus = {
   available: boolean
   loggedIn: boolean
   error?: AgentError
+}
+
+// From the least to the most. A level with another name is not offered.
+export type Effort = 'low' | 'medium' | 'high' | 'xhigh' | 'max'
+
+export type AgentModel = {
+  id: string
+  name: string
+  efforts: Effort[]
+  isDefault: boolean
+  isOld: boolean
+}
+
+// Without a model, the default of the agent. Without an effort, the default of the model.
+export type ModelChoice = {
+  model?: string
+  effort?: Effort
 }
 
 export type BridgeEvent =
@@ -76,6 +95,8 @@ export type AgentCommandOptions = {
   allowUnverifiedCodex?: boolean
   // How long the agent may take to say its version.
   versionCheckTimeoutMs?: number
+  // How long the agent may take to say its models, or to change to another one.
+  modelTimeoutMs?: number
 }
 
 export type BridgeSessionOptions = AgentCommandOptions & {
@@ -90,7 +111,8 @@ export type BridgeSessionOptions = AgentCommandOptions & {
 export type AgentSession = {
   readonly agent: AgentKind
   readonly launchSpec: LaunchSpec
-  sendPrompt(prompt: string): Promise<void>
+  // The choice counts for this prompt only. When the agent refuses it, the prompt is not sent.
+  sendPrompt(prompt: string, choice?: ModelChoice): Promise<void>
   interrupt(): Promise<void>
   stop(): Promise<void>
 }

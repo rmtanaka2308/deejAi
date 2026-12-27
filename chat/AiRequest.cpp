@@ -48,6 +48,7 @@ struct AiRequest::Impl
 
     Phase phase = Phase::Idle;
     std::string label, text;
+    agent::ModelChoice choice{};
     // Of the draft, from when it opens.
     std::optional<Id> id{};
     room::OrderHold hold{};
@@ -121,10 +122,11 @@ struct AiRequest::Impl
         toolsAreOpen = true;
         services.openTools();
         turn = std::make_shared<Token>();
-        services.agent.prompt(text, [this, asked = std::weak_ptr(turn)](const std::optional<agent::Error> &error) {
-            if (error && !asked.expired())
-                refused(*error);
-        });
+        services.agent.prompt(text, choice,
+                              [this, asked = std::weak_ptr(turn)](const std::optional<agent::Error> &error) {
+                                  if (error && !asked.expired())
+                                      refused(*error);
+                              });
         return {};
     }
 
@@ -196,7 +198,7 @@ AiRequest::~AiRequest()
     impl_->drop();
 }
 
-std::optional<CommandError> AiRequest::start(std::string label, std::string text)
+std::optional<CommandError> AiRequest::start(std::string label, std::string text, agent::ModelChoice choice)
 {
     if (impl_->phase != Phase::Idle || impl_->services.drafts.canOpen() == DraftSession::Opening::Taken)
         return alreadyAsked();
@@ -205,6 +207,7 @@ std::optional<CommandError> AiRequest::start(std::string label, std::string text
     impl_->phase = Phase::Waiting;
     impl_->label = std::move(label);
     impl_->text = std::move(text);
+    impl_->choice = std::move(choice);
     impl_->hold = impl_->services.room.holdOrder();
     auto error = impl_->open();
     if (error)

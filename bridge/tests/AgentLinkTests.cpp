@@ -79,6 +79,8 @@ struct Answer
     std::optional<Error> error;
     // Only from status().
     AgentStatus status;
+    // Only from models().
+    std::vector<Model> models;
 
     bool worked() const
     {
@@ -142,10 +144,22 @@ class App
         call([&] { link_->start(kind, target, into(answer)); });
         return answer;
     }
-    Answer &prompt(Then then = {})
+    // The list goes to `models`, and the answer itself never fails.
+    Answer &models(AgentKind kind)
     {
         auto &answer = answers_.emplace_back();
-        call([&] { link_->prompt("oi", into(answer, std::move(then))); });
+        call([&] {
+            link_->models(kind, [this, &answer](const std::vector<Model> &models) {
+                answer.models = models;
+                take(answer, {});
+            });
+        });
+        return answer;
+    }
+    Answer &prompt(Then then = {}, const ModelChoice &choice = {})
+    {
+        auto &answer = answers_.emplace_back();
+        call([&] { link_->prompt("oi", choice, into(answer, std::move(then))); });
         return answer;
     }
     Answer &interrupt()
@@ -411,6 +425,7 @@ TEST_CASE("Every known problem keeps its code, and an unknown one becomes a gene
         {"no_connection", ErrorCode::NoConnection},
         {"service_unavailable", ErrorCode::ServiceUnavailable},
         {"conversation_too_long", ErrorCode::ConversationTooLong},
+        {"model_refused", ErrorCode::ModelRefused},
         {"isolation_rejected", ErrorCode::IsolationRejected},
         {"isolation_blocked", ErrorCode::IsolationBlocked},
         {"bridge_crashed", ErrorCode::BridgeCrashed},
@@ -432,6 +447,57 @@ TEST_CASE("Every known problem keeps its code, and an unknown one becomes a gene
     app.prompt();
     CHECK(waitUntil([&] { return app.events.size() >= expected.size(); }));
     CHECK(app.events == expected);
+}
+
+TEST_CASE("Each agent says its models, and one that does not has none", "[bridge][link][api]")
+{
+    juce::ScopedJuceInitialiser_GUI gui;
+    App app{R"({"models":[
+        [{"ms":300},{"reply":{"models":[
+            {"id":"opus","name":"Opus 5.6","efforts":["low","medium","high","xhigh","max"],"isDefault":true,"isOld":false},
+            {"id":"claude-haiku-4-5","name":"Haiku 4.5","efforts":[],"isDefault":false,"isOld":true}]}}],
+        [{"reply":{"ok":false,"error":{"code":"agent_error","message":"m","hint":"h"}}}],
+        [{"reply":{"models":"outro formato"}}]]})"};
+
+    const auto &claude = app.models(AgentKind::Claude);
+    const auto &failed = app.models(AgentKind::Codex);
+    const auto &strange = app.models(AgentKind::Codex);
+    REQUIRE(app.allAnswered());
+    CHECK(claude.models == std::vector{Model{"opus",
+                                             "Opus 5.6",
+                                             {Effort::Low, Effort::Medium, Effort::High, Effort::VeryHigh, Effort::Max},
+                                             true,
+                                             false},
+                                       Model{"claude-haiku-4-5", "Haiku 4.5", {}, false, true}});
+    CHECK(failed.models.empty());
+    CHECK(strange.models.empty());
+    CHECK(app.count("models") == 3);
+    CHECK(app.behaved());
+}
+
+TEST_CASE("Each text takes its own model and effort to the agent", "[bridge][link][api]")
+{
+    juce::ScopedJuceInitialiser_GUI gui;
+    App app{"{}"};
+    REQUIRE(app.converses());
+    app.prompt({}, {"sonnet", Effort::VeryHigh});
+    app.prompt({}, {"opus", {}});
+    app.prompt();
+    REQUIRE(app.allAnswered());
+
+    std::vector<juce::var> sent;
+    for (const auto &entry : app.log())
+        if (entry["op"].toString() == "prompt")
+            sent.push_back(entry);
+    REQUIRE(sent.size() == 3);
+    CHECK(sent[0]["model"].toString() == "sonnet");
+    CHECK(sent[0]["effort"].toString() == "xhigh");
+    CHECK(sent[1]["model"].toString() == "opus");
+    CHECK_FALSE(sent[1].hasProperty("effort"));
+    // The default is what is absent, and never an empty name.
+    CHECK_FALSE(sent[2].hasProperty("model"));
+    CHECK_FALSE(sent[2].hasProperty("effort"));
+    CHECK(app.behaved());
 }
 
 TEST_CASE("The link talks to an agent through the bridge of the app", "[bridge][link][api]")
@@ -660,6 +726,26 @@ TEST_CASE("An agent that takes too long to say its state does not take the bridg
     CHECK(prompt.worked());
     CHECK(app.events.empty());
     CHECK(app.count("opened") == 1);
+    CHECK(app.behaved());
+}
+
+TEST_CASE("A list of models that never comes is as none, and holds up nothing", "[bridge][link][limit]")
+{
+    juce::ScopedJuceInitialiser_GUI gui;
+    auto config = scripted();
+    config.timeouts.modelsMs = kShortLimitMs;
+    App app{R"({"models":[[]]})", config};
+    const auto &models = app.models(AgentKind::Claude);
+    REQUIRE(app.converses());
+    const auto &prompt = app.prompt();
+    REQUIRE(waitUntil([&] { return prompt.times == 1; }));
+    CHECK(prompt.worked());
+    // The conversation opened and took the text while the list was still missing.
+    CHECK(models.times == 0);
+    REQUIRE(app.allAnswered());
+    CHECK(models.models.empty());
+    CHECK(app.count("opened") == 1);
+    CHECK(app.events.empty());
     CHECK(app.behaved());
 }
 

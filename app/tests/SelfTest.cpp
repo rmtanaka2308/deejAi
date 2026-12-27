@@ -98,6 +98,10 @@ class FalseAgent final : public deejai::agent::AgentLink
     {
         later([kind, done = std::move(done)] { done({kind, true, true, {}}); });
     }
+    void models(deejai::agent::AgentKind, ModelsDone done) override
+    {
+        later([done = std::move(done)] { done({}); });
+    }
     void start(deejai::agent::AgentKind, const deejai::agent::McpTarget &, Done done) override
     {
         later([this, done = std::move(done)] {
@@ -105,7 +109,7 @@ class FalseAgent final : public deejai::agent::AgentLink
             done({});
         });
     }
-    void prompt(const std::string &, Done done) override
+    void prompt(const std::string &, const deejai::agent::ModelChoice &, Done done) override
     {
         const auto answer = "Resposta " + std::to_string(++answers);
         later([done = std::move(done)] { done({}); });

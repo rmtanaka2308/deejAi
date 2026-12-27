@@ -1,7 +1,7 @@
 // Speaks the stream-json format described in
 // https://code.claude.com/docs/en/headless and https://code.claude.com/docs/en/agent-sdk/typescript
 import { randomUUID } from 'node:crypto'
-import { existsSync, readFileSync, writeFileSync } from 'node:fs'
+import { appendFileSync, existsSync, readFileSync, writeFileSync } from 'node:fs'
 import { createInterface } from 'node:readline'
 import { answerAlone, answerCheck, hasLogin } from './fakeCheckAnswers.mjs'
 import { startLingeringChild } from './lingeringChild.mjs'
@@ -224,6 +224,35 @@ async function callTestTool(label) {
   return await response.json()
 }
 
+// What 2.1.358 answers to `initialize`, without what is about the account, plus a level and a name that no version has.
+const levels = ['low', 'medium', 'high', 'xhigh', 'max']
+const MODELS = [
+  { value: 'default', resolvedModel: 'claude-opus-5-6', displayName: 'Default (recommended)', supportsEffort: true, supportedEffortLevels: levels },
+  { value: 'opus', resolvedModel: 'claude-opus-5-6', displayName: 'Opus 5.6', supportsEffort: true, supportedEffortLevels: [...levels, 'novo'] },
+  { value: 'sonnet', resolvedModel: 'claude-sonnet-5-6', displayName: 'Sonnet 5.6', supportsEffort: true, supportedEffortLevels: levels },
+  { value: '--settings=x', resolvedModel: 'x', displayName: 'Nome perigoso', supportsEffort: true, supportedEffortLevels: levels },
+  { value: 'claude-haiku-4-5-20251001', resolvedModel: 'claude-haiku-4-5-20251001', displayName: 'Haiku 4.5', overflow: true },
+]
+// 'no_default' refuses to go back to the default, and 'no_effort' refuses any effort. 'silent' and 'error' stand for a program that no longer knows these requests. Anything else is the exact answer.
+const modelsMode = process.env.FAKE_CLAUDE_MODELS ?? 'ok'
+
+function answerControl({ request_id, request }) {
+  if (modelsMode === 'silent') return
+  const answer = response => writeJsonLine({ type: 'control_response', response: { request_id, ...response } })
+  const refuse = error => answer({ subtype: 'error', error })
+  if (modelsMode === 'error') return refuse(`Unsupported control request subtype: ${request.subtype}`)
+  if (request.subtype === 'initialize') {
+    const response = modelsMode === 'ok' ? { commands: [], models: MODELS } : JSON.parse(modelsMode)
+    return answer({ subtype: 'success', response })
+  }
+  if (modelsMode === 'no_effort' && request.settings?.effortLevel) return refuse('No effort')
+  if (modelsMode === 'no_default' && request.subtype === 'set_model' && !request.model) return refuse('No default')
+  if (request.subtype === 'set_model' && request.model && !MODELS.some(({ value }) => value === request.model)) {
+    return refuse(`Model '${request.model}' not found`)
+  }
+  answer({ subtype: 'success' })
+}
+
 const rl = createInterface({ input: process.stdin, crlfDelay: Infinity })
 rl.on('close', () => {
   // How the agent reacts when its input ends, which is how the bridge asks it to leave.
@@ -234,6 +263,7 @@ rl.on('line', line => {
   const trimmed = line.trim()
   if (!trimmed) return
   const msg = JSON.parse(trimmed)
+  if (process.env.FAKE_AGENT_INPUT) appendFileSync(process.env.FAKE_AGENT_INPUT, `${trimmed}\n`)
 
   if (msg.type === 'control_request' && msg.request?.subtype === 'interrupt') {
     writeJsonLine({
@@ -265,6 +295,7 @@ rl.on('line', line => {
     return
   }
 
+  if (msg.type === 'control_request') return answerControl(msg)
   if (msg.type !== 'user') return
   emitInit()
   if (process.env.FAKE_CLAUDE_INIT === 'silent') return
