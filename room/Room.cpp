@@ -1308,7 +1308,11 @@ struct Room::Impl
     std::optional<CommandError> acceptSuggestion(const Id &id)
     {
         // The page may answer to one that it had on the screen a moment ago.
-        const auto *proposal = suggestionNow(moment());
+        const auto when = moment();
+        if (const auto editor = editorNow(when); editor && editor->suggestion && editor->suggestion->id == id)
+            return applyTransition(editor->id, editor->suggestion->transition.type,
+                                   editor->suggestion->transition.beats);
+        const auto *proposal = suggestionNow(when);
         if (!proposal || proposal->id != id)
             return refused(kNoLongerHolds);
         const auto accepted = *proposal;
@@ -1585,7 +1589,10 @@ struct Room::Impl
 
         const auto chosen = choiceBetween(choicesOf(project().queue), from.entryId, to.entryId);
         const auto there = transitionOf(editing->fits, chosen);
-        return TransitionEditor{editing->id, to.entryId, from.name, there, offered(editing->fits, from, when, there)};
+        auto choices = offered(editing->fits, from, when, there);
+        auto offer = suggestions.editorSuggestion(editing->id, editing->fits.best, editing->fits.reason, choices, there,
+                                                  chosen.has_value(), held(when).whyNot(to.entryId) != nullptr);
+        return TransitionEditor{editing->id, to.entryId, from.name, there, std::move(choices), std::move(offer)};
     }
 
     std::optional<CommandError> editTransition(const Id &song)

@@ -401,20 +401,32 @@ async function testOrderButton(expect: Expect) {
   byHand.close()
 }
 
-/** Tab accepts the suggestion of the editor, but never from the button, where it only goes on to Tipo. */
+/** Tab accepts the suggestion of the editor, but never from the button, where it only goes on to Tipo and hides "· Tab". */
 async function testTabOnTheButton(expect: Expect) {
   const { editor, ...rest } = scenes.editing.state
   const screen = open({ ...rest, automaticOrder: true, editor: { ...editor, orderWaits: true } })
   await pass(20)
   const at = button(screen.place, orderButton)
   if (at) {
-    focusOn(at)
+    arrive(at)
+    await pass(20)
+    expect(!!button(screen.place, 'Aceitar') && !button(screen.place, 'Aceitar · Tab'),
+      'with focus on the button, the "· Tab" hint disappears from Aceitar',
+      screen.place.querySelector<HTMLElement>('.offer')?.innerText)
+    expect(!!button(screen.place, 'Dispensar · Esc'),
+      'with focus on the button, "· Esc" stays on Dispensar',
+      screen.place.querySelector<HTMLElement>('.offer')?.innerText)
     screen.asked()
     const free = press('Tab')
     const asked = screen.asked()
     expect(free && !asked.length, 'Tab on the button goes on to the next control and accepts nothing', asked)
   } else expect(false, `the editor with a suggestion has the button "${orderButton}"`, screen.place.querySelector('.editor')?.textContent)
-  focusOn(chosenOf(screen.place, 'Tipo') ?? null)
+  const tipo = chosenOf(screen.place, 'Tipo')
+  if (tipo) arrive(tipo)
+  await pass(20)
+  expect(!!button(screen.place, 'Aceitar · Tab'),
+    'returning focus to Tipo brings the "· Tab" hint back',
+    screen.place.querySelector<HTMLElement>('.offer')?.innerText)
   const free = press('Tab')
   const [accepted] = screen.asked()
   expect(!free && accepted?.type === 'acceptSuggestion', 'Tab on Tipo still accepts the suggestion', accepted ?? 'nothing')
