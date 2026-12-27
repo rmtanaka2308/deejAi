@@ -23,6 +23,19 @@ async function ask(text: string) {
   field()!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }))
 }
 
+/** The list of the false agent, from the button under the field to what the next request asks for (#463). */
+async function chooseModel() {
+  const pick = async (role: string, name: string) => {
+    const found = () => [...document.querySelectorAll<HTMLElement>(`[role="${role}"]`)].find(({ textContent }) => textContent!.includes(name))
+    await until(found, `The list of models has no ${role} “${name}”`)
+    found()!.click()
+  }
+  await press('Modelo: Opus 5.6')
+  await pick('option', 'Sonnet 5.6')
+  await pick('radio', 'Alto')
+  await until(() => named('Modelo: Sonnet 5.6, esforço alto'), 'The chat of the app does not show the model that was chosen')
+}
+
 const layout: ChatLayout = { place: 'side', height: 250, width: 420 }
 /** What a page that opens now would get. */
 async function keepsLayout(when: string) {
@@ -46,6 +59,9 @@ export async function testAppChat() {
   await ask('Oi')
   // It comes in two pieces, and then the request ends.
   await says('Resposta 1 do agente falso.')
+  await chooseModel()
+  await ask('Oi com outro modelo')
+  await says('Resposta 2 do agente falso, com sonnet e high.')
   return {
     async inTheNextProject() {
       await until(chat, wait)
@@ -53,7 +69,8 @@ export async function testAppChat() {
       // What was said is of the person, not of the project.
       await says('Resposta 1 do agente falso.')
       await ask('Oi de novo')
-      await says('Resposta 2 do agente falso.')
+      // The choice is of the person too.
+      await says('Resposta 3 do agente falso, com sonnet e high.')
     },
   }
 }

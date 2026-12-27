@@ -100,7 +100,10 @@ class FalseAgent final : public deejai::agent::AgentLink
     }
     void models(deejai::agent::AgentKind, ModelsDone done) override
     {
-        later([done = std::move(done)] { done({}); });
+        using enum deejai::agent::Effort;
+        later([done = std::move(done)] {
+            done({{"opus", "Opus 5.6", {Low, High}, true, false}, {"sonnet", "Sonnet 5.6", {Low, High}, false, false}});
+        });
     }
     void start(deejai::agent::AgentKind, const deejai::agent::McpTarget &, Done done) override
     {
@@ -109,13 +112,17 @@ class FalseAgent final : public deejai::agent::AgentLink
             done({});
         });
     }
-    void prompt(const std::string &, const deejai::agent::ModelChoice &, Done done) override
+    void prompt(const std::string &, const deejai::agent::ModelChoice &choice, Done done) override
     {
         const auto answer = "Resposta " + std::to_string(++answers);
+        // The page only ever chooses the high one.
+        const auto rest = " do agente falso" +
+                          (choice.model.empty() ? "" : ", com " + choice.model + (choice.effort ? " e high" : "")) +
+                          ".";
         later([done = std::move(done)] { done({}); });
         later([this, answer] { tell(deejai::agent::TextDelta{answer}); });
-        later([this] { tell(deejai::agent::TextDelta{" do agente falso."}); });
-        later([this, answer] { tell(deejai::agent::TurnCompleted{answer + " do agente falso."}); });
+        later([this, rest] { tell(deejai::agent::TextDelta{rest}); });
+        later([this, answer, rest] { tell(deejai::agent::TurnCompleted{answer + rest}); });
     }
     void interrupt(Done done) override
     {

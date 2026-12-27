@@ -83,11 +83,21 @@ export function noConversationError(): AgentError {
   }
 }
 
+// Nobody knows which model would answer, so the conversation ends.
 export function modelNotChangedError(): AgentError {
   return {
     code: 'model_refused',
-    message: 'O Claude Code não conseguiu trocar de modelo.',
-    hint: 'Envie o pedido de novo. Se continuar, volte ao modelo padrão.',
+    message: 'O Claude Code não confirmou a troca de modelo, e a conversa terminou.',
+    hint: 'Envie o pedido de novo. A próxima conversa não lembra do que foi dito.',
+  }
+}
+
+// Without a cause that the bridge knows. The conversation goes on.
+export function choiceRefusedError(field: 'model' | 'effort'): AgentError {
+  return {
+    code: 'model_refused',
+    message: `O Claude Code não aceitou este ${field === 'model' ? 'modelo' : 'esforço'}.`,
+    hint: `Envie o pedido de novo. Se continuar, escolha outro ${field === 'model' ? 'modelo' : 'esforço'} ou volte ao padrão.`,
   }
 }
 

@@ -57,8 +57,8 @@ function Titled({ id, title, children }: { id: string, title: string, children: 
  * A request, the answer and what can be done about it. `last`: only the last request can still be sent again. `day` draws
  * the texts again when another day starts, because they say today and tomorrow.
  */
-export const ChatTurn = memo(function ChatTurn({ turn, last, act, onSwitch }: {
-  turn: Turn, last: boolean, day: string, act: ChatAct, onSwitch: () => void
+export const ChatTurn = memo(function ChatTurn({ turn, last, act, onChoose }: {
+  turn: Turn, last: boolean, day: string, act: ChatAct, onChoose: (action: ChatProblemAction) => void
 }) {
   const { id: turnId, request, state, answer, changes, heard, proposalId, undoBlocked, problem, retrying, timeLeft } = turn
   const id = useId()
@@ -101,7 +101,7 @@ export const ChatTurn = memo(function ChatTurn({ turn, last, act, onSwitch }: {
         aria-describedby={started && (action === 'applyRest' || action === 'sendAgain') ? id + action : undefined} onClick={() => {
         const operation = solve[action]
         if (operation) void act(operation)
-        else onSwitch()
+        else onChoose(action)
       }}>{names[action]}</Button>)}
     </div>
   </div>
