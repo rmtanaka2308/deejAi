@@ -9,6 +9,7 @@
 #include <cmath>
 #include <exception>
 #include <mutex>
+#include <optional>
 #include <regex>
 #include <span>
 #include <string>
@@ -221,17 +222,23 @@ class Preparation
                 const std::lock_guard lock(pins().mutex);
                 pin = pins().pin(entry.path);
             }
+            std::optional<std::int64_t> frames;
             try
             {
                 detail::WavReader header;
                 std::string message;
                 if (hashFile(entry.path, control_, 0.05, 0.1) == entry.checksum &&
                     header.open(entry.path, 1, message) == detail::WavOpenStatus::Ok)
-                    return give(std::move(pin), header.frames());
+                    frames = header.frames();
             }
             catch (const Failure &)
             {
                 // Another program may have it locked. The song is made again under another name.
+            }
+            if (frames)
+            {
+                detail::markFileUsed(entry.path); // Again, now that nothing here has it open. See markFileUsed().
+                return give(std::move(pin), *frames);
             }
             const std::lock_guard lock(pins().mutex);
             pin.reset();

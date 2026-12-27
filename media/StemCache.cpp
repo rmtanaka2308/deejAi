@@ -413,7 +413,10 @@ class Preparation
                 pin = pins().pin(entry.path / kManifestName);
             }
             if (const auto manifest = readManifest(pin->path, manifest_); manifest && isWhole(entry.path, *manifest))
+            {
+                detail::markFileUsed(pin->path); // Again, because the manifest was read. See markFileUsed().
                 return give(std::move(pin), manifest->gainDb);
+            }
         }
         return nullptr;
     }

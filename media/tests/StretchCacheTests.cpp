@@ -300,6 +300,24 @@ TEST_CASE("The folder keeps to the limit by deleting what was used the longest a
     CHECK(kept() == std::set{3});
 }
 
+TEST_CASE("A song that is ready again was used after all that was used while it was being checked", "[stretchCache]")
+{
+    const Folder folder;
+    const auto song = folder.song("song.wav", 440);
+    const auto other = prepareStretchedWav(folder.request(folder.song("other.wav", 550))).file->path;
+    REQUIRE(prepareStretchedWav(folder.request(song)).file);
+
+    // Checking the file reads it, and then the system may put its own time, from a slower clock, over ours.
+    auto request = folder.request(song);
+    request.isCancelled = [&] {
+        detail::markFileUsed(other);
+        return false;
+    };
+    const auto playing = prepareStretchedWav(request);
+    REQUIRE(playing.reused);
+    CHECK(detail::inspectFileUse(playing.file->path)->lastUse > detail::inspectFileUse(other)->lastUse);
+}
+
 TEST_CASE("Files in use are never deleted or changed, even when they alone pass the limit", "[stretchCache]")
 {
     const Folder folder;
