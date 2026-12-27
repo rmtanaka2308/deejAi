@@ -57,7 +57,7 @@ set_tests_properties(session.rhythm session.gaveWay PROPERTIES TIMEOUT 300)
 
 # The Sala on top of the same session: files from the disk in, sound of a simulated device out.
 add_executable(room_tests RoomTests.cpp RoomChoiceTests.cpp RoomEditorTests.cpp RoomEditorSuggestionTests.cpp
-               RoomRandomTests.cpp RoomShuffleTests.cpp RoomSuggestionTests.cpp RoomTimelineTests.cpp
+               RoomRandomTests.cpp RoomReopenedTests.cpp RoomShuffleTests.cpp RoomSuggestionTests.cpp RoomTimelineTests.cpp
                RoomWindowTests.cpp)
 target_link_libraries(room_tests PRIVATE room mix storage deejai_media audio deejai_tracktion Catch2::Catch2WithMain)
 # One test for each case, because they play whole songs and the whole set takes long.
@@ -65,7 +65,8 @@ foreach(case IN ITEMS bars ten volume broken edit next heard short soon tail ord
              project limit end wait timeline keeps rhythm unready ready
              travels leaves returns cut pick bar held request refusal history random randomBeat
              arrange arrangeEdit arrangeHold arrangeSound choice editor editorSuggestion randomOrder randomLate shuffled shuffledBroken shuffledSound shuffledFixed requeueShuffled
-             suggestions window windowUnmount windowFeatures randomWindow randomWindowOrder)
+             suggestions window windowUnmount windowFeatures randomWindow randomWindowOrder
+             reopenedUndo reopenedBack reopenedBackJump reopenedLate reopenedLateSound reopenedOrder)
     add_test(NAME session.room.${case} COMMAND room_tests "[${case}]")
     set_tests_properties(session.room.${case} PROPERTIES TIMEOUT 120)
 endforeach()

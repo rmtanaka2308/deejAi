@@ -411,10 +411,9 @@ TEST_CASE("A project saved with shuffle on opens with its order, and goes on dra
     CHECK(desk.bus.snapshot() == saved);
     CHECK(desk.bus.revision() == revision);
 
-    // Nothing was heard yet, so the new song may even be the first one.
-    const auto expected = Draws{}.with(saved.queue, 0, "x");
+    // The songs that were saved stay where they are, although nothing was heard yet (#320).
     addFiles(desk, {"x"});
-    CHECK(desk.order() == namesOf(expected));
+    CHECK(desk.order() == namesOf(saved.queue) + " x");
     REQUIRE(desk.undo());
     desk.turns();
     CHECK(desk.order() == namesOf(saved.queue));

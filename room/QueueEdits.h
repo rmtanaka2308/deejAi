@@ -81,6 +81,10 @@ QueueEdit removeSong(const std::vector<QueueEntry> &queue, const Held &held, con
 // move for each of them, not fixed and in the order of the queue, which is how refit() knows the order. Off, the queue
 // stays, and the app orders it later. No commands when it already is so.
 std::vector<Command> switchShuffle(const ProjectSnapshot &project, const Held &held, bool on, std::uint64_t seed);
+// With shuffle on, `edit` of putSong() or putBack() without `after` takes a drawn place instead of the end, by the
+// rules of ShuffleOrder.h. The song and the ones that make room for it move as in switchShuffle(), so none becomes
+// fixed.
+QueueEdit inDrawnPlace(const ProjectSnapshot &project, const Held &held, QueueEdit edit, std::uint64_t seed);
 // The entry, when the transition chosen into it is for the song that is right before it now. Null when there is none,
 // or when the two are apart and it only waits (ADR 0013).
 const QueueEntry *pairedChoice(const std::vector<QueueEntry> &queue, const Id &song);
