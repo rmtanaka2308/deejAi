@@ -1030,6 +1030,7 @@ test('Isolamento (RNF-06): configuracao completa que o Claude recebe', async () 
       '--input-format', 'stream-json',
       '--output-format', 'stream-json',
       '--include-partial-messages',
+      '--system-prompt-file', session.launchSpec.systemPromptPath,
       '--tools', '',
       '--strict-mcp-config',
       '--mcp-config', session.launchSpec.mcpConfigPath,
@@ -1868,4 +1869,47 @@ test('Ponte TCP: sai sozinha se o app cair antes de se conectar', async () => {
   } finally {
     if (child.exitCode === null) child.kill('SIGKILL')
   }
+})
+
+test('Instrucoes (RF-10): Claude Code e Codex recebem o mesmo texto, e o arquivo do Claude some no fim', async () => {
+  const claudeRun = await startWithReport('claude', {})
+  const codexRun = await startWithReport('codex', {})
+  let promptPath: string | undefined
+  try {
+    const claudeSession = await claudeRun.started
+    const codexSession = await codexRun.started
+
+    promptPath = claudeSession.launchSpec.systemPromptPath
+    assert.ok(promptPath && existsSync(promptPath), 'Claude precisa receber um arquivo de instrucoes da sessao')
+    assert.equal(existsSync(join(claudeSession.launchSpec.cwd, 'instructions.txt')), false)
+
+    await claudeSession.sendPrompt('oi')
+    await claudeRun.waitFor(e => e.type === 'turn_completed')
+    await codexSession.sendPrompt('oi')
+    await codexRun.waitFor(e => e.type === 'turn_completed')
+
+    const claudeReport = claudeRun.report() as { argv: string[]; systemPrompt: string | null }
+    const codexReport = codexRun.report() as {
+      threadStartParams: { baseInstructions: string; developerInstructions: string }
+    }
+
+    const flagIdx = claudeReport.argv.indexOf('--system-prompt-file')
+    assert.ok(flagIdx >= 0, 'Claude precisa receber --system-prompt-file')
+    assert.equal(claudeReport.argv[flagIdx + 1], promptPath)
+
+    const claudeText = claudeReport.systemPrompt ?? ''
+    const { baseInstructions, developerInstructions } = codexReport.threadStartParams
+    const codexText = `${baseInstructions}\n\n${developerInstructions}`
+
+    assert.ok(claudeText.length > 0)
+    assert.equal(claudeText, codexText, 'Claude Code e Codex precisam receber exatamente o mesmo texto de instrucoes')
+    for (const label of ['Troca suave', 'Troca de graves', 'Subida', 'Corte seco']) {
+      assert.ok(claudeText.includes(label), `Instrucoes precisam trazer o nome da tela: ${label}`)
+    }
+  } finally {
+    await claudeRun.close()
+    await codexRun.close()
+  }
+  assert.ok(promptPath)
+  assert.equal(existsSync(promptPath), false, 'Arquivo de instrucoes precisa ser apagado ao encerrar')
 })

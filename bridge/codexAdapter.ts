@@ -13,6 +13,7 @@ import {
   retryingEvent,
   windowsCmdShimError,
 } from './errors.ts'
+import { AGENT_BASE_INSTRUCTIONS, AGENT_BEHAVIOR_INSTRUCTIONS } from './instructions.ts'
 import {
   assertLoopbackMcpTarget,
   buildChildEnv,
@@ -34,12 +35,6 @@ import type {
 const METHOD_NOT_FOUND = -32601
 
 type CodexReply = { result: Record<string, unknown> } | { error: { code: number; message: string } }
-
-// Replaces the instructions Codex would load from the person's computer.
-const BASE_INSTRUCTIONS =
-  'You are the music assistant inside deejAi, a desktop app for mixing music. You can only act through the tools provided.'
-const DEVELOPER_INSTRUCTIONS =
-  'Answer in Brazilian Portuguese, in plain words, for someone who has never produced music.'
 
 const REASONS = {
   isolation_blocked: 'O deejAi só libera as próprias ferramentas e recusou este pedido do agente.',
@@ -111,8 +106,8 @@ export function buildCodexLaunchSpec(
       ephemeral: true,
       environments: [],
       isolatedDynamicTools: true,
-      baseInstructions: BASE_INSTRUCTIONS,
-      developerInstructions: DEVELOPER_INSTRUCTIONS,
+      baseInstructions: AGENT_BASE_INSTRUCTIONS,
+      developerInstructions: AGENT_BEHAVIOR_INSTRUCTIONS,
     },
   }
 }
