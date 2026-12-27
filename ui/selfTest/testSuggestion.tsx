@@ -61,6 +61,92 @@ export async function testSuggestion(expect: Expect) {
     screen.close()
   }
 
+  // If the suggestion leaves while the window is behind another, returning to the window puts the focus back in the queue (#368).
+  // The test harness blocks trusted window blur events, so we simulate the browser's sequence directly.
+  {
+    let active = true
+    Object.defineProperty(document, 'hasFocus', { configurable: true, value: () => active })
+    const focusInside = (el: HTMLElement) => {
+      focusOn(el)
+      el.dispatchEvent(new FocusEvent('focusin', { bubbles: true }))
+    }
+    const leaveWindow = () => {
+      const current = document.activeElement
+      active = false
+      // When the window loses focus, the browser keeps activeElement, fires focusout with null relatedTarget, then window blur.
+      current?.dispatchEvent(new FocusEvent('focusout', { bubbles: true, relatedTarget: null }))
+      dispatchEvent(new FocusEvent('blur'))
+    }
+    const returnToWindow = () => {
+      active = true
+      dispatchEvent(new FocusEvent('focus'))
+    }
+    try {
+      {
+        const { screen, focused } = await start()
+        focusInside(button(screen.place, 'Aceitar')!)
+        leaveWindow()
+        screen.show({ suggestion: undefined })
+        await pass(20)
+        expect(focused() === 'BODY', 'while the window is behind another, the focus is not stolen', focused())
+        returnToWindow()
+        await pass(20)
+        expect(focused() === 'the queue', 'returning to the window after the suggestion left puts the focus back in the queue', focused())
+        screen.close()
+      }
+
+      // If the person moved the focus elsewhere before leaving the window, returning must not steal it.
+      {
+        const { screen } = await start()
+        const answer = button(screen.place, 'Aceitar')!
+        const outside = screen.player.querySelector<HTMLElement>('button')!
+        focusInside(answer)
+        outside.focus()
+        answer.dispatchEvent(new FocusEvent('focusout', { bubbles: true, relatedTarget: outside }))
+        outside.dispatchEvent(new FocusEvent('focusin', { bubbles: true }))
+        leaveWindow()
+        screen.show({ suggestion: undefined })
+        await pass(20)
+        returnToWindow()
+        await pass(20)
+        expect(document.activeElement === outside, 'when the focus was moved elsewhere, returning keeps it there',
+          document.activeElement?.outerHTML.slice(0, 120))
+        screen.close()
+      }
+
+      // Clicking empty space while the window is active leaves the focus on the page, even if the suggestion disappears.
+      {
+        const { screen, focused } = await start()
+        const answer = button(screen.place, 'Aceitar')!
+        focusInside(answer)
+        answer.blur()
+        answer.dispatchEvent(new FocusEvent('focusout', { bubbles: true, relatedTarget: null }))
+        screen.show({ suggestion: undefined })
+        await pass(20)
+        expect(focused() === 'BODY', 'after leaving to empty space with an active window, the focus is not stolen', focused())
+        screen.close()
+      }
+
+      // If another control took the focus before the window came back, returning must keep it there.
+      {
+        const { screen } = await start()
+        const outside = screen.player.querySelector<HTMLElement>('button')!
+        focusInside(button(screen.place, 'Aceitar')!)
+        leaveWindow()
+        screen.show({ suggestion: undefined })
+        await pass(20)
+        outside.focus()
+        returnToWindow()
+        await pass(20)
+        expect(document.activeElement === outside, 'if another control took focus before returning, it keeps the focus',
+          document.activeElement?.outerHTML.slice(0, 120))
+        screen.close()
+      }
+    } finally {
+      delete (document as { hasFocus?: unknown }).hasFocus
+    }
+  }
+
   // Tab and Esc answer it only while a song is being moved. Outside, Tab goes on to the next control.
   {
     const { screen, asks, spoken, row } = await start()
