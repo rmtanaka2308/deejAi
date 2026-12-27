@@ -123,6 +123,11 @@ export function findAgentProgram(
     if (program) return { command: program }
     refused ||= [exe, launcher, join(dir, `${agent}.bat`)].some(existsSync)
   }
+  const profile = env.USERPROFILE
+  if (agent === 'claude' && profile && isAbsolute(profile)) {
+    const exe = join(profile, '.local', 'bin', 'claude.exe')
+    if (isWindowsProgram(exe)) return { command: exe }
+  }
   return { error: refused ? windowsCmdShimError(agent) : agentNotInstalledError(agent) }
 }
 

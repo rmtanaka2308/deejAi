@@ -760,3 +760,148 @@ TEST_CASE("Undoing or redoing shuffle keeps a played fixed song in place, while 
         CHECK(desk.order() == afterMove);
     }
 }
+
+TEST_CASE("The next mounted song stays in place within 30 s even with unread songs before it", "[shuffledNear]")
+{
+    // Queue: a (playing), u1 (unread), u2 (unread), nextSong (read, free), and more free read songs.
+    const auto setup = [](Desk &desk, bool isNear) {
+        desk.add("a", 120, 160);
+        desk.playAt(5 * rate);
+        desk.add("far3", 91);
+        desk.add("far2", 89);
+        desk.add("far1", 87);
+        desk.holdFiles = true;
+        for (const auto *name : {"u1", "u2"})
+        {
+            desk.tunes[name] = {122, analysisOf(name, 122, 96, Beat::Steady)};
+            desk.room->add({name});
+        }
+        REQUIRE_FALSE(desk.room->move(desk.entry("u1").id, desk.entry("a").id));
+        REQUIRE_FALSE(desk.room->move(desk.entry("u2").id, desk.entry("u1").id));
+        desk.turns();
+        const auto nextId = desk.queue()[3].id;
+        REQUIRE(nextId == desk.entry("far3").id);
+        REQUIRE_FALSE(desk.queue()[3].fixed);
+        REQUIRE(desk.songs().size() >= 2);
+        REQUIRE(desk.songs()[1].entryId == nextId);
+        if (isNear)
+            desk.playAt(desk.room->state().playback->changeSample - 15 * rate);
+        else
+            // More than 30 s (kNextStays), but within 31 s (kLastOrder) so automatic order runs despite unread songs.
+            desk.playAt(desk.room->state().playback->changeSample - 30 * rate - rate / 2);
+        return nextId;
+    };
+
+    SECTION("Turning shuffle on keeps the next mounted song as next within 30 s")
+    {
+        Desk desk(false);
+        const auto nextId = setup(desk, true);
+        const auto held = desk.room->held();
+        CHECK(std::ranges::find(held.undrawn, nextId) != held.undrawn.end());
+
+        // (b) Turning shuffle on repeatedly never replaces nextId as the next mounted song (mix.songs[1]).
+        for (int i = 0; i < 6; ++i)
+        {
+            REQUIRE(textOf(desk.room->setShuffle(true)) == "accepted");
+            CHECK(desk.songs()[1].entryId == nextId);
+            if (i + 1 < 6)
+                REQUIRE(textOf(desk.room->setShuffle(false)) == "accepted");
+        }
+
+        // (a) Adding new songs while shuffle is on also keeps nextId as mix.songs[1], even with unread songs ahead.
+        for (const auto *name : {"x1", "x2", "x3", "x4"})
+            desk.tunes[name] = {122, analysisOf(name, 122, 96, Beat::Steady)};
+        desk.room->add({"x1", "x2", "x3", "x4"});
+        CHECK(desk.songs()[1].entryId == nextId);
+        desk.turns();
+        CHECK(desk.songs()[1].entryId == nextId);
+        desk.holdFiles = false;
+    }
+
+    SECTION("Adding under shuffle with unread songs still ahead of nextId keeps nextId at its exact queue index")
+    {
+        Desk desk(false);
+        desk.add("a", 120, 160);
+        desk.playAt(5 * rate);
+        desk.add("far3", 91);
+        desk.add("far2", 89);
+        desk.add("far1", 87);
+        REQUIRE(textOf(desk.room->setShuffle(true)) == "accepted");
+        desk.turns();
+        const auto nextId = desk.songs()[1].entryId;
+        desk.holdFiles = true;
+        for (const auto *name : {"u1", "u2"})
+        {
+            desk.tunes[name] = {122, analysisOf(name, 122, 96, Beat::Steady)};
+            desk.room->add({name});
+        }
+        REQUIRE_FALSE(desk.room->move(desk.entry("u1").id, desk.entry("a").id));
+        REQUIRE_FALSE(desk.room->move(desk.entry("u2").id, desk.entry("u1").id));
+        desk.turns();
+        REQUIRE(desk.queue()[3].id == nextId);
+        REQUIRE_FALSE(desk.queue()[3].fixed);
+        desk.playAt(desk.room->state().playback->changeSample - 15 * rate);
+
+        for (const auto *name : {"x1", "x2", "x3", "x4"})
+            desk.tunes[name] = {122, analysisOf(name, 122, 96, Beat::Steady)};
+        desk.room->add({"x1", "x2", "x3", "x4"});
+        CHECK(desk.queue()[3].id == nextId);
+        desk.turns();
+        CHECK(desk.songs()[1].entryId == nextId);
+        desk.holdFiles = false;
+    }
+
+    SECTION("More than 30 s before the change, turning shuffle on may move the next mounted song")
+    {
+        Desk desk(false);
+        const auto nextId = setup(desk, false);
+        bool moved = false;
+        for (int i = 0; i < 10 && !moved; ++i)
+        {
+            REQUIRE(textOf(desk.room->setShuffle(true)) == "accepted");
+            moved = desk.songs()[1].entryId != nextId;
+            REQUIRE(textOf(desk.room->setShuffle(false)) == "accepted");
+        }
+        CHECK(moved);
+        desk.holdFiles = false;
+    }
+
+    SECTION("Automatic order keeps the next mounted song within 30 s, and may reorder it before that")
+    {
+        const bool isNear = GENERATE(true, false);
+        INFO((isNear ? "within 30 s" : "more than 30 s"));
+        Desk desk(true);
+        desk.add("a", 120, 160);
+        desk.playAt(5 * rate);
+        desk.add("far3", 90);
+        desk.add("far2", 91);
+        desk.add("far1", 121);
+        desk.add("near1", 120, 96, Beat::Steady, false);
+        desk.add("near2", 122, 96, Beat::Steady, false);
+        desk.holdFiles = true;
+        for (const auto *name : {"u1", "u2"})
+        {
+            desk.tunes[name] = {122, analysisOf(name, 122, 96, Beat::Steady)};
+            desk.room->add({name});
+        }
+        REQUIRE_FALSE(desk.room->move(desk.entry("u1").id, desk.entry("a").id));
+        REQUIRE_FALSE(desk.room->move(desk.entry("u2").id, desk.entry("u1").id));
+        desk.turns();
+        const auto nextId = desk.queue()[3].id;
+        REQUIRE(desk.songs()[1].entryId == nextId);
+        REQUIRE_FALSE(desk.queue()[3].fixed);
+        if (isNear)
+            desk.playAt(desk.room->state().playback->changeSample - 15 * rate);
+        else
+            desk.playAt(desk.room->state().playback->changeSample - 30 * rate - rate / 2);
+        desk.tunes.at("near1").known = true;
+        desk.tunes.at("near2").known = true;
+        desk.learn();
+        desk.turns();
+        if (isNear)
+            CHECK(desk.songs()[1].entryId == nextId);
+        else
+            CHECK(desk.songs()[1].entryId != nextId);
+        desk.holdFiles = false;
+    }
+}
