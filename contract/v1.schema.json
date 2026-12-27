@@ -2144,6 +2144,20 @@
       "required": ["id", "name"],
       "additionalProperties": false
     },
+    "RoomPlayedSong": {
+      "type": "object",
+      "description": "A song that already played.",
+      "properties": {
+        "id": { "type": "string", "description": "Id of the place in the queue, not of the file, which can be there twice." },
+        "name": { "type": "string", "description": "Title of the song, or its file name without a title." },
+        "artist": { "type": "string", "description": "Artist of the song, when known." },
+        "seconds": { "type": "number", "minimum": 0, "description": "Length of the song in seconds." },
+        "bpm": { "type": "number", "minimum": 0, "description": "Tempo of the song in BPM. Absent while unknown or without a clear beat." },
+        "blocked": { "type": "string", "description": "Why `requeueSong` cannot put it back in the queue now, in Portuguese for the person. Absent when it can." }
+      },
+      "required": ["id", "name"],
+      "additionalProperties": false
+    },
     "RoomSongReading": {
       "type": "object",
       "description": "Present while the file of the song is being read. The app reads one at a time.",
@@ -2166,7 +2180,8 @@
         "blocked": { "type": "string", "description": "Why it cannot be moved or removed now, in Portuguese for the person. Absent when it can." },
         "playBlocked": { "type": "string", "description": "Why `playSong` cannot play it now, in Portuguese for the person. Absent when it can." },
         "reading": { "$ref": "#/$defs/RoomSongReading", "description": "Present while its file is being read." },
-        "transition": { "$ref": "#/$defs/RoomShownTransition", "description": "How the song before it leads into it. Absent while the app has not placed the two in the mix." }
+        "transition": { "$ref": "#/$defs/RoomShownTransition", "description": "How the song before it leads into it. Absent while the app has not placed the two in the mix." },
+        "replacesId": { "type": "string", "description": "Id that the song had in `played`, when it went back to the queue as this one. Absent in the others." }
       },
       "required": ["id", "name", "ready"],
       "additionalProperties": false
@@ -2420,7 +2435,7 @@
         "played": {
           "type": "array",
           "description": "Songs that played before this one, the latest at the end. Absent without any.",
-          "items": { "$ref": "#/$defs/RoomSong" }
+          "items": { "$ref": "#/$defs/RoomPlayedSong" }
         },
         "queue": {
           "type": "array",

@@ -166,6 +166,10 @@ function missingText(missing: string[], allMissing?: boolean) {
   ].join(' ')
 }
 
+/** The notice of an action that the engine did not take. Each one has its own id. */
+export const refusalId = 'refusal-'
+export const isRefusal = ({ id }: Notice) => id.startsWith(refusalId)
+
 /** The notice about the songs without a file. The Sala gives other ids to its own notices. */
 export const missingNotice = 'missing'
 

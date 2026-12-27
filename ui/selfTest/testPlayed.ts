@@ -1,7 +1,7 @@
 // The songs that already played, at the end of the list (#213). Part of testScreen.tsx, for the same real page.
 import { scenes } from '../room/scenes'
 import type { QueuedSong, RoomState, Song } from '../room/state'
-import { open, pass, type Expect } from './openRoom'
+import { open, pass, rgb, type Expect } from './openRoom'
 import { pointer, type Point } from './testScreen'
 
 const { playback, ...rest } = scenes.first.state
@@ -73,7 +73,6 @@ export async function testPlayed(expect: Expect) {
   /** How far the name of a song is from the page behind it, as WCAG counts it. */
   function contrast(i: number) {
     const name = [...row(i)!.querySelectorAll('*')].find(element => element.textContent === names[i])!
-    const rgb = (color: string) => color.match(/[\d.]+/g)!.slice(0, 3).map(Number)
     let seen = 1
     for (let element: Element | null = name; element; element = element.parentElement) seen *= Number(getComputedStyle(element).opacity)
     const page = rgb(getComputedStyle(screen.place.querySelector('.room')!).backgroundColor)

@@ -1499,6 +1499,22 @@ export type RoomSong = {
   bpm?: number
 }
 
+/** A song that already played. */
+export type RoomPlayedSong = {
+  /** Id of the place in the queue, not of the file, which can be there twice. */
+  id: string
+  /** Title of the song, or its file name without a title. */
+  name: string
+  /** Artist of the song, when known. */
+  artist?: string
+  /** Length of the song in seconds. */
+  seconds?: number
+  /** Tempo of the song in BPM. Absent while unknown or without a clear beat. */
+  bpm?: number
+  /** Why `requeueSong` cannot put it back in the queue now, in Portuguese for the person. Absent when it can. */
+  blocked?: string
+}
+
 /** Present while the file of the song is being read. The app reads one at a time. */
 export type RoomSongReading = {
   /** How much was read, from 0 to 1. Absent while unknown. */
@@ -1527,6 +1543,8 @@ export type RoomQueuedSong = {
   reading?: RoomSongReading
   /** How the song before it leads into it. Absent while the app has not placed the two in the mix. */
   transition?: RoomShownTransition
+  /** Id that the song had in `played`, when it went back to the queue as this one. Absent in the others. */
+  replacesId?: string
 }
 
 /** How much of a file was read, sent between two states of the Sala. */
@@ -1758,7 +1776,7 @@ export type RoomStatus = {
   /** What is playing. Absent while no song is ready. */
   playback?: RoomPlayback
   /** Songs that played before this one, the latest at the end. Absent without any. */
-  played?: Array<RoomSong>
+  played?: Array<RoomPlayedSong>
   /** Songs that are still to come, in order. */
   queue: Array<RoomQueuedSong>
   /** Notices for the person. */

@@ -48,6 +48,8 @@ export type QueuedSong = Song & {
   blocked?: string
   /** Why this song cannot play right now. */
   playBlocked?: string
+  /** The id that it had among the ones that played, when it went back to the queue. Nothing on the screen shows it. */
+  replacesId?: string
 }
 
 export type PlayedSong = Song & {

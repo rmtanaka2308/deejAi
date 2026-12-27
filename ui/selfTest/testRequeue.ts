@@ -38,7 +38,7 @@ function start(from: RoomState, expect: Expect) {
       const { played, queue } = screen.state, song = played!.find(({ id }) => id === songId)!
       screen.show({
         played: played!.filter(({ id }) => id !== songId),
-        queue: [...queue.slice(0, place - 1), { ...song, id: songId + '-again', ready: true }, ...queue.slice(place - 1), ...others],
+        queue: [...queue.slice(0, place - 1), { ...song, id: songId + '-again', replacesId: songId, ready: true }, ...queue.slice(place - 1), ...others],
       })
     },
   }
@@ -63,8 +63,8 @@ export async function testRequeue(expect: Expect) {
   button(0)!.click()
   asks([{ type: 'requeueSong', songId: cais.id }], 'pressing the button')
   expect(past().length === 3, 'the card stays until the engine answers', past().length + ' cards')
-  // Another song comes in with the answer, after it.
-  enters(cais.id, 5, [{ id: 'other', name: 'Garoa', ready: true }])
+  // Another song comes in with the answer, after it. Only the id tells them apart, because the name is the same.
+  enters(cais.id, 5, [{ ...cais, id: 'other', ready: true }])
   await focused(() => rows()[4], 'the focus goes to the new row, and not to another one with the same name')
   await says('Coloquei Cais na fila de novo, na posição 5 de 6.', 'after the engine took the song')
   const after = screen.state
@@ -128,6 +128,8 @@ export async function testRequeueDrag(expect: Expect) {
     const { left, width, top, height } = element.getBoundingClientRect()
     return { x: left + width / 2, y: top + height / 2 }
   }
+  /** Below the middle of a row, the song would go after it. */
+  const upper = (element: Element): Point => ({ ...middle(element), y: middle(element).y - element.clientHeight / 4 })
   function take(from: Element, by?: By) {
     hand = middle(from)
     pointer('pointerdown', hand, by)
@@ -176,17 +178,29 @@ export async function testRequeueDrag(expect: Expect) {
     await sees('Fim da fila', `over the line, ${when} in the queue`)
     drop()
     asks([{ type: 'requeueSong', songId: vento.id }], `letting go on the line, ${when} in the queue`)
+    enters(vento.id, next.length + 1)
+    await says(`Coloquei Vento na fila de novo, na posição ${next.length + 1} de ${next.length + 1}.`, `at the end, ${when} in the queue`)
   }
+
+  // Right after the one that plays, which is not in the list.
+  screen.show(first)
+  take(past()[0])
+  go({ x: middle(rows()[0]).x, y: rows()[0].getBoundingClientRect().top + 2 })
+  await sees('Posição 1', 'over the top of the first row')
+  drop()
+  asks([{ type: 'requeueSong', songId: cais.id, afterId: state.playback!.song.id }], 'letting go before the first song')
+  enters(cais.id, 1)
+  await focused(() => rows()[0], 'the focus goes to the first row')
 
   // Where it cannot go.
   screen.show({ ...first, queue: queue.map((song, i) => i ? song : { ...song, blocked: 'A troca para esta música já vai começar.' }) })
   const late = 'Aqui a música já está tocando ou vai começar. Solte mais abaixo.', outside = 'Solte na fila, acima da linha.'
   for (const [where, to, why] of [
-    ['the player', () => screen.player, late], ['a song about to start', () => rows()[0], late],
-    ['the songs that played', () => past()[1], outside],
+    ['the player', () => middle(screen.player), late], ['a song about to start', () => upper(rows()[0]), late],
+    ['the songs that played', () => middle(past()[1]), outside],
   ] as const) {
     take(past()[0])
-    go(middle(to()))
+    go(to())
     await sees(why, 'over ' + where)
     const { cursor } = getComputedStyle(document.elementFromPoint(hand.x, hand.y)!)
     expect(cursor === 'not-allowed', `over ${where}, the mouse says no`, cursor)
@@ -225,6 +239,7 @@ export async function testRequeueDrag(expect: Expect) {
   await sees('Fim da fila', 'with a finger that waited')
   drop(touch)
   asks([{ type: 'requeueSong', songId: cais.id }], 'letting go the finger')
+  enters(cais.id, 5)
 
   // From the end of a long queue, the list scrolls back by itself.
   screen.show({ ...first, queue: manySongs(30).queue })

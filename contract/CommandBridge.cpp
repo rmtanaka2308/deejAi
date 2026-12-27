@@ -578,8 +578,13 @@ Object roomObject(BridgeServices &services)
         if (*reason)
             blocked.emplace(action, **reason);
     Array played, queue, notices;
-    for (const auto &song : sent.played)
-        played.push_back(encodeSong(song));
+    for (const auto &past : sent.played)
+    {
+        auto song = encodeSong(past).object();
+        if (past.blocked)
+            song.emplace("blocked", *past.blocked);
+        played.push_back(std::move(song));
+    }
     const auto progress = readingProgress(services);
     for (const auto &queued : sent.queue)
     {
@@ -593,6 +598,8 @@ Object roomObject(BridgeServices &services)
             song.emplace("reading", progress ? Object{{"progress", *progress}} : Object{});
         if (queued.transition)
             song.emplace("transition", encodeTransition(*queued.transition));
+        if (queued.replaces)
+            song.emplace("replacesId", *queued.replaces);
         queue.push_back(std::move(song));
     }
     for (const auto &notice : sent.notices)
@@ -725,6 +732,9 @@ bool dispatchRoom(BridgeServices &services, const Json &request, Object &respons
         else if (kind == "moveSong")
             error = room.move(action["songId"].str(),
                               action.has("afterId") ? std::optional(action["afterId"].str()) : std::nullopt);
+        else if (kind == "requeueSong")
+            error = room.requeueSong(action["songId"].str(),
+                                     action.has("afterId") ? std::optional(action["afterId"].str()) : std::nullopt);
         else if (kind == "removeSong")
             error = room.remove(action["songId"].str());
         else if (kind == "retryNotice")

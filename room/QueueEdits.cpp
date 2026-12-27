@@ -29,9 +29,8 @@ std::optional<CommandError> cannotChange(const std::vector<QueueEntry> &queue, c
 QueueEdit putEntry(const ProjectSnapshot &project, const Held &held, const QueueEntry &entry,
                    const std::optional<Id> &after)
 {
-    if (songsToCome(project.queue, held) >= kMaxQueued)
-        return CommandError{ErrorCode::InvalidTarget,
-                            "Por enquanto, a fila aceita até " + std::to_string(kMaxQueued) + " músicas."};
+    if (auto why = whyFull(project.queue, held))
+        return CommandError{ErrorCode::InvalidTarget, *std::move(why)};
     std::vector<Command> commands{AddToQueueCommand{entry.id, entry.fileName, entry.replacesEntryId},
                                   LinkQueueEntryCommand{entry.id, *entry.mediaId}};
     if (!after)
@@ -108,6 +107,13 @@ std::size_t songsToCome(const std::vector<QueueEntry> &queue, const Held &held)
     return std::size_t(std::ranges::count_if(queue, [&](const QueueEntry &entry) {
         return std::ranges::find(held.songs.begin(), end, entry.id, &Held::Song::id) == end;
     }));
+}
+
+std::optional<std::string> whyFull(const std::vector<QueueEntry> &queue, const Held &held)
+{
+    if (songsToCome(queue, held) < kMaxQueued)
+        return std::nullopt;
+    return "Por enquanto, a fila aceita até " + std::to_string(kMaxQueued) + " músicas.";
 }
 
 QueueEdit putSong(const ProjectSnapshot &project, const Held &held, const Id &mediaId, const std::optional<Id> &after)

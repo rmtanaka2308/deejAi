@@ -50,6 +50,8 @@ struct Held
 std::vector<Id> hiddenEntries(const std::vector<QueueEntry> &queue, const Held &held);
 // How many songs of the queue did not start yet.
 std::size_t songsToCome(const std::vector<QueueEntry> &queue, const Held &held);
+// Why no other song fits in the queue, or null.
+std::optional<std::string> whyFull(const std::vector<QueueEntry> &queue, const Held &held);
 
 // The name of the file that the person chose, without any folder. It is only in the queue, so for a song that left it
 // this is the closest that the project still knows.

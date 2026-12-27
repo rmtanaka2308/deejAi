@@ -2079,9 +2079,10 @@ struct Room::Impl
                 playback.sound = soundOf(leaving, mix);
             }
             const auto hidden = hiddenEntries(project().queue, untouchable);
+            const auto full = whyFull(project().queue, untouchable);
             for (std::size_t i = 0; i < played; ++i)
                 if (!contains(hidden, mix.songs[i].entryId))
-                    now.played.push_back(describe(mix.songs[i]));
+                    now.played.push_back({describe(mix.songs[i]), full});
         }
         const auto leaving = cannotLeave(when);
         for (const auto &entry : upcoming(when))
@@ -2096,6 +2097,7 @@ struct Room::Impl
             if (const auto error = cannotPlaySong(entry.id, when, leaving))
                 queued.playBlocked = error->message;
             queued.transition = transitionInto(entry.id);
+            queued.replaces = entry.replacesEntryId;
             now.queue.push_back(std::move(queued));
         }
         now.suggestionsOn = suggestions.areOn();
