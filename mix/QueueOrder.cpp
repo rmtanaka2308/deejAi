@@ -11,6 +11,16 @@
 
 namespace deejai::mix
 {
+double speedToFollow(double tempo, double bpm, int octaves)
+{
+    double speed = tempo / bpm;
+    for (; octaves > 0 && speed * speed > 2; --octaves)
+        speed /= 2;
+    for (; octaves > 0 && speed * speed < 0.5; --octaves)
+        speed *= 2;
+    return speed;
+}
+
 namespace
 {
 // Costs are whole thousandths. Their sums are exact, so every machine finds the same order, and two orders that are
@@ -29,18 +39,6 @@ constexpr std::size_t kLongestTurn = 8; // Songs in a row that may play backward
 std::int32_t units(double cost)
 {
     return static_cast<std::int32_t>(std::lround(cost * 1000));
-}
-
-// How many times faster than the original a song must play to follow a tempo: the closest to 1 after halving or
-// doubling it up to so many times.
-double speedToFollow(double tempo, double bpm, int octaves)
-{
-    double speed = tempo / bpm;
-    for (; octaves > 0 && speed * speed > 2; --octaves)
-        speed /= 2;
-    for (; octaves > 0 && speed * speed < 0.5; --octaves)
-        speed *= 2;
-    return speed;
 }
 
 // Any number of octaves from its leader. That two songs in a row are at most one apart is a matter of the pair.

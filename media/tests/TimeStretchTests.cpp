@@ -728,11 +728,22 @@ TEST_CASE("A song moved in pitch starts and ends at full volume, without a click
 
 TEST_CASE("Beats stay within 1 ms and the length is exact when the pitch changes", "[stretchPitch]")
 {
-    const auto semitones = GENERATE(-2, -1, 1, 2);
-    const auto ratio = GENERATE(1.0, 127.3 / 120);
-    CAPTURE(semitones, ratio);
+    struct Case
+    {
+        int semitones;
+        double ratio;
+        int rate = 44100;
+        double limitMs = 1.0;
+    };
+    // The last two are the worst of the whole range of speeds, where the stretcher works far from the original speed:
+    // up to 1.16 ms, measured in steps of 0.01. The app mixes by itself from 0.94 to 1.06, and there 1 ms holds.
+    const auto [semitones, ratio, rate, limitMs] =
+        GENERATE(Case{-2, 1.0}, Case{-1, 1.0}, Case{1, 1.0}, Case{2, 1.0}, Case{-2, 127.3 / 120}, Case{-1, 127.3 / 120},
+                 Case{1, 127.3 / 120}, Case{2, 127.3 / 120}, Case{-2, 1.2967, 48000, 1.25},
+                 Case{2, kMinSpeedRatio, 48000, 1.25});
+    CAPTURE(semitones, ratio, rate);
     BeatSong song;
-    song.rate = 44100;
+    song.rate = rate;
     // The whole 4 minutes, where a drift shows, only in Release.
     if (!fullLength)
     {
@@ -753,7 +764,7 @@ TEST_CASE("Beats stay within 1 ms and the length is exact when the pitch changes
     const auto beats = measureBeats(song, source, wav.interleaved, ratio, semitones);
     CAPTURE(beats.expected, beats.worstMs, beats.driftMs);
     CHECK(beats.missed == 0);
-    CHECK(beats.worstMs < 1.0);
+    CHECK(beats.worstMs < limitMs);
     CHECK(std::abs(beats.driftMs) < 0.1);
 }
 

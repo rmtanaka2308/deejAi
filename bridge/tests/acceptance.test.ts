@@ -1030,6 +1030,7 @@ test('Isolamento (RNF-06): configuracao completa que o Claude recebe', async () 
       '--input-format', 'stream-json',
       '--output-format', 'stream-json',
       '--include-partial-messages',
+      '--system-prompt-file', session.launchSpec.systemPromptPath,
       '--tools', '',
       '--strict-mcp-config',
       '--mcp-config', session.launchSpec.mcpConfigPath,
@@ -1312,8 +1313,8 @@ test('buildChildEnv: nao apaga as variaveis que escolhem o login da pessoa por n
   assert.equal(cleaned.CLAUDE_CODE_MESSAGING_TOKEN, undefined)
 })
 
-function findProgram(agent: AgentKind, pathValue: string): { command?: string; error?: { code: string } } {
-  return findAgentProgram(agent, { Path: pathValue }, 'win32')
+function findProgram(agent: AgentKind, pathValue: string, profile?: string): { command?: string; error?: { code: string } } {
+  return findAgentProgram(agent, { Path: pathValue, USERPROFILE: profile }, 'win32')
 }
 
 function writeFiles(root: string, files: Record<string, string>) {
@@ -1427,6 +1428,43 @@ test('Windows: acha o programa de verdade por tras dos atalhos do npm e do pnpm,
     } finally {
       rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
     }
+  }
+})
+
+test('Windows: procura o Claude Code na pasta padrão só depois do PATH', () => {
+  const profile = makeTempDir('perfil com acento á')
+  try {
+    const bin = join(profile, 'bin')
+    writeFiles(profile, { '.local/bin/claude.exe': EXE, '.local/bin/codex.exe': EXE, 'bin/claude.exe': EXE })
+    assert.equal(findProgram('claude', bin, profile).command, join(bin, 'claude.exe'))
+    assert.equal(findProgram('codex', '', profile).error?.code, 'agent_not_installed')
+    assert.equal(findProgram('claude', '', profile).command, join(profile, '.local', 'bin', 'claude.exe'))
+  } finally {
+    rmSync(profile, { recursive: true, force: true })
+  }
+})
+
+test('Windows: mantém o aviso do PATH até achar um Claude Code válido na pasta padrão', () => {
+  const profile = makeTempDir('perfil com acento á')
+  try {
+    const bin = join(profile, 'bin')
+    assert.equal(findProgram('claude', bin, profile).error?.code, 'agent_not_installed')
+    writeFiles(profile, { 'bin/claude.cmd': '@echo oi', '.local/bin/claude.exe': PLACEHOLDER })
+    assert.equal(findProgram('claude', bin, profile).error?.code, 'windows_cmd_unsupported')
+    writeFiles(profile, { '.local/bin/claude.exe': EXE })
+    assert.equal(findProgram('claude', bin, profile).command, join(profile, '.local', 'bin', 'claude.exe'))
+  } finally {
+    rmSync(profile, { recursive: true, force: true })
+  }
+})
+
+test('Windows: ignora USERPROFILE relativo mesmo com um executável na pasta atual', () => {
+  const profile = mkdtempSync('deejai-perfil-')
+  try {
+    writeFiles(profile, { '.local/bin/claude.exe': EXE })
+    assert.equal(findProgram('claude', '', profile).error?.code, 'agent_not_installed')
+  } finally {
+    rmSync(profile, { recursive: true, force: true })
   }
 })
 
@@ -1831,4 +1869,47 @@ test('Ponte TCP: sai sozinha se o app cair antes de se conectar', async () => {
   } finally {
     if (child.exitCode === null) child.kill('SIGKILL')
   }
+})
+
+test('Instrucoes (RF-10): Claude Code e Codex recebem o mesmo texto, e o arquivo do Claude some no fim', async () => {
+  const claudeRun = await startWithReport('claude', {})
+  const codexRun = await startWithReport('codex', {})
+  let promptPath: string | undefined
+  try {
+    const claudeSession = await claudeRun.started
+    const codexSession = await codexRun.started
+
+    promptPath = claudeSession.launchSpec.systemPromptPath
+    assert.ok(promptPath && existsSync(promptPath), 'Claude precisa receber um arquivo de instrucoes da sessao')
+    assert.equal(existsSync(join(claudeSession.launchSpec.cwd, 'instructions.txt')), false)
+
+    await claudeSession.sendPrompt('oi')
+    await claudeRun.waitFor(e => e.type === 'turn_completed')
+    await codexSession.sendPrompt('oi')
+    await codexRun.waitFor(e => e.type === 'turn_completed')
+
+    const claudeReport = claudeRun.report() as { argv: string[]; systemPrompt: string | null }
+    const codexReport = codexRun.report() as {
+      threadStartParams: { baseInstructions: string; developerInstructions: string }
+    }
+
+    const flagIdx = claudeReport.argv.indexOf('--system-prompt-file')
+    assert.ok(flagIdx >= 0, 'Claude precisa receber --system-prompt-file')
+    assert.equal(claudeReport.argv[flagIdx + 1], promptPath)
+
+    const claudeText = claudeReport.systemPrompt ?? ''
+    const { baseInstructions, developerInstructions } = codexReport.threadStartParams
+    const codexText = `${baseInstructions}\n\n${developerInstructions}`
+
+    assert.ok(claudeText.length > 0)
+    assert.equal(claudeText, codexText, 'Claude Code e Codex precisam receber exatamente o mesmo texto de instrucoes')
+    for (const label of ['Troca suave', 'Troca de graves', 'Subida', 'Corte seco']) {
+      assert.ok(claudeText.includes(label), `Instrucoes precisam trazer o nome da tela: ${label}`)
+    }
+  } finally {
+    await claudeRun.close()
+    await codexRun.close()
+  }
+  assert.ok(promptPath)
+  assert.equal(existsSync(promptPath), false, 'Arquivo de instrucoes precisa ser apagado ao encerrar')
 })

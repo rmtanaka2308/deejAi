@@ -18,6 +18,7 @@ export function answerChat(chat: ChatState, action: ChatOperation | { kind: 'fin
     case 'newConversation': return { ...chatScenes.first.chat, askFirst, agent }
     case 'checkAgents': return { ...chat, blocked: undefined, agents: chat.agents.map(({ agent }) => ({ agent, ready: true })) }
     case 'setAskFirst': return { ...chat, askFirst: action.on }
+    case 'setLayout': return { ...chat, layout: action.layout }
     case 'send': return { ...chat, blocked: busy, turns: [...turns, { ...work, id: crypto.randomUUID(), request: action.request }] }
     case 'sendAgain': return last(work, busy)
     case 'stop': return last({ state: 'stopped' })

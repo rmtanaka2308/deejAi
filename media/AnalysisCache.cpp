@@ -1,10 +1,10 @@
 #include "AnalysisCache.h"
+#include "CacheText.h"
 #include "LogMel.h"
 #include "PlatformFile.h"
 #include "Sha256.h"
 
 #include <algorithm>
-#include <charconv>
 #include <cmath>
 #include <functional>
 #include <limits>
@@ -22,107 +22,6 @@ namespace
 
 // Ten hours of music take about 4 MB.
 constexpr std::uint64_t maxFileBytes = 64U << 20;
-
-// Writer and Reader walk the same describe(), so the layout of the file exists in one place only.
-class Writer
-{
-  public:
-    std::string out;
-
-    void text(std::string_view text)
-    {
-        out += text;
-    }
-
-    template <class T> void number(T value)
-    {
-        // The shortest digits that read back as the same value. The longest double takes 24.
-        char buffer[32];
-        out.append(buffer, std::to_chars(buffer, buffer + sizeof(buffer), value).ptr);
-    }
-
-    template <class T> void enumerator(T value)
-    {
-        number(static_cast<int>(value));
-    }
-
-    template <class T, class Each> void list(const std::vector<T> &items, Each each)
-    {
-        text("[");
-        for (const auto &item : items)
-        {
-            if (&item != items.data())
-                text(", ");
-            each(item);
-        }
-        text("]");
-    }
-
-    template <class T, class Each> void optional(const std::optional<T> &item, Each each)
-    {
-        if (item)
-            each(*item);
-        else
-            text("null");
-    }
-};
-
-// Not a JSON parser: it only follows text written by Writer, and stops at the first difference.
-class Reader
-{
-  public:
-    std::string_view rest;
-    bool ok = true;
-
-    void text(std::string_view expected)
-    {
-        ok = ok && rest.starts_with(expected);
-        if (ok)
-            rest.remove_prefix(expected.size());
-    }
-
-    // The writer has no string with a quote inside.
-    void text(std::string &value)
-    {
-        value = rest.substr(0, rest.find('"'));
-        text(std::string_view(value));
-    }
-
-    template <class T> void number(T &value)
-    {
-        const auto [end, error] = std::from_chars(rest.data(), rest.data() + rest.size(), value);
-        ok = ok && error == std::errc{};
-        if (ok)
-            rest.remove_prefix(static_cast<std::size_t>(end - rest.data()));
-    }
-
-    template <class T> void enumerator(T &value)
-    {
-        int index = 0;
-        number(index);
-        value = static_cast<T>(index);
-    }
-
-    template <class T, class Each> void list(std::vector<T> &items, Each each)
-    {
-        text("[");
-        while (ok && !rest.starts_with(']'))
-        {
-            if (!items.empty())
-                text(", ");
-            each(items.emplace_back());
-        }
-        text("]");
-    }
-
-    template <class T, class Each> void optional(std::optional<T> &item, Each each)
-    {
-        if (rest.starts_with("null"))
-            text("null");
-        else
-            each(item.emplace());
-    }
-};
 
 template <class File, class Analysis, class Version> void describe(File &file, Analysis &analysis, Version &version)
 {
@@ -261,19 +160,7 @@ std::filesystem::path entryPath(const std::filesystem::path &directory, const st
 
 std::optional<std::string> readEntry(const std::filesystem::path &path)
 {
-    SourceFile file;
-    std::string error;
-    if (!file.open(path, error) || file.size() > maxFileBytes)
-        return {};
-    std::string text(static_cast<std::size_t>(file.size()), '\0');
-    for (std::size_t position = 0; position < text.size();)
-    {
-        std::size_t got = 0;
-        if (!file.read(text.data() + position, text.size() - position, got, error) || got == 0)
-            return {};
-        position += got;
-    }
-    return text;
+    return readSmallFile(path, maxFileBytes);
 }
 
 // The cache may fail in any way without losing an analysis.
@@ -297,7 +184,7 @@ CacheVersion currentCacheVersion()
 
 std::string encodeAnalysis(const AudioAnalysis &analysis, const CacheVersion &version)
 {
-    Writer file;
+    CacheTextWriter file;
     describe(file, analysis, version);
     Sha256 checksum;
     checksum.update(file.out.data(), file.out.size());
@@ -315,7 +202,7 @@ std::optional<AudioAnalysis> loadAnalysis(const std::filesystem::path &directory
         const auto text = readEntry(entryPath(directory, audioSha256));
         if (!text)
             return false;
-        Reader file{*text};
+        CacheTextReader file{*text};
         CacheVersion version;
         describe(file, result.emplace(), version);
         // Writing it again must give the same bytes, which checks the versions, the checksum and the end of the file.

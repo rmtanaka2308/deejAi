@@ -3060,7 +3060,7 @@ void hearUntilKept(Sala &sala, const Names &wanted, double limitSeconds)
 }
 
 // Sequence 2715 of issue #257.
-TEST_CASE("After a song passes one that was not read, undo takes back only the last move", "[room][history]")
+TEST_CASE("After a song passes one that was not read, undo takes back only the last move", "[room][historyLate]")
 {
     const bool paused = GENERATE(false, true);
     INFO((paused ? "paused in the next song" : "just before the next song"));
@@ -3089,7 +3089,7 @@ TEST_CASE("After a song passes one that was not read, undo takes back only the l
 }
 
 // Sequence 2560 of issue #257. The song passes at once, which is right, and the undo is still of one step.
-TEST_CASE("A move that makes the next song enter at once can be undone alone", "[room][history]")
+TEST_CASE("A move that makes the next song enter at once can be undone alone", "[room][historyLate]")
 {
     Sala sala;
     // The change to a song of 4 s has 2 s, and the one to "c" has 3 s, so it starts 1 s earlier.
@@ -3114,7 +3114,7 @@ TEST_CASE("A move that makes the next song enter at once can be undone alone", "
 }
 
 // Sequence 1366 of issue #257: the same with redo, when all the files are read and the sound is paused.
-TEST_CASE("After a song passed one that was not read, redo brings back only the next step", "[room][history]")
+TEST_CASE("After a song passed one that was not read, redo brings back only the next step", "[room][historyLate]")
 {
     Sala sala;
     addWithLate(sala, {sala.song("a.wav", 0.5f, 8), sala.song("c.wav", 0.2f, 12), sala.song("d.wav", 0.35f, 7)});
@@ -3144,7 +3144,8 @@ TEST_CASE("After a song passed one that was not read, redo brings back only the 
 
 // Seed 24 of issue #375: a song that the person placed was not read in time and another one passed it. Undoing a later
 // addition must only remove that addition, leaving the passed song in its place.
-TEST_CASE("After a song passes a fixed one that was not read, undo takes back only a later addition", "[room][history]")
+TEST_CASE("After a song passes a fixed one that was not read, undo takes back only a later addition",
+          "[room][historyLate]")
 {
     const bool paused = GENERATE(false, true);
     INFO((paused ? "paused after both played" : "playing the passed song"));
@@ -3179,7 +3180,7 @@ TEST_CASE("After a song passes a fixed one that was not read, undo takes back on
 // Seed 52 of issue #375: a song that was removed comes back by undo after a fixed song already played, so it stays
 // after that song. Undoing an earlier addition must not move the fixed song behind it.
 TEST_CASE("After a removed song returns behind a fixed one, undo takes back only the previous addition",
-          "[room][history]")
+          "[room][historyLate]")
 {
     const bool paused = GENERATE(false, true);
     INFO((paused ? "paused after both played" : "playing after both played"));
@@ -3215,7 +3216,7 @@ TEST_CASE("After a removed song returns behind a fixed one, undo takes back only
 }
 
 // Seed 85 of the random sequences.
-TEST_CASE("A redo that would only skip the silence before a song is nothing to redo", "[room][history]")
+TEST_CASE("A redo that would only skip the silence before a song is nothing to redo", "[room][historyLate]")
 {
     Sala sala;
     juce::AudioBuffer<float> audio(2, 8 * rate);
@@ -3249,7 +3250,8 @@ TEST_CASE("A redo that would only skip the silence before a song is nothing to r
     REQUIRE_FALSE(sala.redo().ok);
 }
 
-TEST_CASE("A song that comes back too late for its place plays right after the one that is heard", "[room][history]")
+TEST_CASE("A song that comes back too late for its place plays right after the one that is heard",
+          "[room][historyLate]")
 {
     Sala sala;
     sala.add({sala.song("a.wav", 0.5f, 6), sala.song("b.wav", 0.35f, 7), sala.song("c.wav", 0.2f, 15),

@@ -4,6 +4,9 @@
 .room {
   display: flex;
   flex-direction: column;
+  /* The chat may be beside it, so what is inside follows its width and not the one of the window. */
+  container: sala / inline-size;
+  flex: 1;
   height: 100dvh;
   overflow: auto;
   background: var(--surface-base);
@@ -279,7 +282,7 @@
 .room .empty .row { justify-content: center; }
 .room .spoken { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
 
-@media (max-width: 760px) {
+@container sala (max-width: 760px) {
   .room .past .line { min-height: calc(var(--height-control) + var(--space-sm)); padding: 0 2px 0 var(--space-sm); }
   .room-header, .room .queue { padding: var(--space-sm) var(--space-md); }
   .room .player { grid-template: "now next" "controls controls" "progress progress" / 1fr 1fr; margin: var(--space-md); padding: var(--space-md); }

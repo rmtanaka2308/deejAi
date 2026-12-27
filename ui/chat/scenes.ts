@@ -105,6 +105,28 @@ export const chatScenes = {
       request: [{ kind: 'text', text: 'Qual é a próxima?' }], answer: 'É Brisa, de Lia Vale.\nEla entra em um minuto e meio.',
     })),
   },
+  formatted: {
+    title: 'Chat · resposta com lista e tabela',
+    chat: talk(turn('done', {
+      request: [{ kind: 'text', text: 'O que você consegue fazer?' }],
+      answer: `Posso cuidar da **Sala** com você:
+
+- **Ver a fila:** o que toca agora e o que vem depois
+- **Mudar a ordem:** por exemplo, subir *Pulso* para o segundo lugar
+- **Ajustar as trocas:** de \`8\` a \`32\` segundos
+
+### As próximas
+
+| Música | Tom e andamento | Como entra |
+| --- | --- | --- |
+| Brisa | 9A, 122 BPM | Troca de graves em 16 segundos |
+| Lume | 10A, 124 BPM | Corte no começo do refrão |
+| Pulso | 10A, 125 BPM | Troca longa, de 32 segundos |
+
+1. Diga o que quer mudar.
+2. Confira a proposta.`,
+    })),
+  },
   undone: { title: 'Chat · pedido desfeito', chat: talk({ ...done, state: 'undone' }) },
   stopped: { title: 'Chat · pedido parado', chat: talk(turn('stopped')) },
   stoppedLate: {

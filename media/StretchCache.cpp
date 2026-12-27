@@ -1,23 +1,14 @@
+#include "CacheFiles.h"
 #include "PlatformFile.h"
 #include "StretchCacheInternal.h"
 #include "TimeStretchInternal.h"
 #include "WavReader.h"
 #include "WavWriter.h"
 
-extern "C"
-{
-#include <libavutil/mem.h>
-#include <libavutil/murmur3.h>
-}
-
-#include <algorithm>
-#include <array>
 #include <bit>
 #include <cmath>
 #include <exception>
-#include <map>
 #include <mutex>
-#include <new>
 #include <regex>
 #include <span>
 #include <string>
@@ -31,6 +22,9 @@ namespace
 {
 namespace fs = std::filesystem;
 using Code = StretchErrorCode;
+using detail::ContentHash;
+using detail::Pin;
+using detail::pins;
 
 struct Cancelled
 {
@@ -40,47 +34,6 @@ struct Failure
 {
     Code code;
     std::string message;
-};
-
-// 128-bit MurmurHash3, from FFmpeg. It is over ten times faster than SHA-256, so every file can be checked whole each
-// time it is used. It protects from accidents, not from someone who builds two files with the same hash on purpose:
-// all they would get is their own song playing in place of their other song.
-class ContentHash
-{
-  public:
-    ContentHash() : state_(av_murmur3_alloc())
-    {
-        if (!state_)
-            throw std::bad_alloc();
-        av_murmur3_init(state_.get());
-    }
-
-    void update(std::span<const std::uint8_t> bytes) noexcept
-    {
-        av_murmur3_update(state_.get(), bytes.data(), bytes.size());
-    }
-
-    // 32 lowercase hex digits. Ends the hash, so call it once.
-    std::string hexDigest()
-    {
-        std::array<std::uint8_t, 16> digest{};
-        av_murmur3_final(state_.get(), digest.data());
-        std::string text;
-        for (const auto byte : digest)
-            for (const int digit : {byte >> 4, byte & 15})
-                text += "0123456789abcdef"[digit];
-        return text;
-    }
-
-  private:
-    struct Release
-    {
-        void operator()(AVMurMur3 *state) const noexcept
-        {
-            av_free(state);
-        }
-    };
-    std::unique_ptr<AVMurMur3, Release> state_;
 };
 
 class Control
@@ -109,75 +62,6 @@ class Control
     double progress_ = 0;
 };
 
-// Reads the whole file with little memory. Throws Failure when it cannot be read.
-std::string hashFile(const fs::path &path, Control &control, double from, double to)
-{
-    detail::SourceFile file;
-    std::string message;
-    if (!file.open(path, message))
-        throw Failure{Code::FileNotFoundOrAccess, message};
-    ContentHash hash;
-    std::vector<std::uint8_t> block(256 * 1024);
-    std::uint64_t done = 0;
-    for (std::size_t got = 1; got > 0; done += got)
-    {
-        control.report(std::lerp(from, to, std::min(1.0, static_cast<double>(done) / (file.size() + 1.0))));
-        control.poll();
-        if (!file.read(block.data(), block.size(), got, message))
-            throw Failure{Code::FileNotFoundOrAccess, message};
-        hash.update(std::span(block).first(got));
-    }
-    return hash.hexDigest();
-}
-
-// While one exists, its file is in use. The last use is recorded by us, because many systems do not do it, and in the
-// access time, because Tracktion reloads a file whose modification time changes. If it cannot be recorded, the file
-// only looks older than it is.
-struct Pin
-{
-    explicit Pin(fs::path file) : path(std::move(file))
-    {
-        detail::markFileUsed(path);
-    }
-    ~Pin()
-    {
-        detail::markFileUsed(path);
-    }
-    Pin(const Pin &) = delete;
-    Pin &operator=(const Pin &) = delete;
-
-    const fs::path path;
-};
-
-// Every pinned file of the process, by its canonical path, so that calls with different spellings of the same folder
-// see each other. Callbacks never run with the mutex locked, because they may start another preparation.
-struct Pins
-{
-    std::mutex mutex;
-    std::map<fs::path, std::weak_ptr<const Pin>> files;
-
-    std::shared_ptr<const Pin> pin(const fs::path &path)
-    {
-        auto &file = files[path];
-        auto pin = file.lock();
-        if (!pin)
-            file = pin = std::make_shared<const Pin>(path);
-        return pin;
-    }
-
-    bool contains(const fs::path &path) const
-    {
-        const auto file = files.find(path);
-        return file != files.end() && !file->second.expired();
-    }
-};
-
-Pins &pins()
-{
-    static Pins instance;
-    return instance;
-}
-
 // deejai-stretch-<song, speed, rate, version and pitch>-<checksum of the file>.wav. With the checksum in the name, a
 // file and what proves that it is whole appear together, and no index can get out of step. The number at the end is
 // only used when a damaged file cannot be deleted and holds the name.
@@ -185,6 +69,22 @@ const std::regex &stretchedName()
 {
     static const std::regex pattern("deejai-stretch-([0-9a-f]{32})-([0-9a-f]{32})(-[0-9]+)?\\.wav");
     return pattern;
+}
+
+// Throws Failure when the file cannot be read.
+std::string hashFile(const fs::path &path, Control &control, double from, double to)
+{
+    std::string message;
+    const auto hash = detail::hashFile<ContentHash>(
+        path,
+        [&](double fraction) {
+            control.report(std::lerp(from, to, fraction));
+            control.poll();
+        },
+        message);
+    if (!hash)
+        throw Failure{Code::FileNotFoundOrAccess, message};
+    return *hash;
 }
 
 struct Entry
@@ -195,18 +95,10 @@ struct Entry
     detail::FileUse use;
 };
 
-// Calls action with the path and the name in UTF-8 of all that is in the folder.
-template <class Action> void forEachName(const fs::path &folder, Action action)
-{
-    std::error_code error;
-    for (fs::directory_iterator it(folder, error), end; !error && it != end; it.increment(error))
-        action(it->path(), detail::pathToUtf8(it->path().filename()));
-}
-
 std::vector<Entry> entriesIn(const fs::path &folder)
 {
     std::vector<Entry> entries;
-    forEachName(folder, [&](const fs::path &path, const std::string &name) {
+    detail::forEachName(folder, [&](const fs::path &path, const std::string &name) {
         std::smatch parts;
         if (!std::regex_match(name, parts, stretchedName()))
             return;
@@ -219,10 +111,9 @@ std::vector<Entry> entriesIn(const fs::path &folder)
 // Only for when nobody is writing in the folder: whatever is half made there was left by a run that died.
 void removeLeftovers(const fs::path &folder)
 {
-    static const std::regex pattern("\\.deejai-media-[0-9a-f]{32}\\.tmp");
     std::vector<fs::path> leftovers;
-    forEachName(folder, [&](const fs::path &path, const std::string &name) {
-        if (std::regex_match(name, pattern) && detail::inspectFileUse(path))
+    detail::forEachName(folder, [&](const fs::path &path, const std::string &name) {
+        if (detail::isTemporaryName(name) && detail::inspectFileUse(path))
             leftovers.push_back(path);
     });
     std::error_code ignored;
@@ -235,24 +126,14 @@ void removeLeftovers(const fs::path &folder)
 std::uint64_t trim(const fs::path &folder, std::uint64_t limit)
 {
     const std::lock_guard lock(pins().mutex);
-    auto entries = entriesIn(folder);
-    std::ranges::sort(entries, {}, [](const Entry &entry) { return entry.use.lastUse; });
-    std::uint64_t total = 0;
-    for (const auto &entry : entries)
-        total += entry.use.size;
-    for (const auto &entry : entries)
-    {
-        if (total <= limit)
-            break;
+    std::vector<detail::CacheItem> items;
+    for (const auto &entry : entriesIn(folder))
+        items.push_back({entry.path, entry.use});
+    return detail::trimCache(std::move(items), limit, [](const fs::path &path) {
         std::error_code error;
-        if (pins().contains(entry.path))
-            continue;
-        fs::remove(entry.path, error);
-        if (!error)
-            total -= entry.use.size;
-    }
-    std::erase_if(pins().files, [](const auto &file) { return file.second.expired(); });
-    return total;
+        fs::remove(path, error);
+        return !error;
+    });
 }
 
 class Preparation
@@ -314,7 +195,7 @@ class Preparation
         if (options_.pitchSemitones != 0)
             text += " pitch " + std::to_string(options_.pitchSemitones);
         ContentHash hash;
-        hash.update({reinterpret_cast<const std::uint8_t *>(text.data()), text.size()});
+        hash.update(text.data(), text.size());
         return hash.hexDigest();
     }
 
@@ -371,7 +252,7 @@ class Preparation
         // that is stored under it was made from that song, no matter what other programs did in the meantime.
         ContentHash read;
         detail::WavReader reader([&](std::span<const std::uint8_t> bytes) {
-            read.update(bytes);
+            read.update(bytes.data(), bytes.size());
             control_.poll();
         });
         if (const auto problem = detail::openStretchSource(reader, stretch_, detail::StretchHooks{}.readBlockFrames))

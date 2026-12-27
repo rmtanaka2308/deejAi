@@ -231,7 +231,7 @@ O tipo `self_test` só existe para testar o caminho completo. No uso normal, o a
 2. Em `JobManager.h`, acrescente os tipos correspondentes, e em `CommandBridge.cpp`, as conversões. Os códigos de erro novos entram no mesmo `ErrorCode`.
 3. Em `prepare`, valide os parâmetros e copie o retrato do projeto. O corpo do trabalho nunca usa o `CommandBus`.
 4. No corpo, consulte `cancelRequested()` com frequência. Chame `enterFinalStage()` antes do primeiro efeito que não dá para remover e apague o que criou ao desistir.
-5. Trabalho pesado que ninguém está esperando usa `background`: roda um por vez, em uma thread de prioridade baixa, sem ocupar as duas dos outros trabalhos. Se a música vai precisar do resultado logo, marque também `urgent`: ele roda em outra thread de prioridade baixa, também um por vez, e não espera as análises. Se foi o app que começou sozinho, marque `automatic`, para ele ficar atrás do que alguém pediu. `JobManager::runFirst` muda a ordem dos que esperam sem trocar o id deles.
+5. Trabalho pesado que ninguém está esperando usa `background`: roda um por vez, em uma thread de prioridade baixa, sem ocupar as duas dos outros trabalhos. Se a música vai precisar do resultado logo, marque também `urgent`: ele roda em outra thread de prioridade baixa, também um por vez, e não espera as análises. Se leva minutos, como separar uma música em stems, use `lengthy`: ele tem uma terceira thread de prioridade baixa, também um por vez, e nada mais espera por ele. Se foi o app que começou sozinho, marque `automatic`, para ele ficar atrás do que alguém pediu. `JobManager::runFirst` muda a ordem dos que esperam sem trocar o id deles.
 
 ## Análise das músicas
 
@@ -502,6 +502,7 @@ Como na Sala, o C++ manda o estado pronto para desenhar, e a página só mostra 
 | `chooseAgent` | Escolhe quem recebe os pedidos e começa uma conversa nova | `agent`: `claude` ou `codex` |
 | `checkAgents` | Confere de novo se os agentes estão instalados e conectados | |
 | `setAskFirst` | Aprovar antes (`true`) ou aplicar direto (`false`), a partir do próximo pedido | `on` |
+| `setLayout` | Guarda o lugar e o tamanho do chat neste computador | `layout`: `place` (`bottom` ou `side`) e, se a pessoa escolheu, `height` e `width` em pixels |
 | `send` | Envia um pedido | `request`, em partes: texto, música (`id`) ou troca (`fromId` e `toId`). Os ids são de lugares na fila, e são eles que contam. `name` é só o que a pessoa viu |
 | `sendAgain` | Repete um pedido em `conflict` ou `failed`, sobre o projeto de agora | `turnId` |
 | `applyRest` | Aplica o que ainda pode mudar de um pedido em `conflict`, sem chamar a IA. Só quando `problem.actions` traz `applyRest`. Pode terminar em conflito de novo | `turnId` |
@@ -526,6 +527,7 @@ Como na Sala, o C++ manda o estado pronto para desenhar, e a página só mostra 
 ```
 
 - **Agente:** com `ready: false` e sem `problem`, ainda está sendo conferido. `agent` falta até a pessoa escolher.
+- **Lugar do chat:** `layout` é o último guardado e serve só para a página que abre. Mudá-lo não muda a `revision` nem gera evento, porque quem o muda é a própria página. Fica nas preferências do app, como o volume. O que cabe na janela é a página que decide.
 - **Chat que não abriu:** `failed` traz a frase pronta para mostrar no lugar do chat. O resto do estado deixa de valer. O próximo projeto tenta de novo, e `failed` some se der certo.
 - **Situação do pedido:** está em `state`, e cada valor é explicado em `ChatTurnState`. `proposed` também acontece sem “aprovar antes”, quando algo precisa ser confirmado, e `question` diz por quê.
 - **Conflito:** um pedido em `conflict` não bloqueia o próximo. Se a pessoa enviar outro, ele é descartado junto e passa a `declined`. Já uma proposta aberta bloqueia, com o motivo em `blocked`.

@@ -929,6 +929,26 @@ export type ChatSetAskFirst = {
   on: boolean
 }
 
+/** In pixels of the page. */
+export type ChatSize = number
+
+/** Where the chat is and how big it is. It belongs to this computer, not to the project. The page decides what fits in the window. */
+export type ChatLayout = {
+  /** Under the Sala or beside it. */
+  place: "bottom" | "side"
+  /** How tall it is under the Sala. Absent for the usual height. */
+  height?: ChatSize
+  /** How wide it is beside the Sala. Absent for the usual width. */
+  width?: ChatSize
+}
+
+/** Keeps where the chat is and how big it is, for the next time that the app opens. */
+export type ChatSetLayout = {
+  kind: "setLayout"
+  /** The whole choice. It takes the place of the last one. */
+  layout: ChatLayout
+}
+
 /** Sends a request to the AI. Fails when `blocked` says why, and then nothing was sent. */
 export type ChatSend = {
   kind: "send"
@@ -984,7 +1004,7 @@ export type ChatNewConversation = {
 }
 
 /** What the person can do in the chat with the AI. */
-export type ChatOperation = ChatChooseAgent | ChatCheckAgents | ChatSetAskFirst | ChatSend | ChatSendAgain | ChatApplyRest | ChatStop | ChatAccept | ChatDecline | ChatUndo | ChatNewConversation
+export type ChatOperation = ChatChooseAgent | ChatCheckAgents | ChatSetAskFirst | ChatSetLayout | ChatSend | ChatSendAgain | ChatApplyRest | ChatStop | ChatAccept | ChatDecline | ChatUndo | ChatNewConversation
 
 /** Does something in the chat and answers with its new state. */
 export type ChatRequest = {
@@ -1912,6 +1932,8 @@ export type ChatStatus = {
   agent?: ChatAgentKind
   /** Whether each request waits for the person before it changes the project. */
   askFirst: boolean
+  /** The last one that the page asked to keep. It is only for a page that opens, and changes no `revision`. Absent when the app cannot keep it. */
+  layout?: ChatLayout
   /** Why nothing can be sent now, in Portuguese. Absent when it can. */
   blocked?: string
   /** Present while the limit of the plan is close to its end. */

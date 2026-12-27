@@ -185,6 +185,17 @@ struct Sala
         REQUIRE(this->songs().size() == files.size());
         settle();
     }
+    // The same file again. As when the person picks it from the disk, the project gets another media and another entry.
+    void addAgain(const std::string &name)
+    {
+        const auto file = std::ranges::find(files, name, [](const auto &known) { return known.second.name; })->second;
+        const auto media = generateId(), entry = generateId();
+        files[media] = file;
+        REQUIRE(bus.executeGroup("Add", {ImportMediaCommand{media, name, {}, file.analysis->durationSamples},
+                                         AddToQueueCommand{entry, name}, LinkQueueEntryCommand{entry, media}})
+                    .ok);
+        settle();
+    }
     // The analysis of this song ends.
     void learn(const std::string &name)
     {
@@ -652,6 +663,181 @@ TEST_CASE("Turning the suggestions off and on does not bring back a dismissed on
     sala.settle();
     REQUIRE(sala.best() == "slow");
     CHECK(sala.suggested() == "slow");
+}
+
+// What was dismissed (#457).
+
+void playFrom(Sala &sala, std::size_t song, double seconds)
+{
+    sala.clock.play();
+    sala.goTo(song, seconds);
+    sala.settle();
+}
+
+// After "far", which plays second, the person dismisses "slow". Then the first song plays again.
+void dismissAnotherAndGoBack(Sala &sala)
+{
+    playFrom(sala, 1, 20);
+    REQUIRE(sala.room->state().playback.value().song.name == "far");
+    sala.room->dismissSuggestion(sala.suggestion("slow").id);
+    playFrom(sala, 0, 5);
+    REQUIRE(sala.room->state().playback.value().song.name == "playing");
+}
+
+TEST_CASE("A dismissed next song does not come back after the same song, even after other dismissals", "[suggestions]")
+{
+    Sala sala(example());
+    playFrom(sala, 0, 5);
+    const auto before = sala.bus.snapshot();
+    const auto revision = sala.bus.revision();
+    const auto first = sala.suggestion("near");
+    sala.room->dismissSuggestion(first.id);
+    dismissAnotherAndGoBack(sala);
+    REQUIRE(sala.best() == "near");
+    CHECK(sala.suggested() == nothing);
+    refuse(sala, first.id);
+    // The other one is remembered too.
+    playFrom(sala, 1, 20);
+    REQUIRE(sala.best() == "slow");
+    CHECK(sala.suggested() == nothing);
+    // None of it is an edit, so there is nothing to undo nor to save.
+    CHECK(sala.bus.revision() == revision);
+    CHECK(sala.bus.snapshot() == before);
+
+    // After the first song, another one is another suggestion.
+    playFrom(sala, 0, 5);
+    REQUIRE_FALSE(sala.room->remove(sala.id("near")));
+    sala.settle();
+    REQUIRE(sala.best() == "alike");
+    CHECK(sala.suggested() == "alike");
+}
+
+TEST_CASE("A song dismissed after one song is still suggested after another", "[suggestions]")
+{
+    Sala sala(example());
+    playFrom(sala, 0, 5);
+    sala.room->dismissSuggestion(sala.suggestion("near").id);
+    REQUIRE_FALSE(sala.room->move(sala.id("alike"), std::nullopt));
+    playFrom(sala, 1, 20);
+    REQUIRE(sala.order() == "playing alike* far near slow");
+    REQUIRE(sala.best() == "near");
+    CHECK(sala.suggested() == "near");
+}
+
+TEST_CASE("A dismissed song is suggested again with another transition", "[suggestions]")
+{
+    Sala sala(example());
+    playFrom(sala, 0, 5);
+    const auto first = sala.suggestion("near");
+    REQUIRE(first.transition.type == TransitionType::BassSwap);
+    sala.room->dismissSuggestion(first.id);
+    dismissAnotherAndGoBack(sala);
+
+    // The person chose a cut between the two while they were together, and then put "far" back in between.
+    const auto playing = sala.id("playing"), near = sala.id("near");
+    REQUIRE(sala.bus
+                .executeGroup("Choose",
+                              {MoveInQueueCommand{near, playing, false},
+                               SetChosenTransitionCommand{near, ChosenTransition{TransitionType::Cut, 0, playing}},
+                               MoveInQueueCommand{sala.id("far"), playing, false}})
+                .ok);
+    sala.settle();
+    REQUIRE(sala.order() == "playing far near slow alike");
+    REQUIRE(sala.best() == "near");
+    CHECK(sala.suggestion("near").transition.type == TransitionType::Cut);
+}
+
+TEST_CASE("A dismissed transition is the same one when the screen shows the same", "[suggestions]")
+{
+    room::Suggestions suggestions;
+    const auto suggests = [&](TransitionType type, double beats, double seconds) {
+        suggestions.answer({}, room::Suggestions::Proposal{"entry", {type, beats, seconds}, "", {"a", "b"}});
+        return suggestions.proposal().has_value();
+    };
+    REQUIRE(suggests(TransitionType::Crossfade, 6, 3));
+    suggestions.dismiss(suggestions.proposal()->id);
+    // The song that plays is now a little faster, so 3 s have more beats.
+    CHECK_FALSE(suggests(TransitionType::Crossfade, 6.12, 3));
+    CHECK(suggests(TransitionType::Crossfade, 16, 8));
+    REQUIRE(suggests(TransitionType::BassSwap, 16, 8));
+    suggestions.dismiss(suggestions.proposal()->id);
+    // And 16 beats are shorter.
+    CHECK_FALSE(suggests(TransitionType::BassSwap, 16, 7));
+    CHECK(suggests(TransitionType::BassSwap, 8, 4));
+    CHECK(suggests(TransitionType::Crossfade, 16, 8));
+}
+
+TEST_CASE("A dismissed song that leaves the queue and is added again is still the same suggestion", "[suggestions]")
+{
+    // Without "alike", which would be worth as much as "near" and closer to the front.
+    Sala sala({{"playing", 120, "8A", 256}, {"far", 90}, {"near", 120}, {"slow", 90}});
+    playFrom(sala, 0, 5);
+    sala.room->dismissSuggestion(sala.suggestion("near").id);
+    dismissAnotherAndGoBack(sala);
+    const auto old = sala.id("near");
+    REQUIRE_FALSE(sala.room->remove(old));
+    sala.addAgain("near");
+    REQUIRE(sala.id("near") != old);
+    REQUIRE(sala.best() == "near");
+    CHECK(sala.suggested() == nothing);
+}
+
+TEST_CASE("A dismissed song does not come back when the one before it plays again from another place in the queue",
+          "[suggestions]")
+{
+    Sala sala({{"playing", 120, "8A", 256}, {"far", 90}, {"slow", 90}, {"near", 120}});
+    playFrom(sala, 0, 5);
+    sala.room->dismissSuggestion(sala.suggestion("near").id);
+    sala.addAgain("playing");
+    const auto again = sala.bus.snapshot().queue.back().id;
+    REQUIRE_FALSE(sala.room->move(again, sala.id("far")));
+    sala.settle();
+    REQUIRE(sala.order() == "playing far playing* slow near");
+    playFrom(sala, 2, 20);
+    REQUIRE(sala.room->state().playback.value().song.id == again);
+    REQUIRE(sala.best() == "near");
+    CHECK(sala.suggested() == nothing);
+}
+
+TEST_CASE("Turning the suggestions off and on keeps all that was dismissed", "[suggestions]")
+{
+    Sala sala(example());
+    playFrom(sala, 0, 5);
+    sala.room->dismissSuggestion(sala.suggestion("near").id);
+    dismissAnotherAndGoBack(sala);
+    sala.room->setSuggestions(false);
+    sala.settle();
+    sala.room->setSuggestions(true);
+    sala.settle();
+    REQUIRE(sala.best() == "near");
+    CHECK(sala.suggested() == nothing);
+    playFrom(sala, 1, 20);
+    REQUIRE(sala.best() == "slow");
+    CHECK(sala.suggested() == nothing);
+}
+
+TEST_CASE("An accepted suggestion that was undone does not come back after other dismissals", "[suggestions]")
+{
+    Sala sala(example());
+    playFrom(sala, 0, 5);
+    REQUIRE_FALSE(sala.room->acceptSuggestion(sala.suggestion("near").id));
+    sala.settle();
+    REQUIRE(sala.undo().ok);
+    sala.settle();
+    dismissAnotherAndGoBack(sala);
+    REQUIRE(sala.best() == "near");
+    CHECK(sala.suggested() == nothing);
+}
+
+TEST_CASE("What was dismissed is forgotten when the project is opened again", "[suggestions]")
+{
+    Sala sala(example());
+    playFrom(sala, 0, 5);
+    sala.room->dismissSuggestion(sala.suggestion("near").id);
+    REQUIRE(sala.suggested() == nothing);
+    sala.openRoom();
+    sala.settle();
+    CHECK(sala.suggested() == "near");
 }
 
 TEST_CASE("Only songs that were analyzed are suggested, and only after one that was", "[suggestions]")

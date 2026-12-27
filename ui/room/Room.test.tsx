@@ -302,7 +302,7 @@ it('takes colors, spaces and sizes from the tokens only', () => {
   const used = [...css.matchAll(/var\((--[\w-]+)/g)].map(m => m[1])
   expect(used.length).toBeGreaterThan(20)
   for (const name of new Set(used)) expect(tokens).toContain(name + ':')
-  const rules = css.replace(/\/\*[^]*?\*\//g, '').replace(/@media[^{]+/g, '')
+  const rules = css.replace(/\/\*[^]*?\*\//g, '').replace(/@(?:media|container)[^{]+/g, '')
   expect(rules).not.toMatch(/#[\da-f]{3,8}\b|rgb|hsl|oklch/i)
   // Being the last one says nothing about a song, so its row looks like the others.
   expect(rules.match(/:(?:last|first|nth)-\w+/g) ?? []).toEqual([])
