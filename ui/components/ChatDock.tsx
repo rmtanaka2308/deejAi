@@ -79,7 +79,7 @@ function Dock({ chat, options, act, open, setOpen, setup, children, ref: dock }:
     {children}
     {chat.failed ? <NotOpened why={chat.failed} />
       : <Chat chat={chat} options={options} act={act} day={new Date().toDateString()} open={open} setOpen={setOpen}
-        beside={beside} area={area} layout={layout} keep={keep} verifying={setup.unsure} connect={connect} giveUp={setup.giveUp} />}
+        beside={beside} area={area} layout={layout} keep={keep} verifying={setup.unsure} connect={connect} openGuide={setup.openGuide} giveUp={setup.giveUp} />}
   </div>
 }
 
@@ -106,11 +106,11 @@ function NotOpened({ why }: { why: string }) {
 }
 
 /** The Sala draws many times per second, and the chat only when something in it changes. */
-const Chat = memo(function Chat({ chat, options, act, day, open, setOpen, beside, area, layout, keep, verifying, connect, giveUp }: {
+const Chat = memo(function Chat({ chat, options, act, day, open, setOpen, beside, area, layout, keep, verifying, connect, openGuide, giveUp }: {
   chat: ChatState, options: Option[], act: ChatAct, day: string, open: boolean, setOpen: (open: boolean) => void
   beside: boolean, area: Area, layout: ChatLayout, keep: (layout: ChatLayout) => void
   /** The app does not know yet whether the AI is ready. `connect` waits for that, and then helps with what is missing. */
-  verifying: boolean, connect: () => void, giveUp: () => void
+  verifying: boolean, connect: () => void, openGuide: (agent: ChatAgentKind) => void, giveUp: () => void
 }) {
   const { agents, agent, askFirst, blocked, refusal, warning, turns } = chat
   const [settings, setSettings] = useState(false)
@@ -211,7 +211,7 @@ const Chat = memo(function Chat({ chat, options, act, day, open, setOpen, beside
       }} onBlocked={reason => {
         setTried(reason)
         say(reason)
-      }}><ChatModels chat={chat} act={act} listed={listed} setListed={setListed} say={say} /></ChatField>
+      }}><ChatModels chat={chat} act={act} listed={listed} setListed={setListed} say={say} openGuide={openGuide} /></ChatField>
     </div>
     <p role="status" className="sr-only">{spoken}</p>
   </section>

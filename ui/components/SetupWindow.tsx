@@ -35,13 +35,14 @@ export function useSetup(chat: ChatState | undefined, act: ChatAct, onTalk: () =
   const target = chat?.agent && usable.includes(chat.agent) ? chat.agent : usable.length === 1 ? usable[0] : undefined
   const chosen = agents.find(({ agent }) => agent === chat?.agent)
   const unsure = chosen ? !isKnown(chosen) : checking
-  const openGuide = () => {
-    setMissed(false)
-    setView({ settings: false, guide: { agent: target, from: 'chat' } })
-  }
-  if (waiting && !unsure) {
+  const openGuide = useCallback((agent?: ChatAgentKind) => {
     setWaiting(false)
-    if (!chosen?.ready) openGuide()
+    setMissed(false)
+    setView({ settings: false, guide: { agent, from: 'chat' } })
+  }, [])
+  if (waiting && !unsure) {
+    if (chosen?.ready) setWaiting(false)
+    else openGuide(target)
   }
 
   const agent = view.guide?.agent, step = agent && stepOf(latest.find(status => status.agent === agent))
@@ -84,7 +85,8 @@ export function useSetup(chat: ChatState | undefined, act: ChatAct, onTalk: () =
     solve: (agent: ChatAgentKind) => { setMissed(false); setView({ settings: true, guide: { agent, from: 'settings' } }) },
     pick: (agent: ChatAgentKind) => { setMissed(false); setView({ settings: false, guide: { agent, from: 'choice' } }) },
     /** Before anything that needs an AI. Who only wants to connect already sees the window. */
-    connect: () => unsure ? setWaiting(true) : openGuide(),
+    connect: () => unsure ? setWaiting(true) : openGuide(target),
+    openGuide,
     giveUp: () => setWaiting(false),
     close: () => setView(closed),
     back: () => setView(({ settings, guide }) => guide?.from === 'settings' ? { settings }
@@ -154,7 +156,11 @@ export function SetupWindow({ setup, agents, returnTo }: { setup: Setup, agents:
     if (!screen) setSpoken('')
     last.current = { screen, agent }
   }, [screen])
-  useEffect(() => { if (missed && agent && step) say(missedText(agent, step)) }, [missed])
+  useEffect(() => {
+    if (!missed || !agent || !step) return
+    popup.current?.querySelector<HTMLElement>('[data-retry]')?.focus()
+    say(missedText(agent, step))
+  }, [missed])
 
   const name = agent && agentNames[agent]
   const title = !guide ? 'Configurações' : !name ? 'Qual IA você quer usar?'

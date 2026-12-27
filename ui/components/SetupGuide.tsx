@@ -121,7 +121,7 @@ export function Guide({ agent, step, status, system, checking, missed, onCheck, 
       <a href={help} target="_blank" rel="noreferrer" className="inline-flex items-center gap-2 rounded-sm text-primary hover:underline [&_svg]:size-4">
         <ExternalLink />Ajuda oficial (em inglês)</a></div>
   </details>
-  const check = (first?: boolean) => <Button data-first={first || undefined} aria-busy={checking} onClick={onCheck}>
+  const check = (first?: boolean) => <Button data-retry data-first={first || undefined} aria-busy={checking} onClick={onCheck}>
     <RotateCw className={checking ? spin : undefined} />{checking ? 'Verificando…' : 'Verificar de novo'}</Button>
 
   if (step === 'checking') return <div className={body}><Big icon={LoaderCircle} look={'border-popover! text-muted-foreground [&_svg]:' + spin}

@@ -218,6 +218,8 @@ async function testGuide(expect: Expect) {
   screen.press('Verificando…')
   comeBack()
   screen.asks([], 'in the middle of a check')
+  // The person may have gone back to the command before the check finished.
+  focusOn(inside('Copiar')!)
   screen.show(chatWith([without('claude', 'agent_not_installed'), locked]))
   const notFound = 'Não encontramos o Claude Code.'
   await soon(() => words().includes(notFound) && told().includes(notFound))
@@ -387,6 +389,47 @@ async function testGuideSteps(expect: Expect) {
   }
 }
 
+/** The list can show another AI without changing the one in use. Only the code tells what to offer. */
+async function testModelGuide(expect: Expect) {
+  const screen = openSetup(expect, chatWith([without('claude', 'agent_not_installed'), locked]))
+  await screen.open()
+  screen.type(request)
+  try {
+    screen.use('Escolher modelo')
+    await soon(() => !!inside('Codex'))
+    expect(document.activeElement?.ariaLabel === 'Buscar modelo', 'with no AI chosen the list opens in the search', words())
+    screen.press('Codex')
+    expect(words().includes('Ainda não liberado no deejAi') && !dialog()!.querySelector('button:not([aria-pressed])'),
+      'a locked AI offers no action, even when the bridge suggests checking', words())
+    screen.key('Escape')
+    await soon(() => !dialog())
+  } finally { screen.close() }
+}
+
+async function testModelSteps(expect: Expect) {
+  const screen = openSetup(expect, chatWith([ready('claude'), ready('codex')], { agent: 'codex' }))
+  await screen.open()
+  screen.type(request)
+  try {
+    for (const [code, action, wanted] of [
+      ['agent_not_installed', 'Instalar', 'Instalar o Claude Code'], ['not_logged_in', 'Entrar', 'Entrar no Claude Code'],
+      ['agent_outdated', 'Resolver', 'Atualizar o Claude Code'], ['agent_not_responding', 'Resolver', 'Claude Code'],
+    ] as const) {
+      screen.show(chatWith([without('claude', code), ready('codex')], { agent: 'codex' }))
+      screen.use('Modelo:')
+      await soon(() => !!inside('Claude Code'))
+      screen.press('Claude Code')
+      screen.press(action)
+      await screen.shows(wanted, 'from the list with ' + code)
+      await screen.focusIn(code === 'agent_not_responding' ? 'Verificar de novo' : 'Copiar', 'after the list closes')
+      screen.key('Escape')
+      await screen.isClosed('after leaving the guide', () => screen.field)
+      screen.keeps('after looking at another AI')
+      screen.asks([], 'without choosing a new AI')
+    }
+  } finally { screen.close() }
+}
+
 /** The command goes to the clipboard and nowhere else. */
 async function testCopy(expect: Expect) {
   const real = document.execCommand, copied: string[] = []
@@ -435,4 +478,6 @@ async function testCopy(expect: Expect) {
   }
 }
 
-export const testSetup = { settings: testSettings, guide: testGuide, guideOpens: testGuideOpens, guideSteps: testGuideSteps, copy: testCopy }
+export const testSetup = {
+  settings: testSettings, guide: testGuide, guideOpens: testGuideOpens, guideSteps: testGuideSteps, modelGuide: testModelGuide, modelSteps: testModelSteps, copy: testCopy,
+}
