@@ -371,15 +371,14 @@ TEST_CASE("The voice gets the loudness of the base and the sum stays within full
     };
     const auto [voiceLevel, baseLevel, turnedDown, tooQuiet] =
         GENERATE(Case{0.08, 0.2}, Case{0.4, 0.2}, Case{0.3, 0.8, true}, Case{0.006, 0.2, false, true});
-    CAPTURE(voiceLevel, baseLevel);
+    const int voiceChannels = GENERATE(1, 2);
+    CAPTURE(voiceLevel, baseLevel, voiceChannels);
     // The voice rests every other second. Only what is sung may count, or it would end 3 dB too loud.
     const Sound voice = [level = voiceLevel](double t) {
         return static_cast<int>(t) % 2 == 0 ? level * std::sin(tau * 440 * t) : 0.0;
     };
     const auto base = tone(220, baseLevel);
-    // Mono, because the stretcher gives back the two sides of a stereo voice with a difference of up to 0.0003, which
-    // would count as an error of the base below.
-    Songs songs(voice, base, {.voiceChannels = 1});
+    Songs songs(voice, base, {.voiceChannels = voiceChannels});
     songs.options.voiceSpeed = 1.02;
     songs.cut(2, 3, 8);
     const auto mix = renderAndRead(songs.options).interleaved;
@@ -426,8 +425,10 @@ TEST_CASE("The voice gets the loudness of the base and the sum stays within full
         CHECK(gain < 0.9);
     else
         CHECK(std::abs(gain - 1) < 1e-4);
-    // Two steps of 16 bits: one from the vocals of the cache and one for the arithmetic.
-    CHECK(worst < 2.0 / 32768);
+    // Two steps of 16 bits: one from the vocals of the cache and one for the arithmetic. Only with a mono voice, because
+    // the stretcher gives back the two sides of a stereo one with a difference that nobody hears, but counts here.
+    if (voiceChannels == 1)
+        CHECK(worst < 2.0 / 32768);
 }
 
 TEST_CASE("The mashup starts and ends without a click, and the first beat keeps its strength", "[mashup]")
