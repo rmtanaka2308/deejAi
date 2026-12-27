@@ -53,11 +53,17 @@ class Cursor
     // Little endian, up to four bytes.
     std::uint32_t number(int size)
     {
-        std::uint32_t value = 0;
+        return static_cast<std::uint32_t>(wideNumber(size));
+    }
+
+    // Little endian, up to eight bytes.
+    std::uint64_t wideNumber(int size = 8)
+    {
+        std::uint64_t value = 0;
         int shift = 0;
         for (const auto byte : take(static_cast<std::uint64_t>(size)))
         {
-            value |= std::uint32_t{byte} << shift;
+            value |= std::uint64_t{byte} << shift;
             shift += 8;
         }
         return value;
@@ -117,7 +123,25 @@ Entries readZip(Bytes file)
         (directoryEnd != endOffset && directoryEnd + kWideEndSize != endOffset))
         damaged("The ending of the checkpoint does not match its size");
     if (directoryEnd != endOffset)
-        Cursor(slice(file, directoryEnd, kWideEndSize)).expect("PK\6\6");
+    {
+        Cursor wide(slice(file, directoryEnd, kWideEndSize));
+        const auto same = [&wide](std::uint64_t expected, int size = 8) {
+            if (wide.wideNumber(size) != expected)
+                damaged("The two endings of the checkpoint do not match");
+        };
+        wide.expect("PK\6\6");
+        same(56 - 12); // what is left of this record
+        wide.take(4);  // versions
+        same(0);       // disks
+        same(count);
+        same(count);
+        same(directorySize);
+        same(directoryOffset);
+        wide.expect("PK\6\7");
+        same(0, 4); // disk
+        same(directoryEnd);
+        same(1, 4); // disks
+    }
 
     const auto contents = file.first(static_cast<std::size_t>(directoryOffset));
     Cursor directory(slice(file, directoryOffset, directorySize));

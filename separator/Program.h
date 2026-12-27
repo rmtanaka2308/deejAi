@@ -1,0 +1,58 @@
+#pragma once
+
+#include "Separation.h"
+
+#include <cstdint>
+#include <filesystem>
+#include <functional>
+#include <iosfwd>
+#include <memory>
+#include <optional>
+#include <span>
+#include <stdexcept>
+#include <string>
+#include <vector>
+
+namespace deejai::separator
+{
+enum class ExitCode
+{
+    Ok = 0,
+    BadUsage = 2,
+    // Something it needs is not on this computer, such as the weights. Trying again does not help until it is.
+    Unavailable = 3,
+    // A stem could not be written, most likely because the disk is full.
+    WriteFailed = 4,
+    Failed = 5,
+};
+
+class ModelUnavailable : public std::runtime_error
+{
+  public:
+    using std::runtime_error::runtime_error;
+};
+
+struct ProgramOptions
+{
+    // Throws ModelUnavailable.
+    std::function<std::unique_ptr<SegmentModel>(const std::filesystem::path &weights)> openModel;
+    // Tests use it to run out of disk. Counted over the four stems.
+    std::optional<std::uint64_t> failWriteAfterBytes;
+};
+
+// The arguments in UTF-8 on every system, without the name of the program.
+std::vector<std::string> programArguments(int argc, char **argv);
+
+// deejai_separator --weights <file.th> --input <song.wav> --output <folder>
+//
+// Writes vocals.wav, drums.wav, bass.wav and other.wav in a folder that exists, in 32-bit float and with the rate,
+// channels and length of the song, which must be a 32-bit float WAV at 44.1 kHz. Never replaces a file. The names
+// appear only when all four are whole, and an unfinished file disappears with the process, even if it is killed.
+//
+// Lowers the priority of the whole process. Writes one JSON object per line and flushes each one:
+//   {"type":"progress","value":0.25}
+//   {"type":"done","seconds":104.2,"peakBytes":2535456768}
+//   {"type":"error","code":"unavailable","message":"..."}   codes: usage, unavailable, writeFailed, failed
+// The last line is always "done" or "error", unless it was killed. The message is for the log.
+ExitCode runSeparator(std::span<const std::string> arguments, const ProgramOptions &options, std::ostream &output);
+} // namespace deejai::separator
