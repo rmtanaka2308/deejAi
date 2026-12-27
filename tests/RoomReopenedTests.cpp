@@ -2,6 +2,8 @@
 // before it was saved (#320). Only the mix knows where: nothing that happens around those songs may take that away
 // (ADR 0009, part 4). The clock is simulated, and the songs are only their analyses.
 #include "ChoiceDesk.h"
+#include "DraftSession.h"
+#include "QueueEdits.h"
 #include "Room.h"
 #include "ShuffleOrder.h"
 #include "Timeline.h"
@@ -384,5 +386,327 @@ TEST_CASE("In a mix that was opened again, a new song may go anywhere after the 
     addNew();
     desk.turns();
     CHECK(desk.order() == "a far c x");
+}
+
+namespace
+{
+// Adds a file through Room::add() (the path that draws when shuffle is on) and waits until it enters the mix.
+void addFile(Desk &desk, const std::string &name, double bpm = 121)
+{
+    desk.tunes[name] = {bpm, analysisOf(name, bpm, 96, Beat::Steady)};
+    const auto count = desk.songs().size() + 1;
+    desk.room->add({name});
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(30);
+    while (desk.songs().size() < count && std::chrono::steady_clock::now() < deadline)
+    {
+        desk.jobs->pump();
+        desk.turns(1);
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+    desk.turns();
+    REQUIRE(desk.songs().size() == count);
+}
+
+// Reopens a mix of four songs in an order the app would not choose, with saved cuts during the first and second songs.
+// The first song plays for 80 s and gives way around 45 s, so at 5 s the next change is still more than 30 s away.
+std::vector<room::PlacedSong> openWithTwoCuts(Desk &desk, SongChange how, bool shuffle = false)
+{
+    desk.holdOrder = true;
+    desk.add("a", 120, 160);
+    desk.add("far", 90);
+    desk.add("c", 122);
+    desk.add("d", 88);
+    desk.playAt(45 * rate);
+    REQUIRE_FALSE(desk.room->next(how));
+    desk.turns();
+    REQUIRE(desk.songs()[0].end < 55 * rate);
+    desk.playAt(desk.songs()[1].start + 11 * rate);
+    REQUIRE_FALSE(desk.room->next(how));
+    desk.turns();
+    REQUIRE(desk.songs()[1].end - desk.songs()[1].start < 25 * rate);
+    REQUIRE_FALSE(desk.clock.pause());
+    desk.turns();
+    if (shuffle)
+    {
+        REQUIRE(desk.bus.execute(SetQueueShuffleCommand{true}).ok);
+        desk.turns();
+    }
+    REQUIRE(desk.order() == "a far c d");
+    const auto saved = openAgain(desk);
+    desk.holdOrder = false;
+    return saved;
+}
+
+// The first two saved changes stay just as they were saved.
+void checkSavedCuts(const Desk &desk, const std::vector<room::PlacedSong> &saved)
+{
+    checkFirstChange(desk, saved);
+    const auto songs = desk.songs();
+    INFO(desk.mix());
+    REQUIRE(songs.size() >= 3);
+    CHECK(songs[1] == saved[1]);
+    CHECK(songs[2].entryId == saved[2].entryId);
+    CHECK(songs[2].start == saved[2].start);
+    CHECK(songs[2].clip.sourceOffsetSamples == saved[2].clip.sourceOffsetSamples);
+    CHECK(songs[2].clip.speed == saved[2].clip.speed);
+    CHECK(songs[2].clip.fadeInBeats == saved[2].clip.fadeInBeats);
+}
+} // namespace
+
+// Issue #441 (RF-31): the same rule of Case C still holds after Play.
+TEST_CASE("In a mix that was opened again, new songs still come after the saved ones after Play",
+          "[room][reopenedOrderPlaying]")
+{
+    const auto how = GENERATE(values(cutOrTransition));
+    INFO((how == SongChange::Cut ? "Next with a cut" : "Next on the bar"));
+
+    SECTION("With the automatic order, one or several new songs enter after the saved ones")
+    {
+        Desk desk(true);
+        const auto saved = openWithTwoCuts(desk, how);
+        desk.playAt(5 * rate);
+        REQUIRE(desk.room->state().playback->changeSample - desk.clock.now.sample > 30 * rate);
+
+        // One new song goes after the last saved song, keeping the saved order and cuts.
+        desk.add("near", 121);
+        CHECK(desk.order() == "a far c d near");
+        checkSavedCuts(desk, saved);
+        REQUIRE(desk.undo());
+        desk.turns();
+        CHECK(desk.order() == "a far c d");
+        checkSavedCuts(desk, saved);
+        REQUIRE(desk.redo());
+        desk.turns();
+        CHECK(desk.order() == "a far c d near");
+        checkSavedCuts(desk, saved);
+        REQUIRE(desk.undo());
+        desk.turns();
+
+        // Several new songs are ordered among themselves after the saved ones, without touching the saved ones.
+        desk.orders.clear();
+        desk.holdOrder = true;
+        desk.add("near", 121);
+        desk.add("slow", 91);
+        desk.holdOrder = false;
+        desk.turns();
+        CHECK(desk.order() == "a far c d slow near");
+        for (const auto &order : desk.orders)
+            CHECK(order.starts_with("a far c d"));
+        checkSavedCuts(desk, saved);
+    }
+
+    SECTION("With shuffle on, a song added by the person or by the AI is drawn after the saved ones")
+    {
+        Desk desk(true);
+        const auto saved = openWithTwoCuts(desk, how, true);
+        desk.playAt(5 * rate);
+        REQUIRE(desk.room->state().playback->changeSample - desk.clock.now.sample > 30 * rate);
+
+        // Person adds a song: any draw stays after the saved songs.
+        for (int i = 0; i < 6; ++i)
+        {
+            addFile(desk, "x");
+            CHECK(desk.order() == "a far c d x");
+            checkSavedCuts(desk, saved);
+            REQUIRE(desk.undo());
+            desk.turns();
+            REQUIRE(desk.order() == "a far c d");
+        }
+        // A second new song is drawn after the saved ones too, alongside the first new one.
+        addFile(desk, "x");
+        addFile(desk, "y");
+        CHECK(desk.order().starts_with("a far c d "));
+        checkSavedCuts(desk, saved);
+        REQUIRE(desk.undo());
+        REQUIRE(desk.undo());
+        desk.turns();
+        REQUIRE(desk.order() == "a far c d");
+
+        // AI adds a song without afterId (#424): drawPlace() must also keep the saved songs in place.
+        DraftSession drafts{desk.bus,
+                            [&](const std::vector<Command> &commands, const ProjectSnapshot &after) {
+                                return desk.room->assemble(commands, after);
+                            },
+                            [&](const std::vector<Command> &commands, const ProjectSnapshot &current) {
+                                return room::refit(commands, current, desk.room->held());
+                            }};
+        const auto mediaId = desk.entry("a").mediaId.value();
+        for (int i = 0; i < 6; ++i)
+        {
+            const auto id = drafts.open("Pedido").value();
+            auto *draft = drafts.find(id);
+            const auto project = draft->snapshot();
+            auto edit = room::putSong(project, desk.room->held(), mediaId, std::nullopt);
+            edit = desk.room->drawPlace(project, std::move(edit));
+            REQUIRE(std::holds_alternative<std::vector<Command>>(edit));
+            REQUIRE(draft->executeGroup("Colocar na fila", std::get<std::vector<Command>>(edit)).ok);
+            DraftSession::Answer answer;
+            drafts.apply(id, [&](const auto &given) { answer = given; });
+            REQUIRE(answer.outcome == DraftSession::Outcome::Applied);
+            desk.turns();
+            CHECK(desk.order() == "a far c d a");
+            checkSavedCuts(desk, saved);
+            REQUIRE(desk.undo());
+            desk.turns();
+            REQUIRE(desk.order() == "a far c d");
+            if (i == 0)
+            {
+                REQUIRE(desk.redo());
+                desk.turns();
+                CHECK(desk.order() == "a far c d a");
+                checkSavedCuts(desk, saved);
+                REQUIRE(desk.undo());
+                desk.turns();
+            }
+        }
+    }
+}
+
+TEST_CASE("In a mix that was opened again, removing or moving a saved song during playback keeps the rule for the "
+          "others",
+          "[room][reopenedOrderPlaying]")
+{
+    Desk desk(true);
+    const auto saved = openWithTwoCuts(desk, SongChange::Cut);
+    desk.playAt(5 * rate);
+
+    SECTION("Removing a saved song")
+    {
+        REQUIRE_FALSE(desk.room->remove(desk.entry("d").id));
+        desk.turns();
+        REQUIRE(desk.order() == "a far c");
+        checkSavedCuts(desk, saved);
+
+        desk.holdOrder = true;
+        desk.add("slow", 91);
+        desk.add("near", 121);
+        desk.holdOrder = false;
+        desk.turns();
+        CHECK(desk.order() == "a far c near slow");
+        checkSavedCuts(desk, saved);
+    }
+
+    SECTION("Moving a saved song")
+    {
+        REQUIRE_FALSE(desk.room->move(desk.entry("c").id, desk.entry("d").id));
+        desk.turns();
+        REQUIRE(desk.order() == "a far d c");
+        checkFirstChange(desk, saved);
+
+        desk.holdOrder = true;
+        desk.add("slow", 91);
+        desk.add("near", 121);
+        desk.holdOrder = false;
+        desk.turns();
+        CHECK(desk.order() == "a far d c near slow");
+        checkFirstChange(desk, saved);
+    }
+}
+
+TEST_CASE("After Play, new projects, the shuffle button and manual or AI edits still behave as before",
+          "[room][reopenedOrderKeeps]")
+{
+    SECTION("In a new project, a new song still orders the unplayed ones after Play")
+    {
+        Desk desk(true);
+        desk.add("a", 120, 160);
+        desk.playAt(5 * rate);
+        desk.add("far", 90);
+        desk.add("near", 121);
+        CHECK(desk.order() == "a near far");
+    }
+
+    SECTION("In a reopened mix after Play, the shuffle button shuffles all unplayed songs and off reorders them")
+    {
+        Desk desk(true);
+        desk.holdOrder = true;
+        desk.add("a", 120, 160);
+        for (const auto &[name, bpm] :
+             {std::pair{"far", 90.0}, std::pair{"c", 122.0}, std::pair{"slow", 91.0}, std::pair{"near", 121.0}})
+            desk.add(name, bpm);
+        openAgain(desk);
+        desk.holdOrder = false;
+        desk.playAt(5 * rate);
+        REQUIRE(desk.order() == "a far c slow near");
+
+        const auto drawn = room::shuffleOrder(desk.queue(), 1, std::mt19937_64{Desk::randomSeed}());
+        REQUIRE_FALSE(std::ranges::equal(drawn, desk.queue(), {}, &QueueEntry::id, &QueueEntry::id));
+        REQUIRE_FALSE(desk.room->setShuffle(true));
+        desk.turns();
+        CHECK(std::ranges::equal(drawn, desk.queue(), {}, &QueueEntry::id, &QueueEntry::id));
+
+        REQUIRE(desk.undo());
+        desk.turns();
+        CHECK(desk.order() == "a far c slow near");
+        REQUIRE(desk.redo());
+        desk.turns();
+        CHECK(std::ranges::equal(drawn, desk.queue(), {}, &QueueEntry::id, &QueueEntry::id));
+
+        REQUIRE_FALSE(desk.room->setShuffle(false));
+        desk.turns();
+        INFO(desk.order());
+        const auto far = desk.order().find("far"), slow = desk.order().find("slow");
+        CHECK((slow == far + 4 || far == slow + 5));
+        REQUIRE(desk.undo());
+        desk.turns();
+        CHECK(desk.bus.snapshot().queueShuffle);
+        REQUIRE(desk.redo());
+        desk.turns();
+        CHECK_FALSE(desk.bus.snapshot().queueShuffle);
+    }
+
+    SECTION("In a reopened mix after Play, the person and the AI can still move or remove saved songs")
+    {
+        Desk desk(true);
+        openWithTwoCuts(desk, SongChange::Cut);
+        desk.playAt(5 * rate);
+
+        REQUIRE_FALSE(desk.room->move(desk.entry("d").id, desk.entry("a").id));
+        desk.turns();
+        CHECK(desk.order() == "a d far c");
+        REQUIRE_FALSE(desk.room->remove(desk.entry("far").id));
+        desk.turns();
+        CHECK(desk.order() == "a d c");
+        REQUIRE(desk.undo());
+        REQUIRE(desk.undo());
+        desk.turns();
+        CHECK(desk.order() == "a far c d");
+        REQUIRE(desk.redo());
+        REQUIRE(desk.redo());
+        desk.turns();
+        CHECK(desk.order() == "a d c");
+        REQUIRE(desk.undo());
+        REQUIRE(desk.undo());
+        desk.turns();
+        REQUIRE(desk.order() == "a far c d");
+
+        DraftSession drafts{desk.bus,
+                            [&](const std::vector<Command> &commands, const ProjectSnapshot &after) {
+                                return desk.room->assemble(commands, after);
+                            },
+                            [&](const std::vector<Command> &commands, const ProjectSnapshot &current) {
+                                return room::refit(commands, current, desk.room->held());
+                            }};
+        const auto id = drafts.open("Pedido").value();
+        auto *draft = drafts.find(id);
+        const auto moved =
+            room::moveSong(draft->snapshot().queue, desk.room->held(), desk.entry("d").id, desk.entry("a").id);
+        REQUIRE(std::holds_alternative<std::vector<Command>>(moved));
+        REQUIRE(draft->executeGroup("Mover", std::get<std::vector<Command>>(moved)).ok);
+        const auto removed = room::removeSong(draft->snapshot().queue, desk.room->held(), desk.entry("c").id);
+        REQUIRE(std::holds_alternative<std::vector<Command>>(removed));
+        REQUIRE(draft->executeGroup("Remover", std::get<std::vector<Command>>(removed)).ok);
+        DraftSession::Answer answer;
+        drafts.apply(id, [&](const auto &given) { answer = given; });
+        REQUIRE(answer.outcome == DraftSession::Outcome::Applied);
+        desk.turns();
+        CHECK(desk.order() == "a d far");
+        REQUIRE(desk.undo());
+        desk.turns();
+        CHECK(desk.order() == "a far c d");
+        REQUIRE(desk.redo());
+        desk.turns();
+        CHECK(desk.order() == "a d far");
+    }
 }
 } // namespace

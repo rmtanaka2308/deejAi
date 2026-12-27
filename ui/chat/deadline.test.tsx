@@ -63,6 +63,7 @@ function announcements(...states: ChatState[]) {
   vi.stubGlobal('Element', class {})
   vi.stubGlobal('window', { HTMLIFrameElement: class {}, Element, ...events })
   vi.stubGlobal('document', page)
+  vi.stubGlobal('ResizeObserver', class { observe() {} disconnect() {} })
   const root = createRoot(element('DIV') as unknown as Element)
   try {
     for (const chat of states) act(() => root.render(<StrictMode>
@@ -166,9 +167,10 @@ const tooLate = 'Já começaram ou estão prestes a tocar'
 
 it('allows more height only for the current conflict with songs that started', () => {
   const old = { ...started.chat, turns: [...started.chat.turns, { ...chatScenes.answered.chat.turns[0], id: 'later' }] }
-  const normalHeight = /aria-label="Conversa"[^>]*max-h-dock-content/
-  for (const chat of [proposed.chat, conflict.chat, old]) expect(show(chat).seen).toMatch(normalHeight)
-  for (const chat of [started.chat, allStarted.chat]) expect(show(chat).seen).not.toMatch(normalHeight)
+  // The person chooses the height, and only this conflict may take more than that.
+  const moreHeight = /aria-label="Conversa"[^>]*max-h-\[60dvh\]/
+  for (const chat of [proposed.chat, conflict.chat, old]) expect(show(chat).seen).not.toMatch(moreHeight)
+  for (const chat of [started.chat, allStarted.chat]) expect(show(chat).seen).toMatch(moreHeight)
 })
 
 it('offers what can still change of a request, and says what each choice costs', () => {

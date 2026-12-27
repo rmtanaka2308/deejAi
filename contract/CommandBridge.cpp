@@ -977,9 +977,25 @@ Json encodeAgent(const chat::AgentStatus &status)
         agent.emplace("modelProblem", encodeProblem(*status.modelProblem));
     return agent;
 }
-Json chatObject(const BridgeServices::ChatSent &sent)
+Json encodeLayout(const ChatLayout &layout)
 {
-    const auto &[state, revision] = sent;
+    Object result{{"place", layout.beside ? "side" : "bottom"}};
+    if (layout.height)
+        result.emplace("height", *layout.height);
+    if (layout.width)
+        result.emplace("width", *layout.width);
+    return result;
+}
+ChatLayout decodeLayout(const Json &layout)
+{
+    const auto size = [&](const char *name) {
+        return layout.has(name) ? std::optional(static_cast<int>(layout[name].number())) : std::nullopt;
+    };
+    return {.beside = layout["place"].str() == "side", .height = size("height"), .width = size("width")};
+}
+Json chatObject(const BridgeServices &services)
+{
+    const auto &[state, revision] = services.chatSent;
     Array agents, turns;
     for (const auto &status : state.agents)
         agents.push_back(encodeAgent(status));
@@ -997,6 +1013,8 @@ Json chatObject(const BridgeServices::ChatSent &sent)
         result.emplace("warning", encodeWarning(*state.warning));
     if (state.failed)
         result.emplace("failed", *state.failed);
+    if (services.chatLayout)
+        result.emplace("layout", encodeLayout(services.chatLayout()));
     return result;
 }
 // Keeps the state that is about to leave, with a new number if it changed. Returns whether it did.
@@ -1074,11 +1092,18 @@ bool dispatchChat(BridgeServices &services, const Json &request, Object &respons
     {
         if (services.chat->state().failed)
             throw unavailable(noChat);
-        if (const auto error = actOnChat(*services.chat, request["action"]))
+        const auto &action = request["action"];
+        if (action["kind"].str() == "setLayout")
+        {
+            if (!services.keepChatLayout)
+                throw unavailable(noChat);
+            services.keepChatLayout(decodeLayout(action["layout"]));
+        }
+        else if (const auto error = actOnChat(*services.chat, action))
             throw Error{codeName(error->code), "action", error->message};
     }
     keepChat(services, services.chat->state());
-    response.emplace("chat", chatObject(services.chatSent));
+    response.emplace("chat", chatObject(services));
     return true;
 }
 Json parseRequest(std::string_view text)
@@ -1437,7 +1462,7 @@ std::optional<PageEvent> encodeChat(BridgeServices &services)
         return std::nullopt;
     const auto &[sent, revision] = services.chatSent;
     if (!text)
-        return PageEvent{"chatChanged", wire::encode(chatObject(services.chatSent))};
+        return PageEvent{"chatChanged", wire::encode(chatObject(services))};
     return PageEvent{"chatText",
                      wire::encode(Object{{"revision", revision}, {"turnId", sent.turns.back().id}, {"text", *text}})};
 }

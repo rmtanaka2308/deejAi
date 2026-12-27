@@ -1,3 +1,5 @@
+import { nativeTransport } from '../commandTransport'
+import type { ChatLayout } from '../contract.generated'
 import { until } from './testClosing'
 
 const wait = 'The app shows no chat under the Sala'
@@ -21,12 +23,23 @@ async function ask(text: string) {
   field()!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }))
 }
 
+const layout: ChatLayout = { place: 'side', height: 250, width: 420 }
+/** What a page that opens now would get. */
+async function keepsLayout(when: string) {
+  const { chat } = JSON.parse(await nativeTransport.send(JSON.stringify({ op: 'readChat' })))
+  const { place, height, width } = chat?.layout ?? {}
+  if (place !== layout.place || height !== layout.height || width !== layout.width)
+    throw new Error(`The app did not keep the place and the size of the chat ${when}: ${JSON.stringify(chat?.layout)}`)
+}
+
 /**
  * Talks to the false agent of app/tests/SelfTest.cpp through the whole app: the screen, the engine and back. Throws what
  * went wrong. Call `inTheNextProject` after the project changed.
  */
 export async function testAppChat() {
   await until(chat, wait)
+  await nativeTransport.send(JSON.stringify({ op: 'chat', action: { kind: 'setLayout', layout } }))
+  await keepsLayout('at once')
   await press('Assistente IA')
   await press('Usar Claude Code')
   await says('Claude Code')
@@ -36,6 +49,7 @@ export async function testAppChat() {
   return {
     async inTheNextProject() {
       await until(chat, wait)
+      await keepsLayout('in the next project')
       // What was said is of the person, not of the project.
       await says('Resposta 1 do agente falso.')
       await ask('Oi de novo')

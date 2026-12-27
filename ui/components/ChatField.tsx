@@ -107,7 +107,7 @@ export function ChatField({ chat, options, act, onBlocked }: {
         {submitting && <span className="inline-flex items-center gap-1 text-cli-accent [&_svg]:size-4 [&_svg]:[animation:turn_var(--motion-turn)]">
           <LoaderCircle />enviando…</span>}
       </span>
-      <span className="max-[540px]:hidden">@ citar · Enter enviar · Esc fechar</span>
+      <span className="@max-[540px]:hidden">@ citar · Enter enviar · Esc fechar</span>
     </div>
     {blocked && <span hidden id={reason}>{blocked}</span>}
   </div>

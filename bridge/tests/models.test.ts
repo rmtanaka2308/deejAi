@@ -195,6 +195,25 @@ test('claude: modelo que o programa recusa não leva o pedido, e a conversa segu
   })
 })
 
+test('claude: depois de uma recusa, o próximo pedido diz de novo o que quer, porque a troca pode ter valido', { timeout: 10_000 }, async () => {
+  const cases = [
+    { env: { FAKE_CLAUDE_MODELS: 'ok' }, refused: { model: 'opus-antigo' }, first: 'model opus-antigo', again: 'model default' },
+    { env: { FAKE_CLAUDE_MODELS: 'no_effort' }, refused: { effort: 'high' as Effort }, first: 'settings {"effortLevel":"high"}', again: 'settings {"effortLevel":null}' },
+  ]
+  for (const { env, refused, first, again } of cases) {
+    await withFolder(async folder => {
+      const input = join(folder, 'input.jsonl')
+      await withSession('claude', { FAKE_AGENT_INPUT: input, ...env }, async (session, ask) => {
+        await assert.rejects(session.sendPrompt('perdido', refused), refusedModel)
+        assert.equal((await ask('de novo')).type, 'turn_completed')
+        assert.equal((await ask('mais um')).type, 'turn_completed')
+      })
+      // Once it is accepted, nothing is sent again.
+      assert.deepEqual(heard(input), [first, again, 'text de novo', 'text mais um'])
+    })
+  }
+})
+
 test('claude: programa que não responde à troca não deixa o pedido preso nem o envia com outro modelo', { timeout: 10_000 }, async () => {
   await withFolder(async folder => {
     const input = join(folder, 'input.jsonl')

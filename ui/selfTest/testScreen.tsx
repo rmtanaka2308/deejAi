@@ -5,6 +5,7 @@ import type { QueuedSong, RoomAction, RoomState } from '../room/state'
 import { clock } from '../room/texts'
 import { open, pass, soon, type Expect } from './openRoom'
 import { testChat } from './testChat'
+import { testChatSize } from './testChatSize'
 import { testBars, testChange, testLiveBars, testPassage, testReading } from './testBars'
 import { testEditor } from './testEditor'
 import { testIcons } from './testIcons'
@@ -549,7 +550,7 @@ const parts = {
   change: { change: testChange, passage: testPassage, playNow: testPlayNow },
   editor: { suggestion: testSuggestion, editor: testEditor },
   // The songs that go back to the queue are here only because this part has the most time left.
-  chat: { ...testChat, requeue: testRequeue, requeueDrag: testRequeueDrag },
+  chat: { ...testChat, ...testChatSize, requeue: testRequeue, requeueDrag: testRequeueDrag },
 }
 export type ScreenPart = keyof typeof parts
 

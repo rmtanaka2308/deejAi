@@ -44,31 +44,39 @@ export function createClaudeControl(child: ChildProcess) {
 // change. A model may only change between two turns, because Claude Code would use it in the middle of one.
 export function createModelSwitch(control: ReturnType<typeof createClaudeControl>, timeoutMs = MODEL_TIMEOUT_MS) {
   let current: ModelChoice = {}
+  // Refused, but Claude Code may answer that after it already changed. So the next prompt says again what it wants, also
+  // when that is what was there before.
+  const unsure = new Set<keyof ModelChoice>()
+  const differs = (choice: ModelChoice, field: keyof ModelChoice) =>
+    choice[field] !== current[field] || unsure.has(field)
 
   return {
     needs(choice: ModelChoice) {
       checkChoice('claude', choice)
-      return choice.model !== current.model || choice.effort !== current.effort
+      return differs(choice, 'model') || differs(choice, 'effort')
     },
     // `onLost` runs when nobody knows any more which model answers, so that the conversation does not go on.
-    async change({ model, effort }: ModelChoice, onLost: () => void) {
+    async change(choice: ModelChoice, onLost: () => void) {
+      const { model, effort } = choice
       const deadline = Date.now() + timeoutMs
-      const ask = async (request: Message, isDefault: boolean) => {
+      const ask = async (request: Message, field: keyof ModelChoice) => {
         const { kind } = await control.request(request, Math.max(0, deadline - Date.now()))
-        if (kind === 'done') return
-        // What was there before still counts, and the conversation can go on with another choice.
-        if (kind === 'refused' && !isDefault) throw new AgentFailure(failureError('claude', { cause: 'model_refused' }))
+        if (kind === 'done') {
+          current = { ...current, [field]: choice[field] }
+          unsure.delete(field)
+          return
+        }
+        // The conversation can go on with another choice.
+        if (kind === 'refused' && choice[field] !== undefined) {
+          unsure.add(field)
+          throw new AgentFailure(failureError('claude', { cause: 'model_refused' }))
+        }
         onLost()
         throw new AgentFailure(modelNotChangedError())
       }
-      if (model !== current.model) {
-        await ask({ subtype: 'set_model', model }, model === undefined)
-        current = { ...current, model }
-      }
-      if (effort !== current.effort) {
-        const settings = { effortLevel: effort ?? null }
-        await ask({ subtype: 'apply_flag_settings', settings }, effort === undefined)
-        current = { ...current, effort }
+      if (differs(choice, 'model')) await ask({ subtype: 'set_model', model }, 'model')
+      if (differs(choice, 'effort')) {
+        await ask({ subtype: 'apply_flag_settings', settings: { effortLevel: effort ?? null } }, 'effort')
       }
     },
   }
