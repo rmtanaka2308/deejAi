@@ -31,6 +31,9 @@ struct StretchCacheOptions
 
     // Polled before every block that is read or stretched, and one last time before the file is published.
     std::function<bool()> isCancelled;
+
+    // The same as in StretchOptions.
+    int pitchSemitones = 0;
 };
 
 struct CachedStretch

@@ -91,10 +91,12 @@ if(BUILD_TESTING)
             media.stretchPerformance PROPERTIES RUN_SERIAL TRUE)
     endif()
     add_test(NAME media.stretch COMMAND media_tests "[stretch]")
+    add_test(NAME media.stretchPitch COMMAND media_tests "[stretchPitch]")
     add_test(NAME media.stretchCache COMMAND media_tests "[stretchCache]")
     add_test(NAME media.stretchJobs COMMAND media_tests "[stretchJobs]")
-    # A process of its own, so memory freed by other tests cannot hide what this one uses.
+    # Each in a process of its own, so memory freed by other tests cannot hide what this one uses.
     add_test(NAME media.stretchMemory COMMAND media_tests "[stretchMemory]")
+    add_test(NAME media.stretchPitchMemory COMMAND media_tests "[stretchPitchMemory]")
     add_test(NAME media.formats COMMAND media_tests "[formats]")
     add_test(NAME media.errors COMMAND media_tests "[errors]")
     add_test(NAME media.robustness COMMAND media_tests "[robustness]")

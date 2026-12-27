@@ -15,6 +15,9 @@ namespace deejai::media
 inline constexpr double kMinSpeedRatio = 2.0 / 3.0;
 inline constexpr double kMaxSpeedRatio = 3.0 / 2.0;
 
+// Farthest a song may be moved from its own key, up or down. Beyond this, voices stop sounding natural.
+inline constexpr int kMaxPitchSemitones = 2;
+
 enum class StretchStatus
 {
     Ok,
@@ -26,6 +29,7 @@ enum class StretchErrorCode
 {
     InvalidArgument,      // empty path, or project sample rate outside 8000 to 192000 Hz
     RatioOutOfRange,      // not finite, or outside [kMinSpeedRatio, kMaxSpeedRatio]
+    PitchOutOfRange,      // outside [-kMaxPitchSemitones, kMaxPitchSemitones]
     FileNotFoundOrAccess, // the source cannot be opened or read
     UnsupportedFormat,    // not a mono or stereo 32-bit float WAV/RF64, which is what decodeToWav() writes
     SampleRateMismatch,   // the source is not at the project sample rate
@@ -59,6 +63,9 @@ struct StretchOptions
     // Polled before every 30 ms of audio, before the final flush to disk, which cannot be interrupted, and one last
     // time before the file is published.
     std::function<bool()> isCancelled;
+
+    // How far to move the song from its own key. It never changes where the beats land.
+    int pitchSemitones = 0;
 };
 
 struct StretchedAudioInfo
