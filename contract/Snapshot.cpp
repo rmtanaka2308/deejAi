@@ -153,6 +153,8 @@ Object item(const QueueEntry &q)
         entry.emplace("chosenTransition", Object{{"type", transitionTypeName(choice->type)},
                                                  {"beats", choice->beats},
                                                  {"previousEntryId", choice->previousEntryId}});
+    if (q.replacesEntryId)
+        entry.emplace("replacesEntryId", *q.replacesEntryId);
     return entry;
 }
 Object item(const Tempo &t)
@@ -369,7 +371,7 @@ ProjectSnapshot decodeSnapshot(const Json &value)
     if (value.has("queue"))
         for (const auto &q : value["queue"].array())
             p.queue.push_back({q["id"].str(), q["fileName"].str(), q["fixed"].boolean(), optionalId(q, "mediaId"),
-                               optionalId(q, "clipId"), decodeChosenTransition(q)});
+                               optionalId(q, "clipId"), decodeChosenTransition(q), optionalId(q, "replacesEntryId")});
 
     return p;
 }

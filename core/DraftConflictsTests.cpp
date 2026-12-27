@@ -527,6 +527,50 @@ TEST_CASE("The transition chosen for a song conflicts like any other edit of its
     }
 }
 
+// ADR 0014: the new entry points to the one that it replaces, and each one is replaced once at most.
+TEST_CASE("A song that goes back to the queue conflicts only when the other side changed the old one", "[draft]")
+{
+    Request request;
+    const auto &drums = request.drums, &bass = request.bass;
+    const auto putBack = [&] { return AddToQueueCommand{generateId(), "Drums.mp3", drums.entry}; };
+    const Conflicts onDrums{{ConflictKind::QueueEntry, drums.entry, "Drums.mp3"}};
+
+    SECTION("both put the same song back")
+    {
+        request.aiDoes({putBack()});
+        request.personDoes({putBack()});
+        CHECK(request.conflicts() == onDrums);
+    }
+    SECTION("the person took out the song that the AI put back")
+    {
+        request.aiDoes({putBack()});
+        request.personDoes({RemoveFromQueueCommand{drums.entry}});
+        CHECK(request.conflicts() == onDrums);
+    }
+    SECTION("each side put back another song")
+    {
+        request.aiDoes({putBack()});
+        request.personDoes({AddToQueueCommand{generateId(), "Bass.mp3", bass.entry}});
+        CHECK(request.conflicts().empty());
+    }
+    SECTION("both took out a song that had been put back, and the AI moved the new one")
+    {
+        const auto again = putBack();
+        request.personDoes({again});
+        request.origin = request.project.snapshot();
+        request.draft = CommandBus::fromSnapshot(request.origin).bus;
+        REQUIRE(request.draft);
+
+        const Command takeOut = RemoveFromQueueCommand{drums.entry};
+        request.aiDoes({takeOut, MoveInQueueCommand{again.id}});
+        request.personDoes({takeOut});
+        // As the Sala does before it compares: the song is already out.
+        std::erase_if(request.commands,
+                      [](const Command &command) { return std::holds_alternative<RemoveFromQueueCommand>(command); });
+        CHECK(request.conflicts().empty());
+    }
+}
+
 // Taking a song out also takes the choice made for the pair, so that alone is no edit of the song that came after it.
 TEST_CASE("A choice that left with the song it came from conflicts only when the AI kept that song", "[draft]")
 {

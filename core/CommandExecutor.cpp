@@ -667,6 +667,46 @@ std::optional<CommandError> validateChosenTransition(const Id &entryId, const Ch
     return validateTransitionLength(choice.type, choice.beats, "chosenTransition beats");
 }
 
+// The entry that a new one replaces. `isQueued` and `isReplaced` take its id. Every message starts with the field of
+// the command.
+template <class IsQueued, class IsReplaced>
+std::optional<CommandError> validateReplacement(const Id &entryId, const Id &replacedId, IsQueued isQueued,
+                                                IsReplaced isReplaced)
+{
+    if (!isValidUuid(replacedId))
+        return CommandError{ErrorCode::InvalidId, "replacesEntryId must be a canonical lowercase UUID"};
+    if (replacedId == entryId)
+        return CommandError{ErrorCode::InvalidValue, "replacesEntryId must be another entry"};
+    if (!isQueued(replacedId))
+        return CommandError{ErrorCode::NotFound, "replacesEntryId is not in the queue"};
+    if (isReplaced(replacedId))
+        return CommandError{ErrorCode::InvalidValue, "replacesEntryId was already replaced by another entry"};
+    return std::nullopt;
+}
+
+// An entry of a circle of replacements, or nothing. A command never makes one, because it only replaces what is already
+// there, but a file may have it. Each entry must be replaced once at most, so the entries form lines and circles.
+std::optional<Id> findReplacementCycle(const std::vector<QueueEntry> &queue)
+{
+    std::unordered_map<std::string_view, std::string_view> newerOf;
+    for (const auto &entry : queue)
+        if (entry.replacesEntryId)
+            newerOf.emplace(*entry.replacesEntryId, entry.id);
+    // Every line starts at an entry that replaces nothing. What no line reaches is in a circle.
+    std::unordered_set<std::string_view> reached;
+    for (const auto &entry : queue)
+        if (!entry.replacesEntryId)
+        {
+            reached.insert(entry.id);
+            for (auto newer = newerOf.find(entry.id); newer != newerOf.end(); newer = newerOf.find(newer->second))
+                reached.insert(newer->second);
+        }
+    for (const auto &entry : queue)
+        if (!reached.contains(entry.id))
+            return entry.id;
+    return std::nullopt;
+}
+
 struct QueuePlace
 {
     juce::ValueTree entry;
@@ -685,22 +725,30 @@ QueuePlace findQueueEntry(const juce::ValueTree &root, const Id &id, const std::
     return place;
 }
 
-// Call it after the entry left. No choice may be for an entry that the queue does not have (ADR 0013). More than one
-// song may have a choice for the same entry, because a choice waits while the two are apart.
-void clearChoicesFor(const juce::ValueTree &root, juce::UndoManager *um, const Id &previousEntryId,
-                     std::vector<Id> &affectedIds)
+// Call it after the entry left. No entry may point to one that the queue does not have, neither in a choice (ADR 0013)
+// nor as the one it replaces (ADR 0014). More than one song may have a choice for the same entry, because a choice
+// waits while the two are apart.
+void clearReferencesTo(const juce::ValueTree &root, juce::UndoManager *um, const Id &goneId,
+                       std::vector<Id> &affectedIds)
 {
     for (auto entry : root.getChildWithName(kQueue))
-        if (readOptionalId(entry, kPreviousEntryId) == previousEntryId)
-        {
+    {
+        const bool losesChoice = readOptionalId(entry, kPreviousEntryId) == goneId,
+                   losesReplaced = readOptionalId(entry, kReplacesEntryId) == goneId;
+        if (losesChoice)
             writeChosenTransition(entry, std::nullopt, um);
-            affectedIds.push_back(toStdString(entry[kId]));
-        }
+        if (losesReplaced)
+            entry.removeProperty(kReplacesEntryId, um);
+        // An entry may point to two that leave together.
+        if (auto id = toStdString(entry[kId]);
+            (losesChoice || losesReplaced) && std::ranges::find(affectedIds, id) == affectedIds.end())
+            affectedIds.push_back(std::move(id));
+    }
 }
 
 // Without its clip, the song is no longer in the mix, so it leaves the queue too. Otherwise the Sala would put back
 // what the person has just deleted. Takes the entries of the clips that `isLeaving` accepts, by id, in the same undo
-// step, and adds them to `affectedIds`, with the ones that lose the transition chosen for them.
+// step, and adds them to `affectedIds`, with the ones that pointed to them.
 template <class IsLeaving>
 void removeQueueEntries(const juce::ValueTree &root, juce::UndoManager *um, IsLeaving isLeaving,
                         std::vector<Id> &affectedIds)
@@ -717,7 +765,7 @@ void removeQueueEntries(const juce::ValueTree &root, juce::UndoManager *um, IsLe
         gone.push_back(entry.id);
     }
     for (const auto &id : gone)
-        clearChoicesFor(root, um, id, affectedIds);
+        clearReferencesTo(root, um, id, affectedIds);
 }
 
 bool createsBusCycle(const juce::ValueTree &buses, const Id &sourceBusId, const Id &destinationId)
@@ -1688,9 +1736,17 @@ ExecutionOutcome execute(juce::ValueTree &root, juce::UndoManager *um, const Add
         return ExecutionOutcome::failure(err->code, std::move(err->message));
     if (auto err = validateFileName(cmd.fileName))
         return ExecutionOutcome::failure(err->code, std::move(err->message));
+    auto queue = root.getChildWithName(kQueue);
+    if (cmd.replacesEntryId)
+        if (auto err = validateReplacement(
+                cmd.id, *cmd.replacesEntryId, [&](const Id &id) { return findChildById(queue, id).isValid(); },
+                [&](const Id &id) { return queue.getChildWithProperty(kReplacesEntryId, toJuceString(id)).isValid(); }))
+            return ExecutionOutcome::failure(err->code, std::move(err->message));
 
+    QueueEntry entry{cmd.id, cmd.fileName};
+    entry.replacesEntryId = cmd.replacesEntryId;
     notifyMutate(beforeMutate);
-    root.getChildWithName(kQueue).appendChild(createQueueEntryTree({cmd.id, cmd.fileName}), um);
+    queue.appendChild(createQueueEntryTree(entry), um);
     return ExecutionOutcome::mutated({cmd.id});
 }
 
@@ -1730,7 +1786,7 @@ ExecutionOutcome execute(juce::ValueTree &root, juce::UndoManager *um, const Rem
     notifyMutate(beforeMutate);
     root.getChildWithName(kQueue).removeChild(place.index, um);
     std::vector<Id> affectedIds{cmd.entryId};
-    clearChoicesFor(root, um, cmd.entryId, affectedIds);
+    clearReferencesTo(root, um, cmd.entryId, affectedIds);
     return ExecutionOutcome::mutated(std::move(affectedIds));
 }
 
@@ -2090,8 +2146,8 @@ std::optional<CommandError> validateProjectSnapshot(const ProjectSnapshot &snaps
             return CommandError{err->code, "Transition " + transition.id + ": " + err->message};
     }
 
-    // A choice may be for an entry that is further ahead in the queue.
-    std::unordered_set<std::string_view> queued, queuedClips;
+    // An entry may point to one that is further ahead in the queue.
+    std::unordered_set<std::string_view> queued, queuedClips, replaced;
     for (const auto &entry : snapshot.queue)
         queued.insert(entry.id);
     for (const auto &entry : snapshot.queue)
@@ -2110,9 +2166,16 @@ std::optional<CommandError> validateProjectSnapshot(const ProjectSnapshot &snaps
         if (!err && entry.chosenTransition)
             err = validateChosenTransition(entry.id, *entry.chosenTransition,
                                            [&](const Id &id) { return queued.contains(id); });
+        if (!err && entry.replacesEntryId)
+            err = validateReplacement(
+                entry.id, *entry.replacesEntryId, [&](const Id &id) { return queued.contains(id); },
+                [&](const Id &id) { return !replaced.insert(id).second; });
         if (err)
             return CommandError{err->code, "Queue entry " + entry.id + ": " + err->message};
     }
+    if (const auto id = findReplacementCycle(snapshot.queue))
+        return CommandError{ErrorCode::InvalidValue,
+                            "Queue entry " + *id + ": replacesEntryId leads back to the entry itself"};
 
     return std::nullopt;
 }

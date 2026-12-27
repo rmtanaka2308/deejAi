@@ -75,6 +75,7 @@ inline const juce::Identifier kChosenType("chosenType");
 inline const juce::Identifier kChosenBeats("chosenBeats");
 inline const juce::Identifier kPreviousEntryId("previousEntryId");
 inline const juce::Identifier kClipId("clipId");
+inline const juce::Identifier kReplacesEntryId("replacesEntryId");
 
 inline const juce::Identifier kParamName("param");
 inline const juce::Identifier kPoints("points");
@@ -213,14 +214,20 @@ inline juce::ValueTree createQueueEntryTree(const QueueEntry &entry)
     tree.setProperty(kFixed, entry.fixed, nullptr);
     writeOptionalId(tree, kMediaId, entry.mediaId, nullptr);
     writeOptionalId(tree, kClipId, entry.clipId, nullptr);
+    writeOptionalId(tree, kReplacesEntryId, entry.replacesEntryId, nullptr);
     writeChosenTransition(tree, entry.chosenTransition, nullptr);
     return tree;
 }
 
 inline QueueEntry readQueueEntry(const juce::ValueTree &tree)
 {
-    return {toStdString(tree[kId]),         toStdString(tree[kFileName]),  static_cast<bool>(tree[kFixed]),
-            readOptionalId(tree, kMediaId), readOptionalId(tree, kClipId), readChosenTransition(tree)};
+    return {toStdString(tree[kId]),
+            toStdString(tree[kFileName]),
+            static_cast<bool>(tree[kFixed]),
+            readOptionalId(tree, kMediaId),
+            readOptionalId(tree, kClipId),
+            readChosenTransition(tree),
+            readOptionalId(tree, kReplacesEntryId)};
 }
 
 inline juce::ValueTree createProjectTree(const ProjectInit &init)

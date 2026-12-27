@@ -806,6 +806,15 @@ TEST_CASE("An invalid queue command is refused, says which field is wrong and ch
     for (const auto *name : {"", "  ", "C:\\Músicas\\a.mp3", "Músicas/a.mp3"})
         refuse("add_to_queue", {{"id", unknown}, {"fileName", name}}, "InvalidValue", "command.fileName");
 
+    const auto putBack = [&](const Id &replaced) {
+        return Object{{"id", unknown}, {"fileName", fileName}, {"replacesEntryId", replaced}};
+    };
+    refuse("add_to_queue", putBack("song"), "InvalidId", "command.replacesEntryId");
+    refuse("add_to_queue", putBack(clip), "NotFound", "command.replacesEntryId");
+    refuse("add_to_queue", putBack(unknown), "InvalidValue", "command.replacesEntryId");
+    REQUIRE(bus.execute(AddToQueueCommand{generateId(), "b.mp3", b}).ok);
+    refuse("add_to_queue", putBack(b), "InvalidValue", "command.replacesEntryId");
+
     // Only entries have a place in the queue.
     for (const auto &[id, code] :
          {std::pair{Id("song"), "InvalidId"}, std::pair{unknown, "NotFound"}, std::pair{clip, "NotFound"}})
@@ -906,7 +915,7 @@ TEST_CASE("Every wire edit matches the typed edit, including undo and redo")
     auto a = generateId(), b = generateId(), media = generateId(), clip = generateId(), copy = generateId(),
          right = generateId(), entry = generateId(), exit = generateId(), song = generateId(), other = generateId();
     auto bus1 = generateId(), bus2 = generateId(), fx = generateId(), second = generateId();
-    auto sameTrackCopy = generateId();
+    auto sameTrackCopy = generateId(), again = generateId();
     constexpr std::int64_t maxSamples = 9007199254740991LL;
     struct Step
     {
@@ -954,6 +963,7 @@ TEST_CASE("Every wire edit matches the typed edit, including undo and redo")
         {RemoveTransitionInfoCommand{entry}, {{"transitionId", entry}}},
         {AddToQueueCommand{song, "Música.mp3"}, {{"id", song}, {"fileName", "Música.mp3"}}},
         {AddToQueueCommand{other, "a.wav"}, {{"id", other}, {"fileName", "a.wav"}}},
+        {AddToQueueCommand{again, "a.wav", other}, {{"id", again}, {"fileName", "a.wav"}, {"replacesEntryId", other}}},
         {LinkQueueEntryCommand{song, media}, {{"entryId", song}, {"mediaId", media}}},
         {LinkQueueEntryCommand{song, media, copy}, {{"entryId", song}, {"mediaId", media}, {"clipId", copy}}},
         {MoveInQueueCommand{song, other}, {{"entryId", song}, {"afterId", other}}},
@@ -995,11 +1005,10 @@ TEST_CASE("Every wire edit matches the typed edit, including undo and redo")
 
     CommandBus bus;
     auto direct = CommandBus::create({bus.snapshot().id});
-    const std::set<std::pair<std::string, std::string>> optional{{"duplicate_clip", "targetTrackId"},
-                                                                 {"link_queue_entry", "clipId"},
-                                                                 {"move_in_queue", "afterId"},
-                                                                 {"move_in_queue", "fixed"},
-                                                                 {"set_chosen_transition", "chosenTransition"}};
+    const std::set<std::pair<std::string, std::string>> optional{
+        {"add_to_queue", "replacesEntryId"}, {"duplicate_clip", "targetTrackId"},
+        {"link_queue_entry", "clipId"},      {"move_in_queue", "afterId"},
+        {"move_in_queue", "fixed"},          {"set_chosen_transition", "chosenTransition"}};
     std::set<std::string> covered;
     for (auto &[typed, fields] : steps)
     {

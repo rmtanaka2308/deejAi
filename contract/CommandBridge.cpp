@@ -159,7 +159,7 @@ Command decode(const Json &c)
     if (kind == "remove_transition_info")
         return RemoveTransitionInfoCommand{c["transitionId"].str()};
     if (kind == "add_to_queue")
-        return AddToQueueCommand{c["id"].str(), c["fileName"].str()};
+        return AddToQueueCommand{c["id"].str(), c["fileName"].str(), optionalId(c, "replacesEntryId")};
     if (kind == "move_in_queue")
         return MoveInQueueCommand{c["entryId"].str(), optionalId(c, "afterId"),
                                   !c.has("fixed") || c["fixed"].boolean()};
