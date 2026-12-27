@@ -17,8 +17,9 @@ struct AgentLinkTimeouts
     // Longer than the limit of the bridge itself, which then says that there is no list.
     int modelsMs = 30000;
     int startMs = 30000;
-    // Only for the agent to accept the text.
-    int promptMs = 15000;
+    // Only for the agent to accept the text. Longer than MODEL_SWITCH_TIMEOUT_MS of bridge/models.ts, because the model
+    // may change first.
+    int promptMs = 40000;
     int interruptMs = 10000;
     // After this the bridge itself is ended, and the agent with it.
     int stopMs = 5000;

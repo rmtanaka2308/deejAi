@@ -1,11 +1,11 @@
 import { ChevronDown, ChevronUp, Info, PanelBottom, PanelRight, SlidersHorizontal, SquarePen, Terminal, TriangleAlert } from 'lucide-react'
-import { memo, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type DragEvent, type KeyboardEvent, type ReactNode, type SyntheticEvent } from 'react'
+import { memo, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type DragEvent, type KeyboardEvent, type ReactNode } from 'react'
 import { flushSync } from 'react-dom'
 import { options as mentionable, type Option } from '../chat/draft'
 import { fitsBeside, sizeIn, type Area } from '../chat/layout'
 import type { ChatAct, ChatState } from '../chat/state'
 import { agentNames, chatAnnouncement, pending, problemText } from '../chat/texts'
-import type { ChatLayout } from '../contract.generated'
+import type { ChatAgentKind, ChatLayout, ChatProblemAction } from '../contract.generated'
 import type { RoomState } from '../room/state'
 import { Button } from './Button'
 import { ChatEdge } from './ChatEdge'
@@ -13,6 +13,8 @@ import { ChatField } from './ChatField'
 import { ChatSettings, ChatSetup } from './ChatSetup'
 import { ChatLine, ChatTurn, TimeLeft } from './ChatTurn'
 import { IconButton } from './IconButton'
+import { ChatModels } from './ChatModels'
+import { useKeptFocus } from './useKeptFocus'
 import './theme.css'
 
 /**
@@ -88,11 +90,13 @@ const Chat = memo(function Chat({ chat, options, act, day, open, setOpen, beside
 }) {
   const { agents, agent, askFirst, blocked, refusal, warning, turns } = chat
   const [settings, setSettings] = useState(false)
+  /** Whose models are in sight, while the list is open. */
+  const [listed, setListed] = useState<ChatAgentKind>()
   /** The person tried to send while it was not possible, and then the reason is written. */
   const [tried, setTried] = useState<string>()
-  const opener = useRef<HTMLButtonElement>(null), panel = useRef<HTMLDivElement>(null), agentChoice = useRef<HTMLSelectElement>(null)
+  const opener = useRef<HTMLButtonElement>(null), panel = useRef<HTMLDivElement>(null)
   const id = useId()
-  const ready = agents.some(a => a.agent === agent && a.ready)
+  const current = agents.find(a => a.agent === agent), ready = !!current?.ready, gone = ready ? current.modelProblem : undefined
   const enter = useCallback(() => (panel.current!.querySelector<HTMLElement>('textarea') ?? panel.current!.querySelector('button'))?.focus(), [])
   const [spoken, say] = useAnnouncement(chat)
   const talk = useReading(chat, open, beside)
@@ -102,14 +106,16 @@ const Chat = memo(function Chat({ chat, options, act, day, open, setOpen, beside
     flushSync(() => {
       setOpen(next)
       setSettings(false)
+      setListed(undefined)
     })
     if (next) enter()
     else opener.current!.focus()
   }
-  const switchAgent = useCallback(() => {
-    flushSync(() => setSettings(true))
-    agentChoice.current!.focus()
-  }, [])
+  /** The buttons of a problem that are about who answers. */
+  const onChoose = useCallback((action: ChatProblemAction) => {
+    const other = action === 'switchAgent' && agents.find(one => one.agent !== agent && one.ready)
+    setListed(other ? other.agent : agent)
+  }, [agents, agent])
   function onKeyDown(event: KeyboardEvent) {
     if (event.key !== 'Escape' || event.defaultPrevented || !open) return
     event.preventDefault()
@@ -153,26 +159,30 @@ const Chat = memo(function Chat({ chat, options, act, day, open, setOpen, beside
       </div>
     </div>
     <div ref={panel} id={id} hidden={!open} className={open ? '@container flex flex-auto flex-col' : undefined}>
-      {settings && <ChatSettings ref={agentChoice} chat={chat} act={act} />}
+      {settings && <ChatSettings chat={chat} act={act} />}
       <div className="mx-auto flex w-full max-w-[96ch] flex-auto flex-col">
         <div {...talk} role="group" aria-label="Conversa" tabIndex={turns.length ? 0 : undefined}
           className={'flex flex-col gap-2 overflow-y-auto px-4 py-2 max-[760px]:px-3 ' + (started && !beside ? 'max-h-[60dvh] flex-auto' : 'min-h-0 flex-1 basis-0')}>
-          {turns.map(turn => <ChatTurn key={turn.id} turn={turn} last={turn === last} day={day} act={act} onSwitch={switchAgent} />)}
+          {turns.map(turn => <ChatTurn key={turn.id} turn={turn} last={turn === last} day={day} act={act} onChoose={onChoose} />)}
           {!ready ? <ChatSetup chat={chat} act={act} /> : !turns.length && <div className="flex flex-col gap-1 rounded-sm border border-cli-border bg-cli-surface px-3 py-2">
             <span className="text-sm font-semibold text-cli-accent">{agentNames[agent!]}</span>
             <ChatLine icon={Info} look="text-cli-muted">
               {`Ao enviar, o ${agentNames[agent!]} recebe nomes das músicas, análise, fila e transições. O áudio fica no computador.`}</ChatLine>
           </div>}
         </div>
-        {(warning || refusal || tried === blocked && blocked) && <div className="flex flex-col gap-1 px-4 pb-2 text-sm max-[760px]:px-3">
+        {(warning || refusal || gone || tried === blocked && blocked) && <div className="flex flex-col gap-1 px-4 pb-2 text-sm max-[760px]:px-3">
           {warning && <ChatLine icon={TriangleAlert} look="text-warning">{problemText(warning)}</ChatLine>}
-          {(refusal ?? (tried === blocked && blocked)) && <ChatLine icon={TriangleAlert} look="text-warning">{refusal ?? blocked!}</ChatLine>}
+          {gone && <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+            <ChatLine icon={TriangleAlert} look="text-warning">{problemText(gone)}</ChatLine>
+            <Button variant="cliOutline" onClick={() => onChoose('chooseModel')}>Trocar de modelo</Button>
+          </div>}
+          {(refusal ?? (!gone && tried === blocked && blocked)) && <ChatLine icon={TriangleAlert} look="text-warning">{refusal ?? blocked!}</ChatLine>}
         </div>}
       </div>
       {agent && <ChatField chat={chat} options={options} act={act} onBlocked={reason => {
         setTried(reason)
         say(reason)
-      }} />}
+      }}><ChatModels chat={chat} act={act} listed={listed} setListed={setListed} say={say} /></ChatField>}
     </div>
     <p role="status" className="sr-only">{spoken}</p>
   </section>
@@ -238,16 +248,4 @@ function useReading(chat: ChatState, open: boolean, beside: boolean) {
       break
     }
   } }
-}
-
-/** Most buttons leave when they are used. With the focus on nothing, the next Space would pause the music. */
-function useKeptFocus(enter: () => void) {
-  const focused = useRef<Element>(null)
-  useLayoutEffect(() => {
-    if (!focused.current || focused.current.isConnected) return
-    focused.current = null
-    enter()
-  })
-  const keep = (_: SyntheticEvent) => { focused.current = document.activeElement }
-  return { onFocus: keep, onClick: keep, onBlur() { focused.current = null } }
 }

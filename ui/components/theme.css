@@ -27,6 +27,9 @@
   --color-cli-border: color-mix(in srgb, var(--track-peach) 36%, var(--border-divider));
   --color-cli-line: color-mix(in srgb, var(--text-secondary) 24%, var(--surface-base));
   --color-cli-muted: color-mix(in srgb, var(--text-secondary) 78%, var(--surface-base));
+  /* One color for each AI, as in the list of models. */
+  --color-agent-claude: var(--track-peach);
+  --color-agent-codex: var(--track-mint);
   --spacing-0: 0px;
   --spacing-1: var(--space-xs);
   --spacing-2: var(--space-sm);

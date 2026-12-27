@@ -3,9 +3,9 @@ import { Tooltip as Primitive } from '@base-ui/react/tooltip'
 import type { ReactElement } from 'react'
 import './theme.css'
 
-/** Shows `text` when the mouse rests on the button in `children`, or when the keys arrive at it. The Sala has its own (Tip.tsx). */
-export function Tooltip({ text, stays, side = 'top', children }: { text: string, stays?: boolean, side?: 'top' | 'left', children: ReactElement }) {
-  return <Primitive.Root>
+/** Shows `text`, if any, when the mouse rests on the button in `children`, or when the keys arrive at it. The Sala has its own (Tip.tsx). */
+export function Tooltip({ text, stays, side = 'top', children }: { text?: string, stays?: boolean, side?: 'top' | 'left' | 'right', children: ReactElement }) {
+  return <Primitive.Root disabled={!text}>
     <Primitive.Trigger data-slot="tooltip-trigger" delay={250} closeOnClick={!stays} render={children} />
     <Primitive.Portal data-slot="tooltip-portal">
       <Primitive.Positioner data-slot="tooltip-positioner" side={side} sideOffset={6} collisionPadding={6} className="z-50">
