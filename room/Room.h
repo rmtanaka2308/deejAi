@@ -8,6 +8,7 @@
 #include "Transport.h"
 
 #include <cstddef>
+#include <cstdint>
 #include <functional>
 #include <memory>
 #include <optional>
@@ -39,6 +40,9 @@ struct Ordering
     // The work has its own copy of the queue, so it may still run after the Sala is gone. The Sala only looks at the
     // result in update(), and drops it when the queue changed meanwhile.
     std::function<void(std::function<void()> work)> inBackground;
+    // Only for tests: each draw of the shuffle takes the next number of std::mt19937_64 with this seed. Without it, no
+    // two Salas draw the same.
+    std::optional<std::uint64_t> randomSeed = std::nullopt;
 };
 
 // While one of these exists, the app does not change the order of the queue by itself (ADR 0012). Everything else goes
@@ -117,6 +121,11 @@ class Room final : public Control
     // Whether the automatic order waits for the open editor. Like the suggestions, it is no edit. It starts on, and
     // whoever makes the Room remembers what the person chose.
     void setOrderWaits(bool on) override;
+
+    // The order of the songs to come (RF-31), drawn or chosen by the app. On, the free ones are drawn at once and each
+    // new song takes a drawn place, in one step of undo. Off, the automatic order comes with the next updates, and the
+    // same undo takes it back. It joins Control when the page can ask for it.
+    std::optional<CommandError> setShuffle(bool on);
 
     // For the tools of the AI: what they cannot touch in the queue of a draft.
     Held held() const;

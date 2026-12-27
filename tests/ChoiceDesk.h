@@ -11,6 +11,7 @@
 #include <catch2/catch_test_macros.hpp>
 #include <catch2/catch_tostring.hpp>
 #include <chrono>
+#include <cstdint>
 #include <functional>
 #include <map>
 #include <memory>
@@ -119,6 +120,8 @@ struct Desk
     // The orders that the app is still choosing. While `holdOrder`, none ends.
     std::vector<std::function<void()>> calculations;
     bool holdOrder = false;
+    // Of the shuffle, from when a Room opens.
+    static constexpr std::uint64_t randomSeed = 42;
     // Each order that the queue had.
     std::vector<std::string> orders;
 
@@ -166,6 +169,7 @@ struct Desk
         room::Ordering ordering;
         if (ordersQueue)
             ordering.inBackground = [this](std::function<void()> work) { calculations.push_back(std::move(work)); };
+        ordering.randomSeed = randomSeed;
         room = std::make_unique<room::Room>(
             bus, *jobs, clock, analyses, [] {}, std::function<void()>{},
             room::Rhythm{[this](const Id &media) -> std::shared_ptr<const media::AudioAnalysis> {

@@ -251,9 +251,10 @@ DraftFit refit(const std::vector<Command> &commands, const ProjectSnapshot &curr
 }
 
 std::vector<QueueEntry> queueAfterHistory(const std::vector<QueueEntry> &history, const std::vector<QueueEntry> &shown,
-                                          const std::vector<Id> &settled, const WentAhead &wentAhead)
+                                          const std::vector<Id> &settled, const WentAhead &wentAhead, bool isDrawn)
 {
     std::vector<QueueEntry> queue;
+    // A song that was drawn and already started stays here too, and only the rest goes back.
     for (const auto &id : settled)
         if (const auto then = find(history, id), now = find(shown, id);
             then != history.end() && now != shown.end() && !isMoved(*then, history, *now, shown, wentAhead))
@@ -262,7 +263,7 @@ std::vector<QueueEntry> queueAfterHistory(const std::vector<QueueEntry> &history
     const auto stays = queue;
     const auto isPlaced = [&](const QueueEntry &then) {
         const auto now = find(shown, then.id);
-        return now == shown.end() || now->fixed || then.fixed;
+        return isDrawn || now == shown.end() || now->fixed || then.fixed;
     };
     for (const auto &now : shown)
         if (const auto then = find(history, now.id);
