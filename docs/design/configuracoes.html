@@ -1,0 +1,52 @@
+<!doctype html>
+<html lang="pt-BR">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>deejAi · Configurações e guia da IA</title>
+<link rel="stylesheet" href="../../ui/room/room.css">
+<link rel="stylesheet" href="configuracoes.css">
+<body class="room">
+<nav class="demo row" aria-label="Demonstração">
+  <strong>Protótipo</strong>
+  <select id="scene" aria-label="Cena">
+    <optgroup label="Sala">
+      <option value="room">Sala · Sem IA</option>
+      <option value="ask">Chat · Pedido sem IA (Enter abre o guia)</option>
+    </optgroup>
+    <optgroup label="Configurações">
+      <option value="today">Como o app está hoje</option>
+      <option value="none">Nada instalado</option>
+      <option value="mixed">Uma pronta, outra sem conta</option>
+      <option value="checkingAll">Verificando</option>
+      <option value="broken">Com erro</option>
+    </optgroup>
+    <optgroup label="Guia">
+      <option value="choose">Escolher a IA</option>
+      <option value="missing">Não instalada</option>
+      <option value="notFound">Não encontrada ao verificar</option>
+      <option value="login">Instalada, sem conta</option>
+      <option value="checking">Verificando</option>
+      <option value="ready">Pronta</option>
+      <option value="outdated">Erro · Versão antiga</option>
+      <option value="error">Erro · Não respondeu</option>
+    </optgroup>
+  </select>
+  <select id="version" aria-label="Versão das configurações">
+    <option value="a">A · Janela</option>
+    <option value="b">B · No lugar da fila</option>
+  </select>
+  <select id="agent" aria-label="IA do guia">
+    <option value="claude">Claude Code</option>
+    <option value="codex">Codex</option>
+  </select>
+  <select id="system" aria-label="Sistema">
+    <option value="windows">Windows</option>
+    <option value="linux">Linux</option>
+  </select>
+</nav>
+<div id="app"></div>
+<dialog id="window" aria-labelledby="heading"></dialog>
+<div role="status" class="spoken" id="live"></div>
+<script src="configuracoes.js"></script>
+</body>
+</html>

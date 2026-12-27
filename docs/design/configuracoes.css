@@ -1,0 +1,163 @@
+body.room { margin: 0; --edge: 1px solid var(--border-divider); }
+.room [hidden] { display: none; }
+.spoken { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+.room .demo { padding: 4px 24px; border-bottom: var(--edge); font-size: 13px; color: var(--text-secondary); }
+.room .demo select { min-height: 28px; padding-block: 2px; min-width: 0; }
+#app { display: flex; flex-direction: column; flex: 1; min-height: 0; }
+.room svg { width: 20px; height: 20px; flex: none; }
+.room .brand svg { height: 34px; }
+.room :is(button, .link) { display: inline-flex; align-items: center; justify-content: center; gap: 8px; }
+.room .icon { flex: none; }
+.room .off { width: 34px; height: 34px; display: grid; place-items: center; }
+.room .room-header .off { color: var(--text-primary); }
+.room .link { color: var(--action); text-decoration: none; font-size: 13px; border-radius: 5px; }
+.room .link:hover { text-decoration: underline; }
+.room .link svg { width: 15px; height: 15px; }
+.spin { animation: turn var(--motion-turn); }
+@keyframes turn { to { transform: rotate(1turn); } }
+
+/* The Sala behind, only to give context. The bar walks to show that the music never stops. */
+.room .queue { flex: 1 0 auto; }
+.room .player .bar i { width: 38%; animation: walk 240s linear infinite; }
+@keyframes walk { to { width: 100%; } }
+.room .player .round { grid-column: auto; }
+.room .player .controls { display: flex; }
+.room .songs { list-style: none; padding: 0; margin: 8px 0 0; }
+.room .songs li { display: flex; gap: 12px; align-items: center; padding: 10px 4px; border-top: var(--edge); }
+.songs i { width: 4px; height: 28px; border-radius: 2px; background: var(--ink); }
+
+/* The chat keeps the terminal look of ui/components/theme.css. */
+footer { --cli: color-mix(in srgb, color-mix(in srgb, var(--surface-base) 92%, var(--track-peach)) 72%, black);
+  --cli-accent: color-mix(in srgb, color-mix(in srgb, var(--track-peach) 68%, var(--danger)) 88%, black);
+  background: var(--cli); border-top: var(--edge); font: 14px/1.45 var(--font-number); padding: 4px 24px; }
+footer > div { max-width: 96ch; margin: auto; }
+.room footer button { font: inherit; background: none; border-color: transparent; }
+.room footer button:hover { color: var(--cli-accent); }
+.room footer .connect { border-color: var(--cli-accent); }
+footer .accent-cli, footer .prompt b { color: var(--cli-accent); }
+.prompt { display: flex; align-items: center; gap: 8px; border-block: var(--edge); margin: 8px 0; padding: 4px 0; }
+.prompt input { font: inherit; color: inherit; background: none; border: 0; flex: 1; min-width: 60px; height: 34px; }
+.prompt input::placeholder { color: var(--text-secondary); opacity: 1; }
+
+/* The window. Settings (version A) and the guide share it. */
+.room dialog { width: min(560px, calc(100vw - 32px)); max-width: none; max-height: calc(100dvh - 32px); padding: 0; overflow: hidden;
+  color: var(--text-primary); background: var(--surface-panel); border: 1px solid var(--border-control); border-radius: var(--radius-medium); }
+.room dialog[open] { display: flex; flex-direction: column; animation: arrive var(--motion-settle); }
+.room dialog::backdrop { background: #0009; animation: appear var(--motion-fast); }
+@keyframes arrive { from { opacity: 0; transform: translateY(12px); } }
+.top { display: flex; align-items: center; gap: 8px; padding: 12px 12px 12px 24px; border-bottom: var(--edge); }
+.top:has(> .back) { padding-left: 12px; }
+.top h2 { flex: 1; display: flex; gap: 10px; align-items: center; min-width: 0; }
+.body { padding: 20px 24px 24px; overflow-y: auto; display: grid; gap: 24px; }
+.body > * { min-width: 0; }
+.foot { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; padding: 12px 24px; border-top: var(--edge); }
+.foot button { margin-left: auto; }
+.room button[aria-busy=true] { cursor: progress; }
+
+/* Settings */
+.group { display: grid; gap: 8px; }
+.group > .row { min-height: 34px; }
+.group h3 { font-size: 14px; }
+.cards { display: grid; border: var(--edge); border-radius: var(--radius-medium); background: var(--surface-base); }
+.agent { display: flex; align-items: center; gap: 12px; padding: 10px 12px; min-height: 58px; }
+.agent + .agent { border-top: var(--edge); }
+.agent label { display: flex; align-items: center; gap: 12px; flex: 1; min-width: 0; cursor: pointer; }
+.agent:has(input:disabled) label { cursor: default; }
+.agent label > span:last-child { min-width: 0; }
+.badge { width: 34px; height: 34px; border-radius: 8px; display: grid; place-items: center; background: var(--surface-raised); flex: none; color: var(--ink, var(--action)); }
+.state { display: flex; align-items: center; gap: 6px; font-size: 13px; color: var(--text-secondary); }
+.room .state svg { width: 15px; height: 15px; }
+.state.good { color: var(--success); }
+.state.bad { color: var(--danger); }
+.state.todo { color: var(--warning); }
+.room input[type=radio] { appearance: none; width: 18px; height: 18px; margin: 0; border: 2px solid var(--border-control); border-radius: 50%; flex: none; cursor: inherit; }
+.room input[type=radio]:checked { border: 5px solid var(--action); }
+.room input[type=radio]:disabled { border-color: var(--border-divider); }
+.segments { display: grid; grid-template-columns: 1fr 1fr; gap: 4px; padding: 4px; border: var(--edge); border-radius: var(--radius-medium); background: var(--surface-base); }
+.segments label { position: relative; display: flex; align-items: center; justify-content: center; gap: 8px; min-height: 38px; padding: 4px 8px;
+  border-radius: 6px; font-weight: 600; color: var(--text-secondary); cursor: pointer; text-align: center; transition: background var(--motion-fast), color var(--motion-fast); }
+.room .segments input { position: absolute; inset: 0; width: 100%; height: 100%; opacity: 0; }
+.segments label:hover { color: var(--text-primary); }
+.segments label:has(:checked) { background: var(--surface-raised); color: var(--text-primary); box-shadow: inset 0 0 0 1px var(--action); }
+.segments label:has(:checked) svg { color: var(--action); }
+.segments label:has(:focus-visible) { outline: 2px solid var(--focus); outline-offset: 2px; }
+.switch { display: flex; align-items: center; gap: 12px; padding: 10px 12px; min-height: 58px; border: var(--edge); border-radius: var(--radius-medium); background: var(--surface-base); cursor: pointer; }
+.switch > span { flex: 1; }
+.room .switch input { appearance: none; position: relative; width: 42px; height: 24px; margin: 0; border-radius: 12px; border: 1px solid var(--border-control);
+  background: var(--surface-panel); cursor: pointer; flex: none; transition: background var(--motion-fast); }
+.switch input::after { content: ""; position: absolute; top: 3px; left: 3px; width: 16px; height: 16px; border-radius: 50%; background: var(--text-secondary); transition: transform var(--motion-settle); }
+.room .switch input:checked { background: var(--action); border-color: var(--action); }
+.switch input:checked::after { transform: translateX(18px); background: var(--text-on-action); }
+
+/* Version B: the settings take the place of the queue, as the mashup does. */
+.room .page { padding: 0; border-radius: var(--radius-medium); animation: appear var(--motion-fast); }
+.page .body { grid-template-columns: 1fr 1fr; gap: 24px 32px; align-items: start; overflow: visible; }
+.page .group:first-child { grid-row: span 2; }
+
+/* Guide */
+.steps { display: flex; align-items: center; gap: 8px; list-style: none; padding: 0; font-size: 13px; color: var(--text-secondary); font-weight: 600; }
+.steps li { display: flex; align-items: center; gap: 8px; }
+.steps li + li { flex: 1; }
+.steps li + li::before { content: ""; flex: 1; height: 2px; min-width: 12px; border-radius: 1px;
+  background: linear-gradient(90deg, var(--success) 50%, var(--border-divider) 50%) 100% / 200%; transition: background-position var(--motion-settle); }
+.steps li:is(.done, .current) + li:is(.done, .current)::before { background-position: 0; }
+.steps span { width: 30px; height: 30px; display: grid; place-items: center; border-radius: 50%; border: 2px solid var(--border-divider); }
+.room .steps svg { width: 16px; height: 16px; }
+.steps .current { color: var(--text-primary); }
+.steps .current span { border-color: var(--action); color: var(--action); }
+.steps .done span { border-color: var(--success); color: var(--success); }
+.does { list-style: none; padding: 0; display: grid; gap: 18px; }
+.does > li { display: grid; grid-template-columns: 34px minmax(0, 1fr); gap: 4px 12px; align-items: center; }
+.does > li > :not(.badge) { grid-column: 2; }
+.does .badge { --ink: var(--text-secondary); grid-row: 1; }
+.does .badge + * { font-weight: 600; }
+.keys { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; font-size: 13px; color: var(--text-secondary); }
+kbd { font: 600 13px/1 var(--font-body); padding: 6px 8px; border: 1px solid var(--border-control); border-bottom-width: 3px; border-radius: 5px; background: var(--surface-base); color: var(--text-primary); }
+kbd.typed { font-family: var(--font-number); border-style: dashed; border-bottom-width: 1px; }
+.command { display: flex; align-items: center; gap: 8px; background: var(--surface-base); border: 1px solid var(--border-control); border-radius: 5px; padding: 6px 6px 6px 12px; min-width: 0; }
+.command code { flex: 1; min-width: 0; font: 13px/1.5 var(--font-number); overflow-wrap: anywhere; user-select: all; }
+.room .command button { flex: none; min-width: 98px; }
+.copied { color: var(--success); }
+.note { display: flex; gap: 10px; align-items: flex-start; }
+.alert { padding: 10px 12px; border: 1px solid var(--warning); border-radius: 5px; animation: appear var(--motion-fast); }
+.alert svg { color: var(--warning); }
+.room details { font-size: 13px; }
+.room summary { cursor: pointer; color: var(--text-secondary); width: fit-content; border-radius: 5px; }
+.room summary:hover { color: var(--text-primary); }
+.room details > div { display: grid; gap: 10px; padding-top: 10px; justify-items: start; }
+.room details .command { justify-self: stretch; }
+.picks { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+.room .picks button { flex-direction: column; padding: 20px 12px; gap: 10px; background: var(--surface-base); }
+.room .picks .badge { width: 48px; height: 48px; }
+.room .picks .badge svg { width: 26px; height: 26px; }
+.picks small { font-weight: 400; }
+.big { display: grid; justify-items: center; text-align: center; gap: 12px; padding: 16px 0; }
+.big > span { width: 64px; height: 64px; border-radius: 50%; display: grid; place-items: center; border: 2px solid currentColor; }
+.room .big > span svg { width: 30px; height: 30px; }
+.big .success { animation: pop var(--motion-settle); }
+.big p { max-width: 42ch; text-wrap: balance; }
+@keyframes pop { from { transform: scale(.7); opacity: 0; } }
+
+.room .tip { z-index: 9; }
+@media (max-width: 760px) {
+  .room .demo { padding: 4px 12px; font-size: 12px; }
+  .room .demo strong { display: none; }
+  .room .demo select { flex: 1 1 100px; }
+  .page .body { grid-template-columns: 1fr; }
+  footer { padding: 4px 12px; }
+}
+@media (max-width: 540px) {
+  .room dialog { width: calc(100vw - 16px); max-height: calc(100dvh - 16px); }
+  .top { padding-left: 16px; }
+  .body { padding: 16px; gap: 20px; }
+  .foot { padding: 12px 16px; }
+  .foot button { flex: 1 1 100%; margin: 0; }
+  .does > li > .command { grid-column: 1 / -1; margin-top: 4px; }
+  .command:has(.long) { flex-wrap: wrap; padding: 8px 12px; }
+  .command:has(.long) code { flex-basis: 100%; }
+  .command:has(.long) button { width: 100%; }
+  .steps li:not(.current) b { display: none; }
+  .segments label { font-size: 13px; }
+  .room .room-header { gap: 8px; }
+  .room .room-header .name { flex-basis: 100%; order: 1; }
+}
