@@ -587,12 +587,18 @@ void BridgeAgentLink::status(AgentKind kind, StatusDone done)
     impl_->status(kind, std::move(done));
 }
 
+// Not there yet: the acceptance tests of #463 come first.
+void BridgeAgentLink::models(AgentKind, ModelsDone done)
+{
+    impl_->later([done = std::move(done)] { done({}); });
+}
+
 void BridgeAgentLink::start(AgentKind kind, const McpTarget &target, Done done)
 {
     impl_->start({kind, target, std::move(done)});
 }
 
-void BridgeAgentLink::prompt(const std::string &text, Done done)
+void BridgeAgentLink::prompt(const std::string &text, const ModelChoice &, Done done)
 {
     juce::DynamicObject::Ptr fields = new juce::DynamicObject();
     fields->setProperty("text", toJuce(text));

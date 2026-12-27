@@ -11,6 +11,7 @@ import {
 import type {
   AgentCommandOptions,
   AgentKind,
+  AgentModel,
   AgentSession,
   AgentStatus,
   BridgeSessionOptions,
@@ -32,6 +33,12 @@ export async function checkAgentStatus(
 ): Promise<AgentStatus> {
   if (agent === 'claude') return checkClaudeStatus(options)
   return checkCodexStatus(options)
+}
+
+// The models that the agent offers, without a prompt. Empty when it does not say, for whatever reason: it never fails.
+// Not there yet: the acceptance tests of #463 come first.
+export async function listAgentModels(_agent: AgentKind, _options?: AgentCommandOptions): Promise<AgentModel[]> {
+  return []
 }
 
 export function buildAgentLaunchSpec(

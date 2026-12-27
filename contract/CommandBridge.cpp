@@ -802,6 +802,8 @@ const char *problemAction(chat::Problem::Action action)
         return "checkAgents";
     case Action::SwitchAgent:
         return "switchAgent";
+    case Action::ChooseModel:
+        return "chooseModel";
     case Action::NewConversation:
         return "newConversation";
     }

@@ -121,7 +121,7 @@ struct AiRequest::Impl
         toolsAreOpen = true;
         services.openTools();
         turn = std::make_shared<Token>();
-        services.agent.prompt(text, [this, asked = std::weak_ptr(turn)](const std::optional<agent::Error> &error) {
+        services.agent.prompt(text, {}, [this, asked = std::weak_ptr(turn)](const std::optional<agent::Error> &error) {
             if (error && !asked.expired())
                 refused(*error);
         });

@@ -706,6 +706,11 @@ std::optional<CommandError> Chat::chooseAgent(Agent agent)
     impl_->keep();
     return {};
 }
+// Not there yet: the acceptance tests of #463 come first.
+std::optional<CommandError> Chat::chooseModel(Agent, const std::optional<std::string> &, std::optional<Effort>)
+{
+    return notNow("Ainda não dá para trocar de modelo.");
+}
 void Chat::checkAgents()
 {
     if (impl_->project)

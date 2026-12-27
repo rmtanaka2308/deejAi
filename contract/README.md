@@ -500,6 +500,7 @@ Como na Sala, o C++ manda o estado pronto para desenhar, e a página só mostra 
 | `action.kind` | O que faz | Campos |
 | --- | --- | --- |
 | `chooseAgent` | Escolhe quem recebe os pedidos e começa uma conversa nova | `agent`: `claude` ou `codex` |
+| `chooseModel` | Escolhe o modelo e o esforço de um agente, a partir do próximo pedido. Os dois vão juntos: o que falta volta ao padrão. A conversa continua, a não ser que o agente seja outro: aí também vale por `chooseAgent` | `agent`, `model` e `effort` |
 | `checkAgents` | Confere de novo se os agentes estão instalados e conectados | |
 | `setAskFirst` | Aprovar antes (`true`) ou aplicar direto (`false`), a partir do próximo pedido | `on` |
 | `send` | Envia um pedido | `request`, em partes: texto, música (`id`) ou troca (`fromId` e `toId`). Os ids são de lugares na fila, e são eles que contam. `name` é só o que a pessoa viu |
@@ -526,6 +527,20 @@ Como na Sala, o C++ manda o estado pronto para desenhar, e a página só mostra 
 ```
 
 - **Agente:** com `ready: false` e sem `problem`, ainda está sendo conferido. `agent` falta até a pessoa escolher.
+- **Modelo:** em cada agente, `models` traz o que o programa instalado oferece, `model` e `effort`, o que vale para o próximo pedido, e `modelProblem`, por que o modelo guardado não serve mais. Exemplo de um agente:
+
+  ```json
+  {"agent":"claude","ready":true,
+   "models":[{"id":"opus","name":"Opus 5.6","efforts":["low","medium","high","xhigh","max"],"isDefault":true,"isOld":false},
+     {"id":"sonnet","name":"Sonnet 5.6","efforts":["low","medium","high","xhigh","max"],"isDefault":false,"isOld":false},
+     {"id":"claude-haiku-4-5-20251001","name":"Haiku 4.5","efforts":[],"isDefault":false,"isOld":true}],
+   "model":{"id":"sonnet","name":"Sonnet 5.6"},"effort":"high"}
+  ```
+
+  - Sem `model`, vale o padrão do agente. Se a pessoa escolher a linha com `isDefault`, envie `chooseModel` sem `model`, para ela acompanhar o padrão quando ele mudar.
+  - Sem `models`, o app ainda não tem a lista ou não conseguiu ler. Ofereça só “Padrão”. A conversa funciona, e o modelo já escolhido continua valendo.
+  - Com `modelProblem`, nada é enviado a esse agente, e `blocked` diz por quê. O texto fica no campo.
+  - Modelo recusado pela conta no meio de um pedido vira `failed`, com os botões `chooseModel` e `sendAgain`. O pedido continua ali.
 - **Chat que não abriu:** `failed` traz a frase pronta para mostrar no lugar do chat. O resto do estado deixa de valer. O próximo projeto tenta de novo, e `failed` some se der certo.
 - **Situação do pedido:** está em `state`, e cada valor é explicado em `ChatTurnState`. `proposed` também acontece sem “aprovar antes”, quando algo precisa ser confirmado, e `question` diz por quê.
 - **Conflito:** um pedido em `conflict` não bloqueia o próximo. Se a pessoa enviar outro, ele é descartado junto e passa a `declined`. Já uma proposta aberta bloqueia, com o motivo em `blocked`.
@@ -541,7 +556,7 @@ Como na Sala, o C++ manda o estado pronto para desenhar, e a página só mostra 
 - **Página que recarregou ou estava escondida:** pede `readChat` e recebe tudo, com o texto até ali.
 - **Quem envia os eventos** chama `encodeChat`, que escolhe entre os dois e não devolve nada quando nada mudou. Chame no máximo vinte vezes por segundo e só com a página visível. Ao reaparecer, uma chamada basta.
 - **Recusas:** `error.message` já vem pronta para a pessoa ler, e nada mudou.
-- **O que a página não vê:** quem implementa guarda o agente e “aprovar antes” para a próxima vez que o app abrir, mas não a conversa. Desfazer ou refazer pelo alto da tela também leva o pedido de `done` a `undone` e de volta.
+- **O que a página não vê:** quem implementa guarda o agente, o modelo e o esforço de cada um e “aprovar antes” para a próxima vez que o app abrir, mas não a conversa. Desfazer ou refazer pelo alto da tela também leva o pedido de `done` a `undone` e de volta.
 
 ## Seletor de arquivos
 
