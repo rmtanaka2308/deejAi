@@ -405,3 +405,130 @@ TEST_CASE("Legacy Roaming folder is scanned for recovery and safely cleaned when
     }
     CHECK_FALSE(std::filesystem::exists(legacyRoot));
 }
+
+TEST_CASE("Nao salvar prevents shutdown flush from recreating a recovery offer", "[recovery]")
+{
+    TempDir temp;
+    const auto sessionsRoot = temp.path / "Projects";
+
+    SECTION("Edit while SaveQuestion is open, then Nao salvar, then App::shutdown flush leaves no offer")
+    {
+        Path dir;
+        {
+            SaverHarness harness;
+            dir = sessionsRoot / utf8ToPath(harness.session->projectId());
+            SessionFolder folder(dir);
+            harness.session->setUnsavedFolder(dir, folder.lock());
+            addSongs(harness.session->bus(), dir, {"Aurora.wav"});
+
+            bool left = false;
+            harness.saver->leave([&] { left = true; });
+            REQUIRE(harness.saver->state().asking);
+            harness.session->waitForPendingOperations();
+
+            // Something edits the project while "Salvar a mixagem?" is open (e.g., an analysis finishes).
+            REQUIRE(harness.session->bus().execute(SetProjectTempoCommand{140.0}).ok);
+
+            harness.saver->answerQuestion(ProjectControl::Choice::Discard, [](const ProjectControl::Saved &) {});
+            REQUIRE(left);
+
+            // App::shutdown() calls flushUnsavedAutosave() unconditionally before destroying the session.
+            REQUIRE(harness.session->flushUnsavedAutosave().ok);
+            harness.session->waitForPendingOperations();
+        }
+        CHECK(listAutosaveFiles(dir / utf8ToPath(kBackupsDirName)).empty());
+        SaverHarness nextOpen;
+        nextOpen.saver->checkRecovery(sessionsRoot);
+        CHECK_FALSE(nextOpen.recoveryOffer().has_value());
+    }
+
+    SECTION("Answering Nao salvar before the first flush finishes, then App::shutdown flush leaves no offer")
+    {
+        Path dir;
+        {
+            SaverHarness harness;
+            dir = sessionsRoot / utf8ToPath(harness.session->projectId());
+            SessionFolder folder(dir);
+            harness.session->setUnsavedFolder(dir, folder.lock());
+            addSongs(harness.session->bus(), dir, {"Aurora.wav"});
+
+            bool left = false;
+            harness.saver->leave([&] { left = true; });
+            REQUIRE(harness.saver->state().asking);
+
+            // Answer immediately before waiting for the first flush to complete.
+            harness.saver->answerQuestion(ProjectControl::Choice::Discard, [](const ProjectControl::Saved &) {});
+            REQUIRE(left);
+            REQUIRE(harness.session->flushUnsavedAutosave().ok);
+            harness.session->waitForPendingOperations();
+        }
+        CHECK(listAutosaveFiles(dir / utf8ToPath(kBackupsDirName)).empty());
+        SaverHarness nextOpen;
+        nextOpen.saver->checkRecovery(sessionsRoot);
+        CHECK_FALSE(nextOpen.recoveryOffer().has_value());
+    }
+
+    SECTION("Cancelling SaveQuestion keeps unsaved autosave and shutdown flush working")
+    {
+        Path dir;
+        {
+            SaverHarness harness;
+            dir = sessionsRoot / utf8ToPath(harness.session->projectId());
+            SessionFolder folder(dir);
+            harness.session->setUnsavedFolder(dir, folder.lock());
+            addSongs(harness.session->bus(), dir, {"Aurora.wav"});
+
+            harness.saver->leave([] {});
+            REQUIRE(harness.saver->state().asking);
+            harness.saver->answerQuestion(ProjectControl::Choice::Cancel, [](const ProjectControl::Saved &) {});
+            REQUIRE_FALSE(harness.saver->state().asking);
+
+            REQUIRE(harness.session->bus().execute(SetProjectTempoCommand{142.0}).ok);
+            REQUIRE(harness.session->flushUnsavedAutosave().ok);
+            harness.session->waitForPendingOperations();
+        }
+        SaverHarness nextOpen;
+        nextOpen.saver->checkRecovery(sessionsRoot);
+        REQUIRE(nextOpen.recoveryOffer().has_value());
+    }
+}
+
+TEST_CASE("Unsaved folder lock passed to setUnsavedFolder stays held across first save even if SessionFolder is "
+          "released",
+          "[recovery]")
+{
+    TempDir temp;
+    const auto sessionsRoot = temp.path / "Projects";
+
+    SaverHarness harness;
+    const auto dir = sessionsRoot / utf8ToPath(harness.session->projectId());
+    {
+        SessionFolder folder(dir);
+        harness.session->setUnsavedFolder(dir, folder.lock());
+        addSongs(harness.session->bus(), dir, {"Aurora.wav"});
+    }
+    // SessionFolder is gone (e.g., reset by App::startProject() after a failed recovery), yet the session still holds
+    // the lock.
+    CHECK(FolderLock::acquire(dir, nullptr).inUse);
+
+    harness.chosenSaveDir = temp.path / "SavedMix";
+    ProjectControl::Saved saved;
+    harness.saver->save([&](const ProjectControl::Saved &s) { saved = s; });
+    harness.session->waitForPendingOperations();
+    harness.session->waitForPendingOperations();
+    REQUIRE(saved.outcome == ProjectControl::Saved::Outcome::Done);
+
+    // Even after the first save, songs are still read from `dir`, so the lock must remain held.
+    CHECK(FolderLock::acquire(dir, nullptr).inUse);
+    removeOldSessions(sessionsRoot, false);
+    CHECK(std::filesystem::exists(dir));
+
+    // Switching projects releases the lock so cleanup can delete `dir`.
+    ProjectControl::Saved switched;
+    harness.saver->newProject([&](const ProjectControl::Saved &s) { switched = s; });
+    harness.session->waitForPendingOperations();
+    REQUIRE(switched.outcome == ProjectControl::Saved::Outcome::Done);
+    CHECK_FALSE(FolderLock::acquire(dir, nullptr).inUse);
+    removeOldSessions(sessionsRoot, false);
+    CHECK_FALSE(std::filesystem::exists(dir));
+}

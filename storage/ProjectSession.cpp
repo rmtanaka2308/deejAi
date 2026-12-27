@@ -1530,6 +1530,9 @@ struct ProjectSession::Impl
             if (!unsavedDir)
                 return;
             const auto targetDir = *unsavedDir;
+            // Once the person declines the unsaved mix ("Não salvar"), stop further unsaved autosaves/flushes
+            // (e.g., App::shutdown() calling flushUnsavedAutosave() right after) so the offer never comes back.
+            unsavedCanAutosave = false;
             ownCopies.clear();
             dirtySince.reset();
             lastQueuedAutosaveRevision.reset();
@@ -1882,6 +1885,7 @@ void ProjectSession::setUnsavedFolder(const std::filesystem::path &directory, st
     {
         impl_->unsavedDir.reset();
         impl_->unsavedCanAutosave = false;
+        impl_->heldUnsavedLock.reset();
         impl_->files = ProjectFolder();
         return;
     }
@@ -1893,6 +1897,7 @@ void ProjectSession::setUnsavedFolder(const std::filesystem::path &directory, st
     if (!impl_->projectDir.has_value())
     {
         impl_->unsavedCanAutosave = (lock != nullptr);
+        impl_->heldUnsavedLock = lock;
         impl_->folders->current.lock = std::move(lock);
     }
 }
