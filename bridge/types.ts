@@ -64,6 +64,7 @@ export type LaunchSpec = {
   cwd: string
   mcpConfigPath?: string
   mcpConfig?: Record<string, unknown>
+  systemPromptPath?: string
   threadStartParams?: Record<string, unknown>
 }
 
