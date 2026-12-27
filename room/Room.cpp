@@ -1054,9 +1054,11 @@ struct Room::Impl
         kept.songs = std::size_t(place - queue.begin()) + 1;
         if (current + 1 < mix.songs.size())
             kept.untilChange = double(changeStart(mix, current + 1) - when.now) / mix.sampleRate;
-        // It may already be one of them.
-        if (last == current && kept.untilChange && *kept.untilChange < kNextStays && kept.songs < queue.size())
-            ++kept.songs;
+        // Every upcoming mounted song within 30 s stays in place, even past a short settled song or unread ones.
+        for (auto i = last + 1;
+             i < mix.songs.size() && double(changeStart(mix, i) - when.now) / mix.sampleRate < kNextStays; ++i)
+            if (const auto next = std::ranges::find(queue, mix.songs[i].entryId, &QueueEntry::id); next != queue.end())
+                kept.songs = std::max(kept.songs, std::size_t(next - queue.begin()) + 1);
         return kept;
     }
     // The same when songs come in by themselves. Before the first Play they go after the ones that were saved, because

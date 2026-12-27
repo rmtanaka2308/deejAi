@@ -29,7 +29,7 @@ SoakOptions shortOptions()
 void checkResourceSnapshot(const juce::var &snapshot)
 {
     REQUIRE(snapshot.isObject());
-    for (const auto *field : {"memory_bytes", "handles", "threads"})
+    for (const auto *field : {"memory_bytes", "private_bytes", "handles", "threads"})
     {
         CAPTURE(field);
         REQUIRE(snapshot.hasProperty(field));
@@ -114,7 +114,7 @@ TEST_CASE("A 30 ms gap during the first transition is located in the report", "[
     CHECK(failure["transition_to"].toString() == "soak-song-2");
 }
 
-TEST_CASE("A growing working set fails the soak but warm-up and temporary peaks do not", "[longRun]")
+TEST_CASE("A growing private memory fails the soak but warm-up and temporary peaks do not", "[longRun]")
 {
     constexpr std::uint64_t mib = 1024 * 1024;
     SoakResult result;
@@ -122,22 +122,46 @@ TEST_CASE("A growing working set fails the soak but warm-up and temporary peaks 
     result.completed = result.passed = true;
     // The first 15 s grew by about 9 MiB. Also allow a temporary reader cache, even near the end.
     for (std::uint64_t minute = 1; minute <= 120; ++minute)
-        result.resourceSamples.push_back({60.0 * minute, {(minute == 1 ? 100 : minute == 119 ? 180 : 109) * mib}});
+    {
+        const auto privateMib = minute == 1 ? 100 : minute == 119 ? 180 : 109;
+        result.resourceSamples.push_back({60.0 * minute, {109 * mib, privateMib * mib}});
+    }
     SECTION("stable after startup")
     {
         checkSoakMemory(result);
         CHECK(result.passed);
+        CHECK(result.memoryChecked);
+        CHECK_FALSE(result.memoryGrowing);
     }
     SECTION("a sustained 1 MiB per minute is not a startup cost")
     {
         for (std::size_t i = 0; i < result.resourceSamples.size(); ++i)
-            result.resourceSamples[i].snapshot.memoryBytes += i * mib;
+            result.resourceSamples[i].snapshot.privateBytes += i * mib;
         checkSoakMemory(result);
         CHECK_FALSE(result.passed);
+        CHECK(result.memoryGrowing);
         std::ostringstream out;
         writeSoakJson(out, shortOptions(), result);
         const auto json = juce::JSON::parse(juce::String(out.str()));
         CHECK(static_cast<bool>(json["resources"]["growing"]));
+    }
+    SECTION("resident memory growing 22 MiB per minute with private memory flat passes")
+    {
+        for (std::size_t i = 0; i < result.resourceSamples.size(); ++i)
+            result.resourceSamples[i].snapshot.memoryBytes += i * 22 * mib;
+        checkSoakMemory(result);
+        CHECK(result.passed);
+        CHECK(result.memoryChecked);
+        CHECK_FALSE(result.memoryGrowing);
+    }
+    SECTION("missing private memory fails the check")
+    {
+        for (auto &sample : result.resourceSamples)
+            sample.snapshot.privateBytes = 0;
+        checkSoakMemory(result);
+        CHECK_FALSE(result.passed);
+        CHECK_FALSE(result.memoryChecked);
+        CHECK_FALSE(result.memoryGrowing);
     }
 }
 

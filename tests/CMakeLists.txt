@@ -64,7 +64,7 @@ target_link_libraries(room_tests PRIVATE room mix storage deejai_media audio dee
 foreach(case IN ITEMS bars ten volume broken edit next heard short soon tail order again unread reading played jump
              project limit end wait timeline keeps rhythm unready ready
              travels leaves returns cut pick bar held request refusal history historyLate random randomBeat
-             arrange arrangeEdit arrangeHold arrangeSound choice editor editorSuggestion randomOrder randomLate shuffled shuffledBroken shuffledSound shuffledFixed requeueShuffled
+             arrange arrangeEdit arrangeHold arrangeSound choice editor editorSuggestion randomOrder randomLate shuffled shuffledBroken shuffledSound shuffledFixed shuffledNear requeueShuffled
              suggestions window windowUnmount windowFeatures randomWindow randomWindowOrder
              windowSame windowTransition windowRequest windowListen windowShuffle windowSound windowSpeeds
              reopenedUndo reopenedBack reopenedBackJump reopenedLate reopenedLateSound reopenedOrder)
