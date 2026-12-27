@@ -398,6 +398,10 @@ struct Room::Impl
         return std::ranges::any_of(project().queue,
                                    [this](const QueueEntry &entry) { return !isRead(entry) && !isLost(entry); });
     }
+    bool hasLost() const
+    {
+        return std::ranges::any_of(project().queue, [this](const QueueEntry &entry) { return isLost(entry); });
+    }
     // Some read song is still waiting outside the mounted window.
     bool hasUnmixedRead() const
     {
@@ -797,7 +801,7 @@ struct Room::Impl
         const auto when = target ? momentAt(*target, false, timeline().sampleRate) : moment();
         const auto settled = settledToFollow(when);
         // Not even the end of the last song, which an analysis would write again.
-        if (isAsOpened && !isReading() && !windowNeedsMore(when) && settled == timeline().songs.size())
+        if (isAsOpened && !isReading() && !hasLost() && !windowNeedsMore(when) && settled == timeline().songs.size())
         {
             analysesChanged = false;
             return true;
@@ -2116,6 +2120,8 @@ struct Room::Impl
                 return CommandError{ErrorCode::NotFound, kNotInQueue};
             if (!isRead(*entry))
                 return refused(kSongIsBeingRead);
+            if (songs.empty())
+                return refused("Não foi possível trocar de música agora. Tente de novo.");
             return leaving ? std::optional(refused(*leaving)) : std::nullopt;
         }
         if (std::size_t(song - songs.begin()) <= currentIndex(timeline(), when.now))
@@ -2210,7 +2216,13 @@ struct Room::Impl
             if (chosen == heard.songs.end())
             {
                 const auto entry = std::ranges::find(after.queue, song, &QueueEntry::id);
-                auto placed = songOf(*entry, after, heard);
+                auto placed = entry == after.queue.end() ? std::nullopt : songOf(*entry, after, heard);
+                if (!placed)
+                {
+                    if (leaving)
+                        leaving->skip = before;
+                    return refused("Não foi possível trocar de música agora. Tente de novo.");
+                }
                 heard.songs.insert(heard.songs.begin() + std::ptrdiff_t(entering), std::move(*placed));
             }
             else

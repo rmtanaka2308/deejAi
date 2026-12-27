@@ -106,6 +106,31 @@ TEST_CASE(
     for (int i = 1; i <= 14; ++i)
         unlimited.add("u" + std::to_string(i), 120);
     CHECK(unlimited.songs().size() == 14);
+
+    // Reopening a saved mix that had an unread entry (no mediaId) removes the lost entry and shows a notice, even
+    // with the limit off and without touching anything.
+    Desk reopened;
+    reopened.add("a", 120);
+    const auto lostId = generateId();
+    REQUIRE(reopened.bus.execute(AddToQueueCommand{lostId, "missing.wav"}).ok);
+    reopened.openRoom();
+    reopened.turns();
+    CHECK(reopened.order() == "a");
+    const auto notices = reopened.room->state().notices;
+    CHECK(std::ranges::any_of(notices, [](const room::Notice &notice) {
+        return notice.tone == room::Notice::Tone::Error && notice.text.find("missing.wav") != std::string::npos;
+    }));
+
+    // playSong() refuses cleanly instead of indexing an empty mix when follow() cannot run yet (e.g. active drag).
+    Desk emptyMix;
+    const auto mediaId = generateId(), songId = generateId();
+    REQUIRE(emptyMix.bus.beginTransaction("Drag").ok);
+    REQUIRE(emptyMix.bus.execute(ImportMediaCommand{mediaId, "media/a.wav", {}, 96 * rate / 2, "a"}).ok);
+    REQUIRE(emptyMix.bus.execute(AddToQueueCommand{songId, "a.wav"}).ok);
+    REQUIRE(emptyMix.bus.execute(LinkQueueEntryCommand{songId, mediaId}).ok);
+    REQUIRE(emptyMix.songs().empty());
+    CHECK(emptyMix.room->playSong(songId, room::SongChange::Cut).has_value());
+    REQUIRE(emptyMix.bus.commitTransaction().ok);
 }
 
 TEST_CASE("Unmounting happens only when order changes, keeps the song in the queue, preserves ids, volume and curves, "
