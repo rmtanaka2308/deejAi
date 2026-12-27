@@ -112,7 +112,7 @@ async function start(expect: Expect, { automaticOrder = true } = {}) {
     options: (name: string) => [...field(name)?.options ?? []].map(({ text }) => text).join(', '),
     chosen: (name: string) => field(name)?.selectedOptions[0]?.text,
     spoken: () => place.querySelector('[role="status"]')!.textContent!.trim(),
-    notices: () => [...place.querySelectorAll('.notice')].map(({ textContent }) => textContent).join(' | '),
+    notices: () => [...place.querySelectorAll('.notices > *')].map(({ textContent }) => textContent).join(' | '),
     async open(id = brisa.id) {
       const at = change(id)
       if (at) focusOn(at)
