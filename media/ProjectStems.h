@@ -6,11 +6,14 @@
 
 #include <cstdint>
 #include <functional>
+#include <map>
 #include <memory>
 
 namespace deejai::media
 {
-// About 110 stereo songs of 4 minutes, at the 45 MB each that ADR 0015 measured.
+// About 110 stereo songs of 4 minutes, at the 45 MB each that ADR 0015 measured. ProjectStems holds what it prepared
+// while the project is open, and what is held never leaves. So the folder can pass the limit by what was asked for
+// since the project opened, and only goes back to it with the first separation after the project opens again.
 inline constexpr std::uint64_t kStemCacheLimit = 5'000'000'000;
 
 // Separates the songs of one open project when someone asks (RF-21), one at a time and in the background, and holds
@@ -46,8 +49,21 @@ class ProjectStems final
     std::shared_ptr<const CachedStems> find(const Id &mediaId) const;
 
   private:
+    using Stems = std::shared_ptr<const CachedStems>;
+    struct Song
+    {
+        // The separation that is not finished. Its job writes to `found` before it ends.
+        Id jobId;
+        // Someone cancelled it, and it did not stop yet, or it is about to end.
+        bool stopping = false;
+        std::shared_ptr<Stems> found;
+        // What find() answers.
+        Stems stems;
+    };
+
     JobManager &jobs_;
     const CommandBus &bus_;
     const Options options_;
+    std::map<Id, Song> songs_;
 };
 } // namespace deejai::media

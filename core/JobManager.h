@@ -195,13 +195,16 @@ struct JobDefinition
     // cancellation request is still a success. An exception becomes InternalError.
     std::function<JobOutcome(JobContext &)> run;
     // Background jobs run on low-priority threads of their own, so that however heavy, they never hold the other jobs
-    // back. There are two of these threads, one for the urgent jobs and one for the rest, and each runs one at a time.
+    // back. There are three of these threads, one for the urgent jobs, one for the lengthy ones and one for the
+    // rest, and each runs one at a time.
     bool background = false;
     // Started by the app itself. Waits behind the jobs that someone asked for, and what it changes in the project is
     // never an undo step of its own.
     bool automatic = false;
     // For a background job that the music is about to need, so that it never waits for an analysis.
     bool urgent = false;
+    // For a job that takes minutes, so that nothing else waits for it. It runs in the background too.
+    bool lengthy = false;
     // Set it when the id must be known before the job starts. Generated when empty.
     Id id{};
     std::optional<JobSubject> subject{};

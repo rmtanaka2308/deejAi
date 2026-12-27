@@ -91,6 +91,8 @@ class FakeSeparator final : public StemSeparator
     SeparationResult separate(const SeparationRequest &request) override
     {
         ++runs;
+        // It should delete this, and never does.
+        std::ofstream(request.outputs[0].parent_path() / "stems.partial") << "half";
         if (unavailable)
             return {SeparationStatus::Error, SeparationError{SeparationErrorCode::Unavailable, "no weights"}};
         const auto song = readWavWithJuce(request.input);
@@ -101,6 +103,8 @@ class FakeSeparator final : public StemSeparator
             auto stem = song.interleaved;
             for (auto &sample : stem)
                 sample *= volumes[i];
+            if (i == 2 && brokenSample)
+                stem[stem.size() / 2] = *brokenSample;
             if (i == 3)
                 stem.resize(stem.size() - static_cast<std::size_t>(missingFrames * song.channels));
             writePcmWavFile(request.outputs[i], sampleRate, song.channels, stem, true);
@@ -124,6 +128,7 @@ class FakeSeparator final : public StemSeparator
     int sampleRate = 44100;
     std::array<float, kStemCount> volumes{0.4f, 0.3f, 0.2f, 0.1f};
     int missingFrames = 0;
+    std::optional<float> brokenSample;
     bool unavailable = false;
     bool failHalfway = false;
 
@@ -282,9 +287,10 @@ void checkStems(const CachedStems &stems, const std::vector<float> &song, int ra
 
 // Half a step of 16 bits, with a margin for the arithmetic.
 constexpr double sameRateTolerance = 0.51 / 32768;
-// Going to the rate of the model and back also passes through two filters, which were measured to change this song by
-// 0.00003 at most. One sample out of place would be an error of 0.008 in the quietest stem.
-constexpr double otherRateTolerance = 0.0001;
+// Going to the rate of the model and back also passes through two filters. They were measured to change this song by
+// 0.00003 at most, except its last sample, which has nothing after it to filter: 0.0003, or 0.00012 in the loudest
+// stem. One sample out of place would be an error of 0.008 in the quietest stem.
+constexpr double otherRateTolerance = 0.0002;
 
 const std::string leftover = ".deejai-media-0123456789abcdef0123456789abcdef.tmp";
 } // namespace
@@ -358,12 +364,14 @@ TEST_CASE("Stems too loud for 16 bits are turned down together, and still add up
     const ScopedTempDir temp("stems_loud");
     Session session(temp.path() / "project");
     session.separator->volumes = {2.5f, 0.3f, -1.6f, -0.2f};
-    const auto song = makeSong(44100, 2, 44100, 440);
-    const auto stems = session.separate(session.addSong(song, 44100));
+    // Both errors grow with the volume that is given back.
+    const auto [rate, tolerance] =
+        GENERATE(std::pair{44100, 2.3 * sameRateTolerance}, std::pair{48000, 2.5 / 0.4 * otherRateTolerance});
+    const auto song = makeSong(rate, 2, rate, 440);
+    const auto stems = session.separate(session.addSong(song, rate));
     CHECK(stems->gainDb < 0);
     CHECK(stems->gainDb > -7); // The loudest reaches 2.5 * 0.8, which is 6 dB too much.
-    // The rounding grows with the volume that is given back.
-    checkStems(*stems, song, 44100, 2, session.separator->volumes, 2.3 * sameRateTolerance);
+    checkStems(*stems, song, rate, 2, session.separator->volumes, tolerance);
 }
 
 TEST_CASE("A song is separated once, and again only when its stems are missing, damaged or from another model",
@@ -494,6 +502,20 @@ TEST_CASE("Whatever stops a separation leaves nothing behind and says why", "[st
         separator->missingFrames = 100;
         failsWith(session->ask(media), ErrorCode::InternalError);
     }
+    SECTION("A stem has a sample that is not a number")
+    {
+        for (const auto sample : {std::numeric_limits<float>::quiet_NaN(), -std::numeric_limits<float>::infinity()})
+            for (const int rate : {44100, 48000}) // With and without a conversion on the way back.
+            {
+                separator->brokenSample = sample;
+                separator->sampleRate = rate;
+                failsWith(session->ask(media), ErrorCode::InternalError);
+                CHECK((filesIn(cache) == ready));
+                const auto result = prepareStems({session->wav(media), cache, separator, noLimit, {}, {}});
+                REQUIRE(result.error);
+                CHECK(result.error->code == StemErrorCode::SeparatorFailed);
+            }
+    }
     SECTION("The disk has no space for it, which is known before the minutes of work")
     {
         const int runs = separator->runs;
@@ -545,6 +567,28 @@ TEST_CASE("Asking twice separates once, and the other jobs go on meanwhile", "[s
     CHECK(session.separator->runs == 1);
     REQUIRE(session.stems->find(copy));
     CHECK(session.stems->find(copy)->files == session.stems->find(media)->files);
+}
+
+TEST_CASE("Cancelling a separation that waits does not touch the one that runs", "[stems]")
+{
+    const ScopedTempDir temp("stems_queue");
+    Session session(temp.path() / "project");
+    session.separator->pauseHalfway = true;
+    const auto song = makeSong(44100, 2, 44100, 440);
+    const auto media = session.addSong(song, 44100), other = session.addSong(makeSong(44100, 2, 44100, 550), 44100);
+    const auto running = session.ask(media), waiting = session.ask(other);
+    session.waitUntil("the separation is halfway", [&] { return session.separator->halfway.load(); });
+
+    CHECK(session.jobs->cancel(waiting));
+    CHECK(session.waitEnd(waiting).state == JobState::Cancelled);
+    CHECK(session.history[running].back().state == JobState::Running);
+    CHECK(session.history[running].back().cancellable);
+
+    session.separator->pauseHalfway = false;
+    CHECK(session.waitEnd(running).state == JobState::Done);
+    CHECK(session.separator->runs == 1);
+    CHECK_FALSE(session.stems->find(other));
+    checkStems(*session.stems->find(media), song, 44100, 2, session.separator->volumes, sameRateTolerance);
 }
 
 TEST_CASE("The songs used the longest ago leave when the cache is full, except those in use", "[stems]")

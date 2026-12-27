@@ -41,8 +41,8 @@ struct SeparationRequest
     // Where each stem goes, in the order of Stem. The files do not exist yet and the folder does. Each one must be a
     // 32-bit float WAV with the same rate, channels and number of frames as the input, and frame n of a stem must be
     // the sound of frame n of the input: any delay of the model is removed before writing. Values above 1 are fine.
-    // Nothing else is written in that folder. After a failure or a cancellation the caller deletes what is there, so
-    // no file may still be open when separate() returns.
+    // Temporary files may be in that folder during the work, but are gone when separate() returns, also after an error
+    // or a cancellation, and no file is still open. The caller then deletes the folder, and only takes the four stems.
     std::array<std::filesystem::path, kStemCount> outputs;
 
     // From 0 to 1, in any thread that separate() waits for. The caller ignores a step back.

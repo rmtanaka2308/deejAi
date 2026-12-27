@@ -9,6 +9,7 @@ add_library(deejai_media STATIC
     BeatAnalysis.cpp
     BeatGrid.cpp
     CacheFiles.cpp
+    FlacWriter.cpp
     KeyEnergyAnalysis.cpp
     LogMel.cpp
     Loudness.cpp

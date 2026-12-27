@@ -1,28 +1,104 @@
 #include "ProjectStems.h"
 
+#include <algorithm>
 #include <utility>
 
 namespace deejai::media
 {
-// Placeholder of #434: the acceptance tests come first, and this is written after they are approved.
+namespace
+{
+JobError jobError(StemErrorCode code)
+{
+    switch (code)
+    {
+    case StemErrorCode::SourceUnreadable:
+    case StemErrorCode::SourceChanged:
+        return {ErrorCode::MediaUnreadable, "job.mediaId",
+                "Não foi possível ler o áudio desta música no projeto. Importe o arquivo de novo."};
+    case StemErrorCode::WriteFailed:
+        return {ErrorCode::MediaWriteFailed, "job",
+                "Não foi possível guardar a voz e os instrumentos separados. Libere espaço no disco e tente de novo."};
+    case StemErrorCode::SeparatorUnavailable:
+        return {ErrorCode::JobUnavailable, "job.kind",
+                "A separação de voz e instrumentos ainda não está disponível neste computador."};
+    case StemErrorCode::InvalidArgument:
+    case StemErrorCode::SeparatorFailed:
+    case StemErrorCode::InternalError:
+        break;
+    }
+    return {ErrorCode::InternalError, "job",
+            "Algo deu errado ao separar a voz e os instrumentos desta música. Tente de novo."};
+}
+} // namespace
+
 ProjectStems::ProjectStems(JobManager &jobs, const CommandBus &bus, Options options)
     : jobs_(jobs), bus_(bus), options_(std::move(options))
 {
 }
 
-ProjectStems::~ProjectStems() = default;
-
-JobManager::Preparation ProjectStems::prepare(const StemJob &)
+ProjectStems::~ProjectStems()
 {
-    return JobError{ErrorCode::JobUnavailable, "job.kind", "Not written yet"};
+    // Cancelling announces the change, which may come back to jobChanged().
+    for (const auto &[media, song] : std::exchange(songs_, {}))
+        if (!song.jobId.empty())
+            jobs_.cancel(song.jobId);
 }
 
-void ProjectStems::jobChanged(const JobStatus &)
+JobManager::Preparation ProjectStems::prepare(const StemJob &request)
 {
+    const auto project = bus_.snapshot();
+    const auto media = std::ranges::find(project.media, request.mediaId, &MediaItem::id);
+    if (media == project.media.end())
+        return JobError{ErrorCode::NotFound, "job.mediaId", "Esta música não está no projeto."};
+    auto &song = songs_[request.mediaId];
+    if (!song.jobId.empty() && !song.stopping)
+        return song.jobId;
+
+    song.stopping = false;
+    song.found = std::make_shared<Stems>();
+    JobDefinition job;
+    job.kind = JobKind::SeparateStems;
+    job.subject = JobSubject{request.mediaId, {}};
+    job.lengthy = true;
+    job.id = song.jobId = generateId();
+    // It may outlive this object, so it only has copies.
+    job.run = [mediaId = request.mediaId, found = song.found, wav = options_.projectDirectory.find(media->path),
+               cache = options_.projectDirectory.directory() / "stems", separator = options_.separator,
+               limit = options_.maxCacheBytes,
+               prepareStems = options_.prepareStems](JobContext &context) -> JobOutcome {
+        auto result =
+            prepareStems({wav, cache, separator, limit, [&](double fraction) { context.setProgress(fraction); },
+                          [&] { return context.cancelRequested(); }});
+        if (result.status == StemStatus::Cancelled)
+            return JobCancelled{};
+        if (result.status == StemStatus::Error)
+            return jobError(result.error->code);
+        *found = std::move(result.stems);
+        return JobSuccess{StemJobResult{mediaId}, {}, {}};
+    };
+    return job;
 }
 
-std::shared_ptr<const CachedStems> ProjectStems::find(const Id &) const
+void ProjectStems::jobChanged(const JobStatus &status)
 {
-    return nullptr;
+    if (status.kind != JobKind::SeparateStems)
+        return;
+    const auto it = std::ranges::find_if(songs_, [&](const auto &item) { return item.second.jobId == status.id; });
+    if (it == songs_.end())
+        return;
+    auto &song = it->second;
+    song.stopping = !status.cancellable;
+    if (!status.finished())
+        return;
+    song.jobId.clear();
+    const auto found = std::exchange(song.found, nullptr);
+    if (status.state == JobState::Done)
+        song.stems = std::move(*found);
+}
+
+std::shared_ptr<const CachedStems> ProjectStems::find(const Id &mediaId) const
+{
+    const auto it = songs_.find(mediaId);
+    return it == songs_.end() ? nullptr : it->second.stems;
 }
 } // namespace deejai::media
