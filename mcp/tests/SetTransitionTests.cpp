@@ -1249,4 +1249,107 @@ TEST_CASE("With 100 songs and their transitions, get_queue answers in far less t
     CHECK(plannedInto(untouched, desk.entry("s99").id));
     CHECK(plannedInto(moved, desk.entry("s50").id));
 }
+
+TEST_CASE("A late analysis leaves the three-second change and no time for the usual bass swap",
+          "[set_transition][planned][lateAnalysis]")
+{
+    Desk desk;
+    desk.add("a", 120, 96);
+    desk.playAt(25 * rate);
+    desk.add("c", 122, 96, Beat::Steady, false);
+    desk.playAt(41 * rate);
+    desk.learn({"c"});
+    const auto songs = desk.songs();
+    REQUIRE(songs.size() == 2);
+    REQUIRE_FALSE(songs[0].transition);
+    REQUIRE(songs[0].end - songs[1].start == 3 * rate);
+    Ai ai(desk);
+    const auto plain = std::optional(Record{Crossfade, 6});
+    CHECK(recordOf(plannedInto(ai.use("get_queue", {}), desk.entry("c").id)) == plain);
+    SECTION("Asking for the longer change")
+    {
+        CHECK(says(ai.refusal("c", BassSwap, 16), tooLateForLonger));
+    }
+    SECTION("Choosing a cut")
+    {
+        const auto answer = ai.choose("c", Cut, 0);
+        REQUIRE(answer.has("before"));
+        CHECK(recordOf(plannedFrom(answer["before"])) == plain);
+        CHECK(answer["before"]["seconds"].number() == 3);
+        CHECK(answer["soundChanges"].boolean());
+    }
+}
+
+// Moving "far" changes the speed of each song up to "c", beyond the first five new pairs.
+void addChain(Desk &desk, bool farFirst)
+{
+    desk.add("s0", 120);
+    if (farFirst)
+        desk.add("far", 90);
+    for (int i = 1; i < 8; ++i)
+        desk.add("s" + std::to_string(i), 126);
+    desk.add("c", 132);
+    if (!farFirst)
+        desk.add("far", 90);
+    desk.turns(30);
+}
+
+TEST_CASE("After a move the AI never reads a transition for a provisional speed",
+          "[set_transition][planned][speedChain]")
+{
+    const bool farFirst = GENERATE(false, true);
+    CAPTURE(farFirst);
+    Desk desk;
+    addChain(desk, farFirst);
+    REQUIRE(changeInto(desk, "c") == (farFirst ? automatic : automaticFar));
+    const auto plays = farFirst ? automaticFar : automatic;
+    Ai ai(desk);
+    ai.use("move_in_queue", {{"songId", desk.entry("far").id}, {"afterId", desk.entry(farFirst ? "c" : "s0").id}});
+    SECTION("Reading the queue while the app works out the changes")
+    {
+        const auto first = ai.use("get_queue", {}), second = ai.use("get_queue", {});
+        REQUIRE(ai.apply().outcome == Outcome::Applied);
+        desk.turns(30);
+        REQUIRE(changeInto(desk, "c") == plays);
+        for (const auto *name : {"s1", "s2", "s3", "s4", "s5", "s6", "s7", "c", "far"})
+        {
+            CAPTURE(name);
+            for (const auto *read : {&first, &second})
+                if (const auto planned = plannedInto(*read, desk.entry(name).id))
+                    CHECK(recordOf(planned) == changeInto(desk, name));
+        }
+        CHECK(recordOf(plannedInto(second, desk.entry("c").id)) == plays);
+    }
+    SECTION("Asking for the bass swap")
+    {
+        const auto answer = ai.choose("c", BassSwap, 16);
+        if (answer.has("before"))
+            CHECK(recordOf(plannedFrom(answer["before"])) == plays);
+        if (answer.has("soundChanges"))
+            CHECK(answer["soundChanges"].boolean() == (plays != automatic));
+    }
+}
+
+TEST_CASE("A pending choice never brings the old transition back into get_queue",
+          "[set_transition][planned][pendingChoices]")
+{
+    Desk desk;
+    for (int i = 0; i < 14; ++i)
+        desk.add("s" + std::to_string(i), 120 + i % 3);
+    desk.turns(30);
+    Ai ai(desk);
+    const std::vector<std::string> chosen{"s11", "s8", "s3", "s2"};
+    for (const auto &name : chosen)
+        ai.choose(name, Cut, 0);
+    const auto read = ai.use("get_queue", {});
+    for (const auto &name : chosen)
+    {
+        CAPTURE(name);
+        if (const auto planned = plannedInto(read, desk.entry(name).id))
+        {
+            CHECK(recordOf(planned) == std::optional(Record{Cut, 0}));
+            CHECK(planned->chosen);
+        }
+    }
+}
 } // namespace
