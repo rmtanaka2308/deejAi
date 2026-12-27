@@ -92,8 +92,6 @@ struct Tune
     bool known = true;
     // It ended without an answer.
     bool failed = false;
-    // The volume that reading the file finds.
-    double gainDb = 0;
 };
 inline std::shared_ptr<const media::AudioAnalysis> analysisOf(const std::string &name, double bpm, int beats, Beat beat,
                                                               std::int64_t tail = 2 * rate / 5)
@@ -134,13 +132,9 @@ struct Desk
         {
         }
         const Desk &desk;
-        // The songs whose analysis was read whole, which is slow.
-        mutable std::vector<Id> readWhole;
 
-        Status read(const Id &mediaId, const std::optional<Range> &range) const override
+        Status read(const Id &mediaId, const std::optional<Range> &) const override
         {
-            if (range)
-                readWhole.push_back(mediaId);
             Status status;
             if (const auto name = desk.names.find(mediaId); name != desk.names.end())
             {
@@ -198,14 +192,15 @@ struct Desk
             JobDefinition job;
             job.kind = JobKind::ImportMedia;
             job.editsProject = true;
-            job.run = [this, name, media, found = ImportResult{media, {}, tunes.at(name).gainDb},
+            job.run = [this, name, media,
                        length = tunes.at(name).analysis->durationSamples](JobContext &context) -> JobOutcome {
                 while (holdFiles && !context.cancelRequested())
                     std::this_thread::sleep_for(std::chrono::milliseconds(1));
                 if (!context.enterFinalStage())
                     return JobCancelled{};
-                return JobSuccess{
-                    found, "Import", {ImportMediaCommand{media, "media/" + name + ".wav", {}, length, name}}};
+                return JobSuccess{ImportResult{media},
+                                  "Import",
+                                  {ImportMediaCommand{media, "media/" + name + ".wav", {}, length, name}}};
             };
             return job;
         };

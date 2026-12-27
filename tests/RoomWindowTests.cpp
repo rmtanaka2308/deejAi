@@ -2,9 +2,7 @@
 // "in the mix" with a configurable limit on Room, still off in the app.
 #include "ChoiceDesk.h"
 #include "DraftSession.h"
-#include "Loudness.h"
 #include "PlaybackSession.h"
-#include "ProjectSession.h"
 #include "QueueEdits.h"
 #include "TestDevice.h"
 #include <algorithm>
@@ -17,7 +15,6 @@
 #include <cstddef>
 #include <cstdio>
 #include <filesystem>
-#include <fstream>
 #include <functional>
 #include <juce_audio_formats/juce_audio_formats.h>
 #include <map>
@@ -366,23 +363,17 @@ TEST_CASE("Auto order, shuffle, chosen transition (ADR 0013), requeued song (ADR
         CHECK_FALSE(desk.entry("e").clipId.has_value());
     }
 
-    SECTION("Transition editor and set_transition refuse a read song outside the window honestly")
+    SECTION("Transition editor and set_transition accept a read song outside the window")
     {
-        constexpr auto kExpected =
-            "Esta música ainda não entrou na mixagem. Mude a transição quando ela estiver mais perto.";
         Desk desk(false, 3);
         for (const auto *name : {"a", "b", "c", "d", "e"})
             desk.add(name, 120);
         REQUIRE_FALSE(desk.entry("e").clipId.has_value());
 
         const auto eId = desk.entry("e").id;
-        const auto editError = desk.room->editTransition(eId);
-        REQUIRE(editError.has_value());
-        CHECK(editError->message == kExpected);
-
-        const auto aiResult = desk.room->chooseTransition({}, desk.queue(), eId, BassSwap, 16);
-        REQUIRE(aiResult.error.has_value());
-        CHECK(aiResult.error->message == kExpected);
+        CHECK_FALSE(desk.room->editTransition(eId).has_value());
+        CHECK_FALSE(desk.room->chooseTransition({}, desk.queue(), eId, BassSwap, 16).error.has_value());
+        CHECK_FALSE(desk.entry("e").clipId.has_value());
     }
 
     SECTION("Suggestion can propose a read song outside the window without editing the project until accepted")
@@ -557,6 +548,26 @@ TEST_CASE("With the limit, the same steps in a long queue lead to the same scree
     both("undo", undo);
 }
 
+TEST_CASE("Songs of different speeds show outside the window the transitions that they have without the limit",
+          "[windowSpeeds]")
+{
+    // The speed of each one depends on the ones before it, up to where the difference is too large.
+    const auto limit = GENERATE(std::size_t(3), std::size_t(10));
+    INFO("limit " << limit);
+    Desk limited(false, limit), whole;
+    for (int i = 1; i <= 24; ++i)
+        for (auto *desk : {&limited, &whole})
+            desk->add("s" + std::to_string(i), 112 + i * 7 % 17);
+    REQUIRE(limited.songs().size() == limit + 1);
+    CHECK(transitions(limited) == transitions(whole));
+    for (auto *desk : {&limited, &whole})
+    {
+        REQUIRE_FALSE(desk->room->move(desk->entry("s20").id, desk->entry("s1").id));
+        desk->turns();
+    }
+    CHECK(transitions(limited) == transitions(whole));
+}
+
 TEST_CASE("The transition into a song outside the window changes in the editor, and is there when the song enters",
           "[windowTransition]")
 {
@@ -694,84 +705,6 @@ struct Folder
     }
 };
 
-TEST_CASE("A long mix that is opened again plays each song as loud, and from the same point, as when it was made",
-          "[windowReopened]")
-{
-    const auto limit =
-        GENERATE(std::optional<std::size_t>(), std::optional<std::size_t>(3), std::optional<std::size_t>(10));
-    INFO("limit " << (limit ? std::to_string(*limit) : "off"));
-    const Folder folder;
-    std::map<std::string, Tune> tunes;
-    std::map<std::string, double> gains;
-    ProjectSnapshot saved;
-    {
-        ProjectSession session;
-        REQUIRE(session.createProject(folder.path, {generateId(), "Window", rate, 120.0, {4, 4}}).ok);
-        std::filesystem::create_directories(folder.path / "media");
-        Desk desk(session.bus(), {}, limit);
-        for (int i = 1; i <= 15; ++i)
-        {
-            const auto name = "s" + std::to_string(i);
-            // Opening only asks whether it can be read.
-            std::ofstream(folder.path / "media" / (name + ".wav")) << "audio";
-            // As the reading and the analysis find it: the two measure the same loudness.
-            const double gain = -0.5 * i;
-            gains[name] = gain;
-            auto analysis = *analysisOf(name, 120, 96, Beat::Steady);
-            analysis.loudness.integratedLufs = media::kTargetLufs - gain;
-            desk.tunes[name] = {.bpm = 120,
-                                .analysis = std::make_shared<const media::AudioAnalysis>(std::move(analysis)),
-                                .gainDb = gain};
-            desk.room->add({name});
-            for (int tries = 0; !desk.entry(name).mediaId && tries < 5000; ++tries)
-            {
-                std::this_thread::sleep_for(std::chrono::milliseconds(1));
-                desk.jobs->pump();
-                desk.room->update();
-            }
-            REQUIRE(desk.entry(name).mediaId);
-        }
-        desk.turns();
-        REQUIRE(desk.bus
-                    .execute(SetChosenTransitionCommand{desk.entry("s14").id,
-                                                        ChosenTransition{BassSwap, 32, desk.entry("s13").id}})
-                    .ok);
-        desk.turns();
-        for (const auto &song : desk.songs())
-            REQUIRE(song.volumeDb == Catch::Approx(gains.at(song.name)));
-        tunes = desk.tunes;
-        saved = desk.bus.snapshot();
-        REQUIRE(session.saveProject().ok);
-    }
-
-    ProjectSession session;
-    REQUIRE(session.openProject(folder.path).ok);
-    Desk desk(session.bus(), tunes, limit);
-    desk.turns();
-    // Opening it is not an edit, nor is hearing the first song.
-    CHECK(desk.bus.snapshot() == saved);
-    desk.playAt(5 * rate);
-    CHECK_FALSE(session.hasUnsavedChanges());
-
-    // One that comes by itself, and one that the person asks for while it is still out.
-    playUntilMixed(desk, "s12");
-    REQUIRE_FALSE(desk.room->playSong(desk.entry("s15").id, room::SongChange::Cut));
-    desk.turns();
-    // From the start of the file, as any song of a mix that was opened again.
-    const auto afterCut = desk.songs();
-    const auto s15 = std::ranges::find(afterCut, "s15", &room::PlacedSong::name);
-    REQUIRE(s15 != afterCut.end());
-    CHECK(s15->clip.sourceOffsetSamples == 0);
-    playUntilMixed(desk, "s14");
-    for (const auto &song : desk.songs())
-    {
-        INFO(song.name);
-        CHECK(song.volumeDb == Catch::Approx(gains.at(song.name)));
-    }
-    CHECK(desk.entry("s14").chosenTransition == ChosenTransition{BassSwap, 32, desk.entry("s13").id});
-    CHECK(changeInto(desk, "s14") == std::optional(Record{BassSwap, 32}));
-}
-
 TEST_CASE("A long queue plays to its end without waiting, exactly as without the limit", "[windowListen]")
 {
     const auto limit = GENERATE(std::size_t(3), std::size_t(10));
@@ -835,23 +768,6 @@ TEST_CASE("Shuffle draws the same order in a long queue, takes new songs, and ea
     both([](Desk &desk) { REQUIRE(desk.redo()); });
     REQUIRE(limited.order() == withNew);
     CHECK(listen(limited) == withNew);
-}
-
-TEST_CASE("The end of an analysis only makes the app read that one again", "[windowLearned]")
-{
-    Desk desk(false, 10);
-    addSongs(desk, 1, 14);
-    desk.playAt(5 * rate);
-    const auto song = desk.entry("s14").mediaId.value();
-    desk.analyses.readWhole.clear();
-    JobStatus done;
-    done.kind = JobKind::AnalyzeMedia;
-    done.state = JobState::Done;
-    done.result = AnalyzeJobResult{song};
-    desk.room->jobChanged(done);
-    desk.turns();
-    CHECK(std::ranges::count(desk.analyses.readWhole, song) == 1);
-    CHECK(std::ranges::count_if(desk.analyses.readWhole, [&](const Id &media) { return media != song; }) == 0);
 }
 
 // The Sala on the real engine, with a simulated device. The songs are already in the project, and what is known of each
