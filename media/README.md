@@ -32,6 +32,7 @@ O modelo marca as batidas em passos de 20 ms. Quando a batida dura um número in
 1. **Achar o ataque.** Até 40 ms antes ou depois da marca, procura o ponto em que o som mais cresce. Mede de dois jeitos: pelo volume e pelas mudanças bruscas da onda, que mostram o estalo do bumbo por baixo de uma nota grave.
 2. **Conferir com as vizinhas.** Olha 17 marcas por vez. Pelo menos 65% delas precisam ter um ataque a até 4 ms de uma batida regular. Essa batida sai de medianas, então alguns ataques errados não a puxam.
 3. **Mover.** A marca vai para o ataque dela. Se esse ataque for de outro som, como um chimbal adiantado, vai para a batida regular. Fica 1 ms antes, para que um corte ali não perca o começo do golpe.
+4. **Repetir.** As marcas que já andaram ajudam as vizinhas. Assim, um trecho em que o modelo erra por vários segundos se acerta das pontas para o meio.
 
 **Na dúvida, a marca fica onde o modelo pôs.** É o que acontece sem bateria, onde o andamento muda, quando os dois jeitos de medir não concordam ou quando ela teria de andar mais de 80 ms. Um baterista não é puxado para uma batida de máquina: com ataques claros, cada marca vai para o golpe que ele tocou ou fica como estava.
 
@@ -205,7 +206,7 @@ Separa uma música do projeto em voz, bateria, baixo e outros (RF-21). O separad
 - **Título:** “Voz de X com a base de Y”, em UTF-8, depois do áudio (`LIST/INFO`). O importador o lê. Outros programas podem mostrar os acentos errados.
 - **Trecho sem voz ou sem base:** falha com `SilentVoice` ou `SilentBacking`. Só conta como silêncio o que não passa de −70 LUFS, então um resto de instrumento na voz separada ainda conta como voz.
 - **Disco:** a voz das duas músicas vira WAV em uma pasta temporária ao lado da saída, cerca de 92 MB por música de 4 minutos em estéreo. A pasta some no fim, no cancelamento e no erro, mas não se o app cair no meio.
-- **Limite das batidas:** a voz segue a base a menos de 1 ms a partir dos cortes pedidos. As marcas da análise andam de 20 em 20 ms, e `suggestMashups` corta nelas. Em música real, as duas ainda podem ficar até 20 ms fora uma da outra.
+- **Limite das batidas:** a voz segue a base a menos de 1 ms a partir dos cortes pedidos. Se os cortes caem na batida depende da análise ([Batidas no lugar do som](#batidas-no-lugar-do-som-beatattacksh)).
 
 ## Decisões técnicas
 
