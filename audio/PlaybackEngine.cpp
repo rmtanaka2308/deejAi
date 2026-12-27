@@ -313,22 +313,32 @@ void PlaybackEngine::Impl::markGone(const juce::File &file)
 }
 
 // Tracktion waits for the next turn of the message thread to build the graph of an edit, and opens the files of the new
-// clips on another thread after that. A jump to one of them cannot wait for either, or it would start in silence.
+// clips on another thread after that. Playing cannot wait for it, or it would start with the sound from before the edit
+// (#384), and a jump to a new clip cannot wait for either, or it would start in silence.
 void PlaybackEngine::Impl::buildGraphFor(std::int64_t sample)
 {
     auto &control = edit->getTransport();
-    if (!std::exchange(isGraphLate, false) || !control.isPlayContextActive())
+    if (!isGraphLate || !control.isPlayContextActive())
         return;
     OpenReaders readers;
+    bool hasNewFile = false;
     for (const auto &[id, instance] : clips)
     {
         const auto start = static_cast<std::int64_t>(startSample(instance.model.startBeat, rate, tempo.bpm));
-        if (sample >= start && sample < start + heardRange(instance.model).length() &&
-            !engine.getAudioFileManager().cache.hasMappedReader(te::AudioFile(engine, instance.file), 0) &&
-            !map(instance.file, readers))
+        if (sample < start || sample >= start + heardRange(instance.model).length() ||
+            engine.getAudioFileManager().cache.hasMappedReader(te::AudioFile(engine, instance.file), 0))
+            continue;
+        if (map(instance.file, readers))
+            hasNewFile = true;
+        else
             markGone(instance.file);
     }
-    control.ensureContextAllocated(true);
+    // A graph can take most of a second to build (ADR 0009), so without a new file it is only built if Tracktion still
+    // has not had its turn, which this takes.
+    if (hasNewFile)
+        control.ensureContextAllocated(true);
+    else
+        edit->dispatchPendingUpdatesSynchronously();
 }
 
 PlaybackEngine::Impl::OpenReaders PlaybackEngine::Impl::holdPlayed(const MediaPlan &plan)
@@ -779,6 +789,7 @@ void PlaybackEngine::play()
     if (position().state == State::playing && transport.isPlaying())
         return;
     const auto next = impl->transport.next();
+    impl->buildGraphFor(next);
     transport.setPosition(te::TimePosition::fromSamples(next, impl->rate));
     impl->transport.resume(next);
     transport.play(false);
