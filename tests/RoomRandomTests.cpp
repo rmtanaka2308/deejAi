@@ -1212,18 +1212,28 @@ TEST_CASE("The same with only 3 songs ahead kept in the mix", "[randomWindow]")
         cuts += session.cuts;
         unmountedRead += session.unmountedRead;
     }
+    INFO(undone << " " << cuts << " " << unmountedRead);
+    REQUIRE(undone > 5);
+    REQUIRE(cuts > 0);
+    REQUIRE(unmountedRead > 0);
+}
+
+TEST_CASE("The same with beat, automatic order and only 3 songs ahead kept in the mix", "[randomWindowOrder]")
+{
+    int undone = 0, arranged = 0, unmountedRead = 0;
+    const auto first = juce::SystemStats::getEnvironmentVariable("DEEJAI_ROOM_SEED", "1").getIntValue();
     for (auto seed = unsigned(first); seed < unsigned(first) + 3; ++seed)
     {
-        INFO("seed " << seed << " (beat + order)");
+        INFO("seed " << seed);
         Session session(seed, true, true, 3);
         session.run(40);
         undone += session.undone;
-        cuts += session.cuts;
+        arranged += session.arranged;
         unmountedRead += session.unmountedRead;
     }
-    INFO(undone << " " << cuts << " " << unmountedRead);
-    REQUIRE(undone > 10);
-    REQUIRE(cuts > 0);
+    INFO(undone << " " << arranged << " " << unmountedRead);
+    REQUIRE(undone > 2);
+    REQUIRE(arranged > 2);
     REQUIRE(unmountedRead > 0);
 }
 

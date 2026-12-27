@@ -323,5 +323,48 @@ TEST_CASE("Auto order, shuffle, chosen transition (ADR 0013), requeued song (ADR
         CHECK(mixedNames(desk) == "a b f c d");
         CHECK_FALSE(desk.entry("e").clipId.has_value());
     }
+
+    SECTION("Transition editor and set_transition refuse a read song outside the window honestly")
+    {
+        constexpr auto kExpected =
+            "Esta música ainda não entrou na mixagem. Mude a transição quando ela estiver mais perto.";
+        Desk desk(false, 3);
+        for (const auto *name : {"a", "b", "c", "d", "e"})
+            desk.add(name, 120);
+        REQUIRE_FALSE(desk.entry("e").clipId.has_value());
+
+        const auto eId = desk.entry("e").id;
+        const auto editError = desk.room->editTransition(eId);
+        REQUIRE(editError.has_value());
+        CHECK(editError->message == kExpected);
+
+        const auto aiResult = desk.room->chooseTransition({}, desk.queue(), eId, BassSwap, 16);
+        REQUIRE(aiResult.error.has_value());
+        CHECK(aiResult.error->message == kExpected);
+    }
+
+    SECTION("Suggestion can propose a read song outside the window without editing the project until accepted")
+    {
+        Desk desk(false, 3);
+        desk.add("a", 120, 160);
+        desk.playAt(5 * rate);
+        desk.add("far1", 86);
+        desk.add("far2", 88);
+        desk.add("far3", 90);
+        desk.add("match", 121);
+        REQUIRE_FALSE(desk.entry("match").clipId.has_value());
+
+        const auto revisionBefore = desk.bus.revision();
+        const auto state = desk.room->state();
+        REQUIRE(state.suggestion.has_value());
+        CHECK(state.suggestion->song.id == desk.entry("match").id);
+        CHECK(desk.bus.revision() == revisionBefore);
+        CHECK_FALSE(desk.entry("match").clipId.has_value());
+
+        REQUIRE_FALSE(desk.room->acceptSuggestion(state.suggestion->id));
+        desk.turns();
+        CHECK(desk.entry("match").clipId.has_value());
+        CHECK(desk.songs().size() == 4);
+    }
 }
 } // namespace
