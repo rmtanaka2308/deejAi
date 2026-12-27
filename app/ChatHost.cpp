@@ -3,13 +3,17 @@
 #include "DraftSession.h"
 #include "QueueEdits.h"
 #include "RoomTools.h"
-#include "Server.h"
 
 #include <iostream>
 #include <utility>
 
 namespace deejai
 {
+namespace
+{
+constexpr auto notOpened = "O chat não abriu, mas a música continua. Quando puder, feche o deejAi e abra de novo.";
+}
+
 // What the agent reaches of one project. The order matters: the server goes first, so that no call finds the rest gone.
 struct ChatHost::Tools
 {
@@ -17,7 +21,7 @@ struct ChatHost::Tools
     mcp::RoomTools room;
     std::unique_ptr<mcp::Server> server;
 
-    Tools(const Project &project, std::function<void(std::function<void()>)> post)
+    Tools(const Project &project, const Options &options)
         : drafts(
               project.bus,
               [&sala = project.room](const auto &commands, const auto &after) {
@@ -27,7 +31,7 @@ struct ChatHost::Tools
                   return room::refit(commands, now, sala.held());
               }),
           room({drafts, project.room, project.analyses}),
-          server(mcp::Server::start({.tools = room.tools(), .post = std::move(post)}))
+          server(options.serve({.tools = room.tools(), .post = options.post}))
     {
     }
 };
@@ -46,10 +50,12 @@ ChatHost::~ChatHost()
 void ChatHost::open(const Project &project)
 {
     close();
-    auto tools = std::make_unique<Tools>(project, options_.post);
+    auto tools = std::make_unique<Tools>(project, options_);
     if (!tools->server)
     {
         std::cerr << "The chat is unavailable: the server of its tools did not start" << std::endl;
+        chat_.couldNotOpen(notOpened);
+        services_.chat = &chat_;
         return;
     }
     tools_ = std::move(tools);
@@ -69,7 +75,7 @@ void ChatHost::close()
 
 void ChatHost::tick()
 {
-    if (!tools_)
+    if (services_.chat == nullptr)
         return;
     chat_.tick();
     if (!options_.pageListens())

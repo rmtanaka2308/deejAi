@@ -448,6 +448,23 @@ TEST_CASE("The contract refuses a time or a started song that is wrong", "[chat]
     CHECK(refusal(R"("rest":[])") == "UnknownField rest");
 }
 
+TEST_CASE("A chat that did not open says why and takes no request", "[chat]")
+{
+    FakeChat fake;
+    fake.current.failed = "O chat não abriu.";
+    Session session(&fake);
+    CHECK(withoutRevision(session.read()) ==
+          R"({"agents":[],"askFirst":false,"failed":"O chat não abriu.","turns":[]})");
+    const auto answer = session.ask(request(R"({"kind":"newConversation"})"));
+    REQUIRE_FALSE(answer["ok"].boolean());
+    CHECK(answer["error"]["code"].str() == "Unavailable");
+    CHECK(fake.calls.empty());
+
+    fake.current.failed.reset();
+    CHECK_FALSE(session.hear().second.object().contains("failed"));
+    CHECK(session.ask(request(R"({"kind":"newConversation"})"))["ok"].boolean());
+}
+
 TEST_CASE("Without a chat, the page hears that there is none and the rest works", "[chat]")
 {
     Session session(nullptr);

@@ -10,13 +10,21 @@ namespace deejai
 class ProjectControl
 {
   public:
-    // The project that the person asked to open has an automatic copy that is newer than what was saved (#241).
+    // A question about a project to open (#241) or an unsaved mix to recover (#236).
     struct Offer
     {
-        // Another one for each question, so a late answer never decides about the next project.
+        enum class Kind
+        {
+            Version,
+            Recovery,
+        };
+        // Another one for each question, so a late answer never decides about the next project or mix.
         std::string id;
-        // The name of the folder of that project. The open one is still in State::name.
+        Kind kind = Kind::Version;
+        // For Version: the name of the folder of that project. The open one is still in State::name.
         std::string name;
+        // For Recovery: how many songs are in the recoverable mix.
+        std::size_t songCount = 0;
         // When each version was written, in ISO 8601 and UTC, down to the second: 2026-12-26T00:40:00Z.
         std::string copiedAt, savedAt;
         bool operator==(const Offer &) const = default;
@@ -66,12 +74,16 @@ class ProjectControl
         Cancel,
     };
 
-    // What the person answers while State::offer is there. Cancel keeps the open project.
+    // What the person answers while State::offer is there.
+    // Version offers take Copy, Saved, or Cancel; recovery offers take Recover, Delete, or Later.
     enum class Version
     {
         Copy,
         Saved,
         Cancel,
+        Recover,
+        Delete,
+        Later,
     };
 
     virtual ~ProjectControl() = default;
@@ -89,9 +101,10 @@ class ProjectControl
     // After GaveUp, which is also how staying ends, and after Failed, this one goes on as if nobody had asked.
     virtual void newProject(Answer done) = 0;
     virtual void openProject(Answer done) = 0;
-    // Says which version openProject() opens, and that one tells how it ended. No file of either version is deleted.
-    // False when the offer with this id is no longer there, and then nothing changed.
-    virtual bool answerOffer(const std::string &id, Version version) = 0;
+    // Answers State::offer. For Version, openProject() tells how it ended and no file is deleted. For Recovery, `done`
+    // (when provided) tells how it ended. False when the offer with this id is no longer there or the answer does not
+    // match its kind, and then nothing changed.
+    virtual bool answerOffer(const std::string &id, Version version, Answer done = {}) = 0;
     // The person read about State::missing. Nothing in the project changes.
     virtual void dismissMissing() = 0;
 };

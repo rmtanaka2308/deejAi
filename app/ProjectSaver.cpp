@@ -91,11 +91,25 @@ std::string timeOf(std::filesystem::file_time_type written)
     return text;
 }
 
+// Parses `autosave-YYYYMMDD-HHMMSS-mmm.json` into ISO 8601 UTC (`YYYY-MM-DDTHH:MM:SSZ`) so the displayed time
+// never relies solely on filesystem modification times. Falls back to `lastWriteTime` if needed.
+std::string recoveryTimeOf(const BackupInfo &backup)
+{
+    if (storage::isAutosaveFileName(backup.fileName))
+    {
+        const auto &n = backup.fileName;
+        return n.substr(9, 4) + "-" + n.substr(13, 2) + "-" + n.substr(15, 2) + "T" + n.substr(18, 2) + ":" +
+               n.substr(20, 2) + ":" + n.substr(22, 2) + "Z";
+    }
+    return timeOf(backup.lastWriteTime);
+}
+
 // The same for every cause, because the next steps are the same.
 constexpr auto copyProblem = "A cópia automática falhou. Confira se há espaço no disco e se a pasta do projeto ainda "
                              "está no lugar, ou use Salvar como… para guardar o projeto em outra pasta.";
 constexpr auto tooLong = "O caminho desta pasta é longo demais. Escolha um lugar mais curto.";
 constexpr auto tooLongToOpen = "O caminho desta pasta é longo demais. Mova a pasta para um lugar mais curto.";
+constexpr auto recoveryFailed = "Não deu para recuperar esta mixagem. Ela continua guardada.";
 
 #if defined(_WIN32)
 // The longest path that a project makes in its folder: a song at another speed, named in media/StretchCache.cpp. The
@@ -155,7 +169,9 @@ ProjectControl::State ProjectSaver::state() const
         now.copyProblem = copyProblem;
     now.missing = missing_;
     now.allMissing = allMissing_;
-    now.offer = offer_;
+    // One dialog at a time: "Salvar a mixagem?" takes precedence over any offer.
+    if (!asking_)
+        now.offer = offer_;
     return now;
 }
 
@@ -311,7 +327,12 @@ void ProjectSaver::offer(const std::filesystem::path &folder, std::shared_ptr<Pr
     const auto &saved = ProjectSession::savedLastWriteTimeOf(*project);
     if (!copy || !saved)
         return open(OpenVersion::Saved);
-    offer_ = Offer{generateId(), storage::pathToUtf8(folder.filename()), timeOf(copy->lastWriteTime), timeOf(*saved)};
+    offer_ = Offer{.id = generateId(),
+                   .kind = Offer::Kind::Version,
+                   .name = storage::pathToUtf8(folder.filename()),
+                   .copiedAt = timeOf(copy->lastWriteTime),
+                   .savedAt = timeOf(*saved)};
+    recoverable_.clear();
     stay_ = stayAfter(done);
     choose_ = [this, folder, project, done, open, revision = session_.bus().revision()](OpenVersion version) {
         if (!fits(folder, ProjectSession::snapshotOf(*project, version)))
@@ -326,18 +347,140 @@ void ProjectSaver::offer(const std::filesystem::path &folder, std::shared_ptr<Pr
     };
 }
 
-bool ProjectSaver::answerOffer(const std::string &id, Version version)
+void ProjectSaver::checkRecovery(const std::filesystem::path &sessionsRoot, const std::filesystem::path &legacyRoot)
 {
-    if (!offer_ || offer_->id != id)
-        return false;
-    if (version == Version::Cancel)
+    if (asking_ || isBusy() || (offer_ && offer_->kind == Offer::Kind::Version))
+        return;
+    std::vector<storage::RecoverableMix> all;
+    for (const auto &root : {sessionsRoot, legacyRoot})
     {
-        stay();
+        if (root.empty())
+            continue;
+        auto found = storage::findRecoverableMixes(root);
+        all.insert(all.end(), std::make_move_iterator(found.begin()), std::make_move_iterator(found.end()));
+    }
+    // Newest first by UTC autosave filename timestamp, with directory path as deterministic tie-breaker.
+    std::sort(all.begin(), all.end(), [](const storage::RecoverableMix &a, const storage::RecoverableMix &b) {
+        if (a.newestBackup.fileName != b.newestBackup.fileName)
+            return a.newestBackup.fileName > b.newestBackup.fileName;
+        return storage::pathToUtf8(a.directory) > storage::pathToUtf8(b.directory);
+    });
+    all.erase(std::unique(all.begin(), all.end(),
+                          [](const storage::RecoverableMix &a, const storage::RecoverableMix &b) {
+                              return a.directory == b.directory;
+                          }),
+              all.end());
+    recoverable_ = std::move(all);
+    offerNextRecovery();
+}
+
+void ProjectSaver::offerNextRecovery()
+{
+    if (recoverable_.empty())
+    {
+        offer_.reset();
+        return;
+    }
+    const auto &next = recoverable_.front();
+    offer_ = Offer{.id = generateId(),
+                   .kind = Offer::Kind::Recovery,
+                   .songCount = next.songCount,
+                   .copiedAt = recoveryTimeOf(next.newestBackup)};
+}
+
+bool ProjectSaver::answerOffer(const std::string &id, Version version, Answer done)
+{
+    if (asking_ || !offer_ || offer_->id != id)
+        return false;
+
+    if (offer_->kind == Offer::Kind::Version)
+    {
+        if (version != Version::Copy && version != Version::Saved && version != Version::Cancel)
+            return false;
+        if (version == Version::Cancel)
+        {
+            stay();
+            if (done)
+                done({});
+            return true;
+        }
+        offer_.reset();
+        stay_ = {};
+        std::exchange(choose_, {})(version == Version::Copy ? OpenVersion::NewerBackup : OpenVersion::Saved);
+        if (done)
+            done({});
         return true;
     }
+
+    // Recovery offer.
+    if (version != Version::Recover && version != Version::Delete && version != Version::Later)
+        return false;
+
+    if (version == Version::Later)
+    {
+        offer_.reset();
+        recoverable_.clear();
+        if (done)
+            done({});
+        return true;
+    }
+
+    if (version == Version::Delete)
+    {
+        if (!recoverable_.empty())
+        {
+            const auto dir = recoverable_.front().directory;
+            recoverable_.erase(recoverable_.begin());
+            (void)storage::deleteRecoverableMix(dir);
+        }
+        offerNextRecovery();
+        if (done)
+            done({});
+        return true;
+    }
+
+    // Recover.
+    if (recoverable_.empty())
+    {
+        offer_.reset();
+        if (done)
+            done({Saved::Outcome::Failed, recoveryFailed});
+        return true;
+    }
+    const auto dir = recoverable_.front().directory;
     offer_.reset();
-    stay_ = {};
-    std::exchange(choose_, {})(version == Version::Copy ? OpenVersion::NewerBackup : OpenVersion::Saved);
+    recoverable_.clear();
+
+    auto runRecovery = [this, dir]() -> OperationResult {
+        auto res = session_.recoverUnsavedMix(dir);
+        if (res)
+            return OperationResult::success();
+        return OperationResult::failure(res.error.value_or(StorageError{}));
+    };
+    auto finish = [done = std::move(done)](const Saved &saved) {
+        if (!done)
+            return;
+        if (saved.outcome == Saved::Outcome::Failed)
+            done({Saved::Outcome::Failed, recoveryFailed});
+        else
+            done(saved);
+    };
+    if (change_.replace)
+    {
+        changing_ = true;
+        changeTo(std::move(runRecovery), std::move(finish));
+    }
+    else
+    {
+        const auto res = runRecovery();
+        if (res)
+        {
+            findMissing();
+            finish({});
+        }
+        else
+            finish({Saved::Outcome::Failed, recoveryFailed});
+    }
     return true;
 }
 
@@ -399,6 +542,7 @@ void ProjectSaver::letGo(std::function<void()> go, std::function<void()> stayed)
     auto previous = std::exchange(stay_, std::move(stayed));
     offer_.reset();
     choose_ = {};
+    recoverable_.clear();
     if (previous)
     {
         const auto alive = std::weak_ptr(alive_);
@@ -424,7 +568,12 @@ void ProjectSaver::settle()
         return;
     asking_ = state().unsaved;
     if (asking_)
+    {
+        // Flush a final unsaved copy when "Salvar a mixagem?" opens (e.g. Windows shutdown via WM_QUERYENDSESSION),
+        // without blocking the message thread. If the user picks "Não salvar", declineCopies() clears it afterwards.
+        (void)session_.flushUnsavedAutosave();
         return;
+    }
     stay_ = {};
     // The last thing here, because it may take this object along.
     std::exchange(go_, {})();

@@ -52,6 +52,10 @@ case "${1:-}" in
         [ "$workflow" = "ci.yml" ] || { echo "expected workflow ci.yml, got $workflow" >&2; exit 96; }
         [ "$branch" = "develop" ] || { echo "expected branch develop, got $branch" >&2; exit 96; }
         [ "$event" = "push" ] || { echo "expected event push, got $event" >&2; exit 96; }
+        if [ -f "$state/list-fails-$commit" ]; then
+          echo "HTTP 502" >&2
+          exit 1
+        fi
         if [ -f "$state/run-$commit" ]; then
           cat "$state/run-$commit"
         else
@@ -113,6 +117,20 @@ commit_file() {
   printf '%s\n' "$content" > "repo/$path"
   git -C repo add "$path"
   git -C repo commit --quiet -m "$msg"
+  git -C repo push --quiet origin develop
+  git -C repo rev-parse HEAD
+}
+
+# Merges a branch that changes $1 into develop, keeping the merge commit.
+merge_branch_with_file() {
+  local path="$1" content="$2"
+  git -C repo checkout --quiet -b feature
+  mkdir -p "repo/$(dirname "$path")"
+  printf '%s\n' "$content" > "repo/$path"
+  git -C repo add "$path"
+  git -C repo commit --quiet -m "Altera na feature"
+  git -C repo checkout --quiet develop
+  git -C repo merge --quiet --no-ff -m "Junta a feature" feature
   git -C repo push --quiet origin develop
   git -C repo rev-parse HEAD
 }
@@ -356,6 +374,109 @@ docs_commit_with_own_green_builds() {
   assert_promoted "$d1"
 }
 
+push_with_code_then_docs_followed_by_docs() {
+  local d1 d2
+  # The CI ran once for the first two commits, on the last one, and built everything.
+  commit_file core/app.cpp "int v = 1;" "Altera código" > /dev/null
+  d1=$(commit_file README.md "# Doc" "Atualiza docs")
+  set_green_full_run "$d1" 611
+  d2=$(commit_file README.md "# Doc 2" "Atualiza docs de novo")
+  set_green_docs_run "$d2" 612
+  assert_promoted "$d2"
+}
+
+push_with_code_then_docs_cancelled() {
+  local base d1 d2
+  base=$(origin_ref main)
+  commit_file core/app.cpp "int v = 1;" "Altera código" > /dev/null
+  d1=$(commit_file README.md "# Doc" "Atualiza docs")
+  set_run "$d1" 621 completed cancelled
+  d2=$(commit_file README.md "# Doc 2" "Atualiza docs de novo")
+  set_green_docs_run "$d2" 622
+  assert_rejected "$base" "cancelled. Reexecute com 'gh run rerun 621'"
+}
+
+build_before_the_last_code_commit_does_not_count() {
+  local base c1 d1 d2
+  base=$(origin_ref main)
+  c1=$(commit_file core/app.cpp "int v = 1;" "Altera código")
+  set_green_full_run "$c1" 631
+  d1=$(commit_file README.md "# Doc" "Atualiza docs")
+  set_green_full_run "$d1" 632
+  commit_file core/app.cpp "int v = 2;" "Altera código de novo" > /dev/null
+  d2=$(commit_file README.md "# Doc 2" "Atualiza docs de novo")
+  set_green_docs_run "$d2" 633
+  assert_rejected "$base" "não rodou. Integre um commit de código"
+}
+
+docs_since_the_first_commit() {
+  local d1
+  # The last code commit is the first of the repository, which has no parent.
+  set_green_full_run "$(origin_ref main)" 641
+  d1=$(commit_file README.md "# Doc" "Atualiza docs")
+  set_green_docs_run "$d1" 642
+  assert_promoted "$d1"
+}
+
+merge_commit_with_code_green() {
+  local m1 d1
+  m1=$(merge_branch_with_file core/app.cpp "int v = 1;")
+  set_green_full_run "$m1" 651
+  d1=$(commit_file README.md "# Doc" "Atualiza docs")
+  set_green_docs_run "$d1" 652
+  assert_promoted "$d1"
+}
+
+merge_commit_with_code_failed() {
+  local base c1 m1 d1
+  base=$(origin_ref main)
+  c1=$(commit_file ui/app.ts "let v = 1" "Altera código")
+  set_green_full_run "$c1" 660
+  m1=$(merge_branch_with_file core/app.cpp "int v = 1;")
+  set_run "$m1" 661 completed failure
+  d1=$(commit_file README.md "# Doc" "Atualiza docs")
+  set_green_docs_run "$d1" 662
+  assert_rejected "$base" "failure. Reexecute com 'gh run rerun 661'"
+}
+
+merge_commit_with_docs_after_code_green() {
+  local c1 m1
+  c1=$(commit_file core/app.cpp "int v = 1;" "Altera código")
+  set_green_full_run "$c1" 671
+  m1=$(merge_branch_with_file README.md "# Doc")
+  set_green_docs_run "$m1" 672
+  assert_promoted "$m1"
+}
+
+jobs_query_fails() {
+  local base c1 d1
+  base=$(origin_ref main)
+  c1=$(commit_file core/app.cpp "int v = 1;" "Altera código")
+  # No jobs file: the stub fails, as gh does without a connection.
+  set_run "$c1" 681 completed success
+  d1=$(commit_file README.md "# Doc" "Atualiza docs")
+  set_green_docs_run "$d1" 682
+  assert_rejected "$base" "falha ao consultar os jobs da execução 681. Confira a conexão"
+}
+
+run_query_fails_for_the_code_commit() {
+  local base c1 d1
+  base=$(origin_ref main)
+  c1=$(commit_file core/app.cpp "int v = 1;" "Altera código")
+  touch "mock/list-fails-$c1"
+  d1=$(commit_file README.md "# Doc" "Atualiza docs")
+  set_green_docs_run "$d1" 692
+  assert_rejected "$base" "falha ao consultar a CI. Confira a conexão"
+}
+
+refusal_in_progress_says_to_wait() {
+  local base c1
+  base=$(origin_ref main)
+  c1=$(commit_file core/app.cpp "int v = 1;" "Altera código")
+  set_run "$c1" 701 in_progress -
+  assert_rejected "$base" "ainda rodando (in_progress). Espere terminar ('gh run watch 701')"
+}
+
 already_up_to_date() {
   if ! run_promote; then
     echo "esperado sucesso quando já está igual: $(cat out.log)"
@@ -409,6 +530,16 @@ cases=(
   docs_commit_with_previous_code_missing_linux_job
   non_doc_file_in_docs_counts_as_code
   docs_commit_with_own_green_builds
+  push_with_code_then_docs_followed_by_docs
+  push_with_code_then_docs_cancelled
+  build_before_the_last_code_commit_does_not_count
+  docs_since_the_first_commit
+  merge_commit_with_code_green
+  merge_commit_with_code_failed
+  merge_commit_with_docs_after_code_green
+  jobs_query_fails
+  run_query_fails_for_the_code_commit
+  refusal_in_progress_says_to_wait
   already_up_to_date
   ci_doc_paths_classification
 )

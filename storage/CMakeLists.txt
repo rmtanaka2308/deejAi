@@ -25,7 +25,8 @@ if(BUILD_TESTING)
         QueueReplacesTests.cpp
         RecoveryBaseTests.cpp
         RegressionTests.cpp
-        SessionFolderTests.cpp)
+        SessionFolderTests.cpp
+        UnsavedRecoveryTests.cpp)
     target_link_libraries(storage_tests PRIVATE storage deejai_juce_events_headless Catch2::Catch2WithMain)
     target_compile_definitions(storage_tests PRIVATE
         STORAGE_CRASH_WRITER_PATH="$<TARGET_FILE:storage_crash_writer>"

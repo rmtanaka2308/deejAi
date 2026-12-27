@@ -452,6 +452,7 @@ Se o projeto a abrir tem uma cópia automática mais nova que a versão salva, `
 - **`copy`** abre a cópia como alteração não salva. **`saved`** abre a versão salva, e a pergunta volta na próxima abertura até a pessoa salvar. Nenhum arquivo é apagado. A cópia já foi lida e conferida antes da pergunta, então ela abre mesmo que o arquivo suma até o clique.
 - Se algo mudar no projeto aberto durante a escolha, a pergunta de salvar volta antes da troca. Fechar o app toma o lugar da escolha.
 - Uma cópia estragada ou de outro projeto não é oferecida. A de uma mixagem que a pessoa não quis salvar também não, mas só depois que essa mixagem sai de fato: se ela cancelar a escolha, a cópia ainda vale.
+- **Recuperar mixagem não salva (#236):** quando o app abre e encontra mixagens provisórias com músicas, `offer` chega com `kind: "recovery"`, `songCount` e `copiedAt` (UTC). `answerProjectOffer` aceita `recover`, `delete` ou `later` levando o `id` da oferta: `recover` carrega a mixagem (ou falha com `OpenFailed` e mantém os arquivos), `delete` remove a pasta e oferece a próxima perdida com um novo `id`, e `later` guarda tudo para a próxima abertura. `"Salvar a mixagem?"` (`asking`) tem precedência sobre `offer`.
 
 Se a página não mostrar a pergunta, um segundo X abre a mesma pergunta em uma janela do sistema. Para saber se ela está na tela, o app procura `role="alertdialog"` na página.
 
@@ -461,7 +462,7 @@ Quem envia os eventos usa `encodeRoom` e `encodeRoomReading`, que devolve um tex
 
 ## Chat com a IA
 
-Como na Sala, o C++ manda o estado pronto para desenhar, e a página só mostra e pede. Quem o implementa é `chat::Control` ([core/ChatControl.h](../core/ChatControl.h)), em `BridgeServices::chat`. Sem ele, estes pedidos são recusados com `Unavailable`, e a tela não mostra chat nenhum.
+Como na Sala, o C++ manda o estado pronto para desenhar, e a página só mostra e pede. Quem o implementa é `chat::Control` ([core/ChatControl.h](../core/ChatControl.h)), em `BridgeServices::chat`. Sem ele, estes pedidos são recusados com `Unavailable`, e a tela não mostra chat nenhum. Se ele não abriu neste projeto, `readChat` funciona e traz `failed`, e as ações são recusadas com `Unavailable`.
 
 ```json
 {"op":"chat","action":{"kind":"send","request":[{"kind":"text","text":"Troca "},{"kind":"song","id":"s4","name":"Pulso"},{"kind":"text","text":" por algo mais pesado"}]}}
@@ -496,6 +497,7 @@ Como na Sala, o C++ manda o estado pronto para desenhar, e a página só mostra 
 ```
 
 - **Agente:** com `ready: false` e sem `problem`, ainda está sendo conferido. `agent` falta até a pessoa escolher.
+- **Chat que não abriu:** `failed` traz a frase pronta para mostrar no lugar do chat. O resto do estado deixa de valer. O próximo projeto tenta de novo, e `failed` some se der certo.
 - **Situação do pedido:** está em `state`, e cada valor é explicado em `ChatTurnState`. `proposed` também acontece sem “aprovar antes”, quando algo precisa ser confirmado, e `question` diz por quê.
 - **Conflito:** um pedido em `conflict` não bloqueia o próximo. Se a pessoa enviar outro, ele é descartado junto e passa a `declined`. Já uma proposta aberta bloqueia, com o motivo em `blocked`.
 - **Prazo para responder:** `timeLeft` traz os segundos que faltam, só em `proposed`. Quem implementa o chat conta o prazo e o envia de 1 a 120, sempre inteiro e arredondado para cima: com 0,2 s restantes, vai 1. O 0 é recusado pelo esquema, porque nesse ponto o pedido já é `expired`. A página só mostra o número: não conta nem decide que venceu.

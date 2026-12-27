@@ -312,6 +312,16 @@ std::int64_t changeStart(const Timeline &timeline, std::size_t index)
                 : to.start;
 }
 
+double changeSeconds(const Timeline &timeline, std::size_t index)
+{
+    const auto &from = timeline.songs.at(index - 1), &to = timeline.songs.at(index);
+    auto end = from.end;
+    if (from.transition && from.transition->type == TransitionType::Fade && to.bass)
+        end = std::max(end, static_cast<std::int64_t>(startSample(mix::entryEnd({to.clip, to.volume, to.bass->points}),
+                                                                  timeline.sampleRate, timeline.bpm)));
+    return static_cast<double>(end - changeStart(timeline, index)) / timeline.sampleRate;
+}
+
 std::size_t songsUntil(const Timeline &timeline, std::int64_t sample)
 {
     const auto &songs = timeline.songs;

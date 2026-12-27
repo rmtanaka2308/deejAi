@@ -83,15 +83,24 @@ Duas proteções diferentes evitam que uma pessoa perca o trabalho da outra (#43
 
 ## Pasta de um projeto que ainda não foi salvo
 
-Enquanto a pessoa não salva, as músicas e os caches ficam em uma pasta provisória com o id do projeto no nome, dentro de `deejAi/Projects`. `SessionFolder` cria essa pasta e a mantém bloqueada, como a de um projeto aberto. Ela só recebe esse nome depois de bloqueada, para que outra janela do app nunca a confunda com uma antiga. Em uma thread própria, apaga as que sobraram de outras vezes em que o app abriu ([ADR 0010](../docs/adr/0010-fila-da-sala.md)).
+Enquanto a pessoa não salva, as músicas e os caches ficam em uma pasta provisória com o id do projeto no nome, dentro de `deejAi/Projects` (na pasta local do usuário no Windows, `LocalAppData`, para não sincronizar entre computadores; pastas que sobraram na pasta antiga em `Roaming` ainda são varridas para recuperação e limpas com as mesmas regras seguras até ficarem vazias). `SessionFolder` cria essa pasta e a mantém bloqueada, como a de um projeto aberto. Ela só recebe esse nome depois de bloqueada, para que outra janela do app nunca a confunda com uma antiga. Em uma thread própria, apaga as que sobraram de outras vezes em que o app abriu ([ADR 0010](../docs/adr/0010-fila-da-sala.md)).
 
 Um engano aqui apagaria algo da pessoa. Por isso, a pasta só é apagada se passar em tudo:
 
 - O nome é um UUID, e ela é uma pasta de verdade, não um link ou uma junção.
 - Ninguém a está usando. Em um disco que não sabe responder isso, ela fica.
-- Dentro dela só há `media/`, `stems/` e `cache/`. Um `projeto.json`, uma pasta `backups/` ou qualquer outra coisa faz a pasta ficar inteira.
+- Dentro dela só há `media/`, `stems/`, `cache/` ou um `backups/` sem mixagem recuperável (vazio ou cuja cópia válida mais recente não tem músicas, sem arquivos estranhos). Um `projeto.json`, uma cópia recuperável com músicas, backups todos ilegíveis ou qualquer outro arquivo faz a pasta ficar inteira.
 
 Um link ou uma junção dentro da pasta sai sem que nada mude no lugar para onde leva. O que não der para apagar fica para a próxima vez.
+
+### Cópias automáticas e recuperação da pasta provisória (#236)
+
+- `setUnsavedFolder(dir, lock)` recebe a trava já obtida por `SessionFolder::lock()` para que a sessão grave cópias automáticas em `dir/backups/` a cada 2 minutos (com limite de 20 cópias) sem travar a thread de mensagens e sem colidir com a própria trava. Sem a trava, a sessão não grava cópias na pasta provisória (nem por `pollAutosave()`, nem por `flushUnsavedAutosave()`).
+- `flushUnsavedAutosave()` enfileira uma última cópia na fila FIFO de E/S (pode ser chamada mais de uma vez com a sessão aberta, sem gravar cópia repetida se nada mudou desde a última).
+- `"Não salvar"` (`declineCopies()`) e o primeiro salvamento (`saveProjectAs()`) apagam apenas as cópias e temporários do deejAi dentro de `backups/` da pasta provisória e removem `backups/` se ficar vazio, permitindo que a próxima limpeza remova a pasta inteira.
+- `findRecoverableMixes()` varre pastas UUID destravadas sem `projeto.json`, ordena da mais recente para a mais antiga pelo nome UTC (`autosave-AAAAMMDD-HHMMSS-mmm.json`, sem depender apenas da data do arquivo), ignora mixagens vazias e pula cópias estragadas até a mais nova válida.
+- `recoverUnsavedMix()` trava a pasta uma única vez na thread de E/S, carrega a cópia válida mais nova mantendo a mesma trava na sessão (sem soltar e pegar de novo) para que novas cópias continuem na mesma pasta; se falhar, não altera nada no disco.
+- `deleteRecoverableMix()` exige pasta UUID travada, sem `projeto.json` e sem arquivos ou atalhos estranhos; apaga primeiro `backups/` e depois o resto da pasta, para que uma queda no meio não deixe uma mixagem sem músicas na lista.
 
 ### O primeiro salvamento e as trocas de pasta
 
@@ -105,7 +114,7 @@ Um link ou uma junção dentro da pasta sai sem que nada mude no lugar para onde
 - **A pasta escolhida sumiu** (por exemplo, um pendrive retirado): salvar falha, e "Salvar como" funciona se todas as músicas ainda estiverem nas pastas anteriores.
 - **Caminho longo demais no Windows:** o armazenamento grava além de 260 letras, mas o motor de som não abre esses arquivos, e as músicas ficariam mudas. Por isso o app (`ProjectSaver`) recusa a pasta antes de criar qualquer coisa. A conta usa o maior caminho que o projeto pode criar ali, que é o de uma música em outra velocidade, ou o de uma música do projeto com nome ainda maior. Sem nomes assim, a pasta pode ter até 154 letras, contadas em unidades UTF-16. Salvar onde o projeto já está nunca é recusado por isso. Abrir usa a mesma conta, e a pessoa lê que precisa mover a pasta.
 
-**Limite:** o bloqueio não alcança outro computador. Se a pasta de dados da pessoa ficar em um servidor, como em algumas empresas, e o app estiver aberto em dois computadores, o segundo a abrir apaga as músicas que o primeiro copiou. Os arquivos originais não mudam. Isso acaba quando essas pastas saírem do Roaming (#100).
+**Limite:** o bloqueio não alcança outro computador. No Windows, as pastas provisórias ficam em `LocalAppData` (local desta máquina); já em ambientes que redirecionam a pasta de dados do usuário para um servidor de rede compartilhado entre dois computadores abertos ao mesmo tempo, o segundo a abrir ainda pode limpar o que o primeiro criou. Os arquivos originais das músicas não mudam.
 
 ## Sessão, exclusividade, "Salvar como", links/junções e autosave
 
