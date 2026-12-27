@@ -711,6 +711,78 @@ TEST_CASE("Lengthy jobs run one at a time and hold nothing else back", "[jobs]")
     CHECK(f.finish(running).state == JobState::Done);
 }
 
+TEST_CASE("A lengthy job that has a quick answer passes the others, and without one waits for its turn", "[jobs]")
+{
+    Gate gate, asking;
+    Fixture f;
+    ReleaseGates releaseGates{&gate, &asking};
+    auto lengthy = job([&gate](JobContext &) {
+        gate.arriveAndWait();
+        return success();
+    });
+    lengthy.lengthy = true;
+    const auto running = f.start(lengthy);
+    gate.waitArrival();
+
+    std::atomic<int> runs = 0;
+    auto quick = job([&runs](JobContext &) {
+        ++runs;
+        return success(2);
+    });
+    quick.lengthy = true;
+    auto slow = quick;
+    quick.tryFirst = [](JobContext &) { return std::optional<JobOutcome>(success(1)); };
+    const auto passed = f.finish(f.start(quick));
+    CHECK(passed.state == JobState::Done);
+    CHECK(passed.result == JobResult{SelfTestResult{1}});
+    CHECK(runs == 0);
+
+    const auto finishedEvents = [&](const Id &id) {
+        return std::ranges::count_if(f.events, [&](const auto &e) { return e.id == id && e.finished(); });
+    };
+    SECTION("It ends after the one that was ahead")
+    {
+        slow.tryFirst = [](JobContext &) { return std::optional<JobOutcome>(); };
+        const auto waiting = f.start(slow);
+        // This one goes through the same queue later, so the first question was answered.
+        f.finish(f.start(quick));
+        CHECK(f.status(waiting).state == JobState::Queued);
+        CHECK(f.status(waiting).cancellable);
+        CHECK(runs == 0);
+        gate.release();
+        CHECK(f.finish(waiting).result == JobResult{SelfTestResult{2}});
+        CHECK(runs == 1);
+        CHECK(finishedEvents(waiting) == 1);
+    }
+    SECTION("Someone cancels it while it waits again")
+    {
+        slow.tryFirst = [](JobContext &) { return std::optional<JobOutcome>(); };
+        const auto waiting = f.start(slow);
+        f.finish(f.start(quick));
+        CHECK(f.jobs->cancel(waiting));
+        CHECK(f.status(waiting).state == JobState::Cancelled);
+        gate.release();
+        f.finish(running);
+        CHECK(runs == 0);
+        CHECK(finishedEvents(waiting) == 1);
+    }
+    SECTION("Someone cancels it before the answer, and it does not wait for the others to end")
+    {
+        slow.tryFirst = [&asking](JobContext &) {
+            asking.arriveAndWait();
+            return std::optional<JobOutcome>();
+        };
+        const auto waiting = f.start(slow);
+        asking.waitArrival();
+        CHECK(f.jobs->cancel(waiting));
+        asking.release();
+        CHECK(f.finish(waiting).state == JobState::Cancelled);
+        CHECK(f.status(running).state == JobState::Running);
+        CHECK(runs == 0);
+        CHECK(finishedEvents(waiting) == 1);
+    }
+}
+
 TEST_CASE("Progress is bounded, never goes back and ignores invalid numbers", "[jobs]")
 {
     Fixture f;

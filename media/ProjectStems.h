@@ -28,6 +28,7 @@ class ProjectStems final
     {
         // The stems go in its stems/ folder.
         ProjectFolder projectDirectory;
+        // Without one, every song is refused.
         std::shared_ptr<StemSeparator> separator;
         std::uint64_t maxCacheBytes = kStemCacheLimit;
         // Tests replace it to run out of disk. Runs on the thread of the job.
@@ -41,7 +42,7 @@ class ProjectStems final
     ProjectStems &operator=(const ProjectStems &) = delete;
 
     // For JobManager::Options. Reads nothing from the disk, so the answer is immediate. For a song that is already on
-    // its way, the answer is the job that separates it.
+    // its way, the answer is the job that separates it. A song that is ready does not wait for the others.
     JobManager::Preparation prepare(const StemJob &request);
     void jobChanged(const JobStatus &status);
 

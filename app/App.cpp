@@ -140,6 +140,7 @@ void App::initialise(const juce::String &)
     preferences = std::make_unique<Preferences>(preferencesFile());
     ordering = std::make_unique<juce::ThreadPool>(
         juce::ThreadPoolOptions{}.withThreadName("Queue order").withNumberOfThreads(1));
+    separator = createStemSeparator();
     startJobManager();
     services.jobs = jobs.get();
     services.chooseMediaFile = [this](auto done) { chooseMediaFile(std::move(done)); };
@@ -195,6 +196,7 @@ void App::startProject()
     }
     startPlayback();
     startStretches();
+    startStems();
     services.transport = playback.get();
     analyses = std::make_unique<media::ProjectAnalyses>(*jobs, bus(), session->files(), beatModelPath());
     services.analyses = analyses.get();
@@ -224,6 +226,7 @@ void App::stopProject()
         preferences->applyVolumeTo({});
     playback.reset();
     stretches.reset();
+    stems.reset();
     analyses.reset();
 }
 
@@ -551,6 +554,15 @@ void App::startStretches()
     stretchClock.startTimerHz(4);
 }
 
+// Works without the sound engine too.
+void App::startStems()
+{
+    media::ProjectStems::Options options;
+    options.projectDirectory = session->files();
+    options.separator = separator;
+    stems = std::make_unique<media::ProjectStems>(*jobs, bus(), std::move(options));
+}
+
 void App::startJobManager()
 {
     JobManager::Options options;
@@ -561,6 +573,8 @@ void App::startJobManager()
             return analyses->prepare(*analyze);
         if (const auto *stretch = std::get_if<StretchJob>(&request); stretch && stretches)
             return stretches->prepare(*stretch);
+        if (const auto *stem = std::get_if<StemJob>(&request); stem && stems)
+            return stems->prepare(*stem);
         if (const auto *test = std::get_if<SelfTestJob>(&request))
             return prepareSelfTestJob(*test);
         return JobError{ErrorCode::JobUnavailable, "job.kind", "Not offered by this session"};
@@ -572,6 +586,8 @@ void App::startJobManager()
             analyses->jobChanged(status);
         if (stretches != nullptr)
             stretches->jobChanged(status);
+        if (stems != nullptr)
+            stems->jobChanged(status);
         // After the analyses, because it reads them.
         if (room != nullptr)
             room->jobChanged(status);

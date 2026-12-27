@@ -8,6 +8,7 @@
 #include "ProjectAnalyses.h"
 #include "ProjectSaver.h"
 #include "ProjectSession.h"
+#include "ProjectStems.h"
 #include "ProjectStretches.h"
 #include "Room.h"
 #include "SessionFolder.h"
@@ -124,6 +125,7 @@ class App : public juce::JUCEApplication, private juce::AsyncUpdater
     void replaceProject(std::function<void()> change, std::function<void()> then);
     void startPlayback();
     void startStretches();
+    void startStems();
     void startJobManager();
     void startRoom();
     void startChat();
@@ -150,6 +152,9 @@ class App : public juce::JUCEApplication, private juce::AsyncUpdater
     std::unique_ptr<JobManager> jobs;
     // Goes away after the engine, which has their files open, and before the jobs. Missing without the engine.
     std::unique_ptr<media::ProjectStretches> stretches;
+    // Of the app. ProjectStems and the separations that are stopping share it.
+    std::shared_ptr<media::StemSeparator> separator;
+    std::unique_ptr<media::ProjectStems> stems;
     std::unique_ptr<PlaybackSession> playback;
     // Of the app, so it stays from one project to the next.
     std::unique_ptr<Preferences> preferences;

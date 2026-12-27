@@ -569,6 +569,46 @@ TEST_CASE("Asking twice separates once, and the other jobs go on meanwhile", "[s
     CHECK(session.stems->find(copy)->files == session.stems->find(media)->files);
 }
 
+TEST_CASE("A song that is ready does not wait for another one, unless its files are gone", "[stems]")
+{
+    const ScopedTempDir temp("stems_ahead");
+    const auto separator = std::make_shared<FakeSeparator>();
+    const auto song = makeSong(44100, 2, 44100, 440);
+    std::optional<Session> session;
+    session.emplace(temp.path() / "project", separator);
+    session->separate(session->addSong(song, 44100));
+    // Also when the project was closed since then, and only the disk knows.
+    session.emplace(temp.path() / "project", separator);
+    const auto media = session->addSong(song, 44100);
+    separator->halfway = false;
+    separator->pauseHalfway = true;
+    const auto other = session->ask(session->addSong(makeSong(44100, 2, 44100, 550), 44100));
+    session->waitUntil("the separation is halfway", [&] { return separator->halfway.load(); });
+
+    session->separate(media);
+    CHECK(separator->runs == 2);
+    CHECK(session->history[other].back().state == JobState::Running);
+
+    // It is the same job for whoever asked, and it goes to the end of the line.
+    fs::remove(session->stems->find(media)->files[1]);
+    const auto again = session->ask(media);
+    CHECK(session->ask(media) == again);
+    session->waitUntil("the files are missed", [&] {
+        const auto &events = session->history[again];
+        return events.size() > 1 && events[events.size() - 2].state == JobState::Running &&
+               events.back().state == JobState::Queued;
+    });
+    CHECK(session->ask(media) == again);
+    CHECK(separator->runs == 2);
+
+    separator->pauseHalfway = false;
+    CHECK(session->waitEnd(again).state == JobState::Done);
+    CHECK(session->history[other].back().state == JobState::Done);
+    CHECK(separator->runs == 3);
+    CHECK(std::ranges::count_if(session->history[again], &JobStatus::finished) == 1);
+    checkStems(*session->stems->find(media), song, 44100, 2, separator->volumes, sameRateTolerance);
+}
+
 TEST_CASE("Cancelling a separation that waits does not touch the one that runs", "[stems]")
 {
     const ScopedTempDir temp("stems_queue");

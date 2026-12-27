@@ -45,10 +45,13 @@ struct Ticket
 struct Started
 {
 };
+struct WaitsAgain
+{
+};
 struct FinalStage
 {
 };
-using Content = std::variant<Started, double, FinalStage, JobOutcome>;
+using Content = std::variant<Started, WaitsAgain, double, FinalStage, JobOutcome>;
 struct Message
 {
     Id id;
@@ -70,6 +73,7 @@ struct QueuedJob
     std::shared_ptr<Ticket> ticket;
     std::function<JobOutcome(JobContext &)> run;
     bool automatic = false;
+    std::function<std::optional<JobOutcome>(JobContext &)> tryFirst;
 };
 
 struct Record
@@ -207,6 +211,33 @@ struct JobManager::Impl
         return queues[static_cast<std::size_t>(lane)];
     }
 
+    // What someone asked for goes ahead of what the app started by itself. After a runFirst() that may be ahead of an
+    // older request too, until the next runFirst(). Under the mutex.
+    void enqueue(Lane lane, QueuedJob job)
+    {
+        auto &queue = queueOf(lane);
+        const auto place = job.automatic ? queue.end() : std::ranges::find(queue, true, &QueuedJob::automatic);
+        queue.insert(place, std::move(job));
+    }
+
+    // False when someone cancelled it meanwhile. Whoever cancels from here on finds it in the queue.
+    bool waitAgain(QueuedJob &job)
+    {
+        job.tryFirst = nullptr;
+        {
+            const std::lock_guard lock(mutex);
+            if (job.ticket->stopRequested())
+                return false;
+            std::erase(running, job.ticket);
+            inbox.push_back({job.id, WaitsAgain{}});
+            if (!closing)
+                enqueue(Lane::Lengthy, std::move(job));
+        }
+        wake();
+        queueChanged.notify_all();
+        return true;
+    }
+
     // Message thread.
 
     Record *find(const Id &id)
@@ -323,6 +354,8 @@ struct JobManager::Impl
         }
         if (std::holds_alternative<Started>(message.content))
             record->status.state = JobState::Running;
+        else if (std::holds_alternative<WaitsAgain>(message.content))
+            record->status.state = JobState::Queued;
         else if (const auto *progress = std::get_if<double>(&message.content))
             record->status.progress = *progress;
         else
@@ -408,13 +441,13 @@ void JobManager::Impl::work(Lane lane)
             running.push_back(job.ticket);
         }
         post(job.id, Started{});
-        JobOutcome outcome = JobCancelled{};
+        std::optional<JobOutcome> outcome = JobCancelled{};
         try
         {
             JobContext::Access access{*this, job.id, *job.ticket};
             JobContext context(access);
             if (!context.cancelRequested())
-                outcome = job.run(context);
+                outcome = job.tryFirst ? job.tryFirst(context) : job.run(context);
         }
         catch (const std::exception &e)
         {
@@ -424,15 +457,22 @@ void JobManager::Impl::work(Lane lane)
         {
             outcome = JobError{ErrorCode::InternalError, "job", "Unknown error"};
         }
+        if (!outcome)
+        {
+            if (waitAgain(job))
+                continue;
+            outcome = JobCancelled{};
+        }
         // Release what the body captured here, not on the message thread.
         job.run = nullptr;
-        if (!std::holds_alternative<JobCancelled>(outcome) && job.ticket->advance(Phase::Final))
+        job.tryFirst = nullptr;
+        if (!std::holds_alternative<JobCancelled>(*outcome) && job.ticket->advance(Phase::Final))
             post(job.id, FinalStage{});
         {
             const std::lock_guard lock(mutex);
             std::erase(running, job.ticket);
         }
-        post(job.id, std::move(outcome));
+        post(job.id, std::move(*outcome));
     }
 }
 
@@ -483,14 +523,13 @@ JobManager::StartResult JobManager::start(JobDefinition definition)
     impl_->records.push_back(std::move(record));
     {
         const std::lock_guard lock(impl_->mutex);
-        auto &queue = impl_->queueOf(definition.lengthy       ? Lane::Lengthy
-                                     : !definition.background ? Lane::Normal
-                                     : definition.urgent      ? Lane::Urgent
-                                                              : Lane::Background);
-        // What someone asked for goes ahead of what the app started by itself. After a runFirst() that may be ahead of
-        // an older request too, until the next runFirst().
-        const auto place = definition.automatic ? queue.end() : std::ranges::find(queue, true, &QueuedJob::automatic);
-        queue.insert(place, QueuedJob{id, ticket, std::move(definition.run), definition.automatic});
+        const auto lane = definition.tryFirst      ? Lane::Background
+                          : definition.lengthy     ? Lane::Lengthy
+                          : !definition.background ? Lane::Normal
+                          : definition.urgent      ? Lane::Urgent
+                                                   : Lane::Background;
+        impl_->enqueue(lane,
+                       {id, ticket, std::move(definition.run), definition.automatic, std::move(definition.tryFirst)});
     }
     // One may wake a thread that does not take this kind of job.
     impl_->queueChanged.notify_all();

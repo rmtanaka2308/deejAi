@@ -29,6 +29,9 @@ struct StemCacheOptions
     std::function<void(double)> onProgress;
 
     std::function<bool()> isCancelled;
+
+    // Only gives stems that are ready. Without them, the answer is NotReady, and nothing was separated nor deleted.
+    bool onlyReady = false;
 };
 
 struct CachedStems
@@ -61,6 +64,8 @@ enum class StemErrorCode
     // It gave up, or what it wrote does not have the length, rate or channels of the song.
     SeparatorFailed,
     WriteFailed,
+    // Only with onlyReady.
+    NotReady,
     InternalError,
 };
 

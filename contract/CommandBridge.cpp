@@ -214,6 +214,8 @@ JobRequest decodeJob(const Json &job)
         return AnalyzeJob{job["mediaId"].str()};
     if (job["kind"].str() == "stretch_media")
         return StretchJob{job["mediaId"].str(), job["speed"].number()};
+    if (job["kind"].str() == "separate_stems")
+        return StemJob{job["mediaId"].str()};
     if (job["kind"].str() == "self_test")
         return SelfTestJob{static_cast<int>(job["steps"].number()), static_cast<int>(job["stepMs"].number()),
                            job["fail"].boolean()};
