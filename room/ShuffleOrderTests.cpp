@@ -113,3 +113,29 @@ TEST_CASE("A new song takes a random free place without reordering the other fre
     another.mediaId = partlyRead.back().mediaId;
     CHECK(namesOf(insertShuffled(partlyRead, 1, another, 1)) == "adbc");
 }
+
+TEST_CASE("A song put back in the queue is not drawn next to itself, although its old entry was heard", "[shuffle]")
+{
+    // "a" was heard, came back in another entry and plays now. Another "a" is still to come.
+    auto queue = songs("abaacdef");
+    const auto media = generateId();
+    for (const auto i : {0, 2, 3})
+        queue[std::size_t(i)].mediaId = media;
+    queue[2].replacesEntryId = queue[0].id;
+    // Once more, now in the place of the one that plays.
+    auto again = songs("a").front();
+    again.mediaId = media;
+    again.replacesEntryId = queue[2].id;
+    const std::size_t keep = 3;
+    for (std::uint64_t seed = 0; seed < 50; ++seed)
+    {
+        INFO("seed " << seed);
+        const auto shuffled = shuffleOrder(queue, keep, seed);
+        REQUIRE(std::ranges::is_permutation(shuffled, queue));
+        REQUIRE(std::ranges::equal(shuffled.begin(), shuffled.begin() + 3, queue.begin(), queue.begin() + 3));
+        REQUIRE(namesOf(shuffled).find("aa") == std::string::npos);
+        const auto more = insertShuffled(shuffled, keep, again, seed);
+        REQUIRE(std::ranges::find(more, again) != more.end());
+        REQUIRE(namesOf(more).find("aa") == std::string::npos);
+    }
+}

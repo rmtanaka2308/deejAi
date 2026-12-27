@@ -72,7 +72,9 @@ using WentAhead = std::function<bool(const Id &late, const Id &ahead)>;
 // The queue after an undo or a redo that leads from `shown` to `history`. Only what the person did goes back: a song
 // that comes back, one that they put in its place and one that is no longer theirs go to their place in `history`,
 // which is how many songs come before it. The others stay in the order of `shown`. Nothing enters before the `settled`
-// songs, unless the history moves one of these.
+// songs, unless the history moves one of these. With `isDrawn`, shuffle is on before or after the step, so the app did
+// not choose the order: the others go back to the one of `history`.
 std::vector<QueueEntry> queueAfterHistory(const std::vector<QueueEntry> &history, const std::vector<QueueEntry> &shown,
-                                          const std::vector<Id> &settled, const WentAhead &wentAhead);
+                                          const std::vector<Id> &settled, const WentAhead &wentAhead,
+                                          bool isDrawn = false);
 } // namespace deejai::room
