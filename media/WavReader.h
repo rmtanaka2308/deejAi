@@ -68,6 +68,12 @@ class WavReader
         return diskFailed_;
     }
 
+    // True when some sample that was already read was damaged and came out as silence.
+    bool damaged() const noexcept
+    {
+        return damaged_;
+    }
+
   private:
     WavOpenStatus parseHeader(std::string &errorMessage);
     bool readExactly(void *destination, std::size_t size, std::string &errorMessage);
@@ -77,6 +83,7 @@ class WavReader
     SourceFile file_;
     std::uint64_t position_ = 0; // never past the size that the file had when it was opened
     bool diskFailed_ = false;
+    bool damaged_ = false;
     std::vector<float> block_;
     std::span<const float> pending_; // the part of block_ that readInterleaved has not delivered yet
     std::int64_t remaining_ = 0;
