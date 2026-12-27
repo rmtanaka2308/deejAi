@@ -58,7 +58,7 @@ test('the app never falls back to the model in the build folder', () => {
     assert.ok(!has(app.program, path), `the program contains ${path}`)
 })
 
-test('the app has the separator that opens there and the license of Demucs', () => {
+test('the app has the separator that opens there, the script that downloads and the license of Demucs', () => {
   // Beside the app, where the test above checks onnxruntime.dll. Without one there, Windows would open the program with
   // an older one of its own and say nothing.
   const program = join(app.folder, process.platform === 'win32' ? 'deejai_separator.exe' : 'deejai_separator')
@@ -66,8 +66,10 @@ test('the app has the separator that opens there and the license of Demucs', () 
   const { status, stdout } = spawnSync(program, { encoding: 'utf8', env: { SystemRoot: process.env.SystemRoot } })
   assert.equal(status, 2)
   assert.equal(JSON.parse(stdout).code, 'usage')
-  const license = join(import.meta.dirname, '../../separator/model/LICENSE-demucs.txt')
-  assert.ok(readFileSync(join(app.folder, 'separator/LICENSE-demucs.txt')).equals(readFileSync(license)))
+  const source = join(import.meta.dirname, '..', '..')
+  for (const [there, here] of [['separator/LICENSE-demucs.txt', 'separator/model/LICENSE-demucs.txt'],
+    ['separator/download.mjs', 'media/download.mjs']])
+    assert.ok(readFileSync(join(app.folder, there)).equals(readFileSync(join(source, here))), there)
 })
 
 // They are only for personal use and research (ADR 0015), so each person downloads them from who made them.

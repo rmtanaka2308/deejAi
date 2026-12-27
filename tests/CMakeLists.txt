@@ -81,6 +81,20 @@ target_link_libraries(draft_session_tests PRIVATE storage contract deejai_juce_e
 add_test(NAME session.draft COMMAND draft_session_tests)
 set_tests_properties(session.draft PROPERTIES TIMEOUT 60)
 
+# The model that separates songs, from the notice to the stems, through the contract (#483). With the Node of the app, a
+# false server in this computer and a false separator.
+add_executable(stem_model_tests StemModelTests.cpp)
+target_include_directories(stem_model_tests PRIVATE "${PROJECT_SOURCE_DIR}/media/tests")
+target_link_libraries(stem_model_tests PRIVATE contract deejai_media deejai_preferences deejai_juce_events_headless
+    Catch2::Catch2WithMain)
+target_compile_definitions(stem_model_tests PRIVATE
+    DEEJAI_FALSE_SEPARATOR="$<TARGET_FILE:false_separator>"
+    DEEJAI_NODE="${node_program}"
+    DEEJAI_DOWNLOAD_SCRIPT="${PROJECT_SOURCE_DIR}/media/download.mjs")
+add_dependencies(stem_model_tests false_separator)
+add_test(NAME session.stemModel COMMAND stem_model_tests)
+set_tests_properties(session.stemModel PROPERTIES TIMEOUT 120 RUN_SERIAL TRUE)
+
 # Simulated long-run (soak) tests for the Sala (RNF-01, RNF-13, #32).
 add_executable(soak_session_tests SoakSessionTests.cpp)
 target_link_libraries(soak_session_tests PRIVATE room mix deejai_media audio deejai_tracktion Catch2::Catch2WithMain)

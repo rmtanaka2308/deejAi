@@ -592,8 +592,15 @@ export type StemJob = {
   mediaId: string
 }
 
+/** Downloads the model that separates songs to this computer. Refused until the person accepts its terms, and nothing is downloaded before that. */
+export type DownloadStemModelJob = {
+  kind: "download_stem_model"
+  /** The person has just accepted the terms. The app remembers it, so it is not needed when `accepted` is already true in `readStemModel`. */
+  accepted?: true
+}
+
 /** A long operation to start. */
-export type JobRequest = SelfTestJob | ImportJob | AnalyzeJob | StretchJob | StemJob
+export type JobRequest = SelfTestJob | ImportJob | AnalyzeJob | StretchJob | StemJob | DownloadStemModelJob
 
 /** Starts a long operation and answers at once with its `jobId`. */
 export type StartJobRequest = {
@@ -843,6 +850,23 @@ export type SetOutputVolumeRequest = {
   muted: boolean
 }
 
+/** Asks whether this computer has the model that separates songs, and whether the person accepted its terms. */
+export type ReadStemModelRequest = {
+  op: "readStemModel"
+}
+
+/** The model that separates songs. It belongs to this computer, not to the project. */
+export type StemModel = {
+  /** Only with `ready` can a song that was never separated be separated. */
+  state: "missing" | "downloading" | "ready"
+  /** Whether the person ever accepted the terms. If not, ask before starting `download_stem_model`. */
+  accepted: boolean
+  /** Size of the download. */
+  downloadBytes: Index
+  /** The download in progress. Only while `downloading`. */
+  jobId?: string
+}
+
 /** Saves the project where it already is, or asks the person for a place the first time. It answers when the files are on the disk. */
 export type SaveProjectRequest = {
   op: "saveProject"
@@ -1045,7 +1069,7 @@ export type ReadRoomRequest = {
 }
 
 /** Anything that the interface can ask of the engine. */
-export type Request = ExecuteRequest | ExecuteGroupRequest | BeginTransactionRequest | CommitTransactionRequest | UndoRequest | RedoRequest | ReadProjectRequest | StartJobRequest | ListJobsRequest | CancelJobRequest | PlayRequest | PauseRequest | StopRequest | SeekRequest | ReadTransportRequest | ReadAnalysisRequest | ReadSpectrumRequest | ChooseMediaFileRequest | ReadRoomRequest | RoomRequest | SetOutputVolumeRequest | ReadChatRequest | ChatRequest | SaveProjectRequest | SaveProjectAsRequest | AnswerSaveQuestionRequest | DismissMissingSongsRequest | NewProjectRequest | OpenProjectRequest | AnswerProjectOfferRequest
+export type Request = ExecuteRequest | ExecuteGroupRequest | BeginTransactionRequest | CommitTransactionRequest | UndoRequest | RedoRequest | ReadProjectRequest | StartJobRequest | ListJobsRequest | CancelJobRequest | PlayRequest | PauseRequest | StopRequest | SeekRequest | ReadTransportRequest | ReadAnalysisRequest | ReadSpectrumRequest | ChooseMediaFileRequest | ReadRoomRequest | RoomRequest | SetOutputVolumeRequest | ReadStemModelRequest | ReadChatRequest | ChatRequest | SaveProjectRequest | SaveProjectAsRequest | AnswerSaveQuestionRequest | DismissMissingSongsRequest | NewProjectRequest | OpenProjectRequest | AnswerProjectOfferRequest
 
 /** Mixer settings of a track or bus. */
 export type Mixer = {
@@ -1353,7 +1377,7 @@ export type ChangeEvent = {
 }
 
 /** What a job does. The app starts `measure_media` by itself, and nobody can ask for it. */
-export type JobKind = "self_test" | "import_media" | "analyze_media" | "stretch_media" | "measure_media" | "separate_stems"
+export type JobKind = "self_test" | "import_media" | "analyze_media" | "stretch_media" | "measure_media" | "separate_stems" | "download_stem_model"
 
 /** Where a job is. It ends once, as `done`, `failed` or `cancelled`. */
 export type JobState = "queued" | "running" | "done" | "failed" | "cancelled"
@@ -1404,8 +1428,13 @@ export type StemJobResult = {
   mediaId: string
 }
 
+/** The model is in this computer, whole and checked. */
+export type DownloadStemModelResult = {
+  kind: "download_stem_model"
+}
+
 /** What a job brought when it ended well. */
-export type JobResult = SelfTestResult | ImportResult | AnalyzeJobResult | StretchJobResult | MeasureJobResult | StemJobResult
+export type JobResult = SelfTestResult | ImportResult | AnalyzeJobResult | StretchJobResult | MeasureJobResult | StemJobResult | DownloadStemModelResult
 
 /** The song that a job works on. */
 export type JobSubject = {
@@ -2051,6 +2080,8 @@ export type Success = {
   room?: RoomStatus
   /** The new state of the chat, for the requests of the chat. */
   chat?: ChatStatus
+  /** The model, for `readStemModel`. */
+  stemModel?: StemModel
   /** Absolute path of the file that the person chose, for `chooseMediaFile`. */
   path?: string
   /** Present when the person gave up, so nothing changed. */
