@@ -377,7 +377,9 @@ TEST_CASE("The voice gets the loudness of the base and the sum stays within full
         return static_cast<int>(t) % 2 == 0 ? level * std::sin(tau * 440 * t) : 0.0;
     };
     const auto base = tone(220, baseLevel);
-    Songs songs(voice, base, {});
+    // Mono, because the stretcher gives back the two sides of a stereo voice with a difference of up to 0.0003, which
+    // would count as an error of the base below.
+    Songs songs(voice, base, {.voiceChannels = 1});
     songs.options.voiceSpeed = 1.02;
     songs.cut(2, 3, 8);
     const auto mix = renderAndRead(songs.options).interleaved;

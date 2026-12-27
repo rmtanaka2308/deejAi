@@ -52,6 +52,9 @@ class WavReader
         return frames_;
     }
 
+    // Passes over the next frames without reading them, or to the end of the song. Call it before any reading.
+    bool skipFrames(std::int64_t frameCount, std::string &errorMessage);
+
     // Fills exactly frameCount interleaved frames, with silence past the end of the song.
     bool readInterleaved(float *destination, std::size_t frameCount, std::string &errorMessage);
 

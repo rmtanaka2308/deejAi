@@ -1,10 +1,447 @@
 #include "Mashup.h"
 
+#include "ClipTime.h"
+#include "Loudness.h"
+#include "MediaImporter.h"
+#include "PlatformFile.h"
+#include "ProjectModel.h"
+#include "TimeStretch.h"
+#include "Utf8.h"
+#include "WavReader.h"
+#include "WavWriter.h"
+
+#include <algorithm>
+#include <chrono>
+#include <cmath>
+#include <exception>
+#include <span>
+#include <system_error>
+#include <thread>
+#include <utility>
+#include <vector>
+
 namespace deejai::media
 {
-// Only the interface exists for now, so that the acceptance tests of #482 compile.
-MashupResult renderMashup(const MashupOptions &)
+namespace
 {
-    return {MashupStatus::Error, {}, MashupError{MashupErrorCode::InternalError, "Not implemented yet"}};
+namespace fs = std::filesystem;
+using Code = MashupErrorCode;
+
+constexpr std::size_t kBlockFrames = 4096;
+// Long enough not to click, and short enough to keep the hit of the first beat.
+constexpr double kFadeSeconds = 0.005;
+// The stretcher blends 120 ms at a time. With what comes before and after the part, its edges sound like its middle.
+constexpr double kMarginSeconds = 0.25;
+constexpr double kMaxLengthErrorSeconds = 0.01;
+// Where the peak goes when the sum passes full scale. The rest is for the rounding to 32 bits.
+constexpr double kPeakWhenLoud = 0.99;
+
+// How far the work is when each part ends.
+constexpr double kVoiceRead = 0.3, kVoiceCut = 0.33, kVoiceStretched = 0.6, kBackingRead = 0.85, kLevelled = 0.9,
+                 kPeakFound = 0.95;
+
+struct Cancelled
+{
+};
+
+struct Failure
+{
+    Code code;
+    std::string message;
+};
+
+void check(bool ok, Code code, const std::string &message)
+{
+    if (!ok)
+        throw Failure{code, message};
+}
+
+double factorOf(double db)
+{
+    return std::pow(10, db / 20);
+}
+
+class Control
+{
+  public:
+    explicit Control(const MashupOptions &options) : options_(options)
+    {
+    }
+
+    bool cancelled()
+    {
+        return cancelled_ = cancelled_ || (options_.isCancelled && options_.isCancelled());
+    }
+
+    void poll()
+    {
+        if (cancelled())
+            throw Cancelled{};
+    }
+
+    void report(double progress)
+    {
+        if (cancelled_ || !(progress > progress_))
+            return;
+        progress_ = progress;
+        if (options_.onProgress)
+            options_.onProgress(progress_);
+    }
+
+    std::function<void(double)> between(double from, double to)
+    {
+        return [this, from, to](double fraction) { report(std::lerp(from, to, fraction)); };
+    }
+
+  private:
+    const MashupOptions &options_;
+    bool cancelled_ = false;
+    double progress_ = 0;
+};
+
+// Next to the output. Deletes itself on every way out.
+class WorkFolder
+{
+  public:
+    explicit WorkFolder(const fs::path &parent)
+    {
+        auto id = generateId();
+        std::erase(id, '-');
+        // The name that the rest of media/ gives to what is half made.
+        path = detail::toNativeLongPath(parent / (".deejai-media-" + id + ".tmp"));
+        std::error_code error;
+        fs::create_directory(path, error);
+        check(!error, Code::WriteFailed, error.message());
+    }
+    ~WorkFolder()
+    {
+        std::error_code error;
+        // On Windows an antivirus may hold a new file for a moment.
+        for (int attempt = 0; attempt < 5; ++attempt)
+        {
+            fs::remove_all(path, error);
+            if (!error)
+                return;
+            std::this_thread::sleep_for(std::chrono::milliseconds(20 << attempt));
+        }
+    }
+    WorkFolder(const WorkFolder &) = delete;
+    WorkFolder &operator=(const WorkFolder &) = delete;
+
+    fs::path path;
+};
+
+void checkPart(const MashupPart &part)
+{
+    check(part.stems != nullptr, Code::InvalidArgument, "Both songs need their stems");
+    check(!part.songTitle.empty() && internal::isValidUtf8Text(part.songTitle), Code::InvalidArgument,
+          "Both songs need a title in UTF-8");
+    check(part.startSample >= 0 && part.startSample < part.endSample && part.endSample <= part.stems->durationSamples,
+          Code::InvalidArgument, "A part is outside its song");
+    const auto channels = part.stems->channels;
+    check(part.stems->sampleRate > 0 && (channels == 1 || channels == 2) && std::isfinite(part.stems->gainDb),
+          Code::InvalidArgument, "The stems are not described as the cache does");
+}
+
+void checkOptions(const MashupOptions &options)
+{
+    checkPart(options.voice);
+    checkPart(options.backing);
+    check(!options.backingSongPath.empty() && !options.outputPath.empty(), Code::InvalidArgument,
+          "The backing song and the output need a path");
+    check(options.voiceSpeed >= kMinSpeedRatio && options.voiceSpeed <= kMaxSpeedRatio, Code::InvalidArgument,
+          "The speed of the voice is out of range"); // Also refuses NaN.
+    check(std::abs(static_cast<double>(options.voiceSemitones)) <= kMaxPitchSemitones, Code::InvalidArgument,
+          "The pitch of the voice is out of range");
+    const auto rate = options.backing.stems->sampleRate;
+    check(options.voice.stems->sampleRate == rate, Code::SourceMismatch, "The songs have different sample rates");
+    const auto voiceFrames =
+        static_cast<double>(options.voice.endSample - options.voice.startSample) / options.voiceSpeed;
+    const auto backingFrames = static_cast<double>(options.backing.endSample - options.backing.startSample);
+    check(std::abs(voiceFrames - backingFrames) <= kMaxLengthErrorSeconds * rate, Code::InvalidArgument,
+          "The voice does not last as long as the base");
+
+    std::string message;
+    const auto output = detail::inspectPathNoFollow(options.outputPath, message);
+    check(output != detail::PathStatus::Exists, Code::OutputAlreadyExists, "The output already exists");
+    check(output != detail::PathStatus::Error, Code::WriteFailed, message);
+}
+
+void openWav(detail::WavReader &reader, const fs::path &path)
+{
+    std::string message;
+    check(reader.open(path, kBlockFrames, message) == detail::WavOpenStatus::Ok, Code::SourceUnreadable, message);
+}
+
+void skip(detail::WavReader &reader, std::int64_t frames)
+{
+    std::string message;
+    check(reader.skipFrames(frames, message), Code::SourceUnreadable, message);
+}
+
+void read(detail::WavReader &reader, std::span<float> block)
+{
+    std::string message;
+    check(reader.readInterleaved(block.data(), block.size() / static_cast<std::size_t>(reader.channels()), message),
+          Code::SourceUnreadable, message);
+}
+
+void write(detail::WavWriter &writer, std::span<const float> block, int channels)
+{
+    std::string message;
+    check(writer.writeInterleavedFrames(block.data(), block.size() / static_cast<std::size_t>(channels), message),
+          Code::WriteFailed, message);
+}
+
+// The vocals of a whole song as a WAV, because only a WAV can be read from the middle.
+fs::path readVocals(const CachedStems &stems, const fs::path &output, Control &control, double from, double to)
+{
+    DecodeOptions options;
+    options.sourcePath = stems.files[static_cast<std::size_t>(Stem::Vocals)];
+    options.outputPath = output;
+    options.targetSampleRate = stems.sampleRate;
+    options.onProgress = control.between(from, to);
+    options.isCancelled = [&] { return control.cancelled(); };
+    const auto decoded = decodeToWav(options);
+    if (decoded.cancelled())
+        throw Cancelled{};
+    if (decoded.error)
+    {
+        const auto code = decoded.error->code;
+        throw Failure{code == DecodeErrorCode::WriteFailed     ? Code::WriteFailed
+                      : code == DecodeErrorCode::InternalError ? Code::InternalError
+                                                               : Code::SourceUnreadable,
+                      decoded.error->message};
+    }
+    check(decoded.info->warningCount == 0 && !decoded.info->truncated, Code::SourceUnreadable,
+          "The vocals are damaged");
+    check(decoded.info->channels == stems.channels && decoded.info->durationSamples == stems.durationSamples &&
+              decoded.info->sourceSampleRate == stems.sampleRate,
+          Code::SourceMismatch, "The vocals do not have the length, the rate or the channels of the song");
+    return output;
+}
+
+struct Voice
+{
+    fs::path path;
+    // Where the part starts in the file. Before it comes the margin.
+    std::int64_t startSample = 0;
+};
+
+// The part of the voice at the speed and the pitch of the base.
+Voice prepareVoice(const MashupOptions &options, const fs::path &folder, Control &control)
+{
+    const auto &part = options.voice;
+    const auto rate = part.stems->sampleRate, channels = part.stems->channels;
+    const auto margin = std::llround(kMarginSeconds * rate);
+    const auto first = std::max<std::int64_t>(0, part.startSample - margin);
+    const auto last = std::min(part.stems->durationSamples, part.endSample + margin);
+    const auto cut = folder / "part.wav";
+    {
+        detail::WavReader reader;
+        openWav(reader, readVocals(*part.stems, folder / "voice.wav", control, 0, kVoiceRead));
+        skip(reader, first);
+        detail::WavWriter writer;
+        std::string message;
+        check(writer.open(cut, rate, channels, 0xFFFFFFFFULL, {}, message), Code::WriteFailed, message);
+        std::vector<float> block;
+        for (auto at = first; at < last;)
+        {
+            control.poll();
+            const auto frames = std::min<std::int64_t>(kBlockFrames, last - at);
+            block.resize(static_cast<std::size_t>(frames * channels));
+            read(reader, block);
+            write(writer, block, channels);
+            at += frames;
+        }
+        bool usedRf64 = false;
+        check(writer.finalize(usedRf64, message) &&
+                  writer.publishNoOverwrite(cut, message) == detail::PublishStatus::Ok,
+              Code::WriteFailed, message);
+        control.report(kVoiceCut);
+    }
+
+    StretchOptions stretch;
+    stretch.sourcePath = cut;
+    stretch.outputPath = folder / "stretched.wav";
+    stretch.speedRatio = options.voiceSpeed;
+    stretch.pitchSemitones = options.voiceSemitones;
+    stretch.projectSampleRate = rate;
+    stretch.onProgress = control.between(kVoiceCut, kVoiceStretched);
+    stretch.isCancelled = [&] { return control.cancelled(); };
+    const auto stretched = stretchWav(stretch);
+    if (stretched.cancelled())
+        throw Cancelled{};
+    if (stretched.error)
+        throw Failure{stretched.error->code == StretchErrorCode::WriteFailed       ? Code::WriteFailed
+                      : stretched.error->code == StretchErrorCode::InvalidArgument ? Code::InvalidArgument
+                                                                                   : Code::InternalError,
+                      stretched.error->message};
+    return {stretch.outputPath, heardSample(part.startSample - first, options.voiceSpeed)};
+}
+
+// Reads the voice and the base together, from the start of the part, as many times as needed.
+class Parts
+{
+  public:
+    Parts(const MashupOptions &options, Voice voice, fs::path backingVocals, Control &control)
+        : options_(options), voice_(std::move(voice)), backingVocals_(std::move(backingVocals)), control_(control),
+          frames_(options.backing.endSample - options.backing.startSample),
+          // The cache turned the stems down when they did not fit in 16 bits. The song itself was not.
+          vocalsFactor_(static_cast<float>(factorOf(-options.backing.stems->gainDb)))
+    {
+    }
+
+    // Calls use(first frame, voice, base) for each block, each with the channels of its own song.
+    template <class Use> void forEachBlock(double from, double to, Use use)
+    {
+        detail::WavReader voice, song, vocals;
+        openWav(voice, voice_.path);
+        openWav(song, options_.backingSongPath);
+        openWav(vocals, backingVocals_);
+        skip(voice, voice_.startSample);
+        skip(song, options_.backing.startSample);
+        skip(vocals, options_.backing.startSample);
+        std::vector<float> voiceBlock, base, sung;
+        for (std::int64_t at = 0; at < frames_;)
+        {
+            control_.poll();
+            const auto frames = std::min<std::int64_t>(kBlockFrames, frames_ - at);
+            voiceBlock.resize(static_cast<std::size_t>(frames * voice.channels()));
+            base.resize(static_cast<std::size_t>(frames * song.channels()));
+            sung.resize(base.size());
+            read(voice, voiceBlock);
+            read(song, base);
+            read(vocals, sung);
+            for (std::size_t i = 0; i < base.size(); ++i)
+                base[i] -= sung[i] * vocalsFactor_;
+            use(at, std::span<const float>(voiceBlock), std::span<const float>(base));
+            at += frames;
+            control_.report(std::lerp(from, to, static_cast<double>(at) / static_cast<double>(frames_)));
+        }
+    }
+
+  private:
+    const MashupOptions &options_;
+    const Voice voice_;
+    const fs::path backingVocals_;
+    Control &control_;
+    const std::int64_t frames_;
+    const float vocalsFactor_;
+};
+
+void checkBackingSong(const MashupOptions &options)
+{
+    detail::WavReader song;
+    openWav(song, options.backingSongPath);
+    const auto &stems = *options.backing.stems;
+    check(song.sampleRate() == stems.sampleRate && song.channels() == stems.channels &&
+              song.frames() == stems.durationSamples,
+          Code::SourceMismatch, "The backing stems are not of this song");
+}
+
+MashupInfo makeMashup(const MashupOptions &options, Control &control)
+{
+    control.poll();
+    checkOptions(options);
+    checkBackingSong(options);
+    const auto &backing = *options.backing.stems;
+    const auto rate = backing.sampleRate, voiceChannels = options.voice.stems->channels;
+    MashupInfo info{rate, std::max(voiceChannels, backing.channels),
+                    options.backing.endSample - options.backing.startSample,
+                    "Voz de " + options.voice.songTitle + " com a base de " + options.backing.songTitle};
+
+    const WorkFolder work(options.outputPath.parent_path());
+    auto voice = prepareVoice(options, work.path, control);
+    Parts parts(options, std::move(voice),
+                readVocals(backing, work.path / "backing.wav", control, kVoiceStretched, kBackingRead), control);
+
+    LoudnessMeter voiceMeter(rate, voiceChannels), baseMeter(rate, backing.channels);
+    parts.forEachBlock(kBackingRead, kLevelled, [&](std::int64_t, auto voiceBlock, auto base) {
+        voiceMeter.add(voiceBlock);
+        baseMeter.add(base);
+    });
+    const auto voiceLufs = voiceMeter.result().integratedLufs, baseLufs = baseMeter.result().integratedLufs;
+    check(voiceLufs.has_value(), Code::SilentVoice, "Nobody sings in this part");
+    check(baseLufs.has_value(), Code::SilentBacking, "Nothing is left of the base in this part");
+    const double voiceFactor = factorOf(std::min(*baseLufs - *voiceLufs, kMaxLoudnessGainDb));
+
+    const double fadeFrames = kFadeSeconds * rate;
+    std::vector<float> mixed;
+    const auto mix = [&](std::int64_t first, std::span<const float> voiceBlock, std::span<const float> base,
+                         double gain) {
+        const auto frames = voiceBlock.size() / static_cast<std::size_t>(voiceChannels);
+        const auto channels = static_cast<std::size_t>(info.channels);
+        // A mono song sounds the same on both sides.
+        const auto at = [&](std::span<const float> block, int blockChannels, std::size_t frame, std::size_t channel) {
+            return static_cast<double>(blockChannels == 1 ? block[frame] : block[frame * 2 + channel]);
+        };
+        mixed.resize(frames * channels);
+        for (std::size_t frame = 0; frame < frames; ++frame)
+        {
+            const auto position = first + static_cast<std::int64_t>(frame);
+            const auto toEdge = static_cast<double>(std::min(position, info.durationSamples - 1 - position));
+            const double level = gain * std::min(1.0, toEdge / fadeFrames);
+            for (std::size_t channel = 0; channel < channels; ++channel)
+                mixed[frame * channels + channel] =
+                    static_cast<float>(level * (voiceFactor * at(voiceBlock, voiceChannels, frame, channel) +
+                                                at(base, backing.channels, frame, channel)));
+        }
+    };
+
+    double peak = 0;
+    parts.forEachBlock(kLevelled, kPeakFound, [&](std::int64_t first, auto voiceBlock, auto base) {
+        mix(first, voiceBlock, base, 1);
+        for (const auto sample : mixed)
+            peak = std::max(peak, std::abs(static_cast<double>(sample)));
+    });
+    const double gain = peak > 1 ? kPeakWhenLoud / peak : 1;
+
+    detail::WavWriter writer;
+    std::string message;
+    check(writer.open(options.outputPath, rate, info.channels, 0xFFFFFFFFULL, {}, message), Code::WriteFailed, message);
+    writer.setTitle(info.title);
+    parts.forEachBlock(kPeakFound, 0.99, [&](std::int64_t first, auto voiceBlock, auto base) {
+        mix(first, voiceBlock, base, gain);
+        write(writer, mixed, info.channels);
+    });
+    control.poll();
+    bool usedRf64 = false;
+    check(writer.finalize(usedRf64, message), Code::WriteFailed, message);
+    control.report(1);
+    control.poll();
+    const auto published = writer.publishNoOverwrite(options.outputPath, message);
+    check(published != detail::PublishStatus::AlreadyExists, Code::OutputAlreadyExists, message);
+    check(published == detail::PublishStatus::Ok, Code::WriteFailed, message);
+    return info;
+}
+} // namespace
+
+MashupResult renderMashup(const MashupOptions &options)
+{
+    const auto fail = [](Code code, std::string message) {
+        return MashupResult{MashupStatus::Error, {}, MashupError{code, std::move(message)}};
+    };
+    try
+    {
+        Control control(options);
+        return {MashupStatus::Ok, makeMashup(options, control), {}};
+    }
+    catch (const Cancelled &)
+    {
+        return {MashupStatus::Cancelled, {}, {}};
+    }
+    catch (const Failure &failure)
+    {
+        return fail(failure.code, failure.message);
+    }
+    catch (const std::exception &error)
+    {
+        return fail(Code::InternalError, error.what());
+    }
+    catch (...)
+    {
+        return fail(Code::InternalError, "Unknown error");
+    }
 }
 } // namespace deejai::media
