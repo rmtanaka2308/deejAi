@@ -175,7 +175,7 @@ void goBackAround(double first, double from)
     nextDuringFirst(desk, SongChange::Transition);
     const auto saved = openAgain(desk);
     REQUIRE(saved[1].clip.speed != 1);
-    const auto at = [&](double seconds) { return saved[1].start + std::llround(seconds * rate); };
+    const auto at = [&](double seconds) { return saved[1].start + std::int64_t(std::llround(seconds * rate)); };
     const auto arrival = at(file == File::BeforeTheChange ? -2.3 : 0.5);
 
     for (int step = -25; step <= 5; ++step)
