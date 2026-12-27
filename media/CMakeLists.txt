@@ -16,6 +16,7 @@ add_library(deejai_media STATIC
     ImportJob.cpp
     PlatformFile.cpp
     Sha256.cpp
+    SeparatorProgram.cpp
     StemCache.cpp
     StretchCache.cpp
     TimeStretch.cpp
@@ -42,6 +43,10 @@ set_source_files_properties(TimeStretch.cpp Resampler.cpp PROPERTIES COMPILE_OPT
     "$<$<CONFIG:Debug>:$<IF:$<CXX_COMPILER_ID:MSVC>,/Ob2,-O2>>")
 
 if(BUILD_TESTING)
+    # In the place of deejai_separator, which needs the weights and takes minutes.
+    add_executable(false_separator tests/FalseSeparator.cpp)
+    target_link_libraries(false_separator PRIVATE deejai_media deejai_juce_events_headless)
+
     add_executable(media_tests
         tests/AnalysisCacheTests.cpp
         tests/AnalysisJobTests.cpp
@@ -55,6 +60,7 @@ if(BUILD_TESTING)
         tests/ImportJobTests.cpp
         tests/MediaImporterTests.cpp
         tests/MediaRobustnessTests.cpp
+        tests/SeparatorProgramTests.cpp
         tests/StemTests.cpp
         tests/StretchCacheTests.cpp
         tests/StretchJobTests.cpp
@@ -76,6 +82,7 @@ if(BUILD_TESTING)
     endif()
     target_compile_definitions(media_tests PRIVATE
         DEEJAI_BEAT_MODEL="${beat_model}"
+        DEEJAI_FALSE_SEPARATOR="$<TARGET_FILE:false_separator>"
         DEEJAI_MEDIA_TESTDATA_DIR="${CMAKE_CURRENT_SOURCE_DIR}/testdata"
         JUCE_STANDALONE_APPLICATION=0)
 
@@ -100,6 +107,10 @@ if(BUILD_TESTING)
     add_test(NAME media.stretchPitch COMMAND media_tests "[stretchPitch]")
     add_test(NAME media.stretchCache COMMAND media_tests "[stretchCache]")
     add_test(NAME media.stretchJobs COMMAND media_tests "[stretchJobs]")
+    add_dependencies(media_tests false_separator)
+    add_test(NAME media.separatorProgram COMMAND media_tests "[separatorProgram]")
+    # Alone, because it measures how long the program takes to end.
+    set_tests_properties(media.separatorProgram PROPERTIES TIMEOUT 60 RUN_SERIAL TRUE)
     add_test(NAME media.stems COMMAND media_tests "[stems]")
     # Each in a process of its own, so memory freed by other tests cannot hide what this one uses.
     add_test(NAME media.stretchMemory COMMAND media_tests "[stretchMemory]")
