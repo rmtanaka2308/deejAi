@@ -4037,6 +4037,40 @@ TEST_CASE("While shuffle is on, the app does not choose the order of the songs t
     CHECK_FALSE(sala.room->state().automaticOrder);
 }
 
+TEST_CASE("With shuffle on, a file that does not open leaves nothing behind in the queue nor in the undo",
+          "[room][shuffledBroken]")
+{
+    Sala sala(false, true);
+    sala.add({sala.music("a", 120, "8A", -12, longSong)}, 1);
+    sala.play();
+    sala.add(
+        {sala.music("b", 121), sala.music("c", 122), sala.music("d", 123), sala.music("e", 124), sala.music("f", 125)},
+        6);
+    // The free songs around it change places with it when a new one comes in.
+    REQUIRE_FALSE(sala.room->move(sala.bus.snapshot().queue[1].id, sala.bus.snapshot().queue[4].id));
+    const auto before = sala.settled();
+    REQUIRE_FALSE(sala.room->setShuffle(true));
+    const auto drawn = sala.settled();
+    REQUIRE(drawn != before);
+
+    const auto broken = sala.folder.getChildFile("broken.mp3");
+    REQUIRE(broken.replaceWithText("not audio"));
+    // Several, because a place at the end would prove nothing.
+    for (std::size_t i = 1; i <= 4; ++i)
+    {
+        sala.room->add({broken.getFullPathName().toStdString()});
+        REQUIRE(sala.waitUntil([&] { return sala.room->state().notices.size() == i; }));
+        CHECK(sala.settled() == drawn);
+    }
+    CHECK(sala.room->state().notices.front().text.starts_with(
+        "Retiramos broken.mp3 da fila porque o arquivo não abriu."));
+
+    // The first undo is already the one of the shuffle.
+    REQUIRE(sala.undo().ok);
+    CHECK(sala.settled() == before);
+    CHECK_FALSE(sala.bus.snapshot().queueShuffle);
+}
+
 TEST_CASE("Shuffle on and off never touches a sample of the song that plays, and the drawn song enters on the beat",
           "[room][shuffledSound]")
 {

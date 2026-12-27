@@ -2,6 +2,7 @@
 #include "AutoOrder.h"
 #include "Changes.h"
 #include "ClipTime.h"
+#include "ShuffleOrder.h"
 #include "SongSound.h"
 #include "Suggestions.h"
 #include "Timeline.h"
@@ -16,6 +17,7 @@
 #include <limits>
 #include <map>
 #include <mutex>
+#include <random>
 #include <set>
 #include <utility>
 
@@ -226,6 +228,8 @@ struct Room::Impl
     };
     const Ordering ordering;
     std::shared_ptr<Calculation> calculation;
+    // Each draw of the shuffle takes the next number.
+    std::mt19937_64 draws;
     // Each OrderHold has a copy.
     const std::shared_ptr<const void> orderHeld = std::make_shared<int>();
     Suggestions suggestions;
@@ -256,7 +260,7 @@ struct Room::Impl
     Impl(CommandBus &b, JobManager &j, Transport &t, const SongAnalyses &a, std::function<void()> c,
          std::function<void()> p, Rhythm r, Ordering o)
         : bus(b), jobs(j), transport(t), analyses(a), changed(std::move(c)), progressed(std::move(p)),
-          ordering(std::move(o)), changes(std::move(r))
+          ordering(std::move(o)), draws(ordering.randomSeed.value_or(std::random_device{}())), changes(std::move(r))
     {
         // A mix that is opened keeps its order.
         for (const auto &entry : project().queue)
@@ -495,6 +499,23 @@ struct Room::Impl
         return momentAt(song.start + at, true, mix.sampleRate).entry;
     }
 
+    // What leads from `order` to the order of `queue`, which has the same songs. From the end, so that a song that goes
+    // back over many others is one command.
+    static std::vector<Command> movesTo(const std::vector<QueueEntry> &queue, std::vector<Id> order)
+    {
+        std::vector<Command> moves;
+        for (auto i = queue.size(); i-- > 0;)
+        {
+            const auto &entry = queue[i];
+            if (order[i] == entry.id)
+                continue;
+            moves.push_back(MoveInQueueCommand{entry.id, order[i], entry.fixed});
+            const auto now = std::ranges::find(order, entry.id);
+            std::rotate(now, now + 1, order.begin() + std::ptrdiff_t(i) + 1);
+        }
+        return moves;
+    }
+
     // The one place that compares the queue with the mix. The first `keep` songs of `heard` stay as they are, and all
     // the others follow them in the order of `queue`, which has the entries of `from`. `built` is how many changes on
     // the beat may be built.
@@ -509,6 +530,23 @@ struct Room::Impl
         for (const auto &entry : from.queue)
             order.push_back(entry.id);
 
+        const auto leave = [&](const Id &entry) {
+            plan.commands.push_back(RemoveFromQueueCommand{entry});
+            std::erase(order, entry);
+        };
+        // A file that did not open must not leave the others in the places that they took because of it.
+        if (from.queueShuffle)
+            for (const auto &entry : std::vector(queue))
+                if (memory[entry.id].gone && !contains(before.songs, entry.id, &PlacedSong::entryId))
+                {
+                    const auto last = keep > 0
+                                          ? std::ranges::find(queue, plan.mix.songs[keep - 1].entryId, &QueueEntry::id)
+                                          : queue.end();
+                    const auto front = last == queue.end() ? 0 : std::size_t(last - queue.begin()) + 1;
+                    queue = besidesEditor(std::move(queue), when,
+                                          [&](auto now) { return withoutInserted(std::move(now), front, entry.id); });
+                    leave(entry.id);
+                }
         std::erase_if(queue, [&](const QueueEntry &entry) {
             if (contains(plan.mix.songs, entry.id, &PlacedSong::entryId))
                 return false;
@@ -516,8 +554,7 @@ struct Room::Impl
                 plan.mix.songs.push_back(std::move(*song));
             else if (memory[entry.id].gone)
             {
-                plan.commands.push_back(RemoveFromQueueCommand{entry.id});
-                std::erase(order, entry.id);
+                leave(entry.id);
                 return true;
             }
             else
@@ -561,17 +598,7 @@ struct Room::Impl
             entry.mediaId = mediaId;
             entry.clipId = song.clip.id;
         }
-        // From the end, so that a song that goes back over many others is one command.
-        std::vector<Command> moves;
-        for (auto i = plan.queue.size(); i-- > 0;)
-        {
-            const auto &entry = plan.queue[i];
-            if (order[i] == entry.id)
-                continue;
-            moves.push_back(MoveInQueueCommand{entry.id, order[i], entry.fixed});
-            const auto now = std::ranges::find(order, entry.id);
-            std::rotate(now, now + 1, order.begin() + std::ptrdiff_t(i) + 1);
-        }
+        const auto moves = movesTo(plan.queue, std::move(order));
         plan.structural =
             !plan.commands.empty() || !links.empty() || !moves.empty() ||
             !std::ranges::equal(before.songs, plan.mix.songs, {}, &PlacedSong::entryId, &PlacedSong::entryId);
@@ -716,7 +743,7 @@ struct Room::Impl
 
     bool choosesOrder() const
     {
-        return ordering.inBackground && changes.enabled();
+        return ordering.inBackground && changes.enabled() && !project().queueShuffle;
     }
 
     // How many songs of the queue, from the first, the app leaves where they are, and the seconds until the change into
@@ -751,6 +778,9 @@ struct Room::Impl
     // near. What the person does with the songs never asks for it.
     void chooseOrder()
     {
+        // An answer from before the shuffle never comes after it.
+        if (project().queueShuffle)
+            calculation.reset();
         if (!choosesOrder() || bus.hasActiveTransaction())
             return;
         if (orderHeld.use_count() > 1 || (orderWaits && editedPlace(moment())))
@@ -819,6 +849,18 @@ struct Room::Impl
         });
     }
 
+    // The mix with the songs of `from` in the order of `queue`, whose first `keep` stay as they are.
+    Plan reorder(const ProjectSnapshot &from, std::vector<QueueEntry> queue, std::size_t keep, const Moment &when)
+    {
+        const auto isKept = [&](const PlacedSong &song) {
+            const auto end = queue.begin() + std::ptrdiff_t(keep);
+            return std::ranges::find(queue.begin(), end, song.entryId, &QueueEntry::id) != end;
+        };
+        // Some of the songs that stay may not be in the mix yet.
+        const auto mixed = std::max(std::size_t(std::ranges::count_if(timeline().songs, isKept)), openedSongs(queue));
+        return bring(from, std::move(queue), timeline(), mixed, when);
+    }
+
     // Puts the queue in the order that was calculated, in an automatic step. False while there is no answer.
     bool takeOrder(std::size_t keep, const Moment &when)
     {
@@ -841,14 +883,7 @@ struct Room::Impl
             queue.push_back(*std::ranges::find(project().queue, song.id, &QueueEntry::id));
         if (!std::ranges::equal(queue, asked->queue, {}, &QueueEntry::id, &QueueEntry::id))
         {
-            const auto isKept = [&](const PlacedSong &song) {
-                const auto end = asked->queue.begin() + std::ptrdiff_t(keep);
-                return std::ranges::find(asked->queue.begin(), end, song.entryId, &QueueEntry::id) != end;
-            };
-            // Some of the songs that stay may not be in the mix yet.
-            const auto mixed =
-                std::max(std::size_t(std::ranges::count_if(timeline().songs, isKept)), openedSongs(queue));
-            const auto plan = bring(project(), std::move(queue), timeline(), mixed, when);
+            const auto plan = reorder(project(), std::move(queue), keep, when);
             if (!bus.executeAutomaticGroup("Ordenar a fila", plan.commands).ok)
                 return true;
             remember(plan);
@@ -862,6 +897,74 @@ struct Room::Impl
             song.arranged = song.arranged || asked->known.contains(entry.id);
         }
         return true;
+    }
+
+    // Shuffle (RF-31).
+
+    // The queue after `change`, which takes the two songs of the open editor for fixed, so that they stay together. Not
+    // when the person let the order separate them.
+    template <class Change>
+    std::vector<QueueEntry> besidesEditor(std::vector<QueueEntry> queue, const Moment &when, Change &&change)
+    {
+        std::set<Id> held;
+        if (orderWaits && editedPlace(when))
+            for (auto &entry : queue)
+                if ((entry.id == editing->from || entry.id == editing->to) && !std::exchange(entry.fixed, true))
+                    held.insert(entry.id);
+        queue = change(std::move(queue));
+        for (auto &entry : queue)
+            entry.fixed = entry.fixed && !held.contains(entry.id);
+        return queue;
+    }
+
+    std::optional<CommandError> setShuffle(bool on)
+    {
+        follow();
+        if (project().queueShuffle == on)
+            return {};
+        const auto when = moment();
+        const auto keep = keptByOrder(when).songs;
+        auto queue = project().queue;
+        if (on)
+            queue = besidesEditor(std::move(queue), when,
+                                  [&](auto now) { return shuffleOrder(std::move(now), keep, draws()); });
+        auto after = project();
+        after.queueShuffle = on;
+        auto plan = reorder(after, std::move(queue), keep, when);
+        plan.commands.insert(plan.commands.begin(), SetQueueShuffleCommand{on});
+        if (const auto result = bus.executeGroup(on ? "Ligar o aleatório" : "Desligar o aleatório", plan.commands);
+            !result.ok)
+            return CommandError{result.error->code, "Não foi possível mudar o modo agora. Tente de novo."};
+        remember(plan);
+        calculation.reset();
+        // The next updates order all of them again, as if they had just arrived.
+        if (!on)
+            for (const auto &entry : project().queue)
+                memory[entry.id].seen = memory[entry.id].arranged = false;
+        return {};
+    }
+
+    // Puts a new song in the queue, in a step of the person. The mix follows in the next update.
+    bool enqueue(const Id &entry, const std::string &name)
+    {
+        const AddToQueueCommand adding{entry, name};
+        if (!project().queueShuffle)
+            return bus.execute(adding).ok;
+        const auto when = moment();
+        const auto keep = keptByOrder(when).songs;
+        const auto queue = besidesEditor(project().queue, when, [&](auto now) {
+            return insertShuffled(std::move(now), keep, QueueEntry{entry, name}, draws());
+        });
+        std::vector<Id> order;
+        for (const auto &other : project().queue)
+            order.push_back(other.id);
+        order.push_back(entry);
+        auto commands = movesTo(queue, std::move(order));
+        commands.insert(commands.begin(), adding);
+        // During a drag there are no groups, and all of it belongs to the step of the drag.
+        if (bus.hasActiveTransaction())
+            return std::ranges::all_of(commands, [&](const Command &command) { return bus.execute(command).ok; });
+        return bus.executeGroup("Adicionar à fila", commands).ok;
     }
 
     // The suggestion of the next song (RF-39).
@@ -1302,7 +1405,7 @@ struct Room::Impl
         auto name = fileName(path);
         // Only Windows forbids it in the name of a file, and in the project it would look like a folder.
         std::ranges::replace(name, '\\', '_');
-        if (!bus.execute(AddToQueueCommand{entry, name}).ok)
+        if (!enqueue(entry, name))
             leaveOut(entry, {ErrorCode::InternalError, "job", {}});
     }
 
@@ -1411,9 +1514,11 @@ struct Room::Impl
         std::vector<Id> settled;
         for (std::size_t i = 0; i < stayingSongs(when); ++i)
             settled.push_back(timeline().songs[i].entryId);
-        auto queue = queueAfterHistory(history, project().queue, settled, [this](const Id &late, const Id &ahead) {
+        const auto wentAhead = [this](const Id &late, const Id &ahead) {
             return contains(memory[late].passedBy, ahead);
-        });
+        };
+        auto queue = queueAfterHistory(history, project().queue, settled, wentAhead,
+                                       proposed.queueShuffle || project().queueShuffle);
         queue.insert(queue.end(), leaving.begin(), leaving.end());
         return queue;
     }
@@ -2100,10 +2205,7 @@ void Room::setOrderWaits(bool on)
 
 std::optional<CommandError> Room::setShuffle(bool on)
 {
-    // The acceptance tests of #210 come first. The Sala does not follow the setting yet.
-    if (const auto result = impl_->bus.execute(SetQueueShuffleCommand{on}); !result.ok)
-        return result.error;
-    return std::nullopt;
+    return impl_->setShuffle(on);
 }
 
 HistoryDecision Room::review(const ProjectSnapshot &, const ProjectSnapshot &proposed) const
