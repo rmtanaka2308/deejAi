@@ -34,14 +34,14 @@ const silk = track('Seda Lunar', 75, '03:42'), wind = track('Vento de Cetim', 28
 const tram = track('Bonde de Sal', 115, '03:18'), mist = track('Névoa de Anil', 240, '03:56')
 const songs = [glow, pier, silk, wind, tram, mist]
 const pairs = [
-  [glow, pier, 'Mesmo ritmo e tom. A voz fica bem clara.', 98],
-  [silk, wind, 'A base deixa espaço para a voz.', 94],
-  [mist, tram, 'Basta acelerar um pouco a voz.', 91],
-  [wind, pier, 'O tom combina se a voz subir um pouco.', 87],
+  [glow, pier, 'Mesmo ritmo e tom. A voz fica bem clara.'],
+  [silk, wind, 'A base deixa espaço para a voz.'],
+  [mist, tram, 'Basta acelerar um pouco a voz.'],
+  [wind, pier, 'O tom combina se a voz subir um pouco.'],
 ]
 const ink = song => `--ink:oklch(var(--song-lightness) var(--song-strength) ${song.hue})`
 const clock = n => '00:' + String(Math.floor(n)).padStart(2,'0')
-let layout = 'A', open, selected, voice, base, playing, elapsed, paused, job, consent, prepared, progress
+let open, voice, base, playing, elapsed, paused, job, consent, prepared, progress
 let drafts, waiting, forTransition, applied, history, future, edit, kind, duration, late, chat, references, text, timer
 const pairName = () => `Voz de ${voice.name} sobre a base de ${base.name}`
 const jobName = () => forTransition ? forTransition.from+' → '+forTransition.to.name : pairName()
@@ -49,7 +49,6 @@ const ready = () => prepared.has(voice.id) && prepared.has(base.id)
 const busy = () => ['working','download'].includes(job)
 function choose(i) {
   drafts = []
-  selected = i
   ;[voice, base] = pairs[i]
   playing = false
   elapsed = 0
@@ -121,20 +120,22 @@ function waves() {
   return `<div class="waves" style="--point:${elapsed/24*100}%">${wave(voice,true)}${wave(base,false)}
     <input aria-label="Posição na prévia de 24 segundos" type="range" min="0" max="24" value="${elapsed}" id="seek"></div>`
 }
-function part(song, role, editable, large=false) {
-  const name = role==='voice'?'Voz':'Base'
-  const label = `${icon(role)}${large||editable?`<span>${name}</span>`:''}`
-  const options = songs.map(s=>`<option value="${s.id}" ${song===s?'selected':''} ${(role==='voice'?base:voice)===s?'disabled':''}>${s.name}</option>`).join('')
-  return `<div class="part" style="${ink(song)}">${editable?
-    `<label for="${role}" data-tip="${name}">${label}</label><select aria-label="Escolher ${name.toLowerCase()}" id="${role}">${options}</select>`:
-    `<span class="row" data-tip="${name}">${label}<span class="spoken">${name} de </span></span><strong class="name">${song.name}</strong>`}</div>`
+function part(song, role, editable=false) {
+  const name = partName(role)
+  if (!editable) return `<div class="part" style="${ink(song)}">
+    <span class="row" data-tip="${name}">${icon(role)}<span class="spoken">${name} de </span></span>
+    <strong class="name">${song.name}</strong></div>`
+  const other = role==='voice'?base:voice
+  const options = songs.map(s=>`<option value="${s.id}" ${song===s?'selected':''} ${other===s?'disabled':''}>${s.name}</option>`).join('')
+  return `<div class="part" style="${ink(song)}">
+    <label for="${role}">${icon(role)}${name}</label>
+    <select aria-label="Escolher ${name.toLowerCase()}" id="${role}">${options}</select></div>`
 }
-function listen(large) {
+function listen() {
   const play = playing?'Pausar prévia':ready()?'Ouvir prévia de 24 segundos':'Separar para ouvir a prévia'
   return `<div class="listen row">
-    ${large?button('swap','swap','Inverter voz e base','icon swap'):''}
+    ${button('swap','swap','Inverter voz e base','icon swap')}
     ${drafts.length?button('restore','undo','Desfazer troca de voz ou base'):''}
-    ${large?'':waves()}
     ${button('preview',playing?'pause':'play',play,'primary preview play',busy()?'aria-disabled="true"':'')}
     <span class="number" id="clock">${clock(elapsed)} / 00:24</span>
     ${!ready()?`<small>${busy()?'Preparando a prévia…':'Separe as músicas para ouvir.'}</small>`:''}
@@ -142,27 +143,27 @@ function listen(large) {
   </div>`
 }
 function mashup() {
-  const large = layout==='B'
-  const match = pairs.find(([v,b])=>v===voice && b===base)
   return `<section class="panel mix" aria-label="Mashup">
-    <div class="row">${large?button('mix','left','Voltar à fila'):icon('mix')}
-      <h2 class="title">Mashup <small>Voz de uma música sobre a base de outra</small></h2>
-      ${large?'':button('mix','close','Fechar mashup','icon push')}</div>
-    ${large?`<div class="deck"><div class="stack">${part(voice,'voice',true,true)}${part(base,'base',true,true)}</div>
-      ${waves()}<small class="times number" aria-hidden="true">${[0,6,12,18,24].map(t=>`<span>${clock(t)}</span>`).join('')}</small></div>
-      ${listen(true)}`:''}
-    <div class="row"><strong>Sugestões</strong><small>· Prévia de 24 s</small><small class="push">Afinidade</small></div>
-    <div class="${large?'strip':'list'}">${pairs.map(([v,b,why,score],i)=>{
-      const expanded = !large && selected===i
-      const current = expanded || (large && pairs[i]===match)
-      const reason = expanded&&!match?'Escolha manual':expanded?match[2]:why
+    <div class="row">${button('mix','left','Voltar à fila')}
+      <h2 class="title">Mashup <small>Voz de uma música sobre a base de outra</small></h2></div>
+    <div class="deck">
+      <div class="stack">${part(voice,'voice',true)}${part(base,'base',true)}</div>
+      ${waves()}
+      <small class="times number" aria-hidden="true">${[0,6,12,18,24].map(t=>`<span>${clock(t)}</span>`).join('')}</small>
+    </div>
+    ${listen()}
+    <div class="row"><strong>Sugestões</strong><small>· Prévia de 24 s</small></div>
+    <div class="strip">${pairs.map(([v,b,reason],i)=>{
+      const current = v===voice && b===base
+      const listening = current && playing
+      const name = `${v.name} sobre ${b.name}`
       return `<div class="pair ${current?'selected':''}">
-        ${expanded?button('swap','swap','Inverter voz e base','icon swap'):button('sample',current&&playing?'pause':'play',`${current&&playing?'Pausar':'Ouvir'} · ${v.name+' sobre '+b.name} · 24 s`,'icon play',`data-pair="${i}"`)}
-        ${part(expanded?voice:v,'voice',expanded)}${part(expanded?base:b,'base',expanded)}
+        ${part(v,'voice')}${part(b,'base')}
         <small class="reason">${reason}</small>
-        <span class="score accent">${expanded&&!match?'—':(expanded?match[3]:score)+'%'}</span>
-        ${current?'<span class="pick accent row" aria-label="Par escolhido">'+icon('done')+'</span>':button('pick',large?'up':'open',`Escolher ${v.name} sobre ${b.name}`,'icon pick',`data-pair="${i}"`)}
-        ${expanded?listen(false):''}</div>`
+        ${button('sample',listening?'pause':'play',`${listening?'Pausar':'Ouvir'} · ${name} · 24 s`,'icon play',`data-pair="${i}"`)}
+        ${current?'<span class="pick accent row" role="img" aria-label="Par escolhido">'+icon('done')+'</span>':
+          button('pick','up',`Escolher ${name}`,'icon pick',`data-pair="${i}"`)}
+      </div>`
     }).join('')}</div>
   </section>`
 }
@@ -278,25 +279,23 @@ function render(target='',message='') {
   hideTip()
   const previous = document.activeElement
   const focus = target || previous.id || previous.dataset.action
-  const large = open && layout==='B'
-  for (const id of ['A','B']) $('#'+id).setAttribute('aria-pressed',id===layout)
   app.innerHTML = `<header class="room-header"><div class="brand">${icon('base')}<span>deej<b>Ai</b></span></div>
     <h1 class="title">Sala</h1><div class="icons">${tool('file','Projeto')}${tool('folder','Abrir projeto')}${tool('save','Salvar')}</div>
     <span class="name soft">Projeto novo</span><div class="icons push">
       ${button('undo','undo','Desfazer','icon',history.length?'':'aria-disabled="true"')}
       ${button('redo','redo','Refazer','icon',future.length?'':'aria-disabled="true"')}</div></header>
     ${player()}<main class="queue">
-    ${large?'':`<div class="row"><h2 class="title">Fila · ${songs.length+Number(!!applied.mix)}</h2><small>Ordem automática</small>
-      <div class="icons push"><button data-action="mix" ${busy()?'data-tip="Espere a separação terminar ou cancele para escolher outro par."':''} class="${open?'active':''}" aria-expanded="${open}">${icon('mix')}Mashup</button>
+    ${open?'':`<div class="row"><h2 class="title">Fila · ${songs.length+Number(!!applied.mix)}</h2><small>Ordem automática</small>
+      <div class="icons push"><button data-action="mix" ${busy()?'data-tip="Espere a separação terminar ou cancele para escolher outro par."':''}>${icon('mix')}Mashup</button>
       ${tool('music','Adicionar músicas')}${tool('add','Adicionar pasta')}</div></div>`}
-    ${notice()}${open?mashup():''}${edit?editor():''}${large?'':queue()}</main>${dock()}`
+    ${notice()}${open?mashup():''}${edit?editor():''}${open?'':queue()}</main>${dock()}`
   if (chat) {
     $('#prompt').value = text
     search()
   }
   if (focus && (target || previous!==document.body)) {
     const node = document.getElementById(focus) || $(`[data-action="${focus}"][aria-checked=true]`) ||
-      $(`[data-action="${focus}"][data-pair="${selected}"]`) || $(`[data-action="${focus}"]`) || $('[data-action=mix]')
+      $(`[data-action="${focus}"][data-pair="${previous.dataset.pair}"]`) || $(`[data-action="${focus}"]`) || $('[data-action=mix]')
     node.focus({preventScroll:!target})
     if (target==='voice' && innerWidth<651) $('.mix').scrollIntoView({block:'start'})
   }
@@ -361,7 +360,6 @@ document.addEventListener('click',event=>{
   if (!node || node.hasAttribute('aria-disabled')) return
   const {action,pair,id,ref} = node.dataset
   switch (action) {
-    case 'layout': layout=node.id; if (!busy()) {open=true;edit=null;job='';forTransition=false} break
     case 'room': paused=!paused; break
     case 'mix':
       if (busy()) return render('cancel','Espere a separação terminar ou cancele para escolher outro par.')
@@ -369,7 +367,7 @@ document.addEventListener('click',event=>{
       if (open) {job='';forTransition=false}
       return render(open?'voice':'mix')
     case 'sample':
-      if (Number(pair)!==selected || layout==='B' && (voice!==pairs[pair][0] || base!==pairs[pair][1])) choose(Number(pair))
+      if (voice!==pairs[pair][0] || base!==pairs[pair][1]) choose(Number(pair))
       forTransition=false
       return preview()
     case 'pick': choose(Number(pair)); job=''; return render('voice',pairName())
