@@ -219,6 +219,25 @@ TEST_CASE("A checkpoint without the ending in 64 bits is the same", "[checkpoint
     CHECK(Reader().read(zip(entries, false)).at("layer.weight").values.size() == 6);
 }
 
+TEST_CASE("The two endings of a checkpoint have to say the same", "[checkpoint]")
+{
+    Reader reader;
+    const auto good = checkpoint(pickle({TensorText{}}));
+    REQUIRE_FALSE(reader.problem(good).has_value());
+    const auto record = good.size() - 22 - 76;
+    REQUIRE(good.compare(record, 4, "PK\6\6") == 0);
+    // Every byte of the record and of its locator, except the versions, which say nothing about where things are.
+    for (std::size_t i = 0; i < 76; ++i)
+    {
+        if (i >= 12 && i < 16)
+            continue;
+        CAPTURE(i);
+        auto wrong = good;
+        wrong[record + i] ^= 1;
+        CHECK(reader.problem(wrong) == CheckpointProblem::Damaged);
+    }
+}
+
 TEST_CASE("Only the expected file is interpreted", "[checkpoint]")
 {
     Reader reader;

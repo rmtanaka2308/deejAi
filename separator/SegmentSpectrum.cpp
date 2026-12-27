@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
+#include <mutex>
 #include <new>
 #include <numbers>
 #include <stdexcept>
@@ -19,6 +20,9 @@ namespace
 constexpr std::int64_t kLead = 1536;
 constexpr double kScale = 64; // the square root of the window
 
+// Only running a plan is safe in more than one thread. Everything that makes or destroys one here takes this.
+std::mutex planning;
+
 struct Free
 {
     void operator()(void *memory) const noexcept
@@ -31,6 +35,7 @@ struct DestroyPlan
 {
     void operator()(fftw_plan plan) const noexcept
     {
+        const std::scoped_lock lock(planning);
         fftw_destroy_plan(plan);
     }
 };
@@ -59,8 +64,11 @@ struct SegmentSpectrum::Plans
     {
         if (!time || !bins)
             throw std::bad_alloc();
-        forward.reset(fftw_plan_dft_r2c_1d(kWindow, time.get(), bins.get(), FFTW_ESTIMATE));
-        inverse.reset(fftw_plan_dft_c2r_1d(kWindow, bins.get(), time.get(), FFTW_ESTIMATE));
+        {
+            const std::scoped_lock lock(planning);
+            forward.reset(fftw_plan_dft_r2c_1d(kWindow, time.get(), bins.get(), FFTW_ESTIMATE));
+            inverse.reset(fftw_plan_dft_c2r_1d(kWindow, bins.get(), time.get(), FFTW_ESTIMATE));
+        }
         if (!forward || !inverse)
             throw std::runtime_error("Cannot prepare the Fourier transform");
 
