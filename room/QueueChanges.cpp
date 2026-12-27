@@ -48,6 +48,21 @@ std::string textOf(const ChosenTransition &choice)
                                               : name + ", " + std::to_string(std::lround(choice.beats)) + " batidas";
 }
 
+// Whether the choice into this song is what already played between the same two songs.
+bool isOnlyKept(const std::vector<QueueEntry> &before, const std::vector<QueueEntry> &after, const Id &song,
+                const PlannedTransitions &playing)
+{
+    const auto *entry = pairedChoice(after, song);
+    const auto was = std::ranges::find(before, song, &QueueEntry::id);
+    const auto there = playing.find(song);
+    if (!entry || was == before.begin() || was == before.end() || there == playing.end())
+        return false;
+    const auto &choice = *entry->chosenTransition;
+    const auto &[transition, from, chosen] = there->second;
+    return std::prev(was)->id == choice.previousEntryId && from == choice.previousEntryId &&
+           transition.type == choice.type && quantizeDouble(transition.beats) == quantizeDouble(choice.beats);
+}
+
 std::string nameOf(const ProjectSnapshot &project, const QueueEntry &entry)
 {
     const auto media =
@@ -65,7 +80,8 @@ std::string shownName(const MediaItem *media, const std::string &fileName)
 }
 
 std::vector<chat::Change> queueChanges(const ProjectSnapshot &before, const ProjectSnapshot &after,
-                                       const std::vector<Command> &commands, const Held &held)
+                                       const std::vector<Command> &commands, const Held &held,
+                                       const PlannedTransitions &playing)
 {
     const auto was = toCome(before, held), is = toCome(after, held);
     const auto placeIn = [](const std::vector<QueueEntry> &queue, const QueueEntry *entry) {
@@ -96,7 +112,11 @@ std::vector<chat::Change> queueChanges(const ProjectSnapshot &before, const Proj
             toldChoices.push_back(choice->entryId);
             const auto *from = find(was, choice->entryId), *to = pairedChoice(after.queue, choice->entryId);
             if (to && (!from || from->chosenTransition != to->chosenTransition))
-                changes.push_back({"Transição para “" + nameOf(after, *to) + "”: " + textOf(*to->chosenTransition)});
+            {
+                const bool isKept = isOnlyKept(before.queue, after.queue, choice->entryId, playing);
+                changes.push_back({"Transição para “" + nameOf(after, *to) + (isKept ? "” continua igual: " : "”: ") +
+                                   textOf(*to->chosenTransition) + (isKept ? ". A escolha fica guardada." : "")});
+            }
         }
         const auto *song = songOf(command);
         if (!song || std::ranges::find(told, *song) != told.end())
@@ -113,11 +133,13 @@ std::vector<chat::Change> queueChanges(const ProjectSnapshot &before, const Proj
     return changes;
 }
 
-std::string whenHeard(const ProjectSnapshot &before, const ProjectSnapshot &after, const Held &held)
+std::string whenHeard(const ProjectSnapshot &before, const ProjectSnapshot &after, const Held &held,
+                      const PlannedTransitions &playing)
 {
     const auto was = toCome(before, held), is = toCome(after, held);
-    const auto first = std::ranges::mismatch(was, is, [](const QueueEntry &a, const QueueEntry &b) {
-        return a.id == b.id && a.chosenTransition == b.chosenTransition;
+    const auto first = std::ranges::mismatch(was, is, [&](const QueueEntry &a, const QueueEntry &b) {
+        return a.id == b.id &&
+               (a.chosenTransition == b.chosenTransition || isOnlyKept(before.queue, after.queue, b.id, playing));
     });
     if (first.in1 == was.end() && first.in2 == is.end())
         return {};

@@ -72,7 +72,7 @@ std::string startOf(std::string text)
 } // namespace
 
 std::optional<Preview> previewOf(const ProjectSnapshot &project, const std::vector<Command> &commands,
-                                 const room::Held &held)
+                                 const room::Held &held, const room::PlannedTransitions &playing)
 {
     // A group cannot be empty.
     if (commands.empty())
@@ -81,7 +81,8 @@ std::optional<Preview> previewOf(const ProjectSnapshot &project, const std::vect
     if (!copy || !copy.draft->executeGroup("Preview", commands).ok)
         return {};
     const auto after = copy.draft->snapshot();
-    return Preview{room::queueChanges(project, after, commands, held), room::whenHeard(project, after, held)};
+    return Preview{room::queueChanges(project, after, commands, held, playing),
+                   room::whenHeard(project, after, held, playing)};
 }
 
 std::vector<StartedSong> startedSongs(const ProjectSnapshot &project, const std::vector<Id> &songs)

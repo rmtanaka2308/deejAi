@@ -1422,11 +1422,68 @@ struct Room::Impl
         const auto &from = *std::prev(song);
         if (from.entryId != std::prev(place)->id || !from.transition || from.transition->toClipId != song->clip.id)
             return {};
-        const auto &record = *from.transition;
+        return recorded(mix, std::size_t(song - mix.songs.begin()));
+    }
+    static bool hasRecord(const PlacedSong &from, const PlacedSong &to)
+    {
+        return from.transition && from.transition->toClipId == to.clip.id;
+    }
+    // What the record says of the change into this song. There has to be one.
+    ShownTransition recorded(const Timeline &mix, std::size_t index) const
+    {
+        const auto &record = *mix.songs[index - 1].transition;
         const auto known = changes.secondsOf(record);
-        const auto seconds =
-            known ? double(*known) : std::round(changeSeconds(mix, std::size_t(song - mix.songs.begin())));
-        return ShownTransition{record.type, record.lengthBeats, record.type == TransitionType::Cut ? 0 : seconds};
+        const auto seconds = known ? double(*known) : std::round(changeSeconds(mix, index));
+        return {record.type, record.lengthBeats, record.type == TransitionType::Cut ? 0 : seconds};
+    }
+    // `transition` is what plays from `from` into `to`, in a queue with these choices.
+    static PlannedTransition planned(const ShownTransition &transition, const Choices &choices, const Id &from,
+                                     const Id &to)
+    {
+        const auto chosen = choiceBetween(choices, from, to);
+        return {transition, from,
+                chosen && chosen->type == transition.type &&
+                    quantizeDouble(chosen->beats) == quantizeDouble(transition.beats)};
+    }
+
+    PlannedTransitions plannedTransitions(const std::vector<Command> &commands, const std::vector<QueueEntry> &asked)
+    {
+        const auto when = moment();
+        const auto &now = project().queue;
+        std::vector<QueueEntry> queue;
+        const auto edits = refit(commands, project(), held(when), &queue).commands;
+        Timeline mix;
+        if (!edits.empty())
+        {
+            auto after = asAsked(edits, std::move(queue), asked);
+            if (!after)
+                after = withEdits(edits);
+            if (!after)
+                return {};
+            queue = after->queue;
+            auto plan = planWith(edits, *std::move(after), when, true);
+            // Without a limit it is the same, and copying it takes time.
+            mix = mixedAhead ? lookAhead(queue, plan.mix) : std::move(plan.mix);
+        }
+        const auto choices = choicesOf(asked);
+        PlannedTransitions all;
+        for (std::size_t i = 1; i < asked.size(); ++i)
+        {
+            const auto &from = asked[i - 1].id, &to = asked[i].id;
+            // The project moved on since the request began, and the two no longer agree about this song.
+            if (!isSameChange(queue, asked, to))
+                continue;
+            const auto song = std::ranges::find(mix.songs, to, &PlacedSong::entryId);
+            std::optional<ShownTransition> shown;
+            if (song != mix.songs.begin() && song != mix.songs.end() && std::prev(song)->entryId == from &&
+                hasRecord(*std::prev(song), *song))
+                shown = recorded(mix, std::size_t(song - mix.songs.begin()));
+            else if (isSameChange(now, asked, to))
+                shown = transitionInto(to);
+            if (shown)
+                all.emplace(to, planned(*shown, choices, from, to));
+        }
+        return all;
     }
 
     // Where the song that enters is in outlook(). Without it the editor is closed for good: its songs are no longer one
@@ -1563,6 +1620,9 @@ struct Room::Impl
         const auto place = std::ranges::find(now, song, &QueueEntry::id);
         const bool isPair = place != now.end() && place != now.begin() && std::prev(place)->id == from->entryId;
         Room::RequestedTransition result;
+        // Without a record, either the answer was left for later or the change is the one of 3 s, which is not `best`.
+        if (hasRecord(*from, *to) || changes.unfinished())
+            result.before = planned(thereIn(queue), choicesOf(queue), from->entryId, song);
         result.choices = offered(fits, *from, when, isPair ? std::optional(thereIn(now)) : std::nullopt);
         auto picked = pick(fits, result.choices, type, beats);
         if (auto *error = std::get_if<CommandError>(&picked))
@@ -1584,6 +1644,69 @@ struct Room::Impl
         return std::prev(inA)->id == std::prev(inB)->id && inA->chosenTransition == inB->chosenTransition;
     }
 
+    // The project with these commands of QueueEdits, without entering it. Nothing when they do not fit.
+    std::optional<ProjectSnapshot> withEdits(const std::vector<Command> &edits) const
+    {
+        auto after = project();
+        if (edits.empty())
+            return after;
+        // They only touch the queue, and copying and checking 100 tracks would take most of the time of the tool.
+        auto queueOnly = after;
+        queueOnly.tracks.clear();
+        queueOnly.transitions.clear();
+        for (auto &entry : queueOnly.queue)
+            entry.clipId.reset();
+        const auto copy = Draft::open(queueOnly, 0);
+        if (!copy || !copy.draft->executeGroup("Request", edits).ok)
+            return {};
+        auto queue = copy.draft->snapshot().queue;
+        for (auto &entry : queue)
+            if (const auto now = std::ranges::find(after.queue, entry.id, &QueueEntry::id); now != after.queue.end())
+                entry.clipId = now->clipId;
+        after.queue = std::move(queue);
+        return after;
+    }
+
+    // The same, much faster, when the project did not move on since the request began: then these commands lead to the
+    // queue of the draft. `queue` has the order that refit() says. Nothing when it is another one, or when it takes
+    // withEdits() to know.
+    std::optional<ProjectSnapshot> asAsked(const std::vector<Command> &edits, std::vector<QueueEntry> queue,
+                                           const std::vector<QueueEntry> &asked) const
+    {
+        const auto &now = project();
+        std::map<Id, std::optional<ChosenTransition>> choices;
+        for (const auto &entry : now.queue)
+            choices[entry.id] = entry.chosenTransition;
+        bool isOn = now.queueShuffle;
+        for (const auto &edit : edits)
+        {
+            if (const auto *choice = std::get_if<SetChosenTransitionCommand>(&edit))
+                choices[choice->entryId] = choice->chosenTransition;
+            else if (const auto *mode = std::get_if<SetQueueShuffleCommand>(&edit))
+                isOn = mode->enabled;
+        }
+        if (!std::ranges::equal(queue, asked, [&](const QueueEntry &entry, const QueueEntry &other) {
+                return entry.id == other.id && choices[other.id] == other.chosenTransition;
+            }))
+            return {};
+        std::map<Id, const QueueEntry *> known;
+        for (const auto &entry : now.queue)
+            known[entry.id] = &entry;
+        for (std::size_t i = 0; i < queue.size(); ++i)
+        {
+            queue[i] = asked[i];
+            // The app may have read the file since then.
+            const auto entry = known.find(queue[i].id);
+            if (entry != known.end())
+                queue[i].mediaId = entry->second->mediaId;
+            queue[i].clipId = entry == known.end() ? std::nullopt : entry->second->clipId;
+        }
+        auto after = now;
+        after.queue = std::move(queue);
+        after.queueShuffle = isOn;
+        return after;
+    }
+
     // The question is about the queue that the request would lead to now, so it goes the way of assemble() without
     // entering the project.
     Room::RequestedTransition chooseTransition(const std::vector<Command> &commands,
@@ -1592,25 +1715,10 @@ struct Room::Impl
     {
         const auto when = moment();
         const auto edits = refit(commands, project(), held(when)).commands;
-        auto after = project();
-        if (!edits.empty())
-        {
-            // They only touch the queue, and copying and checking 100 tracks would take most of the time of the tool.
-            auto queueOnly = after;
-            queueOnly.tracks.clear();
-            queueOnly.transitions.clear();
-            for (auto &entry : queueOnly.queue)
-                entry.clipId.reset();
-            const auto copy = Draft::open(queueOnly, 0);
-            if (!copy || !copy.draft->executeGroup("Request", edits).ok)
-                return {refused(kChangedMeanwhile)};
-            auto queue = copy.draft->snapshot().queue;
-            for (auto &entry : queue)
-                if (const auto now = std::ranges::find(after.queue, entry.id, &QueueEntry::id);
-                    now != after.queue.end())
-                    entry.clipId = now->clipId;
-            after.queue = std::move(queue);
-        }
+        auto edited = withEdits(edits);
+        if (!edited)
+            return {refused(kChangedMeanwhile)};
+        auto &after = *edited;
         const auto untouchable = held(when);
         // Before the playback starts, the first song is held as one that already played, but nobody heard it.
         const auto status = transport.status();
@@ -2791,6 +2899,14 @@ std::variant<std::vector<Command>, CommandError> Room::assemble(const std::vecto
     return impl_->assemble(commands, after);
 }
 
+PlannedTransitions Room::plannedTransitions(const std::vector<Command> &commands, const std::vector<QueueEntry> &asked)
+{
+    return impl_->plannedTransitions(commands, asked);
+}
+PlannedTransitions Room::plannedTransitions()
+{
+    return impl_->plannedTransitions({}, impl_->project().queue);
+}
 Room::RequestedTransition Room::chooseTransition(const std::vector<Command> &commands,
                                                  const std::vector<QueueEntry> &asked, const Id &song,
                                                  TransitionType type, const std::optional<double> &beats)

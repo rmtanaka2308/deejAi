@@ -316,8 +316,7 @@ struct Chat::Impl
             turn.started = startedSongs(now, answer.started);
             problem.text = "Nada foi aplicado.";
             // What the person changed is in the way of the rest too.
-            const auto rest =
-                answer.conflicts.empty() ? previewOf(now, answer.rest, project->services.room.held()) : std::nullopt;
+            const auto rest = answer.conflicts.empty() ? previewIn(now, answer.rest) : std::nullopt;
             // What the request wanted at first has the started songs, and another conflict must not show them again.
             entry.preview = rest.value_or(Preview{});
             if (!entry.preview.changes.empty())
@@ -332,17 +331,21 @@ struct Chat::Impl
 
     // The proposal.
 
+    std::optional<Preview> previewIn(const ProjectSnapshot &from, const std::vector<Command> &commands) const
+    {
+        auto &room = project->services.room;
+        return previewOf(from, commands, room.held(), room.plannedTransitions());
+    }
     Preview previewFor(const DraftSession::Answer &answer) const
     {
-        const auto held = project->services.room.held();
         if (answer.outcome == Outcome::Applied)
-            if (auto preview = previewOf(project->bus.snapshot(), answer.rest, held))
+            if (auto preview = previewIn(project->bus.snapshot(), answer.rest))
                 return *std::move(preview);
         // What the AI wanted, for when it cannot enter.
         const auto *draft = project->request->draft();
         if (!draft || answer.outcome == Outcome::NothingChanged)
             return {};
-        return previewOf(draft->origin(), draft->commands(), held).value_or(Preview{});
+        return previewIn(draft->origin(), draft->commands()).value_or(Preview{});
     }
 
     void proposed()
@@ -512,8 +515,7 @@ struct Chat::Impl
             return fail(didNotEnter());
         }
         if (const auto answer = drafts.rehearse(*id); answer.outcome == Outcome::Applied)
-            entry.preview = previewOf(project->bus.snapshot(), answer.rest, project->services.room.held())
-                                .value_or(std::move(entry.preview));
+            entry.preview = previewIn(project->bus.snapshot(), answer.rest).value_or(std::move(entry.preview));
         // Without a drag, it answers before it returns.
         DraftSession::Answer answer;
         drafts.apply(*id, [&answer](const DraftSession::Answer &given) { answer = given; });

@@ -3,10 +3,12 @@
 #include "Commands.h"
 #include "DraftConflicts.h"
 #include "ProjectModel.h"
+#include "RoomControl.h"
 
 #include <cstddef>
 #include <cstdint>
 #include <functional>
+#include <map>
 #include <optional>
 #include <string>
 #include <variant>
@@ -89,14 +91,28 @@ QueueEdit inDrawnPlace(const ProjectSnapshot &project, const Held &held, QueueEd
 // or when the two are apart and it only waits (ADR 0013).
 const QueueEntry *pairedChoice(const std::vector<QueueEntry> &queue, const Id &song);
 
+// How a song will enter.
+struct PlannedTransition
+{
+    ShownTransition transition{};
+    // The entry right before it.
+    Id from{};
+    // By the person or the AI. A choice that does not fit is not what plays.
+    bool chosen = false;
+};
+// By the id of the entry that comes in.
+using PlannedTransitions = std::map<Id, PlannedTransition>;
+
 // For DraftSession::Fit: a request that only has commands of QueueEdits, adjusted to the queue of now (ADR 0012). A
 // song that would enter before the last one of `held` goes right after it, and several of them keep the order that they
 // had in the draft. Taking out a song that already left is nothing to do. What the request does to a song of `held`
 // stays out, and the answer says which songs these are. A chosen transition goes to the song that this leaves before
 // its own, but stays as it was when the person separated the two, which is a conflict. The songs that were drawn take
 // the places that are free now, in the order of the draw. The ones that started, that left or that the person moved are
-// no longer among them.
-DraftFit refit(const std::vector<Command> &commands, const ProjectSnapshot &current, const Held &held);
+// no longer among them. `leadsTo` gets the songs of the queue that the answer leads to, in their order, without the
+// choices that it makes.
+DraftFit refit(const std::vector<Command> &commands, const ProjectSnapshot &current, const Held &held,
+               std::vector<QueueEntry> *leadsTo = nullptr);
 
 // Whether `ahead` went ahead of `late` because its turn came before the other one was read.
 using WentAhead = std::function<bool(const Id &late, const Id &ahead)>;

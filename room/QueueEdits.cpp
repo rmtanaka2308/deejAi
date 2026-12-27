@@ -360,7 +360,8 @@ const QueueEntry *pairedChoice(const std::vector<QueueEntry> &queue, const Id &s
     return isPaired ? &*entry : nullptr;
 }
 
-DraftFit refit(const std::vector<Command> &commands, const ProjectSnapshot &current, const Held &held)
+DraftFit refit(const std::vector<Command> &commands, const ProjectSnapshot &current, const Held &held,
+               std::vector<QueueEntry> *leadsTo)
 {
     DraftFit fit;
     std::optional<Id> last;
@@ -503,6 +504,8 @@ DraftFit refit(const std::vector<Command> &commands, const ProjectSnapshot &curr
                 fit.commands.push_back(SetChosenTransitionCommand{song, now});
     std::ranges::copy_if(fit.held, std::back_inserter(fit.started),
                          [&](const Id &song) { return std::ranges::find(asked, song) != asked.end(); });
+    if (leadsTo)
+        *leadsTo = std::move(queue);
     return fit;
 }
 

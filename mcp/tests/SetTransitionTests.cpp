@@ -1164,7 +1164,33 @@ TEST_CASE("For two songs that the request put together, what there was before is
     CHECK_FALSE(answer["soundChanges"].boolean());
 }
 
-// Needs the outlook of #428.
+TEST_CASE("After a draw, the AI reads only transitions that will play in the new order", "[set_transition][planned]")
+{
+    Desk desk;
+    for (int i = 0; i < 14; ++i)
+        desk.add("s" + std::to_string(i), i % 3 == 2 ? 90 : 118 + i % 5, 96, i % 5 == 4 ? Beat::None : Beat::Steady);
+    byHand(desk, "s4", Cut, 0);
+    desk.turns();
+    Ai ai(desk);
+    ai.use("set_shuffle", {{"on", true}});
+    // More pairs than the app works out at once, so each reading knows some more.
+    std::vector<Json> readings;
+    for (int i = 0; i < 4; ++i)
+        readings.push_back(ai.use("get_queue", {}));
+    REQUIRE(ai.apply().outcome == Outcome::Applied);
+    desk.turns();
+    int told = 0;
+    for (const auto &queue : readings)
+        for (const auto &next : queue["next"].array())
+            if (next.has("transition"))
+            {
+                ++told;
+                const auto name = next["name"].str();
+                checkAsOnScreen(desk, plannedFrom(next["transition"]), name, name == "s4");
+            }
+    CHECK(told > 13);
+}
+
 TEST_CASE("The AI also reads the transitions of the songs that are not in the mix yet", "[set_transition][planned]")
 {
     Desk limited(false, 3), whole;

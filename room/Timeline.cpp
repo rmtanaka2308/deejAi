@@ -37,7 +37,7 @@ std::string bassOf(const Id &eq)
 
 auto findClip(auto &timeline, const Id &id)
 {
-    return std::ranges::find(timeline.songs, id, [](const PlacedSong &song) { return song.clip.id; });
+    return std::ranges::find(timeline.songs, id, [](const PlacedSong &song) -> const Id & { return song.clip.id; });
 }
 
 std::int64_t samples(double seconds, int sampleRate)
