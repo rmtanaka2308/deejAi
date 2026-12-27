@@ -4,6 +4,7 @@ import type { ChatAct } from '../chat/state'
 import { conflictTexts, isShort, outcome, pieceText, timeSpoken, timeText } from '../chat/texts'
 import type { ChatOperation, ChatProblemAction, ChatTurn as Turn } from '../contract.generated'
 import { Button } from './Button'
+import { ChatAnswer } from './ChatAnswer'
 import { IconButton } from './IconButton'
 import './theme.css'
 
@@ -111,10 +112,10 @@ export const ChatTurn = memo(function ChatTurn({ turn, last, act, onSwitch }: {
       <span className="min-w-0 flex-1 wrap-anywhere whitespace-pre-wrap">{request.map((piece, i) =>
         <span key={i} className={piece.kind === 'text' ? undefined : 'font-semibold text-cli-accent'}>{pieceText(piece)}</span>)}</span>
     </p>
-    {answer && <p role="group" aria-label="Resposta" className="flex items-start gap-2 px-1">
+    {answer && <div role="group" aria-label="Resposta" className="flex items-start gap-2 px-1">
       <span aria-hidden="true" className="select-none text-cli-accent">●</span>
-      <span className="min-w-0 flex-1 wrap-anywhere whitespace-pre-wrap">{answer}</span>
-    </p>}
+      <ChatAnswer text={answer} arriving={state === 'working'} />
+    </div>}
     {state === 'proposed' ? <div className="flex flex-col gap-2 rounded-sm border border-cli-border bg-cli-surface px-3 py-2">
       {told && <ChatLine icon={icon} look={look}>{told}</ChatLine>}
       {list}

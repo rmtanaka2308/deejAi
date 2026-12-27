@@ -1,0 +1,95 @@
+#pragma once
+
+#include "StemSeparator.h"
+
+#include <array>
+#include <cstdint>
+#include <filesystem>
+#include <functional>
+#include <memory>
+#include <optional>
+#include <string>
+
+namespace deejai::media
+{
+struct StemCacheOptions
+{
+    // The WAV of an imported song. The cache goes by its content, never by its path.
+    std::filesystem::path sourcePath;
+
+    // Created when missing. Anyone may delete it at any time: what is missing is made again.
+    std::filesystem::path cacheDirectory;
+
+    std::shared_ptr<StemSeparator> separator;
+
+    // Size that the stems of all songs together may take. Those in use stay even when they alone are larger.
+    std::uint64_t maxCacheBytes = 0;
+
+    // Never decreases, stays in [0.0, 1.0] and reaches 1.0 only on success.
+    std::function<void(double)> onProgress;
+
+    std::function<bool()> isCancelled;
+};
+
+struct CachedStems
+{
+    // 16-bit FLAC, in the order of Stem, with the rate, channels and length of the song. Sample n of each one is the
+    // sound of sample n of the song.
+    std::array<std::filesystem::path, kStemCount> files;
+    int sampleRate = 0;
+    int channels = 0;
+    std::int64_t durationSamples = 0;
+    // A stem may be louder than what 16 bits can hold, even when the song is not. All four were then turned down by
+    // this much, 0 or less, so that they still add up to the song. Whoever plays them takes it away again.
+    double gainDb = 0;
+};
+
+enum class StemStatus
+{
+    Ok,
+    Cancelled,
+    Error,
+};
+
+enum class StemErrorCode
+{
+    InvalidArgument,
+    SourceUnreadable,
+    // Another program changed the song while it was being separated.
+    SourceChanged,
+    SeparatorUnavailable,
+    // It gave up, or what it wrote does not have the length, rate or channels of the song.
+    SeparatorFailed,
+    WriteFailed,
+    InternalError,
+};
+
+struct StemError
+{
+    StemErrorCode code = StemErrorCode::InternalError;
+    std::string message;
+};
+
+struct StemCacheResult
+{
+    StemStatus status = StemStatus::Error;
+
+    // While any copy of this pointer exists, no call in this process deletes or changes the files. Never drop the last
+    // copy on the audio thread.
+    std::shared_ptr<const CachedStems> stems;
+
+    std::optional<StemError> error;
+
+    // True when the stems were already there and the separator did not run.
+    bool reused = false;
+
+    // Size of the stems of all songs after the cleaning.
+    std::uint64_t cacheBytes = 0;
+};
+
+// Gives the four stems of an imported song, separating it only when the cache does not have them whole and made by this
+// separator. They appear in the folder all at once, in <SHA-256 of the WAV>/, or not at all. Then deletes the songs
+// used the longest ago until the rest fits in the limit. Calls may overlap, on the same folder and even for the same
+// song. Never throws, and must never be called on the audio thread.
+StemCacheResult prepareStems(const StemCacheOptions &options);
+} // namespace deejai::media

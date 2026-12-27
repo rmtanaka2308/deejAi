@@ -684,6 +684,33 @@ TEST_CASE("Urgent jobs do not wait for the other background ones, and those wait
     CHECK(f.finish(waiting).state == JobState::Done);
 }
 
+TEST_CASE("Lengthy jobs run one at a time and hold nothing else back", "[jobs]")
+{
+    Gate gate;
+    Fixture f(1);
+    ReleaseGates releaseGates{&gate};
+    auto lengthy = job([&gate](JobContext &) {
+        gate.arriveAndWait();
+        return success();
+    });
+    lengthy.lengthy = true;
+    const auto running = f.start(lengthy);
+    gate.waitArrival();
+    auto next = job([](JobContext &) { return success(); });
+    next.lengthy = true;
+    const auto waiting = f.start(next);
+
+    auto normal = job([](JobContext &) { return success(); }), background = normal, urgent = normal;
+    background.background = urgent.background = urgent.urgent = true;
+    for (const auto &other : {normal, background, urgent})
+        CHECK(f.finish(f.start(other)).state == JobState::Done);
+    CHECK(f.status(running).state == JobState::Running);
+    CHECK(f.status(waiting).state == JobState::Queued);
+    gate.release();
+    CHECK(f.finish(waiting).state == JobState::Done);
+    CHECK(f.finish(running).state == JobState::Done);
+}
+
 TEST_CASE("Progress is bounded, never goes back and ignores invalid numbers", "[jobs]")
 {
     Fixture f;

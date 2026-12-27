@@ -61,6 +61,7 @@ enum class Lane
     Normal,
     Background,
     Urgent,
+    Lengthy,
 };
 
 struct QueuedJob
@@ -116,7 +117,7 @@ struct JobManager::Impl
     // Shared with the workers, under the mutex.
     std::mutex mutex;
     std::condition_variable queueChanged;
-    std::array<std::deque<QueuedJob>, 3> queues;
+    std::array<std::deque<QueuedJob>, 4> queues;
     std::vector<std::shared_ptr<Ticket>> running;
     std::vector<Message> inbox;
     bool wakePending = false;
@@ -130,7 +131,7 @@ struct JobManager::Impl
         {
             for (std::size_t i = 0; i < std::max<std::size_t>(1, options.workers); ++i)
                 threads.emplace_back([this] { work(Lane::Normal); });
-            for (const auto lane : {Lane::Background, Lane::Urgent})
+            for (const auto lane : {Lane::Background, Lane::Urgent, Lane::Lengthy})
                 threads.emplace_back([this, lane] {
                     lowerThreadPriority();
                     work(lane);
@@ -482,9 +483,10 @@ JobManager::StartResult JobManager::start(JobDefinition definition)
     impl_->records.push_back(std::move(record));
     {
         const std::lock_guard lock(impl_->mutex);
-        auto &queue = impl_->queueOf(!definition.background ? Lane::Normal
-                                     : definition.urgent    ? Lane::Urgent
-                                                            : Lane::Background);
+        auto &queue = impl_->queueOf(definition.lengthy       ? Lane::Lengthy
+                                     : !definition.background ? Lane::Normal
+                                     : definition.urgent      ? Lane::Urgent
+                                                              : Lane::Background);
         // What someone asked for goes ahead of what the app started by itself. After a runFirst() that may be ahead of
         // an older request too, until the next runFirst().
         const auto place = definition.automatic ? queue.end() : std::ranges::find(queue, true, &QueuedJob::automatic);
