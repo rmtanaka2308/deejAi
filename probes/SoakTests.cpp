@@ -87,6 +87,60 @@ TEST_CASE("Short soak run writes a JSON summary with the required fields")
     REQUIRE(resources["samples"].isArray());
 }
 
+TEST_CASE("A 30 ms gap during the first transition is located in the report", "[longRun]")
+{
+    juce::ScopedJuceInitialiser_GUI init;
+    auto options = shortOptions();
+    options.failOnDeadline = false;
+    options.durationSeconds = 6.0;
+    // Six 5 ms blocks at 48 kHz. Arm on the actual transition rather than guessing the chosen bar.
+    options.blockSize = 240;
+    options.fault = {SoakFault::Kind::silence, 10, 6};
+    options.fault.silenceDuringTransition = true;
+    const auto result = runSoak(options);
+    REQUIRE(result.completed);
+    REQUIRE(result.transitionsPlayed >= 1);
+    CHECK_FALSE(result.passed);
+    CHECK(result.longestSilenceMs >= 30.0);
+    std::ostringstream out;
+    writeSoakJson(out, options, result);
+    const auto failure = juce::JSON::parse(juce::String(out.str()))["first_silence"];
+    REQUIRE(failure.isObject());
+    REQUIRE(result.firstTransitionBlock >= 0);
+    const auto injected = result.firstTransitionBlock + 10;
+    CHECK(static_cast<juce::int64>(failure["block"]) == injected);
+    CHECK(static_cast<double>(failure["seconds"]) == Catch::Approx(injected * 0.005));
+    CHECK(failure["song"].toString() == "soak-song-1");
+    CHECK(failure["transition_to"].toString() == "soak-song-2");
+}
+
+TEST_CASE("A growing working set fails the soak but warm-up and temporary peaks do not", "[longRun]")
+{
+    constexpr std::uint64_t mib = 1024 * 1024;
+    SoakResult result;
+    result.durationSeconds = 7200;
+    result.completed = result.passed = true;
+    // The first 15 s grew by about 9 MiB. Also allow a temporary reader cache, even near the end.
+    for (std::uint64_t minute = 1; minute <= 120; ++minute)
+        result.resourceSamples.push_back({60.0 * minute, {(minute == 1 ? 100 : minute == 119 ? 180 : 109) * mib}});
+    SECTION("stable after startup")
+    {
+        checkSoakMemory(result);
+        CHECK(result.passed);
+    }
+    SECTION("a sustained 1 MiB per minute is not a startup cost")
+    {
+        for (std::size_t i = 0; i < result.resourceSamples.size(); ++i)
+            result.resourceSamples[i].snapshot.memoryBytes += i * mib;
+        checkSoakMemory(result);
+        CHECK_FALSE(result.passed);
+        std::ostringstream out;
+        writeSoakJson(out, shortOptions(), result);
+        const auto json = juce::JSON::parse(juce::String(out.str()));
+        CHECK(static_cast<bool>(json["resources"]["growing"]));
+    }
+}
+
 TEST_CASE("Continuous silence below -60 dBFS fails the soak result")
 {
     juce::ScopedJuceInitialiser_GUI init;
@@ -153,6 +207,10 @@ TEST_CASE("Non-finite samples, peaks above 1.05, and error notices fail the soak
         const auto json = juce::JSON::parse(juce::String(out.str()));
         REQUIRE(json.isObject());
         CHECK(static_cast<juce::int64>(json["non_finite_block"]) == result.nonFiniteBlock);
+        CHECK(json["first_non_finite"]["song"].toString() == "soak-song-1");
+        CHECK(static_cast<double>(json["first_non_finite"]["seconds"]) == Catch::Approx(10 * 256.0 / 48000));
+        CHECK_FALSE(json["first_non_finite"].hasProperty("transition_to"));
+        CHECK(static_cast<juce::int64>(json["first_non_finite"]["block"]) == result.nonFiniteBlock);
         CHECK_FALSE(static_cast<bool>(json["passed"]));
     }
 
@@ -171,6 +229,10 @@ TEST_CASE("Non-finite samples, peaks above 1.05, and error notices fail the soak
         const auto json = juce::JSON::parse(juce::String(out.str()));
         REQUIRE(json.isObject());
         CHECK(static_cast<juce::int64>(json["peak_exceeded_block"]) == result.peakExceededBlock);
+        CHECK(json["first_peak"]["song"].toString() == "soak-song-1");
+        CHECK(static_cast<double>(json["first_peak"]["seconds"]) == Catch::Approx(10 * 256.0 / 48000));
+        CHECK_FALSE(json["first_peak"].hasProperty("transition_to"));
+        CHECK(static_cast<juce::int64>(json["first_peak"]["block"]) == result.peakExceededBlock);
         CHECK_FALSE(static_cast<bool>(json["passed"]));
     }
 
@@ -251,7 +313,25 @@ TEST_CASE("Periodic resource samples are collected and serialized")
     }
 }
 
-TEST_CASE("Injected block delay over the deadline is counted in the summary")
+TEST_CASE("An interruption during the last message pump cannot approve the run", "[soakTiming]")
+{
+    juce::ScopedJuceInitialiser_GUI init;
+    auto options = shortOptions();
+    options.failOnDeadline = false;
+    options.durationSeconds = options.resourceSampleIntervalSeconds = 0.2;
+    // The final resource sample is reported after the last loop entry, exactly when a stop can be missed.
+    static std::ostringstream progress;
+    progress.str("");
+    options.progress = &progress;
+    options.cancelled = [] { return progress.str().find(" min, ") != std::string::npos; };
+    const auto result = runSoak(options);
+    REQUIRE_FALSE(result.resourceSamples.empty());
+    CHECK(result.interrupted);
+    CHECK_FALSE(result.completed);
+    CHECK_FALSE(result.passed);
+}
+
+TEST_CASE("Injected block delay over the deadline is counted in the summary", "[soakTiming]")
 {
     juce::ScopedJuceInitialiser_GUI init;
     auto options = shortOptions();
@@ -271,6 +351,7 @@ TEST_CASE("Injected block delay over the deadline is counted in the summary")
     const auto json = juce::JSON::parse(juce::String(out.str()));
     REQUIRE(json.isObject());
     CHECK(static_cast<juce::int64>(json["blocks_over_deadline"]) >= 1);
+    CHECK(static_cast<juce::int64>(json["missed_periods"]) >= 1);
     CHECK(static_cast<double>(json["worst_block_ms"]) >= seenDelayMs);
     CHECK_FALSE(static_cast<bool>(json["passed"]));
 }

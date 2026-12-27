@@ -32,6 +32,9 @@
 #include <vector>
 
 #ifdef _WIN32
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
 #ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN
 #endif
@@ -179,20 +182,23 @@ struct SoakAudioState
     std::atomic<bool> measuring{false};
     std::atomic<bool> finished{false};
     std::atomic<std::uint64_t> measuredBlocks{0};
+    std::atomic<std::uint64_t> silenceAt;
     std::atomic<bool> allocationInjected{false};
     std::atomic<bool> delayInjected{false};
-    double currentSilenceMs = 0.0;
-    std::atomic<double> longestSilenceMs{0.0};
-    std::atomic<bool> silenceDetected{false};
+    // Audio worker only, read after join. A gap can span parts of two otherwise audible blocks.
+    std::int64_t silentFrames = 0, longestSilentFrames = 0, firstSilentBlock = -1;
+    std::uint64_t missedPeriods = 0;
+    Clock::time_point silenceStart{}, firstSilence{}, firstNonFinite{}, firstPeak{};
     std::atomic<double> worstBlockMs{0.0};
     std::atomic<std::uint64_t> blocksOverDeadline{0};
-    std::atomic<std::int64_t> nonFiniteBlock{-1};
-    std::atomic<std::int64_t> peakExceededBlock{-1};
+    std::int64_t nonFiniteBlock = -1, peakExceededBlock = -1;
     std::atomic<bool> faultInjected{false};
 
     SoakAudioState(const SoakOptions &opts)
         : options(opts), periodMs(1000.0 * opts.blockSize / opts.sampleRate),
-          silenceThresholdAmp(std::pow(10.0f, static_cast<float>(opts.silenceThresholdDb / 20.0)))
+          silenceThresholdAmp(std::pow(10.0f, static_cast<float>(opts.silenceThresholdDb / 20.0))),
+          silenceAt(opts.fault.silenceDuringTransition ? std::numeric_limits<std::uint64_t>::max()
+                                                       : opts.fault.afterBlocks)
     {
     }
 };
@@ -271,121 +277,118 @@ class SoakAudioDevice final : public juce::AudioIODevice
             }
         };
 
-        device = std::make_unique<PacedDevice>(
-            paced, [this](juce::AudioBuffer<float> &audio, juce::MidiBuffer &, const BlockTiming &timing) {
-                const bool recording =
-                    state.measuring.load(std::memory_order_relaxed) && !state.finished.load(std::memory_order_relaxed);
-                const std::uint64_t blockIndex = state.measuredBlocks.load(std::memory_order_relaxed);
+        device = std::make_unique<PacedDevice>(paced, [this](juce::AudioBuffer<float> &audio, juce::MidiBuffer &,
+                                                             const BlockTiming &timing) {
+            const bool recording =
+                state.measuring.load(std::memory_order_relaxed) && !state.finished.load(std::memory_order_relaxed);
+            const std::uint64_t blockIndex = state.measuredBlocks.load(std::memory_order_relaxed);
 
-                activeCounts = recording ? &state.counts : nullptr;
-                if (recording && state.options.fault.kind == SoakFault::Kind::allocation &&
-                    blockIndex >= state.options.fault.afterBlocks &&
-                    !state.allocationInjected.exchange(true, std::memory_order_relaxed))
-                {
-                    volatile int *probeAlloc = new int(42);
-                    delete probeAlloc;
-                }
+            activeCounts = recording ? &state.counts : nullptr;
+            if (recording && state.options.fault.kind == SoakFault::Kind::allocation &&
+                blockIndex >= state.options.fault.afterBlocks &&
+                !state.allocationInjected.exchange(true, std::memory_order_relaxed))
+            {
+                volatile int *probeAlloc = new int(42);
+                delete probeAlloc;
+            }
 
-                float *channels[2]{audio.getWritePointer(0), audio.getWritePointer(1)};
-                const int frames = audio.getNumSamples();
-                callback->audioDeviceIOCallbackWithContext(nullptr, 0, channels, 2, frames, {});
-                const auto end = Clock::now();
-                activeCounts = nullptr;
+            float *channels[2]{audio.getWritePointer(0), audio.getWritePointer(1)};
+            const int frames = audio.getNumSamples();
+            callback->audioDeviceIOCallbackWithContext(nullptr, 0, channels, 2, frames, {});
+            const auto end = Clock::now();
+            activeCounts = nullptr;
 
-                if (recording && state.options.fault.kind == SoakFault::Kind::silence &&
-                    blockIndex >= state.options.fault.afterBlocks &&
-                    blockIndex < state.options.fault.afterBlocks + state.options.fault.durationBlocks)
-                {
-                    audio.clear();
-                }
-                else if (recording && state.options.fault.kind == SoakFault::Kind::nonFinite &&
-                         blockIndex >= state.options.fault.afterBlocks &&
-                         !state.faultInjected.exchange(true, std::memory_order_relaxed))
-                {
-                    audio.setSample(0, 0, std::numeric_limits<float>::quiet_NaN());
-                }
-                else if (recording && state.options.fault.kind == SoakFault::Kind::peakExceeded &&
-                         blockIndex >= state.options.fault.afterBlocks &&
-                         !state.faultInjected.exchange(true, std::memory_order_relaxed))
-                {
-                    audio.setSample(0, 0, kSafePeak + 0.1f);
-                }
+            const auto silenceAt = state.silenceAt.load(std::memory_order_relaxed);
+            if (recording && state.options.fault.kind == SoakFault::Kind::silence && blockIndex >= silenceAt &&
+                blockIndex - silenceAt < state.options.fault.durationBlocks)
+            {
+                audio.clear();
+            }
+            else if (recording && state.options.fault.kind == SoakFault::Kind::nonFinite &&
+                     blockIndex >= state.options.fault.afterBlocks &&
+                     !state.faultInjected.exchange(true, std::memory_order_relaxed))
+            {
+                audio.setSample(0, 0, std::numeric_limits<float>::quiet_NaN());
+            }
+            else if (recording && state.options.fault.kind == SoakFault::Kind::peakExceeded &&
+                     blockIndex >= state.options.fault.afterBlocks &&
+                     !state.faultInjected.exchange(true, std::memory_order_relaxed))
+            {
+                audio.setSample(0, 0, kSafePeak + 0.1f);
+            }
 
-                float peak = 0.0f;
-                bool hasNonFinite = false;
+            float peak = 0.0f;
+            bool hasNonFinite = false;
+            for (int i = 0; i < frames; ++i)
+            {
+                float framePeak = 0;
                 for (int ch = 0; ch < 2; ++ch)
                 {
-                    const float *data = audio.getReadPointer(ch);
-                    for (int i = 0; i < frames; ++i)
+                    const float raw = channels[ch][i];
+                    if (!std::isfinite(raw))
                     {
-                        const float raw = data[i];
-                        if (!std::isfinite(raw))
-                        {
-                            hasNonFinite = true;
-                            continue;
-                        }
-                        const float sample = raw < 0.0f ? -raw : raw;
-                        if (sample > peak)
-                            peak = sample;
+                        hasNonFinite = true;
+                        continue;
                     }
+                    framePeak = std::max(framePeak, std::abs(raw));
                 }
-                const bool silent = peak < state.silenceThresholdAmp;
-                if (!silent)
-                    state.heardTone.store(true, std::memory_order_release);
-
+                peak = std::max(peak, framePeak);
                 if (recording)
                 {
-                    if (hasNonFinite)
+                    state.silentFrames = framePeak < state.silenceThresholdAmp ? state.silentFrames + 1 : 0;
+                    if (state.silentFrames == 1)
+                        state.silenceStart = timing.start;
+                    state.longestSilentFrames = std::max(state.longestSilentFrames, state.silentFrames);
+                    if (state.firstSilentBlock < 0 &&
+                        state.silentFrames * 1000.0 >= state.options.maxContinuousSilenceMs * state.options.sampleRate)
                     {
-                        std::int64_t expected = -1;
-                        state.nonFiniteBlock.compare_exchange_strong(expected, static_cast<std::int64_t>(blockIndex),
-                                                                     std::memory_order_relaxed);
+                        const auto endFrame = static_cast<std::int64_t>(blockIndex) * frames + i + 1;
+                        state.firstSilentBlock = (endFrame - state.silentFrames) / frames;
+                        state.firstSilence = state.silenceStart;
                     }
-                    if (peak > kSafePeak)
-                    {
-                        std::int64_t expected = -1;
-                        state.peakExceededBlock.compare_exchange_strong(expected, static_cast<std::int64_t>(blockIndex),
-                                                                        std::memory_order_relaxed);
-                    }
-                    const double lateMs = msBetween(timing.due, timing.start);
-                    const double durationMs = msBetween(timing.start, end);
-                    const double totalMs = lateMs + durationMs;
-
-                    BlockRecord record;
-                    record.index = blockIndex;
-                    record.lateMs = lateMs;
-                    record.durationMs = durationMs;
-                    record.silent = silent;
-                    state.meter.record(record);
-
-                    if (totalMs > state.periodMs)
-                        state.blocksOverDeadline.fetch_add(1, std::memory_order_relaxed);
-                    double prevWorst = state.worstBlockMs.load(std::memory_order_relaxed);
-                    while (totalMs > prevWorst &&
-                           !state.worstBlockMs.compare_exchange_weak(prevWorst, totalMs, std::memory_order_relaxed))
-                    {
-                    }
-
-                    if (silent)
-                    {
-                        state.currentSilenceMs += state.periodMs;
-                        double prevLongest = state.longestSilenceMs.load(std::memory_order_relaxed);
-                        while (state.currentSilenceMs > prevLongest &&
-                               !state.longestSilenceMs.compare_exchange_weak(prevLongest, state.currentSilenceMs,
-                                                                             std::memory_order_relaxed))
-                        {
-                        }
-                        if (state.currentSilenceMs >= state.options.maxContinuousSilenceMs)
-                            state.silenceDetected.store(true, std::memory_order_relaxed);
-                    }
-                    else
-                    {
-                        state.currentSilenceMs = 0.0;
-                    }
-
-                    state.measuredBlocks.fetch_add(1, std::memory_order_relaxed);
                 }
-            });
+            }
+            const bool silent = peak < state.silenceThresholdAmp;
+            if (!silent)
+                state.heardTone.store(true, std::memory_order_release);
+
+            if (recording)
+            {
+                // The first callback may follow a gap in the warm-up, before measurement began.
+                if (blockIndex > 0)
+                    state.missedPeriods += timing.missedPeriods;
+                if (hasNonFinite && state.nonFiniteBlock < 0)
+                {
+                    state.nonFiniteBlock = static_cast<std::int64_t>(blockIndex);
+                    state.firstNonFinite = timing.start;
+                }
+                if (peak > kSafePeak && state.peakExceededBlock < 0)
+                {
+                    state.peakExceededBlock = static_cast<std::int64_t>(blockIndex);
+                    state.firstPeak = timing.start;
+                }
+                const double lateMs = msBetween(timing.due, timing.start);
+                const double durationMs = msBetween(timing.start, end);
+                const double totalMs = lateMs + durationMs;
+
+                BlockRecord record;
+                record.index = blockIndex;
+                record.lateMs = lateMs;
+                record.durationMs = durationMs;
+                record.silent = silent;
+                state.meter.record(record);
+
+                if (totalMs > state.periodMs)
+                    state.blocksOverDeadline.fetch_add(1, std::memory_order_relaxed);
+                double prevWorst = state.worstBlockMs.load(std::memory_order_relaxed);
+                while (totalMs > prevWorst &&
+                       !state.worstBlockMs.compare_exchange_weak(prevWorst, totalMs, std::memory_order_relaxed))
+                {
+                }
+
+                state.measuredBlocks.fetch_add(1, std::memory_order_relaxed);
+            }
+        });
     }
     void stop() override
     {
@@ -558,10 +561,45 @@ bool parseInt(const std::string &text, int low, int high, int &value) noexcept
 }
 } // namespace
 
+void checkSoakMemory(SoakResult &result)
+{
+    // Skip the first ten minutes of reader warm-up. Compare medians to tolerate temporary cache spikes.
+    // Require sustained growth across both intervals, well above the initial 9 MiB fluctuation in total.
+    constexpr double warmup = 600;
+    if (result.durationSeconds < warmup + 3 * 300)
+        return;
+    std::array<std::vector<std::uint64_t>, 3> windows;
+    const double width = (result.durationSeconds - warmup) / 3;
+    for (const auto &sample : result.resourceSamples)
+        if (sample.elapsedSeconds >= warmup && sample.snapshot.memoryBytes > 0)
+        {
+            const auto index = std::min<std::size_t>(2, std::size_t((sample.elapsedSeconds - warmup) / width));
+            windows[index].push_back(sample.snapshot.memoryBytes);
+        }
+    std::array<std::uint64_t, 3> medians{};
+    for (std::size_t i = 0; i < windows.size(); ++i)
+    {
+        auto &window = windows[i];
+        if (window.size() < 3)
+        {
+            result.passed = false;
+            return;
+        }
+        std::ranges::sort(window);
+        medians[i] = window[window.size() / 2];
+    }
+    constexpr auto margin = 8ULL * 1024 * 1024;
+    result.memoryChecked = true;
+    result.memoryGrowing = medians[1] > medians[0] + margin && medians[2] > medians[1] + margin;
+    if (result.memoryGrowing)
+        result.passed = false;
+}
+
 SoakResult runSoak(const SoakOptions &options)
 {
     initObserver();
     SoakResult result;
+    const auto cancelled = [&] { return options.cancelled && options.cancelled(); };
     result.periodMs = 1000.0 * options.blockSize / options.sampleRate;
     if (options.songBeats < kMinSongBeats || options.songBeats > kMaxSongBeats)
         return result;
@@ -579,6 +617,11 @@ SoakResult runSoak(const SoakOptions &options)
     std::map<std::string, std::size_t> fileNameToSong;
     for (std::size_t i = 0; i < kSongCount; ++i)
     {
+        if (cancelled())
+        {
+            result.interrupted = true;
+            return result;
+        }
         auto analysis = std::make_shared<media::AudioAnalysis>(
             mix::test::music(kSongNames[i], kSongBpm, "8A", mix::test::Beat::Steady, options.songBeats));
         songAnalyses[i] = analysis;
@@ -710,6 +753,8 @@ SoakResult runSoak(const SoakOptions &options)
     bool requestedTransition = false;
     std::uint64_t songsStarted = 0;
     std::uint64_t transitionsPlayed = 0;
+    // The message thread observes song changes and labels the recorded blocks after the audio worker stops.
+    std::vector<SoakLocation> locations;
 
     auto trackRoomState = [&] {
         const auto state = sala->state();
@@ -724,6 +769,22 @@ SoakResult runSoak(const SoakOptions &options)
         }
         if (state.playback)
         {
+            const auto &playing = *state.playback;
+            const auto to = playing.mix ? playing.mix->to.name : std::string{};
+            if (locations.empty() || playing.song.id != currentSongId || locations.back().transitionTo != to)
+            {
+                const auto block = audioState.measuredBlocks.load(std::memory_order_relaxed);
+                if (playing.mix && result.firstTransitionBlock < 0)
+                {
+                    result.firstTransitionBlock = static_cast<std::int64_t>(block);
+                    if (options.fault.silenceDuringTransition)
+                        audioState.silenceAt.store(block + options.fault.afterBlocks, std::memory_order_relaxed);
+                }
+                locations.push_back({locations.empty() ? 0 : static_cast<std::int64_t>(block), playing.song.name, to});
+                if (options.progress && playing.mix)
+                    *options.progress << block * result.periodMs / 1000.0 << " s, " << playing.song.name << " -> " << to
+                                      << '\n';
+            }
             if (state.playback->song.id != currentSongId)
             {
                 currentSongId = state.playback->song.id;
@@ -751,11 +812,18 @@ SoakResult runSoak(const SoakOptions &options)
                   std::chrono::duration<double>(options.resourceSampleIntervalSeconds))
             : Clock::duration::zero();
     auto nextResourceSample = start + resourceSampleInterval;
+    if (options.progress)
+        *options.progress << "Medição iniciada por " << options.durationSeconds << " s. Ctrl+C para interromper.\n";
     trackRoomState();
     if (!brokenSongPath.empty())
         sala->add({brokenSongPath});
     while (Clock::now() < targetEnd)
     {
+        if (cancelled())
+        {
+            result.interrupted = true;
+            break;
+        }
         pumpMessages(20);
         jobs.pump();
         sala->update();
@@ -764,6 +832,9 @@ SoakResult runSoak(const SoakOptions &options)
         if (resourceSampleInterval > Clock::duration::zero() && now >= nextResourceSample)
         {
             result.resourceSamples.push_back({msBetween(start, now) / 1000.0, captureResources()});
+            if (options.progress)
+                *options.progress << result.resourceSamples.back().elapsedSeconds / 60.0 << " min, " << songsStarted
+                                  << " músicas, " << transitionsPlayed << " trocas.\n";
             // Advance along the fixed grid from start so loop stalls do not accumulate drift over 2 hours
             // or record duplicate samples at the same instant.
             const auto steps = (now - nextResourceSample) / resourceSampleInterval + 1;
@@ -795,15 +866,26 @@ SoakResult runSoak(const SoakOptions &options)
     result.summary = audioState.meter.summary();
     result.worstBlockMs = audioState.worstBlockMs.load(std::memory_order_relaxed);
     result.blocksOverDeadline = audioState.blocksOverDeadline.load(std::memory_order_relaxed);
-    result.silenceDetected = audioState.silenceDetected.load(std::memory_order_relaxed);
-    result.longestSilenceMs = audioState.longestSilenceMs.load(std::memory_order_relaxed);
-    result.nonFiniteBlock = audioState.nonFiniteBlock.load(std::memory_order_relaxed);
-    result.peakExceededBlock = audioState.peakExceededBlock.load(std::memory_order_relaxed);
+    result.missedPeriods = audioState.missedPeriods;
+    result.silenceDetected = audioState.firstSilentBlock >= 0;
+    result.longestSilenceMs = audioState.longestSilentFrames * 1000.0 / options.sampleRate;
+    result.nonFiniteBlock = audioState.nonFiniteBlock;
+    result.peakExceededBlock = audioState.peakExceededBlock;
     result.audioCounts = audioState.counts;
-    result.completed = result.summary.blocks > 0;
+    const auto locate = [&](std::int64_t block, Clock::time_point time) {
+        for (auto it = locations.rbegin(); it != locations.rend(); ++it)
+            if (it->block <= block)
+                return SoakLocation{block, it->song, it->transitionTo, msBetween(start, time) / 1000.0};
+        return SoakLocation{};
+    };
+    result.firstSilence = locate(audioState.firstSilentBlock, audioState.firstSilence);
+    result.firstNonFinite = locate(result.nonFiniteBlock, audioState.firstNonFinite);
+    result.firstPeak = locate(result.peakExceededBlock, audioState.firstPeak);
+    result.interrupted = result.interrupted || cancelled();
+    result.completed = !result.interrupted && result.summary.blocks > 0;
 
     const bool silenceFailure = result.silenceDetected && !options.endOfQueue;
-    const bool deadlineFailure = options.failOnDeadline && result.blocksOverDeadline > 0;
+    const bool deadlineFailure = options.failOnDeadline && (result.blocksOverDeadline > 0 || result.missedPeriods > 0);
     const bool nonFiniteFailure = result.nonFiniteBlock >= 0;
     const bool peakFailure = result.peakExceededBlock >= 0;
     const bool errorNoticeFailure = !result.errorNotices.empty();
@@ -812,6 +894,9 @@ SoakResult runSoak(const SoakOptions &options)
     const bool audioThreadFailure = result.audioCounts.totalAllocations() > 0 || result.audioCounts.frees > 0;
     result.passed = result.completed && !silenceFailure && !deadlineFailure && !audioThreadFailure &&
                     !nonFiniteFailure && !peakFailure && !errorNoticeFailure;
+    if (options.durationSeconds >= 7200 && result.transitionsPlayed == 0)
+        result.passed = false;
+    checkSoakMemory(result);
     return result;
 }
 
@@ -819,12 +904,31 @@ void writeSoakJson(std::ostream &out, const SoakOptions &options, const SoakResu
 {
     auto *root = new juce::DynamicObject();
     root->setProperty("completed", result.completed);
+    root->setProperty("interrupted", result.interrupted);
+    const auto describe = [&](const char *name, const SoakLocation &where) {
+        if (where.block < 0)
+            return;
+        auto *point = new juce::DynamicObject();
+        point->setProperty("block", static_cast<juce::int64>(where.block));
+        const double seconds = where.block * result.periodMs / 1000.0;
+        point->setProperty("seconds", seconds);
+        point->setProperty("minutes", seconds / 60.0);
+        point->setProperty("elapsed_seconds", where.elapsedSeconds);
+        point->setProperty("song", juce::String::fromUTF8(where.song.c_str()));
+        if (!where.transitionTo.empty())
+            point->setProperty("transition_to", juce::String::fromUTF8(where.transitionTo.c_str()));
+        root->setProperty(name, juce::var(point));
+    };
+    describe("first_silence", result.firstSilence);
+    describe("first_non_finite", result.firstNonFinite);
+    describe("first_peak", result.firstPeak);
     root->setProperty("passed", result.passed);
     root->setProperty("duration_seconds", result.durationSeconds);
     root->setProperty("period_ms", result.periodMs);
     root->setProperty("blocks", static_cast<juce::int64>(result.summary.blocks));
     root->setProperty("worst_block_ms", result.worstBlockMs);
     root->setProperty("blocks_over_deadline", static_cast<juce::int64>(result.blocksOverDeadline));
+    root->setProperty("missed_periods", static_cast<juce::int64>(result.missedPeriods));
     root->setProperty("fail_on_deadline", options.failOnDeadline);
     root->setProperty("silence_detected", result.silenceDetected);
     root->setProperty("longest_silence_ms", result.longestSilenceMs);
@@ -855,6 +959,8 @@ void writeSoakJson(std::ostream &out, const SoakOptions &options, const SoakResu
         return juce::var(obj);
     };
     auto *resources = new juce::DynamicObject();
+    resources->setProperty("checked", result.memoryChecked);
+    resources->setProperty("growing", result.memoryGrowing);
     resources->setProperty("initial", makeSnapshot(result.initialResources));
     resources->setProperty("final", makeSnapshot(result.finalResources));
     juce::Array<juce::var> samplesArray;
@@ -873,9 +979,11 @@ void writeSoakJson(std::ostream &out, const SoakOptions &options, const SoakResu
     out << juce::JSON::toString(juce::var(root), false).toStdString() << '\n';
 }
 
-int runSoakCommand(const std::vector<std::string> &arguments, std::ostream &out)
+int runSoakCommand(const std::vector<std::string> &arguments, std::ostream &out, bool (*cancelled)())
 {
     SoakOptions options;
+    options.cancelled = cancelled;
+    options.progress = &std::cerr;
     bool valid = true;
     for (std::size_t i = 0; valid && i < arguments.size(); ++i)
     {
