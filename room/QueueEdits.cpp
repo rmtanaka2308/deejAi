@@ -101,22 +101,48 @@ void addDraw(std::vector<Command> &commands, const std::vector<QueueEntry> &queu
             MoveInQueueCommand{queue[i].id, i > 0 ? std::optional(queue[i - 1].id) : std::nullopt, false});
 }
 
-// A drawn song that the request adds comes after the ones that came in meanwhile. It passes these, in the places that a
-// draw may change, up to the other drawn songs, or one of them would take its place at the end. Returns whether it did.
-bool passNewcomers(std::vector<QueueEntry> &queue, const std::vector<std::size_t> &places, const Id &added,
-                   const std::vector<Id> &drawn)
+// What a request draws at once.
+struct Draw
+{
+    // In their new order.
+    std::vector<Id> songs;
+    // The one right before the first of them in the draft.
+    std::optional<Id> after;
+};
+
+// The songs that the request adds enter after the ones that came in meanwhile, but these have to stay at the end. So
+// each added song that is drawn passes them, in the places that a draw may change: up to another drawn song, or to the
+// one that it follows in the draft. Returns whether any of them did.
+bool passNewcomers(std::vector<QueueEntry> &queue, const std::vector<std::size_t> &places, const Held &held,
+                   const Draw &draw, const std::vector<QueueEntry> &known)
 {
     const auto isDrawn = [&](std::size_t place) {
-        return queue[place].id != added && std::ranges::find(drawn, queue[place].id) != drawn.end();
+        return std::ranges::find(draw.songs, queue[place].id) != draw.songs.end();
     };
-    auto at = std::ranges::find(places, added, [&](std::size_t place) { return queue[place].id; });
-    if (at == places.end() || std::none_of(places.begin(), at, isDrawn))
-        return false;
+    const auto after = draw.after ? find(queue, *draw.after) : queue.end();
+    // The person may have moved a fixed one, and then it says nothing about the songs that are now after it.
+    const bool isThere = after != queue.end() && (!after->fixed || held.whyNot(after->id));
+    const auto follows = isThere ? std::optional(std::size_t(after - queue.begin())) : std::nullopt;
     bool passed = false;
-    for (; !isDrawn(*std::prev(at)); --at)
+    // From the front, or one that is added earlier would still be behind a newcomer, and in the way of the next ones.
+    for (auto at = places.begin(); at != places.end(); ++at)
     {
-        std::swap(queue[*at], queue[*std::prev(at)]);
-        passed = true;
+        const auto song = queue[*at].id;
+        if (!isDrawn(*at) || find(known, song) != known.end())
+            continue;
+        // Only the first of the draw says what it follows. The others follow a drawn song.
+        const auto behind = song == draw.songs.front() ? follows : std::nullopt;
+        const auto stop = std::find_if(std::make_reverse_iterator(at), places.rend(), [&](std::size_t place) {
+            return isDrawn(place) || (behind && place <= *behind);
+        });
+        // Without anything to stop at, it stays.
+        if (stop == places.rend() && !(behind && *behind < *at))
+            continue;
+        for (auto to = at; to != stop.base(); --to)
+        {
+            std::swap(queue[*to], queue[*std::prev(to)]);
+            passed = true;
+        }
     }
     return passed;
 }
@@ -148,19 +174,18 @@ std::optional<Id> songBefore(const std::vector<QueueEntry> &queue, const Id &son
     return place == queue.end() || place == queue.begin() ? std::nullopt : std::optional(std::prev(place)->id);
 }
 
-// Puts the drawn songs, in this order, in the places that they may take. The `added` ones are new in the queue. Returns
+// Puts the drawn songs in the places that they may take. The ones that are not `known` are new in the queue. Returns
 // the places that changed.
-std::vector<std::size_t> draw(std::vector<QueueEntry> &queue, const Held &held, const std::vector<Id> &drawn,
-                              const std::vector<Id> &added)
+std::vector<std::size_t> enterDraw(std::vector<QueueEntry> &queue, const Held &held, const Draw &draw,
+                                   const std::vector<QueueEntry> &known)
 {
     const auto free = drawnPlaces(queue, held);
-    bool passed = false;
-    for (const auto &song : added)
-        passed |= passNewcomers(queue, free, song, drawn);
+    const bool passed = passNewcomers(queue, free, held, draw, known);
     auto places = free;
-    std::erase_if(places, [&](std::size_t i) { return std::ranges::find(drawn, queue[i].id) == drawn.end(); });
+    std::erase_if(places,
+                  [&](std::size_t i) { return std::ranges::find(draw.songs, queue[i].id) == draw.songs.end(); });
     std::vector<QueueEntry> songs;
-    for (const auto &song : drawn)
+    for (const auto &song : draw.songs)
         if (std::ranges::any_of(places, [&](std::size_t i) { return queue[i].id == song; }))
             songs.push_back(*find(queue, song));
     for (std::size_t i = 0; i < places.size(); ++i)
@@ -384,19 +409,16 @@ DraftFit refit(const std::vector<Command> &commands, const ProjectSnapshot &curr
     };
     std::vector<std::pair<Id, Choice>> choices;
     bool isOn = current.queueShuffle, isDrawing = true;
-    std::vector<Id> drawn;
+    Draw drawn;
     const auto enter = [&](Command command) {
         follow(queue, command);
         fit.commands.push_back(std::move(command));
     };
-    const auto enterDraw = [&] {
-        if (drawn.empty())
+    const auto enterDrawn = [&] {
+        if (drawn.songs.empty())
             return;
-        std::vector<Id> added;
-        std::ranges::copy_if(drawn, std::back_inserter(added),
-                             [&](const Id &song) { return find(current.queue, song) == current.queue.end(); });
-        draw(wished, {}, drawn, added);
-        const auto places = draw(queue, held, std::exchange(drawn, {}), added);
+        enterDraw(wished, {}, drawn, current.queue);
+        const auto places = enterDraw(queue, held, std::exchange(drawn, {}), current.queue);
         addDraw(fit.commands, queue, places);
     };
     // The same transition, for the song that the playback left before this one.
@@ -410,11 +432,13 @@ DraftFit refit(const std::vector<Command> &commands, const ProjectSnapshot &curr
         auto *move = std::get_if<MoveInQueueCommand>(&command);
         if (move && !move->fixed)
         {
+            if (isDrawing && drawn.songs.empty())
+                drawn.after = move->afterId;
             if (isDrawing)
-                drawn.push_back(move->entryId);
+                drawn.songs.push_back(move->entryId);
             continue;
         }
-        enterDraw();
+        enterDrawn();
         if (const auto *mode = std::get_if<SetQueueShuffleCommand>(&command))
         {
             // The person may have done the same, and then the order that they hear stays.
@@ -469,7 +493,7 @@ DraftFit refit(const std::vector<Command> &commands, const ProjectSnapshot &curr
         }
         enter(std::move(command));
     }
-    enterDraw();
+    enterDrawn();
     // What the request did after a choice may have put a song that the playback pulled between the two.
     for (const auto &[song, choice] : choices)
         if (songBefore(wished, song) == choice.asked.previousEntryId && find(queue, song) != queue.end())

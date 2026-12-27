@@ -3,6 +3,7 @@
 // shuffle does to the queue and to the mix is in tests/RoomShuffleTests.cpp.
 #include "ChatConversation.h"
 #include "CommandBridge.h"
+#include "Draft.h"
 #include "Json.h"
 #include "QueueEdits.h"
 #include "TestMusic.h"
@@ -12,10 +13,12 @@
 #include <catch2/generators/catch_generators.hpp>
 
 #include <algorithm>
+#include <cstdint>
 #include <iterator>
 #include <memory>
 #include <set>
 #include <string>
+#include <tuple>
 #include <utility>
 #include <variant>
 #include <vector>
@@ -758,6 +761,187 @@ TEST_CASE_METHOD(Adding,
     const auto queue = bus.snapshot().queue;
     CHECK(std::ranges::find(queue, added, &QueueEntry::id)->chosenTransition ==
           ChosenTransition{TransitionType::Cut, 0, first});
+}
+
+namespace
+{
+Ids idsOf(const std::vector<QueueEntry> &queue)
+{
+    Ids ids;
+    for (const auto &entry : queue)
+        ids.push_back(entry.id);
+    return ids;
+}
+
+// "a" plays, "b" and "c" are still to come, and a request adds other songs, without the Sala.
+struct Refitting
+{
+    CommandBus bus;
+    const Id a = song(), b = song(), c = song();
+    std::unique_ptr<Draft> draft;
+    room::Held held;
+
+    explicit Refitting(bool isOn)
+    {
+        REQUIRE(bus.execute(SetQueueShuffleCommand{isOn}).ok);
+        draft = std::move(Draft::open(bus.snapshot(), bus.revision()).draft);
+        REQUIRE(draft);
+        held.songs = {{a, ""}};
+        held.started = 1;
+    }
+    Id song()
+    {
+        const auto media = generateId(), entry = generateId();
+        REQUIRE(bus.executeGroup("Add", {ImportMediaCommand{media, "media/" + media + ".wav", {}, 48000, media},
+                                         AddToQueueCommand{entry, media + ".wav"}, LinkQueueEntryCommand{entry, media}})
+                    .ok);
+        return entry;
+    }
+    // What the request leads to in the project of now.
+    Ids entered() const
+    {
+        const auto fit = room::refit(draft->commands(), bus.snapshot(), held);
+        const auto after = Draft::open(bus.snapshot(), bus.revision());
+        REQUIRE(after);
+        REQUIRE(after.draft->executeGroup("Request", fit.commands).ok);
+        return idsOf(after.draft->queue());
+    }
+};
+} // namespace
+
+TEST_CASE("Whatever the draw of the added songs, the ones that came in meanwhile stay at the end, in their order",
+          "[shuffle_request][adding]")
+{
+    const std::size_t newcomers = GENERATE(1, 2);
+    CAPTURE(newcomers);
+    SECTION("The example of the review")
+    {
+        Refitting request(false);
+        const auto x = generateId(), y = generateId();
+        const auto &[a, b, c] = std::tie(request.a, request.b, request.c);
+        REQUIRE(request.draft
+                    ->executeGroup("Request", {AddToQueueCommand{x, "x.wav"}, AddToQueueCommand{y, "y.wav"},
+                                               SetQueueShuffleCommand{true}, MoveInQueueCommand{y, a, false},
+                                               MoveInQueueCommand{c, y, false}, MoveInQueueCommand{x, c, false},
+                                               MoveInQueueCommand{b, x, false}})
+                    .ok);
+        Ids expected{a, y, c, x, b};
+        for (std::size_t i = 0; i < newcomers; ++i)
+            expected.push_back(request.song());
+        CHECK(request.entered() == expected);
+    }
+    SECTION("Every order of three added songs and two others")
+    {
+        Refitting request(false);
+        Ids added{generateId(), generateId(), generateId()};
+        for (const auto &song : added)
+            REQUIRE(request.draft->execute(AddToQueueCommand{song, "new.wav"}).ok);
+        Ids late;
+        for (std::size_t i = 0; i < newcomers; ++i)
+            late.push_back(request.song());
+        Ids order{request.b, request.c, added[0], added[1], added[2]};
+        std::ranges::sort(order);
+        do
+        {
+            std::vector<Command> draw{SetQueueShuffleCommand{true}};
+            auto last = request.a;
+            for (const auto &song : order)
+                draw.push_back(MoveInQueueCommand{song, std::exchange(last, song), false});
+            REQUIRE(request.draft->executeGroup("Shuffle", draw).ok);
+            auto expected = idsOf(request.draft->queue());
+            expected.insert(expected.end(), late.begin(), late.end());
+            REQUIRE(request.entered() == expected);
+            REQUIRE(request.draft->undo().ok);
+        } while (std::ranges::next_permutation(order).found);
+    }
+    SECTION("Shuffle was already on, and each added song has a draw of its own")
+    {
+        std::set<std::vector<std::size_t>> orders;
+        for (std::uint64_t seed = 0; seed < 60; ++seed)
+        {
+            CAPTURE(seed);
+            Refitting request(true);
+            Ids added;
+            for (std::uint64_t i = 0; i < 3; ++i)
+            {
+                const auto project = request.draft->snapshot();
+                const auto edit = room::inDrawnPlace(
+                    project, request.held, room::putSong(project, request.held, project.media[i].id), seed * 3 + i);
+                const auto &commands = std::get<std::vector<Command>>(edit);
+                REQUIRE(request.draft->executeGroup("Add", commands).ok);
+                added.push_back(std::get<AddToQueueCommand>(commands.front()).id);
+            }
+            auto expected = idsOf(request.draft->queue());
+            std::vector<std::size_t> order;
+            for (const auto &song : expected)
+                if (const auto place = std::ranges::find(added, song); place != added.end())
+                    order.push_back(std::size_t(place - added.begin()));
+            orders.insert(order);
+            for (std::size_t i = 0; i < newcomers; ++i)
+                expected.push_back(request.song());
+            REQUIRE(request.entered() == expected);
+        }
+        CHECK(orders.size() == 6);
+    }
+}
+
+TEST_CASE("An added song that was drawn last stays last when the person moves the one before it",
+          "[shuffle_request][adding]")
+{
+    Refitting request(true);
+    const auto d = request.song();
+    request.draft = std::move(Draft::open(request.bus.snapshot(), request.bus.revision()).draft);
+    REQUIRE(request.draft);
+    const auto x = generateId();
+    REQUIRE(
+        request.draft->executeGroup("Request", {AddToQueueCommand{x, "x.wav"}, MoveInQueueCommand{x, d, false}}).ok);
+    REQUIRE(request.bus.execute(MoveInQueueCommand{d, request.a}).ok);
+    CHECK(request.entered() == Ids{request.a, d, request.b, request.c, x});
+}
+
+TEST_CASE_METHOD(Shuffling,
+                 "The AI adds two songs that are drawn in the other order, and what came in stays at the end",
+                 "[shuffle_request][adding]")
+{
+    const bool wasOn = GENERATE(false, true);
+    CAPTURE(wasOn);
+    if (wasOn)
+        REQUIRE_FALSE(room.setShuffle(true));
+    const auto media = [&](const Id &song) {
+        const auto queue = bus.snapshot().queue;
+        return *std::ranges::find(queue, song, &QueueEntry::id)->mediaId;
+    };
+    const auto one = media(b), other = media(d);
+    begin();
+    Ids drawn;
+    // Until the second one comes before the first, with another song after both.
+    for (int i = 0; i < 100 && drawn.empty(); ++i)
+    {
+        const auto first = call("add_to_queue", {{"mediaId", one}})["songId"].str();
+        auto answer = call("add_to_queue", {{"mediaId", other}});
+        const auto second = answer["songId"].str();
+        if (!wasOn)
+            answer = call("set_shuffle", {{"on", true}});
+        const auto now = nextIn(answer);
+        if (std::ranges::find(now, second) < std::ranges::find(now, first) && now.back() != first)
+            drawn = now;
+        else
+            for (int step = wasOn ? 2 : 3; step > 0; --step)
+                call("undo");
+    }
+    REQUIRE_FALSE(drawn.empty());
+    finish();
+    auto expected = drawn;
+    for (const auto *name : {"Novo", "Outro"})
+        expected.push_back(add(name));
+    const auto theirs = next();
+    accept();
+    REQUIRE(turn().state == State::Done);
+    CHECK(next() == expected);
+    REQUIRE_FALSE(client.undo(turn().id));
+    room.update();
+    CHECK(next() == theirs);
+    checkFree();
 }
 
 TEST_CASE("A choice that the request takes back does not come again when the next change starts", "[shuffle_request]")
