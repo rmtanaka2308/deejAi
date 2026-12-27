@@ -88,8 +88,10 @@ const QueueEntry *pairedChoice(const std::vector<QueueEntry> &queue, const Id &s
 // For DraftSession::Fit: a request that only has commands of QueueEdits, adjusted to the queue of now (ADR 0012). A
 // song that would enter before the last one of `held` goes right after it, and several of them keep the order that they
 // had in the draft. Taking out a song that already left is nothing to do. What the request does to a song of `held`
-// stays out, and the answer says which songs these are. The songs that were drawn take the places that are free now, in
-// the order of the draw. The ones that started, that left or that the person moved are no longer among them.
+// stays out, and the answer says which songs these are. A chosen transition goes to the song that this leaves before
+// its own, but stays as it was when the person separated the two, which is a conflict. The songs that were drawn take
+// the places that are free now, in the order of the draw. The ones that started, that left or that the person moved are
+// no longer among them.
 DraftFit refit(const std::vector<Command> &commands, const ProjectSnapshot &current, const Held &held);
 
 // Whether `ahead` went ahead of `late` because its turn came before the other one was read.
