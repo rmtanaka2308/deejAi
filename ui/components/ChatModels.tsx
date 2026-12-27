@@ -180,14 +180,15 @@ function ModelList({ chat, act, say, first, search, close }: Props & {
   return <div ref={box} data-slot="chat-models" onKeyDownCapture={onKeyDownCapture} onKeyDown={onKeyDown}
     onFocus={alone(kept.onFocus)} onClick={alone(kept.onClick)} onBlur={alone(kept.onBlur)}
     className="flex h-[18lh] min-h-0 w-[66ch] max-w-full flex-col">
-    <div className={'grid min-h-0 flex-1 ' + (away ? 'grid-cols-[auto_minmax(0,1fr)]' : 'grid-cols-[auto_minmax(0,1fr)_20ch]')}>
+    <div className={'grid min-h-0 flex-1 ' + (away ? 'grid-cols-[auto_minmax(0,1fr)]' : 'grid-cols-[auto_minmax(0,1fr)_min(20ch,40%)]')}>
       <div role="toolbar" aria-label="IA" aria-orientation="vertical" className="flex flex-col gap-1 border-r border-border bg-background p-1">
         {agents.map(({ agent, ready, problem }) => {
           const name = agentNames[agent] + (ready ? '' : problem ? ', não está pronto' : ', verificando'), here = !searching && agent === tab
-          return <Tooltip key={agent} text={name}>
+          return <Tooltip key={agent} text={name} side="left">
             <button type="button" aria-label={name} aria-pressed={here} tabIndex={agent === tab ? 0 : -1} onClick={() => look(agent)}
               className={'relative flex size-control cursor-pointer items-center justify-center rounded-sm hover:bg-secondary ' + (here ? 'bg-secondary' : '')}>
               <span className={ready ? '' : 'opacity-60'}><AgentIcon agent={agent} /></span>
+              {here && <span className="absolute inset-y-2 right-0 w-[2px] rounded-[1px] bg-primary" />}
               {!ready && <TriangleAlert className="absolute right-0 bottom-0 size-3 text-muted-foreground" />}
             </button>
           </Tooltip>
@@ -211,8 +212,10 @@ function ModelList({ chat, act, say, first, search, close }: Props & {
             onMouseDown={event => event.preventDefault()} onMouseMove={() => setAt(i)} onClick={() => use(i)}
             className={option + (i === active ? 'bg-secondary' : '')}>
             <AgentIcon agent={row.agent} />
-            <span className="min-w-0 wrap-anywhere">{row.name}<span className="sr-only">, {agentNames[row.agent]}</span></span>
-            {row.isDefault && <span className="rounded-sm border border-input px-1 text-sm text-muted-foreground">Padrão</span>}
+            <span className="flex min-w-0 flex-wrap items-center gap-x-2">
+              <span className="min-w-0 wrap-anywhere">{row.name}<span className="sr-only">, {agentNames[row.agent]}</span></span>
+              {row.isDefault && <span className="rounded-sm border border-input px-1 text-sm text-muted-foreground">Padrão</span>}
+            </span>
             {row.isChosen && <Check className="ml-auto text-primary" />}
           </div>)}
           {hasOld && <div id={id + rows.length} role="option" aria-selected={false} onMouseDown={event => event.preventDefault()}
@@ -227,7 +230,7 @@ function ModelList({ chat, act, say, first, search, close }: Props & {
           <strong className="block font-semibold text-foreground wrap-anywhere">{used!.name}</strong></p>
         {efforts.length ? <div role="radiogroup" aria-labelledby={id + 'effort'}>{efforts.map((effort, i) => {
           const isOn = current!.effort === effort
-          return <Tooltip key={effort} text={isOn ? isAgain : undefined}>
+          return <Tooltip key={effort} text={isOn ? isAgain : undefined} side="right">
             <div role="radio" aria-checked={isOn} aria-describedby={isOn ? id + 'again' : undefined} tabIndex={isOn || !current!.effort && !i ? 0 : -1}
               onClick={() => void level(effort)} className={option + 'hover:bg-secondary ' + (isOn ? 'bg-secondary' : '')}>
               <Bars effort={effort} />{effortNames[effort]}{isOn && <Check className="ml-auto text-primary" />}</div>
