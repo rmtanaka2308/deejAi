@@ -63,6 +63,15 @@ Json inputOf(const std::string &action)
     return inputWith(std::move(properties), std::move(required));
 }
 
+// The two songs and the choice of the editor of the person, without the editor. A cut has no `beats` to say.
+Json transitionInput()
+{
+    auto input = inputOf("RoomChosenTransition").object();
+    auto properties = input["properties"].object();
+    properties["songId"] = inputOf("RoomEditTransition")["properties"]["songId"];
+    return inputWith(std::move(properties), {"songId", "type"});
+}
+
 Id idIn(const Json &arguments, const char *field)
 {
     return arguments[field].str();
@@ -369,6 +378,8 @@ std::vector<Tool> RoomTools::tools()
             return impl->edit(draft, "Tirar da fila",
                               room::removeSong(draft.snapshot().queue, impl->services.room.held(), song), song);
         }));
+    tools.push_back(impl->tool("set_transition", "Not available yet: it always refuses (#29).", transitionInput(),
+                               [](Draft &, const Json &) { return refusal("Not available yet."); }));
     tools.push_back(impl->tool("undo",
                                "Takes back the last change that this request made to the queue. It never reaches what "
                                "was there before the request." +
