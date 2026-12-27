@@ -1711,6 +1711,18 @@ struct Room::Impl
                 return decision;
         }
         plan = bring(proposed, queue, heard, kept, when, built);
+        // A song that came back too late for its place stays after what already played, just as if it had not been read
+        // in time. Future undos must not think that the history moved the songs that stayed ahead of it.
+        for (std::size_t i = 0; i < kept && i < plan.queue.size(); ++i)
+        {
+            const auto ahead = std::ranges::find(proposed.queue, plan.queue[i].id, &QueueEntry::id);
+            if (ahead == proposed.queue.end())
+                continue;
+            for (auto j = i + 1; j < plan.queue.size(); ++j)
+                if (const auto late = std::ranges::find(proposed.queue, plan.queue[j].id, &QueueEntry::id);
+                    late < ahead)
+                    plan.late.emplace_back(late->id, ahead->id);
+        }
         plan.reopened = isReopened ? kept : 0;
         decision.automaticCommands = plan.commands;
         decision.skip = looksTheSame(proposed, plan);

@@ -3104,6 +3104,78 @@ TEST_CASE("After a song passed one that was not read, redo brings back only the 
     REQUIRE(sala.kept() == passed);
 }
 
+// Seed 24 of issue #375: a song that the person placed was not read in time and another one passed it. Undoing a later
+// addition must only remove that addition, leaving the passed song in its place.
+TEST_CASE("After a song passes a fixed one that was not read, undo takes back only a later addition", "[room][history]")
+{
+    const bool paused = GENERATE(false, true);
+    INFO((paused ? "paused after both played" : "playing the passed song"));
+    Sala sala;
+    sala.add({sala.song("a.wav", 0.5f, 6), sala.song("b.wav", 0.35f, 6), sala.song("c.wav", 0.2f, 10)}, 3);
+    REQUIRE(sala.waitUntil([&] { return sala.nothingRuns(); }));
+    sala.hold = true;
+    sala.room->add({sala.song("late.wav", 0.3f, 6)});
+    REQUIRE_FALSE(sala.room->move(sala.id("late"), std::nullopt));
+    sala.room->add({sala.song("z.wav", 0.15f, 6)});
+    REQUIRE(sala.kept() == Names{"a.wav", "late.wav*", "b.wav", "c.wav", "z.wav"});
+    sala.play();
+    const Names passed{"a.wav", "b.wav", "late.wav*", "c.wav", "z.wav"};
+    hearUntilKept(sala, passed, 5);
+    sala.hold = false;
+    REQUIRE(sala.waitUntil([&] { return sala.allReady() && sala.nothingRuns(); }));
+    REQUIRE(sala.kept() == passed);
+
+    REQUIRE_FALSE(sala.playback->seek((paused ? 13 : 10) * rate));
+    if (paused)
+        REQUIRE_FALSE(sala.room->pause());
+    sala.turn();
+    REQUIRE(sala.now() == (paused ? "c" : "late"));
+
+    REQUIRE_FALSE(sala.room->state().blocked.undo);
+    REQUIRE(sala.undo().ok);
+    REQUIRE(sala.kept() == Names{"a.wav", "b.wav", "late.wav*", "c.wav"});
+    REQUIRE(sala.redo().ok);
+    REQUIRE(sala.kept() == passed);
+}
+
+// Seed 52 of issue #375: a song that was removed comes back by undo after a fixed song already played, so it stays
+// after that song. Undoing an earlier addition must not move the fixed song behind it.
+TEST_CASE("After a removed song returns behind a fixed one, undo takes back only the previous addition",
+          "[room][history]")
+{
+    const bool paused = GENERATE(false, true);
+    INFO((paused ? "paused after both played" : "playing after both played"));
+    Sala sala;
+    sala.add({sala.song("a.wav", 0.5f, 6), sala.song("b.wav", 0.35f, 6), sala.song("c.wav", 0.2f, 6),
+              sala.song("d.wav", 0.15f, 10)},
+             4);
+    // Make "c" fixed right after "b" (move after "d", then back after "b").
+    REQUIRE_FALSE(sala.room->move(sala.id("c"), sala.id("d")));
+    REQUIRE_FALSE(sala.room->move(sala.id("c"), sala.id("b")));
+    REQUIRE(sala.kept() == Names{"a.wav", "b.wav", "c.wav*", "d.wav"});
+    sala.add({sala.song("z.wav", 0.1f, 6)}, 5);
+    REQUIRE_FALSE(sala.room->remove(sala.id("b")));
+    REQUIRE(sala.kept() == Names{"a.wav", "c.wav*", "d.wav", "z.wav"});
+
+    sala.play();
+    // Advance until "c" and "d" have started, so "b" returns after them.
+    REQUIRE_FALSE(sala.playback->seek(10 * rate));
+    sala.turn();
+    REQUIRE(sala.now() == "d");
+    REQUIRE(sala.undo().ok);
+    const Names returned{"a.wav", "c.wav*", "d.wav", "b.wav", "z.wav"};
+    REQUIRE(sala.kept() == returned);
+
+    if (paused)
+        REQUIRE_FALSE(sala.room->pause());
+    sala.turn();
+    REQUIRE_FALSE(sala.room->state().blocked.undo);
+    REQUIRE(sala.undo().ok);
+    REQUIRE(sala.kept() == Names{"a.wav", "c.wav*", "d.wav", "b.wav"});
+    REQUIRE(sala.redo().ok);
+    REQUIRE(sala.kept() == returned);
+}
+
 // Seed 85 of the random sequences.
 TEST_CASE("A redo that would only skip the silence before a song is nothing to redo", "[room][history]")
 {

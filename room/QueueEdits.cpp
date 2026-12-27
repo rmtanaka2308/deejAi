@@ -45,7 +45,7 @@ QueueEdit putEntry(const ProjectSnapshot &project, const Held &held, const Queue
 }
 
 // Whether the history puts a song of both queues in another place, not counting what others did around it: the ones
-// that came, left or were moved, and the ones that it passed because they were not read.
+// that came, left or were moved, and the ones that it passed or that passed it because they were not read.
 bool isMoved(const QueueEntry &then, const std::vector<QueueEntry> &history, const QueueEntry &now,
              const std::vector<QueueEntry> &shown, const WentAhead &wentAhead)
 {
@@ -56,7 +56,8 @@ bool isMoved(const QueueEntry &then, const std::vector<QueueEntry> &history, con
         return std::count_if(queue.begin(), find(queue, now.id), [&](const QueueEntry &before) {
             const auto same = find(other, before.id);
             const bool wasMovedItself = then.fixed == now.fixed && same != other.end() && same->fixed != before.fixed;
-            return same != other.end() && !wasMovedItself && !wentAhead(before.id, now.id);
+            return same != other.end() && !wasMovedItself && !wentAhead(before.id, now.id) &&
+                   !wentAhead(now.id, before.id);
         });
     };
     return place(history, shown) != place(shown, history);
