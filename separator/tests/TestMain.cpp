@@ -1,0 +1,76 @@
+#include "Program.h"
+#include "TestSupport.h"
+
+#include <catch2/catch_session.hpp>
+
+#include <chrono>
+#include <iostream>
+#include <limits>
+#include <thread>
+
+#if defined(_WIN32)
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#else
+#include <sys/resource.h>
+#endif
+
+using namespace deejai::separator;
+
+namespace
+{
+bool hasLowPriority()
+{
+#if defined(_WIN32)
+    const auto priority = ::GetPriorityClass(::GetCurrentProcess());
+    return priority == BELOW_NORMAL_PRIORITY_CLASS || priority == IDLE_PRIORITY_CLASS;
+#else
+    return ::getpriority(PRIO_PROCESS, 0) >= 5;
+#endif
+}
+
+class FalseModel final : public SegmentModel
+{
+  public:
+    explicit FalseModel(std::string kind) : kind_(std::move(kind))
+    {
+    }
+
+    void run(std::span<const float> mix, std::span<float> stems) override
+    {
+        if (kind_ == "priority" && !hasLowPriority())
+            throw std::runtime_error("The priority is not low");
+        // The first segment is quick, so that the test sees the program already at work.
+        if (kind_ == "slow" || (kind_ == "endless" && segments_ > 0))
+            std::this_thread::sleep_for(kind_ == "slow" ? std::chrono::milliseconds(300) : std::chrono::seconds(60));
+        for (std::size_t i = 0; i < stems.size(); ++i)
+            stems[i] = test::kGains[i / mix.size()] * mix[i % mix.size()];
+        if (kind_ == "broken" && segments_ == 1)
+            stems[stems.size() / 2] = std::numeric_limits<float>::quiet_NaN();
+        ++segments_;
+    }
+
+  private:
+    std::string kind_;
+    int segments_ = 0;
+};
+} // namespace
+
+int main(int argc, char **argv)
+{
+    if (argc > 3 && std::string(argv[1]) == "--as-program")
+    {
+        auto arguments = programArguments(argc, argv);
+        ProgramOptions options;
+        options.openModel = [kind = arguments[1]](const std::filesystem::path &) {
+            return std::make_unique<FalseModel>(kind);
+        };
+        if (arguments[2] != "-")
+            options.failWriteAfterBytes = std::stoull(arguments[2]);
+        arguments.erase(arguments.begin(), arguments.begin() + 3);
+        return static_cast<int>(runSeparator(arguments, options, std::cout));
+    }
+    return Catch::Session().run(argc, argv);
+}
