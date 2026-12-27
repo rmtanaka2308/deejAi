@@ -62,6 +62,22 @@ export function open(first: RoomState, levels?: (songId: string) => Float32Array
   }
 }
 
+/** The Sala in a narrow window, inside this one. Its styles are the ones of the app, and it does nothing that is asked. */
+export function openNarrow(state: RoomState, width: number) {
+  const frame = document.body.appendChild(document.createElement('iframe'))
+  Object.assign(frame.style, { position: 'fixed', inset: '0', width: width + 'px', height: '700px', border: '0' })
+  const page = frame.contentDocument!
+  // The page of the app refuses a <style>, also in here (Content-Security-Policy in index.html).
+  const styles = new (frame.contentWindow as Window & typeof globalThis).CSSStyleSheet()
+  styles.replaceSync([...document.styleSheets].flatMap(sheet => [...sheet.cssRules]).map(rule => rule.cssText).join('\n'))
+  page.adoptedStyleSheets = [styles]
+  page.documentElement.style.cssText = document.documentElement.style.cssText
+  page.body.style.margin = '0'
+  const root = createRoot(page.body.appendChild(page.createElement('div')))
+  flushSync(() => root.render(<Room state={state} act={() => {}} />))
+  return { page, close() { root.unmount(); frame.remove() } }
+}
+
 /** In a real page these come from the system, which some machines of the CI set to less motion. */
 export function motion(on?: boolean) {
   const { style } = document.documentElement

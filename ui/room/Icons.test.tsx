@@ -11,7 +11,7 @@ const calm: RoomState = { ...scenes.first.state, project }
 const names = (state: RoomState) => show(state).names
 
 it('has only the buttons that work, in the order of the approved design', () => {
-  const player = ['Voltar ao começo', 'Pausar', next]
+  const player = ['Aleatório', 'Voltar ao começo', 'Pausar', next]
   const queue = ['Adicionar músicas', 'Adicionar pasta',
     ...['Brisa', 'Lume', 'Pulso'].flatMap(song => [playNow(song), 'Remover ' + song])]
   expect(names(calm))

@@ -305,7 +305,7 @@ Names names(const Json &songs)
 }
 const std::set<std::string> kTools{
     "get_queue", "list_media", "get_analysis", "add_to_queue", "move_in_queue", "remove_from_queue", "undo",
-    "redo",      "play",       "pause",        "play_next",    "play_previous", "play_song"};
+    "redo",      "play",       "pause",        "play_next",    "play_previous", "play_song",         "set_shuffle"};
 } // namespace
 
 TEST_CASE("Everything that the person can do in the Sala has a tool, or a reason not to have one", "[tools][list]")
@@ -324,6 +324,7 @@ TEST_CASE("Everything that the person can do in the Sala has a tool, or a reason
         {"playSong", {"play_song", ""}},
         {"moveSong", {"move_in_queue", ""}},
         {"removeSong", {"remove_from_queue", ""}},
+        {"setShuffle", {"set_shuffle", ""}},
         {"addSongs", {"", "Opens a window where the person chooses files. The AI only uses songs of the project."}},
         {"addFolder", {"", "Opens a window where the person chooses a folder."}},
         {"addDragged", {"", "Needs files that the person is dragging."}},
@@ -922,6 +923,7 @@ TEST_CASE("Without an open request no tool does anything", "[tools][refusal]")
         {"play_next", {}},
         {"play_previous", {}},
         {"play_song", {{"songId", sala.id("b")}}},
+        {"set_shuffle", {{"on", true}}},
     };
     REQUIRE(calls.size() == kTools.size());
     const auto allRefuse = [&](const std::string &why) {
@@ -998,6 +1000,8 @@ TEST_CASE("With 100 songs, each tool answers in far less than 100 ms", "[tools][
         time("play_next");
         time("play_previous");
         time("play_song", {{"songId", middle}});
+        time("set_shuffle", {{"on", true}});
+        sala.use("undo");
     }
     REQUIRE(times.size() == kTools.size());
     for (auto &[tool, taken] : times)

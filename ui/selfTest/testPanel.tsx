@@ -37,8 +37,7 @@ export async function testPanel(expect: Expect) {
   // The corners of a round button are not a part of it.
   expect(Math.abs(width - height) <= 1 && document.elementFromPoint(left + 2, top + 2)?.closest('button') !== play,
     'Pausar is round', `${width} x ${height}`)
-  for (const name of ['Aleatório', 'Repetir'])
-    expect(!button(screen.player, name), `there is no ${name} button before it works`, 'one')
+  expect(!button(screen.player, 'Repetir'), 'there is no Repetir button before it works', 'one')
 
   // Going back, also while the songs change. The engine chooses the song.
   for (const [when, state] of [['while a song plays', { playback }], ['during a change', scenes.mixing.state]] as const) {

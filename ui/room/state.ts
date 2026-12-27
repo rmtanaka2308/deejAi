@@ -127,6 +127,8 @@ export type RoomState = {
   suggestionsOn?: boolean
   /** The app chooses the order of the queue. */
   automaticOrder?: boolean
+  /** The songs to come are in a drawn order, and each new one takes a drawn place. Never together with `automaticOrder`. */
+  shuffle?: boolean
   /**
    * How loud the person hears the app, from -120 (silence) to 0 dB. It belongs to this computer, not to the project.
    * Muted keeps the volume to come back to. Missing while the app cannot change it.
@@ -178,6 +180,7 @@ export type RoomAction =
   /** Type and duration together, as one edit. */
   | { type: 'applyTransition', songId: string, transition: Pick<Transition, 'type' | 'beats'> }
   | { type: 'setOrderWaits', on: boolean }
+  | { type: 'setShuffle', on: boolean }
   | { type: 'acceptSuggestion' | 'dismissSuggestion', suggestionId: string }
   | { type: 'setSuggestions', on: boolean }
   | { type: 'retryNotice' | 'dismissNotice', noticeId: string }

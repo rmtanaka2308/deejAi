@@ -13,6 +13,7 @@ import { testPlayed } from './testPlayed'
 import { testPlayNow } from './testPlayNow'
 import { testRecoveryQuestion } from './testRecoveryQuestion'
 import { testSaveQuestion } from './testSaveQuestion'
+import { testShuffle } from './testShuffle'
 import { testSuggestion } from './testSuggestion'
 import { testVersionQuestion } from './testVersionQuestion'
 import { testVolume } from './testVolume'
@@ -545,7 +546,7 @@ const parts = {
     bar: testBar, drag: testDrag, ring: testRing, icons: testIcons, played: testPlayed, question: testSaveQuestion,
     recovery: testRecoveryQuestion, version: testVersionQuestion, suggestion: testSuggestion, editor: testEditor,
   },
-  player: { panel: testPanel, volume: testVolume, colors: testColors, bars: testBars, liveBars: testLiveBars, reading: testReading },
+  player: { panel: testPanel, volume: testVolume, shuffle: testShuffle, colors: testColors, bars: testBars, liveBars: testLiveBars, reading: testReading },
   change: { change: testChange, passage: testPassage, playNow: testPlayNow },
   chat: testChat,
 }
