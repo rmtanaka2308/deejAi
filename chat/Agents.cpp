@@ -13,9 +13,62 @@ namespace
 using Action = Problem::Action;
 using Code = agent::ErrorCode;
 
+// Nothing for a code that this version does not know: the page shows the texts without choosing a cause.
+std::optional<Problem::Code> causeOf(Code code)
+{
+    switch (code)
+    {
+    case Code::AgentNotInstalled:
+        return Problem::Code::AgentNotInstalled;
+    case Code::AgentNotReleased:
+        return Problem::Code::AgentNotReleased;
+    case Code::AgentOutdated:
+        return Problem::Code::AgentOutdated;
+    case Code::AgentNotResponding:
+        return Problem::Code::AgentNotResponding;
+    case Code::WindowsCmdUnsupported:
+        return Problem::Code::WindowsCmdUnsupported;
+    case Code::WindowsShellMissing:
+        return Problem::Code::WindowsShellMissing;
+    case Code::NotLoggedIn:
+        return Problem::Code::NotLoggedIn;
+    case Code::AccountBlocked:
+        return Problem::Code::AccountBlocked;
+    case Code::UsageLimitReached:
+        return Problem::Code::UsageLimitReached;
+    case Code::OutOfCredit:
+        return Problem::Code::OutOfCredit;
+    case Code::NoConnection:
+        return Problem::Code::NoConnection;
+    case Code::ServiceUnavailable:
+        return Problem::Code::ServiceUnavailable;
+    case Code::ConversationTooLong:
+        return Problem::Code::ConversationTooLong;
+    case Code::IsolationRejected:
+        return Problem::Code::IsolationRejected;
+    case Code::IsolationBlocked:
+        return Problem::Code::IsolationBlocked;
+    case Code::BridgeCrashed:
+        return Problem::Code::BridgeCrashed;
+    case Code::BridgeNotContained:
+        return Problem::Code::BridgeNotContained;
+    case Code::BridgeNotOpened:
+        return Problem::Code::BridgeNotOpened;
+    case Code::BridgeMissing:
+        return Problem::Code::BridgeMissing;
+    case Code::ModelRefused:
+        return Problem::Code::ModelRefused;
+    case Code::AgentError:
+        return Problem::Code::AgentError;
+    case Code::Unknown:
+        break;
+    }
+    return {};
+}
+
 Problem problemOf(const agent::Error &error, std::vector<Action> actions)
 {
-    return {error.message, error.hint, error.resetsAt, std::move(actions)};
+    return {error.message, error.hint, error.resetsAt, std::move(actions), causeOf(error.code)};
 }
 
 std::optional<Problem> problemOf(Agent agent, const agent::AgentStatus &status)
@@ -26,12 +79,14 @@ std::optional<Problem> problemOf(Agent agent, const agent::AgentStatus &status)
         return Problem{"O " + nameOf(agent) + " não está instalado neste computador.",
                        "Instale e verifique de novo.",
                        "",
-                       {Action::CheckAgents}};
+                       {Action::CheckAgents},
+                       Problem::Code::AgentNotInstalled};
     if (!status.loggedIn)
         return Problem{"O " + nameOf(agent) + " não está conectado à sua conta.",
                        "Entre na sua conta e verifique de novo.",
                        "",
-                       {Action::CheckAgents}};
+                       {Action::CheckAgents},
+                       Problem::Code::NotLoggedIn};
     return {};
 }
 } // namespace

@@ -4,6 +4,8 @@ declare const process: {
   readonly platform: string
   readonly arch: string
   readonly pid: number
+  cwd(): string
+  chdir(folder: string): void
   readonly argv: string[]
   readonly env: Record<string, string | undefined>
   readonly stdin: import('node:stream').Readable
@@ -83,6 +85,10 @@ declare module 'node:fs' {
   export function closeSync(fd: number): void
   export function copyFileSync(from: string, to: string): void
   export function existsSync(path: string): boolean
+  export const constants: { readonly X_OK: number }
+  export function accessSync(path: string, mode?: number): void
+  export function statSync(path: string): { isFile(): boolean }
+  export function chmodSync(path: string, mode: number): void
   export function realpathSync(path: string): string
   export function lstatSync(path: string): { isDirectory(): boolean; readonly uid: number }
   export function cpSync(from: string, to: string, options?: { recursive?: boolean }): void
@@ -165,6 +171,7 @@ declare module 'node:os' {
 }
 
 declare module 'node:path' {
+  export const delimiter: string
   export function dirname(p: string): string
   export function isAbsolute(p: string): boolean
   export function join(...paths: string[]): string
@@ -193,7 +200,7 @@ declare module 'node:test' {
   ): void
   export function test(
     name: string,
-    options: { timeout?: number },
+    options: { timeout?: number; skip?: boolean },
     fn: () => void | Promise<void>,
   ): void
 }

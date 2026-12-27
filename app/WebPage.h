@@ -17,4 +17,7 @@ Browser::Options pageOptions(PageFiles files);
 // Other systems have neither, so there it always returns true.
 bool useProfile(Browser::Options &options, const juce::File &folder);
 juce::String missingWebViewMessage();
+
+// Only the official help pages of the setup guide may open in the system browser from a link in the page.
+bool isAllowedHelpUrl(const juce::String &url);
 } // namespace deejai

@@ -16,6 +16,7 @@ import {
   type BridgeEvent,
 } from '../index.ts'
 import './checkRealAgents.test.ts'
+import './program.test.ts'
 import { startFakeMcpServer } from './fakeMcpServer.ts'
 
 const here = dirname(fileURLToPath(import.meta.url))

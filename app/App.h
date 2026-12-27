@@ -42,9 +42,8 @@ class AppBrowser final : public Browser
   private:
     void visibilityChanged() override;
     bool pageAboutToLoad(const juce::String &url) override;
-    void newWindowAttemptingToLoad(const juce::String &) override
-    {
-    }
+    // A link that asks for a window of its own.
+    void newWindowAttemptingToLoad(const juce::String &url) override;
 
     ProjectSession &session;
     BridgeServices &services;
