@@ -266,7 +266,7 @@ As ferramentas se dividem em três tipos. As de **edição** são comandos do ba
 | Emendas | `find_sections`, `splice`, `create_transition`, `separate_stems`, `suggest_mashups` (fase 3B) |
 | Sessão | `create_project`, `open_project`, `save_project`, `save_project_as`, `play`, `play_region`, `pause`, `stop`, `set_loop`, `set_metronome`, `set_snap`, `export`, `undo`, `redo` |
 
-`set_transition` e `sync_clip_to_tempo` não são um comando cada: calculam e enviam um grupo de comandos, que desfaz de uma vez ([ADR 0009](adr/0009-transicao-entre-musicas.md)). `set_transition_info` e `remove_transition_info` são comandos que só gravam a ficha da transição e ficam fora da lista de ferramentas. `link_queue_entry` também fica fora: só o app liga uma entrada da fila à mídia e ao clipe dela. `set_chosen_transition`, que guarda a transição escolhida na fila, também não é uma ferramenta.
+`sync_clip_to_tempo` não é um comando só: calcula e envia um grupo de comandos, que desfaz de uma vez ([ADR 0009](adr/0009-transicao-entre-musicas.md)). `set_transition` recebe a música que entra, o tipo e as batidas, e só guarda a escolha no rascunho. A Sala confere se ela cabe, na chamada e de novo ao aplicar, quando monta a mixagem no mesmo passo ([ADR 0013](adr/0013-escolha-de-transicao.md)). `set_transition_info` e `remove_transition_info` são comandos que só gravam a ficha da transição e ficam fora da lista de ferramentas. `link_queue_entry` também fica fora: só o app liga uma entrada da fila à mídia e ao clipe dela. `set_chosen_transition`, que guarda a transição escolhida na fila, também não é uma ferramenta: a IA usa `set_transition`.
 
 Na Sala, o que acontece na hora (`play`, `pause`, `play_previous`, `play_next` e `play_song`) espera o pedido entrar no projeto e então roda na ordem em que a IA pediu, até a primeira ação que não puder acontecer. `play_song` também move a música no rascunho, e por isso entra no mesmo passo do pedido ([ADR 0012](adr/0012-pedido-da-ia-com-musica-tocando.md)).
 
@@ -283,7 +283,7 @@ A IA não ouve o áudio. Para ela mixar, `get_mix_report` devolve números: loud
 
 **Segurança do agente**
 
-- O agente roda sem as ferramentas nativas de arquivo e terminal, só com as do app. É o que garante a RNF-06, e a F1-23 testa isso nos dois agentes.
+- O agente roda sem as ferramentas nativas de arquivo e terminal, só com as do app. É o que garante a RNF-06, e a F1-23 testa isso na CI nos dois agentes.
 - O servidor MCP escuta só em 127.0.0.1, com um token gerado a cada sessão.
 - O Node e a ponte vão na pasta do app, em `node/` e `bridge/`, e o app só usa esses. Quem instala não precisa ter o Node. A versão é fixa e conferida por hash na compilação, e a ponte vai em TypeScript, que o Node roda direto.
 - Quando o app para a ponte, quando ela cai e quando o app cai, o agente e o que ele iniciou terminam junto. No Windows quem garante é o sistema (Job Object). No Linux é o grupo de processos da ponte, com dois limites: o app e a ponte caírem no mesmo instante, e um processo que mude de grupo por conta própria.
@@ -623,7 +623,7 @@ O MVP é a **Sala simples com chat**, no fim da fase 1: a pessoa coloca músicas
 1. **Fase 0, fundação:** concluída em 19/12/2026.
 2. **Fase 1, Sala simples com chat (MVP).** As tarefas estão em [plano-fases-0-e-1.md](plano-fases-0-e-1.md).
    - **1A, tocar sozinho:** RF-01, RF-02, RF-07, RF-30, RF-31, RF-39 e a parte da fase 1 dos outros requisitos, sem votos. Saída: o dono do projeto coloca 10 músicas dele, ouve até o fim e nenhuma transição soa errada.
-   - **1B, chat:** RF-09 a RF-12 e RF-29, para a Sala. Saída: com a música tocando, pedir “deixa essa virada mais longa e troca a terceira música por algo mais pesado” no Claude Code e no Codex, ouvir a mudança sem o som parar e desfazer com um passo.
+   - **1B, chat:** RF-09 a RF-12 e RF-29, para a Sala. Saída: com a música tocando, pedir “deixa essa virada mais longa e troca a terceira música por algo mais pesado” no Claude Code, ouvir a mudança sem o som parar e desfazer com um passo. Decisão do dono do projeto (27/12/2026): a saída é só no Claude Code; o Codex, que continua no app e no código, é conferido depois da fase 1.
 3. **Fase 3B, stems:** RF-21, a troca por stems e a sugestão de mashups (RF-40). Saída: o app sugere um par, e a voz de uma música toca sobre a batida de outra, no tempo e no tom.
 4. **Fase 3A, Estúdio:** RF-08, RF-19, citar trechos no chat e a parte da 3A dos outros requisitos. Saída: abrir uma mixagem da Sala, alongar uma transição, emendar o refrão de uma música no verso de outra à mão e por texto, desfazer, salvar e exportar um WAV igual ao que tocou.
 5. **Fase 1C, Sala com ouvintes:** RF-41. Saída: duas pessoas entram pelo celular, sugerem e votam; o criador aceita uma sugestão e recusa outra, e só a aceita entra na fila, sem o som parar.

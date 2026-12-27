@@ -564,6 +564,14 @@ bool CommandBus::isDone(const Id &edit) const noexcept
                        [&](const Impl::Step &step) { return !step.automatic && step.editId == edit; });
 }
 
+std::vector<QueueEntry> CommandBus::queue() const
+{
+    std::vector<QueueEntry> queue;
+    for (const auto &entry : impl_->root.getChildWithName(schema::kQueue))
+        queue.push_back(schema::readQueueEntry(entry));
+    return queue;
+}
+
 int CommandBus::sampleRate() const
 {
     return static_cast<int>(impl_->root[schema::kSampleRate]);

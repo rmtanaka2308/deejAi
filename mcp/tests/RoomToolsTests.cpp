@@ -304,8 +304,9 @@ Names names(const Json &songs)
     return result;
 }
 const std::set<std::string> kTools{
-    "get_queue", "list_media", "get_analysis", "add_to_queue", "move_in_queue", "remove_from_queue", "undo",
-    "redo",      "play",       "pause",        "play_next",    "play_previous", "play_song",         "set_shuffle"};
+    "get_queue",         "list_media",    "get_analysis", "add_to_queue", "move_in_queue",
+    "remove_from_queue", "undo",          "redo",         "play",         "pause",
+    "play_next",         "play_previous", "play_song",    "set_shuffle",  "set_transition"};
 } // namespace
 
 TEST_CASE("Everything that the person can do in the Sala has a tool, or a reason not to have one", "[tools][list]")
@@ -315,6 +316,8 @@ TEST_CASE("Everything that the person can do in the Sala has a tool, or a reason
         std::string tool;
         // Only without a tool.
         std::string reason;
+        // The definitions of the contract with what the tool takes, when they are not the one of the action.
+        std::vector<std::string> takes{};
     };
     const std::map<std::string, Choice> choices{
         {"play", {"play", ""}},
@@ -335,8 +338,8 @@ TEST_CASE("Everything that the person can do in the Sala has a tool, or a reason
         {"setSuggestions", {"", "Only the person chooses whether to see suggestions."}},
         {"editTransition", {"", "Opens the editor on the screen of the person."}},
         {"cancelTransition", {"", "Closes the editor of the person."}},
-        // set_transition will do it without an editor (#29).
-        {"applyTransition", {"", "Needs the editor that the person opened."}},
+        // Without an editor, the tool says the song instead.
+        {"applyTransition", {"set_transition", "", {"RoomEditTransition", "RoomChosenTransition"}}},
         {"setOrderWaits", {"", "Only the person chooses whether the queue waits for the editor."}},
     };
     Sala sala({});
@@ -365,7 +368,7 @@ TEST_CASE("Everything that the person can do in the Sala has a tool, or a reason
         CHECK(choice != choices.end());
         if (choice == choices.end())
             continue;
-        const auto &[name, reason] = choice->second;
+        const auto &[name, reason, takes] = choice->second;
         CHECK(name.empty() != reason.empty());
         if (name.empty())
             continue;
@@ -373,7 +376,11 @@ TEST_CASE("Everything that the person can do in the Sala has a tool, or a reason
         if (!tools.contains(name))
             continue;
         // It takes what the action takes.
-        auto expected = action["properties"].object();
+        Object expected;
+        for (const auto &definition : takes)
+            expected.merge(Object(wire::definitions()[definition]["properties"].object()));
+        if (takes.empty())
+            expected = action["properties"].object();
         expected.erase("kind");
         const auto &taken = tools[name]["properties"].object();
         CHECK(taken.size() == expected.size());
@@ -818,8 +825,9 @@ TEST_CASE("A call that is wrong, or that the Sala does not allow, says why and c
         INFO(tool << ": " << text);
         CHECK(text.find(field) != std::string::npos);
     };
-    for (const auto *tool : {"move_in_queue", "remove_from_queue", "play_song"})
+    for (const auto *tool : {"move_in_queue", "remove_from_queue", "play_song", "set_transition"})
         says(tool, {}, "songId");
+    says("set_transition", {{"songId", c}, {"type", "swirl"}}, "type");
     for (const auto *tool : {"add_to_queue", "get_analysis"})
         says(tool, {}, "mediaId");
     says("add_to_queue", {{"mediaId", sala.media("a")}, {"path", "C:/song.wav"}}, "path");
@@ -1030,6 +1038,7 @@ TEST_CASE("Without an open request no tool does anything", "[tools][refusal]")
         {"play_previous", {}},
         {"play_song", {{"songId", sala.id("b")}}},
         {"set_shuffle", {{"on", true}}},
+        {"set_transition", {{"songId", sala.id("b")}, {"type", "cut"}}},
     };
     REQUIRE(calls.size() == kTools.size());
     const auto allRefuse = [&](const std::string &why) {
@@ -1109,7 +1118,8 @@ TEST_CASE("With 100 songs, each tool answers in far less than 100 ms", "[tools][
         time("set_shuffle", {{"on", true}});
         sala.use("undo");
     }
-    REQUIRE(times.size() == kTools.size());
+    // The one of set_transition is in SetTransitionTests.cpp, because these songs have no analysis.
+    REQUIRE(times.size() == kTools.size() - 1);
     for (auto &[tool, taken] : times)
     {
         std::ranges::sort(taken);

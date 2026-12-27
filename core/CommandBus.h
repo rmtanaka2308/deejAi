@@ -169,6 +169,8 @@ class CommandBus
 
     // Returns an immutable value snapshot of the current project state.
     ProjectSnapshot snapshot() const;
+    // The queue of snapshot(), without reading the rest of the project.
+    std::vector<QueueEntry> queue() const;
     int sampleRate() const;
 
     // Monotonically increasing revision number; starts at 0 and increments on

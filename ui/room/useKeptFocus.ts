@@ -1,4 +1,4 @@
-import { useLayoutEffect, useRef, type FocusEvent } from 'react'
+import { useEffect, useLayoutEffect, useRef, type FocusEvent } from 'react'
 import type { QueuedSong } from './state'
 
 /**
@@ -9,28 +9,66 @@ import type { QueuedSong } from './state'
 export function useKeptFocus(queue: QueuedSong[]) {
   const ref = useRef<HTMLElement>(null)
   const focused = useRef<Element>(undefined)
+  const blurred = useRef(false)
+  const pending = useRef<{ gone: Element, last: QueuedSong[] }>(undefined)
+  const latest = useRef(queue)
   const before = useRef(queue)
-  useLayoutEffect(() => {
-    const last = before.current
-    before.current = queue
-    const gone = focused.current
-    if (!gone || gone.isConnected) return
-    focused.current = undefined
+
+  function restore(gone: Element, last: QueuedSong[], now: QueuedSong[]) {
     const id = gone.closest('[data-song]')?.getAttribute('data-song')
     const place = (songs: QueuedSong[]) => songs.findIndex(s => s.id === id)
     // The row of the same song, or the one that took its place.
-    const row = ref.current?.querySelectorAll<HTMLElement>('li[data-song]')[place(queue) < 0 ? Math.min(place(last), queue.length - 1) : place(queue)]
+    const row = ref.current?.querySelectorAll<HTMLElement>('li[data-song]')[place(now) < 0 ? Math.min(place(last), now.length - 1) : place(now)]
     // The same kind of control. The one that plays never takes the place of another, or the next Enter would change songs.
     const kind = ['[data-remove]', '[data-play]'].find(kind => gone.matches(kind)) ?? '[aria-expanded]'
     const next = id === undefined ? ref.current?.querySelector<HTMLElement>('select, li[data-song]')
       : gone.matches('li') ? row
       : row?.querySelector<HTMLElement>(kind) ?? row
     ;(next ?? ref.current?.querySelector<HTMLElement>('h2'))?.focus()
+  }
+
+  useLayoutEffect(() => {
+    const last = before.current
+    before.current = latest.current = queue
+    const gone = focused.current
+    if (!gone || gone.isConnected) return
+    focused.current = undefined
+    // Do not steal focus while another window is active; restore it when this window comes back.
+    if (blurred.current) {
+      pending.current = { gone, last }
+      return
+    }
+    restore(gone, last, queue)
   })
+
+  useEffect(() => {
+    function onWindowFocus() {
+      blurred.current = false
+      const lost = pending.current
+      pending.current = undefined
+      if (lost && (!document.activeElement || document.activeElement === document.body))
+        restore(lost.gone, lost.last, latest.current)
+    }
+    addEventListener('focus', onWindowFocus)
+    return () => removeEventListener('focus', onWindowFocus)
+  }, [])
+
   return {
     ref,
-    onFocus(event: FocusEvent) { focused.current = event.target },
-    // React stays silent when the element is removed, so this is always the person leaving.
-    onBlur() { focused.current = undefined },
+    onFocus(event: FocusEvent) {
+      focused.current = event.target
+      blurred.current = false
+      pending.current = undefined
+    },
+    // React stays silent when the element is removed, so this is either the person leaving or the window losing focus.
+    onBlur(event: FocusEvent) {
+      if (!event.relatedTarget && !document.hasFocus() && document.activeElement === event.target) {
+        blurred.current = true
+        return
+      }
+      focused.current = undefined
+      blurred.current = false
+      pending.current = undefined
+    },
   }
 }

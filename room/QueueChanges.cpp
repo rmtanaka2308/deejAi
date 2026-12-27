@@ -1,7 +1,9 @@
 #include "QueueChanges.h"
 
 #include <algorithm>
+#include <cmath>
 #include <cstddef>
+#include <map>
 #include <optional>
 #include <utility>
 #include <variant>
@@ -34,6 +36,18 @@ const Id *songOf(const Command &command)
     return nullptr;
 }
 
+// With the names of the editor (ui/room/texts.ts).
+std::string textOf(const ChosenTransition &choice)
+{
+    static const std::map<TransitionType, std::string> names{{TransitionType::Cut, "corte seco"},
+                                                             {TransitionType::Fade, "subida"},
+                                                             {TransitionType::Crossfade, "troca suave"},
+                                                             {TransitionType::BassSwap, "troca de graves"}};
+    const auto &name = names.at(choice.type);
+    return choice.type == TransitionType::Cut ? name
+                                              : name + ", " + std::to_string(std::lround(choice.beats)) + " batidas";
+}
+
 std::string nameOf(const ProjectSnapshot &project, const QueueEntry &entry)
 {
     const auto media =
@@ -62,7 +76,7 @@ std::vector<chat::Change> queueChanges(const ProjectSnapshot &before, const Proj
         return found == queue.end() ? nullptr : &*found;
     };
     std::vector<chat::Change> changes;
-    std::vector<Id> told;
+    std::vector<Id> told, toldChoices;
     bool isModeTold = false;
     for (const auto &command : commands)
     {
@@ -75,6 +89,14 @@ std::vector<chat::Change> queueChanges(const ProjectSnapshot &before, const Proj
             // Turned off and on again.
             else if (after.queueShuffle)
                 changes.push_back({.what = "A ordem da fila mudou"});
+        }
+        if (const auto *choice = std::get_if<SetChosenTransitionCommand>(&command);
+            choice && std::ranges::find(toldChoices, choice->entryId) == toldChoices.end())
+        {
+            toldChoices.push_back(choice->entryId);
+            const auto *from = find(was, choice->entryId), *to = pairedChoice(after.queue, choice->entryId);
+            if (to && (!from || from->chosenTransition != to->chosenTransition))
+                changes.push_back({"Transição para “" + nameOf(after, *to) + "”: " + textOf(*to->chosenTransition)});
         }
         const auto *song = songOf(command);
         if (!song || std::ranges::find(told, *song) != told.end())
@@ -94,7 +116,9 @@ std::vector<chat::Change> queueChanges(const ProjectSnapshot &before, const Proj
 std::string whenHeard(const ProjectSnapshot &before, const ProjectSnapshot &after, const Held &held)
 {
     const auto was = toCome(before, held), is = toCome(after, held);
-    const auto first = std::ranges::mismatch(was, is, {}, &QueueEntry::id, &QueueEntry::id);
+    const auto first = std::ranges::mismatch(was, is, [](const QueueEntry &a, const QueueEntry &b) {
+        return a.id == b.id && a.chosenTransition == b.chosenTransition;
+    });
     if (first.in1 == was.end() && first.in2 == is.end())
         return {};
     const auto changes = first.in1 - was.begin() + 1;

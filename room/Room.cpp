@@ -2,6 +2,8 @@
 #include "AutoOrder.h"
 #include "Changes.h"
 #include "ClipTime.h"
+#include "Draft.h"
+#include "QueueChanges.h"
 #include "ShuffleOrder.h"
 #include "SongSound.h"
 #include "Suggestions.h"
@@ -30,6 +32,9 @@ constexpr auto kSongIsBeingRead = "Esta música ainda está sendo lida.";
 constexpr auto kNoLongerHolds = "Esta sugestão não vale mais.";
 constexpr auto kChangeIsStarting = "A troca começa em instantes.";
 constexpr auto kEditorClosed = "A fila mudou enquanto você escolhia. Abra a transição de novo.";
+// Only for the AI, which cannot see it in the draft.
+constexpr auto kChangedMeanwhile = "A fila ou esta transição mudou durante o pedido, e get_queue não mostra isso. Não "
+                                   "tente de novo: avise a pessoa.";
 constexpr auto kTooLateForLonger = "Já não dá tempo para uma troca mais longa.";
 
 // The windows of the analysis have half a second, so the real end is up to that much earlier. By then the next song
@@ -518,11 +523,13 @@ struct Room::Impl
 
     // The one place that compares the queue with the mix. The first `keep` songs of `heard` stay as they are, and all
     // the others follow them in the order of `queue`, which has the entries of `from`. `built` is how many changes on
-    // the beat may be built.
+    // the beat may be built. With `asks`, somebody only wants to know the mix that this leads to, so there are no
+    // commands. The mix of `from` is then the one of now, which is already known.
     Plan bring(const ProjectSnapshot &from, std::vector<QueueEntry> queue, const Timeline &heard, std::size_t keep,
-               const Moment &when, int built = kBuiltAtOnce)
+               const Moment &when, int built = kBuiltAtOnce, bool asks = false)
     {
-        const auto before = readTimeline(from);
+        const auto fresh = asks ? std::nullopt : std::optional(readTimeline(from));
+        const auto &before = fresh ? *fresh : timeline();
         Plan plan{{}, {}, {before.sampleRate, before.bpm, heard.songs}, keep, when, {}, {}};
         plan.mix.songs.resize(keep);
         plan.choices = choicesOf(queue);
@@ -574,6 +581,8 @@ struct Room::Impl
             queue.erase(song);
         }
         plan.queue.insert(plan.queue.end(), queue.begin(), queue.end());
+        if (asks)
+            return plan;
 
         std::vector<Command> links;
         for (const auto &song : plan.mix.songs)
@@ -1123,14 +1132,19 @@ struct Room::Impl
     // Why the transition into this song cannot change now.
     std::optional<CommandError> cannotEdit(const Id &id, const Moment &when) const
     {
-        const auto &queue = project().queue;
-        const auto &songs = timeline().songs;
+        return cannotEdit(id, project().queue, timeline(), when);
+    }
+    // The same in the queue and the mix that a request leads to.
+    std::optional<CommandError> cannotEdit(const Id &id, const std::vector<QueueEntry> &queue, const Timeline &mix,
+                                           const Moment &when) const
+    {
+        const auto &songs = mix.songs;
         const auto entry = std::ranges::find(queue, id, &QueueEntry::id);
         if (entry == queue.end())
             return CommandError{ErrorCode::NotFound, kNotInQueue};
         const auto song = std::ranges::find(songs, id, &PlacedSong::entryId);
         // Also during the change into it.
-        if (song != songs.end() && std::size_t(song - songs.begin()) <= currentIndex(timeline(), when.now))
+        if (song != songs.end() && std::size_t(song - songs.begin()) <= currentIndex(mix, when.now))
             return refused(kAlreadyPlayed);
         if (const auto untouchable = held(when); const auto *why = untouchable.whyNot(id))
             return refused(*why);
@@ -1142,7 +1156,7 @@ struct Room::Impl
             return refused("A música antes desta ainda está sendo lida.");
         const auto isKnown = [&](const PlacedSong &each) {
             const auto analysis = changes.analysisOf(each.clip.mediaId);
-            return analysis && analysis->sampleRate == timeline().sampleRate;
+            return analysis && analysis->sampleRate == mix.sampleRate;
         };
         const auto hasFailed = [&](const PlacedSong &each) {
             return changes.analysisOf(each.clip.mediaId) ||
@@ -1159,9 +1173,140 @@ struct Room::Impl
                     : "A música antes desta ainda está sendo analisada.");
         // The person already asked for the next song, and that change does not follow any choice.
         const auto place = std::size_t(song - songs.begin());
-        if (place == currentIndex(timeline(), when.now) + 1 && exitOf(timeline(), place, when))
+        if (place == currentIndex(mix, when.now) + 1 && exitOf(mix, place, when))
             return refused(kChangeIsStarting);
         return {};
+    }
+
+    using Offered = std::map<TransitionType, TransitionEditor::Choice>;
+    // What still has time. What is `there` stays: when it is too late for it, nothing can change any more.
+    static Offered offered(const mix::TransitionChoices &all, const PlacedSong &from, const Moment &when,
+                           const std::optional<ShownTransition> &there)
+    {
+        Offered choices;
+        for (const auto &[type, fits] : all.types)
+        {
+            auto &choice = choices[type];
+            choice = {{}, fits.usual, fits.reason, fits.blocked};
+            for (const auto &duration : fits.durations)
+            {
+                const ShownTransition shown{type, duration.beats, double(duration.seconds)};
+                const auto fall = mix::fallOf(duration, from.clip.speed);
+                const auto start =
+                    from.start - heardRange(from.clip).start + std::llround(fall.value_or(0) / from.clip.speed);
+                if (fall && start < when.entry && shown != there)
+                    choice.reason = kTooLateForLonger;
+                else
+                    choice.durations.push_back({shown.beats, shown.seconds});
+            }
+            if (choice.durations.empty() && !fits.durations.empty())
+                choice = {{}, {}, {}, kTooLateForLonger};
+            else if (choice.usual &&
+                     !contains(choice.durations, *choice.usual, &TransitionEditor::Choice::Duration::beats))
+                choice.usual = choice.durations.back().beats;
+        }
+        return choices;
+    }
+    static std::variant<ShownTransition, CommandError> pick(const mix::TransitionChoices &fits, const Offered &choices,
+                                                            TransitionType type, const std::optional<double> &beats)
+    {
+        const auto &choice = choices.at(type);
+        if (choice.blocked)
+            return refused(*choice.blocked);
+        const auto wanted =
+            beats || type == TransitionType::Cut ? fitting(fits, type, beats.value_or(0)) : std::nullopt;
+        if (!wanted || (type != TransitionType::Cut &&
+                        !contains(choice.durations, wanted->beats, &TransitionEditor::Choice::Duration::beats)))
+            return refused(choice.reason.value_or("Esta troca não tem essa duração."));
+        return *wanted;
+    }
+
+    // A choice in the queue and the mix that a request leads to.
+    Room::RequestedTransition requested(const std::vector<QueueEntry> &queue, const Timeline &mix, const Id &song,
+                                        TransitionType type, const std::optional<double> &beats,
+                                        const Moment &when) const
+    {
+        if (auto error = cannotEdit(song, queue, mix, when))
+            return {std::move(error)};
+        const auto to = std::ranges::find(mix.songs, song, &PlacedSong::entryId), from = std::prev(to);
+        const auto question = forChange(mix, *from, *to, musicEnd());
+        const auto fits = mix::transitionChoices({*changes.analysisOf(from->clip.mediaId), question.first},
+                                                 {*changes.analysisOf(to->clip.mediaId), question.second}, mix.bpm);
+        const auto thereIn = [&](const std::vector<QueueEntry> &entries) {
+            return transitionOf(fits, choiceBetween(choicesOf(entries), from->entryId, song));
+        };
+        // Only what the project already plays may start too soon. What the request asked for before has no such right.
+        const auto &now = project().queue;
+        const auto place = std::ranges::find(now, song, &QueueEntry::id);
+        const bool isPair = place != now.end() && place != now.begin() && std::prev(place)->id == from->entryId;
+        Room::RequestedTransition result;
+        result.choices = offered(fits, *from, when, isPair ? std::optional(thereIn(now)) : std::nullopt);
+        auto picked = pick(fits, result.choices, type, beats);
+        if (auto *error = std::get_if<CommandError>(&picked))
+            result.error = std::move(*error);
+        else if (result.transition = std::get<ShownTransition>(picked); result.transition != thereIn(queue))
+            result.commands = {SetChosenTransitionCommand{
+                song, ChosenTransition{type, quantizeDouble(result.transition.beats), from->entryId}}};
+        return result;
+    }
+
+    // Whether the same song comes before this one in both queues, with the same choice.
+    static bool isSameChange(const std::vector<QueueEntry> &a, const std::vector<QueueEntry> &b, const Id &song)
+    {
+        const auto inA = std::ranges::find(a, song, &QueueEntry::id), inB = std::ranges::find(b, song, &QueueEntry::id);
+        if (inA == a.end() || inB == b.end())
+            return inA == a.end() && inB == b.end();
+        if (inA == a.begin() || inB == b.begin())
+            return inA == a.begin() && inB == b.begin();
+        return std::prev(inA)->id == std::prev(inB)->id && inA->chosenTransition == inB->chosenTransition;
+    }
+
+    // The question is about the queue that the request would lead to now, so it goes the way of assemble() without
+    // entering the project.
+    Room::RequestedTransition chooseTransition(const std::vector<Command> &commands,
+                                               const std::vector<QueueEntry> &asked, const Id &song,
+                                               TransitionType type, const std::optional<double> &beats)
+    {
+        const auto when = moment();
+        const auto edits = refit(commands, project(), held(when)).commands;
+        auto after = project();
+        if (!edits.empty())
+        {
+            // They only touch the queue, and copying and checking 100 tracks would take most of the time of the tool.
+            auto queueOnly = after;
+            queueOnly.tracks.clear();
+            queueOnly.transitions.clear();
+            for (auto &entry : queueOnly.queue)
+                entry.clipId.reset();
+            const auto copy = Draft::open(queueOnly, 0);
+            if (!copy || !copy.draft->executeGroup("Request", edits).ok)
+                return {refused(kChangedMeanwhile)};
+            auto queue = copy.draft->snapshot().queue;
+            for (auto &entry : queue)
+                if (const auto now = std::ranges::find(after.queue, entry.id, &QueueEntry::id);
+                    now != after.queue.end())
+                    entry.clipId = now->clipId;
+            after.queue = std::move(queue);
+        }
+        const auto untouchable = held(when);
+        // Before the playback starts, the first song is held as one that already played, but nobody heard it.
+        const auto status = transport.status();
+        const bool isUnheard = status.state == Transport::State::stopped && status.sample == 0;
+        const bool isHeld = !isUnheard && untouchable.whyNot(song);
+        // With another song before it, or another choice, the draft would not get what fits here, and the request would
+        // be a conflict. One that is held, or that left, has a better reason.
+        if (!isHeld && isQueued(song) && !isSameChange(after.queue, asked, song))
+            return {refused(kChangedMeanwhile)};
+        if (!after.queue.empty() && after.queue.front().id == song && !isHeld)
+            return {refused("Esta é a primeira música da fila, e nenhuma vem antes dela.")};
+        // What comes later changes nothing between these two, so it only would take time. The held songs always stay.
+        const auto last = std::ranges::find_if(after.queue.rbegin(), after.queue.rend(), [&](const QueueEntry &entry) {
+            return entry.id == song || untouchable.whyNot(entry.id);
+        });
+        after.queue.erase(last.base(), after.queue.end());
+        const auto queue = after.queue;
+        const auto plan = planWith(edits, std::move(after), when, true);
+        return requested(queue, plan.mix, song, type, beats, when);
     }
 
     std::optional<TransitionEditor> editorNow(const Moment &when)
@@ -1187,30 +1332,8 @@ struct Room::Impl
         }
 
         const auto chosen = choiceBetween(choicesOf(project().queue), from.entryId, to.entryId);
-        TransitionEditor editor{editing->id, to.entryId, from.name, transitionOf(editing->fits, chosen), {}};
-        for (const auto &[type, fits] : editing->fits.types)
-        {
-            auto &choice = editor.choices[type];
-            choice = {{}, fits.usual, fits.reason, fits.blocked};
-            for (const auto &duration : fits.durations)
-            {
-                const ShownTransition shown{type, duration.beats, double(duration.seconds)};
-                const auto fall = mix::fallOf(duration, from.clip.speed);
-                const auto start =
-                    from.start - heardRange(from.clip).start + std::llround(fall.value_or(0) / from.clip.speed);
-                // The one that is there stays: when it is too late for it, nothing can change any more.
-                if (fall && start < when.entry && shown != editor.transition)
-                    choice.reason = kTooLateForLonger;
-                else
-                    choice.durations.push_back({shown.beats, shown.seconds});
-            }
-            if (choice.durations.empty() && !fits.durations.empty())
-                choice = {{}, {}, {}, kTooLateForLonger};
-            else if (choice.usual &&
-                     !contains(choice.durations, *choice.usual, &TransitionEditor::Choice::Duration::beats))
-                choice.usual = choice.durations.back().beats;
-        }
-        return editor;
+        const auto there = transitionOf(editing->fits, chosen);
+        return TransitionEditor{editing->id, to.entryId, from.name, there, offered(editing->fits, from, when, there)};
     }
 
     std::optional<CommandError> editTransition(const Id &song)
@@ -1236,13 +1359,10 @@ struct Room::Impl
         if (auto error = cannotEdit(song, when))
             return error;
         const auto editor = editorNow(when).value();
-        const auto &choice = editor.choices.at(type);
-        if (choice.blocked)
-            return refused(*choice.blocked);
-        const auto wanted = fitting(editing->fits, type, beats);
-        if (!wanted || (type != TransitionType::Cut &&
-                        !contains(choice.durations, wanted->beats, &TransitionEditor::Choice::Duration::beats)))
-            return refused(choice.reason.value_or("Esta troca não tem essa duração."));
+        const auto picked = pick(editing->fits, editor.choices, type, beats);
+        if (const auto *error = std::get_if<CommandError>(&picked))
+            return *error;
+        const auto *wanted = &std::get<ShownTransition>(picked);
         if (*wanted != editor.transition)
         {
             const ChosenTransition chosen{type, quantizeDouble(wanted->beats), editing->from};
@@ -1284,7 +1404,7 @@ struct Room::Impl
 
     // All that enters the project in one step so that the mix follows these edits of the queue, which come first.
     // `after` is the project with them.
-    Plan planWith(std::vector<Command> edits, ProjectSnapshot after, const Moment &when)
+    Plan planWith(std::vector<Command> edits, ProjectSnapshot after, const Moment &when, bool asks = false)
     {
         // A song that leaves the queue takes its part of the mix along.
         std::erase_if(edits, [&](Command &edit) {
@@ -1299,7 +1419,7 @@ struct Room::Impl
             return std::erase_if(after.tracks, [&](const Track &track) { return track.id == placed->trackId; }) == 0;
         });
         const auto keep = std::max(settledSongs(timeline(), when), openedSongs(after.queue));
-        auto plan = bring(after, after.queue, timeline(), keep, when);
+        auto plan = bring(after, after.queue, timeline(), keep, when, kBuiltAtOnce, asks);
         plan.commands.insert(plan.commands.begin(), edits.begin(), edits.end());
         return plan;
     }
@@ -1346,6 +1466,32 @@ struct Room::Impl
         return nullptr;
     }
 
+    // The first transition that a request chose and that cannot be there any more, in the queue and the mix that it
+    // leads to.
+    std::optional<CommandError> noLongerFits(const std::vector<Command> &edits, const ProjectSnapshot &after,
+                                             const Timeline &mix, const Moment &when) const
+    {
+        for (const auto &edit : edits)
+        {
+            const auto *command = std::get_if<SetChosenTransitionCommand>(&edit);
+            if (!command)
+                continue;
+            const auto *entry = pairedChoice(after.queue, command->entryId);
+            if (!entry)
+                continue;
+            const auto &choice = *entry->chosenTransition;
+            const auto error = requested(after.queue, mix, entry->id, choice.type, choice.beats, when).error;
+            if (!error)
+                continue;
+            const auto media =
+                std::ranges::find_if(after.media, [&](const MediaItem &item) { return item.id == entry->mediaId; });
+            return refused("O pedido não entrou por causa de “" +
+                           shownName(media == after.media.end() ? nullptr : &*media, entry->fileName) + "”. " +
+                           error->message);
+        }
+        return {};
+    }
+
     // The project must not change here, because `after` was made from the one of now. So there is no follow(), and the
     // file that nobody wants any more stops being read at the next update.
     std::variant<std::vector<Command>, CommandError> assemble(const std::vector<Command> &edits,
@@ -1361,6 +1507,8 @@ struct Room::Impl
             return refused("O pedido não entrou porque, por enquanto, a fila aceita até " + std::to_string(kMaxQueued) +
                            " músicas.");
         auto plan = planWith(edits, after, when);
+        if (auto error = noLongerFits(edits, after, plan.mix, when))
+            return *std::move(error);
         rememberEdits(edits, plan);
         if (after.queueShuffle != project().queueShuffle)
             shuffleChanged(after.queueShuffle, after.queue);
@@ -1729,6 +1877,18 @@ struct Room::Impl
                 return decision;
         }
         plan = bring(proposed, queue, heard, kept, when, built);
+        // A song that came back too late for its place stays after what already played, just as if it had not been read
+        // in time. Future undos must not think that the history moved the songs that stayed ahead of it.
+        for (std::size_t i = 0; i < kept && i < plan.queue.size(); ++i)
+        {
+            const auto ahead = std::ranges::find(proposed.queue, plan.queue[i].id, &QueueEntry::id);
+            if (ahead == proposed.queue.end())
+                continue;
+            for (auto j = i + 1; j < plan.queue.size(); ++j)
+                if (const auto late = std::ranges::find(proposed.queue, plan.queue[j].id, &QueueEntry::id);
+                    late < ahead)
+                    plan.late.emplace_back(late->id, ahead->id);
+        }
         plan.reopened = isReopened ? kept : 0;
         decision.automaticCommands = plan.commands;
         decision.skip = looksTheSame(proposed, plan);
@@ -2216,6 +2376,12 @@ std::variant<std::vector<Command>, CommandError> Room::assemble(const std::vecto
     return impl_->assemble(commands, after);
 }
 
+Room::RequestedTransition Room::chooseTransition(const std::vector<Command> &commands,
+                                                 const std::vector<QueueEntry> &asked, const Id &song,
+                                                 TransitionType type, const std::optional<double> &beats)
+{
+    return impl_->chooseTransition(commands, asked, song, type, beats);
+}
 std::optional<CommandError> Room::playSongFromRequest(const Id &song, SongChange change)
 {
     return impl_->playSong(song, change, true);

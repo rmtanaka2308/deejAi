@@ -7,6 +7,7 @@
 #include <algorithm>
 #include <cstddef>
 #include <functional>
+#include <map>
 #include <string>
 #include <utility>
 #include <variant>
@@ -63,6 +64,37 @@ Json inputOf(const std::string &action)
         if (name.str() != "kind" && name.str() != "change")
             required.push_back(name);
     return inputWith(std::move(properties), std::move(required));
+}
+
+// The two songs and the choice of the editor of the person, without the editor. A cut has no `beats` to say.
+Json transitionInput()
+{
+    auto input = inputOf("RoomChosenTransition").object();
+    auto properties = input["properties"].object();
+    properties["songId"] = inputOf("RoomEditTransition")["properties"]["songId"];
+    return inputWith(std::move(properties), {"songId", "type"});
+}
+
+const std::vector<std::pair<TransitionType, std::string>> kTypes{{TransitionType::Crossfade, "crossfade"},
+                                                                 {TransitionType::BassSwap, "bassSwap"},
+                                                                 {TransitionType::Fade, "fade"},
+                                                                 {TransitionType::Cut, "cut"}};
+// So that the agent can correct itself.
+std::string whatFits(const std::map<TransitionType, room::TransitionEditor::Choice> &choices)
+{
+    std::string text;
+    for (const auto &[type, name] : kTypes)
+    {
+        const auto choice = choices.find(type);
+        if (choice == choices.end() || choice->second.blocked)
+            continue;
+        text += (text.empty() ? " Cabem: " : "; ") + name;
+        std::string beats;
+        for (const auto &duration : choice->second.durations)
+            beats += (beats.empty() ? "" : ", ") + wire::encode(Json(duration.beats));
+        text += beats.empty() ? " (sem beats)" : " com beats " + beats;
+    }
+    return text.empty() ? text : text + ".";
 }
 
 Id idIn(const Json &arguments, const char *field)
@@ -201,6 +233,18 @@ struct RoomTools::Impl
         return answer(encodeAnalysis(mediaId, status));
     }
 
+    // Whether these made a step in the draft. Nothing when it refused them. Commands that change nothing are accepted
+    // without a step, and then there is nothing for `undo` to take back.
+    static std::optional<bool> enter(Draft &draft, std::string_view label, const std::vector<Command> &commands)
+    {
+        if (commands.empty())
+            return false;
+        const auto before = draft.commands().size();
+        if (!draft.executeGroup(label, commands).ok)
+            return {};
+        return draft.commands().size() != before;
+    }
+
     // One step of the draft, so that one undo of the AI takes back one thing that it did. `song` is the one that
     // changed, or nothing for a song that the edit itself puts in the queue.
     ToolResult edit(Draft &draft, std::string_view label, const room::QueueEdit &edit, std::optional<Id> song = {})
@@ -208,13 +252,12 @@ struct RoomTools::Impl
         if (const auto *error = std::get_if<CommandError>(&edit))
             return refusal(error->message);
         const auto &commands = std::get<std::vector<Command>>(edit);
-        // The song may already be there, and the bus refuses a group without commands.
-        if (!commands.empty())
-        {
-            if (!draft.executeGroup(label, commands).ok)
-                return refusal(kNotNow);
+        // The song may already be there.
+        const auto stepped = enter(draft, label, commands);
+        if (!stepped)
+            return refusal(kNotNow);
+        if (*stepped)
             keep({});
-        }
         if (!song)
             song = std::get<AddToQueueCommand>(commands.front()).id;
         auto queue = queueOf(draft);
@@ -224,14 +267,36 @@ struct RoomTools::Impl
 
     ToolResult setShuffle(Draft &draft, bool on)
     {
-        const auto commands = services.room.shuffleDraft(draft.snapshot(), on);
-        if (!commands.empty())
+        const auto stepped = enter(draft, on ? "Ligar o aleatório" : "Desligar o aleatório",
+                                   services.room.shuffleDraft(draft.snapshot(), on));
+        if (!stepped)
+            return refusal(kNotNow);
+        if (*stepped)
+            keep({});
+        return answer(queueOf(draft));
+    }
+
+    ToolResult setTransition(Draft &draft, const Json &arguments)
+    {
+        const auto song = idIn(arguments, "songId");
+        const auto type =
+            std::ranges::find(kTypes, arguments["type"].str(), &std::pair<TransitionType, std::string>::second)->first;
+        const auto chosen = services.room.chooseTransition(
+            draft.commands(), draft.queue(), song, type,
+            arguments.has("beats") ? std::optional(arguments["beats"].number()) : std::nullopt);
+        if (chosen.error)
+            return refusal(chosen.error->message + whatFits(chosen.choices));
+        if (!chosen.commands.empty())
         {
-            if (!draft.executeGroup(on ? "Ligar o aleatório" : "Desligar o aleatório", commands).ok)
+            // Without a step, the draft did not get the choice.
+            if (!enter(draft, "Mudar a transição", chosen.commands).value_or(false))
                 return refusal(kNotNow);
             keep({});
         }
-        return answer(queueOf(draft));
+        return answer(Object{{"songId", song},
+                             {"transition", Object{{"type", arguments["type"]},
+                                                   {"beats", chosen.transition.beats},
+                                                   {"seconds", chosen.transition.seconds}}}});
     }
 
     ToolResult undo(Draft &draft)
@@ -293,7 +358,8 @@ struct RoomTools::Impl
                 return refusal(error->message);
             commands = std::get<std::vector<Command>>(moved);
         }
-        if (!commands.empty() && !draft.executeGroup("Tocar uma música da fila", commands).ok)
+        const auto stepped = enter(draft, "Tocar uma música da fila", commands);
+        if (!stepped)
             return refusal(kNotNow);
         const auto *media = entry->mediaId ? findMedia(project, *entry->mediaId) : nullptr;
         const auto &action = wait(
@@ -304,7 +370,7 @@ struct RoomTools::Impl
                 return hasStep ? services.room.playSongFromRequest(song, change) : services.room.playSong(song, change);
             },
             song);
-        keep({!commands.empty(), action});
+        keep({*stepped, action});
         return waiting();
     }
 
@@ -407,6 +473,13 @@ std::vector<Tool> RoomTools::tools()
             queue,
         inputOf("RoomSetShuffle"),
         [impl](Draft &draft, const Json &arguments) { return impl->setShuffle(draft, arguments["on"].boolean()); }));
+    tools.push_back(
+        impl->tool("set_transition",
+                   "Changes how the song right before this one in the queue gives way to it. The two then "
+                   "stay together in the automatic order. Say `beats` for every type but `cut`. When it does "
+                   "not fit, the answer says what does.",
+                   transitionInput(),
+                   [impl](Draft &draft, const Json &arguments) { return impl->setTransition(draft, arguments); }));
     tools.push_back(impl->tool("undo",
                                "Takes back the last change that this request made to the queue. It never reaches what "
                                "was there before the request." +
