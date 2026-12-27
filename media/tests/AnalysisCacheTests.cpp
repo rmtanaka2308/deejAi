@@ -9,6 +9,7 @@
 #include <algorithm>
 #include <array>
 #include <atomic>
+#include <chrono>
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
@@ -235,18 +236,31 @@ TEST_CASE("Nobody sees half a cache file while others replace it", "[analysis]")
     REQUIRE(detail::saveAnalysis(temp.path(), analyses[0], {}));
     REQUIRE(readFile(entry) == contents[0]);
 
+    constexpr int writesPerWriter = 40;
+    constexpr int minimumReads = 20;
+    constexpr auto readDeadline = std::chrono::seconds(20);
     std::atomic<int> saved = 0, torn = 0, writing = 3;
-    std::atomic<int> reads = 0;
+    std::atomic<int> reads = 0, attempts = 0, started = 0;
+    const auto deadline = std::chrono::steady_clock::now() + readDeadline;
     {
         std::vector<std::jthread> threads;
         for (std::size_t i = 1; i < analyses.size(); ++i)
             threads.emplace_back([&, i] {
-                for (int n = 0; n < 40; ++n)
+                ++started;
+                // Keep replacing the cache until the readers have read it while it changes, so a fast writer cannot
+                // finish before they get a chance.
+                for (int n = 0;
+                     n < writesPerWriter || (reads < minimumReads && std::chrono::steady_clock::now() < deadline); ++n)
+                {
+                    ++attempts;
                     saved += detail::saveAnalysis(temp.path(), analyses[i], {});
+                }
                 --writing;
             });
         for (int i = 0; i < 2; ++i)
             threads.emplace_back([&] {
+                while (started < 3)
+                    std::this_thread::yield();
                 while (writing > 0)
                 {
                     // While Windows swaps the file, opening it may fail. That is a miss, not a torn read.
@@ -261,11 +275,15 @@ TEST_CASE("Nobody sees half a cache file while others replace it", "[analysis]")
             });
     }
     CHECK(reads > 0);
+    INFO("Expected at least " << minimumReads << " complete reads while writers kept replacing the cache for up to "
+                              << readDeadline.count() << " s.");
+    CHECK(reads >= minimumReads);
     CHECK(torn == 0);
     const auto last = readFile(entry);
     CHECK(std::ranges::count(contents, last) > 0);
+    CHECK(attempts >= 3 * writesPerWriter);
     if (same)
-        CHECK(saved == 3 * 40);
+        CHECK(saved == attempts);
     else // Windows may refuse a swap while another one is happening, but never all of them.
         CHECK(last != contents[0]);
     CHECK(countFiles(temp.path()) == 1);
