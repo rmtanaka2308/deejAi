@@ -828,10 +828,16 @@ struct Session
             if (!playing())
             {
                 REQUIRE(to == (back ? 0 : steps.size() - 1));
+                const auto currentChanges = changes();
                 for (const auto &item : expected)
                 {
                     REQUIRE(item.shuffle == project.queueShuffle);
-                    REQUIRE(item.order == before);
+                    // After shuffle has run, an unread song drawn before a read one may already have been passed; a
+                    // step that only puts that unread song back ahead changes nothing on screen and is skipped.
+                    if (everShuffled)
+                        REQUIRE(agrees(before, item.order, currentChanges, false));
+                    else
+                        REQUIRE(item.order == before);
                 }
             }
             ++refused;
