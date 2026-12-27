@@ -71,6 +71,9 @@ QueueEdit moveSong(const std::vector<QueueEntry> &queue, const Held &held, const
 // Only out of the queue. The Sala takes it out of the mix when this enters the project, so a clip that it moved in the
 // meantime is no conflict with the request.
 QueueEdit removeSong(const std::vector<QueueEntry> &queue, const Held &held, const Id &song);
+// The entry, when the transition chosen into it is for the song that is right before it now. Null when there is none,
+// or when the two are apart and it only waits (ADR 0013).
+const QueueEntry *pairedChoice(const std::vector<QueueEntry> &queue, const Id &song);
 
 // For DraftSession::Fit: a request that only has commands of QueueEdits, adjusted to the queue of now (ADR 0012). A
 // song that would enter before the last one of `held` goes right after it, and several of them keep the order that they

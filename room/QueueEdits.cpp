@@ -180,6 +180,14 @@ QueueEdit removeSong(const std::vector<QueueEntry> &queue, const Held &held, con
     return std::vector<Command>{RemoveFromQueueCommand{song}};
 }
 
+const QueueEntry *pairedChoice(const std::vector<QueueEntry> &queue, const Id &song)
+{
+    const auto entry = find(queue, song);
+    const bool isPaired = entry != queue.end() && entry != queue.begin() && entry->chosenTransition &&
+                          entry->chosenTransition->previousEntryId == std::prev(entry)->id;
+    return isPaired ? &*entry : nullptr;
+}
+
 DraftFit refit(const std::vector<Command> &commands, const ProjectSnapshot &current, const Held &held)
 {
     DraftFit fit;
