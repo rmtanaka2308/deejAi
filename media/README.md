@@ -146,7 +146,7 @@ Se a medida falha, a música toca igual e não há aviso na tela. Ela só é ten
 
 ## Stems: contrato, cache e trabalho (`StemSeparator.h`, `StemCache.h`, `ProjectStems.h`)
 
-Separa uma música do projeto em voz, bateria, baixo e outros (RF-21). O separador de verdade fica atrás de `StemSeparator`, que não diz qual é o modelo nem onde ele roda. Ainda não está ligado ao app.
+Separa uma música do projeto em voz, bateria, baixo e outros (RF-21). O separador de verdade fica atrás de `StemSeparator`, que não diz qual é o modelo nem onde ele roda. O app cria um `ProjectStems` por projeto, mas ainda não tem o separador de verdade: ele entra em `App::createStemSeparator()` (F3B-06c, #483), e até lá o pedido é recusado.
 
 **Cache.** `prepareStems` guarda cada música em `stems/<SHA-256 do WAV>/`, com `vocals.flac`, `drums.flac`, `bass.flac`, `other.flac` (16 bits) e `manifest.json`. Tudo é feito em uma pasta temporária, que muda de nome quando está pronta. Cancelar, falhar ou fechar o app apaga a pasta temporária, e o que sobrar de uma queda sai no próximo pedido.
 
@@ -163,7 +163,7 @@ Separa uma música do projeto em voz, bateria, baixo e outros (RF-21). O separad
 
 **Espaço.** O disco precisa ter lugar para cinco cópias da música sem compressão, cerca de 460 MB em 4 minutos estéreo a 48 kHz. Isso é conferido antes de separar. Se faltar, saem os stems usados há mais tempo, só os necessários. Ficam os que estão em uso, os da própria música e os das músicas que o projeto já pediu e esperam a vez (`waitingSongs`), que o limite de tamanho também respeita. Se nem assim couber, nada é apagado e o erro é `WriteFailed`.
 
-**Trabalho.** `ProjectStems` cuida de um projeto aberto. Pedir de novo uma música que já está a caminho devolve o mesmo trabalho. Eles são `lengthy` no `JobManager`: um por vez, em uma thread de prioridade baixa só deles. O que ficou pronto é segurado enquanto o projeto está aberto, então o limite de 5 GB só vale de fato na primeira separação depois de reabrir.
+**Trabalho.** `ProjectStems` cuida de um projeto aberto. Pedir de novo uma música que já está a caminho devolve o mesmo trabalho. Eles são `lengthy` no `JobManager`: um por vez, em uma thread de prioridade baixa só deles. Com outra separação em andamento, o pedido primeiro procura a música no cache, na fila `background` (`onlyReady`), para o que está pronto não esperar minutos. Se não está, o mesmo trabalho entra na fila demorada. O que ficou pronto é segurado enquanto o projeto está aberto, então o limite de 5 GB só vale de fato na primeira separação depois de reabrir.
 
 ## Som do mashup (`Mashup.h`)
 

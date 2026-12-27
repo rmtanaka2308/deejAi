@@ -585,8 +585,15 @@ export type StretchJob = {
   speed: number
 }
 
+/** Separates a song of the project in voice, drums, bass and the rest. Takes minutes and changes nothing in the project. A song that is already separated is not separated again. */
+export type StemJob = {
+  kind: "separate_stems"
+  /** Id of the media to separate. */
+  mediaId: string
+}
+
 /** A long operation to start. */
-export type JobRequest = SelfTestJob | ImportJob | AnalyzeJob | StretchJob
+export type JobRequest = SelfTestJob | ImportJob | AnalyzeJob | StretchJob | StemJob
 
 /** Starts a long operation and answers at once with its `jobId`. */
 export type StartJobRequest = {
@@ -1346,7 +1353,7 @@ export type ChangeEvent = {
 }
 
 /** What a job does. The app starts `measure_media` by itself, and nobody can ask for it. */
-export type JobKind = "self_test" | "import_media" | "analyze_media" | "stretch_media" | "measure_media"
+export type JobKind = "self_test" | "import_media" | "analyze_media" | "stretch_media" | "measure_media" | "separate_stems"
 
 /** Where a job is. It ends once, as `done`, `failed` or `cancelled`. */
 export type JobState = "queued" | "running" | "done" | "failed" | "cancelled"
@@ -1390,8 +1397,15 @@ export type MeasureJobResult = {
   mediaId: string
 }
 
+/** What was separated. */
+export type StemJobResult = {
+  kind: "separate_stems"
+  /** Id of the media. */
+  mediaId: string
+}
+
 /** What a job brought when it ended well. */
-export type JobResult = SelfTestResult | ImportResult | AnalyzeJobResult | StretchJobResult | MeasureJobResult
+export type JobResult = SelfTestResult | ImportResult | AnalyzeJobResult | StretchJobResult | MeasureJobResult | StemJobResult
 
 /** The song that a job works on. */
 export type JobSubject = {
@@ -1409,7 +1423,7 @@ export type Job = {
   revision: Index
   /** What the job does. */
   kind: JobKind
-  /** The song that it works on. Only in `stretch_media` and `measure_media`. */
+  /** The song that it works on. Only in `stretch_media`, `measure_media` and `separate_stems`. */
   subject?: JobSubject
   /** Where the job is. */
   state: JobState

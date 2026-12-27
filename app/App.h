@@ -8,10 +8,12 @@
 #include "ProjectAnalyses.h"
 #include "ProjectSaver.h"
 #include "ProjectSession.h"
+#include "ProjectStems.h"
 #include "ProjectStretches.h"
 #include "Room.h"
 #include "SessionFolder.h"
 #include "SongFiles.h"
+#include "StemSeparator.h"
 #include "WebPage.h"
 #include <cstdint>
 #include <filesystem>
@@ -78,6 +80,9 @@ class App : public juce::JUCEApplication, private juce::AsyncUpdater
     virtual void reportMissingWebView();
     // Who the chat with the AI talks to. Without one, the page shows no chat.
     virtual std::unique_ptr<agent::AgentLink> createAgentLink();
+    // What splits the songs of every project in voice and instruments (RF-21), asked for once. Without one,
+    // `separate_stems` is refused. The real one comes in F3B-06c, with the path of its model.
+    virtual std::shared_ptr<media::StemSeparator> createStemSeparator();
     // Answers one request of the page. The answer may arrive later, while the file picker is open.
     virtual void answer(const std::string &request, std::function<void(const juce::String &)> done);
     virtual void publishChange(AppBrowser &target, std::uint64_t revision, const juce::String &text);
@@ -119,6 +124,7 @@ class App : public juce::JUCEApplication, private juce::AsyncUpdater
     void replaceProject(std::function<void()> change, std::function<void()> then);
     void startPlayback();
     void startStretches();
+    void startStems();
     void startJobManager();
     void startRoom();
     void startChat();
@@ -145,6 +151,9 @@ class App : public juce::JUCEApplication, private juce::AsyncUpdater
     std::unique_ptr<JobManager> jobs;
     // Goes away after the engine, which has their files open, and before the jobs. Missing without the engine.
     std::unique_ptr<media::ProjectStretches> stretches;
+    // Of the app. ProjectStems and the separations that are stopping share it.
+    std::shared_ptr<media::StemSeparator> separator;
+    std::unique_ptr<media::ProjectStems> stems;
     std::unique_ptr<PlaybackSession> playback;
     // Of the app, so it stays from one project to the next.
     std::unique_ptr<Preferences> preferences;

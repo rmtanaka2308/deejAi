@@ -34,6 +34,10 @@ struct StemCacheOptions
     // The WAVs of other songs that someone asked for and that wait for their turn. Their stems do not leave to make
     // room. Called on the thread of this call, and only when something may have to leave.
     std::function<std::vector<std::filesystem::path>()> waitingSongs = nullptr;
+
+    // Only gives stems that are ready. Without them, the answer is NotReady: nothing was separated, and no song left.
+    // What an interrupted separation left half made is still cleaned.
+    bool onlyReady = false;
 };
 
 struct CachedStems
@@ -69,6 +73,8 @@ enum class StemErrorCode
     // The separator cannot use the disk of the cache.
     UnsupportedDisk,
     NoMemory,
+    // Only with onlyReady.
+    NotReady,
     InternalError,
 };
 
