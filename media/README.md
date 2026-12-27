@@ -165,6 +165,19 @@ Separa uma música do projeto em voz, bateria, baixo e outros (RF-21). O separad
 
 **Trabalho.** `ProjectStems` cuida de um projeto aberto. Pedir de novo uma música que já está a caminho devolve o mesmo trabalho. Eles são `lengthy` no `JobManager`: um por vez, em uma thread de prioridade baixa só deles. Com outra separação em andamento, o pedido primeiro procura a música no cache, na fila `background` (`onlyReady`), para o que está pronto não esperar minutos. Se não está, o mesmo trabalho entra na fila demorada. O que ficou pronto é segurado enquanto o projeto está aberto, então o limite de 5 GB só vale de fato na primeira separação depois de reabrir.
 
+## Som do mashup (`Mashup.h`)
+
+`renderMashup` grava um WAV com a voz de uma música sobre a base de outra (RF-40, [ADR 0016](../docs/adr/0016-musica-com-partes-separadas.md)). Os trechos, a velocidade e o tom vêm de `mix::suggestMashups`; aqui nada é escolhido. Roda em segundo plano e nunca na thread de áudio. Ainda não está ligado ao app.
+
+- **Voz:** sai do cache de stems e passa pelo `stretchWav` com 0,25 s a mais de cada lado, para o esticador não ter bordas dentro do trecho.
+- **Base:** é o WAV da música menos a voz, com o volume do cache (`gainDb`) devolvido antes da conta. As outras três partes não são lidas.
+- **Volume:** a voz fica com o mesmo volume percebido (LUFS) da base, mas sobe no máximo 12 dB. Se a soma passar do máximo, voz e base baixam juntas, com um ganho só.
+- **Bordas:** 5 ms de fade no começo e no fim. O corte cai na primeira batida, e um fade maior a engoliria.
+- **Título:** “Voz de X com a base de Y”, em UTF-8, depois do áudio (`LIST/INFO`). O importador o lê. Outros programas podem mostrar os acentos errados.
+- **Trecho sem voz ou sem base:** falha com `SilentVoice` ou `SilentBacking`. Só conta como silêncio o que não passa de −70 LUFS, então um resto de instrumento na voz separada ainda conta como voz.
+- **Disco:** a voz das duas músicas vira WAV em uma pasta temporária ao lado da saída, cerca de 92 MB por música de 4 minutos em estéreo. A pasta some no fim, no cancelamento e no erro, mas não se o app cair no meio.
+- **Limite das batidas:** a voz segue a base a menos de 1 ms a partir dos cortes pedidos. As marcas da análise andam de 20 em 20 ms, e `suggestMashups` corta nelas. Em música real, as duas ainda podem ficar até 20 ms fora uma da outra.
+
 ## Decisões técnicas
 
 ### Segurança para arquivos não confiáveis
