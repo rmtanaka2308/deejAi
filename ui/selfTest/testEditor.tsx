@@ -177,7 +177,7 @@ const apply = (editorId: string, type: TransitionType, beats: number) =>
 export async function testEditor(expect: Expect) {
   motion(false)
   for (const test of [testApplying, testLateness, testLeaving, testSeparation, testOrderButton, testTabOnTheButton,
-    testBlockedType, testAnswering, testDrawing, testSizes]) await test(expect)
+    testBlockedType, testTipInTheWindow, testSameChoice, testAnswering, testDrawing, testSizes]) await test(expect)
   motion()
 }
 
@@ -462,6 +462,52 @@ async function testBlockedType(expect: Expect) {
   screen.close()
 }
 
+/** In a low window that was scrolled, the name fits neither under the editor nor over it. It may be all there is to say why a type is blocked. */
+async function testTipInTheWindow(expect: Expect) {
+  const screen = open(scenes.editing.state)
+  const editor = screen.place.querySelector('.editor')!, margin = 20
+  // A person would scroll until here. The window of the test keeps its size, so the page is told of a lower one.
+  Object.assign(screen.place.style, { bottom: 'auto', height: innerHeight + 'px', top: margin - box(editor).top + 'px' })
+  const height = box(editor).bottom + margin, real = Object.getOwnPropertyDescriptor(window, 'innerHeight')!
+  Object.defineProperty(window, 'innerHeight', { configurable: true, value: height })
+  try {
+    for (const { name } of Object.values(transitions)) {
+      const at = optionsOf(screen.place, 'Tipo').find(({ ariaLabel }) => ariaLabel === name)!
+      at.dispatchEvent(new PointerEvent('pointerover', { bubbles: true, pointerType: 'mouse', relatedTarget: document.body }))
+      await soon(() => !!tipOn(screen.place)?.textContent?.startsWith(name))
+      const tip = tipOn(screen.place), of = box(at)
+      expect(!!tip && box(tip).top >= 0 && box(tip).bottom <= height && (box(tip).bottom <= of.top || box(tip).top >= of.bottom),
+        `in a low window (${height} px), the name of ${name} is whole and not over its button`, [tip && box(tip), of])
+      at.dispatchEvent(new PointerEvent('pointerout', { bubbles: true, pointerType: 'mouse', relatedTarget: document.body }))
+    }
+  } finally {
+    Object.defineProperty(window, 'innerHeight', real)
+  }
+  screen.close()
+}
+
+/** Pressing what is already chosen changes nothing, so the keys still answer the suggestion. */
+async function testSameChoice(expect: Expect) {
+  const { suggestion } = scenes.editing.state.editor
+  for (const [key, type] of [['Tab', 'acceptSuggestion'], ['Escape', 'dismissSuggestion']] as const) {
+    const screen = open(scenes.editing.state)
+    await pass(20)
+    for (const name of ['Tipo', 'Duração']) {
+      const chosen = chosenOf(screen.place, name)!
+      arrive(chosen)
+      flushSync(() => chosen.click())
+    }
+    expect(!!button(screen.place, 'Aceitar · Tab') && !!button(screen.place, 'Dispensar · Esc'),
+      'after pressing the type and the duration that were chosen, the buttons of the suggestion still show their keys',
+      screen.place.querySelector<HTMLElement>('.offer')?.innerText)
+    screen.asked()
+    press(key)
+    const asked = JSON.stringify(screen.asked())
+    expect(asked === JSON.stringify([{ type, suggestionId: suggestion.id }]), `after that, ${key} still answers the suggestion`, asked)
+    screen.close()
+  }
+}
+
 /** The answers to the suggestion leave with it. The focus goes to Tipo, and the second half of a double click does nothing. */
 async function testAnswering(expect: Expect) {
   const { suggestion, ...editor } = scenes.editing.state.editor
@@ -585,10 +631,14 @@ async function testSizes(expect: Expect) {
   const { suggestion, ...calm } = scenes.editing.state.editor
   const { queue } = scenes.editing.state, limitless = { ...choices, crossfade: { ...choices.crossfade, reason: undefined } }
   const long = Array(6).fill('Brisa Lume Pulso Maré').join(' ')
+  // The name of a file, for a song without a title.
+  const unbroken = '03_banda_inventada_-_musica_de_teste_(Official_Video)_remasterizada_320kbps'
   const states = {
     'no limit': { ...calm, choices: limitless }, 'a limit': calm, 'a suggestion': { ...calm, choices: limitless, suggestion },
     'a limit and a suggestion': { ...calm, suggestion }, 'the durations of Subida': { ...calm, transition: scenes.editingFade.state.editor.transition }, 'long names': { ...calm, from: long, suggestion },
+    'names without spaces': { ...calm, from: unbroken, suggestion },
   }
+  const names: Partial<Record<keyof typeof states, string>> = { 'long names': long, 'names without spaces': unbroken }
   type Case = keyof typeof states
   const tallest: Record<number, Partial<Record<Case, number>>> = {
     1000: { 'no limit': 126, 'a limit': 136, 'a suggestion': 172 },
@@ -597,7 +647,7 @@ async function testSizes(expect: Expect) {
   for (const width of [360, 600, 780, 1000, 1600]) {
     const { page, show, close } = openIn(width, 800, scenes.editing.state)
     for (const [name, editor] of Object.entries(states) as [Case, typeof calm][]) {
-      show({ ...scenes.editing.state, editor, queue: name === 'long names' ? [{ ...queue[0], name: long }, ...queue.slice(1)] : queue })
+      show({ ...scenes.editing.state, editor, queue: [{ ...queue[0], name: names[name] ?? queue[0].name }, ...queue.slice(1)] })
       const at = page.querySelector<HTMLElement>('.editor')!, room = page.querySelector<HTMLElement>('.room')!
       const when = `with ${width} px and ${name}`, { left, right, height } = box(at)
       const buttons = [...at.querySelectorAll<HTMLElement>('button')].filter(button => button.checkVisibility())
@@ -605,6 +655,14 @@ async function testSizes(expect: Expect) {
       const over = [at, room, page.documentElement].map(({ scrollWidth, clientWidth }) => scrollWidth - clientWidth)
       expect(over.every(px => px <= 0) && parts.every(part => part.left >= left && part.right <= right), `${when}, everything fits in the editor`,
         [over, parts.filter(part => part.left < left || part.right > right)])
+      const drawing = box(at.querySelector('.stage')!), [from, to] = [...at.querySelectorAll('.stage span:not(.wall)')].map(name => {
+        // Its letters, which may go out of its own box.
+        const letters = page.createRange()
+        letters.selectNodeContents(name)
+        return letters.getBoundingClientRect()
+      })
+      expect(from.left >= drawing.left && from.right <= to.left && to.right <= drawing.right && Math.min(from.top, to.top) >= drawing.top,
+        `${when}, the two names are inside the drawing and apart`, [drawing, from, to])
       const places = buttons.map(box)
       const wrong = buttons.filter((_, i) => places[i].width < 24 || places[i].height < 24 || places.some((other, j) => j > i &&
         places[i].left < other.right - 1 && other.left < places[i].right - 1 && places[i].top < other.bottom - 1 && other.top < places[i].bottom - 1))
