@@ -26,6 +26,7 @@ add_library(deejai_media STATIC
     ProjectSpectra.cpp
     ProjectStems.cpp
     ProjectStretches.cpp
+    Resampler.cpp
     Spectrum.cpp)
 
 target_include_directories(deejai_media PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}")
@@ -35,9 +36,9 @@ target_link_libraries(deejai_media PUBLIC core PRIVATE deejai_signalsmith ${FFMP
 # Names the model in the cache of analyses, so another model never reuses them.
 target_compile_definitions(deejai_media PRIVATE DEEJAI_BEAT_MODEL_SHA256="${beat_hash}")
 
-# Unoptimized, the stretcher makes Debug tests take minutes longer. This only changes how this one file is compiled:
-# iterator checks and the runtime library stay the same, so it still links with the rest. See also TimeStretch.cpp.
-set_source_files_properties(TimeStretch.cpp PROPERTIES COMPILE_OPTIONS
+# Unoptimized, the stretcher makes Debug tests take minutes longer. This only changes how these files are compiled:
+# iterator checks and the runtime library stay the same, so they still link with the rest. See also TimeStretch.cpp.
+set_source_files_properties(TimeStretch.cpp Resampler.cpp PROPERTIES COMPILE_OPTIONS
     "$<$<CONFIG:Debug>:$<IF:$<CXX_COMPILER_ID:MSVC>,/Ob2,-O2>>")
 
 if(BUILD_TESTING)
@@ -96,11 +97,13 @@ if(BUILD_TESTING)
             media.stretchPerformance PROPERTIES RUN_SERIAL TRUE)
     endif()
     add_test(NAME media.stretch COMMAND media_tests "[stretch]")
+    add_test(NAME media.stretchPitch COMMAND media_tests "[stretchPitch]")
     add_test(NAME media.stretchCache COMMAND media_tests "[stretchCache]")
     add_test(NAME media.stretchJobs COMMAND media_tests "[stretchJobs]")
     add_test(NAME media.stems COMMAND media_tests "[stems]")
-    # A process of its own, so memory freed by other tests cannot hide what this one uses.
+    # Each in a process of its own, so memory freed by other tests cannot hide what this one uses.
     add_test(NAME media.stretchMemory COMMAND media_tests "[stretchMemory]")
+    add_test(NAME media.stretchPitchMemory COMMAND media_tests "[stretchPitchMemory]")
     add_test(NAME media.formats COMMAND media_tests "[formats]")
     add_test(NAME media.errors COMMAND media_tests "[errors]")
     add_test(NAME media.robustness COMMAND media_tests "[robustness]")

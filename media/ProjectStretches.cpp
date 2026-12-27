@@ -34,6 +34,7 @@ JobError jobError(StretchErrorCode code)
                 "Não foi possível guardar a música na nova velocidade. Libere espaço no disco e tente de novo."};
     case StretchErrorCode::InvalidArgument:
     case StretchErrorCode::RatioOutOfRange:
+    case StretchErrorCode::PitchOutOfRange:
     case StretchErrorCode::InternalError:
         break;
     }

@@ -18,7 +18,8 @@ struct StretchCacheOptions
     // Created when missing. Anyone may delete it at any time: what is missing is made again.
     std::filesystem::path cacheDirectory;
 
-    // The same as in StretchOptions. At a ratio of 1 play the source itself: a copy of it would only take space.
+    // The same as in StretchOptions. At a ratio of 1 with its own pitch, play the source itself: a copy of it would
+    // only take space.
     double speedRatio = 1.0;
     int projectSampleRate = 48000;
 
@@ -31,6 +32,9 @@ struct StretchCacheOptions
 
     // Polled before every block that is read or stretched, and one last time before the file is published.
     std::function<bool()> isCancelled;
+
+    // The same as in StretchOptions.
+    int pitchSemitones = 0;
 };
 
 struct CachedStretch
@@ -57,9 +61,9 @@ struct StretchCacheResult
     std::uint64_t cacheBytes = 0;
 };
 
-// Gives the path of an imported song at another speed, stretching it only when the cache does not have it whole. Then
-// deletes the files used the longest ago until the rest fits in the limit. Calls may overlap, on the same folder and
-// even for the same song. Never throws: an exception from a callback ends the preparation with InternalError. Must
-// never be called on the audio thread.
+// Gives the path of an imported song at another speed or pitch, stretching it only when the cache does not have it
+// whole. Then deletes the files used the longest ago until the rest fits in the limit. Calls may overlap, on the same
+// folder and even for the same song. Never throws: an exception from a callback ends the preparation with
+// InternalError. Must never be called on the audio thread.
 StretchCacheResult prepareStretchedWav(const StretchCacheOptions &options);
 } // namespace deejai::media

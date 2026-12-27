@@ -1,7 +1,9 @@
 #include "ProjectStems.h"
 
 #include <algorithm>
+#include <mutex>
 #include <utility>
+#include <vector>
 
 namespace deejai::media
 {
@@ -39,6 +41,10 @@ ProjectStems::ProjectStems(JobManager &jobs, const CommandBus &bus, Options opti
 
 ProjectStems::~ProjectStems()
 {
+    {
+        const std::lock_guard lock(waiting_->mutex);
+        waiting_->songs.clear();
+    }
     // Cancelling announces the change, which may come back to jobChanged().
     for (const auto &[media, song] : std::exchange(songs_, {}))
         if (!song.jobId.empty())
@@ -58,6 +64,11 @@ JobManager::Preparation ProjectStems::prepare(const StemJob &request)
         return song.jobId;
 
     const bool othersFirst = std::ranges::any_of(songs_, [](const auto &item) { return !item.second.jobId.empty(); });
+    const auto wav = options_.projectDirectory.find(media->path);
+    {
+        const std::lock_guard lock(waiting_->mutex);
+        waiting_->songs[request.mediaId] = wav;
+    }
     song.stopping = false;
     song.found = std::make_shared<Stems>();
     JobDefinition job;
@@ -66,13 +77,20 @@ JobManager::Preparation ProjectStems::prepare(const StemJob &request)
     job.lengthy = true;
     job.id = song.jobId = generateId();
     // It may outlive this object, so it only has copies.
-    const auto prepare =
-        [mediaId = request.mediaId, found = song.found, wav = options_.projectDirectory.find(media->path),
-         cache = options_.projectDirectory.directory() / "stems", separator = options_.separator,
-         limit = options_.maxCacheBytes,
-         prepareStems = options_.prepareStems](JobContext &context, bool onlyReady) -> std::optional<JobOutcome> {
+    const auto prepare = [mediaId = request.mediaId, found = song.found, wav, waiting = waiting_,
+                          cache = options_.projectDirectory.directory() / "stems", separator = options_.separator,
+                          limit = options_.maxCacheBytes, prepareStems = options_.prepareStems](
+                             JobContext &context, bool onlyReady) -> std::optional<JobOutcome> {
         StemCacheOptions options{wav, cache, separator, limit, {}, [&] { return context.cancelRequested(); }};
         options.onlyReady = onlyReady;
+        // Also for a song that is ready, because giving it may take others out of a full cache.
+        options.waitingSongs = [&] {
+            const std::lock_guard lock(waiting->mutex);
+            std::vector<std::filesystem::path> songs;
+            for (const auto &[id, path] : waiting->songs)
+                songs.push_back(path);
+            return songs;
+        };
         // If it is not ready the work starts over, and progress never goes back.
         if (!onlyReady)
             options.onProgress = [&](double fraction) { context.setProgress(fraction); };
@@ -108,6 +126,8 @@ void ProjectStems::jobChanged(const JobStatus &status)
     const auto found = std::exchange(song.found, nullptr);
     if (status.state == JobState::Done)
         song.stems = std::move(*found);
+    const std::lock_guard lock(waiting_->mutex);
+    waiting_->songs.erase(it->first);
 }
 
 std::shared_ptr<const CachedStems> ProjectStems::find(const Id &mediaId) const

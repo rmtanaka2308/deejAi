@@ -141,8 +141,9 @@ class FakeSeparator final : public StemSeparator
 class Session
 {
   public:
-    explicit Session(fs::path projectFolder, std::shared_ptr<FakeSeparator> fake = std::make_shared<FakeSeparator>())
-        : folder(std::move(projectFolder)), separator(std::move(fake))
+    explicit Session(fs::path projectFolder, std::shared_ptr<FakeSeparator> fake = std::make_shared<FakeSeparator>(),
+                     std::uint64_t cacheLimit = kStemCacheLimit)
+        : folder(std::move(projectFolder)), separator(std::move(fake)), maxCacheBytes(cacheLimit)
     {
         JobManager::Options options;
         options.prepare = [this](const JobRequest &request, const CommandBus &) {
@@ -228,6 +229,7 @@ class Session
 
     fs::path folder;
     std::shared_ptr<FakeSeparator> separator;
+    std::uint64_t maxCacheBytes;
     detail::StemCacheHooks hooks;
     std::unique_ptr<CommandBus> bus = std::make_unique<CommandBus>();
     std::unique_ptr<JobManager> jobs;
@@ -241,6 +243,7 @@ class Session
         ProjectStems::Options options;
         options.projectDirectory = folder;
         options.separator = separator;
+        options.maxCacheBytes = maxCacheBytes;
         options.prepareStems = [this](const StemCacheOptions &request) {
             return detail::prepareStemsWithHooks(request, hooks);
         };
@@ -452,6 +455,8 @@ TEST_CASE("Whatever stops a separation leaves nothing behind and says why", "[st
         CHECK(end.error->message.find("stems_stop") == std::string::npos);
     };
 
+    // Do not return from a section: Catch2 would never find the ones after it.
+    bool separatedAgain = false;
     SECTION("Someone cancels, and asks again later")
     {
         const auto job = startAndWaitHalfway();
@@ -460,7 +465,7 @@ TEST_CASE("Whatever stops a separation leaves nothing behind and says why", "[st
         CHECK((filesIn(cache) == ready));
         separator->pauseHalfway = false;
         session->separate(media);
-        return;
+        separatedAgain = true;
     }
     SECTION("The project is replaced")
     {
@@ -516,10 +521,41 @@ TEST_CASE("Whatever stops a separation leaves nothing behind and says why", "[st
                 CHECK(result.error->code == StemErrorCode::SeparatorFailed);
             }
     }
+    SECTION("A stem has a sample so loud that all four would almost disappear")
+    {
+        // The rest of the four stems goes down by as much as the loudest sample passes full scale, and what 16 bits
+        // lose there does not come back with the volume. At 16 times full scale (24 dB) their noise is still 72 dB
+        // below full scale, under that of a vinyl record. Real stems stay far from it: they pass full scale when what
+        // cancelled out in the song is pulled apart, which is a few dB. The test above has 6, and a float WAV may
+        // bring its own excess on top of it.
+        for (const float sample : {16.1f, -16.1f, 1e6f})
+            for (const int rate : {44100, 48000}) // With and without a conversion on the way back.
+            {
+                INFO(sample << " at " << rate);
+                separator->brokenSample = sample;
+                separator->sampleRate = rate;
+                failsWith(session->ask(media), ErrorCode::InternalError);
+                CHECK_FALSE(session->stems->find(media));
+                CHECK((filesIn(cache) == ready));
+                const auto result = prepareStems({session->wav(media), cache, separator, noLimit, {}, {}});
+                REQUIRE(result.error);
+                CHECK(result.error->code == StemErrorCode::SeparatorFailed);
+            }
+        // Just below the limit it is one bad sample, and not a song that nobody hears.
+        separator->brokenSample = 15.9f;
+        CHECK(session->separate(media)->gainDb > -24.1);
+        // It was not an answer to keep: the same song is separated again when asked.
+        const auto other = session->addSong(makeSong(48000, 2, 48000, 550));
+        separator->brokenSample = 1e6f;
+        failsWith(session->ask(other), ErrorCode::InternalError);
+        separator->brokenSample.reset();
+        CHECK(session->separate(other)->gainDb == 0);
+        separatedAgain = true;
+    }
     SECTION("The disk has no space for it, which is known before the minutes of work")
     {
         const int runs = separator->runs;
-        session->hooks.freeBytes = 100'000;
+        session->hooks.freeBytes = [] { return std::uint64_t{100'000}; };
         failsWith(session->ask(media), ErrorCode::MediaWriteFailed);
         CHECK(separator->runs == runs);
     }
@@ -528,7 +564,8 @@ TEST_CASE("Whatever stops a separation leaves nothing behind and says why", "[st
         session->hooks.failWriteAfterBytes = 500'000;
         failsWith(session->ask(media), ErrorCode::MediaWriteFailed);
     }
-    CHECK((filesIn(cache) == ready));
+    if (!separatedAgain)
+        CHECK((filesIn(cache) == ready));
 }
 
 TEST_CASE("Asking twice separates once, and the other jobs go on meanwhile", "[stems]")
@@ -670,4 +707,201 @@ TEST_CASE("The songs used the longest ago leave when the cache is full, except t
     CHECK(has(last.stems->files[0]));
     CHECK(last.cacheBytes > 1);
     CHECK(separator->runs == 5);
+}
+
+TEST_CASE("When the disk is almost full, only the songs that have to leave do, the oldest first", "[stems]")
+{
+    const ScopedTempDir temp("stems_disk");
+    const auto cache = temp.path() / "stems";
+    const auto separator = std::make_shared<FakeSeparator>();
+    const auto wav = [&](int hz) { return temp.path() / "media" / (std::to_string(hz) + ".wav"); };
+    fs::create_directories(temp.path() / "media");
+    for (const int hz : {300, 400, 500, 600})
+        writePcmWavFile(wav(hz), 44100, 2, makeSong(44100, 2, 44100, hz), true);
+    // Not made by the cache.
+    fs::create_directories(cache / "mine");
+    std::ofstream(cache / "mine" / "vocals.flac") << "mine";
+    std::ofstream(cache / "notes.txt") << "mine";
+
+    const auto cacheSize = [&] {
+        std::uint64_t size = 0;
+        // Without opening them, because reading a file may count as using it.
+        for (const auto &entry : fs::recursive_directory_iterator(cache))
+            size += entry.is_regular_file() ? entry.file_size() : 0;
+        return size;
+    };
+    std::uint64_t diskSize = noLimit; // Of a disk that has nothing else in it.
+    std::vector<fs::path> waiting;
+    const auto prepare = [&](int hz, std::uint64_t limit = noLimit) {
+        detail::StemCacheHooks hooks;
+        hooks.freeBytes = [&] { return diskSize - std::min(diskSize, cacheSize()); };
+        return detail::prepareStemsWithHooks({wav(hz), cache, separator, limit, {}, {}, [&] { return waiting; }},
+                                             hooks);
+    };
+    const auto folderOf = [&](int hz) { return cache / referenceSha256(wav(hz)); };
+    const auto sizeOf = [&](int hz) {
+        std::uint64_t size = 0;
+        for (const auto &file : fs::directory_iterator(folderOf(hz)))
+            size += file.file_size();
+        return size;
+    };
+
+    auto playing = prepare(300);
+    REQUIRE(playing.stems);
+    REQUIRE(prepare(400).stems);
+    REQUIRE(prepare(500).stems);
+    const auto before = filesIn(temp.path());
+    // That read them all. From the oldest to the newest:
+    for (const int hz : {300, 400, 500})
+    {
+        std::this_thread::sleep_for(std::chrono::milliseconds(20));
+        detail::markFileUsed(folderOf(hz) / "manifest.json");
+    }
+    // The song and four stems of one second, in 32-bit stereo.
+    constexpr std::uint64_t needed = 5 * 44100 * 2 * sizeof(float);
+    const auto lack = [&](std::uint64_t bytes) { diskSize = cacheSize() + needed - bytes; };
+    const auto changesNothing = [&] {
+        const int runs = separator->runs;
+        const auto result = prepare(600);
+        REQUIRE(result.error);
+        CHECK(result.error->code == StemErrorCode::WriteFailed);
+        CHECK(separator->runs == runs);
+        CHECK((filesIn(temp.path()) == before));
+    };
+
+    SECTION("One is enough")
+    {
+        lack(1);
+        CHECK(prepare(600).stems);
+        CHECK(fs::exists(folderOf(300))); // The oldest, but someone is playing it.
+        CHECK_FALSE(fs::exists(folderOf(400)));
+        CHECK(fs::exists(folderOf(500)));
+    }
+    SECTION("It takes all that are not in use")
+    {
+        lack(sizeOf(400) + sizeOf(500));
+        CHECK(prepare(600).stems);
+        CHECK(fs::exists(folderOf(300)));
+        CHECK_FALSE(fs::exists(folderOf(400)));
+        CHECK_FALSE(fs::exists(folderOf(500)));
+    }
+    SECTION("A song that waits for its turn stays, also when the cache is over its limit")
+    {
+        waiting = {wav(400), temp.path() / "gone.wav"};
+        lack(1);
+        CHECK(prepare(600, 1).stems);
+        CHECK(fs::exists(folderOf(400)));
+        CHECK_FALSE(fs::exists(folderOf(500)));
+    }
+    SECTION("Not even all of them are enough")
+    {
+        lack(sizeOf(400) + sizeOf(500) + 1);
+        changesNothing();
+    }
+    SECTION("It would take the one that waits")
+    {
+        waiting = {wav(400)};
+        lack(sizeOf(500) + 1);
+        changesNothing();
+    }
+#ifdef _WIN32
+    SECTION("Another program has one of them open, which on Windows keeps it there")
+    {
+        const std::ifstream open(folderOf(500) / "bass.flac", std::ios::binary);
+        REQUIRE(open);
+        lack(sizeOf(400) + 1);
+        changesNothing();
+    }
+#endif
+    for (const char *file : {"stems/notes.txt", "stems/mine/vocals.flac", "media/400.wav", "media/500.wav"})
+        CHECK((filesIn(temp.path())[file] == before.at(file)));
+}
+
+TEST_CASE("Making room does not take the stems of a song that the open project already asked for", "[stems]")
+{
+    const ScopedTempDir temp("stems_waiting");
+    const auto separator = std::make_shared<FakeSeparator>();
+    const auto wanted = makeSong(44100, 2, 44100, 300), unused = makeSong(44100, 2, 44100, 400);
+    fs::path wantedFolder, unusedFolder;
+    {
+        Session earlier(temp.path() / "project", separator);
+        wantedFolder = earlier.separate(earlier.addSong(wanted, 44100))->files[0].parent_path();
+        unusedFolder = earlier.separate(earlier.addSong(unused, 44100))->files[0].parent_path();
+    }
+    Session session(temp.path() / "project", separator);
+    std::atomic_bool full = false;
+    session.hooks.freeBytes = [&] {
+        return full && fs::exists(unusedFolder) ? 5 * 44100 * 2 * sizeof(float) - 1 : noLimit;
+    };
+    // The first one holds the queue until the others are in it.
+    separator->halfway = false;
+    separator->pauseHalfway = true;
+    const auto first = session.ask(session.addSong(makeSong(44100, 2, 44100, 500), 44100));
+    session.waitUntil("the separation is halfway", [&] { return separator->halfway.load(); });
+    full = true;
+    const auto second = session.ask(session.addSong(makeSong(44100, 2, 44100, 600), 44100));
+    const auto third = session.ask(session.addSong(wanted, 44100));
+    separator->pauseHalfway = false;
+    CHECK(session.waitEnd(first).state == JobState::Done);
+    CHECK(session.waitEnd(second).state == JobState::Done);
+    CHECK_FALSE(fs::exists(unusedFolder));
+    CHECK(session.waitEnd(third).state == JobState::Done);
+    CHECK(fs::exists(wantedFolder));
+    CHECK(separator->runs == 4); // Two earlier and two now.
+}
+
+TEST_CASE("A full cache keeps the stems of a song that waits to be looked up, whoever ends first", "[stems]")
+{
+    const ScopedTempDir temp("stems_lookup");
+    const auto separator = std::make_shared<FakeSeparator>();
+    const auto wanted = makeSong(44100, 2, 44100, 300), unused = makeSong(44100, 2, 44100, 400),
+               ready = makeSong(44100, 2, 44100, 700);
+    fs::path wantedFolder, unusedFolder;
+    {
+        Session earlier(temp.path() / "project", separator);
+        wantedFolder = earlier.separate(earlier.addSong(wanted, 44100))->files[0].parent_path();
+        unusedFolder = earlier.separate(earlier.addSong(unused, 44100))->files[0].parent_path();
+        earlier.separate(earlier.addSong(ready, 44100));
+    }
+    // Nothing fits, so only what is needed stays.
+    Session session(temp.path() / "project", separator, 1);
+    separator->halfway = false;
+    separator->pauseHalfway = true;
+    const auto running = session.ask(session.addSong(makeSong(44100, 2, 44100, 500), 44100));
+    session.waitUntil("the separation is halfway", [&] { return separator->halfway.load(); });
+    // Holds the queue where the songs are looked up, so no song is safe only because someone is reading it.
+    const auto held = std::make_shared<std::atomic_bool>(true);
+    JobDefinition holder;
+    holder.background = true;
+    holder.run = [held](JobContext &context) -> JobOutcome {
+        while (*held && !context.cancelRequested())
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        return JobSuccess{SelfTestResult{1}, {}, {}};
+    };
+    REQUIRE(std::holds_alternative<Id>(session.jobs->start(std::move(holder))));
+
+    SECTION("A separation")
+    {
+        const auto waiting = session.ask(session.addSong(wanted, 44100));
+        separator->pauseHalfway = false;
+        REQUIRE(session.waitEnd(running).state == JobState::Done);
+        CHECK(session.history[waiting].back().state == JobState::Queued);
+        CHECK_FALSE(fs::exists(unusedFolder));
+        REQUIRE(fs::exists(wantedFolder));
+        *held = false;
+        CHECK(session.waitEnd(waiting).state == JobState::Done);
+    }
+    SECTION("The look-up of another song")
+    {
+        // One thread looks them up in this order, so the second one still waits when the first one makes room.
+        const auto first = session.ask(session.addSong(ready, 44100));
+        const auto waiting = session.ask(session.addSong(wanted, 44100));
+        *held = false;
+        REQUIRE(session.waitEnd(first).state == JobState::Done);
+        CHECK_FALSE(fs::exists(unusedFolder));
+        REQUIRE(fs::exists(wantedFolder));
+        CHECK(session.waitEnd(waiting).state == JobState::Done);
+        CHECK(session.history[running].back().state == JobState::Running);
+    }
+    CHECK(separator->runs == 4); // Three earlier and one now.
 }
