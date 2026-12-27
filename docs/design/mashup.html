@@ -1,0 +1,40 @@
+<!doctype html>
+<html lang="pt-BR">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>deejAi · Mashup na Sala</title>
+<link rel="stylesheet" href="../../ui/room/room.css">
+<link rel="stylesheet" href="mashup.css">
+<body class="room">
+<nav class="row demo" aria-label="Demonstração">
+  <strong>Protótipo sem áudio</strong>
+  <select class="push" id="scene" aria-label="Reiniciar na cena">
+    <option value="room">Sala · Primeiro uso</option>
+    <option value="mix">Mashup · Sugestões</option>
+    <option value="manual">Mashup · Edição manual</option>
+    <option value="license">Primeira separação</option>
+    <option value="download">Baixando o modelo</option>
+    <option value="working">Separando na Sala</option>
+    <option value="ready">Separação pronta</option>
+    <option value="error">Erro na separação</option>
+    <option value="cancelled">Separação cancelada</option>
+    <option value="edit">Transição · Troca por stems</option>
+    <option value="late">Transição · Sem tempo</option>
+    <option value="chat">Assistente IA · Citações</option>
+  </select>
+</nav>
+<div id="app"></div>
+<div role="status" class="spoken" id="live"></div>
+<div hidden class="tip" id="tip"></div>
+<dialog aria-labelledby="question" aria-describedby="terms">
+  <h2 id="question" class="title">Separar as músicas?</h2>
+  <p id="terms">O modelo que separa voz e instrumentos é só para uso pessoal e de pesquisa.</p>
+  <p class="soft">O download é feito uma vez. Suas músicas ficam neste computador.</p>
+  <div class="row">
+    <button class="push" data-action="decline" autofocus>Recusar</button>
+    <button class="primary" data-action="download">Aceitar e baixar (84 MB)</button>
+  </div>
+</dialog>
+<script src="mashup.js"></script>
+</body>
+</html>
