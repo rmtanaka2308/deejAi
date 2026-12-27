@@ -81,8 +81,7 @@ UnfinishedFile::UnfinishedFile(const std::filesystem::path &target) : target_(fr
         const auto error = ::GetLastError();
         // There is no name to delete it by later, so this is the only chance.
         ::CloseHandle(handle_);
-        ::SetLastError(error);
-        fail("This disk cannot hold a temporary stem");
+        throw UnsupportedDisk("This disk cannot hold a temporary stem (system error " + std::to_string(error) + ")");
     }
 }
 
@@ -132,6 +131,8 @@ UnfinishedFile::UnfinishedFile(const std::filesystem::path &target) : target_(fr
     // It has no name at all until publish(). ext4, XFS, Btrfs and tmpfs have this. Elsewhere it fails, because a named
     // file would stay behind if the process were killed.
     fd_ = ::open(target_.parent_path().c_str(), O_TMPFILE | O_WRONLY | O_CLOEXEC, 0666);
+    if (fd_ < 0 && errno == EOPNOTSUPP)
+        throw UnsupportedDisk("This disk cannot hold a temporary stem");
     if (fd_ < 0)
         fail("Cannot create a stem");
 }
