@@ -13,7 +13,7 @@ target_link_libraries(deejai_project_saver PUBLIC core storage)
 # Alone, so its tests do not open the window.
 add_library(deejai_preferences STATIC Preferences.cpp)
 target_include_directories(deejai_preferences PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}")
-target_link_libraries(deejai_preferences PUBLIC chat deejai_juce_base PRIVATE core)
+target_link_libraries(deejai_preferences PUBLIC chat contract deejai_juce_base PRIVATE core)
 # Without the window nor a real agent, so its tests need neither.
 add_library(deejai_chat_host STATIC ChatHost.cpp)
 target_include_directories(deejai_chat_host PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}")

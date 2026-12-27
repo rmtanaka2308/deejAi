@@ -1316,6 +1316,28 @@
       "required": ["kind", "on"],
       "additionalProperties": false
     },
+    "ChatSize": { "type": "integer", "minimum": 1, "maximum": 10000, "description": "In pixels of the page." },
+    "ChatLayout": {
+      "type": "object",
+      "description": "Where the chat is and how big it is. It belongs to this computer, not to the project. The page decides what fits in the window.",
+      "properties": {
+        "place": { "type": "string", "enum": ["bottom", "side"], "description": "Under the Sala or beside it." },
+        "height": { "$ref": "#/$defs/ChatSize", "description": "How tall it is under the Sala. Absent for the usual height." },
+        "width": { "$ref": "#/$defs/ChatSize", "description": "How wide it is beside the Sala. Absent for the usual width." }
+      },
+      "required": ["place"],
+      "additionalProperties": false
+    },
+    "ChatSetLayout": {
+      "type": "object",
+      "description": "Keeps where the chat is and how big it is, for the next time that the app opens.",
+      "properties": {
+        "kind": { "const": "setLayout" },
+        "layout": { "$ref": "#/$defs/ChatLayout", "description": "The whole choice. It takes the place of the last one." }
+      },
+      "required": ["kind", "layout"],
+      "additionalProperties": false
+    },
     "ChatSend": {
       "type": "object",
       "description": "Sends a request to the AI. Fails when `blocked` says why, and then nothing was sent.",
@@ -1405,6 +1427,7 @@
         { "$ref": "#/$defs/ChatChooseAgent" },
         { "$ref": "#/$defs/ChatCheckAgents" },
         { "$ref": "#/$defs/ChatSetAskFirst" },
+        { "$ref": "#/$defs/ChatSetLayout" },
         { "$ref": "#/$defs/ChatSend" },
         { "$ref": "#/$defs/ChatSendAgain" },
         { "$ref": "#/$defs/ChatApplyRest" },
@@ -2588,6 +2611,7 @@
         },
         "agent": { "$ref": "#/$defs/ChatAgentKind", "description": "Who gets the requests. Absent until the person chooses." },
         "askFirst": { "type": "boolean", "description": "Whether each request waits for the person before it changes the project." },
+        "layout": { "$ref": "#/$defs/ChatLayout", "description": "The last one that the page asked to keep. It is only for a page that opens, and changes no `revision`. Absent when the app cannot keep it." },
         "blocked": { "type": "string", "description": "Why nothing can be sent now, in Portuguese. Absent when it can." },
         "warning": { "$ref": "#/$defs/ChatWarning", "description": "Present while the limit of the plan is close to its end." },
         "turns": {

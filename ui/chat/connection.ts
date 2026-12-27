@@ -61,6 +61,8 @@ export function createChat(transport: Transport) {
   }
 
   const act: ChatAct = async (action: ChatOperation) => {
+    // The page already shows it, so there is nothing to draw or to tell. At worst, the next run starts with another size.
+    if (action.kind === 'setLayout') return client.ask({ op: 'chat', action }).then(({ ok }) => ok, () => false)
     let response: Response | undefined
     try { response = await client.ask({ op: 'chat', action }) } catch { /* Told below. */ }
     // Only what the chat itself refuses comes with words for the person. A text that is too long, for one, does not.

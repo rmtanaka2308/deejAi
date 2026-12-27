@@ -25,6 +25,14 @@ struct OutputVolume
 
     bool operator==(const OutputVolume &) const = default;
 };
+// Where the chat is in the page and how big it is there, in pixels. A size is missing until the person chooses one.
+struct ChatLayout
+{
+    bool beside = false;
+    std::optional<int> height, width;
+
+    bool operator==(const ChatLayout &) const = default;
+};
 // What the session offers besides the bus. A missing service refuses its requests.
 // One per session, on the message thread, destroyed before the bus.
 struct BridgeServices
@@ -58,6 +66,9 @@ struct BridgeServices
     // Remembers in this computer whether the queue waits for the open editor, for the next Sala. The one that is open
     // hears it from the bridge.
     std::function<void(bool)> keepOrderWaits;
+    // The place and the size of the chat, also of this computer. Without these, each page starts with the usual ones.
+    std::function<ChatLayout()> chatLayout;
+    std::function<void(const ChatLayout &)> keepChatLayout;
     // Decides about each undo and redo that comes from outside. Without one, they always happen.
     HistoryReview reviewHistory;
 
