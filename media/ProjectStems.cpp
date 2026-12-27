@@ -30,6 +30,9 @@ JobError jobError(StemErrorCode code)
     case StemErrorCode::SeparatorUnavailable:
         return {ErrorCode::JobUnavailable, "job.kind",
                 "A separação de voz e instrumentos ainda não está disponível neste computador."};
+    case StemErrorCode::ModelMissing:
+        return {ErrorCode::JobUnavailable, "job.kind",
+                "Falta baixar o modelo que separa a voz e os instrumentos. Baixe e tente de novo."};
     case StemErrorCode::InvalidArgument:
     case StemErrorCode::SeparatorFailed:
     case StemErrorCode::NotReady:

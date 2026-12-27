@@ -14,12 +14,13 @@ namespace deejai::media
 class SeparatorProgram final : public StemSeparator
 {
   public:
-    // Both may be missing, also later: then separate() says Unavailable. See separator/Program.h for the program.
-    // Without the SHA-256 of the weights, only the program notices that they have something else inside.
+    // Both may be missing, also later. See separator/Program.h for the program. Without the SHA-256 of the weights,
+    // only the program notices that they have something else inside.
     SeparatorProgram(std::filesystem::path program, std::filesystem::path weights, std::string weightsSha256 = {});
 
     SeparatorIdentity identity() const override;
-    // Opens the program and reads the weights whole. Memory that is too little only shows up in separate().
+    // Opens the program and reads the weights whole, and deletes them if they are not those of the model. Memory that
+    // is too little only shows up in separate().
     std::optional<SeparationError> missing(const std::function<void()> &poll) const override;
     SeparationResult separate(const SeparationRequest &request) override;
 

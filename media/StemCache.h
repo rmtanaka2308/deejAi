@@ -67,6 +67,8 @@ enum class StemErrorCode
     // Another program changed the song while it was being separated.
     SourceChanged,
     SeparatorUnavailable,
+    // The separator only needs its model, which can be downloaded.
+    ModelMissing,
     // It gave up, or what it wrote does not have the length, rate or channels of the song, or cannot be sound.
     SeparatorFailed,
     WriteFailed,

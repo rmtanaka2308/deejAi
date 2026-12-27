@@ -1447,6 +1447,12 @@ TEST_CASE("A session without analyses refuses to read them")
     rejected(bus, R"({"op":"readSpectrum","mediaId":"a"})", "MissingField", "range");
 }
 
+TEST_CASE("A session that cannot separate songs refuses to read the model")
+{
+    CommandBus bus;
+    rejected(bus, R"({"op":"readStemModel"})", "Unavailable", "op");
+}
+
 TEST_CASE("Transport requests reach the session without touching the project")
 {
     CommandBus bus;

@@ -1198,12 +1198,32 @@ std::string failure(const CommandBus &bus, const Error &e)
     response.emplace("error", encodeError(e.code, e.path, e.message));
     return encode(std::move(response));
 }
+// Returns false when the request is not about the model that separates songs.
+bool readStemModel(const BridgeServices &services, const Json &request, Object &response)
+{
+    if (request["op"].str() != "readStemModel")
+        return false;
+    if (!services.stemModel)
+        throw Error{"Unavailable", "op", "Songs cannot be separated here"};
+    const auto model = services.stemModel();
+    using enum StemModelStatus::State;
+    Object result{{"state", model.state == Ready         ? "ready"
+                            : model.state == Downloading ? "downloading"
+                                                         : "missing"},
+                  {"accepted", model.accepted},
+                  {"downloadBytes", model.downloadBytes}};
+    if (model.state == Downloading)
+        result.emplace("jobId", model.jobId);
+    response.emplace("stemModel", std::move(result));
+    return true;
+}
 std::string respond(CommandBus &bus, const Json &request, BridgeServices &services)
 {
     Object fields;
     if (!dispatchJob(services.jobs, request, fields) && !dispatchTransport(services.transport, request, fields) &&
         !dispatchAnalysis(bus, services.analyses, request, fields) && !dispatchRoom(services, request, fields) &&
-        !dispatchChat(services, request, fields) && !dismissMissing(services, request, fields))
+        !dispatchChat(services, request, fields) && !dismissMissing(services, request, fields) &&
+        !readStemModel(services, request, fields))
     {
         auto result = dispatch(bus, request, services.reviewHistory);
         if (services.jobs != nullptr && !bus.hasActiveTransaction())

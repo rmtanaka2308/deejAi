@@ -54,5 +54,9 @@ class StemModel final
 
   private:
     Options options_;
+    // Of the download that did not end yet.
+    Id jobId_;
+    // Asking again does not count on a download that is about to stop.
+    bool stopping_ = false;
 };
 } // namespace deejai::media

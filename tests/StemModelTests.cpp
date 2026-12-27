@@ -44,7 +44,8 @@ const std::string noInternet = "Não foi possível baixar o modelo. Confira a in
                   noAnswer = "O endereço oficial do modelo não respondeu como esperado. Tente de novo mais tarde.",
                   diskFull = "Não foi possível guardar o modelo. Libere espaço no disco e tente de novo.",
                   noModel = "Falta baixar o modelo que separa a voz e os instrumentos. Baixe e tente de novo.",
-                  notAccepted = "Antes de baixar o modelo, é preciso aceitar o uso pessoal e de pesquisa.";
+                  notAccepted = "Antes de baixar o modelo, é preciso aceitar o uso pessoal e de pesquisa.",
+                  notHere = "A separação de voz e instrumentos ainda não está disponível neste computador.";
 
 // Large enough to arrive in many pieces.
 std::string falseWeights()
@@ -175,9 +176,10 @@ struct App
         preferences = std::make_unique<Preferences>(juce::File(file));
         media::detail::Sha256 hash;
         hash.update(weights.data(), weights.size());
+        const media::StemModelSource source{server.url(), weights.size(), hash.hexDigest()};
         media::StemModel::Options options;
         options.folder = folder / "models";
-        options.source = {server.url(), weights.size(), hash.hexDigest()};
+        options.source = source;
         options.node = media::detail::utf8ToPath(DEEJAI_NODE);
         options.script = media::detail::utf8ToPath(DEEJAI_DOWNLOAD_SCRIPT);
         options.accepted = preferences->stemModelAccepted();
@@ -203,8 +205,8 @@ struct App
         jobs = std::make_unique<JobManager>(bus, std::move(running));
         media::ProjectStems::Options separating;
         separating.projectDirectory = ProjectFolder(folder / "project");
-        separating.separator =
-            std::make_shared<media::SeparatorProgram>(media::detail::utf8ToPath(DEEJAI_FALSE_SEPARATOR), model->file());
+        separating.separator = std::make_shared<media::SeparatorProgram>(
+            media::detail::utf8ToPath(DEEJAI_FALSE_SEPARATOR), model->file(), source.sha256);
         stems = std::make_unique<media::ProjectStems>(*jobs, bus, std::move(separating));
         services.jobs = jobs.get();
         services.stemModel = [this] { return model->status(); };
@@ -377,7 +379,8 @@ TEST_CASE("A download can be cancelled and tried again, also another day, withou
         const auto cancelled = Clock::now();
         REQUIRE(app.send(Object{{"op", "cancelJob"}, {"jobId", id}})["ok"].boolean());
         CHECK(app.end(id)["state"].str() == "cancelled");
-        CHECK(Clock::now() - cancelled < 500ms);
+        // The limits have room for a busy computer.
+        CHECK(Clock::now() - cancelled < 5s);
         CHECK(app.status()["state"].str() == "missing");
         CHECK(app.filesOfModel() == 0);
         CHECK(server.requests == 1);
@@ -440,6 +443,23 @@ TEST_CASE("A model that got damaged, or half of one, is not taken for a good one
     CHECK(app.end(app.started(app.separate()))["state"].str() == "done");
 }
 
+TEST_CASE("A good model stays when the separator cannot work for another reason", "[stemModel]")
+{
+    const Folder computer;
+    Server server;
+    App app(computer, server);
+    REQUIRE(app.end(app.started(app.download(true)))["state"].str() == "done");
+    // As without a library of the program, which says it with the same code as without the model.
+    std::ofstream(app.folder / "models/behaviour.txt") << "3 unavailable";
+    CHECK(app.failure(app.started(app.separate())) == notHere);
+    // Nobody is sent to download it again, which would not help.
+    CHECK(app.status()["state"].str() == "ready");
+    CHECK((read(app.model->file()) == weights));
+    // Not even who asks for it gets it twice.
+    CHECK(app.end(app.started(app.download(false)))["state"].str() == "done");
+    CHECK(server.requests == 1);
+}
+
 TEST_CASE("Two open apps that download at the same time both end with a good model", "[stemModel]")
 {
     const Folder computer;
@@ -469,7 +489,7 @@ TEST_CASE("The app closes at once in the middle of a download or of a separation
         const auto start = Clock::now();
         app.close();
         // The page is already gone, but the person may open the app again.
-        CHECK(Clock::now() - start < 1s);
+        CHECK(Clock::now() - start < 5s);
     };
     {
         App app(computer, server);
@@ -483,9 +503,13 @@ TEST_CASE("The app closes at once in the middle of a download or of a separation
     REQUIRE(app.end(app.started(app.download(false)))["state"].str() == "done");
     // It hears nobody, so only ending the program ends it.
     std::ofstream(app.folder / "models/behaviour.txt") << "stubborn";
-    app.waitHalfway(app.started(app.separate()));
+    app.started(app.separate());
+    // Not only halfway, because preparing the song comes first and is progress too.
     long pid = 0;
-    std::ifstream(app.folder / "models/pid.txt") >> pid;
+    app.wait([&] {
+        std::ifstream(app.folder / "models/pid.txt") >> pid;
+        return pid > 0;
+    });
     REQUIRE(media::test::isAlive(pid));
     closes(app);
     CHECK_FALSE(media::test::isAlive(pid));

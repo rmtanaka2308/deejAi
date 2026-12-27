@@ -337,6 +337,7 @@ O separador precisa de um modelo de 84 MB, que é só para uso pessoal e de pesq
 ```
 
 - `state` é `missing`, `downloading` (com o `jobId` do download) ou `ready`. Só com `ready` dá para separar uma música que nunca foi separada. Sem o modelo, `separate_stems` termina em `failed`, com a frase para a pessoa.
+- Antes de cada separação, o app confere o modelo inteiro. Se for outra coisa, ele o apaga e `state` volta a `missing`. Se o modelo está certo e a separação falha por outro motivo, `state` continua `ready`, porque baixar de novo não ajudaria.
 - Com `accepted` falso, mostre o aviso antes. Se a pessoa aceitar, envie `{"op":"startJob","job":{"kind":"download_stem_model","accepted":true}}`. O app guarda o aceite, e daí em diante o pedido vai sem `accepted`. Se ela recusar, não envie nada: o aviso volta na próxima vez.
 - Sem o aceite, o app recusa o download com `JobUnavailable` e não acessa a internet.
 - O progresso, o fim e o cancelamento são os de todo trabalho. Pedir de novo durante o download devolve o mesmo `jobId`. Para tentar de novo depois de um erro ou de um cancelamento, repita o pedido.

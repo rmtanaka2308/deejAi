@@ -144,16 +144,22 @@ Se o projeto muda de pasta, ao salvar em outro lugar, a medida que espera já l�
 
 Se a medida falha, a música toca igual e não há aviso na tela. Ela só é tentada de novo quando o projeto abre outra vez. As medidas do projeto aberto ficam na memória.
 
-## Stems: contrato, programa, cache e trabalho (`StemSeparator.h`, `SeparatorProgram.h`, `StemCache.h`, `ProjectStems.h`)
+## Stems: contrato, programa, modelo, cache e trabalho (`StemSeparator.h`, `SeparatorProgram.h`, `StemModel.h`, `StemCache.h`, `ProjectStems.h`)
 
 Separa uma música do projeto em voz, bateria, baixo e outros (RF-21). O separador de verdade fica atrás de `StemSeparator`, que não diz qual é o modelo nem onde ele roda. O app cria um `ProjectStems` por projeto, e todos usam o separador de `App::createStemSeparator()`.
 
 **Programa à parte.** `SeparatorProgram` abre o `deejai_separator`, que o build põe ao lado do executável do app, com a licença do Demucs em `separator/LICENSE-demucs.txt`. No Windows ele precisa ficar nessa pasta, onde está a nossa `onnxruntime.dll`: em outra, o sistema daria a ele uma versão antiga.
 
-- **Pesos:** `955717e8-8726e21a.th`, em `deejAi/models` dentro da pasta local da pessoa (`%LOCALAPPDATA%` no Windows, `~/.config` no Linux). Eles nunca vão com o app nem para o repositório ([ADR 0015](../docs/adr/0015-stems-com-demucs.md)). Sem eles, o trabalho termina com `Unavailable`. O aviso e o download são a segunda parte da #483.
-- **Antes de começar:** `missing()` abre o programa sem argumentos, o que mostra se ele e as bibliotecas dele estão no lugar, e lê os pesos inteiros para conferir o SHA-256. Falta de memória só aparece com a separação andando.
+- **Pesos:** `955717e8-8726e21a.th`, em `deejAi/models` dentro da pasta local da pessoa (`%LOCALAPPDATA%` no Windows, `~/.config` no Linux). Eles nunca vão com o app nem para o repositório ([ADR 0015](../docs/adr/0015-stems-com-demucs.md)). Sem eles, o trabalho termina com `ModelMissing`, e a pessoa lê que falta baixar o modelo.
+- **Antes de começar:** `missing()` abre o programa sem argumentos, o que mostra se ele e as bibliotecas dele estão no lugar, e lê os pesos inteiros para conferir o SHA-256. Se forem outra coisa, ele os apaga, e o app volta a oferecer o download. Qualquer outro problema (falta o programa ou uma biblioteca dele, ou outro programa segura os pesos) termina com `Unavailable` e deixa os pesos onde estão, porque baixar de novo não resolveria. Falta de memória só aparece com a separação andando.
 - **Fim:** cancelar, trocar de projeto ou fechar o app encerra o programa sem pedir, e a espera por esse fim é de no máximo 3 s. Se o app morrer, o sistema encerra o programa: Job Object no Windows, sinal de morte do pai no Linux.
 - **Memória no Linux:** o sistema pode matar o programa sem que ele diga nada. Esse fim conta como `NoMemory`.
+
+**Modelo.** `StemModel` guarda o aceite do aviso de uso pessoal e baixa os pesos, uma vez por computador. Quem baixa é o Node que vai com o app, com `download.mjs`, porque o JUCE não tem HTTPS no Linux. O build põe esse script em `separator/`, na pasta do app. Ele exige HTTPS com certificado válido e não segue desvio para outro endereço. Só os testes usam `http`, e só em 127.0.0.1.
+
+- O arquivo chega com nome provisório e só vira o modelo depois de conferidos o tamanho e o SHA-256. Cancelar, falhar ou fechar o app apaga o provisório, e o que sobrar de uma queda sai no próximo download.
+- O download é `lengthy`, como as separações, então no mesmo app os dois se revezam. Com dois apps abertos, os dois podem baixar, e os dois terminam com o modelo certo.
+- `status()` só olha o tamanho do arquivo, porque responde na hora à página.
 
 **Cache.** `prepareStems` guarda cada música em `stems/<SHA-256 do WAV>/`, com `vocals.flac`, `drums.flac`, `bass.flac`, `other.flac` (16 bits) e `manifest.json`. Tudo é feito em uma pasta temporária, que muda de nome quando está pronta. Cancelar, falhar ou fechar o app apaga a pasta temporária, e o que sobrar de uma queda sai no próximo pedido.
 
