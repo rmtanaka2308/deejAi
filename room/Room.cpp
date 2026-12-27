@@ -534,17 +534,12 @@ struct Room::Impl
             plan.commands.push_back(RemoveFromQueueCommand{entry});
             std::erase(order, entry);
         };
-        // A file that did not open must not leave the others in the places that they took because of it.
         if (from.queueShuffle)
             for (const auto &entry : std::vector(queue))
                 if (memory[entry.id].gone && !contains(before.songs, entry.id, &PlacedSong::entryId))
                 {
-                    const auto last = keep > 0
-                                          ? std::ranges::find(queue, plan.mix.songs[keep - 1].entryId, &QueueEntry::id)
-                                          : queue.end();
-                    const auto front = last == queue.end() ? 0 : std::size_t(last - queue.begin()) + 1;
-                    queue = besidesEditor(std::move(queue), when,
-                                          [&](auto now) { return withoutInserted(std::move(now), front, entry.id); });
+                    queue = withoutLost(std::move(queue), entry.id, keep > 0 ? plan.mix.songs[keep - 1].entryId : Id{},
+                                        when);
                     leave(entry.id);
                 }
         std::erase_if(queue, [&](const QueueEntry &entry) {
@@ -915,6 +910,17 @@ struct Room::Impl
         for (auto &entry : queue)
             entry.fixed = entry.fixed && !held.contains(entry.id);
         return queue;
+    }
+
+    // The drawn queue without a file that did not open, which must not leave the others in the places that they took
+    // because of it. The songs up to `last` stay where they are.
+    std::vector<QueueEntry> withoutLost(std::vector<QueueEntry> queue, const Id &entry, const Id &last,
+                                        const Moment &when)
+    {
+        const auto place = std::ranges::find(queue, last, &QueueEntry::id);
+        const auto front = place == queue.end() ? 0 : std::size_t(place - queue.begin()) + 1;
+        return besidesEditor(std::move(queue), when,
+                             [&](auto now) { return withoutInserted(std::move(now), front, entry); });
     }
 
     std::optional<CommandError> setShuffle(bool on)
@@ -1506,14 +1512,18 @@ struct Room::Impl
     std::vector<QueueEntry> queueOf(const ProjectSnapshot &proposed, const Moment &when)
     {
         auto history = proposed.queue;
-        // The files that did not open leave right after this, so they take no place.
-        const auto gone =
-            std::ranges::stable_partition(history, [this](const QueueEntry &entry) { return !memory[entry.id].gone; });
-        const std::vector<QueueEntry> leaving(gone.begin(), gone.end());
-        history.erase(gone.begin(), gone.end());
         std::vector<Id> settled;
         for (std::size_t i = 0; i < stayingSongs(when); ++i)
             settled.push_back(timeline().songs[i].entryId);
+        // The files that did not open leave right after this, so they take no place.
+        std::vector<QueueEntry> leaving;
+        std::ranges::copy_if(history, std::back_inserter(leaving),
+                             [this](const QueueEntry &entry) { return memory[entry.id].gone; });
+        for (const auto &entry : leaving)
+            if (proposed.queueShuffle)
+                history = withoutLost(std::move(history), entry.id, settled.empty() ? Id{} : settled.back(), when);
+            else
+                std::erase(history, entry);
         const auto wentAhead = [this](const Id &late, const Id &ahead) {
             return contains(memory[late].passedBy, ahead);
         };

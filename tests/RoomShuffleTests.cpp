@@ -211,6 +211,37 @@ TEST_CASE("Shuffle does not change during a drag", "[shuffled]")
     CHECK(seen(desk) == before);
 }
 
+TEST_CASE("A song that is added during a drag takes a drawn place too, in the step of the drag", "[shuffled]")
+{
+    Desk desk(true);
+    playTen(desk);
+    // Others have to move to make room for it around this one.
+    REQUIRE_FALSE(desk.room->move(desk.queue()[1].id, desk.queue()[8].id));
+    desk.turns();
+    Draws draws;
+    const auto drawn = draws.shuffled(desk.queue(), 1);
+    REQUIRE(textOf(desk.room->setShuffle(true)) == "accepted");
+    desk.turns();
+    const auto expected = draws.with(drawn, 1, "x");
+    REQUIRE(expected.back().fileName != "x");
+
+    desk.holdFiles = true;
+    desk.tunes["x"] = {122, analysisOf("x", 122, 96, Beat::Steady)};
+    REQUIRE(desk.bus.beginTransaction("Arrastar").ok);
+    desk.room->add({"x"});
+    CHECK(desk.order() == namesOf(expected));
+    REQUIRE(desk.bus.commitTransaction().ok);
+    desk.turns();
+    CHECK(desk.order() == namesOf(expected));
+    CHECK(desk.room->state().notices.empty());
+
+    REQUIRE(desk.undo());
+    desk.turns();
+    CHECK(desk.order() == namesOf(drawn));
+    CHECK(desk.bus.snapshot().queueShuffle);
+    desk.holdFiles = false;
+}
+
 TEST_CASE("No analysis changes a drawn order, and turning shuffle off brings the automatic order back", "[shuffled]")
 {
     // The app was already choosing an order when the person turned shuffle on, or an analysis ends after that.

@@ -4071,6 +4071,41 @@ TEST_CASE("With shuffle on, a file that does not open leaves nothing behind in t
     CHECK_FALSE(sala.bus.snapshot().queueShuffle);
 }
 
+TEST_CASE("Undoing a song that came right after a file that did not open brings back the drawn order at once",
+          "[room][shuffledBroken]")
+{
+    Sala sala(false, true);
+    sala.add({sala.music("a", 120, "8A", -12, longSong)}, 1);
+    sala.play();
+    sala.add(
+        {sala.music("b", 121), sala.music("c", 122), sala.music("d", 123), sala.music("e", 124), sala.music("f", 125)},
+        6);
+    REQUIRE_FALSE(sala.room->move(sala.bus.snapshot().queue[1].id, sala.bus.snapshot().queue[4].id));
+    sala.settle();
+    REQUIRE_FALSE(sala.room->setShuffle(true));
+    const auto drawn = sala.settled();
+    const auto broken = sala.folder.getChildFile("broken.mp3");
+    REQUIRE(broken.replaceWithText("not audio"));
+    const auto good = sala.music("good", 122);
+    // Several, because the file only pushes the others when its place is before the fixed song.
+    for (std::size_t i = 1; i <= 4; ++i)
+    {
+        INFO("time " << i);
+        // The good one goes to its place while the other is still in the queue.
+        sala.hold = true;
+        sala.room->add({broken.getFullPathName().toStdString(), good});
+        REQUIRE(sala.bus.snapshot().queue.size() == 8);
+        sala.hold = false;
+        REQUIRE(sala.waitUntil([&] {
+            return sala.room->state().notices.size() == i && sala.bus.snapshot().queue.size() == 7 && sala.allReady();
+        }));
+        sala.settle();
+        REQUIRE(sala.undo().ok);
+        CHECK(sala.order() == drawn);
+        CHECK(sala.settled() == drawn);
+    }
+}
+
 TEST_CASE("Shuffle on and off never touches a sample of the song that plays, and the drawn song enters on the beat",
           "[room][shuffledSound]")
 {
