@@ -16,7 +16,7 @@ O [protótipo da Sala com chat](sala.html) (F1-21) foi aprovado pelo dono do pro
 
 Em 27/12/2026, o dono do projeto escolheu **Ondas** para o [mashup na Sala](mashup.html). A [especificação da fase 3B](mashup.md) reúne as decisões, os textos e os estados da separação, da troca por stems e das citações no chat.
 
-O [protótipo das configurações e do guia para instalar a IA](configuracoes.html) espera a aprovação do dono do projeto. A [especificação](configuracoes.md) traz os estados, os comandos e as perguntas.
+O [protótipo das configurações, do guia para instalar a IA, do seletor de modelo e do chat ao lado da Sala](configuracoes.html) tem a [especificação](configuracoes.md) com as decisões de 27/12/2026 e o que ainda espera aprovação.
 
 Os componentes de verdade da Sala ficam em `ui/room`. Para abrir cada cena no navegador, sem o app, rode `npm run scenes` dentro de `ui`.
 

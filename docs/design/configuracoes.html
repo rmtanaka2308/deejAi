@@ -2,7 +2,7 @@
 <html lang="pt-BR">
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>deejAi · Configurações e guia da IA</title>
+<title>deejAi · Configurações, modelo e lugar do chat</title>
 <link rel="stylesheet" href="../../ui/room/room.css">
 <link rel="stylesheet" href="configuracoes.css">
 <body class="room">
@@ -12,6 +12,17 @@
     <optgroup label="Sala">
       <option value="room">Sala · Sem IA</option>
       <option value="ask">Chat · Pedido sem IA (Enter abre o guia)</option>
+    </optgroup>
+    <optgroup label="Lugar do chat">
+      <option value="bottom">Embaixo</option>
+      <option value="side">Ao lado da Sala</option>
+    </optgroup>
+    <optgroup label="Modelo">
+      <option value="models">Lista e esforço</option>
+      <option value="search">Busca</option>
+      <option value="modelsMissing">Codex não instalado</option>
+      <option value="modelsLocked">Codex como o app está hoje</option>
+      <option value="modelsSide">Com o chat ao lado</option>
     </optgroup>
     <optgroup label="Configurações">
       <option value="today">Como o app está hoje</option>
@@ -31,10 +42,6 @@
       <option value="error">Erro · Não respondeu</option>
     </optgroup>
   </select>
-  <select id="version" aria-label="Versão das configurações">
-    <option value="a">A · Janela</option>
-    <option value="b">B · No lugar da fila</option>
-  </select>
   <select id="agent" aria-label="IA do guia">
     <option value="claude">Claude Code</option>
     <option value="codex">Codex</option>
@@ -45,6 +52,7 @@
   </select>
 </nav>
 <div id="app"></div>
+<div id="picker" role="dialog" aria-label="Escolher modelo" hidden></div>
 <dialog id="window" aria-labelledby="heading"></dialog>
 <div role="status" class="spoken" id="live"></div>
 <script src="configuracoes.js"></script>

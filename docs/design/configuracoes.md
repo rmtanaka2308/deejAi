@@ -1,24 +1,24 @@
-# Configurações e guia da IA · RF-11, RNF-09
+# Configurações, modelo e lugar do chat · RF-10, RF-11, RNF-09
 
-Etapa 1 da [#456](https://github.com/rmtanaka2308/deejAi/issues/456): só o desenho. **Espera a aprovação do dono do projeto.** Abra o [protótipo](configuracoes.html) no navegador, dentro do repositório. A barra de cima escolhe a cena, a versão, a IA e o sistema. Nada é instalado nem verificado de verdade.
+Desenho da [#456](https://github.com/rmtanaka2308/deejAi/issues/456) (etapa 1) e do lugar do chat da [#455](https://github.com/rmtanaka2308/deejAi/issues/455). Abra o [protótipo](configuracoes.html) no navegador, dentro do repositório. A barra de cima escolhe a cena, a IA do guia e o sistema. Nada é instalado, verificado ou enviado de verdade.
 
-## Tela de configurações
+## Decisões do dono do projeto em 27/12/2026
 
-- **Abrir:** botão de engrenagem no fim do cabeçalho, sempre à vista. O botão "Configurar" do chat e "Trocar de agente" abrem a mesma tela, e a barra de opções de dentro do chat sai.
-- **Fechar:** X, seta ou Esc. O foco volta para quem abriu. Cada escolha vale na hora, sem botão de salvar.
+1. As configurações abrem em uma **janela** por cima da Sala.
+2. "Aplicar direto" e "Aprovar antes" continuam no chat, e "Desligar sugestões" continua na fila.
+3. Com o guia aberto, o app verifica sozinho quando a pessoa volta do Terminal.
+4. O seletor de modelo segue o padrão do T3 Code.
+5. O chat pode ficar embaixo ou ao lado da Sala, com tamanho ajustável nos dois.
 
-| Grupo | O que tem | Hoje fica em |
-| --- | --- | --- |
-| Assistente IA | Qual IA responde, o estado de cada uma e "Verificar de novo" | Barra do chat e `ChatSetup.tsx` |
-| Mudanças da IA | "Aplicar direto" ou "Aprovar antes" | Barra do chat |
-| Fila | "Sugerir a próxima música" | Botão de texto na fila |
+**Fora desta versão:** um botão que instala a IA sozinho. O app passaria a baixar e executar um programa de outra empresa e responderia pelas falhas.
 
-Só dá para escolher uma IA pronta. As outras mostram o botão do que falta: "Instalar", "Entrar" ou "Resolver". Com conversa aberta, manter o aviso atual "Trocar de agente começa uma conversa nova." (o protótipo não tem conversa e não o mostra).
+O visual do seletor de modelo e do chat ao lado **ainda espera a aprovação do dono do projeto**.
 
-**Duas versões, para o dono do projeto escolher:**
+## Configurações
 
-- **A · Janela (recomendada).** Abre por cima da Sala. É a mesma janela do guia, cabe inteira em 540 × 620 e abre igual vindo do cabeçalho ou do chat. Em troca, é preciso fechá-la para mexer no som.
-- **B · No lugar da fila.** Como o mashup. Pausa e volume continuam à mão, mas a fila some e, em janela pequena, é preciso rolar.
+Botão de engrenagem no fim do cabeçalho, sempre à vista. X ou Esc fecha e o foco volta ao botão. A janela mostra só as duas IAs, com o estado de cada uma, o botão do que falta ("Instalar", "Entrar" ou "Resolver") e "Verificar de novo".
+
+O modelo não aparece aqui: o último escolhido no chat já vale para as próximas conversas, e um segundo lugar para escolher confundiria.
 
 ## Guia para instalar
 
@@ -34,22 +34,22 @@ Três passos no topo: Instalar, Entrar, Pronto. O app já sabe o sistema e mostr
 | Erro com conserto no Terminal | O motivo e o comando de atualizar | `agent_outdated` |
 | Outro erro | O motivo, a dica que a ponte já escreve e "Verificar de novo" | `agent_not_responding`, `windows_cmd_unsupported`, `windows_shell_missing`, `account_blocked`, `agent_error` |
 
-Se a verificação não encontra nada, um aviso aparece no próprio passo e o foco fica no botão. "Deu algum problema?" guarda a ajuda oficial e o comando com o caminho completo, para quando o Terminal não reconhece o programa.
+Se a pessoa clica em "Verificar de novo" e nada mudou, um aviso aparece no próprio passo. **Na verificação automática, nada mudou é silêncio:** ela pode ter voltado antes de o Terminal terminar. Uma verificação por vez. No protótipo, a automática só acontece depois de "Copiar". "Deu algum problema?" guarda a ajuda oficial e o comando com o caminho completo, para quando o Terminal não reconhece o programa.
 
-**Codex hoje:** o app o bloqueia (`agent_not_released`), instalado ou não. Até ser liberado, a linha diz "Ainda não liberado no deejAi", sem botão, porque instalar não adiantaria. As telas do Codex ficam prontas para depois.
+**Codex hoje:** o app o bloqueia (`agent_not_released`), instalado ou não. Até ser liberado, ele aparece como "Ainda não liberado no deejAi", sem botão, porque instalar não adiantaria.
 
-## Quando a janela aparece sozinha
+### Quando a janela aparece sozinha
 
 | Situação | O que acontece |
 | --- | --- |
-| Abrir o app, tocar, montar a fila, abrir o chat | Nada. O chat mostra só "Conecte uma IA para conversar." e "Conectar" |
+| Abrir o app, tocar, montar a fila, abrir o chat | Nada. O chat mostra "Conecte uma IA para conversar." e "Conectar" |
 | Enviar um pedido sem IA pronta | Abre no passo que falta. O texto do pedido fica guardado |
 | Enviar enquanto o app ainda verifica | O chat diz "Verificando…". A janela só abre se faltar algo |
 | A conta sai, o limite acaba ou a internet cai durante a conversa | Fica no chat. Para a conta, a linha ganha o botão "Entrar" |
 
 A música nunca para. Terminar o guia não envia o pedido sozinho: a pessoa confere e aperta Enter.
 
-## Comandos, conferidos em 27/12/2026
+### Comandos, conferidos em 27/12/2026
 
 | | Claude Code | Codex |
 | --- | --- | --- |
@@ -62,29 +62,71 @@ A música nunca para. Terminar o guia não envia o pedido sozinho: a pessoa conf
 
 Os caminhos completos da ajuda vêm da [solução de problemas do Claude Code](https://code.claude.com/docs/en/troubleshoot-install) e dos instaladores do Codex. O do Codex pergunta "Start Codex now?" no fim, por isso o guia pede para responder N.
 
-## Teclado e janela pequena
+## Modelo e esforço
 
-- Tab não sai da janela. Esc volta um nível: guia, configurações, Sala. Setas trocam as opções e Espaço liga a chave.
-- O foco começa no que se usa: a IA escolhida, "Copiar", "Verificar de novo" depois de uma falha, "Conversar" no fim.
-- A janela segura as teclas, como o `AlertDialog` de hoje. Senão, Espaço pausaria a música.
-- Até 760 px, a versão B vira uma coluna. Até 540 px, a janela ocupa quase tudo, o comando longo põe "Copiar" embaixo e só o passo atual mostra o nome. O meio rola e o botão principal fica sempre visível.
+O botão fica na linha de baixo do campo de escrever, com o nome do modelo e o esforço. Ele abre uma lista em três partes, na disposição do T3 Code:
+
+- **IAs**, em ícones à esquerda. Uma que não está pronta fica apagada, com o sinal do que falta. Ao escolhê-la, a lista dá lugar ao estado e ao botão que abre o guia naquele passo.
+- **Modelos**, com busca nas IAs prontas. Os antigos ficam em "Mostrar antigos". "Padrão" marca o que o próprio programa indica.
+- **Esforço** do modelo escolhido, de Baixo a Máximo. Um modelo sem níveis diz isso.
+
+Escolher um modelo passa o foco para o esforço e a lista continua aberta, até Esc ou um clique fora. Outro modelo da mesma IA vale do próximo pedido em diante e mantém a conversa. Outra IA começa uma conversa nova, avisada antes. Com isso, a escolha de agente sai da barra "Configurar" do chat, que fica só com "Mudanças", e "Trocar de agente" abre esta lista.
+
+**Teclado:** a lista abre na busca. ↑ e ↓ andam, Enter escolhe, ← com a busca vazia vai às IAs, → vai ao esforço, Tab dá a volta nas três partes, Esc fecha e devolve o foco ao botão.
+
+**O que ficou de fora do T3 Code:** favoritos, atalhos numerados, velocidade, permissões e "adicionar agente". Com duas IAs e poucos modelos, ocupariam espaço sem ajudar.
+
+**Ícones:** desenhos próprios e genéricos. Não procurei a licença das marcas da Anthropic e da OpenAI, então nenhuma foi usada.
+
+### De onde vem a lista
+
+| | Claude Code | Codex |
+| --- | --- | --- |
+| Lista | Pedido `initialize` pela entrada do programa. A resposta traz `models`, com `value`, `displayName`, `supportedEffortLevels` e `resolvedModel` | `model/list` do `app-server`, com `displayName`, `supportedReasoningEfforts`, `defaultReasoningEffort` e `isDefault` |
+| Escolher ao abrir | `--model` e `--effort` | `model` no `thread/start` |
+| Trocar durante a conversa | `set_model` e `apply_flag_settings` com `effortLevel` | `model` e `effort` no `turn/start`, que valem dali em diante |
+| Fonte | [SDK](https://code.claude.com/docs/en/agent-sdk/typescript), [modelos e esforço](https://code.claude.com/docs/en/model-config), [comandos](https://code.claude.com/docs/en/cli-reference) | [app-server](https://learn.chatgpt.com/docs/app-server) |
+
+Em 27/12/2026, perguntei aos programas instalados (Claude Code 2.1.358 e Codex 0.180.0), sem enviar pedido à IA. Os dois devolveram a lista, e o Claude Code aceitou a troca de modelo e de esforço, fora de uma conversa real. **Os nomes do protótipo são os daquele dia.** O app deve sempre perguntar, porque a lista muda com a conta e a versão, e nunca trazer nomes fixos.
+
+**O que não achei ou exige cuidado:**
+
+- A documentação do Claude Code descreve a lista e as trocas só pelo SDK. A ponte não o usa, e o formato cru das mensagens não está documentado: funciona hoje, mas pode mudar. Se falhar, mostrar só o modelo padrão, sem impedir a conversa. Usar o SDK seria dependência nova.
+- O Claude Code não diz qual é o esforço padrão de cada modelo. Ele só está na documentação. Até a pessoa escolher, não enviar esforço e mostrar só o nome do modelo (o protótipo mostra "Médio", para dar a ideia).
+- Nenhum dos dois marca um modelo como antigo de forma direta. No Claude Code, os atuais vieram com nome curto (`opus`) e os antigos com o nome completo. No Codex, o campo `upgrade` indica um substituto. Conferir na etapa de código.
+- O Codex também oferece "Ultra", que usa subagentes, e "Persistent", para trabalhos longos. Não servem à Sala, então a lista os esconde, como qualquer nível desconhecido.
+
+## Lugar e tamanho do chat · #455
+
+- **Botão no alto do chat:** "Pôr o chat ao lado" ou "Pôr o chat embaixo". A troca mantém conversa, texto, foco e posição da leitura.
+- **Ao lado é à direita**, na altura toda da janela. A fila começa pela esquerda, com nome e cor das músicas, e continua onde o olho já a procura. A Sala se comporta como em uma janela mais estreita.
+- **Fechado, o chat é sempre a barra de baixo**, nos dois lugares. Assim a Sala recupera a largura toda.
+- **Borda:** arrastar muda o tamanho e dois cliques voltam ao padrão. É um separador com foco: setas mudam 16 px, Home e End vão aos limites, Enter volta ao padrão.
+
+| | Padrão | Mínimo | Máximo |
+| --- | --- | --- | --- |
+| Embaixo, altura | 300 px | 190 px | O que deixa 280 px para o cabeçalho e o som |
+| Ao lado, largura | 400 px | 340 px | O que deixa 560 px para a Sala |
+
+**Janela estreita:** abaixo de 900 px, ao lado não cabe (560 + 340). O chat vai para baixo e o botão fica apagado, com o motivo na dica. A escolha volta a valer quando a janela alargar. Cada lugar guarda o seu tamanho.
+
+**Só na Sala.** O [README](README.md) proíbe painel fixo ao lado da linha do tempo do Estúdio. Lá, o chat continua embaixo.
+
+## Teclado, janela pequena e contraste
+
+- Nas janelas, Tab não sai e Esc volta um nível. Elas seguram as teclas, como o `AlertDialog` de hoje. Senão, Espaço pausaria a música.
+- O foco começa no que se usa: "Copiar", "Verificar de novo" depois de uma falha, "Conversar" no fim.
+- Até 540 px, a janela ocupa quase tudo, o comando longo põe "Copiar" embaixo e só o passo atual mostra o nome. O meio rola e o botão principal fica sempre visível.
 - Com movimento reduzido, nada anima. Menor contraste nas três superfícies: texto secundário 7,26:1, erro 6,20:1, borda de controle 4,81:1.
 
-## Para a etapa 2
+## Para as etapas de código
 
-- **Codex sem reiniciar o app:** no Windows, a ponte só procura o Codex no PATH que o app recebeu ao abrir. O instalador o põe em `%LOCALAPPDATA%\Programs\OpenAI\Codex\bin`, então "Verificar de novo" não o acharia. Procurar também ali, como já se faz com o Claude Code. No Linux, os dois vão para `~/.local/bin`, que pode faltar no PATH de um app aberto pelo menu.
-- **Contrato:** `ChatProblem` leva só texto e botões. A tela precisa saber a causa (o código) e o sistema para escolher o passo.
-- **Sugestões:** não achei onde essa escolha é guardada entre uma abertura e outra. Numa tela de configurações, espera-se que fique.
+- **Codex sem reiniciar o app:** no Windows, a ponte só procura o Codex no PATH que o app recebeu ao abrir. O instalador o põe em `%LOCALAPPDATA%\Programs\OpenAI\Codex\bin`, então a verificação não o acharia. Procurar também ali, como já se faz com o Claude Code. No Linux, os dois vão para `~/.local/bin`, que pode faltar no PATH de um app aberto pelo menu.
+- **Contrato:** `ChatProblem` leva só texto e botões. A tela precisa saber a causa (o código) e o sistema para escolher o passo. Faltam também a lista de modelos, o modelo e o esforço escolhidos.
+- **Sala estreita ao lado do chat:** as regras de 760 e 540 px do `room.css` olham a largura da janela, não a da Sala. Passar para `@container`.
 - **Mesma tecla, dois efeitos:** o Enter que envia o pedido não pode clicar no botão que recebe o foco na janela.
-- Usar o Dialog, o RadioGroup e o Switch do shadcn/ui, conforme o [ADR 0011](../adr/0011-shadcn-ui-nas-telas-novas.md).
+- Usar os componentes do shadcn/ui, conforme o [ADR 0011](../adr/0011-shadcn-ui-nas-telas-novas.md).
 
 ## O que veio do T3 Code
 
-Estudado no [código aberto](https://github.com/pingdotgg/t3code) (MIT), sem copiar nada: uma linha por agente com estado e um botão só, passos numerados que avançam quando a verificação confirma, e o comando à vista. Diferenças: lá o app instala sozinho quando pode, e a configuração aparece na primeira abertura. Aqui ela espera a pessoa pedir algo à IA, porque a Sala funciona sem ela.
-
-## Perguntas para o dono do projeto
-
-1. **A ou B?** Recomendo a A.
-2. **O botão "Desligar sugestões" sai da fila?** Recomendo que sim: fica só nas configurações e a Sala perde um texto.
-3. **Verificar sozinho quando a pessoa volta do Terminal para o app?** Recomendo que sim, só com o guia aberto. Economiza um clique.
-4. **Um botão que instala sozinho?** Recomendo deixar para depois. Seria mais fácil para quem nunca abriu um Terminal, mas o deejAi passaria a baixar e executar um programa de outra empresa, responderia pelas falhas e poderia alarmar o antivírus. Um meio-termo é um botão que só abre o Terminal.
+Estudado no [código aberto](https://github.com/pingdotgg/t3code) (MIT), sem copiar nada: a disposição do seletor de modelo, uma linha por agente com estado e um botão só, e passos numerados que avançam quando a verificação confirma. Diferença: lá a configuração aparece na primeira abertura. Aqui ela espera a pessoa pedir algo à IA, porque a Sala funciona sem ela.
