@@ -276,12 +276,16 @@ TEST_CASE("A song whose file disappears while the project is open appears in the
                 return StretchedFile{stretchedPath, nullptr};
             return std::nullopt;
         });
-    playback->setOnMissingMediaChanged([&] { h.saver->setEngineMissing(playback->missingMedia()); });
+    const auto syncMissing = [&] {
+        if (const auto missing = playback->missingMedia())
+            h.saver->setEngineMissing(*missing);
+    };
+    playback->setOnMissingMediaChanged(syncMissing);
     h.saver->update();
     h.changedCount = 0;
 
     // Initial state: both files exist, so nothing is missing.
-    CHECK(playback->missingMedia().empty());
+    CHECK(playback->missingMedia() == std::optional<std::vector<Id>>{{}});
     CHECK(h.missingNames(h.readRoom()).empty());
 
     // Move Aurora's original file out of the project once Tracktion releases its cache handle.
@@ -295,7 +299,7 @@ TEST_CASE("A song whose file disappears while the project is open appears in the
     REQUIRE(h.session->bus().execute(SetClipSpeedCommand{aurora.clip, 1.0}).ok);
     h.saver->update();
 
-    CHECK(playback->missingMedia() == std::vector<Id>{aurora.media});
+    CHECK(playback->missingMedia() == std::optional<std::vector<Id>>{{aurora.media}});
     const auto afterLoss = h.readRoom();
     CHECK(h.missingNames(afterLoss) == std::vector<std::string>{"Aurora"});
     CHECK_FALSE(afterLoss["project"].has("allMissing"));
@@ -317,7 +321,7 @@ TEST_CASE("A song whose file disappears while the project is open appears in the
     REQUIRE(away.copyFileTo(original));
     REQUIRE(h.session->bus().execute(MoveClipCommand{aurora.clip, aurora.track, 0.25}).ok);
     h.saver->update();
-    CHECK(playback->missingMedia().empty());
+    CHECK(playback->missingMedia() == std::optional<std::vector<Id>>{{}});
 
     REQUIRE(h.session->bus().execute(SetClipSpeedCommand{aurora.clip, 0.97}).ok);
     waitUntilClosed(*playback, original);
@@ -330,7 +334,7 @@ TEST_CASE("A song whose file disappears while the project is open appears in the
     REQUIRE(away.moveFileTo(original));
     REQUIRE(h.session->bus().execute(MoveClipCommand{aurora.clip, aurora.track, 0.75}).ok);
     h.saver->update();
-    CHECK(playback->missingMedia().empty());
+    CHECK(playback->missingMedia() == std::optional<std::vector<Id>>{{}});
     CHECK(h.missingNames(h.readRoom()).empty());
 }
 
@@ -347,7 +351,10 @@ TEST_CASE("A song whose file disappears is noticed on seek without any edit afte
     auto playback = std::make_unique<PlaybackSession>(
         h.session->bus(), [&](const std::string &rel) { return projectDir / utf8ToPath(rel); },
         std::make_unique<TestManager>());
-    playback->setOnMissingMediaChanged([&] { h.saver->setEngineMissing(playback->missingMedia()); });
+    playback->setOnMissingMediaChanged([&] {
+        if (const auto missing = playback->missingMedia())
+            h.saver->setEngineMissing(*missing);
+    });
     h.saver->update();
     h.changedCount = 0;
 
@@ -370,7 +377,7 @@ TEST_CASE("A song whose file disappears is noticed on seek without any edit afte
     REQUIRE_FALSE(playback->seek(auroraStartSample));
     h.saver->update();
 
-    CHECK(playback->missingMedia() == std::vector<Id>{aurora.media});
+    CHECK(playback->missingMedia() == std::optional<std::vector<Id>>{{aurora.media}});
     CHECK(h.missingNames(h.readRoom()) == std::vector<std::string>{"Aurora"});
     CHECK(h.changedCount > 0);
 }
@@ -509,5 +516,96 @@ TEST_CASE("Songs missing at open keep working, leave the notice when they return
     REQUIRE(h.session->bus().snapshot().media.size() == 2);
     h.saver->setEngineMissing({m1});
     h.saver->update();
+    CHECK(h.missingNames(h.readRoom()).empty());
+}
+
+TEST_CASE("A song already missing when the session opens leaves the notice when its file returns on a non-media edit",
+          "[missing][openReturn]")
+{
+    MissingHarness h;
+    const auto projectDir = h.temp.path / "Fim de tarde";
+    const auto aurora = h.addSong(projectDir, "Aurora.wav", "media/aurora.wav", 1.0);
+    const auto mare = h.addSong(projectDir, "Maré alta.wav", "media/mare.wav", 1.0);
+    // Delete Aurora's file before PlaybackSession is created.
+    REQUIRE(toJuceFile(aurora.file).deleteFile());
+
+    auto playback = std::make_unique<PlaybackSession>(
+        h.session->bus(), [&](const std::string &rel) { return projectDir / utf8ToPath(rel); },
+        std::make_unique<TestManager>());
+    const auto syncMissing = [&] {
+        if (const auto missing = playback->missingMedia())
+            h.saver->setEngineMissing(*missing);
+    };
+    playback->setOnMissingMediaChanged(syncMissing);
+    syncMissing();
+    h.saver->update();
+
+    REQUIRE(playback->missingMedia() == std::optional<std::vector<Id>>{{aurora.media}});
+    REQUIRE(h.missingNames(h.readRoom()) == std::vector<std::string>{"Aurora"});
+
+    // Put Aurora's file back on disk and perform an edit that does not touch project.media.
+    writeWav(aurora.file);
+    REQUIRE(h.session->bus().execute(MoveClipCommand{aurora.clip, aurora.track, 0.5}).ok);
+    h.saver->update();
+
+    CHECK(playback->missingMedia() == std::optional<std::vector<Id>>{{}});
+    CHECK(h.missingNames(h.readRoom()).empty());
+}
+
+TEST_CASE("An engine that rejected the project keeps the opening missing-file notice until it loads", "[missing]")
+{
+    MissingHarness h;
+    const auto stagingDir = h.temp.path / "staging";
+    const auto m1 = generateId(), t1 = generateId(), c1 = generateId(), q1 = generateId();
+    writeWav(stagingDir / "media/aurora.wav");
+
+    Path savedFolder = h.temp.path / "SavedRejected";
+    Path auroraPath;
+    {
+        ProjectSession::Options seedOpts;
+        seedOpts.dispatcher = [](std::function<void()> done) { done(); };
+        ProjectSession seed(std::move(seedOpts));
+        REQUIRE(seed.bus()
+                    .execute(ImportMediaCommand{m1, pathToUtf8(stagingDir / "media/aurora.wav"), "sha256:0000",
+                                                kSongSamples})
+                    .ok);
+        REQUIRE(seed.bus().execute(AddTrackCommand{t1, "Aurora"}).ok);
+        // Place the clip past Tracktion's maximum edit end so PlaybackEngine::apply() throws and loaded stays false.
+        REQUIRE(seed.bus().execute(CreateClipCommand{c1, t1, m1, 1e9, 0, kSongSamples, 0.0, 0.0}).ok);
+        REQUIRE(seed.bus().execute(AddToQueueCommand{q1, "Aurora.wav"}).ok);
+        REQUIRE(seed.bus().execute(LinkQueueEntryCommand{q1, m1, c1}).ok);
+        REQUIRE(seed.saveProjectAs(savedFolder).ok);
+        auroraPath = savedFolder / utf8ToPath(seed.bus().snapshot().media[0].path);
+        REQUIRE(toJuceFile(auroraPath).deleteFile());
+        h.openDir = savedFolder;
+    }
+
+    std::optional<ProjectControl::Saved> openResult;
+    h.saver->openProject([&](const ProjectControl::Saved &res) { openResult = res; });
+    REQUIRE(waitUntil([&] { return openResult.has_value(); }));
+    REQUIRE(openResult->outcome == ProjectControl::Saved::Outcome::Done);
+
+    // The engine rejects the snapshot (loaded == false), so it must not wipe out the #242 opening notice.
+    auto playback = std::make_unique<PlaybackSession>(
+        h.session->bus(), [&](const std::string &rel) { return savedFolder / utf8ToPath(rel); },
+        std::make_unique<TestManager>());
+    const auto syncMissing = [&] {
+        if (const auto missing = playback->missingMedia())
+            h.saver->setEngineMissing(*missing);
+    };
+    playback->setOnMissingMediaChanged(syncMissing);
+    syncMissing();
+    h.saver->update();
+
+    CHECK_FALSE(playback->missingMedia().has_value());
+    CHECK(h.missingNames(h.readRoom()) == std::vector<std::string>{"Aurora"});
+
+    // Put Aurora's file back and fix the clip position so the engine loads with an empty missing list: the callback
+    // must still fire (nullopt -> empty) and clear the opening notice.
+    writeWav(auroraPath);
+    REQUIRE(h.session->bus().execute(MoveClipCommand{c1, t1, 0.0}).ok);
+    h.saver->update();
+
+    CHECK(playback->missingMedia() == std::optional<std::vector<Id>>{{}});
     CHECK(h.missingNames(h.readRoom()).empty());
 }

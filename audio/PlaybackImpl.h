@@ -10,6 +10,7 @@ namespace deejai
 {
 class PlaybackSession;
 
+// Test-only access to the engine owned by a PlaybackSession.
 struct PlaybackSessionTestAccess
 {
     static PlaybackEngine &engine(PlaybackSession &);

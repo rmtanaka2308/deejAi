@@ -21,8 +21,8 @@ struct PlaybackSession::Impl
     bool loaded = false;
     // Of the app, for this output and for the next ones.
     float gain = 1;
-    // Last set of missing media ids reported to `onMissingMediaChanged`.
-    std::vector<Id> lastMissing;
+    // Last set of missing media ids reported to `onMissingMediaChanged` (nullopt until the engine loads).
+    std::optional<std::vector<Id>> lastMissing;
     std::function<void()> onMissingMediaChanged;
 
     Impl(CommandBus &session, PlaybackEngine::ResolvePath resolve, std::unique_ptr<juce::AudioDeviceManager> devices,
@@ -72,7 +72,9 @@ struct PlaybackSession::Impl
 
     void notifyMissingIfChanged()
     {
-        auto current = engine.missingMedia();
+        if (!loaded)
+            return;
+        auto current = std::optional<std::vector<Id>>(engine.missingMedia());
         if (current == lastMissing)
             return;
         lastMissing = std::move(current);
@@ -132,15 +134,17 @@ void PlaybackSession::setVolume(double volumeDb, bool muted)
         impl->output->setGain(impl->gain);
 }
 
-std::vector<Id> PlaybackSession::missingMedia() const
+std::optional<std::vector<Id>> PlaybackSession::missingMedia() const
 {
+    if (!impl->loaded)
+        return std::nullopt;
     return impl->engine.missingMedia();
 }
 
 void PlaybackSession::setOnMissingMediaChanged(std::function<void()> callback)
 {
     impl->onMissingMediaChanged = std::move(callback);
-    impl->lastMissing = impl->engine.missingMedia();
+    impl->lastMissing = missingMedia();
 }
 
 static CommandError notLoaded()
