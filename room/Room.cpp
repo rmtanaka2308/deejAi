@@ -2004,18 +2004,31 @@ struct Room::Impl
         return isOther ? std::optional(withSongs(proposed, mix)) : std::nullopt;
     }
 
+    static bool entersAlike(const PlacedSong &a, const PlacedSong &b)
+    {
+        return a.clip.id == b.clip.id && a.start == b.start &&
+               a.clip.sourceOffsetSamples == b.clip.sourceOffsetSamples && a.clip.speed == b.clip.speed &&
+               a.clip.fadeInBeats == b.clip.fadeInBeats;
+    }
+
     // How many songs of the mix that was opened come back whole with an undo or a redo. Nobody knows why each of them
-    // gave way where it did, so it cannot be built again. What the playback holds must be the same in the two mixes.
+    // gave way where it did, so it cannot be built again. How the last of them ends is built again, and an earlier edit
+    // may have changed it. What the playback holds must be the same in the two mixes.
     std::size_t songsAsSaved(const std::vector<QueueEntry> &queue, const Timeline &mix, std::size_t settled,
                              const Moment &when) const
     {
         const auto choices = choicesOf(queue);
         const auto &songs = saved.songs;
         const auto end = std::min({songs.size(), mix.songs.size(), queue.size()});
+        const auto isPlaced = [&](std::size_t i) {
+            return queue[i].id == songs[i].entryId &&
+                   (i == 0 || choiceBetween(choices, songs[i - 1].entryId, songs[i].entryId) ==
+                                  choiceBetween(savedChoices, songs[i - 1].entryId, songs[i].entryId));
+        };
         std::size_t count = 0;
-        while (count < end && mix.songs[count] == songs[count] && queue[count].id == songs[count].entryId &&
-               (count == 0 || choiceBetween(choices, songs[count - 1].entryId, songs[count].entryId) ==
-                                  choiceBetween(savedChoices, songs[count - 1].entryId, songs[count].entryId)))
+        while (count < end && isPlaced(count) && mix.songs[count] == songs[count])
+            ++count;
+        if (count > 0 && count < end && isPlaced(count) && entersAlike(mix.songs[count], songs[count]))
             ++count;
         if (count < settled)
             return 0;
@@ -2026,8 +2039,7 @@ struct Room::Impl
             // Only the end of the last one may be another, and only if it is still to come.
             if (i + 1 == settled && std::min(fadeOutStart(timeline(), now), fadeOutStart(saved, then)) > when.editable)
             {
-                if (now.start != then.start || now.clip.sourceOffsetSamples != then.clip.sourceOffsetSamples ||
-                    now.clip.speed != then.clip.speed || now.clip.fadeInBeats != then.clip.fadeInBeats)
+                if (!entersAlike(now, then))
                     return 0;
             }
             else if (now != then)
