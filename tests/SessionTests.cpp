@@ -2194,6 +2194,8 @@ TEST_CASE("A saved mix opens over the one that plays, just as it was, also after
     const auto opened = session.change("openProject", "discard");
     INFO(encode(opened));
     REQUIRE(opened["ok"].boolean());
+    // Each song is analyzed again, and the queue shows how that ended, as it did when `mix` was taken.
+    session.finishJobs();
     session.turns(5);
     CHECK(session.bus().snapshot() == saved);
     CHECK(session.saver->state() == ProjectState{"Praia", false, false});
