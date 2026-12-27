@@ -578,6 +578,16 @@
       "required": ["kind", "entryId", "mediaId"],
       "additionalProperties": false
     },
+    "SetQueueShuffleCommand": {
+      "type": "object",
+      "description": "Stores the shuffle setting without moving songs in the queue.",
+      "properties": {
+        "kind": { "const": "set_queue_shuffle" },
+        "enabled": { "type": "boolean", "description": "True to enable shuffle." }
+      },
+      "required": ["kind", "enabled"],
+      "additionalProperties": false
+    },
     "SetQueueFixedCommand": {
       "type": "object",
       "description": "Holds a song in its place of the queue, or lets automatic ordering move it.",
@@ -657,6 +667,7 @@
         { "$ref": "#/$defs/MoveInQueueCommand" },
         { "$ref": "#/$defs/RemoveFromQueueCommand" },
         { "$ref": "#/$defs/LinkQueueEntryCommand" },
+        { "$ref": "#/$defs/SetQueueShuffleCommand" },
         { "$ref": "#/$defs/SetQueueFixedCommand" },
         { "$ref": "#/$defs/SetChosenTransitionCommand" },
         { "$ref": "#/$defs/SetProjectTempoCommand" },
@@ -1591,6 +1602,7 @@
           "description": "Records of the transitions. Absent without any.",
           "items": { "$ref": "#/$defs/Transition" }
         },
+        "queueShuffle": { "type": "boolean", "description": "Whether shuffle is enabled for the queue. Absent when disabled." },
         "queue": {
           "type": "array",
           "description": "Songs of the Sala, in the order in which they play, also the ones already heard. Absent without any.",
@@ -1747,6 +1759,7 @@
           "description": "Ids of what left the project. What was inside a removed track or bus leaves with it and is not listed.",
           "items": { "type": "string" }
         },
+        "queueShuffle": { "type": "boolean", "description": "New shuffle setting. Absent when unchanged." },
         "tempo": { "$ref": "#/$defs/Tempo", "description": "New tempo and time signature. Absent when they did not change." },
         "masterVolumeDb": { "$ref": "#/$defs/VolumeDb", "description": "New fixed volume of the master in dB. Absent when it did not change." },
         "media": {

@@ -340,7 +340,7 @@ std::vector<Command> randomEqGroup(std::mt19937_64 &rng, std::uint64_t seed, std
 Command randomCommand(std::mt19937_64 &rng, std::uint64_t seed, std::uint64_t &idCounter, const ProjectSnapshot &snap)
 {
     // Not std::uniform_int_distribution, which gives other numbers in each standard library.
-    const auto op = rng() % 51;
+    const auto op = rng() % 52;
     const auto nextId = [&]() { return deterministicUuid(seed, idCounter); };
 
     const auto perturbNear = [&](double base, double minVal, double maxVal) {
@@ -713,6 +713,8 @@ Command randomCommand(std::mt19937_64 &rng, std::uint64_t seed, std::uint64_t &i
                     mediaId = clip.mediaId;
         return LinkQueueEntryCommand{pickEntry(), mediaId, rng() % 5 == 0 ? std::nullopt : std::optional(clipId)};
     }
+    case 50:
+        return SetQueueShuffleCommand{!snap.queueShuffle};
     case 47:
     case 48:
     case 49: {
@@ -782,8 +784,8 @@ std::optional<Command> commandThatReachesFurther(std::mt19937_64 &rng, std::uint
 
 // The reference for two sides that edit at the same time: the project as a plain list of objects, each one a text. The
 // keys start with the kind of the object, in the order of ConflictKind.
-constexpr std::string_view kObjectKinds[] = {"tempo",   "master", "media ", "track ",      "bus ",
-                                             "effect ", "clip ",  "curve ", "transition ", "entry "};
+constexpr std::string_view kObjectKinds[] = {"tempo", "master", "media ",      "track ", "bus ",   "effect ",
+                                             "clip ", "curve ", "transition ", "entry ", "shuffle"};
 using Objects = std::map<std::string, std::string>;
 using Lists = std::map<Id, std::vector<Id>>;
 
@@ -798,7 +800,8 @@ template <class... Fields> std::string asText(const Fields &...fields)
 Objects objectsOf(const ProjectSnapshot &project)
 {
     const auto &[bpm, signature] = project.tempo;
-    Objects all{{"tempo", asText(bpm, signature.numerator, signature.denominator)},
+    Objects all{{"shuffle", asText(project.queueShuffle)},
+                {"tempo", asText(bpm, signature.numerator, signature.denominator)},
                 {"master", asText(project.master.volumeDb)}};
     const auto addChannel = [&](const std::string &kind, const auto &channel) {
         const auto &mixer = channel.mixer;
@@ -1638,7 +1641,8 @@ TEST_CASE("Random edits of the person and of a request either conflict or are al
                     const auto kind = static_cast<std::size_t>(conflict.kind);
                     if (kind >= std::size(kObjectKinds))
                         return false;
-                    const bool single = conflict.kind == ConflictKind::Tempo || conflict.kind == ConflictKind::Master;
+                    const bool single = conflict.kind == ConflictKind::QueueShuffle ||
+                                        conflict.kind == ConflictKind::Tempo || conflict.kind == ConflictKind::Master;
                     return key.starts_with(std::string(kObjectKinds[kind]) + (single ? "" : conflict.id));
                 }));
             for (const auto &conflict : conflicts)

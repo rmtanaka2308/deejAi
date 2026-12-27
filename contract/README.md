@@ -135,6 +135,7 @@ Cada entrada tem:
 
 - `add_to_queue` recebe `id` e `fileName` e põe a música no fim.
 - `move_in_queue` põe a entrada logo depois de `afterId` ou, sem ele, no começo. A música fica fixa, porque foi a pessoa que escolheu o lugar. Quem ordena a fila sozinho envia `"fixed":false`.
+- `set_queue_shuffle` recebe `enabled` (booleano obrigatório) e guarda o modo aleatório em um passo de desfazer, mesmo com a fila vazia. O comando sozinho preserva a ordem. O projeto v1 só grava `queueShuffle` quando vale `true`. Sem esse campo, o modo está desligado.
 - `set_queue_fixed` fixa ou solta a música sem tirá-la do lugar.
 - `link_queue_entry` liga a entrada a `mediaId` e, se vier, a `clipId`. O que não veio deixa de valer: sem `clipId`, a entrada fica sem clipe. Ligar de novo troca a ligação. O clipe precisa tocar essa mídia, e cada clipe é de uma entrada só. O contrário é recusado com `InvalidValue`.
 - `remove_from_queue` tira só a entrada. O clipe continua na mixagem.
@@ -166,6 +167,7 @@ Neste exemplo, um clipe foi para o começo de outra faixa e voltou à velocidade
 | `removed` | Ids do que saiu do projeto. O que estava dentro de uma faixa ou de um barramento removido sai junto e não aparece aqui |
 | `media`, `tracks`, `buses`, `effects`, `clips`, `transitions`, `queue` | Cada objeto novo, alterado ou que mudou de lugar: `item` é o objeto inteiro, e `index` é a posição dele na lista depois da mudança. `trackId` ou `targetId` (faixa, barramento ou `master`) diz de quem é a lista |
 | `curves` | Cada curva de automação alterada, com todos os pontos. Sem pontos, a curva não existe mais |
+| `queueShuffle` | Só aparece quando editado. Com `true`, acrescente o campo ao projeto. Com `false`, retire o campo |
 | `tempo`, `masterVolumeDb` | Só aparecem quando alguém os edita |
 
 Em `tracks` e `buses`, `item` traz só `id`, `name` e `mixer`. O que a faixa contém vem nas outras listas, e só o que mudou.

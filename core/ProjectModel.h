@@ -218,6 +218,7 @@ struct ProjectSnapshot
     Master master{};
     std::vector<Transition> transitions{};
     std::vector<QueueEntry> queue{};
+    bool queueShuffle = false;
 
     bool operator==(const ProjectSnapshot &) const = default;
 };

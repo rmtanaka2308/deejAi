@@ -21,7 +21,7 @@ function share<T extends object>(old: T, next: T): T {
  */
 export function applyChanges(project: ProjectSnapshot, changes: ProjectChanges): ProjectSnapshot {
   const {
-    removed: removedIds, tempo, masterVolumeDb, media, tracks, buses, effects, clips, curves, transitions, queue,
+    removed: removedIds, tempo, queueShuffle, masterVolumeDb, media, tracks, buses, effects, clips, curves, transitions, queue,
     ...unknown
   } = changes
   // A new field of the event stops compiling here, and would otherwise be ignored without a word. Name it above and
@@ -89,6 +89,8 @@ export function applyChanges(project: ProjectSnapshot, changes: ProjectChanges):
   if (placedTransitions.length) next.transitions = placedTransitions
   const placedQueue = place(oldQueue, queue, keep)
   if (placedQueue.length) next.queue = placedQueue
+  if (queueShuffle === true) next.queueShuffle = true
+  if (queueShuffle === false) delete next.queueShuffle
   if (masterVolumeDb !== undefined) next.master = share(next.master, { ...next.master, volumeDb: masterVolumeDb })
 
   const trackIds = new Set(next.tracks.map(({ id }) => id))

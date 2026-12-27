@@ -41,6 +41,7 @@ struct ProjectChanges
     // with everything it contains.
     std::vector<Id> removed;
     std::optional<Tempo> tempo;
+    std::optional<bool> queueShuffle;
     std::optional<double> masterVolumeDb;
     // Each list is in increasing index order.
     std::vector<Placed<MediaItem>> media;

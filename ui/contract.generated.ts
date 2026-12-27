@@ -462,6 +462,13 @@ export type LinkQueueEntryCommand = {
   clipId?: string
 }
 
+/** Stores the shuffle setting without moving songs in the queue. */
+export type SetQueueShuffleCommand = {
+  kind: "set_queue_shuffle"
+  /** True to enable shuffle. */
+  enabled: boolean
+}
+
 /** Holds a song in its place of the queue, or lets automatic ordering move it. */
 export type SetQueueFixedCommand = {
   kind: "set_queue_fixed"
@@ -497,7 +504,7 @@ export type SetTimeSignatureCommand = {
 }
 
 /** An edit of the project. Each one can be undone. */
-export type Command = AddTrackCommand | RemoveTrackCommand | RenameTrackCommand | ReorderTrackCommand | ImportMediaCommand | CreateClipCommand | MoveClipCommand | SplitClipCommand | TrimClipCommand | DuplicateClipCommand | DeleteClipCommand | SetClipFadesCommand | SetClipSpeedCommand | SetVolumeCommand | SetPanCommand | SetMuteCommand | SetSoloCommand | AddBusCommand | RemoveBusCommand | RouteTrackCommand | RouteBusCommand | AddEffectCommand | RemoveEffectCommand | ReorderEffectCommand | SetEffectParamsCommand | AddAutomationPointsCommand | ClearAutomationCommand | SetTransitionInfoCommand | RemoveTransitionInfoCommand | AddToQueueCommand | MoveInQueueCommand | RemoveFromQueueCommand | LinkQueueEntryCommand | SetQueueFixedCommand | SetChosenTransitionCommand | SetProjectTempoCommand | SetTimeSignatureCommand
+export type Command = AddTrackCommand | RemoveTrackCommand | RenameTrackCommand | ReorderTrackCommand | ImportMediaCommand | CreateClipCommand | MoveClipCommand | SplitClipCommand | TrimClipCommand | DuplicateClipCommand | DeleteClipCommand | SetClipFadesCommand | SetClipSpeedCommand | SetVolumeCommand | SetPanCommand | SetMuteCommand | SetSoloCommand | AddBusCommand | RemoveBusCommand | RouteTrackCommand | RouteBusCommand | AddEffectCommand | RemoveEffectCommand | ReorderEffectCommand | SetEffectParamsCommand | AddAutomationPointsCommand | ClearAutomationCommand | SetTransitionInfoCommand | RemoveTransitionInfoCommand | AddToQueueCommand | MoveInQueueCommand | RemoveFromQueueCommand | LinkQueueEntryCommand | SetQueueShuffleCommand | SetQueueFixedCommand | SetChosenTransitionCommand | SetProjectTempoCommand | SetTimeSignatureCommand
 
 /** Runs one command, as one undo step. */
 export type ExecuteRequest = {
@@ -1113,6 +1120,8 @@ export type ProjectSnapshot = {
   master: Master
   /** Records of the transitions. Absent without any. */
   transitions?: Array<Transition>
+  /** Whether shuffle is enabled for the queue. Absent when disabled. */
+  queueShuffle?: boolean
   /** Songs of the Sala, in the order in which they play, also the ones already heard. Absent without any. */
   queue?: Array<QueueEntry>
 }
@@ -1206,6 +1215,8 @@ export type ChangedQueueEntry = {
 export type ProjectChanges = {
   /** Ids of what left the project. What was inside a removed track or bus leaves with it and is not listed. */
   removed: Array<string>
+  /** New shuffle setting. Absent when unchanged. */
+  queueShuffle?: boolean
   /** New tempo and time signature. Absent when they did not change. */
   tempo?: Tempo
   /** New fixed volume of the master in dB. Absent when it did not change. */

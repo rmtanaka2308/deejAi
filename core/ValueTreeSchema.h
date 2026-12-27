@@ -29,6 +29,7 @@ inline const juce::Identifier kAutomation("Automation");
 inline const juce::Identifier kCurve("Curve");
 inline const juce::Identifier kTransitions("Transitions");
 inline const juce::Identifier kTransition("Transition");
+inline const juce::Identifier kQueueShuffle("queueShuffle");
 inline const juce::Identifier kQueue("Queue");
 inline const juce::Identifier kQueueEntry("QueueEntry");
 
@@ -229,6 +230,7 @@ inline juce::ValueTree createProjectTree(const ProjectInit &init)
     root.setProperty(kId, toJuceString(init.id), nullptr);
     root.setProperty(kName, toJuceString(init.name), nullptr);
     root.setProperty(kSampleRate, init.sampleRate, nullptr);
+    root.setProperty(kQueueShuffle, false, nullptr);
     root.setProperty(kBpm, quantizeDouble(init.bpm), nullptr);
     root.setProperty(kTimeSigNumerator, init.timeSignature.numerator, nullptr);
     root.setProperty(kTimeSigDenominator, init.timeSignature.denominator, nullptr);
@@ -296,6 +298,7 @@ inline juce::ValueTree createProjectTreeFromSnapshot(const ProjectSnapshot &snap
     root.setProperty(kId, toJuceString(snap.id), nullptr);
     root.setProperty(kName, toJuceString(snap.name), nullptr);
     root.setProperty(kSampleRate, snap.sampleRate, nullptr);
+    root.setProperty(kQueueShuffle, snap.queueShuffle, nullptr);
     root.setProperty(kBpm, quantizeDouble(snap.tempo.bpm), nullptr);
     root.setProperty(kTimeSigNumerator, snap.tempo.timeSignature.numerator, nullptr);
     root.setProperty(kTimeSigDenominator, snap.tempo.timeSignature.denominator, nullptr);
@@ -454,6 +457,7 @@ inline ProjectSnapshot readSnapshot(const juce::ValueTree &root)
     snap.id = toStdString(root[kId]);
     snap.name = toStdString(root[kName]);
     snap.sampleRate = static_cast<int>(root[kSampleRate]);
+    snap.queueShuffle = static_cast<bool>(root[kQueueShuffle]);
     snap.tempo = readTempo(root);
 
     const auto mediaList = root.getChildWithName(kMediaList);

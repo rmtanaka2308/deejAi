@@ -13,6 +13,7 @@
 #include <atomic>
 #include <catch2/catch_message.hpp>
 #include <catch2/catch_test_macros.hpp>
+#include <catch2/generators/catch_generators.hpp>
 #include <chrono>
 #include <filesystem>
 #include <fstream>
@@ -650,6 +651,89 @@ TEST_CASE("Transitions survive saving, reopening and recovering a backup, and a 
         requireAccepted(reopened.bus(), {{"kind", "remove_transition_info"}, {"transitionId", transition.at("id")}});
     REQUIRE(reopened.saveProject().ok);
     CHECK(readRawFile(file) == bare);
+}
+
+TEST_CASE("Shuffle is one undoable edit even with no songs to move", "[storage][shuffle]")
+{
+    CommandBus bus;
+    const bool oneSong = GENERATE(false, true);
+    CAPTURE(oneSong);
+    if (oneSong)
+        REQUIRE(bus.execute(AddToQueueCommand{generateId(), "one.wav"}).ok);
+    const auto before = bus.snapshot();
+    REQUIRE_FALSE(before.queueShuffle);
+    for (bool enabled : {true, false})
+    {
+        const auto previous = bus.snapshot();
+        auto expected = before;
+        expected.queueShuffle = enabled;
+        requireAccepted(bus, {{"kind", "set_queue_shuffle"}, {"enabled", enabled}});
+        CHECK(bus.snapshot() == expected);
+        REQUIRE(bus.undo().ok);
+        CHECK(bus.snapshot() == previous);
+        REQUIRE(bus.redo().ok);
+        CHECK(bus.snapshot() == expected);
+    }
+}
+
+TEST_CASE("Shuffle is optional in version one and only accepts booleans", "[storage][shuffle]")
+{
+    TempDir temp;
+    const auto dir = temp.path / "shuffle";
+    const auto file = dir / utf8ToPath(kProjectFileName);
+    ProjectSession session;
+    REQUIRE(session.createProject(dir, {generateId(), "Shuffle", 48000, 124.0, {4, 4}}).ok);
+    REQUIRE(session.saveProject().ok);
+    auto project = wire::parse(readRawFile(file)).object();
+    CHECK_FALSE(project.contains("queueShuffle"));
+    project.erase("queueShuffle");
+    const auto before = session.bus().snapshot();
+
+    SECTION("Save and reopen")
+    {
+        requireAccepted(session.bus(), {{"kind", "set_queue_shuffle"}, {"enabled", true}});
+        REQUIRE(session.saveProject().ok);
+        const auto written = wire::parse(readRawFile(file));
+        CHECK(written["formatVersion"].number() == 1);
+        CHECK(written["queueShuffle"].boolean());
+        requireAccepted(session.bus(), {{"kind", "set_queue_shuffle"}, {"enabled", false}});
+        REQUIRE(session.openProject(dir).ok);
+        CHECK(session.bus().snapshot().queueShuffle);
+    }
+    SECTION("Opening an old project resets shuffle")
+    {
+        writeRawFile(file, wire::encodePretty(project));
+        REQUIRE(session.openProject(dir).ok);
+        CHECK_FALSE(session.bus().snapshot().queueShuffle);
+        auto enabled = project;
+        enabled["queueShuffle"] = true;
+        writeRawFile(file, wire::encodePretty(enabled));
+        REQUIRE(session.openProject(dir).ok);
+        CHECK(session.bus().snapshot().queueShuffle);
+        writeRawFile(file, wire::encodePretty(project));
+        REQUIRE(session.openProject(dir).ok);
+        CHECK(session.bus().snapshot() == before);
+        CHECK_FALSE(session.bus().snapshot().queueShuffle);
+    }
+    SECTION("A string in a project cannot enable shuffle")
+    {
+        project["queueShuffle"] = "true";
+        writeRawFile(file, wire::encodePretty(project));
+        const auto result = session.openProject(dir);
+        REQUIRE_FALSE(result.ok);
+        CHECK(result.error->code == StorageErrorCode::SchemaViolation);
+        CHECK(result.error->path == "queueShuffle");
+        CHECK(session.bus().snapshot() == before);
+    }
+    SECTION("The command must validate enabled")
+    {
+        const wire::Object command{{"kind", "set_queue_shuffle"}, {"enabled", 1}};
+        const auto reply = wire::parse(
+            handleRequest(session.bus(), wire::encode(wire::Object{{"op", "execute"}, {"command", command}})));
+        REQUIRE_FALSE(reply["ok"].boolean());
+        CHECK(reply["error"]["path"].str() == "command.enabled");
+        CHECK(session.bus().snapshot() == before);
+    }
 }
 
 TEST_CASE("The queue survives saving and reopening, and a broken one is refused with the entry in the message",

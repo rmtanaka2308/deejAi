@@ -2502,6 +2502,7 @@ TEST_CASE_METHOD(Fixture, "Incremental edits and rebuilds agree after command se
     run(LinkQueueEntryCommand{entry, media, first});
     run(MoveInQueueCommand{entry2});
     run(SetQueueFixedCommand{entry, true});
+    run(SetQueueShuffleCommand{true});
     run(SetChosenTransitionCommand{entry, ChosenTransition{TransitionType::BassSwap, 16, entry2}});
     run(RemoveFromQueueCommand{entry2});
     const auto mixed = engine.render(0, 24000);
