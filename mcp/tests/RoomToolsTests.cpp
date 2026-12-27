@@ -488,6 +488,26 @@ TEST_CASE("What the AI does to the queue enters in one step, and one undo takes 
     CHECK(sala.bus.snapshot() == before);
 }
 
+TEST_CASE("The song leaving a transition is only available to requeue once it ends", "[tools][requeue]")
+{
+    Sala sala({"a", "b", "c"});
+    sala.playAt(8);
+    sala.ask();
+    const auto a = sala.id("a");
+    const auto during = sala.use("get_queue");
+    CHECK(names(during["played"]).empty());
+    CHECK(during["leaving"]["id"].str() == a);
+    CHECK(during["current"]["name"].str() == "b");
+    CHECK(names(during["next"]) == Names{"c"});
+    CHECK(sala.refusal("add_to_queue", {{"songId", a}}) ==
+          "Só dá para colocar de novo na fila uma música que já terminou de tocar.");
+    sala.playAt(10.5);
+    const auto after = sala.use("get_queue");
+    CHECK_FALSE(after.has("leaving"));
+    CHECK(names(after["played"]) == Names{"a"});
+    CHECK(names(sala.use("add_to_queue", {{"songId", a}})["next"]) == Names{"c", "a"});
+}
+
 TEST_CASE("The AI puts a song that already played back in the queue, as the person does", "[tools][requeue]")
 {
     Sala sala({"a", "b", "c", "d"});

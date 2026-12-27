@@ -167,8 +167,10 @@ struct RoomTools::Impl
                 next.push_back(std::move(song));
             else if (place + 1 == held.started)
                 queue["current"] = std::move(song);
-            else
+            else if (place < held.over)
                 played.push_back(std::move(song));
+            else
+                queue["leaving"] = std::move(song);
         }
         queue["played"] = std::move(played);
         queue["next"] = std::move(next);
@@ -324,8 +326,10 @@ std::vector<Tool> RoomTools::tools()
     std::vector<Tool> tools;
     tools.push_back(impl->tool(
         "get_queue",
-        "The queue of the Sala as this request leaves it: `played`, `current` (the song that plays, or that plays "
-        "first; absent without one) and `next`, in order. The `id` of a song is of its place in the queue, and "
+        "The queue of the Sala as this request leaves it: `played` (finished songs), `leaving` (only during a "
+        "transition), `current` (the song playing, the incoming one during a transition, or the first one before "
+        "playback) and `next`, in order. "
+        "The `id` of a song is of its place in the queue, and "
         "`mediaId` of the file, which can be there twice. A song that is not `ready` is still being read, or could not "
         "be. `blocked` says why it cannot be moved or removed.",
         nothing, [impl](Draft &draft, const Json &) { return answer(impl->queueOf(draft)); }));
