@@ -824,8 +824,27 @@ export type RoomSetShuffle = {
   on: boolean
 }
 
+/** Opens the choice of the two songs of a mashup. `mashup` of `RoomStatus` brings the pairs that fit. */
+export type RoomChooseMashup = {
+  kind: "chooseMashup"
+}
+
+/** Makes a new song with the voice of one song over the base of another (ADR 0016). A pair that does not fit is refused at once, before any work. Otherwise the answer comes at once too, and `mashup` of `RoomStatus` tells of the work, which can take minutes. The new song enters at the end of the queue, in a place that the app does not change, as one undo step. */
+export type RoomMakeMashup = {
+  kind: "makeMashup"
+  /** Song that gives the voice: any song of the Sala, also the one that plays and the ones that played. */
+  voiceId: string
+  /** Song that gives everything but the voice, in the same way. */
+  baseId: string
+}
+
+/** Closes the choice, or stops making the mashup. Nothing of it stays in the project. */
+export type RoomCancelMashup = {
+  kind: "cancelMashup"
+}
+
 /** What the person can do in the Sala, the mode that plays a queue of songs by itself. */
-export type RoomOperation = RoomPlay | RoomPause | RoomNext | RoomPrevious | RoomPlaySong | RoomAddSongs | RoomAddFolder | RoomAddDragged | RoomMoveSong | RoomRequeueSong | RoomRemoveSong | RoomRetryNotice | RoomDismissNotice | RoomAcceptSuggestion | RoomDismissSuggestion | RoomSetSuggestions | RoomEditTransition | RoomCancelTransition | RoomApplyTransition | RoomSetOrderWaits | RoomSetShuffle
+export type RoomOperation = RoomPlay | RoomPause | RoomNext | RoomPrevious | RoomPlaySong | RoomAddSongs | RoomAddFolder | RoomAddDragged | RoomMoveSong | RoomRequeueSong | RoomRemoveSong | RoomRetryNotice | RoomDismissNotice | RoomAcceptSuggestion | RoomDismissSuggestion | RoomSetSuggestions | RoomEditTransition | RoomCancelTransition | RoomApplyTransition | RoomSetOrderWaits | RoomSetShuffle | RoomChooseMashup | RoomMakeMashup | RoomCancelMashup
 
 /** Does something in the Sala and answers with its new state. */
 export type RoomRequest = {
@@ -1678,12 +1697,45 @@ export type RoomNotice = {
   /** Id of the notice. */
   id: string
   /** How serious it is. */
-  tone: "info" | "warning" | "error"
+  tone: "info" | "success" | "warning" | "error"
   /** What to show, in Portuguese. */
   text: string
-  /** What the person can do about it. */
-  actions: Array<"retry" | "dismiss">
+  /** What the person can do about it. `undo` is the operation of the project, and is only here while it takes back what the notice tells. */
+  actions: Array<"undo" | "retry" | "dismiss">
 }
+
+/** Two songs of the Sala that fit in a mashup. */
+export type RoomMashupPair = {
+  /** Song that gives the voice. */
+  voiceId: string
+  /** Song that gives the base. */
+  baseId: string
+  /** Why they fit, in Portuguese for the person. */
+  reason: string
+}
+
+/** The person is choosing the two songs, after `chooseMashup`. */
+export type RoomMashupChoice = {
+  kind: "choosing"
+  /** The pairs that fit best, at most 4, the best one first. Empty while no two songs fit. Others may fit too: `makeMashup` says. */
+  pairs: Array<RoomMashupPair>
+}
+
+/** The app is making the mashup, after `makeMashup`. The end comes as a notice. */
+export type RoomMashupWork = {
+  kind: "making"
+  /** Name of the song that gives the voice. */
+  voice: string
+  /** Name of the song that gives the base. */
+  base: string
+  /** `separating` is the long one, some minutes for each song that was never separated. `building` makes the new song. */
+  step: "separating" | "building"
+  /** How much of all the steps together is done, from 0 to 1. It never goes back. */
+  progress: number
+}
+
+/** A mashup from the choice of its songs until it is in the queue. One at a time. */
+export type RoomMashup = RoomMashupChoice | RoomMashupWork
 
 /** Why each action cannot happen now. Without a reason, it can. */
 export type RoomBlocked = {
@@ -1862,6 +1914,8 @@ export type RoomStatus = {
   suggestion?: RoomSuggestion
   /** The open editor of a transition. Absent as soon as its two songs are no longer one after the other, or the change between them starts. */
   editor?: RoomTransitionEditor
+  /** The mashup that is being chosen or made. Absent without one. */
+  mashup?: RoomMashup
 }
 
 /** What the person can do about a problem. `applyRest` puts in the project only what can still change. `switchAgent` opens the choice of agent. `chooseModel` opens the choice of model, which has the default too. */

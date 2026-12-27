@@ -1,12 +1,13 @@
 // Acceptance tests for F1-27, part 1: the session plays the project through the contract. Then those for F1-17, part 2:
 // the songs that play at another speed are prepared and heard by themselves. At last, those for saving (RF-01, #29),
 // for closing without losing the mix (RNF-07, #214) and for changing projects (RF-01, #117), also with a mix on the
-// beat (#70).
+// beat (#70). The last ones separate songs (RF-21, #481) and make mashups of them (RF-40, #484).
 #include "AnalysisCache.h"
 #include "CommandBridge.h"
 #include "CopySeparator.h"
 #include "ImportJob.h"
 #include "Json.h"
+#include "Mashup.h"
 #include "MasterLimiter.h"
 #include "PathUtils.h"
 #include "PlatformFile.h"
@@ -34,6 +35,7 @@
 #include <map>
 #include <numbers>
 #include <optional>
+#include <set>
 #include <thread>
 #include <utility>
 
@@ -88,13 +90,16 @@ juce::File toFile(const fs::path &path)
     return juce::File(juce::String::fromUTF8(media::detail::pathToUtf8(path).c_str()));
 }
 
-void writeWav(const juce::File &file, const juce::AudioBuffer<float> &buffer)
+void writeWav(const juce::File &file, const juce::AudioBuffer<float> &buffer, const std::string &title = {})
 {
     juce::WavAudioFormat format;
     std::unique_ptr<juce::OutputStream> stream(file.createOutputStream().release());
     REQUIRE(stream);
-    auto writer = format.createWriterFor(
-        stream, juce::AudioFormatWriterOptions{}.withSampleRate(rate).withNumChannels(2).withBitsPerSample(16));
+    auto options = juce::AudioFormatWriterOptions{}.withSampleRate(rate).withNumChannels(2).withBitsPerSample(16);
+    if (!title.empty())
+        options =
+            options.withMetadataValues({{juce::WavAudioFormat::riffInfoTitle, juce::String::fromUTF8(title.c_str())}});
+    auto writer = format.createWriterFor(stream, options);
     REQUIRE(writer);
     REQUIRE(writer->writeFromAudioSampleBuffer(buffer, 0, buffer.getNumSamples()));
 }
@@ -147,6 +152,11 @@ struct Session
     // Missing in the tests that do not separate songs.
     std::shared_ptr<media::StemSeparator> separator;
     std::unique_ptr<media::ProjectStems> stems;
+    // While `holdBuilding` is true, the sound of a mashup stops halfway, with files of its own on the disk, and
+    // `building` says that it got there. While `failBuilding` is true, there is no space for it.
+    std::atomic<bool> holdBuilding = false, building = false, failBuilding = false;
+    // Which thread made the last one.
+    std::atomic<std::thread::id> builder{};
     std::unique_ptr<room::Room> room;
     // Whether the next Sala changes songs on the beat, like the one of the app.
     bool followsBeat = false;
@@ -171,7 +181,7 @@ struct Session
     }
     ~Session()
     {
-        holdReading = holdCopy = false;
+        holdReading = holdCopy = holdBuilding = false;
         close();
         project.reset();
         // Some tests leave paths here that are too long for juce::File.
@@ -390,11 +400,29 @@ struct Session
                       [this](const Id &media, double speed) { return stretches->find(media, speed) != nullptr; }};
         room = std::make_unique<room::Room>(
             bus(), *jobs, *playback, *analyses, [this] { roomChanged = true; }, std::function<void()>{},
-            std::move(rhythm));
+            std::move(rhythm), room::Ordering{}, std::nullopt,
+            room::MashupTools{[this](const Id &media) { return stems->find(media); }, project->files(),
+                              [this](const media::MashupOptions &options) { return build(options); }});
         services.room = room.get();
         services.reviewHistory = [this](const auto &current, const auto &proposed) {
             return room->review(current, proposed);
         };
+    }
+    // Runs on the thread of the job.
+    media::MashupResult build(media::MashupOptions options)
+    {
+        builder = std::this_thread::get_id();
+        if (failBuilding)
+            return {
+                media::MashupStatus::Error, {}, media::MashupError{media::MashupErrorCode::WriteFailed, "No space"}};
+        options.onProgress = [this, tell = options.onProgress, stopped = options.isCancelled](double done) {
+            tell(done);
+            for (building = done >= 0.5; building && holdBuilding && !stopped();)
+                std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        };
+        auto result = media::renderMashup(options);
+        building = false;
+        return result;
     }
     // What the app does by itself between two requests.
     void turn()
@@ -563,7 +591,33 @@ struct Session
         const auto audio = deliver();
         heard.insert(heard.end(), audio.getReadPointer(0), audio.getReadPointer(0) + block);
     }
+    // Close to twice as fast as real life. Much faster, and the disk could be late by itself.
+    void listenUntil(const std::function<bool()> &happened, int timeoutMs = 30000)
+    {
+        REQUIRE(waitUntil(
+            [&] {
+                for (int i = 0; i < 4; ++i)
+                    listen();
+                turn();
+                return happened();
+            },
+            timeoutMs));
+    }
 };
+
+// From a constant song to a quieter one. The sound goes from one level to the other in 3 s, so anything lower is a gap
+// and any jump is a click.
+void requireSmooth(const std::vector<float> &heard)
+{
+    float lowest = 1, jump = 0;
+    for (std::size_t i = 1; i < heard.size(); ++i)
+    {
+        lowest = std::min(lowest, heard[i]);
+        jump = std::max(jump, std::abs(heard[i] - heard[i - 1]));
+    }
+    CHECK(lowest > levelB - 0.01f);
+    CHECK(jump < 0.001f);
+}
 
 void requireLevels(Session &session, std::int64_t target)
 {
@@ -1620,12 +1674,14 @@ struct Closing : Session
         writeConstantWav(file, levelA, frames);
         room->add({file.getFullPathName().toStdString()});
     }
-    void waitForSongs(std::size_t count)
+    void waitForSongs(std::size_t count, int timeoutMs = 10000)
     {
-        REQUIRE(waitUntil([&] {
-            turn();
-            return bus().snapshot().tracks.size() == count;
-        }));
+        REQUIRE(waitUntil(
+            [&] {
+                turn();
+                return bus().snapshot().tracks.size() == count;
+            },
+            timeoutMs));
     }
 };
 
@@ -3524,17 +3580,6 @@ TEST_CASE("The Sala plays on, without a gap or a click, while a song is separate
         files.push_back(file.getFullPathName().toStdString());
     }
     session.room->add(files);
-    // Close to twice as fast as real life. Much faster, and the disk could be late without anyone separating.
-    const auto play = [&](const std::function<bool()> &until) {
-        REQUIRE(waitUntil(
-            [&] {
-                for (int i = 0; i < 4; ++i)
-                    session.listen();
-                session.turn();
-                return until();
-            },
-            30000));
-    };
     REQUIRE(waitUntil([&] {
         session.turn();
         const auto state = session.room->state();
@@ -3544,24 +3589,564 @@ TEST_CASE("The Sala plays on, without a gap or a click, while a song is separate
 
     session.separator->hold = true;
     session.ok(ask("play"));
-    play([&] { return !session.heard.empty() && session.heard.back() > levelA - 0.01f; });
+    session.listenUntil([&] { return session.heard.back() > levelA - 0.01f; });
     session.heard.clear();
     const auto id = session.separate(media[0].id);
     session.waitHalfway(id);
     // Through the whole change of songs, and then until the stems are in the project.
-    play([&] { return session.heard.back() < levelB + 0.01f; });
+    session.listenUntil([&] { return session.heard.back() < levelB + 0.01f; });
     REQUIRE(session.job(id)["state"].str() == "running");
     session.separator->hold = false;
-    play([&] { return session.job(id)["state"].str() == "done"; });
-    play([&, until = session.heard.size() + rate] { return session.heard.size() >= until; });
+    session.listenUntil([&] { return session.job(id)["state"].str() == "done"; });
+    session.listenUntil([&, until = session.heard.size() + rate] { return session.heard.size() >= until; });
+    requireSmooth(session.heard);
+}
 
-    // The sound goes from one level to the other in 3 s, so anything lower is a gap and any jump is a click.
-    float lowest = 1, jump = 0;
-    for (std::size_t i = 1; i < session.heard.size(); ++i)
+// Making a mashup (RF-21, RF-40, ADR 0016, #484). Only the separator and the analyses are made up. In every song here
+// the voice is equal on both sides and the base is opposite on each side, so each can be heard alone.
+namespace
+{
+struct Mashing : OnBeat
+{
+    struct Music
     {
-        lowest = std::min(lowest, session.heard[i]);
-        jump = std::max(jump, std::abs(session.heard[i] - session.heard[i - 1]));
+        double bpm = 120;
+        // In Hz. Without it, that part of the song is silent.
+        double voice = 0, base = 0;
+        const char *key = "8A";
+        mix::test::Beat beat = mix::test::Beat::Steady;
+        int beats = 56;
+        // Without it, the song has the name of its file.
+        std::string title{};
+    };
+    struct Parts
+    {
+        std::vector<float> voice, base;
+    };
+
+    const std::shared_ptr<media::test::CopySeparator> separator = std::make_shared<media::test::CopySeparator>();
+
+    Mashing()
+    {
+        separator->centerIsVoice = true;
+        Session::separator = separator;
+        startStems();
     }
-    CHECK(lowest > levelB - 0.01f);
-    CHECK(jump < 0.001f);
+    // Two songs with the same tones and length are the same song.
+    void addSong(const std::string &name, const Music &music)
+    {
+        const auto &tune = tunes[name + ".wav"] = mix::test::music(name, music.bpm, music.key, music.beat, music.beats);
+        juce::AudioBuffer<float> audio(2, int(tune.durationSamples));
+        for (int i = 0; i < audio.getNumSamples(); ++i)
+        {
+            const double turn = 2 * std::numbers::pi * i / rate;
+            const double voice = 0.1 * std::sin(turn * music.voice), base = 0.1 * std::sin(turn * music.base);
+            audio.setSample(0, i, float(voice + base));
+            audio.setSample(1, i, float(voice - base));
+        }
+        const auto file = child(("input/" + name + ".wav").c_str());
+        writeWav(file, audio, music.title);
+        room->add({file.getFullPathName().toStdString()});
+    }
+    // Two songs that fit. With the same beat no file at another speed is made, which is slow.
+    void addPair()
+    {
+        addSong("Maré", {.voice = 330, .base = 1500});
+        addSong("Lume", {.voice = 2100, .base = 660});
+    }
+    Id place(const std::string &name) const
+    {
+        const auto queue = bus().queue();
+        const auto entry = std::ranges::find(queue, name + ".wav", &QueueEntry::fileName);
+        REQUIRE(entry != queue.end());
+        return entry->id;
+    }
+    // As the page asks for it.
+    Json make(const std::string &voice, const std::string &base)
+    {
+        return send(
+            Object{{"op", "room"},
+                   {"action", Object{{"kind", "makeMashup"}, {"voiceId", place(voice)}, {"baseId", place(base)}}}});
+    }
+    Json act(const char *kind, const char *field, Json value)
+    {
+        turns(1);
+        auto answer = ok(Object{{"op", "room"}, {"action", Object{{"kind", kind}, {field, std::move(value)}}}});
+        turns(5);
+        return answer;
+    }
+    // What the page shows now.
+    Json page()
+    {
+        return ok(Object{{"op", "readRoom"}})["room"];
+    }
+    Json actions()
+    {
+        const auto notices = page()["notices"].array();
+        return notices.empty() ? Json(Array{}) : notices.back()["actions"];
+    }
+    // Until this step is halfway, where what holds it stops it.
+    void waitStep(const std::string &step)
+    {
+        REQUIRE(waitUntil(
+            [&] {
+                turn();
+                const auto now = page();
+                return (step == "building" ? building : separator->running) && now.has("mashup") &&
+                       now["mashup"]["kind"].str() == "making" && now["mashup"]["step"].str() == step;
+            },
+            120000));
+    }
+    // Until the work ends, with the notice that tells it.
+    Json waitEnd()
+    {
+        REQUIRE(waitUntil(
+            [&] {
+                turn();
+                return !page().has("mashup");
+            },
+            120000));
+        const auto notices = page()["notices"].array();
+        REQUIRE(notices.size() == 1);
+        return notices[0];
+    }
+    // What the project has on the disk. The stems are kept for the next time, and songs at another speed come and go.
+    std::set<juce::String> files(const char *name) const
+    {
+        const auto project = child(name);
+        std::set<juce::String> found;
+        for (const auto &file : project.findChildFiles(juce::File::findFiles, true))
+            if (!file.isAChildOf(project.getChildFile("stems")) &&
+                !file.isAChildOf(project.getChildFile("cache/velocidade")))
+                found.insert(file.getRelativePathFrom(project));
+        return found;
+    }
+    // One second from the middle of a song, as the sound device receives it.
+    Parts hear(const room::PlacedSong &song)
+    {
+        transport(Object{{"op", "seek"}, {"sample", (song.start + song.end) / 2}});
+        ok(ask("play"));
+        REQUIRE(waitUntil([&] {
+            turn();
+            return deliver().getMagnitude(0, block) > 0.01f;
+        }));
+        for (int i = 0; i < 4; ++i)
+            deliver();
+        Parts heard;
+        while (heard.voice.size() < rate)
+        {
+            const auto audio = deliver();
+            for (int i = 0; i < block; ++i)
+            {
+                heard.voice.push_back((audio.getSample(0, i) + audio.getSample(1, i)) / 2);
+                heard.base.push_back((audio.getSample(0, i) - audio.getSample(1, i)) / 2);
+            }
+        }
+        return heard;
+    }
+};
+
+// How much of a tone there is in the first second of a sound.
+double level(const std::vector<float> &sound, double hz)
+{
+    double sine = 0, cosine = 0;
+    for (int i = 0; i < rate; ++i)
+    {
+        const double turn = 2 * std::numbers::pi * hz * i / rate;
+        sine += sound[std::size_t(i)] * std::sin(turn);
+        cosine += sound[std::size_t(i)] * std::cos(turn);
+    }
+    return 2 * std::hypot(sine, cosine) / rate;
+}
+
+// What stays on the disk if the app dies now. A file that is being written is cut short.
+void copyAsItIs(const fs::path &from, const fs::path &to)
+{
+    // On Linux the first item may be a file.
+    REQUIRE(fs::create_directories(to));
+    for (const auto &item : fs::recursive_directory_iterator(from))
+    {
+        const auto target = to / fs::relative(item.path(), from);
+        std::error_code error;
+        if (item.is_directory())
+            REQUIRE(fs::create_directories(target));
+        else if (!fs::copy_file(item.path(), target, error))
+            REQUIRE(toFile(target).create());
+    }
+}
+} // namespace
+
+TEST_CASE("A mashup of two songs goes to the end of the queue, and there it is a song like any other", "[mashup]")
+{
+    const bool shuffled = GENERATE(false, true);
+    CAPTURE(shuffled);
+    Mashing session;
+    session.addSong("Farol", {.bpm = 90, .voice = 550, .base = 770, .beats = 40});
+    session.addSong("Maré", {.bpm = 124, .voice = 330, .base = 1500});
+    session.addSong("Lume", {.voice = 2100, .base = 660});
+    session.settle(3);
+    session.act("setShuffle", "on", shuffled);
+    session.settle(3);
+    const auto before = session.bus().snapshot();
+
+    // The app proposes the two that fit, each way. The other one is too slow for both.
+    session.ok(ask("chooseMashup"));
+    const auto choice = session.page();
+    REQUIRE(choice.has("mashup"));
+    REQUIRE(choice["mashup"]["kind"].str() == "choosing");
+    CHECK(choice["mashup"]["pairs"].array().size() == 2);
+    for (const auto &pair : choice["mashup"]["pairs"].array())
+    {
+        CHECK(std::set{pair["voiceId"].str(), pair["baseId"].str()} ==
+              std::set{session.place("Maré"), session.place("Lume")});
+        CHECK(pair["reason"].str() == "Ritmos parecidos e tons que combinam.");
+    }
+
+    session.roomEvents.clear();
+    session.separator->hold = session.holdBuilding = true;
+    REQUIRE(session.make("Maré", "Lume")["ok"].boolean());
+    session.waitStep("separating");
+    session.separator->hold = false;
+    session.waitStep("building");
+    session.holdBuilding = false;
+    const auto notice = session.waitEnd();
+    CHECK(notice["text"].str() == "Mashup adicionado ao fim da fila.");
+    CHECK(notice["tone"].str() == "success");
+    double progress = 0;
+    bool isBuilding = false;
+    for (const auto &event : session.roomEvents)
+    {
+        if (!event.has("mashup"))
+            continue;
+        const auto &now = event["mashup"];
+        REQUIRE(now["kind"].str() == "making");
+        CHECK(now["voice"].str() == "Maré");
+        CHECK(now["base"].str() == "Lume");
+        CHECK((now["step"].str() == "building" || !isBuilding));
+        CHECK(now["progress"].number() >= progress);
+        isBuilding = now["step"].str() == "building";
+        progress = now["progress"].number();
+    }
+    CHECK(isBuilding);
+
+    REQUIRE(waitUntil([&] {
+        session.turn();
+        return session.songs().size() == 4;
+    }));
+    session.finishJobs();
+    session.turns(20);
+    const auto after = session.bus().snapshot();
+    REQUIRE(after.queue.size() == 4);
+    const auto mashup = after.queue.back();
+    CHECK(mashup.fixed);
+    CHECK(session.room->state().queue.back().song.name == "Voz de Maré com a base de Lume");
+    CHECK(encode(session.actions()) == R"(["undo","dismiss"])");
+
+    // Drawing the others, or putting them back in order, leaves it there. An undo would now take that back.
+    session.act("setShuffle", "on", !shuffled);
+    CHECK(session.bus().queue().back().id == mashup.id);
+    CHECK(encode(session.actions()) == R"(["dismiss"])");
+    const auto step = [&](const char *op) {
+        session.ok(Object{{"op", op}});
+        session.turns(20);
+    };
+    step("undo");
+    CHECK(encode(session.actions()) == R"(["undo","dismiss"])");
+    CHECK(session.bus().snapshot() == after);
+    step("undo");
+    CHECK(session.bus().snapshot() == before);
+    CHECK(session.page()["notices"].array().empty());
+    step("redo");
+    CHECK(session.bus().snapshot() == after);
+
+    // Another day, with nothing left of what it was made from.
+    session.chosen = toPath(session.child("Fim de tarde"));
+    REQUIRE(session.save("saveProject")["ok"].boolean());
+    session.openAgain("Fim de tarde");
+    CHECK(session.filesIn("Fim de tarde/stems").isEmpty());
+    CHECK(session.bus().queue() == after.queue);
+    REQUIRE(session.songs().size() == 4);
+    const auto song = session.songs().back();
+    // 48 beats of the base, which plays at its own speed.
+    CHECK(song.fileSamples == 24 * rate);
+    const auto [voice, base] = session.hear(song);
+    for (const double other : {550, 770, 1500, 660, 2100})
+        CHECK(level(voice, 330) > 20 * level(voice, other));
+    for (const double other : {550, 770, 1500, 330, 2100})
+        CHECK(level(base, 660) > 20 * level(base, other));
+}
+
+TEST_CASE("A mashup that is cancelled or fails leaves the project as it was, and can be tried again",
+          "[mashup][mashupStops]")
+{
+    enum class End
+    {
+        CancelledFirst,
+        CancelledSecond,
+        CancelledBuilding,
+        SeparationFailed,
+        BuildingFailed,
+        NobodySings
+    };
+    const auto [end, told] = GENERATE(table<End, std::string>(
+        {{End::CancelledFirst, "Separação cancelada"},
+         {End::CancelledSecond, "Separação cancelada"},
+         {End::CancelledBuilding, "Mashup cancelado"},
+         {End::SeparationFailed, "Não foi possível separar as músicas."},
+         {End::BuildingFailed, "Não foi possível guardar o mashup. Libere espaço no disco e tente de novo."},
+         {End::NobodySings, "Ninguém canta no trecho escolhido de “Maré”. Escolha outra música para a voz."}}));
+    CAPTURE(told, end == End::CancelledSecond);
+    Mashing session;
+    session.addSong("Maré", {.voice = end == End::NobodySings ? 0.0 : 330, .base = 1500});
+    session.addSong("Lume", {.voice = 2100, .base = 660});
+    session.settle(2);
+    if (end == End::CancelledSecond)
+    {
+        const auto media = session.bus().snapshot().media[0].id;
+        session.ok(Separating::request(media));
+        session.finishJobs();
+        REQUIRE(session.stems->find(media));
+    }
+    const auto before = session.bus().snapshot();
+    const auto revision = session.bus().revision();
+    const auto files = session.files("project");
+    const int runs = session.separator->runs;
+
+    session.separator->hold = end == End::CancelledFirst || end == End::CancelledSecond;
+    session.holdBuilding = end == End::CancelledBuilding;
+    session.separator->fail = end == End::SeparationFailed;
+    session.failBuilding = end == End::BuildingFailed;
+    REQUIRE(session.make("Maré", "Lume")["ok"].boolean());
+    if (session.separator->hold || session.holdBuilding)
+    {
+        session.waitStep(session.holdBuilding ? "building" : "separating");
+        session.ok(ask("cancelMashup"));
+    }
+    const auto notice = session.waitEnd();
+    CHECK(notice["text"].str() == told);
+    // Red is only for what went wrong.
+    CHECK(notice["tone"].str() == (told.ends_with("cancelada") || told.ends_with("cancelado") ? "info" : "error"));
+    session.finishJobs();
+    session.turns(20);
+    CHECK(session.bus().snapshot() == before);
+    CHECK(session.bus().revision() == revision);
+    CHECK(session.files("project") == files);
+    // The song that waited for its turn is not separated either.
+    if (session.separator->hold)
+        CHECK(session.separator->runs == runs + 1);
+    // Trying the same pair again would end the same way.
+    if (end == End::NobodySings)
+    {
+        CHECK(encode(notice["actions"]) == R"(["dismiss"])");
+        return;
+    }
+
+    CHECK(encode(notice["actions"]) == R"(["retry","dismiss"])");
+    session.separator->hold = session.separator->fail = session.holdBuilding = session.failBuilding = false;
+    session.act("retryNotice", "noticeId", notice["id"].str());
+    CHECK(session.waitEnd()["text"].str() == "Mashup adicionado ao fim da fila.");
+    CHECK(session.room->state().queue.back().song.name == "Voz de Maré com a base de Lume");
+}
+
+TEST_CASE("Two songs that do not fit are refused before any of them is separated, in words for the person", "[mashup]")
+{
+    std::atomic<bool> busy = true;
+    Mashing session;
+    session.addSong("Maré", {.voice = 330, .base = 1500});
+    session.addSong("Maré de novo", {.voice = 330, .base = 1500});
+    session.addSong("Lento", {.bpm = 90, .voice = 550, .base = 770});
+    session.addSong("Outro tom", {.voice = 550, .base = 880, .key = "5B"});
+    session.addSong("Solto", {.voice = 550, .base = 990, .beat = mix::test::Beat::None});
+    session.addSong("Curto", {.voice = 550, .base = 1100, .beats = 32});
+    // Without a tune, its analysis fails.
+    session.add("Muda.wav");
+    session.waitForSongs(7, 60000);
+    session.finishJobs();
+    session.ok(ask("chooseMashup"));
+    session.turns(20);
+    const auto before = session.bus().snapshot();
+    const auto refuses = [&](const std::string &voice, const std::string &base, const std::string &reason) {
+        INFO(voice << " over " << base);
+        const auto answer = session.make(voice, base);
+        REQUIRE_FALSE(answer["ok"].boolean());
+        CHECK(answer["error"]["message"].str() == reason);
+    };
+    refuses("Maré", "Maré", "Escolha duas músicas diferentes.");
+    refuses("Maré", "Maré de novo", "Escolha duas músicas diferentes.");
+    refuses("Maré", "Lento", "As velocidades são distantes, e as batidas brigariam.");
+    refuses("Maré", "Outro tom", "Os tons não combinam, e a voz soaria desafinada.");
+    refuses("Solto", "Maré", "Não dá para confiar nas batidas de “Solto”.");
+    refuses("Maré", "Curto", "“Curto” não tem 20 segundos seguidos com batida firme.");
+    refuses("Muda", "Maré", "Não conseguimos analisar “Muda”, então ela não pode entrar em um mashup.");
+    CHECK(session.bus().snapshot() == before);
+
+    // Nothing else runs in the background meanwhile, so the analysis of the new song waits.
+    session.jobs->start(JobDefinition{.run = [&](JobContext &context) -> JobOutcome {
+                                          while (busy && !context.cancelRequested())
+                                              std::this_thread::sleep_for(std::chrono::milliseconds(1));
+                                          return JobCancelled{};
+                                      },
+                                      .background = true});
+    session.holdReading = true;
+    session.addSong("Nova", {.voice = 440, .base = 990});
+    session.turns(5);
+    refuses("Nova", "Maré", "“Nova” ainda está sendo lida. Tente de novo daqui a pouco.");
+    session.holdReading = false;
+    session.waitForSongs(8, 60000);
+    refuses("Maré", "Nova", "“Nova” ainda está sendo analisada. Tente de novo daqui a pouco.");
+    CHECK(session.separator->runs == 0);
+
+    // The choice stays open, and brings the first pair that fits as soon as the app finds it.
+    const auto pairs = [&] {
+        const auto now = session.page();
+        return now.has("mashup") ? int(now["mashup"]["pairs"].array().size()) : -1;
+    };
+    CHECK(pairs() == 0);
+    busy = false;
+    CHECK(waitUntil([&] {
+        session.turn();
+        return pairs() > 0;
+    }));
+    // Nor does it start on a computer that cannot separate songs.
+    session.Session::separator = nullptr;
+    session.startStems();
+    refuses("Maré", "Nova", "A separação de voz e instrumentos ainda não está disponível neste computador.");
+    CHECK(pairs() > 0);
+    session.ok(ask("cancelMashup"));
+    CHECK_FALSE(session.page().has("mashup"));
+}
+
+TEST_CASE("A mashup goes on when its songs leave the queue and the project is saved, and an undo takes back only it",
+          "[mashup]")
+{
+    Mashing session;
+    session.addSong("Farol", {.bpm = 90, .voice = 550, .base = 770, .beats = 40});
+    // The title of a song may have what the name of a file cannot.
+    session.addSong("Maré", {.voice = 330, .base = 1500, .title = "Maré / Ao vivo"});
+    session.addSong("Lume", {.voice = 2100, .base = 660});
+    session.settle(3);
+    session.separator->hold = true;
+    REQUIRE(session.make("Maré", "Lume")["ok"].boolean());
+    session.waitStep("separating");
+    // One at a time.
+    const auto second = session.make("Lume", "Maré");
+    REQUIRE_FALSE(second["ok"].boolean());
+    CHECK(second["error"]["message"].str() == "Espere a separação terminar ou cancele para escolher outro par.");
+
+    session.act("removeSong", "songId", session.place("Maré"));
+    session.act("removeSong", "songId", session.place("Lume"));
+    const auto without = session.bus().queue();
+    REQUIRE(without.size() == 1);
+    // For the first time, so everything goes to another folder.
+    session.chosen = toPath(session.child("Fim de tarde"));
+    REQUIRE(session.save("saveProject")["ok"].boolean());
+    session.separator->hold = false;
+    CHECK(session.waitEnd()["text"].str() == "Mashup adicionado ao fim da fila.");
+    CHECK(session.saver->state().unsaved);
+    const auto with = session.bus().queue();
+    CHECK(with.size() == 2);
+    session.ok(Object{{"op", "undo"}});
+    CHECK(session.bus().queue() == without);
+    session.ok(Object{{"op", "redo"}});
+    CHECK(session.bus().queue() == with);
+
+    // Its file goes along in the next save.
+    REQUIRE(session.save("saveProject")["ok"].boolean());
+    session.openAgain("Fim de tarde");
+    CHECK(session.bus().queue() == with);
+    CHECK(session.room->state().queue.back().song.name == "Voz de Maré / Ao vivo com a base de Lume");
+}
+
+TEST_CASE("Leaving the project in the middle of a mashup leaves nothing of it on the disk", "[mashup][mashupStops]")
+{
+    enum class Leaving
+    {
+        Closed,
+        OpenedAnother,
+        Died
+    };
+    const auto [how, step] = GENERATE(table<Leaving, std::string>({{Leaving::Closed, "separating"},
+                                                                   {Leaving::Closed, "building"},
+                                                                   {Leaving::OpenedAnother, "separating"},
+                                                                   {Leaving::OpenedAnother, "building"},
+                                                                   {Leaving::Died, "building"}}));
+    CAPTURE(int(how), step);
+    Mashing session;
+    session.addPair();
+    session.settle(2);
+    session.chosen = toPath(session.child("Fim de tarde"));
+    REQUIRE(session.save("saveProject")["ok"].boolean());
+    session.finishJobs();
+    const auto before = session.bus().snapshot();
+    const auto files = session.files("Fim de tarde");
+
+    session.separator->hold = step == "separating";
+    session.holdBuilding = step == "building";
+    REQUIRE(session.make("Maré", "Lume")["ok"].boolean());
+    session.waitStep(step);
+    const char *left = "Fim de tarde";
+    if (how == Leaving::Died)
+    {
+        left = "Depois da queda";
+        copyAsItIs(*session.chosen, toPath(session.child(left)));
+        // Or there would be nothing to clean.
+        REQUIRE(session.files(left).size() > files.size());
+    }
+    if (how == Leaving::OpenedAnother)
+    {
+        REQUIRE(session.change("newProject")["ok"].boolean());
+        CHECK(session.questions == 0);
+        const auto fresh = session.bus().snapshot();
+        session.separator->hold = session.holdBuilding = false;
+        session.finishJobs();
+        session.turns(20);
+        CHECK(session.bus().snapshot() == fresh);
+        CHECK_FALSE(session.page().has("mashup"));
+        CHECK(session.page()["notices"].array().empty());
+    }
+    if (how == Leaving::Closed)
+        session.close();
+    if (how != Leaving::Died)
+        CHECK(session.files(left) == files);
+
+    session.openAgain(left);
+    session.finishJobs();
+    session.turns(20);
+    CHECK(session.files(left) == files);
+    CHECK(session.bus().snapshot() == before);
+    CHECK_FALSE(session.page().has("mashup"));
+}
+
+TEST_CASE("The Sala plays on, without a gap or a click, while a mashup is made", "[mashup]")
+{
+    Mashing session;
+    session.add("a.wav", 7 * rate);
+    // Much longer than the work, also on a slow machine.
+    writeConstantWav(session.child("input/b.wav"), levelB, 180 * rate);
+    session.room->add({session.child("input/b.wav").getFullPathName().toStdString()});
+    session.addPair();
+    session.waitForSongs(4, 60000);
+    session.finishJobs();
+    session.turns(20);
+
+    const auto second = [&] {
+        session.listenUntil([&, until = session.heard.size() + rate] { return session.heard.size() >= until; });
+    };
+    session.separator->hold = session.holdBuilding = true;
+    session.ok(ask("play"));
+    session.listenUntil([&] { return session.heard.back() > levelA - 0.01f; });
+    session.heard.clear();
+    REQUIRE(session.make("Maré", "Lume")["ok"].boolean());
+    // Through the whole change of songs while they are separated.
+    session.listenUntil([&] { return session.heard.back() < levelB + 0.01f; });
+    REQUIRE(session.separator->running);
+    session.separator->hold = false;
+    session.listenUntil([&] { return session.building.load(); }, 90000);
+    second();
+    REQUIRE(session.page()["mashup"]["step"].str() == "building");
+    session.holdBuilding = false;
+    session.listenUntil([&] { return session.songs().size() == 5; }, 90000);
+    second();
+    CHECK(session.builder.load() != std::this_thread::get_id());
+    requireSmooth(session.heard);
 }

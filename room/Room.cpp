@@ -2796,7 +2796,7 @@ struct Room::Impl
 
 Room::Room(CommandBus &bus, JobManager &jobs, Transport &transport, const SongAnalyses &analyses,
            std::function<void()> changed, std::function<void()> progressed, Rhythm rhythm, Ordering ordering,
-           std::optional<std::size_t> mixedAhead)
+           std::optional<std::size_t> mixedAhead, MashupTools)
     : impl_(std::make_unique<Impl>(bus, jobs, transport, analyses, std::move(changed), std::move(progressed),
                                    std::move(rhythm), std::move(ordering), mixedAhead))
 {
@@ -2949,6 +2949,20 @@ void Room::setOrderWaits(bool on)
 std::optional<CommandError> Room::setShuffle(bool on)
 {
     return impl_->setShuffle(on);
+}
+
+// The acceptance tests of #484 come first. The Sala makes no mashups yet.
+void Room::chooseMashup()
+{
+}
+
+std::optional<CommandError> Room::makeMashup(const Id &, const Id &)
+{
+    return CommandError{ErrorCode::InternalError, "A Sala ainda não faz mashups."};
+}
+
+void Room::cancelMashup()
+{
 }
 
 std::vector<Command> Room::shuffleDraft(const ProjectSnapshot &draft, bool on)

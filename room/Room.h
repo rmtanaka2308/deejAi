@@ -2,6 +2,8 @@
 
 #include "CommandBus.h"
 #include "JobManager.h"
+#include "Mashup.h"
+#include "ProjectFolder.h"
 #include "QueueEdits.h"
 #include "RoomControl.h"
 #include "SongAnalyses.h"
@@ -46,6 +48,20 @@ struct Ordering
     std::optional<std::uint64_t> randomSeed = std::nullopt;
 };
 
+// What a mashup needs (RF-21, RF-40, ADR 0016). It also needs a Rhythm, for the analyses. The Sala itself asks the job
+// manager to separate the songs.
+struct MashupTools
+{
+    // The voice and the instruments of a song, from memory and on the message thread. Nothing until it is separated.
+    // Without this function the Sala makes no mashups.
+    std::function<std::shared_ptr<const media::CachedStems>(const Id &mediaId)> stems;
+    // The project that is open. The work is done in a folder of its cache, and what a crash leaves there is deleted
+    // when the project opens again.
+    ProjectFolder files;
+    // Tests replace it to stop halfway or to fail. Runs on the thread of the job.
+    std::function<media::MashupResult(const media::MashupOptions &)> render = media::renderMashup;
+};
+
 // While one of these exists, the app does not change the order of the queue by itself (ADR 0012). Everything else goes
 // on: the person still moves songs, and a song that is ready still passes one that was not read. When the last one
 // goes, the next update() orders the queue once, with all that was learned meanwhile. It may outlive the Room.
@@ -79,10 +95,11 @@ class Room final : public Control
     // `changed` says that state() is different, and `progressed` that only readingProgress() is. Only update() calls
     // them, one at most each time, never the call that caused the change. Without `rhythm` every song plays at its own
     // speed and the changes last 3 s. Without `ordering` the songs stay in the order in which they arrived. With
-    // `mixedAhead`, only that many read songs after the current one are kept in the mix.
+    // `mixedAhead`, only that many read songs after the current one are kept in the mix. Without `mashups` there are
+    // none.
     Room(CommandBus &bus, JobManager &jobs, Transport &transport, const SongAnalyses &analyses,
          std::function<void()> changed, std::function<void()> progressed = {}, Rhythm rhythm = {},
-         Ordering ordering = {}, std::optional<std::size_t> mixedAhead = std::nullopt);
+         Ordering ordering = {}, std::optional<std::size_t> mixedAhead = std::nullopt, MashupTools mashups = {});
     ~Room() override;
     Room(const Room &) = delete;
     Room &operator=(const Room &) = delete;
@@ -125,6 +142,12 @@ class Room final : public Control
     // new song takes a drawn place, in one step of undo. Off, the automatic order comes with the next updates, and the
     // same undo takes it back.
     std::optional<CommandError> setShuffle(bool on) override;
+
+    // A mashup (RF-21, RF-40, ADR 0016). It goes on when its songs leave the queue meanwhile, and stops when this Sala
+    // goes, because it belongs to the open project.
+    void chooseMashup() override;
+    std::optional<CommandError> makeMashup(const Id &voice, const Id &base) override;
+    void cancelMashup() override;
 
     // For the tools of the AI: what they cannot touch in the queue of a draft.
     Held held() const;

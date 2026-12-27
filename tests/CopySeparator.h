@@ -1,11 +1,16 @@
 #pragma once
 
 #include "StemSeparator.h"
+#include "WavReader.h"
+#include "WavWriter.h"
 
 #include <atomic>
 #include <cmath>
 #include <filesystem>
+#include <span>
+#include <string>
 #include <system_error>
+#include <vector>
 
 namespace deejai::media::test
 {
@@ -30,16 +35,43 @@ class CopySeparator final : public StemSeparator
     // While true, a separation stays halfway, using the processor like the real one.
     std::atomic_bool hold = false;
     std::atomic_bool fail = false;
+    // While true, the vocals are only what the two sides of the song have in common.
+    std::atomic_bool centerIsVoice = false;
     std::atomic_bool running = false;
     std::atomic_int runs = 0;
 
   private:
+    static bool writeCenter(const std::filesystem::path &from, const std::filesystem::path &to)
+    {
+        detail::WavReader song;
+        detail::WavWriter center;
+        std::string error;
+        if (song.open(from, 65536, error) != detail::WavOpenStatus::Ok || song.channels() != 2 ||
+            !center.open(to, song.sampleRate(), 2, 0xFFFFFFFF, {}, error))
+            return false;
+        std::vector<float> frames;
+        std::span<const float> block;
+        while (song.nextBlock(block, error) && !block.empty())
+        {
+            frames.assign(block.begin(), block.end());
+            for (std::size_t i = 0; i < frames.size(); i += 2)
+                frames[i] = frames[i + 1] = (frames[i] + frames[i + 1]) / 2;
+            if (!center.writeInterleavedFrames(frames.data(), frames.size() / 2, error))
+                return false;
+        }
+        bool usedRf64 = false;
+        return error.empty() && center.finalize(usedRf64, error) &&
+               center.publishNoOverwrite(to, error) == detail::PublishStatus::Ok;
+    }
     SeparationResult copy(const SeparationRequest &request)
     {
         for (std::size_t i = 0; i < kStemCount; ++i)
         {
             std::error_code error;
-            std::filesystem::copy_file(request.input, request.outputs[i], error);
+            if (i > 0 || !centerIsVoice)
+                std::filesystem::copy_file(request.input, request.outputs[i], error);
+            else if (!writeCenter(request.input, request.outputs[i]))
+                error = std::make_error_code(std::errc::io_error);
             if (error)
                 return {SeparationStatus::Error, SeparationError{SeparationErrorCode::WriteFailed, error.message()}};
             request.onProgress((static_cast<double>(i) + 1) / kStemCount);
