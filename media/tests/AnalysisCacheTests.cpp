@@ -126,7 +126,7 @@ TEST_CASE("Changing a result requires a new cache version", "[analysis]")
                   keyEnergy.energy.size(), energy, *loudness.integratedLufs, loudness.peakDbfs);
     INFO("The analysis gives another result, but the caches of the users still have the old one. Raise "
          "DEEJAI_ANALYSIS_RULES in AnalysisCache.cpp first, and only then update the line below.");
-    CHECK(std::string(summary.data()) == "rules 1: 124.00 BPM, beats 68/111984, bar starts 17/26762, share 0.99, "
+    CHECK(std::string(summary.data()) == "rules 2: 124.00 BPM, beats 68/111918, bar starts 17/26745, share 0.99, "
                                          "blocks 8, key 8A 1.00, energy 66/-1426.0, loudness -17.8, peak 0.1");
 }
 

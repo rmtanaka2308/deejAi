@@ -25,6 +25,35 @@ Biblioteca C++20 isolada (alvo `deejai_media`) que abre qualquer áudio ou víde
     - `WriteFailed`: falha ao criar, gravar, sincronizar ou publicar o arquivo de saída (inclusive pasta pai ausente ou disco cheio).
     - `InternalError`: falha interna de alocação ou invariante inesperado.
 
+## Batidas no lugar do som (`BeatAttacks.h`)
+
+O modelo marca as batidas em passos de 20 ms. Quando a batida dura um número inteiro de passos, como a 100, 120, 125 ou 150 BPM, todas as marcas erram para o mesmo lado, e nenhuma média corrige. Por isso, `analyzeBeats` leva cada marca para onde o som da batida começa:
+
+1. **Achar o ataque.** Até 40 ms antes ou depois da marca, procura o ponto em que o som mais cresce. Mede de dois jeitos: pelo volume e pelas mudanças bruscas da onda, que mostram o estalo do bumbo por baixo de uma nota grave.
+2. **Conferir com as vizinhas.** Olha 17 marcas por vez. Pelo menos 65% delas precisam ter um ataque a até 4 ms de uma batida regular. Essa batida sai de medianas, então alguns ataques errados não a puxam.
+3. **Mover.** A marca vai para o ataque dela. Se esse ataque for de outro som, como um chimbal adiantado, vai para a batida regular. Fica 1 ms antes, para que um corte ali não perca o começo do golpe.
+
+**Na dúvida, a marca fica onde o modelo pôs.** É o que acontece sem bateria, onde o andamento muda, quando os dois jeitos de medir não concordam ou quando ela teria de andar mais de 80 ms. Um baterista não é puxado para uma batida de máquina: com ataques claros, cada marca vai para o golpe que ele tocou ou fica como estava.
+
+O BPM da música sai de uma reta pelas batidas quando metade delas ou mais fica a até 5 ms dessa reta. Sem isso, é a média dos intervalos entre as batidas.
+
+Erro das marcas a 100, 120, 125 e 150 BPM, com o modelo de verdade e música gerada por código, sem contar o 1 ms de antecedência:
+
+| Som | Antes: média e pior | Depois: média e pior |
+| --- | --- | --- |
+| Bumbo seco | 10,2 e 30,5 ms | 0,2 e 0,7 ms |
+| Bumbo que leva 20 ms para subir | 13,4 e 29,5 ms | 3,6 e 6,6 ms |
+| Batida fraca com melodia por cima | 8,4 e 30,5 ms | 0,0 e 0,7 ms |
+
+Em uma música de 4 minutos, isso leva cerca de 50 ms dos 14 s da análise.
+
+Limites:
+
+- **Ataque lento:** a marca fica alguns milissegundos depois do começo, onde o som já se destaca do resto.
+- **Dois sons de mesma força a até 30 ms um do outro**, como uma palma dupla: não dá para saber qual é a batida, e todas as marcas podem ir para o primeiro. Se ele for bem mais fraco, vale o segundo.
+- **Marcas a mais:** as que o modelo põe entre duas batidas continuam lá. Com muitas delas, o BPM também pode errar.
+- As constantes no começo de `BeatAttacks.cpp` só foram ajustadas com áudio gerado por código.
+
 ## Confiança da batida e blocos (`BeatGrid.h`)
 
 `buildBeatGrid` recebe o que `analyzeBeats` e `analyzeKeyEnergy` acharam e responde a duas perguntas: dá para contar com a batida desta música, e onde começam os grupos de 8, 16 e 32 batidas usados para emendar duas músicas. É só uma conta, sem modelo nem arquivo.

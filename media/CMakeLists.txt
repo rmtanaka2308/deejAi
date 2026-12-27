@@ -7,6 +7,7 @@ add_library(deejai_media STATIC
     AnalysisCache.cpp
     AudioAnalysis.cpp
     BeatAnalysis.cpp
+    BeatAttacks.cpp
     BeatGrid.cpp
     CacheFiles.cpp
     FlacWriter.cpp
@@ -48,6 +49,7 @@ if(BUILD_TESTING)
         tests/AudioAnalysisTests.cpp
         tests/BeatGridTests.cpp
         tests/BeatAnalysisTests.cpp
+        tests/BeatAttacksTests.cpp
         tests/KeyEnergyAnalysisTests.cpp
         tests/LoudnessTests.cpp
         tests/BeatComparison.cpp
@@ -81,6 +83,7 @@ if(BUILD_TESTING)
 
     add_test(NAME media.beats COMMAND media_tests "[beats]")
     add_test(NAME media.beatPosition COMMAND media_tests "[beatPosition]")
+    add_test(NAME media.beatAttacks COMMAND media_tests "[beatAttacks]")
     add_test(NAME media.keyEnergy COMMAND media_tests "[keyEnergy]")
     add_test(NAME media.loudness COMMAND media_tests "[loudness]")
     add_test(NAME media.beatGrid COMMAND media_tests "[beatGrid]")
