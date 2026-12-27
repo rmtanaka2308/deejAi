@@ -952,7 +952,8 @@ TEST_CASE("A project without the levels, or with damaged ones, gets them again b
 
     auto changed = entry;
     changed[changed.size() / 2] ^= 1;
-    for (const auto &damaged : {changed, entry.substr(0, entry.size() / 2), entry + "x", std::string{}})
+    for (const auto &damaged :
+         {changed, entry.substr(0, entry.size() / 2), std::string(entry.size(), '\0'), entry + "x", std::string{}})
     {
         writeFile(file, damaged);
         CHECK(reopened() == levels);

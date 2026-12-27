@@ -107,6 +107,17 @@ enum class PublishStatus
     IoError,
 };
 
+// Whether AtomicTempFile waits for the storage device before publish returns.
+enum class Durability
+{
+    // Confirms the data and the directory entry on the device, so a power cut cannot undo the publish.
+    // The default, for anything the user would lose.
+    Durable,
+    // Leaves the data to the operating system's cache. A power cut may lose or damage the file,
+    // so use it only for files the application rebuilds by itself.
+    Rebuildable,
+};
+
 // RAII temporary output file created exclusively (CREATE_NEW / O_EXCL) in the
 // target's parent directory. Always deletes itself on destruction unless
 // publishing succeeds, so errors, cancellations, and exceptions never
@@ -114,11 +125,16 @@ enum class PublishStatus
 class AtomicTempFile
 {
   public:
-    AtomicTempFile() = default;
+    explicit AtomicTempFile(Durability durability = Durability::Durable);
     ~AtomicTempFile();
 
     AtomicTempFile(const AtomicTempFile &) = delete;
     AtomicTempFile &operator=(const AtomicTempFile &) = delete;
+
+    Durability durability() const noexcept
+    {
+        return durability_;
+    }
 
     bool createForTarget(const std::filesystem::path &targetPath, std::optional<std::uint64_t> failWriteAfterBytes,
                          std::string &errorMessage);
@@ -151,6 +167,7 @@ class AtomicTempFile
 #endif
     std::filesystem::path tempPath_;
     std::filesystem::path parentDir_;
+    Durability durability_ = Durability::Durable;
     bool created_ = false;
     bool published_ = false;
     std::uint64_t totalWritten_ = 0;
