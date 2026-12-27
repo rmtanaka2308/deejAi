@@ -7,6 +7,7 @@
 #include <chrono>
 #include <condition_variable>
 #include <future>
+#include <initializer_list>
 #include <limits>
 #include <map>
 #include <memory>
@@ -60,11 +61,32 @@ class Gate
     }
     void release()
     {
-        released_.set_value();
+        if (!releaseRequested_.exchange(true))
+            released_.set_value();
     }
 
   private:
     std::promise<void> arrived_, released_;
+    std::atomic<bool> releaseRequested_{false};
+};
+
+// Declared after Fixture, so a failed assertion releases the gates before ~Fixture() waits for the workers.
+class ReleaseGates
+{
+  public:
+    explicit ReleaseGates(std::initializer_list<Gate *> gates) : gates_(gates)
+    {
+    }
+    ~ReleaseGates()
+    {
+        for (Gate *gate : gates_)
+            gate->release();
+    }
+    ReleaseGates(const ReleaseGates &) = delete;
+    ReleaseGates &operator=(const ReleaseGates &) = delete;
+
+  private:
+    std::vector<Gate *> gates_;
 };
 
 struct Fixture
@@ -169,6 +191,7 @@ TEST_CASE("A job reports progress and its result without occupying the message t
     Gate gate;
     std::thread::id worker;
     Fixture f;
+    ReleaseGates releaseGates{&gate};
     // Starting returns while the body is still held, which no synchronous run could do.
     const auto id = f.start(job([&](JobContext &context) -> JobOutcome {
         worker = std::this_thread::get_id();
@@ -197,6 +220,7 @@ TEST_CASE("Cancelling stops a running job and one still in the queue", "[jobs]")
     Gate gate;
     bool cleaned = false, secondRan = false;
     Fixture f(1);
+    ReleaseGates releaseGates{&gate};
     const auto running = f.start(job([&](JobContext &context) -> JobOutcome {
         gate.arriveAndWait();
         // The request came first, so the point of no return is closed.
@@ -235,6 +259,7 @@ TEST_CASE("After the point of no return a cancellation changes nothing", "[jobs]
     const bool fails = GENERATE(false, true);
     Gate gate;
     Fixture f;
+    ReleaseGates releaseGates{&gate};
     const auto id = f.start(job([&](JobContext &context) -> JobOutcome {
         if (!context.enterFinalStage())
             return JobCancelled{};
@@ -259,6 +284,7 @@ TEST_CASE("A body that ends on its own after a cancellation keeps its real outco
     const bool fails = GENERATE(false, true);
     Gate gate;
     Fixture f;
+    ReleaseGates releaseGates{&gate};
     const auto id = f.start(job([&](JobContext &) -> JobOutcome {
         gate.arriveAndWait();
         if (fails)
@@ -413,6 +439,7 @@ TEST_CASE("A listener that ends the wait while results are handed out leaves no 
     CommandBus next;
     Gate gate;
     Fixture f(1);
+    ReleaseGates releaseGates{&gate};
     const auto importing = [](const char *name) {
         return job(
             [name](JobContext &) -> JobOutcome {
@@ -468,6 +495,7 @@ TEST_CASE("Replacing the project discards edits made for the previous one", "[jo
     CommandBus next;
     Gate gate;
     Fixture f(1);
+    ReleaseGates releaseGates{&gate};
     const auto editing = [](Gate *gate) {
         return job(
             [gate](JobContext &) -> JobOutcome {
@@ -538,6 +566,7 @@ TEST_CASE("Background jobs run one at a time and never hold the others back", "[
     Gate gate;
     std::vector<int> order;
     Fixture f(1);
+    ReleaseGates releaseGates{&gate};
     const auto background = [&](int number, bool automatic) {
         auto definition = job([&order, number](JobContext &) {
             order.push_back(number); // Only the background thread writes here.
@@ -616,6 +645,7 @@ TEST_CASE("Urgent jobs do not wait for the other background ones, and those wait
     Gate slow, gate;
     std::vector<int> order;
     Fixture f(1);
+    ReleaseGates releaseGates{&slow, &gate};
     const auto background = [&](int number, bool urgent, Gate *hold = nullptr) {
         auto definition = job([&order, number, urgent, hold](JobContext &) {
             if (hold != nullptr)
@@ -675,6 +705,7 @@ TEST_CASE("A failing wake-up or listener does not lose a result", "[jobs]")
     std::atomic<bool> broken = true;
     Gate gate;
     Fixture f(1);
+    ReleaseGates releaseGates{&gate};
     SECTION("wake-up")
     {
         f.beforeWake = [&] {
@@ -730,6 +761,7 @@ TEST_CASE("A nested message loop does not deliver the end before the progress", 
 {
     Gate middle, after;
     Fixture f(1);
+    ReleaseGates releaseGates{&middle, &after};
     const auto id = f.start(job([&](JobContext &context) -> JobOutcome {
         context.setProgress(0.25);
         middle.arriveAndWait();
@@ -762,6 +794,7 @@ TEST_CASE("Only the most recently finished jobs are kept", "[jobs]")
 {
     Gate gate;
     Fixture f(2, 2);
+    ReleaseGates releaseGates{&gate};
     const auto slow = f.start(job([&](JobContext &) -> JobOutcome {
         gate.arriveAndWait();
         return success();
@@ -791,6 +824,7 @@ TEST_CASE("Destroying the manager stops the bodies and announces nothing", "[job
     Gate gate;
     std::atomic<bool> stopped = false, queuedRan = false;
     Fixture f(1);
+    ReleaseGates releaseGates{&gate};
     f.start(job([&](JobContext &context) -> JobOutcome {
         gate.arriveAndWait();
         while (!context.cancelRequested())
