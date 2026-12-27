@@ -105,19 +105,18 @@ class Room final : public Control
     void dismissSuggestion(const Id &suggestion) override;
     void setSuggestions(bool on) override;
 
-    // The transition into a song of the queue, changed by hand (RF-39, ADR 0013). They join Control when the page can
-    // ask for them.
+    // The transition into a song of the queue, changed by hand (RF-39, ADR 0013).
     //
     // Opens State::editor for this song and the one right before it, in the place of the one that was open. While it is
     // open, the app does not change the order of the queue by itself, unless the person turned that off.
-    std::optional<CommandError> editTransition(const Id &song);
-    void cancelTransition();
+    std::optional<CommandError> editTransition(const Id &song) override;
+    void cancelTransition() override;
     // Both together, in one step of undo, and closes the editor. The transition that is already there is no step. An
     // editor that is no longer open and a duration that no longer fits are refused.
-    std::optional<CommandError> applyTransition(const Id &editor, TransitionType type, double beats);
-    // Whether the automatic order waits for the open editor. Like the suggestions, it is no edit and it is on again in
-    // the next Room.
-    void setOrderWaits(bool on);
+    std::optional<CommandError> applyTransition(const Id &editor, TransitionType type, double beats) override;
+    // Whether the automatic order waits for the open editor. Like the suggestions, it is no edit. It starts on, and
+    // whoever makes the Room remembers what the person chose.
+    void setOrderWaits(bool on) override;
 
     // The order of the songs to come (RF-31), drawn or chosen by the app. On, the free ones are drawn at once and each
     // new song takes a drawn place, in one step of undo. Off, the automatic order comes with the next updates, and the

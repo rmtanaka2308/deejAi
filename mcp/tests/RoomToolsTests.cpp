@@ -332,6 +332,11 @@ TEST_CASE("Everything that the person can do in the Sala has a tool, or a reason
         {"acceptSuggestion", {"", "The suggestion is for who arranges the queue by hand. The AI has move_in_queue."}},
         {"dismissSuggestion", {"", "The suggestion is for the person to answer."}},
         {"setSuggestions", {"", "Only the person chooses whether to see suggestions."}},
+        {"editTransition", {"", "Opens the editor on the screen of the person."}},
+        {"cancelTransition", {"", "Closes the editor of the person."}},
+        // set_transition will do it without an editor (#29).
+        {"applyTransition", {"", "Needs the editor that the person opened."}},
+        {"setOrderWaits", {"", "Only the person chooses whether the queue waits for the editor."}},
     };
     Sala sala({});
     std::map<std::string, Json> tools;

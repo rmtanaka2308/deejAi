@@ -55,6 +55,9 @@ struct BridgeServices
     // these, the page shows no volume.
     std::function<OutputVolume()> outputVolume;
     std::function<void(const OutputVolume &)> setOutputVolume;
+    // Remembers in this computer whether the queue waits for the open editor, for the next Sala. The one that is open
+    // hears it from the bridge.
+    std::function<void(bool)> keepOrderWaits;
     // Decides about each undo and redo that comes from outside. Without one, they always happen.
     HistoryReview reviewHistory;
 

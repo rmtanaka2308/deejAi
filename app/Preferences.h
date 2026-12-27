@@ -27,6 +27,10 @@ class Preferences
     // It never touches the volume, and reaches the file like it.
     void setChat(const chat::Preferences &chosen);
 
+    // Whether the automatic order of the queue waits for the open editor. It does until the person says otherwise.
+    bool orderWaits() const;
+    void setOrderWaits(bool on);
+
     // Calls it now and after every change, until another one takes its place. An empty one only stops the calls.
     void applyVolumeTo(ApplyVolume apply);
 
