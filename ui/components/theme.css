@@ -5,6 +5,8 @@
 /* Without the reset and the theme of Tailwind: a color, space, letter, corner or time that is not below draws nothing. */
 @import "tailwindcss/utilities.css" layer(utilities) source(none);
 @source "./*.tsx";
+/* Up to 540 px and including it, which max-[540px] does not. Then a window takes almost everything. */
+@custom-variant narrow (@media (max-width: 540px));
 
 /* The names of shadcn/ui, with our values. Its spaces count in steps of 4 px, so p-6 is our 24 px and p-5 does not exist. */
 @theme inline {
@@ -58,7 +60,7 @@
     font: inherit;
   }
   /* In a dialog the focus arrives by itself, and :focus-visible hides the ring from who opened it with the mouse. */
-  :is([data-slot], [data-slot] *):focus-visible, [data-slot="alert-dialog-content"] :focus {
+  :is([data-slot], [data-slot] *):focus-visible, :is([data-slot="alert-dialog-content"], [data-slot="dialog-content"]) :focus {
     outline: 2px solid var(--focus);
     outline-offset: 2px;
   }

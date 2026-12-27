@@ -4,6 +4,7 @@
 //   --self-test-change                     the same, with the tests of the bars during a change
 //   --self-test-editor                     the same, with the tests of the suggestion and of the transition editor
 //   --self-test-chat                       the same, with the tests of the chat with the AI
+//   --self-test-setup                      the same, with the tests of the settings and of the guide to install the AI
 //   --self-test-controls                   the same, with the tests of the icons and of the questions of the screen
 //   --self-test-order                      no page: the app orders the songs, saves, and opens the project again,
 //                                          also without the files of some songs
@@ -163,12 +164,13 @@ class SelfTest final : public deejai::App, private juce::Timer
         setApplicationReturnValue(1);
         const juce::StringArray parts{"--self-test",        "--self-test-player", "--self-test-change",
                                       "--self-test-editor", "--self-test-chat",   "--self-test-controls",
-                                      "--self-test-order"};
+                                      "--self-test-setup",  "--self-test-order"};
         if (words.size() != 1 || !parts.contains(words[0]))
         {
-            std::cerr << "Uso: --self-test[-player|-change|-editor|-chat|-controls|-order] ou --self-test-analysis "
-                         "<wav> <cache>"
-                      << std::endl;
+            std::cerr
+                << "Uso: --self-test[-player|-change|-editor|-chat|-setup|-controls|-order] ou --self-test-analysis "
+                   "<wav> <cache>"
+                << std::endl;
             quit();
             return;
         }

@@ -15,6 +15,7 @@ import { testPlayNow } from './testPlayNow'
 import { testRecoveryQuestion } from './testRecoveryQuestion'
 import { testRequeue, testRequeueDrag } from './testRequeue'
 import { testSaveQuestion } from './testSaveQuestion'
+import { testSetup } from './testSetup'
 import { testShuffle } from './testShuffle'
 import { testSuggestion } from './testSuggestion'
 import { testVersionQuestion } from './testVersionQuestion'
@@ -550,6 +551,7 @@ const parts = {
   change: { change: testChange, passage: testPassage, playNow: testPlayNow },
   editor: { suggestion: testSuggestion, editor: testEditor },
   // The songs that go back to the queue are here only because this part has the most time left.
+  setup: testSetup,
   chat: { ...testChat, ...testChatSize, requeue: testRequeue, requeueDrag: testRequeueDrag },
 }
 export type ScreenPart = keyof typeof parts
@@ -560,14 +562,14 @@ export async function testScreen(started: (name: string) => void = () => {}, par
   // Someone may be using the computer, with the mouse over this window. Only what the tests do counts.
   const listening = new AbortController()
   for (const type of ['pointermove', 'pointerdown', 'pointerup', 'pointercancel', 'pointerover', 'pointerout', 'mousemove',
-    'mousedown', 'mouseup', 'mouseover', 'mouseout', 'click', 'wheel', 'keydown', 'blur'])
+    'mousedown', 'mouseup', 'mouseover', 'mouseout', 'click', 'wheel', 'keydown', 'blur', 'focus'])
     addEventListener(type, event => {
       // An element loses the focus by what the tests do, and the window by what the person does.
-      if (event.isTrusted && (type !== 'blur' || event.target === window)) event.stopImmediatePropagation()
+      if (event.isTrusted && (!['blur', 'focus'].includes(type) || event.target === window)) event.stopImmediatePropagation()
     }, { capture: true, signal: listening.signal })
   const tests = part
     ? parts[part]
-    : { ...parts.queue, ...parts.controls, ...parts.player, ...parts.change, ...parts.editor, ...parts.chat }
+    : { ...parts.queue, ...parts.controls, ...parts.player, ...parts.change, ...parts.editor, ...parts.setup, ...parts.chat }
   for (const [name, test] of Object.entries(tests)) {
     started(name)
     try {

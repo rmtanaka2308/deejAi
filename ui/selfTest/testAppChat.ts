@@ -12,6 +12,12 @@ async function press(name: string) {
   named(name)!.click()
 }
 
+async function pressInWindow(name: string) {
+  const found = () => [...document.querySelectorAll<HTMLElement>('[role="dialog"] button')].find(button => button.innerText.includes(name))
+  await until(found, `The window of the app has no button “${name}”`)
+  found()!.click()
+}
+
 async function ask(text: string) {
   const field = () => chat()?.querySelector('textarea')
   await until(field, 'The chat of the app has no field')
@@ -41,7 +47,10 @@ export async function testAppChat() {
   await nativeTransport.send(JSON.stringify({ op: 'chat', action: { kind: 'setLayout', layout } }))
   await keepsLayout('at once')
   await press('Assistente IA')
-  await press('Usar Claude Code')
+  await press('Conectar')
+  // Both agents are ready and none was chosen, so the window asks which one, and then only the talk is left.
+  await pressInWindow('Claude Code')
+  await pressInWindow('Conversar com o Claude Code')
   await says('Claude Code')
   await ask('Oi')
   // It comes in two pieces, and then the request ends.

@@ -1,7 +1,7 @@
-import { CircleCheck, CircleX, LoaderCircle } from 'lucide-react'
+import { KeyRound, LoaderCircle } from 'lucide-react'
 import type { Ref } from 'react'
 import type { ChatAct, ChatState } from '../chat/state'
-import { agentNames, problemText } from '../chat/texts'
+import { agentNames } from '../chat/texts'
 import type { ChatAgentKind } from '../contract.generated'
 import { Button } from './Button'
 import { ChatLine, spinning } from './ChatTurn'
@@ -10,22 +10,11 @@ import './theme.css'
 
 type Props = { chat: ChatState, act: ChatAct }
 
-/** What is missing before the first request: an agent, or its account. */
-export function ChatSetup({ chat: { agents, agent: chosen, blocked }, act }: Props) {
-  return <div data-slot="chat-setup" className="flex flex-col items-start gap-2 rounded-sm border border-cli-border bg-cli-surface px-3 py-2">
-    {!chosen && <p className="text-sm font-semibold text-cli-accent">{blocked}</p>}
-    <ul className="flex list-none flex-col gap-2 self-stretch">{agents.map(({ agent, ready, problem }) =>
-      <li key={agent} className="flex flex-wrap items-center gap-2">
-        <div className="min-w-[20ch] flex-1">
-          {ready ? <ChatLine icon={CircleCheck} look="text-success">{agentNames[agent] + ' conectado'}</ChatLine>
-            : problem ? <ChatLine icon={CircleX} look="text-destructive">{problemText(problem)}</ChatLine>
-            : <ChatLine icon={LoaderCircle} look={spinning}>{`Verificando o ${agentNames[agent]}…`}</ChatLine>}
-        </div>
-        {agent !== chosen && <Button variant={ready ? 'cli' : 'cliOutline'}
-          onClick={() => act({ kind: 'chooseAgent', agent })}>Usar {agentNames[agent]}</Button>}
-      </li>)}</ul>
-    {agents.some(({ problem }) => problem?.actions.includes('checkAgents')) &&
-      <Button variant="cliOutline" onClick={() => act({ kind: 'checkAgents' })}>Verificar de novo</Button>}
+/** What is in the place of the first words of a conversation while there is no AI to talk to. */
+export function ChatInvitation({ verifying, onConnect }: { verifying: boolean, onConnect: () => void }) {
+  return <div data-slot="chat-setup" className="m-auto flex flex-wrap items-center justify-center gap-3 text-cli-muted">
+    {verifying ? <ChatLine icon={LoaderCircle} look={spinning}>Verificando…</ChatLine> : <>Conecte uma IA para conversar.
+      <Button variant="cliOutline" onClick={onConnect}><KeyRound />Conectar</Button></>}
   </div>
 }
 

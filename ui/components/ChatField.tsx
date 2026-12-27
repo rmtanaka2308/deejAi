@@ -11,10 +11,10 @@ import './theme.css'
 
 /**
  * Where the person writes. `options` is what can be mentioned now. `onBlocked` hears why nothing was sent, when the
- * person tries it anyway.
+ * person tries it anyway. `onNotReady` is there while no AI can answer, and then takes the place of sending.
  */
-export function ChatField({ chat, options, act, onBlocked }: {
-  chat: ChatState, options: Option[], act: ChatAct, onBlocked: (reason: string) => void
+export function ChatField({ chat, options, act, onBlocked, onNotReady }: {
+  chat: ChatState, options: Option[], act: ChatAct, onBlocked: (reason: string) => void, onNotReady?: () => void
 }) {
   const [draft, setDraft] = useState(nothing)
   const [cursor, setCursor] = useState(0)
@@ -26,7 +26,8 @@ export function ChatField({ chat, options, act, onBlocked }: {
   const reason = useId(), list = useId()
   const last = chat.turns.at(-1)
   const gone = draft.mentions.filter(({ piece }) => !isThere(piece, options))
-  const blocked = chat.blocked ?? (gone.length ? 'O pedido cita algo indisponível. Tire do texto para enviar.' : undefined)
+  // What is missing has a way out, and the button leads to it.
+  const blocked = onNotReady ? undefined : chat.blocked ?? (gone.length ? 'O pedido cita algo indisponível. Tire do texto para enviar.' : undefined)
 
   const looking = searched(draft, cursor)
   const found = looking && looking.at !== closed ? search(options, looking.words) : undefined
@@ -49,6 +50,7 @@ export function ChatField({ chat, options, act, onBlocked }: {
   }
   async function send() {
     if (!draft.text.trim() || sending.current) return
+    if (onNotReady) return onNotReady()
     if (blocked) return onBlocked(blocked)
     sending.current = true
     setSubmitting(true)

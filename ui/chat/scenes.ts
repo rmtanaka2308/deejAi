@@ -41,16 +41,29 @@ export const chatScenes = {
       agents: [{ ...claude, ready: false }, codex],
     },
   },
+  install: {
+    title: 'Chat · nenhuma IA instalada',
+    chat: {
+      ...ready, system: 'windows', agent: undefined, blocked: 'Escolha um agente para conversar.',
+      agents: [
+        { agent: 'claude', ready: false, problem: {
+          code: 'agent_not_installed', text: 'O Claude Code não está instalado neste computador.', actions: ['checkAgents'],
+          hint: 'Instale e verifique de novo.' } },
+        { agent: 'codex', ready: false, problem: {
+          code: 'agent_not_released', text: 'O Codex ainda não pode ser usado no deejAi.', actions: ['checkAgents'] } },
+      ],
+    },
+  },
   missing: {
     title: 'Chat · nenhum agente pronto',
     chat: {
       ...ready, agent: 'codex', blocked: 'Conecte o Codex para conversar.',
       agents: [
         { agent: 'claude', ready: false, problem: {
-          text: 'O Claude Code não está instalado.', actions: ['checkAgents'],
+          code: 'agent_not_installed', text: 'O Claude Code não está instalado.', actions: ['checkAgents'],
           hint: 'Instale pelo site claude.com/claude-code e verifique de novo.' } },
         { agent: 'codex', ready: false, problem: {
-          text: 'Você não está conectado à sua conta do Codex.', actions: ['checkAgents'],
+          code: 'not_logged_in', text: 'Você não está conectado à sua conta do Codex.', actions: ['checkAgents'],
           hint: 'Abra o Terminal do computador, digite "codex login", aperte Enter e siga a página que abrir no navegador.' } },
       ],
     },

@@ -57,8 +57,8 @@ function Titled({ id, title, children }: { id: string, title: string, children: 
  * A request, the answer and what can be done about it. `last`: only the last request can still be sent again. `day` draws
  * the texts again when another day starts, because they say today and tomorrow.
  */
-export const ChatTurn = memo(function ChatTurn({ turn, last, act, onSwitch }: {
-  turn: Turn, last: boolean, day: string, act: ChatAct, onSwitch: () => void
+export const ChatTurn = memo(function ChatTurn({ turn, last, act, onSwitch, onEnter }: {
+  turn: Turn, last: boolean, day: string, act: ChatAct, onSwitch: () => void, onEnter: () => void
 }) {
   const { id: turnId, request, state, answer, changes, heard, proposalId, undoBlocked, problem, retrying, timeLeft } = turn
   const id = useId()
@@ -97,6 +97,7 @@ export const ChatTurn = memo(function ChatTurn({ turn, last, act, onSwitch }: {
       </>}
       {state === 'done' && changes.length > 0 && <IconButton icon={Undo2} name="Desfazer pedido" variant="cliOutline" blocked={undoBlocked}
         onClick={() => act({ kind: 'undo', turnId })} />}
+      {last && problem?.code === 'not_logged_in' && <Button variant="cli" onClick={onEnter}>Entrar</Button>}
       {last && actions.map(action => <Button key={action} variant={action === 'applyRest' ? 'cli' : 'cliOutline'}
         aria-describedby={started && (action === 'applyRest' || action === 'sendAgain') ? id + action : undefined} onClick={() => {
         const operation = solve[action]
