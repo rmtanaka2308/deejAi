@@ -168,8 +168,10 @@ struct Session
     // The app also chooses the order of the queue. Each calculation ends after any time, and by then the queue may be
     // another one.
     const bool ordersQueue;
+    const std::optional<std::size_t> mixedAhead;
     std::vector<std::function<void()>> calculations;
     int arranged = 0;
+    mutable int unmountedRead = 0;
 
     // Without a model there is no real analysis, so only the length of the file is right in both.
     Tune compose(std::int64_t seconds)
@@ -244,8 +246,9 @@ struct Session
     }
 
     // The order needs the analyses, so it only comes with the changes on the beat.
-    explicit Session(unsigned seed, bool rhythmic = false, bool automaticOrder = false)
-        : random(seed), onBeat(rhythmic), ordersQueue(automaticOrder)
+    explicit Session(unsigned seed, bool rhythmic = false, bool automaticOrder = false,
+                     std::optional<std::size_t> ahead = std::nullopt)
+        : random(seed), onBeat(rhythmic), ordersQueue(automaticOrder), mixedAhead(ahead)
     {
         if (ordersQueue)
             analyses.stateOf = [this](const Id &id) {
@@ -306,7 +309,7 @@ struct Session
         };
         jobs = std::make_unique<JobManager>(bus, std::move(options));
         room = std::make_unique<room::Room>(
-            bus, *jobs, clock, analyses, [] {}, std::function<void()>{}, rhythm(), ordering());
+            bus, *jobs, clock, analyses, [] {}, std::function<void()>{}, rhythm(), ordering(), mixedAhead);
     }
     void readAll(int count, const std::string &seconds)
     {
@@ -861,8 +864,13 @@ struct Session
                     }));
         for (const auto &queued : state.queue)
         {
+            const auto entry = std::ranges::find(project.queue, queued.song.id, &QueueEntry::id);
+            REQUIRE(entry != project.queue.end());
             const auto place = std::ranges::find(songs, queued.song.id, &decltype(songs)::value_type::second);
-            REQUIRE(queued.ready == (place != songs.end()));
+            const bool isRead = entry->mediaId.has_value();
+            REQUIRE(queued.ready == (mixedAhead ? isRead : place != songs.end()));
+            if (isRead && place == songs.end())
+                ++unmountedRead;
             seen.push_back(queued.song.id);
         }
         REQUIRE(seen == shown);
@@ -1014,7 +1022,7 @@ struct Session
         REQUIRE(bus.revision() == revision);
         if (!skipped.empty())
             return;
-        room::Room other(bus, *jobs, clock, analyses, [] {}, std::function<void()>{}, rhythm(), ordering());
+        room::Room other(bus, *jobs, clock, analyses, [] {}, std::function<void()>{}, rhythm(), ordering(), mixedAhead);
         JobStatus done;
         done.kind = JobKind::AnalyzeMedia;
         done.state = JobState::Done;
@@ -1189,6 +1197,34 @@ TEST_CASE("The same with the app choosing the order of the queue", "[randomOrder
     REQUIRE(undone > 5);
     REQUIRE(arranged > 5);
     REQUIRE(entered > 0);
+}
+
+TEST_CASE("The same with only 3 songs ahead kept in the mix", "[randomWindow]")
+{
+    int undone = 0, cuts = 0, unmountedRead = 0;
+    const auto first = juce::SystemStats::getEnvironmentVariable("DEEJAI_ROOM_SEED", "1").getIntValue();
+    for (auto seed = unsigned(first); seed < unsigned(first) + 8; ++seed)
+    {
+        INFO("seed " << seed);
+        Session session(seed, false, false, 3);
+        session.run(60);
+        undone += session.undone;
+        cuts += session.cuts;
+        unmountedRead += session.unmountedRead;
+    }
+    for (auto seed = unsigned(first); seed < unsigned(first) + 3; ++seed)
+    {
+        INFO("seed " << seed << " (beat + order)");
+        Session session(seed, true, true, 3);
+        session.run(40);
+        undone += session.undone;
+        cuts += session.cuts;
+        unmountedRead += session.unmountedRead;
+    }
+    INFO(undone << " " << cuts << " " << unmountedRead);
+    REQUIRE(undone > 10);
+    REQUIRE(cuts > 0);
+    REQUIRE(unmountedRead > 0);
 }
 
 TEST_CASE("The beat of a whole queue is written at once, after the next change", "[rhythm]")

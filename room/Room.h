@@ -78,10 +78,11 @@ class Room final : public Control
   public:
     // `changed` says that state() is different, and `progressed` that only readingProgress() is. Only update() calls
     // them, one at most each time, never the call that caused the change. Without `rhythm` every song plays at its own
-    // speed and the changes last 3 s. Without `ordering` the songs stay in the order in which they arrived.
+    // speed and the changes last 3 s. Without `ordering` the songs stay in the order in which they arrived. With
+    // `mixedAhead`, only that many read songs after the current one are kept in the mix.
     Room(CommandBus &bus, JobManager &jobs, Transport &transport, const SongAnalyses &analyses,
          std::function<void()> changed, std::function<void()> progressed = {}, Rhythm rhythm = {},
-         Ordering ordering = {});
+         Ordering ordering = {}, std::optional<std::size_t> mixedAhead = std::nullopt);
     ~Room() override;
     Room(const Room &) = delete;
     Room &operator=(const Room &) = delete;

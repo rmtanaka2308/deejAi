@@ -117,6 +117,7 @@ struct Desk
     std::atomic<bool> holdFiles = false;
 
     const bool ordersQueue;
+    const std::optional<std::size_t> mixedAhead;
     // The orders that the app is still choosing. While `holdOrder`, none ends.
     std::vector<std::function<void()>> calculations;
     bool holdOrder = false;
@@ -146,15 +147,15 @@ struct Desk
     std::unique_ptr<JobManager> jobs;
     std::unique_ptr<room::Room> room;
 
-    explicit Desk(bool automaticOrder = false)
-        : own(std::make_unique<CommandBus>()), bus(*own), ordersQueue(automaticOrder),
+    explicit Desk(bool automaticOrder = false, std::optional<std::size_t> ahead = std::nullopt)
+        : own(std::make_unique<CommandBus>()), bus(*own), ordersQueue(automaticOrder), mixedAhead(ahead),
           jobs(std::make_unique<JobManager>(bus, readingFiles()))
     {
         openRoom();
     }
     // On a project that was opened.
-    Desk(CommandBus &opened, std::map<std::string, Tune> known)
-        : bus(opened), ordersQueue(false), jobs(std::make_unique<JobManager>(bus, readingFiles()))
+    Desk(CommandBus &opened, std::map<std::string, Tune> known, std::optional<std::size_t> ahead = std::nullopt)
+        : bus(opened), ordersQueue(false), mixedAhead(ahead), jobs(std::make_unique<JobManager>(bus, readingFiles()))
     {
         tunes = std::move(known);
         for (const auto &media : bus.snapshot().media)
@@ -177,7 +178,7 @@ struct Desk
                              return tune.known ? tune.analysis : nullptr;
                          },
                          [this](const Id &, double) { return filesArrive; }},
-            std::move(ordering));
+            std::move(ordering), mixedAhead);
     }
 
     // Each file is only its name, and what is in it is already in `tunes`.
@@ -211,15 +212,16 @@ struct Desk
     }
     // One step of the person, as each file that they add is.
     void add(const std::string &name, double bpm, int beats = 96, Beat beat = Beat::Steady, bool known = true,
-             std::int64_t tail = 2 * rate / 5)
+             std::int64_t tail = 2 * rate / 5, const std::string &artist = {})
     {
         tunes[name] = {bpm, analysisOf(name, bpm, beats, beat, tail), known};
         const auto media = generateId(), entry = generateId();
         names[media] = name;
-        REQUIRE(bus.executeGroup("Add",
-                                 {ImportMediaCommand{
-                                      media, "media/" + name + ".wav", {}, tunes[name].analysis->durationSamples, name},
-                                  AddToQueueCommand{entry, name + ".wav"}, LinkQueueEntryCommand{entry, media}})
+        REQUIRE(bus.executeGroup(
+                       "Add",
+                       {ImportMediaCommand{
+                            media, "media/" + name + ".wav", {}, tunes[name].analysis->durationSamples, name, artist},
+                        AddToQueueCommand{entry, name + ".wav"}, LinkQueueEntryCommand{entry, media}})
                     .ok);
         turns();
     }

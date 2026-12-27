@@ -173,6 +173,7 @@ struct Room::Impl
     Transport &transport;
     const SongAnalyses &analyses;
     const std::function<void()> changed, progressed;
+    const std::optional<std::size_t> mixedAhead;
 
     // By entry of the queue.
     std::map<Id, Memory> memory;
@@ -263,9 +264,10 @@ struct Room::Impl
     std::optional<std::string> undoBlocked, redoBlocked;
 
     Impl(CommandBus &b, JobManager &j, Transport &t, const SongAnalyses &a, std::function<void()> c,
-         std::function<void()> p, Rhythm r, Ordering o)
+         std::function<void()> p, Rhythm r, Ordering o, std::optional<std::size_t> limit)
         : bus(b), jobs(j), transport(t), analyses(a), changed(std::move(c)), progressed(std::move(p)),
-          ordering(std::move(o)), draws(ordering.randomSeed.value_or(std::random_device{}())), changes(std::move(r))
+          mixedAhead(limit), ordering(std::move(o)), draws(ordering.randomSeed.value_or(std::random_device{}())),
+          changes(std::move(r))
     {
         // A mix that is opened keeps its order.
         for (const auto &entry : project().queue)
@@ -2274,9 +2276,10 @@ struct Room::Impl
 };
 
 Room::Room(CommandBus &bus, JobManager &jobs, Transport &transport, const SongAnalyses &analyses,
-           std::function<void()> changed, std::function<void()> progressed, Rhythm rhythm, Ordering ordering)
+           std::function<void()> changed, std::function<void()> progressed, Rhythm rhythm, Ordering ordering,
+           std::optional<std::size_t> mixedAhead)
     : impl_(std::make_unique<Impl>(bus, jobs, transport, analyses, std::move(changed), std::move(progressed),
-                                   std::move(rhythm), std::move(ordering)))
+                                   std::move(rhythm), std::move(ordering), mixedAhead))
 {
 }
 Room::~Room() = default;
