@@ -73,6 +73,11 @@ class Mashups
     // Closes the choice, or stops the work. An answer means that it ended now. Otherwise jobChanged() tells it, because
     // the new song may already be on its way to the queue.
     std::optional<End> cancel();
+    // Includes the import, until the job adds the song to the queue or fails.
+    bool isMaking() const
+    {
+        return making_.has_value();
+    }
     // Between cancel() and that end.
     bool isStopping() const
     {
