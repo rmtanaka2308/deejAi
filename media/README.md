@@ -157,7 +157,7 @@ Separa uma música do projeto em voz, bateria, baixo e outros (RF-21). O separad
 
 **Modelo.** `StemModel` guarda o aceite do aviso de uso pessoal e baixa os pesos, uma vez por computador. Quem baixa é o Node que vai com o app, com `download.mjs`, porque o JUCE não tem HTTPS no Linux. O build põe esse script em `separator/`, na pasta do app. Ele exige HTTPS com certificado válido e não segue desvio para outro endereço. Só os testes usam `http`, e só em 127.0.0.1.
 
-- O arquivo chega com nome provisório e só vira o modelo depois de conferidos o tamanho e o SHA-256. Cancelar, falhar ou fechar o app apaga o provisório, e o que sobrar de uma queda sai no próximo download.
+- O arquivo chega com nome provisório e só vira o modelo depois de conferidos o tamanho e o SHA-256. Cancelar, falhar ou fechar o app apaga o provisório, e o que sobrar de uma queda sai no próximo download. O app não espera o disco confirmar a gravação, porque um disco ocupado seguraria quem cancela ou fecha o app. Se faltar luz e o arquivo se estragar, a conferência antes da separação percebe.
 - O download é `lengthy`, como as separações, então no mesmo app os dois se revezam. Com dois apps abertos, os dois podem baixar, e os dois terminam com o modelo certo.
 - `status()` só olha o tamanho do arquivo, porque responde na hora à página.
 

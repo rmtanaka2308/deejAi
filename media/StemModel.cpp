@@ -91,7 +91,9 @@ JobOutcome download(JobContext &context, const StemModel::Options &options, cons
     if (isModel(target, source, poll))
         return JobSuccess{DownloadStemModelResult{}, {}, {}};
 
-    detail::AtomicTempFile file;
+    // A busy disk may take seconds to confirm a file, and whoever cancels or closes the app would wait for it. If the
+    // power goes out before that, the separator notices the damage and the model is offered again.
+    detail::AtomicTempFile file(detail::Durability::Rebuildable);
     std::string message;
     if (!file.createForTarget(target, options.failWriteAfterBytes, message))
         return diskFull();
