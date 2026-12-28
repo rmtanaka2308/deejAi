@@ -389,7 +389,7 @@ TEST_CASE("An imported song is analyzed by itself and the contract tells its bea
 
     const auto part = session.ok(readAnalysis(media, 4 * rate, 8 * rate))["analysis"]["detail"];
     REQUIRE(part["beats"].array().size() == 8);
-    // The analysis marks beats in steps of 20 ms.
+    // These are the right beats. How close the marks are to them is up to the test media.beatPosition.
     for (int i = 0; i < 8; ++i)
         CHECK(std::abs(part["beats"].array()[i].number() / rate - (4.25 + i * 0.5)) < 0.03);
     REQUIRE(part["downbeats"].array().size() == 2);

@@ -25,6 +25,39 @@ Biblioteca C++20 isolada (alvo `deejai_media`) que abre qualquer áudio ou víde
     - `WriteFailed`: falha ao criar, gravar, sincronizar ou publicar o arquivo de saída (inclusive pasta pai ausente ou disco cheio).
     - `InternalError`: falha interna de alocação ou invariante inesperado.
 
+## Batidas no lugar do som (`BeatAttacks.h`)
+
+O modelo marca as batidas em passos de 20 ms. Quando a batida dura um número inteiro de passos, como a 100, 120, 125 ou 150 BPM, todas as marcas erram para o mesmo lado, e nenhuma média corrige. Por isso, `analyzeBeats` leva cada marca para onde o som da batida começa:
+
+1. **Achar o ataque.** Até 40 ms antes ou depois da marca, procura o ponto em que o som mais cresce. Mede de dois jeitos: pelo volume e pelas mudanças bruscas da onda, que mostram o estalo do bumbo por baixo de uma nota grave.
+2. **Conferir com as vizinhas.** Olha até 17 marcas por vez. Para reconhecer uma batida regular, exige que pelo menos 8 marcas e 65% do trecho tenham um ataque a até 4 ms dela. A conta usa medianas para que alguns ataques errados não puxem a batida.
+3. **Distinguir o chimbal do bumbo.** Se só as mudanças bruscas da onda indicarem uma batida regular, soma o crescimento da potência do som em volta dos ataques. Compara os 20 ms anteriores e posteriores a cada ponto. Se o crescimento mais que dobra de 7 a 40 ms depois, descarta essa indicação. Um chimbal fraco sobre um grave contínuo pode dar um estalo antes do bumbo.
+4. **Mover e repetir.** A marca vai para o ataque dela ou para a batida regular quando outro som esconde o golpe. As marcas que já andaram ajudam as vizinhas. Assim, um trecho em que o modelo erra por vários segundos se acerta das pontas para o meio.
+5. **Conferir o atraso das marcas restantes.** Um baterista pode variar o tempo e o modelo ainda assim marcar cada golpe com o mesmo atraso. A análise compara os ataques com as marcas originais. Quando 65% do trecho tem ataques nítidos a até um passo de 20 ms da diferença mediana, procura o golpe individual perto dessa posição. Se só der para confirmar um deslocamento comum maior que um passo, aplica esse deslocamento quando as duas medidas do som o sustentam. Até uma caixa que toca em batidas alternadas pode ajudar, se a diferença se repetir em pelo menos 8 marcas com precisão de 1 ms. Esses ajustes não alimentam a busca de uma batida regular.
+
+Uma marca corrigida fica 1 ms antes do ponto encontrado, para que o corte preserve o golpe. Na dúvida, ou se a correção exigisse mais de 80 ms, fica onde o modelo a pôs.
+
+O BPM da música sai de uma reta pelas batidas quando metade delas ou mais fica a até 5 ms dessa reta. Sem isso, é a média dos intervalos entre as batidas.
+
+Erro das marcas a 100, 120, 125 e 150 BPM, com o modelo de verdade e música gerada por código, sem contar o 1 ms de antecedência:
+
+| Som | Antes: média e pior | Depois: média e pior |
+| --- | --- | --- |
+| Bumbo seco | 10,2 e 30,5 ms | 0,2 e 0,7 ms |
+| Bumbo que leva 20 ms para subir | 13,4 e 29,5 ms | 3,6 e 6,6 ms |
+| Batida fraca com melodia por cima | 8,4 e 30,5 ms | 0,0 e 0,7 ms |
+
+Em uma música de 4 minutos, isso leva de 45 a 100 ms, e a análise inteira, cerca de 15 s. O tempo cresce no ritmo da duração, mesmo quando o modelo erra um trecho longo.
+
+Limites:
+
+- **Ataque lento:** a marca fica alguns milissegundos depois do começo, onde o som já se destaca do resto.
+- **Dois sons de mesma força a até 30 ms um do outro**, como uma palma dupla: não dá para saber qual é a batida, e todas as marcas podem ir para o primeiro. Se ele for bem mais fraco, vale o segundo.
+- **Grave forte e chimbal adiantado.** Se o grave encobrir o ataque, parte das marcas pode ficar atrasada. Ao emendar com uma faixa corrigida, o desencontro pode aumentar mesmo que a transição seja aceita.
+- **Baterista que varia muito ou bumbo lento:** a média melhora, mas algumas marcas podem ficar mais longe do golpe do que o modelo as pôs.
+- **Marcas a mais:** as que o modelo põe entre duas batidas continuam lá. Com muitas delas, o BPM também pode errar.
+- As constantes no começo de `BeatAttacks.cpp` só foram ajustadas com áudio gerado por código.
+
 ## Confiança da batida e blocos (`BeatGrid.h`)
 
 `buildBeatGrid` recebe o que `analyzeBeats` e `analyzeKeyEnergy` acharam e responde a duas perguntas: dá para contar com a batida desta música, e onde começam os grupos de 8, 16 e 32 batidas usados para emendar duas músicas. É só uma conta, sem modelo nem arquivo.
@@ -91,6 +124,8 @@ A conta é a da norma [ITU-R BS.1770-4](https://www.itu.int/rec/R-REC-BS.1770-4-
 - os valores forem possíveis: batidas em ordem e dentro da música, andamento compatível com elas, uma janela de energia a cada 500 ms, volume e pico dentro do que a medida pode dar, e grade igual à que `buildBeatGrid` calcula agora.
 
 Qualquer outro arquivo é ignorado, a análise é refeita e ele é substituído. Se não der para gravar, a análise vale e `cached` é `false`.
+
+A última marca pode estar depois do último passo de 20 ms se a correção encontrar um golpe até a última amostra. O cache também aceita o último passo do modelo quando a reamostragem arredonda a duração para cima.
 
 **Gravação.** O arquivo é escrito com nome temporário e troca de lugar com o antigo de uma vez (`AtomicTempFile::publishReplacing`), então ninguém lê um arquivo pela metade, nem de outro processo. Cancelar ou falhar apaga o temporário. O cancelamento é conferido pela última vez logo antes da troca.
 
@@ -183,7 +218,7 @@ Separa uma música do projeto em voz, bateria, baixo e outros (RF-21). O separad
 - **Título:** “Voz de X com a base de Y”, em UTF-8, depois do áudio (`LIST/INFO`). O importador o lê. Outros programas podem mostrar os acentos errados.
 - **Trecho sem voz ou sem base:** falha com `SilentVoice` ou `SilentBacking`. Só conta como silêncio o que não passa de −70 LUFS, então um resto de instrumento na voz separada ainda conta como voz.
 - **Disco:** a voz das duas músicas vira WAV em uma pasta temporária ao lado da saída, cerca de 92 MB por música de 4 minutos em estéreo. A pasta some no fim, no cancelamento e no erro, mas não se o app cair no meio (ver **Trabalho**).
-- **Limite das batidas:** a voz segue a base a menos de 1 ms a partir dos cortes pedidos. As marcas da análise andam de 20 em 20 ms, e `suggestMashups` corta nelas. Em música real, as duas ainda podem ficar até 20 ms fora uma da outra.
+- **Limite das batidas:** a voz segue a base a menos de 1 ms a partir dos cortes pedidos. Se os cortes caem na batida depende da análise ([Batidas no lugar do som](#batidas-no-lugar-do-som-beatattacksh)).
 
 **Trabalho.** `prepareMashupJob` monta o WAV em `cache/mashup/`, dentro do projeto, e o importa como qualquer música, tudo no mesmo trabalho do `JobManager`. Assim, o que chega à fila é um arquivo comum em `media/`, que não depende mais das duas músicas.
 
