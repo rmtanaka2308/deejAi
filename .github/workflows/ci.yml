@@ -476,7 +476,9 @@ jobs:
       - format
       - windows
       - linux
-    if: always()
+    # `!cancelled()` still runs after a failed or skipped job, so real failures block. A cancelled run does not run
+    # this job, and GitHub marks it cancelled instead of skipped: a skipped job would count as a pass.
+    if: ${{ !cancelled() }}
     steps:
       - name: Check job results
         shell: bash
