@@ -12,6 +12,7 @@ MeuProjeto/
   cache/analise/      análises das músicas (vão junto em "Salvar como")
   cache/espectro/     barras do visualizador (vão junto em "Salvar como")
   cache/velocidade/   músicas preparadas em outra velocidade (não copiadas em "Salvar como")
+  cache/mashup/       mashup sendo montado (não copiado em "Salvar como" e apagado quando o projeto abre)
   backups/            autosaves com data UTC (não copiados em "Salvar como")
 ```
 

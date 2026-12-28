@@ -1,0 +1,26 @@
+#pragma once
+
+#include "JobManager.h"
+#include "Mashup.h"
+
+#include <filesystem>
+#include <functional>
+
+namespace deejai::media
+{
+// Of an error that the person can do nothing about.
+inline constexpr auto kMashupFailed = "Algo deu errado ao montar o mashup. Tente de novo.";
+
+// The job that makes a mashup and brings it into the project like any imported song (ADR 0016): an ImportMediaCommand
+// with its ImportResult. `mashup` comes without an output and without callbacks, because the sound is first made in a
+// folder of the project cache. The job deletes it on every way out.
+//
+// An error with InvalidTarget says that these two songs would always end the same way. The messages are for the person,
+// but not the one of an InternalError, which may come from inside the app.
+JobManager::Preparation prepareMashupJob(MashupOptions mashup,
+                                         std::function<MashupResult(const MashupOptions &)> render,
+                                         const CommandBus &bus, const std::filesystem::path &projectDirectory);
+
+// Deletes what these jobs left when the app died. For when the project opens, before any of them starts.
+void removeUnfinishedMashups(const std::filesystem::path &projectDirectory);
+} // namespace deejai::media

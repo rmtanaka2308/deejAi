@@ -18,6 +18,11 @@ namespace deejai::media
 // since the project opened, and only goes back to it with the first separation after the project opens again.
 inline constexpr std::uint64_t kStemCacheLimit = 5'000'000'000;
 
+// What the job says when the computer has too little memory. No ErrorCode stands for that, so it is an InternalError,
+// and the message is what tells it from the errors that the person can do nothing about.
+inline constexpr auto kNoMemoryToSeparate =
+    "Faltou memória para separar a voz e os instrumentos. Feche outros programas e tente de novo.";
+
 // Separates the songs of one open project when someone asks (RF-21), one at a time and in the background, and holds
 // the files of those that are ready while the project is open.
 //
