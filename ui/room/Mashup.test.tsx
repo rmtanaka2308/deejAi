@@ -57,7 +57,7 @@ it('says when no two songs fit, and still lets the person try any two', () => {
 
 it('tells in one place how the work goes, and can stop it', () => {
   for (const [before, state, step, wait, percent] of [
-    [scenes.mashup.state, scenes.separating.state, 'Separando as músicas', ' · Cerca de 2 min por música.', 42],
+    [scenes.mashup.state, scenes.separating.state, 'Separando as músicas', ' · Menos de 1 min por música.', 42],
     [scenes.separating.state, scenes.building.state, 'Montando o mashup', '', 93],
   ] as const) {
     expect(announcement(before, state)).toBe(step + '.')

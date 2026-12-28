@@ -11,11 +11,16 @@
 
 namespace deejai::media
 {
+// What to separate of a song whose voice is heard in this part: a little more on each side, so that the edges of the
+// voice sound like its middle at another speed. It may pass the ends of the song. Of the base, only the part itself.
+SampleRange withVoiceMargin(const SampleRange &heard, int sampleRate);
+
 // The part of a song that is heard, in samples of its WAV. Starts on the first beat of a bar, and the end is exclusive.
 struct MashupPart
 {
     std::int64_t startSample = 0, endSample = 0;
-    // The stems of the whole song. Holding them keeps the cache from deleting the files meanwhile.
+    // They have at least what the part needs. See withVoiceMargin(). With those of the whole song, only the rounding of
+    // the stems to 16 bits may change. Holding them keeps the cache from deleting the files meanwhile.
     std::shared_ptr<const CachedStems> stems;
     // Name of the song in UTF-8, only for the title.
     std::string songTitle;
@@ -70,7 +75,8 @@ enum class MashupStatus
 
 enum class MashupErrorCode
 {
-    // An empty path or title, a part outside its song, a speed or pitch out of range, or parts of different lengths.
+    // An empty path or title, a part outside its song or its stems, a speed or pitch out of range, or parts of
+    // different lengths.
     InvalidArgument,
     SourceUnreadable,
     // The songs have different sample rates, or the backing stems do not match the backing song.

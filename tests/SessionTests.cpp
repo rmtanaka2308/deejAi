@@ -402,7 +402,7 @@ struct Session
         room = std::make_unique<room::Room>(
             bus(), *jobs, *playback, *analyses, [this] { roomChanged = true; }, std::function<void()>{},
             std::move(rhythm), room::Ordering{}, std::nullopt,
-            room::MashupTools{[this](const Id &media) { return stems->find(media); }, project->files(),
+            room::MashupTools{[this](const StemJob &wanted) { return stems->find(wanted); }, project->files(),
                               [this](const media::MashupOptions &options) { return build(options); }});
         services.room = room.get();
         services.reviewHistory = [this](const auto &current, const auto &proposed) {

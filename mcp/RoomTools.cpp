@@ -454,7 +454,7 @@ struct RoomTools::Impl
     {
         std::erase_if(actions, [&](const Action &action) { return action.mashup == mashup; });
     }
-    // All is checked now, but the work waits like the rest, because it takes minutes and the person may still say no.
+    // All is checked now, but the work waits like the rest, because it takes long and the person may still say no.
     ToolResult makeMashup(const Draft &draft, const Id &voice, const Id &base)
     {
         if (const auto *why = whyNoModel())
@@ -695,11 +695,11 @@ std::vector<Tool> RoomTools::tools()
         "make_mashup",
         "Makes a new song with the voice of one song of the queue over the base of another, out of a passage of 20 to "
         "30 s of each. Only when the person asks for one, never on your own nor because they asked which songs fit: it "
-        "keeps their computer busy for minutes. Answers at once with the `reason` why the two fit, or with why they do "
-        "not, to tell the person. It starts when the request ends and goes on after it, so never wait for it: `mashup` "
-        "of `get_queue` says how it goes. The new song enters at the end of the queue, as an undo step of its own. One "
-        "at a time. Until the request ends, call it again to change the songs, or `cancel_mashup` to give up; `undo` "
-        "does not take it back.",
+        "may keep their computer busy for two minutes. Answers at once with the `reason` why the two fit, or with why "
+        "they do not, to tell the person. It starts when the request ends and goes on after it, so never wait for it: "
+        "`mashup` of `get_queue` says how it goes. The new song enters at the end of the queue, as an undo step of its "
+        "own. One at a time. Until the request ends, call it again to change the songs, or `cancel_mashup` to give up; "
+        "`undo` does not take it back.",
         inputOf("RoomMakeMashup"), [impl](Draft &draft, const Json &arguments) {
             return impl->makeMashup(draft, idIn(arguments, "voiceId"), idIn(arguments, "baseId"));
         }));

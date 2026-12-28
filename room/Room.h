@@ -52,9 +52,9 @@ struct Ordering
 // manager to separate the songs.
 struct MashupTools
 {
-    // The voice and the instruments of a song, from memory and on the message thread. Nothing until it is separated.
-    // Without this function the Sala makes no mashups.
-    std::function<std::shared_ptr<const media::CachedStems>(const Id &mediaId)> stems;
+    // The voice and the instruments of what was asked for, or of more of the same song, from memory and on the message
+    // thread. Nothing until that is separated. Without this function the Sala makes no mashups.
+    std::function<std::shared_ptr<const media::CachedStems>(const StemJob &wanted)> stems;
     // The project that is open. The work is done in a folder of its cache, and what a crash leaves there is deleted
     // when the project opens again.
     ProjectFolder files;

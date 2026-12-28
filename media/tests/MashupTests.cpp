@@ -30,6 +30,7 @@
 
 namespace
 {
+using deejai::SampleRange;
 using namespace deejai::media;
 using namespace deejai::media::test;
 namespace fs = std::filesystem;
@@ -56,17 +57,22 @@ double beats(double sinceFirst, double bpm, double hz)
     return 0.3 * std::min(1.0, t / 0.0005) * std::exp(-std::max(0.0, t - 0.0005) / 0.0025) * std::sin(tau * hz * t);
 }
 
-// Interleaved, with the voice equal on both sides and the base opposite. One second at a time, because the memory test
-// cannot hold a whole song.
-void render(const Sound &voice, const Sound &base, double seconds, int channels,
-            const std::function<void(const std::vector<float> &)> &write)
+SampleRange wholeSong(double seconds)
 {
     const std::int64_t frames = std::llround(seconds * rate);
+    return {0, frames};
+}
+
+// Interleaved, with the voice equal on both sides and the base opposite. One second at a time, because the memory test
+// cannot hold a whole song.
+void render(const Sound &voice, const Sound &base, const SampleRange &part, int channels,
+            const std::function<void(const std::vector<float> &)> &write)
+{
     std::vector<float> block;
-    for (std::int64_t first = 0; first < frames; first += rate)
+    for (auto first = part.startSample; first < part.endSample; first += rate)
     {
         block.clear();
-        for (auto frame = first; frame < std::min(frames, first + rate); ++frame)
+        for (auto frame = first; frame < std::min(part.endSample, first + rate); ++frame)
         {
             const double t = static_cast<double>(frame) / rate, v = voice(t), b = base(t);
             block.push_back(static_cast<float>(v + b));
@@ -75,6 +81,12 @@ void render(const Sound &voice, const Sound &base, double seconds, int channels,
         }
         write(block);
     }
+}
+
+void render(const Sound &voice, const Sound &base, double seconds, int channels,
+            const std::function<void(const std::vector<float> &)> &write)
+{
+    render(voice, base, wholeSong(seconds), channels, write);
 }
 
 void need(bool ok, const std::string &error)
@@ -96,12 +108,12 @@ void writeWav(const fs::path &path, const Sound &voice, const Sound &base, doubl
     need(writer.finalize(rf64, error) && writer.publishNoOverwrite(path, error) == detail::PublishStatus::Ok, error);
 }
 
-void writeFlac(const fs::path &path, const Sound &voice, double seconds, int channels, double gainDb)
+void writeFlac(const fs::path &path, const Sound &voice, const SampleRange &part, int channels, double gainDb)
 {
     detail::FlacWriter writer;
     std::string error;
     need(writer.open(path, rate, channels, {}, error), error);
-    render(voice, silence, seconds, channels, [&](const std::vector<float> &block) {
+    render(voice, silence, part, channels, [&](const std::vector<float> &block) {
         need(writer.write(block, std::pow(10, gainDb / 20), error), error);
     });
     need(writer.publish(path, error), error);
@@ -110,19 +122,21 @@ void writeFlac(const fs::path &path, const Sound &voice, double seconds, int cha
 // Stems as the cache keeps them. Only the vocals are true: a loud whistle fills the others, and is heard in the result
 // if anyone adds them up instead of taking the vocals from the song.
 std::shared_ptr<const CachedStems> writeStems(const fs::path &folder, const Sound &voice, double seconds, int channels,
-                                              double gainDb)
+                                              double gainDb, std::optional<SampleRange> part = {})
 {
+    const auto song = wholeSong(seconds), kept = part.value_or(song);
     fs::create_directories(folder);
     auto stems = std::make_shared<CachedStems>();
     stems->files = {folder / "vocals.flac", folder / "drums.flac", folder / "bass.flac", folder / "other.flac"};
-    writeFlac(stems->files[0], voice, seconds, channels, gainDb);
-    writeFlac(stems->files[1], tone(3000, 0.5), seconds, channels, 0);
+    writeFlac(stems->files[0], voice, kept, channels, gainDb);
+    writeFlac(stems->files[1], tone(3000, 0.5), kept, channels, 0);
     for (const auto i : {2, 3})
         fs::copy_file(stems->files[1], stems->files[static_cast<std::size_t>(i)]);
     stems->sampleRate = rate;
     stems->channels = channels;
-    stems->durationSamples = std::llround(seconds * rate);
+    stems->durationSamples = song.endSample;
     stems->gainDb = gainDb;
+    stems->part = part;
     return stems;
 }
 
@@ -359,6 +373,66 @@ TEST_CASE("The base is the original without its voice, sample by sample", "[mash
     const double tolerance = 0.55 / 32768 * std::pow(10, -gainDb / 20);
     CHECK(worstVoice < tolerance);
     CHECK(worstBase < tolerance);
+}
+
+// Separating takes minutes, and only what is heard is needed (#537).
+TEST_CASE("Stems of only what is heard make the same mashup as those of the whole songs", "[mashup]")
+{
+    struct Case
+    {
+        double voiceStart, backingStart;
+        int voiceChannels;
+    };
+    // In the middle, and on the ends of the songs, where there is nothing more to ask for.
+    const auto [voiceStart, backingStart, voiceChannels] = GENERATE(Case{3, 2.5, 2}, Case{0, 6, 1}, Case{5.7, 0, 2});
+    CAPTURE(voiceStart, backingStart, voiceChannels);
+    constexpr double seconds = 12, heard = 6, gainDb = -3;
+    // Nowhere the same, so a sample out of place is seen.
+    const Sound voice = [](double t) { return 0.02 * (1 + t) * std::sin(tau * 40 * t * (5 + t)); };
+    const Sound sung = [](double t) { return 0.01 * (1 + t) * std::sin(tau * 30 * t * (9 + t)); };
+    Songs songs(voice, tone(220, 0.2),
+                {.seconds = seconds, .voiceChannels = voiceChannels, .gainDb = gainDb, .backingVocals = sung});
+    auto &options = songs.options;
+    options.voiceSpeed = 1.05;
+    options.voiceSemitones = 1;
+    songs.cut(voiceStart, backingStart, heard);
+    const auto whole = renderAndRead(options).interleaved;
+
+    const auto wholeSongs = options;
+    const auto keep = [&](const std::string &name, SampleRange ofVoice, SampleRange ofBacking) {
+        options = wholeSongs;
+        const auto song = wholeSong(seconds);
+        options.voice.stems = writeStems(songs.temp.path() / (name + "-voice"), voice, seconds, voiceChannels, gainDb,
+                                         ofVoice.within(song.endSample));
+        options.backing.stems = writeStems(songs.temp.path() / (name + "-backing"), sung, seconds, 2, gainDb,
+                                           ofBacking.within(song.endSample));
+        options.outputPath = songs.temp.path() / "out" / (name + ".wav");
+    };
+    const auto ofVoice = withVoiceMargin({options.voice.startSample, options.voice.endSample}, rate);
+    const SampleRange ofBacking{options.backing.startSample, options.backing.endSample};
+    keep("exact", ofVoice, ofBacking);
+    CHECK((renderAndRead(options).interleaved == whole));
+    keep("more", {ofVoice.startSample - rate, ofVoice.endSample + 7},
+         {ofBacking.startSample - 5, ofBacking.endSample + rate});
+    CHECK((renderAndRead(options).interleaved == whole));
+
+    // One sample less, on each side that has more of the song.
+    const std::vector<std::pair<SampleRange, SampleRange>> tooLittle{
+        {{std::max<std::int64_t>(ofVoice.startSample, 0) + 1, ofVoice.endSample}, ofBacking},
+        {{ofVoice.startSample, std::min(ofVoice.endSample, wholeSong(seconds).endSample) - 1}, ofBacking},
+        {ofVoice, {ofBacking.startSample + 1, ofBacking.endSample}},
+        {ofVoice, {ofBacking.startSample, ofBacking.endSample - 1}},
+    };
+    for (std::size_t i = 0; i < tooLittle.size(); ++i)
+    {
+        CAPTURE(i);
+        keep("less-" + std::to_string(i), tooLittle[i].first, tooLittle[i].second);
+        const auto before = songs.files();
+        const auto result = renderMashup(options);
+        REQUIRE(result.error);
+        CHECK(result.error->code == MashupErrorCode::InvalidArgument);
+        CHECK(songs.files() == before);
+    }
 }
 
 TEST_CASE("The voice gets the loudness of the base and the sum stays within full scale", "[mashup]")

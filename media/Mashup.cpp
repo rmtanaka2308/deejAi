@@ -131,6 +131,17 @@ class WorkFolder
     fs::path path;
 };
 
+SampleRange heardOf(const MashupPart &part)
+{
+    return {part.startSample, part.endSample};
+}
+
+// All that is read of the voice.
+SampleRange readOf(const MashupPart &voice)
+{
+    return withVoiceMargin(heardOf(voice), voice.stems->sampleRate).within(voice.stems->durationSamples);
+}
+
 void checkPart(const MashupPart &part)
 {
     check(part.stems != nullptr, Code::InvalidArgument, "Both songs need their stems");
@@ -147,6 +158,9 @@ void checkOptions(const MashupOptions &options)
 {
     checkPart(options.voice);
     checkPart(options.backing);
+    check(options.voice.stems->range().contains(readOf(options.voice)) &&
+              options.backing.stems->range().contains(heardOf(options.backing)),
+          Code::InvalidArgument, "The stems do not have all that is heard");
     check(!options.backingSongPath.empty() && !options.outputPath.empty(), Code::InvalidArgument,
           "The backing song and the output need a path");
     check(options.voiceSpeed >= kMinSpeedRatio && options.voiceSpeed <= kMaxSpeedRatio, Code::InvalidArgument,
@@ -195,7 +209,7 @@ void write(detail::WavWriter &writer, std::span<const float> block, int channels
           Code::WriteFailed, message);
 }
 
-// The vocals of a whole song as a WAV, because only a WAV can be read from the middle.
+// All the vocals that there are of a song, as a WAV, because only a WAV can be read from the middle.
 fs::path readVocals(const CachedStems &stems, const fs::path &output, Control &control, double from, double to)
 {
     DecodeOptions options;
@@ -218,7 +232,7 @@ fs::path readVocals(const CachedStems &stems, const fs::path &output, Control &c
     }
     check(decoded.info->warningCount == 0 && !decoded.info->truncated, Code::SourceUnreadable,
           "The vocals are damaged");
-    check(decoded.info->channels == stems.channels && decoded.info->durationSamples == stems.durationSamples &&
+    check(decoded.info->channels == stems.channels && decoded.info->durationSamples == stems.range().length() &&
               decoded.info->sourceSampleRate == stems.sampleRate,
           Code::SourceMismatch, "The vocals do not have the length, the rate or the channels of the song");
     return output;
@@ -236,14 +250,12 @@ Voice prepareVoice(const MashupOptions &options, const fs::path &folder, Control
 {
     const auto &part = options.voice;
     const auto rate = part.stems->sampleRate, channels = part.stems->channels;
-    const std::int64_t margin = std::llround(kMarginSeconds * rate);
-    const auto first = std::max<std::int64_t>(0, part.startSample - margin);
-    const auto last = std::min(part.stems->durationSamples, part.endSample + margin);
+    const auto [first, last] = readOf(part);
     const auto cut = folder / "part.wav";
     {
         detail::WavReader reader;
         openWav(reader, readVocals(*part.stems, folder / "voice.wav", control, 0, kVoiceRead));
-        skip(reader, first);
+        skip(reader, first - part.stems->range().startSample);
         detail::WavWriter writer(detail::Durability::Rebuildable);
         std::string message;
         check(writer.open(cut, rate, channels, 0xFFFFFFFFULL, {}, message), Code::WriteFailed, message);
@@ -305,7 +317,7 @@ class Parts
         openWav(vocals, backingVocals_);
         skip(voice, voice_.startSample);
         skip(song, options_.backing.startSample);
-        skip(vocals, options_.backing.startSample);
+        skip(vocals, options_.backing.startSample - options_.backing.stems->range().startSample);
         std::vector<float> voiceBlock, base, sung;
         for (std::int64_t at = 0; at < frames_;)
         {
@@ -426,6 +438,12 @@ MashupInfo makeMashup(const MashupOptions &options, Control &control)
     return info;
 }
 } // namespace
+
+SampleRange withVoiceMargin(const SampleRange &heard, int sampleRate)
+{
+    const std::int64_t margin = std::llround(kMarginSeconds * sampleRate);
+    return {heard.startSample - margin, heard.endSample + margin};
+}
 
 MashupResult renderMashup(const MashupOptions &options)
 {

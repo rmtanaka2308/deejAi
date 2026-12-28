@@ -109,7 +109,7 @@ export type TransitionChoice = {
 /** Two songs that fit in a mashup, and why. */
 export type MashupPair = { voiceId: string, baseId: string, reason: string }
 
-/** The app is making a mashup, which takes minutes. Its end is a notice. */
+/** The app is making a mashup, which may take two minutes. Its end is a notice. */
 export type MashupWork = { kind: 'making', voice: string, base: string } & (
   /** `progress` goes from 0 to 1 through the two steps. */
   | { step: 'separating' | 'building', progress: number }

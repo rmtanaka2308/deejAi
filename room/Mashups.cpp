@@ -14,8 +14,7 @@ namespace
 {
 constexpr std::size_t kShownPairs = 4;
 
-// What the progress counts. A separation takes minutes and the rest takes seconds, but the person should see the rest
-// move too.
+// What the progress counts. A separation takes much longer than the rest, but the person should see the rest move too.
 constexpr double kSeparationWork = 4, kBuildingWork = 1;
 
 CommandError refused(std::string reason)
@@ -139,12 +138,19 @@ std::optional<CommandError> Mashups::make(Recipe recipe)
     if (auto error = whyNotNow())
         return error;
     making_ = Making{.recipe = std::move(recipe)};
+    const auto heard = [](const mix::MashupExcerpt &part) { return SampleRange{part.startSample, part.endSample}; };
+    const auto &parts = making_->recipe.parts;
+    // Separating takes nearly all of the time, so only what is heard of each song (#537).
+    const std::array wanted{
+        StemJob{parts.voice.mediaId,
+                media::withVoiceMargin(heard(parts.voice), making_->recipe.voice.analysis->sampleRate)},
+        StemJob{parts.backing.mediaId, heard(parts.backing)}};
     for (std::size_t i = 0; i < making_->separations.size(); ++i)
     {
         const auto song = i == 0 ? making_->recipe.voice : making_->recipe.base;
         const auto others = jobs_.list();
         // Also for a song that is ready, because its files may have been deleted since. It takes a moment.
-        const auto started = jobs_.start(StemJob{song.mediaId});
+        const auto started = jobs_.start(wanted[i]);
         if (const auto *error = std::get_if<JobError>(&started))
         {
             // Also stops the first one, when it is the second that cannot start.
@@ -152,9 +158,10 @@ std::optional<CommandError> Mashups::make(Recipe recipe)
             return CommandError{error->code, whyNotSeparated(*error, song.name)};
         }
         const auto &job = std::get<Id>(started);
-        making_->separations[i] = {.job = job,
+        making_->separations[i] = {.wanted = wanted[i],
+                                   .job = job,
                                    .own = std::ranges::find(others, job, &JobStatus::id) == others.end(),
-                                   .work = tools_.stems(song.mediaId) ? 0 : kSeparationWork};
+                                   .work = tools_.stems(wanted[i]) ? 0 : kSeparationWork};
     }
     choice_.reset();
     return {};
@@ -193,7 +200,7 @@ std::optional<Mashups::End> Mashups::jobChanged(const JobStatus &status)
         return stop(Notice::Tone::Info, "Separação cancelada");
     const auto &song = separation == separations.begin() ? making_->recipe.voice : making_->recipe.base;
     if (status.state == JobState::Done)
-        separation->stems = tools_.stems(song.mediaId);
+        separation->stems = tools_.stems(separation->wanted);
     if (!separation->stems)
         return stop(Notice::Tone::Error, whyNotSeparated(status.error.value_or(JobError{}), song.name));
     const bool isReady = std::ranges::all_of(separations, [](const Separation &one) { return one.stems != nullptr; });

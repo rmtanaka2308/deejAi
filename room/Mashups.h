@@ -95,7 +95,9 @@ class Mashups
     };
     struct Separation
     {
-        Id job;
+        // Only what the mashup needs of the song.
+        StemJob wanted;
+        Id job{};
         // Nobody had asked for it before, so it stops together with the mashup.
         bool own = false;
         // Its part of the whole work, and how much of it is done.

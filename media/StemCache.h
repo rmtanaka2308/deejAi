@@ -74,6 +74,12 @@ struct CachedStems
     // What the files have, when it is not the whole song. Sample n of each one is then the sound of sample
     // part->startSample + n of the song, and durationSamples is still the length of the whole song.
     std::optional<SampleRange> part = std::nullopt;
+
+    // What the files have, in samples of the song.
+    SampleRange range() const noexcept
+    {
+        return part.value_or(SampleRange{0, durationSamples});
+    }
 };
 
 enum class StemStatus
