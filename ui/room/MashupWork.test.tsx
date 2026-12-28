@@ -177,6 +177,21 @@ it('says why the app refuses the pair after the download, over the queue', async
   expect(sala.state.notices).toMatchObject([{ text: message, actions: ['dismiss'] }])
 })
 
+it('does not ask for the model when there is a single song to choose', async () => {
+  const { app, ask, act } = await open()
+  await act({ type: 'makeMashup', voiceId: mare.id, baseId: mare.id })
+  // The app says that it takes two.
+  expect(app.asked()).toEqual([{ op: 'room', action: { kind: 'makeMashup', voiceId: mare.id, baseId: mare.id } }])
+  expect(ask).not.toHaveBeenCalled()
+})
+
+it('does not start a mashup of who left the choice before the app answered', async () => {
+  const { app, press, act } = await open({ model: { state: 'ready', accepted: true } })
+  press(accept)
+  await act({ type: 'cancelMashup' })
+  expect(app.asked()).toEqual([close])
+})
+
 it.each([false, true])('learns that the download ended while the page was hidden, also when the app forgot it: %s', async forgot => {
   const { app, act } = await open()
   await act(accept)

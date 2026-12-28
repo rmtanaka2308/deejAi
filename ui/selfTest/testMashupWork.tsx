@@ -93,9 +93,14 @@ async function testFirst(expect: Expect) {
     expect(words === 'Baixando o modelo · 84 MB Voz de Brisa com a base de Lume 42% Cancelar', 'the work says how the download goes', words)
     press(' ')
     asks([{ kind: 'pause' }], 'pressing Space during the download')
+    app.download({ state: 'failed', error: { code: 'JobUnavailable', path: 'job', message: 'Não foi possível baixar o modelo.' } })
+    await focusIs('Mashup', () => find('Mashup'), 'when the download fails')
 
+    await use('Tentar de novo')
+    await focusIs('the work', work, 'when the person tries again')
+    asks([{ op: 'startJob', job: { kind: 'download_stem_model' } }], 'trying again')
     await use('Cancelar')
-    asks([{ op: 'cancelJob', jobId: 'j1' }, { kind: 'cancelMashup' }], 'cancelling the download')
+    asks([{ op: 'cancelJob', jobId: 'j2' }, { kind: 'cancelMashup' }], 'cancelling the download')
     await focusIs('Mashup', () => find('Mashup'), 'after cancelling the download')
     expect(!work() && place.innerText.includes('Nada foi baixado.'), 'cancelling takes the work away and says so', place.innerText.slice(0, 300))
 

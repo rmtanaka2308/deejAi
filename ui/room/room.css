@@ -278,6 +278,22 @@
 /* On the corner, or it would hide the pause. */
 .room .editor .icon .dot { top: calc(-1 * var(--space-xs)); right: calc(-1 * var(--space-xs)); background: var(--action); }
 
+/* The choice of the two songs of a mashup, in the place of the queue, and then the work that makes it (Mashup.tsx). */
+.room :is(.mix, .job) { padding: var(--space-md) var(--space-lg); border-radius: var(--radius-medium); animation: appear var(--motion-fast); }
+.room .mix { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--space-md); }
+.room :is(.mix, .job, .mashup) svg { flex: none; width: calc(var(--space-lg) + var(--space-xs)); }
+.room :is(.mashup, .mix .primary) { display: inline-flex; align-items: center; gap: var(--space-sm); }
+.room .part { display: flex; align-items: center; gap: var(--space-sm); min-width: 0; max-width: 100%; }
+.room .part strong { color: var(--text-primary); }
+.room .part select { min-width: 0; }
+.room .strip { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(26ch, 100%), 1fr)); gap: var(--space-sm); margin: 0; padding: 0; list-style: none; }
+.room .strip li { display: flex; align-items: start; gap: var(--space-sm); padding: var(--space-sm) var(--space-md); border: 1px solid var(--border-divider); border-radius: var(--radius-small); background: var(--surface-base); }
+.room .strip .chosen { border-color: var(--action); }
+.room .strip .grow { min-width: 0; }
+.room .strip li > :not(.grow) { align-self: center; }
+.room .strip li > svg { margin-inline: var(--space-sm); }
+.room .job progress { accent-color: var(--action); }
+
 .room .empty { justify-items: center; text-align: center; padding: calc(2 * var(--space-xl)) var(--space-lg); }
 .room .empty .row { justify-content: center; }
 .room .spoken { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }

@@ -11,12 +11,14 @@ export const [mare, lume, brisa] = [['s1', 'Maré'], ['s2', 'Lume'], ['s3', 'Bri
 export function firstMashup(first: Partial<RoomStatus> = {}, known: Partial<StemModel> = {}) {
   let room: RoomStatus = { revision: 1, blocked: {}, queue: [mare, lume, brisa], notices: [], ...first }
   let model: StemModel = { state: 'missing', accepted: false, downloadBytes: 84_141_911, ...known }
+  /** The number of the last change to a job. The app also counts the ones that it forgot. */
+  let jobsRevision = 0
   let downloads = 0
   let job: Job | undefined = model.state === 'downloading' ? begin() : undefined
   const asked: Request[] = [], listeners = new Set<{ event: string, receive(text: string): void }>()
 
   function begin(): Job {
-    return { id: 'j' + ++downloads, revision: 1, kind: 'download_stem_model', state: 'running', cancellable: true }
+    return { id: 'j' + ++downloads, revision: ++jobsRevision, kind: 'download_stem_model', state: 'running', cancellable: true }
   }
   function tell(event: string, body: object) {
     for (const listener of listeners) if (listener.event === event) listener.receive(JSON.stringify(body))
@@ -37,7 +39,7 @@ export function firstMashup(first: Partial<RoomStatus> = {}, known: Partial<Stem
       case 'readTransport':
         return { transport: { state: room.playback?.state ?? 'stopped', sample: 0, sampleRate: 48000, output: 'ready' } }
       case 'readStemModel': return { stemModel: model }
-      case 'listJobs': return { jobs: job ? [job] : [], jobsRevision: job?.revision ?? 0 }
+      case 'listJobs': return { jobs: job ? [job] : [], jobsRevision }
       case 'startJob':
         if (model.state !== 'downloading') job = begin()
         model = { ...model, accepted: true, state: 'downloading', jobId: job!.id }
@@ -77,7 +79,7 @@ export function firstMashup(first: Partial<RoomStatus> = {}, known: Partial<Stem
     },
     /** How much of the model arrived, or how the download ended. A hidden page does not hear it. */
     download(next: Partial<Job>, heard = true) {
-      job = { ...job!, ...next, revision: job!.revision + 1 }
+      job = { ...job!, ...next, revision: ++jobsRevision }
       if (isFinished(job)) model = { ...model, state: job.state === 'done' ? 'ready' : 'missing', jobId: undefined }
       if (heard) tell('jobChanged', job)
     },

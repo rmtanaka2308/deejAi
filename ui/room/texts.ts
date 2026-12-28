@@ -1,4 +1,5 @@
-import type { CurrentTransition, TransitionType } from './state'
+import { megabytes } from '../stemModel'
+import type { CurrentTransition, MashupWork, TransitionType } from './state'
 
 /** `name` stands alone. `short` goes after the word "Transição" in the queue. In the order of the editor. */
 export const transitions: Record<TransitionType, { name: string, short: string, help: string }> = {
@@ -35,6 +36,21 @@ export const orderWaits = {
   on: 'A fila espera você terminar',
   off: 'A fila continua se arrumando. Se separar as duas músicas, a edição fecha.',
 }
+
+export const mashupOf = (voice: string, base: string) => `Voz de ${voice} com a base de ${base}`
+
+/** What goes on while a mashup is made. */
+export function mashupStep(work: MashupWork) {
+  if (work.step === 'downloading') return `Baixando o modelo · ${megabytes(work.bytes)}`
+  return { separating: 'Separando as músicas', building: 'Montando o mashup' }[work.step]
+}
+
+/** Why another mashup cannot start meanwhile. */
+export const mashupWaits = ({ step }: MashupWork) =>
+  `Espere ${step === 'downloading' ? 'o download' : 'a separação'} terminar ou cancele para escolher outro par.`
+
+/** The two songs may leave while the model arrives, alone or with the whole project. */
+export const pairLeft = 'O modelo está pronto, mas o par escolhido não está mais na Sala. Escolha outro.'
 
 export const seconds = (count: number) => count + (count === 1 ? ' segundo' : ' segundos')
 

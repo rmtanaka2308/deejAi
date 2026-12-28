@@ -4,6 +4,7 @@ import { Action } from './Action'
 import { ChangeButton } from './ChangeButton'
 import { Editor } from './Editor'
 import { IconButton } from './IconButton'
+import { MashupButton, MashupProgress } from './Mashup'
 import { Notices } from './Notices'
 import { Card, Played } from './Played'
 import { Ring } from './Ring'
@@ -11,7 +12,6 @@ import { clock, longTransition, shortTransition, suggestionsOff, suggestionsOffI
 import type { QueuedSong, RoomAction, RoomState } from './state'
 import { Suggestion } from './Suggestion'
 import { useKeptFocus } from './useKeptFocus'
-import { useLateClick } from './useLateClick'
 import { useMove } from './useMove'
 import { useRequeue } from './useRequeue'
 import type { SongPress } from './useSongChange'
@@ -86,9 +86,11 @@ const Space = ({ index, end, height }: NonNullable<ReturnType<typeof useRequeue>
 
 /** Drawn again only when the queue changes, not on every tick of the playback. */
 export const Queue = memo(function Queue({
-  queue, played, current, notices, automaticOrder, shuffle, suggestionsOn, suggestion, editor, canUndo, counting, coming, change, act, say,
+  queue, played, current, notices, automaticOrder, shuffle, suggestionsOn, suggestion, editor, canUndo, busy, counting, coming, change, act, say,
 }: Act & Pick<RoomState, 'queue' | 'played' | 'notices' | 'automaticOrder' | 'shuffle' | 'suggestionsOn' | 'suggestion' | 'editor'> & {
   canUndo: boolean
+  /** Why another mashup cannot start now. */
+  busy?: string
   /** The id of the song right before the queue. */
   current?: string
   /** The player panel does not show how many songs are ready, so the queue does. */
@@ -104,12 +106,11 @@ export const Queue = memo(function Queue({
   const edited = editor && queue.find(s => s.id === editor.songId)
   const help = 'Use ↑ e ↓. Enter confirma' + (keys ? ', Tab aceita a sugestão e Esc a dispensa.' : ' e Esc cancela.')
   const keptFocus = useKeptFocus(queue)
-  const lateClick = useLateClick()
   // After the focus was kept, because the new row takes it.
   const back = useRequeue(list, { queue: songs, known: queue, played, notices, current, act, say })
   const { space: gap, held: card } = back
 
-  return <section className="queue" aria-label="Fila" {...keptFocus} {...lateClick}>
+  return <section className="queue" aria-label="Fila" {...keptFocus}>
     <div className="row">
       <h2 className="title" tabIndex={-1}>Fila · {queue.length}</h2>
       <span className="soft">{[shuffle ? 'Aleatório' : automaticOrder && 'Ordem automática',
@@ -119,12 +120,14 @@ export const Queue = memo(function Queue({
           onClick={() => act({ type: 'setSuggestions', on: !suggestionsOn })}>
           {suggestionsOn ? 'Desligar' : 'Ativar'} sugestões</button>}
         <div className="icons">
+          <MashupButton busy={busy} act={act} />
           <IconButton icon={MusicPlus} name="Adicionar músicas" onClick={() => act({ type: 'addSongs' })} />
           <IconButton icon={FolderPlus} name="Adicionar pasta" onClick={() => act({ type: 'addFolder' })} />
         </div>
       </div>
     </div>
     <Notices notices={notices} canUndo={canUndo} act={act} />
+    <MashupProgress act={act} />
     {suggestionsOn === false && <p>{shuffle ? suggestionsOffInShuffle : suggestionsOff}</p>}
     {suggestion && <Suggestion id={suggestion.id} keys={keys} act={answer}>
       <small>Sugestão para a próxima</small>

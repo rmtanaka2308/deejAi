@@ -168,6 +168,9 @@ export const scenes = {
     },
   },
   mashupAlone: { title: 'Mashup · nenhum par combina', state: { ...calm, mashup: { kind: 'choosing', pairs: [] } } },
+  downloading: {
+    title: 'Mashup · baixando o modelo', state: { ...separating, mashup: { ...separating.mashup, step: 'downloading', bytes: 84_141_911 } },
+  },
   separating: { title: 'Mashup · separando', state: separating },
   building: { title: 'Mashup · montando', state: { ...separating, mashup: { ...separating.mashup, step: 'building', progress: 0.93 } } },
   mashupReady: {

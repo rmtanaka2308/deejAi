@@ -2,12 +2,17 @@ import { createClient, errorMessage, type Transport } from '../commands'
 import type {
   ErrorCode, Request, Response, RoomOperation, RoomReading, RoomStatus, TransportStatus,
 } from '../contract.generated'
-import { missingNotice, refusalId, seekWaits } from './rules'
+import type { NoStemModel } from '../stemModel'
+import { missingNotice, refusalId, seekWaits, songsOf } from './rules'
 import { createRoomLevels } from './sound'
-import { editorChanged } from './texts'
-import type { Notice, Playback, RoomAction, RoomState } from './state'
+import { editorChanged, pairLeft } from './texts'
+import type { MashupWork, Notice, Playback, RoomAction, RoomState } from './state'
 
 type Sound = Pick<TransportStatus, 'sample' | 'sampleRate'>
+/** The two songs of a mashup, also with the names that they had when the person chose them. */
+type Pair = Record<'voiceId' | 'baseId' | 'voice' | 'base', string>
+/** A mashup that the person accepted, until the engine takes it. `work` is the download that it waits for. */
+type Start = { stop: AbortController, work?: MashupWork }
 
 /** The next value, made of the parts of the old one that say the same. Items with an id are found by it. */
 function reuse<T>(old: unknown, next: T): T {
@@ -66,7 +71,8 @@ function toRequest(action: RoomAction, editorId?: string): Request | undefined {
     case 'play': case 'pause': case 'next': case 'previous': case 'playSong': case 'addSongs': case 'addFolder': case 'addDragged':
     case 'moveSong': case 'requeueSong': case 'removeSong': case 'retryNotice': case 'dismissNotice':
     case 'acceptSuggestion': case 'dismissSuggestion': case 'setSuggestions':
-    case 'editTransition': case 'cancelTransition': case 'setOrderWaits': case 'setShuffle': {
+    case 'editTransition': case 'cancelTransition': case 'setOrderWaits': case 'setShuffle':
+    case 'chooseMashup': case 'makeMashup': case 'cancelMashup': {
       const { type, ...rest } = action
       return { op: 'room', action: { kind: type, ...rest } as RoomOperation }
     }
@@ -74,12 +80,19 @@ function toRequest(action: RoomAction, editorId?: string): Request | undefined {
 }
 
 /**
+ * Runs before a mashup starts and ends when songs can be separated, or with why they cannot, ready to show. It is where
+ * #483 asks about the model and waits for its download: `show` puts it on the screen, and `stop` tells that the person
+ * cancelled it.
+ */
+export type BeforeSeparating =
+  (show: (download: { bytes: number, progress: number }) => void, stop: AbortSignal) => Promise<NoStemModel | undefined>
+
+/**
  * Joins the Sala screen to the engine. `subscribe` and `state` are the two halves of useSyncExternalStore, and `act`
  * is always the same function. The state is missing until the engine answers for the first time.
- * `beforeSeparating` runs before a mashup starts and ends when songs can be separated, or with why they cannot, ready to
- * show. It is where #483 asks about the model and waits for its download. Without it, the mashup starts at once.
+ * Without `beforeSeparating`, a mashup starts at once.
  */
-export function createRoom(transport: Transport, beforeSeparating?: () => Promise<string | undefined>) {
+export function createRoom(transport: Transport, beforeSeparating?: BeforeSeparating) {
   const client = createClient(transport)
   const songLevels = createRoomLevels(client)
   let active = false, reading = false, polling = false
@@ -101,11 +114,14 @@ export function createRoom(transport: Transport, beforeSeparating?: () => Promis
   let sendingVolume = false
   /** The suggestion or the editor that the person answered, until the engine does. A second answer would be refused for nothing. */
   let answering: string | undefined
+  let starting: Start | undefined
+  /** The mashup of the notice that offers to try again. */
+  let failed: Pair | undefined
 
   function draw() {
     if (!active || !status && !refusal) return
     const {
-      project, blocked, playback, played, queue, notices, automaticOrder, shuffle, suggestionsOn, suggestion, editor, output,
+      project, blocked, playback, played, queue, notices, automaticOrder, shuffle, suggestionsOn, suggestion, editor, mashup, output,
     }: Omit<RoomStatus, 'revision'> = status ?? { blocked: {}, queue: [], notices: [] }
     const next: RoomState = { blocked, queue, notices: refusal ? [...notices, refusal] : notices }
     if (project) next.project = project
@@ -116,6 +132,7 @@ export function createRoom(transport: Transport, beforeSeparating?: () => Promis
     if (suggestionsOn !== undefined) next.suggestionsOn = suggestionsOn
     if (suggestion) next.suggestion = suggestion
     if (editor) next.editor = editor
+    if (starting?.work ?? mashup) next.mashup = starting?.work ?? mashup
     if (output) next.output = volume ?? output
     if (drags) next.dropping = true
     const last = state
@@ -189,10 +206,13 @@ export function createRoom(transport: Transport, beforeSeparating?: () => Promis
     else if (asked !== status || jump !== jumps) follow()
   }
 
-  function refuse(code: ErrorCode, message = errorMessage(code), id = refusalId + ++refusals) {
-    refusal = { id, tone: 'warning', text: message, actions: ['dismiss'] }
+  /** Shows a notice that is of this page and not of the engine. */
+  function tell(notice: Omit<Notice, 'id'>, id = refusalId + ++refusals) {
+    refusal = { id, ...notice }
     draw()
   }
+  const refuse = (code: ErrorCode, message = errorMessage(code), id?: string) =>
+    tell({ tone: 'warning', text: message, actions: ['dismiss'] }, id)
 
   async function read() {
     if (reading) return
@@ -244,6 +264,38 @@ export function createRoom(transport: Transport, beforeSeparating?: () => Promis
     sendingVolume = false
   }
 
+  const nameOf = (id: string) => status && songsOf(status).find(song => song.id === id)?.name
+
+  /** Asks the engine for a mashup, once songs can be separated. */
+  async function makeMashup(pair: Pair) {
+    // A second press asks for the same thing.
+    if (starting) return
+    const { voiceId, baseId, voice, base } = pair
+    const mine: Start = starting = { stop: new AbortController() }
+    let problem: NoStemModel | undefined
+    try {
+      problem = await beforeSeparating?.(download => {
+        const isFirst = !mine.work
+        mine.work = { kind: 'making', voice, base, step: 'downloading', ...download }
+        // Not before, so the focus goes from the button that tried again to the work.
+        if (isFirst) refusal = undefined
+        draw()
+        // The queue is back while the person waits, so the choice is over.
+        if (isFirst && status?.mashup) void ask({ type: 'cancelMashup' })
+      }, mine.stop.signal)
+    } catch { problem = { failed: errorMessage('InternalError') } }
+    const left = !!mine.work && [voiceId, baseId].some(id => nameOf(id) === undefined)
+    // The download stays on the screen until the engine shows its own work.
+    if (!problem && !left && !mine.stop.signal.aborted) await ask({ type: 'makeMashup', voiceId, baseId })
+    starting = undefined
+    if (typeof problem === 'string') tell({ tone: 'info', text: problem, actions: ['dismiss'] })
+    else if (problem) {
+      failed = pair
+      tell({ tone: 'error', text: problem.failed, actions: ['retry', 'dismiss'] })
+    } else if (left) tell({ tone: 'warning', text: pairLeft, actions: ['dismiss'] })
+    else draw()
+  }
+
   async function act(action: RoomAction) {
     if (action.type === 'seek') return seek(action)
     if (action.type === 'setOutputVolume') return setVolume(action)
@@ -252,6 +304,15 @@ export function createRoom(transport: Transport, beforeSeparating?: () => Promis
       draw()
       return
     }
+    if (action.type === 'retryNotice' && action.noticeId === refusal?.id && failed) return makeMashup(failed)
+    // With a single song, the engine only says that it takes two, and that needs no model.
+    if (action.type === 'makeMashup' && action.voiceId !== action.baseId)
+      return makeMashup({ ...action, voice: nameOf(action.voiceId) ?? '', base: nameOf(action.baseId) ?? '' })
+    if (action.type === 'cancelMashup') starting?.stop.abort()
+    return ask(action)
+  }
+
+  async function ask(action: RoomAction) {
     // What was chosen for one song never goes to the editor of another.
     const editorId = action.type === 'applyTransition' && status?.editor?.songId === action.songId ? status.editor.id : undefined
     if (action.type === 'applyTransition' && editorId === undefined) return refuse('InvalidTarget', editorChanged)

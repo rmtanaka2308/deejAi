@@ -15,7 +15,7 @@ import { SaveQuestion } from '../components/SaveQuestion'
 import { VersionQuestion } from '../components/VersionQuestion'
 import type { ChatOperation } from '../contract.generated'
 import { Room } from './Room'
-import { preview } from './rules'
+import { preview, songsOf } from './rules'
 import { choices, scenes } from './scenes'
 import { testScreen, type ScreenPart } from '../selfTest/testScreen'
 import type { Notice, RoomAction, RoomState, Transition } from './state'
@@ -80,6 +80,13 @@ function look(state: RoomState, action: RoomAction): Partial<RoomState> | undefi
     }
     case 'setOrderWaits': return { editor: editor && { ...editor, orderWaits: action.on } }
     case 'setShuffle': return { shuffle: action.on || undefined, automaticOrder: !action.on || undefined }
+    case 'chooseMashup': return { mashup: scenes.mashup.state.mashup, notices: [] }
+    case 'makeMashup': {
+      const name = (id: string) => songsOf(state).find(song => song.id === id)!.name
+      return { mashup: { ...scenes.separating.state.mashup, voice: name(action.voiceId), base: name(action.baseId) } }
+    }
+    case 'cancelMashup': return { mashup: undefined, notices: state.mashup?.kind === 'making'
+      ? [{ id: 'mashup', tone: 'info', text: 'Separação cancelada', actions: ['retry', 'dismiss'] }] : [] }
     case 'dismissSuggestion': {
       if (editor) return { editor: { ...editor, suggestion: undefined } }
       const text = `Sugestão dispensada. ${queue[0].name} continua em primeiro.`
