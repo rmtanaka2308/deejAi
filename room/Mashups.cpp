@@ -43,6 +43,7 @@ std::string whyNot(mix::MashupObstacle obstacle, const std::string &name)
     case KeysClash:
         return "Os tons não combinam, e a voz soaria desafinada.";
     case LengthsDiffer:
+    case NoPlace: // Only of a bridge, which nothing asks for yet.
         break;
     }
     return "Não achamos trechos das duas músicas que durem o mesmo tempo.";

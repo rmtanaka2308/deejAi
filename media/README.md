@@ -229,7 +229,7 @@ Separa uma música do projeto em voz, bateria, baixo e outros (RF-21). O separad
 
 **Trabalho.** `prepareMashupJob` monta o WAV em `cache/mashup/`, dentro do projeto, e o importa como qualquer música, tudo no mesmo trabalho do `JobManager`. Assim, o que chega à fila é um arquivo comum em `media/`, que não depende mais das duas músicas.
 
-- A receita (`MashupRecipe`) entra no projeto com a mídia, no mesmo comando, e leva os volumes medidos ao montar.
+- A receita (`MashupRecipe`) entra no projeto com a mídia, no mesmo comando, e diz com que volume cada parte ficou.
 - O arquivo de trabalho é apagado em qualquer fim. O que sobrar de uma queda sai quando o projeto abre (`removeUnfinishedMashups`).
 - `InvalidTarget` diz que o mesmo par daria no mesmo, porque o trecho não tem voz ou não tem base. Nos outros erros vale tentar de novo.
 - Quem mostra os pares, pede as separações e põe o mashup no fim da fila é a Sala (`room/Mashups.h`).
