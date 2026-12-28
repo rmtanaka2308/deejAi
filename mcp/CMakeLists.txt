@@ -4,8 +4,9 @@ target_link_libraries(mcp PUBLIC contract room PRIVATE deejai_juce_base)
 
 if(BUILD_TESTING)
     find_program(NODE node REQUIRED)
-    add_executable(mcp_tests tests/RoomToolsTests.cpp tests/ServerTests.cpp tests/SetTransitionTests.cpp)
-    # For the desk of the tests of the Sala.
+    add_executable(mcp_tests tests/MashupToolsTests.cpp tests/RoomToolsTests.cpp tests/ServerTests.cpp
+        tests/SetTransitionTests.cpp)
+    # For the desks of the tests of the Sala.
     target_include_directories(mcp_tests PRIVATE "${PROJECT_SOURCE_DIR}/tests")
     target_link_libraries(mcp_tests PRIVATE mcp mix deejai_juce_events_headless Catch2::Catch2WithMain)
     target_compile_definitions(mcp_tests PRIVATE
@@ -14,7 +15,8 @@ if(BUILD_TESTING)
     add_test(NAME mcp.server COMMAND mcp_tests "[mcp]")
     add_test(NAME mcp.room COMMAND mcp_tests "[tools]")
     add_test(NAME mcp.transition COMMAND mcp_tests "[set_transition]")
-    set_tests_properties(mcp.server mcp.room mcp.transition PROPERTIES TIMEOUT 120)
+    add_test(NAME mcp.mashup COMMAND mcp_tests "[mashup_tools]")
+    set_tests_properties(mcp.server mcp.room mcp.transition mcp.mashup PROPERTIES TIMEOUT 120)
     # Alone, because they check that each tool answers within 50 ms.
-    set_tests_properties(mcp.room mcp.transition PROPERTIES RUN_SERIAL TRUE)
+    set_tests_properties(mcp.room mcp.transition mcp.mashup PROPERTIES RUN_SERIAL TRUE)
 endif()

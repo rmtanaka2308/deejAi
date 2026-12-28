@@ -175,21 +175,29 @@ struct Desk
     }
 
     // What the agent sends to the tools of the open project.
-    std::string moveLast() const
+    std::string calling(const std::string &tool, const std::string &arguments) const
     {
-        const std::string body =
-            R"({"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"name":"move_in_queue","arguments":{"songId":")" +
-            sala->songs[3] + R"(","afterId":")" + sala->songs[1] + R"("}}})";
+        const std::string body = R"({"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"name":")" + tool +
+                                 R"(","arguments":)" + arguments + "}}";
         return "POST /mcp HTTP/1.1\r\nHost: 127.0.0.1\r\nAuthorization: Bearer " + agent->starts.back().target.token +
                "\r\nContent-Type: application/json\r\nContent-Length: " + std::to_string(body.size()) + "\r\n\r\n" +
                body;
     }
+    std::string moveLast() const
+    {
+        return calling("move_in_queue",
+                       R"({"songId":")" + sala->songs[3] + R"(","afterId":")" + sala->songs[1] + R"("})");
+    }
     Answer callTool()
+    {
+        return answerTo(moveLast());
+    }
+    Answer answerTo(const std::string &call)
     {
         REQUIRE_FALSE(agent->starts.empty());
         Wire wire(portOf(agent->starts.back().target));
         REQUIRE(wire.connected());
-        REQUIRE(wire.send(moveLast()));
+        REQUIRE(wire.send(call));
         auto answer = std::async(std::launch::async, [&] { return wire.read(); });
         // The app goes on meanwhile.
         while (answer.wait_for(2ms) != std::future_status::ready)
@@ -328,6 +336,31 @@ TEST_CASE("What the AI does with the tools enters the project as one step, and t
     CHECK(desk.sala->queue() == moved);
     CHECK(desk.sala->bus.undo().ok);
     CHECK(desk.sala->queue() == asBefore);
+}
+
+TEST_CASE("The tools of the AI know whether the model that separates the songs is on this computer", "[chat_host]")
+{
+    Desk desk;
+    StemModelStatus model;
+    desk.services.stemModel = [&] { return model; };
+    desk.work();
+    const auto refusal = [&] {
+        const auto answer =
+            desk.answerTo(desk.calling("make_mashup", R"({"voiceId":")" + desk.sala->songs[0] + R"(","baseId":")" +
+                                                          desk.sala->songs[1] + R"("})"));
+        REQUIRE(answer.status == 200);
+        INFO(answer.body);
+        REQUIRE(answer.json().has("result"));
+        REQUIRE(answer.isToolError());
+        return answer.text();
+    };
+    // As in the Sala, it comes before the choice of the songs.
+    CHECK(refusal().starts_with("Falta baixar o modelo"));
+    // The person may download it at any moment.
+    model.state = StemModelStatus::State::Downloading;
+    CHECK(refusal().find("ainda está sendo baixado") != std::string::npos);
+    model.state = StemModelStatus::State::Ready;
+    CHECK(refusal().find("ainda está sendo analisada") != std::string::npos);
 }
 
 TEST_CASE("The clock of the app ends a proposal that nobody answered", "[chat_host]")

@@ -304,9 +304,9 @@ Names names(const Json &songs)
     return result;
 }
 const std::set<std::string> kTools{
-    "get_queue",         "list_media",    "get_analysis", "add_to_queue", "move_in_queue",
-    "remove_from_queue", "undo",          "redo",         "play",         "pause",
-    "play_next",         "play_previous", "play_song",    "set_shuffle",  "set_transition"};
+    "get_queue", "list_media",  "get_analysis",   "add_to_queue",    "move_in_queue", "remove_from_queue",
+    "undo",      "redo",        "play",           "pause",           "play_next",     "play_previous",
+    "play_song", "set_shuffle", "set_transition", "suggest_mashups", "make_mashup",   "cancel_mashup"};
 } // namespace
 
 TEST_CASE("Everything that the person can do in the Sala has a tool, or a reason not to have one", "[tools][list]")
@@ -342,9 +342,9 @@ TEST_CASE("Everything that the person can do in the Sala has a tool, or a reason
         // Without an editor, the tool says the song instead.
         {"applyTransition", {"set_transition", "", {"RoomEditTransition", "RoomChosenTransition"}}},
         {"setOrderWaits", {"", "Only the person chooses whether the queue waits for the editor."}},
-        {"chooseMashup", {"", "Opens the choice of songs on the screen of the person."}},
-        {"makeMashup", {"", "Mashups in the chat are #507."}},
-        {"cancelMashup", {"", "Mashups in the chat are #507."}},
+        {"chooseMashup", {"", "Opens the choice of songs on the screen of the person. The AI has suggest_mashups."}},
+        {"makeMashup", {"make_mashup", ""}},
+        {"cancelMashup", {"cancel_mashup", ""}},
     };
     Sala sala({});
     std::map<std::string, Json> tools;
@@ -354,7 +354,8 @@ TEST_CASE("Everything that the person can do in the Sala has a tool, or a reason
         INFO(name);
         CHECK(kTools.contains(name));
         CHECK_FALSE(tool["description"].str().empty());
-        CHECK(name.find("suggest") == std::string::npos);
+        // The next song that the app suggests is for the person to answer.
+        CHECK((name == "suggest_mashups" || name.find("suggest") == std::string::npos));
         // The agent does not have the contract, so a reference to it would mean nothing.
         CHECK(wire::encode(tool).find("$ref") == std::string::npos);
         tools[name] = tool["inputSchema"];
@@ -838,7 +839,10 @@ TEST_CASE("A call that is wrong, or that the Sala does not allow, says why and c
     says("move_in_queue", {{"songId", c}, {"afterId", 2}}, "afterId");
     says("play_next", {{"change", "fade"}}, "change");
     says("play_song", {{"songId", c}, {"change", "fade"}}, "change");
-    for (const auto *tool : {"get_queue", "list_media", "undo", "redo", "play", "pause"})
+    says("make_mashup", {{"baseId", c}}, "voiceId");
+    says("make_mashup", {{"voiceId", c}}, "baseId");
+    for (const auto *tool :
+         {"get_queue", "list_media", "undo", "redo", "play", "pause", "suggest_mashups", "cancel_mashup"})
         says(tool, {{"other", true}}, "other");
 
     CHECK(sala.refusal("undo") == "Nada para desfazer.");
@@ -1043,6 +1047,9 @@ TEST_CASE("Without an open request no tool does anything", "[tools][refusal]")
         {"play_song", {{"songId", sala.id("b")}}},
         {"set_shuffle", {{"on", true}}},
         {"set_transition", {{"songId", sala.id("b")}, {"type", "cut"}}},
+        {"suggest_mashups", {}},
+        {"make_mashup", {{"voiceId", sala.id("a")}, {"baseId", sala.id("b")}}},
+        {"cancel_mashup", {}},
     };
     REQUIRE(calls.size() == kTools.size());
     const auto allRefuse = [&](const std::string &why) {
@@ -1063,7 +1070,8 @@ TEST_CASE("Without an open request no tool does anything", "[tools][refusal]")
     CHECK(sala.playhead.now.state == State::stopped);
 }
 
-TEST_CASE("No tool starts long work", "[tools][long]")
+// The one that does is tested in MashupToolsTests.cpp.
+TEST_CASE("No tool but make_mashup starts long work", "[tools][long]")
 {
     Sala sala({"a", "b", "c"});
     const auto jobs = sala.jobs->revision();
@@ -1073,6 +1081,8 @@ TEST_CASE("No tool starts long work", "[tools][long]")
     sala.use("list_media");
     // Nobody analyzed it, and the AI does not make the app do it.
     sala.use("get_analysis", {{"mediaId", sala.media("a")}});
+    // Nor to find pairs.
+    sala.use("suggest_mashups");
     sala.use("add_to_queue", {{"mediaId", sala.media("a")}});
     sala.use("move_in_queue", {{"songId", sala.id("c")}});
     sala.use("remove_from_queue", {{"songId", sala.id("b")}});
@@ -1122,8 +1132,9 @@ TEST_CASE("With 100 songs, each tool answers in far less than 100 ms", "[tools][
         time("set_shuffle", {{"on", true}});
         sala.use("undo");
     }
-    // The one of set_transition is in SetTransitionTests.cpp, because these songs have no analysis.
-    REQUIRE(times.size() == kTools.size() - 1);
+    // The ones of set_transition and of the mashups are in SetTransitionTests.cpp and MashupToolsTests.cpp, because
+    // these songs have no analysis.
+    REQUIRE(times.size() == kTools.size() - 4);
     for (auto &[tool, taken] : times)
     {
         std::ranges::sort(taken);
