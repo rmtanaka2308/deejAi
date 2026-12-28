@@ -153,6 +153,8 @@ void checkOptions(const MashupOptions &options)
           "The speed of the voice is out of range"); // Also refuses NaN.
     check(std::abs(static_cast<double>(options.voiceSemitones)) <= kMaxPitchSemitones, Code::InvalidArgument,
           "The pitch of the voice is out of range");
+    check(!options.voiceVolumeDb || std::abs(*options.voiceVolumeDb) <= kMaxMashupVolumeDb, Code::InvalidArgument,
+          "The volume of the voice is out of range");
     const auto rate = options.backing.stems->sampleRate;
     check(options.voice.stems->sampleRate == rate, Code::SourceMismatch, "The songs have different sample rates");
     const auto voiceFrames =
@@ -366,7 +368,11 @@ MashupInfo makeMashup(const MashupOptions &options, Control &control)
     const auto voiceLufs = voiceMeter.result().integratedLufs, baseLufs = baseMeter.result().integratedLufs;
     check(voiceLufs.has_value(), Code::SilentVoice, "Nobody sings in this part");
     check(baseLufs.has_value(), Code::SilentBacking, "Nothing is left of the base in this part");
-    const double voiceFactor = factorOf(std::min(*baseLufs - *voiceLufs, kMaxLoudnessGainDb));
+    // Of the voice that was read, which the cache may have turned down.
+    const double stemDb = options.voice.stems->gainDb;
+    const double voiceDb =
+        options.voiceVolumeDb ? *options.voiceVolumeDb - stemDb : std::min(*baseLufs - *voiceLufs, kMaxLoudnessGainDb);
+    const double voiceFactor = factorOf(voiceDb);
 
     const double fadeFrames = kFadeSeconds * rate;
     std::vector<float> mixed;
@@ -398,6 +404,8 @@ MashupInfo makeMashup(const MashupOptions &options, Control &control)
             peak = std::max(peak, std::abs(static_cast<double>(sample)));
     });
     const double gain = peak > 1 ? kPeakWhenLoud / peak : 1;
+    info.baseVolumeDb = 20 * std::log10(gain);
+    info.voiceVolumeDb = voiceDb + stemDb + info.baseVolumeDb;
 
     detail::WavWriter writer; // Waits for the disk, because this file is the one that stays.
     std::string message;

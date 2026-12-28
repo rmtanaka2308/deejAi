@@ -59,6 +59,18 @@ std::optional<StorageError> checkRepresentableInJson(const ProjectSnapshot &snap
             return StorageError{StorageErrorCode::UnrepresentableValue,
                                 "media[" + std::to_string(i) + "].durationSamples",
                                 "durationSamples exceeds lossless JSON integer range (2^53 - 1)"};
+        if (const auto &recipe = snapshot.media[i].mashup)
+        {
+            const std::string mp = "media[" + std::to_string(i) + "].mashup";
+            for (const auto *excerpt : {&recipe->voice, &recipe->base})
+                if (!isSafeJsonInteger(excerpt->startSample) || !isSafeJsonInteger(excerpt->endSample))
+                    return StorageError{StorageErrorCode::UnrepresentableValue, mp,
+                                        "Excerpt exceeds lossless JSON integer range (2^53 - 1)"};
+            for (const double value : {recipe->voiceSpeed, recipe->voiceVolumeDb, recipe->baseVolumeDb})
+                if (!std::isfinite(value))
+                    return StorageError{StorageErrorCode::UnrepresentableValue, mp,
+                                        "Non-finite speed or volume cannot be represented in JSON"};
+        }
     }
 
     for (std::size_t i = 0; i < snapshot.tracks.size(); ++i)

@@ -4,8 +4,9 @@
 #include "ProjectModel.h"
 
 #include <cstddef>
-#include <cstdint>
+#include <functional>
 #include <limits>
+#include <optional>
 #include <span>
 #include <string>
 #include <variant>
@@ -23,14 +24,8 @@ struct MashupSong
     const media::AudioAnalysis *analysis = nullptr;
 };
 
-struct MashupExcerpt
-{
-    Id mediaId;
-    // Samples of the original, from a downbeat to the exclusive end. On the beat itself, not on its 20 ms mark.
-    std::int64_t startSample = 0, endSample = 0;
-
-    bool operator==(const MashupExcerpt &) const = default;
-};
+// Here it starts on a downbeat and ends on a beat. On the beat itself, not on its 20 ms mark.
+using deejai::MashupExcerpt;
 
 struct MashupReason
 {
@@ -74,6 +69,8 @@ enum class MashupObstacle
     KeysClash,
     // No excerpt of the voice lasts as long as one of the base.
     LengthsDiffer,
+    // Of one song, only in matchBridge(): it has no place to change to the mashup, or from it.
+    NoPlace,
 };
 
 struct MashupRefusal
@@ -87,4 +84,21 @@ struct MashupRefusal
 
 // What suggestMashups() answers about two songs that someone chose, or why it leaves them out. Both must be analyzed.
 std::variant<MashupSuggestion, MashupRefusal> matchMashup(const MashupSong &voice, const MashupSong &backing);
+
+// How far an excerpt is from what the voice of a bridge should be. 0 is as good as it gets, and absent is out of
+// question.
+using VoiceCost = std::function<std::optional<double>(const MashupExcerpt &)>;
+
+// The mashup that plays between two songs in a row (RF-40, RF-39, #536): the voice of the first one goes on over the
+// base of the second one, which then goes on from there. Two songs fit as in matchMashup(), but the excerpts are
+// others. The voice is the one of lowest cost and, among those, the closest to the end of its song. The base is the
+// closest to the start of its own. Neither is much quieter than the loudest one, and each song also plays alone.
+std::variant<MashupSuggestion, MashupRefusal> matchBridge(const MashupSong &voice, const MashupSong &backing,
+                                                          const VoiceCost &cost);
+
+// The cost of an excerpt once the voice is separated: for how many seconds nobody sings, beyond the usual rests.
+// `vocals` has the level of the voice alone, in the same windows as the analysis of the song. Absent when hardly
+// anybody sings, or when `vocals` does not have the whole excerpt.
+std::optional<double> missingVoice(const MashupExcerpt &excerpt, std::span<const media::EnergyPoint> vocals,
+                                   const media::AudioAnalysis &song);
 } // namespace deejai::mix

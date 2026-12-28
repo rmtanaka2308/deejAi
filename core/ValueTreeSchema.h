@@ -32,6 +32,9 @@ inline const juce::Identifier kTransition("Transition");
 inline const juce::Identifier kQueueShuffle("queueShuffle");
 inline const juce::Identifier kQueue("Queue");
 inline const juce::Identifier kQueueEntry("QueueEntry");
+inline const juce::Identifier kMashup("Mashup");
+inline const juce::Identifier kVoice("Voice");
+inline const juce::Identifier kBase("Base");
 
 inline const juce::Identifier kFormatVersion("formatVersion");
 inline const juce::Identifier kId("id");
@@ -46,6 +49,14 @@ inline const juce::Identifier kHash("hash");
 inline const juce::Identifier kTitle("title");
 inline const juce::Identifier kArtist("artist");
 inline const juce::Identifier kDurationSamples("durationSamples");
+
+inline const juce::Identifier kStartSample("startSample");
+inline const juce::Identifier kEndSample("endSample");
+inline const juce::Identifier kVoiceSpeed("voiceSpeed");
+inline const juce::Identifier kVoiceSemitones("voiceSemitones");
+inline const juce::Identifier kVoiceVolumeDb("voiceVolumeDb");
+inline const juce::Identifier kBaseVolumeDb("baseVolumeDb");
+inline const juce::Identifier kBridge("bridge");
 
 inline const juce::Identifier kVolumeDb("volumeDb");
 inline const juce::Identifier kPan("pan");
@@ -230,6 +241,44 @@ inline QueueEntry readQueueEntry(const juce::ValueTree &tree)
             readOptionalId(tree, kReplacesEntryId)};
 }
 
+inline juce::ValueTree createExcerptTree(const juce::Identifier &part, const MashupExcerpt &excerpt)
+{
+    juce::ValueTree tree(part);
+    tree.setProperty(kMediaId, toJuceString(excerpt.mediaId), nullptr);
+    tree.setProperty(kStartSample, static_cast<juce::int64>(excerpt.startSample), nullptr);
+    tree.setProperty(kEndSample, static_cast<juce::int64>(excerpt.endSample), nullptr);
+    return tree;
+}
+
+inline MashupExcerpt readExcerpt(const juce::ValueTree &tree)
+{
+    return {toStdString(tree[kMediaId]), toInt64(tree[kStartSample]), toInt64(tree[kEndSample])};
+}
+
+inline juce::ValueTree createMediaTree(const MediaItem &item)
+{
+    juce::ValueTree media(kMedia);
+    media.setProperty(kId, toJuceString(item.id), nullptr);
+    media.setProperty(kPath, toJuceString(item.path), nullptr);
+    media.setProperty(kHash, toJuceString(item.hash), nullptr);
+    media.setProperty(kTitle, toJuceString(item.title), nullptr);
+    media.setProperty(kArtist, toJuceString(item.artist), nullptr);
+    media.setProperty(kDurationSamples, static_cast<juce::int64>(item.durationSamples), nullptr);
+    if (const auto &recipe = item.mashup)
+    {
+        juce::ValueTree mashup(kMashup);
+        mashup.appendChild(createExcerptTree(kVoice, recipe->voice), nullptr);
+        mashup.appendChild(createExcerptTree(kBase, recipe->base), nullptr);
+        mashup.setProperty(kVoiceSpeed, quantizeDouble(recipe->voiceSpeed), nullptr);
+        mashup.setProperty(kVoiceSemitones, recipe->voiceSemitones, nullptr);
+        mashup.setProperty(kVoiceVolumeDb, quantizeDouble(recipe->voiceVolumeDb), nullptr);
+        mashup.setProperty(kBaseVolumeDb, quantizeDouble(recipe->baseVolumeDb), nullptr);
+        mashup.setProperty(kBridge, recipe->bridge, nullptr);
+        media.appendChild(mashup, nullptr);
+    }
+    return media;
+}
+
 inline juce::ValueTree createProjectTree(const ProjectInit &init)
 {
     juce::ValueTree root(kProject);
@@ -312,16 +361,7 @@ inline juce::ValueTree createProjectTreeFromSnapshot(const ProjectSnapshot &snap
 
     juce::ValueTree mediaList(kMediaList);
     for (const auto &item : snap.media)
-    {
-        juce::ValueTree media(kMedia);
-        media.setProperty(kId, toJuceString(item.id), nullptr);
-        media.setProperty(kPath, toJuceString(item.path), nullptr);
-        media.setProperty(kHash, toJuceString(item.hash), nullptr);
-        media.setProperty(kTitle, toJuceString(item.title), nullptr);
-        media.setProperty(kArtist, toJuceString(item.artist), nullptr);
-        media.setProperty(kDurationSamples, static_cast<juce::int64>(item.durationSamples), nullptr);
-        mediaList.appendChild(media, nullptr);
-    }
+        mediaList.appendChild(createMediaTree(item), nullptr);
     root.appendChild(mediaList, nullptr);
 
     juce::ValueTree tracks(kTracks);
@@ -436,6 +476,20 @@ inline Clip readClip(const juce::ValueTree &clipTree)
     return clip;
 }
 
+inline std::optional<MashupRecipe> readMashup(const juce::ValueTree &mediaTree)
+{
+    const auto mashup = mediaTree.getChildWithName(kMashup);
+    if (!mashup.isValid())
+        return std::nullopt;
+    return MashupRecipe{readExcerpt(mashup.getChildWithName(kVoice)),
+                        readExcerpt(mashup.getChildWithName(kBase)),
+                        quantizeDouble(static_cast<double>(mashup[kVoiceSpeed])),
+                        static_cast<int>(mashup[kVoiceSemitones]),
+                        quantizeDouble(static_cast<double>(mashup[kVoiceVolumeDb])),
+                        quantizeDouble(static_cast<double>(mashup[kBaseVolumeDb])),
+                        static_cast<bool>(mashup[kBridge])};
+}
+
 inline MediaItem readMedia(const juce::ValueTree &mediaTree)
 {
     MediaItem item;
@@ -445,6 +499,7 @@ inline MediaItem readMedia(const juce::ValueTree &mediaTree)
     item.title = toStdString(mediaTree[kTitle]);
     item.artist = toStdString(mediaTree[kArtist]);
     item.durationSamples = toInt64(mediaTree[kDurationSamples]);
+    item.mashup = readMashup(mediaTree);
     return item;
 }
 

@@ -83,7 +83,7 @@ JobError jobError(MashupErrorCode code, const MashupOptions &mashup)
 }
 } // namespace
 
-JobManager::Preparation prepareMashupJob(MashupOptions mashup,
+JobManager::Preparation prepareMashupJob(MashupOptions mashup, MashupRecipe recipe,
                                          std::function<MashupResult(const MashupOptions &)> render,
                                          const CommandBus &bus, const fs::path &projectDirectory)
 {
@@ -94,7 +94,7 @@ JobManager::Preparation prepareMashupJob(MashupOptions mashup,
         return internalError();
     // Makes the sound out of whole songs, which takes the processor for a few seconds.
     job->background = true;
-    job->run = [mashup = std::move(mashup), render = std::move(render), file,
+    job->run = [mashup = std::move(mashup), recipe = std::move(recipe), render = std::move(render), file,
                 bringIn = std::move(job->run)](JobContext &context) -> JobOutcome {
         const WorkFile work(file);
         if (work.error)
@@ -112,6 +112,12 @@ JobManager::Preparation prepareMashupJob(MashupOptions mashup,
         auto outcome = bringIn(context);
         if (const auto *error = std::get_if<JobError>(&outcome))
             return error->code == ErrorCode::MediaWriteFailed ? writeError() : internalError();
+        if (auto *song = std::get_if<JobSuccess>(&outcome))
+        {
+            auto &kept = std::get<ImportMediaCommand>(song->commands.front()).mashup.emplace(recipe);
+            kept.voiceVolumeDb = made.info->voiceVolumeDb;
+            kept.baseVolumeDb = made.info->baseVolumeDb;
+        }
         return outcome;
     };
     return prepared;

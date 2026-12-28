@@ -27,6 +27,10 @@ inline constexpr double kMaxPan = 1.0;
 // The range that the time-stretch accepts, both ends included (media/TimeStretch.h).
 inline constexpr double kMinClipSpeed = 2.0 / 3.0;
 inline constexpr double kMaxClipSpeed = 3.0 / 2.0;
+// Up and down, the same way.
+inline constexpr int kMaxVoiceSemitones = 2;
+// Louder and quieter. More than the volume of a track, because a quiet song can go over a loud one.
+inline constexpr double kMaxMashupVolumeDb = 120.0;
 // Fixed quantization grid for all doubles stored in the model so distinct
 // stored values always differ by far more than JUCE juce::var's double
 // comparison epsilon (~2.22e-16).
@@ -48,6 +52,31 @@ struct Tempo
     bool operator==(const Tempo &) const = default;
 };
 
+// A part of a song of the project, in samples of its media. The end is exclusive.
+struct MashupExcerpt
+{
+    Id mediaId;
+    std::int64_t startSample = 0, endSample = 0;
+
+    bool operator==(const MashupExcerpt &) const = default;
+};
+
+// What the app made a mashup from (RF-40, ADR 0016). Its media has the whole sound, so this is not needed to play it.
+struct MashupRecipe
+{
+    MashupExcerpt voice, base;
+    // What made the voice follow the base. The base has the speed and the key of its song.
+    double voiceSpeed = 1.0;
+    int voiceSemitones = 0;
+    // How much louder each part is than in its own song.
+    double voiceVolumeDb = 0.0, baseVolumeDb = 0.0;
+    // Whether it was made to play between its two songs: the first one leaves where the voice starts, and the second
+    // one comes in where the base ended. Any other mashup is a song like the others.
+    bool bridge = false;
+
+    bool operator==(const MashupRecipe &) const = default;
+};
+
 struct MediaItem
 {
     Id id;
@@ -56,6 +85,8 @@ struct MediaItem
     std::int64_t durationSamples = 0;
     std::string title{};
     std::string artist{};
+    // Only in a mashup that the app made. The first ones have none.
+    std::optional<MashupRecipe> mashup{};
 
     bool operator==(const MediaItem &) const = default;
 };

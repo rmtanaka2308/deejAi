@@ -220,7 +220,7 @@ Separa uma música do projeto em voz, bateria, baixo e outros (RF-21). O separad
 
 - **Voz:** sai do cache de stems e passa pelo `stretchWav` com 0,25 s a mais de cada lado, para o esticador não ter bordas dentro do trecho.
 - **Base:** é o WAV da música menos a voz, com o volume do cache (`gainDb`) devolvido antes da conta. As outras três partes não são lidas.
-- **Volume:** a voz fica com o mesmo volume percebido (LUFS) da base, mas sobe no máximo 12 dB. Se a soma passar do máximo, voz e base baixam juntas, com um ganho só.
+- **Volume:** a voz fica com o mesmo volume percebido (LUFS) da base, mas sobe no máximo 12 dB. Quem passa `voiceVolumeDb` escolhe quantos dB a voz fica mais alta do que na música dela, e 0 a mantém igual. Se a soma passar do máximo, voz e base baixam juntas, com um ganho só. `MashupInfo` diz quanto cada parte mudou no fim.
 - **Bordas:** 5 ms de fade no começo e no fim. O corte cai na primeira batida, e um fade maior a engoliria.
 - **Título:** “Voz de X com a base de Y”, em UTF-8, depois do áudio (`LIST/INFO`). O importador o lê. Outros programas podem mostrar os acentos errados.
 - **Trecho sem voz ou sem base:** falha com `SilentVoice` ou `SilentBacking`. Só conta como silêncio o que não passa de −70 LUFS, então um resto de instrumento na voz separada ainda conta como voz.
@@ -229,6 +229,7 @@ Separa uma música do projeto em voz, bateria, baixo e outros (RF-21). O separad
 
 **Trabalho.** `prepareMashupJob` monta o WAV em `cache/mashup/`, dentro do projeto, e o importa como qualquer música, tudo no mesmo trabalho do `JobManager`. Assim, o que chega à fila é um arquivo comum em `media/`, que não depende mais das duas músicas.
 
+- A receita (`MashupRecipe`) entra no projeto com a mídia, no mesmo comando, e diz com que volume cada parte ficou.
 - O arquivo de trabalho é apagado em qualquer fim. O que sobrar de uma queda sai quando o projeto abre (`removeUnfinishedMashups`).
 - `InvalidTarget` diz que o mesmo par daria no mesmo, porque o trecho não tem voz ou não tem base. Nos outros erros vale tentar de novo.
 - Quem mostra os pares, pede as separações e põe o mashup no fim da fila é a Sala (`room/Mashups.h`).

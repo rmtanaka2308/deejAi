@@ -12,8 +12,11 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstdio>
+#include <limits>
+#include <optional>
 #include <ranges>
 #include <span>
+#include <utility>
 #include <variant>
 #include <vector>
 
@@ -22,6 +25,7 @@ namespace
 using namespace deejai::mix;
 using Catch::Matchers::WithinAbs;
 using deejai::media::AudioAnalysis;
+using deejai::media::EnergyPoint;
 
 deejai::Id id(unsigned number)
 {
@@ -82,6 +86,31 @@ void checkExcerpt(const MashupExcerpt &excerpt, const AudioAnalysis &song, doubl
     const auto length = excerpt.endSample - excerpt.startSample;
     CHECK(length >= 20 * song.sampleRate);
     CHECK(length <= 30 * song.sampleRate);
+}
+
+// Before the voice is separated, nobody knows where it sings.
+const VoiceCost kAnyVoice = [](const MashupExcerpt &) { return 0.0; };
+
+void setLevel(AudioAnalysis &song, double fromSecond, double toSecond, double dbfs)
+{
+    for (auto &window : song.keyEnergy.energy)
+        if (window.startSample >= fromSecond * song.sampleRate && window.startSample < toSecond * song.sampleRate)
+            window.rmsDbfs = dbfs;
+}
+
+// The level of the voice alone when it sings in these seconds. In the others there is what the separation leaves
+// behind.
+std::vector<EnergyPoint> sungIn(const AudioAnalysis &song, const std::vector<std::pair<double, double>> &parts)
+{
+    auto vocals = song.keyEnergy.energy;
+    for (auto &window : vocals)
+    {
+        const double second = static_cast<double>(window.startSample) / song.sampleRate;
+        const bool sung =
+            std::ranges::any_of(parts, [&](const auto &part) { return second >= part.first && second < part.second; });
+        window.rmsDbfs -= sung ? 6 : 24;
+    }
+    return vocals;
 }
 
 TEST_CASE("Shift only the moving key, as little as Camelot allows", "[mashups]")
@@ -172,8 +201,11 @@ TEST_CASE("Voice and base stay together from the first to the last beat at tempo
             };
             const auto a = withPickup("a", first), b = withPickup("b", second);
             const MashupSong songs[]{{id(1), &a}, {id(2), &b}};
-            const auto pairs = suggestMashups(songs);
+            auto pairs = suggestMashups(songs);
             REQUIRE(pairs.size() == 2);
+            // A bridge has other excerpts.
+            pairs.push_back(std::get<MashupSuggestion>(matchBridge(songs[0], songs[1], kAnyVoice)));
+            pairs.push_back(std::get<MashupSuggestion>(matchBridge(songs[1], songs[0], kAnyVoice)));
             for (const auto &pair : pairs)
             {
                 const bool forward = pair.voice.mediaId == id(1);
@@ -327,6 +359,7 @@ TEST_CASE("A chosen pair gets the suggestion of its direction, or what keeps the
         const auto answer = matchMashup(chosen[0], chosen[1]);
         REQUIRE(std::holds_alternative<MashupRefusal>(answer));
         CHECK(std::get<MashupRefusal>(answer) == refusal);
+        CHECK(std::get<MashupRefusal>(matchBridge(chosen[0], chosen[1], kAnyVoice)) == refusal);
         CHECK(std::ranges::none_of(suggestMashups(chosen),
                                    [](const MashupSuggestion &pair) { return pair.voice.mediaId == id(1); }));
     }
@@ -380,6 +413,99 @@ TEST_CASE("Both excerpts start on the earliest strong block and avoid a break in
         CHECK(first.endSample - first.startSample == 24 * a.sampleRate);
         CHECK(second.endSample - second.startSample == 24 * b.sampleRate);
     }
+}
+
+TEST_CASE("A bridge is near the end of the first song and the start of the second one", "[mashups]")
+{
+    // Blocks start at 0.24, 4.24, ... seconds, and each song ends at 80.24.
+    auto a = test::music("a", 120, "8B", test::Beat::Steady, 160);
+    auto b = test::music("b", 120, "8B", test::Beat::Steady, 160);
+    const MashupSong first{id(1), &a}, second{id(2), &b};
+    const auto bridge = [&](const VoiceCost &cost) {
+        const auto answer = matchBridge(first, second, cost);
+        REQUIRE(std::holds_alternative<MashupSuggestion>(answer));
+        return std::get<MashupSuggestion>(answer);
+    };
+    const auto refusal = [&](const VoiceCost &cost) {
+        const auto answer = matchBridge(first, second, cost);
+        REQUIRE(std::holds_alternative<MashupRefusal>(answer));
+        return std::get<MashupRefusal>(answer);
+    };
+    const auto noPlaceIn = [](const MashupSong &song) { return MashupRefusal{MashupObstacle::NoPlace, song.mediaId}; };
+    const auto checkPlaces = [&](const MashupSuggestion &pair, std::size_t voiceBeat, std::size_t baseBeat, int beats) {
+        CHECK(pair.voice == MashupExcerpt{id(1), a.beats.beats[voiceBeat], a.beats.beats[voiceBeat] + beats * 24000});
+        CHECK(pair.backing == MashupExcerpt{id(2), b.beats.beats[baseBeat], b.beats.beats[baseBeat] + beats * 24000});
+    };
+    checkPlaces(bridge(kAnyVoice), 112, 0, 48);
+    CHECK(bridge(kAnyVoice).reason == std::get<MashupSuggestion>(matchMashup(first, second)).reason);
+
+    SECTION("But neither in an ending that fades nor in a quiet introduction")
+    {
+        setLevel(a, 70, 81, -30);
+        setLevel(b, 0, 10, -30);
+        checkPlaces(bridge(kAnyVoice), 104, 8, 48);
+    }
+    SECTION("And where someone sings, once the voice is separated")
+    {
+        const auto cost = [&](const std::vector<EnergyPoint> &vocals) -> VoiceCost {
+            return [&a, vocals](const MashupExcerpt &voice) { return missingVoice(voice, vocals, a); };
+        };
+        checkPlaces(bridge(cost(sungIn(a, {{10, 66}}))), 88, 0, 48);
+        // With no good place, the one where the least is missing.
+        const auto sparse = sungIn(a, {{8, 12}, {20, 24}, {32, 36}, {44, 48}, {56, 60}, {68, 72}});
+        double least = std::numeric_limits<double>::infinity();
+        const auto pair = bridge([&](const MashupExcerpt &voice) {
+            const auto missing = missingVoice(voice, sparse, a);
+            least = std::min(least, missing.value_or(least));
+            return missing;
+        });
+        CHECK(least > 0);
+        CHECK(missingVoice(pair.voice, sparse, a) == least);
+        CHECK(refusal(cost(sungIn(a, {}))) == noPlaceIn(first));
+        // Only the end of the song was separated.
+        auto end = sungIn(a, {{0, 81}});
+        std::erase_if(end, [&](const EnergyPoint &window) { return window.startSample < 50 * a.sampleRate; });
+        checkPlaces(bridge(cost(end)), 112, 0, 48);
+        std::erase_if(end, [&](const EnergyPoint &window) { return window.startSample < 65 * a.sampleRate; });
+        CHECK(refusal(cost(end)) == noPlaceIn(first));
+    }
+    SECTION("Even if only a shorter one still fits")
+    {
+        const auto after = [&](double seconds) -> VoiceCost {
+            return [&a, seconds](const MashupExcerpt &voice) {
+                return voice.startSample >= seconds * a.sampleRate ? std::optional(0.0) : std::nullopt;
+            };
+        };
+        checkPlaces(bridge(after(57)), 120, 0, 40);
+        CHECK(refusal(after(61)) == noPlaceIn(first));
+    }
+    SECTION("And each song also plays alone for a while")
+    {
+        // 26 s have room for a mashup, but not for 8 s more.
+        const auto brief = test::music("brief", 120, "8B", test::Beat::Steady, 52);
+        const MashupSong other{id(3), &brief};
+        CHECK(std::holds_alternative<MashupSuggestion>(matchMashup(other, second)));
+        CHECK(std::get<MashupRefusal>(matchBridge(other, second, kAnyVoice)) == noPlaceIn(other));
+        CHECK(std::get<MashupRefusal>(matchBridge(first, other, kAnyVoice)) == noPlaceIn(other));
+    }
+}
+
+TEST_CASE("The voice is missing for as long as nobody sings beyond the usual rests", "[mashups]")
+{
+    const auto song = test::music("song", 120, "8B", test::Beat::Steady, 160);
+    const auto missing = [&](const std::vector<std::pair<double, double>> &parts) {
+        return missingVoice({id(1), 10 * song.sampleRate, 34 * song.sampleRate}, sungIn(song, parts), song);
+    };
+    CHECK(missing({{0, 81}}) == 0);
+    // Up to 4 s between two phrases, or after the last one.
+    CHECK(missing({{10, 14}, {18, 22}, {26, 30}}) == 0);
+    CHECK(missing({{10, 14}, {20, 28}}) == 4);
+    // Only 1 s before the first one.
+    CHECK(missing({{11, 34}}) == 0);
+    CHECK(missing({{13, 34}}) == 2);
+    // A few words are not a voice.
+    CHECK_FALSE(missing({{10, 15}}));
+    CHECK_FALSE(missing({}));
 }
 
 TEST_CASE("Prefer groups of four backing bars, then the nearest whole bars that fit", "[mashups]")

@@ -21,6 +21,12 @@ export type Bpm = number
 /** How many times faster than the original a clip plays, at the same pitch. 1 is the original speed. */
 export type ClipSpeed = number
 
+/** How far the voice of a mashup moved from the key of its song, in semitones. 0 is the original key. */
+export type VoiceSemitones = number
+
+/** How much louder than in its own song a part of a mashup is, in dB. Below 0 it is quieter. */
+export type MashupVolumeDb = number
+
 /** How a clip is stretched in time, without changing its pitch. */
 export type ClipStretch = {
   /** How many times faster than the original it plays, at the same pitch, from 2/3 to 3/2. */
@@ -1128,6 +1134,36 @@ export type MediaItem = {
   artist?: string
   /** Length of the audio file in samples. */
   durationSamples: Samples
+  /** What the app made it from. Absent when it is not a mashup, and in the first ones. */
+  mashup?: MashupRecipe
+}
+
+/** The part of a song that a mashup uses. */
+export type MashupExcerpt = {
+  /** Id of the media of the song. The mashup plays even without it. */
+  mediaId: string
+  /** Where the part starts, in samples from the start of the file. */
+  startSample: Samples
+  /** Where it ends, in samples from the start of the file. This sample is already out. */
+  endSample: Samples
+}
+
+/** What the app made a mashup from. The file of the media already has the whole sound. */
+export type MashupRecipe = {
+  /** The song that gave the voice. */
+  voice: MashupExcerpt
+  /** The song that gave everything but the voice. It plays at its own speed and in its own key. */
+  base: MashupExcerpt
+  /** How many times faster than in its song the voice is, to follow the base. */
+  voiceSpeed: ClipSpeed
+  /** How many semitones the voice moved to fit the base. */
+  voiceSemitones: VoiceSemitones
+  /** How much louder than in its song the voice is, in dB. */
+  voiceVolumeDb: MashupVolumeDb
+  /** How much louder than in its song the base is, in dB. */
+  baseVolumeDb: MashupVolumeDb
+  /** Whether it was made to play between its two songs, the one of the voice before it and the one of the base after it. */
+  bridge: boolean
 }
 
 /** A stretch of a media that plays on a track. */

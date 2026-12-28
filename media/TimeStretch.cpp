@@ -254,6 +254,7 @@ std::int64_t stretchedLength(std::int64_t sourceSamples, double speedRatio) noex
         return 0;
     // The project counts on finding each sample of the song here, so both use the same rounding.
     static_assert(kMinSpeedRatio == kMinClipSpeed && kMaxSpeedRatio == kMaxClipSpeed);
+    static_assert(kMaxPitchSemitones == kMaxVoiceSemitones);
     return std::max<std::int64_t>(1, heardSample(sourceSamples, speedRatio));
 }
 
