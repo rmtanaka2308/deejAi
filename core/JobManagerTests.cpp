@@ -652,6 +652,9 @@ TEST_CASE("Urgent jobs do not wait for the other background ones, and those wait
     Gate slow, gate;
     std::vector<int> order;
     Fixture f(1);
+    // With only one, the order in which they run is the one in which they wait.
+    f.options.urgentWorkers = 1;
+    f.create();
     ReleaseGates releaseGates{&slow, &gate};
     const auto background = [&](int number, bool urgent, Gate *hold = nullptr) {
         auto definition = job([&order, number, urgent, hold](JobContext &) {
@@ -688,6 +691,104 @@ TEST_CASE("Urgent jobs do not wait for the other background ones, and those wait
     CHECK(f.status(analysis).state == JobState::Running);
     CHECK(f.status(waiting).state == JobState::Queued);
     slow.release();
+    CHECK(f.finish(waiting).state == JobState::Done);
+}
+
+TEST_CASE("Two urgent jobs run at once, and never a third", "[jobs]")
+{
+    Gate first, second;
+    Fixture f(1);
+    ReleaseGates releaseGates{&first, &second};
+    const auto urgent = [&](Gate *hold) {
+        auto definition = job([hold](JobContext &) {
+            if (hold != nullptr)
+                hold->arriveAndWait();
+            return success();
+        });
+        definition.background = definition.urgent = true;
+        return f.start(std::move(definition));
+    };
+    const auto one = urgent(&first), two = urgent(&second), three = urgent(nullptr);
+    first.waitArrival();
+    second.waitArrival();
+    // Another queue still moves, so there was time for the third to begin.
+    CHECK(f.finish(f.start(job([](JobContext &) { return success(); }))).state == JobState::Done);
+    CHECK(f.status(three).state == JobState::Queued);
+    first.release();
+    CHECK(f.finish(three).state == JobState::Done);
+    CHECK(f.status(two).state == JobState::Running);
+    second.release();
+    CHECK(f.finish(one).state == JobState::Done);
+    CHECK(f.finish(two).state == JobState::Done);
+}
+
+TEST_CASE("A job that can start over gives its thread to one that cannot wait, and runs again later", "[jobs]")
+{
+    Gate gate;
+    std::vector<int> order;
+    std::atomic_bool free = false;
+    std::atomic_int stops = 0;
+    Fixture f(1);
+    ReleaseGates releaseGates{&gate};
+    const auto background = [&](int number) {
+        auto definition = job([&, number](JobContext &context) -> JobOutcome {
+            order.push_back(number); // Only the background thread writes here.
+            context.setProgress(0.5);
+            while (!free && !context.cancelRequested())
+                std::this_thread::sleep_for(std::chrono::milliseconds(1));
+            if (!context.cancelRequested())
+                return success(number);
+            ++stops;
+            return JobCancelled{};
+        });
+        definition.background = definition.canStartOver = true;
+        return definition;
+    };
+    // Asked for by a person, and even so it does not come back ahead of the one that it gives way to.
+    const auto first = f.start(background(1));
+    auto automatic = background(2);
+    automatic.automatic = true;
+    const auto second = f.start(automatic), third = f.start(background(3));
+    const auto waitRunning = [&](const Id &id) {
+        f.pumpUntil([&] { return f.status(id).state == JobState::Running; });
+    };
+    waitRunning(first);
+
+    // The order alone stops nothing, and one that is needed too keeps its thread.
+    f.jobs->runFirst({second, first});
+    f.jobs->runFirst({first, second}, 2);
+    f.jobs->runFirst({first, second}, 1);
+    std::this_thread::sleep_for(20ms);
+    CHECK(stops == 0);
+
+    f.jobs->runFirst({second, first}, 1);
+    waitRunning(second);
+    CHECK(f.status(first).state == JobState::Queued);
+    CHECK(f.status(first).cancellable);
+    CHECK(f.status(first).progress == 0.5);
+
+    // While it waits, it is cancelled like any other.
+    CHECK(f.jobs->cancel(first));
+    CHECK(f.status(first).state == JobState::Cancelled);
+    f.jobs->runFirst({third}, 1);
+    waitRunning(third);
+    free = true;
+    CHECK(f.finish(third).state == JobState::Done);
+    CHECK(f.finish(second).result == JobResult{SelfTestResult{2}});
+    CHECK(order == std::vector{1, 2, 3, 2});
+
+    // One that cannot start over keeps its thread.
+    auto whole = job([&gate](JobContext &context) {
+        gate.arriveAndWait();
+        return context.cancelRequested() ? JobOutcome(JobCancelled{}) : success();
+    });
+    whole.background = true;
+    const auto kept = f.start(whole);
+    gate.waitArrival();
+    const auto waiting = f.start(background(4));
+    f.jobs->runFirst({waiting}, 1);
+    gate.release();
+    CHECK(f.finish(kept).state == JobState::Done);
     CHECK(f.finish(waiting).state == JobState::Done);
 }
 

@@ -106,6 +106,11 @@ class Work
         const std::scoped_lock lock(mutex_);
         return std::ranges::find(began_, song) != began_.end();
     }
+    std::ptrdiff_t timesBegun(const std::string &song) const
+    {
+        const std::scoped_lock lock(mutex_);
+        return std::ranges::count(began_, song);
+    }
     std::vector<std::string> ended() const
     {
         const std::scoped_lock lock(mutex_);
@@ -234,6 +239,7 @@ struct Sala
     void turn()
     {
         jobs->pump();
+        analyses->update(clock.now.sample);
         stretches->update(clock.now.sample);
         for (const auto &work : std::exchange(calculations, {}))
             work();
@@ -430,5 +436,53 @@ TEST_CASE("Changing the queue makes no file again that is still heard at the sam
             if (std::ranges::find(before, *file) != before.end() && sala.wasHeard(*file))
                 again += *file + " ";
         CHECK(again == "");
+    }
+}
+
+TEST_CASE("Moving songs around throws away no analysis that the next change still needs", "[readyKeeps]")
+{
+    Sala sala;
+    sala.analyzing.allowOnly({"a"});
+    sala.add(kSongs);
+    sala.waitRead(kSongs.size());
+    REQUIRE_FALSE(sala.room->play());
+    sala.waitFor("the analysis of b runs", [&] { return sala.analyzing.hasBegun("b"); });
+    const auto turns = [&](int count) {
+        for (int i = 0; i < count; ++i)
+        {
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+            sala.turn();
+        }
+    };
+
+    for (int i = 0; i < 10; ++i)
+    {
+        // Another song is next for only a moment, and then the ones after b change places for longer.
+        for (const std::string next : {"h", "g", "f"})
+        {
+            sala.moveToNext(next);
+            sala.turn();
+        }
+        sala.moveToNext(i % 2 == 0 ? "c" : "d");
+        sala.moveToNext("b");
+        turns(10);
+    }
+    // Nothing else began, and b goes on from where it was.
+    for (const auto &[name, bpm] : kSongs)
+    {
+        INFO(name);
+        CHECK(sala.analyzing.timesBegun(name) == (name == "a" || name == "b" ? 1 : 0));
+    }
+    // One change that stays stops b once, and b runs again when its turn comes.
+    sala.moveToNext("h");
+    sala.waitFor("the analysis of h runs", [&] { return sala.analyzing.hasBegun("h"); });
+    turns(20);
+    CHECK(sala.analyzing.timesBegun("h") == 1);
+    sala.analyzing.allowAll();
+    sala.waitFor("every song was analyzed", [&] { return sala.analyzing.ended().size() == kSongs.size(); });
+    for (const auto &[name, bpm] : kSongs)
+    {
+        INFO(name);
+        CHECK(sala.analyzing.timesBegun(name) == (name == "b" ? 2 : 1));
     }
 }

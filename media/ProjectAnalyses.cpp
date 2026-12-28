@@ -1,4 +1,5 @@
 #include "ProjectAnalyses.h"
+#include "ClipTime.h"
 #include "PlatformFile.h"
 
 #include <algorithm>
@@ -132,7 +133,7 @@ JobDefinition ProjectAnalyses::define(const MediaItem &media, bool automatic)
     auto found = std::make_shared<AudioAnalysis>();
     JobDefinition job;
     job.kind = JobKind::AnalyzeMedia;
-    job.background = true;
+    job.background = job.canStartOver = true;
     job.automatic = automatic;
     job.id = generateId();
     // Every file that this leaves behind is a whole cache entry, so cancelling is fine at any moment.
@@ -154,6 +155,7 @@ JobDefinition ProjectAnalyses::define(const MediaItem &media, bool automatic)
     auto &song = songs_[media.id];
     const auto last = std::exchange(song.jobId, job.id);
     song.found = std::move(found);
+    song.asked = !automatic;
     // Nobody waits for it anymore, and it could hold the only thread of the analyses for seconds. Cancelling announces
     // the change, which may come back to jobChanged().
     if (!last.empty())
@@ -195,6 +197,64 @@ void ProjectAnalyses::jobChanged(const JobStatus &status)
         song.error = status.error;
     }
     song.found.reset();
+}
+
+void ProjectAnalyses::readQueue()
+{
+    // Copying the project is expensive, and most of the time nothing changed.
+    if (revision_ == bus_.revision())
+        return;
+    revision_ = bus_.revision();
+    queue_.clear();
+    const auto project = bus_.snapshot();
+    std::map<Id, const Clip *> clips;
+    for (const auto &track : project.tracks)
+        for (const auto &clip : track.clips)
+            clips.emplace(clip.id, &clip);
+    for (const auto &entry : project.queue)
+    {
+        if (!entry.mediaId)
+            continue;
+        Place place{*entry.mediaId};
+        if (const auto clip = entry.clipId ? clips.find(*entry.clipId) : clips.end(); clip != clips.end())
+        {
+            // The project accepts any beat, even one that no integer can count in samples.
+            constexpr double farAway = 1e15;
+            place.start = static_cast<std::int64_t>(
+                std::min(startSample(clip->second->startBeat, project.sampleRate, project.tempo.bpm), farAway));
+            place.end = place.start + heardRange(*clip->second).length();
+        }
+        queue_.push_back(std::move(place));
+    }
+}
+
+void ProjectAnalyses::update(std::int64_t sample)
+{
+    readQueue();
+    std::vector<Id> needed, first, asked, rest;
+    bool isNextKnown = false;
+    for (const auto &place : queue_)
+    {
+        if (place.end <= sample)
+            continue;
+        const bool isNeeded = !isNextKnown;
+        isNextKnown = isNextKnown || place.start > sample;
+        if (isNeeded)
+            needed.push_back(place.mediaId);
+        if (const auto song = songs_.find(place.mediaId); song != songs_.end() && !song->second.jobId.empty())
+            (isNeeded ? first : rest).push_back(song->second.jobId);
+    }
+    for (const auto &[mediaId, song] : songs_)
+        if (song.asked && !song.jobId.empty() && std::ranges::find(first, song.jobId) == first.end())
+            asked.push_back(song.jobId);
+    const bool isSame = needed == needed_;
+    needed_ = std::move(needed);
+    const auto count = isSame ? first.size() : 0;
+    // The first place of a job is the one that counts.
+    first.insert(first.end(), asked.begin(), asked.end());
+    first.insert(first.end(), rest.begin(), rest.end());
+    if (!first.empty())
+        jobs_.runFirst(first, count);
 }
 
 std::shared_ptr<const AudioAnalysis> ProjectAnalyses::find(const Id &mediaId) const

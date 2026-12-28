@@ -13,6 +13,9 @@ namespace fs = std::filesystem;
 
 // Besides the songs that are playing. ADR 0009 prepares two ahead, so that a change of plans never stops the music.
 constexpr int kAlwaysReady = 2;
+// When the queue changes, the Sala puts the mix together again in several steps, and a speed may leave the project and
+// come back. For this many calls of update(), about 2 s, a file that is ready stays and no distant song gets a new one.
+constexpr int kSettling = 8;
 // What WavWriter puts before the audio.
 constexpr std::uint64_t kHeaderBytes = 80;
 constexpr double kFarAway = 1e15;
@@ -80,6 +83,7 @@ void ProjectStretches::readProject()
     revision_ = bus_.revision();
     const auto project = bus_.snapshot();
     sampleRate_ = project.sampleRate;
+    hasQueue_ = !project.queue.empty();
     for (auto &[song, entry] : songs_)
         entry.places.clear();
     for (const auto &track : project.tracks)
@@ -99,12 +103,15 @@ void ProjectStretches::readProject()
         }
     for (auto it = songs_.begin(); it != songs_.end();)
     {
-        if (!it->second.places.empty())
+        // The engine already has the project without it, so there is nothing to tell it.
+        if (!it->second.places.empty() || it->second.file)
         {
+            // Nobody waits for what is left of its work.
+            if (it->second.places.empty())
+                cancel(it->second);
             ++it;
             continue;
         }
-        // The engine already has the project without it, so there is nothing to tell it.
         auto gone = std::move(it->second);
         it = songs_.erase(it);
         cancel(gone);
@@ -131,13 +138,42 @@ std::vector<ProjectStretches::Song> ProjectStretches::songsToHold(std::int64_t s
     return hold;
 }
 
+void ProjectStretches::letGoOfAbsent(const std::vector<Song> &hold)
+{
+    std::uint64_t total = 0;
+    for (const auto &song : hold)
+        total += songs_.at(song).bytes;
+    std::erase_if(songs_, [&](auto &item) {
+        auto &entry = item.second;
+        if (!entry.places.empty())
+        {
+            entry.absent = 0;
+            return false;
+        }
+        // A file that is held cannot leave the cache, so together they never go over its limit.
+        total += entry.bytes;
+        return ++entry.absent > kSettling || total > options_.maxCacheBytes;
+    });
+}
+
+bool ProjectStretches::isOrderSettled()
+{
+    const auto jobs = jobs_.list();
+    const bool isBusy =
+        hasQueue_ && std::ranges::any_of(jobs, [](const JobStatus &job) {
+            return !job.finished() && (job.kind == JobKind::ImportMedia || job.kind == JobKind::AnalyzeMedia);
+        });
+    calm_ = isBusy ? 0 : std::min(calm_ + 1, kSettling);
+    return !hasQueue_ || calm_ == kSettling;
+}
+
 JobDefinition ProjectStretches::define(const Song &song, Entry &entry, bool automatic)
 {
     cancel(entry);
     JobDefinition job;
     job.kind = JobKind::StretchMedia;
     job.subject = JobSubject{song.first, song.second};
-    job.background = job.urgent = true;
+    job.background = job.urgent = job.canStartOver = true;
     job.automatic = automatic;
     job.id = entry.jobId = generateId();
     entry.found = std::make_shared<File>();
@@ -174,9 +210,10 @@ void ProjectStretches::update(std::int64_t sample)
     readProject();
 
     const auto hold = songsToHold(sample);
+    letGoOfAbsent(hold);
     for (auto &[song, entry] : songs_)
     {
-        if (std::ranges::find(hold, song) != hold.end())
+        if (entry.places.empty() || std::ranges::find(hold, song) != hold.end())
             continue;
         // What is half done and will still be heard is not wasted: it waits for its turn in the cache.
         if (!entry.running || !entry.nextStart(sample))
@@ -196,16 +233,30 @@ void ProjectStretches::update(std::int64_t sample)
             jobs_.start(define(song, entry, true));
     }
 
+    const bool isSettled = isOrderSettled();
     std::vector<Id> order;
+    std::vector<Song> needed;
+    std::size_t neededJobs = 0;
+    int next = 0;
     for (const auto &song : hold)
     {
         auto &entry = songs_.at(song);
-        if (!entry.file && entry.jobId.empty() && entry.settled && !entry.gaveUp)
+        // They are in the order in which they play.
+        if (entry.nextStart(sample) > sample)
+            ++next;
+        if (!entry.file && entry.jobId.empty() && entry.settled && !entry.gaveUp && (isSettled || next <= kAlwaysReady))
             jobs_.start(define(song, entry, true));
-        if (!entry.jobId.empty())
-            order.push_back(entry.jobId);
+        if (next <= 1)
+            needed.push_back(song);
+        if (entry.jobId.empty())
+            continue;
+        order.push_back(entry.jobId);
+        neededJobs += next <= 1 ? 1 : 0;
     }
-    jobs_.runFirst(order);
+    // A next song that is there for only a moment stops nothing.
+    const bool isSame = needed == needed_;
+    needed_ = std::move(needed);
+    jobs_.runFirst(order, isSame ? neededJobs : 0);
 
     if (std::exchange(changed_, false) && options_.onChange)
         options_.onChange();
@@ -222,7 +273,7 @@ JobManager::Preparation ProjectStretches::prepare(const StretchJob &request)
     readProject();
     // The grid of the model, in case the speed was written by hand.
     const Song song{request.mediaId, quantizeDouble(request.speed)};
-    if (const auto it = songs_.find(song); it != songs_.end())
+    if (const auto it = songs_.find(song); it != songs_.end() && !it->second.places.empty())
     {
         auto &entry = it->second;
         if (!entry.jobId.empty() && !entry.stopping)

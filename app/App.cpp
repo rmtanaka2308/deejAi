@@ -242,7 +242,7 @@ void App::stopProject()
     bus().removeObserver(observer);
     projectAlive.reset();
     roomClock.stopTimer();
-    stretchClock.stopTimer();
+    preparationClock.stopTimer();
     if (chat != nullptr)
         chat->close();
     services.reviewHistory = nullptr;
@@ -584,7 +584,7 @@ void App::startStretches()
     options.projectDirectory = session->files();
     options.onChange = [this] { playback->stretchedChanged(); };
     stretches = std::make_unique<media::ProjectStretches>(*jobs, bus(), std::move(options));
-    stretchClock.startTimerHz(4);
+    preparationClock.startTimerHz(4);
 }
 
 // Works without the sound engine too.
