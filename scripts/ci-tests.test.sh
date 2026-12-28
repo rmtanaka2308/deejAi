@@ -39,4 +39,9 @@ done
 # A new build cancels the older one by group. Without the tests in its name, the parts of one build would cancel each other.
 shared=$(grep -E '^ +group: .*-(windows|linux)-' .github/workflows/ci.yml | grep -vF '${{ matrix.tests }}' || true)
 [ -z "$shared" ] || fail "no ci.yml, os jobs de uma execução cancelariam uns aos outros: $shared"
+# The required check must not run when a newer run cancels this one: it would see cancelled jobs and fail. With
+# `!cancelled()` it still runs after a real failure, and GitHub marks it cancelled instead of skipped when the run
+# is cancelled. A skipped job counts as success for a required check.
+ci_if=$(sed -n '/^  ci:$/,/^  [a-z]/p' .github/workflows/ci.yml | sed -n 's/^    if: //p')
+[ "$ci_if" = '${{ !cancelled() }}' ] || fail "no ci.yml, o job ci deve ter if: \${{ !cancelled() }}, e não '$ci_if'"
 echo "A divisão dos testes na CI cobre tudo."
