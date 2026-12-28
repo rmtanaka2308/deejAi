@@ -179,7 +179,7 @@ function notice() {
   return `<div class="job row panel"><span class="row ${failed?'error':done?'success':job==='fallback'?'warning':'soft'}">
     ${icon(failed||job==='fallback'?'warn':done?'done':job==='undone'?'undo':'mix')}</span>
     <div class="grow"><strong>${message}</strong>
-    ${['error','working','ready','cancelled'].includes(job)?`<small class="below">${jobName()}${job==='working'?' · Cerca de 2 min por música.':''}</small>`:''}</div>
+    ${['error','working','ready','cancelled'].includes(job)?`<small class="below">${jobName()}${job==='working'?' · Menos de 1 min por música.':''}</small>`:''}</div>
     ${busy()?`<progress aria-label="${message}" value="${progress}" max="100"></progress><span class="number">${progress}%</span><button data-action="cancel">Cancelar</button>`:''}
     ${failed||job==='cancelled'?'<button data-action="retry">Tentar de novo</button>':''}
     ${job==='ready'?`<button data-action="hear">${forTransition?'Voltar à transição':'Ouvir prévia · 24 s'}</button>`:''}

@@ -108,8 +108,9 @@ struct Desk
             room::Rhythm{[this](const Id &media) { return analyses.whole(media); },
                          [](const Id &, double) { return true; }},
             room::Ordering{}, std::nullopt,
-            room::MashupTools{[this](const Id &media) -> std::shared_ptr<const media::CachedStems> {
-                                  return separated.contains(media) ? std::make_shared<media::CachedStems>() : nullptr;
+            room::MashupTools{[this](const StemJob &wanted) -> std::shared_ptr<const media::CachedStems> {
+                                  return separated.contains(wanted.mediaId) ? std::make_shared<media::CachedStems>()
+                                                                            : nullptr;
                               },
                               folder, [this](const media::MashupOptions &mashup) { return build(mashup); }});
     }

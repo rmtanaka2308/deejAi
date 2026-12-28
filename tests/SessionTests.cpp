@@ -402,7 +402,7 @@ struct Session
         room = std::make_unique<room::Room>(
             bus(), *jobs, *playback, *analyses, [this] { roomChanged = true; }, std::function<void()>{},
             std::move(rhythm), room::Ordering{}, std::nullopt,
-            room::MashupTools{[this](const Id &media) { return stems->find(media); }, project->files(),
+            room::MashupTools{[this](const StemJob &wanted) { return stems->find(wanted); }, project->files(),
                               [this](const media::MashupOptions &options) { return build(options); }});
         services.room = room.get();
         services.reviewHistory = [this](const auto &current, const auto &proposed) {
@@ -3923,6 +3923,62 @@ TEST_CASE("A mashup of two songs goes to the end of the queue, and there it is a
         CHECK(level(voice, 330) > 20 * level(voice, other));
     for (const double other : {550, 770, 1500, 330, 2100})
         CHECK(level(base, 660) > 20 * level(base, other));
+}
+
+// #537. Separating takes nearly all of the time, and that depends on how much of each song is separated.
+TEST_CASE("A mashup separates only what it plays of each song, and keeps it for the next time", "[mashup]")
+{
+    Mashing session;
+    // Much longer than the mashup. No beat has a whole number of turns of these tones, so a part taken from another
+    // beat sounds different.
+    session.addSong("Maré", {.voice = 2100.3, .base = 660.7, .beats = 120});
+    session.addSong("Lume", {.voice = 330.7, .base = 1500.3, .beats = 120});
+    session.settle(2);
+    const auto separator = session.separator;
+    // The voice of the song that plays later, over the one before it. Makes it and takes it back, so that the same one
+    // can be made again.
+    const auto make = [&] {
+        REQUIRE(session.make("Lume", "Maré")["ok"].boolean());
+        REQUIRE(session.waitEnd()["text"].str() == "Mashup adicionado ao fim da fila.");
+        const auto path = session.bus().snapshot().media.back().path;
+        auto sound = readWav(toFile(session.project->files().find(path)));
+        session.finishJobs();
+        session.ok(Object{{"op", "undo"}});
+        session.turns(20);
+        return sound;
+    };
+    const auto difference = [](const juce::AudioBuffer<float> &one, const juce::AudioBuffer<float> &other) {
+        REQUIRE(one.getNumSamples() == other.getNumSamples());
+        float worst = 0;
+        for (int ch = 0; ch < 2; ++ch)
+            for (int i = 0; i < one.getNumSamples(); ++i)
+                worst = std::max(worst, std::abs(one.getSample(ch, i) - other.getSample(ch, i)));
+        return worst;
+    };
+
+    const auto first = make();
+    CHECK(separator->runs == 2);
+    // At most half a second more on each side, for what comes before and after the part.
+    CHECK(separator->askedFrames <= 2 * (first.getNumSamples() + rate));
+
+    // Another day, after the first save.
+    session.chosen = toPath(session.child("Fim de tarde"));
+    REQUIRE(session.save("saveProject")["ok"].boolean());
+    session.openAgain("Fim de tarde");
+    session.settle(2);
+    const auto again = make();
+    CHECK(separator->runs == 2);
+    CHECK(difference(first, again) == 0);
+
+    // Whoever needs a whole song still gets it, and then it serves the mashup too.
+    for (const auto &song : session.bus().snapshot().media)
+        session.ok(Separating::request(song.id));
+    session.finishJobs();
+    CHECK(separator->runs == 4);
+    const auto fromWhole = make();
+    CHECK(separator->runs == 4);
+    // The rounding to 16 bits of the stems.
+    CHECK(difference(first, fromWhole) <= 1.0f / 32768);
 }
 
 // #489. Separating again would take minutes.

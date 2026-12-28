@@ -102,7 +102,7 @@ function Work({ work, act }: Act & { work: MashupWork }) {
   return <div ref={row} tabIndex={-1} role="group" aria-label={step} className="panel job row">
     <Layers />
     <div className="grow name"><strong>{step}</strong>
-      <small className="below">{mashupOf(work.voice, work.base)}{work.step === 'separating' && ' · Cerca de 2 min por música.'}</small></div>
+      <small className="below">{mashupOf(work.voice, work.base)}{work.step === 'separating' && ' · Menos de 1 min por música.'}</small></div>
     <div className="row push">
       <progress aria-label={step} value={percent} max={100} />
       <span className="number">{percent}%</span>

@@ -390,7 +390,7 @@ O C++ monta a mixagem da Sala e manda o estado pronto para desenhar ([ADR 0010](
 | `setOrderWaits` | Escolhe se a ordem automática espera o editor aberto | `on` |
 | `setShuffle` | Liga ou desliga o modo aleatório, em um passo do desfazer. Ligar sorteia na hora as músicas livres, e desligar traz a ordem automática de volta. Pedir o que já está valendo não muda nada | `on` |
 | `chooseMashup` | Abre a escolha das duas músicas de um mashup | |
-| `makeMashup` | Faz uma música nova com a voz de uma e a base de outra ([ADR 0016](../docs/adr/0016-musica-com-partes-separadas.md)). Pode levar minutos | `voiceId` e `baseId`, de qualquer música da Sala, inclusive a que toca e as que já tocaram |
+| `makeMashup` | Faz uma música nova com a voz de uma e a base de outra ([ADR 0016](../docs/adr/0016-musica-com-partes-separadas.md)). Pode levar até dois minutos | `voiceId` e `baseId`, de qualquer música da Sala, inclusive a que toca e as que já tocaram |
 | `cancelMashup` | Fecha a escolha ou interrompe o preparo. Nada dele fica no projeto | |
 
 `readRoom` devolve o estado em `room`. Toda ação aceita também o devolve, já mudado. O evento `roomChanged` leva o mesmo objeto inteiro a cada mudança. Neste exemplo, uma música já tocou, outra dá lugar à seguinte e uma quarta está sendo lida:
@@ -455,7 +455,7 @@ E durante o preparo:
 
 - `pairs` traz até quatro pares que combinam, do melhor para o pior, e muda quando mais uma música é analisada. Vazio quer dizer que nenhum par combina ainda. A pessoa pode escolher outro: `makeMashup` diz se ele serve.
 - **Recusa:** `makeMashup` recusa na hora, antes de separar, a mesma música dos dois lados, a que ainda não foi lida ou analisada, o par que não combina e qualquer par se o app não tem o separador. `error.message` traz o motivo, pronto para a pessoa, e a escolha continua aberta.
-- `step` é `separating` enquanto o app separa a voz e os instrumentos das duas músicas, alguns minutos para cada uma que nunca foi separada, e depois `building`, enquanto ele monta a música nova. `progress` soma as duas etapas, vai de 0 a 1 e nunca volta.
+- `step` é `separating` enquanto o app separa a voz e os instrumentos do trecho que toca de cada música, menos de um minuto para cada trecho que nunca foi separado, e depois `building`, enquanto ele monta a música nova. `progress` soma as duas etapas, vai de 0 a 1 e nunca volta.
 - **Fim:** `mashup` some e vem um aviso em `notices`. No de sucesso, `tone` é `success` e `undo` aparece em `actions` enquanto o pedido `undo` tirar da fila exatamente aquele mashup. Quem falha ou é cancelado oferece `retry`, que refaz o mesmo par e aproveita o que já foi separado. A exceção é a voz em que ninguém canta, porque o mesmo par daria no mesmo.
 - O mashup entra no fim da fila, com o lugar fixo para a ordem automática, em um passo do desfazer. Daí em diante é uma música como as outras.
 - **Receita:** a mídia do mashup, em `readProject` e nos eventos de mudança, diz em `mashup` do que ele foi feito:
@@ -471,7 +471,7 @@ E durante o preparo:
   - O som está todo no arquivo, então o mashup toca igual sem a receita, como nos feitos antes dela, e sem as duas músicas no projeto.
   - Só o app escreve a receita. O comando `import_media` com `mashup` é recusado com `UnknownField`.
 - O preparo continua se as duas músicas saírem da fila ou se o projeto for salvo. Trocar de projeto ou fechar o app o interrompe, e nada dele fica no disco.
-- Por baixo correm trabalhos comuns, `separate_stems` e `import_media`, que também aparecem em `jobChanged` e `listJobs`. Cancelar um deles para o mashup.
+- Por baixo correm trabalhos comuns, `separate_stems` e `import_media`, que também aparecem em `jobChanged` e `listJobs`. Cancelar um deles para o mashup. Esses `separate_stems` são só do trecho, então o fim deles não quer dizer que a música inteira está separada.
 - Depois de `cancelMashup`, outro `makeMashup` já é aceito. Se o anterior ainda estiver parando, o novo começa assim que ele parar.
 - No chat, `suggest_mashups` devolve os pares e os motivos sem abrir a escolha nem iniciar o preparo. Só a pedido da pessoa, `make_mashup` e `cancel_mashup` iniciam ou interrompem o preparo quando o pedido é aplicado ([ADR 0012](../docs/adr/0012-pedido-da-ia-com-musica-tocando.md), decisão 9). Se faltar o modelo, a IA orienta a pessoa a usar a tela da Sala para autorizar o download.
 - O progresso aparece na fila como no preparo pelo botão. No chat, `get_queue.mashup` também informa o desfecho do último preparo (`done`, `failed` ou `cancelled`) e a mensagem do aviso. Se a música pronta sair da fila, esse campo desaparece.

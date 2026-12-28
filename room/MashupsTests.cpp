@@ -54,6 +54,8 @@ struct Work
     std::map<Id, JobError> refusals;
     // The songs whose parts are ready.
     std::set<Id> separated;
+    // By song: what someone asked to separate of it.
+    std::map<Id, std::optional<SampleRange>> asked;
     Render render = [](const media::MashupOptions &mashup) {
         waitForStop(mashup.isCancelled);
         return media::MashupResult{media::MashupStatus::Cancelled, {}, {}};
@@ -72,8 +74,9 @@ struct Work
     Work()
     {
         mashups = std::make_unique<Mashups>(
-            MashupTools{[this](const Id &id) -> std::shared_ptr<const media::CachedStems> {
-                            return separated.contains(id) ? std::make_shared<media::CachedStems>() : nullptr;
+            MashupTools{[this](const StemJob &wanted) -> std::shared_ptr<const media::CachedStems> {
+                            return separated.contains(wanted.mediaId) ? std::make_shared<media::CachedStems>()
+                                                                      : nullptr;
                         },
                         folder, [this](const media::MashupOptions &mashup) { return render(mashup); }},
             jobs, bus);
@@ -87,7 +90,9 @@ struct Work
     // Like the one of the app: a separation that goes on serves whoever asks for the same song.
     JobManager::Preparation prepare(const JobRequest &request)
     {
-        const auto &id = std::get<StemJob>(request).mediaId;
+        const auto &wanted = std::get<StemJob>(request);
+        const auto &id = wanted.mediaId;
+        asked[id] = wanted.part;
         if (const auto refusal = refusals.find(id); refusal != refusals.end())
             return refusal->second;
         if (const auto job = jobOf(id); goesOn(job))
@@ -187,6 +192,18 @@ TEST_CASE("The progress goes through all the work, and counts only the songs tha
     work.tell(building, JobState::Running, 0.1);
     CHECK(work.progress() == (wasReady ? 0.9 : 0.94));
     CHECK(work.ends.empty());
+}
+
+TEST_CASE("Only what is heard of each song is separated, with a little more of the voice", "[mashups]")
+{
+    Work work;
+    const auto recipe = work.recipe();
+    REQUIRE_FALSE(work.mashups->make(recipe));
+    const auto &voice = recipe.parts.voice, &base = recipe.parts.backing;
+    const auto rate = work.voice.analysis->sampleRate;
+    CHECK(work.asked.at(work.base.mediaId) == SampleRange{base.startSample, base.endSample});
+    // For the stretcher, on each side.
+    CHECK(work.asked.at(work.voice.mediaId) == SampleRange{voice.startSample - rate / 4, voice.endSample + rate / 4});
 }
 
 TEST_CASE("A mashup that stops takes along only the separations that nobody else asked for", "[mashups]")

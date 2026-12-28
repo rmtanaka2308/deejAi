@@ -656,7 +656,8 @@ void App::startRoom()
                 work();
             });
         }},
-        std::nullopt, room::MashupTools{[this](const Id &mediaId) { return stems->find(mediaId); }, session->files()});
+        std::nullopt,
+        room::MashupTools{[this](const StemJob &wanted) { return stems->find(wanted); }, session->files()});
     room->setOrderWaits(preferences->orderWaits());
     services.room = room.get();
     services.reviewHistory = [this](const ProjectSnapshot &current, const ProjectSnapshot &proposed) {

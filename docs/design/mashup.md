@@ -21,7 +21,7 @@ A demonstração usa músicas inventadas e ondas desenhadas. O relógio avança 
 | Quando | O que a pessoa vê e pode fazer |
 | --- | --- |
 | Primeira separação | “Separar as músicas?” e “O modelo que separa voz e instrumentos é só para uso pessoal e de pesquisa.” Foco em “Recusar”. Esc fecha. “Aceitar e baixar (84 MB)” inicia o download uma vez, conforme o [ADR 0015](../adr/0015-stems-com-demucs.md). Recusar mantém a Sala e mostra “Nada foi baixado.” |
-| Preparo | “Baixando o modelo · 84 MB” e depois “Separando as músicas”, nomes, progresso e “Cerca de 2 min por música.” A fila, a pausa da Sala e o chat continuam disponíveis. “Cancelar” interrompe o trabalho. |
+| Preparo | “Baixando o modelo · 84 MB” e depois “Separando as músicas”, nomes, progresso e “Menos de 1 min por música.” A fila, a pausa da Sala e o chat continuam disponíveis. “Cancelar” interrompe o trabalho. |
 | Fim | “Prévia pronta” e “Ouvir prévia · 24 s”, ou “Partes prontas” e “Voltar à transição”. Sem reprodução automática. |
 | Erro ou interrupção | “Não foi possível separar as músicas.” ou “Separação cancelada”. “Tentar de novo” conserva o par. O X dispensa o aviso. |
 | Transição · RF-20 | O quinto ícone abre “Troca por stems”. A linha tracejada sai e a cheia entra. Entra a bateria, depois o baixo e por último a voz. A música anterior sai na ordem inversa. A 120 BPM, 8 e 16 s representam 16 e 32 batidas. A cena “Sem tempo” mostra “As partes não ficaram prontas. A Sala vai usar a troca de graves sem parar o som.” Aplicar registra a alternativa no exemplo. |

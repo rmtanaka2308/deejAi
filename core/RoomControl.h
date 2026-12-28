@@ -202,7 +202,7 @@ struct Mashup
     {
         // The person chooses the two songs.
         Choosing,
-        // In voice and instruments, which takes minutes for each song that was never separated.
+        // In voice and instruments. Only what is heard of each song, which takes less than a minute for each.
         Separating,
         // The new song, out of those parts.
         Building,
