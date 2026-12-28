@@ -13,7 +13,9 @@
 #include <algorithm>
 #include <cmath>
 #include <exception>
+#include <map>
 #include <mutex>
+#include <optional>
 #include <regex>
 #include <set>
 #include <span>
@@ -321,7 +323,7 @@ std::uint64_t totalSize(const std::vector<SavedSong> &songs)
     return total;
 }
 
-// The oldest first. Call it with the mutex of pins() locked.
+// The oldest first. Call it with the mutex of pins() locked, like the next two.
 std::vector<SavedSong> removableSongs(const fs::path &folder, const std::set<std::string> &needed)
 {
     auto songs = savedSongs(folder);
@@ -331,39 +333,51 @@ std::vector<SavedSong> removableSongs(const fs::path &folder, const std::set<std
     return songs;
 }
 
-// All or nothing: when what can leave does not add up to this many bytes, everything stays. The songs change their name
-// first, which can be undone, because another program may have a file open and hold its folder.
-bool removeOldest(const fs::path &folder, std::uint64_t bytes, const std::set<std::string> &needed)
+// All or nothing: when what can leave does not add up to this many bytes, everything stays and the answer is empty. The
+// songs only change their name, which can be undone, because another program may have a file open and hold its folder.
+// Whoever calls deletes the folders of the answer, without the mutex.
+std::vector<fs::path> setOldestAside(const fs::path &folder, std::uint64_t bytes, const std::set<std::string> &needed)
 {
+    const auto songs = removableSongs(folder, needed);
+    if (totalSize(songs) < bytes)
+        return {};
     std::vector<std::pair<fs::path, fs::path>> moved;
+    std::uint64_t found = 0;
+    for (const auto &song : songs)
     {
-        const std::lock_guard lock(pins().mutex);
-        const auto songs = removableSongs(folder, needed);
-        if (totalSize(songs) < bytes)
-            return false;
-        std::uint64_t found = 0;
-        for (const auto &song : songs)
-        {
-            if (found >= bytes)
-                break;
-            const auto from = song.item.path.parent_path(), to = temporaryFolder(folder);
-            std::error_code error;
-            fs::rename(from, to, error);
-            if (error)
-                continue;
-            moved.emplace_back(from, to);
-            found += song.item.use.size;
-        }
-        if (found < bytes)
-        {
-            for (const auto &[from, to] : moved)
-                retry([&](std::error_code &error) { fs::rename(to, from, error); });
-            return false;
-        }
+        if (found >= bytes)
+            break;
+        const auto from = song.item.path.parent_path(), to = temporaryFolder(folder);
+        std::error_code error;
+        fs::rename(from, to, error);
+        if (error)
+            continue;
+        moved.emplace_back(from, to);
+        found += song.item.use.size;
     }
+    std::vector<fs::path> aside;
     for (const auto &[from, to] : moved)
-        retry([&](std::error_code &error) { fs::remove_all(to, error); });
-    return true;
+        if (found < bytes)
+            retry([&](std::error_code &error) { fs::rename(to, from, error); });
+        else
+            aside.push_back(to);
+    return aside;
+}
+
+// Removes the songs used the longest ago until the rest fits, except the needed ones. Returns the size of the rest.
+std::uint64_t trimSongs(const fs::path &folder, std::uint64_t limit, const std::set<std::string> &needed)
+{
+    std::vector<detail::CacheItem> items;
+    std::set<fs::path> staying;
+    for (auto &song : savedSongs(folder))
+    {
+        if (needed.contains(song.song))
+            staying.insert(song.item.path);
+        items.push_back(std::move(song.item));
+    }
+    return detail::trimCache(std::move(items), limit, [&](const fs::path &manifest) {
+        return !staying.contains(manifest) && removeSong(manifest.parent_path());
+    });
 }
 
 bool canBeWritten(const std::string &name)
@@ -436,41 +450,46 @@ class Preparation
         manifest_.frames = reader.frames();
     }
 
-    // This song and those that wait for their turn. Reads each of these whole, so only call it when something may
-    // leave, and without the lock.
-    std::set<std::string> neededSongs()
+    // Calls remove with the mutex of pins() locked and the songs that have to stay: this one and those that wait for
+    // their turn. Each of these is read whole, which takes time, so only call it when something may leave. They are
+    // read without the mutex, and someone may ask for another one meanwhile, so the list has to be the same after
+    // locking. Each round reads at least one more song of the project, so it ends.
+    template <class Remove> auto removeUnneeded(Remove remove)
     {
-        std::set<std::string> needed{manifest_.song};
-        if (!options_.waitingSongs)
-            return needed;
-        for (const auto &path : options_.waitingSongs())
+        std::map<fs::path, std::optional<std::string>> read;
+        for (;;)
         {
+            std::vector<fs::path> unread;
+            {
+                const std::lock_guard lock(pins().mutex);
+                std::set<std::string> needed{manifest_.song};
+                for (const auto &path : options_.waitingSongs ? options_.waitingSongs() : std::vector<fs::path>{})
+                {
+                    if (path == options_.sourcePath)
+                        continue;
+                    if (const auto song = read.find(path); song == read.end())
+                        unread.push_back(path);
+                    else if (song->second)
+                        needed.insert(*song->second);
+                }
+                if (unread.empty())
+                    return remove(needed);
+            }
             std::string ignored; // Without the song, its stems cannot be asked for either.
-            if (path != options_.sourcePath)
-                if (auto hash = hashFile<detail::Sha256>(path, control_, 0, 0, ignored))
-                    needed.insert(std::move(*hash));
+            for (const auto &path : unread)
+                read[path] = hashFile<detail::Sha256>(path, control_, 0, 0, ignored);
         }
-        return needed;
     }
 
     std::uint64_t trim()
     {
         const auto limit = options_.maxCacheBytes;
-        std::set<std::string> needed;
-        if (totalSize(savedSongs(folder_)) > limit)
-            needed = neededSongs();
-        const std::lock_guard lock(pins().mutex);
-        std::vector<detail::CacheItem> items;
-        std::set<fs::path> staying;
-        for (auto &song : savedSongs(folder_))
         {
-            if (needed.contains(song.song))
-                staying.insert(song.item.path);
-            items.push_back(std::move(song.item));
+            const std::lock_guard lock(pins().mutex);
+            if (totalSize(savedSongs(folder_)) <= limit)
+                return trimSongs(folder_, limit, {}); // Only counts them.
         }
-        return detail::trimCache(std::move(items), limit, [&](const fs::path &manifest) {
-            return !staying.contains(manifest) && removeSong(manifest.parent_path());
-        });
+        return removeUnneeded([&](const std::set<std::string> &needed) { return trimSongs(folder_, limit, needed); });
     }
 
     // The pointer given to the caller keeps the pin alive.
@@ -584,7 +603,13 @@ class Preparation
             const std::lock_guard lock(pins().mutex);
             return totalSize(removableSongs(folder_, {manifest_.song})) >= bytes;
         }();
-        if (!mayFit || !removeOldest(folder_, bytes, neededSongs()) || lacking() > 0)
+        std::vector<fs::path> aside;
+        if (mayFit)
+            aside = removeUnneeded(
+                [&](const std::set<std::string> &needed) { return setOldestAside(folder_, bytes, needed); });
+        for (const auto &song : aside)
+            retry([&](std::error_code &error) { fs::remove_all(song, error); });
+        if (aside.empty() || lacking() > 0)
             throw Failure{Code::WriteFailed, "There is not enough space on the disk"};
     }
 

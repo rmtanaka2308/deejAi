@@ -32,7 +32,8 @@ struct StemCacheOptions
     std::function<bool()> isCancelled;
 
     // The WAVs of other songs that someone asked for and that wait for their turn. Their stems do not leave to make
-    // room. Called on the thread of this call, and only when something may have to leave.
+    // room. Called on the thread of this call, and only when something may have to leave. It is asked again until the
+    // list has nothing new, with the caches locked, so it has to answer from memory and must not call a cache.
     std::function<std::vector<std::filesystem::path>()> waitingSongs = nullptr;
 
     // Only gives stems that are ready. Without them, the answer is NotReady: nothing was separated, and no song left.
