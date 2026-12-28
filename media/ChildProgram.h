@@ -7,7 +7,9 @@
 
 namespace deejai::media::detail
 {
-// Another program. It ends with this object, without being asked, and with the app, even when the app is killed.
+// Another program. It ends with this object, without being asked, and with the app, even when the app is killed. It
+// receives the environment of the app, except NODE_OPTIONS, which is meant for the Node of the person: a module that is
+// gone, for example, would not let ours start.
 class ChildProgram
 {
   public:

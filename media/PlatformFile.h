@@ -88,6 +88,11 @@ class SourceFile
     void close() noexcept;
 
     bool isOpen() const noexcept;
+    // Whether open() or read() just failed only because another program has the file for itself. Never on Linux.
+    bool heldByAnother() const noexcept
+    {
+        return held_;
+    }
     std::uint64_t size() const noexcept
     {
         return size_;
@@ -106,6 +111,7 @@ class SourceFile
     int fd_ = -1;
 #endif
     std::uint64_t size_ = 0;
+    bool held_ = false;
 };
 
 enum class PublishStatus

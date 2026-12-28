@@ -3,6 +3,7 @@
 #include "JobManager.h"
 #include "StemModelStatus.h"
 
+#include <atomic>
 #include <cstdint>
 #include <filesystem>
 #include <functional>
@@ -48,6 +49,10 @@ class StemModel final
     std::filesystem::path file() const;
     StemModelStatus status() const;
 
+    // For SeparatorProgram, which reads them whole and may find that they are of no use. From then on they count as
+    // missing, until a download ends well. Call the result on any thread, also after this object is gone.
+    std::function<void()> whenUnusable() const;
+
     // For JobManager::Options. Asking again during a download answers with the same job.
     JobManager::Preparation prepare(const DownloadStemModelJob &request);
     void jobChanged(const JobStatus &status);
@@ -58,5 +63,6 @@ class StemModel final
     Id jobId_;
     // Asking again does not count on a download that is about to stop.
     bool stopping_ = false;
+    std::shared_ptr<std::atomic_bool> unusable_ = std::make_shared<std::atomic_bool>(false);
 };
 } // namespace deejai::media

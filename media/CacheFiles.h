@@ -42,14 +42,19 @@ class ContentHash
 };
 
 // Reads the whole file with little memory. Calls onBlock with the part that is done before each block, and it may throw
-// to stop. Empty when the file cannot be read.
+// to stop. Empty when the file cannot be read, and then heldByAnother says if it is only for now.
 template <class Hash>
 std::optional<std::string> hashFile(const std::filesystem::path &path, const std::function<void(double)> &onBlock,
-                                    std::string &errorMessage)
+                                    std::string &errorMessage, bool *heldByAnother = nullptr)
 {
     SourceFile file;
-    if (!file.open(path, errorMessage))
+    const auto failed = [&]() -> std::optional<std::string> {
+        if (heldByAnother != nullptr)
+            *heldByAnother = file.heldByAnother();
         return {};
+    };
+    if (!file.open(path, errorMessage))
+        return failed();
     Hash hash;
     std::vector<std::uint8_t> block(256 * 1024);
     std::uint64_t done = 0;
@@ -57,7 +62,7 @@ std::optional<std::string> hashFile(const std::filesystem::path &path, const std
     {
         onBlock(std::min(1.0, static_cast<double>(done) / (file.size() + 1.0)));
         if (!file.read(block.data(), block.size(), got, errorMessage))
-            return {};
+            return failed();
         hash.update(block.data(), got);
     }
     return hash.hexDigest();
