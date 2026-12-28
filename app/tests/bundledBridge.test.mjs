@@ -4,8 +4,7 @@
 import { after, test } from 'node:test'
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
-import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, symlinkSync }
-  from 'node:fs'
+import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { basename, dirname, join } from 'node:path'
 
@@ -23,21 +22,6 @@ function copyDir(from, to) {
   }
 }
 
-// On Windows the system takes a moment to release the handle of a program that just ran.
-function renameWhenFree(from, to) {
-  const pause = new Int32Array(new SharedArrayBuffer(4))
-  for (let attempt = 1; ; attempt++) {
-    try {
-      renameSync(from, to)
-      return
-    } catch (error) {
-      const waiting = error.code === 'EPERM' || error.code === 'EBUSY' || error.code === 'EACCES'
-      if (!waiting || attempt === 20) throw error
-      Atomics.wait(pause, 0, 0, 100)
-    }
-  }
-}
-
 // Spaces and accents, as in the folder of many people.
 const outside = mkdtempSync(join(tmpdir(), 'deejAi em outra máquina '))
 after(() => rmSync(outside, { recursive: true, force: true, maxRetries: 20, retryDelay: 100 }))
@@ -45,6 +29,18 @@ const folder = join(outside, 'app')
 for (const part of ['node', 'bridge']) copyDir(join(dirname(app), part), join(folder, part))
 const program = join(folder, basename(probe))
 copyFileSync(probe, program)
+
+// A folder of its own, never used by the program with its Node, because Windows may still hold the files of a
+// program that just ran.
+function appWithout(part) {
+  const other = join(outside, `without-${part}`)
+  for (const kept of part === 'node' ? ['bridge'] : ['node'])
+    copyDir(join(dirname(app), kept), join(other, kept))
+  const executable = join(other, basename(probe))
+  copyFileSync(probe, executable)
+  return executable
+}
+const missing = Object.fromEntries(['node', 'bridge'].map(part => [part, appWithout(part)]))
 
 // Only what the system itself needs. On Linux the app starts the bridge with setsid.
 function pathWithoutNode() {
@@ -55,30 +51,25 @@ function pathWithoutNode() {
   return tools
 }
 
-function open(path = process.env.PATH) {
+function open(executable = program, path = process.env.PATH) {
   // Windows also accepts Path, and two of them would leave the old one in use.
   const others = Object.entries(process.env).filter(([name]) => name.toUpperCase() !== 'PATH')
   const env = { ...Object.fromEntries(others), PATH: path }
-  return JSON.parse(execFileSync(program, { cwd: outside, env, encoding: 'utf8', timeout: 30_000 }))
+  return JSON.parse(execFileSync(executable, { cwd: outside, env, encoding: 'utf8', timeout: 30_000 }))
 }
 
 test('a copy of the app opens the bridge on a computer without Node', () => {
-  assert.deepEqual(open(pathWithoutNode()), { reply: { id: 'hello', ok: true, pong: true } })
+  assert.deepEqual(open(program, pathWithoutNode()), { reply: { id: 'hello', ok: true, pong: true } })
 })
 
 // This computer has both elsewhere, in the PATH and in the source folder, and the app must not use them.
 for (const [part, file] of [['node', nodeName], ['bridge', 'process.ts']]) {
   test(`without its own ${part}, the app says that ${file} is missing`, () => {
-    renameWhenFree(join(folder, part), join(folder, `${part}-away`))
-    try {
-      const { error } = open()
-      assert.equal(error?.code, 'bridge_missing')
-      assert.ok(error.message.includes(file), error.message)
-      assert.ok(!error.message.includes(outside), 'the message shows a folder of the person')
-      assert.notEqual(error.hint, '')
-    } finally {
-      renameWhenFree(join(folder, `${part}-away`), join(folder, part))
-    }
+    const { error } = open(missing[part])
+    assert.equal(error?.code, 'bridge_missing')
+    assert.ok(error.message.includes(file), error.message)
+    assert.ok(!error.message.includes(outside), 'the message shows a folder of the person')
+    assert.notEqual(error.hint, '')
   })
 }
 
