@@ -564,6 +564,9 @@ it('asks the engine for what the screen asks', async () => {
     [{ type: 'retryNotice', noticeId: 'n' }, { op: 'room', action: { kind: 'retryNotice', noticeId: 'n' } }],
     [{ type: 'dismissNotice', noticeId: 'n' }, { op: 'room', action: { kind: 'dismissNotice', noticeId: 'n' } }],
     [{ type: 'acceptSuggestion', suggestionId: 'g' }, { op: 'room', action: { kind: 'acceptSuggestion', suggestionId: 'g' } }],
+    ...(['chooseMashup', 'cancelMashup'] as const)
+      .map((type): [RoomAction, Request] => [{ type }, { op: 'room', action: { kind: type } }]),
+    [{ type: 'makeMashup', voiceId: 'a', baseId: 'b' }, { op: 'room', action: { kind: 'makeMashup', voiceId: 'a', baseId: 'b' } }],
     [{ type: 'dismissSuggestion', suggestionId: 'g' }, { op: 'room', action: { kind: 'dismissSuggestion', suggestionId: 'g' } }],
     ...([false, true]).map((on): [RoomAction, Request] =>
       [{ type: 'setSuggestions', on }, { op: 'room', action: { kind: 'setSuggestions', on } }]),
