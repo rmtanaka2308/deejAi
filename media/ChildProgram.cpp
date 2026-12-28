@@ -5,6 +5,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <optional>
+#include <string_view>
 
 #if defined(_WIN32)
 #ifndef NOMINMAX
@@ -102,6 +103,27 @@ class ChildProgram::Process
     };
     using Handle = std::unique_ptr<void, Close>;
 
+    // Each variable ends in a zero, and so does the list.
+    static std::wstring itsEnvironment()
+    {
+        constexpr std::wstring_view left = L"NODE_OPTIONS=";
+        std::wstring kept;
+        const auto all = ::GetEnvironmentStringsW();
+        for (auto next = all; next != nullptr && *next != L'\0';)
+        {
+            const std::wstring_view variable(next);
+            // Windows does not tell capitals apart in these names.
+            if (::_wcsnicmp(next, left.data(), left.size()) != 0)
+                kept.append(variable).push_back(L'\0');
+            next += variable.size() + 1;
+        }
+        if (all != nullptr)
+            ::FreeEnvironmentStringsW(all);
+        // An empty list also needs two.
+        kept.append(2, L'\0');
+        return kept;
+    }
+
     std::optional<Cause> start(const std::vector<std::filesystem::path> &words)
     {
         // Nobody else has this job, so the system closes it when the app goes away, and with it the program.
@@ -140,13 +162,14 @@ class ChildProgram::Process
         std::wstring line;
         for (const auto &word : words)
             line += L"\"" + word.native() + L"\" ";
+        auto environment = itsEnvironment();
         // The program inherits this. Otherwise Windows may tell the person about a missing library or a crash in a
         // window of its own, and only end the program when that window closes.
         const auto mode = ::SetErrorMode(SEM_FAILCRITICALERRORS | SEM_NOGPFAULTERRORBOX);
         PROCESS_INFORMATION started{};
         open = open && ::CreateProcessW(words[0].c_str(), line.data(), nullptr, nullptr, TRUE,
-                                        CREATE_NO_WINDOW | EXTENDED_STARTUPINFO_PRESENT, nullptr, nullptr,
-                                        &startup.StartupInfo, &started);
+                                        CREATE_NO_WINDOW | CREATE_UNICODE_ENVIRONMENT | EXTENDED_STARTUPINFO_PRESENT,
+                                        environment.data(), nullptr, &startup.StartupInfo, &started);
         ::SetErrorMode(mode);
         ::DeleteProcThreadAttributeList(startup.lpAttributeList);
         if (!open)
@@ -229,6 +252,11 @@ class ChildProgram::Process
         for (const auto &word : words)
             line.push_back(const_cast<char *>(word.c_str()));
         line.push_back(nullptr);
+        std::vector<char *> environment;
+        for (auto variable = environ; variable != nullptr && *variable != nullptr; ++variable)
+            if (!std::string_view(*variable).starts_with("NODE_OPTIONS="))
+                environment.push_back(*variable);
+        environment.push_back(nullptr);
         std::array<int, 2> ends{};
         if (::pipe2(ends.data(), O_CLOEXEC) != 0)
             return Cause::NoMemory;
@@ -243,7 +271,7 @@ class ChildProgram::Process
             // away with the app, which may have happened already.
             ::prctl(PR_SET_PDEATHSIG, SIGKILL);
             if (::getppid() == app && ::dup2(ends[1], STDOUT_FILENO) >= 0)
-                ::execv(line[0], line.data());
+                ::execve(line[0], line.data(), environment.data());
             ::_exit(127);
         }
         ::close(ends[1]);

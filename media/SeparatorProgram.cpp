@@ -84,8 +84,9 @@ std::optional<double> progressIn(std::string_view line)
 } // namespace
 
 SeparatorProgram::SeparatorProgram(std::filesystem::path program, std::filesystem::path weights,
-                                   std::string weightsSha256)
-    : program_(std::move(program)), weights_(std::move(weights)), weightsSha256_(std::move(weightsSha256))
+                                   std::string weightsSha256, std::function<void()> weightsUnreadable)
+    : program_(std::move(program)), weights_(std::move(weights)), weightsSha256_(std::move(weightsSha256)),
+      weightsUnreadable_(std::move(weightsUnreadable))
 {
 }
 
@@ -106,10 +107,17 @@ std::optional<SeparationError> SeparatorProgram::missing(const std::function<voi
     std::string message;
     if (detail::inspectPathNoFollow(weights_, message) == detail::PathStatus::NotFound)
         return SeparationError{Code::ModelMissing, "There are no weights"};
-    const auto hash = detail::hashFile<detail::Sha256>(weights_, [&](double) { poll(); }, message);
-    // Another program may hold them for a moment, which does not make them wrong.
+    bool held = false;
+    const auto hash = detail::hashFile<detail::Sha256>(weights_, [&](double) { poll(); }, message, &held);
     if (!hash)
-        return SeparationError{Code::Unavailable, "Cannot read the weights: " + message};
+    {
+        // Another program may hold them for a moment, which does not make them wrong.
+        if (held || !weightsUnreadable_)
+            return SeparationError{Code::Unavailable, "Cannot read the weights: " + message};
+        // They stay, because they may still be good. The download reads them again before it brings others.
+        weightsUnreadable_();
+        return SeparationError{Code::ModelMissing, "Cannot read the weights: " + message};
+    }
     if (weightsSha256_.empty() || *hash == weightsSha256_)
         return {};
     // Of no use to anyone, and while they are there it looks as if there is nothing to download.

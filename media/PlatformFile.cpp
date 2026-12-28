@@ -345,6 +345,7 @@ bool SourceFile::isOpen() const noexcept
 bool SourceFile::open(const std::filesystem::path &path, std::string &errorMessage)
 {
     close();
+    held_ = false;
     errorMessage.clear();
 
     if (path.empty())
@@ -360,6 +361,7 @@ bool SourceFile::open(const std::filesystem::path &path, std::string &errorMessa
     if (h == INVALID_HANDLE_VALUE)
     {
         const DWORD err = ::GetLastError();
+        held_ = isTransientWindowsLockError(err);
         errorMessage = "Failed to open source file: " + formatWinError(err);
         return false;
     }
@@ -465,6 +467,7 @@ bool SourceFile::read(void *buffer, std::size_t maxBytes, std::size_t &bytesRead
         const DWORD err = ::GetLastError();
         if (err == ERROR_HANDLE_EOF)
             return true;
+        held_ = isTransientWindowsLockError(err);
         errorMessage = "Failed to read source file: " + formatWinError(err);
         return false;
     }

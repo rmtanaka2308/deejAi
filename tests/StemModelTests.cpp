@@ -80,8 +80,8 @@ void letRead(const fs::path &file, bool allowed)
 {
 #if defined(_WIN32)
     PSECURITY_DESCRIPTOR rules = nullptr;
-    // Full access to everyone, or to nobody.
-    REQUIRE(::ConvertStringSecurityDescriptorToSecurityDescriptorW(allowed ? L"D:P(A;;FA;;;WD)" : L"D:P",
+    // Full access to everyone, or only to delete it, which the folder of a person also gives.
+    REQUIRE(::ConvertStringSecurityDescriptorToSecurityDescriptorW(allowed ? L"D:P(A;;FA;;;WD)" : L"D:P(A;;SD;;;WD)",
                                                                    SDDL_REVISION_1, &rules, nullptr));
     const auto done = ::SetFileSecurityW(file.c_str(), DACL_SECURITY_INFORMATION, rules);
     ::LocalFree(rules);
@@ -263,7 +263,7 @@ struct App
         media::ProjectStems::Options separating;
         separating.projectDirectory = ProjectFolder(folder / "project");
         separating.separator = std::make_shared<media::SeparatorProgram>(
-            media::detail::utf8ToPath(DEEJAI_FALSE_SEPARATOR), model->file(), source.sha256);
+            media::detail::utf8ToPath(DEEJAI_FALSE_SEPARATOR), model->file(), source.sha256, model->whenUnreadable());
         stems = std::make_unique<media::ProjectStems>(*jobs, bus, std::move(separating));
         services.jobs = jobs.get();
         services.stemModel = [this] { return model->status(); };
