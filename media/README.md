@@ -47,13 +47,14 @@ Erro das marcas a 100, 120, 125 e 150 BPM, com o modelo de verdade e música ger
 | Bumbo que leva 20 ms para subir | 13,4 e 29,5 ms | 3,6 e 6,6 ms |
 | Batida fraca com melodia por cima | 8,4 e 30,5 ms | 0,0 e 0,7 ms |
 
-Em uma música de 4 minutos, isso leva de 50 a 90 ms, e a análise inteira, cerca de 15 s. O tempo cresce no ritmo da duração, mesmo quando o modelo erra um trecho longo.
+Em uma música de 4 minutos, isso leva de 45 a 100 ms, e a análise inteira, cerca de 15 s. O tempo cresce no ritmo da duração, mesmo quando o modelo erra um trecho longo.
 
 Limites:
 
 - **Ataque lento:** a marca fica alguns milissegundos depois do começo, onde o som já se destaca do resto.
 - **Dois sons de mesma força a até 30 ms um do outro**, como uma palma dupla: não dá para saber qual é a batida, e todas as marcas podem ir para o primeiro. Se ele for bem mais fraco, vale o segundo.
 - **Grave forte e chimbal adiantado.** Se o grave encobrir o ataque, parte das marcas pode ficar atrasada. Ao emendar com uma faixa corrigida, o desencontro pode aumentar mesmo que a transição seja aceita.
+- **Baterista que varia muito ou bumbo lento:** a média melhora, mas algumas marcas podem ficar mais longe do golpe do que o modelo as pôs.
 - **Marcas a mais:** as que o modelo põe entre duas batidas continuam lá. Com muitas delas, o BPM também pode errar.
 - As constantes no começo de `BeatAttacks.cpp` só foram ajustadas com áudio gerado por código.
 
