@@ -2337,7 +2337,7 @@ struct Room::Impl
             return std::move(*error);
         if (auto full = whyFull(asked, held(moment())))
             return refused(*std::move(full));
-        if (auto error = mashups.whyNot(replaces))
+        if (auto error = mashups.whyNotNow(replaces))
             return *std::move(error);
         const auto &found = std::get<Mashups::Recipe>(recipe);
         return PlannedMashup{found.voice.name, found.base.name, found.parts.reason.text,

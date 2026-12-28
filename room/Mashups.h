@@ -67,7 +67,7 @@ class Mashups
     // What to do with two songs that the person chose, or why they do not fit, in words for the person.
     static std::variant<Recipe, CommandError> match(Song voice, Song base);
     // Why none can start now, for the person. With `replaces`, the one that is being made is about to be cancelled.
-    std::optional<CommandError> whyNot(bool replaces = false) const;
+    std::optional<CommandError> whyNotNow(bool replaces = false) const;
     // Starts, and closes the choice. The error is for the person too, and then nothing started.
     std::optional<CommandError> make(Recipe recipe);
     // Closes the choice, or stops the work. An answer means that it ended now. Otherwise jobChanged() tells it, because

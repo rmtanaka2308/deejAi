@@ -124,7 +124,7 @@ std::variant<Mashups::Recipe, CommandError> Mashups::match(Song voice, Song base
     return Recipe{std::move(voice), std::move(base), std::get<mix::MashupSuggestion>(std::move(answer))};
 }
 
-std::optional<CommandError> Mashups::whyNot(bool replaces) const
+std::optional<CommandError> Mashups::whyNotNow(bool replaces) const
 {
     if (making_ && !replaces)
         return refused("Espere a separação terminar ou cancele para escolher outro par.");
@@ -135,7 +135,7 @@ std::optional<CommandError> Mashups::whyNot(bool replaces) const
 
 std::optional<CommandError> Mashups::make(Recipe recipe)
 {
-    if (auto error = whyNot())
+    if (auto error = whyNotNow())
         return error;
     making_ = Making{.recipe = std::move(recipe)};
     for (std::size_t i = 0; i < making_->separations.size(); ++i)
