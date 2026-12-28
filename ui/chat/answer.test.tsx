@@ -2,6 +2,7 @@
 // reader hears. What scrolls and what is copied need a page: selfTest/testChat.tsx.
 import { renderToStaticMarkup } from 'react-dom/server'
 import { expect, it } from 'vitest'
+import { ChatAnswer } from '../components/ChatAnswer'
 import { ChatDock } from '../components/ChatDock'
 import type { ChatTurn } from '../contract.generated'
 import { scenes } from '../room/scenes'
@@ -18,8 +19,11 @@ function page(answer: string, rest: Partial<ChatTurn> = {}) {
 const draw = (answer: string, state: ChatTurn['state'] = 'done') =>
   page(answer, { state }).split('aria-label="Resposta"')[1].split('</article>')[0].replace(/ class="[^"]*"/g, '')
 const text = (html: string) => html.replace(/^[^>]*>/, '').replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim()
-/** What is on the screen while the answer is at this point. */
-const arriving = (answer: string) => text(draw(answer, 'working')).replace('● ', '').split(' Pensando…')[0].split(' Conferindo')[0]
+/**
+ * What is on the screen while the answer is at this point. Only the answer is drawn, because drawing the rest of the
+ * chat for every letter costs most of the test.
+ */
+const arriving = (answer: string) => text(renderToStaticMarkup(<ChatAnswer text={answer} arriving={true} />))
 
 const owner = `**Ver a fila:** posso listar o que vem.
 
@@ -76,11 +80,23 @@ it('keeps the request of the person as plain text', () => {
   expect(page('Certo.', { request: [{ kind: 'text', text: '**Sobe** | <b>isto</b>' }] })).toContain('**Sobe** | &lt;b&gt;isto&lt;/b&gt;')
 })
 
-it('shows no loose signs while the answer arrives', () => {
-  for (let end = 1; end <= owner.length; ++end) {
+// One case per line of the answer, each with its own time limit, and every letter still checked in order.
+const blocks = owner.split(/(?<=\n)/)
+let first = 1
+const arrivalCases: [string, number, number][] = blocks.map((block, i) => {
+  const range: [string, number, number] = [`part ${i + 1} of ${blocks.length}`, first, first + block.length - 1]
+  first += block.length
+  return range
+})
+
+it.each(arrivalCases)('shows no loose signs while the answer arrives (%s)', (_, from, to) => {
+  for (let end = from; end <= to; ++end) {
     const shown = arriving(owner.slice(0, end))
     expect(shown, JSON.stringify(owner.slice(0, end))).not.toMatch(/[*|]|--|^- | -$/)
   }
+})
+
+it('closes the signs it already knows and holds back what is not known yet while the answer arrives', () => {
   expect(draw('Veja **a fi', 'working')).toContain('<strong>a fi</strong>')
   expect(draw('Use `120', 'working')).toContain('<code>120</code>')
   expect(arriving('Leia [o site](https://exem')).toBe('Leia o site')
