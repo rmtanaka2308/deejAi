@@ -4945,3 +4945,39 @@ TEST_CASE("Neither shuffle nor the automatic order parts a mashup from the two s
             CHECK(together() == expected);
         }
 }
+
+TEST_CASE("The first mashups that the app proposes are between songs in a row", "[bridge]")
+{
+    Bridging session;
+    session.addSteps("Maré");
+    // Long enough for a mashup on each side of it.
+    session.addSteps("Lume", {.bpm = 124, .beats = 128});
+    session.addSteps("Farol", {.beats = 88});
+    session.settle(3);
+    const auto pairs = [&] {
+        session.ok(ask("chooseMashup"));
+        const auto page = session.page();
+        const auto nameOf = [&](const Json &id) {
+            const auto all = session.songs();
+            const auto song = std::ranges::find(all, id.str(), &room::PlacedSong::entryId);
+            return song == all.end() ? "nothing" : song->name;
+        };
+        std::vector<std::string> found;
+        for (const auto &pair : page["mashup"]["pairs"].array())
+            found.push_back(nameOf(pair["voiceId"]) + " over " + nameOf(pair["baseId"]));
+        session.ok(ask("cancelMashup"));
+        return found;
+    };
+    const auto all = pairs();
+    CAPTURE(all);
+    REQUIRE(all.size() > 2);
+    CHECK(std::set(all.begin(), all.begin() + 2) == std::set<std::string>{"Maré over Lume", "Lume over Farol"});
+
+    // One that is already there is not proposed again.
+    session.bridge();
+    const auto left = pairs();
+    CAPTURE(left);
+    REQUIRE_FALSE(left.empty());
+    CHECK(left.front() == "Lume over Farol");
+    CHECK(std::ranges::count(left, "Maré over Lume") == 0);
+}

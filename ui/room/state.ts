@@ -118,7 +118,7 @@ export type MashupWork = { kind: 'making', voice: string, base: string } & (
 
 /** A song with the voice of one song and the base of another, from the choice of the two until it is in the queue. */
 export type Mashup =
-  /** The person is choosing. The pairs that fit best, the best one first, and none while no two songs fit. */
+  /** The person is choosing. A few pairs that fit, the ones to propose first in front, and none while no two songs fit. */
   | { kind: 'choosing', pairs: MashupPair[] }
   | MashupWork
 

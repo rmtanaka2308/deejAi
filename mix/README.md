@@ -216,7 +216,7 @@ A nota só ordena os pares. A velocidade vale até 50 pontos e perde tudo ao che
 
 `matchMashup` responde por um par que a pessoa escolheu. Dá a mesma sugestão que `suggestMashups` daria naquele sentido, ou diz o que impede o par (`MashupObstacle`) e, quando o problema é de uma música só, de qual delas.
 
-`matchBridge` escolhe os trechos de um mashup que toca **entre duas músicas seguidas** (RF-39, #536): a voz da primeira continua sobre a base da segunda, que depois segue de onde a base parou. O par combina pelas mesmas regras, mas os trechos são outros. Quem a chama é a Sala (`room/Mashups.h`), para aceitar o pedido e de novo depois de separar a voz.
+`matchBridge` escolhe os trechos de um mashup que toca **entre duas músicas seguidas** (RF-39, #536): a voz da primeira continua sobre a base da segunda, que depois segue de onde a base parou. O par combina pelas mesmas regras, mas os trechos são outros. Quem a chama é a Sala (`room/Mashups.h`), para propor os pares, para aceitar o pedido e de novo depois de separar a voz.
 
 - **Lugar:** a base é o primeiro trecho forte da música dela, e a voz, o último. Forte é até 6 dB abaixo do mais forte com a mesma duração, o que tira a introdução baixa e o final que some. Cada música ainda toca pelo menos 8 s sozinha. Sem lugar, a resposta é `NoPlace`, com a música que não tem. Se cada uma tem lugar, mas nunca com a mesma duração, é `LengthsDiffer`.
 - **Voz:** quem chama dá um custo a cada trecho (`VoiceCost`). Zero é o ideal, e sem custo o trecho não serve. Ganha o menor e, no empate, a duração preferida e depois o mais perto do fim. Antes de separar a música, o custo só tira os trechos que já passaram.

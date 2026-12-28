@@ -41,6 +41,10 @@ constexpr auto kPlainChange = "Sem análise, a troca é simples.";
 constexpr auto kGoesOn = "O mashup liga as duas músicas sem troca.";
 constexpr auto kTooLateForLonger = "Já não dá tempo para uma troca mais longa.";
 
+// The time to make a mashup, before the app proposes one with the song that plays. The two separations took 37 s where
+// they were measured, and other computers are slower.
+constexpr double kMashupSeconds = 60;
+
 // The windows of the analysis have half a second, so the real end is up to that much earlier. By then the next song
 // already covers it. mix/QueueOrder.cpp uses the same level for silence.
 constexpr double kSilenceDbfs = -60;
@@ -2335,7 +2339,7 @@ struct Room::Impl
         const auto hidden = hiddenEntries(asked, untouchable);
         const auto awaiting = std::ranges::count_if(
             asked, [&](const QueueEntry &entry) { return !contains(hidden, entry.id) && awaitsAnalysis(entry); });
-        return {Mashups::pairs(songsForMashup(asked, untouchable)), std::size_t(awaiting)};
+        return {Mashups::pairs(songsForMashup(asked, untouchable), neighboursIn(asked)), std::size_t(awaiting)};
     }
     // One of them, or why it cannot be in a mashup now.
     std::variant<Mashups::Song, CommandError> songForMashup(const std::vector<QueueEntry> &queue, const Id &id) const
@@ -2362,7 +2366,9 @@ struct Room::Impl
         return refused("“" + name + "” ainda está sendo analisada. Tente de novo daqui a pouco.");
     }
     // Where a mashup fits between two entries of this queue. Nothing when the second one is not right after the first.
-    std::optional<MashupGap> gapBetween(const std::vector<QueueEntry> &queue, const Id &voice, const Id &base) const
+    // The one that the app proposes leaves time to make it.
+    std::optional<MashupGap> gapBetween(const std::vector<QueueEntry> &queue, const Id &voice, const Id &base,
+                                        bool isProposal = false) const
     {
         const auto first = std::ranges::find(queue, voice, &QueueEntry::id);
         if (first == queue.end() || std::next(first) == queue.end() || std::next(first)->id != base)
@@ -2374,11 +2380,13 @@ struct Room::Impl
         {
             const auto when = moment();
             const auto index = std::size_t(from - songs.begin()), settled = settledSongs(timeline(), when);
+            const auto work = std::llround(kMashupSeconds * timeline().sampleRate);
             // The next one is already coming in.
             if (index + 1 < settled)
                 gap.played = std::numeric_limits<std::int64_t>::max();
             else if (index < settled)
-                gap.played = playedAt(*from, when.entry);
+                // In whole steps, so that the pairs do not change all the time.
+                gap.played = playedAt(*from, isProposal && playing() ? (when.entry / work + 2) * work : when.entry);
             if (from != songs.begin() && goesOn(*std::prev(from), *from))
                 gap.voiceFrom = from->clip.sourceOffsetSamples + alone;
         }
@@ -2397,6 +2405,21 @@ struct Room::Impl
         const auto *from = mediaOf(*first, project()), *between = mediaOf(*(first + 1), project()),
                    *to = mediaOf(*(first + 2), project());
         return from && between && to && goesOn(*from, *between) && goesOn(*between, *to);
+    }
+    // The songs of this queue in a row, for the app to propose first the mashups that join them.
+    std::vector<Mashups::Neighbours> neighboursIn(const std::vector<QueueEntry> &queue) const
+    {
+        std::vector<Mashups::Neighbours> found;
+        for (std::size_t i = 0; i + 1 < queue.size(); ++i)
+        {
+            const auto &voice = queue[i].id;
+            if (isOver(voice))
+                continue;
+            found.push_back({voice, queue[i + 1].id, gapBetween(queue, voice, queue[i + 1].id, true)});
+            if (i + 2 < queue.size() && haveMashup(queue, voice, queue[i + 2].id))
+                found.push_back({voice, queue[i + 2].id});
+        }
+        return found;
     }
     bool isOver(const Id &entry) const
     {
@@ -3187,7 +3210,7 @@ struct Room::Impl
         now.orderWaitsForEditor = orderWaits;
         now.editor = editorNow(when);
         if (mashups.isChoosing())
-            mashups.offer(songsForMashup(project().queue, untouchable));
+            mashups.offer(songsForMashup(project().queue, untouchable), neighboursIn(project().queue));
         now.mashup = mashups.state();
         // The mashup that it tells about is no longer there.
         std::erase_if(notices, [this](const Shown &shown) {

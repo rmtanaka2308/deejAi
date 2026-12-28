@@ -230,14 +230,54 @@ TEST_CASE("A song that played and comes back to the queue is in the pairs with i
     Ai ai(desk);
     const auto back = ai.use("add_to_queue", {{"songId", old}})["songId"].str();
     REQUIRE(back != old);
-    // The lists no longer show the old one, so the AI could not tell which song it is (ADR 0014).
+    // The lists no longer show the old one, so the AI could not tell which song it is (ADR 0014). The voice of "Lume"
+    // would be late for the song after it (#536).
     const auto pairs = pairsIn(ai.use("suggest_mashups"));
-    REQUIRE(pairs.size() == 2);
-    for (const auto &pair : pairs)
-    {
-        CHECK(std::ranges::count(pair, back) == 1);
-        CHECK(std::ranges::count(pair, old) == 0);
-    }
+    REQUIRE(pairs.size() == 1);
+    CHECK(pairs.front()[0] == back);
+    CHECK(pairs.front()[2] == desk.id("Lume"));
+}
+
+TEST_CASE("The pairs of songs in a row come first, but not when there would be no time to make the mashup",
+          "[mashup_tools]")
+{
+    Desk desk;
+    // Four minutes, and then another that is closer to a song that is far from it.
+    desk.add("Farol", {.beats = 480});
+    desk.add("Vento", {.bpm = 124});
+    desk.add("Maré");
+    Ai ai(desk);
+    const auto pairs = [&] {
+        const auto found = pairsIn(ai.use("suggest_mashups"));
+        desk.room->chooseMashup();
+        CHECK(pairsOnScreen(desk) == found);
+        desk.room->cancelMashup();
+        Pairs names;
+        for (const auto &pair : found)
+            names.push_back({pair[1], pair[3]});
+        return names;
+    };
+    const Names soonest{"Farol", "Vento"}, next{"Vento", "Maré"};
+    desk.playAt(5);
+    auto found = pairs();
+    REQUIRE(found.size() == 4);
+    CHECK(found[0] == soonest);
+    CHECK(found[1] == next);
+
+    // The voice would go on from 3 min 36 s.
+    desk.playAt(130);
+    found = pairs();
+    CHECK(found.front() == next);
+    CHECK(std::ranges::count(found, soonest) == 0);
+    // The person may still try, and the app says so when it is late.
+    ai.use("make_mashup", ai.pair("Farol", "Vento"));
+    CHECK_FALSE(ai.apply().error);
+    CHECK(desk.waitEnd().text == "Mashup adicionado entre “Farol” e “Vento”.");
+    desk.finishJobs();
+    CHECK(desk.names() == Names{"Farol", "Voz de Farol com a base de Vento", "Vento", "Maré"});
+    // Nor again, once it is there.
+    ai.ask();
+    CHECK(std::ranges::count(pairs(), soonest) == 0);
 }
 
 TEST_CASE("A mashup asked for in the chat goes as with the button, and the chat goes on meanwhile", "[mashup_tools]")
@@ -770,11 +810,18 @@ TEST_CASE("The AI reads that a mashup is only for when the person asks, because 
 
 TEST_CASE("With 100 songs of four minutes, the tools of the mashups answer in far less than 100 ms", "[mashup_tools]")
 {
-    // All of them fit with each other, which is the most work.
+    // Either all of them fit with each other, or no song fits the next one, and each of these pairs is looked at in
+    // vain.
+    const bool fitsNext = GENERATE(true, false);
+    CAPTURE(fitsNext);
     std::vector<std::pair<std::string, Music>> songs;
     for (int i = 0; i < 100; ++i)
-        songs.push_back(
-            {"s" + std::to_string(i), {.bpm = 120.0 + i % 7, .key = i % 2 == 0 ? "3B" : "8B", .beats = 480}});
+        songs.push_back({"s" + std::to_string(i),
+                         {.bpm = (fitsNext || i % 4 < 2 ? 120.0 : 140.0) + i % 7,
+                          .key = i % 2 == 0 ? "3B"
+                                 : fitsNext ? "8B"
+                                            : "12B",
+                          .beats = 480}});
     Desk desk;
     desk.add(songs);
     Ai ai(desk);
@@ -790,7 +837,7 @@ TEST_CASE("With 100 songs of four minutes, the tools of the mashups answer in fa
         // Or the pairs could be the ones of the round before.
         desk.learn("s" + std::to_string(round));
         time("suggest_mashups");
-        time("make_mashup", ai.pair("s98", "s99"));
+        time("make_mashup", fitsNext ? ai.pair("s98", "s99") : ai.pair("s92", "s96"));
         time("cancel_mashup");
     }
     for (auto &[tool, taken] : times)

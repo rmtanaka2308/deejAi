@@ -532,14 +532,19 @@ std::vector<OrderedSong> Search::result() const
 }
 } // namespace
 
-SongTraits describeSong(const media::AudioAnalysis &analysis)
+std::optional<double> trustedBpm(const media::AudioAnalysis &analysis)
 {
     const auto &grid = analysis.grid;
     const auto pattern = grid.confidence.pattern;
     const bool reliable = pattern == media::BeatPattern::Steady || pattern == media::BeatPattern::LongGap;
-    SongTraits traits{.audioSha256 = analysis.audioSha256, .key = analysis.keyEnergy.key};
     if (reliable && grid.beatsPerBar == 4 && analysis.beats.bpm > 0)
-        traits.bpm = analysis.beats.bpm;
+        return analysis.beats.bpm;
+    return std::nullopt;
+}
+
+SongTraits describeSong(const media::AudioAnalysis &analysis)
+{
+    SongTraits traits{.audioSha256 = analysis.audioSha256, .bpm = trustedBpm(analysis), .key = analysis.keyEnergy.key};
     double power = 0;
     int windows = 0;
     for (const auto &window : analysis.keyEnergy.energy)
