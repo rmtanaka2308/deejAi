@@ -1,3 +1,10 @@
+// Optimized in Debug too, as media/TimeStretch.cpp and in the same way, because the AI waits for the pairs of a whole
+// queue and a tool has to answer in much less than 100 ms (RNF-05). Other compilers get -O2 from CMakeLists.txt.
+#if defined(_MSC_VER) && defined(_DEBUG)
+#pragma runtime_checks("", off)
+#pragma optimize("gt", on)
+#endif
+
 #include "MashupSuggestions.h"
 
 #include "KeyShift.h"

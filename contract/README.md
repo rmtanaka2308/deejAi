@@ -457,10 +457,12 @@ E durante o preparo:
 - **Recusa:** `makeMashup` recusa na hora, antes de separar, a mesma música dos dois lados, a que ainda não foi lida ou analisada, o par que não combina e qualquer par se o app não tem o separador. `error.message` traz o motivo, pronto para a pessoa, e a escolha continua aberta.
 - `step` é `separating` enquanto o app separa a voz e os instrumentos das duas músicas, alguns minutos para cada uma que nunca foi separada, e depois `building`, enquanto ele monta a música nova. `progress` soma as duas etapas, vai de 0 a 1 e nunca volta.
 - **Fim:** `mashup` some e vem um aviso em `notices`. No de sucesso, `tone` é `success` e `undo` aparece em `actions` enquanto o pedido `undo` tirar da fila exatamente aquele mashup. Quem falha ou é cancelado oferece `retry`, que refaz o mesmo par e aproveita o que já foi separado. A exceção é a voz em que ninguém canta, porque o mesmo par daria no mesmo.
-- O mashup entra no fim da fila, com o lugar escolhido pela pessoa, em um passo do desfazer. Daí em diante é uma música como as outras.
+- O mashup entra no fim da fila, com o lugar fixo para a ordem automática, em um passo do desfazer. Daí em diante é uma música como as outras.
 - O preparo continua se as duas músicas saírem da fila ou se o projeto for salvo. Trocar de projeto ou fechar o app o interrompe, e nada dele fica no disco.
 - Por baixo correm trabalhos comuns, `separate_stems` e `import_media`, que também aparecem em `jobChanged` e `listJobs`. Cancelar um deles para o mashup.
-- Por enquanto as três ações são só da pessoa: o mashup pelo chat é a #507.
+- Depois de `cancelMashup`, outro `makeMashup` já é aceito. Se o anterior ainda estiver parando, o novo começa assim que ele parar.
+- No chat, `suggest_mashups` devolve os pares e os motivos sem abrir a escolha nem iniciar o preparo. Só a pedido da pessoa, `make_mashup` e `cancel_mashup` iniciam ou interrompem o preparo quando o pedido é aplicado ([ADR 0012](../docs/adr/0012-pedido-da-ia-com-musica-tocando.md), decisão 9). Se faltar o modelo, a IA orienta a pessoa a usar a tela da Sala para autorizar o download.
+- O progresso aparece na fila como no preparo pelo botão. No chat, `get_queue.mashup` também informa o desfecho do último preparo (`done`, `failed` ou `cancelled`) e a mensagem do aviso. Se a música pronta sair da fila, esse campo desaparece.
 
 ### Editor de transição
 

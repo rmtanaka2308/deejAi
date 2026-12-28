@@ -4,7 +4,9 @@
 #include "Room.h"
 #include "Server.h"
 #include "SongAnalyses.h"
+#include "StemModelStatus.h"
 
+#include <functional>
 #include <memory>
 #include <optional>
 #include <string>
@@ -26,6 +28,9 @@ class RoomTools
         // Says what the playback holds, and does what happens at once.
         room::Room &room;
         const SongAnalyses &analyses;
+        // Whether the model that separates the songs of a mashup is on this computer. Without this function, only the
+        // Sala says why one cannot start.
+        std::function<StemModelStatus()> stemModel = nullptr;
     };
     explicit RoomTools(Services services);
     ~RoomTools();

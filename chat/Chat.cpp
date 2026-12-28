@@ -43,7 +43,7 @@ std::string activityOf(const std::string &tool)
 {
     if (tool == "get_queue")
         return "Conferindo a fila";
-    if (tool == "list_media" || tool == "get_analysis")
+    if (tool == "list_media" || tool == "get_analysis" || tool == "suggest_mashups")
         return "Conferindo as músicas";
     return "Preparando as mudanças";
 }

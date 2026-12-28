@@ -61,14 +61,23 @@ class Mashups
     }
     // The songs that there are to choose from. mix/ only answers again when they change.
     void offer(std::vector<Song> songs);
+    // The pairs that the choice shows for these songs.
+    static std::vector<Mashup::Pair> pairs(const std::vector<Song> &songs);
 
     // What to do with two songs that the person chose, or why they do not fit, in words for the person.
     static std::variant<Recipe, CommandError> match(Song voice, Song base);
+    // Why none can start now, for the person. With `replaces`, the one that is being made is about to be cancelled.
+    std::optional<CommandError> whyNotNow(bool replaces = false) const;
     // Starts, and closes the choice. The error is for the person too, and then nothing started.
     std::optional<CommandError> make(Recipe recipe);
     // Closes the choice, or stops the work. An answer means that it ended now. Otherwise jobChanged() tells it, because
     // the new song may already be on its way to the queue.
     std::optional<End> cancel();
+    // Between cancel() and that end.
+    bool isStopping() const
+    {
+        return making_ && making_->stopping;
+    }
     std::optional<End> jobChanged(const JobStatus &status);
 
     std::optional<Mashup> state() const;
@@ -97,6 +106,7 @@ class Mashups
         // The job that makes the new song, once both are separated, and the place of this song in the queue.
         Id building{}, entry{};
         double built = 0;
+        bool stopping = false;
     };
 
     std::optional<End> build();

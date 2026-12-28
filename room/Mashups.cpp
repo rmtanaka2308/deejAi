@@ -100,14 +100,20 @@ void Mashups::offer(std::vector<Song> songs)
 {
     if (!choice_ || choice_->songs == songs)
         return;
+    choice_->pairs = pairs(songs);
+    choice_->songs = std::move(songs);
+}
+
+std::vector<Mashup::Pair> Mashups::pairs(const std::vector<Song> &songs)
+{
     std::vector<mix::MashupSong> analyzed;
     for (const auto &song : songs)
         analyzed.push_back({song.mediaId, song.analysis.get()});
     const auto entryOf = [&](const Id &mediaId) { return std::ranges::find(songs, mediaId, &Song::mediaId)->entry; };
-    choice_->pairs.clear();
+    std::vector<Mashup::Pair> found;
     for (const auto &pair : mix::suggestMashups(analyzed, kShownPairs))
-        choice_->pairs.push_back({entryOf(pair.voice.mediaId), entryOf(pair.backing.mediaId), pair.reason.text});
-    choice_->songs = std::move(songs);
+        found.push_back({entryOf(pair.voice.mediaId), entryOf(pair.backing.mediaId), pair.reason.text});
+    return found;
 }
 
 std::variant<Mashups::Recipe, CommandError> Mashups::match(Song voice, Song base)
@@ -118,12 +124,19 @@ std::variant<Mashups::Recipe, CommandError> Mashups::match(Song voice, Song base
     return Recipe{std::move(voice), std::move(base), std::get<mix::MashupSuggestion>(std::move(answer))};
 }
 
-std::optional<CommandError> Mashups::make(Recipe recipe)
+std::optional<CommandError> Mashups::whyNotNow(bool replaces) const
 {
-    if (making_)
+    if (making_ && !replaces)
         return refused("Espere a separação terminar ou cancele para escolher outro par.");
     if (!tools_.stems)
         return CommandError{ErrorCode::JobUnavailable, "A Sala não faz mashups neste computador."};
+    return {};
+}
+
+std::optional<CommandError> Mashups::make(Recipe recipe)
+{
+    if (auto error = whyNotNow())
+        return error;
     making_ = Making{.recipe = std::move(recipe)};
     for (std::size_t i = 0; i < making_->separations.size(); ++i)
     {
@@ -153,6 +166,7 @@ std::optional<Mashups::End> Mashups::cancel()
         return {};
     if (making_->building.empty())
         return stop(Notice::Tone::Info, "Separação cancelada");
+    making_->stopping = true;
     // It may end during the call.
     jobs_.cancel(Id(making_->building));
     return {};
