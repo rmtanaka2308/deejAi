@@ -111,6 +111,7 @@ struct ImportMediaCommand
     std::int64_t durationSamples = 0;
     std::string title{};
     std::string artist{};
+    std::optional<MashupRecipe> mashup{};
 };
 
 // Clip commands

@@ -158,6 +158,23 @@ A e B estão na tabela da decisão. A só ganharia se a pessoa precisasse mexer 
 - **Fica pior:** cada mudança na troca refaz um arquivo de cerca de 92 MB, e o limite de 2 GB do cache enche mais rápido. Com duas versões por música, cabe perto da metade das cerca de 21 músicas de hoje.
 - **Observar:** se a fila mudar muito perto da troca, a troca de graves vai aparecer mais do que a pessoa espera.
 
+## Proposta de 28/12/2026: o mashup como ponte (#536)
+
+**À espera do dono do projeto.** Até a resposta, vale o que está acima.
+
+Depois de ouvir a primeira versão, o dono do projeto pediu que o mashup ligue duas músicas vizinhas da fila, A e B: a voz de A continua de onde estava, agora sobre a base de B, e no fim B segue de onde a base parou. O mashup continua sendo um arquivo pronto e uma entrada comum. O que muda é o que está em volta:
+
+| | Decidido em 27/12 | Proposta, só quando A e B são vizinhas |
+| --- | --- | --- |
+| Lugar | No fim da fila | Entre A e B |
+| Trechos | O mais forte de cada música | A voz, perto do fim de A. A base, perto do começo de B |
+| Volume da voz | Igualado ao da base | O que ela tinha em A, para não mudar no meio da frase |
+| Trocas com as vizinhas | As comuns | A sai onde a voz começa, e B entra onde a base terminou |
+
+- **Receita:** é a prevista no item 2, com três campos a mais. O volume de cada parte serve para a emenda não mudar de nível, e a marca `bridge` separa a ponte dos outros mashups. Ela já é gravada, sempre sem a marca, e não muda o som.
+- **Fila:** não guarda nada novo. A saída de A é o começo do trecho da voz, e a entrada de B é o fim do trecho da base. Se as três deixarem de ser vizinhas, voltam as trocas comuns.
+- **Se o mashup ficar pronto tarde demais:** ele não entra na fila, e o app diz por quê.
+
 ## Primeira versão para ouvir
 
 **Indispensável:** a separação de verdade (F3B-03 e F3B-04), a mudança de tom (F3B-01, #449), a escolha do par (#447) e os PRs 1 a 4 abaixo.

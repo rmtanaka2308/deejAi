@@ -71,6 +71,27 @@ std::vector<AutomationCurve> decodeAutomation(const Json &channel)
     return out;
 }
 
+MashupExcerpt decodeExcerpt(const Json &v, const std::string &path)
+{
+    return {v["mediaId"].str(), checkedSafeInt64(v["startSample"], path + ".startSample"),
+            checkedSafeInt64(v["endSample"], path + ".endSample")};
+}
+
+// Optional in the file. A missing field means that the media is not a mashup, or that it was made without a recipe.
+std::optional<MashupRecipe> decodeMashup(const Json &media, const std::string &path)
+{
+    if (!media.has("mashup"))
+        return std::nullopt;
+    const auto &v = media["mashup"];
+    return MashupRecipe{decodeExcerpt(v["voice"], path + ".mashup.voice"),
+                        decodeExcerpt(v["base"], path + ".mashup.base"),
+                        v["voiceSpeed"].number(),
+                        checkedInt(v["voiceSemitones"], path + ".mashup.voiceSemitones"),
+                        v["voiceVolumeDb"].number(),
+                        v["baseVolumeDb"].number(),
+                        v["bridge"].boolean()};
+}
+
 Mixer decodeMixer(const Json &v)
 {
     Mixer m;
@@ -98,10 +119,23 @@ Clip decodeClip(const Json &v, const std::string &path)
     return c;
 }
 
+Object item(const MashupExcerpt &e)
+{
+    return {{"mediaId", e.mediaId}, {"startSample", e.startSample}, {"endSample", e.endSample}};
+}
 Object item(const MediaItem &m)
 {
-    return {{"id", m.id},       {"path", m.path},    {"hash", m.hash}, {"durationSamples", m.durationSamples},
-            {"title", m.title}, {"artist", m.artist}};
+    Object media{{"id", m.id},       {"path", m.path},    {"hash", m.hash}, {"durationSamples", m.durationSamples},
+                 {"title", m.title}, {"artist", m.artist}};
+    if (const auto &recipe = m.mashup)
+        media.emplace("mashup", Object{{"voice", item(recipe->voice)},
+                                       {"base", item(recipe->base)},
+                                       {"voiceSpeed", recipe->voiceSpeed},
+                                       {"voiceSemitones", recipe->voiceSemitones},
+                                       {"voiceVolumeDb", recipe->voiceVolumeDb},
+                                       {"baseVolumeDb", recipe->baseVolumeDb},
+                                       {"bridge", recipe->bridge}});
+    return media;
 }
 Object item(const Clip &c)
 {
@@ -312,16 +346,17 @@ ProjectSnapshot decodeSnapshot(const Json &value)
     for (std::size_t i = 0; i < mediaArr.size(); ++i)
     {
         const auto &m = mediaArr[i];
+        const auto path = "media[" + std::to_string(i) + "]";
         MediaItem item;
         item.id = m["id"].str();
         item.path = m["path"].str();
         item.hash = m["hash"].str();
-        item.durationSamples =
-            checkedSafeInt64(m["durationSamples"], "media[" + std::to_string(i) + "].durationSamples");
+        item.durationSamples = checkedSafeInt64(m["durationSamples"], path + ".durationSamples");
         if (m.has("title"))
             item.title = m["title"].str();
         if (m.has("artist"))
             item.artist = m["artist"].str();
+        item.mashup = decodeMashup(m, path);
         p.media.push_back(std::move(item));
     }
 

@@ -219,7 +219,7 @@ O resultado que edita o projeto entra por `executeGroup`, como um passo de desfa
 
 Para importar, envie `{"op":"startJob","job":{"kind":"import_media","path":"C:/Musicas/faixa.mp4"}}` com o caminho absoluto do arquivo local. A pasta de destino vem do projeto. Use `cancelJob` com o `jobId` enquanto `cancellable` for verdadeiro. A conclusão em `jobChanged` traz `result.mediaId` e `result.warning` (vazio quando não há aviso). Se apenas parte do áudio puder ser lida, mostre o aviso mesmo em `done`. Em `failed`, use `error.code` e `error.message`.
 
-A mídia guarda o caminho relativo do WAV, o hash do original e, quando disponíveis, `title` e `artist`. Projetos antigos podem omitir esses campos. Desfazer mantém o WAV para permitir refazer.
+A mídia guarda o caminho relativo do WAV, o hash do original e, quando disponíveis, `title` e `artist`. Projetos antigos podem omitir esses campos. A de um mashup feito pelo app guarda também a [receita](#mashup) dele. Desfazer mantém o WAV para permitir refazer.
 
 O tipo `analyze_media` está em [Análise das músicas](#análise-das-músicas), `stretch_media`, em [Músicas em outra velocidade](#músicas-em-outra-velocidade), e `separate_stems`, em [Voz e instrumentos separados](#voz-e-instrumentos-separados). `measure_media` aparece na lista, mas ninguém o pede: o app o começa sozinho, para as [barras](#som-por-faixa-para-as-barras).
 
@@ -323,7 +323,7 @@ Cada preparo é um trabalho `stretch_media`. Para saber o que está na fila, qua
 - A resposta traz `jobId`. O progresso, o fim e o cancelamento são os de todo trabalho, e `subject.mediaId` diz qual é a música.
 - Pedir de novo uma música que está na fila ou em andamento devolve o `jobId` do trabalho que já existe. Se ela já está separada, vem um trabalho novo, que confere os arquivos e termina sem separar de novo, mesmo com outra música sendo separada. Se os arquivos sumiram, esse mesmo trabalho volta a `queued` e separa a música quando chegar a vez dela.
 - Sem o modelo da separação neste computador, o trabalho começa e termina em `failed`, com `JobUnavailable`. Uma música que já foi separada não precisa dele. Se `mediaId` não está no projeto, `startJob` responde `NotFound`.
-- Na recusa e em `failed`, `error.message` traz uma frase pronta para a pessoa. Mostre essa frase, porque a que vem só de `error.code` é geral demais. Os códigos em `failed` são `JobUnavailable` (falta algo ao separador neste computador), `MediaUnreadable` (o áudio não abre ou mudou), `MediaWriteFailed` (falta espaço, ou o disco do projeto não serve) e `InternalError` (faltou memória, ou outra falha).
+- Na recusa e em `failed`, `error.message` traz uma frase pronta para a pessoa. Mostre essa frase, porque a que vem só de `error.code` é geral demais. Os códigos em `failed` são `JobUnavailable` (falta algo ao separador neste computador, ou ele é de outra versão do app), `MediaUnreadable` (o áudio não abre ou mudou), `MediaWriteFailed` (falta espaço, ou o disco do projeto não serve) e `InternalError` (faltou memória, ou outra falha).
 - Separar não edita o projeto: não muda a revisão, não entra no desfazer e não deixa nada por salvar. Trocar de projeto ou fechar o app cancela o que estiver em andamento.
 
 ### O modelo da separação
@@ -458,6 +458,18 @@ E durante o preparo:
 - `step` é `separating` enquanto o app separa a voz e os instrumentos das duas músicas, alguns minutos para cada uma que nunca foi separada, e depois `building`, enquanto ele monta a música nova. `progress` soma as duas etapas, vai de 0 a 1 e nunca volta.
 - **Fim:** `mashup` some e vem um aviso em `notices`. No de sucesso, `tone` é `success` e `undo` aparece em `actions` enquanto o pedido `undo` tirar da fila exatamente aquele mashup. Quem falha ou é cancelado oferece `retry`, que refaz o mesmo par e aproveita o que já foi separado. A exceção é a voz em que ninguém canta, porque o mesmo par daria no mesmo.
 - O mashup entra no fim da fila, com o lugar fixo para a ordem automática, em um passo do desfazer. Daí em diante é uma música como as outras.
+- **Receita:** a mídia do mashup, em `readProject` e nos eventos de mudança, diz em `mashup` do que ele foi feito:
+
+  ```json
+  {"voice":{"mediaId":"m1","startSample":480000,"endSample":1632000},"base":{"mediaId":"m2","startSample":96000,"endSample":1248000},"voiceSpeed":1,"voiceSemitones":-1,"voiceVolumeDb":3.5,"baseVolumeDb":0,"bridge":false}
+  ```
+
+  - `voice` e `base` são os trechos das duas músicas, em amostras do arquivo de cada uma. `endSample` já fica de fora.
+  - `voiceSpeed` e `voiceSemitones` dizem o que mudou na voz para ela seguir a base, que toca na velocidade e no tom da própria música.
+  - `voiceVolumeDb` e `baseVolumeDb` dizem quantos dB cada parte ficou mais alta do que na própria música.
+  - `bridge` marca o mashup feito para tocar entre as duas músicas (#536). Por enquanto é sempre `false`.
+  - O som está todo no arquivo, então o mashup toca igual sem a receita, como nos feitos antes dela, e sem as duas músicas no projeto.
+  - Só o app escreve a receita. O comando `import_media` com `mashup` é recusado com `UnknownField`.
 - O preparo continua se as duas músicas saírem da fila ou se o projeto for salvo. Trocar de projeto ou fechar o app o interrompe, e nada dele fica no disco.
 - Por baixo correm trabalhos comuns, `separate_stems` e `import_media`, que também aparecem em `jobChanged` e `listJobs`. Cancelar um deles para o mashup.
 - Depois de `cancelMashup`, outro `makeMashup` já é aceito. Se o anterior ainda estiver parando, o novo começa assim que ele parar.

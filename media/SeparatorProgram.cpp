@@ -12,6 +12,7 @@
 #include <string_view>
 #include <system_error>
 #include <utility>
+#include <vector>
 
 namespace deejai::media
 {
@@ -132,8 +133,12 @@ SeparationResult SeparatorProgram::separate(const SeparationRequest &request)
         return SeparationResult{SeparationStatus::Error, SeparationError{code, std::move(message)}};
     };
     const WorkFolder folder(request.outputs[0].parent_path() / "separator");
+    std::vector<fs::path> words{program_, "--weights", weights_, "--input", request.input, "--output", folder.path};
+    if (const auto &part = request.part)
+        words.insert(words.end(),
+                     {"--from", std::to_string(part->startSample), "--to", std::to_string(part->endSample)});
     // Ends before the folder goes away.
-    detail::ChildProgram program({program_, "--weights", weights_, "--input", request.input, "--output", folder.path});
+    detail::ChildProgram program(words);
     std::string written, last;
     for (bool running = true; running;)
     {
@@ -148,7 +153,11 @@ SeparationResult SeparatorProgram::separate(const SeparationRequest &request)
         if (request.isCancelled())
             return {SeparationStatus::Cancelled, {}};
     }
-    if (const auto problem = problemOf(program.end()))
+    const auto end = program.end();
+    // The other arguments are as old as the program itself, so only an older one refuses them.
+    if (request.part && end.cause == End::Cause::Exited && end.code == 2)
+        return failed(Code::OtherVersion, "The separator is of another version, without --from and --to: " + last);
+    if (const auto problem = problemOf(end))
         return failed(*problem, last);
 
     for (std::size_t i = 0; i < kStemCount; ++i)

@@ -50,6 +50,14 @@ class FalseModel final : public SegmentModel
             std::this_thread::sleep_for(kind_ == "slow" ? std::chrono::milliseconds(300) : std::chrono::seconds(60));
         for (std::size_t i = 0; i < stems.size(); ++i)
             stems[i] = test::kGains[i / mix.size()] * mix[i % mix.size()];
+        // Like the real model, it hears the whole segment at once. Here each sample also depends on the one as far from
+        // the other end, so it changes when the segment starts elsewhere or misses some of the song.
+        if (kind_ == "mirror")
+            for (std::size_t i = 0; i < stems.size(); ++i)
+            {
+                const auto sample = i % mix.size(), side = mix.size() / 2;
+                stems[i] += mix[sample / side * side + (side - 1 - sample % side)] / 2;
+            }
         if (kind_ == "broken" && segments_ == 1)
             stems[stems.size() / 2] = std::numeric_limits<float>::quiet_NaN();
         ++segments_;

@@ -815,8 +815,8 @@ struct Room::Impl
             if (const auto known = read.find(mediaId); known != read.end())
             {
                 const auto &item = known->second.media;
-                plan.commands.push_back(
-                    ImportMediaCommand{item.id, item.path, item.hash, item.durationSamples, item.title, item.artist});
+                plan.commands.push_back(ImportMediaCommand{item.id, item.path, item.hash, item.durationSamples,
+                                                           item.title, item.artist, item.mashup});
                 importedMedia.insert(mediaId);
             }
         };

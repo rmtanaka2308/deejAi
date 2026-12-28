@@ -49,12 +49,15 @@ class ProjectStems final
     ProjectStems &operator=(const ProjectStems &) = delete;
 
     // For JobManager::Options. Reads nothing from the disk, so the answer is immediate. For a song that is already on
-    // its way, the answer is the job that separates it. A song that is ready does not wait for the others.
+    // its way, the answer is the job that separates it. A song that is ready does not wait for the others. Each part of
+    // a song has a job of its own, and so does the whole song.
     JobManager::Preparation prepare(const StemJob &request);
     void jobChanged(const JobStatus &status);
 
-    // Answers from memory, and nothing while the song is not ready.
+    // The whole song. Answers from memory, and nothing while the song is not ready.
     std::shared_ptr<const CachedStems> find(const Id &mediaId) const;
+    // What serves this request, which may have more of the song than the part that it asks for.
+    std::shared_ptr<const CachedStems> find(const StemJob &request) const;
 
   private:
     using Stems = std::shared_ptr<const CachedStems>;
@@ -73,13 +76,14 @@ class ProjectStems final
     struct Waiting
     {
         std::mutex mutex;
-        std::map<Id, std::filesystem::path> songs;
+        std::map<StemJob, std::filesystem::path> songs;
     };
 
     JobManager &jobs_;
     const CommandBus &bus_;
     const Options options_;
-    std::map<Id, Song> songs_;
+    // By what was asked for, with the part as partOfSong() answers.
+    std::map<StemJob, Song> songs_;
     const std::shared_ptr<Waiting> waiting_ = std::make_shared<Waiting>();
 };
 } // namespace deejai::media

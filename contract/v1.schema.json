@@ -45,6 +45,18 @@
       "minimum": 0.6666666666666666,
       "maximum": 1.5
     },
+    "VoiceSemitones": {
+      "type": "integer",
+      "description": "How far the voice of a mashup moved from the key of its song, in semitones. 0 is the original key.",
+      "minimum": -2,
+      "maximum": 2
+    },
+    "MashupVolumeDb": {
+      "type": "number",
+      "description": "How much louder than in its own song a part of a mashup is, in dB. Below 0 it is quieter.",
+      "minimum": -120,
+      "maximum": 120
+    },
     "ClipStretch": {
       "type": "object",
       "description": "How a clip is stretched in time, without changing its pitch.",
@@ -1624,9 +1636,36 @@
         "hash": { "type": "string", "description": "Hash of the original file, as `sha256:` and the hexadecimal digest." },
         "title": { "type": "string", "description": "Title of the song, when known." },
         "artist": { "type": "string", "description": "Artist of the song, when known." },
-        "durationSamples": { "$ref": "#/$defs/Samples", "description": "Length of the audio file in samples." }
+        "durationSamples": { "$ref": "#/$defs/Samples", "description": "Length of the audio file in samples." },
+        "mashup": { "$ref": "#/$defs/MashupRecipe", "description": "What the app made it from. Absent when it is not a mashup, and in the first ones." }
       },
       "required": ["id", "path", "hash", "durationSamples"],
+      "additionalProperties": false
+    },
+    "MashupExcerpt": {
+      "type": "object",
+      "description": "The part of a song that a mashup uses.",
+      "properties": {
+        "mediaId": { "type": "string", "description": "Id of the media of the song. The mashup plays even without it." },
+        "startSample": { "$ref": "#/$defs/Samples", "description": "Where the part starts, in samples from the start of the file." },
+        "endSample": { "$ref": "#/$defs/Samples", "description": "Where it ends, in samples from the start of the file. This sample is already out." }
+      },
+      "required": ["mediaId", "startSample", "endSample"],
+      "additionalProperties": false
+    },
+    "MashupRecipe": {
+      "type": "object",
+      "description": "What the app made a mashup from. The file of the media already has the whole sound.",
+      "properties": {
+        "voice": { "$ref": "#/$defs/MashupExcerpt", "description": "The song that gave the voice." },
+        "base": { "$ref": "#/$defs/MashupExcerpt", "description": "The song that gave everything but the voice. It plays at its own speed and in its own key." },
+        "voiceSpeed": { "$ref": "#/$defs/ClipSpeed", "description": "How many times faster than in its song the voice is, to follow the base." },
+        "voiceSemitones": { "$ref": "#/$defs/VoiceSemitones", "description": "How many semitones the voice moved to fit the base." },
+        "voiceVolumeDb": { "$ref": "#/$defs/MashupVolumeDb", "description": "How much louder than in its song the voice is, in dB." },
+        "baseVolumeDb": { "$ref": "#/$defs/MashupVolumeDb", "description": "How much louder than in its song the base is, in dB." },
+        "bridge": { "type": "boolean", "description": "Whether it was made to play between its two songs, the one of the voice before it and the one of the base after it." }
+      },
+      "required": ["voice", "base", "voiceSpeed", "voiceSemitones", "voiceVolumeDb", "baseVolumeDb", "bridge"],
       "additionalProperties": false
     },
     "Clip": {

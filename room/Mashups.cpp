@@ -43,6 +43,7 @@ std::string whyNot(mix::MashupObstacle obstacle, const std::string &name)
     case KeysClash:
         return "Os tons não combinam, e a voz soaria desafinada.";
     case LengthsDiffer:
+    case NoPlace: // Only of a bridge, which nothing asks for yet.
         break;
     }
     return "Não achamos trechos das duas músicas que durem o mesmo tempo.";
@@ -209,7 +210,9 @@ std::optional<Mashups::End> Mashups::build()
     mashup.backingSongPath = tools_.files.find(base.path);
     mashup.voiceSpeed = parts.reason.voiceSpeed;
     mashup.voiceSemitones = parts.reason.voiceSemitones;
-    auto prepared = media::prepareMashupJob(std::move(mashup), tools_.render, bus_, tools_.files.directory());
+    auto prepared = media::prepareMashupJob(
+        std::move(mashup), {parts.voice, parts.backing, parts.reason.voiceSpeed, parts.reason.voiceSemitones},
+        tools_.render, bus_, tools_.files.directory());
     auto *job = std::get_if<JobDefinition>(&prepared);
     if (!job)
         return stop(Notice::Tone::Error, media::kMashupFailed);

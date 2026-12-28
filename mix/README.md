@@ -216,6 +216,14 @@ A nota só ordena os pares. A velocidade vale até 50 pontos e perde tudo ao che
 
 `matchMashup` responde por um par que a pessoa escolheu. Dá a mesma sugestão que `suggestMashups` daria naquele sentido, ou diz o que impede o par (`MashupObstacle`) e, quando o problema é de uma música só, de qual delas.
 
+`matchBridge` escolhe os trechos de um mashup que toca **entre duas músicas seguidas** (RF-39, #536): a voz da primeira continua sobre a base da segunda, que depois segue de onde a base parou. O par combina pelas mesmas regras, mas os trechos são outros. Nada no app chama essa função por enquanto.
+
+- **Lugar:** a base é o primeiro trecho forte da música dela, e a voz, o último. Forte é até 6 dB abaixo do mais forte com a mesma duração, o que tira a introdução baixa e o final que some. Cada música ainda toca pelo menos 8 s sozinha. Sem lugar, a resposta é `NoPlace`, com a música que não tem.
+- **Voz:** quem chama dá um custo a cada trecho (`VoiceCost`). Zero é o ideal, e sem custo o trecho não serve. Ganha o menor e, no empate, a duração preferida e depois o mais perto do fim. Antes de separar a música, o custo só tira os trechos que já passaram.
+- **Onde alguém canta:** com a voz separada, `missingVoice` conta os segundos sem canto além das pausas comuns, que são 1 s antes da primeira frase e 4 s entre duas frases ou no fim. Só é canto o que passa de −60 dBFS e fica a menos de 20 dB da música inteira, porque o resto é sobra dos instrumentos. Com canto em menos de um quarto do trecho, ele não serve.
+
+Esses limites foram escolhidos sem ouvir. Falta conferi-los com música de verdade.
+
 ## Testes
 
 `scripts/check.sh --so '^mix\.'`. Os testes da transição montam grades de batidas à mão e comparam o plano com os andamentos exatos, sem rodar o modelo. Os do que cabe entre duas músicas comparam as escolhas com `planTransition` em 200 pares aleatórios e conferem os segundos pela tabela do ADR 0009. Os da montagem passam o resultado pelo barramento e comparam a troca de 3 s com a da Sala. Os de som (`mix.sound.*`) geram músicas com um grave, uma voz e um pulso em cada batida, renderizam pelo motor e pelo esticador do app e medem o lugar e o volume dos pulsos, o grave de cada música, buracos e estalos. Os da ordem descrevem as músicas por velocidade, tom e energia, conferem cada regra e usam filas aleatórias, iguais em toda máquina. Um deles compara a ordem com o que `planTransition` faria. Os da sugestão refazem o custo da fila pela tabela de pesos e conferem que aceitar sempre melhora a fila em pelo menos 10. Os de desempenho só rodam em Release.

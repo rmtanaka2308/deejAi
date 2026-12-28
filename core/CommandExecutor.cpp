@@ -457,6 +457,30 @@ std::optional<CommandError> validateClipSpeed(double speed)
     return std::nullopt;
 }
 
+// `durationOf` is empty for a song that the project does not have. That is no reason to refuse, because the mashup
+// plays without its songs.
+template <class DurationOf>
+std::optional<CommandError> validateMashupRecipe(const MashupRecipe &recipe, DurationOf durationOf)
+{
+    for (const auto *excerpt : {&recipe.voice, &recipe.base})
+    {
+        if (!isValidUuid(excerpt->mediaId))
+            return CommandError{ErrorCode::InvalidId, "mashup mediaId must be a canonical lowercase UUID"};
+        const std::optional<std::int64_t> duration = durationOf(excerpt->mediaId);
+        if (excerpt->startSample < 0 || excerpt->startSample >= excerpt->endSample ||
+            (duration && excerpt->endSample > *duration))
+            return CommandError{ErrorCode::OutOfRange, "mashup excerpt must be a part of its song"};
+    }
+    if (auto err = validateClipSpeed(recipe.voiceSpeed))
+        return CommandError{err->code, "mashup voiceSpeed: " + err->message};
+    if (recipe.voiceSemitones < -kMaxVoiceSemitones || recipe.voiceSemitones > kMaxVoiceSemitones)
+        return CommandError{ErrorCode::OutOfRange, "mashup voiceSemitones must be within [-2, 2]"};
+    for (const double volume : {recipe.voiceVolumeDb, recipe.baseVolumeDb})
+        if (!isFiniteInRange(volume, -kMaxMashupVolumeDb, kMaxMashupVolumeDb))
+            return CommandError{ErrorCode::OutOfRange, "mashup volumes must be finite and within [-120, 120]"};
+    return std::nullopt;
+}
+
 bool validateClipFades(double fadeInBeats, double fadeOutBeats, const HeardRange &heard, double speed, int sampleRate,
                        double bpm, ErrorCode &outCode, std::string &outMessage)
 {
@@ -900,17 +924,25 @@ ExecutionOutcome execute(juce::ValueTree &root, juce::UndoManager *um, const Imp
         return ExecutionOutcome::failure(ErrorCode::InvalidValue, "Invalid media tags");
     if (cmd.durationSamples <= 0)
         return ExecutionOutcome::failure(ErrorCode::OutOfRange, "Media durationSamples must be positive");
+    auto mediaList = root.getChildWithName(kMediaList);
+    const auto durationOf = [&](const Id &mediaId) -> std::optional<std::int64_t> {
+        if (mediaId == cmd.id)
+            return cmd.durationSamples;
+        const auto song = findChildById(mediaList, mediaId);
+        return song.isValid() ? std::optional(toInt64(song[kDurationSamples])) : std::nullopt;
+    };
+    if (cmd.mashup)
+        if (auto err = validateMashupRecipe(*cmd.mashup, durationOf))
+            return ExecutionOutcome::failure(err->code, std::move(err->message));
+    // A mashup may already name this song, which the project did not have until now.
+    for (const auto &other : mediaList)
+        if (const auto recipe = readMashup(other); recipe && validateMashupRecipe(*recipe, durationOf))
+            return ExecutionOutcome::failure(ErrorCode::OutOfRange,
+                                             "Media durationSamples does not reach the part that a mashup uses");
 
     notifyMutate(beforeMutate);
-    juce::ValueTree media(kMedia);
-    media.setProperty(kId, toJuceString(cmd.id), nullptr);
-    media.setProperty(kPath, toJuceString(cmd.path), nullptr);
-    media.setProperty(kHash, toJuceString(cmd.hash), nullptr);
-    media.setProperty(kTitle, toJuceString(cmd.title), nullptr);
-    media.setProperty(kArtist, toJuceString(cmd.artist), nullptr);
-    media.setProperty(kDurationSamples, static_cast<juce::int64>(cmd.durationSamples), nullptr);
-
-    root.getChildWithName(kMediaList).appendChild(media, um);
+    mediaList.appendChild(
+        createMediaTree({cmd.id, cmd.path, cmd.hash, cmd.durationSamples, cmd.title, cmd.artist, cmd.mashup}), um);
     return ExecutionOutcome::mutated({cmd.id});
 }
 
@@ -2028,6 +2060,13 @@ std::optional<CommandError> validateProjectSnapshot(const ProjectSnapshot &snaps
             return CommandError{ErrorCode::OutOfRange, "Media durationSamples must be positive"};
         mediaDurations.emplace(media.id, media.durationSamples);
     }
+    for (const auto &media : snapshot.media)
+        if (media.mashup)
+            if (auto err = validateMashupRecipe(*media.mashup, [&](const Id &mediaId) {
+                    const auto duration = mediaDurations.find(mediaId);
+                    return duration == mediaDurations.end() ? std::nullopt : std::optional(duration->second);
+                }))
+                return CommandError{err->code, "Media " + media.id + ": " + err->message};
 
     std::unordered_map<std::string_view, std::size_t> busIndices;
     busIndices.reserve(snapshot.buses.size());
