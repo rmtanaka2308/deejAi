@@ -110,4 +110,8 @@ struct StemCacheResult
 // the disk has no space for the work, and none when that would not be enough. Calls may overlap, on the same folder and
 // even for the same song. Never throws, and must never be called on the audio thread.
 StemCacheResult prepareStems(const StemCacheOptions &options);
+
+// The name of the folder in the cache with the stems of this WAV, which it reads whole. A number may follow it, as in
+// <name>-2. Empty when the WAV cannot be read. Never throws.
+std::optional<std::string> stemsFolderOf(const std::filesystem::path &wav);
 } // namespace deejai::media

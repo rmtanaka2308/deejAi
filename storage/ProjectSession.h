@@ -12,6 +12,7 @@
 #include <functional>
 #include <memory>
 #include <optional>
+#include <string>
 #include <vector>
 
 namespace deejai
@@ -62,6 +63,10 @@ class ProjectSession
         // or waitForPendingOperations().
         // It must only schedule the function, never run it before returning.
         MessageDispatcher dispatcher;
+        // The name of the folder in stems/ with what was separated from a song, given its WAV. Nothing when the song
+        // cannot be read. Runs on the background I/O worker thread, and only when there is something to take along.
+        // Without it, the first save takes no stems.
+        std::function<std::optional<std::string>(const std::filesystem::path &wav)> stemsFolderOf;
         // Test hooks executed on the background I/O worker thread.
         std::function<void(const std::filesystem::path &targetPath)> beforeWriteHook;
         std::function<OperationResult(const std::filesystem::path &from, const std::filesystem::path &to)> copyFileHook;

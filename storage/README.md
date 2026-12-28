@@ -8,7 +8,7 @@ Este módulo implementa a criação, abertura, salvamento, salvamento como, recu
 MeuProjeto/
   projeto.json        estado completo do projeto em UTF-8 indentado
   media/              arquivos de áudio importados (relativos ao projeto)
-  stems/              stems gerados
+  stems/              stems gerados (vão junto quando dá, sem impedir o salvamento)
   cache/analise/      análises das músicas (vão junto em "Salvar como")
   cache/espectro/     barras do visualizador (vão junto em "Salvar como")
   cache/velocidade/   músicas preparadas em outra velocidade (não copiadas em "Salvar como")
@@ -109,6 +109,12 @@ Um link ou uma junção dentro da pasta sai sem que nada mude no lugar para onde
 
 - **Quem já estava em uma pasta continua sendo lido de lá**, mesmo depois de "Salvar como". Trocar o arquivo de uma música que toca corta o som por um instante. Só os arquivos novos vão para a pasta nova. Por isso a pasta provisória fica inteira até a pessoa começar um projeto novo ou abrir o app de novo.
 - **O primeiro salvamento leva só as músicas que o projeto usa.** As que saíram da fila e as que ainda estão sendo gravadas ficam para trás. Já o "Salvar como" de um projeto salvo leva tudo o que houver em `media/` e `stems/`, porque ali pode haver arquivos da pessoa.
+- **Partes separadas (`stems/`):** refazê-las leva minutos, então vão junto, mas são cache e nunca impedem salvar (#445, #489).
+  - Vão depois do `projeto.json` e só das músicas que estão na fila ou tocam na mixagem. `Options::stemsFolderOf` diz qual pasta é de cada música. Isso exige ler o WAV inteiro, então só acontece quando há algo a levar, e uma vez por música.
+  - Cada pasta é copiada com um nome provisório e só ganha o nome certo quando está inteira. Se a música sair do cache no meio da cópia, ou o disco encher, ela não aparece no destino e o salvamento termina bem.
+  - O próximo salvamento tenta de novo o que faltou e traz o que terminou de ser separado na pasta anterior. O que o limite do cache já tirou do projeto não volta.
+  - O salvamento só termina depois dessa cópia, na thread de E/S. São cerca de 45 MB e 0,4 s a mais por música separada de 4 minutos, em um SSD. A maior parte é a leitura do WAV.
+  - Se o projeto usa um arquivo de `stems/` como música, ele segue a regra das músicas: sem ele, salvar falha.
 - **Música que chegou atrasada:** a que estava sendo lida durante o salvamento termina na pasta anterior. Salvar e a cópia automática a trazem antes de gravar o projeto. Se ela não couber no disco, salvar falha e nada muda; a cópia automática grava o resto assim mesmo.
 - **Ordem e disco:** cada música é gravada de verdade no disco antes do `projeto.json`, que é sempre o último. A cópia usa a prioridade normal: com uma análise rodando em um computador de 4 núcleos, a prioridade baixa levava de 21 a 65 segundos por música, contra 1 a 3.
 - **Caches pequenos e demorados de refazer** (`kSavedCacheSubdirs`): são copiados depois do `projeto.json`, e uma falha ali não derruba o salvamento, porque só custa refazer.
@@ -138,7 +144,7 @@ Um link ou uma junção dentro da pasta sai sem que nada mude no lugar para onde
 - **Caminhos absolutos e robustez de codificação:** toda entrada de caminho da API é convertida para caminho absoluto imediatamente antes de enfileirar, impedindo desvio se o diretório de trabalho mudar. Nomes nativos inválidos em UTF-16/UTF-8 são ignorados sem exceção na busca de arquivos nossos e copiados pelo caminho nativo; toda tarefa da thread de E/S captura exceções e conclui com `IoError` sem encerrar o processo.
 - **Links simbólicos, junções e OneDrive:**
   - A pasta do projeto em si pode estar atrás de uma junção ou link.
-  - Dentro de `media/`, `stems/` e `backups/`, links simbólicos de pasta e junções NTFS (`IO_REPARSE_TAG_SYMLINK`, `IO_REPARSE_TAG_MOUNT_POINT`) são recusados com `PathEscapesProject` (evitando fuga para fora e recursão infinita em laços como `media/loop -> media`).
+  - Dentro de `media/`, `stems/` e `backups/`, links simbólicos de pasta e junções NTFS (`IO_REPARSE_TAG_SYMLINK`, `IO_REPARSE_TAG_MOUNT_POINT`) são recusados com `PathEscapesProject` (evitando fuga para fora e recursão infinita em laços como `media/loop -> media`). Em `stems/`, "Salvar como" deixa para trás o item que tem um desses links e continua.
   - Links de arquivo cujo alvo canônico permanece dentro da pasta do projeto continuam aceitos.
   - Arquivos de nuvem como OneDrive (que também usam `FILE_ATTRIBUTE_REPARSE_POINT`, mas com tags `IO_REPARSE_TAG_CLOUD*` / `IO_REPARSE_TAG_ONEDRIVE`) são classificados pelo tipo real e **não** são recusados.
 - **Rollback seguro em criar e "Salvar como":** diretórios são criados um nível por vez; cada arquivo e pasta efetivamente criado é registrado e, em caso de erro, desfeito em ordem inversa (pastas só são removidas se vazias, nunca com `remove_all`), preservando qualquer arquivo de terceiros criado concorrentemente. O mesmo vale se a operação for interrompida por uma exceção ou se a publicação do `projeto.json` não puder ser confirmada. Um arquivo ou uma pasta que outro programa criou no destino faz a operação falhar com `TargetNotEmpty` e não é tocado. O rollback confere a identidade de cada arquivo (volume, índice, tamanho e datas) e compara o conteúdo com o original antes de apagar: se alguém o trocou ou editou, ele fica, mesmo com as datas restauradas. Limite conhecido: no NTFS, só o conteúdo principal é comparado. Um fluxo alternativo acrescentado por outro programa, mesmo durante a comparação, muda a data de mudança e por isso protege o arquivo, a não ser que o programa também restaure essa data. Recusar qualquer fluxo extra deixaria sobras de toda música baixada da internet, que já vem com um (`Zone.Identifier`).

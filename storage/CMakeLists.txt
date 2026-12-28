@@ -25,6 +25,7 @@ if(BUILD_TESTING)
         QueueReplacesTests.cpp
         RecoveryBaseTests.cpp
         RegressionTests.cpp
+        SavedStemsTests.cpp
         SessionFolderTests.cpp
         UnsavedRecoveryTests.cpp)
     target_link_libraries(storage_tests PRIVATE storage deejai_juce_events_headless Catch2::Catch2WithMain)
