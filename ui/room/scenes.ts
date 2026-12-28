@@ -29,9 +29,6 @@ const playing: RoomState = {
   },
 }
 const calm: RoomState = { ...playing, suggestion: undefined }
-const separating = {
-  ...calm, mashup: { kind: 'making', voice: 'Maré', base: 'Lume', step: 'separating', progress: 0.42 },
-} satisfies RoomState
 
 const blocks = [8, 16, 32].map(beats => ({ beats, seconds: beats / 2 }))
 export const choices: Record<TransitionType, TransitionChoice> = {
@@ -153,36 +150,6 @@ export const scenes = {
     state: {
       ...calm,
       notices: [{ id: 'dismissed', tone: 'info', text: 'Sugestão dispensada. Brisa continua em primeiro.' }],
-    },
-  },
-  mashup: {
-    title: 'Mashup · escolha',
-    state: {
-      ...calm, played: [cais],
-      mashup: { kind: 'choosing', pairs: [
-        { voiceId: 'mare', baseId: 'lume', reason: 'Mesmo ritmo e tom.' },
-        { voiceId: 'brisa', baseId: 'pulso', reason: 'O tom combina se a voz subir um pouco.' },
-        { voiceId: 'lume', baseId: 'mare', reason: 'Mesmo ritmo e tom.' },
-        { voiceId: 'pulso', baseId: 'cais', reason: 'Ritmos parecidos e tons que combinam.' },
-      ] },
-    },
-  },
-  mashupAlone: { title: 'Mashup · nenhum par combina', state: { ...calm, mashup: { kind: 'choosing', pairs: [] } } },
-  separating: { title: 'Mashup · separando', state: separating },
-  building: { title: 'Mashup · montando', state: { ...separating, mashup: { ...separating.mashup, step: 'building', progress: 0.93 } } },
-  mashupReady: {
-    title: 'Mashup · pronto',
-    state: {
-      ...calm,
-      queue: [...calm.queue, { ...queued({ id: 'mashup', name: 'Voz de Maré com a base de Lume', seconds: 24 }), fixed: true }],
-      notices: [{ id: 'mashup', tone: 'success', text: 'Mashup adicionado ao fim da fila.', actions: ['undo', 'dismiss'] }],
-    },
-  },
-  mashupFailed: {
-    title: 'Mashup · erro',
-    state: {
-      ...calm,
-      notices: [{ id: 'mashup', tone: 'error', text: 'Não foi possível separar as músicas.', actions: ['retry', 'dismiss'] }],
     },
   },
   shuffled: { title: 'Aleatório ligado', state: { ...calm, automaticOrder: undefined, shuffle: true } },

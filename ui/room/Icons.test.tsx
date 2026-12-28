@@ -12,7 +12,7 @@ const names = (state: RoomState) => show(state).names
 
 it('has only the buttons that work, in the order of the approved design', () => {
   const player = ['Aleatório', 'Voltar ao começo', 'Pausar', next]
-  const queue = ['Mashup', 'Adicionar músicas', 'Adicionar pasta',
+  const queue = ['Adicionar músicas', 'Adicionar pasta',
     ...['Brisa', 'Lume', 'Pulso'].flatMap(song => [playNow(song), 'Remover ' + song])]
   expect(names(calm))
     .toEqual(['Projeto', 'Novo projeto', 'Salvar como…', 'Abrir projeto', 'Salvar', 'Desfazer', 'Refazer', ...player, ...queue])

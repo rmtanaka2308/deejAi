@@ -76,10 +76,8 @@ function toRequest(action: RoomAction, editorId?: string): Request | undefined {
 /**
  * Joins the Sala screen to the engine. `subscribe` and `state` are the two halves of useSyncExternalStore, and `act`
  * is always the same function. The state is missing until the engine answers for the first time.
- * `beforeSeparating` runs before a mashup starts and ends when songs can be separated, or with why they cannot, ready to
- * show. It is where #483 asks about the model and waits for its download. Without it, the mashup starts at once.
  */
-export function createRoom(transport: Transport, beforeSeparating?: () => Promise<string | undefined>) {
+export function createRoom(transport: Transport) {
   const client = createClient(transport)
   const songLevels = createRoomLevels(client)
   let active = false, reading = false, polling = false
