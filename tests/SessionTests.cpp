@@ -3849,8 +3849,10 @@ TEST_CASE("A mashup of two songs goes to the end of the queue, and there it is a
     const bool shuffled = GENERATE(false, true);
     CAPTURE(shuffled);
     Mashing session;
-    // The song of the base is the first one, also when the others are drawn, so the one of the voice is never right
-    // before it (#536).
+    // Before the first Play the draw also moves the first song. This one leaves another song between the two of the
+    // mashup, which would otherwise join them (#536).
+    session.ordering.randomSeed = 1;
+    session.openRoom();
     session.addSong("Lume", {.voice = 2100, .base = 660});
     session.addSong("Farol", {.bpm = 90, .voice = 550, .base = 770, .beats = 40});
     session.addSong("Maré", {.bpm = 124, .voice = 330, .base = 1500});
@@ -3858,6 +3860,8 @@ TEST_CASE("A mashup of two songs goes to the end of the queue, and there it is a
     session.act("setShuffle", "on", shuffled);
     session.settle(3);
     const auto before = session.bus().snapshot();
+    REQUIRE(before.queue[0].fileName == (shuffled ? "Maré.wav" : "Lume.wav"));
+    REQUIRE(before.queue[1].fileName == "Farol.wav");
 
     // The app proposes the two that fit, each way. The other one is too slow for both.
     session.ok(ask("chooseMashup"));
