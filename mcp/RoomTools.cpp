@@ -26,6 +26,12 @@ constexpr auto kRequestOver = "O pedido já terminou, e nada foi feito.";
 constexpr auto kSongOrMedia =
     "Informe só um: songId, de uma música que já tocou, ou mediaId, de uma música do projeto.";
 constexpr auto kNotNow = "Não foi possível mudar a fila agora. Tente de novo.";
+constexpr auto kNoModel = "Falta baixar o modelo que separa a voz e os instrumentos. Clique em Mashup, na Sala, para "
+                          "conferir os termos e baixar. Depois, peça de novo.";
+constexpr auto kModelComes =
+    "O modelo que separa a voz e os instrumentos ainda está sendo baixado. Tente de novo quando terminar.";
+constexpr auto kNoMashup = "Nenhum mashup está sendo feito.";
+constexpr auto kAtTheEnd = "when the request ends and its changes enter the project";
 
 ToolResult refusal(std::string why)
 {
@@ -143,6 +149,16 @@ struct RoomTools::Impl
         std::function<std::optional<CommandError>(bool hasStep)> run;
         // The one of the queue that it plays.
         std::optional<Id> song{};
+        // At most one makes a mashup, and at most one cancels the one that is being made.
+        enum class Mashup
+        {
+            None,
+            Make,
+            Cancel,
+        };
+        Mashup mashup = Mashup::None;
+        // The two songs of the one that it makes, as the tools name them.
+        Object names{};
     };
     // One thing for `undo` to take back. Playing a song is both an edit and an action. The draft has no step for a song
     // that already was in its place.
@@ -352,9 +368,10 @@ struct RoomTools::Impl
     {
         return actions.emplace_back(Action{turns++, std::move(text), std::move(run), std::move(song)});
     }
-    static ToolResult waiting()
+    static ToolResult waiting(Object about = {})
     {
-        return answer(Object{{"happens", "when the request ends and its changes enter the project"}});
+        about["happens"] = kAtTheEnd;
+        return answer(about);
     }
 
     // The song also goes to the front in the draft, so that the person sees it there and undoes it with the rest.
@@ -398,6 +415,103 @@ struct RoomTools::Impl
         return waiting();
     }
 
+    ToolResult suggestMashups(const Draft &draft) const
+    {
+        const auto queue = draft.queue();
+        const auto nameOf = [&](const Id &song) {
+            const auto entry = std::ranges::find(queue, song, &QueueEntry::id);
+            const auto *media = entry->mediaId ? findMedia(draft.origin(), *entry->mediaId) : nullptr;
+            return room::shownName(media, entry->fileName);
+        };
+        const auto found = services.room.mashupPairs(queue);
+        Array pairs;
+        for (const auto &[voice, base, reason] : found.pairs)
+            pairs.push_back(Object{{"voiceId", voice},
+                                   {"voice", nameOf(voice)},
+                                   {"baseId", base},
+                                   {"base", nameOf(base)},
+                                   {"reason", reason}});
+        return answer(Object{{"pairs", std::move(pairs)}, {"stillAnalyzing", double(found.stillAnalyzing)}});
+    }
+    // The person downloads the model on the screen, where they read its terms.
+    const char *whyNoModel() const
+    {
+        if (!services.stemModel)
+            return nullptr;
+        switch (services.stemModel().state)
+        {
+        case StemModelStatus::State::Missing:
+            return kNoModel;
+        case StemModelStatus::State::Downloading:
+            return kModelComes;
+        case StemModelStatus::State::Ready:
+            break;
+        }
+        return nullptr;
+    }
+    void forget(Action::Mashup mashup)
+    {
+        std::erase_if(actions, [&](const Action &action) { return action.mashup == mashup; });
+    }
+    // All is checked now, but the work waits like the rest, because it takes minutes and the person may still say no.
+    ToolResult makeMashup(const Draft &draft, const Id &voice, const Id &base)
+    {
+        if (const auto *why = whyNoModel())
+            return refusal(why);
+        const bool replaces = std::ranges::find(actions, Action::Mashup::Cancel, &Action::mashup) != actions.end();
+        auto planned = services.room.planMashup(draft.queue(), voice, base, replaces);
+        if (const auto *error = std::get_if<CommandError>(&planned))
+            return refusal(error->message);
+        auto &mashup = std::get<room::Room::PlannedMashup>(planned);
+        // This one takes the place of the one that the same request asked for before.
+        forget(Action::Mashup::Make);
+        auto &action = wait("Fazer um mashup com a voz de “" + mashup.voice + "” e a base de “" + mashup.base + "”",
+                            [start = std::move(mashup.start)](bool) { return start(); });
+        action.mashup = Action::Mashup::Make;
+        action.names = {{"voice", mashup.voice}, {"base", mashup.base}};
+        auto about = action.names;
+        about["reason"] = mashup.reason;
+        return waiting(std::move(about));
+    }
+    ToolResult cancelMashup()
+    {
+        if (const auto own = std::ranges::find(actions, Action::Mashup::Make, &Action::mashup); own != actions.end())
+        {
+            auto about = own->names;
+            actions.erase(own);
+            about["happens"] = "now, before it started";
+            return answer(about);
+        }
+        const auto last = services.room.lastMashup();
+        if (!last || !std::holds_alternative<room::Mashup>(last->now))
+            return refusal(kNoMashup);
+        // The one of an earlier call may have ended since.
+        forget(Action::Mashup::Cancel);
+        auto &action =
+            wait("Cancelar o mashup", [this, id = last->id](bool) { return services.room.cancelMashup(id); });
+        action.mashup = Action::Mashup::Cancel;
+        return waiting({{"voice", last->voice}, {"base", last->base}});
+    }
+    // How the last mashup goes, or how it ended.
+    std::optional<Object> lastMashup() const
+    {
+        const auto last = services.room.lastMashup();
+        if (!last)
+            return {};
+        Object mashup{{"voice", last->voice}, {"base", last->base}};
+        if (const auto *now = std::get_if<room::Mashup>(&last->now))
+        {
+            mashup["step"] = now->step == room::Mashup::Step::Building ? "building" : "separating";
+            mashup["progress"] = now->progress;
+            return mashup;
+        }
+        const auto &end = std::get<room::Notice>(last->now);
+        using Tone = room::Notice::Tone;
+        mashup["step"] = end.tone == Tone::Success ? "done" : end.tone == Tone::Error ? "failed" : "cancelled";
+        mashup["message"] = end.text;
+        return mashup;
+    }
+
     // A tool that only runs while the request has a draft.
     Tool tool(std::string name, std::string description, Json input,
               std::function<ToolResult(Draft &, const Json &)> run)
@@ -421,7 +535,7 @@ std::vector<Tool> RoomTools::tools()
     const auto nothing = inputWith({}, {});
     const auto media = [](const char *description) { return Object{{"type", "string"}, {"description", description}}; };
     const std::string queue = " Answers with the queue as this request leaves it, without the "
-                              "transitions, which only `get_queue` has.";
+                              "transitions and the mashup, which only `get_queue` has.";
     const std::string waits =
         " Happens only when the request ends and enters the project, in the order of the calls. If one of them cannot "
         "happen then, the ones after it do not happen either.";
@@ -437,10 +551,14 @@ std::vector<Tool> RoomTools::tools()
         "`mediaId` of the file, which can be there twice. A song that is not `ready` is still being read, or could not "
         "be. `blocked` says why it cannot be moved or removed. `shuffle` says whether the order is a drawn one. In "
         "`next`, `transition` is how the song before gives way to this one: `chosen` says whether someone chose it, or "
-        "else it is the automatic one. It is absent while the app does not know it.",
+        "else it is the automatic one. It is absent while the app does not know it. `mashup` is the last one that "
+        "started, here or on the screen: `step` is `separating` and then `building`, with a `progress` from 0 to 1, or "
+        "`done`, `failed` or `cancelled`, with the `message` that the person got.",
         nothing, [impl](Draft &draft, const Json &) {
-            return answer(
-                impl->queueOf(draft, impl->services.room.plannedTransitions(draft.commands(), draft.queue())));
+            auto now = impl->queueOf(draft, impl->services.room.plannedTransitions(draft.commands(), draft.queue()));
+            if (auto mashup = impl->lastMashup())
+                now["mashup"] = *std::move(mashup);
+            return answer(now);
         }));
     tools.push_back(
         impl->tool("list_media",
@@ -564,6 +682,32 @@ std::vector<Tool> RoomTools::tools()
                                inputOf("RoomPlaySong"), [impl](Draft &draft, const Json &arguments) {
                                    return impl->playSong(draft, idIn(arguments, "songId"), changeIn(arguments));
                                }));
+
+    tools.push_back(impl->tool(
+        "suggest_mashups",
+        "Up to four pairs of songs of the queue that fit, the voice of one over the base of the other, best first, "
+        "each with a `reason` in words for the person. Found by tempo, beat and key: nobody listened to them. Opens "
+        "nothing on the screen and starts nothing. `stillAnalyzing` counts the songs that may still bring other pairs. "
+        "The person may also ask for two other songs, and `make_mashup` says whether they fit.",
+        nothing, [impl](Draft &draft, const Json &) { return impl->suggestMashups(draft); }));
+    tools.push_back(impl->tool(
+        "make_mashup",
+        "Makes a new song with the voice of one song of the queue over the base of another, out of a passage of 20 to "
+        "30 s of each. Only when the person asks for one, never on your own nor because they asked which songs fit: it "
+        "keeps their computer busy for minutes. Answers at once with the `reason` why the two fit, or with why they do "
+        "not, to tell the person. It starts when the request ends and goes on after it, so never wait for it: `mashup` "
+        "of `get_queue` says how it goes. The new song enters at the end of the queue, as an undo step of its own. One "
+        "at a time. Until the request ends, call it again to change the songs, or `cancel_mashup` to give up; `undo` "
+        "does not take it back.",
+        inputOf("RoomMakeMashup"), [impl](Draft &draft, const Json &arguments) {
+            return impl->makeMashup(draft, idIn(arguments, "voiceId"), idIn(arguments, "baseId"));
+        }));
+    tools.push_back(impl->tool(
+        "cancel_mashup",
+        "Gives up the mashup that this request asked for. Without one, stops the one that is being made, when the "
+        "request ends, and nothing of it stays in the project. A mashup that is ready is a song of the queue: use "
+        "`remove_from_queue`.",
+        inputOf("RoomCancelMashup"), [impl](Draft &, const Json &) { return impl->cancelMashup(); }));
     return tools;
 }
 

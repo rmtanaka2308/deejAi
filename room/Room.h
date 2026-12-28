@@ -188,6 +188,37 @@ class Room final : public Control
     // along with the step of the request, so that one undo takes back all of it.
     std::optional<CommandError> playSongFromRequest(const Id &song, SongChange change);
 
+    // Mashups for the tools of the AI, by the same rules as on the screen. `asked` is the queue as a request leaves it.
+    struct MashupPairs
+    {
+        // As State::mashup has them while the person chooses.
+        std::vector<Mashup::Pair> pairs{};
+        // How many songs may still bring others, once they are read and analyzed.
+        std::size_t stillAnalyzing = 0;
+    };
+    // Opens and starts nothing.
+    MashupPairs mashupPairs(const std::vector<QueueEntry> &asked) const;
+    struct PlannedMashup
+    {
+        std::string voice, base, reason;
+        // For when the request ends. By then the two songs may have left the queue.
+        std::function<std::optional<CommandError>()> start;
+    };
+    // Checks now all that makeMashup() checks. With `replaces`, the request also cancels the one that is being made.
+    std::variant<PlannedMashup, CommandError> planMashup(const std::vector<QueueEntry> &asked, const Id &voice,
+                                                         const Id &base, bool replaces) const;
+    struct LastMashup
+    {
+        Id id;
+        std::string voice, base;
+        // How it goes, as in State::mashup, or how it ended, as its notice says, also after the person closed that.
+        std::variant<Mashup, Notice> now;
+    };
+    // Whoever asked for it. Nothing once its song is no longer in the queue.
+    std::optional<LastMashup> lastMashup() const;
+    // Like cancelMashup(), but never another one. An error when its song is already in the queue.
+    std::optional<CommandError> cancelMashup(const Id &mashup);
+
     // For a request to the AI, from when it is sent until it ends or the person answers.
     OrderHold holdOrder();
 

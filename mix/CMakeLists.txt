@@ -2,6 +2,9 @@ add_library(mix STATIC Curves.cpp KeyShift.cpp MashupSuggestions.cpp Passage.cpp
     TransitionBuild.cpp TransitionChoices.cpp)
 target_include_directories(mix PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}")
 target_link_libraries(mix PUBLIC deejai_media)
+# Why is in the file itself.
+set_source_files_properties(MashupSuggestions.cpp PROPERTIES COMPILE_OPTIONS
+    "$<$<CONFIG:Debug>:$<IF:$<CXX_COMPILER_ID:MSVC>,/Ob2,-O2>>")
 
 if(BUILD_TESTING)
     add_executable(mix_tests MashupSoundTests.cpp MashupSuggestionsTests.cpp QueueOrderTests.cpp

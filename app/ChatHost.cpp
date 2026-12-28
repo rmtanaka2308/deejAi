@@ -21,7 +21,7 @@ struct ChatHost::Tools
     mcp::RoomTools room;
     std::unique_ptr<mcp::Server> server;
 
-    Tools(const Project &project, const Options &options)
+    Tools(const Project &project, const Options &options, const BridgeServices &services)
         : drafts(
               project.bus,
               [&sala = project.room](const auto &commands, const auto &after) {
@@ -30,7 +30,13 @@ struct ChatHost::Tools
               [&sala = project.room](const auto &commands, const auto &now) {
                   return room::refit(commands, now, sala.held());
               }),
-          room({drafts, project.room, project.analyses}),
+          // Asked at each call, because the person may download it at any moment.
+          room({drafts, project.room, project.analyses,
+                [&services] {
+                    // An app without one leaves the answer to the Sala.
+                    return services.stemModel ? services.stemModel()
+                                              : StemModelStatus{.state = StemModelStatus::State::Ready};
+                }}),
           server(options.serve({.tools = room.tools(), .post = options.post}))
     {
     }
@@ -50,7 +56,7 @@ ChatHost::~ChatHost()
 void ChatHost::open(const Project &project)
 {
     close();
-    auto tools = std::make_unique<Tools>(project, options_);
+    auto tools = std::make_unique<Tools>(project, options_, services_);
     if (!tools->server)
     {
         std::cerr << "The chat is unavailable: the server of its tools did not start" << std::endl;

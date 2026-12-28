@@ -460,7 +460,8 @@ E durante o preparo:
 - O mashup entra no fim da fila, com o lugar escolhido pela pessoa, em um passo do desfazer. Daí em diante é uma música como as outras.
 - O preparo continua se as duas músicas saírem da fila ou se o projeto for salvo. Trocar de projeto ou fechar o app o interrompe, e nada dele fica no disco.
 - Por baixo correm trabalhos comuns, `separate_stems` e `import_media`, que também aparecem em `jobChanged` e `listJobs`. Cancelar um deles para o mashup.
-- Por enquanto as três ações são só da pessoa: o mashup pelo chat é a #507.
+- Depois de `cancelMashup`, outro `makeMashup` já é aceito. Se o anterior ainda estiver parando, o novo começa assim que ele parar.
+- A IA do chat faz o mesmo com `suggest_mashups`, `make_mashup` e `cancel_mashup` (`mcp/RoomTools.cpp`), pelas mesmas regras e sem abrir a escolha. O preparo começa ou para quando o pedido dela termina ([ADR 0012](../docs/adr/0012-pedido-da-ia-com-musica-tocando.md), decisão 9) e aparece aqui igual ao do botão.
 
 ### Editor de transição
 
