@@ -13,9 +13,11 @@
 #include <fstream>
 #include <future>
 #include <istream>
+#include <map>
 #include <memory>
 #include <mutex>
 #include <regex>
+#include <set>
 #include <sstream>
 #include <thread>
 #include <utility>
@@ -306,6 +308,16 @@ struct BoundFolder
     std::string projectFile;          // projeto.json as this session last read or wrote it.
 };
 
+// What the saves of a session already know about the stems.
+struct SavedStems
+{
+    std::function<std::optional<std::string>(const std::filesystem::path &)> folderOf;
+    // By the id of the media. Its file never changes, and reading it whole takes time.
+    std::map<Id, std::string> folders;
+    // Where each one was put. The cache of the project may have deleted it since, and it does not come back by itself.
+    std::set<std::filesystem::path> brought;
+};
+
 // Only the I/O worker uses this. The message thread touches it just to switch projects, when no task is queued. The
 // exception is Impl::replace(), which does not wait: it leaves this one to the tasks of the old project.
 struct FolderBinding
@@ -313,6 +325,7 @@ struct FolderBinding
     bool canLock = true;
     BoundFolder current;
     BoundFolder next; // The project just read or written, until the session switches to it.
+    SavedStems stems;
 };
 
 // Fills `lock`, or leaves it as it was where the system cannot lock the folder: the project still opens, because
@@ -621,6 +634,145 @@ OperationResult bringSongs(const std::filesystem::path &projectDir, const std::v
             return copied;
     }
     return OperationResult::success();
+}
+
+// Copies one item of the stems/ of a project into the one of another. A folder shows up whole or not at all, because a
+// separation may take the song out in the middle of the copy, and half of it would look ready.
+bool bringStems(const std::filesystem::path &from, const std::filesystem::path &stemsDir,
+                const std::filesystem::path &sourceRoot, const AtomicWriteOptions &atomicOpts,
+                const CopyFileHook &copyFileHook)
+{
+    std::error_code ec;
+    const auto to = stemsDir / from.filename();
+    if (classifyEntryNoFollow(to, ec) != EntryKind::NotFound)
+        return false;
+    const auto kind = classifyEntryNoFollow(from, ec);
+    CreationTracker tracker;
+    if (kind == EntryKind::RegularFile || (kind == EntryKind::FileSymlink && isPathWithinDirectory(from, sourceRoot)))
+    {
+        const auto copied = copyFileSafe(from, to, tracker, atomicOpts, copyFileHook);
+        if (copied)
+            tracker.commit();
+        return copied.ok;
+    }
+    if (kind != EntryKind::Directory)
+        return false;
+
+    auto id = generateId();
+    std::erase(id, '-');
+    // The cache of stems deletes a folder with this name, if the app closes before the end.
+    const auto unfinished = stemsDir / utf8ToPath(".deejai-media-" + id + ".tmp");
+    if (!createDirectorySingleLong(unfinished, ec))
+        return false;
+    // Nobody else knows the name, so everything inside is ours, and goes away below even without its original.
+    tracker.commit();
+    struct Clean
+    {
+        const std::filesystem::path &dir;
+        ~Clean()
+        {
+            std::error_code ignored;
+            removeAllLong(dir, ignored);
+        }
+    } clean{unfinished};
+    // When the song leaves, its files may also end before the copy does, without an error.
+    if (!copySubtreeSafe(from, unfinished, sourceRoot, tracker, atomicOpts, copyFileHook) ||
+        classifyEntryNoFollow(from, ec) != EntryKind::Directory)
+        return false;
+    std::filesystem::rename(toNativeLongPath(unfinished), toNativeLongPath(to), ec);
+    return !ec;
+}
+
+// The songs that are in the queue or that the mix plays. The project also knows those that left, for an undo.
+std::vector<const MediaItem *> songsInUse(const ProjectSnapshot &snap)
+{
+    std::set<Id> used;
+    for (const auto &entry : snap.queue)
+        if (entry.mediaId)
+            used.insert(*entry.mediaId);
+    for (const auto &track : snap.tracks)
+        for (const auto &clip : track.clips)
+            used.insert(clip.mediaId);
+    std::vector<const MediaItem *> songs;
+    for (const auto &item : snap.media)
+        if (used.contains(item.id) && !isStoredPathAbsolute(item.path) && !isRelativePathEscapingRoot(item.path))
+            songs.push_back(&item);
+    return songs;
+}
+
+// What was separated from the songs, which takes minutes to do again. Everything in the stems/ of `chosenDir`, a folder
+// of the person, and from the other places only what is of the songs in use. Like the caches below, nothing here fails
+// a save, and it comes after projeto.json, so that a slow disk does not put the save itself at risk.
+void bringAllStems(const std::filesystem::path &projectDir, const std::vector<std::filesystem::path> &places,
+                   const std::optional<std::filesystem::path> &chosenDir, const ProjectSnapshot &snap,
+                   const AtomicWriteOptions &atomicOpts, const CopyFileHook &copyFileHook, SavedStems &known) noexcept
+{
+    try
+    {
+        const auto stemsDir = projectDir / utf8ToPath(kStemsDirName);
+        std::error_code ec;
+        const auto isFolder = [&](const std::filesystem::path &dir) {
+            return classifyEntryNoFollow(dir, ec) == EntryKind::Directory;
+        };
+        // From the newest place, where the person last had the project.
+        for (auto place = places.rbegin(); place != places.rend(); ++place)
+        {
+            const auto from = *place / utf8ToPath(kStemsDirName);
+            if (*place == projectDir || !isFolder(from))
+                continue;
+            // The whole list first, because the folder may change during the copies.
+            std::vector<std::filesystem::path> waiting;
+            std::filesystem::directory_iterator it(toNativeLongPath(from), ec);
+            for (const std::filesystem::directory_iterator end; !ec && it != end; it.increment(ec))
+                if (const auto name = it->path().filename(); !isUnfinishedFile(name))
+                    waiting.push_back(from / name);
+            const auto bring = [&](const std::filesystem::path &item) {
+                const auto to = stemsDir / item.filename();
+                if (bringStems(item, stemsDir, *place, atomicOpts, copyFileHook))
+                    known.brought.insert(to);
+            };
+            std::erase_if(waiting, [&](const std::filesystem::path &item) {
+                const auto to = stemsDir / item.filename();
+                return known.brought.contains(to) || classifyEntryNoFollow(to, ec) != EntryKind::NotFound;
+            });
+            if (waiting.empty() || (!isFolder(stemsDir) && !createDirectorySingleLong(stemsDir, ec)))
+                continue;
+            if (*place == chosenDir)
+            {
+                std::ranges::for_each(waiting, bring);
+                continue;
+            }
+            for (const auto *song : songsInUse(snap))
+            {
+                if (waiting.empty() || !known.folderOf)
+                    break;
+                auto folder = known.folders.find(song->id);
+                if (folder == known.folders.end())
+                {
+                    const auto name = known.folderOf(projectDir / utf8ToPath(song->path));
+                    if (!name)
+                        continue;
+                    folder = known.folders.emplace(song->id, *name).first;
+                }
+                std::erase_if(waiting, [&](const std::filesystem::path &item) {
+                    const auto name = tryPathToUtf8(item.filename()).value_or("");
+                    if (!name.starts_with(folder->second))
+                        return false;
+                    // The number of a song whose old folder could not be deleted.
+                    const auto rest = std::string_view(name).substr(folder->second.size());
+                    if (!rest.empty() && (rest.size() < 2 || rest[0] != '-' ||
+                                          rest.find_first_not_of("0123456789", 1) != std::string_view::npos))
+                        return false;
+                    if (isFolder(item))
+                        bring(item);
+                    return true;
+                });
+            }
+        }
+    }
+    catch (...)
+    {
+    }
 }
 
 // What the app already worked out about the songs. Without it, opening the project would do it all again. That only
@@ -978,6 +1130,7 @@ OperationResult saveProjectOnDisk(const std::filesystem::path &targetDir,
             tracker.commit();
             binding.current = {std::move(lock), std::move(serialized.jsonText)};
             bringCaches(targetDir, places);
+            bringAllStems(targetDir, places, std::nullopt, snap, atomicOpts, copyHook, binding.stems);
         }
         return written;
     }
@@ -1063,16 +1216,11 @@ SaveAsIoOutput saveProjectAsOnDisk(const std::filesystem::path &targetDir,
         }
 
         // A folder that the person chose may have files of their own in media/ and stems/, so all of them go along. The
-        // folder of a project that was never saved also has the songs that left it, and those stay behind.
+        // folder of a project that was never saved also has the songs that left it, and those stay behind. What is in
+        // stems/ comes at the end, except a song of the project, which bringSongs() takes from there.
         if (sourceDir.has_value() && !sourceGone)
         {
             if (auto r = copySubtreeSafe(*sourceDir / utf8ToPath(kMediaDirName), dstMedia, *sourceDir, tracker,
-                                         atomicOpts, copyHook);
-                !r)
-            {
-                return {std::move(r), {}};
-            }
-            if (auto r = copySubtreeSafe(*sourceDir / utf8ToPath(kStemsDirName), dstStems, *sourceDir, tracker,
                                          atomicOpts, copyHook);
                 !r)
             {
@@ -1101,6 +1249,7 @@ SaveAsIoOutput saveProjectAsOnDisk(const std::filesystem::path &targetDir,
         tracker.commit();
         binding.next = {std::move(lock), std::move(serialized.jsonText)};
         bringCaches(targetDir, places);
+        bringAllStems(targetDir, places, sourceDir, snap, atomicOpts, copyHook, binding.stems);
         return {OperationResult::success(), std::move(missing)};
     }
     catch (const std::exception &e)
@@ -1241,7 +1390,7 @@ ProjectSession::LoadResult loadApart(const std::filesystem::path &dir,
         return {{}, StorageError{StorageErrorCode::AlreadyOpen, pathToUtf8(dir), "This is the open project"}};
 
     const auto file = dir / utf8ToPath(kProjectFileName);
-    FolderBinding binding{canLock, {}, {}};
+    FolderBinding binding{canLock, {}, {}, {}};
     auto payload = loadProjectFromDisk(dir, file, true, false, {}, false, {}, &binding);
     if (payload.ok)
         return {std::make_shared<ProjectSession::Loaded>(dir, std::move(payload), std::move(binding.next)), {}};
@@ -1272,6 +1421,7 @@ struct ProjectSession::Impl
         if (!options.clock.systemNow)
             options.clock.systemNow = [] { return std::chrono::system_clock::now(); };
         folders->canLock = !options.simulateNoFolderLock;
+        folders->stems.folderOf = options.stemsFolderOf;
         attachBusObserver();
     }
 
@@ -1519,7 +1669,8 @@ struct ProjectSession::Impl
         const auto autosaved = dir ? std::optional(rev) : std::nullopt;
         declineCopies();
         // What is still being written of the old project ends in its own folder, which stays locked until then.
-        folders = std::make_shared<FolderBinding>(FolderBinding{folders->canLock, std::move(folder), {}});
+        folders = std::make_shared<FolderBinding>(
+            FolderBinding{folders->canLock, std::move(folder), {}, {options.stemsFolderOf}});
         installNewBus(std::move(newBus), std::move(dir), saved, autosaved, std::move(missing), std::move(backup));
     }
 
@@ -2000,8 +2151,8 @@ OpenResult ProjectSession::recoverUnsavedMix(const std::filesystem::path &sessio
     // Keep the exact lock acquired during recovery without ever releasing and re-acquiring it.
     const bool hasLock = (payload.lock != nullptr);
     auto keptLock = payload.lock;
-    impl_->folders = std::make_shared<FolderBinding>(
-        FolderBinding{impl_->folders->canLock, BoundFolder{std::move(payload.lock), {}}, {}});
+    impl_->folders = std::make_shared<FolderBinding>(FolderBinding{
+        impl_->folders->canLock, BoundFolder{std::move(payload.lock), {}}, {}, {impl_->options.stemsFolderOf}});
     impl_->installNewBus(std::move(newBus), std::nullopt, std::nullopt, rev, std::move(payload.result.missingMedia),
                          std::nullopt);
     impl_->unsavedDir = *absDir;

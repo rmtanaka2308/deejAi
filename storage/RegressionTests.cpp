@@ -1319,26 +1319,37 @@ TEST_CASE("Save As refuses a folder another program put in the destination", "[r
     RegTempDir temp;
     const auto source = temp.path / "source";
     const auto target = temp.path / "copy";
+    // In media/, because nothing in stems/ stops a save. The folder that is copied first depends on the system, so the
+    // other program makes the other one.
+    std::filesystem::path theirs;
     ProjectSession::Options opts;
     opts.copyFileHook = [&](const std::filesystem::path &from, const std::filesystem::path &to) {
         std::error_code ec;
-        std::filesystem::create_directories(target / "stems" / "nested", ec);
+        if (theirs.empty())
+        {
+            theirs = target / "media" / (from.parent_path().filename() == "one" ? "two" : "one");
+            std::filesystem::create_directories(theirs, ec);
+        }
         copyFileLong(from, to, ec);
         return OperationResult::success();
     };
     ProjectSession session(std::move(opts));
     REQUIRE(session.createProject(source, {generateId(), "Source", 48000, 120.0, {4, 4}}).ok);
-    writeFileBytes(source / "media" / "a.wav", "audio");
-    std::filesystem::create_directories(source / "stems" / "nested");
-    writeFileBytes(source / "stems" / "nested" / "b.wav", "audio");
+    for (const auto *folder : {"one", "two"})
+    {
+        std::filesystem::create_directories(source / "media" / folder);
+        writeFileBytes(source / "media" / folder / "a.wav", "audio");
+    }
 
     const auto saved = session.saveProjectAs(target);
     REQUIRE_FALSE(saved.ok);
     CHECK(saved.error->code == StorageErrorCode::TargetNotEmpty);
-    std::error_code ec;
-    CHECK(pathExistsLong(target / "stems" / "nested", ec));
-    CHECK_FALSE(pathExistsLong(target / "stems" / "nested" / "b.wav", ec));
-    CHECK_FALSE(pathExistsLong(target / "media" / "a.wav", ec));
+    REQUIRE_FALSE(theirs.empty());
+    // Theirs stays as it was, and nothing of ours does.
+    std::vector<std::filesystem::path> left;
+    for (const auto &item : std::filesystem::recursive_directory_iterator(target / "media"))
+        left.push_back(item.path());
+    CHECK(left == std::vector{theirs});
 }
 
 TEST_CASE("A completion consumed by a nested message loop is still delivered", "[regression][r8]")

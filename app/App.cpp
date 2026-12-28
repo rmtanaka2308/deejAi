@@ -330,6 +330,7 @@ std::unique_ptr<ProjectSession> App::createSession()
 {
     ProjectSession::Options options;
     options.dispatcher = [](std::function<void()> done) { juce::MessageManager::callAsync(std::move(done)); };
+    options.stemsFolderOf = media::stemsFolderOf;
     return std::make_unique<ProjectSession>(std::move(options));
 }
 

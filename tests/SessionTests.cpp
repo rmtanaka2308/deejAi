@@ -208,6 +208,7 @@ struct Session
         };
         options.clock.steadyNow = [this] { return std::chrono::steady_clock::now() + later; };
         options.dispatcher = [](auto done) { juce::MessageManager::callAsync(std::move(done)); };
+        options.stemsFolderOf = media::stemsFolderOf;
         options.copyFileHook = [this](const fs::path &from, const fs::path &to) {
             for (copying = true; holdCopy;)
                 std::this_thread::sleep_for(std::chrono::milliseconds(1));
@@ -3862,8 +3863,8 @@ TEST_CASE("A mashup of two songs goes to the end of the queue, and there it is a
     // Another day, with nothing left of what it was made from.
     session.chosen = toPath(session.child("Fim de tarde"));
     REQUIRE(session.save("saveProject")["ok"].boolean());
+    REQUIRE(session.child("Fim de tarde/stems").deleteRecursively());
     session.openAgain("Fim de tarde");
-    CHECK(session.filesIn("Fim de tarde/stems").isEmpty());
     CHECK(session.bus().queue() == after.queue);
     REQUIRE(session.songs().size() == 4);
     const auto song = session.songs().back();
@@ -3874,6 +3875,31 @@ TEST_CASE("A mashup of two songs goes to the end of the queue, and there it is a
         CHECK(level(voice, 330) > 20 * level(voice, other));
     for (const double other : {550, 770, 1500, 330, 2100})
         CHECK(level(base, 660) > 20 * level(base, other));
+}
+
+// #489. Separating again would take minutes.
+TEST_CASE("What was separated before the first save is ready when the project opens again", "[mashup]")
+{
+    Mashing session;
+    session.addPair();
+    session.addSong("Farol", {.bpm = 90, .voice = 550, .base = 770, .beats = 40});
+    session.settle(3);
+    const auto media = session.bus().snapshot().media;
+    REQUIRE(media.size() == 3);
+    for (const auto &song : media)
+        session.ok(Separating::request(song.id));
+    session.finishJobs();
+    REQUIRE(session.separator->runs == 3);
+    session.act("removeSong", "songId", session.place("Farol"));
+
+    session.chosen = toPath(session.child("Fim de tarde"));
+    REQUIRE(session.save("saveProject")["ok"].boolean());
+    session.openAgain("Fim de tarde");
+    CHECK(session.child("Fim de tarde/stems").getNumberOfChildFiles(juce::File::findDirectories) == 2);
+    session.settle(2);
+    REQUIRE(session.make("Maré", "Lume")["ok"].boolean());
+    CHECK(session.waitEnd()["text"].str() == "Mashup adicionado ao fim da fila.");
+    CHECK(session.separator->runs == 3);
 }
 
 TEST_CASE("A mashup that is cancelled or fails leaves the project as it was, and can be tried again",

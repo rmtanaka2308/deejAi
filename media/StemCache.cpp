@@ -814,6 +814,19 @@ StemCacheResult prepareStems(const StemCacheOptions &options)
     return detail::prepareStemsWithHooks(options, {});
 }
 
+std::optional<std::string> stemsFolderOf(const std::filesystem::path &wav)
+{
+    try
+    {
+        std::string ignored;
+        return detail::hashFile<detail::Sha256>(wav, [](double) {}, ignored);
+    }
+    catch (...)
+    {
+        return {};
+    }
+}
+
 StemCacheResult detail::prepareStemsWithHooks(const StemCacheOptions &options, const StemCacheHooks &hooks)
 {
     const auto failed = [](Code code, std::string message) {
