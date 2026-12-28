@@ -3,6 +3,7 @@
 #include "ClipFades.h"
 #include "ClipTime.h"
 #include "Curves.h"
+#include "Transition.h"
 
 #include <algorithm>
 #include <cmath>
@@ -99,6 +100,55 @@ std::int64_t musicLength(const PlacedSong &song, const MusicEnd &musicEnd)
     return musicStop(song, musicEnd) - song.clip.sourceOffsetSamples;
 }
 
+// What two songs in a row have in common when one of them is the mashup that plays between its two songs (ADR 0016).
+struct Common
+{
+    // The voice, which goes on in the mashup from where it starts there, or the base, which goes on in the second song
+    // from where the mashup ends.
+    bool isVoice = false;
+    // In the file of the first of the two. The end is exclusive.
+    std::int64_t start = 0, end = 0;
+    // The sample of the other file that sounds the same as `start`, and how many it has for each one of the first.
+    std::int64_t entry = 0;
+    double ratio = 1;
+};
+// What a song is made of. The recipe is only of a mashup that plays between its two songs.
+struct Sound
+{
+    const Id &mediaId;
+    const std::optional<MashupRecipe> &bridge;
+    std::int64_t samples = 0;
+};
+std::optional<Common> commonOf(const Sound &from, const Sound &to)
+{
+    if (const auto &mashup = to.bridge; mashup && mashup->voice.mediaId == from.mediaId)
+        return Common{true, mashup->voice.startSample, mashup->voice.endSample, 0, 1 / mashup->voiceSpeed};
+    if (const auto &mashup = from.bridge; mashup && mashup->base.mediaId == to.mediaId)
+        return Common{false, 0, from.samples, mashup->base.startSample, 1};
+    return {};
+}
+std::optional<Common> commonOf(const PlacedSong &from, const PlacedSong &to)
+{
+    return commonOf(Sound{from.clip.mediaId, from.bridge, from.fileSamples},
+                    Sound{to.clip.mediaId, to.bridge, to.fileSamples});
+}
+// The first sample after what this song plays before the one after it, when the sound goes on there.
+std::int64_t commonStop(const Timeline &timeline, const PlacedSong &from, const Common &common)
+{
+    const auto fade = samples(kCutFadeSeconds, timeline.sampleRate);
+    return std::max(from.clip.sourceOffsetSamples + 1,
+                    std::min(common.isVoice ? common.start + fade : common.end, from.fileSamples));
+}
+// The first sample after the music in this mix, where a song may have to give way before the end of its own.
+std::int64_t musicStop(const Timeline &timeline, const PlacedSong &song, const MusicEnd &musicEnd)
+{
+    if (const auto place = findClip(timeline, song.clip.id);
+        place != timeline.songs.end() && std::next(place) != timeline.songs.end())
+        if (const auto common = commonOf(song, *std::next(place)))
+            return commonStop(timeline, song, *common);
+    return musicStop(song, musicEnd);
+}
+
 // How long two songs in a row sound together when they do not change on the beat. Half of each song at most, so that a
 // short one is also heard alone and never overlaps two others at once.
 std::int64_t sharedSamples(const Timeline &timeline, const PlacedSong &from, const PlacedSong &to)
@@ -143,6 +193,75 @@ void playAlone(const Timeline &timeline, PlacedSong &song, std::int64_t musicEnd
     song.start = 0;
     song.clip.startBeat = 0;
     giveSound(song, std::move(own));
+}
+
+// The same music at another speed, from the same place on. What somebody drew on it goes along.
+void playAt(PlacedSong &song, double speed)
+{
+    const auto scale = [start = song.clip.startBeat,
+                        by = song.clip.speed / speed](std::vector<AutomationPoint> &points) {
+        for (auto &point : points)
+            point.beat = quantizeDouble(start + (point.beat - start) * by);
+    };
+    scale(song.volume);
+    if (song.bass)
+        scale(song.bass->points);
+    song.clip.speed = speed;
+    song.end = song.start + heardRange(song.clip).length();
+}
+
+// The speed at which the second song sounds like the first one. The limits are the ones of a song in a group (ADR
+// 0009), so the music may change its pace a little when the first one was already far from its own.
+double speedAfter(const PlacedSong &from, const Common &common)
+{
+    const auto speed = std::clamp(from.clip.speed * common.ratio, mix::kMinSpeed, mix::kMaxSpeed);
+    // So that nobody waits for a copy of the file that sounds the same.
+    return std::abs(speed - 1) < 1e-6 ? 1 : quantizeDouble(speed);
+}
+
+// Where the sound of the first song goes on in the second one when nobody asks for it sooner, in samples of the
+// project.
+std::int64_t goesOnAt(const Timeline &timeline, const PlacedSong &from, const Common &common)
+{
+    const auto at = [&](std::int64_t sample) {
+        return from.start + heardSample(sample, from.clip.speed) - heardRange(from.clip).start;
+    };
+    return common.isVoice ? at(common.start) : at(common.end) - samples(kCutFadeSeconds, timeline.sampleRate);
+}
+// How far from the start of what they have in common the first song is at this sample of the project, in its file.
+std::int64_t sinceStart(const PlacedSong &from, const Common &common, std::int64_t sample)
+{
+    const auto since = std::min(playedAt(from, sample), common.end) - common.start;
+    // The place in the project may round it by a sample.
+    return since <= 1 ? 0 : since;
+}
+
+// Makes `to`, which comes alone from the start of its music, enter at the sample `start` of the project with what
+// `from` plays there, and `from` go on under it for `shared` samples. The sound of the two is the same, so it neither
+// repeats nor skips anything, wherever that is.
+void goOn(const Timeline &timeline, PlacedSong &from, PlacedSong &to, const Common &common, double speed,
+          std::int64_t start, std::int64_t shared, const MusicEnd &musicEnd)
+{
+    const auto since = sinceStart(from, common, start);
+    const auto entry = common.entry + std::llround(static_cast<double>(since) * common.ratio);
+    // It may already be past where it would itself go on in another mashup. Then it plays all of its music.
+    if (entry >= to.clip.lengthSamples)
+        playAlone(timeline, to, musicStop(to, musicEnd));
+    playAt(to, speed);
+    setStart(timeline, to, start);
+    enterFrom(timeline, to, std::min(entry, to.clip.lengthSamples - 1));
+
+    const auto left = common.isVoice ? from.fileSamples - from.clip.sourceOffsetSamples : from.clip.lengthSamples;
+    setLength(from, std::clamp<std::int64_t>(sourceSample(start + shared - from.start, from.clip.speed), 1, left));
+    const auto heard = heardRange(from.clip).length();
+    const auto fade = samples(kCutFadeSeconds, timeline.sampleRate);
+    // The file of a mashup already has the same short fades at its two ends.
+    const bool endsByItself =
+        !common.isVoice && shared <= fade && from.clip.sourceOffsetSamples + from.clip.lengthSamples >= common.end;
+    const auto fall = endsByItself ? 0 : std::min(shared, heard / 2);
+    from.clip.fadeInBeats = std::min(from.clip.fadeInBeats, beats(timeline, heard - fall));
+    from.clip.fadeOutBeats = beats(timeline, fall);
+    to.clip.fadeInBeats = common.isVoice && since == 0 ? 0 : beats(timeline, std::max(shared, fade));
 }
 
 // Two songs in a row that change on the beat, each in its place.
@@ -236,6 +355,11 @@ bool wasOnBeat(const Timeline *before, const PlacedSong &to)
 }
 } // namespace
 
+std::optional<MashupRecipe> bridgeOf(const MediaItem &media)
+{
+    return media.mashup && media.mashup->bridge ? media.mashup : std::nullopt;
+}
+
 Timeline readTimeline(const ProjectSnapshot &project)
 {
     Timeline timeline{project.sampleRate, project.tempo.bpm, {}};
@@ -251,6 +375,7 @@ Timeline readTimeline(const ProjectSnapshot &project)
             {
                 song.artist = media->artist;
                 song.fileSamples = media->durationSamples;
+                song.bridge = bridgeOf(*media);
             }
             song.start = static_cast<std::int64_t>(startSample(clip.startBeat, project.sampleRate, project.tempo.bpm));
             song.end = song.start + heardRange(clip).length();
@@ -365,6 +490,22 @@ std::size_t sameStart(const Timeline &a, const Timeline &b, std::size_t limit)
     return count;
 }
 
+bool goesOn(const PlacedSong &from, const PlacedSong &to)
+{
+    return commonOf(from, to).has_value();
+}
+
+bool goesOn(const MediaItem &from, const MediaItem &to)
+{
+    const auto left = bridgeOf(from), entered = bridgeOf(to);
+    return commonOf(Sound{from.id, left}, Sound{to.id, entered}).has_value();
+}
+
+std::int64_t playedAt(const PlacedSong &song, std::int64_t sample)
+{
+    return sourceSample(heardRange(song.clip).start + sample - song.start, song.clip.speed);
+}
+
 bool NextChange::canBeOnBeat(const Changes &changes, const Moment &moment, int sampleRate) const
 {
     return start >= moment.entry &&
@@ -384,7 +525,7 @@ std::optional<NextChange> arrange(Timeline &timeline, std::size_t settled, const
                            : 1;
     const auto prepare = [&](PlacedSong &song) {
         if (changes)
-            playAlone(timeline, song, musicStop(song, musicEnd));
+            playAlone(timeline, song, musicStop(timeline, song, musicEnd));
         else
             setLength(song, musicLength(song, musicEnd));
     };
@@ -397,7 +538,12 @@ std::optional<NextChange> arrange(Timeline &timeline, std::size_t settled, const
     else if (settled > 0 && !guide.isFalling && songs[settled - 1].end > moment.now)
     {
         auto &song = songs[settled - 1];
-        const auto length = musicLength(song, musicEnd);
+        auto length = musicLength(song, musicEnd);
+        // The base goes on until the end of the file. A voice may already be past where it would go on, and then the
+        // song plays all of its music.
+        if (const auto common = changes && settled < songs.size() ? commonOf(song, songs[settled]) : std::nullopt;
+            common && !common->isVoice)
+            length = commonStop(timeline, song, *common) - song.clip.sourceOffsetSamples;
         // In the middle of the silence at its end, there is nothing left to cut.
         if (song.start + heardRange(song.clip.sourceOffsetSamples, length, song.clip.speed).length() > moment.editable)
         {
@@ -408,6 +554,54 @@ std::optional<NextChange> arrange(Timeline &timeline, std::size_t settled, const
         }
     }
 
+    // Makes the song at `i` go on with the sound of the one before it. False when they meet like any other two.
+    const auto meet = [&](std::size_t i, const Common &common, const std::optional<std::int64_t> &exit, bool falls) {
+        auto &from = songs[i - 1];
+        auto &to = songs[i];
+        auto start = goesOnAt(timeline, from, common);
+        auto shared = samples(kCutFadeSeconds, timeline.sampleRate);
+        if (common.isVoice)
+        {
+            // Not from a song that leaves sooner or that already falls, nor after its voice went by.
+            if (exit || falls || (i == settled && start <= moment.now))
+                return false;
+            // The same whether the clip still goes on after that or not.
+            shared = std::min(shared, heardRange(common.start, shared, from.clip.speed).length());
+            // It may have just come in itself, from where the base of another mashup ended.
+            start = std::max(start, from.start + samples(kShortestSeconds, timeline.sampleRate));
+            if (sinceStart(from, common, start) >= common.end - common.start)
+                return false;
+        }
+        else if (exit || falls)
+        {
+            shared = sharedSamples(timeline, from, to);
+            start = std::min(from.end - shared, exit.value_or(from.end));
+        }
+        auto speed = speedAfter(from, common);
+        if (i == settled)
+        {
+            start = std::max(start, moment.entry);
+            if (start > from.end)
+                start = std::max(from.end, moment.urgent);
+            NextChange change{to.clip.mediaId, speed, start, start};
+            change.onBeat = change.canBeOnBeat(*changes, moment, timeline.sampleRate);
+            // Without the file it goes on from the same place, at its own speed.
+            if (falls ? !changes->canPlay(to.clip.mediaId, speed) : !change.onBeat)
+                speed = 1;
+            if (!falls)
+                next = std::move(change);
+        }
+        const auto fall = from.clip.fadeOutBeats;
+        goOn(timeline, from, to, common, speed, start, std::clamp<std::int64_t>(from.end - start, 0, shared), musicEnd);
+        if (falls)
+            from.clip.fadeOutBeats = fall;
+        from.transition.reset();
+        if (!exit && !falls)
+            from.transition = {changes->recordOf(from.clip.id, to.clip.id), TransitionType::Cut, from.clip.id,
+                               to.clip.id, 0};
+        return true;
+    };
+
     for (auto i = std::max<std::size_t>(settled, 1); i < songs.size(); ++i)
     {
         auto &from = songs[i - 1];
@@ -415,6 +609,8 @@ std::optional<NextChange> arrange(Timeline &timeline, std::size_t settled, const
         prepare(to);
         const auto exit = i == settled ? leaves : std::nullopt;
         const bool falls = i == settled && guide.isFalling;
+        if (const auto common = changes ? commonOf(from, to) : std::nullopt; common && meet(i, *common, exit, falls))
+            continue;
         const auto shortest = sharedSamples(timeline, from, to);
         auto start = exit ? std::min(*exit, from.end - shortest) : from.end - shortest;
         const Changes::Change *change = nullptr;
@@ -508,18 +704,16 @@ std::optional<NextChange> arrange(Timeline &timeline, std::size_t settled, const
 std::pair<mix::MixSong, mix::MixSong> forChange(const Timeline &timeline, const PlacedSong &from, PlacedSong to,
                                                 const MusicEnd &musicEnd)
 {
-    playAlone(timeline, to, musicStop(to, musicEnd));
+    playAlone(timeline, to, musicStop(timeline, to, musicEnd));
     return {mix::withoutExit(fromItsStart(from), musicStop(from, musicEnd)), fromItsStart(to)};
 }
 
-std::int64_t cutTo(Timeline &timeline, std::size_t index, std::int64_t now, bool playing, std::int64_t firstSound,
-                   const MusicEnd &musicEnd)
+Cut cutTo(Timeline &timeline, std::size_t index, std::int64_t now, bool playing, std::int64_t firstSound,
+          const MusicEnd &musicEnd, const Changes *changes)
 {
     auto &song = timeline.songs.at(index);
-    const auto stop = musicStop(song, musicEnd);
+    const auto stop = musicStop(timeline, song, musicEnd);
     playAlone(timeline, song, stop);
-    enterFrom(timeline, song, std::clamp<std::int64_t>(firstSound, 0, stop - 1));
-    setLength(song, stop - song.clip.sourceOffsetSamples);
 
     auto start = playing ? now + samples(kCutSeconds, timeline.sampleRate) : now;
     if (index > 0)
@@ -529,6 +723,24 @@ std::int64_t cutTo(Timeline &timeline, std::size_t index, std::int64_t now, bool
         // With the sound paused at the very end of a change, there is still a little of the song before that one.
         if (index > 1)
             start = std::max(start, timeline.songs[index - 2].end);
+        // Its base goes on in this song from right there.
+        if (const auto common = changes ? commonOf(before, song) : std::nullopt;
+            common && !common->isVoice && start < before.end)
+        {
+            giveSound(before, mix::withoutExit(fromItsStart(before), common->end));
+            const auto speed = speedAfter(before, *common);
+            const auto shared = std::min(samples(kCutFadeSeconds, timeline.sampleRate), before.end - start);
+            goOn(timeline, before, song, *common, changes->canPlay(song.clip.mediaId, speed) ? speed : 1, start, shared,
+                 musicEnd);
+            before.transition.reset();
+            return {start, false};
+        }
+    }
+    enterFrom(timeline, song, std::clamp<std::int64_t>(firstSound, 0, stop - 1));
+    setLength(song, stop - song.clip.sourceOffsetSamples);
+    if (index > 0)
+    {
+        auto &before = timeline.songs[index - 1];
         if (before.end > start)
         {
             giveSound(before, mix::withoutExit(fromItsStart(before), musicStop(before, musicEnd)));
@@ -543,7 +755,7 @@ std::int64_t cutTo(Timeline &timeline, std::size_t index, std::int64_t now, bool
         before.transition.reset();
     }
     setStart(timeline, song, start);
-    return start;
+    return {start};
 }
 
 void enterFrom(const Timeline &timeline, PlacedSong &song, std::int64_t offset)

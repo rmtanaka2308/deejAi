@@ -2807,6 +2807,7 @@ struct Room::Impl
         auto keep = entering;
         auto from = when;
         std::int64_t start = when.now;
+        bool jumps = false;
         if (how == SongChange::Cut)
         {
             const auto chosen = std::ranges::find(heard.songs, song, &PlacedSong::entryId);
@@ -2825,8 +2826,11 @@ struct Room::Impl
             else
                 std::rotate(heard.songs.begin() + std::ptrdiff_t(entering), chosen, chosen + 1);
             const auto known = read.find(heard.songs[entering].clip.mediaId);
-            start = cutTo(heard, entering, when.now, wasPlaying,
-                          known == read.end() ? 0 : known->second.firstSoundSample, musicEnd());
+            const auto cut =
+                cutTo(heard, entering, when.now, wasPlaying, known == read.end() ? 0 : known->second.firstSoundSample,
+                      musicEnd(), changes.enabled() ? &changes : nullptr);
+            start = cut.start;
+            jumps = cut.jumps;
             // By then the new song plays, and the ones after it have to wait for it.
             from = {start, start, start + 1, start};
             ++keep;
@@ -2856,7 +2860,7 @@ struct Room::Impl
         // This change is of now, so going back to before it gives the song its end again.
         keepOpened(entering);
         // With the sound paused, this makes the engine have the edit before it plays.
-        if (how == SongChange::Cut || !wasPlaying)
+        if (jumps || !wasPlaying)
             if (auto error = transport.seek(start))
                 return error;
         return wasPlaying ? std::nullopt : transport.play();
