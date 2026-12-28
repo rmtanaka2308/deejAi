@@ -300,13 +300,22 @@ struct App
             return now.has("progress") && now["progress"].number() > 0;
         });
     }
+    // A busy disk makes a separation slow, but it still moves. Only a job that stands still is stuck.
     Json end(const Id &id)
     {
-        wait([&] {
-            const auto state = job(id)["state"].str();
-            return state != "queued" && state != "running";
-        });
-        return job(id);
+        std::string last;
+        for (auto limit = Clock::now() + 15s;; std::this_thread::sleep_for(5ms))
+        {
+            auto now = job(id);
+            if (const auto state = now["state"].str(); state != "queued" && state != "running")
+                return now;
+            if (auto text = encode(now); text != last)
+            {
+                last = std::move(text);
+                limit = Clock::now() + 15s;
+            }
+            REQUIRE(Clock::now() < limit);
+        }
     }
     std::string failure(const Id &id)
     {
