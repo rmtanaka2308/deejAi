@@ -6,11 +6,14 @@
 #include "ProjectSpectra.h"
 #include "SongAnalyses.h"
 
+#include <cstdint>
 #include <filesystem>
 #include <functional>
+#include <limits>
 #include <map>
 #include <memory>
 #include <optional>
+#include <vector>
 
 namespace deejai::media
 {
@@ -37,6 +40,10 @@ class ProjectAnalyses final : public SongAnalyses
     // the file again.
     JobManager::Preparation prepare(const AnalyzeJob &request);
     void jobChanged(const JobStatus &status);
+    // What plays first is analyzed first (RF-30). Call it a few times per second, playing or not, with the next sample
+    // to be heard. The analysis of a song that plays later gives way to the one of the next change of songs, once two
+    // calls in a row find the same next song, so moving songs around quickly throws no work away.
+    void update(std::int64_t sample);
 
     Status read(const Id &mediaId, const std::optional<Range> &range) const override;
     Spectrum readSpectrum(const Id &mediaId, const Range &range) override;
@@ -52,7 +59,17 @@ class ProjectAnalyses final : public SongAnalyses
         // How the last finished one ended.
         std::shared_ptr<const AudioAnalysis> analysis;
         std::optional<JobError> error;
+        // Someone asked for it, and it is not finished.
+        bool asked = false;
     };
+    // A song of the queue. One that is not in the mix yet comes after all that is.
+    struct Place
+    {
+        Id mediaId;
+        std::int64_t start = std::numeric_limits<std::int64_t>::max(), end = start;
+    };
+
+    void readQueue();
 
     JobDefinition define(const MediaItem &media, bool automatic);
 
@@ -62,6 +79,11 @@ class ProjectAnalyses final : public SongAnalyses
     const std::filesystem::path modelPath_;
     const Analyze analyze_;
     std::map<Id, Song> songs_;
+    // The queue of the project, and the revision that it was made from.
+    std::vector<Place> queue_;
+    std::optional<std::uint64_t> revision_;
+    // The songs of now and the next one, at the last update().
+    std::vector<Id> needed_;
     ProjectSpectra spectra_;
 };
 

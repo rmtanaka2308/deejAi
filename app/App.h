@@ -163,7 +163,11 @@ class App : public juce::JUCEApplication, private juce::AsyncUpdater
     std::unique_ptr<PlaybackSession> playback;
     // Of the app, so it stays from one project to the next.
     std::unique_ptr<Preferences> preferences;
-    juce::TimedCallback stretchClock{[this] { stretches->update(playback->status().sample); }};
+    juce::TimedCallback preparationClock{[this] {
+        const auto sample = playback->status().sample;
+        analyses->update(sample);
+        stretches->update(sample);
+    }};
     std::unique_ptr<media::ProjectAnalyses> analyses;
     // Chooses the order of the queue (room::Ordering). Of the app, so changing projects does not wait for it. It does
     // not go through the jobs, which are of the person to follow, and an analysis there could hold it for long.

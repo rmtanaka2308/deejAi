@@ -148,6 +148,7 @@ A última marca pode estar depois do último passo de 20 ms se a correção enco
 
 - **Uma por projeto:** crie depois de abrir e destrua antes de trocar de projeto e antes do `JobManager`. Destruir pede para as análises pararem, e nada delas chega ao projeto seguinte.
 - **Uma análise por vez**, porque cada uma chega a cerca de 813 MB. Ela roda como trabalho `background` do `JobManager`, e as importações continuam com as duas threads delas.
+- **O que toca antes é analisado antes:** chame `update(posição)` umas 4 vezes por segundo. A ordem é a da fila, a partir do que toca, e um pedido de alguém vem logo depois da próxima música. Se a próxima espera e a análise em andamento é de uma música mais adiante, esta para, volta à espera com o mesmo id e recomeça depois do zero. Isso só acontece quando dois `update` seguidos encontram a mesma próxima, para que mexer na fila várias vezes não jogue trabalho fora. A análise do que toca e a da próxima nunca param por isso.
 - **Prioridade baixa:** a música pode estar tocando. A thread da análise tem prioridade abaixo do normal, e as do ONNX Runtime seguem a de quem chama. No Linux isso já acontece; no Windows, `BeatAnalysis.cpp` cria essas threads para copiar a prioridade.
 - **Pedir de novo a análise de uma música** cancela a anterior dela, que ninguém mais espera e que seguraria a única thread por segundos.
 - **Cancelar** a qualquer momento é seguro, porque o cache só recebe arquivos inteiros.
@@ -328,9 +329,11 @@ A pasta deve ser só deste cache. Ela pode ser apagada a qualquer momento: o que
 **Quando um preparo começa e para:**
 
 - Uma velocidade só é preparada quando dois `update` seguidos a encontram no projeto. Assim, arrastar a velocidade não começa um preparo por movimento.
-- O preparo que não serve mais a nenhum clipe a ser ouvido é cancelado e não deixa restos. O que já está em andamento e ainda serve termina, mesmo que outras músicas passem à frente. A nova próxima espera por ele, cerca de 4 s em uma música de 4 minutos.
+- O preparo que não serve mais a nenhum clipe a ser ouvido é cancelado e não deixa restos. O que já está em andamento e ainda serve termina, mesmo que outras músicas passem à frente. A exceção é a próxima troca: se as duas vagas estão com músicas mais adiante, a mais distante para e recomeça depois.
+- Enquanto há música da fila sendo lida ou analisada, e por mais 2 s, só o que toca e as duas próximas começam a ser preparadas. A ordem e as velocidades das outras ainda podem mudar.
+- Ao mudar a fila, a Sala remonta a mixagem em partes, e uma velocidade pode sair do projeto e voltar. Um arquivo pronto continua seguro por 2 s, se couber no limite junto com os outros.
 - Pedir uma música que já está na fila ou em andamento devolve o mesmo trabalho, sem recomeçar.
 - A música que falhou, ou que alguém cancelou, só é tentada de novo a pedido (`stretch_media`, no [contrato](../contract/README.md#músicas-em-outra-velocidade)), quando sai do projeto e volta, ou ao reabrir.
 - Um arquivo apagado por fora é refeito sozinho. Cada `update` confere um dos arquivos seguros. Um arquivo que foi alterado, e não apagado, só é percebido no próximo preparo.
 
-**Fila própria.** Os preparos são trabalhos `urgent` do `JobManager`: rodam um por vez em uma thread de prioridade baixa só deles, e não esperam as análises. Quando a ordem muda, `runFirst` reordena os que esperam sem trocar o id.
+**Fila própria.** Os preparos são trabalhos `urgent` do `JobManager`: rodam no máximo dois ao mesmo tempo, em duas threads de prioridade baixa só deles, e não esperam as análises. Quando a ordem muda, `runFirst` reordena os que esperam sem trocar o id.
