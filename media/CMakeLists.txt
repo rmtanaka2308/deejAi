@@ -62,6 +62,7 @@ if(BUILD_TESTING)
         tests/MashupTests.cpp
         tests/MediaImporterTests.cpp
         tests/MediaRobustnessTests.cpp
+        tests/ReadyStemsTests.cpp
         tests/SeparatorProgramTests.cpp
         tests/StemTests.cpp
         tests/StretchCacheTests.cpp
