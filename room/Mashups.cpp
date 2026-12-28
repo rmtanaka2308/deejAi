@@ -77,7 +77,7 @@ bool has(const media::CachedStems *stems, const SampleRange &part)
 // what is separated of the first one. While that is nothing, any place will do. Later, a place outside it is only for
 // when nobody sings in the others.
 std::variant<mix::MashupSuggestion, std::string> partsBetween(const Mashups::Song &voice, const Mashups::Song &base,
-                                                              const Mashups::Gap &gap,
+                                                              const MashupGap &gap,
                                                               const media::CachedStems *heard = nullptr)
 {
     const auto &song = *voice.analysis;
@@ -190,7 +190,7 @@ std::vector<Mashup::Pair> Mashups::pairs(const std::vector<Song> &songs)
     return found;
 }
 
-std::variant<Mashups::Recipe, CommandError> Mashups::match(Song voice, Song base, const std::optional<Gap> &gap)
+std::variant<Mashups::Recipe, CommandError> Mashups::match(Song voice, Song base, const std::optional<MashupGap> &gap)
 {
     if (gap)
     {
@@ -232,7 +232,7 @@ std::optional<CommandError> Mashups::make(Recipe recipe)
 SampleRange Mashups::whereToListen()
 {
     const auto &[voice, base, parts, isBridge] = making_->recipe;
-    const auto gap = gapOf(making_->recipe).value_or(Gap{});
+    const auto gap = gapOf(making_->recipe).value_or(MashupGap{});
     std::vector<MashupExcerpt> places;
     std::int64_t last = 0;
     mix::matchBridge({voice.mediaId, voice.analysis.get()}, {base.mediaId, base.analysis.get()},
@@ -329,7 +329,7 @@ std::optional<Mashups::End> Mashups::jobChanged(const JobStatus &status)
     return isReady ? goOn() : std::nullopt;
 }
 
-std::optional<Mashups::Gap> Mashups::gapOf(const Recipe &recipe) const
+std::optional<MashupGap> Mashups::gapOf(const Recipe &recipe) const
 {
     return recipe.isBridge && gapBetween_ ? gapBetween_(recipe.voice.entry, recipe.base.entry) : std::nullopt;
 }
@@ -359,7 +359,7 @@ std::optional<Mashups::End> Mashups::goOn()
     if (recipe.isBridge)
     {
         // When something came between the two songs, the mashup is one like any other, made of the same parts.
-        const auto gap = gapOf(recipe).value_or(Gap{});
+        const auto gap = gapOf(recipe).value_or(MashupGap{});
         const auto &song = *recipe.voice.analysis;
         auto later = gap;
         // Only a song that plays goes on meanwhile. One that is over has the largest number there.

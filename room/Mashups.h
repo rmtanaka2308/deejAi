@@ -16,6 +16,17 @@
 
 namespace deejai::room
 {
+// Where a mashup fits between two songs in a row of the queue, in samples of their files. The voice of the first one
+// starts there or later, because of another mashup that brings this song in, and after what already played of it. The
+// base of the second one ends there or sooner, because of another mashup that takes that one out.
+//
+// Not inside Mashups, which would need the values below before it is complete. Only MSVC accepts that.
+struct MashupGap
+{
+    std::int64_t voiceFrom = 0, baseUntil = std::numeric_limits<std::int64_t>::max(), played = 0;
+    bool operator==(const MashupGap &) const = default;
+};
+
 // The mashups of the Sala, one at a time (RF-21, RF-40, ADR 0016): the pairs that fit, the separation of the two songs
 // and the new song that comes out of them. Room says what is in the queue and shows how each one ends. All the work
 // goes to the job manager, so nothing here takes long. Message thread only.
@@ -38,16 +49,8 @@ class Mashups
         double volumeDb = 0;
         bool operator==(const Song &) const = default;
     };
-    // Where a mashup fits between two songs in a row of the queue, in samples of their files. The voice of the first
-    // one starts there or later, because of another mashup that brings this song in, and after what already played of
-    // it. The base of the second one ends there or sooner, because of another mashup that takes that one out.
-    struct Gap
-    {
-        std::int64_t voiceFrom = 0, baseUntil = std::numeric_limits<std::int64_t>::max(), played = 0;
-        bool operator==(const Gap &) const = default;
-    };
     // Between these two entries. Absent when the second one is not right after the first one.
-    using GapBetween = std::function<std::optional<Gap>(const Id &voice, const Id &base)>;
+    using GapBetween = std::function<std::optional<MashupGap>(const Id &voice, const Id &base)>;
     // All that a mashup needs, so that it goes on when its songs leave the queue.
     struct Recipe
     {
@@ -87,7 +90,7 @@ class Mashups
 
     // What to do with two songs that the person chose, or why they do not fit, in words for the person. With a gap, the
     // mashup goes there. Without one, it is a song like any other, for the end of the queue.
-    static std::variant<Recipe, CommandError> match(Song voice, Song base, const std::optional<Gap> &gap = {});
+    static std::variant<Recipe, CommandError> match(Song voice, Song base, const std::optional<MashupGap> &gap = {});
     // Why none can start now, for the person. With `replaces`, the one that is being made is about to be cancelled.
     std::optional<CommandError> whyNotNow(bool replaces = false) const;
     // Starts, and closes the choice. The error is for the person too, and then nothing started.
@@ -147,7 +150,7 @@ class Mashups
         bool isBetween = false;
     };
 
-    std::optional<Gap> gapOf(const Recipe &recipe) const;
+    std::optional<MashupGap> gapOf(const Recipe &recipe) const;
     // Of the voice of a bridge, where to find out whether somebody sings.
     SampleRange whereToListen();
     // Starts to separate what the parts need and is not separated yet.

@@ -67,7 +67,7 @@ struct Work
     // By song: what someone asked to separate of it, each time.
     std::map<Id, std::vector<SampleRange>> asked;
     // Between the two songs. Without it they are not in a row.
-    std::optional<Mashups::Gap> gap;
+    std::optional<MashupGap> gap;
     Render render = [](const media::MashupOptions &mashup) {
         waitForStop(mashup.isCancelled);
         return media::MashupResult{media::MashupStatus::Cancelled, {}, {}};

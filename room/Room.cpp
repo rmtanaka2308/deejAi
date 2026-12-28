@@ -2362,12 +2362,12 @@ struct Room::Impl
         return refused("“" + name + "” ainda está sendo analisada. Tente de novo daqui a pouco.");
     }
     // Where a mashup fits between two entries of this queue. Nothing when the second one is not right after the first.
-    std::optional<Mashups::Gap> gapBetween(const std::vector<QueueEntry> &queue, const Id &voice, const Id &base) const
+    std::optional<MashupGap> gapBetween(const std::vector<QueueEntry> &queue, const Id &voice, const Id &base) const
     {
         const auto first = std::ranges::find(queue, voice, &QueueEntry::id);
         if (first == queue.end() || std::next(first) == queue.end() || std::next(first)->id != base)
             return {};
-        Mashups::Gap gap;
+        MashupGap gap;
         const auto &songs = timeline().songs;
         const auto alone = std::llround(mix::kMinAloneSeconds * timeline().sampleRate);
         if (const auto from = std::ranges::find(songs, voice, &PlacedSong::entryId); from != songs.end())
