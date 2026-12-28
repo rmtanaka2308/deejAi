@@ -240,6 +240,15 @@ TEST_CASE("Songs prepared before the pitch existed are still found", "[stretchCa
     CHECK(result.file->path.filename().string().substr(0, 48) == "deejai-stretch-4f86ae7c3127688338260864a1be900a-");
 }
 
+TEST_CASE("A song at another speed does not wait for the disk, because a damaged one is made again", "[stretchCache]")
+{
+    const Folder folder;
+    const auto song = folder.song("song.wav", 440);
+    const DeviceWaits waits;
+    REQUIRE(prepareStretchedWav(folder.request(song)).file);
+    CHECK(waits.names() == std::vector<std::string>{});
+}
+
 TEST_CASE("A damaged file is made again and never returned", "[stretchCache]")
 {
     const Folder folder;

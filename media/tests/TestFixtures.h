@@ -9,6 +9,19 @@
 
 namespace deejai::media::test
 {
+// While it exists, keeps the names of the files that waited for the storage device, in order. One at a time.
+class DeviceWaits
+{
+  public:
+    DeviceWaits();
+    ~DeviceWaits();
+
+    DeviceWaits(const DeviceWaits &) = delete;
+    DeviceWaits &operator=(const DeviceWaits &) = delete;
+
+    std::vector<std::string> names() const;
+};
+
 struct ReadWavResult
 {
     bool ok = false;

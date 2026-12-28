@@ -30,7 +30,10 @@ std::array<std::uint8_t, kWavHeaderSize> floatWavHeader(int sampleRate, int chan
 class WavWriter
 {
   public:
-    WavWriter() = default;
+    // By default the file is safe from a power cut once finalize() and publishNoOverwrite() return. See Durability.
+    explicit WavWriter(Durability durability = Durability::Durable) : file_(durability)
+    {
+    }
     ~WavWriter() = default;
 
     WavWriter(const WavWriter &) = delete;
@@ -58,8 +61,8 @@ class WavWriter
     bool writeInterleavedFrames(const float *interleavedSamples, std::size_t frameCount, std::string &errorMessage);
     bool writeSilenceFrames(std::int64_t frameCount, std::string &errorMessage);
 
-    // Flushes buffered audio, writes the final RIFF or RF64 header, syncs to
-    // disk, and closes the temporary file ready for publishNoOverwrite().
+    // Flushes buffered audio, writes the final RIFF or RF64 header, waits for
+    // the disk when durable, and closes the temporary file ready for publishNoOverwrite().
     bool finalize(bool &usedRf64, std::string &errorMessage);
 
     PublishStatus publishNoOverwrite(const std::filesystem::path &targetPath, std::string &errorMessage);

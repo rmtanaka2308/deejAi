@@ -570,6 +570,7 @@ bool AtomicTempFile::createForTarget(const std::filesystem::path &targetPath,
     }
 
     parentDir_ = parentDir;
+    targetPath_ = targetPath;
 
     constexpr int kMaxAttempts = 16;
     for (int attempt = 0; attempt < kMaxAttempts; ++attempt)
@@ -711,17 +712,25 @@ bool AtomicTempFile::seekToStart(std::string &errorMessage)
 
 bool AtomicTempFile::flushAndClose(std::string &errorMessage)
 {
+    const auto tellWait = [this] {
+        if (const auto tell = onDeviceWait.load())
+            tell(targetPath_);
+    };
 #if defined(_WIN32)
     if (handle_ == nullptr)
         return true;
 
     HANDLE h = static_cast<HANDLE>(handle_);
-    if (durability_ == Durability::Durable && !::FlushFileBuffers(h))
+    if (durability_ == Durability::Durable)
     {
-        const DWORD err = ::GetLastError();
-        closeHandle();
-        errorMessage = "Failed to flush temporary WAV file: " + formatWinError(err);
-        return false;
+        if (!::FlushFileBuffers(h))
+        {
+            const DWORD err = ::GetLastError();
+            closeHandle();
+            errorMessage = "Failed to flush temporary WAV file: " + formatWinError(err);
+            return false;
+        }
+        tellWait();
     }
     handle_ = nullptr;
     if (!::CloseHandle(h))
@@ -746,6 +755,7 @@ bool AtomicTempFile::flushAndClose(std::string &errorMessage)
             errorMessage = "Failed to fsync temporary WAV file: " + formatErrno(err);
             return false;
         }
+        tellWait();
     }
     fd_ = -1;
     if (::close(fd) != 0)

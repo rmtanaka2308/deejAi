@@ -112,6 +112,14 @@ TEST_CASE("Import adds one project WAV and preserves tags in a single undo step"
     REQUIRE(session.bus.snapshot() == after);
 }
 
+TEST_CASE("An import waits for the disk, or a power cut could take the song from the project", "[formats][import-job]")
+{
+    ImportSession session;
+    const DeviceWaits waits;
+    REQUIRE(session.run(testDataDir() / "sine_440hz_44100_stereo.mp3").state == JobState::Done);
+    CHECK(waits.names() == std::vector<std::string>{session.bus.snapshot().media.front().id + ".wav"});
+}
+
 TEST_CASE("An import says the volume that makes each song as loud as the others", "[formats][import-job]")
 {
     ScopedTempDir input{"import-loudness"};

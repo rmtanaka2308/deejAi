@@ -363,6 +363,17 @@ TEST_CASE("A song is separated in the background into four files that line up wi
     CHECK(manifest["durationSamples"].number() == 2 * rate + 17);
 }
 
+TEST_CASE("A separation never waits for the disk to confirm what it writes", "[stems]")
+{
+    const ScopedTempDir temp("stems_waits");
+    const auto wav = temp.path() / "song.wav";
+    // At another rate than the model, so that it also needs the files of the conversions.
+    writePcmWavFile(wav, 48000, 2, makeSong(48000, 2, 48000, 440), true);
+    const DeviceWaits waits;
+    REQUIRE(prepareStems({wav, temp.path() / "stems", std::make_shared<FakeSeparator>(), noLimit, {}, {}}).stems);
+    CHECK(waits.names() == std::vector<std::string>{});
+}
+
 TEST_CASE("Stems too loud for 16 bits are turned down together, and still add up to the song", "[stems]")
 {
     const ScopedTempDir temp("stems_loud");

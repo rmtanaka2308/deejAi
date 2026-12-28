@@ -99,7 +99,7 @@ class Control
     double progress_ = 0;
 };
 
-// Next to the output. Deletes itself on every way out.
+// Next to the output. Deletes itself on every way out, so nothing in it waits for the disk.
 class WorkFolder
 {
   public:
@@ -200,6 +200,7 @@ fs::path readVocals(const CachedStems &stems, const fs::path &output, Control &c
     options.sourcePath = stems.files[static_cast<std::size_t>(Stem::Vocals)];
     options.outputPath = output;
     options.targetSampleRate = stems.sampleRate;
+    options.rebuildable = true;
     options.onProgress = control.between(from, to);
     options.isCancelled = [&] { return control.cancelled(); };
     const auto decoded = decodeToWav(options);
@@ -241,7 +242,7 @@ Voice prepareVoice(const MashupOptions &options, const fs::path &folder, Control
         detail::WavReader reader;
         openWav(reader, readVocals(*part.stems, folder / "voice.wav", control, 0, kVoiceRead));
         skip(reader, first);
-        detail::WavWriter writer;
+        detail::WavWriter writer(detail::Durability::Rebuildable);
         std::string message;
         check(writer.open(cut, rate, channels, 0xFFFFFFFFULL, {}, message), Code::WriteFailed, message);
         std::vector<float> block;
@@ -267,6 +268,7 @@ Voice prepareVoice(const MashupOptions &options, const fs::path &folder, Control
     stretch.speedRatio = options.voiceSpeed;
     stretch.pitchSemitones = options.voiceSemitones;
     stretch.projectSampleRate = rate;
+    stretch.rebuildable = true;
     stretch.onProgress = control.between(kVoiceCut, kVoiceStretched);
     stretch.isCancelled = [&] { return control.cancelled(); };
     const auto stretched = stretchWav(stretch);
@@ -397,7 +399,7 @@ MashupInfo makeMashup(const MashupOptions &options, Control &control)
     });
     const double gain = peak > 1 ? kPeakWhenLoud / peak : 1;
 
-    detail::WavWriter writer;
+    detail::WavWriter writer; // Waits for the disk, because this file is the one that stays.
     std::string message;
     check(writer.open(options.outputPath, rate, info.channels, 0xFFFFFFFFULL, {}, message), Code::WriteFailed, message);
     writer.setTitle(info.title);

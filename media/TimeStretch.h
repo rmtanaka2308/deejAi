@@ -66,6 +66,10 @@ struct StretchOptions
 
     // How far to move the song from its own key. It never changes where the beats land.
     int pitchSemitones = 0;
+
+    // For an output that the caller deletes or can make again. Nobody waits for the disk to confirm it, so a power cut
+    // may lose or damage it.
+    bool rebuildable = false;
 };
 
 struct StretchedAudioInfo

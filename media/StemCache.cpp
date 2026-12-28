@@ -221,7 +221,8 @@ fs::path temporaryFolder(const fs::path &folder)
     return folder / (".deejai-media-" + id + ".tmp");
 }
 
-// Deletes itself on every way out, unless it was renamed.
+// Deletes itself on every way out, unless it was renamed. Nothing in it waits for the disk: what the work needs is
+// deleted with it, and the checksums of the manifest tell stems damaged by a power cut, which are then made again.
 class WorkFolder
 {
   public:
@@ -606,7 +607,7 @@ class Preparation
             reader.frames() != manifest_.frames)
             throw Failure{Code::SourceChanged, "Another program changed the song"};
         const auto song = work / "song.wav";
-        detail::WavWriter writer;
+        detail::WavWriter writer(detail::Durability::Rebuildable);
         if (!writer.open(song, reader.sampleRate(), reader.channels(), detail::kRf64ThresholdBytes, writeBudget_,
                          message))
             throw Failure{Code::WriteFailed, message};
@@ -638,6 +639,7 @@ class Preparation
         options.sourcePath = from;
         options.outputPath = to;
         options.targetSampleRate = rate;
+        options.rebuildable = true;
         options.onProgress = [&](double fraction) { control_.report(start, end, fraction); };
         options.isCancelled = [&] { return control_.cancelled(); };
         detail::DecodeHooks hooks;

@@ -499,6 +499,14 @@ TEST_CASE("The file carries its title, with accents, to whoever imports it", "[m
     CHECK((readWavWithJuce(decode.outputPath).interleaved == readWavWithJuce(songs.options.outputPath).interleaved));
 }
 
+TEST_CASE("A mashup only waits for the disk to confirm the file that stays", "[mashup]")
+{
+    const Songs songs(tone(440, 0.2), tone(220, 0.2), {});
+    const DeviceWaits waits;
+    REQUIRE(renderMashup(songs.options).status == MashupStatus::Ok);
+    CHECK(waits.names() == std::vector<std::string>{"mashup.wav"});
+}
+
 TEST_CASE("The progress only moves forward, and cancelling at any point leaves no file", "[mashup]")
 {
     // Above 1, nobody cancels.
