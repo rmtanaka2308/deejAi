@@ -202,6 +202,13 @@ void read(detail::WavReader &reader, std::span<float> block)
           Code::SourceUnreadable, message);
 }
 
+// The cache turned the stems down when they did not fit in 16 bits. The song itself was not. How much depends on all
+// that was separated with them, so nothing may be measured before they get it back.
+float volumeBack(const CachedStems &stems)
+{
+    return static_cast<float>(factorOf(-stems.gainDb));
+}
+
 void write(detail::WavWriter &writer, std::span<const float> block, int channels)
 {
     std::string message;
@@ -245,7 +252,7 @@ struct Voice
     std::int64_t startSample = 0;
 };
 
-// The part of the voice at the speed and the pitch of the base.
+// The part of the voice at the speed and the pitch of the base, as loud as in its song.
 Voice prepareVoice(const MashupOptions &options, const fs::path &folder, Control &control)
 {
     const auto &part = options.voice;
@@ -259,6 +266,7 @@ Voice prepareVoice(const MashupOptions &options, const fs::path &folder, Control
         detail::WavWriter writer(detail::Durability::Rebuildable);
         std::string message;
         check(writer.open(cut, rate, channels, 0xFFFFFFFFULL, {}, message), Code::WriteFailed, message);
+        const auto factor = volumeBack(*part.stems);
         std::vector<float> block;
         for (auto at = first; at < last;)
         {
@@ -266,6 +274,8 @@ Voice prepareVoice(const MashupOptions &options, const fs::path &folder, Control
             const auto frames = std::min<std::int64_t>(kBlockFrames, last - at);
             block.resize(static_cast<std::size_t>(frames * channels));
             read(reader, block);
+            for (auto &sample : block)
+                sample *= factor;
             write(writer, block, channels);
             at += frames;
         }
@@ -303,8 +313,7 @@ class Parts
     Parts(const MashupOptions &options, Voice voice, fs::path backingVocals, Control &control)
         : options_(options), voice_(std::move(voice)), backingVocals_(std::move(backingVocals)), control_(control),
           frames_(options.backing.endSample - options.backing.startSample),
-          // The cache turned the stems down when they did not fit in 16 bits. The song itself was not.
-          vocalsFactor_(static_cast<float>(factorOf(-options.backing.stems->gainDb)))
+          vocalsFactor_(volumeBack(*options.backing.stems))
     {
     }
 
@@ -380,10 +389,7 @@ MashupInfo makeMashup(const MashupOptions &options, Control &control)
     const auto voiceLufs = voiceMeter.result().integratedLufs, baseLufs = baseMeter.result().integratedLufs;
     check(voiceLufs.has_value(), Code::SilentVoice, "Nobody sings in this part");
     check(baseLufs.has_value(), Code::SilentBacking, "Nothing is left of the base in this part");
-    // Of the voice that was read, which the cache may have turned down.
-    const double stemDb = options.voice.stems->gainDb;
-    const double voiceDb =
-        options.voiceVolumeDb ? *options.voiceVolumeDb - stemDb : std::min(*baseLufs - *voiceLufs, kMaxLoudnessGainDb);
+    const double voiceDb = options.voiceVolumeDb.value_or(std::min(*baseLufs - *voiceLufs, kMaxLoudnessGainDb));
     const double voiceFactor = factorOf(voiceDb);
 
     const double fadeFrames = kFadeSeconds * rate;
@@ -417,7 +423,7 @@ MashupInfo makeMashup(const MashupOptions &options, Control &control)
     });
     const double gain = peak > 1 ? kPeakWhenLoud / peak : 1;
     info.baseVolumeDb = 20 * std::log10(gain);
-    info.voiceVolumeDb = voiceDb + stemDb + info.baseVolumeDb;
+    info.voiceVolumeDb = voiceDb + info.baseVolumeDb;
 
     detail::WavWriter writer; // Waits for the disk, because this file is the one that stays.
     std::string message;

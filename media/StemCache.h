@@ -69,7 +69,8 @@ struct CachedStems
     int channels = 0;
     std::int64_t durationSamples = 0;
     // A stem may be louder than what 16 bits can hold, even when the song is not. All four were then turned down by
-    // this much, 0 or less, so that they still add up to the song. Whoever plays them takes it away again.
+    // this much, 0 or less, so that they still add up to the song. Whoever plays or measures them takes it away first,
+    // because it depends on all that was separated together: a part and its whole song may have different ones.
     double gainDb = 0;
     // What the files have, when it is not the whole song. Sample n of each one is then the sound of sample
     // part->startSample + n of the song, and durationSamples is still the length of the whole song.

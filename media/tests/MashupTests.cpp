@@ -435,6 +435,45 @@ TEST_CASE("Stems of only what is heard make the same mashup as those of the whol
     }
 }
 
+// The cache turns the four stems down together, by the loudest sample of all that was separated. That sample may be far
+// from what is heard, so a part and its whole song are often kept with different volumes (#537).
+TEST_CASE("Nobody hears how much the cache turned the stems down", "[mashup]")
+{
+    // The first voice reaches the loudness of the base, the second one would need more than the limit of the raise, and
+    // the last one is barely louder than what counts as silence.
+    const double level = GENERATE(0.1, 0.02, 0.0004);
+    constexpr double seconds = 12;
+    const auto voice = tone(440, level), sung = tone(700, 0.1);
+    Songs songs(voice, tone(220, 0.2), {.seconds = seconds, .backingVocals = sung});
+    auto &options = songs.options;
+    const auto make = [&] {
+        const auto result = renderMashup(options);
+        INFO((result.error ? result.error->message : ""));
+        REQUIRE(result.info);
+        return std::pair{*result.info, apart(readWavWithJuce(options.outputPath).interleaved)};
+    };
+    const auto [info, wanted] = make();
+
+    // As if the loudest sample were the square root of 2 in the song of the voice, and 2 in that of the base.
+    options.voice.stems = writeStems(songs.temp.path() / "voice-down", voice, seconds, 2, -3.01);
+    options.backing.stems = writeStems(songs.temp.path() / "backing-down", sung, seconds, 2, -6.02);
+    options.outputPath = songs.temp.path() / "out" / "down.wav";
+    CAPTURE(level, loudnessOf(wanted, 0));
+    const auto [infoDown, heard] = make();
+    CAPTURE(loudnessOf(heard, 0));
+    double worst = 0;
+    REQUIRE(heard.size() == wanted.size());
+    for (std::size_t i = 0; i < heard.size(); ++i)
+        worst = std::max(worst, std::abs(static_cast<double>(heard[i]) - wanted[i]));
+    // Every voice of the cache is wrong by up to half a step of 16 bits, in both mashups. The volume back makes
+    // that 1.41 and 2 times larger. The new voice also rises up to 4 times. What is left of the old one is in the
+    // middle too.
+    constexpr double tolerance = 0.5 * (4 * (1 + 1.42) + 1 + 2.01) / 32768;
+    CHECK(worst < tolerance);
+    CHECK(std::abs(infoDown.voiceVolumeDb - info.voiceVolumeDb) < 0.01);
+    CHECK(std::abs(infoDown.baseVolumeDb - info.baseVolumeDb) < 0.01);
+}
+
 TEST_CASE("The voice gets the loudness of the base and the sum stays within full scale", "[mashup]")
 {
     struct Case
