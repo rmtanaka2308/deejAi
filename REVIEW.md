@@ -1,6 +1,6 @@
 # Como revisar
 
-Vale para quem revisa um pull request: Claude, Codex ou Antigravity. Quem escreveu o código não o revisa; quem revisa cada mudança está em [AGENTS.md](AGENTS.md#papéis).
+Vale para quem revisa um pull request: Claude, Codex, Antigravity ou DeepSeek. Quem escreveu o código não o revisa; quem revisa cada mudança está em [AGENTS.md](AGENTS.md#papéis).
 
 ## Antes de ler o código
 
