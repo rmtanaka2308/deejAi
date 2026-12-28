@@ -15,19 +15,18 @@ O histórico de dezembro de 2026 mostrou mais de 5 horas de comandos de menos de
 
 - Build, teste ou espera de mais de um minuto vai em segundo plano e sozinho. Nunca junte um comando desses, em primeiro plano, com leituras, `git` ou `gh` na mesma leva de chamadas.
 - Enquanto ele roda, adiante o que não depende dele. Se nada sobrar, termine a vez e espere o aviso do seu programa, em vez de repetir `sleep` e olhar o log. Para a CI, use o acompanhamento de pull request.
-- Grave a saída completa em um arquivo fora do repositório (na pasta temporária; no Windows com o disco `D:` disponível, o lugar preferido é `D:\deejAi-build\tmp` em vez de `%TEMP%` no `C:`) e mostre só o fim e as falhas. Assim não é preciso rodar de novo para ler o que faltou.
+- Grave a saída completa em um arquivo fora do repositório (na pasta temporária; no Windows, em `D:\deejAi-build\<issue>`) e mostre só o fim e as falhas. Assim não é preciso rodar de novo para ler o que faltou.
 - Não meça tempo enquanto outro build roda no mesmo PC: o número sai errado.
 
-### Disco D: no Windows
+### Discos no Windows
 
-No PC de desenvolvimento, o disco `D:` tem espaço livre enquanto o `C:` aperta rapidamente (orientação do dono do projeto, 25/12/2026). Todos os agentes usam `D:\deejAi-build\` para:
+No PC de desenvolvimento, o `C:` é um SSD com pouco espaço e o `D:` é um HD, que fica lento quando vários agentes compilam nele (decisão do dono do projeto, 27/12/2026):
 
-- pastas de build fora da árvore, quando a worktree estiver no `C:`;
-- logs de build e teste, em `D:\deejAi-build\tmp`;
-- arquivos temporários, com `TEMP` e `TMP` apontando para `D:\deejAi-build\tmp` quando possível;
-- caches, como `DEEJAI_DOWNLOADS` e `VCPKG_DEFAULT_BINARY_CACHE` no `D:`.
+- **`C:\deejAi-build\<issue>`:** build da tarefa e temporários dos testes, com `TEMP` e `TMP` apontando para lá. Apague a pasta no fim da tarefa. Se restarem menos de 40 GB livres no `C:`, pare e avise.
+- **`D:\deejAi-build\`:** logs, em uma pasta por issue, material grande e caches, como `DEEJAI_DOWNLOADS` e `VCPKG_DEFAULT_BINARY_CACHE`.
+- **`E:`:** não use. Ele perde gravações.
 
-Nunca deixe pastas `out/` pesadas acumuladas em worktrees no disco `C:`. Se alguma for criada durante a tarefa, apague assim que os testes passarem e antes de encerrar.
+Nunca deixe pastas `out/` em worktrees.
 
 ## Papéis
 
