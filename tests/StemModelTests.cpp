@@ -31,6 +31,18 @@
 #include <utility>
 #include <vector>
 
+#if defined(_WIN32)
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+// After windows.h.
+#include <sddl.h>
+#else
+#include <sys/stat.h>
+#include <unistd.h>
+#endif
+
 namespace
 {
 using namespace deejai;
@@ -62,6 +74,50 @@ std::string read(const fs::path &path)
     std::ifstream in(path, std::ios::binary);
     return {std::istreambuf_iterator<char>(in), {}};
 }
+
+// Whether this person may read the file. It says nothing about replacing it, which depends on the folder.
+void letRead(const fs::path &file, bool allowed)
+{
+#if defined(_WIN32)
+    PSECURITY_DESCRIPTOR rules = nullptr;
+    // Full access to everyone, or to nobody.
+    REQUIRE(::ConvertStringSecurityDescriptorToSecurityDescriptorW(allowed ? L"D:P(A;;FA;;;WD)" : L"D:P",
+                                                                   SDDL_REVISION_1, &rules, nullptr));
+    const auto done = ::SetFileSecurityW(file.c_str(), DACL_SECURITY_INFORMATION, rules);
+    ::LocalFree(rules);
+    REQUIRE(done);
+#else
+    if (::geteuid() == 0)
+        SKIP("Root reads every file");
+    REQUIRE(::chmod(file.c_str(), allowed ? 0600 : 0) == 0);
+#endif
+}
+
+// For the programs that the app starts, until the end of the test.
+class NodeOptions
+{
+  public:
+    explicit NodeOptions(const char *value)
+    {
+        set(value);
+    }
+    ~NodeOptions()
+    {
+        set(nullptr);
+    }
+    NodeOptions(const NodeOptions &) = delete;
+    NodeOptions &operator=(const NodeOptions &) = delete;
+
+  private:
+    static void set(const char *value)
+    {
+#if defined(_WIN32)
+        ::SetEnvironmentVariableA("NODE_OPTIONS", value);
+#else
+        value != nullptr ? ::setenv("NODE_OPTIONS", value, 1) : ::unsetenv("NODE_OPTIONS");
+#endif
+    }
+};
 
 // In the place of the official address.
 class Server
@@ -167,7 +223,8 @@ struct App
     const Id song = generateId();
     std::vector<double> progress;
 
-    App(const Folder &computer, const Server &server, std::optional<std::uint64_t> diskSpace = {})
+    App(const Folder &computer, const Server &server, std::optional<std::uint64_t> diskSpace = {},
+        const fs::path &script = media::detail::utf8ToPath(DEEJAI_DOWNLOAD_SCRIPT))
         : folder(computer.path)
     {
         fs::create_directories(folder / "project/media");
@@ -181,7 +238,7 @@ struct App
         options.folder = folder / "models";
         options.source = source;
         options.node = media::detail::utf8ToPath(DEEJAI_NODE);
-        options.script = media::detail::utf8ToPath(DEEJAI_DOWNLOAD_SCRIPT);
+        options.script = script;
         options.accepted = preferences->stemModelAccepted();
         options.keepAccepted = [this] { preferences->acceptStemModel(); };
         options.failWriteAfterBytes = diskSpace;
@@ -469,6 +526,77 @@ TEST_CASE("A good model stays when the separator cannot work for another reason"
     CHECK(server.requests == 1);
 }
 
+TEST_CASE("Weights that can no longer be read are downloaded again", "[stemModel]")
+{
+    const Folder computer;
+    Server server;
+    App app(computer, server);
+    REQUIRE(app.end(app.started(app.download(true)))["state"].str() == "done");
+    letRead(app.model->file(), false);
+    REQUIRE(read(app.model->file()).empty());
+
+    CHECK(app.failure(app.started(app.separate())) == noModel);
+    CHECK(app.status()["state"].str() == "missing");
+    // They stay until there is something to put in their place.
+    CHECK(app.filesOfModel() == 1);
+    SECTION("With new ones")
+    {
+        CHECK(app.end(app.started(app.download(false)))["state"].str() == "done");
+        CHECK(server.requests == 2);
+    }
+    SECTION("Without the internet if they can be read after all")
+    {
+        letRead(app.model->file(), true);
+        CHECK(app.end(app.started(app.download(false)))["state"].str() == "done");
+        CHECK(server.requests == 1);
+    }
+    CHECK(app.status()["state"].str() == "ready");
+    CHECK((read(app.model->file()) == weights));
+    CHECK(app.filesOfModel() == 1);
+    CHECK(app.end(app.started(app.separate()))["state"].str() == "done");
+}
+
+#if defined(_WIN32)
+TEST_CASE("Weights that another program holds for a moment are still good", "[stemModel]")
+{
+    const Folder computer;
+    Server server;
+    App app(computer, server);
+    REQUIRE(app.end(app.started(app.download(true)))["state"].str() == "done");
+    const auto hold = [&](DWORD shared) {
+        const HANDLE file =
+            ::CreateFileW(app.model->file().c_str(), GENERIC_READ, shared, nullptr, OPEN_EXISTING, 0, nullptr);
+        REQUIRE(file != INVALID_HANDLE_VALUE);
+        return std::unique_ptr<void, decltype(&::CloseHandle)>(file, &::CloseHandle);
+    };
+    SECTION("Whole")
+    {
+        const auto held = hold(0);
+        CHECK(app.failure(app.started(app.separate())) == notHere);
+        CHECK(app.status()["state"].str() == "ready");
+    }
+    SECTION("Only a part")
+    {
+        const auto held = hold(FILE_SHARE_READ);
+        REQUIRE(::LockFile(held.get(), 1'000'000, 0, 1, 0));
+        CHECK(app.failure(app.started(app.separate())) == notHere);
+        CHECK(app.status()["state"].str() == "ready");
+    }
+    CHECK(app.end(app.started(app.separate()))["state"].str() == "done");
+    CHECK((read(app.model->file()) == weights));
+    CHECK(server.requests == 1);
+}
+#endif
+
+TEST_CASE("The download does not depend on the Node options of the person", "[stemModel]")
+{
+    const Folder computer;
+    Server server;
+    App app(computer, server);
+    const NodeOptions options("--require ./a-module-that-is-gone.cjs");
+    CHECK(app.end(app.started(app.download(true)))["state"].str() == "done");
+}
+
 TEST_CASE("Two open apps that download at the same time both end with a good model", "[stemModel]")
 {
     const Folder computer;
@@ -501,10 +629,22 @@ TEST_CASE("The app closes at once in the middle of a download or of a separation
         CHECK(Clock::now() - start < 5s);
     };
     {
-        App app(computer, server);
+        // The same download, which also says who it is.
+        const auto script = computer.path / "download.mjs", itself = computer.path / "node.txt";
+        fs::create_directories(computer.path);
+        std::ofstream(script, std::ios::binary)
+            << "import { writeFileSync } from 'node:fs'\nimport { pathToFileURL } from 'node:url'\nwriteFileSync("
+            << encode(media::detail::pathToUtf8(itself)) << ", String(process.pid))\nawait import(pathToFileURL("
+            << encode(std::string(DEEJAI_DOWNLOAD_SCRIPT)) << "))\n";
+        App app(computer, server, {}, script);
         server.answer = Server::Answer::Holds;
         app.waitHalfway(app.started(app.download(true)));
+        long node = 0;
+        std::ifstream(itself) >> node;
+        REQUIRE(node > 0);
+        REQUIRE(media::test::isAlive(node));
         closes(app);
+        CHECK_FALSE(media::test::isAlive(node));
         CHECK(app.filesOfModel() == 0);
     }
     server.answer = Server::Answer::Whole;
