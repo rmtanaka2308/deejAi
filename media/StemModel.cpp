@@ -157,14 +157,14 @@ StemModelStatus StemModel::status() const
         status.state = Downloading;
         status.jobId = jobId_;
     }
-    else if (use && use->size == options_.source.bytes && !*unreadable_)
+    else if (use && use->size == options_.source.bytes && !*unusable_)
         status.state = Ready;
     return status;
 }
 
-std::function<void()> StemModel::whenUnreadable() const
+std::function<void()> StemModel::whenUnusable() const
 {
-    return [unreadable = unreadable_] { *unreadable = true; };
+    return [unusable = unusable_] { *unusable = true; };
 }
 
 JobManager::Preparation StemModel::prepare(const DownloadStemModelJob &request)
@@ -187,12 +187,12 @@ JobManager::Preparation StemModel::prepare(const DownloadStemModelJob &request)
     // So that it takes turns with the separations, which read the file.
     job.lengthy = true;
     job.id = jobId_ = generateId();
-    job.run = [options = options_, model = file(), unreadable = unreadable_](JobContext &context) -> JobOutcome {
+    job.run = [options = options_, model = file(), unusable = unusable_](JobContext &context) -> JobOutcome {
         try
         {
             auto outcome = download(context, options, model);
             if (std::holds_alternative<JobSuccess>(outcome))
-                *unreadable = false;
+                *unusable = false;
             return outcome;
         }
         catch (const Cancelled &)

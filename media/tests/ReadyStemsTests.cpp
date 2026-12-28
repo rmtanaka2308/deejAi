@@ -97,11 +97,13 @@ TEST_CASE("A separation that cannot start does not take the stems of another son
     REQUIRE(fs::exists(voice));
     disk.fill();
     std::shared_ptr<void> held;
+    bool stay = true;
     auto expected = StemErrorCode::SeparatorUnavailable;
     SECTION("Without the weights")
     {
         fs::remove(disk.weights);
         expected = StemErrorCode::ModelMissing;
+        stay = false;
     }
     SECTION("With something else in the place of the weights")
     {
@@ -126,8 +128,8 @@ TEST_CASE("A separation that cannot start does not take the stems of another son
     }
 #endif
     CHECK(disk.refusal() == expected);
-    // Good weights stay, whatever else is wrong.
-    CHECK(fs::exists(disk.weights) == (expected != StemErrorCode::ModelMissing));
+    // Only a download that ended well takes the place of the weights, whatever is wrong.
+    CHECK(fs::exists(disk.weights) == stay);
     CHECK(fs::exists(voice));
 }
 

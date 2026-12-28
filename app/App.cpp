@@ -438,7 +438,7 @@ std::shared_ptr<media::StemSeparator> App::createStemSeparator()
     constexpr auto program = "deejai_separator";
 #endif
     return std::make_shared<media::SeparatorProgram>(toPath(besideProgram(program)), stemModel->file(),
-                                                     media::officialStemModel().sha256, stemModel->whenUnreadable());
+                                                     media::officialStemModel().sha256, stemModel->whenUnusable());
 }
 
 std::filesystem::path App::stemModelFolder() const

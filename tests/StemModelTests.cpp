@@ -279,7 +279,7 @@ struct App
         media::ProjectStems::Options separating;
         separating.projectDirectory = ProjectFolder(folder / "project");
         separating.separator = std::make_shared<media::SeparatorProgram>(
-            media::detail::utf8ToPath(DEEJAI_FALSE_SEPARATOR), model->file(), source.sha256, model->whenUnreadable());
+            media::detail::utf8ToPath(DEEJAI_FALSE_SEPARATOR), model->file(), source.sha256, model->whenUnusable());
         stems = std::make_unique<media::ProjectStems>(*jobs, bus, std::move(separating));
         services.jobs = jobs.get();
         services.stemModel = [this] { return model->status(); };
@@ -557,7 +557,7 @@ TEST_CASE("Good weights from another open app stay when they arrive while the wr
     media::detail::Sha256 hash;
     hash.update(weights.data(), weights.size());
     const media::SeparatorProgram separator(media::detail::utf8ToPath(DEEJAI_FALSE_SEPARATOR), file, hash.hexDigest(),
-                                            app.model->whenUnreadable());
+                                            app.model->whenUnusable());
     // An antivirus may look at the new file first.
     app.wait([&] { return !isOpen(file); });
     bool arrived = false;
